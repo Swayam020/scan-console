@@ -288,7 +288,7 @@ export function createFeed({ snapshot }) {
       const base = { t: x.t, kind: x.kind, device: x.device };
       if (x.kind === 'ports' && Array.isArray(x.ports)) return [{ ...base, ports: x.ports.map(int).filter((p) => p != null), more: int(x.more) || 0 }];
       if (x.kind === 'services' && Array.isArray(x.services)) return [{ ...base, more: int(x.more) || 0,
-        services: x.services.filter((s) => s && typeof s === 'object' && int(s.port) != null).map((s) => ({ port: s.port, name: str(s.name), product: str(s.product), version: str(s.version) })) }];
+        services: x.services.filter((s) => s && typeof s === 'object' && int(s.port) != null).map((s) => ({ port: s.port, name: str(s.name), product: str(s.product), version: str(s.version), guess: s.guess === true })) }];
       if (x.kind === 'web' && int(x.port) != null) return [{ ...base, port: x.port, status: int(x.status), server: str(x.server) }];
       if ((x.kind === 'tls' || x.kind === 'ssh') && int(x.port) != null) return [{ ...base, port: x.port }];
       if (x.kind === 'checking' && ['services', 'tls'].includes(x.what)) return [{ ...base, what: x.what, port: int(x.port) }];

@@ -28,19 +28,34 @@ def test_only_a_drawn_device_is_named_and_every_file_word_is_escaped():
     assert "esc(model.productText(x) || x.name)" in WORDS and "esc(e.server)" in WORDS
     for m in re.finditer(r"\$\{([^{}]+)\}", WORDS):                     # every interpolation: escaped, a number, or our own words
         expr = m.group(1)
-        assert ("esc(" in expr or re.search(r"e\.(port|status|ports\.join|more)|x\.port|more\(|pl\(|who|e\.port != null", expr) or expr in ("w", "n")
+        assert ("esc(" in expr or re.search(r"e\.(port|status|ports\.join|more)|x\.port|more\(|pl\(|who|e\.port != null", expr) or expr in ("w", "n", "x.guess ? 'likely ' : ''")
                 or expr.startswith("e.status != null")), expr
 
 
 def test_each_event_line_carries_its_own_time_and_the_newest_is_on_top():
     assert "function feedPush(html, cls = '', t = null) {" in FRAME and "const c = t ?? feed.state.clock," in FRAME
-    assert "for (const [e, w] of evs.slice(0, LIVE_EVENTS_SHOWN).reverse()) feedPush(w, e.kind === 'checking' ? '' : 'found', e.t);" in SEED
-    assert "const LIVE_EVENTS_SHOWN = 5;" in FRAME                      # the list keeps 7: room for the devices line
+    assert "for (const [e, w] of evs.slice(0, room).reverse()) feedPush(w, e.kind === 'checking' ? '' : 'found', e.t);" in SEED
+    # review 43a9ea57 N1: events take what the summary lines leave (2..5), so the worst-vulnerability line is never pushed off
+    assert "const LIVE_EVENTS_SHOWN = 5, LIVE_EVENTS_MIN = 2, FEED_KEEP = 7;" in FRAME
+    assert "const room = Math.min(LIVE_EVENTS_SHOWN, Math.max(LIVE_EVENTS_MIN, FEED_KEEP - ul.children.length));" in SEED
+    assert "while (ul.children.length > 7) ul.lastChild.remove();" in FRAME     # FEED_KEEP is feedPush's own cap
 
 
 def test_a_finished_scans_card_reads_what_this_scan_did():
     assert '<h2 id="feed-h">Happening now</h2>' in FRAME
-    assert "if (h) h.textContent = s.phase.live ? 'Happening now' : 'What this scan did';" in SEED
+    assert "if (h) h.textContent = s.phase.live && !evHold ? 'Happening now' : 'What this scan did';" in SEED
+
+
+def test_safety_no_event_reads_as_happening_while_a_stop_is_out_or_not_confirmed():
+    """review 43a9ea57 M2 (as SAFETY T07b): a tool's unfinished file would read "checking" under the Stop's held words."""
+    assert "const evHold = stopping() || stopFailed();" in SEED
+    assert "const evs = (evHold ? [] : s.liveEvents || []).flatMap(" in SEED
+    assert SEED.index("const evHold") < SEED.index("if (h) h.textContent") < SEED.index("if (!s.devices.size)")   # set before any return
+
+
+def test_nmaps_port_table_name_reads_likely():
+    assert "guess: s.guess === true" in FEED
+    assert "${x.guess ? 'likely ' : ''}${esc(model.productText(x) || x.name)} on ${x.port}" in WORDS
 
 
 def test_event_words_claim_only_what_the_files_prove():

@@ -689,12 +689,14 @@ function flush() {
 }
 // Swayam 29 Nov 19:05 (build 5): one line per event the run's files prove (feed.js liveEventsOf; app/livestep.py events), stamped
 // with its own time into the scan; only a device this feed draws is named, every word from the files escaped
-const LIVE_EVENTS_SHOWN = 5;                          // the list keeps 7: room left for the devices line and a worst-vulnerability line
+// review 43a9ea57 N1: the list keeps 7; events take what is left after the summary lines (at least 2, at most 5), so the oldest
+// lines that go are the devices count and the mildest vulnerability lines, never the worst (pushed last, so nearer the top)
+const LIVE_EVENTS_SHOWN = 5, LIVE_EVENTS_MIN = 2, FEED_KEEP = 7;
 function eventWords(e, v) {
   const who = `<button class="linkish" data-dev="${esc(e.device)}">${esc(nameOf(v))}</button>`, pl = (n, w) => (n === 1 ? w : `${w}s`);
   const more = (n) => (n ? ` and ${n} more` : '');
   if (e.kind === 'ports') return e.ports.length ? `${who}: open ${pl(e.ports.length + e.more, 'port')} ${e.ports.join(', ')}${more(e.more)}` : '';
-  if (e.kind === 'services') return e.services.length ? `${who}: identified ${e.services.map((x) => `${esc(model.productText(x) || x.name)} on ${x.port}`).join(', ')}${more(e.more)}` : `${who}: services checked, none named`;
+  if (e.kind === 'services') return e.services.length ? `${who}: identified ${e.services.map((x) => `${x.guess ? 'likely ' : ''}${esc(model.productText(x) || x.name)} on ${x.port}`).join(', ')}${more(e.more)}` : `${who}: services checked, none named`;
   if (e.kind === 'web') return `${who}: web page on port ${e.port}${e.status != null ? ` (answer ${e.status})` : ''}${e.server ? ` · ${esc(e.server)}` : ''}`;
   if (e.kind === 'tls') return `${who}: encryption (TLS) checked on port ${e.port}`;
   if (e.kind === 'ssh') return `${who}: remote sign-in (SSH) checked on port ${e.port}`;
@@ -704,15 +706,19 @@ function eventWords(e, v) {
 function seedFeed() {
   const ul = $('#feedlist'); if (!ul) return; ul.innerHTML = '';
   const s = feed.state, h = $('#feed-h');
-  if (h) h.textContent = s.phase.live ? 'Happening now' : 'What this scan did';   // a finished scan's list is its summary, not live
+  // SAFETY review 43a9ea57 M2 (as T07b): while a Stop is out or not confirmed nothing reads as happening now (a tool's unfinished
+  // file would say "checking" under the Stop's held words): no events, and the card is the scan's summary
+  const evHold = stopping() || stopFailed();
+  if (h) h.textContent = s.phase.live && !evHold ? 'Happening now' : 'What this scan did';   // a finished scan's list is its summary, not live
   if (!s.devices.size) { feedPush(s.phase.live && !stopping() && !stopFailed() ? 'Looking for devices. Each one shows here as it answers.' : s.phase.live ? 'None found yet in this scan.' : totals(s).devices == null ? 'Devices: not checked in this scan.' : stopping() || stopFailed() || !slotRead({ lan: LAN }) ? 'None found yet in this scan.' : 'No devices were found in this scan.'); return; }   // SAFETY T07b (T07 SHOULD-1): no "looking" while the Stop says stopping or not confirmed
   feedPush(`${fmt(totals(s).devices)} ${model.pl(totals(s).devices, 'device', 'devices')} found`, 'found');
   const top = feed.devices().filter((v) => v.vulns.length).sort((a, b) => Math.max(...b.vulns.map((r) => r.cvss)) - Math.max(...a.vulns.map((r) => r.cvss))).slice(0, 5).reverse();
   for (const v of top) { buf.vulns.set(v.id, v.vulns); }
   flush();
   for (const f of s.findings.filter((x) => x.severity === 'critical' || x.severity === 'high').slice(-2)) feedPush(`New finding: ${sevMark(f.severity)} ${esc(clientText(f.title))}`, f.severity === 'critical' ? 'crit' : '');
-  const evs = (s.liveEvents || []).flatMap((e) => { const v = feed.device(e.device), w = v ? eventWords(e, v) : ''; return w ? [[e, w]] : []; });
-  for (const [e, w] of evs.slice(0, LIVE_EVENTS_SHOWN).reverse()) feedPush(w, e.kind === 'checking' ? '' : 'found', e.t);   // newest on top
+  const evs = (evHold ? [] : s.liveEvents || []).flatMap((e) => { const v = feed.device(e.device), w = v ? eventWords(e, v) : ''; return w ? [[e, w]] : []; });
+  const room = Math.min(LIVE_EVENTS_SHOWN, Math.max(LIVE_EVENTS_MIN, FEED_KEEP - ul.children.length));
+  for (const [e, w] of evs.slice(0, room).reverse()) feedPush(w, e.kind === 'checking' ? '' : 'found', e.t);   // newest on top
 }
 feed.on('reset', () => { updateStatus(); if (route === 'dashboard') { seedFeed(); fixRail(); } else if (tableDraw) tableDraw(); });
 

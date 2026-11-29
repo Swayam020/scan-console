@@ -4,6 +4,7 @@ never office data. Every event is something a file proves; a device the feed doe
 followed; nothing unreadable raises."""
 import json
 import os
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -34,9 +35,12 @@ def nmap(start, end=None, ports=()):
 
 @pytest.fixture(autouse=True)
 def fresh_memo():
-    livestep._MEMO.clear()
+    livestep._MEMO.clear(); livestep._NAABU.clear()
     yield
-    livestep._MEMO.clear()
+    livestep._MEMO.clear(); livestep._NAABU.clear()
+
+
+USABLE = json.dumps([{"id": "protocols", "finding": "offered"}, {"id": "scanTime", "finding": "12"}])
 
 
 def kinds(out):
@@ -73,8 +77,8 @@ def test_services_from_a_finished_nmap_file_and_checking_from_one_in_flight(tmp_
     (v / "198.51.100.9.xml").write_text(nmap(61))
     out = livestep.events(tmp_path, [dev(f"{NET}1"), dev(f"{NET}2")], T0)
     assert out == [{"t": 95.0, "kind": "services", "device": f"{NET}1", "more": 0,
-                    "services": [{"port": 22, "name": "ssh", "product": "OpenSSH", "version": "9.6"},
-                                 {"port": 80, "name": "http", "product": "nginx & co", "version": ""}]},
+                    "services": [{"port": 22, "name": "ssh", "product": "OpenSSH", "version": "9.6", "guess": False},
+                                 {"port": 80, "name": "http", "product": "nginx & co", "version": "", "guess": False}]},
                    {"t": 60.0, "kind": "checking", "what": "services", "device": f"{NET}2"}]
 
 
@@ -84,7 +88,7 @@ def test_web_tls_and_ssh_events(tmp_path):
     tls = tmp_path / "tls"
     tls.mkdir()
     (tls / f"{NET}1_443.log").write_text("Start\nDone 2026-11-29 12:03:00 -->> 192.0.2.1:443 <<--\n")
-    (tls / f"{NET}1_443.json").write_text("[]")
+    (tls / f"{NET}1_443.json").write_text(USABLE)
     (tls / f"{NET}2_8443.log").write_text("Start\n")
     ssh = tmp_path / "ssh"
     ssh.mkdir()
@@ -92,7 +96,7 @@ def test_web_tls_and_ssh_events(tmp_path):
     (ssh / f"{NET}2_22.log").write_text('{"banner": ')                              # half written: not yet an event
     for p, sec in ((tls / f"{NET}1_443.json", 150), (tls / f"{NET}2_8443.log", 160), (ssh / f"{NET}1_22.log", 170)):
         os.utime(p, (T0.timestamp() + sec, T0.timestamp() + sec))
-    out = livestep.events(tmp_path, [dev(f"{NET}1"), dev(f"{NET}2")], T0)
+    out = livestep.events(tmp_path, [dev(f"{NET}1"), dev(f"{NET}2")], T0, now=T0.timestamp() + 200)
     assert out == [{"t": 170.0, "kind": "ssh", "device": f"{NET}1", "port": 22},
                    {"t": 160.0, "kind": "checking", "what": "tls", "device": f"{NET}2", "port": 8443},
                    {"t": 150.0, "kind": "tls", "device": f"{NET}1", "port": 443},
@@ -146,3 +150,102 @@ def test_an_unchanged_file_is_parsed_once(tmp_path, monkeypatch):
     livestep.events(tmp_path, [dev(f"{NET}1")], T0)
     livestep.events(tmp_path, [dev(f"{NET}1")], T0)
     assert len(calls) == 1
+
+
+# -- review 43a9ea57 (critical-reviewer CHANGES): memo bound, incremental naabu, TLS honesty, FIFO, nmap's table guess ------------
+
+def test_m1_a_growing_file_keeps_one_small_entry_and_is_read_incrementally(tmp_path, monkeypatch):
+    log = tmp_path / "naabu.log"
+    log.write_text(json.dumps({"ip": f"{NET}1", "port": 80, "timestamp": at(1)}) + "\n" + '{"ip": "192.0.2.1", "po')   # half a line
+    devs = [dev(f"{NET}1")]
+    assert livestep.events(tmp_path, devs, T0)[0]["ports"] == [80]
+    sizes = []
+    real = livestep._json_lines
+    monkeypatch.setattr(livestep, "_json_lines", lambda b: sizes.append(len(b)) or real(b))
+    with open(log, "a") as f:                                    # the half line is finished, two more land
+        f.write('rt": 443, "timestamp": "' + at(2) + '"}\n' + json.dumps({"ip": f"{NET}1", "port": 22, "timestamp": at(3)}) + "\n")
+    for _ in range(5):
+        out = livestep.events(tmp_path, devs, T0)
+    assert out[0]["ports"] == [22, 80, 443] and out[0]["t"] == 3.0
+    assert len(sizes) == 1 and sizes[0] < 200                   # only the added bytes were parsed, once
+    assert list(livestep._NAABU) == [str(log)] and not any(str(log) == k for k in livestep._MEMO)
+    log.write_text(json.dumps({"ip": f"{NET}1", "port": 25, "timestamp": at(9)}) + "\n")   # a new, shorter file starts over
+    assert livestep.events(tmp_path, devs, T0)[0]["ports"] == [25]
+
+
+def test_m1_the_memo_keeps_one_entry_per_path(tmp_path):
+    h = tmp_path / "httpx.log"
+    for i in range(1, 30):
+        with open(h, "a") as f:
+            f.write(json.dumps({"host": f"{NET}1", "port": i, "timestamp": at(i)}) + "\n")
+        livestep.events(tmp_path, [dev(f"{NET}1")], T0)
+    assert list(livestep._MEMO) == [str(h)]
+
+
+def test_read_and_events_share_one_naabu_parse(tmp_path, monkeypatch):
+    (tmp_path / "naabu.log").write_text(json.dumps({"ip": f"{NET}1", "port": 80, "timestamp": at(1)}) + "\n")
+    calls = []
+    real = livestep._json_lines
+    monkeypatch.setattr(livestep, "_json_lines", lambda b: calls.append(1) or real(b))
+    livestep.events(tmp_path, [dev(f"{NET}1")], T0)
+    assert livestep.read(tmp_path, {"ports": {"state": "running"}}, [dev(f"{NET}1")])["ports"] == 1
+    assert len(calls) == 1
+
+
+def test_s1_a_tls_log_the_engine_gave_up_on_stops_reading_checking_and_a_retry_wins(tmp_path):
+    tls = tmp_path / "tls"
+    tls.mkdir()
+    (tls / f"{NET}1_443.log").write_text("Start\n")             # mass pass timed out, no Done
+    (tls / f"{NET}1_8443.log").write_text("Start\n")
+    (tls / f"{NET}1_8443.retry.log").write_text("Start\nDone\n")
+    (tls / f"{NET}1_8443.retry.json").write_text(USABLE)         # the retry answered: checked
+    (tls / f"site.example_{NET}2_443.log").write_text("Start\n")  # a name target, still running
+    for p in tls.iterdir():
+        os.utime(p, (T0.timestamp() + 100, T0.timestamp() + 100))
+    devs = [dev(f"{NET}1"), dev(f"{NET}2")]
+    fresh = livestep.events(tmp_path, devs, T0, now=T0.timestamp() + 150)
+    assert sorted((e["kind"], e["device"], e["port"]) for e in fresh) == [
+        ("checking", f"{NET}1", 443), ("checking", f"{NET}2", 443), ("tls", f"{NET}1", 8443)]
+    stale = livestep.events(tmp_path, devs, T0, now=T0.timestamp() + 100 + livestep.TLS_FRESH + 1)
+    assert [(e["kind"], e["port"]) for e in stale] == [("tls", 8443)]
+
+
+@pytest.mark.parametrize("body", ["[]", json.dumps([{"id": "scanProblem", "finding": "x"}]),
+                                  json.dumps([{"id": "protocols"}, {"id": "scanTime", "finding": "Scan interrupted"}]), "[{"])
+def test_s2_tls_reads_checked_only_when_the_engine_would_count_it(tmp_path, body):
+    tls = tmp_path / "tls"
+    tls.mkdir()
+    (tls / f"{NET}1_443.log").write_text("Start\nDone 2026-11-29\n")
+    (tls / f"{NET}1_443.json").write_text(body)
+    assert [e["kind"] for e in livestep.events(tmp_path, [dev(f"{NET}1")], T0)] == []
+
+
+def test_s3_a_fifo_never_blocks_the_poll(tmp_path):
+    for name in ("naabu.log", "httpx.log"):
+        os.mkfifo(tmp_path / name)
+    (tmp_path / "tls").mkdir()
+    os.mkfifo(tmp_path / "tls" / f"{NET}1_443.json")
+    assert livestep.events(tmp_path, [dev(f"{NET}1")], T0) == []
+    assert livestep.read(tmp_path, {"ports": {"state": "running"}}, [dev(f"{NET}1")]) is None
+
+
+def test_symlinked_tls_and_ssh_folders_are_never_followed(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / f"{NET}1_443.log").write_text("Start\n")
+    (outside / f"{NET}1_443.json").write_text(USABLE)
+    (outside / f"{NET}1_22.log").write_text(json.dumps({"banner": {}}))
+    run = tmp_path / "run"
+    run.mkdir()
+    os.symlink(outside, run / "tls")
+    os.symlink(outside, run / "ssh")
+    assert livestep.events(run, [dev(f"{NET}1")], T0, now=time.time()) == []
+
+
+def test_s5_nmaps_port_table_name_is_marked_a_guess(tmp_path):
+    v = tmp_path / "versions"
+    v.mkdir()
+    (v / f"{NET}1.xml").write_text(nmap(1, 2, [(8080, "open", '<service name="http-proxy" method="table" conf="3"/>'),
+                                               (22, "open", '<service name="ssh" product="OpenSSH" method="probed"/>')]))
+    s = livestep.events(tmp_path, [dev(f"{NET}1")], T0)[0]["services"]
+    assert [(x["port"], x["guess"]) for x in s] == [(8080, True), (22, False)]
