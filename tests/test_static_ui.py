@@ -774,7 +774,7 @@ def test_5e_i1_the_full_fixture_headline_counts_agree_with_the_totals():
 
 
 def test_5e_i2_no_device_list_reads_not_checked():
-    assert "noDevs ? 'Not checked in this scan' : 'None found'" in (UI / "dash" / "atlas" / "main.js").read_text()
+    assert "noDevs ? 'Not checked in this scan' : halting ? 'None found yet in this scan.' : 'None found'" in (UI / "dash" / "atlas" / "main.js").read_text()
     frame = (UI / "frame.js").read_text()
     assert "totals(s).devices == null ? 'Devices: not checked in this scan.'" in frame
     reports = (UI / "pages" / "reports.js").read_text()

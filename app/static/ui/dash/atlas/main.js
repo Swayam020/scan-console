@@ -68,7 +68,7 @@ export function mount(el, feed, ctx) {
     empty.hidden = sc.recs().size > 0;
     pov.hidden = !sc.recs().size;                          // UI polish item 3: the view controls once there is something to look at
     const halting = Boolean(ctx.stopFailed?.() || ctx.stopping?.());   // SAFETY T07: no "looking" line while the Stop says it is stopping or not confirmed
-    if (!sc.recs().size) set(empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? 'Not checked in this scan' : 'None found'}</p>`);
+    if (!sc.recs().size) set(empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? 'Not checked in this scan' : halting ? 'None found yet in this scan.' : 'None found'}</p>`);   // MUST-2: a stop out is no end
   }
   // NEXT 162: true while the frame's slot has not answered its first read (fails closed only where the frame passes slotRead)
   const checkingSlot = () => typeof ctx.slotRead === 'function' && !ctx.slotRead();
@@ -108,7 +108,10 @@ export function mount(el, feed, ctx) {
       ? `${shown.map((l) => `${fmt(by[l])} ${LEVEL_WORD[l]}`).join(', ')}${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}.${shown.length < 4 ? ` ${yet ? 'None yet at the other levels' : 'None at the other levels'}.` : ''}${leftAlone ? ` ${fmt(leftAlone)} ${M.pl(leftAlone, 'fragile device', 'fragile devices')} counted here ${leftAlone === 1 ? 'was' : 'were'} left alone.` : ''}`
       : (yet ? 'No worst level known yet.' : 'No device has a known vulnerability or finding.');
     // demo walk item 4 (A3): never a bare "Devices found." without a number: the count leads (0 included, said as "No devices")
-    const found = all.length ? `${fmt(all.length)} device${all.length === 1 ? '' : 's'} found` : s.phase.live ? 'No devices yet' : 'No devices found';   // live: "No devices yet · looking.", stopping: "No devices yet."
+    // review 98d74d46 MUST-2: devices never listed read "not checked", never none; a stop still out or not confirmed is not an end (the
+    // feed reads so before the Stop answers): "No devices yet"
+    const found = all.length ? `${fmt(all.length)} device${all.length === 1 ? '' : 's'} found` : noDevs ? 'Devices not checked'
+      : s.phase.live || halting || unconfirmed ? 'No devices yet' : 'No devices found';   // live: "No devices yet · looking.", stopping: "No devices yet."
     const parts = [`<b>${found}${nets ? ` on ${fmt(nets)} network${nets > 1 ? 's' : ''}` : s.phase.live && !halting ? ' · looking' : ''}.</b>${all.length || noDevs ? ` Worst level: ${levels}` : ''}`];
     if (nClean) parts.push(`Green: nothing found (${fmt(nClean)}).`);
     if (nNoScore) parts.push(`Warm grey: a match with no score (${fmt(nNoScore)}).`);

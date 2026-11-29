@@ -260,6 +260,10 @@ def test_safety_t07b_no_ended_or_run_again_words_and_no_looking_while_the_stop_i
     # SHOULD-1: the rail, re-seeded when the Stop's line changes and no device is in
     assert "feedPush(s.phase.live && !stopping() && !stopFailed() ? 'Looking for devices. Each one shows here as it answers.' : s.phase.live ? 'None found yet in this scan.' :" in frame
     assert frame.count("'Looking for devices.") == 1
+    # review 98d74d46 MUST-2: the feed reads ended before the Stop answers: never the final "no devices" while a stop is out
+    assert (": totals(s).devices == null ? 'Devices: not checked in this scan.' : stopping() || stopFailed() ? 'None found yet in this scan.'"
+            " : 'No devices were found in this scan.'); return; }") in frame
+    assert ": noDevs ? 'Not checked in this scan' : halting ? 'None found yet in this scan.' : 'None found'}</p>`);" in live
     # NIT-5: the Network map gets both readers in its ctx and redraws its words on a stop change
     assert "const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping," in frame
     assert "const halting = Boolean(ctx.stopFailed?.() || ctx.stopping?.());" in mapjs

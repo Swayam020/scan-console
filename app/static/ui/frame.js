@@ -604,7 +604,7 @@ function flush() {
 function seedFeed() {
   const ul = $('#feedlist'); if (!ul) return; ul.innerHTML = '';
   const s = feed.state;
-  if (!s.devices.size) { feedPush(s.phase.live && !stopping() && !stopFailed() ? 'Looking for devices. Each one shows here as it answers.' : s.phase.live ? 'None found yet in this scan.' : totals(s).devices == null ? 'Devices: not checked in this scan.' : 'No devices were found in this scan.'); return; }   // SAFETY T07b (T07 SHOULD-1): no "looking" while the Stop says stopping or not confirmed
+  if (!s.devices.size) { feedPush(s.phase.live && !stopping() && !stopFailed() ? 'Looking for devices. Each one shows here as it answers.' : s.phase.live ? 'None found yet in this scan.' : totals(s).devices == null ? 'Devices: not checked in this scan.' : stopping() || stopFailed() ? 'None found yet in this scan.' : 'No devices were found in this scan.'); return; }   // SAFETY T07b (T07 SHOULD-1): no "looking" while the Stop says stopping or not confirmed
   feedPush(`${fmt(totals(s).devices)} ${model.pl(totals(s).devices, 'device', 'devices')} found`, 'found');
   const top = feed.devices().filter((v) => v.vulns.length).sort((a, b) => Math.max(...b.vulns.map((r) => r.cvss)) - Math.max(...a.vulns.map((r) => r.cvss))).slice(0, 5).reverse();
   for (const v of top) { buf.vulns.set(v.id, v.vulns); }

@@ -95,22 +95,32 @@ console.log(JSON.stringify(out));"""
 @sts.needs_node
 def test_lives_card_leads_with_a_count_never_a_bare_devices_found():
     js = ATLAS.read_text()
-    found = _line(js, "    const found = ")
+    i = js.index("    const found = "); found = js[i:js.index(";", i) + 1]   # the whole statement (two lines)
     i = js.index("    const parts = [`<b>${found}"); parts = js[i:js.index("];", i) + 2]
     cases = {"live, none": (0, True, False, 0), "live, three": (3, True, False, 2), "stopping, none": (0, True, True, 0),
-             "stopped, one": (1, False, False, 1), "ended, none": (0, False, False, 0)}
+             "stopped, one": (1, False, False, 1), "ended, none": (0, False, False, 0),
+             # review 98d74d46 MUST-2: devices never listed, and a stop still out or not confirmed while the feed already reads ended
+             "ended, devices not checked": (0, False, False, 0, False, True), "feed ended, stop out": (0, False, True, 0),
+             "feed ended, stop not confirmed": (0, False, False, 0, True), "stop not confirmed, devices not checked": (0, False, False, 0, True, True)}
     src = f"""
 const fmt = (n) => String(n), out = {{}};
-for (const [name, [n, live, halting, nets]] of Object.entries({json.dumps(cases)})) {{
-  const all = Array.from({{ length: n }}, () => ({{}})), s = {{ phase: {{ live }} }}, noDevs = false, levels = 'x';
+for (const [name, [n, live, halting, nets, unconfirmed = false, noDevs = false]] of Object.entries({json.dumps(cases)})) {{
+  const all = Array.from({{ length: n }}, () => ({{}})), s = {{ phase: {{ live }} }}, levels = 'x';
   {found}
   {parts}
   out[name] = parts[0].replace(/<[^>]+>/g, '').split(' Worst level')[0];
+  out[name + ' level'] = parts[0].includes(' Worst level');
 }}
 console.log(JSON.stringify(out));"""
     out = _node(src)
-    assert out == {"live, none": "No devices yet · looking.", "live, three": "3 devices found on 2 networks.",
-                   "stopping, none": "No devices yet.", "stopped, one": "1 device found on 1 network.", "ended, none": "No devices found."}
+    words = {k: v for k, v in out.items() if not k.endswith(" level")}
+    assert words == {"live, none": "No devices yet · looking.", "live, three": "3 devices found on 2 networks.",
+                     "stopping, none": "No devices yet.", "stopped, one": "1 device found on 1 network.", "ended, none": "No devices found.",
+                     "ended, devices not checked": "Devices not checked.", "feed ended, stop out": "No devices yet.",
+                     "feed ended, stop not confirmed": "No devices yet.", "stop not confirmed, devices not checked": "Devices not checked."}
+    # the level ("Not checked in this scan." when no devices were listed) follows a count or "not checked", never "No devices"
+    assert [k[:-6] for k, v in out.items() if k.endswith(" level") and v] == ["live, three", "stopped, one", "ended, devices not checked",
+                                                                              "stop not confirmed, devices not checked"]
     assert "<b>Devices found" not in js
 
 
