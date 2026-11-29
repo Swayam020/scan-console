@@ -116,7 +116,7 @@ console.log(JSON.stringify(out));"""
 
 def test_one_stop_source_feeds_the_band_the_button_and_the_stop_box():
     u, js, css = UNCONF.read_text(), FRAME.read_text(), CSS.read_text()
-    assert "export const stoppedHere = () => { try { return shown(STOPPED_LINE) && feedEnded() === true; } catch { return false; } };" in u
+    assert "export const stoppedHere = () => { try { return !spent && shown(STOPPED_LINE) && feedEnded() === true; } catch { return false; } };" in u
     assert "const stopConfirmed = () => !stopFailed() && stoppedHere() === true;" in js
     assert "runs: boot.site?.runs || [], navGroup, stopConfirmed,   // A3: page.js's Scan button hold ends on it" in js
     assert js.count("stoppedHere") == 2                                           # imported once, used once: no second test

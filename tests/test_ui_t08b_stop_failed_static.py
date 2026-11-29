@@ -107,7 +107,7 @@ def test_t08b_the_tests_fail_closed_and_hold_the_frames_dom_test():
     ss = (UI.parent.parent / "static_analyst" / "scan" / "stopslot.js").read_text()
     assert "const st = await getJSON('/api/scan/state');" in ss
     assert "if (!st || typeof st !== 'object' || typeof st.phase !== 'string' || !st.phase) return null;" in ss   # unread: no change
-    assert "return { failed: st.stop_failed === true, stopping: st.stopping === true };" in ss
+    assert "return { failed: st.stop_failed === true, stopping: st.stopping === true, live, run };" in ss
     # the frame hands every page its tests and calls stopChanged when the Stop's lines change
     assert "const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping," in frame
     assert "viz?.stopChanged?.();" in frame

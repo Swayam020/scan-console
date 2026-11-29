@@ -8,5 +8,9 @@ import { getJSON } from '/static/ui/net.js';
 export async function stopSlot() {
   const st = await getJSON('/api/scan/state');
   if (!st || typeof st !== 'object' || typeof st.phase !== 'string' || !st.phase) return null;
-  return { failed: st.stop_failed === true, stopping: st.stopping === true };
+  // live + run (review 98d74d46 MUST-1): a run running or starting, and 'site/run id' when it is this console's own (here); read by
+  // pages/unconfirmed.js only to spend an earlier confirmed stop on any reading that is not the stopped run's own slot
+  const live = st.phase === 'running' || st.phase === 'starting';
+  const run = live && st.here === true && typeof st.site === 'string' && st.site && typeof st.run_id === 'string' && st.run_id ? `${st.site}/${st.run_id}` : null;
+  return { failed: st.stop_failed === true, stopping: st.stopping === true, live, run };
 }

@@ -336,7 +336,7 @@ def test_safety_t07d_the_frame_reads_the_managers_slot_so_another_tab_or_a_reloa
     code = _code(frame)
     unc = (UI / "pages/unconfirmed.js").read_text()
     # the one signal, by ui-2's names (5b8e8681): read, unconfirmed, stopping; readSlot never reads on LAN
-    assert ("import { readSlot, feedEndedBy, stoppedHere, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, "
+    assert ("import { readSlot, feedEndedBy, shownRunBy, stoppedHere, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, "
             "CHECKING } from './pages/unconfirmed.js';") in frame
     assert "export function readSlot(ctx, then) {" in unc and "if (!ctx || ctx.lan) return stop;" in unc
     assert "export const unconfirmed = (ctx) =>" in unc and "export const stopping = (ctx) =>" in unc
@@ -413,7 +413,7 @@ def test_safety_t07d_the_drawer_and_the_ledger_say_the_stops_words_while_a_stop_
     assert "const held = heldWords(PAGE_CTX);" in dev          # NEXT 162: r7's words(): said(), else CHECKING before the first slot read
     assert "Not checked: ${esc(held ? held.why : model.uncheckedWhy(feed.state))}.${LAN || held ? '' : ' The next full scan will check it.'}</p>" in dev
     assert "model.uncheckedWhy(" not in _code(dev).replace("held ? held.why : model.uncheckedWhy(feed.state)", "")
-    assert ("import { readSlot, feedEndedBy, stoppedHere, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, "
+    assert ("import { readSlot, feedEndedBy, shownRunBy, stoppedHere, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, "
             "CHECKING } from './pages/unconfirmed.js';") in frame
     assert "import { whyNot } from './pages/unconfirmed.js';" in ledger
     assert "export function mountLedger(host, feed, ctx = null) {" in ledger and "uncheckedWhy" not in _code(ledger)

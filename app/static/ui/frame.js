@@ -14,7 +14,7 @@ import { mountLedger } from './ledger.js';
 import { emptyHTML } from './empty.js';
 import { mirrorScan } from './scanmirror.js';   // SAFETY item 4: the empty view's Scan button copies #scan-btn
 import { PLANNED, tagHTML as plannedTag } from './pages/planned.js';
-import { readSlot, feedEndedBy, stoppedHere, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, CHECKING } from './pages/unconfirmed.js';   // SAFETY T07d: the manager's slot (LAN never reads it)
+import { readSlot, feedEndedBy, shownRunBy, stoppedHere, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, CHECKING } from './pages/unconfirmed.js';   // SAFETY T07d: the manager's slot (LAN never reads it)
 const { esc, LEVELS, LEVEL_LABEL, LEVEL_RANK, levelOf, honesty, deviceLevel, deviceMark, deviceStatus, hasKev, totals, nameOf, cveInfo, CLASSES, levelCounts, clientPhase, clientText, classOf, roleLabel, fixFor, fixTarget, figure, levelClass, portText } = model;
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -72,6 +72,8 @@ const NO_SCAN = { shape: LAN ? 'lan' : 'analyst', label: '', site: { id: boot.si
 const feed = createFeed({ snapshot: boot.snapshot || NO_SCAN });
 // SAFETY NEXT 193 B5: the slot's stopping hold may end early only while this feed reads the shown run ended (pages/unconfirmed.js)
 feedEndedBy(() => Boolean(boot.run) && feed.state.phase.live === false && FINISHED.includes(feed.state.run.state));
+// review 98d74d46 MUST-1: the run a 202 `stopped` here was for (uistop mounts for boot.site/boot.run), so a later stop or run spends it
+shownRunBy(() => (boot.site?.site && boot.run?.id ? `${boot.site.site}/${boot.run.id}` : ''));
 const SEVC = { critical: 'var(--critical)', high: 'var(--high)', medium: 'var(--medium)', low: 'var(--low)' };
 
 // ---------- small renderers ----------
