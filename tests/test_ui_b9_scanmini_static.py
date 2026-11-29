@@ -40,7 +40,8 @@ def test_the_mini_view_never_polls_faster_than_the_page_and_ends_with_it():
     """Pen 29 Nov: no faster than the Scan page's own running poll; it stops on page leave or destroy; a failed or slow read never
     delays or blocks the page's own state reads."""
     assert "const EVERY_MS = 10000;" in MINI and "st?.phase === 'running' ? 10000" in PAGE          # the page's running poll
-    assert "if (busy || gone || (k === key && performance.now() - lastAt < EVERY_MS)) return;" in MINI
+    assert "if (busy || gone || (k === tried && performance.now() - lastAt < EVERY_MS)) return;" in MINI
+    assert "busy = true; lastAt = performance.now(); tried = k;" in MINI
     for gone in ("setTimeout", "setInterval", "requestAnimationFrame"):                            # no clock of its own
         assert gone not in MINI, gone
     assert "destroy() { gone = true; sc?.destroy(); sc = null; el.remove(); link?.remove(); }" in MINI

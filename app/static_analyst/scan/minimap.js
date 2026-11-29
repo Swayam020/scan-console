@@ -25,7 +25,7 @@ export function mountMini(ctx) {
   const el = document.createElement('div');
   el.className = 'at sc-mini'; el.inert = true; el.setAttribute('aria-hidden', 'true');
   el.innerHTML = '<canvas class="at-scene"></canvas><div class="at-labs"></div><div class="at-live"></div>';
-  let feed = null, sc = null, key = '', busy = false, gone = false, lastAt = -Infinity;
+  let feed = null, sc = null, key = '', tried = '', busy = false, gone = false, lastAt = -Infinity;   // tried: the run last read, ok or not
   const words = () => {
     const c = el.getBoundingClientRect(), card = el.parentNode;
     return card ? [...card.querySelectorAll('.sc-mapcap, .sc-mapbtn')].map((e) => e.getBoundingClientRect()).filter((a) => a.width)
@@ -33,8 +33,9 @@ export function mountMini(ctx) {
   };
   async function read(st) {
     const k = `${st.site}\n${st.run_id}`;
-    if (busy || gone || (k === key && performance.now() - lastAt < EVERY_MS)) return;
-    busy = true; lastAt = performance.now();
+    // review 7c879725 MUST-1: the throttle is on the run last TRIED, so a failed read (or a failed scene) waits 10 s too
+    if (busy || gone || (k === tried && performance.now() - lastAt < EVERY_MS)) return;
+    busy = true; lastAt = performance.now(); tried = k;
     try {
       const snap = await getJSON(`/api/runs/${encodeURIComponent(st.site)}/${encodeURIComponent(st.run_id)}/feed`);
       if (gone) return;
