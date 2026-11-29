@@ -690,7 +690,9 @@ function flush() {
     buf.devices = [];
   }
   for (const [id, rows] of buf.vulns) { const v = feed.device(id); if (!v) continue; const w = rows.reduce((b, r) => LEVEL_RANK[levelOf(r.cvss)] > LEVEL_RANK[b] ? levelOf(r.cvss) : b, 'low'); const k = rows.some((r) => r.kev);
-    if (w === 'critical' || w === 'high' || k) feedPush(`<button class="linkish" data-dev="${esc(id)}">${esc(nameOf(v))}</button>: ${v.vulns.length} known vulnerabilit${v.vulns.length > 1 ? 'ies' : 'y'}, worst ${sevMark(w, LEVEL_LABEL[w].toLowerCase())}${k ? ' · known exploited' : ''}`, w === 'critical' ? 'crit' : ''); }
+    // NEXT 234 (pen 29 Nov): count as the map card does (its CVEs and its findings but info), "worst" over both
+    const fs = v.findings.filter((f) => f.severity !== 'info'), ww = fs.reduce((b, f) => (LEVEL_RANK[model.levelClass(f.severity)] ?? -1) > LEVEL_RANK[b] ? model.levelClass(f.severity) : b, w);
+    if (w === 'critical' || w === 'high' || k) feedPush(`<button class="linkish" data-dev="${esc(id)}">${esc(nameOf(v))}</button>: ${model.problemWords(v.vulns.length, fs.length)}, worst ${sevMark(ww, LEVEL_LABEL[ww].toLowerCase())}${k ? ' · known exploited' : ''}`, ww === 'critical' ? 'crit' : ''); }
   buf.vulns.clear();
 }
 // Swayam 29 Nov 19:05 (build 5): one line per event the run's files prove (feed.js liveEventsOf; app/livestep.py events), stamped
