@@ -96,6 +96,7 @@ def _ruled(device, port, cve, cvss, *, kev=False):
 # likely patched, and one its own backport rules out.
 CONF_KEV = _row(WEB, 80, "CVE-2026-2001", 9.8, confidence="distro", kev=True, epss=0.91)
 CONF = _row(WEB, 80, "CVE-2026-2002", 4.0, confidence="distro")
+# VULN-ACCURACY-29N: a banner-only row is tier possible (never likely); the names stay for history
 LIKELY = _row(WEB, 80, "CVE-2026-2003", 7.5, confidence="banner", source="nvd")
 POSSIBLE = _row(WEB, 80, "CVE-2026-2004", 5.0, confidence="banner", status=UNVERIFIED, kev=True)
 RULED = _ruled(WEB, 80, "CVE-2026-2005", 9.1)
@@ -178,6 +179,14 @@ def tiles(body: str) -> dict:
     return out
 
 
+def test_the_likely_query_keeps_no_row_now_a_banner_is_possible(tmp_path, monkeypatch):
+    """VULN-ACCURACY-29N: no row the lookup writes is likely any more, so the filter is an empty
+    page and never an error."""
+    resp = _get(tmp_path, monkeypatch, f"{host_url(WEB)}?tier=likely")
+    assert resp.status_code == 200 and 'id="cve-filter"' in resp.text
+    assert 'data-tier="likely"' not in resp.text            # critical-reviewer V11: no likely row
+
+
 def _figures(body: str) -> dict:
     return {t: tile["figure"] for t, tile in tiles(body).items()}
 
@@ -235,7 +244,7 @@ def test_the_run_page_shows_the_five_tiles_with_the_contexts_counts(tmp_path, mo
     1 ruled out — and one tile row, whatever else the page holds."""
     body = _get(tmp_path, monkeypatch, RUN_URL).text
     assert body.count('data-tier="confirmed"') == 1
-    assert _figures(body) == {"checked": "7", "confirmed": "3", "likely": "2", "possible": "1",
+    assert _figures(body) == {"checked": "7", "confirmed": "3", "likely": "0", "possible": "3",
                               "ruled_out": "1"}
     assert {t: tiles(body)[t]["label"] for t in ("checked", "confirmed", "likely", "possible",
                                                  "ruled_out")} == {
@@ -264,7 +273,7 @@ def test_an_older_vulns_json_reads_the_ruled_out_tile_as_not_recorded(tmp_path, 
     region = body[body.index('data-tier="ruled_out"'):].split("</div>")[0]
     assert re.search(r'<span class="s">\s*not recorded \(older run\)\s*</span>', region)
     assert {t: tiles(body)[t]["figure"] for t in ("checked", "confirmed", "likely", "possible")} \
-        == {"checked": "6", "confirmed": "3", "likely": "2", "possible": "1"}
+        == {"checked": "6", "confirmed": "3", "likely": "0", "possible": "3"}
 
 
 def test_a_run_that_looked_nothing_up_keeps_the_not_looked_up_sentence(tmp_path, monkeypatch):
@@ -294,7 +303,7 @@ def test_the_device_page_lists_every_checked_cve_of_that_device_alone(tmp_path, 
     body = _get(tmp_path, monkeypatch, host_url(WEB)).text
     rows = cve_rows(body)
     assert [cve for _, cve, _ in rows] == WEB_ORDER
-    assert [tier for tier, _, _ in rows] == ["confirmed", "possible", "confirmed", "likely",
+    assert [tier for tier, _, _ in rows] == ["confirmed", "possible", "confirmed", "possible",
                                              "ruled_out"]
     # the Tier column prints the verdict of its own row, and of the ruled-out row in particular
     for tier, _, row in rows:
@@ -347,8 +356,7 @@ def test_the_page_offers_the_five_chips_as_plain_links(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("tier,cves", [
     ("confirmed", ["CVE-2026-2001", "CVE-2026-2002"]),
-    ("likely", ["CVE-2026-2003"]),
-    ("possible", ["CVE-2026-2004"]),
+    ("possible", ["CVE-2026-2004", "CVE-2026-2003"]),
     ("ruled_out", ["CVE-2026-2005"]),
     ("all", WEB_ORDER)])
 def test_the_tier_query_keeps_exactly_that_tiers_rows(tmp_path, monkeypatch, tier, cves):

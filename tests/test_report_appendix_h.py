@@ -169,10 +169,10 @@ def test_the_summary_and_section_2b_still_count_cve_rows_not_groups(tmp_path, si
     v = _v([*THREE, ONE], [_web01(), _file02()])
     assert v["unverified"] == 4
     point = summary_point({**v, "status": "done", "shown": 0, "devices": 0, "kev": 0, "banner": 0})
-    assert "4 unverified, see Appendix H" in point
+    assert "4 possible, listed apart in Appendix H (4 distro-patched, unverified)" in point
     sec = _page(tmp_path, site, [*THREE, ONE], [_web01(), _file02()])
     sec = sec[sec.index('id="cves"'):sec.index("3 Exposed services")]
-    assert "4 unverified, see Appendix H." in sec
+    assert "4 possible, see Appendix H." in sec
 
 
 def test_appendix_g_is_still_one_row_per_cve():
@@ -188,20 +188,22 @@ def test_appendix_g_is_still_one_row_per_cve():
 
 def test_the_appendix_prints_one_row_per_group_with_every_cve_id(tmp_path, site):
     body = appendix_h(_page(tmp_path, site, [*THREE, ONE], [_web01(), _file02()]))
-    assert "One row per device and product; every CVE id is listed." in body
+    assert "One row per device, product and reason; every CVE id is listed." in body
+    assert "<th>Why apart</th>" in body       # VULN-ACCURACY-29N: each group says why it is apart
     assert "<th>CVEs</th>" in body and "<th>Highest CVSS</th>" in body
     row = cells(body, "WEB01")
     assert row[0] == "WEB01 (192.0.2.20)"
     assert row[1] == f"80 {APACHE}"
-    assert row[2] == "3"
-    assert row[3] == "9.8"
-    assert row[4] == "CVE-2026-1001"
-    assert row[5] == "CVE-2026-1001, CVE-2026-1002, CVE-2026-1003"
+    assert row[2] == "the distribution has most likely patched it; not confirmed"
+    assert row[3] == "3"
+    assert row[4] == "9.8"
+    assert row[5] == "CVE-2026-1001"
+    assert row[6] == "CVE-2026-1001, CVE-2026-1002, CVE-2026-1003"
 
 
 def test_a_group_with_no_kev_renders_none(tmp_path, site):
     body = appendix_h(_page(tmp_path, site, [*THREE, ONE], [_web01(), _file02()]))
-    assert cells(body, "FILE02")[4] == "none"
+    assert cells(body, "FILE02")[5] == "none"
 
 
 def test_every_cve_id_appears_once_in_the_cve_id_column_and_never_as_its_own_row(tmp_path, site):

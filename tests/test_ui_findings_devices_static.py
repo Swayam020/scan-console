@@ -43,7 +43,7 @@ def test_vulns_groups_by_level_with_the_word_and_no_patch_button():
     assert "data-soon" not in rows and "Patch" not in rows                             # patching is not set up: no per-row button
     assert 'colspan="5"' in rows and 'colspan="8"' not in vulns
     poss = _between(vulns, "  possibleRows:", "  rows(list, d, k) {")
-    assert "listed apart, never counted: the distribution has most likely patched these" in poss
+    assert "listed apart, never counted, each with its reason (known exploited first)" in poss   # VULN-ACCURACY-29N
     assert '<td class="num hide-sm">—</td><td class="num hide-sm mono">—</td>' in poss  # a possible row has no match count and no CVSS
 
 
