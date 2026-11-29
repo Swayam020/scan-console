@@ -595,10 +595,9 @@ export function createScene(root, feed, ctx, opt) {
     const og = g.createRadialGradient(sx, sy, 0, sx, sy, R1); og.addColorStop(0, rgba(c, .42 * b)); og.addColorStop(.45, rgba(c, .16 * b)); og.addColorStop(1, rgba(c, 0));
     g.fillStyle = og; g.beginPath(); g.arc(sx, sy, R1, 0, 7); g.fill();
   }
-  function paint(calmOnly = false) {
+  function paint() {
     const t0 = performance.now();
     paintOnce();
-    if (calmOnly) return;   // review NIT 1: the calm loop's paints never set the live loop's frame rate
     paintAvg = paintAvg * .9 + (performance.now() - t0) * .1;
     frameMs = paintAvg > SLOW_MS ? HALF_MS : paintAvg < FAST_MS ? 0 : frameMs;
   }
@@ -849,7 +848,7 @@ export function createScene(root, feed, ctx, opt) {
   function calmTick(now) {
     calmRaf = 0;
     if (!calmOn() || moving()) return;
-    if (now - calmLast >= CALM_MS && !camRaf) { calmLast = now; paint(true); }
+    if (now - calmLast >= CALM_MS && !camRaf) { calmLast = now; paintOnce(); }   // review NIT 1: paintOnce, so the calm paints never set the live loop's frame rate
     calmRaf = requestAnimationFrame(calmTick);
   }
   function alive(now) {

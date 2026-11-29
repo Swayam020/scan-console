@@ -89,7 +89,7 @@ def test_item5_a_finished_scan_settles_with_a_gentle_pulse_on_critical_devices()
     assert "CALM_MS = 100" in JS
     paint = _fn("  function paintOnce() {", "  // ---------- the words on the scene")
     assert "if (calm && r.lit && r.level === 'critical') " in paint
-    assert "calmLast = now; paint(true); }" in JS and "if (calmOnly) return;" in JS          # review NIT 1
+    assert "calmLast = now; paintOnce(); }" in JS                                          # review NIT 1
 
 
 def test_item6_the_twin_fits_the_devices_with_zone_outlines():
