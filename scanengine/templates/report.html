@@ -63,6 +63,9 @@
   {% endif %}
 </header>
 
+{# B9 (review 462af543 S1): the done stages that reached no host, and the fragile aside an empty "nothing" line carries #}
+{% set no_host_stages = method.stages | selectattr("no_host") | map(attribute="name") | list %}
+{% set fragile_aside = ("; " ~ kpis.fragile ~ (" fragile device was" if kpis.fragile == 1 else " fragile devices were") ~ " left alone") if kpis.fragile else "" %}
 <h2>1 Executive summary</h2>
 {# A tile whose figure is a number is set big; a tile that has no figure to show says so in words,
    and words at figure size read as the number of a finding the reader cannot parse. `v text` is
@@ -79,12 +82,13 @@
   {% if coverage.siem_configured %}
   <div class="kpi"><span class="v{% if not kpis.agents.checked %} text{% endif %}">{% if kpis.agents.checked %}{{ kpis.agents.devices }}/{{ kpis.devices }}{% else %}not checked{% endif %}</span><span class="l">SIEM agent coverage (active){% if kpis.agents.checked and kpis.agents.not_reporting %}; {{ kpis.agents.not_reporting }} not reporting{% endif %}</span></div>
   {% endif %}
-  <div class="kpi"><span class="v">{{ kpis.high_or_critical }}</span><span class="l">High and critical findings</span></div>
-  <div class="kpi"><span class="v">{{ findings | length }}</span><span class="l">Findings, all severities</span></div>
+  <div class="kpi"><span class="v">{{ kpis.high_or_critical }}</span><span class="l">High and critical findings{% if kpis.fragile %} ({{ kpis.fragile }} of {{ kpis.devices }} devices fragile, not probed){% endif %}</span></div>
+  <div class="kpi"><span class="v">{{ findings | length }}</span><span class="l">Findings, all severities{% if kpis.fragile %} ({{ kpis.fragile }} of {{ kpis.devices }} devices fragile, not probed){% endif %}</span></div>
   {% if coverage.siem_configured %}
   <div class="kpi"><span class="v{% if kpis.alerts_from_scan is none %} text{% endif %}">{{ kpis.alerts_from_scan if kpis.alerts_from_scan is not none else "—" }}</span><span class="l">SIEM alerts about this scan</span></div>
   {% endif %}
 </div>
+{% if kpis.scope_note %}<p class="quiet">{{ kpis.scope_note }}. Findings on a fragile device come only from what discovery{% if coverage.siem_configured %}, port listing and the SIEM's agent list{% else %} and port listing{% endif %} saw.</p>{% endif %}
 <p class="quiet">{{ kpis.addresses | plural("address", "addresses") }} answered, on {{ kpis.devices | plural("device") }}{% if kpis.agents.checked and coverage.siem_configured %}; {{ kpis.agents.addresses }} of them run an active SIEM agent{% endif %}.</p>
 <ul class="points">
 {% for point in summary_points %}<li>{{ point }}</li>
@@ -127,7 +131,7 @@ accepted for a date; an accepted finding is still listed.</p>
   {% if f.classified_with is defined and f.classified_with.scope_changed_since_approval %}<p class="note">Scope files changed since this run was approved; classification uses the current files.</p>{% endif %}
 </div>
 {% else %}
-<p class="empty">Nothing was found: no rule matched anything in this run.</p>
+<p class="empty">Nothing was found: no rule matched anything in this run{{ fragile_aside }}.</p>
 {% endfor %}
 {# One block, two lists: what this run's rules would have caught and what this site's exception
    lines would have annotated are the same kind of unknown, and a reader who came for the rules that
@@ -170,6 +174,7 @@ annotated is unknown:</p>
 <div class="tier"><span class="v">{{ vulns.tiers.possible.count }}</span><span class="l">Possible</span>{{ strip(vulns.tiers.possible.by_severity, vulns.tiers.possible.count) }}</div>
 <div class="tier"><span class="v">{% if vulns.ruled_out_recorded %}{{ vulns.tiers.ruled_out.count }}{% else %}–{% endif %}</span><span class="l">Ruled out{% if not vulns.ruled_out_recorded %}: not recorded (older run){% endif %}</span>{{ strip(vulns.tiers.ruled_out.by_severity, vulns.tiers.ruled_out.count) }}</div>
 </div>
+{% if kpis.fragile %}<p class="quiet">The {{ kpis.fragile }} fragile {{ "device was" if kpis.fragile == 1 else "devices were" }} left alone (port-listed only), so these counts may leave out {{ "its" if kpis.fragile == 1 else "their" }} CVEs.</p>{% endif %}
 <p class="quiet">Possible: listed apart and never counted, each with its reason (version banner only, distro-patched unverified, SSH client-side, disputed in NVD); a credentialed check confirms. Ruled out: other scanners report these; the distribution's own security data shows this build is fixed.</p>
 {% endif %}
 {% if vulns.shown %}
@@ -339,7 +344,8 @@ annotated is unknown:</p>
 <ul>
 <li>New devices: {{ changes.new | join(", ") if changes.new else "none" }}</li>
 <li>Devices no longer seen: {{ changes.gone | join(", ") if changes.gone else "none" }}</li>
-{% for c in changes.changes %}<li>{{ c.device }}: {{ c.opened | join(", ") if c.opened else "no port" }} opened, {{ c.closed | join(", ") if c.closed else "no port" }} closed{% for v in c.versions %}; {{ v }}{% endfor %}</li>
+{# B9 item 4: a port not seen open this run may be filtered or its host busy: never "closed" #}
+{% for c in changes.changes %}<li>{{ c.device }}: {% set parts = [] %}{% if c.opened %}{% set _ = parts.append((c.opened | join(", ")) ~ " newly seen open") %}{% endif %}{% if c.closed %}{% set _ = parts.append((c.closed | join(", ")) ~ " no longer seen open") %}{% endif %}{{ parts | join("; ") if parts else "no port change" }}{% for v in c.versions %}; {{ v }}{% endfor %}</li>
 {% endfor %}
 {% if changes.versions_unchecked %}<li>Version changes not checked, because the earlier run's version calls failed on them: {{ changes.versions_unchecked | join(", ") }}</li>{% endif %}
 {% if changes.agents %}<li>Agent coverage: {{ changes.agents.before }} agented before, {{ changes.agents.after }} now</li>{% endif %}
@@ -355,7 +361,7 @@ annotated is unknown:</p>
 {% for a in actions %}<tr><td><span class="badge b-{{ a.severity }}">{{ a.severity }}</span></td><td>{{ a.title }}</td><td>{{ a.action }}</td><td class="num">{% if a.agents is defined %}{{ a.agents | plural("agent") }}{% else %}{{ a.devices }}{% endif %}</td></tr>
 {% endfor %}</tbody>
 </table>
-{% if not actions %}<p class="empty">Nothing was found, so there is nothing to action.</p>{% endif %}
+{% if not actions %}<p class="empty">Nothing was found, so there is nothing to action{{ fragile_aside }}.</p>{% endif %}
 
 <h2>7 Methodology and scope</h2>
 <p>This scan is deterministic: the same scope, the same profile and the same tool versions run the
@@ -369,7 +375,7 @@ rather than left out.</p>
 <table class="grid">
 <thead><tr><th>Stage</th><th>State</th><th>What it recorded</th><th>Reason</th></tr></thead>
 <tbody>
-{% for st in method.stages %}<tr><td>{{ st.name }}</td><td>{{ st.state }}</td><td>{{ counts_cell(st.counts) }}</td><td>{{ st.reason or "—" }}</td></tr>
+{% for st in method.stages %}<tr><td>{{ st.name }}</td><td>{{ st.state }}{% if st.no_host %}: no host to check{% endif %}</td><td>{{ counts_cell(st.counts) }}</td><td>{{ st.reason or "—" }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if method.stage_times %}
@@ -412,7 +418,7 @@ time it took; a stage that took more than twice its estimate is flagged.</p>
 {% if method.pre_run_gaps is none %}
 <p>This run recorded no pre-run host check, so this report cannot say what the host lacked.</p>
 {% elif method.pre_run_gaps %}
-<p>This host was checked before the run and was found to lack: {{ method.pre_run_gaps | join("; ") }}. scan doctor --site {{ meta.site or "SITE" }} prints the fix for each of them.</p>
+<p>Before the run, a check of the scanning computer reported: {{ method.pre_run_gaps | join("; ") }}. scan doctor --site {{ meta.site or "SITE" }} prints the fix for each of them.</p>
 {% else %}
 <p>This host passed its pre-run check with no gaps.</p>
 {% endif %}
@@ -426,7 +432,7 @@ only, never probed for versions, SMB, web, TLS or SSH.</p>
 <p>{{ af.n_site }} host(s) on the site's fragile list and {{ af.n_auto }} host(s) the scanner judged
 fragile were discovered and port-listed only, never probed for versions, SMB, web, TLS or SSH. The
 scanner judges a host after port listing, from its open ports, its ping reply and, on the local
-network, its network card's maker. So discovery and port listing reached every live host first.
+network, its network card's maker. So discovery and port listing reached every live host that answered, before any host was judged fragile.
 {{ af.rate or "" }}</p>
 <p>This doesn't protect a device that can't take a port scan: put it on the site's fragile list
 first. {{ af.gaps }}{% if af.ping %} {{ af.ping }}{% endif %}</p>
@@ -539,7 +545,7 @@ run.json, so the build each tool ran as is not available here.</p>
 {% endfor %}</tbody>
 </table>
 {% else %}
-<p class="empty">Nothing was found: no open port answered with a product name, so no version is evidence.</p>
+<p class="empty">{% if "versions" in no_host_stages %}No host to check: no host reached the version step{{ fragile_aside }}.{% else %}Nothing was found: no open port answered with a product name, so no version is evidence.{% endif %}</p>
 {% endif %}
 
 <h2{% if appendix_web %} class="pb"{% endif %}>Appendix C — Web results</h2>
@@ -553,7 +559,7 @@ run.json, so the build each tool ran as is not available here.</p>
 {% endfor %}</tbody>
 </table>
 {% else %}
-<p class="empty">Nothing was found: no web template matched any device.</p>
+<p class="empty">{% if "web" in no_host_stages %}No host to check: no host reached the web step{{ fragile_aside }}.{% else %}Nothing was found: no web template matched any device.{% endif %}</p>
 {% endif %}
 
 <h2{% if appendix_smb.rows %} class="pb"{% endif %}>Appendix D — SMB fingerprint</h2>
@@ -565,7 +571,7 @@ run.json, so the build each tool ran as is not available here.</p>
 {% endfor %}</tbody>
 </table>
 {% elif appendix_smb.checked %}
-<p class="empty">Nothing was found: no host with 445/tcp open answered the SMB fingerprint.</p>
+<p class="empty">{% if "smb" in no_host_stages %}No host to check: no host reached the SMB step{{ fragile_aside }}.{% else %}Nothing was found: no host with 445/tcp open answered the SMB fingerprint.{% endif %}</p>
 {% else %}
 <p class="empty">SMB was not checked in this run: the smb stage did not run to the end (see the methodology).</p>
 {% endif %}
@@ -580,7 +586,7 @@ run.json, so the build each tool ran as is not available here.</p>
 {% endfor %}</tbody>
 </table>
 {% elif appendix_tls_ssh.tls_checked %}
-<p class="empty">Nothing was found: no TLS service offered a legacy protocol or showed a known weakness.</p>
+<p class="empty">{% if "tls" in no_host_stages %}No host to check: no host reached the TLS step{{ fragile_aside }}.{% else %}Nothing was found: no TLS service offered a legacy protocol or showed a known weakness.{% endif %}</p>
 {% else %}
 <p class="empty">TLS was not checked in this run: the tls stage did not run to the end (see the methodology).</p>
 {% endif %}
@@ -593,7 +599,7 @@ run.json, so the build each tool ran as is not available here.</p>
 {% endfor %}</tbody>
 </table>
 {% elif appendix_tls_ssh.ssh_checked %}
-<p class="empty">Nothing was found: no SSH service offered an algorithm ssh-audit fails.</p>
+<p class="empty">{% if "ssh" in no_host_stages %}No host to check: no host reached the SSH step{{ fragile_aside }}.{% else %}Nothing was found: no SSH service offered an algorithm ssh-audit fails.{% endif %}</p>
 {% else %}
 <p class="empty">SSH was not checked in this run: the ssh stage did not run to the end (see the methodology).</p>
 {% endif %}

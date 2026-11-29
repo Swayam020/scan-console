@@ -79,7 +79,7 @@ def test_the_scanner_s_basis_is_stated(tmp_path):
     text = method_text(build(tmp_path, auto={})[1])
     assert ("The scanner judges a host after port listing, from its open ports, its ping reply and, "
             "on the local network, its network card's maker. So discovery and port listing reached "
-            "every live host first.") in text
+            "every live host that answered, before any host was judged fragile.") in text   # B9 item 5
     assert "This doesn't protect a device that can't take a port scan: put it on the site's fragile list first." in text
 
 
