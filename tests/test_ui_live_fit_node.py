@@ -25,7 +25,10 @@ out.none = fitSearch(F, E, DX, ([f, e, dx]) => [f === 0.4 && dx === -0.32 ? 1 : 
 out.labels = fitSearch(F, E, DX, ([f, e]) => [0, e === 1.25 ? 1 : e === 1.5 ? 0 : 4]);   // at full size, the fewest names on plains
 out.budget = fitSearch(F, E, DX, () => [1, 0], 8);                               // never clear: stops after 8 calls
 let slow = 0;                                                                     // a slow machine: every score takes long; same pick
-out.slowSame = JSON.stringify(fitSearch(F, E, DX, ([f, e, dx]) => { const t = Date.now() + 2; while (Date.now() < t) slow += 1; return [f <= 0.7 && dx === 0.16 ? 0 : 1, e === 1.5 ? 0 : 2]; }, 1000)) === JSON.stringify(out.threshold);
+const thr = ([f, e, dx]) => [f <= 0.7 && dx === 0.16 ? 0 : 1, e === 1.5 ? 0 : 2];
+const fast20 = fitSearch(F, E, DX, thr, 20);                                      // a small count budget, fast scores
+const slow20 = fitSearch(F, E, DX, (at) => { const t = Date.now() + 2; while (Date.now() < t) slow += 1; return thr(at); }, 20);   // 2 ms each: 40 ms, far past any old 8 ms clock
+out.slowSame = slow20.calls === 20 && JSON.stringify(slow20) === JSON.stringify(fast20);
 console.log(JSON.stringify(out));
 """
 
@@ -47,4 +50,4 @@ def test_the_fit_picks_the_largest_clear_size_and_stops_at_its_budget(tmp_path):
     assert out["labels"]["at"] == [1, 1.5, 0]
     b = out["budget"]
     assert b["over"] and b["calls"] == 8 and len(b["at"]) == 3       # 8 calls: stops, still returns a placement
-    assert out["slowSame"] is True                                    # slow scores: the same placement as fast ones (no clock)
+    assert out["slowSame"] is True                                    # slow scores: exactly the same 20 calls and placement as fast ones (no clock)

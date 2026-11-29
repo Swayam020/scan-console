@@ -31,7 +31,7 @@ def test_lives_home_looks_down_a_little_and_every_other_page_keeps_the_frames_vi
     the only page with a camera) looks down HOME_TILT more. The Overview and Reset buttons go back to that home. The map and
     Internet-facing pass no camera: their home stays the frame's projection, prj0, exactly (rendered pixel-identical)."""
     scene = SCENE.read_text()
-    assert "const HOME_TILT = 0.27, FIT_WORK = 200;" in scene
+    assert "const HOME_TILT = 0.27, FIT_WORK = 600;" in scene
     assert "const homeT = opt.camera && opt.hoods ? HOME_TILT : 0, VW = { ...VIEWS, overview: { ...VIEWS.overview, tilt: homeT } };" in scene
     assert "const cam = { yaw: 0, tilt: homeT, k: 1, px: 0, pz: 0 };" in scene
     assert "if (homeT && ds.length) clearAtHome(ds, grow, keep);" in scene   # the plains are fitted as seen from that home
@@ -42,8 +42,10 @@ def test_lives_home_looks_down_a_little_and_every_other_page_keeps_the_frames_vi
     # bounded: one fit scores at most FIT_WORK plains, calls x networks (review MUST-1), counted and never timed so every machine
     # draws the same scan the same (ui-1's walk 29 Nov), and the outline tests run only where the boxes meet; the search itself is
     # run for real in test_ui_live_fit_node.py
-    assert "const HOME_TILT = 0.27, FIT_WORK = 200;" in scene and "fitSearch(F, E, DX, (at) => { put(at); return bad(); }, Math.max(1, Math.floor(FIT_WORK / ds.length)));" in fit
-    assert "performance.now" not in _body(scene, "export function fitSearch(", "export function createScene(")
+    assert "const HOME_TILT = 0.27, FIT_WORK = 600;" in scene and "fitSearch(F, E, DX, (at) => { put(at); return bad(); }, Math.max(1, Math.floor(FIT_WORK / ds.length)));" in fit
+    search = _body(scene, "export function fitSearch(", "export function createScene(")
+    assert "export function fitSearch(F, E, DX, score, budget = Infinity) {" in search   # no clock parameter
+    assert "performance.now" not in search and "Date.now" not in search and "now(" not in search
     assert "const near = (j, c) => rb[j] && meets(rb[j], c) && touches(rings[j], c);" in fit
     live = LIVE.read_text()
     assert "keep: cards, clear });" in live                                 # it keeps off the point-of-view buttons, the twin and the steps
