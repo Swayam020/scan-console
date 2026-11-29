@@ -292,10 +292,14 @@ def test_the_live_runs_naabu_map_survives_other_paths(tmp_path):
     live = tmp_path / "live"
     live.mkdir()
     (live / "naabu.log").write_text(json.dumps({"ip": f"{NET}1", "port": 80, "timestamp": at(1)}) + "\n")
+    key = str(live / "naabu.log")
+    livestep._NAABU.clear()
+    livestep.events(live, [dev(f"{NET}1")], T0)
+    memo = livestep._NAABU[key]              # NEXT 219: the same memo object must survive (a clear-all re-reads it as a new one)
     for i in range(livestep.NAABU_PATHS + 3):
         livestep.events(live, [dev(f"{NET}1")], T0)
         run = tmp_path / f"r{i}"
         run.mkdir()
         (run / "naabu.log").write_text(json.dumps({"ip": f"{NET}1", "port": 81, "timestamp": at(1)}) + "\n")
         livestep.events(run, [dev(f"{NET}1")], T0)
-    assert str(live / "naabu.log") in livestep._NAABU and len(livestep._NAABU) <= livestep.NAABU_PATHS
+    assert livestep._NAABU.get(key) is memo and len(livestep._NAABU) <= livestep.NAABU_PATHS
