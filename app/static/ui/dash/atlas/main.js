@@ -142,7 +142,7 @@ export function mount(el, feed, ctx) {
     // b9 S4/S5 (pen 29 Nov): a match with no score, or only possible matches (banner-only, disputed), is never "no known vulnerability"
     const nNoScore = all.filter((r) => r.level === 'unknown').length, nPossible = all.filter((r) => r.v?.possible?.length).length;   // review 2731ccad S2: any device with a possible row
     const loose = [nNoScore && `${fmt(nNoScore)} ${M.pl(nNoScore, 'device', 'devices')} with a match that has no score`, nPossible && `${fmt(nPossible)} ${M.pl(nPossible, 'device', 'devices')} with possible matches to check first`].filter(Boolean).join(', ');
-    const what = nNoScore && nPossible ? 'confirmed or likely vulnerability with a score, or a finding' : `${nNoScore ? 'scored' : nPossible ? 'confirmed or likely' : 'known'} vulnerability or finding`;   // review 2731ccad S3
+    const what = nNoScore && nPossible ? 'confirmed or likely vulnerability with a score, or a finding' : `${nNoScore ? 'scored' : nPossible ? 'confirmed or likely' : 'known'} vulnerability or finding`;   // review 2731ccad S3; NIT 1: none fully checked: the counts follow a full stop
     const checked = all.filter((r) => r.lit && r.status !== 'fragile'), withProblem = checked.filter((r) => by[r.level] != null);
     const fragFinding = all.filter((r) => r.status === 'fragile' && by[r.level] != null).length;
     const split = Object.keys(by).map((l) => [l, withProblem.filter((r) => r.level === l).length]).filter(([, k]) => k).map(([l, k]) => `${fmt(k)} ${LEVEL_WORD[l]}`).join(' · ');
@@ -154,7 +154,7 @@ export function mount(el, feed, ctx) {
     const head = !all.length || noDevs ? `${found}${s.phase.live && !halting && !noDevs ? ' · looking' : ''}.`
       : worst ? `Worst problem: ${LEVEL_WORD[worst]}, on ${fmt(by[worst])} ${M.pl(by[worst], 'device', 'devices')}${worstUnsure ? ` (${fmt(worstUnsure)} not confirmed)` : ''}${yet ? ' so far' : ''}.`
         : (yet ? 'No problem known yet.' : `${checked.length === all.length ? `No device has a ${what}`   // b9 honesty 10: never over devices not checked
-          : checked.length ? `No ${what} on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked` : `No ${what}; no device was fully checked`}${loose ? (checked.length ? `; ${loose}` : `. ${M.capFirst(loose)}`) : ''}.`);   // NIT 1: never two semicolons
+          : checked.length ? `No ${what} on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked` : `No ${what}; no device was fully checked`}${loose ? (checked.length ? `; ${loose}` : `. ${M.capFirst(loose)}`) : ''}.`);
     // B9 item 6: why they were left alone, from this run (model.fragileLine); no reasons in the feed: today's words
     const fragWhy = M.fragileLine(feed.meta.scope, all.filter((r) => r.status === 'fragile').map((r) => r.v));
     const num = (n, label, note) => `<div><b>${fmt(n)}</b><span>${label}</span>${note ? `<small>${note}</small>` : ''}</div>`;
