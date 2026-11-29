@@ -72,7 +72,8 @@ def test_k4_the_authorise_screens_carry_a_focusable_heading():
     assert '<h2 data-sc-head tabindex="-1">What you are agreeing to</h2>' in _fn(code, "askScreen")
     assert '<h2 data-sc-head tabindex="-1">What you are agreeing to</h2>' in _fn(code, "coverScreen")
     assert code.count("data-sc-head") == 5                          # the three headings + the one querySelector + N3's quiet test
-    assert "const quiet = html.includes('data-sc-head') && (shownId !== headFor || wasIn);" in code   # NEXT 179 N3
+    assert ("const quiet = !html.includes('class=\"sc-banner\"') && html.includes('data-sc-head') && (shownId !== headFor || wasIn);"
+            in code)                                                # NEXT 179 N3; a scope banner keeps the region polite (771c6c08 MUST-1)
 
 
 def test_k4_focus_goes_to_the_heading_and_never_to_a_call_button():
@@ -109,6 +110,9 @@ def test_k4_escape_is_cancel_and_no_key_fires_a_call():
 def test_next179_n3_the_polite_region_is_quiet_while_the_heading_takes_the_keyboard():
     code = _code(PAGE.read_text())
     draw = code[code.index("  function draw(st) {"):code.index("\n  }\n", code.index("  function draw(st) {"))]
-    off, inner, back = draw.index("if (quiet) body.setAttribute('aria-live', 'off');"), draw.index("body.innerHTML = html;"), \
-        draw.index("if (quiet) setTimeout(() => { if (!gone) body.setAttribute('aria-live', 'polite'); }, 300);")
-    assert off < inner < draw.index("head.focus();") < back           # quiet before the new screen lands, polite again after the focus
+    clear = draw.index("clearTimeout(liveTimer); liveTimer = 0;")
+    off, inner, back = draw.index("body.setAttribute('aria-live', quiet ? 'off' : 'polite');"), draw.index("body.innerHTML = html;"), \
+        draw.index("if (quiet) liveTimer = setTimeout(() => { liveTimer = 0; if (!gone) body.setAttribute('aria-live', 'polite'); }, 300);")
+    assert clear < off < inner < draw.index("head.focus();") < back   # every draw sets the region before its screen lands (SHOULD-1)
+    assert draw.count("aria-live") == 2                               # no other switch: the region is never left off past one window
+    assert "clearTimeout(liveTimer);" in code[code.index("return { destroy() {", code.index("  function draw(st) {")):]
