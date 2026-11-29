@@ -1592,6 +1592,9 @@ class ScanManager:
                 row = unreadable_row(run_dir)
             else:
                 row = asdict(state)
+                # SAFETY NEXT 205: the same read as status(): run.json says `running` only while we can see a live engine
+                if row["state"] == "running" and not self._engine_alive(run_dir.parent.name, run_dir.name, run_dir):
+                    row["state"] = "interrupted"
             row["site"], row["run_id"] = run_dir.parent.name, run_dir.name   # the path is the truth
             rows.append(row)
         rows.sort(key=lambda row: row["run_id"], reverse=True)

@@ -160,7 +160,7 @@ def test_progress_words_on_the_running_row():
             "`this step about ${p.step_pct}% (estimate)`;") in text   # one spelling, never "about 0 %" (demo walk B10)
     assert text.index("step_over") < text.index("step_pct")          # over its estimate: no figure
     loop = _between(app, "let estimated = false;", "const all = Object.values(stages);")
-    assert 'const mine = Boolean(stage) && stage.state === "running" && !estimated;' in loop
+    assert 'const mine = Boolean(shown) && shown.state === "running" && !estimated;' in loop   # NEXT 205: as patched (seen())
     assert 'est.textContent = mine ? progressText(status.progress) : "";' in loop
     html = RUN_HTML.read_text()
     assert '{%- if live %} <small class="step-est quiet"></small>{% endif %}' in html

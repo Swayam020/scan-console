@@ -127,8 +127,11 @@ def _stage_rows(status: dict) -> list[dict]:
     goes through views.counts_text so the row says "rule errors 2" and not "rule_errors 2" and
     keeps a zero that only means "nothing was lost" out."""
     rows = []
+    ended = status.get("state") not in ("running", "starting")
     for name, stage in (status.get("stages") or {}).items():
-        rows.append({"name": name, "state": stage.get("state") or "queued",
+        state = stage.get("state") or "queued"
+        # SAFETY NEXT 205: a dead engine writes no end, so an ended run can keep a `running` stage: never "Running" with the busy light
+        rows.append({"name": name, "state": "interrupted" if ended and state == "running" else state,
                      "reason": stage.get("reason") or "",
                      "counts": views.counts_text(stage.get("counts"))})
     return rows
