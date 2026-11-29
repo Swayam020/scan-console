@@ -57,7 +57,7 @@ const justLoaded = () => Date.now() - wiredAt < SETTLE_MS;
 // route only every 10 s, so its end (and the r3 MUST-1 hold below) came up to 10 s after the card said complete. readNow (the frame,
 // when the shown run's feed reads ended) asks for a read at once and, while the state route still reads live, every 2 s for up to
 // END_FOLLOW_MS. It only asks sooner: the hold, SETTLE_MS and the two-read release are publish()'s, unchanged
-const END_FOLLOW_MS = 30000;
+const END_FOLLOW_MS = 30000;   // shorter than post_grace (120 s): a state route still live after that falls back to the 10 s reads, as before
 let feedEndedAt = -Infinity;
 const endFollow = () => LIVE_PH.includes(lastPhase) && Date.now() - feedEndedAt < END_FOLLOW_MS;
 const shows = (sel) => [...document.querySelectorAll(sel)].some((l) => !l.hidden);

@@ -399,11 +399,11 @@ def test_the_page_exports_and_polls_as_the_brief_says():
     for sig in ("export function wireButton(btn, ctx)", "export function mount(host, ctx)", "export function scanningCard(st)"):
         assert sig in page, sig
     refresh = _function_body(page, "refresh")
-    assert "st?.phase === 'starting' ? 1000 : lastFailed || stopHeld() || justLoaded() ? 2000 : st?.phase === 'running' ? 10000 : 0" in refresh
+    assert "st?.phase === 'starting' ? 1000 : lastFailed || stopHeld() || justLoaded() || endFollow() ? 2000 : st?.phase === 'running' ? 10000 : 0" in refresh   # item 6: endFollow only picks 2 s sooner
     # off the page the button and the dashboard card keep reading while starting too, so leaving #/scan or a reload
     # during starting still finds the run (spec §5.3)
     rb = _function_body(page, "readButton")
-    assert "const ms = !ok ? 5000 : lastFailed || stopHeld() || justLoaded() ? 2000 : lastPhase === 'starting' || lastPhase === 'running' ? 10000 : 0;" in rb
+    assert "const ms = !ok ? 5000 : lastFailed || stopHeld() || justLoaded() || endFollow() ? 2000 : lastPhase === 'starting' || lastPhase === 'running' ? 10000 : 0;" in rb
     assert "if (my !== btnSeq || page) return;" in rb and "if (ms) btnTimer = setTimeout(readButton, ms);" in rb
     # r3; ui-1 item 1: "Checking…" until the first read, the start word a constant; A1 / B7: off while starting or a proposal is open
     assert ("topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping || !ready || unread ? holdWord() : running ? 'Scan running'\n"

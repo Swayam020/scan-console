@@ -4,8 +4,9 @@ hold that follows it (SETTLE_MS), came up to 10 s after the card said "Scan comp
 when the shown run's feed reads ended: one read at once, then every 2 s while the state route still reads live (END_FOLLOW_MS).
 
 The pen's conditions, pinned here:
-(a) readNow only asks for a read sooner: SETTLE_MS, every hold condition, cleanSince and the two-read release are byte-identical
-    to c43a6cd8 (static pins below); run in node: feed ended -> readNow -> hold('check') -> no release before SETTLE_MS, and a
+(a) readNow only asks for a read sooner: SETTLE_MS, the hold and release lines of publish(), cleanSince and the two-read release are
+    byte-identical to the base b969c5a8 (= c43a6cd8 for page.js; static pins below; the A3 early release and the stop lines are pinned in
+    test_ui_b1_scan_static.py / test_ui_scan_fixes_static.py); run in node: feed ended -> readNow -> hold('check') -> no release before SETTLE_MS, and a
     stop_failed read during the settle still holds.
 (b) readNow with no button wired does nothing (no read, no timer); repeated readNow calls never start a second timer loop.
 (c) the held button's title is exactly "Making sure the last scan has fully stopped"; its label stays "Checking…".
@@ -82,7 +83,7 @@ def _cases():
         # the button reads at 0, 2, 4 (justLoaded), then every 10 s while running (14, 24, ...); the run ends at t=15, just after a
         # read; the frame's feed sees it at once and calls readNow
         "readNow at the feed's end": {"start": RUNNING, "steps": [{"at": 15, "state": ENDED, "readNow": 1}] + [{"at": 15 + g["at"]} for g in GRID]},
-        # the same end with no readNow (c43a6cd8's behaviour): the button learns it at its next 10 s read (t=24)
+        # the same end with no readNow (the base b969c5a8's behaviour): the button learns it at its next 10 s read (t=24)
         "no readNow": {"start": RUNNING, "steps": [{"at": 15, "state": ENDED}] + [{"at": 15 + g["at"]} for g in GRID]},
         # a stop that did not confirm lands during the settle: still held, and it says so
         "stop_failed during the settle": {"start": RUNNING, "steps": [{"at": 15, "state": ENDED, "readNow": 1}, {"at": 17, "state": FAILED}]
@@ -176,7 +177,7 @@ def test_readnow_with_no_button_reads_nothing_and_sets_no_timer(runs):
 
 def test_static_the_hold_and_release_are_unchanged_and_readnow_only_reads_sooner():
     js = PAGE.read_text()
-    # (a) byte-identical to c43a6cd8
+    # (a) byte-identical to the base b969c5a8 (page.js as at c43a6cd8)
     for line in ("const SETTLE_MS = 4000;",
                  "const quietLoad = () => justLoaded() && (lastPhase === 'idle' || (lastPhase === 'answered' && !lastAsk)) && !firstRun();",
                  "const stopHeld = () => lastStopping || stopSeen || domStopping() || quietLoad();",
