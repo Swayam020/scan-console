@@ -37,7 +37,7 @@ const ALIVE_MS = 1000 / 24, CAM_MS = 1000 / 30, NEAR = 40;   // frame budgets (p
 // Live's home (A Neighbourhoods, pen ruling 28 Nov, toward frame A that Swayam picked): looking down a little more than the frame's
 // own view, so a pool's lights read apart; the map and Internet-facing keep the frame's view (no camera: prj0 exactly)
 const HOME_TILT = 0.27, FIT_WORK = 600;                 // FIT_WORK: the most plains one fit may score, calls x networks (review MUST-1: 16 networks took up to
-// 1 s): one network needs about 54 calls, up to three networks about 190 each, so they finish; 16 networks get 37 calls). Counted, never timed: an 8 ms clock gave a slow or busy machine a different picture of the same scan (full size over the
+// 1 s): one network needs at most 63 calls, up to three networks at most 189 each, so they finish; 16 networks get 37 calls). Counted, never timed: an 8 ms clock gave a slow or busy machine a different picture of the same scan (full size over the
 // cards, or the smallest size with a pool's name left out; ui-1's walk 29 Nov), so the same scan now draws the same everywhere
 const TILT = [-0.08, 1.35], ZOOM = [0.35, 1.8], PAN = 900;   // the camera's reach: from a little under the frame's angle to nearly top-down
 const VIEWS = { overview: { yaw: 0, tilt: 0, k: 1 }, low: { yaw: 0.42, tilt: -0.06, k: 0.85 }, top: { yaw: 0, tilt: 1.32, k: 1.05 } };
