@@ -26,7 +26,9 @@ def kit(tmp_path, monkeypatch):
 
     monkeypatch.setattr(render_kit.uvicorn, "Server", StubServer)
     import conftest                                                         # review 3314cbbc NIT: the suite's guard is already
-    monkeypatch.setattr(conftest, "_fakes_only_install", lambda mp: None)  # in force; main() would stack one more, never undone
+    guards = []                                                             # in force; main() would stack one more, never undone:
+    monkeypatch.setattr(conftest, "_fakes_only_install", guards.append)     # recorded, so the call itself stays pinned
+    monkeypatch.setattr(render_kit, "guards", guards, raising=False)
     registered = []
     monkeypatch.setattr(atexit, "register", lambda fn, *a, **k: registered.append((fn, a)))
     return render_kit, tmp_path, served, registered
@@ -44,6 +46,7 @@ def test_a_normal_stop_removes_the_kits_root(kit, capsys):
     out = capsys.readouterr().out
     assert "render kit: root " in out and "removed" in out
     assert len(registered) == 1 and registered[0][0] is render_kit.remove_root   # the exit path is registered too
+    assert len(render_kit.guards) == 1          # re-review 11ed6a05 NIT-1: main() still installs the fakes-only guard, once
 
 
 def test_keep_root_keeps_it(kit):
