@@ -278,3 +278,51 @@ def test_the_two_ssh_cases_count_nothing_critical_or_high_from_a_banner():
     counted = {k: n for k, n in ubuntu_case.items() if k.startswith("confirmed ")}
     assert counted == {"confirmed high": 1, "confirmed medium": 1}          # the two sshd flaws
     assert ubuntu_case["possible critical (SSH client-side only)"] == 1      # CVE-2026-60002
+
+
+# --- critical-reviewer round 1 (29 Nov): V7 KEV first, V4 warning shown, V1 review done, V9 parity --
+
+def test_a_known_exploited_unverified_group_leads_a_plain_banner_only_one():
+    """A KEV row the distro most likely patched still leads every non-KEV group (as on main)."""
+    plain = {"device": "192.0.2.5", "port": 22, "cve": SERVER, "cvss": 9.0, "kev": False,
+             "confidence": "banner", "status": BANNER_ONLY, "source": "nvd"}
+    kev_unv = {**plain, "cve": PLAIN_OLD, "cvss": 4.3, "kev": True, "status": UNVERIFIED,
+               "source": "oval"}
+    device = {"id": "192.0.2.5", "ports": [{"port": 22, "product": "OpenSSH 8.7"}]}
+    v = vulns_context([plain, kev_unv], [device], stage=None, ruled_out=[])
+    groups = v["appendix_unverified"]["rows"]
+    assert [g["reason"] for g in groups] == [POSSIBLE_REASONS["unverified"], POSSIBLE_REASONS["banner_only"]]
+    assert v["possible_kev"] == 1
+    from scanengine.report_vulns import summary_point
+    assert "1 of them known exploited: check those first" in summary_point(v)
+
+
+def test_the_console_sorts_a_known_exploited_possible_row_first_too():
+    js = (Path(__file__).resolve().parents[1] / "app" / "static" / "ui" / "catalog.js").read_text()
+    assert "(!!b.kev - !!a.kev) || (POSSIBLE_ORDER.indexOf(possibleWhy(a))" in js
+
+
+def test_a_counted_kev_row_with_a_warning_shows_it_in_the_report_host_table(store):
+    from scanengine.report_vulns import vulns_context as ctx_of
+    rows = [f.to_json() for f in analyse_vulns([ubuntu()], store)]
+    device = {"id": "192.0.2.4", "ports": [{"port": 22, "product": "OpenSSH 9.6p1"}]}
+    v = ctx_of(rows, [device], stage=None, ruled_out=[])
+    shown = {r["cve"]: r for h in v["hosts"]["rows"] for s in h["services"] for r in s["rows"]}
+    assert shown[CLIENT_KEV]["warning"] == WARN_NOT_SERVER
+    assert shown[KEV_DISPUTED]["warning"] == WARN_DISPUTED and shown[SERVER]["warning"] is None
+    tpl = (Path(__file__).resolve().parents[1] / "scanengine" / "templates" / "report.html").read_text()
+    assert '{% if r.warning %}<br><span class="quiet">{{ r.warning }}</span>{% endif %}' in tpl
+
+
+def test_a_pending_review_is_a_load_error(tmp_path):
+    bad = tmp_path / "not_server.yml"
+    bad.write_text("entries:\n  - {cve: CVE-2026-60002, component: ssh, source: x, review: pending}\n")
+    with pytest.raises(ValueError, match="needs a component, a source and a review"):
+        accuracy.not_server_ids(bad)
+
+
+def test_the_console_short_reasons_match_the_report():
+    from scanengine.report_vulns import POSSIBLE_SHORT
+    js = (Path(__file__).resolve().parents[1] / "app" / "static" / "ui" / "catalog.js").read_text()
+    for code, words in POSSIBLE_SHORT.items():
+        assert f"{code}: '{words}'" in js, code

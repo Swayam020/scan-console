@@ -34,14 +34,15 @@ _CVE_RE = re.compile(r"\ACVE-\d{4}-\d{4,}\Z")
 
 @lru_cache(maxsize=None)
 def not_server_ids(path: Path = NOT_SERVER_FILE) -> frozenset[str]:
-    """The reviewed list's CVE ids. An entry without a source or a review field is a load error:
-    the file's own rule is that every entry carries both."""
+    """The reviewed list's CVE ids. An entry without a component, a source or a done review (a
+    review that still reads "pending" is none) is a load error: the file's own rule."""
     doc = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     ids = []
     for i, e in enumerate(doc.get("entries") or []):
         if not isinstance(e, dict) or not _CVE_RE.match(str(e.get("cve") or "")):
             raise ValueError(f"{path}: entry {i}: no CVE id")
-        if not e.get("source") or not e.get("review") or not e.get("component"):
+        if (not e.get("source") or not e.get("component")
+                or str(e.get("review") or "").strip().lower() in ("", "pending")):
             raise ValueError(f"{path}: {e['cve']}: every entry needs a component, a source "
                              f"and a review")
         ids.append(e["cve"])

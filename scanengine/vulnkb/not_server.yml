@@ -4,7 +4,8 @@
 # It is listed apart as "affects the SSH client programs, not this server", never deleted.
 #
 # Rules for this file (pen 29 Nov, VULN-ACCURACY-29N condition (a)):
-# - every entry needs a source (the NVD description words that name the component) and a review;
+# - every entry needs a source (the NVD description words that name the component) and a review
+#   that says who checked it and what ("pending" is refused at load);
 #   the critical-reviewer checks EACH entry against its NVD text and the OpenSSH release note;
 # - an entry whose component is unclear stays OUT (e.g. CVE-2023-48795 Terrapin: a protocol flaw
 #   on both ends; CVE-2026-35387 / -106582 / -106585: "sshd and ssh" or both sides);
@@ -14,27 +15,27 @@
 source: "NVD CVE description (the local KB's cves.description), plus the OpenSSH release notes"
 entries:
   # seed list (handover 29 Nov, pen-approved candidates)
-  - {cve: CVE-2026-60002, component: ssh, source: "ssh in OpenSSH before 10.4 ... (This outcome occurs only on the client side.)", review: pending}
-  - {cve: CVE-2026-35385, component: scp, source: "a file downloaded by scp may be installed setuid or setgid ... with -O (legacy scp protocol)", review: pending}
-  - {cve: CVE-2026-73281, component: ssh-agent, source: "In ssh-agent in OpenSSH before 10.5, some operations can occur remotely", review: pending}
-  - {cve: CVE-2023-51384, component: ssh-agent, source: "In ssh-agent in OpenSSH before 9.6, certain destination constraints can be incompletely applied", review: pending}
-  - {cve: CVE-2023-38408, component: ssh-agent, source: "The PKCS#11 feature in ssh-agent in OpenSSH before 9.3p2 ... if an agent is forwarded to an attacker-controlled system", review: pending}
-  - {cve: CVE-2023-28531, component: ssh-add, source: "ssh-add in OpenSSH before 9.3 adds smartcard keys to ssh-agent without the intended per-hop destination constraints", review: pending}
-  - {cve: CVE-2021-28041, component: ssh-agent, source: "ssh-agent in OpenSSH before 8.5 has a double free", review: pending}
-  - {cve: CVE-2020-14145, component: ssh, source: "The client side in OpenSSH 5.7 through 8.4 has an Observable Discrepancy", review: pending}
-  - {cve: CVE-2020-12062, component: scp, source: "The scp client in OpenSSH 8.2 incorrectly sends duplicate responses to the server", review: pending}
-  - {cve: CVE-2019-6111, component: scp, source: "A malicious scp server (or Man-in-The-Middle attacker) can overwrite arbitrary files in the scp client target directory", review: pending}
-  - {cve: CVE-2018-20685, component: scp, source: "scp.c in the scp client allows remote SSH servers to bypass intended access restrictions", review: pending}
-  - {cve: CVE-2016-10009, component: ssh-agent, source: "Untrusted search path vulnerability in ssh-agent.c in ssh-agent in OpenSSH before 7.4", review: pending}
-  - {cve: CVE-2004-0175, component: scp, source: "Directory traversal vulnerability in scp for OpenSSH before 3.4p1 allows remote malicious servers to overwrite arbitrary files", review: pending}
-  - {cve: CVE-2000-1169, component: ssh, source: "OpenSSH SSH client before 2.3.0 does not properly disable X11 or agent forwarding", review: pending}
+  - {cve: CVE-2026-60002, component: ssh, source: "ssh in OpenSSH before 10.4 ... (This outcome occurs only on the client side.)", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only; OpenSSH release note not yet checked"}
+  - {cve: CVE-2026-35385, component: scp, source: "a file downloaded by scp may be installed setuid or setgid ... with -O (legacy scp protocol)", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only; OpenSSH release note not yet checked"}
+  - {cve: CVE-2026-73281, component: ssh-agent, source: "In ssh-agent in OpenSSH before 10.5, some operations can occur remotely", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only; OpenSSH release note not yet checked"}
+  - {cve: CVE-2023-51384, component: ssh-agent, source: "In ssh-agent in OpenSSH before 9.6, certain destination constraints can be incompletely applied", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only; OpenSSH release note not yet checked"}
+  - {cve: CVE-2023-38408, component: ssh-agent, source: "The PKCS#11 feature in ssh-agent in OpenSSH before 9.3p2 ... if an agent is forwarded to an attacker-controlled system", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only; OpenSSH release note not yet checked"}
+  - {cve: CVE-2023-28531, component: ssh-add, source: "ssh-add in OpenSSH before 9.3 adds smartcard keys to ssh-agent without the intended per-hop destination constraints", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only; OpenSSH release note not yet checked"}
+  - {cve: CVE-2021-28041, component: ssh-agent, source: "ssh-agent in OpenSSH before 8.5 has a double free", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only; OpenSSH release note not yet checked"}
+  - {cve: CVE-2020-14145, component: ssh, source: "The client side in OpenSSH 5.7 through 8.4 has an Observable Discrepancy", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only; OpenSSH release note not yet checked"}
+  - {cve: CVE-2020-12062, component: scp, source: "The scp client in OpenSSH 8.2 incorrectly sends duplicate responses to the server", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only; OpenSSH release note not yet checked"}
+  - {cve: CVE-2019-6111, component: scp, source: "A malicious scp server (or Man-in-The-Middle attacker) can overwrite arbitrary files in the scp client target directory", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only; OpenSSH release note not yet checked"}
+  - {cve: CVE-2018-20685, component: scp, source: "scp.c in the scp client allows remote SSH servers to bypass intended access restrictions", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only; OpenSSH release note not yet checked"}
+  - {cve: CVE-2016-10009, component: ssh-agent, source: "Untrusted search path vulnerability in ssh-agent.c in ssh-agent in OpenSSH before 7.4", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only; OpenSSH release note not yet checked"}
+  - {cve: CVE-2004-0175, component: scp, source: "Directory traversal vulnerability in scp for OpenSSH before 3.4p1 allows remote malicious servers to overwrite arbitrary files", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only; OpenSSH release note not yet checked"}
+  - {cve: CVE-2000-1169, component: ssh, source: "OpenSSH SSH client before 2.3.0 does not properly disable X11 or agent forwarding", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only; OpenSSH release note not yet checked"}
   # added by ui-4 29 Nov from the two real cases' KB text (each names only a client program)
-  - {cve: CVE-2026-106583, component: ssh, source: "In ssh in OpenSSH before 10.6, a $ or \\ character can occur in a command-line username, leading to injection.", review: pending}
-  - {cve: CVE-2026-106552, component: sftp, source: "In sftp in OpenSSH before 10.6, a server can trigger directory traversal ... during a recursive copy operation.", review: pending}
-  - {cve: CVE-2026-73282, component: ssh, source: "In ssh in OpenSSH before 10.5, a use-after-free for realloc data can occur if a certain pair of remote-forwarding operations are concurrent.", review: pending}
-  - {cve: CVE-2026-59995, component: sftp, source: "sftp in OpenSSH before 10.4 does not properly constrain the location of downloaded files ... with an attacker-controlled server.", review: pending}
-  - {cve: CVE-2026-59996, component: scp, source: "scp in OpenSSH before 10.4 may place a file in the parent directory of an intended directory", review: pending}
-  - {cve: CVE-2026-106584, component: ssh-keygen, source: "In ssh-keygen in OpenSSH before 10.6, certificates could have incorrect expiration times", review: pending}
-  - {cve: CVE-2023-51385, component: ssh, source: "In ssh in OpenSSH before 9.6, OS command injection might occur if a user name or host name has shell metacharacters", review: pending}
-  - {cve: CVE-2025-26465, component: ssh, source: "when the VerifyHostKeyDNS option is enabled ... a malicious machine impersonating a legit server ... exhaust the client's memory", review: pending}
-  - {cve: CVE-2021-36368, component: ssh, source: "If a client is using public-key authentication with agent forwarding ... the user cannot determine whether FIDO authentication", review: pending}
+  - {cve: CVE-2026-106583, component: ssh, source: "In ssh in OpenSSH before 10.6, a $ or \\ character can occur in a command-line username, leading to injection.", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only; OpenSSH release note not yet checked"}
+  - {cve: CVE-2026-106552, component: sftp, source: "In sftp in OpenSSH before 10.6, a server can trigger directory traversal ... during a recursive copy operation.", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only; OpenSSH release note not yet checked"}
+  - {cve: CVE-2026-73282, component: ssh, source: "In ssh in OpenSSH before 10.5, a use-after-free for realloc data can occur if a certain pair of remote-forwarding operations are concurrent.", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only, medium confidence: release note to check first; OpenSSH release note not yet checked"}
+  - {cve: CVE-2026-59995, component: sftp, source: "sftp in OpenSSH before 10.4 does not properly constrain the location of downloaded files ... with an attacker-controlled server.", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only; OpenSSH release note not yet checked"}
+  - {cve: CVE-2026-59996, component: scp, source: "scp in OpenSSH before 10.4 may place a file in the parent directory of an intended directory", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only; OpenSSH release note not yet checked"}
+  - {cve: CVE-2026-106584, component: ssh-keygen, source: "In ssh-keygen in OpenSSH before 10.6, certificates could have incorrect expiration times", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only, medium confidence: release note to check first; OpenSSH release note not yet checked"}
+  - {cve: CVE-2023-51385, component: ssh, source: "In ssh in OpenSSH before 9.6, OS command injection might occur if a user name or host name has shell metacharacters", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only; OpenSSH release note not yet checked"}
+  - {cve: CVE-2025-26465, component: ssh, source: "A vulnerability was found in OpenSSH when the VerifyHostKeyDNS option is enabled. A machine-in-the-middle attack can be performed by a malicious machine impersonating a legit server. ... the attacker needs to manage to exhaust the client's memory resource first", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only; OpenSSH release note not yet checked"}
+  - {cve: CVE-2021-36368, component: ssh, source: "If a client is using public-key authentication with agent forwarding ... the user cannot determine whether FIDO authentication", review: "critical-reviewer 29 Nov (opus medium): NVD text checked, client only; OpenSSH release note not yet checked"}

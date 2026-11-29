@@ -315,7 +315,9 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
         for (dev, port_, product, why), group in grouped.items():
             kev = sorted({str(r.get("cve")) for r in group if r.get("kev")})
             top = _max(r.get("cvss") for r in group)
-            order = (REASON_ORDER.index(why), -len(kev), -_score(top), min(place(r) for r in group),
+            # a group holding a known-exploited CVE leads whatever its reason (as on main), then
+            # the reason order (critical-reviewer V7, 29 Nov)
+            order = (0 if kev else 1, REASON_ORDER.index(why), -len(kev), -_score(top), min(place(r) for r in group),
                      (str(dev), port_ or 0, str(product)))
             by_score = sorted(group, key=lambda r: (-_score(r.get("cvss")), str(r.get("cve"))))
             row = {"id": dev, "name": name(dev), "port": port_, "product": product,
@@ -334,7 +336,10 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
                     str(r.get("cve")))
         return [{"cve": r.get("cve"), "cvss": r.get("cvss"),
                  "cvss_label": cvss_label(r.get("cvss")), "kev": bool(r.get("kev")),
-                 "epss": r.get("epss"), "tier": tier(r)} for r in sorted(rs, key=order)]
+                 "epss": r.get("epss"), "tier": tier(r),
+                 # a KEV row the not-on-server or disputed rule would have set apart stays counted,
+                 # with this warning beside it (model.WARN_NOT_SERVER / WARN_DISPUTED)
+                 "warning": r.get("warning")} for r in sorted(rs, key=order)]
 
     def cap_rows(services) -> int:
         """Keep a host's HOST_ROW_CAP most important table rows across its services, in
@@ -427,7 +432,8 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
 
     return {"status": status, "note": stage.reason if stage is not None else None,
             "total": len(rows), "shown": totals["matches"], "totals": totals,
-            "unverified": totals["possible"], "kb_as_of": kb_as_of,
+            "unverified": totals["possible"], "possible_kev": totals["possible_kev"],
+            "kb_as_of": kb_as_of,
             # why each possible row is apart (VULN-ACCURACY-29N); the console counts the same
             # codes off the rows (catalog.js possibleWhy), so the LAN totals keep their keys
             "possible_by_reason": possible_by_reason(rows),
@@ -484,4 +490,8 @@ def summary_point(v: dict | None) -> str | None:
         parts = [f"{why[k]} {POSSIBLE_SHORT[k]}" for k in REASON_ORDER if why.get(k)]
         if parts:
             text += f" ({'; '.join(parts)})"
+        # every known-exploited possible row is named, also one the distro most likely patched
+        # (critical-reviewer V7); when the split above already names them all, once is enough
+        if (v.get("possible_kev") or 0) > why.get("kev_banner_only", 0):
+            text += f"; {v['possible_kev']} of them known exploited: check those first"
     return text

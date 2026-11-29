@@ -232,7 +232,7 @@ annotated is unknown:</p>
 <table class="grid">
 <thead><tr><th>CVE</th><th>CVSS</th><th title="Known exploited">Kev</th><th>EPSS</th><th>Tier</th></tr></thead>
 <tbody>
-{% for r in s.rows %}<tr><td>{{ r.cve }}</td><td class="num">{{ r.cvss_label }}</td><td>{{ "yes" if r.kev else "no" }}</td><td class="num">{{ "%.2f"|format(r.epss) if r.epss is not none else "n/a" }}</td><td>{{ r.tier | capitalize }}</td></tr>
+{% for r in s.rows %}<tr><td>{{ r.cve }}{% if r.warning %}<br><span class="quiet">{{ r.warning }}</span>{% endif %}</td><td class="num">{{ r.cvss_label }}</td><td>{{ "yes" if r.kev else "no" }}</td><td class="num">{{ "%.2f"|format(r.epss) if r.epss is not none else "n/a" }}</td><td>{{ r.tier | capitalize }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% endif %}

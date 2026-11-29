@@ -184,8 +184,7 @@ def test_the_likely_query_keeps_no_row_now_a_banner_is_possible(tmp_path, monkey
     page and never an error."""
     resp = _get(tmp_path, monkeypatch, f"{host_url(WEB)}?tier=likely")
     assert resp.status_code == 200 and 'id="cve-filter"' in resp.text
-    assert "CVE-2026-2003" not in resp.text.split('id="cve-filter"', 1)[1].split("</table>")[0] \
-        or 'data-tier="likely"' not in resp.text
+    assert 'data-tier="likely"' not in resp.text            # critical-reviewer V11: no likely row
 
 
 def _figures(body: str) -> dict:

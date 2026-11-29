@@ -35,7 +35,8 @@ export function possibleWhy(row) {
   return row.kev ? 'kev_banner_only' : 'banner_only';
 }
 /** Possible rows in the order they are listed: known exploited banner-only first, then by reason. */
-export const possibleSort = (rows) => [...rows].sort((a, b) => POSSIBLE_ORDER.indexOf(possibleWhy(a)) - POSSIBLE_ORDER.indexOf(possibleWhy(b)));
+// a known-exploited row leads whatever its reason, then the reason order (report_vulns.unverified_groups)
+export const possibleSort = (rows) => [...rows].sort((a, b) => (!!b.kev - !!a.kev) || (POSSIBLE_ORDER.indexOf(possibleWhy(a)) - POSSIBLE_ORDER.indexOf(possibleWhy(b))));
 /** "2 known exploited, version banner only; 30 version banner only": how many possible rows sit apart, per reason. */
 export function possibleSplit(rows) {
   const n = {}; for (const r of rows) { const k = possibleWhy(r); if (k) n[k] = (n[k] || 0) + 1; }
