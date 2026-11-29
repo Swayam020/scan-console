@@ -301,7 +301,7 @@ annotated is unknown:</p>
 <tbody>
 {% for a in coverage.alerts %}<tr><td>{{ a.rule }}</td><td>{{ a.level }}</td><td>{{ a.description }}</td><td>{{ a.agent }}</td><td class="num">{{ a.count }}</td></tr>
 {% endfor %}</tbody></table>
-{% else %}
+{% elif kpis.alerts_from_scan is none %}{# review 721b5e57: "not checked" only with no count; a count with no rows (0 when the SIEM saw nothing) is the count line alone #}
 <p>SIEM alerts were not checked in this run, so this report says nothing about whether the SIEM saw the scan.</p>
 {% endif %}
 {% endif %}

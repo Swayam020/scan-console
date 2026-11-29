@@ -390,3 +390,18 @@ def test_the_contents_list_names_the_annex_but_no_file_the_reader_may_not_open(p
     assert '<li id="toc-annex">Technical annex (A–I): held by the team that ran the scan</li>' in page
     assert "annex.pdf" not in page and "annex.html" not in page
     assert not re.search(r'href="[^"#]*annex', page)
+
+
+@pytest.mark.parametrize("count, rows, line, not_checked", [
+    (0, [], "<p><b>0</b> SIEM alerts about this scan</p>", False),     # the search ran and the SIEM saw nothing
+    (7, None, "<p><b>7</b> SIEM alerts about this scan</p>", False),   # a count with no rows kept
+    (None, [], None, True),                                            # never searched
+])
+def test_page_7_never_says_a_count_and_not_checked_together(ctx, count, rows, line, not_checked):
+    """Review 721b5e57 MUST: "not checked" only when there is no count (stages/wazuh.py writes 0 and [] when the alert
+    search ran and found nothing)."""
+    page = _section(render_main(dict(ctx, kpis=dict(ctx["kpis"], alerts_from_scan=count),
+                                     coverage=dict(ctx["coverage"], alerts=rows))), "changes")
+    assert ("SIEM alerts were not checked" in page) is not_checked
+    assert (line in page) if line else ("SIEM alerts about this scan" not in page)
+    assert "<th>Events</th>" not in page
