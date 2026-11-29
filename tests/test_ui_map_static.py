@@ -51,7 +51,7 @@ def test_an_unchecked_area_never_reads_zero_on_the_map():
     assert "let n = noDevs ? null : all.filter(c.test).length" in page and "n == null ? '—' : fmt(n)" in page
     assert "'Devices: not checked in this scan.'" in page
     assert "noDevs ? (halting || checking ? 'Not checked yet' : 'Not checked in this scan') : halting || checking ? 'None found yet in this scan.' : 'None found'" in page
-    assert "Not checked: ${esc(whyNot(ctx, M, s))}." in page          # NEXT 162: never "ended" under a Stop out or before the first read
+    assert "Not checked: ${esc(whyNot(ctx, M.forDevice(M, v), s))}." in page          # 3b: forDevice keeps whyNot; NEXT 162: never "ended" under a Stop out or before the first read
     assert "M.portsChecked(s) ?" in page and "'open ports not checked'" in page
 
 

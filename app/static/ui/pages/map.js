@@ -150,7 +150,7 @@ export function mount(host, feed, ctx) {
     const unsure = {}; for (const r of all) if (r.lit && M.LEVELS.includes(r.level) && !r.sure) unsure[r.level] = (unsure[r.level] || 0) + 1;   // said as such (T07 review MUST-2)
     // B9 item 6: why the fragile ones were left alone, from this run (model.fragileLine), under their row
     const fragWhy = by.fragile ? M.fragileLine(feed.meta.scope, all.filter((r) => r.status === 'fragile').map((r) => r.v)) : null;
-    set(el.list, LIST.filter((x) => by[x.k]).map((x) => `<li><span class="mp-lab"><span class="mp-k ${x.k}">${esc(x.label)}</span>${x.k === 'none' ? `<span class="mp-unsure mp-q">(we cannot see inside ${by.none === 1 ? 'the device' : 'these devices'})</span>` : ''}</span><b class="mono">${fmt(by[x.k])}${unsure[x.k] ? `<span class="mp-unsure"> · ${fmt(unsure[x.k])} not confirmed</span>` : ''}</b>${x.k === 'fragile' && fragWhy ? `<small class="mp-why">${esc(fragWhy)}</small>` : ''}</li>`).join('')
+    set(el.list, LIST.filter((x) => by[x.k]).map((x) => `<li><span class="mp-lab"><span class="mp-k ${x.k}">${esc(x.label)}</span>${x.k === 'none' ? `<span class="mp-unsure mp-q">(we cannot see inside ${by.none === 1 ? 'the device' : 'these devices'})</span>` : x.k === 'not-checked' && M.matchingRan(feed.state) ? `<span class="mp-unsure mp-q">(${esc(M.noVersionWhy(feed.state))})</span>` : ''}</span><b class="mono">${fmt(by[x.k])}${unsure[x.k] ? `<span class="mp-unsure"> · ${fmt(unsure[x.k])} not confirmed</span>` : ''}</b>${x.k === 'fragile' && fragWhy ? `<small class="mp-why">${esc(fragWhy)}</small>` : ''}</li>`).join('')
       || `<li class="none">${noDevs ? (halting ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : feed.state.phase.live || halting ? 'No devices yet.' : 'No devices found.'}</li>`);
     const note = ['Taller light = worse problem.'];
     if (all.some((r) => r.inet)) note.push('Gold line = a device on a public address you approved.');
@@ -173,7 +173,7 @@ export function mount(host, feed, ctx) {
     const where = r.d.n.cidr || r.d.n.label;
     const sys = [v.os, v.vendor].filter(Boolean).join(' · ');
     const ports = M.portsChecked(s) ? `${fmt(v.open_ports)} open ${M.pl(v.open_ports, 'port', 'ports')}` : 'open ports not checked';
-    const tags = [r.status === 'fragile' ? '<span class="mp-k fragile">Left alone on purpose</span>' : !r.lit ? `<span class="mp-k ${r.status}">${r.status === 'checking' ? 'Still being checked' : 'Not checked'}</span>`
+    const tags = [r.status === 'fragile' ? '<span class="mp-k fragile">Left alone on purpose</span>' : !r.lit ? `<span class="mp-k ${r.status}">${r.status === 'checking' ? 'Still being checked' : M.notCheckedWord(v, s)}</span>`
       : r.level === 'none' ? (v.possible.length ? '<span class="mp-k possible">Possible matches: check first</span>' : '<span class="mp-k none">Nothing found</span> <span class="conf">(we cannot see inside the device)</span>') : `${sevMark(r.level)}${r.wordSure ? '' : ' <span class="conf">not confirmed</span>'}`];
     if (r.kev) tags.push(kevTag(r.kevNoScore));
     if (r.inet) tags.push('<span class="mp-inet">Public address</span>');
@@ -183,7 +183,8 @@ export function mount(host, feed, ctx) {
     let probs;
     if (r.status === 'fragile') probs = '<p class="steel">Found, but not probed on purpose: this kind of device can fail when it is scanned. It is listed so that nothing is hidden.</p>';
     else if (r.status === 'checking') probs = '<p class="steel">Still being checked. Its known vulnerabilities appear as soon as they are matched.</p>';
-    else if (r.status === 'not-checked') probs = `<p class="steel">Not checked: ${esc(whyNot(ctx, M, s))}.</p>`;   // NEXT 162: a Stop out or the slot unread: never "ended"
+    else if (r.status === 'not-checked') probs = `<p class="steel">Not checked: ${esc(whyNot(ctx, M.forDevice(M, v), s))}.</p>`;   // pen 30 Nov 3b: the device's reason, after a Stop's words
+      // NEXT 162: a Stop out or the slot unread: never "ended"
     else {
       const rows = problems(v), c = {}; for (const x of rows) c[x.level] = (c[x.level] || 0) + 1;
       const split = ['critical', 'high', 'medium', 'low', 'unknown'].filter((l) => c[l]).map((l) => `${fmt(c[l])} ${l === 'unknown' ? 'with no score' : l}`).join(', ');

@@ -19,11 +19,13 @@ const ctx = { model, ui: { sevMark: (l, w) => `<sev ${l}>${w}` } };
 const matchesChecked = (r) => r.checked;
 const esc = (v) => String(v).replace(/[<>&"']/g, '');   // home.js's ctx.ui.esc (the held word is plain text)
 const worst = new Function('ctx', 'matchesChecked', 'esc', `${levelsSrc}\n${worstSrc}\nreturn worst;`)(ctx, matchesChecked, esc);   // review NIT-3: home.js's own LEVELS
-const dev = (d) => ({ fragile: false, findings: [], vulns: [], ...d });
+const dev = (d) => ({ fragile: false, findings: [], vulns: [], ports: [{ port: 22, product: 'OpenSSH' }], ...d });   // pen 30 Nov 3b: a port it can be matched by
 const out = {};
 for (const [name, c] of Object.entries(JSON.parse(casesJson))) {
   const devices = c.noMap ? undefined : new Map(c.devices.map((d, i) => [String(i), dev(d)]));
-  const snap = { checked: c.checked, t: { byLevel: c.byLevel || {} }, state: { devices } };
+  // pen 30 Nov 3b: the real model reads the lookup's word: the run's coverage follows the card's own `checked`
+  const coverage = { vulns: { word: c.checked === false ? 'not checked in this scan' : 'checked' }, ports: { word: 'checked' }, services: { word: 'checked' } };
+  const snap = { checked: c.checked, t: { byLevel: c.byLevel || {} }, state: { devices, coverage } };
   out[name] = (c.held ? worst(snap, false, c.word || '') : worst(snap)).replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
 }
 console.log(JSON.stringify(out));
@@ -36,6 +38,7 @@ CASES = {
     "finding_over_match": {"checked": True, "byLevel": {"low": 1}, "devices": [{"vulns": [LOW]}, {"fragile": True, "findings": [{"severity": "high"}]}]},
     "match_over_finding": {"checked": True, "byLevel": {"critical": 1}, "devices": [{"vulns": [CRIT]}, {"findings": [{"severity": "medium"}]}]},
     "info_only": {"checked": True, "devices": [{"findings": [{"severity": "info"}]}]},
+    "info_and_no_version": {"checked": True, "devices": [{"findings": [{"severity": "info"}]}, {"ports": [{"port": 9100}]}]},   # 3b NIT 2
     # the match check did not run (review 1c5c2763 SHOULD-2, the pen's words): a finding's level is a floor, never the worst
     "not_checked": {"checked": False, "devices": [{"findings": [{"severity": "high"}]}]},
     "not_checked_no_finding": {"checked": False, "devices": [{"findings": [{"severity": "info"}]}]},
@@ -75,7 +78,7 @@ def test_home_worst_level_is_each_devices_mark_findings_included(tmp_path):
     r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), src, levels, json.dumps(CASES)], capture_output=True, text=True, env=env, timeout=60)
     assert r.returncode == 0, r.stderr[-2000:]
     out = json.loads(r.stdout.strip().splitlines()[-1])
-    assert out == {"finding_only": "Medium", "finding_over_match": "High", "match_over_finding": "Critical", "info_only": "None found",
+    assert out == {"finding_only": "Medium", "finding_over_match": "High", "match_over_finding": "Critical", "info_only": "None found", "info_and_no_version": "None found on the devices checked",
                    "not_checked": "At least High · matches not checked", "not_checked_no_finding": "Not checked",
                    "no_devices": "None found", "no_devices_map": "Not checked", "unscored_match_only": "No score",
                    "unscored_kev_only": "No score", "unscored_not_checked": "Not checked", "unscored_and_low": "Low", "finding_and_unscored": "Medium",

@@ -77,7 +77,7 @@ MODEL = r"""
 const [, , root, wordsJson] = process.argv;
 globalThis.document = { querySelector: () => null };
 const M = await import(root + '/model.js');
-const dev = (id, o) => ({ id, ip: id, fragile: false, vulns: [], findings: [], possible: [], record: { ips: [id] }, ...o });
+const dev = (id, o) => ({ id, ip: id, fragile: false, vulns: [], findings: [], possible: [], ports: [{ port: 22, product: 'OpenSSH' }], record: { ips: [id] }, ...o });   // 3b: a matchable port
 const devs = [dev('192.0.2.1'), dev('192.0.2.2', { fragile: true }), dev('192.0.2.3', { findings: [{ severity: 'info' }] })];
 const bad = [];
 for (const w of JSON.parse(wordsJson)) for (const end of ['running', 'done', 'stopped', 'partial', 'interrupted']) {
@@ -104,10 +104,10 @@ def test_item3_the_pages_reach_the_verdict_words_only_through_those_rules():
     assert "for (const r of done) { const o = lvl[bucketOf(r)] || lvl.none; o.n++;" in dv                       # the legend counts
     assert ("st === 'fragile' ? '<span class=\"muted\">Not probed, on purpose</span>' : st === 'checking' ? "
             "'<span class=\"muted\"><span class=\"live-dot\"></span>Being checked</span>' : st === 'not-checked' ? "
-            "'<span class=\"muted\">Not checked</span>' : v.vulns.length ? view.minibar(v, { model }) : ") in dv  # the row: only 'done' left
+            "`<span class=\"muted\">${esc(model.notCheckedWord(v, feed.state))}</span>` : v.vulns.length ? view.minibar(v, { model }) : ") in dv  # the row: only 'done' left (3b: the reason)
     mp = (UI / "pages" / "map.js").read_text()
     assert "const lit = M.deviceChecked(v, s);" in (UI / "dash" / "atlas" / "scene.js").read_text()
-    assert "!r.lit ? `<span class=\"mp-k ${r.status}\">${r.status === 'checking' ? 'Still being checked' : 'Not checked'}</span>`\n      : r.level === 'none' ?" in mp
+    assert "!r.lit ? `<span class=\"mp-k ${r.status}\">${r.status === 'checking' ? 'Still being checked' : M.notCheckedWord(v, s)}</span>`\n      : r.level === 'none' ?" in mp   # 3b: the reason
     assert "function bucket(r) { return r.status === 'fragile' ? 'fragile' : !r.lit ? r.status :" in mp
     assert "else if (r.status === 'checking') probs =" in mp and "else if (r.status === 'not-checked') probs =" in mp
     sv = (UI / "pages" / "services.js").read_text()
@@ -183,7 +183,7 @@ const [, , root] = process.argv;
 globalThis.document = { querySelector: () => null };
 const M = await import(root + '/model.js');
 const D = await import(root + '/pages/devices.js');
-const dev = (id, o) => ({ id, ip: id, fragile: false, vulns: [], findings: [], possible: [], record: { ips: [id] }, ...o });
+const dev = (id, o) => ({ id, ip: id, fragile: false, vulns: [], findings: [], possible: [], ports: [{ port: 22, product: 'OpenSSH' }], record: { ips: [id] }, ...o });   // 3b: a matchable port
 const devs = [dev('192.0.2.1'), dev('192.0.2.2', { possible: [{ cve: 'CVE-2026-0001' }] }), dev('192.0.2.3', { findings: [{ severity: 'high' }] })];
 const state = { run: { state: 'done' }, phase: { live: false }, coverage: { vulns: { word: 'checked' } }, findings: [], totals: { devices: 3 },
                 devices: new Map(devs.map((v) => [v.id, v])) };

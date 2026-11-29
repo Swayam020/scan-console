@@ -86,7 +86,7 @@ export function mount(el, feed, ctx) {
 
   function info(v) {
     const st = M.deviceStatus(v, feed.state), m = M.deviceMark(v);
-    return { cls: M.CLASSES.some((c) => c.id === M.classOf(v)) ? M.classOf(v) : 'unknown', status: st, level: m.level, sure: m.sure, kev: M.hasKev(v), cves: v.vulns.length, name: M.nameOf(v), short: shortName(v), ip: v.ip, found: v.found_t };
+    return { cls: M.CLASSES.some((c) => c.id === M.classOf(v)) ? M.classOf(v) : 'unknown', status: st, nover: M.noVersionRead(v, feed.state) ? M.noVersionWhy(feed.state) : '', level: m.level, sure: m.sure, kev: M.hasKev(v), cves: v.vulns.length, name: M.nameOf(v), short: shortName(v), ip: v.ip, found: v.found_t };
   }
   const rank = (r) => (r.status === 'fragile' ? -2 : M.LEVEL_RANK[r.level] ?? -1);
 
@@ -647,11 +647,11 @@ export function mount(el, feed, ctx) {
   function showTip(id, cx, cy) {
     const v = feed.device(id), r = recs.get(id); if (!v || !r) return hideTip();
     const cls = M.CLASSES.find((c) => c.id === r.cls);
-    const lvl = r.status === 'fragile' ? 'Left alone on purpose' : (!r.placed ? 'Still being checked' : r.level === 'none' ? (r.status === 'not-checked' ? 'Not checked for known vulnerabilities' : 'Nothing found') : `${M.LEVEL_LABEL[r.level]}${r.sure ? '' : ', not confirmed'}`);
+    const lvl = r.status === 'fragile' ? 'Left alone on purpose' : (!r.placed ? 'Still being checked' : r.level === 'none' ? (r.status === 'not-checked' ? `Not checked for known vulnerabilities${r.nover ? `: ${r.nover}` : ''}` : 'Nothing found') : `${M.LEVEL_LABEL[r.level]}${r.sure ? '' : ', not confirmed'}`);
     tip.innerHTML = `<b>${esc(r.name)}</b><div class="mono">${esc(v.ip)}</div>
       <div class="r"><span>Type</span><span>${esc(cls ? cls.one : 'Device')}</span></div>
       <div class="r"><span>Worst</span><span>${esc(lvl)}</span></div>
-      ${r.status === 'not-checked' ? '<div class="r"><span>Known vulnerabilities</span><span>not checked</span></div>' : r.placed && r.status !== 'fragile' ? `<div class="r"><span>Known vulnerabilities</span><span class="mono">${r.cves}</span></div>` : ''}
+      ${r.status === 'not-checked' ? `<div class="r"><span>Known vulnerabilities</span><span>${r.nover ? `not checked: ${r.nover}` : 'not checked'}</span></div>` : r.placed && r.status !== 'fragile' ? `<div class="r"><span>Known vulnerabilities</span><span class="mono">${r.cves}</span></div>` : ''}
       ${r.kev ? '<div class="r"><span>Known exploited</span><span>Yes (CISA KEV)</span></div>' : ''}`;
     tip.style.left = `${Math.min(cx + window.scrollX + 14, window.scrollX + innerWidth - 300)}px`;
     tip.style.top = `${cy + window.scrollY + 14}px`;
@@ -712,7 +712,7 @@ export function mount(el, feed, ctx) {
   const kbPos = (id, kind) => (kind === 'bank' ? geo.bank.get(id) : geo.tok.get(id));
   function say(f) {
     const r = recs.get(f.id), v = feed.device(f.id); if (!r || !v) return;
-    const lvl = r.status === 'fragile' ? 'Left alone on purpose' : (!r.placed ? 'Still being checked' : r.level === 'none' ? (r.status === 'not-checked' ? 'Not checked for known vulnerabilities' : 'Nothing found') : `${M.LEVEL_LABEL[r.level]}${r.sure ? '' : ', not confirmed'}`);
+    const lvl = r.status === 'fragile' ? 'Left alone on purpose' : (!r.placed ? 'Still being checked' : r.level === 'none' ? (r.status === 'not-checked' ? `Not checked for known vulnerabilities${r.nover ? `: ${r.nover}` : ''}` : 'Nothing found') : `${M.LEVEL_LABEL[r.level]}${r.sure ? '' : ', not confirmed'}`);
     const grp = kbGroups(f.kind).find((g) => g.ids.includes(f.id)), cls = M.CLASSES.find((c) => c.id === r.cls);
     const where = f.kind === 'bank' ? `in ${cls ? cls.label : 'its group'}` : `on shelf ${grp ? grp.name : lvl}`;
     live.textContent = `${r.name}, level: ${lvl}. ${where.charAt(0).toUpperCase() + where.slice(1)}${grp ? `, ${grp.ids.indexOf(f.id) + 1} of ${grp.ids.length}` : ''}. Press Enter to open.`;

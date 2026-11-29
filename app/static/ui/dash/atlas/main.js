@@ -165,7 +165,7 @@ export function mount(el, feed, ctx) {
     // B9 item 6: why they were left alone, from this run (model.fragileLine); no reasons in the feed: today's words
     const fragWhy = M.fragileLine(feed.meta.scope, all.filter((r) => r.status === 'fragile').map((r) => r.v));
     const num = (n, label, note) => `<div><b>${fmt(n)}</b><span>${label}</span>${note ? `<small>${note}</small>` : ''}</div>`;
-    const nums = all.length && !noDevs ? `<div class="at-nums">${num(checked.length, yet ? 'checked so far' : 'checked', nWait ? `${fmt(nWait)} still being checked` : nUnchecked ? `${fmt(nUnchecked)} not checked` : '')}${num(withProblem.length, 'with a problem', split)}${num(nFrag, 'left alone', `${fragWhy ?? 'fragile, not probed'}${fragFinding ? ` · ${fmt(fragFinding)} with a finding` : ''}`)}</div>` : '';
+    const nums = all.length && !noDevs ? `<div class="at-nums">${num(checked.length, yet ? 'checked so far' : 'checked', nWait ? `${fmt(nWait)} still being checked` : nUnchecked ? `${fmt(nUnchecked)} not checked${all.some((r) => r.nover) ? `: ${all.find((r) => r.nover).nover}` : ''}` : '')}${num(withProblem.length, 'with a problem', split)}${num(nFrag, 'left alone', `${fragWhy ?? 'fragile, not probed'}${fragFinding ? ` · ${fmt(fragFinding)} with a finding` : ''}`)}</div>` : '';
     hud.key.hidden = !all.length && !isLive;                  // nothing drawn after the run: the sub line and the scene say why
     set(hud.key, `<b class="at-head">${esc(head)}</b>${nums}`);
     // an area the run did not check is never headed "none matched"

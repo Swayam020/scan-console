@@ -145,7 +145,7 @@ def test_b_live_and_map_say_the_reason_beside_left_alone():
 # ---- ui-4's honesty sweep item 11 (pen 29 Nov): Home's "Nothing to fix" never covers the fragile devices left alone ----------
 HEAD = HARNESS.replace(
     "findings: [], notes: [], devices: new Map(), coverage: [] }",
-    "findings: [], notes: [], devices: new Map((c.frag || []).map((f, i) => [`d${i}`, { id: `d${i}`, fragile: f, vulns: [] }])), coverage: [] }",
+    "findings: [], notes: [], devices: new Map((c.frag || []).map((f, i) => [`d${i}`, { id: `d${i}`, fragile: f, vulns: [], ports: [{ port: 22, product: 'OpenSSH' }] }])), coverage: [] }",
 ).replace(
     "const head = host.innerHTML",
     "const h1 = host.innerHTML.match(/<h1 class=\"hm-h\">([\\s\\S]*?)<\\/h1>/);\n"

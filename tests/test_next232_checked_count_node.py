@@ -18,7 +18,7 @@ const c = JSON.parse(caseJson);
 globalThis.document = { querySelector: () => null };
 const M = await import(root + '/model.js');
 const state = { run: { state: c.end }, phase: { live: false }, coverage: { vulns: { word: c.word } }, findings: [], devices: new Map() };
-const dev = (id, o) => ({ id, ip: id, fragile: false, vulns: [], findings: [], record: { ips: [id] }, ...o });
+const dev = (id, o) => ({ id, ip: id, fragile: false, vulns: [], findings: [], ports: [{ port: 22, product: 'OpenSSH' }], record: { ips: [id] }, ...o });   // 3b: a port it can be matched by
 const devs = [dev('192.0.2.1', { fragile: true }), dev('192.0.2.2'), dev('192.0.2.3', { findings: [{ severity: 'high' }] })];
 console.log(JSON.stringify({ checked: devs.map((v) => M.deviceChecked(v, state)) }));
 """
@@ -29,7 +29,7 @@ console.log(JSON.stringify({ checked: devs.map((v) => M.deviceChecked(v, state))
     ("checked", "done", [False, True, True]),              # matching ran: every probed device was checked
     ("being checked", "running", [False, False, True]),    # still matching: only the one with a finding so far
     ("not checked in this scan", "stopped", [False, False, True]),   # matching did not finish: an empty device was not checked
-    ("partly checked", "partial", [False, True, True]),
+    ("partly checked", "partial", [False, False, True]),    # pen 30 Nov 3c: fail closed, a partly checked lookup is not "ran"
 ], ids=["done", "matching-running", "matching-not-finished", "partly"])
 def test_one_rule_counts_only_checked_devices(tmp_path, word, end, want):
     out = co._node(tmp_path, RULE, UI.as_uri(), json.dumps({"word": word, "end": end}))
@@ -45,7 +45,7 @@ def test_home_and_live_read_the_same_rule():
     live = (UI / "dash/atlas/main.js").read_text()
     assert "const checked = all.filter((r) => r.lit && r.status !== 'fragile')" in live      # Live's "checked" is the lit set
     home = (UI / "pages/home.js").read_text()
-    assert "checked = devs.filter((v) => ctx.model.deviceChecked(v, feed.state)).length;" in home
+    assert "checked = devs.filter((v) => ctx.model.deviceChecked(v, feed.state)).length," in home   # pen 30 Nov 3b: the nover count follows
     assert "probed = devs.length - left" not in home
 
 

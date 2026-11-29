@@ -58,7 +58,7 @@ export function mountInetCard(node, feed, ctx) {
     let probs, level = '';
     if (st === 'fragile') probs = '<span class="in-mute">left alone on purpose: not probed</span>';
     else if (st === 'checking' && !p.n) probs = '<span class="in-mute">problems not checked yet</span>';
-    else if (st === 'not-checked') probs = '<span class="in-mute">problems not checked</span>';
+    else if (st === 'not-checked') probs = `<span class="in-mute">problems not checked${M.noVersionRead(v, s) ? `: ${M.noVersionWhy(s)}` : ''}</span>`;
     else {
       probs = p.n ? `${fmt(p.n)} ${M.pl(p.n, 'problem', 'problems')}${live && !M.matchingDone(s) ? ' so far' : ''}${p.unsure ? ` · ${fmt(p.unsure)} not confirmed` : ''}` : 'nothing found';
       if (p.n) level = `${sevMark(mk.level)}${M.LEVELS.includes(mk.level) && !mk.sure ? ' <span class="conf">not confirmed</span>' : ''}`;

@@ -786,8 +786,12 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
                          **({"service": name} if fragile and (name := next(
                              (listed_names[k] for k in ((i, p.get("port"), p.get("proto")) for i in (did, *_lst(d.get("ips"))))
                               if k in listed_names), None)) else {})} for p in ports]}),
+            # pen 30 Nov (3b): a port's CPEs ride along, so the UI's "nothing to match" rule (model.noVersionRead) is the
+            # engine's own (scanengine/vulns.py _matchable: a product or a CPE). Analyst view only: LAN_PORT does not list
+            # them, so the LAN view reads a CPE-only port as unmatched (fails closed: "not checked", never "none found")
             ("services", "versions", probed and bool(ports),
-             {"ports": [{k: p.get(k) for k in ("port", "proto", "service", "product", "version")}
+             {"ports": [{**{k: p.get(k) for k in ("port", "proto", "service", "product", "version")},
+                         "cpes": [c for c in _lst(p.get("cpes")) if isinstance(c, str) and c]}
                         for p in ports], "names": d.get("names")}),
             ("smb", "smb", probed and (d.get("smb") is not None or d.get("smb_signing") is not None),
              {"smb": d.get("smb"), "smb_signing": d.get("smb_signing")}),

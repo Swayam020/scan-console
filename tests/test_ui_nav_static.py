@@ -419,13 +419,13 @@ def test_safety_t07d_the_drawer_and_the_ledger_say_the_stops_words_while_a_stop_
     frame, ledger = FRAME.read_text(), (UI / "ledger.js").read_text()
     dev = frame[frame.index("function openDevice(id) {"):frame.index("\n}\n", frame.index("function openDevice(id) {"))]
     assert "const held = heldWords(PAGE_CTX);" in dev          # NEXT 162: r7's words(): said(), else CHECKING before the first slot read
-    assert "Not checked: ${esc(held ? held.why : model.uncheckedWhy(feed.state))}.${LAN || held ? '' : ' The next full scan will check it.'}</p>" in dev
-    assert "model.uncheckedWhy(" not in _code(dev).replace("held ? held.why : model.uncheckedWhy(feed.state)", "")
+    assert "Not checked: ${esc(held ? held.why : model.deviceWhy(v, feed.state, model.uncheckedWhy(feed.state)))}.${LAN || held || model.noVersionRead(v, feed.state) ? '' : ' The next full scan will check it.'}</p>" in dev   # 3b: the device's reason after the Stop's
+    assert "model.uncheckedWhy(" not in _code(dev).replace("held ? held.why : model.deviceWhy(v, feed.state, model.uncheckedWhy(feed.state))", "")
     assert ("import { readSlot, feedEndedBy, shownRunBy, stoppedHere, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, "
             "CHECKING } from './pages/unconfirmed.js';") in frame
     assert "import { whyNot, heldEnd } from './pages/unconfirmed.js';" in ledger   # F3 (pen 30 Nov): a hold says 'not checked yet'
     assert "export function mountLedger(host, feed, ctx = null) {" in ledger and "uncheckedWhy" not in _code(ledger)
-    assert "Not checked: ${esc(whyNot(ctx, model, feed.state))}</span>`" in ledger
+    assert "Not checked: ${esc(whyNot(ctx, model.forDevice(model, v), feed.state))}</span>`" in ledger   # 3b: forDevice keeps whyNot (Stop words first)
     assert "stopChanged() { rebuild(); } };" in ledger
     assert "ledger = mountLedger($('#ledger'), feed, PAGE_CTX);" in frame
     assert "new MutationObserver(() => { stopSignal(); if (stopMoved()) ledger?.stopChanged?.(); })" in frame
@@ -619,13 +619,13 @@ def test_safety_next162_f_the_drawer_the_map_card_and_lives_stub_hold_before_the
     frame = FRAME.read_text()
     dev = frame[frame.index("function openDevice(id) {"):frame.index("\n}\n", frame.index("function openDevice(id) {"))]
     assert "const held = heldWords(PAGE_CTX);" in dev and "said(" not in _code(dev)
-    assert "${LAN || held ? '' : ' The next full scan will check it.'}" in dev          # held is truthy before the read: no hint
+    assert "${LAN || held || model.noVersionRead(v, feed.state) ? '' : ' The next full scan will check it.'}" in dev          # held is truthy before the read: no hint
     unc = (UI / "pages/unconfirmed.js").read_text()
     assert "export const words = (ctx) => said(ctx) ?? (slotRead(ctx) ? null : C);" in unc
     assert "const C = { end: CHECKING, why: CHECKING_WHY," in unc
     mp = (UI / "pages/map.js").read_text()
     assert "import { whyNot } from './unconfirmed.js';" in mp
-    assert "probs = `<p class=\"steel\">Not checked: ${esc(whyNot(ctx, M, s))}.</p>`;" in mp
+    assert "probs = `<p class=\"steel\">Not checked: ${esc(whyNot(ctx, M.forDevice(M, v), s))}.</p>`;" in mp   # 3b: forDevice keeps whyNot
     assert "uncheckedWhy" not in _code(mp)
     assert "viz = mod.mount(host, feed, PAGE_CTX);" in frame and "const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping, slotRead: () => slotRead({ lan: LAN }), lan: LAN," in frame
     at = (UI / "dash/atlas/main.js").read_text()

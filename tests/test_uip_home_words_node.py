@@ -30,7 +30,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (x) => ({ '&': '&amp;', '
 const t = { devices: 9, matches: c.m ?? 0, notConfirmed: c.nc ?? 0, kev: c.kev ?? 0, possible: 0, unique: c.m ?? 0, byLevel: {} };
 const ctx = { lan: false, site: 's0', runId: 'r0', sites,
   ui: { esc, fmt: String, fmtTime: (s) => s, sevMark: () => '', kevTag: () => '' },
-  model: { tookWords: () => '', totals: () => t, matchingRan: () => true, deviceMark: () => ({ level: 'none' }), deviceChecked: (v) => !v.fragile, pl: (n, a, b) => (n === 1 ? a : b) } };
+  model: { tookWords: () => '', totals: () => t, matchingRan: () => true, deviceMark: () => ({ level: 'none' }), noVersionRead: (v) => Boolean(v.nover), noVersionWhy: () => 'no version was read', deviceStatus: (v) => (v.fragile ? 'fragile' : v.nover ? 'not-checked' : 'done'), deviceChecked: (v) => !v.fragile, pl: (n, a, b) => (n === 1 ? a : b) } };
 const feed = { state: { run: { state: c.ends[0], started: 'start-r0', finished: 'end-r0' }, phase: { live: false, text: '' }, findings: [], notes: [], devices: new Map(), coverage: [] },
   meta: {}, on() { return () => {}; } };
 const settle = async () => { for (let i = 0; i < 60; i++) await new Promise((r) => setImmediate(r)); };

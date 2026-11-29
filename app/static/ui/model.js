@@ -90,15 +90,45 @@ export const tookWords = (a, b) => {
   return s < 60 ? `${s}\u00a0s` : m < 60 ? `${m}\u00a0min` : `${Math.floor(m / 60)}\u00a0h${m % 60 ? ` ${m % 60}\u00a0min` : ''}`;
 };
 export const capFirst = (t) => t.charAt(0).toUpperCase() + t.slice(1);
-export const matchingRan = (state) => { const w = vulnsWord(state); return w === 'checked' || w === 'partly checked'; };
+// pen 30 Nov (3c): fail closed: only a lookup that checked everything counts as run ("partly checked" never reads as done for a device
+// with no rows; the engine's vulns stage ends done, skipped or failed today, so this changes no real run)
+export const matchingRan = (state) => vulnsWord(state) === 'checked';
+/** pen 30 Nov (3b): a port the lookup could match: a product string or a CPE (scanengine/vulns.py _matchable, the same rule) */
+const matchable = (p) => Boolean(p?.product) || (Array.isArray(p?.cpes) && p.cpes.some((c) => typeof c === 'string' && c));
+/** 3b: the one reason a device is not checked although the lookup ran: none of its ports had a product or a CPE, so there was
+ *  nothing to match it against. Lower case, no full stop, as uncheckedWhy. */
+export const NO_VERSION_WHY = 'no version was read';
+/** 3b: the lookup ran, but this device (not fragile, no row, no possible match) had no port it could be matched against.
+ *  Pen 30 Nov R1: a device with no open port at all, on a run whose ports were checked, is left out: it keeps "Nothing found (we
+ *  cannot see inside the device)" (b9 honesty item 9); when the ports were not checked an empty list proves nothing (fail closed) */
+export const noVersionRead = (v, state) => matchingRan(state) && !v.fragile && !v.vulns.length && !v.possible?.length && !(v.ports || []).some(matchable)
+  && !(portsChecked(state) && !(v.ports || []).length);
+/** Pen 30 Nov R2: the reason says what happened to the version check (state.coverage.services), so it stays true: checked (or an
+ *  import's own record) "no version was read"; stopped, failed, partly done or its file unread: VERSIONS_UNFINISHED_WHY;
+ *  not run (a profile without it, skipped) "no version check ran in this scan". The LAN view carries no state, only feedview's
+ *  plain reason: its "did not run" sentence (PLAIN_REASON skipped / not checked), word for word, is the not-run case there. */
+export const VERSIONS_UNFINISHED_WHY = 'the version check did not finish', NO_VERSION_CHECK_WHY = 'no version check ran in this scan';
+const NOT_RUN_SENTENCE = 'This step did not run in this scan.';
+export const noVersionWhy = (state) => { const c = state.coverage?.services || {};
+  if (c.word === 'checked' || c.word === 'recorded by an import') return NO_VERSION_WHY;
+  return c.state === 'skipped' || (c.state == null && (c.reason == null || c.reason === NOT_RUN_SENTENCE)) ? NO_VERSION_CHECK_WHY : VERSIONS_UNFINISHED_WHY; };
+/** Why this device was not checked: "no version was read" (3b), else the run's reason the caller gives (uncheckedWhy, or a page's
+ *  whyNot under a Stop) */
+export const deviceWhy = (v, state, runWhy) => (noVersionRead(v, state) ? noVersionWhy(state) : runWhy);
+/** 3b: a page's model for one device: its uncheckedWhy gives the device's own reason first (deviceWhy). A page passes it to
+ *  whyNot (pages/unconfirmed.js), so a Stop out or an unread slot still says the Stop's words first (SAFETY T07d, NEXT 162) */
+export const forDevice = (m, v) => ({ ...m, uncheckedWhy: (st) => deviceWhy(v, st, m.uncheckedWhy(st)) });
+/** 3b: a not-checked device's short words on every page: "Not checked", and why when the lookup ran ("…: no version was read") */
+export const notCheckedWord = (v, state) => (noVersionRead(v, state) ? `Not checked: ${noVersionWhy(state)}` : 'Not checked');
 
 /** 'fragile' | 'checking' | 'done' | 'not-checked'
  *  not-checked = matching never ran for this run (skipped / failed / stopped) and the device has no rows: the engine said
- *  "not run", never "nothing found" (critical review M1, BRIEF §3.5). */
+ *  "not run", never "nothing found" (critical review M1, BRIEF §3.5); or it ran but the device had no port with a product or a
+ *  CPE (noVersionRead, pen 30 Nov 3b): its reason is deviceWhy's. */
 export function deviceStatus(v, state) {
   if (v.fragile) return 'fragile';
   if (v.vulns.length) return 'done';
-  if (matchingRan(state)) return 'done';
+  if (matchingRan(state)) return noVersionRead(v, state) ? 'not-checked' : 'done';   // pen 30 Nov (3b): never "done" with nothing to match
   if (matchingDone(state)) return 'not-checked';
   return 'checking';
 }
