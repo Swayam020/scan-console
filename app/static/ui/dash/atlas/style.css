@@ -65,7 +65,7 @@
 /* the step strip: one cell per step of the run */
 .at-steps { left: 24px; right: calc(24px + 300px + 16px); bottom: 24px; padding: 14px 18px; }
 .at-steps ol { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(var(--n, 5), minmax(0, 1fr)); gap: 10px; }
-.at-st b { font-size: 12px; font-weight: 650; line-height: 1.2; min-height: 2.4em; color: var(--ink); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; hyphens: auto; }
+.at-st b { font-size: 12px; font-weight: 650; line-height: 1.2; min-height: 2.4em; color: var(--ink); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; hyphens: auto; }
 .at-st.wait b { color: var(--faint); }
 .at-st b .at-nw { white-space: nowrap; }   /* sweep 2 #31: a hyphenated step word never breaks at its hyphen */
 .at-st i { display: block; height: 5px; border-radius: 5px; margin: 8px 0 6px; background: var(--rule); }
@@ -73,7 +73,9 @@
 .at-st.partial i { background: repeating-linear-gradient(135deg, var(--d3-none) 0 4px, transparent 4px 7px); }
 .at-st.running i { background: repeating-linear-gradient(135deg, var(--d3-live) 0 6px, rgb(111 243 224 / .35) 6px 10px); }   /* in progress: no share is claimed */
 .at-st.failed i { background: color-mix(in srgb, var(--d3-high) 55%, transparent); }
-.at-st > span { display: block; font-size: 12px; color: var(--faint); line-height: 1.3; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.at-st > span { display: block; font-size: 12px; color: var(--faint); line-height: 1.3; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+/* final 3/3 SHOULD 5 (29 Nov): a stopped, failed, partly done or dead step ("stop not confirmed", "could not finish") is never cut */
+.at-st.hold b, .at-st.hold > span { display: block; overflow: visible; -webkit-line-clamp: none; }
 .at-st.running > span { color: var(--steel); }
 
 /* the 2D twin */
@@ -136,7 +138,8 @@
 .at-mk { margin-top: 12px; }   /* UI tonight item 5: the shared mark key at the foot of the step card */
 /* open, it lies beside the card over the scene's free edge (never stretching the card under the step strip), its foot level with the button */
 .at-mk .mk-panel { position: absolute; z-index: 6; left: calc(100% + 34px); bottom: 0; margin: 0; max-height: calc(100vh - 140px); overflow: auto; }
-@media (max-width: 900px) { .at-mk .mk-panel { position: static; margin-top: 8px; max-height: none; } }
+/* final 3/3 MUST (29 Nov): 1100 px, the break where the step card goes full width (.at keeps overflow hidden) */
+@media (max-width: 1100px) { .at-mk .mk-panel { position: static; margin-top: 8px; max-height: none; } }
 /* the plane on a phone, Live and the map (build 4 shots, 390 px): a group's name, its lines and The internet's in smaller type, so four groups' names fit in the sky
    without climbing off the top (the scene measures each name block, so the clash check follows) */
 @media (max-width: 640px) { .at-lab { font-size: 10.5px; } .at-lab b { font-size: 15px; } .at-lab .mono { font-size: 10px; } }

@@ -181,8 +181,10 @@ export function mount(el, feed, ctx) {
         : st.state === 'running' ? (s.step ? s.step.replace(/^this step (is )?/, '') : 'working now') : st.state === 'failed' ? 'could not finish' : st.state === 'skipped' ? 'skipped'
           : st.state === 'stopped' ? (unconfirmed ? 'stop not confirmed' : checking ? 'checking…' : 'stopped') : st.state === 'partial' ? 'partly done' : ended ? 'not run' : 'waiting';
       const k = noResult || deadRun ? 'wait' : ['done', 'running', 'failed', 'partial'].includes(st.state) ? st.state : 'wait';
+      // final 3/3 SHOULD 5 (29 Nov): a stopped, failed, partly done or dead step's words are never cut (style.css .at-st.hold)
+      const hold = deadRun || ['stopped', 'failed', 'partial'].includes(st.state) ? ' hold' : '';
       // sweep 2 #31 (28 Nov): a narrow column broke "Remote sign-in" after its hyphen ("sign- / in"); a hyphenated word stays whole
-      return `<li class="at-st ${k}" title="${esc(`${full}: ${word}`)}"><b>${esc(short).replace(/\S+-\S+/g, (w) => `<span class="at-nw">${w}</span>`)}</b><i></i><span>${esc(word)}</span></li>`;
+      return `<li class="at-st ${k}${hold}" title="${esc(`${full}: ${word}`)}"><b>${esc(short).replace(/\S+-\S+/g, (w) => `<span class="at-nw">${w}</span>`)}</b><i></i><span>${esc(word)}</span></li>`;
     }).join('');
     hud.stepList.style.setProperty('--n', String(s.stages.length));
     set(hud.stepList, html);

@@ -28,7 +28,8 @@ for (const [name, c] of Object.entries(JSON.parse(casesJson))) {
   const M = { matchingDone: () => false, matchingRan: () => false };
   const make = new Function('feed', 'ctx', 'hud', 'STEP_SHORT', 'esc', 'set', 'checkingSlot', 'M', `${src}\nreturn stepStrip;`);
   make(feed, ctx, hud, {}, esc, set, () => c.checking === true, M)();
-  out[name] = [...html.matchAll(/<li class="at-st (\w+)"[^>]*><b>[^<]*<\/b><i><\/i><span>([^<]*)<\/span>/g)].map((m) => [m[1], m[2]]);
+  out[name] = [...html.matchAll(/<li class="at-st (\w+)(?: hold)?"[^>]*><b>[^<]*<\/b><i><\/i><span>([^<]*)<\/span>/g)].map((m) => [m[1], m[2]]);
+  out[`${name} | holds`] = (html.match(/ hold"/g) || []).length;   // final 3/3: held steps' words are never clamped
 }
 console.log(JSON.stringify(out));
 """
@@ -68,7 +69,10 @@ def test_safety_next205_a_dead_engine_stage_never_reads_working_now(tmp_path):
     assert out["a live run, stop not confirmed"] == [["running", "working now"]]   # review NIT-4: deadRun never fires while live
     assert out["a live run with the step's words"] == [["running", "about 40 % done"]]
     assert out["failed run"] == [["failed", "could not finish"], ["wait", "not run"]]
-    assert not any("working now" in w for case, rows in out.items() if case.startswith("dead") for _, w in rows)
+    assert not any("working now" in w for case, rows in out.items() if case.startswith("dead") and "| holds" not in case for _, w in rows)
+    holds = {k[: -len(" | holds")]: v for k, v in out.items() if k.endswith(" | holds")}
+    assert holds == {"dead engine (interrupted)": 1, "dead engine, stop not confirmed": 1, "dead engine, before the first slot read": 1,
+                     "a live run": 0, "a live run, stop not confirmed": 0, "a live run with the step's words": 0, "failed run": 1}
 
 
 def test_safety_next205_the_strip_checks_the_run_ended_before_running():
