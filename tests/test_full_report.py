@@ -190,12 +190,10 @@ def test_the_page_the_run_writes_marks_what_the_site_accepted(tmp_path, lab_site
                                      accept_both_hosts, exc_run)
     accept_both_hosts(tmp_path / SITE)
     html = rendered(exc_run(tmp_path), lab_site)
-    start, end = html.index("<h2>2 Findings"), html.index('<h2 id="cves">2b')
-    assert start < end                                        # §2 is what is being bounded
-    body = " ".join(html[start:end].split())
+    body = " ".join(page_section(html, "findings").split())   # §2 is the v2 findings page (C4a)
     for text in (EXC_UNTIL_TEXT, EXC_ACCEPTED, EXC_COUNT_LINE):
         assert text in body, text
-    assert html.count('<div class="finding') == 2             # both findings are still listed
+    assert html.count('<tr class="finding') == 2             # both findings are still listed
 
 
 def test_the_page_the_run_writes_states_an_exception_line_it_could_not_read(tmp_path, lab_site):
@@ -206,10 +204,10 @@ def test_the_page_the_run_writes_states_an_exception_line_it_could_not_read(tmp_
                                      SITE, exc_run, plant_exceptions)
     plant_exceptions(tmp_path / SITE, EXC_NOT_SIGNED)         # an acceptance nobody signed
     html = rendered(exc_run(tmp_path), lab_site)
-    body = " ".join(html[html.index("<h2>2 Findings"):html.index('<h2 id="cves">2b')].split())
+    body = " ".join(page_section(html, "findings").split())   # §2 is the v2 findings page (C4a)
     assert EXC_PROBLEM_HEADING in body and EXC_PROBLEM in body
     assert RULE_ERRORS[0] in body                             # the run's own malformed rule too
-    assert html.count('<div class="finding') == 2
+    assert html.count('<tr class="finding') == 2
     assert "are accepted for a date" not in body              # nothing to count, so no line
 
 
@@ -318,9 +316,15 @@ def lab_site(tmp_path):
     return load_site("lab", root=tmp_path)
 
 
+def page_section(html, sid):
+    """One page of the v2 main report: its own <section>, opening tag to close."""
+    start = html.index(f'id="{sid}">')
+    return html[start:html.index("</section>", start)]
+
+
 def rendered(run_dir, site):
     from test_report_context import NOW
-    return report.render_html(report.build_context(run_dir, site, NOW))
+    return report.render_main(report.build_context(run_dir, site, NOW))     # C4a: the page generate() prints (review afb3447c item 2)
 
 
 def test_analyst_notes_are_section_8_between_methodology_and_the_appendices(tmp_path, lab_site):
@@ -328,9 +332,10 @@ def test_analyst_notes_are_section_8_between_methodology_and_the_appendices(tmp_
     run_dir = plant(tmp_path)
     (run_dir / "analyst.json").write_text(json.dumps(NOTES))
     html = rendered(run_dir, lab_site)
-    heading = html.index('<h2 class="pb">8 Analyst notes</h2>')
-    assert html.index("7 Methodology") < heading < html.index("Appendix A — Inventory</h2>")
-    body = html[heading:html.index("Appendix A — Inventory</h2>")]
+    heading = html.index('<section class="page" id="analyst">')            # v2: page 8+, after the method page (C4a)
+    assert html.index('<section class="page" id="method">') < heading
+    body = page_section(html, "analyst")
+    assert "Analyst notes" in body
     assert FOOTNOTE in body
     for text in ("Fix SMB signing on the file server first.", "Unsigned SMB on an unmonitored host",
                  "Relay risk.", "Require signing.", "not ranked by the analyst",
@@ -342,7 +347,7 @@ def test_analyst_notes_are_section_8_between_methodology_and_the_appendices(tmp_
     # no model name, no "AI-generated" banner, no dropped count in the deliverable
     assert "secret/model-name" not in html and "AI-generated" not in html
     assert "dropped" not in body.lower() and "validation" not in body.lower()
-    assert "section 8" in html[html.index("7 Methodology"):heading]
+    assert "section 8" in page_section(html, "method")
 
 
 def test_no_analyst_json_means_no_section_and_methodology_says_why(tmp_path, lab_site):
@@ -352,8 +357,8 @@ def test_no_analyst_json_means_no_section_and_methodology_says_why(tmp_path, lab
     state.stages["analyst"] = StageState(state="skipped", reason="no analyst configured for this site")
     state.save(run_dir)
     html = rendered(run_dir, lab_site)
-    assert "Analyst notes</h2>" not in html
-    method = html[html.index("7 Methodology"):html.index("Appendix A — Inventory</h2>")]
+    assert 'id="analyst"' not in html
+    method = page_section(html, "method")
     assert "No analyst notes in this report: no analyst configured for this site." in method
     # the analyst has its own line, not a row of the stage table or the "not run to the end" list
     assert "<td>analyst</td>" not in method and "analyst —" not in method
@@ -376,7 +381,7 @@ def test_a_malformed_analyst_json_is_left_out_not_a_failed_report(tmp_path, lab_
     run_dir = plant(tmp_path)
     (run_dir / "analyst.json").write_text(json.dumps({"summary": "not a list", "priorities": [3]}))
     html = rendered(run_dir, lab_site)
-    assert "8 Analyst notes" in html and "not a list" not in html
+    assert 'id="analyst"' in html and "not a list" not in html
 
 
 def test_the_report_written_inside_the_run_uses_the_last_stage_as_its_finish(tmp_path, lab_site):

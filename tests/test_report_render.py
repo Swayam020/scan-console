@@ -1196,7 +1196,8 @@ def test_generate_writes_both_files_into_the_run_folder_it_read(tmp_path, site, 
     assert pdf_path.read_bytes().startswith(b"%PDF")
     page = html_path.read_text(encoding="utf-8")
     # C4a: the page is the v2 main report, which prints rule titles in client words (S3): the
-    # rule "No Wazuh agent" reads "No SIEM agent" there; the annex keeps the technical words.
+    # rule "No Wazuh agent" reads "No SIEM agent", with the verbatim title in mono beside its rule id
+    # (the pen 29 Nov, review afb3447c item 1); the annex has no findings list.
     for text in ("Internal Network Scan", ORG, "SMB signing not required", "No SIEM agent",
                  "Web panel exposed", "192.0.2.9", "file01.lab", "7.95",
                  "site has no nuclei templates", DIFF["previous"], "counter(pages)"):

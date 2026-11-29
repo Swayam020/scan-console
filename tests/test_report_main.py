@@ -365,3 +365,28 @@ def test_a_device_the_port_check_gave_up_on_reads_nothing_found_in_what_was_chec
     ctx = _full(tmp_path, ("run.json", gave_up))
     assert ctx["scan_gaps"]["give_up_devices"] == ["192.0.2.1"]
     assert _worst(ctx)["192.0.2.1"] == "nothing_partly"
+
+
+# --- review afb3447c: items 1 and 6, the pen's annex-line ruling (29 Nov) ---------------------------------------------
+
+def test_a_title_client_words_changed_keeps_its_verbatim_title_beside_the_rule_id(page):
+    """S3, the pen 29 Nov: the annex has no findings list, so page 4 prints the verbatim technical title in mono beside
+    the rule id, only where client words changed it."""
+    body = _section(page, "findings")
+    assert "<b class=\"ftitle\">No SIEM agent</b>" in body
+    assert '<span class="mono mut rule">no-agent · No Wazuh agent</span>' in body
+    assert '<span class="mono mut rule">smb-unsigned</span>' in body      # unchanged title: the rule id alone
+
+
+def test_v1_s_siem_alert_total_is_on_page_7(ctx, page):
+    """Review afb3447c item 6: v1's KPI "N SIEM alerts about this scan", word for word."""
+    assert ctx["kpis"]["alerts_from_scan"] == 7
+    assert "<p><b>7</b> SIEM alerts about this scan</p>" in _section(page, "changes")
+
+
+def test_the_contents_list_names_the_annex_but_no_file_the_reader_may_not_open(page):
+    """The pen 29 Nov: one wording for every reader (the LAN view serves this same file and never the annex), so the
+    main report names no annex file and links none; the console's Reports page keeps the annex.pdf link (loopback)."""
+    assert '<li id="toc-annex">Technical annex (A–I): held by the team that ran the scan</li>' in page
+    assert "annex.pdf" not in page and "annex.html" not in page
+    assert not re.search(r'href="[^"#]*annex', page)

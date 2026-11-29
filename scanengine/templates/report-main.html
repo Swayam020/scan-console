@@ -67,7 +67,7 @@
 <div class="foot"><div><div class="kick" style="margin-bottom:2mm">In this report</div><ul class="toc">
 <li><b>1</b>At a glance</li><li><b>2</b>Fix first</li><li><b>3</b>Findings</li><li><b>4</b>Known vulnerabilities</li>
 <li><b>5</b>Your network</li><li><b>6</b>Changes and monitoring</li><li><b>7</b>Method, scope and limits</li>
-<li><b>A–I</b>Technical annex (annex.pdf)</li></ul></div>
+<li id="toc-annex">Technical annex (A–I): held by the team that ran the scan</li></ul></div>
 <div class="sevbox"><small>{{ plan.count | plural("open problem") }}, by level</small>{{ parts.sevbar(by_level) }}{{ no_score_line() }}
 <p class="note">Every figure is counted from run {{ meta.run_id }}.</p></div></div>
 </section>
@@ -127,7 +127,7 @@ accepted for a date; an accepted finding is still listed.</p>
 {% if findings %}
 <table style="margin-top:4mm"><thead><tr><th>Problem</th><th>Level</th><th>Where</th><th>What to do</th></tr></thead><tbody>
 {% for f in findings %}
-<tr class="finding f-{{ f.severity }}"><td style="width:38%"><b class="ftitle">{{ f.title | client }}</b><br><span class="ink2">{{ finding_means(f.rule, f.severity) }}</span><br><span class="mono mut rule">{{ f.rule }}</span></td>
+<tr class="finding f-{{ f.severity }}"><td style="width:38%"><b class="ftitle">{{ f.title | client }}</b><br><span class="ink2">{{ finding_means(f.rule, f.severity) }}</span><br><span class="mono mut rule">{{ f.rule }}{% if f.title | client != f.title %} · {{ f.title }}{% endif %}</span></td>
 <td>{{ parts.sev(f.severity) }}</td>
 <td>{% if not f.devices and f.agents is defined %}{{ f.agents | length | plural("registered agent") }}, not reporting, whose last address did not answer this scan{% if f.ignored_older_than_days is defined and f.ignored_older_than_days.agents %} ({{ f.ignored_older_than_days.agents }} more silent for over {{ f.ignored_older_than_days.days | plural("day") }} left out, see Appendix F){% endif %}: listed under this table.
 {%- else %}Affects {% for d in f.devices %}{{ d.name }} (<span class="mono">{{ d.ips | join(", ") }}</span>){% if d.unconfirmed_ports %} (on a port not confirmed by the port check: {{ d.unconfirmed_ports | join(", ") }}){% endif %}{% if d.accepted %} (accepted until {{ d.accepted.until }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.{% endif %}</td>
@@ -294,6 +294,7 @@ annotated is unknown:</p>
 {% else %}
 <p>SIEM agent coverage was not checked in this run, so it can claim neither a monitored host nor an unmonitored one.</p>
 {% endif %}
+{% if kpis.alerts_from_scan is not none %}<p><b>{{ kpis.alerts_from_scan }}</b> SIEM alerts about this scan</p>{% endif %}
 {% if coverage.alerts %}
 <p class="quiet">The SIEM raised these alerts about the scan window, grouped by rule and agent:</p>
 <table><thead><tr><th>Rule</th><th>Level</th><th>Description</th><th>Agent</th><th>Events</th></tr></thead>
