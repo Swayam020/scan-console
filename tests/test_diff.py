@@ -273,6 +273,7 @@ def test_n4_previous_run_takes_a_baseline_whose_report_failed(tmp_path):
 
 
 def test_n4_the_post_stages_are_the_pipelines():
-    """diff keeps its own copy (it cannot import pipeline: pipeline -> analyse -> diff); the copy never drifts."""
-    from scanengine import diff as diff_mod, pipeline
-    assert diff_mod.POST_STAGES == pipeline.POST_STAGES
+    """diff, report and app/views keep their own copies (diff cannot import pipeline: pipeline -> analyse -> diff); none drifts."""
+    from app import views
+    from scanengine import diff as diff_mod, pipeline, report
+    assert diff_mod.POST_STAGES == report.POST_STAGES == views.POST_STAGES == pipeline.POST_STAGES

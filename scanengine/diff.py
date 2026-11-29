@@ -74,8 +74,9 @@ def diff(prev: list[dict], cur: list[dict], unchecked: frozenset | set = frozens
             "agents": _agents(prev, cur)}
 
 
-# pipeline.POST_STAGES (diff cannot import pipeline: pipeline -> analyse -> diff; a test keeps the two equal): advisory stages
-# after the scan, so a failure there is a failed stage, never a failed scan (item 4 #4: such a run stays a baseline)
+# pipeline.POST_STAGES (diff cannot import pipeline: pipeline -> analyse -> diff; a test keeps the copies equal): advisory stages
+# that run after analyse has written inventory.json and the web stage its findings, so a failure there is a failed stage, never a
+# failed scan, and what a baseline gives (the diff's inventory, the web carry's findings) is whole (item 4 #4)
 POST_STAGES = ("analyst", "report")
 
 
