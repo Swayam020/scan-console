@@ -79,10 +79,12 @@ for (const [name, [halting, checking, noDevs, all]] of Object.entries({json.dump
 console.log(JSON.stringify(out));"""
     stop = "Not counted yet: the Stop is still under way or not confirmed."
     read = "Not counted yet: the console is still reading this scan's state."
+    # B9 (critical-reviewer 1585ce64 MUST-1): the public-address chip always says inbound is not checked
+    pub = "Devices the inside scan found on the public addresses you approved. Open to the internet: not checked yet (no outside scan)."
     assert _node(src) == {
-        "stop out, none fragile": [["inet", "1", ""], ["fragile", "—", stop]],
-        "slot not read": [["inet", "1", ""], ["fragile", "—", read]],
-        "ended, read": [["inet", "1", ""], ["fragile", "0", ""]],
+        "stop out, none fragile": [["inet", "1", pub], ["fragile", "—", stop]],
+        "slot not read": [["inet", "1", pub], ["fragile", "—", read]],
+        "ended, read": [["inet", "1", pub], ["fragile", "0", ""]],
         "not checked, stop out": [["inet", "—", "Devices: not checked in this scan."], ["fragile", "—", "Devices: not checked in this scan."]],
     }
     assert "drawChips(all, noDevs, held); drawLegend(all, noDevs, halting || checking); drawDevice();" in js

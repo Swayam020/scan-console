@@ -1,6 +1,8 @@
-"""Atlas plane (feat/ui-atlas-real, ui-1 29 Nov), review b08ef45c: the words under "The internet" and the Live ring's size.
-MUST-1: a "reaches 0 devices" only after a whole scan (done or partial) with no Stop out and the slot read; while live, stopped,
-failed, interrupted or held it says no number (Not checked is never 0, T31 M1; a held count is no final 0, 11c80e31 SHOULD-2).
+"""Atlas plane (feat/ui-atlas-real, ui-1 29 Nov), review b08ef45c, and B9 item 5 (Swayam 29 Nov 22:3x, build 8).
+B9: the words under "The internet" never print a 0 or "reaches": what the internet can reach needs an outside scan, which this
+console has not run, so every state says "open to the internet: not checked yet (no outside scan)"; a count says what the inside scan
+saw on the approved public addresses (this supersedes b08ef45c MUST-1's done-only 0). The map's chip, tag and caption say "public
+address", never "from the internet" (critical-reviewer 1585ce64 MUST-1, SHOULD-1).
 SHOULD-1: the ring takes the step's own count only when the step gives a whole done count, else the scan's estimate (no invented 0).
 SHOULD-2: many zones narrow their gaps so every zone stays on the host. The functions run in node from the shipped files."""
 import json
@@ -46,8 +48,8 @@ def test_no_zero_ever_reads_as_measured():
 @sts.needs_node
 def test_a_count_says_what_the_inside_scan_saw_and_that_inbound_is_not_checked():
     """The devices on approved public addresses are what the inside scan saw, not what the internet reaches."""
-    assert _word("running", True, None, 3) == f"3 devices on your approved public addresses; {NOT_CHECKED}"
-    assert _word("done", False, None, 1) == f"1 device on your approved public addresses; {NOT_CHECKED}"
+    assert _word("running", True, None, 3) == "3 on approved public addresses; from outside: not checked yet (no outside scan)"
+    assert _word("done", False, None, 1) == "1 on approved public addresses; from outside: not checked yet (no outside scan)"
     assert "reaches" not in _fn(CARD.read_text(), "export function inetWord(feed, ctx, n) {")
 
 
@@ -114,3 +116,14 @@ def test_the_internet_sits_between_the_side_cards_and_always_has_its_words():
     assert "keep.filter((c) => c.l < W * .25 && c.r < W / 2)" in lay and "keep.filter((c) => c.r > W * .75 && c.l > W / 2)" in lay
     assert lay.index("sky = [((midTop[0] + midTop[1]) / 2 - ox) / sc") < lay.index("if (!zs.length) return [];")   # an empty plane has it too
     assert "if (nInet || opt.plane) { const [x, y0]" in scene and "opt.plane && recs.size" not in scene
+
+
+def test_the_map_never_labels_a_count_from_the_internet():
+    """critical-reviewer 1585ce64 MUST-1: the chip read "From the internet 0" after a finished scan; SHOULD-1: the device tag and the
+    panel caption made the same inbound claim. All three now say public address, and the chip's title says inbound is not checked."""
+    mp = MAP.read_text()
+    assert "From the internet" not in mp
+    assert "{ id: 'inet', label: 'Public addresses', test: (r) => r.inet, glyph: 'inet', layer: true }," in mp
+    assert "if (c.id === 'inet' && !why) why = 'Devices the inside scan found on the public addresses you approved. Open to the internet: not checked yet (no outside scan).';" in mp
+    assert "<span class=\"mp-inet\">Public address</span>" in mp and "<span class=\"mp-cap\">Public address</span>" in mp
+    assert "reachable from the internet" not in (UI / "feed.js").read_text()

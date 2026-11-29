@@ -61,7 +61,7 @@ export function mount(host, feed, ctx) {
   const compared = () => Boolean(diff() && diff().previous != null);
   const isNew = (id) => compared() && (diff().new || []).includes(id);
   const CHIPS = [
-    { id: 'inet', label: 'From the internet', test: (r) => r.inet, glyph: 'inet', layer: true },
+    { id: 'inet', label: 'Public addresses', test: (r) => r.inet, glyph: 'inet', layer: true },   // B9: never an internet-labelled 0 (review 1585ce64 MUST-1)
     { id: 'fragile', label: 'Fragile, left alone', test: (r) => r.status === 'fragile', glyph: 'frag' },
     { id: 'new', label: 'New since last scan', test: (r) => isNew(r.id), glyph: 'new' },
   ];
@@ -120,6 +120,7 @@ export function mount(host, feed, ctx) {
     set(el.chips, CHIPS.map((c) => {
       let n = noDevs ? null : all.filter(c.test).length, off = false, why = noDevs ? 'Devices: not checked in this scan.' : '';
       if (!n && held) { n = null; why = why || held; }   // review 11c80e31 SHOULD-2: while a stop is out or the slot not read, "—", never a final 0
+      if (c.id === 'inet' && !why) why = 'Devices the inside scan found on the public addresses you approved. Open to the internet: not checked yet (no outside scan).';
       if (!n && !c.layer) off = true;                   // the Internet layer's switch works with none: its card says what the scan saw
       if (c.id === 'new' && !compared()) { off = true; n = null; why = live && !d ? 'The comparison with the last scan appears when this scan finishes.' : d && d.previous == null ? 'This is the first scan of this network: nothing to compare with.' : 'No comparison with an earlier scan for this scan.'; }
       return `<button class="mp-chip" data-chip="${c.id}" aria-pressed="${chip === c.id}" ${off ? 'disabled' : ''}${why ? ` title="${esc(why)}"` : ''}><i class="g ${c.glyph}" aria-hidden="true"></i>${esc(c.label)} <span class="c">${n == null ? '—' : fmt(n)}</span>${why ? `<span class="mp-sr">: ${esc(why)}</span>` : ''}</button>`;
@@ -157,7 +158,7 @@ export function mount(host, feed, ctx) {
     const tags = [r.status === 'fragile' ? '<span class="mp-k fragile">Left alone on purpose</span>' : !r.lit ? `<span class="mp-k ${r.status}">${r.status === 'checking' ? 'Still being checked' : 'Not checked'}</span>`
       : r.level === 'none' ? '<span class="mp-k none">Nothing found</span>' : `${sevMark(r.level)}${r.sure ? '' : ' <span class="conf">not confirmed</span>'}`];
     if (r.kev) tags.push(kevTag());
-    if (r.inet) tags.push('<span class="mp-inet">From the internet</span>');
+    if (r.inet) tags.push('<span class="mp-inet">Public address</span>');
     const reach = r.inet
       ? `<p>Found on a public address you approved${M.portsChecked(s) && v.ports?.length ? `, with ${v.ports.slice(0, 4).map((p) => `port <span class="mono">${M.portText(p.port)}</span>`).join(', ')} open` : ''}.</p>`
       : '<p>Not known from this scan: it lists devices on the public addresses you approved, never which inside device answers behind them.</p>';
@@ -175,7 +176,7 @@ export function mount(host, feed, ctx) {
     set(el.dev, `<div class="mp-who"><span class="mp-cap">${picked === id ? 'Selected device' : 'The worst problem on the map'}</span>
         <h2 title="${esc(r.name)}">${esc(r.name)}</h2><div class="mono steel">${esc(v.ip)} · ${esc(where)} · ${esc(M.roleLabel(v))}</div>
         <p>${sys ? `${esc(sys)} · ` : ''}${ports}</p><div class="mp-tags">${tags.join('')}</div></div>
-      <div class="mp-reach"><span class="mp-cap">From the internet</span>${reach}</div>
+      <div class="mp-reach"><span class="mp-cap">Public address</span>${reach}</div>
       <div class="mp-probs-col">${probs}<div class="mp-btns"><button class="btn small primary" data-open="${esc(id)}">Device page</button></div></div>`);
   }
 

@@ -10,10 +10,11 @@ import { words, heldEnd, readSlot, whyNot } from './unconfirmed.js';
 // "The internet" on the plane (scene.js opt.inetWord). B9 item 5 (Swayam 29 Nov 22:3x, build 8): "reaches 0" read as no internet
 // at all ("how am I talking to the VM"). What the internet can reach needs an outside scan, which this console has not run, so no
 // state prints a 0 or "reaches" (supersedes review b08ef45c MUST-1's done-only 0; Not checked is never 0, T31 M1). A count is what
-// the inside scan saw on the approved public addresses, said as that.
+// the inside scan saw on the approved public addresses, said as that. If an outside scan ever feeds this console, these words are
+// no longer true and must change with it (critical-reviewer 1585ce64 NIT a).
 export function inetWord(feed, ctx, n) {
-  const M = ctx.model, INBOUND = 'open to the internet: not checked yet (no outside scan)';
-  if (n) return `${Number(n).toLocaleString('en-IN')} ${M.pl(n, 'device', 'devices')} on your approved public addresses; ${INBOUND}`;
+  const INBOUND = 'open to the internet: not checked yet (no outside scan)';
+  if (n) return `${Number(n).toLocaleString('en-IN')} on approved public addresses; from outside: not checked yet (no outside scan)`;   // NIT b: short (nowrap label)
   return INBOUND;
 }
 

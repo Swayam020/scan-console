@@ -33,7 +33,7 @@ export const ASSET_CLASSES = [
   { id: 'server', label: 'Servers', one: 'Server', says: 'Servers, domain controllers and storage' },
   { id: 'network', label: 'Network devices', one: 'Network device', says: 'Firewalls, switches and access points' },
   { id: 'iot', label: 'Printers and cameras', one: 'Printer or camera', says: 'Printers, cameras and recorders' },
-  { id: 'internet', label: 'Internet-facing', one: 'Internet-facing service', says: 'Public website and other services reachable from the internet' },
+  { id: 'internet', label: 'Internet-facing', one: 'Internet-facing service', says: 'Services on the public addresses you approved, as the inside scan saw them' },
   { id: 'unknown', label: 'Not identified yet', one: 'Device not identified yet', says: 'Found, but the scan could not tell what it is' },
 ];
 const NETWORK_ROLES = ['firewall', 'switch', 'access-point', 'router'];
