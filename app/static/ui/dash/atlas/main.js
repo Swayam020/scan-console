@@ -42,7 +42,7 @@ export function mount(el, feed, ctx) {
     <div class="at-pov" role="group" aria-label="Point of view" hidden>
       <!-- Swayam's finish pass item 7 (29 Nov): the view buttons and the zoom in one small toolbar; each says what it does on hover or focus -->
       <div class="at-tools">
-        <div class="at-chips"><button type="button" data-tip="The whole network at an angle" data-view="overview" aria-pressed="true">Overview</button><button type="button" data-tip="Lower and turned: closer to the devices" data-view="low" aria-pressed="false">Low</button><button type="button" data-tip="Straight down, like a map" data-view="top" aria-pressed="false">Top-down</button></div>
+        <div class="at-chips"><button type="button" data-tip="The whole network at an angle" data-view="overview" aria-pressed="true">Overview</button><button type="button" data-tip="Lower and turned: closer to the devices" data-view="low" aria-pressed="false">Low</button><button type="button" data-tip="Looking down, like a map" data-view="top" aria-pressed="false">Top-down</button></div>
         <i class="at-sep" aria-hidden="true"></i>
         <div class="at-zoom"><button type="button" data-tip="Zoom in (or Ctrl + scroll)" data-zoom="in" aria-label="Zoom in">+</button><button type="button" data-tip="Zoom out (or Ctrl + scroll)" data-zoom="out" aria-label="Zoom out">−</button></div>
         <i class="at-sep" aria-hidden="true"></i>

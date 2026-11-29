@@ -195,7 +195,7 @@ def test_finish_pass_item7_the_view_buttons_are_one_toolbar_with_tips():
     live, css = LIVE.read_text(), (LIVE.parent / "style.css").read_text()
     i = live.index('<div class="at-tools">'); tools = live[i:live.index("\n      </div>\n", i)]
     for word in ('data-tip="The whole network at an angle" data-view="overview"', 'data-tip="Lower and turned: closer to the devices" data-view="low"',
-                 'data-tip="Straight down, like a map" data-view="top"', 'data-tip="Zoom in (or Ctrl + scroll)" data-zoom="in"',
+                 'data-tip="Looking down, like a map" data-view="top"', 'data-tip="Zoom in (or Ctrl + scroll)" data-zoom="in"',
                  'data-tip="Zoom out (or Ctrl + scroll)" data-zoom="out"', 'class="at-reset" data-tip="Back to the starting view" data-view="reset"'):
         assert word in tools, word
     assert tools.count('class="at-sep" aria-hidden="true"') == 2
@@ -203,3 +203,4 @@ def test_finish_pass_item7_the_view_buttons_are_one_toolbar_with_tips():
     assert ".at-tools [data-tip]::after { content: attr(data-tip);" in css
     assert ".at-tools [data-tip]:hover::after, .at-tools [data-tip]:focus-visible::after { opacity: 1; transition-delay: .3s; }" in css
     assert ".at-tools .at-zoom [data-tip]::after, .at-tools .at-reset::after { left: auto; right: -5px; transform: none; }" in css
+    assert ".at-tools .at-chips button:first-child::after { left: -5px; transform: none; }" in css
