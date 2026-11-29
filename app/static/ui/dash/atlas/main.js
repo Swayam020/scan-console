@@ -8,6 +8,7 @@ import { createScene } from './scene.js';
 import { mountKey } from './key.js';
 import { CHECKING } from '../../pages/unconfirmed.js';
 import { inetWord } from '../../pages/inetcard.js';
+import { POV_HTML, wirePov } from './pov.js';
 const STEP_SHORT = { discover: 'Find devices', ports: 'Open ports', versions: 'Services', smb: 'File sharing', web: 'Web pages', tls: 'Encryption',
   ssh: 'Remote sign-in', wazuh: 'Monitoring', vulns: 'Known CVEs', analyse: 'Findings', analyst: 'Notes', report: 'Report' };   // no score is shown: 'Findings' (rehearsal Q6)
 const BIG = { 'at-big': 104, 'at-big md': 76, 'at-big sm': 54 };
@@ -39,22 +40,11 @@ export function mount(el, feed, ctx) {
       <p class="at-stub" hidden></p>
     </section>
     <section class="at-hud at-steps" aria-label="The steps of this scan" hidden><ol></ol></section>
-    <div class="at-pov" role="group" aria-label="Point of view" hidden>
-      <!-- Swayam's finish pass item 7 (29 Nov): the view buttons and the zoom in one small toolbar; each says what it does on hover or focus -->
-      <div class="at-tools">
-        <div class="at-chips"><button type="button" data-tip="The whole network at an angle" data-view="overview" aria-pressed="true">Overview</button><button type="button" data-tip="Lower and turned: closer to the devices" data-view="low" aria-pressed="false">Low</button><button type="button" data-tip="Looking down, like a map" data-view="top" aria-pressed="false">Top-down</button></div>
-        <i class="at-sep" aria-hidden="true"></i>
-        <div class="at-zoom"><button type="button" data-tip="Zoom in (or Ctrl + scroll)" data-zoom="in" aria-label="Zoom in">+</button><button type="button" data-tip="Zoom out (or Ctrl + scroll)" data-zoom="out" aria-label="Zoom out">−</button></div>
-        <i class="at-sep" aria-hidden="true"></i>
-        <button type="button" class="at-reset" data-tip="Back to the starting view" data-view="reset">Reset</button>
-      </div>
-      <p class="at-hint" aria-hidden="true"><span class="mouse">drag to turn · Ctrl + scroll to zoom · shift-drag to move</span><span class="touch">drag to turn · pinch to zoom</span></p>
-    </div>
-    <p class="at-wheel" aria-hidden="true" hidden>Ctrl + scroll to zoom</p>
+    ${POV_HTML}
     <section class="at-hud at-twin" aria-label="2D twin"><div class="at-twin-h"><h2>2D twin</h2><span>same devices, top-down</span></div><div class="at-twin-b"></div></section>
     <div class="at-live" role="status" aria-live="polite" aria-atomic="true"></div>`;
   el.appendChild(root);
-  const empty = root.querySelector('.at-empty'), pov = root.querySelector('.at-pov'), wheelTip = root.querySelector('.at-wheel');
+  const empty = root.querySelector('.at-empty'), povBar = wirePov(root), pov = povBar.pov;
   const hud = { pill: root.querySelector('.at-pill'), pillText: root.querySelector('.at-pill span'), ttl: root.querySelector('.at-ttl'), sub: root.querySelector('.at-sub'),
     key: root.querySelector('.at-key'), count: root.querySelector('.at-count'), stub: root.querySelector('.at-stub'), steps: root.querySelector('.at-steps'), stepList: root.querySelector('.at-steps ol'), twin: root.querySelector('.at-twin-b') };
   // UI tonight item 5 (ui-2 key.js 029e3311): "What each mark means", shut by default, at the foot of the step card; busy: the pulse row
@@ -204,14 +194,11 @@ export function mount(el, feed, ctx) {
   // UI polish item 3 (Swayam 28 Nov): the view turns, zooms and moves (opt.camera); the landscape is alive while a stage runs, the
   // same condition as the pill's live dot: never while a Stop is out, its stop is not confirmed, or the slot is not read yet
   const alive = () => feed.state.phase.live && !ctx.stopFailed?.() && !ctx.stopping?.() && !checkingSlot();
-  const viewChanged = (name) => { for (const b of pov.querySelectorAll('[data-view]')) if (b.dataset.view !== 'reset') b.setAttribute('aria-pressed', String(b.dataset.view === name)); };
-  // pen ruling 28 Nov: a plain wheel scrolls the page; the first one over the scene says how to zoom (once, for 2 s)
-  let wheelSaid = false, wheelT = 0;
-  const wheelHint = () => { if (wheelSaid) return; wheelSaid = true; wheelTip.hidden = false; wheelT = setTimeout(() => { wheelTip.hidden = true; }, 2000); };
+  // pen ruling 28 Nov: a plain wheel scrolls the page; the first one over the scene says how to zoom (once, for 2 s): pov.js, shared with the map
+  const { viewChanged, wheelHint } = povBar;
   const sc = createScene(root, feed, ctx, { districts: () => M.districtsOf(feed.meta, feed.state), plane: true, inetWord: (n) => inetWord(feed, ctx, n), pick: (id) => ctx.openDevice(id), enterWord: 'Press Enter to open.',
     camera: true, alive, viewChanged, wheelHint, twin: hud.twin, busy: () => new Set(alive() ? feed.state.liveStep?.now || [] : []), after: () => { emptyLine(); stepCard(); stepStrip(); }, keep: cards, clear });
-  const onPov = (e) => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.view) sc.view.go(b.dataset.view); else sc.view.zoom(b.dataset.zoom === 'in' ? 1 / 1.25 : 1.25); };
-  pov.addEventListener('click', onPov);
+  povBar.bind(sc);
   function cards() {                                         // the step card and "Happening now" (frame.js's rail) on the scene: rows keep beside them
     const c = root.querySelector('.at-scene').getBoundingClientRect();
     return [root.querySelector('.at-step'), root.closest('.page-live')?.querySelector('.rail')].filter(Boolean).map((e) => e.getBoundingClientRect())
@@ -231,7 +218,7 @@ export function mount(el, feed, ctx) {
   sc.render();
 
   return {
-    destroy() { off(); clearTimeout(wheelT); cancelAnimationFrame(numRaf); markKey.el.removeEventListener('toggle', keyRoom); window.removeEventListener('resize', keyRoom); markKey.destroy(); pov.removeEventListener('click', onPov); sc.destroy(); root.remove(); },
+    destroy() { off(); povBar.destroy(); cancelAnimationFrame(numRaf); markKey.el.removeEventListener('toggle', keyRoom); window.removeEventListener('resize', keyRoom); markKey.destroy(); sc.destroy(); root.remove(); },
     highlight(id) { sc.select(id); },
     stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); sc.schedule(); },   // frame.js: the Stop's line changed (a failed stop needs no feed change to show); the plane repaints The internet's words
     screenPosition: (id) => sc.screenPosition(id),

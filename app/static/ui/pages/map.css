@@ -6,6 +6,11 @@
 .mp-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .mp .btn.small { min-height: 34px; font-size: 12.5px; padding: 0 12px; }
 
+/* build 9 item 3 (Swayam 29 Nov 22:3x): the view toolbar (../dash/atlas/pov.js, Live's) sits at the right just above the device
+   card and the 2D twin (--mp-foot: the taller of the two, set by map.js); its hint opens above it on hover or focus only */
+.mp .at-pov { bottom: calc(24px + var(--mp-foot, 220px) + 12px); flex-direction: column-reverse; }
+.mp .at-pov:not(:hover):not(:focus-within) .at-hint { display: none; }
+
 /* find and filter */
 .mp-find { left: 24px; top: 20px; width: min(640px, 46%); padding: 12px 14px; display: grid; grid-template-columns: 1fr auto; gap: 10px 12px; align-items: center; }
 .mp-search { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border: 1px solid var(--rule); border-radius: 999px; background: rgb(255 255 255 / .03); color: var(--steel); }
@@ -120,5 +125,6 @@
   .mp-find, .mp-legend, .mp-dev, .mp-layer { position: relative; left: auto; right: auto; top: auto; bottom: auto; width: auto; }
   .mp-dev { grid-template-columns: 1fr; gap: 14px; }
   .mp-flat { inset: 0 0 auto 0; height: 440px; padding: 24px; }
+  .mp .at-pov { top: 396px; bottom: auto; }   /* the toolbar at the foot of the scene's picture, over no card */
   .mp .at-lab { font-size: 11px; } .mp .at-lab b { font-size: 16px; } .mp .at-lab .mono { font-size: 10.5px; }   /* the scene is drawn smaller: so are its names */
 }
