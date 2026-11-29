@@ -349,7 +349,11 @@ export function mount(host, feed, ctx) {
     let nodeW = Math.min(232, Math.floor((2 * avail - gap * (n - 1)) / (n + 1)));
     const vertical = nodeW < 120 || n < 2;
     root.dataset.w = W >= 1060 ? 'wide' : W >= 760 ? 'mid' : 'narrow';
-    const NH = (ratesOn ? 126 : 106) + (nodeW < 168 ? 15 : 0);   // short nodes: the tool text may wrap to 2 lines
+    // short nodes: the tool text may wrap to 2 lines (15), and so may the counts and the calls line (30: Swayam 29 Nov, alignment
+    // pass: a card's words were cut off with '…' on a 1920 screen)
+    const short = !vertical && nodeW < 168;                     // review 7c5f8fd5 #1: the down layout keeps its +15, its cards are full width
+    const NH = (ratesOn ? 126 : 106) + (short ? 45 : vertical ? 15 : 0);
+    root.classList.toggle('ap-short', short);
     const g = { W, vertical, pad, nodes: [], short: nodeW < 168 };
     if (!vertical) {
       const top = 30, reach = 40;                    // room for the group captions, branch length
