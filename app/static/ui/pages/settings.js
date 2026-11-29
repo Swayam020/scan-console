@@ -20,7 +20,7 @@ export function mount(host, feed, ctx) {
     // SHOULD 1 (review e613917c) and its b round (fix-reader on 0e89ec9b): unknown is never "Not set". The feed cannot tell no
     // engagement from an engagement file that could not be read (feedview: None, or an id with a null window; feed.js: {}), so with
     // no id or no window, Approved by, the Window row and the strip's tile all read "Not read" (fail closed). An approver the feed
-    // does not carry (no approver field: the feed sends none today) reads "Not read"; only a carried empty value ('' or one with no
+    // does not carry (no approver field: the LAN feed never does; loopback carries name + role since NEXT 175) reads "Not read"; only a carried empty value ('' or one with no
     // name and no role) reads "Not set"
     const eng = m.engagement || {}, ap = eng.approver;
     const engUnread = !eng.id || !eng.from;
