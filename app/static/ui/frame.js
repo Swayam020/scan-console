@@ -14,7 +14,7 @@ import { mountLedger } from './ledger.js';
 import { emptyHTML } from './empty.js';
 import { mirrorScan } from './scanmirror.js';   // SAFETY item 4: the empty view's Scan button copies #scan-btn
 import { PLANNED, tagHTML as plannedTag } from './pages/planned.js';
-import { readSlot, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, CHECKING } from './pages/unconfirmed.js';   // SAFETY T07d: the manager's slot (LAN never reads it)
+import { readSlot, feedEndedBy, shownRunBy, stoppedHere, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, CHECKING } from './pages/unconfirmed.js';   // SAFETY T07d: the manager's slot (LAN never reads it)
 const { esc, LEVELS, LEVEL_LABEL, LEVEL_RANK, levelOf, honesty, deviceLevel, deviceMark, deviceStatus, hasKev, totals, nameOf, cveInfo, CLASSES, levelCounts, clientPhase, clientText, classOf, roleLabel, fixFor, fixTarget, figure, levelClass, portText } = model;
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -70,6 +70,10 @@ try {
 } catch { boot.problem = 'The list of scans could not be loaded.'; }
 const NO_SCAN = { shape: LAN ? 'lan' : 'analyst', label: '', site: { id: boot.site?.site || '', display_name: boot.site?.display_name || boot.site?.site || '' }, run: { state: 'idle' }, events: [], duration: 0, totals: null, coverage: {} };
 const feed = createFeed({ snapshot: boot.snapshot || NO_SCAN });
+// SAFETY NEXT 193 B5: the slot's stopping hold may end early only while this feed reads the shown run ended (pages/unconfirmed.js)
+feedEndedBy(() => Boolean(boot.run) && feed.state.phase.live === false && FINISHED.includes(feed.state.run.state));
+// review 98d74d46 MUST-1: the run a 202 `stopped` here was for (uistop mounts for boot.site/boot.run), so a later stop or run spends it
+shownRunBy(() => (boot.site?.site && boot.run?.id ? `${boot.site.site}/${boot.run.id}` : ''));
 const SEVC = { critical: 'var(--critical)', high: 'var(--high)', medium: 'var(--medium)', low: 'var(--low)' };
 
 // ---------- small renderers ----------
@@ -237,6 +241,14 @@ const stopFailed = () => [...document.querySelectorAll('.ui-stop [data-stop-line
 // T07b: the Stop's "Scan stopped" line counts too while the feed still reads live (it can lead the feed by a tick): never "Live" after it
 const stopping = () => [...document.querySelectorAll(`.ui-stop [data-stop-line="stopping"], .ui-stop [data-stop-line="finishing"]${feed.state.phase.live ? ', .ui-stop [data-stop-line="stopped"]' : ''}`)].some((l) => !l.hidden)
   || (slotHeld() && slotStopping({ lan: LAN }));
+// SAFETY demo walk item 4 (A3, ui-3's #35): ONE source decides "stopped": the stop POST's 202 `stopped` (uistop's "Scan stopped" line,
+// shown on that answer alone) AND this frame's feed reading the shown run ended (NEXT 193 B5's feedEndedBy), and no failed stop. The
+// band (B5's hold end), the Scan button (page.js reads ctx.stopConfirmed), Live's card (ctx.stopping) and the Stop box follow it: until
+// it is true every one of them says "Stopping…", and once it is, the band alone says "Scan stopped" (the Stop box draws no such line,
+// app.css), once in the top bar.
+// review 98d74d46 NIT-1: it means "this tab's Stop was confirmed", never "run.json reads stopped": a run that had ended partial or
+// failed just before the signal is answered `stopped` too (manager.py _stop_sequence), and the band keeps the run's own word
+const stopConfirmed = () => !stopFailed() && stoppedHere() === true;
 function updateStatus() {
   const s = feed.state, done = !s.phase.live && s.run.state !== 'idle';
   $('#status').classList.toggle('done', done);
@@ -261,9 +273,14 @@ function updateStatus() {
     $('#status-text').innerHTML = `${statusDot(held === CHECKING ? 'idle' : 'stopped')}${held}`; $('#status-text').title = held; $('#status-text').setAttribute('aria-label', held);
     $('#status-pct').textContent = ''; $('#status-bar').style.width = `${model.barShare(s) * 100}%`; return;
   }
-  const word = !s.phase.live && s.run.state === 'partial' ? 'Scan complete, partly' : clientPhase(s);
+  // demo walk item 3 follow-up (pen 28 Nov): while this console's newest attempt made no run (refused, or the call crashed), the band
+  // still shows an older run: it says whose state it is, "Last scan complete" / "Last scan stopped", never "Scan complete" alone
+  // review 98d74d46 SHOULD-1: only when the run shown is its site's newest (NEXT 162 b's shownNewest: /api/sites lists runs newest
+  // first; a shown run missing from that boot list is newer than it); an older run opened from History keeps the plain word
+  const own = (w) => (noRunMade() && !s.phase.live && shownNewest() ? w.replace(/^Scan /, 'Last scan ') : w);
+  const word = own(!s.phase.live && s.run.state === 'partial' ? 'Scan complete, partly' : clientPhase(s));
   $('#status-text').innerHTML = `${s.phase.live ? '<span class="live-dot"></span>' : statusDot(s.run.state)}${esc(word)}`;
-  $('#status-text').title = clientPhase(s); $('#status-text').setAttribute('aria-label', clientPhase(s));
+  $('#status-text').title = own(clientPhase(s)); $('#status-text').setAttribute('aria-label', own(clientPhase(s)));
   const rs = s.run.state, ph = s.phase;
   // live (P2b): "step 3 of 9 · this step about 40 % (estimate)": the running step's own estimate, never a whole-run figure (N4)
   $('#status-pct').textContent = !done ? (ph.total ? [`step ${ph.step} of ${ph.total}`, s.step || ''].filter(Boolean).join(' · ') : s.phase.live ? (s.step || '') : `${Math.round(s.progress * 100)}%`)
@@ -415,7 +432,7 @@ function coverageHTML() {
   const unconfirmed = stopFailed(), halting = !unconfirmed && stopping();
   const s = feed.state, notes = s.notes.filter((n) => !(halting && n.kind === 'stopped'));
   // T07c (pen 18:5x, item b): nor an area's raw stage reason ("killed by console"): only the area and its word, beside the bar's words
-  const bare = (n) => { const why = (unconfirmed || halting) && n.area ? s.coverage?.[n.area]?.reason : null;
+  const bare = (n) => { const why = (unconfirmed || halting) && n.area ? (typeof n.why === 'string' ? n.why : s.coverage?.[n.area]?.reason) : null;   // ui-3's n.why: the reason notes() appended
     return typeof why === 'string' && why && n.text.endsWith(` ${why}`) ? n.text.slice(0, -(why.length + 1)) : n.text; };
   const fragile = feed.devices().filter((v) => v.fragile).length;
   const checked = Object.entries(s.coverage || {}).filter(([, c]) => c?.word === 'checked').map(([a]) => AREA_WORDS[a] || a);
@@ -591,7 +608,7 @@ function flush() {
 function seedFeed() {
   const ul = $('#feedlist'); if (!ul) return; ul.innerHTML = '';
   const s = feed.state;
-  if (!s.devices.size) { feedPush(s.phase.live && !stopping() && !stopFailed() ? 'Looking for devices. Each one shows here as it answers.' : s.phase.live ? 'None found yet in this scan.' : totals(s).devices == null ? 'Devices: not checked in this scan.' : 'No devices were found in this scan.'); return; }   // SAFETY T07b (T07 SHOULD-1): no "looking" while the Stop says stopping or not confirmed
+  if (!s.devices.size) { feedPush(s.phase.live && !stopping() && !stopFailed() ? 'Looking for devices. Each one shows here as it answers.' : s.phase.live ? 'None found yet in this scan.' : totals(s).devices == null ? 'Devices: not checked in this scan.' : stopping() || stopFailed() ? 'None found yet in this scan.' : 'No devices were found in this scan.'); return; }   // SAFETY T07b (T07 SHOULD-1): no "looking" while the Stop says stopping or not confirmed
   feedPush(`${fmt(totals(s).devices)} ${model.pl(totals(s).devices, 'device', 'devices')} found`, 'found');
   const top = feed.devices().filter((v) => v.vulns.length).sort((a, b) => Math.max(...b.vulns.map((r) => r.cvss)) - Math.max(...a.vulns.map((r) => r.cvss))).slice(0, 5).reverse();
   for (const v of top) { buf.vulns.set(v.id, v.vulns); }
@@ -626,34 +643,63 @@ let scanState = null;
 // not for the run this page already shows (P2b): the card is for a run the page is not showing (render, 26 Nov: after a
 // failed stop run.json reads stopped while the slot still holds the run, and the card linked the page to itself)
 const drawScanCard = () => { const slot = $('#scan-card'); if (slot) slot.innerHTML = scanMod && scanState?.phase === 'running' && scanState.run_id !== boot.run?.id ? scanMod.runCard(scanState) : ''; };
-// SAFETY demo walk item 3 (28 Nov; review d4bb3bf9 MUST-1, SHOULD-2, NIT-2): a run over before any read saw it running (it
-// finished, failed or was stopped at once) was never opened: page.js's jumpOnce opens only a running run, so the page that started
-// it kept the old run on every tab. The frame follows a real run (its folder read: st.run), never on the first read (a page opened
-// on an older run stays on it), once per run (jumpOnce's sessionStorage mark), to the same top-level tab:
-// - this console's own run once the state route says it ran, only when the read before it was this console's own call in progress
-//   (starting, running, or its proposal: ask / choose): a held answer that comes back after an outside run is no new run;
-// - another console's or a CLI's run running on the shown site, its id not the read before's.
-// This console's own running run is jumpOnce's (on the Scan page, where every start lands: onTopClick goes to #/scan).
+// SAFETY demo walk item 3 (28 Nov; review d4bb3bf9 MUST-1, SHOULD-2, NIT-2; pen ruling 28 Nov): a run over before any read saw it
+// running (it finished, failed or was stopped at once) was never opened: page.js's jumpOnce opens only a running run, so the page that
+// started it kept the old run on every tab. The frame follows it, but a page moves by itself ONLY in the tab whose own Scan click
+// started the call (pen): a tab opened on an older run (from History, by URL, a second tab) never moves, whatever this console or
+// another one runs (the band and the Scan page's card already say a scan is running). The per-tab mark (sessionStorage is per tab;
+// st.here is per console) is set by a click on the top Scan button (Home's mirrors click it too) or on a Scan page call button, with
+// the held answer's id at that moment, and dropped once a read shows that call over. It follows this console's run that ran, when:
+// the mark stands (it ends on any answer new since the click, a proposal too, or idle once seen), the answer is a new one (not the one held at the click), the read before it was this console's own call in
+// progress (starting, running, or its proposal: ask / choose), and the run's folder was read. Never on the first read; once per run
+// (jumpOnce's sessionStorage mark); to the same top-level tab. This console's own running run is jumpOnce's (the Scan page, where
+// every start lands: onTopClick goes to #/scan).
+const TAB_CALL = 'scan-call-from-this-tab';
+// a click the server refused at once (another scan running, a 409) starts no call: a mark that has seen no call in progress this long
+// after its click lapses, so a later call from another tab can never move this one
+const CALL_SEEN_MS = 20000;
+const saveTabCall = (m) => { try { sessionStorage.setItem(TAB_CALL, JSON.stringify(m)); } catch { /* no mark: no follow */ } };
+const tabCall = () => { try { const m = JSON.parse(sessionStorage.getItem(TAB_CALL) || 'null'); return m && typeof m === 'object' && !Array.isArray(m) && typeof m.at === 'number' ? m : null; } catch { return null; } };
+const endTabCall = () => { try { sessionStorage.removeItem(TAB_CALL); } catch { /* nothing kept: nothing to drop */ } };
+function markTabCall(e) {
+  const b = e.target instanceof Element ? e.target.closest('#scan-btn, [data-call]') : null;
+  if (!b || b.disabled) return;
+  saveTabCall({ was: typeof prevRead?.answer_id === 'string' ? prevRead.answer_id : null, at: Date.now(), seen: false });
+}
 const ownCall = (st) => Boolean(st && st.here === true && (st.phase === 'starting' || st.phase === 'running'
   || (st.phase === 'answered' && ['ask', 'choose'].includes(st.answer?.status))));
-function followTarget(st, prev) {
-  if (!prev || !st || typeof st.run_id !== 'string' || !st.run_id || !st.site || !st.run) return null;
-  if (st.phase === 'answered') return st.here === true && st.answer?.status === 'ran' && ownCall(prev) ? st.run_id : null;
-  if (st.phase !== 'running' || st.here === true || st.run_id === prev.run_id) return null;
-  return st.site === boot.site?.site ? st.run_id : null;               // another site's run elsewhere: the Scan page's card says so
+function followTarget(st, prev, call) {
+  if (!call || !prev || !st || typeof st.run_id !== 'string' || !st.run_id || !st.site || !st.run) return null;
+  return st.phase === 'answered' && st.here === true && st.answer?.status === 'ran' && st.answer_id !== call.was && ownCall(prev) ? st.run_id : null;
 }
 let prevRead = null;                                                  // the last good read of the state route (null: none yet)
 function followRun(st) {
-  const id = followTarget(st, prevRead);
+  let call = tabCall();
+  if (call && !call.seen && !(Date.now() - call.at < CALL_SEEN_MS)) { endTabCall(); call = null; }   // a click that started no call
+  if (call && !call.seen && ownCall(st)) { call = { ...call, seen: true }; saveTabCall(call); }
+  const id = followTarget(st, prevRead, call);
   prevRead = st;
+  // the call is over: any answer new since the click, a proposal too (review 94dac4de MUST-1: its next step is always its own click,
+  // confirm / choose / use_site / new_site, which marks again with the proposal's id), or an idle read once the call was seen (a call
+  // whose Stop came first holds none): the mark goes
+  if (call && st?.phase === 'answered' && st.answer_id !== call.was) endTabCall();
+  else if (call && call.seen && st?.phase === 'idle') endTabCall();
   if (!id || (boot.site?.site === st.site && boot.run?.id === id)) return;
   try { const mark = `scan-run-opened:${id}`; if (sessionStorage.getItem(mark)) return; sessionStorage.setItem(mark, '1'); } catch { return; }
   const tab = (/^#\/[a-z]+/.exec(location.hash) || [''])[0];         // a top-level tab only: never a route tied to the old run
   location.assign(`/ui?site=${encodeURIComponent(st.site)}&run=${encodeURIComponent(id)}${tab}`);
 }
-const showScanState = (st) => { scanState = st; followRun(st); drawScanCard(); };
+// this console's newest attempt answered without a run: refused, or no answer at all (a crash, a garbled object); a proposal (ask /
+// choose) is an attempt still open, and 'ran' made a run. Loopback only (scanState is the state route's, never read on LAN).
+const noRunMade = () => Boolean(scanState && scanState.here === true && scanState.phase === 'answered' && !scanState.run
+  && !['ask', 'choose', 'ran'].includes(scanState.answer?.status));
+let noRunWas = false;
+const showScanState = (st) => {
+  scanState = st; followRun(st); drawScanCard();
+  if (noRunMade() !== noRunWas) { noRunWas = noRunMade(); updateStatus(); }   // the band's "Last scan …" follows the attempt
+};
 // ---------- what a page module gets (BUILDOUT-BRIEF.md) ----------
-const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping, lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', sites: boot.sites, toast, report, probeReport, markReport, runs: boot.site?.runs || [], navGroup,
+const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping, lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', sites: boot.sites, toast, report, probeReport, markReport, runs: boot.site?.runs || [], navGroup, stopConfirmed,   // A3: page.js's Scan button hold ends on it (its reader is on ui-2's feat/uip-scan)
   ui: { runList, head, totalsBlock, soonBanner, sevMark, kevTag, conf, esc, svgIcon, ICON, fmt, nameOf, roleLabel, classOf, fmtTime, fmtWindow } };
 
 // ---------- routing and the version mount ----------
@@ -740,7 +786,7 @@ function wireTop() {
   if (boot.site) sel.title = full(boot.site);
   sel.addEventListener('change', () => { const u = new URL(location.href); u.searchParams.set('site', sel.value); u.searchParams.delete('run'); location.href = u.toString(); });
   const scan = $('#scan-btn');                           // loopback only (the LAN shell has none): one click checks the network, then the confirm screen
-  if (scan && scanMod) scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState });
+  if (scan && scanMod) { document.addEventListener('click', markTabCall, true); scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState }); }   // the tab's own Scan click (pen ruling)
   // demo walk item 1 (28 Nov): the template ships "Checking…" (nothing reads ready before the first read); freed only to say why, so it
   // says so in its own words too, never "Checking…" on a button that can be clicked
   else if (scan) { const w = [...scan.childNodes].reverse().find((n) => n.nodeType === 3 && n.nodeValue.trim()); if (w) w.nodeValue = 'Scan page not loaded';

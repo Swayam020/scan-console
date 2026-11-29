@@ -140,7 +140,7 @@ def test_t06b_q2_the_bar_never_says_stopped_while_the_stop_is_not_confirmed():
     assert ("const stopFailed = () => [...document.querySelectorAll('.ui-stop [data-stop-line=\"failed\"], .ui-stop [data-stop-note]')]"
             ".some((l) => !l.hidden)\n  || (slotHeld() && slotFailed({ lan: LAN })) || lanUnconfirmed();") in frame   # T06b-3: the note counts too; T07d: the slot too
     u = frame[frame.index("function updateStatus() {"):]
-    assert u.index("if (stopFailed()) {") < u.index("const word = !s.phase.live && s.run.state === 'partial'")      # before any feed word ("Scan stopped")
+    assert u.index("if (stopFailed()) {") < u.index("const word = own(!s.phase.live && s.run.state === 'partial'")      # before any feed word ("Scan stopped")
     assert "$('#status-text').innerHTML = `${statusDot('failed')}${STOP_FAILED}`;" in u
     assert "new MutationObserver(() => { stopSignal(); if (stopMoved()) ledger?.stopChanged?.(); }).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });" in frame   # SAFETY T07: Live's card too
     assert "function stopSignal() {\n  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed();" in frame   # T07d: the observer's work, one function
@@ -260,6 +260,10 @@ def test_safety_t07b_no_ended_or_run_again_words_and_no_looking_while_the_stop_i
     # SHOULD-1: the rail, re-seeded when the Stop's line changes and no device is in
     assert "feedPush(s.phase.live && !stopping() && !stopFailed() ? 'Looking for devices. Each one shows here as it answers.' : s.phase.live ? 'None found yet in this scan.' :" in frame
     assert frame.count("'Looking for devices.") == 1
+    # review 98d74d46 MUST-2: the feed reads ended before the Stop answers: never the final "no devices" while a stop is out
+    assert (": totals(s).devices == null ? 'Devices: not checked in this scan.' : stopping() || stopFailed() ? 'None found yet in this scan.'"
+            " : 'No devices were found in this scan.'); return; }") in frame
+    assert ": noDevs ? 'Not checked in this scan' : halting ? 'None found yet in this scan.' : 'None found'}</p>`);" in live
     # NIT-5: the Network map gets both readers in its ctx and redraws its words on a stop change
     assert "const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping," in frame
     assert "const halting = Boolean(ctx.stopFailed?.() || ctx.stopping?.());" in mapjs
@@ -317,7 +321,7 @@ def test_safety_t07c_b_no_raw_stage_reason_in_the_caveat_list_while_the_stop_is_
     (the stage's raw reason). While the Stop says not confirmed or stopping, an area note shows its area and word only."""
     cov = FRAME.read_text()
     cov = cov[cov.index("function coverageHTML() {"):cov.index("// build-out (24 Nov)")]
-    assert "const bare = (n) => { const why = (unconfirmed || halting) && n.area ? s.coverage?.[n.area]?.reason : null;" in cov
+    assert "const bare = (n) => { const why = (unconfirmed || halting) && n.area ? (typeof n.why === 'string' ? n.why : s.coverage?.[n.area]?.reason) : null;" in cov
     assert "return typeof why === 'string' && why && n.text.endsWith(` ${why}`) ? n.text.slice(0, -(why.length + 1)) : n.text; };" in cov
     assert "${esc(clientText(bare(n)))}" in cov and "esc(clientText(n.text))}</span>`).join('')" not in cov
     assert "notes() {" in (UI / "feed.js").read_text()                          # feed.js (LAN-shared) is unchanged: the frame strips it
@@ -336,7 +340,7 @@ def test_safety_t07d_the_frame_reads_the_managers_slot_so_another_tab_or_a_reloa
     code = _code(frame)
     unc = (UI / "pages/unconfirmed.js").read_text()
     # the one signal, by ui-2's names (5b8e8681): read, unconfirmed, stopping; readSlot never reads on LAN
-    assert ("import { readSlot, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, "
+    assert ("import { readSlot, feedEndedBy, shownRunBy, stoppedHere, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, "
             "CHECKING } from './pages/unconfirmed.js';") in frame
     assert "export function readSlot(ctx, then) {" in unc and "if (!ctx || ctx.lan) return stop;" in unc
     assert "export const unconfirmed = (ctx) =>" in unc and "export const stopping = (ctx) =>" in unc
@@ -413,7 +417,7 @@ def test_safety_t07d_the_drawer_and_the_ledger_say_the_stops_words_while_a_stop_
     assert "const held = heldWords(PAGE_CTX);" in dev          # NEXT 162: r7's words(): said(), else CHECKING before the first slot read
     assert "Not checked: ${esc(held ? held.why : model.uncheckedWhy(feed.state))}.${LAN || held ? '' : ' The next full scan will check it.'}</p>" in dev
     assert "model.uncheckedWhy(" not in _code(dev).replace("held ? held.why : model.uncheckedWhy(feed.state)", "")
-    assert ("import { readSlot, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, "
+    assert ("import { readSlot, feedEndedBy, shownRunBy, stoppedHere, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, "
             "CHECKING } from './pages/unconfirmed.js';") in frame
     assert "import { whyNot } from './pages/unconfirmed.js';" in ledger
     assert "export function mountLedger(host, feed, ctx = null) {" in ledger and "uncheckedWhy" not in _code(ledger)
@@ -433,7 +437,7 @@ def test_safety_t07d_b_the_bar_says_stopping_while_a_stop_has_not_answered():
     frame = FRAME.read_text()
     u = frame[frame.index("function updateStatus() {"):frame.index("\n}\n", frame.index("function updateStatus() {"))]
     held = "const held = stopping() ? END_STOPPING : slotRead({ lan: LAN }) ? '' : CHECKING;"   # NEXT 162: one branch, two holds
-    assert u.index("if (stopFailed()) {") < u.index(held) < u.index("if (held) {") < u.index("const word = !s.phase.live && s.run.state === 'partial'")
+    assert u.index("if (stopFailed()) {") < u.index(held) < u.index("if (held) {") < u.index("const word = own(!s.phase.live && s.run.state === 'partial'")
     blk = u[u.index("if (held) {"):u.index("const word = ")]
     assert "$('#status-text').innerHTML = `${statusDot(held === CHECKING ? 'idle' : 'stopped')}${held}`;" in blk
     assert "$('#status-text').title = held; $('#status-text').setAttribute('aria-label', held);" in blk
