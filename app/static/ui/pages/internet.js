@@ -6,6 +6,7 @@
 // page says so in two places. "Not checked" is never 0 and never "nothing found"; a level from a version match only says "not confirmed".
 // This page has no scan control: the band keeps Scan this network and Stop; with no scan at all the frame's no-scan page shows instead.
 import { createScene } from '../dash/atlas/scene.js';
+import { mountKey } from '../dash/atlas/key.js';
 import { words, heldEnd, readSlot, whyNot } from './unconfirmed.js';
 
 const SHOW = ['names found', 'the addresses they point to', 'in scope or not', 'services that answer', 'problems found'];
@@ -36,8 +37,6 @@ export function mount(host, feed, ctx) {
           : '<p class="in-next">Next: the outside scan. It needs your domain names, and it checks only addresses you approve. Until then this page shows only what the inside scan saw.</p>'}
       </div></section>
     <footer class="at-hud in-key" aria-label="What the picture shows">
-      <span class="in-k"><i class="in-gold" aria-hidden="true"></i>a device the inside scan saw on an approved public address</span>
-      <span class="in-k">light colour: its worst problem <span class="in-marks">${['critical', 'high', 'medium'].map((l) => sevMark(l)).join('')}</span></span>
       <span class="in-k in-mute">Select a device to open it. From the inside scan only: no outside scan has run.</span>
       <a class="btn small" href="#/map">Open the network map</a>
     </footer>
@@ -45,6 +44,9 @@ export function mount(host, feed, ctx) {
   </div></div>`;
   const root = host.querySelector('.in'), $ = (q) => root.querySelector(q);
   const el = { seen: $('.in-seen') };
+  // UI tonight item 5: the shared "What each mark means" key opens above the strip at the foot (it replaces the strip's two partial lines)
+  const key = mountKey($('.in-key'), { height: 'beam', news: true, inet: true, up: true, cls: 'in-mk' });
+  $('.in-key').prepend(key.el);
   const set = (node, html) => { if (node.dataset.h !== html) { node.innerHTML = html; node.dataset.h = html; } };
 
   // ---------- what the inside scan saw on the approved public addresses ----------
@@ -127,7 +129,7 @@ export function mount(host, feed, ctx) {
   const unslot = readSlot(ctx, () => sc.render());   // T08b r2 MUST-1: a stop out on a run this view does not show
 
   return {
-    destroy() { unslot(); sc.destroy(); window.removeEventListener('resize', more); links.forEach((l) => l?.remove()); host.innerHTML = ''; },
+    destroy() { unslot(); key.destroy(); sc.destroy(); window.removeEventListener('resize', more); links.forEach((l) => l?.remove()); host.innerHTML = ''; },
     highlight(id) { sc.select(id); },
     stopChanged() { sc.render(); unslot.again(); },   // SAFETY T08b: the run line follows the Stop's own lines
   };

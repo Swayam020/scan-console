@@ -256,9 +256,10 @@ export function createScene(root, feed, ctx, opt) {
     if (opt.floor) {   // the map: the nearest row's middle stays 40 px above the card at the scene's foot; names cut off at the top come down if there is room
       const room = opt.floor() - 40 - (oy + Math.max(...dists.map((d) => prj0(d.cx, d.cz)[1])) * sc), top = labTop != null ? oy + labTop : oy + Math.min(...dists.map((d) => prj0(d.cx, d.cz + d.rz)[1])) * sc - 80;
       // opt.low (Internet-facing, item 6 29 Nov): the picture, from its highest name to its near rim, centred in the open space
-      // between opt.ceil (the page head) and the floor; never below the floor (T31 review S1), its near rim 16 px above it
+      // between opt.ceil (the page head) and the floor; never below the floor (T31 review S1), its near rim 16 px above it;
+      // taller than that gap: its top stays under the head (item 6 review nit A), the floor still wins
       const rim = oy + Math.max(...dists.map((d) => prj0(d.cx, d.cz - d.rz)[1])) * sc, mid = ((opt.ceil?.() ?? 0) + opt.floor()) / 2 - (top + rim) / 2;
-      const dy = opt.low ? Math.min(mid, room, opt.floor() - 16 - rim) : room < 0 ? room : top < 8 ? Math.min(8 - top, room) : 0;
+      const dy = opt.low ? Math.min(Math.max(mid, (opt.ceil?.() ?? 0) - top), room, opt.floor() - 16 - rim) : room < 0 ? room : top < 8 ? Math.min(8 - top, room) : 0;
       if (dy) { oy += dy; dists = layout(opt.districts()); }
     }
     const next = new Map();

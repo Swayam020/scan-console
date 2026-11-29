@@ -59,7 +59,7 @@ def test_31_the_landscape_sits_between_the_two_cards_centred_never_below_the_flo
     head and the key strip, its near rim at least 16 px above the key (T31 review S1 still holds: never below the floor),
     and it grows to fill the gap between the cards."""
     scene = (UI / "dash/atlas/scene.js").read_text()
-    assert "const dy = opt.low ? Math.min(mid, room, opt.floor() - 16 - rim) : room < 0 ? room : top < 8 ? Math.min(8 - top, room) : 0;" in scene
+    assert "const dy = opt.low ? Math.min(Math.max(mid, (opt.ceil?.() ?? 0) - top), room, opt.floor() - 16 - rim) : room < 0 ? room : top < 8 ? Math.min(8 - top, room) : 0;" in scene
     assert "mid = ((opt.ceil?.() ?? 0) + opt.floor()) / 2 - (top + rim) / 2;" in scene
     assert "prj0(d.cx, d.cz - d.rz)[1]" in scene                                                  # the near rim, not the middle
     assert "if (opt.fill && room > 0 && total < room * opt.fill) { const f = Math.min(2, room * opt.fill / total);" in scene

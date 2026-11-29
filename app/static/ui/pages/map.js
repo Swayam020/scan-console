@@ -6,6 +6,7 @@
 // so none is drawn and the device card says so; a gold line joins "The internet" only to a device found on an approved public
 // address; "New since last scan" needs this run's comparison and says when there is none. Repaints: the scene's (at most 4 a second).
 import { createScene } from '../dash/atlas/scene.js';
+import { mountKey } from '../dash/atlas/key.js';
 import { whyNot } from './unconfirmed.js';
 
 const LIST = [                                               // the legend: the worst-problem rows, then the device states; a row shows when it has devices
@@ -68,8 +69,9 @@ export function mount(host, feed, ctx) {
   function pick(id) { picked = id; sc.select(id); drawDevice(); if (flat) set(el.flat, sc.twinSVG(true)); }   // NEXT 177: the big 2D view's ring moves at once
   function cards() {                                         // the find and key cards on the scene (host px): rows keep to the side of them
     const c = $('.at-scene').getBoundingClientRect();
+    const open = $('.mp-key[open] .mk-panel'), lift = open ? open.offsetHeight + 8 : 0;   // item 5: an open key lies over the scene, the rows never move for it
     return [$('.mp-find'), $('.mp-legend')].map((e) => e.getBoundingClientRect()).filter((a) => a.width && a.top < c.bottom)
-      .map((a) => ({ l: a.left - c.left, r: a.right - c.left, b: a.bottom - c.top + 8 }));
+      .map((a, i) => ({ l: a.left - c.left, r: a.right - c.left, b: a.bottom - c.top + 8 - (i ? lift : 0) }));
   }
   function cardTop() {                                       // the device card's top on the scene, or the scene's foot when the card sits below it
     const a = $('.mp-dev').getBoundingClientRect(), c = $('.at-scene').getBoundingClientRect();
@@ -197,11 +199,14 @@ export function mount(host, feed, ctx) {
   };
   el.q.addEventListener('input', onInput); el.q.addEventListener('keydown', onSearchKey); root.addEventListener('click', onClick); document.addEventListener('keydown', onKey);
   const offDiff = feed.on('diff', () => sc.schedule());
+  // UI tonight item 5: the shared "What each mark means" key, at the foot of the legend card. Open, the card rises over the 2D twin
+  // and scrolls if it must (map.css); the scene does not lay out again, so no light moves while the key is read
+  const key = mountKey($('.mp-legend'), { height: 'pole', news: true, inet: true, cls: 'mp-key' });
   sc.render();
 
   return {
     destroy() {
-      sc.destroy(); offDiff(); document.removeEventListener('keydown', onKey); root.removeEventListener('click', onClick);
+      key.destroy(); sc.destroy(); offDiff(); document.removeEventListener('keydown', onKey); root.removeEventListener('click', onClick);
       links.forEach((l) => l?.remove()); host.innerHTML = '';
     },
     highlight(id) { pick(id); },
