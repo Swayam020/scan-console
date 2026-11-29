@@ -29,7 +29,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}Scan console{% endblock %}</title>
+  <title>{% block title %}SecureWatch Scan{% endblock %}</title>
   {# The product's own mark, in the page rather than in a file: a navy tile with the four-cell grid
      the sidebar glyph is built from, as a percent-encoded SVG so the attribute cannot break and
      nothing has to be fetched. The console answers /favicon.ico with 204 for the browsers that ask
@@ -44,7 +44,7 @@
 <div class="shell">
   <aside class="sidebar" id="sidebar">
     <div class="sidebar-head">
-      <a class="product{% if theme_logo %} has-logo{% endif %}{% if theme_brand %} has-brand{% endif %}" href="/">{% if theme_logo %}<span class="brand-plate"><img class="brand-logo" src="{{ theme_logo }}" alt="{{ theme_brand or '' }}"></span>{% else %}<span class="glyph" aria-hidden="true"><i class="on"></i><i></i><i class="on"></i><i></i><i></i><i class="on"></i><i></i><i class="hot"></i><i class="on"></i><i></i><i></i><i class="on"></i><i></i><i class="on"></i><i></i><i></i></span>{% endif %}<span class="product-copy"><span class="product-name">{% if theme_brand %}{{ theme_brand }}{% else %}Scan console{% endif %}</span>{% if theme_brand %}<span class="product-sub">Scan console</span>{% endif %}</span></a>
+      <a class="product{% if theme_logo %} has-logo{% endif %}{% if theme_brand %} has-brand{% endif %}" href="/">{% if theme_logo %}<span class="brand-plate"><img class="brand-logo" src="{{ theme_logo }}" alt="{{ theme_brand or '' }}"></span>{% else %}<span class="glyph" aria-hidden="true"><i class="on"></i><i></i><i class="on"></i><i></i><i></i><i class="on"></i><i></i><i class="hot"></i><i class="on"></i><i></i><i></i><i class="on"></i><i></i><i class="on"></i><i></i><i></i></span>{% endif %}<span class="product-copy"><span class="product-name">{% if theme_brand %}{{ theme_brand }}{% else %}SecureWatch Scan{% endif %}</span>{% if theme_brand %}<span class="product-sub">SecureWatch Scan</span>{% endif %}</span></a>
       <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
     </div>
     {# The icons are decoration keyed by the label console.NAV gives; an entry without one just

@@ -5,7 +5,7 @@
    reloads, and the finished page — summary, downloads, no Stop button — is the one the server
    renders. With JS off nothing updates by itself, but everything here is already on the page. #}
 {% from "base.html" import run_links, token_field %}
-{% block title %}Run {{ run_id }} · {{ site }} · Scan console{% endblock %}
+{% block title %}Run {{ run_id }} · {{ site }} · SecureWatch Scan{% endblock %}
 {% block content %}
 {# A `starting` run is one this console launched a second ago, before the engine wrote run.json.
    It is a run that is going, so it gets the Stop button and the poller hook — data-run-state keeps

@@ -68,7 +68,7 @@ def test_dashboard_get_root_is_html_with_empty_state(tmp_path, monkeypatch):
     resp = client.get("/classic")
     assert resp.status_code == 200
     assert "text/html" in resp.headers["content-type"]
-    assert "Scan console" in resp.text            # base shell title (brief: Title "Scan console")
+    assert "SecureWatch Scan" in resp.text            # base shell title (the visible name, Swayam 29 Nov)
     assert "New scan" in resp.text                # the empty state still offers a scan
     assert RUN_ID not in resp.text                # nothing was planted
 
