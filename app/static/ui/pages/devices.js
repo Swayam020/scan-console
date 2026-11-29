@@ -1,4 +1,4 @@
-import { readSlot, whyNot } from './unconfirmed.js';
+import { readSlot, whyNot, heldEnd } from './unconfirmed.js';
 // Devices page (build-out, 24 Nov; T09 27 Nov: the Telemetry frame): a side panel (by type, by worst level, checked or not)
 // beside the searchable table.
 // Everything comes from feed.state / feed.devices() / ctx.model. Nothing is invented. Contract: BUILDOUT-BRIEF.md.
@@ -68,10 +68,10 @@ export const view = {
     <section class="panel" data-testid="list-view"><div class="table-wrap"><table class="t"><thead><tr><th>Device</th><th class="dv-addr">Address</th><th class="num hide-sm">Ports</th><th>Known vulnerabilities</th><th>Worst</th><th class="hide-sm">Flags</th></tr></thead><tbody id="dv-rows"></tbody></table></div></section></div></div>`,
 
   // the head figures: the device count is the snapshot's (model.totals); left alone and not checked are the status counts of the side panel
-  figs(d, { feed, model, ui }) {
+  figs(d, { feed, model, ui, he }) {
     const { fmt } = ui, { noDev, st } = d, n = model.totals(feed.state).devices;
     const fig = (cls, v, label) => `<div class="dv-fig ${cls}"><b>${v}</b><span>${label}</span></div>`;
-    return fig('', noDev ? '—' : fmt(n), noDev ? 'devices: not checked in this scan' : model.pl(n, 'device', 'devices'))
+    return fig('', noDev ? '—' : fmt(n), noDev ? (he?.() ? 'devices: not checked yet' : 'devices: not checked in this scan') : model.pl(n, 'device', 'devices'))
       + (!noDev && st.fragile ? fig('frag', fmt(st.fragile), 'left alone, not probed') : '')
       + (!noDev && st['not-checked'] ? fig('nc', fmt(st['not-checked']), 'not checked for known vulnerabilities') : '');
   },
@@ -137,18 +137,18 @@ export const view = {
     return ip || kev ? `<div class="dv-sm">${ip}${kev}</div>` : '';
   },
 
-  rows(list, { feed, model, ui }) {
+  rows(list, { feed, model, ui, he }) {
     const { esc, sevMark, svgIcon, nameOf, roleLabel } = ui;
     const nc = (mk) => (mk.sure ? '' : ' nc');
     return list.map(({ v, st, mk, cls }) => { const named = st !== 'fragile' && st !== 'done' && v.findings.some((x) => x.severity !== 'info');   // 3B note 1: a finding names it
       return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0" role="button"><td><div class="devcell"><span class="devico">${svgIcon(cls)}</span><span class="name">${esc(nameOf(v))}</span><span class="dv-role">${esc(roleLabel(v))}</span></div>${view.small(v, { model, ui })}</td><td class="mono steel dv-addr">${esc(v.ip)}</td><td class="num hide-sm">${st !== 'fragile' && model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${
       st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? '<span class="muted">Not checked</span>' : v.vulns.length ? view.minibar(v, { model }) : `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}</span>`
     }</td><td>${(st === 'done' || named) && mk.level !== 'none' ? `<span class="${nc(mk).trim()}">${sevMark(mk.level)}</span>${mk.sure ? '' : '<div class="conf">not confirmed</div>'}${named ? '<div class="conf">from a finding</div>' : ''}` : ''}</td><td class="hide-sm"><div class="dv-flags">${view.flags(v, st, { model, ui })}</div></td></tr>`; }).join('')
-      || `<tr><td colspan="6" class="steel">${model.totals(feed.state).devices == null && !feed.state.phase.live ? 'Not checked in this scan.' : 'No device matches. Clear the filters or the search.'}</td></tr>`;
+      || `<tr><td colspan="6" class="steel">${model.totals(feed.state).devices == null && !feed.state.phase.live ? (he?.() ? 'Not checked yet.' : 'Not checked in this scan.') : 'No device matches. Clear the filters or the search.'}</td></tr>`;
   },
 
-  sub(list, rows, { feed, model, ui }) {
-    return model.totals(feed.state).devices == null && !feed.state.phase.live ? 'Devices: not checked in this scan.' : `${ui.fmt(model.totals(feed.state).devices)} device${model.totals(feed.state).devices === 1 ? '' : 's'} found${list.length !== rows.length ? `, ${list.length} shown` : ''}. Select one to see every known vulnerability on it.`;
+  sub(list, rows, { feed, model, ui, he }) {
+    return model.totals(feed.state).devices == null && !feed.state.phase.live ? (he?.() ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : `${ui.fmt(model.totals(feed.state).devices)} device${model.totals(feed.state).devices === 1 ? '' : 's'} found${list.length !== rows.length ? `, ${list.length} shown` : ''}. Select one to see every known vulnerability on it.`;
   },
 };
 
@@ -162,7 +162,7 @@ export function mount(host, feed, ctx) {
 
   const ST = stRows(model, feed);
   const f = { cls: 'all', kev: false, lvl: '', st: '', q: '' };
-  const k = { feed, model, ui, f, ST };
+  const k = { feed, model, ui, f, ST, he: () => heldEnd(ctx) };   // F3 (pen 30 Nov): he, a hold on the end words (a Stop out, not confirmed, or the slot not read)
 
   host.innerHTML = view.page();
   const $ = (s) => host.querySelector(s);

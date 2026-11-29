@@ -788,13 +788,13 @@ def test_5e_i1_the_full_fixture_headline_counts_agree_with_the_totals():
 
 
 def test_5e_i2_no_device_list_reads_not_checked():
-    assert "noDevs ? 'Not checked in this scan' : halting || checkingSlot() ? 'None found yet in this scan.' : 'None found'" in (UI / "dash" / "atlas" / "main.js").read_text()
+    assert "noDevs ? (halting || checkingSlot() ? 'Not checked yet' : 'Not checked in this scan') : halting || checkingSlot() ? 'None found yet in this scan.' : 'None found'" in (UI / "dash" / "atlas" / "main.js").read_text()
     frame = (UI / "frame.js").read_text()
-    assert "totals(s).devices == null ? 'Devices: not checked in this scan.'" in frame
+    assert "totals(s).devices == null ? (heldNow() ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.')" in frame   # F3 (pen 30 Nov, N3 ruling a): a stop out or the slot not read is no end: 'not checked yet'
     reports = (UI / "pages" / "reports.js").read_text()
     assert "n: t.devices," in reports and "t.devices ?? devices.length" not in reports and "lan.n == null" in reports
-    assert "model.totals(feed.state).devices == null ? 'Devices: not checked in this scan.'" in (UI / "pages" / "vulns.js").read_text()
-    assert "t.devices == null ? 'Devices: not checked in this scan.'" in (UI / "ledger.js").read_text()
+    assert "model.totals(feed.state).devices == null ? (he?.() ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.')" in (UI / "pages" / "vulns.js").read_text()   # F3 (pen 30 Nov): a hold says 'not checked yet'
+    assert "t.devices == null ? (ctx && heldEnd(ctx) ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.')" in (UI / "ledger.js").read_text()   # F3 (pen 30 Nov): a hold says 'not checked yet'
 
 
 def test_5e_i3_partial_is_a_finished_run():
@@ -987,10 +987,10 @@ def test_5e3_the_baseline_words_for_each_end_state():
 
 def test_5e3_the_small_fixes():
     frame, ledger, devices = (UI / "frame.js").read_text(), (UI / "ledger.js").read_text(), (UI / "pages" / "devices.js").read_text()
-    assert "'Devices: not checked in this scan.' : `${fmt(totals(feed.state).devices)}" in frame           # the stub head
+    assert "'Devices: not checked in this scan.') : `${fmt(totals(feed.state).devices)}" in frame           # the stub head
     assert "Patch all ${nDev(firm)}" in frame
     assert "with known vulnerabilities ·" in ledger and "model.pl(t.devicesWithCve" not in ledger
-    assert "'Not checked in this scan.' : 'No device matches. Clear the filters or the search.'" in devices
+    assert "'Not checked in this scan.') : 'No device matches. Clear the filters or the search.'" in devices
     assert "${noDev ? 'not checked' : ST.map(" in devices and "(noDev ? '' : chip('all', 'All'" in devices
     assert "v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'" in devices
     assert "v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}" in frame            # the minibar of the stub list

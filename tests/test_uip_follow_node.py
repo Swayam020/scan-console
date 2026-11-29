@@ -64,6 +64,7 @@ def test_nit3_a_held_map_chip_says_why():
         "slot not read": [False, True, False, [{"inet": True}]],
         "ended, read": [False, False, False, [{"inet": True}]],
         "not checked, stop out": [True, False, True, []],
+        "not checked, ended": [False, False, True, []], "not checked, slot not read": [False, True, True, []],   # F3 review cb6d6d77 SHOULD-2/3: the real end keeps the final words; the slot not read holds them
     }
     src = f"""
 const out = {{}}, esc = (s) => String(s), fmt = String, chip = null, diff = () => null, compared = () => true, isNew = () => false;
@@ -85,7 +86,10 @@ console.log(JSON.stringify(out));"""
         "stop out, none fragile": [["inet", "1", pub], ["fragile", "—", stop]],
         "slot not read": [["inet", "1", pub], ["fragile", "—", read]],
         "ended, read": [["inet", "1", pub], ["fragile", "0", ""]],
-        "not checked, stop out": [["inet", "—", "Devices: not checked in this scan."], ["fragile", "—", "Devices: not checked in this scan."]],
+        # pen 30 Nov (N3 ruling a, F3): a stop out is no end: a run that never listed devices is "not checked yet"
+        "not checked, stop out": [["inet", "—", "Devices: not checked yet."], ["fragile", "—", "Devices: not checked yet."]],
+        "not checked, ended": [["inet", "—", "Devices: not checked in this scan."], ["fragile", "—", "Devices: not checked in this scan."]],
+        "not checked, slot not read": [["inet", "—", "Devices: not checked yet."], ["fragile", "—", "Devices: not checked yet."]],
     }
     assert "drawChips(all, noDevs, held); drawLegend(all, noDevs, halting || checking); drawDevice();" in js
 
