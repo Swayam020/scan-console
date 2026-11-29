@@ -309,8 +309,8 @@ def test_safety_t07c_the_caveat_list_never_says_stopped_while_the_stop_is_unconf
     frame, css = FRAME.read_text(), (UI / "css/app.css").read_text()
     cov = frame[frame.index("function coverageHTML() {"):frame.index("// build-out (24 Nov)")]
     assert "const unconfirmed = stopFailed(), halting = !unconfirmed && (stopping() || !slotRead({ lan: LAN }));" in cov
-    assert "const s = feed.state, notes = s.notes.filter((n) => !(halting && n.kind === 'stopped'));" in cov
-    assert ("n.kind === 'stopped' && unconfirmed ? `<span class=\"unconfirmed\"><b>${STOP_FAILED}:</b> what it did not reach is not checked.</span>`") in cov
+    assert "const s = feed.state, notes = s.notes.filter((n) => !(halting && (n.kind === 'stopped' || n.kind === 'failed')));" in cov
+    assert ("(n.kind === 'stopped' || n.kind === 'failed') && unconfirmed ? `<span class=\"unconfirmed\"><b>${STOP_FAILED}:</b> what it did not reach is not checked.</span>`") in cov
     assert "const STOP_FAILED = 'The scan did not confirm it stopped';" in frame
     assert "const cov = document.querySelector('[data-testid=\"coverage\"]'); if (cov) { const was = covDrawn; if (coverageHTML() !== was) cov.outerHTML = covDrawn; }" in frame   # T07d NIT-2
     assert ".coverage .unconfirmed b { color: var(--bad); }" in css
@@ -702,3 +702,10 @@ def test_uip_item4_40_the_brand_link_is_a_24px_tap_target():
     css = (UI / "css" / "app.css").read_text()
     assert (".top .brand { flex: none; display: flex; align-items: center; gap: 10px; padding: 0; margin-right: 8px; min-height: 24px; }"
             in css)
+
+
+def test_uip_item4_43_the_map_search_input_fills_its_36px_pill():
+    """item 4 #43, the map half (sweep 4, 390 wide; pen notes called it the map's range input): the Network map's search input was
+    21.5 px tall inside its 36 px pill, under the 24 px tap target; it now stretches to the pill's height."""
+    css = (UI / "pages" / "map.css").read_text()
+    assert ".mp-search input { flex: 1; align-self: stretch; min-width: 0; min-height: 24px;" in css

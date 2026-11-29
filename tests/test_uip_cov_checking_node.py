@@ -34,3 +34,35 @@ console.log(JSON.stringify(out));"""
     out = _node(src)
     assert out == {"read, nothing out": ["stopped", "partial"], "stopping": ["partial"], "not confirmed": ["stopped", "partial"],
                    "before the first read": ["partial"], "LAN (no slot read)": ["stopped", "partial"]}, out
+
+
+@sts.needs_node
+def test_live_coverage_holds_the_failed_note_and_every_unconfirmed_run_carries_the_not_confirmed_line():
+    """review 0caac551..ac3aa3a1 SHOULD-1 + review 7bc2db81..44fe3ad1 SHOULD-1 (pen 29 Nov): feed.js notes()'s 'failed' note, "The scan
+    could not finish. The results are partial.", is an end word too (a failed stop's run.json can read an end state, B1 r3). Live's caveat
+    list leaves both run notes out while the Stop says stopping and before the first slot read; while the stop is not confirmed both
+    draw the stop-not-confirmed line, never their own words (Reports holds them too, reports.js:230). The filter and the render's test
+    are lifted from frame.js. A real run carries one of the two notes (feed.js picks it from the run state); the two are listed together
+    here only to test both kinds at once; 'one' runs each kind alone."""
+    js = FRAME.read_text()
+    i = js.index("function coverageHTML() {")
+    heads = _line(js[i:], "  const unconfirmed = stopFailed(), halting = ")
+    kept = _line(js[i:], "  const s = feed.state, notes = ")
+    j = js.index("${notes.map((n) => ", i) + len("${notes.map((n) => "); line = js[j:js.index(" ? `<span class=\"unconfirmed\">", j)]
+    src = f"""
+const out = {{}};
+for (const [name, [failed, stop, read, LAN]] of Object.entries({json.dumps(CASES)})) {{
+  for (const kinds of [['stopped', 'failed', 'partial'], ['failed'], ['stopped']]) {{
+    const stopFailed = () => failed, stopping = () => stop, slotRead = (c) => Boolean(c?.lan) || read;
+    const feed = {{ state: {{ notes: kinds.map((kind) => ({{ kind }})) }} }};
+    {heads}
+    {kept}
+    out[name + ' / ' + kinds.join('+')] = notes.map((n) => (({line}) ? 'NOT CONFIRMED' : n.kind));
+  }}
+}}
+console.log(JSON.stringify(out));"""
+    out = _node(src)
+    want = {"read, nothing out": (["stopped", "failed", "partial"], ["failed"], ["stopped"]), "stopping": (["partial"], [], []),
+            "not confirmed": (["NOT CONFIRMED", "NOT CONFIRMED", "partial"], ["NOT CONFIRMED"], ["NOT CONFIRMED"]),
+            "before the first read": (["partial"], [], []), "LAN (no slot read)": (["stopped", "failed", "partial"], ["failed"], ["stopped"])}
+    assert out == {f"{k} / {ks}": v for k, vs in want.items() for ks, v in zip(("stopped+failed+partial", "failed", "stopped"), vs)}, out
