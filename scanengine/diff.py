@@ -74,6 +74,11 @@ def diff(prev: list[dict], cur: list[dict], unchecked: frozenset | set = frozens
             "agents": _agents(prev, cur)}
 
 
+# pipeline.POST_STAGES (diff cannot import pipeline: pipeline -> analyse -> diff; a test keeps the two equal): advisory stages
+# after the scan, so a failure there is a failed stage, never a failed scan (item 4 #4: such a run stays a baseline)
+POST_STAGES = ("analyst", "report")
+
+
 def _comparable(state: RunState) -> bool:
     """A finished run worth taking as a baseline automatically, with no warning line to go with it:
     `done`, or a harness import (audit item 9 gave it the state word `imported`; it has no failed
@@ -81,8 +86,9 @@ def _comparable(state: RunState) -> bool:
     exception. That exception (PARTIAL-1): a run whose only problem stage is `versions` in
     `partial` (some hosts' -sV calls failed) stays comparable, and the run itself is then saved as
     `partial`; the diff skips those hosts (`failed_version_hosts`). A ports `partial` run (failed
-    confirmation groups) is not comparable, and neither is any other problem stage."""
-    problems = {name: s for name, s in state.stages.items() if s.state in PROBLEM_STATES}
+    confirmation groups) is not comparable, and neither is any other problem SCAN stage. A failed post-scan stage
+    (POST_STAGES: analyst, report) is not a problem here (item 4 #4): the scan itself looked at the whole network."""
+    problems = {name: s for name, s in state.stages.items() if s.state in PROBLEM_STATES and name not in POST_STAGES}
     only_versions_partial = all(name == "versions" and s.state == "partial"
                                 for name, s in problems.items())
     if state.state == "partial":
