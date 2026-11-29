@@ -48,6 +48,8 @@ def refused(i="q10"):
     return {"phase": "answered", "here": True, "site": None, "run_id": i, "answer_id": i, "run": None, "answer": {"status": "refused"}}
 def running(i, here, site="net-a"):
     return {"phase": "running", "here": here, "site": site, "run_id": i, "answer_id": None, "run": {"state": "running"}}
+IDLE = {"phase": "idle", "here": False, "site": None, "run_id": None, "answer_id": None, "run": None}
+STARTING = {"phase": "starting", "here": True, "site": "net-a", "run_id": "q7", "answer_id": None, "run": None}
 CRASH = {"phase": "answered", "here": True, "site": None, "run_id": "q11", "answer_id": "q11", "run": None, "answer": None, "log_tail": "x"}
 CASES = {
     # this tab's own click: the top button, then the authorise button (both set the mark)
@@ -85,6 +87,15 @@ CASES = {
     "a sub-route keeps its tab": {"boot": OLD, "marks": [], "hash": "#/scan/advanced", "steps": [ran("r1"), "click", ask(), "click", ran("r2")]},
     "no hash": {"boot": OLD, "marks": [], "hash": "", "steps": [ran("r1"), "click", ask(), "click", ran("r2")]},
     "a hash with no tab": {"boot": OLD, "marks": [], "hash": "#/", "steps": [ran("r1"), "click", ask(), "click", ran("r2")]},
+    # review 94dac4de MUST-1 (the reviewer's two probes): the mark ends with its call, so a later run of another tab never moves this one
+    "abandoned proposal, another tab's run": {"boot": OLD, "marks": [], "steps": [ran("r1"), "click", ask(), ask(), running("r9", True), ran("r9")]},
+    "abandoned choose, another tab's run": {"boot": OLD, "marks": [], "steps": [ran("r1"), "click", {**ask(), "answer": {"status": "choose"}},
+                                                                                 running("r9", True), ran("r9")]},
+    "a call that ends idle, another tab's run": {"boot": OLD, "marks": [], "steps": [ran("r1"), "click", STARTING, IDLE, running("r9", True), ran("r9")]},
+    "idle before the call is seen keeps the mark": {"boot": OLD, "marks": [], "steps": [IDLE, "click", IDLE, STARTING, running("r2", True), ran("r2")]},
+    "the held answer read again after the click keeps the mark": {"boot": OLD, "marks": [], "steps": [ran("r1"), "click", ran("r1"), STARTING,
+                                                                                                  running("r2", True), ran("r2")]},
+    "a proposal then its confirm click": {"boot": OLD, "marks": [], "steps": [ran("r1"), "click", ask(), "click", STARTING, running("r2", True), ran("r2")]},
 }
 
 
@@ -119,6 +130,10 @@ def test_a_page_follows_a_new_run_only_in_the_tab_whose_click_started_it():
     assert out["odd names are encoded"] == ["/ui?site=net%20a&run=r%202%26x#/scan"]
     assert out["a sub-route keeps its tab"] == r2
     assert out["no hash"] == ["/ui?site=net-a&run=r2"] and out["a hash with no tab"] == ["/ui?site=net-a&run=r2"]
+    assert out["abandoned proposal, another tab's run"] == [] and out["abandoned choose, another tab's run"] == []   # 94dac4de MUST-1
+    assert out["a call that ends idle, another tab's run"] == []
+    assert out["idle before the call is seen keeps the mark"] == r2 and out["a proposal then its confirm click"] == r2
+    assert out["the held answer read again after the click keeps the mark"] == r2
 
 
 def test_the_follow_is_fed_by_the_state_route_and_marked_by_this_tabs_own_click():

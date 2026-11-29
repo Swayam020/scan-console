@@ -646,7 +646,7 @@ const drawScanCard = () => { const slot = $('#scan-card'); if (slot) slot.innerH
 // another one runs (the band and the Scan page's card already say a scan is running). The per-tab mark (sessionStorage is per tab;
 // st.here is per console) is set by a click on the top Scan button (Home's mirrors click it too) or on a Scan page call button, with
 // the held answer's id at that moment, and dropped once a read shows that call over. It follows this console's run that ran, when:
-// the mark stands, the answer is a new one (not the one held at the click), the read before it was this console's own call in
+// the mark stands (it ends on any answer new since the click, a proposal too, or idle once seen), the answer is a new one (not the one held at the click), the read before it was this console's own call in
 // progress (starting, running, or its proposal: ask / choose), and the run's folder was read. Never on the first read; once per run
 // (jumpOnce's sessionStorage mark); to the same top-level tab. This console's own running run is jumpOnce's (the Scan page, where
 // every start lands: onTopClick goes to #/scan).
@@ -675,8 +675,11 @@ function followRun(st) {
   if (call && !call.seen && ownCall(st)) { call = { ...call, seen: true }; saveTabCall(call); }
   const id = followTarget(st, prevRead, call);
   prevRead = st;
-  // the call is over (an answer that is not a proposal, new since the click): the mark goes
-  if (call && st?.phase === 'answered' && !['ask', 'choose'].includes(st.answer?.status) && st.answer_id !== call.was) endTabCall();
+  // the call is over: any answer new since the click, a proposal too (review 94dac4de MUST-1: its next step is always its own click,
+  // confirm / choose / use_site / new_site, which marks again with the proposal's id), or an idle read once the call was seen (a call
+  // whose Stop came first holds none): the mark goes
+  if (call && st?.phase === 'answered' && st.answer_id !== call.was) endTabCall();
+  else if (call && call.seen && st?.phase === 'idle') endTabCall();
   if (!id || (boot.site?.site === st.site && boot.run?.id === id)) return;
   try { const mark = `scan-run-opened:${id}`; if (sessionStorage.getItem(mark)) return; sessionStorage.setItem(mark, '1'); } catch { return; }
   const tab = (/^#\/[a-z]+/.exec(location.hash) || [''])[0];         // a top-level tab only: never a route tied to the old run
