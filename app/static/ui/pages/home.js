@@ -167,7 +167,7 @@ export function mount(host, feed, ctx) {
     return `<p class="hm-kicker">${where} Scanned ${esc(fmtTime(run.started))}${t ? `, in ${esc(t)}` : ''}.${endWord(run.state) ? ` <b class="hm-end">${esc(endWord(run.state))}</b>` : ''}</p>`;
   }
   // the plan's own count (plan.js, the one Fix-first plan); the known-exploited half only when the check for them ran
-  const hl = (t) => `<span class="hl">${esc(t)}</span>`;
+  const hl = (t) => `<span class="hl">${esc(t)}</span>`;   // card.md: one highlighted phrase per page
   // ui-4's honesty sweep item 11 (pen 29 Nov): "Nothing to fix" never covers the fragile devices, which were never probed;
   // '' when none was left alone (the caller keeps its words)
   const nothingLeft = (soFar) => {
@@ -175,7 +175,7 @@ export function mount(host, feed, ctx) {
     if (!left) return '';
     const leftWords = `${fmt(left)} fragile ${pl(left, 'device was', 'devices were')} left alone.`;
     return probed ? `Nothing to fix${soFar ? ' so far' : ''} on the ${fmt(probed)} ${pl(probed, 'device', 'devices')} checked; ${leftWords}` : `No device was checked for problems; ${leftWords}`;
-  };   // card.md: one highlighted phrase per page
+  };
   function headline() {
     const live = feed.state.phase.live, ran = ctx.model.matchingRan(feed.state);
     if (feed.state.run.state === 'idle') return '<h1 class="hm-h">No scan to show yet.</h1>';
@@ -259,7 +259,7 @@ export function mount(host, feed, ctx) {
         <div>${ok ? num(t.matches) : '<b class="hm-nc">—</b>'}<small>${ok && allNc(t) ? 'likely' : 'confirmed or likely'}${levels ? `<br>${esc(levels)}` : ok ? '' : '<br>not checked in this scan'}</small></div>
         <div>${ok ? `<b class="${Number(t.kev) > 0 ? 'hm-kev' : ''}">${fmt(t.kev)}</b>` : '<b class="hm-nc">—</b>'}<small>known-exploited (CISA KEV)</small></div>
       </div>
-      <div class="hm-card-f"><span class="quiet">${snap.scope.length ? `${esc(snap.scope.join(' · '))} · ` : ''}${prior ? 'Scan of' : held(s, latest) || run.state !== 'done' ? 'Latest scan' : 'Latest finished scan'} ${esc(fmtTime(run.started))}${endOf(s, latest, run.state) ? ` · <b class="hm-end">${esc(endOf(s, latest, run.state))}</b>` : ''}${ok && t.notConfirmed ? (t.notConfirmed >= t.matches ? ' · none confirmed' : ` · ${fmt(t.notConfirmed)} of the ${fmt(t.matches)} not confirmed`) : ''}</span>
+      <div class="hm-card-f"><span class="quiet">${snap.scope.length ? `${esc(snap.scope.join(' · '))} · ` : ''}${prior ? 'Scan of' : `${held(s, latest) || run.state !== 'done' ? 'Latest scan' : 'Latest finished scan'}`} ${esc(fmtTime(run.started))}${endOf(s, latest, run.state) ? ` · <b class="hm-end">${esc(endOf(s, latest, run.state))}</b>` : ''}${ok && t.notConfirmed ? (t.notConfirmed >= t.matches ? ' · none confirmed' : ` · ${fmt(t.notConfirmed)} of the ${fmt(t.matches)} not confirmed`) : ''}</span>
         <span class="hm-trend">${runs.length > 1 ? spark(s.site, runs) : ''}</span><a class="hm-go" href="${runHref(s.site, latest.id)}">Open its dashboard</a></div>${prior ? '</div>' : ''}</section>`;
   }
   // SAFETY demo walk A5: the run a site's strip is about: its listed live run, or, while a Stop is out (stopping, or not confirmed),
