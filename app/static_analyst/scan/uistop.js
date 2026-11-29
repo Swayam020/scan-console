@@ -149,7 +149,7 @@ export function mount(before, { site, runId, token, live }) {
 
   open.addEventListener('click', () => { confirming = true; show(null); confirm.hidden = false; yes.disabled = false; keep.disabled = false; keep.focus(); });   // K1: never on Yes: a stop takes a deliberate move
   keep.addEventListener('click', () => { confirming = false; confirm.hidden = true; fromOwn(last); });
-  keep.addEventListener('click', () => { if (!open.hidden) open.focus(); });   // K3: closing the confirm gives focus back to "Stop scan"
+  keep.addEventListener('click', () => { if (!open.hidden) open.focus(); else if (box.contains(document.activeElement) || document.activeElement === document.body) document.getElementById('main')?.focus({ preventScroll: true }); });   // K3: closing the confirm gives focus back to "Stop scan"; NEXT 179 N1: if the run ended meanwhile ("Stop scan" gone), to the page, never lost to BODY and never to a button
   // K2: Escape in the confirm is Keep scanning (its own handler: the frame's Escape closes the drawer and the menu only)
   confirm.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !confirm.hidden) { e.preventDefault(); e.stopPropagation(); keep.click(); } });
   yes.addEventListener('click', () => { stopNow(); });

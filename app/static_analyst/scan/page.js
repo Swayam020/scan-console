@@ -615,7 +615,7 @@ export function mount(host, ctx) {
   style();
   host.innerHTML = pageHTML();
   const steps = host.querySelector('.sc-steps-host'), body = host.querySelector('.sc-body');
-  let timer = null, seq = 0, gone = false, headFor;   // headFor: the answer whose authorise screen last took the focus (K4)
+  let timer = null, seq = 0, gone = false, headFor, liveTimer = 0;   // headFor: the answer whose authorise screen last took the focus (K4); liveTimer: N3's quiet window
   // UI polish item 2, A Horizon (Swayam's pick 28 Nov): only the start screen and "Checking this machine's network" (.sc-hz)
   // centre over the empty night landscape; every other screen (Confirm, authorise, running, stopping, errors) is drawn as
   // before, with no backdrop. horizon.js is loaded on its own like the Advanced form, so a broken one can never take this page
@@ -649,6 +649,7 @@ export function mount(host, ctx) {
     } catch (err) {
       // a builder threw: one plain line and no call button (the old ones go with the old markup), no resend, no timer
       console.warn('scan screen', err);
+      clearTimeout(liveTimer); liveTimer = 0; body.setAttribute('aria-live', 'polite');   // review 650f24e7 NIT-1: this line is read
       body.innerHTML = '<p class="steel">This screen could not be shown: reload the page.</p>';
       backdrop(null);
       return;
@@ -656,6 +657,12 @@ export function mount(host, ctx) {
     calls = next;                       // the markup is built: its calls, its answer id and the markup change together
     shownId = st?.phase === 'answered' ? st.answer_id ?? null : null;
     const wasIn = body.contains(document.activeElement);
+    // NEXT 179 N3: the heading below is read when it takes the keyboard, so the polite region does not read the same screen again
+    // review 771c6c08 MUST-1: a screen with a scope banner (asked again, widened) stays polite: the region is the banners' only voice
+    const quiet = !html.includes('class="sc-banner"') && html.includes('data-sc-head') && (shownId !== headFor || wasIn);
+    // review 771c6c08 SHOULD-1: every draw sets the region itself, so a screen landing inside an earlier quiet window is read
+    clearTimeout(liveTimer); liveTimer = 0;
+    body.setAttribute('aria-live', quiet ? 'off' : 'polite');
     body.innerHTML = html;
     steps.innerHTML = stepsHtml;
     backdrop(body.querySelector('.sc-hz'));
@@ -664,6 +671,7 @@ export function mount(host, ctx) {
     // the page, never on "I am authorised": that button is reached by a deliberate Tab and fires only on its own Enter or click
     const head = body.querySelector('[data-sc-head]');
     if (head && (shownId !== headFor || wasIn)) { headFor = shownId; head.focus(); }
+    if (quiet) liveTimer = setTimeout(() => { liveTimer = 0; if (!gone) body.setAttribute('aria-live', 'polite'); }, 300);
   }
   // polls: every 1 s while starting, every 10 s while running, none when answered or idle (a failed read tries again in 10 s)
   async function refresh() {
@@ -683,10 +691,10 @@ export function mount(host, ctx) {
   page = me;
   host.addEventListener('click', onClick);
   // K4: Escape on an authorise screen is its Cancel (the link to #/dashboard); a key handled elsewhere first, or one an open
-  // device drawer takes (the frame closes it), is left alone
-  const onKey = (e) => { if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('#drawer:not([hidden])')) return; const c = body.querySelector('[data-sc-cancel]'); if (c) { e.preventDefault(); c.click(); } };
+  // device drawer takes (the frame closes it), is left alone; NEXT 179 N2: so is one an open header menu takes (one Escape, one layer)
+  const onKey = (e) => { if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('#drawer:not([hidden])') || document.querySelector('#nv-menu:not([hidden])')) return; const c = body.querySelector('[data-sc-cancel]'); if (c) { e.preventDefault(); c.click(); } };
   host.addEventListener('keydown', onKey);
   observeStop();
   refresh();
-  return { destroy() { gone = true; horizon?.destroy(); horizon = null; host.removeEventListener('keydown', onKey); clearTimeout(timer); if (page === me) { page = null; readButton(); } } };
+  return { destroy() { gone = true; horizon?.destroy(); horizon = null; host.removeEventListener('keydown', onKey); clearTimeout(timer); clearTimeout(liveTimer); if (page === me) { page = null; readButton(); } } };
 }

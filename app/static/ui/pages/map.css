@@ -13,6 +13,9 @@
 .mp-search input { flex: 1; align-self: stretch; min-width: 0; min-height: 24px; background: none; border: 0; color: var(--ink); font: inherit; font-size: 13px; outline: none; }   /* item 4 #43: the input fills the pill (was 21.5 px tall on a phone) */
 .mp-search input::placeholder { color: var(--faint); }
 .mp-search:focus-within { border-color: var(--d3-live); }
+.mp-search:has(input:focus-visible) { outline: 2px solid var(--signal); outline-offset: 2px; }   /* NEXT 169 K7: the global ring, on the pill */
+.mp-flat [data-id] { outline: none; }
+.mp-flat [data-id]:focus-visible .tw-hit { stroke: var(--signal); stroke-width: 1.2; }   /* K6: the focused device's ring */
 .mp-count { font-size: 12.5px; color: var(--steel); white-space: nowrap; }
 .mp-chips { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
 .mp-chip { display: inline-flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 14px; border: 1px solid var(--rule); border-radius: 999px; background: transparent; color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; }
