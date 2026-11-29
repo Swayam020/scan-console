@@ -977,6 +977,7 @@ def _theme_css(name: str) -> str:
 # its logo and its accent (its `--navy` band colour becomes the v2 band); True = the theme's whole
 # stylesheet goes in after the v2 one, its own fonts and page boxes winning, as on report v1.
 V2_THEME_FULL = False
+CSS_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 THEME_ACCENT = re.compile(r"--navy:\s*(#(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3}))\s*;")   # opaque only: no alpha digits
 
 
@@ -997,7 +998,8 @@ def v2_css(meta: dict, theme: Theme | None = None) -> str:
     css = _ENV.get_template("report-v2.css").render(org=meta.get("org") or "", running_head=head, running_foot=foot)
     if theme is not None:
         if V2_THEME_FULL:
-            css += "\n" + (TEMPLATES / "themes" / f"{theme.name}.css").read_text(encoding="utf-8")
+            theme_css = (TEMPLATES / "themes" / f"{theme.name}.css").read_text(encoding="utf-8")
+            css += "\n" + CSS_COMMENT.sub("", theme_css)          # a theme's notes never reach the page either
         else:
             accent = _theme_accent(theme.name)
             if accent:

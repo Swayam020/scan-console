@@ -84,11 +84,13 @@ def test_v2_css_a_missing_run_id_or_org_is_left_out_never_none():
     assert "None" not in css and "every figure is counted from this run" in css
 
 
-def test_v2_css_carries_no_comment_and_no_path_into_the_page():
+def test_v2_css_carries_no_comment_and_no_path_into_the_page(monkeypatch):
     """ui-2's catch (29 Nov): a CSS comment is printed into every report.html / annex.html; the template's comments are
     Jinja comments, so the page carries none, and no machine path."""
-    css = report.v2_css(META, Theme(name="navy", logo=None))
-    assert "/*" not in css and "/data/" not in css and "report-design" not in css
+    for full in (False, True):
+        monkeypatch.setattr(report, "V2_THEME_FULL", full)
+        css = report.v2_css(META, Theme(name="navy", logo=None))
+        assert "/*" not in css and "/data/" not in css and "report-design" not in css, full
 
 
 def test_v2_theme_band_colour_is_opaque_hex_only(tmp_path, monkeypatch):
@@ -125,7 +127,7 @@ def _parts(src):
 def test_v2_macros_severity_is_shape_and_word_and_the_bar_never_divides_by_zero():
     for level, word in (("critical", "Critical"), ("high", "High"), ("medium", "Medium"), ("low", "Low"),
                         ("fragile", "Left alone"), ("unknown", "Unknown"), ("HIGH", "High"), ("", "Unknown"), (None, "Unknown")):
-        out = _parts(f'{{{{ p.sev({level!r}) }}}}'.replace("None", "none"))
+        out = _parts("{{ p.sev(none) }}" if level is None else f'{{{{ p.sev({level!r}) }}}}')
         assert "<svg" in out and ("<polygon" in out or "<circle" in out or "<rect" in out) and out.endswith(f"{word}</span>"), out
     assert _parts('{{ p.sev("high", "<b>x</b>") }}').endswith("&lt;b&gt;x&lt;/b&gt;</span>")   # a word is text, never markup
     empty = _parts('{{ p.sevbar({"critical": 0, "high": 0, "medium": 0, "low": 0}) }}')

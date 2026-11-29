@@ -1,0 +1,130 @@
+"""NEXT 168 (plan section 8 C2): the report's Fix-first plan (scanengine/report_plan.py) is the console's plan, item by item.
+
+The real chain runs in node: feedview's snapshot of a fixture run (tests/ui_fixture.py: documentation ranges, made-up names) ->
+the real feed.js createFeed -> the real plan.js buildPlan with the real model.js -> the real fix.js planData (the reach the
+headline reads). Python builds its plan from the same run's own files. Order, keys, kinds, levels, known-exploited, confirmed,
+devices, CVEs, titles and the reach steps must agree, and "open problems" is the plan's length on both sides (home.js)."""
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+import ui_fixture
+from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
+
+from app.feedview import FileMemo, snapshot
+from app.manager import ScanManager
+from scanengine import report_plan, vulns
+
+UI = Path(__file__).resolve().parent.parent / "app" / "static" / "ui"
+FILES = ("feed.js", "model.js", "catalog.js", "pages/plan.js", "pages/fix.js", "pages/unconfirmed.js", "pages/where.js")
+HARNESS = r"""
+const [, , root, snapPath] = process.argv;
+globalThis.document = { createElement: () => ({ remove() {} }), head: { appendChild() {} }, querySelector: () => null, querySelectorAll: () => [] };
+globalThis.window = { addEventListener() {}, removeEventListener() {} };
+const fs = await import('node:fs');
+const snap = JSON.parse(fs.readFileSync(snapPath, 'utf8'));
+const { createFeed } = await import(root + '/feed.js');
+const model = await import(root + '/model.js');
+const { buildPlan } = await import(root + '/pages/plan.js');
+const { planData } = await import(root + '/pages/fix.js');
+const feed = createFeed({ snapshot: snap });
+const items = buildPlan(feed, model);
+const d = planData(feed, model, 'all');
+console.log(JSON.stringify({
+  items: items.map((it) => ({ key: it.key, kind: it.kind, level: it.level ?? null, kev: !!it.kev, sure: !!it.sure, title: it.title,
+    text: it.text, devs: [...it.devs.keys()], names: [...it.devs.values()], cves: [...it.cves] })),
+  info: items.info.map((it) => it.key),
+  steps: d.steps.map((s) => ({ key: s.it.key, add: s.add, cum: s.cum })), all: d.all.size,
+}));
+"""
+
+
+def _node_plan(tmp_path, snap):
+    path, env = NODE if NODE else (None, None)
+    if path is None:
+        pytest.fail(f"node is needed for this test: {NODE_BROKEN}")
+    root = tmp_path / "ui"
+    for rel in FILES:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(UI / rel, root / rel)
+    (root / "package.json").write_text('{"type":"module"}')
+    (tmp_path / "h.mjs").write_text(HARNESS)
+    (tmp_path / "snap.json").write_text(json.dumps(snap))
+    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), str(tmp_path / "snap.json")],
+                       capture_output=True, text=True, env=env, timeout=60)
+    assert r.returncode == 0, r.stderr[-3000:]
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def _py_plan(run_dir):
+    devices = json.loads((run_dir / "inventory.json").read_text())
+    fdata = json.loads((run_dir / "findings.json").read_text())
+    rows = vulns.load_vulns(run_dir)
+    rows = rows if isinstance(rows, list) else []
+    return report_plan.build_plan(devices, fdata.get("findings") if isinstance(fdata, dict) else fdata, rows)
+
+
+def _widen(run_dir):
+    """More than the reach cap of fixes, and every branch of the plan: an info finding, a severity the engine does not
+    know, a known-exploited rule, a banner finding a CVE match does not cover, a finding on a device the inventory lacks,
+    an unscored match, a service with no product, a port the device does not list, a match on an unknown device."""
+    inv = json.loads((run_dir / "inventory.json").read_text())
+    next(d for d in inv if d["id"] == "192.0.2.21")["ports"].append(
+        {"port": 8081, "proto": "tcp", "service": "http-proxy", "product": "", "version": "", "cpes": []})
+    (run_dir / "inventory.json").write_text(json.dumps(inv))
+    fdata = json.loads((run_dir / "findings.json").read_text())
+    fl = fdata["findings"] if isinstance(fdata, dict) else fdata
+    fl += [{"rule": "kev-exposed-admin", "severity": "critical", "title": "Admin page on a known-exploited product",
+            "action": "Take the admin page off the network.", "devices": [{"id": "192.0.2.1", "name": "fw"}]},
+           {"rule": "ntp-mode6", "severity": "info", "title": "NTP answers mode 6", "action": "Restrict NTP.",
+            "devices": [{"id": "192.0.2.10", "name": "DC01"}]},
+           {"rule": "odd-level", "severity": "severe", "title": "A level the engine does not know", "action": "Look.",
+            "devices": [{"id": "192.0.2.20", "name": "x"}]},
+           {"rule": "old-banner-telnet", "severity": "high", "title": "Telnet banner", "action": "Turn Telnet off.",
+            "devices": [{"id": "192.0.2.200", "name": "sw"}]},
+           {"rule": "ghost-host", "severity": "medium", "title": "A device no longer listed", "action": "Check it.",
+            "devices": [{"id": "192.0.2.250", "name": "ghost-01"}]},
+           {"rule": "rdp-nla-off", "severity": "medium", "title": "RDP without NLA", "action": "Require NLA.",
+            "devices": [{"id": "192.0.2.10", "name": "DC01"}, {"id": "192.0.2.21", "name": "y"}]}]
+    (run_dir / "findings.json").write_text(json.dumps(fdata))
+    vdata = json.loads((run_dir / "vulns.json").read_text())
+    base = {"source": "nvd", "confidence": "banner", "kev": False, "epss": 0.01, "status": "vulnerable", "nuclei_hint": False,
+            "cvss_version": "3.1"}
+    vdata["vulns"] += [{**base, "device": "192.0.2.1", "port": 443, "cve": "CVE-2026-3001", "cvss": None},
+                       {**base, "device": "192.0.2.21", "port": 8081, "cve": "CVE-2026-3002", "cvss": 7.5, "kev": True},
+                       {**base, "device": "192.0.2.21", "port": 9999, "cve": "CVE-2026-3003", "cvss": 5.0},
+                       # a not-confirmed medium fix reaching 3 devices: it ranks AFTER the confirmed medium ones (2 devices)
+                       {**base, "device": "192.0.2.10", "port": 9999, "cve": "CVE-2026-3003", "cvss": 5.0},
+                       {**base, "device": "192.0.2.20", "port": 9999, "cve": "CVE-2026-3003", "cvss": 5.0},
+                       {**base, "device": "192.0.2.21", "port": 8080, "cve": "CVE-2026-3004", "cvss": 9.1, "confidence": "distro"},
+                       {**base, "device": "192.0.2.249", "port": 22, "cve": "CVE-2026-3005", "cvss": 9.9}]
+    (run_dir / "vulns.json").write_text(json.dumps(vdata))
+
+
+@needs_node
+@pytest.mark.parametrize("kind", ["full", "partial", "stopped_findings", "imported", "wide"])
+def test_report_plan_is_the_consoles_plan(tmp_path, kind):
+    run_dir, _site = ui_fixture.plant(tmp_path, "full" if kind == "wide" else kind)
+    if kind == "wide":
+        _widen(run_dir)
+    runs_root = run_dir.parents[1]
+    status = ScanManager(runs_root).status(run_dir.parent.name, run_dir.name)
+    snap = snapshot(runs_root, run_dir.parent.name, run_dir.name, status, memo=FileMemo(), sites_root=tmp_path / "sites")
+    js = _node_plan(tmp_path, snap)
+    py = _py_plan(run_dir)
+    if kind == "full":
+        assert len(js["items"]) >= 3 and any(i["kind"] == "vuln" for i in js["items"]), js   # the fixture exercises both kinds
+    if kind == "wide":
+        assert len(js["items"]) > report_plan.REACH_CAP and len(js["steps"]) == report_plan.REACH_CAP, js
+        assert js["info"] == ["f:ntp-mode6"] and any(i["level"] == "unknown" for i in js["items"]), js
+        keys = [i["key"] for i in js["items"]]
+        assert keys.index("f:rdp-nla-off") < keys.index("v:the affected software"), keys   # confirmed before not, at one level
+        assert any(i["key"] == "v:http-proxy" for i in js["items"]) and any(i["key"] == "v:the affected software" for i in js["items"]), js
+    got = [{"key": it.key, "kind": it.kind, "level": it.level, "kev": it.kev, "sure": it.sure, "title": it.title, "text": it.text,
+            "devs": list(it.devs), "names": list(it.devs.values()), "cves": list(it.cves)} for it in py.items]
+    assert got == js["items"]
+    assert [it.key for it in py.info] == js["info"]
+    reach = py.reach()
+    assert reach["steps"] == js["steps"] and reach["all"] == js["all"]
