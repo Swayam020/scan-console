@@ -244,7 +244,7 @@ def test_frame_imports_the_scan_page_only_on_loopback():
     assert body.index("if (route === 'scan')") < body.index("if (!boot.snapshot)")   # a fresh machine has no finished scan
     assert "scanMod.mount(host, PAGE_CTX)" in body
     top = frame.split("function wireTop() {")[1].split("\n}\n")[0]
-    assert "scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState })" in top
+    assert "scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState, callRefused: endTabCall })" in top
     assert "Starting a scan from this page comes with a later release." not in frame   # the P1 Soon handler is gone
     assert "scanMod.runCard(scanState)" in frame and "scanState?.phase === 'running'" in frame
 

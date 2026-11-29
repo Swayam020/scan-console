@@ -15,7 +15,7 @@ const AUTHORISING = ['confirm', 'use_site', 'new_site'];
 const TOP_WORD = 'Scan this network';
 const MAX_SQ = 1024;                     // squares drawn at most (a /14 in /24 blocks); the rest is counted
 let C = null;                            // the frame's page context (the form token)
-let topBtn = null, topLabel = null, onState = null, btnTimer = null;
+let topBtn = null, topLabel = null, onState = null, onRefused = null, btnTimer = null;
 let pending = false;                     // a call is on its way: one click = one POST (QSPN-DRAFT-2)
 let calls = [];                          // what each call button of the shown screen posts (index = data-call)
 let building = [];                       // the calls of the screen being built; draw() makes them the shown ones
@@ -150,6 +150,9 @@ function afterCall(r, action = '') {
   clickRefused = !ok;
   launched = ok && AUTHORISING.includes(action);
   refusedLine = ok ? '' : refusalLine(r);
+  // review 94dac4de NIT-1: a call the server refused (a 4xx) started nothing, so this tab's follow mark ends now, not CALL_SEEN_MS
+  // later (a 409 "another scan running" reads here: true at once, so the mark would be seen and could follow that other run)
+  if (onRefused && action !== 'cancel' && r && typeof r === 'object' && r.status >= 400 && r.status < 500) { try { onRefused(); } catch { /* the mark lapses as before */ } }
   if (page) page.refresh(); else readButton();
 }
 async function onClick(e) {
@@ -244,6 +247,7 @@ async function readButton() {
 }
 export function wireButton(btn, ctx) {
   C = ctx; topBtn = btn; onState = typeof ctx?.onState === 'function' ? ctx.onState : null;
+  onRefused = typeof ctx?.callRefused === 'function' ? ctx.callRefused : null;   // frame.js endTabCall (NIT-1)
   style();
   topLabel = [...btn.childNodes].reverse().find((n) => n.nodeType === 3 && n.nodeValue.trim()) || null;
   wiredAt = Date.now();

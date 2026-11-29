@@ -142,7 +142,7 @@ def test_the_follow_is_fed_by_the_state_route_and_marked_by_this_tabs_own_click(
     assert js.count("followRun(") == 2 and js.count("followTarget(") == 2     # each defined once, called once
     # the mark: the analyst frame's own listener (capture), set only where the Scan module is wired (never on LAN)
     assert ("  if (scan && scanMod) { document.addEventListener('click', markTabCall, true); scanMod.wireButton(scan, "
-            "{ ...PAGE_CTX, onState: showScanState }); }") in js
+            "{ ...PAGE_CTX, onState: showScanState, callRefused: endTabCall }); }") in js
     assert js.count("markTabCall") == 2 and "closest('#scan-btn, [data-call]')" in js
     assert "st.here === false" not in js[js.index("function followTarget("):js.index("let prevRead = null;")]   # no outside-run branch
     page = (FRAME.parents[2] / "static_analyst" / "scan" / "page.js").read_text()
