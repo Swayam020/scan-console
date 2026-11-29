@@ -30,7 +30,7 @@ def test_possible_lede_is_worded_for_any_product():
 def test_free_run_row_is_the_last_scans_range_in_the_past_tense():
     assert "row('Scans run only', `On ${esc(free.cidr)}" not in SETTINGS
     assert ("row('This scan', `${st.phase.live ? 'Running' : 'Ran'} only on ${esc(free.cidr)}, ${free.cidr === free.acknowledged ? 'the network acknowledged' : "
-            "`inside the acknowledged ${esc(free.acknowledged)}`}, for ${free.free_run_hours} hours at most`)") in SETTINGS
+            "`inside the acknowledged ${esc(free.acknowledged)}`}${free.free_run_hours_recorded ? `, for ${free.free_run_hours} hours at most` : '; the limit at the time was not recorded'}`)") in SETTINGS
 
 
 def test_an_unread_window_is_never_called_this_window():

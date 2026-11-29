@@ -287,6 +287,7 @@ def test_free_run_scans_the_acknowledged_network(acked, tmp_path, monkeypatch):
         "gateway_mac": MAC1, "no_gateway_reason": None, "by_user": entry.by_user,
         "on_host": entry.on_host, "at": entry.at.isoformat()}
     assert saved["authorisation"]["id"].startswith("ack-")
+    assert saved["free_run_hours"] == 8   # NEXT 236: the limit in force at start, recorded for display (enforcement: not_after)
     lines = [r for r in audit_lines(tmp_path) if r.get("event") != "acknowledged"]
     assert len(lines) == 4
     assert all(r["authorisation"] == saved["authorisation"]["id"] and "engagement" not in r

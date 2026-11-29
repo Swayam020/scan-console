@@ -888,8 +888,12 @@ def free_authorisation(status: dict | None, engagement: dict | None) -> dict | N
     scan_net, ack_net = ipaddress.IPv4Network(scanned, strict=False), ipaddress.IPv4Network(acked, strict=False)
     if not scan_net.subnet_of(ack_net):
         return None
-    return {"sentence": words, "free_run_hours": int(FREE_RUN_MAX.total_seconds() // 3600), "cidr": str(scan_net),
-            "acknowledged": str(ack_net)}
+    # NEXT 236: the limit the run started under (run.json free_run_hours, schema 1.5, display only); an older run, or a value
+    # that is not a positive whole number, falls back to today's FREE_RUN_MAX and says so (free_run_hours_recorded False)
+    rec = status.get("free_run_hours")
+    recorded = isinstance(rec, int) and not isinstance(rec, bool) and rec > 0
+    return {"sentence": words, "free_run_hours": rec if recorded else int(FREE_RUN_MAX.total_seconds() // 3600),
+            "free_run_hours_recorded": recorded, "cidr": str(scan_net), "acknowledged": str(ack_net)}
 
 
 def stop_unconfirmed(run_dir: Path) -> bool:

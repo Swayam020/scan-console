@@ -563,6 +563,8 @@ def cmd_run(args) -> int:
                          engagement_checksum=None if free else auth.checksum,
                          ranges=list(auth.ranges),
                          authorisation=auth.record if free else None,
+                         # NEXT 236: the limit this free run started under, for display; enforcement stays auth.not_after
+                         free_run_hours=int(authority.FREE_RUN_MAX.total_seconds() // 3600) if free else None,
                          full_web=args.full_web,
                          pre_run_gaps=gaps,
                          # what built this run, for the report: found tools only, version included;
