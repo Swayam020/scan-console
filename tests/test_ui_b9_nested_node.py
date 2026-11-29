@@ -49,7 +49,7 @@ def _check(p, room):
     W, M = room["W"], 10
     for n in p["nets"]:
         cx, cy, rx, ry, en = n["cx"], n["cy"], n["rx"], n["ry"], n["n"]
-        assert en in (2, 2.5, 3)
+        assert en in (2, 2.5, 3, 4)
         # every dot inside its group, every group (and its name) inside its network
         for g in n["groups"]:
             assert len(g["pts"]) == g["m"]
@@ -92,7 +92,7 @@ def test_live_1920_is_one_row_aligned_centred_and_clear_of_the_toolbar():
     p = _plan([{"groups": GROUPS}], LIVE_1920)
     _check(p, LIVE_1920)
     n = p["nets"][0]
-    assert p["cols"] == 4 and len(_rows(n)) == 1 and n["n"] == 2                       # his pick: the four rings in one row, an ellipse
+    assert p["cols"] == 4 and len(_rows(n)) == 1 and n["n"] in (2, 2.5, 3, 4)           # his pick: the four rings in one row; build 10: a ring that hugs them
     assert len({round(g["base"], 3) for g in n["groups"]}) == 1                         # one baseline for the names
     assert all(abs(g["y"] - n["cy"]) < .01 for g in n["groups"])                       # vertically centred in the network ring
     r = _rows(n)[0]
@@ -221,7 +221,7 @@ def test_the_plan_and_the_fonts_are_kept_while_their_inputs_hold_and_a_turned_su
     assert "if (fontMemo?.k !== fk) fontMemo = { k: fk, f: nameFonts(ws) };" in lay
     assert "if (planMemo?.k !== pk) planMemo = { k: pk, p: nestPlan(...pin) };" in lay
     lab = JS[JS.index("  function labels() {"):JS.index("  function unclash() {")]
-    assert "toHost(tp[0], Math.max(tp[1], V.hz + 18 / sc))" in lab
+    assert "toHost(p[0], Math.max(p[1], V.hz + 18 / sc))" in lab
 
 
 def test_a_possible_only_light_is_steel_and_the_key_names_it_apart_from_nothing_found():
@@ -266,4 +266,4 @@ def test_build10_the_map_ring_keeps_off_the_screen_edge_under_the_filter_card():
     small = _plan([{"groups": GROUPS_17}], dict(LIVE_1366, bl=None, br=None, boxes=[]))
     m = small["nets"][0]
     assert m["cx"] - m["rx"] >= 1366 * .04 - .01 and m["cx"] + m["rx"] <= 1366 - 1366 * .04 + .01
-    assert "EDGE: 72 }" in JS and "L = Math.max(28, Math.min(NEST.EDGE, W * .04)), R = W - L" in JS
+    assert "EDGE: 72, FLOOR: .6 }" in JS and "L = Math.max(28, Math.min(NEST.EDGE, W * .04)), R = W - L" in JS

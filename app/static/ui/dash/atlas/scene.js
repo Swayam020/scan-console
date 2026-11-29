@@ -51,12 +51,51 @@ const SLOW_MS = 9, FAST_MS = 6, HALF_MS = 1000 / 30, EASE_MS = 700, FIELD_EASE_M
 const ease = (p) => 1 - (1 - Math.min(1, Math.max(0, p))) ** 3;   // ease-out cubic
 // Live's home (A Neighbourhoods, pen ruling 28 Nov, toward frame A that Swayam picked): looking down a little more than the frame's
 // own view, so a pool's lights read apart; the map and Internet-facing keep the frame's view (no camera: prj0 exactly)
+const FIELD_LIFT = 700, FIT_K = 4;   // build 10: see HG; FIT_K: how far out a framed view may sit
 const HOME_TILT = 0.27, FIT_WORK = 600;                 // FIT_WORK: the most plains one fit may score, calls x networks (review MUST-1: 16 networks took up to
 // 1 s): one network needs at most 63 calls, up to three networks at most 189 each, so they finish; 16 networks get 37 calls). Counted, never timed: an 8 ms clock gave a slow or busy machine a different picture of the same scan (full size over the
 // cards, or the smallest size with a pool's name left out; ui-1's walk 29 Nov), so the same scan now draws the same everywhere
 const TILT = [-0.08, 1.35], ZOOM = [0.35, 1.8], PAN = 900;   // the camera's reach: from a little under the frame's angle to nearly top-down
 const VIEWS = { overview: { yaw: 0, tilt: 0, k: 1 }, low: { yaw: 0.42, tilt: -0.06, k: 0.85 }, top: { yaw: 0, tilt: 1.32, k: 1.05 } };
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+// the camera, pure (build 10: the scene and the tests use the same). K = { CH: the eye's height, HG: the ground's horizon (see HG) }
+export function camBasis(c, pv, K) {                         // the eye for camera c, turned round the pivot pv (the districts' middle)
+  const ca = Math.cos(c.tilt), sa = Math.sin(c.tilt), cy = Math.cos(c.yaw), sy = Math.sin(c.yaw);
+  const rot = ([x, y, z]) => { const y1 = y * ca - z * sa, z1 = y * sa + z * ca; return [x * cy + z1 * sy, y1, -x * sy + z1 * cy]; };   // tilt, then turn
+  const O = rot([-pv[0], K.CH, -CAM - pv[1]]);                // the frame's eye, seen from the pivot, turned
+  return { e: [pv[0] + c.px + c.k * O[0], c.k * O[1], pv[1] + c.pz + c.k * O[2]], r: rot([1, 0, 0]), u: rot([0, 1, 0]), f: rot([0, 0, 1]),
+    hz: Math.max(-1600, K.HG - FOC * Math.tan(c.tilt)) };    // hz: where the horizon now sits
+}
+export function camFlat(B, x, z, K) {                        // a point on the flat ground through the eye B (frame px), null nearer than NEAR
+  const dx = x - B.e[0], dy = -B.e[1], dz = z - B.e[2], zc = dx * B.f[0] + dy * B.f[1] + dz * B.f[2];
+  if (zc < NEAR) return null;
+  const s = FOC / zc;
+  return [CX + (dx * B.r[0] + dy * B.r[1] + dz * B.r[2]) * s, K.HG - (dx * B.u[0] + dy * B.u[1] + dz * B.u[2]) * s];
+}
+export const hostToGround = (xh, yh, K, G) => { const s = Math.max(.05, ((yh - G.oy) / G.sc - K.HG) / K.CH); return [((xh - G.ox) / G.sc - CX) / s, FOC / s - CAM]; };
+export function polysBox(polys, c, pv, K, G) {               // the shapes' box in host px through camera c (null: part behind the eye)
+  const B = camBasis(c, pv, K); let l = 1e9, r = -1e9, t = 1e9, b = -1e9;
+  for (const poly of polys) for (const [x, z] of poly) { const p = camFlat(B, x, z, K); if (!p) return null; const hx = G.ox + p[0] * G.sc, hy = G.oy + p[1] * G.sc; l = Math.min(l, hx); r = Math.max(r, hx); t = Math.min(t, hy); b = Math.max(b, hy); }
+  return { l, r, t, b };
+}
+// build 10 (Swayam 23:54 "top down doesnt cover it properly"): a turned view (yaw, tilt, k of v) framed so the shapes (the network
+// rings, ground) fill the free rect F (host px) at most, centred in it: k sets the size, px/pz the place (Newton steps on the box's middle)
+export function fitCam(polys, v, pv, F, K, G) {
+  const c = { yaw: v.yaw, tilt: v.tilt, k: v.k, px: 0, pz: 0 }, at = (q) => polysBox(polys, q, pv, K, G);
+  const fw = (F.r - F.l) * .96, fh = (F.b - F.t) * .96, fx = (F.l + F.r) / 2, fy = (F.t + F.b) / 2, mid = (bx) => [(bx.l + bx.r) / 2, (bx.t + bx.b) / 2];
+  for (let it = 0; it < 12; it++) {
+    let bx = at(c); if (!bx) { c.k = Math.min(FIT_K, c.k * 1.3); continue; }
+    const f = Math.max((bx.r - bx.l) / fw, (bx.b - bx.t) / fh); c.k = clamp(c.k * (f > 1 ? Math.min(f, 2) : Math.max(f, .6) ** .9), ZOOM[0], FIT_K);
+    bx = at(c); if (!bx) continue;
+    const [mx, my] = mid(bx), e = 20, ax = at({ ...c, px: c.px + e }), az = at({ ...c, pz: c.pz + e });
+    if (!ax || !az) continue;
+    const [ax0, ay0] = mid(ax), [az0, ay1] = mid(az), j11 = (ax0 - mx) / e, j21 = (ay0 - my) / e, j12 = (az0 - mx) / e, j22 = (ay1 - my) / e, det = j11 * j22 - j12 * j21;
+    if (Math.abs(det) < 1e-9) continue;
+    const dx = fx - mx, dy = fy - my; c.px += (j22 * dx - j12 * dy) / det; c.pz += (-j21 * dx + j11 * dy) / det;
+    const far = Math.hypot(c.px, c.pz); if (far > PAN) { c.px *= PAN / far; c.pz *= PAN / far; }
+  }
+  return c;
+}
 const BEAM = { critical: 170, high: 118, medium: 80, low: 50, unknown: 50, none: 0 };   // opt.plane: the beam over a light, worst tallest
 const LIFT = { critical: 150, high: 104, medium: 70, low: 44, unknown: 44, none: 22 };   // the map: the height of a light, worst tallest
 
@@ -126,7 +165,13 @@ export function createScene(root, feed, ctx, opt) {
   // the camera: Live keeps the frame's; the map (opt.view) looks down more steeply, so its rows of districts sit apart on screen
   const elev = opt.hoods || opt.plane ? () => 0 : hills;                  // A Neighbourhoods: a flat plain, as its frame (the map and Internet-facing keep their hills)
   const HOR = opt.view?.hor ?? HOR0, CH = opt.view?.ch ?? CH0, DEPTH = opt.view?.depth || [470, 980, 1450];
-  const prj0 = (x, z, y = 0) => { const s = FOC / (z + CAM); return [CX + x * s, HOR + (CH - elev(x, z) - y) * s, s]; };   // the frame's view
+  // build 10 (Swayam 23:54 "top down doesnt cover it properly"): the nested field maps host px to the ground through a horizon FIELD_LIFT
+  // above the painted one, so the network ring just under the sky is a ground shape a turned eye can frame (through the painted horizon
+  // its far side ran out ~100x deeper than its near side); home shows the same picture, as both ways use HG
+  const HG = FIELD ? HOR - FIELD_LIFT : HOR;
+  // the marks' size (the third value) is s x MK: on the field MK keeps them the size they had through the painted horizon (layoutNet sets it)
+  let MK = 1;
+  const prj0 = (x, z, y = 0) => { const s = FOC / (z + CAM); return [CX + x * s, HG + (CH - elev(x, z) - y) * s, s * MK]; };   // the frame's view
   // the camera (opt.camera): V is its basis while it is off the frame's view (null there: prj0, exactly; atHome() means the frame's
   // view, which is home for every page but Live, whose home is HOME_TILT). A point nearer than NEAR, or behind it, projects to NaN
   // with s = 0 and is not drawn. The layout never follows the camera: it uses prj0, and Live's fit a fixed home eye (basis(home)),
@@ -136,13 +181,8 @@ export function createScene(root, feed, ctx, opt) {
   const cam = { yaw: 0, tilt: homeT, k: 1, px: 0, pz: 0 };
   let V = null, piv = [0, 600];
   const atHome = () => cam.yaw === 0 && cam.tilt === 0 && cam.k === 1 && cam.px === 0 && cam.pz === 0;
-  function basis(c, pv) {                                    // the eye for camera c, turned round the pivot pv (the districts' middle)
-    const ca = Math.cos(c.tilt), sa = Math.sin(c.tilt), cy = Math.cos(c.yaw), sy = Math.sin(c.yaw);
-    const rot = ([x, y, z]) => { const y1 = y * ca - z * sa, z1 = y * sa + z * ca; return [x * cy + z1 * sy, y1, -x * sy + z1 * cy]; };   // tilt, then turn
-    const O = rot([-pv[0], CH, -CAM - pv[1]]);                // the frame's eye, seen from the pivot, turned
-    return { e: [pv[0] + c.px + c.k * O[0], c.k * O[1], pv[1] + c.pz + c.k * O[2]], r: rot([1, 0, 0]), u: rot([0, 1, 0]), f: rot([0, 0, 1]),
-      hz: Math.max(-1600, HOR - FOC * Math.tan(c.tilt)) };     // hz: where the horizon now sits
-  }
+  const CAMK = { CH, HG };   // build 10: the camera's numbers for the pure camBasis / fitCam (the tests use the same)
+  const basis = (c, pv) => camBasis(c, pv, CAMK);
   function aim() {
     if (!opt.camera || atHome()) { V = null; return; }
     V = basis(cam, piv);
@@ -151,7 +191,7 @@ export function createScene(root, feed, ctx, opt) {
     const dx = x - B.e[0], dy = elev(x, z) + y - B.e[1], dz = z - B.e[2], zc = dx * B.f[0] + dy * B.f[1] + dz * B.f[2];
     if (zc < NEAR) return [NaN, NaN, 0];
     const s = FOC / zc;
-    return [CX + (dx * B.r[0] + dy * B.r[1] + dz * B.r[2]) * s, HOR - (dx * B.u[0] + dy * B.u[1] + dz * B.u[2]) * s, s];
+    return [CX + (dx * B.r[0] + dy * B.r[1] + dz * B.r[2]) * s, HG - (dx * B.u[0] + dy * B.u[1] + dz * B.u[2]) * s, s * MK];
   };
   const prj = (x, z, y = 0) => {
     if (!V) return prj0(x, z, y);
@@ -275,7 +315,7 @@ export function createScene(root, feed, ctx, opt) {
   // cell in its zone's grid, in found order, a little off the grid by its id (the same id, the same place). Host px -> ground: toGround
   const PLANE_GAP = 36, PLANE_MINW = 190, CELL = 82;
   const hashOf = (str) => { let h = 2166136261; for (const ch of String(str)) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967296; };
-  const toGround = (xh, yh) => { const s = Math.max(.05, ((yh - oy) / sc - HOR) / CH); return [((xh - ox) / sc - CX) / s, FOC / s - CAM]; };
+  const toGround = (xh, yh) => hostToGround(xh, yh, CAMK, { ox, oy, sc });
   function layoutPlane(nets) {
     const keep = opt.keep?.() || [], foot = (opt.clear?.() || []).filter((c) => c.t > H * .45), hz = oy + HOR * sc, L = 28, R = W - 28;
     // "The internet": top centre between the cards at the sides. A side card keeps to its half of the host (click-through 29 Nov: the
@@ -327,7 +367,7 @@ export function createScene(root, feed, ctx, opt) {
   // (opt.clear) are sticky (stickBoxes) while the host keeps its size, so a card's words changing its height never moves the rings.
   // Laid out at home in host px, then every dot and every outline point taken to the ground the same way (toGround): from any view
   // a dot stays inside its group and a group inside its network.
-  let stW = 0, stH = 0, stK = [], stF = [], netRings = [], fontMemo = null, planMemo = null;   // review BLOCKER 1: the fonts and the plan are kept while their inputs hold
+  let stW = 0, stH = 0, stK = [], stF = [], netRings = [], fontMemo = null, planMemo = null, freeR = null;   // review BLOCKER 1: the fonts and the plan are kept while their inputs hold
   const RANK = { critical: 0, high: 1, medium: 2, low: 3, none: 4 };
   const rankOf = (v) => (M.deviceStatus(v, feed.state) === 'fragile' ? 6 : RANK[M.deviceMark(v).level] ?? 5);
   const fontOf = (e) => { const c = getComputedStyle(e); return `${c.fontStyle} ${c.fontWeight} ${c.fontSize} ${c.fontFamily}`; };
@@ -369,17 +409,19 @@ export function createScene(root, feed, ctx, opt) {
     const pin = [ws.map((w) => ({ groups: w.groups.map((n) => ({ m: n.devices.length, nameW: info.get(n).nameW, nameW2: info.get(n).nameW2, LH2: 2 * f.lh1 + f.lhs })) })),
       { W, hz, bot, bl, br, boxes, LH: f.lh1 + f.lhs, NH: f.NH, NW: f.NW }], pk = JSON.stringify(pin, (k, v) => (typeof v === 'number' ? Math.round(v) : v));
     if (planMemo?.k !== pk) planMemo = { k: pk, p: nestPlan(...pin) };
-    const plan = planMemo.p;
+    const plan = planMemo.p, eL = Math.max(28, Math.min(NEST.EDGE, W * .04));
+    freeR = { l: Math.max(bl, eL), r: Math.min(br, W - eL), t: hz + 4, b: bot, nh: f.NH };   // build 10: the free scene a turned view is framed in (host px)
     const ring = (x, y, a, b, n = 2) => Array.from({ length: 72 }, (_, t) => toGround(...ringPt(x, y, a, b, n, t / 36 * Math.PI)));
-    const out = [];
+    const out = [], gys = plan.nets.flatMap((q) => q.groups.map((g) => (g.y - oy) / sc));
+    MK = gys.length ? gys.reduce((a, y) => a + Math.max(.05, y - HOR) / (y - HG), 0) / gys.length : 1;   // build 10: the groups' mean (painted / lifted) size
     plan.nets.forEach((q, wi) => {
       const w = ws[wi];
-      netRings.push({ cidr: w.cidr, sub: netSub(w.m), poly: ring(q.cx, q.cy, q.rx, q.ry, q.n), lx: q.lab[0], ly: q.lab[1] });
+      netRings.push({ cidr: w.cidr, sub: netSub(w.m), poly: ring(q.cx, q.cy, q.rx, q.ry, q.n), arc: (p) => { const m = Math.max(2, Math.ceil(96 * p)); return Array.from({ length: m + 1 }, (_, i) => toGround(...ringPt(q.cx, q.cy, q.rx, q.ry, q.n, -Math.PI / 2 + 2 * Math.PI * p * i / m))); }, lx: q.lab[0], ly: q.lab[1] });   // arc(p): the ring's first p, clockwise from its top (the progress)
       q.groups.forEach((g, gi) => {
         const n = w.groups[gi], list = n.devices.slice().sort((a, b) => rankOf(a) - rankOf(b) || byFound(a, b));   // the worst first: the middle
         const pos = new Map(list.map((v, j) => [v.id, toGround(g.x + g.pts[j][0], g.y + g.pts[j][1])]));
         const poly = ring(g.x, g.y, g.a, g.b), gx = poly.map((p) => p[0]), gz = poly.map((p) => p[1]), [cx, cz] = toGround(g.x, g.y);
-        const orbits = Array.from({ length: g.m > 1 ? g.rings : 0 }, (_, k) => ring(g.x, g.y, (k + 1) * plan.u, (k + 1) * plan.u * NEST.SQ));
+        const orbits = Array.from({ length: g.m > 1 ? g.rings : 0 }, (_, k) => ring(g.x, g.y, (k + 1) * g.ou, (k + 1) * g.ou * g.oq));   // build 10: each group's own (spread) orbits
         out.push({ n, i: out.length, c: list.length, k: 30, pos, cx, cz, rx: (Math.max(...gx) - Math.min(...gx)) / 2, rz: (Math.max(...gz) - Math.min(...gz)) / 2, poly, orbits, inNet: true,
           lines: g.lines === 2 ? info.get(n).lines2 : null, lx: g.x, ly: g.base, xl: g.x - g.a, xr: g.x + g.a, top: g.y - g.b, bot: g.y + g.b });
       });
@@ -440,6 +482,8 @@ export function createScene(root, feed, ctx, opt) {
     if (opt.hoods && stepsDone != null && done > stepsDone) rippleAt = performance.now();   // a step finished: a ripple rolls out (drawn only while alive)
     stepsDone = done;
     if (dists.length) piv = pivOf(dists);
+    const held = !twRaf && Object.keys(fitFor).find((n) => sameCam(cam, fitFor[n]));   // build 10: a framed view follows the ring as it grows
+    if (held) { fitFor = { [held]: fitView(VW[held]) }; Object.assign(cam, fitFor[held]); }
     aim();
     order = dists.flatMap((d) => [...recs.values()].filter((r) => r.d === d).map((r) => r.id));
     if (foc && !recs.has(foc)) foc = null;
@@ -474,7 +518,7 @@ export function createScene(root, feed, ctx, opt) {
   // ---------- paint: the still scene (sky, ground, pools of light) is cached; the lights are drawn on each repaint ----------
   let bgCan = null, bgKey = '';
   function paintGround(g) {
-    const sh = V ? V.hz - HOR : 0, spin = V ? -cam.yaw * 640 : 0;   // the camera: the sky follows the horizon, the stars the turn
+    const sh = V ? V.hz - HG : 0, spin = V ? -cam.yaw * 640 : 0;   // the camera: the sky follows the horizon, the stars the turn
     if (sh) { g.fillStyle = '#060A18'; g.fillRect(-W0, -H0, W0 * 3, H0 * 3); g.save(); g.translate(0, sh); }
     const bg = g.createLinearGradient(0, 0, 0, H0); bg.addColorStop(0, '#03050B'); bg.addColorStop((HOR + 12) / H0, '#071028'); bg.addColorStop((HOR + 138) / H0, '#0B1736'); bg.addColorStop(1, '#060A18');
     g.fillStyle = bg; g.fillRect(-W0, -H0, W0 * 3, H0 * 2.4);
@@ -570,14 +614,14 @@ export function createScene(root, feed, ctx, opt) {
     const e = ease(p);
     return [r.fx + (r.x - r.fx) * e, r.fz + (r.z - r.fz) * e];
   }
-  function polyPath(g, pts) {                                // a shape on the ground (ground points), through the camera like the lights
+  function polyPath(g, pts, open = false) {                  // a shape on the ground (ground points), through the camera like the lights; open: a line, not closed
     g.beginPath(); let on = false;
     for (const [x, z] of pts) {
       const [sx, sy] = prj(x, z);
       if (!Number.isFinite(sx)) { on = false; continue; }    // a turned view: the part behind the eye is left out
       if (on) g.lineTo(sx, sy); else g.moveTo(sx, sy); on = true;
     }
-    g.closePath();
+    if (!open) g.closePath();
   }
   function ellipse(g, d, grow = 0, p = 1) {                  // p: a share of the district's size (the pulse; a turned view's pool)
     g.beginPath(); let on = false;
@@ -609,6 +653,8 @@ export function createScene(root, feed, ctx, opt) {
     const ls = s.liveStep; if (Number.isInteger(ls?.done) && ls.of > 0) return { share: clamp(ls.done / ls.of, 0, 1), kind: 'step', done: ls.done, of: ls.of };
     return s.progressKnown === false ? null : { share: clamp(s.progress || 0, 0, 1), kind: 'scan' };
   }
+  // the field's progress (build 10, Swayam 23:54 "a second huge ring"): each network ring's own line lit clockwise from its top, as far as the step is
+  const progArcs = () => netRings.map((n) => n.arc(clamp(ringNow ?? 0, 0, 1)));
   function ringBox() {
     const xs = [...recs.values()].map((r) => r.x), zs = [...recs.values()].map((r) => r.z), x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
     // Live's field (feat/ui-live-polish): a closer ring round the dense block, so it keeps off the step card and the steps at 1366
@@ -623,6 +669,10 @@ export function createScene(root, feed, ctx, opt) {
   let ringF = null;
   function sweep(g, still, now) {
     ringF = ringSize(now, still); if (ringF == null) return;
+    if (FIELD && netRings.length) {   // build 10: no second ring on the field; its network ring's line fills as the step goes (progArcs)
+      for (const p of progArcs()) for (const [w, a] of [[16, .07], [6, .2], [2.6, .9]]) { polyPath(g, p, true); g.strokeStyle = rgba(COL.live, a); g.lineWidth = w; g.lineCap = 'round'; g.stroke(); }
+      return;
+    }
     const b = ringBox();
     for (const [w, a] of [[16, .07], [6, .2], [2.2, .8]]) { oval(g, b.cx, b.cz, b.A * ringF, b.B * ringF); g.strokeStyle = rgba(COL.live, a); g.lineWidth = w; g.stroke(); }
   }
@@ -743,16 +793,26 @@ export function createScene(root, feed, ctx, opt) {
     let html = dists.map((d) => {
       // Live: over the district's middle; the map: just behind its back edge, so a near row's names stay under the row behind it
       if (V && !(prj(d.cx, d.cz)[2] > 0)) return '';         // a turned view: a district behind the eye has no name on screen
-      const rim = () => { const ys = [0, 1, 2, 3, 4, 5, 6, 7].map((k) => prj(d.cx + Math.cos(k * Math.PI / 4) * d.rx, d.cz + Math.sin(k * Math.PI / 4) * d.rz)[1]).filter(Number.isFinite);
+      const rim = () => { const ys = (d.poly && FIELD ? d.poly.map(([gx, gz]) => prj(gx, gz)[1]) : [0, 1, 2, 3, 4, 5, 6, 7].map((k) => prj(d.cx + Math.cos(k * Math.PI / 4) * d.rx, d.cz + Math.sin(k * Math.PI / 4) * d.rz)[1])).filter(Number.isFinite);   // build 10: the nested field's own ring (its ground shape is not centred on cx, cz)
         return toHost(prj(d.cx, d.cz)[0], (ys.length ? Math.min(...ys) : prj(d.cx, d.cz)[1]) - 6); };   // a turned view: just over the district's top edge on screen, clear of its lights
       const [x, y] = d.pos && !V ? [d.lx, d.ly + (opt.tall ? 6 : 30 * sc)] : V || d.h ? rim() : opt.tall ? toHost(...prj(d.cx, d.cz + d.rz * .9)) : toHost(...prj(d.cx, d.cz - d.rz * .2, 80)), crit = d.n.devices.filter((v) => M.deviceMark(v).level === 'critical').length;
       const { unsure } = labCounts(d.n.devices, d.c);   // a level from a version match only: said as such (T07 review MUST-2)
       const name = d.n.name || (d.n.cidr ? 'Network' : d.n.label), nb = d.lines && !V ? d.lines.map(esc).join('<br>') : esc(name);   // frame C: a name wider than its ring on two lines
-      return `<div class="at-lab" data-z="${d.cz | 0}" style="left:${x.toFixed(1)}px;top:${(y - (opt.tall ? 6 : 30 * sc)).toFixed(1)}px"><b>${nb}</b>${d.n.cidr && !d.inNet ? `<span class="mono">${esc(d.n.cidr)}</span>` : ''}<div>${fmt(d.c)} ${M.pl(d.c, 'device', 'devices')}${crit ? `, <span class="crit">${fmt(crit)} critical</span>` : ''}${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}</div></div>`;
+      let under = '';
+      if (V && FIELD && d.poly) {   // build 10: a turned view's name may go just under its ring when the spot over it covers another group's ring (unclash)
+        const ps = d.poly.map(([gx, gz]) => prj(gx, gz)).filter((p) => Number.isFinite(p[1]));
+        if (ps.length) under = ` data-i="${d.i}" data-under="${(toHost(0, Math.max(...ps.map((p) => p[1])))[1] + 4).toFixed(1)}"`;
+      }
+      return `<div class="at-lab" data-z="${d.cz | 0}"${under} style="left:${x.toFixed(1)}px;top:${(y - (opt.tall ? 6 : 30 * sc)).toFixed(1)}px"><b>${nb}</b>${d.n.cidr && !d.inNet ? `<span class="mono">${esc(d.n.cidr)}</span>` : ''}<div>${fmt(d.c)} ${M.pl(d.c, 'device', 'devices')}${crit ? `, <span class="crit">${fmt(crit)} critical</span>` : ''}${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}</div></div>`;
     }).join('') + netRings.map((n) => {                     // frame C: each network's subnet on its ring's top line, as seen (turned or not)
-      let [x, y] = [n.lx, n.ly];
-      if (V) { const ps = n.poly.map(([gx, gz]) => prj(gx, gz)).filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1])); if (!ps.length) return ''; const tp = ps.reduce((a, p) => (p[1] < a[1] ? p : a)); [x, y] = toHost(tp[0], Math.max(tp[1], V.hz + 18 / sc)); }   // review SHOULD 4: turned, still under the horizon
-      return `<div class="at-lab at-net" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px"><b>${esc(n.cidr || 'Network')}</b><span>${esc(n.sub)}</span></div>`;
+      let [x, y] = [n.lx, n.ly], alt = '';
+      if (V) {
+        const ps = n.poly.map(([gx, gz]) => prj(gx, gz)).filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1])); if (!ps.length) return '';
+        const hs = ps.map((p) => toHost(p[0], Math.max(p[1], V.hz + 18 / sc))), my = hs.reduce((a, p) => a + p[1], 0) / hs.length;   // review SHOULD 4: turned, still under the horizon
+        const up = hs.filter((p) => p[1] <= my).sort((a, b) => a[1] - b[1]); [x, y] = up[0] || hs[0];
+        alt = ` data-alt="${up.filter((_, i) => i % 3 === 0).map((p) => `${p[0].toFixed(0)},${p[1].toFixed(0)}`).join(' ')}"`;   // build 10: the ring's top half, highest first: unclash slides the subnet along it, off the group names
+      }
+      return `<div class="at-lab at-net"${alt} style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px"><b>${esc(n.cidr || 'Network')}</b><span>${esc(n.sub)}</span></div>`;
     }).join('') + dists.filter((d) => d.h).map((d) => d.h.gs.map((h) => {    // opt.hoods: each pool's type and count, just in front of it
       const [cx, cz, r] = hoodAt(d, h), m = prj(cx, cz); if (!(m[2] > 0)) return '';
       const ys = [0, 1, 2, 3, 4, 5, 6, 7].map((k) => prj(cx + Math.cos(k * Math.PI / 4) * r, cz + Math.sin(k * Math.PI / 4) * r * HZ)[1]).filter(Number.isFinite);
@@ -784,10 +844,15 @@ export function createScene(root, feed, ctx, opt) {
     // the plane (phone shots, build 4): a group's name never writes over The internet's words; they are placed first
     const sky = opt.plane && labs.querySelector('.at-lab.inet');
     if (sky) { const w = sky.offsetWidth, h = sky.offsetHeight; placed.push(box(parseFloat(sky.style.left) - w / 2, parseFloat(sky.style.top) - h, w, h)); }
-    for (const e of labs.querySelectorAll('.at-lab.at-net')) { const w = e.offsetWidth, h = e.offsetHeight; placed.push(box(parseFloat(e.style.left) - w / 2, parseFloat(e.style.top) - h / 2, w, h)); }   // frame C: centred on its ring
+    const nets = [...labs.querySelectorAll('.at-lab.at-net')], netBox = (e) => box(parseFloat(e.style.left) - e.offsetWidth / 2, parseFloat(e.style.top) - e.offsetHeight / 2, e.offsetWidth, e.offsetHeight);
+    for (const e of nets) if (!e.dataset.alt) placed.push(netBox(e));   // frame C: centred on its ring; turned (data-alt): placed after the group names
     const keep = opt.keep?.() || [];
+    const rbox = V && FIELD ? dists.map((d) => { if (!d.poly) return null; const ps = d.poly.map(([gx, gz]) => prj(gx, gz)).filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1])).map((p) => toHost(p[0], p[1]));
+      if (!ps.length) return null; const xs = ps.map((p) => p[0]), ys = ps.map((p) => p[1]); return box(Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)); }) : [];
     for (const e of els) {
-      const w = e.offsetWidth, h = e.offsetHeight, y0 = parseFloat(e.style.top) - h;
+      const w = e.offsetWidth, h = e.offsetHeight;
+      let y0 = parseFloat(e.style.top) - h;
+      if (e.dataset.under) { const me = +e.dataset.i, x0 = parseFloat(e.style.left) - w / 2; if (rbox.some((b, i) => b && i !== me && hit(box(x0, y0, w, h), [b], 0))) { y0 = parseFloat(e.dataset.under); e.style.top = `${(y0 + h).toFixed(1)}px`; } }
       let x = Math.min(Math.max(parseFloat(e.style.left) - w / 2, 8), W - 8 - w);   // a name stays on the host and beside the cards
       for (const c of keep) if (y0 < c.b) { if (c.l + c.r < W) x = Math.max(x, c.r + 8); else x = Math.min(x, c.l - 8 - w); }
       e.style.left = `${(x + w / 2).toFixed(1)}px`;
@@ -800,8 +865,20 @@ export function createScene(root, feed, ctx, opt) {
         if (!dot) break;
         y = dot.y - h - 3;
       }
-      if (y0 - y > 120 || hit(box(x, y, w, h), placed, 8)) y = fall ?? y;
+      if (y0 - y > (FIELD ? 40 : 120) || hit(box(x, y, w, h), placed, 8)) y = fall ?? y;   // build 10: a nested name stays by its own ring (a light or a tag may lose)
       e.style.top = `${(y + h).toFixed(1)}px`; placed.push(box(x, y, w, h));
+    }
+    for (const e of nets) {   // build 10: a turned view's subnet: the highest spot on its ring's top half clear of the names, else the highest
+      if (!e.dataset.alt) continue;
+      const w = e.offsetWidth, h = e.offsetHeight, sp = e.dataset.alt.split(' ').map((q) => q.split(',').map(Number)).filter(([x]) => x - w / 2 >= (freeR?.l ?? 8) && x + w / 2 <= (freeR?.r ?? W - 8));
+      const clr = (list, m) => ([x, y]) => !hit(box(x - w / 2, y - h / 2, w, h), list, m), spot = sp.find((p) => clr(placed, 8)(p) && clr(rbox.filter(Boolean), 2)(p)) || sp.find(clr(placed, 8));   // clear of the group rings too when it can
+      if (spot) { e.style.left = `${spot[0]}px`; e.style.top = `${spot[1]}px`; }
+      else {   // nowhere on the ring is clear: it rises just over what it would cover (at most 3 steps)
+        let y = parseFloat(e.style.top); const x = parseFloat(e.style.left);
+        for (let k = 0; k < 3; k++) { const b = hit(box(x - w / 2, y - h / 2, w, h), placed, 4); if (!b) break; y = b.y - h / 2 - 4; }
+        e.style.top = `${y.toFixed(1)}px`;
+      }
+      placed.push(netBox(e));
     }
     if (opt.floor && placed.length) {                       // a name pushed off the top: paint once more, so the fit can bring the scene down
       const t = Math.min(...placed.map((p) => p.y)), was = labTop; labTop = t - oy;
@@ -841,7 +918,8 @@ export function createScene(root, feed, ctx, opt) {
     const X0 = (x) => (dx + (x - x0) * k).toFixed(1), Y0 = (z) => (dz + (z - z0) * k).toFixed(1), isLive = feed.state.phase.live;
     const PX = (x, z) => X0(F(x, z)[0]), PY = (x, z) => Y0(F(x, z)[1]), X = (x) => X0(x), Y = (z) => Y0(z);
     const rb = opt.plane && ringF != null ? ringBox() : null;
-    const rings = opt.plane ? (rb ? `<polygon points="${Array.from({ length: 48 }, (_, i) => { const a = i / 48 * Math.PI * 2, x = rb.cx + Math.cos(a) * rb.A * ringF, z = rb.cz + Math.sin(a) * rb.B * ringF; return `${PX(x, z)},${PY(x, z)}`; }).join(' ')}" fill="none" stroke="var(--d3-live)" stroke-width="1.5"/>` : '') : dists.map((d) => `<ellipse cx="${X(d.cx)}" cy="${Y(d.cz)}" rx="${(d.rx * k).toFixed(1)}" ry="${(d.rz * k).toFixed(1)}" fill="none" stroke="${isLive ? 'var(--d3-live)' : 'var(--rule)'}" stroke-width="${isLive ? 1.5 : 1}"/>`).join('');
+    const rings = opt.plane && FIELD && netRings.length ? (ringF != null ? progArcs().map((p) => `<polyline points="${p.map(([x, z]) => `${PX(x, z)},${PY(x, z)}`).join(' ')}" fill="none" stroke="var(--d3-live)" stroke-width="1.5"/>`).join('') : '')
+      : opt.plane ? (rb ? `<polygon points="${Array.from({ length: 48 }, (_, i) => { const a = i / 48 * Math.PI * 2, x = rb.cx + Math.cos(a) * rb.A * ringF, z = rb.cz + Math.sin(a) * rb.B * ringF; return `${PX(x, z)},${PY(x, z)}`; }).join(' ')}" fill="none" stroke="var(--d3-live)" stroke-width="1.5"/>` : '') : dists.map((d) => `<ellipse cx="${X(d.cx)}" cy="${Y(d.cz)}" rx="${(d.rx * k).toFixed(1)}" ry="${(d.rz * k).toFixed(1)}" fill="none" stroke="${isLive ? 'var(--d3-live)' : 'var(--rule)'}" stroke-width="${isLive ? 1.5 : 1}"/>`).join('');
     const dots = [...recs.values()].map((r) => {
       const cx = PX(r.x, r.z), cy = PY(r.x, r.z), op = dim(r) ? ' opacity=".2"' : '';
       if (!Number.isFinite(Number(cx)) || !Number.isFinite(Number(cy))) return '';   // a dot with no real place (a tiny first paint) is left out
@@ -924,7 +1002,16 @@ export function createScene(root, feed, ctx, opt) {
   let camRaf = 0, twRaf = 0, skipClick = false, drag = null, pinch0 = 0;
   const pts = new Map();
   let camLast = 0;
-  const viewName = () => Object.keys(VW).find((n) => ['yaw', 'tilt', 'k'].every((q) => Math.abs(cam[q] - VW[n][q]) < 1e-3)) || null;
+  // build 10 (Swayam 23:54 "top down doesnt cover it properly"): on the nested field a turned view (Low, Top-down) is framed so the
+  // whole network ring and its subnet sit in the free scene (between the side cards, under the subnet's room, over the foot), as home is;
+  // the frame follows the ring while the view is held (devices still arriving)
+  let fitFor = {};
+  const sameCam = (a, b) => ['yaw', 'tilt', 'k', 'px', 'pz'].every((q) => Math.abs((a[q] || 0) - (b[q] || 0)) < 1e-3);
+  function fitView(v) {
+    if (!FIELD || !netRings.length || !freeR) return { yaw: v.yaw, tilt: v.tilt, k: v.k, px: 0, pz: 0 };
+    return fitCam(netRings.map((n) => n.poly), v, piv, { l: freeR.l, r: freeR.r, t: freeR.t + freeR.nh, b: freeR.b }, CAMK, { ox, oy, sc });
+  }
+  const viewName = () => Object.keys(fitFor).find((n) => sameCam(cam, fitFor[n])) || Object.keys(VW).find((n) => ['yaw', 'tilt', 'k'].every((q) => Math.abs(cam[q] - VW[n][q]) < 1e-3)) || null;
   function look() {                                          // a camera frame, at most 30 a second (CAM_MS); a change that comes sooner waits for the next one
     if (camRaf) return;
     const frame = (now) => { if (!due(now, camLast)) { camRaf = requestAnimationFrame(frame); return; } camRaf = 0; camLast = now; paint(); labels(); };
@@ -932,7 +1019,7 @@ export function createScene(root, feed, ctx, opt) {
   }
   function setCam(c) {
     Object.assign(cam, c);
-    cam.tilt = clamp(cam.tilt, TILT[0], TILT[1]); cam.k = clamp(cam.k, ZOOM[0], ZOOM[1]);
+    cam.tilt = clamp(cam.tilt, TILT[0], TILT[1]); cam.k = clamp(cam.k, ZOOM[0], Math.max(ZOOM[1], ...Object.values(fitFor).map((f) => f.k)));   // build 10: a framed view may sit further out
     const far = Math.hypot(cam.px, cam.pz); if (far > PAN) { cam.px *= PAN / far; cam.pz *= PAN / far; }
     for (const q of ['yaw', 'tilt', 'px', 'pz']) if (Math.abs(cam[q]) < 1e-6) cam[q] = 0;
     if (Math.abs(cam.k - 1) < 1e-6) cam.k = 1;
@@ -949,7 +1036,7 @@ export function createScene(root, feed, ctx, opt) {
     step(t0);
   }
   const view = {
-    go(name) { if (!opt.camera) return; goTo(name === 'reset' ? { ...VW.overview, px: 0, pz: 0 } : VW[name] || VW.overview); },
+    go(name) { if (!opt.camera) return; if (FIELD && (name === 'low' || name === 'top')) { fitFor = { [name]: fitView(VW[name]) }; goTo(fitFor[name]); return; } fitFor = {}; goTo(name === 'reset' ? { ...VW.overview, px: 0, pz: 0 } : VW[name] || VW.overview); },
     zoom(f) { if (opt.camera) { cancelAnimationFrame(twRaf); setCam({ k: cam.k * f }); } },
     turn(da) { if (opt.camera) { cancelAnimationFrame(twRaf); setCam({ yaw: cam.yaw + da }); } },
     name: viewName,
@@ -1133,9 +1220,16 @@ export function worstTags(recs, max = 8) {
 // ring centred between the walls it is given (room.bl, room.br), its subnet below the horizon, clear of every card, button and the
 // twin. A list of networks: more sit side by side, each its own ring. Host px at home: the caller takes every point to the ground
 // the same way, so from any view a dot stays in its group and a group in its network. Pure: node runs it from this file.
-export const NEST = { SQ: .5, READ: 20, GAP: 32, M: 10, EDGE: 72 };   // EDGE (build 10): the ring keeps this far off the host's sides (4% of a narrower host, never under 28)
+export const NEST = { SQ: .5, READ: 20, GAP: 32, M: 10, EDGE: 72, FLOOR: .6 };   // EDGE (build 10): the ring keeps this far off the host's sides (4% of a narrower host, never under 28)
 // a point of the network ring (a superellipse: n 2 is the ellipse; a squarer n only where the ellipse would leave the groups too small)
 export const ringPt = (cx, cy, rx, ry, n, a) => { const c = Math.cos(a), s = Math.sin(a); return [cx + Math.sign(c) * Math.abs(c) ** (2 / n) * rx, cy + Math.sign(s) * Math.abs(s) ** (2 / n) * ry]; };
+export const nestArea = (a, b, n) => 4 * a * b * Math.exp(2 * lgam(1 + 1 / n) - lgam(1 + 2 / n));   // a superellipse's area
+function lgam(x) {                    // ln Γ(x), x > 0 (Lanczos, g = 7)
+  const c = [0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059, 12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
+  if (x < .5) return Math.log(Math.PI / Math.sin(Math.PI * x)) - lgam(1 - x);
+  x -= 1; let a = c[0]; const t = x + 7.5; for (let i = 1; i < 9; i++) a += c[i] / (x + i);
+  return .5 * Math.log(2 * Math.PI) + (x + .5) * Math.log(t) - t + Math.log(a);
+}
 export function orbitSlots(m) {      // the first (the worst) in the middle, then orbits of 6, 12, 18 ... at unit radius 1, 2, 3 ...
   const pts = []; let k = 0, i = 0;
   while (i < m) { const n = k ? Math.min(6 * k, m - i) : 1; for (let j = 0; j < n; j++, i++) { const a = -Math.PI / 2 + j / n * Math.PI * 2 + k * .4; pts.push(k ? [Math.cos(a) * k, Math.sin(a) * k * NEST.SQ] : [0, 0]); } k++; }
@@ -1149,12 +1243,20 @@ export function nestPlan(nets0, room) {
   const { W, hz, bot, boxes = [], LH = 40, NH = 26, NW = 200 } = room, L = Math.max(28, Math.min(NEST.EDGE, W * .04)), R = W - L, SQ = NEST.SQ, M = NEST.M;
   const bl = Math.max(L, room.bl ?? L), br = Math.min(R, room.br ?? R);   // build 10 (map 1920): with no card beside the ground, the ring still keeps off the screen's edge, under the filter card
   let one = true;                    // build 10: names on one line while the rings stay readable; two lines only when one line would not fit
-  const shape = (cols, u, f, en) => nets.map((w) => {
+  let grow = [NEST.FLOOR, 1];        // build 10: the group rings grown to fill: [floor x the biggest ring, as wide as its name (1) or not (0)]; less when nothing fits clear of the cards
+  const shape = (cols, u, f, en, sq = SQ) => nets.map((w) => {
     const gs = w.groups.map((g) => {
-      const o = orbitSlots(g.m), a = o.rings * u + Math.max(.62 * u, 20), b = o.rings * u * SQ + Math.max(.31 * u, 16);
+      const o = orbitSlots(g.m), a = o.rings * u + Math.max(.62 * u, 20), b = (o.rings * u + Math.max(.62 * u, 32)) * sq;
       const two = !one && g.nameW > 2 * a && g.nameW2 != null && g.nameW2 < g.nameW, nameW = two ? g.nameW2 : g.nameW, lh = two ? (g.LH2 ?? LH) : LH;
-      return { m: g.m, nameW, lh, lines: two ? 2 : 1, rings: o.rings, a, b, w: Math.max(2 * a, nameW), pts: o.pts.map(([x, y]) => [x * u, y * u]) };
+      return { m: g.m, nameW, lh, lines: two ? 2 : 1, rings: o.rings, a, b, w: Math.max(2 * a, nameW), ou: u, oq: sq, pts: o.pts.map(([x, y]) => [x * u, y * u * sq / SQ]) };
     });
+    // build 10 (Swayam 23:56 "use the space properly"): a ring is as wide as its name and at least NEST.FLOOR of the biggest ring in
+    // its network, its devices spread out on wider orbits to fill it; still bigger for more devices
+    const big = Math.max(...gs.map((g) => Math.max(g.a, grow[1] * g.nameW / 2)));   // the biggest ring after its name
+    if (grow[0]) for (const g of gs) {
+      const a2 = Math.max(g.a, grow[1] * g.nameW / 2, grow[0] * big), pad = Math.max(.62 * u, 20), k = g.rings ? (a2 - pad) / (g.a - pad) : 1;
+      g.pts = g.pts.map(([x, y]) => [x * k, y * k]); g.ou = u * k; g.b += (a2 - g.a) * sq; g.a = a2; g.w = Math.max(2 * a2, g.nameW);   // taller by the ring's own flatness (its outer orbit stays inside)
+    }
     const c = Math.max(1, Math.min(cols, gs.length)), rows = [], G = Math.max(20, .45 * u), RG = Math.max(16, .3 * u);
     for (let i = 0; i < gs.length; i += c) rows.push(gs.slice(i, i + c));
     const cw = Array.from({ length: c }, (_, j) => Math.max(...rows.map((r) => r[j]?.w ?? 0))), span = (k) => cw.slice(0, k).reduce((s, v) => s + v, 0) + (k - 1) * G;
@@ -1176,13 +1278,13 @@ export function nestPlan(nets0, room) {
     return ns.map((q) => { const cx = x + q.rx; x += 2 * q.rx + NEST.GAP; return { ...q, cx, cy }; });
   };
   let boxed = boxes;
-  const clear = (n) => {
+  const clear = (n, K = 360) => {
     const { cx, cy, rx, ry, n: en } = n, ly = cy - ry;   // the subnet's block: centred on the ring's top line
     if (cx - rx < L || cx + rx > R || cy + ry > bot || ly - NH / 2 < hz + 4 || cx - NW / 2 < 8 || cx + NW / 2 > W - 8) return false;
     for (const b of boxed) {
       const l = b.l - M, r = b.r + M, t = b.t - M, bb = b.b + M;
       if (r <= cx - rx || l >= cx + rx || bb <= cy - ry || t >= cy + ry) continue;   // review SHOULD 2: a box off the ring's bounds cannot meet it
-      for (let k = 0; k < 180; k++) { const [x, y] = ringPt(cx, cy, rx, ry, en, k / 90 * Math.PI); if (x > l && x < r && y > t && y < bb) return false; }
+      for (let k = 0; k < K; k++) { const [x, y] = ringPt(cx, cy, rx, ry, en, k / K * 2 * Math.PI); if (x > l && x < r && y > t && y < bb) return false; }
       for (const x of [b.l, b.r]) for (const y of [Math.max(b.t, -1e5), Math.min(b.b, 1e5)]) if (Math.abs((x - cx) / rx) ** en + Math.abs((y - cy) / ry) ** en <= 1) return false;
       if (cx - NW / 2 < b.r && b.l < cx + NW / 2 && ly - NH / 2 < b.b && b.t < ly + NH / 2) return false;
     }
@@ -1190,7 +1292,7 @@ export function nestPlan(nets0, room) {
   };
   const best = (cols, en) => {        // the biggest orbit (px per unit radius) at which every ring fits, over a few ring widths
     let top = null;
-    const ok = (u, f) => { const ns = place(shape(cols, u, f, en)); return ns.every(clear) ? ns : null; };
+    const ok = (u, f) => { const ns = place(shape(cols, u, f, en)); return ns.every((q) => clear(q, 360)) ? ns : null; };   // build 10: 360 samples (wider group rings found 180 too coarse)
     for (const f of [1.06, 1.14, 1.26, 1.4]) for (let u = 160; u >= 4; u *= .8) {   // review SHOULD 2: coarse steps, then halve the gap to the first that fails
       let ns = ok(u, f); if (!ns) continue;
       let lo = u, hi = u / .8; for (let k = 0; k < 6; k++) { const mid = (lo + hi) / 2, q = ok(mid, f); if (q) { lo = mid; ns = q; } else hi = mid; }
@@ -1204,13 +1306,27 @@ export function nestPlan(nets0, room) {
     return b;
   };
   const n = Math.max(1, ...nets.map((w) => w.groups.length)), plan = () => { const row = fit(n), grid = n >= 3 && !(row?.u >= NEST.READ) ? fit(Math.ceil(n / 2)) : null; return [row, grid]; };
-  let [row, grid] = plan();
-  if (!(Math.max(row?.u ?? 0, grid?.u ?? 0) >= NEST.READ)) {   // one-line names too wide to read: wrap the long ones, kept only if that fits bigger
-    const u1 = Math.max(row?.u ?? 0, grid?.u ?? 0), was = [row, grid]; one = false; [row, grid] = plan();
-    if (!(Math.max(row?.u ?? 0, grid?.u ?? 0) > u1)) { one = true; [row, grid] = was; }
+  const solve = () => {
+    one = true; let [row, grid] = plan();
+    if (!(Math.max(row?.u ?? 0, grid?.u ?? 0) >= NEST.READ)) {   // one-line names too wide to read: wrap the long ones, kept only if that fits bigger
+      const u1 = Math.max(row?.u ?? 0, grid?.u ?? 0), was = [row, grid]; one = false; [row, grid] = plan();
+      if (!(Math.max(row?.u ?? 0, grid?.u ?? 0) > u1)) { one = true; [row, grid] = was; }
+    }
+    return [row, grid];
+  };
+  let [row, grid] = solve();
+  for (const gw of [[NEST.FLOOR, 0], [.35, 0], [0, 0]]) { if (row || grid) break; grow = gw; [row, grid] = solve(); }   // a tight room: less growth before giving up on the boxes
+  if (!row && !grid) { boxed = []; [row, grid] = solve(); }   // no room clear of every box (a tiny host): still under the horizon, over the floor, inside the host
+  let pick = row && (!grid || row.u >= NEST.READ || row.u >= grid.u) ? row : grid || row || { u: 4, cols: n, ns: place(shape(n, 4, 1.06, 2)) };   // one row unless it is under NEST.READ and two rows are bigger
+  // build 10 (Swayam 23:56): at that size, the shape that fills the network ring most: rounder group rings and a ring that hugs them
+  // (a squarer ring and a smaller margin), still clear of every card (not on the no-room fallback); the fill is the groups' area over the network ring's
+  const fillOf = (ns) => ns.reduce((s, q) => s + q.gs.reduce((t, g) => t + Math.PI * g.a * g.b, 0), 0) / ns.reduce((s, q) => s + nestArea(q.rx, q.ry, q.n), 0);
+  let bestFill = fillOf(pick.ns);
+  if (boxed === boxes) for (const en of [2, 2.5, 3, 4]) for (const sq of [.5, .6, .7, .8, .9, 1]) for (const f of [1.02, 1.04, 1.07, 1.1, 1.14, 1.2, 1.26, 1.33, 1.4]) {
+    const ns = place(shape(pick.cols, pick.u, f, en, sq));
+    if (!ns.every((q) => clear(q, 720))) continue;   // finer than the search: a kept shape never grazes a card between samples
+    const fl = fillOf(ns); if (fl > bestFill + 1e-9) { bestFill = fl; pick = { ...pick, ns }; }
   }
-  if (!row && !grid) { boxed = []; [row, grid] = plan(); }   // no room clear of every box (a tiny host): still under the horizon, over the floor, inside the host
-  const pick = row && (!grid || row.u >= NEST.READ || row.u >= grid.u) ? row : grid || row || { u: 4, cols: n, ns: place(shape(n, 4, 1.06, 2)) };   // one row unless it is under NEST.READ and two rows are bigger
   return { u: pick.u, cols: pick.cols, nets: pick.ns.map((q) => ({ cx: q.cx, cy: q.cy, rx: q.rx, ry: q.ry, n: q.n, lab: [q.cx, q.cy - q.ry],
     groups: q.gs.map((g) => ({ ...g, x: q.cx + g.x, y: q.cy + g.y, base: q.cy + g.base })) })) };
 }
