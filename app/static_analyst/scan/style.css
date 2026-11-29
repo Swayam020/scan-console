@@ -231,7 +231,7 @@
 .sc-mapcap { position: absolute; left: 18px; bottom: 16px; padding: 8px 12px; border: 1px solid var(--d3-carbon-rule); border-radius: 10px; background: var(--d3-night-card); font-size: var(--fs-sm); color: var(--ink); }
 .sc-mapbtn { position: absolute; right: 18px; bottom: 16px; background: var(--d3-night-card); }
 /* B9 item 4: the glimpse of the network map (minimap.js) fills the card under its caption and link; display only */
-.sc-page .sc-mini { pointer-events: none; z-index: 0; }
+.sc-page .sc-mini { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 0; }   /* review SHOULD-1: never grows the card, atlas CSS or not */
 .sc-page .sc-mapcap, .sc-page .sc-mapbtn { z-index: 1; }
 @media (max-width: 640px) { .sc-page .sc-mapcard { min-height: 280px; } .sc-mapcap { right: 18px; bottom: 76px; } }
 

@@ -665,7 +665,7 @@ export function mount(host, ctx) {
     miniLoad.then((make) => {
       const now = body.querySelector('.sc-mapcard');
       if (gone || mini || !make || !now) return;
-      mini = make(C); mini.show(now, st);
+      try { mini = make(C); mini.show(now, st); } catch (err) { console.warn('scan mini map not drawn', err); mini?.destroy(); mini = null; }   // review NIT-1
     });
   }
   function draw(st) {

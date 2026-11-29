@@ -5,8 +5,8 @@
 // it lives inside the card, its own grid cell with overflow hidden, so it never sits over or moves another panel. The scope list,
 // the authorise controls and Stop are on other screens or in the top bar: the card is on the running screen only.
 // Data: one GET of the run's own feed (the route Home and History read) on each of the page's reads (every 10 s while running);
-// the shared scene (dash/atlas/scene.js) draws it as the Network map does, so it follows the map's layout. A failed read keeps the
-// last picture; the module is loaded on its own (page.js), so a broken one never takes the page down.
+// the shared scene (dash/atlas/scene.js) draws it on the plane, as Live and the map do, with no camera (review 6ced8366 SHOULD-3: the
+// Network map's camera draws a field layout, so the glimpse is close to the map, not the same). A failed read keeps the last picture; the module is loaded on its own (page.js), so a broken one never takes the page down.
 import { getJSON } from '/static/ui/net.js';
 import { createFeed } from '/static/ui/feed.js';
 import { createScene } from '/static/ui/dash/atlas/scene.js';
@@ -26,6 +26,11 @@ export function mountMini(ctx) {
   el.className = 'at sc-mini'; el.inert = true; el.setAttribute('aria-hidden', 'true');
   el.innerHTML = '<canvas class="at-scene"></canvas><div class="at-labs"></div><div class="at-live"></div>';
   let feed = null, sc = null, key = '', busy = false, gone = false, lastAt = -Infinity;
+  const words = () => {
+    const c = el.getBoundingClientRect(), card = el.parentNode;
+    return card ? [...card.querySelectorAll('.sc-mapcap, .sc-mapbtn')].map((e) => e.getBoundingClientRect()).filter((a) => a.width)
+      .map((a) => ({ l: a.left - c.left, r: a.right - c.left, t: a.top - c.top, b: a.bottom - c.top })) : [];
+  };
   async function read(st) {
     const k = `${st.site}\n${st.run_id}`;
     if (busy || gone || (k === key && performance.now() - lastAt < EVERY_MS)) return;
@@ -33,10 +38,12 @@ export function mountMini(ctx) {
     try {
       const snap = await getJSON(`/api/runs/${encodeURIComponent(st.site)}/${encodeURIComponent(st.run_id)}/feed`);
       if (gone) return;
-      if (!feed || k !== key) {
-        sc?.destroy(); key = k;
-        feed = createFeed({ snapshot: snap });
-        sc = createScene(el, feed, { model: ctx.model }, { districts: () => ctx.model.districtsOf(feed.meta, feed.state), tall: true, plane: true });
+      if (!sc || k !== key) {
+        sc?.destroy(); sc = null;
+        const next = createFeed({ snapshot: snap });
+        // review 6ced8366 SHOULD-2: the lights keep clear of the card's caption and link (the map's opt.clear shape, host px)
+        sc = createScene(el, next, { model: ctx.model }, { districts: () => ctx.model.districtsOf(next.meta, next.state), tall: true, plane: true, clear: words });
+        feed = next; key = k;            // review NIT-2: only once the scene is made, so a failed one is tried again on the next read
         feed.start();
       } else feed.load(snap);
     } catch { /* the last picture stands */ }

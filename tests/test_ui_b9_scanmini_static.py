@@ -24,9 +24,9 @@ def test_safety_the_mini_view_is_display_only():
     for gone in ("tabindex", "<button", "<a ", "<input", "addEventListener", "postAnswer", "postPage", "pick:", "camera:", "twin:",
                  "enterWord", "/api/scan", "/ui/scan"):
         assert gone not in MINI, gone
-    opts = re.search(r"createScene\(el, feed, \{ model: ctx\.model \}, \{([^}]*)\}\)", MINI)
-    assert opts and opts.group(1).strip() == "districts: () => ctx.model.districtsOf(feed.meta, feed.state), tall: true, plane: true"
-    assert ".sc-page .sc-mini { pointer-events: none; z-index: 0; }" in CSS
+    opts = re.search(r"createScene\(el, next, \{ model: ctx\.model \}, \{([^}]*)\}\)", MINI)
+    assert opts and opts.group(1).strip() == "districts: () => ctx.model.districtsOf(next.meta, next.state), tall: true, plane: true, clear: words"
+    assert ".sc-page .sc-mini { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 0; }" in CSS
     assert ".sc-page .sc-mapcap, .sc-page .sc-mapbtn { z-index: 1; }" in CSS
 
 
@@ -48,4 +48,5 @@ def test_the_mini_view_never_polls_faster_than_the_page_and_ends_with_it():
     assert "mini?.destroy(); mini = null; host.removeEventListener('keydown', onKey);" in PAGE    # the page's destroy ends it
     # never awaited: the page's draw hands over and goes on; its own read (getJSON('/api/scan/state')) never waits on the mini
     assert "await mini" not in PAGE and "await miniLoad" not in PAGE and "mini.show(card, st); return;" in PAGE
+    assert "try { mini = make(C); mini.show(now, st); } catch (err) {" in PAGE                     # review NIT-1: a throw never escapes
     assert "show(card, st) { if (gone) return; if (el.parentNode !== card) card.prepend(el); read(st); }," in MINI
