@@ -242,7 +242,7 @@ def test_t08b_internet():
     assert "const unslot = readSlot(ctx, () => { if (!node.closest('[hidden]')) seen(); });" in i and "destroy() { unslot(); " in i and "again() { unslot.again(); }," in i
     m = page("map")
     assert "const inetCard = mountInetCard(el.layer.querySelector('.mp-layer-b'), feed, ctx);" in m
-    assert "stopChanged() { words2(); sc.redrawTwin(); inetCard.again(); }," in m and "inetCard.destroy();" in m
+    assert "stopChanged() { words2(); sc.redrawTwin(); sc.schedule(); inetCard.again(); }," in m and "inetCard.destroy();" in m
 
 
 def test_t08b_analyst():

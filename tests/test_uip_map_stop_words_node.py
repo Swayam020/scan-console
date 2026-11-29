@@ -55,11 +55,11 @@ def test_the_legend_and_chips_get_the_same_hold_as_the_box():
     assert "function drawChips(all, noDevs, held) {" in js and js.count("drawChips(") == 2
     assert "let n = noDevs ? null : all.filter(c.test).length, off = false" in js and "if (!n && held) { n = null; why = why || held; }" in js
     # MUST-1 (11c80e31): a stop change redraws the 2D twin too
-    assert "stopChanged() { words2(); sc.redrawTwin(); inetCard.again(); }," in js   # ONE-MAP: the Internet layer card follows the Stop too
+    assert "stopChanged() { words2(); sc.redrawTwin(); sc.schedule(); inetCard.again(); }," in js   # ONE-MAP: the Internet layer card follows the Stop too
     frame = (UI / "frame.js").read_text()
     assert "stopFailed, stopping, slotRead: () => slotRead({ lan: LAN }), lan: LAN," in frame   # PAGE_CTX: the pages' NEXT 164 test
     live = (UI / "dash" / "atlas" / "main.js").read_text()
-    assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); }," in live
+    assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); sc.schedule(); }," in live
     assert ": noDevs ? 'Not checked in this scan' : halting || checkingSlot() ? 'None found yet in this scan.' : 'None found'}" in live
 
 

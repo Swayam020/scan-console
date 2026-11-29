@@ -55,7 +55,7 @@ export function mount(host, feed, ctx) {
   // ONE-MAP (Swayam 29 Nov 17:23): the old Internet-facing route opens this map with the Internet layer on; the chip is the layer's switch
   let sc = null;                                             // the scene (made below; the filters read it once it is there)
   let q = '', chip = /^#\/internet\b/.test(location.hash) ? 'inet' : null, picked = null, flat = false;
-  if (chip) history.replaceState(history.state, '', `${location.pathname}${location.search}#/map`);   // review NIT-3: a remount keeps the user's switch
+  if (chip) history.replaceState(history.state, '', `${location.pathname}${location.search}#/map`);   // review NIT-3: the old link arms the layer once (a remount starts with it off)
   const words = (v) => [M.nameOf(v), v.ip, M.roleLabel(v), v.os, v.vendor, ...(v.ports || []).flatMap((p) => [p.service, p.product, String(p.port)])].filter(Boolean).join(' ').toLowerCase();
   const diff = () => feed.state.diff;
   const compared = () => Boolean(diff() && diff().previous != null);
@@ -223,6 +223,6 @@ export function mount(host, feed, ctx) {
       links.forEach((l) => l?.remove()); host.innerHTML = '';
     },
     highlight(id) { pick(id); },
-    stopChanged() { words2(); sc.redrawTwin(); inetCard.again(); },                             // frame.js: the Stop's line changed (T07b)
+    stopChanged() { words2(); sc.redrawTwin(); sc.schedule(); inetCard.again(); },                             // frame.js: the Stop's line changed (T07b)
   };
 }

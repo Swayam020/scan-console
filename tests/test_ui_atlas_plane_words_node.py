@@ -59,3 +59,9 @@ def test_many_zones_stay_on_the_host():
     lay = SCENE.read_text()
     assert "const gap = zs.length > 1 ? Math.min(PLANE_GAP, Math.max(8, (R - L - zs.length * PLANE_MINW) / (zs.length - 1))) : 0, room = Math.max(1, R - L - gap * (zs.length - 1));" in lay
     assert "x = xr0 + gap;" in lay and "x = xr0 + PLANE_GAP;" not in lay
+
+
+def test_a_stop_change_repaints_the_words():
+    """re-review 53720f4e MUST-1: a Stop or slot change with no feed tick (a done run) repaints the plane, so the words follow heldEnd."""
+    assert "stopChanged() { words2(); sc.redrawTwin(); sc.schedule(); inetCard.again(); }," in MAP.read_text()
+    assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); sc.schedule(); }," in MAIN.read_text()

@@ -227,7 +227,7 @@ export function mount(el, feed, ctx) {
   return {
     destroy() { off(); clearTimeout(wheelT); cancelAnimationFrame(numRaf); markKey.destroy(); pov.removeEventListener('click', onPov); sc.destroy(); root.remove(); },
     highlight(id) { sc.select(id); },
-    stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); },                           // frame.js: the Stop's line changed (a failed stop needs no feed change to show)
+    stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); sc.schedule(); },   // + the plane's words under The internet (inetWord)                           // frame.js: the Stop's line changed (a failed stop needs no feed change to show)
     screenPosition: (id) => sc.screenPosition(id),
   };
 }
