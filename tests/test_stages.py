@@ -1165,8 +1165,7 @@ def test_ports_naabu_extra_call_finds_ports_the_top_n_call_missed(tmp_path):
 
 def test_ports_quick_makes_the_signature_port_call_though_it_names_no_extra_ports(tmp_path):
     (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
-    # NEXT 231: the confirming call (-Pn) answers for the host it was asked about
-    guard = naabu_extra_handler(tmp_path, [("192.0.2.2", 22)], [], xml=nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh"))))
+    guard = naabu_extra_handler(tmp_path, [("192.0.2.2", 22)], [])
     result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100},
                                 tools=tool_infos("nmap", "naabu")))       # the quick profile
     assert [t for t, _ in guard.calls] == ["naabu", "naabu", "nmap"]
