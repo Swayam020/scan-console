@@ -63,7 +63,8 @@ def test_review_3109a2d2_maker_words_unconfirmed_ports_and_the_failed_check():
 def test_settings_says_why_only_from_the_scanners_map_and_never_calls_a_find_the_sites():
     s = ST.read_text()
     assert "sc.fragile_why && typeof sc.fragile_why === 'object' && !Array.isArray(sc.fragile_why)" in s
-    assert "ctx.model.fragileWhy(sigs[ip], whys[ip]) || { type: null, why: 'Judged fragile by the scanner', fallback: false }" in s
+    assert "const reasonOf = whys ? ctx.model.fragileReasons(sc) : () => null;" in s and "return r && !r.site ? r : null;" in s
+    assert "fragileWhy(sigs[ip], whys[ip]) || { type: null, why: 'Judged fragile by the scanner', fallback: false }" in MODEL.read_text()
     assert "const why = !whys ? '' : f ?" in s and "On the site\\'s fragile list" in s      # no map: no reason; no entry: the site's
     assert "${esc((f && f.type) || roleLabel(v))}" in s                                      # the type from the signature, else its own
     assert "Nobody typed these in: the scanner marked" in s and "the rest are on the site's fragile list" in s

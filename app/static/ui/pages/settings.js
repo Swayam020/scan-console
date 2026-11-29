@@ -68,20 +68,11 @@ export function mount(host, feed, ctx) {
     // view, an older console) the row keeps the device's own type and no reason, so a scanner find is never called the site's;
     // with it, a device with no entry is on the site's own fragile list
     const sc = m.scope || {}, whys = sc.fragile_why && typeof sc.fragile_why === 'object' && !Array.isArray(sc.fragile_why) ? sc.fragile_why : null;
-    const sigs = sc.fragile_sig && typeof sc.fragile_sig === 'object' && !Array.isArray(sc.fragile_sig) ? sc.fragile_sig : {};
-    // review 3109a2d2 SHOULD 3: the site's own list wins (report.py fragile_reason). scope.fragile is the site's entries plus one
-    // /32 per scanner find (feedview), so the site's are what is left once each find's /32 is taken out once
-    const toInt = (ip) => String(ip).split('.').reduce((a, o) => a * 256 + Number(o), 0);
-    const siteNets = (() => { const left = [...(Array.isArray(sc.fragile) ? sc.fragile : [])];
-      for (const ip of Object.keys(whys || {})) { const i = left.indexOf(`${ip}/32`); if (i >= 0) left.splice(i, 1); }
-      return left.map((c) => { const [a, b] = String(c).split('/'), n = b === undefined ? 32 : Number(b), lo = toInt(a);
-        return /^\d{1,3}(\.\d{1,3}){3}$/.test(a) && n >= 0 && n <= 32 ? [lo - (lo % 2 ** (32 - n)), lo - (lo % 2 ** (32 - n)) + 2 ** (32 - n) - 1] : null; }).filter(Boolean); })();
-    const onSiteList = (v) => [v.ip, ...(v.record?.ips || [])].some((i) => typeof i === 'string' && siteNets.some(([lo, hi]) => toInt(i) >= lo && toInt(i) <= hi));
-    const ipOf = (v) => (whys && !onSiteList(v) ? [v.ip, ...(v.record?.ips || [])].find((i) => typeof whys[i] === 'string') : undefined);
-    const fw = (v) => { const ip = ipOf(v); return ip ? (ctx.model.fragileWhy(sigs[ip], whys[ip]) || { type: null, why: 'Judged fragile by the scanner', fallback: false }) : null; };
-    const mine = whys ? fragile.filter((v) => ipOf(v)) : [], byScanner = whys ? mine.length : null, failed = mine.filter((v) => fw(v).fallback).length;
-    const fr = (showAll ? fragile : fragile.slice(0, SHOW)).map((v) => { const f = fw(v), ip = ipOf(v);
-      const why = !whys ? '' : f ? `<span class="st-why steel" title="${esc(`The scanner's reason: ${whys[ip]}`)}">${esc(f.why)}</span>` : '<span class="st-why steel">On the site\'s fragile list</span>';
+    const reasonOf = whys ? ctx.model.fragileReasons(sc) : () => null;   // the site's own list wins (review 3109a2d2 SHOULD 3; model.js)
+    const fw = (v) => { const r = reasonOf(v); return r && !r.site ? r : null; };
+    const mine = whys ? fragile.filter((v) => fw(v)) : [], byScanner = whys ? mine.length : null, failed = mine.filter((v) => fw(v).fallback).length;
+    const fr = (showAll ? fragile : fragile.slice(0, SHOW)).map((v) => { const f = fw(v);
+      const why = !whys ? '' : f ? `<span class="st-why steel" title="${esc(`The scanner's reason: ${f.raw}`)}">${esc(f.why)}</span>` : '<span class="st-why steel">On the site\'s fragile list</span>';
       return `<div class="st-fr"><span class="st-lock" ${whys && !f ? 'title="On the site\'s fragile list."' : 'title="Added by the scanner. It cannot be removed."'}>${svgIcon('lock')}</span><div><button class="linkish" data-dev="${esc(v.id)}"><b>${esc(nameOf(v))}</b></button>${nameOf(v) !== v.ip ? ` <span class="mono steel">${esc(v.ip)}</span>` : ''}${why}</div><span class="chip frag"${f && f.type ? ' title="A guess from its open ports, ping reply or network card maker"' : ''}>${esc((f && f.type) || roleLabel(v))}</span></div>`; }).join('')
       || `<p class="muted st-note">${nDev == null && !st.phase.live ? 'None found.' : 'None found yet. The scanner marks a device fragile itself, while it scans.'}</p>`;
     // Swayam 29 Nov: "did we type these IPs?": nobody did; said only when the reasons say so (all, some or, without the map, nothing new)
@@ -90,7 +81,11 @@ export function mount(host, feed, ctx) {
     const judged = ', from open ports, ping replies and network card makers';
     const how = !failed ? judged : `${failed === byScanner ? '' : judged}; ${fmt(failed)} only because its check could not finish, so ${failed === 1 ? 'it is' : 'they are'} left alone to be safe`;
     const tail = ' It lists their open ports, then sends them no version, web, TLS, SMB or SSH probe, the probes that can make such devices fail.';
-    const found = byScanner == null || !byScanner ? '' : byScanner === fragile.length
+    // review 3af63acb NIT 1: when every one was marked because the check could not run, say that plainly, not "marked all N … N only because"
+    const allFailed = byScanner && failed === byScanner;
+    const found = byScanner == null || !byScanner ? '' : allFailed && byScanner === fragile.length
+      ? `<p class="st-lead">Nobody typed these in: the scanner's check could not finish, so it left ${byScanner === 1 ? 'this device' : `all ${fmt(byScanner)}`} alone to be safe.${tail}</p>`
+      : byScanner === fragile.length
       ? `<p class="st-lead">Nobody typed these in: the scanner marked ${byScanner === 1 ? 'this device' : `all ${fmt(byScanner)}`} itself${how}.${tail}</p>`
       : `<p class="st-lead">The scanner marked ${fmt(byScanner)} of these itself${how}; the rest are on the site's fragile list.${tail}</p>`;
     const probe = `<p class="steel st-lead">Fragile devices are found but never probed. The scanner detects them itself; you can add more, never remove its own.</p>${found}
