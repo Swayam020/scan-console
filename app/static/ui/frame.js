@@ -431,7 +431,9 @@ function coverageHTML() {
   // while it says stopping, the note is left out (the feed's run word can lead the tools' own end)
   // branch review uip-map NIT-2 (pen 29 Nov): nor before the first slot read (Checking…): the read may yet say the stop did not confirm
   const unconfirmed = stopFailed(), halting = !unconfirmed && (stopping() || !slotRead({ lan: LAN }));
-  const s = feed.state, notes = s.notes.filter((n) => !(halting && n.kind === 'stopped'));
+  // review ac3aa3a1 SHOULD-1 (pen 29 Nov): the 'failed' note ("could not finish") is an end word too: held while halting, and while
+  // the stop is not confirmed nothing final is said (left out, as reports.js:230); 'stopped' then draws the not-confirmed line
+  const s = feed.state, notes = s.notes.filter((n) => !(halting && n.kind === 'stopped') && !((halting || unconfirmed) && n.kind === 'failed'));
   // T07c (pen 18:5x, item b): nor an area's raw stage reason ("killed by console"): only the area and its word, beside the bar's words
   const bare = (n) => { const why = (unconfirmed || halting) && n.area ? (typeof n.why === 'string' ? n.why : s.coverage?.[n.area]?.reason) : null;   // ui-3's n.why: the reason notes() appended
     return typeof why === 'string' && why && n.text.endsWith(` ${why}`) ? n.text.slice(0, -(why.length + 1)) : n.text; };
