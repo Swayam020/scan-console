@@ -35,6 +35,19 @@ const paintSurface = (r) => { document.body.dataset.surface = LAN && r === 'plan
 paintSurface((location.hash.replace(/^#\/?/, '') || 'home').split('/')[0]);
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];   // the states a finished run can be shown in
 const LIVE = ['running', 'starting'];               // P2b: a live run is shown too, and followed by the 2 s poll (loopback only today)
+// Swayam 29 Nov 17:2x (build 1): Home kept the 16:10 run after the 17:09 run had finished, until a reload: /api/sites was read once,
+// at load, and an ended run is not polled. watchNewer (foot of this file) reads it again; this picks the newest listed run (live or
+// ended) newer than the shown one, on the URL's site, or on any site when the URL names none (run ids are start times). -> {site, id}
+const newerRun = (sites, siteId, curId) => {
+  let best = null;
+  for (const s of Array.isArray(sites) ? sites : []) {
+    if (!s || (siteId && s.site !== siteId)) continue;
+    for (const r of Array.isArray(s.runs) ? s.runs : []) {
+      if (r && typeof r.id === 'string' && (FINISHED.includes(r.state) || LIVE.includes(r.state)) && r.id > curId && (!best || r.id > best.id)) best = { site: s.site, id: r.id };
+    }
+  }
+  return best;
+};
 // the scan page and the Scan button (P3): loopback only, from the analyst bundle; the LAN console never imports it
 let scanMod = null;
 if (!LAN) { try { scanMod = await import('/static/ui/analyst/scan/page.js'); } catch (err) { console.warn('scan page not ready', err); } }
@@ -46,7 +59,7 @@ if (!LAN) { try { scanMod = await import('/static/ui/analyst/scan/page.js'); } c
 const BOOT_SLOT_MS = 3000;
 const slotScan = () => Promise.race([import('/static/ui/analyst/scan/slotstate.js').then((m) => m.slotScan()),
   new Promise((done) => setTimeout(done, BOOT_SLOT_MS, null))]).catch(() => null);
-const boot = { sites: [], site: null, run: null, snapshot: null, problem: '' };
+const boot = { sites: [], site: null, run: null, snapshot: null, problem: '', newest: '' };
 try {
   const body = await getJSON('/api/sites');
   boot.sites = Array.isArray(body) ? body : (body.sites || []);
@@ -65,6 +78,7 @@ try {
     || newestShown(boot.sites) || boot.sites[0] || null;
   if (boot.site) {
     const runs = showable(boot.site);                                     // newest first: a live run, or the newest finished one, not latest_run
+    boot.newest = runs[0]?.id || '';                                      // watchNewer: a ?run= naming this run still follows the newest
     boot.run = slotRun || (boot.site.runs || []).find((r) => r.id === Q.get('run')) || runs[0] || null;   // ?run= may name any listed run, an unreadable one too
     if (boot.run) {
       try { boot.snapshot = await getJSON(`/api/runs/${encodeURIComponent(boot.site.site)}/${encodeURIComponent(boot.run.id)}/feed`); }
@@ -955,4 +969,38 @@ if (LAN && boot.snapshot) {                            // SAFETY NEXT 162: a loa
   lanWasLive = feed.state.phase.live; lanFlag = lanUnconfirmed(); if (!lanWasLive) lanEnded();
 }
 if (following()) setTimeout(poll, POLL_MS);
+
+// Swayam 29 Nov 17:2x: a run that starts or ends after this page loaded moves the page to it (newerRun above), without a reload by
+// hand. It reads /api/sites every NEWER_MS only while the shown run has ended and nothing holds the page: a ?run= that named an
+// older run than the site's newest at load (a pick from History or Reports), a live or followed run, any Stop line or held stop
+// (this tab's or the slot's), or a scan call of this tab (followRun opens that run). The move drops ?run=, so the boot picks the
+// site's live or newest run (and the slot's run first, as at any load); each newer run moves the page once (a sessionStorage mark).
+const NEWER_MS = 5000;
+const followsNewest = () => !Q.get('run') || Q.get('run') === boot.newest;
+// review de47a4bb: F3 a slot not read yet holds (unread is held, as actionsOff/heldEnd); F2 the Scan page has its own follow and a
+// form in hand; F5 an open Stop confirm or note; F7 a hidden tab asks nothing (it looks again once shown)
+const newerHeld = () => !followsNewest() || feed.state.phase.live || following() || stopping() || stopFailed() || Boolean(tabCall())
+  || [...document.querySelectorAll('.ui-stop [data-stop-line]')].some((l) => !l.hidden)
+  || !slotRead({ lan: LAN }) || route === 'scan' || Boolean(document.querySelector('.ui-stop-pop:not([hidden])')) || document.hidden;
+async function watchNewer() {
+  try {
+    if (!newerHeld()) {
+      const body = await getJSON('/api/sites');
+      const t = newerRun(Array.isArray(body) ? body : body?.sites, Q.get('site'), boot.run?.id || '');
+      if (t && !newerHeld()) {
+        const mark = `newer-run-opened:${t.site}/${t.id}`; if (sessionStorage.getItem(mark)) throw new Error('seen'); sessionStorage.setItem(mark, '1');
+        const tab = (/^#\/[a-z]+/.exec(location.hash) || [''])[0];     // a top-level tab only: never a route tied to the old run
+        // review de47a4bb F1: a URL with no ?site= moves to a bare /ui, so the boot chooses exactly as a reload would (a live run on any
+        // site first, its Stop with it); if that is not t, the next tick finds t's mark and stays. assign, as followRun; Back finds the mark.
+        // The same URL as now (a bare /ui#/home, or ?site= with no ?run=) is a hash jump for assign, not a load: reload it then (kit check)
+        const url = Q.get('site') ? `/ui?site=${encodeURIComponent(t.site)}${tab}` : `/ui${tab}`;
+        // re-read 23c43481 N1: compared without the hash, so a sub-route (#/planned/<key>) reloads too, never a jump to #/planned
+        if (new URL(url, location.href).href.split('#')[0] === location.href.split('#')[0]) location.reload(); else location.assign(url);
+        return;
+      }
+    }
+  } catch { /* a failed read, no storage, or a run this tab already opened once: stay, and look again later */ }
+  setTimeout(watchNewer, NEWER_MS);
+}
+setTimeout(watchNewer, NEWER_MS);
 window.__draft.ready = true;
