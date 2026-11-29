@@ -23,13 +23,13 @@ export function publicInScope(allow) {
     const text = String(raw).trim(), [addr, bits] = text.split('/');
     if (addr.includes(':')) {
       const head = parseInt(addr.split(':')[0] || '0', 16), n = bits == null ? 128 : Number(bits);
-      if (!/^[0-9a-f:]+$/i.test(addr) || !Number.isInteger(n) || n < 0 || n > 128) return null;
+      if (!/^[0-9a-f:]+$/i.test(addr) || (bits != null && !/^\d{1,3}$/.test(bits)) || n > 128) return null;
       const priv = (n >= 7 && (head & 0xfe00) === 0xfc00) || (n >= 10 && (head & 0xffc0) === 0xfe80) || (addr === '::1' && n === 128);
       if (!priv) pub = true;
       continue;
     }
-    const o = addr.split('.').map(Number), n = bits == null ? 32 : Number(bits);
-    if (o.length !== 4 || o.some((x) => !Number.isInteger(x) || x < 0 || x > 255) || !Number.isInteger(n) || n < 0 || n > 32) return null;
+    const parts = addr.split('.'), o = parts.map(Number), n = bits == null ? 32 : Number(bits);   // review N1: strict decimal octets and prefix
+    if (parts.length !== 4 || parts.some((x) => !/^\d{1,3}$/.test(x)) || o.some((x) => x > 255) || (bits != null && !/^\d{1,2}$/.test(bits)) || n > 32) return null;
     const ip = ((o[0] * 256 + o[1]) * 256 + o[2]) * 256 + o[3];
     const priv = PRIV4.some(([base, len]) => n >= len && Math.floor(ip / 2 ** (32 - len)) === Math.floor(base / 2 ** (32 - len)));
     if (!priv) pub = true;
@@ -84,11 +84,12 @@ export function mountInetCard(node, feed, ctx) {
       // T31 review M1: "no device" only when the scan ran to its end (done or partial); any other end says it was not checked
       // B9 item 8 (pen 29 Nov): nothing marks a device 'external' yet, so an ended scan never says it "found no device" there
       const allow = scopeAllow(feed), pub = allow ? publicInScope(allow) : null;
+      const NO_PUBLIC = '<h2 class="in-ttl">No public addresses in this scope</h2><p>The approved range holds only private (inside) addresses, so no device here can answer on a public one.</p>';
+      const NOT_SHOWN = '<h2 class="in-ttl">Public addresses: not shown yet</h2><p class="in-mute">This console does not yet mark which devices answer on the public addresses you approved, so it cannot say whether any does.</p>';
       const ranAll = ['done', 'partial'].includes(s.run.state), cut = ['stopped', 'interrupted', 'failed'].includes(s.run.state);
       set(node, `<div class="in-run">${runLine(s)}</div>${live
-        ? '<h2 class="in-ttl">None found yet in this scan.</h2><p>Devices on the public addresses you approved show here as the scan finds them; a gold line is drawn as each one is found.</p>'
-        : ranAll ? (pub === false ? '<h2 class="in-ttl">No public addresses in this scope</h2><p>The approved range holds only private (inside) addresses, so no device here can answer on a public one.</p>'
-          : '<h2 class="in-ttl">Public addresses: not shown yet</h2><p class="in-mute">This console does not yet mark which devices answer on the public addresses you approved, so it cannot say whether any does.</p>')
+        ? (pub === false ? NO_PUBLIC : NOT_SHOWN)   // review 462af543 N3: nothing marks a device external yet, so no "show here as found" promise
+        : ranAll ? (pub === false ? NO_PUBLIC : NOT_SHOWN)
         : `<h2 class="in-ttl">Not checked in this scan</h2><p class="in-mute">Not checked: ${words(ctx) ? `${esc(words(ctx).first)}, so it cannot say whether any device answers on the public addresses you approved` : cut ? 'this scan was cut short, so it cannot say whether any device answers on the public addresses you approved' : 'this scan cannot say whether any device answers on the public addresses you approved'}.</p>`}`);
       more();
       return;

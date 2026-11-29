@@ -146,12 +146,13 @@ def _kpis(devices: list[dict], findings: list[dict], wazuh: dict | None) -> dict
     for f in findings:
         by_severity[f["severity"]] += 1
     alerts = wazuh.get("alerts_from_scan") if isinstance(wazuh, dict) else None
-    # B9 items 1-3 (pen 29 Nov): a fragile device is port-listed only, so no count may read as covering it in full
+    # B9 items 1-3 (pen 29 Nov): a fragile device is port-listed only, so no count may read as covering it in full.
+    # Only the fragile count is known here (review 462af543 M2): a quick profile or a failed versions step probes
+    # nothing, so the rest are never called "probed".
     fragile = sum(1 for d in devices if d.get("fragile"))
     probed = len(devices) - fragile
-    note = (f"{probed} of {len(devices)} devices probed; {fragile} fragile "
-            f"{'device was' if fragile == 1 else 'devices were'} left alone: port-listed only, never "
-            "probed for versions, SMB, web, TLS or SSH") if fragile else None
+    note = (f"{fragile} of {len(devices)} devices {'is' if fragile == 1 else 'are'} fragile: left alone, "
+            "port-listed only, never probed for versions, SMB, web, TLS or SSH") if fragile else None
     return {"devices": len(devices), "addresses": sum(len(d["ips"]) for d in devices),
             "probed": probed, "fragile": fragile, "scope_note": note,
             # the devices no role was found for, by the hosts table's own rule, printed in the
@@ -233,7 +234,7 @@ def _summary_points(findings: list[dict], kpis: dict, siem_configured: bool = Tr
     sev = kpis["findings_by_severity"]
     points.append(f"{sev['medium']} medium, {sev['low']} low, {sev['info']} info findings")
     if kpis.get("scope_note"):
-        points.append(f"These counts cover {kpis['scope_note']}")
+        points.append(f"These counts leave out what was not probed: {kpis['scope_note']}")
     if not siem_configured:
         points.append("No SIEM is configured for this site")
         return points
@@ -636,7 +637,7 @@ def _auto_method(run: RunState, devices: list[dict], site: Site | None) -> dict 
 
 # B9 item 7 (pen 29 Nov): the count each probing stage records for what it reached; a done stage whose
 # count is 0 reached no host (every candidate was fragile, or none was there) and never reads as checked
-NONE_REACHED = {"smb": "hosts", "tls": "targets", "ssh": "targets", "web": "urls", "versions": "probed"}
+NONE_REACHED = {"smb": "hosts", "tls": "checked", "ssh": "targets", "web": "urls", "versions": "probed"}   # tls: review S2
 
 
 def _reached_none(name: str, stage) -> bool:

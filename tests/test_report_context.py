@@ -102,7 +102,7 @@ GAPS = ["started despite: environment descriptor is 40 h old",
 # written before anyone checked, which may not read as a host that passed. The gaps and the line that
 # says where their fixes are are two sentences and two constants, because the second one names this
 # site and a report written for a run with no site recorded cannot name it (`meta.site` is None).
-GAP_SENTENCE = ("Before the run, a check of this host reported: "   # B9 item 6 (was "found to lack")
+GAP_SENTENCE = ("Before the run, a check of the scanning computer reported: "   # B9 item 6 (was "found to lack")
                 + "; ".join(GAPS) + ".")
 GAP_FIX = "scan doctor --site lab prints the fix for each of them."
 GAP_FIX_NO_SITE = "scan doctor --site SITE prints the fix for each of them."
@@ -332,8 +332,8 @@ def test_kpis_are_counted_from_the_run_files(tmp_path, site):
         "high_or_critical": 2, "alerts_from_scan": 7,
         # B9 items 1-3 (pen 29 Nov): the camera is fragile, so every count says what it covers
         "probed": 2, "fragile": 1,
-        "scope_note": "2 of 3 devices probed; 1 fragile device was left alone: port-listed only, never probed for "
-                      "versions, SMB, web, TLS or SSH"}
+        "scope_note": "1 of 3 devices is fragile: left alone, port-listed only, never probed for versions, SMB, "
+                      "web, TLS or SSH"}
 
 
 def test_the_summary_lists_worst_findings_then_coverage_then_alerts(tmp_path, site):
@@ -343,7 +343,7 @@ def test_the_summary_lists_worst_findings_then_coverage_then_alerts(tmp_path, si
         "SMB signing not required: 1 device(s) (FILE01)",
         "No Wazuh agent: 2 device(s) (CAM01, ADMIN)",
         "0 medium, 0 low, 1 info findings",
-        "These counts cover 2 of 3 devices probed; 1 fragile device was left alone: port-listed only, never probed for versions, SMB, web, TLS or SSH",   # B9 items 1-3
+        "These counts leave out what was not probed: 1 of 3 devices is fragile: left alone, port-listed only, never probed for versions, SMB, web, TLS or SSH",   # B9 items 1-3
         "1 of 3 devices run an active SIEM agent",
         "The SIEM raised 7 alert(s) about the scan"]
 
@@ -423,7 +423,7 @@ def test_the_summary_of_a_site_with_no_siem_says_that_instead_of_naming_a_siem(t
         "SMB signing not required: 1 device(s) (FILE01)",
         "No Wazuh agent: 2 device(s) (CAM01, ADMIN)",
         "0 medium, 0 low, 1 info findings",
-        "These counts cover 2 of 3 devices probed; 1 fragile device was left alone: port-listed only, never probed for versions, SMB, web, TLS or SSH",   # B9 items 1-3
+        "These counts leave out what was not probed: 1 of 3 devices is fragile: left alone, port-listed only, never probed for versions, SMB, web, TLS or SSH",   # B9 items 1-3
         "No SIEM is configured for this site"]
     assert not [p for p in points if "SIEM agent" in p or "SIEM alerts" in p], points
     assert build_ctx(tmp_path / "run-siem-summary", site)["summary_points"][-2:] == [
