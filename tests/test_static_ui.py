@@ -105,7 +105,9 @@ REQUEST_API_ALLOWED = {}
 # Exact statements a file may keep although the scan would flag them, with the reason.
 ALLOWED_SNIPPETS = {"frame.js": ["location.href = u.toString();",      # the site picker reloads the page on the same origin with ?site=
                                  # demo walk item 3: followRun opens a new run, same origin /ui, a GET, a top-level tab only
-                                 "location.assign(`/ui?site=${encodeURIComponent(st.site)}&run=${encodeURIComponent(id)}${tab}`);"],
+                                 "location.assign(`/ui?site=${encodeURIComponent(st.site)}&run=${encodeURIComponent(id)}${tab}`);",
+                                 # Swayam 29 Nov 17:2x: watchNewer opens a newer run once, same origin /ui, a GET, a top-level tab only
+                                 "location.assign(`/ui?site=${encodeURIComponent(t.site)}${tab}`);"],
                     # P2-AFTER-START-26N, P2b: the Scan page opens this console's own run on the live dashboard once (same origin, a GET)
                     "page.js": ["location.assign('/ui?site=' + encodeURIComponent(st.site) + '&run=' + encodeURIComponent(st.run_id) + '#/dashboard');"],
                     # T03 (pen Q2): the Advanced form opens the run it started on the live dashboard, the same statement
