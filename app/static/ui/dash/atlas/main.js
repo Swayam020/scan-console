@@ -35,7 +35,7 @@ export function mount(el, feed, ctx) {
       <div class="at-big"></div>
       <p class="at-sub"></p>
       <div class="at-count" hidden aria-live="polite"><p><b></b> <span></span></p><i class="at-bar"><i></i></i></div>
-      <p class="at-key"></p>
+      <div class="at-key"></div>
       <p class="at-stub" hidden></p>
     </section>
     <section class="at-hud at-steps" aria-label="The steps of this scan" hidden><ol></ol></section>
@@ -52,7 +52,7 @@ export function mount(el, feed, ctx) {
   const hud = { pill: root.querySelector('.at-pill'), pillText: root.querySelector('.at-pill span'), ttl: root.querySelector('.at-ttl'), sub: root.querySelector('.at-sub'),
     key: root.querySelector('.at-key'), count: root.querySelector('.at-count'), stub: root.querySelector('.at-stub'), steps: root.querySelector('.at-steps'), stepList: root.querySelector('.at-steps ol'), twin: root.querySelector('.at-twin-b') };
   // UI tonight item 5 (ui-2 key.js 029e3311): "What each mark means", shut by default, at the foot of the step card; busy: the pulse row
-  const markKey = mountKey(root.querySelector('.at-step'), { height: 'plane', news: true, inet: true, busy: true, cls: 'at-mk' });
+  const markKey = mountKey(root.querySelector('.at-step'), { height: 'plane', news: true, inet: true, busy: true, ring: true, cls: 'at-mk' });
   const gateText = root.querySelector('.at-big');           // the share (live) or the device count (ended): the one big word
   const set = (node, html) => { if (node.dataset.h !== html) { node.innerHTML = html; node.dataset.h = html; } };
   const fmt = (n) => Number(n).toLocaleString('en-IN');
@@ -120,46 +120,39 @@ export function mount(el, feed, ctx) {
     gateText.hidden = !isLive && !ended;
     if (isLive) fitBig(s.progressKnown === false ? 'Scanning' : `${Math.round(Math.max(0, Math.min(1, s.progress)) * 100)}%`);
     else if (ended) fitBig(`${n ? fmt(n) : noDevs || halting || unconfirmed || checking ? '—' : 'None'}`, true);   // re-review 432344c0 MUST-1 + final S1: a stop out, or no slot read yet, is no end
+    const nets = M.networksOf(feed.meta, s).filter((n) => n.id !== 'external' && n.id !== 'other').length;   // networks only: the other-addresses and internet-facing buckets are not networks; pen item 5: said on the sub line, the card no longer says it
     set(hud.sub, esc(isLive ? (s.progressKnown === false ? (s.step ? `${M.capFirst(s.step)}.` : 'The scan is running.') : `of the whole scan, estimated.${s.step ? ` ${M.capFirst(s.step)}.` : ''}`)
-      : ended ? (noDevs ? 'Devices: not checked in this scan.' : !n && (halting || unconfirmed || checking) ? 'No devices yet.' : `${M.pl(n, 'device', 'devices')} found.`) : 'Devices appear here the moment they answer.'));
+      : ended ? (noDevs ? 'Devices: not checked in this scan.' : !n && (halting || unconfirmed || checking) ? 'No devices yet.' : `${M.pl(n, 'device', 'devices')} found${nets ? ` on ${fmt(nets)} network${nets > 1 ? 's' : ''}` : ''}.`) : 'Devices appear here the moment they answer.'));
     liveCount(isLive && !unconfirmed && !halting && !checking ? s.liveStep : null);
-    // the key: what each mark means, with counts of the devices drawn
+    // the card's headline and three numbers, counted from the devices drawn (each mark's meaning: key.js)
     const all = [...sc.recs().values()], nFrag = all.filter((r) => r.status === 'fragile').length, nWait = all.filter((r) => !r.lit && r.status === 'checking').length;
-    const nUnchecked = all.filter((r) => !r.lit && r.status === 'not-checked').length, nRecent = all.filter((r) => r.recent && r.status !== 'fragile').length;
-    const nClean = all.filter((r) => r.lit && r.level === 'none').length, nNoScore = all.filter((r) => r.lit && r.level === 'unknown').length;
-    const nets = M.networksOf(feed.meta, s).filter((n) => n.id !== 'external' && n.id !== 'other').length;   // networks only: the other-addresses and internet-facing buckets are not networks
-    // every device's worst level (model.deviceMark: its findings and its matches, as its light shows it; the drawer lists a fragile
-    // one's matches under their own heading), fragile devices too: one left alone can still carry a finding (Live sweep 2 #30: 9
-    // cameras with a Medium finding went uncounted). A fragile light is a dashed ring with no level colour, so how many of the
-    // counted ones are left alone is its own sentence, never tied to the "not confirmed" count (review of 2ec33890 NIT-2)
+    const nUnchecked = all.filter((r) => !r.lit && r.status === 'not-checked').length;
+    // Swayam 29 Nov on build 5 Live ("Polishing needed very much", pen item 5): the card was a paragraph of legend text with two
+    // fragile counts ("9 fragile devices counted here were left alone" = the fragile ones carrying a level, vs "(17)" = every fragile
+    // device). Now one plain headline and three numbers that add up (checked + left alone + still waiting = the devices drawn); every
+    // mark's meaning is in "What each mark means" (key.js) only; ONE fragile count, from the lights (r.status 'fragile').
+    // Each device counts at its own worst level (model.deviceMark: its findings and matches, as its light shows it), fragile ones
+    // too (Live sweep 2 #30: a fragile camera's Medium finding counts): the headline reads them all; the fragile ones are said under
+    // "left alone", so no device is counted twice among the three numbers.
     const by = { critical: 0, high: 0, medium: 0, low: 0 }; for (const r of all) if (by[r.level] != null) by[r.level] += 1;
-    const leftAlone = all.filter((r) => by[r.level] != null && r.status === 'fragile').length;
-    const shown = Object.keys(by).filter((l) => by[l]), yet = isLive || halting || unconfirmed || checking;   // review 873e80c2 MUST-1: a stop out or no slot read yet is no end
-    const unsure = all.filter((r) => by[r.level] != null && !r.sure).length;   // levels from a version match only, said as such (T07 review MUST-2)
-    const levels = noDevs ? 'Not checked in this scan.' : shown.length
-      ? `${shown.map((l) => `${fmt(by[l])} ${LEVEL_WORD[l]}`).join(', ')}${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}.${shown.length < 4 ? ` ${yet ? 'None yet at the other levels' : 'None at the other levels'}.` : ''}${leftAlone ? ` ${fmt(leftAlone)} ${M.pl(leftAlone, 'fragile device', 'fragile devices')} counted here ${leftAlone === 1 ? 'was' : 'were'} left alone.` : ''}`
-      : (yet ? 'No worst level known yet.' : 'No device has a known vulnerability or finding.');
+    const yet = isLive || halting || unconfirmed || checking;   // review 873e80c2 MUST-1: a stop out or no slot read yet is no end
+    const worst = Object.keys(by).find((l) => by[l]);
+    const worstUnsure = worst ? all.filter((r) => r.level === worst && !r.sure).length : 0;   // a version match only, said as such (T07 review MUST-2)
+    const checked = all.filter((r) => r.lit && r.status !== 'fragile'), withProblem = checked.filter((r) => by[r.level] != null);
+    const fragFinding = all.filter((r) => r.status === 'fragile' && by[r.level] != null).length;
+    const split = Object.keys(by).map((l) => [l, withProblem.filter((r) => r.level === l).length]).filter(([, k]) => k).map(([l, k]) => `${fmt(k)} ${LEVEL_WORD[l]}`).join(' · ');
     // demo walk item 4 (A3): never a bare "Devices found." without a number: the count leads (0 included, said as "No devices")
     // review 98d74d46 MUST-2: devices never listed read "not checked", never none; a stop still out or not confirmed is not an end (the
     // feed reads so before the Stop answers): "No devices yet"
     const found = all.length ? `${fmt(all.length)} device${all.length === 1 ? '' : 's'} found` : noDevs ? 'Devices not checked'
       : s.phase.live || halting || unconfirmed || checking ? 'No devices yet' : 'No devices found';   // live: "No devices yet · looking.", stopping: "No devices yet."
-    const parts = [`<b>${found}${nets ? ` on ${fmt(nets)} network${nets > 1 ? 's' : ''}` : s.phase.live && !halting ? ' · looking' : ''}.</b>${all.length || noDevs ? ` Worst level: ${levels}` : ''}`];
-    if (nClean) parts.push(`Green: nothing found (${fmt(nClean)}).`);
-    if (nNoScore) parts.push(`Warm grey: a match with no score (${fmt(nNoScore)}).`);
-    if (nWait) parts.push(`Grey: found, still being checked (${fmt(nWait)}).`);
-    if (nRecent) parts.push(`Aqua rings: news in the last minute (${fmt(nRecent)}).`);
-    // the Atlas plane (scene.js opt.plane): what the big ring's size says, from the feed's own count or the scan's estimate, never a device's state
-    const ring = sc.ring(), nBusy = alive() ? (s.liveStep?.now || []).filter((id) => sc.recs().has(id)).length : 0;
-    if (ring) parts.push(ring.kind === 'step' ? `The big aqua ring: how far this step is (${fmt(ring.done)} of ${fmt(ring.of)} devices).` : 'The big aqua ring: how far the whole scan is, estimated.');
-    if (nBusy) parts.push(`A pulsing ring: being checked now (${fmt(nBusy)}).`);
-    if (nUnchecked) parts.push(`Grey rings: not checked for known vulnerabilities (${fmt(nUnchecked)}).`);
-    if (all.some((r) => r.lit && !r.sure)) parts.push('A hollow centre: not confirmed.');
-    if (nFrag) parts.push(`Dashed rings: fragile devices, left alone (${fmt(nFrag)}).`);
+    const head = !all.length || noDevs ? `${found}${s.phase.live && !halting && !noDevs ? ' · looking' : ''}.`
+      : worst ? `Worst problem: ${LEVEL_WORD[worst]}, on ${fmt(by[worst])} ${M.pl(by[worst], 'device', 'devices')}${worstUnsure ? ` (${fmt(worstUnsure)} not confirmed)` : ''}${yet ? ' so far' : ''}.`
+        : (yet ? 'No problem known yet.' : 'No device has a known vulnerability or finding.');
+    const num = (n, label, note) => `<div><b>${fmt(n)}</b><span>${label}</span>${note ? `<small>${note}</small>` : ''}</div>`;
+    const nums = all.length && !noDevs ? `<div class="at-nums">${num(checked.length, yet ? 'checked so far' : 'checked', nWait ? `${fmt(nWait)} still being checked` : nUnchecked ? `${fmt(nUnchecked)} not checked` : '')}${num(withProblem.length, 'with a problem', split)}${num(nFrag, 'left alone', `fragile, not probed${fragFinding ? ` · ${fmt(fragFinding)} with a finding` : ''}`)}</div>` : '';
     hud.key.hidden = !all.length && !isLive;                  // nothing drawn after the run: the sub line and the scene say why
-    // the colour of each level, with the shape and word every page uses (T07 review SHOULD-6: the lights alone are colour only)
-    const legend = all.some((r) => r.lit) ? `<div class="at-levels" aria-hidden="true">${['critical', 'high', 'medium', 'low'].map((l) => `<span class="sev ${l}">${M.LEVEL_LABEL[l]}</span>`).join('')}<span class="sev none">Nothing found</span>${nNoScore ? '<span class="sev unknown">No score</span>' : ''}</div>` : '';
-    set(hud.key, legend + parts.join(' '));
+    set(hud.key, `<b class="at-head">${esc(head)}</b>${nums}`);
     // an area the run did not check is never headed "none matched"
     const showStub = ended && M.matchingDone(s) && !(t.matches > 0);
     hud.stub.hidden = !showStub;

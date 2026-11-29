@@ -73,7 +73,7 @@
 .mp-probs li { display: flex; gap: 10px; align-items: baseline; padding: 5px 0; border-bottom: 1px solid var(--rule); font-size: 13.5px; }
 .mp-probs li:last-child { border-bottom: 0; }
 .mp-probs li .sev { flex: none; }
-.mp-probs li > span:not(.sev) { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }   /* Atlas target: one line each, the panel stays under the plane; the full words are in the title and on the device page */
+.mp-probs li > span:not(.sev) { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }   /* pen ruling 29 Nov (08acddbe SHOULD): two lines each, so the plain CVE title shows; the full words are in the title and on the device page */
 .mp-probs-col .mp-btns { margin-top: 8px; }
 .mp-none { margin: 0; color: var(--steel); font-size: 14px; grid-column: 1 / -1; }
 

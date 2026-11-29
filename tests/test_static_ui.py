@@ -834,7 +834,7 @@ def test_5e_m4_a_ruled_out_row_is_a_tier_and_counts_nowhere():
 
 def test_5e_m5_live_wording_is_gated_on_phase_live():
     assert "feed.state.phase.live ? 'Devices appear here the moment they answer.'" in (UI / "ledger.js").read_text()
-    assert "s.phase.live && !halting ? ' · looking' : ''" in (UI / "dash" / "atlas" / "main.js").read_text()   # SAFETY T07: and never while stopping
+    assert "s.phase.live && !halting && !noDevs ? ' · looking' : ''" in (UI / "dash" / "atlas" / "main.js").read_text()   # SAFETY T07: and never while stopping (pen item 5: the card's headline)
     settings = (UI / "pages" / "settings.js").read_text()
     assert "found${st.phase.live ? ' so far' : ''}" in settings and "st.phase.live ? 'No networks found yet." in settings
 
@@ -902,8 +902,10 @@ def test_5e2_the_dashboard_picture_reads_not_checked_on_a_no_device_run():
     flow = (UI / "dash" / "atlas" / "main.js").read_text()          # T07: the Live scene is dash/atlas
     assert "const noDevs = ended && M.totals(s).devices == null;" in flow
     assert "${n ? fmt(n) : noDevs || halting || unconfirmed || checking ? '—' : 'None'}" in flow                        # the big device count after the run
-    assert "const levels = noDevs ? 'Not checked in this scan.'" in flow                              # the levels line
-    assert "None at the other levels" in flow                    # an HTML line wraps, so the SVG fit check (x + full <= room) has no Atlas form
+    # pen item 5 (29 Nov): the levels line is gone; a no-device run heads the card "Devices not checked" and shows no numbers
+    assert ": noDevs ? 'Devices not checked'" in flow and "const head = !all.length || noDevs ?" in flow
+    assert "const nums = all.length && !noDevs ?" in flow
+    assert "found${nets ? ` on ${fmt(nets)} network${nets > 1 ? 's' : ''}` : ''}.`" in flow   # the network count: the sub line after the run
     assert "filter((n) => n.id !== 'external' && n.id !== 'other').length" in flow                  # item 13
 
 
@@ -981,7 +983,8 @@ def test_5e3_the_small_fixes():
     assert "${noDev ? 'not checked' : ST.map(" in devices and "(noDev ? '' : chip('all', 'All'" in devices
     assert "v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'" in devices
     assert "v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}" in frame            # the minibar of the stub list
-    assert "'None at the other levels'" in (UI / "dash" / "atlas" / "main.js").read_text()
+    live = (UI / "dash" / "atlas" / "main.js").read_text()   # pen item 5 (29 Nov): the per-level line is gone; "yet" while not ended
+    assert "(yet ? 'No problem known yet.' : 'No device has a known vulnerability or finding.')" in live and "${yet ? ' so far' : ''}." in live
 
 
 def test_next94_ma_a_made_report_shows_even_when_the_re_read_fails():

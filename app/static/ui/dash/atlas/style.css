@@ -52,6 +52,12 @@
 @media (prefers-reduced-motion: reduce) { .at-bar i { transition: none; } }
 .at-key { margin: 12px 0 0; color: var(--steel); font-size: 13.5px; line-height: 1.45; }
 .at-key b { color: var(--ink); font-weight: 650; }
+/* pen item 5 (29 Nov): one plain headline + three numbers; the legend lives in "What each mark means" only */
+.at-key .at-head { display: block; font-size: 15px; line-height: 1.35; }
+.at-nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--d3-line, #2A3350); }
+.at-nums b { display: block; font-family: var(--d3-disp); font-weight: 400; font-size: 30px; line-height: 1; color: var(--ink); }
+.at-nums span { display: block; margin-top: 4px; color: var(--ink); font-size: 13px; }
+.at-nums small { display: block; margin-top: 2px; color: var(--steel); font-size: 12px; line-height: 1.35; }
 .at-key[hidden], .at-stub[hidden] { display: none; }
 .at-stub { margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--rule); color: var(--steel); font-size: 13.5px; }
 .at-stub b { color: var(--ink); font-weight: 650; }

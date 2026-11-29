@@ -103,8 +103,9 @@ def test_t07_review_counts_say_when_a_level_is_not_confirmed():
     the map's key; the words are devices.js's."""
     scene, live, page = _code(SCENE.read_text()), _code(LIVE.read_text()), _code(MAP.read_text())
     assert "return M.LEVELS.includes(mk.level) && !mk.sure;" in scene and "${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}" in scene
-    assert "all.filter((r) => by[r.level] != null && !r.sure).length" in live
-    assert "${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}." in live
+    # pen item 5 (29 Nov): Live's card heads with the worst level and says how many of those are not confirmed
+    assert "worst ? all.filter((r) => r.level === worst && !r.sure).length : 0" in live
+    assert "${worstUnsure ? ` (${fmt(worstUnsure)} not confirmed)` : ''}" in live
     assert "if (r.lit && M.LEVELS.includes(r.level) && !r.sure)" in page and "not confirmed</span>" in page
 
 
@@ -115,11 +116,12 @@ def test_lives_worst_level_counts_every_device_fragile_ones_too():
     live = _code(LIVE.read_text())
     assert "const by = { critical: 0, high: 0, medium: 0, low: 0 }; for (const r of all) if (by[r.level] != null) by[r.level] += 1;" in live
     assert "r.lit && by[" not in live
-    # a fragile light shows no level colour, so the counted ones left alone are said in words (review of 439f8362 SHOULD-1)
-    assert "const leftAlone = all.filter((r) => by[r.level] != null && r.status === 'fragile').length;" in live
-    # its own sentence, after the levels: never read as part of the "not confirmed" count (review of 2ec33890 NIT-2, pen)
-    assert "None at the other levels'}.` : ''}${leftAlone ? ` ${fmt(leftAlone)} ${M.pl(leftAlone, 'fragile device', 'fragile devices')} counted here ${leftAlone === 1 ? 'was' : 'were'} left alone.` : ''}`" in live
-    assert "of them left alone" not in live
+    # pen item 5 (29 Nov): ONE fragile count (every fragile light); the fragile ones carrying a level are a note under it, never
+    # a second "fragile devices" count ("9 ... counted here were left alone" vs "(17)" on build 5)
+    assert "const fragFinding = all.filter((r) => r.status === 'fragile' && by[r.level] != null).length;" in live
+    assert "${num(nFrag, 'left alone', `fragile, not probed${fragFinding ? ` · ${fmt(fragFinding)} with a finding` : ''}`)}" in live
+    assert "const checked = all.filter((r) => r.lit && r.status !== 'fragile'), withProblem = checked.filter((r) => by[r.level] != null);" in live
+    assert "counted here" not in live and "of them left alone" not in live and "Dashed rings" not in live   # the legend is the key's
     scene = _code(SCENE.read_text())
     assert "const mk = M.deviceMark(v), status = M.deviceStatus(v, s);" in scene and "level: mk.level, sure: mk.sure," in scene
 
@@ -159,3 +161,11 @@ def test_t07_review_many_networks_stay_on_the_scene_and_off_the_cards():
     assert "while (!rows && g > 0.45) { g -= 0.1; rows = pack(g); }" in lay
     assert "let lo = 24, hi = W - 24;" in lay and "const f = Math.max(0.4, room / total);" in lay
     assert "keep: cards, clear });" in live and "root.querySelector('.at-step')" in live and "querySelector('.rail')" in live
+
+
+def test_pen_ruling_29n_map_problem_rows_clamp_at_two_lines_so_the_plain_cve_title_shows():
+    """pen ruling on 08acddbe's SHOULD (29 Nov): the map's problem rows show two lines (the plain CVE title), never a shorter form."""
+    css = (UI / "pages" / "map.css").read_text()
+    assert ".mp-probs li > span:not(.sev) { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }" in css
+    assert "-webkit-line-clamp: 1" not in css
+    assert "text: `${r.cve}: ${M.cvePlainTitle(r.cve, " in MAP.read_text()   # the plain title, not a shortened map form
