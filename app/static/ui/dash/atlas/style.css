@@ -106,3 +106,8 @@
 .at-levels .sev { font-size: 12px; }
 .at-levels .sev.none { color: var(--d3-none); font-weight: 600; } .at-levels .sev.none::before { background: currentColor; box-shadow: none; }
 .at-levels .sev.unknown { color: #B3ACA2; } .at-levels .sev.unknown::before { border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
+/* UI polish #43 (sweep 4): a device's name in "Happening now" is a button (frame.js .linkish) 20 px tall on its line; a clear layer
+   3 px above and below makes its tap area 26 px on a phone. A button lays out like an inline block, so padding would make the row
+   taller: the layer is absolute, so no line, word, wrap or row height moves */
+.page-live .feed .linkish { position: relative; }
+.page-live .feed .linkish::after { content: ""; position: absolute; inset: -3px 0; }
