@@ -188,7 +188,10 @@ export function mount(el, feed, ctx) {
     const html = s.stages.map((st) => {
       const full = st.plain || STEP_SHORT[st.name] || 'A step', short = STEP_SHORT[st.name] || full;
       // rehearsal Q6: one source with the card: a vulnerability step the feed calls done whose check left no result (coverage: not checked) says so
-      const noResult = st.name === 'vulns' && ['done', 'partial'].includes(st.state) && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s);
+      // review 90e14a3e S1: the step's own area (app/feedview.py AREA_STAGE turned round; the other steps share their area's name)
+      const area = { discover: 'devices', versions: 'services', wazuh: 'agent', analyse: 'findings' }[st.name] || st.name;
+      const noResult = st.name === 'vulns' && ['done', 'partial'].includes(st.state) && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s)
+        || (['done', 'partial'].includes(st.state) && ['missing', 'unreadable'].includes(s.coverage?.[area]?.state));   // review S1: a step whose area's file is missing or unreadable (feedview's coverage) reads "no result", never done
       // SAFETY NEXT 205 (29 Nov): an engine that died mid-run writes no end, so its stage stays 'running' in run.json while the run
       // reads ended (the manager's interrupted); such a stage was "working now" for good. Once the run has ended it words as a stopped
       // step does (the same holds), else the band's own word "interrupted" (review 66edb7cf NIT-2), and loses the running bar

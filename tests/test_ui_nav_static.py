@@ -239,7 +239,7 @@ def test_safety_t07_rehearsal_q6_stopping_and_one_source_for_the_vulnerability_s
     assert "halting = !unconfirmed && Boolean(ctx.stopping?.());" in live
     assert "s.phase.live && !halting && !noDevs ? ' · looking' : ''" in live
     assert "isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.'" in live
-    assert ("const noResult = st.name === 'vulns' && ['done', 'partial'].includes(st.state) && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s);") in live
+    assert ("const noResult = st.name === 'vulns' && ['done', 'partial'].includes(st.state) && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s)\n        || (['done', 'partial'].includes(st.state) && ['missing', 'unreadable'].includes(s.coverage?.[area]?.state));") in live
     assert "const word = noResult ? 'no result' : st.state === 'done' ?" in live and "const k = noResult || deadRun ? 'wait' :" in live   # NEXT 205
     assert "analyse: 'Findings'" in live and "'Scoring'" not in live
     assert ".at-pill.warn { color: var(--warn); } .at-pill.warn i { background: var(--warn); }" in (UI / "dash/atlas/style.css").read_text()
@@ -260,7 +260,7 @@ def test_safety_t07b_no_ended_or_run_again_words_and_no_looking_while_the_stop_i
     assert "const s = feed.state, ended = !s.phase.live && s.run.state !== 'idle', unconfirmed = Boolean(ctx.stopFailed?.());" in live
     assert ": st.state === 'stopped' ? (unconfirmed ? STEP_UNCONF : checking ? 'checking…' : 'stopped') :" in live   # + NEXT 162
     # SHOULD-2
-    assert "const noResult = st.name === 'vulns' && ['done', 'partial'].includes(st.state) && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s);" in live
+    assert "const noResult = st.name === 'vulns' && ['done', 'partial'].includes(st.state) && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s)\n        || (['done', 'partial'].includes(st.state) && ['missing', 'unreadable'].includes(s.coverage?.[area]?.state));" in live
     # SHOULD-1: the rail, re-seeded when the Stop's line changes and no device is in
     assert "feedPush(s.phase.live && !stopping() && !stopFailed() ? 'Looking for devices. Each one shows here as it answers.' : s.phase.live ? 'None found yet in this scan.' :" in frame
     assert frame.count("'Looking for devices.") == 1

@@ -77,3 +77,6 @@
   .pg-devices .t th, .pg-devices .t td { padding-left: 6px; padding-right: 6px; }
   .pg-devices .t th { white-space: normal; }
 }
+
+/* review 90e14a3e S2: the possible-only legend row, the map's hollow steel square (map.css .mp-k.possible) */
+.pg-devices .sev.possible { color: var(--steel); font-weight: 500; } .pg-devices .sev.possible::before { border-radius: 2.5px; background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }

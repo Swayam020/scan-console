@@ -101,7 +101,7 @@ def test_item3_none_found_is_only_reached_for_a_checked_device(tmp_path):
 def test_item3_the_pages_reach_the_verdict_words_only_through_those_rules():
     dv = (UI / "pages" / "devices.js").read_text()
     assert "const done = rows.filter((r) => r.st === 'done');" in dv
-    assert "for (const r of done) { const o = lvl[r.mk.level] || lvl.none; o.n++;" in dv                       # the legend counts
+    assert "for (const r of done) { const o = lvl[bucketOf(r)] || lvl.none; o.n++;" in dv                       # the legend counts
     assert ("st === 'fragile' ? '<span class=\"muted\">Not probed, on purpose</span>' : st === 'checking' ? "
             "'<span class=\"muted\"><span class=\"live-dot\"></span>Being checked</span>' : st === 'not-checked' ? "
             "'<span class=\"muted\">Not checked</span>' : v.vulns.length ? view.minibar(v, { model }) : ") in dv  # the row: only 'done' left
@@ -113,3 +113,92 @@ def test_item3_the_pages_reach_the_verdict_words_only_through_those_rules():
     sv = (UI / "pages" / "services.js").read_text()
     assert "devs = feed.devices().filter((v) => !v.fragile);" in sv and "matched = model.matchingRan(s);" in sv
     assert "return matched ? '<span class=\"sv-clean\">Nothing found</span>' :" in sv
+
+
+# critical-reviewer 90e14a3e item 6 SHOULD 1: the strip trusted run.json's stage state even when the same snapshot had demoted that
+# area because its file is missing or unreadable (app/feedview.py coverage: state 'missing' / 'unreadable'), so an interrupted run with
+# no inventory.json read "Find devices · done in m:ss" while Devices said "not checked in this scan". The vulns step's own "no result"
+# rule (rehearsal Q6) now covers every step through its area. The real STAGE_AREA, noResult, word and k lines run in node.
+STRIP2 = r"""
+const [, , src, caseJson] = process.argv;
+const c = JSON.parse(caseJson);
+const M = { matchingDone: () => c.mdone, matchingRan: () => c.mran };
+const st = { name: c.name, state: c.state, started_t: 10, finished_t: 24 }, s = { step: null, coverage: c.coverage };
+const ended = c.ended, unconfirmed = false, checking = false, deadRun = ended && st.state === 'running';
+const dur = () => '0:14';
+const got = eval('(() => {' + src + '\nreturn { word, k }; })()');
+console.log(JSON.stringify(got));
+"""
+
+
+def _strip2_src():
+    js = (UI / "dash" / "atlas" / "main.js").read_text()
+    a = js.index("      const area = { discover:"); area = js[a:js.index(";\n", a) + 1]
+    i = js.index("      const noResult = "); nr = js[i:js.index(";\n", i) + 1]
+    return "\n".join([area, nr, _strip_src()]).replace("const noResult", "var noResult")
+
+
+GONE = {"word": "not checked in this scan", "state": "missing"}
+BAD = {"word": "not checked in this scan", "state": "unreadable"}
+OK = {"word": "checked"}
+
+
+@needs_node
+@pytest.mark.parametrize("name, state, coverage, ended, mdone, mran, want, k", [
+    ("discover", "done", {"devices": GONE}, True, True, True, "no result", "wait"),          # interrupted, no inventory.json
+    ("discover", "done", {"devices": GONE}, False, False, False, "no result", "wait"),       # running, no hosts.json yet
+    ("versions", "partial", {"services": BAD}, True, True, True, "no result", "wait"),
+    ("wazuh", "done", {"agent": GONE}, True, True, True, "no result", "wait"),
+    ("analyse", "done", {"findings": BAD}, True, True, True, "no result", "wait"),
+    ("discover", "done", {"devices": OK}, True, True, True, "done in 0:14", "done"),        # its file is there: done
+    ("ports", "done", {"devices": GONE, "ports": OK}, True, True, True, "done in 0:14", "done"),   # only its own area counts
+    ("discover", "stopped", {"devices": GONE}, True, True, True, "stopped", "wait"),           # not a done step: its own word
+    ("vulns", "done", {"vulns": {"word": "not checked in this scan", "reason": "x"}}, True, True, False, "no result", "wait"),  # the old rule kept
+    ("vulns", "done", {"vulns": OK}, True, True, True, "done in 0:14", "done"),
+], ids=["interrupted-no-inventory", "running-no-hosts", "versions-partial-unreadable", "wazuh-missing", "analyse-unreadable",
+        "file-there", "other-area-missing", "stopped-own-word", "vulns-rule-kept", "vulns-checked"])
+def test_review_s1_a_step_whose_file_is_missing_reads_no_result_not_done(tmp_path, name, state, coverage, ended, mdone, mran, want, k):
+    out = co._node(tmp_path, STRIP2, _strip2_src(), json.dumps({"name": name, "state": state, "coverage": coverage, "ended": ended,
+                                                                "mdone": mdone, "mran": mran}))
+    assert out == {"word": want, "k": k}, out
+
+
+def test_review_s1_stage_area_matches_the_server():
+    """main.js's step -> area lookup is feedview.py AREA_STAGE turned round (a step not listed has its area's name)."""
+    import re as _re
+    from app.feedview import AREA_STAGE
+    js = (UI / "dash" / "atlas" / "main.js").read_text()
+    body = js[js.index("      const area = { discover:"):]; body = body[:body.index("}") + 1]
+    named = dict(_re.findall(r"(\w+): '(\w+)'", body))
+    assert {st: named.get(st, st) for st in AREA_STAGE.values()} == {v: k for k, v in AREA_STAGE.items()}
+
+
+# critical-reviewer 90e14a3e item 3 SHOULD 2 (pen: build it): the Devices legend filed a device with only possible matches under
+# "Nothing found" and its filter showed it there, while the row says "No confirmed or likely vulnerability" and the map files it under
+# "Possible matches: check first" (b9 S5). The legend and its filter now bucket it as 'possible', as map.js bucket() does.
+DEVS = r"""
+const [, , root] = process.argv;
+globalThis.document = { querySelector: () => null };
+const M = await import(root + '/model.js');
+const D = await import(root + '/pages/devices.js');
+const dev = (id, o) => ({ id, ip: id, fragile: false, vulns: [], findings: [], possible: [], record: { ips: [id] }, ...o });
+const devs = [dev('192.0.2.1'), dev('192.0.2.2', { possible: [{ cve: 'CVE-2026-0001' }] }), dev('192.0.2.3', { findings: [{ severity: 'high' }] })];
+const state = { run: { state: 'done' }, phase: { live: false }, coverage: { vulns: { word: 'checked' } }, findings: [], totals: { devices: 3 },
+                devices: new Map(devs.map((v) => [v.id, v])) };
+const feed = { state, devices: () => devs };
+const rows = devs.map((v) => ({ v, st: M.deviceStatus(v, state), mk: M.deviceMark(v), cls: 'unknown' }));
+const sd = D.summaryData(rows, feed, M, []);
+const only = (lvl) => D.listData(rows, { cls: 'all', kev: false, lvl, st: null, q: '' }, M, { nameOf: (v) => v.id }).map((r) => r.v.id);
+console.log(JSON.stringify({ none: sd.lvl.none.n, possible: sd.lvl.possible?.n ?? null, high: sd.lvl.high.n, rows: sd.lvRows,
+                             fNone: only('none'), fPossible: only('possible') }));
+"""
+
+
+@needs_node
+def test_review_s2_a_possible_only_device_is_never_counted_or_filtered_as_nothing_found(tmp_path):
+    out = co._node(tmp_path, DEVS, UI.as_uri())
+    assert out["none"] == 1 and out["possible"] == 1 and out["high"] == 1, out
+    assert "possible" in out["rows"] and out["rows"].index("possible") == out["rows"].index("none") - 1, out   # just above "Nothing found"
+    assert out["fNone"] == ["192.0.2.1"] and out["fPossible"] == ["192.0.2.2"], out
+    js = (UI / "pages" / "devices.js").read_text()
+    assert "possible: 'Possible matches: check first'" in js                                   # the map's words (b9 S5)
