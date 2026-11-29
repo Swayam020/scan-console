@@ -598,7 +598,7 @@ export function mount(host, ctx) {
   style();
   host.innerHTML = pageHTML();
   const steps = host.querySelector('.sc-steps-host'), body = host.querySelector('.sc-body');
-  let timer = null, seq = 0, gone = false, headFor, liveTimer = 0;   // liveTimer: N3's quiet window   // headFor: the answer whose authorise screen last took the focus (K4)
+  let timer = null, seq = 0, gone = false, headFor, liveTimer = 0;   // headFor: the answer whose authorise screen last took the focus (K4); liveTimer: N3's quiet window
   // UI polish item 2, A Horizon (Swayam's pick 28 Nov): only the start screen and "Checking this machine's network" (.sc-hz)
   // centre over the empty night landscape; every other screen (Confirm, authorise, running, stopping, errors) is drawn as
   // before, with no backdrop. horizon.js is loaded on its own like the Advanced form, so a broken one can never take this page
@@ -632,6 +632,7 @@ export function mount(host, ctx) {
     } catch (err) {
       // a builder threw: one plain line and no call button (the old ones go with the old markup), no resend, no timer
       console.warn('scan screen', err);
+      clearTimeout(liveTimer); liveTimer = 0; body.setAttribute('aria-live', 'polite');   // review 650f24e7 NIT-1: this line is read
       body.innerHTML = '<p class="steel">This screen could not be shown: reload the page.</p>';
       backdrop(null);
       return;

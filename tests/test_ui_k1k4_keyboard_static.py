@@ -114,5 +114,7 @@ def test_next179_n3_the_polite_region_is_quiet_while_the_heading_takes_the_keybo
     off, inner, back = draw.index("body.setAttribute('aria-live', quiet ? 'off' : 'polite');"), draw.index("body.innerHTML = html;"), \
         draw.index("if (quiet) liveTimer = setTimeout(() => { liveTimer = 0; if (!gone) body.setAttribute('aria-live', 'polite'); }, 300);")
     assert clear < off < inner < draw.index("head.focus();") < back   # every draw sets the region before its screen lands (SHOULD-1)
-    assert draw.count("aria-live") == 2                               # no other switch: the region is never left off past one window
+    assert draw.count("aria-live") == 3                               # no other switch: the region is never left off past one window
+    fail = draw[draw.index("} catch (err) {"):draw.index("return;", draw.index("} catch (err) {"))]
+    assert fail.index("body.setAttribute('aria-live', 'polite');") < fail.index("body.innerHTML")   # 650f24e7 NIT-1: the error line is read
     assert "clearTimeout(liveTimer);" in code[code.index("return { destroy() {", code.index("  function draw(st) {")):]
