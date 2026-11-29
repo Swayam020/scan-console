@@ -179,3 +179,44 @@ def test_live_the_map_and_the_twin_draw_the_same_nested_rings():
 def test_the_subnet_keeps_its_slash():
     """C-live-1366: the subnet's slash read as a space in the display face: the subnet is set in the mono face."""
     assert ".at-lab.at-net b { font-family: var(--d3-mono);" in CSS
+
+
+@sts.needs_node
+def test_a_name_wider_than_its_ring_takes_two_lines_and_the_ring_holds_it():
+    """review SHOULD 5: the two-line name is the plan's (lines, nameW2, LH2), so the network ring is sized round the taller block."""
+    p = _plan([{"groups": GROUPS_17}], LIVE_1366)
+    _check(p, LIVE_1366)
+    by = {g["m"]: g for g in p["nets"][0]["groups"] if g["m"] != 9}
+    two = [g for g in p["nets"][0]["groups"] if g["lines"] == 2]
+    assert two and all(g["nameW"] < 2 * g["a"] or g["nameW"] == g["w"] for g in two)
+    assert all(g["lh"] == 53 for g in two) and all(g["lh"] == 34 for g in p["nets"][0]["groups"] if g["lines"] == 1)
+    assert by[1]["lines"] == 1                                                            # "Endpoints" is one word: one line
+
+
+@sts.needs_node
+def test_no_room_clear_of_the_boxes_still_keeps_under_the_horizon_over_the_floor_inside_the_host():
+    """review SHOULD 3: boxes over the whole host (nothing clears them): the rings still keep the horizon, the floor and the host's edges."""
+    room = dict(LIVE_1366, boxes=[{"l": 0, "r": 1366, "t": -1e9, "b": 1e9}])
+    p = _plan([{"groups": GROUPS_17}], room)
+    n = p["nets"][0]
+    assert p["u"] > 0 and n["cx"] - n["rx"] >= 28 - .01 and n["cx"] + n["rx"] <= 1366 - 28 + .01
+    assert n["cy"] + n["ry"] <= room["bot"] + .01 and n["lab"][1] - room["NH"] / 2 >= room["hz"] + 4 - .01
+
+
+@sts.needs_node
+def test_a_network_with_no_group_has_no_ring_and_a_tiny_host_stays_bounded():
+    """review SHOULD 6."""
+    assert _plan([{"groups": []}], LIVE_1366) == {"u": 0, "cols": 0, "nets": []}
+    p = _plan([{"groups": []}, {"groups": GROUPS_17}], LIVE_1366)
+    assert len(p["nets"]) == 1
+    tiny = _plan([{"groups": GROUPS}], {"W": 1, "hz": 0, "bot": -60, "bl": 0, "br": 1, "boxes": []})
+    assert all(abs(v) < 1e5 for n in tiny["nets"] for v in (n["cx"], n["cy"], n["rx"], n["ry"]))
+
+
+def test_the_plan_and_the_fonts_are_kept_while_their_inputs_hold_and_a_turned_subnet_stays_under_the_horizon():
+    """review BLOCKER 1 and SHOULD 4."""
+    lay = JS[JS.index("  function layoutNet(nets) {"):JS.index("  function sync() {")]
+    assert "if (fontMemo?.k !== fk) fontMemo = { k: fk, f: nameFonts(ws) };" in lay
+    assert "if (planMemo?.k !== pk) planMemo = { k: pk, p: nestPlan(...pin) };" in lay
+    lab = JS[JS.index("  function labels() {"):JS.index("  function unclash() {")]
+    assert "toHost(tp[0], Math.max(tp[1], V.hz + 18 / sc))" in lab

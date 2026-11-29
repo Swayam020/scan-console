@@ -326,7 +326,7 @@ export function createScene(root, feed, ctx, opt) {
   // (opt.clear) are sticky (stickBoxes) while the host keeps its size, so a card's words changing its height never moves the rings.
   // Laid out at home in host px, then every dot and every outline point taken to the ground the same way (toGround): from any view
   // a dot stays inside its group and a group inside its network.
-  let stW = 0, stH = 0, stK = [], stF = [], netRings = [];
+  let stW = 0, stH = 0, stK = [], stF = [], netRings = [], fontMemo = null, planMemo = null;   // review BLOCKER 1: the fonts and the plan are kept while their inputs hold
   const RANK = { critical: 0, high: 1, medium: 2, low: 3, none: 4 };
   const rankOf = (v) => (M.deviceStatus(v, feed.state) === 'fragile' ? 6 : RANK[M.deviceMark(v).level] ?? 5);
   const fontOf = (e) => { const c = getComputedStyle(e); return `${c.fontStyle} ${c.fontWeight} ${c.fontSize} ${c.fontFamily}`; };
@@ -359,12 +359,16 @@ export function createScene(root, feed, ctx, opt) {
     // the walls the rings are centred between: the boxes beside the ground (under the horizon, over the floor)
     const side = boxes.filter((c) => c.b > hz && c.t < bot), bl = Math.max(L, ...side.filter((c) => c.l + c.r < W).map((c) => c.r)), br = Math.min(R, ...side.filter((c) => c.l + c.r >= W).map((c) => c.l));
     const ws = []; for (const n of zs) { const id = n.net ?? n.cidr; let w = ws.find((x) => x.id === id); if (!w) ws.push(w = { id, cidr: n.cidr, groups: [], m: 0 }); w.groups.push(n); w.m += n.devices.length; }
-    const f = nameFonts(ws), info = new Map(zs.map((n) => {
+    const fk = `${W}x${H}|${ws.map((w) => `${w.cidr}:${w.m}`).join(',')}`;
+    if (fontMemo?.k !== fk) fontMemo = { k: fk, f: nameFonts(ws) };
+    const f = fontMemo.f, info = new Map(zs.map((n) => {
       const nm = n.name || (n.cidr ? 'Network' : n.label), subW = textW(labCounts(n.devices, n.devices.length).text, f.sub), two = nm.includes(' ') ? twoLines(nm, f.name) : null;
       return [n, { nameW: Math.max(textW(nm, f.name), subW) + 8, nameW2: two ? Math.max(two.w, subW) + 8 : undefined, lines2: two?.lines }];
     }));
-    const plan = nestPlan(ws.map((w) => ({ groups: w.groups.map((n) => ({ m: n.devices.length, nameW: info.get(n).nameW, nameW2: info.get(n).nameW2, LH2: 2 * f.lh1 + f.lhs })) })),
-      { W, hz, bot, bl, br, boxes, LH: f.lh1 + f.lhs, NH: f.NH, NW: f.NW });
+    const pin = [ws.map((w) => ({ groups: w.groups.map((n) => ({ m: n.devices.length, nameW: info.get(n).nameW, nameW2: info.get(n).nameW2, LH2: 2 * f.lh1 + f.lhs })) })),
+      { W, hz, bot, bl, br, boxes, LH: f.lh1 + f.lhs, NH: f.NH, NW: f.NW }], pk = JSON.stringify(pin, (k, v) => (typeof v === 'number' ? Math.round(v) : v));
+    if (planMemo?.k !== pk) planMemo = { k: pk, p: nestPlan(...pin) };
+    const plan = planMemo.p;
     const ring = (x, y, a, b, n = 2) => Array.from({ length: 72 }, (_, t) => toGround(...ringPt(x, y, a, b, n, t / 36 * Math.PI)));
     const out = [];
     plan.nets.forEach((q, wi) => {
@@ -746,7 +750,7 @@ export function createScene(root, feed, ctx, opt) {
       return `<div class="at-lab" data-z="${d.cz | 0}" style="left:${x.toFixed(1)}px;top:${(y - (opt.tall ? 6 : 30 * sc)).toFixed(1)}px"><b>${nb}</b>${d.n.cidr && !d.inNet ? `<span class="mono">${esc(d.n.cidr)}</span>` : ''}<div>${fmt(d.c)} ${M.pl(d.c, 'device', 'devices')}${crit ? `, <span class="crit">${fmt(crit)} critical</span>` : ''}${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}</div></div>`;
     }).join('') + netRings.map((n) => {                     // frame C: each network's subnet on its ring's top line, as seen (turned or not)
       let [x, y] = [n.lx, n.ly];
-      if (V) { const ps = n.poly.map(([gx, gz]) => prj(gx, gz)).filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1])); if (!ps.length) return ''; const tp = ps.reduce((a, p) => (p[1] < a[1] ? p : a)); [x, y] = toHost(tp[0], tp[1]); }
+      if (V) { const ps = n.poly.map(([gx, gz]) => prj(gx, gz)).filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1])); if (!ps.length) return ''; const tp = ps.reduce((a, p) => (p[1] < a[1] ? p : a)); [x, y] = toHost(tp[0], Math.max(tp[1], V.hz + 18 / sc)); }   // review SHOULD 4: turned, still under the horizon
       return `<div class="at-lab at-net" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px"><b>${esc(n.cidr || 'Network')}</b><span>${esc(n.sub)}</span></div>`;
     }).join('') + dists.filter((d) => d.h).map((d) => d.h.gs.map((h) => {    // opt.hoods: each pool's type and count, just in front of it
       const [cx, cz, r] = hoodAt(d, h), m = prj(cx, cz); if (!(m[2] > 0)) return '';
@@ -1138,7 +1142,9 @@ export function orbitSlots(m) {      // the first (the worst) in the middle, the
 }
 // nets: [{ groups: [{ m, nameW, nameW2?, LH2? }] }] (nameW: the name block's width on one line; nameW2 / LH2: on two lines);
 // room: { W, hz, bot, bl, br, boxes: [{ l, r, t, b }], LH (a name block's height), NH and NW (the subnet's block) }
-export function nestPlan(nets, room) {
+export function nestPlan(nets0, room) {
+  const nets = nets0.filter((w) => w.groups?.length);   // review SHOULD 6: a network with no group has no ring
+  if (!nets.length) return { u: 0, cols: 0, nets: [] };
   const { W, hz, bot, bl = 28, br = W - 28, boxes = [], LH = 40, NH = 26, NW = 200 } = room, L = 28, R = W - 28, SQ = NEST.SQ, M = NEST.M;
   const shape = (cols, u, f, en) => nets.map((w) => {
     const gs = w.groups.map((g) => {
@@ -1172,6 +1178,7 @@ export function nestPlan(nets, room) {
     if (cx - rx < L || cx + rx > R || cy + ry > bot || ly - NH / 2 < hz + 4 || cx - NW / 2 < 8 || cx + NW / 2 > W - 8) return false;
     for (const b of boxed) {
       const l = b.l - M, r = b.r + M, t = b.t - M, bb = b.b + M;
+      if (r <= cx - rx || l >= cx + rx || bb <= cy - ry || t >= cy + ry) continue;   // review SHOULD 2: a box off the ring's bounds cannot meet it
       for (let k = 0; k < 180; k++) { const [x, y] = ringPt(cx, cy, rx, ry, en, k / 90 * Math.PI); if (x > l && x < r && y > t && y < bb) return false; }
       for (const x of [b.l, b.r]) for (const y of [Math.max(b.t, -1e5), Math.min(b.b, 1e5)]) if (Math.abs((x - cx) / rx) ** en + Math.abs((y - cy) / ry) ** en <= 1) return false;
       if (cx - NW / 2 < b.r && b.l < cx + NW / 2 && ly - NH / 2 < b.b && b.t < ly + NH / 2) return false;
@@ -1180,7 +1187,12 @@ export function nestPlan(nets, room) {
   };
   const best = (cols, en) => {        // the biggest orbit (px per unit radius) at which every ring fits, over a few ring widths
     let top = null;
-    for (const f of [1.06, 1.14, 1.26, 1.4]) for (let u = 160; u >= 4; u *= .96) { const ns = place(shape(cols, u, f, en)); if (ns.every(clear)) { if (!top || u > top.u) top = { u, cols, ns }; break; } }
+    const ok = (u, f) => { const ns = place(shape(cols, u, f, en)); return ns.every(clear) ? ns : null; };
+    for (const f of [1.06, 1.14, 1.26, 1.4]) for (let u = 160; u >= 4; u *= .8) {   // review SHOULD 2: coarse steps, then halve the gap to the first that fails
+      let ns = ok(u, f); if (!ns) continue;
+      let lo = u, hi = u / .8; for (let k = 0; k < 6; k++) { const mid = (lo + hi) / 2, q = ok(mid, f); if (q) { lo = mid; ns = q; } else hi = mid; }
+      if (!top || lo > top.u) top = { u: lo, cols, ns }; break;
+    }
     return top;
   };
   const fit = (cols) => {             // the ellipse, unless a squarer ring holds the groups a quarter bigger
