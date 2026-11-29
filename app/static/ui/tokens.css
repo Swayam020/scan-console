@@ -75,5 +75,9 @@ button, input, select { font: inherit; color: inherit; }
   --d3-carbon: #0C0E10; --d3-carbon-panel: #131619; --d3-carbon-panel2: #191D21; --d3-carbon-rule: #272C32; --d3-carbon-rule2: #1D2126; --d3-carbon-ink: #EEF0F2; --d3-carbon-ink2: #B6BDC5; --d3-carbon-mut: #8E97A1;
   /* night (Live, the map): the scene, with ink cards at 90 % */
   --d3-night: #04060D; --d3-night-card: rgb(14 16 19 / .9);
+  /* NEXT 215 (final3 review SHOULD 3+4): the night scene's own colours, one place for the key, the map legend and the canvas; the label
+     inks keep their night values (--ink/--steel/--faint are the page's, a shade off: the look stays as approved) */
+  --d3-wait: #B6C1E0; --d3-wait-dim: #6B7598; --d3-unknown: #B3ACA2;
+  --d3-night-ink: #EAF0FF; --d3-night-ink2: #DCE4FA; --d3-night-steel: #B6C1E0; --d3-night-mut: #9AA6C6;
   --d3-r: 14px;
 }

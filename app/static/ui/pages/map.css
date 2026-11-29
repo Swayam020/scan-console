@@ -61,12 +61,12 @@
 .mp-k.high { color: var(--d3-high); } .mp-k.high::before { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
 .mp-k.medium { color: var(--d3-med); } .mp-k.medium::before { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
 .mp-k.low { color: var(--d3-low); } .mp-k.low::before { border-radius: 50%; }
-.mp-k.unknown { color: #B3ACA2; } .mp-k.unknown::before { border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
+.mp-k.unknown { color: var(--d3-unknown); } .mp-k.unknown::before { border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
 .mp-k.possible { color: var(--steel); } .mp-k.possible::before { border-radius: 2.5px; background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
 .mp-k.none { color: var(--d3-none); } .mp-k.none::before { border-radius: 2.5px; }
 .mp-k.fragile { color: var(--d3-frag); } .mp-k.fragile::before { border-radius: 50%; background: transparent; border: 1.5px dashed currentColor; box-sizing: border-box; }
-.mp-k.checking { color: var(--steel); } .mp-k.checking::before { border-radius: 50%; background: #6B7598; }
-.mp-k.not-checked { color: var(--steel); } .mp-k.not-checked::before { border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px #B6C1E0; }
+.mp-k.checking { color: var(--steel); } .mp-k.checking::before { border-radius: 50%; background: var(--d3-wait-dim); }
+.mp-k.not-checked { color: var(--steel); } .mp-k.not-checked::before { border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px var(--d3-wait); }
 
 /* the device shown */
 .mp-dev { left: 24px; right: calc(24px + 300px + 16px); bottom: 24px; padding: 14px 22px; display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, .9fr) minmax(0, 1.15fr); gap: 26px; }
