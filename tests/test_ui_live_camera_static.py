@@ -112,15 +112,18 @@ def test_the_alive_motion_never_runs_while_the_scan_is_held():
     assert ("const moving = () => Boolean(opt.alive?.()) && !rm?.matches && !document.hidden && Boolean(feed.state?.phase?.live)"
             " && dists.length > 0;") in scene
     assert "const rm = window.matchMedia?.('(prefers-reduced-motion: reduce)');" in scene
-    # pen ruling 28 Nov: camera frames at most 30 a second, idle frames 24; the loop stops when nothing moves
-    assert "const ALIVE_MS = 1000 / 24, CAM_MS = 1000 / 30," in scene
+    # feat/ui-live3 (Swayam 29 Nov "very jittery"; replaces the 28 Nov 24/30 caps): a frame on every display refresh, an even 30 a
+    # second (every second refresh) on a machine whose paint averages over SLOW_MS; the loop still stops when nothing moves
+    assert "const SLOW_MS = 9, FAST_MS = 6, HALF_MS = 1000 / 30," in scene
+    assert "const due = (now, last) => now - last >= frameMs - 4;" in scene
+    assert "frameMs = paintAvg > SLOW_MS ? HALF_MS : paintAvg < FAST_MS ? 0 : frameMs;" in scene
     lk = _body(scene, "function look() {", "function setCam(c) {")
-    assert "if (now - camLast < CAM_MS) { camRaf = requestAnimationFrame(frame); return; }" in lk and "camLast = now; paint(); labels();" in lk
-    assert "const ALIVE_MS = 1000 / 24," in scene and "{ aliveLast = now; paint(); }" in scene
+    assert "if (!due(now, camLast)) { camRaf = requestAnimationFrame(frame); return; }" in lk and "camLast = now; paint(); labels();" in lk
+    assert "{ aliveLast = now; paint(); }" in scene
     # a held scan stops it at its next frame: each frame reads alive() (the Stop's own lines), so stopChanged needs no new call
     loop0 = _body(scene, "function alive(now) {", "const onVis")
     assert "if (!moving()) { paint(); return; }" in loop0                 # the still frame at once (final read NIT)
-    assert "if (now - aliveLast >= ALIVE_MS && !camRaf && now - camLast >= ALIVE_MS) { aliveLast = now; paint(); }" in loop0   # one 30 fps budget in all
+    assert "if (due(now, aliveLast) && !camRaf) { aliveLast = now; paint(); }" in loop0   # a moving camera paints its own frames
     assert "opt.after?.(); wake(); }" in scene                            # it starts again with the next render (the feed's ticks)
     paint = _body(scene, "function paint() {", "// ---------- the words on the scene")
     assert "still = !moving()" in paint and "const b = still ? 1 :" in paint and "if (!still && !d.h) {" in paint   # still = the frame's look
@@ -147,7 +150,7 @@ def test_the_named_views_and_their_controls():
         assert word in live
     assert 'class="at-pov" role="group" aria-label="Point of view" hidden' in live
     assert "pov.hidden = !sc.recs().size;" in live                        # no controls over an empty scene
-    assert "destroy() { off(); clearTimeout(wheelT); pov.removeEventListener('click', onPov); sc.destroy(); root.remove(); }," in live
+    assert "destroy() { off(); clearTimeout(wheelT); cancelAnimationFrame(numRaf); pov.removeEventListener('click', onPov); sc.destroy(); root.remove(); }," in live
     d = _body(scene, "destroy() {", "hideTip();\n    },")
     for f in ("cancelAnimationFrame(aliveRaf)", "cancelAnimationFrame(camRaf)", "cancelAnimationFrame(twRaf)",
               "removeEventListener('visibilitychange', onVis)", "removeEventListener('wheel', onWheel)", "removeEventListener('pointerdown', onDown)"):

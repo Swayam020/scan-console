@@ -717,3 +717,18 @@ def test_next162_187_both_feeds_say_whether_the_stop_was_confirmed(tmp_path, mak
     (run_dir / manager_module.STOP_MARKER).unlink()
     assert feed(local).json()["stop_unconfirmed"] is False
     assert feed(lan).json()["stop_unconfirmed"] is False
+
+
+# -- feat/ui-live3 (Swayam 29 Nov): the running stage's live count (app/livestep.py; tests/test_livestep.py has the sources) ------
+
+def test_the_live_snapshot_carries_the_running_stages_live_count_and_an_ended_or_lan_one_does_not(tmp_path):
+    run_dir = plant_live(tmp_path, 1)                                         # ports running, hosts.json landed
+    first = live_fixture.addresses(6)[0]
+    (run_dir / "naabu.log").write_text(json.dumps({"ip": first, "port": 80}) + "\n" + json.dumps({"ip": first, "port": 443}) + "\n")
+    s = snap(tmp_path, run_dir)
+    assert s["live_step"] == {"stage": "ports", "done": 1, "of": 6, "unit": "devices", "now": [], "pct": None, "ports": 2}
+    assert snap(tmp_path, run_dir, state="stopped")["live_step"] is None       # not live: no live count
+    lan = snapshot(run_dir.parents[1], run_dir.parent.name, run_dir.name, live_status(run_dir), memo=FileMemo(),
+                   sites_root=Path(tmp_path) / "sites", lan=True)
+    assert lan["live_step"] is None                                           # never even read for the LAN
+    assert "live_step" not in feedview.LAN_TOP

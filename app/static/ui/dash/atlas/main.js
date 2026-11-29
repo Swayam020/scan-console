@@ -32,6 +32,7 @@ export function mount(el, feed, ctx) {
       <h2 class="at-ttl"></h2>
       <div class="at-big"></div>
       <p class="at-sub"></p>
+      <div class="at-count" hidden aria-live="polite"><p><b></b> <span></span></p><i class="at-bar"><i></i></i></div>
       <p class="at-key"></p>
       <p class="at-stub" hidden></p>
     </section>
@@ -47,7 +48,7 @@ export function mount(el, feed, ctx) {
   el.appendChild(root);
   const empty = root.querySelector('.at-empty'), pov = root.querySelector('.at-pov'), wheelTip = root.querySelector('.at-wheel');
   const hud = { pill: root.querySelector('.at-pill'), pillText: root.querySelector('.at-pill span'), ttl: root.querySelector('.at-ttl'), sub: root.querySelector('.at-sub'),
-    key: root.querySelector('.at-key'), stub: root.querySelector('.at-stub'), steps: root.querySelector('.at-steps'), stepList: root.querySelector('.at-steps ol'), twin: root.querySelector('.at-twin-b') };
+    key: root.querySelector('.at-key'), count: root.querySelector('.at-count'), stub: root.querySelector('.at-stub'), steps: root.querySelector('.at-steps'), stepList: root.querySelector('.at-steps ol'), twin: root.querySelector('.at-twin-b') };
   const gateText = root.querySelector('.at-big');           // the share (live) or the device count (ended): the one big word
   const set = (node, html) => { if (node.dataset.h !== html) { node.innerHTML = html; node.dataset.h = html; } };
   const fmt = (n) => Number(n).toLocaleString('en-IN');
@@ -72,6 +73,32 @@ export function mount(el, feed, ctx) {
   }
   // NEXT 162: true while the frame's slot has not answered its first read (fails closed only where the frame passes slotRead)
   const checkingSlot = () => typeof ctx.slotRead === 'function' && !ctx.slotRead();
+  // feat/ui-live3 (Swayam 29 Nov, items 2+3): the running stage's live count under the step's estimate, from the files the engine
+  // writes as it goes (feed.state.liveStep, app/livestep.py): counts of what landed, never a guess, so no "about". Shown only while the
+  // scan is live with no Stop out, not confirmed or unread (SAFETY: the held words stay the Stop's own); the number counts up eased
+  const COUNT_WORDS = {
+    discover: (c) => [c.of != null ? `${fmt(c.done)} of ${fmt(c.of)}` : fmt(c.done), `${c.of != null ? M.pl(c.of, 'device', 'devices').replace(/^[\d,]+ /, '') : M.pl(c.done, 'device', 'devices').replace(/^[\d,]+ /, '')} checked so far`],
+    ports: (c) => [fmt(c.ports), `open ${c.ports === 1 ? 'port' : 'ports'} found so far${c.of ? `, on ${fmt(c.done)} of ${fmt(c.of)} devices` : ''}`],
+    versions: (c) => [c.of != null ? `${fmt(c.done)} of ${fmt(c.of)}` : fmt(c.done), "devices' services read so far"],
+  };
+  let shownNum = null, numRaf = 0;
+  function liveCount(c) {
+    const box = hud.count;
+    if (!box) return;
+    // ports: the port tool may print its lines only at its end, so a 0 shows nothing (never "0 found" while it is still looking)
+    if (!c || (c.stage === 'ports' ? !c.ports : c.done == null)) { box.hidden = true; shownNum = null; cancelAnimationFrame(numRaf); numRaf = 0; return; }
+    const [big, words] = COUNT_WORDS[c.stage](c), target = c.stage === 'ports' ? c.ports : c.done, share = c.of ? c.done / c.of : null;
+    box.hidden = false;
+    set(box.querySelector('span'), esc(words));
+    box.querySelector('.at-bar').hidden = share == null;
+    if (share != null) box.querySelector('.at-bar i').style.width = `${(Math.max(0, Math.min(1, share)) * 100).toFixed(1)}%`;   // CSS eases it
+    const b = box.querySelector('b'), from = shownNum ?? target, still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    shownNum = target; cancelAnimationFrame(numRaf); numRaf = 0;
+    if (from === target || still) { set(b, esc(big)); return; }
+    const t0 = performance.now(), rest = big.replace(/^[\d,]+/, '');
+    const step = (now) => { const p = Math.min(1, (now - t0) / 600), v = Math.round(from + (target - from) * (1 - (1 - p) ** 3)); set(b, esc(p < 1 ? `${fmt(v)}${rest}` : big)); numRaf = p < 1 ? requestAnimationFrame(step) : 0; };
+    numRaf = requestAnimationFrame(step);
+  }
   function stepCard() {
     const s = feed.state, isLive = s.phase.live, ended = !isLive && s.run.state !== 'idle', rs = s.run.state;
     const t = M.totals(s), n = t.devices;
@@ -91,6 +118,7 @@ export function mount(el, feed, ctx) {
     else if (ended) fitBig(`${n ? fmt(n) : noDevs || halting || unconfirmed || checking ? '—' : 'None'}`, true);   // re-review 432344c0 MUST-1 + final S1: a stop out, or no slot read yet, is no end
     set(hud.sub, esc(isLive ? (s.progressKnown === false ? (s.step ? `${M.capFirst(s.step)}.` : 'The scan is running.') : `of the whole scan, estimated.${s.step ? ` ${M.capFirst(s.step)}.` : ''}`)
       : ended ? (noDevs ? 'Devices: not checked in this scan.' : !n && (halting || unconfirmed || checking) ? 'No devices yet.' : `${M.pl(n, 'device', 'devices')} found.`) : 'Devices appear here the moment they answer.'));
+    liveCount(isLive && !unconfirmed && !halting && !checking ? s.liveStep : null);
     // the key: what each mark means, with counts of the devices drawn
     const all = [...sc.recs().values()], nFrag = all.filter((r) => r.status === 'fragile').length, nWait = all.filter((r) => !r.lit && r.status === 'checking').length;
     const nUnchecked = all.filter((r) => !r.lit && r.status === 'not-checked').length, nRecent = all.filter((r) => r.recent && r.status !== 'fragile').length;
@@ -167,7 +195,7 @@ export function mount(el, feed, ctx) {
   let wheelSaid = false, wheelT = 0;
   const wheelHint = () => { if (wheelSaid) return; wheelSaid = true; wheelTip.hidden = false; wheelT = setTimeout(() => { wheelTip.hidden = true; }, 2000); };
   const sc = createScene(root, feed, ctx, { districts: () => M.networksOf(feed.meta, feed.state), hoods: true, pick: (id) => ctx.openDevice(id), enterWord: 'Press Enter to open.',
-    camera: true, alive, viewChanged, wheelHint, twin: hud.twin, after: () => { emptyLine(); stepCard(); stepStrip(); }, keep: cards, clear });
+    camera: true, alive, viewChanged, wheelHint, twin: hud.twin, busy: () => new Set(alive() ? feed.state.liveStep?.now || [] : []), after: () => { emptyLine(); stepCard(); stepStrip(); }, keep: cards, clear });
   const onPov = (e) => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.view) sc.view.go(b.dataset.view); else sc.view.zoom(b.dataset.zoom === 'in' ? 1 / 1.25 : 1.25); };
   pov.addEventListener('click', onPov);
   function cards() {                                         // the step card and "Happening now" (frame.js's rail) on the scene: rows keep beside them
@@ -189,7 +217,7 @@ export function mount(el, feed, ctx) {
   sc.render();
 
   return {
-    destroy() { off(); clearTimeout(wheelT); pov.removeEventListener('click', onPov); sc.destroy(); root.remove(); },
+    destroy() { off(); clearTimeout(wheelT); cancelAnimationFrame(numRaf); pov.removeEventListener('click', onPov); sc.destroy(); root.remove(); },
     highlight(id) { sc.select(id); },
     stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); },                           // frame.js: the Stop's line changed (a failed stop needs no feed change to show)
     screenPosition: (id) => sc.screenPosition(id),
