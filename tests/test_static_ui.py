@@ -22,11 +22,19 @@ def _ui_files(*suffixes):
 
 def test_the_ui_files_exist():
     for name in ("frame.js", "model.js", "icons.js", "ledger.js", "feed.js", "catalog.js", "tokens.css", "css/app.css",
-                 "dash/flow-2d/main.js", "dash/flow-2d/style.css", "dash/atlas/main.js", "dash/atlas/style.css", "dash/atlas/scene.js",
+                 "dash/atlas/main.js", "dash/atlas/style.css", "dash/atlas/scene.js",
                  "pages/map.js", "pages/map.css", "pages/plan.js",
                  "fonts/OFL-sora.txt"):
         assert (UI / name).is_file(), name
     assert len(list((UI / "pages").glob("*.js"))) >= 10
+
+
+def test_the_dead_flow_2d_dashboard_copy_is_gone():
+    """Pen 30 Nov (d), review fb77eb8d NIT-2: Live mounts dash/<VERSION>/main.js and VERSION is the constant 'atlas', the one
+    dashboard import; the old flow-2d copy, which nothing loaded, is deleted (it still held the old words)."""
+    frame = (UI / "frame.js").read_text()
+    assert "\nconst VERSION = 'atlas';\n" in frame and frame.count("import(`./dash/") == 1 and "import(`./dash/${VERSION}/main.js`)" in frame
+    assert sorted(p.name for p in (UI / "dash").iterdir() if p.is_dir()) == ["atlas"]
 
 
 def test_no_mockup_only_code_ships():
@@ -458,7 +466,6 @@ PHRASE_EXEMPT = (
     ("feed.js", "The scan was stopped before it finished", "the note of a run that really was stopped"),
     ("pages/changes.js", "This scan stopped before it could be compared", "gated on run state stopped or partial in the same expression"),
     ("pages/monitoring.js", "Did not finish: not a full baseline", "said only for a failed or unreadable run (gated on its state)"),
-    ("dash/flow-2d/main.js", "a run that did not finish on its own: the gate fills", "a code comment"),
 )
 
 
@@ -479,7 +486,6 @@ def test_i_a_no_client_visible_file_says_the_scan_stopped_or_ended_before():
 
 def test_i_a_the_run_again_halves_are_loopback_only():
     assert "model.ON_LAN || actionsOff(ctx) ? '' : ' Run the scan again to get a plan.'" in (UI / "pages" / "fix.js").read_text()   # T08b: nor while a Stop is out
-    assert "M.ON_LAN ? '' : ' Run a full scan to see them.'" in (UI / "dash" / "flow-2d" / "main.js").read_text()
     assert "${M.ON_LAN ? '' : ' Run a full scan to see them.'}" in (UI / "dash" / "atlas" / "main.js").read_text()   # SAFETY T07: back on Live
 
 

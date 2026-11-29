@@ -70,8 +70,10 @@ def test_the_kev_tag_and_its_sites():
     assert "${x.kev && !H() ? ctx.ui.kevTag(x.kevNoScore) : ''}" in HOME
     assert "${x.kev ? ` ${kevTag(x.kevNoScore)}` : ''}" in FRAME and "${it.kev ? kevTag(it.kevNoScore) : ''}" in FIX
     # both Patching pages
-    assert "g.kevScored ||= !!r.kev && levelOf(r.cvss) !== 'unknown'" in FRAME and "${g.kev ? kevTag(g.kev && !g.kevScored && g.worst !== 'unknown') : ''}" in FRAME
-    assert "x.kevScored ||= !!r.kev && levelOf(r.cvss) !== 'unknown'" in PATCH and "kevTag(g.kev && !g.kevScored && g.worst !== 'unknown')" in PATCH
+    # pen 30 Nov (b): both call model.kevNoScore on the group's own rows; the inline kevScored copy is gone
+    assert "${g.kev ? kevTag(model.kevNoScore(g.rows, g.worst)) : ''}" in FRAME and "g.rows.push(r)" in FRAME
+    assert "${g.kev ? kevTag(ctx.model.kevNoScore(g.rows, g.worst)) : ''}" in PATCH and "x.rows.push(r)" in PATCH
+    assert "kevScored" not in FRAME and "kevScored" not in PATCH
 
 
 def test_the_other_word_sites_use_the_rows():
