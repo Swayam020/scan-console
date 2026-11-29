@@ -171,8 +171,8 @@ export function mount(host, feed, ctx) {
   // ui-4's honesty sweep item 11 (pen 29 Nov): "Nothing to fix" never covers the fragile devices, which were never probed;
   // '' when none was left alone (the caller keeps its words)
   const nothingLeft = (soFar) => {
-    // NEXT 232: "checked" is Live's count (model.deviceChecked), never every device not left alone: on a run whose matching did
-    // not finish, a device with nothing found was not checked
+    // NEXT 232: "checked" is Live's count (model.deviceChecked), never every device not left alone: on a run whose matching never
+    // ran or is still running, a device with nothing found was not checked
     const devs = [...feed.state.devices.values()], left = devs.filter((v) => v.fragile).length,
       checked = devs.filter((v) => ctx.model.deviceChecked(v, feed.state)).length;
     if (!left) return '';

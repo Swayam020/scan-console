@@ -105,7 +105,7 @@ export function deviceStatus(v, state) {
 
 /** NEXT 232: was this device checked for problems? The one rule Live's "checked" (the scene's lit devices) and Home's "Nothing to
  *  fix on the N devices checked" both read: never a fragile device; a device whose matching is done, or one with a finding or a
- *  match already. On a run whose matching did not finish, a device with nothing found was NOT checked. */
+ *  match already. On a run whose matching never ran or is still running, a device with nothing found was NOT checked. */
 export const deviceChecked = (v, state) => { const st = deviceStatus(v, state); return st !== 'fragile' && (deviceMark(v).level !== 'none' || st === 'done'); };
 
 /** Bar fill for a run that ENDED stopped or partly: the share of probed devices actually checked (same count as the
