@@ -54,7 +54,7 @@ def test_item1_the_horizon_is_soft_on_live():
 
 def test_item2_each_zone_has_a_lit_outline_close_to_its_devices():
     g = _fn("  function paintGround(g) {", "  const hoodAt = ")
-    assert "if (FIELD && dists.length > 1) for (const d of dists) {" in g and "g.ellipse((d.oe.x - ox) / sc, (d.oe.y - oy) / sc, d.oe.rx / sc, d.oe.ry / sc, 0, 0, Math.PI * 2);" in g
+    assert "if (FIELD && dists.length > 1) for (const d of dists) {" in g and "if (d.poly) polyPath(g, d.poly); else ellipse(g, d);" in g   # build 9: one shape in every view
     lay = _fn("  function layoutField(nets) {", "  function sync() {")
     assert "const oe = zoneOutline(hp, cell, z);" in lay
 
@@ -95,7 +95,7 @@ def test_item5_a_finished_scan_settles_with_a_gentle_pulse_on_critical_devices()
 def test_item6_the_twin_fits_the_devices_with_zone_outlines():
     tw = _fn("  function twinSVG(named = false) {", "  function twin() {")
     assert "const fit = FIELD && recs.size;" in tw
-    assert "const zones = FIELD && dists.length > 1 ? dists.map((d) => (d.oe ? `<ellipse cx=\"${X0(d.oe.x)}\"" in tw
+    assert "const zones = FIELD && dists.length > 1 ? dists.map((d) => (d.poly ? `<polygon points=" in tw
     assert "${arcs}${zones}${rings}${dots}${names}" in tw
     assert "r.status === 'fragile' ? (FIELD ? `<circle cx=\"${cx}\" cy=\"${cy}\" r=\"1.3\" fill=\"${COL[r.level] || COL.unknown}\" opacity=\"${dim(r) ? .2 : .7}\"/>` : '')" in tw
 

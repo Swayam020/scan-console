@@ -341,14 +341,15 @@ export function createScene(root, feed, ctx, opt) {
       n.devices.slice().sort(byFound).forEach((v, j) => {
         const [x0, y0] = plan.slot(i, j), r = Math.floor(j / z.cols), h1 = hashOf(v.id), h2 = hashOf(`${v.id}~`);
         const xh = x0 + ((r % 2 ? .18 : -.18) + (h1 - .5) * .34) * cell, yh = y0 + (h2 - .5) * .34 * cell;
-        const xc = Math.min(z.xr + 8, Math.max(z.xl - 8, xh)); hp.push([xc, yh]);
+        const xc = Math.min(z.xr, Math.max(z.xl, xh)); hp.push([xc, yh]);   // build 9 item 1: a light stays in its column
         pos.set(v.id, toGround(xc, yh));
       });
       const gx = [...pos.values()].map((p) => p[0]), gz = [...pos.values()].map((p) => p[1]);
       const cx = (Math.min(...gx) + Math.max(...gx)) / 2, cz = (Math.min(...gz) + Math.max(...gz)) / 2;
-      // finish pass item 2: the zone's lit outline round its own lights, kept inside its column plus half the gap (zoneOutline)
+      // finish pass item 2 + build 9 item 1: the zone's lit outline round all its lights, inside its column plus half the gap (zoneOutline),
+      // taken to the ground point by point (poly), so every view draws the same shape round the same lights
       const oe = zoneOutline(hp, cell, z);
-      return { n, i, c: z.m, k: 30, pos, cx, cz, oe, rx: (Math.max(...gx) - Math.min(...gx)) / 2 + 50, rz: (Math.max(...gz) - Math.min(...gz)) / 2 + 40,
+      return { n, i, c: z.m, k: 30, pos, cx, cz, oe, poly: outlinePts(oe).map(([x, y]) => toGround(x, y)), rx: (Math.max(...gx) - Math.min(...gx)) / 2 + 50, rz: (Math.max(...gz) - Math.min(...gz)) / 2 + 40,
         lx: (z.xl + z.xr) / 2, ly: z.top - 18, xl: z.xl, xr: z.xr, top: z.top, bot: z.bot };
     });
   }
@@ -472,7 +473,7 @@ export function createScene(root, feed, ctx, opt) {
     // Live (finish pass item 2): a lit outline round each zone, close to its devices (layoutField's pad), so zones never overlap
     if (FIELD && dists.length > 1) for (const d of dists) {   // one zone: the big ring already rounds it. At home in host px (d.oe); a turned view draws the zone's ground outline instead
       for (const [w, a] of [[7, .06], [1.3, .4]]) {
-        if (V || !d.oe) ellipse(g, d); else { g.beginPath(); g.ellipse((d.oe.x - ox) / sc, (d.oe.y - oy) / sc, d.oe.rx / sc, d.oe.ry / sc, 0, 0, Math.PI * 2); }
+        if (d.poly) polyPath(g, d.poly); else ellipse(g, d);
         g.strokeStyle = rgba(COL.live, a); g.lineWidth = w; g.stroke();
       }
     }
@@ -530,6 +531,15 @@ export function createScene(root, feed, ctx, opt) {
     if (p >= 1) return [r.x, r.z];
     const e = ease(p);
     return [r.fx + (r.x - r.fx) * e, r.fz + (r.z - r.fz) * e];
+  }
+  function polyPath(g, pts) {                                // a shape on the ground (ground points), through the camera like the lights
+    g.beginPath(); let on = false;
+    for (const [x, z] of pts) {
+      const [sx, sy] = prj(x, z);
+      if (!Number.isFinite(sx)) { on = false; continue; }    // a turned view: the part behind the eye is left out
+      if (on) g.lineTo(sx, sy); else g.moveTo(sx, sy); on = true;
+    }
+    g.closePath();
   }
   function ellipse(g, d, grow = 0, p = 1) {                  // p: a share of the district's size (the pulse; a turned view's pool)
     g.beginPath(); let on = false;
@@ -705,9 +715,9 @@ export function createScene(root, feed, ctx, opt) {
     }).join('')).join('');
     const nInet = [...recs.values()].filter((r) => r.inet).length;
     // opt.plane: always at the top; no line and the plain reason while the feed lists no internet-facing device (Swayam 17:23 ONE-MAP)
-    // the words under it are the page's (opt.inetWord: a 0 only after a whole scan, pages/inetcard.js inetWord)
+    // the words under it are the page's (opt.inetWord: never a 0, inbound needs an outside scan; pages/inetcard.js inetWord)
     // the plane's dot always has its words, an empty plane too (click-through 29 Nov: a lone gold dot said nothing)
-    if (nInet || opt.plane) { const [x, y0] = toHost(sky[0], sky[1] - 12), y = Math.max(y0, 46), w = opt.inetWord ? opt.inetWord(nInet) : `reaches ${fmt(nInet)} ${M.pl(nInet, 'device', 'devices')}`; html += `<div class="at-lab inet" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px"><b>The internet</b><span>${esc(w)}</span></div>`; }
+    if (nInet || opt.plane) { const [x, y0] = toHost(sky[0], sky[1] - 12), y = Math.max(y0, 46), w = opt.inetWord ? opt.inetWord(nInet) : 'open to the internet: not checked yet (no outside scan)'; html += `<div class="at-lab inet" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px"><b>The internet</b><span>${esc(w)}</span></div>`; }
     const tagIds = opt.tags ? opt.tags() : FIELD ? worstTags([...recs.values()], 8) : [];   // Live (finish pass item 4): the worst devices' names
     for (const id of tagIds) {
       const r = recs.get(id); if (!r) continue;
@@ -798,7 +808,7 @@ export function createScene(root, feed, ctx, opt) {
       return `<g data-id="${esc(r.id)}"${key}>${m}<circle class="tw-hit" cx="${cx}" cy="${cy}" r="4" fill="transparent"/></g>`;
     }).join('');
     // each zone's outline, as the scene draws it (finish pass item 6)
-    const zones = FIELD && dists.length > 1 ? dists.map((d) => (d.oe ? `<ellipse cx="${X0(d.oe.x)}" cy="${Y0(d.oe.y)}" rx="${(d.oe.rx * k).toFixed(1)}" ry="${(d.oe.ry * k).toFixed(1)}" fill="rgba(111,243,224,.05)" stroke="var(--d3-live)" stroke-opacity=".45" stroke-width=".8"/>` : '')).join('') : '';
+    const zones = FIELD && dists.length > 1 ? dists.map((d) => (d.poly ? `<polygon points="${d.poly.map(([x, z]) => `${PX(x, z)},${PY(x, z)}`).join(' ')}" fill="rgba(111,243,224,.05)" stroke="var(--d3-live)" stroke-opacity=".45" stroke-width=".8"/>` : '')).join('') : '';
     const inet = [...recs.values()].filter((r) => r.inet);
     const arcs = inet.length ? inet.map((r) => `<line x1="258" y1="4" x2="${PX(r.x, r.z)}" y2="${PY(r.x, r.z)}" stroke="var(--d3-inet)" stroke-width="${r.id === selected ? 1.6 : .9}" stroke-dasharray="3 2"/>`).join('') + '<circle cx="258" cy="4" r="3" fill="var(--d3-inet)"/>' : '';
     // NEXT 177: each name block at the first spot that clashes with no name placed before it (scene.js nameSpots)
@@ -1106,11 +1116,18 @@ export function worstTags(recs, max = 8) {
   return recs.filter((r) => r.lit && r.level in rank).sort((a, b) => rank[a.level] - rank[b.level] || b.cves - a.cves || String(a.id).localeCompare(String(b.id))).slice(0, max).map((r) => r.id);
 }
 
-// Live (finish pass item 2, review SHOULD 1): a zone's lit outline, an ellipse in host px round its lights (hp: [x, y] each, at least
-// one), .38 of a cell out, but never wider than its column plus just under half the 0.7-cell gap, so neighbouring outlines never meet. Pure.
+// Live (finish pass item 2, review SHOULD 1; build 9 item 1): a zone's lit outline, a rounded box in host px round all its lights (hp:
+// [x, y] each, at least one), never wider than its column plus just under half the 0.7-cell gap, so neighbouring outlines never meet. Pure.
 export function zoneOutline(hp, cell, z) {
-  const pad = .38 * cell, hx = hp.map((q) => q[0]), hy = hp.map((q) => q[1]), x = (Math.min(...hx) + Math.max(...hx)) / 2;
-  const half = Math.min(x - z.xl, z.xr - x) + .35 * cell - 1;
-  return { x, y: (Math.min(...hy) + Math.max(...hy)) / 2, rx: Math.max(4, Math.min((Math.max(...hx) - Math.min(...hx)) / 2 + pad * .6, half)),
-    ry: (Math.max(...hy) - Math.min(...hy)) / 2 * 1.2 + pad * .8 };
+  const pad = .38 * cell, hx = hp.map((q) => q[0]), hy = hp.map((q) => q[1]), x = (Math.min(...hx) + Math.max(...hx)) / 2, y = (Math.min(...hy) + Math.max(...hy)) / 2;
+  const span = (Math.max(...hx) - Math.min(...hx)) / 2, half = Math.min(x - z.xl, z.xr - x) + .35 * cell - 3;   // 3: neighbours keep >= 6 px apart
+  const rx = Math.max(span + 2, Math.min(Math.max(span / .93, span + pad * 1.3), half));
+  // build 9 item 1: a rounded box (|dx/rx|^4 + |dy/ry|^4 = 1), tall enough that every light, corners too, is inside with a margin
+  const ry = Math.max((Math.max(...hy) - Math.min(...hy)) / 2 * 1.2 + pad * .8, ...hp.map(([px, py]) => Math.abs(py - y) / Math.max(.05, .86 - ((px - x) / rx) ** 4) ** .25));
+  return { x, y, rx, ry, n: 4 };
+}
+
+// build 9 item 1: the outline's points in host px (64, round the rounded box o = zoneOutline(...)). Pure.
+export function outlinePts(o) {
+  return Array.from({ length: 64 }, (_, t) => { const a = t / 32 * Math.PI, c = Math.cos(a), sn = Math.sin(a); return [o.x + Math.sign(c) * Math.abs(c) ** (2 / o.n) * o.rx, o.y + Math.sign(sn) * Math.abs(sn) ** (2 / o.n) * o.ry]; });
 }
