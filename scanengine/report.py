@@ -794,7 +794,7 @@ def _main_blocks(run: RunState, run_dir: Path, site: Site | None, devices: list,
     plan = report_main.plan_of(run, devices, report.get("findings") or [], rows, vctx, areas)
     network = report_main.network_of(
         devices, plan, allow, lambda d: fragile_reason(run.auto_fragile, nets, d.get("ips")), run.range,
-        report_main.not_reached(scan_gaps), areas["vulns"]["word"])
+        report_main.not_reached(scan_gaps), areas["vulns"]["word"], report_main.partly_reached(scan_gaps))
     return {"areas": report_main.area_rows(areas, run.state), "plan": plan, "network": network,
             "glance": report_main.glance_of(kpis, plan, network)}
 

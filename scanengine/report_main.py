@@ -109,14 +109,17 @@ def _headline(run_state: str, ran: bool, findings: list, n: int, k: int) -> dict
 
 
 def finding_means(rule, level) -> str:
-    """What a finding means for the reader: its rule's own line where the level would misread it, else its level's."""
-    return MEANS_BY_RULE.get(rule) or LEVEL_MEANS.get(level, LEVEL_MEANS["unknown"])
+    """What a finding means for the reader: its rule's own line where the level would misread it, else its level's; a
+    rule that rests on a banner (plan.js `sure`: report_plan.BANNER) also says the match is likely, not confirmed."""
+    out = MEANS_BY_RULE.get(rule) or LEVEL_MEANS.get(level, LEVEL_MEANS["unknown"])
+    return f"{out} {LIKELY_MEANS}" if isinstance(rule, str) and report_plan.BANNER.search(rule) else out
 
 
 def _means(it) -> str:
     """A fix's plain line: what its level (or rule) means, whether attackers already use the flaw, and how sure the match
     is: a CVE match says confirmed or likely; a rule finding that rests on a banner (plan.js `sure` false) says likely."""
-    out = [finding_means(it.key[2:] if it.kind == "finding" else None, it.level)]
+    out = [MEANS_BY_RULE.get(it.key[2:]) if it.kind == "finding" else None]
+    out = [out[0] or LEVEL_MEANS.get(it.level, LEVEL_MEANS["unknown"])]
     if it.kev:
         out.append(KEV_MEANS)
     if it.kind == "vuln" or not it.sure:
@@ -184,18 +187,25 @@ def not_reached(scan_gaps) -> frozenset:
     return frozenset(ip for ip in out if isinstance(ip, str))
 
 
-def _no_fix_word(fragile: bool, ips: list, gaps: frozenset, vulns_word: str) -> str:
+def partly_reached(scan_gaps) -> frozenset:
+    """The addresses where the port or version check stopped retrying some probes (section 7: "some of their ports may
+    be missing"): such a device in no fix reads "nothing found in what was checked", never a plain "nothing found"."""
+    got = scan_gaps.get("give_up_devices") if isinstance(scan_gaps, dict) else None
+    return frozenset(ip for ip in got or [] if isinstance(ip, str))
+
+
+def _no_fix_word(fragile: bool, ips: list, gaps: frozenset, vulns_word: str, partly: frozenset = frozenset()) -> str:
     """A device in no fix: left alone (fragile), not checked (a later check did not reach it, or the vulnerability check
     did not run), or nothing found (in what was checked, when that check was only partly done)."""
     if fragile:
         return "fragile"
     if any(ip in gaps for ip in ips) or vulns_word not in (CHECKED, PARTLY):
         return "unchecked"
-    return "nothing" if vulns_word == CHECKED else "nothing_partly"
+    return "nothing" if vulns_word == CHECKED and not any(ip in partly for ip in ips) else "nothing_partly"
 
 
 def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: str | None,
-               gaps: frozenset = frozenset(), vulns_word: str = NOT_CHECKED) -> dict:
+               gaps: frozenset = frozenset(), vulns_word: str = NOT_CHECKED, partly: frozenset = frozenset()) -> dict:
     """Page 6: each device once, in the first scope range that holds its first address (else "Other addresses"), with
     its worst problem: the worst level of the fixes it is in, whether or not it is fragile (a rule can match what its
     open ports show). A fragile device also carries its reason; one in no fix reads "left alone". Any other device in no
@@ -214,7 +224,7 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
         roles[role] += 1
         is_fragile = d.get("fragile") is True
         why = (fragile_why(d) or FRAGILE_NO_REASON) if is_fragile else None
-        w = worst.get(d["id"]) or _no_fix_word(is_fragile, ips, gaps, vulns_word)
+        w = worst.get(d["id"]) or _no_fix_word(is_fragile, ips, gaps, vulns_word, partly)
         if is_fragile:
             fragile.append({"id": d["id"], "name": _device_name(d), "role": role, "why": why, "worst": w,
                             "worst_word": WORST_WORD[w]})

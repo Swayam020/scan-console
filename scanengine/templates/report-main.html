@@ -85,10 +85,10 @@
 <p class="note" style="color:var(--ink2)">The network score needs a few repeated scans to be fair, so this report does not grade the network yet. It ranks the work by level and by known exploitation instead.</p></div>
 <h3 style="margin-top:4mm">What this scan checked</h3>
 {% if areas.checked %}<ul class="chk">{% for a in areas.checked %}<li>{{ a.label }}</li>{% endfor %}</ul>{% else %}<p class="note">No area was checked to the end.</p>{% endif %}
-{% if areas.partly %}<h3>Partly checked</h3><ul class="chk no">{% for a in areas.partly %}<li>{{ a.label }}{% if a.why %} <span class="mut">{{ a.why }}</span>{% endif %}</li>{% endfor %}</ul>{% endif %}
-{% if areas.recorded %}<h3>Recorded by an import</h3><ul class="chk no">{% for a in areas.recorded %}<li>{{ a.label }} <span class="mut">{{ a.why }}</span></li>{% endfor %}</ul>{% endif %}
+{% if areas.partly %}<h3>Partly checked</h3><ul class="chk no">{% for a in areas.partly %}<li>{{ a.label }}{% if a.why %}: <span class="mut">{{ a.why }}</span>{% endif %}</li>{% endfor %}</ul>{% endif %}
+{% if areas.recorded %}<h3>Recorded by an import</h3><ul class="chk no">{% for a in areas.recorded %}<li>{{ a.label }}: <span class="mut">{{ a.why }}</span></li>{% endfor %}</ul>{% endif %}
 <h3>What it did not check</h3><ul class="chk no">
-{% for a in areas.not_checked %}<li>{{ a.label }} <span class="mut">{{ a.why }}</span></li>{% endfor %}
+{% for a in areas.not_checked %}<li>{{ a.label }}: <span class="mut">{{ a.why }}</span></li>{% endfor %}
 <li>Inside the devices (patch level, antivirus): needs a logged-in scan, not set up</li>
 {% if network.fragile %}<li>{{ network.fragile | length | plural("fragile device") }}: left alone on purpose</li>{% endif %}
 </ul></div></div>

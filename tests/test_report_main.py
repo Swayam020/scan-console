@@ -336,10 +336,32 @@ def test_page_2_reads_a_missing_vulnerability_file_in_the_consoles_words(tmp_pat
     assert row["why"] == "This step's results could not be read."
     assert not ctx["plan"]["ran"] and ctx["plan"]["unchecked_why"] == "the check for known vulnerabilities left no result"
     glance = _section(render_main(ctx), "glance")
-    assert "Known vulnerabilities <span class=\"mut\">This step&#39;s results could not be read.</span>" in glance
+    assert "Known vulnerabilities: <span class=\"mut\">This step&#39;s results could not be read.</span>" in glance
 
 
 def test_a_device_outside_every_allow_range_is_under_other_addresses(ctx):
     """The standard site allows 192.0.2.0/29: ADMIN (192.0.2.9) is outside it, so it is listed apart, never dropped."""
     areas = {a["range"]: [d["id"] for d in a["devices"]] for a in ctx["network"]["areas"]}
     assert areas == {"192.0.2.0/29": ["192.0.2.5", "192.0.2.7"], "Other addresses": ["192.0.2.9"]}
+
+
+# --- review 73d3e62e NITs A, F -------------------------------------------------------------------------------------------
+
+def test_a_banner_finding_on_page_4_says_likely_not_confirmed(tmp_path):
+    """A: vuln-kev-banner rests on a banner (plan.js `sure` false); its CVE matches cover it on page 3, so page 4 is where
+    a reader meets it, and it must say the match is not confirmed."""
+    ctx = _full(tmp_path)
+    assert any(f["rule"] == "vuln-kev-banner" for f in ctx["findings"])
+    body = _section(render_main(ctx), "findings").replace("&#39;", "'")
+    assert f'{report_main.LEVEL_MEANS["high"]} {report_main.LIKELY_MEANS}' in body
+    assert report_main.finding_means("smb-signing-not-required", "high") == report_main.LEVEL_MEANS["high"]
+
+
+def test_a_device_the_port_check_gave_up_on_reads_nothing_found_in_what_was_checked(tmp_path):
+    """F: section 7 says some of its ports may be missing, so page 6 never says a plain "nothing found"."""
+    def gave_up(run):
+        run["stages"]["ports"]["counts"] = {**(run["stages"]["ports"].get("counts") or {}),
+                                            "gave_up_hosts": [{"ip": "192.0.2.1"}]}
+    ctx = _full(tmp_path, ("run.json", gave_up))
+    assert ctx["scan_gaps"]["give_up_devices"] == ["192.0.2.1"]
+    assert _worst(ctx)["192.0.2.1"] == "nothing_partly"
