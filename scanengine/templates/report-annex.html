@@ -8,54 +8,52 @@
 <meta charset="utf-8">
 <title>Technical annex · {{ meta.title }} · {{ meta.org }}</title>
 <style>
-{{ house_css | safe }}
+{{ v2_css | safe }}
 </style>
 <style>
-{{ extra_css | safe }}
+/* annex only: today's report classes, in the v2 look (the words under them are moved, never reworded) */
+.empty{color:var(--mut);font-style:italic;font-size:9pt;margin:2mm 0}
+.quiet{color:var(--mut);font-size:8.5pt;margin:1.5mm 0}
+.ids{font-family:"IBM Plex Mono";font-size:7.5pt;color:var(--ink2);overflow-wrap:anywhere;margin-bottom:2mm}
+.gline{font-size:8.8pt;margin-top:1.5mm}
+.svc{font:500 8pt "IBM Plex Mono";margin:3mm 0 1mm}
+.cve-host{margin-bottom:5mm}
+h4{font-weight:600;font-size:9.5pt;margin:5mm 0 1.5mm}
+.cover .note#partial-run{color:var(--crit)}
 </style>
-{% if theme %}
-<style>
-{{ theme_css | safe }}
-</style>
-<style>
-/* The theme's words come from the site (site.yml report.*), never from the theme's CSS. */
-:root { --report-marking: "{{ meta.marking | css }}"; --cover-kicker: "{{ meta.cover_kicker | css }}";
-        --cover-note: "{{ meta.cover_note | css }}" }
-</style>
-{% endif %}
 </head>
 <body>
+{% import "report-parts.html" as parts %}
 {% macro host(ip) -%}
 {{ ip }}{%- set name = names.get(ip) %}{% if name and name != ip %} ({{ name }}){% endif %}
-{%- endmacro %}
-{% macro head(letter, title) -%}
-<p class="annex-letter"><b>{{ letter }}</b> Appendix {{ letter }} · {{ title }}</p>
 {%- endmacro %}
 {% macro rows_word(row) -%}
 {{ row.word if row.word else row.count | plural("row") }}
 {%- endmacro %}
 
-<header class="cover annex-cover">
-  {% if theme_logo %}<img class="brand-logo" src="{{ theme_logo }}" alt="{{ meta.org }}">{% endif %}
-  <p class="annex-kicker">{{ meta.org }}{% if meta.site %} · {{ meta.site }}{% endif %} · run {{ meta.run_id }}</p>
-  <h1>Technical annex</h1>
-  <p class="annex-sub">Every table behind the report, for the people who fix things.</p>
-  <table class="annex-index" id="annex-index">
-  <tbody>
-  {% for row in annex %}<tr data-letter="{{ row.letter }}"><td class="mono">{{ row.letter }}</td><td>{{ row.title }}</td><td class="num mono">{{ rows_word(row) }}</td></tr>
-  {% endfor %}</tbody>
-  </table>
-  <p class="quiet">Addresses, versions and CVE ids are in mono type so they can be copied exactly. The report this annex belongs to is report.pdf of the same run.</p>
+<section class="page cover" id="annex-cover">
+<div class="band">
+  <div class="brand">{% if theme_logo %}<img class="brand-logo" src="{{ theme_logo }}" alt="{{ meta.org }}" style="height:9mm">{% else %}<i></i>{{ meta.title }}{% endif %}</div>
+  <div class="conf">TECHNICAL ANNEX{% if meta.marking %} · {{ meta.marking | upper }}{% endif %}</div>
+</div>
+<div class="body">
+  <div class="kick">{{ meta.org }}{% if meta.site %} · {{ meta.site }}{% endif %} · run {{ meta.run_id }}</div>
+  <div class="client">Technical annex<span>Every table behind the report, for the people who fix things.</span></div>
+  <div class="nums" id="annex-index" style="margin-top:14mm">
+  {% for row in annex %}<div class="r" data-letter="{{ row.letter }}"><div><b class="mono">{{ row.letter }}</b>&nbsp; {{ row.title }}</div><div class="mono mut">{{ rows_word(row) }}</div></div>
+  {% endfor %}</div>
+  <p class="note" style="margin-top:4mm">Addresses, versions and CVE ids are in mono type so they can be copied exactly. The report this annex belongs to is report.pdf of the same run.</p>
   {% if meta.failed_stages %}
   {# the partial-run note, word for word as the main report's cover prints it: a stopped or failed run is never a clean annex #}
   <p class="note" id="partial-run"><b>Partial run: {{ meta.failed_stages|join(", ") }}</b> — these
     stages failed, so what they would have looked at was never looked at, and everything in this
     report is what the rest of the run saw.</p>
   {% endif %}
-</header>
+</div>
+</section>
 
-<section id="annex-a">
-<h2 class="pb">{{ head("A", annex[0].title) }}</h2>
+<section id="annex-a" class="page">
+{{ parts.head("A", "Appendix A", annex[0].title) }}
 <h3>Inventory</h3>
 {% if appendix_inventory %}
 <table class="grid inventory">
@@ -65,7 +63,7 @@
 <tbody>
 {# An edge is named under the device's other names, and its ports say what they describe; a device
    the run labelled as one has both, and no other device has either. #}
-{% for d in appendix_inventory %}<tr><td>{{ d.id }}</td><td>{{ d.other_ips | join(", ") or "—" }}</td><td>{{ d.name }}{% for line in d.cdn or [] %}<div class="quiet">{{ line }}</div>{% endfor %}</td><td>{{ d.vendor or "not identified" }}</td><td>{{ d.role }}</td>{% if coverage.siem_configured %}<td>{{ d.agent }}</td>{% endif %}<td>{{ d.ports }}{% if d.ports_note %}<div class="quiet">{{ d.ports_note }}</div>{% endif %}</td></tr>
+{% for d in appendix_inventory %}<tr><td class="mono">{{ d.id }}</td><td class="mono">{{ d.other_ips | join(", ") or "—" }}</td><td>{{ d.name }}{% for line in d.cdn or [] %}<div class="quiet">{{ line }}</div>{% endfor %}</td><td>{{ d.vendor or "not identified" }}</td><td>{{ d.role }}</td>{% if coverage.siem_configured %}<td>{{ d.agent }}</td>{% endif %}<td>{{ d.ports }}{% if d.ports_note %}<div class="quiet">{{ d.ports_note }}</div>{% endif %}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% else %}
@@ -90,7 +88,7 @@
 <table class="grid">
 <thead><tr><th>Device</th><th>Port</th><th>Proto</th><th>Service</th><th>Product</th></tr></thead>
 <tbody>
-{% for v in appendix_versions %}<tr><td>{{ v.id }}</td><td>{{ v.port }}</td><td>{{ v.proto }}</td><td>{{ v.service or "not named" }}</td><td>{{ v.product }}</td></tr>
+{% for v in appendix_versions %}<tr><td class="mono">{{ v.id }}</td><td>{{ v.port }}</td><td>{{ v.proto }}</td><td>{{ v.service or "not named" }}</td><td class="mono">{{ v.product }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% else %}
@@ -99,8 +97,8 @@
 
 </section>
 
-<section id="annex-b">
-<h2 class="pb">{{ head("B", annex[1].title) }}</h2>
+<section id="annex-b"{% if vulns and (vulns.shown or (vulns.hosts and vulns.hosts.rows)) %} class="page"{% endif %}>
+{{ parts.head("B", "Appendix B", annex[1].title) }}
 {% if not vulns %}
 <p class="empty">Not checked: this run has no vulnerability step.</p>
 {% else %}
@@ -131,7 +129,7 @@
 <table class="grid">
 <thead><tr><th>CVE</th><th>Product</th><th>CVSS</th><th>EPSS</th><th>KEV</th><th>Devices</th><th>Confidence</th></tr></thead>
 <tbody>
-{% for r in vulns.by_cve.rows %}<tr><td>{{ r.cve }}</td><td>{{ r.products | join(", ") }}</td><td class="num">{{ r.cvss_label }}</td><td class="num">{{ "%.2f"|format(r.epss) if r.epss is not none else "n/a" }}</td><td>{{ "yes" if r.kev else "no" }}</td><td class="num">{{ r.devices }}</td><td>{{ r.confidence | join("; ") }}</td></tr>
+{% for r in vulns.by_cve.rows %}<tr><td class="mono">{{ r.cve }}</td><td>{{ r.products | join(", ") }}</td><td class="num">{{ r.cvss_label }}</td><td class="num">{{ "%.2f"|format(r.epss) if r.epss is not none else "n/a" }}</td><td>{{ "yes" if r.kev else "no" }}</td><td class="num">{{ r.devices }}</td><td>{{ r.confidence | join("; ") }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if vulns.by_cve.more %}<p class="quiet">… and {{ vulns.by_cve.more }} more CVEs.</p>{% endif %}
@@ -164,7 +162,7 @@
 <table class="grid">
 <thead><tr><th>CVE</th><th>CVSS</th><th title="Known exploited">Kev</th><th>EPSS</th><th>Tier</th></tr></thead>
 <tbody>
-{% for r in s.rows %}<tr><td>{{ r.cve }}</td><td class="num">{{ r.cvss_label }}</td><td>{{ "yes" if r.kev else "no" }}</td><td class="num">{{ "%.2f"|format(r.epss) if r.epss is not none else "n/a" }}</td><td>{{ r.tier | capitalize }}</td></tr>
+{% for r in s.rows %}<tr><td class="mono">{{ r.cve }}</td><td class="num">{{ r.cvss_label }}</td><td>{{ "yes" if r.kev else "no" }}</td><td class="num">{{ "%.2f"|format(r.epss) if r.epss is not none else "n/a" }}</td><td>{{ r.tier | capitalize }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% endif %}
@@ -191,15 +189,15 @@
 
 </section>
 
-<section id="annex-c">
-<h2{% if appendix_web %} class="pb"{% endif %}>{{ head("C", annex[2].title) }}</h2>
+<section id="annex-c"{% if appendix_web %} class="page"{% endif %}>
+{{ parts.head("C", "Appendix C", annex[2].title) }}
 {% if web_carry %}<p>{{ web_carry.carried }} of {{ web_carry.total }} web services unchanged since run {{ web_carry.from }}; findings carried forward.</p>
 {% endif %}
 {% if appendix_web %}
 <table class="grid">
 <thead><tr><th>Device</th><th>Name</th><th>Templates that matched</th></tr></thead>
 <tbody>
-{% for w in appendix_web %}<tr><td>{{ w.id }}</td><td>{{ w.name }}</td><td>{% for t in w.templates %}{{ t }}{% if t in w.carried %} (carried from run {{ w.carried[t].carried_from }}, last checked in run {{ w.carried[t].checked_in }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>
+{% for w in appendix_web %}<tr><td class="mono">{{ w.id }}</td><td>{{ w.name }}</td><td>{% for t in w.templates %}{{ t }}{% if t in w.carried %} (carried from run {{ w.carried[t].carried_from }}, last checked in run {{ w.carried[t].checked_in }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% else %}
@@ -208,13 +206,13 @@
 
 </section>
 
-<section id="annex-d">
-<h2{% if appendix_smb.rows %} class="pb"{% endif %}>{{ head("D", annex[3].title) }}</h2>
+<section id="annex-d"{% if appendix_smb.rows %} class="page"{% endif %}>
+{{ parts.head("D", "Appendix D", annex[3].title) }}
 {% if appendix_smb.rows %}
 <table class="grid">
 <thead><tr><th>Device</th><th>Name</th><th>Domain</th><th>OS</th><th>Signing</th><th>SMBv1</th></tr></thead>
 <tbody>
-{% for r in appendix_smb.rows %}<tr><td>{{ r.id }}</td><td>{{ r.name }}{% if r.dc %} (domain controller){% endif %}</td><td>{{ r.domain or "—" }}</td><td>{{ r.os or "not reported" }}</td><td>{{ r.signing }}</td><td>{{ r.smbv1 }}</td></tr>
+{% for r in appendix_smb.rows %}<tr><td class="mono">{{ r.id }}</td><td>{{ r.name }}{% if r.dc %} (domain controller){% endif %}</td><td>{{ r.domain or "—" }}</td><td>{{ r.os or "not reported" }}</td><td>{{ r.signing }}</td><td>{{ r.smbv1 }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% elif appendix_smb.checked %}
@@ -225,14 +223,14 @@
 
 </section>
 
-<section id="annex-e">
-<h2{% if appendix_tls_ssh.tls or appendix_tls_ssh.ssh %} class="pb"{% endif %}>{{ head("E", annex[4].title) }}</h2>
+<section id="annex-e"{% if appendix_tls_ssh.tls or appendix_tls_ssh.ssh %} class="page"{% endif %}>
+{{ parts.head("E", "Appendix E", annex[4].title) }}
 <h4>TLS (testssl.sh: offered legacy protocols and known vulnerabilities)</h4>
 {% if appendix_tls_ssh.tls %}
 <table class="grid">
 <thead><tr><th>Device</th><th>Port</th><th>Check</th><th>Severity</th><th>Finding</th><th>CVE</th></tr></thead>
 <tbody>
-{% for r in appendix_tls_ssh.tls %}<tr><td>{{ host(r.id) }}</td><td>{{ r.port }}</td><td>{{ r.issue }}</td><td>{{ r.severity }}</td><td>{{ r.finding }}</td><td>{{ r.cve or "—" }}</td></tr>
+{% for r in appendix_tls_ssh.tls %}<tr><td class="mono">{{ host(r.id) }}</td><td>{{ r.port }}</td><td>{{ r.issue }}</td><td>{{ r.severity }}</td><td>{{ r.finding }}</td><td class="mono">{{ r.cve or "—" }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% elif appendix_tls_ssh.tls_checked %}
@@ -245,7 +243,7 @@
 <table class="grid">
 <thead><tr><th>Device</th><th>Port</th><th>Software</th><th>Failing algorithms</th><th>Warnings</th><th>Banner CVEs</th></tr></thead>
 <tbody>
-{% for r in appendix_tls_ssh.ssh %}<tr><td>{{ host(r.id) }}</td><td>{{ r.port }}</td><td>{{ r.software or "not reported" }}</td><td>{{ r.fail or "none" }}</td><td>{{ r.warn }}</td><td>{{ r.cves or "—" }}</td></tr>
+{% for r in appendix_tls_ssh.ssh %}<tr><td class="mono">{{ host(r.id) }}</td><td>{{ r.port }}</td><td class="mono">{{ r.software or "not reported" }}</td><td>{{ r.fail or "none" }}</td><td>{{ r.warn }}</td><td class="mono">{{ r.cves or "—" }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% elif appendix_tls_ssh.ssh_checked %}
@@ -256,8 +254,8 @@
 
 </section>
 
-<section id="annex-f">
-<h2{% if fleet and fleet.agents %} class="pb"{% endif %}>{{ head("F", annex[5].title) }}</h2>
+<section id="annex-f"{% if fleet and fleet.agents %} class="page"{% endif %}>
+{{ parts.head("F", "Appendix F", annex[5].title) }}
 {% if not coverage.siem_configured %}
 <p class="empty">Not set up: this site has no SIEM connected, so no agent list was read.</p>
 {% elif fleet and fleet.agents %}
@@ -276,39 +274,39 @@
 </section>
 
 {% if vulns and vulns.appendix_nofix and vulns.appendix_nofix.rows %}
-<section id="annex-g">
-<h2 class="pb">{{ head("G", annex[6].title) }}</h2>
+<section id="annex-g" class="page">
+{{ parts.head("G", "Appendix G", annex[6].title) }}
 <p class="quiet">The packages are affected and Ubuntu has not shipped a fix yet. Every row here is also counted in section 2b and in every total; this list gathers them in one place.</p>
 <table class="grid">
 <thead><tr><th>Device</th><th>Port / product</th><th>CVE</th><th>CVSS</th></tr></thead>
 <tbody>
-{% for r in vulns.appendix_nofix.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} ({{ r.id }}){% endif %}</td><td>{{ r.port }} {{ r.product }}</td><td>{{ r.cve }}</td><td class="num">{{ r.cvss_label }}</td></tr>
+{% for r in vulns.appendix_nofix.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} ({{ r.id }}){% endif %}</td><td>{{ r.port }} {{ r.product }}</td><td class="mono">{{ r.cve }}</td><td class="num">{{ r.cvss_label }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if vulns.appendix_nofix.more %}<p class="quiet">… and {{ vulns.appendix_nofix.more }} more.</p>{% endif %}
 </section>
 {% endif %}
 {% if vulns and vulns.appendix_unverified and vulns.appendix_unverified.rows %}
-<section id="annex-h">
-<h2 class="pb">{{ head("H", annex[7].title) }}</h2>
+<section id="annex-h" class="page">
+{{ parts.head("H", "Appendix H", annex[7].title) }}
 <p class="quiet">Left out of section 2b, its cards and every rule: the service banner names a distro (for example Ubuntu) but carries no package revision, so the installed package could not be checked and the distro has most likely backported the fix. Confirm on the host before acting. One row per device and product; every CVE id is listed.</p>
 <table class="grid unverified">
 <thead><tr><th>Device</th><th>Port / product</th><th>CVEs</th><th>Highest CVSS</th><th>Known exploited (KEV)</th><th>CVE ids</th></tr></thead>
 <tbody>
-{% for r in vulns.appendix_unverified.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} ({{ r.id }}){% endif %}</td><td>{{ r.port }} {{ r.product }}</td><td class="num">{{ r.count }}</td><td class="num">{{ r.max_cvss_label }}</td><td>{{ r.kev | join(", ") if r.kev else "none" }}</td><td>{{ r.cves | join(", ") }}</td></tr>
+{% for r in vulns.appendix_unverified.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} ({{ r.id }}){% endif %}</td><td>{{ r.port }} {{ r.product }}</td><td class="num">{{ r.count }}</td><td class="num">{{ r.max_cvss_label }}</td><td>{{ r.kev | join(", ") if r.kev else "none" }}</td><td class="mono">{{ r.cves | join(", ") }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if vulns.appendix_unverified.more %}<p class="quiet">… and {{ vulns.appendix_unverified.more }} more device and product rows.</p>{% endif %}
 </section>
 {% endif %}
 {% if vulns and vulns.appendix_ruled and vulns.appendix_ruled.rows %}
-<section id="annex-i">
-<h2 class="pb">{{ head("I", annex[8].title) }}</h2>
+<section id="annex-i" class="page">
+{{ parts.head("I", "Appendix I", annex[8].title) }}
 <p class="quiet">Other scanners report these; this distro's security data shows the installed package already carries the fix, so each is ruled out as a vulnerability on this host. One row per device and service, every CVE id listed, one line per release and fixed version that decided one of them.</p>
 <table class="grid">
 <thead><tr><th>Device</th><th>Port / product</th><th>Release</th><th>Fixed in</th><th>CVEs</th><th>CVE ids</th></tr></thead>
 <tbody>
-{% for r in vulns.appendix_ruled.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} ({{ r.id }}){% endif %}</td><td>{{ r.port }} {{ r.product }}</td><td>{% for f in r.ruled_out.fixed %}{{ f.release }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td>{% for f in r.ruled_out.fixed %}{{ f.fixed_version }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td class="num">{{ r.ruled_out.count }}</td><td>{{ r.ruled_out.cves | join(", ") }}</td></tr>
+{% for r in vulns.appendix_ruled.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} ({{ r.id }}){% endif %}</td><td>{{ r.port }} {{ r.product }}</td><td>{% for f in r.ruled_out.fixed %}{{ f.release }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td>{% for f in r.ruled_out.fixed %}{{ f.fixed_version }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td class="num">{{ r.ruled_out.count }}</td><td class="mono">{{ r.ruled_out.cves | join(", ") }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if vulns.appendix_ruled.more %}<p class="quiet">… and {{ vulns.appendix_ruled.more }} more device and service rows.</p>{% endif %}

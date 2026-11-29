@@ -99,7 +99,7 @@ def test_an_old_annex_pdf_never_outlives_a_failed_print(tmp_path, site, run_dir,
 
 
 def _section(page, letter):
-    i = page.index(f'<section id="annex-{letter.lower()}">')
+    i = page.index(f'<section id="annex-{letter.lower()}"')
     return page[i:page.index("</section>", i)]
 
 
@@ -115,3 +115,40 @@ def test_appendix_b_says_why_it_has_no_rows_and_the_index_agrees(tmp_path, site,
     assert says in b, b
     assert "<table" not in b
     assert [r["word"] for r in annex_index(ctx) if r["letter"] in "BGHI"] == [word] * 4
+
+
+def test_each_section_is_headed_once_by_its_letter_and_title(tmp_path, site):
+    """ui-3's report-parts.html head(): the letter tab, "Appendix X", the design's title as the headline."""
+    page = render_annex(build_context(plant(tmp_path), site, NOW))
+    for letter, title in report.ANNEX_SECTIONS[:6]:                     # A-F always print; G-I only with rows
+        assert page.count(f'<span class="tab">{letter}</span>Appendix {letter}</div><h1>{title}</h1>') == 1, letter
+
+
+def test_the_annex_is_in_the_v2_look_with_its_fonts_inlined_and_nothing_fetched(tmp_path, site):
+    page = render_annex(build_context(plant(tmp_path), site, NOW))
+    assert 'class="page cover"' in page and "TECHNICAL ANNEX" in page and "Page \" counter(page) \" of \" counter(pages)" in page
+    assert "url(data:font/woff2;base64," in page and "url(fonts/" not in page
+    assert not re.search(r'(?:src|href)="(?!data:)[^"#]', page)          # no external asset, no link, no script
+    assert "<script" not in page
+    assert '<td class="mono">192.0.2.5</td>' in page                     # addresses in mono (the design's copy-exactly rule)
+
+
+def test_a_run_with_cves_fills_b_and_its_groups_and_the_index_counts_them(tmp_path, site):
+    """test_report_tiers_html's fixture (every tier, one ruled-out group): B carries the device tables and the per-host view,
+    I the ruled-out group, and each index count is the rows its section holds, plus any it left out."""
+    import test_report_tiers_html as tt
+    from scanengine.report_vulns import vulns_context
+    import test_report_context as trc
+    ctx = trc.build_ctx(tmp_path, site)
+    ctx["vulns"] = vulns_context(tt.ROWS, tt.DEVICES, stage=None, ruled_out=[tt.RULED])
+    page, idx = render_annex(ctx), {r["letter"]: r for r in annex_index(ctx)}
+    b = _section(page, "B")
+    assert 'id="annex-b" class="page"' in page and "<h3>By device</h3>" in b and "<h3>CVEs by host</h3>" in b
+    assert tt.POSSIBLE_LINE in b and tt.RULED_LINE in b and '<td class="mono">CVE-2026-2001</td>' in b
+    v = ctx["vulns"]
+    assert idx["B"]["count"] == len(v["by_device"]["rows"]) + v["by_device"]["more"]
+    assert idx["I"]["count"] == len(v["appendix_ruled"]["rows"]) + v["appendix_ruled"]["more"] == 1
+    assert "CVE-2026-2006" in _section(page, "I")
+    assert idx["H"]["count"] == len(v["appendix_unverified"]["rows"]) + v["appendix_unverified"]["more"] == 1
+    assert "CVE-2026-2003" in _section(page, "H")         # the two possible CVEs, one device and product row
+    assert idx["G"]["count"] == 0 and idx["G"]["word"] is None and 'id="annex-g"' not in page   # no row: 0, no section

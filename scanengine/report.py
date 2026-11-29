@@ -1062,16 +1062,12 @@ def annex_index(ctx: dict) -> list[dict]:
 
 def render_annex(ctx: dict, theme: Theme | None = None) -> str:
     """The technical annex (annex.html): the same context as the main report, every table behind it, one standalone
-    printable page with the same stylesheets and the same escaping as `render_html`. No figure is counted here that the
+    printable page in the v2 look (`v2_css`, report-parts.html), with the same escaping as `render_html`. No figure is counted here that the
     context did not count; `annex_index` only adds up the rows the context holds."""
     names = {row["id"]: row["name"] for row in ctx["appendix_inventory"]}
-    extra = _ENV.get_template("report-extra.css").render(meta=ctx["meta"])
     return _ENV.get_template("report-annex.html").render(
-        ctx, names=names, extra_css=extra, annex=annex_index(ctx),
-        house_css=(TEMPLATES / "house.css").read_text(encoding="utf-8"),
-        theme=theme.name if theme else None,
-        theme_css=_theme_css(theme.name) if theme else "",
-        theme_logo=_logo_or_none(theme))
+        ctx, names=names, annex=annex_index(ctx), v2_css=v2_css(ctx["meta"], theme),
+        theme=theme.name if theme else None, theme_logo=_logo_or_none(theme))
 
 
 def _logo_or_none(theme: Theme | None) -> str | None:
