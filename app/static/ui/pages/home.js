@@ -210,15 +210,16 @@ export function mount(host, feed, ctx) {
 
   // ----- the columns -----
   // the numbers of the scan shown; a figure the scan did not check is a dash, never 0
-  // NEXT 220: the shown scan's columns say "so far" while it runs or while a hold is on it (its tools may still run)
-  const fromShown = () => (feed.state.phase.live ? 'the running scan, so far' : H() ? 'the scan shown on the dashboard, so far' : 'the scan shown on the dashboard');
+  // NEXT 220: the shown scan's columns say "so far" while it runs or while a Stop is out on it (its tools may still run; review 07db4d2c MUST-1: W(), not H(): a
+  // finished scan before the first slot read is not 'so far')
+  const fromShown = () => (feed.state.phase.live ? 'the running scan, so far' : W() ? 'the scan shown on the dashboard, so far' : 'the scan shown on the dashboard');
   // pen 29 Nov: under a hold (a Stop out, or the slot not read yet) the shown run's match figures are dashes, never final numbers
   function numbers() {
     const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = !H() && ctx.model.matchingRan(feed.state) && t.matches != null;
     const nc = H() && !W() ? `not shown while ${CHECKING_WHY}` : live ? 'not checked yet' : 'not checked in this scan';   // add80d62 SHOULD-1
     const s = sites.find((x) => x.site === ctx.site), runs = s ? finished(s) : [];
     const row = (label, n, sub, trend = '') => `<div class="hm-row"><div><b>${label}</b><small>${sub}</small></div><span class="hm-n${n == null ? ' hm-nc' : ''}">${n == null ? '—' : fmt(n)}</span><span class="hm-trend">${trend}</span></div>`;
-    return row('Devices', t.devices, t.devices == null ? nc : t.ports == null ? `open ports: ${nc}` : `${fmt(t.ports)} open ${pl(t.ports, 'port', 'ports')}${H() ? ' so far' : ''}`)
+    return row('Devices', t.devices, t.devices == null ? nc : t.ports == null ? `open ports: ${nc}` : `${fmt(t.ports)} open ${pl(t.ports, 'port', 'ports')}`)
       + row('Vulnerability matches', ran ? t.matches : null, ran ? `${allNc(t) ? 'likely, none confirmed yet' : 'confirmed or likely'} · ${fmt(t.unique)} different ${pl(t.unique, 'CVE', 'CVEs')}` : nc, ran && runs.length > 1 ? spark(ctx.site, runs) : '')   // a trend needs two finished scans
       + row('Known-exploited', ran ? t.kev : null, ran ? 'on the CISA KEV list' : nc)
       + row('Not confirmed', ran ? t.notConfirmed : null, ran ? 'of these matches: from the version a service shows' : nc);
@@ -268,7 +269,7 @@ export function mount(host, feed, ctx) {
     if (!planMod) return '<p class="quiet">Reading…</p>';
     if (!ctx.model.matchingRan(feed.state) && !feed.state.findings.length) return `<p class="steel">${feed.state.phase.live ? 'The scan has not checked for problems yet.' : 'This scan did not check for problems.'}</p>`;
     const all = planMod.buildPlan(feed, ctx.model), items = all.slice(0, 3);
-    if (!items.length) return '<p class="steel">Nothing to fix in this scan.</p>';
+    if (!items.length) return `<p class="steel">${W() ? 'Nothing to fix so far.' : 'Nothing to fix in this scan.'}</p>`;   // review 07db4d2c NIT-2
     return `<ol class="hm-att">${items.map((x, i) => `<li><span class="hm-rank">${i + 1}</span><div><b>${esc(x.title || x.text)}</b><div class="hm-tags">${ctx.ui.sevMark(x.level, LEVEL_WORD[x.level] || 'No score')}${x.kev ? ctx.ui.kevTag() : ''}${x.sure ? '' : '<span class="conf">not confirmed</span>'}</div></div><span class="hm-reach">${fmt(x.devs.size)} ${pl(x.devs.size, 'device', 'devices')}</span></li>`).join('')}</ol>
       ${ctx.model.matchingRan(feed.state) || feed.state.phase.live ? `<p class="hm-all"><b>All ${fmt(all.length)} ${pl(all.length, 'fix', 'fixes')}</b> <span class="quiet">ranked on the whole plan</span></p>`
         : `<p class="hm-all"><b>All ${fmt(all.length)} ${pl(all.length, 'fix', 'fixes')}</b> reach ${fmt(new Set(all.flatMap((x) => [...x.devs.keys()])).size)} of ${fmt(ctx.model.totals(feed.state).devices)} ${pl(ctx.model.totals(feed.state).devices, 'device', 'devices')}. <span class="quiet">Only findings are ranked: known vulnerabilities were not checked in this scan.</span></p>`}`;

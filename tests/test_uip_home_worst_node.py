@@ -147,10 +147,12 @@ def test_spark_held_before_the_first_slot_read_the_numbers_say_the_console_is_ch
 
 
 def test_next220_under_a_hold_the_shown_scans_columns_say_so_far():
-    """NEXT 220 (critical-reviewer add80d62 NIT-2/3): under a hold (a Stop out, or the slot not read yet) the Fix first and The
-    numbers from-lines and the Devices row's ports say "so far", as the lede does (the scan's tools may still run)."""
+    """NEXT 220 (critical-reviewer add80d62 NIT-2/3): while a Stop is out (W(); review 07db4d2c MUST-1: not in
+    the checking state) the Fix first and The numbers from-lines say "so far", as the lede does (the scan's tools may still run)."""
     home = (UI / "pages" / "home.js").read_text()
-    assert ("const fromShown = () => (feed.state.phase.live ? 'the running scan, so far' : H() ? 'the scan shown on the dashboard, so far' "
+    assert ("const fromShown = () => (feed.state.phase.live ? 'the running scan, so far' : W() ? 'the scan shown on the dashboard, so far' "
             ": 'the scan shown on the dashboard');") in home
     assert home.count("${fromShown()}</p>") == 2 and "'the running scan, so far' : 'the scan shown on the dashboard'}</p>" not in home
-    assert "`${fmt(t.ports)} open ${pl(t.ports, 'port', 'ports')}${H() ? ' so far' : ''}`" in home
+    assert "' so far' : ''}`" not in home          # review 07db4d2c NIT-1: the column's from-line says it once
+    assert "${W() ? 'Nothing to fix so far.' : 'Nothing to fix in this scan.'}" in home   # NIT-2
+    assert "H() ? 'the scan shown" not in home     # MUST-1: not while only checking (a finished scan before the first slot read)
