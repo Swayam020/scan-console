@@ -13,8 +13,8 @@ LIVE, MAP = (UI / "dash/atlas/main.js").read_text(), (UI / "pages/map.js").read_
 
 
 def test_f1_home_card_holds():
-    assert "const nc = held(s, latest) ? 'not checked yet' : 'not checked in this scan';" in HOME
-    assert "const bar = !ok ? `<span class=\"hm-bar nc\" title=\"${held(s, latest) ? 'Not checked yet' : 'Not checked in this scan'}\"></span>`" in HOME
+    # follow-up (pen 30 Nov): the card's words are pinned in test_held_words_followups_static (kind: checking / held / none)
+    assert "const nc = kind === 'checking' ? `not shown while ${CHECKING_WHY}` : kind ? 'not checked yet' : 'not checked in this scan';" in HOME
     assert "${levels ? `<br>${esc(levels)}` : ok ? '' : `<br>${nc}`}" in HOME
     assert '<span class="hm-bar nc" title="Not checked in this scan">' not in HOME and "'<br>not checked in this scan'" not in HOME
 
@@ -83,4 +83,4 @@ def test_should1_the_other_pages_hold_too():
     assert "devices == null ? (he?.() ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.')" in vulns
     assert "(st.phase.live || held() ? 'devices: not checked yet' : 'devices: not checked in this scan')" in settings
     assert "const held = () => Boolean(ctx?.stopFailed?.() || ctx?.stopping?.() || (typeof ctx?.slotRead === 'function' && !ctx.slotRead()));" in settings
-    assert "'|' + held();" in settings and "const holdTick = setInterval(tick, 1000);" in settings and "clearInterval(holdTick);" in settings
+    assert "'|' + held();" in settings and "stopChanged() { last = ''; render(); }" in settings   # follow-up: no timer

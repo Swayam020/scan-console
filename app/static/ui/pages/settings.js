@@ -137,6 +137,6 @@ export function mount(host, feed, ctx) {
   const tick = () => { if (timer) return; timer = setTimeout(() => { timer = 0; const s = sig(); if (s !== last) { last = s; render(); } }, 250); };
   const offs = ['reset', 'device'].map((ev) => feed.on(ev, ev === 'reset' ? () => { last = sig(); render(); } : tick));
   last = sig(); render();
-  const holdTick = setInterval(tick, 1000);   // F3: the tile's held words follow the Stop and the first slot read (sig carries held())
-  return { destroy() { clearInterval(holdTick); offs.forEach((o) => o()); clearTimeout(timer); host.removeEventListener('click', onClick); link.remove(); } };
+  // F3 follow-up (pen 30 Nov): the frame's stopSignal calls stopChanged() on a Stop or slot change: the tile's held words follow it
+  return { stopChanged() { last = ''; render(); }, destroy() { offs.forEach((o) => o()); clearTimeout(timer); host.removeEventListener('click', onClick); link.remove(); } };
 }

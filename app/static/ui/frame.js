@@ -545,9 +545,12 @@ const inlineActs = () => (heldWords(PAGE_CTX) ? '' : '<button class="btn small" 
 // the inline Vulnerabilities CSV offer: none on LAN, none while held (frame held b, review S1: redrawn with the cells below)
 const inlineCsv = () => (LAN || heldWords(PAGE_CTX) ? '' : '<button class="btn small" data-soon="Exports every match as a CSV file (the console has this today).">Download CSV</button>');
 // a slot answer or a Stop change redraws the inline pages' held cells (drawn once, at render): the Reports row and the CSV offer
+// F3 follow-up (pen 30 Nov): the inline Devices page's head (the fallback when its module fails) follows a stop change (redrawInline)
+const devHead = () => (totals(feed.state).devices == null && !feed.state.phase.live ? (heldNow() ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : `${fmt(totals(feed.state).devices)} ${model.pl(totals(feed.state).devices, 'device', 'devices')} found. Select one to see every known vulnerability on it.`);
 const redrawInline = () => { for (const td of document.querySelectorAll('[data-inline-result]')) td.innerHTML = inlineResult();
   for (const td of document.querySelectorAll('[data-inline-acts]')) td.innerHTML = inlineActs();
-  for (const el of document.querySelectorAll('[data-inline-csv]')) el.innerHTML = inlineCsv(); };
+  for (const el of document.querySelectorAll('[data-inline-csv]')) el.innerHTML = inlineCsv();
+  for (const el of document.querySelectorAll('[data-inline-devhead]')) el.innerHTML = devHead(); };
 const PAGE_MODS = ['home', 'history', 'map', 'devices', 'vulns', 'fix', 'patching', 'monitoring', 'changes', 'reports', 'services', 'settings', 'scope'];
 const PAGES = {
   home: () => '<div class="page"></div>',                    // drawn by pages/home.js
@@ -566,7 +569,7 @@ const PAGES = {
     <div class="live-more">${totalsBlock()}<section class="panel ledger" id="ledger" data-testid="device-ledger" aria-label="Devices and their known vulnerabilities"></section>
       <section class="panel" data-testid="fix-first"><div class="panel-h"><h2>Fix first</h2><a href="#/fix" style="font-size:var(--fs-sm)">The whole plan</a></div><div class="panel-b"><ol class="fix" id="fixlist"></ol></div></section>${coverageHTML()}</div></div>`,
   devices: () => { const ds = feed.devices(); const counts = Object.fromEntries(CLASSES.map((c) => [c.id, ds.filter((v) => classOf(v) === c.id).length]));
-    return `<div class="page">${totalsBlock()}${head('Devices', totals(feed.state).devices == null && !feed.state.phase.live ? (heldNow() ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : `${fmt(totals(feed.state).devices)} ${model.pl(totals(feed.state).devices, 'device', 'devices')} found. Select one to see every known vulnerability on it.`, '<span class="refresh" id="refresh"><span class="live-dot"></span>New results <button class="btn small" id="refresh-btn">Show them</button></span>')}
+    return `<div class="page">${totalsBlock()}${head('Devices', `<span data-inline-devhead>${devHead()}</span>`, '<span class="refresh" id="refresh"><span class="live-dot"></span>New results <button class="btn small" id="refresh-btn">Show them</button></span>')}
       <div class="toolbar"><input class="search" id="q" placeholder="Search a name, an address or a CVE id" aria-label="Search devices">
         <button class="filter" data-f="all" aria-pressed="true">All<span class="c">${ds.length}</span></button>
         ${CLASSES.filter((c) => counts[c.id]).map((c) => `<button class="filter" data-f="${c.id}" aria-pressed="false">${c.label}<span class="c">${counts[c.id]}</span></button>`).join('')}
