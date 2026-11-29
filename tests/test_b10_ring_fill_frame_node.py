@@ -115,4 +115,16 @@ def test_turned_views_are_framed_and_follow_the_ring_and_names_keep_by_their_rin
 def test_a_lone_group_name_sits_inside_its_ring_so_the_subnet_keeps_the_ring_top():
     # pen (b10, mid-1920 top): one group mid-scan: its name inside its own ring, the subnet centred alone on the network ring's line
     assert "solo: q.groups.length === 1," in JS and "if (V && FIELD && d.poly && d.solo) {" in JS
-    assert "const dot = e.dataset.in ? null : hit(box(x, y, w, h), dots, 2);" in JS
+    assert "const dot = hit(box(x, y, w, h), dots, 2);" in JS and "e.dataset.in ?" not in JS   # and still steps off a light (review SHOULD 2)
+
+
+@sts.needs_node
+def test_a_lone_group_name_inside_its_ring_scales_with_the_ring_and_steps_out_of_a_tiny_one():
+    # pen (b10 review SHOULD 1/2): the offset follows the projected ring's height; under ~90 px the name keeps its old spot over the ring
+    src = f"""(async () => {{ const m = await import({json.dumps(SCENE.as_uri())});
+console.log(JSON.stringify([[100, 160], [100, 189], [100, 200], [100, 220], [100, 400]].map(([t, b]) => m.soloNameY(t, b)))); }})();"""
+    one, edge, low, low2, big = _node(src)
+    assert one is None and edge is None                                   # one device: a ring ~60 px tall, the name stays over it
+    assert low == 100 + 40 and low2 == 100 + 48                           # Low's squashed ring: 0.4 of its height, at most 48
+    assert big == 100 + 48                                                # a full ring: the fixed 48 px below its top
+    assert "const yo = ys.length ? soloNameY(toHost(0, Math.min(...ys))[1], toHost(0, Math.max(...ys))[1]) : null;" in JS
