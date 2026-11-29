@@ -148,6 +148,7 @@ OK = {"word": "checked"}
     ("discover", "done", {"devices": GONE}, True, True, True, "no result", "wait"),          # interrupted, no inventory.json
     ("discover", "done", {"devices": BAD}, False, False, False, "not read yet", "wait"),     # live, a half-written file (NOT_YET): review 34ca2095 S2/NIT 4
     ("discover", "done", {"devices": BAD}, True, True, True, "no result", "wait"),           # the same once ended
+    ("discover", "done", {"devices": GONE}, False, False, False, "no result", "wait"),      # live, file gone: never "not read yet" (review 17af4714 NIT 2)
     ("versions", "partial", {"services": BAD}, True, True, True, "no result", "wait"),
     ("wazuh", "done", {"agent": GONE}, True, True, True, "no result", "wait"),
     ("analyse", "done", {"findings": BAD}, True, True, True, "no result", "wait"),
@@ -156,7 +157,7 @@ OK = {"word": "checked"}
     ("discover", "stopped", {"devices": GONE}, True, True, True, "stopped", "wait"),           # not a done step: its own word
     ("vulns", "done", {"vulns": {"word": "not checked in this scan", "reason": "x"}}, True, True, False, "no result", "wait"),  # the old rule kept
     ("vulns", "done", {"vulns": OK}, True, True, True, "done in 0:14", "done"),
-], ids=["interrupted-no-inventory", "live-unreadable", "ended-unreadable", "versions-partial-unreadable", "wazuh-missing", "analyse-unreadable",
+], ids=["interrupted-no-inventory", "live-unreadable", "ended-unreadable", "live-missing", "versions-partial-unreadable", "wazuh-missing", "analyse-unreadable",
         "file-there", "other-area-missing", "stopped-own-word", "vulns-rule-kept", "vulns-checked"])
 def test_review_s1_a_step_whose_file_is_missing_reads_no_result_not_done(tmp_path, name, state, coverage, ended, mdone, mran, want, k):
     out = co._node(tmp_path, STRIP2, _strip2_src(), json.dumps({"name": name, "state": state, "coverage": coverage, "ended": ended,
@@ -205,4 +206,7 @@ def test_review_s2_a_possible_only_device_is_never_counted_or_filtered_as_nothin
     assert "possible: 'Possible matches: check first'" in js                                   # the map's words (b9 S5)
     css = (UI / "pages" / "devices.css").read_text()                                            # review 34ca2095 SHOULD 1: its own shape
     assert ".pg-devices .sev.possible::before { box-sizing: border-box; border-radius: 2.5px; background: transparent; box-shadow: none; border: 1.5px dashed currentColor; }" in css
-    assert "dashed" not in (UI / "css" / "app.css").read_text().split(".sev.none")[1].split("}")[0]   # "Nothing found" keeps its solid edge
+    app = (UI / "css" / "app.css").read_text()                                                  # "Nothing found" keeps its solid edge (review 17af4714 NIT 1)
+    assert ".sev.none::before { border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }" in app
+    assert ".sev.none::before { border-radius: 2.5px; }" in app
+    assert not [ln for ln in app.splitlines() if ".sev.none" in ln and "dashed" in ln]
