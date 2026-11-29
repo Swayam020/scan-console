@@ -80,8 +80,9 @@ def test_the_preview_writes_only_what_the_page_has():
     pv = _fn(rp, "function preview(live, lan, state) {", "\n  }\n")
     # SAFETY item 4 #27: Authorisation = the feed's free-run sentence (Settings' rule), "Not read" otherwise, a bar only while live
     assert "mv('Authorisation', auth, 'rp-sh-wrap')" in pv and "mv('Run window', win, 'rp-sh-wrap')" in pv and "mv('Report generated', gb(110))" in pv
-    assert "const free = !(feed.meta.engagement || {}).id && feed.meta.authorisation ? feed.meta.authorisation : null;" in pv
-    assert "const auth = live ? gb(120) : free ? esc(free.sentence) : '<span class=\"muted\">Not read</span>';" in pv
+    assert "const eng = feed.meta.engagement || {}, engRead = !!(eng.id && eng.from);" in pv          # final review N1
+    assert "const free = !eng.id && feed.meta.authorisation ? feed.meta.authorisation : null;" in pv
+    assert "const auth = live || engRead ? gb(120) : free ? esc(free.sentence) : '<span class=\"muted\">Not read</span>';" in pv
     assert "${gb(96)} · site ${esc(ctx.site)}" in pv                                     # the report's own organisation name is not in the feed
     assert "[gb(34), 'High and critical findings'], [gb(34), 'Findings, all severities']" in pv
     assert '"title": "Internal Network Scan"' in (REPO / "scanengine" / "report.py").read_text()   # the engine's fixed title

@@ -3,7 +3,7 @@
   from the site list) only the shown run was held, and the list's newest, runs[0], read its end word ("Finished") before the first
   slot read said whether a Stop was out. Loopback now holds runs[0] whatever the list holds (and the unlisted shown run too).
 - #27: page 1's preview shows the authorisation the feed carries for a free run (feedview.free_authorisation, as Settings reads
-  it), "Not read" for an engagement run or a missing record, never a sentence from anywhere else.
+  it), a grey bar for an engagement run (final review N1), "Not read" for an unreadable engagement or a missing record, never a sentence from anywhere else.
 The real pages/reports.js, pages/unconfirmed.js and catalog.js run in node; net.js, feed.js and the slot read are stubs."""
 import json
 import subprocess
@@ -44,7 +44,8 @@ const host = { innerHTML: '', classList: { add() {}, remove() {} }, querySelecto
 const settle = async () => { for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r)); tick && tick(); };
 const word = (id) => { const row = root2.innerHTML.split('<tr').find((t) => t.includes(`run=${id}#`)) || ''; return text((row.split('<td>')[2] || '').split('</td>')[0]); };
 const auth = () => { const m = root2.innerHTML.match(/<span>Authorisation<\/span><b[^>]*>(.*?)<\/b><\/div>/s); return m ? text(m[1]) : null; };
-const look = () => ({ r1: word('r1'), r2: word('r2'), auth: auth(), make: root2.innerHTML.includes('data-make-report') });
+const bar = () => { const m = root2.innerHTML.match(/<span>Authorisation<\/span><b[^>]*>(.*?)<\/b><\/div>/s); return !!m && m[1].includes('rp-gb'); };
+const look = () => ({ r1: word('r1'), r2: word('r2'), auth: auth(), bar: bar(), make: root2.innerHTML.includes('data-make-report') });
 const out = {};
 const page = mount(host, feed, ctx);
 await settle();
@@ -109,7 +110,27 @@ def test_lan_is_unchanged_its_rows_read_their_words_and_the_preview_not_read(tmp
 
 
 @needs_node
-@pytest.mark.parametrize("case", [{}, {"engagement": {"id": "E1", "from": "x"}}], ids=["no-record", "engagement-run"])
+@pytest.mark.parametrize("case", [{}, {"engagement": {"id": "E1"}}], ids=["no-record", "engagement-unreadable"])
 def test_27_the_preview_reads_not_read_without_a_free_record(tmp_path, case):
+    """An engagement id with no window (feedview: the engagement file could not be read) stays "Not read" (fail closed)."""
     a = {"sentence": SENTENCE, "free_run_hours": 4, "cidr": "192.0.2.0/24", "acknowledged": "192.0.2.0/24"} if case else None
-    assert run_reports(tmp_path, runId="r1", auth=a, **case)["after"]["auth"] == "Not read"
+    out = run_reports(tmp_path, runId="r1", auth=a, **case)["after"]
+    assert out["auth"] == "Not read" and out["bar"] is False
+
+
+@needs_node
+@pytest.mark.parametrize("auth", [None, "free"], ids=["no-free-record", "stray-free-record"])
+def test_n1_an_engagement_runs_preview_is_a_grey_bar_never_not_read(tmp_path, auth):
+    """final review N1: a read engagement (id + window) authorises the run; the report cover prints it from its own record, which
+    this page does not hold: a grey bar, no words, and never the free-run sentence even if one were carried."""
+    a = {"sentence": SENTENCE, "free_run_hours": 4, "cidr": "192.0.2.0/24", "acknowledged": "192.0.2.0/24"} if auth else None
+    out = run_reports(tmp_path, runId="r1", auth=a, engagement={"id": "E1", "from": "x"})["after"]
+    assert out["bar"] is True and out["auth"] == ""
+
+
+@needs_node
+def test_n1_lan_view_of_an_engagement_run_is_a_grey_bar(tmp_path):
+    """review cfd24308 NIT N2: the LAN feed carries engagement id/from/to (LAN_TOP, LAN_ENGAGEMENT), so the client view of a read
+    engagement run shows the same wordless bar (LAN Settings already shows that window); nothing new reaches the client view."""
+    out = run_reports(tmp_path, runId="r1", lan=True, engagement={"id": "E1", "from": "x"})["after"]
+    assert out["bar"] is True and out["auth"] == ""
