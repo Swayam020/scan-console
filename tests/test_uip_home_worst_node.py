@@ -154,5 +154,5 @@ def test_next220_under_a_hold_the_shown_scans_columns_say_so_far():
             ": 'the scan shown on the dashboard');") in home
     assert home.count("${fromShown()}</p>") == 2 and "'the running scan, so far' : 'the scan shown on the dashboard'}</p>" not in home
     assert "' so far' : ''}`" not in home          # review 07db4d2c NIT-1: the column's from-line says it once
-    assert "${W() || feed.state.phase.live ? 'Nothing to fix so far.' : SHORT.includes(feed.state.run.state) ? 'Nothing to fix was found in what was checked.' : 'Nothing to fix in this scan.'}" in home   # NEXT 238   # NIT-2; NEXT 225: live too
+    assert "${soFar ? 'Nothing to fix so far.' : SHORT.includes(feed.state.run.state) ? 'Nothing to fix was found in what was checked.' : 'Nothing to fix in this scan.'}" in home   # NEXT 238   # NIT-2; NEXT 225: live too
     assert "H() ? 'the scan shown" not in home     # MUST-1: not while only checking (a finished scan before the first slot read)

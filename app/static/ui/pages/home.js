@@ -185,7 +185,9 @@ export function mount(host, feed, ctx) {
         : `${soFar ? 'No device has been checked for problems yet' : 'No device was checked for problems'}; ${leftWords}`;   // NEXT 232 follow-up
   };
   function headline() {
-    const live = feed.state.phase.live, ran = ctx.model.matchingRan(feed.state);
+    // NEXT 232 review N3: before the first slot read (checking(), the band says "Checking…") the head holds a finished scan's
+    // words as the other heads do (r7 MUST-1): the so-far forms, as while the scan runs
+    const live = feed.state.phase.live || checking(), ran = ctx.model.matchingRan(feed.state);
     if (feed.state.run.state === 'idle') return '<h1 class="hm-h">No scan to show yet.</h1>';
     if (W()) return `<h1 class="hm-h">${esc(W().head.slice(0, 9))}${hl(`${W().head.slice(9)}.`)}</h1>`;   // "The scan " + the Stop's words
     if (!planMod) return '<h1 class="hm-h">Reading the plan…</h1>';
@@ -300,11 +302,13 @@ export function mount(host, feed, ctx) {
   // the first three steps of the one plan (plan.js): a rank number, never a tick box (no fix is tracked here)
   function attention() {
     if (!planMod) return '<p class="quiet">Reading…</p>';
-    if (!ctx.model.matchingRan(feed.state) && !feed.state.findings.length) return `<p class="steel">${feed.state.phase.live ? 'The scan has not checked for problems yet.' : 'This scan did not check for problems.'}</p>`;
+    // NEXT 232 review N3: a Stop out or failed, or the slot not read yet, holds a finished scan's words, as the head does
+    const soFar = Boolean(W()) || feed.state.phase.live || checking();
+    if (!ctx.model.matchingRan(feed.state) && !feed.state.findings.length) return `<p class="steel">${soFar ? 'The scan has not checked for problems yet.' : 'This scan did not check for problems.'}</p>`;
     const all = planMod.buildPlan(feed, ctx.model), items = all.slice(0, 3);
-    if (!items.length && nothingLeft(W() || feed.state.phase.live)) return `<p class="steel">${esc(nothingLeft(W() || feed.state.phase.live))}</p>`;   // item 11
+    if (!items.length && nothingLeft(soFar)) return `<p class="steel">${esc(nothingLeft(soFar))}</p>`;   // item 11
     // NEXT 238: a scan that ended short says the head's own words, never "in this scan" as if all of it ran
-    if (!items.length) return `<p class="steel">${W() || feed.state.phase.live ? 'Nothing to fix so far.' : SHORT.includes(feed.state.run.state) ? 'Nothing to fix was found in what was checked.' : 'Nothing to fix in this scan.'}</p>`;   // review 07db4d2c NIT-2; NEXT 225: live too, as the head
+    if (!items.length) return `<p class="steel">${soFar ? 'Nothing to fix so far.' : SHORT.includes(feed.state.run.state) ? 'Nothing to fix was found in what was checked.' : 'Nothing to fix in this scan.'}</p>`;   // review 07db4d2c NIT-2; NEXT 225: live too, as the head
     return `<ol class="hm-att">${items.map((x, i) => `<li><span class="hm-rank">${i + 1}</span><div><b>${esc(x.title || x.text)}</b><div class="hm-tags">${ctx.ui.sevMark(x.level, LEVEL_WORD[x.level] || 'No score')}${x.kev ? ctx.ui.kevTag() : ''}${x.sure ? '' : '<span class="conf">not confirmed</span>'}</div></div><span class="hm-reach">${fmt(x.devs.size)} ${pl(x.devs.size, 'device', 'devices')}</span></li>`).join('')}</ol>
       ${ctx.model.matchingRan(feed.state) || feed.state.phase.live ? `<p class="hm-all"><b>All ${fmt(all.length)} ${pl(all.length, 'fix', 'fixes')}</b> <span class="quiet">ranked on the whole plan</span></p>`
         : `<p class="hm-all"><b>All ${fmt(all.length)} ${pl(all.length, 'fix', 'fixes')}</b> reach ${fmt(new Set(all.flatMap((x) => [...x.devs.keys()])).size)} of ${fmt(ctx.model.totals(feed.state).devices)} ${pl(ctx.model.totals(feed.state).devices, 'device', 'devices')}. <span class="quiet">Only findings are ranked: known vulnerabilities were not checked in this scan.</span></p>`}`;

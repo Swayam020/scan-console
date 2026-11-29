@@ -49,15 +49,20 @@ def test_bar_share_reads_the_one_rule():
     assert "deviceStatus(v, state) === 'not-checked' && deviceMark(v).level === 'none'" not in model
 
 
+_SLOT = "failed: false, stopping"
+
+
 @needs_node
 @pytest.mark.parametrize("kw, want", [
     (dict(ends=["stopped"]), "No device was checked for problems; 2 fragile devices were left alone."),
     (dict(ends=["done"], live=True), "No device has been checked for problems yet; 2 fragile devices were left alone."),
     (dict(ends=["done"], stopping=True), "No device has been checked for problems yet; 2 fragile devices were left alone."),
-], ids=["ended", "live", "stop-out"])
+    (dict(ends=["done"], slotFailed=True), "No device has been checked for problems yet; 2 fragile devices were left alone."),   # review S1
+], ids=["ended", "live", "stop-out", "stop-failed"])
 def test_home_all_left_alone_says_yet_while_live_or_a_stop_is_out(tmp_path, monkeypatch, kw, want):
-    monkeypatch.setattr(co, "HEAD", n232._REAL)
+    assert n232._REAL.count(_SLOT) == 1
+    monkeypatch.setattr(co, "HEAD", n232._REAL.replace(_SLOT, "failed: Boolean(c.slotFailed), stopping"))   # review S1: a Stop that failed
     out = co._h1(tmp_path, **{"frag": [True, True], "noMatch": True, "findings": n232.INFO, **kw})
     assert out["att"] == want, out
-    if not kw.get("stopping"):
+    if not (kw.get("stopping") or kw.get("slotFailed")):
         assert out["h1"] == want, out          # under a Stop the head says the Stop's own words
