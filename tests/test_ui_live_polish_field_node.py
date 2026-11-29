@@ -4,7 +4,7 @@
 (2) The plane jumped: the zones were re-laid from the cards' live heights on every repaint (the step card's words change its
     height), and going from one zone to four re-formed the whole picture. Live's field (scene.js fieldPlan) keeps one cell size for
     the same devices however they are grouped, its card boxes never shrink while the host keeps its size (stickBoxes), and a
-    device moving to a new place glides (EASE_MS).
+    device moving to a new place glides (FIELD_EASE_MS, Live only).
 (3) At the end the devices sat small and scattered with their names far away: one dense block in the middle of the free scene,
     each zone's name just over its own zone.
 Plus the 2D twin's NaN circles on a tiny first paint (ui-3's hunt): every size is clamped and a dot with no real place is left out.
@@ -107,7 +107,8 @@ def test_item2_live_uses_the_field_with_sticky_boxes_and_a_longer_glide():
     assert "if (opt.plane) return FIELD ? layoutField(nets) : layoutPlane(nets);" in js
     lay = js[js.index("  function layoutField(nets) {"):js.index("  function sync() {")]
     assert "stK = stickBoxes(stK, " in lay and "stF = stickBoxes(stF, " in lay and "fieldPlan(" in lay
-    assert "EASE_MS = 1100" in js
+    assert "EASE_MS = 700, FIELD_EASE_MS = 1100," in js                                 # review SHOULD 1: the map keeps 700 ms
+    assert "(now - r.t0) / (FIELD ? FIELD_EASE_MS : EASE_MS)" in js
 
 
 def test_item3_a_zones_name_sits_just_over_its_zone():

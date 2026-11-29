@@ -44,8 +44,8 @@ const NEAR = 40;                                              // nearer than NEA
 // feat/ui-live3 (Swayam 29 Nov: "it is very jittery"): frames on every display refresh, so motion never alternates 2 and 3 refreshes a
 // frame (24 a second on a 60 Hz screen did); a machine whose paint takes over SLOW_MS on average gets an even 30 a second (every
 // second refresh), back to every refresh under FAST_MS. EASE_MS: a device moving to a new place glides; DROP_MS: a new one drops in
-const SLOW_MS = 9, FAST_MS = 6, HALF_MS = 1000 / 30, EASE_MS = 1100, DROP_MS = 650, FADE_MS = 450;
-// EASE_MS 1100 (feat/ui-live-polish item 2): a zone growing or a device moving to its type's zone glides slowly enough to follow
+const SLOW_MS = 9, FAST_MS = 6, HALF_MS = 1000 / 30, EASE_MS = 700, FIELD_EASE_MS = 1100, DROP_MS = 650, FADE_MS = 450;
+// FIELD_EASE_MS (feat/ui-live-polish item 2, Live only; review SHOULD 1: the map keeps 700): a zone growing or a device moving to its type's zone glides slowly enough to follow
 const ease = (p) => 1 - (1 - Math.min(1, Math.max(0, p))) ** 3;   // ease-out cubic
 // Live's home (A Neighbourhoods, pen ruling 28 Nov, toward frame A that Swayam picked): looking down a little more than the frame's
 // own view, so a pool's lights read apart; the map and Internet-facing keep the frame's view (no camera: prj0 exactly)
@@ -512,7 +512,7 @@ export function createScene(root, feed, ctx, opt) {
   }
   // where a device is drawn now: gliding from where it was to its new place over EASE_MS (only while the scene moves at all)
   function at(r, now) {
-    const p = r.t0 ? (now - r.t0) / EASE_MS : 1;
+    const p = r.t0 ? (now - r.t0) / (FIELD ? FIELD_EASE_MS : EASE_MS) : 1;
     if (p >= 1) return [r.x, r.z];
     const e = ease(p);
     return [r.fx + (r.x - r.fx) * e, r.fz + (r.z - r.fz) * e];
@@ -753,7 +753,7 @@ export function createScene(root, feed, ctx, opt) {
     const F = opt.plane ? (x, z) => { const p = prj0(x, z); return [ox + p[0] * sc, oy + p[1] * sc]; } : (x, z) => [x, z];
     const x0 = opt.plane ? Math.min(...dists.map((d) => d.xl)) : Math.min(...dists.map((d) => d.cx - d.rx)), x1 = opt.plane ? Math.max(...dists.map((d) => d.xr)) : Math.max(...dists.map((d) => d.cx + d.rx));
     const z0 = opt.plane ? Math.min(...dists.map((d) => d.top)) - 20 : Math.min(...dists.map((d) => d.cz - d.rz)), z1 = opt.plane ? Math.max(...dists.map((d) => d.bot)) + 20 : Math.max(...dists.map((d) => d.cz + d.rz));
-    const k = Math.min(240 / Math.max(1, x1 - x0), 124 / Math.max(1, z1 - z0)), dx = (268 - (x1 - x0) * k) / 2, dz = 14 + (130 - (z1 - z0) * k) / 2;   // ui-3's hunt: clamped
+    const k = Number.isFinite(x1 - x0) && Number.isFinite(z1 - z0) ? Math.min(240 / Math.max(1, x1 - x0), 124 / Math.max(1, z1 - z0)) : 1, dx = (268 - (x1 - x0) * k) / 2, dz = 14 + (130 - (z1 - z0) * k) / 2;   // ui-3's hunt: clamped
     const X0 = (x) => (dx + (x - x0) * k).toFixed(1), Y0 = (z) => (dz + (z - z0) * k).toFixed(1), isLive = feed.state.phase.live;
     const PX = (x, z) => X0(F(x, z)[0]), PY = (x, z) => Y0(F(x, z)[1]), X = (x) => X0(x), Y = (z) => Y0(z);
     const rb = opt.plane && ringF != null ? ringBox() : null;
