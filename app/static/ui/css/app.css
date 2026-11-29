@@ -163,6 +163,10 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .drawer-h h2 { font-size: 1.35rem; }
 .drawer-b { overflow-y: auto; padding: var(--s4) var(--s5) var(--s6); }
 .drawer-b h3 { font-size: var(--fs-md); margin: var(--s5) 0 var(--s2); }
+/* Swayam 29 Nov (real scan): the port and the service read on one line ("22", "http", never "2/2", "htt/p"); the product
+   takes the rest of the row and wraps instead */
+.dw-ports td:nth-child(-n+2) { white-space: nowrap; width: 1%; }
+.dw-ports td:nth-child(3) { overflow-wrap: anywhere; }
 .kv { display: grid; grid-template-columns: 130px 1fr; gap: 6px var(--s3); font-size: var(--fs-sm); }
 .kv dt { color: var(--faint); } .kv dd { margin: 0; }
 .cve-list { list-style: none; margin: 0; padding: 0; }

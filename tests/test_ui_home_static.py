@@ -90,3 +90,13 @@ def test_visible_product_name_is_securewatch_scan_ui_only():
     assert "SecureWatch Scan" in (REPO / "app/security.py").read_text()
     for t in (REPO / "app/templates").glob("*.html"):
         assert "Scan console" not in t.read_text() and "Scan Console" not in t.read_text(), t.name
+
+
+def test_drawer_ports_table_keeps_port_and_service_on_one_line():
+    """Swayam 29 Nov (real scan, 2-drawer-ports-wrap): the drawer's ports table wrapped "22" to "2/2" and "http" to "htt/p" next
+    to a long product; port + service never wrap and take only their width, the product wraps."""
+    frame = (REPO / "app/static/ui/frame.js").read_text()
+    assert '<table class="t dw-ports"><tbody>' in frame
+    css = (REPO / "app/static/ui/css/app.css").read_text()
+    assert ".dw-ports td:nth-child(-n+2) { white-space: nowrap; width: 1%; }" in css
+    assert ".dw-ports td:nth-child(3) { overflow-wrap: anywhere; }" in css
