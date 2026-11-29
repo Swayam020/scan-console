@@ -144,3 +144,13 @@ def test_spark_held_before_the_first_slot_read_the_numbers_say_the_console_is_ch
     assert "const nc = H() && !W() ? `not shown while ${CHECKING_WHY}` : live ? 'not checked yet' : 'not checked in this scan';" in nums
     assert "import { CHECKING_WHY } from './unconfirmed.js';" in home
     assert "the one finished scan so far" not in home and "`Matches in one scan shown: ${pts[0]}`" in home
+
+
+def test_next220_under_a_hold_the_shown_scans_columns_say_so_far():
+    """NEXT 220 (critical-reviewer add80d62 NIT-2/3): under a hold (a Stop out, or the slot not read yet) the Fix first and The
+    numbers from-lines and the Devices row's ports say "so far", as the lede does (the scan's tools may still run)."""
+    home = (UI / "pages" / "home.js").read_text()
+    assert ("const fromShown = () => (feed.state.phase.live ? 'the running scan, so far' : H() ? 'the scan shown on the dashboard, so far' "
+            ": 'the scan shown on the dashboard');") in home
+    assert home.count("${fromShown()}</p>") == 2 and "'the running scan, so far' : 'the scan shown on the dashboard'}</p>" not in home
+    assert "`${fmt(t.ports)} open ${pl(t.ports, 'port', 'ports')}${H() ? ' so far' : ''}`" in home

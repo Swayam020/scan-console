@@ -210,13 +210,15 @@ export function mount(host, feed, ctx) {
 
   // ----- the columns -----
   // the numbers of the scan shown; a figure the scan did not check is a dash, never 0
+  // NEXT 220: the shown scan's columns say "so far" while it runs or while a hold is on it (its tools may still run)
+  const fromShown = () => (feed.state.phase.live ? 'the running scan, so far' : H() ? 'the scan shown on the dashboard, so far' : 'the scan shown on the dashboard');
   // pen 29 Nov: under a hold (a Stop out, or the slot not read yet) the shown run's match figures are dashes, never final numbers
   function numbers() {
     const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = !H() && ctx.model.matchingRan(feed.state) && t.matches != null;
     const nc = H() && !W() ? `not shown while ${CHECKING_WHY}` : live ? 'not checked yet' : 'not checked in this scan';   // add80d62 SHOULD-1
     const s = sites.find((x) => x.site === ctx.site), runs = s ? finished(s) : [];
     const row = (label, n, sub, trend = '') => `<div class="hm-row"><div><b>${label}</b><small>${sub}</small></div><span class="hm-n${n == null ? ' hm-nc' : ''}">${n == null ? '—' : fmt(n)}</span><span class="hm-trend">${trend}</span></div>`;
-    return row('Devices', t.devices, t.devices == null ? nc : t.ports == null ? `open ports: ${nc}` : `${fmt(t.ports)} open ${pl(t.ports, 'port', 'ports')}`)
+    return row('Devices', t.devices, t.devices == null ? nc : t.ports == null ? `open ports: ${nc}` : `${fmt(t.ports)} open ${pl(t.ports, 'port', 'ports')}${H() ? ' so far' : ''}`)
       + row('Vulnerability matches', ran ? t.matches : null, ran ? `${allNc(t) ? 'likely, none confirmed yet' : 'confirmed or likely'} · ${fmt(t.unique)} different ${pl(t.unique, 'CVE', 'CVEs')}` : nc, ran && runs.length > 1 ? spark(ctx.site, runs) : '')   // a trend needs two finished scans
       + row('Known-exploited', ran ? t.kev : null, ran ? 'on the CISA KEV list' : nc)
       + row('Not confirmed', ran ? t.notConfirmed : null, ran ? 'of these matches: from the version a service shows' : nc);
@@ -289,8 +291,8 @@ export function mount(host, feed, ctx) {
       <div class="hm-top"><div class="hm-head">${kicker()}${headline()}${lede()}</div>${scoreSlot()}</div>
       ${liveStrip()}
       <div class="hm-cols">
-        <section class="hm-col hm-fix"><h2>Fix first</h2><p class="quiet hm-from">${esc(site?.display_name || ctx.site)} · ${feed.state.phase.live ? 'the running scan, so far' : 'the scan shown on the dashboard'}</p>${attention()}<a class="btn small" href="#/fix">The whole plan</a></section>
-        <section class="hm-col hm-numbers"><h2>The numbers</h2><p class="quiet hm-from">${feed.state.phase.live ? 'the running scan, so far' : 'the scan shown on the dashboard'}</p>${numbers()}</section>
+        <section class="hm-col hm-fix"><h2>Fix first</h2><p class="quiet hm-from">${esc(site?.display_name || ctx.site)} · ${fromShown()}</p>${attention()}<a class="btn small" href="#/fix">The whole plan</a></section>
+        <section class="hm-col hm-numbers"><h2>The numbers</h2><p class="quiet hm-from">${fromShown()}</p>${numbers()}</section>
         <section class="hm-col hm-net"><h2>${many ? 'The networks' : 'The network'}</h2><p class="quiet hm-from">${fromEach()}</p><div class="hm-cards">${sites.map(card).join('')}
         ${ctx.lan ? '' : '<section class="panel hm-card hm-more"><b>Another network</b><p class="quiet">Plug this machine into another network and scan it: it gets its own card here.</p></section>'}</div>
           <div class="hm-scans"><h3>Scans</h3>${scans()}</div></section></div></div>`;
