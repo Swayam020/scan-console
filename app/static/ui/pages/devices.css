@@ -77,3 +77,7 @@
   .pg-devices .t th, .pg-devices .t td { padding-left: 6px; padding-right: 6px; }
   .pg-devices .t th { white-space: normal; }
 }
+
+/* review 90e14a3e S2: the possible-only legend row in steel; review 34ca2095 SHOULD 1: its own shape, a DASHED hollow square, since
+   "Nothing found" here is already the solid-edged hollow square (app.css .sev.none): shape + word, colour third (app.css design 3) */
+.pg-devices .sev.possible { color: var(--steel); font-weight: 500; } .pg-devices .sev.possible::before { box-sizing: border-box; border-radius: 2.5px; background: transparent; box-shadow: none; border: 1.5px dashed currentColor; }

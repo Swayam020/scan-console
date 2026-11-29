@@ -20,15 +20,18 @@ export function rowsInfo(feed, model, ui) {
   return ds.map((v) => ({ v, st: model.deviceStatus(v, s), mk: model.deviceMark(v), cls: ui.classOf(v) }));
 }
 
+/** the legend row and filter a checked device goes under: a device with only possible matches is never "Nothing found" (map.js bucket) */
+export const bucketOf = (r) => (r.mk.level === 'none' && r.v.possible?.length ? 'possible' : r.mk.level);
+
 export function summaryData(rows, feed, model, ST) {
   const { LEVELS, CLASSES } = model;
-  const LV = [...LEVELS, 'unknown', 'none'];
+  const LV = [...LEVELS, 'unknown', 'possible', 'none'];   // review 90e14a3e S2: possible-only devices get their own row, as the map's (b9 S5)
   const s = feed.state, noDev = !s.phase.live && model.totals(s).devices == null;   // the run never listed devices: "not checked", never 0
   const byCls = CLASSES.map((c) => ({ c, n: rows.filter((r) => r.cls === c.id).length })).filter((x) => x.n);
   const maxC = Math.max(1, ...byCls.map((x) => x.n));
   const done = rows.filter((r) => r.st === 'done');
   const lvl = Object.fromEntries(LV.map((l) => [l, { n: 0, sure: 0 }]));
-  for (const r of done) { const o = lvl[r.mk.level] || lvl.none; o.n++; if (r.mk.sure) o.sure++; }
+  for (const r of done) { const o = lvl[bucketOf(r)] || lvl.none; o.n++; if (r.mk.sure) o.sure++; }
   const maxL = Math.max(1, ...LV.map((l) => lvl[l].n));
   const noCheck = !model.matchingRan(s) && model.matchingDone(s);        // the vulnerability check did not run: a level row reads "—", never 0
   const lvRows = LV.filter((l) => lvl[l].n || LEVELS.includes(l) || l === 'none');
@@ -46,7 +49,7 @@ export function chipData(rows, feed, model) {
 export function listData(rows, f, model, ui) {
   const { LEVEL_RANK, hasKev } = model, { nameOf } = ui;
   const q = f.q;
-  return rows.filter(({ v, st, mk, cls }) => (f.cls === 'all' || cls === f.cls) && (!f.kev || hasKev(v)) && (!f.lvl || (st === 'done' && mk.level === f.lvl)) && (!f.st || st === f.st)
+  return rows.filter(({ v, st, mk, cls }) => (f.cls === 'all' || cls === f.cls) && (!f.kev || hasKev(v)) && (!f.lvl || (st === 'done' && bucketOf({ v, mk }) === f.lvl)) && (!f.st || st === f.st)
     && (!q || `${nameOf(v)} ${v.ip} ${[...v.vulns, ...v.possible].map((r) => r.cve).join(' ')}`.toLowerCase().includes(q)))
     .sort((a, b) => LEVEL_RANK[b.mk.level] - LEVEL_RANK[a.mk.level] || b.v.vulns.length - a.v.vulns.length || a.v.ip.localeCompare(b.v.ip, 'en', { numeric: true }));
 }
@@ -87,13 +90,13 @@ export const view = {
   summary(d, { feed, model, ui, f, ST }) {
     const { esc, sevMark, svgIcon, fmt } = ui;
     const { LEVEL_LABEL } = model;
-    const LV_WORD = { ...LEVEL_LABEL, none: 'Nothing found', unknown: 'No score' };
+    const LV_WORD = { ...LEVEL_LABEL, none: 'Nothing found', unknown: 'No score', possible: 'Possible matches: check first' };
     const { noDev, byCls, done, lvl, noCheck, lvRows, st } = d;
     const typeHTML = byCls.length ? byCls.map((x) => `<button class="dv-row" data-fc="${x.c.id}" aria-pressed="${f.cls === x.c.id}"><span class="devico">${svgIcon(x.c.id)}</span><span class="dv-lab">${esc(x.c.label)}</span><b>${fmt(x.n)}</b></button>`).join('') : `<p class="steel">${noDev ? 'Not checked in this scan.' : 'No device found yet.'}</p>`;
 
     const lvlHTML = lvRows.map((l) => {
       const o = lvl[l], unsure = o.n - o.sure;
-      return `<button class="dv-row lv" data-fl="${l}" aria-pressed="${f.lvl === l}"><span class="dv-lab">${l === 'none' ? `<span class="sev none">${LV_WORD[l]}</span>` : sevMark(l, LV_WORD[l])}</span><b>${noCheck ? '—' : fmt(o.n)}</b>${unsure ? `<small>${unsure} not confirmed</small>` : ''}</button>`;
+      return `<button class="dv-row lv" data-fl="${l}" aria-pressed="${f.lvl === l}"><span class="dv-lab">${l === 'none' || l === 'possible' ? `<span class="sev ${l}">${LV_WORD[l]}</span>` : sevMark(l, LV_WORD[l])}</span><b>${noCheck ? '—' : fmt(o.n)}</b>${unsure ? `<small>${unsure} not confirmed</small>` : ''}</button>`;
     }).join('');
 
     const stBar = ST.map((x) => st[x.id] ? `<i class="st-${x.id}" style="flex-grow:${st[x.id]}" title="${esc(x.label)}: ${st[x.id]}"></i>` : '').join('');
