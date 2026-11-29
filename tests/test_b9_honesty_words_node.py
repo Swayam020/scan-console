@@ -53,7 +53,7 @@ def _head_and_stub():
     i = js.index("    const head = "); head = js[i:js.index(";\n", i) + 1]
     yet = _line(js, "    const yet = isLive")
     worst = _line(js, "    const worst = ")
-    unsure = _line(js, "    const worstUnsure = ") + "\n  " + _line(js, "    const nNoScore = ") + "\n  " + _line(js, "    const loose = ")   # b9 S4/S5
+    unsure = _line(js, "    const worstUnsure = ") + "\n  " + _line(js, "    const nNoScore = ") + "\n  " + _line(js, "    const loose = ") + "\n  " + _line(js, "    const what = ")   # b9 S4/S5
     i = js.index("    if (showStub) set(hud.stub, "); stub = js[i:js.index(");\n", i) + 2]   # two lines: up to its closing ");"
     return head, yet, worst, unsure, stub
 

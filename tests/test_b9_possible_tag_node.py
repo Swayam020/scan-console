@@ -53,7 +53,7 @@ def test_s5_a_possible_only_device_is_never_nothing_found_on_the_map_or_the_ligh
 def _parts():
     js = ATLAS.read_text()
     i = js.index("    const head = "); head = js[i:js.index(";\n", i) + 1]
-    lines = [_line(js, s) for s in ("    const yet = isLive", "    const worst = ", "    const worstUnsure = ", "    const nNoScore = ", "    const loose = ")]
+    lines = [_line(js, s) for s in ("    const yet = isLive", "    const worst = ", "    const worstUnsure = ", "    const nNoScore = ", "    const loose = ", "    const what = ")]
     i = js.index("    if (showStub) set(hud.stub, "); stub = js[i:js.index(");\n", i) + 2]
     return head, "\n  ".join(lines), stub
 
@@ -73,6 +73,8 @@ const cases = {{
   'both': [[dev('unknown'), dev('none', 2), dev('none')], 2],
   'possible, some left alone': [[dev('none', 2), dev('none'), dev('none', 0, 'fragile')], 2],
   'possible, live': [[dev('none', 2), dev('none')], 2, true],
+  'no score with possible rows too': [[dev('unknown', 2), dev('none', 1)], 3],
+  'all left alone, possible': [[dev('none', 2, 'fragile'), dev('none', 0, 'fragile')], 2],
 }};
 for (const [name, [all, possible, live = false]] of Object.entries(cases)) {{
   const isLive = live, halting = false, unconfirmed = false, checking = false, noDevs = false, found = 'x', showStub = !live;
@@ -92,9 +94,13 @@ console.log(JSON.stringify(out));"""
                               "<b>No known vulnerabilities matched in this run.</b>"],   # the stub is hidden then (t.matches > 0)
         "possible only": ["No device has a confirmed or likely vulnerability or finding; 2 devices with possible matches to check first.",
                           "<b>No confirmed or likely vulnerability matched; 4 possible matches to check first.</b>"],
-        "both": ["No device has a scored vulnerability or finding; 1 device with a match that has no score, 1 device with possible matches to check first.",
+        "both": ["No device has a confirmed or likely vulnerability with a score, or a finding; 1 device with a match that has no score, 1 device with possible matches to check first.",
                  "<b>No confirmed or likely vulnerability matched; 2 possible matches to check first.</b>"],
         "possible, some left alone": ["No confirmed or likely vulnerability or finding on the 2 devices checked; 1 device with possible matches to check first.",
                                       "<b>No confirmed or likely vulnerability matched on the 2 devices checked; 2 possible matches to check first.</b>"],
         "possible, live": ["No problem known yet.", None],
+        "no score with possible rows too": ["No device has a confirmed or likely vulnerability with a score, or a finding; 1 device with a match that has no score, 2 devices with possible matches to check first.",
+                                            "<b>No confirmed or likely vulnerability matched; 3 possible matches to check first.</b>"],   # the stub is hidden then (t.matches > 0)
+        "all left alone, possible": ["No confirmed or likely vulnerability or finding; no device was fully checked. 1 device with possible matches to check first.",
+                                     "<b>No confirmed or likely vulnerability matched: every device was left alone; 2 possible matches to check first.</b>"],
     }, out

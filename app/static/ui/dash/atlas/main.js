@@ -140,8 +140,9 @@ export function mount(el, feed, ctx) {
     const worst = Object.keys(by).find((l) => by[l]);
     const worstUnsure = worst ? all.filter((r) => r.level === worst && !r.sure).length : 0;   // a version match only, said as such (T07 review MUST-2)
     // b9 S4/S5 (pen 29 Nov): a match with no score, or only possible matches (banner-only, disputed), is never "no known vulnerability"
-    const nNoScore = all.filter((r) => r.level === 'unknown').length, nPossible = all.filter((r) => r.level === 'none' && r.v?.possible?.length).length;
-    const loose = [nNoScore && `${fmt(nNoScore)} ${M.pl(nNoScore, 'device', 'devices')} with a match that has no score`, nPossible && `${fmt(nPossible)} ${M.pl(nPossible, 'device', 'devices')} with possible matches to check first`].filter(Boolean).join(', '), kw = nNoScore ? 'scored' : nPossible ? 'confirmed or likely' : 'known';
+    const nNoScore = all.filter((r) => r.level === 'unknown').length, nPossible = all.filter((r) => r.v?.possible?.length).length;   // review 2731ccad S2: any device with a possible row
+    const loose = [nNoScore && `${fmt(nNoScore)} ${M.pl(nNoScore, 'device', 'devices')} with a match that has no score`, nPossible && `${fmt(nPossible)} ${M.pl(nPossible, 'device', 'devices')} with possible matches to check first`].filter(Boolean).join(', ');
+    const what = nNoScore && nPossible ? 'confirmed or likely vulnerability with a score, or a finding' : `${nNoScore ? 'scored' : nPossible ? 'confirmed or likely' : 'known'} vulnerability or finding`;   // review 2731ccad S3
     const checked = all.filter((r) => r.lit && r.status !== 'fragile'), withProblem = checked.filter((r) => by[r.level] != null);
     const fragFinding = all.filter((r) => r.status === 'fragile' && by[r.level] != null).length;
     const split = Object.keys(by).map((l) => [l, withProblem.filter((r) => r.level === l).length]).filter(([, k]) => k).map(([l, k]) => `${fmt(k)} ${LEVEL_WORD[l]}`).join(' · ');
@@ -152,8 +153,8 @@ export function mount(el, feed, ctx) {
       : s.phase.live || halting || unconfirmed || checking ? 'No devices yet' : 'No devices found';   // live: "No devices yet · looking.", stopping: "No devices yet."
     const head = !all.length || noDevs ? `${found}${s.phase.live && !halting && !noDevs ? ' · looking' : ''}.`
       : worst ? `Worst problem: ${LEVEL_WORD[worst]}, on ${fmt(by[worst])} ${M.pl(by[worst], 'device', 'devices')}${worstUnsure ? ` (${fmt(worstUnsure)} not confirmed)` : ''}${yet ? ' so far' : ''}.`
-        : (yet ? 'No problem known yet.' : `${checked.length === all.length ? `No device has a ${kw} vulnerability or finding`   // b9 honesty 10: never over devices not checked
-          : checked.length ? `No ${kw} vulnerability or finding on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked` : `No ${kw} vulnerability or finding; no device was fully checked`}${loose ? `; ${loose}` : ''}.`);
+        : (yet ? 'No problem known yet.' : `${checked.length === all.length ? `No device has a ${what}`   // b9 honesty 10: never over devices not checked
+          : checked.length ? `No ${what} on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked` : `No ${what}; no device was fully checked`}${loose ? (checked.length ? `; ${loose}` : `. ${M.capFirst(loose)}`) : ''}.`);   // NIT 1: never two semicolons
     // B9 item 6: why they were left alone, from this run (model.fragileLine); no reasons in the feed: today's words
     const fragWhy = M.fragileLine(feed.meta.scope, all.filter((r) => r.status === 'fragile').map((r) => r.v));
     const num = (n, label, note) => `<div><b>${fmt(n)}</b><span>${label}</span>${note ? `<small>${note}</small>` : ''}</div>`;
@@ -166,7 +167,7 @@ export function mount(el, feed, ctx) {
     // SAFETY T07 (T07 review SHOULD-4): the run-again half is loopback only: the client view cannot start a scan
     // SAFETY T07b (T07 MUST-1): while the stop is not confirmed, no "ended" clause and no run-again half under the red alarm
     // NEXT 162 (bundle read): nor while a Stop is out or before the first slot read (the run's own state may be a failed stop's)
-    if (showStub) set(hud.stub, M.matchingRan(s) ? (t.possible > 0 ? `<b>No confirmed or likely vulnerability matched${checked.length && checked.length < all.length ? ` on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked` : ''}; ${fmt(t.possible)} possible ${M.pl(t.possible, 'match', 'matches')} to check first.</b>`   // b9 S5
+    if (showStub) set(hud.stub, M.matchingRan(s) ? (t.possible > 0 ? `<b>No confirmed or likely vulnerability matched${checked.length < all.length ? (checked.length ? ` on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked` : ': every device was left alone') : ''}; ${fmt(t.possible)} possible ${M.pl(t.possible, 'match', 'matches')} to check first.</b>`   // b9 S5
       : checked.length === all.length ? '<b>No known vulnerabilities matched in this run.</b>'   // b9 honesty 12: as the headline
       : checked.length ? `<b>No known vulnerabilities matched on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked.</b>` : '<b>No known vulnerabilities matched: every device was left alone, so there was little to match.</b>') : ctx.stopFailed?.() || ctx.stopping?.() || checkingSlot() ? '<b>Not checked for known vulnerabilities.</b>'
       : `<b>Not checked for known vulnerabilities.</b> ${esc(M.capFirst(M.uncheckedWhy(s)))}.${M.ON_LAN ? '' : ' Run a full scan to see them.'}`);
