@@ -17,7 +17,7 @@ UI = Path(__file__).resolve().parents[1] / "app/static/ui"
 def test_237_the_no_scan_card_names_no_approval_that_may_not_exist():
     src = (UI / "empty.js").read_text()
     assert "what was approved" not in src
-    assert "${row('Scans run only', 'Only on a network approved before the scan runs, and only inside it')}" in src
+    assert "${row('Scans run only', 'Only on a network approved or acknowledged before the scan runs, and only inside it')}" in src
 
 
 @needs_node
