@@ -10,6 +10,8 @@
    card and the 2D twin (--mp-foot: the taller of the two, set by map.js); its hint opens above it on hover or focus only */
 .mp .at-pov { bottom: calc(24px + var(--mp-foot, 220px) + 12px); flex-direction: column-reverse; }
 .mp .at-pov:not(:hover):not(:focus-within) .at-hint { display: none; }
+/* map walk 30 Nov (pen, ui-3's walk): wide, the hint keeps its place in the toolbar's box while hidden, so foot() fits the ring clear of it */
+@media (min-width: 1101px) { .at.mp .at-pov:not(:hover):not(:focus-within) .at-hint { display: block; visibility: hidden; } }
 .mp .at-wheel { left: 50%; bottom: calc(24px + var(--mp-foot, 220px) + 12px); }   /* the one-time zoom note: over the scene, not the card */
 
 /* find and filter */
