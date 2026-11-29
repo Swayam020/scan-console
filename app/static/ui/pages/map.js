@@ -65,7 +65,7 @@ export function mount(host, feed, ctx) {
     districts: () => M.districtsOf(feed.meta, feed.state), tall: true, minR: 130, shift: -170, view: { hor: 160, ch: 470, depth: [430, 1200, 1700], lift: .7 }, keep: cards, floor: cardTop, pick: (id) => pick(id), enterWord: 'Press Enter to show it below.',
     dim: dimmed, tags: () => tagIds(), twin: $('.at-twin-b'), after: () => words2(),
   });
-  function pick(id) { picked = id; sc.select(id); drawDevice(); }
+  function pick(id) { picked = id; sc.select(id); drawDevice(); if (flat) set(el.flat, sc.twinSVG(true)); }   // NEXT 177: the big 2D view's ring moves at once
   function cards() {                                         // the find and key cards on the scene (host px): rows keep to the side of them
     const c = $('.at-scene').getBoundingClientRect();
     return [$('.mp-find'), $('.mp-legend')].map((e) => e.getBoundingClientRect()).filter((a) => a.width && a.top < c.bottom)
