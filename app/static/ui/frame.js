@@ -442,11 +442,28 @@ function openDevice(id) {
   $('#drawer').setAttribute('data-testid', 'device-detail');
   $('#show-all')?.addEventListener('click', (e) => { $('#drawer').querySelectorAll('.extra').forEach((li) => { li.hidden = false; }); e.target.remove(); });
 }
+// note 2 item 3 (pen's conditions): what to do names the product, the version seen, the first fixed version when the KB has
+// one (NVD, every vulnerable range agreeing; feedview kb_facts) and the devices. A confirmed row matched the installed distribution
+// package: the distribution's update is the fix (backports keep old version numbers, NEXT 210), so no upstream version is named there.
+function cveFixLines(id, firm) {
+  const { fixed } = cveInfo(id), portIn = (r) => { const v = feed.device(r.device); return v ? portOf(v, r.port) : null; };
+  const uniq = (xs) => [...new Set(xs.filter(Boolean))];
+  const devs = (rs) => { const ns = uniq(rs.map((r) => { const v = feed.device(r.device); return v ? nameOf(v) : r.device; })); return `${ns.slice(0, 3).join(', ')}${ns.length > 3 ? ` and ${ns.length - 3} more` : ''}`; };
+  const name = (rs) => uniq(rs.map((r) => { const p = portIn(r); return p ? model.productName(p) : ''; })).join(' and ') || 'the affected software';
+  const seen = (rs) => uniq(rs.map((r) => String(portIn(r)?.version || '').trim().split(/\s+/)[0]));
+  const likely = firm.filter((r) => model.tierOf(r) !== 'confirmed'), sure = firm.filter((r) => model.tierOf(r) === 'confirmed'), out = [];
+  if (likely.length) out.push(`Upgrade ${name(likely)} on ${devs(likely)}${seen(likely).length ? ` (version seen: ${seen(likely).join(', ')})` : ''} to ${fixed ? `${fixed} or later, the first fixed version in NVD` : "a version that fixes this CVE; the maker's security notice names it"}.`);
+  if (sure.length) out.push(`Install the distribution's security update for ${name(sure)} on ${devs(sure)}, then re-scan.`);
+  return out;
+}
 function openCve(id) {
   const rows = feed.state.vulns.filter((r) => r.cve === id && model.tierOf(r) !== 'ruled_out'); if (!rows.length) return;
   const r0 = rows[0], ci = cveInfo(id), firm = rows.filter((r) => model.tierOf(r) !== 'possible'), possible = rows.filter((r) => model.tierOf(r) === 'possible');
   const nDev = (rs) => new Set(rs.map((r) => r.device)).size;
-  const devTable = (rs) => `<table class="t"><tbody>${rs.map((r) => { const v = feed.device(r.device); return v ? `<tr class="click" data-dev="${esc(v.id)}" tabindex="0" role="button"><td class="name">${esc(nameOf(v))}</td><td class="mono steel">${esc(v.ip)}</td><td>${conf(r)}</td></tr>` : ''; }).join('')}</tbody></table>`;   // possible rows are no vulnerability at a severity, and get no Patch button
+  // note 2 item 1: name and address on one line, then the software as the device shows it (the long banner lives here) and how sure
+  const devTable = (rs) => `<table class="t cv-devs"><tbody>${rs.map((r) => { const v = feed.device(r.device); if (!v) return ''; const pp = portOf(v, r.port), prod = pp ? model.productText(pp) || pp.service || '' : '';
+    return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0" role="button"><td class="cv-who"><b>${esc(nameOf(v))}</b>${nameOf(v) !== v.ip ? ` <span class="mono steel">${esc(v.ip)}</span>` : ''}</td><td>${prod ? `<div class="cv-prod">${esc(prod)} <span class="muted">on port <span class="mono">${portText(r.port)}</span></span></div>` : ''}${conf(r)}</td></tr>`; }).join('')}</tbody></table>`;
+  const prods = [...new Set(rows.map((r) => { const v = feed.device(r.device), p = v && portOf(v, r.port); return p ? model.productName(p) : ''; }).filter(Boolean))];   // possible rows are no vulnerability at a severity, and get no Patch button
   selected = null; viz?.highlight?.(null);
   openDrawer(`
     <div class="drawer-h"><div>${firm.length ? sevMark(levelOf(r0.cvss)) : '<span class="conf">Possible</span>'} ${r0.kev ? kevTag() : ''}
@@ -454,11 +471,12 @@ function openCve(id) {
       <div class="steel" style="font-size:var(--fs-sm)">CVSS ${Number(r0.cvss).toFixed(1)}</div></div>
       <button class="close" aria-label="Close">×</button></div>
     <div class="drawer-b">
-      ${ci.title !== id ? `<p style="margin-top:0">${esc(clientText(ci.title))}</p>` : ''}${firm.length ? '' : '<p class="steel">Possible: the distribution has most likely patched this.</p>'}<h3>What to do</h3><p class="steel" style="margin:0">${firm.length ? esc(fixFor(r0, (() => { const v = feed.device(r0.device); return v ? productOf(v, r0) : ''; })())) : "Check the installed package against the distribution's security notice. Update it only if the notice says it is not yet patched."}</p>
+      <p class="cv-plain">${esc(model.cvePlainTitle(id, prods, r0.cvss))}</p>${firm.length ? '' : '<p class="steel">Possible: the distribution has most likely patched this.</p>'}<h3>What to do</h3>${firm.length ? cveFixLines(id, firm).map((t) => `<p class="steel" style="margin:0 0 var(--s2)">${esc(t)}</p>`).join('') : `<p class="steel" style="margin:0">Check the installed package against the distribution's security notice. Update it only if the notice says it is not yet patched.</p>`}
       ${r0.kev ? '<p class="steel">On the CISA list of vulnerabilities known to be exploited. That is a fact about the flaw, not proof that this network was attacked.</p>' : ''}
       ${firm.length ? `<h3>Devices with this vulnerability (${nDev(firm)})</h3>${devTable(firm)}` : ''}
       ${possible.length ? `<h3>${firm.length ? `Possible on ${nDev(possible)} ${model.pl(nDev(possible), 'device', 'devices')}: the distribution has most likely patched this` : `Devices where this may apply (${nDev(possible)})`}</h3>${devTable(possible)}` : ''}
       ${firm.length ? `<div style="display:flex;gap:8px;margin-top:16px"><button class="btn small soon" data-soon="Patch every device with this CVE in one approved change.">${svgIcon('patch')}Patch all ${nDev(firm)}</button></div>` : ''}
+      ${ci.title !== id ? `<h3>Technical description</h3><p class="steel cv-nvd">${esc(clientText(ci.title))}</p><p class="muted small">From the public CVE record (NVD).</p>` : ''}
     </div>`);
   $('#drawer').removeAttribute('data-testid');
 }

@@ -330,3 +330,47 @@ def test_imported_coverage_reads_recorded_files(tmp_path):
     assert {a for a, w in words.items() if w == "checked"} == {"vulns"}       # that step ran
     assert {a for a, w in words.items() if w == "not checked in this scan"} == {"smb", "web", "tls", "ssh", "agent"}
     assert cov["devices"]["state"] == "recorded" and cov["vulns"]["state"] == "done"
+
+
+# -- ui-plain (Swayam 29 Nov note 2; pen's conditions): public NVD facts by CVE id, validated or dropped -------------------------
+
+def _cpe(crit, vulnerable=True, **ends):
+    from scanengine.vulnkb.store import CpeMatch
+    return CpeMatch("CVE-2026-2001", 0, 0, "OR", False, None, crit, vulnerable, **ends)
+
+
+def test_first_fixed_only_when_every_vulnerable_application_range_agrees():
+    from app.feedview import _first_fixed
+    A = "cpe:2.3:a:example:httpd:*:*:*:*:*:*:*:*"
+    assert _first_fixed(iter([_cpe(A, version_end_excluding="2.4.55")])) == "2.4.55"            # a one-pass iterator, as the store gives
+    assert _first_fixed([_cpe(A, version_start_including="2.4.0", version_end_excluding="2.4.55"),
+                         _cpe("cpe:2.3:o:example:os:12:*:*:*:*:*:*:*")]) == "2.4.55"              # an OS row is a platform
+    assert _first_fixed([_cpe(A, version_end_excluding="2.4.55"), _cpe(A, False, version_end_excluding="9")]) == "2.4.55"
+    for rows in ([_cpe(A, version_end_including="2.4.54")],                                        # 'up to and including': no
+                 [_cpe(A, version_end_excluding="9.3"), _cpe("cpe:2.3:a:example:httpd:9.3:p1:*:*:*:*:*:*")],   # a listed version too
+                 [_cpe(A, version_end_excluding="4.4"), _cpe(A, version_start_including="8.5", version_end_excluding="9.8")],
+                 [_cpe(A, version_end_excluding="2.4.55"), _cpe("cpe:2.3:a:other:lib:*:*:*:*:*:*:*:*", version_end_excluding="1.2")],
+                 [_cpe(A, version_end_excluding="2.4.55 <b>")], [_cpe(A, version_end_excluding="x" * 40)],
+                 [_cpe("cpe:2.3:o:example:os:*:*:*:*:*:*:*:*", version_end_excluding="12")], []):
+        assert _first_fixed(rows) is None, rows
+
+
+def test_kb_facts_validates_the_vector_and_rides_on_the_feed_row(tmp_path, monkeypatch):
+    from app.feedview import kb_facts
+    from scanengine.vulnkb.store import CveRecord
+    kb = tmp_path / "kb.sqlite"
+    store = VulnStore(kb)
+    try:
+        store.initialize()
+        store.upsert_cve(CveRecord("CVE-2026-2001", None, None, "Example flaw", 9.8, "3.1", "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"))
+        store.replace_cpe_matches("CVE-2026-2001", [_cpe("cpe:2.3:a:example:httpd:*:*:*:*:*:*:*:*", version_end_excluding="2.4.55")])
+        store.upsert_cve(CveRecord("CVE-2026-2002", None, None, "Other", 5.0, "2.0", "AV:N/AC:L/Au:N/C:P/I:N/A:N"))   # v2: dropped
+        store.upsert_cve(CveRecord("CVE-2026-2003", None, None, "Odd", 5.0, "3.1", "CVSS:3.1/AV:N/<script>"))           # junk: dropped
+    finally:
+        store.close()
+    monkeypatch.setenv("SCAN_VULNKB", str(kb))
+    assert kb_facts({"CVE-2026-2001", "CVE-2026-2002", "CVE-2026-2003", "CVE-2026-9999"}) == {
+        "CVE-2026-2001": {"vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "fixed": "2.4.55"}}
+    rows = {r["row"]["cve"]: r["row"] for r in _snap(tmp_path, ui_fixture.plant(tmp_path, "full")[0])["events"] if r["type"] == "vuln"}
+    assert rows["CVE-2026-2001"]["fixed"] == "2.4.55" and rows["CVE-2026-2001"]["vector"].startswith("CVSS:3.1/")
+    assert "vector" not in rows["CVE-2026-2002"] and "fixed" not in rows["CVE-2026-2002"]

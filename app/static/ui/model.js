@@ -1,7 +1,7 @@
 // model.js: shared, read-only helpers for the frame and the dashboard.
 // Everything derives from the feed's state (feed.js); nothing here invents a figure, and no total is
 // counted from vulnerability rows: the figures come from state.totals (the snapshot's one count).
-import { ASSET_CLASSES, cveTitles } from './feed.js';
+import { ASSET_CLASSES, cveTitles, cveFacts } from './feed.js';
 import { tierOf, productText } from './catalog.js';
 
 export const LEVELS = ['critical', 'high', 'medium', 'low'];
@@ -18,11 +18,38 @@ export const CLASSES = ASSET_CLASSES;
 /** The report's CVSS bands (report_vulns.py band()); no score = 'unknown'. */
 export const levelOf = (cvss) => (typeof cvss !== 'number' || !(cvss > 0)) ? 'unknown' : cvss >= 9 ? 'critical' : cvss >= 7 ? 'high' : cvss >= 4 ? 'medium' : 'low';
 /** A CVE's title: the row's own `title`, else the CVE id alone. */
-export const cveInfo = (id) => ({ title: cveTitles.get(id) || id });
+export const cveInfo = (id) => ({ title: cveTitles.get(id) || id, vector: cveFacts.get(id)?.vector || null, fixed: cveFacts.get(id)?.fixed || null });
+// ui-plain (Swayam 29 Nov, note 2): a CVE's short plain title, built ONLY from what the run and the KB hold: the product the
+// device shows and the CVSS 3.x vector (how it is reached, what it needs, what it allows); never the NVD prose, never invented
+const V3 = /^CVSS:3\.[01]\//;
+export function vectorWords(vec) {
+  if (typeof vec !== 'string' || !V3.test(vec)) return null;
+  const m = Object.fromEntries(vec.split('/').slice(1).map((x) => x.split(':')));
+  const reach = { N: 'reachable over the network', A: 'reachable from the same network segment', L: 'needs access to the device itself', P: 'needs physical access' }[m.AV];
+  const login = { N: 'no login needed', L: 'needs a user login', H: 'needs an admin login' }[m.PR];
+  if (!reach || !login) return null;
+  const hit = [{ H: 'read data', L: 'read some data' }[m.C], { H: 'change data', L: 'change some data' }[m.I], { H: 'stop the service', L: 'slow the service' }[m.A]].filter(Boolean);
+  const can = hit.length ? hit.length === 1 ? hit[0] : `${hit.slice(0, -1).join(', ')} and ${hit[hit.length - 1]}` : null;
+  return `${reach}, ${login}${m.UI === 'R' ? ', a user must take an action' : ''}${m.AC === 'H' ? ', hard to pull off' : ''}${can ? `; can ${can}` : ''}`;
+}
+/** A port's product name alone: the engine's product can be the whole banner with the version inside it
+ *  ("OpenSSH 8.7 protocol 2.0", version "8.7"): the name is the text before the version. */
+export const productName = (p) => { const prod = String(p?.product || '').trim(), ver = String(p?.version || '').trim();
+  const at = ver ? prod.indexOf(ver) : -1, name = at > 0 ? prod.slice(0, at).trim() : prod;
+  return name || String(p?.service || '').trim(); };
+/** One short product + version for a port: the name and the first word of its version ("OpenSSH 9.6p1"). */
+export const shortProduct = (p) => { const name = productName(p), ver = String(p?.version || '').trim().split(/\s+/)[0] || '';
+  return !name ? ver : !ver || name.toLowerCase().includes(ver.toLowerCase()) ? name : `${name} ${ver}`; };
+export function cvePlainTitle(id, prods, cvss) {
+  const ps = [...new Set((prods || []).filter((x) => typeof x === 'string' && x))];
+  const who = ps.length ? `${ps.slice(0, 2).join(' and ')}${ps.length > 2 ? ` and ${ps.length - 2} more` : ''}` : 'Affected software';
+  const w = vectorWords(cveInfo(id).vector), lv = levelOf(cvss);
+  return w ? `${who}: ${w}` : `${who}: a published flaw${lv !== 'unknown' ? `, rated ${LEVEL_LABEL[lv].toLowerCase()}` : ''}`;
+}
 
 export { tierOf, productText };
 const TIER_TEXT = {
-  confirmed: 'Confirmed by the installed package version',
+  confirmed: "Confirmed: the distribution's security data lists this package build as affected",   // review c82b5eaf MUST 2: the build the service reports, not read from inside
   likely: 'Likely: matched from the version the service shows, not confirmed',
   possible: 'Possible: the distribution has most likely patched it, not confirmed',
   ruled_out: 'Ruled out: fixed by a distribution update',
@@ -211,8 +238,8 @@ export function fragileWhy(sig, why) {
 }
 /** Why each fragile device was left alone, for a feed's scope (the analyst feed's scope.fragile_why / fragile_sig; feedview).
  *  Returns (v) => null when the feed carries no reasons (the LAN view, an older console: say nothing new), { site: true } when
- *  the device is on the site's own fragile list (that list wins, report.py fragile_reason), else the scanner's reason
- *  ({ site: false, why, type, fallback, raw }). scope.fragile is the site's entries plus one /32 per scanner find, so the
+ *  the device is on the site's own fragile list (that list wins, report.py fragile_reason), null when neither list explains it
+ *  (report.py: None), else the scanner's reason ({ site: false, why, type, fallback, raw }). scope.fragile is the site's entries plus one /32 per scanner find, so the
  *  site's are what is left once each find's /32 is taken out once (review 3109a2d2 SHOULD 3). Settings and the device drawer. */
 export function fragileReasons(scope) {
   const sc = scope && typeof scope === 'object' ? scope : {};

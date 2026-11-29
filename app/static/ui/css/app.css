@@ -167,6 +167,18 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
    takes the rest of the row and wraps instead */
 .dw-ports td:nth-child(-n+2) { white-space: nowrap; width: 1%; }
 .dw-ports td:nth-child(3) { overflow-wrap: anywhere; }
+.drawer { top: var(--top, 60px); }   /* Swayam 29 Nov note 2 item 5: the panel starts below the header, never over the network picker */
+@media (max-width: 860px) { .drawer { top: 0; } }
+.drawer-b .cv-plain { margin-top: 0; font-size: var(--fs-md); line-height: 1.45; }
+.drawer-b .cv-devs { width: 100%; }
+.drawer-b .cv-devs td { vertical-align: top; }
+.drawer-b .cv-devs .cv-who b, .drawer-b .cv-devs .cv-who .mono { white-space: nowrap; }   /* note 2 item 1: the name and the address each stay whole */
+.drawer-b .cv-devs .cv-prod { overflow-wrap: anywhere; margin-bottom: 2px; }
+.drawer-b .cv-devs { table-layout: fixed; }
+.drawer:has(.cv-devs) { width: min(720px, 100vw); }   /* note 2 item 1: the CVE panel is wider, so name + address sit on one line */
+.drawer-b .cv-devs .cv-who { width: 45%; white-space: normal; }
+.drawer-b .cv-devs .conf { display: block; white-space: normal; }   /* the tier words wrap inside the panel, never past its edge */
+.drawer-b .cv-nvd { font-size: var(--fs-sm); line-height: 1.5; }
 .drawer-b .dw-lede { font-size: var(--fs-xs); line-height: 1.45; margin: 0 0 var(--s2); }   /* Swayam 29 Nov: what the list is, in plain words */
 .kv { display: grid; grid-template-columns: 130px 1fr; gap: 6px var(--s3); font-size: var(--fs-sm); }
 .kv dt { color: var(--faint); } .kv dd { margin: 0; }

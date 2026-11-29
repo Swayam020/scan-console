@@ -133,7 +133,7 @@ export function mount(host, feed, ctx) {
   function confBar(st, ran, live) {
     if (!ran || !st.rows) return `<p class="rp-plain">${ran ? 'No matches to confirm.' : live ? 'Nothing to confirm yet.' : 'Nothing to confirm: the known-vulnerability check did not run.'}</p>`;
     return `<div class="rp-conf" role="img" aria-label="${fmtN(st.sure)} confirmed, ${fmtN(st.unsure)} not confirmed"><i class="yes" style="flex-grow:${Number(st.sure) || 0}"></i><i class="no" style="flex-grow:${Number(st.unsure) || 0}"></i></div>
-      <div class="rp-conf-key"><span><b>${fmtN(st.sure)}</b> confirmed by the installed version</span><span><b>${fmtN(st.unsure)}</b> not confirmed, from the version a service shows</span></div>`;
+      <div class="rp-conf-key"><span><b>${fmtN(st.sure)}</b> confirmed from the distribution's package data</span><span><b>${fmtN(st.unsure)}</b> not confirmed, from the version a service shows</span></div>`;
   }
 
   // the head: a sentence that states where this scan's report stands, with one highlighted phrase
