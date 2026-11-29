@@ -6,8 +6,12 @@
 // interrupted run reads these words, not only the one shown. One signal (pen, 27 Nov): the frame's tests (PAGE_CTX.stopFailed /
 // stopping), the frame's own DOM test here (the one copy, SHOULD-4), or the manager's slot (readSlot below). A page re-renders on
 // stopChanged() and on readSlot's then(). History and Reports (ui-3) import these same names: keep them stable.
-export const UNCONF = 'The scan did not confirm it stopped';                  // frame.js STOP_FAILED, word for word
-export const END_UNCONF = 'Did not confirm it stopped';                      // the run's status word beside a date
+// NEXT 217 (final3 critical-words SHOULD-1; pen 30 Nov: one status word, "Stop not confirmed"): the one source of the words for a stop
+// that did not confirm. The UI pages import these; the analyst bundle (scan/uistop.js, scan/page.js) and the server's copies
+// (templates/run.html, web_runs.py, web_scan_ui.py, feedview.py) say them word for word, pinned by tests/test_next217_one_stop_word.py
+export const UNCONF = 'The scan did not confirm it stopped';                  // the sentence (frame.js STOP_FAILED, uistop's failed line)
+export const END_UNCONF = 'Stop not confirmed';                              // the status word: beside a date, a label, a pill, a row's end
+export const STEP_UNCONF = 'stop not confirmed';                             // the same word inside a line: a step's word, a count's word
 export const WHY_UNCONF = 'the scan did not confirm it stopped, so known vulnerabilities are not checked';
 export const NOTE_UNCONF = 'Its tools may still be running: stop it by hand, as the note at the top says. What it found so far is shown; what it did not reach is not checked, never none.';
 // SAFETY NEXT 162 (pen 22:03): the client's LAN view has no note at the top and no way to stop a scan: no by-hand half there
@@ -19,7 +23,7 @@ export const NOTE_STOPPING = 'The Stop is waiting for its answer. What it found 
 
 // the word sets: head (a sentence, starts "The scan "), end (beside a date), why (after "Not checked:"), note, step (a step's
 // word), first ("Not checked: <first>."), how (", <how>" after "from this scan"), change (Changes' not-compared line)
-const U = { head: UNCONF, end: END_UNCONF, why: WHY_UNCONF, note: NOTE_UNCONF, step: 'not confirmed', first: 'the scan did not confirm it stopped',
+const U = { head: UNCONF, end: END_UNCONF, why: WHY_UNCONF, note: NOTE_UNCONF, step: STEP_UNCONF, first: 'the scan did not confirm it stopped',
   how: 'whose stop was not confirmed', change: 'The scan did not confirm it stopped, so it was not compared with an earlier one.' };
 const S = { head: STOPPING, end: END_STOPPING, why: WHY_STOPPING, note: NOTE_STOPPING, step: 'stopping', first: 'the scan is stopping',
   how: 'which is stopping', change: 'The scan is stopping, so it was not compared with an earlier one.' };

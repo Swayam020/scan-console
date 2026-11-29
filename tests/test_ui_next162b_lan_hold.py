@@ -95,7 +95,7 @@ def test_safety_next162_b_on_lan_the_marked_run_is_held_even_when_another_run_is
     assert o["read_unread"] == "checking" and o["read_clear"] is None and o["read_marked"] == "failed"   # NEXT 162 c SHOULD-1
     ul = o["words_failed"]
     # UL: the failed stop's words with LAN's note (no "stop it by hand"); no end word, no "finished"
-    assert ul["end"] == "Did not confirm it stopped" and "hand" not in ul["note"] and "kill" not in ul["note"]
+    assert ul["end"] == "Stop not confirmed" and "hand" not in ul["note"] and "kill" not in ul["note"]
     assert ul["note"] == "Its tools may still be running. What it found so far is shown; anything it did not reach reads not checked."
     for w in (ul["end"], ul["why"], ul["head"]):
         assert not re.search(r"(?i)\bstopped\b(?! )|finish|ended|complete", w.replace("confirm it stopped", "")), w
@@ -117,7 +117,7 @@ def test_safety_next162_b_loopback_holds_as_before_and_next187_by_its_own_mark(t
             continue
         assert bool(r["kind"]) == bool(r["before"]), r                       # otherwise the same runs held as before
         if r["kind"]:                                                         # the same words: said's end, else Checking…
-            want = {"failed": "Did not confirm it stopped", "stopping": "Stopping…", "checking": "Checking…"}[r["kind"]]
+            want = {"failed": "Stop not confirmed", "stopping": "Stopping…", "checking": "Checking…"}[r["kind"]]
             assert want == (r["end"] or "Checking…"), r
 
 

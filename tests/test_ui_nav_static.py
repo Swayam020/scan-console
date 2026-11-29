@@ -134,7 +134,7 @@ def test_t06b2_boot_opens_on_the_slots_running_or_unconfirmed_run_on_loopback_on
 
 def test_t06b_q2_the_bar_never_says_stopped_while_the_stop_is_not_confirmed():
     frame, css = FRAME.read_text(), (UI / "css/app.css").read_text()
-    assert "const STOP_FAILED = 'The scan did not confirm it stopped';" in frame
+    assert "const STOP_FAILED = UNCONF;" in frame
     stop = (REPO / "app/static_analyst/scan/uistop.js").read_text()
     assert '<span class="ui-stop-line bad" data-stop-line="failed" hidden>The scan did not confirm it stopped</span>' in stop   # the one source, word for word
     assert ("const stopFailed = () => [...document.querySelectorAll('.ui-stop [data-stop-line=\"failed\"], .ui-stop [data-stop-note]')]"
@@ -214,8 +214,8 @@ def test_safety_t07_lives_card_never_says_stopped_while_the_stop_is_not_confirme
     assert "new MutationObserver(() => { stopSignal(); if (stopMoved()) ledger?.stopChanged?.(); })" in frame
     assert "function stopSignal() {\n  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && (!feed.state.devices.size || evHeldSeen !== (stopping() || stopFailed()))) seedFeed();" in frame   # T07d: the observer's work, one function
     assert "const unconfirmed = Boolean(ctx.stopFailed?.()), halting = !unconfirmed && Boolean(ctx.stopping?.());" in live
-    assert "set(hud.pillText, esc(unconfirmed ? 'Stop not confirmed' : halting ? 'Stopping' : checking ? CHECKING : isLive ?" in live   # + NEXT 162
-    assert "set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));" in live
+    assert "set(hud.pillText, esc(unconfirmed ? END_UNCONF : halting ? 'Stopping' : checking ? CHECKING : isLive ?" in live   # + NEXT 162
+    assert "set(hud.ttl, esc(unconfirmed ? UNCONF : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));" in live
     assert "hud.pill.classList.toggle('on', isLive && !unconfirmed && !halting && !checking);" in live      # no live pulse beside a failed stop or while stopping
     assert "hud.pill.classList.toggle('bad', unconfirmed); hud.pill.classList.toggle('warn', halting);" in live   # T07 NIT-1
     assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); sc.schedule(); }," in live
@@ -258,7 +258,7 @@ def test_safety_t07b_no_ended_or_run_again_words_and_no_looking_while_the_stop_i
             "      : checked.length ? `<b>No known vulnerabilities matched on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked.</b>` : '<b>No known vulnerabilities matched: every device was left alone, so there was little to match.</b>') : ctx.stopFailed?.() || ctx.stopping?.() || checkingSlot() ? '<b>Not checked for known vulnerabilities.</b>'\n"
             "      : `<b>Not checked for known vulnerabilities.</b> ${esc(M.capFirst(M.uncheckedWhy(s)))}.${M.ON_LAN ? '' : ' Run a full scan to see them.'}`);") in live
     assert "const s = feed.state, ended = !s.phase.live && s.run.state !== 'idle', unconfirmed = Boolean(ctx.stopFailed?.());" in live
-    assert ": st.state === 'stopped' ? (unconfirmed ? 'stop not confirmed' : checking ? 'checking…' : 'stopped') :" in live   # + NEXT 162
+    assert ": st.state === 'stopped' ? (unconfirmed ? STEP_UNCONF : checking ? 'checking…' : 'stopped') :" in live   # + NEXT 162
     # SHOULD-2
     assert "const noResult = st.name === 'vulns' && ['done', 'partial'].includes(st.state) && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s);" in live
     # SHOULD-1: the rail, re-seeded when the Stop's line changes and no device is in
@@ -315,7 +315,7 @@ def test_safety_t07c_the_caveat_list_never_says_stopped_while_the_stop_is_unconf
     assert "const unconfirmed = stopFailed(), halting = !unconfirmed && (stopping() || !slotRead({ lan: LAN }));" in cov
     assert "const s = feed.state, notes = s.notes.filter((n) => !(halting && (n.kind === 'stopped' || n.kind === 'failed')));" in cov
     assert ("(n.kind === 'stopped' || n.kind === 'failed') && unconfirmed ? `<span class=\"unconfirmed\"><b>${STOP_FAILED}:</b> what it did not reach is not checked.</span>`") in cov
-    assert "const STOP_FAILED = 'The scan did not confirm it stopped';" in frame
+    assert "const STOP_FAILED = UNCONF;" in frame
     assert "const cov = document.querySelector('[data-testid=\"coverage\"]'); if (cov) { const was = covDrawn; if (coverageHTML() !== was) cov.outerHTML = covDrawn; }" in frame   # T07d NIT-2
     assert ".coverage .unconfirmed b { color: var(--bad); }" in css
 
@@ -582,9 +582,9 @@ def test_safety_next162_d_lives_card_and_strip_say_checking_until_the_first_slot
     card = live[live.index("  function stepCard() {"):live.index("  function stepStrip() {")]
     assert "const checking = !unconfirmed && !halting && checkingSlot();" in card
     assert "hud.pill.classList.toggle('on', isLive && !unconfirmed && !halting && !checking);" in card
-    assert ("set(hud.pillText, esc(unconfirmed ? 'Stop not confirmed' : halting ? 'Stopping' : checking ? CHECKING : isLive ? "
+    assert ("set(hud.pillText, esc(unconfirmed ? END_UNCONF : halting ? 'Stopping' : checking ? CHECKING : isLive ? "
             in card)
-    assert "set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));" in card
+    assert "set(hud.ttl, esc(unconfirmed ? UNCONF : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));" in card
     strip = live[live.index("  function stepStrip() {"):]
     assert "    const checking = !unconfirmed && checkingSlot();" in strip
     assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); sc.schedule(); }," in live

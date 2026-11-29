@@ -33,7 +33,7 @@ def test_homes_held_step_note_uses_the_shared_unconfirmed_words():
     """critical-words SHOULD-1 (pen 29 Nov): one stop-not-confirmed phrase on Home, the one unconfirmed.js and frame.js use."""
     home = (ATLAS.parents[1] / "pages" / "home.js").read_text()
     shared = (ATLAS.parents[1] / "pages" / "unconfirmed.js").read_text()
-    assert "'The scan did not confirm it stopped: a step marked not confirmed'" in home
+    assert "`${UNCONF}: a step marked ${W().step}`" in home          # NEXT 217: the one sentence and the one step word (unconfirmed.js)
     assert "The Stop did not confirm" not in home
     assert "did not confirm it stopped" in shared
 
