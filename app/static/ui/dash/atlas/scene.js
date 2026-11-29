@@ -580,8 +580,10 @@ export function createScene(root, feed, ctx, opt) {
       if (!e.hidden) took.push({ x, y, w, h });
     }
     // a name tag sits under its light; if that covers a name or an earlier tag it goes over the light, then to its right, then to
-    // its left; if every spot clashes it stays under the light (on top)
-    const clash = (x, y, w, h) => placed.find((p) => x < p.x + p.w + 4 && p.x < x + w + 4 && y < p.y + p.h + 2 && p.y < y + h + 2);
+    // its left; if every spot clashes it stays under the light (on top). The cards on the scene (opt.keep: the map's find and key
+    // cards, Live's step card) are keep-out boxes too, as they are for the names (pen 29 Nov: a tag half under the find card at 1366)
+    const cardBoxes = keep.map((c) => box(c.l, -1e4, c.r - c.l, c.b + 1e4));
+    const clash = (x, y, w, h) => placed.concat(cardBoxes).find((p) => x < p.x + p.w + 4 && p.x < x + w + 4 && y < p.y + p.h + 2 && p.y < y + h + 2);
     for (const e of labs.querySelectorAll('.at-tag')) {
       const w = e.offsetWidth, h = e.offsetHeight, cx = parseFloat(e.style.left), below = parseFloat(e.style.top), mid = below - 12 - h / 2;
       const spots = [[cx - w / 2, below], [cx - w / 2, below - 12 - 24 - h], [cx + 16, mid], [cx - 16 - w, mid]];

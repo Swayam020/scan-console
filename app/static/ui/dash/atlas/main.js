@@ -5,6 +5,7 @@
 // detected networks (model.networksOf); the share is the feed's own estimate (state.progress), labelled as one. The feed gives
 // pages no step share, rate or time left, so none is drawn. It repaints at most once per 250 ms, and only when the feed changes.
 import { createScene } from './scene.js';
+import { mountKey } from './key.js';
 import { CHECKING } from '../../pages/unconfirmed.js';
 const STEP_SHORT = { discover: 'Find devices', ports: 'Open ports', versions: 'Services', smb: 'File sharing', web: 'Web pages', tls: 'Encryption',
   ssh: 'Remote sign-in', wazuh: 'Monitoring', vulns: 'Known CVEs', analyse: 'Findings', analyst: 'Notes', report: 'Report' };   // no score is shown: 'Findings' (rehearsal Q6)
@@ -49,6 +50,8 @@ export function mount(el, feed, ctx) {
   const empty = root.querySelector('.at-empty'), pov = root.querySelector('.at-pov'), wheelTip = root.querySelector('.at-wheel');
   const hud = { pill: root.querySelector('.at-pill'), pillText: root.querySelector('.at-pill span'), ttl: root.querySelector('.at-ttl'), sub: root.querySelector('.at-sub'),
     key: root.querySelector('.at-key'), count: root.querySelector('.at-count'), stub: root.querySelector('.at-stub'), steps: root.querySelector('.at-steps'), stepList: root.querySelector('.at-steps ol'), twin: root.querySelector('.at-twin-b') };
+  // UI tonight item 5 (ui-2 key.js 029e3311): "What each mark means", shut by default, at the foot of the step card; busy: the pulse row
+  const markKey = mountKey(root.querySelector('.at-step'), { height: 'beam', news: true, inet: true, busy: true, cls: 'at-mk' });
   const gateText = root.querySelector('.at-big');           // the share (live) or the device count (ended): the one big word
   const set = (node, html) => { if (node.dataset.h !== html) { node.innerHTML = html; node.dataset.h = html; } };
   const fmt = (n) => Number(n).toLocaleString('en-IN');
@@ -217,7 +220,7 @@ export function mount(el, feed, ctx) {
   sc.render();
 
   return {
-    destroy() { off(); clearTimeout(wheelT); cancelAnimationFrame(numRaf); pov.removeEventListener('click', onPov); sc.destroy(); root.remove(); },
+    destroy() { off(); clearTimeout(wheelT); cancelAnimationFrame(numRaf); markKey.destroy(); pov.removeEventListener('click', onPov); sc.destroy(); root.remove(); },
     highlight(id) { sc.select(id); },
     stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); },                           // frame.js: the Stop's line changed (a failed stop needs no feed change to show)
     screenPosition: (id) => sc.screenPosition(id),

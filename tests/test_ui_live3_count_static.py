@@ -47,3 +47,21 @@ def test_the_feed_keeps_a_live_step_only_while_live_and_only_with_its_shape():
     fn = FEED[FEED.index("function liveStepOf(x) {"):FEED.index("// A different run, or a snapshot")]
     assert "['discover', 'ports', 'versions'].includes(x.stage)" in fn
     assert "Number.isInteger(v) && v >= 0" in fn and "x.pct <= 100" in fn and "out.done > out.of" in fn
+
+
+def test_live_mounts_the_shared_mark_key_on_its_step_card_with_the_pulse_row_and_removes_it():
+    key = (UI / "dash" / "atlas" / "key.js").read_text()
+    assert "import { mountKey } from './key.js';" in MAIN
+    assert "mountKey(root.querySelector('.at-step'), { height: 'beam', news: true, inet: true, busy: true, cls: 'at-mk' });" in MAIN
+    assert "markKey.destroy();" in MAIN
+    assert "${busy ? row('busy', 'A pulsing ring: being checked now.') : ''}" in key
+
+
+def test_name_tags_keep_off_the_cards_like_the_names():
+    assert "const cardBoxes = keep.map((c) => box(c.l, -1e4, c.r - c.l, c.b + 1e4));" in SCENE
+    assert "placed.concat(cardBoxes).find(" in SCENE
+
+
+def test_the_open_live_key_lies_beside_the_step_card_never_stretching_it():
+    css = (UI / "dash" / "atlas" / "style.css").read_text()
+    assert ".at-mk .mk-panel { position: absolute; z-index: 6; left: calc(100% + 34px); bottom: 0;" in css
