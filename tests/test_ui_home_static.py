@@ -41,7 +41,7 @@ def test_home_figures_are_the_feeds_own():
     assert "byLevel" not in worst and "if (!(d instanceof Map)) return undefined;" in worst
     assert "At least ${ctx.ui.sevMark(w, LEVEL_WORD[w])} <span class=\"muted\">· matches not checked</span>" in worst   # SHOULD-2
     # review 1c5c2763 SHOULD-1: the clean "None found" bar only when no device has a level; else a plain "No vulnerability matches"
-    assert ": markLevel(snap) === null ? '<span class=\"hm-bar clean\" title=\"None found\"><i></i></span>'" in card
+    assert ": markLevel(snap) === null ? (noneChecked(snap) ? `<span class=\"hm-bar nc\" title=\"${esc(NONE_CHECKED)}\"></span>` : '<span class=\"hm-bar clean\" title=\"None found\"><i></i></span>')" in card   # aeda9b13 NIT 1
     assert "'<span class=\"hm-bar nm\" title=\"No vulnerability matches\"></span>'" in card
     # review 0c1074d8 SHOULD-1: matches with no score only (none at a level): the empty bar says so, never "No vulnerability matches"
     assert ": Number(by.unknown) > 0 || markLevel(snap) === 'unknown' ? '<span class=\"hm-bar nm\" title=\"Matches with no score\"></span>'" in card
