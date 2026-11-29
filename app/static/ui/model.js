@@ -179,7 +179,10 @@ export function feedProblem(vulns, findings, live, later) {
   const fs = (findings || []).filter((f) => f.severity !== 'info'), up = (b, l) => ((LEVEL_RANK[l] ?? -1) > LEVEL_RANK[b] ? l : b);
   const worst = fs.reduce((b, f) => up(b, levelClass(f.severity)), (vulns || []).reduce((b, r) => up(b, levelOf(r.cvss)), 'low'));
   const kev = (vulns || []).some((r) => r.kev);
-  const words = `${problemWords((vulns || []).length, fs.length)}${live ? (later ? ' so far; findings are still being checked' : ' so far') : ''}`;
+  // review 7c1524ed MUST-1 (NEXT 240): a device with no CVE rows names its findings only ("0 known vulnerabilities" is false when
+  // matching did not run: a failed or missing vulns step, an imported run)
+  const nV = (vulns || []).length, base = nV ? problemWords(nV, fs.length) : `${figure(fs.length)} ${pl(fs.length, 'finding', 'findings')}`;
+  const words = `${base}${live ? (later ? ' so far; findings are still being checked' : ' so far') : ''}`;
   return { worst, kev, show: worst === 'critical' || worst === 'high' || kev, words };
 }
 // NEXT 240 (pen 30 Nov): the seed's candidate devices: every device that gets a line (feedProblem's show, over its CVEs and its

@@ -56,3 +56,34 @@ def test_the_seed_uses_the_pool():
     assert "const top = model.feedPool(feed.devices());" in frame
     assert "filter((v) => v.vulns.length).sort(" not in frame     # the old CVEs-only pool is gone
     assert "for (const v of top) { buf.vulns.set(v.id, v.vulns); }" in frame
+
+
+def _problem(vulns, findings, live=False, later=False):
+    src = f"""(async () => {{
+globalThis.document = {{ querySelector: () => null, querySelectorAll: () => [] }};
+const m = await import({json.dumps(MODEL.as_uri())});
+console.log(JSON.stringify(m.feedProblem({json.dumps(vulns)}, {json.dumps(findings)}, {json.dumps(live)}, {json.dumps(later)})));
+}})();"""
+    return _node(src)
+
+
+@sts.needs_node
+def test_a_device_with_no_cve_rows_names_only_its_findings():
+    """review 7c1524ed MUST-1: a findings-only device now gets a line; "0 known vulnerabilities" would be false whenever matching
+    did not run (a failed or missing vulns step, an imported run). With no CVE rows the line names its findings only."""
+    for kw, words in [(dict(), "1 finding"), (dict(live=True), "1 finding so far"),
+                      (dict(live=True, later=True), "1 finding so far; findings are still being checked")]:
+        p = _problem([], [{"severity": "critical"}], **kw)
+        assert p["words"] == words and "known vulnerabilit" not in p["words"] and p["show"] and p["worst"] == "critical", p
+    p = _problem(None, [{"severity": "high"}, {"severity": "high"}, {"severity": "info"}])
+    assert p["words"] == "2 findings" and p["worst"] == "high", p
+    p = _problem([{"cvss": 9.8}], [{"severity": "high"}])                  # with CVE rows: both, as the map card counts them
+    assert p["words"] == "1 known vulnerability and 1 finding", p
+
+
+@sts.needs_node
+def test_the_pool_takes_missing_scores_and_fields():
+    """review 7c1524ed SHOULD-3: a null or absent CVE score ranks as 0; a device with no vulns or findings field takes no place."""
+    devs = [{"id": "bare"}, {"id": "kev-null", "vulns": [{"cvss": None, "kev": True}]}, {"id": "kev-nocvss", "vulns": [{"kev": True}]},
+            {"id": "f", "findings": [{"severity": "high"}]}, {"id": "s", "vulns": [{"cvss": 7.2, "kev": True}]}]
+    assert _pool(devs) == ["kev-nocvss", "kev-null", "f", "s"], _pool(devs)

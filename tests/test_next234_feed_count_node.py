@@ -40,5 +40,5 @@ def test_the_feed_line_counts_what_the_map_card_counts():
     line = frame[i:frame.index("buf.vulns.clear();", i)]
     assert "model.feedProblem(v.vulns, v.findings, feed.state.phase.live, later)" in line
     assert "const fs = (findings || []).filter((f) => f.severity !== 'info')" in m           # the card's rule: every finding but info
-    assert "problemWords((vulns || []).length, fs.length)" in m
+    assert "nV ? problemWords(nV, fs.length)" in m and "const nV = (vulns || []).length" in m   # review 7c1524ed MUST-1: no CVE rows, findings only (test_next240_feed_pool_node)
     assert "known vulnerabilit${" not in line                                    # the old count, CVEs only, is gone

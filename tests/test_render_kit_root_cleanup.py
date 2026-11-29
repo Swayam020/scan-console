@@ -25,6 +25,8 @@ def kit(tmp_path, monkeypatch):
             raise KeyboardInterrupt                                         # the kit's normal stop (kit-stop.sh sends SIGINT)
 
     monkeypatch.setattr(render_kit.uvicorn, "Server", StubServer)
+    import conftest                                                         # review 3314cbbc NIT: the suite's guard is already
+    monkeypatch.setattr(conftest, "_fakes_only_install", lambda mp: None)  # in force; main() would stack one more, never undone
     registered = []
     monkeypatch.setattr(atexit, "register", lambda fn, *a, **k: registered.append((fn, a)))
     return render_kit, tmp_path, served, registered
