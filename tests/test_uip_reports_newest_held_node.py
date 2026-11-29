@@ -126,3 +126,11 @@ def test_n1_an_engagement_runs_preview_is_a_grey_bar_never_not_read(tmp_path, au
     a = {"sentence": SENTENCE, "free_run_hours": 4, "cidr": "192.0.2.0/24", "acknowledged": "192.0.2.0/24"} if auth else None
     out = run_reports(tmp_path, runId="r1", auth=a, engagement={"id": "E1", "from": "x"})["after"]
     assert out["bar"] is True and out["auth"] == ""
+
+
+@needs_node
+def test_n1_lan_view_of_an_engagement_run_is_a_grey_bar(tmp_path):
+    """review cfd24308 NIT N2: the LAN feed carries engagement id/from/to (LAN_TOP, LAN_ENGAGEMENT), so the client view of a read
+    engagement run shows the same wordless bar (LAN Settings already shows that window); nothing new reaches the client view."""
+    out = run_reports(tmp_path, runId="r1", lan=True, engagement={"id": "E1", "from": "x"})["after"]
+    assert out["bar"] is True and out["auth"] == ""

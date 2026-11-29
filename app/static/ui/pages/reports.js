@@ -180,8 +180,9 @@ export function mount(host, feed, ctx) {
     const mv = (k, v, cls) => `<div><span>${k}</span><b${cls ? ` class="${cls}"` : ''}>${v}</b></div>`;
     const win = live || state === HELD || !s.run.finished ? gb(130) : esc(`${fmtTime(r.started)} to ${fmtTime(s.run.finished)}`);
     // SAFETY item 4 #27 (UI-EFFORT-1 authorisation words): the one sentence the report cover prints for a free run (D-24a), from the
-    // feed's free_authorisation block exactly as Settings reads it (no engagement id and that record); anything else (an engagement
-    // run, the LAN view, a missing or unreadable record) reads "Not read" (fail closed); a grey bar only while the scan runs
+    // feed's free_authorisation block exactly as Settings reads it (no engagement id and that record); a free run without that
+    // record (the LAN view of a free run: authorisation is not in LAN_TOP), a missing record or an engagement that could not be read
+    // reads "Not read" (fail closed); a grey bar while the scan runs and for a read engagement (below; on the LAN view too)
     // final review N1 (ui-polish 7f0535a2..67b7d25e): an engagement run whose engagement was read (an id and a window, Settings'
     // engUnread rule) is authorised by that engagement, which the report cover prints from its own record and this page does not
     // hold: a grey bar, like every other value the page lacks; an id with no window (an unreadable file) stays "Not read"
