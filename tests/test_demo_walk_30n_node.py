@@ -48,6 +48,10 @@ def test_item10_the_live_band_shows_step_k_of_n_whole_and_the_estimate_as_its_to
             "${s.step ? `<span class=\"st-x\"> · ${esc(s.step)}</span>` : ''}`;") in js
     css = (UI / "css" / "app.css").read_text()
     assert ".top .status.live #status-pct .st-x { display: none; }" in css
+    # review 3ed5f4d6 10-S1: the title is cleared before every early return (the held "Stopping…" band), set again only live with a total
+    i = js.index("function updateStatus() {"); head = js[i:js.index("$('#status').classList.toggle('done', done);", i)]
+    assert "$('#status-pct').title = ''; $('#status-pct').removeAttribute('aria-label');" in head
+    assert "if (pe.title) pe.setAttribute('aria-label', pe.title);" in js
 
 
 def test_item1_a_compare_with_no_device_list_says_dashes_and_why():
@@ -70,14 +74,17 @@ def test_item9_the_dash_carries_its_reason_in_the_empty_states_style():
 def test_item12_one_scan_is_one_bar_at_a_sane_width():
     css = (UI / "pages" / "history.css").read_text()
     assert ".pg-history .hi-col { flex: 1 1 0; min-width: 44px; max-width: 88px; height: 100%;" in css
+    assert ".pg-history .hi-ghost .hi-col { max-width: none; }" in css     # review 12-N1: the empty-state ghost keeps its width
 
 
 HOME = r"""
 const [, , src] = process.argv;
 const out = {};
-for (const [name, live, ends] of [['running, last stopped', true, ['stopped']], ['running, last done', true, ['done']],
-                                  ['running, mixed', true, ['stopped', 'done']], ['ended, last stopped', false, ['stopped']], ['ended, done', false, ['done']]]) {
-  const feed = { state: { phase: { live } } }, H = () => false, anyHeld = () => false, sites = ends.map((e) => ({ e })), finished = (s) => [{ state: s.e }];
+for (const [name, live, ends, going = []] of [['running, last stopped', true, ['stopped']], ['running, last done', true, ['done']],
+                                  ['running, mixed', true, ['stopped', 'done']], ['ended, last stopped', false, ['stopped']], ['ended, done', false, ['done']],
+                                  ['shown run ended, its site running', false, ['stopped'], [0]], ['two sites, one running', false, ['stopped', 'stopped'], [1]]]) {
+  const feed = { state: { phase: { live } } }, H = () => false, anyHeld = () => false, finished = (s) => [{ state: s.e }];
+  const sites = ends.map((e, i) => ({ e, going: going.includes(i) })), liveRun = (x) => (x.going ? { state: 'running' } : null);
   out[name] = eval(src + "\nfromHead();");   // the shipped block (home.js, read by the test), run over the stubs above
 }
 console.log(JSON.stringify(out));
@@ -94,5 +101,7 @@ def test_item2_home_says_the_previous_scan_while_a_scan_runs(tmp_path):
     assert out == {"running, last stopped": "from its latest scan (the previous scan was stopped).",
                    "running, last done": "from its latest scan.", "running, mixed": "from its latest scan.",
                    "ended, last stopped": "from its latest scan, which was stopped.",
-                   "ended, done": "from its latest finished scan."}, out
-    assert not any("which was stopped" in v for k, v in out.items() if k.startswith("running")), out
+                   "ended, done": "from its latest finished scan.",
+                   "shown run ended, its site running": "from its latest scan (the previous scan was stopped).",   # review 3ed5f4d6 2-S1
+                   "two sites, one running": "from its latest scan."}, out                                       # 2-N1: one network only
+    assert not any("which was stopped" in v for k, v in out.items() if "running" in k), out
