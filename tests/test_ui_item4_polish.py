@@ -184,3 +184,10 @@ def test_fix_chips_and_services_link_phone_tap_targets():
     sv = (UI / "pages" / "services.css").read_text()
     block = sv[sv.index("@media (max-width: 560px) {"):]
     assert ".pg-services .sv-frag a { display: inline-block; padding: 2px 0; min-height: 24px; }" in block[:block.index("\n}")]
+
+
+def test_changes_phone_tap_targets():
+    """sweep 4 #42 (LAN + lab, 390): Changes' device-name buttons and its History link were 21px tall."""
+    css = (UI / "pages" / "changes.css").read_text()
+    block = css[css.index("@media (max-width: 860px) {"):]
+    assert ".pg-changes .who .linkish, .pg-changes .ch-kv-h a { display: inline-block; min-height: 24px; }" in block[:block.index("\n}")]
