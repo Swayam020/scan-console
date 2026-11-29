@@ -19,10 +19,11 @@
 
 /* SCORE-FIRST-26N: the slot as b3 draws it, dashed and empty: no grade, no figure */
 .pg-home .hm-score { min-height: 372px; border: 1.5px dashed var(--rule-strong); border-radius: 28px; padding: 26px 30px; display: flex; flex-direction: column; }
+.pg-home .hm-score:not(.hm-run) { min-height: 0; border-radius: 20px; padding: 18px 22px; gap: 12px; }   /* Swayam 29 Nov: the empty score slot is compact, no big "?" (review c82b5eaf MUST 1: This scan keeps its own rules) */
 .pg-home .hm-score-h { display: flex; justify-content: space-between; align-items: center; gap: var(--s3); font-size: .875rem; font-weight: 600; }
 .pg-home .nsy { display: inline-flex; align-items: center; font-size: .71875rem; font-weight: 650; padding: 2px 9px; border-radius: 999px; border: 1px dashed var(--faint); color: var(--steel); white-space: nowrap; }
-.pg-home .hm-q { font: 400 13rem/.8 var(--head); color: var(--rule); margin-top: 22px; user-select: none; }
 .pg-home .hm-score-f { margin-top: auto; }
+.pg-home .hm-score:not(.hm-run) .hm-score-f { margin-top: 0; }
 .pg-home .hm-score-f p { margin: 0; font-size: .9375rem; line-height: 1.45; color: var(--steel); }
 .pg-home .hm-score-f p.quiet { margin-top: 4px; font-size: .8125rem; color: var(--faint); }
 
@@ -73,6 +74,8 @@
 .pg-home .hm-bar i.medium { background: var(--medium); } .pg-home .hm-bar i.low { background: var(--low); }
 .pg-home .hm-bar.clean i { flex: 1; background: var(--clean); }
 .pg-home .hm-bar.nc { border: 1px dashed var(--rule-strong); border-radius: 2px; }
+.pg-home .hm-bar.nm { background: var(--rule); border-radius: 2px; }   /* review 1c5c2763 SHOULD-1: no match, a finding has a level */
+.pg-home .hm-nums > div > .hm-least { font-size: .875rem; line-height: 1.6; }   /* SHOULD-2: "At least Medium · matches not checked" */
 .pg-home .hm-nums { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s3); margin: 10px 0 6px; }
 .pg-home .hm-nums > div { display: grid; gap: 1px; align-content: start; min-width: 0; }
 .pg-home .hm-nums b { font: 700 1.125rem/1.2 var(--text); font-variant-numeric: tabular-nums; }
@@ -82,6 +85,10 @@
 .pg-home .hm-clean { color: var(--clean); font-weight: 600; }
 .pg-home .hm-card-f { display: flex; align-items: center; gap: var(--s2) var(--s3); flex-wrap: wrap; }
 .pg-home .hm-card-f > .quiet { flex: 1 1 100%; }
+/* B9 item 6: a network with a run going: the new run leads, the last finished scan's figures are dimmed under their heading */
+.pg-home .hm-now { margin: 0 0 8px; font: 650 .875rem/1.35 var(--text); }
+.pg-home .hm-prev-h { margin: 0 0 6px; font-size: var(--fs-sm); color: var(--steel); }
+.pg-home .hm-going .hm-prev { opacity: .6; }
 .pg-home .hm-go { font-size: .8125rem; font-weight: 650; color: var(--ink); margin-left: auto; }
 .pg-home .hm-more { border: 1.5px dashed var(--rule); border-radius: 16px; padding: var(--s3) var(--s4); margin-top: var(--s3); background: transparent; }
 .pg-home .hm-more p { margin: 2px 0 0; }
@@ -94,14 +101,16 @@
 .pg-home .steel { color: var(--steel); }
 
 @media (max-width: 1280px) { .pg-home .hm-cols { grid-template-columns: 1fr 1fr; } .pg-home .hm-net { grid-column: 1 / -1; } }
-@media (max-width: 1080px) { .pg-home .hm-top { grid-template-columns: 1fr; gap: 28px; } .pg-home .hm-score { min-height: 0; } .pg-home .hm-q { font-size: 6rem; } }
+@media (max-width: 1080px) { .pg-home .hm-top { grid-template-columns: 1fr; gap: 28px; } .pg-home .hm-score { min-height: 0; } }
 @media (max-width: 860px) {
   .page.pg-home { padding: 16px 16px 40px; }
   .pg-home .hm-cols { grid-template-columns: 1fr; gap: 32px; }
   .pg-home .hm-gate { width: 100%; }
   .pg-home .hm-card-h { grid-template-columns: minmax(0, 1fr) auto; } .pg-home .hm-bar { grid-column: 1 / -1; grid-row: 2; }
+  /* sweep 3 #39: "Open its dashboard" was a 20px tap target on a phone */
+  .pg-home .hm-go { display: inline-block; padding: 2px 0; min-height: 24px; }
 }
-@media print { .pg-home .hm-top { grid-template-columns: 1fr 240px; gap: 20px; } .pg-home .hm-score { min-height: 0; } .pg-home .hm-q { font-size: 4rem; } }
+@media print { .pg-home .hm-top { grid-template-columns: 1fr 240px; gap: 20px; } .pg-home .hm-score { min-height: 0; } }
 
 /* 3B: a stopped run's head panel, "This scan" (08-stop-overview-stopped) */
 .pg-home .hm-run { border-style: none; background: var(--ear); display: flex; flex-direction: column; gap: 10px; }
@@ -118,3 +127,5 @@
 
 /* SAFETY T08: Home before the first scan (empty.js home view): the Scan button under the lede */
 .pg-home .hm-es-go { margin-top: 24px; }
+/* NEXT 195 G04: the page's Scan button off, as the top button is off (static_analyst/scan/style.css #scan-btn:disabled) */
+.pg-home [data-scan-now]:disabled { opacity: .55; cursor: not-allowed; transform: none; }

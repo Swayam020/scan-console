@@ -48,7 +48,7 @@ AUTH_REALM = 'Basic realm="scan-console"'
 # words; scripts, fetches and tests (Accept without text/html) keep the one plain line. Constant: no site, address, result or
 # request value is in it, and it loads nothing (the stylesheets sit behind the password), so its own policy allows inline style only.
 _REFUSAL_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} · Scan Console</title><style>
+<title>{title} · SecureWatch Scan</title><style>
 body{{margin:0;background:#f6f4ee;color:#16181d;font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}}
 main{{max-width:620px;padding:40px}} .brand{{font:600 26px/1 Georgia,serif;display:flex;gap:10px;align-items:center;margin-bottom:120px}}
 .brand i{{width:14px;height:14px;background:#d9f54a;display:inline-block}} .eyebrow{{color:#5b616e;font-size:14px}}
@@ -57,7 +57,7 @@ h1 span{{background:linear-gradient(transparent 62%,#d9f54a 62%)}} p{{margin:0 0
 .small{{font-size:14px;color:#5b616e;max-width:430px}} .row{{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-top:26px}}
 a.btn{{background:#d9f54a;color:#16181d;font-weight:650;text-decoration:none;padding:13px 20px;border-radius:999px}}
 a.btn:focus-visible{{outline:2px solid #16181d;outline-offset:3px}} code{{font:14px ui-monospace,Menlo,monospace;color:#5b616e}}
-</style></head><body><main><div class="brand"><i></i>Scan Console</div>
+</style></head><body><main><div class="brand"><i></i>SecureWatch Scan</div>
 <div class="eyebrow">Client view · read only</div><h1><span>{title}</span></h1><p>{lead}</p><p class="small">{small}</p>
 <div class="row"><a class="btn" href="/ui">{action}</a><code>{status} · {word}</code></div></main></body></html>"""
 _REFUSAL_PAGES = {

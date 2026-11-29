@@ -11,8 +11,12 @@
 .at-lab { position: absolute; transform: translate(-50%, -100%); text-align: center; white-space: nowrap; font-size: 12px; color: #B6C1E0; text-shadow: 0 1px 8px #000, 0 0 2px #000; }
 .at-lab b { display: block; font-family: var(--d3-disp); font-weight: 400; font-size: 20px; line-height: 1.1; color: #EAF0FF; }
 .at-lab .mono { display: block; font-family: var(--d3-mono); font-size: 11.5px; }
+.at-lab.at-net { transform: translate(-50%, -50%); padding: 3px 13px; border-radius: 999px; background: rgba(9,14,32,.86); border: 1px solid rgba(111,243,224,.5); color: #9FB0D6; }   /* build 9 frame C: a network's subnet, on its ring's top line */
+.at-lab.at-net b { font-family: var(--d3-mono); display: inline; font-size: 15px; letter-spacing: .02em; color: #EAF0FF; }   /* the mono face keeps the subnet's slash (C-live-1366) */
 .at-lab .crit { color: var(--d3-crit); }
 .at-lab.inet b { color: var(--d3-inet); }
+.at-hood { position: absolute; transform: translate(-50%, 0); text-align: center; white-space: nowrap; font: 500 12.5px var(--d3-text); color: #DCE4FA; text-shadow: 0 1px 6px #000, 0 0 2px #000; }   /* item 3 A: a pool's type */
+.at-hood .mono { display: block; font: 400 11px var(--d3-mono); color: #9AA6C6; }
 /* the map's name tags: the worst devices and the one shown (mono, ink chip; gold for the one shown) */
 .at-tag { position: absolute; z-index: 1; transform: translate(-50%, 0); font-family: var(--d3-mono); font-size: 11.5px; line-height: 1.5; padding: 0 8px; border-radius: 6px; white-space: nowrap;
   background: rgb(14 16 19 / .88); border: 1px solid var(--rule); color: var(--ink); }
@@ -40,8 +44,22 @@
 .at-big.ended { color: var(--ink); }
 .at-big[hidden] { display: none; }
 .at-sub { margin: 10px 0 0; color: var(--steel); font-size: 14.5px; }
+.at-count { margin: 12px 0 0; }
+.at-count[hidden] { display: none; }
+.at-count p { margin: 0; color: var(--steel); font-size: 14.5px; }
+.at-count b { color: var(--d3-live); font-weight: 600; font-size: 17px; font-variant-numeric: tabular-nums; }
+.at-bar { display: block; height: 3px; margin-top: 8px; border-radius: 2px; background: rgba(255,255,255,.1); overflow: hidden; }
+.at-bar[hidden] { display: none; }
+.at-bar i { display: block; height: 100%; width: 0; background: var(--d3-live); border-radius: 2px; transition: width .6s cubic-bezier(.2,.7,.2,1); }
+@media (prefers-reduced-motion: reduce) { .at-bar i { transition: none; } }
 .at-key { margin: 12px 0 0; color: var(--steel); font-size: 13.5px; line-height: 1.45; }
 .at-key b { color: var(--ink); font-weight: 650; }
+/* pen item 5 (29 Nov): one plain headline + three numbers; the legend lives in "What each mark means" only */
+.at-key .at-head { display: block; font-size: 15px; line-height: 1.35; }
+.at-nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--d3-line, #2A3350); }
+.at-nums b { display: block; font-family: var(--d3-disp); font-weight: 400; font-size: 30px; line-height: 1; color: var(--ink); }
+.at-nums span { display: block; margin-top: 4px; color: var(--ink); font-size: 13px; }
+.at-nums small { display: block; margin-top: 2px; color: var(--steel); font-size: 12px; line-height: 1.35; }
 .at-key[hidden], .at-stub[hidden] { display: none; }
 .at-stub { margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--rule); color: var(--steel); font-size: 13.5px; }
 .at-stub b { color: var(--ink); font-weight: 650; }
@@ -49,15 +67,18 @@
 /* the step strip: one cell per step of the run */
 .at-steps { left: 24px; right: calc(24px + 300px + 16px); bottom: 24px; padding: 14px 18px; }
 .at-steps ol { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(var(--n, 5), minmax(0, 1fr)); gap: 10px; }
-.at-st b { font-size: 12px; font-weight: 650; line-height: 1.2; min-height: 2.4em; color: var(--ink); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; hyphens: auto; }
+.at-st b { font-size: 12px; font-weight: 650; line-height: 1.2; min-height: 2.4em; color: var(--ink); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; hyphens: auto; }
 .at-st.wait b { color: var(--faint); }
+.at-st b .at-nw { white-space: nowrap; }   /* sweep 2 #31: a hyphenated step word never breaks at its hyphen */
 .at-st i { display: block; height: 5px; border-radius: 5px; margin: 8px 0 6px; background: var(--rule); }
 .at-st.done i { background: var(--d3-none); }
 .at-st.partial i { background: repeating-linear-gradient(135deg, var(--d3-none) 0 4px, transparent 4px 7px); }
 .at-st.running i { background: repeating-linear-gradient(135deg, var(--d3-live) 0 6px, rgb(111 243 224 / .35) 6px 10px); }   /* in progress: no share is claimed */
 .at-st.failed i { background: color-mix(in srgb, var(--d3-high) 55%, transparent); }
-.at-st span { display: block; font-size: 12px; color: var(--faint); line-height: 1.3; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.at-st.running span { color: var(--steel); }
+.at-st > span { display: block; font-size: 12px; color: var(--faint); line-height: 1.3; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+/* final 3/3 SHOULD 5 (29 Nov): a stopped, failed, partly done or dead step ("stop not confirmed", "could not finish") is never cut */
+.at-st.hold b, .at-st.hold > span { display: block; overflow: visible; -webkit-line-clamp: none; }
+.at-st.running > span { color: var(--steel); }
 
 /* the 2D twin */
 .at-twin { right: 24px; bottom: 24px; width: 300px; padding: 14px 16px; }
@@ -68,6 +89,41 @@
 .at-twin-none { margin: 10px 0 0; color: var(--faint); font-size: 13px; }
 .at-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
+/* the point of view (UI polish item 3): named views, zoom, the hint; over the twin, right */
+.at-scene.cam { touch-action: pan-y; }                      /* never traps the page's scroll (pen ruling 3, touch too): a sideways drag turns, a pinch zooms */
+.at-pov { position: absolute; z-index: 4; right: 24px; bottom: 244px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+/* Atlas target (29 Nov): one slim row over the twin, the plane keeps the room; the hint shows while the hand is on the row */
+.at.plane .at-chips button, .at.mp .at-chips button { padding: 4px 9px; font-size: 11.5px; }   /* the map: the same slim toolbar (build 9) */
+.at.plane .at-pov:not(:hover):not(:focus-within) .at-hint { display: none; }
+.at-pov[hidden] { display: none; }
+.at-chips { display: flex; gap: 2px; }
+/* finish pass item 7 (29 Nov): one small toolbar: the three views | zoom | Reset, a hover/focus tip on each */
+.at-tools { display: flex; align-items: center; gap: 4px; padding: 4px; background: var(--d3-night-card); border: 1px solid var(--rule); border-radius: 999px; backdrop-filter: blur(6px); }
+.at-sep { width: 1px; height: 18px; background: var(--rule); flex: none; }
+.at-reset { padding: 6px 12px; border-radius: 999px; }
+.at-reset:hover { color: var(--ink); }
+.at.plane .at-reset, .at.mp .at-reset { padding: 4px 9px; font-size: 11.5px; }
+.at-tools [data-tip] { position: relative; }
+.at-tools [data-tip]::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 10px); left: 50%; transform: translateX(-50%); white-space: nowrap;
+  padding: 5px 9px; border-radius: 8px; background: var(--d3-night-card, #11141F); border: 1px solid var(--rule); color: var(--ink); font: 500 12px/1.3 var(--d3-text);
+  opacity: 0; pointer-events: none; transition: opacity .12s; z-index: 6; }
+.at-tools .at-zoom [data-tip]::after, .at-tools .at-reset::after { left: auto; right: -5px; transform: none; }   /* the right-hand ones open leftwards: never off the screen */
+.at-tools .at-chips button:first-child::after { left: -5px; transform: none; }   /* the leftmost tip opens rightwards: no spill on a phone */
+.at-tools [data-tip]:hover::after, .at-tools [data-tip]:focus-visible::after { opacity: 1; transition-delay: .3s; }
+@media (prefers-reduced-motion: reduce) { .at-tools [data-tip]::after { transition: none; } }
+.at-pov button { font: 600 12.5px var(--d3-text); color: var(--steel); background: transparent; border: 0; cursor: pointer; }
+.at-chips button { padding: 6px 12px; border-radius: 999px; }
+.at-chips button[aria-pressed="true"] { background: #EEF0F2; color: #0E1012; }
+.at-chips button:hover { color: var(--ink); } .at-chips button[aria-pressed="true"]:hover { color: #0E1012; }
+.at-zoom { display: flex; gap: 4px; }
+.at-zoom button { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 999px; color: var(--ink); font-size: 16px; }
+.at-zoom button:hover { background: rgba(238, 240, 242, .08); }
+.at-pov button:focus-visible { outline: 2px solid var(--d3-live); outline-offset: 2px; }
+.at-hint { margin: 0; font: 500 11.5px var(--d3-mono); color: #8E97A1; background: rgb(4 6 13 / .6); padding: 3px 8px; border-radius: 6px; }
+.at-hint .touch { display: none; }
+.at-wheel { position: absolute; z-index: 4; left: calc(50% - 158px); bottom: 136px; transform: translateX(-50%); margin: 0; pointer-events: none; font: 500 13px var(--d3-mono); color: var(--ink); background: rgb(4 6 13 / .78); border: 1px solid var(--rule); padding: 6px 12px; border-radius: 8px; }
+.at-wheel[hidden] { display: none; }
+@media (pointer: coarse) { .at-hint .mouse { display: none; } .at-hint .touch { display: inline; } }
 @media (prefers-reduced-motion: reduce) { .at-pill.on i { animation: none; } }
 /* narrow: the scene keeps its picture, the cards sit under it */
 @media (max-width: 1100px) {
@@ -77,9 +133,29 @@
   .at-steps, .at-twin { position: relative; left: auto; right: auto; bottom: auto; width: auto; }
   .at-steps ol { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
   .at-empty { top: 220px; }
+  .at-pov { top: 12px; right: 12px; bottom: auto; }
+  .at-hint { display: none; }
+  .at-wheel { left: 50%; top: 396px; bottom: auto; }
+  /* the plane (phone shots, build 4): the view buttons sit at the scene's foot, not over The internet; the plane keeps above them */
+  .at.plane .at-pov { top: 392px; bottom: auto; max-width: none; }   /* one row (review daeb15e2 #1): ends ~424, over the step card's 452 */
+  .at.plane .at-wheel { top: 12px; }
 }
 /* the key's colour line (T07 review SHOULD-6): each level's light colour with its shape and word; no score is a warm grey, apart from low's blue */
 .at-levels { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 8px; }
 .at-levels .sev { font-size: 12px; }
 .at-levels .sev.none { color: var(--d3-none); font-weight: 600; } .at-levels .sev.none::before { background: currentColor; box-shadow: none; }
 .at-levels .sev.unknown { color: #B3ACA2; } .at-levels .sev.unknown::before { border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
+/* UI polish #43 (sweep 4): a device's name in "Happening now" is a button (frame.js .linkish) 20 px tall on its line; a clear layer
+   3 px above and below makes its tap area 26 px on a phone. A button lays out like an inline block, so padding would make the row
+   taller: the layer is absolute, so no line, word, wrap or row height moves */
+.page-live .feed .linkish { position: relative; }
+.page-live .feed .linkish::after { content: ""; position: absolute; inset: -3px 0; }
+.at-mk { margin-top: 12px; }   /* UI tonight item 5: the shared mark key at the foot of the step card */
+/* open, it lies beside the card over the scene's free edge (never stretching the card under the step strip), its foot level with the button */
+.at-mk .mk-panel { position: absolute; z-index: 6; left: calc(100% + 34px); bottom: 0; margin: 0; max-height: min(calc(100vh - 140px), var(--mk-room, calc(100vh - 140px))); overflow: auto; }
+/* final 3/3 MUST (29 Nov): 1100 px, the break where the step card goes full width (.at keeps overflow hidden) */
+@media (max-width: 1100px) { .at-mk .mk-panel { position: static; margin-top: 8px; max-height: none; } }
+/* the plane on a phone, Live and the map (build 4 shots, 390 px): a group's name, its lines and The internet's in smaller type, so four groups' names fit in the sky
+   without climbing off the top (the scene measures each name block, so the clash check follows) */
+@media (max-width: 1500px) { .at-lab b { font-size: 17px; } }   /* frame C: a laptop's Live keeps the four groups in one row */
+@media (max-width: 640px) { .at-lab { font-size: 10.5px; } .at-lab b { font-size: 15px; } .at-lab .mono { font-size: 10px; } }

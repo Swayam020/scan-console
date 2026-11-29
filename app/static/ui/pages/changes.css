@@ -78,5 +78,7 @@
   .pg-changes .page { padding: 16px 16px 40px; }
   .pg-changes .ch-sec li { grid-template-columns: minmax(0, 1fr) auto; } .pg-changes .ch-sec li .what { grid-column: 1 / -1; }
   .pg-changes .ch-bar { grid-template-columns: 72px minmax(0, 1fr) 72px; }
+  /* sweep 4 #42: the device names and "Compare any two scans in History" were 21px tap targets on a phone */
+  .pg-changes .who .linkish, .pg-changes .ch-kv-h a { display: inline-block; min-height: 24px; }
 }
 @media print { .pg-changes { min-height: 0; } .pg-changes .ch-side { position: static; } .pg-changes .ch-nsy { display: none; } }

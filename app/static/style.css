@@ -385,7 +385,7 @@ a.kpi:hover { color: var(--ink); background: color-mix(in srgb, var(--c, var(--i
 .stage-bar[data-state="done"] i { width: 100%; }
 .stage-bar[data-state="running"] i { width: 40%; background: var(--signal);
                                      animation: slide 1.6s ease-in-out infinite; }
-.stage-bar[data-state="failed"] i, .stage-bar[data-state="stopped"] i { width: 100%; background: var(--bad); }
+.stage-bar[data-state="failed"] i, .stage-bar[data-state="stopped"] i, .stage-bar[data-state="interrupted"] i { width: 100%; background: var(--bad); }
 .stage-bar[data-state="skipped"] i { width: 100%; background: repeating-linear-gradient(135deg, var(--rule-strong) 0 4px, transparent 4px 8px); }
 @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
 @media (prefers-reduced-motion: reduce) { .stage-bar[data-state="running"] i { animation: none; } }

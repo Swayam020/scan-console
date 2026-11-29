@@ -35,7 +35,8 @@ REPO = Path(__file__).resolve().parents[1]
 CONFIG = REPO / "config"                  # the one rules file every run shares (site_rules=None)
 EVAL = REPO / "eval"                      # swept for identifiers too (plan Task 21)
 CORPUS = EVAL / "corpus"
-CASES = ("core-mixed", "ot-fragile", "routed-unknowns")        # the three the plan names
+# the three the plan names, and the two real SSH cases of 29 Nov (VULN-ACCURACY-29N step 1)
+CASES = ("core-mixed", "ot-fragile", "routed-unknowns", "ssh-banner-only", "ssh-ubuntu-client-only")
 
 # Spec §10 `:511-512`: the fixtures are synthetic, so these three /24s are the only addresses the
 # corpus may hold.
@@ -52,7 +53,7 @@ DERIVED_FILES = ("inventory.json", "findings.json", "diff.json", "rule-stats.jso
 # `scanengine/evalcorpus.py` is this same shape (plan Task 20 `:1007-1015`). A
 # `fleet-agent-dark-*` number is AGENTS, not devices (`scanengine/coverage.py:137-148`).
 EXPECTED_KEYS = ("devices", "addresses", "findings", "roles", "rule_errors", "warnings",
-                 "rule_stats")
+                 "rule_stats", "vulns")
 STATS_COLUMNS = ("fired", "accepted", "false_positive", "expired", "agents")
 
 OUI_PREFIX_RE = re.compile(r"\A[0-9a-f]{6}\Z")

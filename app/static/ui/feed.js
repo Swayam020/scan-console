@@ -17,7 +17,8 @@
 // state.totals is the snapshot's totals (P0's one count): the UI never counts vuln rows for a total.
 // state.coverage is the snapshot's per-area words: { word, reason } (the analyst-only `state` key is read in one place only, model.uncheckedWhy, which on LAN matches the failed sentence of feedview.PLAIN_REASON instead).
 
-import { SEVERITIES, STAGE_WORDS, SERVICES, AREA_WORDS as AREA_LABELS, tierOf } from './catalog.js';
+import { SEVERITIES, STAGE_WORDS, SERVICES, AREA_WORDS as AREA_LABELS, tierOf, productText } from './catalog.js';
+export const FILE_WHY = "This step's results could not be read.";   // feedview.PLAIN_REASON['missing'] and ['unreadable'], word for word
 
 export { SEVERITIES };
 export const SEVERITY_LABEL = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', info: 'Info' };
@@ -32,7 +33,7 @@ export const ASSET_CLASSES = [
   { id: 'server', label: 'Servers', one: 'Server', says: 'Servers, domain controllers and storage' },
   { id: 'network', label: 'Network devices', one: 'Network device', says: 'Firewalls, switches and access points' },
   { id: 'iot', label: 'Printers and cameras', one: 'Printer or camera', says: 'Printers, cameras and recorders' },
-  { id: 'internet', label: 'Internet-facing', one: 'Internet-facing service', says: 'Public website and other services reachable from the internet' },
+  { id: 'internet', label: 'Internet-facing', one: 'Internet-facing service', says: 'Services on the public addresses you approved, as the inside scan saw them' },
   { id: 'unknown', label: 'Not identified yet', one: 'Device not identified yet', says: 'Found, but the scan could not tell what it is' },
 ];
 const NETWORK_ROLES = ['firewall', 'switch', 'access-point', 'router'];
@@ -52,8 +53,15 @@ export const END_WORDS = {
 };
 /** CVE id -> the row's own `title` (the knowledge base's description), filled from the vuln rows. */
 export const cveTitles = new Map();
+export const cveFacts = new Map();   // ui-plain: the KB's public NVD facts by CVE id (feedview kb_facts: a CVSS 3.x vector, a first fixed version)
 export const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
 const WORD_RAN = ['checked', 'partly checked', 'recorded by an import'];
+
+// SAFETY UI polish #16 (28 Nov): a free run's authorisation as the feed sends it, only in its exact shape (a string sentence and a
+// whole number of hours); anything else is null, which Settings reads as "Not read" (fail closed)
+const authOf = (snap) => { const a = snap.authorisation; return a && typeof a === 'object' && typeof a.sentence === 'string' && a.sentence
+  && Number.isInteger(a.free_run_hours) && a.free_run_hours > 0 && typeof a.cidr === 'string' && a.cidr && typeof a.acknowledged === 'string' && a.acknowledged
+  ? { sentence: a.sentence, free_run_hours: a.free_run_hours, cidr: a.cidr, acknowledged: a.acknowledged } : null; };
 
 function classOf(rec, service) {
   if (service === 'external') return 'internet';
@@ -90,6 +98,7 @@ export function createFeed({ snapshot }) {
     label: snap.label || '', sample: false, shape: lan ? 'lan' : 'analyst',
     site: snap.site || { id: '', display_name: '' }, engagement: snap.engagement || {}, scope: snap.scope || { allow: [], fragile: [] }, scope_known: snap.scope != null,   // T06b: a null scope is unknown, never an empty one (feedview.py)
     run: snap.run || {}, knowledge_base: snap.knowledge_base || null,
+    authorisation: authOf(snap),                                  // SAFETY UI polish #16: a free run's D-24a record (feedview.free_authorisation), else null
     stop_unconfirmed: snap.stop_unconfirmed === true,            // SAFETY NEXT 162: the feed's one stop flag (false when missing); NEXT 187: loopback too
     siem: WORD_RAN.slice(0, 2).includes(agentWord) ? 'connected' : 'none',      // the SIEM is an optional add-on: unchecked agents mean none
     services: SERVICES, stages: stageCatalog, severities: SEVERITIES, duration,
@@ -110,7 +119,7 @@ export function createFeed({ snapshot }) {
     v.role = rec.role || 'unknown'; v.role_label = ROLE_LABEL[v.role] || v.role;
     v.asset_class = classOf(rec, v.service);
     v.ports = rec.ports || []; v.open_ports = v.ports.length;
-    v.products = [...new Set(v.ports.map((p) => [p.product, p.version].filter(Boolean).join(' ')).filter(Boolean))];
+    v.products = [...new Set(v.ports.map(productText).filter(Boolean))];
     v.os = rec.smb?.os || rec.wazuh?.os || '';
     v.agent = agentState(rec); v.agent_label = AGENT_LABEL[v.agent] || v.agent;
     v.web = rec.web || []; v.http = rec.http || []; v.tls_issues = rec.tls_issues || []; v.ssh = rec.ssh || [];
@@ -157,9 +166,14 @@ export function createFeed({ snapshot }) {
       const word = c?.word;
       if (!word || word === 'checked') continue;
       const label = AREA_LABELS[area] || area;
-      if (word === 'recorded by an import') { out.push({ kind: 'import', area, text: `${label}: recorded by an import. ${c.reason || 'From an imported scan file, not a scan this console ran.'}` }); continue; }
+      // why (ui-1, frame.js bare()): on every area note, exactly the reason appended to text after its space, or null when none was;
+      // the run-state notes above carry no area and no why (bare() reads why only on a note with an area)
+      if (word === 'recorded by an import') { const why = c.reason || 'From an imported scan file, not a scan this console ran.'; out.push({ kind: 'import', area, text: `${label}: recorded by an import. ${why}`, why }); continue; }
       if (area === 'agent' && word === 'not checked in this scan') continue;     // the SIEM is optional: not connected is expected, not a gap
-      out.push({ kind: word === 'partly checked' ? 'partial' : 'not-checked', area, text: `${label}: ${word}.${c.reason ? ` ${c.reason}` : ''}` });
+      // demo walk B14: a file the console could not read is named in the analyst's reason (feedview _problem: "inventory.json is
+      // missing"); the notes reach the client's pages (Reports, the frame's note), so they say it as feedview.PLAIN_REASON does
+      const why = c.state === 'missing' || c.state === 'unreadable' ? FILE_WHY : c.reason;
+      out.push({ kind: word === 'partly checked' ? 'partial' : 'not-checked', area, text: `${label}: ${word}.${why ? ` ${why}` : ''}`, why: why || null });
     }
     return out;
   }
@@ -208,7 +222,7 @@ export function createFeed({ snapshot }) {
         if ('role_provisional' in patch) { v.role_provisional = patch.role_provisional; delete patch.role_provisional; }
         Object.assign(v.record, patch); refresh(v); v.updated_t = t; break;
       }
-      case 'vuln': state.vulns.push({ ...e.row, service: 'lan', t }); if (e.row?.cve && e.row.title) cveTitles.set(e.row.cve, e.row.title); break;
+      case 'vuln': state.vulns.push({ ...e.row, service: 'lan', t }); if (e.row?.cve && e.row.title) cveTitles.set(e.row.cve, e.row.title); if (e.row?.cve && (typeof e.row.vector === 'string' || typeof e.row.fixed === 'string')) cveFacts.set(e.row.cve, { vector: typeof e.row.vector === 'string' ? e.row.vector : null, fixed: typeof e.row.fixed === 'string' ? e.row.fixed : null }); break;
       case 'finding': state.findings.push({ ...e.finding, severity: severityKey(e.finding?.severity), service: 'lan', t }); break;
       case 'diff': state.diff = e.diff; break;
       case 'audit': state.audit.push({ t, stage: e.stage, ...e.line }); break;
@@ -218,7 +232,7 @@ export function createFeed({ snapshot }) {
   }
 
   function rebuild() {                                       // the state at the end of the run, with no events emitted
-    state = blank(); cveTitles.clear();
+    state = blank(); cveTitles.clear(); cveFacts.clear();
     for (const e of events) apply(e);
     for (const [stage, lines] of Object.entries(snap.logs || {})) {      // analyst only: the tail of each stage's log
       const s = state.stages.find((x) => x.name === stage), at = s?.finished_t ?? duration;
@@ -230,6 +244,8 @@ export function createFeed({ snapshot }) {
     state.progress = state.phase.live ? liveShare() : 1;
     state.step = state.phase.live ? stepWords() : null;
     state.progressKnown = !(state.phase.live && !state.phase.total);     // false on LAN live: the gate says "Scanning", never a made-up %
+    state.liveStep = state.phase.live ? liveStepOf(snap.live_step) : null;   // feat/ui-live3: the running stage's live count (loopback only)
+    state.liveEvents = state.phase.live ? liveEventsOf(snap.live_events) : [];  // Swayam 29 Nov 19:05: Happening now, from the run's files
     feed.state = state;
   }
 
@@ -247,17 +263,45 @@ export function createFeed({ snapshot }) {
   function stepWords() {
     const p = snap.progress || {};
     if (p.step_over === true) return 'this step is taking longer than estimated';
-    if (Number.isFinite(p.step_pct)) return `this step about ${p.step_pct} % (estimate)`;
+    if (Number.isFinite(p.step_pct)) return p.step_pct === 0 ? 'this step has just started' : `this step about ${p.step_pct}% (estimate)`;   // one spelling (Live's 4%), never "about 0 %"
     return '';
   }
   // Swap in a newer snapshot of the same run (the live poll) and tell the pages what changed, as the events they already
   // handle: new devices, changed devices, new rows, stage and run changes, then a tick; `done` once the run has ended.
+  // feat/ui-live3 (Swayam 29 Nov): app/livestep.py's count of what the running stage finished so far, read from the engine's own
+  // files; kept only when every field has its shape (a count is a whole number >= 0, `now` device ids), else none: never a guess
+  function liveStepOf(x) {
+    const n = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
+    if (!x || typeof x !== 'object' || !['discover', 'ports', 'versions'].includes(x.stage)) return null;
+    const out = { stage: x.stage, done: n(x.done), of: n(x.of), ports: n(x.ports), now: Array.isArray(x.now) ? x.now.filter((v) => typeof v === 'string') : [],
+      pct: typeof x.pct === 'number' && Number.isFinite(x.pct) && x.pct >= 0 && x.pct <= 100 ? x.pct : null };
+    if (out.of != null && out.done != null && out.done > out.of) out.of = null;
+    return out.done == null && out.ports == null ? null : out;
+  }
+  // Swayam 29 Nov 19:05 (build 5): app/livestep.py's events, newest first; each kept only with its shape (a known kind, a device id,
+  // whole-number ports, strings for words), the rest dropped: never a guess. The page names only devices this feed has.
+  function liveEventsOf(xs) {
+    const str = (v) => (typeof v === 'string' ? v.slice(0, 60) : ''), int = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
+    if (!Array.isArray(xs)) return [];
+    return xs.slice(0, 14).flatMap((x) => {
+      if (!x || typeof x !== 'object' || typeof x.device !== 'string' || !(Number.isFinite(x.t) && x.t >= 0)) return [];
+      const base = { t: x.t, kind: x.kind, device: x.device };
+      if (x.kind === 'ports' && Array.isArray(x.ports)) return [{ ...base, ports: x.ports.map(int).filter((p) => p != null), more: int(x.more) || 0 }];
+      if (x.kind === 'services' && Array.isArray(x.services)) return [{ ...base, more: int(x.more) || 0,
+        services: x.services.filter((s) => s && typeof s === 'object' && int(s.port) != null).map((s) => ({ port: s.port, name: str(s.name), product: str(s.product), version: str(s.version), guess: s.guess === true })) }];
+      if (x.kind === 'web' && int(x.port) != null) return [{ ...base, port: x.port, status: int(x.status), server: str(x.server) }];
+      if ((x.kind === 'tls' || x.kind === 'ssh') && int(x.port) != null) return [{ ...base, port: x.port }];
+      if (x.kind === 'checking' && ['services', 'tls'].includes(x.what)) return [{ ...base, what: x.what, port: int(x.port) }];
+      return [];
+    });
+  }
   // A different run, or a snapshot with no events list, is a full `reset`.
   function load(next) {
     if (!next || typeof next !== 'object' || !Array.isArray(next.events)) return false;
     const before = state, sameRun = (next.run?.id ?? null) === (snap.run?.id ?? null) && (next.site?.id ?? null) === (snap.site?.id ?? null);
     snap = next; events = next.events; duration = spanOf(snap, events);
     meta.stop_unconfirmed = snap.stop_unconfirmed === true;                        // SAFETY NEXT 162; NEXT 187: loopback too
+    meta.authorisation = authOf(snap);                                              // SAFETY UI polish #16
     meta.run = snap.run || {}; meta.duration = duration; meta.engagement = snap.engagement || {}; meta.scope = snap.scope || { allow: [], fragile: [] }; meta.scope_known = snap.scope != null;   // T06b: the empty lists stay for older readers; scope_known says whether they are real
     if (!sameRun) topProgress = 0;
     rebuild();

@@ -115,16 +115,17 @@ rules:
     title: "Database port open on the LAN"
     when: { ports_any: [1433, 3306, 5432] }
     action: "Bind to localhost if only used locally; otherwise restrict by firewall."
-  # The vulns step's CVE rows (scanengine/vulns.py). A banner alone never makes a critical: the
-  # engine ignores banner-confidence rows for every critical rule and refuses one that names them.
+  # The vulns step's CVE rows (scanengine/vulns.py). A banner alone never makes a critical or a high
+  # (VULN-ACCURACY-29N): the engine ignores banner-confidence rows for every critical and high rule
+  # and refuses one that names them.
   - id: vuln-kev-confirmed
     severity: critical
     title: "Known-exploited CVE (CISA KEV) confirmed by the distro package version"
     when: { vuln_kev: true, vuln_confidence_in: [distro, authenticated] }
     action: "Patch the package now (CISA lists the CVE as exploited in the wild); see the CVE section for the fixed version."
   - id: vuln-kev-banner
-    severity: high
-    title: "Known-exploited CVE (CISA KEV) matched from the service banner only, not confirmed"
+    severity: medium
+    title: "Known-exploited CVE (CISA KEV) possible, version banner only: check first"
     when: { vuln_kev: true, vuln_confidence_in: [banner] }
     action: "Confirm the installed version on the host (a distro may have backported the fix); patch or upgrade if it is affected."
 

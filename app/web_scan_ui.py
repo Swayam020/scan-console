@@ -17,6 +17,11 @@ The route never retries or resends (QSPN-DRAFT-2): one POST is at most one launc
 click field with it is a 400, and an exception from the stop is a 409 `not_stopped` (fail closed).
 One POST is at most one stop; the route never sends a signal of its own.
 
+`action=cancel` (Scan #34, SAFETY) takes only `answer`, the id of the proposal the page showed, and
+hands it to `ScanManager.cancel_answer`, which drops that held `ask` or `choose` and nothing else: 200
+`{cancelled}`; a stale one is the usual 409; any other click field is a 400 and nothing is called.
+It launches, stops and signals nothing.
+
 `GET /api/scan/state` is the page's one poll: the phase (`quickstart_phase`), the held answer as the
 engine wrote it with its id while it is the phase's, the log tail of a call that left no answer, and
 the run (`manager.status`) once there is a run folder to read. Every answer these handlers make,
@@ -47,6 +52,7 @@ NOT_FOUND = "not found"
 NOT_SHOWN = "the engine's answer could not be shown"
 START_FAILED = "the scan could not be started: see the console's log"
 STOP_FIELDS_SENT = "a stop takes only the run it stops"
+CANCEL_FIELDS_SENT = "a cancel takes only the answer it cancels"
 # one fixed sentence per refusal of a stop: plain words, never a path or an exception's text
 STOP_REFUSED = {
     "stale": "that scan is not the one this console is running",
@@ -75,7 +81,8 @@ def scan(request: Request, token: str = Form(default=""), action: str = Form(def
          answer: str = Form(default=""), run: str = Form(default="")):
     """One click. 202 `{run_id}`; 409 `{error: running, site, run_id, detail}` while any scan runs; 409
     `{error: stale, detail}` when the click does not match the held answer; 403 without the token.
-    `action=stop`: `_stop` (202 `{stopped, status}`, 400 `fields`, 409 with the reason)."""
+    `action=stop`: `_stop` (202 `{stopped, status}`, 400 `fields`, 409 with the reason).
+    `action=cancel`: `_cancel` (200 `{cancelled}`, 400 `fields`, 409 stale)."""
     c = console(request)
     if c.readonly:                          # the middleware already refused it: belt and braces
         raise HTTPException(status_code=404, detail=NOT_FOUND, headers=NO_STORE)
@@ -87,6 +94,8 @@ def scan(request: Request, token: str = Form(default=""), action: str = Form(def
         raise HTTPException(status_code=503, detail=NO_MANAGER, headers=NO_STORE)
     if action == "stop":
         return _stop(c, run, ack=ack, cidr=cidr, site=site, answer=answer)
+    if action == "cancel":
+        return _cancel(c, answer, ack=ack, cidr=cidr, site=site, run=run)
     try:
         run_id = c.manager.start_quickstart(action, ack=ack or None, cidr=cidr or None,
                                             site=site or None, answer=answer or None)
@@ -106,6 +115,18 @@ def scan(request: Request, token: str = Form(default=""), action: str = Form(def
         LOG.error("quickstart call could not be started: %s", exc)
         return _answer(500, {"error": "failed", "detail": START_FAILED})
     return _answer(202, {"run_id": run_id})
+
+
+def _cancel(c: Console, answer: str, **others: str) -> Response:
+    """The Cancel on a proposal (#34): `answer` handed to `cancel_answer` verbatim. Any other click
+    field is a 400 and nothing is called; a stale one is the 409 every stale click gets."""
+    if any(others.values()):
+        return _answer(400, {"error": "fields", "detail": CANCEL_FIELDS_SENT})
+    try:
+        c.manager.cancel_answer(answer or None)
+    except StaleAnswer as exc:
+        return _answer(409, {"error": "stale", "detail": str(exc)})
+    return _answer(200, {"cancelled": answer})
 
 
 def _stop(c: Console, run: str, **others: str) -> Response:
@@ -177,13 +198,26 @@ def _phase_and_held(manager) -> tuple[dict, dict | None]:
     return phase, None
 
 
+def _failed_run(phase: dict) -> str | None:
+    """NEXT 201 edge: 'site/run id' of the run whose stop did not confirm, while stop_failed is True, else None: the record's
+    own key (idle or answered, or a marked run elsewhere), or this console's own running slot's run."""
+    if phase.get("stop_failed") is not True:
+        return None
+    key = phase.get("stop_failed_run")
+    if isinstance(key, str) and key:
+        return key
+    site, run_id = phase.get("site"), phase.get("run_id")
+    return f"{site}/{run_id}" if phase.get("here") is True and isinstance(site, str) and site and isinstance(run_id, str) and run_id else None
+
+
 @router.get("/api/scan/state")
 def state(request: Request):
     """`{phase, site, run_id, here, answer, answer_id, log_tail, run}` (spec §5.2), plus this
     console's own slot's stop fields `kind, stoppable, stopping, stop_failed, stop_phase` (P2 §7.2;
     for anything else None/False/False/False/None, except `stopping` True and the stop's `kind` on an
     idle or answered phase while this console's stop is still answering, T08b r3), and `stop_note`: the sentence while a failed
-    stop's tool lives on or cannot be checked (O-1), else null."""
+    stop's tool lives on or cannot be checked (O-1), else null; `stop_failed_run`: 'site/run id' of that failed stop's run, else
+    null (NEXT 201 edge)."""
     if request.url.query:
         raise HTTPException(status_code=400, detail=NO_QUERY, headers=NO_STORE)
     c = console(request)
@@ -206,7 +240,7 @@ def state(request: Request):
     body = {"phase": phase["phase"], "site": phase.get("site"), "run_id": phase.get("run_id"),
             "here": phase.get("here") is True, "answer": obj, "answer_id": answer_id,
             "log_tail": log_tail, "run": _run(c, phase.get("site"), phase.get("run_id")),
-            **stop_fields(phase), "stop_note": phase.get("stop_note")}
+            **stop_fields(phase), "stop_note": phase.get("stop_note"), "stop_failed_run": _failed_run(phase)}
     # the bytes really sent: _strict checks the answer at its own depth, with ASCII escapes, so a lone
     # surrogate (an engine's os.fsdecode'd path, json.dumps'd; a run.json's own string) or an answer
     # one level inside the nesting limit passes it and still fails here. Rather than a 500 with no

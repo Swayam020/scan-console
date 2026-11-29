@@ -44,8 +44,9 @@ FIXED = "1:8.9p1-1ubuntu0.9"
 FIXED_B = "1:8.9p1-1ubuntu2.0"          # a second fix on the same release, for a two-row group
 WEB, FILE = "192.0.2.20", "192.0.2.21"
 
-# one row of each tier: two confirmed (a KEV on the web host, a medium on the file host), one likely,
-# two possible on the web host's Apache, and one CVE the distro backport rules out on the ssh
+# two confirmed (a KEV on the web host, a medium on the file host), three possible on the web host's
+# Apache (VULN-ACCURACY-29N: the banner-only 2002, once "likely", is possible now, with its reason;
+# no row the lookup writes reaches "likely" any more), and one CVE the distro backport rules out
 CONF = {"device": WEB, "port": 80, "cve": "CVE-2026-2001", "cvss": 9.8, "kev": True, "epss": 0.91,
         "confidence": "distro", "status": "vulnerable", "source": "oval"}
 LIKELY = {"device": WEB, "port": 80, "cve": "CVE-2026-2002", "cvss": 7.5, "kev": False, "epss": None,
@@ -68,11 +69,13 @@ FILE02 = trc.device(FILE, netbios="FILE02", role="server",
 DEVICES = [WEB01, FILE02]
 
 # the two sentences and the two group lines the brief pins, as a reader reads them
-POSSIBLE_SENTENCE = ("Possible: the advertised upstream version is affected and the distribution has "
-                     "most likely patched it; a credentialed check confirms.")
+POSSIBLE_SENTENCE = ("Possible: listed apart and never counted, each with its reason (version banner "
+                     "only, distro-patched unverified, SSH client-side, disputed in NVD); a credentialed "
+                     "check confirms.")
 RULED_SENTENCE = ("Ruled out: other scanners report these; the distribution's own security data shows "
                   "this build is fixed.")
-POSSIBLE_LINE = f"2 CVEs match {APACHE} upstream — possible, see list"
+POSSIBLE_LINE = (f"3 CVEs match {APACHE} upstream — possible (version banner only, vendor backports not checked: possible, needs a check; "
+                 f"the distribution has most likely patched it; not confirmed), see list")
 RULED_LINE = f"1 ruled out: fixed in {RELEASE} {FIXED}"
 NOT_RECORDED = "not recorded (older run)"
 
@@ -221,11 +224,11 @@ def css_of(page):
 # --- the tile row -------------------------------------------------------------------------------
 
 def test_the_section_prints_a_tile_for_every_tier_with_its_count(tier_page):
-    """Checked big, then the four verdicts: 6 checked, 2 confirmed, 1 likely, 2 possible, 1 ruled
+    """Checked big, then the four verdicts: 6 checked, 2 confirmed, 0 likely, 3 possible, 1 ruled
     out — the context's own counts, each printed as a figure on its own."""
     body = vulns_section(tier_page)
     assert len(tiles(body)) == 5, f"five tiles expected: {body[:600]}"
-    for label, count in (("Checked", 6), ("Confirmed", 2), ("Likely", 1), ("Possible", 2),
+    for label, count in (("Checked", 6), ("Confirmed", 2), ("Likely", 0), ("Possible", 3),
                          ("Ruled out", 1)):
         t = tile(body, label)
         assert re.search(rf">\s*{count}\s*<", t), f"{label} does not print {count}: {plain(t)}"
@@ -235,8 +238,7 @@ def test_each_tile_carries_a_strip_of_the_severities_that_tier_counted(tier_page
     """The bands come from the same count as the tile's own figure: a possible 3.1 is a low share of
     the possible tile and of no other."""
     body = vulns_section(tier_page)
-    for name, label in (("confirmed", "Confirmed"), ("likely", "Likely"), ("possible", "Possible"),
-                        ("ruled_out", "Ruled out")):
+    for name, label in (("confirmed", "Confirmed"), ("possible", "Possible"), ("ruled_out", "Ruled out")):
         assert set(strip_shares(tile(body, label))) == set(expected_shares(name)), name
 
 
@@ -245,7 +247,7 @@ def test_a_strip_shows_the_share_of_each_severity_the_tier_counted(tier_page):
     Checked tile shares out every CVE of both files."""
     body = vulns_section(tier_page)
     assert strip_shares(tile(body, "Confirmed")) == {"critical": 50.0, "medium": 50.0}
-    assert strip_shares(tile(body, "Possible")) == {"medium": 50.0, "low": 50.0}
+    assert strip_shares(tile(body, "Possible")) == pytest.approx({"high": 33.3, "medium": 33.3, "low": 33.3}, abs=0.1)
     assert strip_shares(tile(body, "Ruled out")) == {"critical": 100.0}
     checked = strip_shares(tile(body, "Checked"))
     assert abs(sum(checked.values()) - 100) < 1, checked
@@ -305,12 +307,12 @@ def test_a_service_table_lists_its_confirmed_and_likely_rows_with_their_tier(tie
     header = rows_of(table[0])[0]
     for column in ("cve", "cvss", "kev", "epss", "tier"):
         assert re.search(rf"<th[^>]*>{column}\b[^<]*</th>", header, re.I), f"no {column} column"
-    assert len(rows_of(table[0])) - 1 == 2, "one row per confirmed or likely CVE"
+    assert len(rows_of(table[0])) - 1 == 1, "one row per confirmed or likely CVE; 2002 is possible now"
     row = row_holding(table[0], "CVE-2026-2001")
     assert "9.8" in row and "0.91" in row
     marks_the_tier(row, "Confirmed")
     assert re.search(r"\byes\b|KEV", row), "the known-exploited hit is not marked"
-    marks_the_tier(row_holding(table[0], "CVE-2026-2002"), "Likely")
+    assert "CVE-2026-2002" not in table[0]
 
 
 def test_a_possible_or_ruled_out_cve_never_sits_in_a_confirmed_table(tier_page):
@@ -339,7 +341,7 @@ def test_a_group_of_one_cve_agrees_its_noun_and_its_verb(tmp_path, site):
     """84 CVEs match a banner, one CVE matches it: the group line is a sentence, and its count goes
     through the page's own `plural` filter like every other count on the sheet."""
     body = plain(hosts_body(_page(tmp_path / "one", site, [POSS1], [])))
-    assert f"1 CVE matches {APACHE} upstream — possible, see list" in body
+    assert f"1 CVE matches {APACHE} upstream — possible (the distribution has most likely patched it; not confirmed), see list" in body
     assert "1 CVEs" not in body, body[:400]
 
 
@@ -354,7 +356,8 @@ def test_a_host_with_nothing_but_the_two_groups_still_gets_its_block(groups_page
     """No confirmed and no likely CVE is not an empty host: the possible line, the ruled-out line and
     no service table at all."""
     body = hosts_body(groups_page)
-    assert POSSIBLE_LINE in plain(body) and RULED_LINE in plain(body)
+    two = f"2 CVEs match {APACHE} upstream — possible (the distribution has most likely patched it; not confirmed), see list"
+    assert two in plain(body) and RULED_LINE in plain(body)
     assert re.search(r"<th[^>]*>epss", body, re.I) is None, "an empty table was printed"
     assert "CVE-2026-2003" in body and "CVE-2026-2006" in body
 
@@ -518,9 +521,10 @@ LOW_NOFIX = {"device": WEB, "port": 80, "cve": "CVE-2026-2099", "cvss": 5.3, "ke
 
 
 def _many(n, start=3000):
-    """n likely rows on the web host's Apache, CVSS rising with the id, so the cap's order is checkable."""
+    """n confirmed rows on the web host's Apache, CVSS rising with the id, so the cap's order is
+    checkable (distro rows: a banner row is possible now, VULN-ACCURACY-29N)."""
     return [{"device": WEB, "port": 80, "cve": f"CVE-2026-{start + i}", "cvss": round(1.0 + i * 0.5, 1),
-             "kev": False, "epss": None, "confidence": "banner", "status": "vulnerable", "source": "nvd"}
+             "kev": False, "epss": None, "confidence": "distro", "status": "vulnerable", "source": "oval"}
             for i in range(n)]
 
 
@@ -548,8 +552,7 @@ def test_the_page_says_what_the_cap_left_out(tmp_path, site):
     body = plain(hosts_body(_page(tmp_path, site, _many(HOST_ROW_CAP + 4) + [LOW_NOFIX], [])))
     assert "5 more for this host in the CSV export (scan export-cves)" in body   # 15 rows now: 14 likely + LOW_NOFIX (2099)
     assert "see Appendix G" not in body
-    # a confirmed row outranks a likely one in the cap's order, so the cap cuts the five lowest
-    # likely rows (3000-3004), never the no-fix row
+    # the cap cuts the five lowest rows by CVSS (3000-3004), never the 5.3 no-fix row
     assert "CVE-2026-2099" in body and "CVE-2026-3000" not in body
 
 
@@ -559,7 +562,7 @@ WEB01_TWO = trc.device(WEB, netbios="WEB01", role="server",
                               trc.port(443, service="https", product=NGINX)])
 
 
-def _row(port, cve, cvss, kev=False, status="vulnerable", confidence="banner"):
+def _row(port, cve, cvss, kev=False, status="vulnerable", confidence="distro"):
     return {"device": WEB, "port": port, "cve": cve, "cvss": cvss, "kev": kev, "epss": None,
             "confidence": confidence, "status": status, "source": "nvd"}
 
@@ -590,7 +593,7 @@ def test_a_service_the_cap_emptied_still_names_its_port_above_its_group_lines(tm
     body = plain(hosts_body(_two_service_page(tmp_path, site, rows)))
     head = f"Port 443 — {NGINX}"
     assert head in body
-    assert body.index(head) < body.index(f"1 CVE matches {NGINX} upstream — possible, see list")
+    assert body.index(head) < body.index(f"1 CVE matches {NGINX} upstream — possible (the distribution has most likely patched it; not confirmed), see list")
 
 
 def test_the_host_counts_agree_with_the_tiles_for_a_low_no_fix_kev_row():
@@ -623,9 +626,11 @@ def test_next95_internal_wording_also_says_most_likely():
 
 
 def test_next94_mc_the_report_says_most_likely_beside_the_likely_tier():
+    from scanengine.report_vulns import POSSIBLE_REASONS
     # NEXT 94 m-c (client text): "likely patched" next to the Likely tier tile read as that tier; the report says "most likely"
     # everywhere it means the distro's own fix, as report.html:173 does
     from pathlib import Path
     text = (Path(__file__).resolve().parents[1] / "scanengine" / "templates" / "report.html").read_text()
     assert unmodified_likely(text) == []
-    assert "Appendix H — CVE matches the distro has most likely patched (distro-patched, unverified)" in text
+    assert "Appendix H — Possible CVE matches, listed apart and not counted (with the reason)" in text
+    assert unmodified_likely(POSSIBLE_REASONS["unverified"]) == []

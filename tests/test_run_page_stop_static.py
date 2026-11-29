@@ -156,10 +156,11 @@ def test_progress_words_on_the_running_row():
     app = APP_JS.read_text()
     text = _between(app, "const progressText = (p) => {", "\n  };")
     assert 'if (p.step_over === true) return "this step is taking longer than estimated";' in text
-    assert "if (p.step_pct !== null && p.step_pct !== undefined) return `this step about ${p.step_pct} % (estimate)`;" in text
+    assert ("if (p.step_pct !== null && p.step_pct !== undefined) return p.step_pct === 0 ? \"this step has just started\" : "
+            "`this step about ${p.step_pct}% (estimate)`;") in text   # one spelling, never "about 0 %" (demo walk B10)
     assert text.index("step_over") < text.index("step_pct")          # over its estimate: no figure
     loop = _between(app, "let estimated = false;", "const all = Object.values(stages);")
-    assert 'const mine = Boolean(stage) && stage.state === "running" && !estimated;' in loop
+    assert 'const mine = Boolean(shown) && shown.state === "running" && !estimated;' in loop   # NEXT 205: as patched (seen())
     assert 'est.textContent = mine ? progressText(status.progress) : "";' in loop
     html = RUN_HTML.read_text()
     assert '{%- if live %} <small class="step-est quiet"></small>{% endif %}' in html

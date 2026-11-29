@@ -78,7 +78,11 @@ def test_states_words_from_the_frames():
 def test_the_preview_writes_only_what_the_page_has():
     rp = _code(RP.read_text())
     pv = _fn(rp, "function preview(live, lan, state) {", "\n  }\n")
-    assert "mv('Authorisation', gb(120))" in pv and "mv('Report generated', gb(110))" in pv
+    # SAFETY item 4 #27: Authorisation = the feed's free-run sentence (Settings' rule), "Not read" otherwise, a bar only while live
+    assert "mv('Authorisation', auth, 'rp-sh-wrap')" in pv and "mv('Run window', win, 'rp-sh-wrap')" in pv and "mv('Report generated', gb(110))" in pv
+    assert "const eng = feed.meta.engagement || {}, engRead = !!(eng.id && eng.from);" in pv          # final review N1
+    assert "const free = !eng.id && feed.meta.authorisation ? feed.meta.authorisation : null;" in pv
+    assert "const auth = live || engRead ? gb(120) : free ? esc(free.sentence) : '<span class=\"muted\">Not read</span>';" in pv
     assert "${gb(96)} · site ${esc(ctx.site)}" in pv                                     # the report's own organisation name is not in the feed
     assert "[gb(34), 'High and critical findings'], [gb(34), 'Findings, all severities']" in pv
     assert '"title": "Internal Network Scan"' in (REPO / "scanengine" / "report.py").read_text()   # the engine's fixed title
@@ -109,8 +113,8 @@ def test_a_report_not_looked_at_yet_is_not_called_missing():
     assert "const rep = !s || s.report.html === null ? '' :" in lst                      # null: not probed yet (NIT 1)
 
 
-IMPORT = "import { unconfirmed, stopping as isStopping, readSlot, holdOf, holdWords, heldSaid, words, perRun } from './unconfirmed.js';"
-HOLD_CALL = "const k = holdOf(ctx, { newest: r.id === newest && (!ctx.lan || !LIVE.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });"   # NEXT 162 c L99: + read; NEXT 162 b MUST-1: each run's hold, through the one helper (its loopback branch: heldNewest + own)
+IMPORT = "import { unconfirmed, stopping as isStopping, readSlot, failedRun, holdOf, holdWords, heldSaid, words, perRun } from './unconfirmed.js';"
+HOLD_CALL = "const k = holdOf(ctx, { newest: newest.has(r.id) && (!ctx.lan || !LIVE.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });"   # NEXT 162 c L99: + read; NEXT 162 b MUST-1: each run's hold, through the one helper (its loopback branch: heldNewest + own)
 HOLD_LOOP = "  if (!heldNewest(ctx, newest) && !own) return read === true && mark === undefined && unconfirmed(ctx) ? 'checking' : null;"
 
 
@@ -123,8 +127,17 @@ def test_b1_reports_reads_the_one_copy_of_the_stop_test():
         assert name in u
     assert IMPORT in p and "const stopFailed = () => unconfirmed(ctx);" in p and "const stopping = () => isStopping(ctx);" in p
     assert "data-stop-line" not in p and "data-stop-note" not in p and "/api/scan/state" not in p
-    assert "const slot = readSlot(ctx, () => { if (!gone) { obsSig = stopFailed() + '|' + stopping(); last = ''; dirty = true; } });" in p
-    assert "if (sig !== obsSig) { obsSig = sig; slot.again(); last = ''; dirty = true; }" in p
+    assert "const slot = readSlot(ctx, () => { if (!gone) { obsSig = stopSig(); reread(); last = ''; dirty = true; } });" in p
+    assert "const stopSig = () => `${stopFailed()}|${stopping()}|${failedRun(ctx)}`;" in p   # pen 29 Nov: the NEXT 201 class on Reports
+    assert "if (sig !== obsSig) { obsSig = sig; slot.again(); reread(); last = ''; dirty = true; }" in p
+    # review SHOULD-2 (3419bba8): the re-read body and the gen check, exact and in order (as History pins its own)
+    assert ("  const reread = () => { if (gone || stopSig() === lastStop) return; lastStop = stopSig(); gen += 1;\n"
+            "    for (const [id, v] of [...snaps]) if (v && (v === 'failed' || v.mark !== true)) snaps.delete(id);\n"
+            "    for (const r of toRead()) load(r); };") in p
+    assert "    snaps.set(run.id, null);\n    const g = gen;\n" in p
+    gen_line = "    if (g !== gen) { snaps.delete(run.id); if (!gone) load(run); return; }"
+    assert p.count(gen_line) == 1
+    assert p.index("} catch { snaps.set(run.id, 'failed'); }") < p.index(gen_line) < p.index("if (!gone) { last = ''; dirty = true; }", p.index(gen_line) - 1)
     assert "destroy() { gone = true; slot();" in p
 
 
@@ -141,7 +154,9 @@ def test_b1_a_failed_stop_is_never_read_as_stopped_ended_or_finished():
     # NEXT 162 b (L99 re-anchor): every run (the listed ones, then the shown one) through holdOf, whose loopback branch is
     # heldNewest's newest (r5: a Stop out, or the slot not read yet) or the shown run under its own Stop (ownStop's test): as before
     assert HOLD_CALL in held and HOLD_LOOP in UNCONF.read_text()
-    assert "const newest = runs.some((r) => r.id === ctx.runId) ? runs[0].id : ctx.runId;" in held
+    # SAFETY (pen, after history.js N2): loopback holds the list's newest whatever the list holds, and an unlisted shown run too
+    assert "const listed = runs.some((r) => r.id === ctx.runId);" in held
+    assert "const newest = new Set(ctx.lan ? [listed ? runs[0].id : ctx.runId] : [runs[0]?.id, listed ? null : ctx.runId].filter(Boolean));" in held
     assert "for (const r of [...runs.filter((x) => x.id !== ctx.runId), { id: ctx.runId, state: feed.state.run.state }]) {" in held
     assert "return ids.size ? { ids, failed: stopFailed() || ids.get(ctx.runId) === 'failed' } : null;" in held
     assert "const hn = heldNow();\n    heldIds = hn ? hn.ids : new Map(); heldFailed = Boolean(hn && hn.failed);" in p
@@ -193,12 +208,12 @@ def test_b1_no_report_is_made_while_a_stop_is_not_confirmed():
     assert "if (state === HELD)" in first and "data-make-report" not in first and "cves.csv" not in first
     assert "Make report waits until the stop is confirmed: the scan may still be running." in first
     # r3 NIT-3: a Stop poll that changes neither test draws nothing
-    assert "let obsSig = stopFailed() + '|' + stopping();" in p
+    assert "let obsSig = stopSig();" in p
     # r4 SHOULD-1: a run that ends or a report probe while the page is open reads the slot again (another tab's stop)
     assert "const offs = ['reset'].map((ev) => feed.on(ev, () => { slot.again(); dirty = true; }));" in p
     assert "const onProbed = () => { slot.again(); last = ''; dirty = true; };" in p
     assert p.index("const slot = readSlot(ctx,") < p.index("const offs = ['reset']") < p.index("const onProbed = ")
-    assert "const sig = stopFailed() + '|' + stopping();\n    if (sig !== obsSig) { obsSig = sig; slot.again(); last = ''; dirty = true; }" in p
+    assert "const sig = stopSig();\n    if (sig !== obsSig) { obsSig = sig; slot.again(); reread(); last = ''; dirty = true; }" in p
     assert "obs?.disconnect();" in p
 
 

@@ -46,7 +46,8 @@ NEW_WORDS = ("Loading the form: the first load checks the scan tools, which can 
              "Sent: the console checks it all again before it starts.",
              "The console did not answer: the scan may have started. ", "Open Live",
              " to check; this page does not send it again.",
-             "The answer was not a start; ", "open Live", " to check.")
+             "The answer was not a start; ", "open Live", " to check.",
+             "The console answered with an error: the scan may not have started. ")   # NEXT 152 NIT-2 (review SHOULD-1)
 
 
 def _adv() -> str:
@@ -395,7 +396,7 @@ def test_inv_not_carried_is_outside_main(tmp_path, monkeypatch):
     post(client, app)
     html = client.get(f"/scans/new?site={SITE}").text
     assert "Scan in progress" in html and "Scan in progress" not in shown(html)
-    assert "New scan · Scan console" in html and "New scan · Scan console" not in shown(html)
+    assert "New scan · SecureWatch Scan" in html and "New scan · SecureWatch Scan" not in shown(html)
 
 
 # -- rule 4: the lists against every state of the template ------------------------------------------------------------
@@ -751,6 +752,9 @@ def test_adv_a_start_counts_only_as_a_followed_303_to_a_run_path():
     assert "r.status >= 400 && shownOk" not in start and start.count("busy = false") == 1
     assert start.rstrip("}").rstrip().endswith("show('The answer was not a start; ', [liveOf(site), 'open Live'], ' to check.');")
     assert start.index("runOf(") < start.index("shownOk(") < start.index("The answer was not a start")
+    # NEXT 152 NIT-2: a 5xx has its own line, after the 4xx branch, and returns with busy still true (buttons stay disabled)
+    five = "if (!r.redirected && r.status >= 500) { show('The console answered with an error: the scan may not have started. ', [liveOf(site), 'Open Live'], ' to check; this page does not send it again.'); return; }"
+    assert start.count(five) == 1 and start.index("shownOk(") < start.index(five) < start.index("The answer was not a start")
 
 
 def test_adv_opens_a_run_on_live_with_encoded_parts():
@@ -845,6 +849,9 @@ def test_n8_page_js_loads_the_advanced_form_only_for_its_route():
     assert ".then((m) => { if (!gone) handle = m.mountAdvanced(host); })" in adv and ".catch(" in adv
     assert "return { destroy() { gone = true; handle?.destroy(); } };" in adv
     assert "/scans/new" not in adv and "innerHTML" not in adv                 # the failure line is built with textContent
+    # NEXT 152 NIT-1: a loading line, put in before the import starts (replaced by the form or the failure line)
+    assert "waitLine.className = 'steel'; waitLine.textContent = 'Loading the Advanced form…';" in adv
+    assert adv.index("host.replaceChildren(wait);") < adv.index("import('/static/ui/analyst/scan/advanced.js')")
     mount = _block(page, "export function mount(host, ctx)")
     assert mount.count("advancedPage(") == 1 and "mountAdvanced" not in mount
     assert page.count("advancedPage(") == 2                                    # its definition and the one call

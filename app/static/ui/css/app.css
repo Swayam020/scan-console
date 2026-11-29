@@ -163,6 +163,26 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .drawer-h h2 { font-size: 1.35rem; }
 .drawer-b { overflow-y: auto; padding: var(--s4) var(--s5) var(--s6); }
 .drawer-b h3 { font-size: var(--fs-md); margin: var(--s5) 0 var(--s2); }
+/* Swayam 29 Nov (real scan): the port and the service read on one line ("22", "http", never "2/2", "htt/p"); the product
+   takes the rest of the row and wraps instead */
+.dw-ports td:nth-child(-n+2) { white-space: nowrap; width: 1%; }
+.dw-ports td:nth-child(3) { overflow-wrap: anywhere; }
+.drawer { top: var(--top, 60px); }   /* Swayam 29 Nov note 2 item 5: the panel starts below the header, never over the network picker */
+@media (max-width: 860px) { .drawer { top: 0; } }
+.drawer-b .cv-plain { margin-top: 0; font-size: var(--fs-md); line-height: 1.45; }
+.drawer-b .cv-devs { width: 100%; }
+.drawer-b .cv-devs td { vertical-align: top; }
+.drawer-b .cv-devs .cv-who { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }   /* note 2 item 1: name + address on one line; a long name is cut, the address stays (review 0456ef20 NIT 5) */
+.drawer-b .cv-devs .cv-who b { display: inline-block; max-width: 60%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.drawer-b .cv-devs .cv-who b:only-child { max-width: 100%; }   /* review 3bf05c60 NIT 2: a device named by its address shows it whole */
+@media (max-width: 600px) { .drawer-b .cv-devs .cv-who { white-space: normal; } .drawer-b .cv-devs .cv-who b { max-width: 100%; } }   /* narrow: wrap, never cut the address */
+.drawer-b .cv-devs .cv-prod { overflow-wrap: anywhere; margin-bottom: 2px; }
+.drawer-b .cv-devs { table-layout: fixed; }
+.drawer:has(.cv-devs) { width: min(720px, 100vw); }   /* note 2 item 1: the CVE panel is wider, so name + address sit on one line */
+.drawer-b .cv-devs .cv-who { width: 45%; }
+.drawer-b .cv-devs .conf { display: block; white-space: normal; }   /* the tier words wrap inside the panel, never past its edge */
+.drawer-b .cv-nvd { font-size: var(--fs-sm); line-height: 1.5; }
+.drawer-b .dw-lede { font-size: var(--fs-xs); line-height: 1.45; margin: 0 0 var(--s2); }   /* Swayam 29 Nov: what the list is, in plain words */
 .kv { display: grid; grid-template-columns: 130px 1fr; gap: 6px var(--s3); font-size: var(--fs-sm); }
 .kv dt { color: var(--faint); } .kv dd { margin: 0; }
 .cve-list { list-style: none; margin: 0; padding: 0; }
@@ -406,6 +426,10 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .ui-stop-line { color: var(--steel); font-size: var(--fs-sm); white-space: nowrap; }
 .ui-stop-line.busy::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); margin-right: 6px; vertical-align: 1px; }
 .ui-stop-line.bad { color: var(--bad); }
+/* SAFETY demo walk item 4 (A3, ui-3's #35): the Stop's "Scan stopped" line (the 202 `stopped`) stays in the DOM, shown, as the one source
+   the frame's stopping()/stopConfirmed, unconfirmed.js and page.js read (their tests read .hidden), but it is never drawn: the band says
+   "Scan stopped", once in the top bar, when that answer and the feed agree, and says "Stopping…" until then */
+.ui-stop [data-stop-line="stopped"] { display: none; }
 /* the top bar clips (overflow hidden): the confirm and the notes sit fixed under it, at its right */
 .ui-stop-pop { position: fixed; top: 72px; right: var(--s5); z-index: 30; max-width: 420px; background: var(--panel); border: 1px solid var(--rule-strong); border-radius: var(--r); box-shadow: var(--shadow-lg); padding: var(--s3) var(--s4); font-size: var(--fs-sm); color: var(--ink); }
 .ui-stop-pop p { margin: 0; line-height: 1.45; }
@@ -655,7 +679,7 @@ body[data-surface="night"] .drawer { background: #0E1013; }
 .app { grid-template-columns: 1fr; grid-template-rows: var(--top) minmax(0, 1fr); }
 .top { grid-column: 1; gap: 14px; padding: 0 24px 0 28px; }
 .main { grid-column: 1; }
-.top .brand { flex: none; display: flex; align-items: center; gap: 10px; padding: 0; margin-right: 8px; }
+.top .brand { flex: none; display: flex; align-items: center; gap: 10px; padding: 0; margin-right: 8px; min-height: 24px; }   /* #40: a 24 px tap target (was 23) */
 .top .brand b { white-space: nowrap; }
 .nav { display: flex; align-items: center; gap: 3px; min-width: 0; overflow-x: auto; scrollbar-width: none; }   /* never over the site: it scrolls first */
 .nav .nv-ov, .nav .nv-g { display: inline-flex; align-items: center; min-height: 34px; padding: 0 12px; border: 0; border-radius: 999px; background: transparent;
@@ -696,7 +720,10 @@ body[data-surface="paper"] .page .nv-s.plan { border-color: var(--rule-strong); 
 .top .cv i { font-style: normal; font-weight: 400; font-size: .6875rem; color: var(--d3-band-mut); }
 @media (min-width: 861px) { .ui-stop-pop { top: 68px; } }   /* under the 60 px band; at 860 and below the pop stays the bottom sheet (T06b, review SHOULD-2) */
 @media (min-width: 861px) { .top .status.failed { flex-basis: 170px; min-width: 140px; } }   /* wide band only; at 860 and below the status has its own full row */
-.top:has(.status.failed) .brand b { display: none; }   /* the failed stop: the two red lines take the brand words' room; the mark and the site stay, so the alarm names its network (T07 NIT) */
+/* the failed stop: the two red lines take the brand words' room; the mark and the site stay, so the alarm names its network (T07 NIT).
+   item 31 d (R3: the words drop out of a full band): measured on all 33 nav pages with the failed band, the words fit with every
+   group label whole from 1880 px (at 1840 "Platform" scrolls away on two pages, at 1440 on every page), so they hide below 1900 only */
+@media (max-width: 1899px) { .top:has(.status.failed) .brand b { display: none; } }
 .top .status.failed #status-text { color: var(--bad); } .top .status.failed .bar i { background: var(--bad); }   /* the failed-stop bar: red (3B 08-stop-*-failed) */
 /* a live run: Stop sits beside the Scan button (nav-2), so the site steps aside (the step card names it) and the status is two clipped
    lines, the step's name over "step k of n · this step about N % (estimate)"; the full sentence stays its tooltip */
@@ -708,6 +735,8 @@ body[data-surface="paper"] .page .nv-s.plan { border-color: var(--rule-strong); 
 /* rehearsal Q5: with the site, the status and the Stop's own line all showing, the nav scrolled Platform out of sight at 1440 and 1366;
    below 1500 px the tabs tighten, and below 1400 px the brand words hide (the mark and the site stay), so every group label stays whole */
 @media (max-width: 1500px) { .nav .nv-g .cur { display: none; } .nav .nv-ov, .nav .nv-g { padding: 0 6px; } .nav .nv-caret { margin-left: 5px; } .top .site-pick { flex-basis: 104px; max-width: 104px; } }
+/* UI polish #12 (28 Nov): a network's name ("203.0.113.0/24" + caret, ~115 px) fits whole; the failed stop's band keeps 104 px (rehearsal Q5) */
+@media (max-width: 1500px) { .top:not(:has(.status.failed)) .site-pick { flex-basis: 132px; max-width: 132px; } }
 @media (max-width: 1400px) { .top .brand b { display: none; } }
 @media (max-width: 1280px) { .top { gap: 10px; padding: 0 16px; } .top .status:not(.live) .status-row > span { display: none; } }
 /* drawer review S2: the failed band keeps its site, narrow and ellipsised, so the alarm always names its network */
@@ -732,3 +761,7 @@ body[data-surface="paper"] .page .nv-s.plan { border-color: var(--rule-strong); 
 .drawer-b .t td.mono { font-variant-numeric: tabular-nums; color: var(--ink); }
 .drawer-b .t tr:last-child td { border-bottom: 0; }
 .drawer-b .cve-list > li { padding-block: var(--s3); border-bottom: 1px solid var(--rule); }
+
+/* NEXT 180: "Skip to content", off screen until the keyboard reaches it (the first Tab stop) */
+.skip { position: fixed; left: 8px; top: -48px; z-index: 1000; padding: 8px 14px; border-radius: 6px; background: var(--d3-live, #D4FF3A); color: #0B0D0E; font-weight: 600; text-decoration: none; }
+.skip:focus, .skip:focus-visible { top: 8px; outline: 2px solid #0B0D0E; outline-offset: 2px; }

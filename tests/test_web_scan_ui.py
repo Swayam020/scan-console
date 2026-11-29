@@ -27,12 +27,12 @@ from scanengine.run import StageState
 from test_manager import SITE, STARTED, plant_run, wait_until
 from test_manager_quickstart import (ACME_ACK, BETA_ACK, HELD_ID, NET, OLD_ID, OTHER, STALE, THIRD,  # noqa: F401
                                      TOKEN, Plants, QsLauncher, Recorder, ask_obj, choose_obj, cover_obj,
-                                     held, plants, removes)
+                                     SYNTH_SITE, held, plants, removes)
 
 LOOPBACK = "http://127.0.0.1:8765"
 LAN_ADDR = "192.0.2.50"
 LAN_PW = "pw"
-ACTIONS = ("start", "confirm", "choose", "use_site", "new_site", "stop")
+ACTIONS = ("start", "confirm", "choose", "use_site", "new_site", "stop", "cancel")
 WAIT = 60.0
 NO_STORE = "no-store"
 
@@ -329,7 +329,7 @@ def test_use_site_with_an_unlisted_name_is_409(rec_rig):
 # --- GET /api/scan/state (pinned 7, 2b) ----------------------------------------------------------
 
 STOP_KEYS = {"kind", "stoppable", "stopping", "stop_failed", "stop_phase"}       # P2 Task 2
-STATE_KEYS = {"phase", "site", "run_id", "here", "answer", "answer_id", "log_tail", "run", *STOP_KEYS, "stop_note"}
+STATE_KEYS = {"phase", "site", "run_id", "here", "answer", "answer_id", "log_tail", "run", *STOP_KEYS, "stop_note", "stop_failed_run"}
 RUN_KEYS = {"state", "step", "steps", "started", "elapsed_s", "site_name", "step_name", "step_pct", "step_over"}
 
 
@@ -340,7 +340,7 @@ def test_state_phases_on_the_fake_engine(qs_rig, roots, tmp_path, lan_client):
     assert idle == {"phase": "idle", "site": None, "run_id": None, "here": False, "answer": None,
                     "answer_id": None, "log_tail": None, "run": None,
                     "kind": None, "stoppable": False, "stopping": False, "stop_failed": False,
-                    "stop_phase": None, "stop_note": None}
+                    "stop_phase": None, "stop_note": None, "stop_failed_run": None}
 
     gate = tmp_path / "go"
     qs_rig.launcher.env["FAKE_QS_HOLD"] = str(gate)
@@ -365,7 +365,7 @@ def test_state_phases_on_the_fake_engine(qs_rig, roots, tmp_path, lan_client):
     assert set(running["run"]) == RUN_KEYS
     assert running["run"]["state"] == "running"
     assert running["run"]["site_name"] == f"Network {NET['cidr']}"     # the fake's site.yml display name
-    assert running["run"]["step"] == 1 and running["run"]["steps"] == 2   # stage 1 runs, stage 2 is queued
+    assert running["run"]["step"] == 1 and running["run"]["steps"] == 12   # stage 1 runs, the other 11 are queued (the real plan)
     assert lan_client.get("/api/scan/state").status_code == 404
     assert qs_rig.manager.stop(site, run_id)
     stopped = qs_rig.wait_phase("answered")
@@ -380,7 +380,7 @@ def test_state_phases_on_the_fake_engine(qs_rig, roots, tmp_path, lan_client):
     assert wait_until(lambda: qs_rig.state()["answer_id"] == done_id, WAIT)
     ran = qs_rig.state()
     assert ran["phase"] == "answered" and ran["answer"]["status"] == "ran"
-    assert ran["run"]["state"] == "done" and ran["run"]["step"] == ran["run"]["steps"] == 2
+    assert ran["run"]["state"] == "done" and ran["run"]["step"] == ran["run"]["steps"] == 12
     assert (runs / site / done_id / "run.json").is_file()
 
 
@@ -825,6 +825,33 @@ def test_state_carries_kind_stoppable_stopping_stop_failed_stop_phase(rec_rig):
         c.manager = real
 
 
+def test_next201_edge_the_state_names_a_failed_stops_run_only_while_stop_failed(rec_rig):
+    """NEXT 201 edge (review c2692660 SHOULD-1): stop_failed_run is the record's key while stop_failed is True; for this console's
+    own running slot whose stop failed it is that slot's site/run id; else (here not True, no failed stop, no site) null."""
+    c = rec_rig.app.state.console
+    real = c.manager
+    run = {"phase": "running", "site": SITE, "run_id": OLD_ID, "kind": "quickstart", "stoppable": False, "stopping": True,
+           "stop_phase": "signalled"}
+    cases = [
+        ({**run, "here": True, "stop_failed": True}, f"{SITE}/{OLD_ID}"),                 # this console's slot, its stop failed
+        ({**run, "here": False, "stop_failed": True}, None),                              # an outside run, no record key
+        ({**run, "here": True, "stop_failed": False}, None),                              # no failed stop
+        ({**run, "here": True, "stop_failed": True, "site": None}, None),                 # no site
+        ({**run, "here": True, "stop_failed": False, "stop_failed_run": "x/y"}, None),    # a key without a failed stop
+        ({"phase": "idle", "site": None, "run_id": None, "here": False, "kind": "classic", "stoppable": False, "stopping": False,
+          "stop_failed": True, "stop_phase": None, "stop_note": manager_module.TOOL_LEFT_RUNNING, "stop_failed_run": f"{SITE}/{OLD_ID}"},
+         f"{SITE}/{OLD_ID}"),                                                             # the record's own key
+    ]
+    try:
+        for phase, want in cases:
+            c.manager = PhaseOnly(phase)
+            s = rec_rig.state()
+            assert set(s) == STATE_KEYS and s["stop_failed_run"] == want, phase
+            assert s["stop_failed"] is (phase["stop_failed"] is True)                     # the flag never depends on the key
+    finally:
+        c.manager = real
+
+
 def test_a_start_while_a_stop_finishes_says_so(qs_rig, monkeypatch):
     """N-1 (P2-FIX2-RULINGS-26N): in the ~2.5 s a stop still finishes after its engine has exited, a
     start is a 409 that names the run and says a stop is finishing, never the generic refusal."""
@@ -867,3 +894,62 @@ def test_item9_the_busy_line_is_the_classic_route_s_wording():
     assert web_scan_ui.A_SCAN_STARTING is web_scans.A_SCAN_STARTING and web_scan_ui.ANOTHER_CONSOLE is web_scans.ANOTHER_CONSOLE
     classic = inspect.getsource(web_scans.create_scan)
     assert "errors.append(A_SCAN_STARTING if exc.here is True else ANOTHER_CONSOLE)" in classic   # the same rule, both routes
+
+
+# --- Cancel on a proposal (Scan #34, SAFETY) --------------------------------------------------------
+
+def test_cancel_drops_the_held_ask_or_choose_it_names_and_launches_nothing(rec_rig):
+    """Cancel used to be a link only: the ask stayed held and Scan reopened on Confirm. It now drops the held proposal, by the
+    answer id the page showed, so the state reads idle (the start screen); nothing is launched or signalled."""
+    for obj in (ask_obj(TOKEN), choose_obj([]), ask_obj(cover=[{"site": "acme"}])):
+        hold(rec_rig, obj)
+        assert rec_rig.state()["phase"] == "answered"
+        r = rec_rig.post("cancel", answer=HELD_ID)
+        assert r.status_code == 200 and r.headers["cache-control"] == NO_STORE, r.text
+        assert strict(r) == {"cancelled": HELD_ID}
+        s = rec_rig.state()
+        assert s["phase"] == "idle" and s["answer"] is None and rec_rig.manager.last_answer is None
+    assert rec_rig.launcher.calls == []
+
+
+def test_cancel_of_anything_else_is_stale_and_changes_nothing(rec_rig):
+    ran = {"status": "ran", "rc": 0, "site": SYNTH_SITE, "run_id": "20261112_140500", "run_dir": "x", "report": None}
+    refused = {"status": "refused", "rc": 2, "site": None, "refusals": ["no"]}
+    cases = [(ask_obj(TOKEN), OLD_ID), (ask_obj(TOKEN), None), (ask_obj(TOKEN), ""), (ran, HELD_ID), (refused, HELD_ID),
+             (None, HELD_ID)]                                       # another id, none, a result, a refusal, no object
+    for obj, answer in cases:
+        hold(rec_rig, obj)
+        before = rec_rig.manager.last_answer
+        r = rec_rig.post("cancel", answer=answer)
+        assert r.status_code == 409 and strict(r) == {"error": "stale", "detail": STALE_SCREEN}, (obj, answer)
+        assert rec_rig.manager.last_answer is before
+    rec_rig.manager.last_answer = None                              # nothing held at all
+    r = rec_rig.post("cancel", answer=HELD_ID)
+    assert r.status_code == 409 and strict(r)["error"] == "stale"
+    assert rec_rig.launcher.calls == []
+
+
+def test_cancel_takes_only_the_answer_field_and_the_token(rec_rig):
+    hold(rec_rig, ask_obj(TOKEN))
+    for field in ("ack", "cidr", "site", "run"):
+        r = rec_rig.post("cancel", answer=HELD_ID, **{field: "x"})
+        assert r.status_code == 400 and strict(r)["error"] == "fields", field
+    for token in (None, "", "not-the-token"):
+        data = {"token": token, "action": "cancel", "answer": HELD_ID}
+        r = rec_rig.client.post("/ui/scan", data={k: v for k, v in data.items() if v is not None})
+        assert r.status_code == 403, token
+    assert rec_rig.manager.last_answer is not None and rec_rig.state()["phase"] == "answered"
+    assert rec_rig.launcher.calls == []
+
+
+def test_cancel_while_a_call_is_under_way_is_stale(rec_rig):
+    """A held ask with a call under way (a click raced the Cancel): the call's answer replaces it anyway, so Cancel touches nothing."""
+    hold(rec_rig, ask_obj(TOKEN))
+    m = rec_rig.manager
+    m._active = {"kind": "quickstart", "run_id": "20261112_141000"}
+    try:
+        r = rec_rig.post("cancel", answer=HELD_ID)
+    finally:
+        m._active = None
+    assert r.status_code == 409 and m.last_answer is not None
+

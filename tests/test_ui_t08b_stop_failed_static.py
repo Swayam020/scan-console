@@ -91,7 +91,7 @@ def test_t08b_the_tests_fail_closed_and_hold_the_frames_dom_test():
     assert "    if (!next) { after(); return; }" in rs
     assert "    const first = !answered; answered = true;\n" in rs
     assert "let answered = false;" in u and code.count("answered = true") == 1
-    assert ("    const moved = next.failed !== slot.failed || next.stopping !== slot.stopping;\n    if (moved) slot = next;\n"
+    assert ("    const moved = next.failed !== slot.failed || next.stopping !== slot.stopping || (next.failedRun ?? null) !== (slot.failedRun ?? null);   // NEXT 201 edge\n    if (moved) slot = next;\n"
             "    after();                          // r7 SHOULD-1: the next read is set before any then() runs\n"
             "    if (moved || first) tell();\n  }, () => { busy = false; after(); });") in rs
     # r3 MUST-1 (review 5b8e8681): a stopping slot that reads clear without failed holds its stopping words and keeps reading every
@@ -100,14 +100,14 @@ def test_t08b_the_tests_fail_closed_and_hold_the_frames_dom_test():
     assert "let clearAt = 0;" in u and "const SLOT_MS = 2000, HOLD_MS = 15000;" in u
     assert u.index("let clearAt = 0;") < u.index("export function readSlot(ctx, then) {")
     hold = ("    if (slot.stopping && !next.failed && !next.stopping) {\n      clearAt = clearAt || Date.now();\n"
-            "      if (Date.now() - clearAt < HOLD_MS) { after(); return; }")
+            "      if (Date.now() - clearAt < HOLD_MS && !stoppedHere()) { after(); return; }")   # NEXT 193 B5: ends early on a 202 stopped
     assert hold in rs
     assert rs.index("    if (!next) { after(); return; }") < rs.index(hold) < rs.index("    clearAt = 0;\n") < rs.index("    const moved = ")
     assert "/api/scan" not in u                                       # the LAN-reachable file names no scan route (P3 pinned 9)
     ss = (UI.parent.parent / "static_analyst" / "scan" / "stopslot.js").read_text()
     assert "const st = await getJSON('/api/scan/state');" in ss
     assert "if (!st || typeof st !== 'object' || typeof st.phase !== 'string' || !st.phase) return null;" in ss   # unread: no change
-    assert "return { failed: st.stop_failed === true, stopping: st.stopping === true };" in ss
+    assert "return { failed: st.stop_failed === true, stopping: st.stopping === true, live, run, failedRun };" in ss
     # the frame hands every page its tests and calls stopChanged when the Stop's lines change
     assert "const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping," in frame
     assert "viz?.stopChanged?.();" in frame
@@ -139,27 +139,30 @@ def test_t08b_home():
     assert "ctx.model.uncheckedWhy" not in h and "whyNot(ctx, ctx.model, feed.state)" in h
     # This scan: the status word, the steps and the note under them
     assert "<b class=\"hm-end\">${esc(heldEnd(ctx) ?? endWord(run.state))}</b>" in h
-    assert "<span>${w === 'stopped' && words(ctx) ? words(ctx).step : STEP_WORD[w]}" in h      # r7 MUST-1: Checking… before the first slot read
-    assert ": byName.size && !words(ctx) ? `<p class=\"quiet small\">A step marked stopped was cut short" in h and h.count("A step marked stopped") == 1
+    assert "<span>${(w === 'stopped' || w === 'interrupted') && words(ctx) ? words(ctx).step : STEP_WORD[w]}" in h      # r7 MUST-1: Checking… before the first slot read (NEXT 205: a dead engine's leftover step too)
+    assert ": byName.size && !words(ctx) ? `<p class=\"quiet small\">A step marked stopped${cutInt ? ' or interrupted' : ''} was cut short" in h and h.count("A step marked stopped") == 1   # NEXT 205
     assert "${byName.size && W() ? `<p class=\"quiet small\">" in h
     # MUST-1: every network card and the Scans list, by whether the run is its site's newest (r5: done / partial too; fail closed)
-    assert "${held(s, latest) ? 'Latest scan' : 'Latest finished scan'}" in h
+    assert "${held(s, latest) || run.state !== 'done' ? 'Latest scan' : 'Latest finished scan'}" in h   # ui-3 29 Nov: "finished" only for done
     assert "endOf(s, latest, run.state)" in h and "endOf(s, lastRun, sr.state)" in h
     assert "const mine = held(s, lastRun);" in h
     for r, st in (("latest", "run.state"), ("lastRun", "sr.state")):                  # the whole end word, condition and text
         assert f"${{endOf(s, {r}, {st}) ? ` · <b class=\"hm-end\">${{esc(endOf(s, {r}, {st}))}}</b>` : ''}}" in h, r
     assert not re.search(r"held\([^)]*state", h) and not re.search(r"endOf\([^)]*state[^)]*,", h)   # nothing holds by a state
-    assert "<dt>${mine ? 'Last scan' : 'Last finished'}</dt>" in h
+    assert "<dt>${mine || notDone ? 'Last scan' : 'Last finished'}</dt>" in h   # ui-3 29 Nov: "Last finished" only for a done run
     assert "${t && !mine ? ` · took ${esc(t)}` : ''}" in h                              # NIT-1: no "took" for a held run
     # NEXT 162 b (re-anchor, stronger): also no "finished" in the heads while any card's run is held (anyHeld: per run on LAN)
-    assert "from its latest ${H() || anyHeld() ? '' : 'finished '}scan.</p>" in h
-    assert "each from its latest ${H() || anyHeld() ? '' : 'finished '}scan</p>" in h
-    assert "const anyHeld = () => (ctx.sites || []).some((s) => held(s, finished(s)[0]));" in h
+    # ui-1 walk 29 Nov: the heads' word follows the latest scans' real end (tests/test_uip_home_words_node.py); under a hold none
+    assert "<p>Every network this console scans, ${fromHead()}</p>" in h and '<p class="quiet hm-from">${fromEach()}</p>' in h
+    assert "if (H() || anyHeld()) return 'from its latest scan.';" in h
+    assert "!H() && !anyHeld() && e.length === 1 && e[0] === 'done' ? 'each from its latest finished scan'" in h
+    assert "const anyHeld = () => sites.some((s) => held(s, finished(s)[0]));" in h   # demo walk A5: the list Home reads again
     # MUST-4: no "Scan this network" while a Stop is out; r6: nor before the first slot read answers (actionsOff)
     assert "${ctx.lan || actionsOff(ctx) ? '' : '<button class=\"btn primary es-go\" type=\"button\" data-scan-now>Scan this network</button>'}" in h
-    assert h.count("data-scan-now") == 1
-    assert "const unslot = readSlot(ctx, () => { last = ''; render(); });" in h and "destroy() { unslot(); " in h
-    assert "stopChanged() { last = ''; render(); unslot.again(); }" in h
+    # one button only; item 10 (50b05f76): the other mention is the mirror's selector, which copies #scan-btn's off state onto it
+    assert h.count("data-scan-now") == 2 and h.count("data-scan-now>") == 1 and h.count("host.querySelectorAll('[data-scan-now]')") == 1
+    assert "const unslot = readSlot(ctx, () => { last = ''; render(); reread(); });" in h and "destroy() { unslot(); " in h
+    assert "stopChanged() { last = ''; render(); unslot.again(); reread(); }" in h   # demo walk A5: and the list, read again
 
 
 def test_t08b_fix_first():
@@ -201,7 +204,7 @@ def test_t08b_devices():
 
 def test_t08b_changes():
     c = page("changes")
-    assert "import { said, heldEnd, readSlot } from './unconfirmed.js';" in c
+    assert "import { said, heldEnd, readSlot, perRun, slotRead } from './unconfirmed.js';" in c   # SAFETY NEXT 183: + the skip line's two
     # r6: before the first slot read, the neutral line (its own words), never "stopped before it could be compared"
     assert ("${said(ctx) ? said(ctx).change : heldEnd(ctx) ? 'No comparison with an earlier scan is available for this scan.' : "
             "['stopped', 'interrupted'].includes(s.run.state) ? 'This scan stopped before it could be compared") in c
@@ -225,7 +228,9 @@ def test_t08b_scope_says_no_end_word():
 
 
 def test_t08b_internet():
-    i = page("internet")
+    # ONE-MAP (Swayam 29 Nov 17:23): the Internet-facing page's inside-scan card moved whole to the map's Internet layer (pages/inetcard.js)
+    assert not (UI / "pages" / "internet.js").exists()
+    i = page("inetcard")
     assert "import { words, heldEnd, readSlot, whyNot } from './unconfirmed.js';" in i
     rl = i[i.index("function runLine(s) {"):i.index("function seen()")]
     assert "const he = heldEnd(ctx);" in rl
@@ -234,7 +239,10 @@ def test_t08b_internet():
     # MUST-2: the no-device branch says the Stop's words, never "cut short"
     assert i.index("Not checked: ${words(ctx) ? `${esc(words(ctx).first)}, so it cannot say") < i.index("'this scan was cut short,")
     assert "M.uncheckedWhy" not in i and "because ${esc(whyNot(ctx, M, s))}." in i
-    assert "const unslot = readSlot(ctx, () => sc.render());" in i and "destroy() { unslot(); " in i and "stopChanged() { sc.render(); unslot.again(); }," in i
+    assert "const unslot = readSlot(ctx, () => { if (!node.closest('[hidden]')) seen(); });" in i and "destroy() { unslot(); " in i and "again() { unslot.again(); }," in i
+    m = page("map")
+    assert "const inetCard = mountInetCard(el.layer.querySelector('.mp-layer-b'), feed, ctx);" in m
+    assert "stopChanged() { words2(); sc.redrawTwin(); sc.schedule(); inetCard.again(); }," in m and "inetCard.destroy();" in m
 
 
 def test_t08b_analyst():
@@ -288,7 +296,7 @@ def test_t08b_r6_actions_and_end_words_wait_for_the_first_slot_read():
     assert u.count("answered = true") == 1 and "answered = false;" in u
     # every page that offers an action or shows its run's end word reads them (Devices has neither: whyNot only)
     for name, needs in (("home", ("actionsOff(ctx)", "heldEnd(ctx)", "holdOf(")), ("fix", ("actionsOff(ctx)", "heldEnd(ctx)")),
-                        ("changes", ("heldEnd(ctx)",)), ("services", ("heldEnd(ctx)",)), ("internet", ("heldEnd(ctx)",)),
+                        ("changes", ("heldEnd(ctx)",)), ("services", ("heldEnd(ctx)",)), ("inetcard", ("heldEnd(ctx)",)),
                         ("vulns", ("heldEnd(ctx)",))):
         src = page(name)
         for n in needs:
@@ -320,7 +328,7 @@ def test_t08b_r7_no_why_step_or_how_word_says_ended_before_the_first_slot_read()
     assert page("fix").count("whyNot(ctx, model, s)") == 2 and "model.uncheckedWhy" not in page("fix")
     for name in ("devices", "vulns"):
         assert "const model = { ...ctx.model, uncheckedWhy: (st) => whyNot(ctx, ctx.model, st) };" in page(name), name
-    assert "because ${esc(whyNot(ctx, M, s))}." in page("internet") and "M.uncheckedWhy" not in page("internet")
+    assert "because ${esc(whyNot(ctx, M, s))}." in page("inetcard") and "M.uncheckedWhy" not in page("inetcard")
     assert "first = sw ? sw.first" in page("services") and "const sw = words(ctx)" in page("services")
     a = AN.read_text()
     assert a.count("WD()") >= 8 and "unc() && st === 'stopped'" not in a

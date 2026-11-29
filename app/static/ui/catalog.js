@@ -5,12 +5,55 @@
 
 /** The engine's own verdict for one row (scanengine/report_vulns.py tier()): confirmed | likely | possible | ruled_out.
  *  The web-check hint never changes it. Kept here (no imports) so feed.js and model.js share the one copy. */
+// every engine status that reads as tier "possible" (scanengine/vulnkb/model.py POSSIBLE_STATUSES)
+const POSSIBLE_STATUSES = ['distro-patched, unverified', 'possible, version banner only', 'client-side flaw, not on this server', 'disputed in NVD'];
 export function tierOf(row) {
   if (row.status === 'fixed by distro backport') return 'ruled_out';
-  if (row.status === 'distro-patched, unverified') return 'possible';
+  // VULN-ACCURACY-29N: a banner row is possible whatever its status (no device reads critical or high from a banner alone)
+  if (POSSIBLE_STATUSES.includes(row.status) || row.confidence === 'banner') return 'possible';
   if (row.confidence === 'distro' || row.confidence === 'authenticated') return 'confirmed';
   return 'likely';
 }
+
+// sweep 3 (the rest of #5): a banner's underscores read as spaces ("OpenSSH for_Windows_9.5" -> "OpenSSH for Windows 9.5");
+// display only: the engine's own product string (role, matching) is untouched
+const tidy = (s) => String(s ?? '').replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+/** A service's product as the page prints it (item 4 #5). The engine's product often holds the version already
+ *  ("OpenSSH for_Windows_9.5 protocol 2.0" with version "for_Windows_9.5"): the version is added only when it is missing. */
+export function productText(p) {
+  const prod = tidy(p?.product), ver = tidy(p?.version);
+  if (!prod) return ver;
+  return !ver || prod.toLowerCase().includes(ver.toLowerCase()) ? prod : `${prod} ${ver}`;
+}
+/** Why a possible row is listed apart (scanengine/report_vulns.py POSSIBLE_REASONS, the same words, the same order:
+ *  known exploited first). */
+export const POSSIBLE_WHY = {
+  kev_banner_only: 'known exploited, version banner only: check first',
+  banner_only: 'version banner only, vendor backports not checked: possible, needs a check',
+  not_server: 'affects the SSH client programs, not this SSH server',
+  disputed: 'disputed in NVD: the vendor does not accept it as a flaw',
+  unverified: 'the distribution has most likely patched it; not confirmed',
+};
+const POSSIBLE_SHORT = { kev_banner_only: 'known exploited, version banner only', banner_only: 'version banner only', not_server: 'SSH client-side only', disputed: 'disputed in NVD', unverified: 'distro-patched, unverified' };
+export const POSSIBLE_ORDER = Object.keys(POSSIBLE_WHY);
+/** A possible row's reason code (report_vulns.reason); null for any other tier. */
+export function possibleWhy(row) {
+  if (tierOf(row) !== 'possible') return null;
+  if (row.status === 'client-side flaw, not on this server') return 'not_server';
+  if (row.status === 'disputed in NVD') return 'disputed';
+  if (row.status === 'distro-patched, unverified') return 'unverified';
+  return row.kev ? 'kev_banner_only' : 'banner_only';
+}
+/** Possible rows in the order they are listed: known exploited banner-only first, then by reason. */
+// a known-exploited row leads whatever its reason, then the reason order (report_vulns.unverified_groups)
+export const possibleSort = (rows) => [...rows].sort((a, b) => (!!b.kev - !!a.kev) || (POSSIBLE_ORDER.indexOf(possibleWhy(a)) - POSSIBLE_ORDER.indexOf(possibleWhy(b))));
+/** "2 known exploited, version banner only; 30 version banner only": how many possible rows sit apart, per reason. */
+export function possibleSplit(rows) {
+  const n = {}; for (const r of rows) { const k = possibleWhy(r); if (k) n[k] = (n[k] || 0) + 1; }
+  return POSSIBLE_ORDER.filter((k) => n[k]).map((k) => `${n[k]} ${POSSIBLE_SHORT[k]}`).join('; ');
+}
+/** The reasons a set of possible rows carries, in order, as one line. */
+export const possibleReasons = (rows) => [...new Set(possibleSort(rows).map((r) => POSSIBLE_WHY[possibleWhy(r)]).filter(Boolean))].join('; ');
 
 export const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'];
 

@@ -80,6 +80,8 @@
   .pg-fix .page { padding: 16px 16px 40px; }
   .pg-fix .fx-item { grid-template-columns: 28px 1fr; } .pg-fix .fx-reach { grid-column: 2; grid-row: 1; display: flex; gap: 6px; align-items: baseline; justify-content: flex-start; text-align: left; order: -1; }
   .pg-fix .fx-reach b { font-size: 1.1rem; } .pg-fix .fx-rank { grid-row: 1 / 3; }
+  /* sweep 4 #41: the CVE and address chips were 19px tap targets on a phone */
+  .pg-fix .chip { min-height: 24px; }
   .pg-fix .fx-steps li { grid-template-columns: 16px 1fr 52px; } .pg-fix .fx-steps .lab { grid-column: 2 / 4; grid-row: 1; } .pg-fix .fx-steps .track { grid-column: 2; grid-row: 2; } .pg-fix .fx-steps .num { grid-column: 3; grid-row: 2; }
 }
 @media print { .pg-fix .fx-grid { grid-template-columns: 1fr; } .pg-fix .fx-why { position: static; } .pg-fix .seg, .pg-fix .fx-why-f { display: none; } }

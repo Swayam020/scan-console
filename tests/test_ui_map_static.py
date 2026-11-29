@@ -32,7 +32,7 @@ def test_live_and_the_map_share_one_scene():
     scene, live, page = SCENE.read_text(), LIVE.read_text(), MAP.read_text()
     assert "export function createScene(root, feed, ctx, opt)" in scene
     assert "import { createScene } from './scene.js';" in live and "import { createScene } from '../dash/atlas/scene.js';" in page
-    assert "M.networksOf(feed.meta, feed.state)" in live                                           # Live keeps the detected networks
+    assert "districts: () => M.districtsOf(feed.meta, feed.state), plane: true," in live           # Atlas target: Live's zones are the map's groups
     assert "const MIN_PAINT_MS = 250;" in scene and "MIN_PAINT_MS - (performance.now() - lastPaint)" in scene   # at most 4 a second
     assert "new ResizeObserver" in scene and "requestAnimationFrame" not in page                     # the page never paints on its own
 
@@ -50,7 +50,7 @@ def test_an_unchecked_area_never_reads_zero_on_the_map():
     assert "noDevs = ended && M.totals(s).devices == null" in page
     assert "let n = noDevs ? null : all.filter(c.test).length" in page and "n == null ? '—' : fmt(n)" in page
     assert "'Devices: not checked in this scan.'" in page
-    assert "noDevs ? 'Not checked in this scan' : 'None found'" in page
+    assert "noDevs ? 'Not checked in this scan' : halting || checking ? 'None found yet in this scan.' : 'None found'" in page
     assert "Not checked: ${esc(whyNot(ctx, M, s))}." in page          # NEXT 162: never "ended" under a Stop out or before the first read
     assert "M.portsChecked(s) ?" in page and "'open ports not checked'" in page
 
@@ -71,7 +71,9 @@ def test_the_card_names_why_it_shows_a_device():
 
 def test_the_map_page_is_wired_and_night():
     frame = (UI / "frame.js").read_text()
-    assert "'internet', 'map', 'devices'" in frame                                                 # PAGE_MODS
+    assert "'history', 'map', 'devices'" in frame and "'internet'" not in frame.split("const PAGE_MODS = ")[1].split("\n")[0]   # PAGE_MODS
+    assert "if (route === 'internet') route = 'map';" in frame                                      # ONE-MAP: the old link opens the map
+    assert "tab('internet'" not in frame                                                            # one nav entry: Network map
     assert "map: () => '<div class=\"page\"></div>'," in frame
     assert "map: 'night'" in frame
     assert "export function mount(host, feed, ctx)" in MAP.read_text()
@@ -101,9 +103,28 @@ def test_t07_review_counts_say_when_a_level_is_not_confirmed():
     the map's key; the words are devices.js's."""
     scene, live, page = _code(SCENE.read_text()), _code(LIVE.read_text()), _code(MAP.read_text())
     assert "return M.LEVELS.includes(mk.level) && !mk.sure;" in scene and "${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}" in scene
-    assert "all.filter((r) => r.lit && by[r.level] != null && !r.sure).length" in live
-    assert "${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}." in live
+    # pen item 5 (29 Nov): Live's card heads with the worst level and says how many of those are not confirmed
+    assert "worst ? all.filter((r) => r.level === worst && !r.sure).length : 0" in live
+    assert "${worstUnsure ? ` (${fmt(worstUnsure)} not confirmed)` : ''}" in live
     assert "if (r.lit && M.LEVELS.includes(r.level) && !r.sure)" in page and "not confirmed</span>" in page
+
+
+def test_lives_worst_level_counts_every_device_fragile_ones_too():
+    """Live sweep 2 #30 (pen 28 Nov): the card said "1 critical · 1 not confirmed. None at the other levels." while 9 fragile cameras
+    carried a Medium finding. Each device counts at its own worst level (model.deviceMark: findings and matches, as its light and
+    the drawer), fragile ones too, so "None at the other levels" is true (checked on the kit: a fragile device's Medium finding counts)."""
+    live = _code(LIVE.read_text())
+    assert "const by = { critical: 0, high: 0, medium: 0, low: 0 }; for (const r of all) if (by[r.level] != null) by[r.level] += 1;" in live
+    assert "r.lit && by[" not in live
+    # pen item 5 (29 Nov): ONE fragile count (every fragile light); the fragile ones carrying a level are a note under it, never
+    # a second "fragile devices" count ("9 ... counted here were left alone" vs "(17)" on build 5)
+    assert "const fragFinding = all.filter((r) => r.status === 'fragile' && by[r.level] != null).length;" in live
+    # B9 item 6: the note says why they were left alone, from this run (model.fragileLine); no reasons in the feed: today's words
+    assert "${num(nFrag, 'left alone', `${fragWhy ?? 'fragile, not probed'}${fragFinding ? ` · ${fmt(fragFinding)} with a finding` : ''}`)}" in live
+    assert "const checked = all.filter((r) => r.lit && r.status !== 'fragile'), withProblem = checked.filter((r) => by[r.level] != null);" in live
+    assert "counted here" not in live and "of them left alone" not in live and "Dashed rings" not in live   # the legend is the key's
+    scene = _code(SCENE.read_text())
+    assert "const mk = M.deviceMark(v), status = M.deviceStatus(v, s);" in scene and "level: mk.level, sure: mk.sure," in scene
 
 
 def test_t07_review_the_scene_shows_focus():
@@ -126,17 +147,26 @@ def test_t10_fix_names_keep_off_each_other_and_the_lights():
     right and left of their light; back rows end left of the key card; the scene keeps the nearest row above the device card."""
     scene, page = _code(SCENE.read_text()), _code(MAP.read_text())
     clash = scene[scene.index("function unclash() {"):scene.index("function twinSVG(")]
-    assert "const dots = !opt.tall ? [] :" in clash and ".concat([...labs.querySelectorAll('.at-tag')]" in clash
+    assert "const dots = !opt.tall && !opt.plane ? [] :" in clash and ".concat([...labs.querySelectorAll('.at-tag')]" in clash
     assert "const spots = [[cx - w / 2, below], [cx - w / 2, below - 12 - 24 - h], [cx + 16, mid], [cx - 16 - w, mid]];" in clash
     assert "const keep = opt.keep?.() || [], X = (h, sz) =>" in scene and "opt.floor()" in scene
-    assert "keep: cards, floor: cardTop," in page
+    assert "keep: cards, clear: foot," in page                                                       # the plane: under the cards, over the device card and twin
+    assert "bot = Math.min(H - 20, ...foot.filter(over).map((c) => c.t)) - 26;" in scene
 
 
 def test_t07_review_many_networks_stay_on_the_scene_and_off_the_cards():
     """SHOULD-5: rows that cannot hold every district draw every district smaller (to 40 %), and each row keeps to the side of
     the cards (Live: the step card and "Happening now"; the map: the find and key cards), so no light is drawn off the scene."""
     scene, live = _code(SCENE.read_text()), _code(LIVE.read_text())
-    lay = scene[scene.index("function layout(nets) {"):scene.index("const ipKey")]
+    lay = scene[scene.index("function layout(nets) {"):scene.index("function sync() {")]   # layout() ends where sync() starts (item 3 moved ipKey up)
     assert "while (!rows && g > 0.45) { g -= 0.1; rows = pack(g); }" in lay
     assert "let lo = 24, hi = W - 24;" in lay and "const f = Math.max(0.4, room / total);" in lay
-    assert "keep: cards });" in live and "root.querySelector('.at-step')" in live and "querySelector('.rail')" in live
+    assert "keep: cards, clear });" in live and "root.querySelector('.at-step')" in live and "querySelector('.rail')" in live
+
+
+def test_pen_ruling_29n_map_problem_rows_clamp_at_two_lines_so_the_plain_cve_title_shows():
+    """pen ruling on 08acddbe's SHOULD (29 Nov): the map's problem rows show two lines (the plain CVE title), never a shorter form."""
+    css = (UI / "pages" / "map.css").read_text()
+    assert ".mp-probs li > span:not(.sev) { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }" in css
+    assert "-webkit-line-clamp: 1" not in css
+    assert "text: `${r.cve}: ${M.cvePlainTitle(r.cve, " in MAP.read_text()   # the plain title, not a shortened map form

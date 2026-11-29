@@ -63,7 +63,7 @@ def test_b1_the_head_states_the_finding_from_the_feeds_only():
 
 def test_b1_the_list_says_how_each_scan_ended_and_took():
     h = _code(HIST.read_text())
-    assert "<th class=\"num\">Took</th>" in h and "tookOf(r.started, s.state.run?.finished)" in h
+    assert "<th class=\"num\">Took</th>" in h and "ctx.model.tookWords(r.started, s.state.run?.finished)" in h
     assert "const CUT = ['stopped', 'interrupted'];" in h
     assert "<span class=\"hi-why\">· after step ${fmt(k)}</span>" in h
     assert "${ok ? cell(s.t.matches) : dash}${ok ? cell(s.t.kev) : dash}" in h        # not checked is a dash, never 0
@@ -110,8 +110,8 @@ def test_b1_the_run_on_screen_takes_its_state_from_its_own_feed():
     assert comp.index("runs = ") < comp.index("runs = runs.map((r, i) => { const hold = holdOf(") < comp.index("done = runs.filter((r) => FINISHED.includes(r.state));")   # NEXT 162 b
 
 
-IMPORT = "import { unconfirmed, stopping as isStopping, readSlot, slotRead, actionsOff, holdOf, holdWords, heldSaid, words, CHECKING, perRun } from './unconfirmed.js';"
-HOLD_CALL = "runs = runs.map((r, i) => { const hold = holdOf(ctx, { newest: i === 0 && listed && (!ctx.lan || FINISHED.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });"   # NEXT 162 b MUST-1: each run's hold, through the one helper (162 c L99: + read)
+IMPORT = "import { unconfirmed, stopping as isStopping, readSlot, slotRead, failedRun, actionsOff, holdOf, holdWords, heldSaid, words, CHECKING, perRun } from './unconfirmed.js';"
+HOLD_CALL = "runs = runs.map((r, i) => { const hold = holdOf(ctx, { newest: i === 0 && (ctx.lan ? listed && FINISHED.includes(r.state) : true), shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });"   # NEXT 162 b MUST-1 (N2: loopback holds the newest whatever the list holds): each run's hold, through the one helper (162 c L99: + read)
 # holdOf's loopback branch: heldNewest's newest run, or the shown run under the frame's own Stop (ownStop's test), as before 162 b
 HOLD_LOOP = ("  const own = shown && Boolean((typeof ctx?.stopFailed === 'function' && ctx.stopFailed()) || (typeof ctx?.stopping === 'function' && ctx.stopping()));\n"
              "  if (!heldNewest(ctx, newest) && !own) return read === true && mark === undefined && unconfirmed(ctx) ? 'checking' : null;\n"
@@ -198,9 +198,9 @@ def test_b1_a_failed_stop_whose_run_reads_done_or_partial_is_held():
 def test_b1_history_reads_the_stop_again_when_its_lines_change():
     # r3 NIT-3: a Stop poll that changes neither test draws nothing
     h = _code(HIST.read_text())
-    assert "const holdSig = () => `${stopFailed()}|${stopping()}|${slotRead(ctx)}`;" in h   # r5: the first slot answer draws again
+    assert "const holdSig = () => `${stopFailed()}|${stopping()}|${slotRead(ctx)}|${failedRun(ctx)}`;" in h   # r5: the first slot answer draws again
     assert "let sig = holdSig();" in h
-    assert "const redo = () => { if (gone || holdSig() === sig) return; sig = holdSig(); compute();" in h
+    assert "const redo = () => { if (gone || holdSig() === sig) return; sig = holdSig(); reread(); compute();" in h   # NEXT 201: reread first
     assert "obs?.observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });" in h and "obs?.disconnect();" in h
 
 

@@ -9,7 +9,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {% if not readonly and token %}<meta name="scan-token" content="{{ token }}">
 {% endif %}<meta name="scan-shape" content="{{ shape }}">
-<title>Scan Console</title>
+<title>SecureWatch Scan</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230A1628'/%3E%3Crect x='3' y='3' width='4' height='4' rx='1' fill='%2300A0FF'/%3E%3Crect x='9' y='9' width='4' height='4' rx='1' fill='%230070B3'/%3E%3Crect x='9' y='3' width='4' height='4' rx='1' fill='%23FFFFFF' fill-opacity='.4'/%3E%3Crect x='3' y='9' width='4' height='4' rx='1' fill='%23FFFFFF' fill-opacity='.4'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/ui/tokens.css">
 <link rel="stylesheet" href="/static/ui/css/app.css">
@@ -18,9 +18,10 @@
 {# T06 SAFETY (27 Nov): the suite nav band (b3 nav-1..4): the brand, Overview + 7 group menus (frame.js fills #nav), then the site,
    the run's status, and on loopback the Scan button (its Stop mounts beside it, loopback only), on LAN the read-only badge
    (nav-4: no Scan, no Stop, no Platform group). data-surface defaults to carbon until frame.js paints the route's surface. #}
+<a class="skip" href="#main" data-skip>Skip to content</a>{# NEXT 180: the first Tab stop; frame.js moves the focus to #main (no hash route) #}
 <div class="app">
   <header class="top">
-    <a class="brand" href="#/home" aria-label="Scan Console: Overview"><span class="brand-mark" aria-hidden="true"></span><b>Scan Console</b></a>
+    <a class="brand" href="#/home" aria-label="SecureWatch Scan: Overview"><span class="brand-mark" aria-hidden="true"></span><b>SecureWatch Scan</b></a>
     <nav class="nav" id="nav" aria-label="Main menu"></nav>
     <span class="top-gap"></span>
     <div class="site-pick"><small id="site-name">Site</small>
@@ -31,12 +32,12 @@
       <div class="status-row"><b id="status-text"><span class="stat-dot idle"></span>Starting</b><span id="status-pct">0%</span></div>
       <div class="bar"><i id="status-bar"></i></div>
     </div>
-    {% if not readonly %}<button class="btn primary" id="scan-btn" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>Scan this network</button>{% else %}<span class="cv">Client view<i>read only</i></span>{% endif %}
+    {% if not readonly %}<button class="btn primary" id="scan-btn" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>Checking…</button>{% else %}<span class="cv">Client view<i>read only</i></span>{% endif %}
   </header>
   <div class="nv-menu" id="nv-menu" hidden></div>
   <main class="main" id="main" tabindex="-1"></main>
 </div>
-<aside class="drawer" id="drawer" aria-labelledby="drawer-title" hidden></aside>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden></aside>
 <div class="toast" id="toast" role="status"></div>
 <div class="tip" id="tip" role="tooltip"></div>
 <script type="module" src="/static/ui/frame.js"></script>

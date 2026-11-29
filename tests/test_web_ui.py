@@ -363,6 +363,42 @@ def test_api_sites_on_lan_lists_every_site(lan_client, base, planted_full):
     assert body["sites"][0]["runs"][0]["id"] == planted_full
 
 
+def test_api_sites_skips_the_committed_template_and_lists_a_normal_site(client, lan_client, base, runs_root, planted_full):
+    """Swayam 29 Nov (real console): "Example Org: No finished scan of this network yet" read as a real network. The committed
+    template (onboarding.TEMPLATE_SITE, a name that can never hold an acknowledgement) is in no list, even with runs; a normal site
+    beside it still is, on loopback and on LAN. Runs and routes are untouched."""
+    from scanengine import onboarding
+    (base / "sites" / onboarding.TEMPLATE_SITE).mkdir()
+    (base / "sites" / onboarding.TEMPLATE_SITE / "site.yml").write_text("name: example\ndisplay_name: Example Org\n")
+    plant_run(runs_root / onboarding.TEMPLATE_SITE, ui_fixture.OTHER_RUN, state="done", started="2026-11-10T10:03:05+05:30")
+    (base / "sites" / "branch-office").mkdir()
+    for c in (client, lan_client):
+        names = [s["site"] for s in c.get("/api/sites").json()["sites"]]
+        assert names == ["branch-office", "lab"], names
+    assert client.get(f"/api/runs/{onboarding.TEMPLATE_SITE}/{ui_fixture.OTHER_RUN}/feed").status_code == 200   # the route still answers
+
+
+def test_lan_vuln_row_gains_exactly_the_two_public_kb_facts(lan_client, planted_full, tmp_path, monkeypatch):
+    """ui-plain (pen's condition 2): LAN_ROW gains exactly 'vector' and 'fixed' (public NVD facts by CVE id), on the real LAN feed;
+    no other new key."""
+    from scanengine.vulnkb.store import CpeMatch, CveRecord, VulnStore
+    kb = tmp_path / "kb.sqlite"
+    store = VulnStore(kb)
+    try:
+        store.initialize()
+        store.upsert_cve(CveRecord("CVE-2026-2001", None, None, "Example flaw", 9.8, "3.1", "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"))
+        store.replace_cpe_matches("CVE-2026-2001", [CpeMatch("CVE-2026-2001", 0, 0, "OR", False, None,
+                                                             "cpe:2.3:a:example:httpd:*:*:*:*:*:*:*:*", True, version_end_excluding="2.4.55")])
+    finally:
+        store.close()
+    monkeypatch.setenv("SCAN_VULNKB", str(kb))
+    assert feedview.LAN_ROW == ("device", "port", "cve", "cvss", "kev", "epss", "confidence", "status", "source", "title", "vector", "fixed")
+    rows = [e["row"] for e in lan_client.get(f"/api/runs/lab/{planted_full}/feed").json()["events"] if e["type"] == "vuln"]
+    assert rows and all(set(r) <= set(feedview.LAN_ROW) for r in rows)
+    got = next(r for r in rows if r["cve"] == "CVE-2026-2001")
+    assert got["vector"] == "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" and got["fixed"] == "2.4.55"
+
+
 def test_api_sites_display_name_is_the_sites_own(client, planted_full, base):
     shown = client.get("/api/sites").json()["sites"][0]["display_name"]
     assert shown == ui_fixture.load_site("lab", base / "sites").display_name

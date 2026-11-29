@@ -33,13 +33,16 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from app import livestep
 from app.manager import STAGE_LOGS, STOP_MARKER
 from app.rundata import run_dir_for
 from app.web_runs import RUN_FILES
-from scanengine import inventory, oui
+from scanengine import acktext, inventory, oui
+from scanengine.authority import FREE_RUN_MAX
 from scanengine.auditlog import audit_files
 from scanengine.engagement import EngagementError, load_engagement
 from scanengine.report import is_plain_file
+from scanengine.vulnkb.match_banner import parse_cpe
 from scanengine.report_vulns import addr_key, vuln_totals, vulns_context
 from scanengine.rules import SEVERITIES
 from scanengine.run import StageState
@@ -381,22 +384,70 @@ def audit_lines(site_dir: Path, run_id: str, memo: FileMemo) -> list[dict]:
 
 # -- vulnerability titles (spec §5.4, m2) -----------------------------------------------------------
 _KB_LOCK = threading.Lock()
-_KB: dict = {"key": None, "titles": {}}
+_KB: dict = {"key": None, "titles": {}, "facts": {}}
+# ui-plain (Swayam 29 Nov, pen's conditions): public NVD facts the Vulnerabilities page builds its plain title and fix line
+# from, keyed by the CVE id the row already carries; each validated or dropped. Vector: CVSS 3.x only. Fixed: a short version.
+# review 0456ef20 MUST 3: the strict base order, then linear optional extras (no overlapping alternatives: no backtracking blow-up)
+CVSS3_VECTOR = re.compile(r"CVSS:3\.[01]/AV:[NALP]/AC:[LH]/PR:[NLH]/UI:[NR]/S:[UC]/C:[HLN]/I:[HLN]/A:[HLN](?:/[A-Z]{1,3}:[A-Z])*")
+VECTOR_MAX = 200
+KB_FACT_KEYS = ("vector", "fixed")
+FIXED_VERSION = re.compile(r"[0-9][0-9A-Za-z._+~-]{0,23}")
+
+
+def _vector_ok(vec: str) -> bool:
+    """A CVSS 3.x vector in the strict base order, capped, each metric named once (review 3bf05c60 SHOULD 1: the extras could
+    repeat a base metric after A:, and the page reads the last copy)."""
+    if len(vec) > VECTOR_MAX or not CVSS3_VECTOR.fullmatch(vec):
+        return False
+    names = [part.split(":", 1)[0] for part in vec.split("/")[1:]]
+    return len(names) == len(set(names))
+
+
+def _first_fixed(matches) -> str | None:
+    """The first fixed version, only when the CVE's vulnerable NVD application rows are all one product (vendor + product, as the
+    engine's own parse_cpe reads them), each a range (version '*', update '' or '-'; never a listed single version such as 9.3p1
+    or an update-qualified range) ending at one version_end_excluding. Anything else: None. Never a guess.
+    Vulnerable 'o'/'h' rows are left out because every vulnerability row the console shows comes from a banner hit on an
+    application CPE (scanengine/vulns.py builds services with cpe=None; match_banner.application_cpe): the ranged 'a' product is
+    the one the device's banner matched (review 0456ef20 SHOULD 1). If a layer ever matches OS CPEs, revisit this."""
+    apps = []
+    for m in matches:                                                # `matches` may be a one-pass iterator
+        c = parse_cpe(str(m.criteria)) if m.vulnerable else None
+        if c is not None and c.part == "a":
+            apps.append((c, m))
+    if not apps or len({(c.vendor, c.product) for c, _ in apps}) != 1:
+        return None
+    if any(c.version != "" or c.update not in ("", "-") for c, _ in apps):
+        return None
+    ends = {(m.version_end_excluding, m.version_end_including) for _, m in apps}
+    if len(ends) != 1:
+        return None
+    end, incl = next(iter(ends))
+    return end if incl is None and isinstance(end, str) and FIXED_VERSION.fullmatch(end) else None
+
+
+def kb_facts(cves: set[str]) -> dict[str, dict]:
+    """CVE id -> {"vector", "fixed"} (each only when present and valid) from the same KB and memo as kb_titles."""
+    return {c: f for c, f in _kb_read(cves)[1].items() if f}
 
 
 def kb_titles(cves: set[str]) -> dict[str, str]:
     """CVE id -> `cves.description` from the knowledge base the console would use (SCAN_VULNKB or
     the default), opened read-only and closed before returning. Memoised on (path, mtime); a CVE
     the KB lacks is simply absent. No KB, or one that cannot be read: {}."""
+    return _kb_read(cves)[0]
+
+
+def _kb_read(cves: set[str]) -> tuple[dict[str, str], dict[str, dict]]:
     path = kb_path()
     try:
         key = (str(path), path.stat().st_mtime_ns)
     except OSError:
-        return {}
+        return {}, {}
     wanted = {c for c in cves if isinstance(c, str)}
     with _KB_LOCK:
         if _KB["key"] != key:
-            _KB["key"], _KB["titles"] = key, {}
+            _KB["key"], _KB["titles"], _KB["facts"] = key, {}, {}
         todo = wanted - _KB["titles"].keys()
         if todo:
             store = None
@@ -406,13 +457,19 @@ def kb_titles(cves: set[str]) -> dict[str, str]:
                     rec = store.get_cve(cve)
                     text = rec.description.strip() if rec is not None and isinstance(
                         rec.description, str) else ""
-                    _KB["titles"][cve] = text or None
-            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
-                return {}
+                    vec = rec.cvss_vector if rec is not None and isinstance(rec.cvss_vector, str) else ""
+                    facts = {"vector": vec} if _vector_ok(vec) else {}
+                    fixed = _first_fixed(store.iter_cpe_matches_for_cve(cve)) if rec is not None else None
+                    if fixed:
+                        facts["fixed"] = fixed
+                    _KB["titles"][cve], _KB["facts"][cve] = text or None, facts
+            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError):
+                return {}, {}
             finally:
                 if store is not None:
                     store.close()
-        return {c: _KB["titles"][c] for c in wanted if _KB["titles"].get(c)}
+        return ({c: _KB["titles"][c] for c in wanted if _KB["titles"].get(c)},
+                {c: _KB["facts"].get(c) or {} for c in wanted})
 
 
 # -- time -------------------------------------------------------------------------------------------
@@ -469,18 +526,32 @@ def _severity(value):
     return value if isinstance(value, str) and value in SEVERITIES else None
 
 
-def _site_meta(sites_root: Path, site: str, status: dict | None) -> tuple[dict, dict | None, dict]:
+def _site_meta(sites_root: Path, site: str, status: dict | None, lan: bool = False) -> tuple[dict, dict | None, dict]:
     """The site block, the engagement block (or None) and the scope (allow, deny and fragile, the
-    auto-fragile hosts of this run among them) as CIDR strings."""
+    auto-fragile hosts of this run among them) as CIDR strings. `lan=True`: no approver (NEXT 175)."""
     status = status or {}
     eid = status.get("engagement") if isinstance(status.get("engagement"), str) else None
-    auto = status.get("auto_fragile")
-    auto = sorted(ip for ip in auto if isinstance(ip, str)) if isinstance(auto, dict) else []
+    record = status.get("auto_fragile")
+    auto = sorted(ip for ip in record if isinstance(ip, str)) if isinstance(record, dict) else []
+    # UI polish #8 (28 Nov): the engine's own reason each auto-fragile host was judged so (a string only); the
+    # analyst view's Scope page shows it. Not in LAN_SCOPE: the client view gets nothing new
+    # (review 44de95f1 SHOULD 1) only when every entry has one: else None, and the page draws no column, so a device the
+    # scanner judged is never said to be on the site's list. No record: no auto-fragile host, an empty map is true
+    why = {ip: r.get("why") if isinstance(r, dict) else None for ip, r in record.items()} \
+        if isinstance(record, dict) else ({} if record is None else None)
+    if why and not all(isinstance(ip, str) and isinstance(w, str) and w.strip() for ip, w in why.items()):
+        why = None
+    # sweep 2 #25 (28 Nov): the signature each host matched (its id), so the page can say it in plain words; sent only beside
+    # a valid why map and only when every entry names one (else None: the page falls back to the plain word for "judged")
+    sig = {ip: r.get("signature") for ip, r in record.items()} if why else ({} if why == {} else None)
+    if sig and not all(isinstance(g, str) and g.strip() for g in sig.values()):
+        sig = None
     try:
         loaded = load_site(site, sites_root)
         scope = loaded.scope()
         scope_out = {"allow": [str(n) for n in scope.allow], "deny": [str(n) for n in scope.deny],
-                     "fragile": [str(n) for n in scope.fragile] + [f"{ip}/32" for ip in auto]}
+                     "fragile": [str(n) for n in scope.fragile] + [f"{ip}/32" for ip in auto],
+                     "fragile_why": why, "fragile_sig": sig}
         site_out = {"id": site, "display_name": loaded.display_name or site,
                     "timezone": loaded.timezone}
     except (SiteError, OSError, ValueError):
@@ -494,6 +565,11 @@ def _site_meta(sites_root: Path, site: str, status: dict | None) -> tuple[dict, 
             try:
                 eng = load_engagement(loaded, eid)
                 engagement.update({"from": eng.start.isoformat(), "to": eng.end.isoformat()})
+                # NEXT 175 (29 Nov): who approved the engagement, for Settings' "Approved by" on loopback. Name and role
+                # only (never the email). The client view keeps "Not read" (showing it there is Swayam's exposure call):
+                # never added to a LAN snapshot (review 0b2f0793 SHOULD 1), and not in LAN_ENGAGEMENT either
+                if not lan:
+                    engagement["approver"] = {"name": eng.approver_name, "role": eng.approver_role}
             except (EngagementError, OSError, ValueError):
                 pass
     return site_out, engagement, scope_out
@@ -682,6 +758,14 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             events.append({"t": end, "type": "stage", "name": name, "state": entry["state"],
                            "reason": entry["reason"], "counts": entry["counts"]})
     hosts = read("hosts.json")                      # discover's own list: ip -> how it was seen
+    # UI polish #21, review 44de95f1 MUST 1: a fragile device's port names come from ports.json only (the port listing's
+    # nmap -sT names, written before any probe; `scan import` writes it from the harness's ports.xml), never from the inventory: a device merged from a fragile address and a
+    # probed one (same MAC) carries the probed address's -sV names there
+    listed = read("ports.json")
+    listed_names = {(ip, p.get("port"), p.get("proto")): p["service"] for ip, rows in listed.items()
+                    if isinstance(ip, str) and isinstance(rows, list) for p in rows
+                    if isinstance(p, dict) and isinstance(p.get("service"), str) and p["service"]} \
+        if isinstance(listed, dict) else {}
     seen_by = {h["ip"]: h["seen_by"] for h in hosts if isinstance(h, dict) and isinstance(
         h.get("ip"), str) and isinstance(h.get("seen_by"), str)} if isinstance(hosts, list) else {}
     for d in devices or []:
@@ -694,8 +778,14 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         ports = [p for p in d.get("ports") or [] if isinstance(p, dict)]
         probed = not fragile                        # a fragile host got no version, web or TLS probe
         wanted = (
+            # UI polish #21 (28 Nov): a fragile host gets no services patch (no version probe), so its port list
+            # carries the port's name as the port listing gave it (listed_names above; no probe on a scan, an import's
+            # ports.xml is the harness's own); never a product or version. A probed host's names come with its versions stage, as before
             ("ports", "ports", bool(ports),
-             {"ports": [{"port": p.get("port"), "proto": p.get("proto")} for p in ports]}),
+             {"ports": [{"port": p.get("port"), "proto": p.get("proto"),
+                         **({"service": name} if fragile and (name := next(
+                             (listed_names[k] for k in ((i, p.get("port"), p.get("proto")) for i in (did, *_lst(d.get("ips"))))
+                              if k in listed_names), None)) else {})} for p in ports]}),
             ("services", "versions", probed and bool(ports),
              {"ports": [{k: p.get(k) for k in ("port", "proto", "service", "product", "version")}
                         for p in ports], "names": d.get("names")}),
@@ -715,11 +805,12 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
                 events.append({"t": at(stage), "type": "update", "id": did, "what": what,
                                "port": None, "patch": patch})
     if rows:                                        # only a lookup that ran and read cleanly
-        titles = kb_titles({r.get("cve") for r in rows})
-        for r in rows:
+        titles, facts = _kb_read({r.get("cve") for r in rows})
+        for r in rows:                              # review 0456ef20 MUST 2: vector/fixed come from the KB only, never the row
+            own = {k: v for k, v in r.items() if k not in KB_FACT_KEYS}
             events.append({"t": at("vulns"), "type": "vuln",
-                           "row": {**r, **({"title": titles[r["cve"]]} if r.get("cve") in titles
-                                           else {})}})
+                           "row": {**own, **({"title": titles[r["cve"]]} if r.get("cve") in titles
+                                             else {}), **(facts.get(r.get("cve")) or {})}})
     for f in findings or []:                         # a copy: the memo's own finding keeps what the file says
         events.append({"t": at("analyse"), "type": "finding",
                        "finding": {**f, "severity": _severity(f.get("severity"))}})
@@ -744,7 +835,7 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
     if state not in LIVE:
         events.append({"t": max(duration, events[-1]["t"]), "type": "done"})
 
-    site_out, engagement, scope = _site_meta(sites_path, site, status)
+    site_out, engagement, scope = _site_meta(sites_path, site, status, lan=lan)
     run = {"id": run_id, "profile": None, "started": None, "finished": None, "stage_order": [],
            "state": state,
            # whether the report files exist now: the page probes /report only when this says so (T6 sweep S1)
@@ -761,9 +852,44 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             "meta": {"stages": STAGE_CATALOG}, "stages": stages, "logs": logs,
             "files": [n for n in RUN_FILES if (run_dir / n).is_file()],
             "audit_note": None if (lan or audit) else NO_AUDIT_NOTE,
+            "authorisation": free_authorisation(status, engagement),       # SAFETY UI polish #16; not in LAN_TOP
+            # feat/ui-live3 (Swayam 29 Nov): the running stage's live count from files the engine writes as it goes (app/livestep.py);
+            # loopback only: not in LAN_TOP, and not even read for the LAN
+            "live_step": livestep.read(run_dir, raw_stages, devices) if state in LIVE and not lan else None,
+            # Swayam 29 Nov 19:05 (build 5): Live's "Happening now" from the same files as they land (ports per device, services
+            # identified, a web page found, TLS and SSH checked; app/livestep.py events); loopback only, same rules as live_step
+            "live_events": livestep.events(run_dir, devices, started) if state in LIVE and not lan else None,
             # SAFETY NEXT 162: the run's stop-not-confirmed marker; NEXT 187: on loopback too, which after a restart has no
             # record of that stop in its manager (memory only), so its pages hold that run by this flag as LAN's do
             "stop_unconfirmed": stop_unconfirmed(run_dir)}
+
+
+def free_authorisation(status: dict | None, engagement: dict | None) -> dict | None:
+    """SAFETY (UI polish #16, 28 Nov; UI-EFFORT-1 authorisation words): what authorised a free run (D-24a), for the
+    Settings page: the one sentence the report cover and the run page print (scanengine.acktext, so the three cannot
+    word it differently) and the hours after which the guard stops a free run (authority.FREE_RUN_MAX, ONECLICK-1).
+    None for an engagement run (its approver is the engagement), and for a run whose record is missing or not a record:
+    the page then reads "Not read" as before (fail closed). Not in LAN_TOP: the user and host stay off the client view."""
+    if engagement is not None or not isinstance(status, dict) or status.get("engagement"):
+        return None
+    record = status.get("authorisation")
+    words = acktext.sentence(record)
+    # the acknowledged entry's network and the one range the run scanned (run.json ranges = auth.ranges, scope.allow[0]):
+    # an entry also covers a narrower allow range inside it (review ecfda1d0 SHOULD), so the page names what was scanned
+    acked = record.get("cidr") if isinstance(record, dict) else None
+    ranges = status.get("ranges")
+    scanned = ranges[0] if isinstance(ranges, list) and len(ranges) == 1 else None
+    if not words or not all(isinstance(c, str) and _network(c) for c in (acked, scanned)):
+        return None
+    # (review 4863f4c2 NIT, pen follow-up a; review 8853bd60 SHOULD) the guard passes a free run only when the scanned range
+    # lies inside the acknowledged entry (authorisation.py subnet_of), so a range outside it means run.json and the record
+    # disagree (edited by hand, drifted): the whole block is None and the page reads "Not read", never the sentence beside a
+    # range it did not authorise. Both in canonical form (review 8853bd60 NIT), so "the network acknowledged" is exact
+    scan_net, ack_net = ipaddress.IPv4Network(scanned, strict=False), ipaddress.IPv4Network(acked, strict=False)
+    if not scan_net.subnet_of(ack_net):
+        return None
+    return {"sentence": words, "free_run_hours": int(FREE_RUN_MAX.total_seconds() // 3600), "cidr": str(scan_net),
+            "acknowledged": str(ack_net)}
 
 
 def stop_unconfirmed(run_dir: Path) -> bool:
@@ -787,7 +913,7 @@ LAN_TOP = ("id", "label", "sample", "site", "engagement", "scope", "run", "knowl
 # `step_pct` only as a whole number 0-95 (the estimate's cap), `step_over` only as a bool
 LAN_PROGRESS = ("step_name", "step_pct", "step_over")
 LAN_SITE = ("id", "display_name", "timezone")
-LAN_ENGAGEMENT = ("id", "from", "to")
+LAN_ENGAGEMENT = ("id", "from", "to")              # never "approver" (NEXT 175: the client view carries no approver)
 LAN_SCOPE = ("allow", "fragile")                    # lists of CIDR strings; `deny` is not sent
 # `stage_order` names stages (machinery words): LAN gets `steps`, its length, in its place (the pen, 24 Nov)
 LAN_RUN = ("id", "profile", "started", "finished", "state", "report")
@@ -815,7 +941,8 @@ LAN_HTTP = ("port", "url", "status_code", "title", "webserver")
 LAN_TLS_ISSUE = ("port", "id", "kind", "severity", "finding", "cve")
 LAN_SSH = ("port", "fail")
 LAN_WAZUH = ("name", "os", "status", "last_keepalive")
-LAN_ROW = ("device", "port", "cve", "cvss", "kev", "epss", "confidence", "status", "source", "title")
+LAN_ROW = ("device", "port", "cve", "cvss", "kev", "epss", "confidence", "status", "source", "title",
+           "vector", "fixed")   # ui-plain: public NVD facts by CVE id (kb_facts), validated there
 LAN_FINDING = ("rule", "severity", "title", "action", "devices", "agents")
 LAN_FINDING_DEVICE = ("id", "name")
 LAN_FINDING_AGENT = ("id", "name", "ip", "status", "age_days", "scope")

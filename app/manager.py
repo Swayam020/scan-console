@@ -164,6 +164,13 @@ NO_STOP_FIELDS = {"kind": None, "stoppable": False, "stopping": False, "stop_fai
                   "stop_phase": None}
 
 
+def _run_key(rec: dict) -> str | None:
+    """NEXT 201 edge (pen 29 Nov): 'site/run id' of a failed stop's record, else None. The pages key their re-read of the
+    runs' markers on it, so a second failed stop (another run) moves their signal though stop_failed stays True."""
+    site, run_id = rec.get("site"), rec.get("run_id")
+    return f"{site}/{run_id}" if isinstance(site, str) and site and isinstance(run_id, str) and run_id else None
+
+
 def stop_fields(phase: dict) -> dict:
     """The five stop fields of a `quickstart_phase()` dict, each NO_STOP_FIELDS' value when absent
     (the state route's and the run page's `own`: one shape)."""
@@ -837,6 +844,24 @@ class ScanManager:
             threading.Thread(target=self._watch_quickstart, daemon=True, args=(slot,)).start()
             return run_id
 
+    def cancel_answer(self, answer: str | None) -> None:
+        """Cancel on a proposal (Scan #34, SAFETY): drop the held answer when it is the `ask` or
+        `choose` the page showed (`answer`, its run id, as every click on an answer names it), so the
+        Scan page reopens on the true state (no proposal held: the start screen), never on a Confirm
+        the operator turned down. Nothing is launched, stopped or signalled and no file changes: the
+        call's files stay until the next call prunes them, as after any answer. Anything else (no
+        answer held, another id, a held `ran`, refusal or answer with no object, a call or scan
+        under way) is a StaleAnswer and nothing changes. One check covers both "under way" cases:
+        `_active` holds a quickstart call's slot as well as a classic scan's (`self._active = slot`
+        in the quickstart start above), so `_active is None` means neither runs."""
+        with self._lock:
+            held = self.last_answer
+            obj = held.get("object") if isinstance(held, dict) else None
+            if not (isinstance(answer, str) and isinstance(obj, dict) and answer == held.get("run_id")
+                    and obj.get("status") in ("ask", "choose") and self._active is None):
+                raise StaleAnswer()
+            self.last_answer = None
+
     def _bind_locked(self, action: str, *, ack, cidr, site) -> dict:
         """The flags this click may send, taken from the held answer and never from the form (I7):
         `start` sends none; `confirm` needs a held plain `ask` and its own screen token and repeats
@@ -1078,7 +1103,7 @@ class ScanManager:
                     # engine running after its stop did not confirm, run.json still `running`): it says so, never a plain run
                     marked = self._marked_left_locked()
                     if marked is not None:
-                        fields = {**fields, "stop_failed": True, "stop_note": marked["note"]}
+                        fields = {**fields, "stop_failed": True, "stop_note": marked["note"], "stop_failed_run": _run_key(marked)}
                 return {"phase": "running" if folder else "starting", **run, **fields}
             held = self.last_answer
             left = self._left_fields_locked()              # a failed stop's tool still alive (O-1)
@@ -1223,7 +1248,8 @@ class ScanManager:
         left = self._tool_left_locked() or self._marked_left_locked()     # SAFETY NEXT 187: the marker after a restart too
         if left is None:
             return dict(NO_STOP_FIELDS)
-        return {**NO_STOP_FIELDS, "kind": left["kind"], "stop_failed": True, "stop_note": left["note"]}
+        return {**NO_STOP_FIELDS, "kind": left["kind"], "stop_failed": True, "stop_note": left["note"],
+                "stop_failed_run": _run_key(left)}         # NEXT 201 edge: which run's stop did not confirm (a second one moves it)
 
     def _stop_fields_locked(self, run: dict) -> dict:
         """The five stop fields of `run` when it is this console's own slot, else NO_STOP_FIELDS."""
@@ -1574,6 +1600,9 @@ class ScanManager:
                 row = unreadable_row(run_dir)
             else:
                 row = asdict(state)
+                # SAFETY NEXT 205: the same read as status(): run.json says `running` only while we can see a live engine
+                if row["state"] == "running" and not self._engine_alive(run_dir.parent.name, run_dir.name, run_dir):
+                    row["state"] = "interrupted"
             row["site"], row["run_id"] = run_dir.parent.name, run_dir.name   # the path is the truth
             rows.append(row)
         rows.sort(key=lambda row: row["run_id"], reverse=True)

@@ -10,12 +10,15 @@ import { getJSON } from '../net.js';
 import { createFeed } from '../feed.js';
 import { AREA_WORDS } from '../catalog.js';
 import { said, words, holdOf, holdWords, heldEnd, actionsOff, readSlot, whyNot } from './unconfirmed.js';
+import { CHECKING_WHY } from './unconfirmed.js';   // add80d62 SHOULD-1 (the line above is pinned by T08b)
 import { siteWhere } from './where.js';
 
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
 const LIVE = ['running', 'starting'];
 const LEVELS = ['critical', 'high', 'medium', 'low'];
 const LEVEL_WORD = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' };
+const LIST_MS = 5000;               // SAFETY demo walk A5: how often the site list is read again while a run is live or a Stop is out
+const LAN_FOLLOW_MS = 180000;        // review d14f9ce3 SHOULD-2: frame.js LAN_SLOW_FOR_MS, the LAN view's follow after a run ends
 const SPARK_RUNS = 6;                 // the trend reads at most this many finished scans per network
 // how a run ended, word for word as History says it (pages/history.js END)
 const END = { done: 'Finished', partial: 'Partly finished', stopped: 'Stopped', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Could not be read' };
@@ -30,7 +33,7 @@ const STOPPED = ['stopped', 'interrupted'];
 // the client's five steps (08-stop-overview: Find devices · Open ports · What runs · Known vulnerabilities · Report), each from its engine stages
 const STEPS = [['Find devices', ['discover']], ['Open ports', ['ports']], ['What runs on each device', null], ['Known vulnerabilities', ['vulns']], ['Report', ['analyse', 'report']]];
 const NAMED = STEPS.flatMap(([, n]) => n || []);   // "What runs" is every other stage of the run
-const STEP_WORD = { done: 'done', partial: 'partly done', stopped: 'stopped', failed: 'could not finish', skipped: 'skipped', running: 'running', queued: 'not run' };
+const STEP_WORD = { done: 'done', partial: 'partly done', stopped: 'stopped', failed: 'could not finish', skipped: 'skipped', running: 'running', queued: 'not run', interrupted: 'interrupted' };
 
 export function mount(host, feed, ctx) {
   const { esc, fmt, fmtTime } = ctx.ui;
@@ -43,14 +46,35 @@ export function mount(host, feed, ctx) {
   const kindOf = (s, r) => holdOf(ctx, { newest: newest(s, r), shown: Boolean(ctx.lan && s && r) && s.site === ctx.site && r.id === ctx.runId, mark: markOf(s, r) });
   const held = (s, r) => Boolean(kindOf(s, r));   // r6 (NEXT 164): also before the first slot read answers
   const endOf = (s, r, st) => { const k = kindOf(s, r); return k ? holdWords(ctx, k).end : endWord(st); };
-  const anyHeld = () => (ctx.sites || []).some((s) => held(s, finished(s)[0]));   // NEXT 162 b: a held card: no "finished" in the heads
+  const anyHeld = () => sites.some((s) => held(s, finished(s)[0]));   // NEXT 162 b: a held card: no "finished" in the heads
   const H = () => Boolean(heldEnd(ctx));
+  // ui-1 walk 29 Nov: "finished" in FINISHED means ended any way, so a head reading "from its latest finished scan" above a stopped
+  // scan was wrong. The word now follows how the shown latest scans really ended: all done -> "finished"; one other end for all ->
+  // that end said after it; mixed ends -> no word (each card says its own end). Under a hold (H, anyHeld) no end word at all.
+  const SINCE = { stopped: 'which was stopped', partial: 'which finished partly', interrupted: 'which was interrupted', failed: 'which failed', imported: 'which was imported' };
+  const lastEnds = () => [...new Set(sites.map((s) => finished(s)[0]?.state).filter(Boolean))];
+  const fromHead = () => { if (H() || anyHeld()) return 'from its latest scan.'; const e = lastEnds();
+    return e.length === 1 && e[0] === 'done' ? 'from its latest finished scan.' : e.length === 1 && SINCE[e[0]] ? `from its latest scan, ${SINCE[e[0]]}.` : 'from its latest scan.'; };
+  const fromEach = () => { const e = lastEnds(); return !H() && !anyHeld() && e.length === 1 && e[0] === 'done' ? 'each from its latest finished scan' : 'each from its latest scan'; };
   const checking = () => !W() && Boolean(words(ctx));   // r7 MUST-1: the slot not read yet (no Stop known): no stopped / ended sentence   // r6: the shown run's end word is held (a Stop out, or the slot not read yet)
   const pl = ctx.model.pl;
   const link = document.createElement('link');
   link.rel = 'stylesheet'; link.href = new URL('./home.css', import.meta.url).href; document.head.appendChild(link);
   const snaps = new Map();            // "site/run" -> { state, t } (the run's feed state and model.totals of it), 'failed', or null while it loads
   let gone = false, planMod = null, last = '';
+  // SAFETY demo walk A5: the site list this page reads (/api/sites, newest run first); the frame's boot list until a re-read answers
+  let sites = ctx.sites || [];
+  const seenLive = new Set();         // "site/run" of every run any list this page read said was live (A5: held under a Stop out)
+  // NEXT 195 G04: every Scan button on this page is the top button's copy, its words and its off state, so it is never a live-looking
+  // button that does nothing while a run is live (it only clicks #scan-btn, frame.js). No top button: off (fail closed).
+  const topBtn = document.getElementById('scan-btn');
+  const mirror = () => host.querySelectorAll('[data-scan-now]').forEach((b) => {
+    b.disabled = !topBtn || topBtn.disabled;
+    const say = (topBtn && topBtn.textContent.trim()) || 'Scan this network';
+    if (b.textContent.trim() !== say) b.textContent = say;   // same words: left alone (Home's button is text only; the empty view's, with its icon, is scanmirror.js's)
+  });
+  const topWatch = topBtn ? new MutationObserver(mirror) : null;
+  topWatch?.observe(topBtn, { attributes: true, attributeFilter: ['disabled'], childList: true, characterData: true, subtree: true });
 
   const finished = (s) => (s.runs || []).filter((r) => FINISHED.includes(r.state));
   const liveRun = (s) => (s.runs || []).find((r) => LIVE.includes(r.state)) || null;
@@ -59,33 +83,52 @@ export function mount(host, feed, ctx) {
   const runHref = (site, id) => `?site=${encodeURIComponent(site)}&run=${encodeURIComponent(id)}#/dashboard`;
   // the one count (P0): every figure through model.totals of a feed state, as every other page reads them
   const matchesChecked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null;
-  // how long a run took, from its own stamps ("1 min 40 s", no-break spaces); '' when a stamp is missing
-  const took = (a, b) => { const ms = new Date(b) - new Date(a); if (!(ms >= 0)) return ''; const m = Math.floor(ms / 60000), sec = Math.round((ms % 60000) / 1000); return `${m ? `${m}\u00a0min\u00a0` : ''}${sec}\u00a0s`; };   // no break inside "1 min" or "40 s"
+  // how long a run took, from its own stamps ("52 s", "2 min", "1 h"; no-break spaces); '' when a stamp is missing
+  const took = ctx.model.tookWords;   // demo walk B13: one formatter, as History and Reports
 
-  async function load(site, run) {
+  // again (A5 review SHOULD-2): read once more, the last value stands meanwhile; r1 SHOULD-1: one again-read per run at a time, and
+  // a stop flag read true stays true for this mount (a slower, older answer never frees the run: fail closed)
+  const again = new Set();
+  async function load(site, run, more = false) {
     const k = keyOf(site, run.id);
-    if (snaps.has(k)) return;
-    snaps.set(k, null);
+    if (snaps.has(k) && !more) return;
+    if (more && again.has(k)) return;
+    if (more) again.add(k);
+    if (!snaps.has(k)) snaps.set(k, null);
     try {
       const f = createFeed({ snapshot: await getJSON(`/api/runs/${encodeURIComponent(site)}/${encodeURIComponent(run.id)}/feed`) });
-      snaps.set(k, { state: f.state, t: ctx.model.totals(f.state), scope: Array.isArray(f.meta.scope?.allow) ? f.meta.scope.allow : [], mark: f.meta.stop_unconfirmed === true });   // NEXT 162 b: the run's own LAN stop flag
-    } catch { snaps.set(k, 'failed'); }
+      snaps.set(k, { state: f.state, t: ctx.model.totals(f.state), scope: Array.isArray(f.meta.scope?.allow) ? f.meta.scope.allow : [], mark: f.meta.stop_unconfirmed === true || snapOf(site, run.id)?.mark === true });   // NEXT 162 b: the run's own LAN stop flag
+    } catch { if (!more || !snaps.get(k)) snaps.set(k, 'failed'); }
+    if (more) again.delete(k);   // r2 NIT-1: a first read never drops an again-read's guard
     if (!gone) render();
   }
 
-  // the worst level among the confirmed and likely matches (the feed's by_severity), never a score of our own
-  function worst(snap) {
-    if (!matchesChecked(snap)) return '<span class="muted">Not checked</span>';
-    const by = snap.t.byLevel || {};
-    const w = LEVELS.find((l) => Number(by[l]) > 0);
+  // the worst level of any device (pen, sweep 2 #30): model.deviceMark, its findings and its confirmed or likely matches, as Live's
+  // card, the lights, the drawer and the map count it (fragile devices too); the feed's by_severity counts matches only, so 9 cameras
+  // with a Medium finding read "None found". null: no device has a level (or the devices are not a Map: never "None found" then)
+  const markLevel = (snap) => {
+    const d = snap.state.devices;
+    if (!(d instanceof Map)) return undefined;
+    const lv = new Set([...d.values()].map((v) => ctx.model.deviceMark(v).level));
+    return LEVELS.find((l) => lv.has(l)) || null;
+  };
+  // the match check did not run: Live's card names the findings' level, Home says it is a floor (review 1c5c2763 SHOULD-2, the pen's
+  // words: "At least Medium · matches not checked"); with no finding level it stays "Not checked", never "None found"
+  // critical-words SHOULD-2 (pen 29 Nov): the card passes checked = false while a Stop hold is on its newest run (tools may still run)
+  function worst(snap, checked = matchesChecked(snap)) {
+    const w = markLevel(snap);
+    if (w === undefined) return '<span class="muted">Not checked</span>';
+    if (!checked) return w ? `<span class="hm-least">At least ${ctx.ui.sevMark(w, LEVEL_WORD[w])} <span class="muted">· matches not checked</span></span>` : '<span class="muted">Not checked</span>';
     return w ? ctx.ui.sevMark(w, LEVEL_WORD[w]) : '<span class="hm-clean">None found</span>';
   }
+  // critical-reviewer 65ced90f SHOULD-1: a held run (a Stop out on it; its tools may still run) is no point and is not called finished
   function spark(site, runs) {
-    const pts = runs.slice(0, SPARK_RUNS).reverse().map((r) => snapOf(site, r.id)).filter((s) => s && matchesChecked(s)).map((s) => s.t.matches);
+    const so = sites.find((x) => x.site === site);
+    const pts = runs.slice(0, SPARK_RUNS).filter((r) => !held(so, r)).reverse().map((r) => snapOf(site, r.id)).filter((s) => s && matchesChecked(s)).map((s) => s.t.matches);
     if (!pts.length) return '';
     const max = Math.max(1, ...pts), step = pts.length > 1 ? 100 / (pts.length - 1) : 0;
     const xy = pts.map((n, i) => [pts.length > 1 ? 10 + i * step : 60, 26 - (n / max) * 20]);
-    const label = pts.length > 1 ? `Matches over the last ${pts.length} finished scans: ${pts.join(', ')}` : `Matches in the one finished scan so far: ${pts[0]}`;
+    const label = pts.length > 1 ? `Matches over the last ${pts.length} finished scans: ${pts.join(', ')}` : `Matches in one scan shown: ${pts[0]}`;
     return `<svg class="hm-spark" viewBox="0 0 120 32" role="img" aria-label="${esc(label)}"><line x1="0" y1="31" x2="120" y2="31"/>${pts.length > 1 ? `<polyline points="${xy.map((p) => p.join(',')).join(' ')}"/>` : ''}${xy.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="3"/>`).join('')}</svg><span class="quiet">${pts.length > 1 ? `${fmt(pts.length)} scans` : '1 scan so far'}</span>`;
   }
 
@@ -97,19 +140,22 @@ export function mount(host, feed, ctx) {
     const s = feed.state, t = ctx.model.totals(s), run = s.run || {};
     const count = { 'Find devices': t.devices == null ? '' : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')}`, 'Open ports': t.ports == null ? '' : `${fmt(t.ports)} open ${pl(t.ports, 'port', 'ports')}` };
     const byName = new Map((s.stages || []).map((x) => [x.name, x]));
+    let cutInt = false;   // NEXT 205 review N1: the note names 'interrupted' only when a row shows it
     const rows = byName.size ? STEPS.map(([label, names]) => { const st = (names ? names.map((n) => byName.get(n)).filter(Boolean) : [...byName.values()].filter((x) => !NAMED.includes(x.name))).map((x) => x.state);
-      const w = !st.length ? '' : st.includes('stopped') ? 'stopped' : st.includes('failed') ? 'failed' : st.includes('running') ? 'running' : st.every((x) => x === 'done' || x === 'skipped') ? (st.every((x) => x === 'skipped') ? 'skipped' : 'done') : st.includes('partial') ? 'partial' : 'queued';
-      return w ? `<li class="st-${w}"><span class="dot"></span><b>${label}</b><span>${w === 'stopped' && words(ctx) ? words(ctx).step : STEP_WORD[w]}${w === 'done' && count[label] ? ` · ${esc(count[label])}` : ''}</span></li>` : ''; }).join('')
+      const w = !st.length ? '' : st.includes('stopped') ? 'stopped' : st.includes('failed') ? 'failed' : st.includes('running') ? 'interrupted' : st.every((x) => x === 'done' || x === 'skipped') ? (st.every((x) => x === 'skipped') ? 'skipped' : 'done') : st.includes('partial') ? 'partial' : 'queued';
+      // SAFETY NEXT 205: the panel shows an ended run only, so a stage still 'running' is one a dead engine left (no end written):
+      // it reads 'interrupted', marked as a cut-short step, with a stopped step's holds; never "running"
+      cutInt = cutInt || w === 'interrupted';
+      return w ? `<li class="st-${w === 'interrupted' ? 'stopped' : w}"><span class="dot"></span><b>${label}</b><span>${(w === 'stopped' || w === 'interrupted') && words(ctx) ? words(ctx).step : STEP_WORD[w]}${w === 'done' && count[label] ? ` · ${esc(count[label])}` : ''}</span></li>` : ''; }).join('')
       : Object.entries(s.coverage || {}).filter(([a]) => AREA_WORDS[a] && a !== 'agent').map(([a, c]) => { const ok = ['checked', 'partly checked'].includes(c?.word);
         return `<li class="st-${ok ? 'done' : 'stopped'}"><span class="dot"></span><b>${esc(AREA_WORDS[a])}</b><span>${esc(c?.word || 'not checked in this scan')}</span></li>`; }).join('');
     return `<aside class="hm-score hm-run" aria-label="This scan"><h2>This scan</h2><p class="quiet"><b class="hm-end">${esc(heldEnd(ctx) ?? endWord(run.state))}</b> · ${esc(fmtTime(run.started))}</p>
-      <ul class="hm-steps">${rows}</ul>${byName.size && W() ? `<p class="quiet small">${W().step === 'stopping' ? 'The Stop is waiting for its answer: a step marked stopping' : 'The Stop did not confirm: a step marked not confirmed'} may still be running, and what it would have found is not checked, never none.</p>` : byName.size && !words(ctx) ? `<p class="quiet small">A step marked stopped was cut short ${run.state === 'interrupted' ? 'when the scan was interrupted' : 'by the Stop'}: what it would have found is not checked, never none.</p>` : ''}<a class="hm-go" href="#/history">Open it in History</a></aside>`;
+      <ul class="hm-steps">${rows}</ul>${byName.size && W() ? `<p class="quiet small">${W().step === 'stopping' ? 'The Stop is waiting for its answer: a step marked stopping' : 'The scan did not confirm it stopped: a step marked not confirmed'} may still be running, and what it would have found is not checked, never none.</p>` : byName.size && !words(ctx) ? `<p class="quiet small">A step marked stopped${cutInt ? ' or interrupted' : ''} was cut short ${run.state === 'interrupted' ? 'when the scan was interrupted' : 'by the Stop'}: what it would have found is not checked, never none.</p>` : ''}<a class="hm-go" href="#/history">Open it in History</a></aside>`;
   }
   function scoreSlot() {
     if (stopNote()) return thisScan();
     return `<aside class="hm-score" aria-label="The score: not measured yet"><div class="hm-score-h"><span>The score</span><span class="nsy">Not measured yet</span></div>
-      <div class="hm-q" aria-hidden="true">?</div>
-      <div class="hm-score-f"><p>No grade is shown until the engine measures the score and explains it.</p><p class="quiet">Until then this slot stays empty: no grade is guessed.</p></div></aside>`;
+      <div class="hm-score-f"><p>A score for this network will show here, measured from what the scan finds and explained.</p><p class="quiet">It is not built yet, so no grade is shown or guessed.</p></div></aside>`;   // Swayam 29 Nov: the big "?" read as broken
   }
   function kicker() {
     const run = feed.state.run || {};
@@ -122,6 +168,14 @@ export function mount(host, feed, ctx) {
   }
   // the plan's own count (plan.js, the one Fix-first plan); the known-exploited half only when the check for them ran
   const hl = (t) => `<span class="hl">${esc(t)}</span>`;   // card.md: one highlighted phrase per page
+  // ui-4's honesty sweep item 11 (pen 29 Nov): "Nothing to fix" never covers the fragile devices, which were never probed;
+  // '' when none was left alone (the caller keeps its words)
+  const nothingLeft = (soFar) => {
+    const devs = [...feed.state.devices.values()], left = devs.filter((v) => v.fragile).length, probed = devs.length - left;
+    if (!left) return '';
+    const leftWords = `${fmt(left)} fragile ${pl(left, 'device was', 'devices were')} left alone.`;
+    return probed ? `Nothing to fix${soFar ? ' so far' : ''} on the ${fmt(probed)} ${pl(probed, 'device', 'devices')} checked; ${leftWords}` : `No device was checked for problems; ${leftWords}`;
+  };
   function headline() {
     const live = feed.state.phase.live, ran = ctx.model.matchingRan(feed.state);
     if (feed.state.run.state === 'idle') return '<h1 class="hm-h">No scan to show yet.</h1>';
@@ -132,19 +186,29 @@ export function mount(host, feed, ctx) {
       return `<h1 class="hm-h">${m ? `${esc(m[1])}${hl(m[2])}` : esc(first)}</h1>`; }
     if (!ran && !feed.state.findings.length) return `<h1 class="hm-h">${live ? 'The scan has not checked for problems yet.' : 'This scan did not check for problems.'}</h1>`;
     const items = planMod.buildPlan(feed, ctx.model), n = items.length, k = ran ? items.filter((x) => x.kev).length : 0;
+    // ui-4's honesty sweep item 11 (pen 29 Nov): "Nothing to fix" never covers the fragile devices, which were never probed
+    if (!n && nothingLeft(live)) return `<h1 class="hm-h">${esc(nothingLeft(live))}</h1>`;
     if (!n) return `<h1 class="hm-h">${live ? 'Nothing to fix so far.' : SHORT.includes(feed.state.run.state) ? 'Nothing to fix was found in what was checked.' : 'Nothing to fix was found.'}</h1>`;
     const first = `${numWord(n)} ${pl(n, 'fix', 'fixes')} ${live ? 'so far' : 'from this scan'}.`;
     const second = !k ? '' : k === n ? (n === 1 ? ' It is for a flaw attackers already use.' : ` ${n === 2 ? 'Both' : 'All'} are for flaws attackers already use.`)
       : ` ${numWord(k)} ${k === 1 ? 'is for a flaw' : 'are for flaws'} attackers already use.`;
     return `<h1 class="hm-h">${hl(first)}${esc(second)}</h1>`;
   }
+  // item 4 #1: the not-confirmed count is a SUBSET of the matches (scanengine/report_vulns.py counts the banner rows of the
+  // head), never "more"; what is listed apart is the possible tier, each row with its reason (VULN-ACCURACY-29N: banner only,
+  // distro-patched, SSH client-side, disputed; model.totals possibleWhy, the same split the Reports page prints)
+  const allNc = (t) => t.matches > 0 && t.notConfirmed >= t.matches;   // ui-1 walk 29 Nov: "76 likely vulnerability matches, none confirmed yet"
+  const ncOf = (t) => { const n = t.notConfirmed, m = t.matches;
+    if (!n) return '';
+    if (n >= m) return ' Matched from the version a service shows.';   // ui-1 walk 29 Nov: the head already says none is confirmed yet
+    return ` ${fmt(n)} of them ${pl(n, 'is', 'are')} not confirmed: matched from the version a service shows.`; };
   function lede() {
     if (feed.state.run.state === 'idle') return '';
     const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = ctx.model.matchingRan(feed.state) && t.matches != null;
     const nc = live ? 'not checked yet' : 'not checked in this scan';
     const devs = t.devices == null ? `Devices: ${nc}.` : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')} found${live ? ' so far' : ''}.`;
     const vul = !ran ? ` Known vulnerabilities: ${nc}.`
-      : ` ${fmt(t.matches)} confirmed or likely vulnerability ${pl(t.matches, 'match', 'matches')}${t.kev ? `; ${fmt(t.kev)} known-exploited, on the CISA list` : ''}.${t.notConfirmed ? ` ${fmt(t.notConfirmed)} more not confirmed, listed apart.` : ''}`;
+      : ` ${fmt(t.matches)} ${allNc(t) ? 'likely' : 'confirmed or likely'} vulnerability ${pl(t.matches, 'match', 'matches')}${allNc(t) ? (t.matches === 1 ? ', not confirmed yet' : ', none confirmed yet') : ''}${t.kev ? `; ${fmt(t.kev)} known-exploited, on the CISA list` : ''}.${ncOf(t)}${t.possible ? ` ${fmt(t.possible)} more ${pl(t.possible, 'is', 'are')} possible, listed apart and not counted${t.possibleWhy ? `: ${t.possibleWhy}` : ''}.` : ''}`;
     if (W()) return `<p class="hm-lede">${esc(`${t.devices == null ? 'Devices: not checked.' : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')} found so far.`} ${W().note}`)}</p>`;
     const none = planMod && ran && !live && !planMod.buildPlan(feed, ctx.model).length ? ' That is not a promise the network is safe: the scan cannot see inside devices.' : '';
     const sn = checking() ? null : stopNote();
@@ -157,39 +221,65 @@ export function mount(host, feed, ctx) {
 
   // ----- the columns -----
   // the numbers of the scan shown; a figure the scan did not check is a dash, never 0
+  // NEXT 220: the shown scan's columns say "so far" while it runs or while a Stop is out on it (its tools may still run; review 07db4d2c MUST-1: W(), not H(): a
+  // finished scan before the first slot read is not 'so far')
+  const fromShown = () => (feed.state.phase.live ? 'the running scan, so far' : W() ? 'the scan shown on the dashboard, so far' : 'the scan shown on the dashboard');
+  // pen 29 Nov: under a hold (a Stop out, or the slot not read yet) the shown run's match figures are dashes, never final numbers
   function numbers() {
-    const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = ctx.model.matchingRan(feed.state) && t.matches != null;
-    const nc = live ? 'not checked yet' : 'not checked in this scan';
-    const s = (ctx.sites || []).find((x) => x.site === ctx.site), runs = s ? finished(s) : [];
+    const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = !H() && ctx.model.matchingRan(feed.state) && t.matches != null;
+    const nc = H() && !W() ? `not shown while ${CHECKING_WHY}` : live ? 'not checked yet' : 'not checked in this scan';   // add80d62 SHOULD-1
+    const s = sites.find((x) => x.site === ctx.site), runs = s ? finished(s) : [];
     const row = (label, n, sub, trend = '') => `<div class="hm-row"><div><b>${label}</b><small>${sub}</small></div><span class="hm-n${n == null ? ' hm-nc' : ''}">${n == null ? '—' : fmt(n)}</span><span class="hm-trend">${trend}</span></div>`;
     return row('Devices', t.devices, t.devices == null ? nc : t.ports == null ? `open ports: ${nc}` : `${fmt(t.ports)} open ${pl(t.ports, 'port', 'ports')}`)
-      + row('Vulnerability matches', ran ? t.matches : null, ran ? `confirmed or likely · ${fmt(t.unique)} different ${pl(t.unique, 'CVE', 'CVEs')}` : nc, ran && runs.length > 1 ? spark(ctx.site, runs) : '')   // a trend needs two finished scans
+      + row('Vulnerability matches', ran ? t.matches : null, ran ? `${allNc(t) ? 'likely, none confirmed yet' : 'confirmed or likely'} · ${fmt(t.unique)} different ${pl(t.unique, 'CVE', 'CVEs')}` : nc, ran && runs.length > 1 ? spark(ctx.site, runs) : '')   // a trend needs two finished scans
       + row('Known-exploited', ran ? t.kev : null, ran ? 'on the CISA KEV list' : nc)
-      + row('Not confirmed', ran ? t.notConfirmed : null, ran ? 'from the version a service shows, listed apart' : nc);
+      + row('Not confirmed', ran ? t.notConfirmed : null, ran ? 'of these matches: from the version a service shows' : nc);
   }
   function card(s) {
     const runs = finished(s), latest = runs[0] || null, snap = latest ? snapOf(s.site, latest.id) : null;
     const name = esc(s.display_name || s.site);
     if (!latest) return `<section class="hm-card"><div class="hm-card-h"><h3>${name}</h3></div><p class="steel">No finished scan of this network yet.</p></section>`;
     if (!snap) return `<section class="hm-card"><div class="hm-card-h"><h3>${name}</h3></div><p class="steel">${snaps.get(keyOf(s.site, latest.id)) === 'failed' ? 'Its latest scan could not be read.' : 'Reading its latest scan…'}</p></section>`;
-    const t = snap.t, by = t.byLevel || {}, ok = matchesChecked(snap), run = snap.state.run || {};
+    const t = snap.t, by = t.byLevel || {}, ok = !held(s, latest) && matchesChecked(snap), run = snap.state.run || {};
     const num = (n) => (n == null ? '<b class="hm-nc">—</b>' : `<b>${fmt(n)}</b>`);
     const levels = ok ? LEVELS.filter((l) => Number(by[l]) > 0).map((l) => `${fmt(by[l])} ${l}`).join(' · ') : '';
     const bar = !ok ? '<span class="hm-bar nc" title="Not checked in this scan"></span>'
-      : levels ? `<span class="hm-bar" role="img" aria-label="${esc(levels)}">${LEVELS.filter((l) => Number(by[l]) > 0).map((l) => `<i class="${l}" style="flex-grow:${Number(by[l])}"></i>`).join('')}</span>` : '<span class="hm-bar clean" title="None found"><i></i></span>';
-    return `<section class="hm-card" data-site="${esc(s.site)}"><div class="hm-card-h"><h3>${name}</h3>${bar}<span class="hm-devs">${num(t.devices)} ${pl(t.devices, 'device', 'devices')}</span></div>
+      : levels ? `<span class="hm-bar" role="img" aria-label="${esc(levels)}">${LEVELS.filter((l) => Number(by[l]) > 0).map((l) => `<i class="${l}" style="flex-grow:${Number(by[l])}"></i>`).join('')}</span>` : markLevel(snap) === null ? '<span class="hm-bar clean" title="None found"><i></i></span>'
+        : '<span class="hm-bar nm" title="No vulnerability matches"></span>';   // review 1c5c2763 SHOULD-1: a finding has a level, so never "None found" here
+    // B9 item 6 (Swayam 29 Nov 22:40, "When a scan starts"; pen option c): while this network has a run going (its strip, stripOf),
+    // the card leads with the new run and keeps the last finished scan's figures dimmed under their own heading, never beside live
+    // words as if current; a Stop out says the Stop's word (the strip's), never "Scanning now"; no run going: today's card
+    // review 245bb919 MUST-1: under a Stop the re-read lists the run being stopped as stopped, so it can be `latest` itself: the
+    // "before this one" block is only for an earlier run (prior); SHOULD-3: "finished" only for a run that ended done (ui-1's walk)
+    const going = stripOf(s), prior = Boolean(going) && going.run.id !== latest.id;
+    const now = going ? `<p class="hm-now">${esc(going.stop || 'Scanning now: figures when this scan finishes')}</p>${prior ? `<div class="hm-prev"><p class="hm-prev-h">${latest.state === 'done' ? 'Last finished scan' : 'Last scan'} (before this one)</p>` : ''}` : '';
+    return `<section class="hm-card${prior ? ' hm-going' : ''}" data-site="${esc(s.site)}">${now}<div class="hm-card-h"><h3>${name}</h3>${bar}<span class="hm-devs">${num(t.devices)} ${pl(t.devices, 'device', 'devices')}</span></div>
       <div class="hm-nums">
-        <div>${worst(snap)}<small>worst level</small></div>
-        <div>${ok ? num(t.matches) : '<b class="hm-nc">—</b>'}<small>confirmed or likely${levels ? `<br>${esc(levels)}` : ok ? '' : '<br>not checked in this scan'}</small></div>
+        <div>${worst(snap, ok)}<small>worst level</small></div>
+        <div>${ok ? num(t.matches) : '<b class="hm-nc">—</b>'}<small>${ok && allNc(t) ? 'likely' : 'confirmed or likely'}${levels ? `<br>${esc(levels)}` : ok ? '' : '<br>not checked in this scan'}</small></div>
         <div>${ok ? `<b class="${Number(t.kev) > 0 ? 'hm-kev' : ''}">${fmt(t.kev)}</b>` : '<b class="hm-nc">—</b>'}<small>known-exploited (CISA KEV)</small></div>
       </div>
-      <div class="hm-card-f"><span class="quiet">${snap.scope.length ? `${esc(snap.scope.join(' · '))} · ` : ''}${held(s, latest) ? 'Latest scan' : 'Latest finished scan'} ${esc(fmtTime(run.started))}${endOf(s, latest, run.state) ? ` · <b class="hm-end">${esc(endOf(s, latest, run.state))}</b>` : ''}${ok && t.notConfirmed ? ` · ${fmt(t.notConfirmed)} not confirmed, listed apart` : ''}</span>
-        <span class="hm-trend">${runs.length > 1 ? spark(s.site, runs) : ''}</span><a class="hm-go" href="${runHref(s.site, latest.id)}">Open its dashboard</a></div></section>`;
+      <div class="hm-card-f"><span class="quiet">${snap.scope.length ? `${esc(snap.scope.join(' · '))} · ` : ''}${prior ? 'Scan of' : `${held(s, latest) || run.state !== 'done' ? 'Latest scan' : 'Latest finished scan'}`} ${esc(fmtTime(run.started))}${endOf(s, latest, run.state) ? ` · <b class="hm-end">${esc(endOf(s, latest, run.state))}</b>` : ''}${ok && t.notConfirmed ? (t.notConfirmed >= t.matches ? ' · none confirmed' : ` · ${fmt(t.notConfirmed)} of the ${fmt(t.matches)} not confirmed`) : ''}</span>
+        <span class="hm-trend">${runs.length > 1 ? spark(s.site, runs) : ''}</span><a class="hm-go" href="${runHref(s.site, latest.id)}">Open its dashboard</a></div>${prior ? '</div>' : ''}</section>`;
   }
+  // SAFETY demo walk A5: the run a site's strip is about: its listed live run, or, while a Stop is out (stopping, or not confirmed),
+  // its newest run if a list this page read said it was live (the re-read lists a stopped run as stopped while its tools may live
+  // on: it keeps its strip, in the Stop's words, until the Stop is settled; "Checking…" while its state is not known yet: before
+  // the first slot read, or on LAN before its own feed's flag is read); null: no strip
+  const stripOf = (s) => {
+    const r = liveRun(s), top = (s.runs || [])[0], run = r || (top && seenLive.has(keyOf(s.site, top.id)) ? top : null);
+    // review d14f9ce3 SHOULD-1: 'checking' too, but only for a run no longer listed live (r1 MUST-1: on LAN a listed live run is
+    // 'checking' for its whole run, its feed is never read here: it keeps its live words)
+    const k = run ? kindOf(s, run) : null, stop = k === 'stopping' || k === 'failed' || (k === 'checking' && !r);
+    return run && (r || stop) ? { run, stop: stop ? holdWords(ctx, k).end : '' } : null;
+  };
+  // review d14f9ce3 SHOULD-1 (SAFETY): no strip, but the site's newest run is held (a Stop out or not confirmed, after a reload too;
+  // before the first slot read; on LAN before its own flag is read): "Running now" says the hold's word, never "Nothing"
+  const nowHeld = (s) => { const k = s ? kindOf(s, (s.runs || [])[0]) : null; return k ? holdWords(ctx, k).end : ''; };
   function liveStrip() {
-    return (ctx.sites || []).map((s) => { const r = liveRun(s); if (!r) return '';
-      const shown = ctx.site === s.site && ctx.runId === r.id && feed.state.phase.live;
-      const words = shown ? [feed.state.phase.text, feed.state.step].filter(Boolean).join(' · ') : 'Running now';
+    return sites.map((s) => { const x = stripOf(s); if (!x) return ''; const r = x.run;
+      const shown = !x.stop && ctx.site === s.site && ctx.runId === r.id && feed.state.phase.live;
+      const words = x.stop || (shown ? [feed.state.phase.text, feed.state.step].filter(Boolean).join(' · ') : 'Running now');
       return `<section class="hm-live"><span class="live-dot"></span><div class="hm-grow"><b>Scanning ${esc(s.display_name || s.site)}</b><p class="quiet">${esc(words)}</p></div>${shown && feed.state.progressKnown !== false ? `<div class="hm-gate"><i style="width:${Math.round(Math.max(0, Math.min(1, feed.state.progress)) * 100)}%"></i></div>` : ''}<a class="btn small" href="${runHref(s.site, r.id)}">Watch it live</a></section>`; }).join('');
   }
   // the first three steps of the one plan (plan.js): a rank number, never a tick box (no fix is tracked here)
@@ -197,39 +287,76 @@ export function mount(host, feed, ctx) {
     if (!planMod) return '<p class="quiet">Reading…</p>';
     if (!ctx.model.matchingRan(feed.state) && !feed.state.findings.length) return `<p class="steel">${feed.state.phase.live ? 'The scan has not checked for problems yet.' : 'This scan did not check for problems.'}</p>`;
     const all = planMod.buildPlan(feed, ctx.model), items = all.slice(0, 3);
-    if (!items.length) return '<p class="steel">Nothing to fix in this scan.</p>';
+    if (!items.length && nothingLeft(W() || feed.state.phase.live)) return `<p class="steel">${esc(nothingLeft(W() || feed.state.phase.live))}</p>`;   // item 11
+    if (!items.length) return `<p class="steel">${W() ? 'Nothing to fix so far.' : 'Nothing to fix in this scan.'}</p>`;   // review 07db4d2c NIT-2
     return `<ol class="hm-att">${items.map((x, i) => `<li><span class="hm-rank">${i + 1}</span><div><b>${esc(x.title || x.text)}</b><div class="hm-tags">${ctx.ui.sevMark(x.level, LEVEL_WORD[x.level] || 'No score')}${x.kev ? ctx.ui.kevTag() : ''}${x.sure ? '' : '<span class="conf">not confirmed</span>'}</div></div><span class="hm-reach">${fmt(x.devs.size)} ${pl(x.devs.size, 'device', 'devices')}</span></li>`).join('')}</ol>
       ${ctx.model.matchingRan(feed.state) || feed.state.phase.live ? `<p class="hm-all"><b>All ${fmt(all.length)} ${pl(all.length, 'fix', 'fixes')}</b> <span class="quiet">ranked on the whole plan</span></p>`
         : `<p class="hm-all"><b>All ${fmt(all.length)} ${pl(all.length, 'fix', 'fixes')}</b> reach ${fmt(new Set(all.flatMap((x) => [...x.devs.keys()])).size)} of ${fmt(ctx.model.totals(feed.state).devices)} ${pl(ctx.model.totals(feed.state).devices, 'device', 'devices')}. <span class="quiet">Only findings are ranked: known vulnerabilities were not checked in this scan.</span></p>`}`;
   }
   function scans() {
-    const s = (ctx.sites || []).find((x) => x.site === ctx.site), runs = s ? finished(s) : [], lastRun = runs[0], snap = lastRun ? snapOf(s.site, lastRun.id) : null, live = s ? liveRun(s) : null;
+    const s = sites.find((x) => x.site === ctx.site), runs = s ? finished(s) : [], lastRun = runs[0], snap = lastRun ? snapOf(s.site, lastRun.id) : null, live = s ? stripOf(s) : null;
     const sr = snap ? snap.state.run || {} : {}, t = snap && sr.finished ? took(sr.started, sr.finished) : '';
     const mine = held(s, lastRun);   // T08b r5: the site's newest run, whatever its state, while a Stop is out
-    return `<dl class="hm-dl"><dt>${mine ? 'Last scan' : 'Last finished'}</dt><dd>${snap ? `${esc(fmtTime(sr.started))}${t && !mine ? ` · took ${esc(t)}` : ''}${endOf(s, lastRun, sr.state) ? ` · <b class="hm-end">${esc(endOf(s, lastRun, sr.state))}</b>` : ''}` : lastRun ? 'Reading…' : 'None yet'}</dd>
-      <dt>Running now</dt><dd>${live ? `Started ${esc(fmtTime(live.started))}` : 'Nothing'}</dd>
+    // ui-3 29 Nov (review ed0344c2 NIT 2): "finished" only for a run that ended done; a stopped/partial run's end word follows its time
+    const st = snap ? sr.state : lastRun?.state, notDone = st !== 'done';   // review 72304cf6 NIT 1: fails closed, as the card
+    return `<dl class="hm-dl"><dt>${mine || notDone ? 'Last scan' : 'Last finished'}</dt><dd>${snap ? `${esc(fmtTime(sr.started))}${t && !mine ? ` · took ${esc(t)}` : ''}${endOf(s, lastRun, sr.state) ? ` · <b class="hm-end">${esc(endOf(s, lastRun, sr.state))}</b>` : ''}` : lastRun ? 'Reading…' : 'None yet'}</dd>
+      <dt>Running now</dt><dd>${live ? `${live.stop ? `<b class="hm-end">${esc(live.stop)}</b> · started` : 'Started'} ${esc(fmtTime(live.run.started))}` : nowHeld(s) ? `<b class="hm-end">${esc(nowHeld(s))}</b>` : 'Nothing'}</dd>
       <dt>Next</dt><dd class="steel">Not scheduled: scheduled scans are not set up yet</dd></dl>`;
   }
   function render() {
     if (gone) return;
-    const site = (ctx.sites || []).find((x) => x.site === ctx.site), many = (ctx.sites || []).length > 1;
+    const site = sites.find((x) => x.site === ctx.site), many = sites.length > 1;
     const html = `<div class="page pg-home">
-      <div class="page-head"><div><h1>Home</h1><p>Every network this console scans, from its latest ${H() || anyHeld() ? '' : 'finished '}scan.</p></div>${ctx.lan || actionsOff(ctx) ? '' : '<button class="btn primary es-go" type="button" data-scan-now>Scan this network</button>'}</div>
+      <div class="page-head"><div><h1>Home</h1><p>Every network this console scans, ${fromHead()}</p></div>${ctx.lan || actionsOff(ctx) ? '' : '<button class="btn primary es-go" type="button" data-scan-now>Scan this network</button>'}</div>
       <div class="hm-top"><div class="hm-head">${kicker()}${headline()}${lede()}</div>${scoreSlot()}</div>
       ${liveStrip()}
       <div class="hm-cols">
-        <section class="hm-col hm-fix"><h2>Fix first</h2><p class="quiet hm-from">${esc(site?.display_name || ctx.site)} · ${feed.state.phase.live ? 'the running scan, so far' : 'the scan shown on the dashboard'}</p>${attention()}<a class="btn small" href="#/fix">The whole plan</a></section>
-        <section class="hm-col hm-numbers"><h2>The numbers</h2><p class="quiet hm-from">${feed.state.phase.live ? 'the running scan, so far' : 'the scan shown on the dashboard'}</p>${numbers()}</section>
-        <section class="hm-col hm-net"><h2>${many ? 'The networks' : 'The network'}</h2><p class="quiet hm-from">each from its latest ${H() || anyHeld() ? '' : 'finished '}scan</p><div class="hm-cards">${(ctx.sites || []).map(card).join('')}
+        <section class="hm-col hm-fix"><h2>Fix first</h2><p class="quiet hm-from">${esc(site?.display_name || ctx.site)} · ${fromShown()}</p>${attention()}<a class="btn small" href="#/fix">The whole plan</a></section>
+        <section class="hm-col hm-numbers"><h2>The numbers</h2><p class="quiet hm-from">${fromShown()}</p>${numbers()}</section>
+        <section class="hm-col hm-net"><h2>${many ? 'The networks' : 'The network'}</h2><p class="quiet hm-from">${fromEach()}</p><div class="hm-cards">${sites.map(card).join('')}
         ${ctx.lan ? '' : '<section class="panel hm-card hm-more"><b>Another network</b><p class="quiet">Plug this machine into another network and scan it: it gets its own card here.</p></section>'}</div>
           <div class="hm-scans"><h3>Scans</h3>${scans()}</div></section></div></div>`;
     if (html !== last) { last = html; host.innerHTML = html; }
+    mirror();
   }
 
-  for (const s of ctx.sites || []) for (const r of finished(s).slice(0, SPARK_RUNS)) load(s.site, r);
+  // SAFETY demo walk A5 (was "until a reload": Stop, then Overview read "Running now · Watch it live" under "The scan was stopped"):
+  // the list is read again at mount while a listed run reads live, every LIST_MS while one does or a Stop is out, and at once on
+  // the Stop's line (stopChanged), a slot change and the feed's done / reset. One read at a time; a call that comes while one is
+  // out reads again when it lands. A read that fails or is not a list keeps the last list (never "Nothing" running on a guess).
+  // review d14f9ce3 SHOULD-2 (LAN): a run seen live that a list now says ended is read again on every list read for LAN_FOLLOW_MS
+  // (frame.js LAN_SLOW_FOR_MS): its stop flag (the marker) can land after the list says stopped; one read would fix its flag at false
+  let listBusy = false, listAgain = false, listTimer = 0;
+  const endedAt = new Map();   // "site/run" -> when a list first said a run seen live had ended
+  const following = () => ctx.lan && [...endedAt.values()].some((t) => Date.now() - t < LAN_FOLLOW_MS);
+  const seen = () => { for (const s of sites) for (const r of s.runs || []) if (LIVE.includes(r.state)) seenLive.add(keyOf(s.site, r.id)); };
+  async function reread() {
+    if (gone) return;
+    if (listBusy) { listAgain = true; return; }
+    listBusy = true; clearTimeout(listTimer); listTimer = 0;
+    try {
+      const body = await getJSON('/api/sites'), list = Array.isArray(body) ? body : body?.sites;
+      if (!gone && Array.isArray(list)) {
+        sites = list; seen();
+        for (const s of sites) for (const r of finished(s).slice(0, SPARK_RUNS)) {
+          const k = keyOf(s.site, r.id);
+          if (seenLive.has(k) && !endedAt.has(k)) endedAt.set(k, Date.now());
+          load(s.site, r, ctx.lan && endedAt.has(k) && Date.now() - endedAt.get(k) < LAN_FOLLOW_MS);
+        }
+        last = ''; render();
+      }
+    } catch { /* the last list stands */ }
+    listBusy = false;
+    if (gone) return;
+    if (listAgain) { listAgain = false; reread(); return; }
+    if (sites.some((s) => liveRun(s)) || said(ctx) || following()) listTimer = setTimeout(reread, LIST_MS);
+  }
+  seen();
+  for (const s of sites) for (const r of finished(s).slice(0, SPARK_RUNS)) load(s.site, r);
   import('./plan.js').then((m) => { planMod = m; render(); }).catch((e) => console.warn('plan.js', e));
-  const offs = ['reset', 'tick', 'done', 'finding', 'vuln'].map((ev) => feed.on(ev, render));
+  const offs = ['reset', 'tick', 'done', 'finding', 'vuln'].map((ev) => feed.on(ev, render)).concat(['reset', 'done'].map((ev) => feed.on(ev, reread)));
   render();
-  const unslot = readSlot(ctx, () => { last = ''; render(); });   // T08b r2 MUST-1: a stop out on a run this view does not show
-  return { destroy() { unslot(); gone = true; offs.forEach((o) => o()); link.remove(); }, stopChanged() { last = ''; render(); unslot.again(); } };   // T08b: the frame calls it when the Stop's line changes
+  if (sites.some((s) => liveRun(s)) || said(ctx)) reread();
+  const unslot = readSlot(ctx, () => { last = ''; render(); reread(); });   // T08b r2 MUST-1: a stop out on a run this view does not show
+  return { destroy() { unslot(); gone = true; clearTimeout(listTimer); topWatch?.disconnect(); offs.forEach((o) => o()); link.remove(); }, stopChanged() { last = ''; render(); unslot.again(); reread(); } };   // T08b: the frame calls it when the Stop's line changes
 }

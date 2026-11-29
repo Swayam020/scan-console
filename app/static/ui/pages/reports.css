@@ -61,6 +61,7 @@
 .pg-reports .rp-sh-meta > div { min-width: 0; }
 .pg-reports .rp-sh-meta span { display: block; font-size: .53125rem; color: #7a7f87; }
 .pg-reports .rp-sh-meta b { display: block; font-size: .65625rem; font-weight: 600; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pg-reports .rp-sh-meta b.rp-sh-wrap { white-space: normal; overflow-wrap: anywhere; }   /* item 4 #27: the authorisation sentence is read whole, never cut */
 .pg-reports .rp-sh-h { font-family: var(--head); font-size: 1.0625rem; margin-top: 20px; }
 .pg-reports .rp-sh-kpi { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 10px; }
 .pg-reports .rp-sh-kpi > div { border-top: 2px solid #121417; padding-top: 6px; }
@@ -88,7 +89,7 @@
 .pg-reports .rp-why { color: var(--faint); }
 .pg-reports .rp-nolist { margin: 0; padding: 12px 0; border-top: 1px solid var(--line); font-size: .875rem; }
 .pg-reports .rp-cover h3 { margin-top: 10px; }
-.pg-reports .rp-cover .yes h3::before { content: "✓"; color: var(--ok); margin-right: 7px; }
+.pg-reports .rp-cover .yes:not(.none) h3::before { content: "✓"; color: var(--ok); margin-right: 7px; }   /* item 31 a: no tick over an empty list */
 .pg-reports .rp-cover p { margin: 2px 0 0; color: var(--steel); font-size: .8125rem; line-height: 1.5; }
 .pg-reports .rp-cover .part h3 { color: var(--high); }
 
@@ -113,4 +114,8 @@
   .pg-reports .rp-card-b, .pg-reports .rp-low { grid-template-columns: minmax(0, 1fr); gap: 18px; }
   .pg-reports .rp-card-h { flex-wrap: wrap; }
   .pg-reports .rp-t { display: block; overflow-x: auto; }
+  /* item 4 sweep 2 #36: a held row ("Stop not confirmed", "No report yet") ran 62px past a 390 screen; the date and the state wrap */
+  .pg-reports .rp-t td:nth-child(-n+2) { white-space: normal; }
+  /* sweep 3 #38: the list's links ("Report", "PDF", the date) were 17px tall side by side; a 24px tap target on a phone */
+  .pg-reports .rp-t td a { display: inline-block; padding: 4px 0; min-height: 24px; min-width: 24px; }
 }

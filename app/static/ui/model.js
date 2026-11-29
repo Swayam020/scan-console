@@ -1,8 +1,8 @@
 // model.js: shared, read-only helpers for the frame and the dashboard.
 // Everything derives from the feed's state (feed.js); nothing here invents a figure, and no total is
 // counted from vulnerability rows: the figures come from state.totals (the snapshot's one count).
-import { ASSET_CLASSES, cveTitles } from './feed.js';
-import { tierOf } from './catalog.js';
+import { ASSET_CLASSES, cveTitles, cveFacts, FILE_WHY } from './feed.js';
+import { tierOf, productText, possibleWhy, possibleSort, possibleSplit, possibleReasons, POSSIBLE_WHY } from './catalog.js';
 
 export const LEVELS = ['critical', 'high', 'medium', 'low'];
 export const LEVEL_LABEL = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', unknown: 'No score', info: 'Info', none: 'Nothing found', 'not-checked': 'Not checked' };
@@ -18,19 +18,47 @@ export const CLASSES = ASSET_CLASSES;
 /** The report's CVSS bands (report_vulns.py band()); no score = 'unknown'. */
 export const levelOf = (cvss) => (typeof cvss !== 'number' || !(cvss > 0)) ? 'unknown' : cvss >= 9 ? 'critical' : cvss >= 7 ? 'high' : cvss >= 4 ? 'medium' : 'low';
 /** A CVE's title: the row's own `title`, else the CVE id alone. */
-export const cveInfo = (id) => ({ title: cveTitles.get(id) || id });
+export const cveInfo = (id) => ({ title: cveTitles.get(id) || id, vector: cveFacts.get(id)?.vector || null, fixed: cveFacts.get(id)?.fixed || null });
+// ui-plain (Swayam 29 Nov, note 2): a CVE's short plain title, built ONLY from what the run and the KB hold: the product the
+// device shows and the CVSS 3.x vector (how it is reached, what it needs, what it allows); never the NVD prose, never invented
+const V3 = /^CVSS:3\.[01]\//;
+export function vectorWords(vec) {
+  if (typeof vec !== 'string' || !V3.test(vec)) return null;
+  const m = Object.fromEntries(vec.split('/').slice(1).map((x) => x.split(':')));
+  const pick = (o, k) => (Object.hasOwn(o, k) ? o[k] : undefined);   // review 0456ef20 NIT 3: no prototype member
+  const reach = pick({ N: 'reachable over the network', A: 'reachable from the same network segment', L: 'needs local access to the device', P: 'needs physical access' }, m.AV);
+  const login = pick({ N: 'no login needed', L: 'needs a user login', H: 'needs an admin login' }, m.PR);
+  if (!reach || !login) return null;
+  const hit = [pick({ H: 'read data', L: 'read some data' }, m.C), pick({ H: 'change data', L: 'change some data' }, m.I), pick({ H: 'stop the service', L: 'slow or partly disrupt the service' }, m.A)].filter(Boolean);
+  const can = hit.length ? hit.length === 1 ? hit[0] : `${hit.slice(0, -1).join(', ')} and ${hit[hit.length - 1]}` : null;
+  return `${reach}, ${login}${m.UI === 'R' ? ', a user must take an action' : ''}${m.AC === 'H' ? ', hard to pull off' : ''}${can ? `; can ${can}` : ''}`;
+}
+/** A port's product name alone: the engine's product can be the whole banner with the version inside it
+ *  ("OpenSSH 8.7 protocol 2.0", version "8.7"): the name is the text before the version. */
+export const productName = (p) => { const prod = String(p?.product || '').trim(), ver = String(p?.version || '').trim();
+  const at = ver ? prod.indexOf(ver) : -1, name = at > 0 ? prod.slice(0, at).trim() : prod;
+  return name || String(p?.service || '').trim(); };
+/** One short product + version for a port: the name and the first word of its version ("OpenSSH 9.6p1"). */
+export const shortProduct = (p) => { const name = productName(p), ver = String(p?.version || '').trim().split(/\s+/)[0] || '';
+  return !name ? ver : !ver || name.toLowerCase().includes(ver.toLowerCase()) ? name : `${name} ${ver}`; };
+export function cvePlainTitle(id, prods, cvss) {
+  const ps = [...new Set((prods || []).filter((x) => typeof x === 'string' && x))];
+  const who = ps.length ? `${ps.slice(0, 2).join(' and ')}${ps.length > 2 ? ` and ${ps.length - 2} more` : ''}` : 'Affected software';
+  const w = vectorWords(cveInfo(id).vector), lv = levelOf(cvss);
+  return w ? `${who}: ${w}` : `${who}: a published flaw${lv !== 'unknown' ? `, rated ${LEVEL_LABEL[lv].toLowerCase()}` : ''}`;
+}
 
-export { tierOf };
+export { tierOf, productText, possibleWhy, possibleSort, possibleSplit, possibleReasons, POSSIBLE_WHY };
 const TIER_TEXT = {
-  confirmed: 'Confirmed by the installed package version',
+  confirmed: "Confirmed: the distribution's security data lists this package build as affected",   // review c82b5eaf MUST 2: the build the service reports, not read from inside
   likely: 'Likely: matched from the version the service shows, not confirmed',
-  possible: 'Possible: the distribution has most likely patched it, not confirmed',
+  possible: 'Possible: listed apart, not confirmed',
   ruled_out: 'Ruled out: fixed by a distribution update',
 };
 /** The honest words for one row (DESIGN §4). confirmed = the engine's "confirmed" tier only. */
 export function honesty(row) {
   const t = tierOf(row);
-  let text = TIER_TEXT[t];
+  let text = t === 'possible' ? `Possible: ${POSSIBLE_WHY[possibleWhy(row)]}` : TIER_TEXT[t];
   if (row.status === 'vulnerable, no fix released') text += ' · no fix released yet';
   return { text, confirmed: t === 'confirmed', tier: t };
 }
@@ -42,12 +70,25 @@ export const matchingDone = (state) => { const w = vulnsWord(state); return w !=
 /** Did matching actually RUN? (false when it was skipped, failed, stopped or could not be read: "not checked in this scan") */
 /** Why the vulnerability check has no result, in one clause (lower case, no full stop): the one wording every page uses.
  *  A run that finished (done or partial: partial is a complete run, some check failed) or was imported simply did not check; a partial run whose
- *  vulnerability check itself failed says it could not finish; any other end (stopped, interrupted, failed) reads as cut short. */
-export const uncheckedWhy = (state) => (state.coverage?.vulns?.state === 'missing' ? 'the check for known vulnerabilities left no result'   // T07b (T07 NIT-4): it ran, its file is missing
+ *  vulnerability check itself failed says it could not finish; any other end (stopped, interrupted, failed) reads as cut short.
+ *  First: a vulns step whose results file is missing or unreadable says they could not be read (item C). */
+// pen 29 Nov (ui-4's report review, item C): a vulns step whose results file is missing or unreadable reads as the feed's own
+// area reason says (feedview PLAIN_REASON missing/unreadable: "could not be read"), one word source, never "did not check"
+// review d94ffdd5 MUST 1: the LAN view carries no state, only the reason (feedview _lan_coverage), so the reason counts too
+export const uncheckedWhy = (state) => (['missing', 'unreadable'].includes(state.coverage?.vulns?.state) || state.coverage?.vulns?.reason === FILE_WHY ? 'the results of the check for known vulnerabilities could not be read'   // T07b (T07 NIT-4): it ran, its file is missing or unreadable
   : state.run?.state === 'partial' && (state.coverage?.vulns?.state === 'failed' || state.coverage?.vulns?.reason === 'This step could not finish.') ? 'the check for known vulnerabilities could not finish'
   : ['done', 'partial', 'imported'].includes(state.run?.state) ? 'this scan did not check for known vulnerabilities' : 'this scan ended before the check for known vulnerabilities ran');
 /** The noun for a count: one, else many (a count that is not known reads the many form). */
 export const pl = (n, one, many) => (n === 1 ? one : many);
+/** How long a scan took, one way on every page (demo walk B13: Home said "in 52 s", History "1 min" for the same run): under a
+ *  minute in seconds, then whole minutes, then hours and minutes; no break inside "52 s" or "1 min". '' when it does not read. */
+export const tookWords = (a, b) => {
+  if (!a || !b) return '';   // review d14f9ce3 NIT-4: a missing stamp is no duration (new Date(null) is 1970)
+  const ms = new Date(b) - new Date(a);
+  if (!(ms >= 0)) return '';
+  const s = Math.round(ms / 1000), m = Math.round(ms / 60000);
+  return s < 60 ? `${s}\u00a0s` : m < 60 ? `${m}\u00a0min` : `${Math.floor(m / 60)}\u00a0h${m % 60 ? ` ${m % 60}\u00a0min` : ''}`;
+};
 export const capFirst = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 export const matchingRan = (state) => { const w = vulnsWord(state); return w === 'checked' || w === 'partly checked'; };
 
@@ -111,6 +152,8 @@ export function totals(state) {
     notConfirmed: num(T.not_confirmed),
     possible: num(T.possible),
     possibleKev: num(T.possible_kev),
+    // why the possible rows sit apart, counted off the rows (VULN-ACCURACY-29N): "" when there are none
+    possibleWhy: possibleSplit(devices.flatMap((v) => v.possible || [])),   // the split's own possible rows (feed.js)
     ruledOut: num(T.ruled_out),
     findings: num(T.findings),
   };
@@ -170,6 +213,78 @@ export function classOf(v) {
   return v.asset_class;
 }
 const ROLE_FALLBACK = { router: 'Router' };
+/** Swayam 29 Nov (real scan, Settings "Devices we never probe": "how did we conclude?"): the fragile signature the scanner
+ *  matched (config/rules.yml `fragile:` ids, run.json auto_fragile[ip].signature) as the kind of device it suggests and why,
+ *  in plain words, with the engine's own facts (its port list or the network card maker it read from `why`). Every rule is a
+ *  guess from ports, a maker or a ping reply, so the type is what it looks like, never a verified identity. The first match
+ *  wins, so a longer id goes first. A signature this list does not know returns null: the caller keeps its own words. */
+const FRAGILE_SIGS = [
+  ['printer-maker', 'Printer', 'printer maker, web ports only'], ['printer', 'Printer', 'printer ports open'],
+  ['camera-maker', 'Camera or recorder', 'camera maker'], ['camera', 'Camera or recorder', 'camera video port open'],
+  ['ot-ics', 'Industrial control', 'industrial control port open'], ['medical', 'Medical device', 'medical imaging or records port open'],
+  ['hypervisor-esxi', 'Hypervisor host', 'VMware ESXi ports open'], ['hypervisor-vcenter', 'Hypervisor host', 'VMware vCenter port open'],
+  ['hypervisor-proxmox', 'Hypervisor host', 'Proxmox port open'], ['hypervisor', 'Hypervisor host', 'virtual machine host ports open'],
+  ['bmc', 'Server management card', 'server maker, management ports only'], ['power', 'UPS or power unit', 'power equipment maker'],
+  ['voip', 'Desk phone', 'phone maker, phone ports open'], ['network-bgp', 'Router', 'routing port open, BGP'],
+  ['network', 'Firewall, switch, router or Wi-Fi', 'network equipment maker'],
+  ['embedded-ttl', 'Small network device', 'answers ping like a router or small device'], ['embedded-telnet', 'Small embedded device', 'Telnet open on a small device'],
+  ['embedded', 'Small embedded device', 'only basic service ports, not a known PC or server maker']];
+// report.py FALLBACKS: the check itself could not finish, so every host with an open port was left alone: no kind, no type
+const FRAGILE_FALLBACKS = { 'classification-failed': 'Left alone to be safe: the check that judges devices could not run',
+  'ports-fallback': 'Left alone to be safe: the extra port listing the check needs could not be completed' };
+export function fragileWhy(sig, why) {
+  if (typeof sig === 'string' && Object.hasOwn(FRAGILE_FALLBACKS, sig)) return { type: null, why: FRAGILE_FALLBACKS[sig], fallback: true };
+  const hit = typeof sig === 'string' ? FRAGILE_SIGS.find(([pre]) => sig === pre || sig.startsWith(`${pre}-`)) : null;
+  if (!hit) return null;
+  const w = typeof why === 'string' ? why : '';
+  // the maker only where the rule matched it (vendor_regex: "network card maker 'X'"), never the not-a-PC-maker fact
+  const maker = /network card maker '([^']+)'(?! is not)/.exec(w), ports = /^TCP ([0-9][0-9 ,+]*) open/.exec(w);
+  const fact = [maker ? maker[1] : ports ? `TCP ${ports[1].trim()}` : '', / \(an unconfirmed port counts\)$/.test(w) ? 'a port not confirmed' : ''].filter(Boolean).join('; ');
+  const text = hit[2][0].toUpperCase() + hit[2].slice(1);
+  return { type: `Likely ${hit[1][0].toLowerCase()}${hit[1].slice(1)}`, why: fact ? `${text} (${fact})` : text, fallback: false };   // a guess, said as one
+}
+/** Why each fragile device was left alone, for a feed's scope (the analyst feed's scope.fragile_why / fragile_sig; feedview).
+ *  Returns (v) => null when the feed carries no reasons (the LAN view, an older console: say nothing new), { site: true } when
+ *  the device is on the site's own fragile list (that list wins, report.py fragile_reason), null when neither list explains it
+ *  (report.py: None), else the scanner's reason ({ site: false, why, type, fallback, raw }). scope.fragile is the site's entries plus one /32 per scanner find, so the
+ *  site's are what is left once each find's /32 is taken out once (review 3109a2d2 SHOULD 3). Settings and the device drawer. */
+export function fragileReasons(scope) {
+  const sc = scope && typeof scope === 'object' ? scope : {};
+  const whys = sc.fragile_why && typeof sc.fragile_why === 'object' && !Array.isArray(sc.fragile_why) ? sc.fragile_why : null;
+  if (!whys) return () => null;
+  const sigs = sc.fragile_sig && typeof sc.fragile_sig === 'object' && !Array.isArray(sc.fragile_sig) ? sc.fragile_sig : {};
+  const toInt = (ip) => String(ip).split('.').reduce((a, o) => a * 256 + Number(o), 0);
+  const left = [...(Array.isArray(sc.fragile) ? sc.fragile : [])];
+  for (const ip of Object.keys(whys)) { const i = left.indexOf(`${ip}/32`); if (i >= 0) left.splice(i, 1); }
+  const siteNets = left.map((c) => { const [a, b] = String(c).split('/'), n = b === undefined ? 32 : Number(b), lo = toInt(a);
+    return /^\d{1,3}(\.\d{1,3}){3}$/.test(a) && n >= 0 && n <= 32 ? [lo - (lo % 2 ** (32 - n)), lo - (lo % 2 ** (32 - n)) + 2 ** (32 - n) - 1] : null; }).filter(Boolean);
+  return (v) => {
+    const ips = [v.ip, ...(v.record?.ips || [])].filter((i) => typeof i === 'string');
+    if (ips.some((i) => siteNets.some(([lo, hi]) => toInt(i) >= lo && toInt(i) <= hi))) return { site: true };
+    const got = ips.filter((i) => typeof whys[i] === 'string');
+    if (!got.length) return null;                         // review c82b5eaf SHOULD 3: neither list explains it (report.py fragile_reason: None)
+    const ip = got.find((i) => !(fragileWhy(sigs[i], whys[i]) || {}).fallback) || got[0];   // a real signature on any address beats a fallback (report.py)
+    return { site: false, raw: whys[ip], ...(fragileWhy(sigs[ip], whys[ip]) || { type: null, why: 'Judged fragile by the scanner', fallback: false }) };
+  };
+}
+/** B9 item 6 (Swayam 29 Nov 22:40, "When a scan starts"; pen option c): why the fragile devices shown were left alone, one line for
+ *  the map's legend and Live's numbers, so a count never reads as carried over from an earlier scan. The scanner judges its fragile
+ *  devices fresh in each run, after that run's port listing (scanengine/pipeline.py _hand_off; from the open ports, the ping reply and the network card's maker); the site's own list (scope.fragile)
+ *  is the one list known before the run. Display only: which devices are left alone is the engine's and the guard's, never this.
+ *  null: no device left alone, or the feed carries no reasons (the LAN view, an older console): the caller keeps its own words. */
+// review 245bb919 MUST-2: the scanner judges from the open ports, the ping reply and the network card's maker (autofragile.py), so
+// never "from its open ports"; SHOULD-5: a count takes its own short phrase
+const FRAGILE_LINE = { scan: 'judged fragile by this scan', site: "on the site's fragile list", safe: 'to be safe: this scan could not judge them', other: 'fragile, not probed' };
+const FRAGILE_COUNT = { scan: 'judged fragile by this scan', site: "on the site's fragile list", safe: 'left alone to be safe (not judged)', other: 'fragile, not probed' };
+export function fragileLine(scope, devices) {
+  const whys = scope && typeof scope === 'object' ? scope.fragile_why : null;
+  if (!devices.length || !whys || typeof whys !== 'object' || Array.isArray(whys)) return null;
+  const reasonOf = fragileReasons(scope), n = { scan: 0, site: 0, safe: 0, other: 0 };
+  for (const v of devices) { const r = reasonOf(v); n[!r ? 'other' : r.site ? 'site' : r.fallback ? 'safe' : 'scan'] += 1; }
+  const kinds = Object.keys(n).filter((k) => n[k]);
+  if (kinds.length > 1) return kinds.map((k) => `${n[k]} ${FRAGILE_COUNT[k]}`).join(' · ');
+  return kinds[0] === 'safe' && n.safe === 1 ? 'to be safe: this scan could not judge it' : FRAGILE_LINE[kinds[0]];
+}
 export const roleLabel = (v) => (v.role_label && v.role_label !== v.role ? v.role_label : ROLE_FALLBACK[v.role] || v.role_label || 'Not identified yet');
 
 /** Plain words for the client: never a stage or a tool (Swayam 23 Nov: no "part of scan it is on"). */
@@ -190,6 +305,7 @@ export let clientText = (s) => String(s ?? '');
 if (!ON_LAN) { try { clientText = (await import('/static/ui/analyst/toolwords.js')).clientText; } catch { /* keep the identity */ } }
 /** What to do about one row: the one fixed line (the product is the group the fix applies to, see fixTarget). */
 export const FIX_LINE = 'Update the affected product to a version that fixes this CVE.';
+export const FIX_LINE_MANY = 'Update the affected product to a version that fixes these CVEs.';   // item 4 #23: a plan fix that clears more than one
 export const fixFor = (_row, _product) => FIX_LINE;
 /** What a fix applies to: the product, so one fix groups every CVE of that product. */
 export const fixTarget = (_row, product) => product || 'the affected software';

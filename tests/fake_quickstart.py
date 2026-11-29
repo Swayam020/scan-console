@@ -41,7 +41,7 @@ What it models, as the engine does:
   site's name and engagements/), so its format is never seen outside the fake;
 - the confirm screen's lines in the engine's shapes ("  site:      <name>", last "  token: <t>");
   a token that is the current one: the acknowledgement (`.ack`), `SCAN_RUNS_DIR/<site>/<run_id>/`
-  (run.json running, two stages, engine.pid = this pid, one `sleep` tool as tests/fake_engine.py
+  (run.json running, the real twelve stages, engine.pid = this pid, one `sleep` tool as tests/fake_engine.py
   starts), then it waits for SIGINT (stopped, rc 1) unless FAKE_FINISH=1 (done, rc 0): `ran`.
 
 Env switches (set by the test's launcher):
@@ -74,6 +74,7 @@ Env switches (set by the test's launcher):
   FAKE_QS_CAP=1         every key n is taken: cover_new null, and a call that must make a site is refused
   FAKE_QS_HOLD=FILE     wait until FILE exists before doing anything else
   FAKE_FINISH=1         a confirmed scan is done at once
+  FAKE_RUN_S=SEC        (item 6) a confirmed scan not stopped is done by itself after SEC (off by default)
   FAKE_SIGINT_LOG=FILE  append one `sigint` line to FILE per SIGINT, before acting on it (diagnostic
                         only: the stop pins count signals at the sender)
   FAKE_IGNORE_SIGINT=1  a confirmed scan ignores SIGINT, so only the console's forced kill stops it
@@ -123,7 +124,9 @@ SECOND_MAC = "02:00:5e:00:00:02"
 MANAGED_SITE = "client-managed"
 COVER_RUN_ID = "20261101_090000"            # the one run folder a planted site's last_scan gets
 PROFILE = "standard"                        # cli.QUICKSTART_PROFILE
-STAGES = ("discover", "ports")
+# Swayam 29 Nov 16:03: a real run plans every stage from its first save (scanengine/cli.py: the scan stages of the profile,
+# then vulns, analyse and the post stages, each queued); the fake plans the real twelve, in the engine's order
+STAGES = ("discover", "ports", "versions", "smb", "web", "tls", "ssh", "wazuh", "vulns", "analyse", "analyst", "report")
 MAX_N = 9                                   # sitekey.MAX_N
 TEMPLATE_SITE = "example"
 ACK_FILE = ".ack"                           # the fake's acknowledgement (the engine's is authorisation.yml)
@@ -447,13 +450,27 @@ class Call:
                                 stderr=subprocess.DEVNULL, start_new_session=True)
         with open(run_dir / "tool-pgids", "a") as pgids:
             pgids.write(f"{tool.pid}\n")
+        # FAKE_RUN_S (item 6, test only, off by default): a confirmed scan that is not stopped finishes by itself after SEC
+        run_s = os.environ.get("FAKE_RUN_S")
+        deadline = time.monotonic() + float(run_s) if run_s else None
         while not stop:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
             time.sleep(0.1)
         try:
             os.killpg(tool.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         tool.wait()
+        if deadline is not None and not stop:
+            state.state, state.finished = "done", now_iso()
+            for stage in state.stages.values():
+                stage.state = "done"
+            state.save(run_dir)
+            report = run_dir / "report.html"
+            report.write_text("<!doctype html><title>fake report</title>\n")
+            self.out["report"] = str(report)
+            return 0
         if os.environ.get("FAKE_DONE_ON_SIGINT") == "1":
             state.state, state.finished = "done", now_iso()
             for stage in state.stages.values():
@@ -470,6 +487,8 @@ class Call:
         for stage in state.stages.values():
             if stage.state == "running":
                 stage.state, stage.reason = "stopped", "interrupted"
+            elif stage.state == "queued":             # as the engine's pipeline marks a stage after a stop
+                stage.state, stage.reason = "stopped", "run stopped before this stage"
         state.save(run_dir)
         return 1
 

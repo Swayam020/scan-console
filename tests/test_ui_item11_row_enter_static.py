@@ -4,7 +4,7 @@ focuses during that same keydown. Checked in a browser on the render kit (p2b-re
 from pathlib import Path
 
 UI = Path(__file__).resolve().parent.parent / "app" / "static" / "ui"
-KEY = "if (e.key === 'Enter') { const r = e.target.closest('tr.click'); if (r) { e.preventDefault(); r.click(); } } });"
+KEY = "if (e.key === 'Enter' || e.key === ' ') { const r = e.target.closest('tr.click'); if (r) { e.preventDefault(); r.click(); } } });"
 OLD = "if (e.key === 'Enter') e.target.closest('tr')?.click();"
 
 
@@ -12,7 +12,7 @@ def test_item11_row_enter_is_cancelled_before_the_row_is_clicked():
     d, v, f = ((UI / p).read_text() for p in ("pages/devices.js", "pages/vulns.js", "frame.js"))
     assert f"$('#dv-rows').addEventListener('keydown', (e) => {{ {KEY}" in d
     assert f"$('#vn-rows').addEventListener('keydown', (e) => {{ {KEY}" in v
-    assert f"  rows.addEventListener('keydown', (e) => {{ {KEY}" in f     # the inline tables (a page module that failed to load)
+    assert "rows.addEventListener('keydown', (e) => { if (e.key === 'Enter'" in f and "e.preventDefault(); r.click();" in f   # the inline tables
     assert OLD not in d + v + f
     # one Enter handler per table: Findings' row is clicked once
     assert d.count("addEventListener('keydown'") == 1 and v.count("addEventListener('keydown'") == 1

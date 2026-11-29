@@ -44,7 +44,7 @@ const runs = c.ids.map((id) => ({ id, state: c.states[id], started: 'S' + id }))
 const host = { innerHTML: '', addEventListener() {}, removeEventListener() {} };
 const ctx = { lan: c.lan, site: 'lab', runId: c.ids[0], sites: [{ site: 'lab', display_name: 'Lab', runs }],
   ui: { esc, fmt: String, fmtTime: (s) => s, sevMark: () => '' },
-  model: { totals: () => ({ devices: 6, matches: 3, kev: 1, byLevel: { high: 3 } }), matchingRan: () => true, pl: (n, a, b) => (n === 1 ? a : b) } };
+  model: { tookWords: () => '', totals: () => ({ devices: 6, matches: 3, kev: 1, byLevel: { high: 3 } }), matchingRan: () => true, pl: (n, a, b) => (n === 1 ? a : b) } };
 const feed = { state: { run: { state: c.states[c.ids[0]] }, phase: { live: false } }, meta: {} };
 const look = () => {
   const h = host.innerHTML, rows = {};
@@ -94,9 +94,11 @@ def _check_rule(out):
                 assert end == HELD_FAILED, (phase, n, end)
             elif did == "ok":
                 assert end == END[STATE[n]], (phase, n, end)
+            elif end == "Checking…":                                      # NEXT 188 N2: its read is on its way (first paint, or hung)
+                assert phase == "first" or did == "hang", (phase, n, end, did)
             else:
                 assert end in ("Not read", "Checking… · the console is still checking this scan's state"), (phase, n, end)
-            if end == "Not read":
+            if end in ("Not read", "Checking…"):
                 assert row["figs"] == "— — — —", (phase, n, row)
 
 
@@ -107,6 +109,10 @@ def test_safety_next178_every_feed_answers_an_unread_row_never_says_its_end_word
     s = out["settled"]["rows"]
     unread = [n for n in range(1, N + 1) if IDS[n - 1] not in out["did"]]
     assert unread and all(s[IDS[n - 1]]["end"] == "Not read" for n in unread)      # today rows 25-30: never read
+    # NEXT 188 N2: rows 13-24, read from the first mount (the chart's twelve held 'checking' move the reads down), said "Not read"
+    # at first paint and then their word; their read is on its way, so they say Checking… (a row read only later still starts Not read)
+    f = out["first"]["rows"]
+    assert [f[IDS[n - 1]]["end"] for n in range(13, 25)] == ["Checking…"] * 12
     assert s[IDS[25]]["end"] != "Stopped" and s[IDS[26]]["end"] != "Stopped"          # row 26 (marked), row 27 (normal, unread)
     assert f"{len(unread)} not read" in out["settled"]["tally"] and "stopped" not in out["settled"]["tally"].replace("stop not confirmed", "")
 
@@ -115,9 +121,12 @@ def test_safety_next178_every_feed_answers_an_unread_row_never_says_its_end_word
 def test_safety_next178_rows_past_the_chart_that_never_answer_say_not_read(tmp_path):
     out = _run(tmp_path, feeds=lambda n: "hang" if n > 12 else ("marked" if n in MARKED else "ok"))
     _check_rule(out)
+    # NEXT 188 N2: a row whose read is out (hung) says Checking…, one never read says Not read; neither changes, so no flicker
+    want = ["Checking…" if out["did"].get(IDS[n - 1]) == "hang" else "Not read" for n in range(13, N + 1)]
+    assert "Checking…" in want and "Not read" in want
     for phase in ("first", "settled"):
         rows = out[phase]["rows"]
-        assert [rows[IDS[n - 1]]["end"] for n in range(13, N + 1)] == ["Not read"] * (N - 12), phase
+        assert [rows[IDS[n - 1]]["end"] for n in range(13, N + 1)] == want, phase
     assert out["settled"]["tally"] == f"{N} scans · 12 finished, {N - 12} not read"
 
 

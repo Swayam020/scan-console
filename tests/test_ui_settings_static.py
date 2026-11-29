@@ -96,7 +96,8 @@ def test_an_unread_approver_or_window_reads_not_read_never_not_set():
     assert "${row('Approved by', approver == null ? UNREAD : approver ? esc(approver) : NOTSET)}" in s
     assert "const windowText = engUnread ? 'Not read' : fmtWindow();" in s
     assert "${row('Window', engUnread ? UNREAD : esc(windowText))}" in s
-    assert "${tile(esc(windowText), 'approved scan window', 'txt wide')}" in s
+    # SAFETY UI polish #16: the engagement path's tile is as before; a free run's own tile is pinned in tests/test_uip_feed.py
+    assert ": tile(esc(windowText), 'approved scan window', 'txt wide')}" in s
     assert "esc(approver) ||" not in s and s.count("fmtWindow()") == 1    # no other path to "Not set" for an unread value
     assert len(re.findall(r"Not set(?! up)", s)) == 1                         # the one real empty value (the chip "Not set up" aside)
     # the facts this reads: an unreadable engagement file keeps its id with a null window (feedview), a null engagement is {}
@@ -136,6 +137,7 @@ for (const [name, meta] of Object.entries(JSON.parse(casesJson))) {
   const tile = (label) => { const i = h.indexOf(`<span>${label}</span>`); return i < 0 ? null : text(h.slice(h.lastIndexOf('<b>', i), i)); };
   out[name] = { approved: row('Approved by'), window: row('Window'), windowTile: tile('approved scan window'),
                 siemTile: tile('SIEM, optional add-on'), siemRow: row('Status') };
+  if (h.includes('<img') || h.includes('<script')) out[name].markup = true;   // review 0b2f0793 NIT 2: an approver's markup ran
 }
 console.log(JSON.stringify(out));
 """
@@ -145,12 +147,15 @@ CASES = {
     "no engagement": {"engagement": {}, "siem": "none"},                       # feedview None -> feed.js {}
     "unreadable engagement": {"engagement": {"id": "eng-1", "from": None, "to": None}, "siem": "none"},
     "window, no id": {"engagement": {k: v for k, v in WIN.items() if k != "id"}, "siem": "none"},   # review NIT: no id is unread too
-    "window, no approver field": {"engagement": WIN, "siem": "none"},          # every real feed today
+    "window, no approver field": {"engagement": WIN, "siem": "none"},          # the LAN feed (NEXT 175: never an approver)
     "empty-string approver": {"engagement": {**WIN, "approver": ""}, "siem": "none"},
     "empty approver object": {"engagement": {**WIN, "approver": {"name": "", "role": ""}}, "siem": "none"},
     "named approver": {"engagement": {**WIN, "approver": {"name": "Ada Ray", "role": "CISO"}}, "siem": "connected"},
     "siem missing": {"engagement": WIN},
     "siem empty": {"engagement": WIN, "siem": ""},
+    # review 0b2f0793 NIT 2 (NEXT 175): the approver now comes from the engagement file, so markup in it is shown as text
+    "html approver": {"engagement": {**WIN, "approver": {"name": "<img src=x onerror=zz>Zed", "role": "<script>zz</script>"}},
+                      "siem": "none"},
 }
 
 
@@ -178,6 +183,8 @@ def test_b_the_page_reads_not_read_for_every_unknown_and_not_set_only_for_a_carr
                                                 "siemTile": "None", "siemRow": "None"}
     assert out["empty-string approver"]["approved"] == "Not set" and out["empty approver object"]["approved"] == "Not set"
     assert out["named approver"]["approved"] == "Ada Ray, CISO"
+    assert out["html approver"]["approved"] == "&lt;img src=x onerror=zz&gt;Zed, &lt;script&gt;zz&lt;/script&gt;"
+    assert not [c for c, o in out.items() if o.get("markup")], out              # no case put a live tag on the page
     assert out["named approver"]["siemTile"] == "Connected" and out["named approver"]["siemRow"] == "Connected, read-only"
     for case in ("siem missing", "siem empty"):                                # never "Connected" for an unknown SIEM
         assert out[case]["siemTile"] == "Not read" and out[case]["siemRow"] == "Not read", (case, out[case])

@@ -40,6 +40,8 @@ def test_changes_tells_a_first_scan_from_one_with_no_finished_baseline():
     assert "'This is the first scan of this network'" in ch and "'No earlier finished scan to compare with'" in ch
     assert "const first = !earlier.length;" in ch
     assert "is' : 'are'} not used as the baseline." in ch                         # a stopped scan between is said, never the baseline
+    assert "`The ${endOf(r)}${shortDay(r.id)} scan`" in ch and "The ${END[r.state]}" not in ch   # SAFETY NEXT 183: through endOf
+    assert "const endOf = (r) => (perRun(ctx) || !slotRead(ctx) ? '' : `${END[r.state]} `);" in ch
 
 
 def test_services_is_what_runs_never_the_catalogue():

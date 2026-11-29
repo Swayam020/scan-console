@@ -20,7 +20,7 @@ export function mount(host, feed, ctx) {
     // SHOULD 1 (review e613917c) and its b round (fix-reader on 0e89ec9b): unknown is never "Not set". The feed cannot tell no
     // engagement from an engagement file that could not be read (feedview: None, or an id with a null window; feed.js: {}), so with
     // no id or no window, Approved by, the Window row and the strip's tile all read "Not read" (fail closed). An approver the feed
-    // does not carry (no approver field: the feed sends none today) reads "Not read"; only a carried empty value ('' or one with no
+    // does not carry (no approver field: the LAN feed never does; loopback carries name + role since NEXT 175) reads "Not read"; only a carried empty value ('' or one with no
     // name and no role) reads "Not set"
     const eng = m.engagement || {}, ap = eng.approver;
     const engUnread = !eng.id || !eng.from;
@@ -28,6 +28,12 @@ export function mount(host, feed, ctx) {
     const approver = engUnread ? null : apText;
     const UNREAD = '<span class="muted">Not read</span>', NOTSET = '<span class="muted">Not set</span>';
     const windowText = engUnread ? 'Not read' : fmtWindow();
+    // SAFETY UI polish #16 (28 Nov; UI-EFFORT-1 authorisation words): a free run (D-24a, no engagement) is authorised by a one-time
+    // acknowledgement, not by an approver with a window. The feed carries the one sentence the report cover and the run page print
+    // (scanengine.acktext), the hours after which the guard stops a free run (FREE_RUN_MAX) and the one range the run scanned
+    // inside the acknowledged network (never the site's current allow list: reviews 44de95f1 SHOULD 2, ecfda1d0 SHOULD). Only with no engagement id and that
+    // record; without it (the LAN view, a missing or unreadable record) every row reads "Not read" as before (fail closed)
+    const free = !eng.id && m.authorisation ? m.authorisation : null;
     const allow = m.scope.allow || [], deny = m.scope.deny;           // deny: the site's never-touched list (the LAN feed does not carry it)
     const known = m.scope_known === true;                               // T06b: an unreadable scope is unknown, never "0 networks" (review B1-settings MUST 1)
     const NA = 'Not available: the scope file could not be read.';
@@ -36,7 +42,7 @@ export function mount(host, feed, ctx) {
     const tile = (n, l, cls = '') => `<div class="st-tile ${cls}"><b>${n}</b><span>${l}</span></div>`;
     const strip = `<div class="st-strip">${known ? tile(fmt(allow.length), allow.length === 1 ? 'network found by the scanner' : 'networks found by the scanner') : tile('—', 'networks: not available')}
       ${tile(fmt(ctx.model.totals(st).devices), (nDev == null ? (st.phase.live ? 'devices: not checked yet' : 'devices: not checked in this scan') : `${ctx.model.pl(ctx.model.totals(st).devices, 'device', 'devices')} found${st.phase.live ? ' so far' : ''}`))}${tile(nFrag, 'never probed, on purpose', 'frag')}
-      ${tile(siemWord, 'SIEM, optional add-on', 'txt')}${tile(esc(windowText), 'approved scan window', 'txt wide')}</div>`;
+      ${tile(siemWord, 'SIEM, optional add-on', 'txt')}${free ? tile('None set', `scan window · a free run stops after ${free.free_run_hours} h`, 'txt wide') : tile(esc(windowText), 'approved scan window', 'txt wide')}</div>`;
     const maxN = Math.max(1, ...nets.map((n) => n.devices.length));
     const inC = (ip, c) => { const [b, bits] = c.split('/'), sz = 2 ** (32 - Number(bits)), q = (x) => x.split('.').reduce((a, y) => a * 256 + Number(y), 0); return /^\d+\.\d+\.\d+\.\d+$/.test(ip) && Math.floor(q(ip) / sz) === Math.floor(q(b) / sz); };
     const extDevs = devs.filter((v) => v.service === 'external');
@@ -57,9 +63,32 @@ export function mount(host, feed, ctx) {
       : deny.length ? deny.map((c) => `<div class="st-deny"><span class="mono">${esc(addr(c))}</span><span class="muted">never touched · from the site's list</span></div>`).join('')
         : '<p class="muted st-note">None yet. Addresses the client asks us to skip go here; every scan skips them, whatever else it is told.</p>';
     const never = `${denyRows}<p class="muted st-note">Never touched wins: an address on this list is skipped even inside a network that is switched on.</p>`;
-    const fr = (showAll ? fragile : fragile.slice(0, SHOW)).map((v) => `<div class="st-fr"><span class="st-lock" title="Added by the scanner. It cannot be removed.">${svgIcon('lock')}</span><div><button class="linkish" data-dev="${esc(v.id)}"><b>${esc(nameOf(v))}</b></button>${nameOf(v) !== v.ip ? ` <span class="mono steel">${esc(v.ip)}</span>` : ''}</div><span class="chip frag">${esc(roleLabel(v))}</span></div>`).join('')
+    // Swayam 29 Nov (real scan): each device says WHY it is never probed and what it looks like, from the signature the scanner
+    // matched (feed scope.fragile_why / fragile_sig, the analyst feed only; scope.js reads the same map). Without the map (the LAN
+    // view, an older console) the row keeps the device's own type and no reason, so a scanner find is never called the site's;
+    // with it, a device with no entry is on the site's own fragile list
+    const sc = m.scope || {}, whys = sc.fragile_why && typeof sc.fragile_why === 'object' && !Array.isArray(sc.fragile_why) ? sc.fragile_why : null;
+    const reasonOf = whys ? ctx.model.fragileReasons(sc) : () => null;   // the site's own list wins (review 3109a2d2 SHOULD 3; model.js)
+    const fw = (v) => { const r = reasonOf(v); return r && !r.site ? r : null; };
+    const mine = whys ? fragile.filter((v) => fw(v)) : [], byScanner = whys ? mine.length : null, failed = mine.filter((v) => fw(v).fallback).length;
+    const fr = (showAll ? fragile : fragile.slice(0, SHOW)).map((v) => { const f = fw(v);
+      const why = !whys ? '' : f ? `<span class="st-why steel" title="${esc(`The scanner's reason: ${f.raw}`)}">${esc(f.why)}</span>` : '<span class="st-why steel">On the site\'s fragile list</span>';
+      return `<div class="st-fr"><span class="st-lock" ${whys && !f ? 'title="On the site\'s fragile list."' : 'title="Added by the scanner. It cannot be removed."'}>${svgIcon('lock')}</span><div><button class="linkish" data-dev="${esc(v.id)}"><b>${esc(nameOf(v))}</b></button>${nameOf(v) !== v.ip ? ` <span class="mono steel">${esc(v.ip)}</span>` : ''}${why}</div><span class="chip frag"${f && f.type ? ' title="A guess from its open ports, ping reply or network card maker"' : ''}>${esc((f && f.type) || roleLabel(v))}</span></div>`; }).join('')
       || `<p class="muted st-note">${nDev == null && !st.phase.live ? 'None found.' : 'None found yet. The scanner marks a device fragile itself, while it scans.'}</p>`;
-    const probe = `<p class="steel st-lead">Fragile devices are found but never probed. The scanner detects them itself; you can add more, never remove its own.</p>
+    // Swayam 29 Nov: "did we type these IPs?": nobody did; said only when the reasons say so (all, some or, without the map, nothing new)
+    // Swayam 29 Nov: "did we type these IPs?": nobody did; said only when the reasons say so (all, some or, without the map, nothing).
+    // review 3109a2d2 MUST 2: a device marked because the check could not finish is said apart, never "judged from its ports"
+    const judged = ', from open ports, ping replies and network card makers';
+    const how = !failed ? judged : `${failed === byScanner ? '' : judged}; ${fmt(failed)} only because its check could not finish, so ${failed === 1 ? 'it is' : 'they are'} left alone to be safe`;
+    const tail = ' It lists their open ports, then sends them no version, web, TLS, SMB or SSH probe, the probes that can make such devices fail.';
+    // review 3af63acb NIT 1: when every one was marked because the check could not run, say that plainly, not "marked all N … N only because"
+    const allFailed = byScanner && failed === byScanner;
+    const found = byScanner == null || !byScanner ? '' : allFailed && byScanner === fragile.length
+      ? `<p class="st-lead">Nobody typed these in: the scanner's check could not finish, so it left ${byScanner === 1 ? 'this device' : `all ${fmt(byScanner)}`} alone to be safe.${tail}</p>`
+      : byScanner === fragile.length
+      ? `<p class="st-lead">Nobody typed these in: the scanner marked ${byScanner === 1 ? 'this device' : `all ${fmt(byScanner)}`} itself${how}.${tail}</p>`
+      : `<p class="st-lead">The scanner marked ${fmt(byScanner)} of these itself${how}; the rest are on the site's fragile list.${tail}</p>`;
+    const probe = `<p class="steel st-lead">Fragile devices are found but never probed. The scanner detects them itself; you can add more, never remove its own.</p>${found}
       ${fr}
       <div class="st-acts">${fragile.length > SHOW ? `<button class="btn small ghost" data-more>${showAll ? 'Show fewer' : `Show all ${fmt(fragile.length)}`}</button>` : ''}
       <button class="btn small soon" disabled title="Adds a device to the never-probe list. You can only add; the scanner's own entries stay." data-soon="Adds a device to the never-probe list. You can only add; the scanner's own entries stay.">${svgIcon('lock')}Add a device</button></div>`;
@@ -71,7 +100,8 @@ export function mount(host, feed, ctx) {
           ${sec('Never touched', denyTag, never)}
           ${sec('Devices we never probe', `<span class="chip frag">${nFrag} found</span>`, probe, 'grow')}</div>
         <div class="st-col"><p class="st-kick">Who approved it, and how it runs</p>
-          ${sec('Authorisation', '', `${row('Approved by', approver == null ? UNREAD : approver ? esc(approver) : NOTSET)}${row('Window', engUnread ? UNREAD : esc(windowText))}${row('Scans run only', 'Inside this window, on the networks listed here')}`)}
+          ${sec('Authorisation', '', free ? `${row('Authority', esc(free.sentence))}${row('Window', `None set: a free run stops after ${free.free_run_hours} hours`)}${row('Scans run only', `On ${esc(free.cidr)}, ${free.cidr === free.acknowledged ? 'the network acknowledged' : `inside the acknowledged ${esc(free.acknowledged)}`}, for ${free.free_run_hours} hours at most`)}`
+            : `${row('Approved by', approver == null ? UNREAD : approver ? esc(approver) : NOTSET)}${row('Window', engUnread ? UNREAD : esc(windowText))}${row('Scans run only', 'Inside this window, on the networks listed here')}`)}
           ${sec('Scanning', '', `${ctx.lan ? '' : row('Simple scan', 'One click on safe defaults <span class="muted">· the button at the top of every page</span>')}
             ${row('Scan speed', `Automatic <span class="muted">· adapts to your network.${ctx.lan ? '' : ' Speed controls live only in the analyst portal.'}</span>${ctx.lan ? '' : ' <a class="linkish" href="#/analyst">Analyst portal</a>'}`)}
             ${row('Fragile devices', 'Left alone, on purpose')}`)}
@@ -83,6 +113,10 @@ export function mount(host, feed, ctx) {
             <p class="steel st-lead">Scans here look at devices from the network, without signing in. A logged-in scan reads installed software and patches from inside each device and finds much more.</p>
             ${row('Login', '<span class="muted">none</span>')}
             <p class="muted st-note">Next: it needs a read-only login that you create for the scanner. Its password is never shown here.</p></div></section>
+          <section class="panel st-sec st-nsy"><div class="panel-h"><h2>The outside scan</h2><span class="chip">Not set up yet</span></div><div class="panel-b">
+            <p class="steel st-lead">An outside scan starts from your domain names, finds the names under them from public sources, and checks only the addresses in your approved scope. It is not set up on this console yet.</p>
+            <p class="muted st-note">What it will show: names found, the addresses they point to, in scope or not, services that answer, problems found.</p>
+            <p class="muted st-note">${ctx.lan ? 'Until it is set up, the network map\'s Internet layer shows only what the inside scan saw.' : 'Next: the outside scan. It needs your domain names, and it checks only addresses you approve. Until then the network map\'s Internet layer shows only what the inside scan saw.'}</p></div></section>
           <section class="panel st-sec st-nsy"><div class="panel-h"><h2>Cloud accounts</h2><span class="chip">Not connected</span></div><div class="panel-b">
             <p class="steel st-lead">No cloud account is connected, so this console checks nothing inside your cloud services.</p>
             <p class="muted st-note">Next: the outside scan comes first; reading a cloud account later needs a read-only login you create.</p></div></section>

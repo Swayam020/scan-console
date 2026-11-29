@@ -141,8 +141,7 @@ function home(lan) {
     <p class="hm-lede">The first scan finds every device that answers, what it runs and what to fix first. Until then nothing is shown: no number is guessed.</p>
     <div class="hm-es-go">${button(lan)}</div></div>
     <aside class="hm-score" aria-label="The score: not measured yet"><div class="hm-score-h"><span>The score</span><span class="nsy">Not measured yet</span></div>
-      <div class="hm-q" aria-hidden="true">?</div>
-      <div class="hm-score-f"><p>No grade is shown until the engine measures the score and explains it.</p></div></aside></div>
+      <div class="hm-score-f"><p>A score for this network will show here, measured from what the scan finds and explained.</p><p class="quiet">It is not built yet, so no grade is shown or guessed.</p></div></aside></div>
   <div class="hm-cols">
     <section class="hm-col hm-fix"><h2>Fix first</h2><p class="quiet hm-from">after the first scan</p><p class="steel">The things to fix first, worst first, in plain words.</p></section>
     <section class="hm-col hm-numbers"><h2>The numbers</h2><p class="quiet hm-from">after the first scan</p>${row('Devices', 'every device that answers')}${row('Vulnerability matches', 'from what each device runs')}${row('Known-exploited', 'on the CISA KEV list')}${row('Not confirmed', 'from the version a service shows')}</section>

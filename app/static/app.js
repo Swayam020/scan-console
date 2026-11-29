@@ -52,7 +52,7 @@ document.querySelectorAll("table[data-sortable]").forEach((t) => {
 // words, and the markup below was rendered from those same maps, so a polled row looks exactly
 // like a rendered one.
 const STAGE_LABELS = {queued: "Queued", running: "Running", done: "Done", skipped: "Skipped",
-                      partial: "Partial", failed: "Failed", stopped: "Stopped"};
+                      partial: "Partial", failed: "Failed", stopped: "Stopped", interrupted: "Interrupted"};
 const LIGHTS = {queued: "idle", running: "busy", done: "ok", skipped: "idle", partial: "warn", failed: "bad",
                 stopped: "idle", interrupted: "idle"};
 
@@ -99,7 +99,7 @@ if (run) {
   const progressText = (p) => {
     if (!p) return "";
     if (p.step_over === true) return "this step is taking longer than estimated";
-    if (p.step_pct !== null && p.step_pct !== undefined) return `this step about ${p.step_pct} % (estimate)`;
+    if (p.step_pct !== null && p.step_pct !== undefined) return p.step_pct === 0 ? "this step has just started" : `this step about ${p.step_pct}% (estimate)`;   // one spelling, never "about 0 %"
     return "";
   };
   const patch = (row, stage) => {
@@ -116,24 +116,27 @@ if (run) {
       if (!resp.ok) throw new Error(`status ${resp.status}`);
       const status = await resp.json();
       const stages = status.stages || {};
+      // SAFETY NEXT 205: an ended run's leftover running stage (a dead engine wrote no end) reads as the server words it
+      // (web_runs._stage_rows): interrupted, never "Running" with the busy light; rows and track alike
+      const seen = (st) => (st && st.state === "running" && !LIVE.includes(status.state) ? {...st, state: "interrupted"} : st);
       // The run page's Stop (loopback only: app/static_analyst/scan/runstop.js) reads `status.own` from here; this
       // file never names the stop route, so it stays one the LAN console can serve (P3 pinned 9).
       run.runStatus = status;
       run.dispatchEvent(new CustomEvent("run-status", { detail: status }));
       let estimated = false;                       // the first running row only: the one the estimate is of
       for (const row of document.querySelectorAll("tr[data-stage]")) {
-        const stage = stages[row.dataset.stage];
-        if (stage) patch(row, stage);              // a stage this run has no row for: leave it
+        const shown = seen(stages[row.dataset.stage]);
+        if (shown) patch(row, shown);              // a stage this run has no row for: leave it
         const est = row.querySelector(".step-est");
         if (est) {
-          const mine = Boolean(stage) && stage.state === "running" && !estimated;
+          const mine = Boolean(shown) && shown.state === "running" && !estimated;
           est.textContent = mine ? progressText(status.progress) : "";
           estimated = estimated || mine;
         }
       }
       // The progress track: one segment per stage, coloured by style.css from data-state.
       for (const seg of document.querySelectorAll("[data-track-stage]")) {
-        const stage = stages[seg.dataset.trackStage];
+        const stage = seen(stages[seg.dataset.trackStage]);
         if (!stage) continue;
         seg.dataset.state = stage.state;
         const bar = seg.querySelector(".stage-bar");

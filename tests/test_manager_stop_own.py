@@ -811,6 +811,7 @@ def test_a_tool_a_failed_stop_left_alive_refuses_the_next_start(kind, qs, runs_r
     assert all(alive(p) for p in left)
     phase = o.m.quickstart_phase()
     assert phase["stop_failed"] is True and phase["kind"] == kind and phase["phase"] == "idle"
+    assert phase["stop_failed_run"] == f"{run.site}/{run.run_id}"   # NEXT 201 edge: the failed stop's run is named
     with pytest.raises(manager_module.ToolLeftRunning) as refused:
         if kind == "classic":
             o.m.start(request())

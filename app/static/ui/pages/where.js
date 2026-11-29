@@ -3,6 +3,12 @@
 // once when every allow entry is a whole word of the site name (whole words, so /2 never matches /24). A scope the console could
 // not read (feed.meta.scope_known not true, as scope.js: false from feed.js, or missing) says "range not read", never looks like no range at all. Plain text: the
 // caller escapes it.
+// B9 item 8 (pen 29 Nov): the approved ranges for a check (pages/inetcard.js publicInScope), from this one reader; null when the
+// console could not read the scope (fail closed: never read as "no range")
+export function scopeAllow(feed) {
+  return feed.meta?.scope_known === true && Array.isArray(feed.meta.scope?.allow) ? feed.meta.scope.allow : null;
+}
+
 export function siteWhere(ctx, feed) {
   const s = (ctx.sites || []).find((x) => x.site === ctx.site);
   const allow = Array.isArray(feed.meta.scope?.allow) ? feed.meta.scope.allow : [];

@@ -100,7 +100,8 @@ def test_the_step_words_come_from_the_server_only():
     feed = _code(FEED.read_text())
     words = _between(feed, "function stepWords() {", "\n  }\n")
     assert "if (p.step_over === true) return 'this step is taking longer than estimated';" in words
-    assert "if (Number.isFinite(p.step_pct)) return `this step about ${p.step_pct} % (estimate)`;" in words
+    # one spelling (Live's "4%"), never "about 0 %" (demo walk B10)
+    assert "if (Number.isFinite(p.step_pct)) return p.step_pct === 0 ? 'this step has just started' : `this step about ${p.step_pct}% (estimate)`;" in words
     assert words.rstrip().endswith("return '';")
     frame = _code(FRAME.read_text())
     assert "[`step ${ph.step} of ${ph.total}`, s.step || ''].filter(Boolean).join(' · ')" in frame

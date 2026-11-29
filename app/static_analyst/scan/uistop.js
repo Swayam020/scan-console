@@ -30,7 +30,7 @@ const LINES = `
     <div class="row"><button class="btn small danger" type="button" data-stop-yes>Yes, stop it</button><button class="btn small" type="button" data-stop-keep>Keep scanning</button></div>
   </div>
   <div class="ui-stop-pop bad" data-stop-note role="status" hidden>
-    <p><b>The scan did not confirm it stopped.</b> Stop it by hand: <span data-stop-note-text></span></p>
+    <p><b>The scan did not confirm it stopped.</b> <span data-stop-lead>Stop it by hand: </span><span data-stop-note-text></span></p>
   </div>
   <div class="ui-stop-pop bad" data-stop-byhand role="status" hidden>
     <p><b>The scan did not confirm it stopped.</b> Stop it by hand: <code>kill -INT</code> the pid in <code data-stop-pidfile></code>.</p>
@@ -73,7 +73,12 @@ export function mount(before, { site, runId, token, live }) {
     last = st;
     const own = st && st.here === true && st.site === site && st.run_id === runId ? st : null;
     const text = st && typeof st.stop_note === 'string' && st.stop_note ? st.stop_note : '';
-    note.querySelector('[data-stop-note-text]').textContent = text;
+    // item 31 b (R3: "stop it by hand" twice): every note the server sends says the by-hand step itself ("…: stop it by hand",
+    // "check by hand…", manager.py). Such a note drops the lead and opens the sentence, first letter up (display only); a note
+    // that does not say "by hand" keeps the lead. The note shows exactly when it did.
+    const self = text.includes('by hand');
+    note.querySelector('[data-stop-lead]').hidden = self;
+    note.querySelector('[data-stop-note-text]').textContent = self ? text.charAt(0).toUpperCase() + text.slice(1) : text;
     note.hidden = !text;
     // SAFETY T07d (pen 20:4x): a stop still out that is not this run's own answer: the idle reply after the engine exits says
     // stopping while the stop still answers (T08b r3), or stop_failed (with its note, shown above); here is false and site and
@@ -144,7 +149,7 @@ export function mount(before, { site, runId, token, live }) {
 
   open.addEventListener('click', () => { confirming = true; show(null); confirm.hidden = false; yes.disabled = false; keep.disabled = false; keep.focus(); });   // K1: never on Yes: a stop takes a deliberate move
   keep.addEventListener('click', () => { confirming = false; confirm.hidden = true; fromOwn(last); });
-  keep.addEventListener('click', () => { if (!open.hidden) open.focus(); });   // K3: closing the confirm gives focus back to "Stop scan"
+  keep.addEventListener('click', () => { if (!open.hidden) open.focus(); else if (box.contains(document.activeElement) || document.activeElement === document.body) document.getElementById('main')?.focus({ preventScroll: true }); });   // K3: closing the confirm gives focus back to "Stop scan"; NEXT 179 N1: if the run ended meanwhile ("Stop scan" gone), to the page, never lost to BODY and never to a button
   // K2: Escape in the confirm is Keep scanning (its own handler: the frame's Escape closes the drawer and the menu only)
   confirm.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !confirm.hidden) { e.preventDefault(); e.stopPropagation(); keep.click(); } });
   yes.addEventListener('click', () => { stopNow(); });

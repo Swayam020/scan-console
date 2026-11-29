@@ -104,7 +104,7 @@ def test_one_menu_at_a_time_and_it_closes():
 def test_t06b_q1_a_fresh_load_shows_the_live_run_and_its_stop():
     frame = FRAME.read_text()
     assert ("boot.site = (slotRun && slotSite) || boot.sites.find((s) => s.site === want) || boot.sites.find((s) => (s.runs || []).some((r) => LIVE.includes(r.state)))\n"
-            "    || boot.sites.find((s) => showable(s).length) || boot.sites[0] || null;") in frame
+            "    || newestShown(boot.sites) || boot.sites[0] || null;") in frame   # NEXT 193 B7: the newest scanned site, not the first by name
 
 
 def test_t06b2_boot_opens_on_the_slots_running_or_unconfirmed_run_on_loopback_only():
@@ -140,12 +140,14 @@ def test_t06b_q2_the_bar_never_says_stopped_while_the_stop_is_not_confirmed():
     assert ("const stopFailed = () => [...document.querySelectorAll('.ui-stop [data-stop-line=\"failed\"], .ui-stop [data-stop-note]')]"
             ".some((l) => !l.hidden)\n  || (slotHeld() && slotFailed({ lan: LAN })) || lanUnconfirmed();") in frame   # T06b-3: the note counts too; T07d: the slot too
     u = frame[frame.index("function updateStatus() {"):]
-    assert u.index("if (stopFailed()) {") < u.index("const word = !s.phase.live && s.run.state === 'partial'")      # before any feed word ("Scan stopped")
+    assert u.index("if (stopFailed()) {") < u.index("const word = own(!s.phase.live && s.run.state === 'partial'")      # before any feed word ("Scan stopped")
     assert "$('#status-text').innerHTML = `${statusDot('failed')}${STOP_FAILED}`;" in u
     assert "new MutationObserver(() => { stopSignal(); if (stopMoved()) ledger?.stopChanged?.(); }).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });" in frame   # SAFETY T07: Live's card too
-    assert "function stopSignal() {\n  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed();" in frame   # T07d: the observer's work, one function
+    assert "function stopSignal() {\n  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && (!feed.state.devices.size || evHeldSeen !== (stopping() || stopFailed()))) seedFeed();" in frame   # T07d: the observer's work, one function
     assert ".top .status.failed #status-text { color: var(--bad); }" in css
-    assert ".top:has(.status.failed) .brand b { display: none; }" in css   # the site stays named (T07 NIT): no failed-band rule hides it
+    # the site stays named (T07 NIT): no failed-band rule hides it. item 31 d: the brand words hide on the failed band below 1900 px only
+    assert "@media (max-width: 1899px) { .top:has(.status.failed) .brand b { display: none; } }" in css
+    assert css.count(".top:has(.status.failed) .brand b") == 1
     assert not re.search(r"\.top:has\(\.status\.failed\) \.site-pick \{[^}]*display: none", css)   # drawer review S2: it may narrow, never hide
     assert "@media (min-width: 861px) { .top .status.failed { flex-basis: 170px; min-width: 140px; } }" in css   # room for the site at 1440; full row at <=860
 
@@ -154,7 +156,9 @@ def test_t06b_the_stop_pop_stays_a_bottom_sheet_on_narrow_screens_and_no_menu_co
     css, frame = (UI / "css/app.css").read_text(), _code(FRAME.read_text())
     assert "@media (min-width: 861px) { .ui-stop-pop { top: 68px; } }" in css
     assert re.search(r"^\.ui-stop-pop \{ top: 68px; \}", css, re.M) is None
-    assert "openGroup !== b.dataset.group && !stopPop()) openMenu(b.dataset.group);" in frame
+    # UI-POLISH-28N item 1: the hover opens after a wait; the Stop pop is checked on the way in and again when the wait ends
+    assert "const hoverOpen = (k) => { if (openGroup !== k && !stopPop()) openMenu(k); };" in frame
+    assert "if (!stopPop()) openTimer = setTimeout(() => hoverOpen(k), openGroup ? NAV_SWITCH_MS : NAV_OPEN_MS); });" in frame
     assert "document.addEventListener('click', (e) => { if (e.target.closest('[data-stop-open]')) closeMenu(); }, true);" in frame
 
 
@@ -208,13 +212,13 @@ def test_safety_t07_lives_card_never_says_stopped_while_the_stop_is_not_confirme
     assert ("viz = mod.mount(host, feed, { openDevice, tip: $('#tip'), model, stopFailed, stopping, slotRead: () => slotRead({ lan: LAN }) });"
             in frame)   # NEXT 162: + slotRead
     assert "new MutationObserver(() => { stopSignal(); if (stopMoved()) ledger?.stopChanged?.(); })" in frame
-    assert "function stopSignal() {\n  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed();" in frame   # T07d: the observer's work, one function
+    assert "function stopSignal() {\n  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && (!feed.state.devices.size || evHeldSeen !== (stopping() || stopFailed()))) seedFeed();" in frame   # T07d: the observer's work, one function
     assert "const unconfirmed = Boolean(ctx.stopFailed?.()), halting = !unconfirmed && Boolean(ctx.stopping?.());" in live
     assert "set(hud.pillText, esc(unconfirmed ? 'Stop not confirmed' : halting ? 'Stopping' : checking ? CHECKING : isLive ?" in live   # + NEXT 162
     assert "set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));" in live
     assert "hud.pill.classList.toggle('on', isLive && !unconfirmed && !halting && !checking);" in live      # no live pulse beside a failed stop or while stopping
     assert "hud.pill.classList.toggle('bad', unconfirmed); hud.pill.classList.toggle('warn', halting);" in live   # T07 NIT-1
-    assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); }," in live
+    assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); sc.schedule(); }," in live
     assert ".at-pill.bad { color: var(--bad); } .at-pill.bad i { background: var(--bad); }" in css
 
 
@@ -233,10 +237,10 @@ def test_safety_t07_rehearsal_q6_stopping_and_one_source_for_the_vulnerability_s
     assert ("const stopping = () => [...document.querySelectorAll(`.ui-stop [data-stop-line=\"stopping\"], .ui-stop [data-stop-line=\"finishing\"]"
             "${feed.state.phase.live ? ', .ui-stop [data-stop-line=\"stopped\"]' : ''}`)].some((l) => !l.hidden)\n  || (slotHeld() && slotStopping({ lan: LAN }));") in frame   # T07b: the stopped line leads the feed; T07d: the slot
     assert "halting = !unconfirmed && Boolean(ctx.stopping?.());" in live
-    assert "s.phase.live && !halting ? ' · looking' : ''" in live
+    assert "s.phase.live && !halting && !noDevs ? ' · looking' : ''" in live
     assert "isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.'" in live
     assert ("const noResult = st.name === 'vulns' && ['done', 'partial'].includes(st.state) && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s);") in live
-    assert "const word = noResult ? 'no result' : st.state === 'done' ?" in live and "const k = noResult ? 'wait' :" in live
+    assert "const word = noResult ? 'no result' : st.state === 'done' ?" in live and "const k = noResult || deadRun ? 'wait' :" in live   # NEXT 205
     assert "analyse: 'Findings'" in live and "'Scoring'" not in live
     assert ".at-pill.warn { color: var(--warn); } .at-pill.warn i { background: var(--warn); }" in (UI / "dash/atlas/style.css").read_text()
 
@@ -249,7 +253,9 @@ def test_safety_t07b_no_ended_or_run_again_words_and_no_looking_while_the_stop_i
     mapjs, model = (UI / "pages/map.js").read_text(), (UI / "model.js").read_text()
     css = (UI / "dash/atlas/style.css").read_text()
     # MUST-1: the stub and the strip follow the same source as the pill (frame.js stopFailed through ctx)
-    assert ("if (showStub) set(hud.stub, M.matchingRan(s) ? '<b>No known vulnerabilities matched in this run.</b>' : ctx.stopFailed?.() || ctx.stopping?.() || checkingSlot() ? '<b>Not checked for known vulnerabilities.</b>'\n"
+    assert ("if (showStub) set(hud.stub, M.matchingRan(s) ? (t.possible > 0 ? `<b>No confirmed or likely vulnerability matched${checked.length < all.length ? (checked.length ? ` on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked` : ': every device was left alone') : ''}; ${fmt(t.possible)} possible ${M.pl(t.possible, 'match', 'matches')} to check first.</b>`   // b9 S5\n"
+            "      : checked.length === all.length ? '<b>No known vulnerabilities matched in this run.</b>'   // b9 honesty 12: as the headline\n"
+            "      : checked.length ? `<b>No known vulnerabilities matched on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked.</b>` : '<b>No known vulnerabilities matched: every device was left alone, so there was little to match.</b>') : ctx.stopFailed?.() || ctx.stopping?.() || checkingSlot() ? '<b>Not checked for known vulnerabilities.</b>'\n"
             "      : `<b>Not checked for known vulnerabilities.</b> ${esc(M.capFirst(M.uncheckedWhy(s)))}.${M.ON_LAN ? '' : ' Run a full scan to see them.'}`);") in live
     assert "const s = feed.state, ended = !s.phase.live && s.run.state !== 'idle', unconfirmed = Boolean(ctx.stopFailed?.());" in live
     assert ": st.state === 'stopped' ? (unconfirmed ? 'stop not confirmed' : checking ? 'checking…' : 'stopped') :" in live   # + NEXT 162
@@ -258,13 +264,17 @@ def test_safety_t07b_no_ended_or_run_again_words_and_no_looking_while_the_stop_i
     # SHOULD-1: the rail, re-seeded when the Stop's line changes and no device is in
     assert "feedPush(s.phase.live && !stopping() && !stopFailed() ? 'Looking for devices. Each one shows here as it answers.' : s.phase.live ? 'None found yet in this scan.' :" in frame
     assert frame.count("'Looking for devices.") == 1
+    # review 98d74d46 MUST-2: the feed reads ended before the Stop answers: never the final "no devices" while a stop is out
+    assert (": totals(s).devices == null ? 'Devices: not checked in this scan.' : stopping() || stopFailed() || !slotRead({ lan: LAN }) ? 'None found yet in this scan.'"
+            " : 'No devices were found in this scan.'); return; }") in frame
+    assert ": noDevs ? 'Not checked in this scan' : halting || checkingSlot() ? 'None found yet in this scan.' : 'None found'}</p>`);" in live
     # NIT-5: the Network map gets both readers in its ctx and redraws its words on a stop change
     assert "const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping," in frame
     assert "const halting = Boolean(ctx.stopFailed?.() || ctx.stopping?.());" in mapjs
     assert "isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.'" in mapjs
-    assert "stopChanged() { words2(); }," in mapjs and mapjs.count("'Looking for devices.") == 1
+    assert "stopChanged() { words2(); sc.redrawTwin(); sc.schedule(); inetCard.again(); }," in mapjs and mapjs.count("'Looking for devices.") == 1
     # NIT-4: a step that ran and left no file says so, on every page that uses the one wording
-    assert "export const uncheckedWhy = (state) => (state.coverage?.vulns?.state === 'missing' ? 'the check for known vulnerabilities left no result'" in model
+    assert "export const uncheckedWhy = (state) => (['missing', 'unreadable'].includes(state.coverage?.vulns?.state) || state.coverage?.vulns?.reason === FILE_WHY ? 'the results of the check for known vulnerabilities could not be read'" in model   # item C
     # NIT-6: each pill rule carries its own comment
     assert ".at-pill.warn { color: var(--warn); } .at-pill.warn i { background: var(--warn); }   /* SAFETY T07: stopping (rehearsal Q6) */\n" in css
 
@@ -302,9 +312,9 @@ def test_safety_t07c_the_caveat_list_never_says_stopped_while_the_stop_is_unconf
     while it says stopping, the note is left out; the Stop observer redraws the list. Same one source (uistop's lines via frame.js)."""
     frame, css = FRAME.read_text(), (UI / "css/app.css").read_text()
     cov = frame[frame.index("function coverageHTML() {"):frame.index("// build-out (24 Nov)")]
-    assert "const unconfirmed = stopFailed(), halting = !unconfirmed && stopping();" in cov
-    assert "const s = feed.state, notes = s.notes.filter((n) => !(halting && n.kind === 'stopped'));" in cov
-    assert ("n.kind === 'stopped' && unconfirmed ? `<span class=\"unconfirmed\"><b>${STOP_FAILED}:</b> what it did not reach is not checked.</span>`") in cov
+    assert "const unconfirmed = stopFailed(), halting = !unconfirmed && (stopping() || !slotRead({ lan: LAN }));" in cov
+    assert "const s = feed.state, notes = s.notes.filter((n) => !(halting && (n.kind === 'stopped' || n.kind === 'failed')));" in cov
+    assert ("(n.kind === 'stopped' || n.kind === 'failed') && unconfirmed ? `<span class=\"unconfirmed\"><b>${STOP_FAILED}:</b> what it did not reach is not checked.</span>`") in cov
     assert "const STOP_FAILED = 'The scan did not confirm it stopped';" in frame
     assert "const cov = document.querySelector('[data-testid=\"coverage\"]'); if (cov) { const was = covDrawn; if (coverageHTML() !== was) cov.outerHTML = covDrawn; }" in frame   # T07d NIT-2
     assert ".coverage .unconfirmed b { color: var(--bad); }" in css
@@ -315,7 +325,7 @@ def test_safety_t07c_b_no_raw_stage_reason_in_the_caveat_list_while_the_stop_is_
     (the stage's raw reason). While the Stop says not confirmed or stopping, an area note shows its area and word only."""
     cov = FRAME.read_text()
     cov = cov[cov.index("function coverageHTML() {"):cov.index("// build-out (24 Nov)")]
-    assert "const bare = (n) => { const why = (unconfirmed || halting) && n.area ? s.coverage?.[n.area]?.reason : null;" in cov
+    assert "const bare = (n) => { const why = (unconfirmed || halting) && n.area ? (typeof n.why === 'string' ? n.why : s.coverage?.[n.area]?.reason) : null;" in cov
     assert "return typeof why === 'string' && why && n.text.endsWith(` ${why}`) ? n.text.slice(0, -(why.length + 1)) : n.text; };" in cov
     assert "${esc(clientText(bare(n)))}" in cov and "esc(clientText(n.text))}</span>`).join('')" not in cov
     assert "notes() {" in (UI / "feed.js").read_text()                          # feed.js (LAN-shared) is unchanged: the frame strips it
@@ -334,7 +344,7 @@ def test_safety_t07d_the_frame_reads_the_managers_slot_so_another_tab_or_a_reloa
     code = _code(frame)
     unc = (UI / "pages/unconfirmed.js").read_text()
     # the one signal, by ui-2's names (5b8e8681): read, unconfirmed, stopping; readSlot never reads on LAN
-    assert ("import { readSlot, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, "
+    assert ("import { readSlot, feedEndedBy, shownRunBy, stoppedHere, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, "
             "CHECKING } from './pages/unconfirmed.js';") in frame
     assert "export function readSlot(ctx, then) {" in unc and "if (!ctx || ctx.lan) return stop;" in unc
     assert "export const unconfirmed = (ctx) =>" in unc and "export const stopping = (ctx) =>" in unc
@@ -411,7 +421,7 @@ def test_safety_t07d_the_drawer_and_the_ledger_say_the_stops_words_while_a_stop_
     assert "const held = heldWords(PAGE_CTX);" in dev          # NEXT 162: r7's words(): said(), else CHECKING before the first slot read
     assert "Not checked: ${esc(held ? held.why : model.uncheckedWhy(feed.state))}.${LAN || held ? '' : ' The next full scan will check it.'}</p>" in dev
     assert "model.uncheckedWhy(" not in _code(dev).replace("held ? held.why : model.uncheckedWhy(feed.state)", "")
-    assert ("import { readSlot, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, "
+    assert ("import { readSlot, feedEndedBy, shownRunBy, stoppedHere, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, "
             "CHECKING } from './pages/unconfirmed.js';") in frame
     assert "import { whyNot } from './pages/unconfirmed.js';" in ledger
     assert "export function mountLedger(host, feed, ctx = null) {" in ledger and "uncheckedWhy" not in _code(ledger)
@@ -431,7 +441,7 @@ def test_safety_t07d_b_the_bar_says_stopping_while_a_stop_has_not_answered():
     frame = FRAME.read_text()
     u = frame[frame.index("function updateStatus() {"):frame.index("\n}\n", frame.index("function updateStatus() {"))]
     held = "const held = stopping() ? END_STOPPING : slotRead({ lan: LAN }) ? '' : CHECKING;"   # NEXT 162: one branch, two holds
-    assert u.index("if (stopFailed()) {") < u.index(held) < u.index("if (held) {") < u.index("const word = !s.phase.live && s.run.state === 'partial'")
+    assert u.index("if (stopFailed()) {") < u.index(held) < u.index("if (held) {") < u.index("const word = own(!s.phase.live && s.run.state === 'partial'")
     blk = u[u.index("if (held) {"):u.index("const word = ")]
     assert "$('#status-text').innerHTML = `${statusDot(held === CHECKING ? 'idle' : 'stopped')}${held}`;" in blk
     assert "$('#status-text').title = held; $('#status-text').setAttribute('aria-label', held);" in blk
@@ -542,14 +552,23 @@ def test_safety_next162_c_the_scan_button_ships_off_and_only_its_first_good_read
     scan page fails to load, the frame frees it only to say so (its toast), never to start a scan."""
     shell = (REPO / "app/templates/ui.html").read_text()
     assert shell.count('id="scan-btn"') == 1 and '<button class="btn primary" id="scan-btn" disabled>' in shell
+    # ui-1 item 1 (with page.js's TOP_WORD and paint() at wiring, one commit: ui-1 review f280e668 MUST-1): the shipped word is
+    # "Checking…", never the start word on a button that cannot start yet
+    assert '<path d="m20 20-3.5-3.5"/></svg>Checking…</button>{% else %}' in shell and "Scan this network</button>" not in shell
     page = (REPO / "app/static_analyst/scan/page.js").read_text()
     wire = page[page.index("export function wireButton(btn, ctx) {"):page.index("\n}\n", page.index("export function wireButton(btn, ctx) {"))]
     assert "  btn.disabled = true;" in wire
-    assert "  topBtn.disabled = !ready || pending || running || failed || stopping;" in page
+    assert "  topBtn.disabled = !ready || pending || unread || running || starting || lastAsk || failed || stopping;" in page
+    assert "const TOP_WORD = 'Scan this network';" in page and "topWord" not in page
+    assert wire.index("btn.addEventListener('click', onTopClick);") < wire.index("  paint();") < wire.index("  readButton();")
     frame = FRAME.read_text()
-    assert ("  else if (scan) { scan.disabled = false; scan.addEventListener('click', () => toast('<b>The scan page could not be loaded.</b> "
+    assert ("    scan.disabled = false; scan.addEventListener('click', () => toast('<b>The scan page could not be loaded.</b> "
             "Reload to try again.')); }") in frame
     assert frame.count("scan.disabled = false") == 1 and "scan-btn').disabled = false" not in frame
+    # demo walk item 1 (28 Nov): the frame's load-failure fallback renames the label before it frees it, so whatever the template's
+    # words ("Checking…" ships in ui-2's page.js commit, with the topWord constant), a clickable button never reads as the hold word
+    assert ("  else if (scan) { const w = [...scan.childNodes].reverse().find((n) => n.nodeType === 3 && n.nodeValue.trim()); "
+            "if (w) w.nodeValue = 'Scan page not loaded';\n    scan.disabled = false;") in frame
 
 
 def test_safety_next162_d_lives_card_and_strip_say_checking_until_the_first_slot_read():
@@ -568,7 +587,7 @@ def test_safety_next162_d_lives_card_and_strip_say_checking_until_the_first_slot
     assert "set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));" in card
     strip = live[live.index("  function stepStrip() {"):]
     assert "    const checking = !unconfirmed && checkingSlot();" in strip
-    assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); }," in live
+    assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); sc.schedule(); }," in live
     assert "slotRead: () => slotRead({ lan: LAN }) });" in FRAME.read_text()
 
 
@@ -608,9 +627,89 @@ def test_safety_next162_f_the_drawer_the_map_card_and_lives_stub_hold_before_the
     assert "import { whyNot } from './unconfirmed.js';" in mp
     assert "probs = `<p class=\"steel\">Not checked: ${esc(whyNot(ctx, M, s))}.</p>`;" in mp
     assert "uncheckedWhy" not in _code(mp)
-    assert "viz = mod.mount(host, feed, PAGE_CTX);" in frame and "const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping, lan: LAN," in frame
+    assert "viz = mod.mount(host, feed, PAGE_CTX);" in frame and "const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping, slotRead: () => slotRead({ lan: LAN }), lan: LAN," in frame
     at = (UI / "dash/atlas/main.js").read_text()
-    assert ("'<b>No known vulnerabilities matched in this run.</b>' : ctx.stopFailed?.() || ctx.stopping?.() || checkingSlot() ? "
+    assert ("'<b>No known vulnerabilities matched: every device was left alone, so there was little to match.</b>') : ctx.stopFailed?.() || ctx.stopping?.() || checkingSlot() ? "
             "'<b>Not checked for known vulnerabilities.</b>'") in at
     assert _code(at).count("M.uncheckedWhy(") == 1                                  # only the stub's own last branch
     assert "const checkingSlot = () => typeof ctx.slotRead === 'function' && !ctx.slotRead();" in at
+
+
+def test_uip_item1_the_menu_is_forgiving():
+    """UI-POLISH-28N item 1 (Swayam 28 Nov: "The tabs close up very fast which makes it difficult to navigate"). Found on the
+    kit: a click after the hover toggled the menu shut, the leave grace was 250 ms, and a label grazed on the way into the wide
+    menu took it over at once. Now: hover intent, a switch wait, a 600 ms leave grace, a click or the keyboard pins the menu."""
+    frame = _code(FRAME.read_text())
+    assert "const NAV_OPEN_MS = 120, NAV_SWITCH_MS = 220, NAV_CLOSE_MS = 600;" in frame
+    w = frame[frame.index("function wireNav() {"):frame.index("window.addEventListener('hashchange', () => closeMenu());")]
+    # a click on a hover-opened menu pins it; only a pinned menu's own label closes it
+    assert ("if (openGroup === b.dataset.group && pinned) closeMenu(); else { openMenu(b.dataset.group); pinned = true; } });") in w
+    assert "openMenu(b.dataset.group, true); pinned = true; } });" in w                       # ArrowDown pins too
+    # back on the open menu's label: the pending close is dropped; another label waits (no open on a pass over the band)
+    assert "clearTimeout(openTimer); clearTimeout(closeTimer); if (openGroup === k) return;" in w
+    over = w[w.index("nav.addEventListener('pointerover'"):w.index("document.addEventListener('click', (e) => { if (e.target.closest('[data-stop-open]'))")]
+    assert "openMenu(" not in over and over.count("hoverOpen(") == 1                    # the hover opens only through the wait
+    # leaving: off every label drops a pending open; a pinned menu, or one the pointer went into, stays
+    assert "if (to && to.closest?.('.nv-g')) return; clearTimeout(openTimer);" in w
+    assert ("if (!openGroup || pinned || (to && menu.contains(to))) return; clearTimeout(closeTimer); "
+            "closeTimer = setTimeout(() => closeMenu(), NAV_CLOSE_MS); };") in w
+    assert "menu.addEventListener('pointerover', () => clearTimeout(closeTimer));" in w
+    assert ", 250)" not in w
+    # every close (Escape, pick, outside click, resize, route change) unpins and drops both timers
+    c = frame[frame.index("function closeMenu(refocus = false) {"):frame.index("function wireNav() {")]
+    assert "clearTimeout(closeTimer); clearTimeout(openTimer); if (!openGroup) return;" in c
+    assert "openGroup = null; pinned = false;" in c
+    for close in ("document.addEventListener('click', (e) => { if (openGroup && !menu.contains(e.target) && !e.target.closest('.nv-g')) closeMenu(); });",
+                  "window.addEventListener('resize', () => closeMenu());"):
+        assert close in frame, close
+    # a redraw of the open menu (renderNav on every live poll) keeps the keyboard on its link
+    o = frame[frame.index("function openMenu(k, focusFirst = false, redraw = false) {"):frame.index("function closeMenu(refocus = false) {")]
+    # review fde177a6 MUST-2: the poll's redraw leaves the timers and the pin alone; MUST-1: a new group opens unpinned
+    assert "if (openGroup) openMenu(openGroup, false, true);\n}" in frame
+    assert "if (!redraw) { clearTimeout(closeTimer); clearTimeout(openTimer); if (k !== openGroup) pinned = false; }" in o
+    assert o.count("clearTimeout(") == 2 and o.count("pinned") == 1
+    assert "openMenu(" not in frame[frame.index("function renderNav() {"):frame.index("function openMenu(")].replace("openMenu(openGroup, false, true)", "")
+    # SHOULD-2: the keyboard stays on the same link by its href, and only when it was in the menu
+    assert ("const keep = k === openGroup && menu.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null; "
+            "openGroup = k;") in o
+    assert "else if (keep) [...menu.querySelectorAll('a')].find((a) => a.getAttribute('href') === keep)?.focus({ preventScroll: true });" in o
+
+
+def test_uip_item4_ui1_picker_rail_stamps_and_device_drawer():
+    """UI polish (ui-3's sweep, findings.md #12 #17 #19 #20, 28 Nov)."""
+    frame, css = _code(FRAME.read_text()), (UI / "css/app.css").read_text()
+    # #12: the label names the kind, the picker the name (a network's without "Network "), the title the full name
+    w = frame[frame.index("function wireTop() {"):frame.index("const scan = $('#scan-btn');", frame.index("function wireTop() {"))]
+    assert "short = (x) => full(x).replace(/^Network (?=[\\d.:a-fA-F]+\\/\\d+$)/, '');" in w
+    assert "$('#site-name').textContent = boot.site && short(boot.site) !== full(boot.site) ? 'Network' : 'Site';" in w
+    assert 'title="${esc(full(x))}"' in w and "${esc(short(x))}</option>" in w and "display_name || x.site)}</option>" not in w
+    assert "@media (max-width: 1500px) { .top:not(:has(.status.failed)) .site-pick { flex-basis: 132px; max-width: 132px; } }" in css
+    # #17: the rail's stamp is time into the scan, said so
+    assert '<time title="${m} min ${s} s into the scan" aria-label="${m} min ${s} s into the scan">+${m}:' in frame
+    # #19: a device whose matching is not done shows its findings' worst level as partial, never "Not known yet" beside a finding
+    d = frame[frame.index("function openDevice(id) {"):frame.index("function openCve(id) {")]
+    assert ": worstNotDone(st, v)}</dd>" in d and "'<span class=\"muted\">Not known yet</span>'}</dd>" not in d
+    # the level is the findings' own: a CVE row (fragile devices can carry them, unlisted here) never sets it
+    assert "const worstNotDone = (st, v) => { const mk = deviceMark({ ...v, vulns: [] });" in frame
+    assert "return mk.level !== 'none' ? `${sevMark(mk.level)} <span class=\"muted\">${NOT_DONE_WORDS[st] || 'so far'}</span>`" in frame
+    assert "fragile: 'from its findings; never probed', checking: 'so far; still being checked'" in frame
+    assert "const NOT_DONE_NONE = { fragile: 'Not probed, on purpose', checking: 'Not known yet', 'not-checked': 'Not checked' };" in frame
+    # #20: the merged addresses show; the address line never repeats a title that is the address
+    assert "const also = [...new Set((v.record?.ips || []).filter((ip) => typeof ip === 'string' && ip && ip !== v.ip))];" in d
+    assert "const addr = [nameOf(v) !== v.ip ? v.ip : '', also.length ? `also ${also.join(', ')}` : ''].filter(Boolean).join(' · ');" in d
+    assert "${addr ? `<div class=\"mono steel\" style=\"font-size:var(--fs-sm)\">${esc(addr)}</div>` : ''}</div>" in d
+    assert "${esc(v.ip)}</div></div>" not in d
+
+
+def test_uip_item4_40_the_brand_link_is_a_24px_tap_target():
+    """item 4 sweep 3 #40 (ui-3, 390 wide): the brand link "Scan Console" (Home) was 23 px tall, under the 24 px tap target."""
+    css = (UI / "css" / "app.css").read_text()
+    assert (".top .brand { flex: none; display: flex; align-items: center; gap: 10px; padding: 0; margin-right: 8px; min-height: 24px; }"
+            in css)
+
+
+def test_uip_item4_43_the_map_search_input_fills_its_36px_pill():
+    """item 4 #43, the map half (sweep 4, 390 wide; pen notes called it the map's range input): the Network map's search input was
+    21.5 px tall inside its 36 px pill, under the 24 px tap target; it now stretches to the pill's height."""
+    css = (UI / "pages" / "map.css").read_text()
+    assert ".mp-search input { flex: 1; align-self: stretch; min-width: 0; min-height: 24px;" in css

@@ -6,7 +6,7 @@
 import { AREA_WORDS } from '../catalog.js';
 import { getJSON, postForm } from '../net.js';
 import { createFeed } from '../feed.js';
-import { unconfirmed, stopping as isStopping, readSlot, holdOf, holdWords, heldSaid, words, perRun } from './unconfirmed.js';
+import { unconfirmed, stopping as isStopping, readSlot, failedRun, holdOf, holdWords, heldSaid, words, perRun } from './unconfirmed.js';
 
 const END = { done: 'Finished', partial: 'Partly finished', stopped: 'Stopped', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Could not be read' };
 const LIVE = ['running', 'starting'];
@@ -17,6 +17,8 @@ const CUT_CHIP = { stopped: 'Stopped part way', interrupted: 'Interrupted', fail
 const LIST_RUNS = 5;
 // SAFETY NEXT 178 (pen 28 Nov 02:4x, as history.js): on LAN a listed finished run whose own feed this page has not read says
 // "Not read", never run.json's end word (every listed run is read today: toRead() covers the list; this holds if that changes)
+// NEXT 188 N1: 'imported' and 'unreadable' are left out on purpose: the stop-not-confirmed marker is written only by this console's
+// own stop (manager.py _mark_stop_unconfirmed), and an imported run or an unreadable folder was never stopped by it.
 const NOT_READ = ['done', 'partial', 'stopped', 'interrupted', 'failed'];
 const dayOf = (iso) => { const d = new Date(iso); return iso && !Number.isNaN(d.getTime()) ? d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'Asia/Kolkata' }) : ''; };
 
@@ -62,11 +64,15 @@ export function mount(host, feed, ctx) {
   // until its own flag is known (not read yet, or its read failed)
   const toRead = () => runs.filter((x) => x.id !== ctx.runId && !LIVE.includes(x.state)).slice(0, LIST_RUNS);
   function heldNow() {
-    const newest = runs.some((r) => r.id === ctx.runId) ? runs[0].id : ctx.runId;
+    // SAFETY (pen, after ui-1's history.js N2 0a06b3a2): with a stale or foreign ctx.runId (a run missing from the site list) loopback
+    // held only the shown run and nothing held the list's newest, runs[0], before the first slot read. Loopback now holds runs[0]
+    // whatever the list holds, and the unlisted shown run too (likely newer than the list read); LAN as before (its per-run reads)
+    const listed = runs.some((r) => r.id === ctx.runId);
+    const newest = new Set(ctx.lan ? [listed ? runs[0].id : ctx.runId] : [runs[0]?.id, listed ? null : ctx.runId].filter(Boolean));
     const reads = perRun(ctx) ? new Set(toRead().map((r) => r.id)) : null;   // NEXT 187: loopback too, while a stop is not confirmed
     const ids = new Map();
     for (const r of [...runs.filter((x) => x.id !== ctx.runId), { id: ctx.runId, state: feed.state.run.state }]) {
-      const k = holdOf(ctx, { newest: r.id === newest && (!ctx.lan || !LIVE.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });
+      const k = holdOf(ctx, { newest: newest.has(r.id) && (!ctx.lan || !LIVE.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });
       if (k) ids.set(r.id, k);
     }
     return ids.size ? { ids, failed: stopFailed() || ids.get(ctx.runId) === 'failed' } : null;
@@ -77,7 +83,7 @@ export function mount(host, feed, ctx) {
   const PROFILE = { standard: 'Standard', external: 'Internet-facing', quick: 'Quick', deep: 'Deep' };
   const profile = (p) => PROFILE[p] || (p ? p[0].toUpperCase() + p.slice(1) : '—');
   const SEVC = { critical: 'var(--critical)', high: 'var(--high)', medium: 'var(--medium)', low: 'var(--low)', unknown: 'var(--info)' };
-  const dur = (a, b) => { const m = Math.round((new Date(b) - new Date(a)) / 60000); return Number.isFinite(m) && m > 0 ? (m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`) : ''; };
+  const dur = ctx.model.tookWords;   // demo walk B13: one formatter, as Home and History (under a minute read nothing here)
 
   async function makeReport() {                          // loopback only: the form token goes in the POST body
     if (making) return;                                  // a second click must not start a second print
@@ -98,21 +104,24 @@ export function mount(host, feed, ctx) {
   // the other scans in the list: each one's own feed, read once, for its devices, its matches and whether its folder holds a report
   const snaps = new Map();                               // run id -> { t, ran, report } | 'failed' | null while it loads
   const got = (id) => { const v = snaps.get(id); return v && v !== 'failed' ? v : null; };
+  let gen = 0;                                           // the reads' generation (reread() moves it)
   async function load(run) {
     if (snaps.has(run.id)) return;
     snaps.set(run.id, null);
+    const g = gen;
     try {
       const snap = await getJSON(`/api/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(run.id)}/feed`);
       const f = createFeed({ snapshot: snap });
       snaps.set(run.id, { t: model.totals(f.state), ran: matchingRan(f.state), report: snap?.run?.report || {}, mark: f.meta.stop_unconfirmed === true });   // NEXT 162 b: its LAN stop flag
     } catch { snaps.set(run.id, 'failed'); }
+    if (g !== gen) { snaps.delete(run.id); if (!gone) load(run); return; }   // begun before the Stop moved: read it again
     if (!gone) { last = ''; dirty = true; }
   }
 
   // One count: the figures come from state.totals (model.totals); no row of a vulnerability list is counted for a total.
   function stats(devices) {
     const t = model.totals(feed.state), rows = t.matches, unsure = t.notConfirmed;
-    return { n: t.devices, ports: t.ports, c: t.byLevel || { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, rows, sure: rows != null && unsure != null ? rows - unsure : null, unsure, kev: t.kev, fragile: devices.filter((v) => v.fragile).length, cves: t.unique, possible: t.possible };
+    return { n: t.devices, ports: t.ports, c: t.byLevel || { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, rows, sure: rows != null && unsure != null ? rows - unsure : null, unsure, kev: t.kev, fragile: devices.filter((v) => v.fragile).length, cves: t.unique, possible: t.possible, possibleWhy: t.possibleWhy };
   }
   function levelBar(st, ran, live) {
     if (!ran) return live ? '<p class="rp-none">Not checked yet: devices are checked for known vulnerabilities later in this scan.</p>'
@@ -124,7 +133,7 @@ export function mount(host, feed, ctx) {
   function confBar(st, ran, live) {
     if (!ran || !st.rows) return `<p class="rp-plain">${ran ? 'No matches to confirm.' : live ? 'Nothing to confirm yet.' : 'Nothing to confirm: the known-vulnerability check did not run.'}</p>`;
     return `<div class="rp-conf" role="img" aria-label="${fmtN(st.sure)} confirmed, ${fmtN(st.unsure)} not confirmed"><i class="yes" style="flex-grow:${Number(st.sure) || 0}"></i><i class="no" style="flex-grow:${Number(st.unsure) || 0}"></i></div>
-      <div class="rp-conf-key"><span><b>${fmtN(st.sure)}</b> confirmed by the installed version</span><span><b>${fmtN(st.unsure)}</b> not confirmed, from the version a service shows</span></div>`;
+      <div class="rp-conf-key"><span><b>${fmtN(st.sure)}</b> confirmed from the distribution's package data</span><span><b>${fmtN(st.unsure)}</b> not confirmed, from the version a service shows</span></div>`;
   }
 
   // the head: a sentence that states where this scan's report stands, with one highlighted phrase
@@ -173,15 +182,25 @@ export function mount(host, feed, ctx) {
   const gb = (w) => `<i class="rp-gb" style="width:${w}px"></i>`;
   function preview(live, lan, state) {
     const r = feed.meta.run || {}, s = feed.state;
-    const mv = (k, v) => `<div><span>${k}</span><b>${v}</b></div>`;
+    const mv = (k, v, cls) => `<div><span>${k}</span><b${cls ? ` class="${cls}"` : ''}>${v}</b></div>`;
     const win = live || state === HELD || !s.run.finished ? gb(130) : esc(`${fmtTime(r.started)} to ${fmtTime(s.run.finished)}`);
+    // SAFETY item 4 #27 (UI-EFFORT-1 authorisation words): the one sentence the report cover prints for a free run (D-24a), from the
+    // feed's free_authorisation block exactly as Settings reads it (no engagement id and that record); a free run without that
+    // record (the LAN view of a free run: authorisation is not in LAN_TOP), a missing record or an engagement that could not be read
+    // reads "Not read" (fail closed); a grey bar while the scan runs and for a read engagement (below; on the LAN view too)
+    // final review N1 (ui-polish 7f0535a2..67b7d25e): an engagement run whose engagement was read (an id and a window, Settings'
+    // engUnread rule) is authorised by that engagement, which the report cover prints from its own record and this page does not
+    // hold: a grey bar, like every other value the page lacks; an id with no window (an unreadable file) stays "Not read"
+    const eng = feed.meta.engagement || {}, engRead = !!(eng.id && eng.from);
+    const free = !eng.id && feed.meta.authorisation ? feed.meta.authorisation : null;
+    const auth = live || engRead ? gb(120) : free ? esc(free.sentence) : '<span class="muted">Not read</span>';
     const tiles = [[live || lan.n == null ? gb(40) : esc(num(lan.n)), `Devices found; ${gb(16)} of unknown role`], [gb(34), 'High and critical findings'], [gb(34), 'Findings, all severities']];
     const label = live ? 'Preview · when it finishes' : have.pdf ? 'Preview · page 1 of the PDF' : 'Preview · page 1 of the report';
     return `<div class="rp-prev-l">${label}</div>
       <div class="rp-sheet${live ? ' dim' : ''}" aria-label="A preview of page 1 of this scan's report">
         <div class="rp-sh-t">Internal Network Scan</div><div class="rp-sh-org">${gb(96)} · site ${esc(ctx.site)}</div>
-        <div class="rp-sh-meta">${mv('Run', esc(ctx.runId))}${mv('Range scanned', r.range ? esc(r.range) : gb(90))}${mv('Profile', r.profile ? esc(r.profile) : gb(60))}${mv('Authorisation', gb(120))}
-          ${mv('Scanner address', r.scanner_ip ? esc(r.scanner_ip) : gb(80))}${mv('Run window', win)}${mv('Site folder', esc(ctx.site))}${mv('Report generated', gb(110))}</div>
+        <div class="rp-sh-meta">${mv('Run', esc(ctx.runId))}${mv('Range scanned', r.range ? esc(r.range) : gb(90))}${mv('Profile', r.profile ? esc(r.profile) : gb(60))}${mv('Authorisation', auth, 'rp-sh-wrap')}
+          ${mv('Scanner address', r.scanner_ip ? esc(r.scanner_ip) : gb(80))}${mv('Run window', win, 'rp-sh-wrap')}${mv('Site folder', esc(ctx.site))}${mv('Report generated', gb(110))}</div>
         <div class="rp-sh-h">1 Executive summary</div>
         <div class="rp-sh-kpi">${tiles.map(([v, l]) => `<div><b>${v}</b><span>${l}</span></div>`).join('')}</div>
         <div class="rp-sh-lines">${gb(250)}${[300, 330, 280, 310, 240].map((w) => `<p><i class="dot"></i>${gb(w)}</p>`).join('')}</div>
@@ -233,12 +252,12 @@ export function mount(host, feed, ctx) {
     const hero = `<section class="rp-card" aria-label="This scan's report">
       <div class="rp-card-h"><div><span class="rp-eyebrow">This scan · your networks</span><h2>${esc(fmtTime(run.started))}</h2></div>${result}</div>
       <div class="rp-card-b">
-        <dl class="rp-kv">${kv('Profile', esc(profile(run.profile)))}${kv('Started', esc(fmtTime(run.started)))}${kv(sf ? (checking() ? 'State' : 'Stop') : CUT.includes(state) ? 'Ended' : 'Finished', sf ? `<span class="muted">${heldFailed ? 'Not confirmed: it may still be running' : checking() ? 'Checking…' : 'Under way: not confirmed yet'}</span>` : ended && s.run.finished ? esc(fmtTime(s.run.finished)) + (took ? ` <span class="muted">· ${took}</span>` : '') : '<span class="muted">Not yet</span>')}
+        <dl class="rp-kv">${kv('Profile', esc(profile(run.profile)))}${kv('Started', esc(fmtTime(run.started)))}${kv(sf ? (checking() ? 'State' : 'Stop') : CUT.includes(state) ? 'Ended' : 'Finished', sf ? `<span class="muted">${heldFailed ? 'Not confirmed: it may still be running' : checking() ? 'Checking…' : 'Under way: not confirmed yet'}</span>` : ended && s.run.finished ? esc(fmtTime(s.run.finished)) + (took ? ` <span class="muted">· ${esc(took)}</span>` : '') : '<span class="muted">Not yet</span>')}
           ${kv('Devices', `${lan.n == null ? (live ? '<span class="muted">Not checked yet</span>' : '— <span class="muted">not checked in this scan</span>') : esc(num(lan.n)) + soFar}${lan.fragile && !live ? ` <span class="muted">· ${fmtN(lan.fragile)} not probed, on purpose</span>` : ''}`)}${kv('Open ports', lan.ports == null ? (live ? '<span class="muted">Not checked yet</span>' : '— <span class="muted">not checked in this scan</span>') : esc(num(lan.ports)) + soFar)}${kv('Known exploited', live && lan.kev == null ? '<span class="muted">Not checked yet</span>' : live ? `${fmtN(lan.kev)} <span class="muted">so far</span>` : lan.kev ? `<b class="kev">${fmtN(lan.kev)}</b> <span class="muted">${lan.kev === 1 ? 'match' : 'matches'}</span>` : ran ? '0' : '<span class="muted">Not checked</span>')}</dl>
         <div class="rp-vis"><div><h3>Known vulnerabilities by level ${ran ? `<span class="muted">· ${live ? 'so far: ' : ''}${plural(lan.rows, 'match', 'matches')} <small>(${fmtN(lan.cves)} different ${model.pl(lan.cves, 'CVE', 'CVEs')})</small></span>` : ''}</h3>${levelBar(lan, ran, live)}</div>
           <div><h3>Confirmed or not</h3>${confBar(lan, ran, live)}</div></div>
       </div>
-      ${lan.possible ? `<p class="rp-together">${fmtN(lan.possible)} possible: the distribution has most likely patched these.</p>` : ''}
+      ${lan.possible ? `<p class="rp-together">${fmtN(lan.possible)} possible, listed apart and not counted${lan.possibleWhy ? `: ${esc(lan.possibleWhy)}` : ''}.</p>` : ''}
       <div class="rp-card-f">${actions(live, ran, state)}</div>
     </section>`;
 
@@ -246,7 +265,7 @@ export function mount(host, feed, ctx) {
     const scans = `<section class="rp-scans"><div class="rp-sec-h"><h2>Scans of this site</h2>${all9}</div>${list()}</section>`;
 
     const cover = `<section class="rp-cover"><h2>What this report checked, and what it did not</h2>
-      <div class="yes"><h3>${live ? 'Checked so far' : 'Checked'}</h3><p>${checkedList.length ? esc(`${checkedList.join(', ')}.`) : live ? 'Nothing yet.' : 'Nothing was fully checked in this scan.'}${partlyList.length ? ` Partly: ${esc(partlyList.join(', '))}.` : ''}</p></div>
+      <div class="yes${checkedList.length ? '' : ' none'}"><h3>${live ? 'Checked so far' : 'Checked'}</h3><p>${checkedList.length ? esc(`${checkedList.join(', ')}.`) : live ? 'Nothing yet.' : 'Nothing was fully checked in this scan.'}${partlyList.length ? ` Partly: ${esc(partlyList.join(', '))}.` : ''}</p></div>
       <div class="no"><h3>${live ? 'Not checked yet' : 'Not checked'}</h3><p>${live && nowList.concat(laterList).length ? `${esc(nowList.concat(laterList).join(', '))}. ` : ''}${notList.length ? `${esc(notList.join(', '))}. ` : ''}Inside the devices (patches, antivirus), cloud services${lan.fragile ? `, and ${plural(lan.fragile, 'fragile device', 'fragile devices')} left alone on purpose` : ''}.</p></div>
       ${notes.length ? `<div class="part"><h3>Partial</h3>${notes.map((n) => `<p>${esc(clientText(n.text))}</p>`).join('')}</div>` : ''}
       ${imports.length ? `<div class="part imp"><h3>Recorded by an import</h3>${imports.map((n) => `<p>${esc(clientText(n.text))}</p>`).join('')}</div>` : ''}</section>`;
@@ -262,8 +281,17 @@ export function mount(host, feed, ctx) {
     if (html === last) return; last = html; root.innerHTML = html;
   }
 
-  let obsSig = stopFailed() + '|' + stopping();
-  const slot = readSlot(ctx, () => { if (!gone) { obsSig = stopFailed() + '|' + stopping(); last = ''; dirty = true; } });   // the manager's slot changed, and its first answer (r5)
+  // SAFETY (pen 29 Nov, NEXT 201's class, as history.js): when the Stop's signal moves (a stop fails, goes out or clears, or a
+  // second failed stop names another run: failedRun), every run this page read with no marker is read again: a marker can land
+  // after this page read that run, and an open page never read it again. Until the new read lands the run is unread, so held per
+  // run ('checking' / "Not read"), never its end word; a read already on its way when the signal moved is read again too (gen).
+  const stopSig = () => `${stopFailed()}|${stopping()}|${failedRun(ctx)}`;
+  let lastStop = stopSig();
+  const reread = () => { if (gone || stopSig() === lastStop) return; lastStop = stopSig(); gen += 1;
+    for (const [id, v] of [...snaps]) if (v && (v === 'failed' || v.mark !== true)) snaps.delete(id);
+    for (const r of toRead()) load(r); };
+  let obsSig = stopSig();
+  const slot = readSlot(ctx, () => { if (!gone) { obsSig = stopSig(); reread(); last = ''; dirty = true; } });   // the manager's slot changed, and its first answer (r5)
   // r4 SHOULD-1: a run that ends (reset) or a report probe while this page is open reads the slot again, so another tab's stop
   // that fails in the finishing gap is read before Make report shows (the slot's idle 'stopping' keeps it reading)
   const offs = ['reset'].map((ev) => feed.on(ev, () => { slot.again(); dirty = true; }));
@@ -272,8 +300,8 @@ export function mount(host, feed, ctx) {
   const timer = setInterval(() => { if (dirty) { dirty = false; render(); } }, 250);
   const box = document.querySelector('.ui-stop');
   const obs = box ? new MutationObserver(() => {                  // the Stop's lines changed what a page says: draw again (NIT-3)
-    const sig = stopFailed() + '|' + stopping();
-    if (sig !== obsSig) { obsSig = sig; slot.again(); last = ''; dirty = true; }
+    const sig = stopSig();
+    if (sig !== obsSig) { obsSig = sig; slot.again(); reread(); last = ''; dirty = true; }
   }) : null;
   obs?.observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
   for (const r of toRead()) load(r);

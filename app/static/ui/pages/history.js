@@ -5,7 +5,7 @@
 // bar or a 0, and is never compared on them; nothing is drawn for a scan that has not finished.
 import { getJSON } from '../net.js';
 import { createFeed } from '../feed.js';
-import { unconfirmed, stopping as isStopping, readSlot, slotRead, actionsOff, holdOf, holdWords, heldSaid, words, CHECKING, perRun } from './unconfirmed.js';
+import { unconfirmed, stopping as isStopping, readSlot, slotRead, failedRun, actionsOff, holdOf, holdWords, heldSaid, words, CHECKING, perRun } from './unconfirmed.js';
 
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
 const LIVE = ['running', 'starting'];
@@ -17,18 +17,14 @@ const CHART_RUNS = 12;
 // SAFETY NEXT 178 (pen 28 Nov 02:4x; the 162 c rule, as frame.js's no-snapshot run list in 99b2fdcd): on LAN a finished row whose
 // own feed this page has not read (past the chart's reads, still loading, or its read failed) says NOT_READ_WORD in place of its
 // end word: the list's state is run.json's, and only the row's own feed carries its stop flag. Its figures stay dashes.
+// NEXT 188 N1: 'imported' and 'unreadable' are left out on purpose: the stop-not-confirmed marker is written only by this console's
+// own stop (manager.py _mark_stop_unconfirmed), and an imported run or an unreadable folder was never stopped by it.
 const NOT_READ = ['done', 'partial', 'stopped', 'interrupted', 'failed'];
 const NOT_READ_WORD = 'Not read';
 const BAR_H = 150;
 
 // a day as the frames write it ("29 Sep" under a bar, "29 September" in a sentence); a time that does not read is a dash
 const dayOf = (iso, month) => { const d = new Date(iso); return iso && !Number.isNaN(d.getTime()) ? d.toLocaleDateString('en-GB', { day: 'numeric', month, timeZone: 'Asia/Kolkata' }) : '—'; };
-const tookOf = (a, b) => {
-  const ms = new Date(b) - new Date(a);
-  if (!(ms >= 0)) return null;
-  const m = Math.round(ms / 60000);
-  return m >= 1 ? `${m} min` : `${Math.round(ms / 1000)} s`;
-};
 
 export function mount(host, feed, ctx) {
   const { esc, fmt, fmtTime, sevMark } = ctx.ui;
@@ -59,7 +55,7 @@ export function mount(host, feed, ctx) {
   let runs = [], done = [], running = false, held = false, heldFailed = false;
   const picked = new Set();
   const checking = () => !heldSaid(ctx) && Boolean(words(ctx));   // r7: the slot not read yet, no Stop known: words(ctx) is the checking set
-  const holdSig = () => `${stopFailed()}|${stopping()}|${slotRead(ctx)}`;
+  const holdSig = () => `${stopFailed()}|${stopping()}|${slotRead(ctx)}|${failedRun(ctx)}`;
   const snaps = new Map();                                        // run id -> { state, t, mark } | 'failed' | null while it loads
   // SAFETY NEXT 162 b MUST-1: each run's hold through holdOf (r.hold: 'failed' | 'stopping' | 'checking'); on LAN per run, from
   // the stop flag of the feed this page read for it (undefined until read); loopback as before (newest + the shown run's own Stop)
@@ -70,23 +66,34 @@ export function mount(host, feed, ctx) {
     const listed = runs.some((r) => r.id === ctx.runId);                           // runs are newest first
     // NEXT 162 c SHOULD-1: on LAN the chart's finished runs are read (toLoad), so each is 'checking' until its own flag is known
     const reads = perRun(ctx) ? new Set(runs.filter((r) => FINISHED.includes(r.state)).slice(0, CHART_RUNS).map((r) => r.id)) : null;   // NEXT 187: loopback too
-    runs = runs.map((r, i) => { const hold = holdOf(ctx, { newest: i === 0 && listed && (!ctx.lan || FINISHED.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });
+    // N2 (opus medium read of e8ca4b6d): loopback holds the site's newest whatever the list holds (a shown run missing from it
+    // held nothing before the first slot read, and the default ticks fired at once); LAN as before (listed, finished)
+    runs = runs.map((r, i) => { const hold = holdOf(ctx, { newest: i === 0 && (ctx.lan ? listed && FINISHED.includes(r.state) : true), shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });
       return hold ? { ...r, state: HELD, hold, was: r.state } : r; });
     heldFailed = stopFailed() || runs.some((r) => r.hold === 'failed');
     held = actionsOff(ctx) || runs.some((r) => r.state === HELD);                  // a Stop out, the slot not read yet (r5), or a held run
     done = runs.filter((r) => FINISHED.includes(r.state));
     running = runs.some((r) => LIVE.includes(r.state));
-    for (const id of [...picked]) if (!done.some((r) => r.id === id)) picked.delete(id);
+    // NEXT 201 b (S1): a pick whose run is only waiting on its read again ('checking', a finished run) is kept; it compares once read
+    for (const id of [...picked]) if (!done.some((r) => r.id === id) && !runs.some((r) => r.id === id && r.hold === 'checking' && FINISHED.includes(r.was))) picked.delete(id);
   }
   compute();
   const name = site?.display_name || ctx.site || 'this network';
   // the two newest finished scans, ticked to start (batch 1 answer 6); NEXT 162 b: on LAN once no run waits on its feed's flag
-  let ticked = false;
-  const tick = () => { if (ticked || (perRun(ctx) && runs.some((r) => r.hold === 'checking'))) return; ticked = true; for (const r of done.slice(0, 2)) picked.add(r.id); };
+  let byHand = false;
+  // item 4 (28 Nov, real run): loopback waited for nothing, so a mount before the first slot read ticked the two OLDER scans (the
+  // newest held 'checking') and never ticked again, while the head compared the newest. Every view now waits for no run to be
+  // 'checking'; redo() ticks after the slot read. A run held 'failed' or 'stopping' stays out of the ticks (fail closed).
+  // NEXT S1 (opus medium read of e8ca4b6d): a first answer of a failed or stopping Stop held the newest, so the ticks went to the
+  // older pair and stayed there once it confirmed. The default ticks now follow the two newest finished scans until the user
+  // ticks by hand (byHand, set in onChange): a hand pick is never moved.
+  const tick = () => { if (byHand || runs.some((r) => r.hold === 'checking')) return; picked.clear(); for (const r of done.slice(0, 2)) picked.add(r.id); };
   tick();
   // the feeds read: the chart's runs, and on LAN every held finished run too (its own flag says whether it stays held)
-  const toLoad = () => [...done.slice(0, CHART_RUNS), ...(perRun(ctx) ? runs.filter((r) => r.state === HELD && FINISHED.includes(r.was)) : [])];
-  let gone = false, last = '';
+  // NEXT 201 b (S2): a picked run past the chart's twelve is read again too (it was read when ticked)
+  const toLoad = () => [...done.slice(0, CHART_RUNS), ...(perRun(ctx) ? runs.filter((r) => r.state === HELD && FINISHED.includes(r.was)) : []),
+    ...runs.filter((r) => picked.has(r.id) && FINISHED.includes(r.state === HELD ? r.was : r.state))];
+  let gone = false, last = '', gen = 0;
   const got = (id) => { const v = snaps.get(id); return v && v !== 'failed' ? v : null; };
   const unread = (r) => perRun(ctx) && NOT_READ.includes(r.state) && !got(r.id);   // SAFETY NEXT 178: never its run.json word (NEXT 187: loopback too)
   const checked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null;
@@ -98,10 +105,12 @@ export function mount(host, feed, ctx) {
   async function load(run) {
     if (snaps.has(run.id)) return;
     snaps.set(run.id, null);
+    const g = gen;                                                // NEXT 201: the read's generation (reread() moves it)
     try {
       const f = createFeed({ snapshot: await getJSON(`/api/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(run.id)}/feed`) });
       snaps.set(run.id, { state: f.state, t: ctx.model.totals(f.state), mark: f.meta.stop_unconfirmed === true });   // NEXT 162 b: its stop flag (NEXT 187: loopback too)
     } catch { snaps.set(run.id, 'failed'); }
+    if (g !== gen) { snaps.delete(run.id); if (!gone) load(run); return; }   // NEXT 201: begun before the Stop moved: read it again
     if (gone) return;
     // NEXT 162 b: a read flag holds or frees that run; SAFETY NEXT 187: on loopback a run whose feed carries its marker is held too
     if (perRun(ctx) || snaps.get(run.id)?.mark === true) { compute(); tick(); for (const r of toLoad()) load(r); }
@@ -149,7 +158,9 @@ export function mount(host, feed, ctx) {
     if (r.state === HELD) return r.hold === 'failed' ? '<b class="hi-end">Stop not confirmed</b> <span class="hi-why">· it may still be running</span>'
       : r.hold === 'stopping' ? '<b class="hi-end">Stopping…</b> <span class="hi-why">· not confirmed yet</span>'
       : checkingEnd();                                  // r5 + r7: Checking… · the checking set's why
-    if (unread(r)) return `<b class="hi-end">${esc(NOT_READ_WORD)}</b>`;   // SAFETY NEXT 178
+    // NEXT 188 N2: a row whose read is on its way says Checking… (it changes once read), not "Not read", which then flickered to
+    // its word at first paint; a row never read or whose read failed says Not read. Both hold the end word back (SAFETY NEXT 178)
+    if (unread(r)) return `<b class="hi-end">${esc(snaps.get(r.id) === null ? CHECKING : NOT_READ_WORD)}</b>`;   // SAFETY NEXT 178
     const word = esc(END[r.state] || r.state);
     if (r.state === 'done') return word;
     const st = s ? s.state.stages || [] : [], k = st.filter((x) => x.state === 'done').length;
@@ -162,7 +173,7 @@ export function mount(host, feed, ctx) {
     const row = (r) => {
       const s = got(r.id), live = LIVE.includes(r.state), fin = FINISHED.includes(r.state), ok = checked(s);
       const cell = (n) => (n == null ? dash : `<td class="num">${fmt(n)}</td>`);
-      const took = s && fin ? tookOf(r.started, s.state.run?.finished) : null;
+      const took = s && fin ? ctx.model.tookWords(r.started, s.state.run?.finished) : '';   // demo walk B13: one formatter, as Home and Reports
       return `<tr${live ? ' class="hi-running"' : ''}><td>${fin ? `<input type="checkbox" data-pick="${esc(r.id)}" aria-label="Compare the scan of ${esc(fmtTime(r.started))}" ${picked.has(r.id) ? 'checked' : ''}>` : ''}</td>
         <td>${esc(fmtTime(r.started))}</td><td>${ended(r, s)}</td>
         ${live || !s ? `${dash}${dash}${dash}${dash}` : `${cell(s.t.devices)}${ok ? cell(s.t.matches) : dash}${ok ? cell(s.t.kev) : dash}<td class="num took">${took ? esc(took) : '<span class="muted">—</span>'}</td>`}
@@ -191,6 +202,7 @@ export function mount(host, feed, ctx) {
   // no longer found or still open (by device and CVE), only when both scans checked for known vulnerabilities (pen-notes 10:44)
   function compare() {
     if (!slotRead(ctx)) return `<p class="steel">${esc(CHECKING)}</p>`;   // r5: the compare waits for the first read
+    if (runs.some((r) => picked.has(r.id) && r.hold === 'checking')) return '<p class="quiet">Reading the two scans…</p>';   // NEXT 201 b: a pick being read again
     const ids = done.filter((r) => picked.has(r.id)).map((r) => r.id).reverse();
     const first = done.length < 2 ? '<p class="quiet">A compare needs two finished scans of this network; the first one becomes the start of this page.</p>' : '';
     if (ids.length !== 2) return `<p class="steel">Tick two finished scans in the list to compare them.</p>${first}`;
@@ -240,6 +252,7 @@ export function mount(host, feed, ctx) {
   }
   const onChange = (e) => {
     const box = e.target.closest('[data-pick]'); if (!box) return;
+    byHand = true;                                                                     // NEXT S1: the default ticks stop here
     const run = done.find((r) => r.id === box.dataset.pick); if (run) load(run);      // a scan past the chart's twelve is read when ticked
     if (box.checked) { picked.add(box.dataset.pick); while (picked.size > 2) picked.delete([...picked].find((id) => id !== box.dataset.pick)); } else picked.delete(box.dataset.pick);
     render();
@@ -248,7 +261,14 @@ export function mount(host, feed, ctx) {
   // the Stop's lines change after this page is drawn (a stop fails, or is confirmed): read the run list again, then draw
   const box = document.querySelector('.ui-stop');
   let sig = holdSig();
-  const redo = () => { if (gone || holdSig() === sig) return; sig = holdSig(); compute(); tick(); for (const r of toLoad()) load(r); render(); };
+  // SAFETY NEXT 201: when the Stop's signal moves (a stop fails, goes out or clears; the slot's own answer), every run this page
+  // read with no marker is read again: a marker can land after this page read that run (a failed stop of the console's run), and
+  // an open page never read it again. Until the new read lands the run is unread, so held per run ('checking' / "Not read"),
+  // never its end word; a read already on its way when the signal moved is read again too (gen). Holds only show sooner.
+  const stopSig = () => `${stopFailed()}|${stopping()}|${failedRun(ctx)}`;   // NEXT 201 edge: a second failed stop (another run) moves it too
+  let lastStop = stopSig();
+  const reread = () => { if (stopSig() === lastStop) return; lastStop = stopSig(); gen += 1; for (const [id, v] of [...snaps]) if (v && (v === 'failed' || v.mark !== true)) snaps.delete(id); };
+  const redo = () => { if (gone || holdSig() === sig) return; sig = holdSig(); reread(); compute(); tick(); for (const r of toLoad()) load(r); render(); };
   const slot = readSlot(ctx, redo);                               // the manager's slot changed: the same re-read
   const obs = box ? new MutationObserver(() => { if (gone || holdSig() === sig) return; slot.again(); redo(); }) : null;
   obs?.observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
