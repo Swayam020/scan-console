@@ -429,7 +429,8 @@ let covDrawn = '';                                    // T07d (T07c NIT-2): the 
 function coverageHTML() {
   // SAFETY T07c (ui-2's T08b read SHOULD-1): while the Stop says it did not confirm, the run's "stopped" note takes the bar's words;
   // while it says stopping, the note is left out (the feed's run word can lead the tools' own end)
-  const unconfirmed = stopFailed(), halting = !unconfirmed && stopping();
+  // branch review uip-map NIT-2 (pen 29 Nov): nor before the first slot read (Checking…): the read may yet say the stop did not confirm
+  const unconfirmed = stopFailed(), halting = !unconfirmed && (stopping() || !slotRead({ lan: LAN }));
   const s = feed.state, notes = s.notes.filter((n) => !(halting && n.kind === 'stopped'));
   // T07c (pen 18:5x, item b): nor an area's raw stage reason ("killed by console"): only the area and its word, beside the bar's words
   const bare = (n) => { const why = (unconfirmed || halting) && n.area ? (typeof n.why === 'string' ? n.why : s.coverage?.[n.area]?.reason) : null;   // ui-3's n.why: the reason notes() appended
