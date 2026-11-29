@@ -25,10 +25,11 @@ const V3 = /^CVSS:3\.[01]\//;
 export function vectorWords(vec) {
   if (typeof vec !== 'string' || !V3.test(vec)) return null;
   const m = Object.fromEntries(vec.split('/').slice(1).map((x) => x.split(':')));
-  const reach = { N: 'reachable over the network', A: 'reachable from the same network segment', L: 'needs access to the device itself', P: 'needs physical access' }[m.AV];
-  const login = { N: 'no login needed', L: 'needs a user login', H: 'needs an admin login' }[m.PR];
+  const pick = (o, k) => (Object.hasOwn(o, k) ? o[k] : undefined);   // review 0456ef20 NIT 3: no prototype member
+  const reach = pick({ N: 'reachable over the network', A: 'reachable from the same network segment', L: 'needs local access to the device', P: 'needs physical access' }, m.AV);
+  const login = pick({ N: 'no login needed', L: 'needs a user login', H: 'needs an admin login' }, m.PR);
   if (!reach || !login) return null;
-  const hit = [{ H: 'read data', L: 'read some data' }[m.C], { H: 'change data', L: 'change some data' }[m.I], { H: 'stop the service', L: 'slow the service' }[m.A]].filter(Boolean);
+  const hit = [pick({ H: 'read data', L: 'read some data' }, m.C), pick({ H: 'change data', L: 'change some data' }, m.I), pick({ H: 'stop the service', L: 'slow or partly disrupt the service' }, m.A)].filter(Boolean);
   const can = hit.length ? hit.length === 1 ? hit[0] : `${hit.slice(0, -1).join(', ')} and ${hit[hit.length - 1]}` : null;
   return `${reach}, ${login}${m.UI === 'R' ? ', a user must take an action' : ''}${m.AC === 'H' ? ', hard to pull off' : ''}${can ? `; can ${can}` : ''}`;
 }

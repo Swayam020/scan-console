@@ -31,7 +31,7 @@ def test_vector_words_say_reach_login_action_and_effect_and_refuse_anything_else
       m.vectorWords('CVSS:3.1/AV:A/AC:L/PR:H/UI:N/S:C/C:N/I:N/A:N'), m.vectorWords('AV:N/AC:L/Au:N/C:P/I:P/A:P'), m.vectorWords('CVSS:3.1/AV:X/PR:N'),
       m.vectorWords(null)]""")
     assert got[0] == "reachable over the network, no login needed; can read data, change data and stop the service"
-    assert got[1] == "needs access to the device itself, needs a user login, a user must take an action, hard to pull off; can change some data"
+    assert got[1] == "needs local access to the device, needs a user login, a user must take an action, hard to pull off; can change some data"
     assert got[2] == "reachable from the same network segment, needs an admin login"
     assert got[3:] == [None, None, None]                         # CVSS 2 and junk: no words (the title falls back to the level)
 
@@ -59,6 +59,10 @@ def test_the_panel_says_what_to_do_with_the_facts_it_has_and_keeps_the_nvd_text_
     frame = (UI / "frame.js").read_text()
     assert "${fixed ? `${fixed} or later, the first fixed version in NVD` : \"a version that fixes this CVE; the maker's security notice names it\"}" in frame
     assert "out.push(`Install the distribution's security update for ${name(sure)} on ${devs(sure)}, then re-scan.`);" in frame
+    # review 0456ef20 MUST 1: a confirmed row with no fix released is never told to install an update
+    assert "sure = conf1.filter((r) => r.status !== NOFIX), nofix = conf1.filter((r) => r.status === NOFIX)" in frame
+    assert "out.push(`The distribution has not released a fix for ${name(nofix)} on ${devs(nofix)} yet:" in frame
+    assert "const NOFIX = 'vulnerable, no fix released'" in frame
     assert "<h3>Technical description</h3><p class=\"steel cv-nvd\">${esc(clientText(ci.title))}</p>" in frame
     vulns = (UI / "pages" / "vulns.js").read_text()
     assert vulns.count("esc(model.cvePlainTitle(x.id, [...x.names], x.cvss))") == 2 and "esc(ci.title)" not in vulns   # never the NVD prose in the list

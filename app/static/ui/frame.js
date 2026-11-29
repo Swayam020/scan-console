@@ -16,7 +16,7 @@ import { mirrorScan } from './scanmirror.js';   // SAFETY item 4: the empty view
 import { PLANNED, tagHTML as plannedTag } from './pages/planned.js';
 import { readSlot, feedEndedBy, shownRunBy, stoppedHere, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, CHECKING } from './pages/unconfirmed.js';   // SAFETY T07d: the manager's slot (LAN never reads it)
 const PRODUCT = 'SecureWatch Scan';   // Swayam 29 Nov: the visible name, UI only for now (no package/CLI rename)
-const { esc, LEVELS, LEVEL_LABEL, LEVEL_RANK, levelOf, honesty, deviceLevel, deviceMark, deviceStatus, hasKev, totals, nameOf, cveInfo, CLASSES, levelCounts, clientPhase, clientText, classOf, roleLabel, fixFor, fixTarget, figure, levelClass, portText } = model;
+const { esc, LEVELS, LEVEL_LABEL, LEVEL_RANK, levelOf, honesty, deviceLevel, deviceMark, deviceStatus, hasKev, totals, nameOf, cveInfo, CLASSES, levelCounts, clientPhase, clientText, classOf, roleLabel, fixTarget, figure, levelClass, portText } = model;
 
 const $ = (s, el = document) => el.querySelector(s);
 const fmt = (n) => (n == null ? '—' : Number(n).toLocaleString('en-IN'));
@@ -451,9 +451,12 @@ function cveFixLines(id, firm) {
   const devs = (rs) => { const ns = uniq(rs.map((r) => { const v = feed.device(r.device); return v ? nameOf(v) : r.device; })); return `${ns.slice(0, 3).join(', ')}${ns.length > 3 ? ` and ${ns.length - 3} more` : ''}`; };
   const name = (rs) => uniq(rs.map((r) => { const p = portIn(r); return p ? model.productName(p) : ''; })).join(' and ') || 'the affected software';
   const seen = (rs) => uniq(rs.map((r) => String(portIn(r)?.version || '').trim().split(/\s+/)[0]));
-  const likely = firm.filter((r) => model.tierOf(r) !== 'confirmed'), sure = firm.filter((r) => model.tierOf(r) === 'confirmed'), out = [];
+  // review 0456ef20 MUST 1: a confirmed row whose status says no fix is released yet is never told to install an update
+  const NOFIX = 'vulnerable, no fix released', conf1 = firm.filter((r) => model.tierOf(r) === 'confirmed');
+  const likely = firm.filter((r) => model.tierOf(r) !== 'confirmed'), sure = conf1.filter((r) => r.status !== NOFIX), nofix = conf1.filter((r) => r.status === NOFIX), out = [];
   if (likely.length) out.push(`Upgrade ${name(likely)} on ${devs(likely)}${seen(likely).length ? ` (version seen: ${seen(likely).join(', ')})` : ''} to ${fixed ? `${fixed} or later, the first fixed version in NVD` : "a version that fixes this CVE; the maker's security notice names it"}.`);
   if (sure.length) out.push(`Install the distribution's security update for ${name(sure)} on ${devs(sure)}, then re-scan.`);
+  if (nofix.length) out.push(`The distribution has not released a fix for ${name(nofix)} on ${devs(nofix)} yet: watch its security notices, and limit who can reach the service until a fix is out.`);
   return out;
 }
 function openCve(id) {
