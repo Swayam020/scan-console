@@ -504,7 +504,7 @@ def test_r4_still_dots_and_longer_timeouts():
 def test_r4_a_possible_only_drawer_has_its_own_advice_and_heading():
     frame = (UI / "frame.js").read_text()
     assert "Check the installed package against the distribution's security notice. Update it only if the notice says it is not yet patched." in frame
-    assert "`Devices where this may apply (${nDev(possible)})`" in frame and "firm.length ? esc(fixFor(" in frame
+    assert "`Devices where this may apply (${nDev(possible)})`" in frame and "${firm.length ? cveFixLines(id, firm).map(" in frame   # note 2: the fix line names product, version, devices
 
 
 # -- fix round 5 ----------------------------------------------------------------------------------------------
@@ -712,7 +712,7 @@ def test_5d_f3_ports_are_numbers_in_html():
     for f in _ui_files(".js"):
         assert not re.findall(r"\$\{[\w.?]*\.port\}", f.read_text()), f
     assert (UI / "frame.js").read_text().count("${portText(p.port)}") == 3
-    assert (UI / "frame.js").read_text().count("${portText(r.port)}") == 3   # + a fragile device's CVE rows (frame.js fragileCves)
+    assert (UI / "frame.js").read_text().count("${portText(r.port)}") == 4   # + a fragile device's CVE rows (fragileCves) + the CVE panel's device rows (note 2)
     assert (UI / "pages" / "changes.js").read_text().count("${portText(p.port)}") == 2
 
 

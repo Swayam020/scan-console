@@ -42,6 +42,7 @@ from scanengine.authority import FREE_RUN_MAX
 from scanengine.auditlog import audit_files
 from scanengine.engagement import EngagementError, load_engagement
 from scanengine.report import is_plain_file
+from scanengine.vulnkb.match_banner import parse_cpe
 from scanengine.report_vulns import addr_key, vuln_totals, vulns_context
 from scanengine.rules import SEVERITIES
 from scanengine.run import StageState
@@ -383,22 +384,61 @@ def audit_lines(site_dir: Path, run_id: str, memo: FileMemo) -> list[dict]:
 
 # -- vulnerability titles (spec §5.4, m2) -----------------------------------------------------------
 _KB_LOCK = threading.Lock()
-_KB: dict = {"key": None, "titles": {}}
+_KB: dict = {"key": None, "titles": {}, "facts": {}}
+# ui-plain (Swayam 29 Nov, pen's conditions): public NVD facts the Vulnerabilities page builds its plain title and fix line
+# from, keyed by the CVE id the row already carries; each validated or dropped. Vector: CVSS 3.x only. Fixed: a short version.
+# review 0456ef20 MUST 3: the strict base order, then linear optional extras (no overlapping alternatives: no backtracking blow-up)
+CVSS3_VECTOR = re.compile(r"CVSS:3\.[01]/AV:[NALP]/AC:[LH]/PR:[NLH]/UI:[NR]/S:[UC]/C:[HLN]/I:[HLN]/A:[HLN](?:/[A-Z]{1,3}:[A-Z])*")
+VECTOR_MAX = 200
+KB_FACT_KEYS = ("vector", "fixed")
+FIXED_VERSION = re.compile(r"[0-9][0-9A-Za-z._+~-]{0,23}")
+
+
+def _first_fixed(matches) -> str | None:
+    """The first fixed version, only when the CVE's vulnerable NVD application rows are all one product (vendor + product, as the
+    engine's own parse_cpe reads them), each a range (version '*', update '' or '-'; never a listed single version such as 9.3p1
+    or an update-qualified range) ending at one version_end_excluding. Anything else: None. Never a guess.
+    Vulnerable 'o'/'h' rows are left out because every vulnerability row the console shows comes from a banner hit on an
+    application CPE (scanengine/vulns.py builds services with cpe=None; match_banner.application_cpe): the ranged 'a' product is
+    the one the device's banner matched (review 0456ef20 SHOULD 1). If a layer ever matches OS CPEs, revisit this."""
+    apps = []
+    for m in matches:                                                # `matches` may be a one-pass iterator
+        c = parse_cpe(str(m.criteria)) if m.vulnerable else None
+        if c is not None and c.part == "a":
+            apps.append((c, m))
+    if not apps or len({(c.vendor, c.product) for c, _ in apps}) != 1:
+        return None
+    if any(c.version != "" or c.update not in ("", "-") for c, _ in apps):
+        return None
+    ends = {(m.version_end_excluding, m.version_end_including) for _, m in apps}
+    if len(ends) != 1:
+        return None
+    end, incl = next(iter(ends))
+    return end if incl is None and isinstance(end, str) and FIXED_VERSION.fullmatch(end) else None
+
+
+def kb_facts(cves: set[str]) -> dict[str, dict]:
+    """CVE id -> {"vector", "fixed"} (each only when present and valid) from the same KB and memo as kb_titles."""
+    return {c: f for c, f in _kb_read(cves)[1].items() if f}
 
 
 def kb_titles(cves: set[str]) -> dict[str, str]:
     """CVE id -> `cves.description` from the knowledge base the console would use (SCAN_VULNKB or
     the default), opened read-only and closed before returning. Memoised on (path, mtime); a CVE
     the KB lacks is simply absent. No KB, or one that cannot be read: {}."""
+    return _kb_read(cves)[0]
+
+
+def _kb_read(cves: set[str]) -> tuple[dict[str, str], dict[str, dict]]:
     path = kb_path()
     try:
         key = (str(path), path.stat().st_mtime_ns)
     except OSError:
-        return {}
+        return {}, {}
     wanted = {c for c in cves if isinstance(c, str)}
     with _KB_LOCK:
         if _KB["key"] != key:
-            _KB["key"], _KB["titles"] = key, {}
+            _KB["key"], _KB["titles"], _KB["facts"] = key, {}, {}
         todo = wanted - _KB["titles"].keys()
         if todo:
             store = None
@@ -408,13 +448,19 @@ def kb_titles(cves: set[str]) -> dict[str, str]:
                     rec = store.get_cve(cve)
                     text = rec.description.strip() if rec is not None and isinstance(
                         rec.description, str) else ""
-                    _KB["titles"][cve] = text or None
-            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
-                return {}
+                    vec = rec.cvss_vector if rec is not None and isinstance(rec.cvss_vector, str) else ""
+                    facts = {"vector": vec} if len(vec) <= VECTOR_MAX and CVSS3_VECTOR.fullmatch(vec) else {}
+                    fixed = _first_fixed(store.iter_cpe_matches_for_cve(cve)) if rec is not None else None
+                    if fixed:
+                        facts["fixed"] = fixed
+                    _KB["titles"][cve], _KB["facts"][cve] = text or None, facts
+            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError):
+                return {}, {}
             finally:
                 if store is not None:
                     store.close()
-        return {c: _KB["titles"][c] for c in wanted if _KB["titles"].get(c)}
+        return ({c: _KB["titles"][c] for c in wanted if _KB["titles"].get(c)},
+                {c: _KB["facts"].get(c) or {} for c in wanted})
 
 
 # -- time -------------------------------------------------------------------------------------------
@@ -750,11 +796,12 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
                 events.append({"t": at(stage), "type": "update", "id": did, "what": what,
                                "port": None, "patch": patch})
     if rows:                                        # only a lookup that ran and read cleanly
-        titles = kb_titles({r.get("cve") for r in rows})
-        for r in rows:
+        titles, facts = _kb_read({r.get("cve") for r in rows})
+        for r in rows:                              # review 0456ef20 MUST 2: vector/fixed come from the KB only, never the row
+            own = {k: v for k, v in r.items() if k not in KB_FACT_KEYS}
             events.append({"t": at("vulns"), "type": "vuln",
-                           "row": {**r, **({"title": titles[r["cve"]]} if r.get("cve") in titles
-                                           else {})}})
+                           "row": {**own, **({"title": titles[r["cve"]]} if r.get("cve") in titles
+                                             else {}), **(facts.get(r.get("cve")) or {})}})
     for f in findings or []:                         # a copy: the memo's own finding keeps what the file says
         events.append({"t": at("analyse"), "type": "finding",
                        "finding": {**f, "severity": _severity(f.get("severity"))}})
@@ -882,7 +929,8 @@ LAN_HTTP = ("port", "url", "status_code", "title", "webserver")
 LAN_TLS_ISSUE = ("port", "id", "kind", "severity", "finding", "cve")
 LAN_SSH = ("port", "fail")
 LAN_WAZUH = ("name", "os", "status", "last_keepalive")
-LAN_ROW = ("device", "port", "cve", "cvss", "kev", "epss", "confidence", "status", "source", "title")
+LAN_ROW = ("device", "port", "cve", "cvss", "kev", "epss", "confidence", "status", "source", "title",
+           "vector", "fixed")   # ui-plain: public NVD facts by CVE id (kb_facts), validated there
 LAN_FINDING = ("rule", "severity", "title", "action", "devices", "agents")
 LAN_FINDING_DEVICE = ("id", "name")
 LAN_FINDING_AGENT = ("id", "name", "ip", "status", "age_days", "scope")

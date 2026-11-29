@@ -53,6 +53,7 @@ export const END_WORDS = {
 };
 /** CVE id -> the row's own `title` (the knowledge base's description), filled from the vuln rows. */
 export const cveTitles = new Map();
+export const cveFacts = new Map();   // ui-plain: the KB's public NVD facts by CVE id (feedview kb_facts: a CVSS 3.x vector, a first fixed version)
 export const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
 const WORD_RAN = ['checked', 'partly checked', 'recorded by an import'];
 
@@ -221,7 +222,7 @@ export function createFeed({ snapshot }) {
         if ('role_provisional' in patch) { v.role_provisional = patch.role_provisional; delete patch.role_provisional; }
         Object.assign(v.record, patch); refresh(v); v.updated_t = t; break;
       }
-      case 'vuln': state.vulns.push({ ...e.row, service: 'lan', t }); if (e.row?.cve && e.row.title) cveTitles.set(e.row.cve, e.row.title); break;
+      case 'vuln': state.vulns.push({ ...e.row, service: 'lan', t }); if (e.row?.cve && e.row.title) cveTitles.set(e.row.cve, e.row.title); if (e.row?.cve && (typeof e.row.vector === 'string' || typeof e.row.fixed === 'string')) cveFacts.set(e.row.cve, { vector: typeof e.row.vector === 'string' ? e.row.vector : null, fixed: typeof e.row.fixed === 'string' ? e.row.fixed : null }); break;
       case 'finding': state.findings.push({ ...e.finding, severity: severityKey(e.finding?.severity), service: 'lan', t }); break;
       case 'diff': state.diff = e.diff; break;
       case 'audit': state.audit.push({ t, stage: e.stage, ...e.line }); break;
@@ -231,7 +232,7 @@ export function createFeed({ snapshot }) {
   }
 
   function rebuild() {                                       // the state at the end of the run, with no events emitted
-    state = blank(); cveTitles.clear();
+    state = blank(); cveTitles.clear(); cveFacts.clear();
     for (const e of events) apply(e);
     for (const [stage, lines] of Object.entries(snap.logs || {})) {      // analyst only: the tail of each stage's log
       const s = state.stages.find((x) => x.name === stage), at = s?.finished_t ?? duration;
