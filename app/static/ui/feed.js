@@ -15,7 +15,7 @@
 //   run, stage (analyst only), sweep, device, update, vuln, finding, diff, audit (analyst only)
 //   '*'      every event above
 // state.totals is the snapshot's totals (P0's one count): the UI never counts vuln rows for a total.
-// state.coverage is the snapshot's per-area words: { word, reason } (the analyst-only `state` key is read in one place only, model.uncheckedWhy, which on LAN matches the failed sentence of feedview.PLAIN_REASON instead).
+// state.coverage is the snapshot's per-area words: { word, reason } (the analyst-only `state` key is read in two places only: model.uncheckedWhy, which on LAN matches the failed sentence of feedview.PLAIN_REASON instead, and Live's step strip, main.js stepStrip, which LAN never shows).
 
 import { SEVERITIES, STAGE_WORDS, SERVICES, AREA_WORDS as AREA_LABELS, tierOf, productText } from './catalog.js';
 export const FILE_WHY = "This step's results could not be read.";   // feedview.PLAIN_REASON['missing'] and ['unreadable'], word for word

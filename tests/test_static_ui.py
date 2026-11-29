@@ -951,7 +951,7 @@ def test_5e2_the_lan_failed_sentence_is_the_one_the_model_matches():
     import sys
     from app import feedview
     assert feedview.PLAIN_REASON["failed"] in (UI / "model.js").read_text()
-    assert "read in one place only, model.uncheckedWhy" in (UI / "feed.js").read_text()
+    assert "read in two places only: model.uncheckedWhy" in (UI / "feed.js").read_text()   # + main.js stepStrip (review 34ca2095 NIT 3)
 
 
 def test_5e2_the_scanner_catches_what_the_reviewer_showed_passing():

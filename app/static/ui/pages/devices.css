@@ -78,5 +78,6 @@
   .pg-devices .t th { white-space: normal; }
 }
 
-/* review 90e14a3e S2: the possible-only legend row, the map's hollow steel square (map.css .mp-k.possible) */
-.pg-devices .sev.possible { color: var(--steel); font-weight: 500; } .pg-devices .sev.possible::before { border-radius: 2.5px; background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
+/* review 90e14a3e S2: the possible-only legend row in steel; review 34ca2095 SHOULD 1: its own shape, a DASHED hollow square, since
+   "Nothing found" here is already the solid-edged hollow square (app.css .sev.none): shape + word, colour third (app.css design 3) */
+.pg-devices .sev.possible { color: var(--steel); font-weight: 500; } .pg-devices .sev.possible::before { box-sizing: border-box; border-radius: 2.5px; background: transparent; box-shadow: none; border: 1.5px dashed currentColor; }

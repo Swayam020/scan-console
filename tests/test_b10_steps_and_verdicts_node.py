@@ -49,7 +49,7 @@ STRIP = r"""
 const [, , src, caseJson] = process.argv;
 const c = JSON.parse(caseJson), out = {};
 const M = { matchingDone: () => false, matchingRan: () => false };
-const st = { name: 'discover', state: c.state, started_t: null, finished_t: null }, s = { step: null, coverage: {} };
+const st = { name: 'discover', state: c.state, started_t: null, finished_t: null }, s = { step: null, coverage: {}, phase: { live: !c.ended } }, area = 'devices';
 const ended = c.ended, unconfirmed = false, checking = false, noResult = false, deadRun = ended && st.state === 'running';
 const dur = () => '0:00';
 const got = eval('(() => {' + src + '\nreturn { word, k }; })()');
@@ -59,7 +59,7 @@ console.log(JSON.stringify(got));
 
 def _strip_src():
     js = (UI / "dash" / "atlas" / "main.js").read_text()
-    i = js.index("      const word = noResult ? 'no result'"); word = js[i:js.index(";\n", i) + 1]
+    i = js.index("      const word = noResult ? "); word = js[i:js.index(";\n", i) + 1]
     j = js.index("      const k = noResult || deadRun"); k = js[j:js.index(";\n", j) + 1]
     return (word + "\n" + k).replace("const word", "var word").replace("const k", "var k")
 
@@ -123,7 +123,7 @@ STRIP2 = r"""
 const [, , src, caseJson] = process.argv;
 const c = JSON.parse(caseJson);
 const M = { matchingDone: () => c.mdone, matchingRan: () => c.mran };
-const st = { name: c.name, state: c.state, started_t: 10, finished_t: 24 }, s = { step: null, coverage: c.coverage };
+const st = { name: c.name, state: c.state, started_t: 10, finished_t: 24 }, s = { step: null, coverage: c.coverage, phase: { live: !c.ended } };
 const ended = c.ended, unconfirmed = false, checking = false, deadRun = ended && st.state === 'running';
 const dur = () => '0:14';
 const got = eval('(() => {' + src + '\nreturn { word, k }; })()');
@@ -146,16 +146,17 @@ OK = {"word": "checked"}
 @needs_node
 @pytest.mark.parametrize("name, state, coverage, ended, mdone, mran, want, k", [
     ("discover", "done", {"devices": GONE}, True, True, True, "no result", "wait"),          # interrupted, no inventory.json
-    ("discover", "done", {"devices": GONE}, False, False, False, "no result", "wait"),       # running, no hosts.json yet
+    ("discover", "done", {"devices": BAD}, False, False, False, "not read yet", "wait"),     # live, a half-written file (NOT_YET): review 34ca2095 S2/NIT 4
+    ("discover", "done", {"devices": BAD}, True, True, True, "no result", "wait"),           # the same once ended
     ("versions", "partial", {"services": BAD}, True, True, True, "no result", "wait"),
     ("wazuh", "done", {"agent": GONE}, True, True, True, "no result", "wait"),
     ("analyse", "done", {"findings": BAD}, True, True, True, "no result", "wait"),
     ("discover", "done", {"devices": OK}, True, True, True, "done in 0:14", "done"),        # its file is there: done
-    ("ports", "done", {"devices": GONE, "ports": OK}, True, True, True, "done in 0:14", "done"),   # only its own area counts
+    ("ports", "done", {"devices": GONE, "ports": OK}, True, True, True, "done in 0:14", "done"),   # the lookup: only its own area counts (not a real state: both rest on inventory.json)
     ("discover", "stopped", {"devices": GONE}, True, True, True, "stopped", "wait"),           # not a done step: its own word
     ("vulns", "done", {"vulns": {"word": "not checked in this scan", "reason": "x"}}, True, True, False, "no result", "wait"),  # the old rule kept
     ("vulns", "done", {"vulns": OK}, True, True, True, "done in 0:14", "done"),
-], ids=["interrupted-no-inventory", "running-no-hosts", "versions-partial-unreadable", "wazuh-missing", "analyse-unreadable",
+], ids=["interrupted-no-inventory", "live-unreadable", "ended-unreadable", "versions-partial-unreadable", "wazuh-missing", "analyse-unreadable",
         "file-there", "other-area-missing", "stopped-own-word", "vulns-rule-kept", "vulns-checked"])
 def test_review_s1_a_step_whose_file_is_missing_reads_no_result_not_done(tmp_path, name, state, coverage, ended, mdone, mran, want, k):
     out = co._node(tmp_path, STRIP2, _strip2_src(), json.dumps({"name": name, "state": state, "coverage": coverage, "ended": ended,
@@ -202,3 +203,6 @@ def test_review_s2_a_possible_only_device_is_never_counted_or_filtered_as_nothin
     assert out["fNone"] == ["192.0.2.1"] and out["fPossible"] == ["192.0.2.2"], out
     js = (UI / "pages" / "devices.js").read_text()
     assert "possible: 'Possible matches: check first'" in js                                   # the map's words (b9 S5)
+    css = (UI / "pages" / "devices.css").read_text()                                            # review 34ca2095 SHOULD 1: its own shape
+    assert ".pg-devices .sev.possible::before { box-sizing: border-box; border-radius: 2.5px; background: transparent; box-shadow: none; border: 1.5px dashed currentColor; }" in css
+    assert "dashed" not in (UI / "css" / "app.css").read_text().split(".sev.none")[1].split("}")[0]   # "Nothing found" keeps its solid edge

@@ -196,7 +196,8 @@ export function mount(el, feed, ctx) {
       // reads ended (the manager's interrupted); such a stage was "working now" for good. Once the run has ended it words as a stopped
       // step does (the same holds), else the band's own word "interrupted" (review 66edb7cf NIT-2), and loses the running bar
       const deadRun = ended && st.state === 'running';
-      const word = noResult ? 'no result' : st.state === 'done' ? (st.started_t != null && st.finished_t != null ? `done in ${dur(st.started_t, st.finished_t)}` : 'done')
+      // review 34ca2095 SHOULD 2: while the run is live an unreadable area may be a half-written file (feedview live_devices NOT_YET): "not read yet"
+      const word = noResult ? (s.phase.live && s.coverage?.[area]?.state === 'unreadable' ? 'not read yet' : 'no result') : st.state === 'done' ? (st.started_t != null && st.finished_t != null ? `done in ${dur(st.started_t, st.finished_t)}` : 'done')
         : deadRun ? (unconfirmed ? STEP_UNCONF : checking ? 'checking…' : 'interrupted')
         : st.state === 'running' ? (s.step ? s.step.replace(/^this step (is )?/, '') : 'working now') : st.state === 'failed' ? 'could not finish' : st.state === 'skipped' ? 'skipped'
           : st.state === 'stopped' ? (unconfirmed ? STEP_UNCONF : checking ? 'checking…' : 'stopped') : st.state === 'partial' ? 'partly done' : ended ? 'not started' : 'waiting';
