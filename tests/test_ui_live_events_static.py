@@ -28,7 +28,7 @@ def test_only_a_drawn_device_is_named_and_every_file_word_is_escaped():
     assert "esc(model.productText(x) || x.name)" in WORDS and "esc(e.server)" in WORDS
     for m in re.finditer(r"\$\{([^{}]+)\}", WORDS):                     # every interpolation: escaped, a number, or our own words
         expr = m.group(1)
-        assert ("esc(" in expr or re.search(r"e\.(port|status|ports\.join|more)|x\.port|more\(|pl\(|who|e\.port != null", expr) or expr in ("w", "n", "x.guess ? 'likely ' : ''")
+        assert ("esc(" in expr or re.search(r"^portText\([ex]\.port\)$|e\.ports\.map\(portText\)|e\.(status|more)|more\(|pl\(|who|e\.port != null", expr) or expr in ("w", "n", "x.guess ? 'likely ' : ''")
                 or expr.startswith("e.status != null")), expr
 
 
@@ -55,7 +55,8 @@ def test_safety_no_event_reads_as_happening_while_a_stop_is_out_or_not_confirmed
 
 def test_nmaps_port_table_name_reads_likely():
     assert "guess: s.guess === true" in FEED
-    assert "${x.guess ? 'likely ' : ''}${esc(model.productText(x) || x.name)} on ${x.port}" in WORDS
+    assert "${x.guess ? 'likely ' : ''}${esc(model.productText(x) || x.name)} on ${portText(x.port)}" in WORDS
+    assert not re.findall(r"\$\{[ex]\.port\}", WORDS)   # 5d f3: a port in HTML is a number (portText)
 
 
 def test_event_words_claim_only_what_the_files_prove():

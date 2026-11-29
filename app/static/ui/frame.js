@@ -696,12 +696,12 @@ let evHeldSeen = null;                                // the Stop hold the list 
 function eventWords(e, v) {
   const who = `<button class="linkish" data-dev="${esc(e.device)}">${esc(nameOf(v))}</button>`, pl = (n, w) => (n === 1 ? w : `${w}s`);
   const more = (n) => (n ? ` and ${n} more` : '');
-  if (e.kind === 'ports') return e.ports.length ? `${who}: open ${pl(e.ports.length + e.more, 'port')} ${e.ports.join(', ')}${more(e.more)}` : '';
-  if (e.kind === 'services') return e.services.length ? `${who}: identified ${e.services.map((x) => `${x.guess ? 'likely ' : ''}${esc(model.productText(x) || x.name)} on ${x.port}`).join(', ')}${more(e.more)}` : `${who}: services checked, none named`;
-  if (e.kind === 'web') return `${who}: web page on port ${e.port}${e.status != null ? ` (answer ${e.status})` : ''}${e.server ? ` · ${esc(e.server)}` : ''}`;
-  if (e.kind === 'tls') return `${who}: encryption (TLS) checked on port ${e.port}`;
-  if (e.kind === 'ssh') return `${who}: remote sign-in (SSH) checked on port ${e.port}`;
-  if (e.kind === 'checking') return e.what === 'tls' ? `${who}: checking encryption (TLS)${e.port != null ? ` on port ${e.port}` : ''}` : `${who}: identifying its services`;
+  if (e.kind === 'ports') return e.ports.length ? `${who}: open ${pl(e.ports.length + e.more, 'port')} ${e.ports.map(portText).join(', ')}${more(e.more)}` : '';
+  if (e.kind === 'services') return e.services.length ? `${who}: identified ${e.services.map((x) => `${x.guess ? 'likely ' : ''}${esc(model.productText(x) || x.name)} on ${portText(x.port)}`).join(', ')}${more(e.more)}` : `${who}: services checked, none named`;
+  if (e.kind === 'web') return `${who}: web page on port ${portText(e.port)}${e.status != null ? ` (answer ${e.status})` : ''}${e.server ? ` · ${esc(e.server)}` : ''}`;
+  if (e.kind === 'tls') return `${who}: encryption (TLS) checked on port ${portText(e.port)}`;
+  if (e.kind === 'ssh') return `${who}: remote sign-in (SSH) checked on port ${portText(e.port)}`;
+  if (e.kind === 'checking') return e.what === 'tls' ? `${who}: checking encryption (TLS)${e.port != null ? ` on port ${portText(e.port)}` : ''}` : `${who}: identifying its services`;
   return '';
 }
 function seedFeed() {
