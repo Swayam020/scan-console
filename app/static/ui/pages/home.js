@@ -115,7 +115,9 @@ export function mount(host, feed, ctx) {
   // the match check did not run: Live's card names the findings' level, Home says it is a floor (review 1c5c2763 SHOULD-2, the pen's
   // words: "At least Medium · matches not checked"); with no finding level it stays "Not checked", never "None found"
   // critical-words SHOULD-2 (pen 29 Nov): the card passes checked = false while a Stop hold is on its newest run (tools may still run)
-  function worst(snap, checked = matchesChecked(snap)) {
+  // pen 30 Nov (ui-3's render walk): a held card's worst level says the card's own held words (heldWord), never a floor or "Not checked"
+  function worst(snap, checked = matchesChecked(snap), heldWord = '') {
+    if (heldWord) return `<span class="muted">${esc(heldWord[0].toUpperCase() + heldWord.slice(1))}</span>`;
     const w = markLevel(snap);
     if (w === undefined) return '<span class="muted">Not checked</span>';
     if (!checked) return w ? `<span class="hm-least">At least ${ctx.ui.sevMark(w, LEVEL_WORD[w])} <span class="muted">· matches not checked</span></span>` : '<span class="muted">Not checked</span>';
@@ -268,6 +270,9 @@ export function mount(host, feed, ctx) {
     // slot read ('checking') the card says the head's words (numbers(), lede)
     const kind = kindOf(s, latest);
     const nc = kind === 'checking' ? `not shown while ${CHECKING_WHY}` : kind ? 'not checked yet' : 'not checked in this scan';
+    // pen 30 Nov (render walk, checking-1366-home.png): the card's narrow cells (worst level, "confirmed or likely") take the short
+    // held form; the bar's title keeps the full words
+    const short = kind === 'checking' ? 'not shown yet: still checking' : nc;
     const bar = !ok ? `<span class="hm-bar nc" title="${esc(nc[0].toUpperCase() + nc.slice(1))}"></span>`
       : levels ? `<span class="hm-bar" role="img" aria-label="${esc(levels)}">${LEVELS.filter((l) => Number(by[l]) > 0).map((l) => `<i class="${l}" style="flex-grow:${Number(by[l])}"></i>`).join('')}</span>` : markLevel(snap) === null ? '<span class="hm-bar clean" title="None found"><i></i></span>'
         : '<span class="hm-bar nm" title="No vulnerability matches"></span>';   // review 1c5c2763 SHOULD-1: a finding has a level, so never "None found" here
@@ -280,8 +285,8 @@ export function mount(host, feed, ctx) {
     const now = going ? `<p class="hm-now">${esc(going.stop || 'Scanning now: figures when this scan finishes')}</p>${prior ? `<div class="hm-prev"><p class="hm-prev-h">${latest.state === 'done' ? 'Last finished scan' : 'Last scan'} (before this one)</p>` : ''}` : '';
     return `<section class="hm-card${prior ? ' hm-going' : ''}" data-site="${esc(s.site)}">${now}<div class="hm-card-h"><h3>${name}</h3>${bar}<span class="hm-devs">${num(t.devices)} ${pl(t.devices, 'device', 'devices')}</span></div>
       <div class="hm-nums">
-        <div>${worst(snap, ok)}<small>worst level</small></div>
-        <div>${ok ? num(t.matches) : '<b class="hm-nc">—</b>'}<small>${ok && allNc(t) ? 'likely' : 'confirmed or likely'}${levels ? `<br>${esc(levels)}` : ok ? '' : `<br>${nc}`}</small></div>
+        <div>${worst(snap, ok, kind ? short : '')}<small>worst level</small></div>
+        <div>${ok ? num(t.matches) : '<b class="hm-nc">—</b>'}<small>${ok && allNc(t) ? 'likely' : 'confirmed or likely'}${levels ? `<br>${esc(levels)}` : ok ? '' : `<br>${esc(short)}`}</small></div>
         <div>${ok ? `<b class="${Number(t.kev) > 0 ? 'hm-kev' : ''}">${fmt(t.kev)}</b>` : '<b class="hm-nc">—</b>'}<small>known-exploited (CISA KEV)${ok && pkOf(t) ? `<br><span class="hm-kev">${pkMore(t)}</span>` : ''}</small></div>
       </div>
       <div class="hm-card-f"><span class="quiet">${snap.scope.length ? `${esc(snap.scope.join(' · '))} · ` : ''}${prior ? 'Scan of' : `${held(s, latest) || run.state !== 'done' ? 'Latest scan' : 'Latest finished scan'}`} ${esc(fmtTime(run.started))}${endOf(s, latest, run.state) ? ` · <b class="hm-end">${esc(endOf(s, latest, run.state))}</b>` : ''}${ok && t.notConfirmed ? (t.notConfirmed >= t.matches ? ' · none confirmed' : ` · ${fmt(t.notConfirmed)} of the ${fmt(t.matches)} not confirmed`) : ''}</span>

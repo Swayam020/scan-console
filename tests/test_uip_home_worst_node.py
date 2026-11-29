@@ -17,13 +17,14 @@ globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };
 const model = await import(root + '/model.js');
 const ctx = { model, ui: { sevMark: (l, w) => `<sev ${l}>${w}` } };
 const matchesChecked = (r) => r.checked;
-const worst = new Function('ctx', 'matchesChecked', `${levelsSrc}\n${worstSrc}\nreturn worst;`)(ctx, matchesChecked);   // review NIT-3: home.js's own LEVELS
+const esc = (v) => String(v).replace(/[<>&"']/g, '');   // home.js's ctx.ui.esc (the held word is plain text)
+const worst = new Function('ctx', 'matchesChecked', 'esc', `${levelsSrc}\n${worstSrc}\nreturn worst;`)(ctx, matchesChecked, esc);   // review NIT-3: home.js's own LEVELS
 const dev = (d) => ({ fragile: false, findings: [], vulns: [], ...d });
 const out = {};
 for (const [name, c] of Object.entries(JSON.parse(casesJson))) {
   const devices = c.noMap ? undefined : new Map(c.devices.map((d, i) => [String(i), dev(d)]));
   const snap = { checked: c.checked, t: { byLevel: c.byLevel || {} }, state: { devices } };
-  out[name] = (c.held ? worst(snap, false) : worst(snap)).replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  out[name] = (c.held ? worst(snap, false, c.word || '') : worst(snap)).replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
 }
 console.log(JSON.stringify(out));
 """
@@ -47,6 +48,9 @@ CASES = {
     # reads checked: its tools may still be running, so its card's worst is a floor or "Not checked", never "None found"
     "held_clean": {"checked": True, "held": True, "devices": [{}]},
     "held_finding": {"checked": True, "held": True, "devices": [{"findings": [{"severity": "high"}]}]},
+    # pen 30 Nov (ui-3's render walk): the card passes its held words: the worst cell says them, never a floor or "Not checked"
+    "held_checking": {"checked": True, "held": True, "word": "not shown yet: still checking", "devices": [{"findings": [{"severity": "high"}]}]},
+    "held_stop": {"checked": True, "held": True, "word": "not checked yet", "devices": [{}]},
 }
 
 
@@ -59,7 +63,7 @@ def test_home_worst_level_is_each_devices_mark_findings_included(tmp_path):
     shutil.copytree(UI, root, ignore=shutil.ignore_patterns("*.css", "*.woff2", "*.png", "*.svg", "*.html", "fonts"))
     (root / "package.json").write_text('{"type":"module"}')
     home = (UI / "pages" / "home.js").read_text()
-    i, j = home.index("  const markLevel = (snap) => {"), home.index("  function worst(snap, checked = matchesChecked(snap)) {")
+    i, j = home.index("  const markLevel = (snap) => {"), home.index("  function worst(snap, checked = matchesChecked(snap), heldWord = '') {")
     src = home[i:home.index("\n  }\n", j) + 4].strip()
     levels = "\n".join(ln for ln in home.splitlines() if ln.startswith(("const LEVELS = ", "const LEVEL_WORD = ")))
     assert levels.count("\n") == 1
@@ -70,7 +74,8 @@ def test_home_worst_level_is_each_devices_mark_findings_included(tmp_path):
     assert out == {"finding_only": "Medium", "finding_over_match": "High", "match_over_finding": "Critical", "info_only": "None found",
                    "not_checked": "At least High · matches not checked", "not_checked_no_finding": "Not checked",
                    "no_devices": "None found", "no_devices_map": "Not checked", "unscored_match_only": "None found",
-                   "held_clean": "Not checked", "held_finding": "At least High · matches not checked"}, out
+                   "held_clean": "Not checked", "held_finding": "At least High · matches not checked",
+                   "held_checking": "Not shown yet: still checking", "held_stop": "Not checked yet"}, out
 
 
 TOOK = r"""
@@ -114,8 +119,9 @@ def test_should2_a_held_cards_matches_read_not_checked_never_none_found():
     home = (UI / "pages" / "home.js").read_text()
     card = home[home.index("  function card(s) {"):home.index("\n  }\n", home.index("  function card(s) {"))]
     assert "const t = snap.t, by = t.byLevel || {}, ok = !held(s, latest) && matchesChecked(snap), run = snap.state.run || {};" in card
-    assert "<div>${worst(snap, ok)}<small>worst level</small></div>" in card
-    assert "function worst(snap, checked = matchesChecked(snap)) {" in home and "if (!checked) return w ?" in home
+    # pen 30 Nov (render walk): a held card passes its short held words, which the worst cell says first
+    assert "<div>${worst(snap, ok, kind ? short : '')}<small>worst level</small></div>" in card
+    assert "function worst(snap, checked = matchesChecked(snap), heldWord = '') {" in home and "if (!checked) return w ?" in home
 
 
 def test_spark_held_a_held_run_is_no_point_on_the_trend_and_not_called_finished():
