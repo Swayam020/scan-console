@@ -87,10 +87,11 @@ def test_v2_css_a_missing_run_id_or_org_is_left_out_never_none():
 def test_v2_css_carries_no_comment_and_no_path_into_the_page(monkeypatch):
     """ui-2's catch (29 Nov): a CSS comment is printed into every report.html / annex.html; the template's comments are
     Jinja comments, so the page carries none, and no machine path."""
-    for full in (False, True):
-        monkeypatch.setattr(report, "V2_THEME_FULL", full)
-        css = report.v2_css(META, Theme(name="navy", logo=None))
-        assert "/*" not in css and "/data/" not in css and "report-design" not in css, full
+    for name in ("navy", "midgrey-teal"):                     # both shipped themes (step-2 re-read NIT)
+        for full in (False, True):
+            monkeypatch.setattr(report, "V2_THEME_FULL", full)
+            css = report.v2_css(META, Theme(name=name, logo=None))
+            assert "/*" not in css and "/data/" not in css and "report-design" not in css, (name, full)
 
 
 def test_v2_theme_band_colour_is_opaque_hex_only(tmp_path, monkeypatch):
