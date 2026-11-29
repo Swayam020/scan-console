@@ -1,7 +1,7 @@
 """The Fix-first plan for the report (NEXT 168, plan sections 1 and 8 C2): a line-for-line port of the console's ONE plan,
 app/static/ui/pages/plan.js `buildPlan`, plus the reach count fix.js `planData` draws its headline from. The console and the
 report must rank the same fixes in the same order, so tests/test_report_plan_parity_node.py runs the real chain (feedview
-snapshot, feed.js, model.js, plan.js, fix.js) in node on one fixture run and compares it with this module, item by item.
+snapshot, feed.js, model.js, plan.js, fix.js) in node on fixture runs and compares it with this module, item by item.
 
 Order (Swayam 24 Nov: "Confirmed first"): 1 confirmed known-exploited, 2 confirmed critical/high, 3 not-confirmed
 known-exploited, 4 the rest, by level. Ties: level, then confirmed before not confirmed, then devices reached.
@@ -20,7 +20,8 @@ from scanengine.rules import SEVERITIES
 LEVEL_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "unknown": 0, "info": 0, "none": -1}
 FIX_LINE = "Update the affected product to a version that fixes this CVE."   # model.js FIX_LINE
 REACH_CAP = 6                                                                # fix.js: items.slice(0, 6)
-GENERATED = re.compile(r"auto_generated|_certificate$|^localhost(\.|$)|^(default|self-signed)\b", re.I)   # model.js
+# model.js GENERATED; JS `$` is the string's end (\Z here) and JS `\b` is ASCII (re.ASCII)
+GENERATED = re.compile(r"auto_generated|_certificate\Z|^localhost(\.|\Z)|^(default|self-signed)\b", re.I | re.ASCII)
 BANNER = re.compile(r"banner", re.I)
 KEV = re.compile(r"kev", re.I)
 
@@ -53,8 +54,10 @@ def name_of(rec: dict) -> str:
     tls = names.get("tls") if isinstance(names.get("tls"), list) else []
     best = names.get("netbios") or names.get("rdp") or (tls[0] if tls else "") or ""
     ip = rec.get("id")
-    label = best or ip
-    if label and label != ip and not GENERATED.search(str(label)) and len(str(label)) <= 40:
+    label = best or ip                                    # JS: (rec.names?.tls || [])[0] of a string is its first letter
+    if isinstance(names.get("tls"), str) and not (names.get("netbios") or names.get("rdp")):
+        label = names["tls"][:1] or ip
+    if label and label != ip and not GENERATED.search(str(label)) and len(str(label).encode("utf-16-le")) // 2 <= 40:   # JS length
         return label
     return ip
 
@@ -95,13 +98,68 @@ class Plan:
         return {"steps": steps, "all": len(everyone)}
 
 
+def _js(value) -> str:
+    """String(value) as JS gives it, for the keys and words the plan builds from engine values."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _text(value) -> str:
+    """model.js clientText's identity: String(s ?? '')."""
+    return "" if value is None else _js(value)
+
+
+def plan_inputs(run_state: str, stage_states: dict, devices, rows, rows_ok: bool) -> tuple[list, list]:
+    """What the console's plan sees of a run, from its files, with feedview's own gates (app/feedview.py snapshot):
+    - a device is a dict with a string id; its ports are the dict entries of its port list;
+    - a port's service/product/version and the device's names reach the plan only when the host is not fragile and the
+      versions step is shown (finished done/partial, or the run records no stages / is an import); otherwise a port is
+      its number and protocol only (the ports step shown), or nothing;
+    - vulnerability rows reach it only when the vulns step is missing or done/partial AND the vulnerability context gave
+      totals (`rows_ok`, the caller's vulns_context answer); else none: no CVE fix the console does not show.
+    `stage_states` maps a stage name to its state word."""
+    def shown(stage):
+        st = stage_states.get(stage)
+        if st is None:
+            return run_state == "imported" or not stage_states
+        return st in ("done", "partial")
+    out = []
+    for d in devices or []:
+        if not isinstance(d, dict) or not isinstance(d.get("id"), str):
+            continue
+        ports = [p for p in d.get("ports") or [] if isinstance(p, dict)]
+        fragile = d.get("fragile") is True
+        view = {"id": d["id"], "fragile": fragile, "names": None, "ports": []}
+        if not fragile and ports and shown("versions"):
+            view["ports"] = [{k: p.get(k) for k in ("port", "proto", "service", "product", "version")} for p in ports]
+            view["names"] = d.get("names")
+        elif ports and shown("ports"):
+            view["ports"] = [{"port": p.get("port"), "proto": p.get("proto")} for p in ports]
+        out.append(view)
+    vstate = stage_states.get("vulns")
+    ran = vstate is None or vstate in ("done", "partial")
+    shown_rows = [r for r in rows if isinstance(r, dict)] if (ran and rows_ok and isinstance(rows, list)) else []
+    return out, shown_rows
+
+
 def _severity(value) -> str:
     """feedview._severity then feed.js severityKey: one of the engine's severities, else 'unknown' (never dropped)."""
     return value if isinstance(value, str) and value in SEVERITIES else "unknown"
 
 
+def _same(a, b) -> bool:
+    """JS ===: a bool is never a number."""
+    return type(a) is type(b) and a == b if isinstance(a, bool) or isinstance(b, bool) else a == b
+
+
 def build_plan(devices: list, findings: list, rows: list) -> Plan:
-    """plan.js buildPlan over the run's inventory, findings and vulnerability rows (the headline rows: confirmed + likely)."""
+    """plan.js buildPlan over the plan's view of the run (`plan_inputs`: devices and rows as the console sees them) and the
+    findings. Rows are filtered to the headline rows (confirmed + likely) here, as feed.js does."""
     by_id = {d.get("id"): d for d in devices or [] if isinstance(d, dict)}
     by_key: dict[str, Item] = {}
     info: dict[str, Item] = {}
@@ -109,11 +167,13 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
         if not isinstance(f, dict):
             continue
         sev = _severity(f.get("severity"))
-        key = f"f:{f.get('rule') or f.get('title')}"
+        key = f"f:{_js(f.get('rule') or f.get('title'))}"
         tgt = info if sev == "info" else by_key
-        it = tgt.get(key) or Item(key=key, kind="finding", level=sev, sure=True, kev=bool(KEV.search(f.get("rule") or "")),
-                                  title=str(f.get("title") or ""), text=str(f.get("action") or ""))
+        it = tgt.get(key) or Item(key=key, kind="finding", level=sev, sure=True,
+                                  kev=bool(KEV.search(_js(f.get("rule")) if f.get("rule") else "")),
+                                  title=_text(f.get("title")), text=_text(f.get("action")))
         for d in f.get("devices") or []:
+            d = d if isinstance(d, dict) else {}                    # JS reads d.id of a non-object as undefined
             dv = by_id.get(d.get("id"))
             it.devs[d.get("id")] = name_of(dv) if dv else (d.get("name") or d.get("id"))
         tgt[key] = it
@@ -123,8 +183,8 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
         v = by_id.get(r.get("device"))
         if v is None:
             continue
-        p = next((x for x in v.get("ports") or [] if x.get("port") == r.get("port")), None)
-        prod = (" ".join(str(x) for x in (p.get("product"), p.get("version")) if x) or p.get("service") or "") if p else ""
+        p = next((x for x in v.get("ports") or [] if _same(x.get("port"), r.get("port"))), None)
+        prod = (" ".join(_js(x) for x in (p.get("product"), p.get("version")) if x) or p.get("service") or "") if p else ""
         key = f"v:{prod or 'the affected software'}"
         lv = level_of(r.get("cvss"))
         it = by_key.get(key) or Item(key=key, kind="vuln", level="unknown", sure=False, kev=False, title="", text=FIX_LINE)

@@ -1,6 +1,6 @@
 """NEXT 168 (plan section 8 C2): the report's Fix-first plan (scanengine/report_plan.py) is the console's plan, item by item.
 
-The real chain runs in node: feedview's snapshot of a fixture run (tests/ui_fixture.py: documentation ranges, made-up names) ->
+The real chain runs in node: feedview's snapshot of fixture runs (tests/ui_fixture.py: documentation ranges, made-up names) ->
 the real feed.js createFeed -> the real plan.js buildPlan with the real model.js -> the real fix.js planData (the reach the
 headline reads). Python builds its plan from the same run's own files. Order, keys, kinds, levels, known-exploited, confirmed,
 devices, CVEs, titles and the reach steps must agree, and "open problems" is the plan's length on both sides (home.js)."""
@@ -15,7 +15,7 @@ from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 from app.feedview import FileMemo, snapshot
 from app.manager import ScanManager
-from scanengine import report_plan, vulns
+from scanengine import report, report_plan, report_vulns, vulns
 
 UI = Path(__file__).resolve().parent.parent / "app" / "static" / "ui"
 FILES = ("feed.js", "model.js", "catalog.js", "pages/plan.js", "pages/fix.js", "pages/unconfirmed.js", "pages/where.js")
@@ -59,11 +59,32 @@ def _node_plan(tmp_path, snap):
 
 
 def _py_plan(run_dir):
+    """The report's side, as build_context reads the run: run.json's stages, the inventory, the findings, the rows, and the
+    vulnerability context's answer, through report_plan.plan_inputs (feedview's gates)."""
+    run = report._run_state(run_dir)
     devices = json.loads((run_dir / "inventory.json").read_text())
     fdata = json.loads((run_dir / "findings.json").read_text())
     rows = vulns.load_vulns(run_dir)
-    rows = rows if isinstance(rows, list) else []
-    return report_plan.build_plan(devices, fdata.get("findings") if isinstance(fdata, dict) else fdata, rows)
+    try:
+        vctx = report_vulns.vulns_context(rows, devices, run.stages.get("vulns"),
+                                          (vulns.load_kb_as_of(run_dir) or {}).get("line"), vulns.load_ruled_out(run_dir))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        vctx = None
+    view, shown_rows = report_plan.plan_inputs(run.state, {k: s.state for k, s in run.stages.items()}, devices, rows,
+                                               bool(vctx) and isinstance(vctx.get("totals"), dict))
+    return report_plan.build_plan(view, fdata.get("findings") if isinstance(fdata, dict) else fdata, shown_rows)
+
+
+def _edit(run_dir, name, fn):
+    data = json.loads((run_dir / name).read_text())
+    fn(data)
+    (run_dir / name).write_text(json.dumps(data))
+
+
+def _stage(state, stage):
+    def fn(run):
+        run["stages"][stage]["state"] = state
+    return fn
 
 
 def _widen(run_dir):
@@ -73,6 +94,8 @@ def _widen(run_dir):
     inv = json.loads((run_dir / "inventory.json").read_text())
     next(d for d in inv if d["id"] == "192.0.2.21")["ports"].append(
         {"port": 8081, "proto": "tcp", "service": "http-proxy", "product": "", "version": "", "cpes": []})
+    next(d for d in inv if d["id"] == "192.0.2.20")["names"] = {"netbios": None, "rdp": None, "tls": ["localhost.example"]}
+    next(d for d in inv if d["id"] == "192.0.2.110")["names"] = {"netbios": "N" * 41, "rdp": None, "tls": []}
     (run_dir / "inventory.json").write_text(json.dumps(inv))
     fdata = json.loads((run_dir / "findings.json").read_text())
     fl = fdata["findings"] if isinstance(fdata, dict) else fdata
@@ -86,6 +109,7 @@ def _widen(run_dir):
             "devices": [{"id": "192.0.2.200", "name": "sw"}]},
            {"rule": "ghost-host", "severity": "medium", "title": "A device no longer listed", "action": "Check it.",
             "devices": [{"id": "192.0.2.250", "name": "ghost-01"}]},
+           {"title": "A finding with no rule", "severity": "low", "action": "Read it.", "devices": [{"id": "192.0.2.1"}]},
            {"rule": "rdp-nla-off", "severity": "medium", "title": "RDP without NLA", "action": "Require NLA.",
             "devices": [{"id": "192.0.2.10", "name": "DC01"}, {"id": "192.0.2.21", "name": "y"}]}]
     (run_dir / "findings.json").write_text(json.dumps(fdata))
@@ -99,16 +123,37 @@ def _widen(run_dir):
                        {**base, "device": "192.0.2.10", "port": 9999, "cve": "CVE-2026-3003", "cvss": 5.0},
                        {**base, "device": "192.0.2.20", "port": 9999, "cve": "CVE-2026-3003", "cvss": 5.0},
                        {**base, "device": "192.0.2.21", "port": 8080, "cve": "CVE-2026-3004", "cvss": 9.1, "confidence": "distro"},
-                       {**base, "device": "192.0.2.249", "port": 22, "cve": "CVE-2026-3005", "cvss": 9.9}]
+                       {**base, "device": "192.0.2.249", "port": 22, "cve": "CVE-2026-3005", "cvss": 9.9},
+                       # one product, a confirmed MEDIUM row and a likely CRITICAL one: not confirmed at its worst level
+                       {**base, "device": "192.0.2.1", "port": 22, "cve": "CVE-2026-3006", "cvss": 5.5, "confidence": "distro"},
+                       {**base, "device": "192.0.2.1", "port": 22, "cve": "CVE-2026-3007", "cvss": 9.6},
+                       {**base, "device": "192.0.2.1", "port": 22, "cve": "CVE-2026-3008", "cvss": 6.0, "confidence": "distro"},
+                       # confirmed medium, then confirmed critical: confirmed at the worst level it reaches, so sure
+                       {**base, "device": "192.0.2.21", "port": 22, "cve": "CVE-2026-3010", "cvss": 5.1, "confidence": "distro"},
+                       {**base, "device": "192.0.2.21", "port": 22, "cve": "CVE-2026-3011", "cvss": 9.3, "confidence": "distro"}]
     (run_dir / "vulns.json").write_text(json.dumps(vdata))
 
 
 @needs_node
-@pytest.mark.parametrize("kind", ["full", "partial", "stopped_findings", "imported", "wide"])
+@pytest.mark.parametrize("kind", ["full", "partial", "stopped_findings", "imported", "wide", "fragile_row", "versions_failed",
+                                  "vulns_stopped"])
 def test_report_plan_is_the_consoles_plan(tmp_path, kind):
-    run_dir, _site = ui_fixture.plant(tmp_path, "full" if kind == "wide" else kind)
-    if kind == "wide":
+    run_dir, _site = ui_fixture.plant(tmp_path, kind if kind in ui_fixture.KINDS else "full")
+    if kind in ("wide", "fragile_row", "versions_failed"):
         _widen(run_dir)
+    if kind == "fragile_row":           # review M1: a fragile host's service never names its fix (no version probe)
+        def fr(inv):
+            d = next(x for x in inv if x["id"] == ui_fixture.FRAGILE_ID)
+            d["ports"] = [{"port": 80, "proto": "tcp", "service": "http", "product": "", "version": "", "cpes": []}]
+            d["names"] = {"netbios": "PLC-LINE1", "rdp": None, "tls": []}
+        _edit(run_dir, "inventory.json", fr)
+        _edit(run_dir, "vulns.json", lambda v: v["vulns"].append(
+            {"device": ui_fixture.FRAGILE_ID, "port": 80, "cve": "CVE-2026-3009", "cvss": 8.1, "kev": False,
+             "confidence": "authenticated", "status": "vulnerable", "source": "oval"}))
+    if kind == "versions_failed":       # review M1: no product, no name from a versions step that failed
+        _edit(run_dir, "run.json", _stage("failed", "versions"))
+    if kind == "vulns_stopped":         # review M2: a vulns.json beside a stopped vulns step: no CVE fix
+        _edit(run_dir, "run.json", _stage("stopped", "vulns"))
     runs_root = run_dir.parents[1]
     status = ScanManager(runs_root).status(run_dir.parent.name, run_dir.name)
     snap = snapshot(runs_root, run_dir.parent.name, run_dir.name, status, memo=FileMemo(), sites_root=tmp_path / "sites")
@@ -116,7 +161,21 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind):
     py = _py_plan(run_dir)
     if kind == "full":
         assert len(js["items"]) >= 3 and any(i["kind"] == "vuln" for i in js["items"]), js   # the fixture exercises both kinds
+    if kind == "fragile_row":
+        assert "v:the affected software" in [i["key"] for i in js["items"]] and "v:http" not in [i["key"] for i in js["items"]]
+    if kind == "versions_failed":
+        assert not any(k.startswith("v:OpenSSH") for k in (i["key"] for i in js["items"])), js
+    if kind == "vulns_stopped":
+        assert js["items"] and not any(i["kind"] == "vuln" for i in js["items"]), js
     if kind == "wide":
+        names = {n for i in js["items"] for n in i["names"]}
+        assert "192.0.2.20" in names and "192.0.2.110" in names, names       # localhost.* and 41 letters: the address
+        assert any(i["key"] == "f:A finding with no rule" for i in js["items"])
+        ssh = next(i for i in js["items"] if any("CVE-2026-3007" == c for c in i["cves"]))
+        assert ssh["key"] == "v:OpenSSH" and ssh["level"] == "critical" and ssh["sure"] is False, ssh   # not confirmed at its worst
+        old = next(i for i in js["items"] if i["key"] == "v:OpenSSH 7.4")
+        assert old["level"] == "critical" and old["sure"] is True, old
+        # plan.js keys a fix by its product, so one key never holds two products: its "and N more" title cannot occur
         assert len(js["items"]) > report_plan.REACH_CAP and len(js["steps"]) == report_plan.REACH_CAP, js
         assert js["info"] == ["f:ntp-mode6"] and any(i["level"] == "unknown" for i in js["items"]), js
         keys = [i["key"] for i in js["items"]]
