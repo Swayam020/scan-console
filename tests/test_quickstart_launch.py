@@ -496,7 +496,7 @@ def test_fake_quickstart_honours_the_contract(fake):
     assert ran["run_id"] == run_d and ran["run_dir"] == str(fake.runs / site / run_d)
     assert ran["acknowledged"] is not None
     state = json.loads((fake.runs / site / run_d / "run.json").read_text())
-    assert state["state"] == "done" and state["site"] == site and len(state["stages"]) == 2
+    assert state["state"] == "done" and state["site"] == site and len(state["stages"]) == 12
     assert int((fake.runs / site / run_d / "engine.pid").read_text()) == fake.procs[-1].pid
 
     repeat, run_e = fake.call()                                              # a second ask, unchanged
