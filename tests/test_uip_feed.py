@@ -342,7 +342,9 @@ FRAG_HARNESS = r"""
 const [, , src, lan, casesJson] = process.argv;
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const sevMark = (l) => `[${l}]`, levelOf = (c) => (c >= 7 ? 'high' : 'medium'), kevTag = () => '[KEV]';
-const cveInfo = (id) => ({ title: id === 'CVE-2000-0001' ? 'A <b>bad</b> one' : id });
+// hunt 29 Nov: each row's line is frame.js cveLine (the plain title, note 2 item 2), taken from the file with the rows' code
+const model = { cvePlainTitle: (id) => (id === 'CVE-2000-0001' ? 'A <b>bad</b> one' : `Plain ${id}`), productName: (p) => p?.product || '' };
+const portOf = () => undefined;
 const productOf = (v, r) => (r.port === 80 ? '' : r.port === 1 ? '<b>p</b>' : 'ExampleD 1.0'), portText = (p) => String(p);
 const conf = (r) => `<span class="conf">${r.tier || 'Likely'}</span>`;
 const LAN = lan === 'lan';
@@ -362,7 +364,8 @@ def _frag(tmp_path, lan):
         pytest.fail(f"a node was found but does not run:\n{sts.NODE_BROKEN}")
     js = (UI / "frame.js").read_text()
     start = js.index("const FRAGILE_CVE_WHY = ")
-    src = js[start:js.index("\n", js.index("const fragileCves = ", start))]
+    line = js[js.index("const cveLine = "):js.index("\n", js.index("const cveLine = "))]
+    src = line + "\n" + js[start:js.index("\n", js.index("const fragileCves = ", start))]
     harness = tmp_path / "frag.mjs"
     harness.write_text(FRAG_HARNESS)
     path, env = sts.NODE
@@ -385,7 +388,7 @@ def test_fragile_device_cve_rows_are_listed_marked_on_a_fragile_device(tmp_path)
     assert "Confirmed On a fragile device · ExampleD 1.0 on port 22" in t       # SHOULD 2: the row's own confidence word kept
     assert "Likely On a fragile device · port 80" in t                          # NIT: no product, no bare "· on port"
     assert "[high] CVE-2000-0001 CVSS 9.8 of 10 [KEV]" in t and "A &lt;b&gt;bad&lt;/b&gt; one" in out["two"]["html"]
-    assert "[medium] CVE-2000-0002 CVSS 5.0" in t
+    assert "[medium] CVE-2000-0002 CVSS 5.0" in t and "Plain CVE-2000-0002" in t   # hunt 29 Nov: every row has its plain line
     assert out["none"]["html"] == ""                                                        # no rows: no heading
     assert "&lt;i&gt;x&lt;/i&gt;" in out["markup"]["html"] and "<i>" not in out["markup"]["html"]
     assert "&lt;b&gt;p&lt;/b&gt; on port" in out["markup"]["html"] and "<b>p" not in out["markup"]["html"]
