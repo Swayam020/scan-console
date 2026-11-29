@@ -86,9 +86,9 @@ export function mount(host, feed, ctx) {
     const s = feed.state, all = [...sc.recs().values()], isLive = s.phase.live, ended = !isLive && s.run.state !== 'idle', noDevs = ended && M.totals(s).devices == null;
     el.empty.hidden = all.length > 0;
     const halting = Boolean(ctx.stopFailed?.() || ctx.stopping?.());   // SAFETY T07b (T07 NIT-5): no "looking" while the Stop says stopping or not confirmed
-    if (!all.length) set(el.empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? 'Not checked in this scan' : 'None found'}</p>`);
+    if (!all.length) set(el.empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? 'Not checked in this scan' : halting ? 'None found yet in this scan.' : 'None found'}</p>`);   // a stop out is no end (MUST-2)
     const cur = shownId(); if (sc.selected() !== cur) sc.select(cur);   // the device in the card is ringed on the map and in the twin
-    drawChips(all, noDevs); drawLegend(all, noDevs); drawDevice();
+    drawChips(all, noDevs); drawLegend(all, noDevs, halting); drawDevice();
     if (flat) set(el.flat, sc.twinSVG(true));
     if (!el.desc.hidden) set(el.desc, describe(all));
     const n = all.filter(matches).length;
@@ -104,11 +104,13 @@ export function mount(host, feed, ctx) {
     }).join(''));
   }
   function bucket(r) { return r.status === 'fragile' ? 'fragile' : !r.lit ? r.status : r.level; }
-  function drawLegend(all, noDevs) {
+  // review uip-nav 432344c0 item 3 MUST-2: the feed reads the run over while the Stop is still out (for good when it fails): while the Stop
+  // says stopping or not confirmed (halting, the page's ctx test) the legend says "No devices yet.", never the final "No devices found."
+  function drawLegend(all, noDevs, halting) {
     const by = {}; for (const r of all) by[bucket(r)] = (by[bucket(r)] || 0) + 1;
     const unsure = {}; for (const r of all) if (r.lit && M.LEVELS.includes(r.level) && !r.sure) unsure[r.level] = (unsure[r.level] || 0) + 1;   // said as such (T07 review MUST-2)
     set(el.list, LIST.filter((x) => by[x.k]).map((x) => `<li><span class="mp-k ${x.k}">${esc(x.label)}</span><b class="mono">${fmt(by[x.k])}${unsure[x.k] ? `<span class="mp-unsure"> · ${fmt(unsure[x.k])} not confirmed</span>` : ''}</b></li>`).join('')
-      || `<li class="none">${feed.state.phase.live ? 'No devices yet.' : noDevs ? 'Devices: not checked in this scan.' : 'No devices found.'}</li>`);
+      || `<li class="none">${noDevs ? 'Devices: not checked in this scan.' : feed.state.phase.live || halting ? 'No devices yet.' : 'No devices found.'}</li>`);
     const note = ['Taller light = worse problem.'];
     if (all.some((r) => r.inet)) note.push('Gold line = a device on a public address you approved.');
     if (all.some((r) => r.lit && !r.sure)) note.push('A hollow centre: not confirmed.');
