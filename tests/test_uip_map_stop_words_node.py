@@ -40,7 +40,7 @@ console.log(JSON.stringify(out));"""
         "ended": ["None found", "No devices found."],
         "ended, stop out or not confirmed": ["None found yet in this scan.", "No devices yet."],
         "ended, not checked": ["Not checked in this scan", "Devices: not checked in this scan."],
-        "not checked, stop out": ["Not checked in this scan", "Devices: not checked in this scan."],
+        "not checked, stop out": ["Not checked yet", "Devices: not checked yet."],   # F3 (pen 30 Nov, N3 ruling a): a stop out or the slot not read is no end: 'not checked yet'
         "ended, slot not read yet": ["None found yet in this scan.", "No devices yet."],
         "live, slot not read yet": ["Looking for devices. Each one shows here as it answers.", "No devices yet."],
     }, out
@@ -60,7 +60,7 @@ def test_the_legend_and_chips_get_the_same_hold_as_the_box():
     assert "stopFailed, stopping, slotRead: () => slotRead({ lan: LAN }), lan: LAN," in frame   # PAGE_CTX: the pages' NEXT 164 test
     live = (UI / "dash" / "atlas" / "main.js").read_text()
     assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); sc.schedule(); }," in live
-    assert ": noDevs ? 'Not checked in this scan' : halting || checkingSlot() ? 'None found yet in this scan.' : 'None found'}" in live
+    assert ": noDevs ? (halting || checkingSlot() ? 'Not checked yet' : 'Not checked in this scan') : halting || checkingSlot() ? 'None found yet in this scan.' : 'None found'}" in live   # F3 (pen 30 Nov, N3 ruling a): a stop out or the slot not read is no end: 'not checked yet'
 
 
 SCENE = UI / "dash" / "atlas" / "scene.js"
@@ -90,5 +90,5 @@ console.log(JSON.stringify(out));"""
     yet = "No devices to show yet."
     assert out == {"live": yet, "idle": yet, "ended": "No devices found.", "ended, not checked": "Devices: not checked in this scan.",
                    "ended, stop out": yet, "ended, stop not confirmed": yet, "ended, slot not read": yet,
-                   "not checked, stop out": "Devices: not checked in this scan."}, out
+                   "not checked, stop out": "Devices: not checked yet."}, out   # F3 (pen 30 Nov, N3 ruling a): a stop out or the slot not read is no end: 'not checked yet'
     assert "render, schedule, repaintMarks, twinSVG, redrawTwin: twin," in js

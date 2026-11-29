@@ -85,7 +85,8 @@ console.log(JSON.stringify(out));"""
         "stop out, none fragile": [["inet", "1", pub], ["fragile", "—", stop]],
         "slot not read": [["inet", "1", pub], ["fragile", "—", read]],
         "ended, read": [["inet", "1", pub], ["fragile", "0", ""]],
-        "not checked, stop out": [["inet", "—", "Devices: not checked in this scan."], ["fragile", "—", "Devices: not checked in this scan."]],
+        # pen 30 Nov (N3 ruling a, F3): a stop out is no end: a run that never listed devices is "not checked yet"
+        "not checked, stop out": [["inet", "—", "Devices: not checked yet."], ["fragile", "—", "Devices: not checked yet."]],
     }
     assert "drawChips(all, noDevs, held); drawLegend(all, noDevs, halting || checking); drawDevice();" in js
 

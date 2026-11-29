@@ -164,14 +164,14 @@ for (const [name, [n, halting, unconfirmed, noDevs, checking = false]] of Object
 console.log(JSON.stringify(out));"""
     out = _node(src)
     assert out == {"end": ["None", "0 devices found."], "stopping": ["—", "No devices yet."], "unconfirmed": ["—", "No devices yet."],
-                   "not checked": ["—", "Devices: not checked in this scan."], "two": ["2", "2 devices found."],
+                   "not checked": ["—", "Devices: not checked yet."], "two": ["2", "2 devices found."],   # F3 (pen 30 Nov, N3 ruling a): a stop out or the slot not read is no end: 'not checked yet'
                    "slot not read": ["—", "No devices yet."]}
 
 
 
 def test_final_review_67b7d25e_s1_the_rail_says_none_only_once_the_slot_was_read():
     frame = FRAME.read_text()
-    assert (": totals(s).devices == null ? 'Devices: not checked in this scan.' : stopping() || stopFailed() || !slotRead({ lan: LAN })"
+    assert (": totals(s).devices == null ? (heldNow() ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : stopping() || stopFailed() || !slotRead({ lan: LAN })"
             " ? 'None found yet in this scan.' : 'No devices were found in this scan.'); return; }") in frame
 
 

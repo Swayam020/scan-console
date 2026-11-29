@@ -116,7 +116,7 @@ export function mount(host, feed, ctx) {
     foot2();
     const halting = Boolean(ctx.stopFailed?.() || ctx.stopping?.());   // SAFETY T07b (T07 NIT-5): no "looking" while the Stop says stopping or not confirmed
     const checking = typeof ctx.slotRead === 'function' && !ctx.slotRead();   // review 11c80e31 SHOULD-1 (NEXT 164): no end word before the first slot read
-    if (!all.length) set(el.empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? 'Not checked in this scan' : halting || checking ? 'None found yet in this scan.' : 'None found'}</p>`);   // a stop out is no end (MUST-2)
+    if (!all.length) set(el.empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? (halting || checking ? 'Not checked yet' : 'Not checked in this scan') : halting || checking ? 'None found yet in this scan.' : 'None found'}</p>`);   // a stop out is no end (MUST-2)
     const cur = shownId(); if (sc.selected() !== cur) sc.select(cur);   // the device in the card is ringed on the map and in the twin
     const held = halting ? 'Not counted yet: the Stop is still under way or not confirmed.' : checking ? 'Not counted yet: the console is still reading this scan\'s state.' : '';   // NIT-3 (873e80c2): a held chip says why
     drawChips(all, noDevs, held); drawLegend(all, noDevs, halting || checking); drawDevice();
@@ -134,7 +134,7 @@ export function mount(host, feed, ctx) {
   function drawChips(all, noDevs, held) {                        // a run that never listed devices: every count is "—", never 0
     const live = feed.state.phase.live, d = diff();
     set(el.chips, CHIPS.map((c) => {
-      let n = noDevs ? null : all.filter(c.test).length, off = false, why = noDevs ? 'Devices: not checked in this scan.' : '';
+      let n = noDevs ? null : all.filter(c.test).length, off = false, why = noDevs ? (held ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : '';   // F3 (pen 30 Nov)
       if (!n && held) { n = null; why = why || held; }   // review 11c80e31 SHOULD-2: while a stop is out or the slot not read, "—", never a final 0
       if (c.id === 'inet' && !why) why = 'Devices the inside scan found on the public addresses you approved. Open to the internet: not checked yet (no outside scan).';
       if (!n && !c.layer) off = true;                   // the Internet layer's switch works with none: its card says what the scan saw
@@ -151,7 +151,7 @@ export function mount(host, feed, ctx) {
     // B9 item 6: why the fragile ones were left alone, from this run (model.fragileLine), under their row
     const fragWhy = by.fragile ? M.fragileLine(feed.meta.scope, all.filter((r) => r.status === 'fragile').map((r) => r.v)) : null;
     set(el.list, LIST.filter((x) => by[x.k]).map((x) => `<li><span class="mp-lab"><span class="mp-k ${x.k}">${esc(x.label)}</span>${x.k === 'none' ? `<span class="mp-unsure mp-q">(we cannot see inside ${by.none === 1 ? 'the device' : 'these devices'})</span>` : ''}</span><b class="mono">${fmt(by[x.k])}${unsure[x.k] ? `<span class="mp-unsure"> · ${fmt(unsure[x.k])} not confirmed</span>` : ''}</b>${x.k === 'fragile' && fragWhy ? `<small class="mp-why">${esc(fragWhy)}</small>` : ''}</li>`).join('')
-      || `<li class="none">${noDevs ? 'Devices: not checked in this scan.' : feed.state.phase.live || halting ? 'No devices yet.' : 'No devices found.'}</li>`);
+      || `<li class="none">${noDevs ? (halting ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : feed.state.phase.live || halting ? 'No devices yet.' : 'No devices found.'}</li>`);
     const note = ['Taller light = worse problem.'];
     if (all.some((r) => r.inet)) note.push('Gold line = a device on a public address you approved.');
     if (all.some((r) => r.lit && !r.sure)) note.push('A hollow centre: not confirmed.');

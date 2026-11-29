@@ -80,7 +80,7 @@ export function mount(el, feed, ctx) {
     empty.hidden = sc.recs().size > 0;
     pov.hidden = !sc.recs().size;                          // UI polish item 3: the view controls once there is something to look at
     const halting = Boolean(ctx.stopFailed?.() || ctx.stopping?.());   // SAFETY T07: no "looking" line while the Stop says it is stopping or not confirmed
-    if (!sc.recs().size) set(empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? 'Not checked in this scan' : halting || checkingSlot() ? 'None found yet in this scan.' : 'None found'}</p>`);   // MUST-2: a stop out is no end
+    if (!sc.recs().size) set(empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? (halting || checkingSlot() ? 'Not checked yet' : 'Not checked in this scan') : halting || checkingSlot() ? 'None found yet in this scan.' : 'None found'}</p>`);   // MUST-2: a stop out is no end
   }
   // NEXT 162: true while the frame's slot has not answered its first read (fails closed only where the frame passes slotRead)
   const checkingSlot = () => typeof ctx.slotRead === 'function' && !ctx.slotRead();
@@ -129,7 +129,7 @@ export function mount(el, feed, ctx) {
     else if (ended) fitBig(`${n ? fmt(n) : noDevs || halting || unconfirmed || checking ? '—' : 'None'}`, true);   // re-review 432344c0 MUST-1 + final S1: a stop out, or no slot read yet, is no end
     const nets = M.networksOf(feed.meta, s).filter((n) => n.id !== 'external' && n.id !== 'other').length;   // networks only: the other-addresses and internet-facing buckets are not networks; pen item 5: said on the sub line, the card no longer says it
     set(hud.sub, esc(isLive ? (s.progressKnown === false ? (s.step ? `${M.capFirst(s.step)}.` : 'The scan is running.') : `of the whole scan, estimated.${s.step ? ` ${M.capFirst(s.step)}.` : ''}`)
-      : ended ? (noDevs ? 'Devices: not checked in this scan.' : !n && (halting || unconfirmed || checking) ? 'No devices yet.' : `${M.pl(n, 'device', 'devices')} found${nets ? ` on ${fmt(nets)} network${nets > 1 ? 's' : ''}` : ''}.`) : 'Devices appear here the moment they answer.'));
+      : ended ? (noDevs ? (halting || unconfirmed || checking ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : !n && (halting || unconfirmed || checking) ? 'No devices yet.' : `${M.pl(n, 'device', 'devices')} found${nets ? ` on ${fmt(nets)} network${nets > 1 ? 's' : ''}` : ''}.`) : 'Devices appear here the moment they answer.'));
     liveCount(isLive && !unconfirmed && !halting && !checking ? s.liveStep : null);
     // the card's headline and three numbers, counted from the devices drawn (each mark's meaning: key.js)
     const all = [...sc.recs().values()], nFrag = all.filter((r) => r.status === 'fragile').length, nWait = all.filter((r) => !r.lit && r.status === 'checking').length;
