@@ -26,9 +26,9 @@ globalThis.setInterval = (f) => { tick = f; return 1; };
 globalThis.clearInterval = () => {};
 let slotNow = { failed: false, stopping: false };
 globalThis.__slot = () => Promise.resolve(slotNow);
-const marks = {}; let gets = 0; let holdBack = null; const held = [];
+const marks = {}; let gets = 0; let holdBack = c.inflight ? 'r3' : null; const held = []; const per = {};
 const states = { r1: 'done', r2: 'done', r3: 'stopped', r4: 'done' };
-globalThis.__get = (url) => { gets += 1; const id = decodeURIComponent(url.split('/')[4]);
+globalThis.__get = (url) => { gets += 1; const id = decodeURIComponent(url.split('/')[4]); per[id] = (per[id] || 0) + 1;
   const answer = { state: { run: { state: states[id] } }, run: { report: { html: true } }, mark: marks[id] === true };
   if (holdBack === id) { holdBack = null; return new Promise((r) => held.push(() => r(answer))); }
   return Promise.resolve(answer); };
@@ -52,20 +52,21 @@ const word = (id) => { const r = root2.innerHTML.split('<tr').find((t) => t.incl
 const out = {};
 const page = mount(host, feed, ctx);
 await settle(); await settle();
-out.before = word('r3'); const g0 = gets;
+out.before = word('r3'); const g0 = gets; const r30 = per.r3 || 0;
 marks.r3 = true;                                              // the marker lands after the page read r3
 slotNow = { failed: true, stopping: false, failedRun: 'lab/r3' };
 if (c.hold) holdBack = 'r3';                                  // its new read is held back: what does the row say meanwhile?
 await fire();                                                 // the slot's next read: the stop failed
 out.between = word('r3');
 while (held.length) held.shift()(); await settle(); await settle();
-out.after = word('r3'); out.reread = gets - g0;
+out.after = word('r3'); out.reread = gets - g0; out.r3reads = (per.r3 || 0) - r30;
 if (c.second) {                                               // a SECOND failed stop (r4) while the slot still says failed
   out.r4Before = word('r4');
   marks.r4 = true; slotNow = { failed: true, stopping: false, failedRun: c.keyed === false ? 'lab/r3' : 'lab/r4' };
   await fire(); out.r4After = word('r4');
 }
 page.destroy();
+if (c.gone) { const g1 = gets; slotNow = { failed: true, stopping: false, failedRun: 'lab/r2' }; await fire(); out.afterGone = gets - g1; }
 console.log(JSON.stringify(out));
 """
 
@@ -95,7 +96,7 @@ def _run(tmp_path, **case):
 def test_reports_a_marker_after_the_read_holds_the_row_once_the_stop_fails(tmp_path):
     out = _run(tmp_path)
     assert out["before"].startswith("Stopped"), out
-    assert out["after"] == HELD and out["reread"] >= 1, out
+    assert out["after"] == HELD and 1 <= out["reread"] <= 5, out                 # at most LIST_RUNS reads per signal move
 
 
 @needs_node
@@ -117,3 +118,18 @@ def test_reports_a_second_failed_stop_with_no_new_run_key_is_not_read_again(tmp_
     """The key is what moves the signal: an answer that still names the first run (or none, an older console) leaves r4 as read."""
     out = _run(tmp_path, second=True, keyed=False)
     assert out["after"] == HELD and out["r4After"] == "Finished", out
+
+
+@needs_node
+def test_reports_a_read_already_out_when_the_stop_fails_is_read_again(tmp_path):
+    """Review SHOULD-1 (3419bba8): r3's FIRST read is sent before the marker lands (it answers no marker) and is held until
+    after the signal moved; the gen check reads it again, so the row ends held, never on its end word."""
+    out = _run(tmp_path, inflight=True)
+    assert out["after"] == HELD, out
+    assert out["r3reads"] == 1, out                                                  # the stale answer's one new read
+
+
+@needs_node
+def test_reports_after_destroy_a_signal_move_reads_nothing(tmp_path):
+    out = _run(tmp_path, gone=True)
+    assert out["afterGone"] == 0, out

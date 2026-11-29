@@ -130,6 +130,14 @@ def test_b1_reports_reads_the_one_copy_of_the_stop_test():
     assert "const slot = readSlot(ctx, () => { if (!gone) { obsSig = stopSig(); reread(); last = ''; dirty = true; } });" in p
     assert "const stopSig = () => `${stopFailed()}|${stopping()}|${failedRun(ctx)}`;" in p   # pen 29 Nov: the NEXT 201 class on Reports
     assert "if (sig !== obsSig) { obsSig = sig; slot.again(); reread(); last = ''; dirty = true; }" in p
+    # review SHOULD-2 (3419bba8): the re-read body and the gen check, exact and in order (as History pins its own)
+    assert ("  const reread = () => { if (gone || stopSig() === lastStop) return; lastStop = stopSig(); gen += 1;\n"
+            "    for (const [id, v] of [...snaps]) if (v && (v === 'failed' || v.mark !== true)) snaps.delete(id);\n"
+            "    for (const r of toRead()) load(r); };") in p
+    assert "    snaps.set(run.id, null);\n    const g = gen;\n" in p
+    gen_line = "    if (g !== gen) { snaps.delete(run.id); if (!gone) load(run); return; }"
+    assert p.count(gen_line) == 1
+    assert p.index("} catch { snaps.set(run.id, 'failed'); }") < p.index(gen_line) < p.index("if (!gone) { last = ''; dirty = true; }", p.index(gen_line) - 1)
     assert "destroy() { gone = true; slot();" in p
 
 
