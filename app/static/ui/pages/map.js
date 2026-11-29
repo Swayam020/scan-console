@@ -8,7 +8,7 @@
 import { createScene } from '../dash/atlas/scene.js';
 import { mountKey } from '../dash/atlas/key.js';
 import { whyNot } from './unconfirmed.js';
-import { mountInetCard } from './inetcard.js';
+import { mountInetCard, inetWord } from './inetcard.js';
 
 const LIST = [                                               // the legend: the worst-problem rows, then the device states; a row shows when it has devices
   { k: 'critical', label: 'Critical' }, { k: 'high', label: 'High' }, { k: 'medium', label: 'Medium' }, { k: 'low', label: 'Low' },
@@ -55,6 +55,7 @@ export function mount(host, feed, ctx) {
   // ONE-MAP (Swayam 29 Nov 17:23): the old Internet-facing route opens this map with the Internet layer on; the chip is the layer's switch
   let sc = null;                                             // the scene (made below; the filters read it once it is there)
   let q = '', chip = /^#\/internet\b/.test(location.hash) ? 'inet' : null, picked = null, flat = false;
+  if (chip) history.replaceState(history.state, '', `${location.pathname}${location.search}#/map`);   // review NIT-3: a remount keeps the user's switch
   const words = (v) => [M.nameOf(v), v.ip, M.roleLabel(v), v.os, v.vendor, ...(v.ports || []).flatMap((p) => [p.service, p.product, String(p.port)])].filter(Boolean).join(' ').toLowerCase();
   const diff = () => feed.state.diff;
   const compared = () => Boolean(diff() && diff().previous != null);
@@ -72,7 +73,7 @@ export function mount(host, feed, ctx) {
   // the Atlas target (Swayam approved 26-27 Nov and 29 Nov 17:38): one wide plane under the find and key cards, over the device card and the twin
   const inetCard = mountInetCard(el.layer.querySelector('.mp-layer-b'), feed, ctx);
   sc = createScene(root, feed, { ...ctx, tip: document.getElementById('tip') }, {
-    districts: () => M.districtsOf(feed.meta, feed.state), tall: true, plane: true, keep: cards, clear: foot, pick: (id) => pick(id), enterWord: 'Press Enter to show it below.',
+    districts: () => M.districtsOf(feed.meta, feed.state), tall: true, plane: true, inetWord: (n) => inetWord(feed, ctx, n), keep: cards, clear: foot, pick: (id) => pick(id), enterWord: 'Press Enter to show it below.',
     dim: dimmed, tags: () => tagIds(), twin: $('.at-twin-b'), after: () => words2(),
   });
   function pick(id) { picked = id; sc.select(id); drawDevice(); if (flat) set(el.flat, sc.twinSVG(true)); }   // NEXT 177: the big 2D view's ring moves at once

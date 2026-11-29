@@ -115,6 +115,7 @@ export function mount(host, feed, ctx) {
             <p class="muted st-note">Next: it needs a read-only login that you create for the scanner. Its password is never shown here.</p></div></section>
           <section class="panel st-sec st-nsy"><div class="panel-h"><h2>The outside scan</h2><span class="chip">Not set up yet</span></div><div class="panel-b">
             <p class="steel st-lead">An outside scan starts from your domain names, finds the names under them from public sources, and checks only the addresses in your approved scope. It is not set up on this console yet.</p>
+            <p class="muted st-note">What it will show: names found, the addresses they point to, in scope or not, services that answer, problems found.</p>
             <p class="muted st-note">${ctx.lan ? 'Until it is set up, the network map\'s Internet layer shows only what the inside scan saw.' : 'Next: the outside scan. It needs your domain names, and it checks only addresses you approve. Until then the network map\'s Internet layer shows only what the inside scan saw.'}</p></div></section>
           <section class="panel st-sec st-nsy"><div class="panel-h"><h2>Cloud accounts</h2><span class="chip">Not connected</span></div><div class="panel-b">
             <p class="steel st-lead">No cloud account is connected, so this console checks nothing inside your cloud services.</p>

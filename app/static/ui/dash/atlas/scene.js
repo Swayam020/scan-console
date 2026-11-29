@@ -275,7 +275,8 @@ export function createScene(root, feed, ctx, opt) {
     const keep = opt.keep?.() || [], foot = (opt.clear?.() || []).filter((c) => c.t > H * .45), hz = oy + HOR * sc, L = 28, R = W - 28;
     const zs = nets.filter((n) => n.devices.length);
     if (!zs.length) return [];
-    const room = Math.max(zs.length * 40, R - L - PLANE_GAP * (zs.length - 1));
+    // many zones (review b08ef45c SHOULD-2): the gaps narrow (to 8 px) and every zone stays on the host, however narrow
+    const gap = zs.length > 1 ? Math.min(PLANE_GAP, Math.max(8, (R - L - zs.length * PLANE_MINW) / (zs.length - 1))) : 0, room = Math.max(1, R - L - gap * (zs.length - 1));
     const wt = zs.map((n) => n.devices.length ** .6);
     let px = wt.map((w) => w / wt.reduce((a, b) => a + b, 0) * room);
     for (let k = 0; k < 4; k++) {                            // a narrow zone gets its name's width; the others share what is left
@@ -294,7 +295,7 @@ export function createScene(root, feed, ctx, opt) {
     };
     const cut = (xl, xr, boxes) => { for (const c of boxes) if (c.l < xr && xl < c.r) { if (c.l + c.r < W) xl = Math.max(xl, c.r + 16); else xr = Math.min(xr, c.l - 16); } return [xl, xr]; };
     return zs.map((n, i) => {
-      const xl0 = x, xr0 = x + px[i]; x = xr0 + PLANE_GAP;
+      const xl0 = x, xr0 = x + px[i]; x = xr0 + gap;
       const tries = [[xl0, xr0], cut(xl0, xr0, keep), cut(xl0, xr0, foot.filter((c) => c.r - c.l < W * .5)), cut(...cut(xl0, xr0, keep), foot.filter((c) => c.r - c.l < W * .5))]
         .filter(([a, b]) => b - a >= Math.min(PLANE_MINW * .8, xr0 - xl0)).map(([a, b]) => roomOf(a, b));
       const { xl, xr, bot, top: top0 } = tries.reduce((a, b) => ((b.xr - b.xl) * (b.bot - b.top) > (a.xr - a.xl) * (a.bot - a.top) * 1.05 ? b : a));
@@ -508,7 +509,7 @@ export function createScene(root, feed, ctx, opt) {
   let ringNow = null, ringLast = 0;
   function ringShare() {
     const s = feed.state; if (!opt.plane || !opt.alive?.() || !s.phase.live || !recs.size) return null;   // never while a Stop is out or the slot is unread
-    const ls = s.liveStep; if (ls?.of) return { share: clamp(ls.done / ls.of, 0, 1), kind: 'step', done: ls.done, of: ls.of };
+    const ls = s.liveStep; if (Number.isInteger(ls?.done) && ls.of > 0) return { share: clamp(ls.done / ls.of, 0, 1), kind: 'step', done: ls.done, of: ls.of };
     return s.progressKnown === false ? null : { share: clamp(s.progress || 0, 0, 1), kind: 'scan' };
   }
   function ringBox() {
@@ -626,7 +627,8 @@ export function createScene(root, feed, ctx, opt) {
     }).join('')).join('');
     const nInet = [...recs.values()].filter((r) => r.inet).length;
     // opt.plane: always at the top; no line and the plain reason while the feed lists no internet-facing device (Swayam 17:23 ONE-MAP)
-    if (nInet || (opt.plane && recs.size)) { const [x, y0] = toHost(sky[0], sky[1] - 12), y = Math.max(y0, 46); html += `<div class="at-lab inet" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px"><b>The internet</b><span>reaches ${fmt(nInet)} ${M.pl(nInet, 'device', 'devices')}${nInet ? '' : ': no outside scan yet'}</span></div>`; }
+    // the words under it are the page's (opt.inetWord: a 0 only after a whole scan, pages/inetcard.js inetWord)
+    if (nInet || (opt.plane && recs.size)) { const [x, y0] = toHost(sky[0], sky[1] - 12), y = Math.max(y0, 46), w = opt.inetWord ? opt.inetWord(nInet) : `reaches ${fmt(nInet)} ${M.pl(nInet, 'device', 'devices')}`; html += `<div class="at-lab inet" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px"><b>The internet</b><span>${esc(w)}</span></div>`; }
     for (const id of opt.tags?.() || []) {
       const r = recs.get(id); if (!r) continue;
       const [x, y] = hostPos(r);

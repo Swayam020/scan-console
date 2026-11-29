@@ -7,6 +7,15 @@
 //   again() when the Stop's line changes; the slot reader (T08b r2 MUST-1: a stop out on a run this view does not show) redraws it
 import { words, heldEnd, readSlot, whyNot } from './unconfirmed.js';
 
+// "The internet" on the plane (scene.js opt.inetWord; review b08ef45c MUST-1): a 0 only after a whole scan with no Stop out and the slot
+// read (Not checked is never 0, T31 M1; a held count is no final 0, review 11c80e31 SHOULD-2); otherwise no number at all
+export function inetWord(feed, ctx, n) {
+  const M = ctx.model, s = feed.state;
+  if (n) return `reaches ${Number(n).toLocaleString('en-IN')} ${M.pl(n, 'device', 'devices')}`;
+  const whole = !s.phase.live && ['done', 'partial'].includes(s.run.state) && !heldEnd(ctx);
+  return whole ? 'reaches 0 devices: no outside scan yet' : 'no outside scan yet';
+}
+
 const END = { done: 'Finished', stopped: 'Stopped', partial: 'Finished, partly', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Not read' };
 
 export function mountInetCard(node, feed, ctx) {

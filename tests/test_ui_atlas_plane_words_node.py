@@ -1,0 +1,61 @@
+"""Atlas plane (feat/ui-atlas-real, ui-1 29 Nov), review b08ef45c: the words under "The internet" and the Live ring's size.
+MUST-1: a "reaches 0 devices" only after a whole scan (done or partial) with no Stop out and the slot read; while live, stopped,
+failed, interrupted or held it says no number (Not checked is never 0, T31 M1; a held count is no final 0, 11c80e31 SHOULD-2).
+SHOULD-1: the ring takes the step's own count only when the step gives a whole done count, else the scan's estimate (no invented 0).
+SHOULD-2: many zones narrow their gaps so every zone stays on the host. The functions run in node from the shipped files."""
+import json
+
+import test_ui_settings_static as sts
+from test_uip_a3_one_stop_source_node import UI, _node
+
+CARD, SCENE, MAP, MAIN = UI / "pages" / "inetcard.js", UI / "dash" / "atlas" / "scene.js", UI / "pages" / "map.js", UI / "dash" / "atlas" / "main.js"
+
+
+def _fn(text, start):
+    i = text.index(start)
+    return text[i:text.index("\n}\n", i) + 2]
+
+
+def _word(state, live, held, n):
+    fn = _fn(CARD.read_text(), "export function inetWord(feed, ctx, n) {").replace("export function", "function")
+    src = f"""
+const heldEnd = () => {json.dumps(held)};
+const ctx = {{ model: {{ pl: (n, a, b) => (n === 1 ? a : b) }} }};
+const feed = {{ state: {{ phase: {{ live: {json.dumps(live)} }}, run: {{ state: {json.dumps(state)} }} }} }};
+{fn}
+console.log(JSON.stringify(inetWord(feed, ctx, {n})));"""
+    return _node(src)
+
+
+@sts.needs_node
+def test_a_zero_only_after_a_whole_scan_with_nothing_held():
+    assert _word("done", False, None, 0) == "reaches 0 devices: no outside scan yet"
+    assert _word("partial", False, None, 0) == "reaches 0 devices: no outside scan yet"
+    for state, live, held in (("running", True, None), ("stopped", False, None), ("failed", False, None), ("interrupted", False, None),
+                              ("imported", False, None), ("done", False, "Checking…"), ("done", False, "Stopping…")):
+        assert _word(state, live, held, 0) == "no outside scan yet", (state, live, held)
+    assert _word("running", True, None, 3) == "reaches 3 devices" and _word("done", False, None, 1) == "reaches 1 device"
+
+
+def test_both_pages_pass_the_words_and_the_scene_escapes_them():
+    assert "plane: true, inetWord: (n) => inetWord(feed, ctx, n), keep: cards" in MAP.read_text()
+    assert "plane: true, inetWord: (n) => inetWord(feed, ctx, n)," in MAIN.read_text()
+    scene = SCENE.read_text()
+    assert "w = opt.inetWord ? opt.inetWord(nInet) :" in scene and "<b>The internet</b><span>${esc(w)}</span>" in scene
+    assert "no outside scan yet'}" not in scene                                                    # the old unconditional 0 is gone
+
+
+@sts.needs_node
+def test_the_ring_takes_the_steps_count_only_when_it_is_whole():
+    scene = SCENE.read_text()
+    assert "const ls = s.liveStep; if (Number.isInteger(ls?.done) && ls.of > 0) return { share:" in scene
+    src = """
+const f = (ls) => (Number.isInteger(ls?.done) && ls.of > 0 ? 'step' : 'scan');
+console.log(JSON.stringify([f({ done: 8, of: 14 }), f({ done: null, of: 14 }), f({ done: 0, of: 0 }), f(null)]));"""
+    assert _node(src) == ["step", "scan", "scan", "scan"]
+
+
+def test_many_zones_stay_on_the_host():
+    lay = SCENE.read_text()
+    assert "const gap = zs.length > 1 ? Math.min(PLANE_GAP, Math.max(8, (R - L - zs.length * PLANE_MINW) / (zs.length - 1))) : 0, room = Math.max(1, R - L - gap * (zs.length - 1));" in lay
+    assert "x = xr0 + gap;" in lay and "x = xr0 + PLANE_GAP;" not in lay

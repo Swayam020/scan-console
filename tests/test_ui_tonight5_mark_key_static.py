@@ -51,7 +51,7 @@ def test_item7_the_map_picture_is_centred_and_fills_its_room():
     # the Atlas target (Swayam approved 26-27 Nov, again 29 Nov 17:38) replaces it: one plane across the whole host, each group a zone
     # sized by its count (at least its name's width), under the find and key cards and over the device card and the twin
     mp, scene = (UI / "pages/map.js").read_text(), (UI / "dash/atlas/scene.js").read_text()
-    assert "plane: true, keep: cards, clear: foot, pick:" in mp
+    assert "plane: true, inetWord: (n) => inetWord(feed, ctx, n), keep: cards, clear: foot, pick:" in mp
     lay = scene[scene.index("function layoutPlane(nets) {"):scene.index("  function sync() {")]
     assert "hz = oy + HOR * sc, L = 28, R = W - 28;" in lay and "const wt = zs.map((n) => n.devices.length ** .6);" in lay
     assert "PLANE_MINW" in lay and "keep.filter(over).map((c) => c.b + 96)" in lay
