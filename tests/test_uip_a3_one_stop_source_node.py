@@ -189,7 +189,7 @@ for (const [name, [isLive, halting, unconfirmed, checking, med]] of Object.entri
     'end, one medium': [false, false, false, false, 1], live: [true, false, false, false, 0], stopping: [false, true, false, false, 0],
     'not confirmed': [false, false, true, false, 0], 'not read': [false, false, false, true, 1] }})) {{
   const noDevs = false, by = {{ critical: 0, high: 0, medium: med, low: 0 }}, s = {{ phase: {{ live: isLive }} }}, found = 'x';
-  const all = [{{ level: med ? 'medium' : 'none', sure: true }}];
+  const all = [{{ level: med ? 'medium' : 'none', sure: true }}], checked = all;   // b9 honesty 10: every device checked here
   {yet}
   {worst}
   {unsure}

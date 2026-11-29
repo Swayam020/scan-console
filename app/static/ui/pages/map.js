@@ -142,7 +142,7 @@ export function mount(host, feed, ctx) {
   function drawLegend(all, noDevs, halting) {
     const by = {}; for (const r of all) by[bucket(r)] = (by[bucket(r)] || 0) + 1;
     const unsure = {}; for (const r of all) if (r.lit && M.LEVELS.includes(r.level) && !r.sure) unsure[r.level] = (unsure[r.level] || 0) + 1;   // said as such (T07 review MUST-2)
-    set(el.list, LIST.filter((x) => by[x.k]).map((x) => `<li><span class="mp-k ${x.k}">${esc(x.label)}</span><b class="mono">${fmt(by[x.k])}${unsure[x.k] ? `<span class="mp-unsure"> · ${fmt(unsure[x.k])} not confirmed</span>` : ''}</b></li>`).join('')
+    set(el.list, LIST.filter((x) => by[x.k]).map((x) => `<li><span class="mp-lab"><span class="mp-k ${x.k}">${esc(x.label)}</span>${x.k === 'none' ? `<span class="mp-unsure mp-q">(we cannot see inside ${by.none === 1 ? 'the device' : 'these devices'})</span>` : ''}</span><b class="mono">${fmt(by[x.k])}${unsure[x.k] ? `<span class="mp-unsure"> · ${fmt(unsure[x.k])} not confirmed</span>` : ''}</b></li>`).join('')
       || `<li class="none">${noDevs ? 'Devices: not checked in this scan.' : feed.state.phase.live || halting ? 'No devices yet.' : 'No devices found.'}</li>`);
     const note = ['Taller light = worse problem.'];
     if (all.some((r) => r.inet)) note.push('Gold line = a device on a public address you approved.');
@@ -166,7 +166,7 @@ export function mount(host, feed, ctx) {
     const sys = [v.os, v.vendor].filter(Boolean).join(' · ');
     const ports = M.portsChecked(s) ? `${fmt(v.open_ports)} open ${M.pl(v.open_ports, 'port', 'ports')}` : 'open ports not checked';
     const tags = [r.status === 'fragile' ? '<span class="mp-k fragile">Left alone on purpose</span>' : !r.lit ? `<span class="mp-k ${r.status}">${r.status === 'checking' ? 'Still being checked' : 'Not checked'}</span>`
-      : r.level === 'none' ? '<span class="mp-k none">Nothing found</span>' : `${sevMark(r.level)}${r.sure ? '' : ' <span class="conf">not confirmed</span>'}`];
+      : r.level === 'none' ? '<span class="mp-k none">Nothing found</span> <span class="conf">(we cannot see inside the device)</span>' : `${sevMark(r.level)}${r.sure ? '' : ' <span class="conf">not confirmed</span>'}`];
     if (r.kev) tags.push(kevTag());
     if (r.inet) tags.push('<span class="mp-inet">Public address</span>');
     const reach = r.inet
