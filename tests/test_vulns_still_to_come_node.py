@@ -21,7 +21,7 @@ const text = (h) => h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 const sect = (h, head) => { const i = h.indexOf(`<h2>${head}</h2>`); return i < 0 ? null : text(h.slice(i, h.indexOf('</section>', i))); };
 const out = {};
 for (const [name, c] of Object.entries(JSON.parse(casesJson))) {
-  const ctx = { lan: true, stopFailed: () => Boolean(c.failed), stopping: () => Boolean(c.stopping) };
+  const ctx = { lan: c.lan ?? true, stopFailed: () => Boolean(c.failed), stopping: () => Boolean(c.stopping) };   // loopback: the slot is never read here (CHECKING)
   const feed = { meta: {}, device: () => null, state: { phase: { live: c.live }, run: { state: c.live ? 'running' : 'done' }, findings: [{ title: 'x', severity: 'low', devices: [] }],
     coverage: c.cov || { ports: { word: 'checked' }, vulns: { word: 'not checked in this scan' }, smb: { word: 'not checked in this scan' },
                 web: { word: c.web }, tls: { word: c.tls } } } };
@@ -37,6 +37,7 @@ for (const [name, c] of Object.entries(JSON.parse(casesJson))) {
 console.log(JSON.stringify(out));
 """
 
+W, T, S = "Web pages", "Encryption (SSL / TLS)", "Windows file sharing"   # the areas' labels (catalog.js AREA_WORDS)
 CASES = {
     "live, web running, tls waiting": {"live": True, "web": "being checked", "tls": "waiting"},
     "ended, web and tls not checked": {"live": False, "web": "not checked in this scan", "tls": "not checked in this scan"},
@@ -57,7 +58,6 @@ def test_waiting_and_running_areas_are_listed_apart_never_as_not_checked(tmp_pat
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     live, ended = out["live, web running, tls waiting"], out["ended, web and tls not checked"]
-    W, T, S = "Web pages", "Encryption (SSL / TLS)", "Windows file sharing"
     assert W not in live["not"] and T not in live["not"] and S in live["not"], live           # the final heading: only what ended
     assert live["soon"] == f"Still to come {W} being checked {T} waiting", live
     assert live["also"] == f"Also not checked in this scan: {S}.", live
@@ -68,7 +68,6 @@ def test_waiting_and_running_areas_are_listed_apart_never_as_not_checked(tmp_pat
 
 
 # ---- the pen's four NITs on 7d0ef011 (review ad8bbd24, pen 30 Nov) ---------------------------------------------------------------
-W, T, S = "Web pages", "Encryption (SSL / TLS)", "Windows file sharing"
 _SV = {"ports": {"word": "checked"}, "vulns": {"word": "not checked in this scan"}}
 NITS = {
     # NIT-1: the panel lists running-now first, like the line (here the waiting area comes first in the coverage order)
@@ -79,6 +78,9 @@ NITS = {
     # NIT-3: under a Stop out or not confirmed the head and the line say Reports' "Not checked yet", never "Still to come"
     "stop out": {"live": True, "stopping": True, "web": "being checked", "tls": "waiting"},
     "stop not confirmed": {"live": True, "failed": True, "web": "being checked", "tls": "waiting"},
+    # S-1 / S-2 (pen 30 Nov, N3-SOFAR-30N): loopback before the first slot read is a hold too: fail closed, "Not checked yet"
+    "loopback, slot not read": {"live": True, "lan": False, "web": "being checked", "tls": "waiting"},
+    "loopback, stop out": {"live": True, "lan": False, "stopping": True, "web": "being checked", "tls": "waiting"},
 }
 
 
@@ -106,9 +108,10 @@ def test_review_nits_order_cases_stop_head_and_import(tmp_path):
     assert S not in (o["also"] or "") and o["also"] == f"Also not checked in this scan: {W}.", o   # NIT-4: an import counts as checked
     assert o["later"] == f"Still to come: {T}.", o
     o = out["all to come"]
-    assert o["also"] is None and o["soon"] and o["later"], o
+    assert o["also"] is None and o["soon"] == f"Still to come {W} being checked {T} waiting", o          # N-1: exact strings
+    assert o["later"] == f"Still to come: {W} (running now) · {T}.", o
     assert o["not"] == "Not checked in this scan Known vulnerabilities not checked in this scan", o   # only the vulns row itself
-    for name in ("stop out", "stop not confirmed"):
+    for name in ("stop out", "stop not confirmed", "loopback, slot not read", "loopback, stop out"):
         o = out[name]
         assert o["soon"] is None and o["later"] is None, (name, o)                              # NIT-3: never "Still to come"
         assert o["yet"] == f"Not checked yet {W} being checked {T} waiting", (name, o)

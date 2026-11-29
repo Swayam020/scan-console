@@ -9,7 +9,7 @@
 // button: the feed carries no first-seen date, and patching is not set up.
 
 import { AREA_WORDS } from '../catalog.js';
-import { words, heldEnd, readSlot, whyNot, CHECKING } from './unconfirmed.js';
+import { words, heldEnd, readSlot, whyNot } from './unconfirmed.js';
 
 export function mount(host, feed, ctx) {
   const { ui } = ctx;
@@ -148,10 +148,11 @@ export const possibleList = (d, f) => (f.lvl !== 'all' || f.kev || f.sure || f.p
 
 // ----- view: markup and words only (k = { feed, model, ui, f })
 const SOON = ['waiting', 'being checked'];   // the coverage words of an area a live run has not reached yet (feedview WAITING, BEING)
-// pen 30 Nov (NITs on 7d0ef011): running now first, then waiting (Reports' order); under a Stop out or not confirmed (W: a held end
-// word other than the first read's Checking…) the not-yet areas say Reports' "Not checked yet", since those checks may never run
+// pen 30 Nov (NITs on 7d0ef011): running now first, then waiting (Reports' order); under any hold (a Stop out, not confirmed, or the
+// first slot read not answered: N3-SOFAR-30N, fail closed) the not-yet areas say Reports' "Not checked yet", since those checks may
+// never run; "Still to come" only while the run is live with no hold
 const soonFirst = (l) => [...l.filter(([, c]) => c?.word === 'being checked'), ...l.filter(([, c]) => c?.word === 'waiting')];
-const soonHead = (he) => { const e = he?.(); return e && e !== CHECKING ? 'Not checked yet' : 'Still to come'; };
+const soonHead = (he) => (he?.() ? 'Not checked yet' : 'Still to come');
 const DONE = ['checked', 'partly checked', 'recorded by an import'];   // NIT-4: an import's area counts as checked in the line and the panel
 export const view = {
   summary(sd, { feed, model, ui, f, he }) {   // SAFETY: the held end word reaches coverage (it took the Stop word set, which coverage never reads)
