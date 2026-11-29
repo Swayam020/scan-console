@@ -76,4 +76,5 @@ def test_home_never_counts_not_confirmed_as_more_matches():
     assert "if (n >= m) return" in nc and "of them ${pl(n, 'is', 'are')} not confirmed" in nc
     assert "'of these matches: from the version a service shows'" in home
     assert "(t.notConfirmed >= t.matches ? ' · none confirmed' : ` · ${fmt(t.notConfirmed)} of the ${fmt(t.matches)} not confirmed`)" in home
-    assert "'It is not confirmed' : 'None of them is confirmed'" in nc
+    assert "if (n >= m) return ' Matched from the version a service shows.';" in nc   # ui-1 walk 29 Nov: the head says none confirmed yet
+    assert "${allNc(t) ? (t.matches === 1 ? ', not confirmed yet' : ', none confirmed yet') : ''}" in home
