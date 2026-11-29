@@ -732,3 +732,25 @@ def test_the_live_snapshot_carries_the_running_stages_live_count_and_an_ended_or
                    sites_root=Path(tmp_path) / "sites", lan=True)
     assert lan["live_step"] is None                                           # never even read for the LAN
     assert "live_step" not in feedview.LAN_TOP
+
+
+# -- Swayam 29 Nov 19:05 (build 5): Live's "Happening now" from the run's files (app/livestep.py events; tests/test_livestep_events.py) --
+
+def test_the_live_snapshot_carries_happening_now_events_and_an_ended_or_lan_one_does_not(tmp_path, make_app):
+    run_dir = plant_live(tmp_path, 1)                                         # ports running, hosts.json landed
+    first = live_fixture.addresses(6)[0]
+    (run_dir / "naabu.log").write_text(json.dumps({"ip": first, "port": 443, "timestamp": STARTED}) + "\n"
+                                       + json.dumps({"ip": "198.51.100.9", "port": 80, "timestamp": STARTED}) + "\n")
+    s = snap(tmp_path, run_dir)
+    assert [(e["kind"], e["device"], e["ports"]) for e in s["live_events"]] == [("ports", first, [443])]   # a drawn device only
+    assert snap(tmp_path, run_dir, state="stopped")["live_events"] is None   # not live: no live events
+    lan = snapshot(run_dir.parents[1], run_dir.parent.name, run_dir.name, live_status(run_dir), memo=FileMemo(),
+                   sites_root=Path(tmp_path) / "sites", lan=True)
+    assert lan["live_events"] is None                                         # never even read for the LAN
+    assert "live_events" not in feedview.LAN_TOP
+    before = feed(make_app()).json()                                          # a new event moves the loopback cursor
+    with open(run_dir / "naabu.log", "a") as f:
+        f.write(json.dumps({"ip": first, "port": 22, "timestamp": STARTED}) + "\n")
+    after = feed(make_app(), f"?since={before['cursor']}").json()
+    assert after.get("unchanged") is not True and after["cursor"] != before["cursor"]
+    assert "live_events" not in feed(make_app(lan=True)).json()
