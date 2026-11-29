@@ -44,7 +44,7 @@ const NEAR = 40;                                              // nearer than NEA
 // feat/ui-live3 (Swayam 29 Nov: "it is very jittery"): frames on every display refresh, so motion never alternates 2 and 3 refreshes a
 // frame (24 a second on a 60 Hz screen did); a machine whose paint takes over SLOW_MS on average gets an even 30 a second (every
 // second refresh), back to every refresh under FAST_MS. EASE_MS: a device moving to a new place glides; DROP_MS: a new one drops in
-const SLOW_MS = 9, FAST_MS = 6, HALF_MS = 1000 / 30, EASE_MS = 700, FIELD_EASE_MS = 1100, DROP_MS = 650, FADE_MS = 450;
+const SLOW_MS = 9, FAST_MS = 6, HALF_MS = 1000 / 30, EASE_MS = 700, FIELD_EASE_MS = 1100, CALM_MS = 100, DROP_MS = 650, FADE_MS = 450;
 // FIELD_EASE_MS (feat/ui-live-polish item 2, Live only; review SHOULD 1: the map keeps 700): a zone growing or a device moving to its type's zone glides slowly enough to follow
 const ease = (p) => 1 - (1 - Math.min(1, Math.max(0, p))) ** 3;   // ease-out cubic
 // Live's home (A Neighbourhoods, pen ruling 28 Nov, toward frame A that Swayam picked): looking down a little more than the frame's
@@ -333,19 +333,22 @@ export function createScene(root, feed, ctx, opt) {
     sky = [((midTop[0] + midTop[1]) / 2 - ox) / sc, (Math.max(70, hz * .45) - oy) / sc];
     const zs = nets.filter((n) => n.devices.length);
     if (!zs.length) return [];
-    const bot = Math.min(H - 20, ...stF.filter((c) => c.r - c.l > W * .5).map((c) => c.t)) - 24, top = hz + .2 * Math.max(40, bot - hz);
+    const bot = Math.min(H - 20, ...stF.filter((c) => c.r - c.l > W * .5).map((c) => c.t)) - 24, top = hz + .1 * Math.max(40, bot - hz);
     const boxes = [...stK.map((c) => ({ l: c.l - 12, r: c.r + 12, t: -1e9, b: c.b + 70 })), ...stF.map((c) => ({ l: c.l - 12, r: c.r + 12, t: c.t - 12, b: 1e9 }))];
     const plan = fieldPlan(zs.map((n) => n.devices.length), { L, R, W, top, bot, boxes });
     return zs.map((n, i) => {
-      const z = plan.zones[i], pos = new Map(), cell = plan.cell;
+      const z = plan.zones[i], pos = new Map(), cell = plan.cell, hp = [];
       n.devices.slice().sort(byFound).forEach((v, j) => {
         const [x0, y0] = plan.slot(i, j), r = Math.floor(j / z.cols), h1 = hashOf(v.id), h2 = hashOf(`${v.id}~`);
         const xh = x0 + ((r % 2 ? .18 : -.18) + (h1 - .5) * .34) * cell, yh = y0 + (h2 - .5) * .34 * cell;
-        pos.set(v.id, toGround(Math.min(z.xr + 8, Math.max(z.xl - 8, xh)), yh));
+        const xc = Math.min(z.xr + 8, Math.max(z.xl - 8, xh)); hp.push([xc, yh]);
+        pos.set(v.id, toGround(xc, yh));
       });
       const gx = [...pos.values()].map((p) => p[0]), gz = [...pos.values()].map((p) => p[1]);
       const cx = (Math.min(...gx) + Math.max(...gx)) / 2, cz = (Math.min(...gz) + Math.max(...gz)) / 2;
-      return { n, i, c: z.m, k: 30, pos, cx, cz, rx: (Math.max(...gx) - Math.min(...gx)) / 2 + 50, rz: (Math.max(...gz) - Math.min(...gz)) / 2 + 40,
+      // finish pass item 2: the zone's lit outline round its own lights, kept inside its column plus half the gap (zoneOutline)
+      const oe = zoneOutline(hp, cell, z);
+      return { n, i, c: z.m, k: 30, pos, cx, cz, oe, rx: (Math.max(...gx) - Math.min(...gx)) / 2 + 50, rz: (Math.max(...gz) - Math.min(...gz)) / 2 + 40,
         lx: (z.xl + z.xr) / 2, ly: z.top - 18, xl: z.xl, xr: z.xr, top: z.top, bot: z.bot };
     });
   }
@@ -427,7 +430,7 @@ export function createScene(root, feed, ctx, opt) {
   let W = 0, H = 0, dpr = 1, sc = 1, ox = 0, oy = 0, stepsDone = null, rippleAt = -1e9;
   function measureHost() {
     const r = cv.getBoundingClientRect(); W = Math.max(1, Math.round(r.width)); H = Math.max(1, Math.round(r.height)); dpr = Math.min(2, window.devicePixelRatio || 1);
-    sc = Math.max(W / W0, H / H0); ox = (W - W0 * sc) / 2; oy = Math.min(0, (H - H0 * sc) / 2);
+    sc = Math.max(W / W0, H / H0); ox = (W - W0 * sc) / 2; oy = Math.min(0, (H - H0 * sc) / 2) - (FIELD && H >= 900 ? Math.round(H * .1) : 0);   // Live (finish item 1): on a tall host the horizon a tenth higher, less empty sky (at 1366 the step card would squeeze the field)
     if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); bgKey = ''; }
   }
   const toHost = (x, y) => [ox + x * sc, oy + y * sc];
@@ -445,8 +448,12 @@ export function createScene(root, feed, ctx, opt) {
     const au = g.createLinearGradient(0, HOR - 120, 0, HOR + 10); au.addColorStop(0, rgba(COL.live, 0)); au.addColorStop(.7, rgba(COL.live, .08)); au.addColorStop(1, 'rgba(169,155,255,.10)');
     g.fillStyle = au; g.fillRect(-W0, HOR - 120, W0 * 3, 130);
     if (opt.plane) {                                         // the plane: a lit ground from the horizon down, its edge a thin line of light
-      const pl = g.createLinearGradient(0, HOR, 0, H0); pl.addColorStop(0, 'rgba(84,118,186,.44)'); pl.addColorStop(.1, 'rgba(58,90,156,.32)'); pl.addColorStop(.55, 'rgba(24,42,92,.20)'); pl.addColorStop(1, 'rgba(6,10,24,0)');
-      g.fillStyle = pl; g.fillRect(-W0, HOR, W0 * 3, H0 * 1.4); g.fillStyle = 'rgba(160,192,250,.24)'; g.fillRect(-W0, HOR, W0 * 3, 1.2);
+      // Live (finish pass item 1): the ground fades in from above the horizon, with no hard line across the top
+      const h0 = FIELD ? HOR - 70 : HOR, pl = g.createLinearGradient(0, h0, 0, H0);
+      if (FIELD) { pl.addColorStop(0, 'rgba(84,118,186,0)'); pl.addColorStop(.16, 'rgba(70,104,172,.34)'); pl.addColorStop(.55, 'rgba(24,42,92,.20)'); pl.addColorStop(1, 'rgba(6,10,24,0)'); }
+      else { pl.addColorStop(0, 'rgba(84,118,186,.44)'); pl.addColorStop(.1, 'rgba(58,90,156,.32)'); pl.addColorStop(.55, 'rgba(24,42,92,.20)'); pl.addColorStop(1, 'rgba(6,10,24,0)'); }
+      g.fillStyle = pl; g.fillRect(-W0, h0, W0 * 3, H0 * 1.4);
+      if (!FIELD) { g.fillStyle = 'rgba(160,192,250,.24)'; g.fillRect(-W0, HOR, W0 * 3, 1.2); }
     }
     if (sh) g.restore();
     for (const d of dists) {
@@ -461,6 +468,13 @@ export function createScene(root, feed, ctx, opt) {
       rg.addColorStop(0, opt.plane ? 'rgba(150,180,255,.10)' : rgba(COL.live, .16)); rg.addColorStop(1, opt.plane ? 'rgba(150,180,255,0)' : rgba(COL.live, 0));
       g.save(); g.translate(sx, sy); g.scale(1, (d.rz / d.rx) * .62); g.translate(-sx, -sy); g.fillStyle = rg; g.beginPath(); g.arc(sx, sy, d.rx * s * 1.25, 0, 7); g.fill(); g.restore();
       if (d.h) paintHoods(g, d);
+    }
+    // Live (finish pass item 2): a lit outline round each zone, close to its devices (layoutField's pad), so zones never overlap
+    if (FIELD && dists.length > 1) for (const d of dists) {   // one zone: the big ring already rounds it. At home in host px (d.oe); a turned view draws the zone's ground outline instead
+      for (const [w, a] of [[7, .06], [1.3, .4]]) {
+        if (V || !d.oe) ellipse(g, d); else { g.beginPath(); g.ellipse((d.oe.x - ox) / sc, (d.oe.y - oy) / sc, d.oe.rx / sc, d.oe.ry / sc, 0, 0, Math.PI * 2); }
+        g.strokeStyle = rgba(COL.live, a); g.lineWidth = w; g.stroke();
+      }
     }
     for (let z = 1900; z >= -40; z -= 34) for (let x = -1500; x <= 1500; x += 34) {
       const [sx, sy, s] = prj(x, z); if (!(s > 0) || sx < -10 - ox / sc || sx > W0 + 10 - ox / sc || sy > H0 + 5) continue;
@@ -588,7 +602,7 @@ export function createScene(root, feed, ctx, opt) {
     frameMs = paintAvg > SLOW_MS ? HALF_MS : paintAvg < FAST_MS ? 0 : frameMs;
   }
   function paintOnce() {
-    const s = feed.state, isLive = s.phase.live, g = cv.getContext('2d'), still = !moving(), now = performance.now(), t = now / 1000;
+    const s = feed.state, isLive = s.phase.live, g = cv.getContext('2d'), still = !moving(), now = performance.now(), t = now / 1000, calm = calmOn();
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height); g.drawImage(ground(), 0, 0);
     const fp = (now - fadeAt) / FADE_MS;                  // a new ground (the plains moved or grew): the old one fades out over it
     if (fadeCan && fp < 1 && !still) { g.globalAlpha = 1 - ease(fp); g.drawImage(fadeCan, 0, 0); g.globalAlpha = 1; }
@@ -618,12 +632,18 @@ export function createScene(root, feed, ctx, opt) {
       }
       g.save(); if (dim(r)) g.globalAlpha = .16; if (drop < 1) g.globalAlpha *= drop;
       if (r.status === 'fragile' && FIELD) orb(g, sx, sy, s, COL.fragile, r, t, still);
-      if (r.status === 'fragile') { g.beginPath(); g.arc(sx, sy, (opt.plane ? 5 : 3.6) * s + 1.5, 0, 7); g.strokeStyle = rgba(COL.fragile, .85); g.lineWidth = 1.2; g.setLineDash([2, 2]); g.stroke(); g.setLineDash([]); }
+      if (r.status === 'fragile') { g.beginPath(); g.arc(sx, sy, (opt.plane ? 5 : 3.6) * s + 1.5, 0, 7); g.strokeStyle = rgba(COL.fragile, .85); g.lineWidth = 1.2; g.setLineDash([2, 2]); g.stroke(); g.setLineDash([]);
+        if (FIELD) { g.beginPath(); g.arc(sx, sy, 2.4 * s + 1.2, 0, 7); g.fillStyle = rgba(COL[r.level] || COL.unknown, .62); g.fill(); }   // finish pass item 3: a dim dot in its level colour
+      }
       else if (!r.lit) {
         if (FIELD) orb(g, sx, sy, s, COL.wait, r, t, still);   // grey until known, but a soft glowing orb (item 1)
         if (r.status === 'not-checked') { g.beginPath(); g.arc(sx, sy, 2.8 * s + 1.4, 0, 7); g.strokeStyle = rgba(COL.wait, .7); g.lineWidth = 1.2; g.stroke(); }
         else { g.beginPath(); g.arc(sx, sy, 2.4 * s + 1, 0, 7); g.fillStyle = rgba(COL.wait, .45); g.fill(); }
       } else {
+        if (calm && r.lit && r.level === 'critical') {   // finish pass item 5: a finished scan settles; a critical device pulses gently
+          const p = .5 + .5 * Math.sin(t * 2.1 + hashOf(r.id) * 6.283), R1 = (24 + 10 * p) * s + 10, cg = g.createRadialGradient(sx, sy, 0, sx, sy, R1);
+          cg.addColorStop(0, rgba(COL.critical, .26 * p)); cg.addColorStop(1, rgba(COL.critical, 0)); g.fillStyle = cg; g.beginPath(); g.arc(sx, sy, R1, 0, 7); g.fill();
+        }
         const c = COL[r.level] || COL.unknown, a = r.sure ? 1 : .55, rad = (r.level === 'none' ? 11 : 16) * s * (opt.plane ? 1.35 : 1) + 6;
         if (r.lift) {                                      // the map: a pole from the ground up to the light
           const pg = g.createLinearGradient(0, sy, 0, gy); pg.addColorStop(0, rgba(c, .8 * a)); pg.addColorStop(1, rgba(c, 0));
@@ -688,10 +708,11 @@ export function createScene(root, feed, ctx, opt) {
     // the words under it are the page's (opt.inetWord: a 0 only after a whole scan, pages/inetcard.js inetWord)
     // the plane's dot always has its words, an empty plane too (click-through 29 Nov: a lone gold dot said nothing)
     if (nInet || opt.plane) { const [x, y0] = toHost(sky[0], sky[1] - 12), y = Math.max(y0, 46), w = opt.inetWord ? opt.inetWord(nInet) : `reaches ${fmt(nInet)} ${M.pl(nInet, 'device', 'devices')}`; html += `<div class="at-lab inet" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px"><b>The internet</b><span>${esc(w)}</span></div>`; }
-    for (const id of opt.tags?.() || []) {
+    const tagIds = opt.tags ? opt.tags() : FIELD ? worstTags([...recs.values()], 8) : [];   // Live (finish pass item 4): the worst devices' names
+    for (const id of tagIds) {
       const r = recs.get(id); if (!r) continue;
       const [x, y] = hostPos(r);
-      html += `<div class="at-tag${id === selected ? ' on' : ''}${dim(r) ? ' dim' : ''}" style="left:${x.toFixed(1)}px;top:${(y + 12).toFixed(1)}px">${esc(r.name)}</div>`;
+      html += `<div class="at-tag${id === selected ? ' on' : ''}${dim(r) ? ' dim' : ''}" style="left:${x.toFixed(1)}px;top:${(y + 12).toFixed(1)}px">${esc(FIELD ? `${r.name} · ${levelText(r).toLowerCase()}` : r.name)}</div>`;
     }
     if (labs.dataset.h !== html) { set(labs, html); unclash(); }
   }
@@ -751,8 +772,14 @@ export function createScene(root, feed, ctx, opt) {
   function twinSVG(named = false) {                      // named: the map's large 2D view writes each district's name over it
     // opt.plane: the plane as the frame's view lays it out, flattened (host px; down = nearer), so the twin reads as the scene does
     const F = opt.plane ? (x, z) => { const p = prj0(x, z); return [ox + p[0] * sc, oy + p[1] * sc]; } : (x, z) => [x, z];
-    const x0 = opt.plane ? Math.min(...dists.map((d) => d.xl)) : Math.min(...dists.map((d) => d.cx - d.rx)), x1 = opt.plane ? Math.max(...dists.map((d) => d.xr)) : Math.max(...dists.map((d) => d.cx + d.rx));
-    const z0 = opt.plane ? Math.min(...dists.map((d) => d.top)) - 20 : Math.min(...dists.map((d) => d.cz - d.rz)), z1 = opt.plane ? Math.max(...dists.map((d) => d.bot)) + 20 : Math.max(...dists.map((d) => d.cz + d.rz));
+    let x0 = opt.plane ? Math.min(...dists.map((d) => d.xl)) : Math.min(...dists.map((d) => d.cx - d.rx)), x1 = opt.plane ? Math.max(...dists.map((d) => d.xr)) : Math.max(...dists.map((d) => d.cx + d.rx));
+    let z0 = opt.plane ? Math.min(...dists.map((d) => d.top)) - 20 : Math.min(...dists.map((d) => d.cz - d.rz)), z1 = opt.plane ? Math.max(...dists.map((d) => d.bot)) + 20 : Math.max(...dists.map((d) => d.cz + d.rz));
+    // Live (finish pass item 6): the twin fits the devices themselves (not their zones' columns), 30 px round them
+    const fit = FIELD && recs.size;
+    if (fit) {
+      const fp = [...recs.values()].map((r) => F(r.x, r.z)).filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1]));
+      if (fp.length) { x0 = Math.min(...fp.map((p) => p[0])) - 30; x1 = Math.max(...fp.map((p) => p[0])) + 30; z0 = Math.min(...fp.map((p) => p[1])) - 24; z1 = Math.max(...fp.map((p) => p[1])) + 24; }
+    }
     const k = Number.isFinite(x1 - x0) && Number.isFinite(z1 - z0) ? Math.min(240 / Math.max(1, x1 - x0), 124 / Math.max(1, z1 - z0)) : 1, dx = (268 - (x1 - x0) * k) / 2, dz = 14 + (130 - (z1 - z0) * k) / 2;   // ui-3's hunt: clamped
     const X0 = (x) => (dx + (x - x0) * k).toFixed(1), Y0 = (z) => (dz + (z - z0) * k).toFixed(1), isLive = feed.state.phase.live;
     const PX = (x, z) => X0(F(x, z)[0]), PY = (x, z) => Y0(F(x, z)[1]), X = (x) => X0(x), Y = (z) => Y0(z);
@@ -761,7 +788,7 @@ export function createScene(root, feed, ctx, opt) {
     const dots = [...recs.values()].map((r) => {
       const cx = PX(r.x, r.z), cy = PY(r.x, r.z), op = dim(r) ? ' opacity=".2"' : '';
       if (!Number.isFinite(Number(cx)) || !Number.isFinite(Number(cy))) return '';   // a dot with no real place (a tiny first paint) is left out
-      let m = r.status === 'fragile' ? `<circle cx="${cx}" cy="${cy}" r="2" fill="none" stroke="${COL.fragile}" stroke-width=".9" stroke-dasharray="1.4 1.2"${op}/>`
+      let m = r.status === 'fragile' ? (FIELD ? `<circle cx="${cx}" cy="${cy}" r="1.3" fill="${COL[r.level] || COL.unknown}" opacity="${dim(r) ? .2 : .7}"/>` : '') + `<circle cx="${cx}" cy="${cy}" r="2" fill="none" stroke="${COL.fragile}" stroke-width=".9" stroke-dasharray="1.4 1.2"${op}/>`
         : !r.lit ? (r.status === 'not-checked' ? `<circle cx="${cx}" cy="${cy}" r="2" fill="none" stroke="${COL.wait}" stroke-width=".9"${op}/>` : `<circle cx="${cx}" cy="${cy}" r="1.7" fill="#6B7598"${op}/>`)
           : r.sure ? `<circle cx="${cx}" cy="${cy}" r="2.1" fill="${COL[r.level] || COL.unknown}"${op}/>` : `<circle cx="${cx}" cy="${cy}" r="1.9" fill="none" stroke="${COL[r.level] || COL.unknown}" stroke-width="1"${op}/>`;
       if (r.recent && r.status !== 'fragile') m += `<circle cx="${cx}" cy="${cy}" r="4.2" fill="none" stroke="var(--d3-live)" stroke-width="1"/>`;
@@ -770,6 +797,8 @@ export function createScene(root, feed, ctx, opt) {
       const key = named ? ` tabindex="0" role="button" aria-label="${esc(`${r.name}, ${levelText(r).toLowerCase()}`)}"` : '';
       return `<g data-id="${esc(r.id)}"${key}>${m}<circle class="tw-hit" cx="${cx}" cy="${cy}" r="4" fill="transparent"/></g>`;
     }).join('');
+    // each zone's outline, as the scene draws it (finish pass item 6)
+    const zones = FIELD && dists.length > 1 ? dists.map((d) => (d.oe ? `<ellipse cx="${X0(d.oe.x)}" cy="${Y0(d.oe.y)}" rx="${(d.oe.rx * k).toFixed(1)}" ry="${(d.oe.ry * k).toFixed(1)}" fill="rgba(111,243,224,.05)" stroke="var(--d3-live)" stroke-opacity=".45" stroke-width=".8"/>` : '')).join('') : '';
     const inet = [...recs.values()].filter((r) => r.inet);
     const arcs = inet.length ? inet.map((r) => `<line x1="258" y1="4" x2="${PX(r.x, r.z)}" y2="${PY(r.x, r.z)}" stroke="var(--d3-inet)" stroke-width="${r.id === selected ? 1.6 : .9}" stroke-dasharray="3 2"/>`).join('') + '<circle cx="258" cy="4" r="3" fill="var(--d3-inet)"/>' : '';
     // NEXT 177: each name block at the first spot that clashes with no name placed before it (scene.js nameSpots)
@@ -778,7 +807,7 @@ export function createScene(root, feed, ctx, opt) {
     const nx = (d) => (opt.plane ? X(d.lx) : X(d.cx)), box = (d) => (opt.plane ? [Number(Y(d.top)), Number(Y(d.bot))] : [Number(Y(d.cz - d.rz)), Number(Y(d.cz + d.rz))]);
     const spots = named ? nameSpots(dists.map((d) => ({ x: Number(nx(d)), top: Math.min(...box(d)), bottom: Math.max(...box(d)), w: nameW(d) }))) : [];
     const names = named ? dists.map((d, i) => `<text x="${nx(d)}" y="${spots[i].toFixed(1)}" text-anchor="middle" font-size="4.6" fill="var(--ink)" font-family="var(--d3-disp)">${esc(nameOf(d))}<tspan x="${nx(d)}" dy="4" fill="var(--steel)" font-family="var(--d3-mono)" font-size="3">${esc(subOf(d))}</tspan></text>`).join('') : '';
-    return `<svg viewBox="0 0 268 150" role="${named ? 'group' : 'img'}" aria-label="Top-down view of the same ${fmt(recs.size)} ${M.pl(recs.size, 'device', 'devices')}">${arcs}${rings}${dots}${names}</svg>`;
+    return `<svg viewBox="0 0 268 150" role="${named ? 'group' : 'img'}" aria-label="Top-down view of the same ${fmt(recs.size)} ${M.pl(recs.size, 'device', 'devices')}">${arcs}${zones}${rings}${dots}${names}</svg>`;
   }
   function twin() {
     if (!opt.twin) return;
@@ -810,7 +839,18 @@ export function createScene(root, feed, ctx, opt) {
   const moving = () => Boolean(opt.alive?.()) && !rm?.matches && !document.hidden && Boolean(feed.state?.phase?.live) && dists.length > 0;   // nothing drawn: nothing moves
   let aliveRaf = 0, aliveLast = 0, frameMs = 0, paintAvg = 0;
   const due = (now, last) => now - last >= frameMs - 4;     // 4 ms slack: a refresh that lands a little early still counts
-  function wake() { if (!aliveRaf && moving()) aliveRaf = requestAnimationFrame(alive); }
+  function wake() { if (!aliveRaf && moving()) aliveRaf = requestAnimationFrame(alive); calmWake(); }
+  // Live, finish pass item 5: after the scan a slow paint loop (CALM_MS, 10 a second) while a critical device is on the scene; never
+  // hidden, never with reduced motion, never beside the live loop; it stops itself
+  const calmOn = () => FIELD && !feed.state?.phase?.live && !rm?.matches && !document.hidden && [...recs.values()].some((r) => r.lit && r.level === 'critical');
+  let calmRaf = 0, calmLast = 0;
+  function calmWake() { if (!calmRaf && calmOn()) calmRaf = requestAnimationFrame(calmTick); }
+  function calmTick(now) {
+    calmRaf = 0;
+    if (!calmOn() || moving()) return;
+    if (now - calmLast >= CALM_MS && !camRaf) { calmLast = now; paintOnce(); }   // review NIT 1: paintOnce, so the calm paints never set the live loop's frame rate
+    calmRaf = requestAnimationFrame(calmTick);
+  }
   function alive(now) {
     aliveRaf = 0;
     if (!moving()) { paint(); return; }                      // the last frame is the still one, at once (final read SAFETY NIT)
@@ -981,7 +1021,7 @@ export function createScene(root, feed, ctx, opt) {
     },
     destroy() {
       offs.forEach((f) => f()); ro.disconnect(); clearTimeout(pending); cancelAnimationFrame(raf); cancelAnimationFrame(marksRaf); clearTimeout(hoverT);
-      cancelAnimationFrame(aliveRaf); cancelAnimationFrame(camRaf); cancelAnimationFrame(twRaf); document.removeEventListener('visibilitychange', onVis);
+      cancelAnimationFrame(aliveRaf); cancelAnimationFrame(calmRaf); cancelAnimationFrame(camRaf); cancelAnimationFrame(twRaf); document.removeEventListener('visibilitychange', onVis);
       cv.removeEventListener('pointerdown', onDown); cv.removeEventListener('pointerup', onUp); cv.removeEventListener('pointercancel', onUp); cv.removeEventListener('wheel', onWheel);
       cv.removeEventListener('pointermove', onMove); cv.removeEventListener('pointerleave', onLeave); cv.removeEventListener('click', onClick);
       cv.removeEventListener('keydown', onKey); cv.removeEventListener('focus', onFocus); cv.removeEventListener('blur', onBlur); cv.removeEventListener('pointerdown', onPtr, true);
@@ -1021,7 +1061,7 @@ export function fieldPlan(counts, room) {
     for (const c of boxes) if (c.t < y1 && y0 < c.b) { if (c.l + c.r < W) a = Math.max(a, c.r); else b = Math.min(b, c.l); }
     return [a, Math.max(a + 1, b)];
   };
-  const big = 78 * Math.min(1, Math.max(.7, (bot - top) / 520));
+  const big = Math.min(96, Math.max(54, (bot - top) / 3.2));   // finish pass item 1: a small site fills the view
   let cell = Math.min(big, Math.max(26, Math.sqrt((R - L) * (bot - top) * .3 / n))), pick = null;
   for (let k = 0; k < 24 && !pick; k++) {
     const maxRows = Math.max(1, Math.floor((bot - top) / cell)), gap = cell * .7;
@@ -1057,4 +1097,20 @@ export function stickBoxes(was, now) {
     if (o) { o.l = Math.min(o.l, c.l); o.r = Math.max(o.r, c.r); o.t = Math.min(o.t, c.t); o.b = Math.max(o.b, c.b); } else out.push({ ...c });
   }
   return out;
+}
+
+// Live (finish pass item 4, Swayam 29 Nov 20:56): the devices whose names are written beside them: lit critical, then high, the most
+// known vulnerabilities first (then by id, so the same scan names the same devices), at most max. Pure.
+export function worstTags(recs, max = 8) {
+  const rank = { critical: 0, high: 1 };
+  return recs.filter((r) => r.lit && r.level in rank).sort((a, b) => rank[a.level] - rank[b.level] || b.cves - a.cves || String(a.id).localeCompare(String(b.id))).slice(0, max).map((r) => r.id);
+}
+
+// Live (finish pass item 2, review SHOULD 1): a zone's lit outline, an ellipse in host px round its lights (hp: [x, y] each, at least
+// one), .38 of a cell out, but never wider than its column plus just under half the 0.7-cell gap, so neighbouring outlines never meet. Pure.
+export function zoneOutline(hp, cell, z) {
+  const pad = .38 * cell, hx = hp.map((q) => q[0]), hy = hp.map((q) => q[1]), x = (Math.min(...hx) + Math.max(...hx)) / 2;
+  const half = Math.min(x - z.xl, z.xr - x) + .35 * cell - 1;
+  return { x, y: (Math.min(...hy) + Math.max(...hy)) / 2, rx: Math.max(4, Math.min((Math.max(...hx) - Math.min(...hx)) / 2 + pad * .6, half)),
+    ry: (Math.max(...hy) - Math.min(...hy)) / 2 * 1.2 + pad * .8 };
 }
