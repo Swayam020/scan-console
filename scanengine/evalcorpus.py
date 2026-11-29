@@ -15,7 +15,13 @@ a runs root is listed as a site by app/console.py:129-135, which is what fills t
 site list (app/web_scans.py:57), where `load_site` would refuse it for having no `site.yml`. The
 case folder itself is only ever read, so a `scan eval` on a dirty checkout stays a pure read.
 
-What is compared is the seven answers `expected.json` freezes, in the order it freezes them
+A case may also hold `kb.json` beside `case.json` (VULN-ACCURACY-29N): a knowledge base in small
+(the NVD text, CPE ranges, OVAL rows and KEV ids the real lookup used). The harness then builds a
+throw-away KB from it in the work folder and runs the vulns step over the case's services before
+analyse, so the corpus tests the CVE engine itself (`scanengine/vulnkb/model.py`) and not only the
+rules over a frozen vulns.json; the case's own `raw/vulns.json` is overwritten in the run folder.
+
+What is compared is the eight answers `expected.json` freezes, in the order it freezes them
 (tests/test_eval_corpus_fixtures.py:51-56), counted back out of the three files the analysis just
 wrote. A `fleet-agent-dark-*` number is AGENTS and not devices (`scanengine/coverage.py:137-148`:
 those findings carry no devices at all), so a thin run that lost four agents from a register it never
@@ -29,8 +35,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from scanengine import cdn, inventory, vulns
 from scanengine.analyse import analyse
 from scanengine.coverage import FLEET_RULES, CoverageConfig
+from scanengine.report_vulns import POSSIBLE_SHORT, band, reason_of, tier
 from scanengine.roles import role as device_role
 from scanengine.run import new_run_dir
 from scanengine.scope import Scope
@@ -39,7 +47,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "config"             # the same product defaults a live run reads (cli.py:123-124)
 CASES = ROOT / "eval" / "corpus"     # the corpus; SCAN_EVAL_CORPUS overrides it, read at call
 CORPUS_ENV = "SCAN_EVAL_CORPUS"      # the way runs_dir() reads SCAN_RUNS_DIR (cli.py:138-143)
-CASE_FILE, EXPECTED_FILE = "case.json", "expected.json"
+CASE_FILE, EXPECTED_FILE, KB_FILE = "case.json", "expected.json", "kb.json"
 RAW = "raw"                          # the case's read set, and the folder the run folder sits under
 SCOPE_KEYS = ("allow", "deny", "fragile")     # the three files Scope.load reads (scope.py:54-58)
 # The four files analyse writes (scanengine/analyse.py:61-74): a fixture holding one is judged
@@ -49,11 +57,11 @@ DERIVED_FILES = ("inventory.json", "findings.json", "diff.json", "rule-stats.jso
 # The answers expected.json freezes and the columns of one rule's row: `got` is this shape, so a
 # `--freeze` reads as a change of numbers and not as a reformat.
 EXPECTED_KEYS = ("devices", "addresses", "findings", "roles", "rule_errors", "warnings",
-                 "rule_stats")
+                 "rule_stats", "vulns")
 STATS_COLUMNS = ("fired", "accepted", "false_positive", "expired", "agents")
 # The two answers keyed by rule id, and so the two `freeze` breaks over one line per rule: a rule
 # edit then moves one line of its own, which is the diff an operator puts in a commit message.
-RULE_KEYS = ("findings", "rule_stats")
+RULE_KEYS = ("findings", "rule_stats", "vulns")
 
 
 class EvalError(ValueError):
@@ -121,10 +129,16 @@ def run_case(case_dir: Path, *, work_root: Path | None = None) -> CaseResult:
         run_dir = new_run_dir(work / RAW, datetime.now())     # a run-id name, the way a run starts
         shutil.copytree(raw, run_dir, dirs_exist_ok=True)
         scope = _write_scope(spec, work / "scope")
+        if (case_dir / KB_FILE).is_file():
+            kb = build_kb(_read(case_dir / KB_FILE), work / "vulnkb.sqlite")
+            res = vulns.run_vulns(run_dir, inventory.build(run_dir, spec.get("oui") or {}, scope,
+                                                           cdn.load(CONFIG / "cdn.yml")), kb)
+            if res.state != "done":
+                raise EvalError(f"{case_dir / KB_FILE}: the vulns step did not run ({res.reason})")
         analyse(run_dir, CONFIG, scope, spec.get("oui") or {}, spec["range"], spec["profile"],
                 site_rules=None, coverage=CoverageConfig(), scope_sha256=None)
         got = _count(_read(run_dir / "inventory.json"), _read(run_dir / "findings.json"),
-                     _read(run_dir / "rule-stats.json"))
+                     _read(run_dir / "rule-stats.json"), _read(run_dir / vulns.VULNS_JSON))
     diffs, problems = _compare(case_dir.name, got, _expected(case_dir))
     return CaseResult(case_dir.name, got, diffs, problems)
 
@@ -205,7 +219,57 @@ def _fleet_agents(finding: dict) -> int:
     return len(agents) if isinstance(agents, list) else 0
 
 
-def _count(devices: list, findings: dict, stats: dict) -> dict:
+def build_kb(spec: dict, path: Path) -> Path:
+    """`kb.json` as a VulnStore at `path`: each CVE with its description, CVSS and one OR'ed CPE
+    range on `vendor:product`, the OVAL rows and the KEV ids, and one dated meta row per feed so
+    the step can date its knowledge. Never the operator's KB: a file of the work folder."""
+    from scanengine.vulnkb.store import (CpeMatch, CveRecord, FeedMeta, KevRecord,
+                                         OvalPackageState, VulnStore)
+    if not isinstance(spec, dict) or not isinstance(spec.get("cves"), list) or not spec["cves"]:
+        raise EvalError(f"{path.name}: kb.json holds no cves list")
+    store = VulnStore(path)
+    store.initialize()
+    try:
+        for c in spec["cves"]:
+            store.upsert_cve(CveRecord(c["id"], None, None, c.get("description"), c.get("cvss"),
+                                       c.get("cvss_version"), None))
+            store.replace_cpe_matches(c["id"], [CpeMatch(
+                cve_id=c["id"], config_index=0, node_index=0, operator="OR", negate=False,
+                parent_operator=None, criteria=f"cpe:2.3:a:{c['cpe']}:*:*:*:*:*:*:*:*",
+                vulnerable=True, version_start_including=c.get("version_start_including"),
+                version_end_including=c.get("version_end_including"),
+                version_end_excluding=c.get("version_end_excluding"))])
+        for o in spec.get("oval") or []:
+            store.upsert_oval(OvalPackageState(o["release"], o["package"], o["cve"],
+                                               o.get("fixed_version"), None, o["status"]))
+        for cve in spec.get("kev") or []:
+            store.upsert_kev(KevRecord(cve, None, None, None, None))
+        for feed in ("nvd-modified", "oval-noble-cve", "kev", "epss"):
+            store.set_meta(FeedMeta(feed, f"https://example.invalid/{feed}",
+                                    "2026-11-28T00:00:00+00:00", None, None, None, "eval corpus",
+                                    "eval corpus"))
+    finally:
+        store.close()
+    return path
+
+
+def _vuln_rows(doc) -> dict[str, int]:
+    """vulns.json's rows and ruled-out rows counted per verdict, severity band and, for a possible
+    row, its reason ("possible high (SSH client-side only)"): the one answer that moves when the CVE
+    engine's decision about a row moves (VULN-ACCURACY-29N)."""
+    rows = doc.get("vulns") if isinstance(doc, dict) else doc
+    rows = [r for r in (rows or []) if isinstance(r, dict)]
+    ruled = [r for r in ((doc.get("ruled_out") if isinstance(doc, dict) else None) or [])
+             if isinstance(r, dict)]
+    out: dict[str, int] = {}
+    for r in [*rows, *ruled]:
+        why = reason_of(r)
+        key = f"{tier(r)} {band(r.get('cvss'))}" + (f" ({POSSIBLE_SHORT[why]})" if why else "")
+        out[key] = out.get(key, 0) + 1
+    return dict(sorted(out.items()))
+
+
+def _count(devices: list, findings: dict, stats: dict, vuln_doc=None) -> dict:
     """The answers, in `EXPECTED_KEYS`' order and in the shape `expected.json` freezes them in:
     everything a `--freeze` would write is counted here and nowhere else, so the corpus and this
     function cannot drift apart quietly."""
@@ -225,7 +289,8 @@ def _count(devices: list, findings: dict, stats: dict) -> dict:
             "roles": dict(sorted(roles.items())),
             "rule_errors": len(findings.get("rule_errors") or []),
             "warnings": list(findings.get("warnings") or []),
-            "rule_stats": dict(sorted(_rule_rows(stats).items()))}
+            "rule_stats": dict(sorted(_rule_rows(stats).items())),
+            "vulns": _vuln_rows(vuln_doc)}
 
 
 def _rule_rows(stats: dict) -> dict[str, dict]:

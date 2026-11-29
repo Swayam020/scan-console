@@ -56,8 +56,9 @@ def test_totals_equal_the_reports(tmp_path, kind):
 
 def test_full_run_counts_the_four_tiers(tmp_path):
     t = _snap(tmp_path, ui_fixture.plant(tmp_path, "full")[0])["totals"]
-    assert (t["devices_found"], t["devices_matched"], t["matches"], t["cves"], t["kev"]) == (6, 2, 3, 3, 1)
-    assert (t["possible"], t["possible_kev"], t["ruled_out"], t["findings"]) == (1, 1, 1, 3)
+    # VULN-ACCURACY-29N: the fixture's banner KEV row is possible (version banner only), apart
+    assert (t["devices_found"], t["devices_matched"], t["matches"], t["cves"], t["kev"]) == (6, 2, 2, 2, 0)
+    assert (t["possible"], t["possible_kev"], t["ruled_out"], t["findings"]) == (2, 2, 1, 3)
     assert list(t["by_severity"]) == list(SEVERITY_BANDS)
 
 
@@ -132,7 +133,7 @@ def test_missing_inventory_is_none_never_zero(tmp_path):
     run_dir, _ = ui_fixture.plant(tmp_path, "full")
     (run_dir / "inventory.json").unlink()
     snap = _snap(tmp_path, run_dir)
-    assert snap["totals"]["devices_found"] is None and snap["totals"]["matches"] == 3
+    assert snap["totals"]["devices_found"] is None and snap["totals"]["matches"] == 2
     assert snap["coverage"]["ports"]["word"] == "not checked in this scan"
     assert snap["coverage"]["findings"]["word"] == "checked"
 
@@ -264,7 +265,7 @@ def test_engine_shaped_stop_has_findings_and_stopped_stages(tmp_path):
     snap = _snap(tmp_path, run_dir)
     assert snap["totals"]["findings"] == 3 and snap["coverage"]["findings"]["word"] == "checked"
     assert snap["coverage"]["agent"]["state"] == "stopped" and snap["coverage"]["vulns"]["word"] == "checked"
-    assert snap["totals"]["matches"] == 3                          # the vulns step ran after the Stop
+    assert snap["totals"]["matches"] == 2                          # the vulns step ran after the Stop
     assert not [e for e in snap["events"] if e["type"] == "stage" and e["name"] == "wazuh" and e["state"] == "running"]
 
 

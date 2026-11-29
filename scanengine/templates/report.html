@@ -155,7 +155,7 @@ annotated is unknown:</p>
 {% elif vulns.status != "done" %}
 <p class="note">CVEs were not looked up in this run ({{ vulns.status }}): {{ vulns.note }}.</p>
 {% else %}
-<p class="quiet">CVEs matched from the local vulnerability knowledge base against each service's product, version and CPE. Confidence says how: <b>banner (not confirmed)</b> is a match on the version a service announces, which a distro may have patched without changing it; <b>distro</b> is a match on the exact Ubuntu package version; <b>no fix released</b> means the package is affected and its distro has not shipped a fix yet; <b>distro-patched, unverified</b> is a distro-named banner whose package version could not be checked (the distro has most likely patched it): those are listed in Appendix H, not in these tables. <b>CVSS unknown</b> means the CVE has no CVSS score yet.{% if vulns.unverified %} {{ vulns.unverified }} unverified, see Appendix H.{% endif %}</p>
+<p class="quiet">CVEs matched from the local vulnerability knowledge base against each service's product, version and CPE. Confidence says how: <b>distro</b> is a match on the exact Ubuntu package version; <b>no fix released</b> means the package is affected and its distro has not shipped a fix yet. Listed apart and never counted here (Appendix H, each with its reason): <b>version banner only</b>, a match on the version a service announces with no distro build string or package data, which a vendor may have patched without changing it, so it needs a check (a known-exploited one is listed first); <b>distro-patched, unverified</b>, a distro-named banner whose package version could not be checked; <b>client-side</b>, an OpenSSH flaw in the client programs (ssh, scp, sftp, ssh-agent), not in an SSH server; <b>disputed</b>, a CVE NVD marks as disputed by the vendor. <b>CVSS unknown</b> means the CVE has no CVSS score yet.{% if vulns.unverified %} {{ vulns.unverified }} possible, see Appendix H.{% endif %}</p>
 {% if vulns.tiers %}
 {# Every CVE this run's lookup decided, by verdict: Checked is the four tiers added, and a tile's
    strip bands that tile's own count. The two verdicts no table below shows are explained here, in
@@ -170,7 +170,7 @@ annotated is unknown:</p>
 <div class="tier"><span class="v">{{ vulns.tiers.possible.count }}</span><span class="l">Possible</span>{{ strip(vulns.tiers.possible.by_severity, vulns.tiers.possible.count) }}</div>
 <div class="tier"><span class="v">{% if vulns.ruled_out_recorded %}{{ vulns.tiers.ruled_out.count }}{% else %}–{% endif %}</span><span class="l">Ruled out{% if not vulns.ruled_out_recorded %}: not recorded (older run){% endif %}</span>{{ strip(vulns.tiers.ruled_out.by_severity, vulns.tiers.ruled_out.count) }}</div>
 </div>
-<p class="quiet">Possible: the advertised upstream version is affected and the distribution has most likely patched it; a credentialed check confirms. Ruled out: other scanners report these; the distribution's own security data shows this build is fixed.</p>
+<p class="quiet">Possible: listed apart and never counted, each with its reason (version banner only, distro-patched unverified, SSH client-side, disputed in NVD); a credentialed check confirms. Ruled out: other scanners report these; the distribution's own security data shows this build is fixed.</p>
 {% endif %}
 {% if vulns.shown %}
 <div class="cards">
@@ -237,7 +237,7 @@ annotated is unknown:</p>
 </table>
 {% endif %}
 {% if s.possible %}
-<p class="gline">{{ s.possible.count | plural("CVE") }} {{ "matches" if s.possible.count == 1 else "match" }} {{ s.product }} upstream — possible, see list</p>
+<p class="gline">{{ s.possible.count | plural("CVE") }} {{ "matches" if s.possible.count == 1 else "match" }} {{ s.product }} upstream — possible{% if s.possible.reasons %} ({{ s.possible.reasons | join("; ") }}){% endif %}, see list</p>
 <p class="ids">{{ s.possible.cves | join(", ") }}</p>
 {% endif %}
 {% if s.ruled_out %}
@@ -621,12 +621,12 @@ run.json, so the build each tool ran as is not available here.</p>
 {% if vulns.appendix_nofix.more %}<p class="quiet">… and {{ vulns.appendix_nofix.more }} more.</p>{% endif %}
 {% endif %}
 {% if vulns and vulns.appendix_unverified and vulns.appendix_unverified.rows %}
-<h2 class="pb">Appendix H — CVE matches the distro has most likely patched (distro-patched, unverified)</h2>
-<p class="quiet">Left out of section 2b, its cards and every rule: the service banner names a distro (for example Ubuntu) but carries no package revision, so the installed package could not be checked and the distro has most likely backported the fix. Confirm on the host before acting. One row per device and product; every CVE id is listed.</p>
+<h2 class="pb">Appendix H — Possible CVE matches, listed apart and not counted (with the reason)</h2>
+<p class="quiet">Left out of section 2b, its cards and every critical or high rule. Each row says why: the version banner alone (no distro build string or package data, so a vendor backport was not checked; a known-exploited one is listed first, check it first), a distro-named banner with no package revision (the distro has most likely backported the fix), an OpenSSH flaw in the client programs and not in an SSH server, or a CVE NVD marks as disputed. Confirm on the host before acting. One row per device, product and reason; every CVE id is listed.</p>
 <table class="grid unverified">
-<thead><tr><th>Device</th><th>Port / product</th><th>CVEs</th><th>Highest CVSS</th><th>Known exploited (KEV)</th><th>CVE ids</th></tr></thead>
+<thead><tr><th>Device</th><th>Port / product</th><th>Why apart</th><th>CVEs</th><th>Highest CVSS</th><th>Known exploited (KEV)</th><th>CVE ids</th></tr></thead>
 <tbody>
-{% for r in vulns.appendix_unverified.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} ({{ r.id }}){% endif %}</td><td>{{ r.port }} {{ r.product }}</td><td class="num">{{ r.count }}</td><td class="num">{{ r.max_cvss_label }}</td><td>{{ r.kev | join(", ") if r.kev else "none" }}</td><td>{{ r.cves | join(", ") }}</td></tr>
+{% for r in vulns.appendix_unverified.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} ({{ r.id }}){% endif %}</td><td>{{ r.port }} {{ r.product }}</td><td>{{ r.reason }}</td><td class="num">{{ r.count }}</td><td class="num">{{ r.max_cvss_label }}</td><td>{{ r.kev | join(", ") if r.kev else "none" }}</td><td>{{ r.cves | join(", ") }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if vulns.appendix_unverified.more %}<p class="quiet">… and {{ vulns.appendix_unverified.more }} more device and product rows.</p>{% endif %}

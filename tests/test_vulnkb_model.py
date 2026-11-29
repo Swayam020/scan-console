@@ -72,7 +72,9 @@ def _services():
 
 def test_banner_only_finding_has_confidence_banner_and_is_not_confirmed(store):
     findings = [f for f in analyse_vulns(_services(), store) if f.device == "192.0.2.10"]
-    assert {(f.source, f.confidence, f.status) for f in findings} == {("nvd", "banner", "vulnerable")}
+    # VULN-ACCURACY-29N: a banner alone is "possible, version banner only", never vulnerable
+    assert {(f.source, f.confidence, f.status) for f in findings} == {
+        ("nvd", "banner", "possible, version banner only")}
     assert all("confirmed" not in f.to_json() for f in findings)
 
 

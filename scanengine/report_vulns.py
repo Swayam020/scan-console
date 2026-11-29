@@ -26,7 +26,8 @@ uncapped, so the appendix can say what the capped host table left out.
 """
 from scanengine.scope import ip_key
 from scanengine.text import plural
-from scanengine.vulnkb.model import NOFIX, RULED_OUT, UNVERIFIED
+from scanengine.vulnkb.model import (BANNER_ONLY, DISPUTED, NOFIX, NOT_SERVER, POSSIBLE_STATUSES,
+                                     RULED_OUT, UNVERIFIED)
 from scanengine.vulnkb.nvd import NVD_NOTICE_TOU
 from scanengine.vulns import UNREADABLE, VULNS_JSON
 
@@ -49,11 +50,53 @@ def addr_key(ip) -> tuple:
         return (1, str(ip))
 
 
+# VULN-ACCURACY-29N: why a possible row is listed apart, one plain reason per code; the console's
+# catalog.js `POSSIBLE_WHY` carries the same words. KEV banner-only rows are listed first.
+POSSIBLE_REASONS = {
+    "kev_banner_only": "known exploited, version banner only: check first",
+    "banner_only": "version banner only, vendor backports not checked: possible, needs a check",
+    "not_server": "affects the SSH client programs, not this SSH server",
+    "disputed": "disputed in NVD: the vendor does not accept it as a flaw",
+    "unverified": "the distribution has most likely patched it; not confirmed",
+}
+REASON_ORDER = tuple(POSSIBLE_REASONS)
+POSSIBLE_SHORT = {"kev_banner_only": "known exploited, version banner only",
+                  "banner_only": "version banner only", "not_server": "SSH client-side only",
+                  "disputed": "disputed in NVD", "unverified": "distro-patched, unverified"}
+
+
+def reason_of(row: dict) -> str | None:
+    """The reason code of a possible row (None for any other tier). A banner row from before the
+    banner-only status (an older vulns.json says 'vulnerable') reads as banner only too."""
+    if tier(row) != "possible":
+        return None
+    status = row.get("status")
+    if status == NOT_SERVER:
+        return "not_server"
+    if status == DISPUTED:
+        return "disputed"
+    if status == UNVERIFIED:
+        return "unverified"
+    return "kev_banner_only" if row.get("kev") else "banner_only"
+
+
+def possible_by_reason(rows: list[dict]) -> dict:
+    """How many possible rows sit apart for each reason, in `REASON_ORDER`."""
+    out = dict.fromkeys(REASON_ORDER, 0)
+    for r in rows:
+        k = reason_of(r)
+        if k is not None:
+            out[k] += 1
+    return out
+
+
 def label(row: dict) -> str:
     confidence, status = row.get("confidence"), row.get("status")
+    if status in (NOT_SERVER, DISPUTED):
+        return f"{confidence}, {status}"
     if confidence == "banner":
         return ("banner, distro-patched, unverified" if status == UNVERIFIED
-                else "banner (not confirmed)")
+                else "banner only, possible")
     if status == NOFIX:
         return f"{confidence}, no fix released"
     return str(confidence)
@@ -68,13 +111,16 @@ def band(cvss) -> str:
 
 def tier(row: dict) -> str:
     """The one verdict of one checked CVE, read off what the lookup itself decided: the ruled-out
-    row by its status (the way `scanengine.vulns.load_ruled_out` hands it over), the unverified row
-    by its, a distro or authenticated row as present on the host, and anything left — a banner with
-    no distro opinion — as likely. Never re-decided here."""
+    row by its status (the way `scanengine.vulns.load_ruled_out` hands it over), every set-apart
+    status (unverified, banner only, client-side, disputed: `POSSIBLE_STATUSES`) as possible, a
+    distro or authenticated row as present on the host. A banner row is possible whatever its
+    status says (VULN-ACCURACY-29N: no device reads critical or high from banner-only evidence;
+    an older vulns.json still says 'vulnerable' there). "likely" is what is left, which no row the
+    lookup writes today reaches. Never re-decided here."""
     status = row.get("status")
     if status == RULED_OUT:
         return "ruled_out"
-    if status == UNVERIFIED:
+    if status in POSSIBLE_STATUSES or row.get("confidence") == "banner":
         return "possible"
     if row.get("confidence") in ("distro", "authenticated"):
         return "confirmed"
@@ -177,7 +223,7 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
     by_id = {d["id"]: d for d in devices if isinstance(d, dict) and "id" in d}
     product = {(d["id"], p.get("port")): p.get("product") or p.get("service") or "unknown"
                for d in by_id.values() for p in d.get("ports") or []}
-    unverified = [r for r in rows if r.get("status") == UNVERIFIED]
+    unverified = [r for r in rows if tier(r) == "possible"]    # Appendix H: every set-apart row
     shown = [r for r in rows if tier(r) in ("confirmed", "likely")]
     nofix = [r for r in shown if r.get("status") == NOFIX]
     totals = vuln_totals(rows, devices, ruled_out)
@@ -258,21 +304,23 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
                         for r in sorted(rs, key=place)], APPENDIX_CAP)
 
     def unverified_groups(rs):
-        """Appendix H's rows: one per device, port and product, so a distro-named banner carrying
-        168 CVEs is a group of 168 ids and not 168 rows (item G1). Groups are ordered by the KEVs
-        they carry, then by their highest CVSS, then in device order (`place`)."""
+        """Appendix H's rows: one per device, port, product and reason (`reason_of`), so a
+        distro-named banner carrying 168 CVEs is a group of 168 ids and not 168 rows (item G1).
+        Groups are ordered by the reason (known exploited first), the KEVs they carry, then by
+        their highest CVSS, then in device order (`place`)."""
         grouped: dict[tuple, list[dict]] = {}
         for r in rs:
-            grouped.setdefault((r.get("device"), r.get("port"), prod(r)), []).append(r)
+            grouped.setdefault((r.get("device"), r.get("port"), prod(r), reason_of(r)), []).append(r)
         ordered = []
-        for (dev, port_, product), group in grouped.items():
+        for (dev, port_, product, why), group in grouped.items():
             kev = sorted({str(r.get("cve")) for r in group if r.get("kev")})
             top = _max(r.get("cvss") for r in group)
-            order = (-len(kev), -_score(top), min(place(r) for r in group),
+            order = (REASON_ORDER.index(why), -len(kev), -_score(top), min(place(r) for r in group),
                      (str(dev), port_ or 0, str(product)))
             by_score = sorted(group, key=lambda r: (-_score(r.get("cvss")), str(r.get("cve"))))
             row = {"id": dev, "name": name(dev), "port": port_, "product": product,
                    "count": len(group), "max_cvss_label": cvss_label(top), "kev": kev,
+                   "reason": POSSIBLE_REASONS[why],
                    "cves": [str(r.get("cve")) for r in by_score]}
             ordered.append((order, row))
         ordered.sort(key=lambda kv: kv[0])
@@ -308,6 +356,8 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
         by_score = sorted(rs, key=lambda r: (-_score(r.get("cvss")), str(r.get("cve"))))
         return {"count": len(rs), "max_cvss_label": cvss_label(top),
                 "kev": sorted({str(r.get("cve")) for r in rs if r.get("kev")}),
+                "reasons": [POSSIBLE_REASONS[k] for k in REASON_ORDER
+                            if any(reason_of(r) == k for r in rs)],
                 "cves": [str(r.get("cve")) for r in by_score]}
 
     def ruled_group(rs):
@@ -378,6 +428,9 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
     return {"status": status, "note": stage.reason if stage is not None else None,
             "total": len(rows), "shown": totals["matches"], "totals": totals,
             "unverified": totals["possible"], "kb_as_of": kb_as_of,
+            # why each possible row is apart (VULN-ACCURACY-29N); the console counts the same
+            # codes off the rows (catalog.js possibleWhy), so the LAN totals keep their keys
+            "possible_by_reason": possible_by_reason(rows),
             # no service had a product string or a CPE to match, so the empty tables below are not
             # a negative finding about the network (audit item 12)
             "nothing_to_match": _stage_counts(stage).get("services") == 0,
@@ -403,9 +456,11 @@ def _tier_lead(v: dict) -> str | None:
     if "checked" not in v or not v.get("tiers"):
         return None
     n = {t: v["tiers"][t]["count"] for t in TIERS}
+    # "likely" is named only when a row reached it (an older run's file): the lookup writes none today
+    likely = f"{n['likely']} likely, " if n["likely"] else ""
     lead = (f"Checked {plural(v['checked'], 'CVE')} against the services found: "
-            f"{n['confirmed']} confirmed, {n['likely']} likely, "
-            f"{n['possible']} possible (distro-patched, unverified)")
+            f"{n['confirmed']} confirmed, {likely}"
+            f"{n['possible']} possible (listed apart, not counted)")
     if v.get("ruled_out_recorded"):
         lead += f", {n['ruled_out']} ruled out by distro fixes"
     return lead
@@ -415,13 +470,18 @@ def summary_point(v: dict | None) -> str | None:
     if not v or v.get("status") != "done" or "shown" not in v:
         return None
     text = (f"{plural(v['shown'], 'CVE')} matched on {plural(v['devices'], 'device')} "
-            f"({v['kev']} known-exploited); "
-            f"{v['banner']} from service banners only, not confirmed")
+            f"({v['kev']} known-exploited)")
+    if v.get("banner"):        # an older run's banner rows (tier() now reads every banner row possible)
+        text += f"; {v['banner']} from service banners only, not confirmed"
     lead = _tier_lead(v)
     if lead:
         # the verdict on every CVE the lookup looked at comes first; what it counted as a finding
         # is the second thing a reader of this line learns
         text = f"{lead}; {text}"
     if v.get("unverified"):
-        text += f"; {v['unverified']} unverified, see Appendix H"
+        text += f"; {v['unverified']} possible, listed apart in Appendix H"
+        why = v.get("possible_by_reason") or {}
+        parts = [f"{why[k]} {POSSIBLE_SHORT[k]}" for k in REASON_ORDER if why.get(k)]
+        if parts:
+            text += f" ({'; '.join(parts)})"
     return text

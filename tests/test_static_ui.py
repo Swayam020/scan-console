@@ -298,9 +298,10 @@ def test_pin_i1_lan_never_routes_to_analyst():
 def test_pin_i2_possible_rows_never_count_with_the_headline():
     vulns = (UI / "pages" / "vulns.js").read_text()
     assert "rows = feed.state.headline" in vulns
-    assert "more possible: the distribution has most likely patched these" in vulns and "T.possibleKev" in vulns
+    # VULN-ACCURACY-29N: a possible KEV row is a banner-only or unverified one, listed apart, checked first
+    assert "more possible: known exploited, version banner only or not confirmed; check these first" in vulns and "T.possibleKev" in vulns
     assert "Possible</span>" in vulns
-    assert "possible: the distribution has most likely patched these" in (UI / "frame.js").read_text()
+    assert "possible, listed apart and not counted${t.possibleWhy ? `: ${esc(t.possibleWhy)}` : ''}</small>" in (UI / "frame.js").read_text()   # VULN-ACCURACY-29N
 
 
 def test_pin_i3_ports_need_the_ports_area_checked():
@@ -353,7 +354,7 @@ def test_pin_r5_the_run_picker_links_the_date_and_words_every_state():
 
 def test_pin_r6_a_possible_cve_drawer_has_no_severity_and_no_patch():
     frame = (UI / "frame.js").read_text()
-    assert "Possible: the distribution has most likely patched this." in frame
+    assert '<p class="steel">Possible: ${esc(model.possibleReasons(possible))}.</p>' in frame   # each reason, VULN-ACCURACY-29N
     assert "model.tierOf(r) !== 'possible'" in frame and "firm.length ? `<div" in frame and "Patch all ${nDev(firm)}" in frame
 
 
@@ -493,7 +494,7 @@ def test_r4_still_dots_and_longer_timeouts():
 
 def test_r4_a_possible_only_drawer_has_its_own_advice_and_heading():
     frame = (UI / "frame.js").read_text()
-    assert "Check the installed package against the distribution's security notice. Update it only if the notice says it is not yet patched." in frame
+    assert "Check the installed version against the vendor's or the distribution's security notice. Update it only if the notice says it is not yet fixed." in frame
     assert "`Devices where this may apply (${nDev(possible)})`" in frame and "firm.length ? esc(fixFor(" in frame
 
 
@@ -757,7 +758,7 @@ def test_5e_i1_only_the_split_reads_raw_vuln_rows():
     assert "export function tierOf" in (UI / "catalog.js").read_text() and "'fixed by distro backport'" in (UI / "catalog.js").read_text()
     for name in ("pages/plan.js", "pages/patching.js"):
         assert "headline" in (UI / name).read_text(), name
-    assert "v.possible.length ? `<h3>Possible: the distribution has most likely patched these" in (UI / "frame.js").read_text()
+    assert "v.possible.length ? `<h3>Possible, listed apart and not counted (${v.possible.length})</h3>" in (UI / "frame.js").read_text()
 
 
 def test_5e_i1_the_full_fixture_headline_counts_agree_with_the_totals():
@@ -765,8 +766,9 @@ def test_5e_i1_the_full_fixture_headline_counts_agree_with_the_totals():
     from scanengine.report_vulns import tier, vuln_totals
     rows = ui_fixture.VULNS
     headline = [r for r in rows if tier(r) in ("confirmed", "likely")]
-    assert [r["cve"] for r in rows if tier(r) == "possible"] == ["CVE-2026-2004"]
-    assert sum(1 for r in headline if r["kev"]) == vuln_totals(rows, [], ui_fixture.RULED_OUT_ROWS)["kev"] == 1
+    # VULN-ACCURACY-29N: the fixture's banner KEV row (2002) is possible too, version banner only
+    assert [r["cve"] for r in rows if tier(r) == "possible"] == ["CVE-2026-2002", "CVE-2026-2004"]
+    assert sum(1 for r in headline if r["kev"]) == vuln_totals(rows, [], ui_fixture.RULED_OUT_ROWS)["kev"] == 0
     assert "CVE-2026-2004" not in [r["cve"] for r in headline]               # so no plan item and no KEV mark for it
     assert [d["id"] for f in ui_fixture.FINDINGS["findings"] if f["rule"] == "vuln-kev-banner" for d in f["devices"]] == ["192.0.2.20"]
 
@@ -861,13 +863,18 @@ def test_next87_m2_make_report_rereads_which_files_the_run_has():
 
 
 def test_next87_m1_possible_reads_as_the_client_report_says():
-    # NEXT 87 m1: one wording for the possible tier, the client report's (report.html:173)
-    words = "the distribution has most likely patched"
-    assert words in (APP_DIR.parent / "scanengine" / "templates" / "report.html").read_text()
+    # NEXT 87 m1: one wording for the possible tier, the client report's; VULN-ACCURACY-29N: the
+    # possible tier now holds four reasons, each in the same words in the report and the console
+    from scanengine.report_vulns import POSSIBLE_REASONS
+    catalog = (UI / "catalog.js").read_text()
+    for code, words in POSSIBLE_REASONS.items():
+        assert f"{code}: '{words}'" in catalog, code
+    assert "the distribution has most likely patched" in POSSIBLE_REASONS["unverified"]
     files = _ui_files(".js")
     assert not [f for f in files if "maker may already" in f.read_text().lower()]
-    assert "possible: 'Possible: the distribution has most likely patched it, not confirmed'" in (UI / "model.js").read_text()
-    assert "hint: 'The distribution has most likely patched it, not confirmed'" in (UI / "pages" / "vulns.js").read_text()
+    assert "possible: 'Possible: listed apart, not confirmed'" in (UI / "model.js").read_text()
+    assert "`Possible: ${POSSIBLE_WHY[possibleWhy(row)]}`" in (UI / "model.js").read_text()
+    assert "hint: 'Listed apart, not counted: version banner only, distro-patched, client-side or disputed'" in (UI / "pages" / "vulns.js").read_text()
 
 
 def test_5e_p1_a_level_row_reads_a_dash_when_the_check_did_not_run():

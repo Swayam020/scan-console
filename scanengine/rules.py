@@ -14,7 +14,7 @@ from pathlib import Path
 import yaml
 
 from scanengine.inventory import agent_active, agent_status
-from scanengine.vulnkb.model import UNVERIFIED
+from scanengine.vulnkb.model import BANNER_ONLY, POSSIBLE_STATUSES
 
 CONDITIONS = {"ports_all", "ports_any", "name_regex", "vendor_regex", "product_regex",
               "role_in", "wazuh", "wazuh_status", "smb_signing", "smbv1", "smb_dc", "tls_ids_any",
@@ -23,7 +23,10 @@ CONDITIONS = {"ports_all", "ports_any", "name_regex", "vendor_regex", "product_r
 # must hold on ONE row. A device the step never looked up has no "vulns" key and matches none.
 VULN_KEYS = ("vuln_kev", "vuln_epss_min", "vuln_confidence_in")
 VULN_CONFIDENCES = ("banner", "distro", "authenticated")
-BANNER_NOT_CRITICAL = "banner alone never makes a critical: drop banner from vuln_confidence_in"
+BANNER_NOT_CRITICAL = ("banner alone never makes a critical or a high: drop banner from "
+                       "vuln_confidence_in")
+# VULN-ACCURACY-29N (Swayam 29 Nov): no device reads critical or high from banner-only evidence
+BANNER_CAPPED = ("critical", "high")
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 RULE_KEYS = ("id", "severity", "title", "when", "action")
 REGEX_KEYS = ("name_regex", "vendor_regex", "product_regex")
@@ -225,7 +228,7 @@ def _parse(raw: dict, builtin: bool = True) -> RuleSet:
         problem = (f"missing {missing[0]}" if missing
                    else f"severity must be one of {', '.join(SEVERITIES)}" if item["severity"] not in SEVERITIES
                    else _check_when(item["when"]))
-        if not problem and item["severity"] == "critical" \
+        if not problem and item["severity"] in BANNER_CAPPED \
                 and "banner" in (item["when"].get("vuln_confidence_in") or []):
             problem = BANNER_NOT_CRITICAL
         if problem:
@@ -311,10 +314,10 @@ def _names(device: dict) -> list[str]:
 
 def _vuln_row_ok(row: dict, when: dict, critical: bool) -> bool:
     confidence = row.get("confidence")
-    if row.get("status") == UNVERIFIED:
-        return False                      # distro-named banner, most likely backported: no rule fires
+    if row.get("status") in POSSIBLE_STATUSES and row.get("status") != BANNER_ONLY:
+        return False                      # unverified, client-side or disputed: no rule fires
     if critical and confidence not in ("distro", "authenticated"):
-        return False                      # a banner (or unverified) row never makes a critical
+        return False                      # a banner (or unverified) row never makes a critical/high
     if "vuln_kev" in when and bool(row.get("kev")) is not when["vuln_kev"]:
         return False
     if "vuln_epss_min" in when:
@@ -334,7 +337,8 @@ def _vulns_match(device: dict, when: dict, critical: bool) -> bool:
 
 
 def matches(device: dict, when: dict, critical: bool = False) -> bool:
-    """critical: the rule is a critical one, so banner-confidence vuln rows do not count."""
+    """critical: the rule is a critical or a high one (BANNER_CAPPED), so banner-confidence vuln
+    rows do not count."""
     open_ports = {p["port"] for p in device["ports"]}
     if any(k in when for k in VULN_KEYS) and not _vulns_match(device, when, critical):
         return False
@@ -508,7 +512,7 @@ def evaluate(devices: list[dict], rules: list[Rule]) -> list[dict]:
     unconfirmed port is marked with it."""
     findings = []
     for rule in rules:
-        critical = rule.severity == "critical"
+        critical = rule.severity in BANNER_CAPPED
         hits = []
         for d in devices:
             if matches(d, rule.when, critical) or ("role_confirmed" in d

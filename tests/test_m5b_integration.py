@@ -98,11 +98,11 @@ def test_the_vulns_step_writes_vulns_json_from_the_kb(tmp_path, no_network):
     assert res.state == "done" and res.reason is None
     assert rows(run) == EXPECTED
     # 9100 has neither product string nor CPE: matched nothing, and counted as what it was
-    # NEXT 70 (a): the headline's own count (vuln_totals): 3 distro rows confirmed + 2 banner rows
-    # likely = 5 matches of 5 CVEs; 0101 is the one KEV; the 2 banner rows are not confirmed; 0301
-    # (distro-patched, unverified) is possible, apart; 0204 is ruled out
-    assert res.counts == {"services": 3, "services_without_product": 1, "matches": 5,
-                          "kev": 1, "not_confirmed": 2, "possible": 1,
+    # NEXT 70 (a): the headline's own count (vuln_totals): 3 distro rows confirmed = 3 matches;
+    # VULN-ACCURACY-29N: the 2 banner rows (0101 the KEV one) are possible, version banner only,
+    # apart with 0301 (distro-patched, unverified); 0204 is ruled out
+    assert res.counts == {"services": 3, "services_without_product": 1, "matches": 3,
+                          "kev": 0, "not_confirmed": 0, "possible": 3,
                           "ruled_out": 1}       # 0204: fixed at exactly this package version
     assert list(res.counts) == ["services", "services_without_product", "matches", "kev",
                                 "not_confirmed", "possible", "ruled_out"]   # report §7 shows this order
@@ -114,8 +114,8 @@ def test_the_vulns_step_writes_vulns_json_from_the_kb(tmp_path, no_network):
     assert {k: res.counts[k] for k in vulns_mod.STAGE_TOTALS} == {k: totals[k] for k in vulns_mod.STAGE_TOTALS}
     # as the console's stage table speaks it
     from app.views import counts_text
-    assert counts_text(res.counts) == ("services 3 · services without product 1 · matches 5 · kev 1 · "
-                                       "not confirmed 2 · possible 1 · ruled out 1")
+    assert counts_text(res.counts) == ("services 3 · services without product 1 · matches 3 · kev 0 · "
+                                       "not confirmed 0 · possible 3 · ruled out 1")
 
 
 def test_a_missing_kb_skips_the_step_with_a_note_and_creates_nothing(tmp_path, no_network):
@@ -201,7 +201,7 @@ def _pipeline(tmp_path, kb, stages=("vulns", "analyse")):
 def test_the_pipeline_runs_vulns_before_analyse_and_analyse_sees_them(tmp_path, no_network):
     run, state = _pipeline(tmp_path, build_store(tmp_path / "kb.sqlite"))
     v = state.stages["vulns"]
-    assert v.state == "done" and v.counts["matches"] == 5 and v.counts["possible"] == 1
+    assert v.state == "done" and v.counts["matches"] == 3 and v.counts["possible"] == 3
     assert state.stages["analyse"].state == "done"
     assert list(state.stages) == ["discover", "vulns", "analyse"]
     assert v.finished <= state.stages["analyse"].started
@@ -372,7 +372,9 @@ def test_a_banner_alone_never_makes_a_critical():
     distro_kev = vdev({"kev": True, "confidence": "distro"})
     for d in (banner_kev, unverified_kev):
         assert rules_mod.evaluate([d], [_rule("critical", {"vuln_kev": True})]) == []
-    assert rules_mod.evaluate([banner_kev], [_rule("high", {"vuln_kev": True})]) != []
+    # VULN-ACCURACY-29N: nor a high; a medium rule may still name a banner KEV row ("check first")
+    assert rules_mod.evaluate([banner_kev], [_rule("high", {"vuln_kev": True})]) == []
+    assert rules_mod.evaluate([banner_kev], [_rule("medium", {"vuln_kev": True})]) != []
     assert rules_mod.evaluate([distro_kev], [_rule("critical", {"vuln_kev": True})]) != []
 
 
@@ -393,8 +395,8 @@ def test_the_product_rules_flag_known_exploited_cves_by_confidence(tmp_path, no_
     analyse(run, CONFIG, SCOPE, {}, "192.0.2.0/24", "standard")
     found = {f["rule"]: f for f in json.loads((run / "findings.json").read_text())["findings"]}
     banner = found["vuln-kev-banner"]
-    assert banner["severity"] == "high" and [d["id"] for d in banner["devices"]] == ["192.0.2.10"]
-    assert "not confirmed" in banner["title"]
+    assert banner["severity"] == "medium" and [d["id"] for d in banner["devices"]] == ["192.0.2.10"]
+    assert "version banner only: check first" in banner["title"]
     assert "vuln-kev-confirmed" not in found          # the only KEV row here is a banner one
 
 
@@ -465,18 +467,19 @@ def test_the_old_vulns_key_loads_with_a_notice(tmp_path):
 
 def test_the_cve_section_cards_and_tables_from_a_synthetic_run(tmp_path, no_network):
     v = _ctx(tmp_path)["vulns"]
-    assert v["status"] == "done" and v["total"] == 6 and v["shown"] == 5 and "hidden_nofix" not in v
-    assert v["unverified"] == 1
+    # VULN-ACCURACY-29N: the two banner rows (0101, 0102) are possible, out of the cards and tables
+    assert v["status"] == "done" and v["total"] == 6 and v["shown"] == 3 and "hidden_nofix" not in v
+    assert v["unverified"] == 3
     c = v["cards"]
     # 0202, the no-fix row (CVSS 5.0), now counts: 15.6 + 5.0 over 2 + 1 rows
     assert c["worst_device"] == {"id": "192.0.2.21", "name": "192.0.2.21", "cvss_sum": 20.6,
                                  "count": 3}
     # 0202 joins the ssh service: 3 CVEs there against Acme's 2, so ssh is the top product now
     assert c["top_product"] == {"product": "OpenSSH 9.9p9 Ubuntu 1ubuntu0.5", "devices": 1, "cves": 3}
-    assert c["worst_cve"] == {"cve": "CVE-0000-0101", "cvss": 9.8, "epss": 0.91, "kev": True,
-                              "confidence": ["banner (not confirmed)"]}
+    assert c["worst_cve"] == {"cve": "CVE-0000-0203", "cvss": 8.1, "epss": None, "kev": False,
+                              "confidence": ["distro, no fix released"]}
     dev = v["by_device"]
-    assert [r["id"] for r in dev["rows"]] == ["192.0.2.21", "192.0.2.10"]
+    assert [r["id"] for r in dev["rows"]] == ["192.0.2.21"]
     assert dev["more"] == 0
     ssh = dev["rows"][0]
     assert ssh["port"] == 22 and ssh["product"] == "OpenSSH 9.9p9 Ubuntu 1ubuntu0.5"
@@ -485,9 +488,9 @@ def test_the_cve_section_cards_and_tables_from_a_synthetic_run(tmp_path, no_netw
     assert ssh["max_cvss"] == 8.1 and ssh["kev"] is False
     assert ssh["confidence"] == ["distro", "distro, no fix released"]
     assert [r["product"] for r in v["by_product"]["rows"]] == [
-        "OpenSSH 9.9p9 Ubuntu 1ubuntu0.5", "Acme Widget 1.2.3"]       # 0202 makes ssh the 3-CVE product
+        "OpenSSH 9.9p9 Ubuntu 1ubuntu0.5"]       # the banner-only Acme rows are possible now
     assert [r["cve"] for r in v["by_cve"]["rows"]] == [
-        "CVE-0000-0101", "CVE-0000-0203", "CVE-0000-0201", "CVE-0000-0102", "CVE-0000-0202"]   # 0202 last: lowest CVSS
+        "CVE-0000-0203", "CVE-0000-0201", "CVE-0000-0202"]   # 0202 last: lowest CVSS
     # Appendix G lists every no-fix row: 0203 (CVSS 7+, no fix) as well as 0202
     assert [r["cve"] for r in v["appendix_nofix"]["rows"]] == ["CVE-0000-0202", "CVE-0000-0203"]
     assert "CVE-0000-0202" in [r["cve"] for r in v["by_cve"]["rows"]]
@@ -496,8 +499,8 @@ def test_the_cve_section_cards_and_tables_from_a_synthetic_run(tmp_path, no_netw
 def test_long_tables_are_capped_with_a_count_of_the_rest():
     from scanengine.report_vulns import TABLE_CAP, vulns_context
     rows = [{"device": "192.0.2.10", "port": 80, "cve": f"CVE-0000-{i:04d}", "cvss": 5.0,
-             "kev": False, "epss": None, "confidence": "banner", "status": "vulnerable",
-             "source": "nvd"} for i in range(TABLE_CAP + 7)]
+             "kev": False, "epss": None, "confidence": "distro", "status": "vulnerable",
+             "source": "oval"} for i in range(TABLE_CAP + 7)]
     devices = [{"id": "192.0.2.10", "ips": ["192.0.2.10"], "names": {},
                 "ports": [{"port": 80, "proto": "tcp", "service": "http", "product": "Acme 1"}]}]
     v = vulns_context(rows, devices, stage=None)
@@ -512,7 +515,7 @@ def test_the_page_labels_banner_rows_and_carries_the_notices(tmp_path, no_networ
     html = report.render_html(report.build_context(_report_run(tmp_path), site, NOW))
     sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
     assert NVD_NOTICE_TOU in sec and "EPSS data: FIRST.org" in sec
-    assert "banner (not confirmed)" in sec and "distro, no fix released" in sec
+    assert "version banner only" in sec and "distro, no fix released" in sec
     assert sec.count("confirmed") == sec.count("not confirmed")      # never shown as confirmed
     # NEXT 70 (c): a label holds a comma itself, so a row's labels are joined with "; ", never
     # read as "distro, distro, no fix released"
@@ -549,10 +552,12 @@ def test_the_summary_counts_the_cves_and_the_banner_only_ones(tmp_path, no_netwo
     # distro backport of 0204 rules out) and the counts this sentence always carried follow,
     # unchanged. Task 2 of docs/superpowers/plans/2026-11-16-vuln-tiers.md changed this line.
     # 4 -> 5 CVEs matched: CVE-0000-0202, the no-fix row, now counts
-    assert ("Checked 7 CVEs against the services found: 3 confirmed, 2 likely, "
-            "1 possible (distro-patched, unverified), 1 ruled out by distro fixes; "
-            "5 CVEs matched on 2 devices (1 known-exploited); 2 from service banners only, "
-            "not confirmed; 1 unverified, see Appendix H") in points
+    # VULN-ACCURACY-29N: the 2 banner rows are possible (0101 the known-exploited one, first)
+    assert ("Checked 7 CVEs against the services found: 3 confirmed, "
+            "3 possible (listed apart, not counted), 1 ruled out by distro fixes; "
+            "3 CVEs matched on 1 device (0 known-exploited); 3 possible, listed apart in "
+            "Appendix H (1 known exploited, version banner only; 1 version banner only; "
+            "1 distro-patched, unverified)") in points
 
 
 # --- review wave (the reviewer 22:59 IST): five changes ---------------------------------------------------
@@ -614,24 +619,30 @@ def test_3_unverified_rows_leave_the_cards_and_tables_for_an_appendix(tmp_path, 
     from scanengine import report
     ctx = _ctx(tmp_path)
     v = ctx["vulns"]
-    assert v["unverified"] == 1
-    assert [r["cves"] for r in v["appendix_unverified"]["rows"]] == [["CVE-0000-0301"]]
-    assert v["appendix_unverified"]["rows"][0]["product"] == "Apache httpd 9.9.9 ((Ubuntu))"
-    assert v["appendix_unverified"]["rows"][0]["count"] == 1
+    # VULN-ACCURACY-29N: Appendix H lists every possible row, one group per reason, KEV banner first
+    assert v["unverified"] == 3
+    assert [r["cves"] for r in v["appendix_unverified"]["rows"]] == [
+        ["CVE-0000-0101"], ["CVE-0000-0102"], ["CVE-0000-0301"]]
+    assert [r["reason"] for r in v["appendix_unverified"]["rows"]] == [
+        "known exploited, version banner only: check first",
+        "version banner only, vendor backports not checked: possible, needs a check",
+        "the distribution has most likely patched it; not confirmed"]
+    assert v["appendix_unverified"]["rows"][2]["product"] == "Apache httpd 9.9.9 ((Ubuntu))"
+    assert v["appendix_unverified"]["rows"][2]["count"] == 1
     for table in ("by_device", "by_product", "by_cve"):
         assert all("unverified" not in " ".join(r["confidence"]) for r in v[table]["rows"]), table
     assert "192.0.2.30" not in json.dumps(v["cards"])
     html = report.render_html(ctx)
     sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
-    assert "1 unverified, see Appendix H" in sec
+    assert "3 possible, see Appendix H" in sec
     # out of the cards and the tables, where an unverified row is no finding, and out of no rule; the
     # per-host view below the tables is the section's own place for a possible CVE, so its id is
     # there, as one group with its ids, and Appendix H still lists the whole group.
     assert "CVE-0000-0301" not in _cve_tables(html)
     hosts = sec[sec.index("CVEs by host"):]
-    assert "CVE-0000-0301" in hosts and "possible, see list" in hosts
+    assert "CVE-0000-0301" in hosts and "possible (the distribution has most likely patched it; not confirmed), see list" in hosts
     appendix = html[html.index("Appendix H"):]
-    assert "CVE-0000-0301" in appendix and "distro-patched, unverified" in appendix
+    assert "CVE-0000-0301" in appendix and "most likely patched it" in appendix
 
 
 def test_4_the_kb_date_line_is_in_vulns_json_and_the_cve_section(tmp_path, no_network):

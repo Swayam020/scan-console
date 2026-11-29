@@ -17,7 +17,7 @@ import pytest
 
 import test_report_context as trc
 from scanengine.report import build_context
-from scanengine.report_vulns import TABLE_CAP, TIERS, summary_point, tier, vulns_context
+from scanengine.report_vulns import POSSIBLE_REASONS, TABLE_CAP, TIERS, summary_point, tier, vulns_context
 from scanengine.run import StageState
 from scanengine.site import load_site
 from scanengine.vulnkb.model import NOFIX, RULED_OUT, UNVERIFIED
@@ -52,6 +52,7 @@ DEVICES = [WEB01, FILE02]
 # one row of each tier: a KEV distro hit, a plain banner hit and an unverified KEV hit on WEB01's
 # Apache, a distro hit on FILE02's ssh, and one CVE the distro backport rules out on that same ssh
 CONF = _row(WEB, 80, "CVE-2026-2001", 9.8, confidence="distro", kev=True, epss=0.91)
+# VULN-ACCURACY-29N: a plain banner hit is possible (version banner only), never likely
 LIKELY = _row(WEB, 80, "CVE-2026-2002", 7.5, confidence="banner", source="nvd")
 POSSIBLE = _row(WEB, 80, "CVE-2026-2003", 5.0, confidence="banner", status=UNVERIFIED, kev=True)
 CONF2 = _row(FILE, 22, "CVE-2026-2004", 4.0, confidence="distro")
@@ -92,7 +93,9 @@ def test_tier_reads_the_one_verdict_off_the_row():
     assert tier(_row(WEB, 80, "CVE-2026-2006", 5.0, confidence="authenticated")) == "confirmed"
     assert tier(_row(FILE, 22, "CVE-2026-2007", 5.0, confidence="distro",
                      status=NOFIX)) == "confirmed"
-    assert tier(LIKELY) == "likely"
+    assert tier(LIKELY) == "possible"         # a banner alone is possible (VULN-ACCURACY-29N)
+    assert tier(_row(WEB, 80, "CVE-2026-2008", 5.0, confidence="banner",
+                     status="possible, version banner only")) == "possible"
     assert tier(POSSIBLE) == "possible"
     assert tier(RULED) == "ruled_out"
 
@@ -103,14 +106,14 @@ def test_the_tiers_count_every_checked_cve_once_across_both_files():
     v = _main()
     assert v["checked"] == 5                     # both files, all four tiers
     assert {t: b["count"] for t, b in v["tiers"].items()} == {
-        "confirmed": 2, "likely": 1, "possible": 1, "ruled_out": 1}
+        "confirmed": 2, "likely": 0, "possible": 2, "ruled_out": 1}
 
 
 def test_each_tier_carries_its_own_severity_bands_over_the_five_bands():
     assert _main()["tiers"] == {
         "confirmed": {"count": 2, "by_severity": _bands(critical=1, medium=1)},
-        "likely": {"count": 1, "by_severity": _bands(high=1)},
-        "possible": {"count": 1, "by_severity": _bands(medium=1)},
+        "likely": {"count": 0, "by_severity": _bands()},
+        "possible": {"count": 2, "by_severity": _bands(high=1, medium=1)},
         "ruled_out": {"count": 1, "by_severity": _bands(critical=1)}}
 
 
@@ -118,10 +121,9 @@ def test_a_ruled_out_row_never_enters_an_existing_table():
     """by_cve, the cards and the totals stay the run's own rows: a ruled-out CVE is no
     vulnerability, so it rides in none of them and joins no total."""
     v = _main()
-    assert [g["cve"] for g in v["by_cve"]["rows"]] == [
-        "CVE-2026-2001", "CVE-2026-2002", "CVE-2026-2004"]
+    assert [g["cve"] for g in v["by_cve"]["rows"]] == ["CVE-2026-2001", "CVE-2026-2004"]
     assert v["cards"]["worst_cve"]["cve"] == "CVE-2026-2001"
-    assert v["total"] == 4 and v["shown"] == 3   # the ruled-out row is not one of the run's rows
+    assert v["total"] == 4 and v["shown"] == 2   # the ruled-out row is not one of the run's rows
 
 
 # --- hosts, services and row order ----------------------------------------------------------------
@@ -132,7 +134,7 @@ def test_hosts_carry_their_services_rows_and_groups_exactly():
     assert [(h["id"], h["name"], h["kev"], h["counts"]) for h in v["hosts"]["rows"]] == [
         # the KEV-carrying host first, whatever the CVSSs of the other one
         # the KEV badge counts confirmed and likely rows: the possible KEV row (2003) no longer gives it
-        (WEB, "WEB01", 1, {"confirmed": 1, "likely": 1, "possible": 1, "ruled_out": 0}),
+        (WEB, "WEB01", 1, {"confirmed": 1, "likely": 0, "possible": 2, "ruled_out": 0}),
         (FILE, "FILE02", 0, {"confirmed": 1, "likely": 0, "possible": 0, "ruled_out": 1})]
     # ONE-LIST #11 adds the per-host cap count, 0 here
     assert set(v["hosts"]["rows"][0]) == {"id", "name", "kev", "counts", "services", "more"}
@@ -143,11 +145,13 @@ def test_hosts_carry_their_services_rows_and_groups_exactly():
     assert web[0]["port"] == 80 and web[0]["product"] == APACHE
     assert web[0]["rows"] == [
         {"cve": "CVE-2026-2001", "cvss": 9.8, "cvss_label": "9.8", "kev": True,
-         "epss": 0.91, "tier": "confirmed"},
-        {"cve": "CVE-2026-2002", "cvss": 7.5, "cvss_label": "7.5", "kev": False,
-         "epss": None, "tier": "likely"}]
-    assert web[0]["possible"] == {"count": 1, "max_cvss_label": "5.0",
-                                  "kev": ["CVE-2026-2003"], "cves": ["CVE-2026-2003"]}
+         "epss": 0.91, "tier": "confirmed"}]
+    # the banner-only row (2002) sits in the possible group with the unverified one, each reason named
+    assert web[0]["possible"] == {"count": 2, "max_cvss_label": "7.5",
+                                  "kev": ["CVE-2026-2003"],
+                                  "reasons": [POSSIBLE_REASONS["banner_only"],
+                                              POSSIBLE_REASONS["unverified"]],
+                                  "cves": ["CVE-2026-2002", "CVE-2026-2003"]}
     assert web[0]["ruled_out"] is None
     ssh = _host(v, FILE)["services"][0]
     assert ssh["port"] == 22 and ssh["product"] == SSH
@@ -172,8 +176,10 @@ def test_rows_inside_a_service_order_kev_then_tier_then_cvss():
             _row(WEB, 80, "CVE-2026-4003", 5.0, confidence="banner", kev=True),
             _row(WEB, 80, "CVE-2026-4004", 9.8, confidence="distro")]
     services = _v(rows, [WEB01])["hosts"]["rows"][0]["services"]
+    # the banner KEV row (4003) is possible: in the group, not the rows (VULN-ACCURACY-29N)
     assert [r["cve"] for r in services[0]["rows"]] == [
-        "CVE-2026-4002", "CVE-2026-4001", "CVE-2026-4003", "CVE-2026-4004"]
+        "CVE-2026-4002", "CVE-2026-4001", "CVE-2026-4004"]
+    assert services[0]["possible"]["kev"] == ["CVE-2026-4003"]
 
 
 def test_a_service_also_holds_a_group_for_rows_the_main_rows_are_not():
@@ -258,16 +264,18 @@ def test_a_low_no_fix_row_is_shown_and_counted():
 def test_the_summary_leads_with_the_tiers_when_they_were_recorded():
     point = summary_point(_main())
     assert point.startswith(
-        "Checked 5 CVEs against the services found: 2 confirmed, 1 likely, "
-        "1 possible (distro-patched, unverified), 1 ruled out by distro fixes")
-    assert "1 unverified, see Appendix H" in point        # the old clauses follow, unchanged
+        "Checked 5 CVEs against the services found: 2 confirmed, "
+        "2 possible (listed apart, not counted), 1 ruled out by distro fixes")
+    # the old clauses follow, the possible one now with its reasons (VULN-ACCURACY-29N)
+    assert ("2 possible, listed apart in Appendix H (1 version banner only; "
+            "1 distro-patched, unverified)") in point
 
 
 def test_the_summary_of_an_unrecorded_run_says_nothing_about_zero():
     point = summary_point(_v(ROWS, DEVICES))
     assert point.startswith(
-        "Checked 4 CVEs against the services found: 2 confirmed, 1 likely, "
-        "1 possible (distro-patched, unverified)")
+        "Checked 4 CVEs against the services found: 2 confirmed, "
+        "2 possible (listed apart, not counted)")
     assert "ruled out" not in point
     assert "0 confirmed" not in point and ", 0 " not in point
 
@@ -285,7 +293,7 @@ def test_every_key_the_context_returned_before_is_still_returned():
     assert OLD_KEYS <= set(v)
     assert {"tiers", "checked", "ruled_out_recorded", "hosts", "appendix_ruled"} <= set(v)
     assert "totals" in v and "hidden_nofix" not in v and "hide_low_nofix" not in v
-    assert (v["devices"], v["kev"], v["banner"], v["unverified"]) == (2, 1, 1, 1)
+    assert (v["devices"], v["kev"], v["banner"], v["unverified"]) == (2, 1, 0, 2)
 
 
 def _ctx(tmp_path, site, doc):

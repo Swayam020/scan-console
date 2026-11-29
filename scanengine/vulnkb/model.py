@@ -1,9 +1,13 @@
 """Confidence model and vulns.json writer.
 
 Local and deterministic: no network, no SIEM required, never calls the
-Wazuh connector. Emission rules (plan Task 11):
-1. Unsuppressed NVD banner match -> source 'nvd', confidence 'banner'. Shown,
-   never auto-escalated, never confirmed (there is no confirmed field).
+Wazuh connector. Emission rules (plan Task 11; VULN-ACCURACY-29N for 1, 9 and 10):
+1. Unsuppressed NVD banner match -> source 'nvd', confidence 'banner', status
+   'possible, version banner only' (BANNER_ONLY): the version a service announces,
+   with no distro build string, no package data and no authenticated source, never
+   reads critical or high (Swayam 29 Nov, any product). Tier "possible"; a KEV row
+   keeps its KEV flag and is listed first in that group. Shown, never
+   auto-escalated, never confirmed (there is no confirmed field).
 2. Distro decision 'vulnerable' -> source 'oval', confidence 'distro'; the NVD
    finding for the same (device, port, cve) is not also emitted. Decision
    'vulnerable-nofix' (affected, no fix released) is the same with status
@@ -18,6 +22,12 @@ Wazuh connector. Emission rules (plan Task 11):
 6. Every finding is joined with KEV and EPSS.
 7. nuclei_hint comes from the local index and never changes confidence.
 8. cvss / cvss_version are the store's v4.0 > v3.1 > v3.0 > v2.0 choice.
+9. A CVE on the reviewed client-side list (accuracy.not_server_ids) matched against an
+   SSH server -> status NOT_SERVER, tier "possible". A KEV one keeps its status and
+   carries `warning` instead: a known-exploited row is never set apart by a list.
+10. A CVE whose NVD description is marked disputed (accuracy.is_disputed) -> status
+   DISPUTED, tier "possible"; a KEV one keeps its status with a `warning`.
+   9 comes before 10, and both before 1 (the more specific reason is the one shown).
 """
 from __future__ import annotations
 
@@ -27,6 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from scanengine.vulnkb.accuracy import is_disputed, not_server_ids, ssh_server
 from scanengine.vulnkb.hints import hint_for
 from scanengine.vulnkb.match_banner import match_banner_layer
 from scanengine.vulnkb.match_distro import match_distro_layer
@@ -37,6 +48,14 @@ from scanengine.vulnkb.store import Confidence, VulnStore
 UNVERIFIED = "distro-patched, unverified"
 NOFIX = "vulnerable, no fix released"
 RULED_OUT = "fixed by distro backport"
+BANNER_ONLY = "possible, version banner only"
+NOT_SERVER = "client-side flaw, not on this server"
+DISPUTED = "disputed in NVD"
+# every status that reads as tier "possible": listed apart, never counted, no rule input
+POSSIBLE_STATUSES = (UNVERIFIED, BANNER_ONLY, NOT_SERVER, DISPUTED)
+WARN_NOT_SERVER = ("on the client-side list (not on an SSH server), kept because CISA lists it "
+                   "as exploited")
+WARN_DISPUTED = "disputed in NVD, kept because CISA lists it as exploited"
 
 
 @dataclass(frozen=True)
@@ -50,15 +69,20 @@ class VulnFinding:
     kev: bool
     epss: float | None
     status: Literal["vulnerable", "vulnerable, no fix released",
-                    "distro-patched, unverified"] = "vulnerable"
+                    "distro-patched, unverified", "possible, version banner only",
+                    "client-side flaw, not on this server", "disputed in NVD"] = "vulnerable"
     nuclei_hint: bool = False
     cvss_version: str | None = None   # '4.0' | '3.1' | '3.0' | '2.0'
+    warning: str | None = None        # rules 9/10 on a KEV row: why it stays counted
 
     def to_json(self) -> dict:
-        return {"device": self.device, "port": self.port, "cve": self.cve,
-                "source": self.source, "confidence": self.confidence, "cvss": self.cvss,
-                "kev": self.kev, "epss": self.epss, "status": self.status,
-                "nuclei_hint": self.nuclei_hint, "cvss_version": self.cvss_version}
+        out = {"device": self.device, "port": self.port, "cve": self.cve,
+               "source": self.source, "confidence": self.confidence, "cvss": self.cvss,
+               "kev": self.kev, "epss": self.epss, "status": self.status,
+               "nuclei_hint": self.nuclei_hint, "cvss_version": self.cvss_version}
+        if self.warning:
+            out["warning"] = self.warning
+        return out
 
 
 @dataclass(frozen=True)
@@ -112,7 +136,7 @@ def analyse_vulns_all(
         if key in out or key in ruled:
             continue
         if not b.suppressed:
-            source, confidence, status = "nvd", "banner", "vulnerable"
+            source, confidence, status = "nvd", "banner", BANNER_ONLY
         else:
             d = decisions.get(key)
             if d is not None and d.decision == "fixed":
@@ -132,13 +156,28 @@ def analyse_vulns_all(
                 source, confidence, status = "oval", "banner", UNVERIFIED
         record = store.get_cve(b.cve_id)
         prio = join_priority(b.cve_id, store)
+        status, warning = _accuracy(b.service, b.cve_id, record, prio.kev, status)
         out[key] = VulnFinding(
             device=b.service.device, port=b.service.port, cve=b.cve_id, source=source,
             confidence=confidence, cvss=record.cvss_score if record else None,
             kev=prio.kev, epss=prio.epss, status=status,
             nuclei_hint=hint_for(b.cve_id, store) is not None,
-            cvss_version=record.cvss_version if record else None)
+            cvss_version=record.cvss_version if record else None, warning=warning)
     return sorted(out.values(), key=_sort_key), sorted(ruled.values(), key=_sort_key)
+
+
+def _accuracy(svc: ObservedService, cve_id: str, record, kev: bool,
+              status: str) -> tuple[str, str | None]:
+    """Rules 9 and 10 on top of the status rules 1-4 gave: (status, warning). An unverified row
+    is already apart with its own reason and keeps it. A KEV row is never set apart by these two
+    rules: it keeps its status (a banner-only KEV row stays BANNER_ONLY, rule 1) with a warning."""
+    if status == UNVERIFIED:
+        return status, None
+    if ssh_server(svc) and cve_id in not_server_ids():
+        return (status, WARN_NOT_SERVER) if kev else (NOT_SERVER, None)
+    if is_disputed(record.description if record else None):
+        return (status, WARN_DISPUTED) if kev else (DISPUTED, None)
+    return status, None
 
 
 def write_vulns_json(findings: list[VulnFinding], path: Path) -> None:
