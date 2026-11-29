@@ -443,7 +443,7 @@ def test_the_out_of_date_screen_says_to_reload_if_it_comes_back():
     """A console restart makes every old-token click a 403: Check again alone would loop (pen opus minor 3)."""
     stale = _function_body(_page(), "staleScreen")
     assert "const STALE_LINE = 'This screen is out of date: ask again';" in _page()
-    assert "<h2>${esc(line || STALE_LINE)}</h2>" in stale and "If this comes back, reload the page." in stale
+    assert "<h2>${esc(upFirst(line) || STALE_LINE)}</h2>" in stale and "If this comes back, reload the page." in stale
     assert stale.index("If this comes back, reload the page.") < stale.index("callBtn('Check again'")
 
 
@@ -574,7 +574,7 @@ def test_a_failed_stop_shows_its_sentence_and_no_start():
     assert stmts[2] == "if (ph !== 'running' && ph !== 'starting' && stopHeld()) return launchHold(st) ? launchingScreen(false) : stoppingScreen(holdWord());"
     assert stmts[3].startswith("return ph === 'running' ? runCard(st, true)")
     failed = _function_body(page, "stopFailedScreen")
-    assert "${esc(st.stop_note || 'The scan did not confirm it stopped: stop it by hand')}" in failed
+    assert "${esc(upFirst(st.stop_note) || 'The scan did not confirm it stopped: stop it by hand')}" in failed   # item 31 c
     assert "No new scan starts until it is gone. ${byHand(st)}</p>" in failed and "Runs in the menu" not in page   # item 6
     hand = _function_body(page, "byHand")
     assert "Stop it by hand: <code>kill -INT</code> the pid in <code>runs/${esc(site)}/${esc(id)}/engine.pid</code>." in hand
