@@ -40,5 +40,12 @@ def test_mounted_on_internet_facing_and_the_map():
     assert "mountKey($('.mp-legend'), { height: 'pole', news: true, inet: true, cls: 'mp-key' });" in mp and "key.destroy(); sc.destroy();" in mp
     assert ".mp-legend:has(.mk[open]) { z-index: 7; max-height: calc(100% - 40px); overflow-y: auto;" in (UI / "pages/map.css").read_text()
     assert "const open = $('.mp-key[open] .mk-panel'), lift = open ? open.offsetHeight + 8 : 0;" in mp   # review 65f25428 finding 1: rows never move for an open key
-    assert "b: a.bottom - c.top + 8 - (i ? lift : 0)" in mp
+    assert "[[$('.mp-find'), 0], [$('.mp-legend'), lift]]" in mp and "b: a.bottom - c.top + 8 - up" in mp
     assert ".mk.up .mk-panel { position: absolute; z-index: 6; left: 0; bottom: calc(100% + 8px);" in CSS
+
+
+def test_item7_the_map_picture_is_centred_and_fills_its_room():
+    """UI tonight item 7 (Swayam 29 Nov, real scan: the map's disc sat off-centre with a big empty area): the map uses the same
+    centring as Internet-facing (opt.low between opt.ceil and the device card, never below it) and grows rows to fill."""
+    mp = (UI / "pages/map.js").read_text()
+    assert "keep: cards, floor: cardTop, ceil: () => 12, low: true, fill: 0.9, pick:" in mp

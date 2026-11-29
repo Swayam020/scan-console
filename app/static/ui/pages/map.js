@@ -62,16 +62,18 @@ export function mount(host, feed, ctx) {
   const matches = (r) => (!q || words(r.v).includes(q)) && (!chip || CHIPS.find((c) => c.id === chip).test(r));
   const dimmed = (r) => Boolean(q || chip) && !matches(r);
 
+  // UI tonight item 7 (Swayam 29 Nov: the disc was off-centre with a big empty area): low/ceil centre the picture between the scene's
+  // top and the device card, fill grows a row to 90 % of its room between the find and key cards
   const sc = createScene(root, feed, { ...ctx, tip: document.getElementById('tip') }, {
-    districts: () => M.districtsOf(feed.meta, feed.state), tall: true, minR: 130, shift: -170, view: { hor: 160, ch: 470, depth: [430, 1200, 1700], lift: .7 }, keep: cards, floor: cardTop, pick: (id) => pick(id), enterWord: 'Press Enter to show it below.',
+    districts: () => M.districtsOf(feed.meta, feed.state), tall: true, minR: 130, shift: -170, view: { hor: 160, ch: 470, depth: [430, 1200, 1700], lift: .7 }, keep: cards, floor: cardTop, ceil: () => 12, low: true, fill: 0.9, pick: (id) => pick(id), enterWord: 'Press Enter to show it below.',
     dim: dimmed, tags: () => tagIds(), twin: $('.at-twin-b'), after: () => words2(),
   });
   function pick(id) { picked = id; sc.select(id); drawDevice(); if (flat) set(el.flat, sc.twinSVG(true)); }   // NEXT 177: the big 2D view's ring moves at once
   function cards() {                                         // the find and key cards on the scene (host px): rows keep to the side of them
     const c = $('.at-scene').getBoundingClientRect();
     const open = $('.mp-key[open] .mk-panel'), lift = open ? open.offsetHeight + 8 : 0;   // item 5: an open key lies over the scene, the rows never move for it
-    return [$('.mp-find'), $('.mp-legend')].map((e) => e.getBoundingClientRect()).filter((a) => a.width && a.top < c.bottom)
-      .map((a, i) => ({ l: a.left - c.left, r: a.right - c.left, b: a.bottom - c.top + 8 - (i ? lift : 0) }));
+    return [[$('.mp-find'), 0], [$('.mp-legend'), lift]].map(([e, up]) => [e.getBoundingClientRect(), up]).filter(([a]) => a.width && a.top < c.bottom)
+      .map(([a, up]) => ({ l: a.left - c.left, r: a.right - c.left, b: a.bottom - c.top + 8 - up }));   // re-read 029e3311 nit B: the lift stays the legend's
   }
   function cardTop() {                                       // the device card's top on the scene, or the scene's foot when the card sits below it
     const a = $('.mp-dev').getBoundingClientRect(), c = $('.at-scene').getBoundingClientRect();

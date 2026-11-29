@@ -16,7 +16,8 @@
 //   opt.tags()        ids whose name is written beside the light (the map)
 //   opt.twin          the element the 2D twin is drawn in
 //   opt.after()       the page's own words, after each repaint
-//   opt.low           with opt.floor: the picture is centred between opt.ceil() (host px, the page head) and the floor (Internet-facing)
+//   opt.low           with opt.floor: the picture is centred between opt.ceil() (host px, the page head) and the floor (Internet-facing,
+//                     the map: UI tonight items 6 and 7)
 //   opt.fill          a share (0-1): a row narrower than its room between the cards grows to fill that share, at most twice its size
 //   opt.camera        Live (UI polish item 3): the view can be turned (drag), zoomed (wheel, pinch, + and -) and moved (shift-drag);
 //                     its home is the frame's own view, drawn with the same projection, so nothing moves until the user asks
