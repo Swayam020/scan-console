@@ -162,3 +162,14 @@ def test_reports_scans_list_wraps_its_date_and_state_on_a_phone():
     m760 = css[css.index("@media (max-width: 760px) {"):]
     m760 = m760[:m760.index("\n}\n") if "\n}\n" in m760 else len(m760)]
     assert ".pg-reports .rp-t td:nth-child(-n+2) { white-space: normal; }" in m760
+
+
+def test_home_and_history_phone_tap_targets():
+    """sweep 3 #39 (390): Home's "Open its dashboard" was 20px tall and History's compare tick 17px; both 24px on a phone."""
+    home = (UI / "pages" / "home.css").read_text()
+    block = home[home.index("@media (max-width: 860px) {"):]
+    assert ".pg-home .hm-go { display: inline-block; padding: 2px 0; min-height: 24px; }" in block[:block.index("\n}")]
+    hist = (UI / "pages" / "history.css").read_text()
+    block = hist[hist.index("@media (max-width: 560px) {"):]
+    assert '.pg-history .hi-t input[type="checkbox"] { width: 24px; height: 24px; } }' in block[:block.index("} }") + 3]
+    assert hist.index('.pg-history .hi-t input[type="checkbox"] { width: 17px;') < hist.index('{ width: 24px; height: 24px; }')
