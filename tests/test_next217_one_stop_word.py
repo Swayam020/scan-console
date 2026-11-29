@@ -21,12 +21,15 @@ def test_the_one_source():
 
 
 def test_no_ui_page_spells_the_words_itself():
-    # a quoted string (', " or `) that starts with one of the words, in any UI module but the source: never (comments may name them)
-    pat = re.compile(r"""['"`>](?:The scan did not confirm it stopped|[Ss]top not confirmed|Did not confirm it stopped|The Stop did not confirm|The stop of (?:this|a) scan is)""")
+    # any of the words (any case, anywhere in the code part of a line) in any UI module but the source: never; comments may name them
+    # (review a8d5e72d I8: a whole-line comment, or the part after " // ", is a comment; a "//" inside a string is not cut)
+    pat = re.compile(r"(?i)did not confirm it stopped|stop not confirmed|the stop did not confirm|stop of (?:this|a) scan is")
     hits = [f"{p.relative_to(UI)}:{i}" for p in UI.rglob("*.js") if p.name != "unconfirmed.js"
-            for i, line in enumerate(p.read_text().splitlines(), 1) if pat.search(line.split("//")[0] if "`" not in line else line)
-            and not line.lstrip().startswith("//")]
+            for i, line in enumerate(p.read_text().splitlines(), 1)
+            if not line.lstrip().startswith(("//", "*", "/*")) and pat.search(re.split(r"\s//\s", line)[0])]
     assert hits == [], hits
+    probe = re.compile(pat.pattern)                                    # the check itself catches a word mid-string and in lower case
+    assert all(probe.search(s) for s in ("'Run: stop not confirmed'", "`${a} · Stop not confirmed`", "'the scan did not confirm it stopped'"))
 
 
 def test_every_page_imports_them():
@@ -43,6 +46,7 @@ def test_the_analyst_bundle_says_them_word_for_word():
     assert stop.count(f"<b>{SENTENCE}.</b>") == 2
     page = (APP / "static_analyst" / "scan" / "page.js").read_text()
     assert f"topLabel.nodeValue = failed ? '{WORD}' :" in page
+    assert f"esc(upFirst(st.stop_note) || '{SENTENCE}: stop it by hand')" in page        # review a8d5e72d I6a: the stop-failed screen's fallback
 
 
 def test_the_servers_copies_say_them_word_for_word():

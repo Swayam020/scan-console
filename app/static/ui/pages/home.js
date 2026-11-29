@@ -10,8 +10,8 @@ import { getJSON } from '../net.js';
 import { createFeed } from '../feed.js';
 import { AREA_WORDS } from '../catalog.js';
 import { said, words, holdOf, holdWords, heldEnd, actionsOff, readSlot, whyNot } from './unconfirmed.js';
-import { CHECKING_WHY } from './unconfirmed.js';
-import { UNCONF } from './unconfirmed.js';   // NEXT 217: the one stop word (the line above is pinned)   // add80d62 SHOULD-1 (the line above is pinned by T08b)
+import { CHECKING_WHY } from './unconfirmed.js';   // add80d62 SHOULD-1 (the line above is pinned by T08b)
+import { UNCONF } from './unconfirmed.js';   // NEXT 217: the one stop word (the line above is pinned)
 import { siteWhere } from './where.js';
 
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];

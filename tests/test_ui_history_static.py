@@ -156,7 +156,7 @@ def test_b1_a_failed_stop_never_reads_as_stopped():
     ended = h[h.index("function ended(r, s) {"):h.index("function table()")]
     assert "if (r.state === HELD) return r.hold === 'failed' ? `<b class=\"hi-end\">${END_UNCONF}</b> <span class=\"hi-why\">· it may still be running</span>`" in ended   # NEXT 217
     assert "'<b class=\"hi-end\">Stopping…</b> <span class=\"hi-why\">· not confirmed yet</span>'" in ended
-    assert "held && heldFailed ? `${UNCONF} (the scan marked ${END_UNCONF}): it may still be running." in h   # NEXT 217: the one sentence
+    assert "held && heldFailed ? `${UNCONF.replace(/^The/, 'One')} (its row says ${END_UNCONF}): it may still be running." in h   # NEXT 217: the one sentence
     assert "held && !ctx.lan ? 'A scan is stopping. It joins the chart and the compare once the stop is confirmed.'" in h   # LAN: no stopping
     assert "for (const [k, w] of [['failed', STEP_UNCONF], ['stopping', 'stopping'], ['checking', 'being checked']]) {" in h
     assert "const nHeld = runs.filter((r) => r.state === HELD && r.hold === k).length;" in h and "if (nHeld) parts.push(`${fmt(nHeld)} ${w}`);" in h

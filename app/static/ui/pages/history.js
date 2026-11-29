@@ -237,7 +237,7 @@ export function mount(host, feed, ctx) {
     const kick = `History · ${esc(name)}${runs.length ? ` · ${fmt(runs.length)} ${ctx.model.pl(runs.length, 'scan', 'scans')} since ${esc(dayOf(runs[runs.length - 1].started, 'long'))}` : ''}`;
     const sub = checking() ? `${esc(cap(words(ctx).first))}. The list below follows once that is read.`
       : !done.length ? 'Every scan of this network is listed here, with a chart across them and a compare of any two.'
-      : held && heldFailed ? `${UNCONF} (the scan marked ${END_UNCONF}): it may still be running. It joins the chart and the compare once it has ended.`
+      : held && heldFailed ? `${UNCONF.replace(/^The/, 'One')} (its row says ${END_UNCONF}): it may still be running. It joins the chart and the compare once it has ended.`
       : held && !ctx.lan ? 'A scan is stopping. It joins the chart and the compare once the stop is confirmed.'   // NEXT 162 b: LAN has no stopping; its other hold (checking) lasts one read
       : running ? 'A scan is running now. It joins the chart and the compare when it finishes.'
         : `Every scan of ${esc(name)}. Tick two to compare them; each one opens as it was, read only.`;
