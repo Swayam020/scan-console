@@ -113,7 +113,7 @@ export function mount(host, feed, ctx) {
   // ---------- the scene: the same landscape as Live, kept clear of the cards and above the key ----------
   const sc = createScene(root, feed, { ...ctx, tip: document.getElementById('tip') }, {
     districts: () => M.networksOf(feed.meta, feed.state), pick: (id) => ctx.openDevice(id), enterWord: 'Press Enter to open.',
-    keep: cards, floor: keyTop, low: true, tags: () => [...sc.recs().values()].filter((r) => r.inet).slice(0, TAGS).map((r) => r.id), after: seen,
+    keep: cards, floor: keyTop, ceil: headBottom, low: true, fill: 0.95, tags: () => [...sc.recs().values()].filter((r) => r.inet).slice(0, TAGS).map((r) => r.id), after: seen,
   });
   function box(e) { return e.getBoundingClientRect(); }
   function cards() {                                         // the head and both cards on the scene (host px): rows keep to the side of them
@@ -121,6 +121,7 @@ export function mount(host, feed, ctx) {
     return [$('.in-left'), $('.in-right')].map(box).filter((a) => a.width && a.top < c.bottom)
       .map((a) => ({ l: a.left - c.left, r: a.right - c.left, b: a.bottom - c.top + 8 }));
   }
+  function headBottom() { const a = box($('.in-head')), c = box($('.at-scene')); return Math.max(0, a.bottom - c.top + 24); }
   function keyTop() { const a = box($('.in-key')), c = box($('.at-scene')); return a.width && a.top < c.bottom ? a.top - c.top : c.height; }
   sc.render();
   const unslot = readSlot(ctx, () => sc.render());   // T08b r2 MUST-1: a stop out on a run this view does not show

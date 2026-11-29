@@ -16,7 +16,8 @@
 //   opt.tags()        ids whose name is written beside the light (the map)
 //   opt.twin          the element the 2D twin is drawn in
 //   opt.after()       the page's own words, after each repaint
-//   opt.low           with opt.floor: the rows sit down on the floor (Internet-facing: the landscape under its two cards, as frame 31)
+//   opt.low           with opt.floor: the picture is centred between opt.ceil() (host px, the page head) and the floor (Internet-facing)
+//   opt.fill          a share (0-1): a row narrower than its room between the cards grows to fill that share, at most twice its size
 //   opt.camera        Live (UI polish item 3): the view can be turned (drag), zoomed (wheel, pinch, + and -) and moved (shift-drag);
 //                     its home is the frame's own view, drawn with the same projection, so nothing moves until the user asks
 //   opt.viewChanged(n) the named view the camera is at ('overview' | 'low' | 'top' | null), after each camera change
@@ -179,6 +180,8 @@ export function createScene(root, feed, ctx, opt) {
       const a = X(lo, sz), room = X(hi, sz) - a;
       let total = row.reduce((t, d) => t + 2.16 * d.rx, 0);
       if (total > room && room > 0) { const f = Math.max(0.4, room / total); row.forEach((d) => grow(d, f)); total *= f; }
+      // opt.fill (Internet-facing, the map): a row narrower than its room grows to that share of it (at most twice), so the picture fills the open space
+      if (opt.fill && room > 0 && total < room * opt.fill) { const f = Math.min(2, room * opt.fill / total); row.forEach((d) => grow(d, f)); total *= f; }
       const want = opt.shift ? -40 + opt.shift - total / 2 : -40 - total / 2;
       let x = Math.min(Math.max(want, a), a + Math.max(0, room - total));
       for (const d of row) { d.cx = x + 1.08 * d.rx; d.cz = DEPTH[r] + d.rz * (r ? 0.3 : 0.5); x += 2.16 * d.rx; }
@@ -252,7 +255,10 @@ export function createScene(root, feed, ctx, opt) {
     dists = layout(opt.districts());
     if (opt.floor) {   // the map: the nearest row's middle stays 40 px above the card at the scene's foot; names cut off at the top come down if there is room
       const room = opt.floor() - 40 - (oy + Math.max(...dists.map((d) => prj0(d.cx, d.cz)[1])) * sc), top = labTop != null ? oy + labTop : oy + Math.min(...dists.map((d) => prj0(d.cx, d.cz + d.rz)[1])) * sc - 80;
-      const dy = opt.low ? room : room < 0 ? room : top < 8 ? Math.min(8 - top, room) : 0;   // opt.low (Internet-facing): sit on the floor, under the cards; never below it (T31 review S1)
+      // opt.low (Internet-facing, item 6 29 Nov): the picture, from its highest name to its near rim, centred in the open space
+      // between opt.ceil (the page head) and the floor; never below the floor (T31 review S1), its near rim 16 px above it
+      const rim = oy + Math.max(...dists.map((d) => prj0(d.cx, d.cz - d.rz)[1])) * sc, mid = ((opt.ceil?.() ?? 0) + opt.floor()) / 2 - (top + rim) / 2;
+      const dy = opt.low ? Math.min(mid, room, opt.floor() - 16 - rim) : room < 0 ? room : top < 8 ? Math.min(8 - top, room) : 0;
       if (dy) { oy += dy; dists = layout(opt.districts()); }
     }
     const next = new Map();

@@ -54,11 +54,20 @@ def test_31_not_checked_is_never_zero_or_nothing_found_and_unsure_levels_say_so(
         assert s in code, s
 
 
-def test_31_the_landscape_sits_under_the_two_cards():
+def test_31_the_landscape_sits_between_the_two_cards_centred_never_below_the_floor():
+    """Item 6 (Swayam 29 Nov, real scan: 'the graphic is pushed to the bottom and cut'): the picture is centred between the
+    head and the key strip, its near rim at least 16 px above the key (T31 review S1 still holds: never below the floor),
+    and it grows to fill the gap between the cards."""
     scene = (UI / "dash/atlas/scene.js").read_text()
-    assert "const dy = opt.low ? room : room < 0 ? room : top < 8 ? Math.min(8 - top, room) : 0;" in scene      # T31 review S1: never below the floor
+    assert "const dy = opt.low ? Math.min(mid, room, opt.floor() - 16 - rim) : room < 0 ? room : top < 8 ? Math.min(8 - top, room) : 0;" in scene
+    assert "mid = ((opt.ceil?.() ?? 0) + opt.floor()) / 2 - (top + rim) / 2;" in scene
+    assert "prj0(d.cx, d.cz - d.rz)[1]" in scene                                                  # the near rim, not the middle
+    assert "if (opt.fill && room > 0 && total < room * opt.fill) { const f = Math.min(2, room * opt.fill / total);" in scene
     code = PAGE.read_text()
-    assert "keep: cards, floor: keyTop, low: true," in code and "[$('.in-left'), $('.in-right')].map(box)" in code
+    assert "keep: cards, floor: keyTop, ceil: headBottom, low: true, fill: 0.95," in code and "[$('.in-left'), $('.in-right')].map(box)" in code
+    assert "function headBottom() { const a = box($('.in-head'))" in code
+    css = (UI / "pages/internet.css").read_text()
+    assert "height: min(500px, calc(100% - 200px));" in css                                     # cards run to the key: no cut text at 1366 x 768
 
 
 def test_31_fix_no_device_only_after_a_whole_scan_else_not_checked():
