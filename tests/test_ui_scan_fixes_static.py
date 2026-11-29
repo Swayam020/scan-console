@@ -197,3 +197,25 @@ def test_the_authorise_button_fits_a_1440_by_900_screen_and_the_first_run_lede_h
         assert rule in q, rule
     assert "display: none" not in q and "font-size" not in q                          # tighter spacing only: nothing hidden or shrunk
     assert ".sc-page .sc-first.sc-hz .sc-lede { max-width: 620px; font-size: 1.125rem; line-height: 1.5; margin-top: 26px; }" in css
+
+
+def test_the_authorise_button_fits_a_1280_by_800_screen_by_layout_only():
+    # Swayam 29 Nov (SCAN-Q12-29N): fix the fold at 1280x800, layout only, words and rows unchanged (render kit: button 745-789 px)
+    css = CSS.read_text()
+    head = "@media (min-width: 1181px) and (max-height: 860px) {"
+    assert css.count(head) == 1
+    q = css[css.index(head):]
+    q = q[len(head):q.index("\n}\n")]
+    for rule in (".sc-page:has(.sc-confirm) { gap: 8px; padding-top: 8px; }",
+                 ".sc-confirm { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }",
+                 ".sc-confirm .sc-row:not(.sc-top):not(.sc-nokey) { grid-template-columns: 112px minmax(0, 1fr); }",
+                 ".sc-confirm .sc-note { padding-left: 124px; }",          # the note under a value lines up with the narrower key column
+                 ".sc-confirm .sc-row { padding: 2px 0; }", ".sc-list .sc-rows { margin-bottom: 8px; }",
+                 ".sc-confirm .sc-agree { padding: 8px 14px; gap: 4px; }"):
+        assert rule in q, rule
+    # layout only: nothing hidden, shrunk, reordered, overlaid or made sticky
+    for bad in ("display: none", "visibility", "font-size", "order:", "position", "sticky", "overflow", "height:", "line-height"):
+        assert bad not in q, bad
+    # it comes after every rule it changes, so it wins at equal weight
+    for base in (".sc-list .sc-rows { margin-bottom: 24px; }", ".sc-note {", "@media (min-width: 1181px) and (max-height: 960px) {"):
+        assert css.index(base) < css.index(head), base

@@ -113,6 +113,23 @@
 .sc-agree { display: flex; flex-direction: column; gap: var(--s2); margin-top: auto; padding: 14px 16px; border-radius: 12px; background: var(--d3-carbon-panel2); box-shadow: inset 3px 0 0 var(--d3-lime); }
 .sc-list .sc-rows { margin-bottom: 24px; }
 .sc-statement { font-size: .90625rem; line-height: 1.5; max-width: 90ch; color: var(--ink); }
+/* the fold at 1280x800 (Swayam 29 Nov, SCAN-Q12-29N: layout only, words and rows unchanged): below 860 px tall the agreement
+   column takes more of the width (fewer wrapped lines), its key column is a little narrower (one-column rows keep their one
+   column) and the spacing is closer still, so the authorise button and Cancel sit fully on screen. Same rows, same order, same
+   words and type sizes; nothing hidden, never sticky. After the rules it changes, so it wins at equal weight */
+@media (min-width: 1181px) and (max-height: 860px) {
+  .sc-page:has(.sc-confirm) { gap: 8px; padding-top: 8px; }
+  .sc-confirm { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
+  .sc-confirm .panel-h { padding-top: 8px; padding-bottom: 2px; }
+  .sc-confirm .panel-b { padding-bottom: 10px; }
+  .sc-confirm .sc-row:not(.sc-top):not(.sc-nokey) { grid-template-columns: 112px minmax(0, 1fr); }
+  .sc-confirm .sc-row { padding: 2px 0; }
+  .sc-confirm .sc-row.sc-top { padding: 0 0 4px; }
+  .sc-confirm .sc-row.sc-code { padding-top: 4px; }
+  .sc-confirm .sc-note { padding-left: 124px; }
+  .sc-list .sc-rows { margin-bottom: 8px; }
+  .sc-confirm .sc-agree { padding: 8px 14px; gap: 4px; }
+}
 
 /* the cover ask: one card per covering site */
 .sc-covers { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--s4); }
