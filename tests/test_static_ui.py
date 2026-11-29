@@ -123,6 +123,8 @@ URL_OK = (r"'/api/sites'",
           # P2b Home: each network's finished scans (pages/home.js)
           r"`/api/runs/\$\{encodeURIComponent\(site\)\}/\$\{encodeURIComponent\(run\.id\)\}/feed`",
           r"`/api/runs/\$\{encodeURIComponent\(ctx\.site\)\}/\$\{encodeURIComponent\(run\.id\)\}/feed`",     # P2b History
+          # B9 item 4: the Scan page's mini map reads its own running scan's feed (app/static_analyst/scan/minimap.js, a GET)
+          r"`/api/runs/\$\{encodeURIComponent\(st\.site\)\}/\$\{encodeURIComponent\(st\.run_id\)\}/feed`",
           r"`\$\{runBase\(\)\}/report`", r"`\$\{runBase\(\)\}/report\.pdf`",
           r"`/runs/\$\{encodeURIComponent\(ctx\.site\)\}/\$\{encodeURIComponent\(ctx\.runId\)\}/report`",
           r"'/ui/scan'", r"'/api/scan/state'",             # P3: only in app/static_analyst/scan/ (loopback only; see the test below)
@@ -224,6 +226,8 @@ def test_every_request_goes_through_net_js_with_an_allow_listed_url():
             allowed = ("/api/sites", "/api/runs/", "/runs/", "/static/ui/analyst/")
             if scan_page:                                            # the state route and the two shared UI modules it imports
                 allowed += ("/api/scan/state", "/static/ui/net.js", "/static/ui/model.js")
+            if scan_page and f.name == "minimap.js":                 # B9 item 4: the mini map draws the shared scene of the run's feed
+                allowed += ("/static/ui/feed.js", "/static/ui/dash/atlas/scene.js", "/static/ui/dash/atlas/style.css")
             assert lit.startswith(allowed), (f, lit)
 
 
