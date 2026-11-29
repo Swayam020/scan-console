@@ -145,7 +145,7 @@ def test_hosts_carry_their_services_rows_and_groups_exactly():
     assert web[0]["port"] == 80 and web[0]["product"] == APACHE
     assert web[0]["rows"] == [
         {"cve": "CVE-2026-2001", "cvss": 9.8, "cvss_label": "9.8", "kev": True,
-         "epss": 0.91, "tier": "confirmed"}]
+         "epss": 0.91, "tier": "confirmed", "warning": None}]   # VULN-ACCURACY-29N V4
     # the banner-only row (2002) sits in the possible group with the unverified one, each reason named
     assert web[0]["possible"] == {"count": 2, "max_cvss_label": "7.5",
                                   "kev": ["CVE-2026-2003"],
