@@ -37,13 +37,14 @@ def per_host_handler(tmp_path, fail=None, timeout=None):
 
 def test_today_argv_equals_main(tmp_path):
     write_ports(tmp_path, {A: [22, 80], B: [443]})
-    guard = FakeGuard(tmp_path, {"versions.xml": host_xml(A, 22)})
+    # NEXT 231: -Pn lists every asked host, so the fake answers for both (a missing one is a collect problem)
+    guard = FakeGuard(tmp_path, {"versions.xml": nmap_xml(xhost(A, ports=xport(22, "svc")), xhost(B, ports=xport(443, "svc")))})
     result = versions.run(make_ctx(tmp_path, guard, intensity=TODAY))
     assert guard.calls == [("nmap", ["-sT", "-Pn", "-n", "-sV", "--script", "default and not external and not ftp-bounce",
                                      "--stats-every", "30s", "-p", "22,80,443", A, B,
                                      "-oX", "versions.xml"])]
     assert guard.logs == ["versions.log"] and guard.timeouts == [versions.VERSIONS_TIMEOUT]
-    assert result.state == "done" and result.counts == {"probed": 1, "fragile_skipped": 0}
+    assert result.state == "done" and result.counts == {"probed": 2, "fragile_skipped": 0}
 
 
 def test_each_host_gets_its_own_ports(tmp_path):

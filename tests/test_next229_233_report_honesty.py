@@ -112,13 +112,18 @@ def test_230_appendix_b_says_versions_were_not_checked_when_the_step_never_ran(t
     failed = {**trc.STAGES, "versions": StageState(state="failed")}
     b = _text(section(render_html(trc.build_ctx(tmp_path / "f", site, stages=failed, over={"inventory.json": _no_products(trc.DEVICES)})),
                       "Appendix B — Service versions"))
-    assert "Service versions were not checked in this run: the version step did not finish (see the methodology)." in b
+    assert "Service versions were not checked in this run: the version step failed." in b      # review 94d5bc96 SHOULD-5
     # review 09d61ba3 SHOULD-4: skipped and partial are worded by what they mean
     for state, reason, want in [
             ("skipped", "needs ports", "Service versions were not checked in this run: the version step was skipped: needs ports."),
             ("skipped", None, "Service versions were not checked in this run: the version step was skipped (see the methodology)."),
-            ("partial", None, "Service versions were checked on only some hosts (the step failed on the rest, see the methodology); "
-                              "on those checked, no open port answered with a product name."),
+            # review 801beb77 NIT-B: the hosts never asked (fragile) are said apart from the ones the step failed on
+            ("partial", None, "Service versions were checked on only some hosts: the step failed on some of the hosts it asked "
+                              "(see the methodology); 1 fragile device was left alone. On those checked, no open port answered "
+                              "with a product name."),
+            ("failed", "nmap -sV gave no result: nmap exited 0 but its output could not be read",
+             "Service versions were not checked in this run: the version step failed: nmap -sV gave no result: nmap exited 0 "
+             "but its output could not be read."),
             ("stopped", None, "Service versions were not checked in this run: the version step did not finish (see the methodology).")]:
         st = {**trc.STAGES, "versions": StageState(state=state, reason=reason)}
         b = _text(section(render_html(trc.build_ctx(tmp_path / f"{state}{reason}", site, stages=st,
@@ -156,3 +161,15 @@ def test_229_an_auto_fragile_address_on_a_two_address_device_is_the_one_named(tm
     assert ctx["kpis"]["scope_note"] == ("1 of 3 devices is fragile: left alone, port-listed only, never probed for versions, "
                                          "SMB, web, TLS or SSH; on ADMIN, 192.0.2.9 is fragile and was left alone (port-listed "
                                          "only); the fragile rule did not hold back its other address 192.0.2.10")
+
+
+def test_233_nit_a_the_pointer_also_names_a_partly_device_the_scanner_judged(tmp_path, monkeypatch):
+    # review 801beb77 NIT-A: ADMIN's 192.0.2.9 is auto-fragile, its 192.0.2.10 is not; the site lists none
+    import test_report_auto_fragile as raf
+    monkeypatch.setitem(trc.SCOPE_FILES, "scope.fragile", "# Fragile devices: none on this site.\n")
+    two = {**trc.WORKSTATION, "ips": ["192.0.2.9", "192.0.2.10"], "fragile": True}
+    _, page = raf.build(tmp_path, auto=raf.AUTO, devices=[trc.AGENTED, {**trc.CAMERA, "fragile": False}, two])
+    m = raf.method_text(page)
+    # review 94d5bc96 NIT: no "the 0 host(s)" beside a device the scanner did judge
+    assert "fragile: none listed by the site (a device with only some fragile addresses is named above)." in m
+    assert "On ADMIN only its fragile address 192.0.2.9 was left alone" in m
