@@ -198,6 +198,13 @@ function wireNav() {
   // a click pins: on a hover-opened menu it keeps it open (it used to toggle it shut); only a pinned menu's label closes it
   nav.addEventListener('click', (e) => { const b = e.target.closest('.nv-g'); if (!b) return; if (openGroup === b.dataset.group && pinned) closeMenu(); else { openMenu(b.dataset.group); pinned = true; } });
   nav.addEventListener('keydown', (e) => { const b = e.target.closest('.nv-g'); if (b && e.key === 'ArrowDown') { e.preventDefault(); openMenu(b.dataset.group, true); pinned = true; } });
+  // NEXT 180: Tab from an open menu's label goes into the menu (it sits after the header in the page, so Tab used to skip it)
+  nav.addEventListener('keydown', (e) => { const b = e.target.closest('.nv-g');
+    if (b && e.key === 'Tab' && !e.shiftKey && openGroup === b.dataset.group && !menu.hidden && menu.querySelector('a')) { e.preventDefault(); pinned = true; menu.querySelector('a').focus(); } });
+  // NEXT 180: from the menu, Shift+Tab on the first item goes back to its label (still open); Tab on the last closes it and goes on
+  // to whatever follows the label in the header, as if the menu sat right after it
+  const afterLabel = (btn) => { const all = [...document.querySelectorAll('header.top a[href], header.top button:not([disabled]), header.top select')].filter((x) => x.offsetParent !== null);
+    return all[all.indexOf(btn) + 1] || $('#main'); };
   const stopPop = () => Boolean(document.querySelector('.ui-stop-pop:not([hidden])'));   // T06b (NIT-2): a menu never opens over the Stop confirm or note
   // hover intent: asked on the way in, checked again when the wait ends (the Stop confirm may have opened meanwhile)
   const hoverOpen = (k) => { if (openGroup !== k && !stopPop()) openMenu(k); };
@@ -214,7 +221,14 @@ function wireNav() {
   menu.addEventListener('keydown', (e) => {
     const items = [...menu.querySelectorAll('a')], i = items.indexOf(document.activeElement);
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus(); }
+    else if (e.key === 'Tab' && openGroup && i >= 0) {
+      const btn = $(`.nv-g[data-group="${openGroup}"]`);
+      if (e.shiftKey && i === 0 && btn) { e.preventDefault(); btn.focus(); }
+      else if (!e.shiftKey && i === items.length - 1 && btn) { e.preventDefault(); const next = afterLabel(btn); closeMenu(); next?.focus(); }
+    }
   });
+  // NEXT 180: "Skip to content" moves the focus to the page (no hash change: the hash is the route)
+  document.addEventListener('click', (e) => { if (e.target.closest('[data-skip]')) { e.preventDefault(); $('#main')?.focus(); } });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && openGroup) closeMenu(true); });
   document.addEventListener('click', (e) => { if (openGroup && !menu.contains(e.target) && !e.target.closest('.nv-g')) closeMenu(); });
   menu.addEventListener('focusout', (e) => { if (openGroup && e.relatedTarget && !menu.contains(e.relatedTarget) && !e.relatedTarget.closest('.nv-g')) closeMenu(); });
