@@ -143,13 +143,13 @@ def test_t08b_home():
     assert ": byName.size && !words(ctx) ? `<p class=\"quiet small\">A step marked stopped was cut short" in h and h.count("A step marked stopped") == 1
     assert "${byName.size && W() ? `<p class=\"quiet small\">" in h
     # MUST-1: every network card and the Scans list, by whether the run is its site's newest (r5: done / partial too; fail closed)
-    assert "${held(s, latest) ? 'Latest scan' : 'Latest finished scan'}" in h
+    assert "${held(s, latest) || run.state !== 'done' ? 'Latest scan' : 'Latest finished scan'}" in h   # ui-3 29 Nov: "finished" only for done
     assert "endOf(s, latest, run.state)" in h and "endOf(s, lastRun, sr.state)" in h
     assert "const mine = held(s, lastRun);" in h
     for r, st in (("latest", "run.state"), ("lastRun", "sr.state")):                  # the whole end word, condition and text
         assert f"${{endOf(s, {r}, {st}) ? ` · <b class=\"hm-end\">${{esc(endOf(s, {r}, {st}))}}</b>` : ''}}" in h, r
     assert not re.search(r"held\([^)]*state", h) and not re.search(r"endOf\([^)]*state[^)]*,", h)   # nothing holds by a state
-    assert "<dt>${mine ? 'Last scan' : 'Last finished'}</dt>" in h
+    assert "<dt>${mine || notDone ? 'Last scan' : 'Last finished'}</dt>" in h   # ui-3 29 Nov: "Last finished" only for a done run
     assert "${t && !mine ? ` · took ${esc(t)}` : ''}" in h                              # NIT-1: no "took" for a held run
     # NEXT 162 b (re-anchor, stronger): also no "finished" in the heads while any card's run is held (anyHeld: per run on LAN)
     # ui-1 walk 29 Nov: the heads' word follows the latest scans' real end (tests/test_uip_home_words_node.py); under a hold none
