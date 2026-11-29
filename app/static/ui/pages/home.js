@@ -236,14 +236,18 @@ export function mount(host, feed, ctx) {
     const bar = !ok ? '<span class="hm-bar nc" title="Not checked in this scan"></span>'
       : levels ? `<span class="hm-bar" role="img" aria-label="${esc(levels)}">${LEVELS.filter((l) => Number(by[l]) > 0).map((l) => `<i class="${l}" style="flex-grow:${Number(by[l])}"></i>`).join('')}</span>` : markLevel(snap) === null ? '<span class="hm-bar clean" title="None found"><i></i></span>'
         : '<span class="hm-bar nm" title="No vulnerability matches"></span>';   // review 1c5c2763 SHOULD-1: a finding has a level, so never "None found" here
-    return `<section class="hm-card" data-site="${esc(s.site)}"><div class="hm-card-h"><h3>${name}</h3>${bar}<span class="hm-devs">${num(t.devices)} ${pl(t.devices, 'device', 'devices')}</span></div>
+    // B9 item 6 (Swayam 29 Nov 22:40, "When a scan starts"; pen option c): while this network has a run going (its strip, stripOf),
+    // the card leads with the new run and keeps the last finished scan's figures dimmed under their own heading, never beside live
+    // words as if current; a Stop out says the Stop's word (the strip's), never "Scanning now"; no run going: today's card
+    const going = stripOf(s), now = going ? `<p class="hm-now">${esc(going.stop || 'Scanning now: figures when this scan finishes')}</p><div class="hm-prev"><p class="hm-prev-h">Last finished scan (before this one)</p>` : '';
+    return `<section class="hm-card${going ? ' hm-going' : ''}" data-site="${esc(s.site)}">${now}<div class="hm-card-h"><h3>${name}</h3>${bar}<span class="hm-devs">${num(t.devices)} ${pl(t.devices, 'device', 'devices')}</span></div>
       <div class="hm-nums">
         <div>${worst(snap, ok)}<small>worst level</small></div>
         <div>${ok ? num(t.matches) : '<b class="hm-nc">—</b>'}<small>${ok && allNc(t) ? 'likely' : 'confirmed or likely'}${levels ? `<br>${esc(levels)}` : ok ? '' : '<br>not checked in this scan'}</small></div>
         <div>${ok ? `<b class="${Number(t.kev) > 0 ? 'hm-kev' : ''}">${fmt(t.kev)}</b>` : '<b class="hm-nc">—</b>'}<small>known-exploited (CISA KEV)</small></div>
       </div>
       <div class="hm-card-f"><span class="quiet">${snap.scope.length ? `${esc(snap.scope.join(' · '))} · ` : ''}${held(s, latest) || run.state !== 'done' ? 'Latest scan' : 'Latest finished scan'} ${esc(fmtTime(run.started))}${endOf(s, latest, run.state) ? ` · <b class="hm-end">${esc(endOf(s, latest, run.state))}</b>` : ''}${ok && t.notConfirmed ? (t.notConfirmed >= t.matches ? ' · none confirmed' : ` · ${fmt(t.notConfirmed)} of the ${fmt(t.matches)} not confirmed`) : ''}</span>
-        <span class="hm-trend">${runs.length > 1 ? spark(s.site, runs) : ''}</span><a class="hm-go" href="${runHref(s.site, latest.id)}">Open its dashboard</a></div></section>`;
+        <span class="hm-trend">${runs.length > 1 ? spark(s.site, runs) : ''}</span><a class="hm-go" href="${runHref(s.site, latest.id)}">Open its dashboard</a></div>${going ? '</div>' : ''}</section>`;
   }
   // SAFETY demo walk A5: the run a site's strip is about: its listed live run, or, while a Stop is out (stopping, or not confirmed),
   // its newest run if a list this page read said it was live (the re-read lists a stopped run as stopped while its tools may live

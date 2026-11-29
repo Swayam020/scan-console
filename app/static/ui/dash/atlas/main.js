@@ -151,8 +151,10 @@ export function mount(el, feed, ctx) {
       : worst ? `Worst problem: ${LEVEL_WORD[worst]}, on ${fmt(by[worst])} ${M.pl(by[worst], 'device', 'devices')}${worstUnsure ? ` (${fmt(worstUnsure)} not confirmed)` : ''}${yet ? ' so far' : ''}.`
         : (yet ? 'No problem known yet.' : checked.length === all.length ? 'No device has a known vulnerability or finding.'   // b9 honesty 10: never over devices not checked
           : checked.length ? `No known vulnerability or finding on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked.` : 'No known vulnerability or finding; no device was fully checked.');
+    // B9 item 6: why they were left alone, from this run (model.fragileLine); no reasons in the feed: today's words
+    const fragWhy = M.fragileLine(feed.meta.scope, all.filter((r) => r.status === 'fragile').map((r) => r.v));
     const num = (n, label, note) => `<div><b>${fmt(n)}</b><span>${label}</span>${note ? `<small>${note}</small>` : ''}</div>`;
-    const nums = all.length && !noDevs ? `<div class="at-nums">${num(checked.length, yet ? 'checked so far' : 'checked', nWait ? `${fmt(nWait)} still being checked` : nUnchecked ? `${fmt(nUnchecked)} not checked` : '')}${num(withProblem.length, 'with a problem', split)}${num(nFrag, 'left alone', `fragile, not probed${fragFinding ? ` · ${fmt(fragFinding)} with a finding` : ''}`)}</div>` : '';
+    const nums = all.length && !noDevs ? `<div class="at-nums">${num(checked.length, yet ? 'checked so far' : 'checked', nWait ? `${fmt(nWait)} still being checked` : nUnchecked ? `${fmt(nUnchecked)} not checked` : '')}${num(withProblem.length, 'with a problem', split)}${num(nFrag, 'left alone', `${fragWhy ?? 'fragile, not probed'}${fragFinding ? ` · ${fmt(fragFinding)} with a finding` : ''}`)}</div>` : '';
     hud.key.hidden = !all.length && !isLive;                  // nothing drawn after the run: the sub line and the scene say why
     set(hud.key, `<b class="at-head">${esc(head)}</b>${nums}`);
     // an area the run did not check is never headed "none matched"

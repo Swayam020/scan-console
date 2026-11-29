@@ -85,6 +85,10 @@
 .pg-home .hm-clean { color: var(--clean); font-weight: 600; }
 .pg-home .hm-card-f { display: flex; align-items: center; gap: var(--s2) var(--s3); flex-wrap: wrap; }
 .pg-home .hm-card-f > .quiet { flex: 1 1 100%; }
+/* B9 item 6: a network with a run going: the new run leads, the last finished scan's figures are dimmed under their heading */
+.pg-home .hm-now { margin: 0 0 8px; font: 650 .875rem/1.35 var(--text); }
+.pg-home .hm-prev-h { margin: 0 0 6px; font-size: var(--fs-sm); color: var(--steel); }
+.pg-home .hm-going .hm-prev { opacity: .6; }
 .pg-home .hm-go { font-size: .8125rem; font-weight: 650; color: var(--ink); margin-left: auto; }
 .pg-home .hm-more { border: 1.5px dashed var(--rule); border-radius: 16px; padding: var(--s3) var(--s4); margin-top: var(--s3); background: transparent; }
 .pg-home .hm-more p { margin: 2px 0 0; }

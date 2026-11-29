@@ -119,7 +119,8 @@ def test_lives_worst_level_counts_every_device_fragile_ones_too():
     # pen item 5 (29 Nov): ONE fragile count (every fragile light); the fragile ones carrying a level are a note under it, never
     # a second "fragile devices" count ("9 ... counted here were left alone" vs "(17)" on build 5)
     assert "const fragFinding = all.filter((r) => r.status === 'fragile' && by[r.level] != null).length;" in live
-    assert "${num(nFrag, 'left alone', `fragile, not probed${fragFinding ? ` · ${fmt(fragFinding)} with a finding` : ''}`)}" in live
+    # B9 item 6: the note says why they were left alone, from this run (model.fragileLine); no reasons in the feed: today's words
+    assert "${num(nFrag, 'left alone', `${fragWhy ?? 'fragile, not probed'}${fragFinding ? ` · ${fmt(fragFinding)} with a finding` : ''}`)}" in live
     assert "const checked = all.filter((r) => r.lit && r.status !== 'fragile'), withProblem = checked.filter((r) => by[r.level] != null);" in live
     assert "counted here" not in live and "of them left alone" not in live and "Dashed rings" not in live   # the legend is the key's
     scene = _code(SCENE.read_text())
