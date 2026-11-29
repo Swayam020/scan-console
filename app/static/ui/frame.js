@@ -15,6 +15,7 @@ import { emptyHTML } from './empty.js';
 import { mirrorScan } from './scanmirror.js';   // SAFETY item 4: the empty view's Scan button copies #scan-btn
 import { PLANNED, tagHTML as plannedTag } from './pages/planned.js';
 import { readSlot, feedEndedBy, shownRunBy, stoppedHere, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, CHECKING } from './pages/unconfirmed.js';   // SAFETY T07d: the manager's slot (LAN never reads it)
+const PRODUCT = 'SecureWatch Scan';   // Swayam 29 Nov: the visible name, UI only for now (no package/CLI rename)
 const { esc, LEVELS, LEVEL_LABEL, LEVEL_RANK, levelOf, honesty, deviceLevel, deviceMark, deviceStatus, hasKev, totals, nameOf, cveInfo, CLASSES, levelCounts, clientPhase, clientText, classOf, roleLabel, fixFor, fixTarget, figure, levelClass, portText } = model;
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -723,18 +724,18 @@ async function render() {
     const host = document.createElement('div'); host.className = 'page-mod'; $('#main').replaceChildren(host); $('#main').scrollTop = 0;
     if (scanMod) viz = scanMod.mount(host, PAGE_CTX);
     else host.innerHTML = '<div class="page"><div class="page-head"><div><h1>Scan this network</h1><p>This page could not be loaded. Reload to try again.</p></div></div></div>';
-    updateStatus(); document.title = 'Scan this network · Scan Console'; return;
+    updateStatus(); document.title = `Scan this network · ${PRODUCT}`; return;
   }
   if (route === 'planned') {                  // T06: the shared planned page shows no scan data, so it opens before the no-scan page too
     const host = document.createElement('div'); host.className = 'page-mod'; $('#main').replaceChildren(host); $('#main').scrollTop = 0;
     try { const mod = await import('./pages/planned.js'); if (route === 'planned' && host.isConnected) viz = mod.mount(host, feed, PAGE_CTX); }
     catch (err) { console.warn('planned page failed', err); host.innerHTML = '<div class="page"><div class="page-head"><div><h1>Planned</h1><p>This page could not be loaded. Reload to try again.</p></div></div></div>'; }
-    updateStatus(); document.title = `${tabLabel(route)} · Scan Console`; return;
+    updateStatus(); document.title = `${tabLabel(route)} · ${PRODUCT}`; return;
   }
   // P2b item 6 (option C): before this site's first scan every page shows its designed empty view; runs that cannot be
   // shown (unreadable, or none finished) keep the run list
-  if (!boot.snapshot && noRun() && !boot.problem) { $('#main').innerHTML = emptyHTML(route, { lan: LAN }); viz = mirrorScan($('#main')); updateStatus(); document.title = `${tabLabel(route)} · Scan Console`; return; }
-  if (!boot.snapshot) { $('#main').innerHTML = noScansHTML(); watchRunPick(); drawScanCard(); updateStatus(); document.title = 'Scan Console'; return; }   // no finished scan to show: a plain page, never an error
+  if (!boot.snapshot && noRun() && !boot.problem) { $('#main').innerHTML = emptyHTML(route, { lan: LAN }); viz = mirrorScan($('#main')); updateStatus(); document.title = `${tabLabel(route)} · ${PRODUCT}`; return; }
+  if (!boot.snapshot) { $('#main').innerHTML = noScansHTML(); watchRunPick(); drawScanCard(); updateStatus(); document.title = PRODUCT; return; }   // no finished scan to show: a plain page, never an error
   $('#main').innerHTML = PAGE_MODS.includes(route) ? LOADING : PAGES[route]();   // SAFETY (sweep B1): no inline page before its module
   $('#main').scrollTop = 0;
   if (route === 'dashboard') {
@@ -770,7 +771,7 @@ async function render() {
       if (mod.mount && $('#main').isConnected) {
         const host = document.createElement('div'); host.className = 'page-mod'; $('#main').replaceChildren(host);
         viz = mod.mount(host, feed, PAGE_CTX);
-        updateStatus(); document.title = `${tabLabel(route)} · Scan Console`; return;
+        updateStatus(); document.title = `${tabLabel(route)} · ${PRODUCT}`; return;
       }
     } catch (err) { console.warn('page module failed, inline page shown', route, err); }
     if (myRender !== renderSeq || route !== myRoute) return;            // moved on: the newer render paints
@@ -778,7 +779,7 @@ async function render() {
   }
   if (route === 'devices' || route === 'vulns') tableDraw = wireTable(route);
   updateStatus();
-  document.title = `${tabLabel(route)} · Scan Console`;
+  document.title = `${tabLabel(route)} · ${PRODUCT}`;
 }
 
 function wireTop() {

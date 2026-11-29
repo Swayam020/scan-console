@@ -396,7 +396,7 @@ def test_inv_not_carried_is_outside_main(tmp_path, monkeypatch):
     post(client, app)
     html = client.get(f"/scans/new?site={SITE}").text
     assert "Scan in progress" in html and "Scan in progress" not in shown(html)
-    assert "New scan · Scan console" in html and "New scan · Scan console" not in shown(html)
+    assert "New scan · SecureWatch Scan" in html and "New scan · SecureWatch Scan" not in shown(html)
 
 
 # -- rule 4: the lists against every state of the template ------------------------------------------------------------

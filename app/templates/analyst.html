@@ -3,7 +3,7 @@
    came from a model reading scanned data, so it is autoescaped like everything else. #}
 {% from "base.html" import run_links %}
 {% macro cites(list) %}{% for c in list %} {% set href = link(c) %}{% if href %}<a class="cite" href="{{ href }}">[{{ c }}]</a>{% else %}<span class="cite">[{{ c }}]</span>{% endif %}{% endfor %}{% endmacro %}
-{% block title %}Analyst · {{ run_id }} · {{ site }} · Scan console{% endblock %}
+{% block title %}Analyst · {{ run_id }} · {{ site }} · SecureWatch Scan{% endblock %}
 {% block content %}
 <div class="page-head">
   <p class="crumbs"><a href="/runs">Runs</a> · <a href="/runs/{{ site }}/{{ run_id }}">{{ run_id }}</a> · analyst</p>

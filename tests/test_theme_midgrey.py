@@ -77,7 +77,7 @@ def test_a_neutral_console_still_says_scan_console(tmp_path, monkeypatch):
     """`theme: neutral` is the way back to the plain look now that navy is the default."""
     themed(tmp_path / "sites", "neutral")
     page = client_over(tmp_path, monkeypatch).get("/classic").text
-    assert "Scan console" in page and "product-sub" not in page
+    assert "SecureWatch Scan" in page and "product-sub" not in page
     assert "data-theme" not in page
 
 
@@ -90,4 +90,4 @@ def test_two_sites_sharing_the_theme_but_not_a_name_leave_the_title_alone(tmp_pa
     assert 'data-theme="midgrey-teal"' in page
     assert "product-sub" not in page
     # the generic product title stays; neither org name is guessed
-    assert ">Scan console<" in page or ">Scan console</span>" in page
+    assert ">SecureWatch Scan<" in page or ">SecureWatch Scan</span>" in page

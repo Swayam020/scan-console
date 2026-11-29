@@ -20,7 +20,7 @@ def test_the_console_opens_on_home_and_the_logo_goes_there():
     # T06: Overview (the home link, no menu) leads the band, before the 7 group menus
     assert "$('#nav').innerHTML = `<a class=\"nv-ov\" href=\"#/home\"${cur === 'home' ? ' aria-current=\"page\"' : ''}>Overview</a>${NAV.map(" in frame
     assert "const PAGE_MODS = ['home'," in frame
-    assert '<a class="brand" href="#/home" aria-label="Scan Console: Overview">' in (REPO / "app/templates/ui.html").read_text()
+    assert '<a class="brand" href="#/home" aria-label="SecureWatch Scan: Overview">' in (REPO / "app/templates/ui.html").read_text()
     page = (REPO / "app/static_analyst/scan/page.js").read_text()
     assert "'#/dashboard');" in page                                   # the jump after a confirm is still the run's signal flow
 
@@ -78,3 +78,15 @@ def test_home_never_counts_not_confirmed_as_more_matches():
     assert "(t.notConfirmed >= t.matches ? ' · none confirmed' : ` · ${fmt(t.notConfirmed)} of the ${fmt(t.matches)} not confirmed`)" in home
     assert "if (n >= m) return ' Matched from the version a service shows.';" in nc   # ui-1 walk 29 Nov: the head says none confirmed yet
     assert "${allNc(t) ? (t.matches === 1 ? ', not confirmed yet' : ', none confirmed yet') : ''}" in home
+
+
+def test_visible_product_name_is_securewatch_scan_ui_only():
+    """Swayam 29 Nov: "just for now rename it to securewatch scan ... just for ui sake": the header brand, the tab titles,
+    the LAN login page and the older pages read SecureWatch Scan; the package, CLI and repo keep their names."""
+    ui = (REPO / "app/templates/ui.html").read_text()
+    assert "<title>SecureWatch Scan</title>" in ui and "<b>SecureWatch Scan</b>" in ui
+    frame = (REPO / "app/static/ui/frame.js").read_text()
+    assert "const PRODUCT = 'SecureWatch Scan';" in frame and "Scan Console" not in frame
+    assert "SecureWatch Scan" in (REPO / "app/security.py").read_text()
+    for t in (REPO / "app/templates").glob("*.html"):
+        assert "Scan console" not in t.read_text() and "Scan Console" not in t.read_text(), t.name
