@@ -71,10 +71,13 @@ def test_the_watch_holds_for_stops_calls_and_old_picks_and_moves_once():
     assert "boot.newest = runs[0]?.id || '';" in src
     assert "const followsNewest = () => !Q.get('run') || Q.get('run') === boot.newest;" in src
     hold = "const newerHeld = () => !followsNewest() || feed.state.phase.live || following() || stopping() || stopFailed() || Boolean(tabCall())"
-    assert hold in src and "|| [...document.querySelectorAll('.ui-stop [data-stop-line]')].some((l) => !l.hidden);" in src
+    assert hold in src and "|| [...document.querySelectorAll('.ui-stop [data-stop-line]')].some((l) => !l.hidden)\n" in src
+    # review de47a4bb F3 (slot unread holds), F2 (the Scan page), F5 (an open Stop confirm), F7 (a hidden tab)
+    assert "|| !slotRead({ lan: LAN }) || route === 'scan' || Boolean(document.querySelector('.ui-stop-pop:not([hidden])')) || document.hidden;" in src
     body = src[src.index("async function watchNewer() {"):src.index("setTimeout(watchNewer, NEWER_MS);\n}") + 40]
     assert body.index("if (!newerHeld()) {") < body.index("await getJSON('/api/sites')") < body.index("if (t && !newerHeld()) {")
     assert "const mark = `newer-run-opened:${t.site}/${t.id}`; if (sessionStorage.getItem(mark)) throw new Error('seen'); sessionStorage.setItem(mark, '1');" in body
-    assert "location.assign(`/ui?site=${encodeURIComponent(t.site)}${tab}`);" in body       # no ?run=: the boot picks the live or newest run
+    # no ?run=: the boot picks the live or newest run; F1: with no ?site= a bare /ui, so a live run on another site still wins (T06b)
+    assert "const url = Q.get('site') ? `/ui?site=${encodeURIComponent(t.site)}${tab}` : `/ui${tab}`;" in body and "if (new URL(url, location.href).href === location.href) location.reload(); else location.assign(url);" in body
     assert "newerRun(Array.isArray(body) ? body : body?.sites, Q.get('site'), boot.run?.id || '')" in body
     assert src.rstrip().endswith("setTimeout(watchNewer, NEWER_MS);\nwindow.__draft.ready = true;")

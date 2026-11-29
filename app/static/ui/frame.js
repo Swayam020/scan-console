@@ -977,8 +977,11 @@ if (following()) setTimeout(poll, POLL_MS);
 // site's live or newest run (and the slot's run first, as at any load); each newer run moves the page once (a sessionStorage mark).
 const NEWER_MS = 5000;
 const followsNewest = () => !Q.get('run') || Q.get('run') === boot.newest;
+// review de47a4bb: F3 a slot not read yet holds (unread is held, as actionsOff/heldEnd); F2 the Scan page has its own follow and a
+// form in hand; F5 an open Stop confirm or note; F7 a hidden tab asks nothing (it looks again once shown)
 const newerHeld = () => !followsNewest() || feed.state.phase.live || following() || stopping() || stopFailed() || Boolean(tabCall())
-  || [...document.querySelectorAll('.ui-stop [data-stop-line]')].some((l) => !l.hidden);
+  || [...document.querySelectorAll('.ui-stop [data-stop-line]')].some((l) => !l.hidden)
+  || !slotRead({ lan: LAN }) || route === 'scan' || Boolean(document.querySelector('.ui-stop-pop:not([hidden])')) || document.hidden;
 async function watchNewer() {
   try {
     if (!newerHeld()) {
@@ -987,7 +990,11 @@ async function watchNewer() {
       if (t && !newerHeld()) {
         const mark = `newer-run-opened:${t.site}/${t.id}`; if (sessionStorage.getItem(mark)) throw new Error('seen'); sessionStorage.setItem(mark, '1');
         const tab = (/^#\/[a-z]+/.exec(location.hash) || [''])[0];     // a top-level tab only: never a route tied to the old run
-        location.assign(`/ui?site=${encodeURIComponent(t.site)}${tab}`);   // assign, as followRun (the request pin allows no replace); Back finds the mark
+        // review de47a4bb F1: a URL with no ?site= moves to a bare /ui, so the boot chooses exactly as a reload would (a live run on any
+        // site first, its Stop with it); if that is not t, the next tick finds t's mark and stays. assign, as followRun; Back finds the mark.
+        // The same URL as now (a bare /ui#/home, or ?site= with no ?run=) is a hash jump for assign, not a load: reload it then (kit check)
+        const url = Q.get('site') ? `/ui?site=${encodeURIComponent(t.site)}${tab}` : `/ui${tab}`;
+        if (new URL(url, location.href).href === location.href) location.reload(); else location.assign(url);
         return;
       }
     }
