@@ -13,7 +13,7 @@ import { POV_HTML, wirePov } from '../dash/atlas/pov.js';
 
 const LIST = [                                               // the legend: the worst-problem rows, then the device states; a row shows when it has devices
   { k: 'critical', label: 'Critical' }, { k: 'high', label: 'High' }, { k: 'medium', label: 'Medium' }, { k: 'low', label: 'Low' },
-  { k: 'unknown', label: 'A match with no score' }, { k: 'none', label: 'Nothing found' }, { k: 'fragile', label: 'Left alone' },
+  { k: 'unknown', label: 'A match with no score' }, { k: 'possible', label: 'Possible matches: check first' }, { k: 'none', label: 'Nothing found' }, { k: 'fragile', label: 'Left alone' },
   { k: 'checking', label: 'Still being checked' }, { k: 'not-checked', label: 'Not checked' },
 ];
 const TAGS = 3;                                              // name tags on the scene: the worst devices (model.labelRank) and the one picked
@@ -136,7 +136,7 @@ export function mount(host, feed, ctx) {
       return `<button class="mp-chip" data-chip="${c.id}" aria-pressed="${chip === c.id}" ${off ? 'disabled' : ''}${why ? ` title="${esc(why)}"` : ''}><i class="g ${c.glyph}" aria-hidden="true"></i>${esc(c.label)} <span class="c">${n == null ? '—' : fmt(n)}</span>${why ? `<span class="mp-sr">: ${esc(why)}</span>` : ''}</button>`;
     }).join(''));
   }
-  function bucket(r) { return r.status === 'fragile' ? 'fragile' : !r.lit ? r.status : r.level; }
+  function bucket(r) { return r.status === 'fragile' ? 'fragile' : !r.lit ? r.status : r.level === 'none' && r.v?.possible?.length ? 'possible' : r.level; }   // b9 S5: possible-only is never "Nothing found"
   // review uip-nav 432344c0 item 3 MUST-2: the feed reads the run over while the Stop is still out (for good when it fails): while the Stop
   // says stopping or not confirmed (halting, the page's ctx test) the legend says "No devices yet.", never the final "No devices found."
   function drawLegend(all, noDevs, halting) {
@@ -168,7 +168,7 @@ export function mount(host, feed, ctx) {
     const sys = [v.os, v.vendor].filter(Boolean).join(' · ');
     const ports = M.portsChecked(s) ? `${fmt(v.open_ports)} open ${M.pl(v.open_ports, 'port', 'ports')}` : 'open ports not checked';
     const tags = [r.status === 'fragile' ? '<span class="mp-k fragile">Left alone on purpose</span>' : !r.lit ? `<span class="mp-k ${r.status}">${r.status === 'checking' ? 'Still being checked' : 'Not checked'}</span>`
-      : r.level === 'none' ? '<span class="mp-k none">Nothing found</span> <span class="conf">(we cannot see inside the device)</span>' : `${sevMark(r.level)}${r.sure ? '' : ' <span class="conf">not confirmed</span>'}`];
+      : r.level === 'none' ? (v.possible.length ? '<span class="mp-k possible">Possible matches: check first</span>' : '<span class="mp-k none">Nothing found</span> <span class="conf">(we cannot see inside the device)</span>') : `${sevMark(r.level)}${r.sure ? '' : ' <span class="conf">not confirmed</span>'}`];
     if (r.kev) tags.push(kevTag());
     if (r.inet) tags.push('<span class="mp-inet">Public address</span>');
     const reach = r.inet
