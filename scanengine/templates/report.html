@@ -88,7 +88,7 @@
   <div class="kpi"><span class="v{% if kpis.alerts_from_scan is none %} text{% endif %}">{{ kpis.alerts_from_scan if kpis.alerts_from_scan is not none else "—" }}</span><span class="l">SIEM alerts about this scan</span></div>
   {% endif %}
 </div>
-{% if kpis.scope_note %}<p class="quiet">{{ kpis.scope_note }}. Findings on a fragile device come only from what discovery{% if coverage.siem_configured %}, port listing and the SIEM's agent list{% else %} and port listing{% endif %} saw.</p>{% endif %}
+{% if kpis.scope_note %}<p class="quiet">{{ kpis.scope_note }}. Findings at a fragile address come only from what discovery{% if coverage.siem_configured %}, port listing and the SIEM's agent list{% else %} and port listing{% endif %} saw.</p>{% endif %}
 <p class="quiet">{{ kpis.addresses | plural("address", "addresses") }} answered, on {{ kpis.devices | plural("device") }}{% if kpis.agents.checked and coverage.siem_configured %}; {{ kpis.agents.addresses }} of them run an active SIEM agent{% endif %}.</p>
 <ul class="points">
 {% for point in summary_points %}<li>{{ point }}</li>
@@ -175,6 +175,7 @@ annotated is unknown:</p>
 <div class="tier"><span class="v">{% if vulns.ruled_out_recorded %}{{ vulns.tiers.ruled_out.count }}{% else %}–{% endif %}</span><span class="l">Ruled out{% if not vulns.ruled_out_recorded %}: not recorded (older run){% endif %}</span>{{ strip(vulns.tiers.ruled_out.by_severity, vulns.tiers.ruled_out.count) }}</div>
 </div>
 {% if kpis.fragile %}<p class="quiet">The {{ kpis.fragile }} fragile {{ "device was" if kpis.fragile == 1 else "devices were" }} left alone (port-listed only), so these counts may leave out {{ "its" if kpis.fragile == 1 else "their" }} CVEs.</p>{% endif %}
+{% if kpis.partly_fragile %}<p class="quiet">On {{ kpis.partly_fragile }} more {{ "device" if kpis.partly_fragile == 1 else "devices" }} a fragile address was left alone (named in the summary), so these counts may leave out CVEs at that address.</p>{% endif %}
 <p class="quiet">Possible: listed apart and never counted, each with its reason (version banner only, distro-patched unverified, SSH client-side, disputed in NVD); a credentialed check confirms. Ruled out: other scanners report these; the distribution's own security data shows this build is fixed.</p>
 {% endif %}
 {% if vulns.shown %}
@@ -463,7 +464,7 @@ run.json, so the build each tool ran as is not available here.</p>
 {% endif %}
 <p>{% if method.analyst.included %}Analyst notes (section 8) were written by an automated analysis of this run's files and checked against them before they were kept; they are advisory, and sections 1–7 are the record.{% else %}No analyst notes in this report: {{ method.analyst.why_not }}.{% endif %}</p>
 {% if method.site_scope %}
-<p class="quiet">Scope, exactly as the site folder holds it: allow {{ method.site_scope.allow | join(", ") }}; deny {{ method.site_scope.deny | join(", ") or "nothing" }}; fragile {{ method.site_scope.fragile | join(", ") or "nothing" }}. Deny beats allow, and anything outside allow was never sent a packet.</p>
+<p class="quiet">Scope, exactly as the site folder holds it: allow {{ method.site_scope.allow | join(", ") }}; deny {{ method.site_scope.deny | join(", ") or "nothing" }}; fragile{% if method.site_scope.fragile %} {{ method.site_scope.fragile | join(", ") }}{% else %}: none listed by the site{% if af and af.n_auto %} (the {{ af.n_auto }} host(s) the scanner judged fragile itself are counted above){% endif %}{% endif %}. Deny beats allow, and anything outside allow was never sent a packet.</p>
 {% else %}
 <p class="quiet">This run recorded no site, so the site's allow, deny and fragile files are not available here; only the range run.json names was scanned.</p>
 {% endif %}
@@ -545,7 +546,7 @@ run.json, so the build each tool ran as is not available here.</p>
 {% endfor %}</tbody>
 </table>
 {% else %}
-<p class="empty">{% if "versions" in no_host_stages %}No host to check: no host reached the version step{{ fragile_aside }}.{% else %}Nothing was found: no open port answered with a product name, so no version is evidence.{% endif %}</p>
+<p class="empty">{% if versions_step == "absent" %}Service versions were not checked in this run: this run's profile has no version step (see the methodology).{% elif versions_step == "unfinished" %}Service versions were not checked in this run: the version step did not run to the end (see the methodology).{% elif "versions" in no_host_stages %}No host to check: no host reached the version step{{ fragile_aside }}.{% else %}Nothing was found: no open port answered with a product name, so no version is evidence.{% endif %}</p>
 {% endif %}
 
 <h2{% if appendix_web %} class="pb"{% endif %}>Appendix C — Web results</h2>
