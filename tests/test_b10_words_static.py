@@ -36,7 +36,7 @@ def test_free_run_row_is_the_last_scans_range_in_the_past_tense():
 def test_an_unread_window_is_never_called_this_window():
     assert "row('Scans run only', engUnread ? 'Only within what was approved, on the networks listed here' : 'Inside this window, on the networks listed here')" in SETTINGS
     assert "row('Scans run only', 'Inside this window" not in EMPTY
-    assert "${row('Window', '—')}${row('Scans run only', 'Only within what was approved, on the networks listed here')}" in EMPTY
+    assert "${row('Window', '—')}${row('Scans run only', 'Only on a network approved before the scan runs, and only inside it')}" in EMPTY   # NEXT 237
 
 
 def test_a_queued_step_reads_not_started():
