@@ -25,7 +25,7 @@ export function mount(host, feed, ctx) {
   const { esc, fmt, fmtTime } = ui;
   const { matchingRan, clientText, LEVELS, LEVEL_LABEL } = model;
   const base = `/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(ctx.runId)}`;
-  const have = ctx.report;                                // { html, pdf }: null = not asked yet; the frame asks the real routes with HEAD (one probe for the top bar and this page)
+  const have = ctx.report;                                // { html, pdf, annex }: null = not asked yet (annex: loopback only, NEXT 168); the frame asks the real routes with HEAD (one probe for the top bar and this page)
   const site = (ctx.sites || []).find((x) => x.site === ctx.site) || null;
   const runs = ctx.runs || [];
   const runHref = (id) => `?site=${encodeURIComponent(ctx.site)}&run=${encodeURIComponent(id)}#/reports`;
