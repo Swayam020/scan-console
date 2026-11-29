@@ -24,9 +24,9 @@ V2_CSS = TEMPLATES / "report-v2.css"
 PARTS = TEMPLATES / "report-parts.html"
 # the approved design's font files (report-design/1-final-approved/scan-report/fonts, 27 Nov), byte for byte
 V2_FONTS = {
-    "Gloock-400.woff2": ("OFL-gloock.txt", "Gloock"),
-    "HankenGrotesk-400.ttf": ("OFL-hanken.txt", "Hanken Grotesk"),
-    "HankenGrotesk-600.ttf": ("OFL-hanken.txt", "Hanken Grotesk"),
+    "Gloock-Regular.ttf": ("LICENSE-Gloock.txt", "Gloock"),               # upstream repo files, unmodified (pen 29 Nov,
+    "HankenGrotesk-Regular.ttf": ("LICENSE-HankenGrotesk.txt", "Hanken Grotesk"),   # NEXT 208); where from:
+    "HankenGrotesk-SemiBold.ttf": ("LICENSE-HankenGrotesk.txt", "Hanken Grotesk"),  # SOURCE-Gloock-HankenGrotesk.txt
     "IBMPlexMono-Regular.ttf": ("LICENSE-IBMPlexMono.txt", "Plex"),     # IBM's own release 2.5.0, unmodified (pen 29 Nov,
     "IBMPlexMono-Medium.ttf": ("LICENSE-IBMPlexMono.txt", "Plex"),      # NEXT 208); SOURCE-IBMPlexMono.txt says where from
 }
@@ -48,9 +48,10 @@ def test_v2_fonts_are_the_approved_files_each_with_its_licence():
 
 
 def test_v2_fonts_are_static_instances_at_their_named_weights():
-    """A variable font has an fvar table; the ttf table directory names it in clear (woff2 tags are coded, so those two are
-    held to the same rule by the CID TrueType check of the printed PDF below, which a variable font fails in Chrome)."""
-    for name in ("HankenGrotesk-400.ttf", "HankenGrotesk-600.ttf", "IBMPlexMono-Regular.ttf", "IBMPlexMono-Medium.ttf"):
+    """A variable font has an fvar table; the ttf table directory names it in clear. Every report font is a TrueType file
+    now (upstream files, NEXT 208), so each one is checked here."""
+    for name in ("Gloock-Regular.ttf", "HankenGrotesk-Regular.ttf", "HankenGrotesk-SemiBold.ttf", "IBMPlexMono-Regular.ttf",
+                 "IBMPlexMono-Medium.ttf"):
         head = (FONTS / name).read_bytes()[:12 + 16 * 64]
         assert b"fvar" not in head and b"gvar" not in head, name
     weights = {int(w) for w in re.findall(r'font-weight:(\d+)\}', V2_CSS.read_text())}
@@ -106,7 +107,7 @@ def test_v2_theme_band_colour_is_opaque_hex_only(tmp_path, monkeypatch):
 def test_v2_css_inlines_every_font_and_escapes_the_running_header():
     css = report.v2_css(META)
     assert "url(fonts/" not in css
-    assert css.count("data:font/ttf;base64,") == 4 and css.count("data:font/woff2;base64,") == 1
+    assert css.count("data:font/ttf;base64,") == 5 and "data:font/woff2" not in css
     assert "{{" not in css and css.count('--mono:"IBM Plex Mono"') == 1 and css.count('font-family:"IBM Plex Mono"') == 2
     assert '"Example \\22 Works\\22  Ltd"' in css                       # a quote from site.yml cannot end the CSS string
     assert "Run 20261117_0912" in css

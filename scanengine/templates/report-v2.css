@@ -9,9 +9,9 @@
    the internet pill: the product records no fix progress, no due date and no outside scan. The page boxes print the run's own
    words, escaped with the `css` filter. The one remaining gradient (.bar .bf) is opaque: two solid colours, no alpha. #}
 {% set mono = 'IBM Plex Mono' %}{# no quotes here: autoescape would code them; the CSS quotes it #}
-@font-face{font-family:"Gloock";src:url(fonts/Gloock-400.woff2) format("woff2");font-weight:400}
-@font-face{font-family:"Hanken Grotesk";src:url(fonts/HankenGrotesk-400.ttf) format("truetype");font-weight:400}
-@font-face{font-family:"Hanken Grotesk";src:url(fonts/HankenGrotesk-600.ttf) format("truetype");font-weight:600}
+@font-face{font-family:"Gloock";src:url(fonts/Gloock-Regular.ttf) format("truetype");font-weight:400}
+@font-face{font-family:"Hanken Grotesk";src:url(fonts/HankenGrotesk-Regular.ttf) format("truetype");font-weight:400}
+@font-face{font-family:"Hanken Grotesk";src:url(fonts/HankenGrotesk-SemiBold.ttf) format("truetype");font-weight:600}
 @font-face{font-family:"{{ mono | css }}";src:url(fonts/IBMPlexMono-Regular.ttf) format("truetype");font-weight:400}
 @font-face{font-family:"{{ mono | css }}";src:url(fonts/IBMPlexMono-Medium.ttf) format("truetype");font-weight:500}
 :root{--mono:"{{ mono | css }}";--ink:#121417;--ink2:#474D5A;--mut:#666C7A;--rule:#E2E5EB;--rule2:#EEF0F3;--panel2:#F4F5F7;--band:#0E1012;--lime:#D4FF1E;
