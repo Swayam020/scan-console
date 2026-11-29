@@ -83,3 +83,16 @@ def test_the_other_word_sites_use_the_rows():
 def test_home_counts_name_the_unscored():
     assert "const levelsAll = [levels, ok && Number(by.unknown) > 0 ? `${fmt(by.unknown)} no score` : ''].filter(Boolean).join(' · ');" in HOME
     assert 'aria-label="${esc(levelsAll)}"' in HOME and "${levelsAll ? `<br>${esc(levelsAll)}`" in HOME
+
+
+def test_the_internet_card_tags_known_exploited_no_score_too():
+    """review fb77eb8d SHOULD-1: the Map page's internet card (inetcard.js) shows the device's level beside the KEV tag as well."""
+    card = (UI / "pages" / "inetcard.js").read_text()
+    assert "const kev = st !== 'fragile' && M.hasKev(v) ? kevTag(M.kevNoScore(v.vulns, mk.level)) : '';" in card
+    assert "kevTag() : ''" not in card
+
+
+def test_the_plan_comments_sit_on_their_own_lines():
+    """review fb77eb8d NIT-1: the 'confirmed only when …' note stays on the it.sure line, the new note on the kevNoScore line."""
+    assert "rankOf(it.sureAt) >= rankOf(it.level);   // confirmed only when a confirmed row sits at the group's worst level (review 2)" in PLAN
+    assert "(findings: no rows, never)   // confirmed only" not in PLAN
