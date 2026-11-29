@@ -17,6 +17,8 @@ const CUT_CHIP = { stopped: 'Stopped part way', interrupted: 'Interrupted', fail
 const LIST_RUNS = 5;
 // SAFETY NEXT 178 (pen 28 Nov 02:4x, as history.js): on LAN a listed finished run whose own feed this page has not read says
 // "Not read", never run.json's end word (every listed run is read today: toRead() covers the list; this holds if that changes)
+// NEXT 188 N1: 'imported' and 'unreadable' are left out on purpose: the stop-not-confirmed marker is written only by this console's
+// own stop (manager.py _mark_stop_unconfirmed), and an imported run or an unreadable folder was never stopped by it.
 const NOT_READ = ['done', 'partial', 'stopped', 'interrupted', 'failed'];
 const dayOf = (iso) => { const d = new Date(iso); return iso && !Number.isNaN(d.getTime()) ? d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'Asia/Kolkata' }) : ''; };
 

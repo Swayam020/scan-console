@@ -17,6 +17,8 @@ const CHART_RUNS = 12;
 // SAFETY NEXT 178 (pen 28 Nov 02:4x; the 162 c rule, as frame.js's no-snapshot run list in 99b2fdcd): on LAN a finished row whose
 // own feed this page has not read (past the chart's reads, still loading, or its read failed) says NOT_READ_WORD in place of its
 // end word: the list's state is run.json's, and only the row's own feed carries its stop flag. Its figures stay dashes.
+// NEXT 188 N1: 'imported' and 'unreadable' are left out on purpose: the stop-not-confirmed marker is written only by this console's
+// own stop (manager.py _mark_stop_unconfirmed), and an imported run or an unreadable folder was never stopped by it.
 const NOT_READ = ['done', 'partial', 'stopped', 'interrupted', 'failed'];
 const NOT_READ_WORD = 'Not read';
 const BAR_H = 150;
@@ -156,7 +158,9 @@ export function mount(host, feed, ctx) {
     if (r.state === HELD) return r.hold === 'failed' ? '<b class="hi-end">Stop not confirmed</b> <span class="hi-why">· it may still be running</span>'
       : r.hold === 'stopping' ? '<b class="hi-end">Stopping…</b> <span class="hi-why">· not confirmed yet</span>'
       : checkingEnd();                                  // r5 + r7: Checking… · the checking set's why
-    if (unread(r)) return `<b class="hi-end">${esc(NOT_READ_WORD)}</b>`;   // SAFETY NEXT 178
+    // NEXT 188 N2: a row whose read is on its way says Checking… (it changes once read), not "Not read", which then flickered to
+    // its word at first paint; a row never read or whose read failed says Not read. Both hold the end word back (SAFETY NEXT 178)
+    if (unread(r)) return `<b class="hi-end">${esc(snaps.get(r.id) === null ? CHECKING : NOT_READ_WORD)}</b>`;   // SAFETY NEXT 178
     const word = esc(END[r.state] || r.state);
     if (r.state === 'done') return word;
     const st = s ? s.state.stages || [] : [], k = st.filter((x) => x.state === 'done').length;
