@@ -165,12 +165,15 @@ def _kpis(devices: list[dict], findings: list[dict], wazuh: dict | None, is_frag
     clauses = [f"{fragile} of {len(devices)} devices {'is' if fragile == 1 else 'are'} fragile: left alone, "
                "port-listed only, never probed for versions, SMB, web, TLS or SSH"] if fragile else []
     for d, hit, rest in partly:
-        clauses.append(f"on {_device_name(d)}, {', '.join(hit)} {'is' if len(hit) == 1 else 'are'} fragile and "
+        clauses.append(f"{'on' if clauses else 'On'} {_device_name(d)}, {', '.join(hit)} {'is' if len(hit) == 1 else 'are'} fragile and "
                        f"{'was' if len(hit) == 1 else 'were'} left alone (port-listed only); the fragile rule did not "
                        f"hold back its other address{'' if len(rest) == 1 else 'es'} {', '.join(rest)}")
     note = "; ".join(clauses) or None
     return {"devices": len(devices), "addresses": sum(len(d["ips"]) for d in devices),
             "probed": probed, "fragile": fragile, "partly_fragile": len(partly), "scope_note": note,
+            # the partly fragile devices themselves, for section 7 and the analyst's gaps (review 09d61ba3 MUST-1)
+            "partly_left": sum(len(hit) for _, hit, _ in partly),
+            "partly": [{"id": d["id"], "name": _device_name(d), "left": hit, "rest": rest} for d, hit, rest in partly],
             # the devices no role was found for, by the hosts table's own rule, printed in the
             # devices tile's caption: a KPI, so it is here and falls run over run (spec §8d)
             "unknown_role": len(unclassified.unknown(devices)),
@@ -618,7 +621,7 @@ def auto_rows(run: RunState, nets: tuple) -> list[dict]:
     return out
 
 
-def _auto_method(run: RunState, devices: list[dict], site: Site | None) -> dict | None:
+def _auto_method(run: RunState, devices: list[dict], site: Site | None, partly: frozenset = frozenset()) -> dict | None:
     """What section 7 says about auto-fragile hosts; None for a run that never classified (older
     than schema 1.2), which keeps the one-count sentence and makes no new claim."""
     if run.auto_fragile is None:
@@ -627,10 +630,12 @@ def _auto_method(run: RunState, devices: list[dict], site: Site | None) -> dict 
     rows = auto_rows(run, nets)
     auto_only = {r["ip"] for r in rows}
     # a device is the scanner's own find when one of its addresses is and none is the site's
-    n_auto_devices = sum(1 for d in devices if d.get("fragile") and
-                         any(ip in auto_only for ip in d.get("ips") or [])
+    # NEXT 229 (review 09d61ba3 MUST-1): a partly fragile device (`partly`, its id) had its other addresses probed,
+    # so it is in neither "never probed" count; section 7 names it in a clause of its own
+    whole = [d for d in devices if d.get("fragile") and d["id"] not in partly]
+    n_auto_devices = sum(1 for d in whole if any(ip in auto_only for ip in d.get("ips") or [])
                          and not any(_site_listed(nets, ip) for ip in d.get("ips") or []))
-    n_site = sum(1 for d in devices if d.get("fragile")) - n_auto_devices
+    n_site = len(whole) - n_auto_devices
     ping = (run.stages["discover"].counts or {}).get("ping") if "discover" in run.stages else None
     fell_back = []
     for sig, (cause, _) in FALLBACKS.items():
@@ -663,7 +668,7 @@ def _reached_none(name: str, stage) -> bool:
 
 
 def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict | None,
-            analyst_error: str | None = None) -> dict:
+            analyst_error: str | None = None, partly: frozenset = frozenset()) -> dict:
     """How this run was made: the stages in run.json's own order, the tools it recorded — {} for a
     run whose engine recorded none, which the template states rather than leaves blank — the
     hosts only ever listed, the site's scope and the site's retention policy, both of which a run
@@ -682,8 +687,8 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
                    for name, s in run.stages.items() if name not in POST_STAGES],
         "stage_times": _stage_times(run),
         "speed": _speed_line(run),
-        "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile")),
-        "auto_fragile": _auto_method(run, devices, site),
+        "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile") and d["id"] not in partly),
+        "auto_fragile": _auto_method(run, devices, site, partly),
         "site_scope": _site_scope(site) if site else None,
         "retention": _retention(site) if site else None,
         "analyst": {"included": notes is not None,
@@ -924,10 +929,12 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
                     # a device-less fleet finding counts the agents it names instead
                     | ({"agents": len(f["agents"])} if not f["devices"] and "agents" in f else {})
                     for f in expanded],
-        "method": _method(run, devices, site, notes, analyst_error), "analyst": notes,
+        "method": _method(run, devices, site, notes, analyst_error, frozenset(p["id"] for p in kpis["partly"])), "analyst": notes,
         "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c,
         # NEXT 230: Appendix B's empty line says why (no version step in this profile, or it did not finish)
-        "versions_step": ("done" if _stage_done(run, "versions") else "absent" if "versions" not in run.stages else "unfinished"),
+        # review 09d61ba3 SHOULD-4: worded by the state the run recorded (absent = not in this run's profile)
+        "versions_step": ({"state": "absent", "reason": None} if "versions" not in run.stages else
+                          {"state": run.stages["versions"].state, "reason": run.stages["versions"].reason}),
         "web_carry": _web_carry(run), "scan_gaps": _scan_gaps(run), "vulns": vulns_ctx,
         "appendix_smb": _appendix_smb(run, devices), "appendix_tls_ssh": _appendix_tls_ssh(run, devices)}
 

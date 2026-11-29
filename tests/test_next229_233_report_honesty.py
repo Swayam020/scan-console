@@ -20,7 +20,7 @@ def _text(fragment: str) -> str:
 
 # the camera with a second address the site's scope.fragile (192.0.2.7/32) does not name
 CAM2 = {**trc.CAMERA, "ips": ["192.0.2.7", "192.0.2.8"]}
-PARTLY = "on CAM01, 192.0.2.7 is fragile and was left alone (port-listed only); the fragile rule did not hold back its other address 192.0.2.8"
+PARTLY = "On CAM01, 192.0.2.7 is fragile and was left alone (port-listed only); the fragile rule did not hold back its other address 192.0.2.8"
 
 
 def test_229_a_device_with_one_fragile_address_names_it_and_is_not_called_never_probed(tmp_path, site):  # noqa: F811
@@ -37,7 +37,21 @@ def test_229_a_device_with_one_fragile_address_names_it_and_is_not_called_never_
     from scanengine.report_vulns import vulns_context
     ctx["vulns"] = vulns_context(tth.ROWS, tth.DEVICES, stage=None, ruled_out=[tth.RULED])
     s2b = _text(tth.vulns_section(render_html(ctx)))
-    assert "On 1 more device a fragile address was left alone (named in the summary), so these counts may leave out CVEs at that address." in s2b
+    assert "On 1 device a fragile address was left alone (named in the summary), so these counts may leave out CVEs at that address." in s2b
+    # review 09d61ba3 MUST-1: section 7 and the analyst's gaps say the same as section 1
+    m = _text(section(render_html(ctx), "7 Methodology and scope"))
+    assert "0 host(s) on the site's fragile list were discovered" in m
+    assert ("On CAM01 only its fragile address 192.0.2.7 was left alone (port-listed only); the fragile rule "
+            "did not hold back its other address.") in m
+    from scanengine.analyst import _gaps
+    gaps = _gaps(ctx, [trc.AGENTED, CAM2, trc.WORKSTATION])
+    assert not any("never probed" in g for g in gaps)
+    assert any(g == "on CAM01 only the fragile address 192.0.2.7 was left alone (port-listed only); its other address 192.0.2.8 was not held back" for g in gaps)
+    # review 09d61ba3 SHOULD-3: an empty "nothing" line says a fragile address was left alone
+    from scanengine.run import StageState
+    smb0 = {**trc.STAGES, "smb": StageState(state="done", counts={"hosts": 0, "fingerprinted": 0})}
+    page0 = _text(render_html(trc.build_ctx(tmp_path / "s", site, stages=smb0, over={"inventory.json": [trc.AGENTED, CAM2, trc.WORKSTATION]})))
+    assert "No host to check: no host reached the SMB step; a fragile address on 1 device was left alone." in page0
     assert "fragile device was left alone" not in s2b
 
 
@@ -54,6 +68,36 @@ def test_229_a_device_whose_every_address_is_fragile_keeps_the_old_words(tmp_pat
                                          "only); the fragile rule did not hold back its other address 192.0.2.9")
 
 
+def test_229_plurals_several_fragile_addresses_and_several_others(tmp_path, site):  # noqa: F811
+    # review 09d61ba3 NIT-1: the site list names 192.0.2.7 only, so add auto-fragile addresses by run.json
+    many = {**trc.CAMERA, "ips": ["192.0.2.7", "192.0.2.8", "192.0.2.11"]}
+    ctx = trc.build_ctx(tmp_path, site, over={"inventory.json": [trc.AGENTED, many, trc.WORKSTATION]})
+    assert ctx["kpis"]["scope_note"] == ("On CAM01, 192.0.2.7 is fragile and was left alone (port-listed only); the fragile "
+                                         "rule did not hold back its other addresses 192.0.2.8, 192.0.2.11")
+    import test_report_auto_fragile as raf
+    two = {**trc.CAMERA, "ips": ["192.0.2.7", "192.0.2.9", "192.0.2.12"], "fragile": True}
+    ctx, page = raf.build(tmp_path / "m", auto=raf.AUTO, devices=[trc.AGENTED, two, {**trc.WORKSTATION, "ips": ["192.0.2.13"]}])
+    assert ctx["kpis"]["scope_note"] == ("On CAM01, 192.0.2.7, 192.0.2.9 are fragile and were left alone (port-listed only); "
+                                         "the fragile rule did not hold back its other address 192.0.2.12")
+    assert ("On CAM01 only its fragile addresses 192.0.2.7, 192.0.2.9 were left alone (port-listed only); the fragile rule "
+            "did not hold back its other address.") in raf.method_text(page)
+    assert "0 host(s) on the site's fragile list and 0 host(s) the scanner judged fragile" in raf.method_text(page)
+
+    # the plural aside, with two site-listed addresses on one device and an SMB step that reached no host
+    from scanengine.run import StageState
+    from scanengine.site import load_site
+    root = tmp_path / "p"
+    d = trc.make_site(root)
+    (d / "scope.fragile").write_text("192.0.2.7/32\n192.0.2.6/32\n", encoding="utf-8")
+    smb0 = {**trc.STAGES, "smb": StageState(state="done", counts={"hosts": 0, "fingerprinted": 0})}
+    three = {**trc.AGENTED, "ips": ["192.0.2.5", "192.0.2.6", "192.0.2.7"], "fragile": True}
+    ctx = trc.build_ctx(root / "r", load_site(trc.SITE, root=root), stages=smb0,
+                        over={"inventory.json": [three, {**trc.CAMERA, "fragile": False, "ips": ["192.0.2.3"]}, trc.WORKSTATION]})
+    assert (ctx["kpis"]["fragile"], ctx["kpis"]["partly_fragile"], ctx["kpis"]["partly_left"]) == (0, 1, 2)
+    out = _text(render_html(ctx))
+    assert "No host to check: no host reached the SMB step; fragile addresses on 1 device were left alone." in out
+
+
 def _no_products(devs):
     return [{**d, "ports": [{**p, "product": ""} for p in d["ports"]]} for d in devs]
 
@@ -68,7 +112,19 @@ def test_230_appendix_b_says_versions_were_not_checked_when_the_step_never_ran(t
     failed = {**trc.STAGES, "versions": StageState(state="failed")}
     b = _text(section(render_html(trc.build_ctx(tmp_path / "f", site, stages=failed, over={"inventory.json": _no_products(trc.DEVICES)})),
                       "Appendix B — Service versions"))
-    assert "Service versions were not checked in this run: the version step did not run to the end (see the methodology)." in b
+    assert "Service versions were not checked in this run: the version step did not finish (see the methodology)." in b
+    # review 09d61ba3 SHOULD-4: skipped and partial are worded by what they mean
+    for state, reason, want in [
+            ("skipped", "needs ports", "Service versions were not checked in this run: the version step was skipped: needs ports."),
+            ("skipped", None, "Service versions were not checked in this run: the version step was skipped (see the methodology)."),
+            ("partial", None, "Service versions were checked on only some hosts (the step failed on the rest, see the methodology); "
+                              "on those checked, no open port answered with a product name."),
+            ("stopped", None, "Service versions were not checked in this run: the version step did not finish (see the methodology).")]:
+        st = {**trc.STAGES, "versions": StageState(state=state, reason=reason)}
+        b = _text(section(render_html(trc.build_ctx(tmp_path / f"{state}{reason}", site, stages=st,
+                                                    over={"inventory.json": _no_products(trc.DEVICES)})),
+                          "Appendix B — Service versions"))
+        assert want in b, (state, b)
     # a done versions step that saw no product keeps its own line
     b = _text(section(render_html(trc.build_ctx(tmp_path / "d", site, over={"inventory.json": _no_products(trc.DEVICES)})),
                       "Appendix B — Service versions"))

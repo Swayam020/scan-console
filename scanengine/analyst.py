@@ -38,10 +38,17 @@ def _gaps(ctx: dict, devices: list[dict]) -> list[str]:
         gaps.append("SIEM agent coverage was not checked: no device can be called monitored or not")
     if kpis["alerts_from_scan"] is None:
         gaps.append("SIEM alerts about the scan were not checked: whether the scan was seen is unknown")
-    fragile = sorted((d["id"] for d in devices if d.get("fragile")), key=ip_key)
+    # NEXT 229 (review 09d61ba3 MUST-1): a partly fragile device had its other addresses probed
+    partly = kpis.get("partly") or []
+    fragile = sorted((d["id"] for d in devices if d.get("fragile") and d["id"] not in {p["id"] for p in partly}), key=ip_key)
     if fragile:
         gaps.append(f"{len(fragile)} fragile host(s) were only discovered and port-listed, never "
                     f"probed for versions, web or TLS: {', '.join(fragile)}")
+    for p in partly:
+        gaps.append(f"on {p['name']} only the fragile address{'' if len(p['left']) == 1 else 'es'} {', '.join(p['left'])} "
+                    f"{'was' if len(p['left']) == 1 else 'were'} left alone (port-listed only); its other "
+                    f"address{'' if len(p['rest']) == 1 else 'es'} {', '.join(p['rest'])} "
+                    f"{'was' if len(p['rest']) == 1 else 'were'} not held back")
     if ctx.get("web_carry"):
         wc = ctx["web_carry"]
         head = (f"{wc['carried']} of {wc['total']} web services were unchanged since run "

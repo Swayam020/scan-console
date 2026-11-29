@@ -331,7 +331,7 @@ def test_kpis_are_counted_from_the_run_files(tmp_path, site):
         "findings_by_severity": {"critical": 1, "high": 1, "medium": 0, "low": 0, "info": 1},
         "high_or_critical": 2, "alerts_from_scan": 7,
         # B9 items 1-3 (pen 29 Nov): the camera is fragile, so every count says what it covers
-        "probed": 2, "fragile": 1, "partly_fragile": 0,   # NEXT 229: a device with only some fragile addresses
+        "probed": 2, "fragile": 1, "partly_fragile": 0, "partly_left": 0, "partly": [],   # NEXT 229: a device with only some fragile addresses
         "scope_note": "1 of 3 devices is fragile: left alone, port-listed only, never probed for versions, SMB, "
                       "web, TLS or SSH"}
 
