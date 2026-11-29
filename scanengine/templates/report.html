@@ -586,7 +586,7 @@ run.json, so the build each tool ran as is not available here.</p>
 {% endfor %}</tbody>
 </table>
 {% elif appendix_tls_ssh.tls_checked %}
-<p class="empty">{% if "tls" in no_host_stages %}No host to check: no host reached the TLS step{{ fragile_aside }}.{% else %}Nothing was found: no TLS service offered a legacy protocol or showed a known weakness.{% endif %}</p>
+<p class="empty">{% if "tls" in no_host_stages %}No host to check: no host reached the TLS step{{ fragile_aside }}.{% else %}Nothing was found: no TLS service offered a legacy protocol or showed a known weakness{{ fragile_aside }}.{% endif %}</p>
 {% else %}
 <p class="empty">TLS was not checked in this run: the tls stage did not run to the end (see the methodology).</p>
 {% endif %}
@@ -599,7 +599,7 @@ run.json, so the build each tool ran as is not available here.</p>
 {% endfor %}</tbody>
 </table>
 {% elif appendix_tls_ssh.ssh_checked %}
-<p class="empty">{% if "ssh" in no_host_stages %}No host to check: no host reached the SSH step{{ fragile_aside }}.{% else %}Nothing was found: no SSH service offered an algorithm ssh-audit fails.{% endif %}</p>
+<p class="empty">{% if "ssh" in no_host_stages %}No host to check: no host reached the SSH step{{ fragile_aside }}.{% else %}Nothing was found: no SSH service offered an algorithm ssh-audit fails{{ fragile_aside }}.{% endif %}</p>
 {% else %}
 <p class="empty">SSH was not checked in this run: the ssh stage did not run to the end (see the methodology).</p>
 {% endif %}

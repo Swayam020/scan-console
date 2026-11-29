@@ -191,3 +191,18 @@ def test_8_the_card_never_says_found_no_device():
     assert "import { scopeAllow } from './where.js';" in js and "const allow = scopeAllow(feed), pub = allow ? publicInScope(allow) : null;" in js
     w = (UI / "pages" / "where.js").read_text()
     assert "return feed.meta?.scope_known === true && Array.isArray(feed.meta.scope?.allow) ? feed.meta.scope.allow : null;" in w
+
+
+def test_e_the_tls_and_ssh_nothing_lines_say_fragile_devices_were_left_alone(tmp_path, site):  # noqa: F811
+    """pen 30 Nov (ui-4 re-check leftover 1): Appendix E's "Nothing was found" lines are true only for the services checked, so
+    they carry the fragile aside like the other "nothing" lines; with none left alone they read as before."""
+    stages = {**STAGES, "tls": StageState(state="done", counts={"targets": 2, "checked": 2}),
+              "ssh": StageState(state="done", counts={"targets": 1, "checked": 1})}
+    body = _text(render_html(build_context(plant(tmp_path, stages=stages), site, NOW)))
+    assert ("Nothing was found: no TLS service offered a legacy protocol or showed a known weakness; "
+            "1 fragile device was left alone.") in body
+    assert "Nothing was found: no SSH service offered an algorithm ssh-audit fails; 1 fragile device was left alone." in body
+    none_fragile = trc.run_files({"inventory.json": [{**d, "fragile": False} for d in trc.DEVICES]})
+    body = _text(render_html(build_context(plant(tmp_path / "n", stages=stages, artefacts=none_fragile), site, NOW)))
+    assert "Nothing was found: no TLS service offered a legacy protocol or showed a known weakness." in body
+    assert "Nothing was found: no SSH service offered an algorithm ssh-audit fails." in body
