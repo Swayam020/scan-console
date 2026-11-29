@@ -288,8 +288,9 @@ def _naabu_locked(path: Path) -> dict | None:
                     if port not in ports or (t is not None and (ports[port] is None or t > ports[port])):
                         ports[port] = t
             memo[1] += end
-        if key not in _NAABU and len(_NAABU) >= NAABU_PATHS:
-            _NAABU.clear()
+        _NAABU.pop(key, None)                                    # re-inserted last: the dict's order is the use order
+        while len(_NAABU) >= NAABU_PATHS:
+            _NAABU.pop(next(iter(_NAABU)))                       # review b92160a0 N1: drop the least recently read path, never all
         _NAABU[key] = memo                                       # append-only logs (scanengine/guard.py opens them "ab")
         return memo[2]
     except OSError:

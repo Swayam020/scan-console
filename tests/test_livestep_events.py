@@ -285,3 +285,17 @@ def test_the_naabu_map_keeps_few_paths(tmp_path):
         (run / "naabu.log").write_text(json.dumps({"ip": f"{NET}1", "port": 80, "timestamp": at(1)}) + "\n")
         livestep.events(run, [dev(f"{NET}1")], T0)
     assert len(livestep._NAABU) <= livestep.NAABU_PATHS
+
+
+def test_the_live_runs_naabu_map_survives_other_paths(tmp_path):
+    """review b92160a0 N1: past NAABU_PATHS the least recently read path goes, never the run being polled."""
+    live = tmp_path / "live"
+    live.mkdir()
+    (live / "naabu.log").write_text(json.dumps({"ip": f"{NET}1", "port": 80, "timestamp": at(1)}) + "\n")
+    for i in range(livestep.NAABU_PATHS + 3):
+        livestep.events(live, [dev(f"{NET}1")], T0)
+        run = tmp_path / f"r{i}"
+        run.mkdir()
+        (run / "naabu.log").write_text(json.dumps({"ip": f"{NET}1", "port": 81, "timestamp": at(1)}) + "\n")
+        livestep.events(run, [dev(f"{NET}1")], T0)
+    assert str(live / "naabu.log") in livestep._NAABU and len(livestep._NAABU) <= livestep.NAABU_PATHS

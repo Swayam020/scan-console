@@ -982,8 +982,9 @@ async function mountStop() {
 }
 // What follows the Stop's signal (this tab's Stop lines or the slot): the bar, Live's card, the empty feed line, the caveat list.
 // T07d (T07c NIT-2): the caveat list is rebuilt only when its words change (a rebuild every poll took keyboard focus off its link).
+// review 57678386 M2-b: a Stop that starts, fails or ends re-seeds Happening now at once (evHeldSeen: the hold it was seeded under)
 function stopSignal() {
-  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && (!feed.state.devices.size || evHeldSeen !== (stopping() || stopFailed()))) seedFeed();   // review 57678386 M2-b: a Stop that starts, fails or ends re-seeds Happening now at once
+  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && (!feed.state.devices.size || evHeldSeen !== (stopping() || stopFailed()))) seedFeed();
   redrawInline();                                       // SAFETY (sweep B1): the inline Reports row's held cells follow the slot too
   const cov = document.querySelector('[data-testid="coverage"]'); if (cov) { const was = covDrawn; if (coverageHTML() !== was) cov.outerHTML = covDrawn; }
 }
