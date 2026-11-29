@@ -1,7 +1,9 @@
 """Live's home fit (pool spread, pen ruling (a), 28 Nov; review of 439f8362 MUST-1 and SHOULD-2): the real fitSearch() of
 dash/atlas/scene.js, run in node with made-up scores. It picks the largest size at which a placement keeps off the cards, the
 boxes and the edge, with the fewest names on another plain at that size; it always returns a placement, even when none is clear;
-it looks at a few sizes, not all; and it stops at its time budget, so a site with many networks never holds the page."""
+it looks at a few sizes, not all; and it stops at its budget, so a site with many networks never holds the page. The budget is
+a count of calls, never a clock (ui-1's walk 29 Nov: with an 8 ms clock a busy machine drew the same scan at another size and
+left a pool's name out), so the same scores pick the same placement on every machine."""
 import json
 import subprocess
 from pathlib import Path
@@ -21,8 +23,9 @@ out.threshold = fitSearch(F, E, DX, ([f, e, dx]) => [f <= 0.7 && dx === 0.16 ? 0
 out.full = fitSearch(F, E, DX, () => [0, 0]);                                     // clear at once: full size, first placement
 out.none = fitSearch(F, E, DX, ([f, e, dx]) => [f === 0.4 && dx === -0.32 ? 1 : 3, 0]);   // never clear: the least touching
 out.labels = fitSearch(F, E, DX, ([f, e]) => [0, e === 1.25 ? 1 : e === 1.5 ? 0 : 4]);   // at full size, the fewest names on plains
-let t = 0;                                                                        // a fake clock: every score takes 1 ms
-out.budget = fitSearch(F, E, DX, () => { t += 1; return [1, 0]; }, 8, () => t);
+out.budget = fitSearch(F, E, DX, () => [1, 0], 8);                               // never clear: stops after 8 calls
+let slow = 0;                                                                     // a slow machine: every score takes long; same pick
+out.slowSame = JSON.stringify(fitSearch(F, E, DX, ([f, e, dx]) => { const t = Date.now() + 2; while (Date.now() < t) slow += 1; return [f <= 0.7 && dx === 0.16 ? 0 : 1, e === 1.5 ? 0 : 2]; }, 1000)) === JSON.stringify(out.threshold);
 console.log(JSON.stringify(out));
 """
 
@@ -43,4 +46,5 @@ def test_the_fit_picks_the_largest_clear_size_and_stops_at_its_budget(tmp_path):
     assert out["none"]["at"] == [0.4, 1, -0.32] and out["none"]["calls"] <= 27 * 2   # never clear: the least touching, found fast
     assert out["labels"]["at"] == [1, 1.5, 0]
     b = out["budget"]
-    assert b["over"] and b["calls"] <= 10 and len(b["at"]) == 3       # 8 ms: stops, still returns a placement
+    assert b["over"] and b["calls"] == 8 and len(b["at"]) == 3       # 8 calls: stops, still returns a placement
+    assert out["slowSame"] is True                                    # slow scores: the same placement as fast ones (no clock)

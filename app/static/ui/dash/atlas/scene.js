@@ -36,7 +36,9 @@ const MIN_PAINT_MS = 250;                                    // at most 4 repain
 const ALIVE_MS = 1000 / 24, CAM_MS = 1000 / 30, NEAR = 40;   // frame budgets (pen ruling 28 Nov): idle 24 a second, a moving camera 30; nearer than NEAR the camera draws nothing
 // Live's home (A Neighbourhoods, pen ruling 28 Nov, toward frame A that Swayam picked): looking down a little more than the frame's
 // own view, so a pool's lights read apart; the map and Internet-facing keep the frame's view (no camera: prj0 exactly)
-const HOME_TILT = 0.27, FIT_MS = 8;                     // FIT_MS: the most one fit may take (review MUST-1: 16 networks took up to 1 s)
+const HOME_TILT = 0.27, FIT_WORK = 200;                 // FIT_WORK: the most plains one fit may score, calls x networks (review MUST-1: 16 networks took up to
+// 1 s). Counted, never timed: an 8 ms clock gave a slow or busy machine a different picture of the same scan (full size over the
+// cards, or the smallest size with a pool's name left out; ui-1's walk 29 Nov), so the same scan now draws the same everywhere
 const TILT = [-0.08, 1.35], ZOOM = [0.35, 1.8], PAN = 900;   // the camera's reach: from a little under the frame's angle to nearly top-down
 const VIEWS = { overview: { yaw: 0, tilt: 0, k: 1 }, low: { yaw: 0.42, tilt: -0.06, k: 0.85 }, top: { yaw: 0, tilt: 1.32, k: 1.05 } };
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -67,15 +69,15 @@ export function hoodsOf(devices, classes, classOf) {
 
 // Live's home fit (clearAtHome below): the largest size F[i] at which some placement scores no c (cards, boxes, the host's edge),
 // with the fewest l (names on another plain) at that size. Smaller is clear more often, so after the full size the sizes are
-// halved down (about 4 looked at, not all). score(at) -> [c, l] for at = [f, e, dx]. It stops at budget ms (now() is the clock)
-// and keeps the best seen so far, so a big site never holds the page; it always returns a placement.
-export function fitSearch(F, E, DX, score, budget = Infinity, now = () => performance.now()) {
-  const end = now() + budget;
+// halved down (about 4 looked at, not all). score(at) -> [c, l] for at = [f, e, dx]. It stops after budget calls (a count, never
+// a clock, so every machine picks the same) and keeps the best seen so far, so a big site never holds the page; it always
+// returns a placement.
+export function fitSearch(F, E, DX, score, budget = Infinity) {
   let best = null, calls = 0, over = false;                 // best: [c, l, at], the least touching seen
   function tryAt(f, all) {                                   // the best clear placement at size f (all: look at every one), or null
     let pick = null;
     for (const e of E) for (const dx of DX) {
-      if (best && now() > end) { over = true; return pick; }
+      if (best && calls >= budget) { over = true; return pick; }
       const at = [f, e, dx], [c, l] = score(at); calls += 1;
       if (!best || c < best[0] || (c === best[0] && l < best[1])) best = [c, l, at];
       if (!c && (!pick || l < pick[0])) { pick = [l, at]; if (!l || !all) return pick; }
@@ -196,7 +198,7 @@ export function createScene(root, feed, ctx, opt) {
   // moved sideways and the rows further apart, then all a little smaller round the camera's pivot (as if seen from further
   // away, down to 40 %). The largest size with a placement clear of the cards, the boxes and the edge is kept, with the fewest
   // names on another plain at that size (the frame's view also allowed those); if no size is clear, the placement that touches least
-  // (fitSearch, at most FIT_MS). The answer is kept while the plains (to 4 %), the host and the boxes are the same, so a pick
+  // (fitSearch, at most FIT_WORK plains scored). The answer is kept while the plains (to 4 %), the host and the boxes are the same, so a pick
   // found for plains up to 4 % different, or other pool sizes, can be reused and a pool's name may then sit a few px off
   let clearKey = '', clearPick = null;
   function clearAtHome(ds, grow, keep) {
@@ -240,7 +242,7 @@ export function createScene(root, feed, ctx, opt) {
     }
     const F = [1, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, 0.6, 0.55, 0.5, 0.45, 0.4], E = ds.length > 1 ? [1, 1.25, 1.5] : [1];
     const DX = [0, -0.08, 0.08, -0.16, 0.16, -0.24, 0.24, -0.32, 0.32];
-    const { at } = fitSearch(F, E, DX, (at) => { put(at); return bad(); }, FIT_MS);
+    const { at } = fitSearch(F, E, DX, (at) => { put(at); return bad(); }, Math.max(1, Math.floor(FIT_WORK / ds.length)));
     clearKey = key; clearPick = at; put(clearPick);
   }
 
