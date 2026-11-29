@@ -50,7 +50,7 @@ def test_the_feed_line_uses_the_whole_device_and_the_findings_step():
     i = frame.index("for (const [id] of buf.vulns)")
     line = frame[i:frame.index("buf.vulns.clear();", i)]
     assert "model.feedProblem(v.vulns, v.findings, feed.state.phase.live, later)" in line
-    assert "if (p.show) feedPush(" in line and "${p.words}, ${p.worst === 'unknown' ? sevMark('unknown', 'no score') : `worst ${sevMark(p.worst, LEVEL_LABEL[p.worst].toLowerCase())}`}" in line   # no-score worst (test_kev_noscore_worst_node)
+    assert "if (p.show) feedPush(" in line and "${p.words}, ${p.worst === 'unknown' ? `worst: ${sevMark('unknown', 'no score')}` : `worst ${sevMark(p.worst, LEVEL_LABEL[p.worst].toLowerCase())}`}" in line   # no-score worst (test_kev_noscore_worst_node)
     assert "rows.reduce(" not in line                                                  # no worst from a batch of rows
     assert ("const later = ['queued', 'running'].includes(feed.state.stages?.find((x) => x.name === 'analyse')?.state) "
             "&& !stopping() && !stopFailed();") in frame             # review cd90b7eb 1-2: a stage waits as 'queued' (app/views.py)

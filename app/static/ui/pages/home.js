@@ -111,7 +111,7 @@ export function mount(host, feed, ctx) {
     const d = snap.state.devices;
     if (!(d instanceof Map)) return undefined;
     const lv = new Set([...d.values()].map((v) => ctx.model.deviceMark(v).level));
-    return LEVELS.find((l) => lv.has(l)) || null;
+    return LEVELS.find((l) => lv.has(l)) || (lv.has('unknown') ? 'unknown' : null);   // review b34060f7 MUST-1: unscored matches: 'unknown'
   };
   // the match check did not run: Live's card names the findings' level, Home says it is a floor (review 1c5c2763 SHOULD-2, the pen's
   // words: "At least Medium · matches not checked"); with no finding level it stays "Not checked", never "None found"
@@ -121,6 +121,7 @@ export function mount(host, feed, ctx) {
     if (heldWord) return `<span class="muted">${esc(heldWord[0].toUpperCase() + heldWord.slice(1))}</span>`;
     const w = markLevel(snap);
     if (w === undefined) return '<span class="muted">Not checked</span>';
+    if (w === 'unknown') return checked ? ctx.ui.sevMark('unknown', 'No score') : '<span class="muted">Not checked</span>';   // never "None found"
     if (!checked) return w ? `<span class="hm-least">At least ${ctx.ui.sevMark(w, LEVEL_WORD[w])} <span class="muted">· matches not checked</span></span>` : '<span class="muted">Not checked</span>';
     return w ? ctx.ui.sevMark(w, LEVEL_WORD[w]) : '<span class="hm-clean">None found</span>';
   }

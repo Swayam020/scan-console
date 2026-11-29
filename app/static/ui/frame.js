@@ -700,7 +700,7 @@ function flush() {
   // review cd90b7eb 1: a stage waits as 'queued' (app/views.py); not while a Stop is out or unconfirmed (seedFeed's hold)
   const later = ['queued', 'running'].includes(feed.state.stages?.find((x) => x.name === 'analyse')?.state) && !stopping() && !stopFailed();
   for (const [id] of buf.vulns) { const v = feed.device(id); if (!v) continue; const p = model.feedProblem(v.vulns, v.findings, feed.state.phase.live, later);
-    if (p.show) feedPush(`<button class="linkish" data-dev="${esc(id)}">${esc(nameOf(v))}</button>: ${p.words}, ${p.worst === 'unknown' ? sevMark('unknown', 'no score') : `worst ${sevMark(p.worst, LEVEL_LABEL[p.worst].toLowerCase())}`}${p.kev ? (p.kevNoScore ? ' · known exploited, no score' : ' · known exploited') : ''}`, p.worst === 'critical' ? 'crit' : ''); }
+    if (p.show) feedPush(`<button class="linkish" data-dev="${esc(id)}">${esc(nameOf(v))}</button>: ${p.words}, ${p.worst === 'unknown' ? `worst: ${sevMark('unknown', 'no score')}` : `worst ${sevMark(p.worst, LEVEL_LABEL[p.worst].toLowerCase())}`}${p.kev ? (p.kevNoScore ? ' · known exploited, no score' : ' · known exploited') : ''}`, p.worst === 'critical' ? 'crit' : ''); }
   buf.vulns.clear();
 }
 // Swayam 29 Nov 19:05 (build 5): one line per event the run's files prove (feed.js liveEventsOf; app/livestep.py events), stamped
