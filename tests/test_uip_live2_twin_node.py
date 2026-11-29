@@ -45,7 +45,7 @@ def test_177b_close_group_names_never_overlap_and_stay_in_the_view():
     for boxes in cases:
         ys = _spots(boxes)
         assert len(ys) == len(boxes) and not _clash(boxes, ys), (boxes, ys)
-        assert all(4.2 <= y - 0 and y + 4.8 <= 150 for y in ys), ys
+        assert all(4.2 <= y and y + 4.8 <= 150 for y in ys), ys
 
 
 def test_177b_twinsvg_writes_each_name_at_its_spot():
