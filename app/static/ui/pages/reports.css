@@ -116,4 +116,6 @@
   .pg-reports .rp-t { display: block; overflow-x: auto; }
   /* item 4 sweep 2 #36: a held row ("Stop not confirmed", "No report yet") ran 62px past a 390 screen; the date and the state wrap */
   .pg-reports .rp-t td:nth-child(-n+2) { white-space: normal; }
+  /* sweep 3 #38: the list's links ("Report", "PDF", the date) were 17px tall side by side; a 24px tap target on a phone */
+  .pg-reports .rp-t td a { display: inline-block; padding: 4px 0; min-height: 24px; }
 }

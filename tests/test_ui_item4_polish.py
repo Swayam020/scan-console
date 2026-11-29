@@ -151,6 +151,8 @@ def test_reports_preview_authorisation_wraps_never_cut():
     """item 4 #27 (real run, 390): the preview cut every value with an ellipsis, so the sentence read 'Authorised by a one-time ac…'."""
     css = (UI / "pages" / "reports.css").read_text()
     assert ".pg-reports .rp-sh-meta b.rp-sh-wrap { white-space: normal; overflow-wrap: anywhere; }" in css
+    phone = css[css.index("@media (max-width: 760px) {"):]
+    assert ".pg-reports .rp-t td a { display: inline-block; padding: 4px 0; min-height: 24px; }" in phone[:phone.index("\n}")]   # sweep 3 #38
     assert css.index(".pg-reports .rp-sh-meta b {") < css.index(".pg-reports .rp-sh-meta b.rp-sh-wrap {")   # after the nowrap rule
 
 
