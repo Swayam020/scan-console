@@ -15,7 +15,7 @@ LIVE, MAP = (UI / "dash/atlas/main.js").read_text(), (UI / "pages/map.js").read_
 def test_f1_home_card_holds():
     # follow-up (pen 30 Nov): the card's words are pinned in test_held_words_followups_static (kind: checking / held / none)
     assert "const nc = kind === 'checking' ? `not shown while ${CHECKING_WHY}` : kind ? 'not checked yet' : 'not checked in this scan';" in HOME
-    assert "${levels ? `<br>${esc(levels)}` : ok ? '' : `<br>${nc}`}" in HOME
+    assert "${levels ? `<br>${esc(levels)}` : ok ? '' : `<br>${esc(short)}`}" in HOME   # render walk (pen 30 Nov): the narrow cell's short form
     assert '<span class="hm-bar nc" title="Not checked in this scan">' not in HOME and "'<br>not checked in this scan'" not in HOME
 
 

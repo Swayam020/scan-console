@@ -148,6 +148,12 @@ export const possibleList = (d, f) => (f.lvl !== 'all' || f.kev || f.sure || f.p
 
 // ----- view: markup and words only (k = { feed, model, ui, f })
 const SOON = ['waiting', 'being checked'];   // the coverage words of an area a live run has not reached yet (feedview WAITING, BEING)
+// pen 30 Nov (NITs on 7d0ef011): running now first, then waiting (Reports' order); under any hold (a Stop out, not confirmed, or the
+// first slot read not answered: N3-SOFAR-30N, fail closed) the not-yet areas say Reports' "Not checked yet", since those checks may
+// never run; "Still to come" only while the run is live with no hold
+const soonFirst = (l) => [...l.filter(([, c]) => c?.word === 'being checked'), ...l.filter(([, c]) => c?.word === 'waiting')];
+const soonHead = (he) => (he?.() ? 'Not checked yet' : 'Still to come');
+const DONE = ['checked', 'partly checked', 'recorded by an import'];   // NIT-4: an import's area counts as checked in the line and the panel
 export const view = {
   summary(sd, { feed, model, ui, f, he }) {   // SAFETY: the held end word reaches coverage (it took the Stop word set, which coverage never reads)
     const { esc, sevMark, fmt } = ui, { LEVEL_LABEL } = model;
@@ -179,7 +185,7 @@ export const view = {
 
   // 3B (08-stop-findings-stopped): when the check for known vulnerabilities did not run, the list shows what the scan did find
   // (its findings, by level; Info as "Good to know") and a dashed block that says the vulnerabilities were not checked
-  findingRows({ feed, model, ui }) {
+  findingRows({ feed, model, ui, he }) {
     const { esc, sevMark, fmt } = ui, { LEVEL_LABEL, LEVELS, nameOf, capFirst, uncheckedWhy } = model;
     const fs = feed.state.findings || [], order = [...LEVELS, 'unknown', 'info'];   // review 3B MUST: a finding with no level is listed (No score), never dropped
     const who = (f) => { const ds = (f.devices || []).map((h) => { const v = feed.device(h.id); return v ? nameOf(v) : h.name || h.id; }); return `${ds.slice(0, 3).join(', ')}${ds.length > 3 ? ` +${ds.length - 3} more` : ''}`; };
@@ -189,22 +195,22 @@ export const view = {
       return head + l.map((f) => `<tr><td><span class="sr">${esc(LEVEL_LABEL[lv] || 'Info')}: </span><b class="vn-t">${esc(model.clientText(f.title))}</b><div class="vn-meta"><span class="mono">finding</span><span>${esc(who(f))}</span></div></td><td class="num">${fmt((f.devices || []).length)}</td><td class="num hide-sm">—</td><td class="num hide-sm mono">—</td><td class="hide-sm"></td></tr>`).join(''); }).join('');
     // pen 30 Nov (ui-2's coverage check): an area still 'waiting' or 'being checked' is listed apart (Reports' running-now / later
     // split), never as "not checked in this scan": a not-yet word never reads as final
-    const rest = Object.entries(feed.state.coverage || {}).filter(([a, c]) => AREA_WORDS[a] && !['vulns', 'agent', 'findings', 'devices', 'ports'].includes(a) && !['checked', 'partly checked'].includes(c?.word));
+    const rest = Object.entries(feed.state.coverage || {}).filter(([a, c]) => AREA_WORDS[a] && !['vulns', 'agent', 'findings', 'devices', 'ports'].includes(a) && !DONE.includes(c?.word));
     const also = rest.filter(([, c]) => !SOON.includes(c?.word)).map(([a]) => AREA_WORDS[a]);
-    const later = [...rest.filter(([, c]) => c?.word === 'being checked').map(([a]) => `${AREA_WORDS[a]} (running now)`), ...rest.filter(([, c]) => c?.word === 'waiting').map(([a]) => AREA_WORDS[a])];
+    const later = soonFirst(rest).map(([a, c]) => (c.word === 'being checked' ? `${AREA_WORDS[a]} (running now)` : AREA_WORDS[a]));
     return groups + `<tr class="vn-kvrow"><td colspan="5"><div class="vn-kv"><div class="vn-kv-h"><h2>Known vulnerabilities</h2><span class="vn-nc">Not checked in this scan.</span></div>
-      <p>${esc(capFirst(uncheckedWhy(feed.state)))}. An empty list here means not checked, not safe.</p>${also.length ? `<p class="muted">Also not checked in this scan: ${esc(also.join(' · '))}.</p>` : ''}${later.length ? `<p class="muted">Still to come: ${esc(later.join(' · '))}.</p>` : ''}</div></td></tr>`;
+      <p>${esc(capFirst(uncheckedWhy(feed.state)))}. An empty list here means not checked, not safe.</p>${also.length ? `<p class="muted">Also not checked in this scan: ${esc(also.join(' · '))}.</p>` : ''}${later.length ? `<p class="muted">${soonHead(he)}: ${esc(later.join(' · '))}.</p>` : ''}</div></td></tr>`;
   },
   // 3B: the right column of a run that did not check for known vulnerabilities: what this scan checked and what it did not
   coverage({ feed, model, ui, he }) {
     const { esc } = ui, cov = Object.entries(feed.state.coverage || {}).filter(([a]) => AREA_WORDS[a] && a !== 'agent' && a !== 'findings');
-    const ok = cov.filter(([, c]) => ['checked', 'partly checked', 'recorded by an import'].includes(c?.word)), no = cov.filter(([, c]) => !['checked', 'partly checked', 'recorded by an import', ...SOON].includes(c?.word));
-    const soon = cov.filter(([, c]) => SOON.includes(c?.word));   // pen 30 Nov: a not-yet area has its own panel, outside the final heading
+    const ok = cov.filter(([, c]) => DONE.includes(c?.word)), no = cov.filter(([, c]) => ![...DONE, ...SOON].includes(c?.word));
+    const soon = soonFirst(cov);   // pen 30 Nov: a not-yet area has its own panel, outside the final heading
     const end = he?.() ?? { stopped: 'Stopped', interrupted: 'Interrupted', failed: 'Failed', partial: 'Partly finished' }[feed.state.run?.state];   // T08b
     const li = ([a, c]) => `<li><span>${esc(AREA_WORDS[a])}</span><span class="steel">${esc(c?.word || 'not checked in this scan')}</span></li>`;
     return (ok.length ? `<section class="panel vn-cov"><div class="panel-h"><h2>Checked</h2></div><div class="panel-b"><ul>${ok.map(li).join('')}</ul></div></section>` : '')
       + (no.length ? `<section class="panel vn-cov"><div class="panel-h"><h2>Not checked in this scan</h2>${end ? `<span class="vn-end">${esc(end)}</span>` : ''}</div><div class="panel-b"><ul>${no.map(li).join('')}</ul></div></section>` : '')
-      + (soon.length ? `<section class="panel vn-cov"><div class="panel-h"><h2>Still to come</h2></div><div class="panel-b"><ul>${soon.map(li).join('')}</ul></div></section>` : '');
+      + (soon.length ? `<section class="panel vn-cov"><div class="panel-h"><h2>${soonHead(he)}</h2></div><div class="panel-b"><ul>${soon.map(li).join('')}</ul></div></section>` : '');
   },
   // the note above the summary: '' hides it
   note(sd, { feed, model }) {
