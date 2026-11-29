@@ -25,7 +25,7 @@ def test_safety_the_mini_view_is_display_only():
                  "enterWord", "/api/scan", "/ui/scan"):
         assert gone not in MINI, gone
     opts = re.search(r"createScene\(el, next, \{ model: ctx\.model \}, \{([^}]*)\}\)", MINI)
-    assert opts and opts.group(1).strip() == "districts: () => ctx.model.districtsOf(next.meta, next.state), tall: true, plane: true, clear: words"
+    assert opts and opts.group(1).strip() == "districts: () => ctx.model.districtsOf(next.meta, next.state), tall: true, plane: true, nested: true, clear: words"
     assert ".sc-page .sc-mini { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 0; }" in CSS
     assert ".sc-page .sc-mapcap, .sc-page .sc-mapbtn { z-index: 1; }" in CSS
 
