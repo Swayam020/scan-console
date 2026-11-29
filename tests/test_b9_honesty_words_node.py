@@ -38,11 +38,11 @@ def _node(src):
 
 def test_item9_nothing_found_carries_the_qualifier_on_the_map_and_the_light():
     page, scene = MAP.read_text(), SCENE.read_text()
-    assert f": r.level === 'none' ? '<span class=\"mp-k none\">Nothing found</span> <span class=\"conf\">{QUAL}</span>' :" in page   # the device card's tag
+    assert f" : '<span class=\"mp-k none\">Nothing found</span> <span class=\"conf\">{QUAL}</span>') :" in page   # b9 S5: after the possible arm   # the device card's tag
     # the legend row: the same words, said for one device or for several
     assert ("<li><span class=\"mp-lab\"><span class=\"mp-k ${x.k}\">${esc(x.label)}</span>${x.k === 'none' ? "
             "`<span class=\"mp-unsure mp-q\">(we cannot see inside ${by.none === 1 ? 'the device' : 'these devices'})</span>` : ''}</span>") in page
-    assert f": r.level === 'none' ? 'Nothing found {QUAL}' :" in scene        # the light's tooltip and spoken line (ui-1's OK, 29 Nov)
+    assert f" : 'Nothing found {QUAL}') :" in scene   # b9 S5: after the possible arm        # the light's tooltip and spoken line (ui-1's OK, 29 Nov)
     assert "'Nothing found'" not in scene and ">Nothing found</span>'" not in page   # no bare final word left
     css = (MAP.parent / "map.css").read_text()
     assert ".mp-legend .mp-q { display: block; font-weight: 400; padding-left: 18px; }" in css
@@ -53,7 +53,7 @@ def _head_and_stub():
     i = js.index("    const head = "); head = js[i:js.index(";\n", i) + 1]
     yet = _line(js, "    const yet = isLive")
     worst = _line(js, "    const worst = ")
-    unsure = _line(js, "    const worstUnsure = ")
+    unsure = _line(js, "    const worstUnsure = ") + "\n  " + _line(js, "    const nNoScore = ") + "\n  " + _line(js, "    const loose = ")   # b9 S4/S5
     i = js.index("    if (showStub) set(hud.stub, "); stub = js[i:js.index(");\n", i) + 2]   # two lines: up to its closing ");"
     return head, yet, worst, unsure, stub
 
@@ -69,7 +69,7 @@ const ctx = {{ stopFailed: () => false, stopping: () => false }}, checkingSlot =
 for (const [name, [nAll, nChecked, live = false, rest = 'fragile']] of Object.entries({{ 'all checked': [5, 5], 'one checked': [3, 1], 'some left alone': [22, 5],
     'none checked': [4, 0], 'live, some left alone': [22, 5, true], 'unlit, not fragile': [4, 2, false, 'not-checked'] }})) {{
   const isLive = live, halting = false, unconfirmed = false, checking = false, noDevs = false, found = 'x', showStub = !live;
-  const by = {{ critical: 0, high: 0, medium: 0, low: 0 }}, s = {{ phase: {{ live }} }};
+  const by = {{ critical: 0, high: 0, medium: 0, low: 0 }}, s = {{ phase: {{ live }} }}, t = {{ possible: 0 }};
   const all = Array.from({{ length: nAll }}, (_, k) => ({{ level: 'none', sure: true, lit: k < nChecked, status: k < nChecked ? 'done' : rest }}));
   const checked = all.filter((r) => r.lit && r.status !== 'fragile');
   let stubHtml = null; const hud = {{ stub: 'stub' }}, set = (where, h) => {{ stubHtml = h; }};

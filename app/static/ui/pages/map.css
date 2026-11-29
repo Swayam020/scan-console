@@ -62,6 +62,7 @@
 .mp-k.medium { color: var(--d3-med); } .mp-k.medium::before { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
 .mp-k.low { color: var(--d3-low); } .mp-k.low::before { border-radius: 50%; }
 .mp-k.unknown { color: #B3ACA2; } .mp-k.unknown::before { border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
+.mp-k.possible { color: var(--steel); } .mp-k.possible::before { border-radius: 2.5px; background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
 .mp-k.none { color: var(--d3-none); } .mp-k.none::before { border-radius: 2.5px; }
 .mp-k.fragile { color: var(--d3-frag); } .mp-k.fragile::before { border-radius: 50%; background: transparent; border: 1.5px dashed currentColor; box-sizing: border-box; }
 .mp-k.checking { color: var(--steel); } .mp-k.checking::before { border-radius: 50%; background: #6B7598; }

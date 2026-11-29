@@ -182,7 +182,7 @@ def test_review_873e80c2_must1_lives_key_says_yet_while_a_stop_is_out_or_not_rea
     i = js.index("    const head = "); head = js[i:js.index(";\n", i) + 1]
     yet = _line(js, "    const yet = isLive")
     worst = _line(js, "    const worst = ")
-    unsure = _line(js, "    const worstUnsure = ")
+    unsure = _line(js, "    const worstUnsure = ") + "\n  " + _line(js, "    const nNoScore = ") + "\n  " + _line(js, "    const loose = ")   # b9 S4/S5
     src = f"""
 const fmt = (n) => String(n), LEVEL_WORD = {{ critical: 'critical', high: 'high', medium: 'medium', low: 'low' }}, M = {{ pl: (n, a, b) => (n === 1 ? a : b) }}, out = {{}};
 for (const [name, [isLive, halting, unconfirmed, checking, med]] of Object.entries({{ end: [false, false, false, false, 0],

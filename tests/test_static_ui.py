@@ -991,7 +991,7 @@ def test_5e3_the_small_fixes():
     assert "v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'" in devices
     assert "v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}" in frame            # the minibar of the stub list
     live = (UI / "dash" / "atlas" / "main.js").read_text()   # pen item 5 (29 Nov): the per-level line is gone; "yet" while not ended
-    assert "(yet ? 'No problem known yet.' : checked.length === all.length ? 'No device has a known vulnerability or finding.'" in live and "${yet ? ' so far' : ''}." in live   # b9 honesty 10
+    assert "(yet ? 'No problem known yet.' : `${checked.length === all.length ? `No device has a ${kw} vulnerability or finding`" in live and "${yet ? ' so far' : ''}." in live   # b9 honesty 10
 
 
 def test_next94_ma_a_made_report_shows_even_when_the_re_read_fails():
