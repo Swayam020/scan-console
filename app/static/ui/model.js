@@ -154,6 +154,8 @@ export function totals(state) {
     possibleKev: num(T.possible_kev),
     // why the possible rows sit apart, counted off the rows (VULN-ACCURACY-29N): "" when there are none
     possibleWhy: possibleSplit(devices.flatMap((v) => v.possible || [])),   // the split's own possible rows (feed.js)
+    // B10 item 1 review f00a0df8 SHOULD-1: the known-exploited possible rows the split above already names (report_vulns.py:495)
+    possibleKevNamed: devices.flatMap((v) => v.possible || []).filter((r) => possibleWhy(r) === 'kev_banner_only').length,
     ruledOut: num(T.ruled_out),
     findings: num(T.findings),
   };
