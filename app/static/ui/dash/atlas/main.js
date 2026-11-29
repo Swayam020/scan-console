@@ -143,10 +143,15 @@ export function mount(el, feed, ctx) {
       const full = st.plain || STEP_SHORT[st.name] || 'A step', short = STEP_SHORT[st.name] || full;
       // rehearsal Q6: one source with the card: a vulnerability step the feed calls done whose check left no result (coverage: not checked) says so
       const noResult = st.name === 'vulns' && ['done', 'partial'].includes(st.state) && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s);
+      // SAFETY NEXT 205 (29 Nov): an engine that died mid-run writes no end, so its stage stays 'running' in run.json while the run
+      // reads ended (the manager's interrupted); such a stage was "working now" for good. Once the run has ended it words as a stopped
+      // step does (the same holds), else "did not finish", and loses the running bar
+      const deadRun = ended && st.state === 'running';
       const word = noResult ? 'no result' : st.state === 'done' ? (st.started_t != null && st.finished_t != null ? `done in ${dur(st.started_t, st.finished_t)}` : 'done')
+        : deadRun ? (unconfirmed ? 'stop not confirmed' : checking ? 'checking…' : 'did not finish')
         : st.state === 'running' ? (s.step ? s.step.replace(/^this step (is )?/, '') : 'working now') : st.state === 'failed' ? 'could not finish' : st.state === 'skipped' ? 'skipped'
           : st.state === 'stopped' ? (unconfirmed ? 'stop not confirmed' : checking ? 'checking…' : 'stopped') : st.state === 'partial' ? 'partly done' : ended ? 'not run' : 'waiting';
-      const k = noResult ? 'wait' : ['done', 'running', 'failed', 'partial'].includes(st.state) ? st.state : 'wait';
+      const k = noResult || deadRun ? 'wait' : ['done', 'running', 'failed', 'partial'].includes(st.state) ? st.state : 'wait';
       // sweep 2 #31 (28 Nov): a narrow column broke "Remote sign-in" after its hyphen ("sign- / in"); a hyphenated word stays whole
       return `<li class="at-st ${k}" title="${esc(`${full}: ${word}`)}"><b>${esc(short).replace(/\S+-\S+/g, (w) => `<span class="at-nw">${w}</span>`)}</b><i></i><span>${esc(word)}</span></li>`;
     }).join('');

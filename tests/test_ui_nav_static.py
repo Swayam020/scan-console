@@ -238,7 +238,7 @@ def test_safety_t07_rehearsal_q6_stopping_and_one_source_for_the_vulnerability_s
     assert "s.phase.live && !halting ? ' · looking' : ''" in live
     assert "isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.'" in live
     assert ("const noResult = st.name === 'vulns' && ['done', 'partial'].includes(st.state) && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s);") in live
-    assert "const word = noResult ? 'no result' : st.state === 'done' ?" in live and "const k = noResult ? 'wait' :" in live
+    assert "const word = noResult ? 'no result' : st.state === 'done' ?" in live and "const k = noResult || deadRun ? 'wait' :" in live   # NEXT 205
     assert "analyse: 'Findings'" in live and "'Scoring'" not in live
     assert ".at-pill.warn { color: var(--warn); } .at-pill.warn i { background: var(--warn); }" in (UI / "dash/atlas/style.css").read_text()
 
