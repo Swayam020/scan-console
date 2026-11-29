@@ -245,6 +245,7 @@ export function createFeed({ snapshot }) {
     state.step = state.phase.live ? stepWords() : null;
     state.progressKnown = !(state.phase.live && !state.phase.total);     // false on LAN live: the gate says "Scanning", never a made-up %
     state.liveStep = state.phase.live ? liveStepOf(snap.live_step) : null;   // feat/ui-live3: the running stage's live count (loopback only)
+    state.liveEvents = state.phase.live ? liveEventsOf(snap.live_events) : [];  // Swayam 29 Nov 19:05: Happening now, from the run's files
     feed.state = state;
   }
 
@@ -276,6 +277,23 @@ export function createFeed({ snapshot }) {
       pct: typeof x.pct === 'number' && Number.isFinite(x.pct) && x.pct >= 0 && x.pct <= 100 ? x.pct : null };
     if (out.of != null && out.done != null && out.done > out.of) out.of = null;
     return out.done == null && out.ports == null ? null : out;
+  }
+  // Swayam 29 Nov 19:05 (build 5): app/livestep.py's events, newest first; each kept only with its shape (a known kind, a device id,
+  // whole-number ports, strings for words), the rest dropped: never a guess. The page names only devices this feed has.
+  function liveEventsOf(xs) {
+    const str = (v) => (typeof v === 'string' ? v.slice(0, 60) : ''), int = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
+    if (!Array.isArray(xs)) return [];
+    return xs.slice(0, 14).flatMap((x) => {
+      if (!x || typeof x !== 'object' || typeof x.device !== 'string' || !(Number.isFinite(x.t) && x.t >= 0)) return [];
+      const base = { t: x.t, kind: x.kind, device: x.device };
+      if (x.kind === 'ports' && Array.isArray(x.ports)) return [{ ...base, ports: x.ports.map(int).filter((p) => p != null), more: int(x.more) || 0 }];
+      if (x.kind === 'services' && Array.isArray(x.services)) return [{ ...base, more: int(x.more) || 0,
+        services: x.services.filter((s) => s && typeof s === 'object' && int(s.port) != null).map((s) => ({ port: s.port, name: str(s.name), product: str(s.product), version: str(s.version) })) }];
+      if (x.kind === 'web' && int(x.port) != null) return [{ ...base, port: x.port, status: int(x.status), server: str(x.server) }];
+      if ((x.kind === 'tls' || x.kind === 'ssh') && int(x.port) != null) return [{ ...base, port: x.port }];
+      if (x.kind === 'checking' && ['services', 'tls'].includes(x.what)) return [{ ...base, what: x.what, port: int(x.port) }];
+      return [];
+    });
   }
   // A different run, or a snapshot with no events list, is a full `reset`.
   function load(next) {

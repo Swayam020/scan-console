@@ -856,6 +856,9 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             # feat/ui-live3 (Swayam 29 Nov): the running stage's live count from files the engine writes as it goes (app/livestep.py);
             # loopback only: not in LAN_TOP, and not even read for the LAN
             "live_step": livestep.read(run_dir, raw_stages, devices) if state in LIVE and not lan else None,
+            # Swayam 29 Nov 19:05 (build 5): Live's "Happening now" from the same files as they land (ports per device, services
+            # identified, a web page found, TLS and SSH checked; app/livestep.py events); loopback only, same rules as live_step
+            "live_events": livestep.events(run_dir, devices, started) if state in LIVE and not lan else None,
             # SAFETY NEXT 162: the run's stop-not-confirmed marker; NEXT 187: on loopback too, which after a restart has no
             # record of that stop in its manager (memory only), so its pages hold that run by this flag as LAN's do
             "stop_unconfirmed": stop_unconfirmed(run_dir)}
