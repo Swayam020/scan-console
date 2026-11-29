@@ -132,6 +132,7 @@ def test_the_twin_skips_a_dot_with_no_real_place_and_clamps_its_scale():
     js = SCENE.read_text()
     tw = js[js.index("  function twinSVG(named = false) {"):js.index("  function twin() {")]
     assert "Math.max(1, x1 - x0)" in tw and "Math.max(1, z1 - z0)" in tw
+    assert "const k = Number.isFinite(x1 - x0) && Number.isFinite(z1 - z0) ? Math.min(" in tw   # no districts: scale 1 (fix-reader NIT 1)
     assert "if (!Number.isFinite(Number(cx)) || !Number.isFinite(Number(cy))) return '';" in tw
     plane = js[js.index("function layoutPlane(nets) {"):js.index("  function layoutField(nets) {")]
     assert "wz = Math.max(1, xr - xl - 24), dz0 = Math.max(1, bot - top0);" in plane
