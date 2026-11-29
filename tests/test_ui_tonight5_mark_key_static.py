@@ -25,7 +25,7 @@ def test_every_mark_scene_draws_has_a_row_in_the_pages_own_words():
     assert "busy: true, ring: true, cls: 'at-mk' });" in live and "${ring ? row('news', 'The big aqua ring:" in KEY
     for words in ("Taller light = worse problem.", "Gold line = a device on a public address you approved."):
         assert words in KEY and words in page, words
-    for w in ("Critical", "High", "Medium", "Low", "Nothing found", "A match with no score"):
+    for w in ("Critical", "High", "Medium", "Low", "Nothing found (we cannot see inside the device)", "A match with no score", "Possible matches: check first"):   # b9 S5
         assert f"'{w}'" in KEY, w
     assert "A beam over the light: critical (tall) or high (short)." in KEY and "A white ring: the device you selected or point at." in KEY
     assert "${news ? row('news'" in KEY and "${inet ? row('inet'" in KEY and "height === 'pole'" in KEY
