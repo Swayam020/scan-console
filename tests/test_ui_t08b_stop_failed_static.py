@@ -188,7 +188,7 @@ def _wraps_model(src):
 def test_t08b_findings():
     v = page("vulns")
     _wraps_model(v)
-    assert "import { words, heldEnd, readSlot, whyNot } from './unconfirmed.js';" in v
+    assert "import { words, heldEnd, readSlot, whyNot, CHECKING } from './unconfirmed.js';" in v
     assert "coverage({ feed, model, ui, he }) {" in v and "const end = he?.() ?? { stopped: 'Stopped'," in v
     assert "const k = { feed, model, ui, f, he: () => heldEnd(ctx), wd: () => words(ctx) };" in v and "sub(list, d, { feed, model, ui, wd }) {" in v
     assert "const how = wd?.() ? (wd().how ? `, ${wd().how}` : '') : { stopped: ', which was stopped part way'," in v   # r7: no clause before the first read
