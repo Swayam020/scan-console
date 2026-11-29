@@ -275,9 +275,13 @@ export function wireButton(btn, ctx) {
   readButton();
 }
 // item 6: the frame saw the shown run's feed end. No button wired (LAN, a failed wiring): nothing. The page shown: its own refresh
-// (it reads for both); else readButton. Each clears its own timer and drops an older read's late answer, so it is one loop, never two
-export function readNow() {
-  if (!topBtn) return;
+// (it reads for both); else readButton. Each clears its own timer and drops an older read's late answer, so it is one loop, never two.
+// endKey (pen read of 9d23f3e3): the frame calls this on every feed answer while the run reads ended; only the first call for a run
+// (its site/run key) reads at once and starts END_FOLLOW_MS, so later ones never stretch the 2 s reads past it
+let endKey = null;
+export function readNow(key = '') {
+  if (!topBtn || key === endKey) return;
+  endKey = key;
   feedEndedAt = Date.now();
   if (page) page.refresh(); else readButton();
 }
