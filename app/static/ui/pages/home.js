@@ -167,7 +167,15 @@ export function mount(host, feed, ctx) {
     return `<p class="hm-kicker">${where} Scanned ${esc(fmtTime(run.started))}${t ? `, in ${esc(t)}` : ''}.${endWord(run.state) ? ` <b class="hm-end">${esc(endWord(run.state))}</b>` : ''}</p>`;
   }
   // the plan's own count (plan.js, the one Fix-first plan); the known-exploited half only when the check for them ran
-  const hl = (t) => `<span class="hl">${esc(t)}</span>`;   // card.md: one highlighted phrase per page
+  const hl = (t) => `<span class="hl">${esc(t)}</span>`;
+  // ui-4's honesty sweep item 11 (pen 29 Nov): "Nothing to fix" never covers the fragile devices, which were never probed;
+  // '' when none was left alone (the caller keeps its words)
+  const nothingLeft = (soFar) => {
+    const devs = [...feed.state.devices.values()], left = devs.filter((v) => v.fragile).length, probed = devs.length - left;
+    if (!left) return '';
+    const leftWords = `${fmt(left)} fragile ${pl(left, 'device was', 'devices were')} left alone.`;
+    return probed ? `Nothing to fix${soFar ? ' so far' : ''} on the ${fmt(probed)} ${pl(probed, 'device', 'devices')} checked; ${leftWords}` : `No device was checked for problems; ${leftWords}`;
+  };   // card.md: one highlighted phrase per page
   function headline() {
     const live = feed.state.phase.live, ran = ctx.model.matchingRan(feed.state);
     if (feed.state.run.state === 'idle') return '<h1 class="hm-h">No scan to show yet.</h1>';
@@ -179,9 +187,7 @@ export function mount(host, feed, ctx) {
     if (!ran && !feed.state.findings.length) return `<h1 class="hm-h">${live ? 'The scan has not checked for problems yet.' : 'This scan did not check for problems.'}</h1>`;
     const items = planMod.buildPlan(feed, ctx.model), n = items.length, k = ran ? items.filter((x) => x.kev).length : 0;
     // ui-4's honesty sweep item 11 (pen 29 Nov): "Nothing to fix" never covers the fragile devices, which were never probed
-    const devs = [...feed.state.devices.values()], left = devs.filter((v) => v.fragile).length, probed = devs.length - left;
-    const leftWords = `${fmt(left)} fragile ${pl(left, 'device was', 'devices were')} left alone.`;
-    if (!n && left) return `<h1 class="hm-h">${probed ? `Nothing to fix${live ? ' so far' : ''} on the ${fmt(probed)} ${pl(probed, 'device', 'devices')} checked; ${leftWords}` : `No device was checked for problems; ${leftWords}`}</h1>`;
+    if (!n && nothingLeft(live)) return `<h1 class="hm-h">${esc(nothingLeft(live))}</h1>`;
     if (!n) return `<h1 class="hm-h">${live ? 'Nothing to fix so far.' : SHORT.includes(feed.state.run.state) ? 'Nothing to fix was found in what was checked.' : 'Nothing to fix was found.'}</h1>`;
     const first = `${numWord(n)} ${pl(n, 'fix', 'fixes')} ${live ? 'so far' : 'from this scan'}.`;
     const second = !k ? '' : k === n ? (n === 1 ? ' It is for a flaw attackers already use.' : ` ${n === 2 ? 'Both' : 'All'} are for flaws attackers already use.`)
@@ -243,15 +249,18 @@ export function mount(host, feed, ctx) {
     // B9 item 6 (Swayam 29 Nov 22:40, "When a scan starts"; pen option c): while this network has a run going (its strip, stripOf),
     // the card leads with the new run and keeps the last finished scan's figures dimmed under their own heading, never beside live
     // words as if current; a Stop out says the Stop's word (the strip's), never "Scanning now"; no run going: today's card
-    const going = stripOf(s), now = going ? `<p class="hm-now">${esc(going.stop || 'Scanning now: figures when this scan finishes')}</p><div class="hm-prev"><p class="hm-prev-h">Last finished scan (before this one)</p>` : '';
-    return `<section class="hm-card${going ? ' hm-going' : ''}" data-site="${esc(s.site)}">${now}<div class="hm-card-h"><h3>${name}</h3>${bar}<span class="hm-devs">${num(t.devices)} ${pl(t.devices, 'device', 'devices')}</span></div>
+    // review 245bb919 MUST-1: under a Stop the re-read lists the run being stopped as stopped, so it can be `latest` itself: the
+    // "before this one" block is only for an earlier run (prior); SHOULD-3: "finished" only for a run that ended done (ui-1's walk)
+    const going = stripOf(s), prior = Boolean(going) && going.run.id !== latest.id;
+    const now = going ? `<p class="hm-now">${esc(going.stop || 'Scanning now: figures when this scan finishes')}</p>${prior ? `<div class="hm-prev"><p class="hm-prev-h">${latest.state === 'done' ? 'Last finished scan' : 'Last scan'} (before this one)</p>` : ''}` : '';
+    return `<section class="hm-card${prior ? ' hm-going' : ''}" data-site="${esc(s.site)}">${now}<div class="hm-card-h"><h3>${name}</h3>${bar}<span class="hm-devs">${num(t.devices)} ${pl(t.devices, 'device', 'devices')}</span></div>
       <div class="hm-nums">
         <div>${worst(snap, ok)}<small>worst level</small></div>
         <div>${ok ? num(t.matches) : '<b class="hm-nc">—</b>'}<small>${ok && allNc(t) ? 'likely' : 'confirmed or likely'}${levels ? `<br>${esc(levels)}` : ok ? '' : '<br>not checked in this scan'}</small></div>
         <div>${ok ? `<b class="${Number(t.kev) > 0 ? 'hm-kev' : ''}">${fmt(t.kev)}</b>` : '<b class="hm-nc">—</b>'}<small>known-exploited (CISA KEV)</small></div>
       </div>
-      <div class="hm-card-f"><span class="quiet">${snap.scope.length ? `${esc(snap.scope.join(' · '))} · ` : ''}${held(s, latest) || run.state !== 'done' ? 'Latest scan' : 'Latest finished scan'} ${esc(fmtTime(run.started))}${endOf(s, latest, run.state) ? ` · <b class="hm-end">${esc(endOf(s, latest, run.state))}</b>` : ''}${ok && t.notConfirmed ? (t.notConfirmed >= t.matches ? ' · none confirmed' : ` · ${fmt(t.notConfirmed)} of the ${fmt(t.matches)} not confirmed`) : ''}</span>
-        <span class="hm-trend">${runs.length > 1 ? spark(s.site, runs) : ''}</span><a class="hm-go" href="${runHref(s.site, latest.id)}">Open its dashboard</a></div>${going ? '</div>' : ''}</section>`;
+      <div class="hm-card-f"><span class="quiet">${snap.scope.length ? `${esc(snap.scope.join(' · '))} · ` : ''}${prior ? 'Scan of' : held(s, latest) || run.state !== 'done' ? 'Latest scan' : 'Latest finished scan'} ${esc(fmtTime(run.started))}${endOf(s, latest, run.state) ? ` · <b class="hm-end">${esc(endOf(s, latest, run.state))}</b>` : ''}${ok && t.notConfirmed ? (t.notConfirmed >= t.matches ? ' · none confirmed' : ` · ${fmt(t.notConfirmed)} of the ${fmt(t.matches)} not confirmed`) : ''}</span>
+        <span class="hm-trend">${runs.length > 1 ? spark(s.site, runs) : ''}</span><a class="hm-go" href="${runHref(s.site, latest.id)}">Open its dashboard</a></div>${prior ? '</div>' : ''}</section>`;
   }
   // SAFETY demo walk A5: the run a site's strip is about: its listed live run, or, while a Stop is out (stopping, or not confirmed),
   // its newest run if a list this page read said it was live (the re-read lists a stopped run as stopped while its tools may live
@@ -278,6 +287,7 @@ export function mount(host, feed, ctx) {
     if (!planMod) return '<p class="quiet">Reading…</p>';
     if (!ctx.model.matchingRan(feed.state) && !feed.state.findings.length) return `<p class="steel">${feed.state.phase.live ? 'The scan has not checked for problems yet.' : 'This scan did not check for problems.'}</p>`;
     const all = planMod.buildPlan(feed, ctx.model), items = all.slice(0, 3);
+    if (!items.length && nothingLeft(W() || feed.state.phase.live)) return `<p class="steel">${esc(nothingLeft(W() || feed.state.phase.live))}</p>`;   // item 11
     if (!items.length) return `<p class="steel">${W() ? 'Nothing to fix so far.' : 'Nothing to fix in this scan.'}</p>`;   // review 07db4d2c NIT-2
     return `<ol class="hm-att">${items.map((x, i) => `<li><span class="hm-rank">${i + 1}</span><div><b>${esc(x.title || x.text)}</b><div class="hm-tags">${ctx.ui.sevMark(x.level, LEVEL_WORD[x.level] || 'No score')}${x.kev ? ctx.ui.kevTag() : ''}${x.sure ? '' : '<span class="conf">not confirmed</span>'}</div></div><span class="hm-reach">${fmt(x.devs.size)} ${pl(x.devs.size, 'device', 'devices')}</span></li>`).join('')}</ol>
       ${ctx.model.matchingRan(feed.state) || feed.state.phase.live ? `<p class="hm-all"><b>All ${fmt(all.length)} ${pl(all.length, 'fix', 'fixes')}</b> <span class="quiet">ranked on the whole plan</span></p>`

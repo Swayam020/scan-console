@@ -5,7 +5,8 @@ and the fragile protection never changes (a device left alone stays left alone; 
     old figures stay, dimmed, under "Last finished scan (before this one)"; a Stop out says the hold's word instead; no run going:
     today's card.
 (b) Map and Live: beside "Left alone", why: the scanner judges its fragile devices fresh in each run, after that run's port listing
-    (scanengine/pipeline.py _hand_off), so they read "judged fragile by this scan from its open ports"; a device on the site's own
+    (scanengine/pipeline.py _hand_off; from the open ports, the ping reply and the network card's maker), so they read "judged
+    fragile by this scan"; a device on the site's own
     fragile list (scope.fragile, the one list known before the run) reads "on the site's fragile list"."""
 import json
 import subprocess
@@ -58,6 +59,7 @@ def _card(tmp_path, **kw):
 
 NOW = "Scanning now: figures when this scan finishes"
 BEFORE = "Last finished scan (before this one)"
+from test_uip_home_a5_strip_node import HARNESS as A5, _run as _a5_run  # noqa: E402
 
 
 @needs_node
@@ -80,7 +82,7 @@ def test_a_home_card_with_no_run_going_is_todays_card(tmp_path):
 def test_a_home_card_under_a_stop_never_says_scanning_now(tmp_path):
     """SAFETY (A5 strip rule): a Stop out says the Stop's word, never "Scanning now"; the old figures stay under their heading."""
     card = _card(tmp_path, going=True, stopping=True)
-    assert NOW not in card and BEFORE in card and '<p class="hm-now">' in card
+    assert NOW not in card and BEFORE in card and '<p class="hm-now">Stopping…</p>' in card              # review NIT-8: the Stop's word
 
 
 def test_a_home_css_dims_the_old_figures():
@@ -99,7 +101,7 @@ const devs = c.ips.map((ip) => ({ ip, record: { ips: [ip] } }));
 console.log(JSON.stringify({ line: fragileLine(c.scope, devs) }));
 """
 
-SCAN = "judged fragile by this scan from its open ports"
+SCAN = "judged fragile by this scan"
 SITE = "on the site's fragile list"
 
 
@@ -115,11 +117,17 @@ def _line(tmp_path, scope, ips):
     ({"fragile": ["192.0.2.0/30", "192.0.2.9/32"], "fragile_why": {"192.0.2.9": "TCP 80 open"}, "fragile_sig": {"192.0.2.9": "printer"}},
      ["192.0.2.1", "192.0.2.2", "192.0.2.9"], f"1 {SCAN} · 2 {SITE}"),
     ({"fragile": ["192.0.2.9/32"], "fragile_why": {"192.0.2.9": "classification failed: X"}, "fragile_sig": {"192.0.2.9": "classification-failed"}},
-     ["192.0.2.9"], "to be safe: this scan could not judge them"),
+     ["192.0.2.9"], "to be safe: this scan could not judge it"),
+    ({"fragile": ["192.0.2.8/32", "192.0.2.9/32"], "fragile_why": {"192.0.2.8": "classification failed: X", "192.0.2.9": "classification failed: X"},
+      "fragile_sig": {"192.0.2.8": "classification-failed", "192.0.2.9": "classification-failed"}}, ["192.0.2.8", "192.0.2.9"],
+     "to be safe: this scan could not judge them"),
+    ({"fragile": ["192.0.2.8/32", "192.0.2.9/32"], "fragile_why": {"192.0.2.8": "classification failed: X", "192.0.2.9": "TCP 80 open"},
+      "fragile_sig": {"192.0.2.8": "classification-failed", "192.0.2.9": "printer"}}, ["192.0.2.8", "192.0.2.9"],
+     f"1 {SCAN} · 1 left alone to be safe (not judged)"),
     ({"fragile": [], "fragile_why": {}, "fragile_sig": {}}, ["192.0.2.9"], "fragile, not probed"),
     ({"fragile": ["192.0.2.9/32"]}, ["192.0.2.9"], None),              # no reasons in the feed (the LAN view, an older console)
     ({"fragile": [], "fragile_why": {}, "fragile_sig": {}}, [], None),  # none left alone: nothing to say
-], ids=["scan", "site", "both", "fallback", "unexplained", "no-reasons", "none"])
+], ids=["scan", "site", "both", "fallback", "fallback-two", "safe-and-scan", "unexplained", "no-reasons", "none"])
 def test_b_fragile_line_says_why_from_this_run(tmp_path, scope, ips, want):
     assert _line(tmp_path, scope, ips) == want
 
@@ -141,7 +149,8 @@ HEAD = HARNESS.replace(
 ).replace(
     "const head = host.innerHTML",
     "const h1 = host.innerHTML.match(/<h1 class=\"hm-h\">([\\s\\S]*?)<\\/h1>/);\n"
-    "console.log(JSON.stringify({ h1: h1 ? h1[1].replace(/<[^>]+>/g, '') : null })); page.destroy(); process.exit(0);\nconst head = host.innerHTML",
+    "const att = host.innerHTML.match(/<p class=\"steel\">((?:Nothing to fix|No device was checked)[^<]*)<\\/p>/);\n"
+    "console.log(JSON.stringify({ h1: h1 ? h1[1].replace(/<[^>]+>/g, '') : null, att: att ? att[1] : null })); page.destroy(); process.exit(0);\nconst head = host.innerHTML",
 )
 assert HEAD.count("c.frag") == 1 and HEAD.count("process.exit(0)") == 1
 
@@ -158,7 +167,7 @@ def _h1(tmp_path, **kw):
     (root / "net.js").write_text("export const getJSON = (url) => globalThis.__get(url);\n")
     (root / "feed.js").write_text("export const createFeed = ({ snapshot }) => ({ state: snapshot.state, meta: { stop_unconfirmed: snapshot.mark } });\n")
     (root / "package.json").write_text('{"type":"module"}')
-    return _node(tmp_path, HEAD, root.as_uri(), json.dumps({"ends": ["done"], **kw}))["h1"]
+    return _node(tmp_path, HEAD, root.as_uri(), json.dumps({"ends": ["done"], **kw}))
 
 
 @needs_node
@@ -170,4 +179,20 @@ def _h1(tmp_path, **kw):
     ([False] * 5 + [True] * 2, "stopped", "Nothing to fix on the 5 devices checked; 2 fragile devices were left alone."),
 ], ids=["no-fragile", "fragile", "one-each", "all-fragile", "stopped"])
 def test_home_nothing_to_fix_never_covers_fragile_devices(tmp_path, frag, end, want):
-    assert _h1(tmp_path, frag=frag, ends=[end]) == want
+    out = _h1(tmp_path, frag=frag, ends=[end])
+    assert out["h1"] == want
+    # review 245bb919 NIT-7: the Fix first column says the same, never "Nothing to fix in this scan." over fragile devices
+    assert out["att"] == (want if any(frag) else "Nothing to fix in this scan.")
+
+
+@needs_node
+def test_a_the_run_being_stopped_is_never_called_an_earlier_scan(tmp_path, monkeypatch):
+    """review 245bb919 MUST-1 (SAFETY A5): the Stop's POST is out and the re-read lists the run being stopped as stopped; it is the
+    newest "finished" run itself, so the card says the Stop's word and never puts that run under "before this one"."""
+    import test_uip_home_a5_strip_node as a5
+    hook = "snap('stopping'); out.stoppingCard = cardEnd();"
+    assert A5.count(hook) == 1
+    monkeypatch.setattr(a5, "HARNESS", A5.replace(hook, hook + " out.stopCard = (host.innerHTML.match(/<section class=\"hm-card[^\"]*\" data-site=\"lab\">[\\s\\S]*?<\\/section>/) || [''])[0];"))
+    out = _a5_run(tmp_path, "walk")
+    card = out["stopCard"]
+    assert '<p class="hm-now">Stopping…</p>' in card and "before this one" not in card and "hm-prev" not in card and "hm-going" not in card

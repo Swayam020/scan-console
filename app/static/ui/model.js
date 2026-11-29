@@ -269,18 +269,21 @@ export function fragileReasons(scope) {
 }
 /** B9 item 6 (Swayam 29 Nov 22:40, "When a scan starts"; pen option c): why the fragile devices shown were left alone, one line for
  *  the map's legend and Live's numbers, so a count never reads as carried over from an earlier scan. The scanner judges its fragile
- *  devices fresh in each run, after that run's port listing (scanengine/pipeline.py _hand_off); the site's own list (scope.fragile)
+ *  devices fresh in each run, after that run's port listing (scanengine/pipeline.py _hand_off; from the open ports, the ping reply and the network card's maker); the site's own list (scope.fragile)
  *  is the one list known before the run. Display only: which devices are left alone is the engine's and the guard's, never this.
  *  null: no device left alone, or the feed carries no reasons (the LAN view, an older console): the caller keeps its own words. */
-const FRAGILE_LINE = { scan: 'judged fragile by this scan from its open ports', site: "on the site's fragile list",
-  safe: 'to be safe: this scan could not judge them', other: 'fragile, not probed' };
+// review 245bb919 MUST-2: the scanner judges from the open ports, the ping reply and the network card's maker (autofragile.py), so
+// never "from its open ports"; SHOULD-5: a count takes its own short phrase
+const FRAGILE_LINE = { scan: 'judged fragile by this scan', site: "on the site's fragile list", safe: 'to be safe: this scan could not judge them', other: 'fragile, not probed' };
+const FRAGILE_COUNT = { scan: 'judged fragile by this scan', site: "on the site's fragile list", safe: 'left alone to be safe (not judged)', other: 'fragile, not probed' };
 export function fragileLine(scope, devices) {
   const whys = scope && typeof scope === 'object' ? scope.fragile_why : null;
   if (!devices.length || !whys || typeof whys !== 'object' || Array.isArray(whys)) return null;
   const reasonOf = fragileReasons(scope), n = { scan: 0, site: 0, safe: 0, other: 0 };
   for (const v of devices) { const r = reasonOf(v); n[!r ? 'other' : r.site ? 'site' : r.fallback ? 'safe' : 'scan'] += 1; }
   const kinds = Object.keys(n).filter((k) => n[k]);
-  return kinds.length === 1 ? FRAGILE_LINE[kinds[0]] : kinds.map((k) => `${n[k]} ${FRAGILE_LINE[k]}`).join(' · ');
+  if (kinds.length > 1) return kinds.map((k) => `${n[k]} ${FRAGILE_COUNT[k]}`).join(' · ');
+  return kinds[0] === 'safe' && n.safe === 1 ? 'to be safe: this scan could not judge it' : FRAGILE_LINE[kinds[0]];
 }
 export const roleLabel = (v) => (v.role_label && v.role_label !== v.role ? v.role_label : ROLE_FALLBACK[v.role] || v.role_label || 'Not identified yet');
 
