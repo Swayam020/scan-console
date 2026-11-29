@@ -21,6 +21,7 @@ def test_item7_the_drawer_below_the_header_still_reaches_the_foot():
     css = (UI / "css" / "app.css").read_text()
     base = re.search(r"^\.drawer \{[^}]*\}", css, re.M).group(0)
     assert "bottom: 0;" in base and "display: flex; flex-direction: column;" in base
-    assert not re.search(r"\.drawer \{[^}]*\bheight:", css)                              # no fixed height on the panel
+    # review ec5d0c24 NIT 1: no height or max-height on the panel in any rule that names .drawer or #drawer (grouped selectors too)
+    assert not re.search(r"(?:\.drawer|#drawer)(?![\w-])[^{}]*\{[^}]*\b(?:max-)?height:", css)
     assert ".drawer { top: var(--top, 60px); }" in css and "@media (max-width: 860px) { .drawer { top: 0; } }" in css
     assert ".drawer-b { overflow-y: auto;" in css
