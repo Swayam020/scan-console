@@ -182,6 +182,15 @@ export function feedProblem(vulns, findings, live, later) {
   const words = `${problemWords((vulns || []).length, fs.length)}${live ? (later ? ' so far; findings are still being checked' : ' so far') : ''}`;
   return { worst, kev, show: worst === 'critical' || worst === 'high' || kev, words };
 }
+// NEXT 240 (pen 30 Nov): the seed's candidate devices: every device that gets a line (feedProblem's show, over its CVEs and its
+// findings), ranked by feedProblem's worst, then known exploited, then its highest CVE score; at most n, the worst last (the feed
+// prepends, so it lands nearest the top). A device whose worst is a finding is no longer left out for milder CVE devices.
+export function feedPool(devices, n = 5) {
+  const top = (v) => Math.max(0, ...(v.vulns || []).map((r) => (typeof r.cvss === 'number' ? r.cvss : 0)));
+  return (devices || []).map((v) => ({ v, p: feedProblem(v.vulns, v.findings, false, false), s: top(v) })).filter((x) => x.p.show)
+    .sort((a, b) => (LEVEL_RANK[b.p.worst] - LEVEL_RANK[a.p.worst]) || (b.p.kev - a.p.kev) || (b.s - a.s))
+    .slice(0, n).reverse().map((x) => x.v);
+}
 
 /** A device's display name: the feed's label (name, or the address). */
 /** Real certificates often carry generated names ("MySQL_Server_…_Auto_Generated_Server_Certificate"): those are not device names. */

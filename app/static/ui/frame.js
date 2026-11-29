@@ -729,7 +729,7 @@ function seedFeed() {
   if (h) h.textContent = s.phase.live && !evHold ? 'Happening now' : 'What this scan did';   // a finished scan's list is its summary, not live
   if (!s.devices.size) { feedPush(s.phase.live && !stopping() && !stopFailed() ? 'Looking for devices. Each one shows here as it answers.' : s.phase.live ? 'None found yet in this scan.' : totals(s).devices == null ? (heldNow() ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : stopping() || stopFailed() || !slotRead({ lan: LAN }) ? 'None found yet in this scan.' : 'No devices were found in this scan.'); return; }   // SAFETY T07b (T07 SHOULD-1): no "looking" while the Stop says stopping or not confirmed
   feedPush(`${fmt(totals(s).devices)} ${model.pl(totals(s).devices, 'device', 'devices')} found`, 'found');
-  const top = feed.devices().filter((v) => v.vulns.length).sort((a, b) => Math.max(...b.vulns.map((r) => r.cvss)) - Math.max(...a.vulns.map((r) => r.cvss))).slice(0, 5).reverse();
+  const top = model.feedPool(feed.devices());   // NEXT 240: findings rank too (model.feedProblem's worst), CVE devices no longer only
   for (const v of top) { buf.vulns.set(v.id, v.vulns); }
   flush();
   for (const f of s.findings.filter((x) => x.severity === 'critical' || x.severity === 'high').slice(-2)) feedPush(`New finding: ${sevMark(f.severity)} ${esc(clientText(f.title))}`, f.severity === 'critical' ? 'crit' : '');
