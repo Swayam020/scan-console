@@ -229,6 +229,7 @@ def test_3b_every_page_says_why_not_just_not_checked():
     home = read("pages/home.js")
     assert "nover ? `${fmt(nover)} ${pl(nover, 'device was', 'devices were')} not checked: ${ctx.model.noVersionWhy(feed.state)}.` : ''" in home
     assert "'None found on the devices checked' : 'None found'" in home        # 3b NIT 2: the worst-level cell
+    assert "if (devs.length && !devs.some((v) => ctx.model.deviceChecked(v, snap.state))) return '<span class=\"muted\">None found; no device was fully checked</span>';" in home
     assert "whyNot(ctx, model.forDevice(model, v), feed.state)" in read("ledger.js")
     assert "${esc(model.notCheckedWord(v, s))}" in read("pages/changes.js")
     assert "problems not checked${M.noVersionRead(v, s) ? `: ${M.noVersionWhy(s)}` : ''}" in read("pages/inetcard.js")

@@ -123,7 +123,11 @@ export function mount(host, feed, ctx) {
     if (w === undefined) return '<span class="muted">Not checked</span>';
     if (w === 'unknown') return checked ? ctx.ui.sevMark('unknown', 'No score') : '<span class="muted">Not checked</span>';   // never "None found"
     if (!checked) return w ? `<span class="hm-least">At least ${ctx.ui.sevMark(w, LEVEL_WORD[w])} <span class="muted">· matches not checked</span></span>` : '<span class="muted">Not checked</span>';
-    return w ? ctx.ui.sevMark(w, LEVEL_WORD[w]) : `<span class="hm-clean">${[...snap.state.devices.values()].some((v) => ctx.model.deviceStatus(v, snap.state) === 'not-checked') ? 'None found on the devices checked' : 'None found'}</span>`;   // 3b NIT 2
+    if (w) return ctx.ui.sevMark(w, LEVEL_WORD[w]);
+    // 3b NIT 2 + the pen 30 Nov (review 8e19da78 NIT 1): scoped when a device was not checked; none checked at all: Live's words
+    const devs = [...snap.state.devices.values()];
+    if (devs.length && !devs.some((v) => ctx.model.deviceChecked(v, snap.state))) return '<span class="muted">None found; no device was fully checked</span>';
+    return `<span class="hm-clean">${devs.some((v) => ctx.model.deviceStatus(v, snap.state) === 'not-checked') ? 'None found on the devices checked' : 'None found'}</span>`;
   }
   // critical-reviewer 65ced90f SHOULD-1: a held run (a Stop out on it; its tools may still run) is no point and is not called finished
   function spark(site, runs) {
