@@ -209,10 +209,12 @@ export function mount(host, feed, ctx) {
   const pkMore = (t) => `${fmt(pkOf(t))} more among the possible matches: check ${pkOf(t) === 1 ? 'it' : 'them'} first`;
   function lede() {
     if (feed.state.run.state === 'idle') return '';
-    const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = ctx.model.matchingRan(feed.state) && t.matches != null;
+    // build 10 (pen 30 Nov; review f00a0df8 note): under a hold the match, known-exploited and possible figures are dashes in
+    // numbers() and the card, so the lede gives none either and says they are not shown, in numbers()'s words (held, not unchecked)
+    const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = !H() && ctx.model.matchingRan(feed.state) && t.matches != null;
     const nc = live ? 'not checked yet' : 'not checked in this scan';
     const devs = t.devices == null ? `Devices: ${nc}.` : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')} found${live ? ' so far' : ''}.`;
-    const vul = !ran ? ` Known vulnerabilities: ${nc}.`
+    const vul = !ran ? ` Known vulnerabilities: ${H() && !W() ? `not shown while ${CHECKING_WHY}` : nc}.`
       : ` ${fmt(t.matches)} ${allNc(t) ? 'likely' : 'confirmed or likely'} vulnerability ${pl(t.matches, 'match', 'matches')}${allNc(t) ? (t.matches === 1 ? ', not confirmed yet' : ', none confirmed yet') : ''}${t.kev ? `; ${fmt(t.kev)} known-exploited, on the CISA list` : ''}.${ncOf(t)}${t.possible ? ` ${fmt(t.possible)} more ${pl(t.possible, 'is', 'are')} possible, listed apart and not counted${t.possibleWhy ? `: ${t.possibleWhy}` : ''}.${pkOf(t) > (Number(t.possibleKevNamed) || 0) ? ` Of the ${fmt(t.possible)} possible, ${fmt(pkOf(t))} ${pl(pkOf(t), 'is', 'are')} known-exploited: check ${pkOf(t) === 1 ? 'it' : 'those'} first.` : ''}` : ''}`;
     if (W()) return `<p class="hm-lede">${esc(`${t.devices == null ? 'Devices: not checked.' : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')} found so far.`} ${W().note}`)}</p>`;
     const none = planMod && ran && !live && !planMod.buildPlan(feed, ctx.model).length ? ' That is not a promise the network is safe: the scan cannot see inside devices.' : '';
