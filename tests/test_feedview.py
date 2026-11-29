@@ -346,12 +346,15 @@ def test_first_fixed_only_when_every_vulnerable_application_range_agrees():
     assert _first_fixed([_cpe(A, version_start_including="2.4.0", version_end_excluding="2.4.55"),
                          _cpe("cpe:2.3:o:example:os:12:*:*:*:*:*:*:*")]) == "2.4.55"   # 'o' rows: banner hits are 'a' CPEs only
     assert _first_fixed([_cpe(A, version_end_excluding="2.4.55"), _cpe(A, False, version_end_excluding="9")]) == "2.4.55"
+    assert _first_fixed([_cpe("cpe:2.3:a:example:httpd:*:-:*:*:*:*:*:*", version_end_excluding="2.4.55")]) == "2.4.55"   # update '-': a range
     for rows in ([_cpe(A, version_end_including="2.4.54")],                                        # 'up to and including': no
                  [_cpe(A, version_end_excluding="9.3"), _cpe("cpe:2.3:a:example:httpd:9.3:p1:*:*:*:*:*:*")],   # a listed version too
                  [_cpe(A, version_end_excluding="4.4"), _cpe(A, version_start_including="8.5", version_end_excluding="9.8")],
                  [_cpe(A, version_end_excluding="2.4.55"), _cpe("cpe:2.3:a:other:lib:*:*:*:*:*:*:*:*", version_end_excluding="1.2")],
                  [_cpe(A, version_end_excluding="2.4.55 <b>")], [_cpe(A, version_end_excluding="x" * 40)],
                  [_cpe("cpe:2.3:a:example:httpd:*:beta7:*:*:*:*:*:*", version_end_excluding="4.0.0")],   # an update-qualified range
+                 [_cpe(A, version_end_excluding="9.3"), _cpe("cpe:2.3:a:example:httpd:9.3:-:*:*:*:*:*:*")],   # a listed 9.3:- too
+                 [_cpe("cpe:2.3:a:example:httpd:-:*:*:*:*:*:*:*", version_end_excluding="2.4.55")],         # version '-' is no range
                  [_cpe("cpe:2.3:o:example:os:*:*:*:*:*:*:*:*", version_end_excluding="12")], []):
         assert _first_fixed(rows) is None, rows
 
@@ -369,10 +372,11 @@ def test_kb_facts_validates_the_vector_and_rides_on_the_feed_row(tmp_path, monke
         store.upsert_cve(CveRecord("CVE-2026-2003", None, None, "Odd", 5.0, "3.1", "CVSS:3.1/AV:N/<script>"))           # junk: dropped
         store.upsert_cve(CveRecord("CVE-2026-2004", None, None, "Odd", 5.0, "3.1", "CVSS:3.1/X:Y"))                       # no base metrics
         store.upsert_cve(CveRecord("CVE-2026-2005", None, None, "Odd", 5.0, "3.1", "CVSS:3.1/AV:N/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"))   # repeated
+        store.upsert_cve(CveRecord("CVE-2026-2006", None, None, "Odd", 5.0, "3.1", "CVSS:3.1/AV:P/AC:L/PR:H/UI:N/S:U/C:H/I:H/A:H/AV:N/PR:N"))   # repeated after A:
     finally:
         store.close()
     monkeypatch.setenv("SCAN_VULNKB", str(kb))
-    assert kb_facts({"CVE-2026-2001", "CVE-2026-2002", "CVE-2026-2003", "CVE-2026-2004", "CVE-2026-2005", "CVE-2026-9999"}) == {
+    assert kb_facts({"CVE-2026-2001", "CVE-2026-2002", "CVE-2026-2003", "CVE-2026-2004", "CVE-2026-2005", "CVE-2026-2006", "CVE-2026-9999"}) == {
         "CVE-2026-2001": {"vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "fixed": "2.4.55"}}
     rows = {r["row"]["cve"]: r["row"] for r in _snap(tmp_path, ui_fixture.plant(tmp_path, "full")[0])["events"] if r["type"] == "vuln"}
     assert rows["CVE-2026-2001"]["fixed"] == "2.4.55" and rows["CVE-2026-2001"]["vector"].startswith("CVSS:3.1/")

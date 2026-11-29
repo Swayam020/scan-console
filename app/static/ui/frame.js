@@ -465,7 +465,7 @@ function openCve(id) {
   const nDev = (rs) => new Set(rs.map((r) => r.device)).size;
   // note 2 item 1: name and address on one line, then the software as the device shows it (the long banner lives here) and how sure
   const devTable = (rs) => `<table class="t cv-devs"><tbody>${rs.map((r) => { const v = feed.device(r.device); if (!v) return ''; const pp = portOf(v, r.port), prod = pp ? model.productText(pp) || pp.service || '' : '';
-    return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0" role="button"><td class="cv-who"><b>${esc(nameOf(v))}</b>${nameOf(v) !== v.ip ? ` <span class="mono steel">${esc(v.ip)}</span>` : ''}</td><td>${prod ? `<div class="cv-prod">${esc(prod)} <span class="muted">on port <span class="mono">${portText(r.port)}</span></span></div>` : ''}${conf(r)}</td></tr>`; }).join('')}</tbody></table>`;
+    return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0" role="button"><td class="cv-who"><b title="${esc(nameOf(v))}">${esc(nameOf(v))}</b>${nameOf(v) !== v.ip ? ` <span class="mono steel">${esc(v.ip)}</span>` : ''}</td><td>${prod ? `<div class="cv-prod">${esc(prod)} <span class="muted">on port <span class="mono">${portText(r.port)}</span></span></div>` : ''}${conf(r)}</td></tr>`; }).join('')}</tbody></table>`;
   const prods = [...new Set(rows.map((r) => { const v = feed.device(r.device), p = v && portOf(v, r.port); return p ? model.productName(p) : ''; }).filter(Boolean))];   // possible rows are no vulnerability at a severity, and get no Patch button
   selected = null; viz?.highlight?.(null);
   openDrawer(`

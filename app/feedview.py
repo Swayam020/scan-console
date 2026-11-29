@@ -393,6 +393,15 @@ KB_FACT_KEYS = ("vector", "fixed")
 FIXED_VERSION = re.compile(r"[0-9][0-9A-Za-z._+~-]{0,23}")
 
 
+def _vector_ok(vec: str) -> bool:
+    """A CVSS 3.x vector in the strict base order, capped, each metric named once (review 3bf05c60 SHOULD 1: the extras could
+    repeat a base metric after A:, and the page reads the last copy)."""
+    if len(vec) > VECTOR_MAX or not CVSS3_VECTOR.fullmatch(vec):
+        return False
+    names = [part.split(":", 1)[0] for part in vec.split("/")[1:]]
+    return len(names) == len(set(names))
+
+
 def _first_fixed(matches) -> str | None:
     """The first fixed version, only when the CVE's vulnerable NVD application rows are all one product (vendor + product, as the
     engine's own parse_cpe reads them), each a range (version '*', update '' or '-'; never a listed single version such as 9.3p1
@@ -448,7 +457,7 @@ def _kb_read(cves: set[str]) -> tuple[dict[str, str], dict[str, dict]]:
                     text = rec.description.strip() if rec is not None and isinstance(
                         rec.description, str) else ""
                     vec = rec.cvss_vector if rec is not None and isinstance(rec.cvss_vector, str) else ""
-                    facts = {"vector": vec} if len(vec) <= VECTOR_MAX and CVSS3_VECTOR.fullmatch(vec) else {}
+                    facts = {"vector": vec} if _vector_ok(vec) else {}
                     fixed = _first_fixed(store.iter_cpe_matches_for_cve(cve)) if rec is not None else None
                     if fixed:
                         facts["fixed"] = fixed
