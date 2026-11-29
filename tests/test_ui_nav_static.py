@@ -554,7 +554,7 @@ def test_safety_next162_c_the_scan_button_ships_off_and_only_its_first_good_read
     page = (REPO / "app/static_analyst/scan/page.js").read_text()
     wire = page[page.index("export function wireButton(btn, ctx) {"):page.index("\n}\n", page.index("export function wireButton(btn, ctx) {"))]
     assert "  btn.disabled = true;" in wire
-    assert "  topBtn.disabled = !ready || pending || running || starting || lastAsk || failed || stopping;" in page
+    assert "  topBtn.disabled = !ready || pending || unread || running || starting || lastAsk || failed || stopping;" in page
     assert "const TOP_WORD = 'Scan this network';" in page and "topWord" not in page
     assert wire.index("btn.addEventListener('click', onTopClick);") < wire.index("  paint();") < wire.index("  readButton();")
     frame = FRAME.read_text()

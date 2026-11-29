@@ -49,11 +49,11 @@ console.log(JSON.stringify(out));"""
 def test_the_legend_and_chips_get_the_same_hold_as_the_box():
     js = MAP.read_text()
     assert "const checking = typeof ctx.slotRead === 'function' && !ctx.slotRead();" in js
-    assert "drawChips(all, noDevs, halting || checking); drawLegend(all, noDevs, halting || checking); drawDevice();" in js
+    assert "drawChips(all, noDevs, held); drawLegend(all, noDevs, halting || checking); drawDevice();" in js
     assert "function drawLegend(all, noDevs, halting) {" in js and js.count("drawLegend(") == 2
     # SHOULD-2: a chip's count is "—", never a final 0, while the stop is out or the slot not read
-    assert "function drawChips(all, noDevs, halting) {" in js and js.count("drawChips(") == 2
-    assert "let n = noDevs ? null : all.filter(c.test).length, off = false" in js and "if (!n && halting) n = null;" in js
+    assert "function drawChips(all, noDevs, held) {" in js and js.count("drawChips(") == 2
+    assert "let n = noDevs ? null : all.filter(c.test).length, off = false" in js and "if (!n && held) { n = null; why = why || held; }" in js
     # MUST-1 (11c80e31): a stop change redraws the 2D twin too
     assert "stopChanged() { words2(); sc.redrawTwin(); }," in js
     frame = (UI / "frame.js").read_text()
