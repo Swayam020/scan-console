@@ -13,6 +13,7 @@ const ANSWER_BOUND = ['confirm', 'choose', 'use_site', 'new_site', 'cancel'];   
 const AUTHORISING = ['confirm', 'use_site', 'new_site'];
 // ui-1 item 1: the top button's own word is this constant, never read from the template (which says "Checking…" until the first read)
 const TOP_WORD = 'Scan this network';
+const HOLD_WHY = 'Making sure the last scan has fully stopped';   // item 6: the settle hold's title (pen 29 Nov)
 const MAX_SQ = 1024;                     // squares drawn at most (a /14 in /24 blocks); the rest is counted
 let C = null;                            // the frame's page context (the form token)
 let topBtn = null, topLabel = null, onState = null, onRefused = null, btnTimer = null;
@@ -52,6 +53,13 @@ let ready = false, stopSeen = false, seenWhy = '', cleanSince = 0, btnSeq = 0, s
 const LIVE_PH = ['running', 'starting'];
 // a load (or reload) inside that gap has seen no stop yet: it keeps reading every 2 s for SETTLE_MS too, so a stop_failed set then is seen
 const justLoaded = () => Date.now() - wiredAt < SETTLE_MS;
+// item 6 (Swayam 29 Nov, shot 13: "Checking…" after the scan finished; pen go (1)): while a run is live the button read the state
+// route only every 10 s, so its end (and the r3 MUST-1 hold below) came up to 10 s after the card said complete. readNow (the frame,
+// when the shown run's feed reads ended) asks for a read at once and, while the state route still reads live, every 2 s for up to
+// END_FOLLOW_MS. It only asks sooner: the hold, SETTLE_MS and the two-read release are publish()'s, unchanged
+const END_FOLLOW_MS = 30000;
+let feedEndedAt = -Infinity;
+const endFollow = () => LIVE_PH.includes(lastPhase) && Date.now() - feedEndedAt < END_FOLLOW_MS;
 const shows = (sel) => [...document.querySelectorAll(sel)].some((l) => !l.hidden);
 const domFailed = () => (typeof C?.stopFailed === 'function' ? C.stopFailed() : shows('.ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]'));
 const domStopping = () => (typeof C?.stopping === 'function' ? C.stopping() : shows('.ui-stop [data-stop-line="stopping"], .ui-stop [data-stop-line="finishing"]'));
@@ -229,6 +237,8 @@ function paint() {
   topBtn.disabled = !ready || pending || unread || running || starting || lastAsk || failed || stopping;
   if (topLabel) topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping || !ready || unread ? holdWord() : running ? 'Scan running'
     : starting ? (launched || lastSt?.here !== true || lastSt?.kind !== 'quickstart' ? 'Starting…' : 'Checking…') : lastAsk ? 'Waiting for your OK' : TOP_WORD;
+  // item 6 (pen go (2)): the settle hold says why on hover; the label stays "Checking…"
+  if (!failed && stopping && holdWord() === 'Checking…') topBtn.title = HOLD_WHY; else topBtn.removeAttribute('title');
 }
 // one observer on the Stop's lines: a change paints at once, then reads the state route (the page's loop when it is shown)
 function observeStop() {
@@ -250,7 +260,7 @@ async function readButton() {
   let ok = false;
   try { const st = await getJSON('/api/scan/state'); if (my !== btnSeq) return; if (goodRead(st)) { readFrom(gen); publish(st); ok = true; } } catch { /* kept as it was: read again below */ }
   if (my !== btnSeq || page) return;    // the page, when shown, reads for both
-  const ms = !ok ? 5000 : lastFailed || stopHeld() || justLoaded() ? 2000 : lastPhase === 'starting' || lastPhase === 'running' ? 10000 : 0;
+  const ms = !ok ? 5000 : lastFailed || stopHeld() || justLoaded() || endFollow() ? 2000 : lastPhase === 'starting' || lastPhase === 'running' ? 10000 : 0;
   if (ms) btnTimer = setTimeout(readButton, ms);
 }
 export function wireButton(btn, ctx) {
@@ -263,6 +273,13 @@ export function wireButton(btn, ctx) {
   btn.addEventListener('click', onTopClick);
   paint();                              // ui-1 item 1: "Checking…", off, from the wiring on: no flash of the start word before the first read
   readButton();
+}
+// item 6: the frame saw the shown run's feed end. No button wired (LAN, a failed wiring): nothing. The page shown: its own refresh
+// (it reads for both); else readButton. Each clears its own timer and drops an older read's late answer, so it is one loop, never two
+export function readNow() {
+  if (!topBtn) return;
+  feedEndedAt = Date.now();
+  if (page) page.refresh(); else readButton();
 }
 
 // ---------- the running scan (the page, and the dashboard while a run started anywhere is running) ----------
@@ -684,7 +701,7 @@ export function mount(host, ctx) {
     publish(st);
     if (jumpOnce(st)) return;           // its live dashboard is loading: nothing more to draw here
     draw(st);
-    const ms = st?.phase === 'starting' ? 1000 : lastFailed || stopHeld() || justLoaded() ? 2000 : st?.phase === 'running' ? 10000 : 0;
+    const ms = st?.phase === 'starting' ? 1000 : lastFailed || stopHeld() || justLoaded() || endFollow() ? 2000 : st?.phase === 'running' ? 10000 : 0;
     if (ms) timer = setTimeout(refresh, ms);
   }
   const me = { refresh };

@@ -921,6 +921,7 @@ function afterLoad(first) {
   }
   stopBox?.update();
   if (!feed.state.phase.live) slotWatch?.again();     // SAFETY T07d: the run reads ended: read the slot now, its stop's answer may be in
+  if (!feed.state.phase.live) scanMod?.readNow?.();   // item 6: and the Scan button's state now, not up to 10 s later (it only reads sooner)
   if (first) { render(); return; }                     // the first good snapshot of a run whose first ask failed: draw the pages
   renderNav(); updateStatus(); drawScanCard();
   if (route === 'dashboard') { seedFeed(); fixRail(); } else if (tableDraw) tableDraw();

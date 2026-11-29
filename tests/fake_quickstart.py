@@ -74,6 +74,7 @@ Env switches (set by the test's launcher):
   FAKE_QS_CAP=1         every key n is taken: cover_new null, and a call that must make a site is refused
   FAKE_QS_HOLD=FILE     wait until FILE exists before doing anything else
   FAKE_FINISH=1         a confirmed scan is done at once
+  FAKE_RUN_S=SEC        (item 6) a confirmed scan not stopped is done by itself after SEC (off by default)
   FAKE_SIGINT_LOG=FILE  append one `sigint` line to FILE per SIGINT, before acting on it (diagnostic
                         only: the stop pins count signals at the sender)
   FAKE_IGNORE_SIGINT=1  a confirmed scan ignores SIGINT, so only the console's forced kill stops it
@@ -449,13 +450,27 @@ class Call:
                                 stderr=subprocess.DEVNULL, start_new_session=True)
         with open(run_dir / "tool-pgids", "a") as pgids:
             pgids.write(f"{tool.pid}\n")
+        # FAKE_RUN_S (item 6, test only, off by default): a confirmed scan that is not stopped finishes by itself after SEC
+        run_s = os.environ.get("FAKE_RUN_S")
+        deadline = time.monotonic() + float(run_s) if run_s else None
         while not stop:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
             time.sleep(0.1)
         try:
             os.killpg(tool.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         tool.wait()
+        if deadline is not None and not stop:
+            state.state, state.finished = "done", now_iso()
+            for stage in state.stages.values():
+                stage.state = "done"
+            state.save(run_dir)
+            report = run_dir / "report.html"
+            report.write_text("<!doctype html><title>fake report</title>\n")
+            self.out["report"] = str(report)
+            return 0
         if os.environ.get("FAKE_DONE_ON_SIGINT") == "1":
             state.state, state.finished = "done", now_iso()
             for stage in state.stages.values():
