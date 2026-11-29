@@ -197,7 +197,7 @@ const FRAGILE_SIGS = [
   ['embedded', 'Small embedded device', 'only basic service ports, not a known PC or server maker']];
 // report.py FALLBACKS: the check itself could not finish, so every host with an open port was left alone: no kind, no type
 const FRAGILE_FALLBACKS = { 'classification-failed': 'Left alone to be safe: the check that judges devices could not run',
-  'ports-fallback': 'Left alone to be safe: the extra port listing the check needs did not finish' };
+  'ports-fallback': 'Left alone to be safe: the extra port listing the check needs could not be completed' };
 export function fragileWhy(sig, why) {
   if (typeof sig === 'string' && Object.hasOwn(FRAGILE_FALLBACKS, sig)) return { type: null, why: FRAGILE_FALLBACKS[sig], fallback: true };
   const hit = typeof sig === 'string' ? FRAGILE_SIGS.find(([pre]) => sig === pre || sig.startsWith(`${pre}-`)) : null;
