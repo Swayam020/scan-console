@@ -27,3 +27,12 @@ def test_held_step_words_are_never_clamped_and_others_clamp_at_three():
 def test_hold_marks_every_stopped_failed_partial_or_dead_step():
     assert "const hold = deadRun || ['stopped', 'failed', 'partial'].includes(st.state) ? ' hold' : '';" in MAIN
     assert '<li class="at-st ${k}${hold}" title=' in MAIN
+
+
+def test_homes_held_step_note_uses_the_shared_unconfirmed_words():
+    """critical-words SHOULD-1 (pen 29 Nov): one stop-not-confirmed phrase on Home, the one unconfirmed.js and frame.js use."""
+    home = (ATLAS.parents[1] / "pages" / "home.js").read_text()
+    shared = (ATLAS.parents[1] / "pages" / "unconfirmed.js").read_text()
+    assert "'The scan did not confirm it stopped: a step marked not confirmed'" in home
+    assert "The Stop did not confirm" not in home
+    assert "did not confirm it stopped" in shared
