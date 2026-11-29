@@ -11,6 +11,9 @@ import { getJSON } from '/static/ui/net.js';
 import { createFeed } from '/static/ui/feed.js';
 import { createScene } from '/static/ui/dash/atlas/scene.js';
 
+// pen 29 Nov: never faster than the page's own running poll (10 s, page.js refresh): a redraw sooner (a click, a 2 s follow) reads
+// nothing new; a read in flight is never doubled; no timer of its own, so leaving the page (destroy) ends it
+const EVERY_MS = 10000;
 const CSS_ID = 'atlas-css';                                  // the id map.js and Live give the same sheet: loaded once
 
 export function mountMini(ctx) {
@@ -22,11 +25,11 @@ export function mountMini(ctx) {
   const el = document.createElement('div');
   el.className = 'at sc-mini'; el.inert = true; el.setAttribute('aria-hidden', 'true');
   el.innerHTML = '<canvas class="at-scene"></canvas><div class="at-labs"></div><div class="at-live"></div>';
-  let feed = null, sc = null, key = '', busy = false, gone = false;
+  let feed = null, sc = null, key = '', busy = false, gone = false, lastAt = -Infinity;
   async function read(st) {
     const k = `${st.site}\n${st.run_id}`;
-    if (busy || gone) return;
-    busy = true;
+    if (busy || gone || (k === key && performance.now() - lastAt < EVERY_MS)) return;
+    busy = true; lastAt = performance.now();
     try {
       const snap = await getJSON(`/api/runs/${encodeURIComponent(st.site)}/${encodeURIComponent(st.run_id)}/feed`);
       if (gone) return;
@@ -40,7 +43,8 @@ export function mountMini(ctx) {
     busy = false;
   }
   return {
-    // the running screen was drawn again: the same mini view goes into its new card (no new scene), and the run is read again
+    // the running screen was drawn again: the same mini view goes into its new card (no new scene), and the run is read again;
+    // never awaited (pen 29 Nov): a slow or failed read never delays the page's own state reads or its draw
     show(card, st) { if (gone) return; if (el.parentNode !== card) card.prepend(el); read(st); },
     destroy() { gone = true; sc?.destroy(); sc = null; el.remove(); link?.remove(); },
   };
