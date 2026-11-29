@@ -24,6 +24,14 @@ def test_the_loopback_feed_names_the_approver_but_never_the_email(tmp_path):
     assert EMAIL not in json.dumps(snap)
 
 
+def test_the_lan_snapshot_never_holds_the_approver(tmp_path):
+    # review 0b2f0793 SHOULD 1: not even before lan_view strips it, so it never sits in the LAN instance's memory
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    snap = _snap(tmp_path, run_dir, lan=True)
+    assert snap["engagement"]["from"] and "approver" not in snap["engagement"]
+    assert NAME not in json.dumps(snap) and EMAIL not in json.dumps(snap)
+
+
 def test_the_lan_copy_carries_no_approver_at_any_depth(tmp_path):
     run_dir, _ = ui_fixture.plant(tmp_path, "full")
     lan = lan_view(_snap(tmp_path, run_dir, lan=True))

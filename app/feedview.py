@@ -470,9 +470,9 @@ def _severity(value):
     return value if isinstance(value, str) and value in SEVERITIES else None
 
 
-def _site_meta(sites_root: Path, site: str, status: dict | None) -> tuple[dict, dict | None, dict]:
+def _site_meta(sites_root: Path, site: str, status: dict | None, lan: bool = False) -> tuple[dict, dict | None, dict]:
     """The site block, the engagement block (or None) and the scope (allow, deny and fragile, the
-    auto-fragile hosts of this run among them) as CIDR strings."""
+    auto-fragile hosts of this run among them) as CIDR strings. `lan=True`: no approver (NEXT 175)."""
     status = status or {}
     eid = status.get("engagement") if isinstance(status.get("engagement"), str) else None
     record = status.get("auto_fragile")
@@ -508,11 +508,12 @@ def _site_meta(sites_root: Path, site: str, status: dict | None) -> tuple[dict, 
         if loaded is not None:
             try:
                 eng = load_engagement(loaded, eid)
-                engagement.update({"from": eng.start.isoformat(), "to": eng.end.isoformat(),
-                                   # NEXT 175 (29 Nov): who approved the engagement, for Settings' "Approved by" on loopback.
-                                   # Name and role only (never the email). Not in LAN_ENGAGEMENT: the client view keeps
-                                   # "Not read" (showing it there is Swayam's exposure call)
-                                   "approver": {"name": eng.approver_name, "role": eng.approver_role}})
+                engagement.update({"from": eng.start.isoformat(), "to": eng.end.isoformat()})
+                # NEXT 175 (29 Nov): who approved the engagement, for Settings' "Approved by" on loopback. Name and role
+                # only (never the email). The client view keeps "Not read" (showing it there is Swayam's exposure call):
+                # never added to a LAN snapshot (review 0b2f0793 SHOULD 1), and not in LAN_ENGAGEMENT either
+                if not lan:
+                    engagement["approver"] = {"name": eng.approver_name, "role": eng.approver_role}
             except (EngagementError, OSError, ValueError):
                 pass
     return site_out, engagement, scope_out
@@ -777,7 +778,7 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
     if state not in LIVE:
         events.append({"t": max(duration, events[-1]["t"]), "type": "done"})
 
-    site_out, engagement, scope = _site_meta(sites_path, site, status)
+    site_out, engagement, scope = _site_meta(sites_path, site, status, lan=lan)
     run = {"id": run_id, "profile": None, "started": None, "finished": None, "stage_order": [],
            "state": state,
            # whether the report files exist now: the page probes /report only when this says so (T6 sweep S1)
