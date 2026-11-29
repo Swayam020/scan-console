@@ -1,0 +1,87 @@
+/* rework/dash/flow-2d/style.css: Signal flow (2D). Injected by main.js. Tokens only (shared/tokens.css). */
+.f2 { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.f2-svg { flex: 1 1 auto; min-height: 0; width: 100%; display: block; font-family: var(--text); user-select: none; -webkit-user-select: none; outline: none; will-change: transform; }
+.f2-svg text { fill: var(--ink); }
+
+/* regions */
+.f2-region { fill: rgb(255 255 255 / .025); stroke: var(--rule); stroke-width: 1; }
+.f2-region.empty { fill: none; stroke-dasharray: 3 4; stroke: var(--rule); }
+.f2-region.cloud { fill: none; stroke: var(--rule-strong); stroke-dasharray: 4 4; }
+.f2-ic { fill: none; stroke: var(--steel); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.f2-ic.dim { stroke: var(--faint); opacity: .7; }
+.f2-bank-l { font: 600 13px var(--text); }
+.f2-bank-l.f2-l12 { font-size: 12px; }
+.f2-bank-l.f2-l11 { font-size: 11px; }
+.f2-bank-l.sm { font-size: 10.5px; fill: var(--steel) !important; }
+.f2-bank-l.dim { fill: var(--faint) !important; }
+.f2-bank-n { font: 600 15px var(--head); font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+.f2-bank-n.sm { font: 600 13px var(--head); }
+.f2-bank-h.empty .f2-bank-l { fill: var(--faint); }
+.f2-none { font: 500 11.5px var(--text); fill: var(--faint) !important; }
+.f2-cap { font: 600 12px var(--head); fill: var(--steel) !important; letter-spacing: .01em; }
+.f2-cap-dim { font: 500 11.5px var(--text); fill: var(--faint) !important; }
+
+/* gate */
+.f2-gate { fill: var(--shell); stroke: var(--rule-strong); stroke-width: 1.2; }
+.f2-gate-ring { fill: none; stroke: rgb(51 177 255 / .18); stroke-width: 1; }
+.f2-gate-ring.live { stroke: rgb(51 177 255 / .4); }
+.f2-gate-fill.done { opacity: .75; filter: none; }
+.f2-gate-fill.stopped { opacity: .55; filter: none; }
+.f2-gate-n { font: 600 17px var(--head); font-variant-numeric: tabular-nums; }
+.f2-gate-n.sm { font-size: 12px; }
+.f2-lane { fill: rgb(51 177 255 / .045); stroke: rgb(51 177 255 / .3); stroke-dasharray: 4 4; }
+.f2-lane.empty { fill: none; stroke: var(--rule); }
+.f2-lane-l { font: 600 13px var(--head); fill: var(--signal) !important; }
+
+/* shelves */
+.f2-tray { fill: rgb(255 255 255 / .03); stroke: var(--rule); }
+.f2-tray.empty { fill: rgb(255 255 255 / .012); stroke-dasharray: 3 4; }
+.f2-tray-l { font: 600 13px var(--head); }
+.f2-tray-h.empty .f2-tray-l { opacity: .7; }
+.f2-tray-n { font: 500 12px var(--text); fill: var(--steel) !important; font-variant-numeric: tabular-nums; }
+.f2-tray-u { fill: var(--faint) !important; }
+.f2-stub { fill: rgb(255 255 255 / .03); stroke: var(--rule-strong); stroke-dasharray: 4 4; }
+.f2-stub-t { font: 600 13px var(--head); }
+.f2-more rect { fill: var(--ear); stroke: var(--rule-strong); }
+.f2-more text { font: 600 10.5px var(--text); fill: var(--steel) !important; }
+.f2-more:hover rect { stroke: var(--signal); }
+
+/* devices */
+.f2-tok, .f2-bd { transition: transform 300ms var(--ease), opacity 220ms var(--ease); }
+.f2-chip-t { font: 600 11.5px var(--text); }
+.f2-chip-n { font: 600 11px var(--mono); font-variant-numeric: tabular-nums; }
+.f2-tok.ping path { animation: f2-ping 260ms var(--ease); }
+@keyframes f2-ping { 50% { stroke-width: 2.4; } }
+.f2-thr { stroke-width: 1.1; opacity: 0; transition: opacity 300ms var(--ease), stroke-dashoffset 300ms var(--ease); }
+.f2-thr.draw { stroke-dasharray: 1; stroke-dashoffset: 1; opacity: .75; transition: stroke-dashoffset 300ms var(--ease); }
+.f2-thr.draw.drawn { stroke-dashoffset: 0; }
+.f2-thr.faded { opacity: 0; }
+.f2-thr.hot { opacity: .55; stroke-width: 1.4; }
+.f2-thr.selthr { opacity: .95; stroke: var(--signal); stroke-width: 1.8; }
+.f2-sel { fill: none; stroke: var(--signal); stroke-width: 2; pointer-events: none; }
+.f2-hov { fill: none; stroke: var(--steel); stroke-width: 1.2; stroke-opacity: .8; pointer-events: none; }
+.f2-pulse { transform-box: fill-box; transform-origin: center; animation: f2-pulse 900ms var(--ease) forwards; pointer-events: none; }
+@keyframes f2-pulse { from { transform: scale(.85); opacity: .95; } to { transform: scale(2.1); opacity: 0; } }
+
+/* legend + hint (HTML beside the scene) */
+.f2-legend { flex: none; display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; padding: 8px 18px 12px; font-size: var(--fs-xs); color: var(--steel); border-top: 1px solid var(--line); }
+.f2-legend span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.f2-legend b.mono { color: var(--ink); font-size: 11px; }
+.f2-legend .f2-lg { display: contents; }
+.f2-legend .f2-hint { white-space: normal; margin-left: auto; color: var(--faint); font-style: italic; }
+.f2-legend .f2-hint.gone { visibility: hidden; }
+@media (max-width: 860px) { .f2-legend .f2-hint { display: none; } .f2-legend { padding: 6px 10px 8px; gap: 2px 10px; } }
+.f2-svg.zoomed { cursor: grab; }
+.f2-reset { position: absolute; top: 8px; right: 12px; min-height: 44px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--rule-strong); background: rgb(10 22 40 / .92); color: var(--ink); font-size: var(--fs-sm); font-weight: 600; cursor: pointer; }
+.f2-reset:hover { border-color: var(--signal); }
+.f2-reset[hidden] { display: none; }
+.f2-meas { visibility: hidden; }
+.f2-empty-l { font: 600 12.5px var(--head); }
+.f2-gate-n.long { font-size: 14px; }
+.f2-live { fill: var(--signal); }
+.f2-cue-more { font: 600 11.5px var(--text); fill: var(--critical) !important; animation: f2-fade 2.6s var(--ease) forwards; }
+@keyframes f2-fade { 0% { opacity: 0; } 10%, 75% { opacity: 1; } 100% { opacity: 0; } }
+
+/* keyboard focus (drawn only for keyboard users; the native outline stays off, as before) */
+.f2-foc { fill: none; stroke: var(--ink); stroke-width: 2.2; stroke-dasharray: 5 3; pointer-events: none; }
+.f2-live { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

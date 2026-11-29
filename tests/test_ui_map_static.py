@@ -135,7 +135,7 @@ def test_t07_review_the_scene_shows_focus():
 
 
 def test_t07_review_the_run_again_line_never_reaches_lan_from_the_atlas():
-    """SHOULD-4: the old flow-2d pin guarded code Live no longer mounted (that copy was deleted 30 Nov). Any 'Run a full scan' line in dash/atlas sits behind the
+    """SHOULD-4: the flow-2d pin guards code Live no longer mounts. Any 'Run a full scan' line in dash/atlas sits behind the
     loopback gate (it returns on Live in the SAFETY T07 commit)."""
     for f in (UI / "dash" / "atlas").rglob("*.js"):
         text = f.read_text()
