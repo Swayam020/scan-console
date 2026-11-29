@@ -140,7 +140,7 @@ def test_t08b_home():
     # This scan: the status word, the steps and the note under them
     assert "<b class=\"hm-end\">${esc(heldEnd(ctx) ?? endWord(run.state))}</b>" in h
     assert "<span>${(w === 'stopped' || w === 'interrupted') && words(ctx) ? words(ctx).step : STEP_WORD[w]}" in h      # r7 MUST-1: Checking… before the first slot read (NEXT 205: a dead engine's leftover step too)
-    assert ": byName.size && !words(ctx) ? `<p class=\"quiet small\">A step marked stopped was cut short" in h and h.count("A step marked stopped") == 1
+    assert ": byName.size && !words(ctx) ? `<p class=\"quiet small\">A step marked stopped${cutInt ? ' or interrupted' : ''} was cut short" in h   # NEXT 205 and h.count("A step marked stopped") == 1
     assert "${byName.size && W() ? `<p class=\"quiet small\">" in h
     # MUST-1: every network card and the Scans list, by whether the run is its site's newest (r5: done / partial too; fail closed)
     assert "${held(s, latest) ? 'Latest scan' : 'Latest finished scan'}" in h

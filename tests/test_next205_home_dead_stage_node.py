@@ -11,7 +11,7 @@ import test_uip_home_words_node as hw
 from test_l98_js_modules_parse import needs_node
 
 FEED = "const feed = { state: { run: { state: c.ends[0], started: 'start-r0', finished: 'end-r0' }, phase: { live: false, text: '' }, findings: [], notes: [], devices: new Map(), coverage: [] },"
-OUT = "console.log(JSON.stringify({ head: head ? text(head[1]) : null, each: each ? text(each[1]) : null, lede: lede ? text(lede[1]) : null }));"
+OUT = "page.destroy();"   # review M2: a line ui-3's harness (7a7008f3) keeps; the panel line is printed last, before it
 
 
 @pytest.fixture
@@ -19,7 +19,7 @@ def run_home(tmp_path_factory, monkeypatch):
     assert hw.HARNESS.count(FEED) == 1 and hw.HARNESS.count(OUT) == 1
     h = hw.HARNESS.replace(FEED, FEED.replace("notes: []", "notes: [{ kind: 'stopped', text: 'x' }], stages: c.stages || []"))
     h = h.replace(OUT, "const pan = host.innerHTML.match(/<aside class=\"hm-score hm-run\"[\\s\\S]*?<\\/aside>/);\n"
-                       "console.log(JSON.stringify({ rows: pan ? [...pan[0].matchAll(/<li class=\"st-(\\w+)\"><span class=\"dot\"><\\/span><b>([^<]*)<\\/b><span>([^<]*)<\\/span>/g)].map((m) => [m[1], m[2], m[3]]) : null, panel: pan ? text(pan[0]) : null }));")
+                       "console.log(JSON.stringify({ rows: pan ? [...pan[0].matchAll(/<li class=\"st-(\\w+)\"><span class=\"dot\"><\\/span><b>([^<]*)<\\/b><span>([^<]*)<\\/span>/g)].map((m) => [m[1], m[2], m[3]]) : null, panel: pan ? text(pan[0]) : null }));\n" + OUT)
     monkeypatch.setattr(hw, "HARNESS", h)
     return lambda **kw: hw._run(tmp_path_factory.mktemp("home"), **kw)   # one folder per page
 
@@ -49,5 +49,14 @@ def test_safety_next205_home_leftover_stage_keeps_the_holds(run_home, kw):
 
 def test_safety_next205_home_source_pins():
     home = (hw.UI / "pages/home.js").read_text()
-    assert "st.includes('running') ? 'interrupted'" in home
+    assert "st.includes('running') ? 'interrupted'" in home and "cutInt = cutInt || w === 'interrupted';" in home
     assert re.search(r"\(w === 'stopped' \|\| w === 'interrupted'\) && words\(ctx\) \? words\(ctx\)\.step", home)
+
+
+@needs_node
+def test_safety_next205_home_note_names_interrupted_only_when_a_row_shows_it(run_home):
+    """review N1: a running stage sharing a step with a stopped one reads 'stopped': the note then names no 'interrupted'."""
+    out = run_home(ends=["interrupted"], stages=[{"name": "discover", "state": "done"}, {"name": "vulns", "state": "stopped"},
+                                                 {"name": "analyse", "state": "running"}, {"name": "report", "state": "stopped"}])
+    assert not any(w == "interrupted" for _, _, w in out["rows"]), out
+    assert "A step marked stopped was cut short" in out["panel"], out["panel"]

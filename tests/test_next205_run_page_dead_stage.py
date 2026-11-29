@@ -59,3 +59,9 @@ def test_safety_next205_labels_and_app_js_patch():
     assert "const shown = seen(stages[row.dataset.stage]);\n        if (shown) patch(row, shown);" in js
     assert "const stage = seen(stages[seg.dataset.trackStage]);" in js            # the track too
     assert 'const mine = Boolean(shown) && shown.state === "running"' in js       # no estimate on a dead stage
+
+
+def test_safety_next205_interrupted_bar_is_drawn_as_a_stopped_one():
+    """review S1: an interrupted stage's bar is full and red as a stopped one, never the empty bar of a step that never started."""
+    css = (APP_JS.parent / "style.css").read_text()
+    assert '.stage-bar[data-state="stopped"] i, .stage-bar[data-state="interrupted"] i { width: 100%; background: var(--bad); }' in css
