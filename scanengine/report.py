@@ -1054,14 +1054,16 @@ def annex_index(ctx: dict) -> list[dict]:
       - "unreadable": the vulnerability results are there and cannot be read;
       - "nothing to match": no service had a product or CPE, so no CVE could be looked up (not a clean network);
       - "not recorded": I on a run written before ruled-out CVEs were recorded.
-    The CVE detail counts hosts (its per-host view lists every tier); every other section counts the rows it prints, a
-    capped block its printed rows plus the `more` it left out."""
+    A count of 0 prints "none found" (the pen, 29 Nov): it only arises when the section's step ran to the end.
+    The CVE detail counts hosts (its per-host view lists every tier); B counts its service-version rows (its title), not
+    the exposed-services table it also prints; every other section counts the rows it prints, a capped block its printed
+    rows plus the `more` it left out."""
     vulns, smb, tls_ssh, fleet = ctx.get("vulns"), ctx["appendix_smb"], ctx["appendix_tls_ssh"], ctx.get("fleet")
     vdone = bool(vulns) and not vulns.get("unreadable") and vulns.get("status") == "done"
     vword = "unreadable" if vulns and vulns.get("unreadable") else "not checked"
     tls, ssh = tls_ssh["tls_checked"], tls_ssh["ssh_checked"]
     counts = {
-        "A": len(ctx["appendix_inventory"]),
+        "A": _looked(ctx, "discover", len(ctx["appendix_inventory"])),
         "B": _looked(ctx, "versions", len(ctx["appendix_versions"])),
         "C": _looked(ctx, "web", len(ctx["appendix_web"])),
         "D": len(smb["rows"]) if smb["checked"] else "not checked",

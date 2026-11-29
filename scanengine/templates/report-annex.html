@@ -29,7 +29,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 {{ ip }}{%- set name = names.get(ip) %}{% if name and name != ip %} ({{ name }}){% endif %}
 {%- endmacro %}
 {% macro rows_word(row) -%}
-{{ row.word if row.word else row.count | plural(row.unit) }}{% if row.note %}, {{ row.note }}{% endif %}
+{{ row.word if row.word else "none found" if row.count == 0 else row.count | plural(row.unit) }}{% if row.note %}, {{ row.note }}{% endif %}
 {%- endmacro %}
 
 <section class="page cover" id="annex-cover">
@@ -204,7 +204,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 <table class="grid">
 <thead><tr><th>Device</th><th>Port / product</th><th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>No score</th><th>Max CVSS</th><th>KEV</th><th>Confidence</th></tr></thead>
 <tbody>
-{% for r in vulns.by_device.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} ({{ r.id }}){% endif %}</td><td class="mono">{{ r.port }} {{ r.product }}</td>{% for s in ("critical", "high", "medium", "low", "unknown") %}<td class="num">{{ r.by_severity[s] }}</td>{% endfor %}<td class="num">{{ r.max_cvss_label }}</td><td>{{ "yes" if r.kev else "no" }}</td><td>{{ r.confidence | join("; ") }}</td></tr>
+{% for r in vulns.by_device.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} (<span class="mono">{{ r.id }}</span>){% endif %}</td><td class="mono">{{ r.port }} {{ r.product }}</td>{% for s in ("critical", "high", "medium", "low", "unknown") %}<td class="num">{{ r.by_severity[s] }}</td>{% endfor %}<td class="num">{{ r.max_cvss_label }}</td><td>{{ "yes" if r.kev else "no" }}</td><td>{{ r.confidence | join("; ") }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if vulns.by_device.more %}<p class="quiet">… and {{ vulns.by_device.more }} more device/port rows.</p>{% endif %}
@@ -246,11 +246,11 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 <p class="quiet">Possible: the advertised upstream version is affected and the distribution has most likely patched it; a credentialed check confirms. Ruled out: other scanners report these; the distribution's own security data shows this build is fixed.</p>
 {% for h in vulns.hosts.rows %}
 <div class="cve-host">
-<h4>{{ h.name }}{% if h.name != h.id %} ({{ h.id }}){% endif %}{% if h.kev %} <span class="badge b-info">KEV</span>{% endif %} — Confirmed {{ h.counts.confirmed }}, Likely {{ h.counts.likely }}, Possible {{ h.counts.possible }}{% if vulns.ruled_out_recorded %}, Ruled out {{ h.counts.ruled_out }}{% endif %}</h4>
+<h4>{{ h.name }}{% if h.name != h.id %} (<span class="mono">{{ h.id }}</span>){% endif %}{% if h.kev %} <span class="badge b-info">KEV</span>{% endif %} — Confirmed {{ h.counts.confirmed }}, Likely {{ h.counts.likely }}, Possible {{ h.counts.possible }}{% if vulns.ruled_out_recorded %}, Ruled out {{ h.counts.ruled_out }}{% endif %}</h4>
 {% for s in h.services %}
 {# the port line heads every service that prints anything, so a group line always sits under its own
    port, also when the per-host cap left the service no table rows (ONE-LIST #11) #}
-{% if s.rows or s.possible or s.ruled_out %}<p class="svc">Port {{ s.port }} — {{ s.product }}</p>{% endif %}
+{% if s.rows or s.possible or s.ruled_out %}<p class="svc">Port <span class="mono">{{ s.port }}</span> — <span class="mono">{{ s.product }}</span></p>{% endif %}
 {% if s.rows %}
 <table class="grid">
 <thead><tr><th>CVE</th><th>CVSS</th><th title="Known exploited">Kev</th><th>EPSS</th><th>Tier</th></tr></thead>
@@ -289,7 +289,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 <table class="grid">
 <thead><tr><th>Device</th><th>Port / product</th><th>CVE</th><th>CVSS</th></tr></thead>
 <tbody>
-{% for r in vulns.appendix_nofix.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} ({{ r.id }}){% endif %}</td><td class="mono">{{ r.port }} {{ r.product }}</td><td class="mono">{{ r.cve }}</td><td class="num">{{ r.cvss_label }}</td></tr>
+{% for r in vulns.appendix_nofix.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} (<span class="mono">{{ r.id }}</span>){% endif %}</td><td class="mono">{{ r.port }} {{ r.product }}</td><td class="mono">{{ r.cve }}</td><td class="num">{{ r.cvss_label }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if vulns.appendix_nofix.more %}<p class="quiet">… and {{ vulns.appendix_nofix.more }} more.</p>{% endif %}
@@ -302,7 +302,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 <table class="grid unverified">
 <thead><tr><th>Device</th><th>Port / product</th><th>CVEs</th><th>Highest CVSS</th><th>Known exploited (KEV)</th><th>CVE ids</th></tr></thead>
 <tbody>
-{% for r in vulns.appendix_unverified.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} ({{ r.id }}){% endif %}</td><td class="mono">{{ r.port }} {{ r.product }}</td><td class="num">{{ r.count }}</td><td class="num">{{ r.max_cvss_label }}</td><td>{{ r.kev | join(", ") if r.kev else "none" }}</td><td class="mono">{{ r.cves | join(", ") }}</td></tr>
+{% for r in vulns.appendix_unverified.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} (<span class="mono">{{ r.id }}</span>){% endif %}</td><td class="mono">{{ r.port }} {{ r.product }}</td><td class="num">{{ r.count }}</td><td class="num">{{ r.max_cvss_label }}</td><td>{{ r.kev | join(", ") if r.kev else "none" }}</td><td class="mono">{{ r.cves | join(", ") }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if vulns.appendix_unverified.more %}<p class="quiet">… and {{ vulns.appendix_unverified.more }} more device and product rows.</p>{% endif %}
@@ -315,7 +315,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 <table class="grid">
 <thead><tr><th>Device</th><th>Port / product</th><th>Release</th><th>Fixed in</th><th>CVEs</th><th>CVE ids</th></tr></thead>
 <tbody>
-{% for r in vulns.appendix_ruled.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} ({{ r.id }}){% endif %}</td><td class="mono">{{ r.port }} {{ r.product }}</td><td>{% for f in r.ruled_out.fixed %}{{ f.release }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td>{% for f in r.ruled_out.fixed %}{{ f.fixed_version }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td class="num">{{ r.ruled_out.count }}</td><td class="mono">{{ r.ruled_out.cves | join(", ") }}</td></tr>
+{% for r in vulns.appendix_ruled.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} (<span class="mono">{{ r.id }}</span>){% endif %}</td><td class="mono">{{ r.port }} {{ r.product }}</td><td>{% for f in r.ruled_out.fixed %}{{ f.release }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td>{% for f in r.ruled_out.fixed %}{{ f.fixed_version }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td class="num">{{ r.ruled_out.count }}</td><td class="mono">{{ r.ruled_out.cves | join(", ") }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if vulns.appendix_ruled.more %}<p class="quiet">… and {{ vulns.appendix_ruled.more }} more device and service rows.</p>{% endif %}

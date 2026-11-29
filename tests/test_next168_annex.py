@@ -104,8 +104,24 @@ def test_a_web_stage_that_did_not_finish_reads_not_checked_never_zero(tmp_path, 
     without = [s for s in ctx["method"]["stages"] if s["name"] != "web"]
     assert _idx(dict(ctx, appendix_web=[], method=dict(ctx["method"], stages=without)))["C"]["word"] == "not checked"
     done = [dict(s, state="done") if s["name"] == "web" else s for s in stages]
-    assert _idx(dict(ctx, appendix_web=[], method=dict(ctx["method"], stages=done)))["C"] | {} == {
-        **_idx(dict(ctx, appendix_web=[], method=dict(ctx["method"], stages=done)))["C"], "count": 0, "word": None}
+    c = _idx(dict(ctx, appendix_web=[], method=dict(ctx["method"], stages=done)))["C"]
+    assert (c["count"], c["word"]) == (0, None)
+    page = render_annex(dict(ctx, appendix_web=[], method=dict(ctx["method"], stages=done)))
+    assert 'data-letter="C"' in page and ">none found<" in page           # the pen 29 Nov (NIT-4): a 0 from a finished step
+
+
+def test_a_zero_reads_none_found_only_when_its_step_finished(tmp_path, site):
+    """The pen 29 Nov (re-read NIT-4): "none found" in plain words, never "0 rows"; a step that did not finish keeps
+    "not checked". The inventory follows the same rule: no devices from a discover step that did not finish is not a 0."""
+    ctx = build_context(plant(tmp_path), site, NOW)
+    page = render_annex(ctx)
+    assert ">0 rows" not in page and ">0 hosts" not in page
+    failed = [dict(s, state="failed") if s["name"] == "discover" else s for s in ctx["method"]["stages"]]
+    a = _idx(dict(ctx, appendix_inventory=[], method=dict(ctx["method"], stages=failed)))["A"]
+    assert (a["count"], a["word"]) == (None, "not checked")
+    done = [dict(s, state="done") if s["name"] == "discover" else s for s in ctx["method"]["stages"]]
+    a = _idx(dict(ctx, appendix_inventory=[], method=dict(ctx["method"], stages=done)))["A"]
+    assert (a["count"], a["word"]) == (0, None)
 
 
 def test_one_of_tls_and_ssh_alone_says_which_was_not_checked(tmp_path, site):
@@ -113,7 +129,7 @@ def test_one_of_tls_and_ssh_alone_says_which_was_not_checked(tmp_path, site):
     ts = dict(ctx["appendix_tls_ssh"], tls=[], ssh=[], tls_checked=True, ssh_checked=False)
     e = _idx(dict(ctx, appendix_tls_ssh=ts))["E"]
     assert (e["count"], e["note"]) == (0, "SSH not checked")
-    assert ">0 rows, SSH not checked<" in render_annex(dict(ctx, appendix_tls_ssh=ts))
+    assert ">none found, SSH not checked<" in render_annex(dict(ctx, appendix_tls_ssh=ts))
 
 
 def test_the_annex_carries_what_the_main_report_used_to_and_its_generated_stamp(tmp_path, site):
@@ -242,6 +258,7 @@ def test_a_run_whose_matches_are_all_possible_counts_its_hosts_not_zero(tmp_path
     """Review S1: confirmed and likely rows are none, the per-host view still lists the possible group: the index counts it."""
     ctx, tt = _cve_ctx(tmp_path, site, rows=[tt_row for tt_row in __import__("test_report_tiers_html").ROWS
                                              if tt_row["status"] != "vulnerable"], ruled_out=[])
+    assert not ctx["vulns"]["by_device"]["rows"]                           # the premise: no confirmed or likely row is left
     idx = _idx(ctx)
     assert idx["CVE"]["count"] == len(ctx["vulns"]["hosts"]["rows"]) >= 1
     assert "<h3>CVEs by host</h3>" in _section(render_annex(ctx), "CVE")
