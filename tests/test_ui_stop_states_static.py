@@ -30,7 +30,9 @@ def test_overview_this_scan_lists_steps_on_loopback_and_coverage_on_lan():
 
 def test_overview_fix_first_says_only_findings_were_ranked():
     home = _code((PAGES / "home.js").read_text())
-    assert "Only findings are ranked: known vulnerabilities were not checked in this scan." in home
+    # NEXT 232 N3 (review 5b3e143b MUST-1): the tail holds under checking() / a Stop out and is final only once ended
+    assert ("Only findings are ranked: known vulnerabilities ${H() && !W() ? `are not shown while ${CHECKING_WHY}` : soFar ? 'are not checked yet' "
+            ": 'were not checked in this scan'}.") in home
     assert "new Set(all.flatMap((x) => [...x.devs.keys()])).size" in home
 
 

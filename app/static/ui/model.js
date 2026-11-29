@@ -109,12 +109,14 @@ export function deviceStatus(v, state) {
 export const deviceChecked = (v, state) => { const st = deviceStatus(v, state); return st !== 'fragile' && (deviceMark(v).level !== 'none' || st === 'done'); };
 
 /** Bar fill for a run that ENDED stopped or partly: the share of probed devices actually checked (model.deviceChecked, the
- *  count Live and Home say). Live or fully done runs use the feed's progress. */
+ *  count Live and Home say). Review 478e0ce4 N2: app/feedview.py gives an ended run "checked", "partly checked" or "not
+ *  checked in this scan", never "being checked" / "waiting" (review 067f10ef NIT-4), so a device still "checking" here is a fail-closed guard, not a state seen today. Live or fully done runs use the feed's progress. */
 export function barShare(state) {
   if (!['stopped', 'partial', 'interrupted', 'failed', 'imported', 'unreadable'].includes(state.run.state) || state.phase.live) return Math.max(0, Math.min(1, state.progress));
   const probed = [...state.devices.values()].filter((v) => !v.fragile);
   if (!probed.length) return 0;
-  // NEXT 232 follow-up: the share Live and Home call checked (deviceChecked); a device still "checking" when the run ended is not
+  // NEXT 232 follow-up: the share Live and Home call checked (deviceChecked); a device still "checking" when the run ended does
+  // not fill the bar unless it has a finding or a match with a level (review 478e0ce4 N1, 067f10ef NIT-3)
   return probed.filter((v) => deviceChecked(v, state)).length / probed.length;
 }
 

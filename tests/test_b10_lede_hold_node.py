@@ -28,7 +28,7 @@ def test_the_checking_hold_lede_shows_no_figure_numbers_and_the_card_hide(tmp_pa
     out = _run(tmp_path, monkeypatch, slotPending=True)
     assert out["krow"] is not None and "more among" not in out["krow"], out          # numbers(): dashes, "not shown while ..."
     assert not any(w in out["lede"] for w in FIGURES), out
-    assert unescape(out["lede"]) == "9 devices found. Known vulnerabilities: not shown while the console is still checking this scan's state.", out
+    assert unescape(out["lede"]) == "9 devices found so far. Known vulnerabilities: not shown while the console is still checking this scan's state.", out   # NEXT 232 N3 (review 5b3e143b NIT-1): unknown never reads as final
     assert "not checked" not in out["lede"], out        # held, not unchecked: numbers()'s words, never a final "not checked in this scan"
 
 
