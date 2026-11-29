@@ -120,6 +120,9 @@ function callBtn(label, fields, cls = '', sub = '') {
 }
 function disableCalls() {
   document.querySelectorAll('[data-call]').forEach((b) => { b.disabled = true; });
+  // review S-a (a8ac94c2): Cancel too, so a Cancel or Escape after a taken Confirm (before the redraw) never sends a stale cancel
+  // whose refusal would undo the authorised screen (A1); the redraw makes new buttons
+  document.querySelectorAll('[data-sc-cancel]').forEach((b) => { b.disabled = true; });
   if (topBtn) topBtn.disabled = true;
 }
 async function send(fields) {
@@ -151,7 +154,7 @@ function afterCall(r, action = '') {
 }
 async function onClick(e) {
   const x = e.target.closest('[data-sc-cancel]');
-  if (x) { cancel(); return; }                  // a second press while one is out is a no-op in send()
+  if (x) { if (!x.disabled) cancel(); return; }   // off while a call is out or after one was taken (review S-a); send() also refuses a second
   const b = e.target.closest('[data-call]');
   if (!b || b.disabled) return;
   const fields = calls[Number(b.dataset.call)];

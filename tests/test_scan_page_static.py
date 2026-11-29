@@ -352,7 +352,13 @@ def test_call_buttons_go_through_one_send():
         body = _function_body(page, name)
         assert len(re.findall(r"(?<![\w.])send\(", body)) == 1, name
     assert "send({ action: 'cancel' })" in _function_body(page, "cancel") and "location.hash = '#/dashboard';" in _function_body(page, "cancel")
-    assert len(re.findall(r"(?<![\w.])cancel\(\)", page.replace("async function cancel()", ""))) == 1 and "if (x) { cancel(); return; }" in _function_body(page, "onClick")
+    assert len(re.findall(r"(?<![\w.])cancel\(\)", page.replace("async function cancel()", ""))) == 1 and "if (x) { if (!x.disabled) cancel(); return; }" in _function_body(page, "onClick")
+    # review M-a (a8ac94c2): only a 2xx cancel leaves for Live; anything else stays and shows the true state (S2)
+    cb = _function_body(page, "cancel")
+    assert ("if (r && typeof r === 'object' && r.status >= 200 && r.status < 300) { location.hash = '#/dashboard'; return; }\n  afterCall(r, 'cancel');" in cb)
+    assert cb.count("location.hash = '#/dashboard'") == 1
+    # review S-a: Cancel is off with every call button while a call is out, so a stale cancel never follows a taken Confirm
+    assert "document.querySelectorAll('[data-sc-cancel]').forEach((b) => { b.disabled = true; });" in dis
     assert not re.search(r"(?<![\w.])send\b(?!\s*\()", page.replace("async function send(", "")), "send passed as a value"
     assert "host.addEventListener('click', onClick)" in page and "btn.addEventListener('click', onTopClick)" in page
     for name in BUILDERS + ("draw", "refresh", "publish", "readButton", "mount"):
