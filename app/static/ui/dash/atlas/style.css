@@ -11,6 +11,8 @@
 .at-lab { position: absolute; transform: translate(-50%, -100%); text-align: center; white-space: nowrap; font-size: 12px; color: #B6C1E0; text-shadow: 0 1px 8px #000, 0 0 2px #000; }
 .at-lab b { display: block; font-family: var(--d3-disp); font-weight: 400; font-size: 20px; line-height: 1.1; color: #EAF0FF; }
 .at-lab .mono { display: block; font-family: var(--d3-mono); font-size: 11.5px; }
+.at-lab.at-net { transform: translate(-50%, -50%); padding: 3px 13px; border-radius: 999px; background: rgba(9,14,32,.86); border: 1px solid rgba(111,243,224,.5); color: #9FB0D6; }   /* build 9 frame C: a network's subnet, on its ring's top line */
+.at-lab.at-net b { font-family: var(--d3-mono); display: inline; font-size: 15px; letter-spacing: .02em; color: #EAF0FF; }   /* the mono face keeps the subnet's slash (C-live-1366) */
 .at-lab .crit { color: var(--d3-crit); }
 .at-lab.inet b { color: var(--d3-inet); }
 .at-hood { position: absolute; transform: translate(-50%, 0); text-align: center; white-space: nowrap; font: 500 12.5px var(--d3-text); color: #DCE4FA; text-shadow: 0 1px 6px #000, 0 0 2px #000; }   /* item 3 A: a pool's type */
@@ -155,4 +157,5 @@
 @media (max-width: 1100px) { .at-mk .mk-panel { position: static; margin-top: 8px; max-height: none; } }
 /* the plane on a phone, Live and the map (build 4 shots, 390 px): a group's name, its lines and The internet's in smaller type, so four groups' names fit in the sky
    without climbing off the top (the scene measures each name block, so the clash check follows) */
+@media (max-width: 1500px) { .at-lab b { font-size: 17px; } }   /* frame C: a laptop's Live keeps the four groups in one row */
 @media (max-width: 640px) { .at-lab { font-size: 10.5px; } .at-lab b { font-size: 15px; } .at-lab .mono { font-size: 10px; } }
