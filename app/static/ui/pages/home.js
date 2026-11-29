@@ -50,7 +50,7 @@ export function mount(host, feed, ctx) {
   // ui-1 walk 29 Nov: "finished" in FINISHED means ended any way, so a head reading "from its latest finished scan" above a stopped
   // scan was wrong. The word now follows how the shown latest scans really ended: all done -> "finished"; one other end for all ->
   // that end said after it; mixed ends -> no word (each card says its own end). Under a hold (H, anyHeld) no end word at all.
-  const SINCE = { stopped: 'which was stopped before it finished', partial: 'which finished partly', interrupted: 'which was interrupted', failed: 'which failed', imported: 'which was imported' };
+  const SINCE = { stopped: 'which was stopped', partial: 'which finished partly', interrupted: 'which was interrupted', failed: 'which failed', imported: 'which was imported' };
   const lastEnds = () => [...new Set(sites.map((s) => finished(s)[0]?.state).filter(Boolean))];
   const fromHead = () => { if (H() || anyHeld()) return 'from its latest scan.'; const e = lastEnds();
     return e.length === 1 && e[0] === 'done' ? 'from its latest finished scan.' : e.length === 1 && SINCE[e[0]] ? `from its latest scan, ${SINCE[e[0]]}.` : 'from its latest scan.'; };

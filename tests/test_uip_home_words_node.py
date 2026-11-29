@@ -70,7 +70,7 @@ def _run(tmp_path, **kw):
 @needs_node
 @pytest.mark.parametrize("ends, head, each", [
     (["done"], "Every network this console scans, from its latest finished scan.", "each from its latest finished scan"),
-    (["stopped"], "Every network this console scans, from its latest scan, which was stopped before it finished.", "each from its latest scan"),
+    (["stopped"], "Every network this console scans, from its latest scan, which was stopped.", "each from its latest scan"),
     (["partial"], "Every network this console scans, from its latest scan, which finished partly.", "each from its latest scan"),
     (["done", "stopped"], "Every network this console scans, from its latest scan.", "each from its latest scan"),
     (["done", "done"], "Every network this console scans, from its latest finished scan.", "each from its latest finished scan"),
@@ -81,10 +81,11 @@ def test_home_head_says_how_the_latest_scans_really_ended(tmp_path, ends, head, 
 
 
 @needs_node
+@pytest.mark.parametrize("ends", [["stopped"], ["done"]], ids=["stopped", "done"])   # review ed0344c2 NIT 1: done is NEXT 162 b's own case
 @pytest.mark.parametrize("kw", [{"stopping": True}, {"slotPending": True}], ids=["stop-out", "before-first-slot-read"])
-def test_home_head_has_no_end_word_under_a_hold(tmp_path, kw):
+def test_home_head_has_no_end_word_under_a_hold(tmp_path, kw, ends):
     """SAFETY NEXT 162 b kept: a held run gets no end word in the heads (no "finished", no "stopped")."""
-    out = _run(tmp_path, ends=["stopped"], **kw)
+    out = _run(tmp_path, ends=ends, **kw)
     assert out["head"] == "Every network this console scans, from its latest scan." and out["each"] == "each from its latest scan"
 
 
