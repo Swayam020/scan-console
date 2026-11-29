@@ -260,7 +260,7 @@ export function createFeed({ snapshot }) {
   function stepWords() {
     const p = snap.progress || {};
     if (p.step_over === true) return 'this step is taking longer than estimated';
-    if (Number.isFinite(p.step_pct)) return `this step about ${p.step_pct} % (estimate)`;
+    if (Number.isFinite(p.step_pct)) return p.step_pct === 0 ? 'this step has just started' : `this step about ${p.step_pct}% (estimate)`;   // one spelling (Live's 4%), never "about 0 %"
     return '';
   }
   // Swap in a newer snapshot of the same run (the live poll) and tell the pages what changed, as the events they already

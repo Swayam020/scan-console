@@ -88,8 +88,11 @@ def test_k4_focus_goes_to_the_heading_and_never_to_a_call_button():
 
 def test_k4_escape_is_cancel_and_no_key_fires_a_call():
     code = _code(PAGE.read_text())
-    assert code.count('<a class="btn ghost" href="#/dashboard" data-sc-cancel>Cancel</a>') == 2
-    assert 'href="#/dashboard">Cancel</a>' not in code             # every Cancel of an authorise screen has the marker
+    # #34: Cancel is a button that drops the proposal on the server (cancel(), one POST), then leaves for Live; review S1: the
+    # pick-a-network screen has one too (ask, cover, choose)
+    assert code.count('<button type="button" class="btn ghost" data-sc-cancel>Cancel</button>') == 3
+    assert '<button type="button" class="btn ghost" data-sc-cancel>Cancel</button>' in _fn(code, "chooseScreen")
+    assert '>Cancel</a>' not in code                                # every Cancel of an authorise screen has the marker
     assert code.count("addEventListener('keydown'") == 1
     on = next(l for l in code.splitlines() if l.startswith("  const onKey = "))
     assert "e.key !== 'Escape'" in on and "e.defaultPrevented" in on

@@ -17,6 +17,11 @@ The route never retries or resends (QSPN-DRAFT-2): one POST is at most one launc
 click field with it is a 400, and an exception from the stop is a 409 `not_stopped` (fail closed).
 One POST is at most one stop; the route never sends a signal of its own.
 
+`action=cancel` (Scan #34, SAFETY) takes only `answer`, the id of the proposal the page showed, and
+hands it to `ScanManager.cancel_answer`, which drops that held `ask` or `choose` and nothing else: 200
+`{cancelled}`; a stale one is the usual 409; any other click field is a 400 and nothing is called.
+It launches, stops and signals nothing.
+
 `GET /api/scan/state` is the page's one poll: the phase (`quickstart_phase`), the held answer as the
 engine wrote it with its id while it is the phase's, the log tail of a call that left no answer, and
 the run (`manager.status`) once there is a run folder to read. Every answer these handlers make,
@@ -47,6 +52,7 @@ NOT_FOUND = "not found"
 NOT_SHOWN = "the engine's answer could not be shown"
 START_FAILED = "the scan could not be started: see the console's log"
 STOP_FIELDS_SENT = "a stop takes only the run it stops"
+CANCEL_FIELDS_SENT = "a cancel takes only the answer it cancels"
 # one fixed sentence per refusal of a stop: plain words, never a path or an exception's text
 STOP_REFUSED = {
     "stale": "that scan is not the one this console is running",
@@ -75,7 +81,8 @@ def scan(request: Request, token: str = Form(default=""), action: str = Form(def
          answer: str = Form(default=""), run: str = Form(default="")):
     """One click. 202 `{run_id}`; 409 `{error: running, site, run_id, detail}` while any scan runs; 409
     `{error: stale, detail}` when the click does not match the held answer; 403 without the token.
-    `action=stop`: `_stop` (202 `{stopped, status}`, 400 `fields`, 409 with the reason)."""
+    `action=stop`: `_stop` (202 `{stopped, status}`, 400 `fields`, 409 with the reason).
+    `action=cancel`: `_cancel` (200 `{cancelled}`, 400 `fields`, 409 stale)."""
     c = console(request)
     if c.readonly:                          # the middleware already refused it: belt and braces
         raise HTTPException(status_code=404, detail=NOT_FOUND, headers=NO_STORE)
@@ -87,6 +94,8 @@ def scan(request: Request, token: str = Form(default=""), action: str = Form(def
         raise HTTPException(status_code=503, detail=NO_MANAGER, headers=NO_STORE)
     if action == "stop":
         return _stop(c, run, ack=ack, cidr=cidr, site=site, answer=answer)
+    if action == "cancel":
+        return _cancel(c, answer, ack=ack, cidr=cidr, site=site, run=run)
     try:
         run_id = c.manager.start_quickstart(action, ack=ack or None, cidr=cidr or None,
                                             site=site or None, answer=answer or None)
@@ -106,6 +115,18 @@ def scan(request: Request, token: str = Form(default=""), action: str = Form(def
         LOG.error("quickstart call could not be started: %s", exc)
         return _answer(500, {"error": "failed", "detail": START_FAILED})
     return _answer(202, {"run_id": run_id})
+
+
+def _cancel(c: Console, answer: str, **others: str) -> Response:
+    """The Cancel on a proposal (#34): `answer` handed to `cancel_answer` verbatim. Any other click
+    field is a 400 and nothing is called; a stale one is the 409 every stale click gets."""
+    if any(others.values()):
+        return _answer(400, {"error": "fields", "detail": CANCEL_FIELDS_SENT})
+    try:
+        c.manager.cancel_answer(answer or None)
+    except StaleAnswer as exc:
+        return _answer(409, {"error": "stale", "detail": str(exc)})
+    return _answer(200, {"cancelled": answer})
 
 
 def _stop(c: Console, run: str, **others: str) -> Response:

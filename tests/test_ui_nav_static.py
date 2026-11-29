@@ -544,10 +544,15 @@ def test_safety_next162_c_the_scan_button_ships_off_and_only_its_first_good_read
     scan page fails to load, the frame frees it only to say so (its toast), never to start a scan."""
     shell = (REPO / "app/templates/ui.html").read_text()
     assert shell.count('id="scan-btn"') == 1 and '<button class="btn primary" id="scan-btn" disabled>' in shell
+    # ui-1 item 1 (with page.js's TOP_WORD and paint() at wiring, one commit: ui-1 review f280e668 MUST-1): the shipped word is
+    # "Checking…", never the start word on a button that cannot start yet
+    assert '<path d="m20 20-3.5-3.5"/></svg>Checking…</button>{% else %}' in shell and "Scan this network</button>" not in shell
     page = (REPO / "app/static_analyst/scan/page.js").read_text()
     wire = page[page.index("export function wireButton(btn, ctx) {"):page.index("\n}\n", page.index("export function wireButton(btn, ctx) {"))]
     assert "  btn.disabled = true;" in wire
-    assert "  topBtn.disabled = !ready || pending || running || failed || stopping;" in page
+    assert "  topBtn.disabled = !ready || pending || running || starting || lastAsk || failed || stopping;" in page
+    assert "const TOP_WORD = 'Scan this network';" in page and "topWord" not in page
+    assert wire.index("btn.addEventListener('click', onTopClick);") < wire.index("  paint();") < wire.index("  readButton();")
     frame = FRAME.read_text()
     assert ("    scan.disabled = false; scan.addEventListener('click', () => toast('<b>The scan page could not be loaded.</b> "
             "Reload to try again.')); }") in frame

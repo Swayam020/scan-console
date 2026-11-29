@@ -147,7 +147,8 @@ BUILDERS = ("callBtn", "scanningCard", "ownRunLine", "runCard", "stopFailedScree
             "noAnswerScreen", "refusedScreen", "chooseScreen", "askScreen", "coverScreen", "coverCard", "ranScreen",
             "banners", "agreement", "lineRow", "confirmBar", "gridPanel", "countLine",
             "ownRunScreen", "liveHref", "firstRunScreen", "gridFacts", "byHand",        # B1 (27 Nov): the carbon look's builders
-            "notStartedScreen")                                                  # NEXT 172 (2)
+            "notStartedScreen",                                                  # NEXT 172 (2)
+            "launchingScreen")                                                   # A1 (#32)
 SAFE_CALLS = ("esc",) + BUILDERS
 
 
@@ -279,7 +280,7 @@ def test_scan_card_only_for_outside_runs():
     # running screen (runCard(st, true)): this console's own run is ownRunScreen, any other run the same Scanning card
     assert "st && st.here === true && st.site ? (page ? ownRunScreen(st) : ownRunLine(st)) : scanningCard(st)" in _function_body(page, "runCard")
     assert "ph === 'running' ? runCard(st, true)" in _function_body(page, "screenHTML")
-    assert "st.run.state === 'running' ? runCard(st, true)" in _function_body(page, "ranScreen")
+    assert "if (st.run.state === 'running') return runCard(st, true);" in _function_body(page, "ranScreen")
     assert "export function runCard(st, page = false)" in page and "export function scanningCard(st)" in page
     screen = _function_body(page, "ownRunScreen")
     assert "/runs/" not in screen and "callBtn" not in screen and "data-call" not in screen and "<button" not in screen
@@ -295,7 +296,9 @@ def test_the_outside_card_says_the_step_and_its_estimate():
     assert "if (run.step != null && run.steps != null) parts.push('step ' + run.step + ' of ' + run.steps);" in words
     assert "if (run.step_name != null) parts.push(String(run.step_name));" in words
     assert "if (run.step_over === true) parts.push('this step is taking longer than estimated');" in words
-    assert "else if (run.step_pct != null) parts.push('this step about ' + run.step_pct + ' % (estimate)');" in words
+    # one spelling (Live's "4%"), never "about 0 %" (demo walk B10)
+    assert "else if (run.step_pct != null) parts.push(Number(run.step_pct) === 0 ? 'this step has just started' : 'this step about ' + run.step_pct + '% (estimate)');" in words
+    assert "' %" not in words
     assert "return parts.join(', ');" in words and "`" not in words
 
 
@@ -338,15 +341,24 @@ def test_call_buttons_go_through_one_send():
     assert not re.search(r"\b(setTimeout|setInterval|for|while|do)\b", send), "no timer or loop around the POST"
     # P3-ANSWER-BIND-25N, B-1: only the clicks that answer the held answer carry its id; never `start`
     assert "if (ANSWER_BOUND.includes(fields.action)) body.set('answer', String(shownId ?? ''));" in send
-    assert "const ANSWER_BOUND = ['confirm', 'choose', 'use_site', 'new_site'];" in page
+    assert "const ANSWER_BOUND = ['confirm', 'choose', 'use_site', 'new_site', 'cancel'];" in page   # cancel: #34
     dis = _function_body(page, "disableCalls")
     assert "document.querySelectorAll('[data-call]').forEach((b) => { b.disabled = true; });" in dis and "topBtn.disabled = true" in dis
-    # send is only ever called from the two click handlers, never passed on, never from render or a timer
+    # send is only ever called from the click handlers (and #34's cancel(), itself called only by onClick on a Cancel button), never
+    # passed on, never from render or a timer
     calls = [m.start() for m in re.finditer(r"(?<![\w.])send\s*\(", page) if not page[max(0, m.start() - 15):m.start()].endswith("function ")]
-    assert len(calls) == 2
-    for name in ("onClick", "onTopClick"):
+    assert len(calls) == 3
+    for name in ("onClick", "onTopClick", "cancel"):
         body = _function_body(page, name)
         assert len(re.findall(r"(?<![\w.])send\(", body)) == 1, name
+    assert "send({ action: 'cancel' })" in _function_body(page, "cancel") and "location.hash = '#/dashboard';" in _function_body(page, "cancel")
+    assert len(re.findall(r"(?<![\w.])cancel\(\)", page.replace("async function cancel()", ""))) == 1 and "if (x) { if (!x.disabled) cancel(); return; }" in _function_body(page, "onClick")
+    # review M-a (a8ac94c2): only a 2xx cancel leaves for Live; anything else stays and shows the true state (S2)
+    cb = _function_body(page, "cancel")
+    assert ("if (r && typeof r === 'object' && r.status >= 200 && r.status < 300) { location.hash = '#/dashboard'; return; }\n  afterCall(r, 'cancel');" in cb)
+    assert cb.count("location.hash = '#/dashboard'") == 1
+    # review S-a: Cancel is off with every call button while a call is out, so a stale cancel never follows a taken Confirm
+    assert "document.querySelectorAll('[data-sc-cancel]').forEach((b) => { b.disabled = true; });" in dis
     assert not re.search(r"(?<![\w.])send\b(?!\s*\()", page.replace("async function send(", "")), "send passed as a value"
     assert "host.addEventListener('click', onClick)" in page and "btn.addEventListener('click', onTopClick)" in page
     for name in BUILDERS + ("draw", "refresh", "publish", "readButton", "mount"):
@@ -393,8 +405,10 @@ def test_the_page_exports_and_polls_as_the_brief_says():
     rb = _function_body(page, "readButton")
     assert "const ms = !ok ? 5000 : lastFailed || stopHeld() || justLoaded() ? 2000 : lastPhase === 'starting' || lastPhase === 'running' ? 10000 : 0;" in rb
     assert "if (my !== btnSeq || page) return;" in rb and "if (ms) btnTimer = setTimeout(readButton, ms);" in rb
-    assert "topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping ? holdWord() : running ? 'Scan running' : topWord" in page   # r3
-    assert "topBtn.disabled = !ready || pending || running || failed || stopping;" in page   # B1 r2: never enabled over a stop
+    # r3; ui-1 item 1: "Checking…" until the first read, the start word a constant; A1 / B7: off while starting or a proposal is open
+    assert ("topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping || !ready ? holdWord() : running ? 'Scan running'\n"
+            "    : starting ? (launched || lastSt?.here !== true || lastSt?.kind !== 'quickstart' ? 'Starting…' : 'Checking…') : lastAsk ? 'Waiting for your OK' : TOP_WORD;") in page
+    assert "topBtn.disabled = !ready || pending || running || starting || lastAsk || failed || stopping;" in page   # B1 r2: never enabled over a stop
     assert "const STEPS = ['Check network', 'Confirm', 'Scanning'];" in page
     for words in ("Nothing was scanned", "The scan command stopped before answering", "This screen is out of date: ask again",
                   "Check again", "Open the report", "/ui?site=${esc(encodeURIComponent(a.site ?? ''))}",
@@ -541,7 +555,7 @@ def test_a_scan_starting_outside_this_console_is_not_called_this_machines_check(
     assert "st && st.here === true" in starting
     assert "Checking this machine&#39;s network" in starting or "Checking this machine's network" in starting
     assert "A scan is starting outside this console" in starting
-    assert "ph === 'starting' ? startingScreen(st)" in _function_body(page, "screenHTML")
+    assert "ph === 'starting' ? (launched && st?.here === true ? launchingScreen(true) : startingScreen(st))" in _function_body(page, "screenHTML")
 
 
 def test_a_failed_stop_shows_its_sentence_and_no_start():
@@ -556,7 +570,8 @@ def test_a_failed_stop_shows_its_sentence_and_no_start():
     code = re.sub(r"(^|\s)//[^\n]*", r"\1", screen)
     stmts = [x.strip() for x in code.split("\n") if x.strip()]
     assert stmts[1] == "if (st?.stop_failed === true || domFailed()) return stopFailedScreen(st || {});"
-    assert stmts[2] == "if (ph !== 'running' && ph !== 'starting' && stopHeld()) return stoppingScreen(holdWord());"
+    # A1: the run-ended hold after an authorised start says so (launchingScreen(false), no button either), every other hold as before
+    assert stmts[2] == "if (ph !== 'running' && ph !== 'starting' && stopHeld()) return launchHold(st) ? launchingScreen(false) : stoppingScreen(holdWord());"
     assert stmts[3].startswith("return ph === 'running' ? runCard(st, true)")
     failed = _function_body(page, "stopFailedScreen")
     assert "${esc(st.stop_note || 'The scan did not confirm it stopped: stop it by hand')}" in failed

@@ -99,7 +99,7 @@ if (run) {
   const progressText = (p) => {
     if (!p) return "";
     if (p.step_over === true) return "this step is taking longer than estimated";
-    if (p.step_pct !== null && p.step_pct !== undefined) return `this step about ${p.step_pct} % (estimate)`;
+    if (p.step_pct !== null && p.step_pct !== undefined) return p.step_pct === 0 ? "this step has just started" : `this step about ${p.step_pct}% (estimate)`;   // one spelling, never "about 0 %"
     return "";
   };
   const patch = (row, stage) => {

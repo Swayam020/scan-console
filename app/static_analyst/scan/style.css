@@ -82,7 +82,7 @@
 .sc-list .panel-b { display: flex; flex-direction: column; flex: 1; }
 .sc-list { display: flex; flex-direction: column; }
 .sc-rows { display: flex; flex-direction: column; font-size: var(--fs-sm); }
-.sc-row { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: var(--s3); padding: 6px 0; border-top: 1px solid var(--d3-carbon-rule2); }
+.sc-row { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: var(--s3); padding: 5px 0; border-top: 1px solid var(--d3-carbon-rule2); }
 .sc-row:first-child { border-top: 0; }
 .sc-row.sc-top { grid-template-columns: minmax(0, 1fr); font-weight: 650; padding: 0 0 8px; color: var(--ink); }
 .sc-row.sc-nokey { grid-template-columns: minmax(0, 1fr); }
@@ -92,6 +92,20 @@
 .sc-row.sc-code .sc-k { font-size: var(--fs-sm); }
 .sc-row.sc-code .mono { font-size: 1rem; letter-spacing: .06em; color: var(--d3-lime); }
 .sc-row.sc-code small { display: block; font-size: var(--fs-xs); color: var(--faint); margin-top: 3px; }
+/* D-24a: the intensity row in plain words, the engine's own line under it for analysts */
+.sc-row.sc-speed details { font-size: var(--fs-xs); color: var(--faint); margin-top: 2px; }
+.sc-row.sc-speed summary { cursor: pointer; width: max-content; }
+.sc-row.sc-speed details .mono { display: block; overflow-wrap: anywhere; margin-top: 2px; }
+/* the fold (demo walk B8): on a short wide screen (1440x900) the authorise button and Cancel sit fully on screen, never cut at
+   the fold: the confirm screen's rows, heading and agree box are set closer there (never sticky, spec §6 change 2) */
+@media (min-width: 1181px) and (max-height: 960px) {
+  .sc-page:has(.sc-confirm) { gap: 14px; padding-top: 14px; }
+  .sc-confirm .panel-h { padding-top: 14px; }
+  .sc-confirm .panel-b { padding-bottom: 14px; }
+  .sc-confirm .sc-row { padding: 4px 0; }
+  .sc-confirm .sc-row.sc-code { padding-top: 6px; }
+  .sc-confirm .sc-agree { padding: 10px 14px; gap: 6px; }
+}
 .sc-note { font-size: var(--fs-xs); color: var(--faint); padding: 0 0 6px 144px; margin-top: -4px; }
 @media (max-width: 640px) { .sc-row { grid-template-columns: minmax(0, 1fr); gap: 2px; } .sc-note { padding-left: 0; } }
 
@@ -284,7 +298,7 @@
 .sc-page .sc-first.sc-hz .sc-first-main { display: flex; flex-direction: column; align-items: center; text-align: center; }
 .sc-page .sc-first.sc-hz .sc-kicker { color: var(--d3-live); letter-spacing: .08em; }
 .sc-page .sc-first.sc-hz .sc-hero { max-width: 860px; text-shadow: 0 2px 30px color-mix(in srgb, var(--d3-carbon) 70%, transparent); }
-.sc-page .sc-first.sc-hz .sc-lede { max-width: 620px; font-size: 1.125rem; line-height: 1.5; }
+.sc-page .sc-first.sc-hz .sc-lede { max-width: 620px; font-size: 1.125rem; line-height: 1.5; margin-top: 26px; }   /* #37: room under the big heading */
 .sc-page .sc-first.sc-hz .sc-actions { margin: 26px 0 4px; }
 .sc-page .sc-first.sc-hz .btn.primary { min-height: 0; }
 .sc-page .sc-first.sc-hz .sc-flow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; width: 100%; margin: 30px 0 0; text-align: left; }
