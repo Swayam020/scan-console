@@ -45,7 +45,7 @@ def test_item9_nothing_found_carries_the_qualifier_on_the_map_and_the_light():
     assert f": r.level === 'none' ? 'Nothing found {QUAL}' :" in scene        # the light's tooltip and spoken line (ui-1's OK, 29 Nov)
     assert "'Nothing found'" not in scene and ">Nothing found</span>'" not in page   # no bare final word left
     css = (MAP.parent / "map.css").read_text()
-    assert ".mp-legend .mp-q { display: block; font-weight: 400; }" in css
+    assert ".mp-legend .mp-q { display: block; font-weight: 400; padding-left: 18px; }" in css
 
 
 def _head_and_stub():
@@ -65,10 +65,12 @@ def test_items10_and_12_the_end_words_say_how_many_devices_were_checked():
 const fmt = (n) => String(n), esc = (s) => s, LEVEL_WORD = {{ critical: 'critical', high: 'high', medium: 'medium', low: 'low' }}, out = {{}};
 const M = {{ pl: (n, a, b) => (n === 1 ? a : b), matchingRan: () => true, capFirst: (s) => s, uncheckedWhy: () => 'why', ON_LAN: false }};
 const ctx = {{ stopFailed: () => false, stopping: () => false }}, checkingSlot = () => false;
-for (const [name, [nAll, nChecked]] of Object.entries({{ 'all checked': [5, 5], 'one checked': [3, 1], 'some left alone': [22, 5], 'none checked': [4, 0] }})) {{
-  const isLive = false, halting = false, unconfirmed = false, checking = false, noDevs = false, found = 'x', showStub = true;
-  const by = {{ critical: 0, high: 0, medium: 0, low: 0 }}, s = {{ phase: {{ live: false }} }};
-  const all = Array.from({{ length: nAll }}, (_, k) => ({{ level: 'none', sure: true, lit: k < nChecked, status: k < nChecked ? 'done' : 'fragile' }}));
+// review 0b57c0af NIT 7: a live run with some left alone keeps "yet" (no stub); unlit devices not checked count as not checked
+for (const [name, [nAll, nChecked, live = false, rest = 'fragile']] of Object.entries({{ 'all checked': [5, 5], 'one checked': [3, 1], 'some left alone': [22, 5],
+    'none checked': [4, 0], 'live, some left alone': [22, 5, true], 'unlit, not fragile': [4, 2, false, 'not-checked'] }})) {{
+  const isLive = live, halting = false, unconfirmed = false, checking = false, noDevs = false, found = 'x', showStub = !live;
+  const by = {{ critical: 0, high: 0, medium: 0, low: 0 }}, s = {{ phase: {{ live }} }};
+  const all = Array.from({{ length: nAll }}, (_, k) => ({{ level: 'none', sure: true, lit: k < nChecked, status: k < nChecked ? 'done' : rest }}));
   const checked = all.filter((r) => r.lit && r.status !== 'fragile');
   let stubHtml = null; const hud = {{ stub: 'stub' }}, set = (where, h) => {{ stubHtml = h; }};
   {yet}
@@ -84,5 +86,6 @@ console.log(JSON.stringify(out));"""
         "all checked": ["No device has a known vulnerability or finding.", "<b>No known vulnerabilities matched in this run.</b>"],
         "one checked": ["No known vulnerability or finding on the 1 device checked.", "<b>No known vulnerabilities matched on the 1 device checked.</b>"],
         "some left alone": ["No known vulnerability or finding on the 5 devices checked.", "<b>No known vulnerabilities matched on the 5 devices checked.</b>"],
-        "none checked": ["No device was checked for problems.", "<b>No known vulnerabilities matched: no device was checked for them.</b>"],
+        "none checked": ["No known vulnerability or finding; no device was fully checked.", "<b>No known vulnerabilities matched: every device was left alone, so there was little to match.</b>"],
+        "live, some left alone": ["No problem known yet.", None], "unlit, not fragile": ["No known vulnerability or finding on the 2 devices checked.", "<b>No known vulnerabilities matched on the 2 devices checked.</b>"],
     }, out

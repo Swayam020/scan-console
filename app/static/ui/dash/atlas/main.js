@@ -150,7 +150,7 @@ export function mount(el, feed, ctx) {
     const head = !all.length || noDevs ? `${found}${s.phase.live && !halting && !noDevs ? ' · looking' : ''}.`
       : worst ? `Worst problem: ${LEVEL_WORD[worst]}, on ${fmt(by[worst])} ${M.pl(by[worst], 'device', 'devices')}${worstUnsure ? ` (${fmt(worstUnsure)} not confirmed)` : ''}${yet ? ' so far' : ''}.`
         : (yet ? 'No problem known yet.' : checked.length === all.length ? 'No device has a known vulnerability or finding.'   // b9 honesty 10: never over devices not checked
-          : checked.length ? `No known vulnerability or finding on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked.` : 'No device was checked for problems.');
+          : checked.length ? `No known vulnerability or finding on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked.` : 'No known vulnerability or finding; no device was fully checked.');
     const num = (n, label, note) => `<div><b>${fmt(n)}</b><span>${label}</span>${note ? `<small>${note}</small>` : ''}</div>`;
     const nums = all.length && !noDevs ? `<div class="at-nums">${num(checked.length, yet ? 'checked so far' : 'checked', nWait ? `${fmt(nWait)} still being checked` : nUnchecked ? `${fmt(nUnchecked)} not checked` : '')}${num(withProblem.length, 'with a problem', split)}${num(nFrag, 'left alone', `fragile, not probed${fragFinding ? ` · ${fmt(fragFinding)} with a finding` : ''}`)}</div>` : '';
     hud.key.hidden = !all.length && !isLive;                  // nothing drawn after the run: the sub line and the scene say why
@@ -162,7 +162,7 @@ export function mount(el, feed, ctx) {
     // SAFETY T07b (T07 MUST-1): while the stop is not confirmed, no "ended" clause and no run-again half under the red alarm
     // NEXT 162 (bundle read): nor while a Stop is out or before the first slot read (the run's own state may be a failed stop's)
     if (showStub) set(hud.stub, M.matchingRan(s) ? (checked.length === all.length ? '<b>No known vulnerabilities matched in this run.</b>'   // b9 honesty 12: as the headline
-      : checked.length ? `<b>No known vulnerabilities matched on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked.</b>` : '<b>No known vulnerabilities matched: no device was checked for them.</b>') : ctx.stopFailed?.() || ctx.stopping?.() || checkingSlot() ? '<b>Not checked for known vulnerabilities.</b>'
+      : checked.length ? `<b>No known vulnerabilities matched on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked.</b>` : '<b>No known vulnerabilities matched: every device was left alone, so there was little to match.</b>') : ctx.stopFailed?.() || ctx.stopping?.() || checkingSlot() ? '<b>Not checked for known vulnerabilities.</b>'
       : `<b>Not checked for known vulnerabilities.</b> ${esc(M.capFirst(M.uncheckedWhy(s)))}.${M.ON_LAN ? '' : ' Run a full scan to see them.'}`);
   }
   function stepStrip() {
