@@ -209,7 +209,7 @@ export function mount(host, feed, ctx) {
     const s = sites.find((x) => x.site === ctx.site), runs = s ? finished(s) : [];
     const row = (label, n, sub, trend = '') => `<div class="hm-row"><div><b>${label}</b><small>${sub}</small></div><span class="hm-n${n == null ? ' hm-nc' : ''}">${n == null ? '—' : fmt(n)}</span><span class="hm-trend">${trend}</span></div>`;
     return row('Devices', t.devices, t.devices == null ? nc : t.ports == null ? `open ports: ${nc}` : `${fmt(t.ports)} open ${pl(t.ports, 'port', 'ports')}`)
-      + row('Vulnerability matches', ran ? t.matches : null, ran ? `confirmed or likely · ${fmt(t.unique)} different ${pl(t.unique, 'CVE', 'CVEs')}` : nc, ran && runs.length > 1 ? spark(ctx.site, runs) : '')   // a trend needs two finished scans
+      + row('Vulnerability matches', ran ? t.matches : null, ran ? `${allNc(t) ? 'likely, none confirmed yet' : 'confirmed or likely'} · ${fmt(t.unique)} different ${pl(t.unique, 'CVE', 'CVEs')}` : nc, ran && runs.length > 1 ? spark(ctx.site, runs) : '')   // a trend needs two finished scans
       + row('Known-exploited', ran ? t.kev : null, ran ? 'on the CISA KEV list' : nc)
       + row('Not confirmed', ran ? t.notConfirmed : null, ran ? 'of these matches: from the version a service shows' : nc);
   }
@@ -227,10 +227,10 @@ export function mount(host, feed, ctx) {
     return `<section class="hm-card" data-site="${esc(s.site)}"><div class="hm-card-h"><h3>${name}</h3>${bar}<span class="hm-devs">${num(t.devices)} ${pl(t.devices, 'device', 'devices')}</span></div>
       <div class="hm-nums">
         <div>${worst(snap)}<small>worst level</small></div>
-        <div>${ok ? num(t.matches) : '<b class="hm-nc">—</b>'}<small>confirmed or likely${levels ? `<br>${esc(levels)}` : ok ? '' : '<br>not checked in this scan'}</small></div>
+        <div>${ok ? num(t.matches) : '<b class="hm-nc">—</b>'}<small>${ok && allNc(t) ? 'likely' : 'confirmed or likely'}${levels ? `<br>${esc(levels)}` : ok ? '' : '<br>not checked in this scan'}</small></div>
         <div>${ok ? `<b class="${Number(t.kev) > 0 ? 'hm-kev' : ''}">${fmt(t.kev)}</b>` : '<b class="hm-nc">—</b>'}<small>known-exploited (CISA KEV)</small></div>
       </div>
-      <div class="hm-card-f"><span class="quiet">${snap.scope.length ? `${esc(snap.scope.join(' · '))} · ` : ''}${held(s, latest) ? 'Latest scan' : 'Latest finished scan'} ${esc(fmtTime(run.started))}${endOf(s, latest, run.state) ? ` · <b class="hm-end">${esc(endOf(s, latest, run.state))}</b>` : ''}${ok && t.notConfirmed ? (t.notConfirmed >= t.matches ? ' · none confirmed' : ` · ${fmt(t.notConfirmed)} of the ${fmt(t.matches)} not confirmed`) : ''}</span>
+      <div class="hm-card-f"><span class="quiet">${snap.scope.length ? `${esc(snap.scope.join(' · '))} · ` : ''}${held(s, latest) || run.state !== 'done' ? 'Latest scan' : 'Latest finished scan'} ${esc(fmtTime(run.started))}${endOf(s, latest, run.state) ? ` · <b class="hm-end">${esc(endOf(s, latest, run.state))}</b>` : ''}${ok && t.notConfirmed ? (t.notConfirmed >= t.matches ? ' · none confirmed' : ` · ${fmt(t.notConfirmed)} of the ${fmt(t.matches)} not confirmed`) : ''}</span>
         <span class="hm-trend">${runs.length > 1 ? spark(s.site, runs) : ''}</span><a class="hm-go" href="${runHref(s.site, latest.id)}">Open its dashboard</a></div></section>`;
   }
   // SAFETY demo walk A5: the run a site's strip is about: its listed live run, or, while a Stop is out (stopping, or not confirmed),
@@ -267,7 +267,9 @@ export function mount(host, feed, ctx) {
     const s = sites.find((x) => x.site === ctx.site), runs = s ? finished(s) : [], lastRun = runs[0], snap = lastRun ? snapOf(s.site, lastRun.id) : null, live = s ? stripOf(s) : null;
     const sr = snap ? snap.state.run || {} : {}, t = snap && sr.finished ? took(sr.started, sr.finished) : '';
     const mine = held(s, lastRun);   // T08b r5: the site's newest run, whatever its state, while a Stop is out
-    return `<dl class="hm-dl"><dt>${mine ? 'Last scan' : 'Last finished'}</dt><dd>${snap ? `${esc(fmtTime(sr.started))}${t && !mine ? ` · took ${esc(t)}` : ''}${endOf(s, lastRun, sr.state) ? ` · <b class="hm-end">${esc(endOf(s, lastRun, sr.state))}</b>` : ''}` : lastRun ? 'Reading…' : 'None yet'}</dd>
+    // ui-3 29 Nov (review ed0344c2 NIT 2): "finished" only for a run that ended done; a stopped/partial run's end word follows its time
+    const st = snap ? sr.state : lastRun?.state, notDone = Boolean(st) && st !== 'done';
+    return `<dl class="hm-dl"><dt>${mine || notDone ? 'Last scan' : 'Last finished'}</dt><dd>${snap ? `${esc(fmtTime(sr.started))}${t && !mine ? ` · took ${esc(t)}` : ''}${endOf(s, lastRun, sr.state) ? ` · <b class="hm-end">${esc(endOf(s, lastRun, sr.state))}</b>` : ''}` : lastRun ? 'Reading…' : 'None yet'}</dd>
       <dt>Running now</dt><dd>${live ? `${live.stop ? `<b class="hm-end">${esc(live.stop)}</b> · started` : 'Started'} ${esc(fmtTime(live.run.started))}` : nowHeld(s) ? `<b class="hm-end">${esc(nowHeld(s))}</b>` : 'Nothing'}</dd>
       <dt>Next</dt><dd class="steel">Not scheduled: scheduled scans are not set up yet</dd></dl>`;
   }
