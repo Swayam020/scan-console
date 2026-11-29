@@ -234,7 +234,7 @@ def _summary_points(findings: list[dict], kpis: dict, siem_configured: bool = Tr
     sev = kpis["findings_by_severity"]
     points.append(f"{sev['medium']} medium, {sev['low']} low, {sev['info']} info findings")
     if kpis.get("scope_note"):
-        points.append(f"These counts leave out what was not probed: {kpis['scope_note']}")
+        points.append(f"These counts leave out what was not probed. {kpis['scope_note']}")
     if not siem_configured:
         points.append("No SIEM is configured for this site")
         return points

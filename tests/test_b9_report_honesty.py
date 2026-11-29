@@ -51,7 +51,7 @@ def test_1_the_finding_tiles_say_how_many_devices_were_probed(page):
 
 def test_2_the_summary_points_say_what_the_counts_cover(page):
     s1 = _text(section(page, "Executive summary"))
-    assert f"These counts leave out what was not probed: {SCOPE_NOTE}" in s1
+    assert f"These counts leave out what was not probed. {SCOPE_NOTE}" in s1
 
 
 def test_3_the_cve_tiers_say_they_cover_the_probed_devices_only(tmp_path, site):  # noqa: F811
@@ -99,6 +99,7 @@ def test_4_the_changes_page_never_says_closed():
     js = re.sub(r"(^|\s)//[^\n]*", r"\1", (UI / "pages" / "changes.js").read_text())
     assert not re.search(r"(?<![.\w])closed\b|\bClosed\b", js)            # c.closed is the diff's own data key
     assert "<b>No longer seen open</b>" in js and "no longer seen open" in js
+    assert "newly opened" not in js and "ports opened" not in js                 # review 141aa470 M3 NIT
 
 
 def test_5_discovery_reached_every_host_that_answered():
@@ -129,6 +130,12 @@ def test_7_a_done_stage_that_reached_no_host_says_so(tmp_path, site):  # noqa: F
     assert "no TLS service offered a legacy protocol" not in body
     assert "No host to check: no host reached the SMB step; 1 fragile device was left alone." in body
     assert "No host to check: no host reached the TLS step; 1 fragile device was left alone." in body
+    # review 141aa470 C1: the web appendix too
+    stages2 = {**stages, "web": StageState(state="done", counts={"urls": 0})}
+    noweb = trc.run_files({"inventory.json": [{**d, "web": []} for d in trc.DEVICES]})
+    body2 = _text(render_html(build_context(plant(tmp_path / "w", stages=stages2, artefacts=noweb), site, NOW)))
+    assert "no web template matched any device" not in body2
+    assert "No host to check: no host reached the web step; 1 fragile device was left alone." in body2
 
 
 def test_7_the_console_coverage_line_never_lists_a_stage_that_reached_no_host_as_checked():

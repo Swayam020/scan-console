@@ -559,7 +559,7 @@ run.json, so the build each tool ran as is not available here.</p>
 {% endfor %}</tbody>
 </table>
 {% else %}
-<p class="empty">Nothing was found: no web template matched any device.</p>
+<p class="empty">{% if "web" in no_host_stages %}No host to check: no host reached the web step{{ fragile_aside }}.{% else %}Nothing was found: no web template matched any device.{% endif %}</p>
 {% endif %}
 
 <h2{% if appendix_smb.rows %} class="pb"{% endif %}>Appendix D — SMB fingerprint</h2>

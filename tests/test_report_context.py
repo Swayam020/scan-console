@@ -343,7 +343,7 @@ def test_the_summary_lists_worst_findings_then_coverage_then_alerts(tmp_path, si
         "SMB signing not required: 1 device(s) (FILE01)",
         "No Wazuh agent: 2 device(s) (CAM01, ADMIN)",
         "0 medium, 0 low, 1 info findings",
-        "These counts leave out what was not probed: 1 of 3 devices is fragile: left alone, port-listed only, never probed for versions, SMB, web, TLS or SSH",   # B9 items 1-3
+        "These counts leave out what was not probed. 1 of 3 devices is fragile: left alone, port-listed only, never probed for versions, SMB, web, TLS or SSH",   # B9 items 1-3
         "1 of 3 devices run an active SIEM agent",
         "The SIEM raised 7 alert(s) about the scan"]
 
@@ -423,7 +423,7 @@ def test_the_summary_of_a_site_with_no_siem_says_that_instead_of_naming_a_siem(t
         "SMB signing not required: 1 device(s) (FILE01)",
         "No Wazuh agent: 2 device(s) (CAM01, ADMIN)",
         "0 medium, 0 low, 1 info findings",
-        "These counts leave out what was not probed: 1 of 3 devices is fragile: left alone, port-listed only, never probed for versions, SMB, web, TLS or SSH",   # B9 items 1-3
+        "These counts leave out what was not probed. 1 of 3 devices is fragile: left alone, port-listed only, never probed for versions, SMB, web, TLS or SSH",   # B9 items 1-3
         "No SIEM is configured for this site"]
     assert not [p for p in points if "SIEM agent" in p or "SIEM alerts" in p], points
     assert build_ctx(tmp_path / "run-siem-summary", site)["summary_points"][-2:] == [

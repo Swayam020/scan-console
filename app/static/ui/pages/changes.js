@@ -81,7 +81,7 @@ export function mount(host, feed, ctx) {
       const endOf = (r) => (perRun(ctx) || !slotRead(ctx) ? '' : `${END[r.state]} `);
       const skipLine = skipped.length ? ` ${skipped.map((r) => `The ${endOf(r)}${shortDay(r.id)} scan`).join(', ')} ${skipped.length === 1 ? 'is' : 'are'} not used as the baseline.` : '';
       // the headline: the comparison's own counts, the first phrase highlighted
-      const parts = [[nw.length, (n) => `${numWord(n)} new ${n === 1 ? 'device' : 'devices'}`], [opened, (n) => `${numWord(n).toLowerCase()} newly opened ${n === 1 ? 'port' : 'ports'}`],
+      const parts = [[nw.length, (n) => `${numWord(n)} new ${n === 1 ? 'device' : 'devices'}`], [opened, (n) => `${numWord(n).toLowerCase()} ${n === 1 ? 'port' : 'ports'} newly seen open`],
         [gone.length, (n) => `${numWord(n).toLowerCase()} ${n === 1 ? 'device' : 'devices'} no longer found`], [gonePorts, (n) => `${numWord(n).toLowerCase()} ${n === 1 ? 'port' : 'ports'} no longer seen open`]].filter(([n]) => n > 0).map(([n, f]) => f(n));
       const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
       const h1 = !total ? `Nothing changed since ${esc(prevDay)}.` : `<span class="hl">${esc(cap(parts[0]))}</span>${parts[1] ? ` and ${esc(parts[1])}` : ''} since ${esc(prevDay)}.`;
@@ -107,7 +107,7 @@ export function mount(host, feed, ctx) {
           <div class="ch-key"><span><i class="kept"></i>On both scans</span><span><i class="new"></i>New</span><span><i class="gone"></i>No longer found</span></div>
           <p class="quiet small">Counts cover your own networks only, not the internet-facing scan. The devices in the previous scan are worked out from this comparison.</p>
           <div class="ch-tiles"><div><b>${nw.length}</b><span>${nw.length === 1 ? 'device' : 'devices'} new</span></div><div><b>${gone.length}</b><span>no longer found</span></div>
-            <div><b>${opened}</b><span>ports opened · on ${plural(openDevs, 'device', 'devices')}</span></div><div><b>${gonePorts}</b><span>ports no longer seen open · on ${plural(shutDevs, 'device', 'devices')}</span></div></div>
+            <div><b>${opened}</b><span>ports newly seen open · on ${plural(openDevs, 'device', 'devices')}</span></div><div><b>${gonePorts}</b><span>ports no longer seen open · on ${plural(shutDevs, 'device', 'devices')}</span></div></div>
           <div class="ch-kv"><div class="ch-kv-h"><b>Known vulnerabilities</b><a href="#/history">Compare any two scans in History</a></div>
             <p class="quiet">New and no-longer-found matches are counted in History's compare, the way History counts them: "no longer found" only on a device the later scan saw again and checked in full, never called fixed.</p></div>
           ${alertPanel}</aside></div>`;
