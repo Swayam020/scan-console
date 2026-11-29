@@ -1652,3 +1652,25 @@ def test_an_unflocked_watcher_rechecks_the_marker_after_the_read(harness, stubs,
     assert ans["run_id"] == run_id and ans["object"] is None
     assert ans["log_tail"] == manager_module.CALL_TAKEN
     assert marker.read_text().strip() == str(other.pid)    # left: never settled without the flock
+
+
+def test_the_fake_run_lists_every_stage_a_real_run_plans(qs, runs_root):
+    """Swayam's test 29 Nov 16:03 ('only two stages'): a real run lists every planned stage in run.json from its first save
+    (scanengine/cli.py: the selected scan stages, then vulns, analyse and the post stages, each queued); the kit's fake had two.
+    It now plans the real twelve in the engine's order: the first running, the rest queued; a stop leaves none queued."""
+    from scanengine import pipeline
+    real = [*pipeline.STAGE_ORDER, "vulns", "analyse", *pipeline.POST_STAGES]
+    m = qs.build().manager
+    ask = call(m)
+    site, token = ask["site"], ask["object"]["screen"]["token"]
+    run_id = m.start_quickstart("confirm", ack=token, answer=ask["run_id"])
+    run_dir = runs_root / site / run_id
+    wait_run(run_dir)
+    stages = json.loads((run_dir / "run.json").read_text())["stages"]
+    assert list(stages) == real and len(real) == 12
+    assert [s["state"] for s in stages.values()] == ["running"] + ["queued"] * 11
+    assert m.stop(site, run_id) is True
+    assert answered(m)["object"]["status"] == "ran"
+    after = json.loads((run_dir / "run.json").read_text())["stages"]
+    assert after["discover"]["state"] == "stopped" and after["discover"]["reason"] == "interrupted"
+    assert all(s["state"] == "stopped" and s["reason"] == "run stopped before this stage" for k, s in after.items() if k != "discover")
