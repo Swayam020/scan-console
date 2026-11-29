@@ -187,3 +187,20 @@ def test_several_networks_never_overlap_and_pool_names_never_cover_names():
     assert "far = Math.max(far, ...row.map((d) => d.cz + d.rz));" in lay
     un = _body(scene, "function unclash() {", "function twinSVG(")
     assert "e.hidden = took.some((p) =>" in un and "const took = placed.slice();" in un
+
+
+def test_finish_pass_item7_the_view_buttons_are_one_toolbar_with_tips():
+    """Swayam's finish pass item 7 (29 Nov): Overview / Low / Top-down, the zoom and Reset sit in one small toolbar, each with a tip
+    on hover or keyboard focus; the right-hand tips open leftwards so none runs off the screen."""
+    live, css = LIVE.read_text(), (LIVE.parent / "style.css").read_text()
+    i = live.index('<div class="at-tools">'); tools = live[i:live.index("\n      </div>\n", i)]
+    for word in ('data-tip="The whole network at an angle" data-view="overview"', 'data-tip="Lower and turned: closer to the devices" data-view="low"',
+                 'data-tip="Looking down, like a map" data-view="top"', 'data-tip="Zoom in (or Ctrl + scroll)" data-zoom="in"',
+                 'data-tip="Zoom out (or Ctrl + scroll)" data-zoom="out"', 'class="at-reset" data-tip="Back to the starting view" data-view="reset"'):
+        assert word in tools, word
+    assert tools.count('class="at-sep" aria-hidden="true"') == 2
+    assert ".at-tools { display: flex; align-items: center; gap: 4px; padding: 4px; background: var(--d3-night-card);" in css
+    assert ".at-tools [data-tip]::after { content: attr(data-tip);" in css
+    assert ".at-tools [data-tip]:hover::after, .at-tools [data-tip]:focus-visible::after { opacity: 1; transition-delay: .3s; }" in css
+    assert ".at-tools .at-zoom [data-tip]::after, .at-tools .at-reset::after { left: auto; right: -5px; transform: none; }" in css
+    assert ".at-tools .at-chips button:first-child::after { left: -5px; transform: none; }" in css

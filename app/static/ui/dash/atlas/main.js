@@ -40,8 +40,14 @@ export function mount(el, feed, ctx) {
     </section>
     <section class="at-hud at-steps" aria-label="The steps of this scan" hidden><ol></ol></section>
     <div class="at-pov" role="group" aria-label="Point of view" hidden>
-      <div class="at-chips"><button type="button" data-view="overview" aria-pressed="true">Overview</button><button type="button" data-view="low" aria-pressed="false">Low</button><button type="button" data-view="top" aria-pressed="false">Top-down</button><button type="button" data-view="reset">Reset</button></div>
-      <div class="at-zoom"><button type="button" data-zoom="in" aria-label="Zoom in">+</button><button type="button" data-zoom="out" aria-label="Zoom out">−</button></div>
+      <!-- Swayam's finish pass item 7 (29 Nov): the view buttons and the zoom in one small toolbar; each says what it does on hover or focus -->
+      <div class="at-tools">
+        <div class="at-chips"><button type="button" data-tip="The whole network at an angle" data-view="overview" aria-pressed="true">Overview</button><button type="button" data-tip="Lower and turned: closer to the devices" data-view="low" aria-pressed="false">Low</button><button type="button" data-tip="Looking down, like a map" data-view="top" aria-pressed="false">Top-down</button></div>
+        <i class="at-sep" aria-hidden="true"></i>
+        <div class="at-zoom"><button type="button" data-tip="Zoom in (or Ctrl + scroll)" data-zoom="in" aria-label="Zoom in">+</button><button type="button" data-tip="Zoom out (or Ctrl + scroll)" data-zoom="out" aria-label="Zoom out">−</button></div>
+        <i class="at-sep" aria-hidden="true"></i>
+        <button type="button" class="at-reset" data-tip="Back to the starting view" data-view="reset">Reset</button>
+      </div>
       <p class="at-hint" aria-hidden="true"><span class="mouse">drag to turn · Ctrl + scroll to zoom · shift-drag to move</span><span class="touch">drag to turn · pinch to zoom</span></p>
     </div>
     <p class="at-wheel" aria-hidden="true" hidden>Ctrl + scroll to zoom</p>

@@ -91,18 +91,31 @@
 .at-scene.cam { touch-action: pan-y; }                      /* never traps the page's scroll (pen ruling 3, touch too): a sideways drag turns, a pinch zooms */
 .at-pov { position: absolute; z-index: 4; right: 24px; bottom: 244px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
 /* Atlas target (29 Nov): one slim row over the twin, the plane keeps the room; the hint shows while the hand is on the row */
-.at.plane .at-pov { flex-direction: row-reverse; flex-wrap: wrap; justify-content: flex-start; align-items: center; max-width: 300px; }
 .at.plane .at-chips button { padding: 4px 9px; font-size: 11.5px; }
-.at.plane .at-zoom button { width: 28px; height: 28px; }
 .at.plane .at-pov:not(:hover):not(:focus-within) .at-hint { display: none; }
 .at-pov[hidden] { display: none; }
-.at-chips { display: flex; gap: 4px; padding: 4px; background: var(--d3-night-card); border: 1px solid var(--rule); border-radius: 999px; backdrop-filter: blur(6px); }
+.at-chips { display: flex; gap: 2px; }
+/* finish pass item 7 (29 Nov): one small toolbar: the three views | zoom | Reset, a hover/focus tip on each */
+.at-tools { display: flex; align-items: center; gap: 4px; padding: 4px; background: var(--d3-night-card); border: 1px solid var(--rule); border-radius: 999px; backdrop-filter: blur(6px); }
+.at-sep { width: 1px; height: 18px; background: var(--rule); flex: none; }
+.at-reset { padding: 6px 12px; border-radius: 999px; }
+.at-reset:hover { color: var(--ink); }
+.at.plane .at-reset { padding: 4px 9px; font-size: 11.5px; }
+.at-tools [data-tip] { position: relative; }
+.at-tools [data-tip]::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 10px); left: 50%; transform: translateX(-50%); white-space: nowrap;
+  padding: 5px 9px; border-radius: 8px; background: var(--d3-night-card, #11141F); border: 1px solid var(--rule); color: var(--ink); font: 500 12px/1.3 var(--d3-text);
+  opacity: 0; pointer-events: none; transition: opacity .12s; z-index: 6; }
+.at-tools .at-zoom [data-tip]::after, .at-tools .at-reset::after { left: auto; right: -5px; transform: none; }
+.at-tools .at-chips button:first-child::after { left: -5px; transform: none; }   /* the leftmost tip opens rightwards: no spill on a phone */   /* the right-hand ones open leftwards: never off the screen */
+.at-tools [data-tip]:hover::after, .at-tools [data-tip]:focus-visible::after { opacity: 1; transition-delay: .3s; }
+@media (prefers-reduced-motion: reduce) { .at-tools [data-tip]::after { transition: none; } }
 .at-pov button { font: 600 12.5px var(--d3-text); color: var(--steel); background: transparent; border: 0; cursor: pointer; }
 .at-chips button { padding: 6px 12px; border-radius: 999px; }
 .at-chips button[aria-pressed="true"] { background: #EEF0F2; color: #0E1012; }
 .at-chips button:hover { color: var(--ink); } .at-chips button[aria-pressed="true"]:hover { color: #0E1012; }
 .at-zoom { display: flex; gap: 4px; }
-.at-zoom button { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 10px; background: var(--d3-night-card); border: 1px solid var(--rule); color: var(--ink); font-size: 16px; }
+.at-zoom button { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 999px; color: var(--ink); font-size: 16px; }
+.at-zoom button:hover { background: rgba(238, 240, 242, .08); }
 .at-pov button:focus-visible { outline: 2px solid var(--d3-live); outline-offset: 2px; }
 .at-hint { margin: 0; font: 500 11.5px var(--d3-mono); color: #8E97A1; background: rgb(4 6 13 / .6); padding: 3px 8px; border-radius: 6px; }
 .at-hint .touch { display: none; }
