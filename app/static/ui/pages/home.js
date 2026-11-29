@@ -223,9 +223,9 @@ export function mount(host, feed, ctx) {
     // build 10 (pen 30 Nov; review f00a0df8 note): under a hold the match, known-exploited and possible figures are dashes in
     // numbers() and the card, so the lede gives none either and says they are not shown, in numbers()'s words (held, not unchecked)
     const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = !H() && ctx.model.matchingRan(feed.state) && t.matches != null;
-    const nc = H() && !W() ? `not shown while ${CHECKING_WHY}` : live ? 'not checked yet' : 'not checked in this scan';   // review 067f10ef NIT-1: numbers()'s words
-    const devs = t.devices == null ? `Devices: ${nc}.` : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')} found${live ? ' so far' : ''}.`;
-    const vul = !ran ? ` Known vulnerabilities: ${H() && !W() ? `not shown while ${CHECKING_WHY}` : nc}.`
+    const nc = H() && !W() ? `not shown while ${CHECKING_WHY}` : live || W() ? 'not checked yet' : 'not checked in this scan';   // review 067f10ef NIT-1: numbers()'s words
+    const devs = t.devices == null ? `Devices: ${nc}.` : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')} found${live || checking() ? ' so far' : ''}.`;   // review 5b3e143b NIT-1
+    const vul = !ran ? ` Known vulnerabilities: ${nc}.`
       : ` ${fmt(t.matches)} ${allNc(t) ? 'likely' : 'confirmed or likely'} vulnerability ${pl(t.matches, 'match', 'matches')}${allNc(t) ? (t.matches === 1 ? ', not confirmed yet' : ', none confirmed yet') : ''}${t.kev ? `; ${fmt(t.kev)} known-exploited, on the CISA list` : ''}.${ncOf(t)}${t.possible ? ` ${fmt(t.possible)} more ${pl(t.possible, 'is', 'are')} possible, listed apart and not counted${t.possibleWhy ? `: ${t.possibleWhy}` : ''}.${pkOf(t) > (Number(t.possibleKevNamed) || 0) ? ` Of the ${fmt(t.possible)} possible, ${fmt(pkOf(t))} ${pl(pkOf(t), 'is', 'are')} known-exploited: check ${pkOf(t) === 1 ? 'it' : 'those'} first.` : ''}` : ''}`;
     if (W()) return `<p class="hm-lede">${esc(`${t.devices == null ? 'Devices: not checked.' : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')} found so far.`} ${W().note}`)}</p>`;
     const none = planMod && ran && !live && !planMod.buildPlan(feed, ctx.model).length ? ' That is not a promise the network is safe: the scan cannot see inside devices.' : '';
@@ -246,7 +246,8 @@ export function mount(host, feed, ctx) {
   // pen 29 Nov: under a hold (a Stop out, or the slot not read yet) the shown run's match figures are dashes, never final numbers
   function numbers() {
     const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = !H() && ctx.model.matchingRan(feed.state) && t.matches != null;
-    const nc = H() && !W() ? `not shown while ${CHECKING_WHY}` : live ? 'not checked yet' : 'not checked in this scan';   // add80d62 SHOULD-1
+    // review 5b3e143b SHOULD-1: under a Stop out (W) the tools may still run: 'not checked yet', as the Fix first tail says
+    const nc = H() && !W() ? `not shown while ${CHECKING_WHY}` : live || W() ? 'not checked yet' : 'not checked in this scan';   // add80d62 SHOULD-1
     const s = sites.find((x) => x.site === ctx.site), runs = s ? finished(s) : [];
     const row = (label, n, sub, trend = '') => `<div class="hm-row"><div><b>${label}</b><small>${sub}</small></div><span class="hm-n${n == null ? ' hm-nc' : ''}">${n == null ? '—' : fmt(n)}</span><span class="hm-trend">${trend}</span></div>`;
     return row('Devices', t.devices, t.devices == null ? nc : t.ports == null ? `open ports: ${nc}` : `${fmt(t.ports)} open ${pl(t.ports, 'port', 'ports')}`)

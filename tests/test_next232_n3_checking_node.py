@@ -54,7 +54,7 @@ def test_held_words_in_home_source():
     home = (Path(__file__).resolve().parents[1] / "app/static/ui/pages/home.js").read_text()
     assert "k = ran && !H() ? items.filter((x) => x.kev).length : 0;" in home                         # SHOULD-1
     assert "known vulnerabilities ${H() && !W() ? `are not shown while ${CHECKING_WHY}` : soFar ? 'are not checked yet' : 'were not checked in this scan'}." in home   # SHOULD-2
-    assert home.count("const nc = H() && !W() ? `not shown while ${CHECKING_WHY}` : live ? 'not checked yet' : 'not checked in this scan';") == 2   # NIT-1: lede = numbers
+    assert home.count("const nc = H() && !W() ? `not shown while ${CHECKING_WHY}` : live || W() ? 'not checked yet' : 'not checked in this scan';") == 2   # NIT-1: lede = numbers
 
 
 @needs_node
