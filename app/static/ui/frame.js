@@ -391,12 +391,16 @@ const fragileCves = (v, rows) => (rows.length ? `<h3>Known vulnerabilities on a 
 // sweep 2 #26 (28 Nov): the class word "Printer or camera" sat above "Type: Camera or recorder"; an identified printer or camera's
 // chip names its own type (the Type row's word), so the two agree. Every other class's word is a generic of its type already.
 // Swayam 29 Nov ("present the information so the person can understand it"): what a list is, why it matters, what to do
-const VULN_LEDE = '<p class="steel dw-lede">Published flaws (CVEs) in the software versions this device shows. Each line says how sure the match is: confirmed from the installed package, or likely, matched from the version a service shows and not confirmed from inside the device. To fix one, update the software it names; the Fix page lists the updates, most urgent first.</p>';
+const VULN_LEDE = `<p class="steel dw-lede">Published flaws (CVEs) in the software versions this device shows. Each line says how sure the match is: confirmed, when the exact distribution package build the service reports is listed as affected in the distribution's own security data; or likely, when only the version number matched, not confirmed. To fix one, update the software it names; the Fix first page lists the problems, worst first.</p>`;
 const POSSIBLE_LEDE = '<p class="steel dw-lede">The version number here is old, but Linux distributions such as Ubuntu, Debian and Red Hat often fix a flaw without changing that number, and these most likely have been. They are not counted as problems. A logged-in scan (not set up yet), which reads the installed packages, would settle each one.</p>';
 const CVSS_TITLE = 'Severity score from the published CVE record, 0 to 10; higher is worse';
 // a fragile device says why it was left alone, from the scanner's own reason (model.js fragileReasons; nothing on a feed without them)
-const fragileLine = (v) => { const r = model.fragileReasons(feed.meta.scope)(v);
-  return !r ? '' : r.site ? ' It is on the site\'s own fragile list.' : r.fallback ? ` ${esc(r.why)}.` : ` The scanner's reason: ${esc(r.why)}.`; };
+// review c82b5eaf SHOULD 1/2: a fallback (the check could not run) judged no kind of device, so its words replace that clause; an
+// unknown signature shows the engine's own reason (raw), never "judged fragile by the scanner" twice
+const fragilePara = (v) => { const r = model.fragileReasons(feed.meta.scope)(v);
+  if (r && !r.site && r.fallback) return `<p class="steel">Found, but not probed on purpose. ${esc(r.why)}. It is listed so that nothing is hidden.</p>`;
+  const tail = !r ? '' : r.site ? ' It is on the site\'s own fragile list.' : ` The scanner's reason: ${esc(r.type ? r.why : r.raw)}.`;
+  return `<p class="steel">Found, but not probed on purpose: this kind of device can fail when it is scanned. It is listed so that nothing is hidden.${tail}</p>`; };
 const chipWord = (v) => (classOf(v) === 'iot' && v.role && v.role !== 'unknown' ? roleLabel(v) : clsOf(classOf(v)).one);
 function openDevice(id) {
   const v = feed.device(id); if (!v) return;
@@ -417,13 +421,13 @@ function openDevice(id) {
       ${addr ? `<div class="mono steel" style="font-size:var(--fs-sm)">${esc(addr)}</div>` : ''}</div>
       <button class="close" aria-label="Close the device detail">×</button></div>
     <div class="drawer-b">
-      ${st === 'fragile' ? `<p class="steel">Found, but not probed on purpose: this kind of device can fail when it is scanned. It is listed so that nothing is hidden.${fragileLine(v)}</p>` : ''}
+      ${st === 'fragile' ? fragilePara(v) : ''}
       ${st === 'checking' ? '<p class="steel"><span class="live-dot"></span>Still being checked. Its known vulnerabilities appear here as soon as they are matched.</p>' : ''}
       ${st === 'not-checked' ? `<p class="steel">Not checked: ${esc(held ? held.why : model.uncheckedWhy(feed.state))}.${LAN || held ? '' : ' The next full scan will check it.'}</p>` : ''}
       <dl class="kv">
         <dt>Type</dt><dd>${esc(roleLabel(v))}</dd>
         ${v.os ? `<dt>System</dt><dd>${esc(v.os)}</dd>` : ''}${v.vendor ? `<dt>Maker</dt><dd>${esc(v.vendor)}</dd>` : ''}
-        <dt>Worst problem</dt><dd>${st === 'done' ? (mk.level === 'none' ? `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'Nothing found (we cannot see inside the device)'}</span>` : `${sevMark(mk.level)}${mk.sure ? '' : ' <span class="conf" title="Matched from the version a service shows, not from the software installed on the device">not confirmed: a version match</span>'}`) : worstNotDone(st, v)}</dd>
+        <dt>Worst problem</dt><dd>${st === 'done' ? (mk.level === 'none' ? `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'Nothing found (we cannot see inside the device)'}</span>` : `${sevMark(mk.level)}${mk.sure ? '' : ' <span class="conf" title="Matched from the version number a service shows, not confirmed">not confirmed: a version match</span>'}`) : worstNotDone(st, v)}</dd>
         <dt>Monitoring agent</dt><dd class="muted">${esc(v.agent === 'not-checked' ? 'Not checked (SIEM is optional)' : v.agent_label)}</dd>
       </dl>
       <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap">

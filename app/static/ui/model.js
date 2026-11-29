@@ -227,8 +227,9 @@ export function fragileReasons(scope) {
   return (v) => {
     const ips = [v.ip, ...(v.record?.ips || [])].filter((i) => typeof i === 'string');
     if (ips.some((i) => siteNets.some(([lo, hi]) => toInt(i) >= lo && toInt(i) <= hi))) return { site: true };
-    const ip = ips.find((i) => typeof whys[i] === 'string');
-    if (!ip) return { site: true };                       // fragile with no reason in a run that carries them: the site's list
+    const got = ips.filter((i) => typeof whys[i] === 'string');
+    if (!got.length) return null;                         // review c82b5eaf SHOULD 3: neither list explains it (report.py fragile_reason: None)
+    const ip = got.find((i) => !(fragileWhy(sigs[i], whys[i]) || {}).fallback) || got[0];   // a real signature on any address beats a fallback (report.py)
     return { site: false, raw: whys[ip], ...(fragileWhy(sigs[ip], whys[ip]) || { type: null, why: 'Judged fragile by the scanner', fallback: false }) };
   };
 }

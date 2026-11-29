@@ -365,7 +365,7 @@ def test_api_sites_on_lan_lists_every_site(lan_client, base, planted_full):
 
 def test_api_sites_skips_the_committed_template_and_lists_a_normal_site(client, lan_client, base, runs_root, planted_full):
     """Swayam 29 Nov (real console): "Example Org: No finished scan of this network yet" read as a real network. The committed
-    template (onboarding.TEMPLATE_SITE, a name onboarding refuses for a new site) is in no list, even with runs; a normal site
+    template (onboarding.TEMPLATE_SITE, a name that can never hold an acknowledgement) is in no list, even with runs; a normal site
     beside it still is, on loopback and on LAN. Runs and routes are untouched."""
     from scanengine import onboarding
     (base / "sites" / onboarding.TEMPLATE_SITE).mkdir()
