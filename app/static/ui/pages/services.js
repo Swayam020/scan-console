@@ -87,7 +87,8 @@ export function mount(host, feed, ctx) {
     };
     const flags = (r) => `${r.kev ? kevTag() : ''}${r.ext ? '<span class="sv-flag">Internet</span>' : ''}`;
     const nameCell = (r) => r.loose ? '<b>On the device, no port</b>' : r.none ? `<i>${stoppedFirst ? `Not identified: ${first}` : live ? 'Being identified' : 'Not identified yet'}</i>`
-      : `<b>${esc(r.product)}</b>${r.version ? ` <span class="mono sv-ver">${esc(r.version)}</span>` : ' <span class="muted">no version</span>'}`;
+      // hunt 29 Nov: a product that already names its version ("OpenSSH 8.7 protocol 2.0") is not followed by it again
+      : `<b>${esc(r.product)}</b>${!r.version ? ' <span class="muted">no version</span>' : r.product.toLowerCase().includes(r.version.toLowerCase()) ? '' : ` <span class="mono sv-ver">${esc(r.version)}</span>`}`;
     const whatCell = (r) => r.loose ? 'matches and findings with no port' : r.none ? 'gave no name' : esc([...r.what].join(', ') || '—');
     const portCell = (r) => r.loose ? '—' : r.none ? `${fmt(r.ports.size)} ${model.pl(r.ports.size, 'port', 'ports')}` : esc([...r.ports].sort((a, b) => a - b).join(', '));
     const table = !portsRan

@@ -143,7 +143,8 @@ export function mount(host, feed, ctx) {
   // ---------- the device card: the one picked, else the worst problem on the map ----------
   function problems(v) {
     const rows = [...v.findings.filter((f) => f.severity !== 'info').map((f) => ({ level: M.levelClass(f.severity), text: M.clientText(f.title), sure: true })),
-      ...v.vulns.map((r) => ({ level: M.levelOf(r.cvss), text: (() => { const t = M.cveInfo(r.cve).title; return t !== r.cve ? `${r.cve}: ${M.clientText(t)}` : r.cve; })(), kev: r.kev, sure: M.honesty(r).confirmed }))];
+      // note 2 item 2 here too (hunt 29 Nov): the short plain title, never the raw NVD text cut mid-sentence (it stays in the CVE panel)
+      ...v.vulns.map((r) => ({ level: M.levelOf(r.cvss), text: `${r.cve}: ${M.cvePlainTitle(r.cve, [M.productName(v.ports.find((p) => p.port === r.port))], r.cvss)}`, kev: r.kev, sure: M.honesty(r).confirmed }))];
     return rows.sort((a, b) => (M.LEVEL_RANK[b.level] ?? -2) - (M.LEVEL_RANK[a.level] ?? -2));
   }
   function drawDevice() {

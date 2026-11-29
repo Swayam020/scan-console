@@ -74,3 +74,20 @@ def test_review_a1b89f0f_nit3_fragile_paragraph_branches():
     frame = (UI / "frame.js").read_text()
     assert "if (r && !r.site && r.fallback) return `<p class=\"steel\">Found, but not probed on purpose. ${esc(r.why)}. It is listed so that nothing is hidden.</p>`;" in frame
     assert "` The scanner's reason: ${esc(r.type ? r.why : r.raw)}.`" in frame
+
+
+def test_hunt_drawer_and_map_show_the_plain_title_and_a_product_once():
+    """Fresh-eyes hunt (pen 29 Nov, real run): the device drawer and the map panel printed the raw NVD text per CVE (cut
+    mid-sentence on the map), and the drawer and Services printed a version the product already names ("OpenSSH 8.7
+    protocol 2.0 8.7"). Note 2 item 2 holds there too: the plain title; the NVD text stays in the CVE panel."""
+    frame = (UI / "frame.js").read_text()
+    od = frame[frame.index("function openDevice(id) {"):frame.index("\n}\n", frame.index("function openDevice(id) {"))]
+    assert "const cveLine = (v, r) => `<p>${esc(model.cvePlainTitle(r.cve, [model.productName(portOf(v, r.port))], r.cvss))}</p>`;" in frame
+    assert frame.count("${cveLine(v, r)}") == 2 and "ci.title !== r.cve" not in frame       # the done list and the fragile list
+    assert "const productOf = (v, row) => { const p = portOf(v, row.port); return p ? model.productText(p) || p.service : ''; };" in frame
+    assert '<td class="steel">${esc(model.productText(p) || \'—\')}</td>' in od
+    mapjs = (UI / "pages" / "map.js").read_text()
+    assert "text: `${r.cve}: ${M.cvePlainTitle(r.cve, [M.productName(v.ports.find((p) => p.port === r.port))], r.cvss)}`" in mapjs
+    assert "M.cveInfo(r.cve).title" not in mapjs
+    sv = (UI / "pages" / "services.js").read_text()
+    assert "r.product.toLowerCase().includes(r.version.toLowerCase()) ? '' : ` <span class=\"mono sv-ver\">${esc(r.version)}</span>`" in sv
