@@ -393,7 +393,7 @@ export function createScene(root, feed, ctx, opt) {
     const midTop = [Math.max(L, ...stK.filter((c) => c.l < W * .25 && c.r < W / 2).map((c) => c.r)), Math.min(R, ...stK.filter((c) => c.r > W * .75 && c.l > W / 2).map((c) => c.l))];
     sky = [((midTop[0] + midTop[1]) / 2 - ox) / sc, (Math.max(70, hz * .45) - oy) / sc];
     const zs = nets.filter((n) => n.devices.length); netRings = [];
-    if (!zs.length) return [];
+    if (!zs.length) { MK = 1; freeR = null; return []; }   // no devices: no stale mark scale or free scene
     // the foot: a wide box (Live's steps, the map's device card) is the floor; a narrow one (the twin, the view buttons) is kept clear of
     const bot = Math.min(H - 16, ...stF.filter((c) => c.r - c.l > W * .5).map((c) => c.t)) - 16;
     const boxes = [...stK, ...stF.filter((c) => c.r - c.l <= W * .5).map((c) => ({ ...c, b: 1e9 }))];
@@ -1022,7 +1022,7 @@ export function createScene(root, feed, ctx, opt) {
   }
   function setCam(c) {
     Object.assign(cam, c);
-    cam.tilt = clamp(cam.tilt, TILT[0], TILT[1]); cam.k = clamp(cam.k, ZOOM[0], Math.max(ZOOM[1], ...Object.values(fitFor).map((f) => f.k)));   // build 10: a framed view may sit further out
+    cam.tilt = clamp(cam.tilt, TILT[0], TILT[1]); cam.k = clamp(cam.k, ZOOM[0], FIELD ? FIT_K : ZOOM[1]);   // build 10: the field's lifted ground reads smaller, so its eye may come closer (fixed cap, not the last fit)
     const far = Math.hypot(cam.px, cam.pz); if (far > PAN) { cam.px *= PAN / far; cam.pz *= PAN / far; }
     for (const q of ['yaw', 'tilt', 'px', 'pz']) if (Math.abs(cam[q]) < 1e-6) cam[q] = 0;
     if (Math.abs(cam.k - 1) < 1e-6) cam.k = 1;
