@@ -23,7 +23,7 @@ const out = {};
 for (const [name, c] of Object.entries(JSON.parse(casesJson))) {
   const devices = c.noMap ? undefined : new Map(c.devices.map((d, i) => [String(i), dev(d)]));
   const snap = { checked: c.checked, t: { byLevel: c.byLevel || {} }, state: { devices } };
-  out[name] = worst(snap).replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  out[name] = (c.held ? worst(snap, false) : worst(snap)).replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
 }
 console.log(JSON.stringify(out));
 """
@@ -43,6 +43,10 @@ CASES = {
     # pinned so a change is seen, not because it is right (a "No score" word is a NEXT item)
     "unscored_match_only": {"checked": True, "devices": [{"vulns": [{"cve": "CVE-2026-0003", "tier": "likely"}]}]},
     "no_devices": {"checked": True, "devices": []},
+    # critical-words SHOULD-2 (pen 29 Nov): a held newest run (Stop out, not confirmed, or the slot not read yet) whose matching
+    # reads checked: its tools may still be running, so its card's worst is a floor or "Not checked", never "None found"
+    "held_clean": {"checked": True, "held": True, "devices": [{}]},
+    "held_finding": {"checked": True, "held": True, "devices": [{"findings": [{"severity": "high"}]}]},
 }
 
 
@@ -55,7 +59,7 @@ def test_home_worst_level_is_each_devices_mark_findings_included(tmp_path):
     shutil.copytree(UI, root, ignore=shutil.ignore_patterns("*.css", "*.woff2", "*.png", "*.svg", "*.html", "fonts"))
     (root / "package.json").write_text('{"type":"module"}')
     home = (UI / "pages" / "home.js").read_text()
-    i, j = home.index("  const markLevel = (snap) => {"), home.index("  function worst(snap) {")
+    i, j = home.index("  const markLevel = (snap) => {"), home.index("  function worst(snap, checked = matchesChecked(snap)) {")
     src = home[i:home.index("\n  }\n", j) + 4].strip()
     levels = "\n".join(ln for ln in home.splitlines() if ln.startswith(("const LEVELS = ", "const LEVEL_WORD = ")))
     assert levels.count("\n") == 1
@@ -65,7 +69,8 @@ def test_home_worst_level_is_each_devices_mark_findings_included(tmp_path):
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out == {"finding_only": "Medium", "finding_over_match": "High", "match_over_finding": "Critical", "info_only": "None found",
                    "not_checked": "At least High · matches not checked", "not_checked_no_finding": "Not checked",
-                   "no_devices": "None found", "no_devices_map": "Not checked", "unscored_match_only": "None found"}, out
+                   "no_devices": "None found", "no_devices_map": "Not checked", "unscored_match_only": "None found",
+                   "held_clean": "Not checked", "held_finding": "At least High · matches not checked"}, out
 
 
 TOOK = r"""
@@ -101,3 +106,13 @@ def test_one_duration_formatter_for_home_history_and_reports(tmp_path):
     assert "const took = ctx.model.tookWords;" in pages["home.js"]
     assert "ctx.model.tookWords(r.started, s.state.run?.finished)" in pages["history.js"] and "tookOf" not in pages["history.js"]
     assert "const dur = ctx.model.tookWords;" in pages["reports.js"]
+
+
+def test_should2_a_held_cards_matches_read_not_checked_never_none_found():
+    """critical-words SHOULD-2 (pen 29 Nov): Home's card takes its matches as checked only when no Stop hold is on its newest run,
+    so a held, partly checked run shows "—" / "not checked in this scan" and the not-checked bar, never "0" or "None found"."""
+    home = (UI / "pages" / "home.js").read_text()
+    card = home[home.index("  function card(s) {"):home.index("\n  }\n", home.index("  function card(s) {"))]
+    assert "const t = snap.t, by = t.byLevel || {}, ok = !held(s, latest) && matchesChecked(snap), run = snap.state.run || {};" in card
+    assert "<div>${worst(snap, ok)}<small>worst level</small></div>" in card
+    assert "function worst(snap, checked = matchesChecked(snap)) {" in home and "if (!checked) return w ?" in home
