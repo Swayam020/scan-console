@@ -16,7 +16,8 @@
 //   opt.tags()        ids whose name is written beside the light (the map)
 //   opt.twin          the element the 2D twin is drawn in
 //   opt.after()       the page's own words, after each repaint
-//   opt.low           with opt.floor: the picture is centred between opt.ceil() (host px, the page head) and the floor (Internet-facing)
+//   opt.low           with opt.floor: the picture is centred between opt.ceil() (host px, the page head) and the floor (Internet-facing,
+//                     the map: UI tonight items 6 and 7)
 //   opt.fill          a share (0-1): a row narrower than its room between the cards grows to fill that share, at most twice its size
 //   opt.camera        Live (UI polish item 3): the view can be turned (drag), zoomed (wheel, pinch, + and -) and moved (shift-drag);
 //                     its home is the frame's own view, drawn with the same projection, so nothing moves until the user asks
@@ -268,6 +269,10 @@ export function createScene(root, feed, ctx, opt) {
       const rim = oy + Math.max(...dists.map((d) => prj0(d.cx, d.cz - d.rz)[1])) * sc, mid = ((opt.ceil?.() ?? 0) + opt.floor()) / 2 - (top + rim) / 2;
       const dy = opt.low ? Math.min(Math.max(mid, (opt.ceil?.() ?? 0) - top), room, opt.floor() - 16 - rim) : room < 0 ? room : top < 8 ? Math.min(8 - top, room) : 0;
       if (dy) { oy += dy; dists = layout(opt.districts()); }
+      // item 7 review finding 2: the second layout may let a row that a card held grow (opt.fill), so its near rim is read again;
+      // below the floor's 16 px it is lifted once (moving up only meets the cards more, so the rows never grow back)
+      const over = opt.low ? oy + Math.max(...dists.map((d) => prj0(d.cx, d.cz - d.rz)[1])) * sc - (opt.floor() - 16) : 0;
+      if (over > 0) { oy -= over; dists = layout(opt.districts()); }
     }
     if (homeT && dists.length) {   // Swayam 29 Nov item 1: Live's plains sit in the middle of the free scene, not low and to the right
       const [dx, dy] = centreShift(), f0 = clearF, ox0 = ox, oy0 = oy;
