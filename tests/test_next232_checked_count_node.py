@@ -1,0 +1,62 @@
+"""NEXT 232 (ui-4 re-check 29 Nov; pen 30 Nov): Home's "Nothing to fix on the N devices checked" (home.js nothingLeft) counted
+every device not left alone as checked, while Live's "checked" counts only the devices the scene lights (a device whose matching
+is done, or one that has a finding or a match); on a run whose matching did not finish the two disagreed. Both now read one rule,
+model.deviceChecked, so they give the same count on the same feed. Real model.js in node; synthetic devices, 192.0.2.x."""
+import json
+from pathlib import Path
+
+import pytest
+
+import test_ui_b9_carryover_node as co
+from test_l98_js_modules_parse import needs_node
+
+UI = Path(__file__).resolve().parents[1] / "app/static/ui"
+
+RULE = r"""
+const [, , root, caseJson] = process.argv;
+const c = JSON.parse(caseJson);
+globalThis.document = { querySelector: () => null };
+const M = await import(root + '/model.js');
+const state = { run: { state: c.end }, phase: { live: false }, coverage: { vulns: { word: c.word } }, findings: [], devices: new Map() };
+const dev = (id, o) => ({ id, ip: id, fragile: false, vulns: [], findings: [], record: { ips: [id] }, ...o });
+const devs = [dev('192.0.2.1', { fragile: true }), dev('192.0.2.2'), dev('192.0.2.3', { findings: [{ severity: 'high' }] })];
+console.log(JSON.stringify({ checked: devs.map((v) => M.deviceChecked(v, state)) }));
+"""
+
+
+@needs_node
+@pytest.mark.parametrize("word, end, want", [
+    ("checked", "done", [False, True, True]),              # matching ran: every probed device was checked
+    ("being checked", "running", [False, False, True]),    # still matching: only the one with a finding so far
+    ("not checked", "stopped", [False, False, True]),      # matching did not finish: an empty device was not checked
+    ("partly checked", "partial", [False, True, True]),
+], ids=["done", "matching-running", "matching-not-finished", "partly"])
+def test_one_rule_counts_only_checked_devices(tmp_path, word, end, want):
+    out = co._node(tmp_path, RULE, UI.as_uri(), json.dumps({"word": word, "end": end}))
+    assert out["checked"] == want, out
+
+
+def test_home_and_live_read_the_same_rule():
+    model = (UI / "model.js").read_text()
+    assert ("export const deviceChecked = (v, state) => { const st = deviceStatus(v, state); "
+            "return st !== 'fragile' && (deviceMark(v).level !== 'none' || st === 'done'); };") in model
+    scene = (UI / "dash/atlas/scene.js").read_text()
+    assert "const lit = M.deviceChecked(v, s);" in scene and "const lit = status !== 'fragile'" not in scene
+    live = (UI / "dash/atlas/main.js").read_text()
+    assert "const checked = all.filter((r) => r.lit && r.status !== 'fragile')" in live      # Live's "checked" is the lit set
+    home = (UI / "pages/home.js").read_text()
+    assert "probed = devs.filter((v) => ctx.model.deviceChecked(v, feed.state)).length;" in home
+    assert "probed = devs.length - left" not in home
+
+
+@needs_node
+@pytest.mark.parametrize("devs, want", [
+    ([{}, {}, {"unchecked": True}, {"fragile": True}], "Nothing to fix on the 2 devices checked; 1 fragile device was left alone."),
+    ([{"unchecked": True}, {"fragile": True}], "No device was checked for problems; 1 fragile device was left alone."),
+], ids=["some-not-checked", "none-checked"])
+def test_home_counts_only_checked_devices_on_a_run_whose_matching_did_not_finish(tmp_path, monkeypatch, devs, want):
+    head = co.HEAD.replace("{ id: `d${i}`, fragile: f, vulns: [] }", "{ id: `d${i}`, fragile: false, vulns: [], ...f }")
+    assert head != co.HEAD
+    monkeypatch.setattr(co, "HEAD", head)
+    out = co._h1(tmp_path, frag=devs, ends=["stopped"])
+    assert out["h1"] == want and out["att"] == want, out
