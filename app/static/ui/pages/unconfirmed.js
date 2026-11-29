@@ -115,9 +115,9 @@ function read() {
   }, () => { busy = false; after(); });
 }
 
-/** NEXT 164: true once a slot read has answered (loopback); always on LAN (no Stop there, no read). Fails closed: false before that. */
 /** NEXT 201 edge: 'site/run id' of the run whose stop did not confirm, as the slot last read it (loopback), else null */
 export const failedRun = (ctx) => (ctx && !ctx.lan && slot.failed ? slot.failedRun ?? null : null);
+/** NEXT 164: true once a slot read has answered (loopback); always on LAN (no Stop there, no read). Fails closed: false before that. */
 export const slotRead = (ctx) => Boolean(ctx && (ctx.lan || answered));
 export const CHECKING = 'Checking…';   // the end word before the first slot read answers
 // r7 MUST-1 (review 077bab24; the pen's words): before the first slot read no why, step or how word says ended or stopped either

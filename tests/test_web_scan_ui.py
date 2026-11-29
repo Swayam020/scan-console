@@ -825,6 +825,33 @@ def test_state_carries_kind_stoppable_stopping_stop_failed_stop_phase(rec_rig):
         c.manager = real
 
 
+def test_next201_edge_the_state_names_a_failed_stops_run_only_while_stop_failed(rec_rig):
+    """NEXT 201 edge (review c2692660 SHOULD-1): stop_failed_run is the record's key while stop_failed is True; for this console's
+    own running slot whose stop failed it is that slot's site/run id; else (here not True, no failed stop, no site) null."""
+    c = rec_rig.app.state.console
+    real = c.manager
+    run = {"phase": "running", "site": SITE, "run_id": OLD_ID, "kind": "quickstart", "stoppable": False, "stopping": True,
+           "stop_phase": "signalled"}
+    cases = [
+        ({**run, "here": True, "stop_failed": True}, f"{SITE}/{OLD_ID}"),                 # this console's slot, its stop failed
+        ({**run, "here": False, "stop_failed": True}, None),                              # an outside run, no record key
+        ({**run, "here": True, "stop_failed": False}, None),                              # no failed stop
+        ({**run, "here": True, "stop_failed": True, "site": None}, None),                 # no site
+        ({**run, "here": True, "stop_failed": False, "stop_failed_run": "x/y"}, None),    # a key without a failed stop
+        ({"phase": "idle", "site": None, "run_id": None, "here": False, "kind": "classic", "stoppable": False, "stopping": False,
+          "stop_failed": True, "stop_phase": None, "stop_note": manager_module.TOOL_LEFT_RUNNING, "stop_failed_run": f"{SITE}/{OLD_ID}"},
+         f"{SITE}/{OLD_ID}"),                                                             # the record's own key
+    ]
+    try:
+        for phase, want in cases:
+            c.manager = PhaseOnly(phase)
+            s = rec_rig.state()
+            assert set(s) == STATE_KEYS and s["stop_failed_run"] == want, phase
+            assert s["stop_failed"] is (phase["stop_failed"] is True)                     # the flag never depends on the key
+    finally:
+        c.manager = real
+
+
 def test_a_start_while_a_stop_finishes_says_so(qs_rig, monkeypatch):
     """N-1 (P2-FIX2-RULINGS-26N): in the ~2.5 s a stop still finishes after its engine has exited, a
     start is a 409 that names the run and says a stop is finishing, never the generic refusal."""

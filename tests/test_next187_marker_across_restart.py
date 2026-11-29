@@ -280,6 +280,7 @@ def test_next187_n8_an_outside_running_run_with_its_marker_says_stop_failed_and_
     phase = m.quickstart_phase()
     assert (phase["phase"], phase["site"], phase["run_id"], phase["here"]) == ("running", SITE, OLD, False)
     assert (phase["stop_failed"], phase["stop_note"]) == (True, STOP_LEFT_RUNNING)   # never a plain running scan
+    assert phase["stop_failed_run"] == f"{SITE}/{OLD}"                   # NEXT 201 edge (c2692660 SHOULD-2): the marked run is named
     for start in (lambda: m.start(request()), lambda: m.start_quickstart("start")):
         with pytest.raises(ToolLeftRunning) as refused:                  # the by-hand words, not "site … is already running"
             start()
