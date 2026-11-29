@@ -17,12 +17,14 @@ def test_missing_or_unreadable_vulns_results_read_could_not_be_read():
     if NODE is None:
         pytest.fail(f"a node was found but does not run:\n{NODE_BROKEN}")
     states = [{"run": {"state": "done"}, "coverage": {"vulns": {"state": s}}} for s in ("missing", "unreadable", "skipped")]
+    # review d94ffdd5 MUST 1: the LAN view's coverage carries only {word, reason} (feedview _lan_coverage), the reason word for word
+    states += [{"run": {"state": "done"}, "coverage": {"vulns": {"word": "not checked in this scan", "reason": PLAIN_REASON[k]}}} for k in ("missing", "unreadable")]
     js = ("globalThis.document = { querySelector: () => null };"
           f"import('{MODEL.as_uri()}').then((m) => console.log(JSON.stringify({json.dumps(states)}.map(m.uncheckedWhy))));")
     path, env = NODE
     out = subprocess.run([path, "--input-type=module", "-e", js], env=env, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
-    missing, unreadable, skipped = json.loads(out.stdout)
-    assert missing == unreadable == "the results of the check for known vulnerabilities could not be read"
+    missing, unreadable, skipped, lan_missing, lan_unreadable = json.loads(out.stdout)
+    assert missing == unreadable == lan_missing == lan_unreadable == "the results of the check for known vulnerabilities could not be read"
     assert "could not be read" in PLAIN_REASON["missing"] and "could not be read" in PLAIN_REASON["unreadable"]   # the one word source
     assert skipped == "this scan did not check for known vulnerabilities"

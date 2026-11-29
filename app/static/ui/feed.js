@@ -18,7 +18,7 @@
 // state.coverage is the snapshot's per-area words: { word, reason } (the analyst-only `state` key is read in one place only, model.uncheckedWhy, which on LAN matches the failed sentence of feedview.PLAIN_REASON instead).
 
 import { SEVERITIES, STAGE_WORDS, SERVICES, AREA_WORDS as AREA_LABELS, tierOf, productText } from './catalog.js';
-const FILE_WHY = "This step's results could not be read.";   // feedview.PLAIN_REASON['missing'] and ['unreadable'], word for word
+export const FILE_WHY = "This step's results could not be read.";   // feedview.PLAIN_REASON['missing'] and ['unreadable'], word for word
 
 export { SEVERITIES };
 export const SEVERITY_LABEL = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', info: 'Info' };
