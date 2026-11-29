@@ -37,7 +37,7 @@ export function keyRows({ height = 'beam', news = false, inet = false } = {}) {
     ${row('fragile', 'Dashed rings: fragile devices, left alone.')}
     ${news ? row('news', 'Aqua rings: news in the last minute.') : ''}
     ${inet ? row('inet', 'Gold line = a device on a public address you approved.') : ''}
-    ${row('picked', 'A white ring: the device you selected.')}`;
+    ${row('picked', 'A white ring: the device you selected or point at.')}`;
 }
 
 export function mountKey(host, opt = {}) {
@@ -50,7 +50,8 @@ export function mountKey(host, opt = {}) {
     <div class="mk-panel"><ul>${keyRows(opt)}</ul></div>`;
   try { el.open = localStorage.getItem(OPEN) === '1'; } catch { /* no storage: shut */ }
   const onToggle = () => { try { localStorage.setItem(OPEN, el.open ? '1' : '0'); } catch { /* no storage */ } };
-  el.addEventListener('toggle', onToggle);
+  const onKey = (e) => { if (e.key === 'Escape' && el.open) { e.stopPropagation(); el.open = false; el.querySelector('summary').focus(); } };   // review 65f25428 nit 4
+  el.addEventListener('toggle', onToggle); el.addEventListener('keydown', onKey);
   host.appendChild(el);
-  return { el, destroy() { el.removeEventListener('toggle', onToggle); el.remove(); } };
+  return { el, destroy() { el.removeEventListener('toggle', onToggle); el.removeEventListener('keydown', onKey); el.remove(); } };
 }

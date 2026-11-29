@@ -129,7 +129,7 @@ export function mount(host, feed, ctx) {
   const unslot = readSlot(ctx, () => sc.render());   // T08b r2 MUST-1: a stop out on a run this view does not show
 
   return {
-    destroy() { key.destroy(); unslot(); sc.destroy(); window.removeEventListener('resize', more); links.forEach((l) => l?.remove()); host.innerHTML = ''; },
+    destroy() { unslot(); key.destroy(); sc.destroy(); window.removeEventListener('resize', more); links.forEach((l) => l?.remove()); host.innerHTML = ''; },
     highlight(id) { sc.select(id); },
     stopChanged() { sc.render(); unslot.again(); },   // SAFETY T08b: the run line follows the Stop's own lines
   };

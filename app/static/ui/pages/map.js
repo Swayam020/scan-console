@@ -69,8 +69,9 @@ export function mount(host, feed, ctx) {
   function pick(id) { picked = id; sc.select(id); drawDevice(); if (flat) set(el.flat, sc.twinSVG(true)); }   // NEXT 177: the big 2D view's ring moves at once
   function cards() {                                         // the find and key cards on the scene (host px): rows keep to the side of them
     const c = $('.at-scene').getBoundingClientRect();
+    const open = $('.mp-key[open] .mk-panel'), lift = open ? open.offsetHeight + 8 : 0;   // item 5: an open key lies over the scene, the rows never move for it
     return [$('.mp-find'), $('.mp-legend')].map((e) => e.getBoundingClientRect()).filter((a) => a.width && a.top < c.bottom)
-      .map((a) => ({ l: a.left - c.left, r: a.right - c.left, b: a.bottom - c.top + 8 }));
+      .map((a, i) => ({ l: a.left - c.left, r: a.right - c.left, b: a.bottom - c.top + 8 - (i ? lift : 0) }));
   }
   function cardTop() {                                       // the device card's top on the scene, or the scene's foot when the card sits below it
     const a = $('.mp-dev').getBoundingClientRect(), c = $('.at-scene').getBoundingClientRect();

@@ -57,8 +57,6 @@
 .in-key { left: 28px; right: 28px; bottom: 24px; padding: 10px 14px 10px 18px; display: flex; align-items: center; gap: 24px; font-size: 12.5px; color: var(--ink2, var(--steel)); }
 .in-k { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; flex: none; }
 .in-k.in-mute { white-space: normal; flex: 1 1 auto; min-width: 0; }
-.in-gold { width: 22px; height: 2px; background: var(--d3-inet); box-shadow: 0 0 8px var(--d3-inet); display: inline-block; flex: none; }
-.in-marks { display: inline-flex; gap: 8px; }
 .in-key .btn { margin-left: auto; flex: none; }
 
 /* narrower: the key wraps, then the cards sit under the picture */
