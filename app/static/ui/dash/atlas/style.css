@@ -8,21 +8,21 @@
 
 /* district labels: Gloock name, mono range, the count */
 .at-labs { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
-.at-lab { position: absolute; transform: translate(-50%, -100%); text-align: center; white-space: nowrap; font-size: 12px; color: #B6C1E0; text-shadow: 0 1px 8px #000, 0 0 2px #000; }
-.at-lab b { display: block; font-family: var(--d3-disp); font-weight: 400; font-size: 20px; line-height: 1.1; color: #EAF0FF; }
+.at-lab { position: absolute; transform: translate(-50%, -100%); text-align: center; white-space: nowrap; font-size: 12px; color: var(--d3-night-steel); text-shadow: 0 1px 8px #000, 0 0 2px #000; }
+.at-lab b { display: block; font-family: var(--d3-disp); font-weight: 400; font-size: 20px; line-height: 1.1; color: var(--d3-night-ink); }
 .at-lab .mono { display: block; font-family: var(--d3-mono); font-size: 11.5px; }
 .at-lab.at-net { transform: translate(-50%, -50%); padding: 3px 13px; border-radius: 999px; background: rgba(9,14,32,.86); border: 1px solid rgba(111,243,224,.5); color: #9FB0D6; }   /* build 9 frame C: a network's subnet, on its ring's top line */
-.at-lab.at-net b { font-family: var(--d3-mono); display: inline; font-size: 15px; letter-spacing: .02em; color: #EAF0FF; }   /* the mono face keeps the subnet's slash (C-live-1366) */
+.at-lab.at-net b { font-family: var(--d3-mono); display: inline; font-size: 15px; letter-spacing: .02em; color: var(--d3-night-ink); }   /* the mono face keeps the subnet's slash (C-live-1366) */
 .at-lab .crit { color: var(--d3-crit); }
 .at-lab.inet b { color: var(--d3-inet); }
-.at-hood { position: absolute; transform: translate(-50%, 0); text-align: center; white-space: nowrap; font: 500 12.5px var(--d3-text); color: #DCE4FA; text-shadow: 0 1px 6px #000, 0 0 2px #000; }   /* item 3 A: a pool's type */
-.at-hood .mono { display: block; font: 400 11px var(--d3-mono); color: #9AA6C6; }
+.at-hood { position: absolute; transform: translate(-50%, 0); text-align: center; white-space: nowrap; font: 500 12.5px var(--d3-text); color: var(--d3-night-ink2); text-shadow: 0 1px 6px #000, 0 0 2px #000; }   /* item 3 A: a pool's type */
+.at-hood .mono { display: block; font: 400 11px var(--d3-mono); color: var(--d3-night-mut); }
 /* the map's name tags: the worst devices and the one shown (mono, ink chip; gold for the one shown) */
 .at-tag { position: absolute; z-index: 1; transform: translate(-50%, 0); font-family: var(--d3-mono); font-size: 11.5px; line-height: 1.5; padding: 0 8px; border-radius: 6px; white-space: nowrap;
   background: rgb(14 16 19 / .88); border: 1px solid var(--rule); color: var(--ink); }
 .at-tag.on { background: var(--d3-inet); border-color: var(--d3-inet); color: #1A1305; font-weight: 500; }
 .at-tag.dim { opacity: .3; }
-.at-empty { position: absolute; left: 50%; top: 58%; transform: translate(-50%, -50%); z-index: 2; max-width: 34ch; text-align: center; color: #B6C1E0; font-family: var(--d3-disp); font-size: 1.4rem; }
+.at-empty { position: absolute; left: 50%; top: 58%; transform: translate(-50%, -50%); z-index: 2; max-width: 34ch; text-align: center; color: var(--d3-night-steel); font-family: var(--d3-disp); font-size: 1.4rem; }
 .at-empty p { margin: 0; }
 
 /* the ink cards */
@@ -91,7 +91,7 @@
 
 /* the point of view (UI polish item 3): named views, zoom, the hint; over the twin, right */
 .at-scene.cam { touch-action: pan-y; }                      /* never traps the page's scroll (pen ruling 3, touch too): a sideways drag turns, a pinch zooms */
-.at-pov { position: absolute; z-index: 4; right: 24px; bottom: 244px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.at-pov { position: absolute; z-index: 4; right: 24px; bottom: calc(24px + var(--at-twin-h, 214px) + 6px); display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
 /* Atlas target (29 Nov): one slim row over the twin, the plane keeps the room; the hint shows while the hand is on the row */
 .at.plane .at-chips button, .at.mp .at-chips button { padding: 4px 9px; font-size: 11.5px; }   /* the map: the same slim toolbar (build 9) */
 .at.plane .at-pov:not(:hover):not(:focus-within) .at-hint { display: none; }
@@ -119,9 +119,9 @@
 .at-zoom button { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 999px; color: var(--ink); font-size: 16px; }
 .at-zoom button:hover { background: rgba(238, 240, 242, .08); }
 .at-pov button:focus-visible { outline: 2px solid var(--d3-live); outline-offset: 2px; }
-.at-hint { margin: 0; font: 500 11.5px var(--d3-mono); color: #8E97A1; background: rgb(4 6 13 / .6); padding: 3px 8px; border-radius: 6px; }
+.at-hint { margin: 0; font: 500 11.5px var(--d3-mono); color: var(--d3-carbon-mut); background: rgb(4 6 13 / .6); padding: 3px 8px; border-radius: 6px; }
 .at-hint .touch { display: none; }
-.at-wheel { position: absolute; z-index: 4; left: calc(50% - 158px); bottom: 136px; transform: translateX(-50%); margin: 0; pointer-events: none; font: 500 13px var(--d3-mono); color: var(--ink); background: rgb(4 6 13 / .78); border: 1px solid var(--rule); padding: 6px 12px; border-radius: 8px; }
+.at-wheel { position: absolute; z-index: 4; left: calc(50% - 158px); bottom: calc(24px + var(--at-steps-h, 93px) + 19px); transform: translateX(-50%); margin: 0; pointer-events: none; font: 500 13px var(--d3-mono); color: var(--ink); background: rgb(4 6 13 / .78); border: 1px solid var(--rule); padding: 6px 12px; border-radius: 8px; }
 .at-wheel[hidden] { display: none; }
 @media (pointer: coarse) { .at-hint .mouse { display: none; } .at-hint .touch { display: inline; } }
 @media (prefers-reduced-motion: reduce) { .at-pill.on i { animation: none; } }
@@ -144,7 +144,7 @@
 .at-levels { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 8px; }
 .at-levels .sev { font-size: 12px; }
 .at-levels .sev.none { color: var(--d3-none); font-weight: 600; } .at-levels .sev.none::before { background: currentColor; box-shadow: none; }
-.at-levels .sev.unknown { color: #B3ACA2; } .at-levels .sev.unknown::before { border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
+.at-levels .sev.unknown { color: var(--d3-unknown); } .at-levels .sev.unknown::before { border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
 /* UI polish #43 (sweep 4): a device's name in "Happening now" is a button (frame.js .linkish) 20 px tall on its line; a clear layer
    3 px above and below makes its tap area 26 px on a phone. A button lays out like an inline block, so padding would make the row
    taller: the layer is absolute, so no line, word, wrap or row height moves */

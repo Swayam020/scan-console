@@ -54,6 +54,12 @@ export function mount(el, feed, ctx) {
   const keyRoom = () => { const k = markKey.el; if (!k.open) return; const room = Math.floor(k.getBoundingClientRect().bottom - root.getBoundingClientRect().top - 12);
     const v = `${Math.max(160, room)}px`; if (k.style.getPropertyValue('--mk-room') !== v) k.style.setProperty('--mk-room', v); };
   markKey.el.addEventListener('toggle', keyRoom); window.addEventListener('resize', keyRoom);
+  // NEXT 214 (ui-2 final3 review SHOULD 2): the view toolbar and the zoom note sit over the twin and the step strip by their measured
+  // heights (as the map's --mp-foot), not fixed offsets that a taller strip or twin would run under; unset (0 or hidden): the CSS default
+  const hudRoom = () => { for (const [k, e] of [['--at-twin-h', root.querySelector('.at-twin')], ['--at-steps-h', hud.steps]]) {
+    const h = e && !e.hidden ? e.offsetHeight : 0, v = h ? `${h}px` : ''; if (root.style.getPropertyValue(k) !== v) { if (v) root.style.setProperty(k, v); else root.style.removeProperty(k); } } };
+  const hudRO = typeof ResizeObserver === 'function' ? new ResizeObserver(hudRoom) : null;
+  for (const e of [root.querySelector('.at-twin'), hud.steps]) hudRO?.observe(e, { box: 'border-box' }); hudRoom();   // its padding too
   const gateText = root.querySelector('.at-big');           // the share (live) or the device count (ended): the one big word
   const set = (node, html) => { if (node.dataset.h !== html) { node.innerHTML = html; node.dataset.h = html; } };
   const fmt = (n) => Number(n).toLocaleString('en-IN');
@@ -227,7 +233,7 @@ export function mount(el, feed, ctx) {
   sc.render();
 
   return {
-    destroy() { off(); povBar.destroy(); cancelAnimationFrame(numRaf); markKey.el.removeEventListener('toggle', keyRoom); window.removeEventListener('resize', keyRoom); markKey.destroy(); sc.destroy(); root.remove(); },
+    destroy() { off(); hudRO?.disconnect(); povBar.destroy(); cancelAnimationFrame(numRaf); markKey.el.removeEventListener('toggle', keyRoom); window.removeEventListener('resize', keyRoom); markKey.destroy(); sc.destroy(); root.remove(); },
     highlight(id) { sc.select(id); },
     stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); sc.schedule(); },   // frame.js: the Stop's line changed (a failed stop needs no feed change to show); the plane repaints The internet's words
     screenPosition: (id) => sc.screenPosition(id),

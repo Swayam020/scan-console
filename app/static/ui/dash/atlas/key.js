@@ -13,7 +13,7 @@
 //     ring   true: the big aqua ring row (Live: its size is how far the step or the scan is; pen item 5, 29 Nov: the card no longer says it)
 const OPEN = 'sc-mark-key-open';
 const C = { crit: 'var(--d3-crit, #FF4B3E)', high: 'var(--d3-high, #FF8B22)', med: 'var(--d3-med, #FFC63B)', low: 'var(--d3-low, #7DB4FF)',
-  none: 'var(--d3-none, #3BD996)', frag: 'var(--d3-frag, #B49BFF)', live: 'var(--d3-live, #6FF3E0)', inet: 'var(--d3-inet, #FFC56E)', wait: '#B6C1E0', unknown: '#B3ACA2', possible: 'var(--steel, #B4BFCC)' };
+  none: 'var(--d3-none, #3BD996)', frag: 'var(--d3-frag, #B49BFF)', live: 'var(--d3-live, #6FF3E0)', inet: 'var(--d3-inet, #FFC56E)', wait: 'var(--d3-wait, #B6C1E0)', unknown: 'var(--d3-unknown, #B3ACA2)', possible: 'var(--steel, #B4BFCC)' };
 const svg = (body) => `<svg viewBox="0 0 22 22" width="22" height="22" aria-hidden="true" focusable="false">${body}</svg>`;
 const glow = (c) => `<circle cx="11" cy="14" r="6" fill="${c}" opacity=".35"/>`;
 const ICON = {
