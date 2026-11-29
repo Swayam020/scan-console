@@ -9,8 +9,9 @@ CSS = (P / "style.css").read_text()
 
 
 def test_narrow_across_cards_wrap_their_words_instead_of_cutting_them():
-    assert "const NH = (ratesOn ? 126 : 106) + (nodeW < 168 ? 45 : 0);" in JS          # two more lines of room on a narrow card
-    assert "root.classList.toggle('ap-short', !vertical && nodeW < 168);" in JS
+    assert "const short = !vertical && nodeW < 168;" in JS
+    assert "const NH = (ratesOn ? 126 : 106) + (short ? 45 : vertical ? 15 : 0);" in JS   # two more lines on a narrow across card; down layout as before
+    assert "root.classList.toggle('ap-short', short);" in JS
     assert ".a-pipeline.ap-short .ap-n-sum, .a-pipeline.ap-short .ap-n-act { white-space: normal; text-overflow: clip;" in CSS
     assert "-webkit-line-clamp: 2; line-height: 1.3; }" in CSS and ".a-pipeline.ap-short .ap-n-why { -webkit-line-clamp: 3; }" in CSS
 
