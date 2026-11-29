@@ -108,14 +108,14 @@ export function deviceStatus(v, state) {
  *  match already. On a run whose matching never ran or is still running, a device with nothing found was NOT checked. */
 export const deviceChecked = (v, state) => { const st = deviceStatus(v, state); return st !== 'fragile' && (deviceMark(v).level !== 'none' || st === 'done'); };
 
-/** Bar fill for a run that ENDED stopped or partly: the share of probed devices actually checked (same count as the
- *  "not checked" words: not-checked with nothing found). Live or fully done runs use the feed's progress. */
+/** Bar fill for a run that ENDED stopped or partly: the share of probed devices actually checked (model.deviceChecked, the
+ *  count Live and Home say). Live or fully done runs use the feed's progress. */
 export function barShare(state) {
   if (!['stopped', 'partial', 'interrupted', 'failed', 'imported', 'unreadable'].includes(state.run.state) || state.phase.live) return Math.max(0, Math.min(1, state.progress));
   const probed = [...state.devices.values()].filter((v) => !v.fragile);
   if (!probed.length) return 0;
-  const unchecked = probed.filter((v) => deviceStatus(v, state) === 'not-checked' && deviceMark(v).level === 'none').length;
-  return (probed.length - unchecked) / probed.length;
+  // NEXT 232 follow-up: the share Live and Home call checked (deviceChecked); a device still "checking" when the run ended is not
+  return probed.filter((v) => deviceChecked(v, state)).length / probed.length;
 }
 
 /** How a device is drawn: { level, sure }.

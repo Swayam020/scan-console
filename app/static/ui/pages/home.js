@@ -182,7 +182,7 @@ export function mount(host, feed, ctx) {
     // every device was left alone
     return checked ? `Nothing to fix${soFar ? ' so far' : ''} on the ${fmt(checked)} ${pl(checked, 'device', 'devices')} checked; ${leftWords}`
       : left < devs.length ? `${soFar ? 'No device has been fully checked yet' : 'No device was fully checked'}; ${leftWords}`
-        : `No device was checked for problems; ${leftWords}`;
+        : `${soFar ? 'No device has been checked for problems yet' : 'No device was checked for problems'}; ${leftWords}`;   // NEXT 232 follow-up
   };
   function headline() {
     const live = feed.state.phase.live, ran = ctx.model.matchingRan(feed.state);
