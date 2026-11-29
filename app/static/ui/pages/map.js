@@ -8,6 +8,7 @@
 import { createScene } from '../dash/atlas/scene.js';
 import { mountKey } from '../dash/atlas/key.js';
 import { whyNot } from './unconfirmed.js';
+import { mountInetCard, inetWord } from './inetcard.js';
 
 const LIST = [                                               // the legend: the worst-problem rows, then the device states; a row shows when it has devices
   { k: 'critical', label: 'Critical' }, { k: 'high', label: 'High' }, { k: 'medium', label: 'Medium' }, { k: 'low', label: 'Low' },
@@ -36,6 +37,8 @@ export function mount(host, feed, ctx) {
     <div class="at-labs" aria-hidden="true"></div>
     <div class="mp-flat" hidden></div>
     <div class="at-empty" hidden></div>
+    <section class="at-hud mp-layer" aria-labelledby="mp-layer-h" hidden><h2 class="mp-layer-cap" id="mp-layer-h">The internet layer · seen from the inside scan</h2><div class="in-panel mp-layer-b"></div>
+      <p class="mp-layer-foot">No outside scan has run yet: this layer shows only what the inside scan saw.${ctx.lan ? '' : ' <a class="linkish" href="#/settings">The outside scan: Settings</a>'}</p></section>
     <section class="at-hud mp-dev" aria-label="The device shown"></section>
     <section class="at-hud mp-legend" aria-labelledby="mp-legend-h"><h2 id="mp-legend-h">Devices by worst problem</h2><ul></ul><p class="mp-note"></p>
       <div class="mp-btns"><button class="btn small" data-act="flat" aria-pressed="false">2D view (T)</button><button class="btn small" data-act="describe" aria-expanded="false" aria-controls="mp-desc">Describe this view</button></div>
@@ -45,39 +48,45 @@ export function mount(host, feed, ctx) {
   </div></div>`;
   const root = host.querySelector('.mp'), $ = (q) => root.querySelector(q);
   const el = { q: $('.mp-search input'), count: $('.mp-count'), chips: $('.mp-chips'), dev: $('.mp-dev'), list: $('.mp-legend ul'), note: $('.mp-note'),
-    flatBtn: $('[data-act="flat"]'), descBtn: $('[data-act="describe"]'), desc: $('.mp-desc'), flat: $('.mp-flat'), empty: $('.at-empty') };
+    layer: $('.mp-layer'), flatBtn: $('[data-act="flat"]'), descBtn: $('[data-act="describe"]'), desc: $('.mp-desc'), flat: $('.mp-flat'), empty: $('.at-empty') };
   const set = (node, html) => { if (node.dataset.h !== html) { node.innerHTML = html; node.dataset.h = html; } };
 
   // ---------- what is shown: the search, one filter at a time, the device picked ----------
-  let q = '', chip = null, picked = null, flat = false;
+  // ONE-MAP (Swayam 29 Nov 17:23): the old Internet-facing route opens this map with the Internet layer on; the chip is the layer's switch
+  let sc = null;                                             // the scene (made below; the filters read it once it is there)
+  let q = '', chip = /^#\/internet\b/.test(location.hash) ? 'inet' : null, picked = null, flat = false;
+  if (chip) history.replaceState(history.state, '', `${location.pathname}${location.search}#/map`);   // review NIT-3: the old link arms the layer once (a remount starts with it off)
   const words = (v) => [M.nameOf(v), v.ip, M.roleLabel(v), v.os, v.vendor, ...(v.ports || []).flatMap((p) => [p.service, p.product, String(p.port)])].filter(Boolean).join(' ').toLowerCase();
   const diff = () => feed.state.diff;
   const compared = () => Boolean(diff() && diff().previous != null);
   const isNew = (id) => compared() && (diff().new || []).includes(id);
   const CHIPS = [
-    { id: 'inet', label: 'From the internet', test: (r) => r.inet, glyph: 'inet' },
+    { id: 'inet', label: 'From the internet', test: (r) => r.inet, glyph: 'inet', layer: true },
     { id: 'fragile', label: 'Fragile, left alone', test: (r) => r.status === 'fragile', glyph: 'frag' },
     { id: 'new', label: 'New since last scan', test: (r) => isNew(r.id), glyph: 'new' },
   ];
-  const matches = (r) => (!q || words(r.v).includes(q)) && (!chip || CHIPS.find((c) => c.id === chip).test(r));
-  const dimmed = (r) => Boolean(q || chip) && !matches(r);
+  // the Internet layer with no device on public addresses dims nothing (the layer card says why)
+  const filter = () => (chip === 'inet' && ![...(sc?.recs().values() || [])].some((r) => r.inet) ? null : chip);
+  const matches = (r) => (!q || words(r.v).includes(q)) && (!filter() || CHIPS.find((c) => c.id === filter()).test(r));
+  const dimmed = (r) => Boolean(q || filter()) && !matches(r);
 
-  // UI tonight item 7 (Swayam 29 Nov: the disc was off-centre with a big empty area): low/ceil centre the picture between the scene's
-  // top and the device card, fill grows a row to 90 % of its room between the find and key cards
-  const sc = createScene(root, feed, { ...ctx, tip: document.getElementById('tip') }, {
-    districts: () => M.districtsOf(feed.meta, feed.state), tall: true, minR: 130, shift: -170, view: { hor: 160, ch: 470, depth: [430, 1200, 1700], lift: .7 }, keep: cards, floor: cardTop, ceil: () => 12, low: true, fill: 0.9, pick: (id) => pick(id), enterWord: 'Press Enter to show it below.',
+  // the Atlas target (Swayam approved 26-27 Nov and 29 Nov 17:38): one wide plane under the find and key cards, over the device card and the twin
+  const inetCard = mountInetCard(el.layer.querySelector('.mp-layer-b'), feed, ctx);
+  sc = createScene(root, feed, { ...ctx, tip: document.getElementById('tip') }, {
+    districts: () => M.districtsOf(feed.meta, feed.state), tall: true, plane: true, inetWord: (n) => inetWord(feed, ctx, n), keep: cards, clear: foot, pick: (id) => pick(id), enterWord: 'Press Enter to show it below.',
     dim: dimmed, tags: () => tagIds(), twin: $('.at-twin-b'), after: () => words2(),
   });
   function pick(id) { picked = id; sc.select(id); drawDevice(); if (flat) set(el.flat, sc.twinSVG(true)); }   // NEXT 177: the big 2D view's ring moves at once
   function cards() {                                         // the find and key cards on the scene (host px): rows keep to the side of them
     const c = $('.at-scene').getBoundingClientRect();
     const open = $('.mp-key[open] .mk-panel'), lift = open ? open.offsetHeight + 8 : 0;   // item 5: an open key lies over the scene, the rows never move for it
-    return [[$('.mp-find'), 0], [$('.mp-legend'), lift]].map(([e, up]) => [e.getBoundingClientRect(), up]).filter(([a]) => a.width && a.top < c.bottom)
+    return [[$('.mp-find'), 0], [$('.mp-legend'), lift], [$('.mp-layer'), 0]].filter(([e]) => !e.hidden).map(([e, up]) => [e.getBoundingClientRect(), up]).filter(([a]) => a.width && a.top < c.bottom)
       .map(([a, up]) => ({ l: a.left - c.left, r: a.right - c.left, b: a.bottom - c.top + 8 - up }));   // re-read 029e3311 nit B: the lift stays the legend's
   }
-  function cardTop() {                                       // the device card's top on the scene, or the scene's foot when the card sits below it
-    const a = $('.mp-dev').getBoundingClientRect(), c = $('.at-scene').getBoundingClientRect();
-    return a.width && a.top < c.bottom ? a.top - c.top : c.height;
+  function foot() {                                          // the Atlas plane (scene.js opt.plane) keeps over the device card and the 2D twin
+    const c = $('.at-scene').getBoundingClientRect();
+    return [$('.mp-dev'), $('.at-twin')].map((e) => e.getBoundingClientRect()).filter((a) => a.width && a.top < c.bottom)
+      .map((a) => ({ l: a.left - c.left, r: a.right - c.left, t: a.top - c.top, b: a.bottom - c.top }));
   }
   const ranked = () => [...sc.recs().values()].filter((r) => r.lit && r.level !== 'none').sort((a, b) => M.labelRank(b.v, feed.state) - M.labelRank(a.v, feed.state));
   function tagIds() { const ids = ranked().slice(0, TAGS).map((r) => r.id); const cur = shownId(); if (cur && !ids.includes(cur)) ids.push(cur); return ids; }
@@ -95,6 +104,8 @@ export function mount(host, feed, ctx) {
     const cur = shownId(); if (sc.selected() !== cur) sc.select(cur);   // the device in the card is ringed on the map and in the twin
     const held = halting ? 'Not counted yet: the Stop is still under way or not confirmed.' : checking ? 'Not counted yet: the console is still reading this scan\'s state.' : '';   // NIT-3 (873e80c2): a held chip says why
     drawChips(all, noDevs, held); drawLegend(all, noDevs, halting || checking); drawDevice();
+    if (el.layer.hidden !== (chip !== 'inet')) { el.layer.hidden = chip !== 'inet'; sc.schedule(); }   // the plane keeps under the layer card
+    if (chip === 'inet') inetCard.draw();
     if (flat) {                                              // K6: a redraw keeps the keyboard on the same device
       const had = document.activeElement?.closest?.('.mp-flat [data-id]')?.dataset.id;
       set(el.flat, sc.twinSVG(true));
@@ -102,14 +113,14 @@ export function mount(host, feed, ctx) {
     }
     if (!el.desc.hidden) set(el.desc, describe(all));
     const n = all.filter(matches).length;
-    set(el.count, q || chip ? `${fmt(n)} ${M.pl(n, 'device matches', 'devices match')}` : '');
+    set(el.count, q || filter() ? `${fmt(n)} ${M.pl(n, 'device matches', 'devices match')}` : '');
   }
   function drawChips(all, noDevs, held) {                        // a run that never listed devices: every count is "—", never 0
     const live = feed.state.phase.live, d = diff();
     set(el.chips, CHIPS.map((c) => {
       let n = noDevs ? null : all.filter(c.test).length, off = false, why = noDevs ? 'Devices: not checked in this scan.' : '';
       if (!n && held) { n = null; why = why || held; }   // review 11c80e31 SHOULD-2: while a stop is out or the slot not read, "—", never a final 0
-      if (!n) off = true;
+      if (!n && !c.layer) off = true;                   // the Internet layer's switch works with none: its card says what the scan saw
       if (c.id === 'new' && !compared()) { off = true; n = null; why = live && !d ? 'The comparison with the last scan appears when this scan finishes.' : d && d.previous == null ? 'This is the first scan of this network: nothing to compare with.' : 'No comparison with an earlier scan for this scan.'; }
       return `<button class="mp-chip" data-chip="${c.id}" aria-pressed="${chip === c.id}" ${off ? 'disabled' : ''}${why ? ` title="${esc(why)}"` : ''}><i class="g ${c.glyph}" aria-hidden="true"></i>${esc(c.label)} <span class="c">${n == null ? '—' : fmt(n)}</span>${why ? `<span class="mp-sr">: ${esc(why)}</span>` : ''}</button>`;
     }).join(''));
@@ -203,15 +214,15 @@ export function mount(host, feed, ctx) {
   const offDiff = feed.on('diff', () => sc.schedule());
   // UI tonight item 5: the shared "What each mark means" key, at the foot of the legend card. Open, the card rises over the 2D twin
   // and scrolls if it must (map.css); the scene does not lay out again, so no light moves while the key is read
-  const key = mountKey($('.mp-legend'), { height: 'pole', news: true, inet: true, cls: 'mp-key' });
+  const key = mountKey($('.mp-legend'), { height: 'plane', news: true, inet: true, cls: 'mp-key' });
   sc.render();
 
   return {
     destroy() {
-      key.destroy(); sc.destroy(); offDiff(); document.removeEventListener('keydown', onKey); root.removeEventListener('click', onClick);
+      key.destroy(); inetCard.destroy(); sc.destroy(); offDiff(); document.removeEventListener('keydown', onKey); root.removeEventListener('click', onClick);
       links.forEach((l) => l?.remove()); host.innerHTML = '';
     },
     highlight(id) { pick(id); },
-    stopChanged() { words2(); sc.redrawTwin(); },                             // frame.js: the Stop's line changed (T07b)
+    stopChanged() { words2(); sc.redrawTwin(); sc.schedule(); inetCard.again(); },                             // frame.js: the Stop's line changed (T07b)
   };
 }

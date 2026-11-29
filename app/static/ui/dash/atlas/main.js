@@ -7,6 +7,7 @@
 import { createScene } from './scene.js';
 import { mountKey } from './key.js';
 import { CHECKING } from '../../pages/unconfirmed.js';
+import { inetWord } from '../../pages/inetcard.js';
 const STEP_SHORT = { discover: 'Find devices', ports: 'Open ports', versions: 'Services', smb: 'File sharing', web: 'Web pages', tls: 'Encryption',
   ssh: 'Remote sign-in', wazuh: 'Monitoring', vulns: 'Known CVEs', analyse: 'Findings', analyst: 'Notes', report: 'Report' };   // no score is shown: 'Findings' (rehearsal Q6)
 const BIG = { 'at-big': 104, 'at-big md': 76, 'at-big sm': 54 };
@@ -21,7 +22,7 @@ export function mount(el, feed, ctx) {
 
   // ---------- DOM ----------
   el.innerHTML = '';
-  const root = document.createElement('div'); root.className = 'at';
+  const root = document.createElement('div'); root.className = 'at plane';
   root.innerHTML = `
     <canvas class="at-scene" tabindex="0" role="application" aria-roledescription="network landscape"
       aria-label="Your network as a landscape of light: each light is a device, coloured by its worst level. Arrow keys move between devices, Enter opens a device. Drag to turn the view; plus and minus zoom, the brackets turn it, 0 goes back. The 2D twin shows the same devices top-down."></canvas>
@@ -51,7 +52,7 @@ export function mount(el, feed, ctx) {
   const hud = { pill: root.querySelector('.at-pill'), pillText: root.querySelector('.at-pill span'), ttl: root.querySelector('.at-ttl'), sub: root.querySelector('.at-sub'),
     key: root.querySelector('.at-key'), count: root.querySelector('.at-count'), stub: root.querySelector('.at-stub'), steps: root.querySelector('.at-steps'), stepList: root.querySelector('.at-steps ol'), twin: root.querySelector('.at-twin-b') };
   // UI tonight item 5 (ui-2 key.js 029e3311): "What each mark means", shut by default, at the foot of the step card; busy: the pulse row
-  const markKey = mountKey(root.querySelector('.at-step'), { height: 'beam', news: true, inet: true, busy: true, cls: 'at-mk' });
+  const markKey = mountKey(root.querySelector('.at-step'), { height: 'plane', news: true, inet: true, busy: true, cls: 'at-mk' });
   const gateText = root.querySelector('.at-big');           // the share (live) or the device count (ended): the one big word
   const set = (node, html) => { if (node.dataset.h !== html) { node.innerHTML = html; node.dataset.h = html; } };
   const fmt = (n) => Number(n).toLocaleString('en-IN');
@@ -148,6 +149,10 @@ export function mount(el, feed, ctx) {
     if (nNoScore) parts.push(`Warm grey: a match with no score (${fmt(nNoScore)}).`);
     if (nWait) parts.push(`Grey: found, still being checked (${fmt(nWait)}).`);
     if (nRecent) parts.push(`Aqua rings: news in the last minute (${fmt(nRecent)}).`);
+    // the Atlas plane (scene.js opt.plane): what the big ring's size says, from the feed's own count or the scan's estimate, never a device's state
+    const ring = sc.ring(), nBusy = alive() ? (s.liveStep?.now || []).filter((id) => sc.recs().has(id)).length : 0;
+    if (ring) parts.push(ring.kind === 'step' ? `The big aqua ring: how far this step is (${fmt(ring.done)} of ${fmt(ring.of)} devices).` : 'The big aqua ring: how far the whole scan is, estimated.');
+    if (nBusy) parts.push(`A pulsing ring: being checked now (${fmt(nBusy)}).`);
     if (nUnchecked) parts.push(`Grey rings: not checked for known vulnerabilities (${fmt(nUnchecked)}).`);
     if (all.some((r) => r.lit && !r.sure)) parts.push('A hollow centre: not confirmed.');
     if (nFrag) parts.push(`Dashed rings: fragile devices, left alone (${fmt(nFrag)}).`);
@@ -197,7 +202,7 @@ export function mount(el, feed, ctx) {
   // pen ruling 28 Nov: a plain wheel scrolls the page; the first one over the scene says how to zoom (once, for 2 s)
   let wheelSaid = false, wheelT = 0;
   const wheelHint = () => { if (wheelSaid) return; wheelSaid = true; wheelTip.hidden = false; wheelT = setTimeout(() => { wheelTip.hidden = true; }, 2000); };
-  const sc = createScene(root, feed, ctx, { districts: () => M.networksOf(feed.meta, feed.state), hoods: true, pick: (id) => ctx.openDevice(id), enterWord: 'Press Enter to open.',
+  const sc = createScene(root, feed, ctx, { districts: () => M.districtsOf(feed.meta, feed.state), plane: true, inetWord: (n) => inetWord(feed, ctx, n), pick: (id) => ctx.openDevice(id), enterWord: 'Press Enter to open.',
     camera: true, alive, viewChanged, wheelHint, twin: hud.twin, busy: () => new Set(alive() ? feed.state.liveStep?.now || [] : []), after: () => { emptyLine(); stepCard(); stepStrip(); }, keep: cards, clear });
   const onPov = (e) => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.view) sc.view.go(b.dataset.view); else sc.view.zoom(b.dataset.zoom === 'in' ? 1 / 1.25 : 1.25); };
   pov.addEventListener('click', onPov);
@@ -222,7 +227,7 @@ export function mount(el, feed, ctx) {
   return {
     destroy() { off(); clearTimeout(wheelT); cancelAnimationFrame(numRaf); markKey.destroy(); pov.removeEventListener('click', onPov); sc.destroy(); root.remove(); },
     highlight(id) { sc.select(id); },
-    stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); },                           // frame.js: the Stop's line changed (a failed stop needs no feed change to show)
+    stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); sc.schedule(); },   // + the plane's words under The internet (inetWord)                           // frame.js: the Stop's line changed (a failed stop needs no feed change to show)
     screenPosition: (id) => sc.screenPosition(id),
   };
 }

@@ -143,7 +143,7 @@ const planned = (key) => ({ id: `planned/${key}`, label: PLANNED[key].name, href
 const PLATFORM = { group: 'platform', label: 'Platform', tabs: [tab('settings', 'Settings'), tab('scope', 'Scope & fragile devices'), tab('analyst', 'Analyst portal', { team: true }),
   planned('engagements'), planned('integrations'), planned('sensors'), planned('users')] };
 const NAV = [
-  { group: 'scan', label: 'Scan', tabs: [...(LAN ? [] : [tab('scan', 'Scan this network')]), tab('dashboard', 'Live'), tab('map', 'Network map'), tab('internet', 'Internet-facing & domains'),
+  { group: 'scan', label: 'Scan', tabs: [...(LAN ? [] : [tab('scan', 'Scan this network')]), tab('dashboard', 'Live'), tab('map', 'Network map'),   // ONE-MAP (Swayam 29 Nov 17:23): Internet-facing is the map's Internet layer
     planned('logged-in'), planned('active-directory'), planned('cloud'), planned('web-apps')] },
   { group: 'results', label: 'Results', tabs: [tab('vulns', 'Findings', { count: 'matches' }), tab('devices', 'Devices', { count: 'devices' }), tab('services', 'Services'), tab('changes', 'Changes'), tab('history', 'History'), planned('ai-mcp')] },
   { group: 'fix', label: 'Fix', tabs: [tab('fix', 'Fix first'), planned('patching'), planned('hardening')] },
@@ -515,11 +515,10 @@ const inlineCsv = () => (LAN || heldWords(PAGE_CTX) ? '' : '<button class="btn s
 const redrawInline = () => { for (const td of document.querySelectorAll('[data-inline-result]')) td.innerHTML = inlineResult();
   for (const td of document.querySelectorAll('[data-inline-acts]')) td.innerHTML = inlineActs();
   for (const el of document.querySelectorAll('[data-inline-csv]')) el.innerHTML = inlineCsv(); };
-const PAGE_MODS = ['home', 'history', 'internet', 'map', 'devices', 'vulns', 'fix', 'patching', 'monitoring', 'changes', 'reports', 'services', 'settings', 'scope'];
+const PAGE_MODS = ['home', 'history', 'map', 'devices', 'vulns', 'fix', 'patching', 'monitoring', 'changes', 'reports', 'services', 'settings', 'scope'];
 const PAGES = {
   home: () => '<div class="page"></div>',                    // drawn by pages/home.js
   history: () => '<div class="page"></div>',                 // drawn by pages/history.js
-  internet: () => '<div class="page"></div>',                // drawn by its page module (the Internet-facing page)
   map: () => '<div class="page"></div>',                     // drawn by pages/map.js (T10, the Network map; Scan > Network map)
   planned: () => '<div class="page"></div>',                 // drawn by pages/planned.js (T06: the ONE shared planned page, #/planned/<key>)
   scope: () => '<div class="page"></div>',                   // drawn by ui-2's pages/scope.js; until it is on this branch, Settings (its scope and never-probe lists) shows
@@ -767,6 +766,7 @@ async function render() {
   viz?.destroy?.(); viz = null; tableDraw = null; ledger?.destroy(); ledger = null;
   runPickWatch?.(); runPickWatch = null;                 // review N1: the run list's slot reader goes with its page
   route = (location.hash.replace(/^#\/?/, '') || 'home').split('/')[0];          // P2b: the console opens on Home
+  if (route === 'internet') route = 'map';                 // ONE-MAP: the old Internet-facing link opens the map, its Internet layer on (pages/map.js)
   // the LAN console has no scan page and no Platform group (nav-4): every Platform tab's route, its planned pages too, lands on the
   // dashboard (fails closed: the list is the group itself, T06b review SHOULD-1); a route with no page of its own does too (Object.hasOwn: NIT-3)
   if ((!Object.hasOwn(PAGES, route) && route !== 'scan') || (LAN && route === 'analyst') || (LAN && route === 'scan')

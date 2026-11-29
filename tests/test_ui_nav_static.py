@@ -218,7 +218,7 @@ def test_safety_t07_lives_card_never_says_stopped_while_the_stop_is_not_confirme
     assert "set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));" in live
     assert "hud.pill.classList.toggle('on', isLive && !unconfirmed && !halting && !checking);" in live      # no live pulse beside a failed stop or while stopping
     assert "hud.pill.classList.toggle('bad', unconfirmed); hud.pill.classList.toggle('warn', halting);" in live   # T07 NIT-1
-    assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); }," in live
+    assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); sc.schedule(); }," in live
     assert ".at-pill.bad { color: var(--bad); } .at-pill.bad i { background: var(--bad); }" in css
 
 
@@ -270,7 +270,7 @@ def test_safety_t07b_no_ended_or_run_again_words_and_no_looking_while_the_stop_i
     assert "const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping," in frame
     assert "const halting = Boolean(ctx.stopFailed?.() || ctx.stopping?.());" in mapjs
     assert "isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.'" in mapjs
-    assert "stopChanged() { words2(); sc.redrawTwin(); }," in mapjs and mapjs.count("'Looking for devices.") == 1
+    assert "stopChanged() { words2(); sc.redrawTwin(); sc.schedule(); inetCard.again(); }," in mapjs and mapjs.count("'Looking for devices.") == 1
     # NIT-4: a step that ran and left no file says so, on every page that uses the one wording
     assert "export const uncheckedWhy = (state) => (state.coverage?.vulns?.state === 'missing' ? 'the check for known vulnerabilities left no result'" in model
     # NIT-6: each pill rule carries its own comment
@@ -585,7 +585,7 @@ def test_safety_next162_d_lives_card_and_strip_say_checking_until_the_first_slot
     assert "set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));" in card
     strip = live[live.index("  function stepStrip() {"):]
     assert "    const checking = !unconfirmed && checkingSlot();" in strip
-    assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); }," in live
+    assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); sc.schedule(); }," in live
     assert "slotRead: () => slotRead({ lan: LAN }) });" in FRAME.read_text()
 
 

@@ -82,6 +82,11 @@
 /* the point of view (UI polish item 3): named views, zoom, the hint; over the twin, right */
 .at-scene.cam { touch-action: pan-y; }                      /* never traps the page's scroll (pen ruling 3, touch too): a sideways drag turns, a pinch zooms */
 .at-pov { position: absolute; z-index: 4; right: 24px; bottom: 244px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+/* Atlas target (29 Nov): one slim row over the twin, the plane keeps the room; the hint shows while the hand is on the row */
+.at.plane .at-pov { flex-direction: row-reverse; flex-wrap: wrap; justify-content: flex-start; align-items: center; max-width: 300px; }
+.at.plane .at-chips button { padding: 4px 9px; font-size: 11.5px; }
+.at.plane .at-zoom button { width: 28px; height: 28px; }
+.at.plane .at-pov:not(:hover):not(:focus-within) .at-hint { display: none; }
 .at-pov[hidden] { display: none; }
 .at-chips { display: flex; gap: 4px; padding: 4px; background: var(--d3-night-card); border: 1px solid var(--rule); border-radius: 999px; backdrop-filter: blur(6px); }
 .at-pov button { font: 600 12.5px var(--d3-text); color: var(--steel); background: transparent; border: 0; cursor: pointer; }

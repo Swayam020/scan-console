@@ -19,10 +19,10 @@ def _body(text, start, end):
 
 
 def test_only_live_turns_the_view():
-    live, page, inet = LIVE.read_text(), MAP.read_text(), INTERNET.read_text()
+    live, page = LIVE.read_text(), MAP.read_text()
+    assert not INTERNET.exists()                                   # ONE-MAP (29 Nov): Internet-facing is the map's Internet layer
     assert "camera: true, alive, viewChanged, wheelHint, twin: hud.twin," in live
-    for other in (page, inet):
-        assert "camera:" not in other and "alive:" not in other   # the map and Internet-facing keep the frame's view, still
+    assert "camera:" not in page and "alive:" not in page          # the map keeps the frame's view, still
 
 
 def test_lives_home_looks_down_a_little_and_every_other_page_keeps_the_frames_view():
@@ -160,11 +160,12 @@ def test_the_named_views_and_their_controls():
 def test_live_is_neighbourhoods_and_the_map_keeps_its_districts():
     """Swayam's pick 28 Nov (item 3 = A Neighbourhoods): Live's network is a flat plain with one pool per device type round its
     middle; the map and Internet-facing keep their discs and hills (rendered pixel-identical to 289b98db on the kit)."""
-    live, scene, page, inet = LIVE.read_text(), SCENE.read_text(), MAP.read_text(), INTERNET.read_text()
-    assert "districts: () => M.networksOf(feed.meta, feed.state), hoods: true," in live
-    for other in (page, inet):
-        assert "hoods" not in other
-    assert "const elev = opt.hoods ? () => 0 : hills;" in scene           # only Live's ground is flat
+    # the Atlas target (Swayam approved 26-27 Nov, again 29 Nov 17:38): Live and the map draw one wide plane (opt.plane); hoodsOf
+    # stays in scene.js (its node test runs it) but no page passes opt.hoods now
+    live, scene, page = LIVE.read_text(), SCENE.read_text(), MAP.read_text()
+    assert "districts: () => M.districtsOf(feed.meta, feed.state), plane: true," in live and "plane: true," in page
+    assert "hoods" not in live and "hoods" not in page
+    assert "const elev = opt.hoods || opt.plane ? () => 0 : hills;" in scene   # the plane is flat
     assert "if (opt.hoods) { const h = hoodsOf(" in scene and "const rx = Math.min(720, Math.max(opt.minR || 200, k * Math.sqrt(c) + 70));" in scene
     h = _body(scene, "export function hoodsOf(devices, classes, classOf) {", "export function createScene(")   # run for real in test_ui_live_hoods_node.py
     # every device is in exactly one pool (an unknown type goes to "not identified yet"); no device is invented or dropped

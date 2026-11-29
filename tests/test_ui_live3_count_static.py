@@ -52,7 +52,7 @@ def test_the_feed_keeps_a_live_step_only_while_live_and_only_with_its_shape():
 def test_live_mounts_the_shared_mark_key_on_its_step_card_with_the_pulse_row_and_removes_it():
     key = (UI / "dash" / "atlas" / "key.js").read_text()
     assert "import { mountKey } from './key.js';" in MAIN
-    assert "mountKey(root.querySelector('.at-step'), { height: 'beam', news: true, inet: true, busy: true, cls: 'at-mk' });" in MAIN
+    assert "mountKey(root.querySelector('.at-step'), { height: 'plane', news: true, inet: true, busy: true, cls: 'at-mk' });" in MAIN
     assert "markKey.destroy();" in MAIN
     assert "${busy ? row('busy', 'A pulsing ring: being checked now.') : ''}" in key
 

@@ -51,8 +51,10 @@ def test_177b_close_group_names_never_overlap_and_stay_in_the_view():
 def test_177b_twinsvg_writes_each_name_at_its_spot():
     js = SCENE.read_text()
     i = js.index("  function twinSVG(named = false) {"); body = js[i:js.index("\n  }\n", i)]
-    assert "const spots = named ? nameSpots(dists.map((d) => ({ x: Number(X(d.cx)), top: Number(Y(d.cz - d.rz)), bottom: Number(Y(d.cz + d.rz)), w: nameW(d) }))) : [];" in body
-    assert '<text x="${X(d.cx)}" y="${spots[i].toFixed(1)}"' in body
+    # the Atlas plane (29 Nov): a zone's name over its column (d.lx) and its rows (d.top..d.bot); other layouts over their ring as before
+    assert "const nx = (d) => (opt.plane ? X(d.lx) : X(d.cx)), box = (d) => (opt.plane ? [Number(Y(d.top)), Number(Y(d.bot))] : [Number(Y(d.cz - d.rz)), Number(Y(d.cz + d.rz))]);" in body
+    assert "const spots = named ? nameSpots(dists.map((d) => ({ x: Number(nx(d)), top: Math.min(...box(d)), bottom: Math.max(...box(d)), w: nameW(d) }))) : [];" in body
+    assert '<text x="${nx(d)}" y="${spots[i].toFixed(1)}"' in body
 
 
 @sts.needs_node
