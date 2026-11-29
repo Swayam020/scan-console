@@ -107,7 +107,8 @@ ALLOWED_SNIPPETS = {"frame.js": ["location.href = u.toString();",      # the sit
                                  # demo walk item 3: followRun opens a new run, same origin /ui, a GET, a top-level tab only
                                  "location.assign(`/ui?site=${encodeURIComponent(st.site)}&run=${encodeURIComponent(id)}${tab}`);",
                                  # Swayam 29 Nov 17:2x: watchNewer opens a newer run once, same origin /ui, a GET, a top-level tab only
-                                 "if (new URL(url, location.href).href === location.href) location.reload(); else location.assign(url);"],
+                                 # the target URL itself is pinned in test_ui_tonight_home_newest_run.py (its `const url = ` line)
+                                 "if (new URL(url, location.href).href.split('#')[0] === location.href.split('#')[0]) location.reload(); else location.assign(url);"],
                     # P2-AFTER-START-26N, P2b: the Scan page opens this console's own run on the live dashboard once (same origin, a GET)
                     "page.js": ["location.assign('/ui?site=' + encodeURIComponent(st.site) + '&run=' + encodeURIComponent(st.run_id) + '#/dashboard');"],
                     # T03 (pen Q2): the Advanced form opens the run it started on the live dashboard, the same statement

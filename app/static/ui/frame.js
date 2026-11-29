@@ -994,7 +994,8 @@ async function watchNewer() {
         // site first, its Stop with it); if that is not t, the next tick finds t's mark and stays. assign, as followRun; Back finds the mark.
         // The same URL as now (a bare /ui#/home, or ?site= with no ?run=) is a hash jump for assign, not a load: reload it then (kit check)
         const url = Q.get('site') ? `/ui?site=${encodeURIComponent(t.site)}${tab}` : `/ui${tab}`;
-        if (new URL(url, location.href).href === location.href) location.reload(); else location.assign(url);
+        // re-read 23c43481 N1: compared without the hash, so a sub-route (#/planned/<key>) reloads too, never a jump to #/planned
+        if (new URL(url, location.href).href.split('#')[0] === location.href.split('#')[0]) location.reload(); else location.assign(url);
         return;
       }
     }

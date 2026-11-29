@@ -78,6 +78,6 @@ def test_the_watch_holds_for_stops_calls_and_old_picks_and_moves_once():
     assert body.index("if (!newerHeld()) {") < body.index("await getJSON('/api/sites')") < body.index("if (t && !newerHeld()) {")
     assert "const mark = `newer-run-opened:${t.site}/${t.id}`; if (sessionStorage.getItem(mark)) throw new Error('seen'); sessionStorage.setItem(mark, '1');" in body
     # no ?run=: the boot picks the live or newest run; F1: with no ?site= a bare /ui, so a live run on another site still wins (T06b)
-    assert "const url = Q.get('site') ? `/ui?site=${encodeURIComponent(t.site)}${tab}` : `/ui${tab}`;" in body and "if (new URL(url, location.href).href === location.href) location.reload(); else location.assign(url);" in body
+    assert "const url = Q.get('site') ? `/ui?site=${encodeURIComponent(t.site)}${tab}` : `/ui${tab}`;" in body and "if (new URL(url, location.href).href.split('#')[0] === location.href.split('#')[0]) location.reload(); else location.assign(url);" in body
     assert "newerRun(Array.isArray(body) ? body : body?.sites, Q.get('site'), boot.run?.id || '')" in body
     assert src.rstrip().endswith("setTimeout(watchNewer, NEWER_MS);\nwindow.__draft.ready = true;")
