@@ -21,7 +21,7 @@ def test_t08b_words_are_the_stops_own_and_say_no_end():
     u = page("unconfirmed")
     frame = (UI / "frame.js").read_text()
     assert "export const UNCONF = 'The scan did not confirm it stopped';" in u
-    assert "const STOP_FAILED = 'The scan did not confirm it stopped';" in frame
+    assert "const STOP_FAILED = UNCONF;" in frame
     words = re.findall(r"'([^']*)'", re.sub(r"//[^\n]*", "", u[u.index("export const UNCONF"):u.index("const FAILED")]))
     assert len(words) == 17      # 9 constants (NEXT 162: + NOTE_UNCONF_LAN, checked below like the rest) + 4 literal words in each set
     for w in words:   # "did not confirm it stopped" is the bar's own phrase; nothing else may say an end word

@@ -7,6 +7,7 @@
 import { createScene } from './scene.js';
 import { mountKey } from './key.js';
 import { CHECKING } from '../../pages/unconfirmed.js';
+import { UNCONF, END_UNCONF, STEP_UNCONF } from '../../pages/unconfirmed.js';   // NEXT 217: the one stop word (the line above is pinned)
 import { inetWord } from '../../pages/inetcard.js';
 import { POV_HTML, wirePov } from './pov.js';
 const STEP_SHORT = { discover: 'Find devices', ports: 'Open ports', versions: 'Services', smb: 'File sharing', web: 'Web pages', tls: 'Encryption',
@@ -122,8 +123,8 @@ export function mount(el, feed, ctx) {
     // card says "Checking…" (r6's CHECKING, as the bar), never Finished, Stopped or "Scan complete"; the frame passes slotRead (LAN: true)
     const checking = !unconfirmed && !halting && checkingSlot();
     hud.pill.classList.toggle('on', isLive && !unconfirmed && !halting && !checking); hud.pill.classList.toggle('bad', unconfirmed); hud.pill.classList.toggle('warn', halting);
-    set(hud.pillText, esc(unconfirmed ? 'Stop not confirmed' : halting ? 'Stopping' : checking ? CHECKING : isLive ? (s.phase.total ? `Live, step ${s.phase.step} of ${s.phase.total}` : 'Live') : ended ? endWord : 'Waiting to start'));
-    set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));
+    set(hud.pillText, esc(unconfirmed ? END_UNCONF : halting ? 'Stopping' : checking ? CHECKING : isLive ? (s.phase.total ? `Live, step ${s.phase.step} of ${s.phase.total}` : 'Live') : ended ? endWord : 'Waiting to start'));
+    set(hud.ttl, esc(unconfirmed ? UNCONF : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));
     gateText.hidden = !isLive && !ended;
     if (isLive) fitBig(s.progressKnown === false ? 'Scanning' : `${Math.round(Math.max(0, Math.min(1, s.progress)) * 100)}%`);
     else if (ended) fitBig(`${n ? fmt(n) : noDevs || halting || unconfirmed || checking ? '—' : 'None'}`, true);   // re-review 432344c0 MUST-1 + final S1: a stop out, or no slot read yet, is no end
@@ -193,9 +194,9 @@ export function mount(el, feed, ctx) {
       // step does (the same holds), else the band's own word "interrupted" (review 66edb7cf NIT-2), and loses the running bar
       const deadRun = ended && st.state === 'running';
       const word = noResult ? 'no result' : st.state === 'done' ? (st.started_t != null && st.finished_t != null ? `done in ${dur(st.started_t, st.finished_t)}` : 'done')
-        : deadRun ? (unconfirmed ? 'stop not confirmed' : checking ? 'checking…' : 'interrupted')
+        : deadRun ? (unconfirmed ? STEP_UNCONF : checking ? 'checking…' : 'interrupted')
         : st.state === 'running' ? (s.step ? s.step.replace(/^this step (is )?/, '') : 'working now') : st.state === 'failed' ? 'could not finish' : st.state === 'skipped' ? 'skipped'
-          : st.state === 'stopped' ? (unconfirmed ? 'stop not confirmed' : checking ? 'checking…' : 'stopped') : st.state === 'partial' ? 'partly done' : ended ? 'not started' : 'waiting';
+          : st.state === 'stopped' ? (unconfirmed ? STEP_UNCONF : checking ? 'checking…' : 'stopped') : st.state === 'partial' ? 'partly done' : ended ? 'not started' : 'waiting';
       const k = noResult || deadRun ? 'wait' : ['done', 'running', 'failed', 'partial'].includes(st.state) ? st.state : 'wait';
       // final 3/3 SHOULD 5 (29 Nov): a stopped, failed, partly done or dead step's words are never cut (style.css .at-st.hold)
       const hold = deadRun || ['stopped', 'failed', 'partial'].includes(st.state) ? ' hold' : '';

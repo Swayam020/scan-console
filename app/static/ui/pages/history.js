@@ -6,6 +6,7 @@
 import { getJSON } from '../net.js';
 import { createFeed } from '../feed.js';
 import { unconfirmed, stopping as isStopping, readSlot, slotRead, failedRun, actionsOff, holdOf, holdWords, heldSaid, words, CHECKING, perRun } from './unconfirmed.js';
+import { UNCONF, END_UNCONF, STEP_UNCONF } from './unconfirmed.js';   // NEXT 217: the one stop word (the line above is pinned)
 
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
 const LIVE = ['running', 'starting'];
@@ -155,7 +156,7 @@ export function mount(host, feed, ctx) {
   // how a run ended, word for word; anything but Finished is drawn in the high colour, its reason after a dot when the feed has one
   function ended(r, s) {
     if (LIVE.includes(r.state)) return '<span class="hi-live"><span class="live-dot"></span>Running</span>';
-    if (r.state === HELD) return r.hold === 'failed' ? '<b class="hi-end">Stop not confirmed</b> <span class="hi-why">· it may still be running</span>'
+    if (r.state === HELD) return r.hold === 'failed' ? `<b class="hi-end">${END_UNCONF}</b> <span class="hi-why">· it may still be running</span>`
       : r.hold === 'stopping' ? '<b class="hi-end">Stopping…</b> <span class="hi-why">· not confirmed yet</span>'
       : checkingEnd();                                  // r5 + r7: Checking… · the checking set's why
     // NEXT 188 N2: a row whose read is on its way says Checking… (it changes once read), not "Not read", which then flickered to
@@ -189,7 +190,7 @@ export function mount(host, feed, ctx) {
       const n = k === 'running' ? runs.filter((r) => LIVE.includes(r.state)).length : runs.filter((r) => r.state === k && !unread(r)).length;   // SAFETY NEXT 178
       return n ? `${fmt(n)} ${k === 'running' ? 'running' : END[k].toLowerCase()}` : '';
     }).filter(Boolean);
-    for (const [k, w] of [['failed', 'stop not confirmed'], ['stopping', 'stopping'], ['checking', 'being checked']]) {   // NEXT 162 b: per hold
+    for (const [k, w] of [['failed', STEP_UNCONF], ['stopping', 'stopping'], ['checking', 'being checked']]) {   // NEXT 162 b: per hold
       const nHeld = runs.filter((r) => r.state === HELD && r.hold === k).length;
       if (nHeld) parts.push(`${fmt(nHeld)} ${w}`);
     }
@@ -236,7 +237,7 @@ export function mount(host, feed, ctx) {
     const kick = `History · ${esc(name)}${runs.length ? ` · ${fmt(runs.length)} ${ctx.model.pl(runs.length, 'scan', 'scans')} since ${esc(dayOf(runs[runs.length - 1].started, 'long'))}` : ''}`;
     const sub = checking() ? `${esc(cap(words(ctx).first))}. The list below follows once that is read.`
       : !done.length ? 'Every scan of this network is listed here, with a chart across them and a compare of any two.'
-      : held && heldFailed ? 'The stop of a scan is not confirmed: it may still be running. It joins the chart and the compare once it has ended.'
+      : held && heldFailed ? `${UNCONF.replace(/^The/, 'One')} (its row says ${END_UNCONF}): it may still be running. It joins the chart and the compare once it has ended.`
       : held && !ctx.lan ? 'A scan is stopping. It joins the chart and the compare once the stop is confirmed.'   // NEXT 162 b: LAN has no stopping; its other hold (checking) lasts one read
       : running ? 'A scan is running now. It joins the chart and the compare when it finishes.'
         : `Every scan of ${esc(name)}. Tick two to compare them; each one opens as it was, read only.`;

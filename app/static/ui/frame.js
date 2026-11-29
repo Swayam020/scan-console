@@ -15,6 +15,7 @@ import { emptyHTML } from './empty.js';
 import { mirrorScan } from './scanmirror.js';   // SAFETY item 4: the empty view's Scan button copies #scan-btn
 import { PLANNED, tagHTML as plannedTag } from './pages/planned.js';
 import { readSlot, feedEndedBy, shownRunBy, stoppedHere, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, CHECKING } from './pages/unconfirmed.js';   // SAFETY T07d: the manager's slot (LAN never reads it)
+import { UNCONF } from './pages/unconfirmed.js';   // NEXT 217: the one stop word (the line above is pinned)
 const PRODUCT = 'SecureWatch Scan';   // Swayam 29 Nov: the visible name, UI only for now (no package/CLI rename)
 const { esc, LEVELS, LEVEL_LABEL, LEVEL_RANK, levelOf, honesty, deviceLevel, deviceMark, deviceStatus, hasKev, totals, nameOf, cveInfo, CLASSES, levelCounts, clientPhase, clientText, classOf, roleLabel, fixTarget, figure, levelClass, portText } = model;
 
@@ -260,7 +261,7 @@ function wireNav() {
 // the top-bar dot: the pulsing live dot only while a run is live; otherwise a still dot coloured by the outcome
 const DOT = { done: 'ok', partial: 'warn', stopped: 'warn', interrupted: 'warn', failed: 'bad', unreadable: 'bad', imported: 'signal' };
 const statusDot = (state) => `<span class="stat-dot ${DOT[state] || 'idle'}"></span>`;
-const STOP_FAILED = 'The scan did not confirm it stopped';                    // uistop.js's failed line, word for word
+const STOP_FAILED = UNCONF;                    // uistop.js's failed line, word for word (NEXT 217: pages/unconfirmed.js's one sentence)
 // T06b-3 (review MUST-1): a real failed stop settles into the state route as idle (no site, no run_id, stop_failed, a stop_note) once the
 // engine exits and a tool lives on; uistop then hides its failed line but still shows its note. Either one showing is a failed stop (fails closed).
 // SAFETY T07d (T07c review SHOULD-1): a stop from another tab, or a reload in the ~2 s idle gap before stop_failed lands, leaves this

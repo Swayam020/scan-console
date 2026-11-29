@@ -163,9 +163,9 @@ def test_b1_a_failed_stop_is_never_read_as_stopped_ended_or_finished():
     assert "sf = heldIds.has(ctx.runId), state = sf ? HELD : s.run.state, ended = !live && !sf && state !== 'idle';" in p
     head = _fn(p, "function headline(", "const actions")
     assert head.index("if (state === HELD && !heldFailed)") < head.index("if (state === HELD)") < head.index("if (live)")
-    assert "The stop of this scan is <span class=\"hl\">not confirmed</span>: it may still be running." in head
+    assert "`<span class=\"hl\">${UNCONF}</span>: it may still be running.`" in head   # NEXT 217: the one sentence
     assert "This scan is <span class=\"hl\">stopping</span>." in head
-    assert "const heldWord = (id = ctx.runId) => { const k = heldIds.get(id); return k === 'failed' ? 'Stop not confirmed' : holdWords(ctx, k)?.end ?? 'Stopping…'; };" in p   # r5: Checking… before the first read (NEXT 162 b: per run)
+    assert "const heldWord = (id = ctx.runId) => { const k = heldIds.get(id); return k === 'failed' ? END_UNCONF : holdWords(ctx, k)?.end ?? 'Stopping…'; };" in p   # r5: Checking… before the first read (NEXT 162 b: per run)
     assert "const result = sf ? `<span class=\"rp-state warn\">${esc(heldWord())}</span>` : live ?" in p
     assert "kv(sf ? (checking() ? 'State' : 'Stop') : CUT.includes(state) ? 'Ended' : 'Finished', sf ? `<span class=\"muted\">${heldFailed ? 'Not confirmed: it may still be running' : checking() ? 'Checking…' : 'Under way: not confirmed yet'}</span>`" in p
     assert "!(sf && (n.kind === 'stopped' || n.kind === 'failed'))" in p            # r7 follow-up: nor "could not finish"

@@ -11,6 +11,7 @@ import { createFeed } from '../feed.js';
 import { AREA_WORDS } from '../catalog.js';
 import { said, words, holdOf, holdWords, heldEnd, actionsOff, readSlot, whyNot } from './unconfirmed.js';
 import { CHECKING_WHY } from './unconfirmed.js';   // add80d62 SHOULD-1 (the line above is pinned by T08b)
+import { UNCONF } from './unconfirmed.js';   // NEXT 217: the one stop word (the line above is pinned)
 import { siteWhere } from './where.js';
 
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
@@ -152,7 +153,7 @@ export function mount(host, feed, ctx) {
       : Object.entries(s.coverage || {}).filter(([a]) => AREA_WORDS[a] && a !== 'agent').map(([a, c]) => { const ok = ['checked', 'partly checked'].includes(c?.word);
         return `<li class="st-${ok ? 'done' : 'stopped'}"><span class="dot"></span><b>${esc(AREA_WORDS[a])}</b><span>${esc(c?.word || 'not checked in this scan')}</span></li>`; }).join('');
     return `<aside class="hm-score hm-run" aria-label="This scan"><h2>This scan</h2><p class="quiet"><b class="hm-end">${esc(heldEnd(ctx) ?? endWord(run.state))}</b> · ${esc(fmtTime(run.started))}</p>
-      <ul class="hm-steps">${rows}</ul>${byName.size && W() ? `<p class="quiet small">${W().step === 'stopping' ? 'The Stop is waiting for its answer: a step marked stopping' : 'The scan did not confirm it stopped: a step marked not confirmed'} may still be running, and what it would have found is not checked, never none.</p>` : byName.size && !words(ctx) ? `<p class="quiet small">A step marked stopped${cutInt ? ' or interrupted' : ''} was cut short ${run.state === 'interrupted' ? 'when the scan was interrupted' : 'by the Stop'}: what it would have found is not checked, never none.</p>` : ''}<a class="hm-go" href="#/history">Open it in History</a></aside>`;
+      <ul class="hm-steps">${rows}</ul>${byName.size && W() ? `<p class="quiet small">${W().step === 'stopping' ? 'The Stop is waiting for its answer: a step marked stopping' : `${UNCONF}: a step marked ${W().step}`} may still be running, and what it would have found is not checked, never none.</p>` : byName.size && !words(ctx) ? `<p class="quiet small">A step marked stopped${cutInt ? ' or interrupted' : ''} was cut short ${run.state === 'interrupted' ? 'when the scan was interrupted' : 'by the Stop'}: what it would have found is not checked, never none.</p>` : ''}<a class="hm-go" href="#/history">Open it in History</a></aside>`;
   }
   function scoreSlot() {
     if (stopNote()) return thisScan();

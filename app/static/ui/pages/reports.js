@@ -7,6 +7,7 @@ import { AREA_WORDS } from '../catalog.js';
 import { getJSON, postForm } from '../net.js';
 import { createFeed } from '../feed.js';
 import { unconfirmed, stopping as isStopping, readSlot, failedRun, holdOf, holdWords, heldSaid, words, perRun } from './unconfirmed.js';
+import { UNCONF, END_UNCONF } from './unconfirmed.js';   // NEXT 217: the one stop word (the line above is pinned)
 
 const END = { done: 'Finished', partial: 'Partly finished', stopped: 'Stopped', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Could not be read' };
 const LIVE = ['running', 'starting'];
@@ -55,7 +56,7 @@ export function mount(host, feed, ctx) {
   // held then too (heldNewest: no Make report, no CSV, no "Finished"); its word is heldEnd's "Checking…" and the first answer draws
   // again. LAN: slotRead() is true there, so the LAN view is unchanged.
   let heldIds = new Map(), heldFailed = false;                     // NEXT 162 b: run id -> its hold (holdOf)
-  const heldWord = (id = ctx.runId) => { const k = heldIds.get(id); return k === 'failed' ? 'Stop not confirmed' : holdWords(ctx, k)?.end ?? 'Stopping…'; };   // Stopping… / Checking…
+  const heldWord = (id = ctx.runId) => { const k = heldIds.get(id); return k === 'failed' ? END_UNCONF : holdWords(ctx, k)?.end ?? 'Stopping…'; };   // Stopping… / Checking…
   const checking = () => !heldSaid(ctx) && Boolean(words(ctx));   // r7: the slot not read yet, no Stop known: words(ctx) is the checking set
   // SAFETY NEXT 162 b MUST-1: each run's hold through holdOf; on LAN per run, from its own feed's stop flag (the shown run's from
   // the frame's feed, every listed run's from the feed this page read for it, undefined until read); loopback as before
@@ -143,7 +144,7 @@ export function mount(host, feed, ctx) {
       `Make report waits: ${esc(words(ctx).first)}. What was found so far is below; the steps not reached read “not checked”, never zero.`];
     if (state === HELD && !heldFailed) return ['This scan is <span class="hl">stopping</span>.',
       'Its report can be made once the stop is confirmed. What was found so far is below; the steps not reached read “not checked”, never zero.'];
-    if (state === HELD) return ['The stop of this scan is <span class="hl">not confirmed</span>: it may still be running.',
+    if (state === HELD) return [`<span class="hl">${UNCONF}</span>: it may still be running.`,
       'Nothing here counts it as over until the stop is confirmed. What was found so far is below; the steps not reached read “not checked”, never zero.'];
     if (live) return ['The report is <span class="hl">written as the scan runs</span>.', 'It is ready when the scan finishes. The figures below say “so far” until then.'];
     if (state === 'idle') return ['This scan <span class="hl">has not started yet</span>.', 'Its report is written as it runs and is ready when it finishes.'];
