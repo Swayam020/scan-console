@@ -346,9 +346,8 @@ export function createScene(root, feed, ctx, opt) {
       });
       const gx = [...pos.values()].map((p) => p[0]), gz = [...pos.values()].map((p) => p[1]);
       const cx = (Math.min(...gx) + Math.max(...gx)) / 2, cz = (Math.min(...gz) + Math.max(...gz)) / 2;
-      // finish pass item 2: the zone's lit outline, an ellipse in host px round its own lights, .23 of a cell out at the sides (inside half the 0.7-cell gap: neighbours never meet)
-      const pad = .38 * cell, hx = hp.map((q) => q[0]), hy = hp.map((q) => q[1]), oe = { x: (Math.min(...hx) + Math.max(...hx)) / 2, y: (Math.min(...hy) + Math.max(...hy)) / 2,
-        rx: (Math.max(...hx) - Math.min(...hx)) / 2 + pad * .6, ry: (Math.max(...hy) - Math.min(...hy)) / 2 * 1.2 + pad * .8 };
+      // finish pass item 2: the zone's lit outline round its own lights, kept inside its column plus half the gap (zoneOutline)
+      const oe = zoneOutline(hp, cell, z);
       return { n, i, c: z.m, k: 30, pos, cx, cz, oe, rx: (Math.max(...gx) - Math.min(...gx)) / 2 + 50, rz: (Math.max(...gz) - Math.min(...gz)) / 2 + 40,
         lx: (z.xl + z.xr) / 2, ly: z.top - 18, xl: z.xl, xr: z.xr, top: z.top, bot: z.bot };
     });
@@ -596,9 +595,10 @@ export function createScene(root, feed, ctx, opt) {
     const og = g.createRadialGradient(sx, sy, 0, sx, sy, R1); og.addColorStop(0, rgba(c, .42 * b)); og.addColorStop(.45, rgba(c, .16 * b)); og.addColorStop(1, rgba(c, 0));
     g.fillStyle = og; g.beginPath(); g.arc(sx, sy, R1, 0, 7); g.fill();
   }
-  function paint() {
+  function paint(calmOnly = false) {
     const t0 = performance.now();
     paintOnce();
+    if (calmOnly) return;   // review NIT 1: the calm loop's paints never set the live loop's frame rate
     paintAvg = paintAvg * .9 + (performance.now() - t0) * .1;
     frameMs = paintAvg > SLOW_MS ? HALF_MS : paintAvg < FAST_MS ? 0 : frameMs;
   }
@@ -633,7 +633,7 @@ export function createScene(root, feed, ctx, opt) {
       }
       g.save(); if (dim(r)) g.globalAlpha = .16; if (drop < 1) g.globalAlpha *= drop;
       if (r.status === 'fragile' && FIELD) orb(g, sx, sy, s, COL.fragile, r, t, still);
-      if (r.status === 'fragile') { g.beginPath(); g.arc(sx, sy, (opt.plane ? 5 : 3.6) * s + 1.5, 0, 7); g.strokeStyle = rgba(COL.fragile, .85); g.lineWidth = 1.2; g.setLineDash([2, 2]); g.stroke(); g.setLineDash([]); 
+      if (r.status === 'fragile') { g.beginPath(); g.arc(sx, sy, (opt.plane ? 5 : 3.6) * s + 1.5, 0, 7); g.strokeStyle = rgba(COL.fragile, .85); g.lineWidth = 1.2; g.setLineDash([2, 2]); g.stroke(); g.setLineDash([]);
         if (FIELD) { g.beginPath(); g.arc(sx, sy, 2.4 * s + 1.2, 0, 7); g.fillStyle = rgba(COL[r.level] || COL.unknown, .62); g.fill(); }   // finish pass item 3: a dim dot in its level colour
       }
       else if (!r.lit) {
@@ -789,7 +789,7 @@ export function createScene(root, feed, ctx, opt) {
     const dots = [...recs.values()].map((r) => {
       const cx = PX(r.x, r.z), cy = PY(r.x, r.z), op = dim(r) ? ' opacity=".2"' : '';
       if (!Number.isFinite(Number(cx)) || !Number.isFinite(Number(cy))) return '';   // a dot with no real place (a tiny first paint) is left out
-      let m = r.status === 'fragile' ? (FIELD ? `<circle cx="${cx}" cy="${cy}" r="1.3" fill="${COL[r.level] || COL.unknown}" opacity=".7"/>` : '') + `<circle cx="${cx}" cy="${cy}" r="2" fill="none" stroke="${COL.fragile}" stroke-width=".9" stroke-dasharray="1.4 1.2"${op}/>`
+      let m = r.status === 'fragile' ? (FIELD ? `<circle cx="${cx}" cy="${cy}" r="1.3" fill="${COL[r.level] || COL.unknown}" opacity="${dim(r) ? .2 : .7}"/>` : '') + `<circle cx="${cx}" cy="${cy}" r="2" fill="none" stroke="${COL.fragile}" stroke-width=".9" stroke-dasharray="1.4 1.2"${op}/>`
         : !r.lit ? (r.status === 'not-checked' ? `<circle cx="${cx}" cy="${cy}" r="2" fill="none" stroke="${COL.wait}" stroke-width=".9"${op}/>` : `<circle cx="${cx}" cy="${cy}" r="1.7" fill="#6B7598"${op}/>`)
           : r.sure ? `<circle cx="${cx}" cy="${cy}" r="2.1" fill="${COL[r.level] || COL.unknown}"${op}/>` : `<circle cx="${cx}" cy="${cy}" r="1.9" fill="none" stroke="${COL[r.level] || COL.unknown}" stroke-width="1"${op}/>`;
       if (r.recent && r.status !== 'fragile') m += `<circle cx="${cx}" cy="${cy}" r="4.2" fill="none" stroke="var(--d3-live)" stroke-width="1"/>`;
@@ -849,7 +849,7 @@ export function createScene(root, feed, ctx, opt) {
   function calmTick(now) {
     calmRaf = 0;
     if (!calmOn() || moving()) return;
-    if (now - calmLast >= CALM_MS && !camRaf) { calmLast = now; paint(); }
+    if (now - calmLast >= CALM_MS && !camRaf) { calmLast = now; paint(true); }
     calmRaf = requestAnimationFrame(calmTick);
   }
   function alive(now) {
@@ -1105,4 +1105,13 @@ export function stickBoxes(was, now) {
 export function worstTags(recs, max = 8) {
   const rank = { critical: 0, high: 1 };
   return recs.filter((r) => r.lit && r.level in rank).sort((a, b) => rank[a.level] - rank[b.level] || b.cves - a.cves || String(a.id).localeCompare(String(b.id))).slice(0, max).map((r) => r.id);
+}
+
+// Live (finish pass item 2, review SHOULD 1): a zone's lit outline, an ellipse in host px round its lights (hp: [x, y] each, at least
+// one), .38 of a cell out, but never wider than its column plus just under half the 0.7-cell gap, so neighbouring outlines never meet. Pure.
+export function zoneOutline(hp, cell, z) {
+  const pad = .38 * cell, hx = hp.map((q) => q[0]), hy = hp.map((q) => q[1]), x = (Math.min(...hx) + Math.max(...hx)) / 2;
+  const half = Math.min(x - z.xl, z.xr - x) + .35 * cell - 1;
+  return { x, y: (Math.min(...hy) + Math.max(...hy)) / 2, rx: Math.max(4, Math.min((Math.max(...hx) - Math.min(...hx)) / 2 + pad * .6, half)),
+    ry: (Math.max(...hy) - Math.min(...hy)) / 2 * 1.2 + pad * .8 };
 }

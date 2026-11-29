@@ -56,7 +56,27 @@ def test_item2_each_zone_has_a_lit_outline_close_to_its_devices():
     g = _fn("  function paintGround(g) {", "  const hoodAt = ")
     assert "if (FIELD && dists.length > 1) for (const d of dists) {" in g and "g.ellipse((d.oe.x - ox) / sc, (d.oe.y - oy) / sc, d.oe.rx / sc, d.oe.ry / sc, 0, 0, Math.PI * 2);" in g
     lay = _fn("  function layoutField(nets) {", "  function sync() {")
-    assert "const pad = .38 * cell" in lay
+    assert "const oe = zoneOutline(hp, cell, z);" in lay
+
+
+@sts.needs_node
+def test_item2_neighbouring_outlines_never_meet_even_with_lights_past_the_column_edge():
+    """review SHOULD 1: a light may sit 8 px past its column (the clamp) plus jitter; the outline still stays in its half of the gap."""
+    room = {"L": 28, "R": 1338, "W": 1366, "top": 300, "bot": 470, "boxes": []}
+    src = f"""(async () => {{
+const m = await import({json.dumps(SCENE.as_uri())});
+const p = m.fieldPlan([9, 9, 4], {json.dumps(room)}), out = [];
+for (const z of p.zones) {{
+  const hp = [[z.xl - 8, z.top], [z.xr + 8, z.bot], [(z.xl + z.xr) / 2, (z.top + z.bot) / 2]];
+  const e = m.zoneOutline(hp, p.cell, z); out.push([e.x - e.rx, e.x + e.rx, z.xl, z.xr]);
+}}
+console.log(JSON.stringify({{ cell: p.cell, out }}));
+}})();"""
+    r = _node(src)
+    for a, b in zip(r["out"], r["out"][1:]):
+        assert a[1] < b[0], r                                                     # never touch
+    for l, rt, xl, xr in r["out"]:
+        assert l <= xl and rt >= xr, r                                            # still round its whole column
 
 
 def test_item3_a_fragile_device_is_a_dim_dot_in_its_level_colour_in_its_ring():
@@ -69,6 +89,7 @@ def test_item5_a_finished_scan_settles_with_a_gentle_pulse_on_critical_devices()
     assert "CALM_MS = 100" in JS
     paint = _fn("  function paintOnce() {", "  // ---------- the words on the scene")
     assert "if (calm && r.lit && r.level === 'critical') " in paint
+    assert "calmLast = now; paint(true); }" in JS and "if (calmOnly) return;" in JS          # review NIT 1
 
 
 def test_item6_the_twin_fits_the_devices_with_zone_outlines():
@@ -76,7 +97,7 @@ def test_item6_the_twin_fits_the_devices_with_zone_outlines():
     assert "const fit = FIELD && recs.size;" in tw
     assert "const zones = FIELD && dists.length > 1 ? dists.map((d) => (d.oe ? `<ellipse cx=\"${X0(d.oe.x)}\"" in tw
     assert "${arcs}${zones}${rings}${dots}${names}" in tw
-    assert "r.status === 'fragile' ? (FIELD ? `<circle cx=\"${cx}\" cy=\"${cy}\" r=\"1.3\" fill=\"${COL[r.level] || COL.unknown}\" opacity=\".7\"/>` : '')" in tw
+    assert "r.status === 'fragile' ? (FIELD ? `<circle cx=\"${cx}\" cy=\"${cy}\" r=\"1.3\" fill=\"${COL[r.level] || COL.unknown}\" opacity=\"${dim(r) ? .2 : .7}\"/>` : '')" in tw
 
 
 def test_item4_live_writes_the_worst_names_with_their_level():
