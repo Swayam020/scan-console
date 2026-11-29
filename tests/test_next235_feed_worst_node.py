@@ -29,7 +29,7 @@ LOW, CRIT, HIGH_KEV = {"cvss": 3.1}, {"cvss": 9.8}, {"cvss": 7.5, "kev": True}
 @sts.needs_node
 def test_worst_is_over_the_whole_device_not_one_batch():
     r = _line([LOW, CRIT], [], False, False)                  # two batches: the low row came first, then the critical one
-    assert r == {"worst": "critical", "kev": False, "show": True, "words": "2 known vulnerabilities"}
+    assert r == {"worst": "critical", "kev": False, "kevNoScore": False, "show": True, "words": "2 known vulnerabilities"}   # NEXT kev-noscore: one key more
     r = _line([LOW], [{"severity": "critical"}, {"severity": "info"}], False, False)   # a critical finding over low CVEs
     assert r["worst"] == "critical" and r["show"] and r["words"] == "1 known vulnerability and 1 finding"
     r = _line([LOW, HIGH_KEV], [], False, False)
@@ -50,7 +50,7 @@ def test_the_feed_line_uses_the_whole_device_and_the_findings_step():
     i = frame.index("for (const [id] of buf.vulns)")
     line = frame[i:frame.index("buf.vulns.clear();", i)]
     assert "model.feedProblem(v.vulns, v.findings, feed.state.phase.live, later)" in line
-    assert "if (p.show) feedPush(" in line and "${p.words}, worst ${sevMark(p.worst, LEVEL_LABEL[p.worst].toLowerCase())}" in line
+    assert "if (p.show) feedPush(" in line and "${p.words}, ${p.worst === 'unknown' ? `worst: ${sevMark('unknown', 'no score')}` : `worst ${sevMark(p.worst, LEVEL_LABEL[p.worst].toLowerCase())}`}" in line   # no-score worst (test_kev_noscore_worst_node)
     assert "rows.reduce(" not in line                                                  # no worst from a batch of rows
     assert ("const later = ['queued', 'running'].includes(feed.state.stages?.find((x) => x.name === 'analyse')?.state) "
             "&& !stopping() && !stopFailed();") in frame             # review cd90b7eb 1-2: a stage waits as 'queued' (app/views.py)

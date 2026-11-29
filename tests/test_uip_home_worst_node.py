@@ -40,9 +40,13 @@ CASES = {
     "not_checked": {"checked": False, "devices": [{"findings": [{"severity": "high"}]}]},
     "not_checked_no_finding": {"checked": False, "devices": [{"findings": [{"severity": "info"}]}]},
     "no_devices_map": {"checked": True, "noMap": True, "devices": []},   # review NIT-1: fail closed, never "None found"
-    # KNOWN GAP (review 1c5c2763 NIT-2, d14f9ce3 NIT-3; pre-existing): an unscored match only reads "None found" beside its count;
-    # pinned so a change is seen, not because it is right (a "No score" word is a NEXT item)
+    # review b34060f7 MUST-1 (was a KNOWN GAP, review 1c5c2763 NIT-2, d14f9ce3 NIT-3): an unscored match only reads "No score",
+    # never "None found" beside its count; known exploited too; not checked stays "Not checked" (no floor is a "No score")
     "unscored_match_only": {"checked": True, "devices": [{"vulns": [{"cve": "CVE-2026-0003", "tier": "likely"}]}]},
+    "unscored_kev_only": {"checked": True, "devices": [{"vulns": [{"cve": "CVE-2026-0004", "tier": "confirmed", "kev": True}]}]},
+    "unscored_not_checked": {"checked": False, "devices": [{"vulns": [{"cve": "CVE-2026-0003", "tier": "likely"}]}]},
+    "finding_and_unscored": {"checked": True, "devices": [{"findings": [{"severity": "medium"}], "vulns": [{"cve": "CVE-2026-0003", "tier": "likely"}]}]},   # NIT-2: one device
+    "unscored_and_low": {"checked": True, "devices": [{"vulns": [{"cve": "CVE-2026-0003", "tier": "likely", "kev": True}]}, {"vulns": [LOW]}]},
     "no_devices": {"checked": True, "devices": []},
     # critical-words SHOULD-2 (pen 29 Nov): a held newest run (Stop out, not confirmed, or the slot not read yet) whose matching
     # reads checked: its tools may still be running, so its card's worst is a floor or "Not checked", never "None found"
@@ -73,7 +77,8 @@ def test_home_worst_level_is_each_devices_mark_findings_included(tmp_path):
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out == {"finding_only": "Medium", "finding_over_match": "High", "match_over_finding": "Critical", "info_only": "None found",
                    "not_checked": "At least High · matches not checked", "not_checked_no_finding": "Not checked",
-                   "no_devices": "None found", "no_devices_map": "Not checked", "unscored_match_only": "None found",
+                   "no_devices": "None found", "no_devices_map": "Not checked", "unscored_match_only": "No score",
+                   "unscored_kev_only": "No score", "unscored_not_checked": "Not checked", "unscored_and_low": "Low", "finding_and_unscored": "Medium",
                    "held_clean": "Not checked", "held_finding": "At least High · matches not checked",
                    "held_checking": "Not shown yet: still checking", "held_stop": "Not checked yet"}, out
 

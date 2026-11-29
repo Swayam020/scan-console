@@ -111,7 +111,7 @@ export function mount(host, feed, ctx) {
     const d = snap.state.devices;
     if (!(d instanceof Map)) return undefined;
     const lv = new Set([...d.values()].map((v) => ctx.model.deviceMark(v).level));
-    return LEVELS.find((l) => lv.has(l)) || null;
+    return LEVELS.find((l) => lv.has(l)) || (lv.has('unknown') ? 'unknown' : null);   // review b34060f7 MUST-1: unscored matches: 'unknown'
   };
   // the match check did not run: Live's card names the findings' level, Home says it is a floor (review 1c5c2763 SHOULD-2, the pen's
   // words: "At least Medium · matches not checked"); with no finding level it stays "Not checked", never "None found"
@@ -121,6 +121,7 @@ export function mount(host, feed, ctx) {
     if (heldWord) return `<span class="muted">${esc(heldWord[0].toUpperCase() + heldWord.slice(1))}</span>`;
     const w = markLevel(snap);
     if (w === undefined) return '<span class="muted">Not checked</span>';
+    if (w === 'unknown') return checked ? ctx.ui.sevMark('unknown', 'No score') : '<span class="muted">Not checked</span>';   // never "None found"
     if (!checked) return w ? `<span class="hm-least">At least ${ctx.ui.sevMark(w, LEVEL_WORD[w])} <span class="muted">· matches not checked</span></span>` : '<span class="muted">Not checked</span>';
     return w ? ctx.ui.sevMark(w, LEVEL_WORD[w]) : '<span class="hm-clean">None found</span>';
   }
@@ -276,6 +277,7 @@ export function mount(host, feed, ctx) {
     const short = kind === 'checking' ? 'not shown yet: still checking' : nc;
     const bar = !ok ? `<span class="hm-bar nc" title="${esc(nc[0].toUpperCase() + nc.slice(1))}"></span>`
       : levels ? `<span class="hm-bar" role="img" aria-label="${esc(levels)}">${LEVELS.filter((l) => Number(by[l]) > 0).map((l) => `<i class="${l}" style="flex-grow:${Number(by[l])}"></i>`).join('')}</span>` : markLevel(snap) === null ? '<span class="hm-bar clean" title="None found"><i></i></span>'
+        : Number(by.unknown) > 0 || markLevel(snap) === 'unknown' ? '<span class="hm-bar nm" title="Matches with no score"></span>'   // review 0c1074d8 SHOULD-1
         : '<span class="hm-bar nm" title="No vulnerability matches"></span>';   // review 1c5c2763 SHOULD-1: a finding has a level, so never "None found" here
     // B9 item 6 (Swayam 29 Nov 22:40, "When a scan starts"; pen option c): while this network has a run going (its strip, stripOf),
     // the card leads with the new run and keeps the last finished scan's figures dimmed under their own heading, never beside live

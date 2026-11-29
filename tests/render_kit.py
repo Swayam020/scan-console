@@ -4,6 +4,7 @@
     source /data/agentic/tools/env.sh
     UV_PROJECT_ENVIRONMENT=/data/agentic/venvs/scan-console-p3 uv run python tests/render_kit.py --port 8774
     /data/agentic/tools/kit-stop.sh 8774      # stop it: by its port alone (SIGINT, so kit.close() runs; refuses non-kits)
+    ... tests/render_kit.py --port 8774 --keep-root   # keep its temp folder after the stop (to read requests.log; NEXT 239)
 
 It builds the console with `create_app(..., launcher=<fake classic>, quickstart_launcher=<fake quickstart>)`:
 the classic launcher starts tests/fake_engine.py, the quickstart launcher tests/fake_quickstart.py, and
