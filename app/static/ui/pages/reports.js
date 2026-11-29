@@ -182,8 +182,12 @@ export function mount(host, feed, ctx) {
     // SAFETY item 4 #27 (UI-EFFORT-1 authorisation words): the one sentence the report cover prints for a free run (D-24a), from the
     // feed's free_authorisation block exactly as Settings reads it (no engagement id and that record); anything else (an engagement
     // run, the LAN view, a missing or unreadable record) reads "Not read" (fail closed); a grey bar only while the scan runs
-    const free = !(feed.meta.engagement || {}).id && feed.meta.authorisation ? feed.meta.authorisation : null;
-    const auth = live ? gb(120) : free ? esc(free.sentence) : '<span class="muted">Not read</span>';
+    // final review N1 (ui-polish 7f0535a2..67b7d25e): an engagement run whose engagement was read (an id and a window, Settings'
+    // engUnread rule) is authorised by that engagement, which the report cover prints from its own record and this page does not
+    // hold: a grey bar, like every other value the page lacks; an id with no window (an unreadable file) stays "Not read"
+    const eng = feed.meta.engagement || {}, engRead = !!(eng.id && eng.from);
+    const free = !eng.id && feed.meta.authorisation ? feed.meta.authorisation : null;
+    const auth = live || engRead ? gb(120) : free ? esc(free.sentence) : '<span class="muted">Not read</span>';
     const tiles = [[live || lan.n == null ? gb(40) : esc(num(lan.n)), `Devices found; ${gb(16)} of unknown role`], [gb(34), 'High and critical findings'], [gb(34), 'Findings, all severities']];
     const label = live ? 'Preview · when it finishes' : have.pdf ? 'Preview · page 1 of the PDF' : 'Preview · page 1 of the report';
     return `<div class="rp-prev-l">${label}</div>
