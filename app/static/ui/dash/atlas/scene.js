@@ -523,7 +523,10 @@ export function createScene(root, feed, ctx, opt) {
     if (!opt.twin) return;
     if (!recs.size) {
       const s = feed.state, ended = !s.phase.live && s.run.state !== 'idle';
-      set(opt.twin, `<p class="at-twin-none">${!ended ? 'No devices to show yet.' : M.totals(s).devices == null ? 'Devices: not checked in this scan.' : 'No devices found.'}</p>`);
+      // review 11c80e31 MUST-1: the feed reads the run over while a Stop is still out (for good when it fails), and before the first
+      // slot read nothing is known (NEXT 164): the twin says "yet", never the final "No devices found.", as Live's card and the map
+      const held = Boolean(ctx.stopFailed?.() || ctx.stopping?.()) || (typeof ctx.slotRead === 'function' && !ctx.slotRead());
+      set(opt.twin, `<p class="at-twin-none">${!ended ? 'No devices to show yet.' : M.totals(s).devices == null ? 'Devices: not checked in this scan.' : held ? 'No devices to show yet.' : 'No devices found.'}</p>`);
       return;
     }
     set(opt.twin, twinSVG());
@@ -704,7 +707,7 @@ export function createScene(root, feed, ctx, opt) {
   document.fonts?.ready?.then(() => { if (root.isConnected) schedule(); });
 
   return {
-    render, schedule, repaintMarks, twinSVG, levelText, hostPos, COL, view, wake,
+    render, schedule, repaintMarks, twinSVG, redrawTwin: twin, levelText, hostPos, COL, view, wake,
     recs: () => recs, dists: () => dists, selected: () => selected,
     select(id) { selected = id || null; repaintMarks(); twin(); },
     screenPosition(id) {

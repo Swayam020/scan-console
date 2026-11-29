@@ -86,18 +86,20 @@ export function mount(host, feed, ctx) {
     const s = feed.state, all = [...sc.recs().values()], isLive = s.phase.live, ended = !isLive && s.run.state !== 'idle', noDevs = ended && M.totals(s).devices == null;
     el.empty.hidden = all.length > 0;
     const halting = Boolean(ctx.stopFailed?.() || ctx.stopping?.());   // SAFETY T07b (T07 NIT-5): no "looking" while the Stop says stopping or not confirmed
-    if (!all.length) set(el.empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? 'Not checked in this scan' : halting ? 'None found yet in this scan.' : 'None found'}</p>`);   // a stop out is no end (MUST-2)
+    const checking = typeof ctx.slotRead === 'function' && !ctx.slotRead();   // review 11c80e31 SHOULD-1 (NEXT 164): no end word before the first slot read
+    if (!all.length) set(el.empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? 'Not checked in this scan' : halting || checking ? 'None found yet in this scan.' : 'None found'}</p>`);   // a stop out is no end (MUST-2)
     const cur = shownId(); if (sc.selected() !== cur) sc.select(cur);   // the device in the card is ringed on the map and in the twin
-    drawChips(all, noDevs); drawLegend(all, noDevs, halting); drawDevice();
+    drawChips(all, noDevs, halting || checking); drawLegend(all, noDevs, halting || checking); drawDevice();
     if (flat) set(el.flat, sc.twinSVG(true));
     if (!el.desc.hidden) set(el.desc, describe(all));
     const n = all.filter(matches).length;
     set(el.count, q || chip ? `${fmt(n)} ${M.pl(n, 'device matches', 'devices match')}` : '');
   }
-  function drawChips(all, noDevs) {                        // a run that never listed devices: every count is "—", never 0
+  function drawChips(all, noDevs, halting) {                        // a run that never listed devices: every count is "—", never 0
     const live = feed.state.phase.live, d = diff();
     set(el.chips, CHIPS.map((c) => {
       let n = noDevs ? null : all.filter(c.test).length, off = false, why = noDevs ? 'Devices: not checked in this scan.' : '';
+      if (!n && halting) n = null;   // review 11c80e31 SHOULD-2: while a stop is out or the slot not read, "—", never a final 0
       if (!n) off = true;
       if (c.id === 'new' && !compared()) { off = true; n = null; why = live && !d ? 'The comparison with the last scan appears when this scan finishes.' : d && d.previous == null ? 'This is the first scan of this network: nothing to compare with.' : 'No comparison with an earlier scan for this scan.'; }
       return `<button class="mp-chip" data-chip="${c.id}" aria-pressed="${chip === c.id}" ${off ? 'disabled' : ''}${why ? ` title="${esc(why)}"` : ''}><i class="g ${c.glyph}" aria-hidden="true"></i>${esc(c.label)} <span class="c">${n == null ? '—' : fmt(n)}</span>${why ? `<span class="mp-sr">: ${esc(why)}</span>` : ''}</button>`;
@@ -196,6 +198,6 @@ export function mount(host, feed, ctx) {
       links.forEach((l) => l?.remove()); host.innerHTML = '';
     },
     highlight(id) { pick(id); },
-    stopChanged() { words2(); },                             // frame.js: the Stop's line changed (T07b)
+    stopChanged() { words2(); sc.redrawTwin(); },                             // frame.js: the Stop's line changed (T07b)
   };
 }

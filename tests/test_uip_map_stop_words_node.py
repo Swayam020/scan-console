@@ -6,13 +6,15 @@ says none. halting is the page's ctx test (frame.js stopFailed / stopping). The 
 from pathlib import Path
 
 import test_ui_settings_static as sts
-from test_uip_a3_one_stop_source_node import _line, _node
+from test_uip_a3_one_stop_source_node import UI, _line, _node
 
 MAP = Path(__file__).resolve().parents[1] / "app" / "static" / "ui" / "pages" / "map.js"
-CASES = {   # isLive, halting, noDevs -> [empty box, legend]
+CASES = {   # isLive, halting, noDevs, slot read -> [empty box, legend]
     "live": (True, False, False), "live, stop out": (True, True, False), "ended": (False, False, False),
     "ended, stop out or not confirmed": (False, True, False), "ended, not checked": (False, False, True),
     "not checked, stop out": (False, True, True),
+    # review 11c80e31 SHOULD-1 (NEXT 164): before the first slot read answers, no end word either
+    "ended, slot not read yet": (False, False, False, False), "live, slot not read yet": (True, False, False, False),
 }
 
 
@@ -24,10 +26,10 @@ def test_the_map_says_none_only_at_a_real_end():
     assert legend.endswith("</li>`);")
     src = f"""
 const out = {{}}, set = (_, t) => t;
-for (const [name, [isLive, halting, noDevs]] of Object.entries({__import__('json').dumps(CASES)})) {{
-  const all = [], el = {{}}, feed = {{ state: {{ phase: {{ live: isLive }} }} }};
+for (const [name, [isLive, halting, noDevs, read = true]] of Object.entries({__import__('json').dumps(CASES)})) {{
+  const all = [], el = {{}}, feed = {{ state: {{ phase: {{ live: isLive }} }} }}, checking = !read;
   let box = null; {empty.replace('if (!all.length) set(', 'if (!all.length) box = set(')}
-  const li = ('' {legend[:-2]});
+  const li = ((halting) => ('' {legend[:-2]}))(halting || checking);   // drawLegend's halting: the box's halting || checking
   out[name] = [box.replace(/<[^>]+>/g, ''), li.replace(/<[^>]+>/g, '')];
 }}
 console.log(JSON.stringify(out));"""
@@ -39,10 +41,54 @@ console.log(JSON.stringify(out));"""
         "ended, stop out or not confirmed": ["None found yet in this scan.", "No devices yet."],
         "ended, not checked": ["Not checked in this scan", "Devices: not checked in this scan."],
         "not checked, stop out": ["Not checked in this scan", "Devices: not checked in this scan."],
+        "ended, slot not read yet": ["None found yet in this scan.", "No devices yet."],
+        "live, slot not read yet": ["Looking for devices. Each one shows here as it answers.", "No devices yet."],
     }, out
 
 
-def test_the_legend_gets_the_same_halting_as_the_box():
+def test_the_legend_and_chips_get_the_same_hold_as_the_box():
     js = MAP.read_text()
-    assert "drawChips(all, noDevs); drawLegend(all, noDevs, halting); drawDevice();" in js
+    assert "const checking = typeof ctx.slotRead === 'function' && !ctx.slotRead();" in js
+    assert "drawChips(all, noDevs, halting || checking); drawLegend(all, noDevs, halting || checking); drawDevice();" in js
     assert "function drawLegend(all, noDevs, halting) {" in js and js.count("drawLegend(") == 2
+    # SHOULD-2: a chip's count is "—", never a final 0, while the stop is out or the slot not read
+    assert "function drawChips(all, noDevs, halting) {" in js and js.count("drawChips(") == 2
+    assert "let n = noDevs ? null : all.filter(c.test).length, off = false" in js and "if (!n && halting) n = null;" in js
+    # MUST-1 (11c80e31): a stop change redraws the 2D twin too
+    assert "stopChanged() { words2(); sc.redrawTwin(); }," in js
+    frame = (UI / "frame.js").read_text()
+    assert "stopFailed, stopping, slotRead: () => slotRead({ lan: LAN }), lan: LAN," in frame   # PAGE_CTX: the pages' NEXT 164 test
+    live = (UI / "dash" / "atlas" / "main.js").read_text()
+    assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); }," in live
+    assert ": noDevs ? 'Not checked in this scan' : halting || checkingSlot() ? 'None found yet in this scan.' : 'None found'}" in live
+
+
+SCENE = UI / "dash" / "atlas" / "scene.js"
+TWIN = {   # live, run state, devices total, stopFailed, stopping, slot read -> the twin's word with no devices drawn
+    "live": (True, "running", 0, False, False, True), "idle": (False, "idle", None, False, False, True),
+    "ended": (False, "stopped", 0, False, False, True), "ended, not checked": (False, "stopped", None, False, False, True),
+    "ended, stop out": (False, "stopped", 0, False, True, True), "ended, stop not confirmed": (False, "stopped", 0, True, False, True),
+    "ended, slot not read": (False, "done", 0, False, False, False), "not checked, stop out": (False, "stopped", None, False, True, True),
+}
+
+
+@sts.needs_node
+def test_review_11c80e31_must1_the_twin_never_says_none_while_a_stop_is_out():
+    js = SCENE.read_text()
+    i = js.index("  function twin() {"); body = js[i:js.index("\n  }\n", i) + 4]
+    src = f"""
+const out = {{}};
+for (const [name, [live, state, devices, failed, stopping, read]] of Object.entries({__import__('json').dumps(TWIN)})) {{
+  let shown = null; const set = (_, t) => {{ shown = t; }}, recs = new Map(), twinSVG = () => 'svg', opt = {{ twin: {{}} }};
+  const feed = {{ state: {{ phase: {{ live }}, run: {{ state }} }} }}, M = {{ totals: () => ({{ devices }}) }};
+  const ctx = {{ stopFailed: () => failed, stopping: () => stopping, slotRead: () => read }};
+  {body}
+  twin(); out[name] = shown.replace(/<[^>]+>/g, '');
+}}
+console.log(JSON.stringify(out));"""
+    out = _node(src)
+    yet = "No devices to show yet."
+    assert out == {"live": yet, "idle": yet, "ended": "No devices found.", "ended, not checked": "Devices: not checked in this scan.",
+                   "ended, stop out": yet, "ended, stop not confirmed": yet, "ended, slot not read": yet,
+                   "not checked, stop out": "Devices: not checked in this scan."}, out
+    assert "render, schedule, repaintMarks, twinSVG, redrawTwin: twin," in js
