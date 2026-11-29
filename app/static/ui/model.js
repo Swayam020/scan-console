@@ -179,6 +179,31 @@ export function classOf(v) {
   return v.asset_class;
 }
 const ROLE_FALLBACK = { router: 'Router' };
+/** Swayam 29 Nov (real scan, Settings "Devices we never probe": "how did we conclude?"): the fragile signature the scanner
+ *  matched (config/rules.yml `fragile:` ids, run.json auto_fragile[ip].signature) as the kind of device it suggests and why,
+ *  in plain words, with the engine's own facts (its port list or the network card maker it read from `why`). Every rule is a
+ *  guess from ports, a maker or a ping reply, so the type is what it looks like, never a verified identity. The first match
+ *  wins, so a longer id goes first. A signature this list does not know returns null: the caller keeps its own words. */
+const FRAGILE_SIGS = [
+  ['printer-maker', 'Printer', 'printer maker, web ports only'], ['printer', 'Printer', 'printer ports open'],
+  ['camera-maker', 'Camera or recorder', 'camera maker'], ['camera', 'Camera or recorder', 'camera video port open'],
+  ['ot-ics', 'Industrial control', 'industrial control port open'], ['medical', 'Medical device', 'medical imaging or records port open'],
+  ['hypervisor-esxi', 'Hypervisor host', 'VMware ESXi ports open'], ['hypervisor-vcenter', 'Hypervisor host', 'VMware vCenter port open'],
+  ['hypervisor-proxmox', 'Hypervisor host', 'Proxmox port open'], ['hypervisor', 'Hypervisor host', 'virtual machine host ports open'],
+  ['bmc', 'Server management card', 'server maker, management ports only'], ['power', 'UPS or power unit', 'power equipment maker'],
+  ['voip', 'Desk phone', 'phone maker, phone ports open'], ['network-bgp', 'Router', 'routing port open, BGP'],
+  ['network', 'Firewall, switch, router or Wi-Fi', 'network equipment maker'],
+  ['embedded-ttl', 'Small network device', 'answers ping like a router or small device'], ['embedded-telnet', 'Small embedded device', 'Telnet open on a small device'],
+  ['embedded', 'Small embedded device', 'only basic service ports, maker not known']];
+export function fragileWhy(sig, why) {
+  const hit = typeof sig === 'string' ? FRAGILE_SIGS.find(([pre]) => sig === pre || sig.startsWith(`${pre}-`)) : null;
+  if (!hit) return null;
+  const w = typeof why === 'string' ? why : '';
+  const maker = /network card maker '([^']+)'/.exec(w), ports = /^TCP ([0-9][0-9 ,+]*) open/.exec(w);
+  const fact = maker ? maker[1] : ports ? `TCP ${ports[1].trim()}` : '';
+  const text = hit[2][0].toUpperCase() + hit[2].slice(1);
+  return { type: hit[1], why: fact ? `${text} (${fact})` : text };
+}
 export const roleLabel = (v) => (v.role_label && v.role_label !== v.role ? v.role_label : ROLE_FALLBACK[v.role] || v.role_label || 'Not identified yet');
 
 /** Plain words for the client: never a stage or a tool (Swayam 23 Nov: no "part of scan it is on"). */

@@ -63,9 +63,24 @@ export function mount(host, feed, ctx) {
       : deny.length ? deny.map((c) => `<div class="st-deny"><span class="mono">${esc(addr(c))}</span><span class="muted">never touched · from the site's list</span></div>`).join('')
         : '<p class="muted st-note">None yet. Addresses the client asks us to skip go here; every scan skips them, whatever else it is told.</p>';
     const never = `${denyRows}<p class="muted st-note">Never touched wins: an address on this list is skipped even inside a network that is switched on.</p>`;
-    const fr = (showAll ? fragile : fragile.slice(0, SHOW)).map((v) => `<div class="st-fr"><span class="st-lock" title="Added by the scanner. It cannot be removed.">${svgIcon('lock')}</span><div><button class="linkish" data-dev="${esc(v.id)}"><b>${esc(nameOf(v))}</b></button>${nameOf(v) !== v.ip ? ` <span class="mono steel">${esc(v.ip)}</span>` : ''}</div><span class="chip frag">${esc(roleLabel(v))}</span></div>`).join('')
+    // Swayam 29 Nov (real scan): each device says WHY it is never probed and what it looks like, from the signature the scanner
+    // matched (feed scope.fragile_why / fragile_sig, the analyst feed only; scope.js reads the same map). Without the map (the LAN
+    // view, an older console) the row keeps the device's own type and no reason, so a scanner find is never called the site's;
+    // with it, a device with no entry is on the site's own fragile list
+    const sc = m.scope || {}, whys = sc.fragile_why && typeof sc.fragile_why === 'object' && !Array.isArray(sc.fragile_why) ? sc.fragile_why : null;
+    const sigs = sc.fragile_sig && typeof sc.fragile_sig === 'object' && !Array.isArray(sc.fragile_sig) ? sc.fragile_sig : {};
+    const ipOf = (v) => (whys ? [v.ip, ...(v.record?.ips || [])].find((i) => typeof whys[i] === 'string') : undefined);
+    const fw = (v) => { const ip = ipOf(v); return ip ? (ctx.model.fragileWhy(sigs[ip], whys[ip]) || { type: null, why: 'Judged fragile by the scanner' }) : null; };
+    const byScanner = whys ? fragile.filter((v) => ipOf(v)).length : null;
+    const fr = (showAll ? fragile : fragile.slice(0, SHOW)).map((v) => { const f = fw(v), ip = ipOf(v);
+      const why = !whys ? '' : f ? `<span class="st-why steel" title="${esc(`The scanner's reason: ${whys[ip]}`)}">${esc(f.why)}</span>` : '<span class="st-why steel">On the site\'s fragile list</span>';
+      return `<div class="st-fr"><span class="st-lock" ${whys && !f ? 'title="On the site\'s fragile list."' : 'title="Added by the scanner. It cannot be removed."'}>${svgIcon('lock')}</span><div><button class="linkish" data-dev="${esc(v.id)}"><b>${esc(nameOf(v))}</b></button>${nameOf(v) !== v.ip ? ` <span class="mono steel">${esc(v.ip)}</span>` : ''}${why}</div><span class="chip frag">${esc((f && f.type) || roleLabel(v))}</span></div>`; }).join('')
       || `<p class="muted st-note">${nDev == null && !st.phase.live ? 'None found.' : 'None found yet. The scanner marks a device fragile itself, while it scans.'}</p>`;
-    const probe = `<p class="steel st-lead">Fragile devices are found but never probed. The scanner detects them itself; you can add more, never remove its own.</p>
+    // Swayam 29 Nov: "did we type these IPs?": nobody did; said only when the reasons say so (all, some or, without the map, nothing new)
+    const found = byScanner == null || !fragile.length ? '' : byScanner === fragile.length
+      ? `<p class="st-lead">Nobody typed these in: the scanner found ${fragile.length === 1 ? 'this device' : `all ${nFrag}`} itself, from open ports and network card makers. It lists their open ports, then sends them no version, web, TLS, SMB or SSH probe, the probes that can make such devices fail.</p>`
+      : `<p class="st-lead">The scanner found ${fmt(byScanner)} of these itself, from open ports and network card makers; the rest are on the site's fragile list. It lists their open ports, then sends them no version, web, TLS, SMB or SSH probe, the probes that can make such devices fail.</p>`;
+    const probe = `<p class="steel st-lead">Fragile devices are found but never probed. The scanner detects them itself; you can add more, never remove its own.</p>${found}
       ${fr}
       <div class="st-acts">${fragile.length > SHOW ? `<button class="btn small ghost" data-more>${showAll ? 'Show fewer' : `Show all ${fmt(fragile.length)}`}</button>` : ''}
       <button class="btn small soon" disabled title="Adds a device to the never-probe list. You can only add; the scanner's own entries stay." data-soon="Adds a device to the never-probe list. You can only add; the scanner's own entries stay.">${svgIcon('lock')}Add a device</button></div>`;

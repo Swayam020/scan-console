@@ -36,6 +36,7 @@
 .pg-settings .st-fr > div { min-width: 0; overflow-wrap: anywhere; }
 .pg-settings .st-fr .chip { white-space: normal; text-align: right; }
 .pg-settings .st-fr [data-dev] { display: inline-flex; align-items: center; min-height: 24px; }   /* laptop 14:35: 24 px targets */
+.pg-settings .st-fr .st-why { display: block; font-size: .75rem; line-height: 1.35; margin-top: 1px; }   /* Swayam 29 Nov: why it is never probed, under its name */
 .pg-settings .st-lock { display: inline-flex; color: var(--d3-frag); }
 .pg-settings .st-lock svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.8; }
 .pg-settings .st-acts { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
