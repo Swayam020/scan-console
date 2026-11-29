@@ -195,7 +195,8 @@ export function mount(host, feed, ctx) {
     if (sn) { const first = (String(sn.text).match(/^[^.]*\./) || [String(sn.text)])[0], m = /^(\S+ \S+ \S+ )(.*)$/.exec(first);
       return `<h1 class="hm-h">${m ? `${esc(m[1])}${hl(m[2])}` : esc(first)}</h1>`; }
     if (!ran && !feed.state.findings.length) return `<h1 class="hm-h">${live ? 'The scan has not checked for problems yet.' : 'This scan did not check for problems.'}</h1>`;
-    const items = planMod.buildPlan(feed, ctx.model), n = items.length, k = ran ? items.filter((x) => x.kev).length : 0;
+    // review 067f10ef SHOULD-1 (pen 30 Nov): under a hold the known-exploited figures are not shown (lede, numbers), so neither is this
+    const items = planMod.buildPlan(feed, ctx.model), n = items.length, k = ran && !H() ? items.filter((x) => x.kev).length : 0;
     // ui-4's honesty sweep item 11 (pen 29 Nov): "Nothing to fix" never covers the fragile devices, which were never probed
     if (!n && nothingLeft(live)) return `<h1 class="hm-h">${esc(nothingLeft(live))}</h1>`;
     if (!n) return `<h1 class="hm-h">${live ? 'Nothing to fix so far.' : SHORT.includes(feed.state.run.state) ? 'Nothing to fix was found in what was checked.' : 'Nothing to fix was found.'}</h1>`;
@@ -222,7 +223,7 @@ export function mount(host, feed, ctx) {
     // build 10 (pen 30 Nov; review f00a0df8 note): under a hold the match, known-exploited and possible figures are dashes in
     // numbers() and the card, so the lede gives none either and says they are not shown, in numbers()'s words (held, not unchecked)
     const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = !H() && ctx.model.matchingRan(feed.state) && t.matches != null;
-    const nc = live ? 'not checked yet' : 'not checked in this scan';
+    const nc = H() && !W() ? `not shown while ${CHECKING_WHY}` : live ? 'not checked yet' : 'not checked in this scan';   // review 067f10ef NIT-1: numbers()'s words
     const devs = t.devices == null ? `Devices: ${nc}.` : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')} found${live ? ' so far' : ''}.`;
     const vul = !ran ? ` Known vulnerabilities: ${H() && !W() ? `not shown while ${CHECKING_WHY}` : nc}.`
       : ` ${fmt(t.matches)} ${allNc(t) ? 'likely' : 'confirmed or likely'} vulnerability ${pl(t.matches, 'match', 'matches')}${allNc(t) ? (t.matches === 1 ? ', not confirmed yet' : ', none confirmed yet') : ''}${t.kev ? `; ${fmt(t.kev)} known-exploited, on the CISA list` : ''}.${ncOf(t)}${t.possible ? ` ${fmt(t.possible)} more ${pl(t.possible, 'is', 'are')} possible, listed apart and not counted${t.possibleWhy ? `: ${t.possibleWhy}` : ''}.${pkOf(t) > (Number(t.possibleKevNamed) || 0) ? ` Of the ${fmt(t.possible)} possible, ${fmt(pkOf(t))} ${pl(pkOf(t), 'is', 'are')} known-exploited: check ${pkOf(t) === 1 ? 'it' : 'those'} first.` : ''}` : ''}`;
@@ -238,9 +239,10 @@ export function mount(host, feed, ctx) {
 
   // ----- the columns -----
   // the numbers of the scan shown; a figure the scan did not check is a dash, never 0
-  // NEXT 220: the shown scan's columns say "so far" while it runs or while a Stop is out on it (its tools may still run; review 07db4d2c MUST-1: W(), not H(): a
-  // finished scan before the first slot read is not 'so far')
-  const fromShown = () => (feed.state.phase.live ? 'the running scan, so far' : W() ? 'the scan shown on the dashboard, so far' : 'the scan shown on the dashboard');
+  // NEXT 220: the shown scan's columns say "so far" while it runs or while a Stop is out on it (its tools may still run).
+  // N3 (pen 30 Nov) replaces 07db4d2c MUST-1: under checking() the words hold as 'so far' (before the first slot read the console
+  // does not know whether the run ended or a Stop failed; unknown never reads as final)
+  const fromShown = () => (feed.state.phase.live ? 'the running scan, so far' : W() || checking() ? 'the scan shown on the dashboard, so far' : 'the scan shown on the dashboard');
   // pen 29 Nov: under a hold (a Stop out, or the slot not read yet) the shown run's match figures are dashes, never final numbers
   function numbers() {
     const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = !H() && ctx.model.matchingRan(feed.state) && t.matches != null;
@@ -311,7 +313,7 @@ export function mount(host, feed, ctx) {
     if (!items.length) return `<p class="steel">${soFar ? 'Nothing to fix so far.' : SHORT.includes(feed.state.run.state) ? 'Nothing to fix was found in what was checked.' : 'Nothing to fix in this scan.'}</p>`;   // review 07db4d2c NIT-2; NEXT 225: live too, as the head
     return `<ol class="hm-att">${items.map((x, i) => `<li><span class="hm-rank">${i + 1}</span><div><b>${esc(x.title || x.text)}</b><div class="hm-tags">${ctx.ui.sevMark(x.level, LEVEL_WORD[x.level] || 'No score')}${x.kev ? ctx.ui.kevTag() : ''}${x.sure ? '' : '<span class="conf">not confirmed</span>'}</div></div><span class="hm-reach">${fmt(x.devs.size)} ${pl(x.devs.size, 'device', 'devices')}</span></li>`).join('')}</ol>
       ${ctx.model.matchingRan(feed.state) || feed.state.phase.live ? `<p class="hm-all"><b>All ${fmt(all.length)} ${pl(all.length, 'fix', 'fixes')}</b> <span class="quiet">ranked on the whole plan</span></p>`
-        : `<p class="hm-all"><b>All ${fmt(all.length)} ${pl(all.length, 'fix', 'fixes')}</b> reach ${fmt(new Set(all.flatMap((x) => [...x.devs.keys()])).size)} of ${fmt(ctx.model.totals(feed.state).devices)} ${pl(ctx.model.totals(feed.state).devices, 'device', 'devices')}. <span class="quiet">Only findings are ranked: known vulnerabilities were not checked in this scan.</span></p>`}`;
+        : `<p class="hm-all"><b>All ${fmt(all.length)} ${pl(all.length, 'fix', 'fixes')}</b> reach ${fmt(new Set(all.flatMap((x) => [...x.devs.keys()])).size)} of ${fmt(ctx.model.totals(feed.state).devices)} ${pl(ctx.model.totals(feed.state).devices, 'device', 'devices')}. <span class="quiet">Only findings are ranked: known vulnerabilities ${H() && !W() ? `are not shown while ${CHECKING_WHY}` : soFar ? 'are not checked yet' : 'were not checked in this scan'}.</span></p>`}`;   // review 067f10ef SHOULD-2
   }
   function scans() {
     const s = sites.find((x) => x.site === ctx.site), runs = s ? finished(s) : [], lastRun = runs[0], snap = lastRun ? snapOf(s.site, lastRun.id) : null, live = s ? stripOf(s) : null;

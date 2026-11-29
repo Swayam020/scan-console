@@ -147,12 +147,13 @@ def test_spark_held_before_the_first_slot_read_the_numbers_say_the_console_is_ch
 
 
 def test_next220_under_a_hold_the_shown_scans_columns_say_so_far():
-    """NEXT 220 (critical-reviewer add80d62 NIT-2/3): while a Stop is out (W(); review 07db4d2c MUST-1: not in
-    the checking state) the Fix first and The numbers from-lines say "so far", as the lede does (the scan's tools may still run)."""
+    """NEXT 220 (critical-reviewer add80d62 NIT-2/3): while a Stop is out (W()) the Fix first and The numbers from-lines say
+    "so far", as the lede does (the scan's tools may still run). N3 (pen 30 Nov) replaces review 07db4d2c MUST-1: before the
+    first slot read (checking()) they say "so far" too: unknown never reads as final."""
     home = (UI / "pages" / "home.js").read_text()
-    assert ("const fromShown = () => (feed.state.phase.live ? 'the running scan, so far' : W() ? 'the scan shown on the dashboard, so far' "
+    assert ("const fromShown = () => (feed.state.phase.live ? 'the running scan, so far' : W() || checking() ? 'the scan shown on the dashboard, so far' "
             ": 'the scan shown on the dashboard');") in home
     assert home.count("${fromShown()}</p>") == 2 and "'the running scan, so far' : 'the scan shown on the dashboard'}</p>" not in home
     assert "' so far' : ''}`" not in home          # review 07db4d2c NIT-1: the column's from-line says it once
     assert "${soFar ? 'Nothing to fix so far.' : SHORT.includes(feed.state.run.state) ? 'Nothing to fix was found in what was checked.' : 'Nothing to fix in this scan.'}" in home   # NEXT 238   # NIT-2; NEXT 225: live too
-    assert "H() ? 'the scan shown" not in home     # MUST-1: not while only checking (a finished scan before the first slot read)
+    assert "H() ? 'the scan shown" not in home     # the hold is W() || checking(), never H() (heldEnd also covers other holds)
