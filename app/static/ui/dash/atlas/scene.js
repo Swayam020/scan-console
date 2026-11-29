@@ -801,7 +801,8 @@ export function createScene(root, feed, ctx, opt) {
       let under = '', inY = null;
       if (V && FIELD && d.poly && d.solo) {   // pen (b10 mid-1920 top): one group: its name just inside its ring's top, the subnet alone on the network ring's line
         const ys = d.poly.map(([gx, gz]) => prj(gx, gz)[1]).filter(Number.isFinite);
-        if (ys.length) inY = toHost(0, Math.min(...ys))[1] + 8 + 40 + (opt.tall ? 6 : 30 * sc);
+        const yo = ys.length ? soloNameY(toHost(0, Math.min(...ys))[1], toHost(0, Math.max(...ys))[1]) : null;
+        if (yo != null) inY = yo + (opt.tall ? 6 : 30 * sc);   // a tiny ring (one device, Low's squashed ring under ~90 px): the old spot over it
       } else if (V && FIELD && d.poly) {   // build 10: a turned view's name may go just under its ring when the spot over it covers another group's ring (unclash)
         const ps = d.poly.map(([gx, gz]) => prj(gx, gz)).filter((p) => Number.isFinite(p[1]));
         if (ps.length) under = ` data-i="${d.i}" data-under="${(toHost(0, Math.max(...ps.map((p) => p[1])))[1] + 4).toFixed(1)}"`;
@@ -864,7 +865,7 @@ export function createScene(root, feed, ctx, opt) {
         const lab = hit(box(x, y, w, h), placed, 8);
         if (lab) { y = lab.y - h - 4; continue; }
         if (fall == null) fall = y;
-        const dot = e.dataset.in ? null : hit(box(x, y, w, h), dots, 2);   // a lone group's name inside its ring stays there (a light may lose)
+        const dot = hit(box(x, y, w, h), dots, 2);   // build 10 review: a lone group's name inside its ring still steps off a light
         if (!dot) break;
         y = dot.y - h - 3;
       }
@@ -1226,6 +1227,9 @@ export function worstTags(recs, max = 8) {
 export const NEST = { SQ: .5, READ: 20, GAP: 32, M: 10, EDGE: 72, FLOOR: .6 };   // EDGE (build 10): the ring keeps this far off the host's sides (4% of a narrower host, never under 28)
 // a point of the network ring (a superellipse: n 2 is the ellipse; a squarer n only where the ellipse would leave the groups too small)
 export const ringPt = (cx, cy, rx, ry, n, a) => { const c = Math.cos(a), s = Math.sin(a); return [cx + Math.sign(c) * Math.abs(c) ** (2 / n) * rx, cy + Math.sign(s) * Math.abs(s) ** (2 / n) * ry]; };
+// build 10 review: a lone group's name sits inside its ring's top (host px: its bottom edge), by 0.4 of the ring's projected height, at
+// most 48 px; a ring under 90 px tall gets no name inside (it would cover the lights): null, the name keeps its old spot over the ring.
+export const soloNameY = (top, bot) => (bot - top < 90 ? null : top + Math.min(48, .4 * (bot - top)));
 export const nestArea = (a, b, n) => 4 * a * b * Math.exp(2 * lgam(1 + 1 / n) - lgam(1 + 2 / n));   // a superellipse's area
 function lgam(x) {                    // ln Γ(x), x > 0 (Lanczos, g = 7)
   const c = [0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059, 12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
