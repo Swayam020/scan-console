@@ -12,14 +12,14 @@
 :root{--ink:#121417;--ink2:#474D5A;--mut:#666C7A;--rule:#E2E5EB;--rule2:#EEF0F3;--panel2:#F4F5F7;--band:#0E1012;--lime:#D4FF1E;
   --crit:#C8243C;--high:#BF4E00;--med:#946E00;--low:#2F61B5;--none:#1D8452;--frag:#6A4FCF;--live:#0B7D72}
 @page{size:A4;margin:20mm 16mm 18mm 16mm;
-  @top-left{content:"{{ meta.org | css }}";font:400 10pt "Gloock";color:#121417;vertical-align:bottom;padding-bottom:3mm}
+  @top-left{content:"{{ org | css }}";font:400 10pt "Gloock";color:#121417;vertical-align:bottom;padding-bottom:3mm}
   @top-right{content:"{{ running_head | css }}";font:400 7.5pt "IBM Plex Mono";color:#666C7A;vertical-align:bottom;padding-bottom:3.4mm}
   @bottom-left{content:"{{ running_foot | css }}";font:400 7.5pt "IBM Plex Mono";color:#666C7A;vertical-align:top;padding-top:4mm}
   @bottom-right{content:"Page " counter(page) " of " counter(pages);font:500 7.5pt "IBM Plex Mono";color:#121417;vertical-align:top;padding-top:4mm}}
 @page cover{margin:0;@top-left{content:none}@top-right{content:none}@bottom-left{content:none}@bottom-right{content:none}}
 *{box-sizing:border-box;margin:0;padding:0}
 html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
-body{font:400 10pt/1.5 "Hanken Grotesk";color:var(--ink);background:#fff;font-feature-settings:"tnum" 1}
+body{font-synthesis:none;font:400 10pt/1.5 "Hanken Grotesk";color:var(--ink);background:#fff;font-feature-settings:"tnum" 1}
 .page{break-after:page;position:relative}
 .page:last-child{break-after:auto}
 .mono{font-family:"IBM Plex Mono";font-size:.88em}

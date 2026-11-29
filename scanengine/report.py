@@ -977,7 +977,7 @@ def _theme_css(name: str) -> str:
 # its logo and its accent (its `--navy` band colour becomes the v2 band); True = the theme's whole
 # stylesheet goes in after the v2 one, its own fonts and page boxes winning, as on report v1.
 V2_THEME_FULL = False
-THEME_ACCENT = re.compile(r"--navy:\s*(#[0-9A-Fa-f]{3,8})\s*;")
+THEME_ACCENT = re.compile(r"--navy:\s*(#(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3}))\s*;")   # opaque only: no alpha digits
 
 
 def _theme_accent(name: str) -> str | None:
@@ -992,9 +992,9 @@ def v2_css(meta: dict, theme: Theme | None = None) -> str:
     V2_THEME_FULL says."""
     head = " · ".join(x for x in (meta.get("site") and f"site {meta['site']}", meta.get("title"),
                                   meta.get("started")) if x)
-    foot = " · ".join(x for x in (meta.get("marking"), f"Run {meta.get('run_id')}",
-                                  "every figure is counted from this run") if x)
-    css = _ENV.get_template("report-v2.css").render(meta=meta, running_head=head, running_foot=foot)
+    foot = " · ".join(x for x in (meta.get("marking"), meta.get("run_id") and f"Run {meta['run_id']}",
+                                  "every figure is counted from this run") if x)   # a missing value is left out, never "None"
+    css = _ENV.get_template("report-v2.css").render(org=meta.get("org") or "", running_head=head, running_foot=foot)
     if theme is not None:
         if V2_THEME_FULL:
             css += "\n" + (TEMPLATES / "themes" / f"{theme.name}.css").read_text(encoding="utf-8")
