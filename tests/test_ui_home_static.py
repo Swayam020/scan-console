@@ -37,12 +37,14 @@ def test_home_figures_are_the_feeds_own():
     assert "not checked in this scan" in card and "'<b class=\"hm-nc\">—</b>'" in card    # unchecked: a dash, never 0
     worst = home[home.index("const markLevel = (snap) => {"):home.index("function spark(")]
     # pen (sweep 2 #30): the worst level is each device's model.deviceMark (findings and matches, as Live's card), not by_severity
-    assert "ctx.model.deviceMark(v).level" in worst and "return LEVELS.find((l) => lv.has(l)) || null;" in worst and "Not checked" in worst
+    assert "ctx.model.deviceMark(v).level" in worst and "return LEVELS.find((l) => lv.has(l)) || (lv.has('unknown') ? 'unknown' : null);" in worst and "Not checked" in worst
     assert "byLevel" not in worst and "if (!(d instanceof Map)) return undefined;" in worst
     assert "At least ${ctx.ui.sevMark(w, LEVEL_WORD[w])} <span class=\"muted\">· matches not checked</span>" in worst   # SHOULD-2
     # review 1c5c2763 SHOULD-1: the clean "None found" bar only when no device has a level; else a plain "No vulnerability matches"
     assert ": markLevel(snap) === null ? '<span class=\"hm-bar clean\" title=\"None found\"><i></i></span>'" in card
     assert "'<span class=\"hm-bar nm\" title=\"No vulnerability matches\"></span>'" in card
+    # review 0c1074d8 SHOULD-1: matches with no score only (none at a level): the empty bar says so, never "No vulnerability matches"
+    assert ": Number(by.unknown) > 0 || markLevel(snap) === 'unknown' ? '<span class=\"hm-bar nm\" title=\"Matches with no score\"></span>'" in card
 
 
 def test_no_next_scan_is_invented_and_the_trend_uses_finished_scans_only():
