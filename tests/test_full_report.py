@@ -167,12 +167,10 @@ def test_the_report_the_run_writes_names_the_gaps_it_carried(tmp_path, monkeypat
     run_pipeline(new_state(gaps=GAPS), ctx_for(run, site=None), {}, {"discover": ok})
     assert json.loads((run / "run.json").read_text())["pre_run_gaps"] == GAPS
     page = (run / "report.html").read_text(encoding="utf-8")
-    # Both bounds are headings the page prints, not bare section letters: this page inlines
-    # report-extra.css into its <head>, and that stylesheet's comment says "Appendix A" before any
-    # section starts, so `page.index("Appendix A")` would cut the slice empty. The heading whole is
-    # what this file's other section slices use (below, and tests/test_report_render.py's `section`).
-    start, end = page.index("Methodology"), page.index("Appendix A — Inventory</h2>")
-    assert start < end                                        # §7 is what is being bounded
+    # The v2 main report (C4a) prints section 7 as its method page: the slice is that page's own
+    # <section>, from its opening tag to its close (the analyst page, if any, comes after it).
+    start = page.index('<section class="page" id="method">')
+    end = page.index("</section>", start)
     method = " ".join(page[start:end].split())
     assert " ".join(GAP_SENTENCE.split()) in method
     # the sentence saying where the fixes are, in the page the run wrote: this run's record has no

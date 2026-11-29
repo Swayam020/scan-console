@@ -1279,7 +1279,8 @@ def generate(run_dir: Path, site: Site | None, now: datetime,
     report and its technical annex (NEXT 168), both from one context, so the annex carries the
     main report's generated stamp. The two pages first, so a machine with no browser still leaves a
     reader something to open, then the two PDFs. Returns report.html and report.pdf, as it always
-    has; the annex is at `annex_paths(run_dir)` (plan C3).
+    has; the annex is at `annex_paths(run_dir)` (plan C3). The main report is the v2 eight pages
+    (`render_main`, C4a); v1's `render_html` stays, uncalled, until the switch is approved (C4b).
 
     Both pages are rendered before either is written, so a render that fails leaves the old pair
     as it was rather than a new report beside an old annex. Both page names are refused unless
@@ -1292,7 +1293,7 @@ def generate(run_dir: Path, site: Site | None, now: datetime,
     for page in (html_path, annex_path):
         _refuse_unless_plain(page, ReportError)
     ctx, theme = build_context(run_dir, site, now), site.theme if site else None
-    main_page, annex_page = render_html(ctx, theme=theme), render_annex(ctx, theme=theme)
+    main_page, annex_page = render_main(ctx, theme=theme), render_annex(ctx, theme=theme)   # C4a: v2; v1 render_html kept uncalled
     _write_text_atomic(html_path, main_page)
     _write_text_atomic(annex_path, annex_page)
     _refuse_unless_plain(annex_pdf)                # a planted annex.pdf link is a refusal, never unlinked as if it were ours
