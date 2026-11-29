@@ -7,13 +7,14 @@
 //   again() when the Stop's line changes; the slot reader (T08b r2 MUST-1: a stop out on a run this view does not show) redraws it
 import { words, heldEnd, readSlot, whyNot } from './unconfirmed.js';
 
-// "The internet" on the plane (scene.js opt.inetWord; review b08ef45c MUST-1): a 0 only after a whole scan with no Stop out and the slot
-// read (Not checked is never 0, T31 M1; a held count is no final 0, review 11c80e31 SHOULD-2); otherwise no number at all
+// "The internet" on the plane (scene.js opt.inetWord). B9 item 5 (Swayam 29 Nov 22:3x, build 8): "reaches 0" read as no internet
+// at all ("how am I talking to the VM"). What the internet can reach needs an outside scan, which this console has not run, so no
+// state prints a 0 or "reaches" (supersedes review b08ef45c MUST-1's done-only 0; Not checked is never 0, T31 M1). A count is what
+// the inside scan saw on the approved public addresses, said as that.
 export function inetWord(feed, ctx, n) {
-  const M = ctx.model, s = feed.state;
-  if (n) return `reaches ${Number(n).toLocaleString('en-IN')} ${M.pl(n, 'device', 'devices')}`;
-  const whole = !s.phase.live && ['done', 'partial'].includes(s.run.state) && !heldEnd(ctx);
-  return whole ? 'reaches 0 devices: no outside scan yet' : 'no outside scan yet';
+  const M = ctx.model, INBOUND = 'open to the internet: not checked yet (no outside scan)';
+  if (n) return `${Number(n).toLocaleString('en-IN')} ${M.pl(n, 'device', 'devices')} on your approved public addresses; ${INBOUND}`;
+  return INBOUND;
 }
 
 const END = { done: 'Finished', stopped: 'Stopped', partial: 'Finished, partly', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Not read' };
@@ -68,7 +69,7 @@ export function mountInetCard(node, feed, ctx) {
       : `This scan found ${fmt(n)} ${M.pl(n, 'device', 'devices')} on the public addresses you approved:`;
     const why = ended && !M.matchingRan(s) ? `<p class="in-mute in-why">Problems: not checked, because ${esc(whyNot(ctx, M, s))}.</p>` : '';
     set(node, `<div class="in-run">${runLine(s)}</div>
-      <h2 class="in-ttl"><span class="in-n">${fmt(n)} ${M.pl(n, 'device', 'devices')}</span> ${M.pl(n, 'answers', 'answer')} from the internet</h2>
+      <h2 class="in-ttl"><span class="in-n">${fmt(n)} ${M.pl(n, 'device', 'devices')}</span> ${M.pl(n, 'answers', 'answer')} on the public addresses you approved</h2>
       <p>${lead}</p><ul class="in-rows">${ext.map((v) => row(v, s)).join('')}</ul><p class="in-more" hidden></p>${why}`);
     more();
   }

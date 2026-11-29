@@ -27,14 +27,41 @@ console.log(JSON.stringify(inetWord(feed, ctx, {n})));"""
     return _node(src)
 
 
+NOT_CHECKED = "open to the internet: not checked yet (no outside scan)"
+
+
 @sts.needs_node
-def test_a_zero_only_after_a_whole_scan_with_nothing_held():
-    assert _word("done", False, None, 0) == "reaches 0 devices: no outside scan yet"
-    assert _word("partial", False, None, 0) == "reaches 0 devices: no outside scan yet"
-    for state, live, held in (("running", True, None), ("stopped", False, None), ("failed", False, None), ("interrupted", False, None),
-                              ("imported", False, None), ("done", False, "Checking…"), ("done", False, "Stopping…")):
-        assert _word(state, live, held, 0) == "no outside scan yet", (state, live, held)
-    assert _word("running", True, None, 3) == "reaches 3 devices" and _word("done", False, None, 1) == "reaches 1 device"
+def test_no_zero_ever_reads_as_measured():
+    """B9 item 5 (Swayam 29 Nov 22:3x, build 8): "The internet: reaches 0" read as no internet at all ("how am I talking to the
+    VM"). What comes in from the internet needs an outside scan, which this console has not run: every state, a done one too, says
+    so, and never prints a 0 (supersedes review b08ef45c MUST-1's done-only 0)."""
+    for state, live, held in (("done", False, None), ("partial", False, None), ("running", True, None), ("stopped", False, None),
+                              ("failed", False, None), ("interrupted", False, None), ("imported", False, None),
+                              ("done", False, "Checking…"), ("done", False, "Stopping…")):
+        w = _word(state, live, held, 0)
+        assert w == NOT_CHECKED, (state, live, held)
+        assert "0" not in w and "reaches" not in w
+
+
+@sts.needs_node
+def test_a_count_says_what_the_inside_scan_saw_and_that_inbound_is_not_checked():
+    """The devices on approved public addresses are what the inside scan saw, not what the internet reaches."""
+    assert _word("running", True, None, 3) == f"3 devices on your approved public addresses; {NOT_CHECKED}"
+    assert _word("done", False, None, 1) == f"1 device on your approved public addresses; {NOT_CHECKED}"
+    assert "reaches" not in _fn(CARD.read_text(), "export function inetWord(feed, ctx, n) {")
+
+
+def test_the_card_title_says_where_the_devices_answered():
+    card = CARD.read_text()
+    assert "answers', 'answer')} from the internet" not in card
+    assert "${M.pl(n, 'answers', 'answer')} on the public addresses you approved</h2>" in card
+
+
+def test_the_report_says_its_open_services_are_seen_from_inside():
+    html = (UI.parents[2] / "scanengine" / "templates" / "report.html").read_text()
+    sec = html[html.index("<h2>3 Exposed services</h2>"):html.index("<h2>4 Monitoring coverage</h2>")]
+    assert ("Open on your own networks as the inside scan saw them. What is open to the internet needs an outside scan, "
+            "which this report does not include.") in sec
 
 
 def test_both_pages_pass_the_words_and_the_scene_escapes_them():
