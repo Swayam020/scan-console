@@ -163,6 +163,8 @@ export function totals(state) {
 export const NOT_CHECKED = 'not checked in this scan';
 /** A figure for display: "—" when the run did not check it. */
 export const figure = (n, fmtFn = (x) => Number(x).toLocaleString('en-IN')) => (n == null ? '—' : fmtFn(n));
+// NEXT 234 (pen 29 Nov): a device's problems as the map card counts them, the CVEs and the findings (not info) said apart
+export const problemWords = (nV, nF) => `${figure(nV)} ${pl(nV, 'known vulnerability', 'known vulnerabilities')}${nF ? ` and ${figure(nF)} ${pl(nF, 'finding', 'findings')}` : ''}`;
 
 /** A device's display name: the feed's label (name, or the address). */
 /** Real certificates often carry generated names ("MySQL_Server_…_Auto_Generated_Server_Certificate"): those are not device names. */
