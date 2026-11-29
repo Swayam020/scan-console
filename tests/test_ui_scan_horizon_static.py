@@ -75,6 +75,7 @@ def test_the_backdrop_is_decoration_only():
     assert "REST_MS = 60000" in hz                                            # the idle start screen comes to rest after a minute
     assert "if (sky && sky.width === cv.width && sky.height === cv.height) return;" in hz   # the sky is rebuilt only on a new size
     assert "FRAME_MS = 1000 / 24;" in hz and "if (now - last >= FRAME_MS)" in hz
+    assert "dpr = Math.min(1, window.devicePixelRatio || 1);" in hz and "Math.min(2," not in hz   # one canvas pixel per CSS pixel at most
     d = hz[hz.index("destroy() {"):]
     for part in ("cancelAnimationFrame(raf)", "ro?.disconnect()", "document.removeEventListener('visibilitychange', onVis)",
                  "rm?.removeEventListener?.('change', wake)", "cv.remove()"):

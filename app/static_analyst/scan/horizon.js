@@ -21,7 +21,9 @@ export function mountHorizon(host) {
   const t0 = performance.now();
 
   function size() {
-    const r = cv.getBoundingClientRect(), dpr = Math.min(2, window.devicePixelRatio || 1);
+    // at most one canvas pixel per CSS pixel (pen 29 Nov): a soft background loses nothing a screen shows, and on a dpr-2 screen
+    // it paints a quarter of the pixels (whole-browser CPU measured: /data/agentic/ui-polish/item2/cpu/)
+    const r = cv.getBoundingClientRect(), dpr = Math.min(1, window.devicePixelRatio || 1);
     W = Math.max(1, Math.round(r.width)); H = Math.max(1, Math.round(r.height));
     if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
