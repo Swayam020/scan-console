@@ -3,7 +3,7 @@
   device whose rows came in two batches (a low one, then a critical one) reads "worst critical"; a line is written when that
   whole-device worst is high or critical or a row is known exploited (a critical finding on a device of low CVEs counts too);
 - mid-run its findings are not in yet (they arrive after the vulnerability step), so while the scan is live the count says
-  "so far", and, while the findings step (analyse) is still to come or running, "findings are checked later". A finished scan
+  "so far", and, while the findings step (analyse) is queued or running, and no Stop is out, "findings are still being checked". A finished scan
   (or one with no stage list, the LAN view, between steps) never claims findings are still to come."""
 import json
 
@@ -39,7 +39,7 @@ def test_worst_is_over_the_whole_device_not_one_batch():
 
 @sts.needs_node
 def test_mid_run_the_count_says_so_and_findings_are_said_to_come_later():
-    assert _line([CRIT], [], True, True)["words"] == "1 known vulnerability so far; findings are checked later"
+    assert _line([CRIT], [], True, True)["words"] == "1 known vulnerability so far; findings are still being checked"
     assert _line([CRIT], [], True, False)["words"] == "1 known vulnerability so far"            # findings step done or unknown
     assert _line([CRIT], [{"severity": "high"}], True, False)["words"] == "1 known vulnerability and 1 finding so far"
     assert _line([CRIT], [], False, True)["words"] == "1 known vulnerability"                  # a finished scan: no hedge
@@ -52,4 +52,8 @@ def test_the_feed_line_uses_the_whole_device_and_the_findings_step():
     assert "model.feedProblem(v.vulns, v.findings, feed.state.phase.live, later)" in line
     assert "if (p.show) feedPush(" in line and "${p.words}, worst ${sevMark(p.worst, LEVEL_LABEL[p.worst].toLowerCase())}" in line
     assert "rows.reduce(" not in line                                                  # no worst from a batch of rows
-    assert "const later = ['pending', 'running'].includes(feed.state.stages?.find((x) => x.name === 'analyse')?.state);" in frame
+    assert ("const later = ['queued', 'running'].includes(feed.state.stages?.find((x) => x.name === 'analyse')?.state) "
+            "&& !stopping() && !stopFailed();") in frame             # review cd90b7eb 1-2: a stage waits as 'queued' (app/views.py)
+    assert "'pending'" not in line and "'pending'" not in frame[frame.index("const later ="):frame.index("const later =") + 200]
+    views = (UI.parents[2] / "app" / "views.py").read_text()
+    assert "queued -> running -> done" in views                       # the engine's stage states the line keys on

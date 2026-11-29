@@ -167,12 +167,12 @@ export const figure = (n, fmtFn = (x) => Number(x).toLocaleString('en-IN')) => (
 export const problemWords = (nV, nF) => `${figure(nV)} ${pl(nV, 'known vulnerability', 'known vulnerabilities')}${nF ? ` and ${figure(nF)} ${pl(nF, 'finding', 'findings')}` : ''}`;
 // NEXT 235 (pen 30 Nov): Live's feed line for one device, over the whole device (every CVE row it holds, its findings but info),
 // never one batch of rows. Live: the count says "so far"; while the findings step is still to come or running, that its findings
-// are checked later (they arrive after the vulnerability step). show: a line is worth writing (high or critical, or known exploited).
+// are still being checked (they arrive after the vulnerability step). show: a line is worth writing (high or critical, or known exploited).
 export function feedProblem(vulns, findings, live, later) {
   const fs = (findings || []).filter((f) => f.severity !== 'info'), up = (b, l) => ((LEVEL_RANK[l] ?? -1) > LEVEL_RANK[b] ? l : b);
   const worst = fs.reduce((b, f) => up(b, levelClass(f.severity)), (vulns || []).reduce((b, r) => up(b, levelOf(r.cvss)), 'low'));
   const kev = (vulns || []).some((r) => r.kev);
-  const words = `${problemWords((vulns || []).length, fs.length)}${live ? (later ? ' so far; findings are checked later' : ' so far') : ''}`;
+  const words = `${problemWords((vulns || []).length, fs.length)}${live ? (later ? ' so far; findings are still being checked' : ' so far') : ''}`;
   return { worst, kev, show: worst === 'critical' || worst === 'high' || kev, words };
 }
 

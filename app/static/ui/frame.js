@@ -690,7 +690,8 @@ function flush() {
     buf.devices = [];
   }
   // NEXT 235 (pen 30 Nov): the worst over the whole device, not this batch; mid-run the count says so (model.feedProblem)
-  const later = ['pending', 'running'].includes(feed.state.stages?.find((x) => x.name === 'analyse')?.state);
+  // review cd90b7eb 1: a stage waits as 'queued' (app/views.py); not while a Stop is out or unconfirmed (seedFeed's hold)
+  const later = ['queued', 'running'].includes(feed.state.stages?.find((x) => x.name === 'analyse')?.state) && !stopping() && !stopFailed();
   for (const [id] of buf.vulns) { const v = feed.device(id); if (!v) continue; const p = model.feedProblem(v.vulns, v.findings, feed.state.phase.live, later);
     if (p.show) feedPush(`<button class="linkish" data-dev="${esc(id)}">${esc(nameOf(v))}</button>: ${p.words}, worst ${sevMark(p.worst, LEVEL_LABEL[p.worst].toLowerCase())}${p.kev ? ' · known exploited' : ''}`, p.worst === 'critical' ? 'crit' : ''); }
   buf.vulns.clear();
