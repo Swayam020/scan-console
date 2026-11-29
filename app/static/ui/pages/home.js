@@ -264,9 +264,11 @@ export function mount(host, feed, ctx) {
     const num = (n) => (n == null ? '<b class="hm-nc">—</b>' : `<b>${fmt(n)}</b>`);
     const levels = ok ? LEVELS.filter((l) => Number(by[l]) > 0).map((l) => `${fmt(by[l])} ${l}`).join(' · ') : '';
     // F1 (pen 30 Nov, N3 ruling a): under a hold (a Stop out, or the slot not read yet) the card's unshown figures are "not checked
-    // yet", never the finished "not checked in this scan": unknown never reads as final
-    const nc = held(s, latest) ? 'not checked yet' : 'not checked in this scan';
-    const bar = !ok ? `<span class="hm-bar nc" title="${held(s, latest) ? 'Not checked yet' : 'Not checked in this scan'}"></span>`
+    // yet", never the finished "not checked in this scan": unknown never reads as final; follow-up (pen 30 Nov): before the first
+    // slot read ('checking') the card says the head's words (numbers(), lede)
+    const kind = kindOf(s, latest);
+    const nc = kind === 'checking' ? `not shown while ${CHECKING_WHY}` : kind ? 'not checked yet' : 'not checked in this scan';
+    const bar = !ok ? `<span class="hm-bar nc" title="${esc(nc[0].toUpperCase() + nc.slice(1))}"></span>`
       : levels ? `<span class="hm-bar" role="img" aria-label="${esc(levels)}">${LEVELS.filter((l) => Number(by[l]) > 0).map((l) => `<i class="${l}" style="flex-grow:${Number(by[l])}"></i>`).join('')}</span>` : markLevel(snap) === null ? '<span class="hm-bar clean" title="None found"><i></i></span>'
         : '<span class="hm-bar nm" title="No vulnerability matches"></span>';   // review 1c5c2763 SHOULD-1: a finding has a level, so never "None found" here
     // B9 item 6 (Swayam 29 Nov 22:40, "When a scan starts"; pen option c): while this network has a run going (its strip, stripOf),
