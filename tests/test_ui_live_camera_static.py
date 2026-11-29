@@ -172,7 +172,7 @@ def test_the_named_views_and_their_controls():
     assert 'class="at-pov" role="group" aria-label="Point of view" hidden' in pov
     assert "if (b.dataset.view !== 'reset') b.setAttribute('aria-pressed', String(b.dataset.view === name));" in pov   # Reset is never pressed
     assert "pov.hidden = !sc.recs().size;" in live                        # no controls over an empty scene
-    assert "destroy() { off(); povBar.destroy(); cancelAnimationFrame(numRaf); markKey.el.removeEventListener('toggle', keyRoom); window.removeEventListener('resize', keyRoom); markKey.destroy(); sc.destroy(); root.remove(); }," in live
+    assert "destroy() { off(); hudRO?.disconnect(); povBar.destroy(); cancelAnimationFrame(numRaf); markKey.el.removeEventListener('toggle', keyRoom); window.removeEventListener('resize', keyRoom); markKey.destroy(); sc.destroy(); root.remove(); }," in live
     assert "destroy() { clearTimeout(t); pov.removeEventListener('click', onPov); }" in pov   # final3: the key cap's listeners
     d = _body(scene, "destroy() {", "hideTip();\n    },")
     for f in ("cancelAnimationFrame(aliveRaf)", "cancelAnimationFrame(camRaf)", "cancelAnimationFrame(twRaf)",
