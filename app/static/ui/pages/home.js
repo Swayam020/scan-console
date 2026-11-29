@@ -47,6 +47,14 @@ export function mount(host, feed, ctx) {
   const endOf = (s, r, st) => { const k = kindOf(s, r); return k ? holdWords(ctx, k).end : endWord(st); };
   const anyHeld = () => sites.some((s) => held(s, finished(s)[0]));   // NEXT 162 b: a held card: no "finished" in the heads
   const H = () => Boolean(heldEnd(ctx));
+  // ui-1 walk 29 Nov: "finished" in FINISHED means ended any way, so a head reading "from its latest finished scan" above a stopped
+  // scan was wrong. The word now follows how the shown latest scans really ended: all done -> "finished"; one other end for all ->
+  // that end said after it; mixed ends -> no word (each card says its own end). Under a hold (H, anyHeld) no end word at all.
+  const SINCE = { stopped: 'which was stopped before it finished', partial: 'which finished partly', interrupted: 'which was interrupted', failed: 'which failed', imported: 'which was imported' };
+  const lastEnds = () => [...new Set(sites.map((s) => finished(s)[0]?.state).filter(Boolean))];
+  const fromHead = () => { if (H() || anyHeld()) return 'from its latest scan.'; const e = lastEnds();
+    return e.length === 1 && e[0] === 'done' ? 'from its latest finished scan.' : e.length === 1 && SINCE[e[0]] ? `from its latest scan, ${SINCE[e[0]]}.` : 'from its latest scan.'; };
+  const fromEach = () => { const e = lastEnds(); return !H() && !anyHeld() && e.length === 1 && e[0] === 'done' ? 'each from its latest finished scan' : 'each from its latest scan'; };
   const checking = () => !W() && Boolean(words(ctx));   // r7 MUST-1: the slot not read yet (no Stop known): no stopped / ended sentence   // r6: the shown run's end word is held (a Stop out, or the slot not read yet)
   const pl = ctx.model.pl;
   const link = document.createElement('link');
@@ -171,9 +179,10 @@ export function mount(host, feed, ctx) {
   }
   // item 4 #1: the not-confirmed count is a SUBSET of the matches (scanengine/report_vulns.py counts the banner rows of the
   // head), never "more"; what is listed apart is the possible tier (the distribution has most likely patched it)
+  const allNc = (t) => t.matches > 0 && t.notConfirmed >= t.matches;   // ui-1 walk 29 Nov: "76 likely vulnerability matches, none confirmed yet"
   const ncOf = (t) => { const n = t.notConfirmed, m = t.matches;
     if (!n) return '';
-    if (n >= m) return ` ${m === 1 ? 'It is not confirmed' : 'None of them is confirmed'}: matched from the version a service shows.`;
+    if (n >= m) return ' Matched from the version a service shows.';   // ui-1 walk 29 Nov: the head already says none is confirmed yet
     return ` ${fmt(n)} of them ${pl(n, 'is', 'are')} not confirmed: matched from the version a service shows.`; };
   function lede() {
     if (feed.state.run.state === 'idle') return '';
@@ -181,7 +190,7 @@ export function mount(host, feed, ctx) {
     const nc = live ? 'not checked yet' : 'not checked in this scan';
     const devs = t.devices == null ? `Devices: ${nc}.` : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')} found${live ? ' so far' : ''}.`;
     const vul = !ran ? ` Known vulnerabilities: ${nc}.`
-      : ` ${fmt(t.matches)} confirmed or likely vulnerability ${pl(t.matches, 'match', 'matches')}${t.kev ? `; ${fmt(t.kev)} known-exploited, on the CISA list` : ''}.${ncOf(t)}${t.possible ? ` ${fmt(t.possible)} more ${pl(t.possible, 'is', 'are')} possible (most likely patched), listed apart.` : ''}`;
+      : ` ${fmt(t.matches)} ${allNc(t) ? 'likely' : 'confirmed or likely'} vulnerability ${pl(t.matches, 'match', 'matches')}${allNc(t) ? (t.matches === 1 ? ', not confirmed yet' : ', none confirmed yet') : ''}${t.kev ? `; ${fmt(t.kev)} known-exploited, on the CISA list` : ''}.${ncOf(t)}${t.possible ? ` ${fmt(t.possible)} more ${pl(t.possible, 'is', 'are')} possible (most likely patched), listed apart.` : ''}`;
     if (W()) return `<p class="hm-lede">${esc(`${t.devices == null ? 'Devices: not checked.' : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')} found so far.`} ${W().note}`)}</p>`;
     const none = planMod && ran && !live && !planMod.buildPlan(feed, ctx.model).length ? ' That is not a promise the network is safe: the scan cannot see inside devices.' : '';
     const sn = checking() ? null : stopNote();
@@ -266,13 +275,13 @@ export function mount(host, feed, ctx) {
     if (gone) return;
     const site = sites.find((x) => x.site === ctx.site), many = sites.length > 1;
     const html = `<div class="page pg-home">
-      <div class="page-head"><div><h1>Home</h1><p>Every network this console scans, from its latest ${H() || anyHeld() ? '' : 'finished '}scan.</p></div>${ctx.lan || actionsOff(ctx) ? '' : '<button class="btn primary es-go" type="button" data-scan-now>Scan this network</button>'}</div>
+      <div class="page-head"><div><h1>Home</h1><p>Every network this console scans, ${fromHead()}</p></div>${ctx.lan || actionsOff(ctx) ? '' : '<button class="btn primary es-go" type="button" data-scan-now>Scan this network</button>'}</div>
       <div class="hm-top"><div class="hm-head">${kicker()}${headline()}${lede()}</div>${scoreSlot()}</div>
       ${liveStrip()}
       <div class="hm-cols">
         <section class="hm-col hm-fix"><h2>Fix first</h2><p class="quiet hm-from">${esc(site?.display_name || ctx.site)} · ${feed.state.phase.live ? 'the running scan, so far' : 'the scan shown on the dashboard'}</p>${attention()}<a class="btn small" href="#/fix">The whole plan</a></section>
         <section class="hm-col hm-numbers"><h2>The numbers</h2><p class="quiet hm-from">${feed.state.phase.live ? 'the running scan, so far' : 'the scan shown on the dashboard'}</p>${numbers()}</section>
-        <section class="hm-col hm-net"><h2>${many ? 'The networks' : 'The network'}</h2><p class="quiet hm-from">each from its latest ${H() || anyHeld() ? '' : 'finished '}scan</p><div class="hm-cards">${sites.map(card).join('')}
+        <section class="hm-col hm-net"><h2>${many ? 'The networks' : 'The network'}</h2><p class="quiet hm-from">${fromEach()}</p><div class="hm-cards">${sites.map(card).join('')}
         ${ctx.lan ? '' : '<section class="panel hm-card hm-more"><b>Another network</b><p class="quiet">Plug this machine into another network and scan it: it gets its own card here.</p></section>'}</div>
           <div class="hm-scans"><h3>Scans</h3>${scans()}</div></section></div></div>`;
     if (html !== last) { last = html; host.innerHTML = html; }

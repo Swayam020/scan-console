@@ -152,8 +152,10 @@ def test_t08b_home():
     assert "<dt>${mine ? 'Last scan' : 'Last finished'}</dt>" in h
     assert "${t && !mine ? ` · took ${esc(t)}` : ''}" in h                              # NIT-1: no "took" for a held run
     # NEXT 162 b (re-anchor, stronger): also no "finished" in the heads while any card's run is held (anyHeld: per run on LAN)
-    assert "from its latest ${H() || anyHeld() ? '' : 'finished '}scan.</p>" in h
-    assert "each from its latest ${H() || anyHeld() ? '' : 'finished '}scan</p>" in h
+    # ui-1 walk 29 Nov: the heads' word follows the latest scans' real end (tests/test_uip_home_words_node.py); under a hold none
+    assert "<p>Every network this console scans, ${fromHead()}</p>" in h and '<p class="quiet hm-from">${fromEach()}</p>' in h
+    assert "if (H() || anyHeld()) return 'from its latest scan.';" in h
+    assert "!H() && !anyHeld() && e.length === 1 && e[0] === 'done' ? 'each from its latest finished scan'" in h
     assert "const anyHeld = () => sites.some((s) => held(s, finished(s)[0]));" in h   # demo walk A5: the list Home reads again
     # MUST-4: no "Scan this network" while a Stop is out; r6: nor before the first slot read answers (actionsOff)
     assert "${ctx.lan || actionsOff(ctx) ? '' : '<button class=\"btn primary es-go\" type=\"button\" data-scan-now>Scan this network</button>'}" in h
