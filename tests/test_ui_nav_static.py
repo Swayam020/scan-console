@@ -309,8 +309,8 @@ def test_safety_t07c_the_caveat_list_never_says_stopped_while_the_stop_is_unconf
     frame, css = FRAME.read_text(), (UI / "css/app.css").read_text()
     cov = frame[frame.index("function coverageHTML() {"):frame.index("// build-out (24 Nov)")]
     assert "const unconfirmed = stopFailed(), halting = !unconfirmed && (stopping() || !slotRead({ lan: LAN }));" in cov
-    assert "const s = feed.state, notes = s.notes.filter((n) => !(halting && n.kind === 'stopped') && !((halting || unconfirmed) && n.kind === 'failed'));" in cov
-    assert ("n.kind === 'stopped' && unconfirmed ? `<span class=\"unconfirmed\"><b>${STOP_FAILED}:</b> what it did not reach is not checked.</span>`") in cov
+    assert "const s = feed.state, notes = s.notes.filter((n) => !(halting && (n.kind === 'stopped' || n.kind === 'failed')));" in cov
+    assert ("(n.kind === 'stopped' || n.kind === 'failed') && unconfirmed ? `<span class=\"unconfirmed\"><b>${STOP_FAILED}:</b> what it did not reach is not checked.</span>`") in cov
     assert "const STOP_FAILED = 'The scan did not confirm it stopped';" in frame
     assert "const cov = document.querySelector('[data-testid=\"coverage\"]'); if (cov) { const was = covDrawn; if (coverageHTML() !== was) cov.outerHTML = covDrawn; }" in frame   # T07d NIT-2
     assert ".coverage .unconfirmed b { color: var(--bad); }" in css
