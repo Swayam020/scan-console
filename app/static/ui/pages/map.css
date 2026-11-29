@@ -134,4 +134,4 @@
   .mp .at-lab { font-size: 11px; } .mp .at-lab b { font-size: 16px; } .mp .at-lab .mono { font-size: 10.5px; }   /* the scene is drawn smaller: so are its names */
 }
 /* frame C (29 Nov): a short desktop screen keeps the ground for the nested ring: a tighter card (2 problems, map.js few) and twin */
-@media (max-height: 860px) and (min-width: 1101px) { .mp-dev { padding: 10px 20px; } .mp-dev h2 { font-size: 26px; margin: 2px 0 4px; } .mp .at-twin { height: 180px; } }
+@media (max-height: 860px) and (min-width: 1101px) { .mp-dev { padding: 10px 20px; } .mp-dev h2 { font-size: 26px; margin: 2px 0 4px; } .mp .at-twin-b svg { max-height: 120px; } }   /* review 173a0b07 MUST: the drawing shrinks (viewBox), never clipped */

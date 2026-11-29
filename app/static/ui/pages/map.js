@@ -57,6 +57,10 @@ export function mount(host, feed, ctx) {
   // ---------- what is shown: the search, one filter at a time, the device picked ----------
   // ONE-MAP (Swayam 29 Nov 17:23): the old Internet-facing route opens this map with the Internet layer on; the chip is the layer's switch
   let sc = null;                                             // the scene (made below; the filters read it once it is there)
+  // frame C: on a short desktop screen the card lists 2 problems (two lines each, the pen's ruling), so the ground keeps its height (review 173a0b07 S2: declared before the scene, no TDZ)
+  const SHORT = matchMedia('(max-height: 860px) and (min-width: 1101px)'), few = () => (SHORT.matches ? 2 : 3);
+  const onShort = () => { drawDevice(); foot2(); };
+  SHORT.addEventListener('change', onShort);
   let q = '', chip = /^#\/internet\b/.test(location.hash) ? 'inet' : null, picked = null, flat = false;
   if (chip) history.replaceState(history.state, '', `${location.pathname}${location.search}#/map`);   // review NIT-3: the old link arms the layer once (a remount starts with it off)
   const words = (v) => [M.nameOf(v), v.ip, M.roleLabel(v), v.os, v.vendor, ...(v.ports || []).flatMap((p) => [p.service, p.product, String(p.port)])].filter(Boolean).join(' ').toLowerCase();
@@ -78,9 +82,9 @@ export function mount(host, feed, ctx) {
   sc = createScene(root, feed, { ...ctx, tip: document.getElementById('tip') }, {
     districts: () => M.districtsOf(feed.meta, feed.state), tall: true, plane: true, inetWord: (n) => inetWord(feed, ctx, n), keep: cards, clear: foot, pick: (id) => pick(id), enterWord: 'Press Enter to show it below.',
     dim: dimmed, tags: () => tagIds(), twin: $('.at-twin-b'), after: () => words2(),
-    camera: true, viewChanged: povBar.viewChanged, wheelHint: povBar.wheelHint,
+    camera: true, viewChanged: povBar.viewChanged, wheelHint: povBar.wheelHint,   // build 9 item 3: Live's camera, and with it Live's framing of the devices
     // frame C (ui-1 + ui-3, 29 Nov): the horizon sits no higher than just under the find card, so the nested ring gets the ground
-    horizon: () => { const c = $('.at-scene').getBoundingClientRect(), f = $('.mp-find').getBoundingClientRect(); return f.bottom - c.top + 16; },   // build 9 item 3: Live's camera, and with it Live's framing of the devices
+    horizon: () => { const c = $('.at-scene').getBoundingClientRect(), f = $('.mp-find').getBoundingClientRect(); return f.bottom - c.top + 16; },
   });
   povBar.bind(sc);
   function pick(id) { picked = id; sc.select(id); drawDevice(); foot2(); if (flat) set(el.flat, sc.twinSVG(true)); }
@@ -162,10 +166,6 @@ export function mount(host, feed, ctx) {
       ...v.vulns.map((r) => ({ level: M.levelOf(r.cvss), text: `${r.cve}: ${M.cvePlainTitle(r.cve, [M.productName(v.ports.find((p) => p.port === r.port))], r.cvss)}`, kev: r.kev, sure: M.honesty(r).confirmed }))];
     return rows.sort((a, b) => (M.LEVEL_RANK[b.level] ?? -2) - (M.LEVEL_RANK[a.level] ?? -2));
   }
-  // frame C: on a short desktop screen the card lists 2 problems (two lines each, the pen's ruling), so the ground keeps its height
-  const SHORT = matchMedia('(max-height: 860px) and (min-width: 1101px)'), few = () => (SHORT.matches ? 2 : 3);
-  const onShort = () => { drawDevice(); foot2(); };
-  SHORT.addEventListener('change', onShort);
   function drawDevice() {
     const id = shownId(), r = id && sc.recs().get(id);
     if (!r) { set(el.dev, `<p class="mp-none">${sc.recs().size ? 'Pick a light to see that device here: its address, its problems and how it was found.' : 'The device you pick on the map shows here.'}</p>`); return; }

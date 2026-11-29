@@ -20,5 +20,6 @@ def test_short_screens_list_two_problems_and_count_the_rest_from_two():
     assert "slice(0, 3)" not in js and "rows.length - 3" not in js
     assert "SHORT.addEventListener('change', onShort);" in js and "SHORT.removeEventListener('change', onShort);" in js   # redrawn when the window changes
     assert ("@media (max-height: 860px) and (min-width: 1101px) { .mp-dev { padding: 10px 20px; } .mp-dev h2 { font-size: 26px; margin: 2px 0 4px; }"
-            " .mp .at-twin { height: 180px; } }") in css
+            " .mp .at-twin-b svg { max-height: 120px; } }") in css
+    assert "at-twin { height" not in css                                   # no fixed twin height (it clipped the drawing)
     assert "-webkit-line-clamp: 2; line-clamp: 2;" in css                     # the pen's ruling: two lines per problem, unchanged
