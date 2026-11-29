@@ -62,3 +62,11 @@ def test_event_words_claim_only_what_the_files_prove():
     lits = " ".join(a or b for a, b in re.findall(r"`([^`]*)`|'([^']*)'", WORDS)).lower()
     for bad in ("safe", "secure", "no problem", "clean", "vulnerab", "%", "done"):
         assert bad not in lits, bad
+
+
+def test_safety_a_stop_that_flips_reseeds_happening_now_at_once():
+    """review 57678386 M2-b: seedFeed ran only on a changed poll, so a Stop click (or the failed line after a fresh load, whose Stop
+    mounts later) left the events on screen; stopSignal (the Stop's MutationObserver and the slot) now re-seeds on a hold flip."""
+    assert "let evHeldSeen = null;" in FRAME and "const evHold = stopping() || stopFailed(); evHeldSeen = evHold;" in SEED
+    assert ("function stopSignal() {\n  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && (!feed.state.devices.size "
+            "|| evHeldSeen !== (stopping() || stopFailed()))) seedFeed();") in FRAME

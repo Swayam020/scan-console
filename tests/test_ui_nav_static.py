@@ -143,7 +143,7 @@ def test_t06b_q2_the_bar_never_says_stopped_while_the_stop_is_not_confirmed():
     assert u.index("if (stopFailed()) {") < u.index("const word = own(!s.phase.live && s.run.state === 'partial'")      # before any feed word ("Scan stopped")
     assert "$('#status-text').innerHTML = `${statusDot('failed')}${STOP_FAILED}`;" in u
     assert "new MutationObserver(() => { stopSignal(); if (stopMoved()) ledger?.stopChanged?.(); }).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });" in frame   # SAFETY T07: Live's card too
-    assert "function stopSignal() {\n  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed();" in frame   # T07d: the observer's work, one function
+    assert "function stopSignal() {\n  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && (!feed.state.devices.size || evHeldSeen !== (stopping() || stopFailed()))) seedFeed();" in frame   # T07d: the observer's work, one function
     assert ".top .status.failed #status-text { color: var(--bad); }" in css
     # the site stays named (T07 NIT): no failed-band rule hides it. item 31 d: the brand words hide on the failed band below 1900 px only
     assert "@media (max-width: 1899px) { .top:has(.status.failed) .brand b { display: none; } }" in css
@@ -212,7 +212,7 @@ def test_safety_t07_lives_card_never_says_stopped_while_the_stop_is_not_confirme
     assert ("viz = mod.mount(host, feed, { openDevice, tip: $('#tip'), model, stopFailed, stopping, slotRead: () => slotRead({ lan: LAN }) });"
             in frame)   # NEXT 162: + slotRead
     assert "new MutationObserver(() => { stopSignal(); if (stopMoved()) ledger?.stopChanged?.(); })" in frame
-    assert "function stopSignal() {\n  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed();" in frame   # T07d: the observer's work, one function
+    assert "function stopSignal() {\n  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && (!feed.state.devices.size || evHeldSeen !== (stopping() || stopFailed()))) seedFeed();" in frame   # T07d: the observer's work, one function
     assert "const unconfirmed = Boolean(ctx.stopFailed?.()), halting = !unconfirmed && Boolean(ctx.stopping?.());" in live
     assert "set(hud.pillText, esc(unconfirmed ? 'Stop not confirmed' : halting ? 'Stopping' : checking ? CHECKING : isLive ?" in live   # + NEXT 162
     assert "set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));" in live

@@ -692,6 +692,7 @@ function flush() {
 // review 43a9ea57 N1: the list keeps 7; events take what is left after the summary lines (at least 2, at most 5), so the oldest
 // lines that go are the devices count and the mildest vulnerability lines, never the worst (pushed last, so nearer the top)
 const LIVE_EVENTS_SHOWN = 5, LIVE_EVENTS_MIN = 2, FEED_KEEP = 7;
+let evHeldSeen = null;                                // the Stop hold the list was last seeded under (stopSignal re-seeds on a flip)
 function eventWords(e, v) {
   const who = `<button class="linkish" data-dev="${esc(e.device)}">${esc(nameOf(v))}</button>`, pl = (n, w) => (n === 1 ? w : `${w}s`);
   const more = (n) => (n ? ` and ${n} more` : '');
@@ -708,7 +709,7 @@ function seedFeed() {
   const s = feed.state, h = $('#feed-h');
   // SAFETY review 43a9ea57 M2 (as T07b): while a Stop is out or not confirmed nothing reads as happening now (a tool's unfinished
   // file would say "checking" under the Stop's held words): no events, and the card is the scan's summary
-  const evHold = stopping() || stopFailed();
+  const evHold = stopping() || stopFailed(); evHeldSeen = evHold;
   if (h) h.textContent = s.phase.live && !evHold ? 'Happening now' : 'What this scan did';   // a finished scan's list is its summary, not live
   if (!s.devices.size) { feedPush(s.phase.live && !stopping() && !stopFailed() ? 'Looking for devices. Each one shows here as it answers.' : s.phase.live ? 'None found yet in this scan.' : totals(s).devices == null ? 'Devices: not checked in this scan.' : stopping() || stopFailed() || !slotRead({ lan: LAN }) ? 'None found yet in this scan.' : 'No devices were found in this scan.'); return; }   // SAFETY T07b (T07 SHOULD-1): no "looking" while the Stop says stopping or not confirmed
   feedPush(`${fmt(totals(s).devices)} ${model.pl(totals(s).devices, 'device', 'devices')} found`, 'found');
@@ -982,7 +983,7 @@ async function mountStop() {
 // What follows the Stop's signal (this tab's Stop lines or the slot): the bar, Live's card, the empty feed line, the caveat list.
 // T07d (T07c NIT-2): the caveat list is rebuilt only when its words change (a rebuild every poll took keyboard focus off its link).
 function stopSignal() {
-  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed();
+  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && (!feed.state.devices.size || evHeldSeen !== (stopping() || stopFailed()))) seedFeed();   // review 57678386 M2-b: a Stop that starts, fails or ends re-seeds Happening now at once
   redrawInline();                                       // SAFETY (sweep B1): the inline Reports row's held cells follow the slot too
   const cov = document.querySelector('[data-testid="coverage"]'); if (cov) { const was = covDrawn; if (coverageHTML() !== was) cov.outerHTML = covDrawn; }
 }

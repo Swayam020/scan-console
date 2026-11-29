@@ -23,6 +23,7 @@ import json
 import os
 import re
 import stat
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -165,6 +166,8 @@ TLS_FRESH = 300                    # scanengine/stages/tls.py TARGET_TIMEOUT: pa
 TLS_JSON_BYTES = 4 * 1024 * 1024   # a testssl JSON larger than this is not read (never counted as checked here)
 _MEMO: dict = {}                   # path -> (ino, size, mtime_ns, value, mtime)
 _NAABU: dict = {}                  # path -> [ino, offset, {ip: {port: newest t or None}}]
+NAABU_PATHS = 16                   # review 57678386 NIT: a finished run's port map is not kept for long (two logs per run)
+_NAABU_LOCK = threading.Lock()     # review 57678386 S6: the feed route runs on a threadpool; one reader at a time (as FileMemo.audit_tail)
 
 
 def events(run_dir, devices, started, now=None) -> list | None:
@@ -243,6 +246,12 @@ def _json_lines(body: bytes) -> list:
 
 
 def _naabu(path: Path) -> dict | None:
+    with _NAABU_LOCK:
+        got = _naabu_locked(path)
+        return {ip: dict(ports) for ip, ports in got.items()} if got is not None else None   # a copy: callers iterate it unlocked
+
+
+def _naabu_locked(path: Path) -> dict | None:
     """{ip: {port: newest t or None}} from a naabu stdout log, read incrementally: a first read takes the last NAABU_BYTES, a
     later one only the whole lines added since (at most NAABU_BYTES of them); a new file (other inode, or shorter) starts over.
     None when it cannot be read."""
@@ -279,7 +288,9 @@ def _naabu(path: Path) -> dict | None:
                     if port not in ports or (t is not None and (ports[port] is None or t > ports[port])):
                         ports[port] = t
             memo[1] += end
-        _remember(_NAABU, key, memo)
+        if key not in _NAABU and len(_NAABU) >= NAABU_PATHS:
+            _NAABU.clear()
+        _NAABU[key] = memo                                       # append-only logs (scanengine/guard.py opens them "ab")
         return memo[2]
     except OSError:
         return None

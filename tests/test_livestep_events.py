@@ -249,3 +249,39 @@ def test_s5_nmaps_port_table_name_is_marked_a_guess(tmp_path):
                                                (22, "open", '<service name="ssh" product="OpenSSH" method="probed"/>')]))
     s = livestep.events(tmp_path, [dev(f"{NET}1")], T0)[0]["services"]
     assert [(x["port"], x["guess"]) for x in s] == [(8080, True), (22, False)]
+
+
+def test_s6_concurrent_polls_never_double_count_or_lose_lines(tmp_path):
+    """review 57678386 S6: the feed route runs on a threadpool; two tabs polling while naabu appends keep every line once."""
+    import threading
+    log = tmp_path / "naabu.log"
+    log.write_text("")
+    stop, errors = threading.Event(), []
+
+    def poll():
+        while not stop.is_set():
+            try:
+                livestep.read(tmp_path, {"ports": {"state": "running"}}, [dev(f"{NET}1")])
+                livestep.events(tmp_path, [dev(f"{NET}1")], T0)
+            except Exception as e:                               # noqa: BLE001
+                errors.append(e)
+    threads = [threading.Thread(target=poll) for _ in range(4)]
+    for t in threads:
+        t.start()
+    with open(log, "a") as f:
+        for p in range(1, 801):
+            f.write(json.dumps({"ip": f"{NET}1", "port": p, "timestamp": at(p)}) + "\n"); f.flush()
+    stop.set()
+    for t in threads:
+        t.join()
+    assert not errors
+    assert livestep.read(tmp_path, {"ports": {"state": "running"}}, [dev(f"{NET}1")])["ports"] == 800
+
+
+def test_the_naabu_map_keeps_few_paths(tmp_path):
+    for i in range(livestep.NAABU_PATHS + 3):
+        run = tmp_path / f"r{i}"
+        run.mkdir()
+        (run / "naabu.log").write_text(json.dumps({"ip": f"{NET}1", "port": 80, "timestamp": at(1)}) + "\n")
+        livestep.events(run, [dev(f"{NET}1")], T0)
+    assert len(livestep._NAABU) <= livestep.NAABU_PATHS
