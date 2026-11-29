@@ -25,7 +25,8 @@ export function buildPlan(feed, model) {
       it.kev ||= !!r.kev; if (honesty(r).confirmed) it.sureAt = rankOf(l) > rankOf(it.sureAt || 'unknown') ? l : (it.sureAt || l); it.devs.set(v.id, nameOf(v)); it.cves.add(r.cve); if (prod) it.prods.add(prod); it.rows.push(r);
       byKey.set(key, it);
     }
-    for (const it of byKey.values()) if (it.kind === 'vuln') it.sure = !!it.sureAt && rankOf(it.sureAt) >= rankOf(it.level);   // confirmed only when a confirmed row sits at the group's worst level (review 2)
+    for (const it of byKey.values()) if (it.kind === 'vuln') it.sure = !!it.sureAt && rankOf(it.sureAt) >= rankOf(it.level);
+    for (const it of byKey.values()) it.kevNoScore = model.kevNoScore(it.rows, it.level);   // pen 30 Nov: "Known exploited, no score" (findings: no rows, never)   // confirmed only when a confirmed row sits at the group's worst level (review 2)
     // a "banner only" finding is the same problem as the CVE matches already in the plan: drop it when every device it names is covered
     const vulnDevs = new Set(); for (const it of byKey.values()) if (it.kind === 'vuln') it.devs.forEach((_, id) => vulnDevs.add(id));
     for (const [k, it] of [...byKey]) if (it.kind === 'finding' && /banner/i.test(it.key) && it.devs.size && [...it.devs.keys()].every((id) => vulnDevs.has(id))) byKey.delete(k);
