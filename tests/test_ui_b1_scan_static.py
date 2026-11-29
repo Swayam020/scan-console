@@ -391,7 +391,7 @@ def test_a_load_inside_the_gap_keeps_reading_for_the_hold():
     page = _page_js()
     assert "const justLoaded = () => Date.now() - wiredAt < SETTLE_MS;" in page
     assert "  wiredAt = Date.now();\n  btn.disabled = true;" in page
-    assert page.count("lastFailed || stopHeld() || justLoaded() ? 2000") == 2          # the button's reads and the page's
+    assert page.count("lastFailed || stopHeld() || justLoaded() || endFollow() ? 2000") == 2   # item 6 (29 Nov): endFollow only picks 2 s sooner          # the button's reads and the page's
 
 
 def test_a_fast_stop_seen_only_by_the_stops_lines_holds_through_the_gap():
