@@ -41,7 +41,7 @@ COMPLETE = ("done", "partial", "imported")
 # and its fallback reason (Z4). One tuple, so the two readers cannot drift (Z0 final review S1).
 COUNTS_NOT_SHOWN = ("estimate_basis", "auto_fragile_fallback", "estimate_extra_error",
                      "gave_up_hosts")   # GIVEUP-1: the per-service give-up rows; the stage shows the number
-RUN_SCHEMA = "1.4"   # 1.1: `intensity`; 1.2: `auto_fragile`; 1.3: `authorisation`; 1.4: `scan_link`, give-up counts (GIVEUP-1)
+RUN_SCHEMA = "1.5"   # 1.1: `intensity`; 1.2: `auto_fragile`; 1.3: `authorisation`; 1.4: `scan_link`, give-up counts (GIVEUP-1); 1.5: `free_run_hours`
 SCHEMA_RE = re.compile(r"([0-9]+)\.([0-9]+)")   # fullmatch only; ASCII digits
 
 
@@ -136,6 +136,11 @@ class RunState:
     authorisation: dict | None = None
     # GIVEUP-1 (schema 1.4): the link to the FIRST target: {"iface": name, "wireless": true|false|null}
     scan_link: dict | None = None
+    # NEXT 236 (schema 1.5): a free run's time limit in force when it started (authority.FREE_RUN_MAX, whole hours), recorded
+    # for display only (Settings); the guard enforces the Authority's not_after, never this. None for an engagement run, an
+    # import, a run.json older than 1.5 and one rebuilt from an older run.json (the page then says the limit at the time was
+    # not recorded)
+    free_run_hours: int | None = None
 
     def save(self, run_dir: Path) -> None:
         tmp = run_dir / "run.json.tmp"

@@ -867,7 +867,8 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
 def free_authorisation(status: dict | None, engagement: dict | None) -> dict | None:
     """SAFETY (UI polish #16, 28 Nov; UI-EFFORT-1 authorisation words): what authorised a free run (D-24a), for the
     Settings page: the one sentence the report cover and the run page print (scanengine.acktext, so the three cannot
-    word it differently) and the hours after which the guard stops a free run (authority.FREE_RUN_MAX, ONECLICK-1).
+    word it differently) and the run's free-run limit in hours: run.json `free_run_hours` (NEXT 236, recorded at start), else
+    today's authority.FREE_RUN_MAX (ONECLICK-1) with `free_run_hours_recorded` False. Display only: the guard enforces not_after.
     None for an engagement run (its approver is the engagement), and for a run whose record is missing or not a record:
     the page then reads "Not read" as before (fail closed). Not in LAN_TOP: the user and host stay off the client view."""
     if engagement is not None or not isinstance(status, dict) or status.get("engagement"):
@@ -888,8 +889,12 @@ def free_authorisation(status: dict | None, engagement: dict | None) -> dict | N
     scan_net, ack_net = ipaddress.IPv4Network(scanned, strict=False), ipaddress.IPv4Network(acked, strict=False)
     if not scan_net.subnet_of(ack_net):
         return None
-    return {"sentence": words, "free_run_hours": int(FREE_RUN_MAX.total_seconds() // 3600), "cidr": str(scan_net),
-            "acknowledged": str(ack_net)}
+    # NEXT 236: the limit the run started under (run.json free_run_hours, schema 1.5, display only); an older run, or a value
+    # that is not a positive whole number, falls back to today's FREE_RUN_MAX and says so (free_run_hours_recorded False)
+    rec = status.get("free_run_hours")
+    recorded = isinstance(rec, int) and not isinstance(rec, bool) and rec > 0
+    return {"sentence": words, "free_run_hours": rec if recorded else int(FREE_RUN_MAX.total_seconds() // 3600),
+            "free_run_hours_recorded": recorded, "cidr": str(scan_net), "acknowledged": str(ack_net)}
 
 
 def stop_unconfirmed(run_dir: Path) -> bool:

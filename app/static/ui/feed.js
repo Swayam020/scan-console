@@ -61,7 +61,7 @@ const WORD_RAN = ['checked', 'partly checked', 'recorded by an import'];
 // whole number of hours); anything else is null, which Settings reads as "Not read" (fail closed)
 const authOf = (snap) => { const a = snap.authorisation; return a && typeof a === 'object' && typeof a.sentence === 'string' && a.sentence
   && Number.isInteger(a.free_run_hours) && a.free_run_hours > 0 && typeof a.cidr === 'string' && a.cidr && typeof a.acknowledged === 'string' && a.acknowledged
-  ? { sentence: a.sentence, free_run_hours: a.free_run_hours, cidr: a.cidr, acknowledged: a.acknowledged } : null; };
+  ? { sentence: a.sentence, free_run_hours: a.free_run_hours, free_run_hours_recorded: a.free_run_hours_recorded === true, cidr: a.cidr, acknowledged: a.acknowledged } : null; };   // NEXT 236: only an exact true is the run's own limit
 
 function classOf(rec, service) {
   if (service === 'external') return 'internet';
