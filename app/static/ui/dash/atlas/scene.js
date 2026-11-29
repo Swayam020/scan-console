@@ -273,6 +273,10 @@ export function createScene(root, feed, ctx, opt) {
   const toGround = (xh, yh) => { const s = Math.max(.05, ((yh - oy) / sc - HOR) / CH); return [((xh - ox) / sc - CX) / s, FOC / s - CAM]; };
   function layoutPlane(nets) {
     const keep = opt.keep?.() || [], foot = (opt.clear?.() || []).filter((c) => c.t > H * .45), hz = oy + HOR * sc, L = 28, R = W - 28;
+    // "The internet": top centre between the cards at the sides. A side card keeps to its half of the host (click-through 29 Nov: the
+    // map's Internet layer card crosses the middle, so it is no side card); set before the zones, so an empty plane has it too
+    const midTop = [Math.max(L, ...keep.filter((c) => c.l < W * .25 && c.r < W / 2).map((c) => c.r)), Math.min(R, ...keep.filter((c) => c.r > W * .75 && c.l > W / 2).map((c) => c.l))];
+    sky = [((midTop[0] + midTop[1]) / 2 - ox) / sc, (Math.max(70, hz * .45) - oy) / sc];
     const zs = nets.filter((n) => n.devices.length);
     if (!zs.length) return [];
     // many zones (review b08ef45c SHOULD-2): the gaps narrow (to 8 px) and every zone stays on the host, however narrow
@@ -284,8 +288,6 @@ export function createScene(root, feed, ctx, opt) {
       const fixed = small.filter(Boolean).length * Math.min(PLANE_MINW, room / zs.length), rest = wt.reduce((a, w, i) => a + (small[i] ? 0 : w), 0);
       px = wt.map((w, i) => small[i] ? Math.min(PLANE_MINW, room / zs.length) : w / (rest || 1) * (room - fixed));
     }
-    const midTop = [Math.max(L, ...keep.filter((c) => c.l < W * .25).map((c) => c.r)), Math.min(R, ...keep.filter((c) => c.r > W * .75).map((c) => c.l))];   // the cards at the sides only
-    sky = [((midTop[0] + midTop[1]) / 2 - ox) / sc, (Math.max(70, hz * .45) - oy) / sc];   // "The internet": top centre between the cards
     let x = L;
     // a zone's room: its column, under the cards that reach over it and over the boxes along the foot; or the column cut short
     // beside a card or a box, when that leaves the larger room (Live's tall step card, the 2D twin)
@@ -628,7 +630,8 @@ export function createScene(root, feed, ctx, opt) {
     const nInet = [...recs.values()].filter((r) => r.inet).length;
     // opt.plane: always at the top; no line and the plain reason while the feed lists no internet-facing device (Swayam 17:23 ONE-MAP)
     // the words under it are the page's (opt.inetWord: a 0 only after a whole scan, pages/inetcard.js inetWord)
-    if (nInet || (opt.plane && recs.size)) { const [x, y0] = toHost(sky[0], sky[1] - 12), y = Math.max(y0, 46), w = opt.inetWord ? opt.inetWord(nInet) : `reaches ${fmt(nInet)} ${M.pl(nInet, 'device', 'devices')}`; html += `<div class="at-lab inet" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px"><b>The internet</b><span>${esc(w)}</span></div>`; }
+    // the plane's dot always has its words, an empty plane too (click-through 29 Nov: a lone gold dot said nothing)
+    if (nInet || opt.plane) { const [x, y0] = toHost(sky[0], sky[1] - 12), y = Math.max(y0, 46), w = opt.inetWord ? opt.inetWord(nInet) : `reaches ${fmt(nInet)} ${M.pl(nInet, 'device', 'devices')}`; html += `<div class="at-lab inet" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px"><b>The internet</b><span>${esc(w)}</span></div>`; }
     for (const id of opt.tags?.() || []) {
       const r = recs.get(id); if (!r) continue;
       const [x, y] = hostPos(r);

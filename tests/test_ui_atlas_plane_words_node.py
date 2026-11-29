@@ -77,3 +77,13 @@ def test_on_a_phone_the_view_buttons_and_names_keep_off_the_internet():
     un = scene[scene.index("  function unclash() {"):scene.index("  function unclash() {") + 2500]
     assert "const sky = opt.plane && labs.querySelector('.at-lab.inet');" in un
     assert un.index("placed.push(box(parseFloat(sky.style.left) - w / 2") < un.index("for (const e of els) {")
+
+
+def test_the_internet_sits_between_the_side_cards_and_always_has_its_words():
+    """Click-through 29 Nov (80c238e5): with the map's Internet layer on at 1440 its card (crossing the middle) counted as a right card,
+    so The internet sat half under the search card; on Live with no device yet the gold dot showed without its words."""
+    scene = SCENE.read_text()
+    lay = scene[scene.index("function layoutPlane(nets) {"):scene.index("  function sync() {")]
+    assert "keep.filter((c) => c.l < W * .25 && c.r < W / 2)" in lay and "keep.filter((c) => c.r > W * .75 && c.l > W / 2)" in lay
+    assert lay.index("sky = [((midTop[0] + midTop[1]) / 2 - ox) / sc") < lay.index("if (!zs.length) return [];")   # an empty plane has it too
+    assert "if (nInet || opt.plane) { const [x, y0]" in scene and "opt.plane && recs.size" not in scene
