@@ -27,8 +27,8 @@ V2_FONTS = {
     "Gloock-400.woff2": ("OFL-gloock.txt", "Gloock"),
     "HankenGrotesk-400.ttf": ("OFL-hanken.txt", "Hanken Grotesk"),
     "HankenGrotesk-600.ttf": ("OFL-hanken.txt", "Hanken Grotesk"),
-    "IBMPlexMono-400.woff2": ("OFL-plexmono.txt", "Plex"),
-    "IBMPlexMono-500.woff2": ("OFL-plexmono.txt", "Plex"),
+    "IBMPlexMono-Regular.ttf": ("LICENSE-IBMPlexMono.txt", "Plex"),     # IBM's own release 2.5.0, unmodified (pen 29 Nov,
+    "IBMPlexMono-Medium.ttf": ("LICENSE-IBMPlexMono.txt", "Plex"),      # NEXT 208); SOURCE-IBMPlexMono.txt says where from
 }
 EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\u3030\u303D\u203C\u2049\u231A\u231B\u23E9-\u23FA\u25AA-\u25FE\uFE0F]")
 META = {"org": 'Example "Works" Ltd', "site": "plant", "title": "Internal Network Scan", "run_id": "20261117_0912",
@@ -50,7 +50,7 @@ def test_v2_fonts_are_the_approved_files_each_with_its_licence():
 def test_v2_fonts_are_static_instances_at_their_named_weights():
     """A variable font has an fvar table; the ttf table directory names it in clear (woff2 tags are coded, so those two are
     held to the same rule by the CID TrueType check of the printed PDF below, which a variable font fails in Chrome)."""
-    for name in ("HankenGrotesk-400.ttf", "HankenGrotesk-600.ttf"):
+    for name in ("HankenGrotesk-400.ttf", "HankenGrotesk-600.ttf", "IBMPlexMono-Regular.ttf", "IBMPlexMono-Medium.ttf"):
         head = (FONTS / name).read_bytes()[:12 + 16 * 64]
         assert b"fvar" not in head and b"gvar" not in head, name
     weights = {int(w) for w in re.findall(r'font-weight:(\d+)\}', V2_CSS.read_text())}
@@ -59,7 +59,9 @@ def test_v2_fonts_are_static_instances_at_their_named_weights():
 
 def test_v2_css_print_rules_mono_weight_gradients_emoji():
     css = V2_CSS.read_text()
-    for m in re.finditer(r'font:(\d+)\s[^;}"]*"IBM Plex Mono"', css):
+    rules = re.sub(r"\{#.*?#\}", "", css, flags=re.S)
+    assert "{% set mono = 'IBM Plex Mono' %}" in rules and rules.count("IBM Plex Mono") == 1   # the mono face is named once
+    for m in re.finditer(r'font:(\d+)\s[^;}]*(?:var\(--mono\)|"\{\{ mono \| css \}\}")', css):
         assert int(m.group(1)) <= 500, m.group(0)                          # mono is never set above 500
     assert not re.search(r"rgba|hsla|transparent|#[0-9A-Fa-f]{8}\b|opacity", css)
     for g in re.findall(r"gradient\(([^)]*)\)", css):                     # the one gradient: solid colours only
@@ -104,7 +106,8 @@ def test_v2_theme_band_colour_is_opaque_hex_only(tmp_path, monkeypatch):
 def test_v2_css_inlines_every_font_and_escapes_the_running_header():
     css = report.v2_css(META)
     assert "url(fonts/" not in css
-    assert css.count("data:font/ttf;base64,") == 2 and css.count("data:font/woff2;base64,") == 3
+    assert css.count("data:font/ttf;base64,") == 4 and css.count("data:font/woff2;base64,") == 1
+    assert "{{" not in css and css.count('--mono:"IBM Plex Mono"') == 1 and css.count('font-family:"IBM Plex Mono"') == 2
     assert '"Example \\22 Works\\22  Ltd"' in css                       # a quote from site.yml cannot end the CSS string
     assert "Run 20261117_0912" in css
     assert 'counter(page) " of " counter(pages)' in css
@@ -159,9 +162,9 @@ def test_v2_printed_pdf_embeds_every_font_as_cid_truetype_and_none_as_type3(tmp_
     pdf = report.render_pdf(html, tmp_path / "v2.pdf", chrome=chrome)
     out = subprocess.run([pdffonts, str(pdf)], capture_output=True, text=True, timeout=60, check=True).stdout
     rows = out.splitlines()[2:]
-    names = " ".join(r.split()[0] for r in rows)
-    for family in ("Gloock-Regular", "HankenGrotesk-Regular", "HankenGrotesk-SemiBold", "IBMPlexMono-Regular", "IBMPlexMono-Medium"):
-        assert family in names, out
+    names = {r.split()[0].split("+", 1)[-1] for r in rows}
+    # IBM's own Plex Mono 2.5.0 names its Regular "IBMPlexMono" and its Medium "IBMPlexMono-Medm" (PostScript names)
+    assert names == {"Gloock-Regular", "HankenGrotesk-Regular", "HankenGrotesk-SemiBold", "IBMPlexMono", "IBMPlexMono-Medm"}, out
     assert rows and all("CID TrueType" in r for r in rows), out
     assert "Type 3" not in out, out
     assert hashlib.sha256(pdf.read_bytes()).hexdigest()                   # a real file, printed

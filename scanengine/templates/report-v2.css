@@ -2,36 +2,40 @@
    Design 3 "Broadsheet" on A4 paper, approved 27 Nov (REPORT-DESIGN-APPROVED-27N), from the
    approved design's report.css + cover.css. Fonts: local OFL files in themes/fonts,
    inlined as data: URIs at render (static Hanken Grotesk 400/600, Gloock 400, IBM Plex Mono 400/500: mono never above 500).
+   The mono face is named once, in `mono` below (the --mono variable; the page boxes take it straight from Jinja): Swayam may
+   pick another face, a one-line change. IBM Plex Mono 2.5.0 is IBM's own unmodified release (SOURCE-IBMPlexMono.txt,
+   LICENSE-IBMPlexMono.txt: OFL 1.1, Reserved Font Name "Plex").
    Left out on purpose (plan section 7, M3): the fix tick box and its half-done fill, the due column and its late colour, and
    the internet pill: the product records no fix progress, no due date and no outside scan. The page boxes print the run's own
    words, escaped with the `css` filter. The one remaining gradient (.bar .bf) is opaque: two solid colours, no alpha. #}
+{% set mono = 'IBM Plex Mono' %}{# no quotes here: autoescape would code them; the CSS quotes it #}
 @font-face{font-family:"Gloock";src:url(fonts/Gloock-400.woff2) format("woff2");font-weight:400}
 @font-face{font-family:"Hanken Grotesk";src:url(fonts/HankenGrotesk-400.ttf) format("truetype");font-weight:400}
 @font-face{font-family:"Hanken Grotesk";src:url(fonts/HankenGrotesk-600.ttf) format("truetype");font-weight:600}
-@font-face{font-family:"IBM Plex Mono";src:url(fonts/IBMPlexMono-400.woff2) format("woff2");font-weight:400}
-@font-face{font-family:"IBM Plex Mono";src:url(fonts/IBMPlexMono-500.woff2) format("woff2");font-weight:500}
-:root{--ink:#121417;--ink2:#474D5A;--mut:#666C7A;--rule:#E2E5EB;--rule2:#EEF0F3;--panel2:#F4F5F7;--band:#0E1012;--lime:#D4FF1E;
+@font-face{font-family:"{{ mono | css }}";src:url(fonts/IBMPlexMono-Regular.ttf) format("truetype");font-weight:400}
+@font-face{font-family:"{{ mono | css }}";src:url(fonts/IBMPlexMono-Medium.ttf) format("truetype");font-weight:500}
+:root{--mono:"{{ mono | css }}";--ink:#121417;--ink2:#474D5A;--mut:#666C7A;--rule:#E2E5EB;--rule2:#EEF0F3;--panel2:#F4F5F7;--band:#0E1012;--lime:#D4FF1E;
   --crit:#C8243C;--high:#BF4E00;--med:#946E00;--low:#2F61B5;--none:#1D8452;--frag:#6A4FCF;--live:#0B7D72}
 @page{size:A4;margin:20mm 16mm 18mm 16mm;
   @top-left{content:"{{ org | css }}";font:400 10pt "Gloock";color:#121417;vertical-align:bottom;padding-bottom:3mm}
-  @top-right{content:"{{ running_head | css }}";font:400 7.5pt "IBM Plex Mono";color:#666C7A;vertical-align:bottom;padding-bottom:3.4mm}
-  @bottom-left{content:"{{ running_foot | css }}";font:400 7.5pt "IBM Plex Mono";color:#666C7A;vertical-align:top;padding-top:4mm}
-  @bottom-right{content:"Page " counter(page) " of " counter(pages);font:500 7.5pt "IBM Plex Mono";color:#121417;vertical-align:top;padding-top:4mm}}
+  @top-right{content:"{{ running_head | css }}";font:400 7.5pt "{{ mono | css }}";color:#666C7A;vertical-align:bottom;padding-bottom:3.4mm}
+  @bottom-left{content:"{{ running_foot | css }}";font:400 7.5pt "{{ mono | css }}";color:#666C7A;vertical-align:top;padding-top:4mm}
+  @bottom-right{content:"Page " counter(page) " of " counter(pages);font:500 7.5pt "{{ mono | css }}";color:#121417;vertical-align:top;padding-top:4mm}}
 @page cover{margin:0;@top-left{content:none}@top-right{content:none}@bottom-left{content:none}@bottom-right{content:none}}
 *{box-sizing:border-box;margin:0;padding:0}
 html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
 body{font-synthesis:none;font:400 10pt/1.5 "Hanken Grotesk";color:var(--ink);background:#fff;font-feature-settings:"tnum" 1}
 .page{break-after:page;position:relative}
 .page:last-child{break-after:auto}
-.mono{font-family:"IBM Plex Mono";font-size:.88em}
+.mono{font-family:var(--mono);font-size:.88em}
 .mut{color:var(--mut)}.ink2{color:var(--ink2)}
 b,strong{font-weight:600}
 {# section head: number tab + kicker, Gloock headline, lede #}
-.kick{display:flex;align-items:center;gap:3mm;font:500 7.5pt "IBM Plex Mono";letter-spacing:.08em;text-transform:uppercase;color:var(--mut);border-bottom:1px solid var(--rule);padding-bottom:2mm;margin-bottom:5mm}
-.kick .tab{background:var(--band);color:var(--lime);font:500 8pt "IBM Plex Mono";padding:1mm 2.2mm;border-radius:1mm;letter-spacing:0}
+.kick{display:flex;align-items:center;gap:3mm;font:500 7.5pt var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--mut);border-bottom:1px solid var(--rule);padding-bottom:2mm;margin-bottom:5mm}
+.kick .tab{background:var(--band);color:var(--lime);font:500 8pt var(--mono);padding:1mm 2.2mm;border-radius:1mm;letter-spacing:0}
 h1{font:400 27pt/1.08 "Gloock";letter-spacing:-.01em;margin-bottom:4mm;max-width:165mm}
 h2{font:400 15pt/1.15 "Gloock";margin:7mm 0 3mm}
-h3{font:500 7.5pt "IBM Plex Mono";letter-spacing:.08em;text-transform:uppercase;color:var(--ink2);margin:5mm 0 2mm;display:flex;justify-content:space-between}
+h3{font:500 7.5pt var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink2);margin:5mm 0 2mm;display:flex;justify-content:space-between}
 h3 span{font-weight:400;letter-spacing:0;text-transform:none;color:var(--mut)}
 .lede{font-size:11pt;line-height:1.55;color:var(--ink2);max-width:160mm}
 .hl{text-decoration:underline;text-decoration-color:var(--lime);text-decoration-thickness:.42em;text-underline-offset:-.3em;text-decoration-skip-ink:none}
@@ -57,7 +61,7 @@ h3 span{font-weight:400;letter-spacing:0;text-transform:none;color:var(--mut)}
 .legend{display:flex;flex-wrap:wrap;gap:4mm;font-size:8.5pt}
 {# tables #}
 table{width:100%;border-collapse:collapse;font-size:8.8pt}
-th{font:500 7pt "IBM Plex Mono";letter-spacing:.06em;text-transform:uppercase;color:var(--mut);text-align:left;border-bottom:1.2px solid var(--ink);padding:1.5mm 2mm 1.5mm 0}
+th{font:500 7pt var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--mut);text-align:left;border-bottom:1.2px solid var(--ink);padding:1.5mm 2mm 1.5mm 0}
 td{border-bottom:1px solid var(--rule);padding:1.8mm 2mm 1.8mm 0;vertical-align:top}
 td.num,th.num{text-align:right;padding-right:4mm}
 td.mono{white-space:nowrap}
@@ -83,7 +87,7 @@ b.mono,.mono b,td.mono b{font-weight:500}
 .cover .band{background:var(--band);color:#fff;height:22mm;padding:0 16mm;display:flex;align-items:center;justify-content:space-between}
 .cover .brand{display:flex;align-items:center;gap:3mm;font:400 15pt "Gloock"}
 .cover .brand i{width:3.4mm;height:3.4mm;background:var(--lime);border-radius:.6mm}
-.cover .band .conf{font:500 7.5pt "IBM Plex Mono";letter-spacing:.1em;color:var(--lime)}
+.cover .band .conf{font:500 7.5pt var(--mono);letter-spacing:.1em;color:var(--lime)}
 .cover .body{flex:1;padding:22mm 16mm 0;display:flex;flex-direction:column}
 .cover .kick{border:0;margin-bottom:6mm}
 .cover .client{font:400 40pt/1.02 "Gloock";letter-spacing:-.015em}
@@ -91,13 +95,13 @@ b.mono,.mono b,td.mono b{font-weight:500}
 .cover .verdict{font:400 19pt/1.25 "Gloock";margin:14mm 0 4mm;max-width:150mm}
 .cover .kv{display:grid;grid-template-columns:repeat(3,1fr);gap:0 8mm;margin-top:10mm;border-top:1.2px solid var(--ink)}
 .cover .kv div{border-bottom:1px solid var(--rule);padding:2.4mm 0}
-.cover .kv small{display:block;font:500 6.8pt "IBM Plex Mono";letter-spacing:.08em;text-transform:uppercase;color:var(--mut);margin-bottom:.6mm}
-.cover .kv b{font:500 9.5pt "IBM Plex Mono"}
+.cover .kv small{display:block;font:500 6.8pt var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--mut);margin-bottom:.6mm}
+.cover .kv b{font:500 9.5pt var(--mono)}
 .cover .foot{margin-top:auto;padding:0 16mm 14mm;display:grid;grid-template-columns:1.2fr 1fr;gap:10mm;align-items:end}
 .cover .toc{font-size:8.5pt;columns:2;column-gap:6mm}
 .cover .toc li{list-style:none;border-bottom:1px solid var(--rule2);padding:1mm 0;break-inside:avoid}
-.cover .toc li b{font:500 8pt "IBM Plex Mono";margin-right:2mm}
-.cover .sevbox small{font:500 6.8pt "IBM Plex Mono";letter-spacing:.08em;text-transform:uppercase;color:var(--mut)}
+.cover .toc li b{font:500 8pt var(--mono);margin-right:2mm}
+.cover .sevbox small{font:500 6.8pt var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--mut)}
 .cover .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:6mm;margin-top:12mm}
 .cover .stats b{display:block;font:400 30pt/1 "Gloock"}
 .cover .stats span{font-size:8.5pt;color:var(--mut)}

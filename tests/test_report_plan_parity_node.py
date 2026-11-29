@@ -136,7 +136,7 @@ def _widen(run_dir):
 
 @needs_node
 @pytest.mark.parametrize("kind", ["full", "partial", "stopped_findings", "imported", "wide", "fragile_row", "versions_failed",
-                                  "vulns_stopped"])
+                                  "vulns_stopped", "vulns_partial"])
 def test_report_plan_is_the_consoles_plan(tmp_path, kind):
     run_dir, _site = ui_fixture.plant(tmp_path, kind if kind in ui_fixture.KINDS else "full")
     if kind in ("wide", "fragile_row", "versions_failed"):
@@ -154,6 +154,8 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind):
         _edit(run_dir, "run.json", _stage("failed", "versions"))
     if kind == "vulns_stopped":         # review M2: a vulns.json beside a stopped vulns step: no CVE fix
         _edit(run_dir, "run.json", _stage("stopped", "vulns"))
+    if kind == "vulns_partial":         # re-read NIT 1: a partial vulns step still shows its rows
+        _edit(run_dir, "run.json", _stage("partial", "vulns"))
     runs_root = run_dir.parents[1]
     status = ScanManager(runs_root).status(run_dir.parent.name, run_dir.name)
     snap = snapshot(runs_root, run_dir.parent.name, run_dir.name, status, memo=FileMemo(), sites_root=tmp_path / "sites")
@@ -167,6 +169,8 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind):
         assert not any(k.startswith("v:OpenSSH") for k in (i["key"] for i in js["items"])), js
     if kind == "vulns_stopped":
         assert js["items"] and not any(i["kind"] == "vuln" for i in js["items"]), js
+    if kind == "vulns_partial":
+        assert any(i["kind"] == "vuln" for i in js["items"]), js
     if kind == "wide":
         names = {n for i in js["items"] for n in i["names"]}
         assert "192.0.2.20" in names and "192.0.2.110" in names, names       # localhost.* and 41 letters: the address
