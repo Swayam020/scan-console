@@ -62,13 +62,13 @@ def test_safety_next205_a_dead_engine_stage_never_reads_working_now(tmp_path):
     r = subprocess.run([path, str(h), _cut(), json.dumps(CASES)], env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
-    assert out["dead engine (interrupted)"] == [["done", "done in 0:05"], ["wait", "interrupted"], ["wait", "not run"]]
+    assert out["dead engine (interrupted)"] == [["done", "done in 0:05"], ["wait", "interrupted"], ["wait", "not started"]]
     assert out["dead engine, stop not confirmed"] == [["wait", "stop not confirmed"]]
     assert out["dead engine, before the first slot read"] == [["wait", "checking…"]]
     assert out["a live run"] == [["done", "done in 0:05"], ["running", "working now"], ["wait", "waiting"]]   # unchanged
     assert out["a live run, stop not confirmed"] == [["running", "working now"]]   # review NIT-4: deadRun never fires while live
     assert out["a live run with the step's words"] == [["running", "about 40 % done"]]
-    assert out["failed run"] == [["failed", "could not finish"], ["wait", "not run"]]
+    assert out["failed run"] == [["failed", "could not finish"], ["wait", "not started"]]
     assert not any("working now" in w for case, rows in out.items() if case.startswith("dead") and "| holds" not in case for _, w in rows)
     holds = {k[: -len(" | holds")]: v for k, v in out.items() if k.endswith(" | holds")}
     assert holds == {"dead engine (interrupted)": 1, "dead engine, stop not confirmed": 1, "dead engine, before the first slot read": 1,

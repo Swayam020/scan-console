@@ -142,7 +142,7 @@ export function mount(host, feed, ctx) {
     const byName = new Map((s.stages || []).map((x) => [x.name, x]));
     let cutInt = false;   // NEXT 205 review N1: the note names 'interrupted' only when a row shows it
     const rows = byName.size ? STEPS.map(([label, names]) => { const st = (names ? names.map((n) => byName.get(n)).filter(Boolean) : [...byName.values()].filter((x) => !NAMED.includes(x.name))).map((x) => x.state);
-      const w = !st.length ? '' : st.includes('stopped') ? 'stopped' : st.includes('failed') ? 'failed' : st.includes('running') ? 'interrupted' : st.every((x) => x === 'done' || x === 'skipped') ? (st.every((x) => x === 'skipped') ? 'skipped' : 'done') : st.includes('partial') ? 'partial' : 'queued';
+      const w = !st.length ? '' : st.includes('stopped') ? 'stopped' : st.includes('failed') ? 'failed' : st.includes('running') ? 'interrupted' : st.every((x) => x === 'done' || x === 'skipped') ? (st.every((x) => x === 'skipped') ? 'skipped' : 'done') : st.includes('partial') || st.includes('done') ? 'partial' : 'queued';   // review a8d69fe4 SHOULD-1: a combined step that partly ran is never "not started"
       // SAFETY NEXT 205: the panel shows an ended run only, so a stage still 'running' is one a dead engine left (no end written):
       // it reads 'interrupted', marked as a cut-short step, with a stopped step's holds; never "running"
       cutInt = cutInt || w === 'interrupted';

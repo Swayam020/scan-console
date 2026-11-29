@@ -189,7 +189,7 @@ export function mount(el, feed, ctx) {
       const word = noResult ? 'no result' : st.state === 'done' ? (st.started_t != null && st.finished_t != null ? `done in ${dur(st.started_t, st.finished_t)}` : 'done')
         : deadRun ? (unconfirmed ? 'stop not confirmed' : checking ? 'checking…' : 'interrupted')
         : st.state === 'running' ? (s.step ? s.step.replace(/^this step (is )?/, '') : 'working now') : st.state === 'failed' ? 'could not finish' : st.state === 'skipped' ? 'skipped'
-          : st.state === 'stopped' ? (unconfirmed ? 'stop not confirmed' : checking ? 'checking…' : 'stopped') : st.state === 'partial' ? 'partly done' : ended ? 'not run' : 'waiting';
+          : st.state === 'stopped' ? (unconfirmed ? 'stop not confirmed' : checking ? 'checking…' : 'stopped') : st.state === 'partial' ? 'partly done' : ended ? 'not started' : 'waiting';
       const k = noResult || deadRun ? 'wait' : ['done', 'running', 'failed', 'partial'].includes(st.state) ? st.state : 'wait';
       // final 3/3 SHOULD 5 (29 Nov): a stopped, failed, partly done or dead step's words are never cut (style.css .at-st.hold)
       const hold = deadRun || ['stopped', 'failed', 'partial'].includes(st.state) ? ' hold' : '';

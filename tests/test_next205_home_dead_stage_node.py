@@ -60,3 +60,15 @@ def test_safety_next205_home_note_names_interrupted_only_when_a_row_shows_it(run
                                                  {"name": "analyse", "state": "running"}, {"name": "report", "state": "stopped"}])
     assert not any(w == "interrupted" for _, _, w in out["rows"]), out
     assert "A step marked stopped was cut short" in out["panel"], out["panel"]
+
+
+@needs_node
+def test_b10_a_combined_step_that_partly_ran_is_never_not_started(run_home):
+    """b10 words review a8d69fe4 SHOULD-1: "What runs on each device" combines every unnamed stage; an engine that died after
+    versions/web but before analyst leaves done + queued there: "partly done", never "not started". A wholly queued step stays
+    "not started"."""
+    out = run_home(ends=["interrupted"], stages=[{"name": "discover", "state": "done"}, {"name": "ports", "state": "done"},
+                                                 {"name": "versions", "state": "done"}, {"name": "web", "state": "done"},
+                                                 {"name": "analyst", "state": "queued"}, {"name": "vulns", "state": "queued"}])
+    rows = {b: (k, w) for k, b, w in out["rows"]}
+    assert rows["What runs on each device"][1] == "partly done" and rows["Known vulnerabilities"] == ("queued", "not started"), out
