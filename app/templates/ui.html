@@ -18,6 +18,7 @@
 {# T06 SAFETY (27 Nov): the suite nav band (b3 nav-1..4): the brand, Overview + 7 group menus (frame.js fills #nav), then the site,
    the run's status, and on loopback the Scan button (its Stop mounts beside it, loopback only), on LAN the read-only badge
    (nav-4: no Scan, no Stop, no Platform group). data-surface defaults to carbon until frame.js paints the route's surface. #}
+<a class="skip" href="#main" data-skip>Skip to content</a>{# NEXT 180: the first Tab stop; frame.js moves the focus to #main (no hash route) #}
 <div class="app">
   <header class="top">
     <a class="brand" href="#/home" aria-label="Scan Console: Overview"><span class="brand-mark" aria-hidden="true"></span><b>Scan Console</b></a>
@@ -36,7 +37,7 @@
   <div class="nv-menu" id="nv-menu" hidden></div>
   <main class="main" id="main" tabindex="-1"></main>
 </div>
-<aside class="drawer" id="drawer" aria-labelledby="drawer-title" hidden></aside>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden></aside>
 <div class="toast" id="toast" role="status"></div>
 <div class="tip" id="tip" role="tooltip"></div>
 <script type="module" src="/static/ui/frame.js"></script>

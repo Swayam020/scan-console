@@ -201,6 +201,13 @@ function wireNav() {
   // a click pins: on a hover-opened menu it keeps it open (it used to toggle it shut); only a pinned menu's label closes it
   nav.addEventListener('click', (e) => { const b = e.target.closest('.nv-g'); if (!b) return; if (openGroup === b.dataset.group && pinned) closeMenu(); else { openMenu(b.dataset.group); pinned = true; } });
   nav.addEventListener('keydown', (e) => { const b = e.target.closest('.nv-g'); if (b && e.key === 'ArrowDown') { e.preventDefault(); openMenu(b.dataset.group, true); pinned = true; } });
+  // NEXT 180: Tab from an open menu's label goes into the menu (it sits after the header in the page, so Tab used to skip it)
+  nav.addEventListener('keydown', (e) => { const b = e.target.closest('.nv-g');
+    if (b && e.key === 'Tab' && !e.shiftKey && openGroup === b.dataset.group && !menu.hidden && menu.querySelector('a')) { e.preventDefault(); pinned = true; menu.querySelector('a').focus(); } });
+  // NEXT 180: from the menu, Shift+Tab on the first item goes back to its label (still open); Tab on the last closes it and goes on
+  // to whatever follows the label in the header, as if the menu sat right after it
+  const afterLabel = (btn) => { const all = [...document.querySelectorAll('header.top a[href], header.top button:not([disabled]), header.top select')].filter((x) => x.offsetParent !== null);
+    return all[all.indexOf(btn) + 1] || $('#main'); };
   const stopPop = () => Boolean(document.querySelector('.ui-stop-pop:not([hidden])'));   // T06b (NIT-2): a menu never opens over the Stop confirm or note
   // hover intent: asked on the way in, checked again when the wait ends (the Stop confirm may have opened meanwhile)
   const hoverOpen = (k) => { if (openGroup !== k && !stopPop()) openMenu(k); };
@@ -217,7 +224,14 @@ function wireNav() {
   menu.addEventListener('keydown', (e) => {
     const items = [...menu.querySelectorAll('a')], i = items.indexOf(document.activeElement);
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus(); }
+    else if (e.key === 'Tab' && openGroup && i >= 0) {
+      const btn = $(`.nv-g[data-group="${openGroup}"]`);
+      if (e.shiftKey && i === 0 && btn) { e.preventDefault(); btn.focus(); }
+      else if (!e.shiftKey && i === items.length - 1 && btn) { e.preventDefault(); const next = afterLabel(btn); closeMenu(); next?.focus(); }
+    }
   });
+  // NEXT 180: "Skip to content" moves the focus to the page (no hash change: the hash is the route)
+  document.addEventListener('click', (e) => { if (e.target.closest('[data-skip]')) { e.preventDefault(); $('#main')?.focus(); } });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && openGroup) closeMenu(true); });
   document.addEventListener('click', (e) => { if (openGroup && !menu.contains(e.target) && !e.target.closest('.nv-g')) closeMenu(); });
   menu.addEventListener('focusout', (e) => { if (openGroup && e.relatedTarget && !menu.contains(e.relatedTarget) && !e.relatedTarget.closest('.nv-g')) closeMenu(); });
@@ -335,6 +349,19 @@ function closeDrawer() {
   selected = null; viz?.highlight?.(null); lastFocus?.focus?.({ preventScroll: true });
 }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
+// NEXT 169 K8: the CVE drawer's device rows take the keyboard too (Enter or Space opens the device, as a click does)
+$('#drawer').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { const r = e.target.closest('tr.click'); if (r) { e.preventDefault(); r.click(); } } });
+// NEXT 169 K5: while the drawer is open, Tab and Shift+Tab cycle inside it (role=dialog, aria-modal); Escape closes it, as before
+document.addEventListener('keydown', (e) => {
+  const d = $('#drawer'); if (e.key !== 'Tab' || !d.classList.contains('on')) return;
+  if (document.activeElement?.closest?.('.ui-stop')) return;   // review b39734bf SHOULD-1: never take Tab from the Stop (its confirm sits in the header)
+  const f = [...d.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])')].filter((x) => x.offsetParent !== null);
+  if (!f.length) return;
+  const first = f[0], last = f[f.length - 1], here = document.activeElement;
+  if (!d.contains(here)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+  else if (e.shiftKey && here === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && here === last) { e.preventDefault(); first.focus(); }
+});
 // the empty views' "Scan this network" (empty.js) is the top bar's Scan button: one way to start a scan (loopback only)
 document.addEventListener('click', (e) => { if (e.target.closest('[data-scan-now]')) $('#scan-btn')?.click(); });
 $('#drawer').addEventListener('click', (e) => { if (e.target.closest('.close')) closeDrawer(); });
@@ -407,7 +434,7 @@ function openCve(id) {
   const rows = feed.state.vulns.filter((r) => r.cve === id && model.tierOf(r) !== 'ruled_out'); if (!rows.length) return;
   const r0 = rows[0], ci = cveInfo(id), firm = rows.filter((r) => model.tierOf(r) !== 'possible'), possible = rows.filter((r) => model.tierOf(r) === 'possible');
   const nDev = (rs) => new Set(rs.map((r) => r.device)).size;
-  const devTable = (rs) => `<table class="t"><tbody>${rs.map((r) => { const v = feed.device(r.device); return v ? `<tr class="click" data-dev="${esc(v.id)}"><td class="name">${esc(nameOf(v))}</td><td class="mono steel">${esc(v.ip)}</td><td>${conf(r)}</td></tr>` : ''; }).join('')}</tbody></table>`;   // possible rows are no vulnerability at a severity, and get no Patch button
+  const devTable = (rs) => `<table class="t"><tbody>${rs.map((r) => { const v = feed.device(r.device); return v ? `<tr class="click" data-dev="${esc(v.id)}" tabindex="0" role="button"><td class="name">${esc(nameOf(v))}</td><td class="mono steel">${esc(v.ip)}</td><td>${conf(r)}</td></tr>` : ''; }).join('')}</tbody></table>`;   // possible rows are no vulnerability at a severity, and get no Patch button
   selected = null; viz?.highlight?.(null);
   openDrawer(`
     <div class="drawer-h"><div>${firm.length ? sevMark(levelOf(r0.cvss)) : '<span class="conf">Possible</span>'} ${r0.kev ? kevTag() : ''}
@@ -567,18 +594,18 @@ function wireTable(kind) {
       const list = feed.devices().filter((v) => (f === 'all' || classOf(v) === f || (f === 'kev' && hasKev(v))) && (!q || `${nameOf(v)} ${v.ip} ${v.vulns.map((r) => r.cve).join(' ')}`.toLowerCase().includes(q)))
         .sort((a, b) => LEVEL_RANK[deviceLevel(b)] - LEVEL_RANK[deviceLevel(a)] || b.vulns.length - a.vulns.length || a.ip.localeCompare(b.ip, 'en', { numeric: true }));
       rows.innerHTML = list.map((v) => { const st = deviceStatus(v, s), mk = deviceMark(v);
-        return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0"><td><div class="devcell"><span class="devico">${svgIcon(classOf(v))}</span><span class="name">${esc(nameOf(v))}</span></div></td><td class="mono steel">${esc(v.ip)}</td><td class="hide-sm">${esc(roleLabel(v))}</td><td class="num hide-sm">${model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? '<span class="muted">Not checked</span>' : minibar(v)}</td><td>${st === 'done' && mk.level !== 'none' ? `${sevMark(mk.level)}${mk.sure ? '' : '<div class="conf">not confirmed</div>'}` : ''}</td></tr>`; }).join('') || '<tr><td colspan="6" class="steel">No device matches. Clear the search or pick another type.</td></tr>';
+        return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0" role="button"><td><div class="devcell"><span class="devico">${svgIcon(classOf(v))}</span><span class="name">${esc(nameOf(v))}</span></div></td><td class="mono steel">${esc(v.ip)}</td><td class="hide-sm">${esc(roleLabel(v))}</td><td class="num hide-sm">${model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? '<span class="muted">Not checked</span>' : minibar(v)}</td><td>${st === 'done' && mk.level !== 'none' ? `${sevMark(mk.level)}${mk.sure ? '' : '<div class="conf">not confirmed</div>'}` : ''}</td></tr>`; }).join('') || '<tr><td colspan="6" class="steel">No device matches. Clear the search or pick another type.</td></tr>';
     } else {
       const m = new Map();
       for (const r of s.headline) { const x = m.get(r.cve) || { id: r.cve, cvss: r.cvss, kev: r.kev, n: 0, sure: 0, where: new Set() }; x.n++; if (honesty(r).confirmed) x.sure++; const v = feed.device(r.device); if (v) x.where.add(productOf(v, r)); m.set(r.cve, x); }
       const list = [...m.values()].filter((x) => (f === 'all' || levelOf(x.cvss) === f || (f === 'kev' && x.kev)) && (!q || `${x.id} ${[...x.where].join(' ')}`.toLowerCase().includes(q))).sort((a, b) => b.cvss - a.cvss || b.n - a.n);
-      rows.innerHTML = list.map((x) => { const ci = cveInfo(x.id); return `<tr class="click" data-cve="${esc(x.id)}" tabindex="0"><td>${sevMark(levelOf(x.cvss))}</td><td class="mono nowrap">${esc(x.id)}</td><td>${ci.title !== x.id ? `${esc(ci.title)}<div class="muted small">${esc([...x.where].join(', '))}</div>` : esc([...x.where].filter(Boolean).join(', ') || '—')} ${x.kev ? kevTag() : ''}</td><td class="num hide-sm mono">${Number(x.cvss).toFixed(1)}</td><td class="num">${x.n}</td><td class="hide-sm">${x.sure ? `<span class="conf yes">${x.sure} confirmed</span>` : '<span class="conf">Not confirmed</span>'}</td><td class="hide-sm"><button class="btn small soon" data-soon="Patch every device with this CVE.">Patch</button></td></tr>`; }).join('') || '<tr><td colspan="7" class="steel">No known vulnerabilities yet. They appear when the scan matches versions against the knowledge base.</td></tr>';
+      rows.innerHTML = list.map((x) => { const ci = cveInfo(x.id); return `<tr class="click" data-cve="${esc(x.id)}" tabindex="0" role="button"><td>${sevMark(levelOf(x.cvss))}</td><td class="mono nowrap">${esc(x.id)}</td><td>${ci.title !== x.id ? `${esc(ci.title)}<div class="muted small">${esc([...x.where].join(', '))}</div>` : esc([...x.where].filter(Boolean).join(', ') || '—')} ${x.kev ? kevTag() : ''}</td><td class="num hide-sm mono">${Number(x.cvss).toFixed(1)}</td><td class="num">${x.n}</td><td class="hide-sm">${x.sure ? `<span class="conf yes">${x.sure} confirmed</span>` : '<span class="conf">Not confirmed</span>'}</td><td class="hide-sm"><button class="btn small soon" data-soon="Patch every device with this CVE.">Patch</button></td></tr>`; }).join('') || '<tr><td colspan="7" class="steel">No known vulnerabilities yet. They appear when the scan matches versions against the knowledge base.</td></tr>';
     }
     $('#refresh')?.classList.remove('on');
   };
   document.querySelectorAll('.filter').forEach((b) => b.addEventListener('click', () => { f = b.dataset.f; document.querySelectorAll('.filter').forEach((x) => x.setAttribute('aria-pressed', String(x === b))); draw(); }));
   $('#q').addEventListener('input', (e) => { q = e.target.value.trim().toLowerCase(); draw(); });
-  rows.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const r = e.target.closest('tr.click'); if (r) { e.preventDefault(); r.click(); } } });   // item 11: no Enter activation on the drawer's Close
+  rows.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { const r = e.target.closest('tr.click'); if (r) { e.preventDefault(); r.click(); } } });   // item 11: no Enter activation on the drawer's Close; NEXT 169 K8: Space too
   $('#refresh-btn')?.addEventListener('click', draw);
   draw();
   return draw;

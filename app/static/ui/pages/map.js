@@ -91,7 +91,11 @@ export function mount(host, feed, ctx) {
     const cur = shownId(); if (sc.selected() !== cur) sc.select(cur);   // the device in the card is ringed on the map and in the twin
     const held = halting ? 'Not counted yet: the Stop is still under way or not confirmed.' : checking ? 'Not counted yet: the console is still reading this scan\'s state.' : '';   // NIT-3 (873e80c2): a held chip says why
     drawChips(all, noDevs, held); drawLegend(all, noDevs, halting || checking); drawDevice();
-    if (flat) set(el.flat, sc.twinSVG(true));
+    if (flat) {                                              // K6: a redraw keeps the keyboard on the same device
+      const had = document.activeElement?.closest?.('.mp-flat [data-id]')?.dataset.id;
+      set(el.flat, sc.twinSVG(true));
+      if (had && !el.flat.contains(document.activeElement)) [...el.flat.querySelectorAll('[data-id]')].find((n) => n.dataset.id === had)?.focus({ preventScroll: true });
+    }
     if (!el.desc.hidden) set(el.desc, describe(all));
     const n = all.filter(matches).length;
     set(el.count, q || chip ? `${fmt(n)} ${M.pl(n, 'device matches', 'devices match')}` : '');
@@ -187,6 +191,8 @@ export function mount(host, feed, ctx) {
     const g = e.target.closest('.mp-flat [data-id]'); if (g) pick(g.dataset.id);
   };
   const onKey = (e) => {                                     // T: the 2D view, unless the user is typing
+    const g = (e.key === 'Enter' || e.key === ' ') && e.target.closest?.('.mp-flat [data-id]');   // NEXT 169 K6: a flat-view device
+    if (g) { e.preventDefault(); pick(g.dataset.id); return; }
     if ((e.key === 't' || e.key === 'T') && !e.altKey && !e.ctrlKey && !e.metaKey && !e.target.closest('input, textarea, select, [contenteditable]')) { e.preventDefault(); toggleFlat(); }
   };
   el.q.addEventListener('input', onInput); el.q.addEventListener('keydown', onSearchKey); root.addEventListener('click', onClick); document.addEventListener('keydown', onKey);

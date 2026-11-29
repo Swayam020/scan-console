@@ -33,9 +33,10 @@ def test_k1_the_stop_confirm_opens_on_keep_scanning_never_on_yes():
     opener = next(l for l in code.splitlines() if "open.addEventListener('click'" in l)
     assert "keep.focus();" in opener
     assert "yes.focus" not in code                                  # Yes is never focused by code: a stop is a deliberate move
-    # the only two focus moves, K1 and K3. Every "focus" in the code is counted (review SHOULD, K1-K4 b): a call of any form
-    # (.focus(), ?.focus(), ['focus']()) or an autofocus adds one
-    assert code.count("focus") == 2 and code.count("keep.focus();") == 1 and code.count("open.focus();") == 1
+    # the only three focus moves, K1, K3 and NEXT 179 N1 (to the page, #main, when "Stop scan" is gone). Every "focus" in the code
+    # is counted (review SHOULD, K1-K4 b): a call of any form (.focus(), ?.focus(), ['focus']()) or an autofocus adds one
+    assert code.count("focus") == 3 and code.count("keep.focus();") == 1 and code.count("open.focus();") == 1
+    assert code.count("document.getElementById('main')?.focus({ preventScroll: true })") == 1   # N1: the page, never a button
     assert "autofocus" not in UISTOP.read_text()
 
 
@@ -58,7 +59,7 @@ def test_k2_escape_in_the_confirm_is_keep_scanning():
 def test_k3_closing_the_confirm_gives_focus_back_to_stop_scan():
     code = _code(UISTOP.read_text())
     first = code.index("keep.addEventListener('click', () => { confirming = false;")
-    back = code.index("keep.addEventListener('click', () => { if (!open.hidden) open.focus(); });")
+    back = code.index("keep.addEventListener('click', () => { if (!open.hidden) open.focus(); else if (box.contains(document.activeElement) || document.activeElement === document.body) document.getElementById('main')?.focus({ preventScroll: true }); });")   # NEXT 179 N1: the run ended with the confirm open: to the page
     assert first < back                     # after fromOwn(last): "Stop scan" shows again first, then takes the focus
     assert code.count("keep.addEventListener('click'") == 2
 
@@ -70,7 +71,9 @@ def test_k4_the_authorise_screens_carry_a_focusable_heading():
     assert '<h2 data-sc-head tabindex="-1">What will be scanned</h2>' in _fn(code, "gridPanel")
     assert '<h2 data-sc-head tabindex="-1">What you are agreeing to</h2>' in _fn(code, "askScreen")
     assert '<h2 data-sc-head tabindex="-1">What you are agreeing to</h2>' in _fn(code, "coverScreen")
-    assert code.count("data-sc-head") == 4                          # the three headings + the one querySelector
+    assert code.count("data-sc-head") == 5                          # the three headings + the one querySelector + N3's quiet test
+    assert ("const quiet = !html.includes('class=\"sc-banner\"') && html.includes('data-sc-head') && (shownId !== headFor || wasIn);"
+            in code)                                                # NEXT 179 N3; a scope banner keeps the region polite (771c6c08 MUST-1)
 
 
 def test_k4_focus_goes_to_the_heading_and_never_to_a_call_button():
@@ -97,7 +100,21 @@ def test_k4_escape_is_cancel_and_no_key_fires_a_call():
     on = next(l for l in code.splitlines() if l.startswith("  const onKey = "))
     assert "e.key !== 'Escape'" in on and "e.defaultPrevented" in on
     assert "#drawer:not([hidden])" in on                            # an open drawer takes Escape first (the frame closes it)
+    assert "#nv-menu:not([hidden])" in on                           # NEXT 179 N2: so does an open header menu (one Escape, one layer)
     assert "querySelector('[data-sc-cancel]')" in on and "c.click()" in on and "data-call" not in on
     assert "Enter" not in code and "keyCode" not in code            # no key handler for Enter anywhere: "I am authorised" fires
     #                                                                 only on its own Enter or click (native button)
     assert "host.removeEventListener('keydown', onKey);" in code
+
+
+def test_next179_n3_the_polite_region_is_quiet_while_the_heading_takes_the_keyboard():
+    code = _code(PAGE.read_text())
+    draw = code[code.index("  function draw(st) {"):code.index("\n  }\n", code.index("  function draw(st) {"))]
+    clear = draw.index("clearTimeout(liveTimer); liveTimer = 0;")
+    off, inner, back = draw.index("body.setAttribute('aria-live', quiet ? 'off' : 'polite');"), draw.index("body.innerHTML = html;"), \
+        draw.index("if (quiet) liveTimer = setTimeout(() => { liveTimer = 0; if (!gone) body.setAttribute('aria-live', 'polite'); }, 300);")
+    assert clear < off < inner < draw.index("head.focus();") < back   # every draw sets the region before its screen lands (SHOULD-1)
+    assert draw.count("aria-live") == 3                               # no other switch: the region is never left off past one window
+    fail = draw[draw.index("} catch (err) {"):draw.index("return;", draw.index("} catch (err) {"))]
+    assert fail.index("body.setAttribute('aria-live', 'polite');") < fail.index("body.innerHTML")   # 650f24e7 NIT-1: the error line is read
+    assert "clearTimeout(liveTimer);" in code[code.index("return { destroy() {", code.index("  function draw(st) {")):]

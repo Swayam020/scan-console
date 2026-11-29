@@ -520,7 +520,9 @@ export function createScene(root, feed, ctx, opt) {
           : r.sure ? `<circle cx="${cx}" cy="${cy}" r="2.1" fill="${COL[r.level] || COL.unknown}"${op}/>` : `<circle cx="${cx}" cy="${cy}" r="1.9" fill="none" stroke="${COL[r.level] || COL.unknown}" stroke-width="1"${op}/>`;
       if (r.recent && r.status !== 'fragile') m += `<circle cx="${cx}" cy="${cy}" r="4.2" fill="none" stroke="var(--d3-live)" stroke-width="1"/>`;
       if (r.id === selected) m += `<circle cx="${cx}" cy="${cy}" r="5.5" fill="none" stroke="var(--ink)" stroke-width="1.5"/>`;
-      return `<g data-id="${esc(r.id)}">${m}<circle cx="${cx}" cy="${cy}" r="4" fill="transparent"/></g>`;
+      // NEXT 169 K6: on the map's flat view (named) each device is a key stop: Enter or Space picks it (pages/map.js)
+      const key = named ? ` tabindex="0" role="button" aria-label="${esc(`${r.name}, ${levelText(r).toLowerCase()}`)}"` : '';
+      return `<g data-id="${esc(r.id)}"${key}>${m}<circle class="tw-hit" cx="${cx}" cy="${cy}" r="4" fill="transparent"/></g>`;
     }).join('');
     const inet = [...recs.values()].filter((r) => r.inet);
     const arcs = inet.length ? inet.map((r) => `<line x1="258" y1="4" x2="${X(r.x)}" y2="${Y(r.z)}" stroke="var(--d3-inet)" stroke-width="${r.id === selected ? 1.6 : .9}" stroke-dasharray="3 2"/>`).join('') + '<circle cx="258" cy="4" r="3" fill="var(--d3-inet)"/>' : '';
@@ -529,7 +531,7 @@ export function createScene(root, feed, ctx, opt) {
     const nameW = (d) => Math.max(nameOf(d).length * 2.6, subOf(d).length * 1.85);   // 4.6 display and 3 mono glyphs, a little wide
     const spots = named ? nameSpots(dists.map((d) => ({ x: Number(X(d.cx)), top: Number(Y(d.cz - d.rz)), bottom: Number(Y(d.cz + d.rz)), w: nameW(d) }))) : [];
     const names = named ? dists.map((d, i) => `<text x="${X(d.cx)}" y="${spots[i].toFixed(1)}" text-anchor="middle" font-size="4.6" fill="var(--ink)" font-family="var(--d3-disp)">${esc(nameOf(d))}<tspan x="${X(d.cx)}" dy="4" fill="var(--steel)" font-family="var(--d3-mono)" font-size="3">${esc(subOf(d))}</tspan></text>`).join('') : '';
-    return `<svg viewBox="0 0 268 150" role="img" aria-label="Top-down view of the same ${fmt(recs.size)} ${M.pl(recs.size, 'device', 'devices')}">${arcs}${rings}${dots}${names}</svg>`;
+    return `<svg viewBox="0 0 268 150" role="${named ? 'group' : 'img'}" aria-label="Top-down view of the same ${fmt(recs.size)} ${M.pl(recs.size, 'device', 'devices')}">${arcs}${rings}${dots}${names}</svg>`;
   }
   function twin() {
     if (!opt.twin) return;
