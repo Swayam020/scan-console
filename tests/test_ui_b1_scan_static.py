@@ -190,14 +190,14 @@ def test_the_top_button_follows_the_stop_and_never_enables_over_a_failed_one():
     assert "lastStopping = !lastFailed && (st?.stopping === true || domStopping());" in pub
     assert pub.index("lastFailed =") < pub.index("lastStopping =") < pub.index("ready = true;") < pub.index("paint();")
     # A1 / ui-1 item 2 (B7): also off while a call or scan is starting and while a proposal is open: more off, never less
-    assert paint.count("topBtn.disabled =") == 1 and "topBtn.disabled = !ready || pending || running || starting || lastAsk || failed || stopping;" in paint
+    assert paint.count("topBtn.disabled =") == 1 and "topBtn.disabled = !ready || pending || unread || running || starting || lastAsk || failed || stopping;" in paint
     assert "failed = lastFailed || domFailed(), stopping = !failed && stopHeld();" in paint
     # elsewhere in the file the button is only ever disabled (a call on its way, or before the first read), never enabled
     rest = page.replace(paint, "")
     assert rest.count("topBtn.disabled =") == 1 and "if (topBtn) topBtn.disabled = true;" in rest
     assert rest.count("lastFailed =") == 2 and "let lastPhase = null, lastStopping = false, lastFailed = false, lastSt = null;" in rest   # + publish
     assert "btn.disabled = true;" in _body(page, "export function wireButton(btn, ctx) {", "\n}\n")    # SHOULD-1
-    assert "'Stop not confirmed'" in paint and "stopping || !ready ? holdWord()" in paint   # ui-1 item 1: "Checking…" before the first read
+    assert "'Stop not confirmed'" in paint and "stopping || !ready || unread ? holdWord()" in paint   # ui-1 item 1: "Checking…" before the first read
     assert "const holdWord = () => (lastStopping || domStopping() || seenWhy === 'stop' ? 'Stopping…' : 'Checking…');" in page   # r3
     mgr = (REPO / "app" / "manager.py").read_text()
     assert '"stopping"' in mgr and '"stop_failed"' in mgr
@@ -477,10 +477,10 @@ def test_a_late_read_is_dropped_and_the_steps_mark_none_over_a_hold():
     # review r2 NIT-1 (btnSeq) and NIT-2 (stepOf's hold), each pinned in place
     page = _page_js()
     rb = _body(page, "async function readButton() {", "\n}\n")
-    assert "const my = ++btnSeq;" in rb
-    assert "if (my !== btnSeq) return; if (goodRead(st)) { publish(st); ok = true; }" in rb
+    assert "const my = ++btnSeq, gen = callGen;" in rb
+    assert "if (my !== btnSeq) return; if (goodRead(st)) { readFrom(gen); publish(st); ok = true; }" in rb
     assert "if (my !== btnSeq || page) return;" in rb
-    assert rb.index("const my = ++btnSeq;") < rb.index("await getJSON('/api/scan/state')") < rb.index("if (my !== btnSeq) return;")
+    assert rb.index("const my = ++btnSeq, gen = callGen;") < rb.index("await getJSON('/api/scan/state')") < rb.index("if (my !== btnSeq) return;")
     step = _body(page, "function stepOf(st, refused) {", "\n}\n")
     stmts = [x.strip() for x in step.split("\n") if x.strip()]
     assert stmts[1] == "const ph = st?.phase, a = st?.answer, s = a && a.status;"

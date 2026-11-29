@@ -33,6 +33,10 @@ let lastPhase = null, lastStopping = false, lastFailed = false, lastSt = null;
 // the scan…" at step 3; a start that ends before it is seen live says so at step 3 through the hold below, then shows the true
 // state. Cleared once the run is seen running, on any stop or failed stop, or once nothing is starting and no hold is on
 let launched = false;
+// review 5ee339d9 NIT-a: a call answered (2xx or slow) and no read started since: the top button stays off, so a repaint from the
+// Stop's lines with the old idle phase never offers a second start (it would be refused for this console's own call)
+let callGen = 0, unread = false;
+const readFrom = (gen) => { if (gen === callGen) unread = false; };   // a good read that was asked after the newest answer
 // A3 second guard: this tab's Stop showed a line since the last read of a live run with no stop in it (a later run spends it)
 let stopLine = false;
 // SAFETY B1-scan r2 (review r1 MUST-1): on a real failed stop the engine exits, the slot frees and the state route reads idle with
@@ -150,8 +154,9 @@ function afterCall(r, action = '') {
   clickRefused = !ok;
   launched = ok && AUTHORISING.includes(action);
   refusedLine = ok ? '' : refusalLine(r);
+  if (ok) { callGen += 1; unread = true; }
   // review 94dac4de NIT-1: a call the server refused (a 4xx) started nothing, so this tab's follow mark ends now, not CALL_SEEN_MS
-  // later (a 409 "another scan running" reads here: true at once, so the mark would be seen and could follow that other run)
+  // later (a 409 for another tab's run on this console reads here: true at once, so the mark would be seen and could follow that run)
   if (onRefused && action !== 'cancel' && r && typeof r === 'object' && r.status >= 400 && r.status < 500) { try { onRefused(); } catch { /* the mark lapses as before */ } }
   if (page) page.refresh(); else readButton();
 }
@@ -218,8 +223,8 @@ function paint() {
   const running = lastPhase === 'running', starting = lastPhase === 'starting', failed = lastFailed || domFailed(), stopping = !failed && stopHeld();
   // A1 and ui-1 item 2 (B7): off while a call or a scan is starting (every start is refused then) and while a proposal is open
   // (its own button authorises; this one would only check again), each with its own words; held until the first good read
-  topBtn.disabled = !ready || pending || running || starting || lastAsk || failed || stopping;
-  if (topLabel) topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping || !ready ? holdWord() : running ? 'Scan running'
+  topBtn.disabled = !ready || pending || unread || running || starting || lastAsk || failed || stopping;
+  if (topLabel) topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping || !ready || unread ? holdWord() : running ? 'Scan running'
     : starting ? (launched || lastSt?.here !== true || lastSt?.kind !== 'quickstart' ? 'Starting…' : 'Checking…') : lastAsk ? 'Waiting for your OK' : TOP_WORD;
 }
 // one observer on the Stop's lines: a change paints at once, then reads the state route (the page's loop when it is shown)
@@ -238,9 +243,9 @@ function observeStop() {
 const goodRead = (st) => st !== null && typeof st === 'object' && typeof st.phase === 'string';      // NIT-1: a 2xx with no phase is no read
 async function readButton() {
   clearTimeout(btnTimer); btnTimer = null;
-  const my = ++btnSeq;                  // NIT-4: an older read that answers late is dropped
+  const my = ++btnSeq, gen = callGen;   // NIT-4: an older read that answers late is dropped
   let ok = false;
-  try { const st = await getJSON('/api/scan/state'); if (my !== btnSeq) return; if (goodRead(st)) { publish(st); ok = true; } } catch { /* kept as it was: read again below */ }
+  try { const st = await getJSON('/api/scan/state'); if (my !== btnSeq) return; if (goodRead(st)) { readFrom(gen); publish(st); ok = true; } } catch { /* kept as it was: read again below */ }
   if (my !== btnSeq || page) return;    // the page, when shown, reads for both
   const ms = !ok ? 5000 : lastFailed || stopHeld() || justLoaded() ? 2000 : lastPhase === 'starting' || lastPhase === 'running' ? 10000 : 0;
   if (ms) btnTimer = setTimeout(readButton, ms);
@@ -655,10 +660,11 @@ export function mount(host, ctx) {
   // polls: every 1 s while starting, every 10 s while running, none when answered or idle (a failed read tries again in 10 s)
   async function refresh() {
     clearTimeout(timer); timer = null;
-    const my = ++seq;
+    const my = ++seq, gen = callGen;
     let st;
     try { st = await getJSON('/api/scan/state'); if (!goodRead(st)) throw new Error('no phase'); } catch { if (!gone && my === seq) timer = setTimeout(refresh, stopHeld() || lastFailed ? 2000 : 10000); return; }
     if (gone || my !== seq) return;
+    readFrom(gen);
     publish(st);
     if (jumpOnce(st)) return;           // its live dashboard is loading: nothing more to draw here
     draw(st);

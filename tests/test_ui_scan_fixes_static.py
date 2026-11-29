@@ -76,7 +76,7 @@ def test_a1_b7_the_top_button_words_follow_the_launch_and_the_proposal():
     # this console's own check reads "Checking…"; an authorised launch, or a start from elsewhere, "Starting…"; a proposal "Waiting for your OK"
     assert "starting ? (launched || lastSt?.here !== true || lastSt?.kind !== 'quickstart' ? 'Starting…' : 'Checking…')" in paint
     assert ": lastAsk ? 'Waiting for your OK' : TOP_WORD;" in paint
-    assert paint.index("failed ? 'Stop not confirmed'") < paint.index("stopping || !ready ? holdWord()") < paint.index("running ? 'Scan running'")
+    assert paint.index("failed ? 'Stop not confirmed'") < paint.index("stopping || !ready || unread ? holdWord()") < paint.index("running ? 'Scan running'")
 
 
 # -- A3 ----------------------------------------------------------------------------------------------------------------------

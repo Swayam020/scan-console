@@ -34,7 +34,7 @@ def test_nit1_a_refused_scan_click_ends_this_tabs_follow_mark_at_once():
     }
     src = f"""
 const out = {{}}, AUTHORISING = ['confirm'], page = null, readButton = () => {{}}, refusalLine = () => '';
-let clickRefused = false, launched = false, refusedLine = '', ended = 0, onRefused = () => {{ ended += 1; }};
+let clickRefused = false, launched = false, refusedLine = '', callGen = 0, unread = false, ended = 0, onRefused = () => {{ ended += 1; }};
 {after}
 for (const [name, [r, action]] of Object.entries({json.dumps(cases)})) {{ ended = 0; afterCall(r, action); out[name] = ended; }}
 onRefused = null; afterCall({{ status: 409 }}, 'start');   // no frame hook (the page alone): no throw
@@ -86,3 +86,41 @@ console.log(JSON.stringify(out));"""
         "not checked, stop out": [["inet", "—", "Devices: not checked in this scan."], ["fragile", "—", "Devices: not checked in this scan."]],
     }
     assert "drawChips(all, noDevs, held); drawLegend(all, noDevs, halting || checking); drawDevice();" in js
+
+
+@sts.needs_node
+def test_nita_the_top_button_stays_off_after_an_answered_call_until_a_read_made_after_it():
+    """review 5ee339d9 NIT-a: between a 2xx and the next read, a Stop-line change repainted with the old idle phase and turned the
+    top button on; a second click then 409ed on this console's own call and (NIT-1) ended the mark. Now the button stays off until a
+    read started after the answer lands; an older read that lands late never frees it."""
+    js = PAGE.read_text()
+    after = _fn(js, "function afterCall(r, action = '') {")
+    fresh = _line(js, "const readFrom = (gen) => ")
+    off = _line(js, "  topBtn.disabled = ")
+    src = f"""
+const out = {{}}, AUTHORISING = ['confirm'], page = null, readButton = () => {{}}, refusalLine = () => '', onRefused = null;
+let clickRefused = false, launched = false, refusedLine = '', callGen = 0, unread = false;
+const topBtn = {{}}, ready = true, pending = false, running = false, starting = false, lastAsk = false, failed = false, stopping = false;
+const btn = () => {{ {off.strip()} return topBtn.disabled; }};
+{after}
+{fresh}
+out.before = btn();
+const old = callGen; afterCall({{ status: 202 }}, ''); out['202, no read yet'] = btn();
+readFrom(old); out['a read started before the answer'] = btn();
+readFrom(callGen); out['a read started after it'] = btn();
+afterCall('slow', 'start'); out['slow, no read yet'] = btn(); readFrom(callGen); out['slow, then read'] = btn();
+afterCall({{ status: 409 }}, 'start'); out['409'] = btn();
+console.log(JSON.stringify(out));"""
+    assert _node(src) == {"before": False, "202, no read yet": True, "a read started before the answer": True,
+                          "a read started after it": False, "slow, no read yet": True, "slow, then read": False, "409": False}
+
+
+def test_nita_both_readers_take_the_call_count_before_they_ask():
+    js = PAGE.read_text()
+    assert "let callGen = 0, unread = false;" in js
+    assert "  if (ok) { callGen += 1; unread = true; }" in _fn(js, "function afterCall(r, action = '') {")
+    rb = _fn(js, "async function readButton() {")
+    assert "const my = ++btnSeq, gen = callGen;" in rb and "if (goodRead(st)) { readFrom(gen); publish(st); ok = true; }" in rb
+    i = js.index("  async function refresh() {"); ref = js[i:js.index("\n  }\n", i)]
+    assert "const my = ++seq, gen = callGen;" in ref and "    readFrom(gen);\n    publish(st);" in ref
+    assert "stopping || !ready || unread ? holdWord()" in _line(js, "  if (topLabel) topLabel.nodeValue = ")
