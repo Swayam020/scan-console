@@ -505,6 +505,9 @@ function openCve(id) {
 const head = (title, sub, right = '') => `<div class="page-head"><div><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ''}</div>${right}</div>`;
 const totalsBlock = () => `<div class="totals" id="totals">${totalsHTML(feed.state)}</div>`;
 const soonBanner = (icon, title, text) => `<div class="soon-banner"><span class="soon-ic">${svgIcon(icon)}</span><div><b>${title}</b><p>${text}</p></div></div>`;
+// B9 item 7 (pen 29 Nov): the count each probing stage records for what it reached (scanengine/report.py NONE_REACHED); a done
+// stage whose count is 0 reached no host (every candidate fragile, or none there) and is never listed under "Checked"
+const NONE_REACHED = { smb: ['smb', 'hosts'], tls: ['tls', 'targets'], ssh: ['ssh', 'targets'], web: ['web', 'urls'], services: ['versions', 'probed'] };
 let covDrawn = '';                                    // T07d (T07c NIT-2): the caveat list last built, so a redraw only follows a change
 function coverageHTML() {
   // SAFETY T07c (ui-2's T08b read SHOULD-1): while the Stop says it did not confirm, the run's "stopped" note takes the bar's words;
@@ -518,8 +521,10 @@ function coverageHTML() {
   const bare = (n) => { const why = (unconfirmed || halting) && n.area ? (typeof n.why === 'string' ? n.why : s.coverage?.[n.area]?.reason) : null;   // ui-3's n.why: the reason notes() appended
     return typeof why === 'string' && why && n.text.endsWith(` ${why}`) ? n.text.slice(0, -(why.length + 1)) : n.text; };
   const fragile = feed.devices().filter((v) => v.fragile).length;
-  const checked = Object.entries(s.coverage || {}).filter(([, c]) => c?.word === 'checked').map(([a]) => AREA_WORDS[a] || a);
-  return covDrawn = `<div class="coverage" data-testid="coverage">${checked.length ? `<span><b>Checked:</b> ${esc(checked.join(', '))}.</span>` : ''}
+  const noHost = (a) => { const [st, k] = NONE_REACHED[a] || []; const c = st && s.stages.find((x) => x.name === st)?.counts; return Boolean(c) && c[k] === 0; };
+  const checked = Object.entries(s.coverage || {}).filter(([a, c]) => c?.word === 'checked' && !noHost(a)).map(([a]) => AREA_WORDS[a] || a);
+  const none = Object.entries(s.coverage || {}).filter(([a, c]) => c?.word === 'checked' && noHost(a)).map(([a]) => AREA_WORDS[a] || a);
+  return covDrawn = `<div class="coverage" data-testid="coverage">${checked.length ? `<span><b>Checked:</b> ${esc(checked.join(', '))}.</span>` : ''}${none.length ? `<span><b>No host to check:</b> ${esc(none.join(', '))}.</span>` : ''}
     <span><b>Not checked:</b> inside the devices (patches, antivirus)${fragile ? `, ${fragile} fragile device${fragile > 1 ? 's' : ''} left alone on purpose` : ''}, cloud services.</span>
     ${notes.map((n) => (n.kind === 'stopped' || n.kind === 'failed') && unconfirmed ? `<span class="unconfirmed"><b>${STOP_FAILED}:</b> what it did not reach is not checked.</span>` : n.kind === 'import' ? `<span class="imp"><b>Recorded by an import:</b> ${esc(clientText(n.text))}</span>` : `<span><b>${n.kind === 'partial' ? 'Partial' : 'Not checked'}:</b> ${esc(clientText(bare(n)))}</span>`).join('')}<a href="#/services">What each service covers</a></div>`;
 }

@@ -12,6 +12,30 @@ import { words, heldEnd, readSlot, whyNot } from './unconfirmed.js';
 // state prints a 0 or "reaches" (supersedes review b08ef45c MUST-1's done-only 0; Not checked is never 0, T31 M1). A count is what
 // the inside scan saw on the approved public addresses, said as that. If an outside scan ever feeds this console, these words are
 // no longer true and must change with it (critical-reviewer 1585ce64 NIT a).
+// B9 item 8 (pen 29 Nov): does the approved range hold any public address? false = every range is private (RFC 1918, 100.64/10,
+// loopback, link-local; fc00::/7, fe80::/10), true = at least one is not, null = no range or one it cannot read (never a claim)
+export function publicInScope(allow) {
+  if (!Array.isArray(allow) || !allow.length) return null;
+  const v4 = (a, b) => (a * 256 + b) * 65536, PRIV4 = [[v4(10, 0), 8], [v4(172, 16), 12], [v4(192, 168), 16], [v4(100, 64), 10], [v4(127, 0), 8], [v4(169, 254), 16]];
+  let pub = false;
+  for (const raw of allow) {
+    const text = String(raw).trim(), [addr, bits] = text.split('/');
+    if (addr.includes(':')) {
+      const head = parseInt(addr.split(':')[0] || '0', 16), n = bits == null ? 128 : Number(bits);
+      if (!/^[0-9a-f:]+$/i.test(addr) || !Number.isInteger(n) || n < 0 || n > 128) return null;
+      const priv = (n >= 7 && (head & 0xfe00) === 0xfc00) || (n >= 10 && (head & 0xffc0) === 0xfe80) || (addr === '::1' && n === 128);
+      if (!priv) pub = true;
+      continue;
+    }
+    const o = addr.split('.').map(Number), n = bits == null ? 32 : Number(bits);
+    if (o.length !== 4 || o.some((x) => !Number.isInteger(x) || x < 0 || x > 255) || !Number.isInteger(n) || n < 0 || n > 32) return null;
+    const ip = ((o[0] * 256 + o[1]) * 256 + o[2]) * 256 + o[3];
+    const priv = PRIV4.some(([base, len]) => n >= len && Math.floor(ip / 2 ** (32 - len)) === Math.floor(base / 2 ** (32 - len)));
+    if (!priv) pub = true;
+  }
+  return pub;
+}
+
 export function inetWord(feed, ctx, n) {
   const INBOUND = 'open to the internet: not checked yet (no outside scan)';
   if (n) return `${Number(n).toLocaleString('en-IN')} on approved public addresses; from outside: not checked yet (no outside scan)`;   // NIT b: short (nowrap label)
@@ -57,10 +81,13 @@ export function mountInetCard(node, feed, ctx) {
     node.classList.toggle('few', !ext.length);              // nothing to list: the card is as tall as its words
     if (!ext.length) {
       // T31 review M1: "no device" only when the scan ran to its end (done or partial); any other end says it was not checked
+      // B9 item 8 (pen 29 Nov): nothing marks a device 'external' yet, so an ended scan never says it "found no device" there
+      const pub = feed.meta?.scope_known ? publicInScope(feed.meta.scope?.allow || []) : null;
       const ranAll = ['done', 'partial'].includes(s.run.state), cut = ['stopped', 'interrupted', 'failed'].includes(s.run.state);
       set(node, `<div class="in-run">${runLine(s)}</div>${live
         ? '<h2 class="in-ttl">None found yet in this scan.</h2><p>Devices on the public addresses you approved show here as the scan finds them; a gold line is drawn as each one is found.</p>'
-        : ranAll ? '<h2 class="in-ttl">No device on approved public addresses</h2><p>This scan found no device on approved public addresses.</p>'
+        : ranAll ? (pub === false ? '<h2 class="in-ttl">No public addresses in this scope</h2><p>The approved range holds only private (inside) addresses, so no device here can answer on a public one.</p>'
+          : '<h2 class="in-ttl">Public addresses: not shown yet</h2><p class="in-mute">This console does not yet mark which devices answer on the public addresses you approved, so it cannot say whether any does.</p>')
         : `<h2 class="in-ttl">Not checked in this scan</h2><p class="in-mute">Not checked: ${words(ctx) ? `${esc(words(ctx).first)}, so it cannot say whether any device answers on the public addresses you approved` : cut ? 'this scan was cut short, so it cannot say whether any device answers on the public addresses you approved' : 'this scan cannot say whether any device answers on the public addresses you approved'}.</p>`}`);
       more();
       return;

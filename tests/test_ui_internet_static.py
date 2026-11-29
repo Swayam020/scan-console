@@ -30,7 +30,9 @@ def test_it_says_no_outside_scan_and_shows_only_the_scans_own_devices():
     assert "<h2>The outside scan</h2><span class=\"chip\">Not set up yet</span>" in st and "It is not set up on this console yet." in st
     assert "const ext = feed.devices().filter((v) => v.service === 'external')" in code
     assert "getJSON" not in code and "net.js" not in code and "example.com" not in code     # no request, no sample data
-    assert "This scan found no device on approved public addresses." in code and "None found yet in this scan." in code
+    # B9 item 8 (pen 29 Nov): nothing marks a device 'external' yet, so an ended scan never says it "found no device" there
+    assert "This scan found no device on approved public addresses." not in code and "None found yet in this scan." in code
+    assert "No public addresses in this scope" in code and "Public addresses: not shown yet" in code
 
 
 def test_31_the_night_page_keeps_option_a_and_its_honest_words():
@@ -83,7 +85,7 @@ def test_31_fix_no_device_only_after_a_whole_scan_else_not_checked():
     code = re.sub(r"(^|\s)//[^\n]*", r"\1", PAGE.read_text())
     assert "const ranAll = ['done', 'partial'].includes(s.run.state), cut = ['stopped', 'interrupted', 'failed'].includes(s.run.state);" in code
     br = code[code.index("set(node, `<div class=\"in-run\">${runLine(s)}</div>${live"):code.index("more();")]   # ONE-MAP: the card writes its own node
-    assert br.index("? '<h2 class=\"in-ttl\">None found yet in this scan.</h2>") < br.index(": ranAll ? '<h2 class=\"in-ttl\">No device on approved public addresses</h2>") < br.index(": `<h2 class=\"in-ttl\">Not checked in this scan</h2>")
+    assert br.index("? '<h2 class=\"in-ttl\">None found yet in this scan.</h2>") < br.index(": ranAll ? (pub === false ? '<h2 class=\"in-ttl\">No public addresses in this scope</h2>") < br.index(": `<h2 class=\"in-ttl\">Not checked in this scan</h2>")
     assert "this scan was cut short, so it cannot say whether any device answers on the public addresses you approved" in br
     assert "this scan cannot say whether any device answers on the public addresses you approved" in br
 

@@ -102,7 +102,7 @@ GAPS = ["started despite: environment descriptor is 40 h old",
 # written before anyone checked, which may not read as a host that passed. The gaps and the line that
 # says where their fixes are are two sentences and two constants, because the second one names this
 # site and a report written for a run with no site recorded cannot name it (`meta.site` is None).
-GAP_SENTENCE = ("This host was checked before the run and was found to lack: "
+GAP_SENTENCE = ("Before the run, a check of this host reported: "   # B9 item 6 (was "found to lack")
                 + "; ".join(GAPS) + ".")
 GAP_FIX = "scan doctor --site lab prints the fix for each of them."
 GAP_FIX_NO_SITE = "scan doctor --site SITE prints the fix for each of them."
@@ -329,7 +329,11 @@ def test_kpis_are_counted_from_the_run_files(tmp_path, site):
         "unknown_role": 0,
         "agents": {"checked": True, "devices": 1, "addresses": 2, "not_reporting": 0},
         "findings_by_severity": {"critical": 1, "high": 1, "medium": 0, "low": 0, "info": 1},
-        "high_or_critical": 2, "alerts_from_scan": 7}
+        "high_or_critical": 2, "alerts_from_scan": 7,
+        # B9 items 1-3 (pen 29 Nov): the camera is fragile, so every count says what it covers
+        "probed": 2, "fragile": 1,
+        "scope_note": "2 of 3 devices probed; 1 fragile device was left alone: port-listed only, never probed for "
+                      "versions, SMB, web, TLS or SSH"}
 
 
 def test_the_summary_lists_worst_findings_then_coverage_then_alerts(tmp_path, site):
@@ -339,6 +343,7 @@ def test_the_summary_lists_worst_findings_then_coverage_then_alerts(tmp_path, si
         "SMB signing not required: 1 device(s) (FILE01)",
         "No Wazuh agent: 2 device(s) (CAM01, ADMIN)",
         "0 medium, 0 low, 1 info findings",
+        "These counts cover 2 of 3 devices probed; 1 fragile device was left alone: port-listed only, never probed for versions, SMB, web, TLS or SSH",   # B9 items 1-3
         "1 of 3 devices run an active SIEM agent",
         "The SIEM raised 7 alert(s) about the scan"]
 
@@ -418,6 +423,7 @@ def test_the_summary_of_a_site_with_no_siem_says_that_instead_of_naming_a_siem(t
         "SMB signing not required: 1 device(s) (FILE01)",
         "No Wazuh agent: 2 device(s) (CAM01, ADMIN)",
         "0 medium, 0 low, 1 info findings",
+        "These counts cover 2 of 3 devices probed; 1 fragile device was left alone: port-listed only, never probed for versions, SMB, web, TLS or SSH",   # B9 items 1-3
         "No SIEM is configured for this site"]
     assert not [p for p in points if "SIEM agent" in p or "SIEM alerts" in p], points
     assert build_ctx(tmp_path / "run-siem-summary", site)["summary_points"][-2:] == [
@@ -469,15 +475,16 @@ def test_method_reports_stages_tools_fragile_hosts_and_the_site_scope(tmp_path, 
         "stage_times": [],      # Z0 (scan-speed Task 13): this run recorded no estimates
         "speed": None,          # NETLIMIT-2: this run recorded no intensity
         "stages": [
-            {"name": "discover", "state": "done", "reason": None, "counts": {"hosts": 4}},
-            {"name": "ports", "state": "done", "reason": None, "counts": {"open": 6}},
-            {"name": "versions", "state": "done", "reason": None, "counts": {}},
+            {"name": "discover", "state": "done", "reason": None, "counts": {"hosts": 4}, "no_host": False},
+            {"name": "ports", "state": "done", "reason": None, "counts": {"open": 6}, "no_host": False},
+            {"name": "versions", "state": "done", "reason": None, "counts": {},
+             "no_host": False},   # B9 item 7: no "probed" count recorded, which is not a 0
             {"name": "web", "state": "skipped", "reason": "site has no nuclei templates",
-             "counts": {}},
+             "counts": {}, "no_host": False},
             {"name": "wazuh", "state": "done", "reason": None,
-             "counts": {"agents_active": 1, "alerts_from_scan": 7}},
+             "counts": {"agents_active": 1, "alerts_from_scan": 7}, "no_host": False},
             {"name": "analyse", "state": "done", "reason": None,
-             "counts": {"devices": 3, "findings": 3, "rule_errors": 1}}],
+             "counts": {"devices": 3, "findings": 3, "rule_errors": 1}, "no_host": False}],
         "tools": TOOL_VERSIONS,
         "fragile_devices": 1,
         "auto_fragile": None,    # Z7: this run never classified (before schema 1.2)

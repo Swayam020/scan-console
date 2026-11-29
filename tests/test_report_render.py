@@ -823,7 +823,7 @@ def test_a_gap_is_methodology_and_not_a_finding_warning(gap_html):
     what the host lacked before it. Two blocks, never one merged list."""
     body = section(gap_html, "Findings")
     assert 'id="engine-warnings"' not in body
-    assert "was found to lack" not in body
+    assert "a check of this host reported" not in body and "found to lack" not in body
 
 
 def test_a_clean_host_is_said_to_have_passed_its_check(html):
@@ -831,7 +831,7 @@ def test_a_clean_host_is_said_to_have_passed_its_check(html):
     instead of leaving an empty list a reader could take for a gap that was never written down."""
     body = plain(section(html, "Methodology"))
     assert NO_GAP_SENTENCE in body
-    assert "was found to lack" not in body
+    assert "a check of this host reported" not in body and "found to lack" not in body
     assert NO_CHECK_SENTENCE not in body
 
 
@@ -842,7 +842,7 @@ def test_a_run_that_recorded_no_check_does_not_claim_a_pass(unchecked_html):
     body = plain(section(unchecked_html, "Methodology"))
     assert NO_CHECK_SENTENCE in body
     assert NO_GAP_SENTENCE not in body
-    assert "was found to lack" not in body
+    assert "a check of this host reported" not in body and "found to lack" not in body
 
 
 def test_section_7_names_the_gaps_and_repeats_no_descriptor_value(tmp_path, site):
