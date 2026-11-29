@@ -783,7 +783,7 @@ def _appendix_tls_ssh(run: RunState, devices: list[dict]) -> dict:
 
 
 def _main_blocks(run: RunState, run_dir: Path, site: Site | None, devices: list, report: dict,
-                 rows, vctx, kpis: dict) -> dict:
+                 rows, vctx, kpis: dict, scan_gaps: dict | None) -> dict:
     """The main report's (v2, NEXT 168) blocks: which areas were checked, the one ranked fix plan
     (report_plan, the console's own plan.js), the network by area with each device's worst problem
     and why a fragile one was left alone, and the at-a-glance figures. Every one is counted from the
@@ -793,8 +793,9 @@ def _main_blocks(run: RunState, run_dir: Path, site: Site | None, devices: list,
     areas = report_main.areas_of(run, run_dir, devices, rows, vctx)
     plan = report_main.plan_of(run, devices, report.get("findings") or [], rows, vctx, areas)
     network = report_main.network_of(
-        devices, plan, allow, lambda d: fragile_reason(run.auto_fragile, nets, d.get("ips")), run.range)
-    return {"areas": report_main.area_rows(areas), "plan": plan, "network": network,
+        devices, plan, allow, lambda d: fragile_reason(run.auto_fragile, nets, d.get("ips")), run.range,
+        report_main.not_reached(scan_gaps), areas["vulns"]["word"])
+    return {"areas": report_main.area_rows(areas, run.state), "plan": plan, "network": network,
             "glance": report_main.glance_of(kpis, plan, network)}
 
 
@@ -837,7 +838,7 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
         ctx = _context(run, devices, report, diff, wazuh, site, now, notes,
                        _fleet(run_dir, devices, site), vctx,
                        analyst_error, exception_items=items, exception_problems=problems)
-        ctx.update(_main_blocks(run, run_dir, site, devices, report, rows, vctx, ctx["kpis"]))
+        ctx.update(_main_blocks(run, run_dir, site, devices, report, rows, vctx, ctx["kpis"], ctx["scan_gaps"]))
         return ctx
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         # a hand-edited or imported folder: refuse naming the run, as for a corrupt file
@@ -972,6 +973,7 @@ _ENV = Environment(loader=FileSystemLoader(str(TEMPLATES)),
 _ENV.filters["css"] = _css_string
 _ENV.filters["plural"] = plural          # every count in the page agrees its noun through this
 _ENV.filters["client"] = client_text     # the main report's titles and actions (S3: the LAN console's words)
+_ENV.filters["capitalize_first"] = lambda t: (t[:1].upper() + t[1:]) if isinstance(t, str) else t   # not str.capitalize: keeps "SIEM"
 
 
 FONT_URL = re.compile(r"url\(fonts/([A-Za-z0-9_.-]+\.(woff2|ttf))\)")
@@ -1052,7 +1054,7 @@ def render_main(ctx: dict, theme: Theme | None = None) -> str:
     names = {row["id"]: row["name"] for row in ctx["appendix_inventory"]}
     return _ENV.get_template("report-main.html").render(
         ctx, names=names, counts_not_shown=COUNTS_NOT_SHOWN,
-        level_means=report_main.LEVEL_MEANS,
+        finding_means=report_main.finding_means,
         v2_css=v2_css(ctx["meta"], theme),
         theme=theme.name if theme else None,
         theme_logo=_logo_or_none(theme))

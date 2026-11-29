@@ -38,8 +38,8 @@ from app.rundata import run_dir_for
 from app.web_runs import RUN_FILES
 from scanengine import inventory, oui
 from scanengine.area_words import (AREA_FILE, AREA_STAGE, BEING, CHECKED, LIVE, NOT_CHECKED,  # noqa: F401 (re-exported)
-                                   PARTLY, RECORDED, TABLE_STATES, WAITING, _word, area_words,
-                                   coverage_words)
+                                   PARTLY, PLAIN_REASON, RECORDED, TABLE_STATES, WAITING, _FILE_REASONS,
+                                   _STAGE_REASONS, _not_checked_reason, _word, area_words, coverage_words)
 from scanengine.auditlog import audit_files
 from scanengine.engagement import EngagementError, load_engagement
 from scanengine.report import is_plain_file
@@ -768,22 +768,9 @@ LAN_DIFF_CHANGE = ("id", "opened", "closed")
 LAN_DIFF_PORT = ("port", "proto", "product")
 SEEN_BY = ("tcp", "arp", "tcp+arp", "name")         # the engine's own words (scanengine/discover.py:131-132)
 
-# N2: one sentence per state, never the stage's own reason (that names tools, paths, exceptions)
-PLAIN_REASON = {
-    "partial": "Part of the network could not be checked in this step.",
-    "failed": "This step could not finish.",
-    "stopped": "The scan was stopped before this step finished.",
-    "skipped": "This step did not run in this scan.",
-    "not checked": "This step did not run in this scan.",    # any other state that reads "not checked"
-    "missing": "This step's results could not be read.",     # a done step whose file is missing
-    "unreadable": "This step's results could not be read.",  # ... or cannot be parsed
-    "recorded": "From an imported scan file, not a scan this console ran.",
-    "fragile": "Not probed, on purpose: this device is marked fragile.",
-}
+# N2 plain reasons + _not_checked_reason: moved unchanged to scanengine/area_words.py (NEXT 168: the report prints them too)
 # SAFETY NEXT 162: on LAN, while the loopback console marks the run's stop as not confirmed, a step's "was stopped" reads this instead
 UNCONFIRMED_REASON = "This step was still running when the stop was asked, and the scan did not confirm it stopped."
-_STAGE_REASONS = ("partial", "failed", "stopped", "skipped")
-_FILE_REASONS = ("missing", "unreadable")
 
 # B5 client words: moved unchanged to scanengine/client_words.py (NEXT 168 S3: the report prints them too)
 from scanengine.client_words import (_THE, _TOOL_KEYS, _TOOL_SUBS, _TOOL_TABLE, _TOOL_WORDS,  # noqa: E402,F401
@@ -931,20 +918,6 @@ def _copy(value, shape):
         return None
     wanted = dict if isinstance(inner, tuple) and inner[0] == "obj" else list
     return [_copy(v, inner) for v in value if isinstance(v, wanted)]
-
-
-def _not_checked_reason(run_state, state) -> str:
-    """The sentence for an area that reads not (or partly) checked. A run in a state the coverage
-    table does not know (unreadable, failed, ...) gave every area its own state: that one decides.
-    Otherwise the area's: a step still `running` in a run no longer live was stopped; a done step
-    whose file is missing or unreadable could not be read."""
-    if run_state not in TABLE_STATES:
-        return PLAIN_REASON[run_state if run_state in _STAGE_REASONS else "not checked"]
-    if state == "running":
-        return PLAIN_REASON["stopped"]
-    if state in _STAGE_REASONS or state in _FILE_REASONS:
-        return PLAIN_REASON[state]
-    return PLAIN_REASON["not checked"]
 
 
 def _lan_coverage(coverage, run_state, unconfirmed: bool = False) -> dict:

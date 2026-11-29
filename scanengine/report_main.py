@@ -18,10 +18,11 @@ from collections import Counter
 from pathlib import Path
 
 from scanengine import report_plan
-from scanengine.area_words import CHECKED, NOT_CHECKED, PARTLY, RECORDED, area_words
+from scanengine.area_words import CHECKED, NOT_CHECKED, PARTLY, PLAIN_REASON, RECORDED, _not_checked_reason, area_words
 from scanengine.client_words import client_text
 from scanengine.scope import parse_ipv4
 from scanengine.unclassified import device_role
+from scanengine.report_vulns import _device_name
 from scanengine.vulns import UNREADABLE
 
 WORDS = ("No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve")
@@ -33,23 +34,28 @@ AREAS = (("devices", "Finding devices"), ("ports", "Open ports"), ("services", "
          ("smb", "Windows file sharing"), ("web", "Web pages"), ("tls", "Encryption (SSL / TLS)"),
          ("ssh", "Remote sign-in (SSH)"), ("vulns", "Known vulnerabilities"))
 LEVEL_WORD = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "unknown": "No score"}
-WORST_ORDER = ("critical", "high", "medium", "low", "unknown", "nothing", "fragile", "unchecked")
-WORST_WORD = {**LEVEL_WORD, "nothing": "Nothing found", "fragile": "Left alone", "unchecked": "Not checked"}
+WORST_ORDER = ("critical", "high", "medium", "low", "unknown", "nothing", "nothing_partly", "fragile", "unchecked")
+WORST_WORD = {**LEVEL_WORD, "nothing": "Nothing found", "nothing_partly": "Nothing found in what was checked",
+              "fragile": "Left alone", "unchecked": "Not checked"}
 # what a level means for the reader, and what to do: the report's own plain words (new in v2, plan section 9)
 LEVEL_MEANS = {
     "critical": "An attacker who reaches this device could take it over or reach its data. Fix it first.",
     "high": "A serious weakness an attacker could use. Fix it soon.",
     "medium": "A weakness that helps an attacker who is already inside the network. Plan the fix.",
     "low": "A small weakness. Fix it when convenient.",
-    "info": "Worth knowing; nothing here needs fixing on its own.",
+    "info": "Low risk on its own; act on it if it is not meant to be there.",
     "unknown": "The vulnerability lists give it no score yet. Check it with the vendor's advice.",
 }
+# a rule whose level text would misread it (review 9c37341d item 7, the pen: level text + this override until a per-rule
+# `means:` field exists): the SIEM-agent rules are monitoring gaps, and say so in section 6's own words
+SIEM_MEANS = "A device the SIEM does not see cannot raise an alert when it is attacked."
+MEANS_BY_RULE = dict.fromkeys(("tier0-no-agent", "agent-not-reporting", "windows-no-agent"), SIEM_MEANS)
 KEV_MEANS = "Attackers are already using this flaw (it is on CISA's list of known exploited vulnerabilities)."
 SURE_MEANS = "Confirmed: the installed software version is one the flaw affects."
 LIKELY_MEANS = ("Likely, not confirmed: the version the service announces matches the flaw; nothing was tried "
                 "against it, and a vendor fix that keeps the version number would make this match wrong.")
-FRAGILE_MEANS = ("Found and port-listed only, never probed for versions, SMB, web, TLS or SSH, so there is no result "
-                 "for it either way. Its safety rests on the network around it.")
+FRAGILE_MEANS = ("Found and port-listed only, never probed for versions, SMB, web, TLS or SSH: what its open ports "
+                 "show is reported; anything a probe would find is not known.")
 FRAGILE_NO_REASON = "left alone on purpose; the reason was not recorded for this run"
 
 
@@ -102,13 +108,34 @@ def _headline(run_state: str, ran: bool, findings: list, n: int, k: int) -> dict
     return {"lead": "", "hl": first, "rest": second}
 
 
+def finding_means(rule, level) -> str:
+    """What a finding means for the reader: its rule's own line where the level would misread it, else its level's."""
+    return MEANS_BY_RULE.get(rule) or LEVEL_MEANS.get(level, LEVEL_MEANS["unknown"])
+
+
 def _means(it) -> str:
-    out = [LEVEL_MEANS.get(it.level, LEVEL_MEANS["unknown"])]
+    """A fix's plain line: what its level (or rule) means, whether attackers already use the flaw, and how sure the match
+    is: a CVE match says confirmed or likely; a rule finding that rests on a banner (plan.js `sure` false) says likely."""
+    out = [finding_means(it.key[2:] if it.kind == "finding" else None, it.level)]
     if it.kev:
         out.append(KEV_MEANS)
-    if it.kind == "vuln":
+    if it.kind == "vuln" or not it.sure:
         out.append(SURE_MEANS if it.sure else LIKELY_MEANS)
     return " ".join(out)
+
+
+def unchecked_why(run_state: str, vulns_area: dict, stop_words: bool) -> str:
+    """model.js uncheckedWhy: why the vulnerability check has no result, one clause, lower case, no full stop. Its last
+    branch ("ended before ...") is stop wording: page 2 only (the pen, 29 Nov, M6); elsewhere `stop_words` False reads
+    the plain "did not check" instead."""
+    state = (vulns_area or {}).get("state")
+    if state == "missing":
+        return "the check for known vulnerabilities left no result"
+    if run_state == "partial" and state == "failed":
+        return "the check for known vulnerabilities could not finish"
+    if run_state in ("done", "partial", "imported") or not stop_words:
+        return "this scan did not check for known vulnerabilities"
+    return "this scan ended before the check for known vulnerabilities ran"
 
 
 def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict) -> dict:
@@ -127,9 +154,11 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict) -> dict
     line = None
     if steps:
         cum = steps[-1]["cum"]
-        line = (f"The first {len(steps)} {_pl(len(steps), 'fix reaches', 'fixes reach')} {cum} of {everyone} "
-                f"{_pl(everyone, 'device that needs', 'devices that need')} attention")
+        first = "The first fix reaches" if len(steps) == 1 else f"The first {len(steps)} fixes reach"
+        line = f"{first} {cum} of {everyone} {_pl(everyone, 'device that needs', 'devices that need')} attention"
     return {"ran": ran, "items": items, "count": n, "kev": k if ran else None,
+            "unchecked_why": None if ran else unchecked_why(run.state, areas.get("vulns"), True),
+            "unchecked_plain": None if ran else unchecked_why(run.state, areas.get("vulns"), False),
             "reach": {"steps": steps, "all": everyone, "line": line},
             "headline": _headline(run.state, ran, findings, n, k)}
 
@@ -144,10 +173,33 @@ def _worst_by_device(plan: dict) -> dict:
     return worst
 
 
-def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: str | None) -> dict:
+def not_reached(scan_gaps) -> frozenset:
+    """The addresses the run's later checks did not reach (report section 7 "What the scan could not check"): version
+    detection failed on them (no product, so nothing to match), or their port group's confirmation failed (no version,
+    web, TLS, SMB or SSH check). Such a device in no fix reads "not checked", never "nothing found"."""
+    if not isinstance(scan_gaps, dict):
+        return frozenset()
+    out = {h.get("ip") for h in scan_gaps.get("version_hosts") or [] if isinstance(h, dict)}
+    out |= {ip for g in scan_gaps.get("port_groups") or [] if isinstance(g, dict) for ip in g.get("hosts") or []}
+    return frozenset(ip for ip in out if isinstance(ip, str))
+
+
+def _no_fix_word(fragile: bool, ips: list, gaps: frozenset, vulns_word: str) -> str:
+    """A device in no fix: left alone (fragile), not checked (a later check did not reach it, or the vulnerability check
+    did not run), or nothing found (in what was checked, when that check was only partly done)."""
+    if fragile:
+        return "fragile"
+    if any(ip in gaps for ip in ips) or vulns_word not in (CHECKED, PARTLY):
+        return "unchecked"
+    return "nothing" if vulns_word == CHECKED else "nothing_partly"
+
+
+def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: str | None,
+               gaps: frozenset = frozenset(), vulns_word: str = NOT_CHECKED) -> dict:
     """Page 6: each device once, in the first scope range that holds its first address (else "Other addresses"), with
-    its worst problem. A fragile device is "left alone" with its reason; a device in no fix reads "nothing found" only
-    when the vulnerability check ran, else "not checked" (never shown as fine)."""
+    its worst problem: the worst level of the fixes it is in, whether or not it is fragile (a rule can match what its
+    open ports show). A fragile device also carries its reason; one in no fix reads "left alone". Any other device in no
+    fix reads by `_no_fix_word`, never fine where it was not checked."""
     worst = _worst_by_device(plan)
     groups: dict = {}
     order = [str(n) for n in allow] or [run_range or "This run's range"]
@@ -160,13 +212,13 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
         key = net or "Other addresses"
         role = device_role(d)
         roles[role] += 1
-        if d.get("fragile") is True:
-            w = "fragile"
-            why = fragile_why(d) or FRAGILE_NO_REASON
-            fragile.append({"id": d["id"], "name": _name(d), "role": role, "why": why})
-        else:
-            w, why = worst.get(d["id"]) or ("nothing" if plan["ran"] else "unchecked"), None
-        groups.setdefault(key, []).append({"id": d["id"], "ips": ips, "name": _name(d), "role": role,
+        is_fragile = d.get("fragile") is True
+        why = (fragile_why(d) or FRAGILE_NO_REASON) if is_fragile else None
+        w = worst.get(d["id"]) or _no_fix_word(is_fragile, ips, gaps, vulns_word)
+        if is_fragile:
+            fragile.append({"id": d["id"], "name": _device_name(d), "role": role, "why": why, "worst": w,
+                            "worst_word": WORST_WORD[w]})
+        groups.setdefault(key, []).append({"id": d["id"], "ips": ips, "name": _device_name(d), "role": role, "fragile": is_fragile,
                                            "worst": w, "worst_word": WORST_WORD[w], "why": why})
     keys = [k for k in order if k in groups] + [k for k in groups if k not in order]
     out = []
@@ -178,38 +230,35 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
     return {"areas": out, "roles": roles.most_common(), "fragile": fragile, "fragile_means": FRAGILE_MEANS}
 
 
-def _name(d: dict) -> str:
-    n = d.get("names") if isinstance(d.get("names"), dict) else {}
-    tls = n.get("tls") if isinstance(n.get("tls"), list) else []
-    return n.get("netbios") or n.get("rdp") or (tls[0] if tls else "") or d["id"]
-
-
 def glance_of(kpis: dict, plan: dict, network: dict) -> list[dict]:
     """Page 2's figures. A figure the run could not count reads "Not checked", never 0."""
     n_frag = len(network["fragile"])
     return [
         {"key": "devices", "value": kpis["devices"], "label": "Devices found",
-         "means": (f"Every device that answered inside the range you approved; {kpis['unknown_role']} of them could "
+         "means": (f"Every device that answered inside the range this scan was given; {kpis['unknown_role']} of them could "
                    f"not be given a type yet.")},
         {"key": "open", "value": plan["count"], "label": "Open problems",
-         "means": "One line per fix on the next page: a weak setting, or software with known vulnerabilities, "
-                  "on one or more devices."},
+         "means": ("One line per fix on the next page: a weak setting, or software with known vulnerabilities, "
+                   "on one or more devices." if plan["ran"] else
+                   "Findings from the scan's rules only; software flaws were not checked in this scan.")},
         {"key": "kev", "value": plan["kev"] if plan["ran"] else None, "word": None if plan["ran"] else "Not checked",
          "label": "Already used by attackers",
-         "means": ("Fixes for flaws on CISA's list of known exploited vulnerabilities: do these first."
-                   if plan["ran"] else "The check for known vulnerabilities did not run in this scan.")},
+         "means": ("Fixes for flaws on CISA's list of known exploited vulnerabilities; the confirmed ones are at the "
+                   "top of the plan." if plan["ran"] else plan["unchecked_why"][0].upper() + plan["unchecked_why"][1:] + ".")},
         {"key": "internet", "value": None, "word": "Not checked", "label": "Answer from the internet",
          "means": "No outside scan on this console: this scan looked from inside the network only."},
         {"key": "fragile", "value": n_frag, "label": "Left alone on purpose", "means": FRAGILE_MEANS},
     ]
 
 
-def area_rows(areas: dict) -> dict:
-    """Page 2's checked / not checked lists, with the reason in client words."""
+def area_rows(areas: dict, run_state: str) -> dict:
+    """Page 2's checked / not checked lists, each with the LAN console's plain sentence (feedview _lan_coverage), never
+    the stage's raw reason (that names tools, paths, exceptions: it is for the analyst)."""
     out = {"checked": [], "partly": [], "recorded": [], "not_checked": []}
     for key, label in AREAS:
-        a = areas.get(key) or {"word": NOT_CHECKED, "reason": None}
-        why = client_text(a.get("reason")) if a.get("reason") else None
+        a = areas.get(key) or {"word": NOT_CHECKED, "reason": None, "state": None}
+        why = (None if a["word"] == CHECKED else PLAIN_REASON["recorded"] if a["word"] == RECORDED
+               else _not_checked_reason(run_state, a.get("state")))
         row = {"key": key, "label": label, "word": a["word"], "why": why}
         out[{CHECKED: "checked", PARTLY: "partly", RECORDED: "recorded"}.get(a["word"], "not_checked")].append(row)
     return out

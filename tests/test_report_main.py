@@ -124,5 +124,222 @@ def test_the_partial_run_sentence_is_v1s_word_for_word(tmp_path, site):
         "discover": {"state": "failed", "reason": "boom"}}), site, NOW)
     page = render_main(ctx)
     assert ctx["meta"]["failed_stages"] == ["discover"]
-    assert ("— these\n    stages failed, so what they would have looked at was never looked at, and everything in this\n"
-            "    report is what the rest of the run saw.") in page
+    sentence = ("— these\n    stages failed, so what they would have looked at was never looked at, and everything in this\n"
+                "    report is what the rest of the run saw.")
+    assert page.count(sentence) == 2                                       # the cover and page 8 (method)
+    assert sentence in _section(page, "cover") and sentence in _section(page, "method")
+
+
+# --- review 9c37341d items 1, 2, 10: a run whose vulnerability step ran, with the values pinned ---------------------------
+
+import json  # noqa: E402
+from datetime import datetime, timezone  # noqa: E402
+
+import ui_fixture  # noqa: E402
+
+UI_NOW = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)
+FULL_WORST = {"192.0.2.20": "critical", "192.0.2.10": "high", "192.0.2.110": "medium", "192.0.2.21": "low",
+              "192.0.2.1": "nothing", "192.0.2.200": "fragile"}
+
+
+def _edit(run_dir, name, fn):
+    data = json.loads((run_dir / name).read_text())
+    fn(data)
+    (run_dir / name).write_text(json.dumps(data))
+
+
+def _full(tmp_path, *edits):
+    run_dir, site = ui_fixture.plant(tmp_path, "full")
+    for name, fn in edits:
+        _edit(run_dir, name, fn)
+    return build_context(run_dir, site, UI_NOW)
+
+
+def _worst(ctx):
+    return {d["id"]: d["worst"] for a in ctx["network"]["areas"] for d in a["devices"]}
+
+
+def test_a_full_run_reads_each_devices_worst_problem(tmp_path):
+    ctx = _full(tmp_path)
+    assert ctx["plan"]["ran"] and _worst(ctx) == FULL_WORST
+    page = render_main(ctx)
+    assert '<td><span class="n">Nothing found</span></td>' in _section(page, "network")
+
+
+def test_a_device_a_later_check_did_not_reach_reads_not_checked_never_nothing_found(tmp_path):
+    """Item 2: version detection failed on 192.0.2.1 (no product, nothing to match): not checked, not "nothing found"."""
+    def failed(run):
+        run["stages"]["versions"]["counts"] = {**(run["stages"]["versions"].get("counts") or {}),
+                                               "failed": [{"ip": "192.0.2.1", "reason": "timed out"}]}
+    ctx = _full(tmp_path, ("run.json", failed))
+    assert _worst(ctx) == {**FULL_WORST, "192.0.2.1": "unchecked"}
+
+
+def test_a_device_in_a_failed_port_group_reads_not_checked(tmp_path):
+    def failed(run):
+        run["stages"]["ports"]["counts"] = {**(run["stages"]["ports"].get("counts") or {}),
+                                            "failed_groups": [{"group": 1, "hosts": ["192.0.2.1"], "reason": "rc 1"}]}
+    ctx = _full(tmp_path, ("run.json", failed))
+    assert _worst(ctx)["192.0.2.1"] == "unchecked"
+
+
+def test_a_partly_checked_vulnerability_step_says_nothing_found_in_what_was_checked(tmp_path):
+    def partial(run):
+        run["stages"]["vulns"]["state"] = "partial"
+    ctx = _full(tmp_path, ("run.json", partial))
+    assert _worst(ctx)["192.0.2.1"] == "nothing_partly"
+    assert "Nothing found in what was checked" in _section(render_main(ctx), "network")
+
+
+def test_a_fragile_device_with_a_finding_reads_that_level_and_why_it_was_left_alone(tmp_path):
+    """Item 1: a rule can match a fragile device (camera-on-lan, printer-on-lan, the agent rules): its level shows, with the
+    fragile mark and the reason beside it, and the page never says there is no result for it."""
+    def finding(data):
+        data["findings"].append({"rule": "camera-on-lan", "severity": "medium", "title": "Camera on the office LAN",
+                                 "action": "Move cameras to their own network.", "devices": [{"id": "192.0.2.200"}]})
+    ctx = _full(tmp_path, ("findings.json", finding))
+    assert _worst(ctx)["192.0.2.200"] == "medium"
+    row = next(d for a in ctx["network"]["areas"] for d in a["devices"] if d["id"] == "192.0.2.200")
+    assert row["fragile"] and row["why"] == "listed fragile by this site (scope.fragile)"
+    body = _section(render_main(ctx), "network")
+    cell = re.search(r'<td class="mono">192\.0\.2\.200</td><td>[^<]*</td><td>(.*?)</td></tr>', body, re.S).group(1)
+    assert "Medium" in cell and "Not probed, on purpose" in cell and "listed fragile by this site" in cell
+    assert "no result" not in body                         # nowhere on the page: the lede neither (round 2)
+
+
+def test_each_fix_carries_its_confirmed_likely_and_known_exploited_words(tmp_path):
+    items = {i["key"]: i for i in _full(tmp_path)["plan"]["items"]}
+    old = items["v:OpenSSH 8.9p1 Ubuntu 3ubuntu0.1"]
+    assert old["means"] == f'{report_main.LEVEL_MEANS["critical"]} {report_main.SURE_MEANS}'
+    kev = items["v:nginx 1.18.0"]
+    assert kev["means"] == f'{report_main.LEVEL_MEANS["high"]} {report_main.KEV_MEANS} {report_main.LIKELY_MEANS}'
+
+
+def test_a_full_runs_headline_reach_and_figures(tmp_path):
+    ctx = _full(tmp_path)
+    assert ctx["plan"]["headline"] == {"lead": "", "hl": "Five fixes from this scan.",
+                                       "rest": " One is for a flaw attackers already use."}
+    assert ctx["plan"]["reach"]["line"] == "The first 5 fixes reach 4 of 4 devices that need attention"
+    assert [(g["key"], g["value"]) for g in ctx["glance"]] == [("devices", 6), ("open", 5), ("kev", 1), ("internet", None),
+                                                               ("fragile", 1)]
+    cover = _section(render_main(ctx), "cover")
+    assert '<b class="c">1</b><span>already used by attackers</span>' in cover
+
+
+def test_the_standard_runs_devices_pinned(ctx):
+    """The standard run (no vulnerability step): CAM01 is fragile and in the SIEM-agent fix, so it reads High with its
+    reason; nothing reads "nothing found" because the vulnerability check did not run."""
+    worst = _worst(ctx)
+    assert worst == {"192.0.2.5": "critical", "192.0.2.9": "high", "192.0.2.7": "high"}
+
+
+# --- review 9c37341d item 12: every v1 element that carries a fact is back (the pen, 29 Nov) ------------------------------
+
+def test_page_5_keeps_v1s_five_tiles_and_three_cards(tmp_path):
+    ctx = _full(tmp_path)
+    body = _section(render_main(ctx), "cves")
+    for label in ("<b>Checked</b>", "<b>Confirmed</b>", "<b>Likely</b>", "<b>Possible</b>", "<b>Ruled out</b>"):
+        assert label in body
+    assert f'<div class="big">{ctx["vulns"]["checked"]}</div><p class="note"><b>Checked</b></p>' in body
+    for card in ("Worst device", "Most-affected product", "Worst CVE"):
+        assert f'<h3 style="margin-top:0">{card}</h3>' in body
+    assert ctx["vulns"]["cards"]["worst_cve"]["cve"] in body
+
+
+def test_page_7_lists_the_active_agents_only_where_a_siem_is_configured(tmp_path, ctx):
+    body = _section(render_main(ctx), "changes")
+    assert ctx["coverage"]["with_agent"] and "<h3>Active agent</h3>" in body
+    for a in ctx["coverage"]["with_agent"]:
+        assert f'<td class="mono">{a["id"]}</td>' in body
+    none_root = tmp_path / "no-siem"
+    make_site(none_root, name="none-site", siem={"type": "none"})
+    none = build_ctx(tmp_path / "run-none", load_site("none-site", root=none_root))
+    body = _section(render_main(none), "changes")
+    assert "Active agent" not in body and "<table" not in body and "No SIEM is configured for this site." in body
+
+
+def test_a_device_less_agent_finding_keeps_v1s_table(tmp_path, site):
+    agent = {"id": "007", "name": "old-laptop", "ip": "192.0.2.77", "status": "disconnected", "last_seen": "2026-11-01",
+             "age_days": 11, "scope": "in"}
+    ctx = build_ctx(tmp_path, site, over={"findings.json": {"findings": [dict(F_AGENT, devices=[], agents=[agent])],
+                                                            "rule_errors": []}})
+    body = _section(render_main(ctx), "findings")
+    assert "1 registered agent, not reporting, whose last address did not answer this scan:" in body
+    seen = ctx["findings"][0]["agents"][0]["last_seen"]                  # the context's stamp (v1's), not the raw field
+    assert (f'<tr><td>old-laptop</td><td class="mono">192.0.2.77</td><td>disconnected</td><td>{seen}</td>'
+            '<td>11 days</td><td>in scope</td></tr>') in body
+
+
+# --- plan section 7 S6 (review 9c37341d item 9): a copy of test_i_a's client-words guard over the main report's files ------
+
+ENGINE = Path(__file__).resolve().parents[1] / "scanengine"
+GUARDED = ("templates/report-main.html", "templates/report-parts.html", "templates/report-v2.css", "report_main.py",
+           "area_words.py")
+# (file, a substring of the exact line, why); every other line of a guarded file is free of the three phrases
+REPORT_PHRASE_EXEMPT = (
+    ("report_main.py", 'STOP_NOTE = {"stopped": "The scan was stopped before it finished.',
+     "feed.js's note of a run that really was stopped: Home's headline (plan section 9), gated on run state"),
+    ("report_main.py", 'branch ("ended before ...") is stop wording', "unchecked_why's docstring"),
+    ("report_main.py", 'return "this scan ended before the check for known vulnerabilities ran"',
+     "model.js uncheckedWhy's last branch: page 2 only (the pen, 29 Nov); stop_words=False everywhere else"),
+    ("area_words.py", '"stopped": "The scan was stopped before this step finished."',
+     "the LAN console's PLAIN_REASON (moved unchanged): page 2's area reason, said only for a stopped step"),
+)
+
+
+def test_s6_no_main_report_file_says_the_scan_stopped_or_ended_before_unless_exempt():
+    for rel in GUARDED:
+        for no, line in enumerate((ENGINE / rel).read_text().splitlines(), 1):
+            if re.search(r"stopped before|ended before|did not finish", line, re.I):
+                name = rel.rsplit("/", 1)[-1]
+                assert any(name == r and sub in line for r, sub, _why in REPORT_PHRASE_EXEMPT), (rel, no, line.strip()[:120])
+
+
+def test_a_stopped_runs_cover_says_only_homes_stop_note(tmp_path, site):
+    """M6 (the pen, 29 Nov): the cover keeps today's words; the stop clause of uncheckedWhy and the stopped-step reason
+    print on page 2 only."""
+    ctx = build_context(plant(tmp_path, state="stopped", stages={"vulns": {"state": "stopped"}}), site, NOW)
+    page = render_main(ctx)
+    cover = _section(page, "cover")
+    assert "ended before" not in cover and "before this step finished" not in cover
+    assert "This scan ended before the check for known vulnerabilities ran." in _section(page, "glance")
+    assert "ended before" not in _section(page, "fix-first")
+
+
+# --- review 9c37341d item 10: the branches the first round left untested -----------------------------------------------
+
+@pytest.mark.parametrize("state,ran,findings,n,k,want", [
+    ("stopped", True, [1], 3, 0, {"lead": "The scan was ", "hl": "stopped before it finished.", "rest": ""}),
+    ("done", False, [], 0, 0, {"lead": "This scan did not check for problems.", "hl": "", "rest": ""}),
+    ("done", True, [], 0, 0, {"lead": "Nothing to fix was found.", "hl": "", "rest": ""}),
+    ("partial", True, [], 0, 0, {"lead": "Nothing to fix was found in what was checked.", "hl": "", "rest": ""}),
+    ("done", True, [1], 1, 1, {"lead": "", "hl": "One fix from this scan.", "rest": " It is for a flaw attackers already use."}),
+    ("done", True, [1], 2, 2, {"lead": "", "hl": "Two fixes from this scan.", "rest": " Both are for flaws attackers already use."}),
+    ("done", True, [1], 3, 1, {"lead": "", "hl": "Three fixes from this scan.", "rest": " One is for a flaw attackers already use."}),
+    ("done", True, [1], 13, 0, {"lead": "", "hl": "13 fixes from this scan.", "rest": ""}),
+])
+def test_the_headline_is_homes(state, ran, findings, n, k, want):
+    assert report_main._headline(state, ran, findings, n, k) == want
+
+
+def test_one_fix_reads_the_first_fix_reaches(tmp_path, site):
+    ctx = build_ctx(tmp_path, site, over={"findings.json": {"findings": [F_AGENT], "rule_errors": []}})
+    assert ctx["plan"]["count"] == 1
+    assert ctx["plan"]["reach"]["line"].startswith("The first fix reaches ")
+
+
+def test_page_2_reads_a_missing_vulnerability_file_in_the_consoles_words(tmp_path):
+    run_dir, site = ui_fixture.plant(tmp_path, "full")
+    (run_dir / "vulns.json").unlink()
+    ctx = build_context(run_dir, site, UI_NOW)
+    row = next(a for a in ctx["areas"]["not_checked"] if a["key"] == "vulns")
+    assert row["why"] == "This step's results could not be read."
+    assert not ctx["plan"]["ran"] and ctx["plan"]["unchecked_why"] == "the check for known vulnerabilities left no result"
+    glance = _section(render_main(ctx), "glance")
+    assert "Known vulnerabilities <span class=\"mut\">This step&#39;s results could not be read.</span>" in glance
+
+
+def test_a_device_outside_every_allow_range_is_under_other_addresses(ctx):
+    """The standard site allows 192.0.2.0/29: ADMIN (192.0.2.9) is outside it, so it is listed apart, never dropped."""
+    areas = {a["range"]: [d["id"] for d in a["devices"]] for a in ctx["network"]["areas"]}
+    assert areas == {"192.0.2.0/29": ["192.0.2.5", "192.0.2.7"], "Other addresses": ["192.0.2.9"]}

@@ -35,11 +35,28 @@ _TOOL_WORDS = tuple((re.compile(p if i == 0 else f"{_THE}(?:{p})", re.IGNORECASE
 assert len(_TOOL_KEYS) == len(_TOOL_WORDS)
 
 
+# A determiner just before the tool name takes the place of the replacement's "the": "No Wazuh agent" reads "No SIEM agent",
+# not "No the SIEM agent" (the pen, 29 Nov). "a"/"an" are left out: dropping "the" there would need the article changed
+# too ("an nxc call"). Only the few characters before the match are looked at, so client_text stays linear.
+_DETERMINER = re.compile(r"(?:^|[^A-Za-z0-9_])(?:no|any|each|every|this|that|its|their|your|our) $", re.IGNORECASE | re.ASCII)
+_DET_SPAN = 7                                   # " every " / " their ": the longest determiner, its space and one before
+
+
+def _after_determiner(text: str, at: int) -> bool:
+    start = max(0, at - _DET_SPAN)
+    return bool(_DETERMINER.search((" " if start == 0 else "") + text[start:at]))
+
+
 def _keep_the(words: str):
-    """The replacement, with a consumed "the " given back as it was written ("The scan ...")."""
+    """The replacement, with a consumed "the " given back as it was written ("The scan ..."), and without its own "the"
+    after a determiner ("No SIEM agent")."""
     def sub(m: re.Match) -> str:
         lead = m.groupdict().get("lead")
-        return words if lead is None else lead + words[3:]       # every such replacement starts "the "
+        if lead is not None:
+            return lead + words[3:]                              # every such replacement starts "the "
+        if words.startswith("the ") and _after_determiner(m.string, m.start()):
+            return words[4:]
+        return words
     return sub
 
 

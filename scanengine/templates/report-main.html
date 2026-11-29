@@ -31,6 +31,8 @@
 {%- endmacro %}
 {% set by_level = {"critical": 0, "high": 0, "medium": 0, "low": 0} %}
 {% for it in plan["items"] %}{% if it.level in by_level %}{% set _ = by_level.update({it.level: by_level[it.level] + 1}) %}{% endif %}{% endfor %}
+{% set no_score = plan.count - (by_level.values() | sum) %}
+{% macro no_score_line() %}{% if no_score %}<p class="note">and {{ no_score }} with no score yet (a known vulnerability not yet given a CVSS score)</p>{% endif %}{% endmacro %}
 {% set glance_by = {} %}{% for g in glance %}{% set _ = glance_by.update({g.key: g}) %}{% endfor %}
 
 {# ---------------------------------------------------------------- page 1: cover #}
@@ -58,7 +60,7 @@
 {% endif %}
 <div class="stats">
 <div><b>{{ kpis.devices }}</b><span>devices found</span></div>
-<div><b>{{ plan.count }}</b><span>open problems</span></div>
+<div><b>{{ plan.count }}</b><span>open problems{% if not plan.ran %}, from the scan's rules only{% endif %}</span></div>
 <div><b class="{% if glance_by.kev.value is none %}word{% elif plan.kev %}c{% endif %}">{{ figure(glance_by.kev) }}</b><span>already used by attackers</span></div>
 <div><b class="mut{% if glance_by.internet.value is none %} word{% endif %}">{{ figure(glance_by.internet) }}</b><span>answer from the internet</span></div>
 </div></div>
@@ -66,7 +68,7 @@
 <li><b>1</b>At a glance</li><li><b>2</b>Fix first</li><li><b>3</b>Findings</li><li><b>4</b>Known vulnerabilities</li>
 <li><b>5</b>Your network</li><li><b>6</b>Changes and monitoring</li><li><b>7</b>Method, scope and limits</li>
 <li><b>A–I</b>Technical annex (annex.pdf)</li></ul></div>
-<div class="sevbox"><small>{{ plan.count | plural("open problem") }}, by level</small>{{ parts.sevbar(by_level) }}
+<div class="sevbox"><small>{{ plan.count | plural("open problem") }}, by level</small>{{ parts.sevbar(by_level) }}{{ no_score_line() }}
 <p class="note">Every figure is counted from run {{ meta.run_id }}.</p></div></div>
 </section>
 
@@ -77,16 +79,16 @@
 <div class="grid2" style="margin-top:5mm"><div><h3 style="margin-top:0">The numbers</h3><div class="nums">
 {% for g in glance %}<div class="r" data-figure="{{ g.key }}"><div><b>{{ g.label }}</b><small>{{ g.means }}</small></div><div class="v{% if g.value is none %} word{% endif %}">{{ figure(g) }}</div></div>
 {% endfor %}</div>
-<h3>Open problems by level</h3>{{ parts.sevbar(by_level) }}
+<h3>Open problems by level</h3>{{ parts.sevbar(by_level) }}{{ no_score_line() }}
 <p class="note">Each open problem is one fix: one weak setting, or one piece of software with known vulnerabilities, on the devices it names.</p></div>
 <div><div class="side"><h3 style="margin-top:0">The score</h3><div class="big" style="color:var(--mut);font-size:21pt">Not measured yet</div>
 <p class="note" style="color:var(--ink2)">The network score needs a few repeated scans to be fair, so this report does not grade the network yet. It ranks the work by level and by known exploitation instead.</p></div>
 <h3 style="margin-top:4mm">What this scan checked</h3>
 {% if areas.checked %}<ul class="chk">{% for a in areas.checked %}<li>{{ a.label }}</li>{% endfor %}</ul>{% else %}<p class="note">No area was checked to the end.</p>{% endif %}
-{% if areas.partly %}<h3>Partly checked</h3><ul class="chk no">{% for a in areas.partly %}<li>{{ a.label }}{% if a.why %}: {{ a.why }}{% endif %}</li>{% endfor %}</ul>{% endif %}
-{% if areas.recorded %}<h3>Recorded by an import</h3><ul class="chk no">{% for a in areas.recorded %}<li>{{ a.label }}</li>{% endfor %}</ul>{% endif %}
+{% if areas.partly %}<h3>Partly checked</h3><ul class="chk no">{% for a in areas.partly %}<li>{{ a.label }}{% if a.why %} <span class="mut">{{ a.why }}</span>{% endif %}</li>{% endfor %}</ul>{% endif %}
+{% if areas.recorded %}<h3>Recorded by an import</h3><ul class="chk no">{% for a in areas.recorded %}<li>{{ a.label }} <span class="mut">{{ a.why }}</span></li>{% endfor %}</ul>{% endif %}
 <h3>What it did not check</h3><ul class="chk no">
-{% for a in areas.not_checked %}<li>{{ a.label }}: not checked{% if a.why %} ({{ a.why }}){% endif %}</li>{% endfor %}
+{% for a in areas.not_checked %}<li>{{ a.label }} <span class="mut">{{ a.why }}</span></li>{% endfor %}
 <li>Inside the devices (patch level, antivirus): needs a logged-in scan, not set up</li>
 {% if network.fragile %}<li>{{ network.fragile | length | plural("fragile device") }}: left alone on purpose</li>{% endif %}
 </ul></div></div>
@@ -97,19 +99,19 @@
 {# ---------------------------------------------------------------- page 3: fix first #}
 <section class="page" id="fix-first">
 <div class="kick"><span class="tab">2</span>Fix first</div>
-<h1>Start at the top{% if plan.kev %}: <span class="hl">{{ plan.kev | plural("fix is", "fixes are") }} for flaws attackers already use</span>{% endif %}.</h1>
+<h1>Start at the top{% if plan.kev %}: <span class="hl">{% if plan.kev == 1 %}one fix is for a flaw{% else %}{{ plan.kev }} fixes are for flaws{% endif %} attackers already use</span>{% endif %}.</h1>
 <p class="lede">One ranked plan: confirmed problems first, known-exploited ones at the top, with what to do and how many devices each fix reaches.</p>
 <div style="display:grid;grid-template-columns:1fr 52mm;gap:7mm;margin-top:5mm"><div style="border-top:1px solid var(--rule)">
 {% for it in plan["items"] %}<div class="fix" data-key="{{ it.key }}"><div class="no">{{ loop.index }}</div>
 <div><div class="t">{{ it.title }}</div><div class="w">{{ it.means }}</div><div class="w"><b>What to do:</b> {{ it.text }}</div>
 <div class="tags">{{ parts.sev(it.level, it.level_word) }}{% if it.kev %}{{ parts.pill("kev") }}{% endif %}<span class="mut">{{ it.devices | length | plural("device") }}{% if it.cves %} · {{ it.cves | plural("CVE") }}{% endif %}:</span> <span class="mono mut">{{ it.devices[:6] | join(", ") }}{% if it.devices | length > 6 %} and {{ it.devices | length - 6 }} more{% endif %}</span></div></div></div>
 {% else %}
-<p class="empty">{% if plan.ran %}Nothing to fix was found. That is not a promise the network is safe: the scan cannot see inside devices.{% else %}Nothing could be ranked: the check for known vulnerabilities did not run in this scan. That is not the same as nothing found.{% endif %}</p>
+<p class="empty">{% if plan.ran %}Nothing to fix was found. That is not a promise the network is safe: the scan cannot see inside devices.{% else %}Nothing could be ranked: {{ plan.unchecked_plain }}. That is not the same as nothing found.{% endif %}</p>
 {% endfor %}</div>
-<div class="side"><h3 style="margin-top:0">Why {{ "this one" if plan.count == 1 else "these" }}</h3>
+<div class="side" style="align-self:start">{# never stretched down a second page of fixes #}<h3 style="margin-top:0">Why {{ "this one" if plan.count == 1 else "these" }}</h3>
 {% if plan.reach.steps %}<div class="big">{{ plan.reach.steps[-1].cum }}</div><p class="note" style="color:var(--ink2)">{{ plan.reach.line }}.</p>{% endif %}
-{% if not plan.ran %}<p class="note" style="color:var(--ink2)">The check for known vulnerabilities did not run, so only findings are ranked here. Devices that were not checked are not shown as fine.</p>{% endif %}
-<p class="note" style="color:var(--ink2)">"Likely" means the version a service announces matches the flaw; nothing was tried against it. Every fix is listed in full, device by device, in the annex.</p></div></div>
+{% if not plan.ran %}<p class="note" style="color:var(--ink2)">{{ plan.unchecked_plain | capitalize_first }}, so only the rules' findings are ranked here. Devices that were not checked are not shown as fine.</p>{% endif %}
+<p class="note" style="color:var(--ink2)">"Likely" means the version a service announces matches the flaw; nothing was tried against it. Every finding is listed in full on the Findings page; every vulnerability match, host by host, is in the annex.</p></div></div>
 </section>
 
 {# ---------------------------------------------------------------- page 4: findings (v1 section 2, moved) #}
@@ -125,14 +127,24 @@ accepted for a date; an accepted finding is still listed.</p>
 {% if findings %}
 <table style="margin-top:4mm"><thead><tr><th>Problem</th><th>Level</th><th>Where</th><th>What to do</th></tr></thead><tbody>
 {% for f in findings %}
-<tr class="finding f-{{ f.severity }}"><td style="width:38%"><b class="ftitle">{{ f.title | client }}</b><br><span class="ink2">{{ level_means.get(f.severity, level_means.unknown) }}</span><br><span class="mono mut rule">{{ f.rule }}</span></td>
+<tr class="finding f-{{ f.severity }}"><td style="width:38%"><b class="ftitle">{{ f.title | client }}</b><br><span class="ink2">{{ finding_means(f.rule, f.severity) }}</span><br><span class="mono mut rule">{{ f.rule }}</span></td>
 <td>{{ parts.sev(f.severity) }}</td>
-<td>{% if not f.devices and f.agents is defined %}{{ f.agents | length | plural("registered agent") }}, not reporting, whose last address did not answer this scan{% if f.ignored_older_than_days is defined and f.ignored_older_than_days.agents %} ({{ f.ignored_older_than_days.agents }} more silent for over {{ f.ignored_older_than_days.days | plural("day") }} left out, see Appendix F){% endif %}: {% for a in f.agents %}{{ a.name or a.id or "unknown" }} ({{ a.ip or "unknown" }}){% if not loop.last %}, {% endif %}{% endfor %}
+<td>{% if not f.devices and f.agents is defined %}{{ f.agents | length | plural("registered agent") }}, not reporting, whose last address did not answer this scan{% if f.ignored_older_than_days is defined and f.ignored_older_than_days.agents %} ({{ f.ignored_older_than_days.agents }} more silent for over {{ f.ignored_older_than_days.days | plural("day") }} left out, see Appendix F){% endif %}: listed under this table.
 {%- else %}Affects {% for d in f.devices %}{{ d.name }} (<span class="mono">{{ d.ips | join(", ") }}</span>){% if d.unconfirmed_ports %} (on a port not confirmed by the port check: {{ d.unconfirmed_ports | join(", ") }}){% endif %}{% if d.accepted %} (accepted until {{ d.accepted.until }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.{% endif %}</td>
 <td class="ink2" style="width:28%">Action: {{ f.action | client }}
 {% if f.accepted %}<p class="note">{{ "Accepted risk" if f.accepted.decision == "accepted-risk" else "Marked false positive" }} by {{ f.accepted.approver }} — {{ f.accepted.reason }}.</p>{% endif %}
 {% if f.classified_with is defined and f.classified_with.scope_changed_since_approval %}<p class="note">Scope files changed since this run was approved; classification uses the current files.</p>{% endif %}</td></tr>
 {% endfor %}</tbody></table>
+{% for f in findings if not f.devices and f.agents is defined %}
+<h3>{{ f.title | client }}</h3>
+<p class="quiet">{{ f.agents | length | plural("registered agent") }}, not reporting, whose last address did not answer this scan{% if f.ignored_older_than_days is defined and f.ignored_older_than_days.agents %} ({{ f.ignored_older_than_days.agents }} more silent for over {{ f.ignored_older_than_days.days | plural("day") }} left out, see Appendix F){% endif %}:</p>
+<table>
+<thead><tr><th>Agent</th><th>Last address</th><th>Status</th><th>Last keepalive</th><th>Silent for</th><th>Scope</th></tr></thead>
+<tbody>
+{% for a in f.agents %}<tr><td>{{ a.name or a.id or "unknown" }}</td><td class="mono">{{ a.ip or "unknown" }}</td><td>{{ a.status or "unknown" }}</td><td>{{ a.last_seen }}</td><td>{% if a.age_days is none %}unknown{% else %}{{ a.age_days | plural("day") }}{% endif %}</td><td>{{ {"in": "in scope", "out": "outside scope"}.get(a.scope, "address unknown") }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% endfor %}
 {% else %}
 <p class="empty">Nothing was found: no rule matched anything in this run.</p>
 {% endif %}
@@ -156,7 +168,7 @@ annotated is unknown:</p>
 {# ---------------------------------------------------------------- page 5: known vulnerabilities (v1 2b's head, moved) #}
 <section class="page" id="cves">
 {% if vulns %}
-{{ parts.head(4, "Known vulnerabilities", "Software versions matched against the known-vulnerability lists.", "A match is confirmed when the installed version is affected; likely when only the version a service announces is affected. A match is not a test: nothing was tried against any device.") }}
+{{ parts.head(4, "Known vulnerabilities", "Software versions matched against the known-vulnerability lists.", "A match is confirmed when the installed version is affected; likely when only the version a service announces is affected. A match is not a test: nothing was tried against a device to confirm a match.") }}
 {% if vulns.unreadable %}
 <p class="note">CVE results unreadable: {{ vulns.note }}.</p>
 {% elif vulns.status != "done" %}
@@ -164,15 +176,29 @@ annotated is unknown:</p>
 {% else %}
 <p class="quiet">CVEs matched from the local vulnerability knowledge base against each service's product, version and CPE. Confidence says how: <b>banner (not confirmed)</b> is a match on the version a service announces, which a distro may have patched without changing it; <b>distro</b> is a match on the exact Ubuntu package version; <b>no fix released</b> means the package is affected and its distro has not shipped a fix yet; <b>distro-patched, unverified</b> is a distro-named banner whose package version could not be checked (the distro has most likely patched it): those are listed in Appendix H, not in these tables. <b>CVSS unknown</b> means the CVE has no CVSS score yet.{% if vulns.unverified %} {{ vulns.unverified }} unverified, see Appendix H.{% endif %}</p>
 {% if vulns.tiers %}
-<div class="grid3" style="margin-top:6mm">
-<div><div class="big">{{ vulns.tiers.confirmed.count }}</div><p class="note">Confirmed: the installed version is affected</p></div>
-<div><div class="big h">{{ vulns.tiers.likely.count }}</div><p class="note">Likely: the version a service shows is affected; nothing was tried against them</p></div>
-<div><div class="big mut">{% if vulns.ruled_out_recorded %}{{ vulns.tiers.ruled_out.count }}{% else %}–{% endif %}</div><p class="note">Ruled out{% if not vulns.ruled_out_recorded %}: not recorded (older run){% endif %}</p></div>
+{# v1's five tiles, every one a count (review 9c37341d item 12): Checked is the four tiers added; under each, its own
+   count by severity (v1's strip, as words). A run whose vulns.json holds no ruled_out key says "not recorded", never 0. #}
+{% macro bands(by) %}{% set shown = [] %}{% for b in ("critical", "high", "medium", "low", "unknown") %}{% if by[b] %}{% set _ = shown.append(by[b] ~ " " ~ ("no score" if b == "unknown" else b)) %}{% endif %}{% endfor %}{% if shown %}<p class="note">{{ shown | join(" · ") }}</p>{% endif %}{% endmacro %}
+{% set checked_bands = {"critical": 0, "high": 0, "medium": 0, "low": 0, "unknown": 0} %}
+{% for name in ("confirmed", "likely", "possible", "ruled_out") %}{% for b, n in vulns.tiers[name].by_severity.items() %}{% if b in checked_bands %}{% set _ = checked_bands.update({b: checked_bands[b] + n}) %}{% endif %}{% endfor %}{% endfor %}
+<div class="tiles5" style="margin-top:6mm">
+<div><div class="big">{{ vulns.checked }}</div><p class="note"><b>Checked</b></p>{{ bands(checked_bands) }}</div>
+<div><div class="big">{{ vulns.tiers.confirmed.count }}</div><p class="note"><b>Confirmed</b>: the installed version is affected</p>{{ bands(vulns.tiers.confirmed.by_severity) }}</div>
+<div><div class="big h">{{ vulns.tiers.likely.count }}</div><p class="note"><b>Likely</b>: the version a service shows is affected; nothing was tried against them</p>{{ bands(vulns.tiers.likely.by_severity) }}</div>
+<div><div class="big mut">{{ vulns.tiers.possible.count }}</div><p class="note"><b>Possible</b></p>{{ bands(vulns.tiers.possible.by_severity) }}</div>
+<div><div class="big mut">{% if vulns.ruled_out_recorded %}{{ vulns.tiers.ruled_out.count }}{% else %}–{% endif %}</div><p class="note"><b>Ruled out</b>{% if not vulns.ruled_out_recorded %}: not recorded (older run){% endif %}</p>{% if vulns.ruled_out_recorded %}{{ bands(vulns.tiers.ruled_out.by_severity) }}{% endif %}</div>
 </div>
 <p class="quiet">Possible: the advertised upstream version is affected and the distribution has most likely patched it; a credentialed check confirms. Ruled out: other scanners report these; the distribution's own security data shows this build is fixed.</p>
 {% endif %}
 {% if vulns.shown %}
-<h2>Start with the ones attackers already use</h2>
+{# v1's three cards, word for word (review 9c37341d item 12) #}
+{% set c = vulns.cards %}
+<div class="grid3" style="margin-top:5mm">
+<div class="side"><h3 style="margin-top:0">Worst device</h3><p><b>{{ c.worst_device.name }}</b>{% if c.worst_device.name != c.worst_device.id %} (<span class="mono">{{ c.worst_device.id }}</span>){% endif %}</p><p class="note">{{ c.worst_device.count | plural("CVE") }}, summed CVSS {{ c.worst_device.cvss_sum }}</p></div>
+<div class="side"><h3 style="margin-top:0">Most-affected product</h3><p class="mono"><b>{{ c.top_product.product }}</b></p><p class="note">{{ c.top_product.devices | plural("device") }}, {{ c.top_product.cves | plural("CVE") }}</p></div>
+<div class="side"><h3 style="margin-top:0">Worst CVE</h3><p class="mono"><b>{{ c.worst_cve.cve }}</b></p><p class="note">{{ "CVSS %s"|format(c.worst_cve.cvss) if c.worst_cve.cvss is not none else "CVSS unknown" }} · EPSS {{ "%.2f"|format(c.worst_cve.epss) if c.worst_cve.epss is not none else "n/a" }} · {{ "known exploited (KEV)" if c.worst_cve.kev else "not in KEV" }} · {{ c.worst_cve.confidence | join("; ") }}</p></div>
+</div>
+<h2>{% if vulns.by_cve.rows | selectattr("kev") | list %}Start with the ones attackers already use{% else %}The worst matches{% endif %}</h2>
 <table><thead><tr><th>CVE</th><th>Product</th><th>CVSS</th><th>Known exploited</th><th class="num">Devices</th><th>Confidence</th></tr></thead><tbody>
 {% set cve_rows = (vulns.by_cve.rows | selectattr("kev") | list) + (vulns.by_cve.rows | rejectattr("kev") | list) %}
 {% for r in cve_rows[:8] %}<tr><td class="mono">{{ r.cve }}</td><td>{{ r.products | join(", ") }}</td><td class="num">{{ r.cvss_label }}</td><td>{% if r.kev %}{{ parts.pill("kev") }}{% else %}<span class="mut">no</span>{% endif %}</td><td class="num">{{ r.devices }}</td><td class="ink2">{{ r.confidence | join("; ") }}</td></tr>
@@ -195,18 +221,18 @@ annotated is unknown:</p>
 
 {# ---------------------------------------------------------------- page 6: your network #}
 <section class="page" id="network">
-{{ parts.head(5, "Your network", kpis.devices | plural("device") ~ " by area and by worst problem.", "Each device once, with its name, address, type and the worst problem the scan found on it. A fragile device was left alone on purpose and has no result either way; a device the vulnerability check did not reach reads \"not checked\", never fine.") }}
+{{ parts.head(5, "Your network", kpis.devices | plural("device") ~ " by area and by worst problem.", "Each device once, with its name, address, type and the worst problem the scan found on it. A fragile device was left alone on purpose, and says why beside its row; a device a check did not reach reads \"not checked\", never fine.") }}
 {% for a in network.areas %}
 <h3>{{ a.range }} <span>{{ a.count | plural("device") }}: {% for w in a.by_worst %}{{ w.n }} {{ w.word | lower }}{% if not loop.last %} · {% endif %}{% endfor %}</span></h3>
 <table><thead><tr><th>Device</th><th>Address</th><th>Type</th><th>Worst problem</th></tr></thead><tbody>
-{% for d in a.devices %}<tr><td><b>{{ d.name }}</b></td><td class="mono">{{ d.ips | join(", ") }}</td><td>{{ d.role }}</td><td>{% if d.worst == "fragile" %}{{ parts.sev("fragile") }} <span class="mut">{{ d.why }}</span>{% elif d.worst in ("nothing", "unchecked") %}<span class="{{ 'n' if d.worst == 'nothing' else 'mut' }}">{{ d.worst_word }}</span>{% else %}{{ parts.sev(d.worst, d.worst_word) }}{% endif %}</td></tr>
+{% for d in a.devices %}<tr><td><b>{{ d.name }}</b></td><td class="mono">{{ d.ips | join(", ") }}</td><td>{{ d.role }}</td><td>{% if d.worst == "fragile" %}{{ parts.sev("fragile") }}{% elif d.worst in ("nothing", "nothing_partly", "unchecked") %}<span class="{{ 'mut' if d.worst == 'unchecked' else 'n' }}">{{ d.worst_word }}</span>{% else %}{{ parts.sev(d.worst, d.worst_word) }}{% endif %}{% if d.fragile %}<br>{% if d.worst != "fragile" %}{{ parts.pill("frag") }} {% endif %}<span class="mut">{{ d.why }}</span>{% endif %}</td></tr>
 {% endfor %}</tbody></table>
 {% endfor %}
 <div class="grid2" style="margin-top:4mm"><div><h3>What the devices are</h3><div class="nums" style="font-size:9pt">
 {% for role, n in network.roles %}<div class="r" style="padding:1.4mm 0"><div>{{ role }}</div><div class="mono">{{ n }}</div></div>{% endfor %}</div></div>
 <div><h3>Left alone on purpose <span>{{ network.fragile | length | plural("device") }}</span></h3>
 <p class="note" style="margin-top:0">{{ network.fragile_means }}</p>
-{% if network.fragile %}<table><tbody>{% for d in network.fragile %}<tr><td><b>{{ d.name }}</b><br><span class="mono mut">{{ d.id }}</span></td><td class="ink2">{{ d.why }}</td></tr>{% endfor %}</tbody></table>{% endif %}
+{% if network.fragile %}<table><tbody>{% for d in network.fragile %}<tr><td><b>{{ d.name }}</b><br><span class="mono mut">{{ d.id }}</span></td><td class="ink2">{{ d.why }}{% if d.worst != "fragile" %}<br>{{ parts.sev(d.worst, d.worst_word) }}{% endif %}</td></tr>{% endfor %}</tbody></table>{% endif %}
 <p class="note">{{ services | length | plural("open service") }} answered on the network; each is listed, with the devices it answered on, in Appendix B of the annex.</p></div></div>
 </section>
 
@@ -234,6 +260,13 @@ annotated is unknown:</p>
 {% if coverage.checked %}
 <p>The run looked every device up in the SIEM agent register: {{ kpis.agents.devices }} of {{ kpis.devices }} devices have an active agent, {{ coverage.not_reporting | length }} have an agent installed but not reporting, and {{ kpis.devices - kpis.agents.devices - coverage.not_reporting | length }} have no agent registered.</p>
 {% if fleet %}<p id="fleet-line">{{ fleet.line }}{% if fleet.not_reporting %} (Appendix F){% endif %}.</p>{% endif %}
+{% if coverage.with_agent %}
+<h3>Active agent</h3>
+<table><thead><tr><th>Device</th><th>Name</th><th>SIEM agent</th></tr></thead>
+<tbody>
+{% for a in coverage.with_agent %}<tr><td class="mono">{{ a.id }}</td><td>{{ a.name }}</td><td>{{ a.agent_name }}</td></tr>
+{% endfor %}</tbody></table>
+{% endif %}
 {% if coverage.not_reporting %}
 <h3>Agent installed, not reporting</h3>
 <table><thead><tr><th>Device</th><th>Name</th><th>SIEM agent</th><th>Status</th><th>Last keepalive</th></tr></thead>
@@ -384,9 +417,9 @@ run.json, so the build each tool ran as is not available here.</p>
 {% else %}
 <p class="quiet">No site is recorded for this run, so its retention policy is not known here.</p>
 {% endif %}
-<h3>Sign-off</h3>
-<div class="sign"><div>Reviewed by</div><div>Accepted by (client)</div><div>Date</div></div>
 {% if not analyst %}<p class="quiet">Generated {{ meta.generated }} from the files of run {{ meta.run_id }}.</p>{% endif %}
+<div style="break-inside:avoid"><h3>Sign-off</h3>
+<div class="sign"><div>Reviewed by</div><div>Accepted by (client)</div><div>Date</div></div></div>
 </section>
 
 {% if analyst %}

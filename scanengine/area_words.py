@@ -83,3 +83,33 @@ def area_words(run_state: str, stages: dict[str, dict], *, file_problems: dict |
         coverage["vulns"] = {"word": NOT_CHECKED, "state": "unreadable",
                              "reason": "the vulnerability results cannot be read"}
     return coverage
+
+
+# N2: one sentence per state, never the stage's own reason (that names tools, paths, exceptions)
+PLAIN_REASON = {
+    "partial": "Part of the network could not be checked in this step.",
+    "failed": "This step could not finish.",
+    "stopped": "The scan was stopped before this step finished.",
+    "skipped": "This step did not run in this scan.",
+    "not checked": "This step did not run in this scan.",    # any other state that reads "not checked"
+    "missing": "This step's results could not be read.",     # a done step whose file is missing
+    "unreadable": "This step's results could not be read.",  # ... or cannot be parsed
+    "recorded": "From an imported scan file, not a scan this console ran.",
+    "fragile": "Not probed, on purpose: this device is marked fragile.",
+}
+_STAGE_REASONS = ("partial", "failed", "stopped", "skipped")
+_FILE_REASONS = ("missing", "unreadable")
+
+
+def _not_checked_reason(run_state, state) -> str:
+    """The sentence for an area that reads not (or partly) checked. A run in a state the coverage
+    table does not know (unreadable, failed, ...) gave every area its own state: that one decides.
+    Otherwise the area's: a step still `running` in a run no longer live was stopped; a done step
+    whose file is missing or unreadable could not be read."""
+    if run_state not in TABLE_STATES:
+        return PLAIN_REASON[run_state if run_state in _STAGE_REASONS else "not checked"]
+    if state == "running":
+        return PLAIN_REASON["stopped"]
+    if state in _STAGE_REASONS or state in _FILE_REASONS:
+        return PLAIN_REASON[state]
+    return PLAIN_REASON["not checked"]

@@ -360,6 +360,10 @@ def test_engine_words_on_a_device_are_rewritten(tmp_path):
     ("ARP-SCAN found 3", "the network check found 3"),
     ("sslscan says", "the TLS check says"),
     ("nmapper and xnuclei stay", "nmapper and xnuclei stay"),
+    # a determiner takes the replacement's "the" (the pen, 29 Nov); "a"/"an" are left as they were (see _DETERMINER)
+    ("No Wazuh agent", "No SIEM agent"),
+    ("no wazuh agent; any nmap run; each nuclei template", "no SIEM agent; any scan run; each web check template"),
+    ("Casino nmap", "Casino the scan"),
 ])
 def test_client_text(raw, want):
     assert client_text(raw) == want
@@ -637,7 +641,10 @@ def _unguarded(text):
         if i == 0:
             text = re.sub(pattern, words, text, flags=re.I | re.A)
         else:
-            text = re.sub(rf"(?:\b(the) )?(?:{pattern})", lambda m, w=words: (m.group(1) + w[3:]) if m.group(1) else w,
+            text = re.sub(rf"(?:\b(the) )?(?:{pattern})",
+                          lambda m, w=words: (m.group(1) + w[3:]) if m.group(1) else
+                          w[4:] if re.search(r"(?:^|\W)(?:no|any|each|every|this|that|its|their|your|our) $",
+                                             m.string[:m.start()], re.I | re.A) else w,
                           text, flags=re.I | re.A)
     return text
 
@@ -646,7 +653,8 @@ CORPUS = ["netexec", "nxc", "testssl", "testssl.sh", "NETEXEC ran", "an nxc call
           "nmap", "nuclei", "wazuh", "httpx", "naabu", "arp-scan", "sslscan", "The nmap scan", "the testssl.sh finding",
           "x  (see the ssh-audit list in the appendix)", "(see the ssh-audit list in the appendix)" + " " * 50 + "x",
           "  \t (SEE THE SSH-AUDIT LIST IN THE APPENDIX) and nmap", "nmapper xnuclei testssl_x arp-scanner",
-          "the  nmap", "bathe nmap", "Kelvin \u212a nmap", "", "no tools here"]
+          "the  nmap", "bathe nmap", "Kelvin \u212a nmap", "", "no tools here", "No Wazuh agent", "Casino nmap",
+          "every  nmap", "its nuclei and THEIR testssl.sh", "x_no nmap"]
 
 
 @pytest.mark.parametrize("text", CORPUS)
