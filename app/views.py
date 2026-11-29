@@ -19,7 +19,9 @@ RUN_LABELS = {"starting": "Starting", "running": "Running", "done": "Done", "par
 # A stage goes queued -> running -> done, or ends skipped, failed or stopped part-way
 # through (scanengine.run.STAGE_STATES).
 STAGE_LABELS = {"queued": "Queued", "running": "Running", "done": "Done", "skipped": "Skipped",
-                "partial": "Partial", "failed": "Failed", "stopped": "Stopped"}
+                "partial": "Partial", "failed": "Failed", "stopped": "Stopped",
+                # NEXT 205: not an engine state: the page's word for a stage a dead engine left `running` (web_runs._stage_rows)
+                "interrupted": "Interrupted"}
 # One light per state word: the two vocabularies share their names, so one map serves both.
 # Grey covers what is neither progress nor a result worth colouring: queued, skipped, stopped by
 # hand, interrupted by a restart. Green covers anything still working, including a run that has
