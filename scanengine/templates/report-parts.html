@@ -17,8 +17,9 @@
 
 {%- macro sev(level, word=none) -%}
 {#- a level this file does not know keeps its own word (never relabelled as another level), with the neutral shape -#}
-{%- set k = level if level in SHAPE else "info" -%}
-<span class="sev {{ CLS[k] }}"><svg viewBox="0 0 14 14" fill="currentColor" aria-hidden="true">{{ SHAPE[k] | safe }}</svg>{{ word or (WORD[k] if level in SHAPE else (level | string | capitalize)) }}</span>
+{%- set lv = (level | string | lower | trim) if level else "" -%}
+{%- set k = lv if lv in SHAPE else "info" -%}
+<span class="sev {{ CLS[k] }}"><svg viewBox="0 0 14 14" fill="currentColor" aria-hidden="true">{{ SHAPE[k] | safe }}</svg>{{ word or (WORD[k] if lv in SHAPE else (lv | capitalize if lv else "Unknown")) }}</span>
 {%- endmacro -%}
 
 {%- macro pill(kind) -%}

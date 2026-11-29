@@ -30,7 +30,7 @@ V2_FONTS = {
     "IBMPlexMono-400.woff2": ("OFL-plexmono.txt", "Plex"),
     "IBMPlexMono-500.woff2": ("OFL-plexmono.txt", "Plex"),
 }
-EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\u3030\u303D\u203C\u2049\uFE0F]")
+EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\u3030\u303D\u203C\u2049\u231A\u231B\u23E9-\u23FA\u25AA-\u25FE\uFE0F]")
 META = {"org": 'Example "Works" Ltd', "site": "plant", "title": "Internal Network Scan", "run_id": "20261117_0912",
         "started": "17 Nov 2026, 09:12", "marking": "Confidential"}
 
@@ -74,7 +74,7 @@ def test_v2_css_print_rules_mono_weight_gradients_emoji():
 
 def test_v2_css_every_value_goes_through_the_css_filter_and_nothing_is_synthesised():
     css = V2_CSS.read_text()
-    values = re.findall(r"\{\{(.*?)\}\}", css)
+    values = re.findall(r"\{\{(.*?)\}\}", css, re.S)
     assert values and all(v.strip().endswith("| css") for v in values), values   # no unfiltered value can end a CSS string
     assert "body{font-synthesis:none;" in css                                      # mono under a 600 parent: no faux bold
 
@@ -82,6 +82,13 @@ def test_v2_css_every_value_goes_through_the_css_filter_and_nothing_is_synthesis
 def test_v2_css_a_missing_run_id_or_org_is_left_out_never_none():
     css = report.v2_css({"title": "Internal Network Scan"})
     assert "None" not in css and "every figure is counted from this run" in css
+
+
+def test_v2_css_carries_no_comment_and_no_path_into_the_page():
+    """ui-2's catch (29 Nov): a CSS comment is printed into every report.html / annex.html; the template's comments are
+    Jinja comments, so the page carries none, and no machine path."""
+    css = report.v2_css(META, Theme(name="navy", logo=None))
+    assert "/*" not in css and "/data/" not in css and "report-design" not in css
 
 
 def test_v2_theme_band_colour_is_opaque_hex_only(tmp_path, monkeypatch):
@@ -117,8 +124,8 @@ def _parts(src):
 
 def test_v2_macros_severity_is_shape_and_word_and_the_bar_never_divides_by_zero():
     for level, word in (("critical", "Critical"), ("high", "High"), ("medium", "Medium"), ("low", "Low"),
-                        ("fragile", "Left alone"), ("unknown", "Unknown")):
-        out = _parts(f'{{{{ p.sev("{level}") }}}}')
+                        ("fragile", "Left alone"), ("unknown", "Unknown"), ("HIGH", "High"), ("", "Unknown"), (None, "Unknown")):
+        out = _parts(f'{{{{ p.sev({level!r}) }}}}'.replace("None", "none"))
         assert "<svg" in out and ("<polygon" in out or "<circle" in out or "<rect" in out) and out.endswith(f"{word}</span>"), out
     assert _parts('{{ p.sev("high", "<b>x</b>") }}').endswith("&lt;b&gt;x&lt;/b&gt;</span>")   # a word is text, never markup
     empty = _parts('{{ p.sevbar({"critical": 0, "high": 0, "medium": 0, "low": 0}) }}')
