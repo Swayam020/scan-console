@@ -1,7 +1,7 @@
 // model.js: shared, read-only helpers for the frame and the dashboard.
 // Everything derives from the feed's state (feed.js); nothing here invents a figure, and no total is
 // counted from vulnerability rows: the figures come from state.totals (the snapshot's one count).
-import { ASSET_CLASSES, cveTitles, cveFacts } from './feed.js';
+import { ASSET_CLASSES, cveTitles, cveFacts, FILE_WHY } from './feed.js';
 import { tierOf, productText } from './catalog.js';
 
 export const LEVELS = ['critical', 'high', 'medium', 'low'];
@@ -70,8 +70,12 @@ export const matchingDone = (state) => { const w = vulnsWord(state); return w !=
 /** Did matching actually RUN? (false when it was skipped, failed, stopped or could not be read: "not checked in this scan") */
 /** Why the vulnerability check has no result, in one clause (lower case, no full stop): the one wording every page uses.
  *  A run that finished (done or partial: partial is a complete run, some check failed) or was imported simply did not check; a partial run whose
- *  vulnerability check itself failed says it could not finish; any other end (stopped, interrupted, failed) reads as cut short. */
-export const uncheckedWhy = (state) => (state.coverage?.vulns?.state === 'missing' ? 'the check for known vulnerabilities left no result'   // T07b (T07 NIT-4): it ran, its file is missing
+ *  vulnerability check itself failed says it could not finish; any other end (stopped, interrupted, failed) reads as cut short.
+ *  First: a vulns step whose results file is missing or unreadable says they could not be read (item C). */
+// pen 29 Nov (ui-4's report review, item C): a vulns step whose results file is missing or unreadable reads as the feed's own
+// area reason says (feedview PLAIN_REASON missing/unreadable: "could not be read"), one word source, never "did not check"
+// review d94ffdd5 MUST 1: the LAN view carries no state, only the reason (feedview _lan_coverage), so the reason counts too
+export const uncheckedWhy = (state) => (['missing', 'unreadable'].includes(state.coverage?.vulns?.state) || state.coverage?.vulns?.reason === FILE_WHY ? 'the results of the check for known vulnerabilities could not be read'   // T07b (T07 NIT-4): it ran, its file is missing or unreadable
   : state.run?.state === 'partial' && (state.coverage?.vulns?.state === 'failed' || state.coverage?.vulns?.reason === 'This step could not finish.') ? 'the check for known vulnerabilities could not finish'
   : ['done', 'partial', 'imported'].includes(state.run?.state) ? 'this scan did not check for known vulnerabilities' : 'this scan ended before the check for known vulnerabilities ran');
 /** The noun for a count: one, else many (a count that is not known reads the many form). */
