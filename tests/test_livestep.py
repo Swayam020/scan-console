@@ -79,7 +79,7 @@ def test_ports_with_no_log_yet_says_nothing(tmp_path):
     assert livestep.read(tmp_path, running("ports"), [dev(f"{NET}1")]) is None
 
 
-def test_versions_per_host_counts_finished_xml_and_reads_the_percent_of_the_one_in_flight(tmp_path):
+def test_versions_per_host_counts_finished_xml_and_names_the_one_in_flight_without_nmaps_estimate(tmp_path):
     v = tmp_path / "versions"
     v.mkdir()
     (v / f"{NET}1.xml").write_text("<nmaprun>\n</nmaprun>\n")
@@ -89,13 +89,22 @@ def test_versions_per_host_counts_finished_xml_and_reads_the_percent_of_the_one_
                                    "Stats: 0:01:01 elapsed\nService scan Timing: About 50.00% done; ETC: 06:07 (0:00:31 remaining)\n")
     devs = [dev(f"{NET}1", [80]), dev(f"{NET}2", [22, 80]), dev(f"{NET}3", [443]), dev(f"{NET}4"), dev(f"{NET}5", [554], fragile=True)]
     out = livestep.read(tmp_path, running("versions"), devs)
-    assert out == {"stage": "versions", "done": 1, "of": 3, "unit": "devices", "now": [f"{NET}2"], "pct": 50.0, "ports": None}
+    assert out == {"stage": "versions", "done": 1, "of": 3, "unit": "devices", "now": [f"{NET}2"], "pct": None, "ports": None}
 
 
-def test_versions_one_call_mode_gives_only_its_percent(tmp_path):
+def test_versions_counts_a_device_with_two_probed_addresses_once_and_never_above_of(tmp_path):
+    v = tmp_path / "versions"
+    v.mkdir()
+    for i in (1, 2, 3):
+        (v / f"{NET}{i}.xml").write_text("<nmaprun>\n</nmaprun>\n")
+    two = {"id": f"{NET}1", "ips": [f"{NET}1", f"{NET}2"], "ports": [{"port": 80}], "fragile": False}
+    out = livestep.read(tmp_path, running("versions"), [two, dev(f"{NET}3", [22])])
+    assert (out["done"], out["of"], out["now"]) == (2, 2, [])
+
+
+def test_versions_one_call_mode_gives_nothing_since_nmaps_percent_is_an_estimate(tmp_path):
     (tmp_path / "versions.log").write_text("Service scan Timing: About 12.50% done; ETC: 06:07\n")
-    out = livestep.read(tmp_path, running("versions"), [dev(f"{NET}1", [80])])
-    assert out == {"stage": "versions", "done": None, "of": None, "unit": "devices", "now": [], "pct": 12.5, "ports": None}
+    assert livestep.read(tmp_path, running("versions"), [dev(f"{NET}1", [80])]) is None
 
 
 def test_no_running_stage_or_another_stage_says_nothing(tmp_path):
@@ -119,10 +128,10 @@ def test_symlinks_are_never_followed(tmp_path):
 
 
 def test_only_the_tail_of_a_big_log_is_read(tmp_path):
-    big = "".join(json.dumps({"ip": f"{NET}1", "port": p}) + "\n" for p in range(1, 60001))
+    big = "".join(json.dumps({"ip": f"{NET}1", "port": p % 65536}) + "\n" for p in range(1, 300001))
     (tmp_path / "naabu.log").write_text(big)
     out = livestep.read(tmp_path, running("ports"), [dev(f"{NET}1")])
-    assert 0 < out["ports"] < 60000 and len(big) > livestep.TAIL_BYTES
+    assert 0 < out["ports"] < 200000 and len(big) > livestep.NAABU_BYTES
 
 
 @pytest.mark.parametrize("stage", ["discover", "ports", "versions"])

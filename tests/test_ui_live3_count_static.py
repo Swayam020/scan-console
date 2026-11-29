@@ -14,9 +14,15 @@ def test_the_live_count_is_gated_by_every_hold():
 
 
 def test_the_live_count_words_are_counts_never_estimates():
+    import re
     words = MAIN[MAIN.index("const COUNT_WORDS = {"):MAIN.index("let shownNum")]
-    assert "checked so far" in words and "found so far" in words and "read so far" in words
-    assert "about" not in words.lower() and "estimate" not in words.lower() and "done" not in words.split("=>", 1)[0]
+    shown = re.sub(r"\$\{[^{}]*(\{[^{}]*\}[^{}]*)*\}", " ", words)            # the template text without its ${...} parts
+    lits = " ".join("".join(m) for m in re.findall(r"'([^']*)'|\"([^\"]*)\"|`([^`]*)`", shown)).lower()
+    assert "checked so far" in lits and "found so far" in lits and "read so far" in lits
+    for bad in ("done", "all ", "none", "about", "estimate", "%"):
+        assert bad not in lits, (bad, lits)
+    assert "pct" not in words
+    assert "if (!c || (c.stage === 'ports' ? !c.ports : c.done == null))" in MAIN   # a 0 ports count shows nothing
 
 
 def test_the_pulse_runs_only_while_the_scene_moves_and_only_for_feed_named_devices():
@@ -26,6 +32,13 @@ def test_the_pulse_runs_only_while_the_scene_moves_and_only_for_feed_named_devic
 
 def test_glides_and_drop_ins_happen_only_while_the_scene_moves():
     assert "glide = moving() && recs.size > 0;" in SCENE
+    # held or still: the last frame draws every device at its own place, never part-way through a glide or a drop
+    assert "const [x, z] = still ? [r.x, r.z] : at(r, now), drop = still || !r.born ? 1 : ease(" in SCENE
+    assert "const [x, z] = moving() ? at(r, performance.now()) : [r.x, r.z]," in SCENE
+
+
+def test_centring_never_trades_size_for_the_middle():
+    assert "if (clearF < f0) { ox = ox0; oy = oy0; dists = layout(opt.districts()); }" in SCENE
     assert "if (fadeCan && fp < 1 && !still)" in SCENE
 
 

@@ -11,22 +11,22 @@ files the engine already writes while it runs. Read only; writes nothing; never 
   (and `naabu-extra.log`); naabu.json is only written at its end. `ports`: distinct (ip, port) on drawn devices; `done`: drawn
   devices with an open port so far, `of`: the drawn devices.
 - versions (scanengine/stages/versions.py): per host (`versions/<ip>.xml` ending `</nmaprun>` = done, a log with no finished xml
-  = in flight) with `pct` from the newest "About x% done" (nmap --stats-every) of those in flight; one call (`versions.log`):
-  `pct` only. `of`: drawn devices with an open port that are not fragile (the engine's own target list).
+  = in flight), counted per device; one call (`versions.log`): nothing (nmap's "About x% done" is its own estimate, and Live's
+  count shows counts only). `of`: drawn devices with an open port that are not fragile (the engine's own target list; the engine
+  probes confirmed ports only, so `done` may stop short of it). `pct` stays in the shape, always None.
 `now` names drawn devices only: an address with no device in `devices` is never named, so no light is lit before it answered.
-Files: regular files inside run_dir only (no symlink is followed), at most TAIL_BYTES from a log's end, at most MAX_FILES listed."""
+Files: regular files inside run_dir only (no symlink is followed), at most TAIL_BYTES from a log's end (NAABU_BYTES for naabu's), at most MAX_FILES listed."""
 from __future__ import annotations
 
 import json
 import os
-import re
 import stat
 from pathlib import Path
 
 TAIL_BYTES = 256 * 1024
+NAABU_BYTES = 8 * 1024 * 1024                                     # one JSON line per open port: room for ~60,000
 MAX_FILES = 2048
 STAGES = ("discover", "ports", "versions")
-PCT = re.compile(rb"About (\d{1,3}(?:\.\d+)?)% done")
 
 
 def read(run_dir, stages, devices) -> dict | None:
@@ -110,7 +110,7 @@ def _discover(run_dir: Path, ids: dict, devices: list):
 def _ports(run_dir: Path, ids: dict, devices: list):
     seen, read_any = set(), False
     for log in ("naabu.log", "naabu-extra.log"):
-        body = _tail(run_dir / log)
+        body = _tail(run_dir / log, NAABU_BYTES)
         if body is None:
             continue
         read_any = True
@@ -126,30 +126,15 @@ def _ports(run_dir: Path, ids: dict, devices: list):
     return _out("ports", len({d for d, _ in seen}), len(set(ids.values())), [], ports=len(seen))
 
 
-def _pct(body: bytes | None) -> float | None:
-    found = PCT.findall(body or b"")
-    if not found:
-        return None
-    v = float(found[-1])
-    return v if 0 <= v <= 100 else None
-
-
 def _versions(run_dir: Path, ids: dict, devices: list):
     xmls, logs = _logs(run_dir / "versions", ".xml"), _logs(run_dir / "versions", ".log")
-    if xmls is None:                                             # one call over every target: its own percent only
-        pct = _pct(_tail(run_dir / "versions.log", 64 * 1024))
-        return None if pct is None else _out("versions", None, None, [], pct=pct)
+    if xmls is None:                                             # one call over every target: no per-device count (nmap's % is an estimate)
+        return None
     of = sum(1 for d in devices if isinstance(d, dict) and d.get("ports") and not d.get("fragile"))
-    done, now, pcts = 0, [], []
+    done, now = set(), set()                                     # per device: a device with two probed addresses counts once
     for ip in set(xmls) | set(logs or {}):
         if ip not in ids:
             continue
         x = _tail(xmls[ip], 256) if ip in xmls else None
-        if x is not None and x.rstrip().endswith(b"</nmaprun>"):
-            done += 1
-        else:
-            now.append(ids[ip])
-            p = _pct(_tail(logs[ip], 64 * 1024)) if logs and ip in logs else None
-            if p is not None:
-                pcts.append(p)
-    return _out("versions", done, of, sorted(now), pct=min(pcts) if pcts else None)
+        (done if x is not None and x.rstrip().endswith(b"</nmaprun>") else now).add(ids[ip])
+    return _out("versions", len(done), max(of, len(done)), sorted(now - done))

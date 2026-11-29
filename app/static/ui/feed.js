@@ -274,7 +274,7 @@ export function createFeed({ snapshot }) {
     const out = { stage: x.stage, done: n(x.done), of: n(x.of), ports: n(x.ports), now: Array.isArray(x.now) ? x.now.filter((v) => typeof v === 'string') : [],
       pct: typeof x.pct === 'number' && Number.isFinite(x.pct) && x.pct >= 0 && x.pct <= 100 ? x.pct : null };
     if (out.of != null && out.done != null && out.done > out.of) out.of = null;
-    return out.done == null && out.ports == null && out.pct == null ? null : out;
+    return out.done == null && out.ports == null ? null : out;
   }
   // A different run, or a snapshot with no events list, is a full `reset`.
   function load(next) {

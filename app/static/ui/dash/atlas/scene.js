@@ -269,6 +269,7 @@ export function createScene(root, feed, ctx, opt) {
         ox = ox0 + dx; oy = oy0 + Math.round(dy * k); dists = layout(opt.districts());
         if (clearF >= f0) break;
       }
+      if (clearF < f0) { ox = ox0; oy = oy0; dists = layout(opt.districts()); }   // no centred place keeps the size: stay where it was
     }
     const next = new Map();
     for (const d of dists) {
@@ -378,20 +379,26 @@ export function createScene(root, feed, ctx, opt) {
   function ground() {
     const key = `${cv.width}x${cv.height}:${sc.toFixed(4)}:${ox | 0}:${oy | 0}:${V ? `${cam.yaw},${cam.tilt},${cam.k},${cam.px},${cam.pz}` : 'home'}:${dists.map((d) => `${d.cx | 0},${d.cz | 0},${d.rx | 0}${d.h ? `/${d.h.gs.map((h) => `${h.id}${h.list.length}`).join('.')}` : ''}`).join(';')}`;
     if (bgKey === key && bgCan) return bgCan;
-    if (bgCan && !V && !camRaf && !drag && moving()) { [fadeCan, bgCan] = [bgCan, fadeCan]; fadeAt = performance.now(); }   // at home only: a turning eye is no change of plains
+    if (bgCan && !V && !camRaf && !drag && moving() && bgCan.width === cv.width && bgCan.height === cv.height) { [fadeCan, bgCan] = [bgCan, fadeCan]; fadeAt = performance.now(); }   // at home only: a turning eye is no change of plains
     bgCan = bgCan || document.createElement('canvas'); bgCan.width = cv.width; bgCan.height = cv.height;
-    const g = bgCan.getContext('2d'); g.setTransform(dpr * sc, 0, 0, dpr * sc, dpr * ox, dpr * oy); paintGround(g); bgKey = key; glows.clear();
+    const g = bgCan.getContext('2d'); g.setTransform(dpr * sc, 0, 0, dpr * sc, dpr * ox, dpr * oy); paintGround(g); bgKey = key; glowKey = key;
     return bgCan;
   }
   let fadeCan = null, fadeAt = -1e9;
-  const glows = new Map();                                   // district index -> its three glowing strokes at full alpha, kept with the ground
+  // district index -> {c: canvas, key}: its three glowing strokes at full alpha, redrawn only when the ground's key changed; the
+  // canvases are kept and reused (a turning camera redraws into them, never allocates new ones)
+  const glows = new Map();
+  let glowKey = '';
   function glowLayer(d) {
-    let c = glows.get(d.i);
-    if (c) return c;
-    c = document.createElement('canvas'); c.width = cv.width; c.height = cv.height;
-    const g = c.getContext('2d'); g.setTransform(dpr * sc, 0, 0, dpr * sc, dpr * ox, dpr * oy);
+    let e = glows.get(d.i);
+    if (e && e.key === glowKey) return e.c;
+    if (!e) { e = { c: document.createElement('canvas'), key: '' }; glows.set(d.i, e); }
+    const c = e.c;
+    if (c.width !== cv.width || c.height !== cv.height) { c.width = cv.width; c.height = cv.height; }
+    const g = c.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, c.width, c.height);
+    g.setTransform(dpr * sc, 0, 0, dpr * sc, dpr * ox, dpr * oy);
     for (let w = 0; w < 3; w++) { ellipse(g, d, w * 10); g.strokeStyle = rgba(COL.live, [.55, .22, .1][w]); g.lineWidth = [2.2, 6, 14][w]; g.shadowColor = COL.live; g.shadowBlur = 24; g.stroke(); }
-    glows.set(d.i, c);
+    e.key = glowKey;
     return c;
   }
   // where a device is drawn now: gliding from where it was to its new place over EASE_MS (only while the scene moves at all)
@@ -448,7 +455,7 @@ export function createScene(root, feed, ctx, opt) {
     const dep = V ? (r) => (r.x - V.e[0]) * V.f[0] - V.e[1] * V.f[1] + (r.z - V.e[2]) * V.f[2] : (r) => r.z;   // far first, as the eye sees them
     const list = [...recs.values()].sort((a, b) => dep(b) - dep(a)), busy = still ? null : opt.busy?.();
     for (const r of list) {
-      const [x, z] = at(r, now), drop = r.born ? ease((now - r.born) / DROP_MS) : 1;
+      const [x, z] = still ? [r.x, r.z] : at(r, now), drop = still || !r.born ? 1 : ease((now - r.born) / DROP_MS);   // held or still: every device at its place
       const [sx, gy, s] = prj(x, z), sy = gy - r.lift * s - (1 - drop) * 70 * s;   // a new device drops in from above its place
       if (!(s > 0)) continue;                                // behind a turned eye
       if (busy?.has(r.id)) {                                 // the running step is checking this device now (the feed's live count): it pulses
@@ -487,7 +494,7 @@ export function createScene(root, feed, ctx, opt) {
     }
     const inet = list.filter((r) => r.inet);
     inet.forEach((r, i) => {                               // a path from the internet: only for a device the feed lists as internet-facing
-      const [x, z] = at(r, performance.now()), [sx, gy, s] = prj(x, z), sy = gy - r.lift * s; if (!(s > 0)) return;
+      const [x, z] = moving() ? at(r, performance.now()) : [r.x, r.z], [sx, gy, s] = prj(x, z), sy = gy - r.lift * s; if (!(s > 0)) return;
       const mx = (sky[0] + sx) / 2 + (i - (inet.length - 1) / 2) * 60, my = Math.min(sky[1], sy) - 40;
       g.save(); g.globalAlpha = dim(r) ? .16 : !selected || selected === r.id ? 1 : .4; g.strokeStyle = rgba(COL.inet, .95); g.lineWidth = selected === r.id ? 3.2 : 2; g.shadowColor = COL.inet; g.shadowBlur = 16;
       g.beginPath(); g.moveTo(sky[0], sky[1]); g.quadraticCurveTo(mx, my, sx, sy); g.stroke(); g.restore();

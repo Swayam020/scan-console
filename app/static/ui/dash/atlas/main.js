@@ -79,15 +79,15 @@ export function mount(el, feed, ctx) {
   const COUNT_WORDS = {
     discover: (c) => [c.of != null ? `${fmt(c.done)} of ${fmt(c.of)}` : fmt(c.done), `${c.of != null ? M.pl(c.of, 'device', 'devices').replace(/^[\d,]+ /, '') : M.pl(c.done, 'device', 'devices').replace(/^[\d,]+ /, '')} checked so far`],
     ports: (c) => [fmt(c.ports), `open ${c.ports === 1 ? 'port' : 'ports'} found so far${c.of ? `, on ${fmt(c.done)} of ${fmt(c.of)} devices` : ''}`],
-    versions: (c) => c.done != null ? [`${fmt(c.done)} of ${fmt(c.of)}`, `devices' services read so far${c.pct != null ? ` · the one in progress ${Math.round(c.pct)}% (the tool's own count)` : ''}`]
-      : [`${Math.round(c.pct)}%`, "of the services check (the tool's own count)"],
+    versions: (c) => [c.of != null ? `${fmt(c.done)} of ${fmt(c.of)}` : fmt(c.done), "devices' services read so far"],
   };
   let shownNum = null, numRaf = 0;
   function liveCount(c) {
     const box = hud.count;
     if (!box) return;
-    if (!c || (c.stage === 'ports' && c.ports == null) || (c.stage !== 'ports' && c.done == null && c.pct == null)) { box.hidden = true; shownNum = null; cancelAnimationFrame(numRaf); numRaf = 0; return; }
-    const [big, words] = COUNT_WORDS[c.stage](c), target = c.stage === 'ports' ? c.ports : c.done ?? Math.round(c.pct), share = c.of ? c.done / c.of : c.pct != null ? c.pct / 100 : null;
+    // ports: the port tool may print its lines only at its end, so a 0 shows nothing (never "0 found" while it is still looking)
+    if (!c || (c.stage === 'ports' ? !c.ports : c.done == null)) { box.hidden = true; shownNum = null; cancelAnimationFrame(numRaf); numRaf = 0; return; }
+    const [big, words] = COUNT_WORDS[c.stage](c), target = c.stage === 'ports' ? c.ports : c.done, share = c.of ? c.done / c.of : null;
     box.hidden = false;
     set(box.querySelector('span'), esc(words));
     box.querySelector('.at-bar').hidden = share == null;
