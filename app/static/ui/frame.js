@@ -324,6 +324,10 @@ function updateStatus() {
   // live (P2b): "step 3 of 9 · this step about 40 % (estimate)": the running step's own estimate, never a whole-run figure (N4)
   $('#status-pct').textContent = !done ? (ph.total ? [`step ${ph.step} of ${ph.total}`, s.step || ''].filter(Boolean).join(' · ') : s.phase.live ? (s.step || '') : `${Math.round(s.progress * 100)}%`)
     : report.html === null ? '' : !report.html ? 'No report yet' : ['done', 'imported'].includes(rs) ? 'Report ready' : 'Partial report';   // the word follows the report file (HEAD probe), never the run state
+  // demo walk 30 Nov item 10 (pen): the live band's line ("step 3 of 12 · this step about 40% (estimate)", ~44 characters) never fit
+  // its ~35-character box and was cut mid-word; "step k of n" shows whole, the step's estimate is in the line's tooltip (and Live's card)
+  const pe = $('#status-pct'); pe.title = !done && ph.total ? pe.textContent : '';
+  if (!done && ph.total) pe.innerHTML = `<span class="st-n">step ${esc(String(ph.step))} of ${esc(String(ph.total))}</span>${s.step ? `<span class="st-x"> · ${esc(s.step)}</span>` : ''}`;
   $('#status-bar').style.width = `${model.barShare(s) * 100}%`;   // a stopped run fills only to the share checked
   const tot = $('#totals'); if (tot) tot.innerHTML = totalsHTML(s);
 }

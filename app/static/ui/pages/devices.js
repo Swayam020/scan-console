@@ -20,6 +20,9 @@ export function rowsInfo(feed, model, ui) {
   return ds.map((v) => ({ v, st: model.deviceStatus(v, s), mk: model.deviceMark(v), cls: ui.classOf(v) }));
 }
 
+/** the legend's word for each Worst bucket (the side panel and, for a device with no level, its row: demo walk item 13) */
+const lvWord = (model) => ({ ...model.LEVEL_LABEL, none: 'Nothing found', unknown: 'No score', possible: 'Possible matches: check first' });
+
 /** the legend row and filter a checked device goes under: a device with only possible matches is never "Nothing found" (map.js bucket) */
 export const bucketOf = (r) => (r.mk.level === 'none' && r.v.possible?.length ? 'possible' : r.mk.level);
 
@@ -89,8 +92,7 @@ export const view = {
   // the side panel: three filter groups, each row a label and its count (the same data-fc / data-fl / data-fs buttons as before)
   summary(d, { feed, model, ui, f, ST }) {
     const { esc, sevMark, svgIcon, fmt } = ui;
-    const { LEVEL_LABEL } = model;
-    const LV_WORD = { ...LEVEL_LABEL, none: 'Nothing found', unknown: 'No score', possible: 'Possible matches: check first' };
+    const LV_WORD = lvWord(model);
     const { noDev, byCls, done, lvl, noCheck, lvRows, st } = d;
     const typeHTML = byCls.length ? byCls.map((x) => `<button class="dv-row" data-fc="${x.c.id}" aria-pressed="${f.cls === x.c.id}"><span class="devico">${svgIcon(x.c.id)}</span><span class="dv-lab">${esc(x.c.label)}</span><b>${fmt(x.n)}</b></button>`).join('') : `<p class="steel">${noDev ? 'Not checked in this scan.' : 'No device found yet.'}</p>`;
 
@@ -141,13 +143,21 @@ export const view = {
     return ip || kev ? `<div class="dv-sm">${ip}${kev}</div>` : '';
   },
 
+  // demo walk 30 Nov item 13 (pen): a Worst cell is never blank. A checked device with no level says its legend bucket's word
+  // ("Nothing found", or the possible-only row's); one not checked says the "Was it checked?" row it is counted under
+  worstWord(r, { model, ui }) {
+    if (r.st === 'done') { const b = bucketOf(r); return `<span class="sev ${b}">${ui.esc(lvWord(model)[b])}</span>`; }   // b: 'none' or 'possible', the legend's marks
+    const row = stRows(model, { state: {} }).find((x) => x.id === r.st);
+    return row ? `<span class="muted">${ui.esc(row.label)}</span>` : '';
+  },
+
   rows(list, { feed, model, ui, he }) {
     const { esc, sevMark, svgIcon, nameOf, roleLabel } = ui;
     const nc = (mk) => (mk.sure ? '' : ' nc');
     return list.map(({ v, st, mk, cls }) => { const named = st !== 'fragile' && st !== 'done' && v.findings.some((x) => x.severity !== 'info');   // 3B note 1: a finding names it
       return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0" role="button"><td><div class="devcell"><span class="devico">${svgIcon(cls)}</span><span class="name">${esc(nameOf(v))}</span><span class="dv-role">${esc(roleLabel(v))}</span></div>${view.small(v, { model, ui })}</td><td class="mono steel dv-addr">${esc(v.ip)}</td><td class="num hide-sm">${st !== 'fragile' && model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${
       st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? `<span class="muted">${esc(model.notCheckedWord(v, feed.state))}</span>` : v.vulns.length ? view.minibar(v, { model }) : `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}</span>`
-    }</td><td>${(st === 'done' || named) && mk.level !== 'none' ? `<span class="${nc(mk).trim()}">${sevMark(mk.level)}</span>${model.wordSure(v, mk) ? '' : '<div class="conf">not confirmed</div>'}${named ? '<div class="conf">from a finding</div>' : ''}` : ''}</td><td class="hide-sm"><div class="dv-flags">${view.flags(v, st, { model, ui })}</div></td></tr>`; }).join('')
+    }</td><td>${(st === 'done' || named) && mk.level !== 'none' ? `<span class="${nc(mk).trim()}">${sevMark(mk.level)}</span>${model.wordSure(v, mk) ? '' : '<div class="conf">not confirmed</div>'}${named ? '<div class="conf">from a finding</div>' : ''}` : view.worstWord({ v, st, mk }, { model, ui })}</td><td class="hide-sm"><div class="dv-flags">${view.flags(v, st, { model, ui })}</div></td></tr>`; }).join('')
       || `<tr><td colspan="6" class="steel">${model.totals(feed.state).devices == null && !feed.state.phase.live ? (he?.() ? 'Not checked yet.' : 'Not checked in this scan.') : 'No device matches. Clear the filters or the search.'}</td></tr>`;
   },
 

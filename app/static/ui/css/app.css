@@ -731,6 +731,8 @@ body[data-surface="paper"] .page .nv-s.plan { border-color: var(--rule-strong); 
 .top .status.live { flex: 0 1 230px; min-width: 170px; max-width: 250px; gap: 4px; grid-template-columns: minmax(0, 1fr); }
 .top .status.live .status-row { flex-direction: column; gap: 1px; }
 .top .status.live .status-row > b, .top .status.live .status-row > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
+/* demo walk item 10: the step's estimate never fits the live band's line: only "step k of n" shows, whole; the estimate is its tooltip */
+.top .status.live #status-pct .st-x { display: none; }
 .top .ui-stop { flex: none; }
 /* rehearsal Q5: with the site, the status and the Stop's own line all showing, the nav scrolled Platform out of sight at 1440 and 1366;
    below 1500 px the tabs tighten, and below 1400 px the brand words hide (the mark and the site stay), so every group label stays whole */

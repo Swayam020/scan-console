@@ -915,7 +915,7 @@ def test_5e_plurals_use_the_one_helper():
 def test_5e2_the_dashboard_picture_reads_not_checked_on_a_no_device_run():
     flow = (UI / "dash" / "atlas" / "main.js").read_text()          # T07: the Live scene is dash/atlas
     assert "const noDevs = ended && M.totals(s).devices == null;" in flow
-    assert "${n ? fmt(n) : noDevs || halting || unconfirmed || checking ? '—' : 'None'}" in flow                        # the big device count after the run
+    assert "const dash = ended && !n && (noDevs || halting || unconfirmed || checking);" in flow and "fitBig(`${n ? fmt(n) : 'None'}`, true)" in flow   # demo walk item 9: the dash with its reason                        # the big device count after the run
     # pen item 5 (29 Nov): the levels line is gone; a no-device run heads the card "Devices not checked" and shows no numbers
     assert ": noDevs ? 'Devices not checked'" in flow and "const head = !all.length || noDevs ?" in flow
     assert "const nums = all.length && !noDevs ?" in flow
