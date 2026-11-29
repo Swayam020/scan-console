@@ -63,7 +63,8 @@ def test_review_3109a2d2_maker_words_unconfirmed_ports_and_the_failed_check():
 def test_settings_says_why_only_from_the_scanners_map_and_never_calls_a_find_the_sites():
     s = ST.read_text()
     assert "sc.fragile_why && typeof sc.fragile_why === 'object' && !Array.isArray(sc.fragile_why)" in s
-    assert "ctx.model.fragileWhy(sigs[ip], whys[ip]) || { type: null, why: 'Judged fragile by the scanner', fallback: false }" in s
+    assert "const reasonOf = whys ? ctx.model.fragileReasons(sc) : () => null;" in s and "return r && !r.site ? r : null;" in s
+    assert "fragileWhy(sigs[ip], whys[ip]) || { type: null, why: 'Judged fragile by the scanner', fallback: false }" in MODEL.read_text()
     assert "const why = !whys ? '' : f ?" in s and "On the site\\'s fragile list" in s      # no map: no reason; no entry: the site's
     assert "${esc((f && f.type) || roleLabel(v))}" in s                                      # the type from the signature, else its own
     assert "Nobody typed these in: the scanner marked" in s and "the rest are on the site's fragile list" in s
@@ -127,3 +128,40 @@ def test_settings_rows_the_sites_own_list_wins_a_failed_check_is_said_apart_and_
     assert got[2]["rows"][1] == ["Left alone to be safe: the check that judges devices could not run", "Linux server"]
     assert "; 1 only because its check could not finish, so it is left alone to be safe." in got[2]["lead"][0]
     assert got[3]["rows"] == [["", "Linux server"]] and got[3]["lead"] == [] and got[3]["locks"] == ["Added by the scanner. It cannot be removed."]
+
+
+@needs_node
+def test_all_failed_check_headline_says_it_plainly(tmp_path):
+    """review 3af63acb NIT 1 (pen: fold into the plain-words pass): every scanner find marked only because its check could not run."""
+    if NODE is None:
+        pytest.fail(f"a node was found but does not run:\n{NODE_BROKEN}")
+    A, B = "192.0.2.10", "192.0.2.20"
+    got = _settings([{"devs": [A, B], "scope": {"fragile": [f"{A}/32", f"{B}/32"], "fragile_why": {A: "x", B: "y"},
+                                               "fragile_sig": {A: "classification-failed", B: "ports-fallback"}}},
+                     {"devs": [A], "scope": {"fragile": [f"{A}/32"], "fragile_why": {A: "x"}, "fragile_sig": {A: "classification-failed"}}}], tmp_path)
+    assert got[0]["lead"][0].startswith("Nobody typed these in: the scanner's check could not finish, so it left all 2 alone to be safe."), got[0]["lead"]
+    assert got[1]["lead"][0].startswith("Nobody typed these in: the scanner's check could not finish, so it left this device alone to be safe."), got[1]["lead"]
+
+
+@needs_node
+def test_fragile_reasons_follow_report_fragile_reason():
+    """review c82b5eaf SHOULD 3: neither list explains a device -> null (report.py: None), never a site-list claim; a real
+    signature on any address beats a fallback on an earlier one; the site's own range wins."""
+    if NODE is None:
+        pytest.fail(f"a node was found but does not run:\n{NODE_BROKEN}")
+    A, B, C = "192.0.2.10", "192.0.2.20", "192.0.2.36"
+    scope = {"fragile": [f"{A}/32", f"{B}/32", "192.0.2.32/29"], "fragile_why": {A: "the check could not run", B: "TCP 554 open"},
+             "fragile_sig": {A: "classification-failed", B: "camera-ports"}}
+    devs = [{"ip": A, "record": {"ips": [A, B]}}, {"ip": "192.0.2.99", "record": {"ips": []}}, {"ip": C, "record": {"ips": [C]}},
+            {"ip": A, "record": {"ips": [A]}}]
+    js = ("globalThis.document = { querySelector: () => null };"
+          f"import('{MODEL.as_uri()}').then((m) => {{ const f = m.fragileReasons({json.dumps(scope)});"
+          f"console.log(JSON.stringify({json.dumps(devs)}.map(f))); }});")
+    path, env = NODE
+    out = subprocess.run([path, "--input-type=module", "-e", js], env=env, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    merged, unknown, site, failed = json.loads(out.stdout)
+    assert merged["raw"] == "TCP 554 open" and merged["fallback"] is False
+    assert unknown is None
+    assert site == {"site": True}
+    assert failed["fallback"] is True

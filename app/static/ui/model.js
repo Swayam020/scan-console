@@ -209,6 +209,30 @@ export function fragileWhy(sig, why) {
   const text = hit[2][0].toUpperCase() + hit[2].slice(1);
   return { type: `Likely ${hit[1][0].toLowerCase()}${hit[1].slice(1)}`, why: fact ? `${text} (${fact})` : text, fallback: false };   // a guess, said as one
 }
+/** Why each fragile device was left alone, for a feed's scope (the analyst feed's scope.fragile_why / fragile_sig; feedview).
+ *  Returns (v) => null when the feed carries no reasons (the LAN view, an older console: say nothing new), { site: true } when
+ *  the device is on the site's own fragile list (that list wins, report.py fragile_reason), else the scanner's reason
+ *  ({ site: false, why, type, fallback, raw }). scope.fragile is the site's entries plus one /32 per scanner find, so the
+ *  site's are what is left once each find's /32 is taken out once (review 3109a2d2 SHOULD 3). Settings and the device drawer. */
+export function fragileReasons(scope) {
+  const sc = scope && typeof scope === 'object' ? scope : {};
+  const whys = sc.fragile_why && typeof sc.fragile_why === 'object' && !Array.isArray(sc.fragile_why) ? sc.fragile_why : null;
+  if (!whys) return () => null;
+  const sigs = sc.fragile_sig && typeof sc.fragile_sig === 'object' && !Array.isArray(sc.fragile_sig) ? sc.fragile_sig : {};
+  const toInt = (ip) => String(ip).split('.').reduce((a, o) => a * 256 + Number(o), 0);
+  const left = [...(Array.isArray(sc.fragile) ? sc.fragile : [])];
+  for (const ip of Object.keys(whys)) { const i = left.indexOf(`${ip}/32`); if (i >= 0) left.splice(i, 1); }
+  const siteNets = left.map((c) => { const [a, b] = String(c).split('/'), n = b === undefined ? 32 : Number(b), lo = toInt(a);
+    return /^\d{1,3}(\.\d{1,3}){3}$/.test(a) && n >= 0 && n <= 32 ? [lo - (lo % 2 ** (32 - n)), lo - (lo % 2 ** (32 - n)) + 2 ** (32 - n) - 1] : null; }).filter(Boolean);
+  return (v) => {
+    const ips = [v.ip, ...(v.record?.ips || [])].filter((i) => typeof i === 'string');
+    if (ips.some((i) => siteNets.some(([lo, hi]) => toInt(i) >= lo && toInt(i) <= hi))) return { site: true };
+    const got = ips.filter((i) => typeof whys[i] === 'string');
+    if (!got.length) return null;                         // review c82b5eaf SHOULD 3: neither list explains it (report.py fragile_reason: None)
+    const ip = got.find((i) => !(fragileWhy(sigs[i], whys[i]) || {}).fallback) || got[0];   // a real signature on any address beats a fallback (report.py)
+    return { site: false, raw: whys[ip], ...(fragileWhy(sigs[ip], whys[ip]) || { type: null, why: 'Judged fragile by the scanner', fallback: false }) };
+  };
+}
 export const roleLabel = (v) => (v.role_label && v.role_label !== v.role ? v.role_label : ROLE_FALLBACK[v.role] || v.role_label || 'Not identified yet');
 
 /** Plain words for the client: never a stage or a tool (Swayam 23 Nov: no "part of scan it is on"). */

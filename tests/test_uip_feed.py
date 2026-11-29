@@ -384,7 +384,7 @@ def test_fragile_device_cve_rows_are_listed_marked_on_a_fragile_device(tmp_path)
     assert "not from a probe" not in t.lower()                                  # review f83247c0 MUST 1: not always true
     assert "Confirmed On a fragile device · ExampleD 1.0 on port 22" in t       # SHOULD 2: the row's own confidence word kept
     assert "Likely On a fragile device · port 80" in t                          # NIT: no product, no bare "· on port"
-    assert "[high] CVE-2000-0001 CVSS 9.8 [KEV]" in t and "A &lt;b&gt;bad&lt;/b&gt; one" in out["two"]["html"]
+    assert "[high] CVE-2000-0001 CVSS 9.8 of 10 [KEV]" in t and "A &lt;b&gt;bad&lt;/b&gt; one" in out["two"]["html"]
     assert "[medium] CVE-2000-0002 CVSS 5.0" in t
     assert out["none"]["html"] == ""                                                        # no rows: no heading
     assert "&lt;i&gt;x&lt;/i&gt;" in out["markup"]["html"] and "<i>" not in out["markup"]["html"]
