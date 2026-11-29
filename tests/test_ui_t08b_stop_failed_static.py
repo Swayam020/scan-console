@@ -199,7 +199,8 @@ def test_t08b_findings():
 def test_t08b_devices():
     d = page("devices")
     _wraps_model(d)
-    assert "const ST = stRows(model, feed);" in d      # the not-checked hint reads the wrapped model
+    assert "const ST = stRows(pm, feed);" in d      # the not-checked hint reads the wrapped model (pen 30 Nov 3b: pm, whyNot first)
+    assert "const pm = { ...model, uncheckedWhy: (st) => whyNot(ctx, { ...ctx.model, uncheckedWhy: (x) => (ctx.model.matchingRan(x) ? ctx.model.noVersionWhy(x) : ctx.model.uncheckedWhy(x)) }, st) };" in d
 
 
 def test_t08b_changes():

@@ -123,7 +123,7 @@ export function mount(host, feed, ctx) {
     if (w === undefined) return '<span class="muted">Not checked</span>';
     if (w === 'unknown') return checked ? ctx.ui.sevMark('unknown', 'No score') : '<span class="muted">Not checked</span>';   // never "None found"
     if (!checked) return w ? `<span class="hm-least">At least ${ctx.ui.sevMark(w, LEVEL_WORD[w])} <span class="muted">· matches not checked</span></span>` : '<span class="muted">Not checked</span>';
-    return w ? ctx.ui.sevMark(w, LEVEL_WORD[w]) : '<span class="hm-clean">None found</span>';
+    return w ? ctx.ui.sevMark(w, LEVEL_WORD[w]) : `<span class="hm-clean">${[...snap.state.devices.values()].some((v) => ctx.model.deviceStatus(v, snap.state) === 'not-checked') ? 'None found on the devices checked' : 'None found'}</span>`;   // 3b NIT 2
   }
   // critical-reviewer 65ced90f SHOULD-1: a held run (a Stop out on it; its tools may still run) is no point and is not called finished
   function spark(site, runs) {
@@ -178,9 +178,12 @@ export function mount(host, feed, ctx) {
     // NEXT 232: "checked" is Live's count (model.deviceChecked), never every device not left alone: on a run whose matching never
     // ran or is still running, a device with nothing found was not checked
     const devs = [...feed.state.devices.values()], left = devs.filter((v) => v.fragile).length,
-      checked = devs.filter((v) => ctx.model.deviceChecked(v, feed.state)).length;
-    if (!left) return '';
-    const leftWords = `${fmt(left)} fragile ${pl(left, 'device was', 'devices were')} left alone.`;
+      checked = devs.filter((v) => ctx.model.deviceChecked(v, feed.state)).length,
+      // pen 30 Nov 3b: probed, but no port had a product or a CPE (model.noVersionRead): Live's "not checked" (unlit), said with its reason
+      nover = devs.filter((v) => ctx.model.noVersionRead(v, feed.state) && !ctx.model.deviceChecked(v, feed.state)).length;
+    if (!left && !nover) return '';
+    const leftWords = [left ? `${fmt(left)} fragile ${pl(left, 'device was', 'devices were')} left alone.` : '',
+      nover ? `${fmt(nover)} ${pl(nover, 'device was', 'devices were')} not checked: ${ctx.model.noVersionWhy(feed.state)}.` : ''].filter(Boolean).join(' ');
     // review b846d60c MUST-1: devices were probed but none fully checked (matching did not run; rule checks may have) is Live's
     // "no device was fully checked", in the present while the scan runs or a Stop is out; "No device was checked" only when
     // every device was left alone

@@ -32,7 +32,7 @@ FRAGILE_ID = "192.0.2.200"
 STARTED = "2026-11-17T10:02:14+05:30"
 FINISHED = "2026-11-17T10:03:54+05:30"
 KINDS = ("full", "partial", "stopped", "stopped_unanalysed", "stopped_findings", "novulns", "prevulns", "imported", "interrupted", "failed",
-         "unreadable")
+         "unreadable", "noversion")
 
 DEVICES = [{'id': '192.0.2.1',
   'ips': ['192.0.2.1'],
@@ -407,6 +407,11 @@ def _spec(kind: str):
         ports = {"state": "running", "reason": None, "started": _stamp(14), "finished": None,
                  "progress": None, "counts": {}}
         return "running", None, {"discover": _stage("discover"), "ports": ports}, (inv,)
+    if kind == "noversion":     # pen 30 Nov 3b: a Stop during versions (no product read), the lookup still ran: nothing to match
+        why = "run stopped before this stage"
+        never = {"state": "stopped", "reason": why, "started": None, "finished": None, "progress": None, "counts": {}}
+        return "stopped", FINISHED, _stages(versions=_stage("versions", "stopped", "stopped by the operator", upto=45),
+                                            **dict.fromkeys(("smb", "web", "tls", "ssh", "wazuh"), never)), (inv, vul, fin)
     if kind == "failed":
         return "failed", _stamp(20), {}, ()
     if kind == "unreadable":
@@ -553,6 +558,12 @@ def plant(root: Path, kind: str, *, audit: bool = True, plants: bool = False) ->
     bodies = {"hosts.json": HOSTS, "inventory.json": DEVICES, "vulns.json": VULNS_JSON, "findings.json": FINDINGS,
               "diff.json": DIFF}
     if "vulns.json" not in files:      # no vulns data: the engine cannot have written a finding derived from it
+        bodies["findings.json"] = {**FINDINGS, "findings": [f for f in FINDINGS["findings"] if not f["rule"].startswith("vuln-")]}
+    if kind == "noversion":     # 3b: no product or CPE on any port but one (192.0.2.20:22: the engine read it before the Stop; the
+        # UI shows no product, since versions did not finish, feedview `shown`), no vulns rows
+        bodies["inventory.json"] = [{**d, "ports": [{**p, "product": p.get("product") if (d["id"], p.get("port")) == ("192.0.2.20", 22) else "",
+                                                     "version": "", "cpes": []} for p in d.get("ports") or []]} for d in DEVICES]
+        bodies["vulns.json"] = {**VULNS_JSON, "vulns": [], "ruled_out": []}
         bodies["findings.json"] = {**FINDINGS, "findings": [f for f in FINDINGS["findings"] if not f["rule"].startswith("vuln-")]}
     if kind == "stopped_findings":     # review 3B MUST: a finding whose severity is not a level (the state keeps it as 'unknown', "No score")
         bodies["findings.json"] = {**bodies["findings.json"], "findings": [*bodies["findings.json"]["findings"], ODD_FINDING]}

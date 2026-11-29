@@ -86,7 +86,7 @@ export function mount(host, feed, ctx) {
       const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
       const h1 = !total ? `Nothing changed since ${esc(prevDay)}.` : `<span class="hl">${esc(cap(parts[0]))}</span>${parts[1] ? ` and ${esc(parts[1])}` : ''} since ${esc(prevDay)}.`;
       const vul = (v) => { const st = deviceStatus(v, s), mk = deviceMark(v);
-        return st === 'fragile' ? '<span class="ch-frag">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? '<span class="muted">Not checked</span>'
+        return st === 'fragile' ? '<span class="ch-frag">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? `<span class="muted">${esc(model.notCheckedWord(v, s))}</span>`
           : mk.level === 'none' ? '<span class="steel">No known vulnerabilities found</span>' : `${sevMark(mk.level)}${model.wordSure(v, mk) ? '' : ' <span class="conf">not confirmed</span>'} ${v.vulns.length ? `<span class="steel">· ${plural(v.vulns.length, 'known vulnerability', 'known vulnerabilities')}</span>` : ''}`; };
       const who = (id) => { const v = feed.device(id), nm = v ? nameOf(v) : id; return `<span class="who"><button class="linkish" data-dev="${esc(id)}">${esc(nm)}</button>${v ? ` <span class="quiet">${esc(roleLabel(v))}</span>` : ''}</span><span class="mono addr">${nm === id ? '' : esc(id)}</span>`; };
       const newRows = nw.map((id) => { const v = feed.device(id); return `<li>${who(id)}<span class="what">${v ? vul(v) : ''}</span></li>`; }).join('');

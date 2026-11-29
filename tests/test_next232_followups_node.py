@@ -20,7 +20,7 @@ const [, , root, caseJson] = process.argv;
 const c = JSON.parse(caseJson);
 globalThis.document = { querySelector: () => null };
 const M = await import(root + '/model.js');
-const dev = (id, o) => ({ id, ip: id, fragile: false, vulns: [], findings: [], record: { ips: [id] }, ...o });
+const dev = (id, o) => ({ id, ip: id, fragile: false, vulns: [], findings: [], ports: [{ port: 22, product: 'OpenSSH' }], record: { ips: [id] }, ...o });   // 3b: a port it can be matched by
 const devs = [dev('192.0.2.1', { fragile: true }), dev('192.0.2.2'), dev('192.0.2.3'), dev('192.0.2.4', { findings: [{ severity: 'high' }] })];
 const state = { run: { state: c.end }, phase: { live: Boolean(c.live) }, progress: 0.5, coverage: { vulns: { word: c.word } }, findings: [],
                 devices: new Map(devs.map((v) => [v.id, v])) };
@@ -33,9 +33,10 @@ console.log(JSON.stringify({ share: M.barShare(state), checked: devs.filter((v) 
     ("not checked in this scan", "stopped", False, 1 / 3),     # matching never ran: only the device with a finding was checked
     ("being checked", "stopped", False, 1 / 3),                # ended while matching was still running: was 1 (all "checking")
     ("waiting", "interrupted", False, 1 / 3),
-    ("partly checked", "partial", False, 1.0),
+    ("partly checked", "partial", False, 1 / 3),               # pen 30 Nov 3c: fail closed, "partly checked" is not "ran" (was 1.0)
+    ("checked", "partial", False, 1.0),                        # the lookup ran: every probed device with a matchable port was checked
     ("being checked", "running", True, 0.5),                   # live: the feed's own progress, unchanged
-], ids=["never-ran", "ended-while-checking", "ended-waiting", "partly", "live"])
+], ids=["never-ran", "ended-while-checking", "ended-waiting", "partly", "ran", "live"])
 def test_bar_share_is_the_checked_share(tmp_path, word, end, live, want):
     out = co._node(tmp_path, BAR, UI.as_uri(), json.dumps({"word": word, "end": end, "live": live}))
     assert out["share"] == pytest.approx(want), out

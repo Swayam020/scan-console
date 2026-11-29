@@ -115,7 +115,8 @@ export const view = {
   // the note above the table: '' hides it
   note(d, { model, ui }) {
     const { fmt } = ui, { s, ended, st } = d;
-    if (ended && (st['not-checked'] || st.checking)) return `${model.capFirst(model.uncheckedWhy(s))}. ${fmt(st['not-checked'])} device${st['not-checked'] === 1 ? ' was' : 's were'} not checked for known vulnerabilities; "none found" would be wrong for them, so they say "Not checked".`;
+    // pen 30 Nov 3b: a finished run whose lookup ran can still leave devices not checked (no version was read): the same note
+    if ((ended || (!s.phase.live && model.matchingRan(s))) && (st['not-checked'] || st.checking)) return `${model.capFirst(model.uncheckedWhy(s))}. ${fmt(st['not-checked'])} device${st['not-checked'] === 1 ? ' was' : 's were'} not checked for known vulnerabilities; "none found" would be wrong for them, so they say "Not checked".`;
     if (st.fragile) return `${fmt(st.fragile)} fragile device${st.fragile === 1 ? ' was' : 's were'} found and left alone on purpose: not probed, so no result either way.`;
     return '';
   },
@@ -145,7 +146,7 @@ export const view = {
     const nc = (mk) => (mk.sure ? '' : ' nc');
     return list.map(({ v, st, mk, cls }) => { const named = st !== 'fragile' && st !== 'done' && v.findings.some((x) => x.severity !== 'info');   // 3B note 1: a finding names it
       return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0" role="button"><td><div class="devcell"><span class="devico">${svgIcon(cls)}</span><span class="name">${esc(nameOf(v))}</span><span class="dv-role">${esc(roleLabel(v))}</span></div>${view.small(v, { model, ui })}</td><td class="mono steel dv-addr">${esc(v.ip)}</td><td class="num hide-sm">${st !== 'fragile' && model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${
-      st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? '<span class="muted">Not checked</span>' : v.vulns.length ? view.minibar(v, { model }) : `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}</span>`
+      st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? `<span class="muted">${esc(model.notCheckedWord(v, feed.state))}</span>` : v.vulns.length ? view.minibar(v, { model }) : `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}</span>`
     }</td><td>${(st === 'done' || named) && mk.level !== 'none' ? `<span class="${nc(mk).trim()}">${sevMark(mk.level)}</span>${model.wordSure(v, mk) ? '' : '<div class="conf">not confirmed</div>'}${named ? '<div class="conf">from a finding</div>' : ''}` : ''}</td><td class="hide-sm"><div class="dv-flags">${view.flags(v, st, { model, ui })}</div></td></tr>`; }).join('')
       || `<tr><td colspan="6" class="steel">${model.totals(feed.state).devices == null && !feed.state.phase.live ? (he?.() ? 'Not checked yet.' : 'Not checked in this scan.') : 'No device matches. Clear the filters or the search.'}</td></tr>`;
   },
@@ -159,11 +160,14 @@ export function mount(host, feed, ctx) {
   const { ui } = ctx;
   // SAFETY T08b: this page's model reads model.uncheckedWhy through whyNot, so a Stop out never says the scan ended (pages/unconfirmed.js)
   const model = { ...ctx.model, uncheckedWhy: (st) => whyNot(ctx, ctx.model, st) };
+  // pen 30 Nov 3b: once the lookup ran, the one reason a device here is not checked is that no version was read (model.noVersionRead);
+  // the Stop's words still come first (whyNot): the status hint and the note read this
+  const pm = { ...model, uncheckedWhy: (st) => whyNot(ctx, { ...ctx.model, uncheckedWhy: (x) => (ctx.model.matchingRan(x) ? ctx.model.noVersionWhy(x) : ctx.model.uncheckedWhy(x)) }, st) };
   const link = document.createElement('link');
   link.rel = 'stylesheet'; link.href = new URL('./devices.css', import.meta.url).href;
   document.head.appendChild(link);
 
-  const ST = stRows(model, feed);
+  const ST = stRows(pm, feed);
   const f = { cls: 'all', kev: false, lvl: '', st: '', q: '' };
   const k = { feed, model, ui, f, ST, he: () => heldEnd(ctx) };   // F3 (pen 30 Nov): he, a hold on the end words (a Stop out, not confirmed, or the slot not read)
 
@@ -176,7 +180,7 @@ export function mount(host, feed, ctx) {
     const d = summaryData(rows, feed, model, ST);
     $('#dv-sum').innerHTML = view.summary(d, k);
     $('#dv-figs').innerHTML = view.figs(d, k);
-    const note = $('#dv-note'), text = view.note(d, k);
+    const note = $('#dv-note'), text = view.note(d, { ...k, model: pm });   // 3b: the note says the device reason (pm)
     note.hidden = !text;
     if (text) note.textContent = text;
   }

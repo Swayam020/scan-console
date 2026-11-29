@@ -104,6 +104,7 @@ def test_stop_words_name_how_the_run_ended_and_what_the_panel_lacks():
 def test_devices_a_stopped_run_reads_not_checked_from_the_model():
     dv = _code((PAGES / "devices.js").read_text())   # review 3B NIT 1: Devices already holds the 08-stop-devices frame
     assert "{ id: 'not-checked', label: 'Not checked', get hint() { return model.capFirst(model.uncheckedWhy(feed.state)); } }" in dv
-    assert "if (ended && (st['not-checked'] || st.checking)) return `${model.capFirst(model.uncheckedWhy(s))}." in dv
+    assert "if ((ended || (!s.phase.live && model.matchingRan(s))) && (st['not-checked'] || st.checking)) return `${model.capFirst(model.uncheckedWhy(s))}." in dv   # pen 30 Nov 3b: a done run too
+    assert "text = view.note(d, { ...k, model: pm });" in dv and "const ST = stRows(pm, feed);" in dv   # 3b: pm = whyNot first, then the device reason
     assert "st === 'fragile' ? '<span class=\"muted\">Not probed, on purpose</span>'" in dv
     assert "${st !== 'fragile' && model.portsChecked(feed.state) ? v.open_ports : '—'}" in dv
