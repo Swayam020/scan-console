@@ -689,10 +689,11 @@ function flush() {
     feedPush(`Found ${buf.devices.length} device${buf.devices.length > 1 ? 's' : ''}: ${Object.entries(by).map(([c, n]) => `${n} ${n > 1 ? clsOf(c).label.toLowerCase() : clsOf(c).one.toLowerCase()}`).join(', ')}`, 'found');
     buf.devices = [];
   }
-  for (const [id, rows] of buf.vulns) { const v = feed.device(id); if (!v) continue; const w = rows.reduce((b, r) => LEVEL_RANK[levelOf(r.cvss)] > LEVEL_RANK[b] ? levelOf(r.cvss) : b, 'low'); const k = rows.some((r) => r.kev);
-    // NEXT 234 (pen 29 Nov): count as the map card does (its CVEs and its findings but info), "worst" over both
-    const fs = v.findings.filter((f) => f.severity !== 'info'), ww = fs.reduce((b, f) => (LEVEL_RANK[model.levelClass(f.severity)] ?? -1) > LEVEL_RANK[b] ? model.levelClass(f.severity) : b, w);
-    if (w === 'critical' || w === 'high' || k) feedPush(`<button class="linkish" data-dev="${esc(id)}">${esc(nameOf(v))}</button>: ${model.problemWords(v.vulns.length, fs.length)}, worst ${sevMark(ww, LEVEL_LABEL[ww].toLowerCase())}${k ? ' · known exploited' : ''}`, ww === 'critical' ? 'crit' : ''); }
+  // NEXT 235 (pen 30 Nov): the worst over the whole device, not this batch; mid-run the count says so (model.feedProblem)
+  // review cd90b7eb 1: a stage waits as 'queued' (app/views.py); not while a Stop is out or unconfirmed (seedFeed's hold)
+  const later = ['queued', 'running'].includes(feed.state.stages?.find((x) => x.name === 'analyse')?.state) && !stopping() && !stopFailed();
+  for (const [id] of buf.vulns) { const v = feed.device(id); if (!v) continue; const p = model.feedProblem(v.vulns, v.findings, feed.state.phase.live, later);
+    if (p.show) feedPush(`<button class="linkish" data-dev="${esc(id)}">${esc(nameOf(v))}</button>: ${p.words}, worst ${sevMark(p.worst, LEVEL_LABEL[p.worst].toLowerCase())}${p.kev ? ' · known exploited' : ''}`, p.worst === 'critical' ? 'crit' : ''); }
   buf.vulns.clear();
 }
 // Swayam 29 Nov 19:05 (build 5): one line per event the run's files prove (feed.js liveEventsOf; app/livestep.py events), stamped

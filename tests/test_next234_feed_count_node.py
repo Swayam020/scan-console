@@ -34,10 +34,11 @@ def test_the_feed_line_counts_what_the_map_card_counts():
     frame, page = FRAME.read_text(), MAP.read_text()
     # the map card's rule: every finding but info, plus every CVE
     assert "v.findings.filter((f) => f.severity !== 'info')" in page and "...v.vulns.map((r)" in page
-    i = frame.index("for (const [id, rows] of buf.vulns)")
+    # NEXT 235: the line is built by model.feedProblem over the whole device (pinned in test_next235_feed_worst_node.py)
+    m = MODEL.read_text()
+    i = frame.index("for (const [id] of buf.vulns)")
     line = frame[i:frame.index("buf.vulns.clear();", i)]
-    assert "const fs = v.findings.filter((f) => f.severity !== 'info')" in line
-    assert "${model.problemWords(v.vulns.length, fs.length)}, worst ${sevMark(ww, LEVEL_LABEL[ww].toLowerCase())}" in line
-    assert "fs.reduce((b, f) => (LEVEL_RANK[model.levelClass(f.severity)] ?? -1) > LEVEL_RANK[b] ? model.levelClass(f.severity) : b, w)" in line
+    assert "model.feedProblem(v.vulns, v.findings, feed.state.phase.live, later)" in line
+    assert "const fs = (findings || []).filter((f) => f.severity !== 'info')" in m           # the card's rule: every finding but info
+    assert "problemWords((vulns || []).length, fs.length)" in m
     assert "known vulnerabilit${" not in line                                    # the old count, CVEs only, is gone
-    assert "if (w === 'critical' || w === 'high' || k)" in line                  # when a line is written is unchanged
