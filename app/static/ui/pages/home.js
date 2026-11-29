@@ -90,7 +90,7 @@ export function mount(host, feed, ctx) {
       const f = createFeed({ snapshot: await getJSON(`/api/runs/${encodeURIComponent(site)}/${encodeURIComponent(run.id)}/feed`) });
       snaps.set(k, { state: f.state, t: ctx.model.totals(f.state), scope: Array.isArray(f.meta.scope?.allow) ? f.meta.scope.allow : [], mark: f.meta.stop_unconfirmed === true || snapOf(site, run.id)?.mark === true });   // NEXT 162 b: the run's own LAN stop flag
     } catch { if (!more || !snaps.get(k)) snaps.set(k, 'failed'); }
-    again.delete(k);
+    if (more) again.delete(k);   // r2 NIT-1: a first read never drops an again-read's guard
     if (!gone) render();
   }
 
