@@ -146,7 +146,7 @@ CASES = {
     "no engagement": {"engagement": {}, "siem": "none"},                       # feedview None -> feed.js {}
     "unreadable engagement": {"engagement": {"id": "eng-1", "from": None, "to": None}, "siem": "none"},
     "window, no id": {"engagement": {k: v for k, v in WIN.items() if k != "id"}, "siem": "none"},   # review NIT: no id is unread too
-    "window, no approver field": {"engagement": WIN, "siem": "none"},          # every real feed today
+    "window, no approver field": {"engagement": WIN, "siem": "none"},          # the LAN feed (NEXT 175: never an approver)
     "empty-string approver": {"engagement": {**WIN, "approver": ""}, "siem": "none"},
     "empty approver object": {"engagement": {**WIN, "approver": {"name": "", "role": ""}}, "siem": "none"},
     "named approver": {"engagement": {**WIN, "approver": {"name": "Ada Ray", "role": "CISO"}}, "siem": "connected"},

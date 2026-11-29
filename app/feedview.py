@@ -508,7 +508,11 @@ def _site_meta(sites_root: Path, site: str, status: dict | None) -> tuple[dict, 
         if loaded is not None:
             try:
                 eng = load_engagement(loaded, eid)
-                engagement.update({"from": eng.start.isoformat(), "to": eng.end.isoformat()})
+                engagement.update({"from": eng.start.isoformat(), "to": eng.end.isoformat(),
+                                   # NEXT 175 (29 Nov): who approved the engagement, for Settings' "Approved by" on loopback.
+                                   # Name and role only (never the email). Not in LAN_ENGAGEMENT: the client view keeps
+                                   # "Not read" (showing it there is Swayam's exposure call)
+                                   "approver": {"name": eng.approver_name, "role": eng.approver_role}})
             except (EngagementError, OSError, ValueError):
                 pass
     return site_out, engagement, scope_out
@@ -845,7 +849,7 @@ LAN_TOP = ("id", "label", "sample", "site", "engagement", "scope", "run", "knowl
 # `step_pct` only as a whole number 0-95 (the estimate's cap), `step_over` only as a bool
 LAN_PROGRESS = ("step_name", "step_pct", "step_over")
 LAN_SITE = ("id", "display_name", "timezone")
-LAN_ENGAGEMENT = ("id", "from", "to")
+LAN_ENGAGEMENT = ("id", "from", "to")              # never "approver" (NEXT 175: the client view carries no approver)
 LAN_SCOPE = ("allow", "fragile")                    # lists of CIDR strings; `deny` is not sent
 # `stage_order` names stages (machinery words): LAN gets `steps`, its length, in its place (the pen, 24 Nov)
 LAN_RUN = ("id", "profile", "started", "finished", "state", "report")
