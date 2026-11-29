@@ -50,7 +50,7 @@ CASES = {
     "held_finding": {"checked": True, "held": True, "devices": [{"findings": [{"severity": "high"}]}]},
     # pen 30 Nov (ui-3's render walk): the card passes its held words: the worst cell says them, never a floor or "Not checked"
     "held_checking": {"checked": True, "held": True, "word": "not shown yet: still checking", "devices": [{"findings": [{"severity": "high"}]}]},
-    "held_stop": {"checked": True, "held": True, "word": "not checked yet", "devices": [{}]},
+    "held_stop": {"checked": True, "held": True, "word": "not checked yet", "devices": [{"findings": [{"severity": "critical"}]}]},   # NIT-3: the word beats a floor
 }
 
 
