@@ -6,6 +6,7 @@
 //   mountInetCard(node, feed, ctx) -> { draw(), again(), destroy() }; the map calls draw() after each repaint while the layer is on,
 //   again() when the Stop's line changes; the slot reader (T08b r2 MUST-1: a stop out on a run this view does not show) redraws it
 import { words, heldEnd, readSlot, whyNot } from './unconfirmed.js';
+import { scopeAllow } from './where.js';
 
 // "The internet" on the plane (scene.js opt.inetWord). B9 item 5 (Swayam 29 Nov 22:3x, build 8): "reaches 0" read as no internet
 // at all ("how am I talking to the VM"). What the internet can reach needs an outside scan, which this console has not run, so no
@@ -82,7 +83,7 @@ export function mountInetCard(node, feed, ctx) {
     if (!ext.length) {
       // T31 review M1: "no device" only when the scan ran to its end (done or partial); any other end says it was not checked
       // B9 item 8 (pen 29 Nov): nothing marks a device 'external' yet, so an ended scan never says it "found no device" there
-      const pub = feed.meta?.scope_known ? publicInScope(feed.meta.scope?.allow || []) : null;
+      const allow = scopeAllow(feed), pub = allow ? publicInScope(allow) : null;
       const ranAll = ['done', 'partial'].includes(s.run.state), cut = ['stopped', 'interrupted', 'failed'].includes(s.run.state);
       set(node, `<div class="in-run">${runLine(s)}</div>${live
         ? '<h2 class="in-ttl">None found yet in this scan.</h2><p>Devices on the public addresses you approved show here as the scan finds them; a gold line is drawn as each one is found.</p>'

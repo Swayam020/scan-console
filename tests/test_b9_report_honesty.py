@@ -100,10 +100,9 @@ def test_7_a_done_stage_that_reached_no_host_says_so(tmp_path, site):  # noqa: F
 
 def test_7_the_console_coverage_line_never_lists_a_stage_that_reached_no_host_as_checked():
     fr = (UI / "frame.js").read_text()
-    assert ("const NONE_REACHED = { smb: ['smb', 'hosts'], tls: ['tls', 'targets'], ssh: ['ssh', 'targets'], web: ['web', 'urls'], "
-            "services: ['versions', 'probed'] };") in fr
-    assert ("const noHost = (a) => { const [st, k] = NONE_REACHED[a] || []; const c = st && s.stages.find((x) => x.name === st)?.counts; "
-            "return Boolean(c) && c[k] === 0; };") in fr
+    assert "const NONE_REACHED = { smb: 'hosts', tls: 'targets', ssh: 'targets', web: 'urls', services: 'probed' };" in fr
+    assert ("const noHost = (a) => { const k = NONE_REACHED[a], st = a === 'services' ? 'versions' : a; const c = k && "
+            "s.stages.find((x) => x.name === st)?.counts; return Boolean(c) && c[k] === 0; };") in fr
     assert ".filter(([a, c]) => c?.word === 'checked' && !noHost(a))" in fr
     assert "<span><b>No host to check:</b> ${esc(none.join(', '))}.</span>" in fr
 
@@ -133,4 +132,6 @@ def test_8_the_card_never_says_found_no_device():
     assert "This scan found no device on approved public addresses." not in js
     assert "'<h2 class=\"in-ttl\">No public addresses in this scope</h2><p>The approved range holds only private (inside) addresses, so no device here can answer on a public one.</p>'" in js
     assert "'<h2 class=\"in-ttl\">Public addresses: not shown yet</h2><p class=\"in-mute\">This console does not yet mark which devices answer on the public addresses you approved, so it cannot say whether any does.</p>'" in js
-    assert "const pub = feed.meta?.scope_known ? publicInScope(feed.meta.scope?.allow || []) : null;" in js
+    assert "import { scopeAllow } from './where.js';" in js and "const allow = scopeAllow(feed), pub = allow ? publicInScope(allow) : null;" in js
+    w = (UI / "pages" / "where.js").read_text()
+    assert "return feed.meta?.scope_known === true && Array.isArray(feed.meta.scope?.allow) ? feed.meta.scope.allow : null;" in w
