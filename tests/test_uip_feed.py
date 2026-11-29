@@ -204,8 +204,9 @@ PAGE_CASES = {
     "free record beside an engagement id": {"engagement": {"id": "eng-1", "from": None, "to": None}, "authorisation": FREE,
                                             "siem": "none"},
     "free run, no record": {"engagement": {}, "authorisation": None, "siem": "none"},
+    "free run, live": {"engagement": {}, "authorisation": FREE, "siem": "none", "__live": True},   # b10 words review a8d69fe4 MUST-3
 }
-OUT = """  out[name] = { authority: row('Authority'), approved: row('Approved by'), window: row('Window'), only: row('Scans run only'),
+OUT = """  out[name] = { authority: row('Authority'), approved: row('Approved by'), window: row('Window'), only: row('This scan'), scansOnly: row('Scans run only'),
                 windowTile: tile('approved scan window'), freeTile: tile('scan window · a free run stops after 8 h') };"""
 
 
@@ -215,6 +216,8 @@ def test_16_settings_shows_a_free_run_authority_and_only_then(tmp_path):
         pytest.fail(f"a node was found but does not run:\n{sts.NODE_BROKEN}")
     start = sts.HARNESS.index("  out[name] = {")
     harness_src = sts.HARNESS[:start] + OUT + sts.HARNESS[sts.HARNESS.index("\n}\nconsole.log", start):]
+    assert harness_src.count("phase: { live: false }") == 1
+    harness_src = harness_src.replace("phase: { live: false }", "phase: { live: Boolean(m.__live) }")
     page, harness = tmp_path / "settings.mjs", tmp_path / "harness.mjs"
     shutil.copyfile(sts.ST, page)
     harness.write_text(harness_src)
@@ -224,15 +227,19 @@ def test_16_settings_shows_a_free_run_authority_and_only_then(tmp_path):
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["free run"] == {"authority": SENTENCE, "approved": None, "window": "None set: a free run stops after 8 hours",
-                               "only": "On 192.0.2.0/24, the network acknowledged, for 8 hours at most",
-                               "windowTile": None, "freeTile": "None set"}
-    assert out["free run, narrower range"]["only"] == "On 192.0.2.128/25, inside the acknowledged 192.0.2.0/24, for 8 hours at most"
+                               "only": "Ran only on 192.0.2.0/24, the network acknowledged, for 8 hours at most",
+                               "scansOnly": None, "windowTile": None, "freeTile": "None set"}
+    # b10 words review a8d69fe4 MUST-3: the row is the shown run's own range ("This scan"), in the present tense while it runs
+    assert out["free run, live"]["only"] == "Running only on 192.0.2.0/24, the network acknowledged, for 8 hours at most", out["free run, live"]
+    assert out["free run, narrower range"]["only"] == "Ran only on 192.0.2.128/25, inside the acknowledged 192.0.2.0/24, for 8 hours at most"
     m = out["free run, markup"]                                       # every carried value is escaped (the harness strips tags)
     assert m["authority"] == "&lt;u&gt;zz&lt;/u&gt;" and "&lt;i&gt;zz&lt;/i&gt;" in m["only"] and "&lt;b&gt;zz&lt;/b&gt;" in m["only"]
     for case in ("free record beside an engagement id", "free run, no record"):    # never the free words without its record
         o = out[case]
         assert o["authority"] is None and o["freeTile"] is None, (case, o)
         assert o["approved"] == "Not read" and o["window"] == "Not read" and o["windowTile"] == "Not read", (case, o)
+        # MUST-2: an unread window is never called "this window" or an approved one (a free run has none)
+        assert o["scansOnly"] == "Only within what was approved, on the networks listed here", (case, o)
 
 
 def test_16_the_feed_passes_only_the_exact_record():
