@@ -162,7 +162,8 @@ export function mount(host, feed, ctx) {
     if (live) return '<span class="btn rp-btn" aria-disabled="true">Report</span><span class="rp-note">The report is written as the scan runs and is ready when it finishes.</span>';
     const mk = ctx.lan || have.html === null ? '' : `<button class="btn rp-btn solid" data-make-report${making ? ' disabled' : ''}>Make report</button>`;
     const pdf = have.pdf ? `<a class="btn rp-btn" href="${base}/report.pdf" target="_blank" rel="noopener">PDF</a>` : '';
-    const rep = have.html ? `<a class="btn rp-btn solid" href="${base}/report" target="_blank" rel="noopener">Report</a>${pdf}` : have.html === false ? `${mk}<span class="rp-quiet rp-none-yet">No report yet</span>` : '';
+    const annex = !ctx.lan && have.annex ? `<a class="btn rp-btn" href="${base}/annex" target="_blank" rel="noopener">Annex</a>` : '';   // NEXT 168: loopback only
+    const rep = have.html ? `<a class="btn rp-btn solid" href="${base}/report" target="_blank" rel="noopener">Report</a>${pdf}${annex}` : have.html === false ? `${mk}<span class="rp-quiet rp-none-yet">No report yet</span>` : '';
     const csv = !ctx.lan && ran ? `<a class="btn rp-btn" href="${base}/cves.csv" download>CSV</a>` : '';   // every CVE the lookup decided (loopback only)
     const note = CUT.includes(state) ? 'The report of what was found before the stop.' : 'The report lists every device and every match, with what to do.';
     return `${rep}${csv}<a class="btn rp-btn" href="#/history">Compare in History</a><span class="rp-note">${note}</span>`;

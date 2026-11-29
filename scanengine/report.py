@@ -1022,6 +1022,58 @@ def render_html(ctx: dict, theme: Theme | None = None) -> str:
         theme_logo=_logo_or_none(theme))
 
 
+# NEXT 168 step 4: the technical annex, the second file of a report (SPEC "Annex"). Its letters and titles are the approved
+# design's index (report-design/1-final-approved/scan-report/pages/annex-1.png); every table under them is today's report
+# section, moved with its words (Appendix A-I, section 2b's device-by-device CVE tables, section 3's services).
+ANNEX_SECTIONS = (("A", "Device inventory"), ("B", "Known vulnerabilities, device by device"), ("C", "Web pages found"),
+                  ("D", "Windows file sharing (SMB)"), ("E", "Encryption and SSH weaknesses"),
+                  ("F", "Devices your SIEM does not see"), ("G", "Flaws with no fix released yet"),
+                  ("H", "Matches the vendor has most likely patched"), ("I", "Matches ruled out"))
+
+
+def _listed(block) -> int:
+    """The rows one capped appendix block stands for: those printed plus the `more` it left out."""
+    return len(block.get("rows") or []) + int(block.get("more") or 0)
+
+
+def annex_index(ctx: dict) -> list[dict]:
+    """The annex's first page: one line per letter, with the rows its section holds, or the word that says why it holds
+    none: "not checked" when the step that fills it did not run to the end, "not set up" for F on a site with no SIEM
+    (never a gap or a 0: SIEM is optional), "unreadable" when the vulnerability results cannot be read. A missing input
+    is never a 0 (SPEC honesty rules)."""
+    vulns, smb, tls_ssh, fleet = ctx.get("vulns"), ctx["appendix_smb"], ctx["appendix_tls_ssh"], ctx.get("fleet")
+    vdone = bool(vulns) and not vulns.get("unreadable") and vulns.get("status") == "done"
+    vword = "unreadable" if vulns and vulns.get("unreadable") else "not checked"
+    counts = {
+        "A": len(ctx["appendix_inventory"]),
+        "B": _listed(vulns.get("by_device") or {}) if vdone else vword,
+        "C": len(ctx["appendix_web"]),
+        "D": len(smb["rows"]) if smb["checked"] else "not checked",
+        "E": (len(tls_ssh["tls"]) + len(tls_ssh["ssh"])) if tls_ssh["tls_checked"] or tls_ssh["ssh_checked"] else "not checked",
+        "F": ("not set up" if not ctx["coverage"].get("siem_configured") else
+              len(fleet["agents"]) if fleet and fleet.get("agents") is not None else "not checked"),
+        "G": _listed(vulns.get("appendix_nofix") or {}) if vdone else vword,
+        "H": _listed(vulns.get("appendix_unverified") or {}) if vdone else vword,
+        "I": _listed(vulns.get("appendix_ruled") or {}) if vdone else vword,
+    }
+    return [{"letter": k, "title": t, "count": counts[k] if isinstance(counts[k], int) else None,
+             "word": None if isinstance(counts[k], int) else counts[k]} for k, t in ANNEX_SECTIONS]
+
+
+def render_annex(ctx: dict, theme: Theme | None = None) -> str:
+    """The technical annex (annex.html): the same context as the main report, every table behind it, one standalone
+    printable page with the same stylesheets and the same escaping as `render_html`. No figure is counted here that the
+    context did not count; `annex_index` only adds up the rows the context holds."""
+    names = {row["id"]: row["name"] for row in ctx["appendix_inventory"]}
+    extra = _ENV.get_template("report-extra.css").render(meta=ctx["meta"])
+    return _ENV.get_template("report-annex.html").render(
+        ctx, names=names, extra_css=extra, annex=annex_index(ctx),
+        house_css=(TEMPLATES / "house.css").read_text(encoding="utf-8"),
+        theme=theme.name if theme else None,
+        theme_css=_theme_css(theme.name) if theme else "",
+        theme_logo=_logo_or_none(theme))
+
+
 def _logo_or_none(theme: Theme | None) -> str | None:
     """The theme's logo as a data: URI, or None: a logo deleted, swapped for a symlink or for a
     non-image since the site loaded prints the report without it rather than failing it."""
@@ -1127,7 +1179,7 @@ def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
         _clear_stale_profiles(target.parent)       # NEXT 116: this print holds the lock, so no live browser owns one
     target.unlink(missing_ok=True)       # an earlier print must not pass for this one
     profile = tempfile.mkdtemp(prefix=PROFILE_PREFIX, dir=str(target.parent))
-    out = Path(profile) / "report.pdf.part"       # the browser prints INTO its private profile (0700, random name)...
+    out = Path(profile) / f"{target.name}.part"   # the browser prints INTO its private profile (0700, random name)...
     argv = [chrome, *PDF_FLAGS, f"--user-data-dir={profile}", f"--print-to-pdf={out}",
             PDF_BUDGET, html_path.resolve().as_uri()]
     extra = {"pass_fds": (held,)} if held is not None else {}
@@ -1154,12 +1206,27 @@ def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
     return pdf_path
 
 
+ANNEX_HTML, ANNEX_PDF = "annex.html", "annex.pdf"
+
+
 def generate(run_dir: Path, site: Site | None, now: datetime,
-             chrome: str | None = None) -> tuple[Path, Path]:
-    """The report of one finished run, written beside the files it was counted from: the page
-    first, so a machine with no browser still leaves a reader something to open, then the PDF.
-    Returns both paths."""
-    html_path = run_dir / "report.html"
-    _refuse_unless_plain(html_path, ReportError)
-    _write_text_atomic(html_path, render_html(build_context(run_dir, site, now), theme=site.theme if site else None))
-    return html_path, render_pdf(html_path, run_dir / "report.pdf", chrome=chrome)
+             chrome: str | None = None) -> tuple[Path, Path, Path, Path]:
+    """The report of one finished run, written beside the files it was counted from: the main
+    report and its technical annex (NEXT 168), both from one context. The two pages first, so a
+    machine with no browser still leaves a reader something to open, then the two PDFs. Returns
+    report.html, report.pdf, annex.html, annex.pdf.
+
+    Both page names are refused unless each is a plain file or absent, before either is written
+    (ReportError, as the page always was); each PDF name is refused by its own print (PrintError).
+    An earlier annex.pdf goes before the first print, so a print that fails part-way never leaves
+    an old annex PDF beside a new annex page; render_pdf removes an earlier report.pdf itself."""
+    html_path, annex_path, annex_pdf = run_dir / "report.html", run_dir / ANNEX_HTML, run_dir / ANNEX_PDF
+    for page in (html_path, annex_path):
+        _refuse_unless_plain(page, ReportError)
+    ctx, theme = build_context(run_dir, site, now), site.theme if site else None
+    _write_text_atomic(html_path, render_html(ctx, theme=theme))
+    _write_text_atomic(annex_path, render_annex(ctx, theme=theme))
+    _refuse_unless_plain(annex_pdf)                # a planted annex.pdf link is a refusal, never unlinked as if it were ours
+    annex_pdf.unlink(missing_ok=True)
+    pdf_path = render_pdf(html_path, run_dir / "report.pdf", chrome=chrome)
+    return html_path, pdf_path, annex_path, render_pdf(annex_path, annex_pdf, chrome=chrome)

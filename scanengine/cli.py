@@ -783,12 +783,11 @@ def cmd_report(args) -> int:
             return _refused(f"scan report: {held} ({PRINT_ORPHAN_HINT})")
         try:
             try:
-                html_path, pdf_path = report.generate(run_dir, load_site(name),
-                                                      datetime.now().astimezone())
+                written = report.generate(run_dir, load_site(name), datetime.now().astimezone())
             except report.ReportError as exc:
                 return _refused(str(exc))
-            print(html_path)
-            print(pdf_path)
+            for path in written:                    # report.html, report.pdf, annex.html, annex.pdf (NEXT 168)
+                print(path)
             return 0
         finally:
             printing.release()

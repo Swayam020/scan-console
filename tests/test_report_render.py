@@ -1188,9 +1188,10 @@ def test_generate_writes_both_files_into_the_run_folder_it_read(tmp_path, site, 
                                                                fake_print):
     """`scan report` points at a finished run folder; the page and the PDF land beside the artefacts
     they were counted from, and the page carries what build_context computed from those files."""
-    html_path, pdf_path = generate(run_dir, site, NOW, chrome="/usr/bin/chromium")
+    html_path, pdf_path, annex_path, annex_pdf = generate(run_dir, site, NOW, chrome="/usr/bin/chromium")
     assert html_path == run_dir / "report.html" and pdf_path == run_dir / "report.pdf"
-    assert fake_print == [(html_path, pdf_path, "/usr/bin/chromium")]
+    assert annex_path == run_dir / "annex.html" and annex_pdf == run_dir / "annex.pdf"      # NEXT 168
+    assert fake_print == [(html_path, pdf_path, "/usr/bin/chromium"), (annex_path, annex_pdf, "/usr/bin/chromium")]
     assert pdf_path.read_bytes().startswith(b"%PDF")
     page = html_path.read_text(encoding="utf-8")
     for text in ("Internal Network Scan", ORG, "SMB signing not required", "No Wazuh agent",

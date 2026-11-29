@@ -253,7 +253,7 @@ function updateStatus() {
   const tot = $('#totals'); if (tot) tot.innerHTML = totalsHTML(s);
 }
 // Whether the shown run has a report and a PDF: asked of the real routes with HEAD (null = not asked yet). One probe for the top bar and Reports.
-const report = { html: null, pdf: null };
+const report = { html: null, pdf: null, annex: null };   // annex: the technical annex page (NEXT 168), loopback only
 const runBase = () => `/runs/${encodeURIComponent(boot.site?.site || '')}/${encodeURIComponent(boot.run?.id || '')}`;
 // The feed says whether the run has a report (meta.run.report, from the run folder): a route is asked only when it says so, so a run
 // with no report makes no request that answers 404. After "Make report", markReport() asks the feed again which files the run
@@ -264,6 +264,7 @@ async function probeReport() {
   const flag = reportFlag();
   report.html = flag.html === true ? await headOk(`${runBase()}/report`) : false;
   report.pdf = flag.pdf === true ? await headOk(`${runBase()}/report.pdf`) : false;
+  report.annex = !LAN && flag.annex === true ? await headOk(`${runBase()}/annex`) : false;   // the LAN feed never carries the flag
   updateStatus(); window.dispatchEvent(new CustomEvent('report-probed'));
 }
 async function markReport(made) {             // made: the Make report POST answered 2xx, so report.html exists (NEXT 94 m-a)
@@ -271,7 +272,7 @@ async function markReport(made) {             // made: the Make report POST answ
   try {
     const fresh = await getJSON(`/api/runs/${encodeURIComponent(boot.site.site)}/${encodeURIComponent(boot.run.id)}/feed`);
     feed.meta.run = { ...feed.meta.run, report: fresh?.run?.report || {} };
-  } catch { if (made) feed.meta.run = { ...feed.meta.run, report: { ...reportFlag(), html: true, pdf: true } }; }
+  } catch { if (made) feed.meta.run = { ...feed.meta.run, report: { ...reportFlag(), html: true, pdf: true, annex: true } }; }
   return probeReport();
 }
 let toastTimer;
