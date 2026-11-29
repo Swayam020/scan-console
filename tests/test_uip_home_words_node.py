@@ -23,7 +23,7 @@ const sites = c.ends.map((e, i) => ({ site: `s${i}`, display_name: `Net ${i}`, r
 globalThis.__get = (url) => {
   if (url === '/api/sites') return Promise.resolve({ sites });
   const id = decodeURIComponent(url.split('/')[4]); const i = Number(id.slice(1));
-  return Promise.resolve({ state: { run: { state: c.ends[i], started: `start-${id}` }, devices: new Map() }, mark: false });
+  return Promise.resolve({ state: { run: { state: c.noSnapState ? undefined : c.ends[i], started: `start-${id}` }, devices: new Map() }, mark: false });
 };
 const { mount } = await import(root + '/pages/home.js');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (x) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[x]);
@@ -40,7 +40,10 @@ const page = mount(host, feed, ctx);
 await settle();
 const head = host.innerHTML.match(/<h1>Home<\/h1><p>([\s\S]*?)<\/p>/), each = host.innerHTML.match(/<section class="hm-col hm-net"><h2>[^<]*<\/h2><p class="quiet hm-from">([\s\S]*?)<\/p>/);
 const lede = host.innerHTML.match(/<p class="hm-lede">([\s\S]*?)<\/p>/);
-console.log(JSON.stringify({ head: head ? text(head[1]) : null, each: each ? text(each[1]) : null, lede: lede ? text(lede[1]) : null }));
+const cardF = host.innerHTML.match(/<div class="hm-card-f">([\s\S]*?)<\/div>/), dt = host.innerHTML.match(/<dl class="hm-dl"><dt>([^<]*)<\/dt>/);
+const vrow = host.innerHTML.match(/<b>Vulnerability matches<\/b><small>([^<]*)<\/small>/), clabel = host.innerHTML.match(/<div class="hm-nums">[\s\S]*?<\/div>\s*<div>[\s\S]*?<small>([^<]*)/);
+console.log(JSON.stringify({ head: head ? text(head[1]) : null, each: each ? text(each[1]) : null, lede: lede ? text(lede[1]) : null,
+  card: cardF ? text(cardF[1]) : null, dt: dt ? dt[1] : null, vrow: vrow ? vrow[1] : null, clabel: clabel ? clabel[1] : null }));
 page.destroy();
 """
 
@@ -101,3 +104,45 @@ def test_home_lede_says_none_confirmed_yet_in_one_sentence(tmp_path, m, nc, kev,
     out = _run(tmp_path, ends=["done"], m=m, nc=nc, kev=kev)
     assert want in out["lede"], out["lede"]
     assert "None of them is confirmed" not in out["lede"] and "It is not confirmed" not in out["lede"]
+
+
+@needs_node
+@pytest.mark.parametrize("end, card, dt", [
+    ("done", "Latest finished scan", "Last finished"),
+    ("stopped", "Latest scan", "Last scan"),
+    ("partial", "Latest scan", "Last scan"),
+], ids=["done", "stopped", "partial"])
+def test_cards_say_finished_only_for_a_done_run(tmp_path, end, card, dt):
+    """review ed0344c2 NIT 2: the card foot and the scans list say "finished" only for a run that ended done; the end word follows."""
+    out = _run(tmp_path, ends=[end])
+    assert out["card"].startswith(card + " start-r0"), out["card"]
+    assert out["dt"] == dt
+    if end == "stopped":
+        assert "· Stopped" in out["card"]
+
+
+@needs_node
+@pytest.mark.parametrize("kw", [{"stopping": True}, {"slotPending": True}], ids=["stop-out", "before-first-slot-read"])
+def test_cards_have_no_finished_under_a_hold(tmp_path, kw):
+    out = _run(tmp_path, ends=["done"], **kw)
+    assert out["card"].startswith("Latest scan start-r0") and out["dt"] == "Last scan"
+    assert "Finished" not in out["card"] and "Stopped" not in out["card"]
+
+
+@needs_node
+@pytest.mark.parametrize("m, nc, vrow, clabel", [
+    (76, 76, "likely, none confirmed yet · 76 different CVEs", "likely"),
+    (10, 4, "confirmed or likely · 10 different CVEs", "confirmed or likely"),
+    (3, 0, "confirmed or likely · 3 different CVEs", "confirmed or likely"),
+], ids=["all-nc", "some-nc", "none-nc"])
+def test_numbers_row_and_card_label_say_likely_when_none_confirmed(tmp_path, m, nc, vrow, clabel):
+    """review ed0344c2 NIT 3: as the lede, "likely" when every match is unconfirmed; counts exact."""
+    out = _run(tmp_path, ends=["done"], m=m, nc=nc)
+    assert out["vrow"] == vrow and out["clabel"] == clabel, out
+
+
+@needs_node
+def test_scans_list_fails_closed_on_a_snapshot_without_a_state(tmp_path):
+    """review 72304cf6 NIT 1: a snapshot with no run state never reads "Last finished" (as the card: "Latest scan")."""
+    out = _run(tmp_path, ends=["done"], noSnapState=True)
+    assert out["dt"] == "Last scan" and out["card"].startswith("Latest scan"), out

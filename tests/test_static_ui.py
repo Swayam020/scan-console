@@ -244,7 +244,7 @@ def test_frame_imports_the_scan_page_only_on_loopback():
     assert body.index("if (route === 'scan')") < body.index("if (!boot.snapshot)")   # a fresh machine has no finished scan
     assert "scanMod.mount(host, PAGE_CTX)" in body
     top = frame.split("function wireTop() {")[1].split("\n}\n")[0]
-    assert "scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState })" in top
+    assert "scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState, callRefused: endTabCall })" in top
     assert "Starting a scan from this page comes with a later release." not in frame   # the P1 Soon handler is gone
     assert "scanMod.runCard(scanState)" in frame and "scanState?.phase === 'running'" in frame
 
@@ -267,6 +267,11 @@ def test_the_request_scan_itself_catches_the_dodges():
 def test_net_js_gives_every_request_a_timeout():
     net = (UI / "net.js").read_text()
     assert net.count("new AbortController()") == 1 and net.count("signal") >= 3
+    # NEXT 152 NIT-3: the exact body, so the abort timer and its clear cannot drift
+    assert ("const withTimeout = async (ms, run) => {\n"
+            "  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), ms);\n"
+            "  try { return await run(ctl.signal); } finally { clearTimeout(timer); }\n"
+            "};\n") in net and net.count("withTimeout = ") == 1
 
 
 def test_csv_and_analyst_urls_are_loopback_only():

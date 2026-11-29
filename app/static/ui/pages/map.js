@@ -65,7 +65,7 @@ export function mount(host, feed, ctx) {
     districts: () => M.districtsOf(feed.meta, feed.state), tall: true, minR: 130, shift: -170, view: { hor: 160, ch: 470, depth: [430, 1200, 1700], lift: .7 }, keep: cards, floor: cardTop, pick: (id) => pick(id), enterWord: 'Press Enter to show it below.',
     dim: dimmed, tags: () => tagIds(), twin: $('.at-twin-b'), after: () => words2(),
   });
-  function pick(id) { picked = id; sc.select(id); drawDevice(); }
+  function pick(id) { picked = id; sc.select(id); drawDevice(); if (flat) set(el.flat, sc.twinSVG(true)); }   // NEXT 177: the big 2D view's ring moves at once
   function cards() {                                         // the find and key cards on the scene (host px): rows keep to the side of them
     const c = $('.at-scene').getBoundingClientRect();
     return [$('.mp-find'), $('.mp-legend')].map((e) => e.getBoundingClientRect()).filter((a) => a.width && a.top < c.bottom)
@@ -89,7 +89,8 @@ export function mount(host, feed, ctx) {
     const checking = typeof ctx.slotRead === 'function' && !ctx.slotRead();   // review 11c80e31 SHOULD-1 (NEXT 164): no end word before the first slot read
     if (!all.length) set(el.empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? 'Not checked in this scan' : halting || checking ? 'None found yet in this scan.' : 'None found'}</p>`);   // a stop out is no end (MUST-2)
     const cur = shownId(); if (sc.selected() !== cur) sc.select(cur);   // the device in the card is ringed on the map and in the twin
-    drawChips(all, noDevs, halting || checking); drawLegend(all, noDevs, halting || checking); drawDevice();
+    const held = halting ? 'Not counted yet: the Stop is still under way or not confirmed.' : checking ? 'Not counted yet: the console is still reading this scan\'s state.' : '';   // NIT-3 (873e80c2): a held chip says why
+    drawChips(all, noDevs, held); drawLegend(all, noDevs, halting || checking); drawDevice();
     if (flat) {                                              // K6: a redraw keeps the keyboard on the same device
       const had = document.activeElement?.closest?.('.mp-flat [data-id]')?.dataset.id;
       set(el.flat, sc.twinSVG(true));
@@ -99,11 +100,11 @@ export function mount(host, feed, ctx) {
     const n = all.filter(matches).length;
     set(el.count, q || chip ? `${fmt(n)} ${M.pl(n, 'device matches', 'devices match')}` : '');
   }
-  function drawChips(all, noDevs, halting) {                        // a run that never listed devices: every count is "—", never 0
+  function drawChips(all, noDevs, held) {                        // a run that never listed devices: every count is "—", never 0
     const live = feed.state.phase.live, d = diff();
     set(el.chips, CHIPS.map((c) => {
       let n = noDevs ? null : all.filter(c.test).length, off = false, why = noDevs ? 'Devices: not checked in this scan.' : '';
-      if (!n && halting) n = null;   // review 11c80e31 SHOULD-2: while a stop is out or the slot not read, "—", never a final 0
+      if (!n && held) { n = null; why = why || held; }   // review 11c80e31 SHOULD-2: while a stop is out or the slot not read, "—", never a final 0
       if (!n) off = true;
       if (c.id === 'new' && !compared()) { off = true; n = null; why = live && !d ? 'The comparison with the last scan appears when this scan finishes.' : d && d.previous == null ? 'This is the first scan of this network: nothing to compare with.' : 'No comparison with an earlier scan for this scan.'; }
       return `<button class="mp-chip" data-chip="${c.id}" aria-pressed="${chip === c.id}" ${off ? 'disabled' : ''}${why ? ` title="${esc(why)}"` : ''}><i class="g ${c.glyph}" aria-hidden="true"></i>${esc(c.label)} <span class="c">${n == null ? '—' : fmt(n)}</span>${why ? `<span class="mp-sr">: ${esc(why)}</span>` : ''}</button>`;

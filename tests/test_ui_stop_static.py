@@ -104,7 +104,9 @@ def test_the_failed_stop_note_comes_from_the_state_route_and_survives_a_reload()
     code = _code(UISTOP.read_text())
     from_own = _between(code, "const fromOwn = (st) => {", "\n  };")
     assert "const text = st && typeof st.stop_note === 'string' && st.stop_note ? st.stop_note : '';" in from_own
-    assert "note.querySelector('[data-stop-note-text]').textContent = text;" in from_own and "note.hidden = !text;" in from_own
+    # item 31 b: a note that says "by hand" itself drops the lead and opens the sentence (display only)
+    assert "note.querySelector('[data-stop-note-text]').textContent = self ? text.charAt(0).toUpperCase() + text.slice(1) : text;" in from_own
+    assert "note.hidden = !text;" in from_own
     assert from_own.index("note.hidden") < from_own.index("if (answered || confirming) return;")
     poll = _between(code, "async function poll() {", "\n  }\n")
     assert poll.count("getJSON('/api/scan/state')") == 1

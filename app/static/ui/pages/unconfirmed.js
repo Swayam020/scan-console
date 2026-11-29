@@ -108,13 +108,15 @@ function read() {
       if (Date.now() - clearAt < HOLD_MS && !stoppedHere()) { after(); return; }   // hold: the stopping words stand, read again in 2 s
     }
     clearAt = 0;
-    const moved = next.failed !== slot.failed || next.stopping !== slot.stopping;
+    const moved = next.failed !== slot.failed || next.stopping !== slot.stopping || (next.failedRun ?? null) !== (slot.failedRun ?? null);   // NEXT 201 edge
     if (moved) slot = next;
     after();                          // r7 SHOULD-1: the next read is set before any then() runs
     if (moved || first) tell();
   }, () => { busy = false; after(); });
 }
 
+/** NEXT 201 edge: 'site/run id' of the run whose stop did not confirm, as the slot last read it (loopback), else null */
+export const failedRun = (ctx) => (ctx && !ctx.lan && slot.failed ? slot.failedRun ?? null : null);
 /** NEXT 164: true once a slot read has answered (loopback); always on LAN (no Stop there, no read). Fails closed: false before that. */
 export const slotRead = (ctx) => Boolean(ctx && (ctx.lan || answered));
 export const CHECKING = 'Checking…';   // the end word before the first slot read answers

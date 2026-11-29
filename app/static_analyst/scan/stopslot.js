@@ -12,5 +12,7 @@ export async function stopSlot() {
   // pages/unconfirmed.js only to spend an earlier confirmed stop on any reading that is not the stopped run's own slot
   const live = st.phase === 'running' || st.phase === 'starting';
   const run = live && st.here === true && typeof st.site === 'string' && st.site && typeof st.run_id === 'string' && st.run_id ? `${st.site}/${st.run_id}` : null;
-  return { failed: st.stop_failed === true, stopping: st.stopping === true, live, run };
+  // NEXT 201 edge (pen 29 Nov): which run's stop did not confirm, so a second failed stop moves the pages' signal
+  const failedRun = st.stop_failed === true && typeof st.stop_failed_run === 'string' && st.stop_failed_run ? st.stop_failed_run : null;
+  return { failed: st.stop_failed === true, stopping: st.stopping === true, live, run, failedRun };
 }

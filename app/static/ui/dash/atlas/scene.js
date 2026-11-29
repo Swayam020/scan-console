@@ -520,7 +520,11 @@ export function createScene(root, feed, ctx, opt) {
     }).join('');
     const inet = [...recs.values()].filter((r) => r.inet);
     const arcs = inet.length ? inet.map((r) => `<line x1="258" y1="4" x2="${X(r.x)}" y2="${Y(r.z)}" stroke="var(--d3-inet)" stroke-width="${r.id === selected ? 1.6 : .9}" stroke-dasharray="3 2"/>`).join('') + '<circle cx="258" cy="4" r="3" fill="var(--d3-inet)"/>' : '';
-    const names = named ? dists.map((d) => `<text x="${X(d.cx)}" y="${(Number(Y(d.cz - d.rz)) - 6.5).toFixed(1)}" text-anchor="middle" font-size="4.6" fill="var(--ink)" font-family="var(--d3-disp)">${esc(d.n.name || (d.n.cidr ? 'Network' : d.n.label))}<tspan x="${X(d.cx)}" dy="4" fill="var(--steel)" font-family="var(--d3-mono)" font-size="3">${d.n.cidr ? `${esc(d.n.cidr)} · ` : ''}${fmt(d.c)} ${M.pl(d.c, 'device', 'devices')}</tspan></text>`).join('') : '';
+    // NEXT 177: each name block at the first spot that clashes with no name placed before it (scene.js nameSpots)
+    const nameOf = (d) => d.n.name || (d.n.cidr ? 'Network' : d.n.label), subOf = (d) => `${d.n.cidr ? `${d.n.cidr} · ` : ''}${fmt(d.c)} ${M.pl(d.c, 'device', 'devices')}`;
+    const nameW = (d) => Math.max(nameOf(d).length * 2.6, subOf(d).length * 1.85);   // 4.6 display and 3 mono glyphs, a little wide
+    const spots = named ? nameSpots(dists.map((d) => ({ x: Number(X(d.cx)), top: Number(Y(d.cz - d.rz)), bottom: Number(Y(d.cz + d.rz)), w: nameW(d) }))) : [];
+    const names = named ? dists.map((d, i) => `<text x="${X(d.cx)}" y="${spots[i].toFixed(1)}" text-anchor="middle" font-size="4.6" fill="var(--ink)" font-family="var(--d3-disp)">${esc(nameOf(d))}<tspan x="${X(d.cx)}" dy="4" fill="var(--steel)" font-family="var(--d3-mono)" font-size="3">${esc(subOf(d))}</tspan></text>`).join('') : '';
     return `<svg viewBox="0 0 268 150" role="${named ? 'group' : 'img'}" aria-label="Top-down view of the same ${fmt(recs.size)} ${M.pl(recs.size, 'device', 'devices')}">${arcs}${rings}${dots}${names}</svg>`;
   }
   function twin() {
@@ -729,4 +733,21 @@ export function createScene(root, feed, ctx, opt) {
       hideTip();
     },
   };
+}
+
+// NEXT 177: the map's big 2D view writes each group's name (a 4.6 line over a 3 line: baseline y spans y - 4.2 .. y + 4.8) over its
+// group. boxes: [{ x: centre, top, bottom: the group's ring, w: the block's width }], in view-box units (268 x 150). Each, in order,
+// takes the first spot that overlaps no block placed before it and stays inside the box: over its ring, under it, then further
+// out by one line at a time; none free: the first spot inside the box. Returns the baselines, in the order given.
+export function nameSpots(boxes) {
+  const placed = [], H0 = 4.2, H1 = 4.8, W = 268, HT = 150;
+  const inside = (y) => y - H0 >= 0 && y + H1 <= HT;
+  const hits = (b, y) => placed.some((p) => Math.abs(p.x - b.x) < (p.w + b.w) / 2 + 1 && y - H0 < p.y + H1 + .5 && p.y - H0 < y + H1 + .5);
+  return boxes.map((b0) => {
+    const b = { ...b0, x: Math.min(W - b0.w / 2, Math.max(b0.w / 2, b0.x)) }, up = b.top - 6.5, down = b.bottom + 5.5, spots = [];
+    for (let k = 0; k < 6; k++) spots.push(up - 9.5 * k, down + 9.5 * k);
+    const ok = spots.filter(inside), y = ok.find((v) => !hits(b, v)) ?? ok[0] ?? Math.min(HT - H1, Math.max(H0, up));
+    placed.push({ ...b, y });
+    return y;
+  });
 }

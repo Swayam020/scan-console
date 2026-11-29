@@ -6,7 +6,7 @@
 import { AREA_WORDS } from '../catalog.js';
 import { getJSON, postForm } from '../net.js';
 import { createFeed } from '../feed.js';
-import { unconfirmed, stopping as isStopping, readSlot, holdOf, holdWords, heldSaid, words, perRun } from './unconfirmed.js';
+import { unconfirmed, stopping as isStopping, readSlot, failedRun, holdOf, holdWords, heldSaid, words, perRun } from './unconfirmed.js';
 
 const END = { done: 'Finished', partial: 'Partly finished', stopped: 'Stopped', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Could not be read' };
 const LIVE = ['running', 'starting'];
@@ -17,6 +17,8 @@ const CUT_CHIP = { stopped: 'Stopped part way', interrupted: 'Interrupted', fail
 const LIST_RUNS = 5;
 // SAFETY NEXT 178 (pen 28 Nov 02:4x, as history.js): on LAN a listed finished run whose own feed this page has not read says
 // "Not read", never run.json's end word (every listed run is read today: toRead() covers the list; this holds if that changes)
+// NEXT 188 N1: 'imported' and 'unreadable' are left out on purpose: the stop-not-confirmed marker is written only by this console's
+// own stop (manager.py _mark_stop_unconfirmed), and an imported run or an unreadable folder was never stopped by it.
 const NOT_READ = ['done', 'partial', 'stopped', 'interrupted', 'failed'];
 const dayOf = (iso) => { const d = new Date(iso); return iso && !Number.isNaN(d.getTime()) ? d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'Asia/Kolkata' }) : ''; };
 
@@ -102,14 +104,17 @@ export function mount(host, feed, ctx) {
   // the other scans in the list: each one's own feed, read once, for its devices, its matches and whether its folder holds a report
   const snaps = new Map();                               // run id -> { t, ran, report } | 'failed' | null while it loads
   const got = (id) => { const v = snaps.get(id); return v && v !== 'failed' ? v : null; };
+  let gen = 0;                                           // the reads' generation (reread() moves it)
   async function load(run) {
     if (snaps.has(run.id)) return;
     snaps.set(run.id, null);
+    const g = gen;
     try {
       const snap = await getJSON(`/api/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(run.id)}/feed`);
       const f = createFeed({ snapshot: snap });
       snaps.set(run.id, { t: model.totals(f.state), ran: matchingRan(f.state), report: snap?.run?.report || {}, mark: f.meta.stop_unconfirmed === true });   // NEXT 162 b: its LAN stop flag
     } catch { snaps.set(run.id, 'failed'); }
+    if (g !== gen) { snaps.delete(run.id); if (!gone) load(run); return; }   // begun before the Stop moved: read it again
     if (!gone) { last = ''; dirty = true; }
   }
 
@@ -260,7 +265,7 @@ export function mount(host, feed, ctx) {
     const scans = `<section class="rp-scans"><div class="rp-sec-h"><h2>Scans of this site</h2>${all9}</div>${list()}</section>`;
 
     const cover = `<section class="rp-cover"><h2>What this report checked, and what it did not</h2>
-      <div class="yes"><h3>${live ? 'Checked so far' : 'Checked'}</h3><p>${checkedList.length ? esc(`${checkedList.join(', ')}.`) : live ? 'Nothing yet.' : 'Nothing was fully checked in this scan.'}${partlyList.length ? ` Partly: ${esc(partlyList.join(', '))}.` : ''}</p></div>
+      <div class="yes${checkedList.length ? '' : ' none'}"><h3>${live ? 'Checked so far' : 'Checked'}</h3><p>${checkedList.length ? esc(`${checkedList.join(', ')}.`) : live ? 'Nothing yet.' : 'Nothing was fully checked in this scan.'}${partlyList.length ? ` Partly: ${esc(partlyList.join(', '))}.` : ''}</p></div>
       <div class="no"><h3>${live ? 'Not checked yet' : 'Not checked'}</h3><p>${live && nowList.concat(laterList).length ? `${esc(nowList.concat(laterList).join(', '))}. ` : ''}${notList.length ? `${esc(notList.join(', '))}. ` : ''}Inside the devices (patches, antivirus), cloud services${lan.fragile ? `, and ${plural(lan.fragile, 'fragile device', 'fragile devices')} left alone on purpose` : ''}.</p></div>
       ${notes.length ? `<div class="part"><h3>Partial</h3>${notes.map((n) => `<p>${esc(clientText(n.text))}</p>`).join('')}</div>` : ''}
       ${imports.length ? `<div class="part imp"><h3>Recorded by an import</h3>${imports.map((n) => `<p>${esc(clientText(n.text))}</p>`).join('')}</div>` : ''}</section>`;
@@ -276,8 +281,17 @@ export function mount(host, feed, ctx) {
     if (html === last) return; last = html; root.innerHTML = html;
   }
 
-  let obsSig = stopFailed() + '|' + stopping();
-  const slot = readSlot(ctx, () => { if (!gone) { obsSig = stopFailed() + '|' + stopping(); last = ''; dirty = true; } });   // the manager's slot changed, and its first answer (r5)
+  // SAFETY (pen 29 Nov, NEXT 201's class, as history.js): when the Stop's signal moves (a stop fails, goes out or clears, or a
+  // second failed stop names another run: failedRun), every run this page read with no marker is read again: a marker can land
+  // after this page read that run, and an open page never read it again. Until the new read lands the run is unread, so held per
+  // run ('checking' / "Not read"), never its end word; a read already on its way when the signal moved is read again too (gen).
+  const stopSig = () => `${stopFailed()}|${stopping()}|${failedRun(ctx)}`;
+  let lastStop = stopSig();
+  const reread = () => { if (gone || stopSig() === lastStop) return; lastStop = stopSig(); gen += 1;
+    for (const [id, v] of [...snaps]) if (v && (v === 'failed' || v.mark !== true)) snaps.delete(id);
+    for (const r of toRead()) load(r); };
+  let obsSig = stopSig();
+  const slot = readSlot(ctx, () => { if (!gone) { obsSig = stopSig(); reread(); last = ''; dirty = true; } });   // the manager's slot changed, and its first answer (r5)
   // r4 SHOULD-1: a run that ends (reset) or a report probe while this page is open reads the slot again, so another tab's stop
   // that fails in the finishing gap is read before Make report shows (the slot's idle 'stopping' keeps it reading)
   const offs = ['reset'].map((ev) => feed.on(ev, () => { slot.again(); dirty = true; }));
@@ -286,8 +300,8 @@ export function mount(host, feed, ctx) {
   const timer = setInterval(() => { if (dirty) { dirty = false; render(); } }, 250);
   const box = document.querySelector('.ui-stop');
   const obs = box ? new MutationObserver(() => {                  // the Stop's lines changed what a page says: draw again (NIT-3)
-    const sig = stopFailed() + '|' + stopping();
-    if (sig !== obsSig) { obsSig = sig; slot.again(); last = ''; dirty = true; }
+    const sig = stopSig();
+    if (sig !== obsSig) { obsSig = sig; slot.again(); reread(); last = ''; dirty = true; }
   }) : null;
   obs?.observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
   for (const r of toRead()) load(r);

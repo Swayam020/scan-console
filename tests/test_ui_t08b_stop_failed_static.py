@@ -91,7 +91,7 @@ def test_t08b_the_tests_fail_closed_and_hold_the_frames_dom_test():
     assert "    if (!next) { after(); return; }" in rs
     assert "    const first = !answered; answered = true;\n" in rs
     assert "let answered = false;" in u and code.count("answered = true") == 1
-    assert ("    const moved = next.failed !== slot.failed || next.stopping !== slot.stopping;\n    if (moved) slot = next;\n"
+    assert ("    const moved = next.failed !== slot.failed || next.stopping !== slot.stopping || (next.failedRun ?? null) !== (slot.failedRun ?? null);   // NEXT 201 edge\n    if (moved) slot = next;\n"
             "    after();                          // r7 SHOULD-1: the next read is set before any then() runs\n"
             "    if (moved || first) tell();\n  }, () => { busy = false; after(); });") in rs
     # r3 MUST-1 (review 5b8e8681): a stopping slot that reads clear without failed holds its stopping words and keeps reading every
@@ -107,7 +107,7 @@ def test_t08b_the_tests_fail_closed_and_hold_the_frames_dom_test():
     ss = (UI.parent.parent / "static_analyst" / "scan" / "stopslot.js").read_text()
     assert "const st = await getJSON('/api/scan/state');" in ss
     assert "if (!st || typeof st !== 'object' || typeof st.phase !== 'string' || !st.phase) return null;" in ss   # unread: no change
-    assert "return { failed: st.stop_failed === true, stopping: st.stopping === true, live, run };" in ss
+    assert "return { failed: st.stop_failed === true, stopping: st.stopping === true, live, run, failedRun };" in ss
     # the frame hands every page its tests and calls stopChanged when the Stop's lines change
     assert "const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping," in frame
     assert "viz?.stopChanged?.();" in frame
@@ -139,17 +139,17 @@ def test_t08b_home():
     assert "ctx.model.uncheckedWhy" not in h and "whyNot(ctx, ctx.model, feed.state)" in h
     # This scan: the status word, the steps and the note under them
     assert "<b class=\"hm-end\">${esc(heldEnd(ctx) ?? endWord(run.state))}</b>" in h
-    assert "<span>${w === 'stopped' && words(ctx) ? words(ctx).step : STEP_WORD[w]}" in h      # r7 MUST-1: Checking… before the first slot read
-    assert ": byName.size && !words(ctx) ? `<p class=\"quiet small\">A step marked stopped was cut short" in h and h.count("A step marked stopped") == 1
+    assert "<span>${(w === 'stopped' || w === 'interrupted') && words(ctx) ? words(ctx).step : STEP_WORD[w]}" in h      # r7 MUST-1: Checking… before the first slot read (NEXT 205: a dead engine's leftover step too)
+    assert ": byName.size && !words(ctx) ? `<p class=\"quiet small\">A step marked stopped${cutInt ? ' or interrupted' : ''} was cut short" in h and h.count("A step marked stopped") == 1   # NEXT 205
     assert "${byName.size && W() ? `<p class=\"quiet small\">" in h
     # MUST-1: every network card and the Scans list, by whether the run is its site's newest (r5: done / partial too; fail closed)
-    assert "${held(s, latest) ? 'Latest scan' : 'Latest finished scan'}" in h
+    assert "${held(s, latest) || run.state !== 'done' ? 'Latest scan' : 'Latest finished scan'}" in h   # ui-3 29 Nov: "finished" only for done
     assert "endOf(s, latest, run.state)" in h and "endOf(s, lastRun, sr.state)" in h
     assert "const mine = held(s, lastRun);" in h
     for r, st in (("latest", "run.state"), ("lastRun", "sr.state")):                  # the whole end word, condition and text
         assert f"${{endOf(s, {r}, {st}) ? ` · <b class=\"hm-end\">${{esc(endOf(s, {r}, {st}))}}</b>` : ''}}" in h, r
     assert not re.search(r"held\([^)]*state", h) and not re.search(r"endOf\([^)]*state[^)]*,", h)   # nothing holds by a state
-    assert "<dt>${mine ? 'Last scan' : 'Last finished'}</dt>" in h
+    assert "<dt>${mine || notDone ? 'Last scan' : 'Last finished'}</dt>" in h   # ui-3 29 Nov: "Last finished" only for a done run
     assert "${t && !mine ? ` · took ${esc(t)}` : ''}" in h                              # NIT-1: no "took" for a held run
     # NEXT 162 b (re-anchor, stronger): also no "finished" in the heads while any card's run is held (anyHeld: per run on LAN)
     # ui-1 walk 29 Nov: the heads' word follows the latest scans' real end (tests/test_uip_home_words_node.py); under a hold none
@@ -204,7 +204,7 @@ def test_t08b_devices():
 
 def test_t08b_changes():
     c = page("changes")
-    assert "import { said, heldEnd, readSlot } from './unconfirmed.js';" in c
+    assert "import { said, heldEnd, readSlot, perRun, slotRead } from './unconfirmed.js';" in c   # SAFETY NEXT 183: + the skip line's two
     # r6: before the first slot read, the neutral line (its own words), never "stopped before it could be compared"
     assert ("${said(ctx) ? said(ctx).change : heldEnd(ctx) ? 'No comparison with an earlier scan is available for this scan.' : "
             "['stopped', 'interrupted'].includes(s.run.state) ? 'This scan stopped before it could be compared") in c

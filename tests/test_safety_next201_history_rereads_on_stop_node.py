@@ -56,13 +56,14 @@ await settle();                                            // the slot's first a
 if (c.tick) await tickRun(c.tick);                         // the user ticks a run (past the chart's twelve)
 out.before = word('r2'); out.cmpBefore = cmp();
 if (c.mark !== false) marks.r2 = true;                     // then a marker lands on r2 (the page has read it, or is reading it)
-slotNow = { failed: true, stopping: false };
+slotNow = { failed: true, stopping: false, failedRun: c.keyed === false ? undefined : 'lab/r2' };
 if (c.case === 'hold') holdBack = c.holdId || 'r2';        // its new read is held back: what does the row say meanwhile?
 await fire();                                              // the slot's next read: the stop failed (redo)
 out.between = word('r2'); out.cmpBetween = cmp();
 if (c.case === 'gone') { page.destroy(); const g0 = gets; while (held.length) held.shift()(); await settle(); out.getsAfterGone = gets - g0; console.log(JSON.stringify(out)); process.exit(0); }
 while (held.length) held.shift()(); await settle();        // the held read lands (the old answer, for 'inflight')
 out.after = word('r2'); out.cmpAfter = cmp();
+if (c.second) { marks.r3 = true; if (c.keyed !== false) slotNow = { failed: true, stopping: false, failedRun: 'lab/r3' }; await fire(); await settle(); out.r3Second = word('r3'); }   // a SECOND failed stop (r3) while the slot still says failed
 if (c.clearAfter) { slotNow = { failed: false, stopping: false }; await fire(); out.cmpCleared = cmp(); }   // the stop clears: a second move
 out.r3 = word('r3');
 page.destroy();
@@ -118,7 +119,7 @@ def test_safety_next201_a_read_on_its_way_when_the_stop_moved_is_read_again(tmp_
 
 def test_safety_next201_the_reread_is_tied_to_the_stops_signal_only():
     h = (UI / "pages/history.js").read_text()
-    assert "const stopSig = () => `${stopFailed()}|${stopping()}`;" in h
+    assert "const stopSig = () => `${stopFailed()}|${stopping()}|${failedRun(ctx)}`;" in h
     assert ("const reread = () => { if (stopSig() === lastStop) return; lastStop = stopSig(); gen += 1; for (const [id, v] of [...snaps]) "
             "if (v && (v === 'failed' || v.mark !== true)) snaps.delete(id); };") in h
     assert "sig = holdSig(); reread(); compute();" in h and h.count("reread();") == 1   # called from redo only
@@ -158,3 +159,17 @@ def test_next201b_a_failed_first_read_is_read_again_when_the_stop_moves(tmp_path
 def test_next201b_no_read_again_after_the_page_is_gone(tmp_path):
     out = _run(tmp_path, "gone")                               # r2's first read is held; the stop fails (gen moves); the page goes
     assert out["getsAfterGone"] == 0                           # the stale read lands after unmount: never sent again
+
+
+@needs_node
+def test_next201_edge_a_second_failed_stop_while_the_slot_still_says_failed(tmp_path):
+    # pen 29 Nov: the slot's flag does not move between two failed stops (the manager refuses starts while one is failed, so
+    # this needs a missed clear: a hidden tab's throttled slot reads, or reads that failed meanwhile). Does r3 get read again?
+    # Fixed: the state route names the failed stop's run (stop_failed_run), the slot reads it (failedRun) and History keys its
+    # re-read on it, so the second failed stop moves the signal and r3 is read again: held, never its end word.
+    out = _run(tmp_path, "plain", second=True)
+    assert out["after"].startswith(UNCONF)
+    assert out["r3Second"].startswith(UNCONF), out
+    # an answer with no run key (an older console) keeps the flag-only signal: r3 is not read again (the gap this closes)
+    old = _run(tmp_path / "old", "plain", second=True, keyed=False)
+    assert old["after"].startswith(UNCONF) and old["r3Second"] == "Finished", old

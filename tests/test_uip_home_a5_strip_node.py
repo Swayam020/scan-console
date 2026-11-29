@@ -25,7 +25,8 @@ let now = 1e12; Date.now = () => now;
 let slotNow = { failed: Boolean(c.slotFailed), stopping: false };
 globalThis.__slot = () => (c.slotPending ? new Promise(() => {}) : Promise.resolve(slotNow));   // slotPending: the first read never answers
 const run = (id, state) => ({ id, state, started: `start-${id}` });
-let listNow = c.listStopped ? [run('r2', 'stopped'), run('r1', 'done')] : [run('r2', 'running'), run('r1', 'done')], failNext = false, siteGets = 0;
+const older = c.onlyRun ? [] : [run('r1', 'done')];              // onlyRun (NEXT 198): the network's first scan, no finished one before it
+let listNow = c.listStopped ? [run('r2', 'stopped'), ...older] : [run('r2', 'running'), ...older], failNext = false, siteGets = 0;
 let markNow = false;                                             // the run's own stop flag (its folder's marker), as its feed says it
 globalThis.__get = (url) => {
   if (url === '/api/sites') { siteGets += 1; if (failNext) { failNext = false; return Promise.reject(new Error('read failed')); } return Promise.resolve({ sites: [{ site: 'lab', display_name: 'Lab', runs: listNow }] }); }
@@ -34,7 +35,7 @@ globalThis.__get = (url) => {
 };
 const { mount } = await import(root + '/pages/home.js');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (x) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[x]);
-const ctx = { lan: Boolean(c.lan), site: 'lab', runId: 'r2', sites: [{ site: 'lab', display_name: 'Lab', runs: c.bootStopped ? [run('r2', 'stopped'), run('r1', 'done')] : [run('r2', 'running'), run('r1', 'done')] }],
+const ctx = { lan: Boolean(c.lan), site: 'lab', runId: 'r2', sites: [{ site: 'lab', display_name: 'Lab', runs: c.bootStopped ? [run('r2', 'stopped'), ...older] : [run('r2', 'running'), ...older] }],
   ui: { esc, fmt: String, fmtTime: (s) => s, sevMark: () => '', kevTag: () => '' },
   model: { tookWords: () => '', totals: () => ({ devices: 2, matches: 0, kev: 0, byLevel: {} }), matchingRan: () => true, deviceMark: () => ({ level: 'none' }), pl: (n, a, b) => (n === 1 ? a : b) } };
 const on = {};
@@ -52,33 +53,36 @@ const snap = (k) => { out[k] = { strip: strip(), now: runningNow() }; };
 const page = mount(host, feed, ctx);
 await settle();
 snap('mount');                                                   // the boot list, read again at mount (the slot answered clear)
+const all = () => text(host.innerHTML);
+out.mountText = all();
 if (c.case === 'walk') {
-  listNow = [run('r2', 'stopped'), run('r1', 'done')];            // the stop's POST is out; the server already lists the run stopped
+  listNow = [run('r2', 'stopped'), ...older];            // the stop's POST is out; the server already lists the run stopped
   slotNow = { failed: false, stopping: true }; page.stopChanged(); await settle();
-  snap('stopping');
+  snap('stopping'); out.stoppingCard = cardEnd();
   await fire(); snap('stoppingPoll');                             // the 5 s poll: the list says stopped, the Stop is still out
   slotNow = { failed: false, stopping: false }; await fire();     // the slot reads clear: its 15 s hold starts
-  snap('hold');
+  snap('hold'); out.holdCard = cardEnd();
   now += 16000; await fire();                                     // past the hold: the stop is settled
-  snap('settled');
+  snap('settled'); out.settledText = all();
   out.timersLeft = timers.size;                                   // a slot timer (mounted reader) only: no list poll with nothing live
 }
 if (c.case === 'failed') {
-  listNow = [run('r2', 'stopped'), run('r1', 'done')];
+  listNow = [run('r2', 'stopped'), ...older];
   slotNow = { failed: true, stopping: false }; page.stopChanged(); await settle();
-  await fire(); snap('failed');
+  await fire(); snap('failed'); out.failedCard = cardEnd();
 }
 if (c.case === 'lan') {
-  listNow = [run('r2', 'stopped'), run('r1', 'done')];           // the list says stopped before the marker lands
+  listNow = [run('r2', 'stopped'), ...older];                      // the list says stopped before the marker lands
   await fire(); snap('lanEnded'); out.lanEnded.card = cardEnd();
   markNow = true; await fire(); snap('lanMarked'); out.lanMarked.card = cardEnd();   // the marker lands: the next poll reads it
   markNow = false; await fire(); snap('lanStale'); out.lanStale.card = cardEnd();     // r1 SHOULD-1: an older answer never frees it
   now += 181000; await fire(); out.lanTimersAfter = timers.size;  // past the follow window: no more polls
 }
 if (c.case === 'readfails') {
-  failNext = true; listNow = [run('r2', 'stopped'), run('r1', 'done')];
+  failNext = true; listNow = [run('r2', c.doneRun ? 'done' : 'stopped'), ...older];
   on.done.forEach((f) => f()); await settle(); snap('afterFail');  // the feed's done: a re-read, which fails: the last list stands
   on.done.forEach((f) => f()); await settle(); snap('afterRead');  // the next one answers
+  out.afterReadText = all();
 }
 out.siteGets = siteGets;
 page.destroy();
@@ -176,3 +180,29 @@ def test_safety_a5_review_should2_lan_reads_a_run_that_ended_again_until_its_mar
 def test_safety_a5_r1_must1_a_listed_live_run_keeps_its_live_words_before_the_first_slot_read(tmp_path):
     out = _run(tmp_path, "boot", slotPending=True)                          # the list stays running; the slot never answers
     assert out["mount"] == {"strip": "Scanning Lab Scanning · Open ports Watch it live", "now": "Started start-r2"}
+
+
+@needs_node
+def test_next198_after_a_stop_the_scanned_networks_card_reads_its_new_run_without_a_reload(tmp_path):
+    """NEXT 198 (ui-1, 28 Nov): the network's card under "The networks" read "No finished scan of this network yet" after its
+    first scan ended, until a reload (the cards read the frame's boot list). A5's one re-read list now feeds the cards too
+    (home.js: every reader reads `sites`; `ctx.sites` only seeds it). Pinned on the walk: first scan of the network, Stop, settled."""
+    out = _run(tmp_path, "walk", onlyRun=True)
+    assert "No finished scan of this network yet" in out["mountText"]
+    assert out["settled"] == {"strip": "", "now": "Nothing"}
+    assert "No finished scan of this network yet" not in out["settledText"]
+    assert "Latest finished scan start-r2 · Stopped" in out["settledText"], out["settledText"]
+    # review 73b11734 SHOULD-1: the card the fresh list brings in mid-Stop says the Stop's words, never an end
+    for k in ("stoppingCard", "holdCard"):
+        assert "Latest scan start-r2 · Stopping…" in out[k] and "Stopped" not in out[k] and "Latest finished" not in out[k], (k, out[k])
+    failed = _run(tmp_path / "f", "failed", onlyRun=True)["failedCard"]
+    assert "Latest scan start-r2 · Did not confirm it stopped" in failed and "Latest finished" not in failed, failed
+
+
+@needs_node
+def test_next198_a_first_scan_that_ends_done_fills_its_card_without_a_reload(tmp_path):
+    """review 73b11734 NIT-1: the normal end too (the feed's done re-reads the list; the first read fails, the next answers)."""
+    out = _run(tmp_path, "readfails", onlyRun=True, doneRun=True)
+    assert "No finished scan of this network yet" in out["mountText"]
+    assert "No finished scan of this network yet" not in out["afterReadText"]
+    assert "Latest finished scan start-r2" in out["afterReadText"] and "Stopped" not in out["afterReadText"], out["afterReadText"]

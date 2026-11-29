@@ -51,6 +51,9 @@ try {
   boot.sites = Array.isArray(body) ? body : (body.sites || []);
   // P2b: the shown run is ?run=, else the site's live run (LAN too since LAN-LIVE-26N passed its review), else its newest finished one
   const showable = (s) => (s.runs || []).filter((r) => FINISHED.includes(r.state) || LIVE.includes(r.state));
+  // NEXT 193 B7: with no ?site=, no slot run and no live run, the site whose newest shown run is the newest (run ids are start
+  // times, newest first in each site; a tie keeps the first by name), so a load after a scan opens the network just scanned
+  const newestShown = (sites) => sites.reduce((best, s) => (showable(s).length && (!best || showable(s)[0].id > showable(best)[0].id) ? s : best), null);
   const want = Q.get('site');
   // T06b-2: the slot's run wins over the /api/sites choice unless ?run= names a run, or ?site= names another site (the picker's choice)
   const slot = LAN || Q.get('run') ? null : await slotScan();
@@ -58,7 +61,7 @@ try {
   const slotRun = (slotSite && (slotSite.runs || []).find((r) => r.id === slot.runId)) || null;   // only a listed run: else the old choice
   // T06b (ui-3 Q1): no ?site= picks the site with a LIVE run first, so a fresh load while a scan runs shows that run and its Stop
   boot.site = (slotRun && slotSite) || boot.sites.find((s) => s.site === want) || boot.sites.find((s) => (s.runs || []).some((r) => LIVE.includes(r.state)))
-    || boot.sites.find((s) => showable(s).length) || boot.sites[0] || null;
+    || newestShown(boot.sites) || boot.sites[0] || null;
   if (boot.site) {
     const runs = showable(boot.site);                                     // newest first: a live run, or the newest finished one, not latest_run
     boot.run = slotRun || (boot.site.runs || []).find((r) => r.id === Q.get('run')) || runs[0] || null;   // ?run= may name any listed run, an unreadable one too
@@ -816,7 +819,7 @@ function wireTop() {
   if (boot.site) sel.title = full(boot.site);
   sel.addEventListener('change', () => { const u = new URL(location.href); u.searchParams.set('site', sel.value); u.searchParams.delete('run'); location.href = u.toString(); });
   const scan = $('#scan-btn');                           // loopback only (the LAN shell has none): one click checks the network, then the confirm screen
-  if (scan && scanMod) { document.addEventListener('click', markTabCall, true); scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState }); }   // the tab's own Scan click (pen ruling)
+  if (scan && scanMod) { document.addEventListener('click', markTabCall, true); scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState, callRefused: endTabCall }); }   // the tab's own Scan click (pen ruling)
   // demo walk item 1 (28 Nov): the template ships "Checking…" (nothing reads ready before the first read); freed only to say why, so it
   // says so in its own words too, never "Checking…" on a button that can be clicked
   else if (scan) { const w = [...scan.childNodes].reverse().find((n) => n.nodeType === 3 && n.nodeValue.trim()); if (w) w.nodeValue = 'Scan page not loaded';

@@ -104,7 +104,7 @@ def test_one_menu_at_a_time_and_it_closes():
 def test_t06b_q1_a_fresh_load_shows_the_live_run_and_its_stop():
     frame = FRAME.read_text()
     assert ("boot.site = (slotRun && slotSite) || boot.sites.find((s) => s.site === want) || boot.sites.find((s) => (s.runs || []).some((r) => LIVE.includes(r.state)))\n"
-            "    || boot.sites.find((s) => showable(s).length) || boot.sites[0] || null;") in frame
+            "    || newestShown(boot.sites) || boot.sites[0] || null;") in frame   # NEXT 193 B7: the newest scanned site, not the first by name
 
 
 def test_t06b2_boot_opens_on_the_slots_running_or_unconfirmed_run_on_loopback_only():
@@ -145,7 +145,9 @@ def test_t06b_q2_the_bar_never_says_stopped_while_the_stop_is_not_confirmed():
     assert "new MutationObserver(() => { stopSignal(); if (stopMoved()) ledger?.stopChanged?.(); }).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });" in frame   # SAFETY T07: Live's card too
     assert "function stopSignal() {\n  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed();" in frame   # T07d: the observer's work, one function
     assert ".top .status.failed #status-text { color: var(--bad); }" in css
-    assert ".top:has(.status.failed) .brand b { display: none; }" in css   # the site stays named (T07 NIT): no failed-band rule hides it
+    # the site stays named (T07 NIT): no failed-band rule hides it. item 31 d: the brand words hide on the failed band below 1900 px only
+    assert "@media (max-width: 1899px) { .top:has(.status.failed) .brand b { display: none; } }" in css
+    assert css.count(".top:has(.status.failed) .brand b") == 1
     assert not re.search(r"\.top:has\(\.status\.failed\) \.site-pick \{[^}]*display: none", css)   # drawer review S2: it may narrow, never hide
     assert "@media (min-width: 861px) { .top .status.failed { flex-basis: 170px; min-width: 140px; } }" in css   # room for the site at 1440; full row at <=860
 
@@ -238,7 +240,7 @@ def test_safety_t07_rehearsal_q6_stopping_and_one_source_for_the_vulnerability_s
     assert "s.phase.live && !halting ? ' · looking' : ''" in live
     assert "isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.'" in live
     assert ("const noResult = st.name === 'vulns' && ['done', 'partial'].includes(st.state) && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s);") in live
-    assert "const word = noResult ? 'no result' : st.state === 'done' ?" in live and "const k = noResult ? 'wait' :" in live
+    assert "const word = noResult ? 'no result' : st.state === 'done' ?" in live and "const k = noResult || deadRun ? 'wait' :" in live   # NEXT 205
     assert "analyse: 'Findings'" in live and "'Scoring'" not in live
     assert ".at-pill.warn { color: var(--warn); } .at-pill.warn i { background: var(--warn); }" in (UI / "dash/atlas/style.css").read_text()
 
@@ -554,7 +556,7 @@ def test_safety_next162_c_the_scan_button_ships_off_and_only_its_first_good_read
     page = (REPO / "app/static_analyst/scan/page.js").read_text()
     wire = page[page.index("export function wireButton(btn, ctx) {"):page.index("\n}\n", page.index("export function wireButton(btn, ctx) {"))]
     assert "  btn.disabled = true;" in wire
-    assert "  topBtn.disabled = !ready || pending || running || starting || lastAsk || failed || stopping;" in page
+    assert "  topBtn.disabled = !ready || pending || unread || running || starting || lastAsk || failed || stopping;" in page
     assert "const TOP_WORD = 'Scan this network';" in page and "topWord" not in page
     assert wire.index("btn.addEventListener('click', onTopClick);") < wire.index("  paint();") < wire.index("  readButton();")
     frame = FRAME.read_text()
