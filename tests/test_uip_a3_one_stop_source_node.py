@@ -36,6 +36,7 @@ def test_the_band_says_last_scan_while_this_consoles_newest_attempt_made_no_run(
     js = FRAME.read_text()
     i = js.index("const noRunMade = () =>"); no_run = js[i:js.index(";\n", i) + 1]
     own = _line(js, "  const own = (w) =>")
+    newest = _line(js, "const shownNewest = () =>")
     ran = {"here": True, "phase": "answered", "run": {"state": "done"}, "answer": {"status": "ran"}}
     states = {
         "refused": {"here": True, "phase": "answered", "run": None, "answer": {"status": "refused"}},
@@ -49,12 +50,18 @@ def test_the_band_says_last_scan_while_this_consoles_newest_attempt_made_no_run(
     }
     src = f"""
 const out = {{}};
+const boots = {{ '': {{ site: {{ runs: [{{ id: 'r1' }}, {{ id: 'r0' }}] }}, run: {{ id: 'r1' }} }},
+  ' older run': {{ site: {{ runs: [{{ id: 'r1' }}, {{ id: 'r0' }}] }}, run: {{ id: 'r0' }} }}, ' no run': {{ site: {{ runs: [] }}, run: null }},
+  ' no list': {{ site: null, run: {{ id: 'r1' }} }} }};
 for (const [name, st] of Object.entries({json.dumps(states)})) {{
   for (const live of [false, true]) {{
-    const scanState = st, s = {{ phase: {{ live }} }};
-    {no_run}
-    {own}
-    out[name + (live ? ' live' : '')] = [own('Scan complete'), own('Scan stopped'), own('Scan complete, partly'), own('Waiting to start')];
+    for (const [bk, boot] of Object.entries(boots)) {{
+      const scanState = st, s = {{ phase: {{ live }} }};
+      {newest}
+      {no_run}
+      {own}
+      out[name + (live ? ' live' : '') + bk] = [own('Scan complete'), own('Scan stopped'), own('Scan complete, partly'), own('Waiting to start')];
+    }}
   }}
 }}
 console.log(JSON.stringify(out));"""
@@ -66,6 +73,8 @@ console.log(JSON.stringify(out));"""
         assert out[name] == plain, name
     for name in states:
         assert out[name + " live"] == plain, name                                # a live run is never "Last scan"
+        for bk in (" older run", " no run", " no list"):                         # SHOULD-1: only the site's newest run is the last scan
+            assert out[name + bk] == plain and out[name + " live" + bk] == plain, (name, bk)
 
 
 @sts.needs_node

@@ -246,6 +246,8 @@ const stopping = () => [...document.querySelectorAll(`.ui-stop [data-stop-line="
 // band (B5's hold end), the Scan button (page.js reads ctx.stopConfirmed), Live's card (ctx.stopping) and the Stop box follow it: until
 // it is true every one of them says "Stopping…", and once it is, the band alone says "Scan stopped" (the Stop box draws no such line,
 // app.css), once in the top bar.
+// review 98d74d46 NIT-1: it means "this tab's Stop was confirmed", never "run.json reads stopped": a run that had ended partial or
+// failed just before the signal is answered `stopped` too (manager.py _stop_sequence), and the band keeps the run's own word
 const stopConfirmed = () => !stopFailed() && stoppedHere() === true;
 function updateStatus() {
   const s = feed.state, done = !s.phase.live && s.run.state !== 'idle';
@@ -273,7 +275,9 @@ function updateStatus() {
   }
   // demo walk item 3 follow-up (pen 28 Nov): while this console's newest attempt made no run (refused, or the call crashed), the band
   // still shows an older run: it says whose state it is, "Last scan complete" / "Last scan stopped", never "Scan complete" alone
-  const own = (w) => (noRunMade() && !s.phase.live ? w.replace(/^Scan /, 'Last scan ') : w);
+  // review 98d74d46 SHOULD-1: only when the run shown is its site's newest (/api/sites lists runs newest first); an older run opened
+  // from History is not the last scan, so it keeps the plain word
+  const own = (w) => (noRunMade() && !s.phase.live && shownNewest() ? w.replace(/^Scan /, 'Last scan ') : w);
   const word = own(!s.phase.live && s.run.state === 'partial' ? 'Scan complete, partly' : clientPhase(s));
   $('#status-text').innerHTML = `${s.phase.live ? '<span class="live-dot"></span>' : statusDot(s.run.state)}${esc(word)}`;
   $('#status-text').title = own(clientPhase(s)); $('#status-text').setAttribute('aria-label', own(clientPhase(s)));
@@ -689,6 +693,7 @@ function followRun(st) {
 // choose) is an attempt still open, and 'ran' made a run. Loopback only (scanState is the state route's, never read on LAN).
 const noRunMade = () => Boolean(scanState && scanState.here === true && scanState.phase === 'answered' && !scanState.run
   && !['ask', 'choose', 'ran'].includes(scanState.answer?.status));
+const shownNewest = () => Boolean(boot.run?.id) && (boot.site?.runs || [])[0]?.id === boot.run.id;   // the band's "Last scan" (SHOULD-1)
 let noRunWas = false;
 const showScanState = (st) => {
   scanState = st; followRun(st); drawScanCard();
