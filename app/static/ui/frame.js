@@ -264,7 +264,9 @@ async function probeReport() {
   const flag = reportFlag();
   report.html = flag.html === true ? await headOk(`${runBase()}/report`) : false;
   report.pdf = flag.pdf === true ? await headOk(`${runBase()}/report.pdf`) : false;
-  report.annex = !LAN && flag.annex === true ? await headOk(`${runBase()}/annex`) : false;   // the LAN feed never carries the flag
+  // NEXT 168: the annex page, loopback only. No feed flag (S7 waits for the safety-reviewer): asked only when the report exists;
+  // a run made before the annex existed answers 404 once, and gets no link
+  report.annex = !LAN && report.html === true ? await headOk(`${runBase()}/annex`) : false;
   updateStatus(); window.dispatchEvent(new CustomEvent('report-probed'));
 }
 async function markReport(made) {             // made: the Make report POST answered 2xx, so report.html exists (NEXT 94 m-a)
@@ -272,7 +274,7 @@ async function markReport(made) {             // made: the Make report POST answ
   try {
     const fresh = await getJSON(`/api/runs/${encodeURIComponent(boot.site.site)}/${encodeURIComponent(boot.run.id)}/feed`);
     feed.meta.run = { ...feed.meta.run, report: fresh?.run?.report || {} };
-  } catch { if (made) feed.meta.run = { ...feed.meta.run, report: { ...reportFlag(), html: true, pdf: true, annex: true } }; }
+  } catch { if (made) feed.meta.run = { ...feed.meta.run, report: { ...reportFlag(), html: true, pdf: true } }; }
   return probeReport();
 }
 let toastTimer;

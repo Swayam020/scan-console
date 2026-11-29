@@ -1,5 +1,6 @@
 """NEXT 168 step 4: the technical annex routes. /runs/{site}/{run}/annex and /annex.pdf are loopback only (pen, Q2): neither is
-in app/security.py LAN_ROUTE_PATTERNS, so the LAN instance answers its middleware 404 and the LAN feed carries no annex flag.
+in app/security.py LAN_ROUTE_PATTERNS, so the LAN instance answers its middleware 404. No feed carries an annex flag (S7 waits
+for the safety-reviewer, pen 29 Nov): the console asks the loopback route itself.
 On loopback they are exactly report_page / report_pdf: 404 until made, a planted link a 404, a held run (stop not confirmed) a
 409 with the report's line. "Make report" makes all four files, under the one print lock."""
 from fastapi.testclient import TestClient
@@ -31,7 +32,7 @@ def test_make_report_writes_the_annex_and_both_annex_routes_serve_it(tmp_path, m
     assert pdf.status_code == 200 and pdf.headers["content-type"] == "application/pdf"
     assert pdf.headers["content-disposition"] == f'inline; filename="Lab_Org_{DONE_ID}_annex.pdf"'
     feed = client.get(f"/api/runs/{SITE}/{DONE_ID}/feed").json()
-    assert feed["run"]["report"]["annex"] is True
+    assert set(feed["run"]["report"]) == {"html", "pdf"}            # no annex flag in the feed (S7, after the demo)
 
 
 def test_a_planted_annex_link_is_not_served(tmp_path, monkeypatch):
@@ -44,7 +45,6 @@ def test_a_planted_annex_link_is_not_served(tmp_path, monkeypatch):
     for path in (ANNEX, f"{ANNEX}.pdf"):
         got = client.get(path)
         assert got.status_code == 404 and b"top secret" not in got.content, path
-    assert client.get(f"/api/runs/{SITE}/{DONE_ID}/feed").json()["run"]["report"]["annex"] is False
 
 
 def test_a_held_run_s_annex_is_a_409_with_the_report_line(tmp_path, monkeypatch):
@@ -99,12 +99,13 @@ def test_a_failed_annex_print_is_a_503_and_frees_the_print_lock(tmp_path, monkey
 
 
 def test_the_console_offers_the_annex_on_loopback_only():
-    """frame.js asks HEAD /annex only off the LAN and only when the feed says the file is there; Reports links it only off the
-    LAN (the LAN feed has no flag, so `have.annex` is never true there either)."""
+    """frame.js asks HEAD /annex only off the LAN and only once the report itself answered; Reports links it only off the LAN
+    and only when that HEAD answered."""
     from pathlib import Path
     ui = Path(__file__).resolve().parents[1] / "app" / "static" / "ui"
     frame, reports = (ui / "frame.js").read_text(), (ui / "pages" / "reports.js").read_text()
-    assert "report.annex = !LAN && flag.annex === true ? await headOk(`${runBase()}/annex`) : false;" in frame
+    assert "report.annex = !LAN && report.html === true ? await headOk(`${runBase()}/annex`) : false;" in frame
+    assert "flag.annex" not in frame
     assert ("const annex = !ctx.lan && have.annex ? `<a class=\"btn rp-btn\" href=\"${base}/annex\" target=\"_blank\" "
             "rel=\"noopener\">Annex</a>` : '';") in reports
     assert "Report</a>${pdf}${annex}`" in reports

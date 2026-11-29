@@ -980,7 +980,7 @@ def test_next94_ma_a_made_report_shows_even_when_the_re_read_fails():
     frame = (UI / "frame.js").read_text()
     mark = frame[frame.index("async function markReport(made)"):]
     mark = mark[:mark.index("\n}\n")]
-    assert "catch { if (made) feed.meta.run = { ...feed.meta.run, report: { ...reportFlag(), html: true, pdf: true, annex: true } }; }" in mark
+    assert "catch { if (made) feed.meta.run = { ...feed.meta.run, report: { ...reportFlag(), html: true, pdf: true } }; }" in mark
     reports = (UI / "pages" / "reports.js").read_text()
     assert "await ctx.markReport(ok === true);" in reports
 

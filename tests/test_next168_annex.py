@@ -1,44 +1,75 @@
-"""NEXT 168 step 4: the technical annex (annex.html / annex.pdf), the report's second file. Its index and sections A-I follow the
-approved design (report-design/1-final-approved/scan-report/pages/annex-*.png); every table and empty-state word is today's report
-section, moved, never reworded. generate() writes four files from one context."""
+"""NEXT 168 step 4: the technical annex (annex.html / annex.pdf), the report's second file. Its order is SPEC "Annex" (plan
+section 7: "the annex's table of contents follows SPEC"): A inventory, B service versions, C web results, D SMB, E TLS/SSH, F
+SIEM agents not reporting, then the CVE detail (today's 2b) and G-I. Every title is today's appendix heading and every table
+and empty-state word is today's report section, moved, never reworded. generate() writes both pages, then both PDFs, from one
+context, and still returns (report.html, report.pdf); the annex is at annex_paths() (plan C3)."""
 import re
 from pathlib import Path
 
 import pytest
 
 from scanengine import report
-from scanengine.report import ReportError, annex_index, build_context, generate, render_annex, render_html
+from scanengine.report import ReportError, annex_index, annex_paths, build_context, generate, render_annex, render_html
 from test_report_context import NOW, plant
 from test_report_render import fake_print, run_dir, site  # noqa: F401  (fixtures)
 
 TEMPLATES = Path(report.__file__).resolve().parent / "templates"
 MAIN = (TEMPLATES / "report.html").read_text(encoding="utf-8")
 ANNEX = (TEMPLATES / "report-annex.html").read_text(encoding="utf-8")
+LETTERS = ["A", "B", "C", "D", "E", "F", "CVE", "G", "H", "I"]
 
 
-def empties(src):
-    return set(re.findall(r'<p class="empty">(.*?)</p>', src))
+def paragraphs(src, cls):
+    return set(re.findall(rf'<p class="{cls}">(.*?)</p>', src, re.S))
 
 
-def test_every_empty_state_word_of_the_appendices_is_moved_verbatim():
-    """Appendix A-I's and section 2b/3's empty-state sentences in today's report: each one is in the annex, character for character."""
+def _moved_part():
     i, j = MAIN.index("<h2>3 Exposed services</h2>"), MAIN.index("<h2>4 Monitoring coverage</h2>")
     k = MAIN.index('<h2 class="pb">Appendix A — Inventory</h2>')
     v = MAIN.index('<h2 id="cves">2b Known vulnerabilities (CVEs)</h2>')
-    moved = empties(MAIN[i:j]) | empties(MAIN[k:]) | empties(MAIN[v:i])
-    assert len(moved) >= 12, moved
-    assert moved <= empties(ANNEX), moved - empties(ANNEX)
+    return MAIN[v:i] + MAIN[i:j] + MAIN[k:]
 
 
-def test_the_annex_names_no_tool_path(tmp_path, site):
+@pytest.mark.parametrize("cls", ["empty", "quiet", "note"])
+def test_every_sentence_of_the_appendices_is_moved_verbatim(cls):
+    """Appendix A-I's, section 2b's and section 3's empty-state, quiet and note sentences in today's report: each one is in the
+    annex, character for character (the closing "Generated ..." line included)."""
+    moved = paragraphs(_moved_part(), cls)
+    assert moved, cls
+    assert moved <= paragraphs(ANNEX, cls), moved - paragraphs(ANNEX, cls)
+
+
+def test_every_title_is_today_s_appendix_heading():
+    for letter, title in report.ANNEX_SECTIONS:
+        if letter == "CVE":
+            assert "2b Known vulnerabilities (CVEs)</h2>" in MAIN and title == "Known vulnerabilities (CVEs)"
+        else:
+            assert f"Appendix {letter} — {title}</h2>" in MAIN, letter
+    assert [k for k, _ in report.ANNEX_SECTIONS] == LETTERS
+
+
+def test_the_annex_names_no_tool_or_machine_path(tmp_path, site):
     page = render_annex(build_context(plant(tmp_path), site, NOW))
-    assert "/usr/bin" not in page and "/opt/" not in page and "/data/" not in page
+    text = re.sub(r"data:[a-z0-9/+.-]+;base64,[A-Za-z0-9+/=]+", "", page)
+    for path in ("/usr/bin", "/usr/local", "/opt/", "/data/", "/root/", "/home/", "/tmp/", "report-design"):
+        assert path not in text, path
 
 
-def test_the_index_lists_a_to_i_with_counts_or_a_word(tmp_path, site):
+def test_the_client_words_guard_holds_for_the_annex(tmp_path, site):
+    """A copy of tests/test_static_ui.py's I-A guard (plan S6): the annex never says the scan stopped or ended before."""
+    page = render_annex(build_context(plant(tmp_path), site, NOW))
+    for src in (ANNEX, page):
+        assert not re.search(r"stopped before|ended before|did not finish", src, re.I)
+
+
+def _idx(ctx):
+    return {r["letter"]: r for r in annex_index(ctx)}
+
+
+def test_the_index_lists_every_section_with_a_count_or_a_word(tmp_path, site):
     ctx = build_context(plant(tmp_path), site, NOW)
     idx = annex_index(ctx)
-    assert [r["letter"] for r in idx] == list("ABCDEFGHI")
+    assert [r["letter"] for r in idx] == LETTERS
     for r in idx:
         assert (r["count"] is None) != (r["word"] is None), r
     assert idx[0]["count"] == len(ctx["appendix_inventory"])
@@ -50,26 +81,58 @@ def test_the_index_lists_a_to_i_with_counts_or_a_word(tmp_path, site):
 def test_a_site_with_no_siem_says_not_set_up_never_a_zero(tmp_path, site):
     ctx = build_context(plant(tmp_path), site, NOW)
     ctx = dict(ctx, coverage=dict(ctx["coverage"], siem_configured=False), fleet=None)
-    f = annex_index(ctx)[5]
-    assert f == {"letter": "F", "title": "Devices your SIEM does not see", "count": None, "word": "not set up"}
+    assert {k: v for k, v in _idx(ctx)["F"].items() if k in ("count", "word")} == {"count": None, "word": "not set up"}
     assert "Not set up: this site has no SIEM connected" in render_annex(ctx)
 
 
-def test_the_annex_carries_what_the_main_report_used_to(tmp_path, site):
+def test_an_empty_siem_register_is_said_and_never_reads_every_agent_reporting(tmp_path, site):
     ctx = build_context(plant(tmp_path), site, NOW)
-    page, main = render_annex(ctx), render_html(ctx)
-    for text in ("192.0.2.9", "file01.lab", "Technical annex", "SMB", "counter(pages)"):
+    ctx = dict(ctx, coverage=dict(ctx["coverage"], siem_configured=True),
+               fleet={"registered": 0, "active": 0, "agents": [], "line": "0 agents registered"})
+    assert _idx(ctx)["F"]["word"] == "no agents registered"
+    f = _section(render_annex(ctx), "F")
+    assert "the SIEM has no registered agent" in f and "every registered agent is reporting" not in f
+
+
+def test_a_web_stage_that_did_not_finish_reads_not_checked_never_zero(tmp_path, site):
+    """Review M2: appendix_web has no checked flag; an empty C from a web stage that failed, or a profile without one, is "not
+    checked" in the index. C's own sentence is today's, moved."""
+    ctx = build_context(plant(tmp_path), site, NOW)
+    stages = [s for s in ctx["method"]["stages"] if s["name"] != "web"] + [{"name": "web", "state": "failed", "reason": "x",
+                                                                            "counts": {}}]
+    assert _idx(dict(ctx, appendix_web=[], method=dict(ctx["method"], stages=stages)))["C"]["word"] == "not checked"
+    without = [s for s in ctx["method"]["stages"] if s["name"] != "web"]
+    assert _idx(dict(ctx, appendix_web=[], method=dict(ctx["method"], stages=without)))["C"]["word"] == "not checked"
+    done = [dict(s, state="done") if s["name"] == "web" else s for s in stages]
+    assert _idx(dict(ctx, appendix_web=[], method=dict(ctx["method"], stages=done)))["C"] | {} == {
+        **_idx(dict(ctx, appendix_web=[], method=dict(ctx["method"], stages=done)))["C"], "count": 0, "word": None}
+
+
+def test_one_of_tls_and_ssh_alone_says_which_was_not_checked(tmp_path, site):
+    ctx = build_context(plant(tmp_path), site, NOW)
+    ts = dict(ctx["appendix_tls_ssh"], tls=[], ssh=[], tls_checked=True, ssh_checked=False)
+    e = _idx(dict(ctx, appendix_tls_ssh=ts))["E"]
+    assert (e["count"], e["note"]) == (0, "SSH not checked")
+    assert ">0 rows, SSH not checked<" in render_annex(dict(ctx, appendix_tls_ssh=ts))
+
+
+def test_the_annex_carries_what_the_main_report_used_to_and_its_generated_stamp(tmp_path, site):
+    ctx = build_context(plant(tmp_path), site, NOW)
+    page = render_annex(ctx)
+    for text in ("192.0.2.9", "file01.lab", "Technical annex", "SMB", "counter(pages)",
+                 f"Generated {ctx['meta']['generated']} from the files of run {ctx['meta']['run_id']}."):
         assert text in page, text
-    assert "Appendix A" in main          # step 4 does not cut the main report; ui-3's render_main replaces it
+    assert "Appendix A" in render_html(ctx)       # step 4 does not cut the main report; ui-3's render_main replaces it
 
 
-def test_generate_writes_four_files_from_one_context(tmp_path, site, run_dir, fake_print):
+def test_generate_returns_the_main_pair_and_writes_the_annex_beside_it(tmp_path, site, run_dir, fake_print):
     out = generate(run_dir, site, NOW, chrome="/usr/bin/chromium")
-    names = [p.name for p in out]
-    assert names == ["report.html", "report.pdf", "annex.html", "annex.pdf"]
-    assert all(p.parent == run_dir for p in out)
+    assert out == (run_dir / "report.html", run_dir / "report.pdf")            # plan C3: the same 2-tuple
+    assert annex_paths(run_dir) == (run_dir / "annex.html", run_dir / "annex.pdf")
     assert [(a.name, b.name) for a, b, _ in fake_print] == [("report.html", "report.pdf"), ("annex.html", "annex.pdf")]
-    assert "Technical annex" in (run_dir / "annex.html").read_text(encoding="utf-8")
+    main, annex = (run_dir / "report.html").read_text(), (run_dir / "annex.html").read_text()
+    stamp = re.search(r"Generated (.*?) from the files of run", annex).group(1)
+    assert "Technical annex" in annex and stamp in main                          # one context: one generated stamp
 
 
 def test_both_pages_are_written_before_any_print(tmp_path, site, run_dir, monkeypatch):
@@ -78,6 +141,20 @@ def test_both_pages_are_written_before_any_print(tmp_path, site, run_dir, monkey
         generate(run_dir, site, NOW)
     assert (run_dir / "report.html").is_file() and (run_dir / "annex.html").is_file()
     assert not (run_dir / "annex.pdf").exists()
+
+
+def test_a_failed_annex_render_leaves_the_old_pair_untouched(tmp_path, site, run_dir, fake_print, monkeypatch):
+    """Review S4: both pages render before either is written, so a new report.html never sits beside an old annex.html."""
+    (run_dir / "report.html").write_text("old report")
+    (run_dir / "annex.html").write_text("old annex")
+
+    def broken(*a, **k):
+        raise KeyError("an unexpected context shape")
+    monkeypatch.setattr(report, "render_annex", broken)
+    with pytest.raises(KeyError):
+        generate(run_dir, site, NOW, chrome="/usr/bin/chromium")
+    assert (run_dir / "report.html").read_text() == "old report" and (run_dir / "annex.html").read_text() == "old annex"
+    assert fake_print == []
 
 
 @pytest.mark.parametrize("name", ["annex.html", "annex.pdf"])
@@ -109,19 +186,20 @@ def _section(page, letter):
      "CVEs were not looked up in this run (skipped): no knowledge base.", "not checked"),
     (None, "Not checked: this run has no vulnerability step.", "not checked"),
 ])
-def test_appendix_b_says_why_it_has_no_rows_and_the_index_agrees(tmp_path, site, vulns, says, word):
+def test_the_cve_detail_says_why_it_has_no_rows_and_the_index_agrees(tmp_path, site, vulns, says, word):
     ctx = dict(build_context(plant(tmp_path), site, NOW), vulns=vulns)
-    b = _section(render_annex(ctx), "B")
+    b = _section(render_annex(ctx), "CVE")
     assert says in b, b
     assert "<table" not in b
-    assert [r["word"] for r in annex_index(ctx) if r["letter"] in "BGHI"] == [word] * 4
+    assert [r["word"] for r in annex_index(ctx) if r["letter"] in ("CVE", "G", "H", "I")] == [word] * 4
 
 
 def test_each_section_is_headed_once_by_its_letter_and_title(tmp_path, site):
-    """ui-3's report-parts.html head(): the letter tab, "Appendix X", the design's title as the headline."""
+    """ui-3's report-parts.html head(): the letter tab, "Appendix X" (the CVE detail: "CVE detail"), the title as headline."""
     page = render_annex(build_context(plant(tmp_path), site, NOW))
-    for letter, title in report.ANNEX_SECTIONS[:6]:                     # A-F always print; G-I only with rows
-        assert page.count(f'<span class="tab">{letter}</span>Appendix {letter}</div><h1>{title}</h1>') == 1, letter
+    for letter, title in report.ANNEX_SECTIONS[:7]:                     # A-F and the CVE detail always print; G-I with rows
+        kick = "CVE detail" if letter == "CVE" else f"Appendix {letter}"
+        assert page.count(f'<span class="tab">{letter}</span>{kick}</div><h1>{title}</h1>') == 1, letter
 
 
 def test_the_annex_is_in_the_v2_look_with_its_fonts_inlined_and_nothing_fetched(tmp_path, site):
@@ -133,22 +211,52 @@ def test_the_annex_is_in_the_v2_look_with_its_fonts_inlined_and_nothing_fetched(
     assert '<td class="mono">192.0.2.5</td>' in page                     # addresses in mono (the design's copy-exactly rule)
 
 
-def test_a_run_with_cves_fills_b_and_its_groups_and_the_index_counts_them(tmp_path, site):
-    """test_report_tiers_html's fixture (every tier, one ruled-out group): B carries the device tables and the per-host view,
-    I the ruled-out group, and each index count is the rows its section holds, plus any it left out."""
+def _cve_ctx(tmp_path, site, rows=None, ruled_out="default"):
+    import test_report_context as trc
     import test_report_tiers_html as tt
     from scanengine.report_vulns import vulns_context
-    import test_report_context as trc
     ctx = trc.build_ctx(tmp_path, site)
-    ctx["vulns"] = vulns_context(tt.ROWS, tt.DEVICES, stage=None, ruled_out=[tt.RULED])
-    page, idx = render_annex(ctx), {r["letter"]: r for r in annex_index(ctx)}
-    b = _section(page, "B")
-    assert 'id="annex-b" class="page"' in page and "<h3>By device</h3>" in b and "<h3>CVEs by host</h3>" in b
+    ctx["vulns"] = vulns_context(tt.ROWS if rows is None else rows, tt.DEVICES, stage=None,
+                                 ruled_out=[tt.RULED] if ruled_out == "default" else ruled_out)
+    return ctx, tt
+
+
+def test_a_run_with_cves_fills_the_cve_detail_and_its_groups_and_the_index_counts_them(tmp_path, site):
+    """test_report_tiers_html's fixture (every tier, one ruled-out group): the CVE detail carries 2b's tables, its tier
+    sentence and the per-host view, H and I their groups, and each index count is what its section holds."""
+    ctx, tt = _cve_ctx(tmp_path, site)
+    page, idx, v = render_annex(ctx), _idx(ctx), ctx["vulns"]
+    b = _section(page, "CVE")
+    assert 'id="annex-cve" class="page"' in page and "<h3>By device</h3>" in b and "<h3>CVEs by host</h3>" in b
     assert tt.POSSIBLE_LINE in b and tt.RULED_LINE in b and '<td class="mono">CVE-2026-2001</td>' in b
-    v = ctx["vulns"]
-    assert idx["B"]["count"] == len(v["by_device"]["rows"]) + v["by_device"]["more"]
+    assert tt.POSSIBLE_SENTENCE in b and tt.RULED_SENTENCE in b                  # review S5: the tier words are defined here
+    assert idx["CVE"]["count"] == len(v["hosts"]["rows"]) + v["hosts"]["more"] and idx["CVE"]["unit"] == "host"
     assert idx["I"]["count"] == len(v["appendix_ruled"]["rows"]) + v["appendix_ruled"]["more"] == 1
     assert "CVE-2026-2006" in _section(page, "I")
     assert idx["H"]["count"] == len(v["appendix_unverified"]["rows"]) + v["appendix_unverified"]["more"] == 1
     assert "CVE-2026-2003" in _section(page, "H")         # the two possible CVEs, one device and product row
     assert idx["G"]["count"] == 0 and idx["G"]["word"] is None and 'id="annex-g"' not in page   # no row: 0, no section
+
+
+def test_a_run_whose_matches_are_all_possible_counts_its_hosts_not_zero(tmp_path, site):
+    """Review S1: confirmed and likely rows are none, the per-host view still lists the possible group: the index counts it."""
+    ctx, tt = _cve_ctx(tmp_path, site, rows=[tt_row for tt_row in __import__("test_report_tiers_html").ROWS
+                                             if tt_row["status"] != "vulnerable"], ruled_out=[])
+    idx = _idx(ctx)
+    assert idx["CVE"]["count"] == len(ctx["vulns"]["hosts"]["rows"]) >= 1
+    assert "<h3>CVEs by host</h3>" in _section(render_annex(ctx), "CVE")
+
+
+def test_a_run_that_never_recorded_ruled_out_cves_reads_not_recorded_never_zero(tmp_path, site):
+    """Review M1: an older vulns.json has no ruled_out key; I says "not recorded", as 2b's tile does."""
+    ctx, _ = _cve_ctx(tmp_path, site, ruled_out=None)
+    assert not ctx["vulns"]["ruled_out_recorded"]
+    assert _idx(ctx)["I"] == {**_idx(ctx)["I"], "count": None, "word": "not recorded"}
+    assert ">not recorded<" in render_annex(ctx)
+
+
+def test_nothing_to_match_is_a_word_never_a_zero(tmp_path, site):
+    ctx, _ = _cve_ctx(tmp_path, site, rows=[], ruled_out=[])
+    ctx["vulns"] = dict(ctx["vulns"], shown=False, nothing_to_match=True, hosts={"rows": [], "more": 0})
+    assert _idx(ctx)["CVE"]["word"] == "nothing to match"
+    assert "Nothing to match: no service in this run has a product string or CPE." in _section(render_annex(ctx), "CVE")

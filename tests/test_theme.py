@@ -115,7 +115,7 @@ def test_generate_uses_the_theme_of_the_runs_own_site(tmp_path, monkeypatch):
     d = make_site(tmp_path, SITE)
     (d / "site.yml").write_text((d / "site.yml").read_text() + "theme: navy\n")
     monkeypatch.setattr(report, "render_pdf", lambda html, pdf, chrome=None: pdf)
-    html_path, *_ = generate(plant(tmp_path), load_site(SITE, root=tmp_path), NOW)
+    html_path, _ = generate(plant(tmp_path), load_site(SITE, root=tmp_path), NOW)
     assert 'data-theme="navy"' in html_path.read_text(encoding="utf-8")
 
 

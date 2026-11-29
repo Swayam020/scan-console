@@ -771,14 +771,12 @@ def test_a_bool_status_gives_no_status_code_on_the_analyst_shape(tmp_path):
 
 def test_the_report_flag_is_two_booleans_in_both_shapes(tmp_path):
     run_dir, _ = ui_fixture.plant(tmp_path, "full")
-    # NEXT 168: the analyst shape also says whether the annex page exists; the LAN shape never carries that flag
-    assert _snap_of(run_dir)["run"]["report"] == {"html": False, "pdf": False, "annex": False}
+    assert _snap_of(run_dir)["run"]["report"] == {"html": False, "pdf": False}
     (run_dir / "report.html").write_text("<p>x</p>")
-    assert _snap_of(run_dir)["run"]["report"] == {"html": True, "pdf": False, "annex": False}
+    assert _snap_of(run_dir)["run"]["report"] == {"html": True, "pdf": False}
     (run_dir / "report.pdf").write_bytes(b"%PDF")
-    (run_dir / "annex.html").write_text("<p>a</p>")
     snap = _snap_of(run_dir)
-    assert snap["run"]["report"] == {"html": True, "pdf": True, "annex": True}
+    assert snap["run"]["report"] == {"html": True, "pdf": True}
     assert lan_view(snap)["run"]["report"] == {"html": True, "pdf": True}
     snap["run"]["report"] = {"html": "yes", "pdf": 1, "extra": True}              # the LAN type is BOOL: a string or int is False
     assert lan_view(snap)["run"]["report"] == {"html": False, "pdf": False}

@@ -748,9 +748,7 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
     run = {"id": run_id, "profile": None, "started": None, "finished": None, "stage_order": [],
            "state": state,
            # whether the report files exist now: the page probes /report only when this says so (T6 sweep S1)
-           "report": {"html": is_plain_file(run_dir / "report.html"), "pdf": is_plain_file(run_dir / "report.pdf"),
-                      # NEXT 168: the annex page; not in LAN_REPORT, so the LAN feed never carries it (its route is loopback only)
-                      "annex": is_plain_file(run_dir / "annex.html")}}
+           "report": {"html": is_plain_file(run_dir / "report.html"), "pdf": is_plain_file(run_dir / "report.pdf")}}
     if status is not None:
         run.update({"profile": status.get("profile"), "started": status.get("started"),
                     "finished": finished, "stage_order": list(stages), "range": status.get("range"),
