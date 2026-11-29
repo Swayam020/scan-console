@@ -152,7 +152,7 @@ export const view = {
     const { esc, sevMark, fmt } = ui, { LEVEL_LABEL } = model;
     const LV_WORD = { ...LEVEL_LABEL, unknown: 'No score' };
     const { T, n, lvl, maxL, lvRows, kevCves, kevDevs, tier, top, maxP, notRun } = sd;
-    if (notRun) return `<section class="panel vn-notrun"><div class="panel-h"><h2>Not checked</h2></div><div class="panel-b"><p class="steel">${model.totals(feed.state).devices == null ? 'Devices: not checked in this scan.' : `${fmt(model.totals(feed.state).devices)} ${model.pl(model.totals(feed.state).devices, 'device was', 'devices were')} found.`} ${model.capFirst(model.uncheckedWhy(feed.state))}. There are no known-vulnerability levels, known-exploited counts or products to show. That is not the same as nothing found.</p></div></section>` + view.coverage({ feed, model, ui, he });
+    if (notRun) return `<section class="panel vn-notrun"><div class="panel-h"><h2>Not checked</h2></div><div class="panel-b"><p class="steel">${model.totals(feed.state).devices == null ? (he?.() ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : `${fmt(model.totals(feed.state).devices)} ${model.pl(model.totals(feed.state).devices, 'device was', 'devices were')} found.`} ${model.capFirst(model.uncheckedWhy(feed.state))}. There are no known-vulnerability levels, known-exploited counts or products to show. That is not the same as nothing found.</p></div></section>` + view.coverage({ feed, model, ui, he });
 
     const w = (k) => (100 * k / maxL).toFixed(1);
     const lvlHTML = lvRows.map((l) => { const o = lvl[l], un = o.n - o.sure;

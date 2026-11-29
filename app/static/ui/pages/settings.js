@@ -3,6 +3,8 @@
 // never touched, devices we never probe), who approved it and how it runs (authorisation, scanning, SIEM), and what this
 // console cannot see yet (logged-in scan, cloud accounts, users). Every number from feed.meta / feed.state; nothing typed.
 export function mount(host, feed, ctx) {
+  // F3 (pen 30 Nov, N3 ruling a): the frame's own hold (PAGE_CTX): a Stop stopping or not confirmed, or the first slot read not answered yet
+  const held = () => Boolean(ctx?.stopFailed?.() || ctx?.stopping?.() || (typeof ctx?.slotRead === 'function' && !ctx.slotRead()));
   const { esc, svgIcon, fmt, nameOf, roleLabel, fmtWindow } = ctx.ui;
   const link = document.createElement('link');
   link.rel = 'stylesheet'; link.href = new URL('./settings.css', import.meta.url).href; document.head.appendChild(link);
@@ -45,7 +47,7 @@ export function mount(host, feed, ctx) {
     const nFrag = nDev == null ? '—' : fmt(fragile.length);          // no device count yet: the fragile count is not checked either, never 0
     const tile = (n, l, cls = '') => `<div class="st-tile ${cls}"><b>${n}</b><span>${l}</span></div>`;
     const strip = `<div class="st-strip">${known ? tile(fmt(allow.length), allow.length === 1 ? 'network found by the scanner' : 'networks found by the scanner') : tile('—', 'networks: not available')}
-      ${tile(fmt(ctx.model.totals(st).devices), (nDev == null ? (st.phase.live ? 'devices: not checked yet' : 'devices: not checked in this scan') : `${ctx.model.pl(ctx.model.totals(st).devices, 'device', 'devices')} found${st.phase.live ? ' so far' : ''}`))}${tile(nFrag, 'never probed, on purpose', 'frag')}
+      ${tile(fmt(ctx.model.totals(st).devices), (nDev == null ? (st.phase.live || held() ? 'devices: not checked yet' : 'devices: not checked in this scan') : `${ctx.model.pl(ctx.model.totals(st).devices, 'device', 'devices')} found${st.phase.live ? ' so far' : ''}`))}${tile(nFrag, 'never probed, on purpose', 'frag')}
       ${tile(siemWord, 'SIEM, optional add-on', 'txt')}${free ? tile('None set', free.free_run_hours_recorded ? `scan window · this free run's limit ${free.free_run_hours} h` : `scan window · a free run now stops after ${free.free_run_hours} h (limit at the time not recorded)`, 'txt wide') : tile(esc(windowText), 'approved scan window', 'txt wide')}</div>`;
     const maxN = Math.max(1, ...nets.map((n) => n.devices.length));
     const inC = (ip, c) => { const [b, bits] = c.split('/'), sz = 2 ** (32 - Number(bits)), q = (x) => x.split('.').reduce((a, y) => a * 256 + Number(y), 0); return /^\d+\.\d+\.\d+\.\d+$/.test(ip) && Math.floor(q(ip) / sz) === Math.floor(q(b) / sz); };
@@ -131,9 +133,10 @@ export function mount(host, feed, ctx) {
   const onClick = (e) => { if (e.target.closest('[data-more]')) { showAll = !showAll; render(); } };
   host.addEventListener('click', onClick);
   let last = '', timer = 0;
-  const sig = () => feed.devices().length + '|' + feed.devices().filter((v) => v.fragile).length;
+  const sig = () => feed.devices().length + '|' + feed.devices().filter((v) => v.fragile).length + '|' + held();
   const tick = () => { if (timer) return; timer = setTimeout(() => { timer = 0; const s = sig(); if (s !== last) { last = s; render(); } }, 250); };
   const offs = ['reset', 'device'].map((ev) => feed.on(ev, ev === 'reset' ? () => { last = sig(); render(); } : tick));
   last = sig(); render();
-  return { destroy() { offs.forEach((o) => o()); clearTimeout(timer); host.removeEventListener('click', onClick); link.remove(); } };
+  const holdTick = setInterval(tick, 1000);   // F3: the tile's held words follow the Stop and the first slot read (sig carries held())
+  return { destroy() { clearInterval(holdTick); offs.forEach((o) => o()); clearTimeout(timer); host.removeEventListener('click', onClick); link.remove(); } };
 }

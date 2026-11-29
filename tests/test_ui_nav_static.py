@@ -423,7 +423,7 @@ def test_safety_t07d_the_drawer_and_the_ledger_say_the_stops_words_while_a_stop_
     assert "model.uncheckedWhy(" not in _code(dev).replace("held ? held.why : model.uncheckedWhy(feed.state)", "")
     assert ("import { readSlot, feedEndedBy, shownRunBy, stoppedHere, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, "
             "CHECKING } from './pages/unconfirmed.js';") in frame
-    assert "import { whyNot } from './pages/unconfirmed.js';" in ledger
+    assert "import { whyNot, heldEnd } from './pages/unconfirmed.js';" in ledger   # F3 (pen 30 Nov): a hold says 'not checked yet'
     assert "export function mountLedger(host, feed, ctx = null) {" in ledger and "uncheckedWhy" not in _code(ledger)
     assert "Not checked: ${esc(whyNot(ctx, model, feed.state))}</span>`" in ledger
     assert "stopChanged() { rebuild(); } };" in ledger

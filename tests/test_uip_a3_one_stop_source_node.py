@@ -155,7 +155,8 @@ def test_review_432344c0_lives_big_counter_says_none_only_at_a_real_end():
     src = f"""
 const fmt = (n) => String(n), nets = 0, M = {{ pl: (n, a, b) => `${{n}} ${{n === 1 ? a : b}}` }}, out = {{}};   // nets: the sub line's network count (pen item 5)
 for (const [name, [n, halting, unconfirmed, noDevs, checking = false]] of Object.entries({{ end: [0, false, false, false], stopping: [0, true, false, false],
-    unconfirmed: [0, false, true, false], 'not checked': [0, true, false, true], two: [2, true, false, false], 'slot not read': [0, false, false, false, true] }})) {{
+    unconfirmed: [0, false, true, false], 'not checked': [0, true, false, true], two: [2, true, false, false], 'slot not read': [0, false, false, false, true],
+    'not checked, end': [0, false, false, true], 'not checked, slot not read': [0, false, false, true, true] }})) {{
   const ended = true; let shown = null; const fitBig = (t) => {{ shown = t; }};
   if (false) ; {big}
   const line = (false ? '' {sub});
@@ -165,7 +166,8 @@ console.log(JSON.stringify(out));"""
     out = _node(src)
     assert out == {"end": ["None", "0 devices found."], "stopping": ["—", "No devices yet."], "unconfirmed": ["—", "No devices yet."],
                    "not checked": ["—", "Devices: not checked yet."], "two": ["2", "2 devices found."],   # F3 (pen 30 Nov, N3 ruling a): a stop out or the slot not read is no end: 'not checked yet'
-                   "slot not read": ["—", "No devices yet."]}
+                   "slot not read": ["—", "No devices yet."],   # F3 review cb6d6d77 SHOULD-2/3: the real end keeps the final words; the slot not read holds them
+                   "not checked, end": ["—", "Devices: not checked in this scan."], "not checked, slot not read": ["—", "Devices: not checked yet."]}
 
 
 
