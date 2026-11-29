@@ -191,7 +191,10 @@ def test_next198_after_a_stop_the_scanned_networks_card_reads_its_new_run_withou
     assert "No finished scan of this network yet" in out["mountText"]
     assert out["settled"] == {"strip": "", "now": "Nothing"}
     assert "No finished scan of this network yet" not in out["settledText"]
-    assert "Latest finished scan start-r2 · Stopped" in out["settledText"], out["settledText"]
+    # ui-3's Home cards (7a7008f3, merged into feat/ui-tonight): a stopped latest run reads "Latest scan <t> · Stopped" ("finished"
+    # only for a run that finished). The page's head still reads the harness feed, which stays live for the whole walk (the walk
+    # moves the list and the slot only), hence "Scanning now" in settledText: fixture wording, not the card's
+    assert "Latest scan start-r2 · Stopped" in out["settledText"] and "Latest finished" not in out["settledText"], out["settledText"]
     # review 73b11734 SHOULD-1: the card the fresh list brings in mid-Stop says the Stop's words, never an end
     for k in ("stoppingCard", "holdCard"):
         assert "Latest scan start-r2 · Stopping…" in out[k] and "Stopped" not in out[k] and "Latest finished" not in out[k], (k, out[k])
