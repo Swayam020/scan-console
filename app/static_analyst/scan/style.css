@@ -130,6 +130,11 @@
   .sc-list .sc-rows { margin-bottom: 8px; }
   .sc-confirm .sc-agree { padding: 8px 14px; gap: 4px; }
 }
+/* the fold at 1366x768 (pen 29 Nov, after SCAN-Q12-29N; same rule: layout only): below 780 px tall the agreement column takes two
+   thirds of the width, so its long rows wrap less and the authorise button and Cancel sit fully on screen; nothing else changes */
+@media (min-width: 1181px) and (max-height: 780px) {
+  .sc-confirm { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+}
 
 /* the cover ask: one card per covering site */
 .sc-covers { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--s4); }

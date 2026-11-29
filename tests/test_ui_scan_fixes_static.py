@@ -219,3 +219,14 @@ def test_the_authorise_button_fits_a_1280_by_800_screen_by_layout_only():
     # it comes after every rule it changes, so it wins at equal weight
     for base in (".sc-list .sc-rows { margin-bottom: 24px; }", ".sc-note {", "@media (min-width: 1181px) and (max-height: 960px) {"):
         assert css.index(base) < css.index(head), base
+
+
+def test_the_authorise_button_fits_a_1366_by_768_screen_by_layout_only():
+    # pen 29 Nov after SCAN-Q12-29N: the same layout-only rule at 1366x768 (render kit: button 688-732 px, 1280x800 unchanged)
+    css = CSS.read_text()
+    head = "@media (min-width: 1181px) and (max-height: 780px) {"
+    assert css.count(head) == 1
+    q = css[css.index(head) + len(head):]
+    q = q[:q.index("\n}\n")]
+    assert q.strip() == ".sc-confirm { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }"
+    assert css.index("@media (min-width: 1181px) and (max-height: 860px) {") < css.index(head)     # later, so it wins at equal weight

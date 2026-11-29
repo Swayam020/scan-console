@@ -844,7 +844,9 @@ class ScanManager:
         the operator turned down. Nothing is launched, stopped or signalled and no file changes: the
         call's files stay until the next call prunes them, as after any answer. Anything else (no
         answer held, another id, a held `ran`, refusal or answer with no object, a call or scan
-        under way) is a StaleAnswer and nothing changes."""
+        under way) is a StaleAnswer and nothing changes. One check covers both "under way" cases:
+        `_active` holds a quickstart call's slot as well as a classic scan's (`self._active = slot`
+        in the quickstart start above), so `_active is None` means neither runs."""
         with self._lock:
             held = self.last_answer
             obj = held.get("object") if isinstance(held, dict) else None
