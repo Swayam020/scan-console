@@ -267,6 +267,11 @@ def test_the_request_scan_itself_catches_the_dodges():
 def test_net_js_gives_every_request_a_timeout():
     net = (UI / "net.js").read_text()
     assert net.count("new AbortController()") == 1 and net.count("signal") >= 3
+    # NEXT 152 NIT-3: the exact body, so the abort timer and its clear cannot drift
+    assert ("const withTimeout = async (ms, run) => {\n"
+            "  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), ms);\n"
+            "  try { return await run(ctl.signal); } finally { clearTimeout(timer); }\n"
+            "};\n") in net and net.count("withTimeout = ") == 1
 
 
 def test_csv_and_analyst_urls_are_loopback_only():

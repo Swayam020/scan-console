@@ -579,6 +579,11 @@ function pageHTML() {
 function advancedPage(host) {
   style();                                                              // the Advanced skin is in scan/style.css (review NIT-3)
   let gone = false, handle = null;
+  // NEXT 152 NIT-1: a plain line while the import is pending (the host was blank); mountAdvanced or the failure line replaces it
+  const wait = document.createElement('div'), waitLine = document.createElement('p');
+  waitLine.className = 'steel'; waitLine.textContent = 'Loading the Advanced form…';
+  wait.className = 'page'; wait.append(waitLine);
+  host.replaceChildren(wait);
   import('/static/ui/analyst/scan/advanced.js')
     .then((m) => { if (!gone) handle = m.mountAdvanced(host); })
     .catch((err) => {

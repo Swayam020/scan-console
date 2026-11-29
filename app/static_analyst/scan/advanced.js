@@ -150,6 +150,8 @@ export function mountAdvanced(host) {
     const run = r.redirected ? runOf(urlOf(r.url)) : null;
     if (run) { openRun(run); return; }
     if (!r.redirected && r.status >= 400 && r.status < 500 && shownOk(r)) { busy = false; return; }   // N5: a 4xx refusal only; a 5xx is not a start
+    // NEXT 152 NIT-2: a 5xx (the console's START_FAILED, 500) says so in its own words; the buttons stay disabled as before
+    if (!r.redirected && r.status >= 500) { show('The console could not start the scan; ', [liveOf(site), 'open Live'], ' to check.'); return; }
     show('The answer was not a start; ', [liveOf(site), 'open Live'], ' to check.');
   }
 
