@@ -8,7 +8,7 @@ from pathlib import Path
 from scanengine.grammar import NMAP_SCRIPTS
 from scanengine.guard import Stopped
 from scanengine.intensity import slots_of
-from scanengine.parsers import parse_nmap
+from scanengine.parsers import nmap_problem, parse_nmap
 from scanengine.run import private_mkdir
 from scanengine.scope import ip_key
 from scanengine.stages import (StageContext, StageResult, confirmed_only, timeout_reason,
@@ -66,7 +66,23 @@ def _run_one_call(ctx: StageContext, targets: dict[str, list[int]]) -> StageResu
         return StageResult("failed", reason=timeout_reason(VERSIONS_TIMEOUT))
     if rc != 0:
         return StageResult("failed", reason=f"nmap exited {rc}")
-    return derive(ctx.run_dir)
+    # NEXT 231: a 0 exit is not a result by itself: a file that cannot be read, or that has no entry for an asked host
+    # (-Pn lists every one), is a collect problem, said so, never "no host to check"
+    asked = sorted(targets, key=ip_key)
+    problem = nmap_problem(ctx.run_dir / "versions.xml")
+    if problem is not None:
+        (ctx.run_dir / "versions.xml").unlink(missing_ok=True)        # not a result: never merged
+        (ctx.run_dir / "versions.json").write_text("{}")
+        return StageResult("failed", counts={"probed": 0}, reason=f"nmap -sV gave no result: {problem}")
+    result = derive(ctx.run_dir)
+    problem = nmap_problem(ctx.run_dir / "versions.xml", expected=asked)
+    if problem is None:
+        return result
+    if not result.counts["probed"]:
+        return StageResult("failed", result.counts, f"nmap -sV gave no result: {problem}")
+    missing = len(asked) - result.counts["probed"]
+    return StageResult("partial", result.counts,
+                       f"nmap -sV gave no result for {missing} of {len(asked)} hosts: {problem}")
 
 
 def _run_per_host(ctx: StageContext, targets: dict[str, list[int]], slots: int) -> StageResult:
@@ -88,7 +104,9 @@ def _run_per_host(ctx: StageContext, targets: dict[str, list[int]], slots: int) 
             raise
         except Exception as exc:             # noqa: BLE001 - a refusal on one host is that host's failure
             return f"{type(exc).__name__}: {exc}"
-        return None if rc == 0 else f"nmap exited {rc}"
+        if rc != 0:
+            return f"nmap exited {rc}"
+        return nmap_problem(out / f"{ip}.xml", expected=[ip])    # NEXT 231: a 0 exit over no result is a failure
 
     order = sorted(targets, key=ip_key)
     with ThreadPoolExecutor(max_workers=slots) as pool:

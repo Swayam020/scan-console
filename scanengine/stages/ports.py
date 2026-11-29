@@ -70,7 +70,7 @@ from scanengine import autofragile
 from scanengine.grammar import Refused
 from scanengine.guard import Stopped
 from scanengine.intensity import slots_of
-from scanengine.parsers import jsonl, parse_naabu, parse_nmap
+from scanengine.parsers import jsonl, nmap_problem, parse_naabu, parse_nmap
 from scanengine.scope import Scope, ip_key, parse_ipv4
 from scanengine.stages import StageContext, StageResult, confirmed_only, timeout_reason, usable
 
@@ -371,7 +371,10 @@ def _confirm(ctx: StageContext, found: dict[str, list[int]], frag: list[str] = (
         for n, future in enumerate(futures):
             try:
                 rc = future.result()
-                reason = None if rc == 0 else f"nmap exited {rc}"
+                # NEXT 231: a 0 exit over a file without every asked host (-Pn lists each) is that call's failure,
+                # never a host with no open port; grouped, its naabu ports stay, marked unconfirmed (PORTS-FAIL-1)
+                reason = (nmap_problem(ctx.run_dir / calls[n][2], expected=calls[n][3]) if rc == 0
+                          else f"nmap exited {rc}")
             except subprocess.TimeoutExpired:
                 reason = timeout_reason(NMAP_TIMEOUT)
             except Stopped:

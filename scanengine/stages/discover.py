@@ -11,10 +11,11 @@ import json
 import re
 import subprocess
 from pathlib import Path
+from xml.etree.ElementTree import ParseError
 
 from scanengine import hostnet
 from scanengine.grammar import Refused
-from scanengine.parsers import parse_arp_scan, parse_ip_addr, parse_ip_neigh, parse_nmap
+from scanengine.parsers import nmap_problem, parse_arp_scan, parse_ip_addr, parse_ip_neigh, parse_nmap
 from scanengine.scope import ip_key
 from scanengine.stages import StageContext, StageResult, timeout_reason
 
@@ -45,13 +46,19 @@ def run(ctx: StageContext) -> StageResult:
         return StageResult("failed", reason=timeout_reason(SWEEP_TIMEOUT))
     if rc != 0:
         return StageResult("failed", reason=f"nmap exited {rc}")
+    # NEXT 231: a 0 exit over a sweep file that cannot be read is not "0 hosts found": the sweep's own answer is lost
+    problem = nmap_problem(ctx.run_dir / "discover.xml")
     status, arp_scan = _arp_scan(ctx, targets)
     result = derive(ctx.run_dir, targets, ctx.read_neigh(), arp_scan,
                     always_live=_name_addresses(ctx))
     ping = _ping_families(ctx)
     result.counts["arp_scan"] = status
     result.counts["ping"] = ping
-    if not result.counts.get("live"):
+    if problem is not None:
+        result.state = "partial"
+        result.reason = (f"the sweep's result could not be read ({problem}); {result.counts.get('live', 0)} host(s) "
+                         f"listed from ARP and names only ({status})")
+    elif not result.counts.get("live"):
         # a sweep that found nobody is a fact worth the run page, not a quiet `done` with a zero in
         # a count: say how many hosts, and how the ARP part of the sweep went, in the reason line
         result.reason = f"0 hosts found ({status})"
@@ -120,7 +127,10 @@ def _arp_scan(ctx: StageContext, targets: list[str]) -> tuple[str, dict[str, str
 def derive(run_dir: Path, targets: list[str], neigh_text: str,
            arp_scan: dict[str, str] | None = None,
            always_live: tuple[str, ...] = ()) -> StageResult:
-    up = {ip for ip, h in parse_nmap(run_dir / "discover.xml").items() if h["state"] == "up"}
+    try:                                      # NEXT 231: a missing or unreadable sweep file lists no host (run says why)
+        up = {ip for ip, h in parse_nmap(run_dir / "discover.xml").items() if h["state"] == "up"}
+    except (OSError, ParseError):
+        up = set()
     wanted = set(targets)
     # a fresh arp-scan reply beats the kernel's cached entry for the same address
     arp = parse_ip_neigh(neigh_text, wanted) | {ip: mac for ip, mac in (arp_scan or {}).items()
