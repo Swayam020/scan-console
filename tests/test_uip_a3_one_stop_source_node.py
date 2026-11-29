@@ -180,3 +180,26 @@ def test_final_review_67b7d25e_s1_the_rail_says_none_only_once_the_slot_was_read
     frame = FRAME.read_text()
     assert (": totals(s).devices == null ? 'Devices: not checked in this scan.' : stopping() || stopFailed() || !slotRead({ lan: LAN })"
             " ? 'None found yet in this scan.' : 'No devices were found in this scan.'); return; }") in frame
+
+
+def test_review_873e80c2_must1_lives_key_says_yet_while_a_stop_is_out_or_not_read():
+    """branch review c3604dae..873e80c2 MUST-1: with devices drawn and none (or some) levelled, the key said the final "No device has a
+    known vulnerability or finding." / "None at the other levels." after a failed stop, during the stop and before the first slot read."""
+    js = ATLAS.read_text()
+    shown = _line(js, "    const shown = Object.keys(by)")
+    i = js.index("    const levels = noDevs ? "); levels = js[i:js.index(";\n", i) + 1]
+    src = f"""
+const fmt = (n) => String(n), LEVEL_WORD = {{ critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' }}, M = {{ pl: (n, a, b) => (n === 1 ? a : b) }}, out = {{}};
+for (const [name, [isLive, halting, unconfirmed, checking, med]] of Object.entries({{ end: [false, false, false, false, 0],
+    'end, one medium': [false, false, false, false, 1], live: [true, false, false, false, 0], stopping: [false, true, false, false, 0],
+    'not confirmed': [false, false, true, false, 0], 'not read': [false, false, false, true, 1] }})) {{
+  const noDevs = false, by = {{ critical: 0, high: 0, medium: med, low: 0 }}, leftAlone = 0, unsure = 0;
+  {shown}
+  {levels}
+  out[name] = levels;
+}}
+console.log(JSON.stringify(out));"""
+    out = _node(src)
+    assert out == {"end": "No device has a known vulnerability or finding.", "end, one medium": "1 Medium. None at the other levels.",
+                   "live": "No worst level known yet.", "stopping": "No worst level known yet.", "not confirmed": "No worst level known yet.",
+                   "not read": "1 Medium. None yet at the other levels."}, out

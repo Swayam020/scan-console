@@ -102,7 +102,7 @@ export function mount(el, feed, ctx) {
     // counted ones are left alone is its own sentence, never tied to the "not confirmed" count (review of 2ec33890 NIT-2)
     const by = { critical: 0, high: 0, medium: 0, low: 0 }; for (const r of all) if (by[r.level] != null) by[r.level] += 1;
     const leftAlone = all.filter((r) => by[r.level] != null && r.status === 'fragile').length;
-    const shown = Object.keys(by).filter((l) => by[l]), yet = isLive;
+    const shown = Object.keys(by).filter((l) => by[l]), yet = isLive || halting || unconfirmed || checking;   // review 873e80c2 MUST-1: a stop out or no slot read yet is no end
     const unsure = all.filter((r) => by[r.level] != null && !r.sure).length;   // levels from a version match only, said as such (T07 review MUST-2)
     const levels = noDevs ? 'Not checked in this scan.' : shown.length
       ? `${shown.map((l) => `${fmt(by[l])} ${LEVEL_WORD[l]}`).join(', ')}${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}.${shown.length < 4 ? ` ${yet ? 'None yet at the other levels' : 'None at the other levels'}.` : ''}${leftAlone ? ` ${fmt(leftAlone)} ${M.pl(leftAlone, 'fragile device', 'fragile devices')} counted here ${leftAlone === 1 ? 'was' : 'were'} left alone.` : ''}`
