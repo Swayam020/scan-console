@@ -220,3 +220,18 @@ def test_the_plan_and_the_fonts_are_kept_while_their_inputs_hold_and_a_turned_su
     assert "if (planMemo?.k !== pk) planMemo = { k: pk, p: nestPlan(...pin) };" in lay
     lab = JS[JS.index("  function labels() {"):JS.index("  function unclash() {")]
     assert "toHost(tp[0], Math.max(tp[1], V.hz + 18 / sc))" in lab
+
+
+def test_a_possible_only_light_is_steel_and_the_key_names_it_apart_from_nothing_found():
+    """pen 29 Nov (b9 S5 leftovers): a possible-only device is drawn in the possible (steel) colour of the map legend, never the 'none'
+    green, in the scene and the twin; the key gives it its own row and keeps 'Nothing found (we cannot see inside the device)' for none."""
+    assert "possible: tok('--steel', '#B4BFCC') };" in JS
+    assert "const lc = (r) => (r.level === 'none' && r.v?.possible?.length ? COL.possible : COL[r.level] || COL.unknown);" in JS
+    assert JS.count("COL[r.level]") == 1                                              # every light, dot and twin mark goes through lc
+    assert "g.fillStyle = rgba(lc(r), .62)" in JS and "const c = lc(r), a = r.sure" in JS
+    tw = JS[JS.index("  function twinSVG(named = false) {"):JS.index("  function twin() {")]
+    assert tw.count('fill="${lc(r)}"') == 2 and 'stroke="${lc(r)}"' in tw
+    key = (SCENE.parent / "key.js").read_text()
+    assert "possible: 'var(--steel, #B4BFCC)' };" in key
+    assert "['possible', 'Possible matches: check first'], ['none', 'Nothing found (we cannot see inside the device)']];" in key
+    assert "'Nothing found']" not in key

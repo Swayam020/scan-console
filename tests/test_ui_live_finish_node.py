@@ -41,7 +41,7 @@ def test_item1_the_horizon_is_soft_on_live():
 
 def test_item3_a_fragile_device_is_a_dim_dot_in_its_level_colour_in_its_ring():
     paint = _fn("  function paintOnce() {", "  // ---------- the words on the scene")
-    assert "if (FIELD) { g.beginPath(); g.arc(sx, sy, 2.4 * s + 1.2, 0, 7); g.fillStyle = rgba(COL[r.level] || COL.unknown, .62); g.fill(); }" in paint
+    assert "if (FIELD) { g.beginPath(); g.arc(sx, sy, 2.4 * s + 1.2, 0, 7); g.fillStyle = rgba(lc(r), .62); g.fill(); }" in paint
 
 
 def test_item5_a_finished_scan_settles_with_a_gentle_pulse_on_critical_devices():
@@ -57,7 +57,7 @@ def test_item6_the_twin_fits_the_network_rings_with_the_groups_rings():
     tw = _fn("  function twinSVG(named = false) {", "  function twin() {")
     assert "const fit = FIELD && recs.size;" in tw and "netRings.length ? netRings.flatMap((n) => n.poly.map(" in tw
     assert "${arcs}${zones}${rings}${dots}${names}" in tw
-    assert "r.status === 'fragile' ? (FIELD ? `<circle cx=\"${cx}\" cy=\"${cy}\" r=\"1.3\" fill=\"${COL[r.level] || COL.unknown}\" opacity=\"${dim(r) ? .2 : .7}\"/>` : '')" in tw
+    assert "r.status === 'fragile' ? (FIELD ? `<circle cx=\"${cx}\" cy=\"${cy}\" r=\"1.3\" fill=\"${lc(r)}\" opacity=\"${dim(r) ? .2 : .7}\"/>` : '')" in tw
 
 
 def test_item4_live_writes_the_worst_names_with_their_level():
