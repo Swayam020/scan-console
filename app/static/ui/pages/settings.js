@@ -30,11 +30,13 @@ export function mount(host, feed, ctx) {
     const windowText = engUnread ? 'Not read' : fmtWindow();
     // SAFETY UI polish #16 (28 Nov; UI-EFFORT-1 authorisation words): a free run (D-24a, no engagement) is authorised by a one-time
     // acknowledgement, not by an approver with a window. The feed carries the one sentence the report cover and the run page print
-    // (scanengine.acktext), the hours after which the guard stops a free run (FREE_RUN_MAX) and the one range the run scanned
+    // (scanengine.acktext), the run's recorded free-run limit (run.json free_run_hours, else today's FREE_RUN_MAX with
+    // free_run_hours_recorded false, NEXT 236) and the one range the run scanned
     // inside the acknowledged network (never the site's current allow list: reviews 44de95f1 SHOULD 2, ecfda1d0 SHOULD). Only with no engagement id and that
     // record; without it (the LAN view, a missing or unreadable record) every row reads "Not read" as before (fail closed)
     const free = !eng.id && m.authorisation ? m.authorisation : null;
-    // NEXT 236: free_run_hours is the limit the run started under only when free_run_hours_recorded is true (feed.js: exact true);
+    // NEXT 236: free_run_hours is the limit the run started under only when free_run_hours_recorded is true (feed.js: exact true),
+    // said as this run's own limit (review b5aa8bdd SHOULD-1: never as today's rule for every free run);
     // an older run carries today's limit, said as today's, with "the limit at the time was not recorded" (display only)
     const allow = m.scope.allow || [], deny = m.scope.deny;           // deny: the site's never-touched list (the LAN feed does not carry it)
     const known = m.scope_known === true;                               // T06b: an unreadable scope is unknown, never "0 networks" (review B1-settings MUST 1)
@@ -44,7 +46,7 @@ export function mount(host, feed, ctx) {
     const tile = (n, l, cls = '') => `<div class="st-tile ${cls}"><b>${n}</b><span>${l}</span></div>`;
     const strip = `<div class="st-strip">${known ? tile(fmt(allow.length), allow.length === 1 ? 'network found by the scanner' : 'networks found by the scanner') : tile('—', 'networks: not available')}
       ${tile(fmt(ctx.model.totals(st).devices), (nDev == null ? (st.phase.live ? 'devices: not checked yet' : 'devices: not checked in this scan') : `${ctx.model.pl(ctx.model.totals(st).devices, 'device', 'devices')} found${st.phase.live ? ' so far' : ''}`))}${tile(nFrag, 'never probed, on purpose', 'frag')}
-      ${tile(siemWord, 'SIEM, optional add-on', 'txt')}${free ? tile('None set', free.free_run_hours_recorded ? `scan window · a free run stops after ${free.free_run_hours} h` : `scan window · a free run now stops after ${free.free_run_hours} h (limit at the time not recorded)`, 'txt wide') : tile(esc(windowText), 'approved scan window', 'txt wide')}</div>`;
+      ${tile(siemWord, 'SIEM, optional add-on', 'txt')}${free ? tile('None set', free.free_run_hours_recorded ? `scan window · this free run's limit ${free.free_run_hours} h` : `scan window · a free run now stops after ${free.free_run_hours} h (limit at the time not recorded)`, 'txt wide') : tile(esc(windowText), 'approved scan window', 'txt wide')}</div>`;
     const maxN = Math.max(1, ...nets.map((n) => n.devices.length));
     const inC = (ip, c) => { const [b, bits] = c.split('/'), sz = 2 ** (32 - Number(bits)), q = (x) => x.split('.').reduce((a, y) => a * 256 + Number(y), 0); return /^\d+\.\d+\.\d+\.\d+$/.test(ip) && Math.floor(q(ip) / sz) === Math.floor(q(b) / sz); };
     const extDevs = devs.filter((v) => v.service === 'external');
@@ -102,7 +104,7 @@ export function mount(host, feed, ctx) {
           ${sec('Never touched', denyTag, never)}
           ${sec('Devices we never probe', `<span class="chip frag">${nFrag} found</span>`, probe, 'grow')}</div>
         <div class="st-col"><p class="st-kick">Who approved it, and how it runs</p>
-          ${sec('Authorisation', '', free ? `${row('Authority', esc(free.sentence))}${row('Window', free.free_run_hours_recorded ? `None set: a free run stops after ${free.free_run_hours} hours` : `None set: a free run now stops after ${free.free_run_hours} hours (the limit at the time was not recorded)`)}${row('This scan', `${st.phase.live ? 'Running' : 'Ran'} only on ${esc(free.cidr)}, ${free.cidr === free.acknowledged ? 'the network acknowledged' : `inside the acknowledged ${esc(free.acknowledged)}`}${free.free_run_hours_recorded ? `, for ${free.free_run_hours} hours at most` : '; the limit at the time was not recorded'}`)}`
+          ${sec('Authorisation', '', free ? `${row('Authority', esc(free.sentence))}${row('Window', free.free_run_hours_recorded ? `None set: this free run's limit is ${free.free_run_hours} hours` : `None set: a free run now stops after ${free.free_run_hours} hours (the limit at the time was not recorded)`)}${row('This scan', `${st.phase.live ? 'Running' : 'Ran'} only on ${esc(free.cidr)}, ${free.cidr === free.acknowledged ? 'the network acknowledged' : `inside the acknowledged ${esc(free.acknowledged)}`}${free.free_run_hours_recorded ? `, for ${free.free_run_hours} hours at most` : '; the limit at the time was not recorded'}`)}`
             : `${row('Approved by', approver == null ? UNREAD : approver ? esc(approver) : NOTSET)}${row('Window', engUnread ? UNREAD : esc(windowText))}${row('Scans run only', engUnread ? 'Only within what was approved, on the networks listed here' : 'Inside this window, on the networks listed here')}`)}
           ${sec('Scanning', '', `${ctx.lan ? '' : row('Simple scan', 'One click on safe defaults <span class="muted">· the button at the top of every page</span>')}
             ${row('Scan speed', `Automatic <span class="muted">· adapts to your network.${ctx.lan ? '' : ' Speed controls live only in the analyst portal.'}</span>${ctx.lan ? '' : ' <a class="linkish" href="#/analyst">Analyst portal</a>'}`)}

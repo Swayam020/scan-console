@@ -351,6 +351,8 @@ def test_free_run_ranges_come_from_the_scope_check_ack_judged(acked, monkeypatch
 
 def test_free_run_guard_not_after_is_eight_hours(acked, monkeypatch):
     assert authority.FREE_RUN_MAX == timedelta(hours=8)                # ONECLICK-1
+    # NEXT 236 review NIT-1: run.json records the limit in whole hours, so the limit must be a whole number of hours
+    assert authority.FREE_RUN_MAX.total_seconds() % 3600 == 0 and authority.FREE_RUN_MAX >= timedelta(hours=1)
     seen = stub_pipeline(monkeypatch)
     before = datetime.now().astimezone()
     assert cli.main(free_args()) == 0
@@ -378,6 +380,7 @@ def test_engagement_run_unchanged(tmp_path, monkeypatch):
     assert saved["schema_version"] == RUN_SCHEMA
     assert saved["engagement"] == EID and saved["engagement_checksum"]
     assert saved["ranges"] == [COVERS] and saved["authorisation"] is None
+    assert saved["free_run_hours"] is None   # NEXT 236 review SHOULD-2: an engagement run records no free-run limit
     assert seen["ctx"].scope.limit == (ipaddress.IPv4Network(COVERS),)
     assert seen["ctx"].intensity.port_rate == 100 == seen["ctx"].guard.intensity.port_rate
     (line,) = audit_lines(tmp_path)

@@ -138,7 +138,8 @@ class RunState:
     scan_link: dict | None = None
     # NEXT 236 (schema 1.5): a free run's time limit in force when it started (authority.FREE_RUN_MAX, whole hours), recorded
     # for display only (Settings); the guard enforces the Authority's not_after, never this. None for an engagement run, an
-    # import and a run.json older than 1.5 (the page then says the limit at the time was not recorded)
+    # import, a run.json older than 1.5 and one rebuilt from an older run.json (the page then says the limit at the time was
+    # not recorded)
     free_run_hours: int | None = None
 
     def save(self, run_dir: Path) -> None:

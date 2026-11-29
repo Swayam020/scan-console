@@ -46,3 +46,12 @@ def test_feed_js_passes_the_flag_only_as_true():
     from pathlib import Path
     src = (Path(__file__).resolve().parents[1] / "app/static/ui/feed.js").read_text()
     assert "free_run_hours_recorded: a.free_run_hours_recorded === true" in src
+
+
+def test_a_recorded_limit_survives_a_save_and_load(tmp_path):
+    """review b5aa8bdd NIT-4: every later writer (pipeline, rebuild, manager) loads and saves through RunState"""
+    state = RunState(id="20261130_010000", range="192.0.2.0/24", profile="quick", started="2026-11-30T01:00:00+05:30",
+                     scanner_ip=None, privileged=False, stages={}, free_run_hours=8)
+    state.save(tmp_path)
+    assert json.loads((tmp_path / "run.json").read_text())["free_run_hours"] == 8
+    assert RunState.load(tmp_path).free_run_hours == 8

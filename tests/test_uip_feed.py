@@ -204,11 +204,11 @@ PAGE_CASES = {
     "free record beside an engagement id": {"engagement": {"id": "eng-1", "from": None, "to": None}, "authorisation": FREE,
                                             "siem": "none"},
     "free run, no record": {"engagement": {}, "authorisation": None, "siem": "none"},
-    "free run, live": {"engagement": {}, "authorisation": FREE, "siem": "none", "__live": True},
-    "free run, limit not recorded": {"engagement": {}, "authorisation": {**FREE, "free_run_hours_recorded": False}, "siem": "none"},   # NEXT 236   # b10 words review a8d69fe4 MUST-3
+    "free run, live": {"engagement": {}, "authorisation": FREE, "siem": "none", "__live": True},   # b10 words review a8d69fe4 MUST-3
+    "free run, limit not recorded": {"engagement": {}, "authorisation": {**FREE, "free_run_hours_recorded": False}, "siem": "none"},   # NEXT 236
 }
 OUT = """  out[name] = { authority: row('Authority'), approved: row('Approved by'), window: row('Window'), only: row('This scan'), scansOnly: row('Scans run only'),
-                windowTile: tile('approved scan window'), freeTile: tile('scan window · a free run stops after 8 h'),
+                windowTile: tile('approved scan window'), freeTile: tile("scan window · this free run's limit 8 h"),
                 oldTile: tile('scan window · a free run now stops after 8 h (limit at the time not recorded)') };"""
 
 
@@ -228,7 +228,7 @@ def test_16_settings_shows_a_free_run_authority_and_only_then(tmp_path):
                        timeout=30)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
-    assert out["free run"] == {"authority": SENTENCE, "approved": None, "window": "None set: a free run stops after 8 hours",
+    assert out["free run"] == {"authority": SENTENCE, "approved": None, "window": "None set: this free run's limit is 8 hours",
                                "only": "Ran only on 192.0.2.0/24, the network acknowledged, for 8 hours at most",
                                "scansOnly": None, "windowTile": None, "freeTile": "None set", "oldTile": None}
     # b10 words review a8d69fe4 MUST-3: the row is the shown run's own range ("This scan"), in the present tense while it runs
