@@ -655,6 +655,19 @@ export function mount(host, ctx) {
       horizon = make(sc); horizon.set(now.classList.contains('sc-starting'));
     });
   }
+  // B9 item 4 (Swayam 29 Nov, shot 17): the running screen's right card shows a glimpse of the network map. minimap.js is loaded on
+  // its own like horizon.js and is display only (inert, no control; UI-EFFORT-1, pen 29 Nov); the card is on that screen only
+  let mini = null, miniLoad = null;
+  function glimpse(card, st) {
+    if (!card || !st?.site || !st?.run_id) { mini?.destroy(); mini = null; return; }
+    if (mini) { mini.show(card, st); return; }
+    miniLoad ||= import('./minimap.js').then((m) => m.mountMini).catch((err) => { console.warn('scan mini map not ready', err); return null; });
+    miniLoad.then((make) => {
+      const now = body.querySelector('.sc-mapcard');
+      if (gone || mini || !make || !now) return;
+      try { mini = make(C); mini.show(now, st); } catch (err) { console.warn('scan mini map not drawn', err); mini?.destroy(); mini = null; }   // review NIT-1
+    });
+  }
   function draw(st) {
     if (st && (st.phase === 'running' || st.run_id || st.answer?.status === 'ran')) ranHere = true;
     const refused = clickRefused && st?.phase !== 'running' && st?.phase !== 'starting';
@@ -672,7 +685,7 @@ export function mount(host, ctx) {
       console.warn('scan screen', err);
       clearTimeout(liveTimer); liveTimer = 0; body.setAttribute('aria-live', 'polite');   // review 650f24e7 NIT-1: this line is read
       body.innerHTML = '<p class="steel">This screen could not be shown: reload the page.</p>';
-      backdrop(null);
+      backdrop(null); glimpse(null, null);
       return;
     }
     calls = next;                       // the markup is built: its calls, its answer id and the markup change together
@@ -687,6 +700,7 @@ export function mount(host, ctx) {
     body.innerHTML = html;
     steps.innerHTML = stepsHtml;
     backdrop(body.querySelector('.sc-hz'));
+    glimpse(body.querySelector('.sc-mapcard'), st);
     if (pending) disableCalls();
     // K4: an authorise screen takes the focus on its heading (tabindex -1), once per answer or when a redraw took it from inside
     // the page, never on "I am authorised": that button is reached by a deliberate Tab and fires only on its own Enter or click
@@ -717,5 +731,5 @@ export function mount(host, ctx) {
   host.addEventListener('keydown', onKey);
   observeStop();
   refresh();
-  return { destroy() { gone = true; horizon?.destroy(); horizon = null; host.removeEventListener('keydown', onKey); clearTimeout(timer); clearTimeout(liveTimer); if (page === me) { page = null; readButton(); } } };
+  return { destroy() { gone = true; horizon?.destroy(); horizon = null; mini?.destroy(); mini = null; host.removeEventListener('keydown', onKey); clearTimeout(timer); clearTimeout(liveTimer); if (page === me) { page = null; readButton(); } } };
 }
