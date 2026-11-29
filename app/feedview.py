@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from app import livestep
 from app.manager import STAGE_LOGS, STOP_MARKER
 from app.rundata import run_dir_for
 from app.web_runs import RUN_FILES
@@ -796,6 +797,9 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             "files": [n for n in RUN_FILES if (run_dir / n).is_file()],
             "audit_note": None if (lan or audit) else NO_AUDIT_NOTE,
             "authorisation": free_authorisation(status, engagement),       # SAFETY UI polish #16; not in LAN_TOP
+            # feat/ui-live3 (Swayam 29 Nov): the running stage's live count from files the engine writes as it goes (app/livestep.py);
+            # loopback only: not in LAN_TOP, and not even read for the LAN
+            "live_step": livestep.read(run_dir, raw_stages, devices) if state in LIVE and not lan else None,
             # SAFETY NEXT 162: the run's stop-not-confirmed marker; NEXT 187: on loopback too, which after a restart has no
             # record of that stop in its manager (memory only), so its pages hold that run by this flag as LAN's do
             "stop_unconfirmed": stop_unconfirmed(run_dir)}

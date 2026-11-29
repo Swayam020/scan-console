@@ -33,7 +33,12 @@ const HZ = 0.9;                                              // A Neighbourhoods
 const hills = (x, z) => 26 * Math.sin(x / 210) * Math.cos(z / 260) + 14 * Math.sin((x + z) / 330);
 const RECENT_S = 60;                                         // "news in the last minute": found or changed within the last 60 s of the run clock
 const MIN_PAINT_MS = 250;                                    // at most 4 repaints a second
-const ALIVE_MS = 1000 / 24, CAM_MS = 1000 / 30, NEAR = 40;   // frame budgets (pen ruling 28 Nov): idle 24 a second, a moving camera 30; nearer than NEAR the camera draws nothing
+const NEAR = 40;                                              // nearer than NEAR the camera draws nothing
+// feat/ui-live3 (Swayam 29 Nov: "it is very jittery"): frames on every display refresh, so motion never alternates 2 and 3 refreshes a
+// frame (24 a second on a 60 Hz screen did); a machine whose paint takes over SLOW_MS on average gets an even 30 a second (every
+// second refresh), back to every refresh under FAST_MS. EASE_MS: a device moving to a new place glides; DROP_MS: a new one drops in
+const SLOW_MS = 9, FAST_MS = 6, HALF_MS = 1000 / 30, EASE_MS = 700, DROP_MS = 650, FADE_MS = 450;
+const ease = (p) => 1 - (1 - Math.min(1, Math.max(0, p))) ** 3;   // ease-out cubic
 // Live's home (A Neighbourhoods, pen ruling 28 Nov, toward frame A that Swayam picked): looking down a little more than the frame's
 // own view, so a pool's lights read apart; the map and Internet-facing keep the frame's view (no camera: prj0 exactly)
 const HOME_TILT = 0.27, FIT_WORK = 600;                 // FIT_WORK: the most plains one fit may score, calls x networks (review MUST-1: 16 networks took up to
@@ -200,7 +205,8 @@ export function createScene(root, feed, ctx, opt) {
   // names on another plain at that size (the frame's view also allowed those); if no size is clear, the placement that touches least
   // (fitSearch, at most FIT_WORK plains scored). The answer is kept while the plains (to 4 %), the host and the boxes are the same, so a pick
   // found for plains up to 4 % different, or other pool sizes, can be reused and a pool's name may then sit a few px off
-  let clearKey = '', clearPick = null;
+  const clearPicks = new Map();                               // key -> pick: Live lays out twice a paint (before and after centring), both kept
+  let clearF = 1;                                            // the size the last fit kept (centring never trades size for the middle)
   function clearAtHome(ds, grow, keep) {
     const boxes = [...keep.map((c) => ({ l: c.l - 8, r: c.r + 8, t: -1e9, b: c.b + 8 })), ...(opt.clear?.() || [])];
     const home = { yaw: 0, tilt: homeT, k: 1, px: 0, pz: 0 }, was = ds.map((d) => ({ cx: d.cx, cz: d.cz, rx: d.rx, rz: d.rz, k: d.k }));
@@ -212,7 +218,7 @@ export function createScene(root, feed, ctx, opt) {
     const q4 = (v) => Math.round(Math.log(Math.max(1, Math.abs(v))) / 0.04) * Math.sign(v);   // the plains to 4 %: a new device rarely starts a new search
     const key = JSON.stringify([was.map((o) => [o.cx, o.cz, o.rx].map(q4)), ds.map((d) => d.h ? d.h.gs.length : 0), W, H, ox | 0, oy | 0,
       boxes.map((c) => [c.l, c.t, c.r, c.b].map(Math.round))]);
-    if (key === clearKey) { put(clearPick); return; }
+    if (clearPicks.has(key)) { const at = clearPicks.get(key); clearF = at[0]; put(at); return; }
     const out = (a) => a.l < 24 || a.r > W - 24 || a.t < 4 || a.b > H - 8;
     const meets = (a, c) => a.l < c.r && c.l < a.r && a.t < c.b && c.t < a.b;
     const inside = (pts, x, y) => { let on = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const [xi, yi] = pts[i], [xj, yj] = pts[j]; if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) on = !on; } return on; };
@@ -243,7 +249,8 @@ export function createScene(root, feed, ctx, opt) {
     const F = [1, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, 0.6, 0.55, 0.5, 0.45, 0.4], E = ds.length > 1 ? [1, 1.25, 1.5] : [1];
     const DX = [0, -0.08, 0.08, -0.16, 0.16, -0.24, 0.24, -0.32, 0.32];
     const { at } = fitSearch(F, E, DX, (at) => { put(at); return bad(); }, Math.max(1, Math.floor(FIT_WORK / ds.length)));
-    clearKey = key; clearPick = at; put(clearPick);
+    if (clearPicks.size >= 8) clearPicks.delete(clearPicks.keys().next().value);
+    clearPicks.set(key, at); clearF = at[0]; put(at);
   }
 
 
@@ -254,6 +261,14 @@ export function createScene(root, feed, ctx, opt) {
       const room = opt.floor() - 40 - (oy + Math.max(...dists.map((d) => prj0(d.cx, d.cz)[1])) * sc), top = labTop != null ? oy + labTop : oy + Math.min(...dists.map((d) => prj0(d.cx, d.cz + d.rz)[1])) * sc - 80;
       const dy = opt.low ? room : room < 0 ? room : top < 8 ? Math.min(8 - top, room) : 0;   // opt.low (Internet-facing): sit on the floor, under the cards; never below it (T31 review S1)
       if (dy) { oy += dy; dists = layout(opt.districts()); }
+    }
+    if (homeT && dists.length) {   // Swayam 29 Nov item 1: Live's plains sit in the middle of the free scene, not low and to the right
+      const [dx, dy] = centreShift(), f0 = clearF, ox0 = ox, oy0 = oy;
+      for (const k of [1, 0.5, 0]) {                         // the full move up or down, else half of it, else none: whichever keeps the plains' size
+        if (Math.abs(dx) <= 2 && Math.abs(dy * k) <= 2) break;
+        ox = ox0 + dx; oy = oy0 + Math.round(dy * k); dists = layout(opt.districts());
+        if (clearF >= f0) break;
+      }
     }
     const next = new Map();
     for (const d of dists) {
@@ -270,6 +285,13 @@ export function createScene(root, feed, ctx, opt) {
           inet: M.classOf(v) === 'internet', name: M.nameOf(v), cls: M.classOf(v), cves: v.vulns.length, kev: M.hasKev(v) });
       });
     }
+    const now = performance.now(), glide = moving() && recs.size > 0;   // never while held, reduced motion or hidden: the still frame
+    for (const r of next.values()) {
+      const old = recs.get(r.id);
+      if (old && glide) { const [x, z] = at(old, now); if (Math.hypot(x - r.x, z - r.z) > .5) Object.assign(r, { fx: x, fz: z, t0: now }); else if (old.t0) Object.assign(r, { fx: old.fx, fz: old.fz, t0: old.t0 }); }
+      if (old?.born && now - old.born < DROP_MS) r.born = old.born;
+      else if (!old && glide) r.born = now;
+    }
     recs = next;
     const done = s.stages?.filter((st) => st.state === 'done').length || 0;
     if (opt.hoods && stepsDone != null && done > stepsDone) rippleAt = performance.now();   // a step finished: a ripple rolls out (drawn only while alive)
@@ -278,6 +300,21 @@ export function createScene(root, feed, ctx, opt) {
     aim();
     order = dists.flatMap((d) => [...recs.values()].filter((r) => r.d === d).map((r) => r.id));
     if (foc && !recs.has(foc)) foc = null;
+  }
+
+  // Live (item 1, Swayam 29 Nov): how far to move the scene so the plains, seen from home with the network's name over them and the
+  // pools' names under them, are centred across the host and between its top and the boxes along its foot (the steps, the twin)
+  function centreShift() {
+    const B = basis({ yaw: 0, tilt: homeT, k: 1, px: 0, pz: 0 }, pivOf(dists)), xs = [], ys = [];
+    for (const d of dists) for (let a = 0; a < 32; a++) {
+      const t = a / 32 * Math.PI * 2, p = prjV(B, d.cx + Math.cos(t) * d.rx * 1.06, d.cz + Math.sin(t) * d.rz * 1.06);
+      if (p[2] > 0) { xs.push(ox + p[0] * sc); ys.push(oy + p[1] * sc); }
+    }
+    if (!xs.length) return [0, 0];
+    const l = Math.min(...xs), r = Math.max(...xs), t = Math.min(...ys) - 90, b = Math.max(...ys) + 30;   // 90: the network's name; 30: a pool's name
+    const foot = Math.min(H, ...(opt.clear?.() || []).filter((c) => c.t > H / 2 && c.l < W / 2).map((c) => c.t));
+    const dy = (foot - (b - t)) / 2 - t, dx = W / 2 - (l + r) / 2;
+    return [Math.round(dx), Math.round(Math.max(dy, 8 - t))];
   }
 
   // ---------- size: the scene covers the host; the page's cards sit on top ----------
@@ -339,11 +376,30 @@ export function createScene(root, feed, ctx, opt) {
     }
   }
   function ground() {
-    const key = `${cv.width}x${cv.height}:${sc.toFixed(4)}:${oy | 0}:${V ? `${cam.yaw},${cam.tilt},${cam.k},${cam.px},${cam.pz}` : 'home'}:${dists.map((d) => `${d.cx | 0},${d.cz | 0},${d.rx | 0}${d.h ? `/${d.h.gs.map((h) => `${h.id}${h.list.length}`).join('.')}` : ''}`).join(';')}`;
+    const key = `${cv.width}x${cv.height}:${sc.toFixed(4)}:${ox | 0}:${oy | 0}:${V ? `${cam.yaw},${cam.tilt},${cam.k},${cam.px},${cam.pz}` : 'home'}:${dists.map((d) => `${d.cx | 0},${d.cz | 0},${d.rx | 0}${d.h ? `/${d.h.gs.map((h) => `${h.id}${h.list.length}`).join('.')}` : ''}`).join(';')}`;
     if (bgKey === key && bgCan) return bgCan;
+    if (bgCan && !V && !camRaf && !drag && moving()) { [fadeCan, bgCan] = [bgCan, fadeCan]; fadeAt = performance.now(); }   // at home only: a turning eye is no change of plains
     bgCan = bgCan || document.createElement('canvas'); bgCan.width = cv.width; bgCan.height = cv.height;
-    const g = bgCan.getContext('2d'); g.setTransform(dpr * sc, 0, 0, dpr * sc, dpr * ox, dpr * oy); paintGround(g); bgKey = key;
+    const g = bgCan.getContext('2d'); g.setTransform(dpr * sc, 0, 0, dpr * sc, dpr * ox, dpr * oy); paintGround(g); bgKey = key; glows.clear();
     return bgCan;
+  }
+  let fadeCan = null, fadeAt = -1e9;
+  const glows = new Map();                                   // district index -> its three glowing strokes at full alpha, kept with the ground
+  function glowLayer(d) {
+    let c = glows.get(d.i);
+    if (c) return c;
+    c = document.createElement('canvas'); c.width = cv.width; c.height = cv.height;
+    const g = c.getContext('2d'); g.setTransform(dpr * sc, 0, 0, dpr * sc, dpr * ox, dpr * oy);
+    for (let w = 0; w < 3; w++) { ellipse(g, d, w * 10); g.strokeStyle = rgba(COL.live, [.55, .22, .1][w]); g.lineWidth = [2.2, 6, 14][w]; g.shadowColor = COL.live; g.shadowBlur = 24; g.stroke(); }
+    glows.set(d.i, c);
+    return c;
+  }
+  // where a device is drawn now: gliding from where it was to its new place over EASE_MS (only while the scene moves at all)
+  function at(r, now) {
+    const p = r.t0 ? (now - r.t0) / EASE_MS : 1;
+    if (p >= 1) return [r.x, r.z];
+    const e = ease(p);
+    return [r.fx + (r.x - r.fx) * e, r.fz + (r.z - r.fz) * e];
   }
   function ellipse(g, d, grow = 0, p = 1) {                  // p: a share of the district's size (the pulse; a turned view's pool)
     g.beginPath(); let on = false;
@@ -367,25 +423,38 @@ export function createScene(root, feed, ctx, opt) {
     g.restore();
   }
   function paint() {
-    const s = feed.state, isLive = s.phase.live, g = cv.getContext('2d'), still = !moving(), t = performance.now() / 1000;
+    const t0 = performance.now();
+    paintOnce();
+    paintAvg = paintAvg * .9 + (performance.now() - t0) * .1;
+    frameMs = paintAvg > SLOW_MS ? HALF_MS : paintAvg < FAST_MS ? 0 : frameMs;
+  }
+  function paintOnce() {
+    const s = feed.state, isLive = s.phase.live, g = cv.getContext('2d'), still = !moving(), now = performance.now(), t = now / 1000;
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height); g.drawImage(ground(), 0, 0);
+    const fp = (now - fadeAt) / FADE_MS;                  // a new ground (the plains moved or grew): the old one fades out over it
+    if (fadeCan && fp < 1 && !still) { g.globalAlpha = 1 - ease(fp); g.drawImage(fadeCan, 0, 0); g.globalAlpha = 1; }
     g.setTransform(dpr * sc, 0, 0, dpr * sc, dpr * ox, dpr * oy);
     for (const d of dists) {                               // the edge of each district: a glowing ring while the scan runs, a faint line after
       if (isLive) {
-        // opt.alive: the ring breathes and a pulse crosses the district while a stage runs; still otherwise (the frame's look)
+        // opt.alive: the ring breathes and a pulse crosses the district while a stage runs; still otherwise (the frame's look). The three
+        // glowing strokes are drawn once into glowLayer() (a 24 px shadow blur per stroke per frame cost frames); each frame sets its alpha
         const b = still ? 1 : .78 + .22 * Math.sin(t * 1.85 + d.i);
-        g.save(); for (let w = 0; w < 3; w++) { ellipse(g, d, w * 10); g.strokeStyle = rgba(COL.live, [.55, .22, .1][w] * b); g.lineWidth = [2.2, 6, 14][w]; g.shadowColor = COL.live; g.shadowBlur = 24; g.stroke(); } g.restore();
+        g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = b; g.drawImage(glowLayer(d), 0, 0); g.restore();
         if (!still && !d.h) { const p = (t / 4.2 + d.i * .37) % 1; g.save(); ellipse(g, d, 0, .08 + .92 * p); g.strokeStyle = rgba(COL.live, .42 * (1 - p)); g.lineWidth = 1.6; g.stroke(); g.restore(); }
         if (!still && d.h) beam(g, d, t);                  // opt.hoods: the beam turns and a finished step's ripple rolls out, only while alive
       }
       else { ellipse(g, d); g.strokeStyle = rgba(COL.live, .22); g.lineWidth = 1.2; g.stroke(); }
     }
     const dep = V ? (r) => (r.x - V.e[0]) * V.f[0] - V.e[1] * V.f[1] + (r.z - V.e[2]) * V.f[2] : (r) => r.z;   // far first, as the eye sees them
-    const list = [...recs.values()].sort((a, b) => dep(b) - dep(a));
+    const list = [...recs.values()].sort((a, b) => dep(b) - dep(a)), busy = still ? null : opt.busy?.();
     for (const r of list) {
-      const [sx, gy, s] = prj(r.x, r.z), sy = gy - r.lift * s;
+      const [x, z] = at(r, now), drop = r.born ? ease((now - r.born) / DROP_MS) : 1;
+      const [sx, gy, s] = prj(x, z), sy = gy - r.lift * s - (1 - drop) * 70 * s;   // a new device drops in from above its place
       if (!(s > 0)) continue;                                // behind a turned eye
-      g.save(); if (dim(r)) g.globalAlpha = .16;
+      if (busy?.has(r.id)) {                                 // the running step is checking this device now (the feed's live count): it pulses
+        g.save(); for (let k = 0; k < 2; k++) { const p = (t * .75 + k / 2) % 1; g.beginPath(); g.arc(sx, sy, (8 + 30 * ease(p)) * s + 4, 0, 7); g.strokeStyle = rgba(COL.live, .7 * (1 - p)); g.lineWidth = 1.6; g.stroke(); } g.restore();
+      }
+      g.save(); if (dim(r)) g.globalAlpha = .16; if (drop < 1) g.globalAlpha *= drop;
       if (r.status === 'fragile') { g.beginPath(); g.arc(sx, sy, 3.6 * s + 1.5, 0, 7); g.strokeStyle = rgba(COL.fragile, .85); g.lineWidth = 1.2; g.setLineDash([2, 2]); g.stroke(); g.setLineDash([]); }
       else if (!r.lit) {
         if (r.status === 'not-checked') { g.beginPath(); g.arc(sx, sy, 2.8 * s + 1.4, 0, 7); g.strokeStyle = rgba(COL.wait, .7); g.lineWidth = 1.2; g.stroke(); }
@@ -418,7 +487,7 @@ export function createScene(root, feed, ctx, opt) {
     }
     const inet = list.filter((r) => r.inet);
     inet.forEach((r, i) => {                               // a path from the internet: only for a device the feed lists as internet-facing
-      const [sx, gy, s] = prj(r.x, r.z), sy = gy - r.lift * s; if (!(s > 0)) return;
+      const [x, z] = at(r, performance.now()), [sx, gy, s] = prj(x, z), sy = gy - r.lift * s; if (!(s > 0)) return;
       const mx = (sky[0] + sx) / 2 + (i - (inet.length - 1) / 2) * 60, my = Math.min(sky[1], sy) - 40;
       g.save(); g.globalAlpha = dim(r) ? .16 : !selected || selected === r.id ? 1 : .4; g.strokeStyle = rgba(COL.inet, .95); g.lineWidth = selected === r.id ? 3.2 : 2; g.shadowColor = COL.inet; g.shadowBlur = 16;
       g.beginPath(); g.moveTo(sky[0], sky[1]); g.quadraticCurveTo(mx, my, sx, sy); g.stroke(); g.restore();
@@ -553,13 +622,14 @@ export function createScene(root, feed, ctx, opt) {
   // ---------- Live's idle motion (opt.alive): paint only, at most 24 frames a second; it stops itself when the stage ends ----------
   const rm = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   const moving = () => Boolean(opt.alive?.()) && !rm?.matches && !document.hidden && Boolean(feed.state?.phase?.live) && dists.length > 0;   // nothing drawn: nothing moves
-  let aliveRaf = 0, aliveLast = 0;
+  let aliveRaf = 0, aliveLast = 0, frameMs = 0, paintAvg = 0;
+  const due = (now, last) => now - last >= frameMs - 4;     // 4 ms slack: a refresh that lands a little early still counts
   function wake() { if (!aliveRaf && moving()) aliveRaf = requestAnimationFrame(alive); }
   function alive(now) {
     aliveRaf = 0;
     if (!moving()) { paint(); return; }                      // the last frame is the still one, at once (final read SAFETY NIT)
     // a moving camera paints its own frames (look(), 30 a second): the idle loop adds none then, so all frames stay at most 30 a second
-    if (now - aliveLast >= ALIVE_MS && !camRaf && now - camLast >= ALIVE_MS) { aliveLast = now; paint(); }
+    if (due(now, aliveLast) && !camRaf) { aliveLast = now; paint(); }
     aliveRaf = requestAnimationFrame(alive);
   }
   const onVis = () => { if (!document.hidden) wake(); };
@@ -572,7 +642,7 @@ export function createScene(root, feed, ctx, opt) {
   const viewName = () => Object.keys(VW).find((n) => ['yaw', 'tilt', 'k'].every((q) => Math.abs(cam[q] - VW[n][q]) < 1e-3)) || null;
   function look() {                                          // a camera frame, at most 30 a second (CAM_MS); a change that comes sooner waits for the next one
     if (camRaf) return;
-    const frame = (now) => { if (now - camLast < CAM_MS) { camRaf = requestAnimationFrame(frame); return; } camRaf = 0; camLast = now; paint(); labels(); };
+    const frame = (now) => { if (!due(now, camLast)) { camRaf = requestAnimationFrame(frame); return; } camRaf = 0; camLast = now; paint(); labels(); };
     camRaf = requestAnimationFrame(frame);
   }
   function setCam(c) {

@@ -42,6 +42,14 @@
 .at-big.ended { color: var(--ink); }
 .at-big[hidden] { display: none; }
 .at-sub { margin: 10px 0 0; color: var(--steel); font-size: 14.5px; }
+.at-count { margin: 12px 0 0; }
+.at-count[hidden] { display: none; }
+.at-count p { margin: 0; color: var(--steel); font-size: 14.5px; }
+.at-count b { color: var(--d3-live); font-weight: 600; font-size: 17px; font-variant-numeric: tabular-nums; }
+.at-bar { display: block; height: 3px; margin-top: 8px; border-radius: 2px; background: rgba(255,255,255,.1); overflow: hidden; }
+.at-bar[hidden] { display: none; }
+.at-bar i { display: block; height: 100%; width: 0; background: var(--d3-live); border-radius: 2px; transition: width .6s cubic-bezier(.2,.7,.2,1); }
+@media (prefers-reduced-motion: reduce) { .at-bar i { transition: none; } }
 .at-key { margin: 12px 0 0; color: var(--steel); font-size: 13.5px; line-height: 1.45; }
 .at-key b { color: var(--ink); font-weight: 650; }
 .at-key[hidden], .at-stub[hidden] { display: none; }

@@ -243,6 +243,7 @@ export function createFeed({ snapshot }) {
     state.progress = state.phase.live ? liveShare() : 1;
     state.step = state.phase.live ? stepWords() : null;
     state.progressKnown = !(state.phase.live && !state.phase.total);     // false on LAN live: the gate says "Scanning", never a made-up %
+    state.liveStep = state.phase.live ? liveStepOf(snap.live_step) : null;   // feat/ui-live3: the running stage's live count (loopback only)
     feed.state = state;
   }
 
@@ -265,6 +266,16 @@ export function createFeed({ snapshot }) {
   }
   // Swap in a newer snapshot of the same run (the live poll) and tell the pages what changed, as the events they already
   // handle: new devices, changed devices, new rows, stage and run changes, then a tick; `done` once the run has ended.
+  // feat/ui-live3 (Swayam 29 Nov): app/livestep.py's count of what the running stage finished so far, read from the engine's own
+  // files; kept only when every field has its shape (a count is a whole number >= 0, `now` device ids), else none: never a guess
+  function liveStepOf(x) {
+    const n = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
+    if (!x || typeof x !== 'object' || !['discover', 'ports', 'versions'].includes(x.stage)) return null;
+    const out = { stage: x.stage, done: n(x.done), of: n(x.of), ports: n(x.ports), now: Array.isArray(x.now) ? x.now.filter((v) => typeof v === 'string') : [],
+      pct: typeof x.pct === 'number' && Number.isFinite(x.pct) && x.pct >= 0 && x.pct <= 100 ? x.pct : null };
+    if (out.of != null && out.done != null && out.done > out.of) out.of = null;
+    return out.done == null && out.ports == null && out.pct == null ? null : out;
+  }
   // A different run, or a snapshot with no events list, is a full `reset`.
   function load(next) {
     if (!next || typeof next !== 'object' || !Array.isArray(next.events)) return false;
