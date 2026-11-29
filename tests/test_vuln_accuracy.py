@@ -332,7 +332,7 @@ def test_the_console_short_reasons_match_the_report():
 
 @pytest.fixture
 def store_no_oval_for(tmp_path):
-    """The same KB with no OVAL row for CLIENT and CLIENT_KEV: the Ubuntu build cannot be decided, so they reach
+    """The same KB with no OVAL row for CLIENT, CLIENT_KEV and DISPUTED_ID: the Ubuntu build cannot be decided, so they reach
     the unverified status (distro named, no distro answer)."""
     s = VulnStore(tmp_path / "vulnkb-nooval.sqlite")
     s.initialize()
@@ -342,7 +342,7 @@ def store_no_oval_for(tmp_path):
             cve_id=cve, config_index=0, node_index=0, operator="OR", negate=False,
             parent_operator=None, criteria="cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
             vulnerable=True, version_end_excluding="10.5")])
-        if cve not in (CLIENT, CLIENT_KEV):
+        if cve not in (CLIENT, CLIENT_KEV, DISPUTED_ID):
             s.upsert_oval(OvalPackageState("noble", "openssh-server", cve, "1:9.6p1-3ubuntu13.16",
                                            None, "vulnerable"))
     s.upsert_cve(CveRecord("CVE-2024-6387", None, None, "sshd race", 8.1, "3.1", None))
@@ -365,3 +365,19 @@ def test_an_unverified_known_exploited_client_only_cve_keeps_its_status_with_the
     assert (f.status, f.kev, f.warning) == (UNVERIFIED, True, WARN_NOT_SERVER)
     assert tier(f.to_json()) == "possible"
 
+
+
+def test_an_unverified_disputed_cve_stays_unverified(store_no_oval_for):
+    """Only the client-side list moves ahead of the early return (NEXT 223; review db43f3a9 SHOULD 1)."""
+    f = by_cve(analyse_vulns([ubuntu()], store_no_oval_for), "192.0.2.4")[DISPUTED_ID]
+    assert (f.status, f.warning) == (UNVERIFIED, None) and reason_of(f.to_json()) == "unverified"
+
+
+def test_an_unverified_client_only_cve_off_an_ssh_server_stays_unverified(store_no_oval_for):
+    """Review db43f3a9 SHOULD 3: the moved check still needs an SSH server."""
+    other = ObservedService(device="192.0.2.4", port=2222, banner="Acme gateway 9.6p1 Ubuntu 3ubuntu13.15", cpe=None,
+                            cpes=ubuntu().cpes,
+                            version=ubuntu().version, service="http")
+    assert not accuracy.ssh_server(other)
+    f = by_cve(analyse_vulns([other], store_no_oval_for), "192.0.2.4").get(CLIENT)
+    assert f is not None and (f.status, f.warning) == (UNVERIFIED, None)
