@@ -12,11 +12,11 @@ export function tierOf(row) {
   return 'likely';
 }
 
-/** A service's product as the page prints it (item 4 #5). The engine's product often holds the version already
- *  ("OpenSSH for_Windows_9.5 protocol 2.0" with version "for_Windows_9.5"): the version is added only when it is missing. */
 // sweep 3 (the rest of #5): a banner's underscores read as spaces ("OpenSSH for_Windows_9.5" -> "OpenSSH for Windows 9.5");
 // display only: the engine's own product string (role, matching) is untouched
 const tidy = (s) => String(s ?? '').replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+/** A service's product as the page prints it (item 4 #5). The engine's product often holds the version already
+ *  ("OpenSSH for_Windows_9.5 protocol 2.0" with version "for_Windows_9.5"): the version is added only when it is missing. */
 export function productText(p) {
   const prod = tidy(p?.product), ver = tidy(p?.version);
   if (!prod) return ver;
