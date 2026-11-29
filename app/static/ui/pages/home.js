@@ -120,8 +120,10 @@ export function mount(host, feed, ctx) {
     if (!checked) return w ? `<span class="hm-least">At least ${ctx.ui.sevMark(w, LEVEL_WORD[w])} <span class="muted">· matches not checked</span></span>` : '<span class="muted">Not checked</span>';
     return w ? ctx.ui.sevMark(w, LEVEL_WORD[w]) : '<span class="hm-clean">None found</span>';
   }
+  // critical-reviewer 65ced90f SHOULD-1: a held run (a Stop out on it; its tools may still run) is no point and is not called finished
   function spark(site, runs) {
-    const pts = runs.slice(0, SPARK_RUNS).reverse().map((r) => snapOf(site, r.id)).filter((s) => s && matchesChecked(s)).map((s) => s.t.matches);
+    const so = sites.find((x) => x.site === site);
+    const pts = runs.slice(0, SPARK_RUNS).filter((r) => !held(so, r)).reverse().map((r) => snapOf(site, r.id)).filter((s) => s && matchesChecked(s)).map((s) => s.t.matches);
     if (!pts.length) return '';
     const max = Math.max(1, ...pts), step = pts.length > 1 ? 100 / (pts.length - 1) : 0;
     const xy = pts.map((n, i) => [pts.length > 1 ? 10 + i * step : 60, 26 - (n / max) * 20]);
@@ -207,8 +209,9 @@ export function mount(host, feed, ctx) {
 
   // ----- the columns -----
   // the numbers of the scan shown; a figure the scan did not check is a dash, never 0
+  // pen 29 Nov: under a hold (a Stop out, or the slot not read yet) the shown run's match figures are dashes, never final numbers
   function numbers() {
-    const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = ctx.model.matchingRan(feed.state) && t.matches != null;
+    const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = !H() && ctx.model.matchingRan(feed.state) && t.matches != null;
     const nc = live ? 'not checked yet' : 'not checked in this scan';
     const s = sites.find((x) => x.site === ctx.site), runs = s ? finished(s) : [];
     const row = (label, n, sub, trend = '') => `<div class="hm-row"><div><b>${label}</b><small>${sub}</small></div><span class="hm-n${n == null ? ' hm-nc' : ''}">${n == null ? '—' : fmt(n)}</span><span class="hm-trend">${trend}</span></div>`;

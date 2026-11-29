@@ -116,3 +116,20 @@ def test_should2_a_held_cards_matches_read_not_checked_never_none_found():
     assert "const t = snap.t, by = t.byLevel || {}, ok = !held(s, latest) && matchesChecked(snap), run = snap.state.run || {};" in card
     assert "<div>${worst(snap, ok)}<small>worst level</small></div>" in card
     assert "function worst(snap, checked = matchesChecked(snap)) {" in home and "if (!checked) return w ?" in home
+
+
+def test_spark_held_a_held_run_is_no_point_on_the_trend_and_not_called_finished():
+    """critical-reviewer 65ced90f SHOULD-1 (pen 29 Nov): the trend line plotted the held newest run (a "0" beside the card's "—",
+    and its label called a run whose tools may still run "finished"); a held run is left out of the points and the label."""
+    home = (UI / "pages" / "home.js").read_text()
+    spark = home[home.index("  function spark(site, runs) {"):home.index("\n  }\n", home.index("  function spark(site, runs) {"))]
+    assert "const so = sites.find((x) => x.site === site);" in spark
+    assert ".filter((r) => !held(so, r))" in spark and spark.index(".filter((r) => !held(so, r))") < spark.index(".map((r) => snapOf(site, r.id))")
+
+
+def test_spark_held_the_shown_runs_numbers_are_dashes_under_a_hold():
+    """pen 29 Nov (2): numbers() gated the matches on matchingRan only, so a stopped-but-not-confirmed (or stopping) run that had
+    partly checked showed its match, KEV and not-confirmed figures as final while its tools may still run; a hold makes them dashes."""
+    home = (UI / "pages" / "home.js").read_text()
+    nums = home[home.index("  function numbers() {"):home.index("\n  }\n", home.index("  function numbers() {"))]
+    assert "ran = !H() && ctx.model.matchingRan(feed.state) && t.matches != null;" in nums
