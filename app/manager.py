@@ -164,6 +164,13 @@ NO_STOP_FIELDS = {"kind": None, "stoppable": False, "stopping": False, "stop_fai
                   "stop_phase": None}
 
 
+def _run_key(rec: dict) -> str | None:
+    """NEXT 201 edge (pen 29 Nov): 'site/run id' of a failed stop's record, else None. The pages key their re-read of the
+    runs' markers on it, so a second failed stop (another run) moves their signal though stop_failed stays True."""
+    site, run_id = rec.get("site"), rec.get("run_id")
+    return f"{site}/{run_id}" if isinstance(site, str) and site and isinstance(run_id, str) and run_id else None
+
+
 def stop_fields(phase: dict) -> dict:
     """The five stop fields of a `quickstart_phase()` dict, each NO_STOP_FIELDS' value when absent
     (the state route's and the run page's `own`: one shape)."""
@@ -1096,7 +1103,7 @@ class ScanManager:
                     # engine running after its stop did not confirm, run.json still `running`): it says so, never a plain run
                     marked = self._marked_left_locked()
                     if marked is not None:
-                        fields = {**fields, "stop_failed": True, "stop_note": marked["note"]}
+                        fields = {**fields, "stop_failed": True, "stop_note": marked["note"], "stop_failed_run": _run_key(marked)}
                 return {"phase": "running" if folder else "starting", **run, **fields}
             held = self.last_answer
             left = self._left_fields_locked()              # a failed stop's tool still alive (O-1)
@@ -1241,7 +1248,8 @@ class ScanManager:
         left = self._tool_left_locked() or self._marked_left_locked()     # SAFETY NEXT 187: the marker after a restart too
         if left is None:
             return dict(NO_STOP_FIELDS)
-        return {**NO_STOP_FIELDS, "kind": left["kind"], "stop_failed": True, "stop_note": left["note"]}
+        return {**NO_STOP_FIELDS, "kind": left["kind"], "stop_failed": True, "stop_note": left["note"],
+                "stop_failed_run": _run_key(left)}         # NEXT 201 edge: which run's stop did not confirm (a second one moves it)
 
     def _stop_fields_locked(self, run: dict) -> dict:
         """The five stop fields of `run` when it is this console's own slot, else NO_STOP_FIELDS."""

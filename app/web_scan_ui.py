@@ -198,13 +198,26 @@ def _phase_and_held(manager) -> tuple[dict, dict | None]:
     return phase, None
 
 
+def _failed_run(phase: dict) -> str | None:
+    """NEXT 201 edge: 'site/run id' of the run whose stop did not confirm, while stop_failed is True, else None: the record's
+    own key (idle or answered, or a marked run elsewhere), or this console's own running slot's run."""
+    if phase.get("stop_failed") is not True:
+        return None
+    key = phase.get("stop_failed_run")
+    if isinstance(key, str) and key:
+        return key
+    site, run_id = phase.get("site"), phase.get("run_id")
+    return f"{site}/{run_id}" if phase.get("here") is True and isinstance(site, str) and site and isinstance(run_id, str) and run_id else None
+
+
 @router.get("/api/scan/state")
 def state(request: Request):
     """`{phase, site, run_id, here, answer, answer_id, log_tail, run}` (spec §5.2), plus this
     console's own slot's stop fields `kind, stoppable, stopping, stop_failed, stop_phase` (P2 §7.2;
     for anything else None/False/False/False/None, except `stopping` True and the stop's `kind` on an
     idle or answered phase while this console's stop is still answering, T08b r3), and `stop_note`: the sentence while a failed
-    stop's tool lives on or cannot be checked (O-1), else null."""
+    stop's tool lives on or cannot be checked (O-1), else null; `stop_failed_run`: 'site/run id' of that failed stop's run, else
+    null (NEXT 201 edge)."""
     if request.url.query:
         raise HTTPException(status_code=400, detail=NO_QUERY, headers=NO_STORE)
     c = console(request)
@@ -227,7 +240,7 @@ def state(request: Request):
     body = {"phase": phase["phase"], "site": phase.get("site"), "run_id": phase.get("run_id"),
             "here": phase.get("here") is True, "answer": obj, "answer_id": answer_id,
             "log_tail": log_tail, "run": _run(c, phase.get("site"), phase.get("run_id")),
-            **stop_fields(phase), "stop_note": phase.get("stop_note")}
+            **stop_fields(phase), "stop_note": phase.get("stop_note"), "stop_failed_run": _failed_run(phase)}
     # the bytes really sent: _strict checks the answer at its own depth, with ASCII escapes, so a lone
     # surrogate (an engine's os.fsdecode'd path, json.dumps'd; a run.json's own string) or an answer
     # one level inside the nesting limit passes it and still fails here. Rather than a 500 with no

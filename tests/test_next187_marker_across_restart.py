@@ -87,7 +87,8 @@ def assert_holds(m: ScanManager, run_dir: Path, note: str) -> None:
     phase = m.quickstart_phase()
     assert phase["phase"] == "idle" and (phase["site"], phase["run_id"]) == (None, None)
     assert (phase["stop_failed"], phase["stop_note"], phase["kind"]) == (True, note, None)
-    assert set(phase) == {"phase", "site", "run_id", "here", *manager_module.NO_STOP_FIELDS, "stop_note"}
+    assert set(phase) == {"phase", "site", "run_id", "here", *manager_module.NO_STOP_FIELDS, "stop_note", "stop_failed_run"}
+    assert phase["stop_failed_run"] == f"{SITE}/{run_dir.name}"       # NEXT 201 edge: which run's stop did not confirm
     assert m.failed_stop(SITE, run_dir.name) == note                    # the run page and the report gates
     with pytest.raises(ToolLeftRunning) as refused:                      # a classic start
         m.start(request())

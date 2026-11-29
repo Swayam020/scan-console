@@ -91,7 +91,7 @@ def test_t08b_the_tests_fail_closed_and_hold_the_frames_dom_test():
     assert "    if (!next) { after(); return; }" in rs
     assert "    const first = !answered; answered = true;\n" in rs
     assert "let answered = false;" in u and code.count("answered = true") == 1
-    assert ("    const moved = next.failed !== slot.failed || next.stopping !== slot.stopping;\n    if (moved) slot = next;\n"
+    assert ("    const moved = next.failed !== slot.failed || next.stopping !== slot.stopping || (next.failedRun ?? null) !== (slot.failedRun ?? null);   // NEXT 201 edge\n    if (moved) slot = next;\n"
             "    after();                          // r7 SHOULD-1: the next read is set before any then() runs\n"
             "    if (moved || first) tell();\n  }, () => { busy = false; after(); });") in rs
     # r3 MUST-1 (review 5b8e8681): a stopping slot that reads clear without failed holds its stopping words and keeps reading every
@@ -107,7 +107,7 @@ def test_t08b_the_tests_fail_closed_and_hold_the_frames_dom_test():
     ss = (UI.parent.parent / "static_analyst" / "scan" / "stopslot.js").read_text()
     assert "const st = await getJSON('/api/scan/state');" in ss
     assert "if (!st || typeof st !== 'object' || typeof st.phase !== 'string' || !st.phase) return null;" in ss   # unread: no change
-    assert "return { failed: st.stop_failed === true, stopping: st.stopping === true, live, run };" in ss
+    assert "return { failed: st.stop_failed === true, stopping: st.stopping === true, live, run, failedRun };" in ss
     # the frame hands every page its tests and calls stopChanged when the Stop's lines change
     assert "const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping," in frame
     assert "viz?.stopChanged?.();" in frame

@@ -5,7 +5,7 @@
 // bar or a 0, and is never compared on them; nothing is drawn for a scan that has not finished.
 import { getJSON } from '../net.js';
 import { createFeed } from '../feed.js';
-import { unconfirmed, stopping as isStopping, readSlot, slotRead, actionsOff, holdOf, holdWords, heldSaid, words, CHECKING, perRun } from './unconfirmed.js';
+import { unconfirmed, stopping as isStopping, readSlot, slotRead, failedRun, actionsOff, holdOf, holdWords, heldSaid, words, CHECKING, perRun } from './unconfirmed.js';
 
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
 const LIVE = ['running', 'starting'];
@@ -53,7 +53,7 @@ export function mount(host, feed, ctx) {
   let runs = [], done = [], running = false, held = false, heldFailed = false;
   const picked = new Set();
   const checking = () => !heldSaid(ctx) && Boolean(words(ctx));   // r7: the slot not read yet, no Stop known: words(ctx) is the checking set
-  const holdSig = () => `${stopFailed()}|${stopping()}|${slotRead(ctx)}`;
+  const holdSig = () => `${stopFailed()}|${stopping()}|${slotRead(ctx)}|${failedRun(ctx)}`;
   const snaps = new Map();                                        // run id -> { state, t, mark } | 'failed' | null while it loads
   // SAFETY NEXT 162 b MUST-1: each run's hold through holdOf (r.hold: 'failed' | 'stopping' | 'checking'); on LAN per run, from
   // the stop flag of the feed this page read for it (undefined until read); loopback as before (newest + the shown run's own Stop)
@@ -261,7 +261,7 @@ export function mount(host, feed, ctx) {
   // read with no marker is read again: a marker can land after this page read that run (a failed stop of the console's run), and
   // an open page never read it again. Until the new read lands the run is unread, so held per run ('checking' / "Not read"),
   // never its end word; a read already on its way when the signal moved is read again too (gen). Holds only show sooner.
-  const stopSig = () => `${stopFailed()}|${stopping()}`;
+  const stopSig = () => `${stopFailed()}|${stopping()}|${failedRun(ctx)}`;   // NEXT 201 edge: a second failed stop (another run) moves it too
   let lastStop = stopSig();
   const reread = () => { if (stopSig() === lastStop) return; lastStop = stopSig(); gen += 1; for (const [id, v] of [...snaps]) if (v && (v === 'failed' || v.mark !== true)) snaps.delete(id); };
   const redo = () => { if (gone || holdSig() === sig) return; sig = holdSig(); reread(); compute(); tick(); for (const r of toLoad()) load(r); render(); };

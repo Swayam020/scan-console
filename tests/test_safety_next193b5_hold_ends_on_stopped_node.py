@@ -149,7 +149,7 @@ def test_next193_b5_the_frame_gives_its_feed_test_and_the_hold_reads_both():
     assert "const live = st.phase === 'running' || st.phase === 'starting';" in slot
     assert ("const run = live && st.here === true && typeof st.site === 'string' && st.site && typeof st.run_id === 'string' && st.run_id"
             " ? `${st.site}/${st.run_id}` : null;") in slot
-    assert "return { failed: st.stop_failed === true, stopping: st.stopping === true, live, run };" in slot
+    assert "return { failed: st.stop_failed === true, stopping: st.stopping === true, live, run, failedRun };" in slot
     assert "      if (Date.now() - clearAt < HOLD_MS && !stoppedHere()) { after(); return; }" in u
     assert u.count("stoppedHere()") == 1 and "const SLOT_MS = 2000, HOLD_MS = 15000;" in u
     f = (UI / "frame.js").read_text()
@@ -176,16 +176,23 @@ console.log(JSON.stringify(await m.stopSlot()));
 """
 OWN_ST = {"phase": "running", "site": "net-a", "run_id": "r2", "here": True, "stopping": True, "stop_failed": False}
 SLOT_CASES = {   # the state route's answer -> stopSlot()
-    "this console's run, its stop out": (OWN_ST, {"failed": False, "stopping": True, "live": True, "run": "net-a/r2"}),
-    "a starting call of this console": ({**OWN_ST, "phase": "starting", "run_id": "q7"}, {"failed": False, "stopping": True, "live": True, "run": "net-a/q7"}),
-    "an outside run (not here)": ({**OWN_ST, "here": False}, {"failed": False, "stopping": True, "live": True, "run": None}),
-    "here not exactly true": ({**OWN_ST, "here": 1}, {"failed": False, "stopping": True, "live": True, "run": None}),
-    "no site": ({**OWN_ST, "site": None}, {"failed": False, "stopping": True, "live": True, "run": None}),
-    "an empty run id": ({**OWN_ST, "run_id": ""}, {"failed": False, "stopping": True, "live": True, "run": None}),
+    "this console's run, its stop out": (OWN_ST, {"failed": False, "stopping": True, "live": True, "run": "net-a/r2", "failedRun": None}),
+    "a starting call of this console": ({**OWN_ST, "phase": "starting", "run_id": "q7"}, {"failed": False, "stopping": True, "live": True, "run": "net-a/q7", "failedRun": None}),
+    "an outside run (not here)": ({**OWN_ST, "here": False}, {"failed": False, "stopping": True, "live": True, "run": None, "failedRun": None}),
+    "here not exactly true": ({**OWN_ST, "here": 1}, {"failed": False, "stopping": True, "live": True, "run": None, "failedRun": None}),
+    "no site": ({**OWN_ST, "site": None}, {"failed": False, "stopping": True, "live": True, "run": None, "failedRun": None}),
+    "an empty run id": ({**OWN_ST, "run_id": ""}, {"failed": False, "stopping": True, "live": True, "run": None, "failedRun": None}),
     "idle, a stop still answering": ({"phase": "idle", "site": None, "run_id": None, "here": False, "stopping": True},
-                                     {"failed": False, "stopping": True, "live": False, "run": None}),
+                                     {"failed": False, "stopping": True, "live": False, "run": None, "failedRun": None}),
     "answered, the held answer's run named": ({"phase": "answered", "site": "net-a", "run_id": "r2", "here": True, "stopping": True},
-                                              {"failed": False, "stopping": True, "live": False, "run": None}),
+                                              {"failed": False, "stopping": True, "live": False, "run": None, "failedRun": None}),
+    # NEXT 201 edge: a failed stop names its run (stop_failed_run), only while stop_failed is exactly true and the key is a non-empty string
+    "idle, a failed stop's run named": ({"phase": "idle", "site": None, "run_id": None, "here": False, "stop_failed": True, "stop_failed_run": "net-a/r2"},
+                                        {"failed": True, "stopping": False, "live": False, "run": None, "failedRun": "net-a/r2"}),
+    "a run key with no failed stop": ({"phase": "idle", "site": None, "run_id": None, "here": False, "stop_failed": False, "stop_failed_run": "net-a/r2"},
+                                      {"failed": False, "stopping": False, "live": False, "run": None, "failedRun": None}),
+    "a failed stop, an empty run key": ({"phase": "idle", "site": None, "run_id": None, "here": False, "stop_failed": True, "stop_failed_run": ""},
+                                        {"failed": True, "stopping": False, "live": False, "run": None, "failedRun": None}),
 }
 
 
