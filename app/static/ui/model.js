@@ -177,13 +177,16 @@ export const problemWords = (nV, nF) => `${figure(nV)} ${pl(nV, 'known vulnerabi
 // are still being checked (they arrive after the vulnerability step). show: a line is worth writing (high or critical, or known exploited).
 export function feedProblem(vulns, findings, live, later) {
   const fs = (findings || []).filter((f) => f.severity !== 'info'), up = (b, l) => ((LEVEL_RANK[l] ?? -1) > LEVEL_RANK[b] ? l : b);
-  const worst = fs.reduce((b, f) => up(b, levelClass(f.severity)), (vulns || []).reduce((b, r) => up(b, levelOf(r.cvss)), 'low'));
-  const kev = (vulns || []).some((r) => r.kev);
+  // review 7c1524ed SHOULD-2 (pen 30 Nov): from nothing, not 'low': a device whose rows carry no score reads 'unknown' ("No score"),
+  // never "low"; kevNoScore: every known-exploited row is unscored while the worst comes from other rows (the line says so)
+  const worst = fs.reduce((b, f) => up(b, levelClass(f.severity)), (vulns || []).reduce((b, r) => up(b, levelOf(r.cvss)), 'none'));
+  const kevs = (vulns || []).filter((r) => r.kev), kev = kevs.length > 0;
+  const kevNoScore = kev && worst !== 'unknown' && kevs.every((r) => levelOf(r.cvss) === 'unknown');
   // review 7c1524ed MUST-1 (NEXT 240): a device with no CVE rows names its findings only ("0 known vulnerabilities" is false when
   // matching did not run: a failed or missing vulns step, an imported run)
   const nV = (vulns || []).length, base = nV ? problemWords(nV, fs.length) : `${figure(fs.length)} ${pl(fs.length, 'finding', 'findings')}`;
   const words = `${base}${live ? (later ? ' so far; findings are still being checked' : ' so far') : ''}`;
-  return { worst, kev, show: worst === 'critical' || worst === 'high' || kev, words };
+  return { worst, kev, kevNoScore, show: worst === 'critical' || worst === 'high' || kev, words };
 }
 // NEXT 240 (pen 30 Nov): the seed's candidate devices: every device that gets a line (feedProblem's show, over its CVEs and its
 // findings), ranked by feedProblem's worst, then known exploited, then its highest CVE score; at most n, the worst last (the feed

@@ -589,7 +589,7 @@ const PAGES = {
         <div class="row" style="margin-top:10px"><button class="btn small soon" data-soon="Sends this fix to Patching for approval.">${svgIcon('patch')}Patch this</button><button class="btn small ghost" data-soon="Accepting a risk records who decided and why.">Accept the risk</button></div></div></li>`).join('') || '<li><div><p>Nothing yet. Findings appear when the scan has checked the devices.</p></div></li>'}</ol></div></section></div>`; },
   patching: () => { const groups = new Map();
     for (const r of feed.state.headline) { const v = feed.device(r.device); const prod = v ? productOf(v, r) : ''; const key = fixTarget(r, prod);
-      const g = groups.get(key) || { fix: key, devs: new Set(), cves: new Set(), worst: 'low', kev: false }; g.devs.add(r.device); g.cves.add(r.cve); const l = levelOf(r.cvss); if (LEVEL_RANK[l] > LEVEL_RANK[g.worst]) g.worst = l; g.kev ||= r.kev; groups.set(key, g); }
+      const g = groups.get(key) || { fix: key, devs: new Set(), cves: new Set(), worst: 'unknown', kev: false }; g.devs.add(r.device); g.cves.add(r.cve); const l = levelOf(r.cvss); if (LEVEL_RANK[l] > LEVEL_RANK[g.worst]) g.worst = l; g.kev ||= r.kev; groups.set(key, g); }
     const rows = [...groups.values()].sort((a, b) => LEVEL_RANK[b.worst] - LEVEL_RANK[a.worst] || b.kev - a.kev || b.devs.size - a.devs.size);
     return `<div class="page">${head('Patching', 'Apply fixes to devices, with your approval for every change and a way back.')}
       ${soonBanner('patch', 'Coming soon: on the roadmap', 'Patching needs our device agent or an admin login with write access, your approval for each change, and a rollback plan. Until then, each fix says what to do by hand.')}
@@ -700,7 +700,7 @@ function flush() {
   // review cd90b7eb 1: a stage waits as 'queued' (app/views.py); not while a Stop is out or unconfirmed (seedFeed's hold)
   const later = ['queued', 'running'].includes(feed.state.stages?.find((x) => x.name === 'analyse')?.state) && !stopping() && !stopFailed();
   for (const [id] of buf.vulns) { const v = feed.device(id); if (!v) continue; const p = model.feedProblem(v.vulns, v.findings, feed.state.phase.live, later);
-    if (p.show) feedPush(`<button class="linkish" data-dev="${esc(id)}">${esc(nameOf(v))}</button>: ${p.words}, worst ${sevMark(p.worst, LEVEL_LABEL[p.worst].toLowerCase())}${p.kev ? ' · known exploited' : ''}`, p.worst === 'critical' ? 'crit' : ''); }
+    if (p.show) feedPush(`<button class="linkish" data-dev="${esc(id)}">${esc(nameOf(v))}</button>: ${p.words}, ${p.worst === 'unknown' ? sevMark('unknown', 'no score') : `worst ${sevMark(p.worst, LEVEL_LABEL[p.worst].toLowerCase())}`}${p.kev ? (p.kevNoScore ? ' · known exploited, no score' : ' · known exploited') : ''}`, p.worst === 'critical' ? 'crit' : ''); }
   buf.vulns.clear();
 }
 // Swayam 29 Nov 19:05 (build 5): one line per event the run's files prove (feed.js liveEventsOf; app/livestep.py events), stamped
