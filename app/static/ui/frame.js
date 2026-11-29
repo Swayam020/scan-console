@@ -351,6 +351,7 @@ $('#drawer').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key
 // NEXT 169 K5: while the drawer is open, Tab and Shift+Tab cycle inside it (role=dialog, aria-modal); Escape closes it, as before
 document.addEventListener('keydown', (e) => {
   const d = $('#drawer'); if (e.key !== 'Tab' || !d.classList.contains('on')) return;
+  if (document.activeElement?.closest?.('.ui-stop')) return;   // review b39734bf SHOULD-1: never take Tab from the Stop (its confirm sits in the header)
   const f = [...d.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])')].filter((x) => x.offsetParent !== null);
   if (!f.length) return;
   const first = f[0], last = f[f.length - 1], here = document.activeElement;

@@ -40,3 +40,10 @@ def test_next169_k8_the_cve_drawers_device_rows_take_the_keyboard():
     assert "<tr class=\"click\" data-dev=\"${esc(v.id)}\" tabindex=\"0\" role=\"button\">" in f
     assert ("$('#drawer').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { const r = e.target.closest('tr.click');"
             " if (r) { e.preventDefault(); r.click(); } } });") in f
+
+
+def test_review_b39734bf_should1_the_drawer_trap_never_takes_tab_from_the_stop():
+    frame = (Path(__file__).resolve().parents[1] / "app/static/ui/frame.js").read_text()
+    trap = frame[frame.index("const d = $('#drawer'); if (e.key !== 'Tab'"):]
+    trap = trap[:trap.index("\n});")]
+    assert trap.index("if (document.activeElement?.closest?.('.ui-stop')) return;") < trap.index("e.preventDefault()")

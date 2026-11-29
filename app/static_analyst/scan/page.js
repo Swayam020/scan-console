@@ -639,6 +639,9 @@ export function mount(host, ctx) {
     calls = next;                       // the markup is built: its calls, its answer id and the markup change together
     shownId = st?.phase === 'answered' ? st.answer_id ?? null : null;
     const wasIn = body.contains(document.activeElement);
+    // NEXT 179 N3: the heading below is read when it takes the keyboard, so the polite region does not read the same screen again
+    const quiet = html.includes('data-sc-head') && (shownId !== headFor || wasIn);
+    if (quiet) body.setAttribute('aria-live', 'off');
     body.innerHTML = html;
     steps.innerHTML = stepsHtml;
     backdrop(body.querySelector('.sc-hz'));
@@ -647,6 +650,7 @@ export function mount(host, ctx) {
     // the page, never on "I am authorised": that button is reached by a deliberate Tab and fires only on its own Enter or click
     const head = body.querySelector('[data-sc-head]');
     if (head && (shownId !== headFor || wasIn)) { headFor = shownId; head.focus(); }
+    if (quiet) setTimeout(() => { if (!gone) body.setAttribute('aria-live', 'polite'); }, 300);
   }
   // polls: every 1 s while starting, every 10 s while running, none when answered or idle (a failed read tries again in 10 s)
   async function refresh() {
@@ -665,8 +669,8 @@ export function mount(host, ctx) {
   page = me;
   host.addEventListener('click', onClick);
   // K4: Escape on an authorise screen is its Cancel (the link to #/dashboard); a key handled elsewhere first, or one an open
-  // device drawer takes (the frame closes it), is left alone
-  const onKey = (e) => { if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('#drawer:not([hidden])')) return; const c = body.querySelector('[data-sc-cancel]'); if (c) { e.preventDefault(); c.click(); } };
+  // device drawer takes (the frame closes it), is left alone; NEXT 179 N2: so is one an open header menu takes (one Escape, one layer)
+  const onKey = (e) => { if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('#drawer:not([hidden])') || document.querySelector('#nv-menu:not([hidden])')) return; const c = body.querySelector('[data-sc-cancel]'); if (c) { e.preventDefault(); c.click(); } };
   host.addEventListener('keydown', onKey);
   observeStop();
   refresh();
