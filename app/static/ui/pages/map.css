@@ -100,6 +100,7 @@
 .mp-layer .in-when { color: var(--steel); }
 .mp-layer .in-end { font-weight: 600; color: var(--ink); }
 .mp-layer .in-end.warn { color: var(--d3-high, #FF9A66); }
+.mp-layer .in-end.ok { color: var(--ok); }   /* NEXT 216 (final3 NIT 6): "Finished" reads as done, as .rp-state.ok does */
 .mp-layer .in-ttl { margin: 6px 0 0 !important; font-size: 20px; line-height: 1.08; color: var(--ink); }
 .mp-layer .in-n { color: var(--d3-inet); }
 .mp-layer .in-rows { list-style: none; margin: 4px 0 0; padding: 0; overflow-y: auto; min-height: 0; flex: 1 1 auto; scrollbar-width: thin; }
