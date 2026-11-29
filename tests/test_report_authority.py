@@ -10,10 +10,9 @@ engagement run is unchanged. Pages that say a scan is refused until `scan engage
 import json
 import re
 import shutil
-
-import pytest
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import create_app
@@ -172,9 +171,10 @@ def test_the_date_reads_day_month_year_like_the_pages(at, day):
     assert not re.search(r"\d{4}-\d{2}-\d{2}", s)
 
 
-def test_the_date_needs_no_locale(monkeypatch):
+def test_the_date_needs_no_locale():
     """The month names are the module's own, never the process locale's (a server set to another language)."""
     import locale
+    before = locale.setlocale(locale.LC_TIME)
     try:
         locale.setlocale(locale.LC_TIME, "de_DE.UTF-8")
     except locale.Error:
@@ -182,7 +182,7 @@ def test_the_date_needs_no_locale(monkeypatch):
     try:
         assert "on 24 Dec 2026 by" in acktext.sentence({**RECORD, "at": "2026-12-24T10:00:00+05:30"})
     finally:
-        locale.setlocale(locale.LC_TIME, "C")
+        locale.setlocale(locale.LC_TIME, before)
 
 
 def test_an_unreadable_date_is_said_as_it_was_recorded():
