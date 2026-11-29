@@ -204,7 +204,7 @@ def test_t08b_devices():
 
 def test_t08b_changes():
     c = page("changes")
-    assert "import { said, heldEnd, readSlot } from './unconfirmed.js';" in c
+    assert "import { said, heldEnd, readSlot, perRun, slotRead } from './unconfirmed.js';" in c   # SAFETY NEXT 183: + the skip line's two
     # r6: before the first slot read, the neutral line (its own words), never "stopped before it could be compared"
     assert ("${said(ctx) ? said(ctx).change : heldEnd(ctx) ? 'No comparison with an earlier scan is available for this scan.' : "
             "['stopped', 'interrupted'].includes(s.run.state) ? 'This scan stopped before it could be compared") in c

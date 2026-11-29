@@ -1,4 +1,4 @@
-import { said, heldEnd, readSlot } from './unconfirmed.js';
+import { said, heldEnd, readSlot, perRun, slotRead } from './unconfirmed.js';
 import { siteWhere } from './where.js';
 // pages/changes.js: Changes. What changed since the previous scan: new devices, devices that are gone, and ports that opened or
 // closed. Data: feed.state.diff ({ previous, new[], gone[], changes[{id, opened[], closed[]}] }), the live devices, and the site's
@@ -75,7 +75,11 @@ export function mount(host, feed, ctx) {
       const total = nw.length + gone.length + chg.length;
       // the scans between the baseline and this one that the engine did not use (stopped, partly finished, …): said, never hidden
       const skipped = siteRuns().filter((r) => r.id > d.previous && r.id < (ctx.runId || '') && END[r.state]);
-      const skipLine = skipped.length ? ` ${skipped.map((r) => `The ${END[r.state]} ${shortDay(r.id)} scan`).join(', ')} ${skipped.length === 1 ? 'is' : 'are'} not used as the baseline.` : '';
+      // SAFETY NEXT 183: their end word is run.json's state from the list; this page reads no feed for them, so no stop flag. While
+      // runs are held one by one (perRun: LAN, or a stop not confirmed) or before the first slot read, one of them may be a held run
+      // (a marker left on an older run), so the line names them by day only, never "stopped" or another end word
+      const endOf = (r) => (perRun(ctx) || !slotRead(ctx) ? '' : `${END[r.state]} `);
+      const skipLine = skipped.length ? ` ${skipped.map((r) => `The ${endOf(r)}${shortDay(r.id)} scan`).join(', ')} ${skipped.length === 1 ? 'is' : 'are'} not used as the baseline.` : '';
       // the headline: the comparison's own counts, the first phrase highlighted
       const parts = [[nw.length, (n) => `${numWord(n)} new ${n === 1 ? 'device' : 'devices'}`], [opened, (n) => `${numWord(n).toLowerCase()} newly opened ${n === 1 ? 'port' : 'ports'}`],
         [gone.length, (n) => `${numWord(n).toLowerCase()} ${n === 1 ? 'device' : 'devices'} no longer found`], [closed, (n) => `${numWord(n).toLowerCase()} closed ${n === 1 ? 'port' : 'ports'}`]].filter(([n]) => n > 0).map(([n, f]) => f(n));
