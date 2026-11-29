@@ -912,18 +912,23 @@ export function createScene(root, feed, ctx, opt) {
     const F = opt.plane ? (x, z) => { const p = prj0(x, z); return [ox + p[0] * sc, oy + p[1] * sc]; } : (x, z) => [x, z];
     let x0 = opt.plane ? Math.min(...dists.map((d) => d.xl)) : Math.min(...dists.map((d) => d.cx - d.rx)), x1 = opt.plane ? Math.max(...dists.map((d) => d.xr)) : Math.max(...dists.map((d) => d.cx + d.rx));
     let z0 = opt.plane ? Math.min(...dists.map((d) => d.top)) - 20 : Math.min(...dists.map((d) => d.cz - d.rz)), z1 = opt.plane ? Math.max(...dists.map((d) => d.bot)) + 20 : Math.max(...dists.map((d) => d.cz + d.rz));
-    // Live and the map (finish pass item 6; frame C): the twin fits the network rings (else the devices), 30 px round them
+    // NEXT 226: the progress ellipse round the devices (drawn only when there is no network ring to light) is built here, before
+    // the fit, so the twin fits the ring it draws and never cuts it at the panel edge
+    const rb = opt.plane && ringF != null && !(FIELD && netRings.length) ? ringBox() : null,
+      ringPts = rb ? Array.from({ length: 48 }, (_, i) => { const a = i / 48 * Math.PI * 2; return [rb.cx + Math.cos(a) * rb.A * ringF, rb.cz + Math.sin(a) * rb.B * ringF]; }) : [];
+    // Live and the map (finish pass item 6; frame C): the twin fits the network rings (else the devices and that ring), 30 px round them
     const fit = FIELD && recs.size;
     if (fit) {
-      const fp = (netRings.length ? netRings.flatMap((n) => n.poly.map(([x, z]) => ({ x, z }))) : [...recs.values()]).map((r) => F(r.x, r.z)).filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1]));
+      const fp = (netRings.length ? netRings.flatMap((n) => n.poly.map(([x, z]) => ({ x, z }))) : [...recs.values(), ...ringPts.map(([x, z]) => ({ x, z }))]).map((r) => F(r.x, r.z)).filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1]));
       if (fp.length) { x0 = Math.min(...fp.map((p) => p[0])) - 30; x1 = Math.max(...fp.map((p) => p[0])) + 30; z0 = Math.min(...fp.map((p) => p[1])) - 24; z1 = Math.max(...fp.map((p) => p[1])) + 24; }
+    } else {
+      for (const [x, z] of ringPts.map(([x, z]) => F(x, z))) if (Number.isFinite(x) && Number.isFinite(z)) { x0 = Math.min(x0, x - 8); x1 = Math.max(x1, x + 8); z0 = Math.min(z0, z - 8); z1 = Math.max(z1, z + 8); }
     }
     const k = Number.isFinite(x1 - x0) && Number.isFinite(z1 - z0) ? Math.min(240 / Math.max(1, x1 - x0), 124 / Math.max(1, z1 - z0)) : 1, dx = (268 - (x1 - x0) * k) / 2, dz = 14 + (130 - (z1 - z0) * k) / 2;   // ui-3's hunt: clamped
     const X0 = (x) => (dx + (x - x0) * k).toFixed(1), Y0 = (z) => (dz + (z - z0) * k).toFixed(1), isLive = feed.state.phase.live;
     const PX = (x, z) => X0(F(x, z)[0]), PY = (x, z) => Y0(F(x, z)[1]), X = (x) => X0(x), Y = (z) => Y0(z);
-    const rb = opt.plane && ringF != null ? ringBox() : null;
     const rings = opt.plane && FIELD && netRings.length ? (ringF != null ? progArcs().map((p) => `<polyline points="${p.map(([x, z]) => `${PX(x, z)},${PY(x, z)}`).join(' ')}" fill="none" stroke="var(--d3-live)" stroke-width="1.5"/>`).join('') : '')
-      : opt.plane ? (rb ? `<polygon points="${Array.from({ length: 48 }, (_, i) => { const a = i / 48 * Math.PI * 2, x = rb.cx + Math.cos(a) * rb.A * ringF, z = rb.cz + Math.sin(a) * rb.B * ringF; return `${PX(x, z)},${PY(x, z)}`; }).join(' ')}" fill="none" stroke="var(--d3-live)" stroke-width="1.5"/>` : '') : dists.map((d) => `<ellipse cx="${X(d.cx)}" cy="${Y(d.cz)}" rx="${(d.rx * k).toFixed(1)}" ry="${(d.rz * k).toFixed(1)}" fill="none" stroke="${isLive ? 'var(--d3-live)' : 'var(--rule)'}" stroke-width="${isLive ? 1.5 : 1}"/>`).join('');
+      : opt.plane ? (rb ? `<polygon points="${ringPts.map(([x, z]) => `${PX(x, z)},${PY(x, z)}`).join(' ')}" fill="none" stroke="var(--d3-live)" stroke-width="1.5"/>` : '') : dists.map((d) => `<ellipse cx="${X(d.cx)}" cy="${Y(d.cz)}" rx="${(d.rx * k).toFixed(1)}" ry="${(d.rz * k).toFixed(1)}" fill="none" stroke="${isLive ? 'var(--d3-live)' : 'var(--rule)'}" stroke-width="${isLive ? 1.5 : 1}"/>`).join('');
     const dots = [...recs.values()].map((r) => {
       const cx = PX(r.x, r.z), cy = PY(r.x, r.z), op = dim(r) ? ' opacity=".2"' : '';
       if (!Number.isFinite(Number(cx)) || !Number.isFinite(Number(cy))) return '';   // a dot with no real place (a tiny first paint) is left out
