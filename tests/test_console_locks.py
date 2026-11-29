@@ -149,7 +149,8 @@ def test_the_report_post_holds_the_site_while_it_writes_and_frees_it_afterwards(
 
     monkeypatch.setattr(report, "render_pdf", fake_pdf)
     assert post(client, app).status_code == 303
-    assert seen == [DONE_ID] and (run_dir / "report.pdf").is_file()
+    # NEXT 168: both prints (report.pdf, then annex.pdf) run under the site lock
+    assert seen == [DONE_ID, DONE_ID] and (run_dir / "report.pdf").is_file() and (run_dir / "annex.pdf").is_file()
     assert isinstance(acquire(site_dir(tmp_path), shared=False), SiteLock)   # free again
 
 

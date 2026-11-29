@@ -274,7 +274,7 @@ def test_a_device_less_agent_finding_keeps_v1s_table(tmp_path, site):
 
 ENGINE = Path(__file__).resolve().parents[1] / "scanengine"
 GUARDED = ("templates/report-main.html", "templates/report-parts.html", "templates/report-v2.css", "report_main.py",
-           "area_words.py")
+           "area_words.py", "templates/report-annex.html")             # step 4: the annex joins (plan 9b)
 # (file, a substring of the exact line, why); every other line of a guarded file is free of the three phrases
 REPORT_PHRASE_EXEMPT = (
     ("report_main.py", 'STOP_NOTE = {"stopped": "The scan was stopped before it finished.',

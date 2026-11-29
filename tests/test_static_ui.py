@@ -119,6 +119,7 @@ URL_OK = (r"'/api/sites'",
           r"`/api/runs/\$\{encodeURIComponent\(site\)\}/\$\{encodeURIComponent\(run\.id\)\}/feed`",
           r"`/api/runs/\$\{encodeURIComponent\(ctx\.site\)\}/\$\{encodeURIComponent\(run\.id\)\}/feed`",     # P2b History
           r"`\$\{runBase\(\)\}/report`", r"`\$\{runBase\(\)\}/report\.pdf`",
+          r"`\$\{runBase\(\)\}/annex`",               # NEXT 168: the annex page's HEAD probe (frame.js, loopback only: !LAN)
           r"`/runs/\$\{encodeURIComponent\(ctx\.site\)\}/\$\{encodeURIComponent\(ctx\.runId\)\}/report`",
           r"'/ui/scan'", r"'/api/scan/state'",             # P3: only in app/static_analyst/scan/ (loopback only; see the test below)
           # T03: the Advanced form (app/static_analyst/scan/advanced.js): the classic page with only a site and a profile, and its POST
@@ -285,7 +286,7 @@ def test_pin_c1_report_word_follows_the_probe_and_head_routes_exist():
     frame = (UI / "frame.js").read_text()
     assert "headOk(`${runBase()}/report`)" in frame and "report.html === null ? ''" in frame and "'No report yet'" in frame
     routes = (APP_DIR / "web_runs.py").read_text()
-    assert routes.count('methods=["GET", "HEAD"]') == 2
+    assert routes.count('methods=["GET", "HEAD"]') == 4         # report, report.pdf, annex, annex.pdf (NEXT 168)
     assert "ctx.report" in (UI / "pages" / "reports.js").read_text()
 
 

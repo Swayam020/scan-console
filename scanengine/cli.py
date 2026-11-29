@@ -96,7 +96,7 @@
                                       inventory/rules/diff on existing raw files and write the run's
                                       rule-stats.json, in the site run.json records (--site only for
                                       an M1 run, or the same)
-  scan report RUN_DIR [--site S]      write report.html and report.pdf into the run folder
+  scan report RUN_DIR [--site S]      write report.html/.pdf + annex.html/.pdf into the run folder
   scan validate RUN_DIR --truth FILE score the run's inventory.json against a ground-truth file (ACC1):
                                       per-layer misses and false positives, written as accuracy.json
                                       in the run folder; exit 0 clean, 1 not clean, 2 refused
@@ -787,8 +787,8 @@ def cmd_report(args) -> int:
                                                       datetime.now().astimezone())
             except report.ReportError as exc:
                 return _refused(str(exc))
-            print(html_path)
-            print(pdf_path)
+            for path in (html_path, pdf_path, *report.annex_paths(run_dir)):    # and the annex (NEXT 168)
+                print(path)
             return 0
         finally:
             printing.release()
