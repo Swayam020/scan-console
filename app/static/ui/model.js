@@ -173,21 +173,23 @@ export function barShare(state) {
 /** How a device is drawn: { level, sure }.
  *  level = the worse of its worst finding (info excluded) and its worst confirmed or likely CVE (v.vulns); a possible-only match
  *          gives no level and no colour (Swayam 25 Nov), it is listed in the device drawer apart;
- *  sure  = true when that level comes from a finding or a confirmed CVE. A version draws sure=false as the same hue but
- *  visibly "not confirmed" (hollow / hatched / translucent, with the word in the legend), never as a solid fill (BRIEF §3.5).
+ *  sure  = true when that level comes from a finding or a confirmed CVE ('unknown': when a row is confirmed, NEXT 247). A version
+ *  draws sure=false as the same hue but visibly "not confirmed" (hollow / hatched / translucent, with the word in the legend), never
+ *  as a solid fill (BRIEF §3.5).
  *  'none' = nothing found (never "safe"). */
 export function deviceMark(v) {
   let level = 'none', sure = 'none';
   const up = (cur, l) => (LEVEL_RANK[l] > LEVEL_RANK[cur] ? l : cur);
   for (const f of v.findings) if (f.severity !== 'info') { level = up(level, f.severity); sure = up(sure, f.severity); }
   for (const r of v.vulns) { const l = levelOf(r.cvss); if (l === 'unknown') continue; level = up(level, l); if (tierOf(r) === 'confirmed') sure = up(sure, l); }
-  if (level === 'none' && v.vulns.length) return { level: 'unknown', sure: false };   // matches with no score: shown, never as "nothing found"
+  // matches with no score: shown, never as "nothing found"; sure when one of them is confirmed (NEXT 247: the rows, not the score)
+  if (level === 'none' && v.vulns.length) return { level: 'unknown', sure: v.vulns.some((r) => tierOf(r) === 'confirmed') };
   return { level, sure: level === 'none' || sure === level };
 }
 export const deviceLevel = (v) => deviceMark(v).level;
-// pen 30 Nov (after eaae1c67): the confirmed / not-confirmed WORD from the rows themselves. deviceMark.sure stays for the marks (a
-// hollow light; NEXT 247), but it is false for every unscored-only device, so a CONFIRMED unscored row never reads "not confirmed".
-export const wordSure = (v, mk = deviceMark(v)) => (mk.level === 'unknown' ? (v.vulns || []).some((r) => levelOf(r.cvss) === 'unknown' && tierOf(r) === 'confirmed') : mk.sure);
+// pen 30 Nov (after eaae1c67): the confirmed / not-confirmed WORD from the rows themselves; since NEXT 247 deviceMark.sure is that too
+// (an unscored-only device is sure when a row is confirmed), so the word and the mark (solid or hollow) always agree.
+export const wordSure = (v, mk = deviceMark(v)) => mk.sure;
 // …and a level beside "Known exploited" whose exploited rows all lack a score: the tag says so ("Known exploited, no score"), as
 // Live's feed line; never at 'unknown' (the level word already says "No score")
 export const kevNoScore = (rows, level) => { const k = (rows || []).filter((r) => r.kev); return level !== 'unknown' && k.length > 0 && k.every((r) => levelOf(r.cvss) === 'unknown'); };

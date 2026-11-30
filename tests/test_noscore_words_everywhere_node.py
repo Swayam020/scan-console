@@ -1,6 +1,6 @@
 """Pen 30 Nov (after eaae1c67), from review b34060f7 SHOULD-1/-2 and 6ec40c33 NIT-1:
-(1) a device whose rows carry no score was always "not confirmed" (deviceMark gives sure:false for 'unknown'), even with a CONFIRMED
-    row: the WORD now comes from the rows (model.wordSure); the hollow marks keep deviceMark.sure (NEXT 247, after the demo).
+(1) a device whose rows carry no score was always "not confirmed" (deviceMark gave sure:false for 'unknown'), even with a CONFIRMED
+    row: the WORD now comes from the rows (model.wordSure); since NEXT 247 deviceMark.sure does too, so the marks agree.
 (2) "Low" (or any level) beside "Known exploited" when every known-exploited row is unscored reads as an exploited flaw at that level:
     the tag says "Known exploited, no score" (model.kevNoScore), on the map card and its tip, Fix first (Home, the dashboard rail, the
     Fix page) and both Patching pages, as Live's feed line ("known exploited, no score").
@@ -43,8 +43,8 @@ def test_the_word_comes_from_the_rows():
         "finding": dev(findings=[{"severity": "medium"}]),
     }
     out = _m("Object.fromEntries(Object.entries(" + json.dumps(cases) + ").map(([k, v]) => [k, [m.deviceMark(v).level, m.deviceMark(v).sure, m.wordSure(v)]]))")
-    assert out == {"unscored_confirmed": ["unknown", False, True],          # the mark stays hollow (NEXT 247); the word is confirmed
-                   "unscored_likely": ["unknown", False, False], "unscored_mixed": ["unknown", False, True],
+    assert out == {"unscored_confirmed": ["unknown", True, True],           # NEXT 247: the mark agrees with the word (solid)
+                   "unscored_likely": ["unknown", False, False], "unscored_mixed": ["unknown", True, True],
                    "high_confirmed": ["high", True, True], "high_likely_unscored_confirmed": ["high", False, False],
                    "finding": ["medium", True, True]}, out
 
