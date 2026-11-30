@@ -11,6 +11,7 @@ import hashlib
 import ipaddress
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -482,9 +483,10 @@ def load_profiles(path) -> dict:
     """config/profiles.yml as {name: settings}, every profile validated. An unreadable or malformed
     file is a ProfileError too, so a caller refuses with one line rather than a traceback."""
     try:
-        text = Path(path).read_text(encoding="utf-8")
+        text = Path(path).read_text(encoding="utf-8", newline="")   # round 3: as written, so a lone CR is seen, not made \n
     except OSError as exc:
         raise ProfileError(f"{path}: {exc}") from exc
+    _plain_profiles_file(path, text)
     try:
         doc = yaml.safe_load(text)
     except yaml.YAMLError as exc:
@@ -494,6 +496,44 @@ def load_profiles(path) -> dict:
     out = {name: validate_profile(str(name), entry) for name, entry in doc.items()}
     _literal_common_ports(path, text, out)
     return out
+
+
+# NEXT 276 round 3 (safety-reviewer on 2e02da11). PyYAML also breaks lines at a lone CR, NEL, LS and PS; grep, git diff and
+# most editors do not, so a key the loader reads could sit inside what every reader sees as a comment (MUST-1)
+_OTHER_BREAK = re.compile("\r(?!\n)|[\x85\u2028\u2029]")
+PROFILE_DEPTH_MAX = 8          # the shipped file is 3 deep (the profiles, a profile, its stages list)
+
+
+def _plain_profiles_file(path, text: str) -> None:
+    """Refuse, before any YAML node is built, what makes the file read differently to its reader than to the loader, or
+    makes loading it costly: a line break other than \\n or \\r\\n (MUST-1); an alias anywhere (MINOR-2/3: one linear
+    pass over the parser's events, so no walk re-enters a shared node, a long chain cannot recurse, and no alias names a
+    profile); nesting deeper than PROFILE_DEPTH_MAX (PyYAML's composer recurses once per level: RecursionError otherwise);
+    an invisible Unicode format character (category Cf) in any key or value (NIT-5: `common\\u200bports` reads as the key
+    and loads no key). Comments are not events, so a comment may hold any character but the four breaks."""
+    m = _OTHER_BREAK.search(text)
+    if m:
+        raise ProfileError(f"{path}: line {text.count(chr(10), 0, m.start()) + 1}: a line break other than \\n or \\r\\n "
+                           f"(a lone CR, NEL, U+2028 or U+2029), which the loader reads as a new line and grep, diffs and "
+                           f"editors do not")
+    depth = 0
+    try:
+        for ev in yaml.parse(text, Loader=yaml.SafeLoader):
+            where = f"{path}: line {ev.start_mark.line + 1}"
+            if isinstance(ev, yaml.AliasEvent):
+                raise ProfileError(f"{where}: an alias (*{ev.anchor}): profiles.yml takes no aliases, every value is "
+                                   f"written where it applies")
+            if isinstance(ev, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
+                depth += 1
+                if depth > PROFILE_DEPTH_MAX:
+                    raise ProfileError(f"{where}: nested deeper than {PROFILE_DEPTH_MAX} levels")
+            elif isinstance(ev, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
+                depth -= 1
+            elif isinstance(ev, yaml.ScalarEvent) and any(unicodedata.category(ch) == "Cf" for ch in ev.value):
+                raise ProfileError(f"{where}: an invisible format character (Unicode Cf, such as a zero-width space) "
+                                   f"in a key or value")
+    except yaml.YAMLError as exc:
+        raise ProfileError(f"{path}: {exc}") from exc
 
 
 _COMMON_LINE = re.compile(r"\A([ \t]+)common_ports:[ \t]*(true|false)[ \t]*(#.*)?\Z")
