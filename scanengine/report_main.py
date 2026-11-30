@@ -240,7 +240,7 @@ GUESS_LABEL_MAX = 120     # r2c (review e173e520 MINOR-1): a label is cut before
 NOT_IDENTIFIED = "Not identified yet"
 
 
-def role_word(role) -> str:
+def role_word(role):
     return NOT_IDENTIFIED if role == UNKNOWN else role
 
 

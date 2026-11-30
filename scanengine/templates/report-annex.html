@@ -285,7 +285,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 {% if s.ruled_out %}
 {# Every version that decided one of these CVEs, each with the ids it decided; a group decided by
    one version says no ids here, because the whole group is that one decision. #}
-<p class="gline">{{ s.ruled_out.count }} ruled out: fixed in {% for f in s.ruled_out.fixed %}{{ f.release or "release not recorded" }} {{ f.fixed_version or "version not recorded" }}{% if s.ruled_out.fixed | length > 1 %} ({{ f.cves | join(", ") }}){% endif %}{{ ", " if not loop.last }}{% endfor %}</p>
+<p class="gline">{{ s.ruled_out.count }} ruled out: fixed in {% for f in s.ruled_out.fixed %}{% if not f.release and not f.fixed_version %}a version not recorded{% else %}{{ f.release or "release not recorded" }} {{ f.fixed_version or "version not recorded" }}{% endif %}{% if s.ruled_out.fixed | length > 1 %} ({{ f.cves | join(", ") }}){% endif %}{{ ", " if not loop.last }}{% endfor %}</p>
 <p class="ids">{{ s.ruled_out.cves | join(", ") }}</p>
 {% endif %}
 {% endfor %}

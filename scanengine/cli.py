@@ -993,7 +993,12 @@ def cves_csv(run_dir: Path) -> tuple[str | None, str | None]:
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(CVES_CSV_COLUMNS)
-    checked = [*rows, *report_vulns.ruled_out_rows(vulns.load_ruled_out(run_dir))]   # NEXT 168 R5 NIT-2
+    # NEXT 168 R5 NIT-2: a ruled_out-list row is tiered ruled out (report_vulns.ruled_out_rows); r5c (review fd5ef6d6 NIT-B) the
+    # status column keeps the row's own word, so a torn vulns.json still shows what it said
+    raw_ruled = [r for r in vulns.load_ruled_out(run_dir) or [] if isinstance(r, dict)]
+    checked_ruled = report_vulns.ruled_out_rows(raw_ruled)
+    status_of = {id(n): r.get("status") for r, n in zip(raw_ruled, checked_ruled)}
+    checked = [*rows, *checked_ruled]
     for r in sorted(checked, key=_cves_sort_key):
         dev = str(r.get("device") or "")
         port = r.get("port")
@@ -1002,7 +1007,7 @@ def cves_csv(run_dir: Path) -> tuple[str | None, str | None]:
             products.get((dev, port), "unknown"), str(r.get("cve") or ""),
             _cves_num(r.get("cvss")), report_vulns.band(r.get("cvss")),
             "yes" if r.get("kev") else "no", _cves_num(r.get("epss")),
-            report_vulns.tier(r), str(r.get("status") or ""),
+            report_vulns.tier(r), str(status_of.get(id(r), r.get("status")) or ""),
             r.get("release"), r.get("fixed_version"))])
     return out.getvalue(), None
 

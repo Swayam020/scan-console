@@ -169,3 +169,52 @@ def test_a_torn_ruled_out_row_reads_not_recorded_in_the_annex(tmp_path):
     annex = text(render_annex(ctx_of(tmp_path, [CONFIRMED], [NO_STATUS])))
     assert "None" not in annex
     assert "not recorded" in annex
+
+
+def test_the_csv_keeps_a_torn_rows_own_status(tmp_path):
+    """r5c (review fd5ef6d6 NIT-B): tier ruled out, status as the file said it."""
+    import csv
+    import io
+    from scanengine import cli
+    import test_report_context as t
+    ctx_of(tmp_path, [CONFIRMED], [RULED, NO_STATUS, OTHER_STATUS])
+    text_, _ = cli.cves_csv(tmp_path / "runs" / t.SITE / t.RUN_ID)
+    rows = {r["cve"]: r for r in csv.DictReader(io.StringIO(text_))}
+    assert rows[OTHER_STATUS["cve"]]["tier"] == "ruled_out" and rows[OTHER_STATUS["cve"]]["status"] == "vulnerable"
+    assert rows[NO_STATUS["cve"]]["tier"] == "ruled_out" and rows[NO_STATUS["cve"]]["status"] == ""
+    assert rows[RULED["cve"]]["status"] == "fixed by distro backport"
+    assert rows[CONFIRMED["cve"]]["status"] == "vulnerable"
+
+
+def test_a_row_with_neither_fix_field_reads_one_phrase(tmp_path):
+    """r5c (NIT-A)."""
+    from scanengine.report import render_annex
+    annex = text(render_annex(ctx_of(tmp_path, [CONFIRMED], [NO_STATUS])))
+    assert "fixed in a version not recorded" in annex and "release not recorded version not recorded" not in annex
+
+
+@pytest.mark.xfail(strict=True, reason="NEXT 312 (pen DECIDE-NIGHT-30N 15): the console's NEXT 255 row filter has no twin in "
+                   "the report; unreachable from today's engine (pipeline.py:235-237). Strict: passes once 312 lands, then drop this")
+def test_s1_a_versions_stopped_run_reads_the_same_on_report_and_console(tmp_path):
+    from app import feedview
+    import test_report_context as t
+    from scanengine.report import build_context
+    from scanengine.run import StageState
+    from scanengine.site import load_site
+    rows = [{**CONFIRMED, "device": "192.0.2.5", "port": 22}, {**CONFIRMED, "device": "192.0.2.9", "port": 22,
+                                                                 "cve": "CVE-2023-0001"}]
+    stages = {**t.STAGES, "versions": StageState(state="stopped", counts={"finished": ["192.0.2.5"]}),
+              "vulns": StageState(state="done")}
+    t.make_site(tmp_path)
+    run = t.plant(tmp_path, stages=stages, state="stopped", artefacts={**t.FULL, "vulns.json": {"vulns": rows, "ruled_out": []}})
+    ctx = build_context(run, load_site(t.SITE, root=tmp_path), t.NOW)
+    status = json.loads((run / "run.json").read_text())
+    T = feedview.lan_view(feedview.snapshot(tmp_path / "runs", t.SITE, t.RUN_ID, status, lan=True, sites_root=tmp_path))["totals"]
+    assert tiles(render_main(ctx)).get("Confirmed") == str(T["matches"] - T["likely"])
+
+
+def test_a_row_with_one_fix_field_names_it_and_the_missing_one(tmp_path):
+    """r5c (mutant R4): only the both-missing row reads the one phrase; a row with a release says which part is missing."""
+    from scanengine.report import render_annex
+    annex = text(render_annex(ctx_of(tmp_path, [CONFIRMED], [{**NO_STATUS, "release": "jammy"}])))
+    assert "fixed in jammy version not recorded" in annex and "a version not recorded" not in annex
