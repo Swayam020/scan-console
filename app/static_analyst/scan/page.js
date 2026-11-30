@@ -22,6 +22,12 @@ let calls = [];                          // what each call button of the shown s
 let building = [];                       // the calls of the screen being built; draw() makes them the shown ones
 let shownId = null;                      // the answer id of the shown screen (P3-ANSWER-BIND-25N)
 let page = null;                         // the mounted page: { refresh }
+// Swayam 30 Nov 15:10 ("when I go for another scan it skips the first page"): opening Scan shows the start screen, even when the
+// slot still holds an earlier answer (a finished run, or a proposal left unconfirmed). That answer shows again only after a click
+// on this page; a live scan (running / starting) always shows. The top button's own start goes straight to its answer (fromTop)
+let atEntry = false, fromTop = false;
+const entryStart = (st) => atEntry && st?.phase === 'answered' && ['ran', 'ask', 'choose'].includes(st?.answer?.status)
+  && !(st.answer.status === 'ran' && st.run && st.run.state === 'running');
 let clickRefused = false;                // the last call was refused (a 409, or no 2xx): shown once, never resent
 let refusedLine = '';                    // that refusal's own line from the server ('' = the out-of-date screen's own words)
 // item 9 (pen 28 Nov): a refused click says the server's reason, except the real stale case: a 409 whose line is the stale
@@ -176,6 +182,7 @@ async function onClick(e) {
   if (x) { if (!x.disabled) cancel(); return; }   // off while a call is out or after one was taken (review S-a); send() also refuses a second
   const b = e.target.closest('[data-call]');
   if (!b || b.disabled) return;
+  atEntry = false;
   const fields = calls[Number(b.dataset.call)];
   if (!fields) return;
   const r = await send(fields);
@@ -194,7 +201,8 @@ async function cancel() {
 async function onTopClick() {
   const r = await send({ action: 'start' });
   if (r === null) return;
-  if (location.hash !== '#/scan') location.hash = '#/scan';
+  atEntry = false;
+  if (location.hash !== '#/scan') { fromTop = true; location.hash = '#/scan'; }
   afterCall(r);
 }
 
@@ -378,6 +386,7 @@ function stepOf(st, refused) {
   if (st?.stop_failed === true || domFailed()) return { cur: 0, stop: false };
   if (launchHold(st)) return { cur: 3, stop: false };                    // A1: authorised, the scan's own step
   if (ph !== 'running' && stopHeld()) return { cur: 0, stop: false };     // NIT-3
+  if (entryStart(st)) return { cur: 0, stop: false };
   if (ph === 'running') return { cur: 3, stop: false };
   if (ph === 'starting') return { cur: launched && st?.here === true ? 3 : 1, stop: false };   // A1: an authorised start is step 3, never step 1 again
   if (refused) return { cur: 2, stop: false };
@@ -401,7 +410,7 @@ function screenHTML(st, refused, line = '') {
   // can still read "running", or idle with no stop fields (r2: the gap after the engine exits): never any other screen over it.
   // A stop still under way (or inside that gap) shows its own card, never a start
   if (ph !== 'running' && ph !== 'starting' && stopHeld()) return launchHold(st) ? launchingScreen(false) : stoppingScreen(holdWord());
-  return ph === 'running' ? runCard(st, true) : ph === 'starting' ? (launched && st?.here === true ? launchingScreen(true) : startingScreen(st)) : refused ? staleScreen(line) : ph !== 'answered' ? startScreen()
+  return ph === 'running' ? runCard(st, true) : ph === 'starting' ? (launched && st?.here === true ? launchingScreen(true) : startingScreen(st)) : refused ? staleScreen(line) : ph !== 'answered' || entryStart(st) ? startScreen()
     : !a ? noAnswerScreen(st) : s === 'ask' && a.cover != null ? coverScreen(a) : s === 'ask' ? askScreen(a) : s === 'choose' ? chooseScreen(a)
       : s === 'ran' ? ranScreen(st) : refusedScreen(a);
 }
@@ -633,6 +642,7 @@ function advancedPage(host) {
 export function mount(host, ctx) {
   if (location.hash === '#/scan/advanced') return advancedPage(host);     // T03: the Advanced form, its own page under #/scan
   C = ctx;
+  atEntry = !fromTop; fromTop = false;
   style();
   host.innerHTML = pageHTML();
   const steps = host.querySelector('.sc-steps-host'), body = host.querySelector('.sc-body');
@@ -670,6 +680,7 @@ export function mount(host, ctx) {
   }
   function draw(st) {
     if (st && (st.phase === 'running' || st.run_id || st.answer?.status === 'ran')) ranHere = true;
+    if (LIVE_PH.includes(st?.phase)) atEntry = false;
     const refused = clickRefused && st?.phase !== 'running' && st?.phase !== 'starting';
     const line = refused ? refusedLine : '';
     clickRefused = false;
