@@ -1,0 +1,264 @@
+"""NEXT 168 R0 (ui-3, 30 Nov): the v2 twins of the v1 report pins that changed on feat/ui-tonight after report-v2's base
+(briefs/next168/R0-carry.md rows V, B, P, Z, L, C). Each test renders the v2 main report and annex from the same context the
+v1 pin builds and asserts v1's sentence, copied from templates/report.html, on the page that now holds it. Synthetic only."""
+import re
+from html import unescape
+
+import pytest
+
+import test_report_context as trc
+import test_report_tiers_html as tth
+from scanengine.report import build_context, render_annex, render_main
+from scanengine.report_vulns import ZERO_LABEL, vulns_context
+from scanengine.run import StageState
+from scanengine.site import load_site
+from test_report_appendix_h import _row, _web01
+from test_report_render import site  # noqa: F401  (pytest fixture)
+
+SCOPE_NOTE = "1 of 3 devices is fragile: left alone, port-listed only, never probed for versions, SMB, web, TLS or SSH"
+CAM2 = {**trc.CAMERA, "ips": ["192.0.2.7", "192.0.2.8"]}
+PARTLY = ("On CAM01, 192.0.2.7 is fragile and was left alone (port-listed only); the fragile rule did not hold back its "
+          "other address 192.0.2.8")
+
+
+def _text(fragment: str) -> str:
+    return re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", fragment))).strip()
+
+
+def _sec(page: str, sid: str) -> str:
+    m = re.search(rf'<section[^>]*id="{sid}".*?(?=<section|</body>)', page, re.S)
+    assert m, sid
+    return _text(m.group(0))
+
+
+def _both(ctx) -> str:
+    return _text(render_main(ctx) + render_annex(ctx))
+
+
+def _cve_ctx(tmp_path, site, **over):  # noqa: F811
+    ctx = trc.build_ctx(tmp_path, site, **over)
+    ctx["vulns"] = vulns_context(tth.ROWS, tth.DEVICES, stage=None, ruled_out=[tth.RULED])
+    return ctx
+
+
+# --- V: VULN-ACCURACY-29N -------------------------------------------------------------------------------------------
+def test_v1_v2_z2_the_cve_page_has_the_vuln_accuracy_key_and_possible_line(tmp_path, site):  # noqa: F811
+    p5 = _sec(render_main(_cve_ctx(tmp_path, site)), "cves")
+    assert "banner (not confirmed)" not in p5 and "distro-patched, unverified is a" not in p5
+    assert "Listed apart and never counted here (Appendix H, each with its reason): version banner only , a match" in p5
+    assert "CVSS unknown means the CVE has no CVSS score yet. CVSS 0.0: no impact rated means NVD scored the CVE 0.0" in p5
+    assert "Possible: listed apart and never counted, each with its reason" in p5
+    assert "the advertised upstream version is affected and the distribution has most likely patched it" not in p5
+
+
+# --- B: B9 honesty --------------------------------------------------------------------------------------------------
+def test_b1_b2_b3_the_glance_page_says_what_the_counts_cover(tmp_path, site):  # noqa: F811
+    p2 = _sec(render_main(build_context(trc.plant(tmp_path), site, trc.NOW)), "glance")
+    assert (f"{SCOPE_NOTE}. Findings at a fragile address come only from what discovery, port listing and the SIEM's agent "
+            "list saw.") in p2
+    # B3: v1's point "These counts leave out what was not probed. …" is summary point 4 of this fixture, and p2 prints the
+    # first 3 by design (PLAN §R1 item 6), so p2 holds the fact through the B1 note above; flagged to the pen at R0's hand-off
+    assert "These counts leave out what was not probed." not in p2 or f"These counts leave out what was not probed. {SCOPE_NOTE}" in p2
+
+
+def test_b2_no_siem_no_siem_words(tmp_path):
+    root = tmp_path / "nosiem"
+    trc.make_site(root, name="none-site", siem=trc.NO_SIEM)
+    p2 = _sec(render_main(trc.build_ctx(tmp_path / "r", load_site("none-site", root=root))), "glance")
+    assert "Findings at a fragile address come only from what discovery and port listing saw." in p2
+
+
+def test_b1_none_fragile_no_note_and_all_fragile_never_says_probed(tmp_path, site):  # noqa: F811
+    none_fragile = [{**d, "fragile": False} for d in trc.DEVICES]
+    ctx = _cve_ctx(tmp_path / "n", site, over={"inventory.json": none_fragile})
+    out = _both(ctx)
+    assert "Findings at a fragile address" not in out and "leave out" not in out
+    allf = [{**d, "fragile": True} for d in trc.DEVICES]
+    out = _text(render_main(trc.build_ctx(tmp_path / "all", site, over={"inventory.json": allf})))
+    assert "3 of 3 devices are fragile: left alone, port-listed only" in out and "probed;" not in out
+
+
+def test_b4_the_cve_tiers_say_they_may_leave_out_fragile_cves(tmp_path, site):  # noqa: F811
+    p5 = _sec(render_main(_cve_ctx(tmp_path, site)), "cves")
+    assert "The 1 fragile device was left alone (port-listed only), so these counts may leave out its CVEs." in p5
+
+
+def test_b5_changes_say_newly_seen_open_never_closed(tmp_path, site):  # noqa: F811
+    p7 = _sec(render_main(build_context(trc.plant(tmp_path), site, trc.NOW)), "changes")
+    assert "8000 newly seen open; 80 no longer seen open" in p7
+    assert not re.search(r"\b(closed|opened)\b", p7)
+
+
+def test_b6_b7_the_method_page_words(tmp_path, site):  # noqa: F811
+    gaps = ["nvd is 11 days old", "unconfirmed: virtualisation, os"]
+    m = _sec(render_main(build_context(trc.plant(tmp_path, gaps=gaps), site, trc.NOW)), "method")
+    assert "found to lack" not in m
+    assert "Before the run, a check of the scanning computer reported: nvd is 11 days old; unconfirmed: virtualisation, os." in m
+    import test_report_auto_fragile as raf
+    ctx, _ = raf.build(tmp_path / "a", auto=raf.AUTO, devices=[trc.AGENTED, trc.CAMERA, raf.flagged(trc.WORKSTATION)])
+    m = _sec(render_main(ctx), "method")
+    assert "reached every live host first" not in m
+    assert "So discovery and port listing reached every live host that answered, before any host was judged fragile." in m
+
+
+def test_b8_b9_a_stage_that_reached_no_host_says_so(tmp_path, site):  # noqa: F811
+    stages = {**trc.STAGES, "smb": StageState(state="done", counts={"hosts": 0, "fingerprinted": 0}),
+              "tls": StageState(state="done", counts={"targets": 2, "checked": 0}),
+              "ssh": StageState(state="done", counts={"targets": 1, "checked": 1})}
+    ctx = build_context(trc.plant(tmp_path, stages=stages), site, trc.NOW)
+    main = render_main(ctx)
+    assert re.search(r"<td>smb</td><td>done: no host to check</td>", main)
+    assert re.search(r"<td>tls</td><td>done: no host to check</td>", main)
+    assert re.search(r"<td>ssh</td><td>done</td>", main)
+    annex = _text(render_annex(ctx))
+    assert "no host with 445/tcp open answered the SMB fingerprint" not in annex
+    assert "No host to check: no host reached the SMB step; 1 fragile device was left alone." in annex
+    assert "No host to check: no host reached the TLS step; 1 fragile device was left alone." in annex
+
+
+def test_b9_nothing_found_lines_carry_the_fragile_aside(tmp_path, site):  # noqa: F811
+    ctx = build_context(trc.plant(tmp_path), site, trc.NOW)
+    ctx["findings"], ctx["actions"] = [], []
+    p4 = _sec(render_main(ctx), "findings")
+    assert "Nothing was found: no rule matched anything in this run; 1 fragile device was left alone." in p4
+
+
+# --- P: NEXT 229 / 233 ----------------------------------------------------------------------------------------------
+def test_p1_p2_a_partly_fragile_device_is_named(tmp_path, site):  # noqa: F811
+    ctx = _cve_ctx(tmp_path, site, over={"inventory.json": [trc.AGENTED, CAM2, trc.WORKSTATION]})
+    main = render_main(ctx)
+    p2 = _sec(main, "glance")
+    assert f"{PARTLY}. Findings at a fragile address come only from what discovery, port listing and the SIEM's agent list saw." in p2
+    assert "On 1 device a fragile address was left alone (named in the summary), so these counts may leave out CVEs at that address." in _sec(main, "cves")
+    m = _sec(main, "method")
+    assert ("On CAM01 only its fragile address 192.0.2.7 was left alone (port-listed only); the fragile rule "
+            "did not hold back its other address.") in m
+    smb0 = {**trc.STAGES, "smb": StageState(state="done", counts={"hosts": 0, "fingerprinted": 0})}
+    ctx0 = trc.build_ctx(tmp_path / "s", site, stages=smb0, over={"inventory.json": [trc.AGENTED, CAM2, trc.WORKSTATION]})
+    assert "No host to check: no host reached the SMB step; a fragile address on 1 device was left alone." in _both(ctx0)
+
+
+def test_p4_the_scope_line_never_reads_fragile_nothing(tmp_path, site):  # noqa: F811
+    (site.dir / "scope.fragile").write_text("# Fragile devices: discovery and port listing only.\n", encoding="utf-8")
+    m = _sec(render_main(trc.build_ctx(tmp_path, site)), "method")
+    assert "fragile nothing" not in m and "fragile: none listed by the site" in m
+
+
+def test_p4_beside_the_scanners_own_count_the_pointer(tmp_path, monkeypatch):
+    import test_report_auto_fragile as raf
+    monkeypatch.setitem(trc.SCOPE_FILES, "scope.fragile", "# Fragile devices: none on this site.\n")
+    ctx, _ = raf.build(tmp_path, auto=raf.AUTO, devices=[trc.AGENTED, {**trc.CAMERA, "fragile": False}, raf.flagged(trc.WORKSTATION)])
+    m = _sec(render_main(ctx), "method")
+    assert "fragile nothing" not in m
+    assert "fragile: none listed by the site (the 1 host(s) the scanner judged fragile itself are counted above)." in m
+
+
+# --- Z: NEXT 248 ----------------------------------------------------------------------------------------------------
+def test_z1_the_worst_cve_card_says_cvss_0_0(tmp_path, site):  # noqa: F811
+    zero = _row("192.0.2.20", 80, "CVE-2099-0482", 0.0, kev=True, status="vulnerable", confidence="distro")
+    ctx = trc.build_ctx(tmp_path, site)
+    ctx["vulns"] = vulns_context([zero], [_web01()], stage=None)
+    p5 = _sec(render_main(ctx), "cves")
+    assert f"Worst CVE CVE-2099-0482 {ZERO_LABEL} ·" in p5 and "CVSS 0.0 ·" not in p5
+    none = _row("192.0.2.20", 80, "CVE-2099-0483", None, status="vulnerable", confidence="distro")
+    ctx["vulns"] = vulns_context([none], [_web01()], stage=None)
+    assert "Worst CVE CVE-2099-0483 CVSS unknown ·" in _sec(render_main(ctx), "cves")
+
+
+# --- L: NEXT 263 ----------------------------------------------------------------------------------------------------
+def test_l1_no_banner_count_on_the_main_report():
+    from pathlib import Path
+    src = (Path(__file__).resolve().parents[1] / "scanengine" / "templates" / "report-main.html").read_text()
+    assert "vulns.banner" not in src and "not_confirmed" not in src
+
+
+# --- C: after-demo merges -------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("flag, words", [(False, "the earlier run's version calls failed on them"),
+                                         (True, "the earlier run left its version check out")])
+def test_c2_the_changes_line_says_why_versions_were_not_compared(tmp_path, site, flag, words):  # noqa: F811
+    ctx = build_context(trc.plant(tmp_path), site, trc.NOW)
+    ctx["changes"] = {**ctx["changes"], "versions_unchecked": ["192.0.2.20"], "versions_baseline_left_out": flag}
+    p7 = _sec(render_main(ctx), "changes")
+    assert f"Version changes not checked, because {words}: 192.0.2.20" in p7
+
+
+def test_c1_a_left_out_stage_is_named_on_the_cover_and_a_done_run_is_not(tmp_path, site):  # noqa: F811
+    ctx = build_context(trc.plant(tmp_path), site, trc.NOW)
+    assert "left out" not in _sec(render_main(ctx), "cover")
+    ctx["meta"] = {**ctx["meta"], "left_out_stages": ["web (time budget)"]}
+    assert "Partial run: web (time budget) left out" in _sec(render_main(ctx), "cover")
+
+
+# --- the annex rows (V3, V4, B10, P3, C3) and the cover's date style (C4) ---------------------------------------------
+def test_v3_annex_h_has_the_new_title_and_a_why_apart_cell_per_row(tmp_path, site):  # noqa: F811
+    ctx = _cve_ctx(tmp_path, site)
+    rows = ctx["vulns"]["appendix_unverified"]["rows"]
+    assert rows and all(r.get("reason") for r in rows)
+    annex = render_annex(ctx)
+    h = _sec(annex, "annex-h")
+    assert "Possible CVE matches, listed apart and not counted (with the reason)" in h
+    head = re.search(r'<table class="grid unverified">\s*<thead>(.*?)</thead>', annex, re.S).group(1)
+    assert re.findall(r"<th>([^<]+)</th>", head)[:3] == ["Device", "Port / product", "Why apart"]
+    for r in rows:
+        assert f"<td>{r['reason']}</td>" in annex
+
+
+def test_v4_a_counted_row_with_a_warning_prints_it_beside_its_id_and_one_without_prints_none(tmp_path, site):  # noqa: F811
+    warn = "a client-side flaw: the SSH client programs, not the server"
+    ctx = trc.build_ctx(tmp_path, site)
+    ctx["vulns"] = vulns_context([{**tth.CONF, "warning": warn}, tth.CONF2], tth.DEVICES, stage=None, ruled_out=[])
+    annex = render_annex(ctx)
+    assert re.search(rf'<td class="mono">{tth.CONF["cve"]}<br><span class="quiet">{warn}</span></td>', annex)
+    assert re.search(rf'<td class="mono">{tth.CONF2["cve"]}</td>', annex)
+
+
+def test_b10_the_annex_services_intro_is_the_inside_scan_sentence(tmp_path, site):  # noqa: F811
+    b = _sec(render_annex(build_context(trc.plant(tmp_path), site, trc.NOW)), "annex-b")
+    assert "Open on your own networks as the inside scan saw them. What is open to the internet needs an outside" in b
+
+
+def _no_products(devs):
+    return [{**d, "ports": [{**p, "product": ""} for p in d["ports"]]} for d in devs]
+
+
+@pytest.mark.parametrize("state, reason, want", [
+    (None, None, "Service versions were not checked in this run: this run's profile has no version step (see the methodology)."),
+    ("skipped", "needs ports", "Service versions were not checked in this run: the version step was skipped: needs ports."),
+    ("skipped", None, "Service versions were not checked in this run: the version step was skipped (see the methodology)."),
+    ("partial", None, "Service versions were checked on only some hosts: the step failed on some of the hosts it asked "
+                      "(see the methodology); 1 fragile device was left alone. On those checked, no open port answered "
+                      "with a product name."),
+    ("failed", None, "Service versions were not checked in this run: the version step failed."),
+    ("stopped", None, "Service versions were not checked in this run: the version step did not finish (see the methodology)."),
+    ("done", None, "Nothing was found: no open port answered with a product name, so no version is evidence.")])
+def test_p3_annex_b_says_why_versions_have_no_rows(tmp_path, site, state, reason, want):  # noqa: F811
+    if state is None:
+        st = {k: v for k, v in trc.STAGES.items() if k in ("discover", "ports", "analyse")}
+    else:
+        st = {**trc.STAGES, "versions": StageState(state=state, reason=reason)}
+    b = _sec(render_annex(trc.build_ctx(tmp_path, site, stages=st, over={"inventory.json": _no_products(trc.DEVICES)})), "annex-b")
+    assert want in b
+    if state != "done":
+        assert "Nothing was found" not in b.split("Exposed services")[0]
+
+
+def test_c3_annex_b_names_the_hosts_a_stopped_version_step_finished(tmp_path, site):  # noqa: F811
+    ctx = build_context(trc.plant(tmp_path), site, trc.NOW)
+    assert ctx["appendix_versions"]
+    ctx["versions_step"] = {"state": "stopped", "reason": "stopped by user", "finished": 2, "not_finished": 3}
+    b = _sec(render_annex(ctx), "annex-b")
+    assert "2 hosts finished before the scan stopped (those with a product are listed); 3 were not checked." in b
+    # a torn record (no counts): v1 counts the hosts the table lists, and says nothing of the ones not checked
+    ctx["versions_step"] = {"state": "stopped", "reason": "stopped by user", "finished": None, "not_finished": None}
+    n = len({v["id"] for v in ctx["appendix_versions"]})
+    b = _sec(render_annex(ctx), "annex-b")
+    assert f"{n} host{'' if n == 1 else 's'} finished before the scan stopped (those with a product are listed)." in b
+    assert "not checked" not in b.split("Exposed services")[0]
+    ctx["versions_step"] = {"state": "done", "reason": None, "finished": None, "not_finished": None}
+    assert "finished before the scan stopped" not in _sec(render_annex(ctx), "annex-b")
+
+
+def test_c4_the_cover_prints_every_date_in_one_style(tmp_path, site):  # noqa: F811
+    cover = _sec(render_main(build_context(trc.plant(tmp_path), site, trc.NOW)), "cover")
+    assert re.findall(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} IST", cover)
+    assert not re.search(r"\b\d{1,2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{4}\b", cover)

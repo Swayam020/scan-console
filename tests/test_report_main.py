@@ -207,8 +207,16 @@ def test_a_fragile_device_with_a_finding_reads_that_level_and_why_it_was_left_al
     assert "no result" not in body                         # nowhere on the page: the lede neither (round 2)
 
 
+def _nginx_product_build(data):
+    """R0 carry (VULN-ACCURACY-29N on the base): a banner row is possible and gets no fix, so the fixture's known-exploited
+    nginx match is made the one kind still likely today (vmsa product-build), as the plan parity fixture does."""
+    for r in data["vulns"]:
+        if r["cve"] == "CVE-2026-2002":
+            r.update(source="vmsa", confidence="product-build")
+
+
 def test_each_fix_carries_its_confirmed_likely_and_known_exploited_words(tmp_path):
-    items = {i["key"]: i for i in _full(tmp_path)["plan"]["items"]}
+    items = {i["key"]: i for i in _full(tmp_path, ("vulns.json", _nginx_product_build))["plan"]["items"]}
     old = items["v:OpenSSH 8.9p1 Ubuntu 3ubuntu0.1"]
     assert old["means"] == f'{report_main.LEVEL_MEANS["critical"]} {report_main.SURE_MEANS}'
     kev = items["v:nginx 1.18.0"]
@@ -217,6 +225,12 @@ def test_each_fix_carries_its_confirmed_likely_and_known_exploited_words(tmp_pat
 
 def test_a_full_runs_headline_reach_and_figures(tmp_path):
     ctx = _full(tmp_path)
+    # R0 carry (VULN-ACCURACY-29N): the fixture's two known-exploited matches are banner rows, so possible and never counted
+    assert ctx["plan"]["headline"] == {"lead": "", "hl": "Four fixes from this scan.", "rest": ""}
+    assert ctx["plan"]["reach"]["line"] == "The first 4 fixes reach 4 of 4 devices that need attention"
+    assert [(g["key"], g["value"]) for g in ctx["glance"]] == [("devices", 6), ("open", 4), ("kev", 0), ("internet", None),
+                                                               ("fragile", 1)]
+    ctx = _full(tmp_path / "pb", ("vulns.json", _nginx_product_build))
     assert ctx["plan"]["headline"] == {"lead": "", "hl": "Five fixes from this scan.",
                                        "rest": " One is for a flaw attackers already use."}
     assert ctx["plan"]["reach"]["line"] == "The first 5 fixes reach 4 of 4 devices that need attention"
@@ -284,6 +298,8 @@ REPORT_PHRASE_EXEMPT = (
      "model.js uncheckedWhy's last branch: page 2 only (the pen, 29 Nov); stop_words=False everywhere else"),
     ("area_words.py", '"stopped": "The scan was stopped before this step finished."',
      "the LAN console's PLAIN_REASON (moved unchanged): page 2's area reason, said only for a stopped step"),
+    ("report-annex.html", "Service versions were not checked in this run: the version step did not finish (see the methodology).",
+     "NEXT 230's Appendix B line, moved verbatim (R0 carry): said only when the version step's state is not done"),
 )
 
 

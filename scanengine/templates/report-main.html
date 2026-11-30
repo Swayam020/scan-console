@@ -34,6 +34,9 @@
 {% set no_score = plan.count - (by_level.values() | sum) %}
 {% macro no_score_line() %}{% if no_score %}<p class="note">and {{ no_score }} with no score yet (a known vulnerability not yet given a CVSS score)</p>{% endif %}{% endmacro %}
 {% set glance_by = {} %}{% for g in glance %}{% set _ = glance_by.update({g.key: g}) %}{% endfor %}
+{# B9 (review 462af543 S1), as report.html: the done stages that reached no host, and the fragile aside an empty "nothing" line carries #}
+{% set no_host_stages = method.stages | selectattr("no_host") | map(attribute="name") | list %}
+{% set fragile_aside = ("; " ~ kpis.fragile ~ (" fragile device was" if kpis.fragile == 1 else " fragile devices were") ~ " left alone") if kpis.fragile else "" %}{% if kpis.partly_fragile %}{% set fragile_aside = fragile_aside ~ ("; a fragile address on " if kpis.partly_left == 1 else "; fragile addresses on ") ~ kpis.partly_fragile ~ (" device" if kpis.partly_fragile == 1 else " devices") ~ (" was" if kpis.partly_left == 1 else " were") ~ " left alone" %}{% endif %}
 
 {# ---------------------------------------------------------------- page 1: cover #}
 <section class="page cover" id="cover">
@@ -58,6 +61,10 @@
     stages failed, so what they would have looked at was never looked at, and everything in this
     report is what the rest of the run saw.</p>
 {% endif %}
+  {% if meta.left_out_stages %}
+  <p class="note" id="left-out-run"><b>Partial run: {{ meta.left_out_stages|join(", ") }} left out</b> — these checks
+    were not started, so what they would have looked at was never looked at.</p>
+  {% endif %}
 <div class="stats">
 <div><b>{{ kpis.devices }}</b><span>devices found</span></div>
 <div><b>{{ plan.count }}</b><span>open problems{% if not plan.ran %}, from the scan's rules only{% endif %}</span></div>
@@ -79,6 +86,7 @@
 <div class="grid2" style="margin-top:5mm"><div><h3 style="margin-top:0">The numbers</h3><div class="nums">
 {% for g in glance %}<div class="r" data-figure="{{ g.key }}"><div><b>{{ g.label }}</b><small>{{ g.means }}</small></div><div class="v{% if g.value is none %} word{% endif %}">{{ figure(g) }}</div></div>
 {% endfor %}</div>
+{% if kpis.scope_note %}<p class="quiet">{{ kpis.scope_note }}. Findings at a fragile address come only from what discovery{% if coverage.siem_configured %}, port listing and the SIEM's agent list{% else %} and port listing{% endif %} saw.</p>{% endif %}
 <h3>Open problems by level</h3>{{ parts.sevbar(by_level) }}{{ no_score_line() }}
 <p class="note">Each open problem is one fix: one weak setting, or one piece of software with known vulnerabilities, on the devices it names.</p></div>
 <div><div class="side"><h3 style="margin-top:0">The score</h3><div class="big" style="color:var(--mut);font-size:21pt">Not measured yet</div>
@@ -146,7 +154,7 @@ accepted for a date; an accepted finding is still listed.</p>
 </table>
 {% endfor %}
 {% else %}
-<p class="empty">Nothing was found: no rule matched anything in this run.</p>
+<p class="empty">Nothing was found: no rule matched anything in this run{{ fragile_aside }}.</p>
 {% endif %}
 {% if rule_errors or exception_problems %}
 <div class="note">
@@ -174,7 +182,7 @@ annotated is unknown:</p>
 {% elif vulns.status != "done" %}
 <p class="note">CVEs were not looked up in this run ({{ vulns.status }}): {{ vulns.note }}.</p>
 {% else %}
-<p class="quiet">CVEs matched from the local vulnerability knowledge base against each service's product, version and CPE. Confidence says how: <b>banner (not confirmed)</b> is a match on the version a service announces, which a distro may have patched without changing it; <b>distro</b> is a match on the exact Ubuntu package version; <b>no fix released</b> means the package is affected and its distro has not shipped a fix yet; <b>distro-patched, unverified</b> is a distro-named banner whose package version could not be checked (the distro has most likely patched it): those are listed in Appendix H, not in these tables. <b>CVSS unknown</b> means the CVE has no CVSS score yet.{% if vulns.unverified %} {{ vulns.unverified }} unverified, see Appendix H.{% endif %}</p>
+<p class="quiet">CVEs matched from the local vulnerability knowledge base against each service's product, version and CPE. Confidence says how: <b>distro</b> is a match on the exact Ubuntu package version; <b>no fix released</b> means the package is affected and its distro has not shipped a fix yet. Listed apart and never counted here (Appendix H, each with its reason): <b>version banner only</b>, a match on the version a service announces with no distro build string or package data, which a vendor may have patched without changing it, so it needs a check (a known-exploited one is listed first); <b>distro-patched, unverified</b>, a distro-named banner whose package version could not be checked; <b>client-side</b>, an OpenSSH flaw in the client programs (ssh, scp, sftp, ssh-agent), not in an SSH server; <b>disputed</b>, a CVE NVD marks as disputed by the vendor. <b>CVSS unknown</b> means the CVE has no CVSS score yet. <b>CVSS 0.0: no impact rated</b> means NVD scored the CVE 0.0: it rated no impact on confidentiality, integrity or availability; it is counted under No score.{% if vulns.unverified %} {{ vulns.unverified }} possible, see Appendix H.{% endif %}</p>
 {% if vulns.tiers %}
 {# v1's five tiles, every one a count (review 9c37341d item 12): Checked is the four tiers added; under each, its own
    count by severity (v1's strip, as words). A run whose vulns.json holds no ruled_out key says "not recorded", never 0. #}
@@ -188,7 +196,10 @@ annotated is unknown:</p>
 <div><div class="big mut">{{ vulns.tiers.possible.count }}</div><p class="note"><b>Possible</b></p>{{ bands(vulns.tiers.possible.by_severity) }}</div>
 <div><div class="big mut">{% if vulns.ruled_out_recorded %}{{ vulns.tiers.ruled_out.count }}{% else %}–{% endif %}</div><p class="note"><b>Ruled out</b>{% if not vulns.ruled_out_recorded %}: not recorded (older run){% endif %}</p>{% if vulns.ruled_out_recorded %}{{ bands(vulns.tiers.ruled_out.by_severity) }}{% endif %}</div>
 </div>
-<p class="quiet">Possible: the advertised upstream version is affected and the distribution has most likely patched it; a credentialed check confirms. Ruled out: other scanners report these; the distribution's own security data shows this build is fixed.</p>
+{# B9 / NEXT 229: the fragile lines under the tiles, verbatim #}
+{% if kpis.fragile %}<p class="quiet">The {{ kpis.fragile }} fragile {{ "device was" if kpis.fragile == 1 else "devices were" }} left alone (port-listed only), so these counts may leave out {{ "its" if kpis.fragile == 1 else "their" }} CVEs.</p>{% endif %}
+{% if kpis.partly_fragile %}<p class="quiet">On {{ kpis.partly_fragile }} {{ "more " if kpis.fragile }}{{ "device" if kpis.partly_fragile == 1 else "devices" }} {{ "a fragile address was" if kpis.partly_left == 1 else "fragile addresses were" }} left alone (named in the summary), so these counts may leave out CVEs at {{ "that address" if kpis.partly_left == 1 else "those addresses" }}.</p>{% endif %}
+<p class="quiet">Possible: listed apart and never counted, each with its reason (version banner only, distro-patched unverified, SSH client-side, disputed in NVD); a credentialed check confirms. Ruled out: other scanners report these; the distribution's own security data shows this build is fixed.</p>
 {% endif %}
 {% if vulns.shown %}
 {# v1's three cards, word for word (review 9c37341d item 12) #}
@@ -196,7 +207,7 @@ annotated is unknown:</p>
 <div class="grid3" style="margin-top:5mm">
 <div class="side"><h3 style="margin-top:0">Worst device</h3><p><b>{{ c.worst_device.name }}</b>{% if c.worst_device.name != c.worst_device.id %} (<span class="mono">{{ c.worst_device.id }}</span>){% endif %}</p><p class="note">{{ c.worst_device.count | plural("CVE") }}, summed CVSS {{ c.worst_device.cvss_sum }}</p></div>
 <div class="side"><h3 style="margin-top:0">Most-affected product</h3><p class="mono"><b>{{ c.top_product.product }}</b></p><p class="note">{{ c.top_product.devices | plural("device") }}, {{ c.top_product.cves | plural("CVE") }}</p></div>
-<div class="side"><h3 style="margin-top:0">Worst CVE</h3><p class="mono"><b>{{ c.worst_cve.cve }}</b></p><p class="note">{{ "CVSS %s"|format(c.worst_cve.cvss) if c.worst_cve.cvss is not none else "CVSS unknown" }} · EPSS {{ "%.2f"|format(c.worst_cve.epss) if c.worst_cve.epss is not none else "n/a" }} · {{ "known exploited (KEV)" if c.worst_cve.kev else "not in KEV" }} · {{ c.worst_cve.confidence | join("; ") }}</p></div>
+<div class="side"><h3 style="margin-top:0">Worst CVE</h3><p class="mono"><b>{{ c.worst_cve.cve }}</b></p><p class="note">{{ c.worst_cve.cvss_text }} · EPSS {{ "%.2f"|format(c.worst_cve.epss) if c.worst_cve.epss is not none else "n/a" }} · {{ "known exploited (KEV)" if c.worst_cve.kev else "not in KEV" }} · {{ c.worst_cve.confidence | join("; ") }}</p></div>
 </div>
 <h2>{% if vulns.by_cve.rows | selectattr("kev") | list %}Start with the ones attackers already use{% else %}The worst matches{% endif %}</h2>
 <table><thead><tr><th>CVE</th><th>Product</th><th>CVSS</th><th>Known exploited</th><th class="num">Devices</th><th>Confidence</th></tr></thead><tbody>
@@ -245,9 +256,9 @@ annotated is unknown:</p>
 <ul>
 <li>New devices: {{ changes.new | join(", ") if changes.new else "none" }}</li>
 <li>Devices no longer seen: {{ changes.gone | join(", ") if changes.gone else "none" }}</li>
-{% for c in changes.changes %}<li>{{ c.device }}: {{ c.opened | join(", ") if c.opened else "no port" }} opened, {{ c.closed | join(", ") if c.closed else "no port" }} closed{% for v in c.versions %}; {{ v }}{% endfor %}</li>
+{% for c in changes.changes %}<li>{{ c.device }}: {% set parts = [] %}{% if c.opened %}{% set _ = parts.append((c.opened | join(", ")) ~ " newly seen open") %}{% endif %}{% if c.closed %}{% set _ = parts.append((c.closed | join(", ")) ~ " no longer seen open") %}{% endif %}{{ parts | join("; ") if parts else "no port change" }}{% for v in c.versions %}; {{ v }}{% endfor %}</li>
 {% endfor %}
-{% if changes.versions_unchecked %}<li>Version changes not checked, because the earlier run's version calls failed on them: {{ changes.versions_unchecked | join(", ") }}</li>{% endif %}
+{% if changes.versions_unchecked %}<li>Version changes not checked, because {% if changes.versions_baseline_left_out %}the earlier run left its version check out{% else %}the earlier run's version calls failed on them{% endif %}: {{ changes.versions_unchecked | join(", ") }}</li>{% endif %}
 {% if changes.agents %}<li>Agent coverage: {{ changes.agents.before }} agented before, {{ changes.agents.after }} now</li>{% endif %}
 </ul>
 {% else %}
@@ -316,7 +327,8 @@ annotated is unknown:</p>
     report is what the rest of the run saw.</p>
 {% endif %}
 {% if method.site_scope %}
-<p class="quiet">Scope, exactly as the site folder holds it: allow {{ method.site_scope.allow | join(", ") }}; deny {{ method.site_scope.deny | join(", ") or "nothing" }}; fragile {{ method.site_scope.fragile | join(", ") or "nothing" }}. Deny beats allow, and anything outside allow was never sent a packet.</p>
+{% set af = method.auto_fragile %}
+<p class="quiet">Scope, exactly as the site folder holds it: allow {{ method.site_scope.allow | join(", ") }}; deny {{ method.site_scope.deny | join(", ") or "nothing" }}; fragile{% if method.site_scope.fragile %} {{ method.site_scope.fragile | join(", ") }}{% else %}: none listed by the site{% if af and af.n_auto %} (the {{ af.n_auto }} host(s) the scanner judged fragile itself are counted above{% if kpis.partly %}; a device with only some fragile addresses is named there{% endif %}){% elif af and kpis.partly %} (a device with only some fragile addresses is named above){% endif %}{% endif %}. Deny beats allow, and anything outside allow was never sent a packet.</p>
 {% else %}
 <p class="quiet">This run recorded no site, so the site's allow, deny and fragile files are not available here; only the range run.json names was scanned.</p>
 {% endif %}
@@ -331,7 +343,7 @@ rather than left out.</p>
 <table>
 <thead><tr><th>Stage</th><th>State</th><th>What it recorded</th><th>Reason</th></tr></thead>
 <tbody>
-{% for st in method.stages %}<tr><td>{{ st.name }}</td><td>{{ st.state }}</td><td>{{ counts_cell(st.counts) }}</td><td>{{ st.reason or "—" }}</td></tr>
+{% for st in method.stages %}<tr><td>{{ st.name }}</td><td>{{ st.state }}{% if st.no_host %}: no host to check{% endif %}</td><td>{{ counts_cell(st.counts) }}</td><td>{{ st.reason or "—" }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if method.stage_times %}
@@ -375,16 +387,19 @@ time it took; a stage that took more than twice its estimate is flagged.</p>
 {% if method.speed %}<p>Scan speed: {{ method.speed }}.</p>
 {% endif %}
 {% set af = method.auto_fragile %}
+{# NEXT 229 (review 09d61ba3 MUST-1): a device with a fragile and a normal address is not in the counts above it #}
+{% set partly_p %}{% for p in kpis.partly %}<p>On {{ p.name }} only its fragile {{ "address" if p.left | length == 1 else "addresses" }} {{ p.left | join(", ") }} {{ "was" if p.left | length == 1 else "were" }} left alone (port-listed only); the fragile rule did not hold back its other {{ "address" if p.rest | length == 1 else "addresses" }}.</p>
+{% endfor %}{% endset %}
 {% if af is none %}
 <p>{{ method.fragile_devices }} host(s) on the site's fragile list were discovered and port-listed
 only, never probed for versions, SMB, web, TLS or SSH.</p>
-{% else %}
+{{ partly_p }}{% else %}
 <p>{{ af.n_site }} host(s) on the site's fragile list and {{ af.n_auto }} host(s) the scanner judged
 fragile were discovered and port-listed only, never probed for versions, SMB, web, TLS or SSH. The
 scanner judges a host after port listing, from its open ports, its ping reply and, on the local
-network, its network card's maker. So discovery and port listing reached every live host first.
+network, its network card's maker. So discovery and port listing reached every live host that answered, before any host was judged fragile.
 {{ af.rate or "" }}</p>
-<p>This doesn't protect a device that can't take a port scan: put it on the site's fragile list
+{{ partly_p }}<p>This doesn't protect a device that can't take a port scan: put it on the site's fragile list
 first. {{ af.gaps }}{% if af.ping %} {{ af.ping }}{% endif %}</p>
 {% for line in af.fallback %}<p>{{ line }}</p>
 {% endfor %}
