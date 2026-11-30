@@ -374,12 +374,13 @@ class FileMemo:
             return value
 
     def role_hints(self, run_dir: Path, key, devices: list, compute, *, frozen: bool) -> list[dict]:
-        """NEXT 275 (spec §3, R-1, R-2): a live run's role_hint events. Frozen (a Stop out or unconfirmed): the last pre-freeze
-        events, filtered to the ids of `devices` (the current build), and nothing computed; none held: none (fails closed).
-        Else the events for (`key`, `devices`), `compute()` run only when either changed (the build compared by content, so a
-        run.json progress save that rebuilds the same devices costs one compare); a compute that raises gives the held ones (no
+        """NEXT 275 (spec §3, R-1, R-2): a live run's role_hint events. `devices` is the current build as the pass reads it (each
+        device stripped to the done stages, _role_hint_events; ids and fragile flags kept). Frozen (a Stop out or unconfirmed):
+        the last pre-freeze events, filtered to the ids of `devices`, and nothing computed; none held: none (fails closed).
+        Else the events for (`key`, `devices`), `compute()` run only when either changed (compared by content, so a run.json
+        progress save, or findings of a stage not done yet, cost one compare); a compute that raises gives the held ones (no
         new hint, never a feed failure). One entry per run, overwritten (popped and reinserted, so the live run survives
-        eviction), evicted at live_entries; it holds the build it was made from (the memo's own, not a copy)."""
+        eviction), evicted at live_entries; it holds the views it was made from."""
         run_dir = Path(run_dir)
         ids = {d["id"] for d in devices}
         with self._lock:
@@ -770,6 +771,16 @@ def _role_hint_events(memo: FileMemo, run_dir: Path, status: dict, stages: dict,
             role_rules = None                                  # no T3; the T2 hint stays
         return table, role_rules
 
+    done = frozenset(ready)
+
+    def view(d):
+        """The device as the pass reads it: timeline's every step strips to a prefix of `ready`, the same as stripping this view
+        to it, so equal views give equal hints (r3, review 4dd79ada SHOULD-1). One that will not strip is compared whole."""
+        try:
+            return likely_roles.strip(d, done)
+        except Exception:
+            return d
+
     def compute():
         table, role_rules = memo.role_tables((own, stats), load)
         steps = likely_roles.timeline(devices, ready=ready, fragile_judged=judged, rules=table, role_rules=role_rules,
@@ -777,7 +788,7 @@ def _role_hint_events(memo: FileMemo, run_dir: Path, status: dict, stages: dict,
         return [{"t": at(stage), "type": "update", "id": d["id"], "what": "role_hint", "port": None,
                  "patch": {"role_likely": hint}} for d in devices for stage, hint in steps.get(d["id"], [])]
 
-    return memo.role_hints(run_dir, key, devices, compute, frozen=frozen)
+    return memo.role_hints(run_dir, key, [view(d) for d in devices], compute, frozen=frozen)
 
 
 def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,

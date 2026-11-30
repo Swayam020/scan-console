@@ -857,3 +857,94 @@ def test_nit4_a_skipped_smb_stage_is_in_the_run_so_windows_waits_for_the_record(
 def test_nit1_the_server_word_folds_like_js():
     assert likely_roles.hint_class_word("windows", "\u017fERVER 2019") == "Endpoint"
     assert likely_roles.hint_class_word("windows", "Windows Server 2022") == "Server"
+
+
+# == r3 (review 4dd79ada SHOULD-1, pen ruling (b) 30 Nov): the memo compares each device's stripped view ===========================
+
+def _varied(n=512, seed=275):
+    """Devices of every kind the rules read (ports, products, names, smb, wazuh, web, ssh, fragile), seeded: the realistic
+    cost of the pass, which RED 12's bare devices understate (review 4dd79ada SHOULD-1)."""
+    import random
+    rnd = random.Random(seed)
+    vendors = ["", "Intel Corporate", "Apple, Inc.", "Juniper Networks", "Hangzhou Hikvision Digital Technology Co.,Ltd.",
+               "Cisco Systems", "HP", "Fortinet", "Ubiquiti", "Synology"]
+    ports = [22, 23, 80, 443, 135, 139, 445, 3389, 88, 389, 636, 53, 161, 9100, 554, 62078, 5000, 8080, 25, 1433, 3306]
+    prods = ["", "OpenSSH", "Microsoft Windows RPC", "Apache httpd", "nginx", "Microsoft IIS httpd", "Samba smbd", "Postfix smtpd"]
+    oses = [None, "Windows 10 Pro", "Windows Server 2019 Standard", "Windows 11", "Unix"]
+    out = []
+    for i in range(n):
+        ip = f"{('192.0.2', '198.51.100')[i // 256]}.{i % 256}"
+        d = dev(ip, rnd.choice(vendors), [f"00:1b:21:00:{i // 256:02x}:{i % 256:02x}"] if rnd.random() < .8 else [],
+                fragile=rnd.random() < .2)
+        d["ports"] = [{"port": p, "proto": "tcp", "service": rnd.choice(["", "http", "ssh", "msrpc", "ldap"]),
+                       "product": rnd.choice(prods), "version": "", "cpes": []} for p in rnd.sample(ports, rnd.randint(0, 5))]
+        d["names"] = {"netbios": rnd.choice([None, "DC01", "WS-7"]), "rdp": rnd.choice([None, "HOST"]),
+                      "tls": rnd.choice([[], ["mail.example.com"]])}
+        d["smb"] = rnd.choice([None, {"os": rnd.choice(oses), "domain": "corp", "dc": rnd.random() < .3}])
+        d["wazuh"] = rnd.choice([None, {"os": rnd.choice(oses)}])
+        d["web"] = rnd.choice([[], ["tech-detect"]])
+        d["ssh"] = rnd.choice([[], [{"x": 1}]])
+        out.append(d)
+    return out
+
+
+def test_red12_varied_devices_the_feeds_pass_has_a_measured_cap(monkeypatch):
+    """The feed's pass over 512 varied devices, every tier stage done (review 4dd79ada SHOULD-1, pen ruling (b) 30 Nov).
+    Measured on the VM, 30 Nov: ~101 ms thread CPU quiet (load ~2), ~290 ms under the suite's xdist; 8899 rule matches
+    (2899 likely-table, 6000 rules.yml roles). Time on a shared VM is not steady (a fixed reference loop read 46-127 ms
+    quiet), so the cap is on the work: at most 10000 matches (~1.12x measured), plus a loose 0.5 s CPU guard. The count catches
+    an algorithmic loss (the unchanged-stage skip, a re-scan per stage), not constant factors: r1 without the hit reuse made 9292
+    matches; the vendor patterns compiled once only show in time, which the CPU guard bounds loosely. The pass runs
+    only when a stage finishes or a done stage's data changes (r3: the memo compares stripped views), never for a stage still
+    streaming its findings (test_r3_findings_of_a_stage_not_done_yet_do_not_rerun_the_pass)."""
+    devs = _varied()
+    table, roles = tables()
+    n = [0]
+    lm, rm = likely_roles.matches, rules.matches
+    monkeypatch.setattr(likely_roles, "matches", lambda *a: n.__setitem__(0, n[0] + 1) or lm(*a))
+    monkeypatch.setattr(rules, "matches", lambda *a, **k: n.__setitem__(0, n[0] + 1) or rm(*a, **k))
+    likely_roles.timeline(devs, ready=STD[:-2], fragile_judged=True, rules=table, role_rules=roles)
+    assert n[0] <= 10000, n[0]
+    monkeypatch.setattr(likely_roles, "matches", lm)
+    monkeypatch.setattr(rules, "matches", rm)
+    best = min(_timed(devs, table, roles) for _ in range(5))
+    assert best < 0.5, best
+
+
+def test_r3_findings_of_a_stage_not_done_yet_do_not_rerun_the_pass(tmp_path, monkeypatch):
+    calls = []
+    real = likely_roles.timeline
+    monkeypatch.setattr(likely_roles, "timeline", lambda *a, **k: calls.append(1) or real(*a, **k))
+    run_dir = plant(tmp_path, upto("web"))                                        # web running
+    memo = FileMemo()
+    first = snap(tmp_path, run_dir, memo=memo)
+    for n in range(1, 4):                                                         # nuclei streams in: the build changes
+        (run_dir / "nuclei.jsonl").write_text("".join(json.dumps(
+            {"template-id": f"tech-{k}", "info": {"severity": "info", "name": "t"}, "host": "http://192.0.2.21:80",
+             "ip": "192.0.2.21", "port": "80"}) + "\n" for k in range(n)))
+        assert hints(snap(tmp_path, run_dir, memo=memo)) == hints(first)
+    assert len(calls) == 1
+    plant(tmp_path, upto("tls"))                                                  # web done: its data now counts
+    snap(tmp_path, run_dir, memo=memo)
+    assert len(calls) == 2
+
+
+def test_r3_a_device_whose_view_cannot_be_stripped_is_compared_whole_never_a_feed_failure(tmp_path, monkeypatch):
+    run_dir = plant(tmp_path, upto("smb"))
+    real = likely_roles.strip
+    monkeypatch.setattr(likely_roles, "strip", lambda d, done: (_ for _ in ()).throw(ValueError("odd")) if d["id"] == "192.0.2.26"
+                        else real(d, done))
+    s = snap(tmp_path, run_dir, memo=FileMemo())
+    assert s is not None and hints(s)
+
+
+def test_r3_the_view_compare_equals_the_whole_compare_on_the_hints():
+    """The pass's output depends on a device only through strip(d, ready): stripping to a prefix of the done stages is the same as
+    stripping the stripped view to it, so a memo hit on equal views gives the hints a recompute would."""
+    devs = _varied(120, seed=7)
+    table, roles = tables()
+    for k in range(2, len(STD) - 1):
+        ready = STD[:k]
+        views = [likely_roles.strip(d, frozenset(ready)) for d in devs]
+        assert likely_roles.timeline(views, ready=ready, fragile_judged=True, rules=table, role_rules=roles) == \
+            likely_roles.timeline(devs, ready=ready, fragile_judged=True, rules=table, role_rules=roles)
