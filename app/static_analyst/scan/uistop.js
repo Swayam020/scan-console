@@ -92,6 +92,15 @@ export function mount(before, { site, runId, token, live }) {
     other.hidden = !outside;
     manual.hidden = !(outside && manualOpen);
     other.setAttribute('aria-expanded', String(outside && manualOpen));
+    // NEXT 305b (pen on review c5438d27 N4): an open confirm closes by itself once this run is no longer stoppable here (its slot
+    // gone, not stoppable, or a stop already out) and this page has no POST out, so "NOT STOPPED YET" never sits beside a finished
+    // run. Nothing is sent. Focus moves only if it was in the confirm: to the page, as K3 does when "Stop scan" is gone.
+    const stoppableHere = Boolean(own && own.stoppable === true && own.stopping !== true && own.stop_failed !== true);
+    if (confirming && !pending && !stoppableHere) {
+      const inside = confirm.contains(document.activeElement);
+      confirming = false; confirm.hidden = true;
+      if (inside) document.getElementById('main')?.focus({ preventScroll: true });
+    }
     if (answered || confirming) return;
     if (pending) { show(own && own.stop_phase === 'finishing_report' ? 'finishing' : 'stopping'); return; }
     if (!own) { show(slotFailed ? 'failed' : slotStopping ? 'stopping' : null); return; }

@@ -764,6 +764,8 @@ body[data-surface="paper"] .page .nv-s.plan { border-color: var(--rule-strong); 
 .top .status.live .status-row:has(> .unsent:not([hidden])) > #status-pct { grid-column: 1; grid-row: 2; }
 .top .status.live .status-row > span.unsent:not([hidden]) { grid-column: 2; grid-row: 1 / 3; align-self: center; line-height: 16px; overflow: visible; }
 @media (min-width: 861px) { .top .status.live:has(.unsent:not([hidden])) { flex-basis: 340px; max-width: 360px; } }
+/* NEXT 305b (review c5438d27 N3): at 860 px and below the live status (max-width 250) takes the whole row while the band shows */
+@media (max-width: 860px) { .top .status.live:has(.unsent:not([hidden])) { max-width: none; flex-basis: 100%; } }
 /* demo walk item 10: the step's estimate never fits the live band's line: only "step k of n" shows, whole; the estimate is its tooltip */
 .top .status.live #status-pct .st-x { display: none; }
 .top .ui-stop { flex: none; }
