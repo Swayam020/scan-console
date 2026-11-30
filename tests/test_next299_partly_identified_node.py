@@ -170,3 +170,35 @@ def test_the_devices_list_groups_the_guesses_under_partially_identified_with_pla
     assert out["pers"] == ["192.0.2.3", "192.0.2.4"] and out["unk"] == ["192.0.2.2"]
     assert out["roles"][1:] == ["Not identified yet", "Personal device", "Personal device", "Network gear"]   # a row: the singular plain name
     assert all("Likely" not in r and "?" not in r for r in out["roles"])
+
+
+ROLE_CELL = r"""
+globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };
+const M = await import(@@MODEL@@), D = await import(@@DEVICES@@);
+const ui = { esc: (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'), roleLabel: M.roleLabel };
+const row = (cls, v) => { const r = { v: { ip: '192.0.2.9', ...v }, cls }; r.g = D.guessOfRow(r, M); return D.roleCell(r, M, ui); };
+console.log(JSON.stringify({
+  guess: row('unknown', { role: 'unknown', role_label: 'Likely Personal device', role_likely: { label: 'Personal device (phone or laptop with a private Wi-Fi address) or a virtual machine' } }),
+  none: row('unknown', { role: 'unknown', role_label: 'Not identified yet' }),
+  server: row('server', { role: 'linux', role_label: 'Linux server' }),
+  knownWithStale: row('server', { role: 'linux', role_label: 'Linux server', role_likely: { label: 'Apple device' } }),
+}));
+"""
+
+
+@sts.needs_node
+def test_r2_a_guessed_row_in_the_table_is_marked_the_maps_way_and_a_confirmed_row_never_is():
+    """Pen r2 (1 Dec): the table's type cell of a guess reads the plain name, but marked: class dv-guess (a dashed underline),
+    the caption as its title, " (a guess)" for screen readers only; no "Likely", no "?". A confirmed (or unguessed) row has none."""
+    out = _node("(async () => {" + ROLE_CELL.replace("@@MODEL@@", json.dumps(MODEL.as_uri())).replace("@@DEVICES@@", json.dumps(DEVICES.as_uri())) + "})();")
+    g = out["guess"]
+    assert g == f'<span class="dv-role dv-guess" title="{CAPTION}">Personal device<span class="dv-vh"> (a guess)</span></span>'
+    assert "Likely" not in g and "?" not in g
+    for k in ("none", "server", "knownWithStale"):
+        assert "dv-guess" not in out[k] and "a guess" not in out[k], k
+    assert out["server"] == '<span class="dv-role">Linux server</span>' and out["none"] == '<span class="dv-role">Not identified yet</span>'
+    js = DEVICES.read_text()
+    assert "${roleCell(r, model, ui)}" in js and "<span class=\"dv-role\">${esc(" not in js     # the table's one way to the cell
+    css = (UI / "pages" / "devices.css").read_text()
+    assert ".pg-devices .dv-role.dv-guess { border-bottom: 1px dashed var(--" in css
+    assert ".pg-devices .dv-vh { position: absolute; width: 1px; height: 1px;" in css
