@@ -444,7 +444,12 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .ui-stop-pop.loud .row { align-items: center; gap: var(--s3); }
 .ui-stop-pop.loud .stop-yes { text-transform: uppercase; font-weight: 800; letter-spacing: .04em; font-size: 1rem; padding: 10px 20px; }
 /* the top bar while the confirm is open (frame.js paintUnsent): beside the status, never in place of it */
-.status-row .unsent { text-transform: uppercase; font-weight: 800; font-size: var(--fs-xs); letter-spacing: .04em; color: #fff; background: var(--bad); border-radius: 4px; padding: 1px 6px; white-space: nowrap; }
+.status-row .unsent { flex: none; align-self: center; text-transform: uppercase; font-weight: 800; font-size: 10px; line-height: 16px; letter-spacing: .04em; color: #fff; background: var(--bad); border-radius: 4px; padding: 0 5px; white-space: nowrap; }
+/* the top bar's status is ~220px (.top .status): while the band shows, the status box widens (the nav scrolls first) and the status
+   text stays on one line (ellipsis only if still too long): beside it, never in place of it */
+.top .status:has(.unsent:not([hidden])) { flex-basis: 380px; max-width: 400px; }
+.status-row:has(.unsent:not([hidden])) { min-width: 0; }                  /* a grid item: without it the nowrap text would push the row out of the box */
+.status-row:has(.unsent:not([hidden])) b { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .status-row .unsent[hidden] { display: none; }
 .btn.danger:hover { filter: brightness(1.08); }
 @media (max-width: 860px) { .ui-stop-pop { left: var(--s3); right: var(--s3); top: auto; bottom: var(--s3); max-width: none; } }
