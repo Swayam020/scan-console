@@ -337,7 +337,10 @@ class Guard:
             if missing:
                 raise Refused(f"no hypervisor plan: built-in signature(s) {', '.join(missing)} not loaded")
             try:
-                devices = autofragile.judged_devices(self.ctx.run_dir, oui_table, scope, ruleset)
+                # FIX 1 (hv5e rebase §3): the same extra-call ports the pipeline's classify strips, from this guard's own
+                # sources and tool map (naabu found and not rejected: tools.paths, as the stages' `usable`)
+                only = autofragile.extra_ports(src.profile, src.ports_extra, ruleset, "naabu" in self.tool_paths)
+                devices = autofragile.judged_devices(self.ctx.run_dir, oui_table, scope, ruleset, extra_only=only)
                 table = confirmed_only(json.loads((self.ctx.run_dir / "ports.json").read_text()))
                 if not isinstance(table, dict):
                     raise ValueError("ports.json is not a mapping")
@@ -842,10 +845,14 @@ class Guard:
 @dataclass(frozen=True)
 class HvSources:
     """What `Guard.hv_plan` loads, exactly as the pipeline's hand-off does: the product rules.yml, the site's rules.yml on
-    top (or None), and the IEEE vendor table's file (scanengine.oui.DEFAULT_OUI for a scan)."""
+    top (or None), and the IEEE vendor table's file (scanengine.oui.DEFAULT_OUI for a scan). FIX 1 (hv5e rebase §3): the
+    run's profile and the site's extra ports, the values the stages get, so the plan strips exactly the ports the
+    pipeline's classify strips (autofragile.extra_ports). Both required: a default would judge on the listing alone."""
     rules: Path
     site_rules: Path | None
     oui: Path
+    profile: dict
+    ports_extra: tuple
 
 
 class _HvStopped(Refused):

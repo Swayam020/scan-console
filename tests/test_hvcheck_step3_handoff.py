@@ -31,6 +31,9 @@ from scanengine.run import RunState, StageState
 from test_autofragile import CONFIG_RULES, OUI, mac, write_run
 
 ROOT = Path(__file__).resolve().parents[1]
+# hv5e rebase §3: the run's profile the guard strips by (FIX 1); the stages these tests run use standard
+STANDARD = __import__("scanengine.engagement", fromlist=["load_profiles"]).load_profiles(
+    __import__("pathlib").Path(__file__).resolve().parents[1] / "config" / "profiles.yml")["standard"]
 ESXI, PVE, CAM, GEN = "192.0.2.10", "192.0.2.11", "192.0.2.12", "192.0.2.30"
 TWO_A, TWO_B = "192.0.2.40", "192.0.2.41"               # one ESXi device, two addresses
 HOSTS = [{"ip": ESXI, "family": "unix-like"}, {"ip": PVE, "family": "unix-like"}, {"ip": CAM, "family": "unix-like"},
@@ -53,7 +56,7 @@ def oui_csv(tmp_path):
 
 
 def sources(tmp_path, site_rules=None):
-    return HvSources(rules=CONFIG_RULES, site_rules=site_rules, oui=oui_csv(tmp_path))
+    return HvSources(rules=CONFIG_RULES, site_rules=site_rules, oui=oui_csv(tmp_path), profile=STANDARD, ports_extra=())
 
 
 def run_folder(tmp_path, hosts=HOSTS, ports=PORTS):
@@ -415,7 +418,7 @@ def run_hv(tmp_path, monkeypatch, answer):
     monkeypatch.setattr(guard_mod.hvwire, "exchange", exchange)
     net, state, lines = run_small(tmp_path, monkeypatch, net=hv_network(),
                                   hv_sources=HvSources(rules=ROOT / "config" / "rules.yml", site_rules=None,
-                                                       oui=tmp_path / "no-oui.csv"))
+                                                       oui=tmp_path / "no-oui.csv", profile=STANDARD, ports_extra=()))
     widen = next(i for i, x in enumerate(lines) if x.get("result") == "WIDENED")
     deep = [x for x in lines[widen:] if x.get("result") == "ALLOWED" and HV in (x.get("targets") or [])]
     return state, lines, wire, deep
@@ -450,7 +453,7 @@ def test_end_to_end_no_answer_keeps_it_fragile(tmp_path, monkeypatch):
 def test_the_cli_gives_the_guard_the_rules_and_table_it_gives_the_pipeline():
     src = (ROOT / "scanengine" / "cli.py").read_text()
     assert 'hv_sources=(HvSources(rules=CONFIG / "rules.yml", site_rules=site.rules_file(),' in src
-    assert "oui=oui.DEFAULT_OUI) if site.hypervisor_read else None)" in src     # review 7d987276 M1: off by default
+    assert "ports_extra=site.ports_extra()) if site.hypervisor_read else None)" in src   # review 7d987276 M1: off by default
     assert "config_dir=CONFIG," in src and "site_rules=site.rules_file(), tools=infos," in src   # what _classified loads
     assert "state = run_pipeline(state, ctx, _oui_table())" in src                            # the default table
     assert inspect.signature(__import__("scanengine.oui", fromlist=["load_oui"]).load_oui).parameters["path"].default \

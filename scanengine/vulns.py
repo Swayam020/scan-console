@@ -214,6 +214,15 @@ def merge_vmsa(findings: list, ruled_out: list, rows: list) -> tuple[list, int]:
     return sorted([*kept, *added], key=_sort_key), len(added)
 
 
+def without_vmsa_ports(not_exact: list[dict], findings: list) -> list[dict]:
+    """S1 (the pen's ruling, 30 Nov; hv5e rebase §6): the version_not_exact rows less every (device, port) on tcp that
+    carries a vmsa row in the merged findings. A vmsa row is matched from the build the hypervisor read gave, never from
+    nmap's version field, so "not matched" beside it would be false (FIX 2 MUST-1's principle). vmsa rows sit on
+    vmsa.ESXI_PORT, a tcp port, and carry no proto; a not-exact row with no proto (before NEXT 274b) is read as tcp."""
+    held = {(f.device, f.port) for f in findings if f.source == "vmsa"}
+    return [r for r in not_exact if not ((r.get("device"), r.get("port")) in held and r.get("proto", "tcp") == "tcp")]
+
+
 def _vmsa_likely(findings: list) -> int:
     """How many vmsa rows in the merged findings are likely (step 5e: confidence product-build)."""
     return sum(1 for f in findings if f.source == "vmsa" and f.confidence == "product-build")
@@ -282,7 +291,7 @@ def _lookup(run_dir: Path, devices: list[dict], store_path: Path | None) -> Vuln
     finally:
         if store is not None:
             store.close()
-    not_exact = version_not_exact(devices)
+    not_exact = without_vmsa_ports(version_not_exact(devices), findings)
     _write(Path(run_dir) / VULNS_JSON, findings, ruled_out, kb, not_exact)
     # NEXT 70 (a): the stage's counts are the headline's own (`vuln_totals`, the one count the
     # report, the console and the feed read), so report §7 and the console's stage table never

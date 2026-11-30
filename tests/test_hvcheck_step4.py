@@ -21,6 +21,9 @@ from scanengine.guard import Guard, HvSources
 from scanengine.run import RUN_SCHEMA, RunState, StageState
 from scanengine.stages import StageResult
 from test_autofragile import CONFIG_RULES, OUI, write_run
+# hv5e rebase §3: the run's profile the guard strips by (FIX 1); the stages these tests run use standard
+STANDARD = __import__("scanengine.engagement", fromlist=["load_profiles"]).load_profiles(
+    __import__("pathlib").Path(__file__).resolve().parents[1] / "config" / "profiles.yml")["standard"]
 from test_hvcheck_step3_handoff import (CLEARED, CONFIRMED, ESXI, GEN, HOSTS, KEPT, PLAN, PORTS, PVE, ROOT, TWO_A, TWO_B,
                                         HvGuard, dev, hand_off, oui_csv, run_folder, runs)
 
@@ -232,7 +235,8 @@ def test_a_ruleset_without_a_built_in_hypervisor_signature_plans_nothing(tmp_pat
     rules.write_text(text.replace(cut, ""))
     run = run_folder(tmp_path)
     g = Guard(Ctx(make_scope(["192.0.2.0/24"]), run, tmp_path / "tpl"), tmp_path / "audit.jsonl", {},
-              hv_sources=HvSources(rules=rules, site_rules=None, oui=oui_csv(tmp_path)))
+              hv_sources=HvSources(rules=rules, site_rules=None, oui=oui_csv(tmp_path),
+                                   profile=STANDARD, ports_extra=()))
     g.hold_handoff()
     with pytest.raises(Refused, match="hypervisor-proxmox not loaded"):
         g.hv_plan()

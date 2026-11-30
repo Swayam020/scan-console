@@ -20,6 +20,22 @@ from ipaddress import AddressValueError, IPv4Address
 HYPERVISOR_SIGNATURES = {"hypervisor-esxi-auth": "vmware", "hypervisor-esxi-slp": "vmware",
                          "hypervisor-vcenter": "vmware", "hypervisor-proxmox": "proxmox"}
 KIND_PORT = {"vmware": 443, "proxmox": 8006}
+
+
+def signature_record(ruleset) -> dict:
+    """NEXT 168 R4 Q4: the built-in hypervisor signatures of `ruleset` as run.json records them, {id: a copy of its
+    `when`}, in HYPERVISOR_SIGNATURES order (site rules cannot add one: guard.hv_plan checks the built-in list)."""
+    by_id = {s.id: s for s in ruleset.fragile if s.builtin}
+    return {i: json_copy(by_id[i].when) for i in HYPERVISOR_SIGNATURES if i in by_id}
+
+
+def json_copy(value):
+    """A plain copy of a signature's `when` (dicts and lists), so the record never shares the ruleset's objects."""
+    if isinstance(value, dict):
+        return {k: json_copy(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_copy(v) for v in value]
+    return value
 USER_AGENT = "SecureWatchScan-hvread/1"
 # nmap's scripts/vmware-version.nse `req=`, byte for byte: the request -sV already sends to every non-fragile web port
 SDK_BODY = (b'<soap:Envelope xmlns:xsd="http://www.w3.org/2001/XMLSchema" '

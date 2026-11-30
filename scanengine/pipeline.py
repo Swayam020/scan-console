@@ -338,7 +338,14 @@ def _apply_recorded(state: RunState, ctx: StageContext) -> str | None:
 
 
 def _classified(ctx: StageContext, oui_table: dict) -> tuple[dict, str | None]:
-    """(the classifier's {ip: {signature, why}}, None), or, when loading the ruleset (as
+    """_classified_with without the ruleset."""
+    found, why, _ = _classified_with(ctx, oui_table)
+    return found, why
+
+
+def _classified_with(ctx: StageContext, oui_table: dict) -> tuple[dict, str | None, object]:
+    """(..., the ruleset classify judged with, or None when it fell back: NEXT 168 R4 Q4 records it). Otherwise:
+    (the classifier's {ip: {signature, why}}, None), or, when loading the ruleset (as
     autofragile.extra_ports_or_why loads it) or classifying raises, (every address with an open
     port in ports.json, unconfirmed ports included, as CLASSIFY_FAILED, the reason). A ports.json
     that cannot be read then raises: the hand-off fails closed on it."""
@@ -346,7 +353,7 @@ def _classified(ctx: StageContext, oui_table: dict) -> tuple[dict, str | None]:
         ruleset = rules.load_layers(Path(ctx.config_dir) / "rules.yml", ctx.site_rules)
         # FIX 1 MUST-1 (+ round 2 (c)): no port the extra calls send takes a mark away, signature ports included
         only = autofragile.extra_ports(ctx.profile, ctx.ports_extra, ruleset, usable(ctx, "naabu") is not None)
-        return autofragile.classify(ctx.run_dir, oui_table, ctx.scope, ruleset, extra_only=only), None
+        return autofragile.classify(ctx.run_dir, oui_table, ctx.scope, ruleset, extra_only=only), None, ruleset
     except Exception as exc:
         why = f"classification failed: {type(exc).__name__}: {exc}"
     # the whole table, not confirmed_only: a host whose only open port is unconfirmed is still a
@@ -354,7 +361,7 @@ def _classified(ctx: StageContext, oui_table: dict) -> tuple[dict, str | None]:
     table = json.loads((ctx.run_dir / "ports.json").read_text())
     if not isinstance(table, dict):
         raise ValueError(f"ports.json is not a mapping of addresses ({why})")
-    return {ip: {"signature": CLASSIFY_FAILED, "why": why} for ip, ps in table.items() if ps}, why
+    return {ip: {"signature": CLASSIFY_FAILED, "why": why} for ip, ps in table.items() if ps}, why, None
 
 
 HV_OFF = "the hypervisor check is off for this site (site.yml hypervisor_read)"
@@ -376,7 +383,10 @@ def _hand_off(state: RunState, ctx: StageContext, oui_table: dict, stage, read: 
     hv = {"hv_devices": 0, "hv_cleared": 0, "hv_confirmed": 0, "hv_reads_s": 0}
     try:
         ctx.guard.hold_handoff()                 # HYPERVISOR-CHECK-30N: no tool call from here until the widen
-        found, why = _classified(ctx, oui_table)
+        found, why, ruleset = _classified_with(ctx, oui_table)
+        if ruleset is not None and state.hypervisor_signatures is None:
+            # NEXT 168 R4 Q4: once, from the ruleset classify just judged with, the read on or off; a later try keeps it
+            state.hypervisor_signatures = hvread.signature_record(ruleset)
         if why is not None:
             _partial(stage, f"{why}: {len(found)} address(es) with an open port are treated as "
                             "fragile")

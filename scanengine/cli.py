@@ -609,7 +609,8 @@ def cmd_run(args) -> int:
                       # rules.yml with the site's on top, and the vendor table _oui_table() reads for run_pipeline below;
                       # review 7d987276 M1: only on a site whose site.yml says `hypervisor_read: true` (else no read)
                       hv_sources=(HvSources(rules=CONFIG / "rules.yml", site_rules=site.rules_file(),
-                                            oui=oui.DEFAULT_OUI) if site.hypervisor_read else None))
+                                            oui=oui.DEFAULT_OUI, profile=profile,
+                                            ports_extra=site.ports_extra()) if site.hypervisor_read else None))
         ctx = StageContext(run_dir=run_dir, target_range=target_range or "", scope=scope, guard=guard,
                            profile=profile, local_ips=mine, read_neigh=discover.read_neigh,
                            read_addrs=discover.read_addrs,

@@ -23,6 +23,9 @@ from scanengine.grammar import Ctx, Grammar, Refused, target_ip
 from scanengine.guard import HANDOFF_REFUSAL, Guard, HvSources, Stopped, WindowEnded
 from scanengine.hvread import Answer
 from test_autofragile import CONFIG_RULES, OUI, mac, write_run
+# hv5e rebase §3: the run's profile the guard strips by (FIX 1); the stages these tests run use standard
+STANDARD = __import__("scanengine.engagement", fromlist=["load_profiles"]).load_profiles(
+    __import__("pathlib").Path(__file__).resolve().parents[1] / "config" / "profiles.yml")["standard"]
 
 ESXI, PVE, CAMHV, VC_UNCONF, GENERAL = "192.0.2.10", "192.0.2.11", "192.0.2.12", "192.0.2.13", "192.0.2.30"
 SIB_A, SIB_B, LISTED = "192.0.2.20", "192.0.2.50", "192.0.2.51"          # SIB_B and LISTED are on the site's fragile list
@@ -44,7 +47,7 @@ def hv_sources(tmp_path):
     csv = tmp_path / "oui.csv"
     if not csv.exists():
         csv.write_text("Registry,Assignment,Organization Name\n" + "".join(f'MA-L,{k},"{v}"\n' for k, v in OUI.items()))
-    return HvSources(rules=CONFIG_RULES, site_rules=None, oui=csv)
+    return HvSources(rules=CONFIG_RULES, site_rules=None, oui=csv, profile=STANDARD, ports_extra=())
 
 
 @pytest.fixture

@@ -72,7 +72,8 @@ def test_a_guard_says_whether_its_read_is_on(tmp_path):
     ctx = Ctx(make_scope(["192.0.2.0/24"]), tmp_path, tmp_path / "tpl")
     assert Guard(ctx, tmp_path / "a.jsonl", {}).hv_on is False
     assert Guard(ctx, tmp_path / "a.jsonl", {}, hv_sources=HvSources(rules=ROOT / "config" / "rules.yml",
-                                                                     site_rules=None, oui=tmp_path / "x")).hv_on is True
+                                                                     site_rules=None, oui=tmp_path / "x", profile={},
+                                                                     ports_extra=())).hv_on is True
 
 
 class OffGuard(HvGuard):

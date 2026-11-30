@@ -147,6 +147,12 @@ class RunState:
     # before the widen. None = no read was planned. Any value at all means "read once already": the hand-off never reads
     # again (one try), and a value it cannot read clears nothing (scanengine.pipeline).
     hypervisor: dict | None = None
+    # NEXT 168 R4 Q4 (schema 1.6, the pen's ruling 30 Nov): the built-in hypervisor signatures the hand-off judged with,
+    # {id: its `when`} (hvread.signature_record), written once from the ruleset classify loaded, the read on or off, so a
+    # report built later names the ports this run used, never today's rules. None = no hand-off classified (an older
+    # run.json, a ports stage that did not finish, a classification that failed) or a record that does not read
+    # (hypervisor_signatures_record): the report then says the short sentence
+    hypervisor_signatures: dict | None = None
 
     def save(self, run_dir: Path) -> None:
         tmp = run_dir / "run.json.tmp"
@@ -163,12 +169,34 @@ class RunState:
         raw["stages"] = {name: StageState(**s) for name, s in raw["stages"].items()}
         if raw.get("hypervisor") is not None:
             raw["hypervisor"] = hypervisor_record(raw["hypervisor"])
+        if "hypervisor_signatures" in raw:
+            raw["hypervisor_signatures"] = hypervisor_signatures_record(raw["hypervisor_signatures"])
         known = {f.name for f in dataclass_fields(cls)}   # a newer minor's key is ignored, as is
         # schema_version itself: the object is always this engine's shape, and `save` writes RUN_SCHEMA
         return cls(**{k: v for k, v in raw.items() if k in known})
 
 
 HV_VERDICTS = ("reading", "confirmed", "cleared", "kept")
+SIGNATURE_WHENS = ("ports_all", "ports_any")
+
+
+def hypervisor_signatures_record(value) -> dict | None:
+    """run.json `hypervisor_signatures` read fail-closed (schema 1.6): a non-empty mapping of known hypervisor signature
+    ids (hvread.HYPERVISOR_SIGNATURES), each with exactly one of `ports_all` / `ports_any`, a non-empty list of port
+    numbers 1-65535 (ints, never bools). Anything else is None, never a partial record: a reader then names no port."""
+    from scanengine.hvread import HYPERVISOR_SIGNATURES      # here: hvread is a leaf, but run.py's header stays fixed
+    if not isinstance(value, dict) or not value:
+        return None
+    out = {}
+    for sig, when in value.items():
+        if sig not in HYPERVISOR_SIGNATURES or not isinstance(when, dict) or len(when) != 1:
+            return None
+        (key, ports), = when.items()
+        if (key not in SIGNATURE_WHENS or not isinstance(ports, list) or not ports
+                or not all(type(x) is int and 1 <= x <= 65535 for x in ports)):
+            return None
+        out[sig] = {key: list(ports)}
+    return out
 
 
 def hypervisor_record(value) -> dict:
