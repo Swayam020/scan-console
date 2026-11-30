@@ -142,9 +142,9 @@ export function deviceStatus(v, state) {
 export const deviceChecked = (v, state) => { const st = deviceStatus(v, state); return st !== 'fragile' && (deviceMark(v).level !== 'none' || st === 'done'); };
 /** pen 30 Nov (ui-2's 0-row walk): the run has ended, devices were found and not one of them was checked (all fragile, no version
  *  read, a profile with no version check, the version check cut short by a Stop, or a mix). Its match figures are then no result.
- *  Read today by Live's stub and totals panel, Home's lede, The numbers and network card, History, the Vulns line and Reports:
- *  "—" and the reason (noneCheckedWhy), never a 0, never "every device was left alone" when none was. Not yet: the Monitoring
- *  baseline, the Findings tab count, sparklines, the Vulns summary (tiers, levels), Reports under a hold (NEXT). A page adds its own hold (a Stop out, the slot not read yet). Some devices
+ *  Read by Live's stub, totals panel and Findings tab count, Home's lede, The numbers, network card and sparklines, History,
+ *  the Vulns line, table, summary and note, Reports (a held Stop: not-yet words) and the Monitoring baseline (NEXT 257/258):
+ *  "—" and the reason (noneCheckedWhy), never a 0, never "every device was left alone" when none was. A page adds its own hold (a Stop out, the slot not read yet). Some devices
  *  checked: not this case ("0 on the devices checked" is true). */
 export const noneChecked = (state) => !state.phase?.live && state.devices instanceof Map && state.devices.size > 0
   && ![...state.devices.values()].some((v) => deviceChecked(v, state));

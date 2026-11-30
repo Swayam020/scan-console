@@ -20,7 +20,7 @@ export function mount(host, feed, ctx) {
     return `<section class="panel mo-gap"><div class="panel-h"><h2>Seen by your monitoring</h2><span class="chip">${connected ? 'From this scan' : 'Not connected'}</span></div><div class="panel-b">${body}</div></section>`;
   }
   function render() {
-    const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = ctx.model.matchingRan(feed.state), rs = feed.state.run.state,
+    const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = ctx.model.matchingRan(feed.state) && !ctx.model.noneChecked(feed.state), rs = feed.state.run.state,   // NEXT 257: no device checked: 'Not checked', never 0
       // SAFETY (pen 28 Nov 01:xx): while a Stop is out (not confirmed, or stopping) and before the first slot read, the Stop's
       // held word, never the run's own (a failed stop's run can read stopped, done or partial while its tools run on)
       held = heldEnd(ctx),

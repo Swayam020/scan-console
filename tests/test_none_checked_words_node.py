@@ -214,7 +214,7 @@ def test_live_stub_under_a_hold_says_only_not_checked(kind):
 @needs_node
 def test_live_stub_under_a_hold_keeps_a_checked_runs_words():
     """review a7f80fd8 SHOULD-1: a held run that did check a device keeps its words as before this branch."""
-    assert _stub("one", hold="true") == "No known vulnerabilities matched on the 1 device checked."
+    assert _stub("one", hold="true") == "No known vulnerabilities matched on the 1 device checked so far."   # NEXT 258: so far
 
 
 @needs_node
@@ -296,9 +296,13 @@ console.log(JSON.stringify({{ said }}));
     assert kind != "stop" or held or "matched yet" not in said, said
 
 
-def _reports(tmp_path, monkeypatch, none):
+def _reports(tmp_path, monkeypatch, none, devs=None):
     import test_uip_reports_newest_held_node as rp
     h = rp.HARNESS
+    if devs is not None:   # NEXT 258: the devices the feed lists, each checked (the model's own rule is tested at Live and Home)
+        for a, b in (("  devices: () => [], on:", f"  devices: () => {json.dumps(devs)}, on:"), ("noneChecked: () => false,", "deviceChecked: () => true, noneChecked: () => false,")):
+            assert h.count(a) == 1, a
+            h = h.replace(a, b)
     old_model = "noneChecked: () => false, noneCheckedWhy: () => '',"
     old_look = "const look = () => ({ "
     for s in (old_model, old_look):
@@ -341,3 +345,115 @@ console.log(JSON.stringify({{ row: h.replace(/<[^>]+>/g, '') }}));
         assert row == f"Not checked for known vulnerabilities: no device was fully checked ({STOP_WHY}).", row
     else:
         assert "no device was fully checked" not in row, row
+
+
+EXT_ONLY = "Only the internet-facing view was checked: no device on the inside networks was fully checked."
+
+
+@needs_node
+@pytest.mark.parametrize("services, said", [(["external"], True), (["external", ""], False), ([""], False)], ids=["external-only", "both", "inside"])
+def test_reports_says_when_only_the_internet_facing_view_was_checked(tmp_path, monkeypatch, services, said):
+    """NEXT 258 (review a7f80fd8 NIT-2): the figures of a run whose only checked devices are internet-facing say whose they are."""
+    out = _reports(tmp_path, monkeypatch, False, devs=[{"id": f"d{i}", "service": sv} for i, sv in enumerate(services)])
+    assert (EXT_ONLY in out["all"]) is said, out
+
+
+# ---------- NEXT 257/258: the rest of the pages (pen 30 Nov, one branch from 304ef2b9) ----------
+def _possible(kind, n):
+    st = shape(kind)
+    st["totals"]["possible"] = n
+    return st
+
+
+@needs_node
+@pytest.mark.parametrize("hold", ["false", "true"])
+def test_live_totals_panel_lists_possible_matches_when_none_was_checked(hold):
+    """NEXT 258 (review 2b923571 N1): the stub names "N possible"; the panel beside it no longer hides them."""
+    frame = (UI / "frame.js").read_text()
+    out = _js(f"""
+const model = await import({json.dumps(MODEL)});
+const {{ totals, LEVELS, LEVEL_LABEL }} = model;
+const SEVC = {{}}, fmt = String, esc = (s) => String(s ?? ''), heldNow = () => {hold};
+{TO_STATE}
+{_fn(frame, "function totalsHTML(s) {")}
+const h = totalsHTML(toState({json.dumps(_possible("stop", 2))}));
+console.log(JSON.stringify({{ h, zeros: (h.match(/<span class="n">0<\\/span>/g) || []).length }}));
+""")
+    assert "2 possible, listed apart and not counted" in out["h"] and out["zeros"] == 0, out
+
+
+VULNS_SUM = """
+const M = await import({model});
+const {{ view, summaryData }} = await import({vulns});
+{to_state}
+const feed = {{ state: toState({st}) }};
+const k = {{ feed, model: M, f: {{ lvl: 'all', kev: false, sure: 'all', prod: '' }}, ui: {{ fmt: String, esc: (x) => String(x ?? ''), sevMark: (l, w) => w, kevTag: () => '' }}, he: () => {he} }};
+const sd = summaryData({{ rows: [], cves: [], prods: [] }}, feed, M);
+const text = (x) => x.replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();
+console.log(JSON.stringify({{ sum: text(view.summary(sd, k)), note: view.note(sd, k) }}));
+"""
+
+
+def _vulns_sum(kind, held=False):
+    return _js(VULNS_SUM.format(model=json.dumps(MODEL), vulns=json.dumps((UI / "pages/vulns.js").as_uri()), to_state=TO_STATE,
+                                st=json.dumps(shape(kind)), he=json.dumps("Stopping" if held else None)))
+
+
+@needs_node
+@pytest.mark.parametrize("kind", SHAPES)
+def test_vulns_summary_says_not_checked_never_level_or_tier_zeros(kind):
+    """NEXT 258: no "0 confirmed / 0 likely", no level rows of 0, no "None matched so far" when no device was checked."""
+    out = _vulns_sum(kind)
+    assert out["sum"] == f"Not checked 3 devices were found. No device was fully checked for known vulnerabilities ({WHY[kind]}). An empty list here means not checked, not safe.", out
+    assert out["note"] == f"No device was fully checked: {WHY[kind]}. An empty list here means not checked, not safe.", out
+
+
+@needs_node
+def test_vulns_summary_under_a_hold_says_so_far_and_a_checked_run_keeps_its_panels():
+    held = _vulns_sum("stop", held=True)
+    assert "so far" in held["sum"] and "so far" in held["note"] and WHY["stop"] not in held["sum"] + held["note"], held
+    one = _vulns_sum("one")
+    assert "By level" in one["sum"] and "How sure we are" in one["sum"] and "no device was fully checked" not in one["sum"].lower(), one
+
+
+@needs_node
+def test_reports_under_a_held_stop_over_none_checked_says_not_yet_never_0(tmp_path, monkeypatch):
+    """NEXT 258 (review a7f80fd8 SHOULD-3): before the first slot read the run is held: not-yet words, never 0."""
+    import test_uip_reports_newest_held_node as rp
+    _reports(tmp_path, monkeypatch, True)                     # patches the harness (none checked); "before" is the held read
+    before = rp.run_reports(tmp_path / "b", runId="r1")["before"]
+    assert "Not checked yet: no device has been checked for known vulnerabilities so far." in before["all"], before
+    assert "Nothing to confirm yet." in before["all"] and STOP_WHY not in before["all"], before
+
+
+MON = """
+globalThis.document = {{ querySelector: () => null, querySelectorAll: () => [], createElement: () => ({{ remove() {{}} }}), head: {{ appendChild() {{}} }} }};
+const M = await import({model});
+const {{ mount }} = await import({mon});
+{to_state}
+const ctx = {{ lan: true, stopFailed: () => false, stopping: () => false, model: M,
+  ui: {{ esc: (s) => String(s ?? ''), svgIcon: () => '', head: (h) => `<h1>${{h}}</h1>`, fmt: String, fmtWindow: () => 'Not set', soonBanner: () => '' }} }};
+const feed = {{ meta: {{ siem: 'none' }}, state: toState({st}), on: () => () => {{}} }};
+const host = {{ innerHTML: '' }};
+const v = mount(host, feed, ctx);
+const h = host.innerHTML, i = h.indexOf('What it would compare against');
+console.log(JSON.stringify({{ base: h.slice(i, h.indexOf('</section>', i)).replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim() }}));
+v.destroy();
+"""
+
+
+@needs_node
+@pytest.mark.parametrize("kind", [*SHAPES, "one"])
+def test_monitoring_baseline_never_shows_0_matches_when_none_was_checked(tmp_path, kind):
+    """NEXT 257: the baseline's match figure is "Not checked" when no device was checked; one checked device keeps its 0."""
+    import shutil
+    (tmp_path / "pages").mkdir()
+    for rel in ("pages/monitoring.js", "pages/unconfirmed.js"):
+        shutil.copy(UI / rel, tmp_path / rel)
+    (tmp_path / "package.json").write_text('{"type": "module"}')
+    base = _js(MON.format(model=json.dumps(MODEL), mon=json.dumps((tmp_path / "pages/monitoring.js").as_uri()), to_state=TO_STATE,
+                          st=json.dumps(shape(kind))))["base"]
+    if kind == "one":
+        assert "0 vulnerability matches" in base, base
+    else:
+        assert "Not checked vulnerability" in base and "0 vulnerability" not in base, base

@@ -128,12 +128,14 @@ export function summaryData(d, feed, model) {
   const kevDevs = new Set(kevRows.map((r) => r.device)).size;
 
   // the three tiers are the snapshot's totals (matches, not_confirmed, possible), never counted from rows; a check that did not run reads "—"
-  const tierRan = matchingRan(feed.state);
+  // NEXT 258: an ended run with not one device checked has no figure: the summary says so (view.summary), the tiers are "—"
+  const none = !feed.state.phase?.live && model.noneChecked(feed.state);
+  const tierRan = matchingRan(feed.state) && !none;
   const tier = tierRan ? { confirmed: T.matches != null && T.notConfirmed != null ? T.matches - T.notConfirmed : null, likely: T.notConfirmed, possible: T.possible } : { confirmed: null, likely: null, possible: null };
 
   const top = d.prods.slice(0, 6), maxP = Math.max(1, ...top.map((p) => p[1]));
   const notRun = !matchingRan(feed.state) && matchingDone(feed.state) && !n;
-  return { T, n, lvl, maxL, lvRows, kevCves, kevDevs, tier, top, maxP, notRun };
+  return { T, n, lvl, maxL, lvRows, kevCves, kevDevs, tier, top, maxP, notRun, none };
 }
 
 export function listData(d, f, model) {
@@ -158,7 +160,10 @@ export const view = {
   summary(sd, { feed, model, ui, f, he }) {   // SAFETY: the held end word reaches coverage (it took the Stop word set, which coverage never reads)
     const { esc, sevMark, fmt } = ui, { LEVEL_LABEL } = model;
     const LV_WORD = { ...LEVEL_LABEL, unknown: 'No score' };
-    const { T, n, lvl, maxL, lvRows, kevCves, kevDevs, tier, top, maxP, notRun } = sd;
+    const { T, n, lvl, maxL, lvRows, kevCves, kevDevs, tier, top, maxP, notRun, none } = sd;
+    // NEXT 258: no device checked: one not-checked panel, never level rows, tiers or a known-exploited count of 0; a held Stop says so far
+    if (none && !notRun) { const dv = model.totals(feed.state).devices;
+      return `<section class="panel vn-notrun"><div class="panel-h"><h2>Not checked</h2></div><div class="panel-b"><p class="steel">${dv == null ? '' : `${fmt(dv)} ${model.pl(dv, 'device was', 'devices were')} found. `}${he?.() ? 'No device has been checked for known vulnerabilities so far.' : `No device was fully checked for known vulnerabilities (${esc(model.noneCheckedWhy(feed.state))}).`} An empty list here means not checked, not safe.</p></div></section>`; }
     if (notRun) return `<section class="panel vn-notrun"><div class="panel-h"><h2>Not checked</h2></div><div class="panel-b"><p class="steel">${model.totals(feed.state).devices == null ? (he?.() ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : `${fmt(model.totals(feed.state).devices)} ${model.pl(model.totals(feed.state).devices, 'device was', 'devices were')} found.`} ${model.capFirst(model.uncheckedWhy(feed.state))}. There are no known-vulnerability levels, known-exploited counts or products to show. That is not the same as nothing found.</p></div></section>` + view.coverage({ feed, model, ui, he });
 
     const w = (k) => (100 * k / maxL).toFixed(1);
@@ -213,8 +218,9 @@ export const view = {
       + (soon.length ? `<section class="panel vn-cov"><div class="panel-h"><h2>${soonHead(he)}</h2></div><div class="panel-b"><ul>${soon.map(li).join('')}</ul></div></section>` : '');
   },
   // the note above the summary: '' hides it
-  note(sd, { feed, model }) {
+  note(sd, { feed, model, he }) {
     const { matchingRan, matchingDone } = model, { n } = sd;
+    if (sd.none && !sd.notRun) return he?.() ? 'No device has been checked for known vulnerabilities so far. An empty list is not the same as safe.' : `No device was fully checked: ${model.noneCheckedWhy(feed.state)}. An empty list here means not checked, not safe.`;   // NEXT 258
     if (!matchingRan(feed.state) && matchingDone(feed.state)) return `${model.capFirst(model.uncheckedWhy(feed.state))}. An empty list here means not checked, not safe.`;
     if (!n && !matchingDone(feed.state)) return 'Known vulnerabilities appear here as the scan matches what it found. An empty list is not the same as safe.';
     return '';

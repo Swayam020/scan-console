@@ -128,7 +128,7 @@ function totalsHTML(s) {
   const possible = t.possible ? `<small class="possible">${fmt(t.possible)} possible, listed apart and not counted${t.possibleWhy ? `: ${esc(t.possibleWhy)}` : ''}</small>` : '';
   return `
   <div class="tot">${devNum}<span class="l">${model.pl(t.devices, 'device', 'devices')} found<small>${devSub}</small></span></div>
-  <div class="tot">${num(t.matches)}<span class="l">vulnerability ${model.pl(t.matches, 'match', 'matches')}${sub(`${fmt(t.unique)} different ${model.pl(t.unique, 'CVE', 'CVEs')}`)}${checked ? possible : ''}</span></div>
+  <div class="tot">${num(t.matches)}<span class="l">vulnerability ${model.pl(t.matches, 'match', 'matches')}${sub(`${fmt(t.unique)} different ${model.pl(t.unique, 'CVE', 'CVEs')}`)}${checked || model.noneChecked(s) ? possible : ''}</span></div>
   <div class="tot"><span class="l">Known vulnerabilities (CVE) by level</span>
     ${!checked || !t.byLevel ? (s.phase.live ? '<p class="nc-line">Not checked yet: devices are checked for known vulnerabilities later in this scan.</p>' : hold ? '<p class="nc-line">Not checked yet: no device has been checked for known vulnerabilities so far.</p>' : none ? `<p class="nc-line">Not checked: no device was fully checked (${esc(model.noneCheckedWhy(s))}).</p>` : '<p class="nc-line">Not checked in this scan: devices were not checked for known vulnerabilities.</p>') : `<div class="sevbar" role="img" aria-label="${LEVELS.map((x) => `${t.byLevel[x]} ${x}`).join(', ')}">${LEVELS.map((x) => `<i style="flex-grow:${t.byLevel[x] / sum};background:${SEVC[x]}"></i>`).join('')}</div>
     <div class="sevlegend">${LEVELS.map((x) => `<span class="sev ${x}"><b>${fmt(t.byLevel[x])}</b>${LEVEL_LABEL[x].toLowerCase()}</span>`).join('')}${t.byLevel.unknown ? `<span class="sev unknown"><b>${fmt(t.byLevel.unknown)}</b>no score</span>` : ''}</div>`}</div>
@@ -172,7 +172,7 @@ const tagOf = (t) => (t.planned ? plannedTag(t.phase) : `${t.team ? '<span class
 const countOf = (t) => {
   if (!t.count || !boot.snapshot || feed.state.phase.live) return null;          // T06b (NIT-1): a live run's devices are still being found: no count yet
   const tt = totals(feed.state);
-  return t.count === 'devices' ? tt.devices : model.matchingRan(feed.state) && tt.matches != null ? tt.matches : null;
+  return t.count === 'devices' ? tt.devices : model.matchingRan(feed.state) && tt.matches != null && !model.noneChecked(feed.state) ? tt.matches : null;   // NEXT 257: no count when no device was checked
 };
 // the planned page lists the other tabs of its menu, with their tags, from this nav
 const navGroup = (k) => { const g = NAV.find((x) => x.group === k); return g ? { label: g.label, tabs: g.tabs.map((t) => ({ label: t.label, href: t.href, tag: tagOf(t) })) } : null; };

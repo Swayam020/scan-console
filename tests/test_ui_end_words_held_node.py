@@ -92,7 +92,7 @@ const out = {};
 for (const [name, c] of Object.entries(JSON.parse(casesJson))) {
   const ctx = { lan: c.lan, stopFailed: () => c.failed, stopping: () => c.stopping,
     ui: { esc, svgIcon: () => '', head: (h) => `<h1>${h}</h1>`, fmt: String, fmtWindow: () => 'Not set', soonBanner: () => '' },
-    model: { totals: () => ({ devices: 3, ports: 5, matches: 0, kev: 0 }), matchingRan: () => true, pl: (n, a, b) => (n === 1 ? a : b) } };
+    model: { totals: () => ({ devices: 3, ports: 5, matches: 0, kev: 0 }), matchingRan: () => true, noneChecked: () => false, pl: (n, a, b) => (n === 1 ? a : b) } };
   const on = {};
   const feed = { meta: { siem: 'none' }, state: { phase: { live: c.live }, run: { state: c.state }, counts: {} },
                  on: (ev, fn) => { on[ev] = fn; return () => {}; } };

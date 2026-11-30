@@ -51,7 +51,7 @@ def test_no_next_scan_is_invented_and_the_trend_uses_finished_scans_only():
     home = _code(HOME.read_text())
     assert "Not scheduled: scheduled scans are not set up yet" in home
     spark = home[home.index("function spark(site, runs) {"):home.index("function card(s) {")]
-    assert ".filter((s) => s && matchesChecked(s))" in spark          # a scan that did not check adds no point
+    assert ".filter((s) => s && matchesChecked(s) && !noneChecked(s))" in spark          # a scan that did not check adds no point
     assert "const finished = (s) => (s.runs || []).filter((r) => FINISHED.includes(r.state));" in home
 
 

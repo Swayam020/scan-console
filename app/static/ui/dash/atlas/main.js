@@ -177,15 +177,15 @@ export function mount(el, feed, ctx) {
     // pen 30 Nov (ui-2's 0-row walk, item 1): with no device checked the stub gives the real reason (M.noneCheckedWhy); "every device
     // was left alone" only when every device is fragile; review 856f583d MUST-2: a Stop out, not confirmed or the slot not read
     // (yet) with no device checked never gets the ran-side words: it falls to the hold's "Not checked for known vulnerabilities."; a
-    // held run that did check devices keeps its words as before this branch (review a7f80fd8 SHOULD-1)
+    // held run that did check devices keeps its words as before this branch (review a7f80fd8 SHOULD-1), "so far" (NEXT 258)
     const showStub = ended && M.matchingDone(s) && !(t.matches > 0);
     hud.stub.hidden = !showStub;
     // SAFETY T07 (T07 review SHOULD-4): the run-again half is loopback only: the client view cannot start a scan
     // SAFETY T07b (T07 MUST-1): while the stop is not confirmed, no "ended" clause and no run-again half under the red alarm
     // NEXT 162 (bundle read): nor while a Stop is out or before the first slot read (the run's own state may be a failed stop's)
     if (showStub) set(hud.stub, M.matchingRan(s) && !(yet && !checked.length) ? (t.possible > 0 ? `<b>No confirmed or likely vulnerability matched${checked.length < all.length ? (checked.length ? ` on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked` : all.every((r) => r.status === 'fragile') ? ': every device was left alone' : `: no device was fully checked (${esc(M.noneCheckedWhy(s))})`) : ''}; ${fmt(t.possible)} possible ${M.pl(t.possible, 'match', 'matches')} to check first.</b>`   // b9 S5
-      : checked.length === all.length ? '<b>No known vulnerabilities matched in this run.</b>'   // b9 honesty 12: as the headline
-      : checked.length ? `<b>No known vulnerabilities matched on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked.</b>` : all.every((r) => r.status === 'fragile') ? '<b>No known vulnerabilities matched: every device was left alone, so there was little to match.</b>' : `<b>Not checked for known vulnerabilities: no device was fully checked (${esc(M.noneCheckedWhy(s))}).</b>`) : ctx.stopFailed?.() || ctx.stopping?.() || checkingSlot() ? '<b>Not checked for known vulnerabilities.</b>'
+      : checked.length === all.length ? (yet ? '<b>No known vulnerabilities matched so far.</b>' : '<b>No known vulnerabilities matched in this run.</b>')   // b9 honesty 12: as the headline
+      : checked.length ? `<b>No known vulnerabilities matched on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked${yet ? ' so far' : ''}.</b>` : all.every((r) => r.status === 'fragile') ? '<b>No known vulnerabilities matched: every device was left alone, so there was little to match.</b>' : `<b>Not checked for known vulnerabilities: no device was fully checked (${esc(M.noneCheckedWhy(s))}).</b>`) : ctx.stopFailed?.() || ctx.stopping?.() || checkingSlot() ? '<b>Not checked for known vulnerabilities.</b>'
       : `<b>Not checked for known vulnerabilities.</b> ${esc(M.capFirst(M.uncheckedWhy(s)))}.${M.ON_LAN ? '' : ' Run a full scan to see them.'}`);
   }
   function stepStrip() {
