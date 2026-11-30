@@ -33,6 +33,8 @@ BREAK = "a line break other than"
 ALIAS = "an alias"
 DEEP = "nested deeper than"
 FORMAT = "an invisible format character"
+NONASCII = "a character outside plain ASCII"
+UNREADABLE = "cannot be read as a profiles file"
 
 
 def refused(tmp_path, text, why):
@@ -230,3 +232,66 @@ def test_round3_a_format_character_outside_a_comment_refuses_the_file(tmp_path, 
 
 def test_round3_a_format_character_in_a_comment_or_a_leading_bom_still_loads(tmp_path):
     assert load(tmp_path, "\ufeff" + QUICK + STD + "  common_ports: true  # a\u200bnote\n")["standard"]["common_ports"] is True
+
+
+# --- round 4 (critical-reviewer on ab914b86) ---------------------------------------------------------------------------
+# MINOR-A: a look-alike key (an invisible combining mark, a variation selector, a filler letter or a Cyrillic letter) loaded
+# beside the real line: the reader sees two `common_ports` lines, the last one false, while the probes turn on. Any character
+# outside plain ASCII in a key or value refuses the file (the shipped file's only one is an em dash in a comment).
+DECOY = QUICK.replace("[discover]", "[discover, ports]") + "standard:\n  stages: [discover, ports]\n  common_ports: true\n  comm{c}on_ports: false\n"
+
+
+@pytest.mark.parametrize("c", ["\u034f", "\ufe0f", "\u3164", "\u043e"], ids=["CGJ-Mn", "VS16", "hangul-filler", "cyrillic-o"])
+def test_round4_a_look_alike_key_refuses_the_file(tmp_path, c):
+    text = DECOY.replace("comm{c}on", "comm" + c + "on") if c != "\u043e" else DECOY.replace("comm{c}on_ports", "c\u043emmon_ports")
+    refused(tmp_path, text, NONASCII)
+
+
+def test_round4_a_format_character_in_a_value_refuses_the_file(tmp_path):
+    """NIT-2: the Cf rule covers values too (the reviewer's mutant that checked only keys holding "ports" passed every test)."""
+    refused(tmp_path, QUICK + STD + "  note: a\u200bb\n", FORMAT)
+
+
+def test_round4_a_non_ascii_letter_in_a_value_refuses_the_file(tmp_path):
+    refused(tmp_path, QUICK + STD + "  note: caf\u00e9\n", NONASCII)
+
+
+def test_round4_the_shipped_comment_em_dash_is_still_allowed(tmp_path):
+    assert load(tmp_path, "# a note \u2014 with a dash\n" + QUICK + STD + "  common_ports: true  # \u2014\n")["standard"]["common_ports"] is True
+
+
+# MINOR-B: what YAML or Python raised besides a YAMLError escaped as a ValueError or UnicodeDecodeError, and the console's
+# _profiles (app/web_scans.py) catches only OSError and ProfileError: a 500 where its one line belongs. All are ProfileErrors.
+@pytest.mark.parametrize("text", ["quick:\n  stages: [discover]\n  note: 2026-13-45\n",
+                                  "quick:\n  stages: [discover]\n  note: " + "9" * 5000 + "\n"], ids=["bad-date", "5000-digits"])
+def test_round4_a_value_yaml_cannot_build_is_a_profile_error(tmp_path, text):
+    refused(tmp_path, text, UNREADABLE)
+
+
+@pytest.mark.parametrize("raw", [(QUICK + STD).encode("utf-16"), b"quick:\n  stages: [disc\xffover]\n"], ids=["utf-16", "bad-utf-8"])
+def test_round4_a_file_that_is_not_utf8_is_a_profile_error(tmp_path, raw):
+    p = tmp_path / "profiles.yml"
+    p.write_bytes(raw)
+    with pytest.raises(ProfileError, match=re.escape(UNREADABLE)):
+        load_profiles(p)
+
+
+# NIT-1: the depth limit's value and its counting (a level ends where its mapping or list ends; siblings never add up)
+def _nest(k):
+    return "quick:\n" + S + "  x: " + "[" * k + "a" + "]" * k + "\n"
+
+
+def test_round4_depth_8_loads_and_depth_9_is_refused(tmp_path):
+    assert load(tmp_path, _nest(6))["quick"]["x"] == [[[[[["a"]]]]]]          # the profiles, quick, then 6 lists: 8 levels
+    refused(tmp_path, _nest(7), DEEP)                                          # 9 levels
+
+
+def test_round4_many_sibling_profiles_and_lists_load(tmp_path):
+    text = "".join(f"p{i}:\n  stages: [discover]\n  extra_ports: [8080]\n" for i in range(12))
+    assert len(load(tmp_path, text)) == 12
+
+
+def test_round4_malformed_yaml_is_one_profile_error_from_the_first_pass(tmp_path):
+    """The linear pass parses first, so its YAMLError is the refusal (the reviewer's noyamlerr mutant passed every test here)."""
+    refused(tmp_path, "quick: [\n", UNREADABLE)
+    refused(tmp_path, "quick:\n  stages: [discover\n", UNREADABLE)
