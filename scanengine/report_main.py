@@ -14,6 +14,7 @@ Titles and actions are in client words (plan section 9, S3: client_text, as on t
 beside them (`title_raw`) for the annex."""
 from __future__ import annotations
 
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from scanengine import report_plan
 from scanengine.area_words import CHECKED, NOT_CHECKED, PARTLY, PLAIN_REASON, RECORDED, _not_checked_reason, area_words
 from scanengine.client_words import client_text
 from scanengine.scope import parse_ipv4
+from scanengine.roles import likely_role
 from scanengine.unclassified import device_role
 from scanengine.report_vulns import _device_name
 from scanengine.vulns import UNREADABLE
@@ -217,6 +219,36 @@ def _no_fix_word(fragile: bool, ips: list, gaps: frozenset, vulns_word: str, par
     return "nothing" if vulns_word == CHECKED and not any(ip in partly for ip in ips) else "nothing_partly"
 
 
+# NEXT 168 R2 (NEXT 270 + the NEXT 299 words; Swayam LIKELY-IN-REPORT-30N; pen 1 Dec 00:14): a device no role rule named that
+# config/likely-roles.yml gave a likely role reads "Partially identified" with a plain short name and the table's reason. Twin of
+# next299's app/static/ui/model.js GUESS_NAMES (the singular) and GUESS_CAPTION: change both together (and tell ui-4). The rule
+# id and its source are never shown; every count keeps reading roles.role, so a guessed device is still an unknown one.
+GUESS_HEADING = "Partially identified"
+GUESS_CAPTION = "Type read from the network card's maker or open ports, not confirmed"
+GUESS_NAMES = (("Personal device", "Personal devices", "Personal device"),
+               ("PC, laptop or server", "PCs, laptops or servers", "PC, laptop or server"),
+               ("Network equipment", "Network gear", "Network gear"),
+               ("Apple device", "Apple devices", "Apple device"),
+               ("Phone or TV", "Phones or TVs", "Phone or TV"))
+
+
+def guess_one(label: str) -> str:
+    """The short singular name of a likely-role label: a listed one's, else the label with its brackets dropped."""
+    for prefix, _, one in GUESS_NAMES:
+        if label.startswith(prefix):
+            return one
+    return " ".join(re.sub(r"\s*\(.*?\)\s*", " ", label).split())
+
+
+def type_guess(device: dict) -> dict | None:
+    """{name, why} for a device with a likely role and no real one (roles.likely_role), else None."""
+    lk = likely_role(device)
+    if lk is None:
+        return None
+    name = guess_one(lk["label"])
+    return {"name": name, "why": lk["why"]} if name else None
+
+
 def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: str | None,
                gaps: frozenset = frozenset(), vulns_word: str = NOT_CHECKED, partly: frozenset = frozenset(),
                partly_left: dict | None = None) -> dict:
@@ -250,7 +282,8 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
         if is_fragile:
             fragile.append({"id": d["id"], "name": _device_name(d), "role": role, "why": why, "worst": w,
                             "worst_word": WORST_WORD[w]})
-        groups.setdefault(key, []).append({"id": d["id"], "ips": ips, "name": _device_name(d), "role": role, "fragile": is_fragile,
+        groups.setdefault(key, []).append({"id": d["id"], "ips": ips, "name": _device_name(d), "role": role,
+                                           "guess": type_guess(d), "fragile": is_fragile,
                                            "worst": w, "worst_word": WORST_WORD[w], "why": why, "left": left or []})
     keys = [k for k in order if k in groups] + [k for k in groups if k not in order]
     out = []

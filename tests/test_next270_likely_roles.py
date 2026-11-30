@@ -271,12 +271,23 @@ def _report(tmp_path, site, with_label, findings=None):
     return render_main(ctx) + render_annex(ctx)                         # NEXT 168 R1: v2 main + annex, both LAN-served
 
 
-def test_m1_the_report_for_devices_with_a_likely_role_is_byte_identical_to_the_report_without(tmp_path, site):
-    """The report is served on LAN (security.LAN_ROUTE_PATTERNS): it keeps 889d1fe5's cell, so the label changes no byte."""
-    a, b = _report(tmp_path / "a", site, False), _report(tmp_path / "b", site, True)
-    # v2 prints the CVE tier word "Likely" (p5's key) on every report; the role labels never print, and a == b holds the rest
+def test_m1_the_report_for_devices_with_a_likely_role_is_byte_identical_to_the_report_without(tmp_path, site, monkeypatch):
+    """NEXT 168 R2 (Swayam LIKELY-IN-REPORT-30N) shows the guess behind report.SHOW_LIKELY_ON_MAIN: off, the LAN-served main
+    report keeps 889d1fe5's cell, so the label changes no byte (tests/test_next168_r2_guess.py pins the switch on)."""
+    from scanengine import report
+    from scanengine.report import render_main
+    import test_report_context as trc
+    monkeypatch.setattr(report, "SHOW_LIKELY_ON_MAIN", False)
+    a = render_main(trc.build_ctx(tmp_path / "a", site, over={"inventory.json": _report_devices(False)}))
+    b = render_main(trc.build_ctx(tmp_path / "b", site, over={"inventory.json": _report_devices(True)}))
     assert "PC or laptop" not in b and "Windows computer" not in b and "role_likely" not in b
-    assert a == b
+    assert a.replace(str(tmp_path / "a"), "X") == b.replace(str(tmp_path / "b"), "X")
+
+
+def test_m1_r2_on_the_guess_shows_its_short_name_never_its_rule_or_source(tmp_path, site):
+    b = _report(tmp_path, site, True)
+    assert "Windows computer" in b and "Partially identified" in b
+    assert "windows-rpc" not in b and "role_likely" not in b
 
 
 def test_s1_the_analyst_counts_a_finding_by_real_roles_only(tmp_path, site):
@@ -294,13 +305,20 @@ def test_s1_the_analyst_counts_a_finding_by_real_roles_only(tmp_path, site):
 ERR = "likely-roles.yml: not valid YAML (ScannerError); no likely roles"
 
 
-def test_n1_round_6d0ce384_the_report_shows_no_table_gap_it_is_byte_identical(tmp_path, site):
-    """Pen 30 Nov (item 3): the report shows no guess until NEXT 168, so a refused likely-roles entry is no gap in it: the
-    report with refused entries is byte for byte the report without. 168 brings the note back beside the labels."""
+def test_n1_round_6d0ce384_the_report_says_how_many_table_entries_were_refused(tmp_path, site):
+    """Pen 30 Nov (item 3): "168 brings the note back beside the labels" (R2). Main says how many entries of the type table could
+    not be read, never the entry's own text; the loopback annex lists them."""
     import test_report_context as trc
-    page = _report(tmp_path / "a", site, False, {"findings": trc.FINDINGS, "rule_errors": [], "likely_role_errors": [ERR]})
-    clean = _report(tmp_path / "b", site, False, {"findings": trc.FINDINGS, "rule_errors": []})
-    assert page == clean and "likely-roles" not in page
+    from scanengine.report import render_annex, render_main
+    fs = {"findings": trc.FINDINGS, "rule_errors": [], "likely_role_errors": [ERR]}
+    ctx = trc.build_ctx(tmp_path / "a", site, over={"inventory.json": _report_devices(False), "findings.json": fs})
+    main, annex = render_main(ctx), render_annex(ctx)
+    assert "1 entry of the device type table could not be read" in main and "Appendix A of the technical annex lists it" in main
+    assert "likely-roles" not in main and "ScannerError" not in main
+    assert ERR in annex
+    clean = render_main(trc.build_ctx(tmp_path / "b", site, over={"inventory.json": _report_devices(False),
+                                                               "findings.json": {"findings": trc.FINDINGS, "rule_errors": []}}))
+    assert "device type table" not in clean
 
 
 def test_n1_round_6d0ce384_the_console_findings_page_lists_the_refused_entries(tmp_path):

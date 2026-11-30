@@ -797,7 +797,7 @@ def _appendices(devices: list[dict], not_exact: list | None = None) -> tuple[lis
     inventory = [{"id": d["id"], "other_ips": [ip for ip in d["ips"] if ip != d["id"]],
                   "name": _device_name(d), "vendor": d.get("vendor") or "",
                   # a run that decided no role shows the ping TTL's family hint, labelled a guess
-                  "role": role_rules.role_or_guess(d),
+                  "role": role_rules.role_or_guess(d), "guess": report_main.type_guess(d),   # R2
                   "agent": ("not checked" if not d.get("wazuh_checked")        # the run cannot say
                             else "no" if not d.get("wazuh")
                             else d["wazuh"]["name"] if agent_active(d)
@@ -1014,6 +1014,10 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
         "findings": expanded,
         "rule_errors": report.get("rule_errors") or [],
         "warnings": [w for w in report.get("warnings") or [] if isinstance(w, str)],
+        # R2 (test_n1's "168 brings the note back beside the labels"): config/likely-roles.yml entries analyse refused; main
+        # prints how many, the loopback annex the entries
+        "likely_role_errors": [e for e in (report.get("likely_role_errors") if isinstance(report.get("likely_role_errors"), list)
+                                           else []) if isinstance(e, str)],
         # the site's two answers, beside the run's own two above: how many findings every device of
         # which the site has excepted for a date (annotated, so still listed and still counted under
         # their own severity) and the lines of that file the loader could not read
@@ -1245,6 +1249,12 @@ def _inline_fonts(css: str) -> str:
     return FONT_URL.sub(inline, css)
 
 
+# NEXT 168 R2: the one switch for the likely-role guess on the LAN-served main report (Swayam LIKELY-IN-REPORT-30N "Yes, client
+# report"); off, the main report is byte-identical to the same run without role_likely. The annex shows the guess either way.
+SHOW_LIKELY_ON_MAIN = True
+GUESS_HEADING, GUESS_CAPTION, GUESS_NAMES = report_main.GUESS_HEADING, report_main.GUESS_CAPTION, report_main.GUESS_NAMES
+guess_one = report_main.guess_one
+
 # Report v2 (NEXT 168). One switch for what a site theme still changes in the v2 look (M7, Swayam's
 # call, after the demo; the pen's default 29 Nov): False = the one approved look, and a theme keeps
 # its logo and its accent (its `--navy` band colour becomes the v2 band); True = the theme's whole
@@ -1290,6 +1300,7 @@ def render_main(ctx: dict, theme: Theme | None = None) -> str:
     return _ENV.get_template("report-main.html").render(
         ctx, names=names, counts_not_shown=COUNTS_NOT_SHOWN,
         finding_means=report_main.finding_means, likely_words=report_main.LIKELY_WORDS,
+        show_guess=SHOW_LIKELY_ON_MAIN, guess_heading=GUESS_HEADING, guess_caption=GUESS_CAPTION,
         v2_css=v2_css(ctx["meta"], theme),
         theme=theme.name if theme else None,
         theme_logo=_logo_or_none(theme))
@@ -1367,6 +1378,7 @@ def render_annex(ctx: dict, theme: Theme | None = None) -> str:
     annex = annex_index(ctx)
     return _ENV.get_template("report-annex.html").render(
         ctx, names=names, annex=annex, sec={row["letter"]: row for row in annex}, v2_css=v2_css(ctx["meta"], theme),
+        guess_heading=GUESS_HEADING, guess_caption=GUESS_CAPTION,
         counts_not_shown=COUNTS_NOT_SHOWN,          # r7e (NIT-9): no reader prints these keys (run.py), Appendix J neither
         likely_words=report_main.LIKELY_WORDS,      # r1b NIT-2: the annex prints "Likely", so it says what it means
         theme=theme.name if theme else None, theme_logo=_logo_or_none(theme))

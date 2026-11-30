@@ -280,7 +280,7 @@ def test_the_context_holds_exactly_the_keys_the_template_asks_for(tmp_path, site
     """`accepted_count` and `exception_problems` (M7 Task 14) are the report's two new answers, and
     they are the template's too: a key nothing renders is a figure nobody reads."""
     ctx = build_ctx(tmp_path, site)
-    assert set(ctx) == {"meta", "kpis", "summary_points", "findings", "rule_errors", "warnings", "services",
+    assert set(ctx) == {"meta", "kpis", "summary_points", "findings", "rule_errors", "warnings", "likely_role_errors", "services",
                         "coverage", "changes", "actions", "method", "appendix_inventory",
                         "appendix_versions", "appendix_web", "appendix_smb", "appendix_tls_ssh",
                         "analyst", "fleet", "web_carry", "vulns", "accepted_count",
@@ -580,12 +580,12 @@ def test_appendix_a_lists_every_device_with_its_addresses_and_open_ports(tmp_pat
     ctx = build_ctx(tmp_path, site)
     assert ctx["appendix_inventory"] == [
         {"id": "192.0.2.5", "other_ips": ["192.0.2.6"], "name": "FILE01",
-         "vendor": "Apple, Inc.", "role": "server", "agent": "file01.lab",
+         "vendor": "Apple, Inc.", "role": "server", "guess": None, "agent": "file01.lab",
          "agent_status": "active", "ports": "22/tcp, 445/tcp, 8000/tcp"},
         {"id": "192.0.2.7", "other_ips": [], "name": "CAM01", "vendor": "Canon",
-         "role": "camera", "agent": "no", "agent_status": "absent", "ports": "80/tcp"},
+         "role": "camera", "guess": None, "agent": "no", "agent_status": "absent", "ports": "80/tcp"},
         {"id": "192.0.2.9", "other_ips": [], "name": "ADMIN", "vendor": "",
-         "role": "workstation", "agent": "no", "agent_status": "absent",
+         "role": "workstation", "guess": None, "agent": "no", "agent_status": "absent",
          "ports": "22/tcp, 3389/tcp"}]
 
 
@@ -720,7 +720,7 @@ def test_a_device_that_sent_no_name_at_all_is_listed_by_its_address(tmp_path, si
     assert ctx["summary_points"][0] == "No Wazuh agent: 1 device(s) (192.0.2.7)"
     assert ctx["appendix_inventory"] == [
         {"id": "192.0.2.7", "other_ips": [], "name": "192.0.2.7", "vendor": "",
-         "role": "unknown", "agent": "no", "agent_status": "absent", "ports": "80/tcp"}]
+         "role": "unknown", "guess": None, "agent": "no", "agent_status": "absent", "ports": "80/tcp"}]
 
 
 # --- refusals ----------------------------------------------------------------------------------

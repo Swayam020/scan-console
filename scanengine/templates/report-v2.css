@@ -29,6 +29,8 @@ body{font-synthesis:none;font:400 10pt/1.5 "Hanken Grotesk";color:var(--ink);bac
 .page:last-child{break-after:auto}
 .mono{font-family:var(--mono);font-size:.88em}
 .mut{color:var(--mut)}.ink2{color:var(--ink2)}
+table.net{table-layout:fixed;width:100%}table.net td{overflow-wrap:anywhere}   /* R2: every area's table keeps the same columns */
+.guess-h{font:500 6.5pt var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--ink2)}   /* R2: the label above a guessed type */
 b,strong{font-weight:600}
 {# section head: number tab + kicker, Gloock headline, lede #}
 .kick{display:flex;align-items:center;gap:3mm;font:500 7.5pt var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--mut);border-bottom:1px solid var(--rule);padding-bottom:2mm;margin-bottom:5mm}
