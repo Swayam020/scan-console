@@ -35,8 +35,10 @@ def test_k1_the_stop_confirm_opens_on_keep_scanning_never_on_yes():
     assert "yes.focus" not in code                                  # Yes is never focused by code: a stop is a deliberate move
     # the only three focus moves, K1, K3 and NEXT 179 N1 (to the page, #main, when "Stop scan" is gone). Every "focus" in the code
     # is counted (review SHOULD, K1-K4 b): a call of any form (.focus(), ?.focus(), ['focus']()) or an autofocus adds one
-    assert code.count("focus") == 3 and code.count("keep.focus();") == 1 and code.count("open.focus();") == 1
-    assert code.count("document.getElementById('main')?.focus({ preventScroll: true })") == 1   # N1: the page, never a button
+    # NEXT 305b (pen on review c5438d27 N4): a fourth, the self-closing confirm's move to the page, only when focus was inside it
+    assert code.count("focus") == 4 and code.count("keep.focus();") == 1 and code.count("open.focus();") == 1
+    assert code.count("document.getElementById('main')?.focus({ preventScroll: true })") == 2   # N1 + 305b: the page, never a button
+    assert code.count("      if (inside) document.getElementById('main')?.focus({ preventScroll: true });") == 1
     assert "autofocus" not in UISTOP.read_text()
 
 
