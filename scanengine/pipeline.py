@@ -841,6 +841,16 @@ def _print_report(ctx: StageContext, now):
         printing.release()
 
 
+def _report_estimate(run_dir: Path, i) -> int | None:
+    """NEXT 168 R7: the report stage's estimate, from the device count analyse wrote (inventory.json); None when it does not
+    read as a list. Only for the console's progress and the run page: the report is never budgeted or skipped for time."""
+    try:
+        devices = json.loads((run_dir / "inventory.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return estimate("report", {"devices": len(devices)}, i) if isinstance(devices, list) else None
+
+
 def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:
     """One of POST_STAGES: skipped, stopped, done or failed with a reason, never raised."""
     stage = state.stages[name]
@@ -854,6 +864,13 @@ def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:
         stage.state, stage.reason = "skipped", "no analyst configured for this site"
     else:
         stage.state, stage.started = "running", now_iso()
+        if name == "report":
+            try:
+                est = _report_estimate(ctx.run_dir, ctx.intensity)
+            except Exception:                 # an estimate must never stop the print (as for the scan stages)
+                est = None
+            if est is not None:
+                stage.counts = {**(stage.counts if isinstance(stage.counts, dict) else {}), "estimate_s": est}
         state.save(ctx.run_dir)
         now = datetime.now().astimezone()
         # looked up at call time (module attributes), so a test can stand in for the model/printer

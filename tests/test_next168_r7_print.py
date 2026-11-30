@@ -1,0 +1,72 @@
+"""NEXT 168 R7 (PLAN §6 items 7 and 9): the render kit on a whole report. The v2 main report and its annex, printed by a real
+Chrome through report.generate() from a fixture run, embed every font as CID TrueType and none as Type 3 (step 1 checked
+a sample page only); and the report stage gets a time estimate, so the console's progress and the run page say how long
+the print should take. The estimate is measured (briefs/next168/r7: 3 devices 3.5-5.6 s, 64: 5.1 s, 256: 7.3-8.9 s,
+500: 8.2 s, generate() with main + annex PDFs, on the VM under an office scan's load). Documentation ranges only."""
+import json
+import shutil
+import subprocess
+
+import pytest
+from test_pipeline import _report_stage_run
+from test_report_context import NOW, SITE, make_site, plant
+from test_report_v2_print import _tool
+
+from scanengine import estimate, report
+from scanengine.intensity import DEFAULT_INTENSITY
+from scanengine.site import load_site
+
+I = DEFAULT_INTENSITY            # the print does not depend on scan intensity
+
+
+def _est(counts):
+    return estimate.estimate("report", counts, I)
+
+
+@pytest.mark.parametrize(("devices", "measured_s"), [(3, 5.6), (64, 5.1), (256, 8.9), (500, 8.2)])
+def test_the_report_estimate_covers_every_measured_print(devices, measured_s):
+    assert _est({"devices": devices}) >= measured_s
+    assert _est({"devices": devices}) <= 2 * measured_s + 6      # not padded past use: a slow print still gets flagged
+
+
+def test_the_report_estimate_is_the_model_and_grows_with_devices():
+    assert _est({"devices": 0}) == estimate.REPORT_S_BASE
+    assert _est({"devices": 1000}) == round(estimate.REPORT_S_BASE + 1000 * estimate.REPORT_S_PER_DEVICE)
+    assert _est({"devices": 1000}) > _est({"devices": 10})
+
+
+@pytest.mark.parametrize("counts", [{}, {"devices": None}, {"devices": -1}, {"devices": True}, {"devices": "9"}])
+def test_no_device_count_no_report_estimate(counts):
+    assert _est(counts) is None
+
+
+def test_the_report_stage_records_its_estimate_from_the_inventory(tmp_path, monkeypatch):
+    run, finished, _ = _report_stage_run(tmp_path, monkeypatch, lambda run_dir, site, now, chrome=None: (None, None))
+    n = len(json.loads((run / "inventory.json").read_text()))
+    assert finished.stages["report"].state == "done"
+    assert finished.stages["report"].counts == {"estimate_s": _est({"devices": n})}
+
+
+def test_an_unreadable_inventory_costs_the_estimate_never_the_print(tmp_path, monkeypatch):
+    def printer(run_dir, site, now, chrome=None):
+        return None, None
+    import scanengine.pipeline as pipeline
+    real = pipeline._report_estimate
+    monkeypatch.setattr(pipeline, "_report_estimate", lambda run_dir, i: (_ for _ in ()).throw(ValueError("odd")))
+    run, finished, _ = _report_stage_run(tmp_path, monkeypatch, printer)
+    assert finished.stages["report"].state == "done" and "estimate_s" not in (finished.stages["report"].counts or {})
+    monkeypatch.setattr(pipeline, "_report_estimate", real)
+    (run / "inventory.json").write_text("{not json")
+    assert pipeline._report_estimate(run, I) is None
+
+
+def test_the_printed_report_and_annex_embed_cid_truetype_only(tmp_path):
+    chrome = _tool("Chrome", report.find_chrome)
+    pdffonts = _tool("pdffonts", lambda: shutil.which("pdffonts"))
+    make_site(tmp_path)
+    run_dir = plant(tmp_path)
+    _, pdf = report.generate(run_dir, load_site(SITE, root=tmp_path), NOW, chrome=chrome)
+    for p in (pdf, report.annex_paths(run_dir)[1]):
+        out = subprocess.run([pdffonts, str(p)], capture_output=True, text=True, timeout=60, check=True).stdout
+        rows = out.splitlines()[2:]
+        assert rows and all("CID TrueType" in r for r in rows) and "Type 3" not in out, (p.name, out)
