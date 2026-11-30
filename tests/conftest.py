@@ -59,7 +59,8 @@ def _signal_handlers_back():
     """NEXT 294: TERM, INT and HUP are put back after every test. render_kit.main() run in-process (test_render_kit_root_cleanup)
     left TERM and INT at SIG_IGN, which every later child of that xdist worker inherits, and bash cannot trap a signal ignored
     on entry: the fake testssl's hung child in test_tls_parallel never took its TERM ("mass-mode: unknown"). The guard's
-    stop-handler test left its handler on TERM and HUP. tests/test_next294_signal_hygiene.py pins both."""
+    stop-handler test left its handler on TERM and HUP, test_cli's in-process `run` tests (cmd_run) on INT, TERM and HUP.
+    tests/test_next294_signal_hygiene.py pins them."""
     import signal
     sigs = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
     before = [signal.getsignal(s) for s in sigs]
