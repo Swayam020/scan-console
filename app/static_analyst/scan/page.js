@@ -241,11 +241,15 @@ function paint() {
   observeStop();
   if (!topBtn) return;
   const running = lastPhase === 'running', starting = lastPhase === 'starting', failed = lastFailed || domFailed(), stopping = !failed && stopHeld();
+  // NEXT 287 M3 (Swayam's pick A, 30 Nov 17:11): the Scan page's entry screen hides a held ask/choose, so there the top button
+  // is the start it shows ({action: 'start'}, as always; the new proposal needs its own OK on its own screen). Once the ask
+  // shows, and off the Scan page, a held proposal waits as before; the failed, stopping and live words come first either way
+  const askOpen = lastAsk && !(page && entryStart(lastSt));
   // A1 and ui-1 item 2 (B7): off while a call or a scan is starting (every start is refused then) and while a proposal is open
   // (its own button authorises; this one would only check again), each with its own words; held until the first good read
-  topBtn.disabled = !ready || pending || unread || running || starting || lastAsk || failed || stopping;
+  topBtn.disabled = !ready || pending || unread || running || starting || askOpen || failed || stopping;
   if (topLabel) topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping || !ready || unread ? holdWord() : running ? 'Scan running'
-    : starting ? (launched || lastSt?.here !== true || lastSt?.kind !== 'quickstart' ? 'Starting…' : 'Checking…') : lastAsk ? 'Waiting for your OK' : TOP_WORD;
+    : starting ? (launched || lastSt?.here !== true || lastSt?.kind !== 'quickstart' ? 'Starting…' : 'Checking…') : askOpen ? 'Waiting for your OK' : TOP_WORD;
   // item 6 (pen go (2)): the settle hold says why on hover; the label stays "Checking…"
   if (!failed && stopping && holdWord() === 'Checking…') topBtn.title = HOLD_WHY; else topBtn.removeAttribute('title');
 }

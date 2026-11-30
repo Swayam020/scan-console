@@ -190,7 +190,7 @@ def test_the_top_button_follows_the_stop_and_never_enables_over_a_failed_one():
     assert "lastStopping = !lastFailed && (st?.stopping === true || domStopping());" in pub
     assert pub.index("lastFailed =") < pub.index("lastStopping =") < pub.index("ready = true;") < pub.index("paint();")
     # A1 / ui-1 item 2 (B7): also off while a call or scan is starting and while a proposal is open: more off, never less
-    assert paint.count("topBtn.disabled =") == 1 and "topBtn.disabled = !ready || pending || unread || running || starting || lastAsk || failed || stopping;" in paint
+    assert paint.count("topBtn.disabled =") == 1 and "topBtn.disabled = !ready || pending || unread || running || starting || askOpen || failed || stopping;" in paint
     assert "failed = lastFailed || domFailed(), stopping = !failed && stopHeld();" in paint
     # elsewhere in the file the button is only ever disabled (a call on its way, or before the first read), never enabled
     rest = page.replace(paint, "")

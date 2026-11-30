@@ -407,8 +407,8 @@ def test_the_page_exports_and_polls_as_the_brief_says():
     assert "if (my !== btnSeq || page) return;" in rb and "if (ms) btnTimer = setTimeout(readButton, ms);" in rb
     # r3; ui-1 item 1: "Checking…" until the first read, the start word a constant; A1 / B7: off while starting or a proposal is open
     assert ("topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping || !ready || unread ? holdWord() : running ? 'Scan running'\n"
-            "    : starting ? (launched || lastSt?.here !== true || lastSt?.kind !== 'quickstart' ? 'Starting…' : 'Checking…') : lastAsk ? 'Waiting for your OK' : TOP_WORD;") in page
-    assert "topBtn.disabled = !ready || pending || unread || running || starting || lastAsk || failed || stopping;" in page   # B1 r2: never enabled over a stop
+            "    : starting ? (launched || lastSt?.here !== true || lastSt?.kind !== 'quickstart' ? 'Starting…' : 'Checking…') : askOpen ? 'Waiting for your OK' : TOP_WORD;") in page
+    assert "topBtn.disabled = !ready || pending || unread || running || starting || askOpen || failed || stopping;" in page   # B1 r2: never enabled over a stop
     assert "const STEPS = ['Check network', 'Confirm', 'Scanning'];" in page
     for words in ("Nothing was scanned", "The scan command stopped before answering", "This screen is out of date: ask again",
                   "Check again", "Open the report", "/ui?site=${esc(encodeURIComponent(a.site ?? ''))}",
