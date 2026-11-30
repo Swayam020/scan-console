@@ -649,3 +649,27 @@ def test_a3_a_confirmation_left_from_an_earlier_run_never_ends_a_later_runs_hold
             t += b.next_ms()
         assert sum(1 for x in seen if x < exit_at + 2500) == 2                # two clean idle reads inside the gap
         assert b.button() == (True, "Stop not confirmed")
+
+
+# -- NEXT 272: the ports bound beside the discover estimate (no guessed live share) ---------------------------------
+
+PORTS_WORDS = ("to list the open ports if all ", " addresses answer: about ", " s for each device found (estimate).")
+
+
+def test_the_grid_facts_show_the_ports_bound_from_the_engines_own_values():
+    facts = _fn(PAGE.read_text(), "gridFacts")
+    for words in PORTS_WORDS:
+        assert words in facts, words
+    assert "at most ${esc(" in facts
+    for key in ("ports_estimate_max_s", "ports_estimate_max", "ports_s_per_device", "ports_estimate_targets"):
+        assert key in facts, key
+    assert "Number.isInteger(p.ports_estimate_targets) && p.ports_estimate_targets > 0" in facts
+    assert "Number.isFinite(p.ports_s_per_device)" in facts and "typeof p.ports_estimate_max === 'string'" in facts
+    assert facts.count("nets.length === 1") >= 2              # one network only, as the discover line
+
+
+def test_the_ports_words_name_no_share_of_live_devices():
+    facts = _fn(PAGE.read_text(), "gridFacts")
+    start = facts.index(PORTS_WORDS[0])
+    ports_part = facts[start - 200:start + 300]
+    assert "%" not in ports_part.replace("${", "")
