@@ -143,6 +143,9 @@ def unclassified_page(request: Request, site: str, run_id: str):
     inventory by the same rule, so the two pages cannot give a reader two answers about one run."""
     c = console(request)
     rd = _run(c, site, run_id)
+    from app.web_hosts import _versions_held, held_page
+    if _versions_held(c, site, run_id, rd):         # NEXT 255 r5 MUST: the notice in place of the blocks
+        return held_page(c, request, site, run_id, rd, "Unknowns")
     devices = _devices(rd)
     roles = _roles(c, site)
     auto = _auto(c, site, rd.state)

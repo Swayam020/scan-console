@@ -311,7 +311,10 @@
       <section class="panel">
         <div class="panel-head"><h2>CVEs</h2>
           <p class="quiet">what became of every CVE this run's lookup decided</p></div>
-        {% if vulns.unreadable %}
+        {% if vulns.held %}
+        {# NEXT 255: a Stop in the version check not yet done and confirmed (web_runs.versions_held) #}
+        <p class="notice notice-warn" id="vuln-held">{{ vulns.note }}.</p>
+        {% elif vulns.unreadable %}
         {# The results are in vulns.json and cannot be read: a different fact from a lookup that
            did not happen (audit item 13), so not the sentence below. #}
         <p class="notice notice-warn" id="vuln-unreadable">CVE results unreadable:

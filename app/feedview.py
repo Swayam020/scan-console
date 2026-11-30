@@ -651,7 +651,6 @@ def _diff_event(diff: dict, devices: list[dict], named=None) -> dict:
             "gone": diff.get("gone") or [], "agents": diff.get("agents"), "changes": changes}
 
 
-PRODUCT_CONDITIONS = frozenset(rules_mod.VULN_KEYS) | {"product_regex"}
 # review 2f6613f0 r4 MUST (pen: an allow-list, to end the leak hunt): the rule conditions a Stop in versions does NOT hold, each
 # because the data it reads is written by no step the Stop cut short: the ports listing (ports_*), the MAC maker (vendor_regex,
 # discover), the SIEM (wazuh*) and the smb, tls and ssh stages' own answers (smbv1 and smb_dc read nxc's `smb` only; tls_* the

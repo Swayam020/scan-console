@@ -973,7 +973,7 @@ HELD_PAGE_IDS = ["stop-out-run", "stop-unconfirmed", "window-end", "manager-stop
 NOTICE = "Held until the stop is confirmed"
 
 
-@pytest.mark.parametrize("page", ["hosts", "findings"])
+@pytest.mark.parametrize("page", ["hosts", "findings", "unclassified"])
 @pytest.mark.parametrize("held", HELD_PAGE, ids=HELD_PAGE_IDS)
 def test_r4_hosts_table_and_findings_page_show_only_the_notice_while_held(tmp_path, held, page):
     import re
@@ -984,11 +984,12 @@ def test_r4_hosts_table_and_findings_page_show_only_the_notice_while_held(tmp_pa
     assert not re.search(r"CVE-\d{4}-\d+", text)
 
 
-@pytest.mark.parametrize("page", ["hosts", "findings"])
+@pytest.mark.parametrize("page", ["hosts", "findings", "unclassified"])
 def test_r4_hosts_table_and_findings_page_once_the_stop_is_confirmed(tmp_path, page):
     status, text = _host_page(tmp_path, page=page)
     assert status == 200 and NOTICE not in text
-    assert ("192.0.2.20" in text) if page == "hosts" else ("Legacy TLS offered" in text), text[:400]
+    if page != "unclassified":
+        assert ("192.0.2.20" in text) if page == "hosts" else ("Legacy TLS offered" in text), text[:400]
 
 
 @pytest.mark.parametrize("name", ["inventory.json", "findings.json", "diff.json"])
@@ -1047,3 +1048,79 @@ def test_r4_one_shared_check_for_every_held_page():
     from app import web_hosts
     src = inspect.getsource(web_hosts._versions_held)
     assert "versions_held(" in src and "stop_unconfirmed" not in src
+
+
+
+# -- review c7291fb3 r5 (critical-reviewer CHANGES) ----------------------------------------------------------------------------------
+def _no_role_planted(monkeypatch):
+    real = _stopped_in_versions
+
+    def planted(tmp, **kw):
+        run_dir, snap = real(tmp, **kw)
+        _set_device(run_dir, "192.0.2.20", role=None)       # a finished host no role rule names: listed on Unknowns
+        return run_dir, snap
+
+    monkeypatch.setitem(globals(), "_stopped_in_versions", planted)
+
+
+@pytest.mark.parametrize("held", HELD_PAGE, ids=HELD_PAGE_IDS)
+def test_r5_unknowns_page_holds_a_finished_hosts_names_and_products(tmp_path, held, monkeypatch):
+    _no_role_planted(monkeypatch)
+    status, text = _host_page(tmp_path, page="unclassified", **held)
+    assert status == 200 and NOTICE in text
+    for leak in ("nginx", "OpenSSH", "192.0.2.20"):
+        assert leak not in text, (leak, text[:400])
+
+
+def test_r5_unknowns_page_lists_it_once_the_stop_is_confirmed(tmp_path, monkeypatch):
+    _no_role_planted(monkeypatch)
+    status, text = _host_page(tmp_path, page="unclassified")
+    assert status == 200 and NOTICE not in text and "192.0.2.20" in text and ("nginx" in text or "OpenSSH" in text)
+
+
+def test_r5_a_run_json_that_cannot_be_read_holds_the_raw_files(tmp_path, monkeypatch):
+    """Only a missing run.json means nothing to hold; any other read error holds (fails closed)."""
+    real = _stopped_in_versions
+
+    def as_dir(tmp, **kw):
+        run_dir, snap = real(tmp, **kw)
+        (run_dir / "run.json").unlink()
+        (run_dir / "run.json").mkdir()                        # IsADirectoryError, an OSError that is not "missing"
+        return run_dir, snap
+
+    monkeypatch.setitem(globals(), "_stopped_in_versions", as_dir)
+    status, _ = _host_page(tmp_path, page="files/inventory.json", raw=True)
+    assert status == 409
+
+
+def test_r5_no_dead_product_conditions_constant():
+    from app import feedview
+    assert not hasattr(feedview, "PRODUCT_CONDITIONS")
+
+
+@pytest.mark.parametrize("held", HELD_PAGE, ids=HELD_PAGE_IDS)
+def test_r5_rule_stats_file_planted_is_held(tmp_path, held, monkeypatch):
+    real = _stopped_in_versions
+
+    def planted(tmp, **kw):
+        run_dir, snap = real(tmp, **kw)
+        (run_dir / "rule-stats.json").write_text(json.dumps({"rules": {"vuln-kev-banner": {"fired": 1, "devices": 1}}}))
+        return run_dir, snap
+
+    monkeypatch.setitem(globals(), "_stopped_in_versions", planted)
+    status, text = _host_page(tmp_path, page="files/rule-stats.json", raw=True, **held)
+    assert status == 409 and NOTICE in text and "vuln-kev-banner" not in text
+
+
+@pytest.mark.parametrize("held", [dict(marker=True), dict(window=True), dict(out=True)],
+                         ids=["stop-unconfirmed", "window-end", "manager-stop-out"])
+def test_r5_run_page_holds_the_cve_tiles(tmp_path, held):
+    status, text = _host_page(tmp_path, page="", **held)
+    assert status == 200 and "CVE results wait until the stop is confirmed" in text, text[:300]
+    assert "Confirmed" not in text.split("CVEs", 1)[-1][:400]
+    assert "unreadable" not in text.split("CVEs", 1)[-1][:400]
+
+
+def test_r5_run_page_shows_the_cve_tiles_once_the_stop_is_confirmed(tmp_path):
+    status, text = _host_page(tmp_path, page="")
+    assert status == 200 and "CVE results wait until the stop is confirmed" not in text and "Confirmed" in text

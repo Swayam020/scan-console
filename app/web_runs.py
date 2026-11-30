@@ -381,7 +381,9 @@ def _held(c, site: str, run_id: str, what: str) -> str | None:
 # NEXT 255 review 2f6613f0 r4 SHOULD-2 (pen ruling b): what a held page or file says in place of what a Stop in versions kept
 HELD_NOTICE = ("Held until the stop is confirmed: this run was stopped during the version check, and what that step kept is "
                "not shown until the stop is done and confirmed.")
-HELD_FILES = ("inventory.json", "findings.json", "diff.json")      # the files that carry what versions kept
+HELD_VULNS = {"held": True, "note": "CVE results wait until the stop is confirmed"}
+HELD_FILES = ("inventory.json", "findings.json", "diff.json",      # the files that carry what versions kept, and the
+              rulestats.STATS_FILE)                                 # per-rule counts over it (review c7291fb3 r5 NIT 2)
 
 
 def versions_held(c, site: str, run_id: str, state, run_dir) -> bool:
@@ -462,7 +464,9 @@ def _run_page(request: Request, site: str, run_id: str, report_error: str | None
         "report": None if running else _report_info(_run_dir(c, site, run_id)),
         "analyst": None if running else _analyst_info(c, site, _run_dir(c, site, run_id)),
         # the CVE tier tiles, counted once by the report's own context reader
-        "vulns": None if running else _vulns(c, site, run_id, status),
+        # (NEXT 255 r5 NIT 2: held, like the host page, while a Stop in versions is held)
+        "vulns": None if running else (HELD_VULNS if versions_held(c, site, run_id, status, _run_dir(c, site, run_id))
+                                       else _vulns(c, site, run_id, status)),
         # the run page only offers the CVE download when the route can answer with rows
         "cves_csv": None if running else (_run_dir(c, site, run_id) / vulns.VULNS_JSON).is_file(),
         "report_error": report_error,
@@ -514,9 +518,9 @@ def run_file(request: Request, site: str, run_id: str, name: str):
         # that cannot be read or parsed holds too, fail closed)
         try:
             state = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
-        except OSError:
+        except FileNotFoundError:                    # no run.json: no versions stage to hold (written temp-then-replace)
             state = None
-        except ValueError:
+        except (OSError, ValueError):                # any other read error, or not JSON: hold (review c7291fb3 r5 NIT 3)
             state = {"state": "unreadable", "stages": {"versions": {"state": "stopped"}}}
         if versions_held(c, site, run_id, state, run_dir):
             raise HTTPException(status_code=409, detail=HELD_NOTICE)
