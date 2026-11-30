@@ -90,7 +90,11 @@ def _offer(rule: RoleRule, evidence: str, because: str) -> dict:
 
 def _answers_on(rule: RoleRule, device: dict, auto: bool = False) -> dict | None:
     """The device answers on a port this rule asks for, so the shipped rule is the answer whole — it
-    simply never got to this device, which is why a site may want it as a rule of its own."""
+    simply never got to this device, which is why a site may want it as a rule of its own. NEXT 308: only a rule
+    that asks for nothing else (a `vendor_regex` beside the port, as network-device's, is a condition the device must
+    also meet; the maker's own offer is `_vendor_of_a_role`)."""
+    if set(rule.when) != {"ports_any"}:
+        return None
     hit = _open_ports(device) & set(_ports_of(rule.when.get("ports_any")))
     if not hit:
         return None
@@ -135,6 +139,9 @@ def _vendor_of_a_role(rule: RoleRule, device: dict, auto: bool = False) -> dict 
         return None
     if not matched:
         return None
+    ports = set(_ports_of(rule.when.get("ports_any")))
+    if ports and not ports & _open_ports(device):     # NEXT 308: the rule also needs a port this device lacks;
+        return None                                   # pasted, it would give the device nothing
     return _offer(rule, f'vendor "{vendor}" matches {want}',
                   f"the shipped {rule.role} rule names this vendor and this device did not get "
                   f"that role: a site rule of its own gives it" +
