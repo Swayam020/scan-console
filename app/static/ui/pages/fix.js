@@ -64,10 +64,13 @@ export function planData(feed, model, filter) {
   const all = new Set(); items.forEach((it) => it.devs.forEach((_, id) => all.add(id)));
   const ranRan = model.matchingRan(s), fragileIds = feed.devices().filter((v) => v.fragile).map((v) => v.id), fragile = fragileIds.length;
   const fragileInPlan = fragileIds.filter((id) => all.has(id)).length;   // item 4 #6: a finding from its port listing still reaches a fragile device
-  // NEXT 262: its CVE rows reach the plan too (a version read another way): which way each fragile device came in, and any known exploited
-  const fragileVuln = fragileIds.filter((id) => items.some((it) => it.kind === 'vuln' && it.devs.has(id))).length;
+  // NEXT 262: its CVE rows reach the plan too (a version read another way), as CVE matches or a vuln-* rule on a banner-only match
+  // (review 44faa0ad MUST-1): which way each fragile device came in, and any known exploited ('yes') or possibly so ('possible')
+  const fragileSet = new Set(fragileIds), viaVuln = (it) => it.kind === 'vuln' || it.key.startsWith('f:vuln-');
+  const fragileVuln = fragileIds.filter((id) => items.some((it) => viaVuln(it) && it.devs.has(id))).length;
   const fragilePort = fragileInPlan - fragileVuln;
-  const fragileSet = new Set(fragileIds), fragileKev = s.headline.some((r) => r.kev && fragileSet.has(r.device));
+  const fragileKev = s.headline.some((r) => r.kev && fragileSet.has(r.device)) ? 'yes'
+    : items.some((it) => it.kind === 'finding' && it.kev && it.key.startsWith('f:vuln-') && [...it.devs.keys()].some((id) => fragileSet.has(id))) ? 'possible' : '';
   const kevN = items.filter((x) => x.kev).length;
   // cumulative reach of the first fixes
   const top = items.slice(0, 6), seen = new Set(), steps = top.map((it) => { let add = 0; it.devs.forEach((_, id) => { if (!seen.has(id)) { seen.add(id); add++; } }); return { it, add, cum: seen.size }; });
@@ -81,14 +84,14 @@ const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
 
 /** NEXT 262 (pen 30 Nov): the Fix-first note on fragile devices says what the plan lists. Fragile devices get no probe; one can still
  *  reach the plan through CVE rows matched to a version read another way (frame.js FRAGILE_CVE_WHY: those sources stay out of the
- *  LAN view), or through a finding from what its open ports show. Counts in, fixed words out. */
-export function fragileNote({ fragile, vuln = 0, port = 0, kev = false, lan = false }) {
+ *  LAN view), or through a finding from what the scan saw without probing it. Counts in, fixed words out. */
+export function fragileNote({ fragile, vuln = 0, port = 0, kev = '', lan = false }) {   // kev: '' | 'yes' | 'possible'
   const head = plural(fragile, 'fragile device was', 'fragile devices were');
   if (!vuln && !port) return `${head} not probed, on purpose, so no fixes are listed for ${fragile === 1 ? 'it' : 'them'}.`;
   const subj = (n) => (n === fragile ? (n === 1 ? 'It is' : n === 2 ? 'Both are' : `All ${n} are`) : `${n} ${n === 1 ? 'is' : 'are'}`);
   const out = [`${head} not probed, on purpose.`];
-  if (vuln) out.push(`${subj(vuln)} in the plan through ${vuln === 1 ? 'its' : 'their'} known vulnerabilities${kev ? ', known-exploited ones included' : ''}, matched to a software version read another way${lan ? '' : ' (on another address merged into it, in an imported scan, or before it was marked fragile)'}.`);
-  if (port) out.push(`${subj(port)} in the plan only through what ${port === 1 ? 'its' : 'their'} open ports show.`);
+  if (vuln) out.push(`${subj(vuln)} in the plan through ${vuln === 1 ? 'its' : 'their'} known vulnerabilities${kev === 'yes' ? ', known-exploited ones included' : kev === 'possible' ? ', a possible known-exploited one included (from a version banner only)' : ''}, matched to a software version read another way${lan ? '' : ' (on another address merged into it, in an imported scan, or before it was marked fragile)'}.`);
+  if (port) out.push(`${subj(port)} in the plan only through what the scan saw without probing ${port === 1 ? 'it' : 'them'} (open ports, maker, replies).`);   // review 44faa0ad SHOULD-1
   if (fragile - vuln - port) out.push(`No fixes are listed for the other ${fragile - vuln - port}.`);
   return out.join(' ');
 }
