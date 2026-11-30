@@ -593,5 +593,5 @@ def test_next252_no_not_confirmed_figure_or_words_left():
     assert "not confirmed, from the version a service shows" not in read("pages/reports.js") and "unsure" not in read("pages/reports.js")
     vulns = read("pages/vulns.js")
     assert "not confirmed: shown in the same colour, hatched" not in vulns
-    assert "T.notConfirmed" not in vulns and vulns.count("T.likely") == 3   # NEXT 263: the engine's likely key (confirmed = matches − it)
+    assert "T.notConfirmed" not in vulns and vulns.count("T.likely") == 1 and "confirmed: T.confirmed" in vulns   # NEXT 263; review 3b336c8f MUST-1: model.totals confirmed
     assert "not_confirmed" not in (UI.parent.parent / "static_analyst/pipeline/main.js").read_text()
