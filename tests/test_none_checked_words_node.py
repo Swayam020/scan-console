@@ -481,6 +481,13 @@ def _fragile_with_rows():
     return st
 
 
+def _fragile_possible_only():
+    st = shape("fragile")
+    st["devices"][0]["possible"] = [{**ROW, "confidence": "banner"}]
+    st["totals"]["possible"] = 1
+    return st
+
+
 @needs_node
 def test_rows_shown_means_not_none_checked():
     """NEXT 261 (4): rows on a fragile device were checked for: never "Not checked" over them (the rule, so every page agrees)."""
@@ -488,9 +495,10 @@ def test_rows_shown_means_not_none_checked():
 const M = await import({json.dumps(MODEL)});
 {TO_STATE}
 const dv = toState({json.dumps(_fragile_with_rows())}), hl = toState({{ ...{json.dumps(shape("stop"))}, headline: [{json.dumps(ROW)}] }});
-console.log(JSON.stringify({{ dv: M.noneChecked(dv), hl: M.noneChecked(hl), bare: M.noneChecked(toState({json.dumps(shape("fragile"))})) }}));
+const po = toState({json.dumps(_fragile_possible_only())});
+console.log(JSON.stringify({{ dv: M.noneChecked(dv), hl: M.noneChecked(hl), po: M.noneChecked(po), bare: M.noneChecked(toState({json.dumps(shape("fragile"))})) }}));
 """)
-    assert out == {"dv": False, "hl": False, "bare": True}, out
+    assert out == {"dv": False, "hl": False, "po": True, "bare": True}, out   # review 96e0113d SHOULD-2: possible rows alone do not count
 
 
 @needs_node
@@ -516,7 +524,7 @@ def test_monitoring_chip_says_not_a_full_baseline_when_none_was_checked(tmp_path
     if kind == "one":
         assert "This scan is the baseline" in base, base
     else:
-        assert "No device was checked: not a full baseline" in base and "This scan is the baseline" not in base, base
+        assert "No device was fully checked: not a full baseline" in base and "This scan is the baseline" not in base, base
 
 
 # ----- NEXT 261 (3): behaviour tests where only pins were -----
@@ -542,6 +550,9 @@ def test_home_sparkline_skips_a_none_checked_scan():
     home = (UI / "pages/home.js").read_text()
     i = home.index("  function spark(site, runs) {")
     fn = home[i:home.index("\n  }\n", i) + 4]
+    # review 96e0113d NIT-1: the two helpers below are home.js's own lines
+    assert "  const matchesChecked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null;" in home
+    assert "  const noneChecked = (snap) => ctx.model.noneChecked(snap.state);" in home
     snaps = {"r1": shape("stop"), "r2": shape("one"), "r3": shape("all")}
     out = _js(f"""
 const M = await import({json.dumps(MODEL)});
@@ -560,6 +571,7 @@ console.log(JSON.stringify({{ three: label(spark('a', [{{ id: 'r3' }}, {{ id: 'r
 
 @needs_node
 def test_reports_runs_table_row_is_a_dash_under_a_held_stop_over_none_checked(tmp_path, monkeypatch):
+    """reports.js's runs-table cell under a hold (the model is mocked: this is not model.noneChecked coverage)."""
     import test_uip_reports_newest_held_node as rp
     _reports(tmp_path, monkeypatch, True)
     before = rp.run_reports(tmp_path / "b", runId="r1")["before"]

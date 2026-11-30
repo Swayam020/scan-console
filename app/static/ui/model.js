@@ -146,10 +146,11 @@ export const deviceChecked = (v, state) => { const st = deviceStatus(v, state); 
  *  Read by Live's stub, totals panel and Findings tab count; Home's lede, The numbers, network card and sparklines; History;
  *  the Vulns line, table, summary and note; Reports (a held Stop: not-yet words) and the Monitoring baseline (NEXT 257/258).
  *  A page adds its own hold (a Stop out, the slot not read yet). Some devices checked: not this case ("0 on the devices
- *  checked" is true). NEXT 261 (4): a device with rows shown was checked for them (a fragile device's rows included), so a
- *  run with any row is never "none checked": the figures are those rows. */
-export const noneChecked = (state) => !state.phase?.live && state.devices instanceof Map && state.devices.size > 0 && !(state.headline || []).length
-  && ![...state.devices.values()].some((v) => deviceChecked(v, state) || (v.vulns || []).length > 0);
+ *  checked" is true). NEXT 261 (4): a device with a confirmed or likely row (v.vulns, or a state.headline row) was checked
+ *  for it, a fragile device's included, so such a run is never "none checked": the figures are those rows. Possible rows do
+ *  not count: they are in no match figure and are listed apart. */
+export const noneChecked = (state) => !state.phase?.live && state.devices instanceof Map && state.devices.size > 0
+  && !(state.headline || []).length && ![...state.devices.values()].some((v) => deviceChecked(v, state) || (v.vulns || []).length > 0);
 export const LEFT_ALONE_WHY = 'every device was left alone (fragile, not probed)';
 /** noneChecked's reason, lower case, no full stop: a not-fragile device's own reason (deviceWhy: "the version check did not
  *  finish", "no version check ran in this scan", "no version was read", else the run's uncheckedWhy); all fragile: LEFT_ALONE_WHY */
