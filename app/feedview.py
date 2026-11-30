@@ -648,10 +648,11 @@ def _diff_event(diff: dict, devices: list[dict]) -> dict:
 
 def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
              memo: FileMemo | None = None, lan: bool = False,
-             sites_root: Path | None = None) -> dict | None:
+             sites_root: Path | None = None, stop_held: bool = False) -> dict | None:
     """The run as the UI's recording, analyst shape. None for a bad name or a folder with no
     run.json; `status` None on a folder that has one is an `unreadable` run (a snapshot, I3).
-    `lan=True` reads neither the audit log nor the stage logs. Writes nothing."""
+    `lan=True` reads neither the audit log nor the stage logs. `stop_held` (the loopback console's
+    manager says a stop is out or failed, web_ui._stop_held) holds what a Stop in versions kept. Writes nothing."""
     run_dir = run_dir_for(Path(runs_root), site, run_id)
     if run_dir is None or not (run_dir / "run.json").is_file():
         return None
@@ -681,6 +682,23 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
                          key=lambda d: addr_key(d["id"]))
     findings = _dict_rows(fdata.get("findings") if isinstance(fdata, dict) else fdata)
 
+    # NEXT 255 [SAFETY: the Stop path]: a Stop during the per-host versions calls keeps the hosts that finished
+    # (counts.finished, stages/versions.py _stopped_with_finished); the stage stays "stopped". Their services patch is sent,
+    # and no other device's, only once the run ended stopped with the Stop confirmed (no stop-not-confirmed marker, and on
+    # loopback the manager reports no stop out or failed: `stop_held`, review ac9e0d6a S6): while a Stop is out or
+    # unconfirmed nothing more reads as checked (pen 30 Nov). A finished list that is not a list of strings (an older run, a
+    # torn record) sends nothing. The coverage words and the Stop's own words are untouched.
+    v_entry = stages.get("versions") or {}
+    v_stopped = v_entry.get("state") == "stopped"
+    v_fin = (v_entry.get("counts") or {}).get("finished") if v_stopped else None
+    versions_finished = frozenset(v_fin) if (
+        state == "stopped" and isinstance(v_fin, list) and v_fin and all(isinstance(i, str) for i in v_fin)
+        and not stop_held and not stop_unconfirmed(run_dir)) else frozenset()
+    # the devices that get that services patch: probed (not fragile), with ports, in the finished list
+    v_patched = frozenset(d["id"] for d in devices or [] if d.get("fragile") is not True
+                          and any(isinstance(p, dict) for p in d.get("ports") or [])
+                          and versions_finished & {d["id"], *_lst(d.get("ips"))})
+
     # the vulns step, as load_vulns / load_ruled_out / load_kb_as_of read it, off the memo
     if vdata is NOT_YET:
         rows, ruled_out, kb = UNREADABLE, None, None
@@ -691,6 +709,11 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         rows = _dict_rows(vdata.get("vulns") if isinstance(vdata, dict) else vdata)
         ruled_out = _dict_rows(body.get("ruled_out"))
         kb = body.get("knowledge_base") if isinstance(body.get("knowledge_base"), dict) else None
+        if v_stopped:
+            # review ac9e0d6a MUST-1: with versions stopped, a CVE row (or a ruled-out one) stands only for a device that gets
+            # its services patch; any other device's rows are neither sent nor counted (the hold, a window end, an older run)
+            rows, ruled_out = ([r for r in lst if r.get("device") in v_patched] if isinstance(lst, list) else lst
+                               for lst in (rows, ruled_out))
     vstage = stages.get("vulns")
     vulns_ran = vstage is None or vstage["state"] in ("done", "partial")
     totals = dict.fromkeys(TOTALS_KEYS)
@@ -746,17 +769,6 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         if entry is None:       # an import records only its vulns step: its files are all there is
             return state == "imported" or not stages
         return entry["state"] in ("done", "partial")
-
-    # NEXT 255 [SAFETY: the Stop path]: a Stop during the per-host versions calls keeps the hosts that finished
-    # (counts.finished, stages/versions.py _stopped_with_finished); the stage stays "stopped". Their services patch is sent,
-    # and no other device's, only once the run ended stopped with the Stop confirmed (no stop-not-confirmed marker): while a
-    # Stop is out or unconfirmed nothing more reads as checked (pen 30 Nov). A finished list that is not a list of strings
-    # (an older run, a torn record) sends nothing. The coverage words and the Stop's own words are untouched.
-    v_entry = stages.get("versions") or {}
-    v_fin = (v_entry.get("counts") or {}).get("finished") if v_entry.get("state") == "stopped" else None
-    versions_finished = frozenset(v_fin) if (
-        state == "stopped" and isinstance(v_fin, list) and v_fin and all(isinstance(i, str) for i in v_fin)
-        and not stop_unconfirmed(run_dir)) else frozenset()
 
     events: list[dict] = [{"t": 0.0, "type": "run", "state": state, "finished": finished}]
     for name, entry in stages.items():
@@ -815,7 +827,7 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
              {"wazuh": d.get("wazuh"), "wazuh_checked": d.get("wazuh_checked")}),
             ("role", "analyse", bool(d.get("role")),
              {"role": d.get("role"), "role_provisional": False}))
-        v_finished = bool(versions_finished & {did, *_lst(d.get("ips"))})
+        v_finished = did in v_patched
         for what, stage, present, patch in wanted:
             if present and (shown(stage) or (what == "services" and v_finished)):
                 events.append({"t": at(stage), "type": "update", "id": did, "what": what,

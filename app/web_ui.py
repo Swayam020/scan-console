@@ -129,6 +129,27 @@ def _status(c: Console, site: str, run_id: str) -> dict | None:
         return None
 
 
+def _stop_held(c: Console, site: str, run_id: str) -> bool:
+    """NEXT 255 review ac9e0d6a S6 [SAFETY: the Stop path]: whether this console's manager reports a stop out (`stopping`)
+    or failed (`stop_failed`) that may be this run's, so the feed holds what a Stop in versions kept until run.json and the
+    marker settle. A stop the phase names for another run does not hold; one it names for no run (the slot already freed,
+    a failed stop with no run record) holds. A phase that cannot be read holds (fails closed). No manager: nothing to read."""
+    if c.manager is None:
+        return False
+    try:
+        phase = c.manager.quickstart_phase()
+    except Exception:                                   # noqa: BLE001  (any failure: hold)
+        return True
+    if not isinstance(phase, dict):
+        return True
+    if phase.get("stopping") is not True and phase.get("stop_failed") is not True:
+        return False
+    named = {f"{phase['site']}/{phase['run_id']}"} if phase.get("site") and phase.get("run_id") else set()
+    if phase.get("stop_failed") is True and phase.get("stop_failed_run"):
+        named.add(phase["stop_failed_run"])
+    return not named or f"{site}/{run_id}" in named
+
+
 def _no_such_run() -> HTTPException:
     return HTTPException(status_code=404, detail=NO_SUCH_RUN, headers=NO_STORE)
 
@@ -209,7 +230,8 @@ def feed(request: Request, site: str, run_id: str):
     except OSError:                             # any other filesystem refusal (the run id is already capped at RUN_ID_MAX, NEXT 73)
         raise _no_such_run() from None
     status = _status(c, site, run_id)
-    snap = feedview.snapshot(c.runs_root, site, run_id, status, lan=c.readonly, sites_root=c.sites_root)
+    snap = feedview.snapshot(c.runs_root, site, run_id, status, lan=c.readonly, sites_root=c.sites_root,
+                             stop_held=not c.readonly and _stop_held(c, site, run_id))
     if snap is None:
         raise _no_such_run()
     if snap["run"]["state"] in feedview.LIVE:

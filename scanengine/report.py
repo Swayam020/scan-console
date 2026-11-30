@@ -933,11 +933,22 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
         "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c,
         # NEXT 230: Appendix B's empty line says why (no version step in this profile, or it did not finish)
         # review 09d61ba3 SHOULD-4: worded by the state the run recorded (absent = not in this run's profile)
-        "versions_step": ({"state": "absent", "reason": None} if "versions" not in run.stages else
-                          {"state": run.stages["versions"].state, "reason": run.stages["versions"].reason}),
+        "versions_step": _versions_step(run),
         "web_carry": _web_carry(run), "scan_gaps": _scan_gaps(run), "vulns": vulns_ctx,
         "appendix_smb": _appendix_smb(run, devices), "appendix_tls_ssh": _appendix_tls_ssh(run, devices)}
 
+
+
+def _versions_step(run: RunState) -> dict:
+    """The versions step as Appendix B words it: its state and reason (absent = not in this run's profile), and, NEXT 255
+    review ac9e0d6a MUST-2, how many hosts a Stop left finished and not finished (None when the counts hold no such list)."""
+    stage = run.stages.get("versions")
+    if stage is None:
+        return {"state": "absent", "reason": None, "finished": None, "not_finished": None}
+    counts = stage.counts if isinstance(stage.counts, dict) else {}
+    size = {k: len(v) if isinstance(v, list) else None for k, v in
+            ((k, counts.get(k)) for k in ("finished", "not_finished"))}
+    return {"state": stage.state, "reason": stage.reason, **size}
 
 # --- the context as a page, the page as a PDF ----------------------------------------------------
 

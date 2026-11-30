@@ -156,7 +156,20 @@ def _stopped_with_finished(ctx: StageContext, out: Path, order: list[str], futur
     and its XML clean). Every other host's XML is deleted first: a call the Stop killed may have left half a file, or a whole
     one from a call that never returned, and `derive` reads every file in the folder. versions.json is then derived from the
     finished hosts only, or not written when none finished (as before). The Stop is returned to be raised, never swallowed,
-    with the stage's counts on it; the stage stays "stopped" (pipeline._attempt) and the run is stopped by the guard's flag."""
+    with the stage's counts on it; the stage stays "stopped" (pipeline._attempt) and the run is stopped by the guard's flag.
+    Review ac9e0d6a S5: nothing in here may replace the Stop. Any failure at all (a file that will not delete, a derive or its
+    clean-up that raises) leaves every host not finished, with the reason in the counts, and the same Stop goes up."""
+    try:
+        stop.counts = _keep_finished(ctx, out, order, futures)
+    except Exception as exc:                          # noqa: BLE001  (any failure: the Stop must go up)
+        stop.counts = {"probed": 0, "finished": [], "failed_hosts": 0, "failed": [],
+                       "not_finished": [{"ip": ip, "reason": NOT_RECORDED} for ip in order],
+                       "cleanup_failed": f"the Stop's results could not be sorted: {type(exc).__name__}"}
+    return stop
+
+
+def _keep_finished(ctx: StageContext, out: Path, order: list[str], futures) -> dict:
+    """The Stop's counts, after deleting every unfinished host's XML and deriving versions.json from the finished ones."""
     finished, failed, not_finished = [], [], []
     for ip, f in zip(order, futures):
         result = None if f.cancelled() or not f.done() or f.exception() is not None else (f.result(),)
@@ -167,10 +180,20 @@ def _stopped_with_finished(ctx: StageContext, out: Path, order: list[str], futur
         else:
             not_finished.append({"ip": ip, "reason": NOT_FINISHED})
     keep = {f"{ip}.xml" for ip in finished}
+    counts, undeleted = {}, False
     for path in out.glob("*.xml"):
         if path.name not in keep:
-            path.unlink(missing_ok=True)
-    counts = {}
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:                  # S5 (P3a): the others are still deleted; nothing is derived over it
+                undeleted = True
+    if finished and undeleted:
+        # a file that is not a finished host's could not be removed: derive reads every file, so none is derived
+        not_finished += [{"ip": ip, "reason": NOT_RECORDED} for ip in finished]
+        finished = []
+        counts["cleanup_failed"] = "not every unfinished host's file could be deleted: versions.json not written"
+    elif undeleted:
+        counts["cleanup_failed"] = "not every unfinished host's file could be deleted"
     if finished:
         # pen line-read eb2f2ec7: a derive that raises (a file that will not parse, a disk that will not write) must never
         # replace the Stop, or the stage would read "failed". No versions.json is left (a half-written one removed), every
@@ -178,14 +201,16 @@ def _stopped_with_finished(ctx: StageContext, out: Path, order: list[str], futur
         try:
             derive(ctx.run_dir)
         except Exception as exc:                      # noqa: BLE001  (any failure: the Stop must go up)
-            (ctx.run_dir / "versions.json").unlink(missing_ok=True)
+            try:
+                (ctx.run_dir / "versions.json").unlink(missing_ok=True)
+            except OSError:                           # S5 (P3b): versions.json is not a file; nothing was written to it
+                pass
             not_finished += [{"ip": ip, "reason": NOT_RECORDED} for ip in finished]
-            not_finished.sort(key=lambda h: ip_key(h["ip"]))
             finished = []
             counts["derive_failed"] = f"versions.json not written: {type(exc).__name__}"
-    stop.counts = {"probed": len(finished), "finished": finished, "not_finished": not_finished,
-                   "failed_hosts": len(failed), "failed": failed, **counts}
-    return stop
+    not_finished.sort(key=lambda h: ip_key(h["ip"]))
+    return {"probed": len(finished), "finished": finished, "not_finished": not_finished,
+            "failed_hosts": len(failed), "failed": failed, **counts}
 
 
 def derive(run_dir: Path) -> StageResult:
