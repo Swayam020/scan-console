@@ -111,7 +111,7 @@ def test_safety_t08_home_before_the_first_scan_keeps_the_overview_layout():
     assert '<div class="hm-es-go">${button(lan)}</div>' in body and body.count("button(lan)") == 1
     assert "<link" not in body and "new URL('./pages/home.css', import.meta.url).href" in body   # CSS from JS, no <link> in the markup
     assert "No scan of this network yet." in body and "no number is guessed" in body
-    assert body.count('<span class="hm-n hm-nc">—</span>') == 1 and body.count("${row(") == 4   # every figure a dash
+    assert body.count('<span class="hm-n hm-nc">—</span>') == 1 and body.count("${row(") == 3   # every figure a dash (NEXT 298: 3 = the real home's numbers; NEXT 252 had dropped "Not confirmed")
     assert ("const button = (lan) => (lan\n  ? '<p class=\"es-lan\">No scan has been run on this network yet. Your security team starts scans from its own console.</p>'\n"
             "  : `<button class=\"btn primary es-go\" type=\"button\" data-scan-now>${svgIcon('search')}Scan this network</button>`);") in em
 

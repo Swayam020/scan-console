@@ -77,7 +77,8 @@ def test_the_kev_tag_and_its_sites():
 
 
 def test_the_other_word_sites_use_the_rows():
-    assert "${model.wordSure(v, mk) ? '' : ' <span class=\"conf\" title=\"Matched from the version number a service shows, not confirmed\">not confirmed: a version match</span>'}" in FRAME
+    # NEXT 298: the worst level rests on a Likely row; the mark says so in the report's words
+    assert "${model.wordSure(v, mk) ? '' : ` <span class=\"conf\" title=\"${esc(`Likely: ${LIKELY_WORDS}; not confirmed`)}\">not confirmed</span>`}" in FRAME
     assert "${model.wordSure(v, mk) ? '' : '<div class=\"conf\">not confirmed</div>'}" in DEVS
     assert "${model.wordSure(v, mk) ? '' : ' <span class=\"conf\">not confirmed</span>'}" in CHANGES
 
