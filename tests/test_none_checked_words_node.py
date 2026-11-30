@@ -32,9 +32,11 @@ def dev(i, fragile=False, product=""):
 def shape(kind):
     """The state feedview gives a run in each shape (coverage words as feedview writes them; totals of a vulns step with 0 rows)."""
     services = {"stop": {"state": "stopped", "word": "not checked", "reason": "This step was stopped."},
-                "quick": {}, "fragile": {"state": "done", "word": "checked"}, "one": {"state": "stopped", "word": "not checked"}}[kind]
+                "quick": {}, "fragile": {"state": "done", "word": "checked"}, "one": {"state": "stopped", "word": "not checked"},
+                "all": {"state": "stopped", "word": "not checked"}}[kind]
     devs = ([dev(i, fragile=True) for i in range(1, 4)] if kind == "fragile"
-            else [dev(1, product="OpenSSH")] + [dev(i) for i in range(2, 4)] if kind == "one" else [dev(i) for i in range(1, 4)])
+            else [dev(1, product="OpenSSH")] + [dev(i) for i in range(2, 4)] if kind == "one"
+            else [dev(i, product="OpenSSH") for i in range(1, 4)] if kind == "all" else [dev(i) for i in range(1, 4)])
     return {"run": {"state": "done" if kind == "quick" else "stopped", "started": "start-r0", "finished": "end-r0"},
             "phase": {"live": False, "text": ""},
             "coverage": {"vulns": {"state": "done", "word": "checked"}, "ports": {"state": "done", "word": "checked"}, "services": services},
@@ -463,3 +465,108 @@ def test_monitoring_baseline_never_shows_0_matches_when_none_was_checked(tmp_pat
         assert "0 vulnerability matches" in base, base
     else:
         assert "Not checked vulnerability" in base and "0 vulnerability" not in base, base
+
+
+
+# ---------- NEXT 261 (pen 30 Nov, items 2-5; item 1 waits for the external view) ----------
+ROW = {"device": "192.0.2.1", "port": 22, "cve": "CVE-2026-0001", "cvss": 7.5, "kev": False, "confidence": "distro", "status": "vulnerable", "source": "oval"}
+
+
+def _fragile_with_rows():
+    st = shape("fragile")
+    st["devices"][0]["vulns"] = [ROW]
+    st["headline"] = [ROW]
+    st["totals"].update(matches=1, cves=1, devices_matched=1)
+    st["totals"]["by_severity"]["high"] = 1
+    return st
+
+
+@needs_node
+def test_rows_shown_means_not_none_checked():
+    """NEXT 261 (4): rows on a fragile device were checked for: never "Not checked" over them (the rule, so every page agrees)."""
+    out = _js(f"""
+const M = await import({json.dumps(MODEL)});
+{TO_STATE}
+const dv = toState({json.dumps(_fragile_with_rows())}), hl = toState({{ ...{json.dumps(shape("stop"))}, headline: [{json.dumps(ROW)}] }});
+console.log(JSON.stringify({{ dv: M.noneChecked(dv), hl: M.noneChecked(hl), bare: M.noneChecked(toState({json.dumps(shape("fragile"))})) }}));
+""")
+    assert out == {"dv": False, "hl": False, "bare": True}, out
+
+
+@needs_node
+def test_vulns_summary_over_a_fragile_device_with_rows_shows_the_rows_figures():
+    out = _js(VULNS_SUM.format(model=json.dumps(MODEL), vulns=json.dumps((UI / "pages/vulns.js").as_uri()), to_state=TO_STATE,
+                               st=json.dumps(_fragile_with_rows()), he="null"))
+    assert "By level" in out["sum"] and "Not checked" not in out["sum"] and "no device was fully checked" not in out["note"].lower(), out
+
+
+@needs_node
+@pytest.mark.parametrize("kind", [*SHAPES, "one"])
+def test_monitoring_chip_says_not_a_full_baseline_when_none_was_checked(tmp_path, kind):
+    """NEXT 261 (2): a done run with no device checked is not "the baseline"."""
+    import shutil
+    (tmp_path / "pages").mkdir()
+    for rel in ("pages/monitoring.js", "pages/unconfirmed.js"):
+        shutil.copy(UI / rel, tmp_path / rel)
+    (tmp_path / "package.json").write_text('{"type": "module"}')
+    st = shape(kind)
+    st["run"]["state"] = "done"
+    base = _js(MON.format(model=json.dumps(MODEL), mon=json.dumps((tmp_path / "pages/monitoring.js").as_uri()), to_state=TO_STATE,
+                          st=json.dumps(st)))["base"]
+    if kind == "one":
+        assert "This scan is the baseline" in base, base
+    else:
+        assert "No device was checked: not a full baseline" in base and "This scan is the baseline" not in base, base
+
+
+# ----- NEXT 261 (3): behaviour tests where only pins were -----
+@needs_node
+@pytest.mark.parametrize("kind", [*SHAPES, "one"])
+def test_findings_tab_count(kind):
+    frame = (UI / "frame.js").read_text()
+    i = frame.index("const countOf = (t) => {")
+    fn = frame[i:frame.index("\n};\n", i) + 4]
+    out = _js(f"""
+const model = await import({json.dumps(MODEL)});
+const totals = model.totals, boot = {{ snapshot: true }};
+{TO_STATE}
+const feed = {{ state: toState({json.dumps(shape(kind))}) }};
+{fn}
+console.log(JSON.stringify({{ n: countOf({{ count: 'findings' }}), d: countOf({{ count: 'devices' }}) }}));
+""")
+    assert out == {"n": 0 if kind == "one" else None, "d": 3}, out
+
+
+@needs_node
+def test_home_sparkline_skips_a_none_checked_scan():
+    home = (UI / "pages/home.js").read_text()
+    i = home.index("  function spark(site, runs) {")
+    fn = home[i:home.index("\n  }\n", i) + 4]
+    snaps = {"r1": shape("stop"), "r2": shape("one"), "r3": shape("all")}
+    out = _js(f"""
+const M = await import({json.dumps(MODEL)});
+const esc = (x) => String(x ?? ''), fmt = String, SPARK_RUNS = 6, sites = [{{ site: 'a' }}], held = () => false;
+{TO_STATE}
+const snaps = Object.fromEntries(Object.entries({json.dumps(snaps)}).map(([k, j]) => {{ const st = toState(j); return [k, {{ state: st, t: M.totals(st) }}]; }}));
+const snapOf = (site, id) => snaps[id] || null, ctx = {{ model: M }};
+const matchesChecked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null;
+const noneChecked = (snap) => ctx.model.noneChecked(snap.state);
+{fn}
+const label = (h) => (h.match(/aria-label="([^"]*)"/) || [])[1] || '';
+console.log(JSON.stringify({{ three: label(spark('a', [{{ id: 'r3' }}, {{ id: 'r2' }}, {{ id: 'r1' }}])), only: spark('a', [{{ id: 'r1' }}]) }}));
+""")
+    assert out == {"three": "Matches over the last 2 finished scans: 0, 0", "only": ""}, out
+
+
+@needs_node
+def test_reports_runs_table_row_is_a_dash_under_a_held_stop_over_none_checked(tmp_path, monkeypatch):
+    import test_uip_reports_newest_held_node as rp
+    _reports(tmp_path, monkeypatch, True)
+    before = rp.run_reports(tmp_path / "b", runId="r1")["before"]
+    assert before["cur"] == ["6", "—"], before
+
+
+@needs_node
+@pytest.mark.parametrize("hold, said", [("true", "No known vulnerabilities matched so far."), ("false", "No known vulnerabilities matched in this run.")])
+def test_live_stub_every_device_checked(hold, said):
+    assert _stub("all", hold=hold) == said
