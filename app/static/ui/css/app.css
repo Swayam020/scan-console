@@ -68,7 +68,7 @@ button { cursor: pointer; }
 .steel { color: var(--steel); }
 
 /* ---- totals strip ---- */
-.totals { display: grid; grid-template-columns: auto auto minmax(320px, 1.6fr) auto auto; gap: 0; background: linear-gradient(180deg, rgb(28 47 72 / .55), rgb(19 35 58 / .55)); border: 1px solid var(--rule); border-radius: 16px; margin-bottom: var(--s4); overflow: hidden; }
+.totals { display: grid; grid-template-columns: auto auto minmax(320px, 1.6fr) auto;   /* NEXT 252: four tiles */ gap: 0; background: linear-gradient(180deg, rgb(28 47 72 / .55), rgb(19 35 58 / .55)); border: 1px solid var(--rule); border-radius: 16px; margin-bottom: var(--s4); overflow: hidden; }
 .tot { padding: var(--s3) var(--s5); border-left: 1px solid var(--line); display: flex; flex-direction: column; justify-content: center; min-width: 0; }
 .tot:first-child { border-left: 0; }
 .tot .n { font-family: var(--head); font-size: 1.75rem; font-weight: 600; letter-spacing: -.03em; line-height: 1.1; font-variant-numeric: tabular-nums; }
@@ -267,7 +267,7 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
   .page { padding: var(--s4) var(--s4) var(--s6); }
   .totals { grid-template-columns: 1fr 1fr; }
   .tot { padding: var(--s3) var(--s4); }
-  .tot:nth-child(3) { grid-column: 1 / -1; }
+  .tot:nth-child(3), .tot.kev { grid-column: 1 / -1; }   /* NEXT 252: the known-exploited tile has no partner now */
   .rail, .grid2, .grid3, .steps { grid-template-columns: 1fr; }
   .stage-panel { height: 520px; min-height: 0; }
   .search { min-width: 0; flex: 1; }
@@ -377,7 +377,7 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .run-pick .run-id { color: var(--steel); font-size: var(--fs-xs); }
 
 /* ---------- P2b: the empty views before the first scan (empty.js; option C, UI-FINAL-ONE-26N) ---------- */
-.es-totals { grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(260px, 1.4fr) repeat(2, minmax(0, 1fr)); }
+.es-totals { grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(260px, 1.4fr) minmax(0, 1fr); }   /* NEXT 252: four tiles */
 .es-totals .nc-dash { color: var(--rule-strong); }
 .es-totals .nc-line { color: var(--faint); margin: 4px 0 0; font-size: var(--fs-sm); }
 .es-dash { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: var(--s4); align-items: start; }
