@@ -709,12 +709,10 @@ body[data-surface="night"] .drawer { background: #0E1013; }
 .nv-mi[aria-current="page"] { background: var(--d3-lime); color: var(--d3-lime-ink); font-weight: 650; }
 .nv-mi[aria-current="page"] em { color: var(--d3-lime-ink); opacity: .7; }
 .nv-mi[aria-current="page"] .nv-s { border-color: rgb(14 16 18 / .45); color: var(--d3-lime-ink); }
-/* the status tags: Live solid green line; Planned dashed and muted (never a colour that reads as a result); Team = loopback only */
+/* the status tags: Planned dashed and muted (never a colour that reads as a result); Team = loopback only (NEXT 296: no Live tag) */
 .nv-s { display: inline-flex; align-items: center; font: 600 .65625rem var(--d3-text); letter-spacing: .01em; padding: 0 7px; border-radius: 999px; white-space: nowrap; line-height: 17px; flex: none; }
-.nv-s.live { border: 1px solid rgb(59 217 150 / .5); color: #3BD996; }
 .nv-s.plan { border: 1px dashed #5C656F; color: #A3ACB5; }
 .nv-s.team { border: 1px solid #3A4149; color: #AAB2BB; }
-body[data-surface="paper"] .page .nv-s.live { border-color: color-mix(in srgb, var(--clean) 55%, transparent); color: var(--clean); }
 body[data-surface="paper"] .page .nv-s.plan { border-color: var(--rule-strong); color: var(--steel); }
 /* the LAN view's read-only badge (nav-4) */
 .top .cv { flex: none; display: inline-flex; flex-direction: column; align-items: center; line-height: 1.15; padding: 5px 14px; border: 1px solid var(--d3-band-line); border-radius: 999px;
@@ -779,3 +777,8 @@ body[data-surface="paper"] .page .nv-s.plan { border-color: var(--rule-strong); 
 /* NEXT 180: "Skip to content", off screen until the keyboard reaches it (the first Tab stop) */
 .skip { position: fixed; left: 8px; top: -48px; z-index: 1000; padding: 8px 14px; border-radius: 6px; background: var(--d3-live, #D4FF3A); color: #0B0D0E; font-weight: 600; text-decoration: none; }
 .skip:focus, .skip:focus-visible { top: 8px; outline: 2px solid #0B0D0E; outline-offset: 2px; }
+/* NEXT 295 (PLANNED-A-30N, Swayam 30 Nov; item 11 variant A): on the client's LAN view, a planned feature's button ([data-soon]: it
+   only shows what it would do, frame.js) is not shown at all. The LAN shell says it is LAN in <meta name="scan-shape" content="lan">;
+   the loopback console (content="analyst") keeps every button; the alert switches (.switch) stay. A browser without :has() shows
+   them as before (no change). */
+html:has(meta[name="scan-shape"][content="lan"]) button[data-soon]:not(.switch) { display: none; }
