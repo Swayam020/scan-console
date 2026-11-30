@@ -869,7 +869,18 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             "live_events": livestep.events(run_dir, devices, started) if state in LIVE and not lan else None,
             # SAFETY NEXT 162: the run's stop-not-confirmed marker; NEXT 187: on loopback too, which after a restart has no
             # record of that stop in its manager (memory only), so its pages hold that run by this flag as LAN's do
-            "stop_unconfirmed": stop_unconfirmed(run_dir)}
+            "stop_unconfirmed": stop_unconfirmed(run_dir),
+            # NEXT 278 (pen ruling (a)): both views' one source for the version-not-exact note (model.portVersionNote)
+            "not_exact_recorded": reads and not_exact_recorded(raw_stages)}
+
+
+def not_exact_recorded(raw_stages) -> bool:
+    """NEXT 278: whether the run's vulns step recorded counts.versions_not_exact as an int: the engine that writes the
+    version-not-exact record ran the lookup, and it never matches a not-exact port, so the note's rule alone says it (274b).
+    A run without it was looked up before the note existed. Anything else (no stage, torn counts, a bool) is False."""
+    entry = raw_stages.get("vulns") if isinstance(raw_stages, dict) else None
+    counts = entry.get("counts") if isinstance(entry, dict) else None
+    return isinstance(counts, dict) and type(counts.get("versions_not_exact")) is int
 
 
 def free_authorisation(status: dict | None, engagement: dict | None) -> dict | None:
@@ -920,7 +931,8 @@ def stop_unconfirmed(run_dir: Path) -> bool:
 # do not name is not copied, so it is not sent; nothing is ever deleted from a deny list. Each list
 # is global-constraints.md "LAN feed shape", verbatim.
 LAN_TOP = ("id", "label", "sample", "site", "engagement", "scope", "run", "knowledge_base", "external",
-           "duration", "events", "totals", "coverage", "shape", "progress", "stop_unconfirmed")
+           "duration", "events", "totals", "coverage", "shape", "progress", "stop_unconfirmed",
+           "not_exact_recorded")
 # LAN live (LAN-LIVE-26N): the running step's estimate in plain words only. `step_name` passes only as
 # one of STAGE_CATALOG's own `plain` sentences (a value allow-list: never a stage key, tool or count),
 # `step_pct` only as a whole number 0-95 (the estimate's cap), `step_over` only as a bool
@@ -1106,6 +1118,7 @@ _LAN_PARTS = {"site": _obj(LAN_SITE), "engagement": _obj(LAN_ENGAGEMENT),
               "knowledge_base": _obj(LAN_KNOWLEDGE_BASE),
               "progress": _obj(LAN_PROGRESS, step_name=STEP_WORD, step_pct=STEP_PCT, step_over=BOOL),
               "stop_unconfirmed": BOOL,                    # NEXT 162: True or False, nothing else
+              "not_exact_recorded": BOOL,                  # NEXT 278: True or False, nothing else
               # every total is a count: an int or None, never a string, float or bool (XSS audit F2)
               "totals": _obj(LAN_TOTALS, **{**dict.fromkeys(LAN_TOTALS, INT), "by_severity": _obj(
                   LAN_BY_SEVERITY, **dict.fromkeys(LAN_BY_SEVERITY, INT))})}
