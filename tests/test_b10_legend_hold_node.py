@@ -98,7 +98,7 @@ def test_next251_the_legend_the_internet_card_and_home_say_the_real_stop_words(t
              "map": _line(MAP, "    const ncWhy = ").strip(),
              "inet": _line((UI / "pages" / "inetcard.js").read_text(), "      const why = ").strip(), "home": expr}
     cases = {"failed": {"lan": True, "failed": True, "stopping": False, "nover": True},
-             "failed, no version not read": {"lan": True, "failed": True, "stopping": False, "nover": False},
+             "failed, version not the reason": {"lan": True, "failed": True, "stopping": False, "nover": False},
              "stopping": {"lan": True, "failed": False, "stopping": True, "nover": True},
              "slot not read": {"lan": False, "failed": False, "stopping": False, "nover": True},
              "no hold": {"lan": True, "failed": False, "stopping": False, "nover": True},
@@ -112,6 +112,6 @@ def test_next251_the_legend_the_internet_card_and_home_say_the_real_stop_words(t
     want = {"failed": w["WHY_UNCONF"], "stopping": w["WHY_STOPPING"], "slot not read": w["CHECKING_WHY"], "no hold": NV}
     for name, why in want.items():
         assert out[name] == {"legend": why, "inet": why, "home": why}, (name, out[name])
-    assert out["failed, no version not read"]["inet"] == w["WHY_UNCONF"]       # the internet card: the Stop's words as the device card
+    assert out["failed, version not the reason"]["inet"] == w["WHY_UNCONF"]       # the internet card: the Stop's words as the device card
     assert out["no hold, version not the reason"]["inet"] == ""                 # no hold, not a no-version device: nothing (as before)
     assert all("RUN WHY" not in json.dumps(o) for o in out.values())            # never the run's own reason

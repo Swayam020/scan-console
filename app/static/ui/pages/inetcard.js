@@ -58,7 +58,7 @@ export function mountInetCard(node, feed, ctx) {
     let probs, level = '';
     if (st === 'fragile') probs = '<span class="in-mute">left alone on purpose: not probed</span>';
     else if (st === 'checking' && !p.n) probs = '<span class="in-mute">problems not checked yet</span>';
-    else if (st === 'not-checked') {   // NEXT 251 follow-up (pen 30 Nov): the reason follows a hold as the map's device card does (whyNot)
+    else if (st === 'not-checked') {   // NEXT 251 follow-up (pen 30 Nov): the reason follows a hold as the map legend's model does (whyNot over legendNoVersion)
       const why = M.noVersionRead(v, s) || words(ctx) ? whyNot(ctx, M.legendNoVersion(M), s) : '';
       probs = `<span class="in-mute">problems not checked${why ? `: ${esc(why)}` : ''}</span>`;
     }
