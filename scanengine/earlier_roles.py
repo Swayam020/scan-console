@@ -18,7 +18,8 @@ Rules (each pinned in tests/test_next302_earlier_identification.py):
   rotating MAC can be another device;
 - the newest run in which a matched device had a role gives it; two of this device's MACs naming two different roles in that run:
   nothing (fails closed);
-- this run's own evidence first: a port-hint likely rule's guess (the device said something about itself) is kept;
+- this run's own evidence first: a port-hint likely rule's guess (the device said something about itself) is kept; an earlier
+  OS role (OS_ROLES: linux, windows) never replaces any guess of this run, only fills a device with none (r3, NEXT 308);
 - a fragile device gets the label too (pen Q1: it says what the device is and changes nothing about how it is treated)."""
 from __future__ import annotations
 
@@ -33,6 +34,9 @@ from scanengine.run import RUN_ID_RE
 LOOKBACK_RUNS = 20
 LOOKBACK_DAYS = 30
 RULE_PREFIX = "earlier:"
+# r3 (pen, DECIDE-NIGHT-30N item 12; NEXT 308): an OS role, not a device type. Scans confirm "linux" on network gear (its OS), so an
+# earlier OS role never replaces a guess this run made (maker or port hint); it fills only a device with no guess at all.
+OS_ROLES = frozenset({"linux", "windows"})
 
 # the console's own words for each role (app/static/ui/feed.js ROLE_LABEL; a test keeps the two the same)
 ROLE_LABEL = {
@@ -145,6 +149,8 @@ def assign(devices: list[dict], run_dir: Path, *, port_hint_rules: frozenset) ->
             if len(found) != 1:
                 continue                           # two roles for one device: no label (fails closed)
             (role,) = found
+            if role in OS_ROLES and isinstance(d.get("role_likely"), dict):
+                continue                           # r3: this run's own guess (e.g. "Network equipment") stays
             label = label_of(role)
             d["role_likely"] = {"rule": f"{RULE_PREFIX}{role}", "label": label,
                                 "why": f"Identified as {label} in the scan of {_said(run.name)}. This scan did not see enough to confirm it.",
