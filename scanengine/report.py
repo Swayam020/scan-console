@@ -1235,6 +1235,7 @@ _ENV = Environment(loader=FileSystemLoader(str(TEMPLATES)),
 _ENV.filters["css"] = _css_string
 _ENV.filters["count_word"] = lambda kv: count_word(*kv)   # r7d: (key, value) -> what main prints
 _ENV.filters["annex_count"] = annex_count
+_ENV.filters["role_word"] = report_main.role_word       # pen 1 Dec: "unknown" prints as the console's "Not identified yet"
 _ENV.filters["plural"] = plural          # every count in the page agrees its noun through this
 _ENV.filters["client"] = client_text     # the main report's titles and actions (S3: the LAN console's words)
 _ENV.filters["capitalize_first"] = lambda t: (t[:1].upper() + t[1:]) if isinstance(t, str) else t   # not str.capitalize: keeps "SIEM"

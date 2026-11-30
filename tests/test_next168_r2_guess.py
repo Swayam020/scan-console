@@ -90,7 +90,7 @@ def test_the_main_report_says_no_likely_no_question_mark_no_rule_and_no_source(t
 def test_the_caption_shows_once_on_p6_and_says_the_guess_is_counted_unknown(tmp_path):
     net = text(section(render_main(ctx_of(tmp_path, devices())), "network"))
     assert net.count(CAPTION) == 1
-    assert f"Partially identified: {CAPTION}. These devices are counted as unknown in What the devices are." in net
+    assert f"Partially identified: {CAPTION}. These devices are counted as Not identified yet in What the devices are." in net
 
 
 def test_no_guess_no_caption(tmp_path):
@@ -106,13 +106,13 @@ def test_a_real_role_wins_over_any_guess(tmp_path):
 
 def test_a_device_with_no_guess_reads_as_today(tmp_path):
     page = render_main(ctx_of(tmp_path, devices()))
-    assert p6_row(page, "BARE13")[2] == "unknown"
+    assert p6_row(page, "BARE13")[2] == "Not identified yet"
 
 
 @pytest.mark.parametrize("torn", [{"label": ""}, {"label": None, "why": "x"}, "PC", ["PC"], {"why": PC_WHY}])
 def test_a_torn_guess_reads_as_no_guess(tmp_path, torn):
     page = render_main(ctx_of(tmp_path, devices(likely=torn, personal=None, on_role=None)))
-    assert p6_row(page, "DESK11")[2] == "unknown" and CAPTION not in page
+    assert p6_row(page, "DESK11")[2] == "Not identified yet" and CAPTION not in page
 
 
 def test_counts_and_kpis_are_those_of_the_same_run_without_a_guess(tmp_path):
@@ -142,7 +142,7 @@ def test_the_switch_is_on(tmp_path):
 def test_annex_a_shows_the_guess_and_its_why_with_the_caption_once(tmp_path):
     annex = render_annex(ctx_of(tmp_path, devices()))
     assert annex_row(annex, "192.0.2.11")[4] == f"Partially identified PC, laptop or server {PC_WHY}"
-    assert annex_row(annex, "192.0.2.13")[4] == "unknown"
+    assert annex_row(annex, "192.0.2.13")[4] == "Not identified yet"
     a = re.search(r'<section[^>]*id="annex-a".*?</section>', annex, re.S).group(0)
     assert text(a).count(CAPTION) == 1
 
@@ -282,3 +282,55 @@ def test_nested_and_multiline_brackets():
     """r2d (NIT-B): the innermost bracket goes; a bracket over two lines goes whole."""
     assert report.guess_one("Printer (HP (LaserJet) series)") == "Printer (HP series)"
     assert report.guess_one("NAS (a\nb)") == "NAS"
+
+
+# ---- pen 1 Dec (DECIDE-NIGHT-30N 13): the console's words, and the twin that cannot drift ---------------------------------
+
+def test_a_device_no_rule_named_reads_not_identified_yet(tmp_path):
+    """13.1: "unknown" prints as "Not identified yet" (p6 cell, What the devices are, p7's no-agent list, Annex A); the key and
+    every count stay roles.UNKNOWN."""
+    ctx = ctx_of(tmp_path, devices(None, None, None))
+    page = render_main(ctx)
+    net = section(page, "network")
+    assert p6_row(page, "BARE13")[2] == "Not identified yet"
+    assert re.search(r"<div>Not identified yet</div><div class=\"mono\">3</div>", net)
+    assert not re.search(r"<td>unknown</td>|<div>unknown</div>", page)
+    assert ("unknown", 3) in ctx["network"]["roles"]
+    assert "unknown" not in ctx["coverage"]["without_agent_by_role"]     # OTHER_ROLES lists these host by host, never by role
+    assert annex_row(render_annex(ctx), "192.0.2.13")[4] == "Not identified yet"
+
+
+def test_a_ttl_hint_and_a_real_role_print_as_they_are():
+    assert report_main.role_word("workstation") == "workstation"
+    assert report_main.role_word("Windows family (TTL guess)") == "Windows family (TTL guess)"
+    assert report_main.role_word("unknown") == "Not identified yet"
+
+
+MODEL_JS = Path(report.__file__).parent.parent / "app" / "static" / "ui" / "model.js"
+
+
+def test_the_caption_twin_equals_the_consoles():
+    """13.2: report_main.GUESS_CAPTION is model.js's GUESS_CAPTION, read from the JS file. This branch's base predates NEXT 299
+    (model.js has no GUESS_CAPTION yet): skipped until the base holds it (R8 / the merge with main runs it)."""
+    src = MODEL_JS.read_text(encoding="utf-8")
+    if "GUESS_CAPTION" not in src:
+        pytest.skip("base predates NEXT 299: model.js has no GUESS_CAPTION yet (runs once 299 is on this branch)")
+    m = re.search(r"""export const GUESS_CAPTION = (["'])(.*?)\1;""", src)
+    assert m, "GUESS_CAPTION's shape in model.js changed: read it again here"
+    assert report.GUESS_CAPTION == m.group(2).replace("\\'", "'")
+    names = re.findall(r"\[/\^([^/]+)/, '([^']+)', '([^']+)'\]", src)
+    assert [(p, one) for p, _, one in names] == [(p, one) for p, _, one in report.GUESS_NAMES]
+
+
+def test_the_loaders_whole_table_reasons_match_the_report(tmp_path):
+    """r2d review (not graded): likely_roles.load's real output for a broken and a list-less table reads as the whole table."""
+    from scanengine import likely_roles
+    from scanengine.report import _WHOLE_TABLE
+    (tmp_path / "bad.yml").write_text("likely: [\n", encoding="utf-8")
+    (tmp_path / "nolist.yml").write_text("other: 1\n", encoding="utf-8")
+    (tmp_path / "entry.yml").write_text("likely:\n  - id: x\n    label: X\n", encoding="utf-8")
+    for name in ("bad.yml", "nolist.yml"):
+        rules, errs = likely_roles.load(tmp_path / name)
+        assert not rules and len(errs) == 1 and _WHOLE_TABLE.fullmatch(errs[0]), (name, errs)
+    _, errs = likely_roles.load(tmp_path / "entry.yml")
+    assert errs and not any(_WHOLE_TABLE.fullmatch(e) for e in errs)

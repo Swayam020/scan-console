@@ -203,10 +203,10 @@ annotated is unknown:</p>
 {% for name in ("confirmed", "likely", "possible", "ruled_out") %}{% for b, n in vulns.tiers[name].by_severity.items() %}{% if b in checked_bands %}{% set _ = checked_bands.update({b: checked_bands[b] + n}) %}{% endif %}{% endfor %}{% endfor %}
 <div class="tiles5" style="margin-top:6mm">
 <div><div class="big">{{ vulns.checked }}</div><p class="note"><b>Checked</b></p>{{ bands(checked_bands) }}</div>
-<div><div class="big">{{ vulns.tiers.confirmed.count }}</div><p class="note"><b>Confirmed</b>: the installed version is affected</p>{{ bands(vulns.tiers.confirmed.by_severity) }}</div>
-<div><div class="big h">{{ vulns.tiers.likely.count }}</div><p class="note"><b>Likely</b>: {{ likely_words }}; nothing was tried against them</p>{{ bands(vulns.tiers.likely.by_severity) }}</div>
-<div><div class="big mut">{{ vulns.tiers.possible.count }}</div><p class="note"><b>Possible</b></p>{{ bands(vulns.tiers.possible.by_severity) }}</div>
-<div><div class="big mut">{% if vulns.ruled_out_recorded %}{{ vulns.tiers.ruled_out.count }}{% else %}–{% endif %}</div><p class="note"><b>Ruled out</b>{% if not vulns.ruled_out_recorded %}: not recorded (older run){% endif %}</p>{% if vulns.ruled_out_recorded %}{{ bands(vulns.tiers.ruled_out.by_severity) }}{% endif %}</div>
+<div><div class="big">{{ "—" if vulns.tiles.confirmed is none else vulns.tiles.confirmed }}</div><p class="note"><b>Confirmed</b>: the installed version is affected</p>{{ bands(vulns.tiers.confirmed.by_severity) }}</div>
+<div><div class="big h">{{ "—" if vulns.tiles.likely is none else vulns.tiles.likely }}</div><p class="note"><b>Likely</b>: {{ likely_words }}; nothing was tried against them</p>{{ bands(vulns.tiers.likely.by_severity) }}</div>
+<div><div class="big mut">{{ "—" if vulns.tiles.possible is none else vulns.tiles.possible }}</div><p class="note"><b>Possible</b></p>{{ bands(vulns.tiers.possible.by_severity) }}</div>
+<div><div class="big mut">{% if vulns.ruled_out_recorded %}{{ vulns.tiles.ruled_out }}{% else %}–{% endif %}</div><p class="note"><b>Ruled out</b>{% if not vulns.ruled_out_recorded %}: not recorded (older run){% endif %}</p>{% if vulns.ruled_out_recorded %}{{ bands(vulns.tiers.ruled_out.by_severity) }}{% endif %}</div>
 </div>
 {# B9 / NEXT 229: the fragile lines under the tiles, verbatim #}
 {% if kpis.fragile %}<p class="quiet">The {{ kpis.fragile }} fragile {{ "device was" if kpis.fragile == 1 else "devices were" }} left alone (port-listed only), so these counts may leave out {{ "its" if kpis.fragile == 1 else "their" }} CVEs.</p>{% endif %}
@@ -252,14 +252,14 @@ annotated is unknown:</p>
 {% for a in network.areas %}
 <h3>{{ a.range }} <span>{{ a.count | plural("device") }}: {% for w in a.by_worst %}{{ w.n }} {{ w.word | lower }}{% if not loop.last %} · {% endif %}{% endfor %}</span></h3>
 <table class="net"><colgroup><col style="width:16%"><col style="width:19%"><col style="width:33%"><col style="width:32%"></colgroup><thead><tr><th>Device</th><th>Address</th><th>Type</th><th>Worst problem</th></tr></thead><tbody>
-{% for d in a.devices %}<tr><td><b>{{ d.name }}</b></td><td class="mono">{{ d.ips | join(", ") }}</td><td>{% if show_guess and d.guess %}<span class="guess-h">{{ guess_heading }}</span><br>{{ d.guess.name }}<br><span class="mut">{{ d.guess.why }}</span>{% else %}{{ d.role }}{% endif %}</td><td>{% if d.worst == "fragile" %}{{ parts.sev("fragile") }}{% elif d.worst in ("nothing", "nothing_partly", "unchecked") %}<span class="{{ 'mut' if d.worst == 'unchecked' else 'n' }}">{{ d.worst_word }}</span>{% else %}{{ parts.sev(d.worst, d.worst_word) }}{% endif %}{% if d.fragile %}<br>{% if d.worst != "fragile" %}{{ parts.pill("frag") }} {% endif %}<span class="mut">{{ d.why }}</span>{% endif %}{% if d.left %}<br><span class="mut">only its fragile {{ "address" if d.left | length == 1 else "addresses" }} {{ d.left | join(", ") }} {{ "was" if d.left | length == 1 else "were" }} left alone (port-listed only)</span>{% endif %}</td></tr>
+{% for d in a.devices %}<tr><td><b>{{ d.name }}</b></td><td class="mono">{{ d.ips | join(", ") }}</td><td>{% if show_guess and d.guess %}<span class="guess-h">{{ guess_heading }}</span><br>{{ d.guess.name }}<br><span class="mut">{{ d.guess.why }}</span>{% else %}{{ d.role | role_word }}{% endif %}</td><td>{% if d.worst == "fragile" %}{{ parts.sev("fragile") }}{% elif d.worst in ("nothing", "nothing_partly", "unchecked") %}<span class="{{ 'mut' if d.worst == 'unchecked' else 'n' }}">{{ d.worst_word }}</span>{% else %}{{ parts.sev(d.worst, d.worst_word) }}{% endif %}{% if d.fragile %}<br>{% if d.worst != "fragile" %}{{ parts.pill("frag") }} {% endif %}<span class="mut">{{ d.why }}</span>{% endif %}{% if d.left %}<br><span class="mut">only its fragile {{ "address" if d.left | length == 1 else "addresses" }} {{ d.left | join(", ") }} {{ "was" if d.left | length == 1 else "were" }} left alone (port-listed only)</span>{% endif %}</td></tr>
 {% endfor %}</tbody></table>
 {% endfor %}
-{% if show_guess and network.areas | map(attribute="devices") | sum(start=[]) | selectattr("guess") | list %}<p class="note" id="guess-legend">{{ guess_heading }}: {{ guess_caption }}. These devices are counted as unknown in What the devices are.</p>{% endif %}
+{% if show_guess and network.areas | map(attribute="devices") | sum(start=[]) | selectattr("guess") | list %}<p class="note" id="guess-legend">{{ guess_heading }}: {{ guess_caption }}. These devices are counted as Not identified yet in What the devices are.</p>{% endif %}
 {% if show_guess and likely_table_unread %}<p class="note" id="guess-gaps">The device type table could not be read, so no device shows a type read from it; Appendix A of the technical annex says why.</p>
 {% elif show_guess and likely_role_errors %}<p class="note" id="guess-gaps">{{ likely_role_errors | length | plural("entry", "entries") }} of the device type table could not be read, so some devices may show no type where one could have been read; Appendix A of the technical annex lists {{ "it" if likely_role_errors | length == 1 else "them" }}.</p>{% endif %}
 <div class="grid2" style="margin-top:4mm"><div><h3>What the devices are</h3><div class="nums" style="font-size:9pt">
-{% for role, n in network.roles %}<div class="r" style="padding:1.4mm 0"><div>{{ role }}</div><div class="mono">{{ n }}</div></div>{% endfor %}</div></div>
+{% for role, n in network.roles %}<div class="r" style="padding:1.4mm 0"><div>{{ role | role_word }}</div><div class="mono">{{ n }}</div></div>{% endfor %}</div></div>
 <div><h3>Left alone on purpose <span>{{ network.fragile | length | plural("device") }}</span></h3>
 <p class="note" style="margin-top:0">{{ network.fragile_means }}</p>
 {% if network.fragile %}<table><tbody>{% for d in network.fragile %}<tr><td><b>{{ d.name }}</b><br><span class="mono mut">{{ d.id }}</span></td><td class="ink2">{{ d.why }}{% if d.worst != "fragile" %}<br>{{ parts.sev(d.worst, d.worst_word) }}{% endif %}</td></tr>{% endfor %}</tbody></table>{% endif %}
@@ -316,7 +316,7 @@ annotated is unknown:</p>
 {% if coverage.without_agent_by_role %}
 <p class="quiet">No agent registered, grouped by the role this run gave the host:</p>
 <ul>
-{% for role, ids in coverage.without_agent_by_role | dictsort %}<li>{{ role }}: {{ ids | join(", ") }}</li>
+{% for role, ids in coverage.without_agent_by_role | dictsort %}<li>{{ role | role_word }}: {{ ids | join(", ") }}</li>
 {% endfor %}</ul>
 {% endif %}
 {% if coverage.without_agent_other %}<p class="quiet">No role worth grouping — these are hosts, listed one at a time: {{ coverage.without_agent_other | join(", ") }}.</p>{% endif %}

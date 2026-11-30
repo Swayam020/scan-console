@@ -139,6 +139,14 @@ def _tier_counts(rows: list[dict]) -> dict:
     return out
 
 
+def _tiles(totals: dict) -> dict:
+    """The tier tiles' figures from vuln_totals, the console's own arithmetic (model.js totals())."""
+    matches, likely = totals.get("matches"), totals.get("likely")
+    ok = all(type(n) is int for n in (matches, likely)) and 0 <= likely <= matches
+    return {"confirmed": matches - likely if ok else None, "likely": likely if ok else None,
+            "possible": totals.get("possible"), "ruled_out": totals.get("ruled_out")}
+
+
 def vuln_totals(rows: list[dict], devices: list[dict], ruled_out: list[dict] | None) -> dict:
     """The one count of the CVE section, which the report, the console and the feed all read. The
     headline is every confirmed and likely row, a no-fix row included; `possible` rows stand apart
@@ -239,7 +247,9 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
     totals = vuln_totals(rows, devices, ruled_out)
     # every CVE the lookup decided, the ones a distro backport rules out among them: only the
     # tiers and the per-host view below count all of them
-    checked = [*rows, *(ruled_out or [])]
+    # NEXT 168 R5: a row of the `ruled_out` list is ruled out whatever its own status says, as vuln_totals counts it (an older
+    # or torn row with no status, or another one, read Confirmed on the tiles and the host view while the console said ruled out)
+    checked = [*rows, *({**r, "status": RULED_OUT} for r in ruled_out or [])]
 
     def name(dev_id):
         d = by_id.get(dev_id)
@@ -455,6 +465,9 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
             # every CVE the lookup decided, with its verdict beside it: the four tiers counted,
             # all four added, and the run's own answer about its `ruled_out` key
             "tiers": _tier_counts(checked), "checked": len(checked),
+            # NEXT 168 R5 (PLAN §2, RED 6): p4's tile figures, the engine's one count read as app/static/ui/model.js totals()
+            # reads it: confirmed = matches - likely, both None ("—") when likely is out of range, which the engine never writes
+            "tiles": _tiles(totals),
             "ruled_out_recorded": ruled_out is not None,
             # the per-host view, capped like every other table, and the same groups Appendix I lists
             # in full: a reader of the capped table is sent to the appendix, not left short of it

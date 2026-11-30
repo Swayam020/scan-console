@@ -22,7 +22,7 @@ from scanengine import report_plan
 from scanengine.area_words import CHECKED, NOT_CHECKED, PARTLY, PLAIN_REASON, RECORDED, _not_checked_reason, area_words
 from scanengine.client_words import client_text
 from scanengine.scope import parse_ipv4
-from scanengine.roles import likely_role
+from scanengine.roles import UNKNOWN, likely_role
 from scanengine.unclassified import device_role
 from scanengine.report_vulns import _device_name
 from scanengine.vulns import UNREADABLE
@@ -224,6 +224,13 @@ def _no_fix_word(fragile: bool, ips: list, gaps: frozenset, vulns_word: str, par
 # next299's app/static/ui/model.js GUESS_NAMES (the singular) and GUESS_CAPTION: change both together (and tell ui-4). The rule
 # id and its source are never shown; every count keeps reading roles.role, so a guessed device is still an unknown one.
 GUESS_HEADING = "Partially identified"
+# Pen 1 Dec (DECIDE-NIGHT-30N 13.1): a device no rule named reads the console's words, not the role key "unknown" (roles.UNKNOWN
+# stays the key every count and filter reads; only what the page prints changes)
+NOT_IDENTIFIED = "Not identified yet"
+
+
+def role_word(role) -> str:
+    return NOT_IDENTIFIED if role == UNKNOWN else role
 GUESS_CAPTION = "Type read from the network card's maker or open ports, not confirmed"
 GUESS_NAMES = (("Personal device", "Personal devices", "Personal device"),
                ("PC, laptop or server", "PCs, laptops or servers", "PC, laptop or server"),
