@@ -365,11 +365,23 @@ def test_a_failure_while_the_set_changes_clears_nothing(tmp_path, monkeypatch):
     assert "hv_error" in stage.counts and all("product" not in e for e in state.auto_fragile.values())
 
 
-def test_the_read_seconds_are_their_own_count(tmp_path):
-    g = HvGuard(runs(tmp_path), [dev(ESXI)], delay=0.3)
+def test_the_read_seconds_are_their_own_count(tmp_path, monkeypatch):
+    # NEXT 294: a fake clock for the hand-off (pipeline's own `time` only), moved only by the read, so load can never put
+    # classification seconds into either count (was `1.519 < 0.3` on a busy suite): the read's 0.3 s is hv_reads_s, and
+    # auto_fragile_s is the rest of the hand-off with the read taken out
+    now = [100.0]
+    monkeypatch.setattr(pipeline, "time", type("FakeTime", (), {"monotonic": staticmethod(lambda: now[0])}))
+    g = HvGuard(runs(tmp_path), [dev(ESXI)])
+    real_read = g.hvread
+
+    def timed_read(ip, port, kind):
+        now[0] += 0.3
+        return real_read(ip, port, kind)
+    g.hvread = timed_read
     state, ctx, stage, blocked = hand_off(tmp_path, g)
-    assert stage.counts["hv_reads_s"] >= 0.3
-    assert stage.counts["auto_fragile_s"] < 0.3
+    assert blocked is None and any(e[:2] == ("read", ESXI) for e in g.events if isinstance(e, tuple))
+    assert stage.counts["hv_reads_s"] == 0.3
+    assert stage.counts["auto_fragile_s"] == 0.0
 
 
 def test_the_counts_are_there_when_nothing_was_read(tmp_path):
