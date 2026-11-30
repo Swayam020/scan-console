@@ -227,7 +227,9 @@ export function totals(state) {
     devicesWithCve: num(T.devices_matched),
     byLevel: bs ? { critical: num(bs.critical) ?? 0, high: num(bs.high) ?? 0, medium: num(bs.medium) ?? 0, low: num(bs.low) ?? 0, unknown: num(bs.unknown) ?? 0 } : null,
     kev: num(T.kev),
-    notConfirmed: num(T.not_confirmed),
+    // NEXT 263: the engine's likely count (tier()); an older snapshot with no 'likely' key had no likely row (tier() then
+    // reached none), so it reads 0 while its matches are known, never "—"
+    likely: 'likely' in T ? num(T.likely) : num(T.matches) != null ? 0 : null,
     possible: num(T.possible),
     possibleKev: num(T.possible_kev),
     // why the possible rows sit apart, counted off the rows (VULN-ACCURACY-29N): "" when there are none

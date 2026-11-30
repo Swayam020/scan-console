@@ -40,7 +40,7 @@ def shape(kind):
     return {"run": {"state": "done" if kind == "quick" else "stopped", "started": "start-r0", "finished": "end-r0"},
             "phase": {"live": False, "text": ""},
             "coverage": {"vulns": {"state": "done", "word": "checked"}, "ports": {"state": "done", "word": "checked"}, "services": services},
-            "totals": {"devices_found": 3, "matches": 0, "cves": 0, "kev": 0, "not_confirmed": 0, "possible": 0, "devices_matched": 0,
+            "totals": {"devices_found": 3, "matches": 0, "cves": 0, "kev": 0, "likely": 0, "possible": 0, "devices_matched": 0,
                        "by_severity": {"critical": 0, "high": 0, "medium": 0, "low": 0, "unknown": 0}},
             "findings": [], "notes": [], "devices": devs}
 
@@ -593,5 +593,5 @@ def test_next252_no_not_confirmed_figure_or_words_left():
     assert "not confirmed, from the version a service shows" not in read("pages/reports.js") and "unsure" not in read("pages/reports.js")
     vulns = read("pages/vulns.js")
     assert "not confirmed: shown in the same colour, hatched" not in vulns
-    assert vulns.count("T.notConfirmed") == 3 and "NEXT 263" in vulns   # the tier line only (confirmed = matches − it; likely = it)
+    assert "T.notConfirmed" not in vulns and vulns.count("T.likely") == 3   # NEXT 263: the engine's likely key (confirmed = matches − it)
     assert "not_confirmed" not in (UI.parent.parent / "static_analyst/pipeline/main.js").read_text()

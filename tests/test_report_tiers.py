@@ -283,7 +283,7 @@ def test_the_summary_of_an_unrecorded_run_says_nothing_about_zero():
 # --- the unchanged old keys, and the wiring through build_context -----------------------------------
 
 OLD_KEYS = {"status", "note", "total", "shown", "unverified", "kb_as_of",
-            "nothing_to_match", "devices", "kev", "banner", "totals", "cards",
+            "nothing_to_match", "devices", "kev", "totals", "cards",      # 'banner' left in NEXT 263 (always 0)
             "by_device", "by_product", "by_cve", "appendix_nofix", "appendix_unverified",
             "notices"}
 
@@ -293,7 +293,7 @@ def test_every_key_the_context_returned_before_is_still_returned():
     assert OLD_KEYS <= set(v)
     assert {"tiers", "checked", "ruled_out_recorded", "hosts", "appendix_ruled"} <= set(v)
     assert "totals" in v and "hidden_nofix" not in v and "hide_low_nofix" not in v
-    assert (v["devices"], v["kev"], v["banner"], v["unverified"]) == (2, 1, 0, 2)
+    assert (v["devices"], v["kev"], v["unverified"]) == (2, 1, 2) and "banner" not in v
 
 
 def _ctx(tmp_path, site, doc):

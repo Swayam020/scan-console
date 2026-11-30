@@ -650,7 +650,7 @@ def test_5b_a_fixture_kind_without_vulns_data_plants_no_vuln_finding(tmp_path):
 # -- Task 5c ---------------------------------------------------------------------------------------------------
 def test_5c_the_how_sure_tiers_are_the_totals():
     vulns = (UI / "pages" / "vulns.js").read_text()
-    assert "confirmed: T.matches != null && T.notConfirmed != null ? T.matches - T.notConfirmed : null, likely: T.notConfirmed, possible: T.possible" in vulns
+    assert "confirmed: T.matches != null && T.likely != null ? T.matches - T.likely : null, likely: T.likely, possible: T.possible" in vulns   # NEXT 263
     assert "for (const r of rows) tier[tierOf(r)]++" not in vulns
     assert "{ confirmed: null, likely: null, possible: null }" in vulns          # a check that did not run reads "—", never 0
 
