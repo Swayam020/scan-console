@@ -155,7 +155,9 @@ def vuln_totals(rows: list[dict], devices: list[dict], ruled_out: list[dict] | N
             "devices_matched": len({r.get("device") for r in head}),
             "matches": len(head), "cves": len({r.get("cve") for r in head}),
             "kev": sum(1 for r in head if r.get("kev")),
-            "not_confirmed": sum(1 for r in head if r.get("confidence") == "banner"),
+            # NEXT 263: the likely part of the headline, through tier() (hvcheck 5e's product-build rows); it replaced
+            # the old banner-in-head count, which tier() made always 0 (every banner row reads possible)
+            "likely": sum(1 for r in head if tier(r) == "likely"),
             "by_severity": by_severity, "possible": len(possible),
             "possible_kev": sum(1 for r in possible if r.get("kev")),
             "ruled_out": (None if ruled_out is None and not by_status
@@ -449,8 +451,7 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
             # no service had a product string or a CPE to match, so the empty tables below are not
             # a negative finding about the network (audit item 12)
             "nothing_to_match": _stage_counts(stage).get("services") == 0,
-            "devices": totals["devices_matched"], "kev": totals["kev"],
-            "banner": totals["not_confirmed"], "cards": cards,
+            "devices": totals["devices_matched"], "kev": totals["kev"], "cards": cards,
             # every CVE the lookup decided, with its verdict beside it: the four tiers counted,
             # all four added, and the run's own answer about its `ruled_out` key
             "tiers": _tier_counts(checked), "checked": len(checked),
@@ -486,8 +487,6 @@ def summary_point(v: dict | None) -> str | None:
         return None
     text = (f"{plural(v['shown'], 'CVE')} matched on {plural(v['devices'], 'device')} "
             f"({v['kev']} known-exploited)")
-    if v.get("banner"):        # an older run's banner rows (tier() now reads every banner row possible)
-        text += f"; {v['banner']} from service banners only, not confirmed"
     lead = _tier_lead(v)
     if lead:
         # the verdict on every CVE the lookup looked at comes first; what it counted as a finding

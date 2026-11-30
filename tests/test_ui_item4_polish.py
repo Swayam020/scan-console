@@ -145,9 +145,9 @@ def test_analyst_skipped_stages_show_no_time_and_vulns_reads_matches():
     ap = (UI.parent.parent / "static_analyst" / "pipeline" / "main.js").read_text()
     assert "const time = s.state === 'skipped' ? '' : s.state === 'running' ? dur(d ?? 0) :" in ap
     assert "const m = h('matches') ? c.matches : h('rows') ? c.rows : null;" in ap
-    assert "not_confirmed" not in ap   # NEXT 252: always 0 (banner rows are tier possible); the engine key goes in NEXT 263
+    assert "not_confirmed" not in ap   # NEXT 252: always 0 (banner rows are tier possible); the engine key left in NEXT 263
     eng = (UI.parent.parent.parent / "scanengine" / "vulns.py").read_text()
-    assert 'STAGE_TOTALS = ("matches", "kev", "not_confirmed", "possible", "ruled_out")' in eng   # the keys the page reads
+    assert 'STAGE_TOTALS = ("matches", "kev", "likely", "possible", "ruled_out")' in eng   # the keys the page reads (NEXT 263)
 
 
 def test_reports_preview_authorisation_wraps_never_cut():

@@ -183,7 +183,7 @@ def _set_aside(run_dir: Path, res: VulnsResult) -> VulnsResult:
 # the `vuln_totals` keys the vulns stage records as its counts (NEXT 70 a), in this order. Row
 # counts only, as the headline counts ("N CVEs matched" = rows): never `cves` (distinct ids),
 # which would read as a second, smaller CVE number beside it when one CVE is on many hosts
-STAGE_TOTALS = ("matches", "kev", "not_confirmed", "possible", "ruled_out")
+STAGE_TOTALS = ("matches", "kev", "likely", "possible", "ruled_out")
 
 
 def run_vulns(run_dir: Path, devices: list[dict], store_path: Path | None = None) -> VulnsResult:

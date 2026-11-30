@@ -229,11 +229,10 @@ export function mount(host, feed, ctx) {
       : ` ${numWord(k)} ${k === 1 ? 'is for a flaw' : 'are for flaws'} attackers already use.`;
     return `<h1 class="hm-h">${hl(first)}${esc(second)}</h1>`;
   }
-  // item 4 #1: the not-confirmed count is a SUBSET of the matches (scanengine/report_vulns.py counts the banner rows of the
-  // head), never "more"; what is listed apart is the possible tier, each row with its reason (VULN-ACCURACY-29N: banner only,
-  // distro-patched, SSH client-side, disputed; model.totals possibleWhy, the same split the Reports page prints)
-  // NEXT 252 (pen 30 Nov): no 'not confirmed' figure or words: the engine's not_confirmed counts banner rows in the head, which
-  // are tier possible (VULN-ACCURACY-29N), so it is always 0; likely is NEXT 263
+  // what is listed apart is the possible tier, each row with its reason (VULN-ACCURACY-29N: banner only, distro-patched, SSH
+  // client-side, disputed; model.totals possibleWhy, the same split the Reports page prints)
+  // NEXT 252 (pen 30 Nov): no 'not confirmed' figure or words: banner rows are tier possible (VULN-ACCURACY-29N); the engine's
+  // old banner-in-head count left in NEXT 263, which gives the likely count instead (model.totals likely)
   // build 10 item 1 (pen 29 Nov; ui-4 render check 931f4baf item 2): the known-exploited count is of the matches above; possible
   // rows (listed apart, not counted) can be known-exploited too, so a 0 never stands alone: it says how many more, in the KEV
   // warning colour, "check first" (the report's and the Vulns page's words); none: Home as before

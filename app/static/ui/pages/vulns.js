@@ -127,12 +127,11 @@ export function summaryData(d, feed, model) {
   const kevRows = rows.filter((r) => r.kev), kevCves = d.cves.filter((x) => x.kev).sort((a, b) => (b.cvss ?? -1) - (a.cvss ?? -1) || b.n - a.n);
   const kevDevs = new Set(kevRows.map((r) => r.device)).size;
 
-  // the three tiers are the snapshot's totals (matches, not_confirmed, possible), never counted from rows; a check that did not run reads "—"
-  // NEXT 263 (pen 30 Nov): 'likely' moves to the engine's own 'likely' key (counted via tier()) when not_confirmed leaves the engine
+  // the three tiers are the snapshot's totals (matches, likely, possible), never counted from rows; a check that did not run reads "—"
   // NEXT 258: an ended run with not one device checked has no figure: the summary says so (view.summary), the tiers are "—"
   const none = !feed.state.phase?.live && model.noneChecked(feed.state);
   const tierRan = matchingRan(feed.state) && !none;
-  const tier = tierRan ? { confirmed: T.matches != null && T.notConfirmed != null ? T.matches - T.notConfirmed : null, likely: T.notConfirmed, possible: T.possible } : { confirmed: null, likely: null, possible: null };
+  const tier = tierRan ? { confirmed: T.confirmed, likely: T.likely, possible: T.possible } : { confirmed: null, likely: null, possible: null };
 
   const top = d.prods.slice(0, 6), maxP = Math.max(1, ...top.map((p) => p[1]));
   const notRun = !matchingRan(feed.state) && matchingDone(feed.state) && !n;

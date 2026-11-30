@@ -930,7 +930,7 @@ LAN_REPORT = ("html", "pdf")                     # two booleans: does the run ha
 LAN_RUN_STEPS = "steps"
 LAN_KNOWLEDGE_BASE = ("line",)
 # P0's vuln_totals keys plus `findings`, spelt out: a key P0 adds reaches LAN only by a change here
-LAN_TOTALS = ("devices_found", "devices_matched", "matches", "cves", "kev", "not_confirmed", "by_severity",
+LAN_TOTALS = ("devices_found", "devices_matched", "matches", "cves", "kev", "likely", "by_severity",
               "possible", "possible_kev", "ruled_out", "findings")
 LAN_BY_SEVERITY = ("critical", "high", "medium", "low", "unknown")       # SEVERITY_BANDS
 LAN_COVERAGE_AREAS = ("devices", "ports", "services", "smb", "web", "tls", "ssh", "agent", "vulns",

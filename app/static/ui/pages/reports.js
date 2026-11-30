@@ -121,8 +121,8 @@ export function mount(host, feed, ctx) {
 
   // One count: the figures come from state.totals (model.totals); no row of a vulnerability list is counted for a total.
   function stats(devices) {
-    const t = model.totals(feed.state), rows = t.matches;   // NEXT 252: no not-confirmed count (always 0; likely is NEXT 263)
-    return { n: t.devices, ports: t.ports, c: t.byLevel || { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, rows, sure: rows, kev: t.kev, fragile: devices.filter((v) => v.fragile).length, cves: t.unique, possible: t.possible, possibleWhy: t.possibleWhy };
+    const t = model.totals(feed.state), rows = t.matches;   // review 3b336c8f MUST-1: sure is model.totals' confirmed, never every match
+    return { n: t.devices, ports: t.ports, c: t.byLevel || { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, rows, sure: t.confirmed, kev: t.kev, fragile: devices.filter((v) => v.fragile).length, cves: t.unique, possible: t.possible, possibleWhy: t.possibleWhy };
   }
   function levelBar(st, ran, live, none = '', noneHeld = false) {
     if (noneHeld) return '<p class="rp-none">Not checked yet: no device has been checked for known vulnerabilities so far.</p>';
@@ -137,6 +137,7 @@ export function mount(host, feed, ctx) {
     if (noneHeld) return '<p class="rp-plain">Nothing to confirm yet.</p>';
     if (none) return '<p class="rp-plain">Nothing to confirm: no device was fully checked.</p>';   // pen 30 Nov
     if (!ran || !st.rows) return `<p class="rp-plain">${ran ? 'No matches to confirm.' : live ? 'Nothing to confirm yet.' : 'Nothing to confirm: the known-vulnerability check did not run.'}</p>`;
+    // fmtN prints "—" when the confirmed figure is unknown (model.totals confirmed: null; review 3b336c8f MUST-1)
     return `<div class="rp-conf" role="img" aria-label="${fmtN(st.sure)} confirmed"><i class="yes" style="flex-grow:${Number(st.sure) || 0}"></i></div>
       <div class="rp-conf-key"><span><b>${fmtN(st.sure)}</b> confirmed from the distribution's package data</span></div>`;
   }

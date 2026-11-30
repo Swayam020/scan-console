@@ -102,10 +102,10 @@ def test_the_vulns_step_writes_vulns_json_from_the_kb(tmp_path, no_network):
     # VULN-ACCURACY-29N: the 2 banner rows (0101 the KEV one) are possible, version banner only,
     # apart with 0301 (distro-patched, unverified); 0204 is ruled out
     assert res.counts == {"services": 3, "services_without_product": 1, "matches": 3,
-                          "kev": 0, "not_confirmed": 0, "possible": 3,
+                          "kev": 0, "likely": 0, "possible": 3,
                           "ruled_out": 1}       # 0204: fixed at exactly this package version
     assert list(res.counts) == ["services", "services_without_product", "matches", "kev",
-                                "not_confirmed", "possible", "ruled_out"]   # report §7 shows this order
+                                "likely", "possible", "ruled_out"]   # report §7 shows this order
     # one count: the stage row and the report's own totals, read back from vulns.json, agree
     from scanengine import vulns as vulns_mod
     from scanengine.report_vulns import vulns_context
@@ -115,7 +115,7 @@ def test_the_vulns_step_writes_vulns_json_from_the_kb(tmp_path, no_network):
     # as the console's stage table speaks it
     from app.views import counts_text
     assert counts_text(res.counts) == ("services 3 · services without product 1 · matches 3 · kev 0 · "
-                                       "not confirmed 0 · possible 3 · ruled out 1")
+                                       "likely 0 · possible 3 · ruled out 1")
 
 
 def test_a_missing_kb_skips_the_step_with_a_note_and_creates_nothing(tmp_path, no_network):
@@ -836,7 +836,7 @@ def test_the_stage_counts_rows_as_the_headline_does_when_one_cve_is_on_many_host
                 "ports": [{"port": 22, "proto": "tcp", "service": "ssh", "product": "OpenSSH"}]}
                for i in (10, 11, 12)]
     stage = {k: vuln_totals(rows, devices, [])[k] for k in STAGE_TOTALS}
-    assert stage == {"matches": 3, "kev": 0, "not_confirmed": 0, "possible": 0, "ruled_out": 0}
+    assert stage == {"matches": 3, "kev": 0, "likely": 0, "possible": 0, "ruled_out": 0}
     v = vulns_context(rows, devices, None, None, [])
     assert v["shown"] == stage["matches"] and "3 CVEs matched" in summary_point(v)
     assert "cves" not in STAGE_TOTALS

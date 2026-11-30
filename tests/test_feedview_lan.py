@@ -23,7 +23,7 @@ from ui_fixture import MUST_GO
 LAN_TOP = {"id", "label", "sample", "site", "engagement", "scope", "run", "knowledge_base", "external",
            "duration", "events", "totals", "coverage", "shape",
            "stop_unconfirmed"}   # SAFETY NEXT 162 (a bool); NEXT 187: every snapshot carries it, loopback too
-LAN_TOTALS = {"devices_found", "devices_matched", "matches", "cves", "kev", "not_confirmed", "by_severity",
+LAN_TOTALS = {"devices_found", "devices_matched", "matches", "cves", "kev", "likely", "by_severity",
               "possible", "possible_kev", "ruled_out", "findings"}
 LAN_BANDS = {"critical", "high", "medium", "low", "unknown"}
 LAN_AREAS = {"devices", "ports", "services", "smb", "web", "tls", "ssh", "agent", "vulns", "findings"}
