@@ -1,0 +1,3 @@
+Upstream report fonts, fetched by the laptop 29 Nov 2026 17:14 IST (Swayam's yes to official font files), unmodified:
+- Gloock-Regular.ttf + Gloock-OFL.txt: https://github.com/duartp/gloock (no GitHub release; repo files fonts/ttf/ and OFL.txt at commit de92978ce821ae0cba86954b4c46abc70486981d 2023-01-05T16:16:46Z)
+- HankenGrotesk-Regular.ttf, HankenGrotesk-SemiBold.ttf + HankenGrotesk-OFL.txt: https://github.com/marcologous/hanken-grotesk (no GitHub release; repo files fonts/ttf/ and OFL.txt at commit eff37d18946b018ad239cf5fd3992db5d19b82a0 2026-09-02T20:47:30Z)

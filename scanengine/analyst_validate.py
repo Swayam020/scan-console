@@ -19,7 +19,8 @@ from scanengine.analyst import PRODUCT_RULES
 SECTIONS = ("summary", "chains", "priorities", "gaps", "rule_proposals")
 TEXT_FIELDS = {"summary": ("text",), "chains": ("title", "text"),
                "priorities": ("why", "first_step"), "gaps": ("text",),
-               "rule_proposals": ("why",)}
+               "rule_proposals": ("why",),
+               "ai_cited": ("text",)}     # NEXT 168 R6: a cited AI note (scanengine/ai_cited.py); not an analyst section
 MAX_TEXT = 1200
 MAX_SUMMARY = 5
 IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")

@@ -431,19 +431,23 @@ def test_must1_p5b_no_device_reads_done_while_held(tmp_path, held, lan):
 
 # MUST-2: Appendix B says the list is partial when the versions step stopped
 def _appendix_b(rows, step):
+    """NEXT 168 R1 (v1 retired): v2's Annex B, rendered whole from a synthetic context with these rows and this step."""
     import re
-    from jinja2 import Environment
-    src = (Path(__file__).resolve().parents[1] / "scanengine" / "templates" / "report.html").read_text()
-    start = src.index("<h2{% if appendix_versions %}")
-    end = src.index("\n{% endif %}", src.index('<p class="empty">{% set vs = versions_step.state %}')) + len("\n{% endif %}")
-    out = Environment().from_string("{% set no_host_stages = [] %}{% set fragile_aside = '' %}" + src[start:end]).render(
-        appendix_versions=rows, versions_step=step)
-    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", out)).strip()
+    import tempfile
+    import test_report_context as trc
+    from scanengine.report import render_annex
+    from scanengine.site import load_site
+    tmp = Path(tempfile.mkdtemp())
+    trc.make_site(tmp)
+    ctx = trc.build_ctx(tmp, load_site(trc.SITE, root=tmp))
+    ctx["appendix_versions"], ctx["versions_step"] = rows, step
+    sec = re.search(r'<section[^>]*id="annex-b".*?(?=<section|</body>)', render_annex(ctx), re.S).group(0)
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", sec)).strip()
 
 
 ROW = {"id": "192.0.2.10", "port": 80, "proto": "tcp", "service": "http", "product": "WidgetD 1.0"}
 # review cc5b300f (d): N counts every finished host, and one with no product is not in the table
-PARTIAL_B = "2 hosts finished before the scan stopped (those with a product are listed); 3 were not checked."
+PARTIAL_B = "2 hosts finished before the scan stopped (those with a product or a CPE are listed); 3 were not checked."
 
 
 @pytest.mark.parametrize("reason", ["stopped by user", "authorised window ended"])
@@ -476,9 +480,9 @@ def test_must2_versions_step_carries_the_stop_counts():
 def test_must2_without_a_count_the_listed_hosts_are_counted():
     text = _appendix_b([ROW, {**ROW, "port": 443}, {**ROW, "id": "192.0.2.20"}],
                        {"state": "stopped", "reason": "stopped by user", "finished": None, "not_finished": None})
-    assert "2 hosts finished before the scan stopped (those with a product are listed)." in text
+    assert "2 hosts finished before the scan stopped (those with a product or a CPE are listed)." in text
     one = _appendix_b([ROW], {"state": "stopped", "reason": "stopped by user", "finished": 1, "not_finished": 1})
-    assert "1 host finished before the scan stopped (those with a product are listed); 1 was not checked." in one
+    assert "1 host finished before the scan stopped (those with a product or a CPE are listed); 1 was not checked." in one
 
 
 # S3: the finished lists are address lists: no reader prints them
@@ -493,10 +497,13 @@ def test_s3_finished_lists_are_never_printed():
     counts = {"probed": 258, "finished": hosts[:258], "not_finished": [{"ip": ip, "reason": NOT_FINISHED} for ip in hosts[258:]],
               "failed_hosts": 0, "failed": [], "fragile_skipped": 0}
     assert {"finished", "not_finished"} <= set(COUNTS_NOT_SHOWN)
-    src = (Path(__file__).resolve().parents[1] / "scanengine" / "templates" / "report.html").read_text()
+    src = (Path(__file__).resolve().parents[1] / "scanengine" / "templates" / "report-main.html").read_text()   # 168 R1: v2 p8
     start = src.index("{% macro counts_cell")
     end = src.index("{%- endmacro %}", start) + len("{%- endmacro %}")
-    cell = Environment().from_string(src[start:end] + "{{ counts_cell(c) }}").render(c=counts, counts_not_shown=COUNTS_NOT_SHOWN)
+    from scanengine.report import count_word
+    env = Environment()
+    env.filters["count_word"] = lambda kv: count_word(*kv)          # r7d: the cell prints each count through report.count_word
+    cell = env.from_string(src[start:end] + "{{ counts_cell(c) }}").render(c=counts, counts_not_shown=COUNTS_NOT_SHOWN)
     shown = json.dumps({k: v for k, v in counts.items() if k not in COUNTS_NOT_SHOWN})       # analyst.py's S: fact filter
     for text in (views.counts_text(counts), cell, shown):
         assert not any(h in text for h in hosts), text[:200]

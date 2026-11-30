@@ -155,7 +155,7 @@ def test_generate_refuses_a_symlinked_report_html_instead_of_writing_through_it(
     victim.write_text("precious")
     (run / "report.html").symlink_to(victim)
     monkeypatch.setattr(report, "build_context", lambda *a, **k: {})
-    monkeypatch.setattr(report, "render_html", lambda *a, **k: "<p>new</p>")
+    monkeypatch.setattr(report, "render_main", lambda *a, **k: "<p>new</p>")             # C4a: the main page is v2
     with pytest.raises(report.ReportError, match="not a plain file") as caught:
         report.generate(run, None, None)
     assert not isinstance(caught.value, report.PrintError)      # NEXT 127 N1: a conflict (409), not "could not be printed" (503)
@@ -311,7 +311,8 @@ def test_report_html_is_written_by_rename_not_through_the_name(tmp_path, monkeyp
     run.mkdir()
     (run / "report.html").write_text("old")
     monkeypatch.setattr(report, "build_context", lambda *a, **k: {})
-    monkeypatch.setattr(report, "render_html", lambda *a, **k: "<p>new</p>")
+    monkeypatch.setattr(report, "render_main", lambda *a, **k: "<p>new</p>")             # C4a: the main page is v2
+    monkeypatch.setattr(report, "render_annex", lambda *a, **k: "<p>annex</p>")          # NEXT 168: the second page, the same way
     monkeypatch.setattr(report, "render_pdf", lambda html, pdf, chrome=None, **k: pdf)
     seen = []
     real = os.replace
@@ -319,7 +320,8 @@ def test_report_html_is_written_by_rename_not_through_the_name(tmp_path, monkeyp
     report.generate(run, None, None)
     assert (run / "report.html").read_text() == "<p>new</p>"
     assert seen and seen[0][1] == str(run / "report.html") and seen[0][0] != seen[0][1]
-    assert [p.name for p in run.iterdir()] == ["report.html"]          # no temp left behind
+    assert seen[1][1] == str(run / "annex.html") and seen[1][0] != seen[1][1]
+    assert sorted(p.name for p in run.iterdir()) == ["annex.html", "report.html"]          # no temp left behind
 
 
 # -- NEXT 132 (the NEXT 127 review)

@@ -1,0 +1,351 @@
+"""The main report's own figures (NEXT 168 report v2, plan sections 1, 7, 8 and 9): what pages 1-8 add to today's context,
+counted from the same run files, never typed in.
+
+- `plan`: the console's one Fix-first plan (report_plan, gated as feedview gates it), its count of open problems (Home's
+  count: one per fix), the known-exploited count when the vulnerability check ran, the reach line fix.js draws, and Home's
+  headline cases word for word.
+- `areas`: the eight areas (area_words, the console's own answer, with all three stage files).
+- `glance`: the page-2 figures, each with what it means for the reader (Swayam 29 Nov 16:51: every number says what it
+  is, why it matters, what to do).
+- `network`: page 6, the devices by the site's scope ranges, each with its name, address, type and worst problem; a
+  fragile device says why it was left alone; a device the vulnerability check did not reach is never shown as fine.
+
+Titles and actions are in client words (plan section 9, S3: client_text, as on the LAN console); the verbatim words stay
+beside them (`title_raw`) for the annex."""
+from __future__ import annotations
+
+import re
+from collections import Counter
+from pathlib import Path
+
+from scanengine import report_plan
+from scanengine.area_words import CHECKED, NOT_CHECKED, PARTLY, PLAIN_REASON, RECORDED, _not_checked_reason, area_words
+from scanengine.client_words import client_text
+from scanengine.scope import parse_ipv4
+from scanengine.earlier_roles import label_of
+from scanengine.roles import UNKNOWN, likely_role
+from scanengine.unclassified import device_role
+from scanengine.report_vulns import _device_name
+from scanengine.vulns import UNREADABLE
+
+WORDS = ("No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve")
+SHORT = ("stopped", "partial", "interrupted", "failed")            # home.js SHORT_WORD's keys
+STOP_NOTE = {"stopped": "The scan was stopped before it finished. The results are partial.",    # feed.js notes
+             "interrupted": "The scan was interrupted before it finished. The results are partial."}
+# the eight areas a scan checks, in the design's order, with the words a reader knows them by (the SIEM is apart: optional)
+AREAS = (("devices", "Finding devices"), ("ports", "Open ports"), ("services", "Services and versions"),
+         ("smb", "Windows file sharing"), ("web", "Web pages"), ("tls", "Encryption (SSL / TLS)"),
+         ("ssh", "Remote sign-in (SSH)"), ("vulns", "Known vulnerabilities"))
+LEVEL_WORD = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "unknown": "No score"}
+WORST_ORDER = ("critical", "high", "medium", "low", "unknown", "nothing", "nothing_partly", "fragile", "unchecked")
+WORST_WORD = {**LEVEL_WORD, "nothing": "Nothing found", "nothing_partly": "Nothing found in what was checked",
+              "fragile": "Left alone", "unchecked": "Not checked"}
+# what a level means for the reader, and what to do: the report's own plain words (new in v2, plan section 9)
+LEVEL_MEANS = {
+    "critical": "An attacker who reaches this device could take it over or reach its data. Fix it first.",
+    "high": "A serious weakness an attacker could use. Fix it soon.",
+    "medium": "A weakness that helps an attacker who is already inside the network. Plan the fix.",
+    "low": "A small weakness. Fix it when convenient.",
+    "info": "Low risk on its own; act on it if it is not meant to be there.",
+    "unknown": "The vulnerability lists give it no score yet. Check it with the vendor's advice.",
+}
+# a rule whose level text would misread it (review 9c37341d item 7, the pen: level text + this override until a per-rule
+# `means:` field exists): the SIEM-agent rules are monitoring gaps, and say so in section 6's own words
+SIEM_MEANS = "A device the SIEM does not see cannot raise an alert when it is attacked."
+MEANS_BY_RULE = dict.fromkeys(("tier0-no-agent", "agent-not-reporting", "windows-no-agent"), SIEM_MEANS)
+KEV_MEANS = "Attackers are already using this flaw (it is on CISA's list of known exploited vulnerabilities)."
+SURE_MEANS = "Confirmed: the installed software version is one the flaw affects."
+# NEXT 168 R1 (a) (pen 30 Nov, VULN-ACCURACY-29N): "likely" is a product's own build read from the device (report_vulns.tier:
+# product-build -> likely); a banner alone is possible and never counted. The one source of the Likely words: LIKELY_MEANS,
+# p3's side note, p5's head and p5's Likely tile all print LIKELY_WORDS.
+LIKELY_WORDS = "the product's own build was read from the device, and that build is one the flaw affects"
+LIKELY_MEANS = f"Likely, not confirmed: {LIKELY_WORDS}; nothing was tried against it."
+# a rule finding that rests on a banner (report_plan.BANNER, today vuln-kev-banner): the possible side, in Appendix H's words
+BANNER_MEANS = ("Possible, not confirmed: only the version the service announces matches the flaw, and a vendor fix that "
+                "keeps the version number would make this match wrong; check it on the host first.")
+FRAGILE_MEANS = ("Found and port-listed only, never probed for versions, SMB, web, TLS or SSH: what its open ports "
+                 "show is reported; anything a probe would find is not known.")
+FRAGILE_NO_REASON = "left alone on purpose; the reason was not recorded for this run"
+
+
+def num_word(n: int) -> str:
+    return WORDS[n] if 0 <= n < len(WORDS) else str(n)
+
+
+def _pl(n, one, many):
+    return one if n == 1 else many
+
+
+def _stages(run) -> dict:
+    return {k: {"state": s.state, "reason": s.reason} for k, s in run.stages.items()}
+
+
+def _vulns_file_problem(run_dir: Path, rows):
+    """vulns.json as feedview judges it: None when usable, else (state, reason) in its words."""
+    if not (run_dir / "vulns.json").is_file():
+        return ("missing", "vulns.json is missing")
+    if rows is UNREADABLE:
+        return ("unreadable", "vulns.json is not readable yet")
+    return None
+
+
+def areas_of(run, run_dir: Path, devices: list, rows, vctx) -> dict:
+    """The console's area answer for this run: area_words with every AREA_FILE entry (inventory and findings were read,
+    or there is no report at all), the vulnerability file as read, and whether its results gave totals."""
+    totals = vctx.get("totals") if isinstance(vctx, dict) else None
+    return area_words(run.state, _stages(run), devices=devices, findings_read=True,
+                      matches_known=isinstance(totals, dict) and totals.get("matches") is not None,
+                      file_problems={"inventory.json": None, "findings.json": None,
+                                     "vulns.json": _vulns_file_problem(run_dir, rows)})
+
+
+def _headline(run_state: str, ran: bool, findings: list, n: int, k: int) -> dict:
+    """home.js headline() for an ended run: `lead` + highlighted `hl` + `rest` (one highlighted phrase per page)."""
+    if run_state in STOP_NOTE:
+        first = STOP_NOTE[run_state].split(".")[0] + "."
+        words = first.split(" ")
+        return {"lead": " ".join(words[:3]) + " ", "hl": " ".join(words[3:]), "rest": ""}
+    if not ran and not findings:
+        return {"lead": "This scan did not check for problems.", "hl": "", "rest": ""}
+    if not n:
+        return {"lead": ("Nothing to fix was found in what was checked." if run_state in SHORT
+                         else "Nothing to fix was found."), "hl": "", "rest": ""}
+    first = f"{num_word(n)} {_pl(n, 'fix', 'fixes')} from this scan."
+    second = ("" if not k else (" It is for a flaw attackers already use." if n == 1 else
+                                f" {'Both' if n == 2 else 'All'} are for flaws attackers already use.") if k == n
+              else f" {num_word(k)} {_pl(k, 'is for a flaw', 'are for flaws')} attackers already use.")
+    return {"lead": "", "hl": first, "rest": second}
+
+
+def finding_means(rule, level) -> str:
+    """What a finding means for the reader: its rule's own line where the level would misread it, else its level's; a
+    rule that rests on a banner (plan.js `sure`: report_plan.BANNER) also says the match is possible, not confirmed."""
+    out = MEANS_BY_RULE.get(rule) or LEVEL_MEANS.get(level, LEVEL_MEANS["unknown"])
+    return f"{out} {BANNER_MEANS}" if isinstance(rule, str) and report_plan.BANNER.search(rule) else out
+
+
+def _means(it) -> str:
+    """A fix's plain line: what its level (or rule) means, whether attackers already use the flaw, and how sure the match
+    is: a CVE match says confirmed or likely; a rule finding that rests on a banner (plan.js `sure` false) says possible."""
+    out = [MEANS_BY_RULE.get(it.key[2:]) if it.kind == "finding" else None]
+    out = [out[0] or LEVEL_MEANS.get(it.level, LEVEL_MEANS["unknown"])]
+    if it.kev:
+        out.append(KEV_MEANS)
+    if it.kind == "vuln" or not it.sure:
+        out.append(SURE_MEANS if it.sure else LIKELY_MEANS if it.kind == "vuln" else BANNER_MEANS)
+    return " ".join(out)
+
+
+def unchecked_why(run_state: str, vulns_area: dict, stop_words: bool) -> str:
+    """model.js uncheckedWhy: why the vulnerability check has no result, one clause, lower case, no full stop. Its last
+    branch ("ended before ...") is stop wording: page 2 only (the pen, 29 Nov, M6); elsewhere `stop_words` False reads
+    the plain "did not check" instead."""
+    state = (vulns_area or {}).get("state")
+    if state == "missing":
+        return "the check for known vulnerabilities left no result"
+    if run_state == "partial" and state == "failed":
+        return "the check for known vulnerabilities could not finish"
+    if run_state in ("done", "partial", "imported") or not stop_words:
+        return "this scan did not check for known vulnerabilities"
+    return "this scan ended before the check for known vulnerabilities ran"
+
+
+def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict) -> dict:
+    ran = areas["vulns"]["word"] in (CHECKED, PARTLY)                    # model.js matchingRan
+    view, shown = report_plan.plan_inputs(run, devices, rows, vctx)
+    plan = report_plan.build_plan(view, findings, shown)
+    n = len(plan.items)
+    k = sum(1 for it in plan.items if it.kev) if ran else 0
+    # R1 A1 (v1's action table, §9b item 12): a finding about SIEM agents and no device counts its agents, never "0 devices"
+    agents: dict = {}
+    for f in findings or []:
+        if isinstance(f, dict) and not f.get("devices") and isinstance(f.get("agents"), list):
+            key = f"f:{report_plan._js(f.get('rule') or f.get('title'))}"
+            agents[key] = agents.get(key, 0) + len(f["agents"])
+    items = [{"key": it.key, "kind": it.kind, "level": it.level, "level_word": LEVEL_WORD.get(it.level, "No score"),
+              "sure": it.sure, "kev": it.kev, "title": client_text(it.title), "text": client_text(it.text),
+              "title_raw": it.title, "means": _means(it), "devices": list(it.devs.values()),
+              "device_ids": [d for d in it.devs if isinstance(d, str)],
+              "cves": len([c for c in it.cves if c]),
+              "agents": agents.get(it.key) if it.kind == "finding" and not it.devs else None} for it in plan.items]
+    reach = plan.reach()
+    steps, everyone = reach["steps"], reach["all"]
+    line = None
+    if steps:
+        cum = steps[-1]["cum"]
+        first = "The first fix reaches" if len(steps) == 1 else f"The first {len(steps)} fixes reach"
+        line = f"{first} {cum} of {everyone} {_pl(everyone, 'device that needs', 'devices that need')} attention"
+    return {"ran": ran, "items": items, "count": n, "kev": k if ran else None,
+            "unchecked_why": None if ran else unchecked_why(run.state, areas.get("vulns"), True),
+            "unchecked_plain": None if ran else unchecked_why(run.state, areas.get("vulns"), False),
+            "reach": {"steps": steps, "all": everyone, "line": line},
+            "headline": _headline(run.state, ran, findings, n, k)}
+
+
+def _worst_by_device(plan: dict) -> dict:
+    worst: dict = {}
+    for it in plan["items"]:
+        for d in it["device_ids"]:
+            lv = it["level"] if it["level"] in LEVEL_WORD else "unknown"
+            if d not in worst or WORST_ORDER.index(lv) < WORST_ORDER.index(worst[d]):
+                worst[d] = lv
+    return worst
+
+
+def not_reached(scan_gaps) -> frozenset:
+    """The addresses the run's later checks did not reach (report section 7 "What the scan could not check"): version
+    detection failed on them (no product, so nothing to match), or their port group's confirmation failed (no version,
+    web, TLS, SMB or SSH check). Such a device in no fix reads "not checked", never "nothing found"."""
+    if not isinstance(scan_gaps, dict):
+        return frozenset()
+    out = {h.get("ip") for h in scan_gaps.get("version_hosts") or [] if isinstance(h, dict)}
+    out |= {ip for g in scan_gaps.get("port_groups") or [] if isinstance(g, dict) for ip in g.get("hosts") or []}
+    return frozenset(ip for ip in out if isinstance(ip, str))
+
+
+def partly_reached(scan_gaps) -> frozenset:
+    """The addresses where the port or version check stopped retrying some probes (section 7: "some of their ports may
+    be missing"): such a device in no fix reads "nothing found in what was checked", never a plain "nothing found"."""
+    got = scan_gaps.get("give_up_devices") if isinstance(scan_gaps, dict) else None
+    return frozenset(ip for ip in got or [] if isinstance(ip, str))
+
+
+def _no_fix_word(fragile: bool, ips: list, gaps: frozenset, vulns_word: str, partly: frozenset = frozenset()) -> str:
+    """A device in no fix: left alone (fragile), not checked (a later check did not reach it, or the vulnerability check
+    did not run), or nothing found (in what was checked, when that check was only partly done)."""
+    if fragile:
+        return "fragile"
+    if any(ip in gaps for ip in ips) or vulns_word not in (CHECKED, PARTLY):
+        return "unchecked"
+    return "nothing" if vulns_word == CHECKED and not any(ip in partly for ip in ips) else "nothing_partly"
+
+
+# NEXT 168 R2 (NEXT 270 + the NEXT 299 words; Swayam LIKELY-IN-REPORT-30N; pen 1 Dec 00:14): a device no role rule named that
+# config/likely-roles.yml gave a likely role reads "Partially identified" with a plain short name and the table's reason. Twin of
+# next299's app/static/ui/model.js GUESS_NAMES (the singular) and GUESS_CAPTION: change both together (and tell ui-4). The rule
+# id and its source are never shown; every count keeps reading roles.role, so a guessed device is still an unknown one.
+GUESS_HEADING = "Partially identified"
+GUESS_CAPTION = "Type read from the network card's maker, its open ports or an earlier scan, not confirmed"   # pen 13.2: 302c words, twin of model.js
+GUESS_NAMES = (("Personal device", "Personal devices", "Personal device"),
+               ("PC, laptop or server", "PCs, laptops or servers", "PC, laptop or server"),
+               ("Network equipment", "Network gear", "Network gear"),
+               ("Apple device", "Apple devices", "Apple device"),
+               ("Phone or TV", "Phones or TVs", "Phone or TV"))
+
+
+GUESS_LABEL_MAX = 120     # r2c (review e173e520 MINOR-1): a label is cut before any pattern reads it, so its cost stays linear
+
+
+# Pen 1 Dec (DECIDE-NIGHT-30N 13.1): a device no rule named reads the console's words, not the role key "unknown" (roles.UNKNOWN
+# stays the key every count and filter reads; only what the page prints changes)
+NOT_IDENTIFIED = "Not identified yet"
+
+
+def role_word(role):
+    """A role as the client reads it (pen DECIDE-NIGHT-30N 19, option A): the console's words (earlier_roles.label_of, the twin of
+    feed.js ROLE_LABEL), a site role's id said as words, "Not identified yet" for unknown. Display only: every count and group keys on
+    the role id."""
+    if role == UNKNOWN:
+        return NOT_IDENTIFIED
+    # only a role id is said as words: a TTL hint ("Windows family (TTL guess)", roles.role_or_guess) is already words and passes
+    return label_of(role) if isinstance(role, str) and _ROLE_ID.fullmatch(role) else role
+
+
+_ROLE_ID = re.compile(r"[a-z0-9][a-z0-9_-]*")
+
+
+def guess_one(label: str) -> str:
+    """The short singular name of a likely-role label: a listed one's, else the label with its brackets dropped."""
+    for prefix, _, one in GUESS_NAMES:
+        if label.startswith(prefix):
+            return one
+    return " ".join(re.sub(r"\([^()]*\)", " ", label[:GUESS_LABEL_MAX]).split())
+
+
+def type_guess(device: dict) -> dict | None:
+    """{name, why} for a device with a likely role and no real one (roles.likely_role), else None."""
+    lk = likely_role(device)
+    if lk is None:
+        return None
+    name = guess_one(lk["label"])
+    return {"name": name, "why": lk["why"]} if name else None
+
+
+def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: str | None,
+               gaps: frozenset = frozenset(), vulns_word: str = NOT_CHECKED, partly: frozenset = frozenset(),
+               partly_left: dict | None = None) -> dict:
+    """Page 6: each device once, in the first scope range that holds its first address (else "Other addresses"), with
+    its worst problem: the worst level of the fixes it is in, whether or not it is fragile (a rule can match what its
+    open ports show). A fragile device also carries its reason; one in no fix reads "left alone". Any other device in no
+    fix reads by `_no_fix_word`, never fine where it was not checked.
+    NEXT 229 (R1): a device with a fragile and a normal address (`partly_left`: its id -> the addresses left alone, from
+    kpis["partly"]) had its other addresses probed, so it is not "left alone": it is in neither the fragile list nor the
+    glance count, its worst is read as any other device's (in no fix: "in what was checked"), and its row names the address
+    that was left alone."""
+    partly_left = partly_left or {}
+    worst = _worst_by_device(plan)
+    groups: dict = {}
+    order = [str(n) for n in allow] or [run_range or "This run's range"]
+    roles: Counter = Counter()
+    fragile = []
+    for d in devices:
+        ips = [ip for ip in d.get("ips") or [d["id"]] if isinstance(ip, str)]
+        addr = parse_ipv4(ips[0]) if ips else None
+        net = next((str(n) for n in allow if addr is not None and addr in n), None) if allow else order[0]
+        key = net or "Other addresses"
+        role = device_role(d)
+        roles[role] += 1
+        left = partly_left.get(d["id"])
+        is_fragile = d.get("fragile") is True and not left
+        why = (fragile_why(d) or FRAGILE_NO_REASON) if is_fragile else None
+        # r1b (review 3368759f SHOULD-1, pen: MUST): an address left alone was never probed, so a partly-fragile device in no
+        # fix reads "Nothing found in what was checked", never a plain "Nothing found"
+        w = worst.get(d["id"]) or _no_fix_word(is_fragile, ips, gaps, vulns_word, partly | frozenset(left or ()))
+        if is_fragile:
+            fragile.append({"id": d["id"], "name": _device_name(d), "role": role, "why": why, "worst": w,
+                            "worst_word": WORST_WORD[w]})
+        groups.setdefault(key, []).append({"id": d["id"], "ips": ips, "name": _device_name(d), "role": role,
+                                           "guess": type_guess(d), "fragile": is_fragile,
+                                           "worst": w, "worst_word": WORST_WORD[w], "why": why, "left": left or []})
+    keys = [k for k in order if k in groups] + [k for k in groups if k not in order]
+    out = []
+    for k in keys:
+        rows = sorted(groups[k], key=lambda r: WORST_ORDER.index(r["worst"]))
+        counts = Counter(r["worst"] for r in rows)
+        out.append({"range": k, "devices": rows, "count": len(rows),
+                    "by_worst": [{"worst": w, "word": WORST_WORD[w], "n": counts[w]} for w in WORST_ORDER if counts[w]]})
+    return {"areas": out, "roles": roles.most_common(), "fragile": fragile, "fragile_means": FRAGILE_MEANS}
+
+
+def glance_of(kpis: dict, plan: dict, network: dict) -> list[dict]:
+    """Page 2's figures. A figure the run could not count reads "Not checked", never 0."""
+    n_frag = len(network["fragile"])
+    return [
+        {"key": "devices", "value": kpis["devices"], "label": "Devices found",
+         "means": (f"Every device that answered inside the range this scan was given; {kpis['unknown_role']} of them could "
+                   f"not be given a type yet.")},
+        {"key": "open", "value": plan["count"], "label": "Open problems",
+         "means": ("One line per fix on the next page: a weak setting, or software with known vulnerabilities, "
+                   "on one or more devices." if plan["ran"] else
+                   "Findings from the scan's rules only; software flaws were not checked in this scan.")},
+        {"key": "kev", "value": plan["kev"] if plan["ran"] else None, "word": None if plan["ran"] else "Not checked",
+         "label": "Already used by attackers",
+         "means": ("Fixes for flaws on CISA's list of known exploited vulnerabilities; the confirmed ones are at the "
+                   "top of the plan." if plan["ran"] else plan["unchecked_why"][0].upper() + plan["unchecked_why"][1:] + ".")},
+        {"key": "internet", "value": None, "word": "Not checked", "label": "Answer from the internet",
+         "means": "No outside scan on this console: this scan looked from inside the network only."},
+        {"key": "fragile", "value": n_frag, "label": "Left alone on purpose", "means": FRAGILE_MEANS},
+    ]
+
+
+def area_rows(areas: dict, run_state: str) -> dict:
+    """Page 2's checked / not checked lists, each with the LAN console's plain sentence (feedview _lan_coverage), never
+    the stage's raw reason (that names tools, paths, exceptions: it is for the analyst)."""
+    out = {"checked": [], "partly": [], "recorded": [], "not_checked": []}
+    for key, label in AREAS:
+        a = areas.get(key) or {"word": NOT_CHECKED, "reason": None, "state": None}
+        why = (None if a["word"] == CHECKED else PLAIN_REASON["recorded"] if a["word"] == RECORDED
+               else _not_checked_reason(run_state, a.get("state"), a.get("reason")))
+        row = {"key": key, "label": label, "word": a["word"], "why": why}
+        out[{CHECKED: "checked", PARTLY: "partly", RECORDED: "recorded"}.get(a["word"], "not_checked")].append(row)
+    return out

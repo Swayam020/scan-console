@@ -84,7 +84,7 @@ class RunData:
     devices: list[dict] = field(default_factory=list)
     findings: list[dict] = field(default_factory=list)
     rule_errors: list[str] = field(default_factory=list)
-    # NEXT 270 round 6d0ce384 item 3: config/likely-roles.yml entries analyse refused (the console only; the report shows no guess)
+    # NEXT 270 round 6d0ce384 item 3: config/likely-roles.yml entries analyse refused (the console lists them; the report's main pages say how many, its Annex A lists them)
     likely_role_errors: list[str] = field(default_factory=list)
     diff: dict | None = None
     wazuh: dict | None = None

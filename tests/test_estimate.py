@@ -239,7 +239,7 @@ def test_report_appendix_flags_over_twice(tmp_path):
 
 
 def test_report_page_has_stage_times_table(tmp_path):
-    from scanengine.report import build_context, render_html
+    from scanengine.report import build_context, render_main
     from scanengine.site import load_site
     from test_report_context import NOW, SITE, make_site, plant
     make_site(tmp_path)
@@ -247,7 +247,7 @@ def test_report_page_has_stage_times_table(tmp_path):
               "ports": StageState("done", counts={"estimate_s": 100, "actual_s": 150}),
               "wazuh": StageState("done", counts={"actual_s": 5}),
               "analyse": StageState("done")}
-    html = render_html(build_context(plant(tmp_path, stages=stages),
+    html = render_main(build_context(plant(tmp_path, stages=stages),
                                      load_site(SITE, root=tmp_path), NOW))
     assert "Stage times" in html
     rows = re.findall(r"<tr><td>(\w+)</td><td>([^<]*)</td><td>([^<]*)</td><td>([^<]*)</td></tr>",
@@ -355,14 +355,14 @@ def test_share_fallback_is_recorded(tmp_path):
 
 
 def test_report_counts_cell_and_skipped_stage(tmp_path):          # m2, m3
-    from scanengine.report import build_context, render_html
+    from scanengine.report import build_context, render_main
     from scanengine.site import load_site
     from test_report_context import NOW, SITE, make_site, plant
     make_site(tmp_path)
     stages = {"discover": StageState("done", counts={"hosts": 4, "estimate_s": 60, "actual_s": 70}),
               "ports": StageState("skipped", counts={"estimate_s": 100, "actual_s": 1}),
               "analyse": StageState("done")}
-    html = render_html(build_context(plant(tmp_path, stages=stages),
+    html = render_main(build_context(plant(tmp_path, stages=stages),
                                      load_site(SITE, root=tmp_path), NOW))
     assert "hosts=4" in html and "estimate_s=" not in html and "actual_s=" not in html
     table = html.split("Stage times", 1)[1].split("</table>", 1)[0]

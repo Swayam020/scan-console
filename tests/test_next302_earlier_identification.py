@@ -7,6 +7,7 @@ Rulings pinned here: the source is only an earlier run's confirmed `role`, never
 same site folder only, a symlinked run folder skipped, earlier files read tolerantly; a port-hint likely rule this run keeps its
 role_likely; labels on fragile devices and without the fragile judgement too (Q1). RFC 5737 addresses, synthetic MACs."""
 import json
+import re
 import os
 from pathlib import Path
 
@@ -192,8 +193,14 @@ def test_the_reader_reads_role_never_role_likely_and_the_report_never_reads_it()
     src = (Path(earlier_roles.__file__)).read_text()
     code = "\n".join(line.split("#")[0] for line in src.splitlines())
     assert '.get("role")' in code and '"role_likely"' not in code.split("def _earlier_map")[1].split("\ndef ")[0]
-    report = (Path(roles.__file__).parent / "report.py").read_text()
-    assert "role_likely" not in report and "likely_role" not in report
+    # merge of main into feat/report-v3 (NEXT 168 R2, LIKELY-IN-REPORT-30N; pen 13.3 lets a 302 label's why reach the client
+    # report): report.py's code still never reads it; the one reader is report_main.type_guess, through roles.likely_role, for
+    # the display cell only (counts keep reading roles.role)
+    report = "\n".join(line.split("#")[0] for line in (Path(roles.__file__).parent / "report.py").read_text().splitlines())
+    assert not re.search(r"\brole_likely\b|\blikely_role\b", report)      # likely_role_errors (the table's load errors) is another key
+    main_src = (Path(roles.__file__).parent / "report_main.py").read_text()
+    assert '"role_likely"' not in main_src and "likely_role(" in main_src.split("def type_guess")[1].split("\ndef ")[0]
+    assert main_src.count("likely_role(") == 1
 
 
 # == in analyse =====================================================================================================================
@@ -226,10 +233,20 @@ def test_analyse_labels_from_the_earlier_scan_and_every_other_file_is_byte_ident
     assert wo["role"] == w["role"] == "unknown" and wo["role_likely"]["rule"] != "earlier:printer"
     assert w["role_likely"]["rule"] == "earlier:printer" and w["role_likely"]["source"] == "scan 20261130_152600"
     assert {k: v for k, v in w.items() if k != "role_likely"} == {k: v for k, v in wo.items() if k != "role_likely"}
-    # review S3: the report's (LAN) device table, built from both inventories, is the same: it never shows the earlier label
+    # review S3, as R2 + pen 13.3 left it (merge into feat/report-v3): the report's device table, built from both inventories,
+    # differs only in the shown guess; the role every count reads stays unknown, and the guess is name + why only: never the
+    # "earlier:" rule id or the earlier run's id (its source)
     from scanengine import report
     assert roles.role_or_guess(w) == roles.role_or_guess(wo) == "unknown"
-    assert report._appendices([w]) == report._appendices([wo])
+    aw, awo = report._appendices([w]), report._appendices([wo])
+
+    def no_guess(x):
+        if isinstance(x, dict):
+            return {k: no_guess(v) for k, v in x.items() if k != "guess"}
+        return [no_guess(v) for v in x] if isinstance(x, (list, tuple)) else x
+    assert no_guess(aw) == no_guess(awo)
+    assert "earlier:" not in json.dumps(aw) and "20261130_152600" not in json.dumps(aw)
+    assert '"name": "Printer"' in json.dumps(aw) and "Identified as Printer in the scan of 30 Nov, 15:26." in json.dumps(aw)
 
 
 # == the console's drawer ===========================================================================================================

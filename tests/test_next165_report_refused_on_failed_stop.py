@@ -144,6 +144,8 @@ def test_next165_the_routes_read_the_ui_s_fact():
     gate = "if (held := _held(c, site, run_id, {})) is not None:"
     for fn, what, first in ((web_runs.make_report, "REPORT", "c.manager.active()"), (web_runs.run_cves_csv, "CSV", "cli.cves_csv("),
                             (web_runs.report_page, "REPORT", '/ "report.html"'), (web_runs.report_pdf, "REPORT", '/ "report.pdf"'),
+                            (web_runs.annex_page, "REPORT", "/ report.ANNEX_HTML"),                        # NEXT 168 (plan step 4)
+                            (web_runs.annex_pdf, "REPORT", "/ report.ANNEX_PDF"),
                             (web_analyst.start_analyst, "ANALYSIS", "_status(c, site, run_id)"),
                             (web_analyst.analyst_page, "ANALYSIS", '/ "analyst.json"')):                 # 165 d
         body = inspect.getsource(fn)

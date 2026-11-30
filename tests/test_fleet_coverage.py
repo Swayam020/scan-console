@@ -6,6 +6,8 @@ appendix). Spec: docs/superpowers/plans/2026-11-13-fleet-coverage-finding.md. Sy
 documentation ranges and fake names only; no scan, no network.
 """
 import json
+
+import pytest
 from datetime import datetime
 from pathlib import Path
 
@@ -326,19 +328,43 @@ def test_a_device_less_finding_raised_to_high_reads_as_agents_in_the_summary(tmp
     assert not any("0 device(s)" in p for p in points)
 
 
+def _findings_page(html):
+    """Page 3 of the v2 main report: its own <section>, opening tag to close."""
+    start = html.index('id="findings">')
+    return html[start:html.index("</section>", start)]
+
+
+def _rule_row(findings, rule):
+    """The finding's own row of the findings table (rule id to the row's close)."""
+    start = findings.index(f'<span class="mono mut rule">{rule}</span>')
+    return findings[start:findings.index("</tr>", start)]
+
+
+def _agent_table(findings, heading):
+    """The agent table printed under the findings table, from its heading to the table's close."""
+    start = findings.index(f"<h3>{heading}</h3>")
+    return findings[start:findings.index("</table>", start)]
+
+
 def test_the_report_page_shows_the_agent_evidence_not_an_empty_affects_line(tmp_path):
     from scanengine import report
-    html = report.render_html(report.build_context(_analysed(tmp_path), _lab(tmp_path), NOW))
-    findings = html[html.index("2 Findings</h2>"):html.index("rule-errors") if "rule-errors" in html
-                    else None]
-    card = findings[findings.index("fleet-agent-dark-inscope"):]
-    card = card[:card.index("</div>")]
-    assert "Affects ." not in card and "Affects" not in card
+    html = report.render_main(report.build_context(_analysed(tmp_path), _lab(tmp_path), NOW))
+    findings = _findings_page(html)
+    row = _rule_row(findings, "fleet-agent-dark-inscope")
+    assert "Affects" not in row                           # the evidence is the agent table under the findings table
+    card = _agent_table(findings, "SIEM agents last seen on the assessed network are not reporting")
     assert "pc-inside" in card and "192.0.2.20" in card and "3 days" in card and "in scope" in card
-    unknown = findings[findings.index("fleet-agent-dark-address-unknown"):]
-    unknown = unknown[:unknown.index("</div>")]
+    unknown = _agent_table(findings, "SIEM agents with no usable registered address are not reporting")
     assert "pc-never" in unknown and "address unknown" in unknown and "never" in unknown
-    assert "1 agent" in html[html.index("6 Recommended actions"):]
+
+
+def test_the_action_list_counts_a_fleet_finding_in_agents(tmp_path):
+    from scanengine import report
+    html = report.render_main(report.build_context(_analysed(tmp_path), _lab(tmp_path), NOW))
+    fix = html[html.index('id="fix-first">'):html.index('id="findings">')]
+    row = fix[fix.index('data-key="f:fleet-agent-dark-inscope"'):]
+    row = row[:row.index("</div></div></div>")]
+    assert "1 agent (listed on the Findings page)" in row and "0 devices" not in row      # NEXT 168 R1 A1 restored
 
 
 def test_the_cli_summary_names_the_agent_count_for_a_fleet_finding(tmp_path):
@@ -390,10 +416,9 @@ def test_r1_a_rebuild_after_a_scope_edit_says_so_under_each_fleet_finding(tmp_pa
     got = by_rule(json.loads((run_dir / "findings.json").read_text()))
     assert all(f["classified_with"]["scope_changed_since_approval"] is True for f in got.values())
     assert got["fleet-agent-dark-offscope"]["classified_with"]["scope_sha256"] == scope_sha256(d)
-    html = report.render_html(report.build_context(run_dir, load_site("lab", root=sites), NOW))
+    html = report.render_main(report.build_context(run_dir, load_site("lab", root=sites), NOW))
     for rule in got:
-        card = html[html.index(f'<span class="rule">{rule}</span>'):]
-        assert CHANGED_LINE in card[:card.index("</div>")], rule
+        assert CHANGED_LINE in _rule_row(_findings_page(html), rule), rule
     # an unchanged rebuild prints no such line
     assert cli.cmd_rebuild(argparse.Namespace(run_dir=str(run_dir), site=None)) == 0
 
@@ -494,9 +519,8 @@ def test_r5_the_report_says_how_many_old_agents_were_left_out(tmp_path):
     from scanengine import report
     from scanengine.coverage import CoverageConfig
     run_dir = _analysed(tmp_path, coverage=CoverageConfig(ignore_dark_older_than_days=30))
-    html = report.render_html(report.build_context(run_dir, _lab(tmp_path), NOW))
-    card = html[html.index('<span class="rule">fleet-agent-dark-offscope</span>'):]
-    card = card[:card.index("</div>")]
+    html = report.render_main(report.build_context(run_dir, _lab(tmp_path), NOW))
+    card = _rule_row(_findings_page(html), "fleet-agent-dark-offscope")
     assert "(1 more silent for over 30 days left out, see Appendix F)" in card
 
 
@@ -509,9 +533,10 @@ def test_r6_a_missing_name_id_or_address_reads_unknown_in_the_report_and_summary
     from scanengine.coverage import CoverageConfig
     live_analyse(run_dir, coverage=CoverageConfig(severity_offscope="high"))
     ctx = report.build_context(run_dir, _lab(tmp_path), NOW)
-    html = report.render_html(ctx)
-    card = html[html.index('<span class="rule">fleet-agent-dark-address-unknown</span>'):]
-    card = card[:card.index("</div>")]
+    html = report.render_main(ctx)
+    findings = _findings_page(html)
+    card = _rule_row(findings, "fleet-agent-dark-address-unknown") + _agent_table(
+        findings, "SIEM agents with no usable registered address are not reporting")
     assert "None" not in card and "<td>unknown</td>" in card
     from scanengine.coverage import RULE_UNKNOWN
     f = next(f for f in ctx["findings"] if f["rule"] == RULE_UNKNOWN)

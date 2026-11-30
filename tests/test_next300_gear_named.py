@@ -227,18 +227,75 @@ def test_pins_1_2_3_labels_only_on_the_replay(tmp_path):
     assert not any(GEAR in role_or_guess(d) or VM in role_or_guess(d) for d in out[True]["inventory.json"])
 
 
-def test_pin_3_the_lan_report_is_byte_identical_with_a_network_gear_label(tmp_path, site):
-    import test_report_context as trc
-    from scanengine.report import render_html
+def _analysed(tmp_path):
+    """Pen 1 Dec (merge into feat/report-v3): the report shows whatever the engine assigned and runs no rule of its own. A real
+    analyse pass on the pins' stage files: .70 is fragile by the scanner's own classify (network-maker), .71 is on the SITE's
+    fragile list (300 B1: never labelled)."""
+    inv = {}
+    for with_table in (False, True):
+        run, auto = _plant(tmp_path / f"with-{with_table}" / "run")
+        analyse(run, _config(tmp_path, with_table), SITE.with_auto_fragile(frozenset(auto)), OUI, "192.0.2.0/24", "standard")
+        inv[with_table] = json.loads((run / "inventory.json").read_text())
+    by = {d["id"]: d for d in inv[True]}
+    assert by["192.0.2.70"]["fragile"] is True and by["192.0.2.70"]["role_likely"]["rule"] == "network-gear"
+    assert by["192.0.2.71"]["fragile"] is True and "role_likely" not in by["192.0.2.71"]
+    return inv, by
 
-    def html(with_label, where):
-        devs = copy.deepcopy(trc.DEVICES) + [trc.device("192.0.2.75", macs=["00:05:85:00:00:75"], vendor="Juniper Networks")]
-        devs[-1]["fragile"] = True
-        if with_label:
-            devs[-1]["role_likely"] = {"rule": "network-gear", "label": GEAR, "why": "w", "source": "s"}
-        return render_html(trc.build_ctx(where, site, over={"inventory.json": devs}))
-    a, b = html(False, tmp_path / "a"), html(True, tmp_path / "b")
-    assert GEAR not in b and a == b
+
+def _page(tmp_path, site, devs, where):
+    import test_report_context as trc
+    from scanengine import report
+    return report.render_main(trc.build_ctx(tmp_path / where, site, over={"inventory.json": devs}))
+
+
+def test_pin_3_the_lan_report_shows_the_engines_label_on_an_auto_fragile_device(tmp_path, site, monkeypatch):
+    """As R2 left it (LIKELY-IN-REPORT-30N; pen 1 Dec): with report.SHOW_LIKELY_ON_MAIN off the LAN page is byte-identical to the
+    run analysed without the table; on, the auto-fragile Juniper's cell shows the engine's guess (name + why), never its rule id
+    or source."""
+    from scanengine import report
+    from test_next168_r2_guess import p6_row, text
+    inv, by = _analysed(tmp_path)
+    monkeypatch.setattr(report, "SHOW_LIKELY_ON_MAIN", False)
+    assert _page(tmp_path, site, inv[True], "a") == _page(tmp_path, site, inv[False], "b")
+    monkeypatch.setattr(report, "SHOW_LIKELY_ON_MAIN", True)
+    on = _page(tmp_path, site, inv[True], "c")
+    gear = " ".join(p6_row(on, "192.0.2.70"))
+    assert "Partially identified" in gear and "Network gear" in gear and by["192.0.2.70"]["role_likely"]["why"] in gear
+    assert by["192.0.2.70"]["role_likely"]["source"] not in text(on)        # unescaped: a source holds quotes and apostrophes
+    assert "network-gear" not in on and GEAR not in text(on)
+
+
+def test_pin_3b_a_site_listed_fragile_device_gets_no_maker_guess_on_the_lan_report(tmp_path, site):
+    """Pen 1 Dec: which devices get a label is the engine's rule (300 B1): the Cisco on the site's own fragile list, judged
+    network-maker by classify too, gets no maker-table guess, so the report shows none after a real analyse pass, switch on.
+    (A 302 earlier-scan label can still reach it: pin 3c, review a3a6ec11 NIT-3.)"""
+    from scanengine import report
+    from test_next168_r2_guess import p6_row
+    assert report.SHOW_LIKELY_ON_MAIN is True
+    inv, _ = _analysed(tmp_path)
+    cisco = " ".join(p6_row(_page(tmp_path, site, inv[True], "c"), "192.0.2.71"))
+    assert "Partially identified" not in cisco and "Network gear" not in cisco and "Not identified yet" in cisco
+
+
+def test_pin_3c_a_site_listed_fragile_device_shows_an_earlier_scans_label_as_the_engine_assigned(tmp_path, site):
+    """Review a3a6ec11 NIT-3, pen 1 Dec (the report shows what the engine assigned, 302 Q1): the site-listed Cisco, confirmed a
+    switch in an earlier run of the site, carries the engine's earlier: label; the LAN page shows its name + why only, the role
+    stays unknown, and neither the rule id nor the earlier run's id is printed."""
+    from scanengine import report
+    from test_next168_r2_guess import p6_row, text
+    run, auto = _plant(tmp_path / "runs" / "20261201_090000")
+    earlier = run.parent / "20261130_152600"
+    earlier.mkdir()
+    (earlier / "inventory.json").write_text(json.dumps([{"id": "192.0.2.71", "ips": ["192.0.2.71"], "macs": ["00:1b:54:00:00:71"],
+                                                          "role": "switch", "fragile": True, "ports": []}]))
+    (earlier / "run.json").write_text(json.dumps({"id": earlier.name, "range": "192.0.2.0/24"}))
+    analyse(run, _config(tmp_path, True), SITE.with_auto_fragile(frozenset(auto)), OUI, "192.0.2.0/24", "standard")
+    cisco = {d["id"]: d for d in json.loads((run / "inventory.json").read_text())}["192.0.2.71"]
+    assert cisco["fragile"] is True and cisco["role"] == "unknown" and cisco["role_likely"]["rule"] == "earlier:switch"
+    page = _page(tmp_path, site, [cisco], "c")
+    row = " ".join(p6_row(page, "192.0.2.71"))
+    assert "Partially identified" in row and cisco["role_likely"]["why"] in row
+    assert "earlier:" not in page and "20261130_152600" not in page and cisco["role_likely"]["source"] not in text(page)
 
 
 def test_the_live_feed_passes_run_jsons_map_so_the_hint_agrees_with_the_record(tmp_path):

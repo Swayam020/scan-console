@@ -10,9 +10,15 @@ import yaml
 from test_report_context import DEVICES, FULL, NOW, SITE, STAGES, device, make_site, plant, port, run_files
 
 from scanengine import hvwords
-from scanengine.report import build_context, render_html
+from scanengine.report import build_context, render_annex, render_main
 from scanengine.run import StageState
 from scanengine.site import load_site
+
+
+def render_html(ctx) -> str:
+    """NEXT 168 R1 (v1 retired): the client report is v2's main report plus its annex, from one context."""
+    return render_main(ctx) + render_annex(ctx)
+
 
 ALL_RAN = {s: "done" for s in hvwords.DEEP}
 NONE_RAN = {s: "skipped" for s in hvwords.DEEP}
@@ -259,7 +265,7 @@ def page(tmp_path, kb):
 
 
 def test_the_report_method_section_carries_the_sentence_and_the_table(tmp_path):
-    text = page(tmp_path, None).split("7 Methodology and scope", 1)[1].split("8 Analyst notes", 1)[0]
+    text = page(tmp_path, None)                     # v2: p8 (method) and/or Annex G, whichever R4 puts it on (§9b (c))
     assert "got a safe check first (1 device): 1 was confirmed" in text
     assert "Devices that looked like a hypervisor" in text
     assert f"{HV_IP} Confirmed VMware ESXi 8.0.9 build-50000000, read with a safe check." in text

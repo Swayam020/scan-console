@@ -46,6 +46,7 @@ import yaml
 from scanengine.exceptions import EXCEPTIONS_FILE
 from scanengine.site import REPORT_TEXT_DEFAULTS
 from scanengine.report import ReportError, build_context
+from scanengine import hvwords
 from scanengine.run import RunState, StageState
 from scanengine.site import load_site
 
@@ -102,10 +103,13 @@ GAPS = ["started despite: environment descriptor is 40 h old",
 # written before anyone checked, which may not read as a host that passed. The gaps and the line that
 # says where their fixes are are two sentences and two constants, because the second one names this
 # site and a report written for a run with no site recorded cannot name it (`meta.site` is None).
-GAP_SENTENCE = ("Before the run, a check of the scanning computer reported: "   # B9 item 6 (was "found to lack")
-                + "; ".join(GAPS) + ".")
-GAP_FIX = "scan doctor --site lab prints the fix for each of them."
-GAP_FIX_NO_SITE = "scan doctor --site SITE prints the fix for each of them."
+# r7d (safety review ab12f846 SHOULD-1, pen 1 Dec): the doctor's own lines can name host paths ("no templates at <path>"), so the
+# LAN-served main report counts them and the loopback annex's Appendix J names each one (GAP_ANNEX)
+GAP_SENTENCE = (f"Before the run, the check of the scanning computer found {len(GAPS)} gaps; Appendix J of the technical annex "
+                "lists them,")
+GAP_FIX = "and scan doctor --site lab prints the fix for each."
+GAP_FIX_NO_SITE = "and scan doctor --site SITE prints the fix for each."
+GAP_ANNEX = "Pre-run check of the scanning computer: " + "; ".join(GAPS) + "."
 NO_GAP_SENTENCE = "This host passed its pre-run check with no gaps."
 NO_CHECK_SENTENCE = ("This run recorded no pre-run host check, so this report cannot say what the "
                      "host lacked.")
@@ -247,6 +251,18 @@ def unrecord_gaps(run_dir: Path) -> Path:
     return run_dir
 
 
+def checked_vulns(ctx: dict) -> dict:
+    from scanengine.area_words import CHECKED
+    """NEXT 168 r7d: a test that puts its own `ctx["vulns"]` (a done lookup) in a context built from a run with no vulns step also
+    moves page 2's vulns row to "checked", as a run whose vulns step ran to the end has it: page 4 shows results only when page 2
+    says the area was checked (report-main.html `v_shown`)."""
+    for bucket in ("partly", "recorded", "not_checked"):
+        for row in [r for r in ctx["areas"][bucket] if r["key"] == "vulns"]:
+            ctx["areas"][bucket].remove(row)
+            ctx["areas"]["checked"].append({**row, "word": CHECKED, "why": None})
+    return ctx
+
+
 def build_ctx(tmp_path: Path, site, over: dict | None = None, **run) -> dict:
     """The context of the standard run, planted with these artefacts and run.json fields."""
     return build_context(plant(tmp_path, artefacts=run_files(over or {}), **run), site, NOW)
@@ -264,11 +280,15 @@ def test_the_context_holds_exactly_the_keys_the_template_asks_for(tmp_path, site
     """`accepted_count` and `exception_problems` (M7 Task 14) are the report's two new answers, and
     they are the template's too: a key nothing renders is a figure nobody reads."""
     ctx = build_ctx(tmp_path, site)
-    assert set(ctx) == {"meta", "kpis", "summary_points", "findings", "rule_errors", "warnings", "services",
+    assert set(ctx) == {"meta", "kpis", "summary_points", "findings", "rule_errors", "warnings", "likely_role_errors", "likely_table_unread", "services",
                         "coverage", "changes", "actions", "method", "appendix_inventory",
                         "appendix_versions", "appendix_web", "appendix_smb", "appendix_tls_ssh",
                         "analyst", "fleet", "web_carry", "vulns", "accepted_count",
-                        "exception_problems", "scan_gaps", "versions_step"}   # NEXT 230 (270's N1 note: the console only)
+                        "exception_problems", "scan_gaps", "versions_step",   # NEXT 230 (270's N1 note: the console only)
+                        # the main report v2's blocks (NEXT 168 step 3), rendered by report-main.html
+                        "areas", "plan", "network", "glance",
+                        "versions_not_exact",                                 # NEXT 168 R3: page 5's FIX 2 count
+                        "ai_cited"}                                           # NEXT 168 R6: the cited AI slots
 
 
 def test_meta_describes_the_run_in_the_site_timezone(tmp_path, site):
@@ -476,24 +496,27 @@ def test_method_reports_stages_tools_fragile_hosts_and_the_site_scope(tmp_path, 
         "stage_times": [],      # Z0 (scan-speed Task 13): this run recorded no estimates
         "speed": None,          # NETLIMIT-2: this run recorded no intensity
         "stages": [
-            {"name": "discover", "state": "done", "reason": None, "counts": {"hosts": 4}, "no_host": False},
-            {"name": "ports", "state": "done", "reason": None, "counts": {"open": 6}, "no_host": False},
-            {"name": "versions", "state": "done", "reason": None, "counts": {},
+            {"name": "discover", "state": "done", "reason": None, "counts": {"hosts": 4}, "plain": None, "no_host": False},
+            {"name": "ports", "state": "done", "reason": None, "counts": {"open": 6}, "plain": None, "no_host": False},
+            {"name": "versions", "state": "done", "reason": None, "counts": {}, "plain": None,
              "no_host": False},   # B9 item 7: no "probed" count recorded, which is not a 0
             {"name": "web", "state": "skipped", "reason": "site has no nuclei templates",
-             "counts": {}, "no_host": False},
+             "counts": {}, "plain": "This step did not run in this scan.", "no_host": False},   # r7c: main prints `plain`
             {"name": "wazuh", "state": "done", "reason": None,
-             "counts": {"agents_active": 1, "alerts_from_scan": 7}, "no_host": False},
+             "counts": {"agents_active": 1, "alerts_from_scan": 7}, "plain": None, "no_host": False},
             {"name": "analyse", "state": "done", "reason": None,
-             "counts": {"devices": 3, "findings": 3, "rule_errors": 1}, "no_host": False}],
+             "counts": {"devices": 3, "findings": 3, "rule_errors": 1}, "plain": None, "no_host": False}],
         "tools": TOOL_VERSIONS,
         "fragile_devices": 1,
         "auto_fragile": None,    # Z7: this run never classified (before schema 1.2)
         "hypervisor": None,      # HYPERVISOR-CHECK-30N 5d: no device was a hypervisor candidate
+        # NEXT 168 R4: L1 always with a ports stage (this planted run.json recorded no signatures: the short sentence), L2 none
+        "hypervisor_limits": {"missed": hvwords.missed_line(None), "cleared": None},
         "site_scope": {"allow": ["192.0.2.0/29"], "deny": ["192.0.2.1/32"],
                        "fragile": ["192.0.2.7/32"]},
         "retention": DEFAULT_RETENTION_LINE,
-        "analyst": {"included": False, "why_not": "the analyst was not run on this run"}}
+        "analyst": {"included": False, "why_not": "the analyst was not run on this run",
+                    "why_not_plain": "the analyst was not run on this run"}}
 
 
 def test_method_states_the_site_s_own_retention_policy(tmp_path):
@@ -557,12 +580,12 @@ def test_appendix_a_lists_every_device_with_its_addresses_and_open_ports(tmp_pat
     ctx = build_ctx(tmp_path, site)
     assert ctx["appendix_inventory"] == [
         {"id": "192.0.2.5", "other_ips": ["192.0.2.6"], "name": "FILE01",
-         "vendor": "Apple, Inc.", "role": "server", "agent": "file01.lab",
+         "vendor": "Apple, Inc.", "role": "server", "guess": None, "agent": "file01.lab",
          "agent_status": "active", "ports": "22/tcp, 445/tcp, 8000/tcp"},
         {"id": "192.0.2.7", "other_ips": [], "name": "CAM01", "vendor": "Canon",
-         "role": "camera", "agent": "no", "agent_status": "absent", "ports": "80/tcp"},
+         "role": "camera", "guess": None, "agent": "no", "agent_status": "absent", "ports": "80/tcp"},
         {"id": "192.0.2.9", "other_ips": [], "name": "ADMIN", "vendor": "",
-         "role": "workstation", "agent": "no", "agent_status": "absent",
+         "role": "workstation", "guess": None, "agent": "no", "agent_status": "absent",
          "ports": "22/tcp, 3389/tcp"}]
 
 
@@ -697,7 +720,7 @@ def test_a_device_that_sent_no_name_at_all_is_listed_by_its_address(tmp_path, si
     assert ctx["summary_points"][0] == "No Wazuh agent: 1 device(s) (192.0.2.7)"
     assert ctx["appendix_inventory"] == [
         {"id": "192.0.2.7", "other_ips": [], "name": "192.0.2.7", "vendor": "",
-         "role": "unknown", "agent": "no", "agent_status": "absent", "ports": "80/tcp"}]
+         "role": "unknown", "guess": None, "agent": "no", "agent_status": "absent", "ports": "80/tcp"}]
 
 
 # --- refusals ----------------------------------------------------------------------------------

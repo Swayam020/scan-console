@@ -12,7 +12,7 @@ from test_report_context import (CAMERA, DEVICES, NOW, SITE, STAGES, WORKSTATION
                                  run_files)
 
 from scanengine.intensity import SCALE, TODAY
-from scanengine.report import build_context, render_html
+from scanengine.report import build_context, render_main
 from scanengine.run import StageState
 from scanengine.site import load_site
 
@@ -42,12 +42,14 @@ def build(tmp_path, *, auto="unset", intensity=SCALE, scanner="naabu+nmap", ping
         raw.pop("auto_fragile", None)
     path.write_text(json.dumps(raw))
     ctx = build_context(run_dir, load_site(SITE, root=tmp_path), NOW)
-    return ctx, render_html(ctx)
+    return ctx, render_main(ctx)
 
 
 def method_text(page):
-    section = page.split("7 Methodology and scope", 1)[1].split("8 Analyst notes", 1)[0]
-    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", section))
+    """Page 7 of the main report (id="method"), as a reader reads it."""
+    m = re.search(r'<section class="page[^"]*" id="method">(.*?)</section>', page, re.S)
+    assert m, "no method page"
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", m.group(1)))
 
 
 AUTO_DEVICES = [DEVICES[0], CAMERA, flagged(WORKSTATION)]

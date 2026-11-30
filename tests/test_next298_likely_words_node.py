@@ -9,8 +9,9 @@ import re
 
 from test_uip_a3_one_stop_source_node import UI, _node
 
-# the report's sentence, verbatim (report_main.py:58 on feat/report-v3; pinned here until that branch is on main)
-LIKELY_WORDS = "the product's own build was read from the device, and that build is one the flaw affects"
+# the report's sentence, verbatim; NEXT 168 batch 5 (review 639c7a35 SHOULD-1): now read from the report itself, so the console and
+# the client report cannot drift apart (the GUESS_CAPTION twin's pattern)
+from scanengine.report_main import LIKELY_WORDS  # noqa: E402
 OLD = ("version a service shows", "version the service shows", "only the version number matched",
        "version number a service shows", "a version match", "version banner alone is marked")   # r1: review 5d4a0f84 M1, N1
 FILES = ("model.js", "catalog.js", "frame.js", "empty.js", "pages/vulns.js")

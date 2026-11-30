@@ -46,7 +46,7 @@ from scanengine.inventory import agent_active, agent_status
 # `_role`, and so do the engine's KPI and statistics readers (`scanengine/roles.py`,
 # `scanengine/unclassified.py`, `scanengine/rulestats.py`); only the list's role cell may instead
 # show the ping TTL's family hint, labelled a guess (`role_or_guess`)
-from scanengine.report_vulns import TIERS, cvss_label, tier as _tier_of
+from scanengine.report_vulns import TIERS, cvss_label, ruled_out_rows, tier as _tier_of
 from scanengine.roles import role as _role, role_or_guess as _role_or_guess
 from scanengine.rules import SEVERITIES
 from scanengine.scope import parse_ipv4
@@ -299,7 +299,7 @@ def _cves(rd: rundata.RunData, device_id: str, tier: str, base: str) -> dict | N
     if not isinstance(rows, list):        # no vulns.json: nothing was looked up, so nothing decided
         return None
     mine = [r for r in rows if r.get("device") == device_id]
-    mine += [r for r in load_ruled_out(rd.dir) or [] if r.get("device") == device_id]
+    mine += [r for r in ruled_out_rows(load_ruled_out(rd.dir)) if r.get("device") == device_id]
     order = sorted(mine, key=lambda r: (not r.get("kev"), TIERS.index(_tier_of(r)),
                                         -_cvss_score(r.get("cvss")), str(r.get("cve"))))
     keep = order if tier not in TIERS else [r for r in order if _tier_of(r) == tier]

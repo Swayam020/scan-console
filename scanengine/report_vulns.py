@@ -115,8 +115,8 @@ def tier(row: dict) -> str:
     status (unverified, banner only, client-side, disputed: `POSSIBLE_STATUSES`) as possible, a
     distro or authenticated row as present on the host. A banner row is possible whatever its
     status says (VULN-ACCURACY-29N: no device reads critical or high from banner-only evidence;
-    an older vulns.json still says 'vulnerable' there). "likely" is what is left, which no row the
-    lookup writes today reaches. Never re-decided here."""
+    an older vulns.json still says 'vulnerable' there). "likely" is what is left, which today only a
+    product-build (vmsa) row reaches. Never re-decided here."""
     status = row.get("status")
     if status == RULED_OUT:
         return "ruled_out"
@@ -137,6 +137,23 @@ def _tier_counts(rows: list[dict]) -> dict:
         t["count"] += 1
         t["by_severity"][band(r.get("cvss"))] += 1
     return out
+
+
+def ruled_out_rows(ruled_out: list | None) -> list[dict]:
+    """vulns.json's `ruled_out` rows, each ruled out whatever its own status says (NEXT 168 R5; review 455c096e NIT-2: the one
+    reader for the report, the analyst's device CVE panel and the CSV export, so a torn row reads ruled out in all three, as
+    vuln_totals counts it)."""
+    return [{**r, "status": RULED_OUT} for r in ruled_out or [] if isinstance(r, dict)]
+
+
+def _tiles(totals: dict) -> dict:
+    """The tier tiles' figures from vuln_totals, read with model.js totals()'s arithmetic (confirmed = matches - likely, both a
+    dash when likely is out of range). vuln_totals always writes `likely` and whole counts, where the console's other branches
+    (no `likely` key, a float) never arise (review 455c096e NIT-5)."""
+    matches, likely = totals.get("matches"), totals.get("likely")
+    ok = all(type(n) is int for n in (matches, likely)) and 0 <= likely <= matches
+    return {"confirmed": matches - likely if ok else None, "likely": likely if ok else None,
+            "possible": totals.get("possible"), "ruled_out": totals.get("ruled_out")}
 
 
 def vuln_totals(rows: list[dict], devices: list[dict], ruled_out: list[dict] | None) -> dict:
@@ -239,7 +256,9 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
     totals = vuln_totals(rows, devices, ruled_out)
     # every CVE the lookup decided, the ones a distro backport rules out among them: only the
     # tiers and the per-host view below count all of them
-    checked = [*rows, *(ruled_out or [])]
+    # NEXT 168 R5: a row of the `ruled_out` list is ruled out whatever its own status says, as vuln_totals counts it (an older
+    # or torn row with no status, or another one, read Confirmed on the tiles and the host view while the console said ruled out)
+    checked = [*rows, *ruled_out_rows(ruled_out)]
 
     def name(dev_id):
         d = by_id.get(dev_id)
@@ -455,6 +474,9 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
             # every CVE the lookup decided, with its verdict beside it: the four tiers counted,
             # all four added, and the run's own answer about its `ruled_out` key
             "tiers": _tier_counts(checked), "checked": len(checked),
+            # NEXT 168 R5 (PLAN §2, RED 6): p4's tile figures, the engine's one count read as app/static/ui/model.js totals()
+            # reads it: confirmed = matches - likely, both None ("—") when likely is out of range, which the engine never writes
+            "tiles": _tiles(totals),
             "ruled_out_recorded": ruled_out is not None,
             # the per-host view, capped like every other table, and the same groups Appendix I lists
             # in full: a reader of the capped table is sent to the appendix, not left short of it

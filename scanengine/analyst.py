@@ -72,8 +72,13 @@ def build_facts(run_dir: Path, site: Site | None, now: datetime) -> dict:
     """{"facts": [{"id", "kind", "data"}], "index": {id: fact}} for one finished run. Ids:
     F:<rule> finding · D:<ip> device · K:<name> KPI · S:<stage> stage · G:<n> gap in the run ·
     P:<port>/<proto> service · C:changes diff · R:rules the rules this run was judged by."""
-    ctx = build_context(run_dir, site, now)
-    devices = [d for d in _read_inventory(run_dir) if isinstance(d, dict) and "id" in d]
+    return facts_of(build_context(run_dir, site, now),
+                    [d for d in _read_inventory(run_dir) if isinstance(d, dict) and "id" in d], site)
+
+
+def facts_of(ctx: dict, devices: list[dict], site: Site | None) -> dict:
+    """build_facts from a context already built: the report's own (NEXT 168 R6) checks cited AI notes against the same
+    facts the analyst cites, without building the context twice (build_context is what calls it there)."""
     rows = {r["id"]: r for r in ctx["appendix_inventory"]}
     by_id = {d["id"]: d for d in devices}
     facts = []

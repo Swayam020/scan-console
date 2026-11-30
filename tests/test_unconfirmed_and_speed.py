@@ -9,7 +9,7 @@ from test_report_context import NOW, SITE, make_site, plant, run_files
 
 from scanengine.intensity import SCALE, TODAY, Intensity, run_speed_line, speed_summary
 from scanengine.inventory import build
-from scanengine.report import build_context, render_html
+from scanengine.report import build_context, render_annex, render_main
 from scanengine.rules import evaluate, load, matches
 from scanengine.run import StageState
 from scanengine.site import load_site
@@ -91,7 +91,7 @@ def test_matches_on_a_non_port_condition_is_untouched_by_the_mark():
 
 
 # --- the report --------------------------------------------------------------------------------
-def _page(tmp_path, *, devices, findings, stages=None, intensity="absent"):
+def _page(tmp_path, *, devices, findings, stages=None, intensity="absent", render=render_main):
     make_site(tmp_path)
     run_dir = plant(tmp_path, artefacts=run_files({"inventory.json": devices,
                                                    "findings.json": {"findings": findings}}),
@@ -101,7 +101,7 @@ def _page(tmp_path, *, devices, findings, stages=None, intensity="absent"):
         raw = json.loads((run_dir / "run.json").read_text())
         raw["intensity"] = intensity
         (run_dir / "run.json").write_text(json.dumps(raw))
-    return render_html(build_context(run_dir, load_site(SITE, root=tmp_path), NOW))
+    return render(build_context(run_dir, load_site(SITE, root=tmp_path), NOW))
 
 
 def _device(ports):
@@ -114,7 +114,7 @@ FINDING = {"rule": "vnc-exposed", "severity": "high", "title": "VNC exposed", "a
 
 
 def test_the_device_table_says_unconfirmed_beside_the_port(tmp_path):
-    page = _page(tmp_path, devices=[_device([_p(5900, True), _p(22)])], findings=[])
+    page = _page(tmp_path, devices=[_device([_p(5900, True), _p(22)])], findings=[], render=render_annex)   # Appendix A
     assert "5900/tcp (unconfirmed)" in page and "22/tcp (unconfirmed)" not in page
     assert "22/tcp" in page
 

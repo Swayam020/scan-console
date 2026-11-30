@@ -1,0 +1,116 @@
+{# Report v2 (NEXT 168). Comments here are Jinja comments: none reaches a printed page (no path, no note).
+   Design 3 "Broadsheet" on A4 paper, approved 27 Nov (REPORT-DESIGN-APPROVED-27N), from the
+   approved design's report.css + cover.css. Fonts: local OFL files in themes/fonts,
+   inlined as data: URIs at render (static Hanken Grotesk 400/600, Gloock 400, IBM Plex Mono 400/500: mono never above 500).
+   The mono face is named once, in `mono` below (the --mono variable; the page boxes take it straight from Jinja): Swayam may
+   pick another face, a one-line change. IBM Plex Mono 2.5.0 is IBM's own unmodified release (SOURCE-IBMPlexMono.txt,
+   LICENSE-IBMPlexMono.txt: OFL 1.1, Reserved Font Name "Plex").
+   Left out on purpose (plan section 7, M3): the fix tick box and its half-done fill, the due column and its late colour, and
+   the internet pill: the product records no fix progress, no due date and no outside scan. The page boxes print the run's own
+   words, escaped with the `css` filter. The one remaining gradient (.bar .bf) is opaque: two solid colours, no alpha. #}
+{% set mono = 'IBM Plex Mono' %}{# no quotes here: autoescape would code them; the CSS quotes it #}
+@font-face{font-family:"Gloock";src:url(fonts/Gloock-Regular.ttf) format("truetype");font-weight:400}
+@font-face{font-family:"Hanken Grotesk";src:url(fonts/HankenGrotesk-Regular.ttf) format("truetype");font-weight:400}
+@font-face{font-family:"Hanken Grotesk";src:url(fonts/HankenGrotesk-SemiBold.ttf) format("truetype");font-weight:600}
+@font-face{font-family:"{{ mono | css }}";src:url(fonts/IBMPlexMono-Regular.ttf) format("truetype");font-weight:400}
+@font-face{font-family:"{{ mono | css }}";src:url(fonts/IBMPlexMono-Medium.ttf) format("truetype");font-weight:500}
+:root{--mono:"{{ mono | css }}";--ink:#121417;--ink2:#474D5A;--mut:#666C7A;--rule:#E2E5EB;--rule2:#EEF0F3;--panel2:#F4F5F7;--band:#0E1012;--lime:#D4FF1E;
+  --crit:#C8243C;--high:#BF4E00;--med:#946E00;--low:#2F61B5;--none:#1D8452;--frag:#6A4FCF;--live:#0B7D72}
+@page{size:A4;margin:20mm 16mm 18mm 16mm;
+  @top-left{content:"{{ org | css }}";font:400 10pt "Gloock";color:#121417;vertical-align:bottom;padding-bottom:3mm}
+  @top-right{content:"{{ running_head | css }}";font:400 7.5pt "{{ mono | css }}";color:#666C7A;vertical-align:bottom;padding-bottom:3.4mm}
+  @bottom-left{content:"{{ running_foot | css }}"{% if footer %} " · " "{{ footer | css }}"{% endif %};font:400 7.5pt "{{ mono | css }}";color:#666C7A;vertical-align:top;padding-top:4mm;width:80%;padding-right:4mm}
+  @bottom-right{content:"Page " counter(page) " of " counter(pages);font:500 7.5pt "{{ mono | css }}";color:#121417;vertical-align:top;padding-top:4mm;width:20%;text-align:right;white-space:nowrap}}
+@page cover{margin:0;@top-left{content:none}@top-right{content:none}@bottom-left{content:none}@bottom-right{content:none}}
+*{box-sizing:border-box;margin:0;padding:0}
+html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+body{font-synthesis:none;font:400 10pt/1.5 "Hanken Grotesk";color:var(--ink);background:#fff;font-feature-settings:"tnum" 1}
+.page{break-after:page;position:relative}
+.page:last-child{break-after:auto}
+.mono{font-family:var(--mono);font-size:.88em}
+.mut{color:var(--mut)}.ink2{color:var(--ink2)}
+table.net{table-layout:fixed;width:100%}table.net td{overflow-wrap:anywhere}
+.guess-h{font:500 6.5pt var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--ink2)}
+b,strong{font-weight:600}
+{# section head: number tab + kicker, Gloock headline, lede #}
+.kick{display:flex;align-items:center;gap:3mm;font:500 7.5pt var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--mut);border-bottom:1px solid var(--rule);padding-bottom:2mm;margin-bottom:5mm}
+.kick .tab{background:var(--band);color:var(--lime);font:500 8pt var(--mono);padding:1mm 2.2mm;border-radius:1mm;letter-spacing:0}
+h1{font:400 27pt/1.08 "Gloock";letter-spacing:-.01em;margin-bottom:4mm;max-width:165mm}
+h2{font:400 15pt/1.15 "Gloock";margin:7mm 0 3mm}
+h3{font:500 7.5pt var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink2);margin:5mm 0 2mm;display:flex;justify-content:space-between}
+h3 span{font-weight:400;letter-spacing:0;text-transform:none;color:var(--mut)}
+.lede{font-size:11pt;line-height:1.55;color:var(--ink2);max-width:160mm}
+.hl{text-decoration:underline;text-decoration-color:var(--lime);text-decoration-thickness:.42em;text-underline-offset:-.3em;text-decoration-skip-ink:none}
+{# severity: shape + word, always #}
+.sev{display:inline-flex;align-items:center;gap:1.2mm;font-weight:600;font-size:8.5pt;white-space:nowrap}
+.sev svg{width:2.6mm;height:2.6mm}
+.c{color:var(--crit)}.h{color:var(--high)}.m{color:var(--med)}.l{color:var(--low)}.n{color:var(--none)}.f{color:var(--frag)}
+.pill{display:inline-flex;align-items:center;gap:1mm;font:600 7.5pt "Hanken Grotesk";border:1px solid;border-radius:99px;padding:.3mm 2mm;white-space:nowrap}
+.pill.kev{color:var(--crit);border-color:#E9A6B1}.pill.new{color:var(--live);border-color:#93CFC7}.pill.frag{color:var(--frag);border-color:#C4B6EE}
+{# rows of numbers (the Overview's "The numbers") #}
+.nums{border-top:1px solid var(--rule)}
+.nums .r{display:flex;justify-content:space-between;align-items:baseline;border-bottom:1px solid var(--rule);padding:1.9mm 0}
+.nums .r b{font-weight:600}.nums .r small{display:block;color:var(--mut);font-size:8.5pt}
+.nums .r .v{font:400 20pt/1 "Gloock"}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8mm}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:6mm}
+.tiles5{display:grid;grid-template-columns:repeat(5,1fr);gap:4mm}.tiles5 .big{font-size:24pt}
+.side{background:var(--panel2);border-radius:3mm;padding:5mm 6mm}
+.big{font:400 30pt/1 "Gloock"}
+{# severity bar to scale #}
+.bar{display:flex;height:4mm;border-radius:.8mm;overflow:hidden;gap:.5mm;margin:2mm 0}
+.bar i{display:block}.bar .bc{background:var(--crit)}.bar .bh{background:var(--high)}.bar .bm{background:var(--med)}.bar .bl{background:var(--low)}.bar .bn{background:var(--none)}
+.bar .bf{background:repeating-linear-gradient(135deg,#C4B6EE 0 1.2mm,#fff 1.2mm 2.2mm)}
+.legend{display:flex;flex-wrap:wrap;gap:4mm;font-size:8.5pt}
+{# tables #}
+table{width:100%;border-collapse:collapse;font-size:8.8pt}
+th{font:500 7pt var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--mut);text-align:left;border-bottom:1.2px solid var(--ink);padding:1.5mm 2mm 1.5mm 0}
+td{border-bottom:1px solid var(--rule);padding:1.8mm 2mm 1.8mm 0;vertical-align:top}
+td.num,th.num{text-align:right;padding-right:4mm}
+td.mono{white-space:nowrap}
+tr{break-inside:avoid}
+thead{display:table-header-group}
+{# fix list #}
+.fix{display:grid;grid-template-columns:6mm 1fr;gap:0 2mm;border-bottom:1px solid var(--rule);padding:2.6mm 0;break-inside:avoid}
+.fix .no{font:400 14pt/1 "Gloock";color:var(--mut)}
+.fix .t{font-weight:600;font-size:10.5pt}.fix .w{color:var(--ink2);font-size:9pt;margin:.4mm 0 1.2mm}
+.fix .tags{display:flex;flex-wrap:wrap;gap:1.6mm;align-items:center}
+{# checked / not checked #}
+.chk li{list-style:none;padding:1.1mm 0 1.1mm 5mm;position:relative;border-bottom:1px solid var(--rule2);font-size:9pt}
+.chk li:before{content:"";position:absolute;left:0;top:2.3mm;width:2.2mm;height:1.2mm;border-left:1.6px solid var(--none);border-bottom:1.6px solid var(--none);transform:rotate(-45deg)}
+.chk.no li:before{width:2.4mm;height:2.4mm;border:1.4px dashed var(--mut);border-radius:50%;transform:none;top:1.8mm}
+.note{font-size:8.5pt;color:var(--mut);margin-top:2mm}
+.sign{display:grid;grid-template-columns:repeat(3,1fr);gap:6mm;margin-top:6mm;break-inside:avoid}
+.sign div{border-top:1.2px solid var(--ink);padding-top:1.5mm;font-size:8pt;color:var(--mut);height:20mm}
+.pill svg{width:2.3mm;height:2.3mm}
+b.mono,.mono b,td.mono b{font-weight:500}
+
+{# cover: full bleed, the black band of the console on top #}
+.cover{page:cover;height:297mm;width:210mm;display:flex;flex-direction:column}
+.cover .band{background:var(--band);color:#fff;height:22mm;padding:0 16mm;display:flex;align-items:center;justify-content:space-between}
+.cover .brand{display:flex;align-items:center;gap:3mm;font:400 15pt "Gloock"}
+.cover .brand i{width:3.4mm;height:3.4mm;background:var(--lime);border-radius:.6mm}
+.cover .band .conf{font:500 7.5pt var(--mono);letter-spacing:.1em;color:var(--lime)}
+.cover .body{flex:1;padding:22mm 16mm 0;display:flex;flex-direction:column}
+.cover .kick{border:0;margin-bottom:6mm}
+.cover .client{font:400 40pt/1.02 "Gloock";letter-spacing:-.015em}
+.cover .client span{display:block;color:var(--ink2);font-size:22pt;margin-top:2mm}
+.cover .verdict{font:400 19pt/1.25 "Gloock";margin:14mm 0 4mm;max-width:150mm}
+.cover .kv{display:grid;grid-template-columns:repeat(3,1fr);gap:0 8mm;margin-top:10mm;border-top:1.2px solid var(--ink)}
+.cover .kv div{border-bottom:1px solid var(--rule);padding:2.4mm 0}
+.cover .kv small{display:block;font:500 6.8pt var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--mut);margin-bottom:.6mm}
+.cover .kv b{font:500 9.5pt var(--mono)}
+.cover .foot{margin-top:auto;padding:0 16mm 14mm;display:grid;grid-template-columns:1.2fr 1fr;gap:10mm;align-items:end}
+.cover .toc{font-size:8.5pt;columns:2;column-gap:6mm}
+.cover .toc li{list-style:none;border-bottom:1px solid var(--rule2);padding:1mm 0;break-inside:avoid}
+.cover .toc li b{font:500 8pt var(--mono);margin-right:2mm}
+.cover .sevbox small{font:500 6.8pt var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--mut)}
+.cover .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:6mm;margin-top:12mm}
+.cover .stats b{display:block;font:400 30pt/1 "Gloock"}
+.cover .stats span{font-size:8.5pt;color:var(--mut)}
+{# a figure the run could not count is a word, not a number: smaller, so "Not checked" never reads as a big figure #}
+.cover .stats b.word{font-size:15pt;line-height:1.15;padding-top:2mm;color:var(--mut)}
+.nums .r .v.word{font:600 9pt "Hanken Grotesk";color:var(--mut);white-space:nowrap}
+.quiet{font-size:9pt;color:var(--ink2);margin:2mm 0}
+.empty{font-size:10pt;color:var(--ink2);padding:3mm 0;border-bottom:1px solid var(--rule)}
+p+p,table+p,p+table,ul+p{margin-top:2mm}

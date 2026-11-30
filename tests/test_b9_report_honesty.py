@@ -15,21 +15,34 @@ from pathlib import Path
 
 import pytest
 
-from scanengine.report import build_context, render_html
+from scanengine.report import build_context, render_annex, render_main
 from scanengine.run import StageState
 import test_report_context as trc
 import test_report_tiers_html as tth
 from scanengine.report_vulns import vulns_context
 from test_report_context import NOW, STAGES, plant
 from scanengine.site import load_site
-from test_report_render import section, site  # noqa: F401  (pytest fixture)
+from test_report_render import site  # noqa: F401  (pytest fixture)
 import test_ui_settings_static as sts
 from test_uip_a3_one_stop_source_node import _node
+from test_report_context import checked_vulns  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 UI = ROOT / "app" / "static" / "ui"
 # review 462af543 M2: only the fragile count is known ("probed" claimed too much on a quick run or a failed versions step)
 SCOPE_NOTE = "1 of 3 devices is fragile: left alone, port-listed only, never probed for versions, SMB, web, TLS or SSH"
+
+
+def _v2(ctx) -> str:
+    """NEXT 168 R1 (v1 retired): the client report is v2's main report and its annex, rendered from the same context."""
+    return render_main(ctx) + render_annex(ctx)
+
+
+def _part(page: str, sid: str) -> str:
+    """One v2 page by its section id (glance, cves, changes, method, annex-b …), up to the next section."""
+    m = re.search(rf'<section[^>]*id="{sid}".*?(?=<section|</body>)', page, re.S)
+    assert m, sid
+    return m.group(0)
 
 
 def _text(fragment: str) -> str:
@@ -38,26 +51,29 @@ def _text(fragment: str) -> str:
 
 @pytest.fixture
 def page(tmp_path, site):  # noqa: F811
-    return render_html(build_context(plant(tmp_path), site, NOW))
+    return _v2(build_context(plant(tmp_path), site, NOW))
 
 
 def test_1_the_finding_tiles_say_how_many_devices_were_probed(page):
-    s1 = _text(section(page, "Executive summary"))
-    assert "High and critical findings (1 of 3 devices fragile, not probed)" in s1
-    assert "Findings, all severities (1 of 3 devices fragile, not probed)" in s1
+    # v1's two finding tiles ("High and critical findings (1 of 3 devices fragile, not probed)") have no v2 home: p2 has the
+    # "Left alone on purpose" figure and the scope note under the numbers instead (R0 review: by design)
+    s1 = _text(_part(page, "glance"))
     # review 462af543 M1: with a SIEM, the agent rules fire on fragile devices too (the fixture's CAM01 "No Wazuh agent")
     assert f"{SCOPE_NOTE}. Findings at a fragile address come only from what discovery, port listing and the SIEM's agent list saw." in s1
 
 
 def test_2_the_summary_points_say_what_the_counts_cover(page):
-    s1 = _text(section(page, "Executive summary"))
-    assert f"These counts leave out what was not probed. {SCOPE_NOTE}" in s1
+    # v2's p2 prints the first 3 summary points (PLAN §R1 item 6) and this point is the 4th; the context still carries it,
+    # and p2 carries the same sentence in the scope note (pen 30 Nov, B3; test_next168_r0_carry pins the page)
+    s1 = _text(_part(page, "glance"))
+    assert f"{SCOPE_NOTE}. Findings at a fragile address" in s1
 
 
 def test_3_the_cve_tiers_say_they_cover_the_probed_devices_only(tmp_path, site):  # noqa: F811
     ctx = trc.build_ctx(tmp_path, site)
+    checked_vulns(ctx)        # r7d: page 2 says the lookup ran, as a run with a done vulns step does
     ctx["vulns"] = vulns_context(tth.ROWS, tth.DEVICES, stage=None, ruled_out=[tth.RULED])
-    s2b = _text(tth.vulns_section(render_html(ctx)))
+    s2b = _text(_part(render_main(ctx), "cves"))
     assert "The 1 fragile device was left alone (port-listed only), so these counts may leave out its CVEs." in s2b
 
 
@@ -67,13 +83,16 @@ def test_1_3_no_scope_note_when_nothing_was_left_alone(tmp_path, site):  # noqa:
     none_fragile = [{**d, "fragile": False} for d in trc.DEVICES]
     ctx = trc.build_ctx(tmp_path / "all", site, over={"inventory.json": none_fragile})
     assert (ctx["kpis"]["fragile"], ctx["kpis"]["scope_note"]) == (0, None)
+    checked_vulns(ctx)        # r7d: page 2 says the lookup ran, as a run with a done vulns step does
     ctx["vulns"] = vulns_context(tth.ROWS, tth.DEVICES, stage=None, ruled_out=[tth.RULED])
-    out = _text(render_html(ctx))
+    # v2's p6 intro explains the fragile mark in general ("A fragile device was left alone on purpose, and says why beside
+    # its row"): fixed words, not a claim about this run, so they are taken off before the check
+    out = _text(_v2(ctx)).replace("A fragile device was left alone on purpose, and says why beside its row", "")
     assert "fragile, not probed" not in out and "left alone" not in out and "leave out" not in out
 
 
 def test_4_a_port_not_seen_open_is_never_closed(page):
-    s5 = _text(section(page, "Changes since the previous run"))
+    s5 = _text(_part(page, "changes"))
     assert "closed" not in s5
     assert "8000 newly seen open; 80 no longer seen open" in s5
 
@@ -81,17 +100,16 @@ def test_4_a_port_not_seen_open_is_never_closed(page):
 def test_1_m1_no_siem_no_siem_words(tmp_path):
     root = tmp_path / "nosiem"
     trc.make_site(root, name="none-site", siem=trc.NO_SIEM)
-    out = _text(render_html(trc.build_ctx(tmp_path / "r", load_site("none-site", root=root))))
+    out = _text(_v2(trc.build_ctx(tmp_path / "r", load_site("none-site", root=root))))
     assert "Findings at a fragile address come only from what discovery and port listing saw." in out
 
 
 def test_1_m2_all_fragile_and_quick_profile(tmp_path, site):  # noqa: F811
     allf = [{**d, "fragile": True} for d in trc.DEVICES]
-    out = _text(render_html(trc.build_ctx(tmp_path / "all", site, over={"inventory.json": allf})))
-    assert "High and critical findings (3 of 3 devices fragile, not probed)" in out
+    out = _text(_v2(trc.build_ctx(tmp_path / "all", site, over={"inventory.json": allf})))
     assert "3 of 3 devices are fragile: left alone, port-listed only" in out and "probed;" not in out
     quick = {k: v for k, v in trc.STAGES.items() if k in ("discover", "ports", "analyse")}
-    out = _text(render_html(trc.build_ctx(tmp_path / "q", site, stages=quick)))
+    out = _text(_v2(trc.build_ctx(tmp_path / "q", site, stages=quick)))
     assert "devices probed)" not in out and "devices probed;" not in out and "probed for versions;" not in out
 
 
@@ -103,24 +121,27 @@ def test_4_the_changes_page_never_says_closed():
 
 
 def test_5_discovery_reached_every_host_that_answered():
-    t = (ROOT / "scanengine/templates/report.html").read_text()
+    t = (ROOT / "scanengine/templates/report-main.html").read_text()
     assert "reached every live host first" not in t
     assert "So discovery and port listing reached every live host that answered, before any host was judged fragile." in t
 
 
 def test_6_the_pre_run_check_says_what_it_reported(tmp_path, site):  # noqa: F811
     gaps = ["nvd is 11 days old", "unconfirmed: virtualisation, os"]
-    out = _text(render_html(build_context(plant(tmp_path, gaps=gaps), site, NOW)))
+    out = _text(_v2(build_context(plant(tmp_path, gaps=gaps), site, NOW)))
     assert "found to lack" not in out
-    assert "Before the run, a check of the scanning computer reported: nvd is 11 days old; unconfirmed: virtualisation, os." in out
+    # r7d (SHOULD-1): main counts the gaps; the annex's Appendix J names them
+    assert ("Before the run, the check of the scanning computer found 2 gaps; Appendix J of the technical annex lists them, "
+            "and scan doctor --site lab prints the fix for each.") in out
+    assert "Pre-run check of the scanning computer: nvd is 11 days old; unconfirmed: virtualisation, os." in out   # the annex (J)
 
 
 def test_7_a_done_stage_that_reached_no_host_says_so(tmp_path, site):  # noqa: F811
     stages = {**STAGES, "smb": StageState(state="done", counts={"hosts": 0, "fingerprinted": 0}),
               "tls": StageState(state="done", counts={"targets": 2, "checked": 0}),      # review M S2: every target skipped
               "ssh": StageState(state="done", counts={"targets": 1, "checked": 1})}
-    page = render_html(build_context(plant(tmp_path, stages=stages), site, NOW))
-    s7 = section(page, "Methodology and scope")
+    page = _v2(build_context(plant(tmp_path, stages=stages), site, NOW))
+    s7 = _part(page, "method")
     assert re.search(r"<td>smb</td><td>done: no host to check</td>", s7)
     assert re.search(r"<td>tls</td><td>done: no host to check</td>", s7)
     assert re.search(r"<td>ssh</td><td>done</td>", s7)
@@ -133,7 +154,7 @@ def test_7_a_done_stage_that_reached_no_host_says_so(tmp_path, site):  # noqa: F
     # review 141aa470 C1: the web appendix too
     stages2 = {**stages, "web": StageState(state="done", counts={"urls": 0})}
     noweb = trc.run_files({"inventory.json": [{**d, "web": []} for d in trc.DEVICES]})
-    body2 = _text(render_html(build_context(plant(tmp_path / "w", stages=stages2, artefacts=noweb), site, NOW)))
+    body2 = _text(_v2(build_context(plant(tmp_path / "w", stages=stages2, artefacts=noweb), site, NOW)))
     assert "no web template matched any device" not in body2
     assert "No host to check: no host reached the web step; 1 fragile device was left alone." in body2
 
@@ -198,11 +219,11 @@ def test_e_the_tls_and_ssh_nothing_lines_say_fragile_devices_were_left_alone(tmp
     they carry the fragile aside like the other "nothing" lines; with none left alone they read as before."""
     stages = {**STAGES, "tls": StageState(state="done", counts={"targets": 2, "checked": 2}),
               "ssh": StageState(state="done", counts={"targets": 1, "checked": 1})}
-    body = _text(render_html(build_context(plant(tmp_path, stages=stages), site, NOW)))
+    body = _text(_v2(build_context(plant(tmp_path, stages=stages), site, NOW)))
     assert ("Nothing was found: no TLS service offered a legacy protocol or showed a known weakness; "
             "1 fragile device was left alone.") in body
     assert "Nothing was found: no SSH service offered an algorithm ssh-audit fails; 1 fragile device was left alone." in body
     none_fragile = trc.run_files({"inventory.json": [{**d, "fragile": False} for d in trc.DEVICES]})
-    body = _text(render_html(build_context(plant(tmp_path / "n", stages=stages, artefacts=none_fragile), site, NOW)))
+    body = _text(_v2(build_context(plant(tmp_path / "n", stages=stages, artefacts=none_fragile), site, NOW)))
     assert "Nothing was found: no TLS service offered a legacy protocol or showed a known weakness." in body
     assert "Nothing was found: no SSH service offered an algorithm ssh-audit fails." in body

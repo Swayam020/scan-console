@@ -841,6 +841,16 @@ def _print_report(ctx: StageContext, now):
         printing.release()
 
 
+def _report_estimate(state: RunState, i) -> int | None:
+    """NEXT 168 R7: the report stage's estimate, from the device count analyse recorded (its stage counts, as every other
+    estimate reads an upstream stage's counts; review r7 SHOULD-2: no second read of inventory.json, which a FIFO could
+    hang outside the Stop check). None without a count. Only for the console's progress and the run page: the report is
+    never budgeted or skipped for time."""
+    stage = state.stages.get("analyse")
+    counts = stage.counts if stage is not None and isinstance(stage.counts, dict) else {}
+    return estimate("report", {"devices": counts.get("devices")}, i)
+
+
 def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:
     """One of POST_STAGES: skipped, stopped, done or failed with a reason, never raised."""
     stage = state.stages[name]
@@ -854,6 +864,14 @@ def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:
         stage.state, stage.reason = "skipped", "no analyst configured for this site"
     else:
         stage.state, stage.started = "running", now_iso()
+        if name == "report":
+            try:
+                est = _report_estimate(state, ctx.intensity)
+            except Exception:                 # an estimate must never stop the print (as for the scan stages)
+                est = None
+            # review r7 NIT-4: a rerun without an estimate never keeps an older one
+            kept = {k: v for k, v in (stage.counts if isinstance(stage.counts, dict) else {}).items() if k != "estimate_s"}
+            stage.counts = kept if est is None else {**kept, "estimate_s": est}
         state.save(ctx.run_dir)
         now = datetime.now().astimezone()
         # looked up at call time (module attributes), so a test can stand in for the model/printer

@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from app.main import create_app
 from app.manager import ScanRequest
 from scanengine import acktext
-from scanengine.report import build_context, render_html
+from scanengine.report import build_context, render_main
 from scanengine.run import RunState
 from scanengine.site import load_site
 from test_manager import EID as MEID, RANGE as MRANGE, SITE as MSITE, flag, harness, runs_root  # noqa: F401
@@ -44,11 +44,13 @@ def free_html(tmp_path, record):
     raw["authorisation"] = record
     (run_dir / "run.json").write_text(json.dumps(raw))
     site = load_site(SITE, root=tmp_path)
-    return render_html(build_context(run_dir, site, NOW))
+    return render_main(build_context(run_dir, site, NOW))          # C4a: the page generate() prints
 
 
 def cover(html):
-    return html[:re.search(r"<h[1-3][^>]*>[^<]*Executive summary", html).start()]
+    """The v2 cover page: its own <section>, opening tag to close (review afb3447c item 2)."""
+    start = html.index('<section class="page cover" id="cover">')
+    return html[start:html.index("</section>", start)]
 
 
 # -- the report cover -----------------------------------------------------------------------------
@@ -61,7 +63,7 @@ def test_a_free_run_report_cover_says_who_acknowledged_the_scan(tmp_path):
 
 def test_a_free_run_report_cover_has_no_engagement_row(tmp_path):
     top = cover(free_html(tmp_path, RECORD))
-    assert "<span>Engagement</span>" not in top and "no engagement recorded" not in top
+    assert "<small>Engagement</small>" not in top and "no engagement recorded" not in top
 
 
 def test_a_range_only_acknowledgement_says_so_on_the_cover(tmp_path):
@@ -71,9 +73,9 @@ def test_a_range_only_acknowledgement_says_so_on_the_cover(tmp_path):
 def test_an_engagement_run_cover_is_unchanged(tmp_path):
     make_site(tmp_path)
     site = load_site(SITE, root=tmp_path)
-    html = render_html(build_context(plant(tmp_path), site, NOW))
+    html = render_main(build_context(plant(tmp_path), site, NOW))
     top = cover(html)
-    assert f"<div><span>Engagement</span><b>{EID}</b></div>" in top
+    assert f"<small>Engagement</small><b>{EID}</b></div>" in top
     assert "Authorised by" not in html and "address range only" not in html
     assert build_context(plant(tmp_path / "again"), site, NOW)["meta"]["authorised"] is None
 
@@ -175,7 +177,7 @@ def test_a_record_without_user_or_host_never_reads_none():
 
 def test_a_run_with_no_engagement_and_no_record_says_so(tmp_path):
     top = cover(free_html(tmp_path, None))
-    assert "<div><span>Engagement</span><b>no engagement recorded</b></div>" in top
+    assert "<small>Engagement</small><b>no engagement recorded</b></div>" in top
 
 
 def test_the_scope_page_says_an_engagement_run_is_refused(tmp_path):

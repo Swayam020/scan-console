@@ -318,3 +318,61 @@ def method_sentence(devices, stages) -> str | None:
                    _n(count, "device whose ports looked like a hypervisor", "devices whose ports looked like a hypervisor")
                    + f" {tail}.")
     return " ".join(out)
+
+
+# --- NEXT 168 R4: the method page's two hypervisor limit lines (briefs/hv-report-lines.md L1/L2, ui-4; pen's answers 30 Nov)
+# The name each built-in signature (hvread.HYPERVISOR_SIGNATURES) is printed under; a test ties the two key sets, so a new
+# signature cannot land without a name. Signatures that share a name are its alternatives ("or").
+SIGNATURE_NAMES = {"hypervisor-esxi-auth": "VMware ESXi", "hypervisor-esxi-slp": "VMware ESXi",
+                   "hypervisor-vcenter": "vCenter", "hypervisor-proxmox": "Proxmox VE"}
+MISSED_TAIL = ("A hypervisor whose management ports are filtered or moved, and other hypervisors (for example Hyper-V, "
+               "XCP-ng, Nutanix, KVM), are not recognised, so they were probed like any server. If your network has one, "
+               "add its address to the site's fragile list (scope.fragile in the site folder) and the scanner will "
+               "leave it alone.")
+CLEARED_LINE = ("The safe check clears a device only when its answer shows no sign of a hypervisor. A hypervisor set up to "
+                "hide those signs (for example a company certificate and a management page that gives a plain 'not "
+                "found') can be cleared, and then it gets the normal checks. The version scan that follows looks for the "
+                "same signs again and puts the device back if it finds any.")
+
+
+def _and(parts: list[str]) -> str:
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def missed_line(signatures: dict | None) -> str:
+    """L1, shown on every run whose ports stage ended done or partial (where the hand-off ran; r4c, pen DECIDE-NIGHT-30N
+    item 7): the miss is invisible in the data, so it cannot depend on a find.
+    The ports are the run's own record (RunState.signatures(), already read fail-closed), never typed here and never
+    today's rules: a later report names what this run judged with. No record (an older run, a ports stage that did not
+    finish, a record that does not read), or a signature without a name: the short sentence, naming no port."""
+    from scanengine.run import hypervisor_signatures_record   # here: the one fail-closed reader of the record
+    # pen's R4 read: a `when` with 0 or 2+ keys, an unknown key or bad ports must never raise and cost the report; the
+    # reader returns None for anything odd, so the line names no port (RunState.signatures() already reads it so: twice
+    # is cheap and keeps this function safe for any caller)
+    signatures = hypervisor_signatures_record(signatures)
+    if not signatures or any(s not in SIGNATURE_NAMES for s in signatures):
+        return "The scanner recognises a hypervisor by its management ports (this run did not record which ones). " \
+               + MISSED_TAIL
+    by_name: dict[str, list[str]] = {}
+    for sig, when in signatures.items():
+        (key, ports), = when.items()
+        ports = [str(p) for p in dict.fromkeys(ports)]          # review r4 NIT-3: a repeated port is named once
+        if len(ports) == 1:
+            alt = ports[0]
+        elif key == "ports_all":                                # "902 with 443", "902 with 443 and 80"
+            alt = ports[0] + " with " + _and(ports[1:])
+        else:                                                   # "8006 or 8007", "8006, 8007 or 8008"
+            alt = ", ".join(ports[:-1]) + " or " + ports[-1]
+        by_name.setdefault(SIGNATURE_NAMES[sig], []).append(alt)
+    named = [f"{name} ({', or '.join(alts)})" for name, alts in by_name.items()]
+    return f"The scanner recognises a hypervisor by its management ports: {_and(named)}. " + MISSED_TAIL
+
+
+def limit_lines(devices, signatures: dict | None, ports_ran: bool) -> dict:
+    """The method page's L1 (`missed`, None unless the ports stage ended done or partial) and L2 (`cleared`, only when the safe check cleared
+    at least one device: the inventory's record is the one after the version-scan backstop)."""
+    cleared = isinstance(devices, list) and any(
+        isinstance(d, dict) and isinstance(d.get("hypervisor"), dict) and d["hypervisor"].get("verdict") == "cleared"
+        for d in devices)
+    return {"missed": missed_line(signatures) if ports_ran else None,
+            "cleared": CLEARED_LINE if cleared else None}

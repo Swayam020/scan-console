@@ -233,20 +233,22 @@ def test_report_coverage_tells_active_silent_and_absent_apart(tmp_path, lab_site
 
 def test_report_page_shows_the_fleet_line_and_the_silent_agents_table(tmp_path, lab_site):
     from test_report_context import NOW
-    html = report.render_html(report.build_context(health_run(tmp_path), lab_site, NOW))
-    assert "2 of 3 registered SIEM agents are not reporting" in html
-    appendix = html[html.index("SIEM agents not reporting</h2>"):]
+    ctx = report.build_context(health_run(tmp_path), lab_site, NOW)
+    html, annex = report.render_main(ctx), report.render_annex(ctx)
+    assert "2 of 3 registered SIEM agents are not reporting" in html and "2 of 3 registered SIEM agents are not reporting" in annex
+    appendix = annex[annex.index('<section id="annex-f"'):]
     assert "admin.lab" in appendix and "gone-pc" in appendix and "never" in appendix
     assert "2026-11-11" in appendix                     # KEEP_OLD, on the site clock
-    assert "agent installed, not reporting" in html.lower()
-    assert "SIEM agent coverage" in html
+    assert "have an agent installed but not reporting" in html.lower()
+    assert "Seen by your monitoring" in html
 
 
 def test_a_run_without_a_register_has_no_fleet(tmp_path, lab_site):
     from test_report_context import NOW, plant as plant_run
     ctx = report.build_context(plant_run(tmp_path), lab_site, NOW)
     assert ctx["fleet"] is None
-    assert "SIEM agents not reporting</h2>" not in report.render_html(ctx)
+    assert "Not checked: this run did not read the SIEM's agent list" in report.render_annex(ctx)    # annex F has no table
+    assert 'id="fleet-line"' not in report.render_main(ctx)
 
 
 def test_the_analyst_sees_each_device_s_agent_status_and_the_fleet(tmp_path, lab_site):
@@ -416,18 +418,18 @@ def test_the_report_context_lists_the_address_each_stale_agent_last_used(tmp_pat
 def test_the_report_page_says_the_address_was_last_used_by_that_agent(tmp_path, lab_site):
     from test_report_context import NOW
     ctx = report.build_context(stale_run(tmp_path), lab_site, NOW)
-    html = report.render_html(ctx)
+    html, annex = report.render_main(ctx), report.render_annex(ctx)
     stamp = next(a["last_keepalive"] for a in ctx["fleet"]["agents"] if a["name"] == "old-cam")
     assert f"address last used by agent old-cam (last seen {stamp})" in html
     # the camera is no longer a device with an agent installed: the register's one dark agent was
     # seen long before this run started, so the fleet line cannot claim anyone was seen online
     assert "1 of 2 registered SIEM agents are not reporting; 0 of them were seen online" in html
-    appendix = html[html.index("SIEM agents not reporting</h2>"):]
+    appendix = annex[annex.index('<section id="annex-f"'):]
     assert "address last used by agent old-cam" in appendix
-    # section 4 says it too, right after the three states, and it is not the appendix's copy
-    section4 = html[html.index("have no agent registered"):html.index("Appendix A —")]
-    assert "address last used by agent old-cam" in section4
-    assert 'id="previous-agents"' in section4
+    # section 6 says it too, right after the three states, and it is not the annex's copy
+    section6 = html[html.index('id="changes"'):html.index('id="method"')]
+    assert "address last used by agent old-cam" in section6
+    assert 'id="previous-agents"' in section6
 
 
 def test_the_device_page_shows_the_agent_that_last_used_the_address(tmp_path):

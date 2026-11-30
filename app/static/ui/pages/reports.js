@@ -28,7 +28,7 @@ export function mount(host, feed, ctx) {
   const { esc, fmt, fmtTime } = ui;
   const { matchingRan, clientText, LEVELS, LEVEL_LABEL } = model;
   const base = `/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(ctx.runId)}`;
-  const have = ctx.report;                                // { html, pdf }: null = not asked yet; the frame asks the real routes with HEAD (one probe for the top bar and this page)
+  const have = ctx.report;                                // { html, pdf, annex }: null = not asked yet (annex: loopback only, NEXT 168); the frame asks the real routes with HEAD (one probe for the top bar and this page)
   const site = (ctx.sites || []).find((x) => x.site === ctx.site) || null;
   const runs = ctx.runs || [];
   const runHref = (id) => `?site=${encodeURIComponent(ctx.site)}&run=${encodeURIComponent(id)}#/reports`;
@@ -177,13 +177,14 @@ export function mount(host, feed, ctx) {
     if (live) return '<span class="btn rp-btn" aria-disabled="true">Report</span><span class="rp-note">The report is written as the scan runs and is ready when it finishes.</span>';
     const mk = ctx.lan || have.html === null ? '' : `<button class="btn rp-btn solid" data-make-report${making ? ' disabled' : ''}>Make report</button>`;
     const pdf = have.pdf ? `<a class="btn rp-btn" href="${base}/report.pdf" target="_blank" rel="noopener">PDF</a>` : '';
-    const rep = have.html ? `<a class="btn rp-btn solid" href="${base}/report" target="_blank" rel="noopener">Report</a>${pdf}` : have.html === false ? `${mk}<span class="rp-quiet rp-none-yet">No report yet</span>` : '';
+    const annex = !ctx.lan && have.annex ? `<a class="btn rp-btn" href="${base}/annex" target="_blank" rel="noopener">Annex</a>` : '';   // NEXT 168: loopback only
+    const rep = have.html ? `<a class="btn rp-btn solid" href="${base}/report" target="_blank" rel="noopener">Report</a>${pdf}${annex}` : have.html === false ? `${mk}<span class="rp-quiet rp-none-yet">No report yet</span>` : '';
     const csv = !ctx.lan && ran ? `<a class="btn rp-btn" href="${base}/cves.csv" download>CSV</a>` : '';   // every CVE the lookup decided (loopback only)
     const note = CUT.includes(state) ? 'The report of what was found before the stop.' : 'The report lists every device and every match, with what to do.';
     return `${rep}${csv}<a class="btn rp-btn" href="#/history">Compare in History</a><span class="rp-note">${note}</span>`;
   };
 
-  // page 1 of the client report, as scanengine/templates/report.html lays out its cover and section 1: only what this page's
+  // page 1 of the client report, as scanengine/templates/report-main.html lays out its cover and page 2: only what this page's
   // data has is written; every other value (the report's own organisation name, authority, finding counts) is a grey bar
   const gb = (w) => `<i class="rp-gb" style="width:${w}px"></i>`;
   function preview(live, lan, state) {

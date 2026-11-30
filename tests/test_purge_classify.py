@@ -44,7 +44,7 @@ DERIVED = ("hosts.json", "ports.json", "versions.json", "smb.json", "tls.json", 
            "wazuh.json", "web-services.json", "inventory.json", "findings.json", "diff.json",
            "vulns.json", "vulns.stale.json", "analyst.json", "analyst.md", "analyst.raw.txt",
            "analyst.status")
-RECORD = ("run.json", "report.html", "report.pdf")
+RECORD = ("run.json", "report.html", "report.pdf", "annex.html", "annex.pdf")     # NEXT 209(a): the technical annex is a record too
 EXPECTED = dict([(n, "raw") for n in RAW] + [(n, "derived") for n in DERIVED]
                 + [(n, "record") for n in RECORD])
 

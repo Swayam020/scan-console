@@ -60,8 +60,8 @@ def test_the_card_title_says_where_the_devices_answered():
 
 
 def test_the_report_says_its_open_services_are_seen_from_inside():
-    html = (UI.parents[2] / "scanengine" / "templates" / "report.html").read_text()
-    sec = html[html.index("<h2>3 Exposed services</h2>"):html.index("<h2>4 Monitoring coverage</h2>")]
+    html = (UI.parents[2] / "scanengine" / "templates" / "report-annex.html").read_text()     # NEXT 168 R1: v2 Annex B
+    sec = html[html.index('<section id="annex-b"'):html.index('<section id="annex-c"')]
     assert ("Open on your own networks as the inside scan saw them. What is open to the internet needs an outside scan, "
             "which this report does not include.") in sec
 

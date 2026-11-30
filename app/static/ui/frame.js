@@ -347,7 +347,7 @@ function updateStatus() {
   const tot = $('#totals'); if (tot) tot.innerHTML = totalsHTML(s);
 }
 // Whether the shown run has a report and a PDF: asked of the real routes with HEAD (null = not asked yet). One probe for the top bar and Reports.
-const report = { html: null, pdf: null };
+const report = { html: null, pdf: null, annex: null };   // annex: the technical annex page (NEXT 168), loopback only
 const runBase = () => `/runs/${encodeURIComponent(boot.site?.site || '')}/${encodeURIComponent(boot.run?.id || '')}`;
 // The feed says whether the run has a report (meta.run.report, from the run folder): a route is asked only when it says so, so a run
 // with no report makes no request that answers 404. After "Make report", markReport() asks the feed again which files the run
@@ -358,6 +358,9 @@ async function probeReport() {
   const flag = reportFlag();
   report.html = flag.html === true ? await headOk(`${runBase()}/report`) : false;
   report.pdf = flag.pdf === true ? await headOk(`${runBase()}/report.pdf`) : false;
+  // NEXT 168: the annex page, loopback only. No feed flag (S7 waits for the safety-reviewer): asked only when the report exists;
+  // a run made before the annex existed answers 404 once, and gets no link
+  report.annex = !LAN && report.html === true ? await headOk(`${runBase()}/annex`) : false;
   updateStatus(); window.dispatchEvent(new CustomEvent('report-probed'));
 }
 async function markReport(made) {             // made: the Make report POST answered 2xx, so report.html exists (NEXT 94 m-a)

@@ -90,7 +90,7 @@ def test_run_state_round_trips_scan_link(tmp_path):
 # --- the report line and the ports counts -----------------------------------------------------
 
 from test_report_context import NOW, SITE, make_site, plant    # noqa: E402
-from scanengine.report import build_context, render_html       # noqa: E402
+from scanengine.report import build_context, render_main       # noqa: E402
 from scanengine.site import load_site                          # noqa: E402
 
 
@@ -102,7 +102,7 @@ def gap_section(tmp_path, link, mode):
     state = RunState.load(run_dir)
     state.scan_link = link
     state.save(run_dir)
-    page = render_html(build_context(run_dir, load_site(SITE, root=tmp_path), NOW))
+    page = render_main(build_context(run_dir, load_site(SITE, root=tmp_path), NOW))
     return page.split("What the scan could not check", 1)[1].split("<h", 1)[0] \
         if "could not check" in page else ""
 

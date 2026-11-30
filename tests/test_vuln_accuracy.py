@@ -310,7 +310,7 @@ def test_a_counted_kev_row_with_a_warning_shows_it_in_the_report_host_table(stor
     shown = {r["cve"]: r for h in v["hosts"]["rows"] for s in h["services"] for r in s["rows"]}
     assert shown[CLIENT_KEV]["warning"] == WARN_NOT_SERVER
     assert shown[KEV_DISPUTED]["warning"] == WARN_DISPUTED and shown[SERVER]["warning"] is None
-    tpl = (Path(__file__).resolve().parents[1] / "scanengine" / "templates" / "report.html").read_text()
+    tpl = (Path(__file__).resolve().parents[1] / "scanengine" / "templates" / "report-annex.html").read_text()   # 168 R1: v2 annex
     assert '{% if r.warning %}<br><span class="quiet">{{ r.warning }}</span>{% endif %}' in tpl
 
 

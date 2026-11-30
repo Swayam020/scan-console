@@ -2,7 +2,7 @@
 import pytest
 from test_report_context import NOW, SITE, make_site, plant
 
-from scanengine.report import _scan_gaps, build_context, render_html
+from scanengine.report import _scan_gaps, build_context, render_main
 from scanengine.run import StageState
 from scanengine.site import load_site
 
@@ -17,15 +17,16 @@ WEB = StageState("done", counts={"pass_b_unmapped_tech": {"Zope": 2, "Acme CMS":
 def html_for(tmp_path, **stages):
     make_site(tmp_path)
     stages = {"discover": StageState("done"), **stages, "analyse": StageState("done")}
-    return render_html(build_context(plant(tmp_path, stages=stages),
+    return render_main(build_context(plant(tmp_path, stages=stages),
                                      load_site(SITE, root=tmp_path), NOW))
 
 
 def test_the_three_lists_render(tmp_path):
     page = html_for(tmp_path, versions=VERSIONS, ports=PORTS, web=WEB)
     section = page.split("What the scan could not check", 1)[1].split("<h", 1)[0]
-    assert "192.0.2.5 (nmap exited 1); 192.0.2.6 (timed out)" in section
-    assert "group 1 (192.0.2.7, 192.0.2.8; nmap exited 2)" in section
+    # r7c: the hosts and the group stay; the tool's own reason is the loopback annex's (Appendix J), never the LAN page's
+    assert "192.0.2.5; 192.0.2.6." in section and "nmap exited" not in page and "timed out" not in page
+    assert "group 1 (192.0.2.7, 192.0.2.8)" in section
     assert "Acme CMS: 5; Zope: 2" in section and "odd-template: 1" in section
 
 
@@ -55,7 +56,7 @@ def test_changes_section_names_hosts_whose_versions_were_not_checked(tmp_path):
     files = run_files({"diff.json": {"previous": "20261101_100000", "new": [], "gone": [],
                                      "changes": [], "agents": None,
                                      "versions_unchecked": ["192.0.2.5"]}})
-    page = render_html(build_context(plant(tmp_path, artefacts=files),
+    page = render_main(build_context(plant(tmp_path, artefacts=files),
                                      load_site(SITE, root=tmp_path), NOW))
     assert "Version changes not checked" in page and "192.0.2.5" in page
 

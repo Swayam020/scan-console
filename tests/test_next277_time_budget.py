@@ -348,9 +348,10 @@ def test_13_the_report_names_a_budget_skipped_stage_as_left_out_never_failed():
 
 def test_13d_the_report_cover_says_left_out_not_failed():
     import re
-    tpl = (Path(pipeline.__file__).parent / "templates" / "report.html").read_text()
-    m = re.search(r"\{% if meta.left_out_stages %\}(.*?)\{% endif %\}", tpl, re.S)
-    assert m and "left out" in m.group(1) and "failed" not in m.group(1)
+    for name in ("report-main.html", "report-annex.html"):        # NEXT 168 R1: v2's cover on both pages (carry C1/M8)
+        tpl = (Path(pipeline.__file__).parent / "templates" / name).read_text()
+        m = re.search(r"\{% if meta.left_out_stages %\}(.*?)\{% endif %\}", tpl, re.S)
+        assert m and "left out" in m.group(1) and "failed" not in m.group(1), name
     from scanengine import report
     assert '"left_out_stages": left_out_labels(run.stages)' in Path(report.__file__).read_text()
 
@@ -721,8 +722,11 @@ def test_r3_should3_analyse_passes_it_to_the_diff(tmp_path, monkeypatch):
 
 def test_r3_should3_the_report_says_why_versions_were_not_checked(tmp_path):
     from test_report_context import NOW, SITE, make_site, plant, run_files
-    from scanengine.report import build_context, render_html
+    from scanengine.report import build_context, render_annex, render_main
     from scanengine.site import load_site
+
+    def render_html(ctx):                            # NEXT 168 R1: v2 main + annex (p7 holds the changes line, carry C2)
+        return render_main(ctx) + render_annex(ctx)
     make_site(tmp_path)
     files = run_files({"diff.json": {"previous": "20261101_100000", "new": [], "gone": [], "changes": [], "agents": None,
                                      "versions_unchecked": ["192.0.2.5"], "versions_baseline_left_out": True}})

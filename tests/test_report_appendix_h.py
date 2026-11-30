@@ -13,9 +13,10 @@ import re
 import pytest
 
 import test_report_context as trc
-from scanengine.report import render_html
+from scanengine.report import render_annex, render_main
 from scanengine.report_vulns import summary_point, vulns_context
 from scanengine.site import load_site
+from test_report_context import checked_vulns  # noqa: E402
 
 UNVERIFIED = "distro-patched, unverified"
 APACHE = "Apache httpd 2.4.52 ((Ubuntu))"
@@ -65,15 +66,16 @@ def _v(rows, devices):
 
 def _page(tmp_path, site, rows, devices):
     ctx = trc.build_ctx(tmp_path, site)
+    checked_vulns(ctx)        # r7d: page 2 says the lookup ran, as a run with a done vulns step does
     ctx["vulns"] = _v(rows, devices)
-    return render_html(ctx)
+    return render_main(ctx), render_annex(ctx)
 
 
-def appendix_h(html):
-    """Appendix H to the end of the page: it is the last section the template prints."""
-    match = re.search(r"<h[1-3][^>]*>[^<]*Appendix H", html)
-    assert match, "the page has no Appendix H"
-    return html[match.start():]
+def appendix_h(pages):
+    """Appendix H: its own section of the annex (`annex-h`)."""
+    annex = pages[1]
+    i = annex.index('<section id="annex-h"')
+    return annex[i:annex.index("</section>", i)]
 
 
 def cells(body, needle):
@@ -170,8 +172,9 @@ def test_the_summary_and_section_2b_still_count_cve_rows_not_groups(tmp_path, si
     assert v["unverified"] == 4
     point = summary_point({**v, "status": "done", "shown": 0, "devices": 0, "kev": 0, "banner": 0})
     assert "4 possible, listed apart in Appendix H (4 distro-patched, unverified)" in point
-    sec = _page(tmp_path, site, [*THREE, ONE], [_web01(), _file02()])
-    sec = sec[sec.index('id="cves"'):sec.index("3 Exposed services")]
+    main, annex = _page(tmp_path, site, [*THREE, ONE], [_web01(), _file02()])
+    sec = main[main.index('id="cves">'):]
+    sec = sec[:sec.index("</section>")]
     assert "4 possible, see Appendix H." in sec
 
 
@@ -192,7 +195,7 @@ def test_the_appendix_prints_one_row_per_group_with_every_cve_id(tmp_path, site)
     assert "<th>Why apart</th>" in body       # VULN-ACCURACY-29N: each group says why it is apart
     assert "<th>CVEs</th>" in body and "<th>Highest CVSS</th>" in body
     row = cells(body, "WEB01")
-    assert row[0] == "WEB01 (192.0.2.20)"
+    assert row[0] == 'WEB01 (<span class="mono">192.0.2.20</span>)'
     assert row[1] == f"80 {APACHE}"
     assert row[2] == "the distribution has most likely patched it; not confirmed"
     assert row[3] == "3"
@@ -216,8 +219,10 @@ def test_every_cve_id_appears_once_in_the_cve_id_column_and_never_as_its_own_row
 
 
 def test_no_css_sets_the_cve_id_list_smaller_than_the_table_font(tmp_path, site):
-    css = css_of(_page(tmp_path, site, [*THREE, ONE], [_web01(), _file02()]))
-    blocks = re.findall(r"[^{}]*unverified[^{}]*\{([^}]*)\}", css)
+    css = css_of(_page(tmp_path, site, [*THREE, ONE], [_web01(), _file02()])[1])
+    # split on "}" rather than a [^{}]*unverified[^{}]* regex: the inlined base64 fonts are megabytes with no brace in
+    # them, and that regex backtracks over them quadratically (it hung this file for minutes)
+    blocks = [rule.split("{", 1)[1] for rule in css.split("}") if "{" in rule and "unverified" in rule.split("{", 1)[0]]
     assert blocks, "the appendix's own CSS rule is gone"
     assert all("font-size" not in b for b in blocks), blocks
     assert any("overflow-wrap" in b for b in blocks), "the CVE id list is not set to wrap"

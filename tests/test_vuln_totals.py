@@ -5,7 +5,7 @@ Synthetic data only: RFC 5737 addresses, invented products and CVE ids."""
 import pytest
 
 import test_report_context as trc
-from scanengine.report import build_context, render_html
+from scanengine.report import build_context, render_annex, render_main
 from scanengine.report_vulns import summary_point, vuln_totals, vulns_context
 from scanengine.run import StageState
 from scanengine.site import load_site
@@ -130,7 +130,10 @@ def test_appendix_g_rows_are_also_in_the_totals_once():
 
 
 def test_appendix_g_says_its_rows_are_counted_and_never_names_the_key(tmp_path, site):
-    html = render_html(_ctx(tmp_path, site, {"vulns": ROWS + [LOW_NOFIX], "ruled_out": [RULED]}))
-    assert "Appendix G — Ubuntu CVEs with no fix released</h2>" in html
-    assert "Every row here is also counted in section 2b and in every total" in html
-    assert "hide_low_nofix" not in html and "below CVSS 7" not in html
+    ctx = _ctx(tmp_path, site, {"vulns": ROWS + [LOW_NOFIX], "ruled_out": [RULED]})
+    annex, main = render_annex(ctx), render_main(ctx)
+    g = annex[annex.index('<section id="annex-g"'):]
+    g = g[:g.index("</section>")]
+    assert "Appendix G" in g and "Ubuntu CVEs with no fix released" in g
+    assert "Every row here is also counted in section 2b and in every total" in g
+    assert "hide_low_nofix" not in annex + main and "below CVSS 7" not in annex + main

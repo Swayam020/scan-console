@@ -38,6 +38,9 @@ from app.manager import STAGE_LOGS, STOP_MARKER
 from app.rundata import PRODUCT_RULES, run_dir_for
 from app.web_runs import RUN_FILES
 from scanengine import acktext, inventory, likely_roles, oui
+from scanengine.area_words import (AREA_FILE, AREA_STAGE, BEING, CHECKED, LIVE, NOT_CHECKED,  # noqa: F401 (re-exported)
+                                   PARTLY, PLAIN_REASON, RECORDED, TABLE_STATES, WAITING, _FILE_REASONS,
+                                   _STAGE_REASONS, _not_checked_reason, _word, area_words, coverage_words)
 from scanengine.authority import FREE_RUN_MAX
 from scanengine.auditlog import audit_files
 from scanengine.engagement import EngagementError, load_engagement
@@ -176,56 +179,7 @@ def _stat_key(path: Path):
     return (st.st_mtime_ns, st.st_size)
 
 
-# -- coverage words (spec §5.4) -------------------------------------------------------------------
-CHECKED, BEING, WAITING, PARTLY, NOT_CHECKED = (
-    "checked", "being checked", "waiting", "partly checked", "not checked in this scan")
-# an area an import recorded (a file, no stage this console ran): never read as "checked" (the pen, 24 Nov)
-RECORDED = "recorded by an import"
-AREA_STAGE = {"devices": "discover", "ports": "ports", "services": "versions", "smb": "smb",
-              "web": "web", "tls": "tls", "ssh": "ssh", "agent": "wazuh", "vulns": "vulns",
-              "findings": "analyse"}
-LIVE = ("starting", "running")
-# the run states whose stage words the table gives; any other word (unreadable, failed, one that
-# is not known at all) reads "not checked" for every area: fail closed
-TABLE_STATES = (*LIVE, "done", "partial", "stopped", "interrupted", "imported")
-# the stage files each area stands on: a stage that says done with its file missing or unreadable
-# is not "checked"
-AREA_FILE = {**dict.fromkeys(("devices", "ports", "services", "smb", "web", "tls", "ssh", "agent"),
-                             "inventory.json"), "vulns": "vulns.json", "findings": "findings.json"}
-
-
-def _word(table: bool, live: bool, state, reason) -> dict:
-    nc = {"word": NOT_CHECKED, "reason": None}
-    if not table or not isinstance(state, str):
-        return nc
-    if state == "done":
-        return {"word": CHECKED, "reason": None}
-    if state == "running":
-        return {"word": BEING, "reason": None} if live else nc
-    if state == "queued":
-        return {"word": WAITING, "reason": None} if live else nc
-    why = reason if isinstance(reason, str) and reason else None
-    if state == "partial":
-        return {"word": PARTLY, "reason": why}
-    if state in ("failed", "stopped", "skipped"):
-        return {"word": NOT_CHECKED, "reason": why}
-    return nc
-
-
-def coverage_words(run_state: str, stages: dict[str, dict]) -> dict[str, dict]:
-    """Per area, `{"word", "reason"}` by the spec's table. `reason` is the stage's own (raw) one, for
-    the analyst; a missing or unknown stage, and every area of a run that is `unreadable`, `failed`
-    or in a state this table does not know, reads "not checked in this scan"."""
-    table, live = run_state in TABLE_STATES, run_state in LIVE
-    out = {}
-    for area, stage in AREA_STAGE.items():
-        entry = stages.get(stage) if isinstance(stages, dict) else None
-        entry = entry if isinstance(entry, dict) else {}
-        out[area] = {**_word(table, live, entry.get("state"), entry.get("reason")),
-                     # analyst only: what decided the word (the stage's state, or the run's own
-                     # when the whole run reads "not checked"); Task 3 picks its plain reason by it
-                     "state": entry.get("state") if table else run_state}
-    return out
+# -- coverage words (spec §5.4): scanengine/area_words.py (NEXT 168 C1), imported back above -----------
 
 
 # -- reading files that may still be written --------------------------------------------------------
@@ -907,29 +861,18 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
     totals["devices_found"] = len(devices) if devices is not None else None
     totals["findings"] = len(findings) if findings is not None else None
 
-    # coverage: the table's words, then any area whose file cannot be read reads "not checked"
-    coverage = coverage_words(state, stages)
+    # coverage: the table's words, then any area whose file cannot be read reads "not checked" (scanengine/area_words.py)
     if reads:
         files = {"inventory.json": devices if devices is not None else _unread(inv),
                  "vulns.json": vdata,
                  "findings.json": findings if findings is not None else _unread(fdata)}
-        for area, name in AREA_FILE.items():
-            if coverage[area]["word"] in (CHECKED, PARTLY) and not _usable(files[name]):
-                coverage[area] = {"word": NOT_CHECKED, "reason": _problem(name, files[name]),
-                                  "state": "missing" if files[name] is None else "unreadable"}
-        if state == "imported":
-            # an import records files, not stages: an area with no stage record reads "recorded by an
-            # import" when its file is there to read, never "checked" (no step of this console ran
-            # it); a recorded stage, the vulns step, keeps its own state
-            has_ports = any(isinstance(d.get("ports"), list) and d["ports"] for d in devices or [])
-            recorded = {"devices": bool(devices), "ports": has_ports, "services": has_ports,
-                        "findings": findings is not None}
-            for area, ok in recorded.items():
-                if ok and AREA_STAGE[area] not in stages:
-                    coverage[area] = {"word": RECORDED, "reason": None, "state": "recorded"}
-        if totals["matches"] is None and coverage["vulns"]["word"] == CHECKED:
-            coverage["vulns"] = {"word": NOT_CHECKED, "state": "unreadable",
-                                 "reason": "the vulnerability results cannot be read"}
+        coverage = area_words(
+            state, stages, devices=devices, findings_read=findings is not None,
+            matches_known=totals["matches"] is not None,
+            file_problems={name: None if _usable(v) else ("missing" if v is None else "unreadable", _problem(name, v))
+                           for name, v in files.items()})
+    else:
+        coverage = area_words(state, stages)
     # NEXT 255 (pen 30 Nov, after round 1): with versions stopped, while the hold is on (run.json not yet stopped, which a
     # window end also leaves, the marker, the manager's stopping/stop_failed) no CVE row is sent, so the vulns word follows
     # the services word (the held one), never "checked"; once the Stop is confirmed it reads as the vulns step recorded,
@@ -1191,84 +1134,14 @@ LAN_DIFF_CHANGE = ("id", "opened", "closed")
 LAN_DIFF_PORT = ("port", "proto", "product")
 SEEN_BY = ("tcp", "arp", "tcp+arp", "name")         # the engine's own words (scanengine/discover.py:131-132)
 
-# N2: one sentence per state, never the stage's own reason (that names tools, paths, exceptions)
-PLAIN_REASON = {
-    "partial": "Part of the network could not be checked in this step.",
-    "failed": "This step could not finish.",
-    "stopped": "The scan was stopped before this step finished.",
-    "skipped": "This step did not run in this scan.",
-    "not checked": "This step did not run in this scan.",    # any other state that reads "not checked"
-    "missing": "This step's results could not be read.",     # a done step whose file is missing
-    "unreadable": "This step's results could not be read.",  # ... or cannot be parsed
-    "recorded": "From an imported scan file, not a scan this console ran.",
-    "fragile": "Not probed, on purpose: this device is marked fragile.",
-    # NEXT 277: a step the site's time budget left out (stage reason "time budget: ..."), or that would not finish before the
-    # authorised scan time ends (stage reason "authorised time ends first: ..."; the window is the hard cut, NEXT 281)
-    "time budget": "Left out to keep to this site's time budget.",
-    "authorised time ends first": "Left out: it would not finish before the authorised scan time ends.",
-}
-_BUDGET_REASONS = ("time budget", "authorised time ends first")      # scanengine.run BUDGET_REASON, WINDOW_FIRST
+# N2 plain reasons + _not_checked_reason: moved to scanengine/area_words.py (changed there since: r7d) (NEXT 168: the report prints them too)
 # SAFETY NEXT 162: on LAN, while the loopback console marks the run's stop as not confirmed, a step's "was stopped" reads this instead
 UNCONFIRMED_REASON = "This step was still running when the stop was asked, and the scan did not confirm it stopped."
-_STAGE_REASONS = ("partial", "failed", "stopped", "skipped")
-_FILE_REASONS = ("missing", "unreadable")
 
-# B5: the drafts' TOOL_WORDS (rework/js/model.js:146), in order, plus arp-scan and sslscan. ASCII
-# word boundaries, as the drafts' JS regexes have. Each tool-name pattern also takes an optional
-# "the " in front of it, kept as written ("The nmap scan" -> "The scan scan"), so "the testssl.sh
-# finding" reads "the TLS check finding", not "the the ..." (the pen, 24 Nov). Pattern 1 starts
-# with its own `\s*` and takes none. The patterns and replacements are the drafts'; pattern 1 adds
-# `(?<!\s)`, which matches the same text (see its note).
-_THE = r"(?:\b(?P<lead>the) )?"
+# B5 client words: moved to scanengine/client_words.py (changed there since: the determiner rule) (NEXT 168 S3: the report prints them too)
+from scanengine.client_words import (_THE, _TOOL_KEYS, _TOOL_SUBS, _TOOL_TABLE, _TOOL_WORDS,  # noqa: E402,F401
+                                     _keep_the, client_text)
 LAN_TEXT_MAX = 1000                                         # a longer LAN string: 999 characters + "…"
-_TOOL_TABLE = (
-    # `(?<!\s)`: tried only where a run of whitespace starts (the leftmost match is there anyway),
-    # never again from each later space of the run, which was quadratic in the run's length
-    (r"(?<!\s)\s*\(see the ssh-audit list in the appendix\)", " (the full list is in the report)"),
-    (r"ssh-audit", "the SSH check"),
-    (r"\bnmap\b", "the scan"),
-    (r"\bnuclei\b", "the web check"),
-    (r"\btestssl(\.sh)?\b", "the TLS check"),
-    (r"\bwazuh\b", "the SIEM"),
-    (r"\bnxc\b|NetExec", "the Windows check"),
-    (r"\bhttpx\b", "the web check"),
-    (r"\bnaabu\b", "the port scan"),
-    (r"\barp-scan\b", "the network check"),
-    (r"\bsslscan\b", "the TLS check"))
-# the literal each pattern needs (lower case): a pattern is tried only when one is in the text, so
-# client_text stays linear (pattern 1's leading `\s*` would otherwise be retried from every space
-# of a long run). A regex cannot match without its literal, so the table means exactly what it did.
-_TOOL_KEYS = (("(see the ssh-audit list in the appendix)",), ("ssh-audit",), ("nmap",), ("nuclei",),
-              ("testssl",), ("wazuh",), ("nxc", "netexec"), ("httpx",), ("naabu",), ("arp-scan",),
-              ("sslscan",))
-_TOOL_WORDS = tuple((re.compile(p if i == 0 else f"{_THE}(?:{p})", re.IGNORECASE | re.ASCII), w)
-                    for i, (p, w) in enumerate(_TOOL_TABLE))
-assert len(_TOOL_KEYS) == len(_TOOL_WORDS)
-
-
-def _keep_the(words: str):
-    """The replacement, with a consumed "the " given back as it was written ("The scan ...")."""
-    def sub(m: re.Match) -> str:
-        lead = m.groupdict().get("lead")
-        return words if lead is None else lead + words[3:]       # every such replacement starts "the "
-    return sub
-
-
-_TOOL_SUBS = tuple((pattern, _keep_the(words)) for pattern, words in _TOOL_WORDS)
-
-
-def client_text(s: str) -> str:
-    """Engine text in client words: each tool name becomes what it checks. A pattern runs only
-    when its literal is there (_TOOL_KEYS), and none is retried across a run of whitespace, so the
-    cost grows with the text's length, not with its square."""
-    out = s if isinstance(s, str) else ("" if s is None else str(s))
-    low = out.lower()
-    for (pattern, sub), keys in zip(_TOOL_SUBS, _TOOL_KEYS):
-        if any(k in low for k in keys):
-            new = pattern.sub(sub, out)
-            if new != out:
-                out, low = new, new.lower()
-    return out
 
 
 def _lan_text(s: str) -> str:
@@ -1412,24 +1285,6 @@ def _copy(value, shape):
         return None
     wanted = dict if isinstance(inner, tuple) and inner[0] == "obj" else list
     return [_copy(v, inner) for v in value if isinstance(v, wanted)]
-
-
-def _not_checked_reason(run_state, state, raw=None) -> str:
-    """The sentence for an area that reads not (or partly) checked. A run in a state the coverage
-    table does not know (unreadable, failed, ...) gave every area its own state: that one decides.
-    Otherwise the area's: a step still `running` in a run no longer live was stopped; a done step
-    whose file is missing or unreadable could not be read."""
-    if run_state not in TABLE_STATES:
-        return PLAIN_REASON[run_state if run_state in _STAGE_REASONS else "not checked"]
-    if state == "running":
-        return PLAIN_REASON["stopped"]
-    if state == "skipped" and isinstance(raw, str):
-        for key in _BUDGET_REASONS:                    # NEXT 277: only the reason's fixed head is read, never its figures
-            if raw.startswith(f"{key}:"):
-                return PLAIN_REASON[key]
-    if state in _STAGE_REASONS or state in _FILE_REASONS:
-        return PLAIN_REASON[state]
-    return PLAIN_REASON["not checked"]
 
 
 def _lan_coverage(coverage, run_state, unconfirmed: bool = False) -> dict:

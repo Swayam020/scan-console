@@ -22,6 +22,8 @@ import hashlib
 import json
 from datetime import datetime, timedelta
 
+from pathlib import Path
+
 import pytest
 
 from helpers import plant_run
@@ -403,3 +405,36 @@ def test_write_plan_leaves_one_plan_file_that_loads_back_with_the_same_hash(tmp_
     assert after.plan_hash == plan.plan_hash
     assert [e.site_rel for e in after.entries] == [e.site_rel for e in plan.entries]
     assert ".purge-plan.json" not in set(planned(after)) | set(kept_by(after)) | set(after.unclassified)
+
+
+# == NEXT 209(a), NEXT 168 R8 (review a3a6ec11 MINOR-1) ============================================================================
+
+def test_every_page_the_report_writes_is_a_record_never_unclassified():
+    """The report writes report.html/.pdf and the annex (scanengine/report.py annex_paths): each name is a record, so a site's
+    record_days ages the annex out with the report it belongs to, never keeps it forever as unclassified."""
+    from scanengine import report
+    for name in ("report.html", "report.pdf", report.ANNEX_HTML, report.ANNEX_PDF,
+                 *(p.name for p in report.annex_paths(Path("/x")))):
+        assert purge.classify(name) == "record", name
+
+
+def test_a_record_purge_takes_the_annex_with_the_report_and_leaves_no_folder_behind(tmp_path):
+    """Review a3a6ec11 probe: with record_days 30, keep_last 1, the old run's annex goes in the same plan as its report and
+    run.json, and a second plan finds nothing of that run left (no folder kept as an unreadable run)."""
+    from helpers import plant_run
+    site = make_lab(tmp_path, raw_days=90, derived_days=365, record_days=30, keep_last=1)
+    site_dir = runs_at(tmp_path)
+    pages = {"report.html": "<p>192.0.2.5</p>", "report.pdf": "%PDF", "annex.html": "<p>192.0.2.5 raw</p>", "annex.pdf": "%PDF"}
+    for r in (OLD, E):
+        plant_run(site_dir, r, profile="full", files=pages)
+    plan = purge.build_plan(site, site_dir, policy=site.retention, filters=NO_FILTER, now=NOW)
+    gone = {e.site_rel for e in plan.entries}
+    assert {f"{OLD}/{n}" for n in pages} | {f"{OLD}/run.json"} <= gone
+    assert not any(u.startswith(OLD) for u in plan.unclassified) and not any(n.startswith(E) for n in gone)
+    # the real apply (review 639c7a35 NIT-a), its own D8 sweep included: before 209(a) annex.html and annex.pdf were left in the
+    # emptied folder, which the next plan then held as an unreadable run
+    from scanengine import purge_delete
+    purge_delete.apply(site_dir, plan, policy=site.retention, now=NOW, operator="tester", trash=False)
+    assert not (site_dir / OLD).exists()
+    again = purge.build_plan(site, site_dir, policy=site.retention, filters=NO_FILTER, now=NOW)
+    assert not any(k.site_rel.startswith(OLD) for k in again.kept) and not any(e.site_rel.startswith(OLD) for e in again.entries)
