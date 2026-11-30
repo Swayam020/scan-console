@@ -252,7 +252,11 @@ def _role_hit(device: dict, role_rules) -> object | None:
 
 def _hint_at(device: dict, done: frozenset, stage: str, *, rules: list[LikelyRule], role_rules, smb_in_run: bool) -> dict | None:
     """The hint for one device with `done` the stages done so far (judged, ports among them)."""
-    d = strip(device, done)
+    return _hint_of(strip(device, done), done, stage, rules=rules, role_rules=role_rules, smb_in_run=smb_in_run)
+
+
+def _hint_of(d: dict, done: frozenset, stage: str, *, rules: list[LikelyRule], role_rules, smb_in_run: bool) -> dict | None:
+    """_hint_at over `d`, the device already stripped to `done`."""
     if "versions" in done and role_rules is not None:
         role = _role_hit(d, role_rules)
         if role is not None and not (role.role == "windows" and smb_in_run and "smb" not in done):   # pen (a)
@@ -290,13 +294,17 @@ def timeline(devices: list[dict], *, ready, fragile_judged: bool, rules: list[Li
         return {}
     out = {}
     for d in devices:
-        done, last, steps = set(), None, []
+        done, last, steps, seen = set(), None, [], None
         for st in ready:
             done.add(st)
             if st not in TIER_STAGES or "ports" not in done:
                 continue
             try:
-                h = _hint_at(d, frozenset(done), st, rules=rules, role_rules=role_rules, smb_in_run=smb_in_run)
+                view = strip(d, done)
+                if view == seen and st not in ("versions", "smb"):
+                    continue         # nothing new for the rules to read; versions opens T3 and smb pen (a)'s gate, so never skipped
+                seen = view
+                h = _hint_of(view, frozenset(done), st, rules=rules, role_rules=role_rules, smb_in_run=smb_in_run)
             except Exception:        # odd data in one device: no new hint at this stage, never a feed failure
                 h = None
             if h is not None and (last is None or (h["rule"], h["label"]) != (last["rule"], last["label"])):

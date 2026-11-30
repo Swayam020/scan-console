@@ -332,11 +332,7 @@ class FileMemo:
             return list(state.lines)
 
     def live_devices(self, run_dir: Path, sites_root: Path, site: str, auto):
-        """`live_build`'s devices (below)."""
-        return self.live_build(run_dir, sites_root, site, auto)[1]
-
-    def live_build(self, run_dir: Path, sites_root: Path, site: str, auto) -> tuple:
-        """(the build's memo key, the devices): the key is None when no build was keyed (an unjudged fragile list). A live run's devices from its stage files (`inventory.build`), memoised on every input's
+        """A live run's devices from its stage files (`inventory.build`), memoised on every input's
         (mtime, size) and the auto-fragile record: None before hosts.json exists; a build that trips on
         a half-written file is the last good one if it was made with the same fragile list (scope files
         and record), else NOT_YET; a fragile list that cannot be made is NOT_YET, never an earlier
@@ -345,13 +341,13 @@ class FileMemo:
         try:
             auto_key = _auto_key(auto)
         except _Unjudged:
-            return None, NOT_YET
+            return NOT_YET
         judged_by = (tuple(_stat_key(Path(sites_root) / site / n) for n in SCOPE_FILES), auto_key)
         key = (tuple(_stat_key(run_dir / n) for n in LIVE_INPUTS), judged_by, _stat_key(Path(OUI_PATH)))
         with self._lock:
             hit = self._live.get(run_dir)
             if hit is not None and hit[0] == key:
-                return key, hit[1]
+                return hit[1]
         if key[0][LIVE_INPUTS.index("hosts.json")] is None:
             value, good = None, False
         else:
@@ -374,18 +370,20 @@ class FileMemo:
             self._live[run_dir] = (key, value)
             self._evict(self._live, self.live_entries)
             self._evict(self._live_good, self.live_entries)
-            return key, value
+            return value
 
-    def role_hints(self, run_dir: Path, key, compute, *, frozen: bool, ids) -> list[dict]:
+    def role_hints(self, run_dir: Path, key, devices: list, compute, *, frozen: bool) -> list[dict]:
         """NEXT 275 (spec §3, R-1, R-2): a live run's role_hint events. Frozen (a Stop out or unconfirmed): the last pre-freeze
-        events, filtered to `ids` (the current build's), and nothing computed; none held: none (fails closed). Else the events
-        for `key`, `compute()` run only when the key changed; a compute that raises gives the held ones (no new hint, never a
-        feed failure). One entry per run, overwritten (popped and reinserted, so the live run survives eviction), evicted at
-        live_entries."""
+        events, filtered to the ids of `devices` (the current build), and nothing computed; none held: none (fails closed).
+        Else the events for (`key`, `devices`), `compute()` run only when either changed (the build compared by content, so a
+        run.json progress save that rebuilds the same devices costs one compare); a compute that raises gives the held ones (no
+        new hint, never a feed failure). One entry per run, overwritten (popped and reinserted, so the live run survives
+        eviction), evicted at live_entries; it holds the build it was made from (the memo's own, not a copy)."""
         run_dir = Path(run_dir)
+        ids = {d["id"] for d in devices}
         with self._lock:
             hit = self._hints.get(run_dir)
-        if frozen or (hit is not None and hit[0] == key):
+        if frozen or (hit is not None and hit[0] == key and (hit[2] is devices or hit[2] == devices)):
             events = hit[1] if hit is not None else []
         else:
             try:
@@ -395,7 +393,7 @@ class FileMemo:
             else:
                 with self._lock:
                     self._hints.pop(run_dir, None)
-                    self._hints[run_dir] = (key, events)
+                    self._hints[run_dir] = (key, events, devices)
                     self._evict(self._hints, self.live_entries)
         return [{**e, "patch": {"role_likely": dict(e["patch"]["role_likely"])}} for e in events if e["id"] in ids]
 
@@ -730,7 +728,7 @@ def _rules_without_products(sites_path: Path, site: str) -> tuple[frozenset, fro
 LIKELY_TABLE = Path(PRODUCT_RULES).parent / "likely-roles.yml"     # analyse reads config_dir / "likely-roles.yml"
 
 
-def _role_hint_events(memo: FileMemo, run_dir: Path, live_key, status: dict, stages: dict, devices: list[dict],
+def _role_hint_events(memo: FileMemo, run_dir: Path, status: dict, stages: dict, devices: list[dict],
                       sites_path: Path, site: str, at, stop_held: bool) -> list[dict]:
     """NEXT 275 (spec briefs/next275/SPEC-4315224d-APPROVED.md §2-§3): one `update` event `what: "role_hint"` per change of a
     device's likely role, stamped with the end of the stage that made it. A stage counts once it is done or partial and its
@@ -740,7 +738,7 @@ def _role_hint_events(memo: FileMemo, run_dir: Path, live_key, status: dict, sta
     ready = tuple(n for n, e in stages.items() if e.get("state") in likely_roles.DONE and _parse(e.get("finished")) is not None)
     judged = likely_roles.fragile_judged(status)
     own = Path(sites_path) / site / "rules.yml"
-    key = (live_key, tuple((n, stages[n]["finished"]) for n in ready), judged, "smb" in stages,
+    key = (tuple((n, stages[n]["finished"]) for n in ready), judged, "smb" in stages,
            tuple(_stat_key(p) for p in (LIKELY_TABLE, Path(PRODUCT_RULES), own)))
 
     def compute():
@@ -757,7 +755,7 @@ def _role_hint_events(memo: FileMemo, run_dir: Path, live_key, status: dict, sta
         return [{"t": at(stage), "type": "update", "id": d["id"], "what": "role_hint", "port": None,
                  "patch": {"role_likely": hint}} for d in devices for stage, hint in steps.get(d["id"], [])]
 
-    return memo.role_hints(run_dir, key, compute, frozen=frozen, ids={d["id"] for d in devices})
+    return memo.role_hints(run_dir, key, devices, compute, frozen=frozen)
 
 
 def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
@@ -788,9 +786,10 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
     sites_path = Path(sites_root) if sites_root is not None else sites_dir()
     inv, vdata, fdata, ddata = (read(n) for n in
                                 ("inventory.json", "vulns.json", "findings.json", "diff.json"))
-    live_key = None                                 # NEXT 275: set only when the devices are the live build
+    live_built = False                              # NEXT 275: whether the devices are the live build (hints only then)
     if state in LIVE and not isinstance(inv, list):  # before analyse: the devices the stages found so far
-        live_key, inv = memo.live_build(run_dir, sites_path, site, (status or {}).get("auto_fragile"))
+        inv = memo.live_devices(run_dir, sites_path, site, (status or {}).get("auto_fragile"))
+        live_built = True
     devices = None
     if isinstance(inv, list):
         devices = sorted((d for d in inv if isinstance(d, dict) and isinstance(d.get("id"), str)),
@@ -976,9 +975,9 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
                 events.append({"t": at(stage), "type": "update", "id": did, "what": what,
                                "port": None, "patch": patch})
     # NEXT 275: likely roles while the scan runs, analyst view only, over the live build only (never once the record exists)
-    if not lan and live_key is not None and isinstance(devices, list) and state in LIVE \
+    if not lan and live_built and isinstance(devices, list) and state in LIVE \
             and (stages.get("analyse") or {}).get("state") not in ("done", "failed"):
-        events.extend(_role_hint_events(memo, run_dir, live_key, status, stages, devices, sites_path, site, at, stop_held))
+        events.extend(_role_hint_events(memo, run_dir, status, stages, devices, sites_path, site, at, stop_held))
     if rows:                                        # only a lookup that ran and read cleanly
         titles, facts = _kb_read({r.get("cve") for r in rows})
         for r in rows:                              # review 0456ef20 MUST 2: vector/fixed come from the KB only, never the row

@@ -660,7 +660,22 @@ def test_red12_a_memo_hit_does_not_run_the_pass(tmp_path, monkeypatch):
     first = snap(tmp_path, run_dir, memo=memo)
     for _ in range(5):
         assert hints(snap(tmp_path, run_dir, memo=memo)) == hints(first)
+    raw = json.loads((run_dir / "run.json").read_text())
+    raw["stages"]["smb"]["progress"] = {"done": 3, "total": 9}                       # a progress save: the same devices rebuilt
+    (run_dir / "run.json").write_text(json.dumps(raw))
+    assert hints(snap(tmp_path, run_dir, memo=memo)) == hints(first)
     assert len(calls) == 1
+    plant(tmp_path, upto("web"))                                                    # a stage done: computed again
+    snap(tmp_path, run_dir, memo=memo)
+    assert len(calls) == 2
+
+
+def test_versions_opens_t3_even_when_it_adds_no_field():
+    d = dev("192.0.2.24", "Intel Corporate", ["00:1b:21:00:00:24"], [22])            # bare ports: the same view after versions
+    table, roles = tables()
+    got = likely_roles.timeline([d], ready=("discover", "ports", "versions", "smb", "web"), fragile_judged=True, rules=table,
+                                role_rules=roles)
+    assert [(st, h["rule"]) for st, h in got["192.0.2.24"]] == [("ports", "pc-nic"), ("versions", "role:linux")]
 
 
 # == RED 14: the freeze =============================================================================================================
@@ -721,13 +736,13 @@ def test_red16_the_hint_memo_holds_one_entry_per_run_and_evicts_the_first_insert
         snap(tmp_path, run_dir, memo=memo)
     assert len(memo._hints) == 1
     for i in range(1, 5):
-        memo.role_hints(tmp_path / f"other{i}", ("k",), lambda: [], frozen=False, ids=set())
+        memo.role_hints(tmp_path / f"other{i}", ("k",), [], lambda: [], frozen=False)
     assert run_dir not in memo._hints and len(memo._hints) == memo.live_entries
     memo = FileMemo()
     for i in range(4):
-        memo.role_hints(tmp_path / f"r{i}", ("k",), lambda: [], frozen=False, ids=set())
-    memo.role_hints(tmp_path / "r0", ("k2",), lambda: [], frozen=False, ids=set())        # a rewrite moves it to the back
-    memo.role_hints(tmp_path / "r4", ("k",), lambda: [], frozen=False, ids=set())
+        memo.role_hints(tmp_path / f"r{i}", ("k",), [], lambda: [], frozen=False)
+    memo.role_hints(tmp_path / "r0", ("k2",), [], lambda: [], frozen=False)        # a rewrite moves it to the back
+    memo.role_hints(tmp_path / "r4", ("k",), [], lambda: [], frozen=False)
     assert tmp_path / "r0" in memo._hints and tmp_path / "r1" not in memo._hints
 
 
