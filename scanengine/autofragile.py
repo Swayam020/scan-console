@@ -21,7 +21,7 @@ Two pure functions, the pipeline's hand-off (Z5) and the ports stage (Z3) call t
 import json
 from pathlib import Path
 
-from scanengine import inventory
+from scanengine import common_ports, inventory
 from scanengine.oui import FIX, PRIVATE, vendor
 from scanengine.rules import RuleSet, fragile_hit, load_layers
 from scanengine.scope import Scope
@@ -122,13 +122,17 @@ def own_extra_ports(profile: dict, ports_extra, naabu: bool) -> list[int]:
 
 
 def extra_ports(profile: dict, ports_extra, ruleset: RuleSet, naabu: bool) -> list[int]:
-    """The ports stage's extra list (RZ-4): the profile's, the site's, then the signature ports;
-    [] for a `full` profile with naabu (it lists 1-65535). `full` without naabu is capped at nmap's
-    top 1000, so it needs them. A broken ruleset raises for every profile, `full` too."""
+    """The ports stage's extra list (RZ-4): the profile's, the site's, the common service ports
+    when the profile sets `common_ports: true` (FIX 1, scanengine.common_ports), then the signature
+    ports; [] for a `full` profile with naabu (it lists 1-65535). `full` without naabu is capped at
+    nmap's top 1000, so it needs them. A broken ruleset raises for every profile, `full` too.
+    This is the first extra call's list only: a site-fragile host gets own_extra_ports (DQ1), so
+    never a common port."""
     _check_ruleset(ruleset)
     if profile.get("top_ports", 100) == "full" and naabu:
         return []
-    return list(dict.fromkeys([*own_extra_ports(profile, ports_extra, naabu),
+    common = common_ports.ports() if profile.get("common_ports") is True else []
+    return list(dict.fromkeys([*own_extra_ports(profile, ports_extra, naabu), *common,
                                *signature_ports(ruleset)]))
 
 

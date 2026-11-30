@@ -10,7 +10,7 @@ import pytest
 import yaml
 from helpers import make_scope
 
-from scanengine import autofragile
+from scanengine import autofragile, common_ports
 from scanengine.autofragile import AutoFragileError, classify, extra_ports
 from scanengine.rules import fragile_hit, load, load_layers
 
@@ -514,7 +514,8 @@ def test_quick_lists_the_27(naabu):
 def test_standard_lists_its_ai_ports_and_the_27(naabu):
     got = extra_ports(PROFILES["standard"], (), RULES, naabu)
     assert got[:5] == [11434, 7860, 8188, 6274, 6333]
-    assert set(got[5:]) == SIGNATURE_PORTS and len(got) == 32
+    assert got[5:43] == common_ports.ports()                       # FIX 1: the common service ports
+    assert set(got[43:]) == SIGNATURE_PORTS and len(got) == 70
 
 
 def test_full_without_naabu_lists_the_27():

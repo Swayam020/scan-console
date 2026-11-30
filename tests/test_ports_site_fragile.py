@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from helpers import FakeGuard, make_ctx, make_scope, nmap_xml, tool_infos, xhost, xport
-from scanengine import autofragile, rules
+from scanengine import autofragile, common_ports, rules
 from scanengine.engagement import load_profiles
 from scanengine.intensity import SCALE, TODAY
 from scanengine.stages import ports
@@ -20,6 +20,11 @@ CONFIG = Path(__file__).resolve().parents[1] / "config"
 SIG = autofragile.signature_ports(rules.load_layers(CONFIG / "rules.yml", None))
 PROFILES = load_profiles(CONFIG / "profiles.yml")
 AI = PROFILES["standard"]["extra_ports"]
+COMMON = common_ports.ports()      # FIX 1: standard's first extra call only, never the site-fragile one
+
+
+def common(name):
+    return COMMON if PROFILES[name].get("common_ports") is True else []
 FALLBACK = "signature ports not listed"
 A, B, C, D = "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5"
 LIVE = [{"ip": ip, "mac": "", "seen_by": "tcp"} for ip in (A, B, C, D)]
@@ -138,7 +143,7 @@ def test_a_site_fragile_host_is_never_given_a_signature_only_port(tmp_path, naab
             assert not {C, D} & set(hosts_of(args)), (tool, args)
     # the rest still get every signature port, and the classification its answer
     first, = calls_into(guard, FIRST_FILES[0] if naabu else FIRST_FILES[1])
-    assert hosts_of(first) == [A, B] and listed(first) == [*PROFILES[name].get("extra_ports", []), *SIG]
+    assert hosts_of(first) == [A, B] and listed(first) == [*PROFILES[name].get("extra_ports", []), *common(name), *SIG]
     table = saved(tmp_path)
     assert 9100 in table[A] and 502 not in table[D]
     assert result.state == "done" and "auto_fragile_fallback" not in result.counts
@@ -234,7 +239,7 @@ def test_both_extra_calls_failing_is_the_fallback_and_says_both(tmp_path, naabu)
 def main_naabu_calls():
     return [("naabu", ["-host", f"{A},{B},{C},{D}", "-top-ports", "1000", "-s", "c", "-json",
                        "-silent", "-nc", "-o", "naabu.json"]),
-            ("naabu", ["-host", f"{A},{B},{C},{D}", "-p", ",".join(map(str, [*AI, *SIG])), "-s", "c",
+            ("naabu", ["-host", f"{A},{B},{C},{D}", "-p", ",".join(map(str, [*AI, *COMMON, *SIG])), "-s", "c",
                        "-json", "-silent", "-nc", "-o", "naabu-extra.json"]),
             ("nmap", ["-sT", "-Pn", "-n", "-p", "22,80,445,502,3389,9100,11434", "--max-retries", "1",
                       "--stats-every", "30s", A, B, C, D, "-oX", "ports.xml"])]
@@ -243,7 +248,7 @@ def main_naabu_calls():
 def main_nmap_calls():
     return [("nmap", ["-sT", "-Pn", "-n", "--top-ports", "1000", "--max-retries", "1",
                       "--stats-every", "30s", A, B, C, D, "-oX", "ports.xml"]),
-            ("nmap", ["-sT", "-Pn", "-n", "-p", ",".join(map(str, [*AI, *SIG])), "--max-retries", "1",
+            ("nmap", ["-sT", "-Pn", "-n", "-p", ",".join(map(str, [*AI, *COMMON, *SIG])), "--max-retries", "1",
                       "--stats-every", "30s", A, B, C, D, "-oX", "ports-extra.xml"])]
 
 

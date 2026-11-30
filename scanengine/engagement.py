@@ -464,7 +464,8 @@ def _extra_ports(value, where: str) -> list[int]:
 
 
 def validate_profile(name: str, entry) -> dict:
-    """One profile's entry, checked, and returned. `extra_ports` is the only key checked beyond the
+    """One profile's entry, checked, and returned. `extra_ports` and `common_ports` (FIX 1: true or
+    false, nothing else) are the only keys checked beyond the
     entry's shape: the stages and top_ports are the stages' own business, as they always were, and
     refusing them here would break every run written before this key existed."""
     where = f"profiles.yml: {name}"
@@ -472,6 +473,8 @@ def validate_profile(name: str, entry) -> dict:
         raise ProfileError(f"{where}: must be a mapping of profile settings")
     if entry.get("extra_ports") is not None:
         entry["extra_ports"] = _extra_ports(entry["extra_ports"], where)
+    if "common_ports" in entry and type(entry["common_ports"]) is not bool:
+        raise ProfileError(f"{where}: common_ports: must be true or false, got {entry['common_ports']!r}")
     return entry
 
 
