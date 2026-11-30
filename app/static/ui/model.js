@@ -369,6 +369,7 @@ function foldLikely(nets, parts) {
   const likely = parts.flatMap((ds, ni) => ds.filter((d) => d.likely).map((d) => ({ d, ni })));
   likely.sort((a, b) => b.d.devices.length - a.d.devices.length || a.d.likely.localeCompare(b.d.likely) || a.ni - b.ni);
   const room = MAX_DISTRICTS - (parts.flat().length - likely.length);
+  if (room < 2) return null;                  // one kept group needs its own slot and its network's "other" (review NIT-5)
   const others = (k) => new Set(likely.slice(k).map((x) => x.ni)).size;
   let K = -1;
   for (let k = 0; k <= likely.length; k++) if (k + others(k) <= room) K = k;

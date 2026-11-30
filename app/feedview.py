@@ -271,7 +271,8 @@ class FileMemo:
         self._audit: dict[tuple, _AuditState] = {}
         self._live: dict[Path, tuple] = {}
         self._live_good: dict[Path, list] = {}
-        self._hints: dict[Path, tuple] = {}     # NEXT 275: run dir -> (key, role_hint events), the last pre-freeze ones
+        self._hints: dict[Path, tuple] = {}     # NEXT 275: run dir -> (key, role_hint events, build), the last pre-freeze ones
+        self._role_tables: tuple | None = None  # NEXT 275: (the three yml files' stat keys, (likely table, role rules))
 
     def _evict(self, table: dict, limit: int | None = None) -> None:
         while len(table) > (self.max_entries if limit is None else limit):
@@ -385,6 +386,9 @@ class FileMemo:
             hit = self._hints.get(run_dir)
         if frozen or (hit is not None and hit[0] == key and (hit[2] is devices or hit[2] == devices)):
             events = hit[1] if hit is not None else []
+            if frozen and hit is not None:        # a device made fragile during the hold loses its replayed hint (S4; NIT-2)
+                was = {d["id"] for d in hit[2] if d.get("fragile")}
+                ids -= {d["id"] for d in devices if d.get("fragile") and d["id"] not in was}
         else:
             try:
                 events = compute()
@@ -396,6 +400,18 @@ class FileMemo:
                     self._hints[run_dir] = (key, events, devices)
                     self._evict(self._hints, self.live_entries)
         return [{**e, "patch": {"role_likely": dict(e["patch"]["role_likely"])}} for e in events if e["id"] in ids]
+
+    def role_tables(self, stats: tuple, load) -> tuple:
+        """NEXT 275 (review 2365e647 SHOULD-1): the likely table and the role rules, `load()` run only when a stat key of the
+        three yml files changed (one entry: the product's files and the one site the live run reads)."""
+        with self._lock:
+            hit = self._role_tables
+        if hit is not None and hit[0] == stats:
+            return hit[1]
+        value = load()
+        with self._lock:
+            self._role_tables = (stats, value)
+        return value
 
 
 _MEMO = FileMemo()
@@ -737,11 +753,13 @@ def _role_hint_events(memo: FileMemo, run_dir: Path, status: dict, stages: dict,
     frozen = stop_held or stop_unconfirmed(run_dir) or any(e.get("state") == "stopped" for e in stages.values())
     ready = tuple(n for n, e in stages.items() if e.get("state") in likely_roles.DONE and _parse(e.get("finished")) is not None)
     judged = likely_roles.fragile_judged(status)
+    if not judged:
+        return []                                  # ruling B: no hint without the judgement, a held one included (NIT-2)
     own = Path(sites_path) / site / "rules.yml"
-    key = (tuple((n, stages[n]["finished"]) for n in ready), judged, "smb" in stages,
-           tuple(_stat_key(p) for p in (LIKELY_TABLE, Path(PRODUCT_RULES), own)))
+    stats = tuple(_stat_key(p) for p in (LIKELY_TABLE, Path(PRODUCT_RULES), own))
+    key = (tuple((n, stages[n]["finished"]) for n in ready), judged, "smb" in stages, stats)
 
-    def compute():
+    def load():
         try:
             table, _ = likely_roles.load(LIKELY_TABLE)        # the entries analyse would use
         except Exception:
@@ -750,6 +768,10 @@ def _role_hint_events(memo: FileMemo, run_dir: Path, status: dict, stages: dict,
             role_rules = rules_mod.load_layers(PRODUCT_RULES, own if own.is_file() else None).roles
         except Exception:
             role_rules = None                                  # no T3; the T2 hint stays
+        return table, role_rules
+
+    def compute():
+        table, role_rules = memo.role_tables((own, stats), load)
         steps = likely_roles.timeline(devices, ready=ready, fragile_judged=judged, rules=table, role_rules=role_rules,
                                       smb_in_run="smb" in stages)
         return [{"t": at(stage), "type": "update", "id": d["id"], "what": "role_hint", "port": None,

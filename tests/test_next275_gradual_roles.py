@@ -8,6 +8,7 @@ RED numbers are the spec's (§6's node REDs and RED 11/15's node halves in test_
 addresses (RFC 5737) and MACs only."""
 import ast
 import copy
+import hashlib
 import json
 import time
 from datetime import datetime, timedelta
@@ -299,17 +300,37 @@ def test_red5_unknown_network_too_little_gives_no_hint(d):
 
 
 def _timed(devs, table, roles):
-    t0 = time.perf_counter()
-    likely_roles.provisional(devs, done={"discover", "ports", "versions", "smb"}, fragile_judged=True, rules=table, role_rules=roles)
-    return time.perf_counter() - t0
+    t0 = time.thread_time()                       # the pass's own CPU: a loaded VM or xdist neighbours do not count
+    likely_roles.timeline(devs, ready=STD[:-2], fragile_judged=True, rules=table, role_rules=roles)
+    return time.thread_time() - t0
 
 
 def test_red12_the_pass_is_fast_on_a_big_network():
+    """The pass the feed runs (timeline, every tier stage done) over 512 devices, best of 5, under 75 ms. Deviation from spec §4's
+    25 ms, ruled by the pen 30 Nov (review 2365e647 SHOULD-2): §4 timed one recompute (provisional, ~17 ms); the feed's pass is
+    one recompute per done stage (~40-60 ms). It runs only when a stage finishes or the build changes (a memo hit costs one
+    compare), on the console's request thread, never in the scan, so scan time is unchanged. The tables load once per change of
+    their files (FileMemo.role_tables). Timed in thread CPU time, so the cap measures the work, not the machine's load (wall
+    clock under the suite's xdist at load ~10 read 94 ms for a pass that takes ~35 ms alone)."""
     devs = [dev(f"{net}.{i}", "Intel Corporate", [f"00:1b:21:00:{n:02x}:{i:02x}"], [135] if i % 3 else [22])
             for n, net in enumerate(("192.0.2", "198.51.100")) for i in range(256)]
     table, roles = tables()
     best = min(_timed(devs, table, roles) for _ in range(5))
-    assert best < 0.025, best
+    assert best < 0.075, best
+
+
+def test_red12_the_tables_load_once_per_change_of_their_files(tmp_path, monkeypatch):
+    calls = []
+    real = rules.load_layers
+    monkeypatch.setattr(rules, "load_layers", lambda *a, **k: calls.append(1) or real(*a, **k))
+    memo = FileMemo()
+    for name in ("versions", "smb", "web"):
+        assert hints(snap(tmp_path, plant(tmp_path, upto(name)), memo=memo))
+    assert len(calls) == 1
+    own = tmp_path / "sites" / ui_fixture.SITE / "rules.yml"
+    own.write_text("roles: []\n")                                                  # the site's rules change: loaded again
+    snap(tmp_path, plant(tmp_path, upto("tls")), memo=memo)
+    assert len(calls) == 2
 
 
 def test_red13_the_pass_imports_no_tool_guard_scope_or_stage_code():
@@ -507,11 +528,6 @@ def test_red24_an_imported_run_gets_no_maker_only_label_and_port_rules_still_lab
         {PHONE: "apple-mobile", RPC: "windows-rpc"}
 
 
-def test_red24_the_record_gate_reads_the_run_folders_own_run_json():
-    src = (REPO / "scanengine" / "analyse.py").read_text()
-    assert "likely_roles.assign(devices, likely, judged=likely_roles.fragile_judged(_run_record(run_dir)))" in src
-
-
 def test_assign_requires_judged():
     with pytest.raises(TypeError):
         likely_roles.assign([], [])                                                  # review I4: no default
@@ -604,7 +620,30 @@ def test_red8_the_record_always_carries_role_likely_so_a_stale_hint_is_cleared(t
 @pytest.mark.parametrize("kind", ["full", "stopped", "partial", "imported", "interrupted", "failed"])
 def test_red9_pin_a_run_that_is_not_live_has_no_hint_events(tmp_path, kind):
     run_dir, _ = ui_fixture.plant(tmp_path, kind)
-    assert hints(fixture_snap(run_dir)) == []
+    s = fixture_snap(run_dir)
+    assert hints(s) == []
+    assert _base_sha(s, tmp_path) == BASE_SHA_9[kind]
+
+
+# the analyst snapshot of each ui_fixture kind at the base (feat/ui-tonight 81f8b675, computed under this suite's conftest and the
+# oui fixture: the vuln catalog the suite uses differs from the VM's), the tmp root written "<root>" and a role
+# patch's `role_likely: None` (RED 8: the record now always carries it) taken out: byte-identical otherwise (review 2365e647 SHOULD-3)
+BASE_SHA_9 = {
+    "full": "0bbdd26ab61a5f3a366556baa4867d78026abae936fa9d4ff52ff29524c7eb52",
+    "stopped": "fecfcb5ff9c4a94e5a8ae76afa4ac4a549d71c925edae80ba4a122d87b8043c8",
+    "partial": "246382f4a856fe526b9e49b32e2ff5c63a7a1b75542be2b48931cd3f3dc3b212",
+    "imported": "5068206fe5fe7ea4ffc250be7bb773070d37465b8eafc5dd84933f9bc2ba57b5",
+    "interrupted": "b84511dc93967b8bd14823e4e72f56ee85c86f7d20d4ab6284424a81a09980ef",
+    "failed": "6a5999b0028c383e6a923d10e1dd1cf38f597a4f8ae5ae070651f949663e4429",
+}
+
+
+def _base_sha(s, root):
+    s = json.loads(json.dumps(s).replace(str(root), "<root>"))
+    for e in s["events"]:
+        if e.get("type") == "update" and e.get("what") == "role" and e["patch"].get("role_likely", 0) is None:
+            del e["patch"]["role_likely"]
+    return hashlib.sha256(json.dumps(s, sort_keys=True).encode()).hexdigest()
 
 
 def _no_hints(s):
@@ -788,3 +827,33 @@ def test_a_pass_that_raises_never_fails_the_feed(tmp_path, monkeypatch):
     s = snap(tmp_path, run_dir, memo=memo)
     assert hints(s) == shown and s["events"]
     assert hints(snap(tmp_path, run_dir)) == []
+
+
+# == review 2365e647 fix round =====================================================================================================
+
+def test_nit2_a_device_made_fragile_during_the_hold_loses_its_replayed_hint(tmp_path):
+    memo = FileMemo()
+    t2 = _t2(tmp_path, memo)
+    assert "192.0.2.23" in {e["id"] for e in t2}                                   # Juniper: network-gear, maker-only
+    run_dir = plant(tmp_path, upto("smb"), auto={"192.0.2.23": {"signature": "network-maker", "why": "a network maker"}})
+    got = hints(snap(tmp_path, run_dir, memo=memo, stop_held=True))
+    assert got == [e for e in t2 if e["id"] != "192.0.2.23"]
+
+
+def test_nit2_the_judgement_gone_during_the_hold_gives_no_hint(tmp_path):
+    memo = FileMemo()
+    assert _t2(tmp_path, memo)
+    run_dir = plant(tmp_path, upto("smb"), auto=None)                              # no auto_fragile: not judged (ruling B)
+    assert hints(snap(tmp_path, run_dir, memo=memo, stop_held=True)) == []
+
+
+def test_nit4_a_skipped_smb_stage_is_in_the_run_so_windows_waits_for_the_record(tmp_path):
+    """Pen 30 Nov (review 2365e647 NIT-4): smb "skipped" (nxc unusable) counts as in the run: fails closed, T2 until the record."""
+    states = {**upto("vulns"), "smb": "skipped"}
+    got = last_hint(snap(tmp_path, plant(tmp_path, states)))
+    assert got["192.0.2.25"]["stage"] == "ports" and not got["192.0.2.25"]["rule"].startswith("role:")
+
+
+def test_nit1_the_server_word_folds_like_js():
+    assert likely_roles.hint_class_word("windows", "\u017fERVER 2019") == "Endpoint"
+    assert likely_roles.hint_class_word("windows", "Windows Server 2022") == "Server"

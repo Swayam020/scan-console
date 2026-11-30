@@ -92,6 +92,17 @@ def _bare_prefix(prefix: str) -> str:
     return prefix.replace(":", "").replace("-", "").lower()
 
 
+_VENDOR_RE: dict = {}
+
+
+def _vendor_re(word: str):
+    """The vendor_any pattern for one table word, compiled once (NEXT 275 RED 12: the feed runs the table per done stage)."""
+    pat = _VENDOR_RE.get(word)
+    if pat is None:
+        pat = _VENDOR_RE[word] = re.compile(rf"(?<![A-Za-z0-9]){re.escape(word)}(?![A-Za-z0-9])", re.IGNORECASE)
+    return pat
+
+
 def matches(device: dict, when: dict) -> bool:
     ports = {p.get("port") for p in device.get("ports") or [] if isinstance(p, dict) and type(p.get("port")) is int}
     macs = [_bare(m) for m in device.get("macs") or [] if isinstance(m, str) and m]   # once, before every check
@@ -101,7 +112,7 @@ def matches(device: dict, when: dict) -> bool:
         "ports_all": lambda w: set(w) <= ports,
         "ports_none": lambda w: not ports & set(w),
         "ports_only": lambda w: ports <= set(w),
-        "vendor_any": lambda w: any(re.search(rf"(?<![A-Za-z0-9]){re.escape(x)}(?![A-Za-z0-9])", vendor, re.IGNORECASE) for x in w),
+        "vendor_any": lambda w: any(_vendor_re(x).search(vendor) for x in w),
         "mac_private": lambda _w: bool(macs) and all(_private(m) for m in macs),
         # a MAC that is not 12 hex digits matches no prefix; mac_private already fails on it
         "mac_prefix_none": lambda w: not any(m is not None and m.startswith(_bare_prefix(x)) for m in macs for x in w),
@@ -158,7 +169,7 @@ DONE = ("done", "partial")
 NETWORK_ROLES = ("firewall", "switch", "access-point", "router")
 SERVER_ROLES = ("domain-controller", "pam-vault", "jump-server", "linux", "nas", "website", "mail-gateway", "vpn-gateway")
 CLASS_WORD = {"endpoint": "Endpoint", "server": "Server", "network": "Network device", "iot": "Printer or camera"}
-_SERVER_OS = re.compile(r"server", re.IGNORECASE)
+_SERVER_OS = re.compile(r"server", re.IGNORECASE | re.ASCII)   # as JS /server/i: no "ſ" folding (review 2365e647 NIT-1)
 _WORKSTATION_OS = re.compile(r"Windows (7|8|8\.1|10|11)\b", re.IGNORECASE | re.ASCII)
 
 
@@ -257,18 +268,30 @@ def _hint_at(device: dict, done: frozenset, stage: str, *, rules: list[LikelyRul
 
 def _hint_of(d: dict, done: frozenset, stage: str, *, rules: list[LikelyRule], role_rules, smb_in_run: bool) -> dict | None:
     """_hint_at over `d`, the device already stripped to `done`."""
+    return _hint_with(d, done, stage, _UNSET, _UNSET, rules=rules, role_rules=role_rules, smb_in_run=smb_in_run)[0]
+
+
+_UNSET = object()
+
+
+def _hint_with(d: dict, done: frozenset, stage: str, role, hit, *, rules: list[LikelyRule], role_rules,
+               smb_in_run: bool) -> tuple:
+    """(hint, role hit, likely hit): `role` and `hit` are the rule hits already found on this same view `d` (_UNSET: not yet).
+    Both depend on the view alone, so timeline reuses them while a device's view is unchanged; `done` only gates them."""
     if "versions" in done and role_rules is not None:
-        role = _role_hit(d, role_rules)
+        if role is _UNSET:
+            role = _role_hit(d, role_rules)
         if role is not None and not (role.role == "windows" and smb_in_run and "smb" not in done):   # pen (a)
             word = class_word(role.role, d)
             if word is not None:
-                return {"rule": f"role:{role.role}", "label": word,
-                        "why": f"a {role.role} role rule matched what the scan has read so far; the scan's last step confirms "
-                               "or changes it",
-                        "source": f"rules.yml roles: {role.role}", "stage": stage}
-    hit = _likely_hit(d, rules, True)
-    return None if hit is None else {"rule": hit.id, "label": hit.label, "why": hit.why, "source": hit.source,
-                                     "stage": "ports"}
+                return ({"rule": f"role:{role.role}", "label": word,
+                         "why": f"a {role.role} role rule matched what the scan has read so far; the scan's last step confirms "
+                                "or changes it",
+                         "source": f"rules.yml roles: {role.role}", "stage": stage}, role, hit)
+    if hit is _UNSET:
+        hit = _likely_hit(d, rules, True)
+    return (None if hit is None else {"rule": hit.id, "label": hit.label, "why": hit.why, "source": hit.source,
+                                      "stage": "ports"}, role, hit)
 
 
 def provisional(devices: list[dict], *, done, fragile_judged: bool, rules: list[LikelyRule], role_rules,
@@ -294,19 +317,22 @@ def timeline(devices: list[dict], *, ready, fragile_judged: bool, rules: list[Li
         return {}
     out = {}
     for d in devices:
-        done, last, steps, seen = set(), None, [], None
+        done, last, steps, seen, role, hit = set(), None, [], None, _UNSET, _UNSET
         for st in ready:
             done.add(st)
             if st not in TIER_STAGES or "ports" not in done:
                 continue
             try:
                 view = strip(d, done)
-                if view == seen and st not in ("versions", "smb"):
-                    continue         # nothing new for the rules to read; versions opens T3 and smb pen (a)'s gate, so never skipped
-                seen = view
-                h = _hint_of(view, frozenset(done), st, rules=rules, role_rules=role_rules, smb_in_run=smb_in_run)
+                if view == seen:
+                    if st not in ("versions", "smb"):
+                        continue     # nothing new for the rules to read; versions opens T3 and smb pen (a)'s gate, so never skipped
+                else:
+                    seen, role, hit = view, _UNSET, _UNSET      # a new view: its rule hits are found afresh
+                h, role, hit = _hint_with(view, frozenset(done), st, role, hit, rules=rules, role_rules=role_rules,
+                                          smb_in_run=smb_in_run)
             except Exception:        # odd data in one device: no new hint at this stage, never a feed failure
-                h = None
+                h, seen = None, None
             if h is not None and (last is None or (h["rule"], h["label"]) != (last["rule"], last["label"])):
                 steps.append((st, h))
                 last = h
