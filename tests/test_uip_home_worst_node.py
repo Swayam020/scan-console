@@ -44,7 +44,9 @@ CASES = {
     "no_version_and_zero_ports": {"checked": True, "devices": [{"ports": [{"port": 9100}]}, {"ports": []}]},   # R1: no port, ports checked: checked
     "none_checked_all_fragile": {"checked": True, "devices": [{"fragile": True}, {"fragile": True}]},
     "none_checked_fragile_and_no_version": {"checked": True, "devices": [{"fragile": True}, {"ports": [{"port": 9100}]}]},
-    "one_checked_one_fragile": {"checked": True, "devices": [{"fragile": True}, {}]},   # unchanged: NIT 2 of 8e19da78, parked
+    "one_checked_one_fragile": {"checked": True, "devices": [{"fragile": True}, {}]},   # NEXT 253: scoped, the fragile one said
+    "one_checked_two_fragile": {"checked": True, "devices": [{"fragile": True}, {"fragile": True}, {}]},
+    "fragile_and_no_version": {"checked": True, "devices": [{"fragile": True}, {"ports": [{"port": 22}]}, {}]},
     # the match check did not run (review 1c5c2763 SHOULD-2, the pen's words): a finding's level is a floor, never the worst
     "not_checked": {"checked": False, "devices": [{"findings": [{"severity": "high"}]}]},
     "not_checked_no_finding": {"checked": False, "devices": [{"findings": [{"severity": "info"}]}]},
@@ -86,7 +88,9 @@ def test_home_worst_level_is_each_devices_mark_findings_included(tmp_path):
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out == {"finding_only": "Medium", "finding_over_match": "High", "match_over_finding": "Critical", "info_only": "None found", "info_and_no_version": "None found on the devices checked",
                    "none_checked_no_version": "None found; no device was fully checked", "none_checked_all_fragile": "None found; no device was fully checked",
-                   "none_checked_fragile_and_no_version": "None found; no device was fully checked", "one_checked_one_fragile": "None found", "no_version_and_zero_ports": "None found on the devices checked",
+                   "none_checked_fragile_and_no_version": "None found; no device was fully checked", "one_checked_one_fragile": "None found on the devices checked; 1 fragile device was left alone",
+                   "one_checked_two_fragile": "None found on the devices checked; 2 fragile devices were left alone",
+                   "fragile_and_no_version": "None found on the devices checked; 1 fragile device was left alone", "no_version_and_zero_ports": "None found on the devices checked",
                    "not_checked": "At least High · matches not checked", "not_checked_no_finding": "Not checked",
                    "no_devices": "None found", "no_devices_map": "Not checked", "unscored_match_only": "No score",
                    "unscored_kev_only": "No score", "unscored_not_checked": "Not checked", "unscored_and_low": "Low", "finding_and_unscored": "Medium",

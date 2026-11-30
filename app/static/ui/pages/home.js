@@ -135,7 +135,11 @@ export function mount(host, feed, ctx) {
     if (w) return ctx.ui.sevMark(w, LEVEL_WORD[w]);
     // 3b NIT 2 + the pen 30 Nov (review 8e19da78 NIT 1): scoped when a device was not checked; none checked at all: Live's words
     if (noneChecked(snap)) return '<span class="muted">None found; no device was fully checked</span>';
-    return `<span class="hm-clean">${[...snap.state.devices.values()].some((v) => ctx.model.deviceStatus(v, snap.state) === 'not-checked') ? 'None found on the devices checked' : 'None found'}</span>`;
+    // NEXT 253 (pen 30 Nov): a fragile device was left alone, never checked: the cell is scoped to the checked devices, and says
+    // the fragile ones as Home's fragile line does ("N fragile devices were left alone"), never an unscoped "None found"
+    const ds = [...snap.state.devices.values()], left = ds.filter((v) => v.fragile).length;
+    const nc = ds.some((v) => ctx.model.deviceStatus(v, snap.state) === 'not-checked');
+    return `<span class="hm-clean">${nc || left ? 'None found on the devices checked' : 'None found'}${left ? `; ${left} fragile ${ctx.model.pl(left, 'device was', 'devices were')} left alone` : ''}</span>`;
   }
   // critical-reviewer 65ced90f SHOULD-1: a held run (a Stop out on it; its tools may still run) is no point and is not called finished
   function spark(site, runs) {
