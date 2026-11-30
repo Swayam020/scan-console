@@ -54,7 +54,7 @@ from scanengine.client_words import client_text
 from scanengine.area_words import _not_checked_reason
 
 NO_ANALYSIS = "run has no inventory; run analysis first"   # the one refusal message the CLI prints
-OTHER_ROLES = ("camera", "printer", "unknown")  # roles coverage lists host by host, not per role
+OTHER_ROLES = ("camera", "printer", "network-device", "unknown")  # roles coverage lists host by host, not per role (308)
 SUMMARY_SEVERITIES = ("critical", "high")       # severities the summary names one finding at a time
 ANALYST_UNREADABLE = "the analyst's notes could not be read"     # r7c: main's words for analyst_error (raw text: Appendix J)
 POST_STAGES = ("analyst", "report")            # pipeline.POST_STAGES: not scan stages (see _method)
@@ -302,7 +302,7 @@ def _coverage(devices: list[dict], kpis: dict, wazuh: dict | None, site: Site | 
     """Who is monitored and who is not, in three states: an active agent, an agent installed but
     not reporting, and no agent registered. Without a register no state can be claimed, so the
     lists stay empty and `checked` says why. Hosts whose role no one would ask about — a camera,
-    a printer, anything unrecognised — are listed as hosts, not under a role."""
+    a printer, network equipment (NEXT 308), anything unrecognised — are listed as hosts, not under a role."""
     checked = kpis["agents"]["checked"]
     by_role: dict[str, list[str]] = {}
     other: list[str] = []

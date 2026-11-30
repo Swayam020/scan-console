@@ -33,7 +33,8 @@ def test_445_with_plain_openssh_is_windows_through_the_earlier_rule():
     assert dev["role"] == "windows"
     by_ports = next(i for i, r in enumerate(rs) if r.role == "windows" and r.when == {"ports_any": [445, 3389]})
     assert rs[by_ports + 1].role == "windows" and "product_regex" in rs[by_ports + 1].when     # the new rule, then linux
-    assert rs[by_ports + 2].role == "linux" and rs[by_ports + 2].when == {"ports_any": [22]}
+    assert rs[by_ports + 2].role == "network-device"                  # NEXT 308: network gear's SSH, then linux
+    assert rs[by_ports + 3].role == "linux" and rs[by_ports + 3].when == {"ports_any": [22]}
 
 
 def test_a_site_role_still_wins_over_the_new_rule(tmp_path):

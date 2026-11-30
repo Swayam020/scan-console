@@ -49,7 +49,7 @@ likely:
     source: IEEE OUI registry (the MAC's maker)
   - id: network-gear
     label: Network equipment or IP phone (switch, router, access point or desk phone)
-    when: {vendor_any: [Juniper, Cisco, Aruba, Ruckus, Ubiquiti, MikroTik, Fortinet, "Palo Alto", "Extreme Networks", Netgear]}
+    when: {vendor_any: [Juniper, Cisco, Aruba, Ruckus, Ubiquiti, Routerboard.com, Fortinet, "Palo Alto", "Extreme Networks", Netgear]}
     # NEXT 300 (pen 30 Nov): rules.yml's network-maker signature makes every such on-link maker fragile, so without this the
     # rule could never fire; it labels a fragile device only when the scanner's own reason is network-maker (likely_roles.py)
     fragile_ok: [network-maker]

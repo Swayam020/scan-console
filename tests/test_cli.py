@@ -704,7 +704,7 @@ def test_import_harness_writes_under_the_site(site, tmp_path):
     run_dir, = [p for p in (tmp_path / "runs" / SITE).iterdir() if p.is_dir()]
     devices = json.loads((run_dir / "inventory.json").read_text())
     assert [d["ips"] for d in devices] == [["192.0.2.10", "192.0.2.11"]]
-    assert devices[0]["role"] == "linux"
+    assert devices[0]["role"] == "network-device"     # NEXT 308: 00:09:0f is Fortinet's OUI, and the host has SSH (22)
     assert json.loads((run_dir / "run.json").read_text())["site"] == SITE
     assert "devices 1" in cli.summary(run_dir)
 
