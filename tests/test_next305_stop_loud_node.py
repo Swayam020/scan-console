@@ -29,8 +29,7 @@ const { stopAsking, paintUnsent } = eval(`(() => { ${bandSrc}; return { stopAski
 globalThis.__posts = [];
 const { mount } = await import(root + '/uistop.js');
 const flush = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
-let state = { here: true, site: 'lab', run_id: 'r1', phase: 'running', stopping: false, stop_failed: false };
-globalThis.__get = async () => state;
+state = { here: true, site: 'lab', run_id: 'r1', phase: 'running', stopping: false, stop_failed: false };   // the stub's own `state`
 let live = true;
 const stop = mount({ before: (b) => { globalThis.__box = b; } }, { site: 'lab', runId: 'r1', token: 't', live: () => live });
 const box = globalThis.__box, q = (s) => box.querySelector(s);
@@ -73,7 +72,7 @@ def _run(tmp_path, steps):
     (root / "package.json").write_text('{"type":"module"}')
     head = H31B[:H31B.index("const { mount } = await import(root + '/uistop.js');")]
     head = head.replace("const [, , root, stepsJson] = process.argv;", "const [, , root, stepsJson, bandSrc] = process.argv;")
-    head = head.replace("  focus() {} before() {} remove() {}", "  focus() { globalThis.__focused = this; } before() {} remove() {}")
+    head = head.replace("  focus() {} before() {} remove() {}", "  focus() { globalThis.__focused = this; } before() {} remove() {}\n  contains(e) { return this === e || this.all().includes(e); }")
     head = head.replace("globalThis.document = { createElement: (t) => new El(t) };",
                         "globalThis.document = { createElement: (t) => new El(t), activeElement: null, getElementById: () => null,\n"
                         "  querySelector: (sel) => (sel === '.ui-stop [data-stop-confirm]' && globalThis.__box ? globalThis.__box.querySelector('[data-stop-confirm]') : null) };")

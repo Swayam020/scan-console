@@ -291,8 +291,15 @@ const stopping = () => [...document.querySelectorAll(`.ui-stop [data-stop-line="
 const stopConfirmed = () => !stopFailed() && stoppedHere() === true;
 // F3 (pen 30 Nov): a hold on the shown run's words: a Stop stopping or not confirmed, or the first slot read not answered yet
 const heldNow = () => stopping() || stopFailed() || !slotRead({ lan: LAN });
+// NEXT 305 band {
+// STOP-LOUD-30N (Swayam 30 Nov): while the Stop's confirm is open on a live run, the top bar says "Not stopped yet" beside the status
+// (its own element: the status text's writers are unchanged); the box's MutationObserver (mountStop) repaints on every open / close
+const stopAsking = () => { const c = document.querySelector('.ui-stop [data-stop-confirm]'); return Boolean(c && !c.hidden); };
+const paintUnsent = (live) => { const u = $('#status-unsent'); if (u) u.hidden = !(live && stopAsking()); };
+// } NEXT 305 band
 function updateStatus() {
   const s = feed.state, done = !s.phase.live && s.run.state !== 'idle';
+  paintUnsent(s.phase.live);                                // NEXT 305: before every return below
   $('#status-pct').title = ''; $('#status-pct').removeAttribute('aria-label');   // review 3ed5f4d6 10-S1: no live step tooltip under an early return
   $('#status').classList.toggle('done', done);
   $('#status').classList.toggle('live', s.phase.live);     // P2b: room for "step k of n · this step about N % (estimate)" on one line

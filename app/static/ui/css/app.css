@@ -439,6 +439,13 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .ui-stop-pop.bad { border-color: color-mix(in srgb, var(--bad) 60%, transparent); background: var(--bad-bg); }
 .ui-stop-pop code { font-family: var(--mono); font-size: var(--fs-xs); }
 .btn.danger { background: var(--bad); color: #1A0A0D; border-color: transparent; }
+/* NEXT 305 (STOP-LOUD-30N): the open confirm is loud: red, bigger, "YES, STOP IT" first and dominant (focus stays on Keep, K1) */
+.ui-stop-pop.loud { max-width: 480px; border: 2px solid var(--bad); background: var(--bad-bg); padding: var(--s4) var(--s5); font-size: var(--fs-md, 1rem); box-shadow: 0 0 0 4px color-mix(in srgb, var(--bad) 25%, transparent), var(--shadow-lg); }
+.ui-stop-pop.loud .row { align-items: center; gap: var(--s3); }
+.ui-stop-pop.loud .stop-yes { text-transform: uppercase; font-weight: 800; letter-spacing: .04em; font-size: 1rem; padding: 10px 20px; }
+/* the top bar while the confirm is open (frame.js paintUnsent): beside the status, never in place of it */
+.status-row .unsent { text-transform: uppercase; font-weight: 800; font-size: var(--fs-xs); letter-spacing: .04em; color: #fff; background: var(--bad); border-radius: 4px; padding: 1px 6px; white-space: nowrap; }
+.status-row .unsent[hidden] { display: none; }
 .btn.danger:hover { filter: brightness(1.08); }
 @media (max-width: 860px) { .ui-stop-pop { left: var(--s3); right: var(--s3); top: auto; bottom: var(--s3); max-width: none; } }
 .ui-stop-other { background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; font: inherit; font-size: var(--fs-sm); }
