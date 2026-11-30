@@ -43,7 +43,7 @@ from scanengine.intensity import (KEYS, NMAP_HOSTGROUP_MAX, PRESETS, Intensity, 
                                   nmap_lone_rate, run_speed_line)
 from scanengine.inventory import agent_active, agent_status, fleet
 from scanengine.rules import SEVERITIES
-from scanengine.run import COUNTS_NOT_SHOWN, RunState
+from scanengine.run import COUNTS_NOT_SHOWN, RunState, budget_skipped
 from scanengine.scope import ip_key, parse_ipv4
 from scanengine.site import REPORT_TEXT_DEFAULTS, Site, Theme
 from scanengine.sitelock import print_lock_fd
@@ -63,9 +63,11 @@ def failed_scan_stages(run: RunState) -> list[str]:
     """The scan stages this run's run.json says failed, in run.json's own order — the stages the
     cover names when the run is `partial`. Read here rather than imported from pipeline, which
     imports this module: the rule is pipeline's (`pipeline.failed_scan_stages`), including the two
-    advisory post stages, which are a failed stage and never a failed scan."""
+    advisory post stages, which are a failed stage and never a failed scan. NEXT 277: a stage the site's time budget left out
+    is named too (run.budget_skipped): the profile asked for it and it was not done."""
+    left_out = set(budget_skipped(run))
     return [name for name, stage in run.stages.items()
-            if stage.state in ("failed", "partial") and name not in POST_STAGES]
+            if (stage.state in ("failed", "partial") and name not in POST_STAGES) or name in left_out]
 
 
 class ReportError(Exception):

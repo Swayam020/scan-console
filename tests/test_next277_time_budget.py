@@ -183,12 +183,76 @@ class WindowGuard(FakeGuard):
         return self.left
 
 
-def test_9_the_window_ends_first_so_the_skip_judges_by_the_window(tmp_path, monkeypatch):
+WINDOW_WORDS = "Left out: it would not finish before the authorised scan time ends."
+
+
+def test_9_the_window_ends_first_so_the_skip_judges_by_the_window_and_names_it(tmp_path, monkeypatch):
+    """§12 (NEXT 281 change request): the binding end names itself. With the window nearer, the skip reads the window's words
+    and "time budget" appears nowhere: not in run.json, the feed's coverage or the LAN reason."""
+    from app import feedview
     g = WindowGuard(tmp_path / "g", 100)                       # 100 s of authorised window left, budget 1 h
-    state, ran, _ = _budget_run(tmp_path, monkeypatch, 3600, {"versions": 500, "smb": 50}, {}, guard=g,
-                                stages=["discover", "ports", "versions", "smb"])
-    assert state.stages["versions"].state == "skipped" and state.stages["versions"].reason.startswith("time budget:")
-    assert "smb" in ran
+    state, ran, run = _budget_run(tmp_path, monkeypatch, 3600, {"versions": 500, "smb": 50}, {}, guard=g,
+                                  stages=["discover", "ports", "versions", "smb"])
+    assert state.stages["versions"].state == "skipped"
+    assert state.stages["versions"].reason.startswith("authorised time ends first:")
+    assert "smb" in ran and state.state == "partial" and pipeline.budget_skipped(state) == ["versions"]
+    saved = (run / "run.json").read_text()
+    assert "time budget" not in saved
+    stages = json.loads(saved)["stages"]
+    lan = feedview._lan_coverage(feedview.coverage_words("partial", stages), "partial")
+    assert lan["services"] == {"word": feedview.NOT_CHECKED, "reason": WINDOW_WORDS}     # "not checked in this scan"
+    assert "time budget" not in json.dumps(lan)
+    assert g.stopped is False                                   # the window skip is no Stop either
+
+
+def test_9c_the_window_and_the_budget_ending_together_read_the_window(tmp_path, monkeypatch):
+    g = WindowGuard(tmp_path / "g", 600)
+    state, _, _ = _budget_run(tmp_path, monkeypatch, 600, {"versions": 700}, {}, guard=g,
+                              stages=["discover", "ports", "versions"])
+    assert state.stages["versions"].reason.startswith("authorised time ends first:")
+
+
+def test_9d_the_budget_nearer_than_the_window_reads_the_budget(tmp_path, monkeypatch):
+    g = WindowGuard(tmp_path / "g", 7200)
+    state, _, run = _budget_run(tmp_path, monkeypatch, 600, {"versions": 700}, {}, guard=g,
+                                stages=["discover", "ports", "versions"])
+    assert state.stages["versions"].reason.startswith("time budget:")
+    assert "authorised time ends first" not in (run / "run.json").read_text()
+
+
+def test_9e_a_window_left_that_fits_the_stage_runs_it(tmp_path, monkeypatch):
+    g = WindowGuard(tmp_path / "g", 100)
+    state, ran, _ = _budget_run(tmp_path, monkeypatch, 3600, {"versions": 90}, {}, guard=g,
+                                stages=["discover", "ports", "versions"])
+    assert "versions" in ran and state.stages["versions"].state == "done"
+
+
+class EndingWindowGuard(WindowGuard):
+    """NEXT 281's guard API (window_over: the window has ended, so the run is stopped like a Stop) on the fake."""
+
+    def __init__(self, run_dir, left, ends_after):
+        super().__init__(run_dir, left)
+        self.ends_after, self.calls = ends_after, 0
+
+    def window_over(self):
+        self.calls += 1
+        if self.calls > self.ends_after:
+            self.stopped = True
+            return True
+        return False
+
+
+@pytest.mark.xfail(strict=True, reason="needs NEXT 281 (window_over in the stage loop); remove this mark when 281 lands")
+def test_9f_after_281_a_window_end_stops_the_run_and_a_budget_skip_keeps_its_own_reason(tmp_path, monkeypatch):
+    """§12 items 2 and 3 (RED 9 flips): a window end stops the run (281); later stages read "authorised window ended", never
+    "time budget"; a stage the budget already left out keeps its budget reason; the budget never sets guard.stopped."""
+    from scanengine.guard import WINDOW_ENDED
+    g = EndingWindowGuard(tmp_path / "g", 10 ** 6, ends_after=3)   # discover, ports, versions judged; the window ends at smb
+    state, ran, _ = _budget_run(tmp_path, monkeypatch, 900, {"versions": 10 ** 5, "smb": 1, "web": 1}, {}, guard=g,
+                                stages=["discover", "ports", "versions", "smb", "web"])
+    assert state.stages["versions"].reason.startswith("time budget:")
+    assert state.stages["smb"].reason == WINDOW_ENDED and state.stages["web"].reason == WINDOW_ENDED
+    assert state.state == "stopped"
 
 
 def test_9b_no_budget_ignores_the_window_as_today(tmp_path, monkeypatch):
@@ -285,12 +349,26 @@ def test_c_a_budget_partial_run_is_a_ports_diff_baseline_and_a_ports_partial_one
     assert _comparable(_budget_partial_state(ports_state="partial")) is False
 
 
+def test_c2_a_stage_skipped_because_it_needs_a_left_out_one_is_still_a_baseline():
+    """vulns needs versions (DEPENDS): with versions left out it is skipped "needs versions", which is the budget's doing too."""
+    from scanengine.diff import _comparable
+    st = _budget_partial_state()
+    st.stages["vulns"] = StageState(state="skipped", reason="needs versions")
+    st.stages["smb2"] = StageState(state="skipped", reason="needs vulns")          # and down the chain
+    assert _comparable(st) is True
+    st.stages["web"] = StageState(state="skipped", reason="needs ports")           # a skip the budget did not cause
+    assert _comparable(st) is False
+    st2 = _budget_partial_state()
+    st2.stages["web"] = StageState(state="skipped", reason="auto-fragile set not in place")
+    assert _comparable(st2) is False
+
+
 def test_13c_the_area_reads_not_checked_with_the_budget_words_never_zero():
     from app import feedview
     assert feedview.PLAIN_REASON["time budget"] == SKIP_WORDS
     cov = feedview.coverage_words("partial", {"versions": {"state": "skipped",
                                                            "reason": "time budget: about 50 min needed, 10 min left of 1 h"}})
-    assert cov["services"]["word"] == "not checked"
+    assert cov["services"]["word"] == feedview.NOT_CHECKED              # "not checked in this scan", never 0
     lan = feedview._lan_coverage(cov, "partial")
     assert lan["services"]["reason"] == SKIP_WORDS
 
@@ -302,3 +380,52 @@ def test_15_no_budget_leaves_the_run_record_as_today(tmp_path, monkeypatch):
     saved = json.loads((run / "run.json").read_text())
     assert not any("time_budget" in (s.get("counts") or {}) for s in saved["stages"].values())
     assert "time_budget" not in json.dumps(saved)
+
+
+# -- 5: the proposal, the CLI line and the Scan page -----------------------------------------------------------------------
+from test_next272_ports_estimate import doc_of, naabu, sites  # noqa: E402,F401  (fixture)
+from test_scope_propose_cli import A, propose_cli, site_new, texts  # noqa: E402
+
+
+def test_5_the_proposal_carries_the_budget_keys_and_the_cli_prints_the_line(sites, monkeypatch, capsys):
+    site_new()
+    naabu(monkeypatch, True)
+    assert "time_budget_s" not in doc_of(monkeypatch, capsys)              # no budget: no key, as today
+    f = sites / "lab" / "site.yml"
+    f.write_text(f.read_text() + "time_budget_minutes: 15\n")
+    doc = doc_of(monkeypatch, capsys)
+    assert doc["time_budget_s"] == 900 and "time budget of 15 min" in doc["time_budget_words"]
+    capsys.readouterr()
+    assert propose_cli(monkeypatch, texts(**A), "--site", "lab") == 0
+    (ln,) = [x for x in capsys.readouterr().out.splitlines() if x.strip().startswith("time budget:")]
+    assert doc["time_budget_words"] in ln
+
+
+def test_5b_the_run_context_gets_the_sites_budget():
+    import inspect
+    from scanengine import cli
+    src = inspect.getsource(cli)
+    assert src.count("time_budget_s=site.time_budget_s") == 1
+
+
+def test_5c_the_scan_page_shows_the_sentence_under_the_ports_fact_and_nothing_on_start():
+    from test_ui_b1_scan_static import PAGE, _fn
+    page = PAGE.read_text()
+    facts = _fn(page, "gridFacts")
+    assert facts.index("Ports step") < facts.index("Time budget") and "esc(p.time_budget_words)" in facts
+    assert "Number.isInteger(p.time_budget_s) && p.time_budget_s > 0" in facts and "nets.length === 1 && Number.isInteger(p.time" in facts
+    assert page.count("time_budget") == facts.count("time_budget")        # read nowhere else: Start and the authorisation unchanged
+
+
+# -- 14: LAN -----------------------------------------------------------------------------------------------------------------
+def test_14_the_reason_text_is_the_only_new_lan_datum():
+    from app import feedview
+    assert not any("budget" in str(k) for k in feedview.LAN_TOP)
+    left = {"versions": {"state": "skipped", "reason": "time budget: about 50 min needed, 10 min left of 1 h"}}
+    other = {"versions": {"state": "skipped", "reason": "needs ports"}}
+    a = feedview._lan_coverage(feedview.coverage_words("partial", left), "partial")
+    b = feedview._lan_coverage(feedview.coverage_words("partial", other), "partial")
+    diff = {k for k in a if a[k] != b[k]}
+    assert diff == {"services"} and a["services"]["word"] == b["services"]["word"]
+    assert a["services"]["reason"] == SKIP_WORDS and b["services"]["reason"] == feedview.PLAIN_REASON["skipped"]
+    assert "50 min" not in json.dumps(a)                                   # the figures stay analyst-only

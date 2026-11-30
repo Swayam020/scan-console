@@ -972,7 +972,12 @@ PLAIN_REASON = {
     "unreadable": "This step's results could not be read.",  # ... or cannot be parsed
     "recorded": "From an imported scan file, not a scan this console ran.",
     "fragile": "Not probed, on purpose: this device is marked fragile.",
+    # NEXT 277: a step the site's time budget left out (stage reason "time budget: ..."), or that would not finish before the
+    # authorised scan time ends (stage reason "authorised time ends first: ..."; the window is the hard cut, NEXT 281)
+    "time budget": "Left out to keep to this site's time budget.",
+    "authorised time ends first": "Left out: it would not finish before the authorised scan time ends.",
 }
+_BUDGET_REASONS = ("time budget", "authorised time ends first")      # scanengine.run BUDGET_REASON, WINDOW_FIRST
 # SAFETY NEXT 162: on LAN, while the loopback console marks the run's stop as not confirmed, a step's "was stopped" reads this instead
 UNCONFIRMED_REASON = "This step was still running when the stop was asked, and the scan did not confirm it stopped."
 _STAGE_REASONS = ("partial", "failed", "stopped", "skipped")
@@ -1178,7 +1183,7 @@ def _copy(value, shape):
     return [_copy(v, inner) for v in value if isinstance(v, wanted)]
 
 
-def _not_checked_reason(run_state, state) -> str:
+def _not_checked_reason(run_state, state, raw=None) -> str:
     """The sentence for an area that reads not (or partly) checked. A run in a state the coverage
     table does not know (unreadable, failed, ...) gave every area its own state: that one decides.
     Otherwise the area's: a step still `running` in a run no longer live was stopped; a done step
@@ -1187,6 +1192,10 @@ def _not_checked_reason(run_state, state) -> str:
         return PLAIN_REASON[run_state if run_state in _STAGE_REASONS else "not checked"]
     if state == "running":
         return PLAIN_REASON["stopped"]
+    if state == "skipped" and isinstance(raw, str):
+        for key in _BUDGET_REASONS:                    # NEXT 277: only the reason's fixed head is read, never its figures
+            if raw.startswith(f"{key}:"):
+                return PLAIN_REASON[key]
     if state in _STAGE_REASONS or state in _FILE_REASONS:
         return PLAIN_REASON[state]
     return PLAIN_REASON["not checked"]
@@ -1207,7 +1216,7 @@ def _lan_coverage(coverage, run_state, unconfirmed: bool = False) -> dict:
         elif word == RECORDED:
             reason = PLAIN_REASON["recorded"]
         elif word in (PARTLY, NOT_CHECKED):
-            reason = _not_checked_reason(run_state, state)
+            reason = _not_checked_reason(run_state, state, entry.get("reason"))
         else:
             word, reason = NOT_CHECKED, PLAIN_REASON["not checked"]
         if unconfirmed and reason == PLAIN_REASON["stopped"]:

@@ -32,7 +32,7 @@ from scanengine.grammar import Refused
 from scanengine.guard import Stopped
 from scanengine.estimate import estimate
 from scanengine.intensity import clamp_to_ceiling, slots_of
-from scanengine.run import PROBLEM_STATES, RunState, now_iso
+from scanengine.run import BUDGET_REASON, PROBLEM_STATES, WINDOW_FIRST, RunState, budget_skipped, now_iso
 from scanengine.site import SiteError, scope_sha256
 from scanengine.sitelock import LockHeld, acquire_print
 from scanengine.stages import StageContext, confirmed_only, usable
@@ -60,6 +60,13 @@ NO_PROBE_STAGES = ("wazuh",)
 CLASSIFY_FAILED = "classification-failed"   # the `signature` of a host the classifier never judged
 PORTS_FALLBACK = "ports-fallback"           # ... of one the ports stage's fallback named (Z3)
 NOTE_SECTIONS = ("summary", "chains", "gaps", "rule_proposals")
+# NEXT 277 (TIME-BUDGET-S-30N, BUDGET-NO-AI-CUT-30N): a site's time budget leaves out, at a stage's boundary and never mid-stage,
+# a probe stage whose estimate does not fit in what is left of min(budget, authorised window). Only these may be left out;
+# discover and ports are never left out but count; wazuh, vulns, analyse and the post stages (the AI notes, the report) are
+# neither left out nor counted. The budget never sets guard.stopped, never kills a stage and changes no rate or timeout.
+BUDGET_STAGES = ("versions", "smb", "web", "tls", "ssh")
+BUDGET_COUNTED = ("discover", "ports") + BUDGET_STAGES
+_monotonic = time.monotonic                 # the budget's clock: a wall-clock jump never skips or admits a stage
 POLL_S = 0.2                            # how often a post stage looks at Stop while it waits
 
 
@@ -196,6 +203,8 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
     registry = registry or default_registry()
     state.intensity = asdict(clamp_to_ceiling(ctx.intensity)[0])   # the first save below records it
     blocked = _apply_recorded(state, ctx)   # why the deep stages may not run, or None
+    budget_s = getattr(ctx, "time_budget_s", None)
+    used = 0.0                              # the counted stages' own monotonic durations (BUDGET_COUNTED)
     for name in STAGE_ORDER:
         stage = state.stages.get(name)
         if stage is None:
@@ -213,7 +222,6 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             stage.state, stage.reason = "skipped", f"needs {dep}"
             state.save(ctx.run_dir)
             continue
-        stage.state, stage.started = "running", now_iso()
         # Z0: the estimate goes in at start, from the upstream counts, and is merged back into every
         # replacement of stage.counts below (a stage's own report, its result, a stop or a failure)
         basis = None
@@ -228,6 +236,16 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             extra["estimate_basis"] = basis
             if cin.get("extra_error"):
                 extra["estimate_extra_error"] = cin["extra_error"]
+        if budget_s is not None and name in BUDGET_STAGES:
+            # NEXT 277: after the Stop check, the auto-fragile block and DEPENDS, so it never overrides them
+            skip = _over_budget(est, budget_s, used, ctx.guard)
+            if skip is not None:
+                stage.state, stage.reason = "skipped", skip
+                state.save(ctx.run_dir)
+                continue
+            if est is None:                 # pen ruling (b): an unknown is no evidence of an overrun; it runs
+                extra["time_budget"] = "not judged"
+        stage.state, stage.started = "running", now_iso()
         stage.counts = dict(extra)
         state.save(ctx.run_dir)
 
@@ -236,7 +254,10 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             _state.save(_dir)
 
         ctx.report_counts = report_counts
+        t0 = _monotonic()
         _attempt(stage, lambda: registry[name](ctx))
+        if name in BUDGET_COUNTED:
+            used += max(0.0, _monotonic() - t0)
         stage.finished = now_iso()
         stage.counts = dict(stage.counts or {}) | extra
         if name == "ports" and (stage.counts or {}).get("scanner") == "naabu+nmap":
@@ -275,10 +296,35 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
         if name in state.stages:
             _post_stage(state, ctx, name)
     state.state = "stopped" if ctx.guard.stopped else (
-        "partial" if failed_scan_stages(state) or blocked is not None else "done")
+        "partial" if failed_scan_stages(state) or budget_skipped(state) or blocked is not None else "done")
     state.finished = now_iso()
     state.save(ctx.run_dir)
     return state
+
+
+def _over_budget(est, budget_s: int, used: float, guard) -> str | None:
+    """NEXT 277: the skip reason when a stage estimated at `est` s would not finish inside what is left of the budget or of the
+    authorised window (guard.window_left), whichever ends first; None when it fits or its time is not known. A window end nearer
+    than the budget's, or at the same time, names itself (NEXT 281 change request): the window is the hard cut."""
+    if est is None:
+        return None
+    left = budget_s - used
+    try:
+        window = guard.window_left() if callable(getattr(guard, "window_left", None)) else None
+    except Exception:
+        window = None
+    if window is not None and window <= left:
+        if est <= window:
+            return None
+        return f"{WINDOW_FIRST}: about {_dur(est)} needed, {_dur(window)} left"
+    if est <= left:
+        return None
+    return f"{BUDGET_REASON}: about {_dur(est)} needed, {_dur(left)} left of {_dur(budget_s)}"
+
+
+def _dur(seconds) -> str:
+    from scanengine.estimate import duration_text
+    return duration_text(max(0, round(seconds)))
 
 
 def _blocks(name: str) -> bool:

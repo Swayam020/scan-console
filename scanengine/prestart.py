@@ -78,3 +78,24 @@ def words(bound: dict) -> str:
     floor = f" (at least {bound['ports_estimate_floor']} if only one answers)" if bound.get("ports_estimate_floor") else ""
     return (f"about {bound['ports_s_per_device']} s for each device found{floor}, at most about "
             f"{bound['ports_estimate_max']} if all {bound['ports_estimate_targets']} addresses answer{tail}")
+
+
+def budget_words(bound: dict, discover_s, budget_s) -> dict:
+    """NEXT 277: the site's time budget beside 272's figure, before Start. {} with no budget. Otherwise `time_budget_s` and one
+    sentence: over (discover + the ports bound if every address answers is more than the budget), within, or not known. It never
+    says the scan fits (nothing before discovery knows the device count) and never names the AI notes, which the budget leaves
+    out (BUDGET-NO-AI-CUT-30N). The budget never blocks Start."""
+    if budget_s is None:
+        return {}
+    budget = estimate.duration_text(budget_s)
+    ports_s = bound.get("ports_estimate_max_s") if isinstance(bound, dict) else None
+    if ports_s is None or discover_s is None:
+        text = f"This site has a time budget of {budget}; the time before Start is not known."
+    elif discover_s + ports_s > budget_s:
+        text = (f"If every address answers, finding devices and listing their ports alone could take up to "
+                f"{estimate.duration_text(round(discover_s + ports_s))}, more than this site's time budget of {budget}. The scan "
+                f"keeps to the budget by leaving out later checks that do not fit; each one will read 'not checked: time budget'.")
+    else:
+        text = (f"Within this site's time budget of {budget} for finding devices and listing ports; the later checks depend on "
+                f"how many devices answer.")
+    return {"time_budget_s": budget_s, "time_budget_words": text}

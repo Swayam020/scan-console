@@ -15,6 +15,18 @@ STAGE_STATES = ("queued", "running", "done", "skipped", "partial", "failed", "st
 # network was never looked at, so the run is partial, the diff takes no automatic baseline from it
 # and the caller's exit code is a failure.
 PROBLEM_STATES = ("failed", "partial")
+# NEXT 277: a scan stage a site's time budget left out (pipeline.BUDGET_STAGES) is "skipped" with a reason starting with one of
+# these: the budget's own end, or the authorised window's when that ends first (NEXT 281 change request)
+BUDGET_REASON = "time budget"
+WINDOW_FIRST = "authorised time ends first"
+
+
+def budget_skipped(state) -> list[str]:
+    """The scan stages the site's time budget left out, in run.json's order. A run with any is partial; the report's cover names
+    them; the ports diff still takes such a run as a baseline (pen ruling (c): ports is never left out)."""
+    return [name for name, stage in state.stages.items()
+            if stage.state == "skipped" and isinstance(stage.reason, str)
+            and stage.reason.startswith((f"{BUDGET_REASON}:", f"{WINDOW_FIRST}:"))]
 RUN_ID_RE = re.compile(r"^\d{8}_\d{6}(-\d+)?$")
 # RUN_ID_RE has no length limit and its \d takes any Unicode digit, so it accepts names no folder can
 # have (over 255 bytes: ENAMETOOLONG) or that only a hand-typed id would hold. A NEW run id, from

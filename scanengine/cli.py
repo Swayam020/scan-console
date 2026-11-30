@@ -619,7 +619,9 @@ def cmd_run(args) -> int:
                            # what the names resolved to, so the sweep sweeps them, and the ports this
                            # site asked for on top of the profile's
                            targets=tuple(named.items) if named is not None else (),
-                           ports_extra=site.ports_extra())
+                           ports_extra=site.ports_extra(),
+                           # NEXT 277: the site's time budget (None = no budget, today's run); pipeline.BUDGET_STAGES
+                           time_budget_s=site.time_budget_s)
         if not args.no_baseline:
             notes = [baseline.SMB_ANON_NOTE] if "smb" in selected else None
             baseline.append_start(state.id, state.scanner_ip, label, args.profile,
@@ -1294,6 +1296,8 @@ def cmd_scope_propose(args, host_texts: tuple[str, str, str] | None = None,
         if networks:
             print(f"  discover estimate: {estimate_text}")
             print(f"  ports estimate: {prestart.words(keys)}")
+            if keys.get("time_budget_words"):
+                print(f"  time budget: {keys['time_budget_words']}")
         if replaced:
             print(f"replaced: {', '.join(replaced)}")
         if written:
@@ -1523,8 +1527,10 @@ def _estimate_keys(networks, site, profile: str = QUICKSTART_PROFILE) -> dict:
                                  intensity=intensity, ports_extra=site.ports_extra() if site is not None else (),
                                  site_rules=site.rules_file() if site is not None else None,
                                  naabu=tools.find("naabu") is not None, config_dir=CONFIG, profile=profile)
+    # NEXT 277: the site's time budget beside the figure ({} with no site or no budget); it never blocks Start
+    budget = prestart.budget_words(bound, seconds, site.time_budget_s if site is not None else None)
     return {"discover_estimate_s": seconds,
-            "discover_estimate": estimate.duration_text(seconds) if seconds is not None else "unknown", **bound}
+            "discover_estimate": estimate.duration_text(seconds) if seconds is not None else "unknown", **bound, **budget}
 
 
 def _siteless_proposal(proposal, remove, profile: str = QUICKSTART_PROFILE) -> dict:

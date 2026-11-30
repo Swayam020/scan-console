@@ -74,6 +74,9 @@ PLAIN_REASON_LITERAL = {
     "unreadable": "This step's results could not be read.",
     "recorded": "From an imported scan file, not a scan this console ran.",
     "fragile": "Not probed, on purpose: this device is marked fragile.",
+    # NEXT 277: the two new LAN reason texts (the budget's, and the window's when it ends first); the figures stay analyst-only
+    "time budget": "Left out to keep to this site's time budget.",
+    "authorised time ends first": "Left out: it would not finish before the authorised scan time ends.",
 }
 RECORDED_WORD = "recorded by an import"
 STAGE_NAMES = {"discover", "ports", "versions", "smb", "web", "tls", "ssh", "wazuh", "vulns", "analyse"}
