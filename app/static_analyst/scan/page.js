@@ -22,6 +22,12 @@ let calls = [];                          // what each call button of the shown s
 let building = [];                       // the calls of the screen being built; draw() makes them the shown ones
 let shownId = null;                      // the answer id of the shown screen (P3-ANSWER-BIND-25N)
 let page = null;                         // the mounted page: { refresh }
+// Swayam 30 Nov 15:10 ("when I go for another scan it skips the first page"): opening Scan shows the start screen, even when the
+// slot still holds an earlier answer (a finished run, or a proposal left unconfirmed). That answer shows again only after a click
+// on this page; a live scan (running / starting) always shows. The top button's own start goes straight to its answer (fromTop)
+let atEntry = false, fromTop = false;
+const entryStart = (st) => atEntry && st?.phase === 'answered' && ['ran', 'ask', 'choose'].includes(st?.answer?.status)
+  && !(st.answer.status === 'ran' && st.run && st.run.state === 'running');
 let clickRefused = false;                // the last call was refused (a 409, or no 2xx): shown once, never resent
 let refusedLine = '';                    // that refusal's own line from the server ('' = the out-of-date screen's own words)
 // item 9 (pen 28 Nov): a refused click says the server's reason, except the real stale case: a 409 whose line is the stale
@@ -179,7 +185,9 @@ async function onClick(e) {
   const fields = calls[Number(b.dataset.call)];
   if (!fields) return;
   const r = await send(fields);
-  if (r !== null) afterCall(r, fields.action);
+  if (r === null) return;
+  atEntry = false;    // NEXT 287 r2 M2: only once the call went out and came back (as onTopClick): a poll while it is out redraws the entry screen, never the old answer
+  afterCall(r, fields.action);
 }
 // #34 (SAFETY): Cancel drops the shown proposal on the server (action=cancel with its answer id: it launches nothing), then leaves
 // for Live as before, so Scan reopens on the true state. A refused or failed cancel changes nothing on the server, and Scan shows
@@ -194,7 +202,8 @@ async function cancel() {
 async function onTopClick() {
   const r = await send({ action: 'start' });
   if (r === null) return;
-  if (location.hash !== '#/scan') location.hash = '#/scan';
+  atEntry = false;
+  if (location.hash !== '#/scan') { fromTop = true; location.hash = '#/scan'; }
   afterCall(r);
 }
 
@@ -232,11 +241,15 @@ function paint() {
   observeStop();
   if (!topBtn) return;
   const running = lastPhase === 'running', starting = lastPhase === 'starting', failed = lastFailed || domFailed(), stopping = !failed && stopHeld();
+  // NEXT 287 M3 (Swayam's pick A, 30 Nov 17:11): the Scan page's entry screen hides a held ask/choose, so there the top button
+  // is the start it shows ({action: 'start'}, as always; the new proposal needs its own OK on its own screen). Once the ask
+  // shows, and off the Scan page, a held proposal waits as before; the failed, stopping and live words come first either way
+  const askOpen = lastAsk && !(page && entryStart(lastSt));
   // A1 and ui-1 item 2 (B7): off while a call or a scan is starting (every start is refused then) and while a proposal is open
   // (its own button authorises; this one would only check again), each with its own words; held until the first good read
-  topBtn.disabled = !ready || pending || unread || running || starting || lastAsk || failed || stopping;
+  topBtn.disabled = !ready || pending || unread || running || starting || askOpen || failed || stopping;
   if (topLabel) topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping || !ready || unread ? holdWord() : running ? 'Scan running'
-    : starting ? (launched || lastSt?.here !== true || lastSt?.kind !== 'quickstart' ? 'Starting…' : 'Checking…') : lastAsk ? 'Waiting for your OK' : TOP_WORD;
+    : starting ? (launched || lastSt?.here !== true || lastSt?.kind !== 'quickstart' ? 'Starting…' : 'Checking…') : askOpen ? 'Waiting for your OK' : TOP_WORD;
   // item 6 (pen go (2)): the settle hold says why on hover; the label stays "Checking…"
   if (!failed && stopping && holdWord() === 'Checking…') topBtn.title = HOLD_WHY; else topBtn.removeAttribute('title');
 }
@@ -381,6 +394,7 @@ function stepOf(st, refused) {
   if (ph === 'running') return { cur: 3, stop: false };
   if (ph === 'starting') return { cur: launched && st?.here === true ? 3 : 1, stop: false };   // A1: an authorised start is step 3, never step 1 again
   if (refused) return { cur: 2, stop: false };
+  if (entryStart(st)) return { cur: 0, stop: false };                     // NEXT 287 r2 N1: below refused, as screenHTML orders them
   if (ph !== 'answered') return { cur: 0, stop: false };
   if (!a) return { cur: 1, stop: true };
   if (s === 'ask') return { cur: 2, stop: false };
@@ -401,7 +415,7 @@ function screenHTML(st, refused, line = '') {
   // can still read "running", or idle with no stop fields (r2: the gap after the engine exits): never any other screen over it.
   // A stop still under way (or inside that gap) shows its own card, never a start
   if (ph !== 'running' && ph !== 'starting' && stopHeld()) return launchHold(st) ? launchingScreen(false) : stoppingScreen(holdWord());
-  return ph === 'running' ? runCard(st, true) : ph === 'starting' ? (launched && st?.here === true ? launchingScreen(true) : startingScreen(st)) : refused ? staleScreen(line) : ph !== 'answered' ? startScreen()
+  return ph === 'running' ? runCard(st, true) : ph === 'starting' ? (launched && st?.here === true ? launchingScreen(true) : startingScreen(st)) : refused ? staleScreen(line) : ph !== 'answered' || entryStart(st) ? startScreen()
     : !a ? noAnswerScreen(st) : s === 'ask' && a.cover != null ? coverScreen(a) : s === 'ask' ? askScreen(a) : s === 'choose' ? chooseScreen(a)
       : s === 'ran' ? ranScreen(st) : refusedScreen(a);
 }
@@ -635,6 +649,7 @@ function advancedPage(host) {
 export function mount(host, ctx) {
   if (location.hash === '#/scan/advanced') return advancedPage(host);     // T03: the Advanced form, its own page under #/scan
   C = ctx;
+  atEntry = !fromTop; fromTop = false;
   style();
   host.innerHTML = pageHTML();
   const steps = host.querySelector('.sc-steps-host'), body = host.querySelector('.sc-body');
@@ -672,6 +687,7 @@ export function mount(host, ctx) {
   }
   function draw(st) {
     if (st && (st.phase === 'running' || st.run_id || st.answer?.status === 'ran')) ranHere = true;
+    if (LIVE_PH.includes(st?.phase)) atEntry = false;
     const refused = clickRefused && st?.phase !== 'running' && st?.phase !== 'starting';
     const line = refused ? refusedLine : '';
     clickRefused = false;
@@ -733,5 +749,5 @@ export function mount(host, ctx) {
   host.addEventListener('keydown', onKey);
   observeStop();
   refresh();
-  return { destroy() { gone = true; horizon?.destroy(); horizon = null; mini?.destroy(); mini = null; host.removeEventListener('keydown', onKey); clearTimeout(timer); clearTimeout(liveTimer); if (page === me) { page = null; readButton(); } } };
+  return { destroy() { gone = true; horizon?.destroy(); horizon = null; mini?.destroy(); mini = null; host.removeEventListener('keydown', onKey); clearTimeout(timer); clearTimeout(liveTimer); if (page === me) { page = null; paint(); readButton(); } } };   // NEXT 287 r3: repaint off the page at once (a held ask waits again), not at the next good read
 }

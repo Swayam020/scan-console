@@ -40,7 +40,8 @@ def test_a1_only_an_accepted_authorising_click_marks_the_launch():
     assert page.count("launched = ") == 3 and "let launched = false;" in page
     after = _body(page, "function afterCall(r, action = '') {")
     assert "launched = ok && AUTHORISING.includes(action);" in after
-    assert "if (r !== null) afterCall(r, fields.action);" in _body(page, "async function onClick(e) {")
+    click = _body(page, "async function onClick(e) {")       # NEXT 287 r2 M2: no call out (null) returns before atEntry and afterCall
+    assert "  if (r === null) return;\n" in click and click.endswith("\n  afterCall(r, fields.action);")
     assert _body(page, "async function onTopClick() {").endswith("\n  afterCall(r);")      # the top button's start is no authorise
     pub = _body(page, "function publish(st) {")
     # cleared once the run is seen live, a stop or a failure takes over, or the start is over and no hold is left
@@ -75,7 +76,7 @@ def test_a1_b7_the_top_button_words_follow_the_launch_and_the_proposal():
     assert "lastSt = st;" in _body(page, "function publish(st) {") and "let lastPhase = null, lastStopping = false, lastFailed = false, lastSt = null;" in page
     # this console's own check reads "Checking…"; an authorised launch, or a start from elsewhere, "Starting…"; a proposal "Waiting for your OK"
     assert "starting ? (launched || lastSt?.here !== true || lastSt?.kind !== 'quickstart' ? 'Starting…' : 'Checking…')" in paint
-    assert ": lastAsk ? 'Waiting for your OK' : TOP_WORD;" in paint
+    assert ": askOpen ? 'Waiting for your OK' : TOP_WORD;" in paint
     assert paint.index("failed ? 'Stop not confirmed'") < paint.index("stopping || !ready || unread ? holdWord()") < paint.index("running ? 'Scan running'")
 
 
