@@ -44,7 +44,7 @@ export function keyRows({ height = 'beam', news = false, inet = false, busy = fa
     ${news ? row('news', 'Aqua rings: news in the last minute.') : ''}
     ${busy ? row('busy', 'A pulsing ring: being checked now.') : ''}
     ${ring ? row('news', 'The big aqua ring: how far the running step, or the whole scan, has come.') : ''}
-    ${guess ? row('guess', "Dashed area: partially identified. Type read from the network card's maker or open ports, not confirmed.") : ''}
+    ${guess ? row('guess', "Dashed area: partially identified. Type read from the network card's maker, its open ports or an earlier scan, not confirmed.") : ''}
     ${inet ? row('inet', 'Gold line = a device on a public address you approved.') : ''}
     ${row('picked', 'A white ring: the device you selected or point at.')}`;
 }

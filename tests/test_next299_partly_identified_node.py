@@ -1,6 +1,6 @@
 """NEXT 299 C (pen DECIDE-NIGHT-30N item 8, shots C approved 1 Dec ~00:5x): the guessed groups (NEXT 270 role_likely) are no longer
 "Likely ..." groups each with its own mark. On Live and the map they sit together INSIDE one dashed ring, "Partially identified ·
-N devices", with one caption ("Type read from the network card's maker or open ports, not confirmed"); their names are plain, short
+N devices", with one caption (GUESS_CAPTION; NEXT 302c added "or an earlier scan"); their names are plain, short
 and whole ("Personal devices", "Network gear"), no "?", no badge, no italics; the confirmed groups and "Not identified yet" keep
 their solid rings outside it. The aria text keeps "(a guess)". Under 900 px the tab drops the caption (it stays in the title and in
 "What each mark means"). The Devices list groups the same way under a "Partially identified" heading.
@@ -12,7 +12,7 @@ import test_ui_settings_static as sts
 from test_uip_a3_one_stop_source_node import UI, _node
 
 MODEL, SCENE, DEVICES, KEY = UI / "model.js", UI / "dash" / "atlas" / "scene.js", UI / "pages" / "devices.js", UI / "dash" / "atlas" / "key.js"
-CAPTION = "Type read from the network card's maker or open ports, not confirmed"
+CAPTION = "Type read from the network card's maker, its open ports or an earlier scan, not confirmed"   # NEXT 302c
 
 
 def _districts(devices, live=False):

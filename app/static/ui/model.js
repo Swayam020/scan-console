@@ -337,10 +337,11 @@ export function networksOf(meta, state) {
 // not listed here drops its bracket. GUESS_CAPTION: the one sentence the "Partially identified" ring, its tab and the key say.
 const GUESS_NAMES = [[/^Personal device/, 'Personal devices', 'Personal device'], [/^PC, laptop or server/, 'PCs, laptops or servers', 'PC, laptop or server'],
   [/^Network equipment/, 'Network gear', 'Network gear'], [/^Apple device/, 'Apple devices', 'Apple device'], [/^Phone or TV/, 'Phones or TVs', 'Phone or TV']];
-const bare = (k) => k.replace(/\s*\(.*?\)\s*/g, ' ').trim();
+// NEXT 302c: linear on any label (the old /\s*\(.*?\)\s*/g was quadratic on many "("): 120 characters first, then only innermost (...)
+const bare = (k) => String(k).slice(0, 120).replace(/\([^()]*\)/g, ' ').replace(/\s+/g, ' ').trim();
 export const guessShort = (k) => GUESS_NAMES.find(([re]) => re.test(k))?.[1] || bare(k);
 export const guessOne = (k) => GUESS_NAMES.find(([re]) => re.test(k))?.[2] || bare(k);
-export const GUESS_CAPTION = "Type read from the network card's maker or open ports, not confirmed";
+export const GUESS_CAPTION = "Type read from the network card's maker, its open ports or an earlier scan, not confirmed";   // NEXT 302c: + earlier scan
 export const MAX_DISTRICTS = 16;   // likely groups (A: own groups) can add up to ~10 on one network
 export function districtsOf(meta, state) {
   const nets = networksOf(meta, state), known = new Set(CLASSES.map((c) => c.id));
@@ -397,7 +398,8 @@ function foldLikely(nets, parts) {
  *  "A guess" (NEXT 270). `stage` is the stage whose end gave the hint (feedview role_hint). */
 const GUESS_AFTER = { ports: 'the port check', versions: 'the service check', smb: 'the Windows file-sharing check', web: 'the web check',
   tls: 'the encryption check', ssh: 'the SSH check', wazuh: 'the monitoring check' };
-export const guessWords = (likely) => (!likely?.stage ? 'A guess'
+export const guessWords = (likely) => (typeof likely?.rule === 'string' && likely.rule.startsWith('earlier:') ? 'From an earlier scan'   // NEXT 302: no maker guess
+  : !likely?.stage ? 'A guess'
   : Object.hasOwn(GUESS_AFTER, likely.stage) ? `A guess so far (after ${GUESS_AFTER[likely.stage]})` : 'A guess so far');
 function cidrTest(cidr) {
   const [base, bits] = cidr.split('/'); const n = Number(bits || 32);
