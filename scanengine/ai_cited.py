@@ -9,7 +9,13 @@ cites or drops, may only tighten, and never sets a count or a severity; a `findi
 findings, with at most one note per finding; at most MAX_GENERAL notes without one; r6b (review 1eb0cfe2): no loosening
 word, no count in words, at most MAX_CITES citations, a decimal checked whole, and a note over MAX_TEXT refused, never cut. A refused note is not printed and
 nothing says an AI looked: the page reads as if the record were not there. A record that is missing, not a plain file,
-unreadable, not a list, or keeps no note is None: no slot at all (a damaged note must not cost the reader the report)."""
+unreadable, not a list, or keeps no note is None: no slot at all (a damaged note must not cost the reader the report).
+
+HARD GATE (pen, DECIDE-NIGHT-30N item 2): the word lists below are the interim only, beside the model-written label. A
+deny-list cannot be closed (synonyms and visible spellings pass: reviews next168-r6b/r6c), so before ANY writer of
+ai_cited.json lands (AI-PROGRAM-30N steps 6-7), notes take a narrower fixed-frame shape (one sentence from a fixed set of
+frames, pointing only at cited facts). Known limit, allowed on purpose: the quantifiers none / every / all. The writer must
+produce plain ASCII and avoid the refused words, or its notes are dropped (PLAN §R6 carry)."""
 import json
 import re
 from pathlib import Path
