@@ -79,7 +79,14 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
                         site_fragile=scope.fragile)      # the site's own list only (Scope.fragile; the auto set is apart)
     # NEXT 302: a device still unknown that an earlier scan of this site identified (MAC match) gets that identification back as a
     # label (role_likely, rule earlier:<role>); a port-hint guess of this run stays; `role` is untouched, as above
-    earlier_roles.assign(devices, run_dir, port_hint_rules=earlier_roles.port_hint_ids(likely))
+    before = [(d, d.get("role_likely")) for d in devices]
+    try:
+        earlier_roles.assign(devices, run_dir, port_hint_rules=earlier_roles.port_hint_ids(likely))
+    except Exception:                                    # review abffe205 M2: the lookback never fails analyse; every label as before it
+        for d, lk in before:
+            d.pop("role_likely", None)
+            if lk is not None:
+                d["role_likely"] = lk
     findings = _with_fleet(rules.evaluate(devices, ruleset.rules), run_dir, devices, scope,
                            coverage or cov.CoverageConfig(), scope_sha256)
     # HYPERVISOR-CHECK-30N 5d: the 427-on-ESXi action's known-exploited clause, from the vulns step's KEV record

@@ -272,10 +272,33 @@ def test_review_m2_analyse_survives_any_error_in_the_lookback(tmp_path, monkeypa
     from scanengine.analyse import analyse
     from test_next275_gradual_roles import CONFIG, NO_SMB, OUI, plant
 
-    def boom(*a, **k):
-        raise RuntimeError("lookback")
-    monkeypatch.setattr(earlier_roles, "earlier_runs", boom)
-    run_dir = plant(tmp_path, {n: "done" for n in NO_SMB}, hosts={"192.0.2.25": (PC_MAC, [], None, None)}, order=NO_SMB)
+    real = earlier_roles._earlier_map
+
+    def boom(run):                                     # the first earlier run labels, the next one raises: a half-done lookback
+        if run.name == "20261130_100000":
+            raise RuntimeError("lookback")
+        return real(run)
+    monkeypatch.setattr(earlier_roles, "_earlier_map", boom)
+    run_dir = plant(tmp_path, {n: "done" for n in NO_SMB}, hosts={"192.0.2.25": (PC_MAC, [], None, None),
+                                                                  "192.0.2.26": ("00:1b:21:00:00:26", [], None, None)}, order=NO_SMB)
+    for rid, devs in (("20261130_152600", [_d("192.0.2.26", macs=("00:1b:21:00:00:26",), role="linux")]),
+                      ("20261130_100000", [_d("192.0.2.25", role="windows")])):
+        (run_dir.parent / rid).mkdir()
+        (run_dir.parent / rid / "inventory.json").write_text(json.dumps(devs))
+        (run_dir.parent / rid / "run.json").write_text("{}")
     analyse(run_dir, CONFIG, make_scope(["192.0.2.0/24"]), OUI, "192.0.2.0/24", "standard")
-    (dev,) = json.loads((run_dir / "inventory.json").read_text())
-    assert dev["role"] == "unknown" and not dev["role_likely"]["rule"].startswith("earlier:")     # this run's own guess, unchanged
+    devs = json.loads((run_dir / "inventory.json").read_text())
+    assert len(devs) == 2
+    for dev in devs:                                   # every device keeps this run's own guess: no half-done earlier label
+        assert dev["role"] == "unknown" and dev["role_likely"] and not dev["role_likely"]["rule"].startswith("earlier:")
+
+
+def test_review_m1_an_inventory_linked_to_another_sites_run_is_never_read(tmp_path):
+    other = tmp_path / "runs" / "other-site" / "20261130_120000"
+    other.mkdir(parents=True)
+    (other / "inventory.json").write_text(json.dumps([_d("192.0.2.25", role="printer")]))
+    run = _run(tmp_path, "20261130_152600", [])
+    (run / "inventory.json").unlink()
+    os.symlink(other / "inventory.json", run / "inventory.json")
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25")])
+    assert "role_likely" not in cur

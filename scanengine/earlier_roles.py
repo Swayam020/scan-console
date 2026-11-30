@@ -74,6 +74,13 @@ def _macs(device: dict) -> set[str]:
     return out
 
 
+def _own_file(run: Path, name: str) -> bool:
+    """A plain file of the run folder itself: never a symlink (review abffe205 M1: a linked inventory.json could be read from
+    anywhere), resolving inside that folder."""
+    f = run / name
+    return not f.is_symlink() and f.is_file() and f.resolve().parent == run.resolve()
+
+
 def earlier_runs(run_dir: Path) -> list[Path]:
     """The same site's earlier run folders this run may read, newest first (the folder rules of diff.previous_run, any range,
     profile or end state), at most LOOKBACK_RUNS and none more than LOOKBACK_DAYS before this run."""
@@ -85,7 +92,7 @@ def earlier_runs(run_dir: Path) -> list[Path]:
         names = sorted((d for d in run_dir.parent.iterdir()
                         if not d.is_symlink() and d.is_dir() and d.resolve().parent == root
                         and RUN_ID_RE.match(d.name) and d.name < run_dir.name
-                        and (d / "inventory.json").is_file() and (d / "run.json").is_file()), key=lambda d: d.name, reverse=True)
+                        and _own_file(d, "inventory.json") and _own_file(d, "run.json")), key=lambda d: d.name, reverse=True)
     except OSError:
         return []
     out = []
@@ -100,7 +107,7 @@ def _earlier_map(run: Path) -> dict[str, set[str]]:
     """MAC -> the confirmed roles devices with that MAC had in one earlier run; {} for a file that cannot be read or is odd."""
     try:
         devices = json.loads((run / "inventory.json").read_text())
-    except (OSError, ValueError, UnicodeDecodeError):
+    except Exception:                              # review M2: any file that will not read (a RecursionError too): skipped
         return {}
     if not isinstance(devices, list):
         return {}
@@ -123,15 +130,15 @@ def assign(devices: list[dict], run_dir: Path, *, port_hint_rules: frozenset) ->
             and not (isinstance(d.get("role_likely"), dict) and d["role_likely"].get("rule") in port_hint_rules)]
     if not want:
         return
-    left = {id(d): d for d in want}
+    left = {id(d): (d, _macs(d)) for d in want}
     for run in earlier_runs(run_dir):
         if not left:
             break
         seen = _earlier_map(run)
         if not seen:
             continue
-        for key, d in list(left.items()):
-            found = set().union(*(seen.get(m, set()) for m in _macs(d)))
+        for key, (d, macs) in list(left.items()):
+            found = set().union(*(seen.get(m, set()) for m in macs))
             if not found:
                 continue                           # not identified in this run: an older one may have
             del left[key]
