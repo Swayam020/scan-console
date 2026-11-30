@@ -80,3 +80,17 @@ def test_item5_the_rule_is_in_the_page():
     assert "let pick = [...top, ...kev.filter((r) => !top.includes(r))];" in js
     assert "if (pick.length > TAG_MAX) pick = [...[...kev].sort((a, b) => M.LEVEL_RANK[b.level] - M.LEVEL_RANK[a.level]), ...top.filter((r) => !r.kev)].slice(0, TAG_MAX);" in js
     assert "const TAGS = 3, TAG_MAX = 5;" in js
+
+
+# pen 30 Nov (review 1c6d5e15 NIT 1): the card's device counts inside the cap of 5: never a 6th tag
+@needs_node
+def test_nit1_the_cards_device_takes_the_lowest_non_kev_place_never_a_sixth():
+    full = [{"id": "192.0.2.9", "level": "critical", "rank": 9e5}, {"id": "192.0.2.8", "level": "high", "rank": 8e5},
+            {"id": "192.0.2.7", "level": "high", "rank": 7e5}, {"id": "192.0.2.2", "level": "medium", "kev": True, "rank": 102},
+            {"id": "192.0.2.1", "level": "medium", "kev": True, "rank": 101}, {"id": "192.0.2.30", "level": "low", "rank": 10}]
+    assert _run(full) == ["192.0.2.9", "192.0.2.8", "192.0.2.7", "192.0.2.2", "192.0.2.1"]             # the card's (.9) already tagged
+    ids = _run(full, picked="192.0.2.30")
+    assert ids == ["192.0.2.9", "192.0.2.8", "192.0.2.30", "192.0.2.2", "192.0.2.1"], ids             # .7, the lowest non-KEV, gives way
+    kev5 = [{"id": f"192.0.2.{k}", "level": "medium", "kev": True, "rank": 100 + k} for k in range(1, 6)] + [{"id": "192.0.2.30", "level": "low", "rank": 10}]
+    ids = _run(kev5, picked="192.0.2.30")
+    assert len(ids) == 5 and ids[-1] == "192.0.2.30" and "192.0.2.1" not in ids, ids                   # all known exploited: the last gives way

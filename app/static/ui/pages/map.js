@@ -110,8 +110,15 @@ export function mount(host, feed, ctx) {
     const all = ranked(), top = all.slice(0, TAGS), kev = all.filter((r) => r.kev);
     let pick = [...top, ...kev.filter((r) => !top.includes(r))];
     if (pick.length > TAG_MAX) pick = [...[...kev].sort((a, b) => M.LEVEL_RANK[b.level] - M.LEVEL_RANK[a.level]), ...top.filter((r) => !r.kev)].slice(0, TAG_MAX);
-    const ids = pick.map((r) => r.id);
-    const cur = shownId(); if (cur && !ids.includes(cur)) ids.push(cur); return ids;
+    // pen 30 Nov (review 1c6d5e15 NIT 1): the card's device counts inside TAG_MAX: not tagged yet and no room, it takes the lowest
+    // non-KEV place (the last in pick, which keeps label order); every place known exploited: the last one (the card's device is
+    // ringed and named in the card, so it is always tagged); never more than TAG_MAX tags
+    const ids = pick.map((r) => r.id), cur = shownId();
+    if (cur && !ids.includes(cur)) {
+      if (ids.length < TAG_MAX) ids.push(cur);
+      else { const i = pick.map((r) => !r.kev).lastIndexOf(true); ids[i < 0 ? ids.length - 1 : i] = cur; }
+    }
+    return ids;
   }
   // the card's default: the worst level first (confirmed before not confirmed, known exploited first), then the shared label order
   const worse = (a, b) => (M.LEVEL_RANK[b.level] - M.LEVEL_RANK[a.level]) || (b.sure - a.sure) || (b.kev - a.kev) || (M.labelRank(b.v, feed.state) - M.labelRank(a.v, feed.state));
