@@ -468,7 +468,7 @@ export function createScene(root, feed, ctx, opt) {
         if (d.pos) { [cx, cz] = d.pos.get(v.id); r = 0; }   // opt.plane: its cell in the zone
         const mk = M.deviceMark(v), status = M.deviceStatus(v, s);
         const lit = M.deviceChecked(v, s);   // NEXT 232: the one rule Home's "devices checked" reads too (model.js)
-        next.set(v.id, { id: v.id, v, d, x: cx + Math.cos(a) * r, z: cz + Math.sin(a) * r * (at ? HZ : 0.5), level: mk.level, sure: mk.sure, kevNoScore: M.kevNoScore(v.vulns, mk.level), wordSure: M.wordSure(v, mk), status, lit, nover: M.noVersionRead(v, s) ? (hw || M.noVersionWhy(s)) : !lit ? hw : '',   // pen 30 Nov 3b
+        next.set(v.id, { id: v.id, v, d, x: cx + Math.cos(a) * r, z: cz + Math.sin(a) * r * (at ? HZ : 0.5), level: mk.level, sure: mk.sure, kevNoScore: M.kevNoScore(v.vulns, mk.level), wordSure: M.wordSure(v, mk), status, lit, nover: M.noVersionRead(v, s) ? (hw || M.noVersionWhy(s)) : status === 'not-checked' ? hw : '',   // pen 30 Nov 3b
           lift: opt.tall && lit && !opt.plane ? (LIFT[mk.level] ?? LIFT.unknown) * (opt.view?.lift ?? 1) : 0, recent: s.phase.live && s.clock - Math.max(v.found_t || 0, v.updated_t || 0) <= RECENT_S,
           inet: M.classOf(v) === 'internet', name: M.nameOf(v), cls: M.classOf(v), cves: v.vulns.length, kev: M.hasKev(v) });
       });

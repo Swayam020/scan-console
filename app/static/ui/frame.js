@@ -369,9 +369,26 @@ document.addEventListener('click', (e) => {
 // ---------- device and CVE detail (beside the scene, not modal) ----------
 let lastFocus = null;
 function openDrawer(html) {
+  const d = $('#drawer');
+  // refreshDevice: the open drawer redrawn in place (the focus to return to is kept, no slide); unchanged: untouched; its body keeps
+  // its scroll and the focus stays in the drawer (on Close when the focused node was replaced)
+  if (drawerKeep) {
+    if (d.dataset.h === html) return;
+    const b = $('.drawer-b', d), top = b ? b.scrollTop : 0, had = d.contains(document.activeElement);
+    d.innerHTML = html; d.dataset.h = html; const nb = $('.drawer-b', d); if (nb) nb.scrollTop = top;
+    if (had && !d.contains(document.activeElement)) $('.close', d)?.focus({ preventScroll: true });
+    return;
+  }
   lastFocus = document.activeElement;
-  const d = $('#drawer'); d.innerHTML = html; d.hidden = false; void d.offsetWidth; d.classList.add('on');
+  d.innerHTML = html; d.dataset.h = html; d.hidden = false; void d.offsetWidth; d.classList.add('on');
   $('.close', d).focus({ preventScroll: true });
+}
+// NEXT 251 follow-up (review 76627d30, pen 30 Nov): a Stop's change redraws the open device drawer at once (its held words: T07d's
+// held, the not-checked word), not on the next open; only while it is open on a device (selected), never a CVE drawer
+let drawerKeep = false, heldDrawn = null;   // heldDrawn: the held words the drawer and the fallback table were last redrawn for (stopSignal)
+function refreshDevice() {
+  if (!selected || !$('#drawer')?.classList.contains('on')) return;
+  drawerKeep = true; try { openDevice(selected); } finally { drawerKeep = false; }
 }
 function closeDrawer() {
   const d = $('#drawer'); if (!d.classList.contains('on')) return;
@@ -395,6 +412,8 @@ document.addEventListener('keydown', (e) => {
 // the empty views' "Scan this network" (empty.js) is the top bar's Scan button: one way to start a scan (loopback only)
 document.addEventListener('click', (e) => { if (e.target.closest('[data-scan-now]')) $('#scan-btn')?.click(); });
 $('#drawer').addEventListener('click', (e) => { if (e.target.closest('.close')) closeDrawer(); });
+// review d1700b13 SHOULD-2: "show all" is wired here once (delegated), so a redraw of the drawer never adds a listener
+$('#drawer').addEventListener('click', (e) => { const b = e.target.closest('#show-all'); if (!b) return; $('#drawer').querySelectorAll('.extra').forEach((li) => { li.hidden = false; }); b.remove(); });
 
 // UI polish #19 (28 Nov): a device whose matching is not done (fragile, being checked, not checked) can still have findings
 // listed below; its worst one shows, said as partial ("so far" while checked, "from its findings" otherwise), never as the
@@ -469,7 +488,6 @@ function openDevice(id) {
       ${v.possible.length ? `<h3>Possible, listed apart and not counted (${v.possible.length})</h3>${POSSIBLE_LEDE}<ul class="cve-list">${model.possibleSort(v.possible).map((r) => `<li><div class="row"><span class="conf">Possible${st === 'fragile' ? ' · on a fragile device' : ''}</span><button class="mono linkish" data-cve="${esc(r.cve)}">${esc(r.cve)}</button>${r.kev ? kevTag() : ''}</div><div class="row"><span class="muted" style="font-size:var(--fs-xs)">${esc(model.POSSIBLE_WHY[model.possibleWhy(r)])} · ${productOf(v, r) ? `${esc(productOf(v, r))} on port` : 'port'} <span class="mono">${portText(r.port)}</span></span></div></li>`).join('')}</ul>` : ''}
     </div>`);
   $('#drawer').setAttribute('data-testid', 'device-detail');
-  $('#show-all')?.addEventListener('click', (e) => { $('#drawer').querySelectorAll('.extra').forEach((li) => { li.hidden = false; }); e.target.remove(); });
 }
 // note 2 item 3 (pen's conditions): what to do names the product, the version seen, the first fixed version when the KB has
 // one (NVD, every vulnerable range agreeing; feedview kb_facts) and the devices. A confirmed row matched the installed distribution
@@ -1021,6 +1039,10 @@ async function mountStop() {
 function stopSignal() {
   updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && (!feed.state.devices.size || evHeldSeen !== (stopping() || stopFailed()))) seedFeed();
   redrawInline();                                       // SAFETY (sweep B1): the inline Reports row's held cells follow the slot too
+  // NEXT 251 follow-up: the open drawer and the fallback table's held words too, only when those words change (review d1700b13 MUST-1:
+  // stopSignal also runs on every Stop poll, about each 2 s, so an ungated redraw would take a focused control's focus each tick)
+  const hk = JSON.stringify(heldWords(PAGE_CTX) || null);
+  if (hk !== heldDrawn) { heldDrawn = hk; refreshDevice(); tableDraw?.(); }
   const cov = document.querySelector('[data-testid="coverage"]'); if (cov) { const was = covDrawn; if (coverageHTML() !== was) cov.outerHTML = covDrawn; }
 }
 // SAFETY T07d: the slot, read by readSlot (pages/unconfirmed.js; never on LAN). Its reading is shared by every page's readSlot; since

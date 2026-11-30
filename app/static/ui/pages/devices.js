@@ -180,8 +180,8 @@ export function mount(host, feed, ctx) {
 
   const ST = stRows(pm, feed);
   const f = { cls: 'all', kev: false, lvl: '', st: '', q: '' };
-  const k = { feed, model, ui, f, ST, he: () => heldEnd(ctx) };
-  k.hw = () => words(ctx)?.why;   // NEXT 251 follow-up: a held Stop's why for the not-checked row (rows)   // F3 (pen 30 Nov): he, a hold on the end words (a Stop out, not confirmed, or the slot not read)
+  const k = { feed, model, ui, f, ST, he: () => heldEnd(ctx) };   // F3 (pen 30 Nov): he, a hold on the end words (a Stop out, not confirmed, or the slot not read)
+  k.hw = () => words(ctx)?.why;   // NEXT 251 follow-up: a held Stop's why for the not-checked row (rows)
 
   host.innerHTML = view.page();
   const $ = (s) => host.querySelector(s);
