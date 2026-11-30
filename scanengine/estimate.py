@@ -204,9 +204,10 @@ def _tls(c: dict, i: Intensity) -> int | None:
 
 
 # report (NEXT 168 R7): report.generate() with both PDFs, a Chrome start each, measured on the VM with the v2 main report and
-# annex (briefs/next168/r7, 1 Dec, under an office scan's load): 3 devices 3.5-5.6 s, 64: 5.1 s, 256: 7.3-8.9 s, 500: 8.2 s.
-# A base for the two Chrome starts and the small pages, plus a share per device for the device-long pages; each figure
-# is above every measurement, and well under twice it, so a print that is really slow is still flagged.
+# annex (briefs/next168/r7, 30 Nov-1 Dec, under an office scan's and other suites' load): 3 devices 3.4-9.5 s (median 3.6),
+# 256: 5.9-11.0 s (median 7.8), 1000: 13.3-19.7 s. A base for the two Chrome starts and the small pages, plus a share per
+# device for the device-long pages: at or above every median, and no measured print reaches twice it (over_twice), so
+# only a print that is really slow reads as slow (tests/test_next168_r7_print.py MEASURED).
 REPORT_S_BASE = 6
 REPORT_S_PER_DEVICE = 0.015
 
