@@ -27,7 +27,7 @@ export function mountLedger(host, feed, ctx = null) {   // ctx: the frame's PAGE
     const seen = new Set(), uniq = sorted.filter((r) => !seen.has(r.cve) && seen.add(r.cve));
     const shown = open.has(v.id) ? uniq : uniq.slice(0, CHIPS);
     const chips = shown.map((r) => { const l = levelOf(r.cvss), h = honesty(r);
-      return `<button class="cvechip ${l} ${h.confirmed ? 'sure' : 'unsure'}" data-cve="${esc(r.cve)}" title="${esc(`${LEVEL_LABEL[l]} · CVSS ${r.cvss ?? '—'} · ${h.text}${r.kev ? ' · known exploited (CISA KEV)' : ''}`)}">${r.kev ? '<i class="kevdot" aria-label="known exploited"></i>' : ''}${esc(r.cve)}</button>`; }).join('');
+      return `<button class="cvechip ${l} ${h.confirmed ? 'sure' : 'unsure'}" data-cve="${esc(r.cve)}" title="${esc(`${model.rowWord(r.cvss)} · CVSS ${model.cvssNum(r.cvss) ?? '—'} · ${h.text}${r.kev ? ' · known exploited (CISA KEV)' : ''}`)}">${r.kev ? '<i class="kevdot" aria-label="known exploited"></i>' : ''}${esc(r.cve)}</button>`; }).join('');
     const more = uniq.length > CHIPS ? `<button class="cvechip more" data-more="${esc(v.id)}">${open.has(v.id) ? 'Show fewer' : `+${uniq.length - CHIPS} more`}</button>` : '';
     const c = levelCounts(v.vulns);
     const body = st === 'fragile' ? '<span class="muted">Left alone on purpose: never probed</span>'

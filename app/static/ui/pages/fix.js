@@ -118,7 +118,7 @@ export const view = {
       <div class="fx-body">
         <h3>${esc(it.title)}</h3>
         <p><b class="steel">What to do:</b> ${esc(it.text)}</p>
-        <div class="row fx-tags">${sevMark(it.level)}${it.kev ? kevTag(it.kevNoScore) : ''}${unsure ? '<span class="conf">not confirmed</span>' : ''}${it.kind === 'finding' ? '<span class="fx-kind">Finding</span>' : '<span class="fx-kind">Known vulnerabilities</span>'}
+        <div class="row fx-tags">${sevMark(it.level, it.zero ? model.ZERO_WORD : undefined)}${it.kev ? kevTag(it.kevNoScore) : ''}${unsure ? '<span class="conf">not confirmed</span>' : ''}${it.kind === 'finding' ? '<span class="fx-kind">Finding</span>' : '<span class="fx-kind">Known vulnerabilities</span>'}
           ${cves.length ? `<span class="chips fx-cves">${cves.slice(0, 4).map((c) => `<button class="chip btnchip mono" data-cve="${esc(c)}">${esc(c)}</button>`).join('')}${cves.length > 4 ? `<span class="chip">+${cves.length - 4} more</span>` : ''}</span>` : ''}
           <span class="chips fx-devs">${shown.map(([id, nm]) => `<button class="chip btnchip mono" data-dev="${esc(id)}">${esc(nm)}</button>`).join('')}${devs.length > 6 ? `<button class="chip btnchip fx-more" data-more="${esc(it.key)}" aria-expanded="${open}">${open ? 'Show fewer' : `+${devs.length - 6} more`}</button>` : ''}</span></div>
       </div>
