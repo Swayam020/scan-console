@@ -220,7 +220,10 @@ export function createFeed({ snapshot }) {
         const v = state.devices.get(e.id); if (!v) return;
         const patch = structuredClone(e.patch || {});
         if ('role_provisional' in patch) { v.role_provisional = patch.role_provisional; delete patch.role_provisional; }
-        Object.assign(v.record, patch); refresh(v); v.updated_t = t; break;
+        Object.assign(v.record, patch); refresh(v); v.updated_t = t;
+        // NEXT 256: the first time each area's update came (feedview: its stage's own end, at()), for the step lines' stamp on LAN
+        if (typeof e.what === 'string') { v.area_t ??= {}; if (!(e.what in v.area_t)) v.area_t[e.what] = t; }
+        break;
       }
       case 'vuln': state.vulns.push({ ...e.row, service: 'lan', t }); if (e.row?.cve && e.row.title) cveTitles.set(e.row.cve, e.row.title); if (e.row?.cve && (typeof e.row.vector === 'string' || typeof e.row.fixed === 'string')) cveFacts.set(e.row.cve, { vector: typeof e.row.vector === 'string' ? e.row.vector : null, fixed: typeof e.row.fixed === 'string' ? e.row.fixed : null }); break;
       case 'finding': state.findings.push({ ...e.finding, severity: severityKey(e.finding?.severity), service: 'lan', t }); break;

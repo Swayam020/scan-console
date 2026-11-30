@@ -701,11 +701,11 @@ function wireTable(kind) {
 
 // ---------- the dashboard rail: happening now + fix first ----------
 let buf = { devices: [], vulns: new Map() };
-function feedPush(html, cls = '', t = null) {
+function feedPush(html, cls = '', t = null) {        // t: time into the scan; null: the feed's clock; false: no stamp (NEXT 256)
   const ul = $('#feedlist'); if (!ul) return;
   const li = document.createElement('li'); const c = t ?? feed.state.clock, m = Math.floor(c / 60), s = Math.floor(c % 60);
   // UI polish #17 (28 Nov): the stamp is time into the scan, not a clock time ("11:06" read as 11:06 for a scan ending 06:13)
-  li.innerHTML = `<span class="ico ${cls}">${cls === 'crit' ? '<i class="oct" aria-hidden="true"></i>' : cls === 'found' ? '+' : '•'}</span><span>${html}</span><time title="${m} min ${s} s into the scan" aria-label="${m} min ${s} s into the scan">+${m}:${String(s).padStart(2, '0')}</time>`;
+  li.innerHTML = `<span class="ico ${cls}">${cls === 'crit' ? '<i class="oct" aria-hidden="true"></i>' : cls === 'found' ? '+' : '•'}</span><span>${html}</span>${t === false ? '' : `<time title="${m} min ${s} s into the scan" aria-label="${m} min ${s} s into the scan">+${m}:${String(s).padStart(2, '0')}</time>`}`;
   ul.prepend(li); while (ul.children.length > 7) ul.lastChild.remove();
 }
 function fixRail() {                                  // the same ranked plan as the Fix first page (js/pages/plan.js; Swayam 24 Nov: "Confirmed first")
@@ -759,8 +759,16 @@ function seedFeed() {
   feedPush(`${fmt(totals(s).devices)} ${model.pl(totals(s).devices, 'device', 'devices')} found`, 'found', stD && Number.isFinite(stD.finished_t) ? stD.finished_t : null);
   // b10 mid-scan walk item 4 (pen 30 Nov): one plain line per finished step, counted off the records this feed holds (never a guess):
   // open ports once Open ports is done (totals: null when the area was not checked), services once Services is done (a port with a
-  // product read); a step not done, or the LAN view (no steps listed), says nothing here
-  const step = (n) => s.stages?.find((x) => x.name === n && x.state === 'done'), at = (st) => (Number.isFinite(st.finished_t) ? st.finished_t : null);
+  // product read); a step not done says nothing here.
+  // NEXT 256 (pen 30 Nov): the LAN view lists no steps, so there a step is done when its area's coverage word is exactly 'checked'
+  // (feedview _word: the stage done; never 'partly checked' or 'recorded by an import', which model.portsChecked passes too), and
+  // its line is stamped with the area's first update time (feed.js area_t: the stage's end), else no stamp, never the clock.
+  // Nothing new is sent to LAN: these are words, port lists and update times its allow-lists already carry.
+  const AREA = { ports: 'ports', versions: 'services' }, UPD = { ports: 'ports', versions: 'services' };
+  const lanAt = (n) => { const ts = feed.devices().map((v) => v.area_t?.[UPD[n]]).filter(Number.isFinite); return ts.length ? Math.min(...ts) : false; };
+  const step = (n) => (LAN ? (s.coverage?.[AREA[n]]?.word === 'checked' ? { finished_t: lanAt(n) } : undefined)
+    : s.stages?.find((x) => x.name === n && x.state === 'done'));
+  const at = (st) => (Number.isFinite(st.finished_t) ? st.finished_t : LAN ? false : null);
   const stP = step('ports'), stV = step('versions'), nPorts = totals(s).ports;   // stamped with the step's own end time when known
   if (stP && nPorts != null) feedPush(`${fmt(nPorts)} open ${model.pl(nPorts, 'port', 'ports')} found`, 'found', at(stP));
   if (stV) { const nSv = feed.devices().reduce((a, v) => a + (v.ports || []).filter((x) => x?.product).length, 0);
