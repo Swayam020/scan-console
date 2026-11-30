@@ -89,8 +89,8 @@ def test_scan_doctor_prints_the_notice(tmp_path, monkeypatch, capsys):
 
 def test_a_rendered_report_on_an_old_site_never_names_the_key(tmp_path):
     from test_m5b_integration import _ctx
-    html = report.render_html(_ctx(tmp_path, vulns_block={"hide_low_nofix": True}))
-    assert "hide_low_nofix" not in html
+    ctx = _ctx(tmp_path, vulns_block={"hide_low_nofix": True})
+    assert "hide_low_nofix" not in report.render_main(ctx) and "hide_low_nofix" not in report.render_annex(ctx)
 
 
 def test_scan_doctor_json_carries_the_notice_under_its_own_key(tmp_path, monkeypatch, capsys):

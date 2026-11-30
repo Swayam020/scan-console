@@ -156,9 +156,8 @@ def test_the_report_names_the_port_the_lookup_left_unmatched_and_counts_it(tmp_p
     from html import unescape
 
     import test_report_context as trc
-    from scanengine.report import render_html
+    from scanengine.report import render_annex, render_main
     from scanengine.run import StageState
-    from test_report_render import section
     trc.make_site(tmp_path)
     from scanengine.site import load_site
     site = load_site(trc.SITE, root=tmp_path)
@@ -168,9 +167,10 @@ def test_the_report_names_the_port_the_lookup_left_unmatched_and_counts_it(tmp_p
     ctx = trc.build_ctx(tmp_path / "a", site, over=over, stages=stages)
     marked = [(v["id"], v["port"], v["not_exact"]) for v in ctx["appendix_versions"] if v["not_exact"]]
     assert marked == [("192.0.2.5", 445, "3.X - 4.X")]
-    page = render_html(ctx)
+    page = render_main(ctx) + render_annex(ctx)                                # NEXT 168 R1: v2 main + annex
     text = lambda h: re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", h)))
-    assert "version not exact (3.X - 4.X): not matched" in text(section(page, "Appendix B"))
+    annex_b = re.search(r'<section[^>]*id="annex-b".*?(?=<section|</body>)', page, re.S).group(0)
+    assert "version not exact (3.X - 4.X): not matched" in text(annex_b)
     assert text(page).count("version not exact") == 1                         # that port only
     assert "versions_not_exact=1" in text(page)                                # the stage table's "What it recorded"
 

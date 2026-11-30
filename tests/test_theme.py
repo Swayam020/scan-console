@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 
 from app.main import create_app
 from scanengine import report
-from scanengine.report import build_context, generate, render_html
+from scanengine.report import build_context, generate, render_annex, render_main
 from scanengine.site import REPORT_TEXT_DEFAULTS, THEMES, SiteError, Theme, load_site
 from test_report_context import DEVICES, NOW, RUN_ID, SITE, device, plant, port, run_files
 from test_site import make_site, site_config
@@ -95,20 +95,34 @@ def test_a_theme_the_product_cannot_show_is_refused_naming_the_file(tmp_path, th
 
 def test_an_unthemed_report_carries_no_theme(tmp_path):
     make_site(tmp_path, SITE)
-    page = render_html(build_context(plant(tmp_path), load_site(SITE, root=tmp_path), NOW))
-    assert 'data-theme' not in page and "font/woff2" not in page
+    ctx = build_context(plant(tmp_path), load_site(SITE, root=tmp_path), NOW)
+    for page in (render_main(ctx), render_annex(ctx)):
+        assert 'data-theme' not in page and "font/woff2" not in page and "--band:#0A1628" not in page
 
 
-def test_a_themed_report_inlines_its_stylesheet_fonts_and_logo(tmp_path):
+def test_a_themed_report_takes_the_themes_accent_and_logo_and_nothing_fetched(tmp_path):
+    """v2 (M7, V2_THEME_FULL off): a theme keeps its logo and its accent, the band colour; the one
+    approved look and its own fonts stay, so the theme's woff2 fonts are not inlined."""
     make_site(tmp_path, SITE)
     ctx = build_context(plant(tmp_path), load_site(SITE, root=tmp_path), NOW)
     logo = tmp_path / "logo.png"
     logo.write_bytes(PNG)
-    page = render_html(ctx, theme=Theme(name="navy", logo=logo))
-    assert '<html lang="en" data-theme="navy">' in page
+    for page in (render_main(ctx, theme=Theme(name="navy", logo=logo)),
+                 render_annex(ctx, theme=Theme(name="navy", logo=logo))):
+        assert '<html lang="en" data-theme="navy">' in page
+        assert ":root{--band:#0A1628}" in page                       # navy.css's --navy, as the band
+        assert "font/woff2" not in page and "url(fonts/" not in page   # nothing fetched, no theme fonts
+        assert 'class="brand-logo" src="data:image/png;base64,' in page
+        assert "<script" not in page
+
+
+def test_a_themed_report_inlines_the_whole_theme_stylesheet_and_fonts_when_the_switch_is_on(tmp_path, monkeypatch):
+    monkeypatch.setattr(report, "V2_THEME_FULL", True)
+    make_site(tmp_path, SITE)
+    ctx = build_context(plant(tmp_path), load_site(SITE, root=tmp_path), NOW)
+    page = render_main(ctx, theme=Theme(name="navy"))
     assert "data:font/woff2;base64," in page and "url(fonts/" not in page   # nothing fetched
-    assert 'class="brand-logo" src="data:image/png;base64,' in page
-    assert "<script" not in page
+    assert "--navy: #0A1628" in page and "<script" not in page
 
 
 def test_generate_uses_the_theme_of_the_runs_own_site(tmp_path, monkeypatch):
@@ -293,25 +307,42 @@ def test_render_loads_the_sites_once_per_page(tmp_path, monkeypatch):
 def test_a_report_whose_logo_vanished_prints_without_it(tmp_path):
     make_site(tmp_path, SITE)
     ctx = build_context(plant(tmp_path), load_site(SITE, root=tmp_path), NOW)
-    page = render_html(ctx, theme=Theme(name="navy", logo=tmp_path / "gone.png"))
-    assert 'data-theme="navy"' in page and '<img class="brand-logo"' not in page
+    for page in (render_main(ctx, theme=Theme(name="navy", logo=tmp_path / "gone.png")),
+                 render_annex(ctx, theme=Theme(name="navy", logo=tmp_path / "gone.png"))):
+        assert 'data-theme="navy"' in page and '<img class="brand-logo"' not in page
+
+
+def _worded_site(tmp_path):
+    make_site(tmp_path, SITE, config=site_config(SITE, report={
+        "org": "Lab Org", "footer": "Lab Org · SOC", "marking": "Restricted",
+        "cover_kicker": "Network review", "cover_note": 'Quote " and </style> stay text'}))
+    return load_site(SITE, root=tmp_path)
 
 
 def test_the_navy_report_takes_its_words_from_the_site_not_its_css(tmp_path):
     css = (Path(report.__file__).parent / "templates" / "themes" / "navy.css").read_text()
     for text in REPORT_TEXT_DEFAULTS.values():
         assert text not in css
-    make_site(tmp_path, SITE, config=site_config(SITE, report={
-        "org": "Lab Org", "footer": "Lab Org · SOC", "marking": "Restricted",
-        "cover_kicker": "Network review", "cover_note": 'Quote " and </style> stay text'}))
-    site = load_site(SITE, root=tmp_path)
+    site = _worded_site(tmp_path)
     assert (site.report_marking, site.report_cover_kicker) == ("Restricted", "Network review")
-    page = render_html(build_context(plant(tmp_path), site, NOW), theme=Theme(name="navy"))
-    assert '--report-marking: "Restricted"' in page
-    assert '--cover-kicker: "Network review"' in page
-    assert "var(--cover-kicker)" in page and "var(--report-marking)" in page
-    assert "</style> stay text" not in page and 'Quote " and' not in page   # CSS-escaped
+    ctx = build_context(plant(tmp_path), site, NOW)
+    main, annex = render_main(ctx, theme=Theme(name="navy")), render_annex(ctx, theme=Theme(name="navy"))
+    assert '<div class="conf">RESTRICTED · SITE LAB</div>' in main        # the site's marking, not a default
+    assert "CONFIDENTIAL" not in main
+    assert "TECHNICAL ANNEX · RESTRICTED" in annex
+    assert f'content:"Restricted · Run {RUN_ID} ·' in main                  # and in the running footer
+
+
+def test_the_navy_report_prints_the_sites_cover_kicker_and_note_escaped(tmp_path):
+    """R1 A7-8 (pen: text on the v2 cover, not theme CSS variables, so escaping is Jinja autoescape)."""
+    ctx = build_context(plant(tmp_path), _worded_site(tmp_path), NOW)
+    page = render_main(ctx, theme=Theme(name="navy"))
+    assert '<div class="kick" id="cover-kicker">Network review · ' in page
+    assert '<p class="note" id="cover-note">Quote &#34; and &lt;/style&gt; stay text</p>' in page
+    assert "</style> stay text" not in page and 'Quote " and' not in page   # escaped
     assert "Security assessment" not in page
+    annex = render_annex(ctx, theme=Theme(name="navy"))
+    assert "Quote &#34; and &lt;/style&gt; stay text" in annex and "</style> stay text" not in annex
 
 
 def test_a_report_text_that_is_not_a_string_is_refused(tmp_path):
@@ -326,8 +357,13 @@ def test_report_text_defaults_are_neutral_and_overridable(tmp_path):
     site = load_site(SITE, root=tmp_path)
     assert site.report_marking == REPORT_TEXT_DEFAULTS["marking"]
     assert site.report_cover_kicker == REPORT_TEXT_DEFAULTS["cover_kicker"]
-    page = render_html(build_context(plant(tmp_path), site, NOW), theme=Theme(name="navy"))
-    assert "Security assessment" in page            # the neutral default, from the site layer
+    # the page half (the default cover kicker printed) is test_the_default_cover_kicker_is_printed below
+
+
+def test_the_default_cover_kicker_is_printed(tmp_path):
+    make_site(tmp_path, SITE)
+    site = load_site(SITE, root=tmp_path)
+    assert "Security assessment" in render_main(build_context(plant(tmp_path), site, NOW), theme=Theme(name="navy"))
 
 
 # --- the console's unknown-role line (M7 Task 17) ----------------------------------------------------

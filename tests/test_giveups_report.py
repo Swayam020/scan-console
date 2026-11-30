@@ -3,7 +3,7 @@ import re
 
 from test_report_context import NOW, SITE, make_site, plant
 
-from scanengine.report import _scan_gaps, build_context, render_html
+from scanengine.report import _scan_gaps, build_context, render_main
 from scanengine.run import RunState, StageState
 from scanengine.site import load_site
 
@@ -21,7 +21,7 @@ VERS = StageState("done", counts={"gave_up": 2, "gave_up_hosts": [{"ip": "192.0.
 def section(tmp_path, **stages):
     make_site(tmp_path)
     stages = {"discover": StageState("done"), **stages, "analyse": StageState("done")}
-    page = render_html(build_context(plant(tmp_path, stages=stages),
+    page = render_main(build_context(plant(tmp_path, stages=stages),
                                      load_site(SITE, root=tmp_path), NOW))
     return page.split("What the scan could not check", 1)[1].split("<h", 1)[0] \
         if "could not check" in page else ""

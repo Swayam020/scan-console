@@ -184,7 +184,7 @@ export function mount(host, feed, ctx) {
     return `${rep}${csv}<a class="btn rp-btn" href="#/history">Compare in History</a><span class="rp-note">${note}</span>`;
   };
 
-  // page 1 of the client report, as scanengine/templates/report.html lays out its cover and section 1: only what this page's
+  // page 1 of the client report, as scanengine/templates/report-main.html lays out its cover and page 2: only what this page's
   // data has is written; every other value (the report's own organisation name, authority, finding counts) is a grey bar
   const gb = (w) => `<i class="rp-gb" style="width:${w}px"></i>`;
   function preview(live, lan, state) {

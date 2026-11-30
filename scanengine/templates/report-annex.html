@@ -17,7 +17,8 @@
 .ids{font-family:"IBM Plex Mono";font-size:7.5pt;color:var(--ink2);overflow-wrap:anywhere;margin-bottom:2mm}
 .gline{font-size:8.8pt;margin-top:1.5mm}
 .svc{font:500 8pt "IBM Plex Mono";margin:3mm 0 1mm}
-.cve-host{margin-bottom:5mm}
+.cve-host{margin-bottom:5mm;break-inside:avoid;page-break-inside:avoid}   /* R1 A6 (v1 report-extra.css): a host block is kept whole */
+table.unverified td:last-child{min-width:16em;overflow-wrap:anywhere;word-break:normal}   /* R1 A2: Appendix H's CVE id list wraps */
 h4{font-weight:600;font-size:9.5pt;margin:5mm 0 1.5mm}
 .cover .note#partial-run{color:var(--crit)}
 td.mono{white-space:normal}           /* lists of addresses and products wrap at their spaces, never off the page */
@@ -46,6 +47,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
   <div class="nums" id="annex-index" style="margin-top:14mm">
   {% for row in annex %}<div class="r" data-letter="{{ row.letter }}"><div><b class="mono">{{ row.letter }}</b>&nbsp; {{ row.title }}</div><div class="mono mut">{{ rows_word(row) }}</div></div>
   {% endfor %}</div>
+  {% if meta.cover_note %}<p class="note" id="cover-note" style="margin-top:4mm">{{ meta.cover_note }}</p>{% endif %}
   <p class="note" style="margin-top:4mm">Addresses, versions and CVE ids are in mono type so they can be copied exactly. The report this annex belongs to is report.pdf of the same run.</p>
   {% if meta.failed_stages %}
   {# the partial-run note, word for word as the main report's cover prints it: a stopped or failed run is never a clean annex #}
@@ -212,7 +214,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 <p class="quiet">CVEs matched from the local vulnerability knowledge base against each service's product, version and CPE. Confidence says how: <b>distro</b> is a match on the exact Ubuntu package version; <b>no fix released</b> means the package is affected and its distro has not shipped a fix yet. Listed apart and never counted here (Appendix H, each with its reason): <b>version banner only</b>, a match on the version a service announces with no distro build string or package data, which a vendor may have patched without changing it, so it needs a check (a known-exploited one is listed first); <b>distro-patched, unverified</b>, a distro-named banner whose package version could not be checked; <b>client-side</b>, an OpenSSH flaw in the client programs (ssh, scp, sftp, ssh-agent), not in an SSH server; <b>disputed</b>, a CVE NVD marks as disputed by the vendor. <b>CVSS unknown</b> means the CVE has no CVSS score yet. <b>CVSS 0.0: no impact rated</b> means NVD scored the CVE 0.0: it rated no impact on confidentiality, integrity or availability; it is counted under No score.{% if vulns.unverified %} {{ vulns.unverified }} possible, see Appendix H.{% endif %}</p>
 {# B9 / NEXT 229: 2b's fragile lines, verbatim (2b's tiles are the main report's) #}
 {% if kpis.fragile %}<p class="quiet">The {{ kpis.fragile }} fragile {{ "device was" if kpis.fragile == 1 else "devices were" }} left alone (port-listed only), so these counts may leave out {{ "its" if kpis.fragile == 1 else "their" }} CVEs.</p>{% endif %}
-{% if kpis.partly_fragile %}<p class="quiet">On {{ kpis.partly_fragile }} {{ "more " if kpis.fragile }}{{ "device" if kpis.partly_fragile == 1 else "devices" }} {{ "a fragile address was" if kpis.partly_left == 1 else "fragile addresses were" }} left alone (named in the summary), so these counts may leave out CVEs at {{ "that address" if kpis.partly_left == 1 else "those addresses" }}.</p>{% endif %}
+{% if kpis.partly_fragile %}<p class="quiet">On {{ kpis.partly_fragile }} {{ "more " if kpis.fragile }}{{ "device" if kpis.partly_fragile == 1 else "devices" }} {{ "a fragile address was" if kpis.partly_left == 1 else "fragile addresses were" }} left alone (named on page 2), so these counts may leave out CVEs at {{ "that address" if kpis.partly_left == 1 else "those addresses" }}.</p>{% endif %}
 {% if vulns.shown %}
 <h3>By device</h3>
 <table class="grid">

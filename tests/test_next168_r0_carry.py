@@ -139,7 +139,7 @@ def test_p1_p2_a_partly_fragile_device_is_named(tmp_path, site):  # noqa: F811
     main = render_main(ctx)
     p2 = _sec(main, "glance")
     assert f"{PARTLY}. Findings at a fragile address come only from what discovery, port listing and the SIEM's agent list saw." in p2
-    assert "On 1 device a fragile address was left alone (named in the summary), so these counts may leave out CVEs at that address." in _sec(main, "cves")
+    assert "On 1 device a fragile address was left alone (named on page 2), so these counts may leave out CVEs at that address." in _sec(main, "cves")
     m = _sec(main, "method")
     assert ("On CAM01 only its fragile address 192.0.2.7 was left alone (port-listed only); the fragile rule "
             "did not hold back its other address.") in m
@@ -293,7 +293,7 @@ def test_m5_m6_m7_the_fragile_and_partly_lines_in_p5_and_the_annex_with_more(tmp
     ctx = _cve_ctx(tmp_path, site, over={"inventory.json": [trc.AGENTED, trc.CAMERA, two]})
     assert (ctx["kpis"]["fragile"], ctx["kpis"]["partly_fragile"]) == (1, 1)
     frag = "The 1 fragile device was left alone (port-listed only), so these counts may leave out its CVEs."
-    more = ("On 1 more device a fragile address was left alone (named in the summary), so these counts may leave out CVEs "
+    more = ("On 1 more device a fragile address was left alone (named on page 2), so these counts may leave out CVEs "
             "at that address.")
     p5, cve = _sec(render_main(ctx), "cves"), _sec(render_annex(ctx), "annex-cve")
     for page in (p5, cve):
@@ -305,3 +305,65 @@ def test_m8_the_annex_cover_names_a_left_out_stage_and_a_done_run_does_not(tmp_p
     assert "left out" not in _sec(render_annex(ctx), "annex-cover")
     ctx["meta"] = {**ctx["meta"], "left_out_stages": ["web (time budget)"]}
     assert "Partial run: web (time budget) left out" in _sec(render_annex(ctx), "annex-cover")
+
+
+# --- R1: P1's p6 half (R0 missed it): a partly fragile device is not "left alone", and its row names the address -------
+def test_p1_p6_a_partly_fragile_device_is_not_counted_left_alone_and_its_row_names_the_address(tmp_path, site):  # noqa: F811
+    ctx = trc.build_ctx(tmp_path, site, over={"inventory.json": [trc.AGENTED, CAM2, trc.WORKSTATION]})
+    assert (ctx["kpis"]["fragile"], ctx["kpis"]["partly_fragile"]) == (0, 1)
+    # the glance figure and p6's left-alone list count whole fragile devices only, as kpis.fragile does (NEXT 229)
+    assert [g["value"] for g in ctx["glance"] if g["key"] == "fragile"] == [0]
+    assert ctx["network"]["fragile"] == []
+    main = render_main(ctx)
+    p6 = re.search(r'<section[^>]*id="network".*?(?=<section)', main, re.S).group(0)
+    row = re.search(r"<tr><td><b>CAM01</b></td>.*?</tr>", p6, re.S).group(0)
+    assert "Left alone" not in _text(row) and "listed fragile by this site" not in row
+    assert "only its fragile address 192.0.2.7 was left alone (port-listed only)" in _text(row)
+    # a device whose every address is fragile keeps the old words and count
+    ctx = trc.build_ctx(tmp_path / "w", site)
+    assert [g["value"] for g in ctx["glance"] if g["key"] == "fragile"] == [1] and len(ctx["network"]["fragile"]) == 1
+
+
+# --- R1 (a) (pen 30 Nov, PLAN §9b): Likely after VULN-ACCURACY, from one source string ---------------------------------
+LIKELY_OLD = ("version a service shows", "version a service announces", "version the service announces")
+
+
+def test_r1a_likely_is_the_product_build_read_and_banner_is_possible():
+    from scanengine import report_main
+    from scanengine.report_vulns import tier
+    assert tier({"confidence": "product-build", "source": "vmsa", "status": "vulnerable"}) == "likely"
+    assert tier({"confidence": "banner", "status": "vulnerable"}) == "possible"
+    w = report_main.LIKELY_WORDS
+    assert "build" in w and not any(o in w for o in LIKELY_OLD)
+    assert report_main.LIKELY_MEANS.startswith("Likely, not confirmed: ") and w in report_main.LIKELY_MEANS
+    assert not any(o in report_main.LIKELY_MEANS for o in LIKELY_OLD)
+
+
+def test_r1a_every_likely_definition_on_the_pages_is_the_one_string(tmp_path, site):  # noqa: F811
+    from scanengine import report_main
+    ctx = _cve_ctx(tmp_path, site)
+    main = render_main(ctx)
+    w = report_main.LIKELY_WORDS
+    assert f'"Likely" means {w}' in _sec(main, "fix-first")                                               # p3 side note
+    assert f"likely when {w}" in _sec(main, "cves")                                                          # p5 head
+    assert f"Likely : {w}" in _sec(main, "cves")                                                             # p5 tile
+    for page in (main, render_annex(ctx)):
+        for sentence in re.split(r"(?<=[.;])\s", _text(page)):
+            if re.search(r"\blikely\b", sentence, re.I):
+                assert not any(o in sentence for o in LIKELY_OLD), sentence
+
+
+def test_r1a_a_banner_rule_finding_says_possible_never_likely():
+    from scanengine import report_main
+    got = report_main.finding_means("vuln-kev-banner", "medium")
+    assert report_main.BANNER_MEANS in got and report_main.LIKELY_MEANS not in got
+    assert report_main.BANNER_MEANS.startswith("Possible, not confirmed: ")
+
+
+# --- R1 (b): the partly line points at page 2 --------------------------------------------------------------------------
+def test_r1b_the_partly_line_says_named_on_page_2(tmp_path, site):  # noqa: F811
+    ctx = _cve_ctx(tmp_path, site, over={"inventory.json": [trc.AGENTED, CAM2, trc.WORKSTATION]})
+    for page, sid in ((render_main(ctx), "cves"), (render_annex(ctx), "annex-cve")):
+        s = _sec(page, sid)
+        assert "left alone (named on page 2)" in s and "named in the summary" not in s, sid
+    assert PARTLY in _sec(render_main(ctx), "glance")                                # page 2 does name it

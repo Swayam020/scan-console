@@ -19,7 +19,7 @@
 @page{size:A4;margin:20mm 16mm 18mm 16mm;
   @top-left{content:"{{ org | css }}";font:400 10pt "Gloock";color:#121417;vertical-align:bottom;padding-bottom:3mm}
   @top-right{content:"{{ running_head | css }}";font:400 7.5pt "{{ mono | css }}";color:#666C7A;vertical-align:bottom;padding-bottom:3.4mm}
-  @bottom-left{content:"{{ running_foot | css }}";font:400 7.5pt "{{ mono | css }}";color:#666C7A;vertical-align:top;padding-top:4mm}
+  @bottom-left{content:"{{ running_foot | css }}"{% if footer %} " · " "{{ footer | css }}"{% endif %};font:400 7.5pt "{{ mono | css }}";color:#666C7A;vertical-align:top;padding-top:4mm}
   @bottom-right{content:"Page " counter(page) " of " counter(pages);font:500 7.5pt "{{ mono | css }}";color:#121417;vertical-align:top;padding-top:4mm}}
 @page cover{margin:0;@top-left{content:none}@top-right{content:none}@bottom-left{content:none}@bottom-right{content:none}}
 *{box-sizing:border-box;margin:0;padding:0}

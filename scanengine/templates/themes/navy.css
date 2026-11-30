@@ -1,4 +1,6 @@
-/* Report theme "navy": inlined after house.css and report-extra.css when the run's site has
+/* Report theme "navy": inlined after report-v2.css, only while report.V2_THEME_FULL is on (NEXT 168 R1: v1's
+   house.css and report-extra.css are retired; v2 sets no --report-marking, --cover-kicker or --cover-note, so the
+   rules below that read them print nothing and the cover prints the site's kicker and note as text), when the run's site has
    `theme: navy` (scanengine/site.py). It only re-skins the house format — same sections, same
    running header and page numbers, same print rules — in a navy design system: navy
    #0A1628, blue #0070B3, cyan #00A0FF, muted #F5F5F5, borders #E5E5E5/#DADADA; Sora semibold

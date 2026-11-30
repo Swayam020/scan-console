@@ -401,7 +401,7 @@ def test_the_report_written_inside_the_run_uses_the_last_stage_as_its_finish(tmp
     ctx = report.build_context(run_dir, lab_site, NOW)
     assert ctx["meta"]["finished"] == "2026-11-12 15:41 IST"
     assert "report" not in {st["name"] for st in ctx["method"]["stages"]}
-    assert "None" not in report.render_html(ctx)
+    assert "None" not in report.render_main(ctx) and "None" not in report.render_annex(ctx)
 
 
 # --- the analyst inside the run, its prompt and its wording -----------------------------------------

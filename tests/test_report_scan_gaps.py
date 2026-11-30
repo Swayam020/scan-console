@@ -2,7 +2,7 @@
 import pytest
 from test_report_context import NOW, SITE, make_site, plant
 
-from scanengine.report import _scan_gaps, build_context, render_html
+from scanengine.report import _scan_gaps, build_context, render_main
 from scanengine.run import StageState
 from scanengine.site import load_site
 
@@ -17,7 +17,7 @@ WEB = StageState("done", counts={"pass_b_unmapped_tech": {"Zope": 2, "Acme CMS":
 def html_for(tmp_path, **stages):
     make_site(tmp_path)
     stages = {"discover": StageState("done"), **stages, "analyse": StageState("done")}
-    return render_html(build_context(plant(tmp_path, stages=stages),
+    return render_main(build_context(plant(tmp_path, stages=stages),
                                      load_site(SITE, root=tmp_path), NOW))
 
 
@@ -55,7 +55,7 @@ def test_changes_section_names_hosts_whose_versions_were_not_checked(tmp_path):
     files = run_files({"diff.json": {"previous": "20261101_100000", "new": [], "gone": [],
                                      "changes": [], "agents": None,
                                      "versions_unchecked": ["192.0.2.5"]}})
-    page = render_html(build_context(plant(tmp_path, artefacts=files),
+    page = render_main(build_context(plant(tmp_path, artefacts=files),
                                      load_site(SITE, root=tmp_path), NOW))
     assert "Version changes not checked" in page and "192.0.2.5" in page
 

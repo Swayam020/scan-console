@@ -443,13 +443,23 @@ def _ctx(tmp_path, **kw):
     return report.build_context(_report_run(tmp_path, **kw), site, NOW)
 
 
-def _cve_tables(html):
-    """Section 2b's own tables — the cards and the three of them, up to the "CVEs by host" view. Task
-    3 of docs/superpowers/plans/2026-11-16-vuln-tiers.md prints every checked CVE in that view, the
-    ones Appendices G and H keep out of these tables among them, so what is left out of the tables is
-    left out of these and no more."""
-    sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
-    return sec[:sec.index("CVEs by host")]
+def _main_cves(page):
+    """Page 4 of the v2 main report (known vulnerabilities): its own <section>, opening tag to close."""
+    i = page.index('id="cves">')
+    return page[i:page.index("</section>", i)]
+
+
+def _annex_sec(page, letter):
+    """One annex section: `annex-<letter>` ("cve", "g", "h"...), opening tag to close."""
+    i = page.index(f'<section id="annex-{letter.lower()}"')
+    return page[i:page.index("</section>", i)]
+
+
+def _cve_tables(page):
+    """The main report's page 4 (the tiers, the cards and the worst-matches table). The annex's "CVEs by
+    host" view prints every checked CVE, the ones Appendices G and H keep out of the main tables among
+    them, so what is left out of the main page is left out of this and no more."""
+    return _main_cves(page)
 
 
 def test_the_old_vulns_key_loads_with_a_notice(tmp_path):
@@ -512,18 +522,26 @@ def test_the_page_labels_banner_rows_and_carries_the_notices(tmp_path, no_networ
     from scanengine import report
     from scanengine.vulnkb.nvd import NVD_NOTICE_TOU
     site = _site(tmp_path)
-    html = report.render_html(report.build_context(_report_run(tmp_path), site, NOW))
-    sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
+    ctx = report.build_context(_report_run(tmp_path), site, NOW)
+    html, annex = report.render_main(ctx), report.render_annex(ctx)
+    sec = _main_cves(html)
     assert NVD_NOTICE_TOU in sec and "EPSS data: FIRST.org" in sec
     assert "version banner only" in sec and "distro, no fix released" in sec
-    assert sec.count("confirmed") == sec.count("not confirmed")      # never shown as confirmed
+    # never shown as confirmed: in the rows' own labels (the worst-matches table, the annex's per-CVE tables); the
+    # page's explanatory paragraph legitimately says what "confirmed" means
+    rows = sec[sec.index("<table"):sec.index("</table>")] + _annex_sec(annex, "cve")
+    assert rows.count("confirmed") == rows.count("not confirmed")
     # NEXT 70 (c): a label holds a comma itself, so a row's labels are joined with "; ", never
     # read as "distro, distro, no fix released"
-    assert "distro; distro, no fix released" in sec
-    assert "distro, distro, no fix released" not in html
+    assert "distro; distro, no fix released" in _annex_sec(annex, "cve")
+    assert "distro, distro, no fix released" not in html and "distro, distro, no fix released" not in annex
     # the no-fix row is in the section and also listed in Appendix G
-    assert "CVE-0000-0101" in sec and "CVE-0000-0202" in sec
-    appendix = html[html.index("Appendix G"):]
+    assert "CVE-0000-0202" in sec
+    # 0101 is a banner-only Acme row: possible (VULN-ACCURACY-29N), so never in page 4's counted table; the annex lists it
+    # under its host's possible line and in Appendix H
+    assert "CVE-0000-0101" not in sec[sec.index("<table"):sec.index("</table>")]
+    assert "CVE-0000-0101" in _annex_sec(annex, "cve") and "CVE-0000-0101" in _annex_sec(annex, "h")
+    appendix = _annex_sec(annex, "g")
     assert "CVE-0000-0202" in appendix
 
 
@@ -531,8 +549,8 @@ def test_a_skipped_lookup_says_why_in_the_cve_section(tmp_path, no_network):
     from scanengine import report
     ctx = _ctx(tmp_path, kb="absent")
     assert ctx["vulns"]["status"] == "skipped" and "scan update-kb" in ctx["vulns"]["note"]
-    html = report.render_html(ctx)
-    sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
+    html = report.render_main(ctx)
+    sec = _main_cves(html)
     assert "not looked up" in sec and "scan update-kb" in sec
 
 
@@ -542,7 +560,8 @@ def test_a_run_from_before_the_vulns_step_has_no_cve_section(tmp_path):
     from scanengine.site import load_site
     make_site(tmp_path / "s")
     ctx = report.build_context(plant(tmp_path), load_site("lab", root=tmp_path / "s"), NOW)
-    assert ctx["vulns"] is None and 'id="cves"' not in report.render_html(ctx)
+    assert ctx["vulns"] is None and "Not checked in this run." in _main_cves(report.render_main(ctx))
+    assert "tiles5" not in _main_cves(report.render_main(ctx))
 
 
 def test_the_summary_counts_the_cves_and_the_banner_only_ones(tmp_path, no_network):
@@ -610,8 +629,8 @@ def test_2_a_no_fix_row_without_cvss_stays_in_the_main_tables_as_cvss_unknown(tm
     assert only["by_device"]["rows"][0]["max_cvss_label"] == "CVSS unknown"   # no known score at all
     ctx = _ctx(tmp_path)
     ctx["vulns"] = v
-    html = report.render_html(ctx)
-    sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
+    html = report.render_main(ctx)
+    sec = _main_cves(html)
     assert "CVE-0000-0501" in sec and "CVSS unknown" in sec
 
 
@@ -632,16 +651,17 @@ def test_3_unverified_rows_leave_the_cards_and_tables_for_an_appendix(tmp_path, 
     for table in ("by_device", "by_product", "by_cve"):
         assert all("unverified" not in " ".join(r["confidence"]) for r in v[table]["rows"]), table
     assert "192.0.2.30" not in json.dumps(v["cards"])
-    html = report.render_html(ctx)
-    sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
+    html, annex = report.render_main(ctx), report.render_annex(ctx)
+    sec = _main_cves(html)
     assert "3 possible, see Appendix H" in sec
     # out of the cards and the tables, where an unverified row is no finding, and out of no rule; the
-    # per-host view below the tables is the section's own place for a possible CVE, so its id is
-    # there, as one group with its ids, and Appendix H still lists the whole group.
+    # annex's per-host view is the place for a possible CVE, so its id is there, as one group with its
+    # ids, and Appendix H still lists the whole group.
     assert "CVE-0000-0301" not in _cve_tables(html)
-    hosts = sec[sec.index("CVEs by host"):]
+    cve = _annex_sec(annex, "cve")
+    hosts = cve[cve.index("CVEs by host"):]
     assert "CVE-0000-0301" in hosts and "possible (the distribution has most likely patched it; not confirmed), see list" in hosts
-    appendix = html[html.index("Appendix H"):]
+    appendix = _annex_sec(annex, "h")
     assert "CVE-0000-0301" in appendix and "most likely patched it" in appendix
 
 
@@ -658,8 +678,7 @@ def test_4_the_kb_date_line_is_in_vulns_json_and_the_cve_section(tmp_path, no_ne
     assert kb["oval"] == {"jammy-cve": "2026-11-11", "jammy-pkg": "2026-11-13"}
     assert load_kb_as_of(run) == kb and len(load_vulns(run)) == 6
     assert ctx["vulns"]["kb_as_of"] == KB_LINE
-    html = report.render_html(ctx)
-    assert KB_LINE in html[html.index('id="cves"'):html.index("3 Exposed services")]
+    assert KB_LINE in _main_cves(report.render_main(ctx))
 
 
 def test_4_a_kb_without_some_feeds_says_not_loaded(tmp_path, no_network):
@@ -715,8 +734,8 @@ def test_5_a_rebuild_that_skips_the_step_sets_the_old_rows_aside(tmp_path, monke
     assert all("vulns" not in d for d in devices)
     ctx = report.build_context(run, load_site("lab", root=sites), NOW)
     assert ctx["vulns"]["status"] == "skipped"
-    html = report.render_html(ctx)
-    sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
+    html = report.render_main(ctx)
+    sec = _main_cves(html)
     assert "CVEs were not looked up in this run (skipped): no vulnerability knowledge base" in sec
     assert "CVE-0000-0101" not in html
 
@@ -762,8 +781,8 @@ def test_item12_a_run_with_nothing_to_match_does_not_read_as_a_clean_negative(tm
     assert res.counts["services_without_product"] == 1
     ctx = report.build_context(run, _site(tmp_path), NOW)
     assert ctx["vulns"]["status"] == "done" and ctx["vulns"]["nothing_to_match"] is True
-    html = report.render_html(ctx)
-    sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
+    html = report.render_main(ctx)
+    sec = _main_cves(html)
     assert "Nothing to match: no service in this run has a product string or CPE." in sec
     assert "No CVE in the knowledge base matched" not in sec
 
@@ -775,8 +794,8 @@ def test_item12_a_run_that_matched_nothing_still_reads_as_a_negative(tmp_path, n
         vport(443, "https", "Acme Gadget", "9", ["cpe:/a:acme:gadget:9"])]})
     ctx = report.build_context(run, _site(tmp_path), NOW)
     assert ctx["vulns"]["status"] == "done" and ctx["vulns"]["nothing_to_match"] is False
-    html = report.render_html(ctx)
-    sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
+    html = report.render_main(ctx)
+    sec = _main_cves(html)
     assert "No CVE in the knowledge base matched a service found in this run." in sec
     assert "Nothing to match" not in sec
 
@@ -818,8 +837,8 @@ def test_item13_unreadable_rows_attach_no_claim_and_the_report_says_unreadable(t
     assert not any(r.startswith("vuln-") for r in fired)
     ctx = report.build_context(run, _site(tmp_path), NOW)
     assert ctx["vulns"]["unreadable"] is True
-    html = report.render_html(ctx)
-    sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
+    html = report.render_main(ctx)
+    sec = _main_cves(html)
     assert "CVE results unreadable: vulns.json" in sec
     assert "not looked up" not in sec
 

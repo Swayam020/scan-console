@@ -5,10 +5,23 @@ import re
 import pytest
 
 import test_report_context as trc
-from test_report_appendix_h import _row, _web01, cells
-from scanengine.report import render_html
+from test_report_appendix_h import _row, _web01
+from scanengine.report import render_annex, render_main
 from scanengine.report_vulns import ZERO_LABEL, band, cvss_label, vulns_context
 from scanengine.site import load_site
+
+
+def render_html(ctx) -> str:
+    """NEXT 168 R1 (v1 retired): the client report is v2's main report plus its annex, from one context."""
+    return render_main(ctx) + render_annex(ctx)
+
+
+def rows_with(html: str, cve: str) -> list:
+    """Every table row (main p5's KEV table and the annex's CVE tables) that names this CVE, as its cells."""
+    rows = [re.findall(r"<td[^>]*>(.*?)</td>", r, re.S) for r in re.findall(r"<tr[^>]*>(.*?)</tr>", html, re.S)
+            if f">{cve}</td>" in r]
+    assert rows, cve
+    return rows
 
 
 @pytest.fixture
@@ -31,10 +44,10 @@ def test_the_pdf_rows_and_the_worst_cve_card_say_it(tmp_path, site):
     ctx = trc.build_ctx(tmp_path, site)
     ctx["vulns"] = v
     html = render_html(ctx)
-    card = re.search(r'<p class="k">Worst CVE</p>.*?</div>', html, re.S).group(0)
+    card = re.search(r'<h3[^>]*>Worst CVE</h3>.*?</div>', html, re.S).group(0)    # v2 p5's side card
     assert ZERO_LABEL in card and "known exploited (KEV)" in card
-    assert ZERO_LABEL in cells(html, "<td>CVE-2099-0482</td><td>Apache")       # the CVE table: each row its own label
-    assert "CVSS unknown" in cells(html, "<td>CVE-2099-0483</td><td>Apache")
+    assert all(ZERO_LABEL in r for r in rows_with(html, "CVE-2099-0482"))      # each CVE table: each row its own label
+    assert all("CVSS unknown" in r and ZERO_LABEL not in r for r in rows_with(html, "CVE-2099-0483"))
     assert "CVSS 0.0 ·" not in html and ">0.0<" not in html
     assert "<b>CVSS 0.0: no impact rated</b> means" in html                     # the section's key says what it means
 

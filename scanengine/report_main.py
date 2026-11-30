@@ -52,8 +52,14 @@ SIEM_MEANS = "A device the SIEM does not see cannot raise an alert when it is at
 MEANS_BY_RULE = dict.fromkeys(("tier0-no-agent", "agent-not-reporting", "windows-no-agent"), SIEM_MEANS)
 KEV_MEANS = "Attackers are already using this flaw (it is on CISA's list of known exploited vulnerabilities)."
 SURE_MEANS = "Confirmed: the installed software version is one the flaw affects."
-LIKELY_MEANS = ("Likely, not confirmed: the version the service announces matches the flaw; nothing was tried "
-                "against it, and a vendor fix that keeps the version number would make this match wrong.")
+# NEXT 168 R1 (a) (pen 30 Nov, VULN-ACCURACY-29N): "likely" is a product's own build read from the device (report_vulns.tier:
+# product-build -> likely); a banner alone is possible and never counted. The one source of the Likely words: LIKELY_MEANS,
+# p3's side note, p5's head and p5's Likely tile all print LIKELY_WORDS.
+LIKELY_WORDS = "the product's own build was read from the device, and that build is one the flaw affects"
+LIKELY_MEANS = f"Likely, not confirmed: {LIKELY_WORDS}; nothing was tried against it."
+# a rule finding that rests on a banner (report_plan.BANNER, today vuln-kev-banner): the possible side, in Appendix H's words
+BANNER_MEANS = ("Possible, not confirmed: only the version the service announces matches the flaw, and a vendor fix that "
+                "keeps the version number would make this match wrong; check it on the host first.")
 FRAGILE_MEANS = ("Found and port-listed only, never probed for versions, SMB, web, TLS or SSH: what its open ports "
                  "show is reported; anything a probe would find is not known.")
 FRAGILE_NO_REASON = "left alone on purpose; the reason was not recorded for this run"
@@ -110,20 +116,20 @@ def _headline(run_state: str, ran: bool, findings: list, n: int, k: int) -> dict
 
 def finding_means(rule, level) -> str:
     """What a finding means for the reader: its rule's own line where the level would misread it, else its level's; a
-    rule that rests on a banner (plan.js `sure`: report_plan.BANNER) also says the match is likely, not confirmed."""
+    rule that rests on a banner (plan.js `sure`: report_plan.BANNER) also says the match is possible, not confirmed."""
     out = MEANS_BY_RULE.get(rule) or LEVEL_MEANS.get(level, LEVEL_MEANS["unknown"])
-    return f"{out} {LIKELY_MEANS}" if isinstance(rule, str) and report_plan.BANNER.search(rule) else out
+    return f"{out} {BANNER_MEANS}" if isinstance(rule, str) and report_plan.BANNER.search(rule) else out
 
 
 def _means(it) -> str:
     """A fix's plain line: what its level (or rule) means, whether attackers already use the flaw, and how sure the match
-    is: a CVE match says confirmed or likely; a rule finding that rests on a banner (plan.js `sure` false) says likely."""
+    is: a CVE match says confirmed or likely; a rule finding that rests on a banner (plan.js `sure` false) says possible."""
     out = [MEANS_BY_RULE.get(it.key[2:]) if it.kind == "finding" else None]
     out = [out[0] or LEVEL_MEANS.get(it.level, LEVEL_MEANS["unknown"])]
     if it.kev:
         out.append(KEV_MEANS)
     if it.kind == "vuln" or not it.sure:
-        out.append(SURE_MEANS if it.sure else LIKELY_MEANS)
+        out.append(SURE_MEANS if it.sure else LIKELY_MEANS if it.kind == "vuln" else BANNER_MEANS)
     return " ".join(out)
 
 
@@ -147,11 +153,18 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict) -> dict
     plan = report_plan.build_plan(view, findings, shown)
     n = len(plan.items)
     k = sum(1 for it in plan.items if it.kev) if ran else 0
+    # R1 A1 (v1's action table, §9b item 12): a finding about SIEM agents and no device counts its agents, never "0 devices"
+    agents: dict = {}
+    for f in findings or []:
+        if isinstance(f, dict) and not f.get("devices") and isinstance(f.get("agents"), list):
+            key = f"f:{report_plan._js(f.get('rule') or f.get('title'))}"
+            agents[key] = agents.get(key, 0) + len(f["agents"])
     items = [{"key": it.key, "kind": it.kind, "level": it.level, "level_word": LEVEL_WORD.get(it.level, "No score"),
               "sure": it.sure, "kev": it.kev, "title": client_text(it.title), "text": client_text(it.text),
               "title_raw": it.title, "means": _means(it), "devices": list(it.devs.values()),
               "device_ids": [d for d in it.devs if isinstance(d, str)],
-              "cves": len([c for c in it.cves if c])} for it in plan.items]
+              "cves": len([c for c in it.cves if c]),
+              "agents": agents.get(it.key) if it.kind == "finding" and not it.devs else None} for it in plan.items]
     reach = plan.reach()
     steps, everyone = reach["steps"], reach["all"]
     line = None
@@ -205,11 +218,16 @@ def _no_fix_word(fragile: bool, ips: list, gaps: frozenset, vulns_word: str, par
 
 
 def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: str | None,
-               gaps: frozenset = frozenset(), vulns_word: str = NOT_CHECKED, partly: frozenset = frozenset()) -> dict:
+               gaps: frozenset = frozenset(), vulns_word: str = NOT_CHECKED, partly: frozenset = frozenset(),
+               partly_left: dict | None = None) -> dict:
     """Page 6: each device once, in the first scope range that holds its first address (else "Other addresses"), with
     its worst problem: the worst level of the fixes it is in, whether or not it is fragile (a rule can match what its
     open ports show). A fragile device also carries its reason; one in no fix reads "left alone". Any other device in no
-    fix reads by `_no_fix_word`, never fine where it was not checked."""
+    fix reads by `_no_fix_word`, never fine where it was not checked.
+    NEXT 229 (R1): a device with a fragile and a normal address (`partly_left`: its id -> the addresses left alone, from
+    kpis["partly"]) had its other addresses probed, so it is not "left alone": it is in neither the fragile list nor the
+    glance count, its worst is read as any other device's, and its row names the address that was left alone."""
+    partly_left = partly_left or {}
     worst = _worst_by_device(plan)
     groups: dict = {}
     order = [str(n) for n in allow] or [run_range or "This run's range"]
@@ -222,14 +240,15 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
         key = net or "Other addresses"
         role = device_role(d)
         roles[role] += 1
-        is_fragile = d.get("fragile") is True
+        left = partly_left.get(d["id"])
+        is_fragile = d.get("fragile") is True and not left
         why = (fragile_why(d) or FRAGILE_NO_REASON) if is_fragile else None
         w = worst.get(d["id"]) or _no_fix_word(is_fragile, ips, gaps, vulns_word, partly)
         if is_fragile:
             fragile.append({"id": d["id"], "name": _device_name(d), "role": role, "why": why, "worst": w,
                             "worst_word": WORST_WORD[w]})
         groups.setdefault(key, []).append({"id": d["id"], "ips": ips, "name": _device_name(d), "role": role, "fragile": is_fragile,
-                                           "worst": w, "worst_word": WORST_WORD[w], "why": why})
+                                           "worst": w, "worst_word": WORST_WORD[w], "why": why, "left": left or []})
     keys = [k for k in order if k in groups] + [k for k in groups if k not in order]
     out = []
     for k in keys:

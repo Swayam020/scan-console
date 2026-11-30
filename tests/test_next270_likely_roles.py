@@ -263,17 +263,19 @@ def _report_devices(with_label):
 
 def _report(tmp_path, site, with_label, findings=None):
     import test_report_context as trc
-    from scanengine.report import render_html
+    from scanengine.report import render_annex, render_main
     over = {"inventory.json": _report_devices(with_label)}
     if findings is not None:
         over["findings.json"] = findings
-    return render_html(trc.build_ctx(tmp_path, site, over=over))
+    ctx = trc.build_ctx(tmp_path, site, over=over)
+    return render_main(ctx) + render_annex(ctx)                         # NEXT 168 R1: v2 main + annex, both LAN-served
 
 
 def test_m1_the_report_for_devices_with_a_likely_role_is_byte_identical_to_the_report_without(tmp_path, site):
     """The report is served on LAN (security.LAN_ROUTE_PATTERNS): it keeps 889d1fe5's cell, so the label changes no byte."""
     a, b = _report(tmp_path / "a", site, False), _report(tmp_path / "b", site, True)
-    assert "Likely" not in b and "PC or laptop" not in b
+    # v2 prints the CVE tier word "Likely" (p5's key) on every report; the role labels never print, and a == b holds the rest
+    assert "PC or laptop" not in b and "Windows computer" not in b and "role_likely" not in b
     assert a == b
 
 

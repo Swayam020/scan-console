@@ -11,7 +11,8 @@ wears the site's display name, and a report inlines Barlow and the logo."""
 from pathlib import Path
 
 from app.main import create_app
-from scanengine.report import build_context, render_html
+from scanengine import report
+from scanengine.report import build_context, render_annex, render_main
 from scanengine.site import THEMES, Theme, load_site
 from test_report_context import SITE, NOW, plant
 from test_site import make_site
@@ -37,18 +38,29 @@ def test_the_short_form_and_a_logo_load_for_midgrey_teal(tmp_path):
     assert theme.logo_uri().startswith("data:image/png;base64,")
 
 
-def test_a_midgrey_teal_report_inlines_barlow_and_the_logo(tmp_path):
+def test_a_midgrey_teal_report_takes_its_accent_and_the_logo(tmp_path):
+    """v2 default (V2_THEME_FULL off): the theme's --navy becomes the band; no theme fonts are inlined."""
     make_site(tmp_path, SITE)
     ctx = build_context(plant(tmp_path), load_site(SITE, root=tmp_path), NOW)
     logo = tmp_path / "logo.png"
     logo.write_bytes(PNG)
-    page = render_html(ctx, theme=Theme(name="midgrey-teal", logo=logo))
-    assert '<html lang="en" data-theme="midgrey-teal">' in page
+    for page in (render_main(ctx, theme=Theme(name="midgrey-teal", logo=logo)),
+                 render_annex(ctx, theme=Theme(name="midgrey-teal", logo=logo))):
+        assert '<html lang="en" data-theme="midgrey-teal">' in page
+        assert ":root{--band:#161c23}" in page
+        assert "font/woff2" not in page and "url(fonts/" not in page
+        assert 'class="brand-logo" src="data:image/png;base64,' in page
+        assert "<script" not in page
+
+
+def test_a_midgrey_teal_report_inlines_barlow_when_the_whole_theme_is_on(tmp_path, monkeypatch):
+    monkeypatch.setattr(report, "V2_THEME_FULL", True)
+    make_site(tmp_path, SITE)
+    ctx = build_context(plant(tmp_path), load_site(SITE, root=tmp_path), NOW)
+    page = render_main(ctx, theme=Theme(name="midgrey-teal"))
     assert "data:font/woff2;base64," in page and "url(fonts/" not in page
     assert "Barlow" in page and "Barlow Condensed" in page
-    assert 'class="brand-logo" src="data:image/png;base64,' in page
     assert "--teal: #12687a" in page
-    assert "<script" not in page
 
 
 def test_the_console_wears_midgrey_teal_and_the_sites_display_name(tmp_path, monkeypatch):

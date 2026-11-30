@@ -1,19 +1,19 @@
-"""The rendering step of the report (M4 Task 3): the context becomes a house-format page, the page
-becomes a PDF through headless Chrome.
+"""The rendering step of the report (M4 Task 3): the context becomes two printable pages, the main report (`render_main`,
+eight pages) and the technical annex (`render_annex`), and a page becomes a PDF through headless Chrome.
 
-Nothing new is computed here. `render_html` is handed exactly what Task 2's `build_context` returns
-and must put every part of it in front of a reader: the cover, the five KPIs, the summary sentences,
-every finding with the devices it fired on, the service table, the monitoring picture, the changes
-since the previous run, the action list, how the run was made and the three appendices. Each figure
-and name is asserted inside the section that is meant to carry it, so a number cannot satisfy an
-assertion by turning up somewhere else on the page.
+Nothing new is computed here. The two renders are handed exactly what Task 2's `build_context` returns and must put every
+part of it in front of a reader: the cover and the glance page, every finding with the devices it fired on, the fix list, the
+monitoring picture, the changes since the previous run, how the run was made, and the annex tables (inventory, service
+versions, web, SMB, TLS/SSH). Each figure and name is asserted inside the page and section that is meant to carry it
+(`part` for a main page, `annex_part` for an annex letter), so a number cannot satisfy an assertion by turning up
+somewhere else. The main report prints titles and actions in client words (S3); the annex keeps the technical words.
+C4b (29 Nov): the v1 report is gone, and with it the tests of its house stylesheet, KPI strip and numbering.
 
 Two properties of a printed page are checked as properties rather than as fixed markup. The header,
-the signature and "Page N of M" must come from CSS `@page` margin boxes: that is the house rule and
-the only way Chrome 131+ prints page numbers. And every value taken from the run files must arrive
+the footer and "Page N of M" must come from CSS `@page` margin boxes: that is the only way Chrome 131+
+prints page numbers. And every value taken from the run files must arrive
 escaped — a device that answered with the name `<script>` is a name, not markup, and the page carries
-no script and no inline handler at all. The stylesheet is the skill's, copied verbatim into
-`scanengine/templates/house.css`, so the tests take its shape from that file instead of restating it.
+no script and no inline handler at all.
 
 `render_pdf` is tested against a fake subprocess, never a real browser: the exact argv the plan pins,
 and a refusal for every way the print can fail — no Chrome, a non-zero exit, a timeout, a PDF never
@@ -33,9 +33,7 @@ for the first two — and an exception moves no other word on the page. Lines of
 could not read are stated inside the block that already carries the run's malformed rules, because a
 reader who came for one wants the other too.
 
-Section 1's KPI strip keeps its five tiles (M7 Task 17, E6): the count of devices the run gave no
-role to is a KPI, and it is printed inside the devices tile's own caption, so a test that counts the
-tiles or reads their classes says what it said before this number existed.
+The glance page's devices row keeps the count of devices the run gave no role to in its own caption (M7 Task 17, E6).
 """
 import json
 import re
@@ -49,8 +47,8 @@ import pytest
 
 from scanengine import report
 from scanengine.exceptions import EXCEPTIONS_FILE
-from scanengine.report import (ReportError, build_context, find_chrome, generate, render_html,
-                               render_pdf)
+from scanengine.report import (ReportError, build_context, find_chrome, generate, render_annex,
+                               render_main, render_pdf)
 from scanengine.site import load_site
 from test_report_context import (ALERTS, DEFAULT_RETENTION_LINE, DEVICES, DESC_ADDRESS, DIFF, EID,
                                 EXC_ACCEPTED, EXC_ACTION, EXC_APPROVER, EXC_COUNT_LINE, EXC_DOC,
@@ -93,7 +91,14 @@ def run_dir(tmp_path):
 
 @pytest.fixture
 def html(run_dir, site):
-    return render_html(build_context(run_dir, site, NOW))
+    """The main report (v2) of the standard run."""
+    return render_main(build_context(run_dir, site, NOW))
+
+
+@pytest.fixture
+def annex(run_dir, site):
+    """The technical annex of the standard run."""
+    return render_annex(build_context(run_dir, site, NOW))
 
 
 @pytest.fixture
@@ -117,20 +122,40 @@ def unchecked_ctx(tmp_path, site):
 
 # --- how a printed page has to be built ---------------------------------------------------------
 
-def house_lines():
-    """The house stylesheet as the file holds it, non-blank lines only: it is a verbatim copy, so
-    the tests take its shape from the file rather than restating any of it."""
-    body = (TEMPLATES / "house.css").read_text(encoding="utf-8")
-    lines = [line.strip() for line in body.splitlines() if line.strip()]
-    assert len(lines) >= 8, f"house.css looks like a stub: {len(lines)} lines"
-    return lines
+def part(page, sid):
+    """One page of the v2 main report: its own <section>, opening tag to close."""
+    m = re.search(rf'<section class="page[^"]*" id="{sid}">(.*?)</section>', page, re.S)
+    assert m, f"the main report has no page {sid!r}"
+    return m.group(1)
+
+
+def annex_part(page, letter):
+    """One lettered section of the annex."""
+    i = page.index(f'<section id="annex-{letter.lower()}"')
+    return page[i:page.index("</section>", i)]
 
 
 def cover(html):
-    """Everything before section 1: the cover block."""
-    match = re.search(r"<h[1-3][^>]*>[^<]*Executive summary", html)
-    assert match, "the page has no executive summary section"
-    return html[:match.start()]
+    """The cover page."""
+    return part(html, "cover")
+
+
+def monitoring(html):
+    """The 'Seen by your monitoring' half of the main report's changes page (v1 section 4, moved)."""
+    body = part(html, "changes")
+    return body[body.index("Seen by your monitoring"):]
+
+
+def changes_since(html):
+    """The 'Changes since the previous run' half of the same page (v1 section 5, moved)."""
+    body = part(html, "changes")
+    return body[body.index("Changes since the previous run"):body.index("Seen by your monitoring")]
+
+
+def glance_rows(html):
+    """The glance page's figures, in order, each as (its key, its class, its text)."""
+    return [(k, c, t) for k, c, t in re.findall(
+        r'data-figure="([a-z_]+)">.*?<div class="(v[^"]*)">([^<]*)</div></div>', part(html, "glance"), re.S)]
 
 
 def section(html, heading):
@@ -173,13 +198,6 @@ def shows_number(body, value):
     """A figure printed on its own, the way a KPI or a table cell prints it: nothing but the digits
     between the element's brackets, so a count can never be satisfied by a digit inside an address."""
     assert re.search(rf">\s*{value}\s*<", body), f"{value} is not shown as a figure: {body[:400]}"
-
-
-def kpi_tiles(html):
-    """The KPI strip's values, in order, each as (its class, its text): what a tile is printed as is
-    as much of a fact about it as what it prints, so the two are read together."""
-    body = section(html, "Executive summary")
-    return re.findall(r'<span class="(v[^"]*)">([^<]*)</span>', body)
 
 
 def figure_position(body, value):
@@ -229,48 +247,32 @@ def paragraph(html, needle):
 
 # --- the document as a whole --------------------------------------------------------------------
 
-def test_the_page_is_a_standalone_printable_document_with_no_scripting(html):
+@pytest.mark.parametrize("which", ["main", "annex"])
+def test_the_page_is_a_standalone_printable_document_with_no_scripting(html, annex, which):
     """Autoescape on and everything served from inside the file: no script, no inline handler, and
     no reference to anything an offline reader cannot reach."""
-    assert html.lstrip().lower().startswith("<!doctype html>")
-    assert "<html" in html and "</html>" in html
-    assert "<script" not in html
-    assert not re.search(r"\son[a-z]+\s*=", html), "an inline JS handler reached the page"
-    assert not re.search(r'(?:src|href)\s*=\s*"[^"]*?//', html), "an external resource is linked"
+    page = html if which == "main" else annex
+    assert page.lstrip().lower().startswith("<!doctype html>")
+    assert "<html" in page and "</html>" in page
+    assert "<script" not in page
+    assert not re.search(r"\son[a-z]+\s*=", page), "an inline JS handler reached the page"
+    assert not re.search(r'(?:src|href)\s*=\s*"[^"]*?//', page), "an external resource is linked"
 
 
-def test_the_house_stylesheet_is_inlined_and_the_report_only_adds_its_page_boxes(html):
-    """The skill's stylesheet goes in as it stands, and what the report adds of its own — the
-    `@page` margin boxes, and the couple of rules an appendix or the KPI strip needs — comes after
-    it, so a house rule is only ever overridden deliberately and in the open."""
-    lines = house_lines()
-    for line in (lines[0], lines[-1]):
-        assert line in html, f"the house stylesheet is not inlined whole: {line!r}"
-    assert (TEMPLATES / "report-extra.css").is_file(), \
-        "the report has no stylesheet of its own for the page boxes"
-    assert html.index(lines[-1]) < html.index('content: "Page " counter(page)'), \
-        "the report's own CSS precedes the house CSS"
+@pytest.mark.parametrize("which", ["main", "annex"])
+def test_the_page_header_footer_and_page_numbers_are_css_page_margin_boxes(html, annex, which):
+    """No `position: fixed`, nothing a browser could drop between pages: the running header, the footer
+    and `Page N of M` are all `content:` strings inside `@page`, taken from the context."""
+    page = html if which == "main" else annex
+    assert "@page" in page
+    assert f'content:"{ORG}"' in page                                   # the organisation, top left
+    assert f'{RUN_ID}' in page[page.index("@bottom-left"):page.index("@bottom-right")]   # the run, bottom left
+    assert 'content:"Page " counter(page) " of " counter(pages)' in page
+    assert "position: fixed" not in page and "position:fixed" not in page
 
 
-def test_the_kpi_strip_lays_out_whichever_tiles_the_page_prints(html):
-    """A no-SIEM page prints three tiles, any other five: a fixed five-column strip would leave the
-    three sitting in three fifths of the row, so the rule the page ends up with — the last one,
-    since house.css is inlined first and every later sheet may override it — repeats to fit."""
-    grids = [r for r in re.findall(r"\.kpis\s*\{([^}]*)\}", html) if "grid-template-columns" in r]
-    assert grids, "no stylesheet on the page sets the KPI grid"
-    assert "repeat(auto-fit" in grids[-1], f"the KPI grid is not auto-fitting: {grids[-1]}"
-    assert "repeat(5" not in grids[-1], f"the KPI grid pins five columns: {grids[-1]}"
-
-
-def test_the_page_header_footer_and_page_numbers_are_css_page_margin_boxes(html):
-    """No `position: fixed`, nothing a browser could drop between pages: the running header, the
-    signature and `Page N of M` are all `content:` strings inside `@page`, taken from the context.
-    Only the report's own additions are checked, since the house file is a verbatim copy."""
-    assert "@page" in html
-    assert '"Internal Network Scan · Lab Org"' in html        # the meta title, then the org
-    assert f'"{FOOTER}"' in html                              # the site's own footer
-    assert 'content: "Page " counter(page) " of " counter(pages)' in html
-    assert "position: fixed" not in html[html.index(house_lines()[-1]):]
+def test_the_sites_own_footer_prints_in_the_page_footer(html):
+    assert f'"{FOOTER}"' in html
 
 
 def test_the_cover_names_the_run_it_reports_on(html):
@@ -280,122 +282,115 @@ def test_the_cover_names_the_run_it_reports_on(html):
         assert text in top, f"the cover does not say {text}"
 
 
-# --- 1 executive summary ------------------------------------------------------------------------
+# --- 1 at a glance (v1's executive summary) -----------------------------------------------------
 
-def test_the_summary_strip_shows_the_five_kpis(html):
-    """Devices, agent coverage, worst findings, findings in all, alerts — every one of them counted
-    from the planted files: 3 devices, 1 of them agented, 2 high or critical, 3 findings, 7 alerts."""
-    body = section(html, "Executive summary")
-    for label in ("device", "agent", "critical", "finding", "alert"):
-        assert label in body.lower(), f"the strip has no KPI about {label}"
-    shows_number(body, "3")           # devices, and findings in all
-    assert "1/3" in body              # agent coverage, as the plan writes it: a/d
-    shows_number(body, "2")           # high + critical
-    shows_number(body, "7")           # alerts the SIEM raised about this scan
+def test_the_glance_page_counts_devices_problems_and_the_levels(html):
+    """Counted from the planted files: 3 devices, 2 open problems (1 critical, 1 high); the findings in all (3)
+    and the SIEM figures are on the findings and changes pages, asserted below."""
+    body = part(html, "glance")
+    rows_ = {k: t for k, _, t in glance_rows(html)}
+    assert rows_["devices"] == "3" and rows_["open"] == "2"
+    assert re.search(r"1\s*Critical\s*1\s*High", plain(body))
+    assert "3 findings from this scan" in part(html, "findings")                    # findings in all
+    assert "2 of them run an active SIEM agent" in plain(body)                      # addresses with an agent
+    assert "1 of 3 devices have an active agent" in plain(monitoring(html))         # agent coverage, as the plan writes it
+    assert "7 SIEM alerts about this scan" in plain(monitoring(html))               # alerts the SIEM raised about this scan
 
 
-def test_the_summary_lists_the_sentences_the_context_produced(html, run_dir, site):
-    body = section(html, "Executive summary")
-    for point in build_context(run_dir, site, NOW)["summary_points"]:
-        assert point in body, f"a summary point is missing: {point}"
+def test_the_glance_page_lists_the_sentences_the_context_produced(html, run_dir, site):
+    """The first three summary points, in client words, as the management meeting reads them."""
+    from scanengine.client_words import client_text
+    body = plain(part(html, "glance"))
+    points = build_context(run_dir, site, NOW)["summary_points"]
+    assert points
+    for point in points[:3]:
+        assert plain(client_text(point)) in body, f"a summary point is missing: {point}"
 
 
 def test_agent_coverage_the_run_never_checked_is_a_sentence_not_a_zero(unchecked_ctx):
-    """The run never looked, so the strip cannot claim `0/3`: it says it does not know instead."""
-    body = section(render_html(unchecked_ctx), "Executive summary")
-    assert "1/3" not in body
-    assert "not checked" in body
+    """The run never looked, so the page cannot claim `0 of 3`: it says it does not know instead."""
+    page = render_main(unchecked_ctx)
+    assert "run an active SIEM agent" not in plain(part(page, "glance"))
+    body = plain(monitoring(page))
+    assert "SIEM agent coverage was not checked in this run" in body
+    assert "have an active agent" not in body
 
 
-def test_a_run_that_never_asked_the_siem_shows_a_dash_for_alerts(tmp_path, site):
-    """No `wazuh.json` is not zero alerts: the KPI has no figure, and the summary says why."""
-    body = section(render_html(build_ctx(tmp_path, site, over={"wazuh.json": None})),
-                   "Executive summary")
-    assert "—" in body
-    assert "SIEM alerts were not checked" in body
+def test_a_run_that_never_asked_the_siem_says_it_did_not_check_alerts(tmp_path, site):
+    """No `wazuh.json` is not zero alerts: there is no alert count, and the page says why."""
+    body = plain(monitoring(render_main(build_ctx(tmp_path, site, over={"wazuh.json": None}))))
+    assert "SIEM alerts were not checked in this run" in body
+    assert "SIEM alerts about this scan" not in body
 
 
-def test_a_kpi_figure_keeps_the_big_setting_and_a_word_does_not(html):
-    """Every tile of a run that looked at everything shows a number, and a number keeps the big
-    setting: no tile on this page is the text setting."""
-    tiles = kpi_tiles(html)
-    assert len(tiles) == 5, f"five tiles, found {len(tiles)}"
-    assert [cls for cls, _ in tiles] == ["v"] * 5, tiles
+def test_a_glance_figure_keeps_the_big_setting_and_a_word_does_not(html):
+    """A number keeps the big setting (`v`), a word is the smaller one (`v word`): this run checked no CVEs and had
+    no outside scan, so those two are words, and the three counts are figures."""
+    assert [(k, c) for k, c, _ in glance_rows(html)] == [
+        ("devices", "v"), ("open", "v"), ("kev", "v word"), ("internet", "v word"), ("fragile", "v")]
+    assert dict((k, t) for k, _, t in glance_rows(html))["kev"] == "Not checked"
 
 
-def test_a_kpi_with_no_agent_figure_says_so_in_words_at_a_smaller_size(unchecked_ctx):
-    """The run never looked, so the agent tile has no figure to show: words, and in the smaller
-    setting — words at figure size read as a number the reader cannot parse. This run has no
-    alerts file either, so the alerts tile is set the same way."""
-    tiles = kpi_tiles(render_html(unchecked_ctx))
-    assert ("v text", "not checked") in tiles, tiles
-    assert ("v text", "—") in tiles, tiles
-
-
-def test_a_kpi_with_no_alert_figure_says_so_while_the_figures_it_has_stay_big(bare_ctx):
-    """No `wazuh.json` is not zero alerts, so the alerts tile has no figure and takes the text
-    setting; the agent tile of this run was looked up and keeps the figure it has."""
-    tiles = kpi_tiles(render_html(bare_ctx))
-    assert ("v text", "—") in tiles, tiles
-    assert ("v text", "not checked") not in tiles
-    assert any(cls == "v" and "/" in text for cls, text in tiles), tiles
-
-
-def test_the_devices_tile_carries_the_unknown_count_in_its_caption(tmp_path, site):
-    """E6: the unknown count is a KPI that should fall run over run, and the strip keeps the five
-    tiles the tests above pin — the number goes inside the devices tile's own caption, so no sixth
-    cell appears and no figure loses the big setting."""
+def test_the_devices_row_carries_the_unknown_count_in_its_caption(tmp_path, site):
+    """E6: the unknown count is a figure that should fall run over run, and it goes inside the devices row's own
+    caption, so no further row appears and no figure loses the big setting."""
     hosts = [device("192.0.2.5", netbios="HOST01", role="workstation",
                     ports=[port(22, service="ssh", product="OpenSSH 9.6")],
                     agent={"id": "3", "name": "host01.lab", "os": "Linux"}),
              device("192.0.2.7", netbios="BOX02", role="unknown", ports=[port(8888)])]
-    page = render_html(build_ctx(tmp_path, site, over={
+    page = render_main(build_ctx(tmp_path, site, over={
         "inventory.json": hosts, "diff.json": None,
         "findings.json": {"findings": [], "rule_errors": []}}))
-    assert "Devices found; 1 of unknown role" in plain(section(page, "Executive summary"))
-    tiles = kpi_tiles(page)
-    assert len(tiles) == 5, f"five tiles, found {len(tiles)}"
-    assert [cls for cls, _ in tiles] == ["v"] * 5, tiles
+    assert "Devices found Every device that answered inside the range this scan was given; 1 of them could not be given a type yet." in plain(part(page, "glance"))
+    assert [k for k, _, _ in glance_rows(page)] == ["devices", "open", "kev", "internet", "fragile"]
 
 
 def test_a_run_that_gave_every_device_a_role_says_so_in_the_same_caption(html):
     """The same caption over a run that labelled all three hosts: the count is printed at nought too,
     which is the only way a reader can see it fall from one report to the next."""
-    assert "Devices found; 0 of unknown role" in plain(section(html, "Executive summary"))
+    assert "0 of them could not be given a type yet" in plain(part(html, "glance"))
 
 
 # --- 2 findings ---------------------------------------------------------------------------------
 
-def test_every_finding_is_a_card_with_its_rule_its_devices_and_its_action(html):
-    body = section(html, "Findings")
+def test_every_finding_is_a_line_with_its_rule_its_devices_and_its_action(html):
+    """The main report prints each finding in client words (S3): the rule "No Wazuh agent" reads "No SIEM agent", with the
+    verbatim title in mono beside its rule id, and the action says SIEM manager."""
+    body = part(html, "findings")
     assert len(re.findall(r'class="[^"]*\bfinding\b', body)) >= 3
     for title, rule, devices, action in (
             ("SMB signing not required", "smb-unsigned", (("FILE01", "192.0.2.5"),),
              "Require SMB signing on every file server."),
-            ("No Wazuh agent", "no-agent", (("CAM01", "192.0.2.7"), ("ADMIN", "192.0.2.9")),
-             "Enrol the host with the Wazuh manager."),
+            ("No SIEM agent", "no-agent", (("CAM01", "192.0.2.7"), ("ADMIN", "192.0.2.9")),
+             "Enrol the host with the SIEM manager."),
             ("Web panel exposed", "web-panel", (("CAM01", "192.0.2.7"),),
              "Confirm the panel should face the LAN.")):
-        assert title in body, f"no card for {title}"
-        assert rule in body, f"the card for {title} does not name the rule"
-        assert action in body, f"the card for {title} does not give the action"
+        assert title in body, f"no line for {title}"
+        assert rule in body, f"the line for {title} does not name the rule"
+        assert action in body, f"the line for {title} does not give the action"
         for name, ip in devices:
             assert name in body and ip in body, f"{title} does not name {name} ({ip})"
+    assert "no-agent · No Wazuh agent" in body, "the verbatim title does not sit beside its rule id"
+    assert "Wazuh" not in re.sub(r"no-agent · No Wazuh agent", "", body), "a tool name reached the client words"
 
 
-def test_finding_cards_are_ordered_worst_first_and_carry_their_severity(html):
-    """The house severity classes are how the cards are coloured, so they have to be in the markup,
-    and the critical card has to be the one a reader meets first."""
-    body = section(html, "Findings")
-    places = [body.index(t) for t in ("SMB signing not required", "No Wazuh agent")]
+def test_the_annex_has_no_findings_list_and_keeps_the_technical_words(annex):
+    assert "No Wazuh agent" not in annex and 'class="finding' not in annex
+
+
+def test_finding_lines_are_ordered_worst_first_and_carry_their_severity(html):
+    """The severity classes are how the lines are coloured, so they have to be in the markup,
+    and the critical finding has to be the one a reader meets first."""
+    body = part(html, "findings")
+    places = [body.index(t) for t in ("SMB signing not required", "No SIEM agent")]
     assert places == sorted(places), "the critical finding is not first"
     for cls, badge in (("f-critical", "critical"), ("f-high", "high"), ("f-info", "info")):
-        assert cls in body, f"no card carries {cls}"
+        assert cls in body, f"no line carries {cls}"
         assert badge in body.lower()
 
 
 def test_the_rule_errors_the_run_reported_are_stated_on_the_findings_page(html):
-    body = section(html, "Findings")
+    body = part(html, "findings")
     assert RULE_ERRORS[0] in body
     assert re.search(r'class="[^"]*\bnote\b', body), "a rule error is not in a note"
 
@@ -407,7 +402,7 @@ SECOND_CARD = "Web panel exposed"        # the finding of the same run the site 
 
 def exc_page(tmp_path, site, **run) -> str:
     """The page of a run holding one finding the site can accept and one it cannot."""
-    return render_html(build_context(exc_run(tmp_path, **run), site, NOW))
+    return render_main(build_context(exc_run(tmp_path, **run), site, NOW))
 
 
 def between(body, first, last) -> str:
@@ -435,7 +430,7 @@ def accepted_page(tmp_path, site):
 def test_an_accepted_finding_prints_its_date_in_its_device_line(accepted_page):
     """The date sits where the run names the devices it fired on, once for each device the site
     excepted, and nowhere else on the page — a suffix on a name, not a finding of its own."""
-    body = section(accepted_page, "Findings")
+    body = part(accepted_page, "findings")
     assert EXC_UNTIL_TEXT in between(body, EXC_TITLE, "Action:")
     assert body.count(EXC_UNTIL_TEXT) == 2, "one date per excepted device"
 
@@ -443,16 +438,16 @@ def test_an_accepted_finding_prints_its_date_in_its_device_line(accepted_page):
 def test_the_acceptance_says_who_signed_it_and_the_card_is_unchanged(accepted_page):
     """Under the action the run still asks for, in the words the plan pins: the decision, the person,
     the reason. The badge, the card and the action are the ones this finding always had."""
-    body = section(accepted_page, "Findings")
+    body = part(accepted_page, "findings")
     assert EXC_ACCEPTED in between(body, EXC_ACTION, SECOND_CARD)
-    assert 'class="finding f-high"' in body
+    assert 'class="finding f-high"' in body                     # the line this finding always had
     assert EXC_ACTION in body
 
 
 def test_the_count_line_sits_above_the_findings_and_counts_them_all(accepted_page):
     """One line, once, above the cards, saying the count out of the findings this report lists: an
     accepted finding is still listed, which is the whole point of counting it this way."""
-    body = plain(section(accepted_page, "Findings"))
+    body = plain(part(accepted_page, "findings"))
     assert EXC_COUNT_LINE in body
     assert body.index("are accepted for a date") < body.index(EXC_TITLE)
 
@@ -464,14 +459,14 @@ def test_either_decision_prints_its_own_words(tmp_path, site, decision, words):
     finding the site says was never true, and the page does not merge them."""
     plant_exceptions(site.dir, exception_item(decision=decision),
                      exception_item(device="192.0.2.7", decision=decision))
-    assert words in plain(section(exc_page(tmp_path, site), "Findings"))
+    assert words in plain(part(exc_page(tmp_path, site), "findings"))
 
 
 def test_a_partly_excepted_finding_prints_one_date_and_no_line(tmp_path, site):
     """Half a finding signed off is not one finding accepted: the date belongs to the host the site
     did except, the card carries no acceptance, and nothing is counted above the cards."""
     plant_exceptions(site.dir, exception_item())                # 192.0.2.9 of the two hosts
-    body = section(exc_page(tmp_path, site), "Findings")
+    body = part(exc_page(tmp_path, site), "findings")
     assert body.count(EXC_UNTIL_TEXT) == 1
     assert "Accepted risk by" not in body
     assert "are accepted for a date" not in body
@@ -489,7 +484,9 @@ def test_an_expired_exception_prints_nowhere_on_the_page(tmp_path, site):
 
 def test_a_site_that_wrote_nothing_prints_no_word_about_acceptance(tmp_path, site):
     """The same run, a site with no `exceptions.yml`: every card reads as it did before M7."""
-    assert "accepted" not in section(exc_page(tmp_path, site), "Findings").lower()
+    body = part(exc_page(tmp_path, site), "findings")
+    for text in ("accepted until", "Accepted risk", "Marked false positive", "are accepted for a date", 'id="accepted-findings"'):
+        assert text not in body, text           # the page's own lede says a finding "the site accepted" keeps its line: that is not a card's word
 
 
 def test_an_exception_line_the_site_cannot_read_joins_the_rule_errors(tmp_path, site):
@@ -512,7 +509,7 @@ def test_an_exception_file_that_holds_no_list_is_stated_without_any_rule_error(t
     run's rules all read, both findings are still listed, and no figure elsewhere changed."""
     (site.dir / EXCEPTIONS_FILE).write_text("exceptions: 3\n", encoding="utf-8")
     page = exc_page(tmp_path, site, doc=dict(EXC_DOC, rule_errors=[]))
-    body = section(page, "Findings")
+    body = part(page, "findings")
     assert EXC_PROBLEM_HEADING in plain(body)
     assert "exceptions must be a list of items" in body
     assert body.count('class="finding') == 2, "both findings are still on the page"
@@ -521,8 +518,13 @@ def test_an_exception_file_that_holds_no_list_is_stated_without_any_rule_error(t
 
 # --- 3 exposed services -------------------------------------------------------------------------
 
-def test_the_services_table_holds_one_row_per_service_with_its_device_count(html):
-    body = section(html, "Exposed services")
+def exposed_services(annex):
+    """The annex's exposed-services table (v1 section 3, moved to Appendix B)."""
+    return section(annex_part(annex, "B"), "Exposed services")
+
+
+def test_the_services_table_holds_one_row_per_service_with_its_device_count(annex):
+    body = exposed_services(annex)
     assert len(rows(body)) - 1 == 5, "one row per service, plus a header"
     for port_, service, devices, examples in (
             (22, "ssh", 2, ("192.0.2.5", "192.0.2.9")),
@@ -537,31 +539,35 @@ def test_the_services_table_holds_one_row_per_service_with_its_device_count(html
             assert example in row, f"the row for {port_} names no device"
 
 
-def test_the_services_table_leads_with_the_widest_spread(html):
+def test_the_services_table_leads_with_the_widest_spread(annex):
     """Widest spread first, then by port, so a reader meets ssh before 3389 and 3389 before 8000."""
-    body = section(html, "Exposed services")
+    body = exposed_services(annex)
     places = [figure_position(body, p) for p in (22, 80, 445, 3389, 8000)]
     assert places == sorted(places), "the service rows are not in the order the context counted"
+
+
+def test_the_main_report_counts_the_services_and_points_at_the_annex(html):
+    assert "5 open services answered on the network" in plain(part(html, "network")) and "Appendix B" in part(html, "network")
 
 
 def test_a_single_host_run_still_fills_the_service_table(bare_ctx):
     """One host, one open port: the service table is about what answered, so it stands even when
     everything else the run could have said came up empty."""
-    body = section(render_html(bare_ctx), "Exposed services")
+    body = section(annex_part(render_annex(bare_ctx), "B"), "Exposed services")
     assert "ssh" in body and "22" in body and "LAP01" in body
 
 
 # --- 4 monitoring coverage ----------------------------------------------------------------------
 
 def test_the_coverage_section_names_the_monitored_and_the_unmonitored(html):
-    body = section(html, "Monitoring coverage")
+    body = monitoring(html)
     assert "file01.lab" in body and "192.0.2.5" in body       # the agented host, by both names
     assert "workstation" in body and "192.0.2.9" in body      # unmonitored, grouped by role
     assert "192.0.2.7" in body                                # a camera: a host, not a role
 
 
 def test_the_alerts_the_siem_raised_are_listed_by_agent(html):
-    body = section(html, "Monitoring coverage")
+    body = monitoring(html)
     alert_rows = [r for r in rows(body) if "2501" in r]
     assert len(alert_rows) == 2, f"one row per alert group, found {len(alert_rows)}"
     for agent, count in (("CAM01", 5), ("ADMIN", 2)):
@@ -571,27 +577,26 @@ def test_the_alerts_the_siem_raised_are_listed_by_agent(html):
 
 
 def test_a_run_that_never_asked_the_siem_says_so_in_coverage(tmp_path, site):
-    body = section(render_html(build_ctx(tmp_path, site, over={"wazuh.json": None})),
-                   "Monitoring coverage")
+    body = monitoring(render_main(build_ctx(tmp_path, site, over={"wazuh.json": None})))
     assert "2501" not in body and "Scanned ports" not in body
     assert re.search(UNKNOWN, body, re.I), "coverage states nothing about not checking"
 
 
 def test_coverage_of_hosts_whose_agent_state_was_never_looked_at_says_so(unchecked_ctx):
-    body = section(render_html(unchecked_ctx), "Monitoring coverage")
+    body = monitoring(render_main(unchecked_ctx))
     assert "file01.lab" not in body
     assert re.search(UNKNOWN, body, re.I)
 
 
 def test_a_site_with_no_siem_says_that_once_and_says_nothing_else_about_agents(tmp_path):
-    """A report for a site whose `siem:` type is `none` has no register to report on: section 4
-    holds the one line that explains the empty section, and none of the sentences — not the agent
+    """A report for a site whose `siem:` type is `none` has no register to report on: the monitoring
+    half of the changes page holds the one line that explains the empty section, and none of the sentences — not the agent
     lists, not the alerts, not either of the two "was not checked" lines, which would each blame
     the run for what the site.yml decided."""
     root = tmp_path / "no-siem"
     make_site(root, name="none-site", siem=NO_SIEM)
     none = load_site("none-site", root=root)
-    body = section(render_html(build_ctx(tmp_path / "run", none)), "Monitoring coverage")
+    body = monitoring(render_main(build_ctx(tmp_path / "run", none)))
     assert "No SIEM is configured for this site." in body
     assert 'id="no-siem"' in body
     for text in ("2501", "Scanned ports", "file01.lab", "Active agent", "No agent",
@@ -603,46 +608,40 @@ def test_a_site_that_names_a_siem_reports_agents_without_the_no_siem_line(html):
     """The same report, a site that does name a SIEM: the agents are reported and the line that
     would have explained an empty section is nowhere on the page."""
     assert "No SIEM is configured" not in html
-    assert "file01.lab" in section(html, "Monitoring coverage")
+    assert "file01.lab" in monitoring(html)
 
 
 def no_siem_html(tmp_path, over: dict | None = None):
-    """The standard run's page, reported against a site whose `siem:` type is `none`: the same run
+    """The standard run's two pages (main, annex), reported against a site whose `siem:` type is `none`: the same run
     files, a site.yml that names no SIEM (so a register was never read and no alerts were asked
     for). The run folder and the site folder are named away from the `site` fixture's."""
     root = tmp_path / "nosiem-strip"
     make_site(root, name="nosiem-strip", siem=NO_SIEM)
-    return render_html(build_ctx(tmp_path / "run-nosiem-strip",
-                                 load_site("nosiem-strip", root=root), over=over or {}))
+    ctx = build_ctx(tmp_path / "run-nosiem-strip", load_site("nosiem-strip", root=root), over=over or {})
+    return render_main(ctx), render_annex(ctx)
 
 
-def test_a_site_with_no_siem_prints_three_kpis_and_names_no_siem(tmp_path):
-    """The two SIEM tiles have no figure to show on such a site and no figure to be "not checked"
-    against — the site has no register — so they are left out rather than printed as a dash, and
-    the summary carries the one line that explains why (N1, N2)."""
-    body = section(no_siem_html(tmp_path), "Executive summary")
-    assert "SIEM agent coverage" not in body
-    assert "SIEM alerts about this scan" not in body
-    assert "run an active SIEM agent" not in body        # the quiet line's clause, too
-    assert body.count('<div class="kpi">') == 3, f"three tiles expected: {body[:600]}"
-    for label in ("devices found", "high and critical findings", "findings, all severities"):
-        assert label in body.lower(), f"the strip lost its own tile: {label}"
-    assert "No SIEM is configured for this site" in body
+def test_a_site_with_no_siem_names_no_siem_figure_and_says_why_once(tmp_path):
+    """Such a site has no register to look in: the glance page's lede drops its agent clause, no page says a SIEM
+    figure was "not checked" (the site decided that, not the run), and the one line that explains why is printed (N1, N2)."""
+    main, _ = no_siem_html(tmp_path)
+    glance = plain(part(main, "glance"))
+    assert "run an active SIEM agent" not in glance and "SIEM agent coverage" not in glance
+    assert "SIEM alerts about this scan" not in plain(part(main, "changes"))
+    assert [k for k, _, _ in glance_rows(main)] == ["devices", "open", "kev", "internet", "fragile"]
+    assert "No SIEM is configured for this site" in plain(monitoring(main))
+    assert "was not checked" not in plain(monitoring(main))
 
 
-def test_a_site_that_names_a_siem_prints_the_two_siem_tiles_and_the_clause(html):
-    """The same page, a site with a SIEM: five tiles, both SIEM labels and the agent clause of the
-    quiet line are printed as they were before."""
-    body = section(html, "Executive summary")
-    assert body.count('<div class="kpi">') == 5
-    assert "SIEM agent coverage (active)" in body and "SIEM alerts about this scan" in body
-    assert "2 of them run an active SIEM agent" in body      # the two-NIC host's addresses
+def test_a_site_that_names_a_siem_keeps_the_agent_clause_in_the_lede(html):
+    """The same page, a site with a SIEM: the agent clause of the quiet line is printed."""
+    assert "2 of them run an active SIEM agent" in plain(part(html, "glance"))      # the two-NIC host's addresses
 
 
 def test_appendix_a_of_a_site_with_no_siem_has_no_siem_agent_column(tmp_path):
     """The column a no-SIEM site cannot fill is not printed at all (N3): six columns, one fewer
     cell per row, and every other column of the inventory still there."""
-    body = section(no_siem_html(tmp_path), "Appendix A")
+    body = annex_part(no_siem_html(tmp_path)[1], "A")
     assert "SIEM agent" not in body
     header = rows(body)[0]
     assert [re.sub(r"<[^>]+>", "", c) for c in re.findall(r"<th>(.*?)</th>", header)] == \
@@ -652,8 +651,8 @@ def test_appendix_a_of_a_site_with_no_siem_has_no_siem_agent_column(tmp_path):
     assert "22/tcp" in row and "FILE01" in row
 
 
-def test_appendix_a_of_a_site_with_a_siem_keeps_its_siem_agent_column(html):
-    body = section(html, "Appendix A")
+def test_appendix_a_of_a_site_with_a_siem_keeps_its_siem_agent_column(annex):
+    body = annex_part(annex, "A")
     assert "<th>SIEM agent</th>" in body
     row = row_holding(body, "192.0.2.5")
     assert len(re.findall(r"<td[^>]*>", row)) == 7, row
@@ -663,7 +662,7 @@ def test_appendix_a_of_a_site_with_a_siem_keeps_its_siem_agent_column(html):
 # --- 5 changes since the previous run ----------------------------------------------------------
 
 def test_the_changes_since_the_previous_run_name_every_moved_host(html):
-    body = section(html, "Changes since the previous run")
+    body = changes_since(html)
     for text in (DIFF["previous"], "192.0.2.9", "192.0.2.4", "192.0.2.5"):
         assert text in body, f"the change list does not name {text}"
 
@@ -673,29 +672,33 @@ def test_the_changes_since_the_previous_run_name_every_moved_host(html):
 def test_a_run_with_nothing_to_compare_against_says_so(tmp_path, site, diff):
     """No `diff.json` at all and a first comparable run are the same statement on a page: it is not
     a run with no changes, it is a run with nothing to have changed against."""
-    body = section(render_html(build_ctx(tmp_path, site, over={"diff.json": diff})),
-                   "Changes since the previous run")
+    body = changes_since(render_main(build_ctx(tmp_path, site, over={"diff.json": diff})))
     assert FIRST_RUN in body
 
 
 # --- 6 recommended actions ---------------------------------------------------------------------
 
-def test_the_action_table_is_one_row_per_finding_in_the_order_worst_first(html):
-    body = section(html, "Recommended actions")
-    assert len(rows(body)) - 1 == 3, "one row per finding, plus a header"
-    for action, devices in (("Require SMB signing on every file server.", "1"),
-                            ("Enrol the host with the Wazuh manager.", "2"),
-                            ("Confirm the panel should face the LAN.", "1")):
-        assert f">{devices}<" in row_holding(body, action), f"{action} has no device count"
-    order = ["Require SMB signing", "Enrol the host", "Confirm the panel"]
-    places = [body.index(a) for a in order]
-    assert places == sorted(places), "the action list is not in the order the context counted"
+def test_the_fix_list_ranks_the_two_fixes_worst_first_with_their_device_counts(html):
+    """v1's action table, moved to page 2 'Fix first': one ranked fix per problem that has something to fix,
+    worst first, with what to do (client words) and how many devices each reaches. The info finding is not a fix;
+    its action is on the findings page, which lists all three in the same order."""
+    body = plain(part(html, "fix-first"))
+    for action, devices in (("Require SMB signing on every file server.", "1 device"),
+                            ("Enrol the host with the SIEM manager.", "2 devices")):
+        assert action in body, f"{action} is not a fix"
+        assert devices in body[body.index(action):], f"{action} has no device count"
+    assert body.index("Require SMB signing") < body.index("Enrol the host")
+    assert "Confirm the panel" not in body
+    findings = part(html, "findings")
+    assert len(rows(findings)) - 1 == 3, "one line per finding, plus a header"
+    places = [findings.index(a) for a in ("Require SMB signing", "Enrol the host", "Confirm the panel")]
+    assert places == sorted(places), "the findings are not in the order the context counted"
 
 
 # --- 7 methodology and scope -------------------------------------------------------------------
 
 def test_the_methodology_reports_each_stage_with_its_state_and_its_reason(html):
-    body = section(html, "Methodology")
+    body = part(html, "method")
     for stage in ("discover", "ports", "versions", "web", "wazuh", "analyse"):
         assert stage in body, f"the stage table omits {stage}"
     assert "site has no nuclei templates" in body       # a skipped stage says why, in plain words
@@ -703,7 +706,7 @@ def test_the_methodology_reports_each_stage_with_its_state_and_its_reason(html):
 
 
 def test_the_methodology_names_the_hosts_only_ever_listed_and_the_scope(html):
-    body = section(html, "Methodology")
+    body = part(html, "method")
     assert "192.0.2.0/29" in body and "192.0.2.1/32" in body
     assert "192.0.2.7/32" in body                # the fragile host's range, as the site holds it
     assert re.search(r"\b1\b[^.]{0,60}fragile|fragile[^.]{0,60}\b1\b", body, re.I), \
@@ -711,23 +714,34 @@ def test_the_methodology_names_the_hosts_only_ever_listed_and_the_scope(html):
 
 
 def test_the_methodology_prints_the_tool_versions_this_run_recorded(html):
-    body = section(html, "Methodology")
-    assert "nmap" in body and "7.95" in body and "/usr/bin/nmap" in body
+    body = part(html, "method")
+    assert "nmap" in body and "7.95" in body
+
+
+def test_no_tool_path_is_printed_on_either_page(run_dir, site):
+    """R1 A4 (pen 30 Nov: M8 is the accepted reason): no tool path in the main report or the annex (the approved SPEC: paths
+    describe our scanner machine; analysts still have run.json). The tools are still named, each with its version."""
+    ctx = build_context(run_dir, site, NOW)
+    paths = [t["path"] for t in ctx["method"]["tools"].values() if isinstance(t, dict) and t.get("path")]
+    assert paths
+    main, annex_page = render_main(ctx), render_annex(ctx)
+    for page in (main, annex_page):
+        assert not any(path in page for path in paths), paths
+    assert "nmap" in part(main, "method")
 
 
 def test_an_old_run_that_recorded_no_versions_says_so(bare_ctx):
     """A run made before the engine recorded versions has no version to print, and says so rather
     than leaving a gap a reader could take for 'the tool was missing'."""
-    page = render_html(bare_ctx)
+    page = render_main(bare_ctx)
     assert "7.95" not in page
-    assert "not recorded" in section(page, "Methodology").lower()
+    assert "not recorded" in part(page, "method").lower()
 
 
 def test_a_run_with_no_site_has_no_scope_of_its_own_to_show(tmp_path):
     """An M1 run folder knows its range but not its site's deny list, and states that it has no
     scope files rather than printing an empty table."""
-    body = section(render_html(build_ctx(tmp_path, None, site_name="", engagement=None)),
-                   "Methodology")
+    body = part(render_main(build_ctx(tmp_path, None, site_name="", engagement=None)), "method")
     assert "192.0.2.1/32" not in body
     assert re.search(UNKNOWN, body, re.I)
 
@@ -742,19 +756,19 @@ def kept_site(tmp_path):
 
 @pytest.fixture
 def kept_html(run_dir, kept_site):
-    return render_html(build_context(run_dir, kept_site, NOW))
+    return render_main(build_context(run_dir, kept_site, NOW))
 
 
 def test_section_7_prints_the_product_policy_for_a_site_that_says_nothing(html):
     """A site.yml with no `retention:` block keeps the product policy, and the page states it rather
     than leaving the reader to guess whether the site said nothing or the report forgot to say."""
-    assert DEFAULT_RETENTION_LINE in plain(section(html, "Methodology"))
+    assert DEFAULT_RETENTION_LINE in plain(part(html, "method"))
 
 
 def test_section_7_prints_this_site_s_retention_numbers(kept_html):
     """M7b Task 12: the one data-handling paragraph carries the site's own policy, so a client can
     read when this run's raw output goes and what no purge may take."""
-    body = plain(section(kept_html, "Methodology"))
+    body = plain(part(kept_html, "method"))
     assert RETENTION_LINE in body
     assert "365" not in body                       # the default this site overrode is not printed
     assert NO_POLICY not in body                  # a run with a site never falls back to not knowing
@@ -772,8 +786,7 @@ def test_the_retention_paragraph_carries_no_client_and_no_run_data(kept_html):
 def test_a_run_with_no_site_says_its_retention_policy_is_not_known_here(tmp_path):
     """No site, no policy: the paragraph is still there, and says what it cannot say instead of
     printing the product defaults a site that is not there never chose."""
-    body = section(render_html(build_ctx(tmp_path, None, site_name="", engagement=None)),
-                   "Methodology")
+    body = part(render_main(build_ctx(tmp_path, None, site_name="", engagement=None)), "method")
     assert NO_POLICY in plain(body)
     assert "Data handling:" not in body
 
@@ -786,32 +799,30 @@ def gap_html(tmp_path, site):
     beside it so the page has a section 8 for section 7 to be bounded against."""
     run_dir = plant(tmp_path, gaps=GAPS)
     (run_dir / "analyst.json").write_text(json.dumps(NOTE), encoding="utf-8")
-    return render_html(build_context(run_dir, site, NOW))
+    return render_main(build_context(run_dir, site, NOW))
 
 
 @pytest.fixture
 def unchecked_html(tmp_path, site):
     """The standard run as a folder written before run.json carried `pre_run_gaps` at all: nobody
     checked this host, which is not the same page as one that checked it and found nothing."""
-    return render_html(build_context(unrecord_gaps(plant(tmp_path, gaps=GAPS)), site, NOW))
+    return render_main(build_context(unrecord_gaps(plant(tmp_path, gaps=GAPS)), site, NOW))
 
 
 def test_the_gap_sentence_sits_inside_section_7(gap_html):
-    """The bounds are the two headings this page actually prints — methodology's own and the
-    analyst's — located by their words, so a gap that satisfied an assertion by turning up in
-    section 2's warnings or in an appendix still fails here."""
+    """The bounds are the two pages this report actually prints — method's own and the analyst's — located by their
+    ids, so a gap that satisfied an assertion by turning up in the findings' warnings or the annex still fails here."""
     page = unescape(gap_html)
-    start = heading_at(page, "Methodology")
-    end = heading_at(page, "Analyst notes")
-    assert heading_after(page, start) == end          # the analyst's section is what follows §7
+    start, end = page.index('<section class="page" id="method">'), page.index('<section class="page" id="analyst">')
+    assert page.index("</section>", start) < end             # the analyst's page is what follows the method page
     assert start < sentence_at(page, GAP_SENTENCE) < end
-    # and the sentence that says where the fixes are is part of the same section: a reader who came
+    # and the sentence that says where the fixes are is part of the same page: a reader who came
     # for one gap is told, on the spot, how to find out what to do about it
     assert start < sentence_at(page, GAP_FIX) < end
 
 
 def test_the_gap_sentence_names_every_gap_the_run_recorded(gap_html):
-    body = plain(section(gap_html, "Methodology"))
+    body = plain(part(gap_html, "method"))
     assert GAP_SENTENCE in body
     assert GAP_FIX in body                        # `scan doctor --site lab`, named as this site's
     for gap in GAPS:
@@ -821,7 +832,7 @@ def test_the_gap_sentence_names_every_gap_the_run_recorded(gap_html):
 def test_a_gap_is_methodology_and_not_a_finding_warning(gap_html):
     """Section 2's `#engine-warnings` block is what the tools could not do during this run; a gap is
     what the host lacked before it. Two blocks, never one merged list."""
-    body = section(gap_html, "Findings")
+    body = part(gap_html, "findings")
     assert 'id="engine-warnings"' not in body
     assert "a check of the scanning computer reported" not in body and "found to lack" not in body
 
@@ -829,7 +840,7 @@ def test_a_gap_is_methodology_and_not_a_finding_warning(gap_html):
 def test_a_clean_host_is_said_to_have_passed_its_check(html):
     """The standard run recorded the key with nothing in it, so the page states the pass in words
     instead of leaving an empty list a reader could take for a gap that was never written down."""
-    body = plain(section(html, "Methodology"))
+    body = plain(part(html, "method"))
     assert NO_GAP_SENTENCE in body
     assert "a check of the scanning computer reported" not in body and "found to lack" not in body
     assert NO_CHECK_SENTENCE not in body
@@ -839,7 +850,7 @@ def test_a_run_that_recorded_no_check_does_not_claim_a_pass(unchecked_html):
     """The third answer (M7 Task 10): a run written before the pre-run check existed may not read as
     a host that passed it, and it is not the "no gaps" answer either — the report says what it
     cannot say."""
-    body = plain(section(unchecked_html, "Methodology"))
+    body = plain(part(unchecked_html, "method"))
     assert NO_CHECK_SENTENCE in body
     assert NO_GAP_SENTENCE not in body
     assert "a check of the scanning computer reported" not in body and "found to lack" not in body
@@ -850,8 +861,7 @@ def test_section_7_names_the_gaps_and_repeats_no_descriptor_value(tmp_path, site
     neither the address nor the distro reaches the section that lists what the host lacked — a run
     folder is treated as sensitive, and a gap is a name."""
     plant_descriptor(tmp_path / SITE)
-    body = plain(section(render_html(build_context(plant(tmp_path, gaps=GAPS), site, NOW)),
-                         "Methodology"))
+    body = plain(part(render_main(build_context(plant(tmp_path, gaps=GAPS), site, NOW)), "method"))
     assert GAP_SENTENCE in body
     assert GAP_FIX in body                            # naming the site is not naming the host
     assert DESC_ADDRESS not in body
@@ -861,8 +871,8 @@ def test_section_7_names_the_gaps_and_repeats_no_descriptor_value(tmp_path, site
 
 # --- appendices --------------------------------------------------------------------------------
 
-def test_appendix_a_lists_every_device_with_its_names_agent_and_open_ports(html):
-    body = section(html, "Appendix A[^<]*inventory")
+def test_appendix_a_lists_every_device_with_its_names_agent_and_open_ports(annex):
+    body = annex_part(annex, "A")
     assert len(rows(body)) - 1 == 3, "one row per device, plus a header"
     row = row_holding(body, "192.0.2.5")
     for text in ("FILE01", "192.0.2.6", "Apple, Inc.", "server", "file01.lab",
@@ -875,10 +885,11 @@ def test_appendix_a_lists_every_device_with_its_names_agent_and_open_ports(html)
         assert "file01.lab" not in host                      # the agent belongs to the other host
 
 
-def test_appendix_b_lists_every_port_that_gave_a_product(html):
+def test_appendix_b_lists_every_port_that_gave_a_product(annex):
     """80/http and 8000/http-alt answered with nothing at all, so neither is evidence of a version
     and neither belongs in this appendix."""
-    body = section(html, "Appendix B[^<]*service versions")
+    body = annex_part(annex, "B")
+    body = body[body.index("<h3>Service versions</h3>"):body.index("<h3>Exposed services</h3>")]
     assert len(rows(body)) - 1 == 4
     for product, ip, port_ in (("OpenSSH 8.9", "192.0.2.5", "22"),
                                ("Samba smbd 4.16", "192.0.2.5", "445"),
@@ -888,8 +899,8 @@ def test_appendix_b_lists_every_port_that_gave_a_product(html):
         assert ip in row and re.search(rf">\s*{port_}\b", row), f"{product} is not tied to a port"
 
 
-def test_appendix_c_lists_the_web_results_of_each_device(html):
-    body = section(html, "Appendix C[^<]*web")
+def test_appendix_c_lists_the_web_results_of_each_device(annex):
+    body = annex_part(annex, "C")
     assert len(rows(body)) - 1 == 2
     for template, ip, name in (("apache-verify", "192.0.2.5", "FILE01"),
                                ("tech-detect", "192.0.2.7", "CAM01")):
@@ -897,37 +908,36 @@ def test_appendix_c_lists_the_web_results_of_each_device(html):
         assert ip in row and name in row
 
 
-@pytest.mark.parametrize("heading", ["Appendix A[^<]*inventory", "Appendix B[^<]*service versions",
-                                    "Appendix C[^<]*web"])
-def test_an_empty_appendix_says_nothing_was_found(tmp_path, site, heading):
+@pytest.mark.parametrize("letter", ["A", "B", "C"])
+def test_an_empty_appendix_says_nothing_was_found(tmp_path, site, letter):
     """An empty appendix is a fact about the run, not a blank page: it says so in words."""
     ctx = build_ctx(tmp_path, site, over={
         "inventory.json": [], "diff.json": None, "wazuh.json": None,
         "findings.json": {"findings": [], "rule_errors": []}})
-    says_nothing(section(render_html(ctx), heading))
+    says_nothing(annex_part(render_annex(ctx), letter))
 
 
-def test_each_appendix_starts_a_fresh_page(html):
-    assert len(re.findall(r'class="[^"]*\bpb\b', html)) >= 3, \
-        "the appendices do not each begin on a new page"
+def test_each_appendix_with_rows_starts_a_fresh_page(annex):
+    assert re.findall(r'<section id="annex-([a-z]+)"( class="page")?', annex) == [
+        ("a", ' class="page"'), ("b", ' class="page"'), ("c", ' class="page"'), ("d", ""), ("e", ""),
+        ("f", ""), ("cve", "")]                                  # G-I have no section at all in a run that has none of them
 
 
 def test_an_appendix_with_rows_breaks_the_page_and_one_without_does_not(tmp_path, site, run_dir):
     """The two halves of the same rule: the appendices of the standard run have rows and start a
     fresh page; the same report over an empty inventory has nothing to break, and a two-line
     "nothing was found" does not get a page to itself."""
-    page = render_html(build_context(run_dir, site, NOW))
-    assert '<h2 class="pb">Appendix B' in page
-    assert '<h2 class="pb">Appendix C' in page
+    page = render_annex(build_context(run_dir, site, NOW))
+    assert '<section id="annex-b" class="page"' in page
+    assert '<section id="annex-c" class="page"' in page
     # this run ran no smb and no tls stage, so those two appendices have no rows here either
-    assert '<h2>Appendix D' in page and '<h2>Appendix E' in page
-    empty = render_html(build_ctx(tmp_path / "empty", site, over={
+    assert '<section id="annex-d">' in page and '<section id="annex-e">' in page
+    empty = render_annex(build_ctx(tmp_path / "empty", site, over={
         "inventory.json": [], "diff.json": None, "wazuh.json": None,
         "findings.json": {"findings": [], "rule_errors": []}}))
-    assert '<h2 class="pb">Appendix A' in empty, "the inventory appendix still starts a page"
-    for letter in ("B", "C", "D", "E"):
-        assert f'<h2 class="pb">Appendix {letter}' not in empty, f"Appendix {letter} breaks a page"
-        assert f"<h2>Appendix {letter}" in empty, f"Appendix {letter} is not on the page at all"
+    assert '<section id="annex-a" class="page"' in empty, "the inventory appendix still starts a page"
+    for letter in ("b", "c", "d", "e"):
+        assert f'<section id="annex-{letter}">' in empty, f"Appendix {letter} breaks a page or is not on the page at all"
 
 
 # --- escaping ----------------------------------------------------------------------------------
@@ -941,27 +951,57 @@ def test_a_hostile_device_name_cannot_start_a_script(tmp_path, site):
                                                               "name": HOSTILE}])],
                           "rule_errors": []},
         "diff.json": None, "wazuh.json": None})
-    page = render_html(ctx)
-    assert HOSTILE not in page
-    assert "&lt;script&gt;hostile&lt;/script&gt;" in page
-    assert "<script" not in page
+    for page in (render_main(ctx), render_annex(ctx)):
+        assert HOSTILE not in page
+        assert "&lt;script&gt;hostile&lt;/script&gt;" in page
+        assert "<script" not in page
 
 
-def test_a_footer_with_a_quote_survives_css_string_escaping(tmp_path):
+def test_an_org_with_a_quote_survives_css_string_escaping(tmp_path):
     """A `@page` box holds a CSS string, not HTML, so a quote in an organisation's name is escaped
     the CSS way, with a backslash: an HTML entity would print as the characters `&#34;`."""
-    make_site(tmp_path, footer='Lab "SOC" Org')
-    page = render_html(build_context(plant(tmp_path), load_site(SITE, root=tmp_path), NOW))
-    assert 'Lab \\22 SOC\\22  Org' in page        # CSS hex escape: the string cannot end early
-    assert "&#34;" not in page
+    make_site(tmp_path, org='Lab "SOC" Org')
+    ctx = build_context(plant(tmp_path), load_site(SITE, root=tmp_path), NOW)
+    for page in (render_main(ctx), render_annex(ctx)):
+        assert 'Lab \\22 SOC\\22  Org' in page        # CSS hex escape: the string cannot end early
+        assert 'content:"Lab "SOC"' not in page
 
 
-def test_a_footer_cannot_close_the_style_element_or_break_the_css_string(tmp_path):
+def test_an_org_cannot_close_the_style_element_or_break_the_css_string(tmp_path, site):
     """site.yml is hand-edited: a `</style>` or a newline in it must stay inside the CSS string."""
-    make_site(tmp_path, footer='SOC </style><script>alert(1)</script>\nnext')
-    page = render_html(build_context(plant(tmp_path), load_site(SITE, root=tmp_path), NOW))
-    assert "<script>" not in page and page.count("</style>") == 2   # only the two real ones
-    assert "\\3c /style\\3e " in page and "\\a next" in page
+    plain_ctx = build_context(plant(tmp_path / "plain"), site, NOW)
+    make_site(tmp_path / "hostile", org='SOC </style><script>alert(1)</script>\nnext')
+    ctx = build_context(plant(tmp_path / "hostile"), load_site(SITE, root=tmp_path / "hostile"), NOW)
+    for render in (render_main, render_annex):
+        page = render(ctx)
+        assert "<script>" not in page and page.count("</style>") == render(plain_ctx).count("</style>")
+        assert "\\3c /style\\3e " in page and "\\a next" in page
+
+
+# R1 A3 + B1: the site's own report.footer is back in the running footer (v2_css), with v1's two escaping tests
+def test_a_footer_with_a_quote_survives_css_string_escaping(tmp_path):
+    make_site(tmp_path, footer='Lab "SOC" Org')
+    ctx = build_context(plant(tmp_path), load_site(SITE, root=tmp_path), NOW)
+    for page in (render_main(ctx), render_annex(ctx)):
+        assert 'Lab \\22 SOC\\22  Org' in page        # CSS hex escape: the string cannot end early
+        assert 'Lab &#34;SOC' not in page and 'Lab "SOC"' not in page          # neither an HTML entity nor a raw quote
+
+
+def test_a_footer_cannot_close_the_style_element_or_break_the_css_string(tmp_path, site):
+    plain_ctx = build_context(plant(tmp_path / "plain"), site, NOW)
+    make_site(tmp_path / "hostile", footer='SOC </style><script>alert(1)</script>\nnext')
+    ctx = build_context(plant(tmp_path / "hostile"), load_site(SITE, root=tmp_path / "hostile"), NOW)
+    for render in (render_main, render_annex):
+        page = render(ctx)
+        assert "<script>" not in page and page.count("</style>") == render(plain_ctx).count("</style>")
+        assert "\\3c /style\\3e " in page and "\\a next" in page
+
+
+def test_a_footer_that_is_the_org_is_not_printed_twice(tmp_path):
+    make_site(tmp_path, footer=ORG)
+    page = render_main(build_context(plant(tmp_path), load_site(SITE, root=tmp_path), NOW))
+    foot = page[page.index("@bottom-left"):page.index("@bottom-right")]
+    assert ORG not in foot
 
 
 def test_an_earlier_pdf_does_not_pass_for_a_print_that_wrote_nothing(page_files):
@@ -1216,7 +1256,7 @@ def test_generate_writes_the_page_before_it_prints(tmp_path, site, run_dir, monk
 def test_a_run_that_recorded_no_stages_never_claims_every_stage_ran(bare_ctx):
     """An imported run (12 Nov) carries no stage list: saying "every stage ran" would be invented."""
     ctx = dict(bare_ctx, method=dict(bare_ctx["method"], stages=[]))
-    page = render_html(ctx)
+    page = render_main(ctx)
     assert "every stage ran to the end" not in page
     assert "recorded no stages" in page
 
@@ -1224,7 +1264,7 @@ def test_a_run_that_recorded_no_stages_never_claims_every_stage_ran(bare_ctx):
 def test_engine_warnings_are_stated_on_the_findings_page(tmp_path, site):
     ctx = build_context(plant(tmp_path), site, NOW)
     ctx = dict(ctx, warnings=["IEEE vendor table missing: every vendor reads unknown"])
-    page = render_html(ctx)
+    page = part(render_main(ctx), "findings")
     assert 'id="engine-warnings"' in page and "IEEE vendor table missing" in page
 
 
@@ -1240,37 +1280,45 @@ def m5_html(tmp_path, site, monkeypatch):
     tools = dict(trc.TOOL_VERSIONS, httpx={"path": "/usr/bin/httpx", "version": None,
                                            "privileged": False,
                                            "rejected": "not httpx: identity check failed"})
-    return render_html(build_ctx(tmp_path, site, tools=tools, over={"inventory.json": devices}))
+    ctx = build_ctx(tmp_path, site, tools=tools, over={"inventory.json": devices})
+    return render_main(ctx), render_annex(ctx)
 
 
 def test_appendix_d_is_the_smb_fingerprint_table(m5_html):
-    body = section(m5_html, "Appendix D — SMB fingerprint")
+    body = annex_part(m5_html[1], "D")
     row = row_holding(body, "lab.example")
     for value in ("192.0.2.5", "FILE01", "Windows Server 2019", "not-required", "enabled"):
         assert value in row
 
 
 def test_appendix_e_holds_tls_and_ssh_weaknesses_escaped(m5_html):
-    body = section(m5_html, "Appendix E — TLS and SSH weaknesses")
+    main, annex = m5_html
+    body = annex_part(annex, "E")
     assert "TLS1" in row_holding(body, "offered (deprecated)")
     row = row_holding(body, "ssh-rsa, hmac-sha1")
-    assert "CVE-2021-41617" in row and "&lt;script&gt;" in row and HOSTILE not in m5_html
+    assert "CVE-2021-41617" in row and "&lt;script&gt;" in row and HOSTILE not in annex and HOSTILE not in main
 
 
 def test_a_rejected_tool_is_named_in_the_methodology(m5_html):
-    row = row_holding(section(m5_html, "Methodology"), "/usr/bin/httpx")
+    row = row_holding(part(m5_html[0], "method"), "httpx")
     assert "rejected" in row and "identity check failed" in row
 
 
+def test_a_rejected_tool_is_named_and_said_rejected_with_no_path(m5_html):
+    """R1 A5 (M8): the rejected tool keeps its name and its reason; its path is printed on neither page."""
+    assert "rejected: not httpx: identity check failed" in row_holding(part(m5_html[0], "method"), "httpx")
+    assert all("/usr/bin/httpx" not in page for page in m5_html)
+
+
 def test_appendices_d_and_e_say_nothing_was_found_or_not_checked(tmp_path, site, monkeypatch):
-    html = render_html(build_ctx(tmp_path, site))                 # no smb/tls/ssh stage ran
-    for heading in ("Appendix D — SMB fingerprint", "Appendix E — TLS and SSH weaknesses"):
-        assert "not checked" in section(html, heading)
+    page = render_annex(build_ctx(tmp_path, site))                 # no smb/tls/ssh stage ran
+    for letter in ("D", "E"):
+        assert "not checked" in annex_part(page, letter)
     monkeypatch.setattr(trc, "STAGES", trc.M5_STAGES)
     clean = [dict(d, smb=None, tls_issues=[], ssh=[]) for d in DEVICES]
-    html = render_html(build_ctx(tmp_path / "2", site, over={"inventory.json": clean}))
-    for heading in ("Appendix D — SMB fingerprint", "Appendix E — TLS and SSH weaknesses"):
-        body = section(html, heading)
+    page = render_annex(build_ctx(tmp_path / "2", site, over={"inventory.json": clean}))
+    for letter in ("D", "E"):
+        body = annex_part(page, letter)
         says_nothing(body)
         assert "not checked" not in body
 

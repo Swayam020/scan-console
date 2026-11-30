@@ -9,12 +9,12 @@ from pathlib import Path
 import pytest
 
 from scanengine import report
-from scanengine.report import ReportError, annex_index, annex_paths, build_context, generate, render_annex, render_html
+from scanengine.report import ReportError, annex_index, annex_paths, build_context, generate, render_annex, render_main
 from test_report_context import NOW, plant
 from test_report_render import fake_print, run_dir, site  # noqa: F401  (fixtures)
 
 TEMPLATES = Path(report.__file__).resolve().parent / "templates"
-MAIN = (TEMPLATES / "report.html").read_text(encoding="utf-8")
+MAIN = (Path(__file__).resolve().parent / "fixtures" / "report-v1.html").read_text(encoding="utf-8")   # the "moved verbatim" reference: a frozen v1 fixture only, never rendered or served
 ANNEX = (TEMPLATES / "report-annex.html").read_text(encoding="utf-8")
 LETTERS = ["A", "B", "C", "D", "E", "F", "CVE", "G", "H", "I"]
 
@@ -34,7 +34,8 @@ def _moved_part():
 def test_every_sentence_of_the_appendices_is_moved_verbatim(cls):
     """Appendix A-I's, section 2b's and section 3's empty-state, quiet and note sentences in today's report: each one is in the
     annex, character for character (the closing "Generated ..." line included)."""
-    moved = paragraphs(_moved_part(), cls)
+    # the one ruled change (pen 30 Nov, PLAN §9b (b)): v1's "(named in the summary)" reads "(named on page 2)" in v2
+    moved = {t.replace("(named in the summary)", "(named on page 2)") for t in paragraphs(_moved_part(), cls)}
     assert moved, cls
     assert moved <= paragraphs(ANNEX, cls), moved - paragraphs(ANNEX, cls)
 
@@ -141,7 +142,7 @@ def test_the_annex_carries_what_the_main_report_used_to_and_its_generated_stamp(
     for text in ("192.0.2.9", "file01.lab", "Technical annex", "SMB", "counter(pages)",
                  f"Generated {ctx['meta']['generated']} from the files of run {ctx['meta']['run_id']}."):
         assert text in page, text
-    assert "Appendix A" in render_html(ctx)       # step 4 does not cut the main report; ui-3's render_main replaces it
+    assert "Appendix A" in page and "Appendix A" not in render_main(ctx)       # the appendices left the main report (C4b)
 
 
 def test_generate_returns_the_main_pair_and_writes_the_annex_beside_it(tmp_path, site, run_dir, fake_print):
@@ -304,4 +305,3 @@ def test_an_imported_run_with_no_devices_reads_not_checked_never_none_found(tmp_
     assert not ctx["method"]["stages"]
     a = _idx(dict(ctx, appendix_inventory=[]))["A"]
     assert (a["count"], a["word"]) == (None, "not checked")
-    assert (a["count"], a["word"]) != (0, None)

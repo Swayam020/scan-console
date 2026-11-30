@@ -368,13 +368,15 @@ def test_a_device_outside_every_allow_range_is_under_other_addresses(ctx):
 
 # --- review 73d3e62e NITs A, F -------------------------------------------------------------------------------------------
 
-def test_a_banner_finding_on_page_4_says_likely_not_confirmed(tmp_path):
+def test_a_banner_finding_on_page_4_says_possible_not_confirmed(tmp_path):
     """A: vuln-kev-banner rests on a banner (plan.js `sure` false); its CVE matches cover it on page 3, so page 4 is where
-    a reader meets it, and it must say the match is not confirmed."""
+    a reader meets it, and it must say the match is not confirmed. NEXT 168 R1 (a): a banner is possible (VULN-ACCURACY),
+    so it says BANNER_MEANS, never the Likely words."""
     ctx = _full(tmp_path)
     assert any(f["rule"] == "vuln-kev-banner" for f in ctx["findings"])
     body = _section(render_main(ctx), "findings").replace("&#39;", "'")
-    assert f'{report_main.LEVEL_MEANS["high"]} {report_main.LIKELY_MEANS}' in body
+    assert f'{report_main.LEVEL_MEANS["high"]} {report_main.BANNER_MEANS}' in body
+    assert report_main.LIKELY_MEANS not in body
     assert report_main.finding_means("smb-signing-not-required", "high") == report_main.LEVEL_MEANS["high"]
 
 

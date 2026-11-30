@@ -42,7 +42,7 @@
 <section class="page cover" id="cover">
 <div class="band"><div class="brand">{% if theme_logo %}<img class="brand-logo" src="{{ theme_logo }}" alt="{{ meta.org }}">{% else %}<i></i>{% endif %}{{ meta.org }}</div>
 <div class="conf">{{ meta.marking | upper }}{% if meta.site %} · SITE {{ meta.site | upper }}{% endif %}</div></div>
-<div class="body"><div class="kick">{{ meta.title }} · report</div>
+<div class="body"><div class="kick" id="cover-kicker">{{ meta.cover_kicker }} · {{ meta.title }}</div>{# R1 A7-8: the site's report.cover_kicker, as text (autoescape) #}
 <div class="client">{{ meta.org }}<span>{% if meta.site %}Site {{ meta.site }}, {% endif %}{{ meta.started }}</span></div>
 <p class="verdict">{{ kpis.devices | plural("device") }} answered. {{ headline(plan.headline) }}</p>
 <div class="kv">
@@ -65,6 +65,7 @@
   <p class="note" id="left-out-run"><b>Partial run: {{ meta.left_out_stages|join(", ") }} left out</b> — these checks
     were not started, so what they would have looked at was never looked at.</p>
   {% endif %}
+{% if meta.cover_note %}<p class="note" id="cover-note">{{ meta.cover_note }}</p>{% endif %}{# R1 A7-8: the site's report.cover_note #}
 <div class="stats">
 <div><b>{{ kpis.devices }}</b><span>devices found</span></div>
 <div><b>{{ plan.count }}</b><span>open problems{% if not plan.ran %}, from the scan's rules only{% endif %}</span></div>
@@ -112,14 +113,14 @@
 <div style="display:grid;grid-template-columns:1fr 52mm;gap:7mm;margin-top:5mm"><div style="border-top:1px solid var(--rule)">
 {% for it in plan["items"] %}<div class="fix" data-key="{{ it.key }}"><div class="no">{{ loop.index }}</div>
 <div><div class="t">{{ it.title }}</div><div class="w">{{ it.means }}</div><div class="w"><b>What to do:</b> {{ it.text }}</div>
-<div class="tags">{{ parts.sev(it.level, it.level_word) }}{% if it.kev %}{{ parts.pill("kev") }}{% endif %}<span class="mut">{{ it.devices | length | plural("device") }}{% if it.cves %} · {{ it.cves | plural("CVE") }}{% endif %}:</span> <span class="mono mut">{{ it.devices[:6] | join(", ") }}{% if it.devices | length > 6 %} and {{ it.devices | length - 6 }} more{% endif %}</span></div></div></div>
+<div class="tags">{{ parts.sev(it.level, it.level_word) }}{% if it.kev %}{{ parts.pill("kev") }}{% endif %}{% if it.agents is not none %}<span class="mut">{{ it.agents | plural("agent") }} (listed on the Findings page)</span>{% else %}<span class="mut">{{ it.devices | length | plural("device") }}{% if it.cves %} · {{ it.cves | plural("CVE") }}{% endif %}:</span> <span class="mono mut">{{ it.devices[:6] | join(", ") }}{% if it.devices | length > 6 %} and {{ it.devices | length - 6 }} more{% endif %}</span>{% endif %}</div></div></div>
 {% else %}
 <p class="empty">{% if plan.ran %}Nothing to fix was found{{ fragile_aside }}. That is not a promise the network is safe: the scan cannot see inside devices.{% else %}Nothing could be ranked: {{ plan.unchecked_plain }}. That is not the same as nothing found.{% endif %}</p>
 {% endfor %}</div>
 <div class="side" style="align-self:start">{# never stretched down a second page of fixes #}<h3 style="margin-top:0">Why {{ "this one" if plan.count == 1 else "these" }}</h3>
 {% if plan.reach.steps %}<div class="big">{{ plan.reach.steps[-1].cum }}</div><p class="note" style="color:var(--ink2)">{{ plan.reach.line }}.</p>{% endif %}
 {% if not plan.ran %}<p class="note" style="color:var(--ink2)">{{ plan.unchecked_plain | capitalize_first }}, so only the rules' findings are ranked here. Devices that were not checked are not shown as fine.</p>{% endif %}
-<p class="note" style="color:var(--ink2)">"Likely" means the version a service announces matches the flaw; nothing was tried against it. Every finding is listed in full on the Findings page; every vulnerability match, host by host, is in the annex.</p></div></div>
+<p class="note" style="color:var(--ink2)">"Likely" means {{ likely_words }}; nothing was tried against it. Every finding is listed in full on the Findings page; every vulnerability match, host by host, is in the annex.</p></div></div>
 </section>
 
 {# ---------------------------------------------------------------- page 4: findings (v1 section 2, moved) #}
@@ -176,7 +177,7 @@ annotated is unknown:</p>
 {# ---------------------------------------------------------------- page 5: known vulnerabilities (v1 2b's head, moved) #}
 <section class="page" id="cves">
 {% if vulns %}
-{{ parts.head(4, "Known vulnerabilities", "Software versions matched against the known-vulnerability lists.", "A match is confirmed when the installed version is affected; likely when only the version a service announces is affected. A match is not a test: nothing was tried against a device to confirm a match.") }}
+{{ parts.head(4, "Known vulnerabilities", "Software versions matched against the known-vulnerability lists.", "A match is confirmed when the installed version is affected; likely when " ~ likely_words ~ ". A match is not a test: nothing was tried against a device to confirm a match.") }}
 {% if vulns.unreadable %}
 <p class="note">CVE results unreadable: {{ vulns.note }}.</p>
 {% elif vulns.status != "done" %}
@@ -192,13 +193,13 @@ annotated is unknown:</p>
 <div class="tiles5" style="margin-top:6mm">
 <div><div class="big">{{ vulns.checked }}</div><p class="note"><b>Checked</b></p>{{ bands(checked_bands) }}</div>
 <div><div class="big">{{ vulns.tiers.confirmed.count }}</div><p class="note"><b>Confirmed</b>: the installed version is affected</p>{{ bands(vulns.tiers.confirmed.by_severity) }}</div>
-<div><div class="big h">{{ vulns.tiers.likely.count }}</div><p class="note"><b>Likely</b>: the version a service shows is affected; nothing was tried against them</p>{{ bands(vulns.tiers.likely.by_severity) }}</div>
+<div><div class="big h">{{ vulns.tiers.likely.count }}</div><p class="note"><b>Likely</b>: {{ likely_words }}; nothing was tried against them</p>{{ bands(vulns.tiers.likely.by_severity) }}</div>
 <div><div class="big mut">{{ vulns.tiers.possible.count }}</div><p class="note"><b>Possible</b></p>{{ bands(vulns.tiers.possible.by_severity) }}</div>
 <div><div class="big mut">{% if vulns.ruled_out_recorded %}{{ vulns.tiers.ruled_out.count }}{% else %}–{% endif %}</div><p class="note"><b>Ruled out</b>{% if not vulns.ruled_out_recorded %}: not recorded (older run){% endif %}</p>{% if vulns.ruled_out_recorded %}{{ bands(vulns.tiers.ruled_out.by_severity) }}{% endif %}</div>
 </div>
 {# B9 / NEXT 229: the fragile lines under the tiles, verbatim #}
 {% if kpis.fragile %}<p class="quiet">The {{ kpis.fragile }} fragile {{ "device was" if kpis.fragile == 1 else "devices were" }} left alone (port-listed only), so these counts may leave out {{ "its" if kpis.fragile == 1 else "their" }} CVEs.</p>{% endif %}
-{% if kpis.partly_fragile %}<p class="quiet">On {{ kpis.partly_fragile }} {{ "more " if kpis.fragile }}{{ "device" if kpis.partly_fragile == 1 else "devices" }} {{ "a fragile address was" if kpis.partly_left == 1 else "fragile addresses were" }} left alone (named in the summary), so these counts may leave out CVEs at {{ "that address" if kpis.partly_left == 1 else "those addresses" }}.</p>{% endif %}
+{% if kpis.partly_fragile %}<p class="quiet">On {{ kpis.partly_fragile }} {{ "more " if kpis.fragile }}{{ "device" if kpis.partly_fragile == 1 else "devices" }} {{ "a fragile address was" if kpis.partly_left == 1 else "fragile addresses were" }} left alone (named on page 2), so these counts may leave out CVEs at {{ "that address" if kpis.partly_left == 1 else "those addresses" }}.</p>{% endif %}
 <p class="quiet">Possible: listed apart and never counted, each with its reason (version banner only, distro-patched unverified, SSH client-side, disputed in NVD); a credentialed check confirms. Ruled out: other scanners report these; the distribution's own security data shows this build is fixed.</p>
 {% endif %}
 {% if vulns.shown %}
@@ -236,7 +237,7 @@ annotated is unknown:</p>
 {% for a in network.areas %}
 <h3>{{ a.range }} <span>{{ a.count | plural("device") }}: {% for w in a.by_worst %}{{ w.n }} {{ w.word | lower }}{% if not loop.last %} · {% endif %}{% endfor %}</span></h3>
 <table><thead><tr><th>Device</th><th>Address</th><th>Type</th><th>Worst problem</th></tr></thead><tbody>
-{% for d in a.devices %}<tr><td><b>{{ d.name }}</b></td><td class="mono">{{ d.ips | join(", ") }}</td><td>{{ d.role }}</td><td>{% if d.worst == "fragile" %}{{ parts.sev("fragile") }}{% elif d.worst in ("nothing", "nothing_partly", "unchecked") %}<span class="{{ 'mut' if d.worst == 'unchecked' else 'n' }}">{{ d.worst_word }}</span>{% else %}{{ parts.sev(d.worst, d.worst_word) }}{% endif %}{% if d.fragile %}<br>{% if d.worst != "fragile" %}{{ parts.pill("frag") }} {% endif %}<span class="mut">{{ d.why }}</span>{% endif %}</td></tr>
+{% for d in a.devices %}<tr><td><b>{{ d.name }}</b></td><td class="mono">{{ d.ips | join(", ") }}</td><td>{{ d.role }}</td><td>{% if d.worst == "fragile" %}{{ parts.sev("fragile") }}{% elif d.worst in ("nothing", "nothing_partly", "unchecked") %}<span class="{{ 'mut' if d.worst == 'unchecked' else 'n' }}">{{ d.worst_word }}</span>{% else %}{{ parts.sev(d.worst, d.worst_word) }}{% endif %}{% if d.fragile %}<br>{% if d.worst != "fragile" %}{{ parts.pill("frag") }} {% endif %}<span class="mut">{{ d.why }}</span>{% endif %}{% if d.left %}<br><span class="mut">only its fragile {{ "address" if d.left | length == 1 else "addresses" }} {{ d.left | join(", ") }} {{ "was" if d.left | length == 1 else "were" }} left alone (port-listed only)</span>{% endif %}</td></tr>
 {% endfor %}</tbody></table>
 {% endfor %}
 <div class="grid2" style="margin-top:4mm"><div><h3>What the devices are</h3><div class="nums" style="font-size:9pt">

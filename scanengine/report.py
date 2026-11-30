@@ -1,5 +1,5 @@
 """The report (M4): every figure the PDF will show, counted from one finished run folder, then that
-context as a house-format page and that page as a PDF.
+context as a printable page and that page as a PDF.
 
 `build_context` reads `run.json`, `inventory.json` and `findings.json` — a folder that was never
 analysed is refused — plus, when this run wrote them, `diff.json` and `wazuh.json`. Nothing is
@@ -14,8 +14,8 @@ section 2 and moves nothing: a finding the site has accepted for a date keeps it
 count and its action, and gains the date and the decision, while lines of that file the loader could
 not read are stated beside the run's own malformed rules. No site, no file, nothing to annotate.
 
-`render_html` fills `scanengine/templates/report.html` with that context and nothing else — the
-page is standalone (the house stylesheet is inlined, no script, no external asset), and every value
+`render_main` (the eight-page main report) and `render_annex` (the technical annex) fill their templates with that context and nothing else — each
+page is standalone (the v2 stylesheet is inlined, no script, no external asset), and every value
 the run read off the wire is escaped. `render_pdf` prints that page with headless Chrome, in its own
 process group and with a throwaway profile inside the run folder, and `generate` does both into the
 run folder it read. A missing browser, a Chrome that fails, hangs or leaves no PDF behind is a
@@ -874,7 +874,8 @@ def _main_blocks(run: RunState, run_dir: Path, site: Site | None, devices: list,
     plan = report_main.plan_of(run, devices, report.get("findings") or [], rows, vctx, areas)
     network = report_main.network_of(
         devices, plan, allow, lambda d: fragile_reason(run.auto_fragile, nets, d.get("ips")), run.range,
-        report_main.not_reached(scan_gaps), areas["vulns"]["word"], report_main.partly_reached(scan_gaps))
+        report_main.not_reached(scan_gaps), areas["vulns"]["word"], report_main.partly_reached(scan_gaps),
+        {p["id"]: p["left"] for p in kpis.get("partly") or []})
     return {"areas": report_main.area_rows(areas, run.state), "plan": plan, "network": network,
             "glance": report_main.glance_of(kpis, plan, network)}
 
@@ -1092,12 +1093,6 @@ def _inline_fonts(css: str) -> str:
     return FONT_URL.sub(inline, css)
 
 
-def _theme_css(name: str) -> str:
-    """A site theme's report stylesheet with its fonts inlined: the page prints with nothing
-    fetched, so every `url(fonts/X.woff2)` becomes the font itself as a data: URI."""
-    return _inline_fonts((TEMPLATES / "themes" / f"{name}.css").read_text(encoding="utf-8"))
-
-
 # Report v2 (NEXT 168). One switch for what a site theme still changes in the v2 look (M7, Swayam's
 # call, after the demo; the pen's default 29 Nov): False = the one approved look, and a theme keeps
 # its logo and its accent (its `--navy` band colour becomes the v2 band); True = the theme's whole
@@ -1121,7 +1116,10 @@ def v2_css(meta: dict, theme: Theme | None = None) -> str:
                                   meta.get("started")) if x)
     foot = " · ".join(x for x in (meta.get("marking"), meta.get("run_id") and f"Run {meta['run_id']}",
                                   "every figure is counted from this run") if x)   # a missing value is left out, never "None"
-    css = _ENV.get_template("report-v2.css").render(org=meta.get("org") or "", running_head=head, running_foot=foot)
+    # R1 A3: the site's own report.footer (site.yml) ends the running footer; the default footer is the org, already top left
+    footer = meta.get("footer") if meta.get("footer") and meta.get("footer") != meta.get("org") else None
+    css = _ENV.get_template("report-v2.css").render(org=meta.get("org") or "", running_head=head, running_foot=foot,
+                                                    footer=footer)
     if theme is not None:
         if V2_THEME_FULL:
             theme_css = (TEMPLATES / "themes" / f"{theme.name}.css").read_text(encoding="utf-8")
@@ -1133,30 +1131,13 @@ def v2_css(meta: dict, theme: Theme | None = None) -> str:
     return _inline_fonts(css)
 
 
-def render_html(ctx: dict, theme: Theme | None = None) -> str:
-    """The context as one standalone printable page. Two things are added to it, neither of them a
-    figure: the two stylesheets, inlined because the page has to print with nothing fetched, and a
-    device id -> name map so the service table can name a host as the inventory knows it. The house
-    stylesheet is a file of this package, not run data, so it goes in as it stands; everything read
-    out of a run folder is escaped by the autoescape."""
-    names = {row["id"]: row["name"] for row in ctx["appendix_inventory"]}
-    extra = _ENV.get_template("report-extra.css").render(meta=ctx["meta"])
-    return _ENV.get_template("report.html").render(
-        ctx, names=names, extra_css=extra,
-        house_css=(TEMPLATES / "house.css").read_text(encoding="utf-8"),
-        counts_not_shown=COUNTS_NOT_SHOWN,
-        theme=theme.name if theme else None,
-        theme_css=_theme_css(theme.name) if theme else "",
-        theme_logo=_logo_or_none(theme))
-
-
 def render_main(ctx: dict, theme: Theme | None = None) -> str:
     """The main report (v2, eight pages, the approved design) as one standalone printable page: the
     v2 stylesheet with its fonts inlined, the same device id -> name map, and nothing fetched."""
     names = {row["id"]: row["name"] for row in ctx["appendix_inventory"]}
     return _ENV.get_template("report-main.html").render(
         ctx, names=names, counts_not_shown=COUNTS_NOT_SHOWN,
-        finding_means=report_main.finding_means,
+        finding_means=report_main.finding_means, likely_words=report_main.LIKELY_WORDS,
         v2_css=v2_css(ctx["meta"], theme),
         theme=theme.name if theme else None,
         theme_logo=_logo_or_none(theme))
@@ -1226,7 +1207,7 @@ def annex_index(ctx: dict) -> list[dict]:
 
 def render_annex(ctx: dict, theme: Theme | None = None) -> str:
     """The technical annex (annex.html): the same context as the main report, every table behind it, one standalone
-    printable page in the v2 look (`v2_css`, report-parts.html), with the same escaping as `render_html`. No figure is counted here that the
+    printable page in the v2 look (`v2_css`, report-parts.html), with the same escaping as `render_main`. No figure is counted here that the
     context did not count; `annex_index` only adds up the rows the context holds."""
     names = {row["id"]: row["name"] for row in ctx["appendix_inventory"]}
     annex = annex_index(ctx)
@@ -1382,7 +1363,7 @@ def generate(run_dir: Path, site: Site | None, now: datetime,
     main report's generated stamp. The two pages first, so a machine with no browser still leaves a
     reader something to open, then the two PDFs. Returns report.html and report.pdf, as it always
     has; the annex is at `annex_paths(run_dir)` (plan C3). The main report is the v2 eight pages
-    (`render_main`, C4a); v1's `render_html` stays, uncalled, until the switch is approved (C4b).
+    (`render_main`).
 
     Both pages are rendered before either is written, so a render that fails leaves the old pair
     as it was rather than a new report beside an old annex. Both page names are refused unless
@@ -1395,7 +1376,7 @@ def generate(run_dir: Path, site: Site | None, now: datetime,
     for page in (html_path, annex_path):
         _refuse_unless_plain(page, ReportError)
     ctx, theme = build_context(run_dir, site, now), site.theme if site else None
-    main_page, annex_page = render_main(ctx, theme=theme), render_annex(ctx, theme=theme)   # C4a: v2; v1 render_html kept uncalled
+    main_page, annex_page = render_main(ctx, theme=theme), render_annex(ctx, theme=theme)
     _write_text_atomic(html_path, main_page)
     _write_text_atomic(annex_path, annex_page)
     _refuse_unless_plain(annex_pdf)                # a planted annex.pdf link is a refusal, never unlinked as if it were ours

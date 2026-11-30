@@ -1,5 +1,8 @@
 """Task 3: the PDF report shows the tiers.
 
+(C4b: the page is now the v2 pair. The tile row is on page 4 of the main report, `render_main`; the per-host view and Appendices
+H and I are in the annex, `render_annex`. A page is the `Pages` pair below; each test reads the one that carries its fact.)
+
 Section 2b gains a tile row over every CVE the run decided — **Checked**, Confirmed, Likely, Possible,
 Ruled out, each with its count and a strip of the severities that tier counted — the one sentence that
 explains the two verdicts the tables above do not show, and a "CVEs by host" view after the existing
@@ -24,18 +27,20 @@ inside the confidence label "banner (not confirmed)".
 Synthetic data only: RFC 5737 addresses, invented products and CVE ids.
 """
 import re
+from collections import namedtuple
 from html import unescape
 from pathlib import Path
 
 import pytest
 
 import test_report_context as trc
-from scanengine.report import render_html
+from scanengine.report import render_annex, render_main
 from scanengine.report_vulns import NOTICES, TABLE_CAP, vulns_context
 from scanengine.site import load_site
 from scanengine.vulnkb.model import RULED_OUT, UNVERIFIED
 
 TEMPLATES = Path(__file__).resolve().parents[1] / "scanengine" / "templates"
+Pages = namedtuple("Pages", "main annex")      # the two pages one context prints
 
 APACHE = "Apache httpd 2.4.52"
 SSH = "OpenSSH 8.9p1"
@@ -90,11 +95,11 @@ def site(tmp_path):
 
 
 def _page(tmp_path, site, rows, ruled_out):
-    """The standard run's page, its CVE section built from these rows."""
+    """The standard run's two pages, its CVE section built from these rows."""
     ctx = trc.build_ctx(tmp_path, site)
     ctx["vulns"] = vulns_context(rows, DEVICES, stage=None,
                                  ruled_out=ruled_out)
-    return render_html(ctx)
+    return Pages(render_main(ctx), render_annex(ctx))
 
 
 @pytest.fixture
@@ -123,52 +128,58 @@ def plain(fragment):
 
 
 def vulns_section(page):
-    """Section 2b, up to the section after it: everything a tier figure has to be inside."""
-    return page[page.index('id="cves"'):page.index("3 Exposed services")]
+    """Page 4 of the main report (id="cves"): where the tier tiles are."""
+    m = re.search(r'<section class="page[^"]*" id="cves">(.*?)</section>', page.main, re.S)
+    assert m, "the main report has no known-vulnerabilities page"
+    return m.group(1)
+
+
+def annex_section(page, sid):
+    """One annex section, opening tag to close."""
+    m = re.search(rf'<section id="{sid}"[^>]*>(.*?)</section>', page.annex, re.S)
+    assert m, f"the annex has no {sid}"
+    return m.group(1)
+
+
+def cve_detail(page):
+    """The annex's CVE detail: its tables by device, product and CVE, the sentence on the two verdicts, the per-host view."""
+    return annex_section(page, "annex-cve")
 
 
 def hosts_body(page):
-    """The CVEs by host view to the end of 2b, the KB notice left out: the part the hosts print."""
-    body = vulns_section(page)
+    """The CVEs by host view to the end of the CVE detail, the KB notice left out: the part the hosts print."""
+    body = cve_detail(page)
     match = re.search(r"<h[1-6][^>]*>[^<]*CVEs by host", body, re.I)
-    assert match, "2b has no CVEs by host section"
+    assert match, "the CVE detail has no CVEs by host section"
     tails = [i for i in (body.find(n, match.start()) for n in NOTICES) if i > match.start()]
     return body[match.start():min(tails)] if tails else body[match.start():]
 
 
 def tiles(body):
-    """The tier row's tiles, in the order printed."""
-    return re.findall(r'<div class="[^"]*\btier\b[^"]*"[^>]*>(.*?)</div>', body, re.S)
+    """The tier row's tiles on the main page, in the order printed."""
+    return re.findall(r'<div><div class="big[^"]*">([^<]*)</div>(.*?)</div>', body, re.S)
 
 
 def tile(body, label):
-    """The one tile of the row whose own label starts with this tier's name."""
-    hits = [t for t in tiles(body)
-            if re.search(rf'class="[^"]*\bl\b[^"]*"[^>]*>\s*{label}\b', t, re.I)]
+    """The one tile of the row whose own label (the bold word) is this tier's name: figure and what follows."""
+    hits = [fig + " " + rest for fig, rest in tiles(body) if re.search(rf"<b>{label}</b>", rest)]
     assert len(hits) == 1, f"expected one tile labelled {label!r}, found {len(hits)}: {body[:400]}"
     return hits[0]
 
 
-def strip_shares(fragment):
-    """A tile's severity strip as the band shares it prints: band -> percentage. A band the tier did
-    not count may be left out or printed at nought."""
-    strip = re.search(r'<[a-z]+ class="[^"]*strip[^"]*"[^>]*>(.*)', fragment, re.S)
-    assert strip, f"this tile carries no severity strip: {fragment[:200]}"
+def strip_counts(fragment):
+    """A tile's severity line as the counts it prints: band -> count ('1 critical · 1 medium'; v2 prints the
+    counts as words where v1 drew a strip of shares)."""
     out = {}
-    for segment in re.findall(r"<[a-z]+[^>]*>", strip.group(1)):
-        band = re.search(r"\bb-(critical|high|medium|low|unknown)\b", segment)
-        width = re.search(r"width:\s*([\d.]+)%", segment)
-        if band and width:
-            out[band.group(1)] = float(width.group(1))
-    assert out, f"this tile's strip prints no band share: {strip.group(1)[:200]}"
-    return {b: w for b, w in out.items() if w > 0}
+    for n, band in re.findall(r"(\d+) (critical|high|medium|low|no score)\b", re.sub(r"<[^>]+>", " ", fragment)):
+        out["unknown" if band == "no score" else band] = int(n)
+    assert out, f"this tile prints no severity count: {fragment[:200]}"
+    return out
 
 
-def expected_shares(name):
-    """The shares the context's own bands imply for one tier, in percentages."""
-    bands = CTX["tiers"][name]["by_severity"]
-    total = CTX["tiers"][name]["count"]
-    return {b: 100.0 * n / total for b, n in bands.items() if n}
+def expected_counts(name):
+    """The counts the context's own bands hold for one tier."""
+    return {b: n for b, n in CTX["tiers"][name]["by_severity"].items() if n}
 
 
 def host_part(body, name, other):
@@ -211,10 +222,9 @@ def shows_a_count(text, count, words):
                      text, re.I), f"{words} {count} is not printed: {text[:300]}"
 
 
-def appendix(page, words):
-    match = re.search(rf"<h[1-3][^>]*>[^<]*Appendix {words}", page, re.I)
-    assert match, f"the page has no Appendix {words}"
-    return page[match.start():]
+def appendix(page, letter):
+    """One appendix of the annex: its own section."""
+    return annex_section(page, f"annex-{letter.lower()}")
 
 
 def css_of(page):
@@ -231,55 +241,61 @@ def test_the_section_prints_a_tile_for_every_tier_with_its_count(tier_page):
     for label, count in (("Checked", 6), ("Confirmed", 2), ("Likely", 0), ("Possible", 3),
                          ("Ruled out", 1)):
         t = tile(body, label)
-        assert re.search(rf">\s*{count}\s*<", t), f"{label} does not print {count}: {plain(t)}"
+        assert re.match(rf"{count} <p", t), f"{label} does not print {count} as its figure: {plain(t)}"
 
 
-def test_each_tile_carries_a_strip_of_the_severities_that_tier_counted(tier_page):
-    """The bands come from the same count as the tile's own figure: a possible 3.1 is a low share of
-    the possible tile and of no other."""
+def test_each_tile_carries_the_severities_that_tier_counted(tier_page):
+    """The bands come from the same count as the tile's own figure: a possible 3.1 is a low count of
+    the possible tile and of no other. (v2 prints the counts as words; v1 drew a strip.)"""
     body = vulns_section(tier_page)
+    # VULN-ACCURACY-29N: the fixture's banner row is possible, so the Likely tile has no band to tie
     for name, label in (("confirmed", "Confirmed"), ("possible", "Possible"), ("ruled_out", "Ruled out")):
-        assert set(strip_shares(tile(body, label))) == set(expected_shares(name)), name
+        # NEXT 168 R1 C: each printed count is the context's own band count for that tier (not only the same bands)
+        assert strip_counts(tile(body, label)) == expected_counts(name), name
+    assert expected_counts("possible").get("low") == 1                     # the possible 3.1, counted as low there only
+    assert all("low" not in expected_counts(n) for n in ("confirmed", "ruled_out"))
 
 
-def test_a_strip_shows_the_share_of_each_severity_the_tier_counted(tier_page):
-    """One critical and one medium CVE is half and half, a tier of one CVE is a whole strip, and the
-    Checked tile shares out every CVE of both files."""
+def test_a_tile_shows_the_count_of_each_severity_the_tier_counted(tier_page):
+    """One critical and one medium CVE is one of each, a tier of one CVE is one band, and the Checked
+    tile adds up every CVE of both files (v1 printed these as shares of a strip: 50/50, 100, ...)."""
     body = vulns_section(tier_page)
-    assert strip_shares(tile(body, "Confirmed")) == {"critical": 50.0, "medium": 50.0}
-    assert strip_shares(tile(body, "Possible")) == pytest.approx({"high": 33.3, "medium": 33.3, "low": 33.3}, abs=0.1)
-    assert strip_shares(tile(body, "Ruled out")) == {"critical": 100.0}
-    checked = strip_shares(tile(body, "Checked"))
-    assert abs(sum(checked.values()) - 100) < 1, checked
-    assert checked["critical"] == pytest.approx(100.0 * 2 / 6, abs=1)
+    assert strip_counts(tile(body, "Confirmed")) == {"critical": 1, "medium": 1}
+    assert strip_counts(tile(body, "Possible")) == {"high": 1, "medium": 1, "low": 1}
+    assert strip_counts(tile(body, "Ruled out")) == {"critical": 1}
+    checked = strip_counts(tile(body, "Checked"))
+    assert sum(checked.values()) == 6, checked
+    assert checked["critical"] == 2
 
 
 def test_the_tier_row_is_at_the_top_of_the_section_and_the_host_view_after_the_tables(tier_page):
-    """The tiles announce the section, the per-host view comes after the tables it lays out per host,
-    and both are inside 2b."""
+    """The tiles announce page 4 of the main report, above its table; in the annex the per-host view
+    comes after the tables it lays out per host."""
     body = vulns_section(tier_page)
-    row = re.search(r'<div class="[^"]*\btier\b', body)
-    assert row, "the section prints no tier tiles"
-    assert row.start() < body.index("By device"), "the tier row is not above the tables"
-    hosts = re.search(r"<h[1-6][^>]*>[^<]*CVEs by host", body)
-    assert hosts, "2b has no CVEs by host section"
-    assert hosts.start() > body.index("By CVE"), "the host view is not after the existing tables"
+    assert body.index('class="tiles5"') < body.index("<table"), "the tier row is not above the table"
+    detail = cve_detail(tier_page)
+    hosts = re.search(r"<h[1-6][^>]*>[^<]*CVEs by host", detail)
+    assert hosts, "the CVE detail has no CVEs by host section"
+    assert detail.index("By device") < detail.index("By CVE") < hosts.start(), \
+        "the host view is not after the existing tables"
 
 
 def test_the_two_verdicts_the_tables_leave_out_are_explained_once(tier_page):
-    """A possible and a ruled-out CVE are in no table above, so the sentence has to be there — and
-    only there, wherever in the section the template puts it."""
-    page, body = plain(tier_page), plain(vulns_section(tier_page))
-    for sentence in (POSSIBLE_SENTENCE, RULED_SENTENCE):
-        assert sentence in body, sentence
-        assert page.count(sentence) == 1, f"{sentence!r} is printed more than once"
+    """A possible and a ruled-out CVE are in no table above, so the sentence has to be there — once
+    on each of the two pages that show the verdicts (the tiles, and the per-host view)."""
+    for name, page in (("main", plain(tier_page.main)), ("annex", plain(tier_page.annex))):
+        for sentence in (POSSIBLE_SENTENCE, RULED_SENTENCE):
+            assert page.count(sentence) == 1, f"{sentence!r} is not printed once in the {name}"
+    assert POSSIBLE_SENTENCE in plain(vulns_section(tier_page))
+    assert POSSIBLE_SENTENCE in plain(cve_detail(tier_page))
 
 
 def test_the_new_words_never_read_as_a_confidence_label(tier_page):
     """Everything the tiers add is a label or a heading, never the word a confidence label owns: the
-    only lowercase "confirmed" in 2b is the one inside "banner (not confirmed)", which is what
-    tests/test_m5b_integration.py counts over a real run to the same rule."""
-    body = vulns_section(tier_page)
+    only lowercase "confirmed" in the CVE detail is the one inside "banner (not confirmed)", which is
+    what tests/test_m5b_integration.py counts over a real run to the same rule. (The annex section only:
+    page 4 of the main report opens with a lede that says "a match is confirmed when ...".)"""
+    body = cve_detail(tier_page)
     assert body.count("confirmed") == body.count("not confirmed"), plain(body)[:400]
 
 
@@ -318,13 +334,14 @@ def test_a_service_table_lists_its_confirmed_and_likely_rows_with_their_tier(tie
 def test_a_possible_or_ruled_out_cve_never_sits_in_a_confirmed_table(tier_page):
     """Neither of them is a vulnerability, so neither rides in a table of them, and neither turns up
     anywhere in 2b above the per-host view."""
-    body = vulns_section(tier_page)
+    body = cve_detail(tier_page)
     tables = service_tables(hosts_body(tier_page))
     assert tables, "the view prints no service table"
     for cve in ("CVE-2026-2003", "CVE-2026-2004", "CVE-2026-2006"):
         for table in tables:
             assert cve not in table, f"{cve} is a row of a confirmed table"
         assert cve not in body[:body.index("CVEs by host")], f"{cve} is in the tables above"
+        assert cve not in vulns_section(tier_page), f"{cve} is on the main report's CVE page"
 
 
 def test_the_possible_group_is_one_line_with_its_ids_in_a_paragraph(tier_page):
@@ -378,8 +395,8 @@ def test_appendix_h_still_lists_the_possible_cves(tier_page):
 
 def test_a_run_with_nothing_to_list_prints_no_appendix_i(unrecorded_page, groups_page):
     """Nothing ruled out, or nothing recorded: no appendix, and no empty table standing in for one."""
-    assert "Appendix I" in groups_page                      # one group, so the appendix stands
-    assert "Appendix I" not in unrecorded_page               # nothing recorded, nothing listed
+    assert 'id="annex-i"' in groups_page.annex                      # one group, so the appendix stands
+    assert 'id="annex-i"' not in unrecorded_page.annex               # nothing recorded, nothing listed
 
 
 # --- Appendix I over the uncapped walk of the hosts (review #1) -----------------------------------
@@ -464,51 +481,24 @@ def test_a_run_that_wrote_no_ruled_out_key_reads_as_not_recorded(unrecorded_page
     body = vulns_section(unrecorded_page)
     t = tile(body, "Ruled out")
     assert NOT_RECORDED in plain(t), plain(t)
-    assert re.search(r">\s*0\s*<", t) is None, "a nought was printed for a count nobody took"
+    assert re.search(r">\s*0\s*<", t) is None and not t.startswith("0"), "a nought was printed for a count nobody took"
     assert len(tiles(body)) == 5, "the row keeps its five tiles"
-    # the 20 pt figure slot is a number's place: a dash there, the sentence in the label's smaller type
-    assert re.search(r'<span class="v">\s*–\s*</span>', t), t
-    assert re.search(r'<span class="l">[^<]*' + re.escape(NOT_RECORDED), t), t
+    # the big-figure slot is a number's place: a dash there, the sentence beside the label
+    assert t.startswith("–"), t
+    assert re.search(r"<b>Ruled out</b>: " + re.escape(NOT_RECORDED), t), t
 
 
 # --- how the new page has to print --------------------------------------------------------------
 
-# Every font-size the report's own sheet sets, spelled out here instead of read back off it: read
-# from the same file, a set of "whatever the sheet says" is true whatever it says. The three are the
-# running header's 8.5 pt, the analyst notes' 9 pt, and the tier tile's figure at 20 pt — the one
-# size section 2b adds, and it is larger than the body's own, never smaller: a long CVE id list is
-# set at the table's own type, never a smaller one (and never in a `pre`). Change one of these
-# numbers in the sheet and this is the test that has to be told.
-ALLOWED_FONT_SIZES = {"8.5pt", "9pt", "20pt"}
-
-
-def test_the_new_markup_adds_no_smaller_type_and_no_preformatted_block(tier_page):
-    """Body text stays 10–12 pt: the sizes this page's sheet sets are the three above, the tier row's
-    own rule is the tile's figure, and a long CVE id list is a paragraph, never a `pre`."""
-    own = (TEMPLATES / "report-extra.css").read_text(encoding="utf-8")
-    sizes = {s.strip() for s in re.findall(r"font-size:\s*([^;}]+)", own)}
-    assert sizes == ALLOWED_FONT_SIZES, f"type this sheet sets that nobody listed: {sizes}"
-    tile = re.search(r"\.tier \.v\b[^{]*\{[^}]*font-size:\s*([^;}]+)", own)
-    assert tile and tile.group(1).strip() == "20pt", "the tier tile's figure is no longer 20 pt"
-    assert "font-size: 20pt" in css_of(tier_page), "this sheet is not on the page at all"
-    assert "<pre" not in tier_page
+def test_the_new_markup_has_no_preformatted_block(tier_page):
+    """A long CVE id list is a paragraph, never a `pre` (on either page)."""
+    assert "<pre" not in tier_page.main and "<pre" not in tier_page.annex
 
 
 def test_each_host_block_is_kept_whole_on_a_printed_page(tier_page):
-    css = css_of(tier_page)
+    css = css_of(tier_page.annex)
     assert re.search(r"\.cve-host\b[^{]*\{[^}]*(break-inside|page-break-inside):\s*avoid", css), \
         "a host block may be split across a page"
-
-
-def test_the_tier_row_does_not_pin_a_fixed_number_of_columns(tier_page):
-    """The KPI strip's rule is the last grid rule the tests read, so a second strip may not pin a
-    fixed column count after it — and the row has to be reachable under that name at all, or the
-    loop below would check a rule that has moved away or been renamed."""
-    rules = re.findall(r"\.tiers\s*\{([^}]*)\}", css_of(tier_page))
-    assert rules, "no .tiers rule on the page: the tier row's own rule has moved or been renamed"
-    for rule in rules:
-        if "grid-template-columns" in rule:
-            assert "repeat(auto-fit" in rule, f"the tier row pins its columns: {rule}"
 
 
 # --- ONE-LIST #11: the per-host view caps its rows -------------------
@@ -577,7 +567,7 @@ def _two_service_rows():
 def _two_service_page(tmp_path, site, rows):
     ctx = trc.build_ctx(tmp_path, site)
     ctx["vulns"] = vulns_context(rows, [WEB01_TWO, FILE02], stage=None, ruled_out=[])
-    return render_html(ctx)
+    return Pages(render_main(ctx), render_annex(ctx))
 
 
 def test_the_cap_cuts_across_services_and_a_kev_survives_it():
@@ -625,12 +615,15 @@ def test_next95_internal_wording_also_says_most_likely():
         assert unmodified_likely((root / name).read_text()) == [], name
 
 
-def test_next94_mc_the_report_says_most_likely_beside_the_likely_tier():
+def test_next94_mc_the_report_says_most_likely_beside_the_likely_tier(tier_page):
     from scanengine.report_vulns import POSSIBLE_REASONS
     # NEXT 94 m-c (client text): "likely patched" next to the Likely tier tile read as that tier; the report says "most likely"
-    # everywhere it means the distro's own fix, as report.html:173 does
+    # everywhere it means the distro's own fix, in both v2 templates and in what they print
     from pathlib import Path
-    text = (Path(__file__).resolve().parents[1] / "scanengine" / "templates" / "report.html").read_text()
-    assert unmodified_likely(text) == []
-    assert "Appendix H — Possible CVE matches, listed apart and not counted (with the reason)" in text
+    root = Path(__file__).resolve().parents[1] / "scanengine" / "templates"
+    for name in ("report-main.html", "report-annex.html"):
+        assert unmodified_likely((root / name).read_text()) == [], name
+    assert unmodified_likely(plain(tier_page.main)) == [] and unmodified_likely(plain(tier_page.annex)) == []
+    h = plain(annex_section(tier_page, "annex-h"))      # v2 sets the letter and the title as a kicker and a heading
+    assert "Appendix H Possible CVE matches, listed apart and not counted (with the reason)" in h
     assert unmodified_likely(POSSIBLE_REASONS["unverified"]) == []

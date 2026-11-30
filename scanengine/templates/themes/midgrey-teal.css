@@ -1,5 +1,7 @@
-/* Report theme "midgrey-teal": inlined after house.css and report-extra.css when the run's
-   site has `theme: midgrey-teal` (scanengine/site.py). It only re-skins the house format —
+/* Report theme "midgrey-teal": inlined after report-v2.css, only while report.V2_THEME_FULL is on (NEXT 168 R1: v1's
+   house.css and report-extra.css are retired; v2 sets no --report-marking, --cover-kicker or --cover-note, so the
+   rules below that read them print nothing and the cover prints the site's kicker and note as text), when the run's site has
+   `theme: midgrey-teal` (scanengine/site.py). It only re-skins the house format —
    same sections, same page boxes, same print rules — in the console's mid-grey + teal
    palette (#161c23 ink, #12687a teal, #cdd1d6 / #e6e8eb greys) and the console's type
    (Barlow, Barlow Condensed). The fonts below are inlined as data: URIs by report.py, so

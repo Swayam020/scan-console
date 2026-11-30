@@ -55,21 +55,23 @@ def test_report_line_and_marks(tmp_path, site):  # noqa: F811
     ctx = report.build_context(run_dir, site, NOW)
     assert ctx["web_carry"] == {"carried": 3, "total": 4, "from": BASE, "findings": 5,
                                 "web_findings": None, "other_findings": None}
-    html = report.render_html(ctx)
-    assert f"3 of 4 web services unchanged since run {BASE}; findings carried forward." in html
-    assert f"apache-verify (carried from run {BASE}, last checked in run 20261111_100000)" in html
-    assert "fresh-one (carried" not in html
-    assert "nothing carried over from an" not in html and "One thing is" in html
+    annex, main = report.render_annex(ctx), report.render_main(ctx)
+    assert f"3 of 4 web services unchanged since run {BASE}; findings carried forward." in annex
+    assert f"apache-verify (carried from run {BASE}, last checked in run 20261111_100000)" in annex
+    assert "fresh-one (carried" not in annex
+    assert "nothing carried over from an" not in main and "One thing is" in main      # the method page says it too
 
 
 def test_report_without_carry_has_no_line(tmp_path, site):  # noqa: F811
-    html = report.render_html(build_ctx(tmp_path, site))
-    assert "findings carried forward" not in html and "carried from run" not in html
-    assert "nothing carried over from an" in html
+    ctx = build_ctx(tmp_path, site)
+    main, annex = report.render_main(ctx), report.render_annex(ctx)
+    assert "findings carried forward" not in main + annex and "carried from run" not in main + annex
+    assert "nothing carried over from an" in main
 
 
 def test_report_escapes_a_hand_edited_tag(tmp_path, site):  # noqa: F811
-    html = report.render_html(report.build_context(_carried_run(tmp_path, "<b>x</b>"), site, NOW))
+    ctx = report.build_context(_carried_run(tmp_path, "<b>x</b>"), site, NOW)
+    html = report.render_main(ctx) + report.render_annex(ctx)
     assert "<b>x</b>" not in html and "&lt;b&gt;x&lt;/b&gt;" in html
 
 
