@@ -993,7 +993,7 @@ def cves_csv(run_dir: Path) -> tuple[str | None, str | None]:
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(CVES_CSV_COLUMNS)
-    checked = [*rows, *(vulns.load_ruled_out(run_dir) or [])]
+    checked = [*rows, *report_vulns.ruled_out_rows(vulns.load_ruled_out(run_dir))]   # NEXT 168 R5 NIT-2
     for r in sorted(checked, key=_cves_sort_key):
         dev = str(r.get("device") or "")
         port = r.get("port")

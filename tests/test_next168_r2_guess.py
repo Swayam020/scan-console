@@ -334,3 +334,10 @@ def test_the_loaders_whole_table_reasons_match_the_report(tmp_path):
         assert not rules and len(errs) == 1 and _WHOLE_TABLE.fullmatch(errs[0]), (name, errs)
     _, errs = likely_roles.load(tmp_path / "entry.yml")
     assert errs and not any(_WHOLE_TABLE.fullmatch(e) for e in errs)
+
+
+def test_a_ttl_hint_prints_through_the_page_as_it_is(tmp_path):
+    """Review 455c096e NIT-4: the registered filter passes a TTL hint (role_or_guess) unchanged on Annex A."""
+    hinted = {**t.device("192.0.2.14", macs=["aa:00:00:00:00:14"], netbios="TTL14"), "os_family_guess": "windows"}
+    annex = render_annex(ctx_of(tmp_path, [*devices(None, None, None), hinted]))
+    assert annex_row(annex, "192.0.2.14")[4] == "Windows family (TTL guess)"

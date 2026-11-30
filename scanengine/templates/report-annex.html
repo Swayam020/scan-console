@@ -285,7 +285,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 {% if s.ruled_out %}
 {# Every version that decided one of these CVEs, each with the ids it decided; a group decided by
    one version says no ids here, because the whole group is that one decision. #}
-<p class="gline">{{ s.ruled_out.count }} ruled out: fixed in {% for f in s.ruled_out.fixed %}{{ f.release }} {{ f.fixed_version }}{% if s.ruled_out.fixed | length > 1 %} ({{ f.cves | join(", ") }}){% endif %}{{ ", " if not loop.last }}{% endfor %}</p>
+<p class="gline">{{ s.ruled_out.count }} ruled out: fixed in {% for f in s.ruled_out.fixed %}{{ f.release or "release not recorded" }} {{ f.fixed_version or "version not recorded" }}{% if s.ruled_out.fixed | length > 1 %} ({{ f.cves | join(", ") }}){% endif %}{{ ", " if not loop.last }}{% endfor %}</p>
 <p class="ids">{{ s.ruled_out.cves | join(", ") }}</p>
 {% endif %}
 {% endfor %}
@@ -334,7 +334,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 <table class="grid">
 <thead><tr><th>Device</th><th>Port / product</th><th>Release</th><th>Fixed in</th><th>CVEs</th><th>CVE ids</th></tr></thead>
 <tbody>
-{% for r in vulns.appendix_ruled.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} (<span class="mono">{{ r.id }}</span>){% endif %}</td><td class="mono">{{ r.port }} {{ r.product }}</td><td>{% for f in r.ruled_out.fixed %}{{ f.release }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td>{% for f in r.ruled_out.fixed %}{{ f.fixed_version }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td class="num">{{ r.ruled_out.count }}</td><td class="mono">{{ r.ruled_out.cves | join(", ") }}</td></tr>
+{% for r in vulns.appendix_ruled.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} (<span class="mono">{{ r.id }}</span>){% endif %}</td><td class="mono">{{ r.port }} {{ r.product }}</td><td>{% for f in r.ruled_out.fixed %}{{ f.release or "not recorded" }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td>{% for f in r.ruled_out.fixed %}{{ f.fixed_version or "not recorded" }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td class="num">{{ r.ruled_out.count }}</td><td class="mono">{{ r.ruled_out.cves | join(", ") }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if vulns.appendix_ruled.more %}<p class="quiet">… and {{ vulns.appendix_ruled.more }} more device and service rows.</p>{% endif %}

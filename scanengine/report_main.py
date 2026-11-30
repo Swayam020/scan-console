@@ -224,13 +224,6 @@ def _no_fix_word(fragile: bool, ips: list, gaps: frozenset, vulns_word: str, par
 # next299's app/static/ui/model.js GUESS_NAMES (the singular) and GUESS_CAPTION: change both together (and tell ui-4). The rule
 # id and its source are never shown; every count keeps reading roles.role, so a guessed device is still an unknown one.
 GUESS_HEADING = "Partially identified"
-# Pen 1 Dec (DECIDE-NIGHT-30N 13.1): a device no rule named reads the console's words, not the role key "unknown" (roles.UNKNOWN
-# stays the key every count and filter reads; only what the page prints changes)
-NOT_IDENTIFIED = "Not identified yet"
-
-
-def role_word(role) -> str:
-    return NOT_IDENTIFIED if role == UNKNOWN else role
 GUESS_CAPTION = "Type read from the network card's maker or open ports, not confirmed"
 GUESS_NAMES = (("Personal device", "Personal devices", "Personal device"),
                ("PC, laptop or server", "PCs, laptops or servers", "PC, laptop or server"),
@@ -240,6 +233,15 @@ GUESS_NAMES = (("Personal device", "Personal devices", "Personal device"),
 
 
 GUESS_LABEL_MAX = 120     # r2c (review e173e520 MINOR-1): a label is cut before any pattern reads it, so its cost stays linear
+
+
+# Pen 1 Dec (DECIDE-NIGHT-30N 13.1): a device no rule named reads the console's words, not the role key "unknown" (roles.UNKNOWN
+# stays the key every count and filter reads; only what the page prints changes)
+NOT_IDENTIFIED = "Not identified yet"
+
+
+def role_word(role) -> str:
+    return NOT_IDENTIFIED if role == UNKNOWN else role
 
 
 def guess_one(label: str) -> str:

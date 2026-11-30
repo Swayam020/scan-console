@@ -53,7 +53,9 @@ CASES = {"plain": ([CONFIRMED, LIKELY, POSSIBLE], [RULED]),
          "ruled-no-status": ([CONFIRMED, LIKELY, POSSIBLE], [RULED, NO_STATUS]),
          "ruled-other-status": ([CONFIRMED, POSSIBLE], [RULED, OTHER_STATUS]),
          "nothing-ruled": ([CONFIRMED, LIKELY], []),
-         "only-likely": ([LIKELY], [NO_STATUS])}
+         "only-likely": ([LIKELY], [NO_STATUS]),
+         # r5b (review 455c096e SHOULD-1): a torn ruled_out entry naming a real row's device and CVE takes nothing from that row
+         "same-cve-torn": ([CONFIRMED], [{**CONFIRMED, "status": "vulnerable"}])}
 
 
 @pytest.mark.parametrize("case", CASES)
@@ -93,8 +95,12 @@ def test_every_tier_tile_equals_its_bands(tmp_path, case):
 @pytest.mark.parametrize("case", CASES)
 def test_report_and_console_say_the_same_figures(tmp_path, case):
     """RED item 6: the console's own totals() (model.js) over the same engine totals gives the report's tiles."""
+    from app import feedview
+    import test_report_context as t
     ctx = ctx_of(tmp_path, *CASES[case])
-    T = ctx["vulns"]["totals"]
+    status = json.loads((tmp_path / "runs" / t.SITE / t.RUN_ID / "run.json").read_text())
+    # r5b (review 455c096e NIT-3): the console's own totals, as the LAN feed hands them to the page
+    T = feedview.lan_view(feedview.snapshot(tmp_path / "runs", t.SITE, t.RUN_ID, status, lan=True, sites_root=tmp_path))["totals"]
     state = {"run": {"state": "done"}, "phase": {"live": False, "text": ""},
              "coverage": {"vulns": {"state": "done", "word": "checked"}, "ports": {"state": "done", "word": "checked"}},
              "totals": T, "findings": [], "notes": [], "devices": []}
@@ -127,3 +133,39 @@ def test_a_dash_tile_prints_a_dash(tmp_path):
     ctx["vulns"]["tiles"] = {**ctx["vulns"]["tiles"], "confirmed": None, "likely": None}
     got = tiles(render_main(ctx))
     assert got["Confirmed"] == "—" and got["Likely"] == "—"
+
+
+def test_a_real_row_keeps_its_place_beside_a_torn_entry_for_the_same_cve(tmp_path):
+    """SHOULD-1: the headline, the tile and the host view still hold the confirmed row."""
+    v = ctx_of(tmp_path, *CASES["same-cve-torn"])["vulns"]
+    assert v["totals"]["matches"] == 1 and v["tiles"]["confirmed"] == 1 and v["tiles"]["ruled_out"] == 1
+    host = next(h for h in v["hosts"]["rows"] if h["id"] == "192.0.2.10")
+    assert [r["cve"] for s in host["services"] for r in s["rows"]] == ["CVE-2024-6387"]
+
+
+def test_the_analyst_panel_and_the_csv_read_a_torn_ruled_out_row_as_ruled_out(tmp_path):
+    """NIT-2: one helper (report_vulns.ruled_out_rows) for the report, the device CVE panel and the CSV export."""
+    import csv
+    import io
+    from types import SimpleNamespace
+    from app import web_hosts
+    from scanengine import cli
+    import test_report_context as t
+    ctx_of(tmp_path, [CONFIRMED], [NO_STATUS, OTHER_STATUS])
+    run_dir = tmp_path / "runs" / t.SITE / t.RUN_ID
+    panel = web_hosts._cves(SimpleNamespace(dir=run_dir), "192.0.2.10", "all", "/x")
+    tiers = {r["cve"]: r["tier"] for r in panel["rows"]}
+    assert tiers == {"CVE-2024-6387": "confirmed", NO_STATUS["cve"]: "ruled_out", OTHER_STATUS["cve"]: "ruled_out"}
+    text_, err = cli.cves_csv(run_dir)
+    assert err is None
+    rows = list(csv.DictReader(io.StringIO(text_)))
+    col = next(c for c in rows[0] if c.lower() in ("tier", "verdict"))
+    assert {r["cve"] if "cve" in r else r["CVE"]: r[col] for r in rows} == tiers
+
+
+def test_a_torn_ruled_out_row_reads_not_recorded_in_the_annex(tmp_path):
+    """NIT-1: no "None" where the row carries no release or fixed version."""
+    from scanengine.report import render_annex
+    annex = text(render_annex(ctx_of(tmp_path, [CONFIRMED], [NO_STATUS])))
+    assert "None" not in annex
+    assert "not recorded" in annex
