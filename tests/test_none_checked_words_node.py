@@ -172,15 +172,13 @@ console.log(JSON.stringify({{ text: text(h), zeros: (h.match(/<span class="n">0<
     assert out["text"].startswith("3 devices found 6 open ports"), out
 
 
-@needs_node
-@pytest.mark.parametrize("kind, possible", [*((k, 0) for k in [*SHAPES, "one"]), ("stop", 2)])
-def test_live_stub_gives_the_real_reason(kind, possible):
+def _stub(kind, possible=0, hold="false"):
     live = (UI / "dash/atlas/main.js").read_text()
     i = live.index("    if (showStub) set(hud.stub, M.matchingRan(s)")
     stmt = live[i:live.index("\n  }\n", i)]
-    out = _js(f"""
+    return _js(f"""
 const M = await import({json.dumps(MODEL)});
-const fmt = String, esc = (x) => String(x ?? ''), showStub = true, ctx = {{}}, checkingSlot = () => false;
+const fmt = String, esc = (x) => String(x ?? ''), showStub = true, HOLD = {hold}, ctx = HOLD ? {{ stopFailed: () => true }} : {{}}, checkingSlot = () => false, yet = HOLD;
 {TO_STATE}
 const s = toState({json.dumps(shape(kind))}), t = {{ ...M.totals(s), possible: {possible} }};
 const all = [...s.devices.values()].map((v) => ({{ v, status: M.deviceStatus(v, s), lit: M.deviceChecked(v, s) || M.deviceStatus(v, s) === 'fragile' }}));
@@ -189,6 +187,12 @@ let said = ''; const set = (_, h) => {{ said = h; }}, hud = {{ stub: {{}} }};
 {stmt}
 console.log(JSON.stringify({{ said: said.replace(/<[^>]+>/g, '') }}));
 """)["said"]
+
+
+@needs_node
+@pytest.mark.parametrize("kind, possible", [*((k, 0) for k in [*SHAPES, "one"]), ("stop", 2)])
+def test_live_stub_gives_the_real_reason(kind, possible):
+    out = _stub(kind, possible)
     if kind == "fragile":
         assert out == "No known vulnerabilities matched: every device was left alone, so there was little to match.", out
     elif kind == "one":
@@ -196,5 +200,116 @@ console.log(JSON.stringify({{ said: said.replace(/<[^>]+>/g, '') }}));
     elif possible:
         assert out == f"No confirmed or likely vulnerability matched: no device was fully checked ({STOP_WHY}); 2 possible matches to check first.", out
     else:
-        assert out == f"No known vulnerabilities matched: no device was fully checked ({WHY[kind]}).", out
+        assert out == f"Not checked for known vulnerabilities: no device was fully checked ({WHY[kind]}).", out
     assert kind == "fragile" or "left alone" not in out, out
+
+
+# ----- review 856f583d MUST-2 / SHOULD-1: a hold (a Stop out, not confirmed, the slot not read) wins over the none-checked words -----
+@needs_node
+@pytest.mark.parametrize("kind", SHAPES)
+def test_live_stub_under_a_hold_says_only_not_checked(kind):
+    assert _stub(kind, hold="true") == "Not checked for known vulnerabilities.", kind
+
+
+@needs_node
+def test_live_totals_panel_under_a_hold_has_no_none_checked_words():
+    frame = (UI / "frame.js").read_text()
+    out = _js(f"""
+const model = await import({json.dumps(MODEL)});
+const {{ totals, LEVELS, LEVEL_LABEL }} = model;
+const SEVC = {{}}, fmt = String, esc = (s) => String(s ?? ''), heldNow = () => true;
+{TO_STATE}
+{_fn(frame, "function totalsHTML(s) {")}
+const h = totalsHTML(toState({json.dumps(shape("stop"))}));
+console.log(JSON.stringify({{ h }}));
+""")["h"]
+    # the hold keeps the panel as it was before this change (its own hold words are pinned in test_held_words_pages_static.py);
+    # what this change adds, the none-checked reason, never shows under a hold
+    assert STOP_WHY not in out and "no device was fully checked" not in out
+
+
+@needs_node
+@pytest.mark.parametrize("hold", [{"stopping": True}, {"slotPending": True}], ids=["stop-out", "before-first-slot-read"])
+def test_home_under_a_hold_never_says_none_checked_or_a_zero(tmp_path, hold):
+    st = shape("stop")
+    out = _home_held(tmp_path, st, hold)
+    assert "No device was fully checked" not in out["lede"], out
+    for name in ("Vulnerability matches", "Known-exploited", "Not confirmed"):
+        assert out["rows"][name][1] == "—" and STOP_WHY not in out["rows"][name][0], (name, out)
+
+
+def _home_held(tmp_path, st, hold):
+    orig = subprocess.run
+
+    def run(args, **kw):                      # the case JSON is the last argument: add the hold to it
+        case = json.loads(args[-1]); case.update(hold)
+        return orig([*args[:-1], json.dumps(case)], **kw)
+    subprocess.run = run
+    try:
+        return _home(tmp_path, st)
+    finally:
+        subprocess.run = orig
+
+
+# ----- review 856f583d SHOULD-3 (pen 30 Nov: in this branch): History's trend, the Vulns line, Reports' figures -----
+@needs_node
+@pytest.mark.parametrize("kind", [*SHAPES, "one"])
+def test_history_counts_no_none_checked_scan_as_checked(kind):
+    """history.js `checked` decides the trend sentence, the cells and the chart: a none-checked scan is no point (no drop to 0)."""
+    h = (UI / "pages/history.js").read_text()
+    i = h.index("  const checked = (r) =>")
+    line = h[i:h.index("\n", i)]
+    out = _js(f"""
+const M = await import({json.dumps(MODEL)});
+{TO_STATE}
+const ctx = {{ model: M }};
+{line}
+const s = toState({json.dumps(shape(kind))});
+console.log(JSON.stringify({{ c: checked({{ state: s, t: M.totals(s) }}) }}));
+""")
+    assert out["c"] is (kind == "one"), (kind, out)
+
+
+@needs_node
+@pytest.mark.parametrize("kind, held", [*((k, False) for k in [*SHAPES, "one"]), ("stop", True)])
+def test_vulns_line_says_not_checked_when_none_was(kind, held):
+    said = _js(f"""
+const M = await import({json.dumps(MODEL)});
+const {{ view }} = await import({json.dumps((UI / "pages/vulns.js").as_uri())});
+{TO_STATE}
+const feed = {{ state: toState({json.dumps(shape(kind))}) }};
+const said = view.sub([], {{ rows: [], possible: [], cves: [] }}, {{ feed, model: M, ui: {{ fmt: String }}, wd: () => ({json.dumps(held)} ? {{ how: '' }} : null) }});
+console.log(JSON.stringify({{ said }}));
+""")["said"]
+    if kind == "one" or held:
+        assert "no device was fully checked" not in said, (kind, said)
+    else:
+        assert said == f"Not checked for known vulnerabilities: no device was fully checked ({WHY[kind]}).", (kind, said)
+    assert kind != "stop" or held or "matched yet" not in said, said
+
+
+def _reports(tmp_path, monkeypatch, none):
+    import test_uip_reports_newest_held_node as rp
+    h = rp.HARNESS
+    old_model = "noneChecked: () => false, noneCheckedWhy: () => '',"
+    old_look = "const look = () => ({ "
+    for s in (old_model, old_look):
+        assert h.count(s) == 1, s
+    h = h.replace(old_model, f"noneChecked: () => {json.dumps(none)}, noneCheckedWhy: () => {json.dumps(STOP_WHY)},")
+    h = h.replace(old_look, "const look = () => ({ all: text(root2.innerHTML), cur: ((root2.innerHTML.split('<tr').find((t) => t.includes('aria-current')) || '').match(/<td class=\"num\">([^<]*)<\\/td>/g) || []).map(text), ")
+    monkeypatch.setattr(rp, "HARNESS", h)
+    return rp.run_reports(tmp_path, runId="r1")["after"]
+
+
+@needs_node
+def test_reports_none_checked_shows_the_reason_never_0(tmp_path, monkeypatch):
+    out = _reports(tmp_path, monkeypatch, True)
+    assert f"Not checked: no device was fully checked ({STOP_WHY}). That is not the same as nothing found." in out["all"], out
+    assert "Nothing to confirm: no device was fully checked." in out["all"], out
+    assert out["cur"] == ["6", "—"], out      # devices stay a number; the matches cell is "—"
+
+
+@needs_node
+def test_reports_with_a_checked_device_keeps_its_figures(tmp_path, monkeypatch):
+    out = _reports(tmp_path, monkeypatch, False)
+    assert "no device was fully checked" not in out["all"] and out["cur"] == ["6", "3"], out

@@ -26,7 +26,7 @@ def test_history_figures_are_the_feeds_own():
     h = _code(HIST.read_text())
     assert h.count("getJSON(") == 1
     assert "snaps.set(run.id, { state: f.state, t: ctx.model.totals(f.state), mark: f.meta.stop_unconfirmed === true });" in h   # NEXT 162 b: + its LAN flag
-    assert "const checked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null;" in h
+    assert "const checked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null && !ctx.model.noneChecked(r.state);" in h
     assert "    done = runs.filter((r) => FINISHED.includes(r.state));" in h      # B1: in compute(), read again when the Stop changes
     chart = h[h.index("function chart() {"):h.index("function table() {")]
     assert "!by ? '<div class=\"hi-bar nc\" title=\"Not checked in this scan\"></div>'" in chart

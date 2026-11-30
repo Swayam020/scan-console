@@ -51,7 +51,7 @@ def test_make_report_is_kept_loopback_only():
 def test_the_other_scans_are_read_from_their_own_feeds():
     rp = _code(RP.read_text())
     assert rp.count("getJSON(") == 1
-    assert "snaps.set(run.id, { t: model.totals(f.state), ran: matchingRan(f.state), report: snap?.run?.report || {}, mark: f.meta.stop_unconfirmed === true });" in rp   # NEXT 162 b: + its LAN flag
+    assert "snaps.set(run.id, { t: model.totals(f.state), ran: matchingRan(f.state) && !model.noneChecked(f.state), report: snap?.run?.report || {}, mark: f.meta.stop_unconfirmed === true });" in rp   # NEXT 162 b: + its LAN flag
     lst = _fn(rp, "function list() {", "\n  }\n")
     assert "s.report.html ? `<a href=\"${rb}/report\"" in lst and "'<span class=\"rp-quiet\">No report yet</span>'" in lst
     assert "s && s.ran ? num(s.t.matches) : '—'" in lst                                # not checked is a dash, never 0

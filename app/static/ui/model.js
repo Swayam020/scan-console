@@ -138,9 +138,11 @@ export function deviceStatus(v, state) {
  *  match already. On a run whose matching never ran or is still running, a device with nothing found was NOT checked. */
 export const deviceChecked = (v, state) => { const st = deviceStatus(v, state); return st !== 'fragile' && (deviceMark(v).level !== 'none' || st === 'done'); };
 /** pen 30 Nov (ui-2's 0-row walk): the run has ended, devices were found and not one of them was checked (all fragile, no version
- *  read, a profile with no version check, the version check cut short by a Stop, or a mix). Its match figures are then no result:
- *  every page shows "—" and the reason (noneCheckedWhy), never a 0, and never "every device was left alone" when none was. A page
- *  adds its own hold (a Stop out, the slot not read yet). Some devices checked: not this case ("0 on the devices checked" is true). */
+ *  read, a profile with no version check, the version check cut short by a Stop, or a mix). Its match figures are then no result.
+ *  Read today by Live's stub and totals panel, Home's lede, The numbers and network card, History, the Vulns line and Reports:
+ *  "—" and the reason (noneCheckedWhy), never a 0, never "every device was left alone" when none was. Not yet: the Monitoring
+ *  baseline, the Findings tab count, sparklines (NEXT). A page adds its own hold (a Stop out, the slot not read yet). Some devices
+ *  checked: not this case ("0 on the devices checked" is true). */
 export const noneChecked = (state) => !state.phase?.live && state.devices instanceof Map && state.devices.size > 0
   && ![...state.devices.values()].some((v) => deviceChecked(v, state));
 export const LEFT_ALONE_WHY = 'every device was left alone (fragile, not probed)';
