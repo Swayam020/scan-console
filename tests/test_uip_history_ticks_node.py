@@ -35,7 +35,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (x) => ({ '&': '&amp;', '
 const runs = Array.from({ length: 4 }, (_, i) => ({ id: `r${i + 1}`, state: 'done', started: `2026-01-${String(28 - i).padStart(2, '0')}T10:00:00+05:30` }));
 const ctx = { lan: Boolean(c.lan), site: 'lab', runId: c.runId || 'r1', sites: [{ site: 'lab', display_name: 'Lab', runs }],
   ui: { esc, fmt: String, fmtTime: (s) => s, sevMark: () => '' },
-  model: { tookWords: () => '', totals: () => ({ devices: 6, matches: 3, kev: 1, byLevel: { high: 3 } }), matchingRan: () => true, pl: (n, a, b) => (n === 1 ? a : b) } };
+  model: { tookWords: () => '', totals: () => ({ devices: 6, matches: 3, kev: 1, byLevel: { high: 3 } }), matchingRan: () => true, noneChecked: () => false, noneCheckedWhy: () => '', pl: (n, a, b) => (n === 1 ? a : b) } };
 const feed = { state: { run: { state: 'done' }, phase: { live: false } }, meta: {} };
 const settle = async () => { for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r)); };
 const host = { innerHTML: '', addEventListener() {}, removeEventListener() {} };

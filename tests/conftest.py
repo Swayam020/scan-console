@@ -166,3 +166,15 @@ def pytest_runtest_call(item):
                              "(tests/helpers.py FakeGuard; vet=False opts out):\n  "
                              + "\n  ".join(refused))
     return result
+
+
+# NEXT 265: a parallel run outside coord/suite.sh leaves its new-session fakes alive if it is killed (a warning only, pen
+# 30 Nov). Outside the fakes-only guard above, whose bytes tests/test_next265_guard_unchanged.py pins.
+def pytest_sessionstart(session):
+    import os
+    cfg = session.config
+    if getattr(cfg.option, "numprocesses", None) and not hasattr(cfg, "workerinput") and not os.environ.get("SCAN_SUITE_SH"):
+        tr = cfg.pluginmanager.get_plugin("terminalreporter")
+        if tr is not None:
+            tr.write_line("WARNING: a parallel run outside coord/suite.sh: if it is killed, its fakes outlive it "
+                          "(NEXT 265); stop suites with suite-stop.sh", yellow=True, bold=True)

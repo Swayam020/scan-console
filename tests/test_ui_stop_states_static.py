@@ -30,7 +30,9 @@ def test_overview_this_scan_lists_steps_on_loopback_and_coverage_on_lan():
 
 def test_overview_fix_first_says_only_findings_were_ranked():
     home = _code((PAGES / "home.js").read_text())
-    assert "Only findings are ranked: known vulnerabilities were not checked in this scan." in home
+    # NEXT 232 N3 (review 5b3e143b MUST-1): the tail holds under checking() / a Stop out and is final only once ended
+    assert ("Only findings are ranked: known vulnerabilities ${H() && !W() ? `are not shown while ${CHECKING_WHY}` : soFar ? 'are not checked yet' "
+            ": 'were not checked in this scan'}.") in home
     assert "new Set(all.flatMap((x) => [...x.devs.keys()])).size" in home
 
 
@@ -102,6 +104,7 @@ def test_stop_words_name_how_the_run_ended_and_what_the_panel_lacks():
 def test_devices_a_stopped_run_reads_not_checked_from_the_model():
     dv = _code((PAGES / "devices.js").read_text())   # review 3B NIT 1: Devices already holds the 08-stop-devices frame
     assert "{ id: 'not-checked', label: 'Not checked', get hint() { return model.capFirst(model.uncheckedWhy(feed.state)); } }" in dv
-    assert "if (ended && (st['not-checked'] || st.checking)) return `${model.capFirst(model.uncheckedWhy(s))}." in dv
+    assert "if ((ended || (!s.phase.live && model.matchingRan(s))) && (st['not-checked'] || st.checking)) return `${model.capFirst(model.uncheckedWhy(s))}." in dv   # pen 30 Nov 3b: a done run too
+    assert "text = view.note(d, { ...k, model: pm });" in dv and "const ST = stRows(pm, feed);" in dv   # 3b: pm = whyNot first, then the device reason
     assert "st === 'fragile' ? '<span class=\"muted\">Not probed, on purpose</span>'" in dv
     assert "${st !== 'fragile' && model.portsChecked(feed.state) ? v.open_ports : '—'}" in dv

@@ -300,6 +300,11 @@
 .sc-page.hz-on .sc-head { flex-direction: column; gap: 26px; }
 .sc-page.hz-on .sc-steps-host { order: -1; }
 .sc-page.hz-on .sc-steps { justify-content: center; }
+/* build 10 item 3 (ui-4 render check 931f4baf item 4): at 1920 the step row sits on the horizon's bright band, so a step not reached
+   yet gets a solid fill, a stronger outline and connector, and a shadow under its word; reached, current and stopped keep theirs */
+.sc-page.hz-on .sc-steps li[data-s="todo"] .sc-n { background: var(--d3-carbon-panel); border-color: var(--d3-carbon-mut); color: var(--d3-carbon-ink); }
+.sc-page.hz-on .sc-steps li[data-s="todo"]:not(:last-child)::after { background: var(--d3-carbon-mut); }
+.sc-page.hz-on .sc-steps li { text-shadow: 0 1px 10px var(--d3-carbon); }
 .sc-page.hz-on .sc-head h1 { font-size: clamp(3rem, 6vw, 5.25rem); line-height: 1; letter-spacing: -.02em; text-shadow: 0 2px 30px color-mix(in srgb, var(--d3-carbon) 70%, transparent); }
 .sc-page.hz-on .sc-adv { display: none; }
 .sc-page.hz-on .sc-body { width: 100%; max-width: 760px; }

@@ -3,7 +3,7 @@
 // Data: feed only. One row per device; its CVEs only; chips worst first; unconfirmed chips dashed (UI-COLOUR-1).
 import * as model from './model.js';
 import { svgIcon } from './icons.js';
-import { whyNot } from './pages/unconfirmed.js';   // SAFETY T07d: no "ended" words while a Stop is out (the pages' one signal)
+import { whyNot, heldEnd } from './pages/unconfirmed.js';   // SAFETY T07d: no "ended" words while a Stop is out (the pages' one signal)
 const summary = (t) => `${model.figure(t.devices)} ${model.pl(t.devices, 'device', 'devices')} found · ${model.figure(t.devicesWithCve)} with known vulnerabilities · ${model.figure(t.matches)} ${model.pl(t.matches, 'match', 'matches')}`;
 const { esc, levelOf, honesty, deviceStatus, deviceMark, classOf, nameOf, roleLabel, levelCounts, LEVELS, LEVEL_LABEL, matchingDone } = model;
 const SEVC = { critical: 'var(--critical)', high: 'var(--high)', medium: 'var(--medium)', low: 'var(--low)' };
@@ -27,12 +27,12 @@ export function mountLedger(host, feed, ctx = null) {   // ctx: the frame's PAGE
     const seen = new Set(), uniq = sorted.filter((r) => !seen.has(r.cve) && seen.add(r.cve));
     const shown = open.has(v.id) ? uniq : uniq.slice(0, CHIPS);
     const chips = shown.map((r) => { const l = levelOf(r.cvss), h = honesty(r);
-      return `<button class="cvechip ${l} ${h.confirmed ? 'sure' : 'unsure'}" data-cve="${esc(r.cve)}" title="${esc(`${LEVEL_LABEL[l]} · CVSS ${r.cvss ?? '—'} · ${h.text}${r.kev ? ' · known exploited (CISA KEV)' : ''}`)}">${r.kev ? '<i class="kevdot" aria-label="known exploited"></i>' : ''}${esc(r.cve)}</button>`; }).join('');
+      return `<button class="cvechip ${l} ${h.confirmed ? 'sure' : 'unsure'}" data-cve="${esc(r.cve)}" title="${esc(`${model.rowWord(r.cvss)}${model.cvssBeside(r.cvss) ? ` · CVSS ${model.cvssBeside(r.cvss)}` : ''} · ${h.text}${r.kev ? ' · known exploited (CISA KEV)' : ''}`)}">${r.kev ? '<i class="kevdot" aria-label="known exploited"></i>' : ''}${esc(r.cve)}</button>`; }).join('');
     const more = uniq.length > CHIPS ? `<button class="cvechip more" data-more="${esc(v.id)}">${open.has(v.id) ? 'Show fewer' : `+${uniq.length - CHIPS} more`}</button>` : '';
     const c = levelCounts(v.vulns);
     const body = st === 'fragile' ? '<span class="muted">Left alone on purpose: never probed</span>'
       : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked…</span>'
-      : st === 'not-checked' ? `<span class="muted">Not checked: ${esc(whyNot(ctx, model, feed.state))}</span>`
+      : st === 'not-checked' ? `<span class="muted">Not checked: ${esc(whyNot(ctx, model.forDevice(model, v), feed.state))}</span>`
       : n ? `<div class="cvechips">${chips}${more}</div>` : '<span class="muted">No known vulnerability matched (we cannot see inside the device)</span>';
     return `<button class="lmain" data-dev="${esc(v.id)}"><span class="devico">${svgIcon(classOf(v))}</span><span class="lname"><b>${esc(nameOf(v))}</b><span class="mono small steel">${esc(v.ip)}</span><span class="small muted">${esc(roleLabel(v))}</span></span></button>
       <div class="lcount ${st === 'done' && n ? mk.level : ''}">${st === 'done' || n ? `<b>${n}</b><span>CVE${n === 1 ? '' : 's'}</span>` : '<b>–</b><span>CVEs</span>'}
@@ -59,7 +59,7 @@ export function mountLedger(host, feed, ctx = null) {   // ctx: the frame's PAGE
     if (devs.length > vis.length) { const b = document.createElement('button'); b.className = 'btn small ghost lg-all'; b.textContent = `Show all ${devs.length} devices`; b.onclick = () => { all = true; arrange(); }; list.appendChild(b); }
     host.querySelectorAll('[data-o]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.o === o)));
     const t = model.totals(feed.state);
-    sum.textContent = feed.state.devices.size ? summary(t) : feed.state.phase.live ? 'Devices appear here the moment they answer.' : t.devices == null ? 'Devices: not checked in this scan.' : 'No devices were found in this scan.';
+    sum.textContent = feed.state.devices.size ? summary(t) : feed.state.phase.live ? 'Devices appear here the moment they answer.' : t.devices == null ? (ctx && heldEnd(ctx) ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') :   /* F3 (pen 30 Nov): a hold is no end */ 'No devices were found in this scan.';
   }
   function rebuild() { rows.clear(); for (const v of feed.devices()) paint(v, false); arrange(); }
   host.addEventListener('click', (e) => {

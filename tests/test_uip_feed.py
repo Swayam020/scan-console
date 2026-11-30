@@ -137,7 +137,7 @@ def test_16_a_free_run_carries_the_one_authorisation_sentence(tmp_path):
     _edit(run_dir / "run.json", _free)
     snap = _snap(tmp_path, run_dir)
     assert snap["engagement"] is None
-    assert snap["authorisation"] == {"sentence": acktext.sentence(ACK), "free_run_hours": 8, "cidr": "192.0.2.0/24",
+    assert snap["authorisation"] == {"sentence": acktext.sentence(ACK), "free_run_hours": 8, "free_run_hours_recorded": False, "cidr": "192.0.2.0/24",
                                      "acknowledged": "192.0.2.0/24"}
     _edit(run_dir / "run.json", lambda r: _free(r, scanned="192.0.2.128/25"))      # a narrower allow range inside the entry
     assert _snap(tmp_path, run_dir)["authorisation"]["cidr"] == "192.0.2.128/25"
@@ -195,7 +195,7 @@ import pytest  # noqa: E402
 import test_ui_settings_static as sts  # noqa: E402
 
 SENTENCE = acktext.sentence(ACK)
-FREE = {"sentence": SENTENCE, "free_run_hours": 8, "cidr": "192.0.2.0/24", "acknowledged": "192.0.2.0/24"}
+FREE = {"sentence": SENTENCE, "free_run_hours": 8, "free_run_hours_recorded": True, "cidr": "192.0.2.0/24", "acknowledged": "192.0.2.0/24"}
 PAGE_CASES = {
     "free run": {"engagement": {}, "authorisation": FREE, "siem": "none"},
     "free run, narrower range": {"engagement": {}, "authorisation": {**FREE, "cidr": "192.0.2.128/25"}, "siem": "none"},
@@ -204,9 +204,12 @@ PAGE_CASES = {
     "free record beside an engagement id": {"engagement": {"id": "eng-1", "from": None, "to": None}, "authorisation": FREE,
                                             "siem": "none"},
     "free run, no record": {"engagement": {}, "authorisation": None, "siem": "none"},
+    "free run, live": {"engagement": {}, "authorisation": FREE, "siem": "none", "__live": True},   # b10 words review a8d69fe4 MUST-3
+    "free run, limit not recorded": {"engagement": {}, "authorisation": {**FREE, "free_run_hours_recorded": False}, "siem": "none"},   # NEXT 236
 }
-OUT = """  out[name] = { authority: row('Authority'), approved: row('Approved by'), window: row('Window'), only: row('Scans run only'),
-                windowTile: tile('approved scan window'), freeTile: tile('scan window · a free run stops after 8 h') };"""
+OUT = """  out[name] = { authority: row('Authority'), approved: row('Approved by'), window: row('Window'), only: row('This scan'), scansOnly: row('Scans run only'),
+                windowTile: tile('approved scan window'), freeTile: tile("scan window · this free run's limit 8 h"),
+                oldTile: tile('scan window · a free run now stops after 8 h (limit at the time not recorded)') };"""
 
 
 @sts.needs_node
@@ -215,6 +218,8 @@ def test_16_settings_shows_a_free_run_authority_and_only_then(tmp_path):
         pytest.fail(f"a node was found but does not run:\n{sts.NODE_BROKEN}")
     start = sts.HARNESS.index("  out[name] = {")
     harness_src = sts.HARNESS[:start] + OUT + sts.HARNESS[sts.HARNESS.index("\n}\nconsole.log", start):]
+    assert harness_src.count("phase: { live: false }") == 1
+    harness_src = harness_src.replace("phase: { live: false }", "phase: { live: Boolean(m.__live) }")
     page, harness = tmp_path / "settings.mjs", tmp_path / "harness.mjs"
     shutil.copyfile(sts.ST, page)
     harness.write_text(harness_src)
@@ -223,23 +228,32 @@ def test_16_settings_shows_a_free_run_authority_and_only_then(tmp_path):
                        timeout=30)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
-    assert out["free run"] == {"authority": SENTENCE, "approved": None, "window": "None set: a free run stops after 8 hours",
-                               "only": "On 192.0.2.0/24, the network acknowledged, for 8 hours at most",
-                               "windowTile": None, "freeTile": "None set"}
-    assert out["free run, narrower range"]["only"] == "On 192.0.2.128/25, inside the acknowledged 192.0.2.0/24, for 8 hours at most"
+    assert out["free run"] == {"authority": SENTENCE, "approved": None, "window": "None set: this free run's limit is 8 hours",
+                               "only": "Ran only on 192.0.2.0/24, the network acknowledged, for 8 hours at most",
+                               "scansOnly": None, "windowTile": None, "freeTile": "None set", "oldTile": None}
+    # b10 words review a8d69fe4 MUST-3: the row is the shown run's own range ("This scan"), in the present tense while it runs
+    # NEXT 236: an older run's record has no limit: today's, said as such, never as the run's own
+    o = out["free run, limit not recorded"]
+    assert o["window"] == "None set: a free run now stops after 8 hours (the limit at the time was not recorded)", o
+    assert o["only"] == "Ran only on 192.0.2.0/24, the network acknowledged; the limit at the time was not recorded", o
+    assert o["freeTile"] is None and o["oldTile"] == "None set", o
+    assert out["free run, live"]["only"] == "Running only on 192.0.2.0/24, the network acknowledged, for 8 hours at most", out["free run, live"]
+    assert out["free run, narrower range"]["only"] == "Ran only on 192.0.2.128/25, inside the acknowledged 192.0.2.0/24, for 8 hours at most"
     m = out["free run, markup"]                                       # every carried value is escaped (the harness strips tags)
     assert m["authority"] == "&lt;u&gt;zz&lt;/u&gt;" and "&lt;i&gt;zz&lt;/i&gt;" in m["only"] and "&lt;b&gt;zz&lt;/b&gt;" in m["only"]
     for case in ("free record beside an engagement id", "free run, no record"):    # never the free words without its record
         o = out[case]
         assert o["authority"] is None and o["freeTile"] is None, (case, o)
         assert o["approved"] == "Not read" and o["window"] == "Not read" and o["windowTile"] == "Not read", (case, o)
+        # MUST-2: an unread window is never called "this window" or an approved one (a free run has none)
+        assert o["scansOnly"] == "Only within what was approved, on the networks listed here", (case, o)
 
 
 def test_16_the_feed_passes_only_the_exact_record():
     js = (UI / "feed.js").read_text()
     assert ("const authOf = (snap) => { const a = snap.authorisation; return a && typeof a === 'object' && typeof a.sentence === 'string' && a.sentence\n"
             "  && Number.isInteger(a.free_run_hours) && a.free_run_hours > 0 && typeof a.cidr === 'string' && a.cidr && typeof a.acknowledged === 'string' && a.acknowledged\n"
-            "  ? { sentence: a.sentence, free_run_hours: a.free_run_hours, cidr: a.cidr, acknowledged: a.acknowledged } : null; };") in js
+            "  ? { sentence: a.sentence, free_run_hours: a.free_run_hours, free_run_hours_recorded: a.free_run_hours_recorded === true, cidr: a.cidr, acknowledged: a.acknowledged } : null; };") in js
     assert "    authorisation: authOf(snap)," in js and "    meta.authorisation = authOf(snap);" in js
     st = (UI / "pages" / "settings.js").read_text()
     assert "const free = !eng.id && m.authorisation ? m.authorisation : null;" in st
@@ -339,9 +353,12 @@ def test_25_every_shipped_fragile_signature_has_plain_words():
 # --- the fragile CVE rows (pen 28 Nov, review f6a9506a FOLLOW-UP): frame.js's fragileCves, lifted from the source, run in node ---
 
 FRAG_HARNESS = r"""
-const [, , src, lan, casesJson] = process.argv;
+const [, , src, lan, casesJson, modelUri] = process.argv;
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const sevMark = (l) => `[${l}]`, levelOf = (c) => (c >= 7 ? 'high' : 'medium'), kevTag = () => '[KEV]';
+// NEXT 259 (r3 NIT 2): the level, the row's own word and the number beside it are model.js's own; the mark shows its word
+globalThis.document = { querySelector: () => null };   // model.js reads one meta tag at load
+const { levelOf, rowWord, cvssBeside } = await import(modelUri);
+const sevMark = (l, w) => `[${l}: ${w}]`, kevTag = () => '[KEV]';
 // hunt 29 Nov: each row's line is frame.js cveLine (the plain title, note 2 item 2), taken from the file with the rows' code
 const model = { cvePlainTitle: (id) => (id === 'CVE-2000-0001' ? 'A <b>bad</b> one' : `Plain ${id}`), productName: (p) => p?.product || '' };
 const portOf = () => undefined;
@@ -356,7 +373,8 @@ console.log(JSON.stringify(out));
 """
 FRAG_ROWS = {"two": [{"cve": "CVE-2000-0001", "cvss": 9.8, "kev": True, "port": 22, "tier": "Confirmed"},
                      {"cve": "CVE-2000-0002", "cvss": 5.0, "port": 80}],
-             "none": [], "markup": [{"cve": "<i>x</i>", "cvss": 5.0, "port": 1}]}
+             "none": [], "markup": [{"cve": "<i>x</i>", "cvss": 5.0, "port": 1}],
+             "zero": [{"cve": "CVE-2099-0490", "cvss": 0.0, "kev": True, "port": 22}, {"cve": "CVE-2099-0491", "cvss": None, "port": 22}]}
 
 
 def _frag(tmp_path, lan):
@@ -369,7 +387,7 @@ def _frag(tmp_path, lan):
     harness = tmp_path / "frag.mjs"
     harness.write_text(FRAG_HARNESS)
     path, env = sts.NODE
-    r = subprocess.run([path, str(harness), src, lan, json.dumps(FRAG_ROWS)], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, str(harness), src, lan, json.dumps(FRAG_ROWS), (UI / "model.js").as_uri()], env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 
@@ -387,9 +405,12 @@ def test_fragile_device_cve_rows_are_listed_marked_on_a_fragile_device(tmp_path)
     assert "not from a probe" not in t.lower()                                  # review f83247c0 MUST 1: not always true
     assert "Confirmed On a fragile device · ExampleD 1.0 on port 22" in t       # SHOULD 2: the row's own confidence word kept
     assert "Likely On a fragile device · port 80" in t                          # NIT: no product, no bare "· on port"
-    assert "[high] CVE-2000-0001 CVSS 9.8 of 10 [KEV]" in t and "A &lt;b&gt;bad&lt;/b&gt; one" in out["two"]["html"]
-    assert "[medium] CVE-2000-0002 CVSS 5.0" in t and "Plain CVE-2000-0002" in t   # hunt 29 Nov: every row has its plain line
+    assert "[critical: Critical] CVE-2000-0001 CVSS 9.8 of 10 [KEV]" in t and "A &lt;b&gt;bad&lt;/b&gt; one" in out["two"]["html"]
+    assert "[medium: Medium] CVE-2000-0002 CVSS 5.0" in t and "Plain CVE-2000-0002" in t   # hunt 29 Nov: every row has its plain line
     assert out["none"]["html"] == ""                                                        # no rows: no heading
+    z = out["zero"]["text"]                                                                  # NEXT 259: a 0.0 row and a null row
+    assert "[unknown: CVSS 0.0: no impact rated] CVE-2099-0490 [KEV]" in z and "[unknown: No score] CVE-2099-0491 Plain" in z
+    assert "of 10" not in z                                                                  # no number beside either word
     assert "&lt;i&gt;x&lt;/i&gt;" in out["markup"]["html"] and "<i>" not in out["markup"]["html"]
     assert "&lt;b&gt;p&lt;/b&gt; on port" in out["markup"]["html"] and "<b>p" not in out["markup"]["html"]
 
@@ -398,7 +419,7 @@ def test_fragile_device_cve_rows_are_listed_marked_on_a_fragile_device(tmp_path)
 def test_fragile_device_cve_source_words_are_the_analysts_only(tmp_path):
     out = _frag(tmp_path, "lan")
     t = out["two"]["text"]
-    assert t.startswith("Known vulnerabilities on a fragile device (2) [high] CVE-2000-0001")   # the mark stays, no source line
+    assert t.startswith("Known vulnerabilities on a fragile device (2) [critical: Critical] CVE-2000-0001")   # the mark stays, no source line
     assert "fragile list" not in t and "imported scan" not in t and t.count("On a fragile device ·") == 2
 
 

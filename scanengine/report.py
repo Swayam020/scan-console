@@ -35,7 +35,7 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
-from scanengine import (acktext, exceptions as site_exceptions, report_vulns, roles as role_rules,
+from scanengine import (acktext, hvwords, exceptions as site_exceptions, report_vulns, roles as role_rules,
                         unclassified, vulns)
 from scanengine.estimate import duration_text, over_twice
 from scanengine.guard import _kill_group
@@ -43,7 +43,7 @@ from scanengine.intensity import (KEYS, NMAP_HOSTGROUP_MAX, PRESETS, Intensity, 
                                   nmap_lone_rate, run_speed_line)
 from scanengine.inventory import agent_active, agent_status, fleet
 from scanengine.rules import SEVERITIES
-from scanengine.run import COUNTS_NOT_SHOWN, RunState
+from scanengine.run import COUNTS_NOT_SHOWN, RunState, left_out_labels
 from scanengine.scope import ip_key, parse_ipv4
 from scanengine.site import REPORT_TEXT_DEFAULTS, Site, Theme
 from scanengine.sitelock import print_lock_fd
@@ -63,7 +63,8 @@ def failed_scan_stages(run: RunState) -> list[str]:
     """The scan stages this run's run.json says failed, in run.json's own order — the stages the
     cover names when the run is `partial`. Read here rather than imported from pipeline, which
     imports this module: the rule is pipeline's (`pipeline.failed_scan_stages`), including the two
-    advisory post stages, which are a failed stage and never a failed scan."""
+    advisory post stages, which are a failed stage and never a failed scan. A stage a time budget left out is not failed:
+    the cover names it apart (meta.left_out_stages, run.left_out_labels; review 2cd2bf2c MINOR 2)."""
     return [name for name, stage in run.stages.items()
             if stage.state in ("failed", "partial") and name not in POST_STAGES]
 
@@ -135,7 +136,7 @@ def _device_name(device: dict) -> str:
     return n.get("netbios") or n.get("rdp") or (n.get("tls") or [""])[0] or device["id"]
 
 
-def _kpis(devices: list[dict], findings: list[dict], wazuh: dict | None) -> dict:
+def _kpis(devices: list[dict], findings: list[dict], wazuh: dict | None, is_fragile=None) -> dict:
     # what the run itself claims, as app.rundata.kpis does: every device must say its agent state
     # was looked up, and a run that found no devices proves nothing either
     checked = bool(devices) and all(d.get("wazuh_checked") for d in devices)
@@ -149,12 +150,31 @@ def _kpis(devices: list[dict], findings: list[dict], wazuh: dict | None) -> dict
     # B9 items 1-3 (pen 29 Nov): a fragile device is port-listed only, so no count may read as covering it in full.
     # Only the fragile count is known here (review 462af543 M2): a quick profile or a failed versions step probes
     # nothing, so the rest are never called "probed".
-    fragile = sum(1 for d in devices if d.get("fragile"))
+    # NEXT 229 (review 141aa470 M2 residual): inventory marks a device fragile when any of its addresses is, but the
+    # stages skip per address. `is_fragile(ip)` (the site's list or the run's auto-fragile set) says which: a device
+    # with a fragile and a normal address is "partly" fragile and its left-alone address is named; one whose addresses
+    # the per-address check cannot place (an older run, no site) keeps the whole-device words.
+    whole, partly = [], []
+    for d in devices:
+        if not d.get("fragile"):
+            continue
+        ips = d.get("ips") or [d["id"]]
+        hit = [ip for ip in ips if is_fragile and is_fragile(ip)]
+        (partly if hit and len(hit) < len(ips) else whole).append((d, hit, [ip for ip in ips if ip not in hit]))
+    fragile = len(whole)
     probed = len(devices) - fragile
-    note = (f"{fragile} of {len(devices)} devices {'is' if fragile == 1 else 'are'} fragile: left alone, "
-            "port-listed only, never probed for versions, SMB, web, TLS or SSH") if fragile else None
+    clauses = [f"{fragile} of {len(devices)} devices {'is' if fragile == 1 else 'are'} fragile: left alone, "
+               "port-listed only, never probed for versions, SMB, web, TLS or SSH"] if fragile else []
+    for d, hit, rest in partly:
+        clauses.append(f"{'on' if clauses else 'On'} {_device_name(d)}, {', '.join(hit)} {'is' if len(hit) == 1 else 'are'} fragile and "
+                       f"{'was' if len(hit) == 1 else 'were'} left alone (port-listed only); the fragile rule did not "
+                       f"hold back its other address{'' if len(rest) == 1 else 'es'} {', '.join(rest)}")
+    note = "; ".join(clauses) or None
     return {"devices": len(devices), "addresses": sum(len(d["ips"]) for d in devices),
-            "probed": probed, "fragile": fragile, "scope_note": note,
+            "probed": probed, "fragile": fragile, "partly_fragile": len(partly), "scope_note": note,
+            # the partly fragile devices themselves, for section 7 and the analyst's gaps (review 09d61ba3 MUST-1)
+            "partly_left": sum(len(hit) for _, hit, _ in partly),
+            "partly": [{"id": d["id"], "name": _device_name(d), "left": hit, "rest": rest} for d, hit, rest in partly],
             # the devices no role was found for, by the hosts table's own rule, printed in the
             # devices tile's caption: a KPI, so it is here and falls run over run (spec §8d)
             "unknown_role": len(unclassified.unknown(devices)),
@@ -341,7 +361,7 @@ def _changes(diff) -> dict | None:
     if not isinstance(diff, dict) or diff.get("previous") is None:
         return None
     return {k: diff.get(k) for k in ("previous", "new", "gone", "changes", "agents",
-                                             "versions_unchecked")}
+                                             "versions_unchecked", "versions_baseline_left_out")}
 
 
 def _site_scope(site: Site) -> dict:
@@ -602,7 +622,7 @@ def auto_rows(run: RunState, nets: tuple) -> list[dict]:
     return out
 
 
-def _auto_method(run: RunState, devices: list[dict], site: Site | None) -> dict | None:
+def _auto_method(run: RunState, devices: list[dict], site: Site | None, partly: frozenset = frozenset()) -> dict | None:
     """What section 7 says about auto-fragile hosts; None for a run that never classified (older
     than schema 1.2), which keeps the one-count sentence and makes no new claim."""
     if run.auto_fragile is None:
@@ -611,10 +631,12 @@ def _auto_method(run: RunState, devices: list[dict], site: Site | None) -> dict 
     rows = auto_rows(run, nets)
     auto_only = {r["ip"] for r in rows}
     # a device is the scanner's own find when one of its addresses is and none is the site's
-    n_auto_devices = sum(1 for d in devices if d.get("fragile") and
-                         any(ip in auto_only for ip in d.get("ips") or [])
+    # NEXT 229 (review 09d61ba3 MUST-1): a partly fragile device (`partly`, its id) had its other addresses probed,
+    # so it is in neither "never probed" count; section 7 names it in a clause of its own
+    whole = [d for d in devices if d.get("fragile") and d["id"] not in partly]
+    n_auto_devices = sum(1 for d in whole if any(ip in auto_only for ip in d.get("ips") or [])
                          and not any(_site_listed(nets, ip) for ip in d.get("ips") or []))
-    n_site = sum(1 for d in devices if d.get("fragile")) - n_auto_devices
+    n_site = len(whole) - n_auto_devices
     ping = (run.stages["discover"].counts or {}).get("ping") if "discover" in run.stages else None
     fell_back = []
     for sig, (cause, _) in FALLBACKS.items():
@@ -647,7 +669,7 @@ def _reached_none(name: str, stage) -> bool:
 
 
 def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict | None,
-            analyst_error: str | None = None) -> dict:
+            analyst_error: str | None = None, partly: frozenset = frozenset()) -> dict:
     """How this run was made: the stages in run.json's own order, the tools it recorded — {} for a
     run whose engine recorded none, which the template states rather than leaves blank — the
     hosts only ever listed, the site's scope and the site's retention policy, both of which a run
@@ -666,8 +688,8 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
                    for name, s in run.stages.items() if name not in POST_STAGES],
         "stage_times": _stage_times(run),
         "speed": _speed_line(run),
-        "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile")),
-        "auto_fragile": _auto_method(run, devices, site),
+        "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile") and d["id"] not in partly),
+        "auto_fragile": _auto_method(run, devices, site, partly),
         "site_scope": _site_scope(site) if site else None,
         "retention": _retention(site) if site else None,
         "analyst": {"included": notes is not None,
@@ -726,10 +748,22 @@ def _cdn_lines(device: dict) -> dict:
     return {"cdn": lines, "ports_note": EDGE_NOTE} if lines else {}
 
 
-def _appendices(devices: list[dict]) -> tuple[list, list, list]:
+def _appendices(devices: list[dict], not_exact: list | None = None) -> tuple[list, list, list]:
     """A: every device, its names, its agent state and its open ports, an edge saying what it is.
     B: every port that gave a product — a port that answered with nothing is not evidence of
-    anything. C: web results."""
+    anything; a port the lookup left unmatched because its version named no one version carries
+    that version (FIX 2: vulns.json `version_not_exact`, the lookup's own record). C: web results."""
+    # NEXT 274b: keyed (device, port, proto), so an exact tcp port and an inexact udp port with one number are told apart.
+    # A row with no proto key (a FIX 2 run written before 274b) marks its (device, port) on any proto, as it read then;
+    # a proto that is there but not a word marks nothing.
+    unmatched, any_proto = {}, {}
+    for r in not_exact or []:
+        if not isinstance(r.get("version"), str):
+            continue
+        if "proto" not in r:
+            any_proto[(r.get("device"), r.get("port"))] = r["version"]
+        elif isinstance(r["proto"], str) and r["proto"]:
+            unmatched[(r.get("device"), r.get("port"), r["proto"])] = r["version"]
     inventory = [{"id": d["id"], "other_ips": [ip for ip in d["ips"] if ip != d["id"]],
                   "name": _device_name(d), "vendor": d.get("vendor") or "",
                   # a run that decided no role shows the ping TTL's family hint, labelled a guess
@@ -744,7 +778,8 @@ def _appendices(devices: list[dict]) -> tuple[list, list, list]:
                  | _cdn_lines(d)
                  for d in devices]
     versions = [{"id": d["id"], "port": p["port"], "proto": p["proto"],
-                 "service": p.get("service") or "", "product": p["product"]}
+                 "service": p.get("service") or "", "product": p["product"],
+                 "not_exact": unmatched.get((d["id"], p["port"], p["proto"]), any_proto.get((d["id"], p["port"])))}
                 for d in devices for p in d["ports"] if p.get("product")]
     web = [{"id": d["id"], "name": _device_name(d), "templates": d["web"],
             "carried": {t: tag for t, tag in (d.get("web_carried") or {}).items()
@@ -802,6 +837,29 @@ def _appendix_tls_ssh(run: RunState, devices: list[dict]) -> dict:
             "tls": tls, "ssh": ssh}
 
 
+HV_VERDICT_WORDS = {"confirmed": "Confirmed", "cleared": "Cleared by one safe check", "kept": "Left alone",
+                    "reading": "Left alone"}
+
+
+def _hypervisor_rows(run_dir: Path, devices: list, run: RunState) -> dict | None:
+    """Section 7's hypervisor sentence and table (HYPERVISOR-CHECK-30N 5d): from each device's `hypervisor`
+    (inventory.json, written from run.json's fail-closed record); the results files add evidence only. None when
+    no device was a candidate."""
+    stages = run.stages
+    rows = []
+    for d in devices:
+        hv = d.get("hypervisor") if isinstance(d, dict) else None
+        if not isinstance(hv, dict):
+            continue
+        ips = [ip for ip in d.get("ips") if isinstance(ip, str)] if isinstance(d.get("ips"), list) else []
+        ports = [p.get("port") for p in d.get("ports") if isinstance(p, dict)] if isinstance(d.get("ports"), list) else []
+        ev = next((e for e in (hvwords.evidence(run_dir, ip) for ip in ips) if e is not None), None)
+        rows.append({"ips": ips, "verdict": HV_VERDICT_WORDS.get(hv.get("verdict"), "Left alone"),
+                     "line": hvwords.device_line(hv, ports, stages, ev, ips)})
+    sentence = hvwords.method_sentence(devices, stages)
+    return {"sentence": sentence, "rows": rows} if rows else None
+
+
 def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
     """Everything the report template is filled from, counted from this run folder. `site` may be
     None (an M1 run, or a folder whose site is gone): the report then knows no organisation, has
@@ -830,6 +888,7 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
     items, problems = (site_exceptions.for_site(
         site.dir, site_exceptions.known_rule_ids(site.dir)) if site else ([], []))
     try:
+        hv_rows = _hypervisor_rows(run_dir, devices, run)     # inside the try: a junk device refuses naming the run
         return _context(run, devices, report, diff, wazuh, site, now, notes,
                         _fleet(run_dir, devices, site),
                         report_vulns.vulns_context(
@@ -839,7 +898,8 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
                             # table or total shows; None is the run that wrote no such key, which is
                             # "not recorded" and never "none ruled out"
                             vulns.load_ruled_out(run_dir)),
-                        analyst_error, exception_items=items, exception_problems=problems)
+                        analyst_error, exception_items=items, exception_problems=problems,
+                        not_exact=vulns.load_version_not_exact(run_dir), hv_rows=hv_rows)
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         # a hand-edited or imported folder: refuse naming the run, as for a corrupt file
         raise ReportError(f"{run_dir}: malformed record in the run files "
@@ -859,7 +919,8 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
              site: Site | None, now: datetime, notes: dict | None = None,
              fleet_ctx: dict | None = None, vulns_ctx: dict | None = None,
              analyst_error: str | None = None, exception_items: list | None = None,
-             exception_problems: list | None = None) -> dict:
+             exception_problems: list | None = None, not_exact: list | None = None,
+             hv_rows: dict | None = None) -> dict:
     findings = sorted(report.get("findings") or [],
                       key=lambda f: SEVERITIES.index(f["severity"]))   # stable: file order stands
     # an exception lapses on a calendar date, and the date this report is written on is the site's
@@ -867,9 +928,10 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
     today = now.astimezone(site.tz()).date() if site else now.date()
     expanded = _with_agent_stamps(
         _expand_findings(findings, devices, exception_items or [], today), site)
-    kpis = _kpis(devices, findings, wazuh)
+    nets, auto = _site_nets(site), run.auto_fragile if isinstance(run.auto_fragile, dict) else {}
+    kpis = _kpis(devices, findings, wazuh, lambda ip: _site_listed(nets, ip) or ip in auto)
     coverage = _coverage(devices, kpis, wazuh, site)   # the summary asks it whether there is a SIEM
-    appendix_a, appendix_b, appendix_c = _appendices(devices)
+    appendix_a, appendix_b, appendix_c = _appendices(devices, not_exact)
     org = site.report_org if site else "Unknown organisation"
     return {
         "meta": {"org": org, "footer": (site.report_footer or org) if site else org,
@@ -883,6 +945,8 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
                  # the cover's own word on the run: `partial` prints the stages that did not run, so
                  # a report over a half-scanned network never reads as a clean one (audit item 1)
                  "state": run.state, "failed_stages": failed_scan_stages(run),
+                 # NEXT 277: the stages a time budget left out, each with why (the full wording is NEXT 168's)
+                 "left_out_stages": left_out_labels(run.stages),
                  # a themed cover / running header shows these; site.yml report.* or neutral defaults
                  "marking": site.report_marking if site else REPORT_TEXT_DEFAULTS["marking"],
                  "cover_kicker": (site.report_cover_kicker if site
@@ -907,11 +971,27 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
                     # a device-less fleet finding counts the agents it names instead
                     | ({"agents": len(f["agents"])} if not f["devices"] and "agents" in f else {})
                     for f in expanded],
-        "method": _method(run, devices, site, notes, analyst_error), "analyst": notes,
+        "method": {**_method(run, devices, site, notes, analyst_error, frozenset(p["id"] for p in kpis["partly"])),
+                   "hypervisor": hv_rows}, "analyst": notes,
         "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c,
+        # NEXT 230: Appendix B's empty line says why (no version step in this profile, or it did not finish)
+        # review 09d61ba3 SHOULD-4: worded by the state the run recorded (absent = not in this run's profile)
+        "versions_step": _versions_step(run),
         "web_carry": _web_carry(run), "scan_gaps": _scan_gaps(run), "vulns": vulns_ctx,
         "appendix_smb": _appendix_smb(run, devices), "appendix_tls_ssh": _appendix_tls_ssh(run, devices)}
 
+
+
+def _versions_step(run: RunState) -> dict:
+    """The versions step as Appendix B words it: its state and reason (absent = not in this run's profile), and, NEXT 255
+    review ac9e0d6a MUST-2, how many hosts a Stop left finished and not finished (None when the counts hold no such list)."""
+    stage = run.stages.get("versions")
+    if stage is None:
+        return {"state": "absent", "reason": None, "finished": None, "not_finished": None}
+    counts = stage.counts if isinstance(stage.counts, dict) else {}
+    size = {k: len(v) if isinstance(v, list) else None for k, v in
+            ((k, counts.get(k)) for k in ("finished", "not_finished"))}
+    return {"state": stage.state, "reason": stage.reason, **size}
 
 # --- the context as a page, the page as a PDF ----------------------------------------------------
 

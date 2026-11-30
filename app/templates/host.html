@@ -27,6 +27,11 @@
 <p class="notice notice-warn">Partial run: {{ partial_failed|join(", ") }} failed — what is listed
   here is what the rest of the run saw.</p>
 {% endif %}
+{% if run_finished and partial_left_out %}
+{# NEXT 277: a check a time budget left out is not a failed one; it was not started #}
+<p class="notice notice-warn">Partial run: {{ partial_left_out|join(", ") }} left out — what is listed here is what
+  the rest of the run saw.</p>
+{% endif %}
 
 <section class="panel">
   <div class="panel-head"><h2>Identity</h2></div>

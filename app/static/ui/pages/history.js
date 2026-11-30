@@ -6,6 +6,7 @@
 import { getJSON } from '../net.js';
 import { createFeed } from '../feed.js';
 import { unconfirmed, stopping as isStopping, readSlot, slotRead, failedRun, actionsOff, holdOf, holdWords, heldSaid, words, CHECKING, perRun } from './unconfirmed.js';
+import { UNCONF, END_UNCONF, STEP_UNCONF } from './unconfirmed.js';   // NEXT 217: the one stop word (the line above is pinned)
 
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
 const LIVE = ['running', 'starting'];
@@ -96,7 +97,8 @@ export function mount(host, feed, ctx) {
   let gone = false, last = '', gen = 0;
   const got = (id) => { const v = snaps.get(id); return v && v !== 'failed' ? v : null; };
   const unread = (r) => perRun(ctx) && NOT_READ.includes(r.state) && !got(r.id);   // SAFETY NEXT 178: never its run.json word (NEXT 187: loopback too)
-  const checked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null;
+  // pen 30 Nov (review 856f583d SHOULD-3): a scan that ended with not one device checked has no match count (no trend to or from 0)
+  const checked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null && !ctx.model.noneChecked(r.state);
   // "checked in full": the vulnerability check ran over every device it was meant to (not "partly checked")
   const full = (r) => checked(r) && r.state.coverage?.vulns?.word === 'checked';
   const runHref = (id) => `?site=${encodeURIComponent(ctx.site)}&run=${encodeURIComponent(id)}#/dashboard`;
@@ -155,7 +157,7 @@ export function mount(host, feed, ctx) {
   // how a run ended, word for word; anything but Finished is drawn in the high colour, its reason after a dot when the feed has one
   function ended(r, s) {
     if (LIVE.includes(r.state)) return '<span class="hi-live"><span class="live-dot"></span>Running</span>';
-    if (r.state === HELD) return r.hold === 'failed' ? '<b class="hi-end">Stop not confirmed</b> <span class="hi-why">· it may still be running</span>'
+    if (r.state === HELD) return r.hold === 'failed' ? `<b class="hi-end">${END_UNCONF}</b> <span class="hi-why">· it may still be running</span>`
       : r.hold === 'stopping' ? '<b class="hi-end">Stopping…</b> <span class="hi-why">· not confirmed yet</span>'
       : checkingEnd();                                  // r5 + r7: Checking… · the checking set's why
     // NEXT 188 N2: a row whose read is on its way says Checking… (it changes once read), not "Not read", which then flickered to
@@ -189,7 +191,7 @@ export function mount(host, feed, ctx) {
       const n = k === 'running' ? runs.filter((r) => LIVE.includes(r.state)).length : runs.filter((r) => r.state === k && !unread(r)).length;   // SAFETY NEXT 178
       return n ? `${fmt(n)} ${k === 'running' ? 'running' : END[k].toLowerCase()}` : '';
     }).filter(Boolean);
-    for (const [k, w] of [['failed', 'stop not confirmed'], ['stopping', 'stopping'], ['checking', 'being checked']]) {   // NEXT 162 b: per hold
+    for (const [k, w] of [['failed', STEP_UNCONF], ['stopping', 'stopping'], ['checking', 'being checked']]) {   // NEXT 162 b: per hold
       const nHeld = runs.filter((r) => r.state === HELD && r.hold === k).length;
       if (nHeld) parts.push(`${fmt(nHeld)} ${w}`);
     }
@@ -212,10 +214,17 @@ export function mount(host, feed, ctx) {
     const devA = new Set(a.state.devices.keys()), devB = new Set(b.state.devices.keys());
     const came = [...devB].filter((d) => !devA.has(d)), went = [...devA].filter((d) => !devB.has(d));
     const head = `<p class="steel">${esc(fmtTime(ra.started))} compared with the later ${esc(fmtTime(rb.started))}.</p>`;
-    const devs = `${big(came.length, `${ctx.model.pl(came.length, 'device', 'devices')} new`)}${big(went.length, `${ctx.model.pl(went.length, 'device', 'devices')} gone`)}`;
+    // demo walk 30 Nov item 1 (pen): a scan whose devices were never listed (totals devices null) has nothing to
+    // compare by address, so the device counts are dashes with the reason, never "0 new / 0 gone"
+    const noDevs = [[a, ra], [b, rb]].find(([x]) => x.t.devices == null);
+    const dashBig = (words) => `<div class="hi-big"><b><span class="muted">—</span></b><span>${esc(words)}</span></div>`;
+    const devs = noDevs ? `${dashBig('devices new')}${dashBig('devices gone')}`
+      : `${big(came.length, `${ctx.model.pl(came.length, 'device', 'devices')} new`)}${big(went.length, `${ctx.model.pl(went.length, 'device', 'devices')} gone`)}`;
+    const devWhy = !noDevs ? '' : a.t.devices == null && b.t.devices == null ? '<p class="quiet">Devices are not compared: neither scan checked for devices.</p>'
+      : `<p class="quiet">Devices are not compared: the ${esc((END[noDevs[1].state] || noDevs[1].state).toLowerCase())} scan of ${esc(fmtTime(noDevs[1].started))} did not check for devices.</p>`;
     const unchecked = done.find((r) => { const s = got(r.id); return s && !checked(s); });
     const notCmp = `<p class="quiet">Known vulnerabilities are not compared when one of the two scans did not check for them${unchecked ? `, as with the ${esc((END[unchecked.state] || unchecked.state).toLowerCase())} ${esc(dayOf(unchecked.started, 'short'))} scan` : ''}.</p>`;
-    if (!checked(a) || !checked(b)) return `${head}<div class="hi-cmp">${devs}</div>${notCmp}`;
+    if (!checked(a) || !checked(b)) return `${head}<div class="hi-cmp">${devs}</div>${devWhy}${notCmp}`;
     const key = (row) => `${row.device}|${row.cve}`;
     const va = new Set(a.state.headline.map(key)), vb = new Set(b.state.headline.map(key));
     // "no longer found" only on a device the later scan saw again and checked in full: not left alone as fragile, and not
@@ -227,7 +236,7 @@ export function mount(host, feed, ctx) {
     const apart = goneRows.length - noLonger, open = [...vb].filter((k) => va.has(k)).length;
     // either scan only partly checked: the match counts are said with "(partly checked)" and nothing is highlighted (pen MUST, 16:52)
     const both = full(a) && full(b), pc = both ? '' : ' (partly checked)';
-    return `${head}<div class="hi-cmp">${devs}${big(fresh, `new ${ctx.model.pl(fresh, 'match', 'matches')}${pc}`)}${big(noLonger, `no longer found${pc}`, both)}${big(open, `still open${pc}`)}</div>
+    return `${head}<div class="hi-cmp">${devs}${big(fresh, `new ${ctx.model.pl(fresh, 'match', 'matches')}${pc}`)}${big(noLonger, `no longer found${pc}`, both)}${big(open, `still open${pc}`)}</div>${devWhy}
       <p class="quiet">A match is one known vulnerability on one device, confirmed or likely. “No longer found” counts only devices the later scan saw again and checked in full; a device left alone as fragile, or seen by a scan that was only partly checked, is said apart (${apart ? `${fmt(apart)} ${ctx.model.pl(apart, 'match', 'matches')} in these two scans, not counted` : 'none in these two scans'}).</p>${notCmp}`;
   }
 
@@ -236,7 +245,7 @@ export function mount(host, feed, ctx) {
     const kick = `History · ${esc(name)}${runs.length ? ` · ${fmt(runs.length)} ${ctx.model.pl(runs.length, 'scan', 'scans')} since ${esc(dayOf(runs[runs.length - 1].started, 'long'))}` : ''}`;
     const sub = checking() ? `${esc(cap(words(ctx).first))}. The list below follows once that is read.`
       : !done.length ? 'Every scan of this network is listed here, with a chart across them and a compare of any two.'
-      : held && heldFailed ? 'The stop of a scan is not confirmed: it may still be running. It joins the chart and the compare once it has ended.'
+      : held && heldFailed ? `${UNCONF.replace(/^The/, 'One')} (its row says ${END_UNCONF}): it may still be running. It joins the chart and the compare once it has ended.`
       : held && !ctx.lan ? 'A scan is stopping. It joins the chart and the compare once the stop is confirmed.'   // NEXT 162 b: LAN has no stopping; its other hold (checking) lasts one read
       : running ? 'A scan is running now. It joins the chart and the compare when it finishes.'
         : `Every scan of ${esc(name)}. Tick two to compare them; each one opens as it was, read only.`;

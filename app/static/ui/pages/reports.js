@@ -7,6 +7,7 @@ import { AREA_WORDS } from '../catalog.js';
 import { getJSON, postForm } from '../net.js';
 import { createFeed } from '../feed.js';
 import { unconfirmed, stopping as isStopping, readSlot, failedRun, holdOf, holdWords, heldSaid, words, perRun } from './unconfirmed.js';
+import { UNCONF, END_UNCONF } from './unconfirmed.js';   // NEXT 217: the one stop word (the line above is pinned)
 
 const END = { done: 'Finished', partial: 'Partly finished', stopped: 'Stopped', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Could not be read' };
 const LIVE = ['running', 'starting'];
@@ -55,7 +56,7 @@ export function mount(host, feed, ctx) {
   // held then too (heldNewest: no Make report, no CSV, no "Finished"); its word is heldEnd's "Checking…" and the first answer draws
   // again. LAN: slotRead() is true there, so the LAN view is unchanged.
   let heldIds = new Map(), heldFailed = false;                     // NEXT 162 b: run id -> its hold (holdOf)
-  const heldWord = (id = ctx.runId) => { const k = heldIds.get(id); return k === 'failed' ? 'Stop not confirmed' : holdWords(ctx, k)?.end ?? 'Stopping…'; };   // Stopping… / Checking…
+  const heldWord = (id = ctx.runId) => { const k = heldIds.get(id); return k === 'failed' ? END_UNCONF : holdWords(ctx, k)?.end ?? 'Stopping…'; };   // Stopping… / Checking…
   const checking = () => !heldSaid(ctx) && Boolean(words(ctx));   // r7: the slot not read yet, no Stop known: words(ctx) is the checking set
   // SAFETY NEXT 162 b MUST-1: each run's hold through holdOf; on LAN per run, from its own feed's stop flag (the shown run's from
   // the frame's feed, every listed run's from the feed this page read for it, undefined until read); loopback as before
@@ -112,7 +113,7 @@ export function mount(host, feed, ctx) {
     try {
       const snap = await getJSON(`/api/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(run.id)}/feed`);
       const f = createFeed({ snapshot: snap });
-      snaps.set(run.id, { t: model.totals(f.state), ran: matchingRan(f.state), report: snap?.run?.report || {}, mark: f.meta.stop_unconfirmed === true });   // NEXT 162 b: its LAN stop flag
+      snaps.set(run.id, { t: model.totals(f.state), ran: matchingRan(f.state) && !model.noneChecked(f.state), report: snap?.run?.report || {}, mark: f.meta.stop_unconfirmed === true });   // NEXT 162 b: its LAN stop flag
     } catch { snaps.set(run.id, 'failed'); }
     if (g !== gen) { snaps.delete(run.id); if (!gone) load(run); return; }   // begun before the Stop moved: read it again
     if (!gone) { last = ''; dirty = true; }
@@ -120,20 +121,25 @@ export function mount(host, feed, ctx) {
 
   // One count: the figures come from state.totals (model.totals); no row of a vulnerability list is counted for a total.
   function stats(devices) {
-    const t = model.totals(feed.state), rows = t.matches, unsure = t.notConfirmed;
-    return { n: t.devices, ports: t.ports, c: t.byLevel || { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, rows, sure: rows != null && unsure != null ? rows - unsure : null, unsure, kev: t.kev, fragile: devices.filter((v) => v.fragile).length, cves: t.unique, possible: t.possible, possibleWhy: t.possibleWhy };
+    const t = model.totals(feed.state), rows = t.matches;   // review 3b336c8f MUST-1: sure is model.totals' confirmed, never every match
+    return { n: t.devices, ports: t.ports, c: t.byLevel || { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, rows, sure: t.confirmed, kev: t.kev, fragile: devices.filter((v) => v.fragile).length, cves: t.unique, possible: t.possible, possibleWhy: t.possibleWhy };
   }
-  function levelBar(st, ran, live) {
+  function levelBar(st, ran, live, none = '', noneHeld = false) {
+    if (noneHeld) return '<p class="rp-none">Not checked yet: no device has been checked for known vulnerabilities so far.</p>';
+    if (none) return `<p class="rp-none">Not checked: no device was fully checked (${esc(none)}). That is not the same as nothing found.</p>`;   // pen 30 Nov
     if (!ran) return live ? '<p class="rp-none">Not checked yet: devices are checked for known vulnerabilities later in this scan.</p>'
       : '<p class="rp-none">Not checked. The check for known vulnerabilities did not run in this scan. That is not the same as nothing found.</p>';
     const sum = LEVELS.reduce((n, x) => n + st.c[x], 0) + (st.c.unknown || 0) || 1;
     return `<div class="sevbar" role="img" aria-label="${LEVELS.map((x) => `${fmtN(st.c[x])} ${x}`).join(', ')}">${LEVELS.map((x) => `<i style="flex-grow:${st.c[x] / sum};background:${SEVC[x]}"></i>`).join('')}</div>
       <div class="sevlegend">${LEVELS.map((x) => `<span class="sev ${x}"><b>${fmtN(st.c[x])}</b>${LEVEL_LABEL[x]}</span>`).join('')}${st.c.unknown ? `<span class="sev info"><b>${fmtN(st.c.unknown)}</b>no score</span>` : ''}</div>`;
   }
-  function confBar(st, ran, live) {
+  function confBar(st, ran, live, none = '', noneHeld = false) {
+    if (noneHeld) return '<p class="rp-plain">Nothing to confirm yet.</p>';
+    if (none) return '<p class="rp-plain">Nothing to confirm: no device was fully checked.</p>';   // pen 30 Nov
     if (!ran || !st.rows) return `<p class="rp-plain">${ran ? 'No matches to confirm.' : live ? 'Nothing to confirm yet.' : 'Nothing to confirm: the known-vulnerability check did not run.'}</p>`;
-    return `<div class="rp-conf" role="img" aria-label="${fmtN(st.sure)} confirmed, ${fmtN(st.unsure)} not confirmed"><i class="yes" style="flex-grow:${Number(st.sure) || 0}"></i><i class="no" style="flex-grow:${Number(st.unsure) || 0}"></i></div>
-      <div class="rp-conf-key"><span><b>${fmtN(st.sure)}</b> confirmed from the distribution's package data</span><span><b>${fmtN(st.unsure)}</b> not confirmed, from the version a service shows</span></div>`;
+    // fmtN prints "—" when the confirmed figure is unknown (model.totals confirmed: null; review 3b336c8f MUST-1)
+    return `<div class="rp-conf" role="img" aria-label="${fmtN(st.sure)} confirmed"><i class="yes" style="flex-grow:${Number(st.sure) || 0}"></i></div>
+      <div class="rp-conf-key"><span><b>${fmtN(st.sure)}</b> confirmed from the distribution's package data</span></div>`;
   }
 
   // the head: a sentence that states where this scan's report stands, with one highlighted phrase
@@ -143,7 +149,7 @@ export function mount(host, feed, ctx) {
       `Make report waits: ${esc(words(ctx).first)}. What was found so far is below; the steps not reached read “not checked”, never zero.`];
     if (state === HELD && !heldFailed) return ['This scan is <span class="hl">stopping</span>.',
       'Its report can be made once the stop is confirmed. What was found so far is below; the steps not reached read “not checked”, never zero.'];
-    if (state === HELD) return ['The stop of this scan is <span class="hl">not confirmed</span>: it may still be running.',
+    if (state === HELD) return [`<span class="hl">${UNCONF}</span>: it may still be running.`,
       'Nothing here counts it as over until the stop is confirmed. What was found so far is below; the steps not reached read “not checked”, never zero.'];
     if (live) return ['The report is <span class="hl">written as the scan runs</span>.', 'It is ready when the scan finishes. The figures below say “so far” until then.'];
     if (state === 'idle') return ['This scan <span class="hl">has not started yet</span>.', 'Its report is written as it runs and is ready when it finishes.'];
@@ -213,7 +219,7 @@ export function mount(host, feed, ctx) {
     if (!shown.length) return '<p class="rp-quiet rp-nolist">No other scan of this site yet.</p>';
     return `<table class="rp-t"><tbody>${shown.map((r) => {
       const cur = r.id === ctx.runId, state = heldIds.has(r.id) ? HELD : cur ? feed.state.run.state : r.state;
-      const s = cur ? { t: model.totals(feed.state), ran: matchingRan(feed.state), report: have } : got(r.id);
+      const s = cur ? { t: model.totals(feed.state), ran: matchingRan(feed.state) && !(!feed.state.phase.live && model.noneChecked(feed.state)), report: have } : got(r.id);   // none checked: "—" (review 856f583d SHOULD-3)
       const why = CUT.includes(state) ? '<span class="rp-why"> · not all checked</span>' : state === 'partial' ? '<span class="rp-why"> · partly</span>' : '';
       const word = perRun(ctx) && !cur && NOT_READ.includes(state) && !s ? '<b class="rp-end">Not read</b>'   // SAFETY NEXT 178 (NEXT 187: loopback too)
         : state === 'done' ? 'Finished' : state === HELD ? `<b class="rp-end">${esc(heldWord(r.id))}</b>` : `<b class="rp-end">${esc(END[state] || state)}</b>${why}`;
@@ -229,10 +235,14 @@ export function mount(host, feed, ctx) {
     if (gone) return;
     const s = feed.state, live = s.phase.live, all = feed.devices();
     const lan = stats(all.filter((v) => v.service !== 'external'));
-    const ran = (live || matchingRan(s)) && lan.rows != null;   // not checked in this scan: the figures read "Not checked", never 0
+    const ran0 = (live || matchingRan(s)) && lan.rows != null;   // not checked in this scan: the figures read "Not checked", never 0
     const hn = heldNow();
     heldIds = hn ? hn.ids : new Map(); heldFailed = Boolean(hn && hn.failed);
     const run = feed.meta.run, sf = heldIds.has(ctx.runId), state = sf ? HELD : s.run.state, ended = !live && !sf && state !== 'idle';
+    // pen 30 Nov (review 856f583d SHOULD-3): ended, not held, not one device checked: no match figure, the reason instead
+    const none = ran0 && !live && !sf && model.noneChecked(s) ? model.noneCheckedWhy(s) : '';
+    // NEXT 258 + review 1e46f807 SHOULD-2: a held Stop over none checked, or before the check ran: not-yet words, never 0, never "did not run"
+    const noneHeld = !live && sf && (!ran0 || model.noneChecked(s)), ran = ran0 && !none && !noneHeld;
     const stages = s.stages || [], k = stages.filter((x) => x.state === 'done').length;
     const result = sf ? `<span class="rp-state warn">${esc(heldWord())}</span>` : live ? '<span class="rp-state live"><span class="live-dot"></span>Running</span>' : state === 'idle' ? '<span class="rp-state">Waiting to start</span>'
       : state === 'done' ? '<span class="rp-state ok">Finished</span>'
@@ -254,8 +264,8 @@ export function mount(host, feed, ctx) {
       <div class="rp-card-b">
         <dl class="rp-kv">${kv('Profile', esc(profile(run.profile)))}${kv('Started', esc(fmtTime(run.started)))}${kv(sf ? (checking() ? 'State' : 'Stop') : CUT.includes(state) ? 'Ended' : 'Finished', sf ? `<span class="muted">${heldFailed ? 'Not confirmed: it may still be running' : checking() ? 'Checking…' : 'Under way: not confirmed yet'}</span>` : ended && s.run.finished ? esc(fmtTime(s.run.finished)) + (took ? ` <span class="muted">· ${esc(took)}</span>` : '') : '<span class="muted">Not yet</span>')}
           ${kv('Devices', `${lan.n == null ? (live ? '<span class="muted">Not checked yet</span>' : '— <span class="muted">not checked in this scan</span>') : esc(num(lan.n)) + soFar}${lan.fragile && !live ? ` <span class="muted">· ${fmtN(lan.fragile)} not probed, on purpose</span>` : ''}`)}${kv('Open ports', lan.ports == null ? (live ? '<span class="muted">Not checked yet</span>' : '— <span class="muted">not checked in this scan</span>') : esc(num(lan.ports)) + soFar)}${kv('Known exploited', live && lan.kev == null ? '<span class="muted">Not checked yet</span>' : live ? `${fmtN(lan.kev)} <span class="muted">so far</span>` : lan.kev ? `<b class="kev">${fmtN(lan.kev)}</b> <span class="muted">${lan.kev === 1 ? 'match' : 'matches'}</span>` : ran ? '0' : '<span class="muted">Not checked</span>')}</dl>
-        <div class="rp-vis"><div><h3>Known vulnerabilities by level ${ran ? `<span class="muted">· ${live ? 'so far: ' : ''}${plural(lan.rows, 'match', 'matches')} <small>(${fmtN(lan.cves)} different ${model.pl(lan.cves, 'CVE', 'CVEs')})</small></span>` : ''}</h3>${levelBar(lan, ran, live)}</div>
-          <div><h3>Confirmed or not</h3>${confBar(lan, ran, live)}</div></div>
+        <div class="rp-vis"><div><h3>Known vulnerabilities by level ${ran ? `<span class="muted">· ${live ? 'so far: ' : ''}${plural(lan.rows, 'match', 'matches')} <small>(${fmtN(lan.cves)} different ${model.pl(lan.cves, 'CVE', 'CVEs')})</small></span>` : ''}</h3>${levelBar(lan, ran, live, none, noneHeld)}</div>
+          <div><h3>Confirmed or not</h3>${confBar(lan, ran, live, none, noneHeld)}</div></div>
       </div>
       ${lan.possible ? `<p class="rp-together">${fmtN(lan.possible)} possible, listed apart and not counted${lan.possibleWhy ? `: ${esc(lan.possibleWhy)}` : ''}.</p>` : ''}
       <div class="rp-card-f">${actions(live, ran, state)}</div>

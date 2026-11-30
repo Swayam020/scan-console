@@ -132,6 +132,11 @@
 <section class="notice notice-warn" id="partial-run"><p>Partial run: {{ failed|join(", ") }} failed
   — what is listed below is what the rest of the run saw.</p></section>
 {% endif %}
+{% if state == "partial" and left_out %}
+{# NEXT 277: the checks a time budget left out, each with why; not started, so not failed #}
+<section class="notice notice-warn" id="left-out-run"><p>Partial run: {{ left_out|join(", ") }} left out
+  — what is listed below is what the rest of the run saw.</p></section>
+{% endif %}
 
 {% if not live %}{{ run_links(site, run_id, "run") }}{% endif %}
 
@@ -311,7 +316,10 @@
       <section class="panel">
         <div class="panel-head"><h2>CVEs</h2>
           <p class="quiet">what became of every CVE this run's lookup decided</p></div>
-        {% if vulns.unreadable %}
+        {% if vulns.held %}
+        {# NEXT 255: a Stop in the version check not yet done and confirmed (web_runs.versions_held) #}
+        <p class="notice notice-warn" id="vuln-held">{{ vulns.note }}.</p>
+        {% elif vulns.unreadable %}
         {# The results are in vulns.json and cannot be read: a different fact from a lookup that
            did not happen (audit item 13), so not the sentence below. #}
         <p class="notice notice-warn" id="vuln-unreadable">CVE results unreadable:

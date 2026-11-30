@@ -17,13 +17,17 @@ globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };
 const model = await import(root + '/model.js');
 const ctx = { model, ui: { sevMark: (l, w) => `<sev ${l}>${w}` } };
 const matchesChecked = (r) => r.checked;
-const worst = new Function('ctx', 'matchesChecked', `${levelsSrc}\n${worstSrc}\nreturn worst;`)(ctx, matchesChecked);   // review NIT-3: home.js's own LEVELS
-const dev = (d) => ({ fragile: false, findings: [], vulns: [], ...d });
+const esc = (v) => String(v).replace(/[<>&"']/g, '');   // home.js's ctx.ui.esc (the held word is plain text)
+const fmt = (n) => Number(n).toLocaleString('en-US');   // NEXT 264: home.js's fmt (Home's fragile line prints the count with it)
+const worst = new Function('ctx', 'matchesChecked', 'esc', 'fmt', `${levelsSrc}\n${worstSrc}\nreturn worst;`)(ctx, matchesChecked, esc, fmt);   // review NIT-3: home.js's own LEVELS
+const dev = (d) => ({ fragile: false, findings: [], vulns: [], ports: [{ port: 22, product: 'OpenSSH' }], ...d });   // pen 30 Nov 3b: a port it can be matched by
 const out = {};
 for (const [name, c] of Object.entries(JSON.parse(casesJson))) {
   const devices = c.noMap ? undefined : new Map(c.devices.map((d, i) => [String(i), dev(d)]));
-  const snap = { checked: c.checked, t: { byLevel: c.byLevel || {} }, state: { devices } };
-  out[name] = (c.held ? worst(snap, false) : worst(snap)).replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  // pen 30 Nov 3b: the real model reads the lookup's word: the run's coverage follows the card's own `checked`
+  const coverage = { vulns: { word: c.checked === false ? 'not checked in this scan' : 'checked' }, ports: { word: 'checked' }, services: { word: 'checked' } };
+  const snap = { checked: c.checked, t: { byLevel: c.byLevel || {} }, state: { devices, coverage } };
+  out[name] = (c.held ? worst(snap, false, c.word || '') : worst(snap)).replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
 }
 console.log(JSON.stringify(out));
 """
@@ -35,18 +39,35 @@ CASES = {
     "finding_over_match": {"checked": True, "byLevel": {"low": 1}, "devices": [{"vulns": [LOW]}, {"fragile": True, "findings": [{"severity": "high"}]}]},
     "match_over_finding": {"checked": True, "byLevel": {"critical": 1}, "devices": [{"vulns": [CRIT]}, {"findings": [{"severity": "medium"}]}]},
     "info_only": {"checked": True, "devices": [{"findings": [{"severity": "info"}]}]},
+    "info_and_no_version": {"checked": True, "devices": [{"findings": [{"severity": "info"}]}, {"ports": [{"port": 9100}]}]},   # 3b NIT 2
+    # the pen 30 Nov (review 8e19da78 NIT 1): no device checked at all: Live's words, never "on the devices checked" (or plain "None found")
+    "none_checked_no_version": {"checked": True, "devices": [{"ports": [{"port": 9100}]}, {"ports": [{"port": 515}]}]},
+    "no_version_and_zero_ports": {"checked": True, "devices": [{"ports": [{"port": 9100}]}, {"ports": []}]},   # R1: no port, ports checked: checked
+    "none_checked_all_fragile": {"checked": True, "devices": [{"fragile": True}, {"fragile": True}]},
+    "none_checked_fragile_and_no_version": {"checked": True, "devices": [{"fragile": True}, {"ports": [{"port": 9100}]}]},
+    "one_checked_one_fragile": {"checked": True, "devices": [{"fragile": True}, {}]},   # NEXT 253: scoped, the fragile one said
+    "one_checked_two_fragile": {"checked": True, "devices": [{"fragile": True}, {"fragile": True}, {}]},
+    "fragile_and_no_version": {"checked": True, "devices": [{"fragile": True}, {"ports": [{"port": 22}]}, {}]},
+    "many_fragile": {"checked": True, "devices": [{"fragile": True}] * 1200 + [{}]},   # NEXT 264: the count as Home's fragile line prints it
     # the match check did not run (review 1c5c2763 SHOULD-2, the pen's words): a finding's level is a floor, never the worst
     "not_checked": {"checked": False, "devices": [{"findings": [{"severity": "high"}]}]},
     "not_checked_no_finding": {"checked": False, "devices": [{"findings": [{"severity": "info"}]}]},
     "no_devices_map": {"checked": True, "noMap": True, "devices": []},   # review NIT-1: fail closed, never "None found"
-    # KNOWN GAP (review 1c5c2763 NIT-2, d14f9ce3 NIT-3; pre-existing): an unscored match only reads "None found" beside its count;
-    # pinned so a change is seen, not because it is right (a "No score" word is a NEXT item)
+    # review b34060f7 MUST-1 (was a KNOWN GAP, review 1c5c2763 NIT-2, d14f9ce3 NIT-3): an unscored match only reads "No score",
+    # never "None found" beside its count; known exploited too; not checked stays "Not checked" (no floor is a "No score")
     "unscored_match_only": {"checked": True, "devices": [{"vulns": [{"cve": "CVE-2026-0003", "tier": "likely"}]}]},
+    "unscored_kev_only": {"checked": True, "devices": [{"vulns": [{"cve": "CVE-2026-0004", "tier": "confirmed", "kev": True}]}]},
+    "unscored_not_checked": {"checked": False, "devices": [{"vulns": [{"cve": "CVE-2026-0003", "tier": "likely"}]}]},
+    "finding_and_unscored": {"checked": True, "devices": [{"findings": [{"severity": "medium"}], "vulns": [{"cve": "CVE-2026-0003", "tier": "likely"}]}]},   # NIT-2: one device
+    "unscored_and_low": {"checked": True, "devices": [{"vulns": [{"cve": "CVE-2026-0003", "tier": "likely", "kev": True}]}, {"vulns": [LOW]}]},
     "no_devices": {"checked": True, "devices": []},
     # critical-words SHOULD-2 (pen 29 Nov): a held newest run (Stop out, not confirmed, or the slot not read yet) whose matching
     # reads checked: its tools may still be running, so its card's worst is a floor or "Not checked", never "None found"
     "held_clean": {"checked": True, "held": True, "devices": [{}]},
     "held_finding": {"checked": True, "held": True, "devices": [{"findings": [{"severity": "high"}]}]},
+    # pen 30 Nov (ui-3's render walk): the card passes its held words: the worst cell says them, never a floor or "Not checked"
+    "held_checking": {"checked": True, "held": True, "word": "not shown yet: still checking", "devices": [{"findings": [{"severity": "high"}]}]},
+    "held_stop": {"checked": True, "held": True, "word": "not checked yet", "devices": [{"findings": [{"severity": "critical"}]}]},   # NIT-3: the word beats a floor
 }
 
 
@@ -59,7 +80,7 @@ def test_home_worst_level_is_each_devices_mark_findings_included(tmp_path):
     shutil.copytree(UI, root, ignore=shutil.ignore_patterns("*.css", "*.woff2", "*.png", "*.svg", "*.html", "fonts"))
     (root / "package.json").write_text('{"type":"module"}')
     home = (UI / "pages" / "home.js").read_text()
-    i, j = home.index("  const markLevel = (snap) => {"), home.index("  function worst(snap, checked = matchesChecked(snap)) {")
+    i, j = home.index("  const markLevel = (snap) => {"), home.index("  function worst(snap, checked = matchesChecked(snap), heldWord = '') {")
     src = home[i:home.index("\n  }\n", j) + 4].strip()
     levels = "\n".join(ln for ln in home.splitlines() if ln.startswith(("const LEVELS = ", "const LEVEL_WORD = ")))
     assert levels.count("\n") == 1
@@ -67,10 +88,17 @@ def test_home_worst_level_is_each_devices_mark_findings_included(tmp_path):
     r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), src, levels, json.dumps(CASES)], capture_output=True, text=True, env=env, timeout=60)
     assert r.returncode == 0, r.stderr[-2000:]
     out = json.loads(r.stdout.strip().splitlines()[-1])
-    assert out == {"finding_only": "Medium", "finding_over_match": "High", "match_over_finding": "Critical", "info_only": "None found",
+    assert out == {"finding_only": "Medium", "finding_over_match": "High", "match_over_finding": "Critical", "info_only": "None found", "info_and_no_version": "None found on the devices checked",
+                   "none_checked_no_version": "None found; no device was fully checked", "none_checked_all_fragile": "None found; no device was fully checked",
+                   "none_checked_fragile_and_no_version": "None found; no device was fully checked", "one_checked_one_fragile": "None found on the devices checked; 1 fragile device was left alone",
+                   "one_checked_two_fragile": "None found on the devices checked; 2 fragile devices were left alone",
+                   "fragile_and_no_version": "None found on the devices checked; 1 fragile device was left alone",
+                   "many_fragile": "None found on the devices checked; 1,200 fragile devices were left alone", "no_version_and_zero_ports": "None found on the devices checked",
                    "not_checked": "At least High · matches not checked", "not_checked_no_finding": "Not checked",
-                   "no_devices": "None found", "no_devices_map": "Not checked", "unscored_match_only": "None found",
-                   "held_clean": "Not checked", "held_finding": "At least High · matches not checked"}, out
+                   "no_devices": "None found", "no_devices_map": "Not checked", "unscored_match_only": "No score",
+                   "unscored_kev_only": "No score", "unscored_not_checked": "Not checked", "unscored_and_low": "Low", "finding_and_unscored": "Medium",
+                   "held_clean": "Not checked", "held_finding": "At least High · matches not checked",
+                   "held_checking": "Not shown yet: still checking", "held_stop": "Not checked yet"}, out
 
 
 TOOK = r"""
@@ -114,8 +142,9 @@ def test_should2_a_held_cards_matches_read_not_checked_never_none_found():
     home = (UI / "pages" / "home.js").read_text()
     card = home[home.index("  function card(s) {"):home.index("\n  }\n", home.index("  function card(s) {"))]
     assert "const t = snap.t, by = t.byLevel || {}, ok = !held(s, latest) && matchesChecked(snap), run = snap.state.run || {};" in card
-    assert "<div>${worst(snap, ok)}<small>worst level</small></div>" in card
-    assert "function worst(snap, checked = matchesChecked(snap)) {" in home and "if (!checked) return w ?" in home
+    # pen 30 Nov (render walk): a held card passes its short held words, which the worst cell says first
+    assert "<div>${worst(snap, ok, kind ? short : '')}<small>worst level</small></div>" in card
+    assert "function worst(snap, checked = matchesChecked(snap), heldWord = '') {" in home and "if (!checked) return w ?" in home
 
 
 def test_spark_held_a_held_run_is_no_point_on_the_trend_and_not_called_finished():
@@ -141,18 +170,19 @@ def test_spark_held_before_the_first_slot_read_the_numbers_say_the_console_is_ch
     longer says "the one finished scan so far" (a held newer scan may be finished too)."""
     home = (UI / "pages" / "home.js").read_text()
     nums = home[home.index("  function numbers() {"):home.index("\n  }\n", home.index("  function numbers() {"))]
-    assert "const nc = H() && !W() ? `not shown while ${CHECKING_WHY}` : live ? 'not checked yet' : 'not checked in this scan';" in nums
+    assert "const nc = H() && !W() ? `not shown while ${CHECKING_WHY}` : live || W() ? 'not checked yet' : 'not checked in this scan';" in nums
     assert "import { CHECKING_WHY } from './unconfirmed.js';" in home
     assert "the one finished scan so far" not in home and "`Matches in one scan shown: ${pts[0]}`" in home
 
 
 def test_next220_under_a_hold_the_shown_scans_columns_say_so_far():
-    """NEXT 220 (critical-reviewer add80d62 NIT-2/3): while a Stop is out (W(); review 07db4d2c MUST-1: not in
-    the checking state) the Fix first and The numbers from-lines say "so far", as the lede does (the scan's tools may still run)."""
+    """NEXT 220 (critical-reviewer add80d62 NIT-2/3): while a Stop is out (W()) the Fix first and The numbers from-lines say
+    "so far", as the lede does (the scan's tools may still run). N3 (pen 30 Nov) replaces review 07db4d2c MUST-1: before the
+    first slot read (checking()) they say "so far" too: unknown never reads as final."""
     home = (UI / "pages" / "home.js").read_text()
-    assert ("const fromShown = () => (feed.state.phase.live ? 'the running scan, so far' : W() ? 'the scan shown on the dashboard, so far' "
+    assert ("const fromShown = () => (feed.state.phase.live ? 'the running scan, so far' : W() || checking() ? 'the scan shown on the dashboard, so far' "
             ": 'the scan shown on the dashboard');") in home
     assert home.count("${fromShown()}</p>") == 2 and "'the running scan, so far' : 'the scan shown on the dashboard'}</p>" not in home
     assert "' so far' : ''}`" not in home          # review 07db4d2c NIT-1: the column's from-line says it once
-    assert "${W() ? 'Nothing to fix so far.' : 'Nothing to fix in this scan.'}" in home   # NIT-2
-    assert "H() ? 'the scan shown" not in home     # MUST-1: not while only checking (a finished scan before the first slot read)
+    assert "${soFar ? 'Nothing to fix so far.' : SHORT.includes(feed.state.run.state) ? 'Nothing to fix was found in what was checked.' : 'Nothing to fix in this scan.'}" in home   # NEXT 238   # NIT-2; NEXT 225: live too
+    assert "H() ? 'the scan shown" not in home     # the hold is W() || checking(), never H() (heldEnd also covers other holds)

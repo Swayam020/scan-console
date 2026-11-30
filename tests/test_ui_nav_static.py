@@ -87,7 +87,7 @@ def test_counts_only_through_totals_and_never_for_an_area_not_checked():
     frame = _code(FRAME.read_text())
     c = frame[frame.index("const countOf = (t) => {"):frame.index("};", frame.index("const countOf = (t) => {"))]
     assert "const tt = totals(feed.state);" in c
-    assert "t.count === 'devices' ? tt.devices : model.matchingRan(feed.state) && tt.matches != null ? tt.matches : null" in c
+    assert "t.count === 'devices' ? tt.devices : model.matchingRan(feed.state) && tt.matches != null && !model.noneChecked(feed.state) ? tt.matches : null" in c
     assert "${n != null ? `<em>${fmt(n)}</em>` : ''}" in frame                 # no count drawn, never a 0, when it is null
 
 
@@ -134,7 +134,7 @@ def test_t06b2_boot_opens_on_the_slots_running_or_unconfirmed_run_on_loopback_on
 
 def test_t06b_q2_the_bar_never_says_stopped_while_the_stop_is_not_confirmed():
     frame, css = FRAME.read_text(), (UI / "css/app.css").read_text()
-    assert "const STOP_FAILED = 'The scan did not confirm it stopped';" in frame
+    assert "const STOP_FAILED = UNCONF;" in frame
     stop = (REPO / "app/static_analyst/scan/uistop.js").read_text()
     assert '<span class="ui-stop-line bad" data-stop-line="failed" hidden>The scan did not confirm it stopped</span>' in stop   # the one source, word for word
     assert ("const stopFailed = () => [...document.querySelectorAll('.ui-stop [data-stop-line=\"failed\"], .ui-stop [data-stop-note]')]"
@@ -214,8 +214,8 @@ def test_safety_t07_lives_card_never_says_stopped_while_the_stop_is_not_confirme
     assert "new MutationObserver(() => { stopSignal(); if (stopMoved()) ledger?.stopChanged?.(); })" in frame
     assert "function stopSignal() {\n  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && (!feed.state.devices.size || evHeldSeen !== (stopping() || stopFailed()))) seedFeed();" in frame   # T07d: the observer's work, one function
     assert "const unconfirmed = Boolean(ctx.stopFailed?.()), halting = !unconfirmed && Boolean(ctx.stopping?.());" in live
-    assert "set(hud.pillText, esc(unconfirmed ? 'Stop not confirmed' : halting ? 'Stopping' : checking ? CHECKING : isLive ?" in live   # + NEXT 162
-    assert "set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));" in live
+    assert "set(hud.pillText, esc(unconfirmed ? END_UNCONF : halting ? 'Stopping' : checking ? CHECKING : isLive ?" in live   # + NEXT 162
+    assert "set(hud.ttl, esc(unconfirmed ? UNCONF : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));" in live
     assert "hud.pill.classList.toggle('on', isLive && !unconfirmed && !halting && !checking);" in live      # no live pulse beside a failed stop or while stopping
     assert "hud.pill.classList.toggle('bad', unconfirmed); hud.pill.classList.toggle('warn', halting);" in live   # T07 NIT-1
     assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); sc.schedule(); }," in live
@@ -239,8 +239,8 @@ def test_safety_t07_rehearsal_q6_stopping_and_one_source_for_the_vulnerability_s
     assert "halting = !unconfirmed && Boolean(ctx.stopping?.());" in live
     assert "s.phase.live && !halting && !noDevs ? ' · looking' : ''" in live
     assert "isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.'" in live
-    assert ("const noResult = st.name === 'vulns' && ['done', 'partial'].includes(st.state) && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s);") in live
-    assert "const word = noResult ? 'no result' : st.state === 'done' ?" in live and "const k = noResult || deadRun ? 'wait' :" in live   # NEXT 205
+    assert ("const noResult = st.name === 'vulns' && ['done', 'partial'].includes(st.state) && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s)\n        || (['done', 'partial'].includes(st.state) && ['missing', 'unreadable'].includes(s.coverage?.[area]?.state));") in live
+    assert "const word = noResult ? (s.phase.live && s.coverage?.[area]?.state === 'unreadable' ? 'not read yet' : 'no result') : st.state === 'done' ?" in live and "const k = noResult || deadRun ? 'wait' :" in live   # NEXT 205
     assert "analyse: 'Findings'" in live and "'Scoring'" not in live
     assert ".at-pill.warn { color: var(--warn); } .at-pill.warn i { background: var(--warn); }" in (UI / "dash/atlas/style.css").read_text()
 
@@ -253,21 +253,23 @@ def test_safety_t07b_no_ended_or_run_again_words_and_no_looking_while_the_stop_i
     mapjs, model = (UI / "pages/map.js").read_text(), (UI / "model.js").read_text()
     css = (UI / "dash/atlas/style.css").read_text()
     # MUST-1: the stub and the strip follow the same source as the pill (frame.js stopFailed through ctx)
-    assert ("if (showStub) set(hud.stub, M.matchingRan(s) ? (t.possible > 0 ? `<b>No confirmed or likely vulnerability matched${checked.length < all.length ? (checked.length ? ` on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked` : ': every device was left alone') : ''}; ${fmt(t.possible)} possible ${M.pl(t.possible, 'match', 'matches')} to check first.</b>`   // b9 S5\n"
-            "      : checked.length === all.length ? '<b>No known vulnerabilities matched in this run.</b>'   // b9 honesty 12: as the headline\n"
-            "      : checked.length ? `<b>No known vulnerabilities matched on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked.</b>` : '<b>No known vulnerabilities matched: every device was left alone, so there was little to match.</b>') : ctx.stopFailed?.() || ctx.stopping?.() || checkingSlot() ? '<b>Not checked for known vulnerabilities.</b>'\n"
+    assert ("if (showStub) set(hud.stub, M.matchingRan(s) && !(yet && !checked.length) ? (t.possible > 0 ? `<b>No confirmed or likely vulnerability matched${checked.length < all.length ? (checked.length ? ` on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked` : all.every((r) => r.status === 'fragile') ? ': every device was left alone' : `: no device was fully checked (${esc(M.noneCheckedWhy(s))})`) : ''}${yet ? ' so far' : ''}; ${fmt(t.possible)} possible ${M.pl(t.possible, 'match', 'matches')} to check first.</b>`   // b9 S5\n"
+            "      : checked.length === all.length ? (yet ? '<b>No known vulnerabilities matched so far.</b>' : '<b>No known vulnerabilities matched in this run.</b>')   // b9 honesty 12: as the headline\n"
+            "      : checked.length ? `<b>No known vulnerabilities matched on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked${yet ? ' so far' : ''}.</b>` : all.every((r) => r.status === 'fragile') ? '<b>No known vulnerabilities matched: every device was left alone, so there was little to match.</b>' : `<b>Not checked for known vulnerabilities: no device was fully checked (${esc(M.noneCheckedWhy(s))}).</b>`) : ctx.stopFailed?.() || ctx.stopping?.() || checkingSlot() ? '<b>Not checked for known vulnerabilities.</b>'\n"
             "      : `<b>Not checked for known vulnerabilities.</b> ${esc(M.capFirst(M.uncheckedWhy(s)))}.${M.ON_LAN ? '' : ' Run a full scan to see them.'}`);") in live
     assert "const s = feed.state, ended = !s.phase.live && s.run.state !== 'idle', unconfirmed = Boolean(ctx.stopFailed?.());" in live
-    assert ": st.state === 'stopped' ? (unconfirmed ? 'stop not confirmed' : checking ? 'checking…' : 'stopped') :" in live   # + NEXT 162
+    # review a7f80fd8 SHOULD-2: the stub's hold rests on yet (a Stop out, not confirmed, the slot not read)
+    assert "const yet = isLive || halting || unconfirmed || checking;" in live
+    assert ": st.state === 'stopped' ? (unconfirmed ? STEP_UNCONF : checking ? 'checking…' : 'stopped') :" in live   # + NEXT 162
     # SHOULD-2
-    assert "const noResult = st.name === 'vulns' && ['done', 'partial'].includes(st.state) && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s);" in live
+    assert "const noResult = st.name === 'vulns' && ['done', 'partial'].includes(st.state) && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s)\n        || (['done', 'partial'].includes(st.state) && ['missing', 'unreadable'].includes(s.coverage?.[area]?.state));" in live
     # SHOULD-1: the rail, re-seeded when the Stop's line changes and no device is in
     assert "feedPush(s.phase.live && !stopping() && !stopFailed() ? 'Looking for devices. Each one shows here as it answers.' : s.phase.live ? 'None found yet in this scan.' :" in frame
     assert frame.count("'Looking for devices.") == 1
     # review 98d74d46 MUST-2: the feed reads ended before the Stop answers: never the final "no devices" while a stop is out
-    assert (": totals(s).devices == null ? 'Devices: not checked in this scan.' : stopping() || stopFailed() || !slotRead({ lan: LAN }) ? 'None found yet in this scan.'"
+    assert (": totals(s).devices == null ? (heldNow() ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : stopping() || stopFailed() || !slotRead({ lan: LAN }) ? 'None found yet in this scan.'"
             " : 'No devices were found in this scan.'); return; }") in frame
-    assert ": noDevs ? 'Not checked in this scan' : halting || checkingSlot() ? 'None found yet in this scan.' : 'None found'}</p>`);" in live
+    assert ": noDevs ? (halting || checkingSlot() ? 'Not checked yet' : 'Not checked in this scan') : halting || checkingSlot() ? 'None found yet in this scan.' : 'None found'}</p>`);" in live
     # NIT-5: the Network map gets both readers in its ctx and redraws its words on a stop change
     assert "const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping," in frame
     assert "const halting = Boolean(ctx.stopFailed?.() || ctx.stopping?.());" in mapjs
@@ -315,7 +317,7 @@ def test_safety_t07c_the_caveat_list_never_says_stopped_while_the_stop_is_unconf
     assert "const unconfirmed = stopFailed(), halting = !unconfirmed && (stopping() || !slotRead({ lan: LAN }));" in cov
     assert "const s = feed.state, notes = s.notes.filter((n) => !(halting && (n.kind === 'stopped' || n.kind === 'failed')));" in cov
     assert ("(n.kind === 'stopped' || n.kind === 'failed') && unconfirmed ? `<span class=\"unconfirmed\"><b>${STOP_FAILED}:</b> what it did not reach is not checked.</span>`") in cov
-    assert "const STOP_FAILED = 'The scan did not confirm it stopped';" in frame
+    assert "const STOP_FAILED = UNCONF;" in frame
     assert "const cov = document.querySelector('[data-testid=\"coverage\"]'); if (cov) { const was = covDrawn; if (coverageHTML() !== was) cov.outerHTML = covDrawn; }" in frame   # T07d NIT-2
     assert ".coverage .unconfirmed b { color: var(--bad); }" in css
 
@@ -419,13 +421,13 @@ def test_safety_t07d_the_drawer_and_the_ledger_say_the_stops_words_while_a_stop_
     frame, ledger = FRAME.read_text(), (UI / "ledger.js").read_text()
     dev = frame[frame.index("function openDevice(id) {"):frame.index("\n}\n", frame.index("function openDevice(id) {"))]
     assert "const held = heldWords(PAGE_CTX);" in dev          # NEXT 162: r7's words(): said(), else CHECKING before the first slot read
-    assert "Not checked: ${esc(held ? held.why : model.uncheckedWhy(feed.state))}.${LAN || held ? '' : ' The next full scan will check it.'}</p>" in dev
-    assert "model.uncheckedWhy(" not in _code(dev).replace("held ? held.why : model.uncheckedWhy(feed.state)", "")
+    assert "Not checked: ${esc(held ? held.why : model.deviceWhy(v, feed.state, model.uncheckedWhy(feed.state)))}.${LAN || held || model.noVersionRead(v, feed.state) ? '' : ' The next full scan will check it.'}</p>" in dev   # 3b: the device's reason after the Stop's
+    assert "model.uncheckedWhy(" not in _code(dev).replace("held ? held.why : model.deviceWhy(v, feed.state, model.uncheckedWhy(feed.state))", "")
     assert ("import { readSlot, feedEndedBy, shownRunBy, stoppedHere, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, "
             "CHECKING } from './pages/unconfirmed.js';") in frame
-    assert "import { whyNot } from './pages/unconfirmed.js';" in ledger
+    assert "import { whyNot, heldEnd } from './pages/unconfirmed.js';" in ledger   # F3 (pen 30 Nov): a hold says 'not checked yet'
     assert "export function mountLedger(host, feed, ctx = null) {" in ledger and "uncheckedWhy" not in _code(ledger)
-    assert "Not checked: ${esc(whyNot(ctx, model, feed.state))}</span>`" in ledger
+    assert "Not checked: ${esc(whyNot(ctx, model.forDevice(model, v), feed.state))}</span>`" in ledger   # 3b: forDevice keeps whyNot (Stop words first)
     assert "stopChanged() { rebuild(); } };" in ledger
     assert "ledger = mountLedger($('#ledger'), feed, PAGE_CTX);" in frame
     assert "new MutationObserver(() => { stopSignal(); if (stopMoved()) ledger?.stopChanged?.(); })" in frame
@@ -558,7 +560,7 @@ def test_safety_next162_c_the_scan_button_ships_off_and_only_its_first_good_read
     page = (REPO / "app/static_analyst/scan/page.js").read_text()
     wire = page[page.index("export function wireButton(btn, ctx) {"):page.index("\n}\n", page.index("export function wireButton(btn, ctx) {"))]
     assert "  btn.disabled = true;" in wire
-    assert "  topBtn.disabled = !ready || pending || unread || running || starting || lastAsk || failed || stopping;" in page
+    assert "  topBtn.disabled = !ready || pending || unread || running || starting || askOpen || failed || stopping;" in page
     assert "const TOP_WORD = 'Scan this network';" in page and "topWord" not in page
     assert wire.index("btn.addEventListener('click', onTopClick);") < wire.index("  paint();") < wire.index("  readButton();")
     frame = FRAME.read_text()
@@ -582,9 +584,9 @@ def test_safety_next162_d_lives_card_and_strip_say_checking_until_the_first_slot
     card = live[live.index("  function stepCard() {"):live.index("  function stepStrip() {")]
     assert "const checking = !unconfirmed && !halting && checkingSlot();" in card
     assert "hud.pill.classList.toggle('on', isLive && !unconfirmed && !halting && !checking);" in card
-    assert ("set(hud.pillText, esc(unconfirmed ? 'Stop not confirmed' : halting ? 'Stopping' : checking ? CHECKING : isLive ? "
+    assert ("set(hud.pillText, esc(unconfirmed ? END_UNCONF : halting ? 'Stopping' : checking ? CHECKING : isLive ? "
             in card)
-    assert "set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));" in card
+    assert "set(hud.ttl, esc(unconfirmed ? UNCONF : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));" in card
     strip = live[live.index("  function stepStrip() {"):]
     assert "    const checking = !unconfirmed && checkingSlot();" in strip
     assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); sc.schedule(); }," in live
@@ -619,17 +621,17 @@ def test_safety_next162_f_the_drawer_the_map_card_and_lives_stub_hold_before_the
     frame = FRAME.read_text()
     dev = frame[frame.index("function openDevice(id) {"):frame.index("\n}\n", frame.index("function openDevice(id) {"))]
     assert "const held = heldWords(PAGE_CTX);" in dev and "said(" not in _code(dev)
-    assert "${LAN || held ? '' : ' The next full scan will check it.'}" in dev          # held is truthy before the read: no hint
+    assert "${LAN || held || model.noVersionRead(v, feed.state) ? '' : ' The next full scan will check it.'}" in dev          # held is truthy before the read: no hint
     unc = (UI / "pages/unconfirmed.js").read_text()
     assert "export const words = (ctx) => said(ctx) ?? (slotRead(ctx) ? null : C);" in unc
     assert "const C = { end: CHECKING, why: CHECKING_WHY," in unc
     mp = (UI / "pages/map.js").read_text()
     assert "import { whyNot } from './unconfirmed.js';" in mp
-    assert "probs = `<p class=\"steel\">Not checked: ${esc(whyNot(ctx, M, s))}.</p>`;" in mp
+    assert "probs = `<p class=\"steel\">Not checked: ${esc(whyNot(ctx, M.forDevice(M, v), s))}.</p>`;" in mp   # 3b: forDevice keeps whyNot
     assert "uncheckedWhy" not in _code(mp)
     assert "viz = mod.mount(host, feed, PAGE_CTX);" in frame and "const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping, slotRead: () => slotRead({ lan: LAN }), lan: LAN," in frame
     at = (UI / "dash/atlas/main.js").read_text()
-    assert ("'<b>No known vulnerabilities matched: every device was left alone, so there was little to match.</b>') : ctx.stopFailed?.() || ctx.stopping?.() || checkingSlot() ? "
+    assert ("'<b>No known vulnerabilities matched: every device was left alone, so there was little to match.</b>' : `<b>Not checked for known vulnerabilities: no device was fully checked (${esc(M.noneCheckedWhy(s))}).</b>`) : ctx.stopFailed?.() || ctx.stopping?.() || checkingSlot() ? "
             "'<b>Not checked for known vulnerabilities.</b>'") in at
     assert _code(at).count("M.uncheckedWhy(") == 1                                  # only the stub's own last branch
     assert "const checkingSlot = () => typeof ctx.slotRead === 'function' && !ctx.slotRead();" in at

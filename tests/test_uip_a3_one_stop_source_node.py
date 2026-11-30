@@ -149,29 +149,34 @@ def test_review_432344c0_lives_big_counter_says_none_only_at_a_real_end():
     """re-review 94dac4de..432344c0 item 3 MUST-1: the feed reads ended before the Stop answers; under "Stopping" or "Stop not
     confirmed" the big counter and its line never say "None" / "0 devices found."."""
     js = ATLAS.read_text()
-    big = _line(js, "    else if (ended) fitBig(")
+    # demo walk 30 Nov item 9: the dash and its reason (dashWhy, under the dash; the sub line then empty) come before the end's fitBig
+    i = js.index("    const dash = ended && !n && "); big = js[i:js.index("\n", js.index("    else if (ended) fitBig(", i))]
+    assert big.count("\n") == 3 and "if (dash) {" in big, big
     i = js.index("      : ended ? (noDevs ? "); sub = js[i:js.index("\n", i)]
     assert sub.endswith("'));"); sub = sub[:-3]                       # set(hud.sub, esc(… : …)); without its two closers
     src = f"""
 const fmt = (n) => String(n), nets = 0, M = {{ pl: (n, a, b) => `${{n}} ${{n === 1 ? a : b}}` }}, out = {{}};   // nets: the sub line's network count (pen item 5)
 for (const [name, [n, halting, unconfirmed, noDevs, checking = false]] of Object.entries({{ end: [0, false, false, false], stopping: [0, true, false, false],
-    unconfirmed: [0, false, true, false], 'not checked': [0, true, false, true], two: [2, true, false, false], 'slot not read': [0, false, false, false, true] }})) {{
+    unconfirmed: [0, false, true, false], 'not checked': [0, true, false, true], two: [2, true, false, false], 'slot not read': [0, false, false, false, true],
+    'not checked, end': [0, false, false, true], 'not checked, slot not read': [0, false, false, true, true] }})) {{
   const ended = true; let shown = null; const fitBig = (t) => {{ shown = t; }};
-  if (false) ; {big}
-  const line = (false ? '' {sub});
+  const gateText = {{ className: '', dataset: {{}} }}, esc = (x) => x, set = (node, html) => {{ shown = html.includes('at-dash">—<') ? '—' : html; }};
+  {big}
+  const line = dash ? dashWhy : (false ? '' {sub});
   out[name] = [shown, line];
 }}
 console.log(JSON.stringify(out));"""
     out = _node(src)
     assert out == {"end": ["None", "0 devices found."], "stopping": ["—", "No devices yet."], "unconfirmed": ["—", "No devices yet."],
-                   "not checked": ["—", "Devices: not checked in this scan."], "two": ["2", "2 devices found."],
-                   "slot not read": ["—", "No devices yet."]}
+                   "not checked": ["—", "Devices: not checked yet."], "two": ["2", "2 devices found."],   # F3 (pen 30 Nov, N3 ruling a): a stop out or the slot not read is no end: 'not checked yet'
+                   "slot not read": ["—", "No devices yet."],   # F3 review cb6d6d77 SHOULD-2/3: the real end keeps the final words; the slot not read holds them
+                   "not checked, end": ["—", "Devices: not checked in this scan."], "not checked, slot not read": ["—", "Devices: not checked yet."]}
 
 
 
 def test_final_review_67b7d25e_s1_the_rail_says_none_only_once_the_slot_was_read():
     frame = FRAME.read_text()
-    assert (": totals(s).devices == null ? 'Devices: not checked in this scan.' : stopping() || stopFailed() || !slotRead({ lan: LAN })"
+    assert (": totals(s).devices == null ? (heldNow() ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : stopping() || stopFailed() || !slotRead({ lan: LAN })"
             " ? 'None found yet in this scan.' : 'No devices were found in this scan.'); return; }") in frame
 
 

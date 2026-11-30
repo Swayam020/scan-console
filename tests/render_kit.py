@@ -4,6 +4,7 @@
     source /data/agentic/tools/env.sh
     UV_PROJECT_ENVIRONMENT=/data/agentic/venvs/scan-console-p3 uv run python tests/render_kit.py --port 8774
     /data/agentic/tools/kit-stop.sh 8774      # stop it: by its port alone (SIGINT, so kit.close() runs; refuses non-kits)
+    ... tests/render_kit.py --port 8774 --keep-root   # keep its temp folder after the stop (to read requests.log; NEXT 239)
 
 It builds the console with `create_app(..., launcher=<fake classic>, quickstart_launcher=<fake quickstart>)`:
 the classic launcher starts tests/fake_engine.py, the quickstart launcher tests/fake_quickstart.py, and
@@ -14,7 +15,8 @@ manager holds exactly these two launchers, and exits 2 otherwise. It listens on 
 
 The runs and sites roots are a fresh folder from `tempfile.mkdtemp` (printed at boot), never the
 checkout's: the fake's `net-…` sites and run folders land there, and both launchers point the fake's
-SCAN_RUNS_DIR and SCAN_SITES_DIR at it. Fixture data (`--fixture`, default `full`) is
+SCAN_RUNS_DIR and SCAN_SITES_DIR at it. It is removed at the kit's stop (NEXT 239; `--keep-root` keeps it, to
+read requests.log afterwards). Fixture data (`--fixture`, default `full`) is
 tests/ui_fixture.py's `lab` site and run; `lab` is a managed site over 192.0.2.0/24 and
 198.51.100.0/28, so the kit's detected network defaults to 203.0.113.0/24. Synthetic data only.
 
@@ -47,9 +49,11 @@ kit), and a fake's tools inherit it; on the way out the kit kills a recorded too
 leader carries that tag, so a pid recycled to someone else's group leader is left alone (T6 X NIT-1)."""
 import argparse
 import asyncio
+import atexit
 import json
 import os
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -93,6 +97,20 @@ def make_roots() -> tuple[Path, Path, Path]:
     runs.mkdir()
     sites.mkdir()
     return root, runs, sites
+
+
+ROOT_PREFIX = "p3-render-kit-"
+
+
+def remove_root(root: Path) -> bool:
+    """NEXT 239: the kit's own root goes at its stop. Only a `p3-render-kit-*` folder directly inside the temp dir (as
+    make_roots makes it), never a symlink; True if it was removed. Idempotent (the stop path and atexit both call it)."""
+    root = Path(root)
+    if (not root.name.startswith(ROOT_PREFIX) or root.is_symlink() or not root.is_dir()
+            or root.parent.resolve() != Path(tempfile.gettempdir()).resolve()):
+        return False
+    shutil.rmtree(root, ignore_errors=True)
+    return not root.exists()
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
@@ -340,6 +358,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--post-stage", default=None, metavar="SEC",
                    help="FAKE_POST_STAGE: vulns:SEC,between:1,analyse:SEC after the stop (or a STAGE:SEC list)")
     p.add_argument("--estimate", default=None, metavar="SEC", help="FAKE_ESTIMATE_S: the running step's estimate")
+    p.add_argument("--keep-root", action="store_true",
+                   help="keep the kit's temp folder after the stop (to read requests.log); by default it is removed")
     p.add_argument("--stop-fails", action="store_true",
                    help="a Stop cannot confirm: the slot's child is swapped for a stuck stub (not_stopped, stop_failed)")
     return p
@@ -394,6 +414,10 @@ def _net(args) -> dict:
     return {"cidr": cidr, "gateway": gateway, "mac": args.mac}
 
 
+def _term_as_ctrl_c(signum, frame):
+    raise KeyboardInterrupt
+
+
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
     for port in (args.port, args.lan_port):
@@ -408,9 +432,15 @@ def main(argv=None) -> int:
     from conftest import _fakes_only_install
     _fakes_only_install(pytest.MonkeyPatch())             # the suite's guard: only the fakes may start
     root, runs, sites = make_roots()
+    if not args.keep_root:
+        atexit.register(remove_root, root)                # NEXT 239: an exit the finally below does not reach
     os.environ["SCAN_RUNS_DIR"], os.environ["SCAN_SITES_DIR"] = str(runs), str(sites)
     kit = build(root, runs, sites, port=args.port, lan_port=args.lan_port,
                 fixture=None if args.fixture == "none" else args.fixture, knobs=_knobs(args), net=_net(args))
+    # NEXT 265: a plain `kill` (SIGTERM) stops the kit as Ctrl-C does, so the finally below closes its fakes (uvicorn catches
+    # TERM, then re-raises it into this handler; the default one would end the process before kit.close()). Set before the
+    # try, so a TERM while the kit plants its fakes closes them too (review 2b).
+    signal.signal(signal.SIGTERM, _term_as_ctrl_c)
     try:
         for app in kit.apps:
             check_fakes(app, kit.classic, kit.quickstart)
@@ -439,8 +469,15 @@ def main(argv=None) -> int:
         except KeyboardInterrupt:                         # Ctrl-C: uvicorn re-raises it once it has stopped
             pass
     finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN); signal.signal(signal.SIGINT, signal.SIG_IGN)   # a second stop never cuts close() short
+        print("render kit: closing", flush=True)
+        if os.environ.get("RENDER_KIT_CLOSE_PAUSE"):     # test hook only (tests/test_next265_kit_term.py): a window for a 2nd stop
+            time.sleep(float(os.environ["RENDER_KIT_CLOSE_PAUSE"]))
         kit.close()
-        print(f"render kit: stopped; its folder stays for the request log: {root}")
+        if args.keep_root:
+            print(f"render kit: stopped; its folder stays (--keep-root): {root}")
+        else:                                             # NEXT 239: no p3-render-kit-* root left behind
+            print(f"render kit: stopped; its folder {'removed' if remove_root(root) else 'NOT removed'}: {root}")
     return 0
 
 

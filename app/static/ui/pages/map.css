@@ -10,6 +10,8 @@
    card and the 2D twin (--mp-foot: the taller of the two, set by map.js); its hint opens above it on hover or focus only */
 .mp .at-pov { bottom: calc(24px + var(--mp-foot, 220px) + 12px); flex-direction: column-reverse; }
 .mp .at-pov:not(:hover):not(:focus-within) .at-hint { display: none; }
+/* map walk 30 Nov (pen, ui-3's walk): wide, the hint keeps its place in the toolbar's box while hidden, so foot() fits the ring clear of it */
+@media (min-width: 1101px) { .at.mp .at-pov:not(:hover):not(:focus-within) .at-hint { display: block; visibility: hidden; } }
 .mp .at-wheel { left: 50%; bottom: calc(24px + var(--mp-foot, 220px) + 12px); }   /* the one-time zoom note: over the scene, not the card */
 
 /* find and filter */
@@ -61,12 +63,12 @@
 .mp-k.high { color: var(--d3-high); } .mp-k.high::before { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
 .mp-k.medium { color: var(--d3-med); } .mp-k.medium::before { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
 .mp-k.low { color: var(--d3-low); } .mp-k.low::before { border-radius: 50%; }
-.mp-k.unknown { color: #B3ACA2; } .mp-k.unknown::before { border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
+.mp-k.unknown { color: var(--d3-unknown); } .mp-k.unknown::before { border-radius: 0; }   /* NEXT 259: sevMark's solid grey square; a ring reads 'not confirmed' */
 .mp-k.possible { color: var(--steel); } .mp-k.possible::before { border-radius: 2.5px; background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
 .mp-k.none { color: var(--d3-none); } .mp-k.none::before { border-radius: 2.5px; }
 .mp-k.fragile { color: var(--d3-frag); } .mp-k.fragile::before { border-radius: 50%; background: transparent; border: 1.5px dashed currentColor; box-sizing: border-box; }
-.mp-k.checking { color: var(--steel); } .mp-k.checking::before { border-radius: 50%; background: #6B7598; }
-.mp-k.not-checked { color: var(--steel); } .mp-k.not-checked::before { border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px #B6C1E0; }
+.mp-k.checking { color: var(--steel); } .mp-k.checking::before { border-radius: 50%; background: var(--d3-wait-dim); }
+.mp-k.not-checked { color: var(--steel); } .mp-k.not-checked::before { border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px var(--d3-wait); }
 
 /* the device shown */
 .mp-dev { left: 24px; right: calc(24px + 300px + 16px); bottom: 24px; padding: 14px 22px; display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, .9fr) minmax(0, 1.15fr); gap: 26px; }
@@ -100,6 +102,7 @@
 .mp-layer .in-when { color: var(--steel); }
 .mp-layer .in-end { font-weight: 600; color: var(--ink); }
 .mp-layer .in-end.warn { color: var(--d3-high, #FF9A66); }
+.mp-layer .in-end.ok { color: var(--ok); }   /* NEXT 216 (final3 NIT 6): "Finished" reads as done, as .rp-state.ok does */
 .mp-layer .in-ttl { margin: 6px 0 0 !important; font-size: 20px; line-height: 1.08; color: var(--ink); }
 .mp-layer .in-n { color: var(--d3-inet); }
 .mp-layer .in-rows { list-style: none; margin: 4px 0 0; padding: 0; overflow-y: auto; min-height: 0; flex: 1 1 auto; scrollbar-width: thin; }

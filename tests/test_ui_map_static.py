@@ -50,8 +50,8 @@ def test_an_unchecked_area_never_reads_zero_on_the_map():
     assert "noDevs = ended && M.totals(s).devices == null" in page
     assert "let n = noDevs ? null : all.filter(c.test).length" in page and "n == null ? '—' : fmt(n)" in page
     assert "'Devices: not checked in this scan.'" in page
-    assert "noDevs ? 'Not checked in this scan' : halting || checking ? 'None found yet in this scan.' : 'None found'" in page
-    assert "Not checked: ${esc(whyNot(ctx, M, s))}." in page          # NEXT 162: never "ended" under a Stop out or before the first read
+    assert "noDevs ? (halting || checking ? 'Not checked yet' : 'Not checked in this scan') : halting || checking ? 'None found yet in this scan.' : 'None found'" in page
+    assert "Not checked: ${esc(whyNot(ctx, M.forDevice(M, v), s))}." in page          # 3b: forDevice keeps whyNot; NEXT 162: never "ended" under a Stop out or before the first read
     assert "M.portsChecked(s) ?" in page and "'open ports not checked'" in page
 
 
@@ -66,7 +66,7 @@ def test_the_card_names_why_it_shows_a_device():
     page = MAP.read_text()
     assert "picked === id ? 'Selected device' : 'The worst problem on the map'" in page
     assert "M.LEVEL_RANK[b.level] - M.LEVEL_RANK[a.level]" in page                                 # the default is the worst level
-    assert "r.sure ? '' : ' <span class=\"conf\">not confirmed</span>'" in page
+    assert "r.wordSure ? '' : ' <span class=\"conf\">not confirmed</span>'" in page   # pen 30 Nov: the word from the rows (model.wordSure)
 
 
 def test_the_map_page_is_wired_and_night():

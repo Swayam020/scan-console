@@ -1556,6 +1556,7 @@ class ScanManager:
         if state is None:
             return None
         status = asdict(state)
+        status["hypervisor_signatures"] = state.signatures()    # the fail-closed reading, never the raw record (hv5e SHOULD-1)
         if status["state"] == "running" and not self._engine_alive(site, run_id, run_dir):
             status["state"] = "interrupted"
         status["elapsed_s"] = _elapsed(state.started, self._now())
@@ -1600,6 +1601,7 @@ class ScanManager:
                 row = unreadable_row(run_dir)
             else:
                 row = asdict(state)
+                row["hypervisor_signatures"] = state.signatures()   # fail-closed, as status() (hv5e SHOULD-1)
                 # SAFETY NEXT 205: the same read as status(): run.json says `running` only while we can see a live engine
                 if row["state"] == "running" and not self._engine_alive(run_dir.parent.name, run_dir.name, run_dir):
                     row["state"] = "interrupted"

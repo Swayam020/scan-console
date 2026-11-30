@@ -26,8 +26,8 @@ for (const [name, c] of Object.entries(JSON.parse(casesJson))) {
   const feed = { state: { phase: { live: c.live }, run: { state: c.run }, stages: c.stages, step: c.step || '', coverage: {} } };
   const ctx = { stopFailed: () => c.failed === true };
   const M = { matchingDone: () => false, matchingRan: () => false };
-  const make = new Function('feed', 'ctx', 'hud', 'STEP_SHORT', 'esc', 'set', 'checkingSlot', 'M', `${src}\nreturn stepStrip;`);
-  make(feed, ctx, hud, {}, esc, set, () => c.checking === true, M)();
+  const make = new Function('feed', 'ctx', 'hud', 'STEP_SHORT', 'esc', 'set', 'checkingSlot', 'M', 'STEP_UNCONF', `${src}\nreturn stepStrip;`);
+  make(feed, ctx, hud, {}, esc, set, () => c.checking === true, M, 'stop not confirmed')();   // NEXT 217: pages/unconfirmed.js's STEP_UNCONF (pinned below)
   out[name] = [...html.matchAll(/<li class="at-st (\w+)(?: hold)?"[^>]*><b>[^<]*<\/b><i><\/i><span>([^<]*)<\/span>/g)].map((m) => [m[1], m[2]]);
   out[`${name} | holds`] = (html.match(/ hold"/g) || []).length;   // final 3/3: held steps' words are never clamped
 }
@@ -62,13 +62,13 @@ def test_safety_next205_a_dead_engine_stage_never_reads_working_now(tmp_path):
     r = subprocess.run([path, str(h), _cut(), json.dumps(CASES)], env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
-    assert out["dead engine (interrupted)"] == [["done", "done in 0:05"], ["wait", "interrupted"], ["wait", "not run"]]
+    assert out["dead engine (interrupted)"] == [["done", "done in 0:05"], ["wait", "interrupted"], ["wait", "not started"]]
     assert out["dead engine, stop not confirmed"] == [["wait", "stop not confirmed"]]
     assert out["dead engine, before the first slot read"] == [["wait", "checking…"]]
     assert out["a live run"] == [["done", "done in 0:05"], ["running", "working now"], ["wait", "waiting"]]   # unchanged
     assert out["a live run, stop not confirmed"] == [["running", "working now"]]   # review NIT-4: deadRun never fires while live
     assert out["a live run with the step's words"] == [["running", "about 40 % done"]]
-    assert out["failed run"] == [["failed", "could not finish"], ["wait", "not run"]]
+    assert out["failed run"] == [["failed", "could not finish"], ["wait", "not started"]]
     assert not any("working now" in w for case, rows in out.items() if case.startswith("dead") and "| holds" not in case for _, w in rows)
     holds = {k[: -len(" | holds")]: v for k, v in out.items() if k.endswith(" | holds")}
     assert holds == {"dead engine (interrupted)": 1, "dead engine, stop not confirmed": 1, "dead engine, before the first slot read": 1,
@@ -78,7 +78,8 @@ def test_safety_next205_a_dead_engine_stage_never_reads_working_now(tmp_path):
 def test_safety_next205_the_strip_checks_the_run_ended_before_running():
     strip = _cut()
     assert "const deadRun = ended && st.state === 'running';" in strip
-    assert ": deadRun ? (unconfirmed ? 'stop not confirmed' : checking ? 'checking…' : 'interrupted')" in strip
+    assert ": deadRun ? (unconfirmed ? STEP_UNCONF : checking ? 'checking…' : 'interrupted')" in strip   # NEXT 217: the one word
+    assert "export const STEP_UNCONF = 'stop not confirmed';" in (MAIN.parents[2] / "pages" / "unconfirmed.js").read_text()
     assert strip.index(": deadRun ?") < strip.index(": st.state === 'running' ?")
     assert "const k = noResult || deadRun ? 'wait' :" in strip
     assert re.search(r"ended = !s\.phase\.live && s\.run\.state !== 'idle'", strip)

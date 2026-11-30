@@ -51,7 +51,7 @@ def test_make_report_is_kept_loopback_only():
 def test_the_other_scans_are_read_from_their_own_feeds():
     rp = _code(RP.read_text())
     assert rp.count("getJSON(") == 1
-    assert "snaps.set(run.id, { t: model.totals(f.state), ran: matchingRan(f.state), report: snap?.run?.report || {}, mark: f.meta.stop_unconfirmed === true });" in rp   # NEXT 162 b: + its LAN flag
+    assert "snaps.set(run.id, { t: model.totals(f.state), ran: matchingRan(f.state) && !model.noneChecked(f.state), report: snap?.run?.report || {}, mark: f.meta.stop_unconfirmed === true });" in rp   # NEXT 162 b: + its LAN flag
     lst = _fn(rp, "function list() {", "\n  }\n")
     assert "s.report.html ? `<a href=\"${rb}/report\"" in lst and "'<span class=\"rp-quiet\">No report yet</span>'" in lst
     assert "s && s.ran ? num(s.t.matches) : '—'" in lst                                # not checked is a dash, never 0
@@ -163,9 +163,9 @@ def test_b1_a_failed_stop_is_never_read_as_stopped_ended_or_finished():
     assert "sf = heldIds.has(ctx.runId), state = sf ? HELD : s.run.state, ended = !live && !sf && state !== 'idle';" in p
     head = _fn(p, "function headline(", "const actions")
     assert head.index("if (state === HELD && !heldFailed)") < head.index("if (state === HELD)") < head.index("if (live)")
-    assert "The stop of this scan is <span class=\"hl\">not confirmed</span>: it may still be running." in head
+    assert "`<span class=\"hl\">${UNCONF}</span>: it may still be running.`" in head   # NEXT 217: the one sentence
     assert "This scan is <span class=\"hl\">stopping</span>." in head
-    assert "const heldWord = (id = ctx.runId) => { const k = heldIds.get(id); return k === 'failed' ? 'Stop not confirmed' : holdWords(ctx, k)?.end ?? 'Stopping…'; };" in p   # r5: Checking… before the first read (NEXT 162 b: per run)
+    assert "const heldWord = (id = ctx.runId) => { const k = heldIds.get(id); return k === 'failed' ? END_UNCONF : holdWords(ctx, k)?.end ?? 'Stopping…'; };" in p   # r5: Checking… before the first read (NEXT 162 b: per run)
     assert "const result = sf ? `<span class=\"rp-state warn\">${esc(heldWord())}</span>` : live ?" in p
     assert "kv(sf ? (checking() ? 'State' : 'Stop') : CUT.includes(state) ? 'Ended' : 'Finished', sf ? `<span class=\"muted\">${heldFailed ? 'Not confirmed: it may still be running' : checking() ? 'Checking…' : 'Under way: not confirmed yet'}</span>`" in p
     assert "!(sf && (n.kind === 'stopped' || n.kind === 'failed'))" in p            # r7 follow-up: nor "could not finish"

@@ -36,9 +36,9 @@ def test_fix_first_fragile_note_names_fragile_devices_in_the_plan():
     """#6: the note said no fixes are listed for fragile devices right above a finding for nine fragile cameras."""
     fix = _code((UI / "pages" / "fix.js").read_text())
     assert "const fragileInPlan = fragileIds.filter((id) => all.has(id)).length;" in fix
-    note = fix[fix.index("if (fragile) notes.push("):fix.index("const html = `<div class=\"fx-grid\">")]
-    assert note.index("!fragileInPlan ?") < note.index("so no fixes are listed for")
-    assert "so no vulnerability fixes are listed for" in note and "in the plan only through what" in note
+    note = fix[fix.index("export function fragileNote("):fix.index("\n}\n", fix.index("export function fragileNote("))]   # NEXT 262: its own function
+    assert note.index("if (!vuln && !banner && !port)") < note.index("so no fixes are listed for")
+    assert "so no vulnerability fixes are listed for" not in note and "in the plan only through findings that needed no probe of" in note
     assert "confirmed problems first" not in fix
     assert "known-exploited first, then by level, confirmed before not confirmed" in fix
 
@@ -73,9 +73,9 @@ def test_devices_table_fits_a_phone():
     js = (UI / "pages" / "devices.js").read_text()
     css = (UI / "pages" / "devices.css").read_text()
     assert '<th class="dv-addr">Address</th>' in js and '<td class="mono steel dv-addr">${esc(v.ip)}</td>' in js
-    assert "${view.small(v, { model, ui })}</td>" in js
+    assert "${view.small(v, { model, ui }, mk)}</td>" in js
     assert "const ip = ui.nameOf(v) !== v.ip ? `<span class=\"mono steel dv-sm-ip\">${ui.esc(v.ip)}</span>` : ''" in js
-    assert "kev = model.hasKev(v) ? ui.kevTag() : ''" in js
+    assert "kev = model.hasKev(v) ? ui.kevTag(model.kevWord(v.vulns, mk.level)) : ''" in js   # NEXT 248 r3: its qualifier too
     base = css[:css.index("@media (max-width: 860px) {")]
     assert ".pg-devices .dv-sm { display: none;" in base and ".pg-devices .dv-sm-ip { display: none; }" in base
     tab = css[css.index("@media (max-width: 860px) {"):]
@@ -145,9 +145,9 @@ def test_analyst_skipped_stages_show_no_time_and_vulns_reads_matches():
     ap = (UI.parent.parent / "static_analyst" / "pipeline" / "main.js").read_text()
     assert "const time = s.state === 'skipped' ? '' : s.state === 'running' ? dur(d ?? 0) :" in ap
     assert "const m = h('matches') ? c.matches : h('rows') ? c.rows : null;" in ap
-    assert "out.push(`${num(c.not_confirmed)} not confirmed`)" in ap
+    assert "not_confirmed" not in ap   # NEXT 252: always 0 (banner rows are tier possible); the engine key left in NEXT 263
     eng = (UI.parent.parent.parent / "scanengine" / "vulns.py").read_text()
-    assert 'STAGE_TOTALS = ("matches", "kev", "not_confirmed", "possible", "ruled_out")' in eng   # the keys the page reads
+    assert 'STAGE_TOTALS = ("matches", "kev", "likely", "possible", "ruled_out")' in eng   # the keys the page reads (NEXT 263)
 
 
 def test_reports_preview_authorisation_wraps_never_cut():

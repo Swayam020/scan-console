@@ -10,7 +10,7 @@ const BANKS = [['endpoint', 'Endpoints'], ['server', 'Servers'], ['network', 'Ne
 const SHELVES = [['critical', 'Critical'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low'], ['clean', 'Nothing found'],
   ['dark', 'Left alone on purpose']];
 const STRIP = [['devices found', 'after the first scan'], ['vulnerability matches', 'after the first scan'],
-  ['known-exploited matches', 'on the CISA KEV list'], ['matches not confirmed', 'from the version a service shows']];
+  ['known-exploited matches', 'on the CISA KEV list']];   // NEXT 252: no not-confirmed tile (always 0)
 
 // page id -> [title, icon, headline, what the first scan will put here]
 const PAGES = {
@@ -113,7 +113,7 @@ function settings(lan) {
       ${sec('Devices we never probe', '<span class="chip frag">— found</span>', '<p class="steel st-lead">Fragile devices are found but never probed. The scanner detects them itself; you can add more, never remove its own.</p><p class="muted st-note">Read from the site with its first scan. The scanner marks a device fragile itself, while it scans.</p>', 'grow')}
       <p class="muted st-note">No scan yet. The networks a scan finds, and the devices it must leave alone, show here after the first scan.</p><div class="ese-go">${button(lan)}</div></div>
     <div class="st-col"><p class="st-kick">Who approved it, and how it runs</p>
-      ${sec('Authorisation', '', `${row('Approved by', '—')}${row('Window', '—')}${row('Scans run only', 'Inside this window, on the networks listed here')}${later}`)}
+      ${sec('Authorisation', '', `${row('Approved by', '—')}${row('Window', '—')}${row('Scans run only', 'Only on a network approved or acknowledged before the scan runs, and only inside it')}${later}`)}
       ${sec('Scanning', '', `${lan ? '' : row('Simple scan', 'One click on safe defaults <span class="muted">· the button at the top of every page</span>')}${row('Scan speed', 'Automatic <span class="muted">· adapts to your network.</span>')}${row('Fragile devices', 'Left alone, on purpose')}`)}
       ${sec('SIEM connection', '<span class="chip">Optional add-on</span>', `${row('Status', '—')}<p class="muted st-note">Everything works without it. A SIEM only adds context; its logs never leave your network.</p>${later}`, 'grow')}</div>
     <div class="st-col"><p class="st-kick">What this console cannot see yet</p>

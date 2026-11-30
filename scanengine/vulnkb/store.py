@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-Confidence = Literal["banner", "distro", "authenticated"]
+Confidence = Literal["banner", "distro", "authenticated", "product-build"]   # product-build: vmsa.py, step 5e
 FeedName = str  # 'nvd', 'nvd-2024', 'oval-jammy-cve', 'kev', 'epss', ...
 
 _CPE23_SPLIT = re.compile(r"(?<!\\):")

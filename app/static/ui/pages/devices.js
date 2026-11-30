@@ -1,4 +1,5 @@
-import { readSlot, whyNot } from './unconfirmed.js';
+import { readSlot, whyNot, heldEnd } from './unconfirmed.js';
+import { words } from './unconfirmed.js';   // NEXT 251 follow-up: a held Stop's why on the not-checked row
 // Devices page (build-out, 24 Nov; T09 27 Nov: the Telemetry frame): a side panel (by type, by worst level, checked or not)
 // beside the searchable table.
 // Everything comes from feed.state / feed.devices() / ctx.model. Nothing is invented. Contract: BUILDOUT-BRIEF.md.
@@ -20,15 +21,21 @@ export function rowsInfo(feed, model, ui) {
   return ds.map((v) => ({ v, st: model.deviceStatus(v, s), mk: model.deviceMark(v), cls: ui.classOf(v) }));
 }
 
+/** the legend's word for each Worst bucket (the side panel and, for a device with no level, its row: demo walk item 13) */
+const lvWord = (model) => ({ ...model.LEVEL_LABEL, none: 'Nothing found', unknown: 'No score', possible: 'Possible matches: check first' });
+
+/** the legend row and filter a checked device goes under: a device with only possible matches is never "Nothing found" (map.js bucket) */
+export const bucketOf = (r) => (r.mk.level === 'none' && r.v.possible?.length ? 'possible' : r.mk.level);
+
 export function summaryData(rows, feed, model, ST) {
   const { LEVELS, CLASSES } = model;
-  const LV = [...LEVELS, 'unknown', 'none'];
+  const LV = [...LEVELS, 'unknown', 'possible', 'none'];   // review 90e14a3e S2: possible-only devices get their own row, as the map's (b9 S5)
   const s = feed.state, noDev = !s.phase.live && model.totals(s).devices == null;   // the run never listed devices: "not checked", never 0
   const byCls = CLASSES.map((c) => ({ c, n: rows.filter((r) => r.cls === c.id).length })).filter((x) => x.n);
   const maxC = Math.max(1, ...byCls.map((x) => x.n));
   const done = rows.filter((r) => r.st === 'done');
   const lvl = Object.fromEntries(LV.map((l) => [l, { n: 0, sure: 0 }]));
-  for (const r of done) { const o = lvl[r.mk.level] || lvl.none; o.n++; if (r.mk.sure) o.sure++; }
+  for (const r of done) { const o = lvl[bucketOf(r)] || lvl.none; o.n++; if (r.mk.sure) o.sure++; }
   const maxL = Math.max(1, ...LV.map((l) => lvl[l].n));
   const noCheck = !model.matchingRan(s) && model.matchingDone(s);        // the vulnerability check did not run: a level row reads "—", never 0
   const lvRows = LV.filter((l) => lvl[l].n || LEVELS.includes(l) || l === 'none');
@@ -46,7 +53,7 @@ export function chipData(rows, feed, model) {
 export function listData(rows, f, model, ui) {
   const { LEVEL_RANK, hasKev } = model, { nameOf } = ui;
   const q = f.q;
-  return rows.filter(({ v, st, mk, cls }) => (f.cls === 'all' || cls === f.cls) && (!f.kev || hasKev(v)) && (!f.lvl || (st === 'done' && mk.level === f.lvl)) && (!f.st || st === f.st)
+  return rows.filter(({ v, st, mk, cls }) => (f.cls === 'all' || cls === f.cls) && (!f.kev || hasKev(v)) && (!f.lvl || (st === 'done' && bucketOf({ v, mk }) === f.lvl)) && (!f.st || st === f.st)
     && (!q || `${nameOf(v)} ${v.ip} ${[...v.vulns, ...v.possible].map((r) => r.cve).join(' ')}`.toLowerCase().includes(q)))
     .sort((a, b) => LEVEL_RANK[b.mk.level] - LEVEL_RANK[a.mk.level] || b.v.vulns.length - a.v.vulns.length || a.v.ip.localeCompare(b.v.ip, 'en', { numeric: true }));
 }
@@ -68,10 +75,10 @@ export const view = {
     <section class="panel" data-testid="list-view"><div class="table-wrap"><table class="t"><thead><tr><th>Device</th><th class="dv-addr">Address</th><th class="num hide-sm">Ports</th><th>Known vulnerabilities</th><th>Worst</th><th class="hide-sm">Flags</th></tr></thead><tbody id="dv-rows"></tbody></table></div></section></div></div>`,
 
   // the head figures: the device count is the snapshot's (model.totals); left alone and not checked are the status counts of the side panel
-  figs(d, { feed, model, ui }) {
+  figs(d, { feed, model, ui, he }) {
     const { fmt } = ui, { noDev, st } = d, n = model.totals(feed.state).devices;
     const fig = (cls, v, label) => `<div class="dv-fig ${cls}"><b>${v}</b><span>${label}</span></div>`;
-    return fig('', noDev ? '—' : fmt(n), noDev ? 'devices: not checked in this scan' : model.pl(n, 'device', 'devices'))
+    return fig('', noDev ? '—' : fmt(n), noDev ? (he?.() ? 'devices: not checked yet' : 'devices: not checked in this scan') : model.pl(n, 'device', 'devices'))
       + (!noDev && st.fragile ? fig('frag', fmt(st.fragile), 'left alone, not probed') : '')
       + (!noDev && st['not-checked'] ? fig('nc', fmt(st['not-checked']), 'not checked for known vulnerabilities') : '');
   },
@@ -86,14 +93,13 @@ export const view = {
   // the side panel: three filter groups, each row a label and its count (the same data-fc / data-fl / data-fs buttons as before)
   summary(d, { feed, model, ui, f, ST }) {
     const { esc, sevMark, svgIcon, fmt } = ui;
-    const { LEVEL_LABEL } = model;
-    const LV_WORD = { ...LEVEL_LABEL, none: 'Nothing found', unknown: 'No score' };
+    const LV_WORD = lvWord(model);
     const { noDev, byCls, done, lvl, noCheck, lvRows, st } = d;
     const typeHTML = byCls.length ? byCls.map((x) => `<button class="dv-row" data-fc="${x.c.id}" aria-pressed="${f.cls === x.c.id}"><span class="devico">${svgIcon(x.c.id)}</span><span class="dv-lab">${esc(x.c.label)}</span><b>${fmt(x.n)}</b></button>`).join('') : `<p class="steel">${noDev ? 'Not checked in this scan.' : 'No device found yet.'}</p>`;
 
     const lvlHTML = lvRows.map((l) => {
       const o = lvl[l], unsure = o.n - o.sure;
-      return `<button class="dv-row lv" data-fl="${l}" aria-pressed="${f.lvl === l}"><span class="dv-lab">${l === 'none' ? `<span class="sev none">${LV_WORD[l]}</span>` : sevMark(l, LV_WORD[l])}</span><b>${noCheck ? '—' : fmt(o.n)}</b>${unsure ? `<small>${unsure} not confirmed</small>` : ''}</button>`;
+      return `<button class="dv-row lv" data-fl="${l}" aria-pressed="${f.lvl === l}"><span class="dv-lab">${l === 'none' || l === 'possible' ? `<span class="sev ${l}">${LV_WORD[l]}</span>` : sevMark(l, LV_WORD[l])}</span><b>${noCheck ? '—' : fmt(o.n)}</b>${unsure ? `<small>${unsure} not confirmed</small>` : ''}</button>`;
     }).join('');
 
     const stBar = ST.map((x) => st[x.id] ? `<i class="st-${x.id}" style="flex-grow:${st[x.id]}" title="${esc(x.label)}: ${st[x.id]}"></i>` : '').join('');
@@ -112,7 +118,8 @@ export const view = {
   // the note above the table: '' hides it
   note(d, { model, ui }) {
     const { fmt } = ui, { s, ended, st } = d;
-    if (ended && (st['not-checked'] || st.checking)) return `${model.capFirst(model.uncheckedWhy(s))}. ${fmt(st['not-checked'])} device${st['not-checked'] === 1 ? ' was' : 's were'} not checked for known vulnerabilities; "none found" would be wrong for them, so they say "Not checked".`;
+    // pen 30 Nov 3b: a finished run whose lookup ran can still leave devices not checked (no version was read): the same note
+    if ((ended || (!s.phase.live && model.matchingRan(s))) && (st['not-checked'] || st.checking)) return `${model.capFirst(model.uncheckedWhy(s))}. ${fmt(st['not-checked'])} device${st['not-checked'] === 1 ? ' was' : 's were'} not checked for known vulnerabilities; "none found" would be wrong for them, so they say "Not checked".`;
     if (st.fragile) return `${fmt(st.fragile)} fragile device${st.fragile === 1 ? ' was' : 's were'} found and left alone on purpose: not probed, so no result either way.`;
     return '';
   },
@@ -126,29 +133,37 @@ export const view = {
   },
 
   // the flags: known exploited (a CISA-listed match) and left alone (fragile, never probed)
-  flags(v, st, { model, ui }) {
-    return `${model.hasKev(v) ? ui.kevTag() : ''}${st === 'fragile' ? '<span class="dv-flag frag">Left alone</span>' : ''}`;
+  flags(v, st, { model, ui }, mk) {   // mk: the row's own mark, from rows() (NEXT 259)
+    return `${model.hasKev(v) ? ui.kevTag(model.kevWord(v.vulns, mk.level)) : ''}${st === 'fragile' ? '<span class="dv-flag frag">Left alone</span>' : ''}`;
   },
 
   // item 4 (phones): under 860 px the Flags column is hidden, so the known-exploited tag sits under the name; under 560 px the
   // Address column is hidden too, so a named device shows its address there (an unnamed one is already named by it)
-  small(v, { model, ui }) {
-    const ip = ui.nameOf(v) !== v.ip ? `<span class="mono steel dv-sm-ip">${ui.esc(v.ip)}</span>` : '', kev = model.hasKev(v) ? ui.kevTag() : '';
+  small(v, { model, ui }, mk) {
+    const ip = ui.nameOf(v) !== v.ip ? `<span class="mono steel dv-sm-ip">${ui.esc(v.ip)}</span>` : '', kev = model.hasKev(v) ? ui.kevTag(model.kevWord(v.vulns, mk.level)) : '';
     return ip || kev ? `<div class="dv-sm">${ip}${kev}</div>` : '';
   },
 
-  rows(list, { feed, model, ui }) {
+  // demo walk 30 Nov item 13 (pen): a Worst cell is never blank. A checked device with no level says its legend bucket's word
+  // ("Nothing found", or the possible-only row's); one not checked says the "Was it checked?" row it is counted under
+  worstWord(r, { model, ui }) {
+    if (r.st === 'done') { const b = bucketOf(r); return `<span class="sev ${b}">${ui.esc(lvWord(model)[b])}</span>`; }   // b: 'none' or 'possible', the legend's marks
+    const row = stRows(model, { state: {} }).find((x) => x.id === r.st);
+    return row ? `<span class="muted">${ui.esc(row.label)}</span>` : '';
+  },
+
+  rows(list, { feed, model, ui, he, hw }) {
     const { esc, sevMark, svgIcon, nameOf, roleLabel } = ui;
     const nc = (mk) => (mk.sure ? '' : ' nc');
     return list.map(({ v, st, mk, cls }) => { const named = st !== 'fragile' && st !== 'done' && v.findings.some((x) => x.severity !== 'info');   // 3B note 1: a finding names it
-      return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0" role="button"><td><div class="devcell"><span class="devico">${svgIcon(cls)}</span><span class="name">${esc(nameOf(v))}</span><span class="dv-role">${esc(roleLabel(v))}</span></div>${view.small(v, { model, ui })}</td><td class="mono steel dv-addr">${esc(v.ip)}</td><td class="num hide-sm">${st !== 'fragile' && model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${
-      st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? '<span class="muted">Not checked</span>' : v.vulns.length ? view.minibar(v, { model }) : `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}</span>`
-    }</td><td>${(st === 'done' || named) && mk.level !== 'none' ? `<span class="${nc(mk).trim()}">${sevMark(mk.level)}</span>${mk.sure ? '' : '<div class="conf">not confirmed</div>'}${named ? '<div class="conf">from a finding</div>' : ''}` : ''}</td><td class="hide-sm"><div class="dv-flags">${view.flags(v, st, { model, ui })}</div></td></tr>`; }).join('')
-      || `<tr><td colspan="6" class="steel">${model.totals(feed.state).devices == null && !feed.state.phase.live ? 'Not checked in this scan.' : 'No device matches. Clear the filters or the search.'}</td></tr>`;
+      return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0" role="button"><td><div class="devcell"><span class="devico">${svgIcon(cls)}</span><span class="name">${esc(nameOf(v))}</span><span class="dv-role">${esc(roleLabel(v))}</span></div>${view.small(v, { model, ui }, mk)}</td><td class="mono steel dv-addr">${esc(v.ip)}</td><td class="num hide-sm">${st !== 'fragile' && model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${
+      st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? `<span class="muted">${esc(model.notCheckedWord(v, feed.state, hw?.()))}</span>` : v.vulns.length ? view.minibar(v, { model }) : `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}</span>`
+    }</td><td>${(st === 'done' || named) && mk.level !== 'none' ? `<span class="${nc(mk).trim()}">${sevMark(mk.level)}</span>${model.wordSure(v, mk) ? '' : '<div class="conf">not confirmed</div>'}${named ? '<div class="conf">from a finding</div>' : ''}` : view.worstWord({ v, st, mk }, { model, ui })}</td><td class="hide-sm"><div class="dv-flags">${view.flags(v, st, { model, ui }, mk)}</div></td></tr>`; }).join('')
+      || `<tr><td colspan="6" class="steel">${model.totals(feed.state).devices == null && !feed.state.phase.live ? (he?.() ? 'Not checked yet.' : 'Not checked in this scan.') : 'No device matches. Clear the filters or the search.'}</td></tr>`;
   },
 
-  sub(list, rows, { feed, model, ui }) {
-    return model.totals(feed.state).devices == null && !feed.state.phase.live ? 'Devices: not checked in this scan.' : `${ui.fmt(model.totals(feed.state).devices)} device${model.totals(feed.state).devices === 1 ? '' : 's'} found${list.length !== rows.length ? `, ${list.length} shown` : ''}. Select one to see every known vulnerability on it.`;
+  sub(list, rows, { feed, model, ui, he }) {
+    return model.totals(feed.state).devices == null && !feed.state.phase.live ? (he?.() ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : `${ui.fmt(model.totals(feed.state).devices)} device${model.totals(feed.state).devices === 1 ? '' : 's'} found${list.length !== rows.length ? `, ${list.length} shown` : ''}. Select one to see every known vulnerability on it.`;
   },
 };
 
@@ -156,13 +171,17 @@ export function mount(host, feed, ctx) {
   const { ui } = ctx;
   // SAFETY T08b: this page's model reads model.uncheckedWhy through whyNot, so a Stop out never says the scan ended (pages/unconfirmed.js)
   const model = { ...ctx.model, uncheckedWhy: (st) => whyNot(ctx, ctx.model, st) };
+  // pen 30 Nov 3b: once the lookup ran, the one reason a device here is not checked is that no version was read (model.noVersionRead);
+  // the Stop's words still come first (whyNot): the status hint and the note read this
+  const pm = { ...model, uncheckedWhy: (st) => whyNot(ctx, { ...ctx.model, uncheckedWhy: (x) => (ctx.model.matchingRan(x) ? ctx.model.noVersionWhy(x) : ctx.model.uncheckedWhy(x)) }, st) };
   const link = document.createElement('link');
   link.rel = 'stylesheet'; link.href = new URL('./devices.css', import.meta.url).href;
   document.head.appendChild(link);
 
-  const ST = stRows(model, feed);
+  const ST = stRows(pm, feed);
   const f = { cls: 'all', kev: false, lvl: '', st: '', q: '' };
-  const k = { feed, model, ui, f, ST };
+  const k = { feed, model, ui, f, ST, he: () => heldEnd(ctx) };   // F3 (pen 30 Nov): he, a hold on the end words (a Stop out, not confirmed, or the slot not read)
+  k.hw = () => words(ctx)?.why;   // NEXT 251 follow-up: a held Stop's why for the not-checked row (rows)
 
   host.innerHTML = view.page();
   const $ = (s) => host.querySelector(s);
@@ -173,7 +192,7 @@ export function mount(host, feed, ctx) {
     const d = summaryData(rows, feed, model, ST);
     $('#dv-sum').innerHTML = view.summary(d, k);
     $('#dv-figs').innerHTML = view.figs(d, k);
-    const note = $('#dv-note'), text = view.note(d, k);
+    const note = $('#dv-note'), text = view.note(d, { ...k, model: pm });   // 3b: the note says the device reason (pm)
     note.hidden = !text;
     if (text) note.textContent = text;
   }

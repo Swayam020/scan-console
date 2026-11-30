@@ -35,15 +35,17 @@ from pathlib import Path
 
 from app import livestep
 from app.manager import STAGE_LOGS, STOP_MARKER
-from app.rundata import run_dir_for
+from app.rundata import PRODUCT_RULES, run_dir_for
 from app.web_runs import RUN_FILES
 from scanengine import acktext, inventory, oui
 from scanengine.authority import FREE_RUN_MAX
 from scanengine.auditlog import audit_files
 from scanengine.engagement import EngagementError, load_engagement
 from scanengine.report import is_plain_file
+from scanengine.roles import likely_role
 from scanengine.vulnkb.match_banner import parse_cpe
 from scanengine.report_vulns import addr_key, vuln_totals, vulns_context
+from scanengine import rules as rules_mod
 from scanengine.rules import SEVERITIES
 from scanengine.run import StageState
 from scanengine.site import SiteError, load_site, sites_dir
@@ -620,17 +622,21 @@ def _lst(value) -> list:
     return value if isinstance(value, list) else []
 
 
-def _diff_event(diff: dict, devices: list[dict]) -> dict:
+def _diff_event(diff: dict, devices: list[dict], named=None) -> dict:
     """diff.json in the feed's shape: `changes[]` are `{id, opened, closed}` with `{port, proto,
     product}` entries (the engine writes `device` and bare port numbers; proto and product come from
-    the inventory when it still lists the port, else None)."""
+    the inventory when it still lists the port, else None). `named` (review fb8f15f0 MUST-B): when not
+    None, only these devices' entries name a product or service (both are -sV's): with versions
+    stopped, the devices that get their services patch (none while the Stop is held). Accepted (pen, r4 NIT 4): after a
+    confirmed Stop an unfinished or fragile device's entry also drops the port listing's -sT name (fails closed)."""
     ports = {(d["id"], p.get("port")): p for d in devices if _plain(d["id"])
              for p in d.get("ports") or [] if isinstance(p, dict) and _plain(p.get("port"))}
 
     def entry(dev, port):
         known = ports.get((dev, port)) or {}
+        product = known.get("product") or known.get("service") or None
         return {"port": port, "proto": known.get("proto"),
-                "product": known.get("product") or known.get("service") or None}
+                "product": product if named is None or dev in named else None}
 
     changes = []
     for c in diff.get("changes") if isinstance(diff.get("changes"), list) else []:
@@ -646,12 +652,60 @@ def _diff_event(diff: dict, devices: list[dict]) -> dict:
             "gone": diff.get("gone") or [], "agents": diff.get("agents"), "changes": changes}
 
 
+# review 2f6613f0 r4 MUST (pen: an allow-list, to end the leak hunt): the rule conditions a Stop in versions does NOT hold, each
+# because the data it reads is written by no step the Stop cut short: the ports listing (ports_*), the MAC maker (vendor_regex,
+# discover), the SIEM (wazuh*) and the smb, tls and ssh stages' own answers (smbv1 and smb_dc read nxc's `smb` only; tls_* the
+# TLS stage's tls_issues; ssh_fail the SSH stage's). EVERY other condition is held, including any added later (fails closed):
+# product_regex and vuln_* (-sV products and the CVE rows), name_regex (names come from versions' nbstat, rdp-ntlm-info and
+# ssl-cert: review fb8f15f0 MUST-A2) and smb_signing (with the smb stage stopped it is versions' smb2-security-mode, a default
+# script: scanengine/inventory.py smb_signing). role_in is judged by the roles it names (_held_by).
+SAFE_CONDITIONS = frozenset({"ports_all", "ports_any", "vendor_regex", "wazuh", "wazuh_status", "smbv1", "smb_dc",
+                             "tls_ids_any", "tls_severity_at_least", "ssh_fail"})
+HELD_CONDITIONS = frozenset(rules_mod.CONDITIONS) - SAFE_CONDITIONS - {"role_in"}
+
+
+def _held_by(when: dict, held_roles) -> bool:
+    """Whether a rule's conditions read held data: any condition not in SAFE_CONDITIONS (role_in aside), or a role_in that
+    names a held role."""
+    role_in = when.get("role_in")
+    names = set(role_in) if isinstance(role_in, (list, tuple)) else set()
+    return bool(set(when) - SAFE_CONDITIONS - {"role_in"}) or bool(names & set(held_roles))
+
+
+def _rules_without_products(sites_path: Path, site: str) -> tuple[frozenset, frozenset]:
+    """(rule ids, role names) that read nothing a Stop in versions holds, in the product's rules with the site's own on top, the
+    two layers analyse evaluates (review cc5b300f MUST-A). Held: a role any role rule with a held condition (HELD_CONDITIONS)
+    gives, and, followed until nothing changes, a role any role rule whose role_in names a held role gives (review fb8f15f0
+    MUST-A2: analyse gives roles first, then checks role_in); a rule with a held condition or a role_in naming a held role.
+    Fails closed: rules that will not load, or load with any error, give two empty sets, so every such finding hit and role is
+    held; a finding whose rule is not in today's rules (an edited site file) is not in the set either.
+    Accepted (pen, review 2f6613f0 r4 NITs 3, 6): a device merged by inventory._groups from versions data (NetBIOS name plus
+    certificate SHA-1) keeps its merged `ips` and devices_found count while held (no name or product shows); and hits are
+    judged by today's rules, so a rule id kept but edited from a held condition to a safe one during the hold reads as safe."""
+    own = Path(sites_path) / site / "rules.yml"
+    try:
+        rs = rules_mod.load_layers(PRODUCT_RULES, own if own.is_file() else None)
+    except Exception:
+        return frozenset(), frozenset()
+    if rs.errors:
+        return frozenset(), frozenset()
+    held_roles: set = set()
+    while True:
+        more = {r.role for r in rs.roles if _held_by(r.when, held_roles)} - held_roles
+        if not more:
+            break
+        held_roles |= more
+    return (frozenset(r.id for r in rs.rules if not _held_by(r.when, held_roles)),
+            frozenset(r.role for r in rs.roles if r.role not in held_roles) | {"unknown"})
+
+
 def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
              memo: FileMemo | None = None, lan: bool = False,
-             sites_root: Path | None = None) -> dict | None:
+             sites_root: Path | None = None, stop_held: bool = False) -> dict | None:
     """The run as the UI's recording, analyst shape. None for a bad name or a folder with no
     run.json; `status` None on a folder that has one is an `unreadable` run (a snapshot, I3).
-    `lan=True` reads neither the audit log nor the stage logs. Writes nothing."""
+    `lan=True` reads neither the audit log nor the stage logs. `stop_held` (the loopback console's
+    manager says a stop is out or failed, web_ui._stop_held) holds what a Stop in versions kept. Writes nothing."""
     run_dir = run_dir_for(Path(runs_root), site, run_id)
     if run_dir is None or not (run_dir / "run.json").is_file():
         return None
@@ -681,6 +735,39 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
                          key=lambda d: addr_key(d["id"]))
     findings = _dict_rows(fdata.get("findings") if isinstance(fdata, dict) else fdata)
 
+    # NEXT 255 [SAFETY: the Stop path]: a Stop during the per-host versions calls keeps the hosts that finished
+    # (counts.finished, stages/versions.py _stopped_with_finished); the stage stays "stopped". Their services patch is sent,
+    # and no other device's, only once the run ended stopped with the Stop confirmed (no stop-not-confirmed marker, and on
+    # loopback the manager reports no stop out or failed: `stop_held`, review ac9e0d6a S6): while a Stop is out or
+    # unconfirmed nothing more reads as checked (pen 30 Nov). A finished list that is not a list of strings (an older run, a
+    # torn record) sends nothing. The coverage words and the Stop's own words are untouched.
+    v_entry = stages.get("versions") or {}
+    v_stopped = v_entry.get("state") == "stopped"
+    v_fin = (v_entry.get("counts") or {}).get("finished") if v_stopped else None
+    v_settled = state == "stopped" and not stop_held and not stop_unconfirmed(run_dir)    # the Stop is done and confirmed
+    versions_finished = frozenset(v_fin) if (
+        v_settled and isinstance(v_fin, list) and v_fin and all(isinstance(i, str) for i in v_fin)) else frozenset()
+    # the devices that get that services patch: probed (not fragile), with ports, in the finished list
+    v_patched = frozenset(d["id"] for d in devices or [] if d.get("fragile") is not True
+                          and any(isinstance(p, dict) for p in d.get("ports") or [])
+                          and versions_finished & {d["id"], *_lst(d.get("ips"))})
+
+    # review cc5b300f MUST-A (pen: the hold covers findings): while held, a device not in v_patched (every device, while held)
+    # gets no finding hit whose rule reads a product or a CVE row, and no role a product_regex role rule gives
+    v_held = v_stopped and not v_settled
+    safe, safe_roles = _rules_without_products(sites_path, site) if v_held else (frozenset(), frozenset())
+    if v_held and findings is not None:
+        kept = []
+        for f in findings:
+            hits = [h for h in _lst(f.get("devices")) if f.get("rule") in safe
+                    or (isinstance(h, dict) and h.get("id") in v_patched)]
+            # review fb8f15f0 SHOULD-1: a hit's name is the device's first name (rules.py), which versions read: blank
+            hits = [{**h, "name": ""} if isinstance(h, dict) and "name" in h and h.get("id") not in v_patched else h
+                    for h in hits]
+            if hits:
+                kept.append({**f, "devices": hits})
+        findings = kept
+
     # the vulns step, as load_vulns / load_ruled_out / load_kb_as_of read it, off the memo
     if vdata is NOT_YET:
         rows, ruled_out, kb = UNREADABLE, None, None
@@ -691,6 +778,11 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         rows = _dict_rows(vdata.get("vulns") if isinstance(vdata, dict) else vdata)
         ruled_out = _dict_rows(body.get("ruled_out"))
         kb = body.get("knowledge_base") if isinstance(body.get("knowledge_base"), dict) else None
+        if v_stopped:
+            # review ac9e0d6a MUST-1: with versions stopped, a CVE row (or a ruled-out one) stands only for a device that gets
+            # its services patch; any other device's rows are neither sent nor counted (the hold, a window end, an older run)
+            rows, ruled_out = ([r for r in lst if r.get("device") in v_patched] if isinstance(lst, list) else lst
+                               for lst in (rows, ruled_out))
     vstage = stages.get("vulns")
     vulns_ran = vstage is None or vstage["state"] in ("done", "partial")
     totals = dict.fromkeys(TOTALS_KEYS)
@@ -733,6 +825,12 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         if totals["matches"] is None and coverage["vulns"]["word"] == CHECKED:
             coverage["vulns"] = {"word": NOT_CHECKED, "state": "unreadable",
                                  "reason": "the vulnerability results cannot be read"}
+    # NEXT 255 (pen 30 Nov, after round 1): with versions stopped, while the hold is on (run.json not yet stopped, which a
+    # window end also leaves, the marker, the manager's stopping/stop_failed) no CVE row is sent, so the vulns word follows
+    # the services word (the held one), never "checked"; once the Stop is confirmed it reads as the vulns step recorded,
+    # over the finished hosts' rows (none when none finished: the lookup ran over nothing, test_b10_noversion_node)
+    if v_stopped and not v_settled and coverage["vulns"]["word"] in (CHECKED, PARTLY):
+        coverage["vulns"] = dict(coverage["services"])
 
     # events
     def at(stage):
@@ -786,8 +884,12 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
                          **({"service": name} if fragile and (name := next(
                              (listed_names[k] for k in ((i, p.get("port"), p.get("proto")) for i in (did, *_lst(d.get("ips"))))
                               if k in listed_names), None)) else {})} for p in ports]}),
+            # pen 30 Nov (3b): a port's CPEs ride along, so the UI's "nothing to match" rule (model.noVersionRead) is the
+            # engine's own (scanengine/vulns.py _matchable: a product or a CPE). Analyst view only: LAN_PORT does not list
+            # them, so the LAN view reads a CPE-only port as unmatched (fails closed: "not checked", never "none found")
             ("services", "versions", probed and bool(ports),
-             {"ports": [{k: p.get(k) for k in ("port", "proto", "service", "product", "version")}
+             {"ports": [{**{k: p.get(k) for k in ("port", "proto", "service", "product", "version")},
+                         "cpes": [c for c in _lst(p.get("cpes")) if isinstance(c, str) and c]}
                         for p in ports], "names": d.get("names")}),
             ("smb", "smb", probed and (d.get("smb") is not None or d.get("smb_signing") is not None),
              {"smb": d.get("smb"), "smb_signing": d.get("smb_signing")}),
@@ -798,10 +900,17 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             ("ssh", "ssh", probed and bool(d.get("ssh")), {"ssh": d.get("ssh")}),
             ("agent", "wazuh", d.get("wazuh") is not None or d.get("wazuh_checked") is True,
              {"wazuh": d.get("wazuh"), "wazuh_checked": d.get("wazuh_checked")}),
+            # NEXT 270: the likely role of a device no rule named ({rule, label, why, source}, scanengine/likely_roles.py):
+            # analyst view only, LAN_PATCH does not list it, so the LAN view keeps "Not identified yet" (fails closed)
             ("role", "analyse", bool(d.get("role")),
-             {"role": d.get("role"), "role_provisional": False}))
+             {"role": d.get("role"), "role_provisional": False,
+              **({"role_likely": likely_role(d)} if likely_role(d) else {})}))
+        v_finished = did in v_patched
+        role_held = v_held and not v_finished and d.get("role") not in safe_roles
         for what, stage, present, patch in wanted:
-            if present and shown(stage):
+            if what == "role" and role_held:
+                continue                            # review cc5b300f MUST-A: a product-based role, held with the products
+            if present and (shown(stage) or (what == "services" and v_finished)):
                 events.append({"t": at(stage), "type": "update", "id": did, "what": what,
                                "port": None, "patch": patch})
     if rows:                                        # only a lookup that ran and read cleanly
@@ -815,7 +924,8 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         events.append({"t": at("analyse"), "type": "finding",
                        "finding": {**f, "severity": _severity(f.get("severity"))}})
     if isinstance(ddata, dict):
-        events.append({"t": at("analyse"), "type": "diff", "diff": _diff_event(ddata, devices or [])})
+        events.append({"t": at("analyse"), "type": "diff",
+                       "diff": _diff_event(ddata, devices or [], v_patched if v_stopped else None)})
 
     audit, logs = [], {}
     if not lan:
@@ -861,13 +971,25 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             "live_events": livestep.events(run_dir, devices, started) if state in LIVE and not lan else None,
             # SAFETY NEXT 162: the run's stop-not-confirmed marker; NEXT 187: on loopback too, which after a restart has no
             # record of that stop in its manager (memory only), so its pages hold that run by this flag as LAN's do
-            "stop_unconfirmed": stop_unconfirmed(run_dir)}
+            "stop_unconfirmed": stop_unconfirmed(run_dir),
+            # NEXT 278 (pen ruling (a)): both views' one source for the version-not-exact note (model.portVersionNote)
+            "not_exact_recorded": reads and not_exact_recorded(raw_stages)}
+
+
+def not_exact_recorded(raw_stages) -> bool:
+    """NEXT 278: whether the run's vulns step recorded counts.versions_not_exact as an int: the engine that writes the
+    version-not-exact record ran the lookup, and it never matches a not-exact port, so the note's rule alone says it (274b).
+    A run without it was looked up before the note existed. Anything else (no stage, torn counts, a bool) is False."""
+    entry = raw_stages.get("vulns") if isinstance(raw_stages, dict) else None
+    counts = entry.get("counts") if isinstance(entry, dict) else None
+    return isinstance(counts, dict) and type(counts.get("versions_not_exact")) is int
 
 
 def free_authorisation(status: dict | None, engagement: dict | None) -> dict | None:
     """SAFETY (UI polish #16, 28 Nov; UI-EFFORT-1 authorisation words): what authorised a free run (D-24a), for the
     Settings page: the one sentence the report cover and the run page print (scanengine.acktext, so the three cannot
-    word it differently) and the hours after which the guard stops a free run (authority.FREE_RUN_MAX, ONECLICK-1).
+    word it differently) and the run's free-run limit in hours: run.json `free_run_hours` (NEXT 236, recorded at start), else
+    today's authority.FREE_RUN_MAX (ONECLICK-1) with `free_run_hours_recorded` False. Display only: the guard enforces not_after.
     None for an engagement run (its approver is the engagement), and for a run whose record is missing or not a record:
     the page then reads "Not read" as before (fail closed). Not in LAN_TOP: the user and host stay off the client view."""
     if engagement is not None or not isinstance(status, dict) or status.get("engagement"):
@@ -888,8 +1010,12 @@ def free_authorisation(status: dict | None, engagement: dict | None) -> dict | N
     scan_net, ack_net = ipaddress.IPv4Network(scanned, strict=False), ipaddress.IPv4Network(acked, strict=False)
     if not scan_net.subnet_of(ack_net):
         return None
-    return {"sentence": words, "free_run_hours": int(FREE_RUN_MAX.total_seconds() // 3600), "cidr": str(scan_net),
-            "acknowledged": str(ack_net)}
+    # NEXT 236: the limit the run started under (run.json free_run_hours, schema 1.5, display only); an older run, or a value
+    # that is not a positive whole number, falls back to today's FREE_RUN_MAX and says so (free_run_hours_recorded False)
+    rec = status.get("free_run_hours")
+    recorded = isinstance(rec, int) and not isinstance(rec, bool) and rec > 0
+    return {"sentence": words, "free_run_hours": rec if recorded else int(FREE_RUN_MAX.total_seconds() // 3600),
+            "free_run_hours_recorded": recorded, "cidr": str(scan_net), "acknowledged": str(ack_net)}
 
 
 def stop_unconfirmed(run_dir: Path) -> bool:
@@ -907,7 +1033,8 @@ def stop_unconfirmed(run_dir: Path) -> bool:
 # do not name is not copied, so it is not sent; nothing is ever deleted from a deny list. Each list
 # is global-constraints.md "LAN feed shape", verbatim.
 LAN_TOP = ("id", "label", "sample", "site", "engagement", "scope", "run", "knowledge_base", "external",
-           "duration", "events", "totals", "coverage", "shape", "progress", "stop_unconfirmed")
+           "duration", "events", "totals", "coverage", "shape", "progress", "stop_unconfirmed",
+           "not_exact_recorded")
 # LAN live (LAN-LIVE-26N): the running step's estimate in plain words only. `step_name` passes only as
 # one of STAGE_CATALOG's own `plain` sentences (a value allow-list: never a stage key, tool or count),
 # `step_pct` only as a whole number 0-95 (the estimate's cap), `step_over` only as a bool
@@ -921,7 +1048,7 @@ LAN_REPORT = ("html", "pdf")                     # two booleans: does the run ha
 LAN_RUN_STEPS = "steps"
 LAN_KNOWLEDGE_BASE = ("line",)
 # P0's vuln_totals keys plus `findings`, spelt out: a key P0 adds reaches LAN only by a change here
-LAN_TOTALS = ("devices_found", "devices_matched", "matches", "cves", "kev", "not_confirmed", "by_severity",
+LAN_TOTALS = ("devices_found", "devices_matched", "matches", "cves", "kev", "likely", "by_severity",
               "possible", "possible_kev", "ruled_out", "findings")
 LAN_BY_SEVERITY = ("critical", "high", "medium", "low", "unknown")       # SEVERITY_BANDS
 LAN_COVERAGE_AREAS = ("devices", "ports", "services", "smb", "web", "tls", "ssh", "agent", "vulns",
@@ -963,7 +1090,12 @@ PLAIN_REASON = {
     "unreadable": "This step's results could not be read.",  # ... or cannot be parsed
     "recorded": "From an imported scan file, not a scan this console ran.",
     "fragile": "Not probed, on purpose: this device is marked fragile.",
+    # NEXT 277: a step the site's time budget left out (stage reason "time budget: ..."), or that would not finish before the
+    # authorised scan time ends (stage reason "authorised time ends first: ..."; the window is the hard cut, NEXT 281)
+    "time budget": "Left out to keep to this site's time budget.",
+    "authorised time ends first": "Left out: it would not finish before the authorised scan time ends.",
 }
+_BUDGET_REASONS = ("time budget", "authorised time ends first")      # scanengine.run BUDGET_REASON, WINDOW_FIRST
 # SAFETY NEXT 162: on LAN, while the loopback console marks the run's stop as not confirmed, a step's "was stopped" reads this instead
 UNCONFIRMED_REASON = "This step was still running when the stop was asked, and the scan did not confirm it stopped."
 _STAGE_REASONS = ("partial", "failed", "stopped", "skipped")
@@ -1093,6 +1225,7 @@ _LAN_PARTS = {"site": _obj(LAN_SITE), "engagement": _obj(LAN_ENGAGEMENT),
               "knowledge_base": _obj(LAN_KNOWLEDGE_BASE),
               "progress": _obj(LAN_PROGRESS, step_name=STEP_WORD, step_pct=STEP_PCT, step_over=BOOL),
               "stop_unconfirmed": BOOL,                    # NEXT 162: True or False, nothing else
+              "not_exact_recorded": BOOL,                  # NEXT 278: True or False, nothing else
               # every total is a count: an int or None, never a string, float or bool (XSS audit F2)
               "totals": _obj(LAN_TOTALS, **{**dict.fromkeys(LAN_TOTALS, INT), "by_severity": _obj(
                   LAN_BY_SEVERITY, **dict.fromkeys(LAN_BY_SEVERITY, INT))})}
@@ -1169,7 +1302,7 @@ def _copy(value, shape):
     return [_copy(v, inner) for v in value if isinstance(v, wanted)]
 
 
-def _not_checked_reason(run_state, state) -> str:
+def _not_checked_reason(run_state, state, raw=None) -> str:
     """The sentence for an area that reads not (or partly) checked. A run in a state the coverage
     table does not know (unreadable, failed, ...) gave every area its own state: that one decides.
     Otherwise the area's: a step still `running` in a run no longer live was stopped; a done step
@@ -1178,6 +1311,10 @@ def _not_checked_reason(run_state, state) -> str:
         return PLAIN_REASON[run_state if run_state in _STAGE_REASONS else "not checked"]
     if state == "running":
         return PLAIN_REASON["stopped"]
+    if state == "skipped" and isinstance(raw, str):
+        for key in _BUDGET_REASONS:                    # NEXT 277: only the reason's fixed head is read, never its figures
+            if raw.startswith(f"{key}:"):
+                return PLAIN_REASON[key]
     if state in _STAGE_REASONS or state in _FILE_REASONS:
         return PLAIN_REASON[state]
     return PLAIN_REASON["not checked"]
@@ -1198,7 +1335,7 @@ def _lan_coverage(coverage, run_state, unconfirmed: bool = False) -> dict:
         elif word == RECORDED:
             reason = PLAIN_REASON["recorded"]
         elif word in (PARTLY, NOT_CHECKED):
-            reason = _not_checked_reason(run_state, state)
+            reason = _not_checked_reason(run_state, state, entry.get("reason"))
         else:
             word, reason = NOT_CHECKED, PLAIN_REASON["not checked"]
         if unconfirmed and reason == PLAIN_REASON["stopped"]:

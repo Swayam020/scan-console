@@ -26,7 +26,7 @@ def test_history_figures_are_the_feeds_own():
     h = _code(HIST.read_text())
     assert h.count("getJSON(") == 1
     assert "snaps.set(run.id, { state: f.state, t: ctx.model.totals(f.state), mark: f.meta.stop_unconfirmed === true });" in h   # NEXT 162 b: + its LAN flag
-    assert "const checked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null;" in h
+    assert "const checked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null && !ctx.model.noneChecked(r.state);" in h
     assert "    done = runs.filter((r) => FINISHED.includes(r.state));" in h      # B1: in compute(), read again when the Stop changes
     chart = h[h.index("function chart() {"):h.index("function table() {")]
     assert "!by ? '<div class=\"hi-bar nc\" title=\"Not checked in this scan\"></div>'" in chart
@@ -154,11 +154,11 @@ def test_b1_a_failed_stop_never_reads_as_stopped():
     for const in ("const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];", "const LIVE = ['running', 'starting'];"):
         assert const in h
     ended = h[h.index("function ended(r, s) {"):h.index("function table()")]
-    assert "if (r.state === HELD) return r.hold === 'failed' ? '<b class=\"hi-end\">Stop not confirmed</b> <span class=\"hi-why\">· it may still be running</span>'" in ended
+    assert "if (r.state === HELD) return r.hold === 'failed' ? `<b class=\"hi-end\">${END_UNCONF}</b> <span class=\"hi-why\">· it may still be running</span>`" in ended   # NEXT 217
     assert "'<b class=\"hi-end\">Stopping…</b> <span class=\"hi-why\">· not confirmed yet</span>'" in ended
-    assert "held && heldFailed ? 'The stop of a scan is not confirmed: it may still be running." in h
+    assert "held && heldFailed ? `${UNCONF.replace(/^The/, 'One')} (its row says ${END_UNCONF}): it may still be running." in h   # NEXT 217: the one sentence
     assert "held && !ctx.lan ? 'A scan is stopping. It joins the chart and the compare once the stop is confirmed.'" in h   # LAN: no stopping
-    assert "for (const [k, w] of [['failed', 'stop not confirmed'], ['stopping', 'stopping'], ['checking', 'being checked']]) {" in h
+    assert "for (const [k, w] of [['failed', STEP_UNCONF], ['stopping', 'stopping'], ['checking', 'being checked']]) {" in h
     assert "const nHeld = runs.filter((r) => r.state === HELD && r.hold === k).length;" in h and "if (nHeld) parts.push(`${fmt(nHeld)} ${w}`);" in h
 
 
@@ -227,7 +227,7 @@ def test_b1_r5_history_holds_the_newest_run_until_the_first_slot_read():
     head = h[h.index("function headline() {"):h.index("function chart()")]
     assert head.index("if (!slotRead(ctx)) return esc(CHECKING);") < head.index("if (!done.length)")
     ended = h[h.index("function ended(r, s) {"):h.index("function table()")]
-    assert ended.index("r.hold === 'failed' ? '<b class=\"hi-end\">Stop not confirmed</b>") < ended.index("r.hold === 'stopping' ? '<b class=\"hi-end\">Stopping…</b>") \
+    assert ended.index("r.hold === 'failed' ? `<b class=\"hi-end\">${END_UNCONF}</b>") < ended.index("r.hold === 'stopping' ? '<b class=\"hi-end\">Stopping…</b>") \
         < ended.index(": checkingEnd();") < ended.index("const word = esc(END[r.state] || r.state);")
     # B1 r5b NIT: the checking end is the set's own words, and its "· " only with a why: never a bare dot
     chk = h[h.index("function checkingEnd() {"):h.index("function ended(r, s) {")]

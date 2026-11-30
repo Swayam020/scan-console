@@ -14,25 +14,37 @@ the ports stage's own fallback (`counts.auto_fragile_fallback`), recorded in run
 stage filter, tls's own Ctx, the guard's #10 check, inventory and the report read one of the two.
 It fails closed. If classify raises, every address with an open port is auto-fragile
 ("classification failed: <reason>") and `ports` is partial. Any other error in the hand-off (a
-widen_scope refusal included) skips every stage after `ports` but wazuh (versions, smb, web, tls,
-ssh, and any probe stage added later) with that reason, and the run is partial. A set already recorded in run.json is applied the same way before the first stage (a
-future resume), and one that cannot be applied skips the same stages."""
+widen_scope refusal included) skips every stage after `ports` (versions, smb, web, tls, ssh, and any
+probe stage added later) with that reason, and the run is partial. The guard's hand-off flag stays held
+then, so it refuses a configured SIEM's read too: wazuh is skipped as refused, saying so (HANDOFF_FAILED_SIEM; the
+pen's ruling S1 (a), 30 Nov: the SIEM is optional and such a run is partial anyway). A set already recorded in run.json is applied the same way before the first stage (a
+future resume), and one that cannot be applied skips the same stages.
+
+HYPERVISOR-CHECK-30N (step 3): the hand-off first holds the guard's flag (`Guard.hold_handoff`: no tool call until the
+widen), then classifies, then, only when the classification did not fall back, lets the guard plan the one gentle read of
+each hypervisor-only device (`Guard.hv_plan`, which judges the run folder with the ruleset it loads itself) and runs those
+reads (`_hv_reads`: at most HV_MAX_READS at once, a device's reads one after another, new reads stop at HV_BUDGET_S and
+every started one is waited for). A device leaves the set only when every one of its reads cleared it; a confirmed one
+stays, its product named in its entry. Anything that goes wrong in the read phase keeps every candidate fragile. Then the
+one widen; a read still in flight makes the guard refuse it, so the hand-off fails closed (never a hang)."""
 import json
+import os
 import threading
 import time
 from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
 
-from scanengine import analyst, autofragile, cdn, giveups, exceptions as site_exceptions, inventory, report, \
-    rules, vulns
+from scanengine import analyst, autofragile, cdn, estimate as estimates, giveups, exceptions as site_exceptions, hvread, \
+    inventory, report, rules, vulns
 from scanengine.analyse import analyse
 from scanengine.analyst_validate import AnalystError
 from scanengine.grammar import Refused
-from scanengine.guard import Stopped
+from scanengine.guard import HV_MAX_READS, Stopped
 from scanengine.estimate import estimate
 from scanengine.intensity import clamp_to_ceiling, slots_of
-from scanengine.run import PROBLEM_STATES, RunState, now_iso
+from scanengine.run import (BLOCKED_MARK, BUDGET_REASON, PROBLEM_STATES, WINDOW_FIRST, RunState, budget_skipped,
+                            now_iso, private_mkdir)
 from scanengine.site import SiteError, scope_sha256
 from scanengine.sitelock import LockHeld, acquire_print
 from scanengine.stages import StageContext, confirmed_only, usable
@@ -55,11 +67,24 @@ POST_STAGES = ("analyst", "report")     # after analyse, in this order; both nee
 # When the auto-fragile set cannot be put in place, every stage after `ports` is skipped, so no
 # deep probe can reach a host the scanner could not judge: by construction, so a probe stage added
 # to STAGE_ORDER later is skipped too. Only these send nothing to a scanned host (wazuh reads the
-# SIEM) and still run.
+# SIEM) and still run when a recorded set could not be applied; after a FAILED hand-off the guard's
+# flag stays held and refuses them too, so they are skipped with HANDOFF_FAILED_SIEM (HYPERVISOR-CHECK-30N).
 NO_PROBE_STAGES = ("wazuh",)
+HANDOFF_FAILED_SIEM = ("refused: the auto-fragile hand-off failed, so the guard still holds its hand-off flag and "
+                       "refuses every tool call for the rest of the run, the SIEM read's too")
 CLASSIFY_FAILED = "classification-failed"   # the `signature` of a host the classifier never judged
 PORTS_FALLBACK = "ports-fallback"           # ... of one the ports stage's fallback named (Z3)
 NOTE_SECTIONS = ("summary", "chains", "gaps", "rule_proposals")
+HV_BACKSTOP = "hypervisor-backstop"     # the `signature` of a cleared device the versions stage named a hypervisor (T2)
+HV_BUDGET_S = 60.0                      # no new hypervisor read starts after this (seconds from the first)
+HV_GRACE_S = 15.0                       # then each started read gets this long to end (its own wall is 10 s)
+# NEXT 277 (TIME-BUDGET-S-30N, BUDGET-NO-AI-CUT-30N): a site's time budget leaves out, at a stage's boundary and never mid-stage,
+# a probe stage whose estimate does not fit in what is left of min(budget, authorised window). Only these may be left out;
+# discover and ports are never left out but count; wazuh, vulns, analyse and the post stages (the AI notes, the report) are
+# neither left out nor counted. The budget never sets guard.stopped, never kills a stage and changes no rate or timeout.
+BUDGET_STAGES = ("versions", "smb", "web", "tls", "ssh")
+BUDGET_COUNTED = ("discover", "ports") + BUDGET_STAGES
+_monotonic = time.monotonic                 # the budget's clock: a wall-clock jump never skips or admits a stage
 POLL_S = 0.2                            # how often a post stage looks at Stop while it waits
 
 
@@ -69,6 +94,10 @@ def _attempt(stage, func) -> None:
         stage.state, stage.reason, stage.counts = result.state, result.reason, result.counts
     except Stopped as exc:
         stage.state, stage.reason = "stopped", exc.stage_reason   # a user's Stop, or a closed window
+        # NEXT 255: a stage that kept what finished before the Stop (versions' per-host calls) says so in its counts;
+        # the state stays "stopped" and its reason the Stop's
+        if isinstance(getattr(exc, "counts", None), dict):
+            stage.counts = dict(exc.counts)
     except Refused as exc:
         stage.state, stage.reason = "failed", f"guard refused: {exc}"
     except Exception as exc:  # a stage bug must not kill the run or lose run.json
@@ -196,12 +225,19 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
     registry = registry or default_registry()
     state.intensity = asdict(clamp_to_ceiling(ctx.intensity)[0])   # the first save below records it
     blocked = _apply_recorded(state, ctx)   # why the deep stages may not run, or None
+    handoff_failed = False                  # the hand-off ran and failed: the guard's flag is still held
+    budget_s = getattr(ctx, "time_budget_s", None)
+    used = 0.0                              # the counted stages' own monotonic durations (BUDGET_COUNTED)
     for name in STAGE_ORDER:
         stage = state.stages.get(name)
         if stage is None:
             continue
         if ctx.guard.stopped:
             stage.state, stage.reason = "stopped", "run stopped before this stage"
+            state.save(ctx.run_dir)
+            continue
+        if handoff_failed and name in NO_PROBE_STAGES and ctx.siem is not None:   # review 45a27305 SHOULD-1
+            stage.state, stage.reason = "skipped", HANDOFF_FAILED_SIEM
             state.save(ctx.run_dir)
             continue
         if blocked is not None and _blocks(name):
@@ -213,7 +249,6 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             stage.state, stage.reason = "skipped", f"needs {dep}"
             state.save(ctx.run_dir)
             continue
-        stage.state, stage.started = "running", now_iso()
         # Z0: the estimate goes in at start, from the upstream counts, and is merged back into every
         # replacement of stage.counts below (a stage's own report, its result, a stop or a failure)
         basis = None
@@ -228,6 +263,22 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             extra["estimate_basis"] = basis
             if cin.get("extra_error"):
                 extra["estimate_extra_error"] = cin["extra_error"]
+        if budget_s is not None and name in BUDGET_STAGES:
+            # NEXT 277: after the Stop check, the auto-fragile block and DEPENDS, so it never overrides them
+            skip = _over_budget(est, budget_s, used, ctx.guard)
+            if skip is not None:
+                stage.state, stage.reason = "skipped", skip
+                state.save(ctx.run_dir)
+                if name == "versions" and state.hypervisor is not None:
+                    # final a28277d5 MUST-1: a clear needs versions to back it; with versions left out for time the backstop
+                    # still runs (it reads a skipped versions as unbacked and widens every cleared device back to fragile)
+                    # before smb, web, tls and ssh; the first block reason stands, as after a versions that ran
+                    back = _backstop(state, ctx, stage)
+                    blocked = blocked if blocked is not None else back
+                continue
+            if est is None:                 # pen ruling (b): an unknown is no evidence of an overrun; it runs
+                extra["time_budget"] = "not judged"
+        stage.state, stage.started = "running", now_iso()
         stage.counts = dict(extra)
         state.save(ctx.run_dir)
 
@@ -236,7 +287,10 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             _state.save(_dir)
 
         ctx.report_counts = report_counts
+        t0 = _monotonic()
         _attempt(stage, lambda: registry[name](ctx))
+        if name in BUDGET_COUNTED:
+            used += max(0.0, _monotonic() - t0)
         stage.finished = now_iso()
         stage.counts = dict(stage.counts or {}) | extra
         if name == "ports" and (stage.counts or {}).get("scanner") == "naabu+nmap":
@@ -251,8 +305,13 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
         if (actual := _seconds(stage)) is not None:
             stage.counts["actual_s"] = actual
         state.save(ctx.run_dir)
+        if name == "versions" and state.hypervisor is not None:
+            back = _backstop(state, ctx, stage)        # HYPERVISOR-CHECK-30N T2, before smb, web, tls and ssh
+            blocked = blocked if blocked is not None else back
         if name == "ports" and stage.state in ("done", "partial"):
-            handed = _hand_off(state, ctx, oui_table, stage)
+            # review b077071e N2: no hypervisor read when the deep stages are skipped anyway
+            handed = _hand_off(state, ctx, oui_table, stage, read=blocked is None)
+            handoff_failed = handed is not None
             blocked = blocked if blocked is not None else handed   # the first reason stands
 
     if "vulns" in state.stages:
@@ -275,10 +334,35 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
         if name in state.stages:
             _post_stage(state, ctx, name)
     state.state = "stopped" if ctx.guard.stopped else (
-        "partial" if failed_scan_stages(state) or blocked is not None else "done")
+        "partial" if failed_scan_stages(state) or budget_skipped(state) or blocked is not None else "done")
     state.finished = now_iso()
     state.save(ctx.run_dir)
     return state
+
+
+def _over_budget(est, budget_s: int, used: float, guard) -> str | None:
+    """NEXT 277: the skip reason when a stage estimated at `est` s would not finish inside what is left of the budget or of the
+    authorised window (guard.window_left), whichever ends first; None when it fits or its time is not known. A window end nearer
+    than the budget's, or at the same time, names itself (NEXT 281 change request): the window is the hard cut."""
+    if est is None:
+        return None
+    left = budget_s - used
+    try:
+        window = guard.window_left() if callable(getattr(guard, "window_left", None)) else None
+    except Exception:
+        window = None
+    if window is not None and window <= left:
+        if est <= window:
+            return None
+        return f"{WINDOW_FIRST}: about {_dur(est)} needed, {_dur(window)} left"
+    if est <= left:
+        return None
+    return f"{BUDGET_REASON}: about {_dur(est)} needed, {_dur(left)} left of {_dur(budget_s)}"
+
+
+def _dur(seconds) -> str:
+    from scanengine.estimate import duration_text
+    return duration_text(max(0, round(seconds)))
 
 
 def _blocks(name: str) -> bool:
@@ -305,19 +389,28 @@ def _apply_recorded(state: RunState, ctx: StageContext) -> str | None:
     try:
         _widen(ctx, state.auto_fragile)
     except Exception as exc:                # fail closed: no deep stage without the recorded set
-        return (f"recorded auto-fragile set could not be applied ({type(exc).__name__}: {exc}): "
-                "not run, so no deep probe can reach a host the scanner judged fragile")
+        return (f"recorded auto-fragile set could not be applied ({type(exc).__name__}: {exc})"
+                f"{BLOCKED_MARK} the scanner judged fragile")
     return None
 
 
 def _classified(ctx: StageContext, oui_table: dict) -> tuple[dict, str | None]:
-    """(the classifier's {ip: {signature, why}}, None), or, when loading the ruleset (as
+    """_classified_with without the ruleset."""
+    found, why, _ = _classified_with(ctx, oui_table)
+    return found, why
+
+
+def _classified_with(ctx: StageContext, oui_table: dict) -> tuple[dict, str | None, object]:
+    """(..., the ruleset classify judged with, or None when it fell back: NEXT 168 R4 Q4 records it). Otherwise:
+    (the classifier's {ip: {signature, why}}, None), or, when loading the ruleset (as
     autofragile.extra_ports_or_why loads it) or classifying raises, (every address with an open
     port in ports.json, unconfirmed ports included, as CLASSIFY_FAILED, the reason). A ports.json
     that cannot be read then raises: the hand-off fails closed on it."""
     try:
         ruleset = rules.load_layers(Path(ctx.config_dir) / "rules.yml", ctx.site_rules)
-        return autofragile.classify(ctx.run_dir, oui_table, ctx.scope, ruleset), None
+        # FIX 1 MUST-1 (+ round 2 (c)): no port the extra calls send takes a mark away, signature ports included
+        only = autofragile.extra_ports(ctx.profile, ctx.ports_extra, ruleset, usable(ctx, "naabu") is not None)
+        return autofragile.classify(ctx.run_dir, oui_table, ctx.scope, ruleset, extra_only=only), None, ruleset
     except Exception as exc:
         why = f"classification failed: {type(exc).__name__}: {exc}"
     # the whole table, not confirmed_only: a host whose only open port is unconfirmed is still a
@@ -325,38 +418,361 @@ def _classified(ctx: StageContext, oui_table: dict) -> tuple[dict, str | None]:
     table = json.loads((ctx.run_dir / "ports.json").read_text())
     if not isinstance(table, dict):
         raise ValueError(f"ports.json is not a mapping of addresses ({why})")
-    return {ip: {"signature": CLASSIFY_FAILED, "why": why} for ip, ps in table.items() if ps}, why
+    return {ip: {"signature": CLASSIFY_FAILED, "why": why} for ip, ps in table.items() if ps}, why, None
 
 
-def _hand_off(state: RunState, ctx: StageContext, oui_table: dict, stage) -> str | None:
+HV_OFF = "the hypervisor check is off for this site (site.yml hypervisor_read)"
+
+
+def _hv_kinds(entry) -> list:
+    """The read kinds a classify entry's hypervisor signatures name (the check-off record's `kinds`)."""
+    return sorted({hvread.HYPERVISOR_SIGNATURES[s] for s in autofragile.recorded_signatures(entry)
+                   if s in hvread.HYPERVISOR_SIGNATURES})
+
+
+def _hand_off(state: RunState, ctx: StageContext, oui_table: dict, stage, read: bool = True) -> str | None:
     """The auto-fragile hand-off after `ports` (module doc): None when the widened scope is in
     place, else why the deep stages may not run (and `ports` is partial). Records the set in
     run.json and `auto_fragile_count` / `auto_fragile_s` (classification seconds) in ports' counts."""
     started = time.monotonic()
     blocked = None
     stage.counts = dict(stage.counts or {})      # written below on every path, the failure's too
+    hv = {"hv_devices": 0, "hv_cleared": 0, "hv_confirmed": 0, "hv_reads_s": 0}
     try:
-        found, why = _classified(ctx, oui_table)
+        ctx.guard.hold_handoff()                 # HYPERVISOR-CHECK-30N: no tool call from here until the widen
+        found, why, ruleset = _classified_with(ctx, oui_table)
+        if ruleset is not None and state.hypervisor_signatures is None:
+            # NEXT 168 R4 Q4: once, from the ruleset classify just judged with, the read on or off; a later try keeps it,
+            # a malformed record too (NEXT 283: it reads as not recorded, never rewritten from today's rules)
+            state.hypervisor_signatures = hvread.signature_record(ruleset)
         if why is not None:
             _partial(stage, f"{why}: {len(found)} address(es) with an open port are treated as "
                             "fragile")
+        classified = dict(found) if why is None else {}    # what the classifier itself said, before the fallbacks
+        fallback = set()
         for item in stage.counts.get("auto_fragile_fallback") or []:
             found.setdefault(item["ip"], {"signature": PORTS_FALLBACK, "why": item["reason"]})
+            fallback.add(item["ip"])
+        recorded = set(state.auto_fragile or {})
         merged = dict(state.auto_fragile or {})            # a recorded set only grows
         for ip, entry in found.items():
             merged.setdefault(ip, entry)
+        # the only addresses a read may clear: a classify hit whose every signature is a hypervisor one, never one the
+        # ports stage fell back on, never a recorded one (the pen's step 3 MUST); none at all when classify fell back
+        readable = {ip for ip, entry in classified.items()
+                    if ip not in fallback and ip not in recorded and merged.get(ip) is entry
+                    and (sigs := autofragile.recorded_signatures(entry))
+                    and all(s in hvread.HYPERVISOR_SIGNATURES for s in sigs)}
+        # round 4 A2 (UNKNOWN-ENV-30N): SLP alone also fits printers: such a device stays fragile and is never read
+        slp = {ip for ip in readable if hvread.slp_only(autofragile.recorded_signatures(merged[ip]))}
+        readable -= slp
+        if isinstance(state.hypervisor, dict):              # review a3934e5d N1 + 67338497 NIT-1: on every path, a
+            for ip, r in list(state.hypervisor.items()):    # clear recorded by an earlier try is not one now
+                if isinstance(r, dict) and r.get("verdict") == "cleared":
+                    state.hypervisor[ip] = {**r, "verdict": "kept", "why": "read-once-rerun"}
+        if readable and not read:          # review 45a27305 NIT-2: say why there was no read
+            hv["hv_skipped"] = "the deep stages were already blocked"
+        elif readable and getattr(ctx.guard, "hv_on", False) is not True:   # review 7d987276 M1: off unless turned on
+            hv["hv_skipped"] = HV_OFF
+            read = False
+            if state.hypervisor is None or isinstance(state.hypervisor, dict):   # every candidate kept, never read;
+                held = state.hypervisor or {}  # round 5 NIT-3: a later try's new ones too (an slp-only try records)
+                state.hypervisor = held | {ip: {"verdict": "kept", "kinds": _hv_kinds(merged[ip]), "why": "check-off",
+                                                "device": [ip]} for ip in sorted(readable) if ip not in held}
+        elif readable and state.hypervisor is not None:     # T1: one try only, whatever the record says
+            hv["hv_skipped"] = "read once already (run.json hypervisor)"
+            read = False
+        elif readable and "versions" not in state.stages:   # T2: nothing would back a clear up
+            hv["hv_skipped"] = "no versions stage in this run to back a clear up"
+            read = False
+        if readable and read:
+            hv_started = time.monotonic()
+            try:
+                hv |= _hv_reads(state, ctx, readable, set(merged) - readable, merged, stage)
+            finally:
+                hv["hv_reads_s"] = round(time.monotonic() - hv_started, 3)
+        if slp and (state.hypervisor is None or isinstance(state.hypervisor, dict)):
+            held = state.hypervisor or {}
+            state.hypervisor = held | {ip: {"verdict": "kept", "kinds": _hv_kinds(merged[ip]), "why": "slp-only",
+                                            "device": [ip]} for ip in sorted(slp) if ip not in held}
         state.auto_fragile = merged
         stage.counts["auto_fragile_count"] = len(merged)
+        if readable and read:
+            state.save(ctx.run_dir)        # T1: the hypervisor verdicts are on disk before the widen
         _widen(ctx, merged)
     except Exception as exc:                # fail closed: nothing deep runs on an unjudged scope
         reason = f"auto-fragile hand-off failed ({type(exc).__name__}: {exc})"
         _partial(stage, f"{reason}; no probe stage after ports runs (versions, SMB, web, TLS, "
                         "SSH)")
-        blocked = (f"{reason}: not run, so no deep probe can reach a host the scanner could not "
-                   "judge")
-    stage.counts["auto_fragile_s"] = round(time.monotonic() - started, 3)
+        blocked = f"{reason}{BLOCKED_MARK} the scanner could not judge"
+    stage.counts |= hv
+    stage.counts["auto_fragile_s"] = round(max(0.0, time.monotonic() - started - hv["hv_reads_s"]), 3)
     state.save(ctx.run_dir)
     return blocked
+
+
+def _hv_reads(state: RunState, ctx: StageContext, readable: set, exclude: set, merged: dict, stage) -> dict:
+    """The hypervisor reads of the hand-off (module doc): drops each cleared device's addresses from `merged`, names the
+    product on each confirmed one's entries, records run.json `hypervisor` ("reading" for every candidate before the
+    first read, the verdicts after), and returns the counts. Never raises: any failure keeps every candidate fragile
+    (`hv_error`, each recorded kept). A device is read only when every address of it is in `readable`."""
+    counts = {"hv_devices": 0, "hv_cleared": 0, "hv_confirmed": 0}
+    results: dict = {}
+    threads = []
+    devices = []
+    left_out: dict = {}
+    done: dict = {}                         # device ips -> [(ip, port, kind, answer, verdict)]: the results files
+    try:
+        devices = [d for d in ctx.guard.hv_plan(exclude=frozenset(exclude)) if d.ips and set(d.ips) <= readable]
+        counts["hv_devices"] = len(devices)
+        kinds = {d.ips: sorted({k for _, _, k in d.reads} or {hvread.HYPERVISOR_SIGNATURES[s] for s in d.signatures})
+                 for d in devices}
+        # review a3934e5d N2: a readable candidate the guard's plan left out is recorded too (kept, never read)
+        unplanned = sorted(readable - {ip for d in devices for ip in d.ips})
+        left_out = {ip: {"verdict": "kept", "kinds": [], "why": "not-planned", "device": [ip]} for ip in unplanned}
+        if not devices:
+            state.hypervisor = left_out
+            return counts
+        # T1: every candidate is "reading" in run.json before the first read, and T3 the phase's bound beside it; each
+        # address names its device (review a3934e5d M1: the backstop judges a device whole)
+        state.hypervisor = {ip: {"verdict": "reading", "kinds": kinds[d.ips], "device": list(d.ips)}
+                            for d in devices for ip in d.ips} | left_out
+        counts["hv_estimate_s"] = estimates.hv_reads(len(devices), max(len(d.reads) for d in devices), HV_MAX_READS,
+                                                     HV_BUDGET_S + HV_GRACE_S)
+        stage.counts = dict(stage.counts or {}) | {"hv_estimate_s": counts["hv_estimate_s"]}
+        state.save(ctx.run_dir)
+        queue = list(devices)
+        lock = threading.Lock()
+        deadline = time.monotonic() + HV_BUDGET_S
+
+        def worker():
+            while True:
+                with lock:
+                    if not queue or ctx.guard.stopped or time.monotonic() >= deadline:
+                        return
+                    device = queue.pop(0)
+                    got = results.setdefault(device.ips, [])
+                    log = done.setdefault(device.ips, [])
+                for ip, port, kind in device.reads:     # one after another: never two reads on one device
+                    if ctx.guard.stopped or time.monotonic() >= deadline:
+                        got.append(None)
+                        break
+                    try:
+                        answer, verdict = ctx.guard.hvread(ip, port, kind)
+                        got.append(verdict)
+                        log.append((ip, port, kind, answer, verdict))
+                    except Exception:                   # a refusal, a Stop, a bug: no verdict, the device is kept
+                        got.append(None)
+                        break
+                    if got[-1].verdict != "cleared":    # confirmed or kept: the device stays, the rest need no read
+                        break
+
+        threads = [threading.Thread(target=worker, name="hvread", daemon=True)
+                   for _ in range(min(HV_MAX_READS, len(devices)))]
+        for t in threads:
+            t.start()
+        end = deadline + HV_GRACE_S          # review b077071e N1: one end for all the joins
+        for t in threads:
+            t.join(max(0.0, end - time.monotonic()))
+        if any(t.is_alive() for t in threads):
+            raise TimeoutError("a hypervisor read did not end in time")
+        verdicts, unread_of = {}, {}
+        for device in devices:
+            got = list(results.get(device.ips, []))
+            if not got or None in got:
+                verdicts[device.ips] = ("kept", None, "no-verdict" if not got else "read-failed")
+                continue
+            confirmed = next((v for v in got if v.verdict == "confirmed"), None)
+            if confirmed is not None:
+                verdicts[device.ips] = ("confirmed", confirmed.product, confirmed.why)
+            else:
+                combined = hvread.combine(got)
+                why = next((v.why for v in got if v.verdict != "cleared"), got[-1].why)
+                if combined == "cleared" and set(device.ips) - {ip for ip, _, _ in device.reads}:
+                    # review 7d987276 N4 (+ 72b4ecd2 NIT-3: only in place of a clear): an address no read went to (no
+                    # read port) cannot be cleared on its sibling's read
+                    combined, why = "kept", "unread-address"
+                elif combined == "cleared" and (unread := hvread.unread_kinds(device.signatures, device.reads)):
+                    # round 5b/5c (security review of ce233025, the pen): a clear stands only when every kind the
+                    # device's signatures name was read; a kind never read was never ruled out
+                    combined, why = "kept", ("slp-kind" if unread <= hvread.dropped_kinds(device.signatures)
+                                             else "kind-unread")
+                    unread_of[device.ips] = sorted(unread)      # round 5d: named in its words
+                verdicts[device.ips] = (combined, None, why)
+        updated = dict(merged)              # only once every verdict is in, and all at once, is the set changed
+        record = dict(left_out)
+        for ips, (verdict, product, why) in verdicts.items():
+            for ip in ips:
+                # review 7d987276 M2 + 72b4ecd2 NIT-2: the exact number of requests sent to this address: a read whose
+                # request was written (hvwire writes 1); a refused, timed-out or failed connect sent none
+                record[ip] = {"verdict": verdict, "kinds": kinds[ips], "why": str(why), "device": list(ips),
+                              **({"unread_kinds": unread_of[ips]} if ips in unread_of else {}),
+                              "requests": sum(1 for rip, _, _, a, _ in done.get(ips, [])
+                                              if rip == ip and type(getattr(a, "writes", 0)) is int
+                                              and getattr(a, "writes", 0) > 0)}
+                if verdict == "confirmed":
+                    record[ip]["product"] = dict(product) if isinstance(product, dict) else product
+            if verdict == "cleared":
+                counts["hv_cleared"] += 1
+                for ip in ips:
+                    del updated[ip]
+            elif verdict == "confirmed":
+                counts["hv_confirmed"] += 1
+                if not isinstance(product, dict):
+                    raise TypeError("a confirmed verdict's product is not a mapping")
+                for ip in ips:
+                    updated[ip] = {**updated[ip], "product": dict(product)}
+        _hv_results(ctx.run_dir, devices, verdicts, done)     # a write that fails: fail closed, below
+        merged.clear()
+        merged.update(updated)
+        state.hypervisor = record           # saved before the widen (_hand_off)
+    except Exception as exc:                # fail closed: nothing cleared, every candidate fragile
+        counts |= {"hv_cleared": 0, "hv_confirmed": 0, "hv_error": f"{type(exc).__name__}: {exc}"}
+        try:
+            state.hypervisor = {ip: {"verdict": "kept", "kinds": sorted({k for _, _, k in d.reads}), "why": "read-phase-failed",
+                                     "device": list(d.ips)} for d in devices for ip in d.ips} | left_out or state.hypervisor
+        except Exception:
+            pass
+    return counts
+
+
+def _hv_cap(value):
+    """A string kept in a results file, cut to hvread.EVIDENCE_CAP (review caa86a41 N3); other values as they are."""
+    return value[:hvread.EVIDENCE_CAP] if isinstance(value, str) else value
+
+
+def _hv_answer(answer) -> dict:
+    """What a results file keeps of the wire answer: never its body (plan v4 §4); strings capped."""
+    def header(name):
+        return next((str(v) for k, v in getattr(answer, "headers", ()) or () if str(k).lower() == name), None)
+    return {"error": getattr(answer, "error", None), "status": getattr(answer, "status", None),
+            "reason": _hv_cap(str(getattr(answer, "reason", "") or "")), "server": _hv_cap(header("server")),
+            "content_type": _hv_cap(header("content-type")), "bytes_read": getattr(answer, "bytes_read", 0)}
+
+
+def _hv_write(path: Path, body: dict) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(body, indent=1))
+    os.replace(tmp, path)
+
+
+def _hv_results(run_dir: Path, devices, verdicts: dict, done: dict) -> None:
+    """HYPERVISOR-CHECK-30N (plan v4 §4): hypervisor/<ip>.json for every address of every planned device: the device's
+    verdict and each read made on that address (port, kind, verdict, why, evidence, product, the answer's status line
+    and headers, never its body; strings capped). The folder is owner-only (run.private_mkdir).
+    EVIDENCE ONLY (review caa86a41 S1): run.json `hypervisor` decides every verdict; a reader (report, console) takes
+    the verdict from there and these files only for the evidence. Raises on any failure, after removing the folder so
+    no file can say "cleared" for a device the caller then keeps; an address that is not a canonical IPv4 literal is
+    refused before any file is named (N4)."""
+    import ipaddress
+    import shutil
+    for device in devices:
+        for ip in device.ips:
+            if not isinstance(ip, str) or str(ipaddress.IPv4Address(ip)) != ip:
+                raise ValueError(f"not an IPv4 literal: {ip!r}")
+    folder = run_dir / "hypervisor"
+    try:
+        private_mkdir(folder, exist_ok=True)
+        for device in devices:
+            device_verdict = verdicts[device.ips][0]
+            for ip in device.ips:
+                reads = [{"port": port, "kind": kind, "verdict": v.verdict, "why": str(v.why),
+                          "evidence": {k: _hv_cap(x) for k, x in dict(v.evidence or {}).items()},
+                          "product": {k: _hv_cap(x) for k, x in dict(v.product or {}).items()},
+                          "answer": _hv_answer(a)}
+                         for rip, port, kind, a, v in done.get(device.ips, []) if rip == ip]
+                _hv_write(folder / f"{ip}.json", {"ip": ip, "device": list(device.ips),
+                                                  "device_verdict": device_verdict, "reads": reads})
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+
+
+def _backstop(state: RunState, ctx: StageContext, stage) -> str | None:
+    """HYPERVISOR-CHECK-30N T2 (plan v4 §10 §1): right after `versions`, a device the hand-off cleared stays clear only when
+    versions.json holds a record for every one of its addresses, none names a hypervisor marker (hvread.MARKERS,
+    anywhere in the record, script names included), and each has an entry for a port the device was read on (review
+    a3934e5d S1; an address without that port keeps the device fragile);
+    else EVERY address of the device is widened fragile again (HV_BACKSTOP, review a3934e5d M1) before smb, web, tls and
+    ssh. A cleared address whose device list cannot be read, or does not agree with its members' lists, or that another
+    record's device claims, widens every cleared address. None when that is in place, else why the later probe stages
+    may not run (any failure: fail closed)."""
+    try:
+        record = state.hypervisor
+        if not isinstance(record, dict):
+            raise TypeError("run.json hypervisor is not a mapping")
+        cleared = sorted(ip for ip, r in record.items() if isinstance(r, dict) and r.get("verdict") == "cleared")
+        if not cleared:
+            return None
+        # review e69b9c7b NIT-B: a record that is not cleared yet names a cleared address in its device: lists disagree
+        claimed = any(isinstance(r, dict) and r.get("verdict") != "cleared" and isinstance(r.get("device"), list)
+                      and set(r["device"]) & set(cleared) for r in record.values())
+        try:
+            table = json.loads((ctx.run_dir / "versions.json").read_text()) \
+                if stage.state in ("done", "partial") else None
+        except Exception:
+            table = None
+        if not isinstance(table, dict):
+            table = {}
+        def markers(ip):                    # round 5 S2: envoy too for a device read as VMware
+            r = record.get(ip)
+            return hvread.markers_for(r.get("kinds") if isinstance(r, dict) and isinstance(r.get("kinds"), list) else ())
+
+        def named_or_unbacked(ip):
+            got = table.get(ip)
+            return not isinstance(got, dict) or any(m in json.dumps(got).lower() for m in markers(ip))
+
+        def holds_port(ip, ports):
+            entries = (table.get(ip) or {}).get("ports")
+            return isinstance(entries, list) and any(isinstance(e, dict) and e.get("port") in ports for e in entries)
+
+        devices = []
+        for ip in cleared:
+            r = record[ip]
+            device, kinds = r.get("device"), r.get("kinds")
+            if (claimed or not isinstance(device, list) or ip not in device or not all(isinstance(x, str) for x in device)
+                    or any(not isinstance(record.get(x), dict) or record[x].get("verdict") != "cleared" for x in device)
+                    # review 67338497 S-1: every member must name this same device, else the lists do not agree
+                    or any(not isinstance(record[x].get("device"), list) or set(record[x]["device"]) != set(device)
+                           for x in device)
+                    or not isinstance(kinds, list) or not kinds or any(k not in hvread.KIND_PORT for k in kinds)):
+                devices = [[x] for x in cleared]           # a record that cannot say its device: every clear is late
+                late_all = True
+                break
+            if sorted(device) not in [sorted(d) for d in devices]:
+                devices.append(device)
+        else:
+            late_all = False
+        def named(ip):
+            got = table.get(ip)
+            return isinstance(got, dict) and any(m in json.dumps(got).lower() for m in markers(ip))
+
+        late, whys = [], {}
+        for device in devices:
+            ports = {hvread.KIND_PORT[k] for x in device for k in (record[x].get("kinds") or []) if k in hvread.KIND_PORT}
+            if late_all or any(named_or_unbacked(x) for x in device) or not all(holds_port(x, ports) for x in device):
+                late.extend(device)
+                # review 7d987276 M3: "the version scan looked like a hypervisor" only when a marker was really found
+                why = "backstop-marker" if any(named(x) for x in device) else "backstop-unbacked"
+                whys.update({x: why for x in device})
+        late = sorted(set(late))
+        stage.counts = dict(stage.counts or {}) | {"hv_backstop": len(late)}
+        if late:
+            merged = dict(state.auto_fragile or {})
+            for ip in late:
+                why = "its device's -sV records do not back the clear"
+                merged[ip] = {"signature": HV_BACKSTOP, "why": f"versions backstop: {why}"}
+                record[ip] = {**record[ip], "verdict": "kept", "why": whys[ip]}
+            state.auto_fragile = merged
+            state.save(ctx.run_dir)
+            _widen(ctx, merged)
+        state.save(ctx.run_dir)
+        return None
+    except Exception as exc:
+        state.save(ctx.run_dir)
+        # merge of NEXT 277 onto hv5e: the reason carries BLOCKED_MARK, so diff._comparable refuses this run as a baseline
+        # (a run partial on this block alone is the hand-off block's shape)
+        return f"hypervisor backstop failed ({type(exc).__name__}: {exc}){BLOCKED_MARK} the hypervisor read cleared"
 
 
 def _partial(stage, reason: str) -> None:

@@ -128,6 +128,9 @@ def findings_page(request: Request, site: str, run_id: str, severity: str = ""):
     — beside the site's exception files that would not read, which are not this run's fault."""
     c = console(request)
     rd = _run(c, site, run_id)
+    from app.web_hosts import _versions_held, held_page
+    if _versions_held(c, site, run_id, rd):         # NEXT 255 r4 SHOULD-2: the notice in place of the cards
+        return held_page(c, request, site, run_id, rd, "Findings")
     today = date.today()                    # an exception lapses on a date, not on a count
     cards = _cards(rd, today)
     kpis = rundata.kpis(rd)
@@ -137,4 +140,5 @@ def findings_page(request: Request, site: str, run_id: str, severity: str = ""):
         "total": len(cards), "severities": SEVERITIES, "severity": severity,
         "filtered": bool(severity),
         "kpis": kpis["findings_by_severity"], "accepted_count": kpis["accepted"],
-        "rule_errors": rd.rule_errors, "exception_problems": rd.exception_problems})
+        "rule_errors": rd.rule_errors, "exception_problems": rd.exception_problems,
+        "likely_role_errors": rd.likely_role_errors})

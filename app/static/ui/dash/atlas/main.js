@@ -7,6 +7,8 @@
 import { createScene } from './scene.js';
 import { mountKey } from './key.js';
 import { CHECKING } from '../../pages/unconfirmed.js';
+import { UNCONF, END_UNCONF, STEP_UNCONF } from '../../pages/unconfirmed.js';   // NEXT 217: the one stop word (the line above is pinned)
+import { WHY_UNCONF, WHY_STOPPING, CHECKING_WHY } from '../../pages/unconfirmed.js';   // NEXT 251 follow-up: a held Stop's why for the scene
 import { inetWord } from '../../pages/inetcard.js';
 import { POV_HTML, wirePov } from './pov.js';
 const STEP_SHORT = { discover: 'Find devices', ports: 'Open ports', versions: 'Services', smb: 'File sharing', web: 'Web pages', tls: 'Encryption',
@@ -54,6 +56,12 @@ export function mount(el, feed, ctx) {
   const keyRoom = () => { const k = markKey.el; if (!k.open) return; const room = Math.floor(k.getBoundingClientRect().bottom - root.getBoundingClientRect().top - 12);
     const v = `${Math.max(160, room)}px`; if (k.style.getPropertyValue('--mk-room') !== v) k.style.setProperty('--mk-room', v); };
   markKey.el.addEventListener('toggle', keyRoom); window.addEventListener('resize', keyRoom);
+  // NEXT 214 (ui-2 final3 review SHOULD 2): the view toolbar and the zoom note sit over the twin and the step strip by their measured
+  // heights (as the map's --mp-foot), not fixed offsets that a taller strip or twin would run under; unset (0 or hidden): the CSS default
+  const hudRoom = () => { for (const [k, e] of [['--at-twin-h', root.querySelector('.at-twin')], ['--at-steps-h', hud.steps]]) {
+    const h = e && !e.hidden ? e.offsetHeight : 0, v = h ? `${h}px` : ''; if (root.style.getPropertyValue(k) !== v) { if (v) root.style.setProperty(k, v); else root.style.removeProperty(k); } } };
+  const hudRO = typeof ResizeObserver === 'function' ? new ResizeObserver(hudRoom) : null;
+  for (const e of [root.querySelector('.at-twin'), hud.steps]) hudRO?.observe(e, { box: 'border-box' }); hudRoom();   // its padding too
   const gateText = root.querySelector('.at-big');           // the share (live) or the device count (ended): the one big word
   const set = (node, html) => { if (node.dataset.h !== html) { node.innerHTML = html; node.dataset.h = html; } };
   const fmt = (n) => Number(n).toLocaleString('en-IN');
@@ -65,7 +73,7 @@ export function mount(el, feed, ctx) {
     const room = gateText.clientWidth || 316;
     const wcls = (Object.keys(BIG).find((c) => measure(word, c) <= room) || 'at-big sm') + (ended ? ' ended' : '');
     if (gateText.className !== wcls) gateText.className = wcls;
-    if (gateText.textContent !== word) gateText.textContent = word;
+    if (gateText.textContent !== word) { gateText.textContent = word; delete gateText.dataset.h; }   // item 9: the dash's html cache (set) is stale now
   }
 
   // ---------- the words: the empty line, the step card, the step strip ----------
@@ -74,7 +82,7 @@ export function mount(el, feed, ctx) {
     empty.hidden = sc.recs().size > 0;
     pov.hidden = !sc.recs().size;                          // UI polish item 3: the view controls once there is something to look at
     const halting = Boolean(ctx.stopFailed?.() || ctx.stopping?.());   // SAFETY T07: no "looking" line while the Stop says it is stopping or not confirmed
-    if (!sc.recs().size) set(empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? 'Not checked in this scan' : halting || checkingSlot() ? 'None found yet in this scan.' : 'None found'}</p>`);   // MUST-2: a stop out is no end
+    if (!sc.recs().size) set(empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? (halting || checkingSlot() ? 'Not checked yet' : 'Not checked in this scan') : halting || checkingSlot() ? 'None found yet in this scan.' : 'None found'}</p>`);   // MUST-2: a stop out is no end
   }
   // NEXT 162: true while the frame's slot has not answered its first read (fails closed only where the frame passes slotRead)
   const checkingSlot = () => typeof ctx.slotRead === 'function' && !ctx.slotRead();
@@ -116,14 +124,19 @@ export function mount(el, feed, ctx) {
     // card says "Checking…" (r6's CHECKING, as the bar), never Finished, Stopped or "Scan complete"; the frame passes slotRead (LAN: true)
     const checking = !unconfirmed && !halting && checkingSlot();
     hud.pill.classList.toggle('on', isLive && !unconfirmed && !halting && !checking); hud.pill.classList.toggle('bad', unconfirmed); hud.pill.classList.toggle('warn', halting);
-    set(hud.pillText, esc(unconfirmed ? 'Stop not confirmed' : halting ? 'Stopping' : checking ? CHECKING : isLive ? (s.phase.total ? `Live, step ${s.phase.step} of ${s.phase.total}` : 'Live') : ended ? endWord : 'Waiting to start'));
-    set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));
+    set(hud.pillText, esc(unconfirmed ? END_UNCONF : halting ? 'Stopping' : checking ? CHECKING : isLive ? (s.phase.total ? `Live, step ${s.phase.step} of ${s.phase.total}` : 'Live') : ended ? endWord : 'Waiting to start'));
+    set(hud.ttl, esc(unconfirmed ? UNCONF : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));
     gateText.hidden = !isLive && !ended;
     if (isLive) fitBig(s.progressKnown === false ? 'Scanning' : `${Math.round(Math.max(0, Math.min(1, s.progress)) * 100)}%`);
-    else if (ended) fitBig(`${n ? fmt(n) : noDevs || halting || unconfirmed || checking ? '—' : 'None'}`, true);   // re-review 432344c0 MUST-1 + final S1: a stop out, or no slot read yet, is no end
+    // demo walk 30 Nov item 9 (pen): the dash alone (a 104 px display dash: a thin line over an empty slot) carries its reason right
+    // under it, in the empty states' style (a small dash, the line below it); the sub line then says nothing more
+    const dash = ended && !n && (noDevs || halting || unconfirmed || checking);
+    const dashWhy = noDevs ? (halting || unconfirmed || checking ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : 'No devices yet.';
+    if (dash) { const html = `<span class="at-dash">—</span><small class="at-why">${esc(dashWhy)}</small>`; if (gateText.className !== 'at-big sm ended nc') gateText.className = 'at-big sm ended nc'; set(gateText, html); }
+    else if (ended) fitBig(`${n ? fmt(n) : 'None'}`, true);   // re-review 432344c0 MUST-1 + final S1: a stop out, or no slot read yet, is no end (the dash above)
     const nets = M.networksOf(feed.meta, s).filter((n) => n.id !== 'external' && n.id !== 'other').length;   // networks only: the other-addresses and internet-facing buckets are not networks; pen item 5: said on the sub line, the card no longer says it
-    set(hud.sub, esc(isLive ? (s.progressKnown === false ? (s.step ? `${M.capFirst(s.step)}.` : 'The scan is running.') : `of the whole scan, estimated.${s.step ? ` ${M.capFirst(s.step)}.` : ''}`)
-      : ended ? (noDevs ? 'Devices: not checked in this scan.' : !n && (halting || unconfirmed || checking) ? 'No devices yet.' : `${M.pl(n, 'device', 'devices')} found${nets ? ` on ${fmt(nets)} network${nets > 1 ? 's' : ''}` : ''}.`) : 'Devices appear here the moment they answer.'));
+    set(hud.sub, dash ? '' : esc(isLive ? (s.progressKnown === false ? (s.step ? `${M.capFirst(s.step)}.` : 'The scan is running.') : `of the whole scan, estimated.${s.step ? ` ${M.capFirst(s.step)}.` : ''}`)
+      : ended ? (noDevs ? (halting || unconfirmed || checking ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : !n && (halting || unconfirmed || checking) ? 'No devices yet.' : `${M.pl(n, 'device', 'devices')} found${nets ? ` on ${fmt(nets)} network${nets > 1 ? 's' : ''}` : ''}.`) : 'Devices appear here the moment they answer.'));
     liveCount(isLive && !unconfirmed && !halting && !checking ? s.liveStep : null);
     // the card's headline and three numbers, counted from the devices drawn (each mark's meaning: key.js)
     const all = [...sc.recs().values()], nFrag = all.filter((r) => r.status === 'fragile').length, nWait = all.filter((r) => !r.lit && r.status === 'checking').length;
@@ -158,18 +171,22 @@ export function mount(el, feed, ctx) {
     // B9 item 6: why they were left alone, from this run (model.fragileLine); no reasons in the feed: today's words
     const fragWhy = M.fragileLine(feed.meta.scope, all.filter((r) => r.status === 'fragile').map((r) => r.v));
     const num = (n, label, note) => `<div><b>${fmt(n)}</b><span>${label}</span>${note ? `<small>${note}</small>` : ''}</div>`;
-    const nums = all.length && !noDevs ? `<div class="at-nums">${num(checked.length, yet ? 'checked so far' : 'checked', nWait ? `${fmt(nWait)} still being checked` : nUnchecked ? `${fmt(nUnchecked)} not checked` : '')}${num(withProblem.length, 'with a problem', split)}${num(nFrag, 'left alone', `${fragWhy ?? 'fragile, not probed'}${fragFinding ? ` · ${fmt(fragFinding)} with a finding` : ''}`)}</div>` : '';
+    const nums = all.length && !noDevs ? `<div class="at-nums">${num(checked.length, yet ? 'checked so far' : 'checked', nWait ? `${fmt(nWait)} still being checked` : nUnchecked ? `${fmt(nUnchecked)} not checked${all.some((r) => r.nover) ? `: ${all.find((r) => r.nover).nover}` : ''}` : '')}${num(withProblem.length, 'with a problem', split)}${num(nFrag, 'left alone', `${fragWhy ?? 'fragile, not probed'}${fragFinding ? ` · ${fmt(fragFinding)} with a finding` : ''}`)}</div>` : '';
     hud.key.hidden = !all.length && !isLive;                  // nothing drawn after the run: the sub line and the scene say why
     set(hud.key, `<b class="at-head">${esc(head)}</b>${nums}`);
     // an area the run did not check is never headed "none matched"
+    // pen 30 Nov (ui-2's 0-row walk, item 1): with no device checked the stub gives the real reason (M.noneCheckedWhy); "every device
+    // was left alone" only when every device is fragile; review 856f583d MUST-2: a Stop out, not confirmed or the slot not read
+    // (yet) with no device checked never gets the ran-side words: it falls to the hold's "Not checked for known vulnerabilities."; a
+    // held run that did check devices keeps its words as before this branch (review a7f80fd8 SHOULD-1), "so far" (NEXT 258)
     const showStub = ended && M.matchingDone(s) && !(t.matches > 0);
     hud.stub.hidden = !showStub;
     // SAFETY T07 (T07 review SHOULD-4): the run-again half is loopback only: the client view cannot start a scan
     // SAFETY T07b (T07 MUST-1): while the stop is not confirmed, no "ended" clause and no run-again half under the red alarm
     // NEXT 162 (bundle read): nor while a Stop is out or before the first slot read (the run's own state may be a failed stop's)
-    if (showStub) set(hud.stub, M.matchingRan(s) ? (t.possible > 0 ? `<b>No confirmed or likely vulnerability matched${checked.length < all.length ? (checked.length ? ` on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked` : ': every device was left alone') : ''}; ${fmt(t.possible)} possible ${M.pl(t.possible, 'match', 'matches')} to check first.</b>`   // b9 S5
-      : checked.length === all.length ? '<b>No known vulnerabilities matched in this run.</b>'   // b9 honesty 12: as the headline
-      : checked.length ? `<b>No known vulnerabilities matched on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked.</b>` : '<b>No known vulnerabilities matched: every device was left alone, so there was little to match.</b>') : ctx.stopFailed?.() || ctx.stopping?.() || checkingSlot() ? '<b>Not checked for known vulnerabilities.</b>'
+    if (showStub) set(hud.stub, M.matchingRan(s) && !(yet && !checked.length) ? (t.possible > 0 ? `<b>No confirmed or likely vulnerability matched${checked.length < all.length ? (checked.length ? ` on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked` : all.every((r) => r.status === 'fragile') ? ': every device was left alone' : `: no device was fully checked (${esc(M.noneCheckedWhy(s))})`) : ''}${yet ? ' so far' : ''}; ${fmt(t.possible)} possible ${M.pl(t.possible, 'match', 'matches')} to check first.</b>`   // b9 S5
+      : checked.length === all.length ? (yet ? '<b>No known vulnerabilities matched so far.</b>' : '<b>No known vulnerabilities matched in this run.</b>')   // b9 honesty 12: as the headline
+      : checked.length ? `<b>No known vulnerabilities matched on the ${fmt(checked.length)} ${M.pl(checked.length, 'device', 'devices')} checked${yet ? ' so far' : ''}.</b>` : all.every((r) => r.status === 'fragile') ? '<b>No known vulnerabilities matched: every device was left alone, so there was little to match.</b>' : `<b>Not checked for known vulnerabilities: no device was fully checked (${esc(M.noneCheckedWhy(s))}).</b>`) : ctx.stopFailed?.() || ctx.stopping?.() || checkingSlot() ? '<b>Not checked for known vulnerabilities.</b>'
       : `<b>Not checked for known vulnerabilities.</b> ${esc(M.capFirst(M.uncheckedWhy(s)))}.${M.ON_LAN ? '' : ' Run a full scan to see them.'}`);
   }
   function stepStrip() {
@@ -181,15 +198,19 @@ export function mount(el, feed, ctx) {
     const html = s.stages.map((st) => {
       const full = st.plain || STEP_SHORT[st.name] || 'A step', short = STEP_SHORT[st.name] || full;
       // rehearsal Q6: one source with the card: a vulnerability step the feed calls done whose check left no result (coverage: not checked) says so
-      const noResult = st.name === 'vulns' && ['done', 'partial'].includes(st.state) && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s);
+      // review 90e14a3e S1: the step's own area (app/feedview.py AREA_STAGE turned round; the other steps share their area's name)
+      const area = { discover: 'devices', versions: 'services', wazuh: 'agent', analyse: 'findings' }[st.name] || st.name;
+      const noResult = st.name === 'vulns' && ['done', 'partial'].includes(st.state) && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s)
+        || (['done', 'partial'].includes(st.state) && ['missing', 'unreadable'].includes(s.coverage?.[area]?.state));   // review S1: a step whose area's file is missing or unreadable (feedview's coverage) reads "no result", never done
       // SAFETY NEXT 205 (29 Nov): an engine that died mid-run writes no end, so its stage stays 'running' in run.json while the run
       // reads ended (the manager's interrupted); such a stage was "working now" for good. Once the run has ended it words as a stopped
       // step does (the same holds), else the band's own word "interrupted" (review 66edb7cf NIT-2), and loses the running bar
       const deadRun = ended && st.state === 'running';
-      const word = noResult ? 'no result' : st.state === 'done' ? (st.started_t != null && st.finished_t != null ? `done in ${dur(st.started_t, st.finished_t)}` : 'done')
-        : deadRun ? (unconfirmed ? 'stop not confirmed' : checking ? 'checking…' : 'interrupted')
+      // review 34ca2095 SHOULD 2: while the run is live an unreadable area may be a half-written file (feedview live_devices NOT_YET): "not read yet"
+      const word = noResult ? (s.phase.live && s.coverage?.[area]?.state === 'unreadable' ? 'not read yet' : 'no result') : st.state === 'done' ? (st.started_t != null && st.finished_t != null ? `done in ${dur(st.started_t, st.finished_t)}` : 'done')
+        : deadRun ? (unconfirmed ? STEP_UNCONF : checking ? 'checking…' : 'interrupted')
         : st.state === 'running' ? (s.step ? s.step.replace(/^this step (is )?/, '') : 'working now') : st.state === 'failed' ? 'could not finish' : st.state === 'skipped' ? 'skipped'
-          : st.state === 'stopped' ? (unconfirmed ? 'stop not confirmed' : checking ? 'checking…' : 'stopped') : st.state === 'partial' ? 'partly done' : ended ? 'not run' : 'waiting';
+          : st.state === 'stopped' ? (unconfirmed ? STEP_UNCONF : checking ? 'checking…' : 'stopped') : st.state === 'partial' ? 'partly done' : ended ? 'not started' : 'waiting';
       const k = noResult || deadRun ? 'wait' : ['done', 'running', 'failed', 'partial'].includes(st.state) ? st.state : 'wait';
       // final 3/3 SHOULD 5 (29 Nov): a stopped, failed, partly done or dead step's words are never cut (style.css .at-st.hold)
       const hold = deadRun || ['stopped', 'failed', 'partial'].includes(st.state) ? ' hold' : '';
@@ -205,7 +226,11 @@ export function mount(el, feed, ctx) {
   const alive = () => feed.state.phase.live && !ctx.stopFailed?.() && !ctx.stopping?.() && !checkingSlot();
   // pen ruling 28 Nov: a plain wheel scrolls the page; the first one over the scene says how to zoom (once, for 2 s): pov.js, shared with the map
   const { viewChanged, wheelHint } = povBar;
-  const sc = createScene(root, feed, ctx, { districts: () => M.districtsOf(feed.meta, feed.state), plane: true, inetWord: (n) => inetWord(feed, ctx, n), pick: (id) => ctx.openDevice(id), enterWord: 'Press Enter to open.',
+  // NEXT 251 follow-up (pen 30 Nov): a held Stop's why for the scene's not-checked words (tooltip, card, the count below), in
+  // said()/words()'s order from Live's own signals: its ctx has no lan, so words(ctx) would read "checking" for good on the LAN view;
+  // frame's stopFailed / stopping already read the slot
+  const heldWhy = () => (ctx.stopFailed?.() ? WHY_UNCONF : ctx.stopping?.() ? WHY_STOPPING : checkingSlot() ? CHECKING_WHY : '');
+  const sc = createScene(root, feed, ctx, { districts: () => M.districtsOf(feed.meta, feed.state), plane: true, inetWord: (n) => inetWord(feed, ctx, n), pick: (id) => ctx.openDevice(id), enterWord: 'Press Enter to open.', heldWhy,
     camera: true, alive, viewChanged, wheelHint, twin: hud.twin, busy: () => new Set(alive() ? feed.state.liveStep?.now || [] : []), after: () => { emptyLine(); stepCard(); stepStrip(); }, keep: cards, clear });
   povBar.bind(sc);
   function cards() {                                         // the step card and "Happening now" (frame.js's rail) on the scene: rows keep beside them
@@ -227,7 +252,7 @@ export function mount(el, feed, ctx) {
   sc.render();
 
   return {
-    destroy() { off(); povBar.destroy(); cancelAnimationFrame(numRaf); markKey.el.removeEventListener('toggle', keyRoom); window.removeEventListener('resize', keyRoom); markKey.destroy(); sc.destroy(); root.remove(); },
+    destroy() { off(); hudRO?.disconnect(); povBar.destroy(); cancelAnimationFrame(numRaf); markKey.el.removeEventListener('toggle', keyRoom); window.removeEventListener('resize', keyRoom); markKey.destroy(); sc.destroy(); root.remove(); },
     highlight(id) { sc.select(id); },
     stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); sc.schedule(); },   // frame.js: the Stop's line changed (a failed stop needs no feed change to show); the plane repaints The internet's words
     screenPosition: (id) => sc.screenPosition(id),

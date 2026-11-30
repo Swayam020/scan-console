@@ -29,6 +29,14 @@ def test_the_ui_files_exist():
     assert len(list((UI / "pages").glob("*.js"))) >= 10
 
 
+def test_the_kept_dashboard_designs_stay():
+    """UI-PICK-1 (Swayam 24 Nov, "dont delete the previous"): earlier designs are kept for the future. Live mounts
+    dash/<VERSION>/main.js with VERSION the constant 'atlas'; flow-2d (the Signal flow 2D he picked) stays for NEXT 241."""
+    frame = (UI / "frame.js").read_text()
+    assert "\nconst VERSION = 'atlas';\n" in frame and frame.count("import(`./dash/") == 1 and "import(`./dash/${VERSION}/main.js`)" in frame
+    assert {"atlas", "flow-2d"} <= {p.name for p in (UI / "dash").iterdir() if p.is_dir()}
+
+
 def test_no_mockup_only_code_ships():
     for f in UI.rglob("*.js"):
         assert not [w for w in FORBIDDEN if w in f.read_text()], f
@@ -384,7 +392,7 @@ def test_pin_r8_the_watchdog_never_overwrites_a_rendered_page():
 
 def test_pin_r9_an_unchecked_area_is_not_headed_none_matched():
     flow = (UI / "dash" / "atlas" / "main.js").read_text()
-    assert "Not checked for known vulnerabilities" in flow and "M.matchingRan(s) ?" in flow
+    assert "Not checked for known vulnerabilities" in flow and "M.matchingRan(s) && !(yet && !checked.length) ?" in flow
 
 
 def test_pin_r10_per_device_ports_need_the_ports_area_checked():
@@ -447,7 +455,7 @@ def test_n2_one_helper_words_why_the_check_did_not_run():
     assert "['done', 'partial', 'imported'].includes(state.run?.state)" in model and "the check for known vulnerabilities could not finish" in model
     for name in ("pages/devices.js", "pages/vulns.js", "pages/fix.js", "ledger.js", "frame.js", "dash/atlas/main.js"):
         t = (UI / name).read_text()   # T08b: a page may reach it through pages/unconfirmed.js whyNot, which calls it unless the stop was not confirmed
-        assert "uncheckedWhy" in t or "whyNot(ctx, model, s)" in t or (name == "ledger.js" and "whyNot(ctx, model, feed.state)" in t), name   # T07d: the ledger too
+        assert "uncheckedWhy" in t or "whyNot(ctx, model, s)" in t or (name == "ledger.js" and "whyNot(ctx, model.forDevice(model, v), feed.state)" in t), name   # T07d: the ledger too
 
 
 # The only places the three phrases may appear: the helper's own body, and these exemptions (file, a substring of the exact line, why).
@@ -459,6 +467,8 @@ PHRASE_EXEMPT = (
     ("pages/changes.js", "This scan stopped before it could be compared", "gated on run state stopped or partial in the same expression"),
     ("pages/monitoring.js", "Did not finish: not a full baseline", "said only for a failed or unreadable run (gated on its state)"),
     ("dash/flow-2d/main.js", "a run that did not finish on its own: the gate fills", "a code comment"),
+    ("model.js", "export const VERSIONS_UNFINISHED_WHY = 'the version check did not finish'",
+     "the version step's own end (pen 30 Nov 3b R2): model.noVersionWhy gives it only when coverage.services is stopped, failed, partly done or unread"),
 )
 
 
@@ -630,7 +640,8 @@ def test_5b_a_fixture_kind_without_vulns_data_plants_no_vuln_finding(tmp_path):
         has_vulns = (run_dir / "vulns.json").exists()
         fnd = run_dir / "findings.json"
         rules = [f["rule"] for f in json.loads(fnd.read_text())["findings"]] if fnd.exists() else []
-        if not has_vulns:
+        rows = has_vulns and json.loads((run_dir / "vulns.json").read_text())["vulns"]
+        if not rows:            # no vulns data, or a lookup that matched nothing (kind "noversion", pen 30 Nov 3b): no vuln finding
             assert not [r for r in rules if r.startswith("vuln-")], (kind, rules)
         elif fnd.exists():
             assert "vuln-kev-banner" in rules, kind
@@ -639,7 +650,7 @@ def test_5b_a_fixture_kind_without_vulns_data_plants_no_vuln_finding(tmp_path):
 # -- Task 5c ---------------------------------------------------------------------------------------------------
 def test_5c_the_how_sure_tiers_are_the_totals():
     vulns = (UI / "pages" / "vulns.js").read_text()
-    assert "confirmed: T.matches != null && T.notConfirmed != null ? T.matches - T.notConfirmed : null, likely: T.notConfirmed, possible: T.possible" in vulns
+    assert "confirmed: T.confirmed, likely: T.likely, possible: T.possible" in vulns   # NEXT 263; review 3b336c8f MUST-1: model.totals confirmed
     assert "for (const r of rows) tier[tierOf(r)]++" not in vulns
     assert "{ confirmed: null, likely: null, possible: null }" in vulns          # a check that did not run reads "—", never 0
 
@@ -661,8 +672,8 @@ def test_5c_the_helper_names_the_check():
 
 
 def test_5c_the_prefix_does_not_repeat_the_area():
-    assert "`<p class=\"steel\">Not checked: ${esc(held ? held.why : model.uncheckedWhy(feed.state))}." in (UI / "frame.js").read_text()   # T07d: a Stop out says its words
-    assert "Not checked: ${esc(whyNot(ctx, model, feed.state))}</span>`" in (UI / "ledger.js").read_text()
+    assert "`<p class=\"steel\">Not checked: ${esc(held ? held.why : model.deviceWhy(v, feed.state, model.uncheckedWhy(feed.state)))}." in (UI / "frame.js").read_text()   # T07d: a Stop out says its words
+    assert "Not checked: ${esc(whyNot(ctx, model.forDevice(model, v), feed.state))}</span>`" in (UI / "ledger.js").read_text()
     assert "lan = feed.devices()" not in (UI / "pages" / "fix.js").read_text()
 
 
@@ -788,13 +799,13 @@ def test_5e_i1_the_full_fixture_headline_counts_agree_with_the_totals():
 
 
 def test_5e_i2_no_device_list_reads_not_checked():
-    assert "noDevs ? 'Not checked in this scan' : halting || checkingSlot() ? 'None found yet in this scan.' : 'None found'" in (UI / "dash" / "atlas" / "main.js").read_text()
+    assert "noDevs ? (halting || checkingSlot() ? 'Not checked yet' : 'Not checked in this scan') : halting || checkingSlot() ? 'None found yet in this scan.' : 'None found'" in (UI / "dash" / "atlas" / "main.js").read_text()
     frame = (UI / "frame.js").read_text()
-    assert "totals(s).devices == null ? 'Devices: not checked in this scan.'" in frame
+    assert "totals(s).devices == null ? (heldNow() ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.')" in frame   # F3 (pen 30 Nov, N3 ruling a): a stop out or the slot not read is no end: 'not checked yet'
     reports = (UI / "pages" / "reports.js").read_text()
     assert "n: t.devices," in reports and "t.devices ?? devices.length" not in reports and "lan.n == null" in reports
-    assert "model.totals(feed.state).devices == null ? 'Devices: not checked in this scan.'" in (UI / "pages" / "vulns.js").read_text()
-    assert "t.devices == null ? 'Devices: not checked in this scan.'" in (UI / "ledger.js").read_text()
+    assert "model.totals(feed.state).devices == null ? (he?.() ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.')" in (UI / "pages" / "vulns.js").read_text()   # F3 (pen 30 Nov): a hold says 'not checked yet'
+    assert "t.devices == null ? (ctx && heldEnd(ctx) ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.')" in (UI / "ledger.js").read_text()   # F3 (pen 30 Nov): a hold says 'not checked yet'
 
 
 def test_5e_i3_partial_is_a_finished_run():
@@ -912,7 +923,7 @@ def test_5e_plurals_use_the_one_helper():
 def test_5e2_the_dashboard_picture_reads_not_checked_on_a_no_device_run():
     flow = (UI / "dash" / "atlas" / "main.js").read_text()          # T07: the Live scene is dash/atlas
     assert "const noDevs = ended && M.totals(s).devices == null;" in flow
-    assert "${n ? fmt(n) : noDevs || halting || unconfirmed || checking ? '—' : 'None'}" in flow                        # the big device count after the run
+    assert "const dash = ended && !n && (noDevs || halting || unconfirmed || checking);" in flow and "fitBig(`${n ? fmt(n) : 'None'}`, true)" in flow   # demo walk item 9: the dash with its reason                        # the big device count after the run
     # pen item 5 (29 Nov): the levels line is gone; a no-device run heads the card "Devices not checked" and shows no numbers
     assert ": noDevs ? 'Devices not checked'" in flow and "const head = !all.length || noDevs ?" in flow
     assert "const nums = all.length && !noDevs ?" in flow
@@ -951,7 +962,7 @@ def test_5e2_the_lan_failed_sentence_is_the_one_the_model_matches():
     import sys
     from app import feedview
     assert feedview.PLAIN_REASON["failed"] in (UI / "model.js").read_text()
-    assert "read in one place only, model.uncheckedWhy" in (UI / "feed.js").read_text()
+    assert "read in two places only: model.uncheckedWhy" in (UI / "feed.js").read_text()   # + main.js stepStrip (review 34ca2095 NIT 3)
 
 
 def test_5e2_the_scanner_catches_what_the_reviewer_showed_passing():
@@ -981,16 +992,16 @@ def test_5e2_the_fallback_stubs_follow_the_page_rules():
 def test_5e3_the_baseline_words_for_each_end_state():
     mon = (UI / "pages" / "monitoring.js").read_text()
     assert "['stopped', 'interrupted'].includes(rs) ? 'Stopped part way: not a full baseline'" in mon
-    assert "['failed', 'unreadable'].includes(rs) ? 'Did not finish: not a full baseline' : 'This scan is the baseline'" in mon
+    assert "['failed', 'unreadable'].includes(rs) ? 'Did not finish: not a full baseline' : ctx.model.noneChecked(feed.state) ? 'No device was fully checked: not a full baseline' : 'This scan is the baseline'" in mon   # NEXT 261 (2)
     assert "${esc(baseWord)}" in mon and "stopped ? 'Stopped" not in mon
 
 
 def test_5e3_the_small_fixes():
     frame, ledger, devices = (UI / "frame.js").read_text(), (UI / "ledger.js").read_text(), (UI / "pages" / "devices.js").read_text()
-    assert "'Devices: not checked in this scan.' : `${fmt(totals(feed.state).devices)}" in frame           # the stub head
+    assert "'Devices: not checked in this scan.') : `${fmt(totals(feed.state).devices)}" in frame           # the stub head
     assert "Patch all ${nDev(firm)}" in frame
     assert "with known vulnerabilities ·" in ledger and "model.pl(t.devicesWithCve" not in ledger
-    assert "'Not checked in this scan.' : 'No device matches. Clear the filters or the search.'" in devices
+    assert "'Not checked in this scan.') : 'No device matches. Clear the filters or the search.'" in devices
     assert "${noDev ? 'not checked' : ST.map(" in devices and "(noDev ? '' : chip('all', 'All'" in devices
     assert "v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'" in devices
     assert "v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}" in frame            # the minibar of the stub list

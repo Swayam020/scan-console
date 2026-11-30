@@ -46,7 +46,7 @@ def test_1_the_finding_tiles_say_how_many_devices_were_probed(page):
     assert "High and critical findings (1 of 3 devices fragile, not probed)" in s1
     assert "Findings, all severities (1 of 3 devices fragile, not probed)" in s1
     # review 462af543 M1: with a SIEM, the agent rules fire on fragile devices too (the fixture's CAM01 "No Wazuh agent")
-    assert f"{SCOPE_NOTE}. Findings on a fragile device come only from what discovery, port listing and the SIEM's agent list saw." in s1
+    assert f"{SCOPE_NOTE}. Findings at a fragile address come only from what discovery, port listing and the SIEM's agent list saw." in s1
 
 
 def test_2_the_summary_points_say_what_the_counts_cover(page):
@@ -82,7 +82,7 @@ def test_1_m1_no_siem_no_siem_words(tmp_path):
     root = tmp_path / "nosiem"
     trc.make_site(root, name="none-site", siem=trc.NO_SIEM)
     out = _text(render_html(trc.build_ctx(tmp_path / "r", load_site("none-site", root=root))))
-    assert "Findings on a fragile device come only from what discovery and port listing saw." in out
+    assert "Findings at a fragile address come only from what discovery and port listing saw." in out
 
 
 def test_1_m2_all_fragile_and_quick_profile(tmp_path, site):  # noqa: F811

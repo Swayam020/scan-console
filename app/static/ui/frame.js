@@ -15,8 +15,9 @@ import { emptyHTML } from './empty.js';
 import { mirrorScan } from './scanmirror.js';   // SAFETY item 4: the empty view's Scan button copies #scan-btn
 import { PLANNED, tagHTML as plannedTag } from './pages/planned.js';
 import { readSlot, feedEndedBy, shownRunBy, stoppedHere, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, CHECKING } from './pages/unconfirmed.js';   // SAFETY T07d: the manager's slot (LAN never reads it)
+import { UNCONF } from './pages/unconfirmed.js';   // NEXT 217: the one stop word (the line above is pinned)
 const PRODUCT = 'SecureWatch Scan';   // Swayam 29 Nov: the visible name, UI only for now (no package/CLI rename)
-const { esc, LEVELS, LEVEL_LABEL, LEVEL_RANK, levelOf, honesty, deviceLevel, deviceMark, deviceStatus, hasKev, totals, nameOf, cveInfo, CLASSES, levelCounts, clientPhase, clientText, classOf, roleLabel, fixTarget, figure, levelClass, portText } = model;
+const { esc, LEVELS, LEVEL_LABEL, LEVEL_RANK, levelOf, honesty, deviceLevel, deviceMark, deviceStatus, hasKev, totals, nameOf, cveInfo, CLASSES, levelCounts, clientPhase, clientText, classOf, roleLabel, fixTarget, figure, levelClass, portText, rowWord, cvssNum, cvssBeside, ZERO_WORD } = model;
 
 const $ = (s, el = document) => el.querySelector(s);
 const fmt = (n) => (n == null ? '—' : Number(n).toLocaleString('en-IN'));
@@ -96,7 +97,8 @@ const SEVC = { critical: 'var(--critical)', high: 'var(--high)', medium: 'var(--
 
 // ---------- small renderers ----------
 const sevMark = (s, text) => { const k = levelClass(s); return `<span class="sev ${k}">${esc(text ?? LEVEL_LABEL[k])}</span>`; };   // a level key only, never the raw value (XSS audit F1)
-const kevTag = () => '<span class="kevtag" title="On the public CISA list of vulnerabilities known to be exploited">Known exploited</span>';
+// NEXT 248 S1: the qualifier is model.kevWord's ('no score', 'CVSS 0.0' or ''); `true` is the older form of 'no score'. Fixed words only.
+const kevTag = (q = '') => { const Q = { 'no score': '; it has no CVSS score', 'CVSS 0.0': '; NVD scored it CVSS 0.0 (no impact rated)' }, w = q === true ? 'no score' : Object.hasOwn(Q, q) ? q : ''; return `<span class="kevtag" title="On the public CISA list of vulnerabilities known to be exploited${w ? Q[w] : ''}">Known exploited${w ? `, ${w}` : ''}</span>`; };
 const conf = (row) => { const h = honesty(row); return `<span class="conf ${h.confirmed ? 'yes' : ''}">${esc(h.text)}</span>`; };
 const clsOf = (id) => CLASSES.find((c) => c.id === id) || CLASSES[CLASSES.length - 1];
 const minibar = (v) => {
@@ -113,10 +115,13 @@ const cveLine = (v, r) => `<p>${esc(model.cvePlainTitle(r.cve, [model.productNam
 function totalsHTML(s) {
   // One count: totals.matches is the headline; totals.cves is a labelled sub-line only. A value the run did not check is null: "—".
   const t = totals(s), sum = (t.byLevel ? LEVELS.reduce((n, x) => n + t.byLevel[x], 0) : 0) || 1;
-  const checked = model.matchingRan(s) && t.matches != null;
   // P2b: while the run is live a value not there yet is "not checked yet" (the check may still come), never "not checked in this scan"
-  const NOT = s.phase.live ? 'not checked yet' : 'not checked in this scan';
-  const NC = `<span class="n nc-dash" title="${s.phase.live ? 'Not checked yet' : 'Not checked in this scan'}">—</span>`;
+  // F3 (pen 30 Nov, N3 ruling a): a Stop out, not confirmed, or the slot not read yet is no end either: "not checked yet"
+  // pen 30 Nov (ui-2's 0-row walk, item 5): an ended run with not one device checked has no match figures: "—" and the reason, never 0
+  const hold = s.phase.live || heldNow(), none = !hold && model.noneChecked(s);
+  const checked = model.matchingRan(s) && t.matches != null && !model.noneChecked(s);   // review a7f80fd8 MUST-1: a hold too gets '—', never 0 (its words stay 'not checked yet')
+  const NOT = hold ? 'not checked yet' : none ? `not checked: ${esc(model.noneCheckedWhy(s))}` : 'not checked in this scan';
+  const NC = `<span class="n nc-dash" title="${hold ? 'Not checked yet' : none ? `Not checked: ${esc(model.noneCheckedWhy(s))}` : 'Not checked in this scan'}">—</span>`;
   const num = (n) => (n == null || !checked ? NC : `<span class="n">${fmt(n)}</span>`);
   const sub = (txt) => (checked ? `<small>${txt}</small>` : `<small>${NOT}</small>`);
   const devNum = t.devices == null ? NC : `<span class="n">${fmt(t.devices)}</span>`;
@@ -124,12 +129,11 @@ function totalsHTML(s) {
   const possible = t.possible ? `<small class="possible">${fmt(t.possible)} possible, listed apart and not counted${t.possibleWhy ? `: ${esc(t.possibleWhy)}` : ''}</small>` : '';
   return `
   <div class="tot">${devNum}<span class="l">${model.pl(t.devices, 'device', 'devices')} found<small>${devSub}</small></span></div>
-  <div class="tot">${num(t.matches)}<span class="l">vulnerability ${model.pl(t.matches, 'match', 'matches')}${sub(`${fmt(t.unique)} different ${model.pl(t.unique, 'CVE', 'CVEs')}`)}${checked ? possible : ''}</span></div>
+  <div class="tot">${num(t.matches)}<span class="l">vulnerability ${model.pl(t.matches, 'match', 'matches')}${sub(`${fmt(t.unique)} different ${model.pl(t.unique, 'CVE', 'CVEs')}`)}${checked || model.noneChecked(s) ? possible : ''}</span></div>
   <div class="tot"><span class="l">Known vulnerabilities (CVE) by level</span>
-    ${!checked || !t.byLevel ? (s.phase.live ? '<p class="nc-line">Not checked yet: devices are checked for known vulnerabilities later in this scan.</p>' : '<p class="nc-line">Not checked in this scan: devices were not checked for known vulnerabilities.</p>') : `<div class="sevbar" role="img" aria-label="${LEVELS.map((x) => `${t.byLevel[x]} ${x}`).join(', ')}">${LEVELS.map((x) => `<i style="flex-grow:${t.byLevel[x] / sum};background:${SEVC[x]}"></i>`).join('')}</div>
+    ${!checked || !t.byLevel ? (s.phase.live ? '<p class="nc-line">Not checked yet: devices are checked for known vulnerabilities later in this scan.</p>' : hold ? '<p class="nc-line">Not checked yet: no device has been checked for known vulnerabilities so far.</p>' : none ? `<p class="nc-line">Not checked: no device was fully checked (${esc(model.noneCheckedWhy(s))}).</p>` : '<p class="nc-line">Not checked in this scan: devices were not checked for known vulnerabilities.</p>') : `<div class="sevbar" role="img" aria-label="${LEVELS.map((x) => `${t.byLevel[x]} ${x}`).join(', ')}">${LEVELS.map((x) => `<i style="flex-grow:${t.byLevel[x] / sum};background:${SEVC[x]}"></i>`).join('')}</div>
     <div class="sevlegend">${LEVELS.map((x) => `<span class="sev ${x}"><b>${fmt(t.byLevel[x])}</b>${LEVEL_LABEL[x].toLowerCase()}</span>`).join('')}${t.byLevel.unknown ? `<span class="sev unknown"><b>${fmt(t.byLevel.unknown)}</b>no score</span>` : ''}</div>`}</div>
-  <div class="tot kev">${num(t.kev)}<span class="l">known-exploited ${model.pl(t.kev, 'match', 'matches')}${sub('on the CISA KEV list')}</span></div>
-  <div class="tot">${num(t.notConfirmed)}<span class="l">${model.pl(t.notConfirmed, 'match', 'matches')} not confirmed${sub('from the version a service shows')}</span></div>`;
+  <div class="tot kev">${num(t.kev)}<span class="l">known-exploited ${model.pl(t.kev, 'match', 'matches')}${sub('on the CISA KEV list')}</span></div>`;   // NEXT 252: no 'not confirmed' tile (always 0)
 }
 
 // ---------- frame ----------
@@ -168,7 +172,7 @@ const tagOf = (t) => (t.planned ? plannedTag(t.phase) : `${t.team ? '<span class
 const countOf = (t) => {
   if (!t.count || !boot.snapshot || feed.state.phase.live) return null;          // T06b (NIT-1): a live run's devices are still being found: no count yet
   const tt = totals(feed.state);
-  return t.count === 'devices' ? tt.devices : model.matchingRan(feed.state) && tt.matches != null ? tt.matches : null;
+  return t.count === 'devices' ? tt.devices : model.matchingRan(feed.state) && tt.matches != null && !model.noneChecked(feed.state) ? tt.matches : null;   // NEXT 257: no count when no device was checked
 };
 // the planned page lists the other tabs of its menu, with their tags, from this nav
 const navGroup = (k) => { const g = NAV.find((x) => x.group === k); return g ? { label: g.label, tabs: g.tabs.map((t) => ({ label: t.label, href: t.href, tag: tagOf(t) })) } : null; };
@@ -259,7 +263,7 @@ function wireNav() {
 // the top-bar dot: the pulsing live dot only while a run is live; otherwise a still dot coloured by the outcome
 const DOT = { done: 'ok', partial: 'warn', stopped: 'warn', interrupted: 'warn', failed: 'bad', unreadable: 'bad', imported: 'signal' };
 const statusDot = (state) => `<span class="stat-dot ${DOT[state] || 'idle'}"></span>`;
-const STOP_FAILED = 'The scan did not confirm it stopped';                    // uistop.js's failed line, word for word
+const STOP_FAILED = UNCONF;                    // uistop.js's failed line, word for word (NEXT 217: pages/unconfirmed.js's one sentence)
 // T06b-3 (review MUST-1): a real failed stop settles into the state route as idle (no site, no run_id, stop_failed, a stop_note) once the
 // engine exits and a tool lives on; uistop then hides its failed line but still shows its note. Either one showing is a failed stop (fails closed).
 // SAFETY T07d (T07c review SHOULD-1): a stop from another tab, or a reload in the ~2 s idle gap before stop_failed lands, leaves this
@@ -284,8 +288,11 @@ const stopping = () => [...document.querySelectorAll(`.ui-stop [data-stop-line="
 // review 98d74d46 NIT-1: it means "this tab's Stop was confirmed", never "run.json reads stopped": a run that had ended partial or
 // failed just before the signal is answered `stopped` too (manager.py _stop_sequence), and the band keeps the run's own word
 const stopConfirmed = () => !stopFailed() && stoppedHere() === true;
+// F3 (pen 30 Nov): a hold on the shown run's words: a Stop stopping or not confirmed, or the first slot read not answered yet
+const heldNow = () => stopping() || stopFailed() || !slotRead({ lan: LAN });
 function updateStatus() {
   const s = feed.state, done = !s.phase.live && s.run.state !== 'idle';
+  $('#status-pct').title = ''; $('#status-pct').removeAttribute('aria-label');   // review 3ed5f4d6 10-S1: no live step tooltip under an early return
   $('#status').classList.toggle('done', done);
   $('#status').classList.toggle('live', s.phase.live);     // P2b: room for "step k of n · this step about N % (estimate)" on one line
   if (!boot.snapshot) { $('#status-text').innerHTML = `${statusDot(boot.problem ? 'unreadable' : 'idle')}${boot.problem ? 'Could not load' : noRun() ? 'No scan yet' : 'No finished scan to show'}`; $('#status-pct').textContent = ''; $('#status-bar').style.width = '0%'; return; }
@@ -320,6 +327,11 @@ function updateStatus() {
   // live (P2b): "step 3 of 9 · this step about 40 % (estimate)": the running step's own estimate, never a whole-run figure (N4)
   $('#status-pct').textContent = !done ? (ph.total ? [`step ${ph.step} of ${ph.total}`, s.step || ''].filter(Boolean).join(' · ') : s.phase.live ? (s.step || '') : `${Math.round(s.progress * 100)}%`)
     : report.html === null ? '' : !report.html ? 'No report yet' : ['done', 'imported'].includes(rs) ? 'Report ready' : 'Partial report';   // the word follows the report file (HEAD probe), never the run state
+  // demo walk 30 Nov item 10 (pen): the live band's line ("step 3 of 12 · this step about 40% (estimate)", ~44 characters) never fit
+  // its ~35-character box and was cut mid-word; "step k of n" shows whole, the step's estimate is in the line's tooltip (and Live's card)
+  const pe = $('#status-pct'); pe.title = !done && ph.total ? pe.textContent : '';
+  if (pe.title) pe.setAttribute('aria-label', pe.title);   // 10-N1: the hidden estimate stays read out
+  if (!done && ph.total) pe.innerHTML = `<span class="st-n">step ${esc(String(ph.step))} of ${esc(String(ph.total))}</span>${s.step ? `<span class="st-x"> · ${esc(s.step)}</span>` : ''}`;
   $('#status-bar').style.width = `${model.barShare(s) * 100}%`;   // a stopped run fills only to the share checked
   const tot = $('#totals'); if (tot) tot.innerHTML = totalsHTML(s);
 }
@@ -357,9 +369,26 @@ document.addEventListener('click', (e) => {
 // ---------- device and CVE detail (beside the scene, not modal) ----------
 let lastFocus = null;
 function openDrawer(html) {
+  const d = $('#drawer');
+  // refreshDevice: the open drawer redrawn in place (the focus to return to is kept, no slide); unchanged: untouched; its body keeps
+  // its scroll and the focus stays in the drawer (on Close when the focused node was replaced)
+  if (drawerKeep) {
+    if (d.dataset.h === html) return;
+    const b = $('.drawer-b', d), top = b ? b.scrollTop : 0, had = d.contains(document.activeElement);
+    d.innerHTML = html; d.dataset.h = html; const nb = $('.drawer-b', d); if (nb) nb.scrollTop = top;
+    if (had && !d.contains(document.activeElement)) $('.close', d)?.focus({ preventScroll: true });
+    return;
+  }
   lastFocus = document.activeElement;
-  const d = $('#drawer'); d.innerHTML = html; d.hidden = false; void d.offsetWidth; d.classList.add('on');
+  d.innerHTML = html; d.dataset.h = html; d.hidden = false; void d.offsetWidth; d.classList.add('on');
   $('.close', d).focus({ preventScroll: true });
+}
+// NEXT 251 follow-up (review 76627d30, pen 30 Nov): a Stop's change redraws the open device drawer at once (its held words: T07d's
+// held, the not-checked word), not on the next open; only while it is open on a device (selected), never a CVE drawer
+let drawerKeep = false, heldDrawn = null;   // heldDrawn: the held words the drawer and the fallback table were last redrawn for (stopSignal)
+function refreshDevice() {
+  if (!selected || !$('#drawer')?.classList.contains('on')) return;
+  drawerKeep = true; try { openDevice(selected); } finally { drawerKeep = false; }
 }
 function closeDrawer() {
   const d = $('#drawer'); if (!d.classList.contains('on')) return;
@@ -383,6 +412,8 @@ document.addEventListener('keydown', (e) => {
 // the empty views' "Scan this network" (empty.js) is the top bar's Scan button: one way to start a scan (loopback only)
 document.addEventListener('click', (e) => { if (e.target.closest('[data-scan-now]')) $('#scan-btn')?.click(); });
 $('#drawer').addEventListener('click', (e) => { if (e.target.closest('.close')) closeDrawer(); });
+// review d1700b13 SHOULD-2: "show all" is wired here once (delegated), so a redraw of the drawer never adds a listener
+$('#drawer').addEventListener('click', (e) => { const b = e.target.closest('#show-all'); if (!b) return; $('#drawer').querySelectorAll('.extra').forEach((li) => { li.hidden = false; }); b.remove(); });
 
 // UI polish #19 (28 Nov): a device whose matching is not done (fragile, being checked, not checked) can still have findings
 // listed below; its worst one shows, said as partial ("so far" while checked, "from its findings" otherwise), never as the
@@ -394,7 +425,7 @@ const NOT_DONE_NONE = { fragile: 'Not probed, on purpose', checking: 'Not known 
 // first) that this drawer does not list, so a CVE never sets a level said to come "from its findings".
 const worstNotDone = (st, v) => { const mk = deviceMark({ ...v, vulns: [] });
   return mk.level !== 'none' ? `${sevMark(mk.level)} <span class="muted">${NOT_DONE_WORDS[st] || 'so far'}</span>`
-    : `<span class="muted">${NOT_DONE_NONE[st] || 'Not known yet'}</span>`; };
+    : `<span class="muted">${st === 'not-checked' ? model.notCheckedWord(v, feed.state, heldWords(PAGE_CTX)?.why) : NOT_DONE_NONE[st] || 'Not known yet'}</span>`; };   // 3b
 // UI polish follow-up (pen 28 Nov; review f6a9506a FOLLOW-UP): a fragile device can carry CVE rows, which the map draws but
 // this drawer never listed. They are listed, each with its own confidence word and the mark "On a fragile device"; the words on
 // where they come from are the analyst's (the LAN view: the mark only). Review f83247c0 MUST 1: never "not from a probe" (an
@@ -404,12 +435,12 @@ const worstNotDone = (st, v) => { const mk = deviceMark({ ...v, vulns: [] });
 // Review 3f2002ba MUST 1: a device the scanner judged fragile is not said to be on the site's list (feedview/scope.js rule);
 // SHOULD 1: a merged device's other address is probed, so the clause is about a fragile address, not the device.
 const FRAGILE_CVE_WHY = 'This device is marked fragile (on the site\'s fragile list or judged fragile by the scanner), and this console sends a fragile address no version probe. These match a software version read another way: on another address merged into this device, in an imported scan, or before the address was marked fragile.';
-const fragileCves = (v, rows) => (rows.length ? `<h3>Known vulnerabilities on a fragile device (${rows.length})</h3>${LAN ? '' : `<p class="steel">${FRAGILE_CVE_WHY}</p>`}<ul class="cve-list">${rows.map((r) => { const what = productOf(v, r); return `<li><div class="row">${sevMark(levelOf(r.cvss))}<button class="mono linkish" data-cve="${esc(r.cve)}">${esc(r.cve)}</button><span class="muted mono" title="Severity score from the published CVE record, 0 to 10; higher is worse">CVSS ${Number(r.cvss).toFixed(1)} of 10</span>${r.kev ? kevTag() : ''}</div>${cveLine(v, r)}<div class="row">${conf(r)}<span class="conf">On a fragile device</span><span class="muted" style="font-size:var(--fs-xs)">· ${what ? `${esc(what)} on port` : 'port'} <span class="mono">${portText(r.port)}</span></span></div></li>`; }).join('')}</ul>` : '');
+const fragileCves = (v, rows) => (rows.length ? `<h3>Known vulnerabilities on a fragile device (${rows.length})</h3>${LAN ? '' : `<p class="steel">${FRAGILE_CVE_WHY}</p>`}<ul class="cve-list">${rows.map((r) => { const what = productOf(v, r); return `<li><div class="row">${sevMark(levelOf(r.cvss), rowWord(r.cvss))}<button class="mono linkish" data-cve="${esc(r.cve)}">${esc(r.cve)}</button>${cvssBeside(r.cvss) ? `<span class="muted mono" title="Severity score from the published CVE record, 0 to 10; higher is worse">CVSS ${cvssBeside(r.cvss)} of 10</span>` : ''}${r.kev ? kevTag() : ''}</div>${cveLine(v, r)}<div class="row">${conf(r)}<span class="conf">On a fragile device</span><span class="muted" style="font-size:var(--fs-xs)">· ${what ? `${esc(what)} on port` : 'port'} <span class="mono">${portText(r.port)}</span></span></div></li>`; }).join('')}</ul>` : '');
 // sweep 2 #26 (28 Nov): the class word "Printer or camera" sat above "Type: Camera or recorder"; an identified printer or camera's
 // chip names its own type (the Type row's word), so the two agree. Every other class's word is a generic of its type already.
 // Swayam 29 Nov ("present the information so the person can understand it"): what a list is, why it matters, what to do
 const VULN_LEDE = `<p class="steel dw-lede">Published flaws (CVEs) in the software versions this device shows. Each line says how sure the match is: confirmed, when the exact distribution package build the service reports is listed as affected in the distribution's own security data; or likely, when only the version number matched, not confirmed. To fix one, update the software it names; the Fix first page lists the problems, worst first.</p>`;
-const POSSIBLE_LEDE = '<p class="steel dw-lede">These are not counted as problems, and each says why. The version number a service announces matches the flaw, but Linux distributions such as Ubuntu, Debian and Red Hat often fix a flaw without changing that number; some flaws are only in the SSH client programs, not this server; and some the vendor disputes. A logged-in scan (not set up yet), which reads the installed packages, would settle each one.</p>';
+const POSSIBLE_LEDE = '<p class="steel dw-lede">These are not counted as problems, and each says why. The version number a service announces matches the flaw, but a vendor or a Linux distribution often fixes a flaw without changing that number, so the number alone cannot show it is there; some flaws are only in the SSH client programs, not this server; and some the vendor disputes. A logged-in scan (not set up yet), which reads what is actually installed, would settle most of them.</p>';
 const CVSS_TITLE = 'Severity score from the published CVE record, 0 to 10; higher is worse';
 // a fragile device says why it was left alone, from the scanner's own reason (model.js fragileReasons; nothing on a feed without them)
 // review c82b5eaf SHOULD 1/2: a fallback (the check could not run) judged no kind of device, so its words replace that clause; an
@@ -425,7 +456,7 @@ function openDevice(id) {
   const st = deviceStatus(v, feed.state), mk = deviceMark(v);
   const held = heldWords(PAGE_CTX);                    // SAFETY T07d: while a Stop is out, its words, no "ended" words and no scan hint;
                                                        // NEXT 162 (bundle read): before the first slot read too (r7's words(): CHECKING's why)
-  const rows = [...v.vulns].sort((a, b) => b.cvss - a.cvss);
+  const rows = [...v.vulns].sort((a, b) => (b.cvss ?? -1) - (a.cvss ?? -1));   // NEXT 248: 0.0 before no score, never mixed
   const fnd = v.findings;
   // UI polish #20 (28 Nov): the engine merges a device's addresses (same MAC); the others show here, and the address line
   // does not repeat a title that is the address itself
@@ -440,24 +471,23 @@ function openDevice(id) {
     <div class="drawer-b">
       ${st === 'fragile' ? fragilePara(v) : ''}
       ${st === 'checking' ? '<p class="steel"><span class="live-dot"></span>Still being checked. Its known vulnerabilities appear here as soon as they are matched.</p>' : ''}
-      ${st === 'not-checked' ? `<p class="steel">Not checked: ${esc(held ? held.why : model.uncheckedWhy(feed.state))}.${LAN || held ? '' : ' The next full scan will check it.'}</p>` : ''}
+      ${st === 'not-checked' ? `<p class="steel">Not checked: ${esc(held ? held.why : model.deviceWhy(v, feed.state, model.uncheckedWhy(feed.state)))}.${LAN || held || model.noVersionRead(v, feed.state) ? '' : ' The next full scan will check it.'}</p>` : ''}
       <dl class="kv">
-        <dt>Type</dt><dd>${esc(roleLabel(v))}</dd>
+        <dt>Type</dt><dd>${esc(roleLabel(v))}${v.role_likely?.why ? `<br><span class="muted">A guess: ${esc(v.role_likely.why)}</span>` : ''}</dd>
         ${v.os ? `<dt>System</dt><dd>${esc(v.os)}</dd>` : ''}${v.vendor ? `<dt>Maker</dt><dd>${esc(v.vendor)}</dd>` : ''}
-        <dt>Worst problem</dt><dd>${st === 'done' ? (mk.level === 'none' ? `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'Nothing found (we cannot see inside the device)'}</span>` : `${sevMark(mk.level)}${mk.sure ? '' : ' <span class="conf" title="Matched from the version number a service shows, not confirmed">not confirmed: a version match</span>'}`) : worstNotDone(st, v)}</dd>
+        <dt>Worst problem</dt><dd>${st === 'done' ? (mk.level === 'none' ? `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'Nothing found (we cannot see inside the device)'}</span>` : `${sevMark(mk.level)}${model.wordSure(v, mk) ? '' : ' <span class="conf" title="Matched from the version number a service shows, not confirmed">not confirmed: a version match</span>'}`) : worstNotDone(st, v)}</dd>
         <dt>Monitoring agent</dt><dd class="muted">${esc(v.agent === 'not-checked' ? 'Not checked (SIEM is optional)' : v.agent_label)}</dd>
       </dl>
       <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap">
         <button class="btn small soon" data-soon="Patching this device needs our device agent or an admin login with write access.">${svgIcon('patch')}Patch this device</button>
         <button class="btn small ghost" data-soon="Opens this device's page in the report.">Show in the report</button></div>
-      ${v.ports.length ? `<h3>Open ports and services (${v.ports.length})</h3><table class="t dw-ports"><tbody>${v.ports.map((p) => `<tr><td class="mono">${portText(p.port)}</td><td>${esc(p.service)}</td><td class="steel">${esc(model.productText(p) || '—')}</td></tr>`).join('')}</tbody></table>` : ''}
+      ${v.ports.length ? `<h3>Open ports and services (${v.ports.length})</h3><table class="t dw-ports"><tbody>${v.ports.map((p) => `<tr><td class="mono">${portText(p.port)}</td><td>${esc(p.service)}</td><td class="steel">${esc(model.productText(p) || '—')}${((note) => (note ? `<br><span class="muted">${esc(note)}</span>` : ''))(model.portVersionNote(p, feed.state, v))}</td></tr>`).join('')}</tbody></table>` : ''}
       ${fnd.length ? `<h3>Findings (${fnd.length})</h3><ul class="cve-list">${fnd.map((f) => `<li><div class="row">${sevMark(f.severity)}<b style="font-size:var(--fs-sm)">${esc(clientText(f.title))}</b></div><p>${esc(clientText(f.action))}</p></li>`).join('')}</ul>` : ''}
-      ${st === 'done' ? `<h3>Known vulnerabilities (${rows.length})</h3>${rows.length ? `${VULN_LEDE}<ul class="cve-list" data-more="${rows.length > 6 ? 1 : 0}">${rows.map((r, i) => `<li ${i >= 6 ? 'class="extra" hidden' : ''}><div class="row">${sevMark(levelOf(r.cvss))}<button class="mono linkish" data-cve="${esc(r.cve)}">${esc(r.cve)}</button><span class="muted mono" title="${CVSS_TITLE}">CVSS ${Number(r.cvss).toFixed(1)} of 10</span>${r.kev ? kevTag() : ''}</div>${cveLine(v, r)}<div class="row">${conf(r)}<span class="muted" style="font-size:var(--fs-xs)">· ${productOf(v, r) ? `${esc(productOf(v, r))} on port` : 'port'} <span class="mono">${portText(r.port)}</span></span></div></li>`).join('')}</ul>${rows.length > 6 ? `<button class="btn small ghost" id="show-all">Show all ${rows.length} known vulnerabilities</button>` : ''}` : `<p class="steel">${v.possible.length ? 'No confirmed or likely vulnerability' : 'No known vulnerability'} matched the versions we saw. That does not mean the device is safe: we cannot see inside it.</p>`}` : ''}
+      ${st === 'done' ? `<h3>Known vulnerabilities (${rows.length})</h3>${rows.length ? `${VULN_LEDE}<ul class="cve-list" data-more="${rows.length > 6 ? 1 : 0}">${rows.map((r, i) => `<li ${i >= 6 ? 'class="extra" hidden' : ''}><div class="row">${sevMark(levelOf(r.cvss), rowWord(r.cvss))}<button class="mono linkish" data-cve="${esc(r.cve)}">${esc(r.cve)}</button>${cvssBeside(r.cvss) ? `<span class="muted mono" title="${CVSS_TITLE}">CVSS ${cvssBeside(r.cvss)} of 10</span>` : ''}${r.kev ? kevTag() : ''}</div>${cveLine(v, r)}<div class="row">${conf(r)}<span class="muted" style="font-size:var(--fs-xs)">· ${productOf(v, r) ? `${esc(productOf(v, r))} on port` : 'port'} <span class="mono">${portText(r.port)}</span></span></div></li>`).join('')}</ul>${rows.length > 6 ? `<button class="btn small ghost" id="show-all">Show all ${rows.length} known vulnerabilities</button>` : ''}` : `<p class="steel">${v.possible.length ? 'No confirmed or likely vulnerability' : 'No known vulnerability'} matched the versions we saw. That does not mean the device is safe: we cannot see inside it.</p>`}` : ''}
       ${st === 'fragile' ? fragileCves(v, rows) : ''}
       ${v.possible.length ? `<h3>Possible, listed apart and not counted (${v.possible.length})</h3>${POSSIBLE_LEDE}<ul class="cve-list">${model.possibleSort(v.possible).map((r) => `<li><div class="row"><span class="conf">Possible${st === 'fragile' ? ' · on a fragile device' : ''}</span><button class="mono linkish" data-cve="${esc(r.cve)}">${esc(r.cve)}</button>${r.kev ? kevTag() : ''}</div><div class="row"><span class="muted" style="font-size:var(--fs-xs)">${esc(model.POSSIBLE_WHY[model.possibleWhy(r)])} · ${productOf(v, r) ? `${esc(productOf(v, r))} on port` : 'port'} <span class="mono">${portText(r.port)}</span></span></div></li>`).join('')}</ul>` : ''}
     </div>`);
   $('#drawer').setAttribute('data-testid', 'device-detail');
-  $('#show-all')?.addEventListener('click', (e) => { $('#drawer').querySelectorAll('.extra').forEach((li) => { li.hidden = false; }); e.target.remove(); });
 }
 // note 2 item 3 (pen's conditions): what to do names the product, the version seen, the first fixed version when the KB has
 // one (NVD, every vulnerable range agreeing; feedview kb_facts) and the devices. A confirmed row matched the installed distribution
@@ -486,9 +516,9 @@ function openCve(id) {
   const prods = [...new Set(rows.map((r) => { const v = feed.device(r.device), p = v && portOf(v, r.port); return p ? model.productName(p) : ''; }).filter(Boolean))];   // possible rows are no vulnerability at a severity, and get no Patch button
   selected = null; viz?.highlight?.(null);
   openDrawer(`
-    <div class="drawer-h"><div>${firm.length ? sevMark(levelOf(r0.cvss)) : '<span class="conf">Possible</span>'} ${r0.kev ? kevTag() : ''}
+    <div class="drawer-h"><div>${firm.length ? sevMark(levelOf(r0.cvss), rowWord(r0.cvss)) : '<span class="conf">Possible</span>'} ${r0.kev ? kevTag() : ''}
       <h2 id="drawer-title" class="mono" style="margin-top:8px;font-size:1.2rem">${esc(id)}</h2>
-      <div class="steel" style="font-size:var(--fs-sm)">CVSS ${Number(r0.cvss).toFixed(1)}</div></div>
+      ${cvssBeside(r0.cvss) ? `<div class="steel" style="font-size:var(--fs-sm)">CVSS ${cvssBeside(r0.cvss)}</div>` : ''}</div>
       <button class="close" aria-label="Close">×</button></div>
     <div class="drawer-b">
       <p class="cv-plain">${esc(model.cvePlainTitle(id, prods, r0.cvss))}</p>${firm.length ? '' : `<p class="steel">Possible: ${esc(model.possibleReasons(possible))}.</p>`}<h3>What to do</h3>${firm.length ? cveFixLines(id, firm).map((t) => `<p class="steel" style="margin:0 0 var(--s2)">${esc(t)}</p>`).join('') : `<p class="steel" style="margin:0">Check the installed version against the vendor's or the distribution's security notice. Update it only if the notice says it is not yet fixed.</p>`}
@@ -542,9 +572,12 @@ const inlineActs = () => (heldWords(PAGE_CTX) ? '' : '<button class="btn small" 
 // the inline Vulnerabilities CSV offer: none on LAN, none while held (frame held b, review S1: redrawn with the cells below)
 const inlineCsv = () => (LAN || heldWords(PAGE_CTX) ? '' : '<button class="btn small" data-soon="Exports every match as a CSV file (the console has this today).">Download CSV</button>');
 // a slot answer or a Stop change redraws the inline pages' held cells (drawn once, at render): the Reports row and the CSV offer
+// F3 follow-up (pen 30 Nov): the inline Devices page's head (the fallback when its module fails) follows a stop change (redrawInline)
+const devHead = () => (totals(feed.state).devices == null && !feed.state.phase.live ? (heldNow() ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : `${fmt(totals(feed.state).devices)} ${model.pl(totals(feed.state).devices, 'device', 'devices')} found. Select one to see every known vulnerability on it.`);
 const redrawInline = () => { for (const td of document.querySelectorAll('[data-inline-result]')) td.innerHTML = inlineResult();
   for (const td of document.querySelectorAll('[data-inline-acts]')) td.innerHTML = inlineActs();
-  for (const el of document.querySelectorAll('[data-inline-csv]')) el.innerHTML = inlineCsv(); };
+  for (const el of document.querySelectorAll('[data-inline-csv]')) el.innerHTML = inlineCsv();
+  for (const el of document.querySelectorAll('[data-inline-devhead]')) el.innerHTML = devHead(); };
 const PAGE_MODS = ['home', 'history', 'map', 'devices', 'vulns', 'fix', 'patching', 'monitoring', 'changes', 'reports', 'services', 'settings', 'scope'];
 const PAGES = {
   home: () => '<div class="page"></div>',                    // drawn by pages/home.js
@@ -563,7 +596,7 @@ const PAGES = {
     <div class="live-more">${totalsBlock()}<section class="panel ledger" id="ledger" data-testid="device-ledger" aria-label="Devices and their known vulnerabilities"></section>
       <section class="panel" data-testid="fix-first"><div class="panel-h"><h2>Fix first</h2><a href="#/fix" style="font-size:var(--fs-sm)">The whole plan</a></div><div class="panel-b"><ol class="fix" id="fixlist"></ol></div></section>${coverageHTML()}</div></div>`,
   devices: () => { const ds = feed.devices(); const counts = Object.fromEntries(CLASSES.map((c) => [c.id, ds.filter((v) => classOf(v) === c.id).length]));
-    return `<div class="page">${totalsBlock()}${head('Devices', totals(feed.state).devices == null && !feed.state.phase.live ? 'Devices: not checked in this scan.' : `${fmt(totals(feed.state).devices)} ${model.pl(totals(feed.state).devices, 'device', 'devices')} found. Select one to see every known vulnerability on it.`, '<span class="refresh" id="refresh"><span class="live-dot"></span>New results <button class="btn small" id="refresh-btn">Show them</button></span>')}
+    return `<div class="page">${totalsBlock()}${head('Devices', `<span data-inline-devhead>${devHead()}</span>`, '<span class="refresh" id="refresh"><span class="live-dot"></span>New results <button class="btn small" id="refresh-btn">Show them</button></span>')}
       <div class="toolbar"><input class="search" id="q" placeholder="Search a name, an address or a CVE id" aria-label="Search devices">
         <button class="filter" data-f="all" aria-pressed="true">All<span class="c">${ds.length}</span></button>
         ${CLASSES.filter((c) => counts[c.id]).map((c) => `<button class="filter" data-f="${c.id}" aria-pressed="false">${c.label}<span class="c">${counts[c.id]}</span></button>`).join('')}
@@ -582,14 +615,14 @@ const PAGES = {
         <div class="row" style="margin-top:10px"><button class="btn small soon" data-soon="Sends this fix to Patching for approval.">${svgIcon('patch')}Patch this</button><button class="btn small ghost" data-soon="Accepting a risk records who decided and why.">Accept the risk</button></div></div></li>`).join('') || '<li><div><p>Nothing yet. Findings appear when the scan has checked the devices.</p></div></li>'}</ol></div></section></div>`; },
   patching: () => { const groups = new Map();
     for (const r of feed.state.headline) { const v = feed.device(r.device); const prod = v ? productOf(v, r) : ''; const key = fixTarget(r, prod);
-      const g = groups.get(key) || { fix: key, devs: new Set(), cves: new Set(), worst: 'low', kev: false }; g.devs.add(r.device); g.cves.add(r.cve); const l = levelOf(r.cvss); if (LEVEL_RANK[l] > LEVEL_RANK[g.worst]) g.worst = l; g.kev ||= r.kev; groups.set(key, g); }
+      const g = groups.get(key) || { fix: key, devs: new Set(), cves: new Set(), worst: 'unknown', kev: false, rows: [] }; g.devs.add(r.device); g.cves.add(r.cve); const l = levelOf(r.cvss); if (LEVEL_RANK[l] > LEVEL_RANK[g.worst]) g.worst = l; g.kev ||= r.kev; g.rows.push(r); groups.set(key, g); }
     const rows = [...groups.values()].sort((a, b) => LEVEL_RANK[b.worst] - LEVEL_RANK[a.worst] || b.kev - a.kev || b.devs.size - a.devs.size);
     return `<div class="page">${head('Patching', 'Apply fixes to devices, with your approval for every change and a way back.')}
       ${soonBanner('patch', 'Coming soon: on the roadmap', 'Patching needs our device agent or an admin login with write access, your approval for each change, and a rollback plan. Until then, each fix says what to do by hand.')}
       <div class="steps">${[['Pick fixes', 'From this scan, grouped by the upgrade that fixes them.'], ['Review the change', 'What changes, whether a restart is needed, how to roll back.'], ['Get approval', 'Your security lead approves each change.'], ['Schedule', 'Inside a maintenance window you set. Every result is logged.']].map(([h, p], i) => `<div class="step"><span class="k">Step ${i + 1}</span><h3>${h}</h3><p>${p}</p></div>`).join('')}</div>
       <section class="panel"><div class="panel-h"><h2>Fixes from this scan (${rows.length})</h2><div class="row"><button class="btn small soon" data-soon="Shows what will change on each device before anything runs.">Review changes</button><button class="btn small primary" data-soon="Sends the selected fixes to your security lead for approval.">Send for approval</button></div></div>
         <div class="table-wrap"><table class="t"><thead><tr><th></th><th>Fix</th><th>Worst</th><th class="num">Devices</th><th class="num">CVEs fixed</th></tr></thead><tbody>
-        ${rows.map((g, i) => `<tr><td><input type="checkbox" aria-label="Select: ${esc(g.fix)}" ${i < 3 ? 'checked' : ''}></td><td class="name">${esc(g.fix)} ${g.kev ? kevTag() : ''}</td><td>${sevMark(g.worst)}</td><td class="num">${g.devs.size}</td><td class="num">${g.cves.size}</td></tr>`).join('') || '<tr><td colspan="5" class="steel">Nothing to patch yet: fixes appear when known vulnerabilities are matched.</td></tr>'}
+        ${rows.map((g, i) => `<tr><td><input type="checkbox" aria-label="Select: ${esc(g.fix)}" ${i < 3 ? 'checked' : ''}></td><td class="name">${esc(g.fix)} ${g.kev ? kevTag(model.kevWord(g.rows, g.worst)) : ''}</td><td>${sevMark(g.worst)}</td><td class="num">${g.devs.size}</td><td class="num">${g.cves.size}</td></tr>`).join('') || '<tr><td colspan="5" class="steel">Nothing to patch yet: fixes appear when known vulnerabilities are matched.</td></tr>'}
         </tbody></table></div></section>
       <section class="panel" style="margin-top:16px"><div class="panel-h"><h2>Patch history</h2></div><div class="panel-b"><p class="steel" style="margin:0">No patches applied yet. Applied, failed and rolled-back changes will be listed here, per device.</p></div></section></div>`; },
   monitoring: () => { const rules = ['A new device joins the network', 'A new open port', 'A new critical or high vulnerability', 'A vulnerability is added to the known-exploited list', 'A certificate expires within 30 days', 'A device stops answering'];
@@ -649,12 +682,12 @@ function wireTable(kind) {
       const list = feed.devices().filter((v) => (f === 'all' || classOf(v) === f || (f === 'kev' && hasKev(v))) && (!q || `${nameOf(v)} ${v.ip} ${v.vulns.map((r) => r.cve).join(' ')}`.toLowerCase().includes(q)))
         .sort((a, b) => LEVEL_RANK[deviceLevel(b)] - LEVEL_RANK[deviceLevel(a)] || b.vulns.length - a.vulns.length || a.ip.localeCompare(b.ip, 'en', { numeric: true }));
       rows.innerHTML = list.map((v) => { const st = deviceStatus(v, s), mk = deviceMark(v);
-        return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0" role="button"><td><div class="devcell"><span class="devico">${svgIcon(classOf(v))}</span><span class="name">${esc(nameOf(v))}</span></div></td><td class="mono steel">${esc(v.ip)}</td><td class="hide-sm">${esc(roleLabel(v))}</td><td class="num hide-sm">${model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? '<span class="muted">Not checked</span>' : minibar(v)}</td><td>${st === 'done' && mk.level !== 'none' ? `${sevMark(mk.level)}${mk.sure ? '' : '<div class="conf">not confirmed</div>'}` : ''}</td></tr>`; }).join('') || '<tr><td colspan="6" class="steel">No device matches. Clear the search or pick another type.</td></tr>';
+        return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0" role="button"><td><div class="devcell"><span class="devico">${svgIcon(classOf(v))}</span><span class="name">${esc(nameOf(v))}</span></div></td><td class="mono steel">${esc(v.ip)}</td><td class="hide-sm">${esc(roleLabel(v))}</td><td class="num hide-sm">${model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? `<span class="muted">${model.notCheckedWord(v, feed.state, heldWords(PAGE_CTX)?.why)}</span>` : minibar(v)}</td><td>${st === 'done' && mk.level !== 'none' ? `${sevMark(mk.level)}${mk.sure ? '' : '<div class="conf">not confirmed</div>'}` : ''}</td></tr>`; }).join('') || '<tr><td colspan="6" class="steel">No device matches. Clear the search or pick another type.</td></tr>';
     } else {
       const m = new Map();
       for (const r of s.headline) { const x = m.get(r.cve) || { id: r.cve, cvss: r.cvss, kev: r.kev, n: 0, sure: 0, where: new Set() }; x.n++; if (honesty(r).confirmed) x.sure++; const v = feed.device(r.device); if (v) x.where.add(productOf(v, r)); m.set(r.cve, x); }
-      const list = [...m.values()].filter((x) => (f === 'all' || levelOf(x.cvss) === f || (f === 'kev' && x.kev)) && (!q || `${x.id} ${[...x.where].join(' ')}`.toLowerCase().includes(q))).sort((a, b) => b.cvss - a.cvss || b.n - a.n);
-      rows.innerHTML = list.map((x) => { const ci = cveInfo(x.id); return `<tr class="click" data-cve="${esc(x.id)}" tabindex="0" role="button"><td>${sevMark(levelOf(x.cvss))}</td><td class="mono nowrap">${esc(x.id)}</td><td>${ci.title !== x.id ? `${esc(ci.title)}<div class="muted small">${esc([...x.where].join(', '))}</div>` : esc([...x.where].filter(Boolean).join(', ') || '—')} ${x.kev ? kevTag() : ''}</td><td class="num hide-sm mono">${Number(x.cvss).toFixed(1)}</td><td class="num">${x.n}</td><td class="hide-sm">${x.sure ? `<span class="conf yes">${x.sure} confirmed</span>` : '<span class="conf">Not confirmed</span>'}</td><td class="hide-sm"><button class="btn small soon" data-soon="Patch every device with this CVE.">Patch</button></td></tr>`; }).join('') || '<tr><td colspan="7" class="steel">No known vulnerabilities yet. They appear when the scan matches versions against the knowledge base.</td></tr>';
+      const list = [...m.values()].filter((x) => (f === 'all' || levelOf(x.cvss) === f || (f === 'kev' && x.kev)) && (!q || `${x.id} ${[...x.where].join(' ')}`.toLowerCase().includes(q))).sort((a, b) => (b.cvss ?? -1) - (a.cvss ?? -1) || b.n - a.n);
+      rows.innerHTML = list.map((x) => { const ci = cveInfo(x.id); return `<tr class="click" data-cve="${esc(x.id)}" tabindex="0" role="button"><td>${sevMark(levelOf(x.cvss), rowWord(x.cvss))}</td><td class="mono nowrap">${esc(x.id)}</td><td>${ci.title !== x.id ? `${esc(ci.title)}<div class="muted small">${esc([...x.where].join(', '))}</div>` : esc([...x.where].filter(Boolean).join(', ') || '—')} ${x.kev ? kevTag() : ''}</td><td class="num hide-sm mono">${cvssNum(x.cvss) ?? '—'}</td><td class="num">${x.n}</td><td class="hide-sm">${x.sure ? `<span class="conf yes">${x.sure} confirmed</span>` : '<span class="conf">Not confirmed</span>'}</td><td class="hide-sm"><button class="btn small soon" data-soon="Patch every device with this CVE.">Patch</button></td></tr>`; }).join('') || '<tr><td colspan="7" class="steel">No known vulnerabilities yet. They appear when the scan matches versions against the knowledge base.</td></tr>';
     }
     $('#refresh')?.classList.remove('on');
   };
@@ -668,18 +701,18 @@ function wireTable(kind) {
 
 // ---------- the dashboard rail: happening now + fix first ----------
 let buf = { devices: [], vulns: new Map() };
-function feedPush(html, cls = '', t = null) {
+function feedPush(html, cls = '', t = null) {        // t: time into the scan; null: the feed's clock; false: no stamp (NEXT 256)
   const ul = $('#feedlist'); if (!ul) return;
   const li = document.createElement('li'); const c = t ?? feed.state.clock, m = Math.floor(c / 60), s = Math.floor(c % 60);
   // UI polish #17 (28 Nov): the stamp is time into the scan, not a clock time ("11:06" read as 11:06 for a scan ending 06:13)
-  li.innerHTML = `<span class="ico ${cls}">${cls === 'crit' ? '<i class="oct" aria-hidden="true"></i>' : cls === 'found' ? '+' : '•'}</span><span>${html}</span><time title="${m} min ${s} s into the scan" aria-label="${m} min ${s} s into the scan">+${m}:${String(s).padStart(2, '0')}</time>`;
+  li.innerHTML = `<span class="ico ${cls}">${cls === 'crit' ? '<i class="oct" aria-hidden="true"></i>' : cls === 'found' ? '+' : '•'}</span><span>${html}</span>${t === false ? '' : `<time title="${m} min ${s} s into the scan" aria-label="${m} min ${s} s into the scan">+${m}:${String(s).padStart(2, '0')}</time>`}`;
   ul.prepend(li); while (ul.children.length > 7) ul.lastChild.remove();
 }
 function fixRail() {                                  // the same ranked plan as the Fix first page (js/pages/plan.js; Swayam 24 Nov: "Confirmed first")
   const ol = $('#fixlist'); if (!ol) return;
   if (!planMod) { import('./pages/plan.js').then((m) => { planMod = m; fixRail(); }).catch((e) => console.warn('plan.js', e)); return; }
   const f = planMod.buildPlan(feed, model).slice(0, 5);
-  const html = f.map((x) => `<li><div>${sevMark(x.level, LEVEL_LABEL[x.level] || 'No score')}${x.sure ? '' : ' <span class="conf">not confirmed</span>'}${x.kev ? ` ${kevTag()}` : ''}<h3>${esc(x.title || x.text)}</h3><p>${esc(x.title ? x.text : '')}${x.devs?.size ? ` <span class="muted">· ${x.devs.size} device${x.devs.size > 1 ? 's' : ''}</span>` : ''}</p></div></li>`).join('') || '<li><div><p>The most important fixes appear here when the scan has checked the devices.</p></div></li>';
+  const html = f.map((x) => `<li><div>${sevMark(x.level, x.zero ? ZERO_WORD : LEVEL_LABEL[x.level] || 'No score')}${x.sure ? '' : ' <span class="conf">not confirmed</span>'}${x.kev ? ` ${kevTag(x.kevWord)}` : ''}<h3>${esc(x.title || x.text)}</h3><p>${esc(x.title ? x.text : '')}${x.devs?.size ? ` <span class="muted">· ${x.devs.size} device${x.devs.size > 1 ? 's' : ''}</span>` : ''}</p></div></li>`).join('') || '<li><div><p>The most important fixes appear here when the scan has checked the devices.</p></div></li>';
   if (ol.dataset.h !== html) { ol.innerHTML = html; ol.dataset.h = html; }
 }
 let planMod = null;
@@ -689,14 +722,17 @@ function flush() {
     feedPush(`Found ${buf.devices.length} device${buf.devices.length > 1 ? 's' : ''}: ${Object.entries(by).map(([c, n]) => `${n} ${n > 1 ? clsOf(c).label.toLowerCase() : clsOf(c).one.toLowerCase()}`).join(', ')}`, 'found');
     buf.devices = [];
   }
-  for (const [id, rows] of buf.vulns) { const v = feed.device(id); if (!v) continue; const w = rows.reduce((b, r) => LEVEL_RANK[levelOf(r.cvss)] > LEVEL_RANK[b] ? levelOf(r.cvss) : b, 'low'); const k = rows.some((r) => r.kev);
-    if (w === 'critical' || w === 'high' || k) feedPush(`<button class="linkish" data-dev="${esc(id)}">${esc(nameOf(v))}</button>: ${v.vulns.length} known vulnerabilit${v.vulns.length > 1 ? 'ies' : 'y'}, worst ${sevMark(w, LEVEL_LABEL[w].toLowerCase())}${k ? ' · known exploited' : ''}`, w === 'critical' ? 'crit' : ''); }
+  // NEXT 235 (pen 30 Nov): the worst over the whole device, not this batch; mid-run the count says so (model.feedProblem)
+  // review cd90b7eb 1: a stage waits as 'queued' (app/views.py); not while a Stop is out or unconfirmed (seedFeed's hold)
+  const later = ['queued', 'running'].includes(feed.state.stages?.find((x) => x.name === 'analyse')?.state) && !stopping() && !stopFailed();
+  for (const [id] of buf.vulns) { const v = feed.device(id); if (!v) continue; const p = model.feedProblem(v.vulns, v.findings, feed.state.phase.live, later);
+    if (p.show) feedPush(`<button class="linkish" data-dev="${esc(id)}">${esc(nameOf(v))}</button>: ${p.words}, ${p.worst === 'unknown' ? `worst: ${sevMark('unknown', 'no score')}` : `worst ${sevMark(p.worst, LEVEL_LABEL[p.worst].toLowerCase())}`}${p.kev ? ` · known exploited${p.kevWord ? `, ${p.kevWord}` : ''}` : ''}`, p.worst === 'critical' ? 'crit' : ''); }
   buf.vulns.clear();
 }
 // Swayam 29 Nov 19:05 (build 5): one line per event the run's files prove (feed.js liveEventsOf; app/livestep.py events), stamped
 // with its own time into the scan; only a device this feed draws is named, every word from the files escaped
 // review 43a9ea57 N1: the list keeps 7; events take what is left after the summary lines (at least 2, at most 5), so the oldest
-// lines that go are the devices count and the mildest vulnerability lines, never the worst (pushed last, so nearer the top)
+// lines that go are the devices count, the open ports and services counts and the mildest vulnerability lines, never the worst (pushed last, so nearer the top)
 const LIVE_EVENTS_SHOWN = 5, LIVE_EVENTS_MIN = 2, FEED_KEEP = 7;
 let evHeldSeen = null;                                // the Stop hold the list was last seeded under (stopSignal re-seeds on a flip)
 function eventWords(e, v) {
@@ -717,9 +753,28 @@ function seedFeed() {
   // file would say "checking" under the Stop's held words): no events, and the card is the scan's summary
   const evHold = stopping() || stopFailed(); evHeldSeen = evHold;
   if (h) h.textContent = s.phase.live && !evHold ? 'Happening now' : 'What this scan did';   // a finished scan's list is its summary, not live
-  if (!s.devices.size) { feedPush(s.phase.live && !stopping() && !stopFailed() ? 'Looking for devices. Each one shows here as it answers.' : s.phase.live ? 'None found yet in this scan.' : totals(s).devices == null ? 'Devices: not checked in this scan.' : stopping() || stopFailed() || !slotRead({ lan: LAN }) ? 'None found yet in this scan.' : 'No devices were found in this scan.'); return; }   // SAFETY T07b (T07 SHOULD-1): no "looking" while the Stop says stopping or not confirmed
-  feedPush(`${fmt(totals(s).devices)} ${model.pl(totals(s).devices, 'device', 'devices')} found`, 'found');
-  const top = feed.devices().filter((v) => v.vulns.length).sort((a, b) => Math.max(...b.vulns.map((r) => r.cvss)) - Math.max(...a.vulns.map((r) => r.cvss))).slice(0, 5).reverse();
+  if (!s.devices.size) { feedPush(s.phase.live && !stopping() && !stopFailed() ? 'Looking for devices. Each one shows here as it answers.' : s.phase.live ? 'None found yet in this scan.' : totals(s).devices == null ? (heldNow() ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : stopping() || stopFailed() || !slotRead({ lan: LAN }) ? 'None found yet in this scan.' : 'No devices were found in this scan.'); return; }   // SAFETY T07b (T07 SHOULD-1): no "looking" while the Stop says stopping or not confirmed
+  // pen 30 Nov (review 25ddc8cc NIT 3): the devices line carries Find devices' own end time when known, so the times run in order
+  const stD = s.stages?.find((x) => x.name === 'discover' && x.state === 'done');
+  feedPush(`${fmt(totals(s).devices)} ${model.pl(totals(s).devices, 'device', 'devices')} found`, 'found', stD && Number.isFinite(stD.finished_t) ? stD.finished_t : null);
+  // b10 mid-scan walk item 4 (pen 30 Nov): one plain line per finished step, counted off the records this feed holds (never a guess):
+  // open ports once Open ports is done (totals: null when the area was not checked), services once Services is done (a port with a
+  // product read); a step not done says nothing here.
+  // NEXT 256 (pen 30 Nov): the LAN view lists no steps, so there a step is done when its area's coverage word is exactly 'checked'
+  // (feedview _word: the stage done; never 'partly checked' or 'recorded by an import', which model.portsChecked passes too), and
+  // its line is stamped with the area's first update time (feed.js area_t: the stage's end), else no stamp, never the clock.
+  // Nothing new is sent to LAN: these are words, port lists and update times its allow-lists already carry.
+  // review 9f429cdd: one map (N3); the earliest time by a loop: a spread into Math.min throws past ~120k values (M1)
+  const AREA = { ports: 'ports', versions: 'services' };
+  const lanAt = (n) => { let m = Infinity; for (const v of feed.devices()) { const x = v.area_t?.[AREA[n]]; if (Number.isFinite(x) && x < m) m = x; } return m === Infinity ? false : m; };
+  const step = (n) => (LAN ? (s.coverage?.[AREA[n]]?.word === 'checked' ? { finished_t: lanAt(n) } : undefined)
+    : s.stages?.find((x) => x.name === n && x.state === 'done'));
+  const at = (st) => (Number.isFinite(st.finished_t) ? st.finished_t : LAN ? false : null);
+  const stP = step('ports'), stV = step('versions'), nPorts = totals(s).ports;   // stamped with the step's own end time when known
+  if (stP && nPorts != null) feedPush(`${fmt(nPorts)} open ${model.pl(nPorts, 'port', 'ports')} found`, 'found', at(stP));
+  if (stV) { const nSv = feed.devices().reduce((a, v) => a + (v.ports || []).filter((x) => x?.product).length, 0);
+    if (nSv) feedPush(`${fmt(nSv)} ${model.pl(nSv, 'service', 'services')} identified`, 'found', at(stV)); }   // NIT 2: never "0 services identified"
+  const top = model.feedPool(feed.devices());   // NEXT 240: findings rank too (model.feedProblem's worst), CVE devices no longer only
   for (const v of top) { buf.vulns.set(v.id, v.vulns); }
   flush();
   for (const f of s.findings.filter((x) => x.severity === 'critical' || x.severity === 'high').slice(-2)) feedPush(`New finding: ${sevMark(f.severity)} ${esc(clientText(f.title))}`, f.severity === 'critical' ? 'crit' : '');
@@ -977,6 +1032,11 @@ async function poll() {
 // P2b item 5: the shown run's Stop on the top bar (loopback only; the analyst bundle, which LAN never mounts): P2's run-page
 // Stop with every pin, its failed-stop note from the state route, so a reload keeps it
 let stopBox = null;
+// NEXT 249 b: the room the failed stop's by-hand strip takes under the header (app.css); 0 while no such note shows (hidden: no box)
+function noteRoom(box) {
+  const h = Math.max(0, ...[...box.querySelectorAll('.ui-stop-pop.bad')].map((p) => p.offsetHeight));
+  document.documentElement.style.setProperty('--stopnote-h', `${h}px`);
+}
 async function mountStop() {
   if (LAN || !boot.site || !boot.run || !$('#scan-btn')) return;
   try {
@@ -984,6 +1044,7 @@ async function mountStop() {
     stopBox = mod.mount($('#scan-btn'), { site: boot.site.site, runId: boot.run.id, token: TOKEN, live: () => feed.state.phase.live });
     // T06b (Q2): the bar follows the Stop's own lines (uistop.js unchanged; this only watches which line shows)
     const box = document.querySelector('.ui-stop'); if (box) new MutationObserver(() => { stopSignal(); if (stopMoved()) ledger?.stopChanged?.(); }).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
+    if (box) { noteRoom(box); const ro = new ResizeObserver(() => noteRoom(box)); box.querySelectorAll('.ui-stop-pop.bad').forEach((p) => ro.observe(p)); }
     updateStatus();
   } catch (err) { console.warn('the Stop could not be loaded', err); }
 }
@@ -993,6 +1054,10 @@ async function mountStop() {
 function stopSignal() {
   updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && (!feed.state.devices.size || evHeldSeen !== (stopping() || stopFailed()))) seedFeed();
   redrawInline();                                       // SAFETY (sweep B1): the inline Reports row's held cells follow the slot too
+  // NEXT 251 follow-up: the open drawer and the fallback table's held words too, only when those words change (review d1700b13 MUST-1:
+  // stopSignal also runs on every Stop poll, about each 2 s, so an ungated redraw would take a focused control's focus each tick)
+  const hk = JSON.stringify(heldWords(PAGE_CTX) || null);
+  if (hk !== heldDrawn) { heldDrawn = hk; refreshDevice(); tableDraw?.(); }
   const cov = document.querySelector('[data-testid="coverage"]'); if (cov) { const was = covDrawn; if (coverageHTML() !== was) cov.outerHTML = covDrawn; }
 }
 // SAFETY T07d: the slot, read by readSlot (pages/unconfirmed.js; never on LAN). Its reading is shared by every page's readSlot; since

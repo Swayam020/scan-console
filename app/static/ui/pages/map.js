@@ -8,6 +8,7 @@
 import { createScene } from '../dash/atlas/scene.js';
 import { mountKey } from '../dash/atlas/key.js';
 import { whyNot } from './unconfirmed.js';
+import { words } from './unconfirmed.js';   // NEXT 251 follow-up: a held Stop's why on the tag and the scene's not-checked words
 import { mountInetCard, inetWord } from './inetcard.js';
 import { POV_HTML, wirePov } from '../dash/atlas/pov.js';
 
@@ -16,7 +17,7 @@ const LIST = [                                               // the legend: the 
   { k: 'unknown', label: 'A match with no score' }, { k: 'possible', label: 'Possible matches: check first' }, { k: 'none', label: 'Nothing found' }, { k: 'fragile', label: 'Left alone' },
   { k: 'checking', label: 'Still being checked' }, { k: 'not-checked', label: 'Not checked' },
 ];
-const TAGS = 3;                                              // name tags on the scene: the worst devices (model.labelRank) and the one picked
+const TAGS = 3, TAG_MAX = 5;                                 // name tags on the scene: the worst devices (model.labelRank), every known-exploited one on top (at most TAG_MAX), and the one picked
 
 export function mount(host, feed, ctx) {
   const M = ctx.model, { esc, fmt, sevMark, kevTag, svgIcon } = ctx.ui;
@@ -81,7 +82,7 @@ export function mount(host, feed, ctx) {
   const inetCard = mountInetCard(el.layer.querySelector('.mp-layer-b'), feed, ctx);
   sc = createScene(root, feed, { ...ctx, tip: document.getElementById('tip') }, {
     districts: () => M.districtsOf(feed.meta, feed.state), tall: true, plane: true, inetWord: (n) => inetWord(feed, ctx, n), keep: cards, clear: foot, pick: (id) => pick(id), enterWord: 'Press Enter to show it below.',
-    dim: dimmed, tags: () => tagIds(), twin: $('.at-twin-b'), after: () => words2(),
+    dim: dimmed, tags: () => tagIds(), twin: $('.at-twin-b'), after: () => words2(), heldWhy: () => words(ctx)?.why,
     camera: true, viewChanged: povBar.viewChanged, wheelHint: povBar.wheelHint,   // build 9 item 3: Live's camera, and with it Live's framing of the devices
     // frame C (ui-1 + ui-3, 29 Nov): the horizon sits no higher than just under the find card, so the nested ring gets the ground
     horizon: () => { const c = $('.at-scene').getBoundingClientRect(), f = $('.mp-find').getBoundingClientRect(); return f.bottom - c.top + 16; },
@@ -103,7 +104,23 @@ export function mount(host, feed, ctx) {
       .map((a) => ({ l: a.left - c.left, r: a.right - c.left, t: a.top - c.top, b: a.bottom - c.top }));
   }
   const ranked = () => [...sc.recs().values()].filter((r) => r.lit && r.level !== 'none').sort((a, b) => M.labelRank(b.v, feed.state) - M.labelRank(a.v, feed.state));
-  function tagIds() { const ids = ranked().slice(0, TAGS).map((r) => r.id); const cur = shownId(); if (cur && !ids.includes(cur)) ids.push(cur); return ids; }
+  // b10 mid-scan walk item 5 (pen 30 Nov): a known-exploited device gets its tag (labelRank lifts only a critical one), ON TOP of the
+  // top TAGS in label order, never instead of one (a critical device never loses its tag to a medium one); at most TAG_MAX: above
+  // it the known exploited go first, worst level first (label order within a level), then the top TAGS
+  function tagIds() {
+    const all = ranked(), top = all.slice(0, TAGS), kev = all.filter((r) => r.kev);
+    let pick = [...top, ...kev.filter((r) => !top.includes(r))];
+    if (pick.length > TAG_MAX) pick = [...[...kev].sort((a, b) => M.LEVEL_RANK[b.level] - M.LEVEL_RANK[a.level]), ...top.filter((r) => !r.kev)].slice(0, TAG_MAX);
+    // pen 30 Nov (review 1c6d5e15 NIT 1): the card's device counts inside TAG_MAX: not tagged yet and no room, it takes the lowest
+    // non-KEV place (the last in pick, which keeps label order); every place known exploited: the last one (the card's device is
+    // ringed and named in the card, so it is always tagged); never more than TAG_MAX tags
+    const ids = pick.map((r) => r.id), cur = shownId();
+    if (cur && !ids.includes(cur)) {
+      if (ids.length < TAG_MAX) ids.push(cur);
+      else { const i = pick.map((r) => !r.kev).lastIndexOf(true); ids[i < 0 ? ids.length - 1 : i] = cur; }
+    }
+    return ids;
+  }
   // the card's default: the worst level first (confirmed before not confirmed, known exploited first), then the shared label order
   const worse = (a, b) => (M.LEVEL_RANK[b.level] - M.LEVEL_RANK[a.level]) || (b.sure - a.sure) || (b.kev - a.kev) || (M.labelRank(b.v, feed.state) - M.labelRank(a.v, feed.state));
   function shownId() { const recs = sc.recs(); if (picked && recs.has(picked)) return picked; return ranked().sort(worse)[0]?.id || null; }
@@ -116,7 +133,7 @@ export function mount(host, feed, ctx) {
     foot2();
     const halting = Boolean(ctx.stopFailed?.() || ctx.stopping?.());   // SAFETY T07b (T07 NIT-5): no "looking" while the Stop says stopping or not confirmed
     const checking = typeof ctx.slotRead === 'function' && !ctx.slotRead();   // review 11c80e31 SHOULD-1 (NEXT 164): no end word before the first slot read
-    if (!all.length) set(el.empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? 'Not checked in this scan' : halting || checking ? 'None found yet in this scan.' : 'None found'}</p>`);   // a stop out is no end (MUST-2)
+    if (!all.length) set(el.empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? (halting || checking ? 'Not checked yet' : 'Not checked in this scan') : halting || checking ? 'None found yet in this scan.' : 'None found'}</p>`);   // a stop out is no end (MUST-2)
     const cur = shownId(); if (sc.selected() !== cur) sc.select(cur);   // the device in the card is ringed on the map and in the twin
     const held = halting ? 'Not counted yet: the Stop is still under way or not confirmed.' : checking ? 'Not counted yet: the console is still reading this scan\'s state.' : '';   // NIT-3 (873e80c2): a held chip says why
     drawChips(all, noDevs, held); drawLegend(all, noDevs, halting || checking); drawDevice();
@@ -134,7 +151,7 @@ export function mount(host, feed, ctx) {
   function drawChips(all, noDevs, held) {                        // a run that never listed devices: every count is "—", never 0
     const live = feed.state.phase.live, d = diff();
     set(el.chips, CHIPS.map((c) => {
-      let n = noDevs ? null : all.filter(c.test).length, off = false, why = noDevs ? 'Devices: not checked in this scan.' : '';
+      let n = noDevs ? null : all.filter(c.test).length, off = false, why = noDevs ? (held ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : '';   // F3 (pen 30 Nov)
       if (!n && held) { n = null; why = why || held; }   // review 11c80e31 SHOULD-2: while a stop is out or the slot not read, "—", never a final 0
       if (c.id === 'inet' && !why) why = 'Devices the inside scan found on the public addresses you approved. Open to the internet: not checked yet (no outside scan).';
       if (!n && !c.layer) off = true;                   // the Internet layer's switch works with none: its card says what the scan saw
@@ -150,8 +167,11 @@ export function mount(host, feed, ctx) {
     const unsure = {}; for (const r of all) if (r.lit && M.LEVELS.includes(r.level) && !r.sure) unsure[r.level] = (unsure[r.level] || 0) + 1;   // said as such (T07 review MUST-2)
     // B9 item 6: why the fragile ones were left alone, from this run (model.fragileLine), under their row
     const fragWhy = by.fragile ? M.fragileLine(feed.meta.scope, all.filter((r) => r.status === 'fragile').map((r) => r.v)) : null;
-    set(el.list, LIST.filter((x) => by[x.k]).map((x) => `<li><span class="mp-lab"><span class="mp-k ${x.k}">${esc(x.label)}</span>${x.k === 'none' ? `<span class="mp-unsure mp-q">(we cannot see inside ${by.none === 1 ? 'the device' : 'these devices'})</span>` : ''}</span><b class="mono">${fmt(by[x.k])}${unsure[x.k] ? `<span class="mp-unsure"> · ${fmt(unsure[x.k])} not confirmed</span>` : ''}</b>${x.k === 'fragile' && fragWhy ? `<small class="mp-why">${esc(fragWhy)}</small>` : ''}</li>`).join('')
-      || `<li class="none">${noDevs ? 'Devices: not checked in this scan.' : feed.state.phase.live || halting ? 'No devices yet.' : 'No devices found.'}</li>`);
+    // NEXT 251 (pen 30 Nov): the not-checked row's reason follows a hold as the device card does (whyNot: a Stop's words first), then
+    // the lookup's own reason when it ran (noVersionWhy); nothing when neither
+    const ncWhy = by['not-checked'] ? whyNot(ctx, M.legendNoVersion(M), feed.state) : '';
+    set(el.list, LIST.filter((x) => by[x.k]).map((x) => `<li><span class="mp-lab"><span class="mp-k ${x.k}">${esc(x.label)}</span>${x.k === 'none' ? `<span class="mp-unsure mp-q">(we cannot see inside ${by.none === 1 ? 'the device' : 'these devices'})</span>` : x.k === 'not-checked' && ncWhy ? `<span class="mp-unsure mp-q">(${esc(ncWhy)})</span>` : ''}</span><b class="mono">${fmt(by[x.k])}${unsure[x.k] ? `<span class="mp-unsure"> · ${fmt(unsure[x.k])} not confirmed</span>` : ''}</b>${x.k === 'fragile' && fragWhy ? `<small class="mp-why">${esc(fragWhy)}</small>` : ''}</li>`).join('')
+      || `<li class="none">${noDevs ? (halting ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : feed.state.phase.live || halting ? 'No devices yet.' : 'No devices found.'}</li>`);
     const note = ['Taller light = worse problem.'];
     if (all.some((r) => r.inet)) note.push('Gold line = a device on a public address you approved.');
     if (all.some((r) => r.lit && !r.sure)) note.push('A hollow centre: not confirmed.');
@@ -161,9 +181,9 @@ export function mount(host, feed, ctx) {
 
   // ---------- the device card: the one picked, else the worst problem on the map ----------
   function problems(v) {
-    const rows = [...v.findings.filter((f) => f.severity !== 'info').map((f) => ({ level: M.levelClass(f.severity), text: M.clientText(f.title), sure: true })),
+    const rows = [...v.findings.filter((f) => f.severity !== 'info').map((f) => ({ level: M.levelClass(f.severity), word: M.LEVEL_LABEL[M.levelClass(f.severity)] || 'No score', text: M.clientText(f.title), sure: true })),
       // note 2 item 2 here too (hunt 29 Nov): the short plain title, never the raw NVD text cut mid-sentence (it stays in the CVE panel)
-      ...v.vulns.map((r) => ({ level: M.levelOf(r.cvss), text: `${r.cve}: ${M.cvePlainTitle(r.cve, [M.productName(v.ports.find((p) => p.port === r.port))], r.cvss)}`, kev: r.kev, sure: M.honesty(r).confirmed }))];
+      ...v.vulns.map((r) => ({ level: M.levelOf(r.cvss), word: M.rowWord(r.cvss), text: `${r.cve}: ${M.cvePlainTitle(r.cve, [M.productName(v.ports.find((p) => p.port === r.port))], r.cvss)}`, kev: r.kev, sure: M.honesty(r).confirmed }))];
     return rows.sort((a, b) => (M.LEVEL_RANK[b.level] ?? -2) - (M.LEVEL_RANK[a.level] ?? -2));
   }
   function drawDevice() {
@@ -173,9 +193,9 @@ export function mount(host, feed, ctx) {
     const where = r.d.n.cidr || r.d.n.label;
     const sys = [v.os, v.vendor].filter(Boolean).join(' · ');
     const ports = M.portsChecked(s) ? `${fmt(v.open_ports)} open ${M.pl(v.open_ports, 'port', 'ports')}` : 'open ports not checked';
-    const tags = [r.status === 'fragile' ? '<span class="mp-k fragile">Left alone on purpose</span>' : !r.lit ? `<span class="mp-k ${r.status}">${r.status === 'checking' ? 'Still being checked' : 'Not checked'}</span>`
-      : r.level === 'none' ? (v.possible.length ? '<span class="mp-k possible">Possible matches: check first</span>' : '<span class="mp-k none">Nothing found</span> <span class="conf">(we cannot see inside the device)</span>') : `${sevMark(r.level)}${r.sure ? '' : ' <span class="conf">not confirmed</span>'}`];
-    if (r.kev) tags.push(kevTag());
+    const tags = [r.status === 'fragile' ? '<span class="mp-k fragile">Left alone on purpose</span>' : !r.lit ? `<span class="mp-k ${r.status}">${r.status === 'checking' ? 'Still being checked' : M.notCheckedWord(v, s, words(ctx)?.why)}</span>`
+      : r.level === 'none' ? (v.possible.length ? '<span class="mp-k possible">Possible matches: check first</span>' : '<span class="mp-k none">Nothing found</span> <span class="conf">(we cannot see inside the device)</span>') : `${sevMark(r.level)}${r.wordSure ? '' : ' <span class="conf">not confirmed</span>'}`];
+    if (r.kev) tags.push(kevTag(r.kevWord));
     if (r.inet) tags.push('<span class="mp-inet">Public address</span>');
     const reach = r.inet
       ? `<p>Found on a public address you approved${M.portsChecked(s) && v.ports?.length ? `, with ${v.ports.slice(0, 4).map((p) => `port <span class="mono">${M.portText(p.port)}</span>`).join(', ')} open` : ''}.</p>`
@@ -183,12 +203,13 @@ export function mount(host, feed, ctx) {
     let probs;
     if (r.status === 'fragile') probs = '<p class="steel">Found, but not probed on purpose: this kind of device can fail when it is scanned. It is listed so that nothing is hidden.</p>';
     else if (r.status === 'checking') probs = '<p class="steel">Still being checked. Its known vulnerabilities appear as soon as they are matched.</p>';
-    else if (r.status === 'not-checked') probs = `<p class="steel">Not checked: ${esc(whyNot(ctx, M, s))}.</p>`;   // NEXT 162: a Stop out or the slot unread: never "ended"
+    else if (r.status === 'not-checked') probs = `<p class="steel">Not checked: ${esc(whyNot(ctx, M.forDevice(M, v), s))}.</p>`;   // pen 30 Nov 3b: the device's reason, after a Stop's words
+      // NEXT 162: a Stop out or the slot unread: never "ended"
     else {
       const rows = problems(v), c = {}; for (const x of rows) c[x.level] = (c[x.level] || 0) + 1;
       const split = ['critical', 'high', 'medium', 'low', 'unknown'].filter((l) => c[l]).map((l) => `${fmt(c[l])} ${l === 'unknown' ? 'with no score' : l}`).join(', ');
       probs = rows.length
-        ? `<h3>Its problems: ${fmt(rows.length)}${split ? ` (${split})` : ''}</h3><ul class="mp-probs">${rows.slice(0, few()).map((x) => `<li title="${esc(x.text)}">${sevMark(x.level, '')}<span><span class="mp-sr">${esc(M.LEVEL_LABEL[x.level] || 'No score')}: </span>${esc(x.text)}${x.sure ? '' : ' <span class="conf">not confirmed</span>'}</span></li>`).join('')}</ul>${rows.length > few() ? `<p class="muted">and ${fmt(rows.length - few())} more on its device page</p>` : ''}`
+        ? `<h3>Its problems: ${fmt(rows.length)}${split ? ` (${split})` : ''}</h3><ul class="mp-probs">${rows.slice(0, few()).map((x) => `<li title="${esc(x.text)}">${sevMark(x.level, '')}<span><span class="mp-sr">${esc(x.word)}: </span>${esc(x.text)}${x.sure ? '' : ' <span class="conf">not confirmed</span>'}</span></li>`).join('')}</ul>${rows.length > few() ? `<p class="muted">and ${fmt(rows.length - few())} more on its device page</p>` : ''}`
         : `<p class="steel">${v.possible.length ? 'No confirmed or likely vulnerability' : 'Nothing found (we cannot see inside the device)'}.</p>`;
     }
     set(el.dev, `<div class="mp-who"><span class="mp-cap">${picked === id ? 'Selected device' : 'The worst problem on the map'}</span>

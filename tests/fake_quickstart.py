@@ -74,6 +74,9 @@ Env switches (set by the test's launcher):
   FAKE_QS_CAP=1         every key n is taken: cover_new null, and a call that must make a site is refused
   FAKE_QS_HOLD=FILE     wait until FILE exists before doing anything else
   FAKE_FINISH=1         a confirmed scan is done at once
+  FAKE_STAGE_FILES=DIR  with FAKE_GATE=FILE: a confirmed scan runs and stops as tests/fake_engine.py's
+                        staged mode does (NEXT 254), over the real twelve stages; done also writes
+                        the fake report.html (as FAKE_FINISH)
   FAKE_RUN_S=SEC        (item 6) a confirmed scan not stopped is done by itself after SEC (off by default)
   FAKE_SIGINT_LOG=FILE  append one `sigint` line to FILE per SIGINT, before acting on it (diagnostic
                         only: the stop pins count signals at the sender)
@@ -110,12 +113,13 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))    # the repo root, for scanengine
 
 from scanengine.estimate import duration_text, estimate                               # noqa: E402
+from scanengine import prestart                                                       # noqa: E402
 from scanengine.intensity import DEFAULT_INTENSITY, KEYS, resolve_intensity           # noqa: E402
 from scanengine.run import RunState, StageState, now_iso, private_mkdir, run_id_ok    # noqa: E402
 from scanengine.scope import load_cidrs                                               # noqa: E402
 from scanengine.site import NAME_RE                                                   # noqa: E402
 from scanengine.text import plural                                                    # noqa: E402
-from fake_engine import estimate_counts, post_steps   # noqa: E402  (the script's own folder: tests/)
+from fake_engine import estimate_counts, post_steps, run_staged   # noqa: E402  (the script's own folder: tests/)
 
 ENGINE_PREFIX = ["-m", "scanengine.cli", "quickstart"]
 DEFAULT_NET = {"cidr": "192.0.2.0/24", "gateway": "192.0.2.1", "mac": "02:00:5e:00:00:01"}
@@ -450,6 +454,21 @@ class Call:
                                 stderr=subprocess.DEVNULL, start_new_session=True)
         with open(run_dir / "tool-pgids", "a") as pgids:
             pgids.write(f"{tool.pid}\n")
+        staged = os.environ.get("FAKE_STAGE_FILES")
+        if staged is not None:              # NEXT 254: tests/fake_engine.py's staged run and stop
+            def kill_tool():
+                try:
+                    os.killpg(tool.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                tool.wait()
+            rc = run_staged(state, run_dir, Path(staged), Path(os.environ["FAKE_GATE"]), kill_tool,
+                            stopped=lambda: bool(stop))
+            if rc == 0:
+                report = run_dir / "report.html"
+                report.write_text("<!doctype html><title>fake report</title>\n")
+                self.out["report"] = str(report)
+            return rc
         # FAKE_RUN_S (item 6, test only, off by default): a confirmed scan that is not stopped finishes by itself after SEC
         run_s = os.environ.get("FAKE_RUN_S")
         deadline = time.monotonic() + float(run_s) if run_s else None
@@ -540,7 +559,11 @@ def proposal(proposed: list[dict], remove: list[str], *, site: str | None, writt
             "removed": [n["cidr"] for n in proposed if n["cidr"] in remove], "excluded": list(excluded),
             "notes": [n["note"] for n in proposed if n["note"]] + ([ONE_NETWORK] if len(networks) > 1 else []),
             "discover_estimate_s": seconds,
-            "discover_estimate": text, "written": written, "unchanged": site is not None and not written,
+            "discover_estimate": text,
+            # NEXT 272: the engine's own ports bound (no site's deny here: the fake's sites start without one; no naabu)
+            **prestart.ports_bound([(m["cidr"], m["scanner_ip"], m["address_count"]) for m in map(network_item, networks)],
+                                   deny=(), intensity=DEFAULT_INTENSITY, ports_extra=(), site_rules=None, naabu=False),
+            "written": written, "unchanged": site is not None and not written,
             "replaced": list(replaced)}
 
 

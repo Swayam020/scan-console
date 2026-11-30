@@ -5,8 +5,8 @@
 // it lives inside the card, its own grid cell with overflow hidden, so it never sits over or moves another panel. The scope list,
 // the authorise controls and Stop are on other screens or in the top bar: the card is on the running screen only.
 // Data: one GET of the run's own feed (the route Home and History read) on each of the page's reads (every 10 s while running);
-// the shared scene (dash/atlas/scene.js) draws it on the plane, as Live and the map do, with no camera (review 6ced8366 SHOULD-3: the
-// Network map's camera draws a field layout, so the glimpse is close to the map, not the same). A failed read keeps the last picture; the module is loaded on its own (page.js), so a broken one never takes the page down.
+// the shared scene (dash/atlas/scene.js) draws it on the plane in the nested layout Swayam approved for Live, the map and the twin
+// (one network ring, the groups inside; build 10 item 2, scene opt.nested from ui-1), and without the camera (so no camera hands and no listeners). A failed read keeps the last picture; the module is loaded on its own (page.js), so a broken one never takes the page down.
 import { getJSON } from '/static/ui/net.js';
 import { createFeed } from '/static/ui/feed.js';
 import { createScene } from '/static/ui/dash/atlas/scene.js';
@@ -43,7 +43,7 @@ export function mountMini(ctx) {
         sc?.destroy(); sc = null;
         const next = createFeed({ snapshot: snap });
         // review 6ced8366 SHOULD-2: the lights keep clear of the card's caption and link (the map's opt.clear shape, host px)
-        sc = createScene(el, next, { model: ctx.model }, { districts: () => ctx.model.districtsOf(next.meta, next.state), tall: true, plane: true, clear: words });
+        sc = createScene(el, next, { model: ctx.model }, { districts: () => ctx.model.districtsOf(next.meta, next.state), tall: true, plane: true, nested: true, clear: words });
         feed = next; key = k;            // review NIT-2: only once the scene is made, so a failed one is tried again on the next read
         feed.start();
       } else feed.load(snap);

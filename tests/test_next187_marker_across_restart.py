@@ -257,7 +257,7 @@ def test_next187_the_feed_carries_the_flag_on_loopback_and_holdof_holds_by_it():
     loopback holdOf holds a run whose own feed carries it ('failed'), before anything else."""
     root = Path(__file__).resolve().parent.parent / "app"
     fv = (root / "feedview.py").read_text()
-    assert '"stop_unconfirmed": stop_unconfirmed(run_dir)}' in fv and "if lan else {})}" not in fv
+    assert '"stop_unconfirmed": stop_unconfirmed(run_dir),' in fv and "if lan else {})}" not in fv   # NEXT 278: a key follows it
     fj = (root / "static" / "ui" / "feed.js").read_text()
     assert "lan && snap.stop_unconfirmed" not in fj and fj.count("snap.stop_unconfirmed === true") == 2
     u = (root / "static" / "ui" / "pages" / "unconfirmed.js").read_text()

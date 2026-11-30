@@ -95,7 +95,7 @@ HELD_ROWS = ["Not read", "Not read", "Not read", "Not read", "Not read", "Import
 @needs_node
 def test_safety_sweep_b1_b3_held_words_never_say_stopped(tmp_path):
     out = _run(tmp_path)
-    for case, end in (("unread", "Checking…"), ("failed", "Did not confirm it stopped"), ("stopping", "Stopping…")):
+    for case, end in (("unread", "Checking…"), ("failed", "Stop not confirmed"), ("stopping", "Stopping…")):
         assert out[case]["rows"] == HELD_ROWS, case                    # B3: no finished row says its end word while held
         assert out[case]["result"] == f'<b class="warn">{end}</b>', case   # B1: the inline Reports row says the hold's word
         assert out[case]["csv"] is False and out[case]["csvFn"] is False, case   # B1: no CSV offer while held
@@ -105,7 +105,7 @@ def test_safety_sweep_b1_b3_held_words_never_say_stopped(tmp_path):
     assert out["clear"]["result"] == "Scan stopped" and out["clear"]["csv"] is True and out["clear"]["csvFn"] is True and out["clear"]["acts"] is True
     assert "Running" in out["clear_live"]
     assert out["lan"] == {"rows": HELD_ROWS, "csv": False, "csvFn": False}             # LAN: no row flag read, so never an end word; LAN has no CSV
-    assert out["redrawn"] == ['<b class="warn">Did not confirm it stopped</b>', '', '']   # frame held b (S1): the CSV offer too
+    assert out["redrawn"] == ['<b class="warn">Stop not confirmed</b>', '', '']   # frame held b (S1): the CSV offer too
     assert "Download CSV</button>" in out["unheld_csv"]
     assert out["loading"] == '<div class="page"><p class="steel">Loading…</p></div>'
 

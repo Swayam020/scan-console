@@ -30,6 +30,11 @@
 <p class="notice notice-warn">Partial run: {{ partial_failed|join(", ") }} failed — what is listed
   here is what the rest of the run saw.</p>
 {% endif %}
+{% if run_finished and partial_left_out %}
+{# NEXT 277: a check a time budget left out is not a failed one; it was not started #}
+<p class="notice notice-warn">Partial run: {{ partial_left_out|join(", ") }} left out — what is listed here is what
+  the rest of the run saw.</p>
+{% endif %}
 
 {# All five cells, always, zero-filled: a strip that leaves a severity out because this run found
    none of it reads as a clean network rather than as a run that looked and did not find. #}
@@ -133,7 +138,7 @@
    would read as a complete answer. The engine's own words, unedited. A site's `exceptions.yml` is a
    different file written by different hands, so its complaints get their own heading in this block
    and never join the rules' list — and change no count on this page, which is the run's own. #}
-{% if rule_errors or exception_problems %}
+{% if rule_errors or exception_problems or likely_role_errors %}
 <section class="panel" id="rule-errors">
   {%- if rule_errors %}
   <div class="panel-head"><h2>Rules skipped because they are malformed</h2>
@@ -147,6 +152,12 @@
       which change none of the counts above.</p>
   </div>
   <ul class="evidence">{% for line in exception_problems %}<li>{{ line }}</li>{% endfor %}</ul>
+  {%- endif %}
+  {%- if likely_role_errors %}
+  <div class="panel-head"><h2>Likely-role table entries that could not be read</h2>
+    <p class="quiet">Devices no role rule named carry no guess from these entries; no role, count or finding changes.</p>
+  </div>
+  <ul class="evidence">{% for line in likely_role_errors %}<li>{{ line }}</li>{% endfor %}</ul>
   {%- endif %}
 </section>
 {% endif %}

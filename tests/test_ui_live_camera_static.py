@@ -74,7 +74,8 @@ def test_lives_home_looks_down_a_little_and_every_other_page_keeps_the_frames_vi
 
 def test_the_home_view_is_the_frames_own_projection():
     scene = SCENE.read_text()
-    assert "const prj0 = (x, z, y = 0) => { const s = FOC / (z + CAM); return [CX + x * s, HOR + (CH - elev(x, z) - y) * s, s]; };" in scene
+    assert "const prj0 = (x, z, y = 0) => { const s = FOC / (z + CAM); return [CX + x * s, HG + (CH - elev(x, z) - y) * s, s * MK]; };" in scene
+    assert "const HG = FIELD ? HOR - FIELD_LIFT : HOR;" in scene and "let MK = 1;" in scene   # off the field: HG = HOR, MK = 1, as before
     assert "if (!opt.camera || atHome()) { V = null; return; }" in scene
     assert "if (!V) return prj0(x, z, y);" in scene                      # at home (and on the map) every point is drawn as before
     lay = _body(scene, "function layout(nets) {", "function sync() {")
@@ -96,7 +97,7 @@ def test_nothing_behind_the_eye_is_drawn():
 def test_the_camera_keeps_in_reach_and_a_drag_is_never_a_click():
     scene = SCENE.read_text()
     assert "const TILT = [-0.08, 1.35], ZOOM = [0.35, 1.8], PAN = 900;" in scene
-    assert "cam.tilt = clamp(cam.tilt, TILT[0], TILT[1]); cam.k = clamp(cam.k, ZOOM[0], ZOOM[1]);" in scene
+    assert "cam.tilt = clamp(cam.tilt, TILT[0], TILT[1]); cam.k = clamp(cam.k, ZOOM[0], FIELD ? FIT_K : ZOOM[1]);" in scene   # build 10: a fixed cap, never raised by a past fit
     assert "if (drag?.moved) skipClick = true;" in scene
     down = _body(scene, "const onDown = (e) => {", "function onDrag(e)")
     assert "clearTimeout(hoverT);" in down                                # review SHOULD: no tooltip lands on a drag
@@ -161,7 +162,8 @@ def test_the_named_views_and_their_controls():
     assert ("const VIEWS = { overview: { yaw: 0, tilt: 0, k: 1 }, low: { yaw: 0.42, tilt: -0.06, k: 0.85 }, "
             "top: { yaw: 0, tilt: 1.32, k: 1.05 } };") in scene
     assert "goTo(name === 'reset' ? { ...VW.overview, px: 0, pz: 0 } : VW[name] || VW.overview)" in scene   # Reset and Overview: Live's home
-    assert "const viewName = () => Object.keys(VW).find((n) => ['yaw', 'tilt', 'k'].every((q) => Math.abs(cam[q] - VW[n][q]) < 1e-3)) || null;" in scene
+    assert ("const viewName = () => Object.keys(fitFor).find((n) => sameCam(cam, fitFor[n])) || "
+            "Object.keys(VW).find((n) => ['yaw', 'tilt', 'k'].every((q) => Math.abs(cam[q] - VW[n][q]) < 1e-3)) || null;") in scene   # build 10: a fitted view counts too
     assert "ms = rm?.matches ? 0 : 450" in scene                          # reduced motion: a named view is reached at once
     for word in ('data-view="overview" aria-pressed="true">Overview<', 'data-view="low" aria-pressed="false">Low<',
                  'data-view="top" aria-pressed="false">Top-down<', 'data-view="reset">Reset<',
@@ -170,7 +172,7 @@ def test_the_named_views_and_their_controls():
     assert 'class="at-pov" role="group" aria-label="Point of view" hidden' in pov
     assert "if (b.dataset.view !== 'reset') b.setAttribute('aria-pressed', String(b.dataset.view === name));" in pov   # Reset is never pressed
     assert "pov.hidden = !sc.recs().size;" in live                        # no controls over an empty scene
-    assert "destroy() { off(); povBar.destroy(); cancelAnimationFrame(numRaf); markKey.el.removeEventListener('toggle', keyRoom); window.removeEventListener('resize', keyRoom); markKey.destroy(); sc.destroy(); root.remove(); }," in live
+    assert "destroy() { off(); hudRO?.disconnect(); povBar.destroy(); cancelAnimationFrame(numRaf); markKey.el.removeEventListener('toggle', keyRoom); window.removeEventListener('resize', keyRoom); markKey.destroy(); sc.destroy(); root.remove(); }," in live
     assert "destroy() { clearTimeout(t); pov.removeEventListener('click', onPov); }" in pov   # final3: the key cap's listeners
     d = _body(scene, "destroy() {", "hideTip();\n    },")
     for f in ("cancelAnimationFrame(aliveRaf)", "cancelAnimationFrame(camRaf)", "cancelAnimationFrame(twRaf)",

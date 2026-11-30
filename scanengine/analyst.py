@@ -12,6 +12,7 @@ from pathlib import Path
 
 from scanengine.run import COUNTS_NOT_SHOWN
 from scanengine import coverage as cov
+from scanengine import roles as role_rules
 from scanengine import rules
 from scanengine.report import build_context
 from scanengine.scope import ip_key
@@ -38,10 +39,17 @@ def _gaps(ctx: dict, devices: list[dict]) -> list[str]:
         gaps.append("SIEM agent coverage was not checked: no device can be called monitored or not")
     if kpis["alerts_from_scan"] is None:
         gaps.append("SIEM alerts about the scan were not checked: whether the scan was seen is unknown")
-    fragile = sorted((d["id"] for d in devices if d.get("fragile")), key=ip_key)
+    # NEXT 229 (review 09d61ba3 MUST-1): a partly fragile device had its other addresses probed
+    partly = kpis.get("partly") or []
+    fragile = sorted((d["id"] for d in devices if d.get("fragile") and d["id"] not in {p["id"] for p in partly}), key=ip_key)
     if fragile:
         gaps.append(f"{len(fragile)} fragile host(s) were only discovered and port-listed, never "
                     f"probed for versions, web or TLS: {', '.join(fragile)}")
+    for p in partly:
+        gaps.append(f"on {p['name']} only the fragile address{'' if len(p['left']) == 1 else 'es'} {', '.join(p['left'])} "
+                    f"{'was' if len(p['left']) == 1 else 'were'} left alone (port-listed only); its other "
+                    f"address{'' if len(p['rest']) == 1 else 'es'} {', '.join(p['rest'])} "
+                    f"{'was' if len(p['rest']) == 1 else 'were'} not held back")
     if ctx.get("web_carry"):
         wc = ctx["web_carry"]
         head = (f"{wc['carried']} of {wc['total']} web services were unchanged since run "
@@ -67,12 +75,16 @@ def build_facts(run_dir: Path, site: Site | None, now: datetime) -> dict:
     ctx = build_context(run_dir, site, now)
     devices = [d for d in _read_inventory(run_dir) if isinstance(d, dict) and "id" in d]
     rows = {r["id"]: r for r in ctx["appendix_inventory"]}
+    by_id = {d["id"]: d for d in devices}
     facts = []
     for f in ctx["findings"]:
         hit = [rows.get(d["id"], {}) for d in f["devices"]]
+        # NEXT 270 review dd80035e S1 (pen 30 Nov): a finding is counted by real roles only (roles.role), never by a guess
+        # (the TTL hint the report's cell shows, or a likely role)
         by_role: dict[str, int] = {}
-        for r in hit:
-            by_role[r.get("role") or "unknown"] = by_role.get(r.get("role") or "unknown", 0) + 1
+        for d in f["devices"]:
+            r = role_rules.role(by_id.get(d["id"], {}))
+            by_role[r] = by_role.get(r, 0) + 1
         facts.append(_fact(f"F:{f['rule']}", "finding", {
             "severity": f["severity"], "title": f["title"], "action": f["action"],
             "count": len(f["devices"]), "by_role": dict(sorted(by_role.items())),

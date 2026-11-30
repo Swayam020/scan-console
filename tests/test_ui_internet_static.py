@@ -56,7 +56,8 @@ def test_31_the_night_page_keeps_option_a_and_its_honest_words():
 def test_31_not_checked_is_never_zero_or_nothing_found_and_unsure_levels_say_so():
     code = re.sub(r"(^|\s)//[^\n]*", r"\1", PAGE.read_text())
     assert "else if (st === 'checking' && !p.n) probs = '<span class=\"in-mute\">problems not checked yet</span>';" in code
-    assert "else if (st === 'not-checked') probs = '<span class=\"in-mute\">problems not checked</span>';" in code
+    assert "const why = M.noVersionRead(v, s) || words(ctx) ? whyNot(ctx, M.legendNoVersion(M), s) : '';" in code   # pen 30 Nov 3b; NEXT 251: the hold first
+    assert "probs = `<span class=\"in-mute\">problems not checked${why ? `: ${esc(why)}` : ''}</span>`;" in code
     assert "M.portsChecked(s) ? `${fmt(v.open_ports || 0)} open" in code and "open ports not checked" in code
     assert "if (st === 'fragile') probs = '<span class=\"in-mute\">left alone on purpose: not probed</span>';" in code
     assert "${p.unsure ? ` · ${fmt(p.unsure)} not confirmed` : ''}" in code                     # T07 review SHOULD-2 / MUST-2: said as such

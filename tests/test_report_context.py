@@ -268,7 +268,7 @@ def test_the_context_holds_exactly_the_keys_the_template_asks_for(tmp_path, site
                         "coverage", "changes", "actions", "method", "appendix_inventory",
                         "appendix_versions", "appendix_web", "appendix_smb", "appendix_tls_ssh",
                         "analyst", "fleet", "web_carry", "vulns", "accepted_count",
-                        "exception_problems", "scan_gaps"}
+                        "exception_problems", "scan_gaps", "versions_step"}   # NEXT 230 (270's N1 note: the console only)
 
 
 def test_meta_describes_the_run_in_the_site_timezone(tmp_path, site):
@@ -284,7 +284,7 @@ def test_meta_describes_the_run_in_the_site_timezone(tmp_path, site):
         "marking": REPORT_TEXT_DEFAULTS["marking"],
         "cover_kicker": REPORT_TEXT_DEFAULTS["cover_kicker"],
         "cover_note": REPORT_TEXT_DEFAULTS["cover_note"],
-        "state": "done", "failed_stages": []}
+        "state": "done", "failed_stages": [], "left_out_stages": []}
 
 
 def test_a_partial_run_names_its_failed_stages_for_the_cover(tmp_path, site):
@@ -331,7 +331,7 @@ def test_kpis_are_counted_from_the_run_files(tmp_path, site):
         "findings_by_severity": {"critical": 1, "high": 1, "medium": 0, "low": 0, "info": 1},
         "high_or_critical": 2, "alerts_from_scan": 7,
         # B9 items 1-3 (pen 29 Nov): the camera is fragile, so every count says what it covers
-        "probed": 2, "fragile": 1,
+        "probed": 2, "fragile": 1, "partly_fragile": 0, "partly_left": 0, "partly": [],   # NEXT 229: a device with only some fragile addresses
         "scope_note": "1 of 3 devices is fragile: left alone, port-listed only, never probed for versions, SMB, "
                       "web, TLS or SSH"}
 
@@ -449,7 +449,8 @@ def test_the_changes_since_the_previous_run_are_the_diff_as_written(tmp_path, si
     assert ctx["changes"] == {"previous": "20261110_100000", "new": ["192.0.2.9"],
                               "gone": ["192.0.2.4"], "changes": DIFF["changes"],
                               "agents": {"before": 1, "after": 1},
-                              "versions_unchecked": None}       # an older diff.json has no such key
+                              "versions_unchecked": None,       # an older diff.json has no such key
+                              "versions_baseline_left_out": None}
 
 
 def test_the_action_list_is_one_row_per_finding_in_finding_order(tmp_path, site):
@@ -488,6 +489,7 @@ def test_method_reports_stages_tools_fragile_hosts_and_the_site_scope(tmp_path, 
         "tools": TOOL_VERSIONS,
         "fragile_devices": 1,
         "auto_fragile": None,    # Z7: this run never classified (before schema 1.2)
+        "hypervisor": None,      # HYPERVISOR-CHECK-30N 5d: no device was a hypervisor candidate
         "site_scope": {"allow": ["192.0.2.0/29"], "deny": ["192.0.2.1/32"],
                        "fragile": ["192.0.2.7/32"]},
         "retention": DEFAULT_RETENTION_LINE,
@@ -569,13 +571,13 @@ def test_appendix_b_lists_every_port_that_gave_a_product(tmp_path, site):
     ctx = build_ctx(tmp_path, site)
     assert ctx["appendix_versions"] == [
         {"id": "192.0.2.5", "port": 22, "proto": "tcp", "service": "ssh",
-         "product": "OpenSSH 8.9"},
+         "product": "OpenSSH 8.9", "not_exact": None},
         {"id": "192.0.2.5", "port": 445, "proto": "tcp", "service": "smb",
-         "product": "Samba smbd 4.16"},
+         "product": "Samba smbd 4.16", "not_exact": None},
         {"id": "192.0.2.9", "port": 22, "proto": "tcp", "service": "ssh",
-         "product": "OpenSSH 9.6"},
+         "product": "OpenSSH 9.6", "not_exact": None},
         {"id": "192.0.2.9", "port": 3389, "proto": "tcp", "service": "ms-wbt-server",
-         "product": "xrdp"}]
+         "product": "xrdp", "not_exact": None}]
 
 
 def test_appendix_c_lists_the_web_results_of_each_device(tmp_path, site):

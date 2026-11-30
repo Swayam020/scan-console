@@ -37,7 +37,7 @@ const { mount } = await import(root + '/pages/home.js');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (x) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[x]);
 const ctx = { lan: Boolean(c.lan), site: 'lab', runId: 'r2', sites: [{ site: 'lab', display_name: 'Lab', runs: c.bootStopped ? [run('r2', 'stopped'), ...older] : [run('r2', 'running'), ...older] }],
   ui: { esc, fmt: String, fmtTime: (s) => s, sevMark: () => '', kevTag: () => '' },
-  model: { tookWords: () => '', totals: () => ({ devices: 2, matches: 0, kev: 0, byLevel: {} }), matchingRan: () => true, deviceMark: () => ({ level: 'none' }), pl: (n, a, b) => (n === 1 ? a : b) } };
+  model: { tookWords: () => '', totals: () => ({ devices: 2, matches: 0, kev: 0, byLevel: {} }), matchingRan: () => true, deviceMark: () => ({ level: 'none' }), deviceChecked: (v) => !v.fragile, noneChecked(st) { const d = st.devices; return !st.phase?.live && d instanceof Map && d.size > 0 && ![...d.values()].some((v) => this.deviceChecked(v, st)); }, noneCheckedWhy: () => 'the version check did not finish', pl: (n, a, b) => (n === 1 ? a : b) } };
 const on = {};
 const feed = { state: { run: { state: 'running', started: 'start-r2' }, phase: { live: true, text: 'Scanning' }, step: 'Open ports', progress: 0.2, progressKnown: false, findings: [], notes: [], devices: new Map(), coverage: {} },
   meta: {}, on(ev, f) { (on[ev] ||= []).push(f); return () => {}; } };
@@ -129,8 +129,8 @@ def test_safety_a5_stop_then_overview_never_reads_running_once_the_stop_is_settl
 @needs_node
 def test_safety_a5_a_stop_not_confirmed_keeps_the_strip_in_its_words(tmp_path):
     out = _run(tmp_path, "failed")
-    assert out["failed"]["strip"] == "Scanning Lab Did not confirm it stopped Watch it live"
-    assert out["failed"]["now"] == "Did not confirm it stopped · started start-r2"
+    assert out["failed"]["strip"] == "Scanning Lab Stop not confirmed Watch it live"
+    assert out["failed"]["now"] == "Stop not confirmed · started start-r2"
 
 
 @needs_node
@@ -153,7 +153,7 @@ def test_safety_a5_a_failed_read_keeps_the_last_list(tmp_path):
 def test_safety_a5_review_should1_after_a_reload_a_failed_stop_never_reads_nothing_running(tmp_path):
     # a reload after a failed stop: the boot list already says stopped (never seen live), the slot says not confirmed
     out = _run(tmp_path, "boot", bootStopped=True, listStopped=True, slotFailed=True)
-    assert out["mount"] == {"strip": "", "now": "Did not confirm it stopped"}   # was "Nothing"
+    assert out["mount"] == {"strip": "", "now": "Stop not confirmed"}   # was "Nothing"
 
 
 @needs_node
@@ -169,9 +169,9 @@ def test_safety_a5_review_should2_lan_reads_a_run_that_ended_again_until_its_mar
     assert out["mount"] == {"strip": "Scanning Lab Scanning · Open ports Watch it live", "now": "Started start-r2"}
     assert out["lanEnded"]["strip"] == "" and out["lanEnded"]["now"] == "Nothing" and "· Stopped " in out["lanEnded"]["card"]
     # the marker landed after the list said stopped: the run's feed is read again on the next poll, and it holds
-    assert "· Did not confirm it stopped " in out["lanMarked"]["card"] and "· Stopped " not in out["lanMarked"]["card"], out["lanMarked"]
-    assert out["lanMarked"]["strip"] == "Scanning Lab Did not confirm it stopped Watch it live"
-    assert out["lanMarked"]["now"] == "Did not confirm it stopped · started start-r2"
+    assert "· Stop not confirmed " in out["lanMarked"]["card"] and "· Stopped " not in out["lanMarked"]["card"], out["lanMarked"]
+    assert out["lanMarked"]["strip"] == "Scanning Lab Stop not confirmed Watch it live"
+    assert out["lanMarked"]["now"] == "Stop not confirmed · started start-r2"
     assert out["lanStale"] == out["lanMarked"]                               # a flag read true stays true for the mount
     assert out["lanTimersAfter"] == 0                                        # the follow ends after frame.js LAN_SLOW_FOR_MS
 
@@ -199,7 +199,7 @@ def test_next198_after_a_stop_the_scanned_networks_card_reads_its_new_run_withou
     for k in ("stoppingCard", "holdCard"):
         assert "Latest scan start-r2 · Stopping…" in out[k] and "Stopped" not in out[k] and "Latest finished" not in out[k], (k, out[k])
     failed = _run(tmp_path / "f", "failed", onlyRun=True)["failedCard"]
-    assert "Latest scan start-r2 · Did not confirm it stopped" in failed and "Latest finished" not in failed, failed
+    assert "Latest scan start-r2 · Stop not confirmed" in failed and "Latest finished" not in failed, failed
 
 
 @needs_node
