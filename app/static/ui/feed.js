@@ -36,10 +36,10 @@ export const ASSET_CLASSES = [
   { id: 'internet', label: 'Internet-facing', one: 'Internet-facing service', says: 'Services on the public addresses you approved, as the inside scan saw them' },
   { id: 'unknown', label: 'Not identified yet', one: 'Device not identified yet', says: 'Found, but the scan could not tell what it is' },
 ];
-const NETWORK_ROLES = ['firewall', 'switch', 'access-point', 'router'];
+const NETWORK_ROLES = ['firewall', 'switch', 'access-point', 'router', 'network-device'];
 const SERVER_ROLES = ['domain-controller', 'pam-vault', 'jump-server', 'linux', 'nas', 'website', 'mail-gateway', 'vpn-gateway'];
 export const ROLE_LABEL = {
-  firewall: 'Firewall', switch: 'Network switch', 'access-point': 'Wi-Fi access point', 'domain-controller': 'Domain controller',
+  firewall: 'Firewall', switch: 'Network switch', 'access-point': 'Wi-Fi access point', 'network-device': 'Network equipment', 'domain-controller': 'Domain controller',
   'pam-vault': 'Privileged-access vault', 'jump-server': 'Jump server', windows: 'Windows computer', linux: 'Linux server', nas: 'Network storage',
   printer: 'Printer', camera: 'Camera or recorder', website: 'Public website', 'mail-gateway': 'Mail gateway', 'vpn-gateway': 'VPN gateway', unknown: 'Not identified yet',
 };

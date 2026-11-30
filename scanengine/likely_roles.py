@@ -238,7 +238,7 @@ HANDOFF_FAILED = "auto-fragile hand-off failed"          # scanengine/pipeline.p
 TIER_STAGES = ("ports", "versions", "smb", "web", "tls", "ssh", "wazuh")    # pipeline.STAGE_ORDER from ports on
 DONE = ("done", "partial")
 # feed.js classOf (role -> asset class) composed with model.js classOf's override; the class word is ASSET_CLASSES `one`
-NETWORK_ROLES = ("firewall", "switch", "access-point", "router")
+NETWORK_ROLES = ("firewall", "switch", "access-point", "router", "network-device")
 SERVER_ROLES = ("domain-controller", "pam-vault", "jump-server", "linux", "nas", "website", "mail-gateway", "vpn-gateway")
 CLASS_WORD = {"endpoint": "Endpoint", "server": "Server", "network": "Network device", "iot": "Printer or camera"}
 _SERVER_OS = re.compile(r"server", re.IGNORECASE | re.ASCII)   # as JS /server/i: no "ſ" folding (review 2365e647 NIT-1)

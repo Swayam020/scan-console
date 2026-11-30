@@ -167,7 +167,7 @@ def test_likely_roles_gear_makers_are_on_the_role_rule():
     spelled = {"Juniper": "Juniper Networks", "Palo Alto": "Palo Alto Networks", "Ruckus": "Ruckus Wireless",
                "Ubiquiti": "Ubiquiti Inc", "Fortinet": "Fortinet, Inc.", "Extreme Networks": "Extreme Networks, Inc."}
     for name in _likely_gear():
-        if name in ("Aruba", "Cisco", "Netgear", "MikroTik"):
+        if name in ("Aruba", "Cisco", "Netgear"):
             continue
         assert re.search(want, spelled.get(name, name)), name
 

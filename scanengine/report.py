@@ -51,7 +51,7 @@ from scanengine.tools import scrubbed_environ
 from scanengine.text import plural
 
 NO_ANALYSIS = "run has no inventory; run analysis first"   # the one refusal message the CLI prints
-OTHER_ROLES = ("camera", "printer", "unknown")  # roles coverage lists host by host, not per role
+OTHER_ROLES = ("camera", "printer", "network-device", "unknown")  # roles coverage lists host by host, not per role (308)
 SUMMARY_SEVERITIES = ("critical", "high")       # severities the summary names one finding at a time
 POST_STAGES = ("analyst", "report")            # pipeline.POST_STAGES: not scan stages (see _method)
 # Appendix A's line about a device an edge answers for, and what its ports therefore describe
