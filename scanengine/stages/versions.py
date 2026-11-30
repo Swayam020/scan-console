@@ -49,7 +49,14 @@ def run(ctx: StageContext) -> StageResult:
     if slots <= 1:
         result = _run_one_call(ctx, targets)
     else:
-        result = _run_per_host(ctx, targets, slots)
+        try:
+            result = _run_per_host(ctx, targets, slots)
+        except Stopped as exc:                   # NEXT 255: the Stop still goes up, with this stage's own counts on it
+            if isinstance(getattr(exc, "counts", None), dict):
+                exc.counts["fragile_skipped"] = skipped
+                if unconfirmed:
+                    exc.counts["unconfirmed_skipped"] = unconfirmed
+            raise
     result.counts["fragile_skipped"] = skipped
     if unconfirmed:
         result.counts["unconfirmed_skipped"] = unconfirmed
@@ -114,14 +121,17 @@ def _run_per_host(ctx: StageContext, targets: dict[str, list[int]], slots: int) 
         return nmap_problem(out / f"{ip}.xml", expected=[ip])    # NEXT 231: a 0 exit over no result is a failure
 
     order = sorted(targets, key=ip_key)
+    stop = None
     with ThreadPoolExecutor(max_workers=slots) as pool:
         futures = [pool.submit(one, ip) for ip in order]
         try:
             reasons = [f.result() for f in futures]
-        except Stopped:
+        except Stopped as exc:
+            stop = exc
             for f in futures:
                 f.cancel()
-            raise
+    if stop is not None:                     # the pool has shut down: every call returned, raised or never started
+        raise _stopped_with_finished(ctx, out, order, futures, stop)
     failed = [{"ip": ip, "reason": r} for ip, r in zip(order, reasons) if r]
     for f in failed:                         # half-written XML of a failed host is not a result
         (out / f"{f['ip']}.xml").unlink(missing_ok=True)
@@ -134,6 +144,76 @@ def _run_per_host(ctx: StageContext, targets: dict[str, list[int]], slots: int) 
         return StageResult("failed", result.counts, f"nmap -sV failed on every host: {names}")
     return StageResult("partial", result.counts,
                        f"nmap -sV failed on {len(failed)} of {len(order)} hosts: {names}")
+
+
+NOT_FINISHED = "stopped before this host's read finished"
+NOT_RECORDED = "its read finished, but the results could not be recorded after the Stop"
+# review cc5b300f (c): when the Stop's results could not be sorted at all, whether a host's read finished (or ever started)
+# is not known, so one label true of every host
+NOT_SORTED = "stopped; whether its read finished could not be told"
+
+
+def _stopped_with_finished(ctx: StageContext, out: Path, order: list[str], futures, stop: Stopped) -> Stopped:
+    """NEXT 255 [SAFETY: the Stop path]: what a Stop during the per-host calls leaves, judged once the pool is shut down.
+    A host is finished only when its future is done, not cancelled, raised nothing and returned None (`one`'s success: rc 0
+    and its XML clean). Every other host's XML is deleted first: a call the Stop killed may have left half a file, or a whole
+    one from a call that never returned, and `derive` reads every file in the folder. versions.json is then derived from the
+    finished hosts only, or not written when none finished (as before). The Stop is returned to be raised, never swallowed,
+    with the stage's counts on it; the stage stays "stopped" (pipeline._attempt) and the run is stopped by the guard's flag.
+    Review ac9e0d6a S5: nothing in here may replace the Stop. Any failure at all (a file that will not delete, a derive or its
+    clean-up that raises) leaves every host not finished, with the reason in the counts, and the same Stop goes up."""
+    try:
+        stop.counts = _keep_finished(ctx, out, order, futures)
+    except Exception as exc:                          # noqa: BLE001  (any failure: the Stop must go up)
+        stop.counts = {"probed": 0, "finished": [], "failed_hosts": 0, "failed": [],
+                       "not_finished": [{"ip": ip, "reason": NOT_SORTED} for ip in order],
+                       "cleanup_failed": f"the Stop's results could not be sorted: {type(exc).__name__}"}
+    return stop
+
+
+def _keep_finished(ctx: StageContext, out: Path, order: list[str], futures) -> dict:
+    """The Stop's counts, after deleting every unfinished host's XML and deriving versions.json from the finished ones."""
+    finished, failed, not_finished = [], [], []
+    for ip, f in zip(order, futures):
+        result = None if f.cancelled() or not f.done() or f.exception() is not None else (f.result(),)
+        if result == (None,):
+            finished.append(ip)
+        elif result is not None:             # it returned a failure before the Stop: that host's own failure, as ever
+            failed.append({"ip": ip, "reason": result[0]})
+        else:
+            not_finished.append({"ip": ip, "reason": NOT_FINISHED})
+    keep = {f"{ip}.xml" for ip in finished}
+    counts, undeleted = {}, False
+    for path in out.glob("*.xml"):
+        if path.name not in keep:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:                  # S5 (P3a): the others are still deleted; nothing is derived over it
+                undeleted = True
+    if finished and undeleted:
+        # a file that is not a finished host's could not be removed: derive reads every file, so none is derived
+        not_finished += [{"ip": ip, "reason": NOT_RECORDED} for ip in finished]
+        finished = []
+        counts["cleanup_failed"] = "not every unfinished host's file could be deleted: versions.json not written"
+    elif undeleted:
+        counts["cleanup_failed"] = "not every unfinished host's file could be deleted"
+    if finished:
+        # pen line-read eb2f2ec7: a derive that raises (a file that will not parse, a disk that will not write) must never
+        # replace the Stop, or the stage would read "failed". No versions.json is left (a half-written one removed), every
+        # finished host reads not finished, and the counts say why; the same Stop is still returned to be raised.
+        try:
+            derive(ctx.run_dir)
+        except Exception as exc:                      # noqa: BLE001  (any failure: the Stop must go up)
+            try:
+                (ctx.run_dir / "versions.json").unlink(missing_ok=True)
+            except OSError:                           # S5 (P3b): versions.json is not a file; nothing was written to it
+                pass
+            not_finished += [{"ip": ip, "reason": NOT_RECORDED} for ip in finished]
+            finished = []
+            counts["derive_failed"] = f"versions.json not written: {type(exc).__name__}"
+    not_finished.sort(key=lambda h: ip_key(h["ip"]))
+    return {"probed": len(finished), "finished": finished, "not_finished": not_finished,
+            "failed_hosts": len(failed), "failed": failed, **counts}
 
 
 def derive(run_dir: Path) -> StageResult:

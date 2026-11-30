@@ -135,12 +135,16 @@ export function mount(host, feed, ctx) {
     if (w) return ctx.ui.sevMark(w, LEVEL_WORD[w]);
     // 3b NIT 2 + the pen 30 Nov (review 8e19da78 NIT 1): scoped when a device was not checked; none checked at all: Live's words
     if (noneChecked(snap)) return '<span class="muted">None found; no device was fully checked</span>';
-    return `<span class="hm-clean">${[...snap.state.devices.values()].some((v) => ctx.model.deviceStatus(v, snap.state) === 'not-checked') ? 'None found on the devices checked' : 'None found'}</span>`;
+    // NEXT 253 (pen 30 Nov): a fragile device was left alone, never checked: the cell is scoped to the checked devices, and says
+    // the fragile ones as Home's fragile line does ("N fragile devices were left alone"), never an unscoped "None found"
+    const ds = [...snap.state.devices.values()], left = ds.filter((v) => v.fragile).length;
+    const nc = ds.some((v) => ctx.model.deviceStatus(v, snap.state) === 'not-checked');
+    return `<span class="hm-clean">${nc || left ? 'None found on the devices checked' : 'None found'}${left ? `; ${fmt(left)} fragile ${ctx.model.pl(left, 'device was', 'devices were')} left alone` : ''}</span>`;
   }
   // critical-reviewer 65ced90f SHOULD-1: a held run (a Stop out on it; its tools may still run) is no point and is not called finished
   function spark(site, runs) {
     const so = sites.find((x) => x.site === site);
-    const pts = runs.slice(0, SPARK_RUNS).filter((r) => !held(so, r)).reverse().map((r) => snapOf(site, r.id)).filter((s) => s && matchesChecked(s)).map((s) => s.t.matches);
+    const pts = runs.slice(0, SPARK_RUNS).filter((r) => !held(so, r)).reverse().map((r) => snapOf(site, r.id)).filter((s) => s && matchesChecked(s) && !noneChecked(s)).map((s) => s.t.matches);   // NEXT 257: a scan with no device checked is no point
     if (!pts.length) return '';
     const max = Math.max(1, ...pts), step = pts.length > 1 ? 100 / (pts.length - 1) : 0;
     const xy = pts.map((n, i) => [pts.length > 1 ? 10 + i * step : 60, 26 - (n / max) * 20]);
@@ -225,14 +229,10 @@ export function mount(host, feed, ctx) {
       : ` ${numWord(k)} ${k === 1 ? 'is for a flaw' : 'are for flaws'} attackers already use.`;
     return `<h1 class="hm-h">${hl(first)}${esc(second)}</h1>`;
   }
-  // item 4 #1: the not-confirmed count is a SUBSET of the matches (scanengine/report_vulns.py counts the banner rows of the
-  // head), never "more"; what is listed apart is the possible tier, each row with its reason (VULN-ACCURACY-29N: banner only,
-  // distro-patched, SSH client-side, disputed; model.totals possibleWhy, the same split the Reports page prints)
-  const allNc = (t) => t.matches > 0 && t.notConfirmed >= t.matches;   // ui-1 walk 29 Nov: "76 likely vulnerability matches, none confirmed yet"
-  const ncOf = (t) => { const n = t.notConfirmed, m = t.matches;
-    if (!n) return '';
-    if (n >= m) return ' Matched from the version a service shows.';   // ui-1 walk 29 Nov: the head already says none is confirmed yet
-    return ` ${fmt(n)} of them ${pl(n, 'is', 'are')} not confirmed: matched from the version a service shows.`; };
+  // what is listed apart is the possible tier, each row with its reason (VULN-ACCURACY-29N: banner only, distro-patched, SSH
+  // client-side, disputed; model.totals possibleWhy, the same split the Reports page prints)
+  // NEXT 252 (pen 30 Nov): no 'not confirmed' figure or words: banner rows are tier possible (VULN-ACCURACY-29N); the engine's
+  // old banner-in-head count left in NEXT 263, which gives the likely count instead (model.totals likely)
   // build 10 item 1 (pen 29 Nov; ui-4 render check 931f4baf item 2): the known-exploited count is of the matches above; possible
   // rows (listed apart, not counted) can be known-exploited too, so a 0 never stands alone: it says how many more, in the KEV
   // warning colour, "check first" (the report's and the Vulns page's words); none: Home as before
@@ -248,7 +248,7 @@ export function mount(host, feed, ctx) {
     const noneC = ran && !live && ctx.model.noneChecked(feed.state), noneSay = noneC ? `No device was fully checked: ${ctx.model.noneCheckedWhy(feed.state)}.` : '';
     const devs = t.devices == null ? `Devices: ${nc}.` : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')} found${live || checking() ? ' so far' : ''}.`;   // review 5b3e143b NIT-1
     const vul = noneC ? ` ${noneSay}` : !ran ? ` Known vulnerabilities: ${nc}.`
-      : ` ${fmt(t.matches)} ${allNc(t) ? 'likely' : 'confirmed or likely'} vulnerability ${pl(t.matches, 'match', 'matches')}${allNc(t) ? (t.matches === 1 ? ', not confirmed yet' : ', none confirmed yet') : ''}${t.kev ? `; ${fmt(t.kev)} known-exploited, on the CISA list` : ''}.${ncOf(t)}${t.possible ? ` ${fmt(t.possible)} more ${pl(t.possible, 'is', 'are')} possible, listed apart and not counted${t.possibleWhy ? `: ${t.possibleWhy}` : ''}.${pkOf(t) > (Number(t.possibleKevNamed) || 0) ? ` Of the ${fmt(t.possible)} possible, ${fmt(pkOf(t))} ${pl(pkOf(t), 'is', 'are')} known-exploited: check ${pkOf(t) === 1 ? 'it' : 'those'} first.` : ''}` : ''}`;
+      : ` ${fmt(t.matches)} confirmed or likely vulnerability ${pl(t.matches, 'match', 'matches')}${t.kev ? `; ${fmt(t.kev)} known-exploited, on the CISA list` : ''}.${t.possible ? ` ${fmt(t.possible)} more ${pl(t.possible, 'is', 'are')} possible, listed apart and not counted${t.possibleWhy ? `: ${t.possibleWhy}` : ''}.${pkOf(t) > (Number(t.possibleKevNamed) || 0) ? ` Of the ${fmt(t.possible)} possible, ${fmt(pkOf(t))} ${pl(pkOf(t), 'is', 'are')} known-exploited: check ${pkOf(t) === 1 ? 'it' : 'those'} first.` : ''}` : ''}`;
     if (W()) return `<p class="hm-lede">${esc(`${t.devices == null ? 'Devices: not checked.' : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')} found so far.`} ${W().note}`)}</p>`;
     const none = planMod && ran && !noneC && !live && !planMod.buildPlan(feed, ctx.model).length ? ' That is not a promise the network is safe: the scan cannot see inside devices.' : '';
     const sn = checking() ? null : stopNote();
@@ -275,9 +275,8 @@ export function mount(host, feed, ctx) {
     const s = sites.find((x) => x.site === ctx.site), runs = s ? finished(s) : [];
     const row = (label, n, sub, trend = '') => `<div class="hm-row"><div><b>${label}</b><small>${sub}</small></div><span class="hm-n${n == null ? ' hm-nc' : ''}">${n == null ? '—' : fmt(n)}</span><span class="hm-trend">${trend}</span></div>`;
     return row('Devices', t.devices, t.devices == null ? nc : t.ports == null ? `open ports: ${nc}` : `${fmt(t.ports)} open ${pl(t.ports, 'port', 'ports')}`)
-      + row('Vulnerability matches', got ? t.matches : null, got ? `${allNc(t) ? 'likely, none confirmed yet' : 'confirmed or likely'} · ${fmt(t.unique)} different ${pl(t.unique, 'CVE', 'CVEs')}` : ncN, got && runs.length > 1 ? spark(ctx.site, runs) : '')   // a trend needs two finished scans
-      + row('Known-exploited', got ? t.kev : null, !got ? ncN : pkOf(t) ? `on the CISA KEV list, of these matches · <span class="hm-kev">${pkMore(t)}</span>` : 'on the CISA KEV list')   // review f00a0df8 MUST-1: the colour on its own span (.hm-row small is faint)
-      + row('Not confirmed', got ? t.notConfirmed : null, got ? 'of these matches: from the version a service shows' : ncN);
+      + row('Vulnerability matches', got ? t.matches : null, got ? `confirmed or likely · ${fmt(t.unique)} different ${pl(t.unique, 'CVE', 'CVEs')}` : ncN, got && runs.length > 1 ? spark(ctx.site, runs) : '')   // a trend needs two finished scans
+      + row('Known-exploited', got ? t.kev : null, !got ? ncN : pkOf(t) ? `on the CISA KEV list, of these matches · <span class="hm-kev">${pkMore(t)}</span>` : 'on the CISA KEV list');   // review f00a0df8 MUST-1: the colour on its own span (.hm-row small is faint)
   }
   function card(s) {
     const runs = finished(s), latest = runs[0] || null, snap = latest ? snapOf(s.site, latest.id) : null;
@@ -312,10 +311,10 @@ export function mount(host, feed, ctx) {
     return `<section class="hm-card${prior ? ' hm-going' : ''}" data-site="${esc(s.site)}">${now}<div class="hm-card-h"><h3>${name}</h3>${bar}<span class="hm-devs">${num(t.devices)} ${pl(t.devices, 'device', 'devices')}</span></div>
       <div class="hm-nums">
         <div>${worst(snap, ok, kind ? short : '')}<small>worst level</small></div>
-        <div>${cnt ? num(t.matches) : '<b class="hm-nc">—</b>'}<small>${ok && allNc(t) ? 'likely' : 'confirmed or likely'}${levelsAll ? `<br>${esc(levelsAll)}` : ok ? '' : `<br>${esc(short)}`}</small></div>
+        <div>${cnt ? num(t.matches) : '<b class="hm-nc">—</b>'}<small>confirmed or likely${levelsAll ? `<br>${esc(levelsAll)}` : ok ? '' : `<br>${esc(short)}`}</small></div>
         <div>${cnt ? `<b class="${Number(t.kev) > 0 ? 'hm-kev' : ''}">${fmt(t.kev)}</b>` : '<b class="hm-nc">—</b>'}<small>known-exploited (CISA KEV)${cnt && pkOf(t) ? `<br><span class="hm-kev">${pkMore(t)}</span>` : ''}</small></div>
       </div>
-      <div class="hm-card-f"><span class="quiet">${snap.scope.length ? `${esc(snap.scope.join(' · '))} · ` : ''}${prior ? 'Scan of' : `${held(s, latest) || run.state !== 'done' ? 'Latest scan' : 'Latest finished scan'}`} ${esc(fmtTime(run.started))}${endOf(s, latest, run.state) ? ` · <b class="hm-end">${esc(endOf(s, latest, run.state))}</b>` : ''}${ok && t.notConfirmed ? (t.notConfirmed >= t.matches ? ' · none confirmed' : ` · ${fmt(t.notConfirmed)} of the ${fmt(t.matches)} not confirmed`) : ''}</span>
+      <div class="hm-card-f"><span class="quiet">${snap.scope.length ? `${esc(snap.scope.join(' · '))} · ` : ''}${prior ? 'Scan of' : `${held(s, latest) || run.state !== 'done' ? 'Latest scan' : 'Latest finished scan'}`} ${esc(fmtTime(run.started))}${endOf(s, latest, run.state) ? ` · <b class="hm-end">${esc(endOf(s, latest, run.state))}</b>` : ''}</span>
         <span class="hm-trend">${runs.length > 1 ? spark(s.site, runs) : ''}</span><a class="hm-go" href="${runHref(s.site, latest.id)}">Open its dashboard</a></div>${prior ? '</div>' : ''}</section>`;
   }
   // SAFETY demo walk A5: the run a site's strip is about: its listed live run, or, while a Stop is out (stopping, or not confirmed),
@@ -348,7 +347,7 @@ export function mount(host, feed, ctx) {
     if (!items.length && nothingLeft(soFar)) return `<p class="steel">${esc(nothingLeft(soFar))}</p>`;   // item 11
     // NEXT 238: a scan that ended short says the head's own words, never "in this scan" as if all of it ran
     if (!items.length) return `<p class="steel">${soFar ? 'Nothing to fix so far.' : SHORT.includes(feed.state.run.state) ? 'Nothing to fix was found in what was checked.' : 'Nothing to fix in this scan.'}</p>`;   // review 07db4d2c NIT-2; NEXT 225: live too, as the head
-    return `<ol class="hm-att">${items.map((x, i) => `<li><span class="hm-rank">${i + 1}</span><div><b>${esc(x.title || x.text)}</b><div class="hm-tags">${ctx.ui.sevMark(x.level, LEVEL_WORD[x.level] || 'No score')}${x.kev && !H() ? ctx.ui.kevTag(x.kevNoScore) : ''}${x.sure ? '' : '<span class="conf">not confirmed</span>'}</div></div><span class="hm-reach">${fmt(x.devs.size)} ${pl(x.devs.size, 'device', 'devices')}</span></li>`).join('')}</ol>
+    return `<ol class="hm-att">${items.map((x, i) => `<li><span class="hm-rank">${i + 1}</span><div><b>${esc(x.title || x.text)}</b><div class="hm-tags">${ctx.ui.sevMark(x.level, x.zero ? ctx.model.ZERO_WORD : LEVEL_WORD[x.level] || 'No score')}${x.kev && !H() ? ctx.ui.kevTag(x.kevWord) : ''}${x.sure ? '' : '<span class="conf">not confirmed</span>'}</div></div><span class="hm-reach">${fmt(x.devs.size)} ${pl(x.devs.size, 'device', 'devices')}</span></li>`).join('')}</ol>
       ${ctx.model.matchingRan(feed.state) || feed.state.phase.live ? `<p class="hm-all"><b>All ${fmt(all.length)} ${pl(all.length, 'fix', 'fixes')}</b> <span class="quiet">ranked on the whole plan</span></p>`
         : `<p class="hm-all"><b>All ${fmt(all.length)} ${pl(all.length, 'fix', 'fixes')}</b> reach ${fmt(new Set(all.flatMap((x) => [...x.devs.keys()])).size)} of ${fmt(ctx.model.totals(feed.state).devices)} ${pl(ctx.model.totals(feed.state).devices, 'device', 'devices')}. <span class="quiet">Only findings are ranked: known vulnerabilities ${H() && !W() ? `are not shown while ${CHECKING_WHY}` : soFar ? 'are not checked yet' : 'were not checked in this scan'}.</span></p>`}`;   // review 067f10ef SHOULD-2
   }

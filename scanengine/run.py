@@ -15,6 +15,37 @@ STAGE_STATES = ("queued", "running", "done", "skipped", "partial", "failed", "st
 # network was never looked at, so the run is partial, the diff takes no automatic baseline from it
 # and the caller's exit code is a failure.
 PROBLEM_STATES = ("failed", "partial")
+# NEXT 277: a scan stage a site's time budget left out (pipeline.BUDGET_STAGES) is "skipped" with a reason starting with one of
+# these: the budget's own end, or the authorised window's when that ends first (NEXT 281 change request)
+BUDGET_REASON = "time budget"
+WINDOW_FIRST = "authorised time ends first"
+# the tail of the reason the pipeline skips every deep stage with when the auto-fragile set is not in place (its two hand-off
+# block reasons): such a run is never "done", so a budget skip beside it never makes it a baseline (review 2cd2bf2c MUST 1)
+BLOCKED_MARK = ": not run, so no deep probe can reach a host"
+
+
+def budget_skipped(state) -> list[str]:
+    """The scan stages the site's time budget left out, in run.json's order. A run with any is partial; the report's cover names
+    them; the ports diff still takes such a run as a baseline (pen ruling (c): ports is never left out)."""
+    return [name for name, stage in state.stages.items()
+            if stage.state == "skipped" and isinstance(stage.reason, str)
+            and stage.reason.startswith((f"{BUDGET_REASON}:", f"{WINDOW_FIRST}:"))]
+
+
+def left_out_labels(stages) -> list[str]:
+    """The stages a time budget left out, each with why, for the report cover and the console's notices (review 2cd2bf2c
+    MINOR 2): "versions (time budget)", or "(authorised time ends first)" when the window was the nearer end. `stages` is
+    run.json's stages as RunState holds them or as a dict body; anything else gives []."""
+    out = []
+    for name, stage in (stages.items() if isinstance(stages, dict) else ()):
+        st, reason = ((stage.get("state"), stage.get("reason")) if isinstance(stage, dict)
+                      else (getattr(stage, "state", None), getattr(stage, "reason", None)))
+        if st != "skipped" or not isinstance(reason, str):
+            continue
+        for head in (BUDGET_REASON, WINDOW_FIRST):
+            if reason.startswith(f"{head}:"):
+                out.append(f"{name} ({head})")
+    return out
 RUN_ID_RE = re.compile(r"^\d{8}_\d{6}(-\d+)?$")
 # RUN_ID_RE has no length limit and its \d takes any Unicode digit, so it accepts names no folder can
 # have (over 255 bytes: ENAMETOOLONG) or that only a hand-typed id would hold. A NEW run id, from
@@ -40,8 +71,10 @@ COMPLETE = ("done", "partial", "imported")
 # report's): an address list (Z3's ports fallback; its _count is shown instead), the estimate's basis
 # and its fallback reason (Z4). One tuple, so the two readers cannot drift (Z0 final review S1).
 COUNTS_NOT_SHOWN = ("estimate_basis", "auto_fragile_fallback", "estimate_extra_error",
-                     "gave_up_hosts")   # GIVEUP-1: the per-service give-up rows; the stage shows the number
-RUN_SCHEMA = "1.5"   # 1.1: `intensity`; 1.2: `auto_fragile`; 1.3: `authorisation`; 1.4: `scan_link`, give-up counts (GIVEUP-1); 1.5: `free_run_hours`
+                     "gave_up_hosts",   # GIVEUP-1: the per-service give-up rows; the stage shows the number
+                     "vmsa_refused",    # HYPERVISOR-CHECK-30N: our own data file's check, never a client count
+                     "finished", "not_finished")   # NEXT 255 (review ac9e0d6a S3): a Stop in versions; `probed` shows the number
+RUN_SCHEMA = "1.6"   # 1.1: `intensity`; 1.2: `auto_fragile`; 1.3: `authorisation`; 1.4: `scan_link`, give-up counts (GIVEUP-1); 1.5: `free_run_hours`; 1.6: `hypervisor`, `hypervisor_signatures`
 SCHEMA_RE = re.compile(r"([0-9]+)\.([0-9]+)")   # fullmatch only; ASCII digits
 
 
@@ -141,6 +174,25 @@ class RunState:
     # import, a run.json older than 1.5 and one rebuilt from an older run.json (the page then says the limit at the time was
     # not recorded)
     free_run_hours: int | None = None
+    # HYPERVISOR-CHECK-30N (schema 1.6): the one hypervisor read of each candidate, {ip: {"verdict", "kinds", "why"[,
+    # "product"]}}: every candidate is written "reading" before the first read, the verdicts (confirmed | cleared | kept)
+    # before the widen. None = no read was planned. Any value at all means "read once already": the hand-off never reads
+    # again (one try), and a value it cannot read clears nothing (scanengine.pipeline).
+    hypervisor: dict | None = None
+    # NEXT 168 R4 Q4 (schema 1.6, the pen's ruling 30 Nov): the built-in hypervisor signatures the hand-off judged with,
+    # {id: its `when`} (hvread.signature_record), written once from the ruleset classify loaded, the read on or off, so a
+    # report built later names the ports this run used, never today's rules. None = no hand-off classified (an older
+    # run.json, a ports stage that did not finish, a classification that failed) or a record that does not read
+    # (hypervisor_signatures_record): the report then says the short sentence. NEXT 283: the field holds what run.json
+    # holds, a malformed value included, so a resumed hand-off (which writes only over None) never rewrites it from the
+    # rules at the resume. Every reader asks `signatures()`, the fail-closed reading (no report reads it yet): the app's rows
+    # which replace the asdict copy with it (manager.status/history, web_runs._rows; hv5e-r4 review SHOULD-1)
+    hypervisor_signatures: dict | None = None
+
+    def signatures(self) -> dict | None:
+        """The recorded hypervisor signatures, read fail-closed (hypervisor_signatures_record): a fresh copy, or None
+        when the run recorded none or its record does not read."""
+        return hypervisor_signatures_record(self.hypervisor_signatures)
 
     def save(self, run_dir: Path) -> None:
         tmp = run_dir / "run.json.tmp"
@@ -155,9 +207,63 @@ class RunState:
         if isinstance(raw, dict):            # not an object: the TypeError below, as before
             check_schema(raw, path)          # before any key is read: a newer major may reshape them
         raw["stages"] = {name: StageState(**s) for name, s in raw["stages"].items()}
+        if raw.get("hypervisor") is not None:
+            raw["hypervisor"] = hypervisor_record(raw["hypervisor"])
         known = {f.name for f in dataclass_fields(cls)}   # a newer minor's key is ignored, as is
         # schema_version itself: the object is always this engine's shape, and `save` writes RUN_SCHEMA
         return cls(**{k: v for k, v in raw.items() if k in known})
+
+
+HV_VERDICTS = ("reading", "confirmed", "cleared", "kept")
+SIGNATURE_WHENS = ("ports_all", "ports_any")
+
+
+def hypervisor_signatures_record(value) -> dict | None:
+    """run.json `hypervisor_signatures` read fail-closed (schema 1.6): a non-empty mapping of known hypervisor signature
+    ids (hvread.HYPERVISOR_SIGNATURES), each with exactly one of `ports_all` / `ports_any`, a non-empty list of port
+    numbers 1-65535 (ints, never bools). Anything else is None, never a partial record: a reader then names no port."""
+    from scanengine.hvread import HYPERVISOR_SIGNATURES      # here: hvread is a leaf, but run.py's header stays fixed
+    if not isinstance(value, dict) or not value:
+        return None
+    out = {}
+    for sig, when in value.items():
+        if sig not in HYPERVISOR_SIGNATURES or not isinstance(when, dict) or len(when) != 1:
+            return None
+        (key, ports), = when.items()
+        if (key not in SIGNATURE_WHENS or not isinstance(ports, list) or not ports
+                or not all(type(x) is int and 1 <= x <= 65535 for x in ports)):
+            return None
+        out[sig] = {key: list(ports)}
+    return out
+
+
+def hypervisor_record(value) -> dict:
+    """HYPERVISOR-CHECK-30N (plan v4 §10 §4; review a3934e5d N3): run.json `hypervisor` read fail-closed, for the engine
+    and for every reader (cli, console, report). A value that is not a mapping is an empty record: still "read once
+    already" (not None), clearing nothing. A key that is not an IPv4 address string is dropped. An entry that is not a
+    mapping, has an unknown verdict, or says "cleared" without a well-formed `device` list holding its own address
+    (strings only) and, when present, a `kinds` list, becomes kept ("unreadable-record"). Other entries are returned as written."""
+    import ipaddress                 # here, not at the top: the header's lines keep their numbers (see line 11)
+    if not isinstance(value, dict):
+        return {}
+    out = {}
+    for ip, entry in value.items():
+        try:
+            if not isinstance(ip, str) or str(ipaddress.IPv4Address(ip)) != ip:
+                continue
+        except ValueError:
+            continue
+        ok = isinstance(entry, dict) and entry.get("verdict") in HV_VERDICTS
+        if ok and entry["verdict"] == "cleared":
+            device, kinds = entry.get("device"), entry.get("kinds", [])
+            ok = (isinstance(device, list) and ip in device and all(isinstance(x, str) for x in device)
+                  and isinstance(kinds, list))
+        if ok:
+            out[ip] = entry
+        else:
+            kept = dict(entry) if isinstance(entry, dict) else {}
+            out[ip] = {**kept, "verdict": "kept", "why": "unreadable-record"}
+    return out
 
 
 def now_iso() -> str:

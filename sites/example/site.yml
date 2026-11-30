@@ -38,3 +38,8 @@ report: { org: "Example Org", footer: "Example Org · SOC" }
 # with your own reason and the check reads ok instead. It is a load error beside a scope.deny that
 # does have entries: the file stays required either way, so a site cannot delete it to agree here.
 # no_deny_list: "a flat lab network, nothing to exclude"
+
+# The hypervisor check (one safe request to each device whose ports look like VMware ESXi, vCenter or
+# Proxmox, before any deeper probe) is OFF unless this says true. Off, such devices are left alone
+# as fragile, unread. Turn it on only with the owner's go. true or false; anything else is a load error.
+# hypervisor_read: false

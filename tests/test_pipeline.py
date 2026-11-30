@@ -211,7 +211,7 @@ def test_profiles_select_the_m5_stages():
                                  "top_ports": 100, "nuclei": False}      # web = httpx only
     # standard also names the AI services' default ports (AI1); quick and full get none
     assert profiles["standard"] == {"stages": list(STAGE_ORDER), "top_ports": 1000, "nuclei": True,
-                                    "extra_ports": [11434, 7860, 8188, 6274, 6333]}
+                                    "extra_ports": [11434, 7860, 8188, 6274, 6333], "common_ports": True}
     assert profiles["full"] == {"stages": list(STAGE_ORDER), "top_ports": "full", "nuclei": True}
 
 

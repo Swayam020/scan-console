@@ -17,6 +17,16 @@ export const CLASSES = ASSET_CLASSES;
 
 /** The report's CVSS bands (report_vulns.py band()); no score = 'unknown'. */
 export const levelOf = (cvss) => (typeof cvss !== 'number' || !(cvss > 0)) ? 'unknown' : cvss >= 9 ? 'critical' : cvss >= 7 ? 'high' : cvss >= 4 ? 'medium' : 'low';
+// NEXT 248 (pen 30 Nov): NVD's 0.0 is a real score (CVSS severity "None": no impact rated), not a missing one. It stays in the grey
+// 'unknown' bucket above (no level or colour of its own), but a row at 0.0 says so; a null score stays "No score" and has no number
+// (Number(null).toFixed(1) would print "0.0"). The same words as the report's (report_vulns.ZERO_LABEL).
+export const ZERO_WORD = 'CVSS 0.0: no impact rated';
+export const scored = (cvss) => typeof cvss === 'number' && Number.isFinite(cvss) && cvss >= 0;
+export const rowWord = (cvss) => (cvss === 0 ? ZERO_WORD : LEVEL_LABEL[levelOf(cvss)]);
+export const cvssNum = (cvss) => (scored(cvss) ? cvss.toFixed(1) : null);
+// …beside a row's own word: no second "CVSS 0.0" (the word says it), and none for no score (review 350fcbf8 NIT-1)
+export const cvssBeside = (cvss) => (scored(cvss) && cvss > 0 ? cvss.toFixed(1) : null);
+export const allZero = (rows) => (rows || []).length > 0 && rows.every((r) => r.cvss === 0);
 /** A CVE's title: the row's own `title`, else the CVE id alone. */
 export const cveInfo = (id) => ({ title: cveTitles.get(id) || id, vector: cveFacts.get(id)?.vector || null, fixed: cveFacts.get(id)?.fixed || null });
 // ui-plain (Swayam 29 Nov, note 2): a CVE's short plain title, built ONLY from what the run and the KB hold: the product the
@@ -95,6 +105,37 @@ export const capFirst = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 export const matchingRan = (state) => vulnsWord(state) === 'checked';
 /** pen 30 Nov (3b): a port the lookup could match: a product string or a CPE (scanengine/vulns.py _matchable, the same rule) */
 const matchable = (p) => Boolean(p?.product) || (Array.isArray(p?.cpes) && p.cpes.some((c) => typeof c === 'string' && c));
+/** FIX 2 (Swayam 30 Nov; pen rulings): a version field that names no one version ("10.3.23 or earlier", "2.0.8 or later", "3.X - 4.X",
+ *  "1.18+", "7.5 or 8.0", "<= 1.20.1"): the lookup does not match it to CVEs. The JS copy of scanengine/vulnkb/match_banner.py
+ *  _INEXACT, the same alternatives in the same order; both are tested against tests/fixtures/inexact_versions.json. The version
+ *  field only, never the product name. */
+const INEXACT = new RegExp([
+  String.raw`\b(?:or|and)[ \t\n\v\f\r]+(?:earlier|older|before|lower|below|prior|later|newer|above|higher|greater|after)\b`,
+  String.raw`^[ \t\n\v\f\r]*(?:<=?|>=?|=<|=>|~|before\b|prior[ \t\n\v\f\r]+to\b|up[ \t\n\v\f\r]+to\b|until\b|through\b|after\b|since\b|from\b|below\b|above\b)[ \t\n\v\f\r]*\d`,
+  String.raw`(?:^|[ \t\n\v\f\r])\d+(?:\.\d+)*\+(?=[ \t\n\v\f\r]|$)`,
+  String.raw`[\w.][ \t\n\v\f\r]+(?:-|\u2013|to|through|thru|until)[ \t\n\v\f\r]+\d`,
+  String.raw`\bbetween[ \t\n\v\f\r]+\d`,
+  String.raw`\d\.[x*](?![A-Za-z0-9])`,
+  String.raw`(?:^|[ \t\n\v\f\r])\d[\w.]*[ \t\n\v\f\r]+or[ \t\n\v\f\r]+\d`,
+].join('|'), 'i');
+export const versionNotExact = (version) => typeof version === 'string' && version !== '' && INEXACT.test(version);
+/** FIX 2: the drawer's port line under the product once the lookup ran: "version not exact (<version>): not matched" for a port it
+ *  could match (a product or a CPE) whose version names no one version; '' otherwise. As vulns.json `version_not_exact`.
+ *  NEXT 278 (pen ruling (a)): one rule for both views. CVE rows carry no proto and the feed has no ruled-out rows per device, so
+ *  "no row on this port" cannot mean "not matched"; the run says it instead: the server's `not_exact_recorded` (feedview
+ *  not_exact_recorded: the vulns step recorded counts.versions_not_exact, so the engine that writes the note's record ran the
+ *  lookup, and it never matches a not-exact port). A run without it (looked up before the note existed) gets none, on either
+ *  view. FIX 2's LAN-only "a row on that port number hides it" rule is gone: a tcp row no longer hides a udp port's note. */
+const notExactRecorded = (state) => state?.not_exact_recorded === true;
+/** S1 (the pen's ruling, 30 Nov): a vmsa row (HYPERVISOR-CHECK-30N) is matched from the build the hypervisor read gave,
+ *  never from the port's version field, so "not matched" beside it would be false. Rows carry `source`; the analyst view
+ *  says the note only when no row on that port is a vmsa one (the engine's record leaves such a port out too). NEXT 291 N4: tcp
+ *  only, as the engine's without_vmsa_ports (a port with no proto reads tcp): a udp port of the same number keeps its note. */
+const vmsaOnPort = (v, p) => (p?.proto || 'tcp') === 'tcp'
+  && [...(v?.vulns || []), ...(v?.possible || [])].some((r) => r && r.port === p?.port && r.source === 'vmsa');
+export const portVersionNote = (p, state, v) => (matchingRan(state) && matchable(p) && versionNotExact(p?.version)
+  && notExactRecorded(state) && !vmsaOnPort(v, p)
+  ? `version not exact (${String(p.version).trim()}): not matched` : '');
 /** 3b: the one reason a device is not checked although the lookup ran: none of its ports had a product or a CPE, so there was
  *  nothing to match it against. Lower case, no full stop, as uncheckedWhy. */
 export const NO_VERSION_WHY = 'no version was read';
@@ -141,14 +182,17 @@ export function deviceStatus(v, state) {
  *  fix on the N devices checked" both read: never a fragile device; a device whose matching is done, or one with a finding or a
  *  match already. On a run whose matching never ran or is still running, a device with nothing found was NOT checked. */
 export const deviceChecked = (v, state) => { const st = deviceStatus(v, state); return st !== 'fragile' && (deviceMark(v).level !== 'none' || st === 'done'); };
-/** pen 30 Nov (ui-2's 0-row walk): the run has ended, devices were found and not one of them was checked (all fragile, no version
- *  read, a profile with no version check, the version check cut short by a Stop, or a mix). Its match figures are then no result.
- *  Read today by Live's stub and totals panel, Home's lede, The numbers and network card, History, the Vulns line and Reports:
- *  "—" and the reason (noneCheckedWhy), never a 0, never "every device was left alone" when none was. Not yet: the Monitoring
- *  baseline, the Findings tab count, sparklines, the Vulns summary (tiers, levels), Reports under a hold (NEXT). A page adds its own hold (a Stop out, the slot not read yet). Some devices
- *  checked: not this case ("0 on the devices checked" is true). */
+/** pen 30 Nov (ui-2's 0-row walk): the run has ended, devices were found and not one of them was checked (all fragile, no
+ *  version read, a profile with no version check, the version check cut short by a Stop, or a mix). Its match figures are then
+ *  no result: "—" and the reason (noneCheckedWhy), never a 0, never "every device was left alone" when none was.
+ *  Read by Live's stub, totals panel and Findings tab count; Home's lede, The numbers, network card and sparklines; History;
+ *  the Vulns line, table, summary and note; Reports (a held Stop: not-yet words) and the Monitoring baseline (NEXT 257/258).
+ *  A page adds its own hold (a Stop out, the slot not read yet). Some devices checked: not this case ("0 on the devices
+ *  checked" is true). NEXT 261 (4): a device with a confirmed or likely row (v.vulns, or a state.headline row) was checked
+ *  for it, a fragile device's included, so such a run is never "none checked": the figures are those rows. Possible rows do
+ *  not count: they are in no match figure and are listed apart. */
 export const noneChecked = (state) => !state.phase?.live && state.devices instanceof Map && state.devices.size > 0
-  && ![...state.devices.values()].some((v) => deviceChecked(v, state));
+  && !(state.headline || []).length && ![...state.devices.values()].some((v) => deviceChecked(v, state) || (v.vulns || []).length > 0);
 export const LEFT_ALONE_WHY = 'every device was left alone (fragile, not probed)';
 /** noneChecked's reason, lower case, no full stop: a not-fragile device's own reason (deviceWhy: "the version check did not
  *  finish", "no version check ran in this scan", "no version was read", else the run's uncheckedWhy); all fragile: LEFT_ALONE_WHY */
@@ -170,24 +214,29 @@ export function barShare(state) {
 /** How a device is drawn: { level, sure }.
  *  level = the worse of its worst finding (info excluded) and its worst confirmed or likely CVE (v.vulns); a possible-only match
  *          gives no level and no colour (Swayam 25 Nov), it is listed in the device drawer apart;
- *  sure  = true when that level comes from a finding or a confirmed CVE. A version draws sure=false as the same hue but
- *  visibly "not confirmed" (hollow / hatched / translucent, with the word in the legend), never as a solid fill (BRIEF §3.5).
+ *  sure  = true when that level comes from a finding or a confirmed CVE ('unknown': when a row is confirmed, NEXT 247). A version
+ *  draws sure=false as the same hue but visibly "not confirmed" (hollow / hatched / translucent, with the word in the legend), never
+ *  as a solid fill (BRIEF §3.5).
  *  'none' = nothing found (never "safe"). */
 export function deviceMark(v) {
   let level = 'none', sure = 'none';
   const up = (cur, l) => (LEVEL_RANK[l] > LEVEL_RANK[cur] ? l : cur);
   for (const f of v.findings) if (f.severity !== 'info') { level = up(level, f.severity); sure = up(sure, f.severity); }
   for (const r of v.vulns) { const l = levelOf(r.cvss); if (l === 'unknown') continue; level = up(level, l); if (tierOf(r) === 'confirmed') sure = up(sure, l); }
-  if (level === 'none' && v.vulns.length) return { level: 'unknown', sure: false };   // matches with no score: shown, never as "nothing found"
+  // matches with no score: shown, never as "nothing found"; sure when one of them is confirmed (NEXT 247: the rows, not the score)
+  if (level === 'none' && v.vulns.length) return { level: 'unknown', sure: v.vulns.some((r) => tierOf(r) === 'confirmed') };
   return { level, sure: level === 'none' || sure === level };
 }
 export const deviceLevel = (v) => deviceMark(v).level;
-// pen 30 Nov (after eaae1c67): the confirmed / not-confirmed WORD from the rows themselves. deviceMark.sure stays for the marks (a
-// hollow light; NEXT 247), but it is false for every unscored-only device, so a CONFIRMED unscored row never reads "not confirmed".
-export const wordSure = (v, mk = deviceMark(v)) => (mk.level === 'unknown' ? (v.vulns || []).some((r) => levelOf(r.cvss) === 'unknown' && tierOf(r) === 'confirmed') : mk.sure);
+// pen 30 Nov (after eaae1c67): the confirmed / not-confirmed WORD from the rows themselves; since NEXT 247 deviceMark.sure is that too
+// (an unscored-only device is sure when a row is confirmed), so the word and the mark (solid or hollow) always agree.
+export const wordSure = (v, mk = deviceMark(v)) => mk.sure;
 // …and a level beside "Known exploited" whose exploited rows all lack a score: the tag says so ("Known exploited, no score"), as
 // Live's feed line; never at 'unknown' (the level word already says "No score")
 export const kevNoScore = (rows, level) => { const k = (rows || []).filter((r) => r.kev); return level !== 'unknown' && k.length > 0 && k.every((r) => levelOf(r.cvss) === 'unknown'); };
+// NEXT 248 (pen 30 Nov, S1): the tag's qualifier: '' (an exploited row gives the level), 'CVSS 0.0' (every exploited row is at 0.0,
+// so the level comes from other rows) or 'no score' (otherwise); as ", no score" the reader is told the level is not the exploited flaw's
+export const kevWord = (rows, level) => (!kevNoScore(rows, level) ? '' : allZero((rows || []).filter((r) => r.kev)) ? 'CVSS 0.0' : 'no score');
 export const hasKev = (v) => v.vulns.some((r) => r.kev);
 export const levelCounts = (rows) => { const c = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }; for (const r of rows) c[levelOf(r.cvss)]++; return c; };
 
@@ -201,15 +250,22 @@ const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 export function totals(state) {
   const T = isObj(state.totals) ? state.totals : {}, bs = isObj(T.by_severity) ? T.by_severity : null;
   const devices = [...state.devices.values()];
+  // NEXT 263: the engine's likely count (tier()); an older snapshot with no 'likely' key had no likely row (tier() then
+  // reached none), so it reads 0 while its matches are known, never "—". Review 3b336c8f MUST-1 + NIT-1: confirmed is
+  // matches - likely, worked out here once so every page prints the same figure; both read null ("—") when either is
+  // unknown or likely is out of range (below 0, above the matches), which the engine never writes
+  const matches = num(T.matches), rawLikely = 'likely' in T ? num(T.likely) : matches != null ? 0 : null;
+  const likely = matches != null && rawLikely != null && rawLikely >= 0 && rawLikely <= matches ? rawLikely : null;
   return {
     devices: num(T.devices_found),
     ports: portsChecked(state) ? devices.reduce((n, v) => n + v.open_ports, 0) : null,   // an area the run did not check is null, never 0
-    matches: num(T.matches),
+    matches,
     unique: num(T.cves),
     devicesWithCve: num(T.devices_matched),
     byLevel: bs ? { critical: num(bs.critical) ?? 0, high: num(bs.high) ?? 0, medium: num(bs.medium) ?? 0, low: num(bs.low) ?? 0, unknown: num(bs.unknown) ?? 0 } : null,
     kev: num(T.kev),
-    notConfirmed: num(T.not_confirmed),
+    likely,
+    confirmed: likely != null ? matches - likely : null,
     possible: num(T.possible),
     possibleKev: num(T.possible_kev),
     // why the possible rows sit apart, counted off the rows (VULN-ACCURACY-29N): "" when there are none
@@ -235,11 +291,12 @@ export function feedProblem(vulns, findings, live, later) {
   const worst = fs.reduce((b, f) => up(b, levelClass(f.severity)), (vulns || []).reduce((b, r) => up(b, levelOf(r.cvss)), 'none'));
   const kevs = (vulns || []).filter((r) => r.kev), kev = kevs.length > 0;
   const kevNoScore = kev && worst !== 'unknown' && kevs.every((r) => levelOf(r.cvss) === 'unknown');
+  const kevW = !kevNoScore ? '' : allZero(kevs) ? 'CVSS 0.0' : 'no score';   // NEXT 248 S1: as model.kevWord
   // review 7c1524ed MUST-1 (NEXT 240): a device with no CVE rows names its findings only ("0 known vulnerabilities" is false when
   // matching did not run: a failed or missing vulns step, an imported run)
   const nV = (vulns || []).length, base = nV ? problemWords(nV, fs.length) : `${figure(fs.length)} ${pl(fs.length, 'finding', 'findings')}`;
   const words = `${base}${live ? (later ? ' so far; findings are still being checked' : ' so far') : ''}`;
-  return { worst, kev, kevNoScore, show: worst === 'critical' || worst === 'high' || kev, words };
+  return { worst, kev, kevNoScore, kevWord: kevW, show: worst === 'critical' || worst === 'high' || kev, words };
 }
 // NEXT 240 (pen 30 Nov): the seed's candidate devices: every device that gets a line (feedProblem's show, over its CVEs and its
 // findings), ranked by feedProblem's worst, then known exploited, then its highest CVE score; at most n, the worst last (the feed
@@ -275,17 +332,64 @@ export function networksOf(meta, state) {
  *  /24 still reads as Servers, Endpoints, Network devices …; the other-addresses and internet-facing buckets stay whole. A scope
  *  with many networks keeps them whole once the split would pass MAX_DISTRICTS (the map stays readable). Each district carries
  *  `name` (a class label, or the bucket's label), `cidr` ('' for a bucket) and its devices; nothing is named that was not detected. */
-export const MAX_DISTRICTS = 9;
+export const MAX_DISTRICTS = 16;   // likely groups (A: own groups) can add up to ~10 on one network
 export function districtsOf(meta, state) {
   const nets = networksOf(meta, state), known = new Set(CLASSES.map((c) => c.id));
   const split = (n) => {
     const groups = CLASSES.map((c) => ({ c, devices: n.devices.filter((v) => (known.has(classOf(v)) ? classOf(v) : 'unknown') === c.id) })).filter((g) => g.devices.length);
-    return groups.map(({ c, devices }) => ({ id: `${n.id}|${c.id}`, cidr: n.cidr, name: c.label, label: `${c.label}, ${n.label}`, cls: c.id, net: n.id, devices }));
+    // Swayam 30 Nov 13:0x "A: own groups": each likely label (NEXT 270 role_likely) is its own group, said "Likely …", the biggest
+    // first; "Not identified yet" keeps only the devices with no guess
+    const out = [];
+    for (const { c, devices } of groups) {
+      if (c.id === 'unknown') {
+        const by = new Map(); for (const v of devices) { const k = v.role_likely?.label || ''; if (!by.has(k)) by.set(k, []); by.get(k).push(v); }
+        for (const [k, ds] of [...by].filter(([k]) => k).sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))) {
+          const nm = `Likely ${k.replace(/\s*\(.*\)\s*$/, '')}`;
+          out.push({ id: `${n.id}|likely|${k}`, cidr: n.cidr, name: nm, label: `${nm}, ${n.label}`, cls: 'unknown', likely: k, net: n.id, devices: ds });
+        }
+        if (by.has('')) out.push({ id: `${n.id}|unknown`, cidr: n.cidr, name: c.label, label: `${c.label}, ${n.label}`, cls: c.id, net: n.id, devices: by.get('') });
+      } else out.push({ id: `${n.id}|${c.id}`, cidr: n.cidr, name: c.label, label: `${c.label}, ${n.label}`, cls: c.id, net: n.id, devices });
+    }
+    return out;
   };
   const whole = (n) => ({ id: n.id, cidr: n.cidr, name: n.cidr ? 'Network' : n.label, label: n.label, cls: null, net: n.id, devices: n.devices });
   const parts = nets.map((n) => (n.cidr ? split(n) : [whole(n)]));
-  return parts.flat().length <= MAX_DISTRICTS ? parts.flat() : nets.map(whole);
+  if (parts.flat().length <= MAX_DISTRICTS) return parts.flat();
+  // NEXT 275 §6 (Swayam 30 Nov "go with A"): mid-scan (analyst view, live, analyse neither done nor failed) the biggest likely
+  // groups stay and the rest fold into one "Likely other (n)" per network; otherwise, and when no group can stay, as before
+  const mid = state.shape !== 'lan' && state.phase?.live === true
+    && !(state.stages || []).some((s) => s?.name === 'analyse' && (s.state === 'done' || s.state === 'failed'));
+  return (mid && foldLikely(nets, parts)) || nets.map(whole);
 }
+/** NEXT 275 §6: every likely group ranked across all networks (the split's comparator: count descending, then the label, then
+ *  network order); the top K keep their own districts, K the largest k >= 0 with k + (networks with a group outside the top k)
+ *  <= MAX_DISTRICTS - (the other districts). Per network: its kept groups, then "Likely other (n)", then "Not identified yet".
+ *  null when K < 1 (the caller collapses, as before). */
+function foldLikely(nets, parts) {
+  const likely = parts.flatMap((ds, ni) => ds.filter((d) => d.likely).map((d) => ({ d, ni })));
+  likely.sort((a, b) => b.d.devices.length - a.d.devices.length || a.d.likely.localeCompare(b.d.likely) || a.ni - b.ni);
+  const room = MAX_DISTRICTS - (parts.flat().length - likely.length);
+  if (room < 2) return null;                  // one kept group needs its own slot and its network's "other" (review NIT-5)
+  const others = (k) => new Set(likely.slice(k).map((x) => x.ni)).size;
+  let K = -1;
+  for (let k = 0; k <= likely.length; k++) if (k + others(k) <= room) K = k;
+  if (K < 1) return null;
+  const kept = new Set(likely.slice(0, K).map((x) => x.d));
+  return parts.flatMap((ds, ni) => {
+    const n = nets[ni], fold = ds.filter((d) => d.likely && !kept.has(d));
+    if (!fold.length) return ds;
+    const devices = fold.flatMap((d) => d.devices), name = `Likely other (${devices.length})`;
+    const other = { id: `${n.id}|likely|*other`, cidr: n.cidr, name, label: `${name}, ${n.label}`, cls: 'unknown', likely: null, net: n.id, devices };
+    const last = ds.findLastIndex((d) => d.likely);
+    return ds.flatMap((d, i) => [...(d.likely && !kept.has(d) ? [] : [d]), ...(i === last ? [other] : [])]);
+  });
+}
+/** NEXT 275: the drawer's words before a likely role's reason: mid-scan "A guess so far (after the port check)", the record's
+ *  "A guess" (NEXT 270). `stage` is the stage whose end gave the hint (feedview role_hint). */
+const GUESS_AFTER = { ports: 'the port check', versions: 'the service check', smb: 'the Windows file-sharing check', web: 'the web check',
+  tls: 'the encryption check', ssh: 'the SSH check', wazuh: 'the monitoring check' };
+export const guessWords = (likely) => (!likely?.stage ? 'A guess'
+  : Object.hasOwn(GUESS_AFTER, likely.stage) ? `A guess so far (after ${GUESS_AFTER[likely.stage]})` : 'A guess so far');
 function cidrTest(cidr) {
   const [base, bits] = cidr.split('/'); const n = Number(bits || 32);
   const toInt = (ip) => ip.split('.').reduce((a, b) => a * 256 + Number(b), 0);

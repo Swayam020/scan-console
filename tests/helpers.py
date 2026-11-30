@@ -152,6 +152,14 @@ class FakeGuard:
             raise Refused(problem)
         self.vet_scope = scope
 
+    def hold_handoff(self) -> None:
+        """Guard.hold_handoff (HYPERVISOR-CHECK-30N) for the fake: recorded, nothing refused."""
+        self.handoff_held = getattr(self, "handoff_held", 0) + 1
+
+    def hv_plan(self, exclude=frozenset()) -> list:
+        """Guard.hv_plan for the fake: no hypervisor read is ever planned."""
+        return []
+
     def mass_parallel(self) -> int:
         """What the real Guard injects as testssl-mass MAX_PARALLEL for self.intensity."""
         from scanengine.intensity import DEFAULT_INTENSITY, tls_parallel_of

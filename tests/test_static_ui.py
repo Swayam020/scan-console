@@ -650,7 +650,7 @@ def test_5b_a_fixture_kind_without_vulns_data_plants_no_vuln_finding(tmp_path):
 # -- Task 5c ---------------------------------------------------------------------------------------------------
 def test_5c_the_how_sure_tiers_are_the_totals():
     vulns = (UI / "pages" / "vulns.js").read_text()
-    assert "confirmed: T.matches != null && T.notConfirmed != null ? T.matches - T.notConfirmed : null, likely: T.notConfirmed, possible: T.possible" in vulns
+    assert "confirmed: T.confirmed, likely: T.likely, possible: T.possible" in vulns   # NEXT 263; review 3b336c8f MUST-1: model.totals confirmed
     assert "for (const r of rows) tier[tierOf(r)]++" not in vulns
     assert "{ confirmed: null, likely: null, possible: null }" in vulns          # a check that did not run reads "—", never 0
 
@@ -992,7 +992,7 @@ def test_5e2_the_fallback_stubs_follow_the_page_rules():
 def test_5e3_the_baseline_words_for_each_end_state():
     mon = (UI / "pages" / "monitoring.js").read_text()
     assert "['stopped', 'interrupted'].includes(rs) ? 'Stopped part way: not a full baseline'" in mon
-    assert "['failed', 'unreadable'].includes(rs) ? 'Did not finish: not a full baseline' : 'This scan is the baseline'" in mon
+    assert "['failed', 'unreadable'].includes(rs) ? 'Did not finish: not a full baseline' : ctx.model.noneChecked(feed.state) ? 'No device was fully checked: not a full baseline' : 'This scan is the baseline'" in mon   # NEXT 261 (2)
     assert "${esc(baseWord)}" in mon and "stopped ? 'Stopped" not in mon
 
 

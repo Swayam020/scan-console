@@ -36,7 +36,7 @@ from pathlib import Path
 from scanengine import cdn
 from scanengine.oui import vendor
 from scanengine.parsers import parse_httpx, parse_nuclei
-from scanengine.run import check_schema
+from scanengine.run import check_schema, hypervisor_record
 from scanengine.scope import Scope, ip_key
 from scanengine.wazuh import parse_agents
 
@@ -101,6 +101,43 @@ def _run_reference(run_dir: Path) -> int | None:
         return None
     from scanengine.coverage import run_epoch         # noqa: PLC0415 - see _age
     return run_epoch(started)
+
+
+def _hypervisors(run_dir: Path) -> dict:
+    """run.json `hypervisor`, read fail-closed (run.hypervisor_record); {} when the folder has none worth reading."""
+    try:
+        raw = json.loads((run_dir / "run.json").read_text())
+        check_schema(raw, run_dir / "run.json")
+        value = raw.get("hypervisor")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return hypervisor_record(value) if value is not None else {}
+
+
+# the most careful first: a device whose addresses disagree reads the verdict that probes it least
+HV_CAREFUL = ("confirmed", "kept", "reading", "cleared")
+
+
+def hypervisor_of(record: dict, ips) -> dict | None:
+    """HYPERVISOR-CHECK-30N: one device's hypervisor read, from the run's record (already read fail-closed): the
+    entry of its addresses with the most careful verdict (HV_CAREFUL), as {verdict, kinds, why[, product][, requests]}; None when
+    none of its addresses was a candidate."""
+    entries = [record[ip] for ip in ips if ip in record]
+    if not entries:
+        return None
+    pick = min(entries, key=lambda e: HV_CAREFUL.index(e["verdict"]))
+    out = {"verdict": pick["verdict"], "kinds": pick.get("kinds") if isinstance(pick.get("kinds"), list) else [],
+           "why": str(pick.get("why", ""))}
+    if pick["verdict"] == "confirmed" and isinstance(pick.get("product"), dict):
+        out["product"] = dict(pick["product"])
+    # round 5d: the kinds a kind-unread keep could not read, for its words; only a list of words
+    if isinstance(pick.get("unread_kinds"), list) and all(isinstance(k, str) for k in pick["unread_kinds"]):
+        out["unread_kinds"] = list(pick["unread_kinds"])
+    # review 7d987276 M2: the device's requests, summed over its addresses; any count missing or not a plain count: none
+    counts = [e.get("requests") for e in entries]
+    if all(type(n) is int and n >= 0 for n in counts):
+        out["requests"] = sum(counts)
+    return out
 
 
 def _brief(agent: dict) -> dict:
@@ -364,6 +401,7 @@ def build(run_dir: Path, oui_table: dict, scope: Scope,
     records = _records(run_dir, oui_table, cdn_table if cdn_table is not None else cdn.Table())
     wazuh_checked = _agents(run_dir) is not None   # without a register neither state can be claimed
     reference = _run_reference(run_dir)            # the clock staleness is measured to (FM1)
+    hv_record = _hypervisors(run_dir)              # HYPERVISOR-CHECK-30N: each candidate's read, fail-closed
     devices = []
     for ips, evidence in _groups(records):
         recs = [records[ip] for ip in ips]
@@ -402,5 +440,6 @@ def build(run_dir: Path, oui_table: dict, scope: Scope,
             "tls_issues": [i for r in recs for i in r["tls_issues"]],
             "ssh": [a for r in recs for a in r["ssh"]],
             "fragile": any(scope.is_fragile(ip) for ip in ips),
+            "hypervisor": hypervisor_of(hv_record, ips),
             "role": None, "evidence": evidence})
     return sorted(devices, key=lambda d: ip_key(d["id"]))

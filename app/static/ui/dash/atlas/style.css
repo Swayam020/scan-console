@@ -15,6 +15,8 @@
 .at-lab.at-net b { font-family: var(--d3-mono); display: inline; font-size: 15px; letter-spacing: .02em; color: var(--d3-night-ink); }   /* the mono face keeps the subnet's slash (C-live-1366) */
 .at-lab .crit { color: var(--d3-crit); }
 .at-lab.inet b { color: var(--d3-inet); }
+.at-lab.at-in { transform: translate(-50%, -50%); line-height: 1.15; }   /* RING-B-30N: a group's name inside its ring */
+.at-lab.at-in b { font-size: 17px; } .at-lab.at-in b.one { display: inline; } .at-lab.at-in b.lk { font-style: italic; } .at-lab.at-in i { font-style: normal; font-size: 12px; } .at-lab.at-in .at-t { display: block; } .at-lab.at-in.cut { pointer-events: auto; cursor: default; }
 .at-hood { position: absolute; transform: translate(-50%, 0); text-align: center; white-space: nowrap; font: 500 12.5px var(--d3-text); color: var(--d3-night-ink2); text-shadow: 0 1px 6px #000, 0 0 2px #000; }   /* item 3 A: a pool's type */
 .at-hood .mono { display: block; font: 400 11px var(--d3-mono); color: var(--d3-night-mut); }
 /* the map's name tags: the worst devices and the one shown (mono, ink chip; gold for the one shown) */
@@ -148,7 +150,7 @@
 .at-levels { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 8px; }
 .at-levels .sev { font-size: 12px; }
 .at-levels .sev.none { color: var(--d3-none); font-weight: 600; } .at-levels .sev.none::before { background: currentColor; box-shadow: none; }
-.at-levels .sev.unknown { color: var(--d3-unknown); } .at-levels .sev.unknown::before { border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
+.at-levels .sev.unknown { color: var(--d3-unknown); } .at-levels .sev.unknown::before { border-radius: 0; }   /* NEXT 259: sevMark's solid grey square */
 /* UI polish #43 (sweep 4): a device's name in "Happening now" is a button (frame.js .linkish) 20 px tall on its line; a clear layer
    3 px above and below makes its tap area 26 px on a phone. A button lays out like an inline block, so padding would make the row
    taller: the layer is absolute, so no line, word, wrap or row height moves */

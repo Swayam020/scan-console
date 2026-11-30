@@ -22,6 +22,17 @@ let calls = [];                          // what each call button of the shown s
 let building = [];                       // the calls of the screen being built; draw() makes them the shown ones
 let shownId = null;                      // the answer id of the shown screen (P3-ANSWER-BIND-25N)
 let page = null;                         // the mounted page: { refresh }
+// Swayam 30 Nov 15:10 ("when I go for another scan it skips the first page"): opening Scan shows the start screen, even when the
+// slot still holds an earlier answer (a finished run, or a proposal left unconfirmed). That answer shows again only after a click
+// on this page; a live scan (running / starting) always shows.
+// SCAN-REPEAT-30N (Swayam 30 Nov, after a finished scan the top button "skips" the start screen "straight to acknowledgement": "I want
+// whole Process to reapeat again"): the top button (and Home's, which frame.js forwards to it) sends nothing. It opens this start
+// screen ('top': over any earlier answer, a refusal too), and only the start screen's own button sends the start, so every
+// scan is start screen -> the network checked again -> what will be scanned + its own OK
+let atEntry = false;                     // false | true (Scan opened) | 'top' (the top button opened it)
+const entryStart = (st) => Boolean(atEntry) && st?.phase === 'answered'
+  && (atEntry === 'top' || ['ran', 'ask', 'choose'].includes(st?.answer?.status))
+  && !(st?.answer?.status === 'ran' && st.run && st.run.state === 'running');
 let clickRefused = false;                // the last call was refused (a 409, or no 2xx): shown once, never resent
 let refusedLine = '';                    // that refusal's own line from the server ('' = the out-of-date screen's own words)
 // item 9 (pen 28 Nov): a refused click says the server's reason, except the real stale case: a 409 whose line is the stale
@@ -183,7 +194,9 @@ async function onClick(e) {
   const fields = calls[Number(b.dataset.call)];
   if (!fields) return;
   const r = await send(fields);
-  if (r !== null) afterCall(r, fields.action);
+  if (r === null) return;
+  atEntry = false;    // NEXT 287 r2 M2: only once the call went out and came back: a poll while it is out redraws the entry screen, never the old answer
+  afterCall(r, fields.action);
 }
 // #34 (SAFETY): Cancel drops the shown proposal on the server (action=cancel with its answer id: it launches nothing), then leaves
 // for Live as before, so Scan reopens on the true state. A refused or failed cancel changes nothing on the server, and Scan shows
@@ -195,12 +208,14 @@ async function cancel() {
   if (r && typeof r === 'object' && r.status >= 200 && r.status < 300) { location.hash = '#/dashboard'; return; }
   afterCall(r, 'cancel');
 }
-async function onTopClick(e) {
+// SCAN-REPEAT-30N: no POST here; the start screen it opens has the one start button (mount keeps 'top'; a page already shown redraws)
+// (review N2: 'top' stays set when the page is left with no click; a later Scan visit then shows the start screen, over a refusal too.
+// That fails safe (the start screen sends nothing by itself) and destroy leaves it, so a remount of this route keeps the top click's)
+function onTopClick(e) {
   keyLed = e?.detail === 0;
-  const r = await send({ action: 'start' });
-  if (r === null) return;
-  if (location.hash !== '#/scan') location.hash = '#/scan';
-  afterCall(r);
+  atEntry = 'top';
+  if (location.hash !== '#/scan') { location.hash = '#/scan'; return; }
+  if (page) page.refresh();
 }
 
 // ---------- the top-bar button and the dashboard card hook ----------
@@ -237,11 +252,12 @@ function paint() {
   observeStop();
   if (!topBtn) return;
   const running = lastPhase === 'running', starting = lastPhase === 'starting', failed = lastFailed || domFailed(), stopping = !failed && stopHeld();
-  // A1 and ui-1 item 2 (B7): off while a call or a scan is starting (every start is refused then) and while a proposal is open
-  // (its own button authorises; this one would only check again), each with its own words; held until the first good read
-  topBtn.disabled = !ready || pending || unread || running || starting || lastAsk || failed || stopping;
+  // SCAN-REPEAT-30N + SCAN-TOP-A-30N (settles NEXT 287 M3): the top button sends nothing, it opens the start screen, so it is on over
+  // a held proposal too (a new proposal still needs its own OK on its own screen); A1 and ui-1 item 2 (B7): off while a call or a
+  // scan is starting, running or stopping, each with its own words; held until the first good read
+  topBtn.disabled = !ready || pending || unread || running || starting || failed || stopping;
   if (topLabel) topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping || !ready || unread ? holdWord() : running ? 'Scan running'
-    : starting ? (launched || lastSt?.here !== true || lastSt?.kind !== 'quickstart' ? 'Starting…' : 'Checking…') : lastAsk ? 'Waiting for your OK' : TOP_WORD;
+    : starting ? (launched || lastSt?.here !== true || lastSt?.kind !== 'quickstart' ? 'Starting…' : 'Checking…') : TOP_WORD;
   // item 6 (pen go (2)): the settle hold says why on hover; the label stays "Checking…"
   if (!failed && stopping && holdWord() === 'Checking…') topBtn.title = HOLD_WHY; else topBtn.removeAttribute('title');
 }
@@ -360,8 +376,11 @@ export function runCard(st, page = false) {
 // once per run id (a sessionStorage mark): this console's own run, its folder known, opens its live dashboard (P2b: the
 // signal flow of that run, never the classic run page); back on #/scan
 // the operator sees the line and the link, never a second jump (P5)
+// NEXT 249 c: the manager keeps phase running after a failed stop (stop_failed), so a new tab on #/scan would land on Live: while the
+// stop failed (the page's own test, screenHTML) it never jumps and never spends the mark; the page shows the stop-failed card
 function jumpOnce(st) {
   if (!(st && st.phase === 'running' && st.here === true && st.site && st.run_id)) return false;
+  if (st.stop_failed === true || domFailed()) return false;
   const mark = 'scan-run-opened:' + st.run_id;
   try {
     if (sessionStorage.getItem(mark)) return false;
@@ -386,6 +405,7 @@ function stepOf(st, refused) {
   if (ph === 'running') return { cur: 3, stop: false };
   if (ph === 'starting') return { cur: launched && st?.here === true ? 3 : 1, stop: false };   // A1: an authorised start is step 3, never step 1 again
   if (refused) return { cur: 2, stop: false };
+  if (entryStart(st)) return { cur: 0, stop: false };                     // NEXT 287 r2 N1: below refused, as screenHTML orders them
   if (ph !== 'answered') return { cur: 0, stop: false };
   if (!a) return { cur: 1, stop: true };
   if (s === 'ask') return { cur: 2, stop: false };
@@ -406,7 +426,7 @@ function screenHTML(st, refused, line = '') {
   // can still read "running", or idle with no stop fields (r2: the gap after the engine exits): never any other screen over it.
   // A stop still under way (or inside that gap) shows its own card, never a start
   if (ph !== 'running' && ph !== 'starting' && stopHeld()) return launchHold(st) ? launchingScreen(false) : stoppingScreen(holdWord());
-  return ph === 'running' ? runCard(st, true) : ph === 'starting' ? (launched && st?.here === true ? launchingScreen(true) : startingScreen(st)) : refused ? staleScreen(line) : ph !== 'answered' ? startScreen()
+  return ph === 'running' ? runCard(st, true) : ph === 'starting' ? (launched && st?.here === true ? launchingScreen(true) : startingScreen(st)) : refused ? staleScreen(line) : ph !== 'answered' || entryStart(st) ? startScreen()
     : !a ? noAnswerScreen(st) : s === 'ask' && a.cover != null ? coverScreen(a) : s === 'ask' ? askScreen(a) : s === 'choose' ? chooseScreen(a)
       : s === 'ran' ? ranScreen(st) : refusedScreen(a);
 }
@@ -432,7 +452,7 @@ function stoppingScreen(word) {
 }
 // the server's own sentence (stop_note), and where to find the run; no call button while it holds
 function stopFailedScreen(st) {
-  return `<section class="panel sc-msg sc-bad" data-testid="stop-failed"><div class="panel-b"><h2>A stopped scan may still be running</h2><p>${esc(upFirst(st.stop_note) || 'The scan did not confirm it stopped: stop it by hand')}</p><p class="steel">No new scan starts until it is gone. ${byHand(st)}</p></div></section>`;
+  return `<section class="panel sc-msg sc-bad" data-testid="stop-failed"><div class="panel-b"><h2>Stop not confirmed: the scan may still be running</h2><p>${esc(upFirst(st.stop_note) || 'The scan did not confirm it stopped: stop it by hand')}</p><p class="steel">No new scan starts until it is gone. ${byHand(st)}</p></div></section>`;
 }
 // item 6 (pen 00:2x): the new menu has no Runs entry. The by-hand step itself, in the run page's and the Stop's own words
 // (run.html, uistop.js), with a direct link to that run's page when the state names the run; else the words alone
@@ -564,11 +584,15 @@ function gridPanel(a) {
     <ul class="sc-legend"><li data-k="me">this machine</li><li data-k="gw">gateway</li>${g.squares.some((q) => q.f) ? '<li data-k="fragile">fragile, not probed</li>' : ''}</ul></div>${gridFacts(a, g)}</div></div></section>` : '';
 }
 // beside the grid: the matched network's own address count and interface, the discover estimate only when the proposal holds
-// this one network (its estimate is for every proposed network), and what a square is
+// this one network (its estimate is for every proposed network), the ports bound under the same rule (NEXT 272: the engine's
+// per-device figure and its bound if every address answers, never a guessed share of live devices), and what a square is
 function gridFacts(a, g) {
-  const b = a?.screen?.binds, nets = list(a?.proposal?.networks), nw = nets.find((n) => n && n.cidr === b?.cidr) || {};
+  const b = a?.screen?.binds, nets = list(a?.proposal?.networks), nw = nets.find((n) => n && n.cidr === b?.cidr) || {}, p = a?.proposal || {};
+  const ports = nets.length === 1 && Number.isFinite(Number(p.ports_estimate_max_s)) && p.ports_estimate_max_s != null && typeof p.ports_estimate_max === 'string' && Number.isFinite(p.ports_s_per_device) && Number.isInteger(p.ports_estimate_targets) && p.ports_estimate_targets > 0 && typeof p.ports_estimate_floor === 'string';
+  // NEXT 277: the site's time budget sentence under the ports fact, same one-network rule; it changes nothing on Start
+  const budget = nets.length === 1 && Number.isInteger(p.time_budget_s) && p.time_budget_s > 0 && typeof p.time_budget_words === 'string' && p.time_budget_words !== '';
   const est = nets.length === 1 && Number.isFinite(Number(a.proposal.discover_estimate_s)) && a.proposal.discover_estimate_s != null && typeof a.proposal.discover_estimate === 'string' ? a.proposal.discover_estimate : '';
-  return `<div class="sc-facts">${Number.isInteger(nw.address_count) ? `<div><b class="mono">${esc(nw.address_count)}</b><p>addresses, found by this machine${typeof nw.iface === 'string' && nw.iface ? ` on ${esc(nw.iface)}` : ''}. No range was typed.</p></div>` : ''}${est ? `<div><b class="mono">about ${esc(est)}</b><p>to find the devices (estimate). The full scan time depends on how many devices are found.</p></div>` : ''}<p>${g.blocks ? 'Each square is a block of 256 addresses.' : 'Each square is one address.'} Nothing outside this network is touched; a never-touched address is skipped by every scan.</p></div>`;
+  return `<div class="sc-facts">${Number.isInteger(nw.address_count) ? `<div><b class="mono">${esc(nw.address_count)}</b><p>addresses, found by this machine${typeof nw.iface === 'string' && nw.iface ? ` on ${esc(nw.iface)}` : ''}. No range was typed.</p></div>` : ''}${est ? `<div><b class="mono">about ${esc(est)}</b><p>to find the devices (estimate). The full scan time depends on how many devices are found.</p></div>` : ''}${ports ? `<div><p>Ports step</p><b class="mono">at most about ${esc(p.ports_estimate_max)}</b><p>to list the open ports if all ${esc(p.ports_estimate_targets)} addresses answer: about ${esc(p.ports_s_per_device)} s for each device found (at least ${esc(p.ports_estimate_floor)} if only one answers; estimate).</p></div>` : ''}${budget ? `<div data-sc-budget><p>Time budget</p><p>${esc(p.time_budget_words)}</p></div>` : ''}<p>${g.blocks ? 'Each square is a block of 256 addresses.' : 'Each square is one address.'} Nothing outside this network is touched; a never-touched address is skipped by every scan.</p></div>`;
 }
 const statementOf = (sc) => { const l = list(sc.lines).map(String).find((x) => x.trim().startsWith('statement:')); return l ? l.slice(l.indexOf(':') + 1).trim() : ''; };
 function askScreen(a) {
@@ -638,6 +662,7 @@ function advancedPage(host) {
 export function mount(host, ctx) {
   if (location.hash === '#/scan/advanced') return advancedPage(host);     // T03: the Advanced form, its own page under #/scan
   C = ctx;
+  atEntry = atEntry === 'top' ? 'top' : true;    // SCAN-REPEAT-30N: opened by the top button, or by a link / reload
   style();
   host.innerHTML = pageHTML();
   const steps = host.querySelector('.sc-steps-host'), body = host.querySelector('.sc-body');
@@ -675,6 +700,7 @@ export function mount(host, ctx) {
   }
   function draw(st) {
     if (st && (st.phase === 'running' || st.run_id || st.answer?.status === 'ran')) ranHere = true;
+    if (LIVE_PH.includes(st?.phase)) atEntry = false;
     const refused = clickRefused && st?.phase !== 'running' && st?.phase !== 'starting';
     const line = refused ? refusedLine : '';
     clickRefused = false;
@@ -740,5 +766,5 @@ export function mount(host, ctx) {
   host.addEventListener('keydown', onKey);
   observeStop();
   refresh();
-  return { destroy() { gone = true; horizon?.destroy(); horizon = null; mini?.destroy(); mini = null; host.removeEventListener('keydown', onKey); clearTimeout(timer); clearTimeout(liveTimer); if (page === me) { page = null; readButton(); } } };
+  return { destroy() { gone = true; horizon?.destroy(); horizon = null; mini?.destroy(); mini = null; host.removeEventListener('keydown', onKey); clearTimeout(timer); clearTimeout(liveTimer); if (page === me) { page = null; paint(); readButton(); } } };   // NEXT 287 r3: repaint off the page at once (a held ask waits again), not at the next good read
 }

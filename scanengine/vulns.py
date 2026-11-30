@@ -32,6 +32,8 @@ from email.utils import parsedate_to_datetime
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from scanengine.vulnkb.match_banner import inexact_version
+from scanengine import hvwords
 from scanengine.vulnkb.model import analyse_vulns_all
 from scanengine.vulnkb.observe import ObservedService
 from scanengine.vulnkb.store import VulnStore
@@ -119,6 +121,15 @@ def observed_services(devices: list[dict]) -> list[ObservedService]:
     return out
 
 
+def version_not_exact(devices: list[dict]) -> list[dict]:
+    """FIX 2: the ports the lookup could match (a product or a CPE) whose version field names no one version ("10.3.23 or
+    earlier", "3.X - 4.X"): the matcher leaves them unmatched, and this says so, port by port, in device then port order.
+    The UI's drawer and the report read it as "version not exact (<version>): not matched". NEXT 274b: with the port's proto,
+    so a tcp and a udp port with the same number are told apart (a row from a run before 274b has none)."""
+    return [{"device": d["id"], "port": p.get("port"), "proto": p.get("proto"), "version": p.get("version")}
+            for d in devices for p in d.get("ports") or [] if _matchable(p) and inexact_version(p.get("version"))]
+
+
 _ISO_DAY = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 
 
@@ -161,10 +172,74 @@ def kb_as_of(store: VulnStore) -> dict:
     return kb
 
 
-def _write(path: Path, findings, ruled_out, kb: dict) -> None:
+def vmsa_rows(devices: list[dict], store) -> tuple[list, int]:
+    """HYPERVISOR-CHECK-30N step 5c/5e: the VMSA build rows for confirmed ESXi hosts (scanengine.vulnkb.vmsa, likely
+    or banner level), and how many table entries were refused at load."""
+    from scanengine.vulnkb import vmsa               # noqa: PLC0415 - vmsa reads rules, which reads this module
+    table = vmsa.load(vmsa.VMSA_FILE)
+    for err in table.errors:                         # for the analyst (engine log), never a client count
+        print(f"vulns: vmsa table: {err}", file=sys.stderr)
+    return vmsa.match(devices, table, store), len(table.errors)
+
+
+def merge_vmsa(findings: list, ruled_out: list, rows: list) -> tuple[list, int]:
+    """The lookup's rows merged with the vmsa rows, keyed on (device, cve) (review 7d987276 S2, the Q2 rule): a vmsa row
+    is dropped when the key is ruled out or a lookup row on it is distro or authenticated; a product-build (likely) vmsa
+    row replaces every possible lookup row on the key (banner confidence or a POSSIBLE_STATUSES status) and is dropped
+    when the lookup holds a likely row there; a banner vmsa row is added only when no lookup row holds the key. Sorted as
+    model.py sorts; and how many vmsa rows were added (each once)."""
+    from scanengine.vulnkb.model import POSSIBLE_STATUSES, _sort_key     # noqa: PLC0415
+
+    def possible(f):
+        return f.confidence == "banner" or f.status in POSSIBLE_STATUSES
+
+    ruled = {(f.device, f.cve) for f in ruled_out}
+    by_key: dict = {}
+    for f in findings:
+        by_key.setdefault((f.device, f.cve), []).append(f)
+    drop, added = set(), []
+    for r in rows:
+        key = (r.device, r.cve)
+        held = by_key.get(key, [])
+        if key in ruled or any(f.confidence in ("distro", "authenticated") for f in held):
+            continue
+        if r.confidence == "product-build":
+            if any(not possible(f) for f in held):
+                continue                                  # a likely lookup row already holds the key
+            drop |= {id(f) for f in held}
+        elif held:
+            continue
+        by_key[key] = [r]                                 # one vmsa row per key, counted once
+        added.append(r)
+    kept = [f for f in findings if id(f) not in drop]
+    return sorted([*kept, *added], key=_sort_key), len(added)
+
+
+def without_vmsa_ports(not_exact: list[dict], findings: list) -> list[dict]:
+    """S1 (the pen's ruling, 30 Nov; hv5e rebase §6): the version_not_exact rows less every (device, port) on tcp that
+    carries a vmsa row in the merged findings. A vmsa row is matched from the build the hypervisor read gave, never from
+    nmap's version field, so "not matched" beside it would be false (FIX 2 MUST-1's principle). vmsa rows sit on
+    vmsa.ESXI_PORT, a tcp port, and carry no proto; a not-exact row with no proto (before NEXT 274b) is read as tcp."""
+    held = {(f.device, f.port) for f in findings if f.source == "vmsa"}
+    return [r for r in not_exact if not ((r.get("device"), r.get("port")) in held and r.get("proto", "tcp") == "tcp")]
+
+
+def _vmsa_likely(findings: list) -> int:
+    """How many vmsa rows in the merged findings are likely (step 5e: confidence product-build)."""
+    return sum(1 for f in findings if f.source == "vmsa" and f.confidence == "product-build")
+
+
+def vmsa_counts(added: int, refused: int, likely: int = 0) -> dict:
+    """The vmsa counts, only when non-zero (a network with no ESXi host shows none); vmsa_likely (step 5e) is how many
+    of the added rows are likely; vmsa_refused is in run.COUNTS_NOT_SHOWN."""
+    return {k: v for k, v in (("vmsa_rows", added), ("vmsa_likely", likely), ("vmsa_refused", refused)) if v}
+
+
+def _write(path: Path, findings, ruled_out, kb: dict, not_exact: list[dict]) -> None:
     data = {"knowledge_base": kb,
             "vulns": [f.to_json() for f in findings],
-            "ruled_out": [r.to_json() for r in ruled_out]}   # both sorted by (device, port, cve)
+            "ruled_out": [r.to_json() for r in ruled_out],   # both sorted by (device, port, cve)
+            "version_not_exact": not_exact}                    # FIX 2, in device then port order
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(tmp, path)
@@ -183,7 +258,7 @@ def _set_aside(run_dir: Path, res: VulnsResult) -> VulnsResult:
 # the `vuln_totals` keys the vulns stage records as its counts (NEXT 70 a), in this order. Row
 # counts only, as the headline counts ("N CVEs matched" = rows): never `cves` (distinct ids),
 # which would read as a second, smaller CVE number beside it when one CVE is on many hosts
-STAGE_TOTALS = ("matches", "kev", "not_confirmed", "possible", "ruled_out")
+STAGE_TOTALS = ("matches", "kev", "likely", "possible", "ruled_out")
 
 
 def run_vulns(run_dir: Path, devices: list[dict], store_path: Path | None = None) -> VulnsResult:
@@ -207,14 +282,18 @@ def _lookup(run_dir: Path, devices: list[dict], store_path: Path | None) -> Vuln
                                           f"CVEs: {GET_A_KB}")
         services = observed_services(devices)
         findings, ruled_out = analyse_vulns_all(services, store)
+        hv_rows, vmsa_refused = vmsa_rows(devices, store)
+        findings, vmsa_added = merge_vmsa(findings, ruled_out, hv_rows)
         kb = kb_as_of(store)
+        kb = {**kb, **hvwords.slp_kev(store, kb)}       # HYPERVISOR-CHECK-30N 5d: the 427 action's KEV clause
     except sqlite3.Error as exc:
         return VulnsResult("failed", f"{path}: cannot read the vulnerability knowledge base "
                                      f"({exc})")
     finally:
         if store is not None:
             store.close()
-    _write(Path(run_dir) / VULNS_JSON, findings, ruled_out, kb)
+    not_exact = without_vmsa_ports(version_not_exact(devices), findings)
+    _write(Path(run_dir) / VULNS_JSON, findings, ruled_out, kb, not_exact)
     # NEXT 70 (a): the stage's counts are the headline's own (`vuln_totals`, the one count the
     # report, the console and the feed read), so report §7 and the console's stage table never
     # show a second CVE arithmetic beside it: confirmed + likely matches, `possible` apart, ruled
@@ -225,7 +304,9 @@ def _lookup(run_dir: Path, devices: list[dict], store_path: Path | None) -> Vuln
     return VulnsResult("done", counts={
         "services": len(services),
         "services_without_product": ports_without_product(devices),
-        **{k: totals[k] for k in STAGE_TOTALS}})
+        "versions_not_exact": len(not_exact),
+        **{k: totals[k] for k in STAGE_TOTALS}, **vmsa_counts(vmsa_added, vmsa_refused,
+                                                                    likely=_vmsa_likely(findings))})
 
 
 def _load(run_dir: Path):
@@ -267,6 +348,17 @@ def load_ruled_out(run_dir: Path) -> list[dict] | None:
     if not isinstance(data, dict):          # absent, UNREADABLE, or the earliest bare-array form
         return None
     rows = data.get("ruled_out")
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else None
+
+
+def load_version_not_exact(run_dir: Path) -> list[dict] | None:
+    """vulns.json's `version_not_exact` rows (FIX 2): {device, port, proto, version} (no proto before NEXT 274b) for each port whose version named no one version,
+    so it was not matched. None when there is no vulns.json, it cannot be read, or it has no such key (a run written before
+    the key existed: not recorded); an empty list is a run where every version was exact."""
+    data = _load(run_dir)
+    if not isinstance(data, dict):
+        return None
+    rows = data.get("version_not_exact")
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else None
 
 

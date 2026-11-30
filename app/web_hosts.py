@@ -421,6 +421,8 @@ def hosts_table(request: Request, site: str, run_id: str, role: str = "", agent:
     kept: a query string can still carry one, but nothing on the page can offer it or clear it."""
     c = console(request)
     rd = _run(c, site, run_id)
+    if _versions_held(c, site, run_id, rd):         # NEXT 255 r4 SHOULD-2: the notice in place of the table
+        return held_page(c, request, site, run_id, rd, "Devices")
     siem = _siem_configured(c, site)
     devices = _devices(rd)
     needle = q.strip().lower()
@@ -452,6 +454,24 @@ def _fragile_why(c: Console, site: str, state, device: dict) -> str | None:
     return report.fragile_reason(got, nets, _str_list(device, "ips") or [device["id"]])
 
 
+HELD_CVES = {"unreadable": True, "note": "CVE results wait until the stop is confirmed"}
+
+
+def held_page(c: Console, request: Request, site: str, run_id: str, rd: rundata.RunData, what: str):
+    """NEXT 255 review 2f6613f0 r4 SHOULD-2 (pen ruling b): a page held while a Stop in versions is held shows only the notice."""
+    from app.web_runs import HELD_NOTICE
+    return c.render(request, "held.html", {"site": site, "run_id": run_id, "run": rd.state, "what": what,
+                                           "notice": HELD_NOTICE})
+
+
+def _versions_held(c: Console, site: str, run_id: str, rd: rundata.RunData) -> bool:
+    """NEXT 255 [SAFETY: the Stop path] (review cc5b300f): the feed's hold, for this page. With the versions stage stopped,
+    nothing it kept is shown until the Stop is done and confirmed: run.json not yet "stopped" (a Stop still out, a window end),
+    the stop-not-confirmed marker, or on loopback this console's own stop of this run out or failed (web_ui._stop_held)."""
+    from app.web_runs import versions_held          # the one shared check (review 2f6613f0 r4 SHOULD-2)
+    return versions_held(c, site, run_id, rd.state, rd.dir)
+
+
 @router.get("/runs/{site}/{run_id}/hosts/{device_id}")
 def host_page(request: Request, site: str, run_id: str, device_id: str, tier: str = ""):
     """One device: its identity, its agent (or either of the two reasons it may not have one) on a
@@ -469,13 +489,30 @@ def host_page(request: Request, site: str, run_id: str, device_id: str, tier: st
     device = _find(rd, device_id)
     if device is None:
         raise HTTPException(status_code=404, detail=f"this run saw no device at {device_id}")
+    held = _versions_held(c, site, run_id, rd)
+    detail = _detail(device)
+    findings = rundata.device_findings(rd, device["id"])
+    if held:
+        # review cc5b300f: while the Stop is held, as the feed holds it, no product, no CVE row and no finding whose rule reads
+        # a product or a CVE row (feedview._rules_without_products: fails closed)
+        # review fb8f15f0 SHOULD-2: and no name, no service name (-sV's), no role a held rule gives (MUST-A2) and no identity
+        # evidence (a merge's reason can quote a name or a certificate)
+        from app.feedview import _rules_without_products
+        safe, safe_roles = _rules_without_products(c.sites_root, site)
+        detail["ports"] = [{**p, "product": None, "service": None} for p in detail["ports"]]
+        detail["names"] = []
+        detail["evidence"] = []
+        detail["smb_signing"] = None               # review 2f6613f0 r4: versions' smb2-security-mode while smb is stopped
+        if _role(device) not in safe_roles:
+            detail["role"] = "unknown"                 # as the feed shows it while its role patch is held
+        findings = [f for f in findings if f.get("rule") in safe]
     return c.render(request, "host.html", {
-        "site": site, "run_id": run_id, "run": rd.state, "device": _detail(device),
+        "site": site, "run_id": run_id, "run": rd.state, "device": detail,
         "fragile_why": _fragile_why(c, site, rd.state, device),
         **views.run_notice(rd.state), "siem_configured": _siem_configured(c, site),
-        "cves": _cves(rd, device["id"], tier, f"/runs/{site}/{run_id}/hosts/{device['id']}"),
+        "cves": HELD_CVES if held else _cves(rd, device["id"], tier, f"/runs/{site}/{run_id}/hosts/{device['id']}"),
         "findings": [{"severity": _text(f, "severity") or "unknown", "rule": _text(f, "rule"),
                       "title": _text(f, "title"), "action": _text(f, "action"),
                       "evidence": _str_list(f, "evidence")}
-                     for f in rundata.device_findings(rd, device["id"])],
+                     for f in findings],
         "history": _history(c, rd, device)})

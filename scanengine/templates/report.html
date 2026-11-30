@@ -61,6 +61,10 @@
     stages failed, so what they would have looked at was never looked at, and everything in this
     report is what the rest of the run saw.</p>
   {% endif %}
+  {% if meta.left_out_stages %}
+  <p class="note" id="left-out-run"><b>Partial run: {{ meta.left_out_stages|join(", ") }} left out</b> — these checks
+    were not started, so what they would have looked at was never looked at.</p>
+  {% endif %}
 </header>
 
 {# B9 (review 462af543 S1): the done stages that reached no host, and the fragile aside an empty "nothing" line carries #}
@@ -159,7 +163,7 @@ annotated is unknown:</p>
 {% elif vulns.status != "done" %}
 <p class="note">CVEs were not looked up in this run ({{ vulns.status }}): {{ vulns.note }}.</p>
 {% else %}
-<p class="quiet">CVEs matched from the local vulnerability knowledge base against each service's product, version and CPE. Confidence says how: <b>distro</b> is a match on the exact Ubuntu package version; <b>no fix released</b> means the package is affected and its distro has not shipped a fix yet. Listed apart and never counted here (Appendix H, each with its reason): <b>version banner only</b>, a match on the version a service announces with no distro build string or package data, which a vendor may have patched without changing it, so it needs a check (a known-exploited one is listed first); <b>distro-patched, unverified</b>, a distro-named banner whose package version could not be checked; <b>client-side</b>, an OpenSSH flaw in the client programs (ssh, scp, sftp, ssh-agent), not in an SSH server; <b>disputed</b>, a CVE NVD marks as disputed by the vendor. <b>CVSS unknown</b> means the CVE has no CVSS score yet.{% if vulns.unverified %} {{ vulns.unverified }} possible, see Appendix H.{% endif %}</p>
+<p class="quiet">CVEs matched from the local vulnerability knowledge base against each service's product, version and CPE. Confidence says how: <b>distro</b> is a match on the exact Ubuntu package version; <b>no fix released</b> means the package is affected and its distro has not shipped a fix yet. Listed apart and never counted here (Appendix H, each with its reason): <b>version banner only</b>, a match on the version a service announces with no distro build string or package data, which a vendor may have patched without changing it, so it needs a check (a known-exploited one is listed first); <b>distro-patched, unverified</b>, a distro-named banner whose package version could not be checked; <b>client-side</b>, an OpenSSH flaw in the client programs (ssh, scp, sftp, ssh-agent), not in an SSH server; <b>disputed</b>, a CVE NVD marks as disputed by the vendor. <b>CVSS unknown</b> means the CVE has no CVSS score yet. <b>CVSS 0.0: no impact rated</b> means NVD scored the CVE 0.0: it rated no impact on confidentiality, integrity or availability; it is counted under No score.{% if vulns.unverified %} {{ vulns.unverified }} possible, see Appendix H.{% endif %}</p>
 {% if vulns.tiers %}
 {# Every CVE this run's lookup decided, by verdict: Checked is the four tiers added, and a tile's
    strip bands that tile's own count. The two verdicts no table below shows are explained here, in
@@ -183,7 +187,7 @@ annotated is unknown:</p>
 {% set c = vulns.cards %}
 <div class="card"><p class="k">Worst device</p><p class="v">{{ c.worst_device.name }}{% if c.worst_device.name != c.worst_device.id %} ({{ c.worst_device.id }}){% endif %}</p><p>{{ c.worst_device.count | plural("CVE") }}, summed CVSS {{ c.worst_device.cvss_sum }}</p></div>
 <div class="card"><p class="k">Most-affected product</p><p class="v">{{ c.top_product.product }}</p><p>{{ c.top_product.devices | plural("device") }}, {{ c.top_product.cves | plural("CVE") }}</p></div>
-<div class="card"><p class="k">Worst CVE</p><p class="v">{{ c.worst_cve.cve }}</p><p>{{ "CVSS %s"|format(c.worst_cve.cvss) if c.worst_cve.cvss is not none else "CVSS unknown" }} · EPSS {{ "%.2f"|format(c.worst_cve.epss) if c.worst_cve.epss is not none else "n/a" }} · {{ "known exploited (KEV)" if c.worst_cve.kev else "not in KEV" }} · {{ c.worst_cve.confidence | join("; ") }}</p></div>
+<div class="card"><p class="k">Worst CVE</p><p class="v">{{ c.worst_cve.cve }}</p><p>{{ c.worst_cve.cvss_text }} · EPSS {{ "%.2f"|format(c.worst_cve.epss) if c.worst_cve.epss is not none else "n/a" }} · {{ "known exploited (KEV)" if c.worst_cve.kev else "not in KEV" }} · {{ c.worst_cve.confidence | join("; ") }}</p></div>
 </div>
 <h3>By device</h3>
 <table class="grid">
@@ -348,7 +352,7 @@ annotated is unknown:</p>
 {# B9 item 4: a port not seen open this run may be filtered or its host busy: never "closed" #}
 {% for c in changes.changes %}<li>{{ c.device }}: {% set parts = [] %}{% if c.opened %}{% set _ = parts.append((c.opened | join(", ")) ~ " newly seen open") %}{% endif %}{% if c.closed %}{% set _ = parts.append((c.closed | join(", ")) ~ " no longer seen open") %}{% endif %}{{ parts | join("; ") if parts else "no port change" }}{% for v in c.versions %}; {{ v }}{% endfor %}</li>
 {% endfor %}
-{% if changes.versions_unchecked %}<li>Version changes not checked, because the earlier run's version calls failed on them: {{ changes.versions_unchecked | join(", ") }}</li>{% endif %}
+{% if changes.versions_unchecked %}<li>Version changes not checked, because {% if changes.versions_baseline_left_out %}the earlier run left its version check out{% else %}the earlier run's version calls failed on them{% endif %}: {{ changes.versions_unchecked | join(", ") }}</li>{% endif %}
 {% if changes.agents %}<li>Agent coverage: {{ changes.agents.before }} agented before, {{ changes.agents.after }} now</li>{% endif %}
 </ul>
 {% else %}
@@ -453,6 +457,17 @@ first. {{ af.gaps }}{% if af.ping %} {{ af.ping }}{% endif %}</p>
 </table>
 {% endif %}
 {% endif %}
+{% set hvm = method.hypervisor %}
+{% if hvm %}
+{% if hvm.sentence %}<p>{{ hvm.sentence }}</p>{% endif %}
+<h3>Devices that looked like a hypervisor</h3>
+<table class="grid">
+<thead><tr><th>Address</th><th>Verdict</th><th>What the scan did</th></tr></thead>
+<tbody>
+{% for r in hvm.rows %}<tr><td class="mono">{{ r.ips | join(", ") }}</td><td>{{ r.verdict }}</td><td>{{ r.line }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% endif %}
 {% if method.tools %}
 <p class="quiet">The exact tools this run called, taken from run.json:</p>
 <table class="grid">
@@ -545,9 +560,12 @@ run.json, so the build each tool ran as is not available here.</p>
 <table class="grid">
 <thead><tr><th>Device</th><th>Port</th><th>Proto</th><th>Service</th><th>Product</th></tr></thead>
 <tbody>
-{% for v in appendix_versions %}<tr><td>{{ v.id }}</td><td>{{ v.port }}</td><td>{{ v.proto }}</td><td>{{ v.service or "not named" }}</td><td>{{ v.product }}</td></tr>
+{% for v in appendix_versions %}<tr><td>{{ v.id }}</td><td>{{ v.port }}</td><td>{{ v.proto }}</td><td>{{ v.service or "not named" }}</td><td>{{ v.product }}{% if v.not_exact %}<div class="quiet">version not exact ({{ v.not_exact }}): not matched</div>{% endif %}</td></tr>
 {% endfor %}</tbody>
 </table>
+{% if versions_step.state == "stopped" %}{% set vn = versions_step.finished if versions_step.finished is not none else (appendix_versions | map(attribute="id") | unique | list | length) %}
+<p class="empty">{{ vn }} host{{ "" if vn == 1 else "s" }} finished before the scan stopped (those with a product are listed){% if versions_step.not_finished %}; {{ versions_step.not_finished }} {{ "was" if versions_step.not_finished == 1 else "were" }} not checked{% endif %}.</p>
+{% endif %}
 {% else %}
 <p class="empty">{% set vs = versions_step.state %}{% if vs == "absent" %}Service versions were not checked in this run: this run's profile has no version step (see the methodology).{% elif vs == "skipped" %}Service versions were not checked in this run: the version step was skipped{% if versions_step.reason %}: {{ versions_step.reason }}.{% else %} (see the methodology).{% endif %}{% elif vs == "partial" %}Service versions were checked on only some hosts: the step failed on some of the hosts it asked (see the methodology){{ fragile_aside }}. On those checked, no open port answered with a product name.{% elif vs == "failed" %}Service versions were not checked in this run: the version step failed{% if versions_step.reason %}: {{ versions_step.reason }}{% endif %}.{% elif vs != "done" %}Service versions were not checked in this run: the version step did not finish (see the methodology).{% elif "versions" in no_host_stages %}No host to check: no host reached the version step{{ fragile_aside }}.{% else %}Nothing was found: no open port answered with a product name, so no version is evidence.{% endif %}</p>
 {% endif %}

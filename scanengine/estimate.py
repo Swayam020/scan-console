@@ -100,6 +100,18 @@ def _discover(c: dict, i: Intensity) -> int | None:
     return math.ceil(max(by_rate, targets * DISCOVER_FLOOR_S_PER_TARGET))
 
 
+HV_READ_WALL_S = 10.0       # one hypervisor read's wall clock (scanengine.hvwire.WALL_S; a test keeps them equal)
+
+
+def hv_reads(devices: int, most_reads: int, slots: int, cap_s: float) -> int:
+    """HYPERVISOR-CHECK-30N T3: the read phase's upper bound in seconds: `devices` read `slots` at once, each device's
+    reads (at most `most_reads`) one after another at a full wall each, never past `cap_s` (the budget plus the grace)."""
+    if devices <= 0 or most_reads <= 0:
+        return 0
+    waves = math.ceil(devices / max(1, slots))
+    return math.ceil(min(waves * most_reads * HV_READ_WALL_S, cap_s))
+
+
 def _ports(c: dict, i: Intensity) -> int | None:
     hosts = _int(c, "hosts")
     if hosts is None:

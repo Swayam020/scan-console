@@ -129,6 +129,22 @@ def _status(c: Console, site: str, run_id: str) -> dict | None:
         return None
 
 
+def _stop_held(c: Console, site: str, run_id: str) -> bool:
+    """NEXT 255 [SAFETY: the Stop path]: whether this console's manager reports a stop of exactly this run that is not settled,
+    so the feed holds what a Stop in versions kept until run.json and the marker settle. The run-exact facts web_runs._held
+    reads (review cc5b300f S6): this run's stop still out (`manager.stop_out`, the Stop click to its verdict, the finishing gap
+    included), a failed stop of this run whose tool lives on or cannot be checked (`manager.failed_stop`), or this console's
+    own live run whose stop said not_stopped (the own slot's stop_failed); both through `web_runs._stop_failed`. Another run's
+    stop does not hold. A manager that cannot be read holds (fails closed). No manager: nothing to read."""
+    if c.manager is None:
+        return False
+    from app.web_runs import _stop_failed
+    try:
+        return bool(c.manager.stop_out(site, run_id)) or _stop_failed(c, site, run_id) is not None
+    except Exception:                                   # noqa: BLE001  (any failure: hold)
+        return True
+
+
 def _no_such_run() -> HTTPException:
     return HTTPException(status_code=404, detail=NO_SUCH_RUN, headers=NO_STORE)
 
@@ -209,7 +225,8 @@ def feed(request: Request, site: str, run_id: str):
     except OSError:                             # any other filesystem refusal (the run id is already capped at RUN_ID_MAX, NEXT 73)
         raise _no_such_run() from None
     status = _status(c, site, run_id)
-    snap = feedview.snapshot(c.runs_root, site, run_id, status, lan=c.readonly, sites_root=c.sites_root)
+    snap = feedview.snapshot(c.runs_root, site, run_id, status, lan=c.readonly, sites_root=c.sites_root,
+                             stop_held=not c.readonly and _stop_held(c, site, run_id))
     if snap is None:
         raise _no_such_run()
     if snap["run"]["state"] in feedview.LIVE:

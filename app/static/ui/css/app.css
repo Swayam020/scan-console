@@ -68,7 +68,7 @@ button { cursor: pointer; }
 .steel { color: var(--steel); }
 
 /* ---- totals strip ---- */
-.totals { display: grid; grid-template-columns: auto auto minmax(320px, 1.6fr) auto auto; gap: 0; background: linear-gradient(180deg, rgb(28 47 72 / .55), rgb(19 35 58 / .55)); border: 1px solid var(--rule); border-radius: 16px; margin-bottom: var(--s4); overflow: hidden; }
+.totals { display: grid; grid-template-columns: auto auto minmax(320px, 1.6fr) auto;   /* NEXT 252: four tiles */ gap: 0; background: linear-gradient(180deg, rgb(28 47 72 / .55), rgb(19 35 58 / .55)); border: 1px solid var(--rule); border-radius: 16px; margin-bottom: var(--s4); overflow: hidden; }
 .tot { padding: var(--s3) var(--s5); border-left: 1px solid var(--line); display: flex; flex-direction: column; justify-content: center; min-width: 0; }
 .tot:first-child { border-left: 0; }
 .tot .n { font-family: var(--head); font-size: 1.75rem; font-weight: 600; letter-spacing: -.03em; line-height: 1.1; font-variant-numeric: tabular-nums; }
@@ -247,6 +247,7 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 @media (max-width: 1280px) {
   .totals { grid-template-columns: repeat(3, 1fr); }
   .tot:nth-child(3) { grid-column: 1 / -1; order: 9; border-left: 0; border-top: 1px solid var(--line); }
+  .totals.es-totals { grid-template-columns: repeat(3, minmax(0, 1fr)); }   /* NEXT 264: the empty strip as Live's: 3 tiles, the level tile below */
   .dash { grid-template-columns: 1fr; }
   .rail { grid-template-columns: 1fr 1fr; }
   .steps { grid-template-columns: 1fr 1fr; }
@@ -267,7 +268,7 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
   .page { padding: var(--s4) var(--s4) var(--s6); }
   .totals { grid-template-columns: 1fr 1fr; }
   .tot { padding: var(--s3) var(--s4); }
-  .tot:nth-child(3) { grid-column: 1 / -1; }
+  .tot:nth-child(3), .tot.kev { grid-column: 1 / -1; }   /* NEXT 252: the known-exploited tile has no partner now */
   .rail, .grid2, .grid3, .steps { grid-template-columns: 1fr; }
   .stage-panel { height: 520px; min-height: 0; }
   .search { min-width: 0; flex: 1; }
@@ -377,7 +378,7 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .run-pick .run-id { color: var(--steel); font-size: var(--fs-xs); }
 
 /* ---------- P2b: the empty views before the first scan (empty.js; option C, UI-FINAL-ONE-26N) ---------- */
-.es-totals { grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(260px, 1.4fr) repeat(2, minmax(0, 1fr)); }
+.es-totals { grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(260px, 1.4fr) minmax(0, 1fr); }   /* NEXT 252: four tiles */
 .es-totals .nc-dash { color: var(--rule-strong); }
 .es-totals .nc-line { color: var(--faint); margin: 4px 0 0; font-size: var(--fs-sm); }
 .es-dash { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: var(--s4); align-items: start; }
@@ -412,7 +413,8 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .es-one p { color: var(--steel); max-width: 56ch; margin: 0; }
 @media (max-width: 1180px) { .es-dash { grid-template-columns: 1fr; } }
 @media (max-width: 860px) {
-  .es-totals { grid-template-columns: 1fr 1fr; }
+  .totals.es-totals { grid-template-columns: 1fr 1fr; }   /* NEXT 264: beats the 1280 rule above */
+  .es-totals .tot:nth-child(4) { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--line); }   /* NEXT 264: the known-exploited tile has no partner (as Live's .tot.kev) */
   .es-flow { grid-template-columns: 1fr; }
   .es-gate { order: -1; padding: var(--s4) 0; }
 }
@@ -720,6 +722,16 @@ body[data-surface="paper"] .page .nv-s.plan { border-color: var(--rule-strong); 
 .top .cv i { font-style: normal; font-weight: 400; font-size: .6875rem; color: var(--d3-band-mut); }
 @media (min-width: 861px) { .ui-stop-pop { top: 68px; } }   /* under the 60 px band; at 860 and below the pop stays the bottom sheet (T06b, review SHOULD-2) */
 @media (min-width: 861px) { .top .status.failed { flex-basis: 170px; min-width: 140px; } }   /* wide band only; at 860 and below the status has its own full row */
+.top:has(#status.failed) .ui-stop-line.bad { display: none; }   /* NEXT 249 a: the band says it (frame.js, uistop's words); the Stop's line is not said twice */
+/* NEXT 249 b: a failed stop's by-hand note is a full-width strip under the header, never a pop over the page's headings and links; the page,
+   the drawer and Live's stage start below it (--stopnote-h: the shown note's height, frame.js noteRoom). At 860 and below: the bottom sheet.
+   Screen only (n244 r2 N2): print keeps its own 560 px stage. */
+@media screen and (min-width: 861px) {
+  .app .ui-stop-pop.bad { top: var(--top); left: 0; right: 0; max-width: none; border-radius: 0; border-width: 0 0 1px; box-shadow: none; padding: 10px 28px; }
+  .main { padding-top: var(--stopnote-h, 0px); }
+  .drawer { top: calc(var(--top, 60px) + var(--stopnote-h, 0px)); }
+  .page-live .stage-panel { height: max(620px, calc(100vh - var(--top) - var(--stopnote-h, 0px))); }
+}
 /* the failed stop: the two red lines take the brand words' room; the mark and the site stay, so the alarm names its network (T07 NIT).
    item 31 d (R3: the words drop out of a full band): measured on all 33 nav pages with the failed band, the words fit with every
    group label whole from 1880 px (at 1840 "Platform" scrolls away on two pages, at 1440 on every page), so they hide below 1900 only */

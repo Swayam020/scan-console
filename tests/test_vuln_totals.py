@@ -71,7 +71,7 @@ LOW_NOFIX = _row(FILE, 22, "CVE-2026-2006", 5.5, confidence="distro", status=NOF
 def test_headline_is_confirmed_plus_likely_possible_apart_ruled_out_never():
     t = vuln_totals(ROWS, DEVICES, [RULED])
     assert t == {"devices_found": 2, "devices_matched": 2, "matches": 2, "cves": 2, "kev": 1,
-                 "not_confirmed": 0, "by_severity": {"critical": 1, "high": 0, "medium": 1, "low": 0, "unknown": 0},
+                 "likely": 0, "by_severity": {"critical": 1, "high": 0, "medium": 1, "low": 0, "unknown": 0},
                  "possible": 2, "possible_kev": 1, "ruled_out": 1}
 
 
@@ -113,8 +113,9 @@ def test_a_ruled_out_status_row_inside_rows_counts_nowhere():
 def test_the_context_reads_its_counts_from_totals():
     v = vulns_context(ROWS + [LOW_NOFIX], DEVICES, stage=None, ruled_out=[RULED])
     assert v["totals"] == vuln_totals(ROWS + [LOW_NOFIX], DEVICES, [RULED])
-    assert (v["shown"], v["devices"], v["kev"], v["banner"], v["unverified"]) == (3, 2, 1, 0, 2)
+    assert (v["shown"], v["devices"], v["kev"], v["unverified"]) == (3, 2, 1, 2) and "banner" not in v   # NEXT 263
     assert v["tiers"]["confirmed"]["count"] + v["tiers"]["likely"]["count"] == v["totals"]["matches"]
+    assert v["tiers"]["likely"]["count"] == v["totals"]["likely"]           # NEXT 263: one tier() count
     assert v["tiers"]["possible"]["count"] == v["totals"]["possible"]
     assert "hidden_nofix" not in v and "hide_low_nofix" not in v
     assert all("hidden_low_nofix" not in h for h in v["hosts"]["rows"])

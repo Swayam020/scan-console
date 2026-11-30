@@ -106,7 +106,7 @@ def test_nita_the_top_button_stays_off_after_an_answered_call_until_a_read_made_
     src = f"""
 const out = {{}}, AUTHORISING = ['confirm'], page = null, readButton = () => {{}}, refusalLine = () => '', onRefused = null;
 let clickRefused = false, launched = false, refusedLine = '', callGen = 0, unread = false;
-const topBtn = {{}}, ready = true, pending = false, running = false, starting = false, lastAsk = false, failed = false, stopping = false;
+const topBtn = {{}}, ready = true, pending = false, running = false, starting = false, askOpen = false, failed = false, stopping = false;
 const btn = () => {{ {off.strip()} return topBtn.disabled; }};
 {after}
 {fresh}

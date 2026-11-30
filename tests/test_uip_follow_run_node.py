@@ -1,7 +1,8 @@
 """SAFETY demo walk item 3 (28 Nov): the analyst page that started a scan which ended before any read saw it running (finished,
 failed or stopped at once) kept the old run on every tab: page.js's jumpOnce opens only a running run. frame.js's followRun (fed by
 the state route through wireButton's onState) follows it, and (pen ruling 28 Nov) ONLY in the tab whose own Scan click started the
-call: a per-tab sessionStorage mark set by a click on #scan-btn or a Scan page [data-call] button. A tab opened on an older run
+call: a per-tab sessionStorage mark set by a click on a Scan page [data-call] button (SCAN-REPEAT r2, review S1: not #scan-btn,
+which sends nothing now; the start screen's own button saves the real mark). A tab opened on an older run
 (History, a URL, a second tab) never moves: neither when this console's run ends (b) nor for another console's or a CLI's run (a).
 The block is lifted from frame.js and run in node; sessionStorage, location, the clock and the click are stubs."""
 import json
@@ -25,11 +26,14 @@ for (const [name, c] of Object.entries(JSON.parse(casesJson))) {
   let now = 1000000;
   const Date = { now: () => now };
   class Element {}
-  const button = (disabled) => Object.assign(new Element(), { disabled, closest: () => ({ disabled }) });
+  // closest() honours the selector: 'click' is a Scan page [data-call] button, 'click-top' the top #scan-btn
+  const el = (sel, disabled) => Object.assign(new Element(), { disabled, closest: (q) => (q.split(',').map((x) => x.trim()).includes(sel) ? { disabled } : null) });
+  const button = (disabled) => el('[data-call]', disabled);
   const [followRun, markTabCall] = eval(`(() => { ${src}; return [followRun, markTabCall]; })()`);
   for (const step of c.steps) {
     if (step === 'click') markTabCall({ target: button(false) });
     else if (step === 'click-off') markTabCall({ target: button(true) });
+    else if (step === 'click-top') markTabCall({ target: el('#scan-btn', false) });
     else if (typeof step === 'number') now += step;
     else followRun(step);
   }
@@ -52,7 +56,7 @@ IDLE = {"phase": "idle", "here": False, "site": None, "run_id": None, "answer_id
 STARTING = {"phase": "starting", "here": True, "site": "net-a", "run_id": "q7", "answer_id": None, "run": None}
 CRASH = {"phase": "answered", "here": True, "site": None, "run_id": "q11", "answer_id": "q11", "run": None, "answer": None, "log_tail": "x"}
 CASES = {
-    # this tab's own click: the top button, then the authorise button (both set the mark)
+    # this tab's own clicks: the start screen's start button, then the authorise button (both [data-call]: both set the mark)
     "finished at once": {"boot": OLD, "marks": [], "steps": [ran("r1"), "click", ask(), "click", ran("r2")]},
     # NEXT 189 close (review of 1083ff52, optional 1): a network already acknowledged runs on one click with no proposal; a read that
     # saw it starting, then its answer: the tab follows it too
@@ -77,6 +81,10 @@ CASES = {
     "refused answer ends the mark": {"boot": OLD, "marks": [], "steps": [ran("r1"), "click", ask(), "click", refused(), ask("q12"), ran("r6")]},
     "crashed call ends the mark": {"boot": OLD, "marks": [], "steps": [ran("r1"), "click", ask(), "click", CRASH, ask("q12"), ran("r6")]},
     "the mark is gone after a follow": {"boot": OLD, "marks": [], "steps": [ran("r1"), "click", ask(), "click", ran("r2"), ask("q12"), ran("r7")]},
+    # SCAN-REPEAT r2 (review S1): the top button sends nothing, so its click marks no call; a held proposal it is clicked over, then
+    # a run that another tab confirms, never moves this tab
+    "the top button sets no mark": {"boot": OLD, "marks": [], "steps": [ran("r1"), "click-top", ask(), ran("r2")]},
+    "the top button over a held proposal": {"boot": OLD, "marks": [], "steps": [ask(), "click-top", ask(), STARTING, running("r2", True), ran("r2")]},
     "a disabled button sets no mark": {"boot": OLD, "marks": [], "steps": [ran("r1"), "click-off", ask(), ran("r2")]},
     "a garbled mark is no mark": {"boot": OLD, "marks": [], "store": {"scan-call-from-this-tab": "[1]"}, "steps": [ran("r1"), ask(), ran("r2")]},
     # the rules from before the ruling, under a click
@@ -128,6 +136,7 @@ def test_a_page_follows_a_new_run_only_in_the_tab_whose_click_started_it():
     assert out["refused click, then another tab's call"] == []
     assert out["refused answer ends the mark"] == [] and out["crashed call ends the mark"] == []
     assert out["the mark is gone after a follow"] == r2                        # r2 once; r7 (no new click) never
+    assert out["the top button sets no mark"] == [] and out["the top button over a held proposal"] == []   # SCAN-REPEAT r2 S1
     assert out["a disabled button sets no mark"] == [] and out["a garbled mark is no mark"] == []
     assert out["first read never follows"] == [] and out["once per run"] == [] and out["no run folder"] == []
     assert out["refused or crashed"] == [] and out["already shown"] == [] and out["first read without its folder"] == []
@@ -147,7 +156,9 @@ def test_the_follow_is_fed_by_the_state_route_and_marked_by_this_tabs_own_click(
     # the mark: the analyst frame's own listener (capture), set only where the Scan module is wired (never on LAN)
     assert ("  if (scan && scanMod) { document.addEventListener('click', markTabCall, true); scanMod.wireButton(scan, "
             "{ ...PAGE_CTX, onState: showScanState, callRefused: endTabCall }); }") in js
-    assert js.count("markTabCall") == 2 and "closest('#scan-btn, [data-call]')" in js
+    assert js.count("markTabCall") == 2 and "e.target.closest('[data-call]')" in js
+    mark = js[js.index("function markTabCall(e) {"):js.index("const ownCall = ")]
+    assert "scan-btn" not in mark                                              # SCAN-REPEAT r2 S1: the top button sends nothing, marks nothing
     assert "st.here === false" not in js[js.index("function followTarget("):js.index("let prevRead = null;")]   # no outside-run branch
     page = (FRAME.parents[2] / "static_analyst" / "scan" / "page.js").read_text()
     assert "const mark = 'scan-run-opened:' + st.run_id;" in page and "const mark = `scan-run-opened:${id}`;" in js

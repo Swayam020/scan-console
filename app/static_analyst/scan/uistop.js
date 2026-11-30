@@ -80,6 +80,7 @@ export function mount(before, { site, runId, token, live }) {
     note.querySelector('[data-stop-lead]').hidden = self;
     note.querySelector('[data-stop-note-text]').textContent = self ? text.charAt(0).toUpperCase() + text.slice(1) : text;
     note.hidden = !text;
+    if (!note.hidden) byhand.hidden = true;   // n244 r2 F1: the server's note says how; never the pid-file line beside it (held answers return below)
     // SAFETY T07d (pen 20:4x): a stop still out that is not this run's own answer: the idle reply after the engine exits says
     // stopping while the stop still answers (T08b r3), or stop_failed (with its note, shown above); here is false and site and
     // run_id are null there. Fails closed: its line shows (failed over stopping; the note stands in for the failed line) and the

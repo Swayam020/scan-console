@@ -66,8 +66,9 @@ def test_the_numbers_are_the_totals_and_a_dash_when_not_checked():
     home = _code(HOME.read_text())
     nums = _slice(home, "function numbers() {", "function card(s) {")
     assert "ctx.model.totals(feed.state)" in nums
-    for key in ("t.devices", "t.matches", "t.kev", "t.notConfirmed"):
+    for key in ("t.devices", "t.matches", "t.kev"):
         assert key in nums, key
+    assert "notConfirmed" not in nums and "'Not confirmed'" not in nums   # NEXT 252: always 0, no row
     assert "'—'" in nums and "ctx.model.matchingRan(feed.state)" in nums
 
 

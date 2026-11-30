@@ -49,9 +49,32 @@ def stage_files(n: int, scope) -> dict[str, dict[str, object]]:
     return files
 
 
-def write_stage_dirs(root: Path, n: int, scope) -> Path:
-    """`<root>/<stage>/<file>` for tests/fake_engine.py's FAKE_STAGE_FILES; returns `root`."""
-    for stage, bodies in stage_files(n, scope).items():
+def stopped_files(n: int, scope, stopped_in: str, read: int) -> dict[str, dict[str, object]]:
+    """The `<stage>-stopped` files of a Stop during `stopped_in` (ports or versions) after it had
+    `read` devices: that stage's file holds those devices only, and analyse's inventory is built from
+    the stages before it plus that part (tests/fake_engine.py lands these after a Stop, NEXT 254)."""
+    if stopped_in not in ("ports", "versions"):
+        raise ValueError(f"a stop is modelled in ports or versions, not {stopped_in!r}")
+    files = stage_files(n, scope)
+    name = f"{stopped_in}.json"
+    body = files[stopped_in][name]
+    part = {ip: body[ip] for ip in list(body)[:read]}
+    with tempfile.TemporaryDirectory() as scratch:
+        for stage in ORDER[:ORDER.index(stopped_in)]:
+            for fname, fbody in files[stage].items():
+                (Path(scratch) / fname).write_text(json.dumps(fbody))
+        (Path(scratch) / name).write_text(json.dumps(part))
+        devices = inventory.build(Path(scratch), {}, scope)
+    return {f"{stopped_in}-stopped": {name: part}, "analyse-stopped": {"inventory.json": devices}}
+
+
+def write_stage_dirs(root: Path, n: int, scope, *, stopped_in: str | None = None, read: int = 0) -> Path:
+    """`<root>/<stage>/<file>` for tests/fake_engine.py's FAKE_STAGE_FILES; returns `root`. With
+    `stopped_in`, also the `<stage>-stopped` folders of a Stop there after `read` devices."""
+    dirs = stage_files(n, scope)
+    if stopped_in is not None:
+        dirs |= stopped_files(n, scope, stopped_in, read)
+    for stage, bodies in dirs.items():
         (root / stage).mkdir(parents=True, exist_ok=True)
         for name, body in bodies.items():
             (root / stage / name).write_text(json.dumps(body, indent=1))

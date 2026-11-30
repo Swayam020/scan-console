@@ -38,8 +38,8 @@ def test_first_run_only_when_no_site_has_a_run():
     # + A6 (#33): a run that ended before it finished offers the same start; a finished one offers "Scan again" (ranScreen)
     assert _fn(page, "ranScreen").count(button) == 1 and "callBtn('Scan again', { action: 'start' })" in _fn(page, "ranScreen")
     assert page.count(button) == 4
-    # the top bar's one send + the four starts above + Scan again + Check again on three answer screens (unchanged)
-    assert page.count("action: 'start'") == 9
+    # the four starts above + Scan again + Check again on three answer screens; the top bar sends none (SCAN-REPEAT-30N: it opens the start screen)
+    assert page.count("action: 'start'") == 8
 
 
 def test_first_run_figures_are_dashes_and_the_score_is_not_measured():
@@ -189,8 +189,8 @@ def test_the_top_button_follows_the_stop_and_never_enables_over_a_failed_one():
     assert pub.count("lastFailed =") == 1 and "lastFailed = st?.stop_failed === true || domFailed();" in pub
     assert "lastStopping = !lastFailed && (st?.stopping === true || domStopping());" in pub
     assert pub.index("lastFailed =") < pub.index("lastStopping =") < pub.index("ready = true;") < pub.index("paint();")
-    # A1 / ui-1 item 2 (B7): also off while a call or scan is starting and while a proposal is open: more off, never less
-    assert paint.count("topBtn.disabled =") == 1 and "topBtn.disabled = !ready || pending || unread || running || starting || lastAsk || failed || stopping;" in paint
+    # A1 / ui-1 item 2 (B7): also off while a call or scan is starting and (SCAN-REPEAT-30N: no longer over a held proposal: it sends nothing, it opens the start screen; SCAN-TOP-A-30N)
+    assert paint.count("topBtn.disabled =") == 1 and "topBtn.disabled = !ready || pending || unread || running || starting || failed || stopping;" in paint
     assert "failed = lastFailed || domFailed(), stopping = !failed && stopHeld();" in paint
     # elsewhere in the file the button is only ever disabled (a call on its way, or before the first read), never enabled
     rest = page.replace(paint, "")
@@ -649,3 +649,67 @@ def test_a3_a_confirmation_left_from_an_earlier_run_never_ends_a_later_runs_hold
             t += b.next_ms()
         assert sum(1 for x in seen if x < exit_at + 2500) == 2                # two clean idle reads inside the gap
         assert b.button() == (True, "Stop not confirmed")
+
+
+# -- NEXT 272: the ports bound beside the discover estimate (no guessed live share) ---------------------------------
+
+PORTS_WORDS = ("Ports step", "to list the open ports if all ", " addresses answer: about ",
+               " s for each device found (at least ", " if only one answers; estimate).")
+
+
+def test_the_grid_facts_show_the_ports_bound_from_the_engines_own_values():
+    facts = _fn(PAGE.read_text(), "gridFacts")
+    for words in PORTS_WORDS:
+        assert words in facts, words
+    assert "at most about ${esc(" in facts and "typeof p.ports_estimate_floor === 'string'" in facts
+    for key in ("ports_estimate_max_s", "ports_estimate_max", "ports_s_per_device", "ports_estimate_targets"):
+        assert key in facts, key
+    assert "Number.isInteger(p.ports_estimate_targets) && p.ports_estimate_targets > 0" in facts
+    assert "Number.isFinite(p.ports_s_per_device)" in facts and "typeof p.ports_estimate_max === 'string'" in facts
+    assert facts.count("nets.length === 1") >= 2              # one network only, as the discover line
+
+
+def test_the_ports_words_name_no_share_of_live_devices():
+    facts = _fn(PAGE.read_text(), "gridFacts")
+    start = facts.index(PORTS_WORDS[0])
+    ports_part = facts[start - 200:start + 300]
+    assert "%" not in ports_part.replace("${", "")
+
+
+
+GRID_HARNESS = r"""
+const [src, cases] = [process.argv[2], JSON.parse(process.argv[3])];
+const gridFacts = new Function(src + '\nreturn gridFacts;')();
+console.log(JSON.stringify(cases.map((a) => gridFacts(a, { blocks: false }))));
+"""
+
+
+def _grid_src():
+    page = PAGE.read_text()
+    esc = re.search(r"^export const esc = .*;$", MODEL.read_text(), re.MULTILINE)
+    lst = re.search(r"^const list = .*;$", page, re.MULTILINE)
+    assert esc and lst
+    return esc.group(0)[len("export "):] + "\n" + lst.group(0) + "\n" + _fn(page, "gridFacts")
+
+
+@needs_node
+def test_nit6_an_old_proposal_shows_only_the_discover_line(tmp_path):
+    """Review b3fd9efe NIT-6: a proposal from before NEXT 272 (no ports keys) shows the discover line and no ports block; one
+    with the keys shows both, the block labelled "Ports step"."""
+    if NODE is None:
+        pytest.fail(f"a node was found but does not run:\n{NODE_BROKEN}")
+    net = {"cidr": "192.0.2.0/24", "address_count": 253, "iface": "eth0"}
+    old = {"networks": [net], "discover_estimate_s": 39, "discover_estimate": "39 s"}
+    new = {**old, "ports_estimate_max_s": 300, "ports_estimate_max": "5 min", "ports_s_per_device": 1,
+           "ports_estimate_targets": 252, "ports_estimate_floor": "52 s"}
+    cases = [{"proposal": p, "screen": {"binds": {"cidr": "192.0.2.0/24"}}} for p in (old, new)]
+    harness = tmp_path / "grid.mjs"
+    harness.write_text(GRID_HARNESS)
+    path, env = NODE
+    r = subprocess.run([path, str(harness), _grid_src(), json.dumps(cases)], env=env, capture_output=True, text=True, timeout=30,
+                       check=False)
+    assert r.returncode == 0, r.stderr
+    old_html, new_html = json.loads(r.stdout.strip().splitlines()[-1])
+    assert "about 39 s" in old_html and "Ports step" not in old_html and "at most" not in old_html
+    assert "about 39 s" in new_html and "Ports step" in new_html and "at most about 5 min" in new_html
+    assert "(at least 52 s if only one answers; estimate)" in new_html

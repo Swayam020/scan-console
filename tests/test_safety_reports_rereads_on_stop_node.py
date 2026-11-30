@@ -36,7 +36,7 @@ const { mount } = await import(root + '/pages/reports.js');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (x) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[x]);
 const text = (h) => h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 const runs = Object.keys(states).map((id, i) => ({ id, state: states[id], started: `S${i + 1}` }));
-const totals = () => ({ devices: 6, matches: 3, notConfirmed: 1, kev: 0, ports: 9, byLevel: { critical: 0, high: 1, medium: 2, low: 0, unknown: 0 } });
+const totals = () => ({ devices: 6, matches: 3, likely: 1, confirmed: 2, kev: 0, ports: 9, byLevel: { critical: 0, high: 1, medium: 2, low: 0, unknown: 0 } });
 const model = { totals, tookWords: () => '', matchingRan: () => true, noneChecked: () => false, noneCheckedWhy: () => '', clientText: (s) => s, LEVELS: ['critical', 'high', 'medium', 'low'],
   LEVEL_LABEL: { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' }, pl: (n, a, b) => (n === 1 ? a : b), uncheckedWhy: () => '' };
 const ctx = { lan: false, site: 'lab', runId: 'r1', runs, sites: [{ site: 'lab', display_name: 'Lab', runs }], report: { html: true, pdf: false },

@@ -128,9 +128,25 @@ rules:
     title: "Known-exploited CVE (CISA KEV) possible, version banner only: check first"
     when: { vuln_kev: true, vuln_confidence_in: [banner] }
     action: "Confirm the installed version on the host (a distro may have backported the fix); patch or upgrade if it is affected."
+  # HYPERVISOR-CHECK-30N (plan v4 §7): 427 open, read from the port list only (no SLP packet is ever sent). Condition
+  # hypervisor_esxi (true|false): the one hypervisor read confirmed a VMware ESXi host (apiType HostAgent and an ESXi
+  # productLineId: embeddedEsx, esx, esxio). Low on its own: an unpatched build's SLP CVE rows carry the severity (R17).
+  # HYPERVISOR-CHECK-30N step 5d words (R17; pen 30 Nov Q2): the two KEV ids are fixed here and in scanengine/hvwords.py
+  # (SLP_ACTION, which a test ties to this text); the report and console drop the known-exploited clause when the run's
+  # KB had KEV loaded and either id is not in it. VMware's own advice sentence waits on R18 or a VMware KB.
+  - id: hypervisor-slp-open
+    severity: low
+    title: "SLP (port 427) open on a VMware ESXi host"
+    when: { ports_any: [427], hypervisor_esxi: true }
+    action: "SLP (port 427) is open on this VMware host. It is the service the 2023 ESXiArgs ransomware used (CVE-2021-21974); two other SLP flaws on ESXi (CVE-2019-5544, CVE-2020-3992) are on CISA's known-exploited list. If nothing here needs SLP, turn the SLP service off and patch to a fixed build."
+  - id: slp-open
+    severity: low
+    title: "SLP port 427 open"
+    when: { ports_any: [427], hypervisor_esxi: false }
+    action: "Close port 427 (SLP) unless a service here needs it."
 
 # Auto-fragile signatures (Z0.2; docs/plans/2026-11-20-z0-auto-fragile-signatures.md). After the
-# ports stage every device is tested against EVERY signature (any match, not first match); a match
+# ports stage every device is tested against EVERY signature (any match makes it fragile; the first match is recorded as `signature`, every match in `signatures`); a match
 # makes all its addresses fragile for the rest of the run: discovery and the port list only.
 # Conditions: ports_any, ports_all, ports_only (every open TCP port is in the list; none open
 # counts), ports_none (none of these is open), on_link (true: the host has a MAC), ttl_family (unix-like|windows|network-device, or a

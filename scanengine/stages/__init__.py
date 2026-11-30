@@ -70,6 +70,8 @@ class StageContext:
     scope_sha256: str | None = None
     # the vulnerability KB the vulns step reads (scanengine.vulns.kb_path() when None)
     vulnkb: Path | None = None
+    # NEXT 277: the site's time budget in seconds (Site.time_budget_s); None = no budget, today's run (pipeline.BUDGET_STAGES)
+    time_budget_s: int | None = None
     # the run's target label (scanengine.resolve.run_target_label): what the run names its target,
     # which is the CIDR for a range run and `hosts:<names>` for a name run. A baseline is matched on
     # it, because that is what run.json records as its `range`; "" = a context built without one.

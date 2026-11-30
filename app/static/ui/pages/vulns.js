@@ -124,23 +124,25 @@ export function summaryData(d, feed, model) {
   const maxL = Math.max(1, ...LV.map((l) => lvl[l].n));
   const lvRows = LV.filter((l) => lvl[l].n || LEVELS.includes(l));
 
-  const kevRows = rows.filter((r) => r.kev), kevCves = d.cves.filter((x) => x.kev).sort((a, b) => b.cvss - a.cvss || b.n - a.n);
+  const kevRows = rows.filter((r) => r.kev), kevCves = d.cves.filter((x) => x.kev).sort((a, b) => (b.cvss ?? -1) - (a.cvss ?? -1) || b.n - a.n);
   const kevDevs = new Set(kevRows.map((r) => r.device)).size;
 
-  // the three tiers are the snapshot's totals (matches, not_confirmed, possible), never counted from rows; a check that did not run reads "—"
-  const tierRan = matchingRan(feed.state);
-  const tier = tierRan ? { confirmed: T.matches != null && T.notConfirmed != null ? T.matches - T.notConfirmed : null, likely: T.notConfirmed, possible: T.possible } : { confirmed: null, likely: null, possible: null };
+  // the three tiers are the snapshot's totals (matches, likely, possible), never counted from rows; a check that did not run reads "—"
+  // NEXT 258: an ended run with not one device checked has no figure: the summary says so (view.summary), the tiers are "—"
+  const none = !feed.state.phase?.live && model.noneChecked(feed.state);
+  const tierRan = matchingRan(feed.state) && !none;
+  const tier = tierRan ? { confirmed: T.confirmed, likely: T.likely, possible: T.possible } : { confirmed: null, likely: null, possible: null };
 
   const top = d.prods.slice(0, 6), maxP = Math.max(1, ...top.map((p) => p[1]));
   const notRun = !matchingRan(feed.state) && matchingDone(feed.state) && !n;
-  return { T, n, lvl, maxL, lvRows, kevCves, kevDevs, tier, top, maxP, notRun };
+  return { T, n, lvl, maxL, lvRows, kevCves, kevDevs, tier, top, maxP, notRun, none };
 }
 
 export function listData(d, f, model) {
   const { levelOf, cveInfo } = model;
   const q = f.q;
   return d.cves.filter((x) => (f.lvl === 'all' || levelOf(x.cvss) === f.lvl) && (!f.kev || x.kev) && (f.sure !== 'sure' || x.sure > 0) && (f.sure !== 'notc' || x.sure === 0) && (!f.prod || x.prods.has(f.prod))
-    && (!q || `${x.id} ${[...x.where].join(' ')} ${model.cvePlainTitle(x.id, [...x.names], x.cvss)} ${cveInfo(x.id)?.title || ''}`.toLowerCase().includes(q))).sort((a, b) => b.cvss - a.cvss || b.n - a.n);
+    && (!q || `${x.id} ${[...x.where].join(' ')} ${model.cvePlainTitle(x.id, [...x.names], x.cvss)} ${cveInfo(x.id)?.title || ''}`.toLowerCase().includes(q))).sort((a, b) => (b.cvss ?? -1) - (a.cvss ?? -1) || b.n - a.n);   // NEXT 248: a 0.0 row before a row with no score
 }
 
 // possible-tier CVEs: listed apart, only when no filter is on, matched by the search
@@ -157,8 +159,11 @@ const DONE = ['checked', 'partly checked', 'recorded by an import'];   // NIT-4:
 export const view = {
   summary(sd, { feed, model, ui, f, he }) {   // SAFETY: the held end word reaches coverage (it took the Stop word set, which coverage never reads)
     const { esc, sevMark, fmt } = ui, { LEVEL_LABEL } = model;
-    const LV_WORD = { ...LEVEL_LABEL, unknown: 'No score' };
-    const { T, n, lvl, maxL, lvRows, kevCves, kevDevs, tier, top, maxP, notRun } = sd;
+    const LV_WORD = { ...LEVEL_LABEL, unknown: 'No score or 0.0' };   // NEXT 248 S3: the bucket holds both, as the list's two groups say
+    const { T, n, lvl, maxL, lvRows, kevCves, kevDevs, tier, top, maxP, notRun, none } = sd;
+    // NEXT 258: no device checked: one not-checked panel, never level rows, tiers or a known-exploited count of 0; a held Stop says so far
+    if (none && !notRun) { const dv = model.totals(feed.state).devices;
+      return `<section class="panel vn-notrun"><div class="panel-h"><h2>Not checked</h2></div><div class="panel-b"><p class="steel">${dv == null ? '' : `${fmt(dv)} ${model.pl(dv, 'device was', 'devices were')} found. `}${he?.() ? 'No device has been checked for known vulnerabilities so far.' : `No device was fully checked for known vulnerabilities (${esc(model.noneCheckedWhy(feed.state))}).`} An empty list here means not checked, not safe.</p></div></section>`; }
     if (notRun) return `<section class="panel vn-notrun"><div class="panel-h"><h2>Not checked</h2></div><div class="panel-b"><p class="steel">${model.totals(feed.state).devices == null ? (he?.() ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : `${fmt(model.totals(feed.state).devices)} ${model.pl(model.totals(feed.state).devices, 'device was', 'devices were')} found.`} ${model.capFirst(model.uncheckedWhy(feed.state))}. There are no known-vulnerability levels, known-exploited counts or products to show. That is not the same as nothing found.</p></div></section>` + view.coverage({ feed, model, ui, he });
 
     const w = (k) => (100 * k / maxL).toFixed(1);
@@ -166,13 +171,12 @@ export const view = {
       return `<button class="vn-row lv" data-fl="${l}" aria-pressed="${f.lvl === l}"><span class="vn-lab">${sevMark(l, LV_WORD[l])}</span><span class="vn-bar"><i style="width:${w(o.sure)}%;background:${SEVC[l]}"></i><i class="hatch" style="width:${w(un)}%;--c:${SEVC[l]}"></i></span><b>${fmt(o.n)}</b></button>`; }).join('');
 
     const kevHTML = `<div class="vn-big"><span class="n">${fmt(T.kev ?? 0)}</span><span class="l">${model.pl(T.kev, 'match', 'matches')} on ${fmt(kevDevs)} device${kevDevs === 1 ? '' : 's'}<small>${fmt(kevCves.length)} different CVE${kevCves.length === 1 ? '' : 's'} on the public CISA list of vulnerabilities known to be exploited</small>${T.possibleKev ? `<small class="possible">${fmt(T.possibleKev)} more possible: known exploited, version banner only or not confirmed; check these first</small>` : ''}</span></div>`
-      + (kevCves.length ? `<ul class="vn-kev">${kevCves.slice(0, 4).map((x) => `<li><button class="linkish mono" data-cve="${esc(x.id)}">${esc(x.id)}</button><span class="muted small">${x.n} match${x.n === 1 ? '' : 'es'}</span><span class="mono steel small">CVSS ${Number(x.cvss).toFixed(1)}</span></li>`).join('')}</ul>
+      + (kevCves.length ? `<ul class="vn-kev">${kevCves.slice(0, 4).map((x) => `<li><button class="linkish mono" data-cve="${esc(x.id)}">${esc(x.id)}</button><span class="muted small">${x.n} match${x.n === 1 ? '' : 'es'}</span>${model.cvssNum(x.cvss) ? `<span class="mono steel small">CVSS ${model.cvssNum(x.cvss)}</span>` : ''}</li>`).join('')}</ul>
         <button class="btn small" id="vn-kevbtn" aria-pressed="${f.kev}">${f.kev ? 'Showing known exploited only' : 'Show only these'}</button>` : '<p class="steel small">None matched so far.</p>');
 
     const tBar = TIERS.map((t) => tier[t.id] ? `<i class="t-${t.id}" style="flex-grow:${tier[t.id]}" title="${t.label}: ${fmt(tier[t.id])}"></i>` : '').join('');
     const tHTML = `<div class="vn-stack" role="img" aria-label="${TIERS.map((t) => `${fmt(tier[t.id])} ${t.label.toLowerCase()}`).join(', ')}">${tBar}</div>`
-      + TIERS.map((t) => `<div class="vn-tier"><span class="vn-dot t-${t.id}"></span><span class="vn-lab">${t.label}<small>${t.hint}</small></span><b>${fmt(tier[t.id])}</b></div>`).join('')
-      + (n ? `<p class="vn-foot">${fmt(T.notConfirmed ?? 0)} of ${fmt(n)} ${model.pl(n, 'match is', 'matches are')} not confirmed: shown in the same colour, hatched.</p>` : '');
+      + TIERS.map((t) => `<div class="vn-tier"><span class="vn-dot t-${t.id}"></span><span class="vn-lab">${t.label}<small>${t.hint}</small></span><b>${fmt(tier[t.id])}</b></div>`).join('');   // NEXT 252: no 'N of M not confirmed' line (always 0)
 
     const pHTML = top.length ? top.map(([p, c]) => `<button class="vn-row pr" data-fp="${esc(p)}" aria-pressed="${f.prod === p}"><span class="vn-lab">${esc(p)}</span><span class="vn-bar"><i style="width:${(100 * c / maxP).toFixed(1)}%;background:var(--signal)"></i></span><b>${fmt(c)}</b></button>`).join('') + '<p class="vn-foot">Matches per product, from the services found.</p>' : '<p class="steel small">No product matched yet.</p>';
 
@@ -213,8 +217,9 @@ export const view = {
       + (soon.length ? `<section class="panel vn-cov"><div class="panel-h"><h2>${soonHead(he)}</h2></div><div class="panel-b"><ul>${soon.map(li).join('')}</ul></div></section>` : '');
   },
   // the note above the summary: '' hides it
-  note(sd, { feed, model }) {
+  note(sd, { feed, model, he }) {
     const { matchingRan, matchingDone } = model, { n } = sd;
+    if (sd.none && !sd.notRun) return he?.() ? 'No device has been checked for known vulnerabilities so far. An empty list is not the same as safe.' : `No device was fully checked: ${model.noneCheckedWhy(feed.state)}. An empty list here means not checked, not safe.`;   // NEXT 258
     if (!matchingRan(feed.state) && matchingDone(feed.state)) return `${model.capFirst(model.uncheckedWhy(feed.state))}. An empty list here means not checked, not safe.`;
     if (!n && !matchingDone(feed.state)) return 'Known vulnerabilities appear here as the scan matches what it found. An empty list is not the same as safe.';
     return '';
@@ -239,11 +244,13 @@ export const view = {
   rows(list, d, k) {
     const { feed, model, ui, f } = k, { esc, sevMark, kevTag, fmt } = ui, { levelOf, cveInfo, matchingRan, matchingDone, LEVEL_LABEL } = model;
     const LV_WORD = { ...LEVEL_LABEL, unknown: 'No score' };
+    // NEXT 248: the 0.0 rows are their own group in the grey bucket ("CVSS 0.0: no impact rated"), apart from those with no score
+    const grpOf = (c) => (c === 0 ? 'zero' : levelOf(c)), grpWord = (g) => (g === 'zero' ? model.ZERO_WORD : LV_WORD[g]);   // the list's LV_WORD keeps 'No score' for null; only the panel row says both
     let at = '';
-    const body = list.map((x) => { const lv = levelOf(x.cvss), short = [...x.short].join(', ');
+    const body = list.map((x) => { const lv = levelOf(x.cvss), g = grpOf(x.cvss), short = [...x.short].join(', ');
       let grp = '';
-      if (lv !== at) { at = lv; const n = list.filter((y) => levelOf(y.cvss) === lv).length; grp = `<tr class="vn-grp"><td colspan="5">${sevMark(lv, LV_WORD[lv])}<span class="vn-gn">${fmt(n)} ${model.pl(n, 'CVE', 'CVEs')} listed</span></td></tr>`; }
-      return `${grp}<tr class="click" data-cve="${esc(x.id)}" tabindex="0" role="button"><td><span class="sr">${esc(LV_WORD[lv])}: </span><b class="vn-t">${esc(model.cvePlainTitle(x.id, [...x.names], x.cvss))}</b><div class="vn-meta"><span class="mono">${esc(x.id)}</span>${short ? `<span>${esc(short)}</span>` : ''}${x.kev ? kevTag() : ''}</div></td><td class="num">${x.devs.size}</td><td class="num hide-sm">${x.n}</td><td class="num hide-sm mono">${Number(x.cvss).toFixed(1)}</td><td class="hide-sm">${x.sure ? `<span class="conf yes">${x.sure} confirmed</span>` : '<span class="conf">Not confirmed</span>'}</td></tr>`; }).join('');
+      if (g !== at) { at = g; const n = list.filter((y) => grpOf(y.cvss) === g).length; grp = `<tr class="vn-grp"><td colspan="5">${sevMark(lv, grpWord(g))}<span class="vn-gn">${fmt(n)} ${model.pl(n, 'CVE', 'CVEs')} listed</span></td></tr>`; }
+      return `${grp}<tr class="click" data-cve="${esc(x.id)}" tabindex="0" role="button"><td><span class="sr">${esc(model.rowWord(x.cvss))}: </span><b class="vn-t">${esc(model.cvePlainTitle(x.id, [...x.names], x.cvss))}</b><div class="vn-meta"><span class="mono">${esc(x.id)}</span>${short ? `<span>${esc(short)}</span>` : ''}${x.kev ? kevTag() : ''}</div></td><td class="num">${x.devs.size}</td><td class="num hide-sm">${x.n}</td><td class="num hide-sm mono">${model.cvssNum(x.cvss) ?? '—'}</td><td class="hide-sm">${x.sure ? `<span class="conf yes">${x.sure} confirmed</span>` : '<span class="conf">Not confirmed</span>'}</td></tr>`; }).join('');
     if (!d.cves.length && !matchingRan(feed.state) && matchingDone(feed.state) && (feed.state.findings || []).length) return view.findingRows(k);   // 3B
     return body + view.possibleRows(possibleList(d, f), k)
       || `<tr><td colspan="5" class="steel">${d.cves.length ? 'No vulnerability matches. Clear the filters or the search.' : !matchingRan(feed.state) && matchingDone(feed.state) ? `${model.capFirst(model.uncheckedWhy(feed.state))}: see the panel beside the list.` : !feed.state.phase?.live && !k.wd?.() && model.noneChecked(feed.state) ? `Not checked for known vulnerabilities: no device was fully checked (${esc(model.noneCheckedWhy(feed.state))}).`   // review a7f80fd8 MUST-2

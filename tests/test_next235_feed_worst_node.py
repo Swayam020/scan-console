@@ -29,7 +29,7 @@ LOW, CRIT, HIGH_KEV = {"cvss": 3.1}, {"cvss": 9.8}, {"cvss": 7.5, "kev": True}
 @sts.needs_node
 def test_worst_is_over_the_whole_device_not_one_batch():
     r = _line([LOW, CRIT], [], False, False)                  # two batches: the low row came first, then the critical one
-    assert r == {"worst": "critical", "kev": False, "kevNoScore": False, "show": True, "words": "2 known vulnerabilities"}   # NEXT kev-noscore: one key more
+    assert r == {"worst": "critical", "kev": False, "kevNoScore": False, "kevWord": "", "show": True, "words": "2 known vulnerabilities"}   # NEXT kev-noscore: one key more
     r = _line([LOW], [{"severity": "critical"}, {"severity": "info"}], False, False)   # a critical finding over low CVEs
     assert r["worst"] == "critical" and r["show"] and r["words"] == "1 known vulnerability and 1 finding"
     r = _line([LOW, HIGH_KEV], [], False, False)

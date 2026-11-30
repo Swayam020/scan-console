@@ -94,16 +94,14 @@ def test_home_head_has_no_end_word_under_a_hold(tmp_path, kw, ends):
 
 @needs_node
 @pytest.mark.parametrize("m, nc, kev, want", [
-    (76, 76, 0, "76 likely vulnerability matches, none confirmed yet. Matched from the version a service shows."),
-    (1, 1, 0, "1 likely vulnerability match, not confirmed yet. Matched from the version a service shows."),
-    (5, 5, 2, "5 likely vulnerability matches, none confirmed yet; 2 known-exploited, on the CISA list. Matched from the version a service shows."),
-    (10, 4, 0, "10 confirmed or likely vulnerability matches. 4 of them are not confirmed: matched from the version a service shows."),
+    (76, 76, 0, "76 confirmed or likely vulnerability matches."),
+    (5, 5, 2, "5 confirmed or likely vulnerability matches; 2 known-exploited, on the CISA list."),
     (3, 0, 0, "3 confirmed or likely vulnerability matches."),
-], ids=["all-nc", "one-nc", "all-nc-kev", "some-nc", "none-nc"])
-def test_home_lede_says_none_confirmed_yet_in_one_sentence(tmp_path, m, nc, kev, want):
+], ids=["nc-ignored", "nc-ignored-kev", "none-nc"])
+def test_home_lede_has_no_not_confirmed_words(tmp_path, m, nc, kev, want):
+    """NEXT 252 (pen 30 Nov): not_confirmed is always 0 (banner rows are tier possible): a stray count changes no word."""
     out = _run(tmp_path, ends=["done"], m=m, nc=nc, kev=kev)
-    assert want in out["lede"], out["lede"]
-    assert "None of them is confirmed" not in out["lede"] and "It is not confirmed" not in out["lede"]
+    assert want in out["lede"] and "not confirmed" not in out["lede"] and "none confirmed" not in out["lede"], out["lede"]
 
 
 @needs_node
@@ -131,14 +129,13 @@ def test_cards_have_no_finished_under_a_hold(tmp_path, kw):
 
 @needs_node
 @pytest.mark.parametrize("m, nc, vrow, clabel", [
-    (76, 76, "likely, none confirmed yet · 76 different CVEs", "likely"),
-    (10, 4, "confirmed or likely · 10 different CVEs", "confirmed or likely"),
+    (76, 76, "confirmed or likely · 76 different CVEs", "confirmed or likely"),
     (3, 0, "confirmed or likely · 3 different CVEs", "confirmed or likely"),
-], ids=["all-nc", "some-nc", "none-nc"])
-def test_numbers_row_and_card_label_say_likely_when_none_confirmed(tmp_path, m, nc, vrow, clabel):
-    """review ed0344c2 NIT 3: as the lede, "likely" when every match is unconfirmed; counts exact."""
+], ids=["nc-ignored", "none-nc"])
+def test_numbers_row_and_card_label_have_no_not_confirmed_words(tmp_path, m, nc, vrow, clabel):
+    """NEXT 252: the row and the card label never say "likely, none confirmed yet" off not_confirmed; the card foot neither."""
     out = _run(tmp_path, ends=["done"], m=m, nc=nc)
-    assert out["vrow"] == vrow and out["clabel"] == clabel, out
+    assert out["vrow"] == vrow and out["clabel"] == clabel and "confirmed" not in out["card"], out
 
 
 @needs_node

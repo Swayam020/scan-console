@@ -32,6 +32,7 @@ const model = {{ pl: (n, a, b) => (n === 1 ? a : b), feedPool: () => [] }};
 const fmt = (n) => String(n), esc = (x) => x, sevMark = (x) => x, clientText = (x) => x, eventWords = () => '';
 const stopping = () => Boolean(c.stopping), stopFailed = () => false, heldNow = () => false, flush = () => {{}}, buf = {{ vulns: new Map() }};
 let evHeldSeen = null; const LIVE_EVENTS_SHOWN = 5, LIVE_EVENTS_MIN = 2, FEED_KEEP = 7;
+const LAN = false;   // NEXT 256: this file is the analyst view (the LAN lines: test_next256_lan_step_lines_node.py)
 {SEED}
 seedFeed();
 console.log(JSON.stringify(c.head ? {{ head: h.textContent, lines }} : lines));"""
@@ -56,8 +57,8 @@ st = lambda name, state, t=None: {"name": name, "state": state, "finished_t": t}
     ([st("ports", "stopped", 77), st("versions", "stopped", 80)], False, [["3 devices found", None]]),          # not done: no line
     ([st("ports", "partial", 77), st("versions", "done", 131)], True, [["3 devices found", None], ["2 services identified", 131]]),
     ([st("ports", "done", 77)], False, [["3 devices found", None]]),        # totals null (the area not checked): never a 0
-    ([], True, [["3 devices found", None]]),                                # the LAN view: no steps listed
-], ids=["ports-running", "ports-done", "discover-running", "services-done", "stopped", "ports-partial", "ports-unchecked", "lan"])
+    ([], True, [["3 devices found", None]]),                                # a run that lists no steps (the LAN view: NEXT 256)
+], ids=["ports-running", "ports-done", "discover-running", "services-done", "stopped", "ports-partial", "ports-unchecked", "no-steps"])
 def test_item4_one_line_per_finished_step_with_its_count(stages, checked, want):
     assert _seed({"devices": DEVS, "stages": stages, "portsChecked": checked}) == want
 
