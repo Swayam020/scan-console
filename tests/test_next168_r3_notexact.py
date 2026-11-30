@@ -157,6 +157,8 @@ def test_nit_1_no_theme_sets_running_head_or_foot_content_outside_the_cover(  # 
     only the cover page (`@page :first`) may clear them."""
     for theme in THEMES:
         css = report.CSS_COMMENT.sub("", theme.read_text(encoding="utf-8"))
-        css = re.sub(r"@page\s*:first\s*\{.*?\}\s*\}", "", css, flags=re.S)
+        # r3b NIT-A (review 311409ed): strip the cover block by brace depth, so a plain `@page :first{margin:0}` cannot run
+        # on into the real @page and hide its margin boxes
+        css = re.sub(r"@page\s*:first\s*\{(?:[^{}]|\{[^{}]*\})*\}", "", css)
         for box in re.findall(r"@(?:top|bottom)-(?:left|right|center)\s*\{([^}]*)\}", css):
             assert "content" not in box, (theme.name, box)
