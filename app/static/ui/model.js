@@ -219,17 +219,22 @@ const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 export function totals(state) {
   const T = isObj(state.totals) ? state.totals : {}, bs = isObj(T.by_severity) ? T.by_severity : null;
   const devices = [...state.devices.values()];
+  // NEXT 263: the engine's likely count (tier()); an older snapshot with no 'likely' key had no likely row (tier() then
+  // reached none), so it reads 0 while its matches are known, never "—". Review 3b336c8f MUST-1 + NIT-1: confirmed is
+  // matches - likely, worked out here once so every page prints the same figure; both read null ("—") when either is
+  // unknown or likely is out of range (below 0, above the matches), which the engine never writes
+  const matches = num(T.matches), rawLikely = 'likely' in T ? num(T.likely) : matches != null ? 0 : null;
+  const likely = matches != null && rawLikely != null && rawLikely >= 0 && rawLikely <= matches ? rawLikely : null;
   return {
     devices: num(T.devices_found),
     ports: portsChecked(state) ? devices.reduce((n, v) => n + v.open_ports, 0) : null,   // an area the run did not check is null, never 0
-    matches: num(T.matches),
+    matches,
     unique: num(T.cves),
     devicesWithCve: num(T.devices_matched),
     byLevel: bs ? { critical: num(bs.critical) ?? 0, high: num(bs.high) ?? 0, medium: num(bs.medium) ?? 0, low: num(bs.low) ?? 0, unknown: num(bs.unknown) ?? 0 } : null,
     kev: num(T.kev),
-    // NEXT 263: the engine's likely count (tier()); an older snapshot with no 'likely' key had no likely row (tier() then
-    // reached none), so it reads 0 while its matches are known, never "—"
-    likely: 'likely' in T ? num(T.likely) : num(T.matches) != null ? 0 : null,
+    likely,
+    confirmed: likely != null ? matches - likely : null,
     possible: num(T.possible),
     possibleKev: num(T.possible_kev),
     // why the possible rows sit apart, counted off the rows (VULN-ACCURACY-29N): "" when there are none

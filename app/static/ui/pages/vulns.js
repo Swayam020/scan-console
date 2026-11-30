@@ -131,7 +131,7 @@ export function summaryData(d, feed, model) {
   // NEXT 258: an ended run with not one device checked has no figure: the summary says so (view.summary), the tiers are "—"
   const none = !feed.state.phase?.live && model.noneChecked(feed.state);
   const tierRan = matchingRan(feed.state) && !none;
-  const tier = tierRan ? { confirmed: T.matches != null && T.likely != null ? T.matches - T.likely : null, likely: T.likely, possible: T.possible } : { confirmed: null, likely: null, possible: null };
+  const tier = tierRan ? { confirmed: T.confirmed, likely: T.likely, possible: T.possible } : { confirmed: null, likely: null, possible: null };
 
   const top = d.prods.slice(0, 6), maxP = Math.max(1, ...top.map((p) => p[1]));
   const notRun = !matchingRan(feed.state) && matchingDone(feed.state) && !n;
