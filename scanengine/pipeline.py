@@ -385,7 +385,8 @@ def _hand_off(state: RunState, ctx: StageContext, oui_table: dict, stage, read: 
         ctx.guard.hold_handoff()                 # HYPERVISOR-CHECK-30N: no tool call from here until the widen
         found, why, ruleset = _classified_with(ctx, oui_table)
         if ruleset is not None and state.hypervisor_signatures is None:
-            # NEXT 168 R4 Q4: once, from the ruleset classify just judged with, the read on or off; a later try keeps it
+            # NEXT 168 R4 Q4: once, from the ruleset classify just judged with, the read on or off; a later try keeps it,
+            # a malformed record too (NEXT 283: it reads as not recorded, never rewritten from today's rules)
             state.hypervisor_signatures = hvread.signature_record(ruleset)
         if why is not None:
             _partial(stage, f"{why}: {len(found)} address(es) with an open port are treated as "

@@ -288,7 +288,7 @@ def _saved(tmp_path, value, drop=False):
     else:
         raw["hypervisor_signatures"] = value
     (tmp_path / "run.json").write_text(json.dumps(raw))
-    return RunState.load(tmp_path).hypervisor_signatures
+    return RunState.load(tmp_path).signatures()          # NEXT 283: the fail-closed reading; the field keeps the raw value
 
 
 def test_an_old_run_json_loads_without_it(tmp_path):

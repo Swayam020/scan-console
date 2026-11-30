@@ -151,8 +151,15 @@ class RunState:
     # {id: its `when`} (hvread.signature_record), written once from the ruleset classify loaded, the read on or off, so a
     # report built later names the ports this run used, never today's rules. None = no hand-off classified (an older
     # run.json, a ports stage that did not finish, a classification that failed) or a record that does not read
-    # (hypervisor_signatures_record): the report then says the short sentence
+    # (hypervisor_signatures_record): the report then says the short sentence. NEXT 283: the field holds what run.json
+    # holds, a malformed value included, so a resumed hand-off (which writes only over None) never rewrites it from the
+    # rules at the resume; every reader asks `signatures()`, the fail-closed reading
     hypervisor_signatures: dict | None = None
+
+    def signatures(self) -> dict | None:
+        """The recorded hypervisor signatures, read fail-closed (hypervisor_signatures_record): a fresh copy, or None
+        when the run recorded none or its record does not read."""
+        return hypervisor_signatures_record(self.hypervisor_signatures)
 
     def save(self, run_dir: Path) -> None:
         tmp = run_dir / "run.json.tmp"
@@ -169,8 +176,6 @@ class RunState:
         raw["stages"] = {name: StageState(**s) for name, s in raw["stages"].items()}
         if raw.get("hypervisor") is not None:
             raw["hypervisor"] = hypervisor_record(raw["hypervisor"])
-        if "hypervisor_signatures" in raw:
-            raw["hypervisor_signatures"] = hypervisor_signatures_record(raw["hypervisor_signatures"])
         known = {f.name for f in dataclass_fields(cls)}   # a newer minor's key is ignored, as is
         # schema_version itself: the object is always this engine's shape, and `save` writes RUN_SCHEMA
         return cls(**{k: v for k, v in raw.items() if k in known})
