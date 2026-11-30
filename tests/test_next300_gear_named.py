@@ -227,27 +227,53 @@ def test_pins_1_2_3_labels_only_on_the_replay(tmp_path):
     assert not any(GEAR in role_or_guess(d) or VM in role_or_guess(d) for d in out[True]["inventory.json"])
 
 
-def test_pin_3_the_lan_report_is_byte_identical_with_a_network_gear_label(tmp_path, site, monkeypatch):
-    """As R2 left it (merge of main into feat/report-v3; LIKELY-IN-REPORT-30N): with report.SHOW_LIKELY_ON_MAIN off the page is
-    byte-identical; on, the one change is the guessed type cell (name + why), never the rule id or its source."""
+def _analysed(tmp_path):
+    """Pen 1 Dec (merge into feat/report-v3): the report shows whatever the engine assigned and runs no rule of its own. A real
+    analyse pass on the pins' stage files: .70 is fragile by the scanner's own classify (network-maker), .71 is on the SITE's
+    fragile list (300 B1: never labelled)."""
+    inv = {}
+    for with_table in (False, True):
+        run, auto = _plant(tmp_path / f"with-{with_table}" / "run")
+        analyse(run, _config(tmp_path, with_table), SITE.with_auto_fragile(frozenset(auto)), OUI, "192.0.2.0/24", "standard")
+        inv[with_table] = json.loads((run / "inventory.json").read_text())
+    by = {d["id"]: d for d in inv[True]}
+    assert by["192.0.2.70"]["fragile"] is True and by["192.0.2.70"]["role_likely"]["rule"] == "network-gear"
+    assert by["192.0.2.71"]["fragile"] is True and "role_likely" not in by["192.0.2.71"]
+    return inv, by
+
+
+def _page(tmp_path, site, devs, where):
     import test_report_context as trc
     from scanengine import report
-    from scanengine.report import render_main as render_html   # v3: the LAN report (R1 retired v1 render_html)
+    return report.render_main(trc.build_ctx(tmp_path / where, site, over={"inventory.json": devs}))
 
-    def html(with_label, where):
-        devs = copy.deepcopy(trc.DEVICES) + [trc.device("192.0.2.75", macs=["00:05:85:00:00:75"], vendor="Juniper Networks")]
-        devs[-1]["fragile"] = True
-        if with_label:
-            devs[-1]["role_likely"] = {"rule": "network-gear", "label": GEAR, "why": "w-why-of-the-gear-rule",
-                                       "source": "s-source-of-the-gear-rule"}
-        return render_html(trc.build_ctx(where, site, over={"inventory.json": devs}))
+
+def test_pin_3_the_lan_report_shows_the_engines_label_on_an_auto_fragile_device(tmp_path, site, monkeypatch):
+    """As R2 left it (LIKELY-IN-REPORT-30N; pen 1 Dec): with report.SHOW_LIKELY_ON_MAIN off the LAN page is byte-identical to the
+    run analysed without the table; on, the auto-fragile Juniper's cell shows the engine's guess (name + why), never its rule id
+    or source."""
+    from scanengine import report
+    from test_next168_r2_guess import p6_row, text
+    inv, by = _analysed(tmp_path)
     monkeypatch.setattr(report, "SHOW_LIKELY_ON_MAIN", False)
-    a, b = html(False, tmp_path / "a"), html(True, tmp_path / "b")
-    assert GEAR not in b and a == b
+    assert _page(tmp_path, site, inv[True], "a") == _page(tmp_path, site, inv[False], "b")
     monkeypatch.setattr(report, "SHOW_LIKELY_ON_MAIN", True)
-    a, b = html(False, tmp_path / "c"), html(True, tmp_path / "d")
-    assert a != b and "w-why-of-the-gear-rule" in b and "Network gear" in b
-    assert "s-source-of-the-gear-rule" not in b and '"network-gear"' not in b and ">network-gear<" not in b
+    on = _page(tmp_path, site, inv[True], "c")
+    gear = " ".join(p6_row(on, "192.0.2.70"))
+    assert "Partially identified" in gear and "Network gear" in gear and by["192.0.2.70"]["role_likely"]["why"] in gear
+    assert by["192.0.2.70"]["role_likely"]["source"] not in text(on)        # unescaped: a source holds quotes and apostrophes
+    assert "network-gear" not in on and GEAR not in text(on)
+
+
+def test_pin_3b_a_site_listed_fragile_device_shows_no_guess_on_the_lan_report(tmp_path, site):
+    """Pen 1 Dec: which devices get a label is the engine's rule (300 B1): the Cisco on the site's own fragile list, judged
+    network-maker by classify too, reads as no guess on the report after a real analyse pass, with the switch on."""
+    from scanengine import report
+    from test_next168_r2_guess import p6_row
+    assert report.SHOW_LIKELY_ON_MAIN is True
+    inv, _ = _analysed(tmp_path)
+    cisco = " ".join(p6_row(_page(tmp_path, site, inv[True], "c"), "192.0.2.71"))
+    assert "Partially identified" not in cisco and "Network gear" not in cisco and "Not identified yet" in cisco
 
 
 def test_the_live_feed_passes_run_jsons_map_so_the_hint_agrees_with_the_record(tmp_path):
