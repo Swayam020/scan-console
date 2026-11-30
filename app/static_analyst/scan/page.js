@@ -205,6 +205,8 @@ async function cancel() {
   afterCall(r, 'cancel');
 }
 // SCAN-REPEAT-30N: no POST here; the start screen it opens has the one start button (mount keeps 'top'; a page already shown redraws)
+// (review N2: 'top' stays set when the page is left with no click; a later Scan visit then shows the start screen, over a refusal too.
+// That fails safe (the start screen sends nothing by itself) and destroy leaves it, so a remount of this route keeps the top click's)
 function onTopClick() {
   atEntry = 'top';
   if (location.hash !== '#/scan') { location.hash = '#/scan'; return; }
