@@ -405,7 +405,7 @@ def test_the_page_exports_and_polls_as_the_brief_says():
     rb = _function_body(page, "readButton")
     assert "const ms = !ok ? 5000 : lastFailed || stopHeld() || justLoaded() || endFollow() ? 2000 : lastPhase === 'starting' || lastPhase === 'running' ? 10000 : 0;" in rb
     assert "if (my !== btnSeq || page) return;" in rb and "if (ms) btnTimer = setTimeout(readButton, ms);" in rb
-    # r3; ui-1 item 1: "Checking…" until the first read, the start word a constant; A1 / B7: off while starting or a proposal is open
+    # r3; ui-1 item 1: "Checking…" until the first read, the start word a constant; A1 / B7: off while starting or a proposal is open (NEXT 287 M3: not on the entry screen over a held one)
     assert ("topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping || !ready || unread ? holdWord() : running ? 'Scan running'\n"
             "    : starting ? (launched || lastSt?.here !== true || lastSt?.kind !== 'quickstart' ? 'Starting…' : 'Checking…') : askOpen ? 'Waiting for your OK' : TOP_WORD;") in page
     assert "topBtn.disabled = !ready || pending || unread || running || starting || askOpen || failed || stopping;" in page   # B1 r2: never enabled over a stop
