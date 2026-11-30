@@ -15,10 +15,12 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from scanengine import report_vulns
 from scanengine.rules import SEVERITIES
 
 LEVEL_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "unknown": 0, "info": 0, "none": -1}
 FIX_LINE = "Update the affected product to a version that fixes this CVE."   # model.js FIX_LINE
+FIX_LINE_MANY = "Update the affected product to a version that fixes these CVEs."   # model.js FIX_LINE_MANY (item 4 #23)
 REACH_CAP = 6                                                                # fix.js: items.slice(0, 6)
 # model.js GENERATED; JS `$` is the string's end (\Z here) and JS `\b` is ASCII (re.ASCII)
 GENERATED = re.compile(r"auto_generated|_certificate\Z|^localhost(\.|\Z)|^(default|self-signed)\b", re.I | re.ASCII)
@@ -38,14 +40,9 @@ def level_of(cvss) -> str:
 
 
 def tier_of(row: dict) -> str:
-    """catalog.js tierOf."""
-    if row.get("status") == "fixed by distro backport":
-        return "ruled_out"
-    if row.get("status") == "distro-patched, unverified":
-        return "possible"
-    if row.get("confidence") in ("distro", "authenticated"):
-        return "confirmed"
-    return "likely"
+    """catalog.js tierOf: report_vulns.tier, the one rule (R0 carry, VULN-ACCURACY-29N: every set-apart status and any banner
+    row is possible, so a banner-only CVE is no plan item, as on the console)."""
+    return report_vulns.tier(row)
 
 
 def name_of(rec: dict) -> str:
@@ -223,6 +220,8 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
     for it in items:
         if it.kind == "vuln":
             pr, n = it.prods, len(it.cves)
+            if n > 1 and it.text == FIX_LINE:                       # plan.js: "76 known vulnerabilities" never reads "fixes this CVE"
+                it.text = FIX_LINE_MANY
             head = (" and ".join(pr[:2]) + (f" and {len(pr) - 2} more" if len(pr) > 2 else "")) if pr else "Affected software"
             it.title = f"{head}: {n} {'known vulnerability' if n == 1 else 'known vulnerabilities'}"
 
