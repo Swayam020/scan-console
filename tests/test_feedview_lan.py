@@ -22,7 +22,8 @@ from ui_fixture import MUST_GO
 
 LAN_TOP = {"id", "label", "sample", "site", "engagement", "scope", "run", "knowledge_base", "external",
            "duration", "events", "totals", "coverage", "shape",
-           "stop_unconfirmed"}   # SAFETY NEXT 162 (a bool); NEXT 187: every snapshot carries it, loopback too
+           "stop_unconfirmed",   # SAFETY NEXT 162 (a bool); NEXT 187: every snapshot carries it, loopback too
+           "not_exact_recorded"}  # NEXT 278: the version-not-exact note's one source (a bool)
 LAN_TOTALS = {"devices_found", "devices_matched", "matches", "cves", "kev", "not_confirmed", "by_severity",
               "possible", "possible_kev", "ruled_out", "findings"}
 LAN_BANDS = {"critical", "high", "medium", "low", "unknown"}
@@ -827,7 +828,8 @@ def test_a_port_that_is_not_an_int_is_dropped_wherever_the_lan_feed_has_one(plac
 def test_next162_lan_top_grows_by_exactly_the_stop_flag():
     import app.feedview as fv
     assert fv.LAN_TOP == ("id", "label", "sample", "site", "engagement", "scope", "run", "knowledge_base", "external",
-                          "duration", "events", "totals", "coverage", "shape", "progress", "stop_unconfirmed")
+                          "duration", "events", "totals", "coverage", "shape", "progress", "stop_unconfirmed",
+                          "not_exact_recorded")                                  # NEXT 278: one more bool, nothing else
     assert fv._LAN_PARTS["stop_unconfirmed"] == fv.BOOL
 
 

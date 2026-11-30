@@ -82,10 +82,14 @@ TCP_ROW = {"vulns": [{"device": DEV, "port": 53, "cve": "CVE-2099-0001"}], "poss
 NO_ROWS = {"vulns": [], "possible": []}
 
 
-def state(shape, counts=None, stage=True):
+def state(shape, counts=None, stage=True, flag=None):
+    """NEXT 278: the page reads the server's `not_exact_recorded` (feedview.not_exact_recorded, the same rule over the run's
+    vulns counts), never the stage events; `flag` None derives it from `counts` as the server does."""
     s = {"shape": shape, "coverage": {"vulns": {"word": "checked"}}, "stages": []}
     if stage:
         s["stages"] = [{"name": "ports", "counts": {}}, {"name": "vulns", "counts": counts if counts is not None else {}}]
+    s["not_exact_recorded"] = (stage and isinstance(counts, dict) and type(counts.get("versions_not_exact")) is int
+                               if flag is None else flag)
     return s
 
 
@@ -125,10 +129,11 @@ def test_analyst_an_exact_or_unmatchable_port_still_says_nothing(tmp_path):
 
 
 @needs_node
-def test_lan_keeps_the_fix2_rule(tmp_path):
-    """Pen ruling A: the LAN view has no stage events, so it keeps FIX 2's reviewed rule (a row on the number hides it)."""
-    lan = state("lan", stage=False)
-    assert run([[UDP, lan, NO_ROWS], [UDP, lan, TCP_ROW]], tmp_path) == [NOTE, ""]
+def test_lan_reads_the_server_flag_too(tmp_path):
+    """NEXT 278 (pen ruling (a)): FIX 2's LAN-only rule is gone; the LAN view reads the same server flag, so a tcp row no
+    longer hides a udp port's note, and a run without the flag says nothing."""
+    lan, old = state("lan", stage=False, flag=True), state("lan", stage=False)
+    assert run([[UDP, lan, NO_ROWS], [UDP, lan, TCP_ROW], [UDP, old, NO_ROWS], [UDP, old, TCP_ROW]], tmp_path) == [NOTE, NOTE, "", ""]
 
 
 # --- (3) S1 (the pen's ruling, 30 Nov, after the hv5e rehearsal): no note beside VMSA rows -------------------------------
@@ -158,5 +163,5 @@ def test_analyst_a_vmsa_row_elsewhere_or_an_nvd_row_on_the_port_keeps_the_note(t
 
 @needs_node
 def test_lan_no_note_beside_a_vmsa_row_on_the_port(tmp_path):
-    lan = state("lan", stage=False)
+    lan = state("lan", stage=False, flag=True)
     assert run([[HTTPS, lan, vmsa_row(443)], [HTTPS, lan, NO_ROWS]], tmp_path) == ["", HTTPS_NOTE]

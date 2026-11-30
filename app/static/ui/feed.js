@@ -100,6 +100,7 @@ export function createFeed({ snapshot }) {
     run: snap.run || {}, knowledge_base: snap.knowledge_base || null,
     authorisation: authOf(snap),                                  // SAFETY UI polish #16: a free run's D-24a record (feedview.free_authorisation), else null
     stop_unconfirmed: snap.stop_unconfirmed === true,            // SAFETY NEXT 162: the feed's one stop flag (false when missing); NEXT 187: loopback too
+    not_exact_recorded: snap.not_exact_recorded === true,        // NEXT 278: the version-not-exact note's one source, both views (false when missing)
     siem: WORD_RAN.slice(0, 2).includes(agentWord) ? 'connected' : 'none',      // the SIEM is an optional add-on: unchecked agents mean none
     services: SERVICES, stages: stageCatalog, severities: SEVERITIES, duration,
   };
@@ -191,7 +192,7 @@ export function createFeed({ snapshot }) {
 
   function blank() {
     return {
-      sample: false, clock: 0, duration, progress: 0, shape: meta.shape,
+      sample: false, clock: 0, duration, progress: 0, shape: meta.shape, not_exact_recorded: meta.not_exact_recorded,
       run: { ...(snap.run || {}), state: 'idle', finished: null },
       totals: snap.totals || null, coverage: snap.coverage || {},
       stages: lan ? [] : (snap.run?.stage_order || []).map((name) => ({ name, state: 'queued', reason: null, counts: {}, started_t: null, finished_t: null, tool: stageCatalog[name]?.tool || '', does: stageCatalog[name]?.does || '', plain: stageCatalog[name]?.plain || name, files: [] })),
@@ -301,6 +302,7 @@ export function createFeed({ snapshot }) {
     const before = state, sameRun = (next.run?.id ?? null) === (snap.run?.id ?? null) && (next.site?.id ?? null) === (snap.site?.id ?? null);
     snap = next; events = next.events; duration = spanOf(snap, events);
     meta.stop_unconfirmed = snap.stop_unconfirmed === true;                        // SAFETY NEXT 162; NEXT 187: loopback too
+    meta.not_exact_recorded = snap.not_exact_recorded === true;                    // NEXT 278
     meta.authorisation = authOf(snap);                                              // SAFETY UI polish #16
     meta.run = snap.run || {}; meta.duration = duration; meta.engagement = snap.engagement || {}; meta.scope = snap.scope || { allow: [], fragile: [] }; meta.scope_known = snap.scope != null;   // T06b: the empty lists stay for older readers; scope_known says whether they are real
     if (!sameRun) topProgress = 0;

@@ -580,7 +580,7 @@ def test_the_live_feed_on_the_fake_engine_ends_equal_to_the_finished_snapshot(tm
 
 
 # -- LAN live (LAN-LIVE-26N): the same rules, through the LAN allow-list only ----------------------------
-LAN_LIVE_TOP_EXTRA = {"progress", "cursor", "stop_unconfirmed"}   # SAFETY NEXT 162: the one stop flag, a bool
+LAN_LIVE_TOP_EXTRA = {"progress", "cursor", "stop_unconfirmed", "not_exact_recorded"}   # SAFETY NEXT 162: the stop flag; NEXT 278: a bool
 LAN_PROGRESS_KEYS = {"step_name", "step_pct", "step_over"}
 
 
@@ -590,6 +590,7 @@ def lan_walk(body: dict) -> None:
     from test_feedview_lan import LAN_TOP as LITERAL_TOP, _walk_keys
     assert set(body) <= LITERAL_TOP | LAN_LIVE_TOP_EXTRA, set(body) - LITERAL_TOP
     assert body.get("stop_unconfirmed") in (True, False)                      # NEXT 162: always there on LAN, a bool only
+    assert body.get("not_exact_recorded") in (True, False)                    # NEXT 278: always there on LAN, a bool only
     if "progress" in body:
         assert set(body["progress"]) == LAN_PROGRESS_KEYS
         assert body["progress"]["step_name"] in feedview.STEP_WORDS | {None}
