@@ -61,12 +61,14 @@ async function scenario(name, c) {
   const host = { ...el(), querySelector: (q) => parts[q] ?? null, addEventListener: (ev, fn) => { if (ev === 'click') onClick = fn; } };
   const ctx = { token: 'tok', sites: [{ runs: [{ id: 'r0' }] }], stopping: () => false, stopFailed: () => false };
   const log = [];
-  const look = (ev) => { const h = parts['.sc-body'].innerHTML; log.push({ ev, screen: kind(h), current: parts['.sc-steps-host'].innerHTML.includes('aria-current'), posts: __net.posts.length, startCall: /data-call="(\d+)">Scan this network</.test(h) }); };
+  let btn = null, topLabel = null, onTop = null;
+  const look = (ev) => { const h = parts['.sc-body'].innerHTML; log.push({ ev, screen: kind(h), current: parts['.sc-steps-host'].innerHTML.includes('aria-current'), posts: __net.posts.length, startCall: /data-call="(\d+)">Scan this network</.test(h), top: topLabel ? topLabel.nodeValue : null, topOff: btn ? btn.disabled : null }); };
   if (c.wire) {
-    const btn = { childNodes: [{ nodeType: 3, nodeValue: 'Checking…' }], disabled: true, addEventListener() {}, removeAttribute() {} };
+    topLabel = { nodeType: 3, nodeValue: 'Checking…' };
+    btn = { childNodes: [topLabel], disabled: true, addEventListener: (ev, fn) => { if (ev === 'click') onTop = fn; }, removeAttribute() {} };
     m.wireButton(btn, ctx); await flush();
   }
-  m.mount(host, ctx); await flush(); look('mount');
+  const shown = m.mount(host, ctx); await flush(); look('mount');
   const click = async () => {
     const mm = /data-call="(\d+)">Scan this network</.exec(parts['.sc-body'].innerHTML);
     if (!mm) { look('no start button'); return; }
@@ -78,6 +80,8 @@ async function scenario(name, c) {
     if (s.click) { __net.reply = s.reply ?? { status: 202, json: {} }; __net.after = s.after; __net.hold = Boolean(s.hold); await click(); look('click'); }
     if (s.advance) { await advance(s.advance); look(`+${s.advance}s`); }
     if (s.release) { __net.held(); await flush(); look('release'); }
+    if (s.top) { __net.reply = { status: 202, json: {} }; __net.after = s.after; __net.hold = false; if (!btn.disabled) onTop(); await flush(); look('top'); }
+    if (s.destroy) { shown.destroy(); await flush(); look('destroy'); }
   }
   out[name] = log;
 }
@@ -100,6 +104,14 @@ const CASES = {
   // the start click: one POST, exactly {action: 'start'} (+ the form token); the server then holds a new ask, which shows
   'ask at entry, then the start click': { start: ASK, steps: [{ click: true, after: ASK2 }] },
   // M2: the button is wired (a fresh load polls every 2 s); the start POST is still out when the poll lands
+  // M3 (Swayam "A", 17:11): the top button on the entry screen over a held ask/choose
+  'top: held ask at entry, then the top click': { start: ASK, wire: true, steps: [{ advance: 0.5 }, { top: true, after: ASK2 }] },
+  'top: held choose at entry': { start: { ...ASK, answer: { status: 'choose', choices: [{ cidr: '192.0.2.0/24' }] } }, wire: true },
+  'top: held ask at entry, then the page click': { start: ASK, wire: true, steps: [{ advance: 0.5 }, { click: true, after: ASK2 }] },
+  'top: held ask at entry, then the page closes': { start: ASK, wire: true, steps: [{ advance: 0.5 }, { destroy: true }] },
+  'top: ask + stop_failed at entry': { start: { ...ASK, stop_failed: true }, wire: true },
+  'top: ask + stopping at entry': { start: { ...ASK, stopping: true }, wire: true },
+  'top: running at entry': { start: RUNNING, wire: true },
   'a poll during the pending start': { start: ASK, wire: true, steps: [{ click: true, hold: true, after: ASK2 }, { advance: 2.5 }, { release: true }] },
 };
 for (const [name, c] of Object.entries(CASES)) await scenario(name, c);
@@ -224,3 +236,59 @@ def test_m2_onclick_clears_the_entry_only_after_a_call_went_out():
     body = js[js.index("async function onClick(e) {"):js.index("// #34 (SAFETY): Cancel")]
     assert body.count("atEntry = false;") == 1
     assert body.index("if (r === null) return;") < body.index("atEntry = false;") < body.index("afterCall(r, fields.action);"), body
+
+
+# --- M3 (Swayam's pick A, laptop 30 Nov 17:11): the top button over a hidden held proposal -----------------------------------
+# On the entry screen over a held ask/choose the top button reads "Scan this network" and is on; it sends exactly
+# {action: 'start'} as today, and the new proposal needs its own OK on its own screen. Once the ask shows (any click on the
+# page or the top), off the Scan page, and in every live, stop and failed-stop state, it is exactly as before.
+WAIT = "Waiting for your OK"
+
+
+@sts.needs_node
+@pytest.mark.parametrize("name", ["top: held ask at entry, then the top click", "top: held choose at entry"])
+def test_m3_the_top_button_offers_the_start_over_a_hidden_held_proposal(runs, name):
+    first = runs[name][0]
+    assert first["screen"] == "start" and first["top"] == "Scan this network" and first["topOff"] is False, runs[name]
+
+
+@sts.needs_node
+def test_m3_the_top_click_posts_only_start_then_the_ask_shows_and_waits_again(runs):
+    log = runs["top: held ask at entry, then the top click"]
+    last = log[-1]
+    assert last["ev"] == "top" and last["posts"] == 1 and last["screen"] == "ask", log
+    assert last["top"] == WAIT and last["topOff"] is True, log
+
+
+@sts.needs_node
+def test_m3_after_a_page_click_shows_the_ask_the_top_waits_again(runs):
+    last = runs["top: held ask at entry, then the page click"][-1]
+    assert last["screen"] == "ask" and last["top"] == WAIT and last["topOff"] is True, last
+
+
+@sts.needs_node
+def test_m3_off_the_scan_page_a_held_proposal_waits_as_before(runs):
+    last = runs["top: held ask at entry, then the page closes"][-1]
+    assert last["ev"] == "destroy" and last["top"] == WAIT and last["topOff"] is True, last
+
+
+@sts.needs_node
+@pytest.mark.parametrize("name, word", [("top: ask + stop_failed at entry", "Stop not confirmed"),
+                                        ("top: ask + stopping at entry", "Stopping…"), ("top: running at entry", "Scan running")])
+def test_m3_live_stop_and_failed_stop_keep_the_top_button_as_before(runs, name, word):
+    (first,) = runs[name]
+    assert first["top"] == word and first["topOff"] is True, runs[name]
+
+
+@sts.needs_node
+def test_m3_the_top_post_from_the_entry_screen_is_exactly_start(tmp_path):
+    if sts.NODE is None:
+        pytest.fail(f"a node was found but does not run:\n{sts.NODE_BROKEN}")
+    harness = HARNESS.replace("console.log(JSON.stringify(out));", "console.log(JSON.stringify(__net.posts));")
+    harness = harness.replace("for (const [name, c] of Object.entries(CASES))", "for (const [name, c] of Object.entries(CASES).filter(([k]) => k === 'top: held ask at entry, then the top click'))")
+    (tmp_path / "page.mjs").write_text(_page_src(PAGE.read_text()))
+    (tmp_path / "harness.mjs").write_text(harness)
+    path, env = sts.NODE
+    r = subprocess.run([path, str(tmp_path / "harness.mjs"), (tmp_path / "page.mjs").as_uri()], env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout.strip().splitlines()[-1]) == [{"action": "start", "token": "tok"}]
