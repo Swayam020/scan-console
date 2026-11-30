@@ -367,6 +367,7 @@ export function createScene(root, feed, ctx, opt) {
   // (opt.clear) are sticky (stickBoxes) while the host keeps its size, so a card's words changing its height never moves the rings.
   // Laid out at home in host px, then every dot and every outline point taken to the ground the same way (toGround): from any view
   // a dot stays inside its group and a group inside its network.
+  let supRings = [];                 // NEXT 299 C: each network's "Partially identified" ring (dashed) round its guessed groups
   let stW = 0, stH = 0, stK = [], stF = [], netRings = [], fontMemo = null, planMemo = null, freeR = null;   // review BLOCKER 1: the fonts and the plan are kept while their inputs hold
   const RANK = { critical: 0, high: 1, medium: 2, low: 3, none: 4 };
   const rankOf = (v) => (M.deviceStatus(v, feed.state) === 'fragile' ? 6 : RANK[M.deviceMark(v).level] ?? 5);
@@ -392,7 +393,7 @@ export function createScene(root, feed, ctx, opt) {
     stF = stickBoxes(stF, (opt.clear?.() || []).filter((c) => c.t > H * .45));
     const midTop = [Math.max(L, ...stK.filter((c) => c.l < W * .25 && c.r < W / 2).map((c) => c.r)), Math.min(R, ...stK.filter((c) => c.r > W * .75 && c.l > W / 2).map((c) => c.l))];
     sky = [((midTop[0] + midTop[1]) / 2 - ox) / sc, (Math.max(70, hz * .45) - oy) / sc];
-    const zs = nets.filter((n) => n.devices.length); netRings = [];
+    const zs = nets.filter((n) => n.devices.length); netRings = []; supRings = [];
     if (!zs.length) { MK = 1; freeR = null; return []; }   // no devices: no stale mark scale or free scene
     // the foot: a wide box (Live's steps, the map's device card) is the floor; a narrow one (the twin, the view buttons) is kept clear of
     const bot = Math.min(H - 16, ...stF.filter((c) => c.r - c.l > W * .5).map((c) => c.t)) - 16;
@@ -406,7 +407,7 @@ export function createScene(root, feed, ctx, opt) {
       const nm = n.name || (n.cidr ? 'Network' : n.label), subW = textW(labCounts(n.devices, n.devices.length).text, f.sub), two = nm.includes(' ') ? twoLines(nm, f.name) : null;
       return [n, { nameW: Math.max(textW(nm, f.name), subW) + 8, nameW2: two ? Math.max(two.w, subW) + 8 : undefined, lines2: two?.lines }];
     }));
-    const pin = [ws.map((w) => ({ groups: w.groups.map((n) => ({ m: n.devices.length, nameW: info.get(n).nameW, nameW2: info.get(n).nameW2, LH2: 2 * f.lh1 + f.lhs })) })),
+    const pin = [ws.map((w) => ({ groups: w.groups.map((n) => ({ m: n.devices.length, nameW: info.get(n).nameW, nameW2: info.get(n).nameW2, LH2: 2 * f.lh1 + f.lhs, gu: n.guess ? 1 : 0 })) })),   // NEXT 299 C: gu, the group sits in the dashed ring
       { W, hz, bot, bl, br, boxes, LH: f.lh1 + f.lhs, NH: f.NH, NW: f.NW }], pk = JSON.stringify(pin, (k, v) => (typeof v === 'number' ? Math.round(v) : v));
     if (planMemo?.k !== pk) planMemo = { k: pk, p: nestPlan(...pin) };
     const plan = planMemo.p, eL = Math.max(28, Math.min(NEST.EDGE, W * .04));
@@ -416,6 +417,7 @@ export function createScene(root, feed, ctx, opt) {
     MK = gys.length ? gys.reduce((a, y) => a + Math.max(.05, y - HOR) / (y - HG), 0) / gys.length : 1;   // build 10: the groups' mean (painted / lifted) size
     plan.nets.forEach((q, wi) => {
       const w = ws[wi];
+      if (q.sup) supRings.push({ m: q.sup.m, poly: ring(q.sup.x, q.sup.y, q.sup.a, q.sup.b), lx: q.sup.x, ly: q.sup.y - q.sup.b });   // NEXT 299 C: its tab on its top line
       netRings.push({ cidr: w.cidr, sub: netSub(w.m), poly: ring(q.cx, q.cy, q.rx, q.ry, q.n), arc: (p) => { const m = Math.max(2, Math.ceil(96 * p)); return Array.from({ length: m + 1 }, (_, i) => toGround(...ringPt(q.cx, q.cy, q.rx, q.ry, q.n, -Math.PI / 2 + 2 * Math.PI * p * i / m))); }, lx: q.lab[0], ly: q.lab[1] });   // arc(p): the ring's first p, clockwise from its top (the progress)
       q.groups.forEach((g, gi) => {
         const n = w.groups[gi], list = n.devices.slice().sort((a, b) => rankOf(a) - rankOf(b) || byFound(a, b));   // the worst first: the middle
@@ -555,6 +557,7 @@ export function createScene(root, feed, ctx, opt) {
     // Live (finish pass item 2): a lit outline round each zone, close to its devices (layoutField's pad), so zones never overlap
     if (FIELD) {                                             // build 9 frame C: each network's ring, its groups' rings inside it, faint orbits
       for (const n of netRings) { polyPath(g, n.poly); g.fillStyle = rgba(COL.live, .035); g.fill(); for (const [w, a] of [[10, .06], [1.6, .6]]) { polyPath(g, n.poly); g.strokeStyle = rgba(COL.live, a); g.lineWidth = w; g.stroke(); } }
+      for (const n of supRings) { polyPath(g, n.poly); g.strokeStyle = rgba(COL.live, .5); g.lineWidth = 1.3; g.setLineDash([8, 6]); g.stroke(); g.setLineDash([]); }   // NEXT 299 C: partially identified, dashed
       for (const d of dists) {
         if (!d.poly) continue;
         polyPath(g, d.poly); g.fillStyle = 'rgba(150,180,255,.05)'; g.fill();
@@ -809,9 +812,9 @@ export function createScene(root, feed, ctx, opt) {
         if (!ps.length) return '';
         const xs = ps.map((p) => p[0]), ys = ps.map((p) => p[1]), [cx, cy] = toHost(...prj(d.cx, d.cz)), hw = (Math.max(...xs) - Math.min(...xs)) / 2, hh = (Math.max(...ys) - Math.min(...ys)) / 2;
         const one = d.c === 1, fw = one ? 1.5 * hw : 2 * d.hf * hw, fh = one ? .8 * hh : 2 * d.hf * hh, top = one ? cy + .5 * hh : cy;   // one device: under its dot, in the ring's lower half
-        const lk = /^Likely /.test(name), bare = lk ? name.slice(7) : name, short = bare.length <= 14 ? bare : `${bare.slice(0, 15).replace(/\s+\S*$/, '') || bare.slice(0, 13)}…`, cnt = `${fmt(d.c)} ${M.pl(d.c, 'device', 'devices')}`;
-        const tiers = [`<b>${esc(name)}</b><div>${cnt}${crit ? `, <span class="crit">${fmt(crit)} critical</span>` : ''}</div>`, `<b class="one">${esc(name)}</b> <i>${fmt(d.c)}</i>`, `<b class="one${lk ? ' lk' : ''}">${esc(short)}</b> <i>${fmt(d.c)}</i>`, `<b>${fmt(d.c)}</b>`];   // short: a likely group's guess alone, in italics   // two lines; one line; short; the count
-        return `<div class="at-lab at-in" data-z="${d.cz | 0}" data-fw="${fw.toFixed(1)}" data-fh="${fh.toFixed(1)}" data-sw="${(one ? 1.5 * hw : 1.6 * hw).toFixed(1)}" title="${esc(`${name}: ${cnt}`)}" style="left:${cx.toFixed(1)}px;top:${top.toFixed(1)}px">${tiers.map((t, i) => `<span class="at-t" data-t="${i}">${t}</span>`).join('')}</div>`;
+        const short = name.length <= 14 ? name : `${name.slice(0, 15).replace(/\s+\S*$/, '') || name.slice(0, 13)}…`, cnt = `${fmt(d.c)} ${M.pl(d.c, 'device', 'devices')}`;   // NEXT 299 C: a guess is named plainly, its ring inside the dashed one says it
+        const tiers = [`<b>${esc(name)}</b><div>${cnt}${crit ? `, <span class="crit">${fmt(crit)} critical</span>` : ''}</div>`, `<b class="one">${esc(name)}</b> <i>${fmt(d.c)}</i>`, `<b class="one">${esc(short)}</b> <i>${fmt(d.c)}</i>`, `<b>${fmt(d.c)}</b>`];   // two lines; one line; short; the count
+        return `<div class="at-lab at-in" data-z="${d.cz | 0}" data-fw="${fw.toFixed(1)}" data-fh="${fh.toFixed(1)}" data-sw="${(one ? 1.5 * hw : 1.6 * hw).toFixed(1)}" title="${esc(`${name}${d.n.guess ? ' (a guess)' : ''}: ${cnt}`)}" style="left:${cx.toFixed(1)}px;top:${top.toFixed(1)}px">${tiers.map((t, i) => `<span class="at-t" data-t="${i}">${t}</span>`).join('')}</div>`;
       }
       if (V && FIELD && d.poly && d.solo) {   // pen (b10 mid-1920 top): one group: its name just inside its ring's top, the subnet alone on the network ring's line
         const ys = d.poly.map(([gx, gz]) => prj(gx, gz)[1]).filter(Number.isFinite);
@@ -822,13 +825,17 @@ export function createScene(root, feed, ctx, opt) {
         if (ps.length) under = ` data-i="${d.i}" data-under="${(toHost(0, Math.max(...ps.map((p) => p[1])))[1] + 4).toFixed(1)}"`;
       }
       return `<div class="at-lab" data-z="${d.cz | 0}"${under}${inY != null ? ' data-in="1"' : ''} style="left:${x.toFixed(1)}px;top:${((inY ?? y) - (opt.tall ? 6 : 30 * sc)).toFixed(1)}px"><b>${nb}</b>${d.n.cidr && !d.inNet ? `<span class="mono">${esc(d.n.cidr)}</span>` : ''}<div>${fmt(d.c)} ${M.pl(d.c, 'device', 'devices')}${crit ? `, <span class="crit">${fmt(crit)} critical</span>` : ''}${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}</div></div>`;
-    }).join('') + netRings.map((n) => {                     // frame C: each network's subnet on its ring's top line, as seen (turned or not)
+    }).join('') + [...netRings, ...supRings.map((n) => ({ ...n, sup: true }))].map((n) => {   // frame C: each network's subnet on its ring's top line, as seen (turned or not); NEXT 299 C: the dashed ring's tab the same way
       let [x, y] = [n.lx, n.ly], alt = '';
       if (V) {
         const ps = n.poly.map(([gx, gz]) => prj(gx, gz)).filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1])); if (!ps.length) return '';
         const hs = ps.map((p) => toHost(p[0], Math.max(p[1], V.hz + 18 / sc))), my = hs.reduce((a, p) => a + p[1], 0) / hs.length;   // review SHOULD 4: turned, still under the horizon
         const up = hs.filter((p) => p[1] <= my).sort((a, b) => a[1] - b[1]); [x, y] = up[0] || hs[0];
         alt = ` data-alt="${up.filter((_, i) => i % 3 === 0).map((p) => `${p[0].toFixed(0)},${p[1].toFixed(0)}`).join(' ')}"`;   // build 10: the ring's top half, highest first: unclash slides the subnet along it, off the group names
+      }
+      if (n.sup) {                  // NEXT 299 C (pen 1 Dec): the caption under the name at 900 px and wider; narrower, in the title and the key only
+        const head = `Partially identified · ${fmt(n.m)}${stW >= 900 ? ` ${M.pl(n.m, 'device', 'devices')}` : ''}`;
+        return `<div class="at-lab at-net at-sup"${alt} title="${esc(M.GUESS_CAPTION)}" aria-label="${esc(`Partially identified, ${fmt(n.m)} ${M.pl(n.m, 'device', 'devices')} (a guess): ${M.GUESS_CAPTION}`)}" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px"><b>${esc(head)}</b>${stW >= 900 ? `<span>${esc(M.GUESS_CAPTION)}</span>` : ''}</div>`;
       }
       return `<div class="at-lab at-net"${alt} style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px"><b>${esc(n.cidr || 'Network')}</b><span>${esc(n.sub)}</span></div>`;
     }).join('') + dists.filter((d) => d.h).map((d) => d.h.gs.map((h) => {    // opt.hoods: each pool's type and count, just in front of it
@@ -1474,11 +1481,22 @@ export function nestPlan(nets0, room) {
     const [[cx, cy], r] = minCircle(hull(pts));
     return { cx, cy, rx: r, ry: r, n: 2, lab: [cx, cy - r - NH / 2 / sq + 2 / sq] };
   };
+  // NEXT 299 C (pen 1 Dec): the guessed groups (gu) packed together, the smallest circle SUP px round them their dashed ring; that
+  // ring packed with the confirmed groups as one more circle (the same front-chain pack, two levels); with no guess, as before
+  const SUP = 14;
   const shape = (k, sq) => nets.map((w) => {
-    const ps = packFront(w.groups.map((g) => groupAt(g, k, sq)), sq), o = outline(ps, sq);
+    const all = w.groups.map((g) => groupAt(g, k, sq)), gi = all.map((g, i) => i).filter((i) => w.groups[i].gu), ci = all.map((g, i) => i).filter((i) => !w.groups[i].gu);
+    let ps = null, outer = null, sup = null;
+    if (gi.length) {
+      const sp = packFront(gi.map((i) => all[i]), sq), so = outline(sp, sq), sa = so.rx + SUP;
+      const pp = packFront([...ci.map((i) => all[i]), { m: gi.reduce((t, i) => t + all[i].m, 0), a: sa, nameIn: 0 }], sq), S = pp[ci.length];
+      ps = new Array(all.length); ci.forEach((i, j) => { ps[i] = pp[j]; }); gi.forEach((i, j) => { ps[i] = { ...sp[j], x: sp[j].x - so.cx + S.x, y: sp[j].y - so.cy + S.y }; });
+      outer = pp; sup = { x: S.x, y: S.y, a: sa, m: S.m };
+    } else ps = outer = packFront(all, sq);
+    const o = outline(outer, sq);
     const gs = ps.map((p) => ({ m: p.m, a: p.a, b: p.a * sq, nameW: 0, nameIn: p.nameIn, hole: p.hole, lh: 0, lines: 1, rings: p.rings, w: 2 * p.a, ou: p.orb[0] ?? 0, oq: sq,
       orb: p.orb, pts: p.pts, x: p.x - o.cx, y: (p.y - o.cy) * sq, rowB: p.a * sq, base: (p.y - o.cy) * sq }));
-    return { gs, rx: o.rx, ry: o.ry * sq, n: o.n, sq, lab: [o.lab[0] - o.cx, (o.lab[1] - o.cy) * sq] };
+    return { gs, rx: o.rx, ry: o.ry * sq, n: o.n, sq, lab: [o.lab[0] - o.cx, (o.lab[1] - o.cy) * sq], sup: sup && { x: sup.x - o.cx, y: (sup.y - o.cy) * sq, a: sup.a, b: sup.a * sq, m: sup.m } };
   });
   const place = (ns, nrow = 1) => {   // rows of networks (one row for a few), each row centred between the walls, the rows centred in the height under the subnet
     const per = Math.ceil(ns.length / nrow), rows = []; for (let i = 0; i < ns.length; i += per) rows.push(ns.slice(i, i + per));
@@ -1541,6 +1559,6 @@ export function nestPlan(nets0, room) {
   let pick = solve();
   if (!pick) { boxed = []; pick = solve(); }   // no room clear of every box (a tiny host): still under the horizon, over the floor, inside the host
   if (!pick) pick = { k: 2, ns: place(shape(2, NEST.SQS[0]), Math.ceil(Math.sqrt(N))) };
-  return { u: pick.k, cols: 1, pack: 'front', nets: pick.ns.map((q) => ({ cx: q.cx, cy: q.cy, rx: q.rx, ry: q.ry, n: q.n, sq: q.sq, lab: q.lab,
+  return { u: pick.k, cols: 1, pack: 'front', nets: pick.ns.map((q) => ({ cx: q.cx, cy: q.cy, rx: q.rx, ry: q.ry, n: q.n, sq: q.sq, lab: q.lab, ...(q.sup ? { sup: { ...q.sup, x: q.cx + q.sup.x, y: q.cy + q.sup.y } } : {}),
     groups: q.gs.map((g) => ({ ...g, x: q.cx + g.x, y: q.cy + g.y, base: q.cy + g.base })) })) };
 }

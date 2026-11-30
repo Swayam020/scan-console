@@ -92,6 +92,17 @@ export function mount(before, { site, runId, token, live }) {
     other.hidden = !outside;
     manual.hidden = !(outside && manualOpen);
     other.setAttribute('aria-expanded', String(outside && manualOpen));
+    // NEXT 305b (pen on review c5438d27 N4; DECIDE-NIGHT-30N item 6): an open confirm closes by itself only once the run itself is
+    // over (no longer live, or the state route's slot is no longer this run) and this page has no POST out, so "NOT STOPPED YET"
+    // never sits beside a finished run. Never on a blip (one stoppable false while the run is live): the box is not yanked away
+    // while the user moves to Yes. A read that failed (st null) proves nothing. Nothing is sent. Focus moves only if it was in the
+    // confirm: to the page, as K3 does when "Stop scan" is gone.
+    const runOver = !live() || Boolean(st && (st.here !== true || st.site !== site || st.run_id !== runId));
+    if (confirming && !pending && runOver) {
+      const inside = confirm.contains(document.activeElement);
+      confirming = false; confirm.hidden = true;
+      if (inside) document.getElementById('main')?.focus({ preventScroll: true });
+    }
     if (answered || confirming) return;
     if (pending) { show(own && own.stop_phase === 'finishing_report' ? 'finishing' : 'stopping'); return; }
     if (!own) { show(slotFailed ? 'failed' : slotStopping ? 'stopping' : null); return; }

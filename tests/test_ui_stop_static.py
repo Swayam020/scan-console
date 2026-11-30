@@ -96,7 +96,17 @@ def test_confirm_survives_the_poll():
     from_own = _between(code, "const fromOwn = (st) => {", "\n  };")
     assert "if (answered || confirming) return;" in from_own
     assert from_own.index("if (answered || confirming) return;") < from_own.index("show(")
-    assert "confirm" not in from_own.replace("confirming", "")
+    # NEXT 305b (pen on review c5438d27 N4): the one place fromOwn touches the confirm is this close, byte for byte: never while a
+    # POST is out, only when the run itself is over (DECIDE-NIGHT-30N item 6: never on a stoppable blip); it hides the confirm, sends nothing
+    close = ("    const runOver = !live() || Boolean(st && (st.here !== true || st.site !== site || st.run_id !== runId));\n"
+             "    if (confirming && !pending && runOver) {\n"
+             "      const inside = confirm.contains(document.activeElement);\n"
+             "      confirming = false; confirm.hidden = true;\n"
+             "      if (inside) document.getElementById('main')?.focus({ preventScroll: true });\n"
+             "    }\n")
+    assert from_own.count(close) == 1
+    assert "confirm" not in from_own.replace(close, "").replace("confirming", "")
+    assert "confirming =" not in from_own.replace(close, "")      # review 51a422df A6: no other write of the flag from the poll
     assert "keep.addEventListener('click', () => { confirming = false; confirm.hidden = true; fromOwn(last); });" in code
 
 

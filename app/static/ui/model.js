@@ -332,20 +332,29 @@ export function networksOf(meta, state) {
  *  /24 still reads as Servers, Endpoints, Network devices …; the other-addresses and internet-facing buckets stay whole. A scope
  *  with many networks keeps them whole once the split would pass MAX_DISTRICTS (the map stays readable). Each district carries
  *  `name` (a class label, or the bucket's label), `cidr` ('' for a bucket) and its devices; nothing is named that was not detected. */
+// NEXT 299 C (pen DECIDE-NIGHT-30N item 8, Swayam: "likely on every group … won't look good for a client"): a guessed group's
+// plain, short, whole name (plural for the group, singular for a row); the rule table's long label stays in the drawer. A label
+// not listed here drops its bracket. GUESS_CAPTION: the one sentence the "Partially identified" ring, its tab and the key say.
+const GUESS_NAMES = [[/^Personal device/, 'Personal devices', 'Personal device'], [/^PC, laptop or server/, 'PCs, laptops or servers', 'PC, laptop or server'],
+  [/^Network equipment/, 'Network gear', 'Network gear'], [/^Apple device/, 'Apple devices', 'Apple device'], [/^Phone or TV/, 'Phones or TVs', 'Phone or TV']];
+const bare = (k) => k.replace(/\s*\(.*?\)\s*/g, ' ').trim();
+export const guessShort = (k) => GUESS_NAMES.find(([re]) => re.test(k))?.[1] || bare(k);
+export const guessOne = (k) => GUESS_NAMES.find(([re]) => re.test(k))?.[2] || bare(k);
+export const GUESS_CAPTION = "Type read from the network card's maker or open ports, not confirmed";
 export const MAX_DISTRICTS = 16;   // likely groups (A: own groups) can add up to ~10 on one network
 export function districtsOf(meta, state) {
   const nets = networksOf(meta, state), known = new Set(CLASSES.map((c) => c.id));
   const split = (n) => {
     const groups = CLASSES.map((c) => ({ c, devices: n.devices.filter((v) => (known.has(classOf(v)) ? classOf(v) : 'unknown') === c.id) })).filter((g) => g.devices.length);
-    // Swayam 30 Nov 13:0x "A: own groups": each likely label (NEXT 270 role_likely) is its own group, said "Likely …", the biggest
-    // first; "Not identified yet" keeps only the devices with no guess
+    // Swayam 30 Nov 13:0x "A: own groups": each likely label (NEXT 270 role_likely) is its own group, the biggest first; "Not identified
+    // yet" keeps only the devices with no guess. NEXT 299 C: a guess (guess: true) is named plainly (guessShort); "(a guess)" is in its label
     const out = [];
     for (const { c, devices } of groups) {
       if (c.id === 'unknown') {
         const by = new Map(); for (const v of devices) { const k = v.role_likely?.label || ''; if (!by.has(k)) by.set(k, []); by.get(k).push(v); }
         for (const [k, ds] of [...by].filter(([k]) => k).sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))) {
-          const nm = `Likely ${k.replace(/\s*\(.*\)\s*$/, '')}`;
-          out.push({ id: `${n.id}|likely|${k}`, cidr: n.cidr, name: nm, label: `${nm}, ${n.label}`, cls: 'unknown', likely: k, net: n.id, devices: ds });
+          const nm = guessShort(k);
+          out.push({ id: `${n.id}|likely|${k}`, cidr: n.cidr, name: nm, label: `${nm} (a guess), ${n.label}`, cls: 'unknown', likely: k, guess: true, net: n.id, devices: ds });
         }
         if (by.has('')) out.push({ id: `${n.id}|unknown`, cidr: n.cidr, name: c.label, label: `${c.label}, ${n.label}`, cls: c.id, net: n.id, devices: by.get('') });
       } else out.push({ id: `${n.id}|${c.id}`, cidr: n.cidr, name: c.label, label: `${c.label}, ${n.label}`, cls: c.id, net: n.id, devices });
@@ -356,14 +365,14 @@ export function districtsOf(meta, state) {
   const parts = nets.map((n) => (n.cidr ? split(n) : [whole(n)]));
   if (parts.flat().length <= MAX_DISTRICTS) return parts.flat();
   // NEXT 275 §6 (Swayam 30 Nov "go with A"): mid-scan (analyst view, live, analyse neither done nor failed) the biggest likely
-  // groups stay and the rest fold into one "Likely other (n)" per network; otherwise, and when no group can stay, as before
+  // groups stay and the rest fold into one "Other types (n)" per network (NEXT 299 C; was "Likely other"); otherwise, and when no group can stay, as before
   const mid = state.shape !== 'lan' && state.phase?.live === true
     && !(state.stages || []).some((s) => s?.name === 'analyse' && (s.state === 'done' || s.state === 'failed'));
   return (mid && foldLikely(nets, parts)) || nets.map(whole);
 }
 /** NEXT 275 §6: every likely group ranked across all networks (the split's comparator: count descending, then the label, then
  *  network order); the top K keep their own districts, K the largest k >= 0 with k + (networks with a group outside the top k)
- *  <= MAX_DISTRICTS - (the other districts). Per network: its kept groups, then "Likely other (n)", then "Not identified yet".
+ *  <= MAX_DISTRICTS - (the other districts). Per network: its kept groups, then "Other types (n)", then "Not identified yet".
  *  null when K < 1 (the caller collapses, as before). */
 function foldLikely(nets, parts) {
   const likely = parts.flatMap((ds, ni) => ds.filter((d) => d.likely).map((d) => ({ d, ni })));
@@ -378,8 +387,8 @@ function foldLikely(nets, parts) {
   return parts.flatMap((ds, ni) => {
     const n = nets[ni], fold = ds.filter((d) => d.likely && !kept.has(d));
     if (!fold.length) return ds;
-    const devices = fold.flatMap((d) => d.devices), name = `Likely other (${devices.length})`;
-    const other = { id: `${n.id}|likely|*other`, cidr: n.cidr, name, label: `${name}, ${n.label}`, cls: 'unknown', likely: null, net: n.id, devices };
+    const devices = fold.flatMap((d) => d.devices), name = `Other types (${devices.length})`;   // NEXT 299 C: inside the dashed ring too
+    const other = { id: `${n.id}|likely|*other`, cidr: n.cidr, name, label: `${name} (a guess), ${n.label}`, cls: 'unknown', likely: null, guess: true, net: n.id, devices };
     const last = ds.findLastIndex((d) => d.likely);
     return ds.flatMap((d, i) => [...(d.likely && !kept.has(d) ? [] : [d]), ...(i === last ? [other] : [])]);
   });

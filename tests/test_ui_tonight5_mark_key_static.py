@@ -22,7 +22,7 @@ def test_every_mark_scene_draws_has_a_row_in_the_pages_own_words():
     for words in ("Grey: found, still being checked", "Aqua rings: news in the last minute", "Grey rings: not checked for known vulnerabilities",
                   "Dashed rings: fragile devices, left alone", "A hollow centre: not confirmed.", "The big aqua ring: how far"):
         assert words in KEY and words not in live, words
-    assert "busy: true, ring: true, cls: 'at-mk' });" in live and "${ring ? row('news', 'The big aqua ring:" in KEY
+    assert "busy: true, ring: true, guess: true, cls: 'at-mk' });" in live and "${ring ? row('news', 'The big aqua ring:" in KEY
     for words in ("Taller light = worse problem.", "Gold line = a device on a public address you approved."):
         assert words in KEY and words in page, words
     for w in ("Critical", "High", "Medium", "Low", "Nothing found (we cannot see inside the device)", "A match with no score", "Possible matches: check first"):   # b9 S5
@@ -40,7 +40,7 @@ def test_mounted_on_internet_facing_and_the_map():
     assert not (UI / "pages/internet.js").exists()
     mp = (UI / "pages/map.js").read_text()
     assert "import { mountKey } from '../dash/atlas/key.js';" in mp
-    assert "mountKey($('.mp-legend'), { height: 'plane', news: true, inet: true, cls: 'mp-key' });" in mp and "key.destroy(); inetCard.destroy(); sc.destroy();" in mp
+    assert "mountKey($('.mp-legend'), { height: 'plane', news: true, inet: true, guess: true, cls: 'mp-key' });" in mp and "key.destroy(); inetCard.destroy(); sc.destroy();" in mp
     assert ".mp-legend:has(.mk[open]) { z-index: 7; max-height: calc(100% - 40px); overflow-y: auto;" in (UI / "pages/map.css").read_text()
     assert "const open = $('.mp-key[open] .mk-panel'), lift = open ? open.offsetHeight + 8 : 0;" in mp   # review 65f25428 finding 1: rows never move for an open key
     assert "[[$('.mp-find'), 0], [$('.mp-legend'), lift], [$('.mp-layer'), 0]].filter(([e]) => !e.hidden)" in mp and "b: a.bottom - c.top + 8 - up" in mp
