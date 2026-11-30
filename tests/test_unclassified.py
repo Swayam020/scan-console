@@ -105,8 +105,9 @@ def test_a_camera_vendor_that_was_given_no_role_is_suggested_quoting_the_regex_i
 
 
 def test_a_device_with_only_22_open_becomes_the_linux_host_the_shipped_rule_names(tmp_path):
-    """`suggest` never invents a role: the only role offered for 22 is the one config/rules.yml:31-32
-    already gives it, and the stub a person pastes parses as that rule."""
+    """`suggest` never invents a role: the only role offered for 22 is the one config/rules.yml's `linux` rule
+    already gives it, and the stub a person pastes parses as that rule. NEXT 308: network-device also reads 22, but only
+    with a network maker's card; this device has no maker, so it is not offered."""
     got = unclassified.suggest(device("192.0.2.7", role="", ports=[22]), ROLES)
     assert [(s["role"], s["when"]) for s in got] == [("linux", {"ports_any": [22]})]
     stub, loaded = paste(tmp_path, got)
