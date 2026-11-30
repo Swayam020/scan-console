@@ -747,6 +747,17 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             return state == "imported" or not stages
         return entry["state"] in ("done", "partial")
 
+    # NEXT 255 [SAFETY: the Stop path]: a Stop during the per-host versions calls keeps the hosts that finished
+    # (counts.finished, stages/versions.py _stopped_with_finished); the stage stays "stopped". Their services patch is sent,
+    # and no other device's, only once the run ended stopped with the Stop confirmed (no stop-not-confirmed marker): while a
+    # Stop is out or unconfirmed nothing more reads as checked (pen 30 Nov). A finished list that is not a list of strings
+    # (an older run, a torn record) sends nothing. The coverage words and the Stop's own words are untouched.
+    v_entry = stages.get("versions") or {}
+    v_fin = (v_entry.get("counts") or {}).get("finished") if v_entry.get("state") == "stopped" else None
+    versions_finished = frozenset(v_fin) if (
+        state == "stopped" and isinstance(v_fin, list) and v_fin and all(isinstance(i, str) for i in v_fin)
+        and not stop_unconfirmed(run_dir)) else frozenset()
+
     events: list[dict] = [{"t": 0.0, "type": "run", "state": state, "finished": finished}]
     for name, entry in stages.items():
         began = _seconds(started, entry["started"])
@@ -804,8 +815,9 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
              {"wazuh": d.get("wazuh"), "wazuh_checked": d.get("wazuh_checked")}),
             ("role", "analyse", bool(d.get("role")),
              {"role": d.get("role"), "role_provisional": False}))
+        v_finished = bool(versions_finished & {did, *_lst(d.get("ips"))})
         for what, stage, present, patch in wanted:
-            if present and shown(stage):
+            if present and (shown(stage) or (what == "services" and v_finished)):
                 events.append({"t": at(stage), "type": "update", "id": did, "what": what,
                                "port": None, "patch": patch})
     if rows:                                        # only a lookup that ran and read cleanly
