@@ -21,8 +21,9 @@ def test_f1_home_card_holds():
 
 def test_f3_frame_holds():
     assert "const heldNow = () => stopping() || stopFailed() || !slotRead({ lan: LAN });" in FRAME
-    assert "const hold = s.phase.live || heldNow(), NOT = hold ? 'not checked yet' : 'not checked in this scan';" in FRAME
-    assert "title=\"${hold ? 'Not checked yet' : 'Not checked in this scan'}\"" in FRAME
+    assert "const hold = s.phase.live || heldNow(), none = !hold && model.noneChecked(s);" in FRAME   # pen 30 Nov: none checked (ui-2's 0-row walk)
+    assert "const NOT = hold ? 'not checked yet' : none ? `not checked: ${esc(model.noneCheckedWhy(s))}` : 'not checked in this scan';" in FRAME
+    assert "title=\"${hold ? 'Not checked yet' : none ? `Not checked: ${esc(model.noneCheckedWhy(s))}` : 'Not checked in this scan'}\"" in FRAME
     assert "!feed.state.phase.live ? (heldNow() ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.')" in FRAME
     assert "totals(s).devices == null ? (heldNow() ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.')" in FRAME
 
@@ -58,7 +59,7 @@ def test_review_cb6d6d77_must1_frame_totals_say_one_thing_per_state():
 const LEVELS = ['critical'], LEVEL_LABEL = {{ critical: 'Critical' }}, fmt = String, esc = String, out = {{}};
 let HELD = false; const heldNow = () => HELD;
 const totals = () => ({{ devices: null, ports: null, matches: null, unique: null, kev: null, notConfirmed: null, byLevel: null }});
-const model = {{ matchingRan: () => false, pl: (n, a, b) => (n === 1 ? a : b) }};
+const model = {{ matchingRan: () => false, noneChecked: () => false, pl: (n, a, b) => (n === 1 ? a : b) }};
 {fn}
 for (const [name, [live, held]] of Object.entries({json.dumps(cases)})) {{
   HELD = held; const h = totalsHTML({{ phase: {{ live }} }});

@@ -392,7 +392,7 @@ def test_pin_r8_the_watchdog_never_overwrites_a_rendered_page():
 
 def test_pin_r9_an_unchecked_area_is_not_headed_none_matched():
     flow = (UI / "dash" / "atlas" / "main.js").read_text()
-    assert "Not checked for known vulnerabilities" in flow and "M.matchingRan(s) ?" in flow
+    assert "Not checked for known vulnerabilities" in flow and "M.matchingRan(s) && !(yet && !checked.length) ?" in flow
 
 
 def test_pin_r10_per_device_ports_need_the_ports_area_checked():

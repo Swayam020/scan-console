@@ -114,11 +114,13 @@ const cveLine = (v, r) => `<p>${esc(model.cvePlainTitle(r.cve, [model.productNam
 function totalsHTML(s) {
   // One count: totals.matches is the headline; totals.cves is a labelled sub-line only. A value the run did not check is null: "—".
   const t = totals(s), sum = (t.byLevel ? LEVELS.reduce((n, x) => n + t.byLevel[x], 0) : 0) || 1;
-  const checked = model.matchingRan(s) && t.matches != null;
   // P2b: while the run is live a value not there yet is "not checked yet" (the check may still come), never "not checked in this scan"
   // F3 (pen 30 Nov, N3 ruling a): a Stop out, not confirmed, or the slot not read yet is no end either: "not checked yet"
-  const hold = s.phase.live || heldNow(), NOT = hold ? 'not checked yet' : 'not checked in this scan';
-  const NC = `<span class="n nc-dash" title="${hold ? 'Not checked yet' : 'Not checked in this scan'}">—</span>`;
+  // pen 30 Nov (ui-2's 0-row walk, item 5): an ended run with not one device checked has no match figures: "—" and the reason, never 0
+  const hold = s.phase.live || heldNow(), none = !hold && model.noneChecked(s);
+  const checked = model.matchingRan(s) && t.matches != null && !model.noneChecked(s);   // review a7f80fd8 MUST-1: a hold too gets '—', never 0 (its words stay 'not checked yet')
+  const NOT = hold ? 'not checked yet' : none ? `not checked: ${esc(model.noneCheckedWhy(s))}` : 'not checked in this scan';
+  const NC = `<span class="n nc-dash" title="${hold ? 'Not checked yet' : none ? `Not checked: ${esc(model.noneCheckedWhy(s))}` : 'Not checked in this scan'}">—</span>`;
   const num = (n) => (n == null || !checked ? NC : `<span class="n">${fmt(n)}</span>`);
   const sub = (txt) => (checked ? `<small>${txt}</small>` : `<small>${NOT}</small>`);
   const devNum = t.devices == null ? NC : `<span class="n">${fmt(t.devices)}</span>`;
@@ -128,7 +130,7 @@ function totalsHTML(s) {
   <div class="tot">${devNum}<span class="l">${model.pl(t.devices, 'device', 'devices')} found<small>${devSub}</small></span></div>
   <div class="tot">${num(t.matches)}<span class="l">vulnerability ${model.pl(t.matches, 'match', 'matches')}${sub(`${fmt(t.unique)} different ${model.pl(t.unique, 'CVE', 'CVEs')}`)}${checked ? possible : ''}</span></div>
   <div class="tot"><span class="l">Known vulnerabilities (CVE) by level</span>
-    ${!checked || !t.byLevel ? (s.phase.live ? '<p class="nc-line">Not checked yet: devices are checked for known vulnerabilities later in this scan.</p>' : hold ? '<p class="nc-line">Not checked yet: no device has been checked for known vulnerabilities so far.</p>' : '<p class="nc-line">Not checked in this scan: devices were not checked for known vulnerabilities.</p>') : `<div class="sevbar" role="img" aria-label="${LEVELS.map((x) => `${t.byLevel[x]} ${x}`).join(', ')}">${LEVELS.map((x) => `<i style="flex-grow:${t.byLevel[x] / sum};background:${SEVC[x]}"></i>`).join('')}</div>
+    ${!checked || !t.byLevel ? (s.phase.live ? '<p class="nc-line">Not checked yet: devices are checked for known vulnerabilities later in this scan.</p>' : hold ? '<p class="nc-line">Not checked yet: no device has been checked for known vulnerabilities so far.</p>' : none ? `<p class="nc-line">Not checked: no device was fully checked (${esc(model.noneCheckedWhy(s))}).</p>` : '<p class="nc-line">Not checked in this scan: devices were not checked for known vulnerabilities.</p>') : `<div class="sevbar" role="img" aria-label="${LEVELS.map((x) => `${t.byLevel[x]} ${x}`).join(', ')}">${LEVELS.map((x) => `<i style="flex-grow:${t.byLevel[x] / sum};background:${SEVC[x]}"></i>`).join('')}</div>
     <div class="sevlegend">${LEVELS.map((x) => `<span class="sev ${x}"><b>${fmt(t.byLevel[x])}</b>${LEVEL_LABEL[x].toLowerCase()}</span>`).join('')}${t.byLevel.unknown ? `<span class="sev unknown"><b>${fmt(t.byLevel.unknown)}</b>no score</span>` : ''}</div>`}</div>
   <div class="tot kev">${num(t.kev)}<span class="l">known-exploited ${model.pl(t.kev, 'match', 'matches')}${sub('on the CISA KEV list')}</span></div>
   <div class="tot">${num(t.notConfirmed)}<span class="l">${model.pl(t.notConfirmed, 'match', 'matches')} not confirmed${sub('from the version a service shows')}</span></div>`;

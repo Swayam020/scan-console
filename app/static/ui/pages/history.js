@@ -97,7 +97,8 @@ export function mount(host, feed, ctx) {
   let gone = false, last = '', gen = 0;
   const got = (id) => { const v = snaps.get(id); return v && v !== 'failed' ? v : null; };
   const unread = (r) => perRun(ctx) && NOT_READ.includes(r.state) && !got(r.id);   // SAFETY NEXT 178: never its run.json word (NEXT 187: loopback too)
-  const checked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null;
+  // pen 30 Nov (review 856f583d SHOULD-3): a scan that ended with not one device checked has no match count (no trend to or from 0)
+  const checked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null && !ctx.model.noneChecked(r.state);
   // "checked in full": the vulnerability check ran over every device it was meant to (not "partly checked")
   const full = (r) => checked(r) && r.state.coverage?.vulns?.word === 'checked';
   const runHref = (id) => `?site=${encodeURIComponent(ctx.site)}&run=${encodeURIComponent(id)}#/dashboard`;
