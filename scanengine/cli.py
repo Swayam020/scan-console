@@ -172,6 +172,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -761,7 +762,8 @@ def cmd_rebuild(args) -> int:
         if error:                                   # before anything is re-derived or written
             return _refused(f"{run_dir}: {error}; refusing to rebuild")
         table = _oui_table()
-        if _has_versions_xml(run_dir):
+        finished, why = _versions_finished(run_dir, state)
+        if _has_versions_xml(run_dir) and (finished is None or _only_finished_files(run_dir, finished)):
             # re-derive versions.json from the raw nmap XML with the current parser, so a run recorded
             # before a versions.json key existed (cpes, version) is analysed and reported as a current
             # one would be; an unreadable versions.xml leaves the versions.json that is there
@@ -770,7 +772,10 @@ def cmd_rebuild(args) -> int:
             except Exception as exc:                          # noqa: BLE001 - half-written tool output
                 print(f"scan: warning: versions.xml not re-derived ({exc}); kept versions.json",
                       file=sys.stderr)
-        _vulns_step(run_dir, scope, table)
+        if finished is None:
+            _vulns_step(run_dir, scope, table)              # the normal path: the call as it always was
+        else:
+            _vulns_step(run_dir, scope, table, only=finished, why=why)
         done = _analyse(run_dir, site, scope, table, state.range, state.profile)
         if done:
             print(summary(run_dir))
@@ -801,11 +806,52 @@ def _analyse(run_dir: Path, site: Site, scope, table: dict, target_range: str,
     return True
 
 
-def _vulns_step(run_dir: Path, scope, oui_table: dict) -> None:
-    """rebuild / import: the pipeline's vulns step, recorded in run.json just before analyse."""
+def _versions_finished(run_dir: Path, state: RunState) -> tuple[frozenset | None, str]:
+    """NEXT 312: the hosts a rebuild may look CVEs up for when the run's versions step was stopped, by the console's own rule
+    (app/feedview.py NEXT 255: v_settled, versions_finished): the stage's `counts.finished` list, only when it is a non-empty
+    list of strings and the run itself ended stopped with its Stop confirmed (no stop-not-confirmed marker, read as
+    unconfirmed_stops reads it). Any other stopped versions step: the empty set (no host), with the reason in words. Not stopped
+    (done, partial, skipped, absent): None, meaning the whole inventory, exactly as before."""
+    entry = state.stages.get("versions")
+    if entry is None or entry.state != "stopped":
+        return None, ""
+    try:
+        marked = stat.S_ISREG(os.lstat(run_dir / STOP_MARKER).st_mode)
+    except OSError:
+        marked = False
+    fin = (entry.counts or {}).get("finished") if isinstance(entry.counts, dict) else None
+    if marked:
+        return frozenset(), "its Stop is not confirmed"
+    if state.state != "stopped":
+        return frozenset(), f"the run ended {state.state}, not stopped"
+    if not (isinstance(fin, list) and fin and all(isinstance(i, str) for i in fin)):
+        return frozenset(), "the run records no host whose versions finished"
+    return frozenset(fin), ""
+
+
+def _only_finished_files(run_dir: Path, finished: frozenset) -> bool:
+    """Whether every raw versions file left is a finished host's own (versions/<ip>.xml, ip in `finished`), so re-deriving gives
+    the same finished set (today's engine deletes the rest: stages/versions.py _keep_finished). The single versions.xml (one
+    call, cut mid-write on a Stop) or any other file: no. A finished host whose file is missing is simply absent from the
+    re-derived versions.json, so it gets no CVE row; the console reads the same vulns.json, so both still agree."""
+    if (run_dir / "versions.xml").exists():
+        return False
+    files = list((run_dir / "versions").glob("*.xml"))
+    return bool(files) and all(p.stem in finished for p in files)
+
+
+def _vulns_step(run_dir: Path, scope, oui_table: dict, only: frozenset | None = None, why: str = "") -> None:
+    """rebuild / import: the pipeline's vulns step, recorded in run.json just before analyse. `only` (NEXT 312, rebuild of a
+    run whose versions step was stopped): the lookup covers just the devices the console patches (feedview v_patched): an id
+    or address in it, and not fragile (the site's fragile list as it reads now, as the console's); None: all of them."""
     started = now_iso()
-    res = vulns.run_vulns(run_dir, inventory.build(run_dir, oui_table, scope,
-                                                   cdn.load(CONFIG / "cdn.yml")))
+    devices = inventory.build(run_dir, oui_table, scope, cdn.load(CONFIG / "cdn.yml"))
+    if only is not None:
+        devices = [d for d in devices if d.get("fragile") is not True and only & {d.get("id"), *(d.get("ips") or [])}]
+        print(f"scan: versions was stopped and {why}: no CVE lookup for any device, as the console shows none" if why else
+              f"scan: versions was stopped: the CVE lookup covers the {len(devices)} device(s) whose versions finished, "
+              f"as the console shows them")
+    res = vulns.run_vulns(run_dir, devices)
     state = RunState.load(run_dir)
     stage = StageState(state=res.state, reason=res.reason, started=started, finished=now_iso(),
                        counts=res.counts)
