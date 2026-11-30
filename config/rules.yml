@@ -36,9 +36,10 @@ roles:
   # whose cards are, in an office, almost only in network gear, in the IEEE registry's spellings (oui.csv): not plain Cisco
   # Systems (UCS servers) or Netgear (ReadyNAS), which stay linux until a role rule can exclude server ports (NEXT 315).
   # Brocade, Allied Telesis, H3C, Sangfor and Ruijie also ship server or PC cards. Full names where a short one would catch
-  # another registrant (Juniper Systems, WatchGuard Video, Teltonika Telematics). Every earlier rule still wins first.
+  # another registrant (Juniper Systems, WatchGuard Video, Teltonika Telematics); the registry also spells Arista Network and Peplink's
+  # Pepwave. Every earlier rule still wins first.
   - role: network-device
-    when: { vendor_regex: '(?i)\b(cisco meraki|juniper networks|mist systems|ruckus|ubiquiti|routerboard\.com|fortinet|palo alto networks|extreme networks|cambium networks|mimosa networks|sophos|sonicwall|watchguard technologies|check point software|barracuda networks|arista networks|peplink|draytek|zyxel|cradlepoint|stormshield|teltonika networks)\b', ports_any: [22] }
+    when: { vendor_regex: '(?i)\b(cisco meraki|juniper networks|mist systems|ruckus|ubiquiti|routerboard\.com|fortinet|palo alto networks|extreme networks|cambium networks|mimosa networks|sophos|sonicwall|watchguard technologies|check point software|barracuda networks|arista networks?|peplink|pepwave|draytek|zyxel|cradlepoint|stormshield|teltonika networks)\b', ports_any: [22] }
   - role: linux
     when: { ports_any: [22] }
 

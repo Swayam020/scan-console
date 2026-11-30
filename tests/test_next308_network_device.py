@@ -31,7 +31,8 @@ NETWORK_GEAR = ["Palo Alto Networks", "Ruckus Wireless", "Cambium Networks Limit
                 "Mimosa Networks", "Sophos Ltd", "SonicWALL", "Sonicwall", "WatchGuard Technologies, Inc.",
                 "Check Point Software Technologies Ltd.", "Barracuda Networks, Inc.", "Arista Networks",
                 "Peplink International Ltd.", "DrayTek Corp.", "Zyxel Communications Corporation", "CradlePoint, Inc",
-                "Stormshield", "TELTONIKA NETWORKS UAB", "UAB TELTONIKA NETWORKS"]
+                "Stormshield", "TELTONIKA NETWORKS UAB", "UAB TELTONIKA NETWORKS", "Arista Network, Inc.", "Pepwave Limited",
+                "PePWave Ltd"]
 
 # makers that also ship server or PC cards, or another maker's near-namesake: they stay `linux` on 22
 STAYS_LINUX = ["Cisco Systems, Inc", "Cisco SPVTG", "Cisco-Linksys, LLC", "NETGEAR", "Brocade Communications Systems LLC",
@@ -167,15 +168,23 @@ def test_likely_roles_gear_makers_are_on_the_role_rule():
     spelled = {"Juniper": "Juniper Networks", "Palo Alto": "Palo Alto Networks", "Ruckus": "Ruckus Wireless",
                "Ubiquiti": "Ubiquiti Inc", "Fortinet": "Fortinet, Inc.", "Extreme Networks": "Extreme Networks, Inc."}
     for name in _likely_gear():
-        if name in ("Aruba", "Cisco", "Netgear"):
+        if name in ("Aruba", "Cisco", "Netgear"):      # Cisco, Netgear: they also make servers and NAS boxes (NEXT 315)
             continue
         assert re.search(want, spelled.get(name, name)), name
 
 
-def test_unclassified_offers_the_role_for_an_unknown_device_of_a_listed_maker():
+def _offers(vendor, ports, role):
     from scanengine import unclassified
-    rule = next(r for r in load(CONFIG_RULES).roles if r.role == "network-device")
-    dev = device("192.0.2.49", ports=(), vendor="Cisco Meraki")
-    dev["role"] = "unknown"
-    offer = unclassified._vendor_of_a_role(rule, dev)
-    assert offer is not None and offer["role"] == "network-device" and "Cisco Meraki" in offer["evidence"]
+    dev = device("192.0.2.49", ports=ports, vendor=vendor)
+    dev["role"] = role
+    return [s["role"] for s in unclassified.suggest(dev, load(CONFIG_RULES).roles)]
+
+
+def test_unclassified_offers_network_device_only_where_its_rule_would_apply():
+    """The Unclassified page offers a shipped rule only when pasting it would give the device that role: network-device
+    needs both a listed maker and port 22 (review of ac688e48's suite: a maker-less device with 22 was offered it)."""
+    assert "network-device" not in _offers("", (22,), "")                       # no maker: linux only
+    assert _offers("", (22,), "")[:1] == ["linux"]
+    assert "network-device" not in _offers("Cisco Meraki", (), "unknown")        # no 22: the rule would not apply
+    assert "network-device" not in _offers("Cisco Meraki", (5060,), "unknown")
+    assert "network-device" in _offers("Palo Alto Networks", (22, 445), "windows")   # a site may say otherwise
