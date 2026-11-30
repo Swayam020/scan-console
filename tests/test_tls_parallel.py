@@ -293,9 +293,12 @@ child() {
     --*) ;; *) tgt="$1";; esac; shift; done
   echo "child $tgt" > "$lg"
   case "$tgt" in
-    *:9999) sleep 30 & sp=$!
-            row='{"id":"scanTime","severity":"WARN","finding":"Scan interrupted"}'
-            trap 'kill $sp; printf "[%s]\n" "$row" > "$js"; exit 0' TERM
+    *:9999) row='{"id":"scanTime","severity":"WARN","finding":"Scan interrupted"}'
+            # NEXT 294: the trap is set, then the ready file written, before the hang starts; the parent TERMs only
+            # once it sees the file (a fixed `sleep 1` let a busy suite TERM a child with no trap yet: "mass-mode: unknown")
+            sp=""; trap '[ -n "$sp" ] && kill $sp; printf "[%s]\n" "$row" > "$js"; exit 0' TERM
+            : > "$js.ready"
+            sleep 30 & sp=$!
             wait ;;
     *) sleep 0.3; cp "$FAKE_JSON" "$js" ;;
   esac
@@ -308,7 +311,11 @@ while read -r line; do
   case "$line" in *:9999) slow=$!;; esac
 done < "$file"
 echo "$top" > "$peak"
-if [ -n "$slow" ]; then sleep 1; kill -TERM "$slow"; fi
+if [ -n "$slow" ]; then
+  # the hung child's ready file (its trap is set): up to 60 s, so a busy machine only waits longer, never kills early
+  for _ in $(seq 600); do ls "$(dirname "$file")"/*.ready >/dev/null 2>&1 && break; sleep 0.1; done
+  sleep 1; kill -TERM "$slow"
+fi
 wait
 exit 0
 '''

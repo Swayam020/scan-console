@@ -269,6 +269,12 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             if skip is not None:
                 stage.state, stage.reason = "skipped", skip
                 state.save(ctx.run_dir)
+                if name == "versions" and state.hypervisor is not None:
+                    # final a28277d5 MUST-1: a clear needs versions to back it; with versions left out for time the backstop
+                    # still runs (it reads a skipped versions as unbacked and widens every cleared device back to fragile)
+                    # before smb, web, tls and ssh; the first block reason stands, as after a versions that ran
+                    back = _backstop(state, ctx, stage)
+                    blocked = blocked if blocked is not None else back
                 continue
             if est is None:                 # pen ruling (b): an unknown is no evidence of an overrun; it runs
                 extra["time_budget"] = "not judged"
