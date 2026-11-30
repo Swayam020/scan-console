@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 
 from scanengine import coverage as cov
-from scanengine import cdn, inventory, rulestats, rules, vulns
+from scanengine import cdn, inventory, likely_roles, rulestats, rules, vulns
 from scanengine.diff import diff, failed_version_hosts, previous_run
 from scanengine.oui import FIX
 from scanengine.run import check_schema
@@ -69,12 +69,17 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
     vulns.attach(devices, vulns.load_vulns(run_dir))   # the vulns step's rows, for vuln_* rules
     ruleset = rules.load_layers(config_dir / "rules.yml", site_rules)
     rules.assign_roles(devices, ruleset.roles)
+    # NEXT 270: a label for a device no role rule named (role_likely); `role` is untouched, so nothing below reads it
+    likely, likely_errors = likely_roles.load(config_dir / "likely-roles.yml")
+    likely_roles.assign(devices, likely)
     findings = _with_fleet(rules.evaluate(devices, ruleset.rules), run_dir, devices, scope,
                            coverage or cov.CoverageConfig(), scope_sha256)
     (run_dir / "inventory.json").write_text(json.dumps(devices, indent=1))
     (run_dir / "findings.json").write_text(json.dumps(
         {"findings": findings, "rule_errors": ruleset.errors, "cdn_errors": cdn_table.errors,
-         "warnings": [] if oui_table else [NO_VENDOR_TABLE]}, indent=1))
+         "warnings": [] if oui_table else [NO_VENDOR_TABLE],
+         # NEXT 270: entries config/likely-roles.yml refused, only when there are some (a refused entry guesses nothing)
+         **({"likely_role_errors": likely_errors} if likely_errors else {})}, indent=1))
     # the run's per-rule counts, written beside the findings and the inventory they were counted from
     # (spec §8d :483-485): counts only, so this is the artefact an export can carry out of the folder.
     rulestats.write(run_dir, rulestats.count(

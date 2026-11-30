@@ -137,4 +137,5 @@ def findings_page(request: Request, site: str, run_id: str, severity: str = ""):
         "total": len(cards), "severities": SEVERITIES, "severity": severity,
         "filtered": bool(severity),
         "kpis": kpis["findings_by_severity"], "accepted_count": kpis["accepted"],
-        "rule_errors": rd.rule_errors, "exception_problems": rd.exception_problems})
+        "rule_errors": rd.rule_errors, "exception_problems": rd.exception_problems,
+        "likely_role_errors": rd.likely_role_errors})

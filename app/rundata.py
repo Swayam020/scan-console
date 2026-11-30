@@ -84,6 +84,8 @@ class RunData:
     devices: list[dict] = field(default_factory=list)
     findings: list[dict] = field(default_factory=list)
     rule_errors: list[str] = field(default_factory=list)
+    # NEXT 270 round 6d0ce384 item 3: config/likely-roles.yml entries analyse refused (the console only; the report shows no guess)
+    likely_role_errors: list[str] = field(default_factory=list)
     diff: dict | None = None
     wazuh: dict | None = None
     unreadable: list[str] = field(default_factory=list)
@@ -178,6 +180,7 @@ def load_run(runs_root: Path, site: str, run_id: str,
     block = _read_json(run_dir / FINDINGS_FILE)
     found = block.get("findings") if isinstance(block, dict) else None
     errors = block.get("rule_errors") if isinstance(block, dict) else None
+    likely_errors = block.get("likely_role_errors") if isinstance(block, dict) else None
     diff = _read_json(run_dir / DIFF_FILE)
     wazuh = _read_json(run_dir / WAZUH_FILE)
     read = {INVENTORY_FILE: devices, FINDINGS_FILE: block, DIFF_FILE: diff, WAZUH_FILE: wazuh}
@@ -188,6 +191,7 @@ def load_run(runs_root: Path, site: str, run_id: str,
         devices=devices if isinstance(devices, list) else [],
         findings=found if isinstance(found, list) else [],
         rule_errors=[e for e in errors if isinstance(e, str)] if isinstance(errors, list) else [],
+        likely_role_errors=[e for e in likely_errors if isinstance(e, str)] if isinstance(likely_errors, list) else [],
         diff=diff if isinstance(diff, dict) else None,
         wazuh=wazuh if isinstance(wazuh, dict) else None,
         # a run that named no name target wrote neither key, which is nothing to show, not a run

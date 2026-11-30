@@ -118,6 +118,12 @@ export function createFeed({ snapshot }) {
     const rec = v.record;
     v.name = bestName(rec); v.label = v.name || v.id; v.vendor = rec.vendor || '';
     v.role = rec.role || 'unknown'; v.role_label = ROLE_LABEL[v.role] || v.role;
+    // NEXT 270: a device no rule named may carry the engine's likely role (feedview, analyst view only): its label says "Likely …"
+    // and its reason rides along; v.role stays 'unknown', so every count, group and filter reads what it read before
+    const lk = rec.role_likely;
+    v.role_likely = v.role === 'unknown' && lk && typeof lk === 'object' && typeof lk.label === 'string' && lk.label
+      ? { label: lk.label, why: typeof lk.why === 'string' ? lk.why : '' } : null;
+    if (v.role_likely) v.role_label = `Likely ${v.role_likely.label}`;
     v.asset_class = classOf(rec, v.service);
     v.ports = rec.ports || []; v.open_ports = v.ports.length;
     v.products = [...new Set(v.ports.map(productText).filter(Boolean))];

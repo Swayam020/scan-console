@@ -41,3 +41,14 @@ def role_or_guess(device: dict) -> str:
     if shown != UNKNOWN:
         return shown
     return TTL_GUESS_LABELS.get(device.get("os_family_guess")) or UNKNOWN
+
+
+def likely_role(device: dict) -> dict | None:
+    """NEXT 270 (review dd80035e M1, pen 30 Nov): the console's own reader of the likely role (scanengine/likely_roles.py), for a
+    device no role rule named: {rule, label, why, source} as text, or None (a real role, no guess, or a torn one with no label).
+    The console only: `role_or_guess` above, which the report (served on LAN), the old hosts page and the analyst read, never
+    shows the guess."""
+    likely = device.get("role_likely")
+    if role(device) != UNKNOWN or not isinstance(likely, dict) or not isinstance(likely.get("label"), str) or not likely["label"]:
+        return None
+    return {k: likely[k] if isinstance(likely.get(k), str) else "" for k in ("rule", "label", "why", "source")}
