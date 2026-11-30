@@ -246,7 +246,8 @@ export const view = {
       return `${grp}<tr class="click" data-cve="${esc(x.id)}" tabindex="0" role="button"><td><span class="sr">${esc(LV_WORD[lv])}: </span><b class="vn-t">${esc(model.cvePlainTitle(x.id, [...x.names], x.cvss))}</b><div class="vn-meta"><span class="mono">${esc(x.id)}</span>${short ? `<span>${esc(short)}</span>` : ''}${x.kev ? kevTag() : ''}</div></td><td class="num">${x.devs.size}</td><td class="num hide-sm">${x.n}</td><td class="num hide-sm mono">${Number(x.cvss).toFixed(1)}</td><td class="hide-sm">${x.sure ? `<span class="conf yes">${x.sure} confirmed</span>` : '<span class="conf">Not confirmed</span>'}</td></tr>`; }).join('');
     if (!d.cves.length && !matchingRan(feed.state) && matchingDone(feed.state) && (feed.state.findings || []).length) return view.findingRows(k);   // 3B
     return body + view.possibleRows(possibleList(d, f), k)
-      || `<tr><td colspan="5" class="steel">${d.cves.length ? 'No vulnerability matches. Clear the filters or the search.' : !matchingRan(feed.state) && matchingDone(feed.state) ? `${model.capFirst(model.uncheckedWhy(feed.state))}: see the panel beside the list.` : 'No known vulnerabilities yet. They appear when the scan matches versions against the knowledge base.'}</td></tr>`;
+      || `<tr><td colspan="5" class="steel">${d.cves.length ? 'No vulnerability matches. Clear the filters or the search.' : !matchingRan(feed.state) && matchingDone(feed.state) ? `${model.capFirst(model.uncheckedWhy(feed.state))}: see the panel beside the list.` : !feed.state.phase?.live && !k.wd?.() && model.noneChecked(feed.state) ? `Not checked for known vulnerabilities: no device was fully checked (${esc(model.noneCheckedWhy(feed.state))}).`   // review a7f80fd8 MUST-2
+        : 'No known vulnerabilities yet. They appear when the scan matches versions against the knowledge base.'}</td></tr>`;
   },
 
   sub(list, d, { feed, model, ui, wd }) {

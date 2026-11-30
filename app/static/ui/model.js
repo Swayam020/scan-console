@@ -141,7 +141,7 @@ export const deviceChecked = (v, state) => { const st = deviceStatus(v, state); 
  *  read, a profile with no version check, the version check cut short by a Stop, or a mix). Its match figures are then no result.
  *  Read today by Live's stub and totals panel, Home's lede, The numbers and network card, History, the Vulns line and Reports:
  *  "—" and the reason (noneCheckedWhy), never a 0, never "every device was left alone" when none was. Not yet: the Monitoring
- *  baseline, the Findings tab count, sparklines (NEXT). A page adds its own hold (a Stop out, the slot not read yet). Some devices
+ *  baseline, the Findings tab count, sparklines, the Vulns summary (tiers, levels), Reports under a hold (NEXT). A page adds its own hold (a Stop out, the slot not read yet). Some devices
  *  checked: not this case ("0 on the devices checked" is true). */
 export const noneChecked = (state) => !state.phase?.live && state.devices instanceof Map && state.devices.size > 0
   && ![...state.devices.values()].some((v) => deviceChecked(v, state));

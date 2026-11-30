@@ -212,6 +212,12 @@ def test_live_stub_under_a_hold_says_only_not_checked(kind):
 
 
 @needs_node
+def test_live_stub_under_a_hold_keeps_a_checked_runs_words():
+    """review a7f80fd8 SHOULD-1: a held run that did check a device keeps its words as before this branch."""
+    assert _stub("one", hold="true") == "No known vulnerabilities matched on the 1 device checked."
+
+
+@needs_node
 def test_live_totals_panel_under_a_hold_has_no_none_checked_words():
     frame = (UI / "frame.js").read_text()
     out = _js(f"""
@@ -226,6 +232,8 @@ console.log(JSON.stringify({{ h }}));
     # the hold keeps the panel as it was before this change (its own hold words are pinned in test_held_words_pages_static.py);
     # what this change adds, the none-checked reason, never shows under a hold
     assert STOP_WHY not in out and "no device was fully checked" not in out
+    # review a7f80fd8 MUST-1: no 0 under a hold either: the match figures are the hold's dash
+    assert '<span class="n">0</span>' not in out and out.count('title="Not checked yet">—') == 3 and "not checked yet" in out, out
 
 
 @needs_node
@@ -306,6 +314,7 @@ def test_reports_none_checked_shows_the_reason_never_0(tmp_path, monkeypatch):
     out = _reports(tmp_path, monkeypatch, True)
     assert f"Not checked: no device was fully checked ({STOP_WHY}). That is not the same as nothing found." in out["all"], out
     assert "Nothing to confirm: no device was fully checked." in out["all"], out
+    assert "did not check known vulnerabilities" in out["all"] and "No matches to confirm" not in out["all"], out   # NIT-1: the head (a done run)
     assert out["cur"] == ["6", "—"], out      # devices stay a number; the matches cell is "—"
 
 
@@ -313,3 +322,22 @@ def test_reports_none_checked_shows_the_reason_never_0(tmp_path, monkeypatch):
 def test_reports_with_a_checked_device_keeps_its_figures(tmp_path, monkeypatch):
     out = _reports(tmp_path, monkeypatch, False)
     assert "no device was fully checked" not in out["all"] and out["cur"] == ["6", "3"], out
+
+
+@needs_node
+@pytest.mark.parametrize("kind, held", [("stop", False), ("one", False), ("stop", True)])
+def test_vulns_empty_table_row_says_not_checked(kind, held):
+    """review a7f80fd8 MUST-2: an ended none-checked run's empty table is never "No known vulnerabilities yet"."""
+    row = _js(f"""
+const M = await import({json.dumps(MODEL)});
+const {{ view }} = await import({json.dumps((UI / "pages/vulns.js").as_uri())});
+{TO_STATE}
+const feed = {{ state: toState({json.dumps(shape(kind))}) }};
+view.possibleRows = () => '';
+const h = view.rows([], {{ rows: [], possible: [], cves: [] }}, {{ feed, model: M, f: {{ lvl: 'all' }}, ui: {{ fmt: String, esc: (x) => String(x ?? ''), sevMark: () => '', kevTag: () => '' }}, wd: () => ({json.dumps(held)} ? {{ how: '' }} : null) }});
+console.log(JSON.stringify({{ row: h.replace(/<[^>]+>/g, '') }}));
+""")["row"]
+    if kind == "stop" and not held:
+        assert row == f"Not checked for known vulnerabilities: no device was fully checked ({STOP_WHY}).", row
+    else:
+        assert "no device was fully checked" not in row, row

@@ -118,7 +118,7 @@ function totalsHTML(s) {
   // F3 (pen 30 Nov, N3 ruling a): a Stop out, not confirmed, or the slot not read yet is no end either: "not checked yet"
   // pen 30 Nov (ui-2's 0-row walk, item 5): an ended run with not one device checked has no match figures: "—" and the reason, never 0
   const hold = s.phase.live || heldNow(), none = !hold && model.noneChecked(s);
-  const checked = model.matchingRan(s) && t.matches != null && !none;
+  const checked = model.matchingRan(s) && t.matches != null && !model.noneChecked(s);   // review a7f80fd8 MUST-1: a hold too gets '—', never 0 (its words stay 'not checked yet')
   const NOT = hold ? 'not checked yet' : none ? `not checked: ${esc(model.noneCheckedWhy(s))}` : 'not checked in this scan';
   const NC = `<span class="n nc-dash" title="${hold ? 'Not checked yet' : none ? `Not checked: ${esc(model.noneCheckedWhy(s))}` : 'Not checked in this scan'}">—</span>`;
   const num = (n) => (n == null || !checked ? NC : `<span class="n">${fmt(n)}</span>`);
