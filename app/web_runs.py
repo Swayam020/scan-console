@@ -265,6 +265,7 @@ def _rows(c: Console, site: str | None) -> list[dict]:
         for name in ([site] if site else c.site_names()):
             for run in c.runs(name):
                 row = asdict(run)
+                row["hypervisor_signatures"] = run.signatures()     # fail-closed, as the manager's rows (hv5e SHOULD-1)
                 row["site"], row["run_id"] = name, run.id
                 rows.append(row)
             for run_id in unreadable_runs(c.runs_root, name):

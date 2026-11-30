@@ -153,7 +153,8 @@ class RunState:
     # run.json, a ports stage that did not finish, a classification that failed) or a record that does not read
     # (hypervisor_signatures_record): the report then says the short sentence. NEXT 283: the field holds what run.json
     # holds, a malformed value included, so a resumed hand-off (which writes only over None) never rewrites it from the
-    # rules at the resume; every reader asks `signatures()`, the fail-closed reading
+    # rules at the resume. Every reader asks `signatures()`, the fail-closed reading (no report reads it yet): the app's rows
+    # which replace the asdict copy with it (manager.status/history, web_runs._rows; hv5e-r4 review SHOULD-1)
     hypervisor_signatures: dict | None = None
 
     def signatures(self) -> dict | None:
