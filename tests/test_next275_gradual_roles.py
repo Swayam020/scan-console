@@ -500,7 +500,9 @@ def test_red21_a_judged_pipeline_run_keeps_its_maker_labels(tmp_path, monkeypatc
     assert likely_roles.fragile_judged(json.loads((run / "run.json").read_text())) is True
     inv = _record(run)
     assert inv[NIC]["role_likely"]["rule"] == "pc-nic"                                 # judged, not fragile: the maker label
-    assert inv[JUNIPER]["fragile"] is True and "role_likely" not in inv[JUNIPER]        # judged auto-fragile (network-maker): none
+    # NEXT 300 (pen 30 Nov): judged auto-fragile by network-maker, the network-gear rule's fragile_ok: named, still fragile
+    assert inv[JUNIPER]["fragile"] is True and inv[JUNIPER]["role_likely"]["rule"] == "network-gear"
+    assert inv[JUNIPER]["role"] == "unknown"
     assert inv[PRINTER]["fragile"] is True and inv[PRINTER]["role"] == "printer"
 
 
