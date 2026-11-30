@@ -65,8 +65,8 @@ class VulnFinding:
     device: str
     port: int | None
     cve: str
-    source: str                  # 'nvd' | 'oval'
-    confidence: Confidence       # 'banner' | 'distro' | 'authenticated'
+    source: str                  # 'nvd' | 'oval' | 'vmsa'
+    confidence: Confidence       # 'banner' | 'distro' | 'authenticated' | 'product-build' (vmsa)
     cvss: float | None
     kev: bool
     epss: float | None
@@ -76,6 +76,7 @@ class VulnFinding:
     nuclei_hint: bool = False
     cvss_version: str | None = None   # '4.0' | '3.1' | '3.0' | '2.0'
     warning: str | None = None        # rules 9/10 on a KEV row: why it stays counted
+    note: str | None = None           # source 'vmsa' (vmsa.py): the advisory and the build it was matched on
 
     def to_json(self) -> dict:
         out = {"device": self.device, "port": self.port, "cve": self.cve,
@@ -84,6 +85,8 @@ class VulnFinding:
                "nuclei_hint": self.nuclei_hint, "cvss_version": self.cvss_version}
         if self.warning:
             out["warning"] = self.warning
+        if self.note:
+            out["note"] = self.note
         return out
 
 

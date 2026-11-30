@@ -82,7 +82,7 @@ import sys
 import tempfile
 import threading
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -95,9 +95,10 @@ from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling
                                   naabu_rate, nmap_limits, nmap_lone_rate, nmap_max_rate,
                                   nuclei_rl, slots_of, tls_parallel_of)
 from scanengine.scope import Net, Scope, ip_key, parse_ipv4
-from scanengine import outside_fetch
+from scanengine import autofragile, hvread, hvwire, oui, outside_fetch, rules
 from scanengine.run import private_mkdir
 from scanengine.tools import scrubbed_environ
+from scanengine.stages import confirmed_only
 
 WINDOW_ENDED = "authorised window ended"   # engagement end or the free run's 8 h (D-24a)
 SIEM_SSH = "siem-ssh"            # the SIEM ssh call's name on its audit line (it is no scan tool)
@@ -112,6 +113,11 @@ AUTO_FRAGILE_REFUSAL = ("fragile (scope.fragile, or auto-fragile: judged by this
                         "only discovery and port listing may touch ")
 AUTO_MARK = " (auto-fragile)"
 WIDEN = "widen_scope"            # the scope swap's name on its audit line (it is no tool)
+HVREAD = "hvread"                # the hypervisor read's name on its audit lines (HYPERVISOR-CHECK-30N)
+HANDOFF = "handoff"              # the hand-off flag's name on its audit line
+HV_MAX_READS = 4                 # hypervisor reads at once, on distinct devices (plan v4 §2)
+HANDOFF_REFUSAL = ("the auto-fragile hand-off is in progress: no tool may reach a host until the auto-fragile set is "
+                   "in place (only the one hypervisor read may)")
 
 
 def widen_refusal(old: Scope, new) -> str | None:
@@ -170,7 +176,7 @@ class Guard:
     def __init__(self, ctx: Ctx, audit_path: Path, tool_paths: dict[str, str],
                  grammars: dict[str, Grammar] | None = None, audit_extra: dict | None = None,
                  intensity: Intensity | None = None, not_after: datetime | None = None,
-                 siem_host: str | None = None):
+                 siem_host: str | None = None, hv_sources: "HvSources | None" = None):
         self.ctx = ctx
         self.audit_path = audit_path
         self.tool_paths = tool_paths
@@ -192,6 +198,14 @@ class Guard:
         # audit I/O is serialised by _audit_lock (then auditlog's own lock) and never runs under
         # _lock or the budget's lock
         self._audit_lock = threading.Lock()
+        # HYPERVISOR-CHECK-30N: the hand-off flag, the guard's own plan of reads, the reads tried, the open read sockets
+        self.hv_sources = hv_sources            # where hv_plan loads the ruleset and vendor table (None: no plan, no read)
+        self._handoff = False
+        self._hv_plan: dict | None = None
+        self._hv_planned = False
+        self._hv_tried: set[tuple[str, str]] = set()
+        self._hv_socks: set = set()
+        self._hv_busy: set = set()             # the devices (their address tuples) with a read in flight
 
     def vet(self, tool: str, args: list[str]) -> list[str]:
         try:
@@ -206,6 +220,10 @@ class Guard:
                   ) -> tuple[list[str], list[str], tuple[str, ...]]:
         """The call vetted, its limits injected (`exclusive`: as a call holding every slot of its
         family), nothing audited: (final args, targets, names). Raises Refused."""
+        # HYPERVISOR-CHECK-30N: vet, call and the re-vet after a slot all pass here. Read without _lock: one bool read is
+        # atomic under the GIL (a free-threaded build would take the lock here; review de5fe250 N5)
+        if self._handoff:
+            raise Refused(HANDOFF_REFUSAL)
         grammar = self.grammars.get(tool)
         if grammar is None:
             raise Refused(f"tool {tool!r} is not on the allow-list")
@@ -264,13 +282,173 @@ class Guard:
         either the old Ctx or the new one, never half of each."""
         with self._lock:
             problem = widen_refusal(self.ctx.scope, scope)
+            if problem is None and self._hv_busy:      # review de5fe250 S3: never while a hypervisor read runs
+                problem = "scope change refused: a hypervisor read is in flight"
             if problem is None:
                 self.ctx = replace(self.ctx, scope=scope)
+                self._handoff = False           # the set is in place: the hand-off is over (a refusal keeps the flag)
+                self._hv_plan = None            # and its plan with it
         if problem is not None:
             self._audit({"result": "REFUSED", "tool": WIDEN, "args": [], "reason": problem})
             raise Refused(problem)
         self._audit({"result": "WIDENED", "tool": WIDEN, "args": [],
                      "auto_fragile": sorted(scope.auto_fragile, key=ip_key)})
+
+    # --- HYPERVISOR-CHECK-30N: the one hypervisor read (plan v4 §2, §10) -------------------------------------------------
+    def hold_handoff(self) -> None:
+        """From the end of `ports` until the single successful `widen_scope`, refuse every tool call (`_vet_args`,
+        `vet_siem`): while the guard's scope does not yet hold the auto set, only `hvread` may reach a host."""
+        with self._lock:
+            self._handoff = True
+        self._audit({"result": "HELD", "tool": HANDOFF, "args": []})
+
+    @property
+    def hv_on(self) -> bool:
+        """Review 7d987276 M1: whether the hand-off reads at all. cli gives the guard its sources only on a site whose
+        site.yml says `hypervisor_read: true`; the pipeline reads a guard without this attribute as off."""
+        return self.hv_sources is not None
+
+    def hv_plan(self, exclude=frozenset()) -> list["HvDevice"]:
+        """The candidates, judged by the guard itself from the run folder (autofragile.judged_devices over hosts.json and
+        ports.json, the same judgement classify flattens) with the ruleset and vendor table it loads itself from
+        `hv_sources` (step 2 S2, the pen's pick: never a caller's objects, which could lack a signature): a device whose every recorded signature is a built-in hypervisor
+        one, every address a canonical IPv4 literal this scope allows, none fragile (the site's list or an auto entry
+        already in place), none in `exclude` (the caller may only narrow). Its reads: every (address, port, kind) with the
+        kind's port confirmed open (confirmed_only, R29). Once per guard, only while the flag is held; any failure is
+        Refused (audited), so no read can run: every candidate stays fragile."""
+        try:
+            with self._lock:
+                if not self._handoff:
+                    raise Refused("a hypervisor plan is made only during the auto-fragile hand-off")
+                if self._hv_planned:
+                    raise Refused("a hypervisor plan is made once per run")
+                self._hv_planned = True
+                scope = self.ctx.scope
+            src = self.hv_sources
+            if src is None:
+                raise Refused("no hypervisor plan: the guard was given no ruleset or vendor table")
+            try:
+                ruleset = rules.load_layers(Path(src.rules), None if src.site_rules is None else Path(src.site_rules))
+                oui_table = oui.load_oui(Path(src.oui))
+                builtin = {s.id for s in ruleset.fragile if s.builtin}
+            except Exception as exc:                          # review de5fe250 N2: audited like every refusal
+                raise Refused(f"no hypervisor plan: ruleset or vendor table unreadable ({type(exc).__name__})") from None
+            missing = sorted(set(hvread.HYPERVISOR_SIGNATURES) - builtin)
+            if missing:
+                raise Refused(f"no hypervisor plan: built-in signature(s) {', '.join(missing)} not loaded")
+            try:
+                devices = autofragile.judged_devices(self.ctx.run_dir, oui_table, scope, ruleset)
+                table = confirmed_only(json.loads((self.ctx.run_dir / "ports.json").read_text()))
+                if not isinstance(table, dict):
+                    raise ValueError("ports.json is not a mapping")
+            except Exception as exc:
+                raise Refused(f"no hypervisor plan: classification failed ({type(exc).__name__}: {exc})") from None
+            plan: dict = {}
+            out = []
+            for ips, entry in devices:
+                sigs = autofragile.recorded_signatures(entry)
+                if not sigs or any(s not in hvread.HYPERVISOR_SIGNATURES or s not in builtin for s in sigs):
+                    continue
+                if hvread.slp_only(sigs):          # round 4 A2: SLP alone also fits printers: never read
+                    continue
+                if any(parse_ipv4(ip) is None or str(parse_ipv4(ip)) != ip or not scope.allows(ip)
+                       or scope.is_fragile(ip) or ip in exclude for ip in ips):
+                    continue
+                kinds = sorted(hvread.read_kinds(sigs))     # round 5 S1: SLP alone never brings the /sdk POST
+                reads = tuple((ip, hvread.KIND_PORT[k], k) for k in kinds for ip in sorted(ips, key=ip_key)
+                              if any(isinstance(p, dict) and p.get("port") == hvread.KIND_PORT[k]
+                                     and p.get("proto", "tcp") == "tcp" for p in (table.get(ip) or [])))
+                device = HvDevice(ips=tuple(sorted(ips, key=ip_key)), signatures=sigs, reads=reads)
+                for read in reads:
+                    plan[read] = device
+                out.append(device)
+            with self._lock:
+                self._hv_plan = plan
+        except Refused as exc:
+            self._audit({"result": "REFUSED", "tool": HVREAD, "args": ["plan"], "reason": str(exc)})
+            raise
+        self._audit({"result": "PLANNED", "tool": HVREAD, "args": ["plan"],
+                     "devices": [{"ips": list(d.ips), "signatures": list(d.signatures),
+                                  "reads": [list(r) for r in d.reads]} for d in out]})
+        return out
+
+    def hvread(self, ip: str, port: int, kind: str) -> tuple:
+        """One planned read: (hvread.Answer, hvread.Verdict). Refused (audited) unless the run is not stopped, the
+        window is open, the flag is held, the plan holds exactly (ip, port, kind), this (address, kind) was never tried,
+        and every address of its device is still allowed and not fragile. Then the ALLOWED line (with the request's
+        sha256), exactly `hvread.request_bytes` sent once by hvwire (its wall capped by the window), the RESULT line with
+        the verdict. Stopped / WindowEnded raise after the RESULT line when either came during the read."""
+        args = [str(ip), str(port), str(kind)]
+        left = self._still_running(HVREAD, args)
+        try:
+            with self._lock:
+                if self.stopped:                    # review de5fe250 M1: a Stop since _still_running
+                    raise _HvStopped("run was stopped")
+                if not self._handoff:
+                    raise Refused("a hypervisor read runs only during the auto-fragile hand-off")
+                if self._hv_plan is None:
+                    raise Refused("no hypervisor plan: a read needs the guard's plan first")
+                device = self._hv_plan.get((ip, port, kind))
+                if device is None:
+                    raise Refused(f"not a planned read: {ip} {port} {kind}")
+                if (ip, kind) in self._hv_tried:
+                    raise Refused(f"one try only: {ip} was already read for {kind}")
+                scope = self.ctx.scope
+                if any(not scope.allows(x) or scope.is_fragile(x) for x in device.ips):
+                    raise Refused(f"{ip}: its device is no longer allowed or is fragile")
+                # review de5fe250 S4: a refusal here is not a try, so the caller may read it later
+                if device.ips in self._hv_busy:
+                    raise Refused(f"{ip}: a read of its device is in flight")
+                if len(self._hv_busy) >= HV_MAX_READS:
+                    raise Refused(f"{ip}: {HV_MAX_READS} hypervisor reads at once already")
+                request = hvread.request_bytes(kind, ip, port)
+                self._hv_tried.add((ip, kind))
+                self._hv_busy.add(device.ips)
+        except (Refused, ValueError) as exc:
+            self._audit({"result": "REFUSED", "tool": HVREAD, "args": args, "reason": str(exc)})
+            if isinstance(exc, _HvStopped):         # review 9db41eb5 NIT-1: a sentinel, not the text
+                raise Stopped("run was stopped") from None
+            raise Refused(str(exc)) from None
+        try:
+            return self._hv_exchange(ip, port, kind, args, request, left, device)
+        finally:
+            with self._lock:
+                self._hv_busy.discard(device.ips)
+
+    def _hv_exchange(self, ip: str, port: int, kind: str, args: list, request: bytes, left, device) -> tuple:
+        self._audit({"result": "ALLOWED", "tool": HVREAD, "args": args, "ip": ip, "port": port, "kind": kind,
+                     "request_sha256": hashlib.sha256(request).hexdigest()})
+        wall = hvwire.WALL_S if left is None else max(0.0, min(hvwire.WALL_S, left))
+        answer = hvwire.exchange(ip, port, request, wall_s=wall, register=self._hv_register,
+                                 unregister=self._hv_unregister)
+        with self._lock:
+            stopped = self.stopped
+        ended = not stopped and (self.window_left() is not None and self.window_left() <= 0)
+        if stopped or ended:
+            answer = replace(answer, error="stopped")
+        verdict = hvread.judge(kind, answer, device.signatures)
+        self._audit({"result": "RESULT", "tool": HVREAD, "args": args, "ip": ip, "port": port, "kind": kind,
+                     "error": answer.error, "status": answer.status, "bytes_read": answer.bytes_read,
+                     "writes": answer.writes, "seconds": answer.seconds, "verdict": verdict.verdict,
+                     "why": verdict.why, "evidence": verdict.evidence, "product": verdict.product})
+        if stopped:
+            raise Stopped("run was stopped")
+        if ended:
+            raise WindowEnded(WINDOW_ENDED)
+        return answer, verdict
+
+    def _hv_register(self, sock) -> bool:
+        """Track a read's socket so Stop can shut it; False once the run is stopped (hvwire then sends nothing more)."""
+        with self._lock:
+            self._hv_socks.add(sock)
+            stopped = self.stopped
+        if stopped:
+            _shut(sock)
+        return not stopped
+
+    def _hv_unregister(self, sock) -> None:
+        with self._lock:
+            self._hv_socks.discard(sock)
 
     def _audit_allowed(self, tool: str, final: list[str], targets: list[str],
                        names: tuple[str, ...], slot: Slot | None = None,
@@ -305,6 +483,8 @@ class Guard:
                          "reason": WINDOW_ENDED})
             raise WindowEnded(WINDOW_ENDED)
         try:
+            if self._handoff:
+                raise Refused(HANDOFF_REFUSAL)
             final, targets = vet_siem_ssh(list(args), self.siem_host)
         except Refused as exc:
             self._audit({"result": "REFUSED", "tool": SIEM_SSH, "args": list(args),
@@ -643,7 +823,10 @@ class Guard:
         with self._lock:
             self.stopped = True
             procs = list(self._procs)
+            socks = list(self._hv_socks)
         self.budget.cancel_all()                     # no queued call starts after this
+        for sock in socks:                           # a hypervisor read in flight ends now
+            _shut(sock)
         for proc in procs:
             _kill_group(proc)
 
@@ -654,6 +837,34 @@ class Guard:
             append(self.audit_path, {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                                      "run": self.ctx.run_dir.name,
                                      **self.audit_extra, **record})
+
+
+@dataclass(frozen=True)
+class HvSources:
+    """What `Guard.hv_plan` loads, exactly as the pipeline's hand-off does: the product rules.yml, the site's rules.yml on
+    top (or None), and the IEEE vendor table's file (scanengine.oui.DEFAULT_OUI for a scan)."""
+    rules: Path
+    site_rules: Path | None
+    oui: Path
+
+
+class _HvStopped(Refused):
+    """A Stop seen inside hvread's locked vet: audited as a refusal, raised as Stopped."""
+
+
+@dataclass(frozen=True)
+class HvDevice:
+    """One hypervisor candidate in the guard's plan: its addresses, its recorded signatures, its planned reads."""
+    ips: tuple
+    signatures: tuple
+    reads: tuple
+
+
+def _shut(sock) -> None:
+    try:
+        sock.shutdown(2)                             # socket.SHUT_RDWR; the guard imports no socket module
+    except Exception:
+        pass
 
 
 def _atomic_write(path: Path, data: bytes) -> None:

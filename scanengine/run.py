@@ -40,8 +40,9 @@ COMPLETE = ("done", "partial", "imported")
 # report's): an address list (Z3's ports fallback; its _count is shown instead), the estimate's basis
 # and its fallback reason (Z4). One tuple, so the two readers cannot drift (Z0 final review S1).
 COUNTS_NOT_SHOWN = ("estimate_basis", "auto_fragile_fallback", "estimate_extra_error",
-                     "gave_up_hosts")   # GIVEUP-1: the per-service give-up rows; the stage shows the number
-RUN_SCHEMA = "1.5"   # 1.1: `intensity`; 1.2: `auto_fragile`; 1.3: `authorisation`; 1.4: `scan_link`, give-up counts (GIVEUP-1); 1.5: `free_run_hours`
+                     "gave_up_hosts",   # GIVEUP-1: the per-service give-up rows; the stage shows the number
+                     "vmsa_refused")    # HYPERVISOR-CHECK-30N: our own data file's check, never a client count
+RUN_SCHEMA = "1.6"   # 1.1: `intensity`; 1.2: `auto_fragile`; 1.3: `authorisation`; 1.4: `scan_link`, give-up counts (GIVEUP-1); 1.5: `free_run_hours`; 1.6: `hypervisor`
 SCHEMA_RE = re.compile(r"([0-9]+)\.([0-9]+)")   # fullmatch only; ASCII digits
 
 
@@ -141,6 +142,11 @@ class RunState:
     # import, a run.json older than 1.5 and one rebuilt from an older run.json (the page then says the limit at the time was
     # not recorded)
     free_run_hours: int | None = None
+    # HYPERVISOR-CHECK-30N (schema 1.6): the one hypervisor read of each candidate, {ip: {"verdict", "kinds", "why"[,
+    # "product"]}}: every candidate is written "reading" before the first read, the verdicts (confirmed | cleared | kept)
+    # before the widen. None = no read was planned. Any value at all means "read once already": the hand-off never reads
+    # again (one try), and a value it cannot read clears nothing (scanengine.pipeline).
+    hypervisor: dict | None = None
 
     def save(self, run_dir: Path) -> None:
         tmp = run_dir / "run.json.tmp"
@@ -155,9 +161,43 @@ class RunState:
         if isinstance(raw, dict):            # not an object: the TypeError below, as before
             check_schema(raw, path)          # before any key is read: a newer major may reshape them
         raw["stages"] = {name: StageState(**s) for name, s in raw["stages"].items()}
+        if raw.get("hypervisor") is not None:
+            raw["hypervisor"] = hypervisor_record(raw["hypervisor"])
         known = {f.name for f in dataclass_fields(cls)}   # a newer minor's key is ignored, as is
         # schema_version itself: the object is always this engine's shape, and `save` writes RUN_SCHEMA
         return cls(**{k: v for k, v in raw.items() if k in known})
+
+
+HV_VERDICTS = ("reading", "confirmed", "cleared", "kept")
+
+
+def hypervisor_record(value) -> dict:
+    """HYPERVISOR-CHECK-30N (plan v4 §10 §4; review a3934e5d N3): run.json `hypervisor` read fail-closed, for the engine
+    and for every reader (cli, console, report). A value that is not a mapping is an empty record: still "read once
+    already" (not None), clearing nothing. A key that is not an IPv4 address string is dropped. An entry that is not a
+    mapping, has an unknown verdict, or says "cleared" without a well-formed `device` list holding its own address
+    (strings only) and, when present, a `kinds` list, becomes kept ("unreadable-record"). Other entries are returned as written."""
+    import ipaddress                 # here, not at the top: the header's lines keep their numbers (see line 11)
+    if not isinstance(value, dict):
+        return {}
+    out = {}
+    for ip, entry in value.items():
+        try:
+            if not isinstance(ip, str) or str(ipaddress.IPv4Address(ip)) != ip:
+                continue
+        except ValueError:
+            continue
+        ok = isinstance(entry, dict) and entry.get("verdict") in HV_VERDICTS
+        if ok and entry["verdict"] == "cleared":
+            device, kinds = entry.get("device"), entry.get("kinds", [])
+            ok = (isinstance(device, list) and ip in device and all(isinstance(x, str) for x in device)
+                  and isinstance(kinds, list))
+        if ok:
+            out[ip] = entry
+        else:
+            kept = dict(entry) if isinstance(entry, dict) else {}
+            out[ip] = {**kept, "verdict": "kept", "why": "unreadable-record"}
+    return out
 
 
 def now_iso() -> str:

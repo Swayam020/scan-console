@@ -69,7 +69,7 @@ def _read(run_dir: Path, name: str, kind: type):
 def classify(run_dir: Path, oui_table: dict | None, scope: Scope,
              ruleset: RuleSet, *, extra_only) -> dict[str, dict]:
     """Every address of every device a signature matches, with the first matching signature (the
-    ruleset's order: built-in, then site) and the facts that fired. Devices come from
+    ruleset's order: built-in, then site) and the facts that fired, plus every matching id (`signatures`). Devices come from
     inventory.build over hosts.json and ports.json, so addresses that share a MAC are one device and
     go together. A device's TTL family is any of its addresses' families.
 
@@ -81,6 +81,20 @@ def classify(run_dir: Path, oui_table: dict | None, scope: Scope,
     those ports: fragile when either matches. Dropping ports can only add marks (fails closed); the
     signature order still decides which one is named. The cost: a site extra that is already a
     top-1000 port is stripped too and can over-mark a maker's device (accepted, fails closed)."""
+    out: dict[str, dict] = {}
+    for ips, entry in judged_devices(run_dir, oui_table, scope, ruleset, extra_only=extra_only):
+        if entry is not None:
+            for ip in ips:
+                out[ip] = {**entry, "signatures": list(entry["signatures"])}
+    return out
+
+
+def judged_devices(run_dir: Path, oui_table: dict | None, scope: Scope,
+                   ruleset: RuleSet, *, extra_only) -> list[tuple[tuple[str, ...], dict | None]]:
+    """Every device inventory.build makes of the run, as (its addresses, its classify entry or None): what classify
+    flattens per address, and what the guard's hypervisor plan reads (HYPERVISOR-CHECK-30N), so the two never disagree.
+    `extra_only` is classify's (FIX 1), required here too, so the guard's plan judges on the same two views. Raises
+    AutoFragileError exactly as classify does."""
     _check_ruleset(ruleset)
     strip = {int(p) for p in (extra_only or ())}
     run_dir = Path(run_dir)
@@ -101,7 +115,7 @@ def classify(run_dir: Path, oui_table: dict | None, scope: Scope,
         devices = inventory.build(run_dir, oui_table or {}, scope)
     except Exception as exc:                  # whatever the build trips on, nothing is judged
         raise AutoFragileError(f"devices could not be built: {exc!r}") from exc
-    out: dict[str, dict] = {}
+    out: list[tuple[tuple[str, ...], dict | None]] = []
     for device in devices:
         judged = {**device, "ttl_families": sorted({families.get(ip) for ip in device["ips"]}
                                                    - {None})}
@@ -110,17 +124,36 @@ def classify(run_dir: Path, oui_table: dict | None, scope: Scope,
         bare = ({**judged, "ports": [p for p in judged["ports"]
                                      if not (p.get("proto") != "udp" and p.get("port") in strip)]}
                 if dropped else None)
-        for sig in ruleset.fragile:
-            why = fragile_hit(judged, sig.when)
+
+        def hit(when):
+            """FIX 1's two views: the device as listed, then without the extra-call ports."""
+            why = fragile_hit(judged, when)
             if why is None and bare is not None:
-                why = fragile_hit(bare, sig.when)
+                why = fragile_hit(bare, when)
                 if why is not None:
                     why += f" (judged without the extra-call ports {', '.join(map(str, dropped))})"
-            if why is not None:
-                for ip in device["ips"]:
-                    out[ip] = {"signature": sig.id, "why": why}
-                break
+            return why
+        # HYPERVISOR-CHECK-30N step 1: every signature is tested and every match recorded (`signatures`, ruleset order);
+        # `signature` and `why` stay the first match's for every existing reader (FIX 1: the order still names it)
+        hits = [(sig.id, why) for sig in ruleset.fragile if (why := hit(sig.when)) is not None]
+        entry = ({"signature": hits[0][0], "why": hits[0][1], "signatures": list(dict.fromkeys(i for i, _ in hits))}
+                 if hits else None)
+        out.append((tuple(device["ips"]), entry))
     return out
+
+
+def recorded_signatures(entry) -> tuple[str, ...] | None:
+    """A recorded auto-fragile entry's `signatures`, read strictly (HYPERVISOR-CHECK-30N): a non-empty list of distinct
+    non-blank strings whose first is the entry's `signature`, as classify writes it; None for anything else (no list: an
+    older run, a ports-stage fallback, a failed classification). None never makes a device a candidate for the hypervisor
+    read (fail closed); fragility itself never depends on it."""
+    if not isinstance(entry, dict):
+        return None
+    sigs = entry.get("signatures")
+    if (not isinstance(sigs, list) or not sigs or not all(isinstance(x, str) and x.strip() for x in sigs)
+            or len(set(sigs)) != len(sigs) or sigs[0] != entry.get("signature")):
+        return None
+    return tuple(sigs)
 
 
 def signature_ports(ruleset: RuleSet) -> list[int]:

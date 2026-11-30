@@ -18,7 +18,8 @@ from scanengine.vulnkb.model import BANNER_ONLY, POSSIBLE_STATUSES
 
 CONDITIONS = {"ports_all", "ports_any", "name_regex", "vendor_regex", "product_regex",
               "role_in", "wazuh", "wazuh_status", "smb_signing", "smbv1", "smb_dc", "tls_ids_any",
-              "tls_severity_at_least", "ssh_fail", "vuln_kev", "vuln_epss_min", "vuln_confidence_in"}
+              "tls_severity_at_least", "ssh_fail", "vuln_kev", "vuln_epss_min", "vuln_confidence_in",
+              "hypervisor_esxi"}
 # The vulns step's rows (device["vulns"], scanengine/vulns.py): every vuln_* condition in a rule
 # must hold on ONE row. A device the step never looked up has no "vulns" key and matches none.
 VULN_KEYS = ("vuln_kev", "vuln_epss_min", "vuln_confidence_in")
@@ -133,6 +134,8 @@ def _check_when(when) -> str | None:
         return f"tls_severity_at_least must be one of {', '.join(TLS_SEVERITIES)}"
     if "ssh_fail" in when and when["ssh_fail"] != "any":
         return "ssh_fail must be any"
+    if "hypervisor_esxi" in when and type(when["hypervisor_esxi"]) is not bool:
+        return "hypervisor_esxi must be true or false"
     if "vuln_kev" in when and type(when["vuln_kev"]) is not bool:
         return "vuln_kev must be true or false"
     if "vuln_epss_min" in when:
@@ -370,10 +373,26 @@ def matches(device: dict, when: dict, critical: bool = False) -> bool:
                 and TLS_SEVERITIES.index(i["severity"].lower()) >= TLS_SEVERITIES.index(want)
                 for i in device.get("tls_issues") or []),
             "ssh_fail": lambda: any(a.get("fail") for a in device.get("ssh") or []),
+            # HYPERVISOR-CHECK-30N: the one hypervisor read confirmed a VMware ESXi host (apiType HostAgent)
+            "hypervisor_esxi": lambda: is_esxi(device) is want,
         }[key]()
         if not ok:
             return False
     return True
+
+
+# vim.AboutInfo productLineId values that are ESXi (plan v4 §2, R17); HostAgent alone also answers for Workstation
+# (ws) and GSX, which must never read the ESXi wording (review caa86a41 M1)
+ESXI_PRODUCT_LINES = frozenset({"embeddedEsx", "esx", "esxio"})
+
+
+def is_esxi(device: dict) -> bool:
+    """True only when the device's hypervisor read is confirmed with apiType HostAgent AND an ESXi productLineId
+    (ESXI_PRODUCT_LINES): an ESXi host's own answer."""
+    hv = device.get("hypervisor")
+    return (isinstance(hv, dict) and hv.get("verdict") == "confirmed" and isinstance(hv.get("product"), dict)
+            and hv["product"].get("api_type") == "HostAgent"
+            and hv["product"].get("product_line") in ESXI_PRODUCT_LINES)
 
 
 def _confirmed_only(device: dict) -> dict:

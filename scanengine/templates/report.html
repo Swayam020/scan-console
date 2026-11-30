@@ -453,6 +453,17 @@ first. {{ af.gaps }}{% if af.ping %} {{ af.ping }}{% endif %}</p>
 </table>
 {% endif %}
 {% endif %}
+{% set hvm = method.hypervisor %}
+{% if hvm %}
+{% if hvm.sentence %}<p>{{ hvm.sentence }}</p>{% endif %}
+<h3>Devices that looked like a hypervisor</h3>
+<table class="grid">
+<thead><tr><th>Address</th><th>Verdict</th><th>What the scan did</th></tr></thead>
+<tbody>
+{% for r in hvm.rows %}<tr><td class="mono">{{ r.ips | join(", ") }}</td><td>{{ r.verdict }}</td><td>{{ r.line }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% endif %}
 {% if method.tools %}
 <p class="quiet">The exact tools this run called, taken from run.json:</p>
 <table class="grid">

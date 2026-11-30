@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 
 from scanengine import coverage as cov
-from scanengine import cdn, inventory, likely_roles, rulestats, rules, vulns
+from scanengine import cdn, hvwords, inventory, likely_roles, rulestats, rules, vulns
 from scanengine.diff import diff, failed_version_hosts, previous_run
 from scanengine.oui import FIX
 from scanengine.run import check_schema
@@ -74,6 +74,8 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
     likely_roles.assign(devices, likely)
     findings = _with_fleet(rules.evaluate(devices, ruleset.rules), run_dir, devices, scope,
                            coverage or cov.CoverageConfig(), scope_sha256)
+    # HYPERVISOR-CHECK-30N 5d: the 427-on-ESXi action's known-exploited clause, from the vulns step's KEV record
+    findings = hvwords.apply_slp_kev(findings, vulns.load_kb_as_of(run_dir))
     (run_dir / "inventory.json").write_text(json.dumps(devices, indent=1))
     (run_dir / "findings.json").write_text(json.dumps(
         {"findings": findings, "rule_errors": ruleset.errors, "cdn_errors": cdn_table.errors,

@@ -23,7 +23,7 @@ from scanengine import guard as _guard
 from scanengine.grammar import Ctx, Refused
 from scanengine.guard import FRAGILE_REFUSAL, Guard
 from scanengine.intensity import TODAY
-from scanengine.pipeline import run_pipeline
+from scanengine.pipeline import HANDOFF_FAILED_SIEM, run_pipeline
 from scanengine.run import RUN_SCHEMA, RunState, StageState
 from scanengine.scope import NameMap, Scope
 from scanengine.stages import StageResult
@@ -235,7 +235,7 @@ def test_the_hand_off_widens_ctx_scope_and_the_guard_before_versions(tmp_path):
     run, seen = setup(tmp_path), {}
     fake = FakeGuard(run)
     state = run_pipeline(new_state(ALL), make_ctx(run, fake), {}, registry(seen))
-    assert state.auto_fragile == {PRINTER: {"signature": "printer-ports", "why": "TCP 9100 open"}}
+    assert state.auto_fragile == {PRINTER: {"signature": "printer-ports", "why": "TCP 9100 open", "signatures": ["printer-ports"]}}
     for name in DEEP:
         assert seen[name] == {GOOD: False, GOOD2: False, PRINTER: True}, name
         assert seen[name + "_guard"] == {GOOD: False, GOOD2: False, PRINTER: True}, name
@@ -367,7 +367,16 @@ def test_a_widen_scope_refusal_skips_the_deep_stages_and_the_run_is_partial(tmp_
     state = run_pipeline(new_state(ALL), make_ctx(run, fake), {}, registry(seen))
     _skipped_and_partial(state, "scope change refused: allow differs")
     assert not any(name in seen for name in DEEP)
-    assert state.stages["wazuh"].state == "done"                 # no deep probe: it still runs
+    assert state.stages["wazuh"].state == "done"                 # no SIEM set: nothing to refuse, it runs (and says so)
+    # HYPERVISOR-CHECK-30N S1 (a): with a SIEM set, the guard's flag stays held after a failed hand-off, so its read is
+    # refused too, and the stage says why
+    (tmp_path / "siem").mkdir()
+    run2, seen2 = setup(tmp_path / "siem"), {}
+    fake2 = FakeGuard(run2)
+    fake2.widen_scope = refuse
+    state2 = run_pipeline(new_state(ALL), make_ctx(run2, fake2, siem=object()), {}, registry(seen2))
+    assert (state2.stages["wazuh"].state, state2.stages["wazuh"].reason) == ("skipped", HANDOFF_FAILED_SIEM)
+    assert "wazuh" not in seen2
     assert state.stages["ports"].state == "partial"
     assert "hand-off failed" in state.stages["ports"].reason
 
@@ -378,6 +387,9 @@ def test_a_guard_without_widen_scope_fails_closed(tmp_path):
     class OldGuard:            # a guard that cannot take the widened scope
         stopped = False
         vet_scope = None
+
+        def hold_handoff(self):    # HYPERVISOR-CHECK-30N: held first (a guard without it fails closed there too)
+            pass
     state = run_pipeline(new_state(ALL), make_ctx(run, OldGuard()), {}, registry(seen))
     _skipped_and_partial(state, "widen_scope")
 
@@ -455,7 +467,7 @@ def test_a_1_1_reader_ignores_the_key(tmp_path):
     """An older engine's load keeps only the fields it knows (run.py's `known`), so 1.2's key is
     dropped by it, not misread: shown with the same rule over 1.1's fields."""
     st = new_state(["discover"])
-    st.auto_fragile = {PRINTER: {"signature": "printer-ports", "why": "TCP 9100 open"}}
+    st.auto_fragile = {PRINTER: {"signature": "printer-ports", "why": "TCP 9100 open", "signatures": ["printer-ports"]}}
     st.save(tmp_path)
     raw = json.loads((tmp_path / "run.json").read_text())
     known_1_1 = {f.name for f in dataclasses.fields(RunState)} - {"auto_fragile"}
@@ -486,7 +498,7 @@ def _names(line):
 
 def test_rz1_1_an_auto_host_gets_no_deep_call_in_a_whole_run(tmp_path, monkeypatch):
     net, state, lines = run_small(tmp_path, monkeypatch, printer_network())
-    assert state.auto_fragile == {PRINTER: {"signature": "printer-ports", "why": "TCP 9100 open"}}
+    assert state.auto_fragile == {PRINTER: {"signature": "printer-ports", "why": "TCP 9100 open", "signatures": ["printer-ports"]}}
     deep = _deep(lines)
     assert {x["tool"] for x in deep} >= {"nmap", "nxc", "httpx", "nuclei", "testssl-mass",
                                          "ssh-audit"}

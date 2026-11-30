@@ -1,0 +1,14 @@
+# VMware security advisories (VMSA) by fixed build, for HYPERVISOR-CHECK-30N (plan v4 §7; scanengine/vulnkb/vmsa.py).
+# A confirmed ESXi host whose own build (from the one hypervisor read) is below an entry's fixed_build on the same
+# branch gets one row per CVE, at BANNER level until Swayam rules (§10 §7): never critical or high.
+#
+# Rules for this file (as not_server.yml):
+# - every entry needs a source (the VMSA page, and Broadcom KB 316595 for the build) and a review that says who checked
+#   it and what ("pending" is refused at load); the critical-reviewer checks EACH entry against its source;
+# - product esxi | vcenter (vcenter is not matched until its build KB is in); branch "N.N"; fixed_build a whole number;
+#   workaround none | "disable SLP" (an SLP-workaround row on a host where 427 was not seen open says the workaround
+#   may be in place);
+# - KEV, EPSS and CVSS come from the local KB by CVE id, never from this file.
+# Seed data: R18 (research/notes/R18-vmsa-builds.md), not in yet; until then this file holds no entries.
+source: "VMware/Broadcom VMSA pages; Broadcom KB 316595 (ESXi build numbers)"
+entries: []

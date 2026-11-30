@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from scanengine.vulnkb.match_banner import inexact_version
+from scanengine import hvwords
 from scanengine.vulnkb.model import analyse_vulns_all
 from scanengine.vulnkb.observe import ObservedService
 from scanengine.vulnkb.store import VulnStore
@@ -170,6 +171,60 @@ def kb_as_of(store: VulnStore) -> dict:
     return kb
 
 
+def vmsa_rows(devices: list[dict], store) -> tuple[list, int]:
+    """HYPERVISOR-CHECK-30N step 5c/5e: the VMSA build rows for confirmed ESXi hosts (scanengine.vulnkb.vmsa, likely
+    or banner level), and how many table entries were refused at load."""
+    from scanengine.vulnkb import vmsa               # noqa: PLC0415 - vmsa reads rules, which reads this module
+    table = vmsa.load(vmsa.VMSA_FILE)
+    for err in table.errors:                         # for the analyst (engine log), never a client count
+        print(f"vulns: vmsa table: {err}", file=sys.stderr)
+    return vmsa.match(devices, table, store), len(table.errors)
+
+
+def merge_vmsa(findings: list, ruled_out: list, rows: list) -> tuple[list, int]:
+    """The lookup's rows merged with the vmsa rows, keyed on (device, cve) (review 7d987276 S2, the Q2 rule): a vmsa row
+    is dropped when the key is ruled out or a lookup row on it is distro or authenticated; a product-build (likely) vmsa
+    row replaces every possible lookup row on the key (banner confidence or a POSSIBLE_STATUSES status) and is dropped
+    when the lookup holds a likely row there; a banner vmsa row is added only when no lookup row holds the key. Sorted as
+    model.py sorts; and how many vmsa rows were added (each once)."""
+    from scanengine.vulnkb.model import POSSIBLE_STATUSES, _sort_key     # noqa: PLC0415
+
+    def possible(f):
+        return f.confidence == "banner" or f.status in POSSIBLE_STATUSES
+
+    ruled = {(f.device, f.cve) for f in ruled_out}
+    by_key: dict = {}
+    for f in findings:
+        by_key.setdefault((f.device, f.cve), []).append(f)
+    drop, added = set(), []
+    for r in rows:
+        key = (r.device, r.cve)
+        held = by_key.get(key, [])
+        if key in ruled or any(f.confidence in ("distro", "authenticated") for f in held):
+            continue
+        if r.confidence == "product-build":
+            if any(not possible(f) for f in held):
+                continue                                  # a likely lookup row already holds the key
+            drop |= {id(f) for f in held}
+        elif held:
+            continue
+        by_key[key] = [r]                                 # one vmsa row per key, counted once
+        added.append(r)
+    kept = [f for f in findings if id(f) not in drop]
+    return sorted([*kept, *added], key=_sort_key), len(added)
+
+
+def _vmsa_likely(findings: list) -> int:
+    """How many vmsa rows in the merged findings are likely (step 5e: confidence product-build)."""
+    return sum(1 for f in findings if f.source == "vmsa" and f.confidence == "product-build")
+
+
+def vmsa_counts(added: int, refused: int, likely: int = 0) -> dict:
+    """The vmsa counts, only when non-zero (a network with no ESXi host shows none); vmsa_likely (step 5e) is how many
+    of the added rows are likely; vmsa_refused is in run.COUNTS_NOT_SHOWN."""
+    return {k: v for k, v in (("vmsa_rows", added), ("vmsa_likely", likely), ("vmsa_refused", refused)) if v}
+
+
 def _write(path: Path, findings, ruled_out, kb: dict, not_exact: list[dict]) -> None:
     data = {"knowledge_base": kb,
             "vulns": [f.to_json() for f in findings],
@@ -217,7 +272,10 @@ def _lookup(run_dir: Path, devices: list[dict], store_path: Path | None) -> Vuln
                                           f"CVEs: {GET_A_KB}")
         services = observed_services(devices)
         findings, ruled_out = analyse_vulns_all(services, store)
+        hv_rows, vmsa_refused = vmsa_rows(devices, store)
+        findings, vmsa_added = merge_vmsa(findings, ruled_out, hv_rows)
         kb = kb_as_of(store)
+        kb = {**kb, **hvwords.slp_kev(store, kb)}       # HYPERVISOR-CHECK-30N 5d: the 427 action's KEV clause
     except sqlite3.Error as exc:
         return VulnsResult("failed", f"{path}: cannot read the vulnerability knowledge base "
                                      f"({exc})")
@@ -237,7 +295,8 @@ def _lookup(run_dir: Path, devices: list[dict], store_path: Path | None) -> Vuln
         "services": len(services),
         "services_without_product": ports_without_product(devices),
         "versions_not_exact": len(not_exact),
-        **{k: totals[k] for k in STAGE_TOTALS}})
+        **{k: totals[k] for k in STAGE_TOTALS}, **vmsa_counts(vmsa_added, vmsa_refused,
+                                                                    likely=_vmsa_likely(findings))})
 
 
 def _load(run_dir: Path):

@@ -382,7 +382,7 @@ def test_an_unconfirmed_signature_port_counts(tmp_path):
 
 
 def test_the_entry_shape(tmp_path):
-    assert one(tmp_path, [502, 22]) == {"signature": "ot-ics-ports", "why": "TCP 502 open"}
+    assert one(tmp_path, [502, 22]) == {"signature": "ot-ics-ports", "why": "TCP 502 open", "signatures": ["ot-ics-ports"]}
 
 
 def test_a_run_with_no_live_host_classifies_nothing(tmp_path):
@@ -488,7 +488,7 @@ def test_a_site_signature_adds_hosts(tmp_path):
     site = tmp_path / "site-rules.yml"
     site.write_text(json.dumps({"fragile": [{"id": "site-lab-plc", "when": {"ports_any": [8888]}}]}))
     rules = load_layers(CONFIG_RULES, site)
-    assert one(tmp_path, [8888, 22], rules=rules) == {"signature": "site-lab-plc", "why": "TCP 8888 open"}
+    assert one(tmp_path, [8888, 22], rules=rules) == {"signature": "site-lab-plc", "why": "TCP 8888 open", "signatures": ["site-lab-plc"]}
     assert one(tmp_path, [9100], rules=rules)["signature"] == "printer-ports"
 
 

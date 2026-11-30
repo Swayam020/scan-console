@@ -186,7 +186,7 @@ from scanengine import (accuracy, analyst, authorisation, authority, baseline, c
 from scanengine import exceptions as site_exceptions
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.grammar import Ctx
-from scanengine.guard import Guard
+from scanengine.guard import Guard, HvSources
 from scanengine.text import plural
 from scanengine import sitecover, sitekey
 from scanengine.intensity import (DEFAULT_INTENSITY, approval_intensity, resolve_intensity, speed_summary,
@@ -604,7 +604,12 @@ def cmd_run(args) -> int:
                       audit_extra=audit_extra,
                       intensity=resolved, not_after=auth.not_after,
                       # the one ssh destination this run may reach: the site's SIEM (GUARD-W)
-                      siem_host=site.siem_host)
+                      siem_host=site.siem_host,
+                      # HYPERVISOR-CHECK-30N (S2): the guard loads exactly what the hand-off classifies with: this
+                      # rules.yml with the site's on top, and the vendor table _oui_table() reads for run_pipeline below;
+                      # review 7d987276 M1: only on a site whose site.yml says `hypervisor_read: true` (else no read)
+                      hv_sources=(HvSources(rules=CONFIG / "rules.yml", site_rules=site.rules_file(),
+                                            oui=oui.DEFAULT_OUI) if site.hypervisor_read else None))
         ctx = StageContext(run_dir=run_dir, target_range=target_range or "", scope=scope, guard=guard,
                            profile=profile, local_ips=mine, read_neigh=discover.read_neigh,
                            read_addrs=discover.read_addrs,

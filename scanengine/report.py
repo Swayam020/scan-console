@@ -35,7 +35,7 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
-from scanengine import (acktext, exceptions as site_exceptions, report_vulns, roles as role_rules,
+from scanengine import (acktext, hvwords, exceptions as site_exceptions, report_vulns, roles as role_rules,
                         unclassified, vulns)
 from scanengine.estimate import duration_text, over_twice
 from scanengine.guard import _kill_group
@@ -827,6 +827,29 @@ def _appendix_tls_ssh(run: RunState, devices: list[dict]) -> dict:
             "tls": tls, "ssh": ssh}
 
 
+HV_VERDICT_WORDS = {"confirmed": "Confirmed", "cleared": "Cleared by one safe check", "kept": "Left alone",
+                    "reading": "Left alone"}
+
+
+def _hypervisor_rows(run_dir: Path, devices: list, run: RunState) -> dict | None:
+    """Section 7's hypervisor sentence and table (HYPERVISOR-CHECK-30N 5d): from each device's `hypervisor`
+    (inventory.json, written from run.json's fail-closed record); the results files add evidence only. None when
+    no device was a candidate."""
+    stages = run.stages
+    rows = []
+    for d in devices:
+        hv = d.get("hypervisor") if isinstance(d, dict) else None
+        if not isinstance(hv, dict):
+            continue
+        ips = [ip for ip in d.get("ips") if isinstance(ip, str)] if isinstance(d.get("ips"), list) else []
+        ports = [p.get("port") for p in d.get("ports") if isinstance(p, dict)] if isinstance(d.get("ports"), list) else []
+        ev = next((e for e in (hvwords.evidence(run_dir, ip) for ip in ips) if e is not None), None)
+        rows.append({"ips": ips, "verdict": HV_VERDICT_WORDS.get(hv.get("verdict"), "Left alone"),
+                     "line": hvwords.device_line(hv, ports, stages, ev, ips)})
+    sentence = hvwords.method_sentence(devices, stages)
+    return {"sentence": sentence, "rows": rows} if rows else None
+
+
 def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
     """Everything the report template is filled from, counted from this run folder. `site` may be
     None (an M1 run, or a folder whose site is gone): the report then knows no organisation, has
@@ -855,6 +878,7 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
     items, problems = (site_exceptions.for_site(
         site.dir, site_exceptions.known_rule_ids(site.dir)) if site else ([], []))
     try:
+        hv_rows = _hypervisor_rows(run_dir, devices, run)     # inside the try: a junk device refuses naming the run
         return _context(run, devices, report, diff, wazuh, site, now, notes,
                         _fleet(run_dir, devices, site),
                         report_vulns.vulns_context(
@@ -865,7 +889,7 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
                             # "not recorded" and never "none ruled out"
                             vulns.load_ruled_out(run_dir)),
                         analyst_error, exception_items=items, exception_problems=problems,
-                        not_exact=vulns.load_version_not_exact(run_dir))
+                        not_exact=vulns.load_version_not_exact(run_dir), hv_rows=hv_rows)
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         # a hand-edited or imported folder: refuse naming the run, as for a corrupt file
         raise ReportError(f"{run_dir}: malformed record in the run files "
@@ -885,7 +909,8 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
              site: Site | None, now: datetime, notes: dict | None = None,
              fleet_ctx: dict | None = None, vulns_ctx: dict | None = None,
              analyst_error: str | None = None, exception_items: list | None = None,
-             exception_problems: list | None = None, not_exact: list | None = None) -> dict:
+             exception_problems: list | None = None, not_exact: list | None = None,
+             hv_rows: dict | None = None) -> dict:
     findings = sorted(report.get("findings") or [],
                       key=lambda f: SEVERITIES.index(f["severity"]))   # stable: file order stands
     # an exception lapses on a calendar date, and the date this report is written on is the site's
@@ -934,7 +959,8 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
                     # a device-less fleet finding counts the agents it names instead
                     | ({"agents": len(f["agents"])} if not f["devices"] and "agents" in f else {})
                     for f in expanded],
-        "method": _method(run, devices, site, notes, analyst_error, frozenset(p["id"] for p in kpis["partly"])), "analyst": notes,
+        "method": {**_method(run, devices, site, notes, analyst_error, frozenset(p["id"] for p in kpis["partly"])),
+                   "hypervisor": hv_rows}, "analyst": notes,
         "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c,
         # NEXT 230: Appendix B's empty line says why (no version step in this profile, or it did not finish)
         # review 09d61ba3 SHOULD-4: worded by the state the run recorded (absent = not in this run's profile)
