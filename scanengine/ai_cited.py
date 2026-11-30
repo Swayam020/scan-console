@@ -33,7 +33,7 @@ LOOSENING = re.compile(r"\b(?:benign|harmless|ignor\w*|false[\s-]+positives?|saf
 NUMBER_WORDS = re.compile(r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
                           r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|"
                           r"ninety|hundreds?|thousands?|dozens?|half|single|double|twice|thrice|once)\b", re.I)
-DECIMAL = re.compile(r"(?<![\d.])\d+(?:\.\d+)+(?![\d.])")
+DECIMAL = re.compile(r"(?<![\d.])\d+(?:\.\d+)+(?!\.?\d)")   # a sentence's own full stop after it still ends the token
 
 
 def _devices(run_dir: Path) -> list[dict]:
@@ -65,7 +65,8 @@ def validate(notes: list, index: dict, run_dir: Path) -> tuple[list[dict], list[
         if reason is None and (m := NUMBER_WORDS.search(out["text"])):
             reason = f"states {m.group()!r}, a number in words (numbers are checked as digits)"
         if reason is None:
-            held = IPV4.sub(" ", " ".join(json.dumps(index[c]["data"]) for c in out["cites"]))
+            # whole tokens on both sides: "3.4" is not held by a fact that says 13.45
+            held = set(DECIMAL.findall(IPV4.sub(" ", " ".join(json.dumps(index[c]["data"]) for c in out["cites"]))))
             bad = [d for d in DECIMAL.findall(IPV4.sub(" ", out["text"])) if d not in held]
             if bad:
                 reason = f"states the number {bad[0]}, which the cited facts do not hold (a decimal is one number)"
