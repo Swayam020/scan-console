@@ -12,6 +12,8 @@ from pathlib import Path
 
 import yaml
 
+from scanengine import rules as rules_mod
+
 CONDITIONS = {"ports_any", "ports_all", "ports_none", "ports_only", "vendor_any", "mac_private", "mac_prefix_none"}
 _PORT_LISTS = ("ports_any", "ports_all", "ports_none", "ports_only")
 # S4 (review dd80035e, pen 30 Nov) and round 6d0ce384 item 5: a rule with no positive port condition (no ports_any, no
@@ -107,13 +109,199 @@ def matches(device: dict, when: dict) -> bool:
     return all(checks[k](v) for k, v in when.items())
 
 
-def assign(devices: list[dict], rules: list[LikelyRule]) -> None:
-    """`role_likely` on each device whose role is unknown (first matching rule), and on no other device."""
+def _maker_only(when: dict) -> bool:
+    """S4: no positive port condition (PORT_HINTS), so the rule names no service the device offers."""
+    return not PORT_HINTS & set(when)
+
+
+def _likely_hit(device: dict, rules: list[LikelyRule], judged: bool) -> LikelyRule | None:
+    """The table's first match. A maker-only rule skips a fragile device, and every device while the fragile judgement is not
+    in place (NEXT 275 ruling B: a maker guess never sits on a device the scanner has not judged)."""
+    fragile = device.get("fragile") is True
+    ports = {p.get("port") for p in device.get("ports") or [] if isinstance(p, dict) and type(p.get("port")) is int}
+    return next((r for r in rules if not ((fragile or not judged) and _maker_only(r.when)) and _ports_may(r.when, ports)
+                 and matches(device, r.when)), None)
+
+
+def _ports_may(when: dict, ports: set) -> bool:
+    """False when the rule's port conditions alone already fail on these open ports (each is one AND-ed condition of both
+    matchers, so a rule this refuses cannot match); a cheap first test, NEXT 275 RED 12's time cap."""
+    if "ports_any" in when and not ports & set(when["ports_any"]):
+        return False
+    if "ports_all" in when and not set(when["ports_all"]) <= ports:
+        return False
+    return not ("ports_none" in when and ports & set(when["ports_none"]))
+
+
+def assign(devices: list[dict], rules: list[LikelyRule], *, judged: bool) -> None:
+    """`role_likely` on each device whose role is unknown (first matching rule), and on no other device. `judged` (required,
+    no default: NEXT 275 review I4) is `fragile_judged(run.json)`: without the fragile judgement no maker-only rule labels
+    anyone (a Stop in ports, a hand-off that raised, an import, a run from before Z0.2); port rules still label."""
     for d in devices:
         d.pop("role_likely", None)
         if (d.get("role") or "unknown") != "unknown":
             continue
-        fragile = d.get("fragile") is True
-        hit = next((r for r in rules if not (fragile and not PORT_HINTS & set(r.when)) and matches(d, r.when)), None)
+        hit = _likely_hit(d, rules, judged)
         if hit is not None:
             d["role_likely"] = {"rule": hit.id, "label": hit.label, "why": hit.why, "source": hit.source}
+
+
+# -- NEXT 275: likely roles while a scan runs (spec briefs/next275/SPEC-4315224d-APPROVED.md) ------------------------------------
+# Pure functions over the live build (inventory.build over the stage files written so far); feedview is the only caller.
+# Tiers: T2 once ports is done and the fragile judgement is in place (the likely table); T3 once versions is done (rules.yml
+# roles as the class word of the group the device lands in at analyse), recomputed at each later done stage.
+
+HANDOFF_FAILED = "auto-fragile hand-off failed"          # scanengine/pipeline.py _hand_off's reason
+TIER_STAGES = ("ports", "versions", "smb", "web", "tls", "ssh", "wazuh")    # pipeline.STAGE_ORDER from ports on
+DONE = ("done", "partial")
+# feed.js classOf (role -> asset class) composed with model.js classOf's override; the class word is ASSET_CLASSES `one`
+NETWORK_ROLES = ("firewall", "switch", "access-point", "router")
+SERVER_ROLES = ("domain-controller", "pam-vault", "jump-server", "linux", "nas", "website", "mail-gateway", "vpn-gateway")
+CLASS_WORD = {"endpoint": "Endpoint", "server": "Server", "network": "Network device", "iot": "Printer or camera"}
+_SERVER_OS = re.compile(r"server", re.IGNORECASE)
+_WORKSTATION_OS = re.compile(r"Windows (7|8|8\.1|10|11)\b", re.IGNORECASE | re.ASCII)
+
+
+def fragile_judged(run: object) -> bool:
+    """Whether the ports hand-off's fragile judgement is in place in a run.json dict (spec §1, review I2): ports done or
+    partial, its counts a dict with an int auto_fragile_count, its reason None or a str without the hand-off's failure, and
+    `auto_fragile` a mapping (an empty one is a judgement: nobody fragile). Anything else: not judged."""
+    if not isinstance(run, dict):
+        return False
+    stages = run.get("stages")
+    ports = stages.get("ports") if isinstance(stages, dict) else None
+    if not isinstance(ports, dict) or ports.get("state") not in DONE:
+        return False
+    counts = ports.get("counts")
+    if not isinstance(counts, dict) or type(counts.get("auto_fragile_count")) is not int:
+        return False
+    reason = ports.get("reason")
+    if reason is not None and (not isinstance(reason, str) or HANDOFF_FAILED in reason):
+        return False
+    return isinstance(run.get("auto_fragile"), dict)
+
+
+def strip(device: dict, done) -> dict:
+    """A copy of a live device as of the done stages only (spec §1, review M2): each not-done stage's fields set to the
+    empty value inventory.build gives them, never deleted (rules.matches subscripts them). The device is not changed."""
+    d = dict(device)
+    if "ports" not in done:
+        d["ports"] = []
+    if "versions" not in done:
+        d["ports"] = [{**p, "service": "", "product": "", "version": "", "cpes": []} if isinstance(p, dict) else p
+                      for p in d.get("ports") or []]
+        d["names"] = {"netbios": None, "rdp": None, "tls": []}
+    if "smb" not in done:
+        d["smb"], d["smb_signing"] = None, None
+        names = d.get("names") if isinstance(d.get("names"), dict) else {"netbios": None, "rdp": None, "tls": []}
+        d["names"] = {**names, "netbios": None}      # pen (b): netbios falls back to nxc's name from smb.json
+    if "web" not in done:
+        d["http"], d["web"] = [], []
+    if "tls" not in done:
+        d["tls_issues"] = []
+    if "ssh" not in done:
+        d["ssh"] = []
+    if "wazuh" not in done:
+        d["wazuh"], d["wazuh_checked"], d["previous_agents"] = None, False, []
+    return d
+
+
+def _os_of(device: dict, key: str) -> str:
+    part = device.get(key)
+    os_ = part.get("os") if isinstance(part, dict) else None
+    return os_ if isinstance(os_, str) else ""
+
+
+def class_word(role: str, device: dict) -> str | None:
+    """The class word of the group a device with this role lands in at analyse (feed.js classOf, then model.js classOf's
+    Windows 7/8/10/11 override), or None for a role of no listed class (an unlisted site role): no class hint."""
+    if role in NETWORK_ROLES:
+        cls = "network"
+    elif role in SERVER_ROLES:
+        cls = "server"
+    elif role == "windows":
+        smb_os, wazuh_os = _os_of(device, "smb"), _os_of(device, "wazuh")
+        cls = "server" if _SERVER_OS.search(f"{smb_os} {wazuh_os}") else "endpoint"
+        if cls == "server" and _WORKSTATION_OS.search(smb_os or wazuh_os):
+            cls = "endpoint"
+    elif role in ("printer", "camera"):
+        cls = "iot"
+    else:
+        return None
+    return CLASS_WORD[cls]
+
+
+def hint_class_word(role: str, os_: str = "") -> str | None:
+    """class_word for a device whose only OS reading is `os_` (as smb's): the test and probe entry point."""
+    return class_word(role, {"smb": {"os": os_}})
+
+
+def _role_hit(device: dict, role_rules) -> object | None:
+    """rules.yml roles, first match wins (as rules.assign_roles); a maker-only first match on a fragile device gives none."""
+    ports = {p["port"] for p in device["ports"]}           # the set rules.matches builds
+    names = any(device["names"][k] for k in ("netbios", "rdp", "tls"))
+    smb = device.get("smb") is not None
+    # a cheap first test of what rules.matches would refuse anyway (no ports_none in rules.CONDITIONS; name_regex reads only
+    # truthy names, smb_dc needs an smb record): NEXT 275 RED 12's time cap
+    hit = next((r for r in role_rules if _ports_may(r.when, ports) and (names or "name_regex" not in r.when)
+                and (smb or "smb_dc" not in r.when) and rules_mod.matches(device, r.when)), None)
+    if hit is None or (device.get("fragile") is True and _maker_only(hit.when)):
+        return None
+    return hit
+
+
+def _hint_at(device: dict, done: frozenset, stage: str, *, rules: list[LikelyRule], role_rules, smb_in_run: bool) -> dict | None:
+    """The hint for one device with `done` the stages done so far (judged, ports among them)."""
+    d = strip(device, done)
+    if "versions" in done and role_rules is not None:
+        role = _role_hit(d, role_rules)
+        if role is not None and not (role.role == "windows" and smb_in_run and "smb" not in done):   # pen (a)
+            word = class_word(role.role, d)
+            if word is not None:
+                return {"rule": f"role:{role.role}", "label": word,
+                        "why": f"a {role.role} role rule matched what the scan has read so far; the scan's last step confirms "
+                               "or changes it",
+                        "source": f"rules.yml roles: {role.role}", "stage": stage}
+    hit = _likely_hit(d, rules, True)
+    return None if hit is None else {"rule": hit.id, "label": hit.label, "why": hit.why, "source": hit.source,
+                                     "stage": "ports"}
+
+
+def provisional(devices: list[dict], *, done, fragile_judged: bool, rules: list[LikelyRule], role_rules,
+                smb_in_run: bool = True) -> dict:
+    """{device id: hint or None} for the stages in `done`: nothing at all before ports is done or while the fragile
+    judgement is not in place (ruling B). `role_rules` None (a ruleset that will not load) gives no T3; `rules` [] no T2."""
+    done = frozenset(done)
+    out = {}
+    stage = next((s for s in reversed(TIER_STAGES) if s in done), None)
+    for d in devices:
+        did = d.get("id")
+        out[did] = None if not fragile_judged or "ports" not in done else _hint_at(
+            d, done, stage, rules=rules, role_rules=role_rules, smb_in_run=smb_in_run)
+    return out
+
+
+def timeline(devices: list[dict], *, ready, fragile_judged: bool, rules: list[LikelyRule], role_rules,
+             smb_in_run: bool = True) -> dict:
+    """{device id: [(stage, hint), ...]}: the hint after each tier stage of `ready` (the done stages in run order, each with an
+    end that parses), keeping only changes of rule or label; `stage` is the step whose end stamps it. A step that gives none, or raises, keeps the hint before it (no
+    withdrawal); a device with no hint is absent. At most one hint per done stage from ports on (review f32d5b9a NEW-1)."""
+    if not fragile_judged or "ports" not in ready:
+        return {}
+    out = {}
+    for d in devices:
+        done, last, steps = set(), None, []
+        for st in ready:
+            done.add(st)
+            if st not in TIER_STAGES or "ports" not in done:
+                continue
+            try:
+                h = _hint_at(d, frozenset(done), st, rules=rules, role_rules=role_rules, smb_in_run=smb_in_run)
+            except Exception:        # odd data in one device: no new hint at this stage, never a feed failure
+                h = None
+            if h is not None and (last is None or (h["rule"], h["label"]) != (last["rule"], last["label"])):
+                steps.append((st, h))
+                last = h
+        if steps:
+            out[d.get("id")] = steps
+    return out

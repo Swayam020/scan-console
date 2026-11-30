@@ -354,8 +354,41 @@ export function districtsOf(meta, state) {
   };
   const whole = (n) => ({ id: n.id, cidr: n.cidr, name: n.cidr ? 'Network' : n.label, label: n.label, cls: null, net: n.id, devices: n.devices });
   const parts = nets.map((n) => (n.cidr ? split(n) : [whole(n)]));
-  return parts.flat().length <= MAX_DISTRICTS ? parts.flat() : nets.map(whole);
+  if (parts.flat().length <= MAX_DISTRICTS) return parts.flat();
+  // NEXT 275 §6 (Swayam 30 Nov "go with A"): mid-scan (analyst view, live, analyse neither done nor failed) the biggest likely
+  // groups stay and the rest fold into one "Likely other (n)" per network; otherwise, and when no group can stay, as before
+  const mid = state.shape !== 'lan' && state.phase?.live === true
+    && !(state.stages || []).some((s) => s?.name === 'analyse' && (s.state === 'done' || s.state === 'failed'));
+  return (mid && foldLikely(nets, parts)) || nets.map(whole);
 }
+/** NEXT 275 §6: every likely group ranked across all networks (the split's comparator: count descending, then the label, then
+ *  network order); the top K keep their own districts, K the largest k >= 0 with k + (networks with a group outside the top k)
+ *  <= MAX_DISTRICTS - (the other districts). Per network: its kept groups, then "Likely other (n)", then "Not identified yet".
+ *  null when K < 1 (the caller collapses, as before). */
+function foldLikely(nets, parts) {
+  const likely = parts.flatMap((ds, ni) => ds.filter((d) => d.likely).map((d) => ({ d, ni })));
+  likely.sort((a, b) => b.d.devices.length - a.d.devices.length || a.d.likely.localeCompare(b.d.likely) || a.ni - b.ni);
+  const room = MAX_DISTRICTS - (parts.flat().length - likely.length);
+  const others = (k) => new Set(likely.slice(k).map((x) => x.ni)).size;
+  let K = -1;
+  for (let k = 0; k <= likely.length; k++) if (k + others(k) <= room) K = k;
+  if (K < 1) return null;
+  const kept = new Set(likely.slice(0, K).map((x) => x.d));
+  return parts.flatMap((ds, ni) => {
+    const n = nets[ni], fold = ds.filter((d) => d.likely && !kept.has(d));
+    if (!fold.length) return ds;
+    const devices = fold.flatMap((d) => d.devices), name = `Likely other (${devices.length})`;
+    const other = { id: `${n.id}|likely|*other`, cidr: n.cidr, name, label: `${name}, ${n.label}`, cls: 'unknown', likely: null, net: n.id, devices };
+    const last = ds.findLastIndex((d) => d.likely);
+    return ds.flatMap((d, i) => [...(d.likely && !kept.has(d) ? [] : [d]), ...(i === last ? [other] : [])]);
+  });
+}
+/** NEXT 275: the drawer's words before a likely role's reason: mid-scan "A guess so far (after the port check)", the record's
+ *  "A guess" (NEXT 270). `stage` is the stage whose end gave the hint (feedview role_hint). */
+const GUESS_AFTER = { ports: 'the port check', versions: 'the service check', smb: 'the Windows file-sharing check', web: 'the web check',
+  tls: 'the encryption check', ssh: 'the SSH check', wazuh: 'the monitoring check' };
+export const guessWords = (likely) => (!likely?.stage ? 'A guess'
+  : Object.hasOwn(GUESS_AFTER, likely.stage) ? `A guess so far (after ${GUESS_AFTER[likely.stage]})` : 'A guess so far');
 function cidrTest(cidr) {
   const [base, bits] = cidr.split('/'); const n = Number(bits || 32);
   const toInt = (ip) => ip.split('.').reduce((a, b) => a * 256 + Number(b), 0);
