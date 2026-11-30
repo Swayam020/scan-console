@@ -491,9 +491,7 @@ def load_profiles(path) -> dict:
     _plain_profiles_file(path, text)
     try:
         doc = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
-        raise ProfileError(f"{path}: {exc}") from exc
-    except ValueError as exc:                      # round 4 MINOR-B: a value YAML parses but cannot build (2026-13-45, 5000 digits)
+    except (yaml.YAMLError, ValueError) as exc:    # round 4 MINOR-B: a value YAML cannot build (2026-13-45, 5000 digits); r5 NIT-C: one wording
         raise ProfileError(f"{path}: cannot be read as a profiles file ({exc})") from exc
     if not isinstance(doc, dict):
         raise ProfileError(f"{path}: must be a mapping of profile names to settings")
@@ -537,10 +535,13 @@ def _plain_profiles_file(path, text: str) -> None:
             elif isinstance(ev, yaml.ScalarEvent) and not ev.value.isascii():
                 # round 4 MINOR-A: not only Cf: a combining mark, a variation selector, a filler or a look-alike letter makes
                 # a second `common_ports` line for the reader that loads as another key. Plain ASCII only; comments stay free
-                cf = any(unicodedata.category(ch) == "Cf" for ch in ev.value)
-                raise ProfileError(f"{where}: a character outside plain ASCII in a key or value"
+                ch = next(c for c in ev.value if not c.isascii())
+                cf = any(unicodedata.category(c) == "Cf" for c in ev.value)
+                raise ProfileError(f"{where}: a character outside plain ASCII in a key or value (U+{ord(ch):04X})"
                                    + (" (an invisible format character, Unicode Cf, such as a zero-width space)" if cf else ""))
-    except yaml.YAMLError as exc:
+    except ProfileError:                           # r5: a ProfileError is a ValueError; this pass's own refusals keep their words
+        raise
+    except (yaml.YAMLError, ValueError) as exc:    # r5 MINOR-1: PyYAML's scanner builds a \U escape with chr(), no range check
         raise ProfileError(f"{path}: cannot be read as a profiles file ({exc})") from exc
 
 
