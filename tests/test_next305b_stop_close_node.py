@@ -20,8 +20,10 @@ EXTRA = r"""
   if (s === 'ended') { state = { here: false, site: null, run_id: null, stopping: false, stop_failed: false }; live = false; }
   if (s === 'not-stoppable') state = { ...state, stoppable: false };
   if (s === 'other-stop') state = { here: false, site: null, run_id: null, stopping: true, stop_failed: false };
+  if (s === 'own-stopping') state = { ...state, stopping: true };            // review 8c2e6ed7 N1: the server keeps stoppable true here
+  if (s === 'own-stop-failed') state = { ...state, stop_failed: true };
   if (s === 'look-away') new El('input').focus();
-  if (['ended', 'not-stoppable', 'other-stop', 'poll'].includes(s)) { const t = timers; timers = []; t.forEach((f) => f()); stop.update(); }
+  if (['ended', 'not-stoppable', 'other-stop', 'own-stopping', 'own-stop-failed', 'poll'].includes(s)) { const t = timers; timers = []; t.forEach((f) => f()); stop.update(); }
 """
 
 
@@ -32,7 +34,8 @@ def _tail():
          f"state = {RUNNING};"),
         ("  if (s === 'ends') live = false;\n", "  if (s === 'ends') live = false;\n" + EXTRA),
         ("focus: f ? [...f.attrs.keys()].find((k) => k.startsWith('data-stop-')) || f.tag : null });",
-         "focus: f ? [...f.attrs.keys()].find((k) => k.startsWith('data-stop-')) || f.attrs.get('id') || f.tag : null });"),
+         "focus: f ? [...f.attrs.keys()].find((k) => k.startsWith('data-stop-')) || f.attrs.get('id') || f.tag : null,\n"
+         "             line: q('[data-stop-line]') ? [...box.querySelectorAll('[data-stop-line]')].filter((e) => !e.hidden).map((e) => e.dataset.stopLine).join(',') || null : null });"),
     ]:
         assert tail.count(a) == 1, a
         tail = tail.replace(a, b)
@@ -84,10 +87,12 @@ def test_the_confirm_closes_and_the_band_clears_when_the_run_ends(tmp_path):
 
 
 @needs_node
-@pytest.mark.parametrize("step", ["not-stoppable", "other-stop"])
-def test_the_confirm_closes_when_the_run_is_no_longer_stoppable_here(tmp_path, step):
+@pytest.mark.parametrize("step, line", [("not-stoppable", "not-yet"), ("other-stop", "stopping"),
+                                        ("own-stopping", "stopping"), ("own-stop-failed", "failed")])
+def test_the_confirm_closes_when_the_run_is_no_longer_stoppable_here(tmp_path, step, line):
     opened, after = run(tmp_path, ["open", step])
     assert opened["open"] and not after["open"] and not after["band"] and after["posts"] == 0
+    assert after["line"] == line                                         # never "Stop scan" right after the close
 
 
 @needs_node
@@ -106,7 +111,7 @@ def test_focus_moves_to_the_page_only_when_it_was_in_the_confirm(tmp_path):
 
 
 @needs_node
-def test_yes_still_sends_one_post_and_a_pending_post_is_not_cut(tmp_path):
+def test_yes_still_sends_one_post_and_the_run_ending_after_it_sends_none(tmp_path):
     opened, yes, ended = run(tmp_path, ["open", "yes", "ended"])
     assert yes["posts"] == 1 and ended["posts"] == 1 and not ended["open"]
 
