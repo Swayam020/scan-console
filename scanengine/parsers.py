@@ -96,11 +96,17 @@ def nmap_problem(path: Path, expected=()) -> str | None:
 
 
 def parse_ip_neigh(text: str, wanted: set[str]) -> dict[str, str]:
+    return {ip: mac for ip, (mac, _state) in parse_ip_neigh_states(text, wanted).items()}
+
+
+def parse_ip_neigh_states(text: str, wanted: set[str]) -> dict[str, tuple[str, str]]:
+    """NEXT 301: each wanted address's (MAC, kernel state) for the NEIGH_LIVE states. A STALE entry is only the kernel's
+    memory of an old answer, so discover needs the state to tell it from a fresh one (REACHABLE)."""
     live = {}
     for line in text.splitlines():
         fields = line.split()
         if fields and fields[0] in wanted and "lladdr" in fields and fields[-1] in NEIGH_LIVE:
-            live[fields[0]] = fields[fields.index("lladdr") + 1]
+            live[fields[0]] = (fields[fields.index("lladdr") + 1], fields[-1])
     return live
 
 
