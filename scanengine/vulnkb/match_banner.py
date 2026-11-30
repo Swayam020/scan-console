@@ -160,11 +160,38 @@ def _comparable(version: str | None) -> str | None:
     return version if version and version[0].isdigit() else None
 
 
+# FIX 2 (Swayam 30 Nov; pen rulings): a version field that names no one version. nmap writes them ("10.3.23 or earlier",
+# "2.0.8 or later", "3.X - 4.X"), and the first word of one read as an exact version matched every CVE below or above it:
+# 64 "possible" rows on one desktop from "MariaDB 10.3.23 or earlier". Such a version is not matched at all (no fallback to
+# the CPE's version either); vulns.json records the port ("version not exact (…): not matched"). Only the version field is
+# read, never the product name. The UI's copy of this rule is app/static/ui/model.js versionNotExact; both are tested against
+# tests/fixtures/inexact_versions.json. Exact versions with a distro revision ("7.4p1-21", "2.4.41-4ubuntu0.3",
+# "8.4p1 Debian 5+deb11u3", "5.5.5-10.3.23-MariaDB") stay exact.
+_INEXACT = re.compile("|".join((
+    r"\b(?:or|and)\s+(?:earlier|older|before|lower|below|prior|later|newer|above|higher|greater|after)\b",  # X or earlier
+    r"^\s*(?:<=?|>=?|=<|=>|~|before\b|prior\s+to\b|up\s+to\b|until\b|through\b|after\b|since\b|from\b|below\b|above\b)\s*\d",
+    r"\d\+(?:\s|$)",                                     # X+ (not 5+deb11u3: a revision goes on with a letter)
+    r"[\w.]\s+(?:-|\u2013|to|through|thru|until)\s+\d",    # X - Y, X to Y, X through Y
+    r"^\s*\d+(?:\.\d+)+\s*[-\u2013]\s*\d+(?:\.\d+)+\s*$",   # X-Y, both sides plain dotted numbers
+    r"\bbetween\s+\d",                                    # between X and Y
+    r"(?:^|[.\s])[x*](?=[.\s]|$)",                         # 5.X, 2.4.x, 1.*
+    r"\d[\w.]*\s+or\s+\d",                                # X or Y
+)), re.IGNORECASE)
+
+
+def inexact_version(version: str | None) -> bool:
+    """True when a version field names no one version: a bound, a range, a wildcard or a choice (FIX 2)."""
+    return bool(version) and _INEXACT.search(version) is not None
+
+
 def service_version(svc: ObservedService, cpe: str) -> str | None:
     """svc.version if set, else the CPE's own version field (nmap puts the
     version in the CPE, e.g. cpe:/a:acme:widget:1.2.3). None unless it starts
-    with a number (a word-led version cannot be compared to NVD bounds)."""
+    with a number (a word-led version cannot be compared to NVD bounds), and
+    None for a version that is not exact (FIX 2: no CPE fallback either)."""
     if svc.version:
+        if inexact_version(svc.version):
+            return None
         return _comparable(svc.version.split()[0])
     parsed = parse_cpe(cpe)
     if parsed is None or not parsed.version or parsed.version == _NA:

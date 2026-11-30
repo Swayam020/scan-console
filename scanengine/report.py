@@ -747,10 +747,13 @@ def _cdn_lines(device: dict) -> dict:
     return {"cdn": lines, "ports_note": EDGE_NOTE} if lines else {}
 
 
-def _appendices(devices: list[dict]) -> tuple[list, list, list]:
+def _appendices(devices: list[dict], not_exact: list | None = None) -> tuple[list, list, list]:
     """A: every device, its names, its agent state and its open ports, an edge saying what it is.
     B: every port that gave a product — a port that answered with nothing is not evidence of
-    anything. C: web results."""
+    anything; a port the lookup left unmatched because its version named no one version carries
+    that version (FIX 2: vulns.json `version_not_exact`, the lookup's own record). C: web results."""
+    unmatched = {(r.get("device"), r.get("port")): r.get("version") for r in not_exact or []
+                 if isinstance(r.get("version"), str)}
     inventory = [{"id": d["id"], "other_ips": [ip for ip in d["ips"] if ip != d["id"]],
                   "name": _device_name(d), "vendor": d.get("vendor") or "",
                   # a run that decided no role shows the ping TTL's family hint, labelled a guess
@@ -765,7 +768,8 @@ def _appendices(devices: list[dict]) -> tuple[list, list, list]:
                  | _cdn_lines(d)
                  for d in devices]
     versions = [{"id": d["id"], "port": p["port"], "proto": p["proto"],
-                 "service": p.get("service") or "", "product": p["product"]}
+                 "service": p.get("service") or "", "product": p["product"],
+                 "not_exact": unmatched.get((d["id"], p["port"]))}
                 for d in devices for p in d["ports"] if p.get("product")]
     web = [{"id": d["id"], "name": _device_name(d), "templates": d["web"],
             "carried": {t: tag for t, tag in (d.get("web_carried") or {}).items()
@@ -860,7 +864,8 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
                             # table or total shows; None is the run that wrote no such key, which is
                             # "not recorded" and never "none ruled out"
                             vulns.load_ruled_out(run_dir)),
-                        analyst_error, exception_items=items, exception_problems=problems)
+                        analyst_error, exception_items=items, exception_problems=problems,
+                        not_exact=vulns.load_version_not_exact(run_dir))
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         # a hand-edited or imported folder: refuse naming the run, as for a corrupt file
         raise ReportError(f"{run_dir}: malformed record in the run files "
@@ -880,7 +885,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
              site: Site | None, now: datetime, notes: dict | None = None,
              fleet_ctx: dict | None = None, vulns_ctx: dict | None = None,
              analyst_error: str | None = None, exception_items: list | None = None,
-             exception_problems: list | None = None) -> dict:
+             exception_problems: list | None = None, not_exact: list | None = None) -> dict:
     findings = sorted(report.get("findings") or [],
                       key=lambda f: SEVERITIES.index(f["severity"]))   # stable: file order stands
     # an exception lapses on a calendar date, and the date this report is written on is the site's
@@ -891,7 +896,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
     nets, auto = _site_nets(site), run.auto_fragile if isinstance(run.auto_fragile, dict) else {}
     kpis = _kpis(devices, findings, wazuh, lambda ip: _site_listed(nets, ip) or ip in auto)
     coverage = _coverage(devices, kpis, wazuh, site)   # the summary asks it whether there is a SIEM
-    appendix_a, appendix_b, appendix_c = _appendices(devices)
+    appendix_a, appendix_b, appendix_c = _appendices(devices, not_exact)
     org = site.report_org if site else "Unknown organisation"
     return {
         "meta": {"org": org, "footer": (site.report_footer or org) if site else org,

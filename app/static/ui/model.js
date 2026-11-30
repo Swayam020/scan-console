@@ -105,6 +105,25 @@ export const capFirst = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 export const matchingRan = (state) => vulnsWord(state) === 'checked';
 /** pen 30 Nov (3b): a port the lookup could match: a product string or a CPE (scanengine/vulns.py _matchable, the same rule) */
 const matchable = (p) => Boolean(p?.product) || (Array.isArray(p?.cpes) && p.cpes.some((c) => typeof c === 'string' && c));
+/** FIX 2 (Swayam 30 Nov; pen rulings): a version field that names no one version ("10.3.23 or earlier", "2.0.8 or later", "3.X - 4.X",
+ *  "1.18+", "7.5 or 8.0", "<= 1.20.1"): the lookup does not match it to CVEs. The JS copy of scanengine/vulnkb/match_banner.py
+ *  _INEXACT, the same alternatives in the same order; both are tested against tests/fixtures/inexact_versions.json. The version
+ *  field only, never the product name. */
+const INEXACT = new RegExp([
+  String.raw`\b(?:or|and)\s+(?:earlier|older|before|lower|below|prior|later|newer|above|higher|greater|after)\b`,
+  String.raw`^\s*(?:<=?|>=?|=<|=>|~|before\b|prior\s+to\b|up\s+to\b|until\b|through\b|after\b|since\b|from\b|below\b|above\b)\s*\d`,
+  String.raw`\d\+(?:\s|$)`,
+  String.raw`[\w.]\s+(?:-|\u2013|to|through|thru|until)\s+\d`,
+  String.raw`^\s*\d+(?:\.\d+)+\s*[-\u2013]\s*\d+(?:\.\d+)+\s*$`,
+  String.raw`\bbetween\s+\d`,
+  String.raw`(?:^|[.\s])[x*](?=[.\s]|$)`,
+  String.raw`\d[\w.]*\s+or\s+\d`,
+].join('|'), 'i');
+export const versionNotExact = (version) => typeof version === 'string' && version !== '' && INEXACT.test(version);
+/** FIX 2: the drawer's port line under the product once the lookup ran: "version not exact (<version>): not matched" for a port it
+ *  could match (a product or a CPE) whose version names no one version; '' otherwise. As vulns.json `version_not_exact`. */
+export const portVersionNote = (p, state) => (matchingRan(state) && matchable(p) && versionNotExact(p?.version)
+  ? `version not exact (${String(p.version).trim()}): not matched` : '');
 /** 3b: the one reason a device is not checked although the lookup ran: none of its ports had a product or a CPE, so there was
  *  nothing to match it against. Lower case, no full stop, as uncheckedWhy. */
 export const NO_VERSION_WHY = 'no version was read';
