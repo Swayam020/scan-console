@@ -48,7 +48,8 @@ def test_no_likely_labels_keep_the_groups_as_before():
 
 def test_the_shots_only_switches_are_gone():
     js = MODEL.read_text()
-    assert "LIKELY" not in js and "'Likely other'" not in js and "bare:" not in js
+    # NEXT 298: catalog.js's LIKELY_WORDS (the vulnerability tier's words) is not the shots-only LIKELY switch
+    assert "LIKELY" not in js.replace("LIKELY_WORDS", "") and "'Likely other'" not in js and "bare:" not in js   # review N4
     assert "export const MAX_DISTRICTS = 16;" in js
     scene = (UI / "dash" / "atlas" / "scene.js").read_text()
     assert "__rpCap" not in scene and "packSpiral" not in scene and "'grid'" not in scene and "M.LIKELY" not in scene

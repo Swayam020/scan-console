@@ -151,7 +151,7 @@ export function mount(el, feed, ctx) {
     const by = { critical: 0, high: 0, medium: 0, low: 0 }; for (const r of all) if (by[r.level] != null) by[r.level] += 1;
     const yet = isLive || halting || unconfirmed || checking;   // review 873e80c2 MUST-1: a stop out or no slot read yet is no end
     const worst = Object.keys(by).find((l) => by[l]);
-    const worstUnsure = worst ? all.filter((r) => r.level === worst && !r.sure).length : 0;   // a version match only, said as such (T07 review MUST-2)
+    const worstUnsure = worst ? all.filter((r) => r.level === worst && !r.sure).length : 0;   // Likely rows only (not confirmed), said as such (T07 review MUST-2; NEXT 298 words)
     // b9 S4/S5 (pen 29 Nov): a match with no score, or only possible matches (banner-only, disputed), is never "no known vulnerability"
     const nNoScore = all.filter((r) => r.level === 'unknown').length, nPossible = all.filter((r) => r.v?.possible?.length).length;   // review 2731ccad S2: any device with a possible row
     const loose = [nNoScore && `${fmt(nNoScore)} ${M.pl(nNoScore, 'device', 'devices')} with a match that has no score`, nPossible && `${fmt(nPossible)} ${M.pl(nPossible, 'device', 'devices')} with possible matches to check first`].filter(Boolean).join(', ');

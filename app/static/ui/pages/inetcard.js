@@ -48,7 +48,7 @@ const END = { done: 'Finished', stopped: 'Stopped', partial: 'Finished, partly',
 export function mountInetCard(node, feed, ctx) {
   const M = ctx.model, { esc, fmt, sevMark, kevTag, fmtTime } = ctx.ui;
   const set = (n, html) => { if (n.dataset.h !== html) { n.innerHTML = html; n.dataset.h = html; } };
-  function problemsOf(v) {                                   // its problems, as the map's device card counts them; a version match only: not confirmed
+  function problemsOf(v) {                                   // its problems, as the map's device card counts them; a Likely row: not confirmed (NEXT 298)
     const rows = [...v.findings.filter((f) => f.severity !== 'info').map(() => true), ...v.vulns.map((r) => M.honesty(r).confirmed)];
     return { n: rows.length, unsure: rows.filter((x) => !x).length };
   }
