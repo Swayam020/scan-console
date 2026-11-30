@@ -24,6 +24,8 @@ export const ZERO_WORD = 'CVSS 0.0: no impact rated';
 export const scored = (cvss) => typeof cvss === 'number' && Number.isFinite(cvss) && cvss >= 0;
 export const rowWord = (cvss) => (cvss === 0 ? ZERO_WORD : LEVEL_LABEL[levelOf(cvss)]);
 export const cvssNum = (cvss) => (scored(cvss) ? cvss.toFixed(1) : null);
+// …beside a row's own word: no second "CVSS 0.0" (the word says it), and none for no score (review 350fcbf8 NIT-1)
+export const cvssBeside = (cvss) => (scored(cvss) && cvss > 0 ? cvss.toFixed(1) : null);
 export const allZero = (rows) => (rows || []).length > 0 && rows.every((r) => r.cvss === 0);
 /** A CVE's title: the row's own `title`, else the CVE id alone. */
 export const cveInfo = (id) => ({ title: cveTitles.get(id) || id, vector: cveFacts.get(id)?.vector || null, fixed: cveFacts.get(id)?.fixed || null });
@@ -200,7 +202,10 @@ export const deviceLevel = (v) => deviceMark(v).level;
 export const wordSure = (v, mk = deviceMark(v)) => mk.sure;
 // …and a level beside "Known exploited" whose exploited rows all lack a score: the tag says so ("Known exploited, no score"), as
 // Live's feed line; never at 'unknown' (the level word already says "No score")
-export const kevNoScore = (rows, level) => { const k = (rows || []).filter((r) => r.kev); return level !== 'unknown' && k.length > 0 && k.every((r) => !scored(r.cvss)); };   // a 0.0 row is scored (NEXT 248)
+export const kevNoScore = (rows, level) => { const k = (rows || []).filter((r) => r.kev); return level !== 'unknown' && k.length > 0 && k.every((r) => levelOf(r.cvss) === 'unknown'); };
+// NEXT 248 (pen 30 Nov, S1): the tag's qualifier: '' (an exploited row gives the level), 'CVSS 0.0' (every exploited row is at 0.0,
+// so the level comes from other rows) or 'no score' (otherwise); as ", no score" the reader is told the level is not the exploited flaw's
+export const kevWord = (rows, level) => (!kevNoScore(rows, level) ? '' : allZero((rows || []).filter((r) => r.kev)) ? 'CVSS 0.0' : 'no score');
 export const hasKev = (v) => v.vulns.some((r) => r.kev);
 export const levelCounts = (rows) => { const c = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }; for (const r of rows) c[levelOf(r.cvss)]++; return c; };
 
@@ -247,12 +252,13 @@ export function feedProblem(vulns, findings, live, later) {
   // never "low"; kevNoScore: every known-exploited row is unscored while the worst comes from other rows (the line says so)
   const worst = fs.reduce((b, f) => up(b, levelClass(f.severity)), (vulns || []).reduce((b, r) => up(b, levelOf(r.cvss)), 'none'));
   const kevs = (vulns || []).filter((r) => r.kev), kev = kevs.length > 0;
-  const kevNoScore = kev && worst !== 'unknown' && kevs.every((r) => !scored(r.cvss));   // a 0.0 row is scored (NEXT 248)
+  const kevNoScore = kev && worst !== 'unknown' && kevs.every((r) => levelOf(r.cvss) === 'unknown');
+  const kevW = !kevNoScore ? '' : allZero(kevs) ? 'CVSS 0.0' : 'no score';   // NEXT 248 S1: as model.kevWord
   // review 7c1524ed MUST-1 (NEXT 240): a device with no CVE rows names its findings only ("0 known vulnerabilities" is false when
   // matching did not run: a failed or missing vulns step, an imported run)
   const nV = (vulns || []).length, base = nV ? problemWords(nV, fs.length) : `${figure(fs.length)} ${pl(fs.length, 'finding', 'findings')}`;
   const words = `${base}${live ? (later ? ' so far; findings are still being checked' : ' so far') : ''}`;
-  return { worst, kev, kevNoScore, show: worst === 'critical' || worst === 'high' || kev, words };
+  return { worst, kev, kevNoScore, kevWord: kevW, show: worst === 'critical' || worst === 'high' || kev, words };
 }
 // NEXT 240 (pen 30 Nov): the seed's candidate devices: every device that gets a line (feedProblem's show, over its CVEs and its
 // findings), ranked by feedProblem's worst, then known exploited, then its highest CVE score; at most n, the worst last (the feed

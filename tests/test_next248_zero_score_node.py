@@ -23,9 +23,9 @@ def test_the_console_and_the_pdf_use_the_same_words():
 
 @sts.needs_node
 def test_a_row_at_0_0_against_a_row_with_no_score():
-    out = _m("[0, null, undefined, 7.5, 0.1].map((c) => [m.levelOf(c), m.rowWord(c), m.cvssNum(c)])")
-    assert out == [["unknown", ZERO, "0.0"], ["unknown", "No score", None], ["unknown", "No score", None],
-                   ["high", "High", "7.5"], ["low", "Low", "0.1"]]
+    out = _m("[0, null, undefined, 7.5, 0.1].map((c) => [m.levelOf(c), m.rowWord(c), m.cvssNum(c), m.cvssBeside(c)])")
+    assert out == [["unknown", ZERO, "0.0", None], ["unknown", "No score", None, None], ["unknown", "No score", None, None],
+                   ["high", "High", "7.5", "7.5"], ["low", "Low", "0.1", "0.1"]]
 
 
 @sts.needs_node
@@ -36,13 +36,39 @@ def test_a_0_0_device_stays_in_the_grey_bucket():
 
 @sts.needs_node
 def test_a_known_exploited_cve_at_0_0_still_reads_known_exploited():
+    """S1 (pen 30 Nov): beside a level from other rows the tag says "Known exploited, CVSS 0.0", as ", no score" does for null."""
     kev0, kevnull, high = {"cvss": 0, "kev": True, **C}, {"cvss": None, "kev": True, **C}, {"cvss": 7.5, **C}
-    out = _m(f"""[m.kevNoScore({json.dumps([kev0, high])}, 'high'), m.kevNoScore({json.dumps([kevnull, high])}, 'high'),
-                 m.feedProblem({json.dumps([kev0, high])}, [], false, false).kevNoScore,
-                 m.feedProblem({json.dumps([kevnull, high])}, [], false, false).kevNoScore,
+    kevhigh = {"cvss": 7.5, "kev": True, **C}
+    out = _m(f"""[[m.kevNoScore({json.dumps([kev0, high])}, 'high'), m.kevWord({json.dumps([kev0, high])}, 'high')],
+                 [m.kevNoScore({json.dumps([kevnull, high])}, 'high'), m.kevWord({json.dumps([kevnull, high])}, 'high')],
+                 m.kevWord({json.dumps([kev0, kevnull, high])}, 'high'), m.kevWord({json.dumps([kevhigh, kev0])}, 'high'),
+                 m.feedProblem({json.dumps([kev0, high])}, [], false, false).kevWord,
+                 m.feedProblem({json.dumps([kevnull, high])}, [], false, false).kevWord,
                  m.feedProblem({json.dumps([kev0])}, [], false, false)]""")
-    assert out[:4] == [False, True, False, True]
-    assert out[4]["kev"] is True and out[4]["show"] is True and out[4]["kevNoScore"] is False   # still listed as known exploited
+    assert out[:6] == [[True, "CVSS 0.0"], [True, "no score"], "no score", "", "CVSS 0.0", "no score"]
+    assert out[6]["kev"] is True and out[6]["show"] is True and out[6]["kevWord"] == ""   # alone: its level word says 0.0
+
+
+def test_the_tag_feed_line_and_atlas_tip_carry_the_qualifier():
+    assert "const Q = { 'no score': '; it has no CVSS score', 'CVSS 0.0': " in FRAME
+    assert "Known exploited${w ? `, ${w}` : ''}" in FRAME                            # the tag: fixed words only
+    assert "known exploited${p.kevWord ? `, ${p.kevWord}` : ''}" in FRAME              # Live's feed line
+    assert "Yes (CISA KEV)${r.kevWord ? `, ${esc(r.kevWord)}` : ''}" in (UI / "dash/atlas/scene.js").read_text()
+    for name in ("frame.js", "pages/fix.js", "pages/home.js", "pages/map.js", "pages/patching.js", "pages/inetcard.js"):
+        assert not re.search(r"kevTag\([^)]*kevNoScore", (UI / name).read_text()), name     # every tag takes kevWord
+
+
+@sts.needs_node
+def test_the_vulnerabilities_list_puts_0_0_before_no_score_and_the_panel_names_both():
+    vulns = (UI / "pages/vulns.js").as_uri()
+    cves = [{"id": f"CVE-2099-04{i}", "cvss": c, "kev": False, "n": 1, "sure": 1, "where": [], "prods": [], "names": [], "short": [],
+             "devs": []} for i, c in enumerate([None, 0, 5.0, None, 0, 9.8])]
+    out = _m(f"""await (async () => {{ const V = await import({json.dumps(vulns)});
+      const d = {{ cves: {json.dumps(cves)}.map((x) => ({{ ...x, where: new Set(), prods: new Set(), names: new Set(), short: new Set(), devs: new Set() }})), possible: [] }};
+      return V.listData(d, {{ q: '', lvl: 'all', kev: false, sure: '', prod: '' }}, m).map((x) => x.cvss); }})()""")
+    assert out == [9.8, 5.0, 0, 0, None, None], out
+    assert "unknown: 'No score or 0.0' }" in VULNS
+    assert "g === 'zero' ? model.ZERO_WORD : g === 'unknown' ? 'No score' : LV_WORD[g]" in VULNS   # the null group stays "No score"
 
 
 @sts.needs_node
@@ -57,9 +83,9 @@ def test_a_plan_item_whose_rows_are_all_0_0_is_marked_zero():
     out = _m(f"""await (async () => {{ const P = await import({json.dumps(plan)}), devs = {json.dumps(devs)};
       return Object.fromEntries(Object.entries({json.dumps(rows)}).map(([k, hl]) => {{
         const it = P.buildPlan({{ state: {{ findings: [], headline: hl }}, device: (id) => devs[id] }}, m)[0];
-        return [k, [it.level, !!it.zero, it.kev, it.kevNoScore]]; }})); }})()""")
-    assert out == {"zero": ["unknown", True, True, False], "null": ["unknown", False, False, False],
-                   "mixed": ["unknown", False, False, False]}, out
+        return [k, [it.level, !!it.zero, it.kev, it.kevWord]]; }})); }})()""")
+    assert out == {"zero": ["unknown", True, True, ""], "null": ["unknown", False, False, ""],
+                   "mixed": ["unknown", False, False, ""]}, out
 
 
 def test_each_row_site_takes_the_row_word_and_never_prints_a_missing_score_as_0_0():

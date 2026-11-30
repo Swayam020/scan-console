@@ -137,7 +137,7 @@ def test_home_fix_first_tags_the_mixed_case_only(tmp_path):
 def test_the_map_card_tags_the_mixed_case_only():
     page = MAP.read_text()
     i = page.index("    const tags = [r.status === 'fragile'")
-    tags = page[i:page.index("\n", page.index("    if (r.kev) tags.push(kevTag(r.kevNoScore));", i))]
+    tags = page[i:page.index("\n", page.index("    if (r.kev) tags.push(kevTag(r.kevWord));", i))]
     assert tags.count("\n") == 2, tags   # the three lines that make the card's tags
     out = _js(f"""
 globalThis.document = {{ querySelector: () => null, querySelectorAll: () => [] }};
@@ -148,7 +148,7 @@ const sevMark = (l) => `<span class="sev">${{M.LEVEL_LABEL[l]}}</span>`;
 const out = {{}};
 for (const v of {json.dumps(devices())}) {{
   const mk = M.deviceMark(v);   // as scene.js makes the rec (level, kevNoScore, wordSure, kev)
-  const r = {{ status: 'done', lit: true, level: mk.level, kevNoScore: M.kevNoScore(v.vulns, mk.level), wordSure: M.wordSure(v, mk), kev: M.hasKev(v) }};
+  const r = {{ status: 'done', lit: true, level: mk.level, kevNoScore: M.kevNoScore(v.vulns, mk.level), kevWord: M.kevWord(v.vulns, mk.level), wordSure: M.wordSure(v, mk), kev: M.hasKev(v) }};
 {tags}
   out[v.label] = text(tags.join(' '));
 }}

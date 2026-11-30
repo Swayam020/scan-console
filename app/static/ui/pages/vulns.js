@@ -124,7 +124,7 @@ export function summaryData(d, feed, model) {
   const maxL = Math.max(1, ...LV.map((l) => lvl[l].n));
   const lvRows = LV.filter((l) => lvl[l].n || LEVELS.includes(l));
 
-  const kevRows = rows.filter((r) => r.kev), kevCves = d.cves.filter((x) => x.kev).sort((a, b) => b.cvss - a.cvss || b.n - a.n);
+  const kevRows = rows.filter((r) => r.kev), kevCves = d.cves.filter((x) => x.kev).sort((a, b) => (b.cvss ?? -1) - (a.cvss ?? -1) || b.n - a.n);
   const kevDevs = new Set(kevRows.map((r) => r.device)).size;
 
   // the three tiers are the snapshot's totals (matches, not_confirmed, possible), never counted from rows; a check that did not run reads "—"
@@ -160,7 +160,7 @@ const DONE = ['checked', 'partly checked', 'recorded by an import'];   // NIT-4:
 export const view = {
   summary(sd, { feed, model, ui, f, he }) {   // SAFETY: the held end word reaches coverage (it took the Stop word set, which coverage never reads)
     const { esc, sevMark, fmt } = ui, { LEVEL_LABEL } = model;
-    const LV_WORD = { ...LEVEL_LABEL, unknown: 'No score' };
+    const LV_WORD = { ...LEVEL_LABEL, unknown: 'No score or 0.0' };   // NEXT 248 S3: the bucket holds both, as the list's two groups say
     const { T, n, lvl, maxL, lvRows, kevCves, kevDevs, tier, top, maxP, notRun, none } = sd;
     // NEXT 258: no device checked: one not-checked panel, never level rows, tiers or a known-exploited count of 0; a held Stop says so far
     if (none && !notRun) { const dv = model.totals(feed.state).devices;
@@ -246,7 +246,7 @@ export const view = {
     const { feed, model, ui, f } = k, { esc, sevMark, kevTag, fmt } = ui, { levelOf, cveInfo, matchingRan, matchingDone, LEVEL_LABEL } = model;
     const LV_WORD = { ...LEVEL_LABEL, unknown: 'No score' };
     // NEXT 248: the 0.0 rows are their own group in the grey bucket ("CVSS 0.0: no impact rated"), apart from those with no score
-    const grpOf = (c) => (c === 0 ? 'zero' : levelOf(c)), grpWord = (g) => (g === 'zero' ? model.ZERO_WORD : LV_WORD[g]);
+    const grpOf = (c) => (c === 0 ? 'zero' : levelOf(c)), grpWord = (g) => (g === 'zero' ? model.ZERO_WORD : g === 'unknown' ? 'No score' : LV_WORD[g]);   // the list's groups apart; the panel row holds both
     let at = '';
     const body = list.map((x) => { const lv = levelOf(x.cvss), g = grpOf(x.cvss), short = [...x.short].join(', ');
       let grp = '';

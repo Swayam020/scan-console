@@ -468,7 +468,7 @@ export function createScene(root, feed, ctx, opt) {
         if (d.pos) { [cx, cz] = d.pos.get(v.id); r = 0; }   // opt.plane: its cell in the zone
         const mk = M.deviceMark(v), status = M.deviceStatus(v, s);
         const lit = M.deviceChecked(v, s);   // NEXT 232: the one rule Home's "devices checked" reads too (model.js)
-        next.set(v.id, { id: v.id, v, d, x: cx + Math.cos(a) * r, z: cz + Math.sin(a) * r * (at ? HZ : 0.5), level: mk.level, sure: mk.sure, kevNoScore: M.kevNoScore(v.vulns, mk.level), wordSure: M.wordSure(v, mk), status, lit, nover: M.noVersionRead(v, s) ? (hw || M.noVersionWhy(s)) : status === 'not-checked' ? hw : '',   // pen 30 Nov 3b
+        next.set(v.id, { id: v.id, v, d, x: cx + Math.cos(a) * r, z: cz + Math.sin(a) * r * (at ? HZ : 0.5), level: mk.level, sure: mk.sure, kevNoScore: M.kevNoScore(v.vulns, mk.level), kevWord: M.kevWord(v.vulns, mk.level), wordSure: M.wordSure(v, mk), status, lit, nover: M.noVersionRead(v, s) ? (hw || M.noVersionWhy(s)) : status === 'not-checked' ? hw : '',   // pen 30 Nov 3b
           lift: opt.tall && lit && !opt.plane ? (LIFT[mk.level] ?? LIFT.unknown) * (opt.view?.lift ?? 1) : 0, recent: s.phase.live && s.clock - Math.max(v.found_t || 0, v.updated_t || 0) <= RECENT_S,
           inet: M.classOf(v) === 'internet', name: M.nameOf(v), cls: M.classOf(v), cves: v.vulns.length, kev: M.hasKev(v) });
       });
@@ -1113,7 +1113,7 @@ export function createScene(root, feed, ctx, opt) {
       <div class="r"><span>Type</span><span>${esc(cls ? cls.one : 'Device')}</span></div>
       <div class="r"><span>Worst</span><span>${esc(levelText(r))}</span></div>
       ${r.status === 'not-checked' ? `<div class="r"><span>Known vulnerabilities</span><span>${r.nover ? `not checked: ${r.nover}` : 'not checked'}</span></div>` : r.lit && r.status !== 'fragile' ? `<div class="r"><span>Known vulnerabilities</span><span class="mono">${fmt(r.cves)}</span></div>` : ''}
-      ${r.kev ? `<div class="r"><span>Known exploited</span><span>Yes (CISA KEV)${r.kevNoScore ? ', no score' : ''}</span></div>` : ''}`;
+      ${r.kev ? `<div class="r"><span>Known exploited</span><span>Yes (CISA KEV)${r.kevWord ? `, ${esc(r.kevWord)}` : ''}</span></div>` : ''}`;
     tip.style.left = `${Math.min(cx + window.scrollX + 14, window.scrollX + innerWidth - 300)}px`;
     tip.style.top = `${cy + window.scrollY + 14}px`;
     tip.classList.add('on');

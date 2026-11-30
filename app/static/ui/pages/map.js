@@ -195,7 +195,7 @@ export function mount(host, feed, ctx) {
     const ports = M.portsChecked(s) ? `${fmt(v.open_ports)} open ${M.pl(v.open_ports, 'port', 'ports')}` : 'open ports not checked';
     const tags = [r.status === 'fragile' ? '<span class="mp-k fragile">Left alone on purpose</span>' : !r.lit ? `<span class="mp-k ${r.status}">${r.status === 'checking' ? 'Still being checked' : M.notCheckedWord(v, s, words(ctx)?.why)}</span>`
       : r.level === 'none' ? (v.possible.length ? '<span class="mp-k possible">Possible matches: check first</span>' : '<span class="mp-k none">Nothing found</span> <span class="conf">(we cannot see inside the device)</span>') : `${sevMark(r.level)}${r.wordSure ? '' : ' <span class="conf">not confirmed</span>'}`];
-    if (r.kev) tags.push(kevTag(r.kevNoScore));
+    if (r.kev) tags.push(kevTag(r.kevWord));
     if (r.inet) tags.push('<span class="mp-inet">Public address</span>');
     const reach = r.inet
       ? `<p>Found on a public address you approved${M.portsChecked(s) && v.ports?.length ? `, with ${v.ports.slice(0, 4).map((p) => `port <span class="mono">${M.portText(p.port)}</span>`).join(', ')} open` : ''}.</p>`

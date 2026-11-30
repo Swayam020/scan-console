@@ -38,8 +38,8 @@ def test_the_csv_link_line_is_unchanged_and_the_totals_strip_is_gone():
 def test_vulns_groups_by_level_with_the_word_and_no_patch_button():
     vulns = _code(VULNS.read_text())
     rows = _between(vulns, "  rows(list, d, k) {", "  sub(list, d,")
-    assert '<tr class="vn-grp"><td colspan="5">${sevMark(lv, LV_WORD[lv])}' in rows   # each group: the level's shape and word
-    assert '<span class="sr">${esc(LV_WORD[lv])}: </span>' in rows                    # each row: the word for screen readers
+    assert '<tr class="vn-grp"><td colspan="5">${sevMark(lv, grpWord(g))}' in rows    # each group: the level's shape and word (NEXT 248: 0.0 apart)
+    assert '<span class="sr">${esc(model.rowWord(x.cvss))}: </span>' in rows          # each row: the word for screen readers
     assert "data-soon" not in rows and "Patch" not in rows                             # patching is not set up: no per-row button
     assert 'colspan="5"' in rows and 'colspan="8"' not in vulns
     poss = _between(vulns, "  possibleRows:", "  rows(list, d, k) {")
