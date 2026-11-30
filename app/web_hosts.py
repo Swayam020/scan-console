@@ -492,9 +492,15 @@ def host_page(request: Request, site: str, run_id: str, device_id: str, tier: st
     if held:
         # review cc5b300f: while the Stop is held, as the feed holds it, no product, no CVE row and no finding whose rule reads
         # a product or a CVE row (feedview._rules_without_products: fails closed)
+        # review fb8f15f0 SHOULD-2: and no name, no service name (-sV's), no role a held rule gives (MUST-A2) and no identity
+        # evidence (a merge's reason can quote a name or a certificate)
         from app.feedview import _rules_without_products
-        safe = _rules_without_products(c.sites_root, site)[0]
-        detail["ports"] = [{**p, "product": None} for p in detail["ports"]]
+        safe, safe_roles = _rules_without_products(c.sites_root, site)
+        detail["ports"] = [{**p, "product": None, "service": None} for p in detail["ports"]]
+        detail["names"] = []
+        detail["evidence"] = []
+        if _role(device) not in safe_roles:
+            detail["role"] = "unknown"                 # as the feed shows it while its role patch is held
         findings = [f for f in findings if f.get("rule") in safe]
     return c.render(request, "host.html", {
         "site": site, "run_id": run_id, "run": rd.state, "device": detail,

@@ -741,3 +741,162 @@ def test_host_page_shows_them_once_the_stop_is_confirmed(tmp_path):
 
 def test_host_page_pin_lan_has_no_host_page(tmp_path):
     assert _host_page(tmp_path, lan=True, marker=True)[0] == 404
+
+
+# -- review fb8f15f0 round 4 (critical-reviewer CHANGES; pen 30 Nov) ---------------------------------------------------------------
+# MUST-A2: a role a held condition gives (product_regex, vuln_*, and now name_regex: names come from versions.json's nbstat,
+# rdp-ntlm-info and ssl-cert) is held, and so is every rule whose role_in names a held role (windows-no-agent, tier0-no-agent,
+# agent-not-reporting, rdp-on-vault) and every name_regex rule (anydesk).
+def _add_findings(run_dir, rows):
+    fj = json.loads((run_dir / "findings.json").read_text())
+    (fj["findings"] if isinstance(fj, dict) else fj).extend(rows)
+    (run_dir / "findings.json").write_text(json.dumps(fj))
+
+
+def _set_device(run_dir, device, **fields):
+    inv = json.loads((run_dir / "inventory.json").read_text())
+    for d in inv:
+        if d["id"] == device:
+            d.update(fields)
+    (run_dir / "inventory.json").write_text(json.dumps(inv))
+
+
+ROLE_RULE_ROWS = [
+    {"rule": "windows-no-agent", "severity": "info", "title": "t", "action": "a", "devices": [{"id": "192.0.2.20", "name": ""}]},
+    {"rule": "tier0-no-agent", "severity": "high", "title": "t", "action": "a", "devices": [{"id": "192.0.2.21", "name": ""}]},
+]
+
+
+def _role_rule_run(tmp_path, held):
+    run_dir, _ = _stopped_in_versions(tmp_path, **held)
+    _set_device(run_dir, "192.0.2.20", role="windows")                       # product_regex role
+    _set_device(run_dir, "192.0.2.21", role="pam-vault", names={"netbios": "VAULT-PSM01", "rdp": None, "tls": []})
+    _add_findings(run_dir, ROLE_RULE_ROWS)
+    return run_dir, _resnap(run_dir, live=held.get("live", False), stop_held=held.get("stop_held", False))
+
+
+@pytest.mark.parametrize("lan", [False, True], ids=["analyst", "lan"])
+@pytest.mark.parametrize("held", HELD, ids=HELD_IDS)
+def test_must_a2_rules_on_a_held_role_and_name_roles_are_held(tmp_path, held, lan):
+    _, snap = _role_rule_run(tmp_path, held)
+    out = lan_view(snap) if lan else snap
+    got = _findings(out)
+    assert "windows-no-agent" not in got and "tier0-no-agent" not in got, got
+    assert out["totals"]["findings"] == len(got) == 2                         # smb-signing + tls-legacy only
+    roles = _roles(out)
+    assert "192.0.2.20" not in roles and "192.0.2.21" not in roles, roles    # windows (product) and pam-vault (name) held
+
+
+@pytest.mark.parametrize("lan", [False, True], ids=["analyst", "lan"])
+def test_must_a2_a_confirmed_stop_sends_the_finished_devices_ones(tmp_path, lan):
+    _, snap = _role_rule_run(tmp_path, {})
+    out = lan_view(snap) if lan else snap
+    got = _findings(out)
+    assert got["windows-no-agent"] == ["192.0.2.20"] and got["tier0-no-agent"] == ["192.0.2.21"]
+    assert _roles(out)["192.0.2.20"] == "windows"
+
+
+def test_must_a2_the_sets_follow_role_dependencies_and_name_rules(tmp_path):
+    from app.feedview import _rules_without_products
+    safe, safe_roles = _rules_without_products(tmp_path / "sites", "lab")
+    for rule in ("windows-no-agent", "tier0-no-agent", "agent-not-reporting", "rdp-on-vault", "anydesk", "vuln-kev-banner"):
+        assert rule not in safe, rule
+    for rule in ("smb-signing-not-required", "tls-legacy-protocol", "printer-on-lan", "camera-on-lan"):
+        assert rule in safe, rule
+    for role in ("windows", "pam-vault", "jump-server"):
+        assert role not in safe_roles, role
+    assert {"linux", "printer", "camera", "domain-controller", "unknown"} <= safe_roles
+
+
+def test_must_a2_a_site_role_rule_on_a_held_role_holds_its_role_too(tmp_path):
+    """A role rule whose role_in names a held role gives a held role (followed until nothing changes)."""
+    from app.feedview import _rules_without_products
+    site = tmp_path / "sites" / "lab"
+    site.mkdir(parents=True)
+    (site / "rules.yml").write_text("roles:\n  - role: win-server\n    when: { role_in: [windows], ports_any: [3389] }\n"
+                                    "rules:\n  - id: win-server-rule\n    severity: low\n    title: t\n    action: a\n"
+                                    "    when: { role_in: [win-server] }\n")
+    safe, safe_roles = _rules_without_products(tmp_path / "sites", "lab")
+    if not safe and not safe_roles:
+        pytest.skip("this rules layer does not accept role_in on a role rule")
+    assert "win-server" not in safe_roles and "win-server-rule" not in safe
+
+
+# MUST-B: while held (and for any device not in v_patched once versions stopped), a diff entry names no product or service.
+@pytest.mark.parametrize("lan", [False, True], ids=["analyst", "lan"])
+@pytest.mark.parametrize("held", HELD, ids=HELD_IDS)
+def test_must_b_no_product_in_a_diff_entry_while_held(tmp_path, held, lan):
+    run_dir, _ = _stopped_in_versions(tmp_path, **held)
+    (run_dir / "diff.json").write_text(json.dumps({"previous": "20261129_100000", "new": [], "gone": [], "agents": None,
+                                                   "changes": [{"device": "192.0.2.20", "opened": [22], "closed": [80]},
+                                                               {"device": "192.0.2.21", "opened": [8080], "closed": []}]}))
+    snap = _resnap(run_dir, live=held.get("live", False), stop_held=held.get("stop_held", False))
+    out = lan_view(snap) if lan else snap
+    (diff,) = [e["diff"] for e in out["events"] if e.get("type") == "diff"]
+    entries = [p for c in diff["changes"] for p in c["opened"] + c["closed"]]
+    assert [p["port"] for p in entries] == [22, 80, 8080]
+    assert all(p.get("product") is None for p in entries), entries
+    assert not any(w in json.dumps(diff) for w in ("OpenSSH", "nginx", "Tomcat"))
+
+
+@pytest.mark.parametrize("lan", [False, True], ids=["analyst", "lan"])
+def test_must_b_a_confirmed_stop_names_products_only_for_the_finished_devices(tmp_path, lan):
+    run_dir, _ = _stopped_in_versions(tmp_path)
+    (run_dir / "diff.json").write_text(json.dumps({"previous": "20261129_100000", "new": [], "gone": [], "agents": None,
+                                                   "changes": [{"device": "192.0.2.20", "opened": [22], "closed": []},
+                                                               {"device": "192.0.2.21", "opened": [8080], "closed": []}]}))
+    out = lan_view(_resnap(run_dir)) if lan else _resnap(run_dir)
+    (diff,) = [e["diff"] for e in out["events"] if e.get("type") == "diff"]
+    by = {c["id"]: c["opened"][0].get("product") for c in diff["changes"]}
+    assert by == {"192.0.2.20": "OpenSSH", "192.0.2.21": None}
+
+
+# SHOULD-1: while held, a finding hit names no device (the name comes from versions' nbstat, rdp and cert reads).
+@pytest.mark.parametrize("lan", [False, True], ids=["analyst", "lan"])
+@pytest.mark.parametrize("held", HELD, ids=HELD_IDS)
+def test_should1_hit_names_are_blank_while_held(tmp_path, held, lan):
+    run_dir, snap = _stopped_in_versions(tmp_path, **held)
+    out = lan_view(snap) if lan else snap
+    hits = [h for e in out["events"] if e.get("type") == "finding" for h in e["finding"]["devices"]]
+    assert hits and all(not h.get("name") for h in hits), hits
+    assert "DC01" not in json.dumps([e for e in out["events"] if e.get("type") == "finding"])
+
+
+def test_should1_a_confirmed_stop_keeps_the_hit_names(tmp_path):
+    _, snap = _stopped_in_versions(tmp_path)
+    hits = {h["id"]: h["name"] for e in snap["events"] if e.get("type") == "finding" for h in e["finding"]["devices"]}
+    assert hits["192.0.2.10"] == "DC01"
+
+
+# SHOULD-2: the loopback host page holds names, the port's service name, a held role and the identity evidence too.
+@pytest.mark.parametrize("held", [dict(live=True), dict(marker=True), dict(window=True), dict(out=True)],
+                         ids=["stop-out-run", "stop-unconfirmed", "window-end", "manager-stop-out"])
+def test_should2_host_page_holds_names_service_role_and_evidence(tmp_path, held, monkeypatch):
+    real = _stopped_in_versions
+
+    def planted(tmp, **kw):
+        run_dir, snap = real(tmp, **kw)
+        _set_device(run_dir, "192.0.2.20", role="pam-vault",
+                    names={"netbios": "VAULT-PSM01", "rdp": "VAULT-PSM01", "tls": ["intranet.example.org"]},
+                    evidence=["192.0.2.20 / 192.0.2.23: same certificate intranet.example.org"])
+        return run_dir, snap
+
+    monkeypatch.setitem(globals(), "_stopped_in_versions", planted)
+    status, text = _host_page(tmp_path, **held)
+    assert status == 200
+    for word in ("VAULT-PSM01", "intranet.example.org", "pam-vault", "ssl/http", "192.0.2.23"):
+        assert word not in text, word
+
+
+def test_should2_host_page_shows_them_once_the_stop_is_confirmed(tmp_path, monkeypatch):
+    real = _stopped_in_versions
+
+    def planted(tmp, **kw):
+        run_dir, snap = real(tmp, **kw)
+        _set_device(run_dir, "192.0.2.20", role="pam-vault",
+                    names={"netbios": "VAULT-PSM01", "rdp": "VAULT-PSM01", "tls": ["intranet.example.org"]})
+        return run_dir, snap
+
+    monkeypatch.setitem(globals(), "_stopped_in_versions", planted)
+    status, text = _host_page(tmp_path)
+    assert status == 200 and "VAULT-PSM01" in text and "ssl/http" in text

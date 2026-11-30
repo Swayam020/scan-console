@@ -621,17 +621,20 @@ def _lst(value) -> list:
     return value if isinstance(value, list) else []
 
 
-def _diff_event(diff: dict, devices: list[dict]) -> dict:
+def _diff_event(diff: dict, devices: list[dict], named=None) -> dict:
     """diff.json in the feed's shape: `changes[]` are `{id, opened, closed}` with `{port, proto,
     product}` entries (the engine writes `device` and bare port numbers; proto and product come from
-    the inventory when it still lists the port, else None)."""
+    the inventory when it still lists the port, else None). `named` (review fb8f15f0 MUST-B): when not
+    None, only these devices' entries name a product or service (both are -sV's): with versions
+    stopped, the devices that get their services patch (none while the Stop is held)."""
     ports = {(d["id"], p.get("port")): p for d in devices if _plain(d["id"])
              for p in d.get("ports") or [] if isinstance(p, dict) and _plain(p.get("port"))}
 
     def entry(dev, port):
         known = ports.get((dev, port)) or {}
+        product = known.get("product") or known.get("service") or None
         return {"port": port, "proto": known.get("proto"),
-                "product": known.get("product") or known.get("service") or None}
+                "product": product if named is None or dev in named else None}
 
     changes = []
     for c in diff.get("changes") if isinstance(diff.get("changes"), list) else []:
@@ -648,13 +651,25 @@ def _diff_event(diff: dict, devices: list[dict]) -> dict:
 
 
 PRODUCT_CONDITIONS = frozenset(rules_mod.VULN_KEYS) | {"product_regex"}
+# review fb8f15f0 MUST-A2: what a Stop in versions holds. Products and CVE rows, and names: a device's names come from
+# versions.json too (nbstat, rdp-ntlm-info, ssl-cert; scanengine/inventory.py), so a name_regex role or rule is held with them.
+HELD_CONDITIONS = PRODUCT_CONDITIONS | {"name_regex"}
+
+
+def _held_by(when: dict, held_roles) -> bool:
+    """Whether a rule's conditions read held data: a held condition, or a role_in that names a held role."""
+    role_in = when.get("role_in")
+    names = set(role_in) if isinstance(role_in, (list, tuple)) else set()
+    return bool(HELD_CONDITIONS & set(when)) or bool(names & set(held_roles))
 
 
 def _rules_without_products(sites_path: Path, site: str) -> tuple[frozenset, frozenset]:
-    """(rule ids, role names) that read no product and no CVE row, in the product's rules with the site's own on top, the two
-    layers analyse evaluates (review cc5b300f MUST-A). A role name counts only when no product_regex role rule gives it. Fails
-    closed: rules that will not load, or load with any error, give two empty sets, so every such finding hit and role is held;
-    a finding whose rule is not in today's rules (an edited site file) is not in the set either."""
+    """(rule ids, role names) that read nothing a Stop in versions holds, in the product's rules with the site's own on top, the
+    two layers analyse evaluates (review cc5b300f MUST-A). Held: a role any role rule with a held condition (HELD_CONDITIONS)
+    gives, and, followed until nothing changes, a role any role rule whose role_in names a held role gives (review fb8f15f0
+    MUST-A2: analyse gives roles first, then checks role_in); a rule with a held condition or a role_in naming a held role.
+    Fails closed: rules that will not load, or load with any error, give two empty sets, so every such finding hit and role is
+    held; a finding whose rule is not in today's rules (an edited site file) is not in the set either."""
     own = Path(sites_path) / site / "rules.yml"
     try:
         rs = rules_mod.load_layers(PRODUCT_RULES, own if own.is_file() else None)
@@ -662,9 +677,14 @@ def _rules_without_products(sites_path: Path, site: str) -> tuple[frozenset, fro
         return frozenset(), frozenset()
     if rs.errors:
         return frozenset(), frozenset()
-    product_roles = {r.role for r in rs.roles if PRODUCT_CONDITIONS & set(r.when)}
-    return (frozenset(r.id for r in rs.rules if not PRODUCT_CONDITIONS & set(r.when)),
-            frozenset(r.role for r in rs.roles if r.role not in product_roles) | {"unknown"})
+    held_roles: set = set()
+    while True:
+        more = {r.role for r in rs.roles if _held_by(r.when, held_roles)} - held_roles
+        if not more:
+            break
+        held_roles |= more
+    return (frozenset(r.id for r in rs.rules if not _held_by(r.when, held_roles)),
+            frozenset(r.role for r in rs.roles if r.role not in held_roles) | {"unknown"})
 
 
 def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
@@ -729,6 +749,9 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         for f in findings:
             hits = [h for h in _lst(f.get("devices")) if f.get("rule") in safe
                     or (isinstance(h, dict) and h.get("id") in v_patched)]
+            # review fb8f15f0 SHOULD-1: a hit's name is the device's first name (rules.py), which versions read: blank
+            hits = [{**h, "name": ""} if isinstance(h, dict) and "name" in h and h.get("id") not in v_patched else h
+                    for h in hits]
             if hits:
                 kept.append({**f, "devices": hits})
         findings = kept
@@ -886,7 +909,8 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         events.append({"t": at("analyse"), "type": "finding",
                        "finding": {**f, "severity": _severity(f.get("severity"))}})
     if isinstance(ddata, dict):
-        events.append({"t": at("analyse"), "type": "diff", "diff": _diff_event(ddata, devices or [])})
+        events.append({"t": at("analyse"), "type": "diff",
+                       "diff": _diff_event(ddata, devices or [], v_patched if v_stopped else None)})
 
     audit, logs = [], {}
     if not lan:
