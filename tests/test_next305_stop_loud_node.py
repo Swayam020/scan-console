@@ -132,6 +132,22 @@ def test_the_confirm_is_loud_yes_first_and_dominant_and_keep_keeps_the_focus():
     css = re.sub(r"/\*.*?\*/", "", CSS.read_text(), flags=re.S)
     assert ".ui-stop-pop.loud .stop-yes {" in css and "text-transform: uppercase" in css[css.index(".ui-stop-pop.loud .stop-yes {"):].split("}")[0]
     loud = css[css.index(".ui-stop-pop.loud {"):].split("}")[0]
-    assert "var(--bad)" in loud and "max-width" in loud
+    assert "var(--bad)" in loud and "max-width" not in loud            # its 480px is wide-screen only (review d508a441 #3)
     unsent = css[css.index(".status-row .unsent {"):].split("}")[0]
     assert "text-transform: uppercase" in unsent and "var(--bad)" in unsent
+
+
+def test_review_d508a441_hidden_wins_over_every_status_row_span_rule_and_the_narrow_layout_is_kept():
+    """Review d508a441 #1: `.top .status.live .status-row > span { display: block }` (0,4,1) beat `.status-row .unsent[hidden]`
+    (0,3,0) and drew the band on every live run. The hidden rule is !important now, and it is the only rule that sets display on the
+    band with !important (so nothing can bring a hidden band back). #3: the widening and the box's 480px are wide-screen only."""
+    css = re.sub(r"/\*.*?\*/", "", CSS.read_text(), flags=re.S)
+    assert ".status-row .unsent[hidden] { display: none !important; }" in css
+    rules = re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+    for sel, body in rules:
+        if "display" in body and "!important" in body and ("unsent" in sel or "status-row" in sel):
+            assert sel.strip() == ".status-row .unsent[hidden]", sel
+    # every rule that shows the band (display other than none) only matches it shown: `:not([hidden])` (or no [hidden] case at all)
+    assert "@media (min-width: 861px) { .ui-stop-pop.loud { max-width: 480px; } }" in css
+    assert "@media (min-width: 861px) { .top .status.live:has(.unsent:not([hidden])) { flex-basis: 340px; max-width: 360px; } }" in css
+    assert ".top .status.live .status-row > span.unsent:not([hidden]) {" in css
