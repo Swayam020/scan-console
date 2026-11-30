@@ -129,3 +129,34 @@ def test_lan_keeps_the_fix2_rule(tmp_path):
     """Pen ruling A: the LAN view has no stage events, so it keeps FIX 2's reviewed rule (a row on the number hides it)."""
     lan = state("lan", stage=False)
     assert run([[UDP, lan, NO_ROWS], [UDP, lan, TCP_ROW]], tmp_path) == [NOTE, ""]
+
+
+# --- (3) S1 (the pen's ruling, 30 Nov, after the hv5e rehearsal): no note beside VMSA rows -------------------------------
+# A vmsa row (hv5e) is matched from the build the hypervisor read gave, not from the port's version field, so "not
+# matched" beside it is false. Rows carry `source` (VulnFinding.to_json, feedview LAN_ROW): the analyst view says the
+# note only when no row on that port is a vmsa one. The engine half (version_not_exact leaves the port out) is hv5e's.
+HTTPS = port(443, "tcp", "6.X - 8.X")
+HTTPS_NOTE = "version not exact (6.X - 8.X): not matched"
+
+
+def vmsa_row(p, where="vulns"):
+    rows = {"vulns": [], "possible": []}
+    rows[where] = [{"device": DEV, "port": p, "cve": "CVE-2099-0061", "source": "vmsa"}]
+    return rows
+
+
+@needs_node
+def test_analyst_no_note_beside_a_vmsa_row_on_the_port(tmp_path):
+    assert run([[HTTPS, NEW, vmsa_row(443)], [HTTPS, NEW, vmsa_row(443, "possible")]], tmp_path) == ["", ""]
+
+
+@needs_node
+def test_analyst_a_vmsa_row_elsewhere_or_an_nvd_row_on_the_port_keeps_the_note(tmp_path):
+    nvd = {"vulns": [{"device": DEV, "port": 443, "cve": "CVE-2099-0062", "source": "nvd"}], "possible": []}
+    assert run([[HTTPS, NEW, vmsa_row(902)], [HTTPS, NEW, nvd], [HTTPS, NEW, NO_ROWS]], tmp_path) == [HTTPS_NOTE] * 3
+
+
+@needs_node
+def test_lan_no_note_beside_a_vmsa_row_on_the_port(tmp_path):
+    lan = state("lan", stage=False)
+    assert run([[HTTPS, lan, vmsa_row(443)], [HTTPS, lan, NO_ROWS]], tmp_path) == ["", HTTPS_NOTE]
