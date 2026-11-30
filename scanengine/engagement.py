@@ -52,6 +52,9 @@ class Engagement:
     # (CMP1, Phase 4). Free text, optional, approved and hashed with the rest; nothing gates on them.
     sector: str | None = None
     frameworks: tuple[str, ...] = ()     # sorted, each once
+    # NEXT 277 RED 3 (pen 30 Nov): optional `time_budget_minutes`, in seconds; it can only LOWER the site's budget
+    # (authority.effective_time_budget), never raise it; None = the site's own
+    time_budget_s: int | None = None
 
 
 def _require(doc: dict, key: str, where: str):
@@ -225,10 +228,21 @@ def _engagement(where: str, eid: str, site_name: str, doc) -> Engagement:
     # D-12: absent is None / (); present must say something, so a blank line is not a silent no
     sector = _text(doc["sector"], "sector", where) if "sector" in doc else None
     frameworks = _frameworks(doc["frameworks"], where) if "frameworks" in doc else ()
+    time_budget_s = _time_budget(doc["time_budget_minutes"], where) if "time_budget_minutes" in doc else None
     return Engagement(id=eid, site=site_name, approver_name=name, approver_role=role,
                       approver_email=email, approved_on=approved_on, start=start, end=end,
                       ranges=ranges, profiles=profiles, scope_sha256=sha, intensity=intensity,
-                      hosts=hosts, sector=sector, frameworks=frameworks)
+                      hosts=hosts, sector=sector, frameworks=frameworks, time_budget_s=time_budget_s)
+
+
+def _time_budget(value, where: str) -> int:
+    """NEXT 277 RED 3: an engagement's `time_budget_minutes`, as the site key reads it (site.TIME_BUDGET_MIN..MAX, a plain int,
+    never a bool, float, string or null: present must say something, as D-12's keys), in seconds."""
+    from scanengine.site import TIME_BUDGET_MAX, TIME_BUDGET_MIN
+    if type(value) is not int or not TIME_BUDGET_MIN <= value <= TIME_BUDGET_MAX:
+        raise EngagementError(f"{where}: time_budget_minutes: must be one plain whole number of minutes, {TIME_BUDGET_MIN} "
+                              f"to {TIME_BUDGET_MAX}, got {value!r}")
+    return value * 60
 
 
 def _engagement_path(site: Site, eid: str) -> Path:
@@ -242,11 +256,18 @@ def load_engagement(site: Site, eid: str) -> Engagement:
     f = _engagement_path(site, eid)
     if not f.is_file():
         raise EngagementError(f"{f}: not found")
+    text = f.read_text(encoding="utf-8")     # read once: the line check below judges the very text that was parsed (r2 NIT 2)
     try:
-        doc = yaml.safe_load(f.read_text(encoding="utf-8"))
+        doc = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise EngagementError(f"{f}: {exc}") from exc
     eng = _engagement(str(f), eid, site.name, doc)
+    if eng.time_budget_s is not None:
+        # review 2cd2bf2c NIT 4: the file's own line is plain digits, as site.yml's must be (no 017, 0x1e, 1_5, 1:30, +20)
+        from scanengine.site import budget_line_ok
+        if not budget_line_ok(text, eng.time_budget_s // 60):
+            raise EngagementError(f"{f}: time_budget_minutes: must be written as one plain whole number of minutes on its "
+                                  "own line")
     written = doc.get("checksum") if isinstance(doc, dict) else None
     if written != engagement_checksum(eng):
         # recomputed from what the file was read as: reformatting it changes nothing, an edit is a
@@ -317,6 +338,8 @@ def engagement_checksum(eng: Engagement) -> str:
         payload["sector"] = eng.sector
     if eng.frameworks:
         payload["frameworks"] = list(eng.frameworks)
+    if eng.time_budget_s is not None:      # NEXT 277 RED 3, the same trick: an approval without one keeps its old hash
+        payload["time_budget_minutes"] = eng.time_budget_s // 60
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 

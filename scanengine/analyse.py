@@ -5,7 +5,7 @@ from pathlib import Path
 
 from scanengine import coverage as cov
 from scanengine import cdn, hvwords, inventory, likely_roles, rulestats, rules, vulns
-from scanengine.diff import diff, failed_version_hosts, previous_run
+from scanengine.diff import diff, failed_version_hosts, previous_run, versions_left_out
 from scanengine.oui import FIX
 from scanengine.run import check_schema
 from scanengine.scope import Scope
@@ -91,7 +91,7 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
     result = {"previous": prev.name if prev else None}
     if prev:
         result |= diff(json.loads((prev / "inventory.json").read_text()), devices,
-                       failed_version_hosts(prev))
+                       failed_version_hosts(prev), baseline_left_out=versions_left_out(prev))
     (run_dir / "diff.json").write_text(json.dumps(result, indent=1))
     return {"devices": len(devices), "addresses": sum(len(d["ips"]) for d in devices),
             "findings": len(findings), "rule_errors": len(ruleset.errors),

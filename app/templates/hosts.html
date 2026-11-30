@@ -26,6 +26,11 @@
 <p class="notice notice-warn">Partial run: {{ partial_failed|join(", ") }} failed — what is listed
   here is what the rest of the run saw.</p>
 {% endif %}
+{% if run_finished and partial_left_out %}
+{# NEXT 277: a check a time budget left out is not a failed one; it was not started #}
+<p class="notice notice-warn">Partial run: {{ partial_left_out|join(", ") }} left out — what is listed here is what
+  the rest of the run saw.</p>
+{% endif %}
 {% if siem_configured and total and not coverage.agents_checked %}
 <p class="notice notice-warn">This run read no register of agents, or not one covering every
   address, so the agent column says <em>not checked</em> for the devices nobody looked at — that is

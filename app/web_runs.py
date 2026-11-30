@@ -34,7 +34,7 @@ from app.security import check_token
 from app.manager import stop_fields
 from app.scanprogress import progress_fields
 from scanengine import acktext
-from scanengine.run import check_schema
+from scanengine.run import check_schema, left_out_labels
 from scanengine import cli, report, report_vulns, rulestats, vulns
 from scanengine.site import SiteError, load_site
 from scanengine.sitelock import LockHeld, acquire, acquire_print
@@ -456,6 +456,8 @@ def _run_page(request: Request, site: str, run_id: str, report_error: str | None
         # the scan stages that failed, which a `partial` run has to name (audit item 1), and the
         # artefacts this run wrote that this console cannot read (audit item 6)
         "failed": views.failed_stages(status.get("stages")),
+        # NEXT 277 (review 2cd2bf2c MINOR 2): the stages a time budget left out, each with why
+        "left_out": left_out_labels(status.get("stages")),
         "unreadable": None if running else _unreadable(rd),
         # the devices this run's rules gave no role to, counted the way every other page counts them
         "unknowns": None if running else _unknowns(c, site, run_id),

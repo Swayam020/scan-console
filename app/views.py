@@ -4,7 +4,7 @@ from datetime import datetime
 
 from app.rundata import COMPLETE
 from scanengine.estimate import duration_text
-from scanengine.run import COUNTS_NOT_SHOWN, RunState
+from scanengine.run import COUNTS_NOT_SHOWN, RunState, left_out_labels
 from scanengine.text import plural              # re-exported: templates use it as a filter
 
 # A run goes running -> done | partial | stopped | interrupted; failed is the manager's word for an
@@ -61,7 +61,9 @@ def run_notice(state: dict | None) -> dict:
     so."""
     word = state.get("state") if isinstance(state, dict) else None
     return {"run_finished": word in COMPLETE,
-            "partial_failed": (failed_stages(state.get("stages")) if word == "partial" else [])}
+            "partial_failed": (failed_stages(state.get("stages")) if word == "partial" else []),
+            # NEXT 277 (review 2cd2bf2c MINOR 2): the stages a time budget left out, each with why
+            "partial_left_out": (left_out_labels(state.get("stages")) if word == "partial" else [])}
 
 
 def run_label(state: str) -> str:

@@ -132,6 +132,11 @@
 <section class="notice notice-warn" id="partial-run"><p>Partial run: {{ failed|join(", ") }} failed
   — what is listed below is what the rest of the run saw.</p></section>
 {% endif %}
+{% if state == "partial" and left_out %}
+{# NEXT 277: the checks a time budget left out, each with why; not started, so not failed #}
+<section class="notice notice-warn" id="left-out-run"><p>Partial run: {{ left_out|join(", ") }} left out
+  — what is listed below is what the rest of the run saw.</p></section>
+{% endif %}
 
 {% if not live %}{{ run_links(site, run_id, "run") }}{% endif %}
 
