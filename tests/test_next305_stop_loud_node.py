@@ -1,0 +1,138 @@
+"""NEXT 305 (STOP-LOUD-30N, Swayam 30 Nov 22:22, "Keep Yes, make it loud"): his top-bar Stop at ~22:15 sent nothing: the confirm
+was opened and "Yes, stop it" likely never pressed, and nothing said so while the scan ran on. The two-click Stop stays; while the
+confirm is open the top bar says "Not stopped yet" (beside the live status, never in place of it; shown in capitals), cleared on Yes,
+Keep scanning, Escape, and when the run is no longer live. The confirm is bigger and red, Yes first and dominant (capitals) but NOT
+focused: K1 stands (pen 30 Nov: focus stays on "Keep scanning"). Same send path: still exactly one POST per Yes.
+
+The real app/static_analyst/scan/uistop.js runs in node on item 31 b's DOM stub; the band is frame.js's own NEXT 305 block, lifted
+between its markers and run against that DOM (its `$` finds the band element)."""
+import json
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+from test_item31b_stop_note_by_hand_once_node import HARNESS as H31B
+from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
+
+REPO = Path(__file__).resolve().parents[1]
+UISTOP = REPO / "app" / "static_analyst" / "scan" / "uistop.js"
+FRAME = REPO / "app" / "static" / "ui" / "frame.js"
+UIHTML = REPO / "app" / "templates" / "ui.html"
+CSS = REPO / "app" / "static" / "ui" / "css" / "app.css"
+BAND_OPEN, BAND_CLOSE = "// NEXT 305 band {", "// } NEXT 305 band"
+
+TAIL = r"""
+const band = new El('b', { id: 'status-unsent', hidden: '' });
+globalThis.$ = (sel) => (sel === '#status-unsent' ? band : null);
+const { stopAsking, paintUnsent } = eval(`(() => { ${bandSrc}; return { stopAsking, paintUnsent }; })()`);
+globalThis.__posts = [];
+const { mount } = await import(root + '/uistop.js');
+const flush = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+let state = { here: true, site: 'lab', run_id: 'r1', phase: 'running', stopping: false, stop_failed: false };
+globalThis.__get = async () => state;
+let live = true;
+const stop = mount({ before: (b) => { globalThis.__box = b; } }, { site: 'lab', runId: 'r1', token: 't', live: () => live });
+const box = globalThis.__box, q = (s) => box.querySelector(s);
+await flush();
+const out = [];
+for (const s of JSON.parse(stepsJson)) {
+  if (s === 'open') q('[data-stop-open]').click();
+  if (s === 'keep') q('[data-stop-keep]').click();
+  if (s === 'escape') for (const f of q('[data-stop-confirm]').listeners.keydown || []) f({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  if (s === 'yes') q('[data-stop-yes]').click();
+  if (s === 'ends') live = false;
+  await flush();
+  paintUnsent(live);                       // the frame's MutationObserver runs updateStatus on every hidden change of the box
+  const f = globalThis.__focused;
+  out.push({ step: s, band: !band.hidden, open: !q('[data-stop-confirm]').hidden, posts: globalThis.__posts.length,
+             focus: f ? [...f.attrs.keys()].find((k) => k.startsWith('data-stop-')) || f.tag : null });
+}
+stop.destroy();
+console.log(JSON.stringify(out));
+"""
+
+
+def _band_src():
+    js = FRAME.read_text()
+    assert js.count(BAND_OPEN) == 1 and js.count(BAND_CLOSE) == 1, "frame.js has no NEXT 305 band block"
+    return js[js.index(BAND_OPEN):js.index(BAND_CLOSE)]
+
+
+def _run(tmp_path, steps):
+    path, env = NODE if NODE else (None, None)
+    if path is None:
+        pytest.fail(f"node is needed for this test: {NODE_BROKEN}")
+    root = tmp_path / "scan"
+    root.mkdir()
+    src = UISTOP.read_text()
+    assert src.count("from '/static/ui/net.js';") == 1
+    (root / "uistop.js").write_text(src.replace("from '/static/ui/net.js';", "from './net.js';"))
+    (root / "net.js").write_text("export const getJSON = (u) => globalThis.__get(u);\n"
+                                 "export const postAnswer = async (u, b) => { globalThis.__posts.push([u, b]); return { status: 202, json: { status: 'stopping' } }; };\n")
+    (root / "package.json").write_text('{"type":"module"}')
+    head = H31B[:H31B.index("const { mount } = await import(root + '/uistop.js');")]
+    head = head.replace("const [, , root, stepsJson] = process.argv;", "const [, , root, stepsJson, bandSrc] = process.argv;")
+    head = head.replace("  focus() {} before() {} remove() {}", "  focus() { globalThis.__focused = this; } before() {} remove() {}")
+    head = head.replace("globalThis.document = { createElement: (t) => new El(t) };",
+                        "globalThis.document = { createElement: (t) => new El(t), activeElement: null, getElementById: () => null,\n"
+                        "  querySelector: (sel) => (sel === '.ui-stop [data-stop-confirm]' && globalThis.__box ? globalThis.__box.querySelector('[data-stop-confirm]') : null) };")
+    assert "bandSrc" in head and "__focused" in head and "querySelector: (sel)" in head
+    (tmp_path / "h.mjs").write_text(head + TAIL)
+    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), json.dumps(steps), _band_src()],
+                       capture_output=True, text=True, env=env, timeout=60)
+    assert r.returncode == 0, r.stderr[-2000:]
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+@needs_node
+@pytest.mark.parametrize("close", ["keep", "escape"])
+def test_the_band_says_not_stopped_yet_while_the_confirm_is_open_and_clears_on_keep_and_escape(tmp_path, close):
+    opened, closed = _run(tmp_path, ["open", close])
+    assert opened["open"] and opened["band"] and opened["posts"] == 0
+    assert opened["focus"] == "data-stop-keep"                          # K1 unchanged: never on Yes
+    assert not closed["open"] and not closed["band"] and closed["posts"] == 0
+
+
+@needs_node
+def test_yes_clears_the_band_and_sends_exactly_one_post(tmp_path):
+    opened, yes, again = _run(tmp_path, ["open", "yes", "yes"])
+    assert opened["band"] and opened["focus"] == "data-stop-keep"
+    assert not yes["band"] and not yes["open"] and yes["posts"] == 1
+    assert again["posts"] == 1                                           # one click, one POST, never resent
+
+
+@needs_node
+def test_the_band_clears_when_the_run_ends_while_the_confirm_is_open(tmp_path):
+    opened, ended = _run(tmp_path, ["open", "ends"])
+    assert opened["band"] and not ended["band"]
+
+
+def test_the_band_element_sits_beside_the_status_and_is_painted_before_any_early_return():
+    html = UIHTML.read_text()
+    row = html[html.index('<div class="status-row">'):html.index("</div>", html.index('<div class="status-row">'))]
+    assert '<b id="status-text">' in row and '<span id="status-unsent" class="unsent" hidden>Not stopped yet</span>' in row
+    js = FRAME.read_text()
+    upd = js[js.index("function updateStatus() {"):]
+    upd = upd[:upd.index("\n}\n")]
+    first_return = upd.index("return;")
+    assert upd.index("paintUnsent(s.phase.live);") < first_return     # every path of the band writer paints it
+    assert js.count("$('#status-text').innerHTML") == 4                 # the band never writes the status text (4-writer pin)
+    band = _band_src()
+    assert "const stopAsking = () => { const c = document.querySelector('.ui-stop [data-stop-confirm]'); return Boolean(c && !c.hidden); };" in band
+    assert "const paintUnsent = (live) => { const u = $('#status-unsent'); if (u) u.hidden = !(live && stopAsking()); };" in band
+
+
+def test_the_confirm_is_loud_yes_first_and_dominant_and_keep_keeps_the_focus():
+    src = UISTOP.read_text()
+    pop = src[src.index("data-stop-confirm"):src.index("</div>\n  </div>", src.index("data-stop-confirm"))]
+    assert '<div class="ui-stop-pop loud" data-stop-confirm role="dialog" aria-label="Stop this scan" hidden>' in src
+    assert pop.index("data-stop-yes") < pop.index("data-stop-keep")
+    assert '<button class="btn danger stop-yes" type="button" data-stop-yes>Yes, stop it</button>' in pop
+    assert '<button class="btn small" type="button" data-stop-keep>Keep scanning</button>' in pop
+    css = re.sub(r"/\*.*?\*/", "", CSS.read_text(), flags=re.S)
+    assert ".ui-stop-pop.loud .stop-yes {" in css and "text-transform: uppercase" in css[css.index(".ui-stop-pop.loud .stop-yes {"):].split("}")[0]
+    loud = css[css.index(".ui-stop-pop.loud {"):].split("}")[0]
+    assert "var(--bad)" in loud and "max-width" in loud
+    unsent = css[css.index(".status-row .unsent {"):].split("}")[0]
+    assert "text-transform: uppercase" in unsent and "var(--bad)" in unsent
