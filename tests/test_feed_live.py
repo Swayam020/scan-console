@@ -8,6 +8,7 @@ cursor; a malformed cursor is a 400. The LAN instance takes the same rules throu
 (LAN-LIVE-26N, at the end): its cursor the hash of the allow-listed body, its progress plain words. Run folders are planted (tests/live_fixture.py, tests/ui_fixture.py) or written by
 tests/fake_engine.py; documentation addresses only, no network, no real scan.
 """
+import gc
 import hashlib
 import json
 import re
@@ -380,15 +381,24 @@ def test_an_engineless_running_folder_reads_interrupted_never_live(tmp_path, mak
 POLL_CPU_S = 0.5                    # one poll of an unchanged live run, every file memoised
 
 
+def _cpu(call):
+    """process_time of one poll. NEXT 246 (pen 30 Nov): a full garbage collection first, so a generation-2 pass over the
+    test worker's own heap (thousands of earlier tests: 0.1-0.25 s alone, about twice that under a loaded -n 8 suite)
+    never lands inside the window; the poll's own work and its own collections still count, the bound is unchanged."""
+    gc.collect()
+    began = time.process_time()
+    out = call()
+    return out, time.process_time() - began
+
+
 def test_a_poll_on_254_devices_is_cpu_bound(tmp_path, make_app, live_route):
     plant_live(tmp_path, 3, n=254)                                     # vulns running: 254 devices, all files
     client = make_app()
     cursor = feed(client).json()["cursor"]                              # the cold build
     costs = []
     for _ in range(5):
-        began = time.process_time()
-        r = feed(client, f"?since={cursor}")
-        costs.append(time.process_time() - began)
+        r, cost = _cpu(lambda: feed(client, f"?since={cursor}"))
+        costs.append(cost)
         assert r.json() == {"cursor": cursor, "unchanged": True}
     assert max(costs) < POLL_CPU_S, costs
 
@@ -406,16 +416,14 @@ def test_a_lan_poll_on_254_devices_is_cpu_bound(tmp_path, make_app, live_route, 
         "step_name": feedview.STAGE_CATALOG["vulns"]["plain"], "step_pct": 1, "step_over": False})
     hits, misses = [], []
     for _ in range(3):
-        began = time.process_time()
-        r = feed(lan, f"?since={cursor}")
-        hits.append(time.process_time() - began)
+        r, cost = _cpu(lambda: feed(lan, f"?since={cursor}"))
+        hits.append(cost)
         assert r.json() == {"cursor": cursor, "unchanged": True}
     for pct in (2, 3, 4):
         monkeypatch.setattr(web_ui, "progress_fields", lambda *_a, p=pct: {
             "step_name": feedview.STAGE_CATALOG["vulns"]["plain"], "step_pct": p, "step_over": False})
-        began = time.process_time()
-        body = feed(lan, f"?since={cursor}").json()
-        misses.append(time.process_time() - began)
+        body, cost = _cpu(lambda: feed(lan, f"?since={cursor}").json())
+        misses.append(cost)
         assert body["progress"]["step_pct"] == pct and len(of(body, "device")) == 254
     assert max(hits) < POLL_CPU_S and max(misses) < POLL_CPU_S, (hits, misses)
 
