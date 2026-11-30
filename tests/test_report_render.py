@@ -701,7 +701,9 @@ def test_the_methodology_reports_each_stage_with_its_state_and_its_reason(html):
     body = part(html, "method")
     for stage in ("discover", "ports", "versions", "web", "wazuh", "analyse"):
         assert stage in body, f"the stage table omits {stage}"
-    assert "site has no nuclei templates" in body       # a skipped stage says why, in plain words
+    # r7c: a skipped stage says why in page 2's plain words; its own reason is in the loopback annex (Appendix J) only
+    assert "<td>web</td><td>skipped</td><td>—</td><td>This step did not run in this scan.</td>" in body
+    assert "site has no nuclei templates" not in body
     assert "deterministic" in body.lower()              # the run is repeatable, not judgement-based
 
 
@@ -920,7 +922,8 @@ def test_an_empty_appendix_says_nothing_was_found(tmp_path, site, letter):
 def test_each_appendix_with_rows_starts_a_fresh_page(annex):
     assert re.findall(r'<section id="annex-([a-z]+)"( class="page")?', annex) == [
         ("a", ' class="page"'), ("b", ' class="page"'), ("c", ' class="page"'), ("d", ""), ("e", ""),
-        ("f", ""), ("cve", "")]                                  # G-I have no section at all in a run that has none of them
+        ("f", ""), ("cve", ""), ("j", ' class="page"')]          # G-I have no section at all in a run that has none of them;
+    # J (r7c), each step's own reason, is always there
 
 
 def test_an_appendix_with_rows_breaks_the_page_and_one_without_does_not(tmp_path, site, run_dir):
@@ -1240,8 +1243,10 @@ def test_generate_writes_both_files_into_the_run_folder_it_read(tmp_path, site, 
     # (the pen 29 Nov, review afb3447c item 1); the annex has no findings list.
     for text in ("Internal Network Scan", ORG, "SMB signing not required", "No SIEM agent",
                  "Web panel exposed", "192.0.2.9", "file01.lab", "7.95",
-                 "site has no nuclei templates", DIFF["previous"], "counter(pages)"):
+                 "This step did not run in this scan.", DIFF["previous"], "counter(pages)"):
         assert text in page, f"the rendered page does not carry {text}"
+    assert "site has no nuclei templates" not in page                       # r7c: the step's own reason is the annex's
+    assert "site has no nuclei templates" in annex_path.read_text(encoding="utf-8")
 
 
 def test_generate_writes_the_page_before_it_prints(tmp_path, site, run_dir, monkeypatch):

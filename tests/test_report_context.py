@@ -481,16 +481,16 @@ def test_method_reports_stages_tools_fragile_hosts_and_the_site_scope(tmp_path, 
         "stage_times": [],      # Z0 (scan-speed Task 13): this run recorded no estimates
         "speed": None,          # NETLIMIT-2: this run recorded no intensity
         "stages": [
-            {"name": "discover", "state": "done", "reason": None, "counts": {"hosts": 4}, "no_host": False},
-            {"name": "ports", "state": "done", "reason": None, "counts": {"open": 6}, "no_host": False},
-            {"name": "versions", "state": "done", "reason": None, "counts": {},
+            {"name": "discover", "state": "done", "reason": None, "counts": {"hosts": 4}, "plain": None, "no_host": False},
+            {"name": "ports", "state": "done", "reason": None, "counts": {"open": 6}, "plain": None, "no_host": False},
+            {"name": "versions", "state": "done", "reason": None, "counts": {}, "plain": None,
              "no_host": False},   # B9 item 7: no "probed" count recorded, which is not a 0
             {"name": "web", "state": "skipped", "reason": "site has no nuclei templates",
-             "counts": {}, "no_host": False},
+             "counts": {}, "plain": "This step did not run in this scan.", "no_host": False},   # r7c: main prints `plain`
             {"name": "wazuh", "state": "done", "reason": None,
-             "counts": {"agents_active": 1, "alerts_from_scan": 7}, "no_host": False},
+             "counts": {"agents_active": 1, "alerts_from_scan": 7}, "plain": None, "no_host": False},
             {"name": "analyse", "state": "done", "reason": None,
-             "counts": {"devices": 3, "findings": 3, "rule_errors": 1}, "no_host": False}],
+             "counts": {"devices": 3, "findings": 3, "rule_errors": 1}, "plain": None, "no_host": False}],
         "tools": TOOL_VERSIONS,
         "fragile_devices": 1,
         "auto_fragile": None,    # Z7: this run never classified (before schema 1.2)
@@ -500,7 +500,8 @@ def test_method_reports_stages_tools_fragile_hosts_and_the_site_scope(tmp_path, 
         "site_scope": {"allow": ["192.0.2.0/29"], "deny": ["192.0.2.1/32"],
                        "fragile": ["192.0.2.7/32"]},
         "retention": DEFAULT_RETENTION_LINE,
-        "analyst": {"included": False, "why_not": "the analyst was not run on this run"}}
+        "analyst": {"included": False, "why_not": "the analyst was not run on this run",
+                    "why_not_plain": "the analyst was not run on this run"}}
 
 
 def test_method_states_the_site_s_own_retention_policy(tmp_path):

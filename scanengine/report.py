@@ -51,10 +51,12 @@ from scanengine.tools import scrubbed_environ
 from scanengine.text import plural
 from scanengine import report_main
 from scanengine.client_words import client_text
+from scanengine.area_words import _not_checked_reason
 
 NO_ANALYSIS = "run has no inventory; run analysis first"   # the one refusal message the CLI prints
 OTHER_ROLES = ("camera", "printer", "unknown")  # roles coverage lists host by host, not per role
 SUMMARY_SEVERITIES = ("critical", "high")       # severities the summary names one finding at a time
+ANALYST_UNREADABLE = "the analyst's notes could not be read"     # r7c: main's words for analyst_error (raw text: Appendix J)
 POST_STAGES = ("analyst", "report")            # pipeline.POST_STAGES: not scan stages (see _method)
 # Appendix A's line about a device an edge answers for, and what its ports therefore describe
 # (inventory.build puts the label and the names on the record; no rule fires on an edge's ports).
@@ -685,7 +687,11 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
     stage = run.stages.get("analyst")
     return {
         "pre_run_gaps": run.pre_run_gaps,
+        # r7c (pen 1 Dec, "(i)"): `reason` is the stage's own text (tools, exit codes, paths, a SIEM client's exception), for
+        # the loopback annex's stage record (Appendix J) only; the LAN-served main report prints `plain`, page 2's sentence for
+        # the state (area_words.PLAIN_REASON via _not_checked_reason, which reads only a reason's fixed head), None when done
         "stages": [{"name": name, "state": s.state, "reason": s.reason, "counts": s.counts,
+                    "plain": None if s.state == "done" else _not_checked_reason(run.state, s.state, s.reason),
                     "no_host": _reached_none(name, s)}
                    for name, s in run.stages.items() if name not in POST_STAGES],
         "stage_times": _stage_times(run),
@@ -697,7 +703,22 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
         "analyst": {"included": notes is not None,
                     "why_not": None if notes is not None else
                     analyst_error or (stage.reason or f"the analyst stage was {stage.state}")
-                    if stage or analyst_error else "the analyst was not run on this run"}}
+                    if stage or analyst_error else "the analyst was not run on this run",
+                    # r7c: the main report's words for it, never the stage's or the parser's own text
+                    "why_not_plain": None if notes is not None else _analyst_plain(run.state, stage, analyst_error)}}
+
+
+def _analyst_plain(run_state: str, stage, analyst_error: str | None) -> str:
+    """Why section 8 is missing, as the LAN-served main report says it: a fixed sentence, lower-case and without its full
+    stop (it follows "No analyst notes in this report: "). The raw why (`why_not`) stays for the annex's stage record."""
+    if analyst_error:
+        return ANALYST_UNREADABLE
+    if not stage:
+        return "the analyst was not run on this run"
+    if stage.state == "done":
+        return "the analyst wrote no notes"
+    plain = _not_checked_reason(run_state, stage.state, stage.reason)
+    return plain[0].lower() + plain[1:].rstrip(".")
 
 
 NOTE_KEYS = {"summary": ("text",), "chains": ("title", "text"), "gaps": ("text",)}
@@ -1166,7 +1187,8 @@ ANNEX_SECTIONS = (("A", "Inventory"), ("B", "Service versions"), ("C", "Web resu
                   ("E", "TLS and SSH weaknesses"), ("F", "SIEM agents not reporting"),
                   ("CVE", "Known vulnerabilities (CVEs)"), ("G", "Ubuntu CVEs with no fix released"),
                   ("H", "Possible CVE matches, listed apart and not counted (with the reason)"),
-                  ("I", "CVEs the distro's own security data rules out"))
+                  ("I", "CVEs the distro's own security data rules out"),
+                  ("J", "Stage record, in each step's own words"))
 
 
 def _listed(block) -> int:
@@ -1213,6 +1235,7 @@ def annex_index(ctx: dict) -> list[dict]:
         "H": _listed(vulns.get("appendix_unverified") or {}) if vdone else vword,
         "I": (vword if not vdone else _listed(vulns.get("appendix_ruled") or {}) if vulns.get("ruled_out_recorded")
               else "not recorded"),
+        "J": len(ctx["method"]["stages"]),
     }
     notes = {"E": "SSH not checked" if tls and not ssh else "TLS not checked" if ssh and not tls else None}
     return [{"letter": k, "title": t, "count": counts[k] if isinstance(counts[k], int) else None,

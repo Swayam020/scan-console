@@ -551,7 +551,9 @@ def test_a_skipped_lookup_says_why_in_the_cve_section(tmp_path, no_network):
     assert ctx["vulns"]["status"] == "skipped" and "scan update-kb" in ctx["vulns"]["note"]
     html = report.render_main(ctx)
     sec = _main_cves(html)
-    assert "not looked up" in sec and "scan update-kb" in sec
+    # r7c: page 4 says page 2's plain why; the step's own words ("scan update-kb") are in the loopback annex's Appendix J
+    assert "Not checked in this run. This step did not run in this scan." in sec and "scan update-kb" not in html
+    assert "scan update-kb" in report.render_annex(ctx)
 
 
 def test_a_run_from_before_the_vulns_step_has_no_cve_section(tmp_path):
@@ -736,7 +738,8 @@ def test_5_a_rebuild_that_skips_the_step_sets_the_old_rows_aside(tmp_path, monke
     assert ctx["vulns"]["status"] == "skipped"
     html = report.render_main(ctx)
     sec = _main_cves(html)
-    assert "CVEs were not looked up in this run (skipped): no vulnerability knowledge base" in sec
+    assert "Not checked in this run. This step did not run in this scan." in sec            # r7c: the plain why on page 4
+    assert "no vulnerability knowledge base" in report.render_annex(ctx)                     # ... the step's own, in Appendix J
     assert "CVE-0000-0101" not in html
 
 
@@ -839,7 +842,8 @@ def test_item13_unreadable_rows_attach_no_claim_and_the_report_says_unreadable(t
     assert ctx["vulns"]["unreadable"] is True
     html = report.render_main(ctx)
     sec = _main_cves(html)
-    assert "CVE results unreadable: vulns.json" in sec
+    assert "Not checked in this run. This step&#39;s results could not be read." in sec     # r7c: page 2's own why (escaped)
+    assert "Vulnerability step: vulns.json" in report.render_annex(ctx)
     assert "not looked up" not in sec
 
 

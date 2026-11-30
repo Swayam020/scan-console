@@ -362,7 +362,9 @@ def test_no_analyst_json_means_no_section_and_methodology_says_why(tmp_path, lab
     html = rendered(run_dir, lab_site)
     assert 'id="analyst"' not in html
     method = page_section(html, "method")
-    assert "No analyst notes in this report: no analyst configured for this site." in method
+    # r7c: the main report (LAN) says the plain sentence; the stage's own reason is in the annex's Appendix J
+    assert "No analyst notes in this report: this step did not run in this scan." in method
+    assert "no analyst configured for this site" not in html
     # the analyst has its own line, not a row of the stage table or the "not run to the end" list
     assert "<td>analyst</td>" not in method and "analyst —" not in method
 

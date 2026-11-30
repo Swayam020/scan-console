@@ -24,8 +24,9 @@ def html_for(tmp_path, **stages):
 def test_the_three_lists_render(tmp_path):
     page = html_for(tmp_path, versions=VERSIONS, ports=PORTS, web=WEB)
     section = page.split("What the scan could not check", 1)[1].split("<h", 1)[0]
-    assert "192.0.2.5 (nmap exited 1); 192.0.2.6 (timed out)" in section
-    assert "group 1 (192.0.2.7, 192.0.2.8; nmap exited 2)" in section
+    # r7c: the hosts and the group stay; the tool's own reason is the loopback annex's (Appendix J), never the LAN page's
+    assert "192.0.2.5; 192.0.2.6." in section and "nmap exited" not in page and "timed out" not in page
+    assert "group 1 (192.0.2.7, 192.0.2.8)" in section
     assert "Acme CMS: 5; Zope: 2" in section and "odd-template: 1" in section
 
 

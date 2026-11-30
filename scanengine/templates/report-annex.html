@@ -339,6 +339,23 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 </section>
 {% endif %}
 
+{# r7c (pen 1 Dec, "(i)"): each step's own reason, word for word, for the analyst. This annex is loopback only (app/web_runs.py
+   annex_page; tests/test_next168_annex_routes.py); the LAN-served main report says page 2's plain sentence instead #}
+<section id="annex-j" class="page">
+{{ parts.head("J", "Appendix J", sec["J"].title) }}
+<p class="quiet">What each step of the scan recorded about itself, as the engine wrote it: tool names, exit codes and error text included. The main report says the same in plain words.</p>
+{% if method.stages %}<table class="grid">
+<thead><tr><th>Step</th><th>State</th><th>What it recorded</th><th>Its own reason</th></tr></thead>
+<tbody>
+{% for st in method.stages %}<tr><td>{{ st.name }}</td><td>{{ st.state }}</td><td class="mono">{% if st.counts %}{% for k, v in st.counts.items() if k not in ("estimate_s", "actual_s") %}{{ k }}={{ v }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}—{% endif %}</td><td class="mono">{{ st.reason or "—" }}</td></tr>
+{% endfor %}</tbody>
+</table>{% else %}<p class="quiet">This run recorded no stages.</p>{% endif %}
+{% if scan_gaps and scan_gaps.version_hosts %}<p class="quiet">Version detection failed: {% for h in scan_gaps.version_hosts %}<span class="mono">{{ h.ip }}</span> ({{ h.reason }}){% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
+{% if scan_gaps and scan_gaps.port_groups %}<p class="quiet">Port confirmation failed: {% for g in scan_gaps.port_groups %}group {{ g.group }} (<span class="mono">{{ g.hosts | join(", ") }}</span>; {{ g.reason }}){% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
+{% if vulns and vulns.note %}<p class="quiet">Vulnerability step: {{ vulns.note }}.</p>{% endif %}
+{% if not method.analyst.included %}<p class="quiet">Analyst: {{ method.analyst.why_not }}.</p>{% endif %}
+</section>
+
 <p class="quiet">Generated {{ meta.generated }} from the files of run {{ meta.run_id }}.</p>
 </body>
 </html>

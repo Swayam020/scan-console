@@ -16,7 +16,7 @@ from test_report_render import fake_print, run_dir, site  # noqa: F401  (fixture
 TEMPLATES = Path(report.__file__).resolve().parent / "templates"
 MAIN = (Path(__file__).resolve().parent / "fixtures" / "report-v1.html").read_text(encoding="utf-8")   # the "moved verbatim" reference: a frozen v1 fixture only, never rendered or served
 ANNEX = (TEMPLATES / "report-annex.html").read_text(encoding="utf-8")
-LETTERS = ["A", "B", "C", "D", "E", "F", "CVE", "G", "H", "I"]
+LETTERS = ["A", "B", "C", "D", "E", "F", "CVE", "G", "H", "I", "J"]
 
 
 def paragraphs(src, cls):
@@ -51,7 +51,9 @@ def test_every_sentence_of_the_appendices_is_moved_verbatim(cls):
 
 def test_every_title_is_today_s_appendix_heading():
     for letter, title in report.ANNEX_SECTIONS:
-        if letter == "CVE":
+        if letter == "J":       # r7c: new with v2, each step's own reason (main says page 2's plain sentence): no v1 heading
+            assert title == "Stage record, in each step's own words"
+        elif letter == "CVE":
             assert "2b Known vulnerabilities (CVEs)</h2>" in MAIN and title == "Known vulnerabilities (CVEs)"
         else:
             assert f"Appendix {letter} — {title}</h2>" in MAIN, letter

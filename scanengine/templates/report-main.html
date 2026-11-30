@@ -18,7 +18,8 @@
 {% macro counts_cell(counts) -%}
 {# estimate_s / actual_s are in the Stage times table; counts_not_shown = scanengine.run.COUNTS_NOT_SHOWN #}
 {% set shown = counts.items() | rejectattr(0, "in", ("estimate_s", "actual_s") + counts_not_shown) | list if counts else [] %}
-{% if shown %}{% for k, v in shown %}{{ k }}={{ v }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}—{% endif %}
+{# r7c: a list or a mapping (failed hosts, failed port groups: each with the tool's own reason) prints how many, never its text #}
+{% if shown %}{% for k, v in shown %}{{ k }}={{ v | length if v is iterable and v is not string else v }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}—{% endif %}
 {%- endmacro %}
 {% macro host(ip) -%}
 {{ ip }}{%- set name = names.get(ip) %}{% if name and name != ip %} ({{ name }}){% endif %}
@@ -179,13 +180,17 @@ annotated is unknown:</p>
 
 {# ---------------------------------------------------------------- page 5: known vulnerabilities (v1 2b's head, moved) #}
 <section class="page" id="cves">
+{# r7c (NIT-A, pen 1 Dec): page 4 says what page 2 says. va = page 2's own vulns row; a partial step whose results were read is
+   "partly checked" there and shows its results here under one line; every other not-done case says page 2's plain why, never
+   the step's own reason (vulns.note: tools, paths, exceptions; Appendix J keeps it) #}
+{% set va = (areas.checked + areas.partly + areas.recorded + areas.not_checked) | selectattr("key", "equalto", "vulns") | first %}
+{% set v_partly = va and va in areas.partly %}
 {% if vulns %}
 {{ parts.head(4, "Known vulnerabilities", "Software versions matched against the known-vulnerability lists.", "A match is confirmed when the installed version is affected; likely when " ~ likely_words ~ ". A match is not a test: nothing was tried against a device to confirm a match.") }}
-{% if vulns.unreadable %}
-<p class="note">CVE results unreadable: {{ vulns.note }}.</p>
-{% elif vulns.status != "done" %}
-<p class="note">CVEs were not looked up in this run ({{ vulns.status }}): {{ vulns.note }}.</p>
+{% if vulns.unreadable or (vulns.status != "done" and not v_partly) %}
+<p class="note" id="vulns-not-checked">Not checked in this run.{% if va and va.why %} {{ va.why }}{% endif %} Section 7 lists what each step of the scan did.</p>
 {% else %}
+{% if v_partly %}<p class="note" id="vulns-partly">Partly checked: part of the network could not be checked in this step, so these results may leave some out. Section 7 lists what each step of the scan did.</p>{% endif %}
 <p class="quiet">CVEs matched from the local vulnerability knowledge base against each service's product, version and CPE. Confidence says how: <b>distro</b> is a match on the exact Ubuntu package version; <b>no fix released</b> means the package is affected and its distro has not shipped a fix yet. Listed apart and never counted here (Appendix H, each with its reason): <b>version banner only</b>, a match on the version a service announces with no distro build string or package data, which a vendor may have patched without changing it, so it needs a check (a known-exploited one is listed first); <b>distro-patched, unverified</b>, a distro-named banner whose package version could not be checked; <b>client-side</b>, an OpenSSH flaw in the client programs (ssh, scp, sftp, ssh-agent), not in an SSH server; <b>disputed</b>, a CVE NVD marks as disputed by the vendor. <b>CVSS unknown</b> means the CVE has no CVSS score yet. <b>CVSS 0.0: no impact rated</b> means NVD scored the CVE 0.0: it rated no impact on confidentiality, integrity or availability; it is counted under No score.{% if vulns.unverified %} {{ vulns.unverified }} possible, see Appendix H.{% endif %}</p>
 {% if vulns.tiers %}
 {# v1's five tiles, every one a count (review 9c37341d item 12): Checked is the four tiers added; under each, its own
@@ -351,7 +356,7 @@ rather than left out.</p>
 <table>
 <thead><tr><th>Stage</th><th>State</th><th>What it recorded</th><th>Reason</th></tr></thead>
 <tbody>
-{% for st in method.stages %}<tr><td>{{ st.name }}</td><td>{{ st.state }}{% if st.no_host %}: no host to check{% endif %}</td><td>{{ counts_cell(st.counts) }}</td><td>{{ st.reason or "—" }}</td></tr>
+{% for st in method.stages %}<tr><td>{{ st.name }}</td><td>{{ st.state }}{% if st.no_host %}: no host to check{% endif %}</td><td>{{ counts_cell(st.counts) }}</td><td>{{ st.plain or "—" }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if method.stage_times %}
@@ -383,8 +388,8 @@ time it took; a stage that took more than twice its estimate is flagged.</p>
 {% if hvl and hvl.cleared %}<p class="quiet" id="hv-cleared">{{ hvl.cleared }}</p>{% endif %}
 {% if scan_gaps %}
 <h3>What the scan could not check</h3>
-{% if scan_gaps.version_hosts %}<p>Version detection failed on {{ scan_gaps.version_hosts | length }} host(s), which show no product or version: {% for h in scan_gaps.version_hosts %}{{ h.ip }} ({{ h.reason }}){% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
-{% if scan_gaps.port_groups %}<p>Port confirmation failed for {{ scan_gaps.port_groups | length }} group(s) of hosts; their open ports are the first scanner's list, unconfirmed, and got no version, web, TLS, SMB or SSH check (a host whose confirmation failed may be the one struggling): {% for g in scan_gaps.port_groups %}group {{ g.group }} ({{ g.hosts | join(", ") }}; {{ g.reason }}){% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
+{% if scan_gaps.version_hosts %}<p>Version detection failed on {{ scan_gaps.version_hosts | length }} host(s), which show no product or version: {% for h in scan_gaps.version_hosts %}{{ h.ip }}{% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
+{% if scan_gaps.port_groups %}<p>Port confirmation failed for {{ scan_gaps.port_groups | length }} group(s) of hosts; their open ports are the first scanner's list, unconfirmed, and got no version, web, TLS, SMB or SSH check (a host whose confirmation failed may be the one struggling): {% for g in scan_gaps.port_groups %}group {{ g.group }} ({{ g.hosts | join(", ") }}){% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
 {% if scan_gaps.give_up_services %}<p>The web check stopped testing {{ scan_gaps.give_up_services | length }} web service{{ "" if scan_gaps.give_up_services | length == 1 else "s" }} on {{ scan_gaps.give_up_service_devices }} device{{ "" if scan_gaps.give_up_service_devices == 1 else "s" }}: they stopped answering, so they were not fully tested ({{ scan_gaps.give_up_services | join(", ") }}).</p>{% endif %}
 {% if scan_gaps.give_up_carried %}<p>{{ scan_gaps.give_up_carried | length }} web service{{ " was" if scan_gaps.give_up_carried | length == 1 else "s were" }} not tested in the last full check either (the tool had stopped on {{ "it" if scan_gaps.give_up_carried | length == 1 else "them" }}): {{ scan_gaps.give_up_carried | join(", ") }}.</p>{% endif %}
 {% if scan_gaps.give_up_unknown_carried %}<p>Not known for {{ scan_gaps.give_up_unknown_carried }} carried web service{{ "" if scan_gaps.give_up_unknown_carried == 1 else "s" }} (the earlier run did not record whether the tool had stopped on {{ "it" if scan_gaps.give_up_unknown_carried == 1 else "them" }}).</p>{% endif %}
@@ -399,7 +404,7 @@ time it took; a stage that took more than twice its estimate is flagged.</p>
 {% if scan_gaps.as_fallback %}<p>Unrecognised technologies whose tag is too broad: Pass B ran the automatic scan on those devices instead ({% for n, c in scan_gaps.as_fallback %}{{ n }}: {{ c }}{% if not loop.last %}; {% endif %}{% endfor %}).</p>{% endif %}
 {% endif %}
 {% set skipped = method.stages | selectattr("state", "ne", "done") | list %}
-<p>{% if not method.stages %}This run recorded no stages (profile {{ meta.profile }}, e.g. imported from an earlier scan), so this report cannot say which stages ran or were skipped.{% elif skipped %}Not run to the end: {% for st in skipped %}{{ st.name }}{% if st.reason %} — {{ st.reason }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}.{% else %}No stage was skipped: every stage ran to the end.{% endif %}</p>
+<p>{% if not method.stages %}This run recorded no stages (profile {{ meta.profile }}, e.g. imported from an earlier scan), so this report cannot say which stages ran or were skipped.{% elif skipped %}Not run to the end: {% for st in skipped %}{{ st.name }}{% if st.plain %} — {{ st.plain }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}.{% else %}No stage was skipped: every stage ran to the end.{% endif %}</p>
 {% if method.pre_run_gaps is none %}
 <p>This run recorded no pre-run host check, so this report cannot say what the host lacked.</p>
 {% elif method.pre_run_gaps %}
@@ -450,7 +455,7 @@ first. {{ af.gaps }}{% if af.ping %} {{ af.ping }}{% endif %}</p>
 <p>Tool versions were not recorded: this run was made before the engine wrote versions into
 run.json, so the build each tool ran as is not available here.</p>
 {% endif %}
-<p>{% if method.analyst.included %}Analyst notes (section 8) were written by an automated analysis of this run's files and checked against them before they were kept; they are advisory, and sections 1–7 are the record.{% else %}No analyst notes in this report: {{ method.analyst.why_not }}.{% endif %}</p>
+<p>{% if method.analyst.included %}Analyst notes (section 8) were written by an automated analysis of this run's files and checked against them before they were kept; they are advisory, and sections 1–7 are the record.{% else %}No analyst notes in this report: {{ method.analyst.why_not_plain }}.{% endif %}</p>
 {% if ai_cited %}<p id="ai-cited-method">{# r6b SHOULD-5: said once even when the only notes are on page 4 #}{% if ai_cited.by_finding %}The lines marked "AI note (cited)"{% if ai_cited.general %} and the "Notes from the AI review" page{% endif %} were written by a model from this scan's data and checked against it before they were kept; they are advisory{% else %}{# r6c SHOULD-B: only what is on the page #}The "Notes from the AI review" page was written by a model from this scan's data and checked against it before it was kept; it is advisory{% endif %}, and the findings are the record.</p>{% endif %}
 {% if method.retention %}
 <p class="quiet">{{ method.retention }}</p>
