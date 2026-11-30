@@ -233,15 +233,18 @@ def test_a_stop_before_the_analyst_marks_both_stopped(tmp_path, monkeypatch):
 def test_a_stop_while_the_analyst_works_stops_it_without_waiting_for_the_model(tmp_path, monkeypatch):
     run = setup(tmp_path)
     guard = FakeGuard(run)
-    release = threading.Event()
+    release, working = threading.Event(), threading.Event()
 
     def slow(run_dir):
+        working.set()                               # the analyst is at work: now the Stop comes
         release.wait(30)                            # a model taking minutes
         return {"summary": [], "chains": [], "priorities": [], "gaps": [], "rule_proposals": [],
                 "dropped": []}
 
     post = Post(monkeypatch, analyst_fn=slow)
-    threading.Timer(0.3, lambda: setattr(guard, "stopped", True)).start()
+    # NEXT 246 (pen 30 Nov): the Stop lands once the analyst is working, never on a fixed 0.3 s timer: under a loaded suite the
+    # pipeline could still be before the analyst at 0.3 s, so the stop came first and the analyst was never called (calls == [])
+    threading.Thread(target=lambda: working.wait(30) and setattr(guard, "stopped", True), daemon=True).start()
     began = time.monotonic()
     state = run_pipeline(new_state(), ctx_for(run, guard=guard), {}, {"discover": ok})
     release.set()
