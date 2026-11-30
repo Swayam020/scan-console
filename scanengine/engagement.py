@@ -11,6 +11,7 @@ import hashlib
 import ipaddress
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -482,9 +483,10 @@ def load_profiles(path) -> dict:
     """config/profiles.yml as {name: settings}, every profile validated. An unreadable or malformed
     file is a ProfileError too, so a caller refuses with one line rather than a traceback."""
     try:
-        text = Path(path).read_text(encoding="utf-8")
+        text = Path(path).read_text(encoding="utf-8", newline="")   # round 3: as written, so a lone CR is seen, not made \n
     except OSError as exc:
         raise ProfileError(f"{path}: {exc}") from exc
+    _plain_profiles_file(path, text)
     try:
         doc = yaml.safe_load(text)
     except yaml.YAMLError as exc:
@@ -496,25 +498,110 @@ def load_profiles(path) -> dict:
     return out
 
 
-_COMMON_KEY = re.compile(r"^.*\bcommon_ports\b.*$", re.MULTILINE)
-_COMMON_LINE = re.compile(r"\A[ \t]+common_ports:[ \t]*(true|false)[ \t]*(#.*)?\r?\Z")
+# NEXT 276 round 3 (safety-reviewer on 2e02da11). PyYAML also breaks lines at a lone CR, NEL, LS and PS; grep, git diff and
+# most editors do not, so a key the loader reads could sit inside what every reader sees as a comment (MUST-1)
+_OTHER_BREAK = re.compile("\r(?!\n)|[\x85\u2028\u2029]")
+PROFILE_DEPTH_MAX = 8          # the shipped file is 3 deep (the profiles, a profile, its stages list)
+
+
+def _plain_profiles_file(path, text: str) -> None:
+    """Refuse, before any YAML node is built, what makes the file read differently to its reader than to the loader, or
+    makes loading it costly: a line break other than \\n or \\r\\n (MUST-1); an alias anywhere (MINOR-2/3: one linear
+    pass over the parser's events, so no walk re-enters a shared node, a long chain cannot recurse, and no alias names a
+    profile); nesting deeper than PROFILE_DEPTH_MAX (PyYAML's composer recurses once per level: RecursionError otherwise);
+    an invisible Unicode format character (category Cf) in any key or value (NIT-5: `common\\u200bports` reads as the key
+    and loads no key). Comments are not events, so a comment may hold any character but the four breaks."""
+    m = _OTHER_BREAK.search(text)
+    if m:
+        raise ProfileError(f"{path}: line {text.count(chr(10), 0, m.start()) + 1}: a line break other than \\n or \\r\\n "
+                           f"(a lone CR, NEL, U+2028 or U+2029), which the loader reads as a new line and grep, diffs and "
+                           f"editors do not")
+    depth = 0
+    try:
+        for ev in yaml.parse(text, Loader=yaml.SafeLoader):
+            where = f"{path}: line {ev.start_mark.line + 1}"
+            if isinstance(ev, yaml.AliasEvent):
+                raise ProfileError(f"{where}: an alias (*{ev.anchor}): profiles.yml takes no aliases, every value is "
+                                   f"written where it applies")
+            if isinstance(ev, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
+                depth += 1
+                if depth > PROFILE_DEPTH_MAX:
+                    raise ProfileError(f"{where}: nested deeper than {PROFILE_DEPTH_MAX} levels")
+            elif isinstance(ev, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
+                depth -= 1
+            elif isinstance(ev, yaml.ScalarEvent) and any(unicodedata.category(ch) == "Cf" for ch in ev.value):
+                raise ProfileError(f"{where}: an invisible format character (Unicode Cf, such as a zero-width space) "
+                                   f"in a key or value")
+    except yaml.YAMLError as exc:
+        raise ProfileError(f"{path}: {exc}") from exc
+
+
+_COMMON_LINE = re.compile(r"\A([ \t]+)common_ports:[ \t]*(true|false)[ \t]*(#.*)?\Z")
+_COMMENT = re.compile(r"(?:\A|[ \t])#")          # YAML: a comment starts at a '#' that begins the line or follows a blank
+_YAML_LINES = re.compile("\r\n|[\r\n\x85  ]")  # PyYAML's own line breaks, so a node's mark.line is an index here
+_MERGE = "tag:yaml.org,2002:merge"
 
 
 def _literal_common_ports(path, text: str, profiles: dict) -> None:
-    """FIX 1 review NIT-6 (as site.yml's hypervisor_read): `common_ports` turns probes on, so only
-    the literal word counts. YAML 1.1 reads yes/on/TRUE as true, and a flow mapping or a quoted
-    key would hide the line, so every line that names the key (comments aside) must be exactly
-    `  common_ports: true|false`, one per profile that has it, and its words must be the values."""
-    lines = [ln for ln in _COMMON_KEY.findall(text) if not ln.lstrip().startswith("#")]
-    words = []
-    for ln in lines:
-        m = _COMMON_LINE.match(ln)
-        if m is None:
-            raise ProfileError(f"{path}: common_ports must be the word true or false, on its own line, got {ln.strip()!r}")
-        words.append(m.group(1) == "true")
-    values = [e["common_ports"] for e in profiles.values() if isinstance(e, dict) and "common_ports" in e]
-    if sorted(words) != sorted(values):
-        raise ProfileError(f"{path}: common_ports must be the word true or false, once per profile, on its own line")
+    """FIX 1 review NIT-6 + NEXT 276 (as site.yml's hypervisor_read): `common_ports` turns probes on, so the value loaded
+    must be what the file's own lines say, profile by profile. YAML 1.1 reads yes/on/TRUE as true, a quoted or escaped
+    key ("common\\x5fports") hides the name from a line search, and flow style, merges and aliases move a value away
+    from its line. So the YAML node tree decides (round 2, automated security review of d2f8540a: line grouping guessed
+    the structure): every key named common_ports anywhere is a plain key directly in a block-style profile of a
+    block-style file, at most one per profile, its value a plain true or false on the key's own line, and that line is
+    exactly `common_ports: true|false`; no merge key at the top or in a profile; the loaded value is that word. Then a
+    line scan only adds refusals: a line that names common_ports outside a comment is one of those lines (a block
+    scalar that reads like the key). A comment that mentions it is never read."""
+    def fail(why):
+        raise ProfileError(f"{path}: common_ports must be the word true or false, once in its own profile, on its own "
+                           f"line ({why})")
+    try:
+        root = yaml.compose(text, Loader=yaml.SafeLoader)
+    except yaml.YAMLError as exc:
+        fail(f"the file cannot be read: {exc}")
+    lines = _YAML_LINES.split(text)
+    found = []                                     # (mapping node, depth, key node, value node), aliases re-entered
+
+    def walk(node, depth, path_ids):
+        if id(node) in path_ids:                   # an alias back into its own parent
+            return
+        inner = path_ids | {id(node)}
+        if isinstance(node, yaml.MappingNode):
+            for k, v in node.value:
+                if isinstance(k, yaml.ScalarNode) and k.value == "common_ports":
+                    found.append((node, depth, k, v))
+                walk(k, depth + 1, inner)
+                walk(v, depth + 1, inner)
+        elif isinstance(node, yaml.SequenceNode):
+            for x in node.value:
+                walk(x, depth + 1, inner)
+    walk(root, 0, frozenset())
+    if not isinstance(root, yaml.MappingNode) or len(root.value) != len(profiles):
+        fail("the file's top level is not its profiles, one each")
+    blocks = [v for _, v in root.value]
+    if any(k.tag == _MERGE for k, _ in root.value) or any(
+            isinstance(v, yaml.MappingNode) and any(k.tag == _MERGE for k, _ in v.value) for v in blocks):
+        fail("a merge key at the top or in a profile")
+    if len({id(k) for _, _, k, _ in found}) != len(found):
+        fail("an alias repeats it")
+    words, key_lines = {}, set()
+    for node, depth, k, v in found:
+        line = k.start_mark.line
+        m = _COMMON_LINE.match(lines[line]) if line < len(lines) else None
+        if (depth != 1 or not any(node is b for b in blocks) or node.flow_style or root.flow_style or id(node) in words
+                or k.style is not None or not isinstance(v, yaml.ScalarNode) or v.style is not None
+                or v.value not in ("true", "false") or v.start_mark.line != line or v.end_mark.line != line
+                or not m or len(m.group(1)) != k.start_mark.column or m.group(2) != v.value):
+            fail(f"line {line + 1}: not a plain `common_ports: true|false` line directly in a block-style profile")
+        words[id(node)] = v.value
+        key_lines.add(line)
+    for (name, entry), block in zip(profiles.items(), blocks):
+        loaded, word = isinstance(entry, dict) and "common_ports" in entry, words.get(id(block))
+        if loaded != (word is not None) or (loaded and (word == "true") is not entry["common_ports"]):
+            fail(f"profile {name}: what loaded is not its one line")
+    for i, ln in enumerate(lines):
+        if "common_ports" in _COMMENT.split(ln, 1)[0] and i not in key_lines:
+            fail(f"line {i + 1}: names it but is not its key")
 
 
 def stage_problems(profiles: dict, profile: str, stages) -> list[str]:
