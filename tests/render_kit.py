@@ -470,6 +470,9 @@ def main(argv=None) -> int:
             pass
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN); signal.signal(signal.SIGINT, signal.SIG_IGN)   # a second stop never cuts close() short
+        print("render kit: closing", flush=True)
+        if os.environ.get("RENDER_KIT_CLOSE_PAUSE"):     # test hook only (tests/test_next265_kit_term.py): a window for a 2nd stop
+            time.sleep(float(os.environ["RENDER_KIT_CLOSE_PAUSE"]))
         kit.close()
         if args.keep_root:
             print(f"render kit: stopped; its folder stays (--keep-root): {root}")

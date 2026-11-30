@@ -44,9 +44,13 @@ def _children(pid):
 @pytest.mark.parametrize("sig, twice", [(signal.SIGTERM, False), (signal.SIGINT, False), (signal.SIGTERM, True)],
                          ids=["TERM", "INT", "TERM twice"])
 def test_a_signalled_kit_closes_and_takes_its_fakes(sig, twice, tmp_path):
-    """Review 2b: a second stop while the kit closes is ignored (its finally sets TERM and INT to SIG_IGN first)."""
+    """Review 2b: a second stop while the kit closes is ignored (its finally sets TERM and INT to SIG_IGN first). Re-review
+    SHOULD-2: the second TERM goes only once the kit says "closing" (held there by RENDER_KIT_CLOSE_PAUSE), and is asserted sent
+    to a live kit. Without the SIG_IGN line it lands in that pause, raises KeyboardInterrupt and close() never runs (RED)."""
     port = _free_port()
     env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+    if twice:
+        env["RENDER_KIT_CLOSE_PAUSE"] = "2"
     env.pop("PYTEST_CURRENT_TEST", None)
     out = tmp_path / "kit.out"
     with out.open("w") as fh:
@@ -64,9 +68,11 @@ def test_a_signalled_kit_closes_and_takes_its_fakes(sig, twice, tmp_path):
         assert os.getsid(fakes[0]) == fakes[0]
         kit.send_signal(sig)
         if twice:
-            time.sleep(0.05)
-            if kit.poll() is None:
-                kit.send_signal(sig)
+            deadline = time.monotonic() + 30
+            while "render kit: closing" not in out.read_text() and kit.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert "render kit: closing" in out.read_text() and kit.poll() is None, out.read_text()   # closing, still alive
+            kit.send_signal(sig)                          # the second stop, inside the close window
         kit.wait(timeout=30)
         deadline = time.monotonic() + 10
         while _alive(fakes[0]) and time.monotonic() < deadline:
