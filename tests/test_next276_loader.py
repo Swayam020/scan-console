@@ -9,6 +9,9 @@ Residual 1 (fail-open, deliberate): a hidden key (`"common\\x5fports": yes`) plu
 under an unknown key loaded `standard` as True. Residual 2 (spurious refusal): a trailing comment that names
 common_ports on another key's line refused the whole file. Synthetic files only.
 """
+import re
+import time
+
 import pytest
 
 from scanengine.engagement import ProfileError, load_profiles
@@ -23,8 +26,17 @@ def load(tmp_path, text):
     return load_profiles(p)
 
 
-def refused(tmp_path, text):
-    with pytest.raises(ProfileError, match="common_ports"):
+# round 3 NIT-4: each refusal pins its own reason, so a file refused for another reason fails its test
+NOT_PLAIN = "not a plain `common_ports: true|false` line directly in a block-style profile"
+NOT_KEY = "names it but is not its key"
+BREAK = "a line break other than"
+ALIAS = "an alias"
+DEEP = "nested deeper than"
+FORMAT = "an invisible format character"
+
+
+def refused(tmp_path, text, why):
+    with pytest.raises(ProfileError, match=re.escape(why)):
         load(tmp_path, text)
 
 
@@ -32,24 +44,24 @@ def refused(tmp_path, text):
 
 def test_a_hidden_key_with_a_nested_decoy_is_refused(tmp_path):
     """The reviewer's case: before NEXT 276 this loaded standard's common_ports as True."""
-    refused(tmp_path, QUICK + STD + '  "common\\x5fports": yes\n  notes:\n    common_ports: true\n')
+    refused(tmp_path, QUICK + STD + '  "common\\x5fports": yes\n  notes:\n    common_ports: true\n', NOT_PLAIN)
 
 
 @pytest.mark.parametrize("word", ["yes", "true", "false"])
 def test_a_hidden_key_alone_is_refused(tmp_path, word):
-    refused(tmp_path, QUICK + STD + f'  "common\\x5fports": {word}\n')
+    refused(tmp_path, QUICK + STD + f'  "common\\x5fports": {word}\n', NOT_PLAIN)
 
 
 def test_a_hidden_key_in_one_profile_with_a_real_line_in_another_is_refused(tmp_path):
-    refused(tmp_path, "quick:\n  stages: [discover]\n  \"common\\x5fports\": true\n" + STD + "  common_ports: true\n")
+    refused(tmp_path, "quick:\n  stages: [discover]\n  \"common\\x5fports\": true\n" + STD + "  common_ports: true\n", NOT_PLAIN)
 
 
 def test_a_nested_decoy_alone_is_refused(tmp_path):
-    refused(tmp_path, QUICK + STD + "  notes:\n    common_ports: true\n")
+    refused(tmp_path, QUICK + STD + "  notes:\n    common_ports: true\n", NOT_PLAIN)
 
 
 def test_a_decoy_inside_a_block_scalar_is_refused(tmp_path):
-    refused(tmp_path, QUICK + STD + "  notes: |\n    common_ports: true\n")
+    refused(tmp_path, QUICK + STD + "  notes: |\n    common_ports: true\n", NOT_KEY)
 
 
 def test_each_profiles_word_is_its_own(tmp_path):
@@ -92,14 +104,15 @@ def test_a_comment_only_mention_with_no_key_loads_without_the_key(tmp_path):
 
 # --- the FIX 1 refusals still hold ------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("line", ["  common_ports: yes\n", "  common_ports: TRUE\n", '  common_ports: "true"\n',
-                                  "  common_ports: false\n  common_ports: true\n"])
-def test_the_fix1_refusals_still_hold(tmp_path, line):
-    refused(tmp_path, QUICK + STD + line)
+@pytest.mark.parametrize("line, why", [("  common_ports: yes\n", NOT_PLAIN), ("  common_ports: TRUE\n", NOT_PLAIN),
+                                       ('  common_ports: "true"\n', "common_ports: must be true or false, got 'true'"),
+                                       ("  common_ports: false\n  common_ports: true\n", NOT_PLAIN)])
+def test_the_fix1_refusals_still_hold(tmp_path, line, why):
+    refused(tmp_path, QUICK + STD + line, why)
 
 
 def test_flow_style_is_still_refused(tmp_path):
-    refused(tmp_path, QUICK + "standard: {stages: [discover], common_ports: true}\n")
+    refused(tmp_path, QUICK + "standard: {stages: [discover], common_ports: true}\n", NOT_PLAIN)
 
 
 def test_the_shipped_file_loads():
@@ -112,22 +125,108 @@ def test_the_shipped_file_loads():
 # Line grouping guessed the file's structure; these shapes make it guess wrong. Each one loads a common_ports whose key is
 # not a plain `common_ports: true|false` line directly in a block-style profile.
 
-@pytest.mark.parametrize("text", [
+@pytest.mark.parametrize("text, why", [
     # a flow mapping split over lines: the key sits on its own line, so line grouping accepted it
-    QUICK + "standard: {stages: [discover],\n  common_ports: true\n  }\n",
+    (QUICK + "standard: {stages: [discover],\n  common_ports: true\n  }\n", NOT_PLAIN),
     # the whole file as one flow mapping over several lines
-    "{quick: {stages: [discover]},\n standard: {stages: [discover],\n  common_ports: true\n  }}\n",
+    ("{quick: {stages: [discover]},\n standard: {stages: [discover],\n  common_ports: true\n  }}\n", NOT_PLAIN),
     # a hidden key whose word equals a decoy line inside a multi-line quoted string at the key's indent
-    QUICK + STD + '  note: "x\n  common_ports: false\n  "\n  "common\\x5fports": false\n',
-    # a merge key: the value comes from another profile's line
-    "quick: &q\n  stages: [discover]\n  common_ports: true\nstandard:\n  <<: *q\n",
-    # an alias as the value
-    "quick:\n  stages: [discover]\n  common_ports: &t true\nstandard:\n  stages: [discover]\n  common_ports: *t\n",
+    (QUICK + STD + '  note: "x\n  common_ports: false\n  "\n  "common\\x5fports": false\n', NOT_PLAIN),
+    # a merge key: the value comes from another profile's line (round 3: refused first for its alias)
+    ("quick: &q\n  stages: [discover]\n  common_ports: true\nstandard:\n  <<: *q\n", ALIAS),
+    # a merge key with no alias: still refused by the node tree
+    ("quick:\n  stages: [discover]\nstandard:\n  <<: {common_ports: true}\n  stages: [discover]\n", "a merge key at the top or in a profile"),
+    # an alias as the value (round 3: refused first for its alias)
+    ("quick:\n  stages: [discover]\n  common_ports: &t true\nstandard:\n  stages: [discover]\n  common_ports: *t\n", ALIAS),
 ])
-def test_round2_a_key_that_is_not_a_plain_line_of_a_block_profile_is_refused(tmp_path, text):
-    refused(tmp_path, text)
+def test_round2_a_key_that_is_not_a_plain_line_of_a_block_profile_is_refused(tmp_path, text, why):
+    refused(tmp_path, text, why)
 
 
 def test_round2_a_block_scalar_that_reads_like_the_key_is_still_refused(tmp_path):
     """Not a key in the node tree, but a reader sees `common_ports: true`: the line scan still refuses it."""
-    refused(tmp_path, QUICK + STD + "  notes: >\n    common_ports: true\n")
+    refused(tmp_path, QUICK + STD + "  notes: >\n    common_ports: true\n", NOT_KEY)
+
+
+# --- round 3 (safety-reviewer on 2e02da11) -----------------------------------------------------------------------------
+# MUST-1: PyYAML also breaks lines at a lone CR, NEL (U+0085), LS (U+2028) and PS (U+2029); grep, git diff and most editors
+# do not. So a key the loader reads sat inside a comment (or on another key's line) for every human reader. c3a7d763 refused
+# U1, U3 and C6; d2f8540a's line split followed PyYAML and accepted them. The whole file is refused at any of the four.
+S = "  stages: [discover, ports]\n"
+
+
+@pytest.mark.parametrize("text", [
+    "quick:\n" + S + "  # common_ports disabled for quick\u2028  common_ports: true\n",        # U1: LS after a comment
+    "quick:\n" + S + "  # off\u2029  common_ports: true\n",                                  # U2: PS after a comment
+    "quick:\n" + S + "  # off\x85  common_ports: true\n",                                     # U3: NEL after a comment
+    "quick:\n  common_ports: true\r  stages: [discover, ports]  # quick sweep\n",             # U4: a lone CR
+    "quick:\n" + S + "lab:  # a lab profile\u2028  common_ports: true\n" + S,                 # C6: LS hides a header
+], ids=["U1-LS", "U2-PS", "U3-NEL", "U4-lone-CR", "C6-LS-header"])
+def test_round3_a_line_break_other_than_lf_or_crlf_refuses_the_file(tmp_path, text):
+    p = tmp_path / "profiles.yml"
+    p.write_text(text, newline="")
+    with pytest.raises(ProfileError, match=re.escape(BREAK)):
+        load_profiles(p)
+
+
+@pytest.mark.parametrize("brk", ["\r", "\x85", "\u2028", "\u2029"])
+def test_round3_one_such_break_anywhere_refuses_even_in_a_comment(tmp_path, brk):
+    p = tmp_path / "profiles.yml"
+    p.write_text("# a header" + brk + "comment\n" + QUICK + STD, newline="")
+    with pytest.raises(ProfileError, match=re.escape(BREAK)):
+        load_profiles(p)
+
+
+def test_round3_crlf_line_ends_still_load(tmp_path):
+    p = tmp_path / "profiles.yml"
+    p.write_text((QUICK + STD + "  common_ports: true\n").replace("\n", "\r\n"), newline="")
+    assert load_profiles(p)["standard"]["common_ports"] is True
+
+
+# MINOR-2 + MINOR-3: an alias anywhere refuses the file (one linear pass over the parser's events, before any node is built).
+# The walk re-entered aliases (a 442-byte file took 9 s; a 1200-anchor chain raised RecursionError, which the console does
+# not catch), and an alias could name a profile with no line saying so. The shipped file has none.
+def _chain(n):
+    return "quick:\n" + S + "  c0: &c0 [x]\n" + "".join(f"  c{i}: &c{i} [*c{i - 1}]\n" for i in range(1, n))
+
+
+def _laughs(levels, fan):
+    out = "quick:\n" + S + "  l0: &a0 [" + ", ".join(["x"] * fan) + "]\n"
+    return out + "".join(f"  l{i}: &a{i} [" + ", ".join([f"*a{i - 1}"] * fan) + "]\n" for i in range(1, levels))
+
+
+@pytest.mark.parametrize("text", [
+    "quick:\n  stages: &s [discover]\nstandard:\n  stages: *s\n",                                # a plain alias, no common_ports
+    "lab:\n  tag: &q quick\n" + S + "*q :\n" + S + "  common_ports: true\n",                      # C5: an alias as a profile name
+    _chain(1200),                                                                             # the RecursionError case
+    _laughs(6, 10),                                                                           # the exponential walk
+], ids=["plain", "C5-name", "chain-1200", "fan-out"])
+def test_round3_an_alias_anywhere_refuses_the_file_fast(tmp_path, text):
+    t0 = time.monotonic()
+    refused(tmp_path, text, ALIAS)
+    assert time.monotonic() - t0 < 2.0
+
+
+def test_round3_an_anchor_alone_still_loads(tmp_path):
+    assert load(tmp_path, "quick:\n  stages: &s [discover]\n" + STD + "  common_ports: true\n")["standard"]["common_ports"] is True
+
+
+def test_round3_deep_nesting_is_a_refusal_never_a_recursion_error(tmp_path):
+    """No alias needed: PyYAML's composer recurses once per level, so 2000 nested lists raised RecursionError."""
+    refused(tmp_path, "quick:\n" + S + "  x: " + "[" * 2000 + "]" * 2000 + "\n", DEEP)
+
+
+def test_round3_the_shipped_files_depth_is_well_inside_the_limit(tmp_path):
+    refused(tmp_path, "quick:\n" + S + "  x: " + "[" * 30 + "]" * 30 + "\n", DEEP)
+    assert load(tmp_path, "quick:\n" + S + "  x: [[[a]]]\n")["quick"]["x"] == [[["a"]]]
+
+
+# NIT-5: a zero-width or other format character (Unicode Cf) in a key line made `common\u200bports` look like the key while
+# loading no key (safe, but the file says something else to its reader). Refused outside comments; a comment may hold one.
+@pytest.mark.parametrize("cf", ["\u200b", "\u200d", "\u2060", "\ufeff", "\u00ad"])
+def test_round3_a_format_character_outside_a_comment_refuses_the_file(tmp_path, cf):
+    refused(tmp_path, QUICK + STD + f"  common{cf}ports: true\n", FORMAT)
+
+
+def test_round3_a_format_character_in_a_comment_or_a_leading_bom_still_loads(tmp_path):
+    assert load(tmp_path, "\ufeff" + QUICK + STD + "  common_ports: true  # a\u200bnote\n")["standard"]["common_ports"] is True
