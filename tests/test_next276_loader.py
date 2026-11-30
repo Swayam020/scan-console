@@ -295,3 +295,28 @@ def test_round4_malformed_yaml_is_one_profile_error_from_the_first_pass(tmp_path
     """The linear pass parses first, so its YAMLError is the refusal (the reviewer's noyamlerr mutant passed every test here)."""
     refused(tmp_path, "quick: [\n", UNREADABLE)
     refused(tmp_path, "quick:\n  stages: [discover\n", UNREADABLE)
+
+
+# --- round 5 (critical-reviewer on 755dd6b1) ---------------------------------------------------------------------------
+# MINOR-1: PyYAML's scanner builds a \\U escape with chr() and no range check, inside the first pass: a ValueError escaped
+# (ProfileError is a ValueError, so the pass's own refusals must pass through unwrapped)
+@pytest.mark.parametrize("esc", ["\\U00110000", "\\UFFFFFFFF"])
+def test_round5_an_escape_past_unicode_is_one_profile_error(tmp_path, esc):
+    refused(tmp_path, QUICK + '  note: "' + esc + '"\n', UNREADABLE)
+
+
+def test_round5_the_first_passs_own_refusals_are_not_rewrapped(tmp_path):
+    with pytest.raises(ProfileError) as got:
+        load(tmp_path, QUICK + "  note: caf\u00e9\n")
+    assert UNREADABLE not in str(got.value) and NONASCII in str(got.value)
+
+
+# NIT-A: the refusal names the first character outside ASCII, so an invisible one pasted from a web page can be found
+@pytest.mark.parametrize("c, name", [("\u00a0", "U+00A0"), ("\u034f", "U+034F"), ("\u00e9", "U+00E9")])
+def test_round5_the_ascii_refusal_names_the_character(tmp_path, c, name):
+    refused(tmp_path, QUICK + "  note: a" + c + "b\n", name)
+
+
+# NIT-C: a YAMLError from building the values (an unknown tag) reads like the others
+def test_round5_an_unknown_tag_reads_as_unreadable(tmp_path):
+    refused(tmp_path, QUICK + "  note: !!python/name:os.system x\n", UNREADABLE)
