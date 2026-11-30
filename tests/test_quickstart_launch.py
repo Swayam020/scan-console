@@ -908,3 +908,44 @@ def test_fake_texts_match_the_engine(fake):
     assert choose["proposal"]["discover_estimate_s"] > one["proposal"]["discover_estimate_s"]   # summed
     refused, _ = fake.call(new_site=True, env={"FAKE_QS": "managed"})
     assert refused["refusals"][-1] == "quickstart: a managed site covers this network; nothing written"
+
+
+def test_fake_staged_one_click_advances_and_stops_as_the_engine_does(fake, tmp_path):
+    """NEXT 254: FAKE_STAGE_FILES + FAKE_GATE on a confirmed one-click scan: each stage runs until the
+    gate passes it; a Stop mid-versions still runs vulns and analyse, as scanengine/pipeline.py does."""
+    import live_fixture
+    first, _ = fake.call()
+    token = _check_plain_ask(first, first["site"])
+    files = live_fixture.write_stage_dirs(tmp_path / "stage-files", 4,     # its own folder: not fake.sites
+                                           live_fixture.site_scope(tmp_path / "fixture-site"))
+    gate = tmp_path / "gate"
+    proc, run_id = fake.start(token=token, env={"FAKE_STAGE_FILES": str(files), "FAKE_GATE": str(gate)})
+    run_dir = fake.runs / first["site"] / run_id
+
+    def stage(name):
+        try:
+            return json.loads((run_dir / "run.json").read_text())["stages"][name]
+        except (OSError, ValueError, KeyError):
+            return {}
+
+    def wait(predicate):
+        end = time.monotonic() + 30
+        while time.monotonic() < end and not predicate():
+            time.sleep(0.05)
+        return predicate()
+
+    assert wait(lambda: stage("discover").get("state") == "running")
+    assert not (run_dir / "hosts.json").exists()
+    gate.write_text("2")
+    assert wait(lambda: stage("versions").get("state") == "running")
+    assert (run_dir / "hosts.json").is_file() and (run_dir / "ports.json").is_file()
+    assert stage("vulns")["state"] == "queued"
+    os.kill(proc.pid, signal.SIGINT)
+    obj = fake.answer(proc, run_id)
+    assert obj["status"] == "ran" and obj["rc"] == 1
+    stages = json.loads((run_dir / "run.json").read_text())["stages"]
+    assert (stages["versions"]["state"], stages["versions"]["reason"]) == ("stopped", "stopped by user")
+    assert (stages["smb"]["state"], stages["smb"]["reason"]) == ("stopped", "run stopped before this stage")
+    assert [stages[s]["state"] for s in ("vulns", "analyse")] == ["done", "done"]
+    assert [stages[s]["state"] for s in ("analyst", "report")] == ["stopped", "stopped"]
+    assert (run_dir / "inventory.json").is_file()
