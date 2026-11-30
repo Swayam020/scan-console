@@ -11,7 +11,8 @@ from test_uip_a3_one_stop_source_node import UI, _node
 
 # the report's sentence, verbatim (report_main.py:58 on feat/report-v3; pinned here until that branch is on main)
 LIKELY_WORDS = "the product's own build was read from the device, and that build is one the flaw affects"
-OLD = ("version a service shows", "version the service shows", "only the version number matched")
+OLD = ("version a service shows", "version the service shows", "only the version number matched",
+       "version number a service shows", "a version match", "version banner alone is marked")   # r1: review 5d4a0f84 M1, N1
 FILES = ("model.js", "catalog.js", "frame.js", "empty.js", "pages/vulns.js")
 
 
@@ -36,7 +37,11 @@ def test_every_place_that_defines_likely_reads_the_constant():
     hint = re.search(r"\{ id: 'likely', label: 'Likely', hint: (.*) \},", vulns).group(1)
     assert "LIKELY_WORDS" in hint and "not confirmed" in hint
     assert "LIKELY_WORDS" in re.search(r"const VULN_LEDE = `[^`]*`", (UI / "frame.js").read_text()).group(0)
-    assert "row('Not confirmed', LIKELY_WORDS)" in (UI / "empty.js").read_text()
+    # r1 (review S1): the empty home shows the real home's three numbers; NEXT 252 removed the not-confirmed one (always 0)
+    empty = (UI / "empty.js").read_text()
+    assert "'Not confirmed'" not in empty and "row('Known-exploited', 'on the CISA KEV list')}</section>" in empty
+    # r1 (review M1): the drawer's "Worst problem" mark, when the worst level rests on a Likely row
+    assert "title=\"${esc(`Likely: ${LIKELY_WORDS}; not confirmed`)}\">not confirmed</span>" in (UI / "frame.js").read_text()
     assert "likely: `Likely: ${LIKELY_WORDS}; not confirmed`" in (UI / "model.js").read_text()
 
 
