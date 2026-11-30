@@ -30,11 +30,11 @@ const feed = {{ state: s, devices: () => devs, device: () => null }};
 const totals = () => ({{ devices: devs.length, ports: c.portsChecked ? devs.reduce((n, v) => n + v.open_ports, 0) : null }});
 const model = {{ pl: (n, a, b) => (n === 1 ? a : b), feedPool: () => [] }};
 const fmt = (n) => String(n), esc = (x) => x, sevMark = (x) => x, clientText = (x) => x, eventWords = () => '';
-const stopping = () => false, stopFailed = () => false, heldNow = () => false, flush = () => {{}}, buf = {{ vulns: new Map() }};
+const stopping = () => Boolean(c.stopping), stopFailed = () => false, heldNow = () => false, flush = () => {{}}, buf = {{ vulns: new Map() }};
 let evHeldSeen = null; const LIVE_EVENTS_SHOWN = 5, LIVE_EVENTS_MIN = 2, FEED_KEEP = 7;
 {SEED}
 seedFeed();
-console.log(JSON.stringify(lines));"""
+console.log(JSON.stringify(c.head ? {{ head: h.textContent, lines }} : lines));"""
     r = subprocess.run([path, "--input-type=module", "-e", src], env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
@@ -66,3 +66,26 @@ def test_item4_one_of_each_reads_singular():
     out = _seed({"devices": [{"open_ports": 1, "ports": [{"port": 22, "product": "OpenSSH"}]}],
                  "stages": [st("ports", "done", 5), st("versions", "done", 9)], "portsChecked": True})
     assert out == [["1 device found", None], ["1 open port found", 5], ["1 service identified", 9]]
+
+
+# review 25ddc8cc SHOULD-1: the step lines are past facts: they still show under a Stop hold (the card reads "What this scan did")
+# and on a finished scan's summary card; a step with no end time is stamped with the feed's clock
+FULL = [st("ports", "done", 77), st("versions", "done", 131)]
+LINES = [["3 devices found", None], ["4 open ports found", 77], ["2 services identified", 131]]
+
+
+@needs_node
+def test_review_s1_under_a_stop_hold_the_step_lines_stay_and_the_card_is_the_summary():
+    assert _seed({"devices": DEVS, "stages": FULL, "portsChecked": True, "stopping": True, "head": True}) == {"head": "What this scan did", "lines": LINES}
+
+
+@needs_node
+def test_review_s1_a_finished_scans_summary_card_keeps_them():
+    assert _seed({"devices": DEVS, "stages": FULL, "portsChecked": True, "live": False, "head": True}) == {"head": "What this scan did", "lines": LINES}
+    assert _seed({"devices": DEVS, "stages": FULL, "portsChecked": True, "head": True})["head"] == "Happening now"
+
+
+@needs_node
+def test_review_s1_no_end_time_falls_back_to_the_clock():
+    out = _seed({"devices": DEVS, "stages": [st("ports", "done", None), st("versions", "done", None)], "portsChecked": True})
+    assert out == [["3 devices found", None], ["4 open ports found", None], ["2 services identified", None]]   # feedPush(…, null): its clock

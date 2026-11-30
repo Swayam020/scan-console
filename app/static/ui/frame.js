@@ -712,7 +712,7 @@ function flush() {
 // Swayam 29 Nov 19:05 (build 5): one line per event the run's files prove (feed.js liveEventsOf; app/livestep.py events), stamped
 // with its own time into the scan; only a device this feed draws is named, every word from the files escaped
 // review 43a9ea57 N1: the list keeps 7; events take what is left after the summary lines (at least 2, at most 5), so the oldest
-// lines that go are the devices count and the mildest vulnerability lines, never the worst (pushed last, so nearer the top)
+// lines that go are the devices count, the open ports and services counts and the mildest vulnerability lines, never the worst (pushed last, so nearer the top)
 const LIVE_EVENTS_SHOWN = 5, LIVE_EVENTS_MIN = 2, FEED_KEEP = 7;
 let evHeldSeen = null;                                // the Stop hold the list was last seeded under (stopSignal re-seeds on a flip)
 function eventWords(e, v) {
