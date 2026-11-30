@@ -195,7 +195,8 @@ export function mount(host, feed, ctx) {
       nover = devs.filter((v) => ctx.model.noVersionRead(v, feed.state) && !ctx.model.deviceChecked(v, feed.state)).length;
     if (!left && !nover) return '';
     const leftWords = [left ? `${fmt(left)} fragile ${pl(left, 'device was', 'devices were')} left alone.` : '',
-      nover ? `${fmt(nover)} ${pl(nover, 'device was', 'devices were')} not checked: ${ctx.model.noVersionWhy(feed.state)}.` : ''].filter(Boolean).join(' ');
+      // NEXT 251 follow-up (pen 30 Nov): the reason follows a hold (a Stop out or failed, the slot not read) as the map's card does
+      nover ? `${fmt(nover)} ${pl(nover, 'device was', 'devices were')} not checked: ${whyNot(ctx, ctx.model.legendNoVersion(ctx.model), feed.state)}.` : ''].filter(Boolean).join(' ');
     // review b846d60c MUST-1: devices were probed but none fully checked (matching did not run; rule checks may have) is Live's
     // "no device was fully checked", in the present while the scan runs or a Stop is out; "No device was checked" only when
     // every device was left alone
