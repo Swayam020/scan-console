@@ -224,7 +224,7 @@ def _no_fix_word(fragile: bool, ips: list, gaps: frozenset, vulns_word: str, par
 # next299's app/static/ui/model.js GUESS_NAMES (the singular) and GUESS_CAPTION: change both together (and tell ui-4). The rule
 # id and its source are never shown; every count keeps reading roles.role, so a guessed device is still an unknown one.
 GUESS_HEADING = "Partially identified"
-GUESS_CAPTION = "Type read from the network card's maker or open ports, not confirmed"
+GUESS_CAPTION = "Type read from the network card's maker, its open ports or an earlier scan, not confirmed"   # pen 13.2: 302c words, twin of model.js
 GUESS_NAMES = (("Personal device", "Personal devices", "Personal device"),
                ("PC, laptop or server", "PCs, laptops or servers", "PC, laptop or server"),
                ("Network equipment", "Network gear", "Network gear"),

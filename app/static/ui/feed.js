@@ -123,7 +123,8 @@ export function createFeed({ snapshot }) {
     // and its reason rides along; v.role stays 'unknown', so every count, group and filter reads what it read before
     const lk = rec.role_likely;
     v.role_likely = v.role === 'unknown' && lk && typeof lk === 'object' && typeof lk.label === 'string' && lk.label
-      ? { label: lk.label, why: typeof lk.why === 'string' ? lk.why : '' } : null;
+      ? { label: lk.label, why: typeof lk.why === 'string' ? lk.why : '',
+        ...(typeof lk.stage === 'string' && lk.stage ? { stage: lk.stage } : {}) } : null;   // NEXT 275: a mid-scan hint's stage
     if (v.role_likely) v.role_label = `Likely ${v.role_likely.label}`;
     v.asset_class = classOf(rec, v.service);
     v.ports = rec.ports || []; v.open_ports = v.ports.length;

@@ -11,6 +11,7 @@
 //     up     true: the panel opens above its button (a key strip at the foot of a page)
 //     busy   true: the pulsing ring row (Live: a device the running step is checking now; feat/ui-live3)
 //     ring   true: the big aqua ring row (Live: its size is how far the step or the scan is; pen item 5, 29 Nov: the card no longer says it)
+//     guess  true: the dashed area row (NEXT 299 C: the guessed groups' "Partially identified" ring, its caption the model's GUESS_CAPTION)
 const OPEN = 'sc-mark-key-open';
 const C = { crit: 'var(--d3-crit, #FF4B3E)', high: 'var(--d3-high, #FF8B22)', med: 'var(--d3-med, #FFC63B)', low: 'var(--d3-low, #7DB4FF)',
   none: 'var(--d3-none, #3BD996)', frag: 'var(--d3-frag, #B49BFF)', live: 'var(--d3-live, #6FF3E0)', inet: 'var(--d3-inet, #FFC56E)', wait: 'var(--d3-wait, #B6C1E0)', unknown: 'var(--d3-unknown, #B3ACA2)', possible: 'var(--steel, #B4BFCC)' };
@@ -26,12 +27,13 @@ const ICON = {
   news: svg(`<circle cx="11" cy="11" r="7" fill="none" stroke="${C.live}" stroke-width="1.6"/><circle cx="11" cy="11" r="2.2" fill="#fff"/>`),
   inet: svg(`<path d="M2 18 L20 4" stroke="${C.inet}" stroke-width="1.6" stroke-linecap="round"/>`),
   busy: svg(`<circle cx="11" cy="11" r="4.5" fill="none" stroke="${C.live}" stroke-width="1.4" opacity=".9"/><circle cx="11" cy="11" r="8.5" fill="none" stroke="${C.live}" stroke-width="1.2" opacity=".4"/>`),
+  guess: svg(`<circle cx="11" cy="11" r="8.5" fill="none" stroke="${C.live}" stroke-width="1.2" stroke-dasharray="3 2.4" opacity=".8"/><circle cx="8" cy="10" r="1.6" fill="#fff"/><circle cx="14" cy="12" r="1.6" fill="#fff"/>`),
   picked: svg(`<circle cx="11" cy="11" r="7.5" fill="none" stroke="#fff" stroke-width="1.6"/><circle cx="11" cy="11" r="2.2" fill="#fff"/>`),
 };
 const LEVELS = [['crit', 'Critical'], ['high', 'High'], ['med', 'Medium'], ['low', 'Low'], ['unknown', 'A match with no score'], ['possible', 'Possible matches: check first'], ['none', 'Nothing found (we cannot see inside the device)']];   // b9 S5 (pen 29 Nov): possible-only has its own steel mark
 
 /** The key's rows as HTML (no data in it: every string is fixed here). */
-export function keyRows({ height = 'beam', news = false, inet = false, busy = false, ring = false } = {}) {
+export function keyRows({ height = 'beam', news = false, inet = false, busy = false, ring = false, guess = false } = {}) {
   const row = (icon, words) => `<li><span class="mk-i">${ICON[icon]}</span><span>${words}</span></li>`;
   return `<li class="mk-lv"><span class="mk-t">Light colour: its worst problem</span><span class="mk-cs">${LEVELS.map(([k, w]) => `<span class="mk-c"><i style="background:${C[k]}"></i>${w}</span>`).join('')}</span></li>
     ${height === 'pole' ? row('pole', 'Taller light = worse problem.') : height === 'plane' ? row('beam', 'A beam over the light: the taller, the worse its problem.') : row('beam', 'A beam over the light: critical (tall) or high (short).')}
@@ -42,6 +44,7 @@ export function keyRows({ height = 'beam', news = false, inet = false, busy = fa
     ${news ? row('news', 'Aqua rings: news in the last minute.') : ''}
     ${busy ? row('busy', 'A pulsing ring: being checked now.') : ''}
     ${ring ? row('news', 'The big aqua ring: how far the running step, or the whole scan, has come.') : ''}
+    ${guess ? row('guess', "Dashed area: partially identified. Type read from the network card's maker, its open ports or an earlier scan, not confirmed.") : ''}
     ${inet ? row('inet', 'Gold line = a device on a public address you approved.') : ''}
     ${row('picked', 'A white ring: the device you selected or point at.')}`;
 }

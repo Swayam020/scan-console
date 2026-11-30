@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 
 from scanengine import coverage as cov
-from scanengine import cdn, hvwords, inventory, likely_roles, rulestats, rules, vulns
+from scanengine import cdn, earlier_roles, hvwords, inventory, likely_roles, rulestats, rules, vulns
 from scanengine.diff import diff, failed_version_hosts, previous_run, versions_left_out
 from scanengine.oui import FIX
 from scanengine.run import check_schema
@@ -71,7 +71,22 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
     rules.assign_roles(devices, ruleset.roles)
     # NEXT 270: a label for a device no role rule named (role_likely); `role` is untouched, so nothing below reads it
     likely, likely_errors = likely_roles.load(config_dir / "likely-roles.yml")
-    likely_roles.assign(devices, likely)
+    # NEXT 275 (ruling B in the record): no maker-only label without the ports hand-off's fragile judgement in run.json (a
+    # Stop in ports, a hand-off that raised, an import, a run from before Z0.2); {} for an unreadable run.json closes it too
+    # NEXT 300: the same record's auto_fragile map lets a rule's fragile_ok agree with the scanner's own fragile reason
+    record = _run_record(run_dir)
+    likely_roles.assign(devices, likely, judged=likely_roles.fragile_judged(record), auto_fragile=record.get("auto_fragile"),
+                        site_fragile=scope.fragile)      # the site's own list only (Scope.fragile; the auto set is apart)
+    # NEXT 302: a device still unknown that an earlier scan of this site identified (MAC match) gets that identification back as a
+    # label (role_likely, rule earlier:<role>); a port-hint guess of this run stays; `role` is untouched, as above
+    before = [(d, d.get("role_likely")) for d in devices]
+    try:
+        earlier_roles.assign(devices, run_dir, port_hint_rules=earlier_roles.port_hint_ids(likely))
+    except Exception:                                    # review abffe205 M2: the lookback never fails analyse; every label as before it
+        for d, lk in before:
+            d.pop("role_likely", None)
+            if lk is not None:
+                d["role_likely"] = lk
     findings = _with_fleet(rules.evaluate(devices, ruleset.rules), run_dir, devices, scope,
                            coverage or cov.CoverageConfig(), scope_sha256)
     # HYPERVISOR-CHECK-30N 5d: the 427-on-ESXi action's known-exploited clause, from the vulns step's KEV record

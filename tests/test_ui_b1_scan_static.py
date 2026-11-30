@@ -38,8 +38,8 @@ def test_first_run_only_when_no_site_has_a_run():
     # + A6 (#33): a run that ended before it finished offers the same start; a finished one offers "Scan again" (ranScreen)
     assert _fn(page, "ranScreen").count(button) == 1 and "callBtn('Scan again', { action: 'start' })" in _fn(page, "ranScreen")
     assert page.count(button) == 4
-    # the top bar's one send + the four starts above + Scan again + Check again on three answer screens (unchanged)
-    assert page.count("action: 'start'") == 9
+    # the four starts above + Scan again + Check again on three answer screens; the top bar sends none (SCAN-REPEAT-30N: it opens the start screen)
+    assert page.count("action: 'start'") == 8
 
 
 def test_first_run_figures_are_dashes_and_the_score_is_not_measured():
@@ -189,8 +189,8 @@ def test_the_top_button_follows_the_stop_and_never_enables_over_a_failed_one():
     assert pub.count("lastFailed =") == 1 and "lastFailed = st?.stop_failed === true || domFailed();" in pub
     assert "lastStopping = !lastFailed && (st?.stopping === true || domStopping());" in pub
     assert pub.index("lastFailed =") < pub.index("lastStopping =") < pub.index("ready = true;") < pub.index("paint();")
-    # A1 / ui-1 item 2 (B7): also off while a call or scan is starting and while a proposal is open (NEXT 287 M3: not on the entry screen over a held one, SCAN-TOP-A-30N): more off, never less
-    assert paint.count("topBtn.disabled =") == 1 and "topBtn.disabled = !ready || pending || unread || running || starting || askOpen || failed || stopping;" in paint
+    # A1 / ui-1 item 2 (B7): also off while a call or scan is starting and (SCAN-REPEAT-30N: no longer over a held proposal: it sends nothing, it opens the start screen; SCAN-TOP-A-30N)
+    assert paint.count("topBtn.disabled =") == 1 and "topBtn.disabled = !ready || pending || unread || running || starting || failed || stopping;" in paint
     assert "failed = lastFailed || domFailed(), stopping = !failed && stopHeld();" in paint
     # elsewhere in the file the button is only ever disabled (a call on its way, or before the first read), never enabled
     rest = page.replace(paint, "")

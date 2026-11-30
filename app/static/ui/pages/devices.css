@@ -81,3 +81,9 @@
 /* review 90e14a3e S2: the possible-only legend row in steel; review 34ca2095 SHOULD 1: its own shape, a DASHED hollow square, since
    "Nothing found" here is already the solid-edged hollow square (app.css .sev.none): shape + word, colour third (app.css design 3) */
 .pg-devices .sev.possible { color: var(--steel); font-weight: 500; } .pg-devices .sev.possible::before { box-sizing: border-box; border-radius: 2.5px; background: transparent; box-shadow: none; border: 1.5px dashed currentColor; }
+/* NEXT 299 C: the guessed types under "What it is": a dashed rule over a sub-heading (the map's dashed ring), its caption, plain names */
+.pg-devices .dv-sub { font: 650 .75rem/1.4 var(--text); color: var(--faint); margin: 10px 6px 0; padding-top: 8px; border-top: 1px dashed var(--rule); }
+.pg-devices .dv-sub + .dv-foot { margin: 0 6px 4px; }
+/* pen r2: a guessed row's type, marked the map's way (its dashed ring): a dashed underline, the caption on hover, "(a guess)" read aloud */
+.pg-devices .dv-role.dv-guess { border-bottom: 1px dashed var(--faint); cursor: help; }
+.pg-devices .dv-vh { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }

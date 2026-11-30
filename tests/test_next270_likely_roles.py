@@ -30,7 +30,7 @@ def dev(ports=(), vendor="", macs=("00:11:22:33:44:55",), role="unknown", **kw):
 def likely(d):
     rules, errors = likely_roles.load(TABLE)
     assert errors == []
-    likely_roles.assign([d], rules)
+    likely_roles.assign([d], rules, judged=True)
     return d.get("role_likely")
 
 
@@ -148,10 +148,10 @@ def test_item5_round_6d0ce384_a_rule_with_no_positive_port_condition_never_label
     assert likely(dev((49152,), PRIVATE, ("06:11:22:33:44:55",), fragile=True)) is None
     rule = likely_roles.LikelyRule("x", "X", "why", "src", {"vendor_any": ["Apple"], "ports_none": [62078]})
     d = dev((), "Apple, Inc.", fragile=True)
-    likely_roles.assign([d], [rule])
+    likely_roles.assign([d], [rule], judged=True)
     assert "role_likely" not in d
     d = dev((), "Apple, Inc.")
-    likely_roles.assign([d], [rule])
+    likely_roles.assign([d], [rule], judged=True)
     assert d["role_likely"]["rule"] == "x"
     assert likely(dev((53, 80), "zte corporation", fragile=True))["rule"] == "dns-appliance"     # a positive port hint still labels
 
@@ -226,6 +226,11 @@ def _plant(run_dir):
     (run_dir / "hosts.json").write_text(json.dumps([{"ip": ip, "mac": m, "seen_by": "arp"} for ip, (m, _) in HOSTS.items()]))
     ports = {ip: [{"port": p, "proto": "tcp", "state": "open"} for p in ps] for ip, (_, ps) in HOSTS.items()}
     (run_dir / "ports.json").write_text(json.dumps(ports))
+    # NEXT 275 (spec §5, review 193bc1c7 I4): the record labels maker-only devices only once the ports hand-off judged
+    # fragility, so this folder carries a judged run.json (nobody fragile)
+    (run_dir / "run.json").write_text(json.dumps({"stages": {"ports": {"state": "done", "reason": None,
+                                                                        "counts": {"auto_fragile_count": 0}}},
+                                                  "auto_fragile": {}}))
     return run_dir
 
 

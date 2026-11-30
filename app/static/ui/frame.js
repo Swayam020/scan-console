@@ -168,7 +168,8 @@ let route = 'dashboard', viz = null, selected = null, ledger = null;
 const hereId = () => (route === 'planned' ? `planned/${location.hash.replace(/^#\/?/, '').split('/')[1] || ''}` : route);
 const allTabs = () => NAV.flatMap((g) => g.tabs);
 const tabLabel = (r) => (r === 'home' ? 'Overview' : (allTabs().find((t) => t.id === (r === route ? hereId() : r)) || {}).label || 'Overview');
-const tagOf = (t) => (t.planned ? plannedTag(t.phase) : `${t.team ? '<span class="nv-s team">Team</span>' : ''}<span class="nv-s live">Live</span>`);
+// NEXT 296 (NOLIVE-30N, Swayam 30 Nov): no "Live" tag on a working tab; Team (loopback only) and a planned tab's tag stay
+const tagOf = (t) => (t.planned ? plannedTag(t.phase) : (t.team ? '<span class="nv-s team">Team</span>' : ''));
 const countOf = (t) => {
   if (!t.count || !boot.snapshot || feed.state.phase.live) return null;          // T06b (NIT-1): a live run's devices are still being found: no count yet
   const tt = totals(feed.state);
@@ -290,8 +291,18 @@ const stopping = () => [...document.querySelectorAll(`.ui-stop [data-stop-line="
 const stopConfirmed = () => !stopFailed() && stoppedHere() === true;
 // F3 (pen 30 Nov): a hold on the shown run's words: a Stop stopping or not confirmed, or the first slot read not answered yet
 const heldNow = () => stopping() || stopFailed() || !slotRead({ lan: LAN });
+// NEXT 305 band {
+// STOP-LOUD-30N (Swayam 30 Nov): while the Stop's confirm is open, the top bar says "Not stopped yet" beside the status (its own
+// element: the status text's writers are unchanged); the box's MutationObserver (mountStop) repaints on every open / close.
+// DECIDE-NIGHT-30N (pen, review d508a441 #4/#5): it follows the confirm, not the feed's live flag (the confirm opens only from a
+// shown Stop, which needs the slot's stoppable, so never on a dead run; an open confirm never lacks its band), and it is hidden
+// while a stop is already out (stopping(): "Stopping…" is the status then)
+const stopAsking = () => { const c = document.querySelector('.ui-stop [data-stop-confirm]'); return Boolean(c && !c.hidden); };
+const paintUnsent = () => { const u = $('#status-unsent'); if (u) u.hidden = !(stopAsking() && !stopping()); };
+// } NEXT 305 band
 function updateStatus() {
   const s = feed.state, done = !s.phase.live && s.run.state !== 'idle';
+  paintUnsent();                                            // NEXT 305: before every return below
   $('#status-pct').title = ''; $('#status-pct').removeAttribute('aria-label');   // review 3ed5f4d6 10-S1: no live step tooltip under an early return
   $('#status').classList.toggle('done', done);
   $('#status').classList.toggle('live', s.phase.live);     // P2b: room for "step k of n · this step about N % (estimate)" on one line
@@ -476,7 +487,7 @@ function openDevice(id) {
       ${st === 'checking' ? '<p class="steel"><span class="live-dot"></span>Still being checked. Its known vulnerabilities appear here as soon as they are matched.</p>' : ''}
       ${st === 'not-checked' ? `<p class="steel">Not checked: ${esc(held ? held.why : model.deviceWhy(v, feed.state, model.uncheckedWhy(feed.state)))}.${LAN || held || model.noVersionRead(v, feed.state) ? '' : ' The next full scan will check it.'}</p>` : ''}
       <dl class="kv">
-        <dt>Type</dt><dd>${esc(roleLabel(v))}${v.role_likely?.why ? `<br><span class="muted">A guess: ${esc(v.role_likely.why)}</span>` : ''}</dd>
+        <dt>Type</dt><dd>${esc(roleLabel(v))}${v.role_likely?.why ? `<br><span class="muted">${esc(model.guessWords(v.role_likely))}: ${esc(v.role_likely.why)}</span>` : ''}</dd>
         ${v.os ? `<dt>System</dt><dd>${esc(v.os)}</dd>` : ''}${v.vendor ? `<dt>Maker</dt><dd>${esc(v.vendor)}</dd>` : ''}
         <dt>Worst problem</dt><dd>${st === 'done' ? (mk.level === 'none' ? `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'Nothing found (we cannot see inside the device)'}</span>` : `${sevMark(mk.level)}${model.wordSure(v, mk) ? '' : ' <span class="conf" title="Matched from the version number a service shows, not confirmed">not confirmed: a version match</span>'}`) : worstNotDone(st, v)}</dd>
         <dt>Monitoring agent</dt><dd class="muted">${esc(v.agent === 'not-checked' ? 'Not checked (SIEM is optional)' : v.agent_label)}</dd>
@@ -818,12 +829,13 @@ const drawScanCard = () => { const slot = $('#scan-card'); if (slot) slot.innerH
 // started it kept the old run on every tab. The frame follows it, but a page moves by itself ONLY in the tab whose own Scan click
 // started the call (pen): a tab opened on an older run (from History, by URL, a second tab) never moves, whatever this console or
 // another one runs (the band and the Scan page's card already say a scan is running). The per-tab mark (sessionStorage is per tab;
-// st.here is per console) is set by a click on the top Scan button (Home's mirrors click it too) or on a Scan page call button, with
+// st.here is per console) is set by a click on a Scan page call button ([data-call]; SCAN-REPEAT-30N: not the top Scan button, which
+// sends nothing now and only opens the start screen, whose own button saves the mark), with
 // the held answer's id at that moment, and dropped once a read shows that call over. It follows this console's run that ran, when:
 // the mark stands (it ends on any answer new since the click, a proposal too, or idle once seen), the answer is a new one (not the one held at the click), the read before it was this console's own call in
 // progress (starting, running, or its proposal: ask / choose), and the run's folder was read. Never on the first read; once per run
 // (jumpOnce's sessionStorage mark); to the same top-level tab. This console's own running run is jumpOnce's (the Scan page, where
-// every start lands: onTopClick goes to #/scan).
+// every start lands: the start screen's button is on #/scan).
 const TAB_CALL = 'scan-call-from-this-tab';
 // a click the server refused at once (another scan running, a 409) starts no call: a mark that has seen no call in progress this long
 // after its click lapses, so a later call from another tab can never move this one
@@ -832,7 +844,7 @@ const saveTabCall = (m) => { try { sessionStorage.setItem(TAB_CALL, JSON.stringi
 const tabCall = () => { try { const m = JSON.parse(sessionStorage.getItem(TAB_CALL) || 'null'); return m && typeof m === 'object' && !Array.isArray(m) && typeof m.at === 'number' ? m : null; } catch { return null; } };
 const endTabCall = () => { try { sessionStorage.removeItem(TAB_CALL); } catch { /* nothing kept: nothing to drop */ } };
 function markTabCall(e) {
-  const b = e.target instanceof Element ? e.target.closest('#scan-btn, [data-call]') : null;
+  const b = e.target instanceof Element ? e.target.closest('[data-call]') : null;
   if (!b || b.disabled) return;
   saveTabCall({ was: typeof prevRead?.answer_id === 'string' ? prevRead.answer_id : null, at: Date.now(), seen: false });
 }

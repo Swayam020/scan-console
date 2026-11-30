@@ -26,7 +26,7 @@ PC = {"rule": "oui-pc-maker", "label": "PC, laptop or server", "why": PC_WHY, "s
 PERSONAL = {"rule": "private-mac", "why": "it uses a private (randomised) MAC address, as phones and laptops do on Wi-Fi",
             "label": "Personal device (phone or laptop with a private Wi-Fi address) or a virtual machine",
             "source": "IEEE 802 locally administered bit"}
-CAPTION = "Type read from the network card's maker or open ports, not confirmed"
+CAPTION = "Type read from the network card's maker, its open ports or an earlier scan, not confirmed"   # pen 13.2 (302c)
 TABLE = Path(report.__file__).parent.parent / "config" / "likely-roles.yml"
 
 

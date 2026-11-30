@@ -347,8 +347,8 @@ def test_call_buttons_go_through_one_send():
     # send is only ever called from the click handlers (and #34's cancel(), itself called only by onClick on a Cancel button), never
     # passed on, never from render or a timer
     calls = [m.start() for m in re.finditer(r"(?<![\w.])send\s*\(", page) if not page[max(0, m.start() - 15):m.start()].endswith("function ")]
-    assert len(calls) == 3
-    for name in ("onClick", "onTopClick", "cancel"):
+    assert len(calls) == 2
+    for name in ("onClick", "cancel"):
         body = _function_body(page, name)
         assert len(re.findall(r"(?<![\w.])send\(", body)) == 1, name
     assert "send({ action: 'cancel' })" in _function_body(page, "cancel") and "location.hash = '#/dashboard';" in _function_body(page, "cancel")
@@ -361,7 +361,7 @@ def test_call_buttons_go_through_one_send():
     assert "document.querySelectorAll('[data-sc-cancel]').forEach((b) => { b.disabled = true; });" in dis
     assert not re.search(r"(?<![\w.])send\b(?!\s*\()", page.replace("async function send(", "")), "send passed as a value"
     assert "host.addEventListener('click', onClick)" in page and "btn.addEventListener('click', onTopClick)" in page
-    for name in BUILDERS + ("draw", "refresh", "publish", "readButton", "mount"):
+    for name in BUILDERS + ("draw", "refresh", "publish", "readButton", "mount", "onTopClick"):   # SCAN-REPEAT-30N: the top button sends nothing
         assert not re.search(r"(?<![\w.])send\(", _function_body(page, name)), name
     # every call button is made by callBtn (data-call), so disableCalls reaches each one
     assert page.count("data-call=") == 1 and "data-call=\"${esc(i)}\"" in _function_body(page, "callBtn")
@@ -405,10 +405,10 @@ def test_the_page_exports_and_polls_as_the_brief_says():
     rb = _function_body(page, "readButton")
     assert "const ms = !ok ? 5000 : lastFailed || stopHeld() || justLoaded() || endFollow() ? 2000 : lastPhase === 'starting' || lastPhase === 'running' ? 10000 : 0;" in rb
     assert "if (my !== btnSeq || page) return;" in rb and "if (ms) btnTimer = setTimeout(readButton, ms);" in rb
-    # r3; ui-1 item 1: "Checking…" until the first read, the start word a constant; A1 / B7: off while starting or a proposal is open (NEXT 287 M3: not on the entry screen over a held one)
+    # r3; ui-1 item 1: "Checking…" until the first read, the start word a constant; A1 / B7: off while starting or a proposal is open (SCAN-REPEAT-30N: not over a proposal; the top button opens the start screen)
     assert ("topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping || !ready || unread ? holdWord() : running ? 'Scan running'\n"
-            "    : starting ? (launched || lastSt?.here !== true || lastSt?.kind !== 'quickstart' ? 'Starting…' : 'Checking…') : askOpen ? 'Waiting for your OK' : TOP_WORD;") in page
-    assert "topBtn.disabled = !ready || pending || unread || running || starting || askOpen || failed || stopping;" in page   # B1 r2: never enabled over a stop
+            "    : starting ? (launched || lastSt?.here !== true || lastSt?.kind !== 'quickstart' ? 'Starting…' : 'Checking…') : TOP_WORD;") in page
+    assert "topBtn.disabled = !ready || pending || unread || running || starting || failed || stopping;" in page   # B1 r2: never enabled over a stop
     assert "const STEPS = ['Check network', 'Confirm', 'Scanning'];" in page
     for words in ("Nothing was scanned", "The scan command stopped before answering", "This screen is out of date: ask again",
                   "Check again", "Open the report", "/ui?site=${esc(encodeURIComponent(a.site ?? ''))}",
@@ -517,7 +517,7 @@ def test_a_square_carries_every_mark_it_has():
         assert words in panel, words
     assert "q.k === 'me' ? ': this machine'" not in panel                       # the title is no longer one mark
     assert ('<ul class="sc-legend"><li data-k="me">this machine</li><li data-k="gw">gateway</li>'
-            '<li data-k="fragile">fragile, not probed</li></ul>') in panel
+            "${g.squares.some((q) => q.f) ? '<li data-k=\"fragile\">fragile, not probed</li>' : ''}</ul>") in panel   # NEXT 250
     css = STYLE.read_text()
     assert re.search(r'\.sc-sqs i\[data-f="1"\]:not\(\[data-k="fragile"\]\)\s*\{[^}]*repeating-linear-gradient', css)
     assert re.search(r'\.sc-sqs i\[data-g="1"\]::before\s*\{[^}]*content:\s*""[^}]*var\(--ok\)', css)

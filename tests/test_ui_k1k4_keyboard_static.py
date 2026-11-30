@@ -35,8 +35,10 @@ def test_k1_the_stop_confirm_opens_on_keep_scanning_never_on_yes():
     assert "yes.focus" not in code                                  # Yes is never focused by code: a stop is a deliberate move
     # the only three focus moves, K1, K3 and NEXT 179 N1 (to the page, #main, when "Stop scan" is gone). Every "focus" in the code
     # is counted (review SHOULD, K1-K4 b): a call of any form (.focus(), ?.focus(), ['focus']()) or an autofocus adds one
-    assert code.count("focus") == 3 and code.count("keep.focus();") == 1 and code.count("open.focus();") == 1
-    assert code.count("document.getElementById('main')?.focus({ preventScroll: true })") == 1   # N1: the page, never a button
+    # NEXT 305b (pen on review c5438d27 N4): a fourth, the self-closing confirm's move to the page, only when focus was inside it
+    assert code.count("focus") == 4 and code.count("keep.focus();") == 1 and code.count("open.focus();") == 1
+    assert code.count("document.getElementById('main')?.focus({ preventScroll: true })") == 2   # N1 + 305b: the page, never a button
+    assert code.count("      if (inside) document.getElementById('main')?.focus({ preventScroll: true });") == 1
     assert "autofocus" not in UISTOP.read_text()
 
 
@@ -79,12 +81,13 @@ def test_k4_the_authorise_screens_carry_a_focusable_heading():
 def test_k4_focus_goes_to_the_heading_and_never_to_a_call_button():
     code = _code(PAGE.read_text())
     # the only focus move in the Scan page; every "focus" is counted, whatever the call's form (review SHOULD, K1-K4 b)
-    assert code.count("focus") == 1 and code.count("head.focus();") == 1
+    assert code.count(".focus(") == 1 and code.count("head.focus({ focusVisible: kbd });") == 1   # NEXT 250: the ring follows keyboard focus
+    assert code.count("focus") == 3 and code.count("focusVisible") == 1 and code.count(":focus-visible") == 1
     draw = code[code.index("  function draw(st) {"):code.index("\n  }\n", code.index("  function draw(st) {"))]
     i = draw.index("body.innerHTML = html;")
     assert draw.index("const wasIn = body.contains(document.activeElement);") < i
     assert draw.index("const head = body.querySelector('[data-sc-head]');") > i
-    assert "if (head && (shownId !== headFor || wasIn)) { headFor = shownId; head.focus(); }" in draw
+    assert "if (head && (shownId !== headFor || wasIn)) { headFor = shownId; head.focus({ focusVisible: kbd }); }" in draw
     btn = _fn(code, "callBtn")
     assert "autofocus" not in PAGE.read_text() and "tabindex" not in btn   # a call button is reached only by a deliberate Tab
 
@@ -113,7 +116,7 @@ def test_next179_n3_the_polite_region_is_quiet_while_the_heading_takes_the_keybo
     clear = draw.index("clearTimeout(liveTimer); liveTimer = 0;")
     off, inner, back = draw.index("body.setAttribute('aria-live', quiet ? 'off' : 'polite');"), draw.index("body.innerHTML = html;"), \
         draw.index("if (quiet) liveTimer = setTimeout(() => { liveTimer = 0; if (!gone) body.setAttribute('aria-live', 'polite'); }, 300);")
-    assert clear < off < inner < draw.index("head.focus();") < back   # every draw sets the region before its screen lands (SHOULD-1)
+    assert clear < off < inner < draw.index("head.focus(") < back   # every draw sets the region before its screen lands (SHOULD-1)
     assert draw.count("aria-live") == 3                               # no other switch: the region is never left off past one window
     fail = draw[draw.index("} catch (err) {"):draw.index("return;", draw.index("} catch (err) {"))]
     assert fail.index("body.setAttribute('aria-live', 'polite');") < fail.index("body.innerHTML")   # 650f24e7 NIT-1: the error line is read

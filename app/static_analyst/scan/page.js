@@ -24,10 +24,15 @@ let shownId = null;                      // the answer id of the shown screen (P
 let page = null;                         // the mounted page: { refresh }
 // Swayam 30 Nov 15:10 ("when I go for another scan it skips the first page"): opening Scan shows the start screen, even when the
 // slot still holds an earlier answer (a finished run, or a proposal left unconfirmed). That answer shows again only after a click
-// on this page; a live scan (running / starting) always shows. The top button's own start goes straight to its answer (fromTop)
-let atEntry = false, fromTop = false;
-const entryStart = (st) => atEntry && st?.phase === 'answered' && ['ran', 'ask', 'choose'].includes(st?.answer?.status)
-  && !(st.answer.status === 'ran' && st.run && st.run.state === 'running');
+// on this page; a live scan (running / starting) always shows.
+// SCAN-REPEAT-30N (Swayam 30 Nov, after a finished scan the top button "skips" the start screen "straight to acknowledgement": "I want
+// whole Process to reapeat again"): the top button (and Home's, which frame.js forwards to it) sends nothing. It opens this start
+// screen ('top': over any earlier answer, a refusal too), and only the start screen's own button sends the start, so every
+// scan is start screen -> the network checked again -> what will be scanned + its own OK
+let atEntry = false;                     // false | true (Scan opened) | 'top' (the top button opened it)
+const entryStart = (st) => Boolean(atEntry) && st?.phase === 'answered'
+  && (atEntry === 'top' || ['ran', 'ask', 'choose'].includes(st?.answer?.status))
+  && !(st?.answer?.status === 'ran' && st.run && st.run.state === 'running');
 let clickRefused = false;                // the last call was refused (a 409, or no 2xx): shown once, never resent
 let refusedLine = '';                    // that refusal's own line from the server ('' = the out-of-date screen's own words)
 // item 9 (pen 28 Nov): a refused click says the server's reason, except the real stale case: a 409 whose line is the stale
@@ -72,6 +77,9 @@ const domStopping = () => (typeof C?.stopping === 'function' ? C.stopping() : sh
 // r3 SHOULD-1: a fresh load at idle or answered holds too, for SETTLE_MS (a reload can land in that gap), unless no scan was ever
 // run or the answer held is a proposal being read (ask / choose: its confirm is a start, which the server refuses in the gap)
 let lastAsk = false;
+// NEXT 250: the last click anywhere on the Scan page (Escape's Cancel too: its click has detail 0) or on the top Scan button came
+// from a key (Enter or Space: a click with detail 0)
+let keyLed = false;
 const quietLoad = () => justLoaded() && (lastPhase === 'idle' || (lastPhase === 'answered' && !lastAsk)) && !firstRun();
 const stopHeld = () => lastStopping || stopSeen || domStopping() || quietLoad();
 // what a hold says: a stop seen (a read or the Stop's lines) is 'Stopping…'; a run that just ended or a fresh load is 'Checking…'
@@ -178,6 +186,7 @@ function afterCall(r, action = '') {
   if (page) page.refresh(); else readButton();
 }
 async function onClick(e) {
+  keyLed = e.detail === 0;
   const x = e.target.closest('[data-sc-cancel]');
   if (x) { if (!x.disabled) cancel(); return; }   // off while a call is out or after one was taken (review S-a); send() also refuses a second
   const b = e.target.closest('[data-call]');
@@ -186,7 +195,7 @@ async function onClick(e) {
   if (!fields) return;
   const r = await send(fields);
   if (r === null) return;
-  atEntry = false;    // NEXT 287 r2 M2: only once the call went out and came back (as onTopClick): a poll while it is out redraws the entry screen, never the old answer
+  atEntry = false;    // NEXT 287 r2 M2: only once the call went out and came back: a poll while it is out redraws the entry screen, never the old answer
   afterCall(r, fields.action);
 }
 // #34 (SAFETY): Cancel drops the shown proposal on the server (action=cancel with its answer id: it launches nothing), then leaves
@@ -199,12 +208,14 @@ async function cancel() {
   if (r && typeof r === 'object' && r.status >= 200 && r.status < 300) { location.hash = '#/dashboard'; return; }
   afterCall(r, 'cancel');
 }
-async function onTopClick() {
-  const r = await send({ action: 'start' });
-  if (r === null) return;
-  atEntry = false;
-  if (location.hash !== '#/scan') { fromTop = true; location.hash = '#/scan'; }
-  afterCall(r);
+// SCAN-REPEAT-30N: no POST here; the start screen it opens has the one start button (mount keeps 'top'; a page already shown redraws)
+// (review N2: 'top' stays set when the page is left with no click; a later Scan visit then shows the start screen, over a refusal too.
+// That fails safe (the start screen sends nothing by itself) and destroy leaves it, so a remount of this route keeps the top click's)
+function onTopClick(e) {
+  keyLed = e?.detail === 0;
+  atEntry = 'top';
+  if (location.hash !== '#/scan') { location.hash = '#/scan'; return; }
+  if (page) page.refresh();
 }
 
 // ---------- the top-bar button and the dashboard card hook ----------
@@ -241,15 +252,12 @@ function paint() {
   observeStop();
   if (!topBtn) return;
   const running = lastPhase === 'running', starting = lastPhase === 'starting', failed = lastFailed || domFailed(), stopping = !failed && stopHeld();
-  // NEXT 287 M3 (Swayam's pick A, 30 Nov 17:11): the Scan page's entry screen hides a held ask/choose, so there the top button
-  // is the start it shows ({action: 'start'}, as always; the new proposal needs its own OK on its own screen). Once the ask
-  // shows, and off the Scan page, a held proposal waits as before; the failed, stopping and live words come first either way
-  const askOpen = lastAsk && !(page && entryStart(lastSt));
-  // A1 and ui-1 item 2 (B7): off while a call or a scan is starting (every start is refused then) and while a proposal is open
-  // (its own button authorises; this one would only check again), each with its own words; held until the first good read
-  topBtn.disabled = !ready || pending || unread || running || starting || askOpen || failed || stopping;
+  // SCAN-REPEAT-30N + SCAN-TOP-A-30N (settles NEXT 287 M3): the top button sends nothing, it opens the start screen, so it is on over
+  // a held proposal too (a new proposal still needs its own OK on its own screen); A1 and ui-1 item 2 (B7): off while a call or a
+  // scan is starting, running or stopping, each with its own words; held until the first good read
+  topBtn.disabled = !ready || pending || unread || running || starting || failed || stopping;
   if (topLabel) topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping || !ready || unread ? holdWord() : running ? 'Scan running'
-    : starting ? (launched || lastSt?.here !== true || lastSt?.kind !== 'quickstart' ? 'Starting…' : 'Checking…') : askOpen ? 'Waiting for your OK' : TOP_WORD;
+    : starting ? (launched || lastSt?.here !== true || lastSt?.kind !== 'quickstart' ? 'Starting…' : 'Checking…') : TOP_WORD;
   // item 6 (pen go (2)): the settle hold says why on hover; the label stays "Checking…"
   if (!failed && stopping && holdWord() === 'Checking…') topBtn.title = HOLD_WHY; else topBtn.removeAttribute('title');
 }
@@ -573,7 +581,7 @@ function gridPanel(a) {
   return g ? `<section class="panel sc-grid"><div class="panel-h"><h2 data-sc-head tabindex="-1">What will be scanned</h2><span class="mono steel">${esc(g.cidr)}</span></div><div class="panel-b">
     <div class="sc-gridwrap"><div><div class="sc-sqs ${g.blocks ? 'blk' : ''}" role="img" aria-label="${esc(g.cidr)}">${each(g.squares, (q) => `<i data-k="${esc(q.k)}"${q.f ? ' data-f="1"' : ''}${q.g ? ' data-g="1"' : ''} title="${esc(ipText(q.lo))}${q.per > 1 ? '/24' : ''}${q.marks.length ? `: ${esc(q.marks.join(', '))}` : ''}">${q.per > 1 ? `<b>${esc(q.per)}</b>` : ''}</i>`)}</div>
     ${g.more > 0 ? `<p class="sc-sm steel">${esc(g.more)} more blocks of 256 addresses are not drawn</p>` : ''}
-    <ul class="sc-legend"><li data-k="me">this machine</li><li data-k="gw">gateway</li><li data-k="fragile">fragile, not probed</li></ul></div>${gridFacts(a, g)}</div></div></section>` : '';
+    <ul class="sc-legend"><li data-k="me">this machine</li><li data-k="gw">gateway</li>${g.squares.some((q) => q.f) ? '<li data-k="fragile">fragile, not probed</li>' : ''}</ul></div>${gridFacts(a, g)}</div></div></section>` : '';
 }
 // beside the grid: the matched network's own address count and interface, the discover estimate only when the proposal holds
 // this one network (its estimate is for every proposed network), the ports bound under the same rule (NEXT 272: the engine's
@@ -654,7 +662,7 @@ function advancedPage(host) {
 export function mount(host, ctx) {
   if (location.hash === '#/scan/advanced') return advancedPage(host);     // T03: the Advanced form, its own page under #/scan
   C = ctx;
-  atEntry = !fromTop; fromTop = false;
+  atEntry = atEntry === 'top' ? 'top' : true;    // SCAN-REPEAT-30N: opened by the top button, or by a link / reload
   style();
   host.innerHTML = pageHTML();
   const steps = host.querySelector('.sc-steps-host'), body = host.querySelector('.sc-body');
@@ -711,6 +719,10 @@ export function mount(host, ctx) {
       backdrop(null); glimpse(null, null);
       return;
     }
+    // NEXT 250: the heading's focus ring only when the focus it replaces was keyboard focus (the browser's rule for a script's move),
+    // or the click that led here came from a key (a call disables its button, so that focus is gone by now); a mouse click, a poll's
+    // redraw or a load moves the focus there for screen readers with no ring (r2 NIT-3: read before the calls change)
+    const kbd = keyLed || document.activeElement?.matches?.(':focus-visible') === true;
     calls = next;                       // the markup is built: its calls, its answer id and the markup change together
     shownId = st?.phase === 'answered' ? st.answer_id ?? null : null;
     const wasIn = body.contains(document.activeElement);
@@ -728,7 +740,7 @@ export function mount(host, ctx) {
     // K4: an authorise screen takes the focus on its heading (tabindex -1), once per answer or when a redraw took it from inside
     // the page, never on "I am authorised": that button is reached by a deliberate Tab and fires only on its own Enter or click
     const head = body.querySelector('[data-sc-head]');
-    if (head && (shownId !== headFor || wasIn)) { headFor = shownId; head.focus(); }
+    if (head && (shownId !== headFor || wasIn)) { headFor = shownId; head.focus({ focusVisible: kbd }); }
     if (quiet) liveTimer = setTimeout(() => { liveTimer = 0; if (!gone) body.setAttribute('aria-live', 'polite'); }, 300);
   }
   // polls: every 1 s while starting, every 10 s while running, none when answered or idle (a failed read tries again in 10 s)

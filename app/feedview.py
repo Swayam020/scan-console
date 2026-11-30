@@ -37,7 +37,7 @@ from app import livestep
 from app.manager import STAGE_LOGS, STOP_MARKER
 from app.rundata import PRODUCT_RULES, run_dir_for
 from app.web_runs import RUN_FILES
-from scanengine import acktext, inventory, oui
+from scanengine import acktext, inventory, likely_roles, oui
 from scanengine.area_words import (AREA_FILE, AREA_STAGE, BEING, CHECKED, LIVE, NOT_CHECKED,  # noqa: F401 (re-exported)
                                    PARTLY, PLAIN_REASON, RECORDED, TABLE_STATES, WAITING, _FILE_REASONS,
                                    _STAGE_REASONS, _not_checked_reason, _word, area_words, coverage_words)
@@ -225,6 +225,8 @@ class FileMemo:
         self._audit: dict[tuple, _AuditState] = {}
         self._live: dict[Path, tuple] = {}
         self._live_good: dict[Path, list] = {}
+        self._hints: dict[Path, tuple] = {}     # NEXT 275: run dir -> (key, role_hint events, build), the last pre-freeze ones
+        self._role_tables: tuple | None = None  # NEXT 275: (the three yml files' stat keys, (likely table, role rules))
 
     def _evict(self, table: dict, limit: int | None = None) -> None:
         while len(table) > (self.max_entries if limit is None else limit):
@@ -324,6 +326,47 @@ class FileMemo:
             self._evict(self._live, self.live_entries)
             self._evict(self._live_good, self.live_entries)
             return value
+
+    def role_hints(self, run_dir: Path, key, devices: list, compute, *, frozen: bool) -> list[dict]:
+        """NEXT 275 (spec §3, R-1, R-2): a live run's role_hint events. `devices` is the current build as the pass reads it (each
+        device stripped to the done stages, _role_hint_events; ids and fragile flags kept). Frozen (a Stop out or unconfirmed):
+        the last pre-freeze events, filtered to the ids of `devices`, and nothing computed; none held: none (fails closed).
+        Else the events for (`key`, `devices`), `compute()` run only when either changed (compared by content, so a run.json
+        progress save, or findings of a stage not done yet, cost one compare); a compute that raises gives the held ones (no
+        new hint, never a feed failure). One entry per run, overwritten (popped and reinserted, so the live run survives
+        eviction), evicted at live_entries; it holds the views it was made from."""
+        run_dir = Path(run_dir)
+        ids = {d["id"] for d in devices}
+        with self._lock:
+            hit = self._hints.get(run_dir)
+        if frozen or (hit is not None and hit[0] == key and (hit[2] is devices or hit[2] == devices)):
+            events = hit[1] if hit is not None else []
+            if frozen and hit is not None:        # a device made fragile during the hold loses its replayed hint (S4; NIT-2)
+                was = {d["id"] for d in hit[2] if d.get("fragile")}
+                ids -= {d["id"] for d in devices if d.get("fragile") and d["id"] not in was}
+        else:
+            try:
+                events = compute()
+            except Exception:                    # never a feed failure: the Stop UI reads this feed
+                events = hit[1] if hit is not None else []
+            else:
+                with self._lock:
+                    self._hints.pop(run_dir, None)
+                    self._hints[run_dir] = (key, events, devices)
+                    self._evict(self._hints, self.live_entries)
+        return [{**e, "patch": {"role_likely": dict(e["patch"]["role_likely"])}} for e in events if e["id"] in ids]
+
+    def role_tables(self, stats: tuple, load) -> tuple:
+        """NEXT 275 (review 2365e647 SHOULD-1): the likely table and the role rules, `load()` run only when a stat key of the
+        three yml files changed (one entry: the product's files and the one site the live run reads)."""
+        with self._lock:
+            hit = self._role_tables
+        if hit is not None and hit[0] == stats:
+            return hit[1]
+        value = load()
+        with self._lock:
+            self._role_tables = (stats, value)
+        return value
 
 
 _MEMO = FileMemo()
@@ -653,6 +696,66 @@ def _rules_without_products(sites_path: Path, site: str) -> tuple[frozenset, fro
             frozenset(r.role for r in rs.roles if r.role not in held_roles) | {"unknown"})
 
 
+LIKELY_TABLE = Path(PRODUCT_RULES).parent / "likely-roles.yml"     # analyse reads config_dir / "likely-roles.yml"
+
+
+def _role_hint_events(memo: FileMemo, run_dir: Path, status: dict, stages: dict, devices: list[dict],
+                      sites_path: Path, site: str, at, stop_held: bool) -> list[dict]:
+    """NEXT 275 (spec briefs/next275/SPEC-4315224d-APPROVED.md §2-§3): one `update` event `what: "role_hint"` per change of a
+    device's likely role, stamped with the end of the stage that made it. A stage counts once it is done or partial and its
+    end parses (R-4). The fragile judgement is read from `status`, the dict whose auto_fragile built these devices (never a
+    second read of run.json). Frozen while a Stop is out or unconfirmed: the last pre-freeze events, nothing new."""
+    frozen = stop_held or stop_unconfirmed(run_dir) or any(e.get("state") == "stopped" for e in stages.values())
+    ready = tuple(n for n, e in stages.items() if e.get("state") in likely_roles.DONE and _parse(e.get("finished")) is not None)
+    judged = likely_roles.fragile_judged(status)
+    if not judged:
+        return []                                  # ruling B: no hint without the judgement, a held one included (NIT-2)
+    own = Path(sites_path) / site / "rules.yml"
+    stats = tuple(_stat_key(p) for p in (LIKELY_TABLE, Path(PRODUCT_RULES), own))
+    auto = status.get("auto_fragile")              # NEXT 300: fragile_ok reads it; in the key, so a changed map recomputes
+    # NEXT 300 review 6c31d070 B1: the site's own fragile list blocks the lift (it wins, as report.fragile_reason); its files'
+    # stats are in the key, and a list that cannot be read is None (S4 holds)
+    scope_stats = tuple(_stat_key(Path(sites_path) / site / n) for n in SCOPE_FILES)
+    key = (tuple((n, stages[n]["finished"]) for n in ready), judged, "smb" in stages, stats,
+           json.dumps(auto, sort_keys=True, default=str), scope_stats)
+
+    def load():
+        try:
+            table, _ = likely_roles.load(LIKELY_TABLE)        # the entries analyse would use
+        except Exception:
+            table = []
+        try:
+            role_rules = rules_mod.load_layers(PRODUCT_RULES, own if own.is_file() else None).roles
+        except Exception:
+            role_rules = None                                  # no T3; the T2 hint stays
+        return table, role_rules
+
+    done = frozenset(ready)
+
+    def view(d):
+        """The device as the pass reads it: timeline's every step strips to a prefix of `ready`, the same as stripping this view
+        to it, so equal views give equal hints (r3, review 4dd79ada SHOULD-1). One that will not strip is compared whole."""
+        try:
+            return likely_roles.strip(d, done)
+        except Exception:
+            return d
+
+    def site_fragile():
+        try:
+            return load_site(site, Path(sites_path)).scope().fragile
+        except Exception:
+            return None
+
+    def compute():
+        table, role_rules = memo.role_tables((own, stats), load)
+        steps = likely_roles.timeline(devices, ready=ready, fragile_judged=judged, rules=table, role_rules=role_rules,
+                                      smb_in_run="smb" in stages, auto_fragile=auto, site_fragile=site_fragile())
+        return [{"t": at(stage), "type": "update", "id": d["id"], "what": "role_hint", "port": None,
+                 "patch": {"role_likely": hint}} for d in devices for stage, hint in steps.get(d["id"], [])]
+
+    return memo.role_hints(run_dir, key, [view(d) for d in devices], compute, frozen=frozen)
+
+
 def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
              memo: FileMemo | None = None, lan: bool = False,
              sites_root: Path | None = None, stop_held: bool = False) -> dict | None:
@@ -681,8 +784,10 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
     sites_path = Path(sites_root) if sites_root is not None else sites_dir()
     inv, vdata, fdata, ddata = (read(n) for n in
                                 ("inventory.json", "vulns.json", "findings.json", "diff.json"))
+    live_built = False                              # NEXT 275: whether the devices are the live build (hints only then)
     if state in LIVE and not isinstance(inv, list):  # before analyse: the devices the stages found so far
         inv = memo.live_devices(run_dir, sites_path, site, (status or {}).get("auto_fragile"))
+        live_built = True
     devices = None
     if isinstance(inv, list):
         devices = sorted((d for d in inv if isinstance(d, dict) and isinstance(d.get("id"), str)),
@@ -844,10 +949,10 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             ("agent", "wazuh", d.get("wazuh") is not None or d.get("wazuh_checked") is True,
              {"wazuh": d.get("wazuh"), "wazuh_checked": d.get("wazuh_checked")}),
             # NEXT 270: the likely role of a device no rule named ({rule, label, why, source}, scanengine/likely_roles.py):
-            # analyst view only, LAN_PATCH does not list it, so the LAN view keeps "Not identified yet" (fails closed)
+            # analyst view only, LAN_PATCH does not list it, so the LAN view keeps "Not identified yet" (fails closed).
+            # NEXT 275 (RED 8): always carried, None when analyse gave none, so the record clears a mid-scan hint
             ("role", "analyse", bool(d.get("role")),
-             {"role": d.get("role"), "role_provisional": False,
-              **({"role_likely": likely_role(d)} if likely_role(d) else {})}))
+             {"role": d.get("role"), "role_provisional": False, "role_likely": likely_role(d)}))
         v_finished = did in v_patched
         role_held = v_held and not v_finished and d.get("role") not in safe_roles
         for what, stage, present, patch in wanted:
@@ -856,6 +961,10 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             if present and (shown(stage) or (what == "services" and v_finished)):
                 events.append({"t": at(stage), "type": "update", "id": did, "what": what,
                                "port": None, "patch": patch})
+    # NEXT 275: likely roles while the scan runs, analyst view only, over the live build only (never once the record exists)
+    if not lan and live_built and isinstance(devices, list) and state in LIVE \
+            and (stages.get("analyse") or {}).get("state") not in ("done", "failed"):
+        events.extend(_role_hint_events(memo, run_dir, status, stages, devices, sites_path, site, at, stop_held))
     if rows:                                        # only a lookup that ran and read cleanly
         titles, facts = _kb_read({r.get("cve") for r in rows})
         for r in rows:                              # review 0456ef20 MUST 2: vector/fixed come from the KB only, never the row
@@ -1004,6 +1113,9 @@ LAN_EVENTS = {"run": ("t", "type", "state", "finished"), "sweep": ("t", "type", 
 LAN_RECORD = ("id", "ips", "macs", "vendor", "seen_by", "fragile", "service")
 LAN_PATCH = ("role", "role_provisional", "ports", "names", "smb", "smb_signing", "http", "web", "tls_issues",
              "ssh", "wazuh", "wazuh_checked")
+# NEXT 275 (spec R-3): the update events LAN keeps, by `what`, an allow-list (exact str match, no folding): the `what` values
+# of the base (snapshot `wanted`); any other (role_hint, a future analyst-only update, a near-miss) never reaches LAN
+LAN_UPDATE_WHAT = ("ports", "services", "smb", "web", "tls", "ssh", "agent", "role")
 LAN_PORT = ("port", "proto", "service", "product", "version")
 LAN_NAMES = ("netbios", "rdp", "tls")
 LAN_SMB = ("name", "domain", "os", "dc", "signing", "smbv1", "null_auth")
@@ -1216,7 +1328,8 @@ def lan_view(snap: dict) -> dict:
         out["run"][LAN_RUN_STEPS] = len(order) if isinstance(order, list) else None
     events = snap.get("events") if isinstance(snap.get("events"), list) else []
     out["events"] = [_copy(e, _LAN_EVENT_SHAPES[e["type"]]) for e in events
-                     if isinstance(e, dict) and isinstance(e.get("type"), str) and e["type"] in LAN_EVENTS]
+                     if isinstance(e, dict) and isinstance(e.get("type"), str) and e["type"] in LAN_EVENTS
+                     and (e["type"] != "update" or (type(e.get("what")) is str and e["what"] in LAN_UPDATE_WHAT))]
     run = snap.get("run") if isinstance(snap.get("run"), dict) else {}
     out["coverage"] = _lan_coverage(snap.get("coverage"), run.get("state"), snap.get("stop_unconfirmed") is True)
     out["external"] = None                          # P1: no external view

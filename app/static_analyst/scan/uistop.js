@@ -25,9 +25,9 @@ const LINES = `
   <span class="ui-stop-line" data-stop-line="stale" hidden>This scan is no longer running</span>
   <span class="ui-stop-line bad" data-stop-line="failed" hidden>The scan did not confirm it stopped</span>
   <button class="ui-stop-line ui-stop-other" type="button" data-stop-other aria-expanded="false" hidden>Started by another console</button>
-  <div class="ui-stop-pop" data-stop-confirm role="dialog" aria-label="Stop this scan" hidden>
+  <div class="ui-stop-pop loud" data-stop-confirm role="dialog" aria-label="Stop this scan" hidden>
     <p>Stop this scan? The steps not finished will read 'not checked'.</p>
-    <div class="row"><button class="btn small danger" type="button" data-stop-yes>Yes, stop it</button><button class="btn small" type="button" data-stop-keep>Keep scanning</button></div>
+    <div class="row"><button class="btn danger stop-yes" type="button" data-stop-yes>Yes, stop it</button><button class="btn small" type="button" data-stop-keep>Keep scanning</button></div>
   </div>
   <div class="ui-stop-pop bad" data-stop-note role="status" hidden>
     <p><b>The scan did not confirm it stopped.</b> <span data-stop-lead>Stop it by hand: </span><span data-stop-note-text></span></p>
@@ -80,6 +80,7 @@ export function mount(before, { site, runId, token, live }) {
     note.querySelector('[data-stop-lead]').hidden = self;
     note.querySelector('[data-stop-note-text]').textContent = self ? text.charAt(0).toUpperCase() + text.slice(1) : text;
     note.hidden = !text;
+    if (!note.hidden) byhand.hidden = true;   // n244 r2 F1: the server's note says how; never the pid-file line beside it (held answers return below)
     // SAFETY T07d (pen 20:4x): a stop still out that is not this run's own answer: the idle reply after the engine exits says
     // stopping while the stop still answers (T08b r3), or stop_failed (with its note, shown above); here is false and site and
     // run_id are null there. Fails closed: its line shows (failed over stopping; the note stands in for the failed line) and the
@@ -91,6 +92,17 @@ export function mount(before, { site, runId, token, live }) {
     other.hidden = !outside;
     manual.hidden = !(outside && manualOpen);
     other.setAttribute('aria-expanded', String(outside && manualOpen));
+    // NEXT 305b (pen on review c5438d27 N4; DECIDE-NIGHT-30N item 6): an open confirm closes by itself only once the run itself is
+    // over (no longer live, or the state route's slot is no longer this run) and this page has no POST out, so "NOT STOPPED YET"
+    // never sits beside a finished run. Never on a blip (one stoppable false while the run is live): the box is not yanked away
+    // while the user moves to Yes. A read that failed (st null) proves nothing. Nothing is sent. Focus moves only if it was in the
+    // confirm: to the page, as K3 does when "Stop scan" is gone.
+    const runOver = !live() || Boolean(st && (st.here !== true || st.site !== site || st.run_id !== runId));
+    if (confirming && !pending && runOver) {
+      const inside = confirm.contains(document.activeElement);
+      confirming = false; confirm.hidden = true;
+      if (inside) document.getElementById('main')?.focus({ preventScroll: true });
+    }
     if (answered || confirming) return;
     if (pending) { show(own && own.stop_phase === 'finishing_report' ? 'finishing' : 'stopping'); return; }
     if (!own) { show(slotFailed ? 'failed' : slotStopping ? 'stopping' : null); return; }

@@ -32,7 +32,7 @@ def test_each_likely_label_is_its_own_group_biggest_first_and_unguessed_devices_
           _dev(5), _dev(6, likely="Printer"), _dev(7, likely="IP camera (ONVIF)"), _dev(8, likely="Smart TV")]
     out = _districts(ds)
     likely = [d for d in out if d[2]]
-    assert [d[0] for d in likely] == ["Likely IP camera", "Likely Printer", "Likely Smart TV"]   # the bracket dropped; biggest, then by name
+    assert [d[0] for d in likely] == ["IP camera", "Printer", "Smart TV"]   # NEXT 299 C: plain, the bracket dropped; biggest, then by name
     assert [len(d[3]) for d in likely] == [3, 2, 1] and all(d[1] == "unknown" for d in likely)
     rest = [d for d in out if d[1] == "unknown" and not d[2]]
     assert len(rest) == 1 and rest[0][3] == ["192.0.2.5"]                                        # only the device with no guess

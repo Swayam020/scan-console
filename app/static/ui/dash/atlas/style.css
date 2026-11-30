@@ -16,7 +16,7 @@
 .at-lab .crit { color: var(--d3-crit); }
 .at-lab.inet b { color: var(--d3-inet); }
 .at-lab.at-in { transform: translate(-50%, -50%); line-height: 1.15; }   /* RING-B-30N: a group's name inside its ring */
-.at-lab.at-in b { font-size: 17px; } .at-lab.at-in b.one { display: inline; } .at-lab.at-in b.lk { font-style: italic; } .at-lab.at-in i { font-style: normal; font-size: 12px; } .at-lab.at-in .at-t { display: block; } .at-lab.at-in.cut { pointer-events: auto; cursor: default; }
+.at-lab.at-in b { font-size: 17px; } .at-lab.at-in b.one { display: inline; } .at-lab.at-in i { font-style: normal; font-size: 12px; } .at-lab.at-in .at-t { display: block; } .at-lab.at-in.cut { pointer-events: auto; cursor: default; }
 .at-hood { position: absolute; transform: translate(-50%, 0); text-align: center; white-space: nowrap; font: 500 12.5px var(--d3-text); color: var(--d3-night-ink2); text-shadow: 0 1px 6px #000, 0 0 2px #000; }   /* item 3 A: a pool's type */
 .at-hood .mono { display: block; font: 400 11px var(--d3-mono); color: var(--d3-night-mut); }
 /* the map's name tags: the worst devices and the one shown (mono, ink chip; gold for the one shown) */
@@ -165,3 +165,5 @@
    without climbing off the top (the scene measures each name block, so the clash check follows) */
 @media (max-width: 1500px) { .at-lab b { font-size: 17px; } }   /* frame C: a laptop's Live keeps the four groups in one row */
 @media (max-width: 640px) { .at-lab { font-size: 10.5px; } .at-lab b { font-size: 15px; } .at-lab .mono { font-size: 10px; } }
+/* NEXT 299 C: the partially identified ring's tab: the subnet tab's look, dashed; its caption (900 px and wider) under the name */
+.at-lab.at-sup { border-style: dashed; text-align: center; line-height: 1.25; } .at-lab.at-sup b { font-family: inherit; font-size: 13px; letter-spacing: 0; } .at-lab.at-sup span { display: block; font-size: 11px; }
