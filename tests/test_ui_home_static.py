@@ -32,8 +32,9 @@ def test_home_figures_are_the_feeds_own():
     assert "const matchesChecked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null;" in home
     assert "snaps.set(k, { state: f.state, t: ctx.model.totals(f.state)," in home         # the one count, through model.totals
     card = home[home.index("function card(s) {"):home.index("function liveStrip() {")]
-    for key in ("t.devices", "t.matches", "t.kev", "t.notConfirmed", "by[l]"):
+    for key in ("t.devices", "t.matches", "t.kev", "by[l]"):
         assert key in card, key
+    assert "notConfirmed" not in home   # NEXT 252: not_confirmed is always 0 (banner rows are tier possible): no figure, no words
     assert "not checked in this scan" in card and "'<b class=\"hm-nc\">—</b>'" in card    # unchecked: a dash, never 0
     worst = home[home.index("const markLevel = (snap) => {"):home.index("function spark(")]
     # pen (sweep 2 #30): the worst level is each device's model.deviceMark (findings and matches, as Live's card), not by_severity
@@ -76,12 +77,10 @@ def test_home_never_counts_not_confirmed_as_more_matches():
     # VULN-ACCURACY-29N (critical-reviewer R8, 3c2c6260): the possible tier holds five reasons, so Home names the split
     assert "more ${pl(t.possible, 'is', 'are')} possible, listed apart and not counted${t.possibleWhy ? `: ${t.possibleWhy}` : ''}." in home
     assert "most likely patched" not in home
-    nc = home[home.index("const ncOf = (t) => {"):home.index("function lede() {")]
-    assert "if (n >= m) return" in nc and "of them ${pl(n, 'is', 'are')} not confirmed" in nc
-    assert "'of these matches: from the version a service shows'" in home
-    assert "(t.notConfirmed >= t.matches ? ' · none confirmed' : ` · ${fmt(t.notConfirmed)} of the ${fmt(t.matches)} not confirmed`)" in home
-    assert "if (n >= m) return ' Matched from the version a service shows.';" in nc   # ui-1 walk 29 Nov: the head says none confirmed yet
-    assert "${allNc(t) ? (t.matches === 1 ? ', not confirmed yet' : ', none confirmed yet') : ''}" in home
+    # NEXT 252 (pen 30 Nov): not_confirmed is always 0 (banner rows are tier possible), so its row, lede and card words are gone
+    for gone in ("const ncOf", "allNc", "'of these matches: from the version a service shows'", "none confirmed", "not confirmed yet"):
+        assert gone not in home, gone
+    assert "confirmed or likely vulnerability ${pl(t.matches, 'match', 'matches')}" in home
 
 
 def test_visible_product_name_is_securewatch_scan_ui_only():

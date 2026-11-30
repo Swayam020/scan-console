@@ -231,11 +231,8 @@ export function mount(host, feed, ctx) {
   // item 4 #1: the not-confirmed count is a SUBSET of the matches (scanengine/report_vulns.py counts the banner rows of the
   // head), never "more"; what is listed apart is the possible tier, each row with its reason (VULN-ACCURACY-29N: banner only,
   // distro-patched, SSH client-side, disputed; model.totals possibleWhy, the same split the Reports page prints)
-  const allNc = (t) => t.matches > 0 && t.notConfirmed >= t.matches;   // ui-1 walk 29 Nov: "76 likely vulnerability matches, none confirmed yet"
-  const ncOf = (t) => { const n = t.notConfirmed, m = t.matches;
-    if (!n) return '';
-    if (n >= m) return ' Matched from the version a service shows.';   // ui-1 walk 29 Nov: the head already says none is confirmed yet
-    return ` ${fmt(n)} of them ${pl(n, 'is', 'are')} not confirmed: matched from the version a service shows.`; };
+  // NEXT 252 (pen 30 Nov): no 'not confirmed' figure or words: the engine's not_confirmed counts banner rows in the head, which
+  // are tier possible (VULN-ACCURACY-29N), so it is always 0; likely is NEXT 263
   // build 10 item 1 (pen 29 Nov; ui-4 render check 931f4baf item 2): the known-exploited count is of the matches above; possible
   // rows (listed apart, not counted) can be known-exploited too, so a 0 never stands alone: it says how many more, in the KEV
   // warning colour, "check first" (the report's and the Vulns page's words); none: Home as before
@@ -251,7 +248,7 @@ export function mount(host, feed, ctx) {
     const noneC = ran && !live && ctx.model.noneChecked(feed.state), noneSay = noneC ? `No device was fully checked: ${ctx.model.noneCheckedWhy(feed.state)}.` : '';
     const devs = t.devices == null ? `Devices: ${nc}.` : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')} found${live || checking() ? ' so far' : ''}.`;   // review 5b3e143b NIT-1
     const vul = noneC ? ` ${noneSay}` : !ran ? ` Known vulnerabilities: ${nc}.`
-      : ` ${fmt(t.matches)} ${allNc(t) ? 'likely' : 'confirmed or likely'} vulnerability ${pl(t.matches, 'match', 'matches')}${allNc(t) ? (t.matches === 1 ? ', not confirmed yet' : ', none confirmed yet') : ''}${t.kev ? `; ${fmt(t.kev)} known-exploited, on the CISA list` : ''}.${ncOf(t)}${t.possible ? ` ${fmt(t.possible)} more ${pl(t.possible, 'is', 'are')} possible, listed apart and not counted${t.possibleWhy ? `: ${t.possibleWhy}` : ''}.${pkOf(t) > (Number(t.possibleKevNamed) || 0) ? ` Of the ${fmt(t.possible)} possible, ${fmt(pkOf(t))} ${pl(pkOf(t), 'is', 'are')} known-exploited: check ${pkOf(t) === 1 ? 'it' : 'those'} first.` : ''}` : ''}`;
+      : ` ${fmt(t.matches)} confirmed or likely vulnerability ${pl(t.matches, 'match', 'matches')}${t.kev ? `; ${fmt(t.kev)} known-exploited, on the CISA list` : ''}.${t.possible ? ` ${fmt(t.possible)} more ${pl(t.possible, 'is', 'are')} possible, listed apart and not counted${t.possibleWhy ? `: ${t.possibleWhy}` : ''}.${pkOf(t) > (Number(t.possibleKevNamed) || 0) ? ` Of the ${fmt(t.possible)} possible, ${fmt(pkOf(t))} ${pl(pkOf(t), 'is', 'are')} known-exploited: check ${pkOf(t) === 1 ? 'it' : 'those'} first.` : ''}` : ''}`;
     if (W()) return `<p class="hm-lede">${esc(`${t.devices == null ? 'Devices: not checked.' : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')} found so far.`} ${W().note}`)}</p>`;
     const none = planMod && ran && !noneC && !live && !planMod.buildPlan(feed, ctx.model).length ? ' That is not a promise the network is safe: the scan cannot see inside devices.' : '';
     const sn = checking() ? null : stopNote();
@@ -278,9 +275,8 @@ export function mount(host, feed, ctx) {
     const s = sites.find((x) => x.site === ctx.site), runs = s ? finished(s) : [];
     const row = (label, n, sub, trend = '') => `<div class="hm-row"><div><b>${label}</b><small>${sub}</small></div><span class="hm-n${n == null ? ' hm-nc' : ''}">${n == null ? '—' : fmt(n)}</span><span class="hm-trend">${trend}</span></div>`;
     return row('Devices', t.devices, t.devices == null ? nc : t.ports == null ? `open ports: ${nc}` : `${fmt(t.ports)} open ${pl(t.ports, 'port', 'ports')}`)
-      + row('Vulnerability matches', got ? t.matches : null, got ? `${allNc(t) ? 'likely, none confirmed yet' : 'confirmed or likely'} · ${fmt(t.unique)} different ${pl(t.unique, 'CVE', 'CVEs')}` : ncN, got && runs.length > 1 ? spark(ctx.site, runs) : '')   // a trend needs two finished scans
-      + row('Known-exploited', got ? t.kev : null, !got ? ncN : pkOf(t) ? `on the CISA KEV list, of these matches · <span class="hm-kev">${pkMore(t)}</span>` : 'on the CISA KEV list')   // review f00a0df8 MUST-1: the colour on its own span (.hm-row small is faint)
-      + row('Not confirmed', got ? t.notConfirmed : null, got ? 'of these matches: from the version a service shows' : ncN);
+      + row('Vulnerability matches', got ? t.matches : null, got ? `confirmed or likely · ${fmt(t.unique)} different ${pl(t.unique, 'CVE', 'CVEs')}` : ncN, got && runs.length > 1 ? spark(ctx.site, runs) : '')   // a trend needs two finished scans
+      + row('Known-exploited', got ? t.kev : null, !got ? ncN : pkOf(t) ? `on the CISA KEV list, of these matches · <span class="hm-kev">${pkMore(t)}</span>` : 'on the CISA KEV list');   // review f00a0df8 MUST-1: the colour on its own span (.hm-row small is faint)
   }
   function card(s) {
     const runs = finished(s), latest = runs[0] || null, snap = latest ? snapOf(s.site, latest.id) : null;
@@ -315,10 +311,10 @@ export function mount(host, feed, ctx) {
     return `<section class="hm-card${prior ? ' hm-going' : ''}" data-site="${esc(s.site)}">${now}<div class="hm-card-h"><h3>${name}</h3>${bar}<span class="hm-devs">${num(t.devices)} ${pl(t.devices, 'device', 'devices')}</span></div>
       <div class="hm-nums">
         <div>${worst(snap, ok, kind ? short : '')}<small>worst level</small></div>
-        <div>${cnt ? num(t.matches) : '<b class="hm-nc">—</b>'}<small>${ok && allNc(t) ? 'likely' : 'confirmed or likely'}${levelsAll ? `<br>${esc(levelsAll)}` : ok ? '' : `<br>${esc(short)}`}</small></div>
+        <div>${cnt ? num(t.matches) : '<b class="hm-nc">—</b>'}<small>confirmed or likely${levelsAll ? `<br>${esc(levelsAll)}` : ok ? '' : `<br>${esc(short)}`}</small></div>
         <div>${cnt ? `<b class="${Number(t.kev) > 0 ? 'hm-kev' : ''}">${fmt(t.kev)}</b>` : '<b class="hm-nc">—</b>'}<small>known-exploited (CISA KEV)${cnt && pkOf(t) ? `<br><span class="hm-kev">${pkMore(t)}</span>` : ''}</small></div>
       </div>
-      <div class="hm-card-f"><span class="quiet">${snap.scope.length ? `${esc(snap.scope.join(' · '))} · ` : ''}${prior ? 'Scan of' : `${held(s, latest) || run.state !== 'done' ? 'Latest scan' : 'Latest finished scan'}`} ${esc(fmtTime(run.started))}${endOf(s, latest, run.state) ? ` · <b class="hm-end">${esc(endOf(s, latest, run.state))}</b>` : ''}${ok && t.notConfirmed ? (t.notConfirmed >= t.matches ? ' · none confirmed' : ` · ${fmt(t.notConfirmed)} of the ${fmt(t.matches)} not confirmed`) : ''}</span>
+      <div class="hm-card-f"><span class="quiet">${snap.scope.length ? `${esc(snap.scope.join(' · '))} · ` : ''}${prior ? 'Scan of' : `${held(s, latest) || run.state !== 'done' ? 'Latest scan' : 'Latest finished scan'}`} ${esc(fmtTime(run.started))}${endOf(s, latest, run.state) ? ` · <b class="hm-end">${esc(endOf(s, latest, run.state))}</b>` : ''}</span>
         <span class="hm-trend">${runs.length > 1 ? spark(s.site, runs) : ''}</span><a class="hm-go" href="${runHref(s.site, latest.id)}">Open its dashboard</a></div>${prior ? '</div>' : ''}</section>`;
   }
   // SAFETY demo walk A5: the run a site's strip is about: its listed live run, or, while a Stop is out (stopping, or not confirmed),

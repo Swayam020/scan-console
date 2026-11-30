@@ -10,7 +10,7 @@ const BANKS = [['endpoint', 'Endpoints'], ['server', 'Servers'], ['network', 'Ne
 const SHELVES = [['critical', 'Critical'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low'], ['clean', 'Nothing found'],
   ['dark', 'Left alone on purpose']];
 const STRIP = [['devices found', 'after the first scan'], ['vulnerability matches', 'after the first scan'],
-  ['known-exploited matches', 'on the CISA KEV list'], ['matches not confirmed', 'from the version a service shows']];
+  ['known-exploited matches', 'on the CISA KEV list']];   // NEXT 252: no not-confirmed tile (always 0)
 
 // page id -> [title, icon, headline, what the first scan will put here]
 const PAGES = {

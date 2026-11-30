@@ -128,6 +128,7 @@ export function summaryData(d, feed, model) {
   const kevDevs = new Set(kevRows.map((r) => r.device)).size;
 
   // the three tiers are the snapshot's totals (matches, not_confirmed, possible), never counted from rows; a check that did not run reads "—"
+  // NEXT 263 (pen 30 Nov): 'likely' moves to the engine's own 'likely' key (counted via tier()) when not_confirmed leaves the engine
   // NEXT 258: an ended run with not one device checked has no figure: the summary says so (view.summary), the tiers are "—"
   const none = !feed.state.phase?.live && model.noneChecked(feed.state);
   const tierRan = matchingRan(feed.state) && !none;
@@ -176,8 +177,7 @@ export const view = {
 
     const tBar = TIERS.map((t) => tier[t.id] ? `<i class="t-${t.id}" style="flex-grow:${tier[t.id]}" title="${t.label}: ${fmt(tier[t.id])}"></i>` : '').join('');
     const tHTML = `<div class="vn-stack" role="img" aria-label="${TIERS.map((t) => `${fmt(tier[t.id])} ${t.label.toLowerCase()}`).join(', ')}">${tBar}</div>`
-      + TIERS.map((t) => `<div class="vn-tier"><span class="vn-dot t-${t.id}"></span><span class="vn-lab">${t.label}<small>${t.hint}</small></span><b>${fmt(tier[t.id])}</b></div>`).join('')
-      + (n ? `<p class="vn-foot">${fmt(T.notConfirmed ?? 0)} of ${fmt(n)} ${model.pl(n, 'match is', 'matches are')} not confirmed: shown in the same colour, hatched.</p>` : '');
+      + TIERS.map((t) => `<div class="vn-tier"><span class="vn-dot t-${t.id}"></span><span class="vn-lab">${t.label}<small>${t.hint}</small></span><b>${fmt(tier[t.id])}</b></div>`).join('');   // NEXT 252: no 'N of M not confirmed' line (always 0)
 
     const pHTML = top.length ? top.map(([p, c]) => `<button class="vn-row pr" data-fp="${esc(p)}" aria-pressed="${f.prod === p}"><span class="vn-lab">${esc(p)}</span><span class="vn-bar"><i style="width:${(100 * c / maxP).toFixed(1)}%;background:var(--signal)"></i></span><b>${fmt(c)}</b></button>`).join('') + '<p class="vn-foot">Matches per product, from the services found.</p>' : '<p class="steel small">No product matched yet.</p>';
 

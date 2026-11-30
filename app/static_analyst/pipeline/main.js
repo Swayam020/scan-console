@@ -290,7 +290,6 @@ export function mount(host, feed, ctx) {
       case 'vulns': {                          // item 4 #28: the engine counts `matches` (vulns.py STAGE_TOTALS); `rows` is the older name
         const m = h('matches') ? c.matches : h('rows') ? c.rows : null;
         if (m != null) out.push(short ? `${plural(m, 'match', 'matches')}${h('devices') ? ` · ${num(c.devices)} dev.` : ''}` : `${plural(m, 'match', 'matches')}${h('devices') ? ` on ${plural(c.devices, 'device')}` : ''}`);
-        if (m != null && h('not_confirmed') && c.not_confirmed && !short) out.push(`${num(c.not_confirmed)} not confirmed`);
         if (h('kev') && c.kev && !short) out.push(`${num(c.kev)} KEV`); break;
       }
       case 'analyse': if (h('findings')) out.push(plural(c.findings, 'finding')); if (h('rule_errors') && c.rule_errors) out.push(plural(c.rule_errors, 'rule error')); break;

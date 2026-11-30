@@ -130,7 +130,7 @@ def test_home_none_checked_gives_no_zero_as_a_result(tmp_path, kind):
     assert f"No device was fully checked: {why}." in out["lede"], out
     assert "0 confirmed or likely" not in out["lede"] and "0 likely" not in out["lede"], out
     assert out["rows"]["Devices"] == ("6 open ports", "3"), out          # devices and ports stay numbers
-    for name in ("Vulnerability matches", "Known-exploited", "Not confirmed"):
+    for name in ("Vulnerability matches", "Known-exploited"):   # NEXT 252: no "Not confirmed" row
         assert out["rows"][name] == (f"not checked: {why}", "—"), (name, out)
     worst, matches, kev = out["card"]
     assert worst[0] == "None found; no device was fully checked", out    # ui-3's words kept
@@ -141,7 +141,7 @@ def test_home_none_checked_gives_no_zero_as_a_result(tmp_path, kind):
 def test_home_one_checked_device_keeps_its_zeros(tmp_path):
     out = _home(tmp_path, shape("one"))
     assert "0 confirmed or likely vulnerability matches." in out["lede"] and "No device was fully checked" not in out["lede"], out
-    assert out["rows"]["Vulnerability matches"][1] == "0" and out["rows"]["Known-exploited"][1] == "0" and out["rows"]["Not confirmed"][1] == "0", out
+    assert out["rows"]["Vulnerability matches"][1] == "0" and out["rows"]["Known-exploited"][1] == "0" and "Not confirmed" not in out["rows"], out
     _, matches, kev = out["card"]
     assert matches[0] == "0" and kev[0] == "0", out
 
@@ -167,9 +167,9 @@ const text = (x) => x.replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();
 console.log(JSON.stringify({{ text: text(h), zeros: (h.match(/<span class="n">0<\\/span>/g) || []).length, dashes: (h.match(/nc-dash/g) || []).length }}));
 """)
     if kind == "one":
-        assert out["zeros"] == 3 and out["dashes"] == 0, out   # matches, known-exploited, not confirmed
+        assert out["zeros"] == 2 and out["dashes"] == 0, out   # matches, known-exploited (NEXT 252: no not-confirmed tile)
         return
-    assert out["zeros"] == 0 and out["dashes"] == 3, out
+    assert out["zeros"] == 0 and out["dashes"] == 2, out
     assert f"not checked: {WHY[kind]}" in out["text"] and f"Not checked: no device was fully checked ({WHY[kind]})." in out["text"], out
     assert out["text"].startswith("3 devices found 6 open ports"), out
 
@@ -235,7 +235,7 @@ console.log(JSON.stringify({{ h }}));
     # what this change adds, the none-checked reason, never shows under a hold
     assert STOP_WHY not in out and "no device was fully checked" not in out
     # review a7f80fd8 MUST-1: no 0 under a hold either: the match figures are the hold's dash
-    assert '<span class="n">0</span>' not in out and out.count('title="Not checked yet">—') == 3 and "not checked yet" in out, out
+    assert '<span class="n">0</span>' not in out and out.count('title="Not checked yet">—') == 2 and "not checked yet" in out, out
 
 
 @needs_node
@@ -244,7 +244,7 @@ def test_home_under_a_hold_never_says_none_checked_or_a_zero(tmp_path, hold):
     st = shape("stop")
     out = _home_held(tmp_path, st, hold)
     assert "No device was fully checked" not in out["lede"], out
-    for name in ("Vulnerability matches", "Known-exploited", "Not confirmed"):
+    for name in ("Vulnerability matches", "Known-exploited"):   # NEXT 252: no "Not confirmed" row
         assert out["rows"][name][1] == "—" and STOP_WHY not in out["rows"][name][0], (name, out)
 
 
@@ -582,3 +582,16 @@ def test_reports_runs_table_row_is_a_dash_under_a_held_stop_over_none_checked(tm
 @pytest.mark.parametrize("hold, said", [("true", "No known vulnerabilities matched so far."), ("false", "No known vulnerabilities matched in this run.")])
 def test_live_stub_every_device_checked(hold, said):
     assert _stub("all", hold=hold) == said
+
+
+def test_next252_no_not_confirmed_figure_or_words_left():
+    """NEXT 252 (pen 30 Nov): the engine's not_confirmed counts banner rows in the head, which are tier possible, so it is always 0:
+    no page prints it. The Vulns tier split keeps its read until NEXT 263 gives a 'likely' key (pen: "leave the tier split")."""
+    read = lambda rel: (UI / rel).read_text()
+    for rel in ("pages/home.js", "frame.js", "empty.js", "pages/reports.js", "pages/services.js"):
+        assert "notConfirmed" not in read(rel) and "matches not confirmed" not in read(rel), rel
+    assert "not confirmed, from the version a service shows" not in read("pages/reports.js") and "unsure" not in read("pages/reports.js")
+    vulns = read("pages/vulns.js")
+    assert "not confirmed: shown in the same colour, hatched" not in vulns
+    assert vulns.count("T.notConfirmed") == 3 and "NEXT 263" in vulns   # the tier line only (confirmed = matches − it; likely = it)
+    assert "not_confirmed" not in (UI.parent.parent / "static_analyst/pipeline/main.js").read_text()
