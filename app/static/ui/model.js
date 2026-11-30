@@ -397,7 +397,8 @@ function foldLikely(nets, parts) {
  *  "A guess" (NEXT 270). `stage` is the stage whose end gave the hint (feedview role_hint). */
 const GUESS_AFTER = { ports: 'the port check', versions: 'the service check', smb: 'the Windows file-sharing check', web: 'the web check',
   tls: 'the encryption check', ssh: 'the SSH check', wazuh: 'the monitoring check' };
-export const guessWords = (likely) => (!likely?.stage ? 'A guess'
+export const guessWords = (likely) => (typeof likely?.rule === 'string' && likely.rule.startsWith('earlier:') ? 'From an earlier scan'   // NEXT 302: no maker guess
+  : !likely?.stage ? 'A guess'
   : Object.hasOwn(GUESS_AFTER, likely.stage) ? `A guess so far (after ${GUESS_AFTER[likely.stage]})` : 'A guess so far');
 function cidrTest(cidr) {
   const [base, bits] = cidr.split('/'); const n = Number(bits || 32);
