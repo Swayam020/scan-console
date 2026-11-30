@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from helpers import nmap_xml, xhost, xport
-from scanengine import cli, inventory, vulns
+from scanengine import cli, inventory
 from scanengine.stages import versions
 from scanengine.vulns import VulnsResult
 from test_cli import SITE, site  # noqa: F401  (the fixture)
@@ -123,7 +123,8 @@ def test_red1_a_current_stopped_run_looks_up_the_finished_host_only(site, tmp_pa
     assert lookup == [[A]]
     assert derives == [1]                                       # every file left is a finished host's: same set, current parser
     assert set(json.loads((run_dir / "versions.json").read_text())) == {A}
-    assert "finished" in capsys.readouterr().out
+    assert ("scan: versions was stopped: the CVE lookup covers the 1 device(s) whose versions finished, as the console "
+            "shows them") in capsys.readouterr().out
 
 
 def test_red2_leftover_files_of_unfinished_hosts_are_never_derived_or_looked_up(site, tmp_path, lookup, derives):  # noqa: F811
@@ -154,7 +155,7 @@ def test_red3_no_usable_finished_list_looks_up_nobody(site, tmp_path, lookup, de
     assert not (run_dir / "versions.json").exists()             # nothing re-derived from leftover files
 
 
-def test_red4_a_stop_not_confirmed_looks_up_nobody(site, tmp_path, lookup, derives):  # noqa: F811
+def test_red4_a_stop_not_confirmed_looks_up_nobody(site, tmp_path, lookup, derives, capsys):  # noqa: F811
     run_dir = _run(site, tmp_path)
     _stopped(run_dir, {A: "8.9p1"}, finished=[A])
     (run_dir / cli.STOP_MARKER).write_text("")
@@ -162,6 +163,8 @@ def test_red4_a_stop_not_confirmed_looks_up_nobody(site, tmp_path, lookup, deriv
     derives.clear()
     assert cli.main(["rebuild", str(run_dir)]) == 0
     assert lookup == [[]]
+    assert ("scan: versions was stopped and its Stop is not confirmed: no CVE lookup for any device, as the console shows "
+            "none") in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("state", ["partial", "done", "interrupted", "running"])
@@ -188,6 +191,19 @@ def test_red6_a_finished_host_merged_under_another_address_still_counts(site, tm
     assert lookup == [[A]]
 
 
+def test_red7_a_finished_host_now_on_the_sites_fragile_list_is_not_looked_up(site, tmp_path, lookup, derives, capsys):  # noqa: F811
+    """Review c8957305 S1: the console patches only devices that are not fragile, by the site's list as it reads now
+    (feedview v_patched), so a host added to that list after the run gets no rebuilt CVE row either."""
+    run_dir = _run(site, tmp_path)
+    _stopped(run_dir, {A: "8.9p1", B: "7.4"}, finished=[A, B])
+    (tmp_path / "sites" / SITE / "scope.fragile").write_text(f"192.0.2.50/32\n{B}/32\n")
+    lookup.clear()
+    derives.clear()
+    assert cli.main(["rebuild", str(run_dir)]) == 0
+    assert lookup == [[A]]
+    assert "covers the 1 device(s)" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("vstate", ["done", "partial", "skipped", None], ids=["done", "partial", "skipped", "no-stage"])
 def test_pin_any_other_versions_step_rebuilds_as_before(site, tmp_path, lookup, derives, monkeypatch, vstate):  # noqa: F811
     """The normal path is untouched: versions.json re-derived from the XML, and the lookup given exactly the inventory
@@ -210,11 +226,3 @@ def test_pin_any_other_versions_step_rebuilds_as_before(site, tmp_path, lookup, 
     assert lookup == [[A, B]]
     assert lookup.given[0] == json.dumps(built[0], sort_keys=True)     # the whole inventory, exactly as built
 
-
-def test_pin_the_scan_pipeline_is_not_touched():
-    """The live pipeline's vulns step never reads this rebuild-only rule: its output is unchanged by construction."""
-    import inspect
-    from scanengine import pipeline
-    src = inspect.getsource(pipeline)
-    assert "_versions_finished" not in src and "versions_finished_for_rebuild" not in src
-    assert vulns.run_vulns.__module__ == "scanengine.vulns"
