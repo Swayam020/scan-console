@@ -214,7 +214,7 @@ def test_m2_a_poll_during_the_pending_start_never_redraws_the_old_ask(runs):
 
 MUT_A = ("  const ph = st?.phase, a = st?.answer, s = a && a.status;\n  if (st?.stop_failed === true || domFailed()) return stopFailedScreen(st || {});",
          "  const ph = st?.phase, a = st?.answer, s = a && a.status;\n  if (entryStart(st)) return startScreen();\n  if (st?.stop_failed === true || domFailed()) return stopFailedScreen(st || {});")
-MUT_B = ("const entryStart = (st) => atEntry && st?.phase", "const entryStart = (st) => st?.phase")
+MUT_B = ("const entryStart = (st) => Boolean(atEntry) && st?.phase", "const entryStart = (st) => st?.phase")
 
 
 @sts.needs_node
@@ -244,11 +244,11 @@ def test_m2_onclick_clears_the_entry_only_after_a_call_went_out():
     assert body.index("if (r === null) return;") < body.index("atEntry = false;") < body.index("afterCall(r, fields.action);"), body
 
 
-# --- M3 (Swayam's pick A, laptop 30 Nov 17:11): the top button over a hidden held proposal -----------------------------------
-# On the entry screen over a held ask/choose the top button reads "Scan this network" and is on; it sends exactly
-# {action: 'start'} as today, and the new proposal needs its own OK on its own screen. Once the ask shows (any click on the
-# page or the top), off the Scan page, and in every live, stop and failed-stop state, it is exactly as before.
-WAIT = "Waiting for your OK"
+# --- M3 (Swayam's pick A, laptop 30 Nov 17:11), settled by SCAN-REPEAT-30N (pen GO 30 Nov): the top button over a held proposal ---
+# The top button reads "Scan this network" and is on over a held ask/choose, shown or not, on and off the Scan page: it sends
+# NOTHING (it opens the start screen; that screen's own button sends the start, and the new proposal needs its own OK on its
+# own screen). In every live, stop and failed-stop state it is exactly as before. "Waiting for your OK" is gone.
+TOP = "Scan this network"
 
 
 @sts.needs_node
@@ -259,32 +259,32 @@ def test_m3_the_top_button_offers_the_start_over_a_hidden_held_proposal(runs, na
 
 
 @sts.needs_node
-def test_m3_the_top_click_posts_only_start_then_the_ask_shows_and_waits_again(runs):
+def test_m3_the_top_click_posts_nothing_and_keeps_the_start_screen(runs):
     log = runs["top: held ask at entry, then the top click"]
     last = log[-1]
-    assert last["ev"] == "top" and last["posts"] == 1 and last["screen"] == "ask", log
-    assert last["top"] == WAIT and last["topOff"] is True, log
+    assert last["ev"] == "top" and last["posts"] == 0 and last["screen"] == "start", log
+    assert last["top"] == TOP and last["topOff"] is False, log
 
 
 @sts.needs_node
-def test_m3_after_a_page_click_shows_the_ask_the_top_waits_again(runs):
+def test_m3_after_a_page_click_shows_the_ask_the_top_stays_on(runs):
     last = runs["top: held ask at entry, then the page click"][-1]
-    assert last["screen"] == "ask" and last["top"] == WAIT and last["topOff"] is True, last
+    assert last["screen"] == "ask" and last["top"] == TOP and last["topOff"] is False, last
 
 
 @sts.needs_node
-def test_m3_off_the_scan_page_a_held_proposal_waits_as_before(runs):
+def test_m3_off_the_scan_page_the_top_stays_on_over_a_held_proposal(runs):
     last = runs["top: held ask at entry, then the page closes"][-1]
-    assert last["ev"] == "destroy" and last["top"] == WAIT and last["topOff"] is True, last
+    assert last["ev"] == "destroy" and last["top"] == TOP and last["topOff"] is False, last
 
 
 @sts.needs_node
 @pytest.mark.parametrize("name", ["top: held ask at entry, the page closes, the read hangs",
                                   "top: held ask at entry, the page closes, the read fails"])
-def test_r3_off_the_scan_page_the_top_waits_at_once_even_when_the_read_never_answers(runs, name):
+def test_r3_off_the_scan_page_the_top_is_unchanged_even_when_the_read_never_answers(runs, name):
     log = runs[name]
     after = log[[r["ev"] for r in log].index("destroy"):]
-    assert len(after) == 2 and all(r["top"] == WAIT and r["topOff"] is True for r in after), log
+    assert len(after) == 2 and all(r["top"] == TOP and r["topOff"] is False for r in after), log
 
 
 @sts.needs_node
@@ -304,7 +304,7 @@ def test_m3_live_stop_and_failed_stop_keep_the_top_button_as_before(runs, name, 
 
 
 @sts.needs_node
-def test_m3_the_top_post_from_the_entry_screen_is_exactly_start(tmp_path):
+def test_m3_the_top_click_from_the_entry_screen_posts_nothing(tmp_path):
     if sts.NODE is None:
         pytest.fail(f"a node was found but does not run:\n{sts.NODE_BROKEN}")
     harness = HARNESS.replace("console.log(JSON.stringify(out));", "console.log(JSON.stringify(__net.posts));")
@@ -314,4 +314,4 @@ def test_m3_the_top_post_from_the_entry_screen_is_exactly_start(tmp_path):
     path, env = sts.NODE
     r = subprocess.run([path, str(tmp_path / "harness.mjs"), (tmp_path / "page.mjs").as_uri()], env=env, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
-    assert json.loads(r.stdout.strip().splitlines()[-1]) == [{"action": "start", "token": "tok"}]
+    assert json.loads(r.stdout.strip().splitlines()[-1]) == []
