@@ -68,6 +68,7 @@ def test_one_port_reads_in_the_singular(tmp_path, site):  # noqa: F811
 @pytest.mark.parametrize("rows", ["absent", []], ids=["older-run-not-recorded", "every-version-exact"])
 def test_no_record_or_an_empty_one_prints_no_count(tmp_path, site, rows):  # noqa: F811
     ctx = _ctx(tmp_path, site, rows)
+    assert ctx["versions_not_exact"] == (None if rows == "absent" else 0)   # not recorded is never a 0 (mutant M2)
     main, b = render_main(ctx), _text(_sec(render_annex(ctx), "annex-b"))
     p5 = _text(_sec(main, "cves"))
     assert "no exact version" not in p5 and "0 ports" not in p5
