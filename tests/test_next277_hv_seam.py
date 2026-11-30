@@ -90,3 +90,15 @@ def test_a_backstop_that_fails_on_a_versions_left_out_blocks_the_deep_stages(tmp
     for n in DEEP:
         assert state.stages[n].state == "skipped" and state.stages[n].reason.startswith("hypervisor backstop failed (TypeError")
         assert BLOCKED_MARK in state.stages[n].reason
+
+
+def test_a_backed_clear_survives_a_later_stage_left_out_for_time(tmp_path, monkeypatch):
+    # review f89a9de0 SHOULD-1 (its probe p1): only a versions skip runs the backstop; versions ran and backed the clear, smb
+    # is then left out for time: the clear stands and smb's counts carry no hv_backstop
+    out = {ESXI: _entry("nginx 1.24.0"), PVE: _entry("nginx", port=8006), TWO_A: _entry("x"), TWO_B: _entry("x")}
+    monkeypatch.setitem(EST, "versions", 60)
+    monkeypatch.setitem(EST, "smb", 99999)
+    state, seen, ran = _run(tmp_path, monkeypatch, 1800, versions_out=out)
+    assert "versions" in ran and state.stages["smb"].state == "skipped" and "smb" not in ran
+    assert state.hypervisor[ESXI]["verdict"] == "cleared" and ESXI not in state.auto_fragile
+    assert "hv_backstop" not in (state.stages["smb"].counts or {})
