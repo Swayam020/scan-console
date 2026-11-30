@@ -1,6 +1,7 @@
 """Engine text in client words (NEXT 168, plan section 9, S3): a tool name becomes what it checks. One answer for the LAN
 console (app/feedview.py, which imports every name back) and the client report's main file, which prints finding titles and
-actions in these words; the annex keeps the technical words beside them. Moved from app/feedview.py unchanged."""
+actions in these words; the annex keeps the technical words beside them. Moved from app/feedview.py, then given the determiner rule ("No SIEM
+agent", never "No the SIEM agent"; review a3a6ec11 NIT-4)."""
 import re
 
 # B5: the drafts' TOOL_WORDS (rework/js/model.js:146), in order, plus arp-scan and sslscan. ASCII

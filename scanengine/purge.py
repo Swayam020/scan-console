@@ -75,7 +75,9 @@ DERIVED_NAMES = ("hosts.json", "ports.json", "versions.json", "smb.json", "tls.j
                  "accuracy-index.json",
                  "vulns.json", "vulns.stale.json", "analyst.json", "analyst.md", "analyst.raw.txt",
                  "analyst.status")
-RECORD_NAMES = ("run.json", "report.html", "report.pdf")     # what nothing can rebuild (D3)
+# What nothing can rebuild (D3). NEXT 209(a) (NEXT 168 R8): the technical annex (scanengine/report.py ANNEX_HTML, ANNEX_PDF) is
+# written beside the report from the same context, so it ages out with it; test_purge_plan pins every page the report writes here
+RECORD_NAMES = ("run.json", "report.html", "report.pdf", "annex.html", "annex.pdf")
 PLAN_FILE = ".purge-plan.json"          # what a dry run writes and `--apply` re-checks (Task 8)
 TRASH = ".trash"                        # the site's own trash, filled by a purge (Task 10)
 # Never purged: the audit log and every rotation of it (global constraint 4), the lock that keeps a

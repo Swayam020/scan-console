@@ -1,6 +1,7 @@
 """The eight areas' words (spec §5.4): one answer for the console's pages and the report (NEXT 168, plan section 8 C1).
 
-Moved from app/feedview.py unchanged, with the follow-up the feed's snapshot applied after the table (an area whose stage file is
+Moved from app/feedview.py (changed since: r7d, a partial vulns step with no results reads "not checked", not "partly";
+review a3a6ec11 NIT-4), with the follow-up the feed's snapshot applied after the table (an area whose stage file is
 missing or unreadable reads "not checked", an import's areas read "recorded by an import", unreadable vulnerability results read
 "not checked") as `area_words`, so a report can never print "checked" where the console says "not checked". feedview imports
 every name back, so its behaviour and its importers stay as they were."""

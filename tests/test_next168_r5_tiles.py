@@ -194,7 +194,8 @@ def test_a_row_with_neither_fix_field_reads_one_phrase(tmp_path):
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="NEXT 312 (pen DECIDE-NIGHT-30N 15): the console's NEXT 255 row filter has no twin in "
-                   "the report; unreachable from today's engine (pipeline.py:235-237). Strict: passes once 312 lands, then drop this")
+                   "the report; a scan never writes it (pipeline.py:235-237), but `scan rebuild` of a run stopped in versions does (cli.py "
+                   "cmd_rebuild runs vulns over the whole inventory: review a3a6ec11 MINOR-2). Strict: passes once 312 lands, then drop this")
 def test_s1_a_versions_stopped_run_reads_the_same_on_report_and_console(tmp_path):
     from app import feedview
     import test_report_context as t

@@ -1134,11 +1134,11 @@ LAN_DIFF_CHANGE = ("id", "opened", "closed")
 LAN_DIFF_PORT = ("port", "proto", "product")
 SEEN_BY = ("tcp", "arp", "tcp+arp", "name")         # the engine's own words (scanengine/discover.py:131-132)
 
-# N2 plain reasons + _not_checked_reason: moved unchanged to scanengine/area_words.py (NEXT 168: the report prints them too)
+# N2 plain reasons + _not_checked_reason: moved to scanengine/area_words.py (changed there since: r7d) (NEXT 168: the report prints them too)
 # SAFETY NEXT 162: on LAN, while the loopback console marks the run's stop as not confirmed, a step's "was stopped" reads this instead
 UNCONFIRMED_REASON = "This step was still running when the stop was asked, and the scan did not confirm it stopped."
 
-# B5 client words: moved unchanged to scanengine/client_words.py (NEXT 168 S3: the report prints them too)
+# B5 client words: moved to scanengine/client_words.py (changed there since: the determiner rule) (NEXT 168 S3: the report prints them too)
 from scanengine.client_words import (_THE, _TOOL_KEYS, _TOOL_SUBS, _TOOL_TABLE, _TOOL_WORDS,  # noqa: E402,F401
                                      _keep_the, client_text)
 LAN_TEXT_MAX = 1000                                         # a longer LAN string: 999 characters + "…"
