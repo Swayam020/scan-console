@@ -1,5 +1,6 @@
-"""NEXT 305b (DECIDE-NIGHT-30N, pen on review c5438d27 N4/N3): the Stop's confirm closes by itself once the run is no longer
-stoppable (the state route's own slot is gone, or says not stoppable, or a stop is already out) and no POST of this page is pending,
+"""NEXT 305b (DECIDE-NIGHT-30N, pen on review c5438d27 N4/N3; item 6): the Stop's confirm closes by itself only once the run itself
+is over (no longer live, or the state route's slot is no longer this run) and no POST of this page is pending; a one-poll
+stoppable=false (or a stop of this run already out) with the run still live never closes it (the box is not yanked away),
 so "NOT STOPPED YET" never sits next to a finished run. Nothing is sent. Focus moves only when it was inside the confirm (to the
 page, as NEXT 179 N1 does when "Stop scan" is gone), never stolen from elsewhere. N3: at 860 px and below, while the band shows,
 the live status takes the whole row.
@@ -22,8 +23,11 @@ EXTRA = r"""
   if (s === 'other-stop') state = { here: false, site: null, run_id: null, stopping: true, stop_failed: false };
   if (s === 'own-stopping') state = { ...state, stopping: true };            // review 8c2e6ed7 N1: the server keeps stoppable true here
   if (s === 'own-stop-failed') state = { ...state, stop_failed: true };
+  if (s === 'other-run') state = { ...state, run_id: 'r2' };                 // the slot now holds another run
+  if (s === 'not-live') live = false;                                         // the feed says over; the slot still answers stoppable
+  if (s === 'read-fails') globalThis.__get = async () => { throw new Error('down'); };
   if (s === 'look-away') new El('input').focus();
-  if (['ended', 'not-stoppable', 'other-stop', 'own-stopping', 'own-stop-failed', 'poll'].includes(s)) { const t = timers; timers = []; t.forEach((f) => f()); stop.update(); }
+  if (['ended', 'not-stoppable', 'other-stop', 'own-stopping', 'own-stop-failed', 'other-run', 'not-live', 'read-fails', 'poll'].includes(s)) { const t = timers; timers = []; t.forEach((f) => f()); stop.update(); }
 """
 
 
@@ -87,12 +91,23 @@ def test_the_confirm_closes_and_the_band_clears_when_the_run_ends(tmp_path):
 
 
 @needs_node
-@pytest.mark.parametrize("step, line", [("not-stoppable", "not-yet"), ("other-stop", "stopping"),
-                                        ("own-stopping", "stopping"), ("own-stop-failed", "failed")])
-def test_the_confirm_closes_when_the_run_is_no_longer_stoppable_here(tmp_path, step, line):
+@pytest.mark.parametrize("step, line", [("other-stop", "stopping"), ("other-run", None), ("not-live", "button")])
+def test_the_confirm_closes_when_the_run_itself_is_over(tmp_path, step, line):
     opened, after = run(tmp_path, ["open", step])
     assert opened["open"] and not after["open"] and not after["band"] and after["posts"] == 0
-    assert after["line"] == line                                         # never "Stop scan" right after the close
+    # the line is the usual choice after the close: "not-live" (the feed says over while the slot still answers stoppable) shows
+    # "Stop scan" from the server's word, as before 305b; nothing is sent until a new deliberate open + Yes
+    assert after["line"] == line
+
+
+@needs_node
+@pytest.mark.parametrize("step", ["not-stoppable", "own-stopping", "own-stop-failed", "read-fails"])
+def test_a_blip_while_the_run_is_live_never_closes_the_confirm(tmp_path, step):
+    """DECIDE-NIGHT-30N item 6: one stoppable=false poll (or this run's own stop already out, or a failed read) with the run still
+    live keeps the box where it is, focus on Keep; Yes still sends."""
+    opened, blip, yes = run(tmp_path, ["open", step, "yes"])
+    assert opened["open"] and blip["open"] and blip["band"] and blip["focus"] == "data-stop-keep" and blip["posts"] == 0
+    assert yes["posts"] == 1 and not yes["open"]
 
 
 @needs_node
@@ -125,6 +140,6 @@ def test_n3_at_860_and_below_the_live_status_takes_the_row_while_the_band_shows(
 def test_the_close_rule_is_one_block_before_the_confirm_hold():
     src = base.UISTOP.read_text()
     hold = src.index("    if (answered || confirming) return;")
-    rule = src.index("    if (confirming && !pending && !stoppableHere) {")
+    rule = src.index("    if (confirming && !pending && runOver) {")
     assert rule < hold
-    assert "const stoppableHere = Boolean(own && own.stoppable === true && own.stopping !== true && own.stop_failed !== true);" in src
+    assert "const runOver = !live() || Boolean(st && (st.here !== true || st.site !== site || st.run_id !== runId));" in src
