@@ -369,9 +369,24 @@ document.addEventListener('click', (e) => {
 // ---------- device and CVE detail (beside the scene, not modal) ----------
 let lastFocus = null;
 function openDrawer(html) {
+  const d = $('#drawer');
+  if (drawerKeep) {   // refreshDevice: the open drawer redrawn in place (the focus to return to is kept, no slide); its body keeps its scroll, the
+    if (d.dataset.h === html) return;   // focus stays in the drawer (on Close when the focused node was replaced); unchanged: untouched
+    const b = $('.drawer-b', d), top = b ? b.scrollTop : 0, had = d.contains(document.activeElement);
+    d.innerHTML = html; d.dataset.h = html; const nb = $('.drawer-b', d); if (nb) nb.scrollTop = top;
+    if (had && !d.contains(document.activeElement)) $('.close', d)?.focus({ preventScroll: true });
+    return;
+  }
   lastFocus = document.activeElement;
-  const d = $('#drawer'); d.innerHTML = html; d.hidden = false; void d.offsetWidth; d.classList.add('on');
+  d.innerHTML = html; d.dataset.h = html; d.hidden = false; void d.offsetWidth; d.classList.add('on');
   $('.close', d).focus({ preventScroll: true });
+}
+// NEXT 251 follow-up (review 76627d30, pen 30 Nov): a Stop's change redraws the open device drawer at once (its held words: T07d's
+// held, the not-checked word), not on the next open; only while it is open on a device (selected), never a CVE drawer
+let drawerKeep = false;
+function refreshDevice() {
+  if (!selected || !$('#drawer')?.classList.contains('on')) return;
+  drawerKeep = true; try { openDevice(selected); } finally { drawerKeep = false; }
 }
 function closeDrawer() {
   const d = $('#drawer'); if (!d.classList.contains('on')) return;
@@ -1021,6 +1036,7 @@ async function mountStop() {
 function stopSignal() {
   updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && (!feed.state.devices.size || evHeldSeen !== (stopping() || stopFailed()))) seedFeed();
   redrawInline();                                       // SAFETY (sweep B1): the inline Reports row's held cells follow the slot too
+  refreshDevice(); tableDraw?.();                       // NEXT 251 follow-up: the open drawer and the fallback table's not-checked words too
   const cov = document.querySelector('[data-testid="coverage"]'); if (cov) { const was = covDrawn; if (coverageHTML() !== was) cov.outerHTML = covDrawn; }
 }
 // SAFETY T07d: the slot, read by readSlot (pages/unconfirmed.js; never on LAN). Its reading is shared by every page's readSlot; since

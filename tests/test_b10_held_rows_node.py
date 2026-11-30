@@ -6,6 +6,7 @@ scene's not-checked reason follow a held Stop as the device card does (whyNot: a
   Live its own signals in said()/words()'s order (its ctx has no lan: words(ctx) would read "checking" for good on the LAN view).
 flow-2d is left as it is (pen: not live; NEXT). The real lines run in node, over the REAL unconfirmed.js words."""
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -30,7 +31,7 @@ globalThis.document = { querySelectorAll: () => [] };
 const U = await import(root + '/pages/unconfirmed.js');
 const L = JSON.parse(linesJson), out = {};
 for (const [name, c] of Object.entries(JSON.parse(casesJson))) {
-  const ctx = { lan: c.lan, stopFailed: () => c.failed, stopping: () => c.stopping, slotRead: () => c.read };
+  const ctx = c.liveCtx ? { stopFailed: () => c.failed, stopping: () => c.stopping, slotRead: () => c.read } : { lan: c.lan, stopFailed: () => c.failed, stopping: () => c.stopping, slotRead: () => c.read };
   const noVersionRead = () => c.nover, noVersionWhy = () => 'no version was read';
   const notCheckedWord = new Function('noVersionRead', 'noVersionWhy', L.ncw.replace('export const notCheckedWord = ', 'return '))(noVersionRead, noVersionWhy);
   const held = U.words(ctx)?.why;                                   // what the pages pass (map, Changes, Devices, frame)
@@ -38,8 +39,8 @@ for (const [name, c] of Object.entries(JSON.parse(casesJson))) {
   const checkingSlot = () => typeof ctx.slotRead === 'function' && !ctx.slotRead();
   const live = new Function('ctx', 'checkingSlot', 'WHY_UNCONF', 'WHY_STOPPING', 'CHECKING_WHY', L.live + ' return heldWhy();')(ctx, checkingSlot, U.WHY_UNCONF, U.WHY_STOPPING, U.CHECKING_WHY);
   const M = { noVersionRead, noVersionWhy };
-  const nover = (hw, lit) => new Function('M', 'v', 's', 'hw', 'lit', `return { ${L.nover} }.nover;`)(M, {}, {}, hw, lit);
-  out[name] = { word, live, scene: nover(held || '', false), sceneLit: nover(held || '', true) };
+  const nover = (hw, status) => new Function('M', 'v', 's', 'hw', 'status', `return { ${L.nover} }.nover;`)(M, {}, {}, hw, status);
+  out[name] = { word, live, scene: nover(held || '', 'not-checked'), sceneLit: nover(held || '', 'done'), sceneChecking: nover(held || '', 'checking') };
 }
 out._ = { WHY_UNCONF: U.WHY_UNCONF, WHY_STOPPING: U.WHY_STOPPING, CHECKING_WHY: U.CHECKING_WHY };
 console.log(JSON.stringify(out));
@@ -56,24 +57,33 @@ def test_held_rows_the_word_the_scene_and_live_say_the_real_stop_words(tmp_path)
     (tmp_path / "harness.mjs").write_text(HARNESS)
     lines = {"ncw": _line(read("model.js"), "export const notCheckedWord = ").rstrip(";"),
              "live": _line(read("dash/atlas/main.js"), "  const heldWhy = ").strip(),
-             "nover": "nover: M.noVersionRead(v, s) ? (hw || M.noVersionWhy(s)) : !lit ? hw : ''"}
+             "nover": "nover: M.noVersionRead(v, s) ? (hw || M.noVersionWhy(s)) : status === 'not-checked' ? hw : ''"}
     assert lines["nover"] + "," in read("dash/atlas/scene.js")
     cases = {"failed": {"lan": True, "failed": True, "stopping": False, "read": True, "nover": True},
              "failed, version not the reason": {"lan": True, "failed": True, "stopping": False, "read": True, "nover": False},
              "stopping": {"lan": False, "failed": False, "stopping": True, "read": True, "nover": True},
              "slot not read": {"lan": False, "failed": False, "stopping": False, "read": False, "nover": True},
              "no hold": {"lan": True, "failed": False, "stopping": False, "read": True, "nover": True},
-             "no hold, version not the reason": {"lan": True, "failed": False, "stopping": False, "read": True, "nover": False}}
+             "no hold, version not the reason": {"lan": True, "failed": False, "stopping": False, "read": True, "nover": False},
+             "live ctx, LAN, no hold": {"liveCtx": True, "failed": False, "stopping": False, "read": True, "nover": True},
+             "live ctx, failed and stopping": {"liveCtx": True, "failed": True, "stopping": True, "read": True, "nover": True},
+             "live ctx, slot not read": {"liveCtx": True, "failed": False, "stopping": False, "read": False, "nover": True}}
     path, env = NODE
     r = subprocess.run([path, str(tmp_path / "harness.mjs"), tmp_path.as_uri(), json.dumps(cases), json.dumps(lines)],
                        env=env, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1]); w = out.pop("_")
     for name, why in {"failed": w["WHY_UNCONF"], "stopping": w["WHY_STOPPING"], "slot not read": w["CHECKING_WHY"]}.items():
-        assert out[name] == {"word": f"Not checked: {why}", "live": why, "scene": why, "sceneLit": why}, (name, out[name])
-    assert out["failed, version not the reason"] == {"word": f"Not checked: {w['WHY_UNCONF']}", "live": w["WHY_UNCONF"], "scene": w["WHY_UNCONF"], "sceneLit": ""}
-    assert out["no hold"] == {"word": f"Not checked: {NV}", "live": "", "scene": NV, "sceneLit": NV}          # as before
-    assert out["no hold, version not the reason"] == {"word": "Not checked", "live": "", "scene": "", "sceneLit": ""}   # as before
+        assert out[name] == {"word": f"Not checked: {why}", "live": why, "scene": why, "sceneLit": why, "sceneChecking": why}, (name, out[name])   # a no-version device: its own branch
+    # review 76627d30 NIT 4: only a not-checked device carries the held why (a checked, fragile or being-checked one: nothing)
+    assert out["failed, version not the reason"] == {"word": f"Not checked: {w['WHY_UNCONF']}", "live": w["WHY_UNCONF"], "scene": w["WHY_UNCONF"], "sceneLit": "", "sceneChecking": ""}
+    assert out["no hold"] == {"word": f"Not checked: {NV}", "live": "", "scene": NV, "sceneLit": NV, "sceneChecking": NV}          # as before
+    assert out["no hold, version not the reason"] == {"word": "Not checked", "live": "", "scene": "", "sceneLit": "", "sceneChecking": ""}   # as before
+    # review 76627d30 NIT 2: Live's own ctx (no lan; frame passes slotRead({ lan: LAN }), true on the LAN view): never "checking" for
+    # good; a failed Stop wins over stopping, as in said()
+    assert out["live ctx, LAN, no hold"]["live"] == ""
+    assert out["live ctx, failed and stopping"]["live"] == w["WHY_UNCONF"]
+    assert out["live ctx, slot not read"]["live"] == w["CHECKING_WHY"]
 
 
 def test_held_rows_every_caller_passes_the_held_why():
@@ -84,7 +94,22 @@ def test_held_rows_every_caller_passes_the_held_why():
     assert "M.notCheckedWord(v, s, words(ctx)?.why)" in mp and "heldWhy: () => words(ctx)?.why," in mp
     fr = read("frame.js")
     assert fr.count("model.notCheckedWord(v, feed.state, heldWords(PAGE_CTX)?.why)") == 2
-    for rel in ("pages/devices.js", "pages/changes.js", "pages/map.js", "frame.js"):
-        assert "notCheckedWord(v, feed.state)" not in read(rel) and "notCheckedWord(v, s)" not in read(rel), rel   # no bare call left
+    # review 76627d30 NIT 3: no two-argument call left anywhere in the UI (any argument names, any file)
+    bare = [(p.relative_to(UI).as_posix(), m.group(0)) for p in UI.rglob("*.js") for m in re.finditer(r"notCheckedWord\(\s*[^,()]+,\s*[^,()]+\)", p.read_text())]
+    assert not bare, bare
     assert "enterWord: 'Press Enter to open.', heldWhy," in read("dash/atlas/main.js")
     assert "const hw = opt.heldWhy?.() || '';" in read("dash/atlas/scene.js")
+
+
+# review 76627d30, pre-existing (pen 30 Nov): a Stop's change redraws the open device drawer and the fallback table at once
+def test_a_stop_change_redraws_the_open_drawer_and_the_fallback_table():
+    fr = read("frame.js")
+    i = fr.index("function stopSignal() {"); body = fr[i:fr.index("\n}\n", i)]
+    assert "refreshDevice(); tableDraw?.();" in body
+    assert "function refreshDevice() {\n  if (!selected || !$('#drawer')?.classList.contains('on')) return;\n  drawerKeep = true; try { openDevice(selected); } finally { drawerKeep = false; }\n}" in fr
+    od = fr[fr.index("function openDrawer(html) {"):fr.index("\n}\n", fr.index("function openDrawer(html) {"))]
+    keep = od[od.index("if (drawerKeep) {"):od.index("lastFocus = document.activeElement;")]
+    assert "lastFocus" not in keep and "classList.add('on')" not in keep            # a redraw never steals lastFocus or slides again
+    assert "if (d.dataset.h === html) return;" in keep and "nb.scrollTop = top;" in keep
+    assert "if (had && !d.contains(document.activeElement)) $('.close', d)?.focus({ preventScroll: true });" in keep
+    assert "function openDevice(id) {" in fr and "  selected = null; viz?.highlight?.(null);\n  openDrawer(`" in fr   # a CVE drawer: selected null, never redrawn as a device

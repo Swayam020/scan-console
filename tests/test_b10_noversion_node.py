@@ -222,7 +222,7 @@ def test_3b_every_page_says_why_not_just_not_checked():
     assert "st === 'not-checked' ? `<span class=\"muted\">${model.notCheckedWord(v, feed.state, heldWords(PAGE_CTX)?.why)}</span>` : minibar(v)" in fr
     # the light (tooltip + card) and the older 2D flow carry the flag from the rec
     sc = read("dash/atlas/scene.js")
-    assert "nover: M.noVersionRead(v, s) ? (hw || M.noVersionWhy(s)) : !lit ? hw : ''," in sc and "${r.nover ? `: ${r.nover}` : ''}" in sc
+    assert "nover: M.noVersionRead(v, s) ? (hw || M.noVersionWhy(s)) : status === 'not-checked' ? hw : ''," in sc and "${r.nover ? `: ${r.nover}` : ''}" in sc
     assert "nover: M.noVersionRead(v, feed.state) ? M.noVersionWhy(feed.state) : ''," in read("dash/flow-2d/main.js")
     # Live's count, Home's "devices checked", the ledger, Changes, the internet card
     assert "not checked${all.some((r) => r.nover) ? `: ${all.find((r) => r.nover).nover}` : ''}" in read("dash/atlas/main.js")
