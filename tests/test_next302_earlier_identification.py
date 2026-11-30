@@ -49,7 +49,7 @@ def _apply(root, devices, port_hints=frozenset({"rtsp-camera"})):
 
 def test_a_the_2153_shape_an_earlier_windows_comes_back_as_a_label_and_role_stays_unknown(tmp_path):
     _run(tmp_path, "20261130_152600", [_d("192.0.2.25", role="windows")])
-    (cur,) = _apply(tmp_path, [_d("192.0.2.25", likely=MAKER)])
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25")])                     # r3: no guess of its own this run
     assert cur["role"] == "unknown"
     assert cur["role_likely"] == {"rule": "earlier:windows", "label": "Windows computer",
                                   "why": "Identified as Windows computer in the scan of 30 Nov, 15:26. This scan did not see enough to confirm it.",
@@ -209,7 +209,7 @@ def test_analyse_labels_from_the_earlier_scan_and_every_other_file_is_byte_ident
         if case == "with":
             earlier = run_dir.parent / "20261130_152600"
             earlier.mkdir()
-            (earlier / "inventory.json").write_text(json.dumps([_d("192.0.2.25", role="windows")]))
+            (earlier / "inventory.json").write_text(json.dumps([_d("192.0.2.25", role="printer")]))   # r3: a device type replaces the maker guess
             (earlier / "run.json").write_text(json.dumps({"id": earlier.name, "range": "198.51.100.0/24"}))
         analyse(run_dir, CONFIG, make_scope(["192.0.2.0/24"]), OUI, "192.0.2.0/24", "standard")
         outs[case] = {n: (run_dir / n).read_text() for n in ("inventory.json", "findings.json", "rule-stats.json", "diff.json", "run.json")}
@@ -221,8 +221,8 @@ def test_analyse_labels_from_the_earlier_scan_and_every_other_file_is_byte_ident
         rs[c].pop("generated")                           # rulestats.py: "generated": now_iso()
     assert rs["with"] == rs["without"]
     (w,), (wo,) = json.loads(outs["with"]["inventory.json"]), json.loads(outs["without"]["inventory.json"])
-    assert wo["role"] == w["role"] == "unknown" and wo["role_likely"]["rule"] != "earlier:windows"
-    assert w["role_likely"]["rule"] == "earlier:windows" and w["role_likely"]["source"] == "scan 20261130_152600"
+    assert wo["role"] == w["role"] == "unknown" and wo["role_likely"]["rule"] != "earlier:printer"
+    assert w["role_likely"]["rule"] == "earlier:printer" and w["role_likely"]["source"] == "scan 20261130_152600"
     assert {k: v for k, v in w.items() if k != "role_likely"} == {k: v for k, v in wo.items() if k != "role_likely"}
     # review S3: the report's (LAN) device table, built from both inventories, is the same: it never shows the earlier label
     from scanengine import report
@@ -288,7 +288,7 @@ def test_review_m2_analyse_survives_any_error_in_the_lookback(tmp_path, monkeypa
     run_dir = plant(tmp_path, {n: "done" for n in NO_SMB}, hosts={"192.0.2.25": (PC_MAC, [], None, None),
                                                                   "192.0.2.26": ("00:1b:21:00:00:26", [], None, None),
                                                                   "192.0.2.27": (NO_MAKER_MAC, [], None, None)}, order=NO_SMB)
-    for rid, devs in (("20261130_152600", [_d("192.0.2.26", macs=("00:1b:21:00:00:26",), role="linux"),
+    for rid, devs in (("20261130_152600", [_d("192.0.2.26", macs=("00:1b:21:00:00:26",), role="printer"),
                                            _d("192.0.2.27", macs=(NO_MAKER_MAC,), role="printer")]),
                       ("20261130_100000", [_d("192.0.2.25", role="windows")])):
         (run_dir.parent / rid).mkdir()
@@ -312,3 +312,54 @@ def test_review_m1_an_inventory_linked_to_another_sites_run_is_never_read(tmp_pa
     os.symlink(other / "inventory.json", run / "inventory.json")
     (cur,) = _apply(tmp_path, [_d("192.0.2.25")])
     assert "role_likely" not in cur
+
+
+
+# r3 (pen, DECIDE-NIGHT-30N item 12; NEXT 308): tonight's scan confirmed "linux" on network gear (Palo Alto, Ruckus, Cambium).
+# An earlier OS role never replaces a guess this run already made (maker or port hint); it fills only a device with no guess.
+GEAR = {"rule": "network-gear", "label": "Network equipment or IP phone (switch, router, access point or desk phone)",
+        "why": "w", "source": "s"}                                    # likely-roles.yml's maker-only rule for Ruckus and the like
+RUCKUS_MAC = "00:1b:21:00:00:40"                                   # the MAC's maker is not what is under test: the guess is
+
+
+@pytest.mark.parametrize("os_role", ["linux", "windows"])
+@pytest.mark.parametrize("guess", [GEAR, MAKER, PORTY])
+def test_r3_an_earlier_os_role_never_replaces_this_runs_guess(tmp_path, os_role, guess):
+    _run(tmp_path, "20261130_152600", [_d("192.0.2.40", macs=(RUCKUS_MAC,), role=os_role)])
+    (cur,) = _apply(tmp_path, [_d("192.0.2.40", macs=(RUCKUS_MAC,), likely=guess)])
+    assert cur["role_likely"] == guess and cur["role"] == "unknown"
+
+
+def test_r3_the_same_device_with_no_guess_gets_the_earlier_linux(tmp_path):
+    _run(tmp_path, "20261130_152600", [_d("192.0.2.40", macs=(RUCKUS_MAC,), role="linux")])
+    (cur,) = _apply(tmp_path, [_d("192.0.2.40", macs=(RUCKUS_MAC,))])
+    assert cur["role_likely"]["rule"] == "earlier:linux" and cur["role_likely"]["label"] == "Linux server"
+
+
+@pytest.mark.parametrize("kind", ["printer", "camera", "firewall", "switch", "access-point", "nas"])
+def test_r3_an_earlier_device_type_still_replaces_a_maker_guess(tmp_path, kind):
+    _run(tmp_path, "20261130_152600", [_d("192.0.2.40", macs=(RUCKUS_MAC,), role=kind)])
+    (cur,) = _apply(tmp_path, [_d("192.0.2.40", macs=(RUCKUS_MAC,), likely=GEAR)])
+    assert cur["role_likely"]["rule"] == f"earlier:{kind}"
+
+
+def test_r3_an_older_run_never_fills_in_once_the_newest_named_an_os_role(tmp_path):
+    _run(tmp_path, "20261130_152600", [_d("192.0.2.40", macs=(RUCKUS_MAC,), role="linux")])
+    _run(tmp_path, "20261129_100000", [_d("192.0.2.40", macs=(RUCKUS_MAC,), role="switch")])   # older: the newest run decides
+    (cur,) = _apply(tmp_path, [_d("192.0.2.40", macs=(RUCKUS_MAC,), likely=GEAR)])
+    assert cur["role_likely"] == GEAR
+
+
+def test_r3_analyse_keeps_the_maker_guess_over_an_earlier_os_role(tmp_path):
+    from helpers import make_scope
+    from scanengine.analyse import analyse
+    from test_next275_gradual_roles import CONFIG, NO_SMB, OUI, plant
+
+    run_dir = plant(tmp_path, {n: "done" for n in NO_SMB}, hosts={"192.0.2.25": (PC_MAC, [], None, None)}, order=NO_SMB)
+    earlier = run_dir.parent / "20261130_152600"
+    earlier.mkdir()
+    (earlier / "inventory.json").write_text(json.dumps([_d("192.0.2.25", role="windows")]))
+    (earlier / "run.json").write_text("{}")
+    analyse(run_dir, CONFIG, make_scope(["192.0.2.0/24"]), OUI, "192.0.2.0/24", "standard")
+    (dev,) = json.loads((run_dir / "inventory.json").read_text())
+    assert dev["role"] == "unknown" and dev["role_likely"]["rule"] == "pc-nic"
