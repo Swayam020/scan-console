@@ -305,18 +305,35 @@ def _timed(devs, table, roles):
     return time.thread_time() - t0
 
 
-def test_red12_the_pass_is_fast_on_a_big_network():
-    """The pass the feed runs (timeline, every tier stage done) over 512 devices, best of 5, under 75 ms. Deviation from spec §4's
-    25 ms, ruled by the pen 30 Nov (review 2365e647 SHOULD-2): §4 timed one recompute (provisional, ~17 ms); the feed's pass is
-    one recompute per done stage (~40-60 ms). It runs only when a stage finishes or the build changes (a memo hit costs one
-    compare), on the console's request thread, never in the scan, so scan time is unchanged. The tables load once per change of
-    their files (FileMemo.role_tables). Timed in thread CPU time, so the cap measures the work, not the machine's load (wall
-    clock under the suite's xdist at load ~10 read 94 ms for a pass that takes ~35 ms alone)."""
+def _count_matches(monkeypatch, devs, table, roles):
+    """The rule matches one feed pass makes (likely-table + rules.yml roles): the work, not the machine's speed."""
+    n = [0]
+    lm, rm = likely_roles.matches, rules.matches
+    monkeypatch.setattr(likely_roles, "matches", lambda *a: n.__setitem__(0, n[0] + 1) or lm(*a))
+    monkeypatch.setattr(rules, "matches", lambda *a, **k: n.__setitem__(0, n[0] + 1) or rm(*a, **k))
+    likely_roles.timeline(devs, ready=STD[:-2], fragile_judged=True, rules=table, role_rules=roles)
+    monkeypatch.setattr(likely_roles, "matches", lm)
+    monkeypatch.setattr(rules, "matches", rm)
+    return n[0]
+
+
+def test_red12_the_pass_is_fast_on_a_big_network(monkeypatch):
+    """The pass the feed runs (timeline, every tier stage done) over 512 devices. Spec §4 timed one recompute (~17 ms, 25 ms
+    cap); the feed's pass is one recompute per done stage, ruled by the pen 30 Nov (review 2365e647 SHOULD-2). It runs only when
+    a stage finishes or the build changes (a memo hit costs one compare), on the console's request thread, never in the scan,
+    so scan time is unchanged. The tables load once per change of their files (FileMemo.role_tables).
+    NEXT 313 (1 Dec): the old 75 ms thread-CPU cap flaked (0.123 s beside a parallel suite on main 306754d4; ~35 ms quiet):
+    thread CPU still moves with cache and frequency contention. As in the varied-devices test below, the cap is now on the
+    work: at most 2300 rule matches (2052 measured 1 Dec, ~1.12x), which catches an algorithmic loss (a re-scan per stage, a
+    lost unchanged-stage skip). Time keeps a loose guard: an untimed warm-up pass, then best of 5 under 0.25 s CPU (~7x quiet,
+    ~2x the worst read under load), which still catches a gross constant-factor loss."""
     devs = [dev(f"{net}.{i}", "Intel Corporate", [f"00:1b:21:00:{n:02x}:{i:02x}"], [135] if i % 3 else [22])
             for n, net in enumerate(("192.0.2", "198.51.100")) for i in range(256)]
     table, roles = tables()
+    matched = _count_matches(monkeypatch, devs, table, roles)     # also the warm-up pass (caches, compiled patterns)
+    assert matched <= 2300, matched
     best = min(_timed(devs, table, roles) for _ in range(5))
-    assert best < 0.075, best
+    assert best < 0.25, best
 
 
 def test_red12_the_tables_load_once_per_change_of_their_files(tmp_path, monkeypatch):
