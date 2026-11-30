@@ -82,5 +82,5 @@
    "Nothing found" here is already the solid-edged hollow square (app.css .sev.none): shape + word, colour third (app.css design 3) */
 .pg-devices .sev.possible { color: var(--steel); font-weight: 500; } .pg-devices .sev.possible::before { box-sizing: border-box; border-radius: 2.5px; background: transparent; box-shadow: none; border: 1.5px dashed currentColor; }
 /* NEXT 299 C: the guessed types under "What it is": a dashed rule over a sub-heading (the map's dashed ring), its caption, plain names */
-.pg-devices .dv-sub { font: 650 .75rem/1.4 var(--text); color: var(--faint); margin: 10px 6px 0; padding-top: 8px; border-top: 1px dashed var(--line, rgba(255,255,255,.18)); }
+.pg-devices .dv-sub { font: 650 .75rem/1.4 var(--text); color: var(--faint); margin: 10px 6px 0; padding-top: 8px; border-top: 1px dashed var(--rule); }
 .pg-devices .dv-sub + .dv-foot { margin: 0 6px 4px; }
