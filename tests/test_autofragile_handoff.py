@@ -608,7 +608,7 @@ def test_load_layers_turns_a_site_yaml_error_into_a_fragile_error(tmp_path):
     base = rules.load(CONFIG / "rules.yml")
     assert [r.id for r in rs.rules] == [r.id for r in base.rules]   # the product layer stands
     with pytest.raises(autofragile.AutoFragileError, match="not YAML"):
-        autofragile.classify(tmp_path, {}, make_scope(["192.0.2.0/24"]), rs)
+        autofragile.classify(tmp_path, {}, make_scope(["192.0.2.0/24"]), rs, extra_only=())
 
 
 # --- 9. fix round 1 (review of 131fe43) ------------------------------------------------------------
@@ -691,7 +691,7 @@ def test_load_layers_turns_an_unreadable_site_file_into_a_fragile_error(tmp_path
     assert rs.fragile_errors[-1] in rs.errors
     assert [r.id for r in rs.rules] == [r.id for r in rules.load(CONFIG / "rules.yml").rules]
     with pytest.raises(autofragile.AutoFragileError, match="unreadable"):
-        autofragile.classify(tmp_path, {}, make_scope(["192.0.2.0/24"]), rs)
+        autofragile.classify(tmp_path, {}, make_scope(["192.0.2.0/24"]), rs, extra_only=())
 
 
 def test_a_range_touching_a_site_net_and_an_auto_host_is_marked_auto(tmp_path):

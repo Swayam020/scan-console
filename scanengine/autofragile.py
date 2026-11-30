@@ -67,17 +67,20 @@ def _read(run_dir: Path, name: str, kind: type):
 
 
 def classify(run_dir: Path, oui_table: dict | None, scope: Scope,
-             ruleset: RuleSet, extra_only=()) -> dict[str, dict]:
+             ruleset: RuleSet, *, extra_only) -> dict[str, dict]:
     """Every address of every device a signature matches, with the first matching signature (the
     ruleset's order: built-in, then site) and the facts that fired. Devices come from
     inventory.build over hosts.json and ports.json, so addresses that share a MAC are one device and
     go together. A device's TTL family is any of its addresses' families.
 
-    `extra_only` (FIX 1 MUST-1, safety-reviewer 238f6397): the TCP ports only the ports stage's extra
-    call lists (extra_call_only_ports). A ports_only signature matches an exact port set, so one such
-    port would take a mark away that today's listing gives. Each signature is tried on the device as
-    listed, then on it without those ports: fragile when either matches. Dropping ports can only add
-    marks (fails closed); the signature order still decides which one is named."""
+    `extra_only` (FIX 1 MUST-1, safety-reviewer 238f6397; round 2, the pen's ruling on (c)): a required
+    keyword, so no caller judges on the listed ports alone by forgetting it. It is every TCP port the
+    ports stage's extra calls send (extra_ports: the profile's, the site's, the common, the signature
+    ports). A ports_only signature matches an exact port set, so one such port would take a mark away
+    that a shorter listing gives. Each signature is tried on the device as listed, then on it without
+    those ports: fragile when either matches. Dropping ports can only add marks (fails closed); the
+    signature order still decides which one is named. The cost: a site extra that is already a
+    top-1000 port is stripped too and can over-mark a maker's device (accepted, fails closed)."""
     _check_ruleset(ruleset)
     strip = {int(p) for p in (extra_only or ())}
     run_dir = Path(run_dir)

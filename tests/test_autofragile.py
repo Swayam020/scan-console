@@ -73,7 +73,7 @@ def one(tmp_path, ports, mac_="", family="unix-like", rules=RULES, oui=OUI):
     if family != "absent":
         host["family"] = family
     write_run(tmp_path, [host], {"192.0.2.10": ports})
-    return classify(tmp_path, oui, SCOPE, rules).get("192.0.2.10")
+    return classify(tmp_path, oui, SCOPE, rules, extra_only=()).get("192.0.2.10")
 
 
 # --- one fixture per signature row ---------------------------------------------------------------
@@ -274,12 +274,12 @@ def macs_run(tmp_path, first_octets, shared=False):
 def test_five_on_link_macs_no_maker_resolves_raises(tmp_path):
     macs_run(tmp_path, [0x00] * 5)
     with pytest.raises(AutoFragileError, match="OUI"):
-        classify(tmp_path, OUI, SCOPE, RULES)
+        classify(tmp_path, OUI, SCOPE, RULES, extra_only=())
 
 
 def test_four_unresolved_macs_are_judged(tmp_path):
     macs_run(tmp_path, [0x00] * 4)
-    assert classify(tmp_path, OUI, SCOPE, RULES) == {}       # unknown makers, but 22 is open
+    assert classify(tmp_path, OUI, SCOPE, RULES, extra_only=()) == {}       # unknown makers, but 22 is open
 
 
 def test_one_resolving_mac_is_enough(tmp_path):
@@ -287,26 +287,26 @@ def test_one_resolving_mac_is_enough(tmp_path):
     hosts = json.loads((tmp_path / "hosts.json").read_text())
     hosts[0]["mac"] = mac("intel")
     (tmp_path / "hosts.json").write_text(json.dumps(hosts))
-    classify(tmp_path, OUI, SCOPE, RULES)              # does not raise
+    classify(tmp_path, OUI, SCOPE, RULES, extra_only=())              # does not raise
 
 
 def test_one_mac_on_five_addresses_is_one_mac(tmp_path):
     macs_run(tmp_path, [0x00] * 5, shared=True)
-    classify(tmp_path, OUI, SCOPE, RULES)
+    classify(tmp_path, OUI, SCOPE, RULES, extra_only=())
 
 
 @pytest.mark.parametrize("octets", [[0x02, 0x06, 0x0A, 0x0E, 0xF2],      # locally administered: randomised
                                     [0x00, 0x04, 0x08, 0x0C, 0x12]])     # four clear, one set
 def test_randomised_macs_do_not_count(tmp_path, octets):
     macs_run(tmp_path, octets)
-    classify(tmp_path, OUI, SCOPE, RULES)
+    classify(tmp_path, OUI, SCOPE, RULES, extra_only=())
 
 
 def test_the_locally_administered_bit_is_the_one_checked(tmp_path):
     """0x04, 0x08, 0x0C and 0x10 set other bits of the first octet, never 0x02: not randomised."""
     macs_run(tmp_path, [0x00, 0x04, 0x08, 0x0C, 0x10])
     with pytest.raises(AutoFragileError, match="OUI"):
-        classify(tmp_path, OUI, SCOPE, RULES)
+        classify(tmp_path, OUI, SCOPE, RULES, extra_only=())
 
 
 # --- the cases the re-review named -----------------------------------------------------------------
@@ -350,7 +350,7 @@ def test_two_addresses_with_one_mac_one_matched_are_both_fragile(tmp_path):
                          {"ip": "192.0.2.11", "mac": shared, "family": "unix-like"},
                          {"ip": "192.0.2.12", "mac": mac("intel", 2), "family": "unix-like"}],
               {"192.0.2.10": [9100], "192.0.2.11": [22], "192.0.2.12": [22]})
-    got = classify(tmp_path, OUI, SCOPE, RULES)
+    got = classify(tmp_path, OUI, SCOPE, RULES, extra_only=())
     assert set(got) == {"192.0.2.10", "192.0.2.11"}
     assert got["192.0.2.11"]["signature"] == "printer-ports"
 
@@ -360,7 +360,7 @@ def test_ttl_family_of_any_member_address_counts(tmp_path):
     write_run(tmp_path, [{"ip": "192.0.2.10", "mac": shared, "family": "unix-like"},
                          {"ip": "192.0.2.11", "mac": shared, "family": "network-device"}],
               {"192.0.2.10": [22], "192.0.2.11": [22]})
-    assert set(classify(tmp_path, OUI, SCOPE, RULES)) == {"192.0.2.10", "192.0.2.11"}
+    assert set(classify(tmp_path, OUI, SCOPE, RULES, extra_only=())) == {"192.0.2.10", "192.0.2.11"}
 
 
 def test_ports_only_matches_on_the_confirmed_set(tmp_path):
@@ -387,7 +387,7 @@ def test_the_entry_shape(tmp_path):
 
 def test_a_run_with_no_live_host_classifies_nothing(tmp_path):
     write_run(tmp_path, [], {})
-    assert classify(tmp_path, {}, SCOPE, RULES) == {}
+    assert classify(tmp_path, {}, SCOPE, RULES, extra_only=()) == {}
 
 
 # --- fail closed -----------------------------------------------------------------------------------
@@ -406,7 +406,7 @@ def test_a_corrupt_built_in_entry_raises(tmp_path):
     assert rules.fragile_errors
     write_run(tmp_path, [{"ip": "192.0.2.10", "family": "unix-like"}], {"192.0.2.10": [22]})
     with pytest.raises(AutoFragileError, match="fragile"):
-        classify(tmp_path, OUI, SCOPE, rules)
+        classify(tmp_path, OUI, SCOPE, rules, extra_only=())
 
 
 @pytest.mark.parametrize("site_doc", [
@@ -422,7 +422,7 @@ def test_a_corrupt_site_entry_raises(tmp_path, site_doc):
     rules = load_layers(CONFIG_RULES, site)
     write_run(tmp_path, [{"ip": "192.0.2.10", "family": "unix-like"}], {"192.0.2.10": [22]})
     with pytest.raises(AutoFragileError):
-        classify(tmp_path, OUI, SCOPE, rules)
+        classify(tmp_path, OUI, SCOPE, rules, extra_only=())
 
 
 def test_a_ruleset_with_no_built_in_signature_raises(tmp_path):
@@ -430,7 +430,7 @@ def test_a_ruleset_with_no_built_in_signature_raises(tmp_path):
     empty.write_text("roles: []\n")
     write_run(tmp_path, [{"ip": "192.0.2.10", "family": "unix-like"}], {"192.0.2.10": [502]})
     with pytest.raises(AutoFragileError, match="built-in"):
-        classify(tmp_path, OUI, SCOPE, load(empty))
+        classify(tmp_path, OUI, SCOPE, load(empty), extra_only=())
 
 
 @pytest.mark.parametrize("table", [{}, None])
@@ -438,12 +438,12 @@ def test_no_oui_table_with_on_link_hosts_raises(tmp_path, table):
     write_run(tmp_path, [{"ip": "192.0.2.10", "mac": mac("intel"), "family": "unix-like"}],
               {"192.0.2.10": [22]})
     with pytest.raises(AutoFragileError, match="OUI"):
-        classify(tmp_path, table, SCOPE, RULES)
+        classify(tmp_path, table, SCOPE, RULES, extra_only=())
 
 
 def test_no_oui_table_with_only_off_link_hosts_is_fine(tmp_path):
     write_run(tmp_path, [{"ip": "192.0.2.10", "family": "unix-like"}], {"192.0.2.10": [502]})
-    assert classify(tmp_path, {}, SCOPE, RULES)["192.0.2.10"]["signature"] == "ot-ics-ports"
+    assert classify(tmp_path, {}, SCOPE, RULES, extra_only=())["192.0.2.10"]["signature"] == "ot-ics-ports"
 
 
 @pytest.mark.parametrize("missing", ["hosts.json", "ports.json"])
@@ -451,7 +451,7 @@ def test_a_missing_run_file_raises(tmp_path, missing):
     write_run(tmp_path, [{"ip": "192.0.2.10", "family": "unix-like"}], {"192.0.2.10": [502]})
     (tmp_path / missing).unlink()
     with pytest.raises(AutoFragileError):
-        classify(tmp_path, OUI, SCOPE, RULES)
+        classify(tmp_path, OUI, SCOPE, RULES, extra_only=())
 
 
 @pytest.mark.parametrize("name,text", [("hosts.json", "{not json"), ("ports.json", "[1, 2]"),
@@ -461,7 +461,7 @@ def test_an_unreadable_run_file_raises(tmp_path, name, text):
     write_run(tmp_path, [{"ip": "192.0.2.10", "family": "unix-like"}], {"192.0.2.10": [502]})
     (tmp_path / name).write_text(text)
     with pytest.raises(AutoFragileError):
-        classify(tmp_path, OUI, SCOPE, RULES)
+        classify(tmp_path, OUI, SCOPE, RULES, extra_only=())
 
 
 def test_a_ports_entry_for_an_address_discover_never_listed_raises(tmp_path):
@@ -471,7 +471,7 @@ def test_a_ports_entry_for_an_address_discover_never_listed_raises(tmp_path):
     table["192.0.2.99"] = table["192.0.2.10"]
     (tmp_path / "ports.json").write_text(json.dumps(table))
     with pytest.raises(AutoFragileError, match="192.0.2.99"):
-        classify(tmp_path, OUI, SCOPE, RULES)
+        classify(tmp_path, OUI, SCOPE, RULES, extra_only=())
 
 
 # --- a site layer ------------------------------------------------------------------------------------

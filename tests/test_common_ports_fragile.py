@@ -9,7 +9,7 @@ Synthetic RFC 5737 addresses; OUI test prefixes."""
 import pytest
 
 import test_autofragile as ta
-from scanengine import autofragile, common_ports
+from scanengine import autofragile, common_ports, rules
 from scanengine.autofragile import classify
 from scanengine.engagement import ProfileError, load_profiles
 from scanengine.grammar import Ctx, Refused
@@ -54,7 +54,7 @@ def test_an_extra_call_only_port_never_takes_the_mark_away(tmp_path, sig, key, p
 def test_a_top_n_port_still_counts_as_before(tmp_path, sig, key, ports):
     """22 / 3389 / 8081 are listed by the top-1000 call: the device is judged on them as today."""
     for extra in (3389, 8081):
-        before = classify(*_run(tmp_path, key, [*ports, extra]), ta.OUI, ta.SCOPE, ta.RULES)
+        before = classify(*_run(tmp_path, key, [*ports, extra]), ta.OUI, ta.SCOPE, ta.RULES, extra_only=())
         after = judged(tmp_path, key, [*ports, extra], extra_only())
         assert after == before
 
@@ -73,7 +73,7 @@ def test_signature_order_still_wins_across_the_views(tmp_path):
     """A full-view hit of an earlier signature beats a stripped-view hit of a later one."""
     got = judged(tmp_path, "hpinc", [80, 443, 9100, 9443], extra_only())          # printer-ports (9100) is earlier
     assert got[IP]["signature"] == autofragile.classify(*_run(tmp_path, "hpinc", [80, 443, 9100]), ta.OUI, ta.SCOPE,
-                                                        ta.RULES)[IP]["signature"]
+                                                        ta.RULES, extra_only=())[IP]["signature"]
 
 
 @pytest.mark.parametrize("key, ports", [("hpinc", [80, 443, 9443]), ("supermicro", [22, 443, 5900, 9440]),
@@ -101,7 +101,10 @@ def test_the_pipeline_passes_the_runs_extra_call_only_ports(tmp_path, monkeypatc
     ctx = replace(make_ctx(tmp_path, guard=FakeGuard(tmp_path), profile=STANDARD, tools=tool_infos("nmap", "naabu"),
                            ports_extra=(4840,)), config_dir=ta.CONFIG_RULES.parent)
     found, why = pipeline._classified(ctx, ta.OUI)
-    assert why is None and seen["extra_only"] == extra_only()
+    # round 2 (c): every port the extra calls send, signature ports included (tests/test_fix1_round2.py)
+    ruleset = rules.load_layers(ta.CONFIG_RULES.parent / "rules.yml", None)
+    assert why is None and seen["extra_only"] == autofragile.extra_ports(STANDARD, (4840,), ruleset, True)
+    assert set(extra_only()) <= set(seen["extra_only"])
     assert found[IP]["signature"] == "printer-maker"
 
 

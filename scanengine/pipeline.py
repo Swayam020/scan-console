@@ -317,8 +317,8 @@ def _classified(ctx: StageContext, oui_table: dict) -> tuple[dict, str | None]:
     that cannot be read then raises: the hand-off fails closed on it."""
     try:
         ruleset = rules.load_layers(Path(ctx.config_dir) / "rules.yml", ctx.site_rules)
-        # FIX 1 MUST-1: a port only the extra call lists never takes a mark away
-        only = autofragile.extra_call_only_ports(ctx.profile, ctx.ports_extra, usable(ctx, "naabu") is not None)
+        # FIX 1 MUST-1 (+ round 2 (c)): no port the extra calls send takes a mark away, signature ports included
+        only = autofragile.extra_ports(ctx.profile, ctx.ports_extra, ruleset, usable(ctx, "naabu") is not None)
         return autofragile.classify(ctx.run_dir, oui_table, ctx.scope, ruleset, extra_only=only), None
     except Exception as exc:
         why = f"classification failed: {type(exc).__name__}: {exc}"

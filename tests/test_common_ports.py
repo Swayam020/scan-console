@@ -2,7 +2,8 @@
 beyond nmap's top 1000, in five groups (SIEM/log agents and APIs, search/data clusters, container/orchestration,
 management consoles, AI/model servers). Each entry names its source. The list is general, never one network's.
 It joins the ports stage's first extra call (the live hosts the site does not list fragile) and never the site-fragile
-call, which is unchanged. The pre-run estimate bills it through the same helper.
+call, which is unchanged. The ports stage's own estimate (set when the stage starts, after discovery) bills it
+through the same helper; no figure shown before Start includes ports (NEXT 272).
 Synthetic RFC 5737 addresses only."""
 from pathlib import Path
 
@@ -141,7 +142,7 @@ def test_common_ports_open_on_other_hosts_are_listed_and_never_on_site_fragile_o
     assert result.state == "done"
 
 
-# --- the pre-run estimate bills it ---------------------------------------------------------------------------------------
+# --- the ports stage's own estimate bills it ---------------------------------------------------------------------------------------
 
 def test_the_estimate_bills_the_common_ports_on_every_live_host():
     from scanengine import estimate
