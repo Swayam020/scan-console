@@ -1,6 +1,7 @@
 """NEXT 168 R4 (PLAN §9b (c), the hard gate before R8): v2's method page carries v1's "Devices that looked like a
 hypervisor" block word for word, plus the two hypervisor limit lines from briefs/hv-report-lines.md (ui-4, pen's
-answers 30 Nov): L1, the hypervisors the scanner cannot recognise, always on a run with a ports stage, its ports
+answers 30 Nov): L1, the hypervisors the scanner cannot recognise, on a run whose ports stage ended done or partial
+(r4c, pen DECIDE-NIGHT-30N item 7), its ports
 generated from the signatures the run recorded (run.json `hypervisor_signatures`); L2, a hypervisor that hides its
 markers, only when the safe check cleared a device. Test data: 192.0.2.x only."""
 import json
@@ -142,7 +143,7 @@ def test_r4c_l1_shows_when_the_ports_stage_ran(tmp_path, state):
     assert L1 in _method(_run(tmp_path, DEVICES, stages=stages))
 
 
-@pytest.mark.parametrize("state", ["failed", "queued", "skipped", "running"])
+@pytest.mark.parametrize("state", ["failed", "queued", "skipped", "running", "stopped"])
 def test_r4c_l1_is_not_shown_when_the_ports_stage_did_not_run(tmp_path, state):
     # pen DECIDE-NIGHT-30N item 7 (review r4 NIT-2): the hypervisor hand-off runs only after ports ended done or partial
     # (pipeline.py:311); otherwise no hypervisor check ran, and a line on its limits would say it did
