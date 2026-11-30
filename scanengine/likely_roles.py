@@ -7,6 +7,7 @@ every probe). A table that will not load gives no guess at all (fails closed) an
 from __future__ import annotations
 
 import re
+import ipaddress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,6 +30,7 @@ class LikelyRule:
     why: str
     source: str
     when: dict
+    fragile_ok: tuple = ()     # NEXT 300: auto-fragile signature ids under which this maker-only rule may label a fragile device
 
 
 def _check(item) -> str | None:
@@ -51,6 +53,12 @@ def _check(item) -> str | None:
             return f"{key} must be a list of words"
     if "mac_private" in when and when["mac_private"] is not True:
         return "mac_private must be true"
+    if "fragile_ok" in item:
+        ok = item["fragile_ok"]
+        if not (isinstance(ok, list) and ok and all(isinstance(w, str) and w for w in ok)):
+            return "fragile_ok must be a list of words"
+        if not _maker_only(when):
+            return "fragile_ok only on a rule with no positive port condition"
     return None
 
 
@@ -68,14 +76,30 @@ def load(path: Path) -> tuple[list[LikelyRule], list[str]]:
     if not isinstance(items, list):
         return [], [f"{Path(path).name}: no `likely:` list; no likely roles"]
     rules, errors, seen = [], [], set()
+    known = None
     for n, item in enumerate(items, 1):
         why = _check(item) or (f"id {item['id']!r} repeats" if item["id"] in seen else None)
+        if not why and item.get("fragile_ok"):
+            if known is None:
+                known = _signature_ids(Path(path).parent / "rules.yml")
+            bad = [x for x in item["fragile_ok"] if x not in known]
+            why = f"fragile_ok names no fragile signature of rules.yml: {bad[0]!r}" if bad else None
         if why:
             errors.append(f"{Path(path).name} entry {n}: {why}")
             continue
         seen.add(item["id"])
-        rules.append(LikelyRule(item["id"], item["label"].strip(), item["why"].strip(), item["source"].strip(), dict(item["when"])))
+        rules.append(LikelyRule(item["id"], item["label"].strip(), item["why"].strip(), item["source"].strip(), dict(item["when"]),
+                                tuple(item.get("fragile_ok") or ())))
     return rules, errors
+
+
+def _signature_ids(rules_yml: Path) -> frozenset:
+    """NEXT 300 r3 (pen DECIDE-NIGHT-30N item 5, review 6c31d070 N2): the fragile signature ids of the product rules.yml beside the
+    table, which `fragile_ok` may name; an id outside them refuses the entry (never a silent no-op). Unreadable: none (fails closed)."""
+    try:
+        return frozenset(s.id for s in rules_mod.load(rules_yml).fragile)
+    except Exception:
+        return frozenset()
 
 
 def _bare(mac: str) -> str | None:
@@ -125,13 +149,59 @@ def _maker_only(when: dict) -> bool:
     return not PORT_HINTS & set(when)
 
 
-def _likely_hit(device: dict, rules: list[LikelyRule], judged: bool) -> LikelyRule | None:
-    """The table's first match. A maker-only rule skips a fragile device, and every device while the fragile judgement is not
-    in place (NEXT 275 ruling B: a maker guess never sits on a device the scanner has not judged)."""
+def _lift_ok(device: dict, ok: tuple, auto_fragile, site_fragile) -> bool:
+    """NEXT 300: whether a maker-only rule with `fragile_ok` may label this fragile device. Only when EVERY one of its addresses
+    (1) is on no network of the site's own fragile list (review 6c31d070 B1: autofragile.classify judges site-listed addresses too,
+    so an auto entry alone does not mean the scanner's reason is the only one; the site's list wins, as report.fragile_reason) and
+    (2) has an auto_fragile entry whose `signatures` (or an older entry's lone `signature`) meet `ok` (per address, review N1).
+    `site_fragile` None (the site's list could not be read) or anything missing or odd: False (S4 holds)."""
+    ips = device.get("ips")
+    if site_fragile is None or not isinstance(auto_fragile, dict) or not isinstance(ips, list) or not ips:
+        return False
+    try:
+        nets = tuple(site_fragile)
+    except TypeError:
+        return False
+    for ip in ips:
+        try:
+            addr = ipaddress.IPv4Address(ip)          # stdlib (red13: no scope code here); odd or not a string: S4
+        except (ipaddress.AddressValueError, TypeError, ValueError):
+            return False
+        try:
+            if any(addr in n for n in nets):
+                return False
+        except TypeError:
+            return False
+        e = auto_fragile.get(ip)
+        if not isinstance(e, dict):
+            return False
+        sigs = e.get("signatures")
+        if sigs is None and isinstance(e.get("signature"), str):
+            sigs = [e["signature"]]
+        if not isinstance(sigs, list) or not all(isinstance(x, str) for x in sigs) or not set(sigs) & set(ok):
+            return False
+    return True
+
+
+def _likely_hit(device: dict, rules: list[LikelyRule], judged: bool, auto_fragile=None, site_fragile=None) -> LikelyRule | None:
+    """The table's first match. A maker-only rule skips every device while the fragile judgement is not in place (NEXT 275
+    ruling B: a maker guess never sits on a device the scanner has not judged), and a fragile device (S4) unless the rule's
+    `fragile_ok` meets the scanner's own auto-fragile signatures of every address and no address is on the site's own fragile
+    list (NEXT 300, _lift_ok: the label agrees with the judgement)."""
     fragile = device.get("fragile") is True
     ports = {p.get("port") for p in device.get("ports") or [] if isinstance(p, dict) and type(p.get("port")) is int}
-    return next((r for r in rules if not ((fragile or not judged) and _maker_only(r.when)) and _ports_may(r.when, ports)
-                 and matches(device, r.when)), None)
+
+    def allowed(r: LikelyRule) -> bool:
+        if not _maker_only(r.when):
+            return True
+        if not judged:
+            return False
+        if not fragile:
+            return True
+        if not r.fragile_ok:
+            return False
+        return _lift_ok(device, r.fragile_ok, auto_fragile, site_fragile)
+    return next((r for r in rules if allowed(r) and _ports_may(r.when, ports) and matches(device, r.when)), None)
 
 
 def _ports_may(when: dict, ports: set) -> bool:
@@ -144,15 +214,17 @@ def _ports_may(when: dict, ports: set) -> bool:
     return not ("ports_none" in when and ports & set(when["ports_none"]))
 
 
-def assign(devices: list[dict], rules: list[LikelyRule], *, judged: bool) -> None:
+def assign(devices: list[dict], rules: list[LikelyRule], *, judged: bool, auto_fragile=None, site_fragile=None) -> None:
     """`role_likely` on each device whose role is unknown (first matching rule), and on no other device. `judged` (required,
     no default: NEXT 275 review I4) is `fragile_judged(run.json)`: without the fragile judgement no maker-only rule labels
-    anyone (a Stop in ports, a hand-off that raised, an import, a run from before Z0.2); port rules still label."""
+    anyone (a Stop in ports, a hand-off that raised, an import, a run from before Z0.2); port rules still label. `auto_fragile` is
+    run.json's map and `site_fragile` the site's own fragile networks (Scope.fragile; NEXT 300: a rule's fragile_ok is checked
+    against both; either None or odd: S4 as before)."""
     for d in devices:
         d.pop("role_likely", None)
         if (d.get("role") or "unknown") != "unknown":
             continue
-        hit = _likely_hit(d, rules, judged)
+        hit = _likely_hit(d, rules, judged, auto_fragile, site_fragile)
         if hit is not None:
             d["role_likely"] = {"rule": hit.id, "label": hit.label, "why": hit.why, "source": hit.source}
 
@@ -261,21 +333,25 @@ def _role_hit(device: dict, role_rules) -> object | None:
     return hit
 
 
-def _hint_at(device: dict, done: frozenset, stage: str, *, rules: list[LikelyRule], role_rules, smb_in_run: bool) -> dict | None:
+def _hint_at(device: dict, done: frozenset, stage: str, *, rules: list[LikelyRule], role_rules, smb_in_run: bool,
+             auto_fragile=None, site_fragile=None) -> dict | None:
     """The hint for one device with `done` the stages done so far (judged, ports among them)."""
-    return _hint_of(strip(device, done), done, stage, rules=rules, role_rules=role_rules, smb_in_run=smb_in_run)
+    return _hint_of(strip(device, done), done, stage, rules=rules, role_rules=role_rules, smb_in_run=smb_in_run,
+                    auto_fragile=auto_fragile, site_fragile=site_fragile)
 
 
-def _hint_of(d: dict, done: frozenset, stage: str, *, rules: list[LikelyRule], role_rules, smb_in_run: bool) -> dict | None:
+def _hint_of(d: dict, done: frozenset, stage: str, *, rules: list[LikelyRule], role_rules, smb_in_run: bool,
+             auto_fragile=None, site_fragile=None) -> dict | None:
     """_hint_at over `d`, the device already stripped to `done`."""
-    return _hint_with(d, done, stage, _UNSET, _UNSET, rules=rules, role_rules=role_rules, smb_in_run=smb_in_run)[0]
+    return _hint_with(d, done, stage, _UNSET, _UNSET, rules=rules, role_rules=role_rules, smb_in_run=smb_in_run,
+                      auto_fragile=auto_fragile, site_fragile=site_fragile)[0]
 
 
 _UNSET = object()
 
 
 def _hint_with(d: dict, done: frozenset, stage: str, role, hit, *, rules: list[LikelyRule], role_rules,
-               smb_in_run: bool) -> tuple:
+               smb_in_run: bool, auto_fragile=None, site_fragile=None) -> tuple:
     """(hint, role hit, likely hit): `role` and `hit` are the rule hits already found on this same view `d` (_UNSET: not yet).
     Both depend on the view alone, so timeline reuses them while a device's view is unchanged; `done` only gates them."""
     if "versions" in done and role_rules is not None:
@@ -289,13 +365,13 @@ def _hint_with(d: dict, done: frozenset, stage: str, role, hit, *, rules: list[L
                                 "or changes it",
                          "source": f"rules.yml roles: {role.role}", "stage": stage}, role, hit)
     if hit is _UNSET:
-        hit = _likely_hit(d, rules, True)
+        hit = _likely_hit(d, rules, True, auto_fragile, site_fragile)       # judged: the callers return before this otherwise
     return (None if hit is None else {"rule": hit.id, "label": hit.label, "why": hit.why, "source": hit.source,
                                       "stage": "ports"}, role, hit)
 
 
 def provisional(devices: list[dict], *, done, fragile_judged: bool, rules: list[LikelyRule], role_rules,
-                smb_in_run: bool = True) -> dict:
+                smb_in_run: bool = True, auto_fragile=None, site_fragile=None) -> dict:
     """{device id: hint or None} for the stages in `done`: nothing at all before ports is done or while the fragile
     judgement is not in place (ruling B). `role_rules` None (a ruleset that will not load) gives no T3; `rules` [] no T2."""
     done = frozenset(done)
@@ -304,12 +380,13 @@ def provisional(devices: list[dict], *, done, fragile_judged: bool, rules: list[
     for d in devices:
         did = d.get("id")
         out[did] = None if not fragile_judged or "ports" not in done else _hint_at(
-            d, done, stage, rules=rules, role_rules=role_rules, smb_in_run=smb_in_run)
+            d, done, stage, rules=rules, role_rules=role_rules, smb_in_run=smb_in_run, auto_fragile=auto_fragile,
+            site_fragile=site_fragile)
     return out
 
 
 def timeline(devices: list[dict], *, ready, fragile_judged: bool, rules: list[LikelyRule], role_rules,
-             smb_in_run: bool = True) -> dict:
+             smb_in_run: bool = True, auto_fragile=None, site_fragile=None) -> dict:
     """{device id: [(stage, hint), ...]}: the hint after each tier stage of `ready` (the done stages in run order, each with an
     end that parses), keeping only changes of rule or label; `stage` is the step whose end stamps it. A step that gives none, or raises, keeps the hint before it (no
     withdrawal); a device with no hint is absent. At most one hint per done stage from ports on (review f32d5b9a NEW-1)."""
@@ -330,7 +407,7 @@ def timeline(devices: list[dict], *, ready, fragile_judged: bool, rules: list[Li
                 else:
                     seen, role, hit = view, _UNSET, _UNSET      # a new view: its rule hits are found afresh
                 h, role, hit = _hint_with(view, frozenset(done), st, role, hit, rules=rules, role_rules=role_rules,
-                                          smb_in_run=smb_in_run)
+                                          smb_in_run=smb_in_run, auto_fragile=auto_fragile, site_fragile=site_fragile)
             except Exception:        # odd data in one device: no new hint at this stage, never a feed failure
                 h, seen = None, None
             if h is not None and (last is None or (h["rule"], h["label"]) != (last["rule"], last["label"])):

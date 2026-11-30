@@ -758,7 +758,12 @@ def _role_hint_events(memo: FileMemo, run_dir: Path, status: dict, stages: dict,
         return []                                  # ruling B: no hint without the judgement, a held one included (NIT-2)
     own = Path(sites_path) / site / "rules.yml"
     stats = tuple(_stat_key(p) for p in (LIKELY_TABLE, Path(PRODUCT_RULES), own))
-    key = (tuple((n, stages[n]["finished"]) for n in ready), judged, "smb" in stages, stats)
+    auto = status.get("auto_fragile")              # NEXT 300: fragile_ok reads it; in the key, so a changed map recomputes
+    # NEXT 300 review 6c31d070 B1: the site's own fragile list blocks the lift (it wins, as report.fragile_reason); its files'
+    # stats are in the key, and a list that cannot be read is None (S4 holds)
+    scope_stats = tuple(_stat_key(Path(sites_path) / site / n) for n in SCOPE_FILES)
+    key = (tuple((n, stages[n]["finished"]) for n in ready), judged, "smb" in stages, stats,
+           json.dumps(auto, sort_keys=True, default=str), scope_stats)
 
     def load():
         try:
@@ -781,10 +786,16 @@ def _role_hint_events(memo: FileMemo, run_dir: Path, status: dict, stages: dict,
         except Exception:
             return d
 
+    def site_fragile():
+        try:
+            return load_site(site, Path(sites_path)).scope().fragile
+        except Exception:
+            return None
+
     def compute():
         table, role_rules = memo.role_tables((own, stats), load)
         steps = likely_roles.timeline(devices, ready=ready, fragile_judged=judged, rules=table, role_rules=role_rules,
-                                      smb_in_run="smb" in stages)
+                                      smb_in_run="smb" in stages, auto_fragile=auto, site_fragile=site_fragile())
         return [{"t": at(stage), "type": "update", "id": d["id"], "what": "role_hint", "port": None,
                  "patch": {"role_likely": hint}} for d in devices for stage, hint in steps.get(d["id"], [])]
 
