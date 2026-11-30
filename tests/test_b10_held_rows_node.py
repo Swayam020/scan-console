@@ -95,7 +95,7 @@ def test_held_rows_every_caller_passes_the_held_why():
     fr = read("frame.js")
     assert fr.count("model.notCheckedWord(v, feed.state, heldWords(PAGE_CTX)?.why)") == 2
     # review 76627d30 NIT 3: no two-argument call left anywhere in the UI (any argument names, any file)
-    bare = [(p.relative_to(UI).as_posix(), m.group(0)) for p in UI.rglob("*.js") for m in re.finditer(r"notCheckedWord\(\s*[^,()]+,\s*[^,()]+\)", p.read_text())]
+    bare = [(p.relative_to(UI).as_posix(), m.group(0)) for p in UI.rglob("*.js") for m in re.finditer(r"notCheckedWord\(\s*(?:[^,()]|\([^()]*\))+,\s*(?:[^,()]|\([^()]*\))+\)", p.read_text())]
     assert not bare, bare
     assert "enterWord: 'Press Enter to open.', heldWhy," in read("dash/atlas/main.js")
     assert "const hw = opt.heldWhy?.() || '';" in read("dash/atlas/scene.js")
@@ -105,11 +105,16 @@ def test_held_rows_every_caller_passes_the_held_why():
 def test_a_stop_change_redraws_the_open_drawer_and_the_fallback_table():
     fr = read("frame.js")
     i = fr.index("function stopSignal() {"); body = fr[i:fr.index("\n}\n", i)]
-    assert "refreshDevice(); tableDraw?.();" in body
+    # review d1700b13 MUST-1 / SHOULD-1: only when the held words change (stopSignal runs on every Stop poll)
+    assert "const hk = JSON.stringify(heldWords(PAGE_CTX) || null);\n  if (hk !== heldDrawn) { heldDrawn = hk; refreshDevice(); tableDraw?.(); }" in body
+    assert body.count("refreshDevice()") == 1 and body.count("tableDraw?.()") == 1
     assert "function refreshDevice() {\n  if (!selected || !$('#drawer')?.classList.contains('on')) return;\n  drawerKeep = true; try { openDevice(selected); } finally { drawerKeep = false; }\n}" in fr
     od = fr[fr.index("function openDrawer(html) {"):fr.index("\n}\n", fr.index("function openDrawer(html) {"))]
     keep = od[od.index("if (drawerKeep) {"):od.index("lastFocus = document.activeElement;")]
     assert "lastFocus" not in keep and "classList.add('on')" not in keep            # a redraw never steals lastFocus or slides again
     assert "if (d.dataset.h === html) return;" in keep and "nb.scrollTop = top;" in keep
     assert "if (had && !d.contains(document.activeElement)) $('.close', d)?.focus({ preventScroll: true });" in keep
+    # review d1700b13 SHOULD-2: "show all" wired once, delegated; openDevice adds no listener
+    od2 = fr[fr.index("function openDevice(id) {"):fr.index("\n}\n", fr.index("function openDevice(id) {"))]
+    assert "addEventListener" not in od2 and "const b = e.target.closest('#show-all'); if (!b) return;" in fr
     assert "function openDevice(id) {" in fr and "  selected = null; viz?.highlight?.(null);\n  openDrawer(`" in fr   # a CVE drawer: selected null, never redrawn as a device
