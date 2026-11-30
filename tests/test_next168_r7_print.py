@@ -70,3 +70,18 @@ def test_the_printed_report_and_annex_embed_cid_truetype_only(tmp_path):
         out = subprocess.run([pdffonts, str(p)], capture_output=True, text=True, timeout=60, check=True).stdout
         rows = out.splitlines()[2:]
         assert rows and all("CID TrueType" in r for r in rows) and "Type 3" not in out, (p.name, out)
+
+
+def test_the_running_footer_never_runs_into_the_page_number(tmp_path):
+    """R7 look check (briefs/next168/r7): with a marking, a run id and the site's own footer, the left footer ran under
+    "Page N of M" ("... Lab Org · SOCPage 2 of 9"). The two margin boxes now split the width, and the left one wraps."""
+    import re
+    chrome = _tool("Chrome", report.find_chrome)
+    pdftotext = _tool("pdftotext", lambda: shutil.which("pdftotext"))
+    make_site(tmp_path)
+    run_dir = plant(tmp_path)
+    _, pdf = report.generate(run_dir, load_site(SITE, root=tmp_path), NOW, chrome=chrome)
+    text = subprocess.run([pdftotext, "-layout", str(pdf), "-"], capture_output=True, text=True, timeout=60,
+                          check=True).stdout
+    assert re.search(r"Page 2 of \d+", text), text[-400:]
+    assert not re.search(r"\S ?Page \d+ of \d+", text.replace("  ", "\n")), re.findall(r".{30}Page \d+ of \d+", text)[:3]
