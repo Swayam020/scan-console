@@ -52,7 +52,10 @@ COMMON_PORTS: tuple[CommonPort, ...] = (
     CommonPort(1514, "siem", "Wazuh agent events", "Wazuh docs, architecture: required ports (1514/tcp agent connection)", 0.0),
     CommonPort(1515, "siem", "Wazuh agent enrollment", "Wazuh docs, architecture: required ports (1515/tcp enrollment)", 0.000038),
     CommonPort(55000, "siem", "Wazuh server API", "Wazuh docs, architecture: required ports (55000/tcp server RESTful API)", 0.000076),
-    CommonPort(5044, "siem", "Logstash Beats input", "Elastic docs, Logstash beats input plugin: default port 5044", 0.0),
+    # 5044 (Logstash Beats input) is left out: it is also the LXI lab-instrument event port, which no signature protects,
+    # and on an unknown network the safer side wins (FIX 1 review NIT-5)
+    CommonPort(8220, "siem", "Elastic Fleet Server", "Elastic docs, Deploy on-premises Fleet Server: default port "
+               "assignments (Elastic Agent -> Fleet Server 8220)", 0.0),
     CommonPort(9997, "siem", "Splunk forwarder receiving port", "Splunk docs, Forwarding Data: configure a receiver (9997 by convention)", 0.0),
     CommonPort(6514, "siem", "syslog over TLS", "IETF RFC 5425 (TLS transport mapping for syslog): port 6514", 0.0),
     CommonPort(24224, "siem", "Fluentd / Fluent Bit forward input", "Fluentd docs, in_forward plugin: default port 24224", 0.0),

@@ -14,7 +14,10 @@ files (naabu-extra.json / ports-extra.xml) and the same merge. A site's `ports: 
 profile can never write the same files twice. A profile with `common_ports: true` (FIX 1, `standard`)
 adds scanengine.common_ports' 38 documented service defaults that the top 1000 misses (SIEM agents,
 data clusters, containers, consoles, AI servers) to that same call, after its own and the site's
-ports; they never join the site-fragile call below. Since DQ1 (below) it covers the live addresses the
+ports; they never join the site-fragile call below. Under `today` the one-call confirmation (below) sends each
+non-site-fragile host the union of every such host's open ports, common ones included: port listing
+only, at most the list's ports more (FIX 1 review MINOR-3, accepted). A port only the extra call lists
+never takes an auto-fragile mark away: classify judges each device without them too (MUST-1). Since DQ1 (below) it covers the live addresses the
 site does not list fragile, and the site-fragile ones get a call of their own with the same two
 lists and no signature-only port. An extra call that fails keeps everything the top-N call found
 — the counts say `extra_ports: failed: <tool> exited N` — but since Z3 it is no longer harmless

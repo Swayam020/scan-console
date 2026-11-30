@@ -70,7 +70,7 @@ def test_the_list_is_general_and_carries_no_port_seen_only_on_one_network():
         assert "office" not in e.source.lower() and "120518" not in e.source
 
 
-@pytest.mark.parametrize("port, group", [(1514, "siem"), (1515, "siem"), (55000, "siem"), (5044, "siem"), (9997, "siem"),
+@pytest.mark.parametrize("port, group", [(1514, "siem"), (1515, "siem"), (55000, "siem"), (8220, "siem"), (9997, "siem"),
                                          (9300, "data"), (27017, "data"), (6379, "data"), (9092, "data"),
                                          (2375, "containers"), (6443, "containers"), (10250, "containers"),
                                          (8834, "management"), (9443, "management"), (8501, "ai"), (19530, "ai")])
