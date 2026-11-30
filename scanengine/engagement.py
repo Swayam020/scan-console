@@ -496,25 +496,43 @@ def load_profiles(path) -> dict:
     return out
 
 
-_COMMON_KEY = re.compile(r"^.*\bcommon_ports\b.*$", re.MULTILINE)
-_COMMON_LINE = re.compile(r"\A[ \t]+common_ports:[ \t]*(true|false)[ \t]*(#.*)?\r?\Z")
+_COMMON_LINE = re.compile(r"\A([ \t]+)common_ports:[ \t]*(true|false)[ \t]*(#.*)?\r?\Z")
+_COMMENT = re.compile(r"(?:\A|[ \t])#")          # YAML: a comment starts at a '#' that begins the line or follows a blank
+_DOC_MARK = re.compile(r"\A(---|\.\.\.)[ \t]*(#.*)?\r?\Z")
 
 
 def _literal_common_ports(path, text: str, profiles: dict) -> None:
-    """FIX 1 review NIT-6 (as site.yml's hypervisor_read): `common_ports` turns probes on, so only
-    the literal word counts. YAML 1.1 reads yes/on/TRUE as true, and a flow mapping or a quoted
-    key would hide the line, so every line that names the key (comments aside) must be exactly
-    `  common_ports: true|false`, one per profile that has it, and its words must be the values."""
-    lines = [ln for ln in _COMMON_KEY.findall(text) if not ln.lstrip().startswith("#")]
-    words = []
-    for ln in lines:
-        m = _COMMON_LINE.match(ln)
-        if m is None:
-            raise ProfileError(f"{path}: common_ports must be the word true or false, on its own line, got {ln.strip()!r}")
-        words.append(m.group(1) == "true")
-    values = [e["common_ports"] for e in profiles.values() if isinstance(e, dict) and "common_ports" in e]
-    if sorted(words) != sorted(values):
-        raise ProfileError(f"{path}: common_ports must be the word true or false, once per profile, on its own line")
+    """FIX 1 review NIT-6 + NEXT 276 (as site.yml's hypervisor_read): `common_ports` turns probes on, so the value loaded
+    must be what the file's own lines say, profile by profile. YAML 1.1 reads yes/on/TRUE as true, a quoted or escaped
+    key ("common\\x5fports") hides the name from a line search, and a nested or block-scalar line can carry the name
+    without being the key. So: the file's top-level lines are its profiles, in the loaded order; a profile that loads a
+    `common_ports` has exactly one line `common_ports: true|false` at its own key indent, whose word is the value
+    loaded; and no other line names common_ports outside a comment. A comment that mentions it is never read."""
+    def fail(why):
+        raise ProfileError(f"{path}: common_ports must be the word true or false, once in its own profile, on its own "
+                           f"line ({why})")
+    blocks: list[list[str]] = []
+    for ln in text.splitlines():
+        if not ln.strip() or ln.lstrip().startswith("#") or _DOC_MARK.match(ln):
+            continue
+        if not ln[0].isspace():
+            blocks.append([ln])
+        elif blocks:
+            blocks[-1].append(ln)
+    if len(blocks) != len(profiles):
+        fail(f"{len(blocks)} top-level lines for {len(profiles)} profiles")
+    for (name, entry), block in zip(profiles.items(), blocks):
+        body = block[1:]
+        indent = next((ln[:len(ln) - len(ln.lstrip())] for ln in body), None)
+        hits = [ln for ln in [block[0], *body] if "common_ports" in _COMMENT.split(ln, 1)[0]]
+        lines = [m for ln in hits if (m := _COMMON_LINE.match(ln)) and m.group(1) == indent]
+        if len(lines) != len(hits):
+            fail(f"profile {name}: a line names it at another depth or in another form")
+        loaded = isinstance(entry, dict) and "common_ports" in entry
+        if not loaded and not lines:
+            continue
+        if not loaded or len(lines) != 1 or (lines[0].group(2) == "true") is not entry["common_ports"]:
+            fail(f"profile {name}: what loaded is not its one line")
 
 
 def stage_problems(profiles: dict, profile: str, stages) -> list[str]:
