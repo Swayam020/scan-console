@@ -90,7 +90,7 @@ def test_home_counts_name_the_unscored():
 def test_the_internet_card_tags_known_exploited_no_score_too():
     """review fb77eb8d SHOULD-1: the Map page's internet card (inetcard.js) shows the device's level beside the KEV tag as well."""
     card = (UI / "pages" / "inetcard.js").read_text()
-    assert "const kev = st !== 'fragile' && M.hasKev(v) ? kevTag(M.kevWord(v.vulns, mk.level)) : '';" in card
+    assert "const kev = M.hasKev(v) ? kevTag(M.kevWord(v.vulns, mk.level)) : '';" in card   # NEXT 259: fragile too
     assert "kevTag() : ''" not in card
 
 

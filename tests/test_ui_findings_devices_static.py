@@ -59,7 +59,7 @@ def test_devices_head_figures_come_from_totals_and_the_status_counts():
 def test_devices_flags_are_known_exploited_and_left_alone_only():
     dev = _code(DEVICES.read_text())
     flags = _between(dev, "  flags(v, st, {", "  rows(list, {")
-    assert "model.hasKev(v) ? ui.kevTag(model.kevWord(v.vulns, model.deviceMark(v).level)) : ''" in flags   # NEXT 248 r2 NIT-3
+    assert "model.hasKev(v) ? ui.kevTag(model.kevWord(v.vulns, mk.level)) : ''" in flags   # NEXT 248 r2 NIT-3
     assert "st === 'fragile' ? '<span class=\"dv-flag frag\">Left alone</span>' : ''" in flags
     assert "<th class=\"hide-sm\">Flags</th>" in dev and 'colspan="6"' in dev
 

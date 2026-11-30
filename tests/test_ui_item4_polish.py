@@ -73,9 +73,9 @@ def test_devices_table_fits_a_phone():
     js = (UI / "pages" / "devices.js").read_text()
     css = (UI / "pages" / "devices.css").read_text()
     assert '<th class="dv-addr">Address</th>' in js and '<td class="mono steel dv-addr">${esc(v.ip)}</td>' in js
-    assert "${view.small(v, { model, ui })}</td>" in js
+    assert "${view.small(v, { model, ui }, mk)}</td>" in js
     assert "const ip = ui.nameOf(v) !== v.ip ? `<span class=\"mono steel dv-sm-ip\">${ui.esc(v.ip)}</span>` : ''" in js
-    assert "kev = model.hasKev(v) ? ui.kevTag(model.kevWord(v.vulns, model.deviceMark(v).level)) : ''" in js   # NEXT 248 r3: its qualifier too
+    assert "kev = model.hasKev(v) ? ui.kevTag(model.kevWord(v.vulns, mk.level)) : ''" in js   # NEXT 248 r3: its qualifier too
     base = css[:css.index("@media (max-width: 860px) {")]
     assert ".pg-devices .dv-sm { display: none;" in base and ".pg-devices .dv-sm-ip { display: none; }" in base
     tab = css[css.index("@media (max-width: 860px) {"):]
