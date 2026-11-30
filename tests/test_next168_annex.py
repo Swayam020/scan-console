@@ -59,6 +59,9 @@ def test_the_client_words_guard_holds_for_the_annex(tmp_path, site):
     """A copy of tests/test_static_ui.py's I-A guard (plan S6): the annex never says the scan stopped or ended before."""
     page = render_annex(build_context(plant(tmp_path), site, NOW))
     for src in (ANNEX, page):
+        # R0 carry: NEXT 230's Appendix B line, moved verbatim, is true where it prints (the version step's state is not done);
+        # allowed by its exact words, as test_static_ui allows model.js VERSIONS_UNFINISHED_WHY ("the version check did not finish")
+        src = src.replace("Service versions were not checked in this run: the version step did not finish (see the methodology).", "")
         assert not re.search(r"stopped before|ended before|did not finish", src, re.I)
 
 
@@ -249,7 +252,9 @@ def test_a_run_with_cves_fills_the_cve_detail_and_its_groups_and_the_index_count
     assert idx["CVE"]["count"] == len(v["hosts"]["rows"]) + v["hosts"]["more"] and idx["CVE"]["unit"] == "host"
     assert idx["I"]["count"] == len(v["appendix_ruled"]["rows"]) + v["appendix_ruled"]["more"] == 1
     assert "CVE-2026-2006" in _section(page, "I")
-    assert idx["H"]["count"] == len(v["appendix_unverified"]["rows"]) + v["appendix_unverified"]["more"] == 1
+    # R0 carry (VULN-ACCURACY-29N on the base): H lists every possible row apart, one per device, product and reason, so the
+    # fixture's Apache banner gives two rows (distro-patched unverified + version banner only)
+    assert idx["H"]["count"] == len(v["appendix_unverified"]["rows"]) + v["appendix_unverified"]["more"] == 2
     assert "CVE-2026-2003" in _section(page, "H")         # the two possible CVEs, one device and product row
     assert idx["G"]["count"] == 0 and idx["G"]["word"] is None and 'id="annex-g"' not in page   # no row: 0, no section
 

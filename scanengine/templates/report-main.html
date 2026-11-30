@@ -368,7 +368,7 @@ time it took; a stage that took more than twice its estimate is flagged.</p>
 {% if method.pre_run_gaps is none %}
 <p>This run recorded no pre-run host check, so this report cannot say what the host lacked.</p>
 {% elif method.pre_run_gaps %}
-<p>This host was checked before the run and was found to lack: {{ method.pre_run_gaps | join("; ") }}. scan doctor --site {{ meta.site or "SITE" }} prints the fix for each of them.</p>
+<p>Before the run, a check of the scanning computer reported: {{ method.pre_run_gaps | join("; ") }}. scan doctor --site {{ meta.site or "SITE" }} prints the fix for each of them.</p>
 {% else %}
 <p>This host passed its pre-run check with no gaps.</p>
 {% endif %}

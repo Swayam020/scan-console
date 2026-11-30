@@ -1169,7 +1169,7 @@ def render_main(ctx: dict, theme: Theme | None = None) -> str:
 ANNEX_SECTIONS = (("A", "Inventory"), ("B", "Service versions"), ("C", "Web results"), ("D", "SMB fingerprint"),
                   ("E", "TLS and SSH weaknesses"), ("F", "SIEM agents not reporting"),
                   ("CVE", "Known vulnerabilities (CVEs)"), ("G", "Ubuntu CVEs with no fix released"),
-                  ("H", "CVE matches the distro has most likely patched (distro-patched, unverified)"),
+                  ("H", "Possible CVE matches, listed apart and not counted (with the reason)"),
                   ("I", "CVEs the distro's own security data rules out"))
 
 

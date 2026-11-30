@@ -117,7 +117,9 @@ def _widen(run_dir):
             "devices": [{"id": "192.0.2.10", "name": "DC01"}, {"id": "192.0.2.21", "name": "y"}]}]
     (run_dir / "findings.json").write_text(json.dumps(fdata))
     vdata = json.loads((run_dir / "vulns.json").read_text())
-    base = {"source": "nvd", "confidence": "banner", "kev": False, "epss": 0.01, "status": "vulnerable", "nuclei_hint": False,
+    # R0 carry (VULN-ACCURACY-29N on the base): a banner row is "possible" and never reaches a plan, so the not-confirmed rows
+    # here are the one "likely" kind the lookup writes today, a VMSA product-build match
+    base = {"source": "vmsa", "confidence": "product-build", "kev": False, "epss": 0.01, "status": "vulnerable", "nuclei_hint": False,
             "cvss_version": "3.1"}
     vdata["vulns"] += [{**base, "device": "192.0.2.1", "port": 443, "cve": "CVE-2026-3001", "cvss": None},
                        {**base, "device": "192.0.2.21", "port": 8081, "cve": "CVE-2026-3002", "cvss": 7.5, "kev": True},
