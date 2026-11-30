@@ -154,6 +154,7 @@ NOTE = "version not exact (9.x): not matched"
 TCP_ROW = {"vulns": [{"device": DEV, "port": 53, "cve": "CVE-2099-0001", "source": "nvd"}], "possible": []}
 VMSA_ROW = {"vulns": [], "possible": [{"device": DEV, "port": 53, "cve": "CVE-2099-0002", "source": "vmsa"}]}
 NO_ROWS = {"vulns": [], "possible": []}
+TCP = {**UDP, "proto": "tcp"}
 
 
 def _node(script, *args, tmp_path):
@@ -187,12 +188,13 @@ def test_red9_feed_js_carries_the_flag_into_the_state_and_on_load(tmp_path, lan)
 @pytest.mark.parametrize("shape", ["analyst", "lan"])
 def test_red10_one_rule_on_both_views(tmp_path, shape):
     """The flag set: a udp port's note shows although a tcp row shares its number (on LAN too, now), and not beside a vmsa row
-    on that port. No flag, or anything but true: no note, whatever the rows."""
+    on that port when the port is tcp (NEXT 291 N4: the engine's without_vmsa_ports drops tcp only, so a udp port keeps its note).
+    No flag, or anything but true: no note, whatever the rows."""
     on = _state(shape, True)
-    cases = [[UDP, on, NO_ROWS], [UDP, on, TCP_ROW], [UDP, on, VMSA_ROW],
+    cases = [[UDP, on, NO_ROWS], [UDP, on, TCP_ROW], [UDP, on, VMSA_ROW], [TCP, on, VMSA_ROW], [{**TCP, "proto": None}, on, VMSA_ROW],
              [UDP, _state(shape), NO_ROWS], [UDP, _state(shape, False), NO_ROWS], [UDP, _state(shape, "yes"), NO_ROWS],
              [UDP, _state(shape, 1), NO_ROWS], [UDP, {"shape": shape, "coverage": {"vulns": {"word": "checked"}}}, None]]
-    assert _node(NOTE_JS, json.dumps(cases), tmp_path=tmp_path) == [NOTE, NOTE, "", "", "", "", "", ""]
+    assert _node(NOTE_JS, json.dumps(cases), tmp_path=tmp_path) == [NOTE, NOTE, NOTE, "", "", "", "", "", "", ""]
 
 
 @needs_node
@@ -208,4 +210,4 @@ def test_red12_static_one_rule_no_shape_branch_no_row_on_port():
     body = src[src.index("export const portVersionNote"):]
     body = body[:body.index(";\n")]
     assert "shape" not in body
-    assert re.search(r"notExactRecorded\(state\)\s*&&\s*!vmsaOnPort\(v, p\?\.port\)", body), body
+    assert re.search(r"notExactRecorded\(state\)\s*&&\s*!vmsaOnPort\(v, p\)", body), body

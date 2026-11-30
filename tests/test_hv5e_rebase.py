@@ -182,7 +182,7 @@ def _vulns(tmp_path, monkeypatch, devices):
 def test_a_port_with_vmsa_rows_has_no_not_exact_row_and_another_port_keeps_its_own(tmp_path, monkeypatch):
     run, res, data = _vulns(tmp_path, monkeypatch, [_esxi(99000200)])
     assert any(r["source"] == "vmsa" and r["port"] == 443 for r in data["vulns"]), data["vulns"]
-    assert data["version_not_exact"] == [{"device": ESXI, "port": 902, "version": "1.10 or earlier"}]
+    assert data["version_not_exact"] == [{"device": ESXI, "port": 902, "proto": "tcp", "version": "1.10 or earlier"}]   # 274b keys rows on proto
     assert res.counts["versions_not_exact"] == 1
 
 
@@ -211,16 +211,18 @@ DRAWER = r"""
 const [, , root] = process.argv;
 globalThis.document = { querySelector: () => null };
 const M = await import(root + '/model.js');
-const ran = { coverage: { vulns: { word: 'checked' } } };
+const ran = { coverage: { vulns: { word: 'checked' } }, not_exact_recorded: true };   // NEXT 278: the server's flag
 const p = { port: 443, product: 'VMware ESXi SOAP API', version: '6.X - 8.X', cpes: [] };
 console.log(JSON.stringify([M.portVersionNote(p, ran, { vulns: [{ port: 443, cve: 'CVE-2099-0061', source: 'vmsa' }], possible: [] }),
-                            M.portVersionNote(p, ran, { vulns: [], possible: [] })]));
+                            M.portVersionNote(p, ran, { vulns: [], possible: [] }),
+                            M.portVersionNote({ ...p, proto: 'udp' }, ran, { vulns: [{ port: 443, cve: 'CVE-2099-0061', source: 'vmsa' }], possible: [] })]));
 """
 
 
 @needs_node
 def test_the_drawer_shows_no_note_beside_the_vmsa_rows(tmp_path):
-    """A pin on this base (FIX 2's drawer hides the note when a row is on the port, every shape)."""
+    """S1: a vmsa row on the port hides the note on tcp only, as the engine's without_vmsa_ports (NEXT 291 N4: a udp port of the
+    same number keeps its note, as Appendix B does)."""
     if NODE is None:
         pytest.fail(f"a node was found but does not run:\n{NODE_BROKEN}")
     (tmp_path / "h.mjs").write_text(DRAWER)
@@ -228,7 +230,8 @@ def test_the_drawer_shows_no_note_beside_the_vmsa_rows(tmp_path):
     r = subprocess.run([path, str(tmp_path / "h.mjs"), (ROOT / "app" / "static" / "ui").as_uri()], env=env,
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
-    assert json.loads(r.stdout.strip().splitlines()[-1]) == ["", "version not exact (6.X - 8.X): not matched"]
+    assert json.loads(r.stdout.strip().splitlines()[-1]) == ["", "version not exact (6.X - 8.X): not matched",
+                                                          "version not exact (6.X - 8.X): not matched"]
 
 
 # --- §7: run.json records the hypervisor signatures the hand-off judged with --------------------------------------------
