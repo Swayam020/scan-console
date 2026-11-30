@@ -22,6 +22,7 @@ from scanengine import report_plan
 from scanengine.area_words import CHECKED, NOT_CHECKED, PARTLY, PLAIN_REASON, RECORDED, _not_checked_reason, area_words
 from scanengine.client_words import client_text
 from scanengine.scope import parse_ipv4
+from scanengine.earlier_roles import label_of
 from scanengine.roles import UNKNOWN, likely_role
 from scanengine.unclassified import device_role
 from scanengine.report_vulns import _device_name
@@ -241,7 +242,16 @@ NOT_IDENTIFIED = "Not identified yet"
 
 
 def role_word(role):
-    return NOT_IDENTIFIED if role == UNKNOWN else role
+    """A role as the client reads it (pen DECIDE-NIGHT-30N 19, option A): the console's words (earlier_roles.label_of, the twin of
+    feed.js ROLE_LABEL), a site role's id said as words, "Not identified yet" for unknown. Display only: every count and group keys on
+    the role id."""
+    if role == UNKNOWN:
+        return NOT_IDENTIFIED
+    # only a role id is said as words: a TTL hint ("Windows family (TTL guess)", roles.role_or_guess) is already words and passes
+    return label_of(role) if isinstance(role, str) and _ROLE_ID.fullmatch(role) else role
+
+
+_ROLE_ID = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 
 def guess_one(label: str) -> str:

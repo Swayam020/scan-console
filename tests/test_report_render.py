@@ -564,7 +564,7 @@ def test_a_single_host_run_still_fills_the_service_table(bare_ctx):
 def test_the_coverage_section_names_the_monitored_and_the_unmonitored(html):
     body = monitoring(html)
     assert "file01.lab" in body and "192.0.2.5" in body       # the agented host, by both names
-    assert "workstation" in body and "192.0.2.9" in body      # unmonitored, grouped by role
+    assert "Workstation" in body and "192.0.2.9" in body      # unmonitored, grouped by role (r9: in the console's words)
     assert "192.0.2.7" in body                                # a camera: a host, not a role
 
 
@@ -879,11 +879,11 @@ def test_appendix_a_lists_every_device_with_its_names_agent_and_open_ports(annex
     body = annex_part(annex, "A")
     assert len(rows(body)) - 1 == 3, "one row per device, plus a header"
     row = row_holding(body, "192.0.2.5")
-    for text in ("FILE01", "192.0.2.6", "Apple, Inc.", "server", "file01.lab",
+    for text in ("FILE01", "192.0.2.6", "Apple, Inc.", "Server", "file01.lab",          # r9: role in the console's words
                  "22/tcp", "445/tcp", "8000/tcp"):
         assert text in row, f"192.0.2.5's row omits {text}"               # two NICs, three ports
-    for ip, name, role, port_ in (("192.0.2.7", "CAM01", "camera", "80/tcp"),
-                                  ("192.0.2.9", "ADMIN", "workstation", "3389/tcp")):
+    for ip, name, role, port_ in (("192.0.2.7", "CAM01", "Camera or recorder", "80/tcp"),   # r9: roles in the console's words
+                                  ("192.0.2.9", "ADMIN", "Workstation", "3389/tcp")):
         host = row_holding(body, ip)
         assert name in host and role in host and port_ in host, f"{ip}'s row is incomplete"
         assert "file01.lab" not in host                      # the agent belongs to the other host

@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from scanengine import report_main
+from scanengine.report_main import role_word
 from scanengine.client_words import client_text
 from scanengine.report import render_main
 from test_report_context import F_AGENT, NOW, build_ctx, device, make_site, plant, port, SITE  # noqa: F401
@@ -98,7 +99,7 @@ def test_each_device_once_with_name_address_type_and_worst_problem(ctx, page):
     assert sorted(d["id"] for d in listed) == sorted(d["id"] for d in ctx["appendix_inventory"])
     for d in listed:
         row = re.search(rf"<tr><td><b>{re.escape(d['name'])}</b></td><td class=\"mono\">{re.escape(', '.join(d['ips']))}</td>"
-                        rf"<td>{re.escape(d['role'])}</td><td>(.*?)</td></tr>", body, re.S)
+                        rf"<td>{re.escape(role_word(d['role']))}</td><td>(.*?)</td></tr>", body, re.S)   # r9: console words
         assert row, d
         assert d["worst_word"] in row.group(1)
 

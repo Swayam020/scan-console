@@ -100,8 +100,8 @@ def test_no_guess_no_caption(tmp_path):
 
 def test_a_real_role_wins_over_any_guess(tmp_path):
     page = render_main(ctx_of(tmp_path, devices()))
-    assert p6_row(page, "ADMIN")[2] == "workstation"
-    assert annex_row(render_annex(ctx_of(tmp_path / "a", devices())), "192.0.2.9")[4] == "workstation"
+    assert p6_row(page, "ADMIN")[2] == "Workstation"            # r9 (pen 19 A): a role id in the console's words
+    assert annex_row(render_annex(ctx_of(tmp_path / "a", devices())), "192.0.2.9")[4] == "Workstation"
 
 
 def test_a_device_with_no_guess_reads_as_today(tmp_path):
@@ -301,7 +301,7 @@ def test_a_device_no_rule_named_reads_not_identified_yet(tmp_path):
 
 
 def test_a_ttl_hint_and_a_real_role_print_as_they_are():
-    assert report_main.role_word("workstation") == "workstation"
+    assert report_main.role_word("workstation") == "Workstation"     # r9 (pen 19 A)
     assert report_main.role_word("Windows family (TTL guess)") == "Windows family (TTL guess)"
     assert report_main.role_word("unknown") == "Not identified yet"
 

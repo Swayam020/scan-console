@@ -431,13 +431,10 @@ def test_a_record_purge_takes_the_annex_with_the_report_and_leaves_no_folder_beh
     gone = {e.site_rel for e in plan.entries}
     assert {f"{OLD}/{n}" for n in pages} | {f"{OLD}/run.json"} <= gone
     assert not any(u.startswith(OLD) for u in plan.unclassified) and not any(n.startswith(E) for n in gone)
-    for e in plan.entries:
-        (site_dir / e.site_rel).unlink()
-    # the apply's own last step (scanengine/purge_delete.py, D8): the run folder goes when nothing is left in it
-    for d in sorted((p for p in (site_dir / OLD).rglob("*") if p.is_dir()), key=lambda p: -len(p.parts)):
-        if not any(d.iterdir()):
-            d.rmdir()
-    assert [p for p in (site_dir / OLD).rglob("*")] == []        # before 209(a): annex.html and annex.pdf were left here
-    (site_dir / OLD).rmdir()
+    # the real apply (review 639c7a35 NIT-a), its own D8 sweep included: before 209(a) annex.html and annex.pdf were left in the
+    # emptied folder, which the next plan then held as an unreadable run
+    from scanengine import purge_delete
+    purge_delete.apply(site_dir, plan, policy=site.retention, now=NOW, operator="tester", trash=False)
+    assert not (site_dir / OLD).exists()
     again = purge.build_plan(site, site_dir, policy=site.retention, filters=NO_FILTER, now=NOW)
     assert not any(k.site_rel.startswith(OLD) for k in again.kept) and not any(e.site_rel.startswith(OLD) for e in again.entries)
