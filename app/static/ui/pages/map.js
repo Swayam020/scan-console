@@ -103,7 +103,12 @@ export function mount(host, feed, ctx) {
       .map((a) => ({ l: a.left - c.left, r: a.right - c.left, t: a.top - c.top, b: a.bottom - c.top }));
   }
   const ranked = () => [...sc.recs().values()].filter((r) => r.lit && r.level !== 'none').sort((a, b) => M.labelRank(b.v, feed.state) - M.labelRank(a.v, feed.state));
-  function tagIds() { const ids = ranked().slice(0, TAGS).map((r) => r.id); const cur = shownId(); if (cur && !ids.includes(cur)) ids.push(cur); return ids; }
+  // b10 mid-scan walk item 5 (pen 30 Nov): a known-exploited device always gets its tag (labelRank lifts only a critical one): the
+  // known exploited come first, a lower device gives up its place; more known exploited than TAGS: every one of them is tagged
+  function tagIds() {
+    const all = ranked(), kev = all.filter((r) => r.kev), ids = [...kev, ...all.filter((r) => !r.kev)].slice(0, Math.max(TAGS, kev.length)).map((r) => r.id);
+    const cur = shownId(); if (cur && !ids.includes(cur)) ids.push(cur); return ids;
+  }
   // the card's default: the worst level first (confirmed before not confirmed, known exploited first), then the shared label order
   const worse = (a, b) => (M.LEVEL_RANK[b.level] - M.LEVEL_RANK[a.level]) || (b.sure - a.sure) || (b.kev - a.kev) || (M.labelRank(b.v, feed.state) - M.labelRank(a.v, feed.state));
   function shownId() { const recs = sc.recs(); if (picked && recs.has(picked)) return picked; return ranked().sort(worse)[0]?.id || null; }
