@@ -48,7 +48,7 @@ async function advance(by) {
 }
 // what the body shows, by the screens' own marks
 const kind = (h) => (h.includes('data-testid="stop-failed"') ? 'stop-failed' : h.includes('data-testid="stopping"') ? 'stopping'
-  : h.includes('data-testid="checking"') ? 'checking' : h.includes('sc-start') ? 'start' : h.includes('What you are agreeing to') ? 'ask'
+  : h.includes('data-testid="checking"') ? 'checking' : /\bsc-start(?![\w-])/.test(h) ? 'start' : h.includes('sc-starting') ? 'starting' : h.includes('What you are agreeing to') ? 'ask'
   : h.includes('could not be shown') ? 'broken' : 'other');
 const out = {};
 let n = 0;
@@ -81,6 +81,7 @@ async function scenario(name, c) {
     if (s.advance) { await advance(s.advance); look(`+${s.advance}s`); }
     if (s.release) { __net.held(); await flush(); look('release'); }
     if (s.top) { __net.reply = { status: 202, json: {} }; __net.after = s.after; __net.hold = false; if (!btn.disabled) onTop(); await flush(); look('top'); }
+    if (s.read) { __net.read = s.read; }     // r3 MINOR-1: 'hang' (a read that never answers) or 'fail' (a read that throws)
     if (s.destroy) { shown.destroy(); await flush(); look('destroy'); }
   }
   out[name] = log;
@@ -109,6 +110,10 @@ const CASES = {
   'top: held choose at entry': { start: { ...ASK, answer: { status: 'choose', choices: [{ cidr: '192.0.2.0/24' }] } }, wire: true },
   'top: held ask at entry, then the page click': { start: ASK, wire: true, steps: [{ advance: 0.5 }, { click: true, after: ASK2 }] },
   'top: held ask at entry, then the page closes': { start: ASK, wire: true, steps: [{ advance: 0.5 }, { destroy: true }] },
+  // r3 MINOR-1 (critical-reviewer on 9fa89355): the page closes and the next state read hangs or fails: the top button is
+  // repainted off the Scan page at once, not left at the entry screen's "Scan this network" until a good read
+  'top: held ask at entry, the page closes, the read hangs': { start: ASK, wire: true, steps: [{ advance: 0.5 }, { read: 'hang' }, { destroy: true }, { advance: 6 }] },
+  'top: held ask at entry, the page closes, the read fails': { start: ASK, wire: true, steps: [{ advance: 0.5 }, { read: 'fail' }, { destroy: true }, { advance: 6 }] },
   'top: ask + stop_failed at entry': { start: { ...ASK, stop_failed: true }, wire: true },
   'top: ask + stopping at entry': { start: { ...ASK, stopping: true }, wire: true },
   'top: running at entry': { start: RUNNING, wire: true },
@@ -119,7 +124,8 @@ console.log(JSON.stringify(out));
 """
 
 STUB_NET = (
-    "const getJSON = async () => JSON.parse(JSON.stringify(globalThis.__net.state));\n"
+    "const getJSON = async () => { const n = globalThis.__net; if (n.read === 'hang') return new Promise(() => {}); "
+    "if (n.read === 'fail') throw new Error('read failed'); return JSON.parse(JSON.stringify(n.state)); };\n"
     "const postAnswer = (url, body) => { const n = globalThis.__net; n.posts.push(Object.fromEntries(body)); "
     "const done = () => { if (n.after) n.state = n.after; return n.reply; }; "
     "return n.hold ? new Promise((res) => { n.held = () => res(done()); }) : Promise.resolve(done()); };\n"
@@ -270,6 +276,23 @@ def test_m3_after_a_page_click_shows_the_ask_the_top_waits_again(runs):
 def test_m3_off_the_scan_page_a_held_proposal_waits_as_before(runs):
     last = runs["top: held ask at entry, then the page closes"][-1]
     assert last["ev"] == "destroy" and last["top"] == WAIT and last["topOff"] is True, last
+
+
+@sts.needs_node
+@pytest.mark.parametrize("name", ["top: held ask at entry, the page closes, the read hangs",
+                                  "top: held ask at entry, the page closes, the read fails"])
+def test_r3_off_the_scan_page_the_top_waits_at_once_even_when_the_read_never_answers(runs, name):
+    log = runs[name]
+    after = log[[r["ev"] for r in log].index("destroy"):]
+    assert len(after) == 2 and all(r["top"] == WAIT and r["topOff"] is True for r in after), log
+
+
+@sts.needs_node
+def test_r3_kind_tells_the_start_screen_from_a_starting_one():
+    """NIT-1: `sc-start` alone is the start screen; `sc-starting` (starting, launching, launch-ended) never reads as it."""
+    src = PAGE.read_text()
+    assert src.count('class="panel sc-msg sc-start sc-hz"') == 1 and "sc-starting" in src
+    assert r"/\bsc-start(?![\w-])/.test(h) ? 'start'" in HARNESS
 
 
 @sts.needs_node
