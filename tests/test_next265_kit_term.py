@@ -41,8 +41,10 @@ def _children(pid):
     return out
 
 
-@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
-def test_a_signalled_kit_closes_and_takes_its_fakes(sig, tmp_path):
+@pytest.mark.parametrize("sig, twice", [(signal.SIGTERM, False), (signal.SIGINT, False), (signal.SIGTERM, True)],
+                         ids=["TERM", "INT", "TERM twice"])
+def test_a_signalled_kit_closes_and_takes_its_fakes(sig, twice, tmp_path):
+    """Review 2b: a second stop while the kit closes is ignored (its finally sets TERM and INT to SIG_IGN first)."""
     port = _free_port()
     env = {**os.environ, "PYTHONUNBUFFERED": "1"}
     env.pop("PYTEST_CURRENT_TEST", None)
@@ -61,6 +63,10 @@ def test_a_signalled_kit_closes_and_takes_its_fakes(sig, tmp_path):
         assert len(fakes) == 1, out.read_text()          # the --elsewhere plant, in its own session
         assert os.getsid(fakes[0]) == fakes[0]
         kit.send_signal(sig)
+        if twice:
+            time.sleep(0.05)
+            if kit.poll() is None:
+                kit.send_signal(sig)
         kit.wait(timeout=30)
         deadline = time.monotonic() + 10
         while _alive(fakes[0]) and time.monotonic() < deadline:
