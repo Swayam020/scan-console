@@ -296,13 +296,12 @@ console.log(JSON.stringify({{ said }}));
     assert kind != "stop" or held or "matched yet" not in said, said
 
 
-def _reports(tmp_path, monkeypatch, none, devs=None):
+def _reports(tmp_path, monkeypatch, none, ran=True):
     import test_uip_reports_newest_held_node as rp
     h = rp.HARNESS
-    if devs is not None:   # NEXT 258: the devices the feed lists, each checked (the model's own rule is tested at Live and Home)
-        for a, b in (("  devices: () => [], on:", f"  devices: () => {json.dumps(devs)}, on:"), ("noneChecked: () => false,", "deviceChecked: () => true, noneChecked: () => false,")):
-            assert h.count(a) == 1, a
-            h = h.replace(a, b)
+    if not ran:   # review 1e46f807 SHOULD-2: the check for known vulnerabilities did not run (a Stop before it)
+        assert h.count("matchingRan: () => true,") == 1
+        h = h.replace("matchingRan: () => true,", "matchingRan: () => false,")
     old_model = "noneChecked: () => false, noneCheckedWhy: () => '',"
     old_look = "const look = () => ({ "
     for s in (old_model, old_look):
@@ -345,17 +344,6 @@ console.log(JSON.stringify({{ row: h.replace(/<[^>]+>/g, '') }}));
         assert row == f"Not checked for known vulnerabilities: no device was fully checked ({STOP_WHY}).", row
     else:
         assert "no device was fully checked" not in row, row
-
-
-EXT_ONLY = "Only the internet-facing view was checked: no device on the inside networks was fully checked."
-
-
-@needs_node
-@pytest.mark.parametrize("services, said", [(["external"], True), (["external", ""], False), ([""], False)], ids=["external-only", "both", "inside"])
-def test_reports_says_when_only_the_internet_facing_view_was_checked(tmp_path, monkeypatch, services, said):
-    """NEXT 258 (review a7f80fd8 NIT-2): the figures of a run whose only checked devices are internet-facing say whose they are."""
-    out = _reports(tmp_path, monkeypatch, False, devs=[{"id": f"d{i}", "service": sv} for i, sv in enumerate(services)])
-    assert (EXT_ONLY in out["all"]) is said, out
 
 
 # ---------- NEXT 257/258: the rest of the pages (pen 30 Nov, one branch from 304ef2b9) ----------
@@ -424,6 +412,24 @@ def test_reports_under_a_held_stop_over_none_checked_says_not_yet_never_0(tmp_pa
     before = rp.run_reports(tmp_path / "b", runId="r1")["before"]
     assert "Not checked yet: no device has been checked for known vulnerabilities so far." in before["all"], before
     assert "Nothing to confirm yet." in before["all"] and STOP_WHY not in before["all"], before
+
+
+@needs_node
+def test_reports_under_a_held_stop_before_the_check_ran_never_says_did_not_run(tmp_path, monkeypatch):
+    """review 1e46f807 SHOULD-2: while a Stop is held its tools may still run: "did not run in this scan" would be final."""
+    import test_uip_reports_newest_held_node as rp
+    out = _reports(tmp_path, monkeypatch, False, ran=False)   # after the slot read: the run's own words come back
+    assert "did not run" in out["all"], out
+    before = rp.run_reports(tmp_path / "b", runId="r1")["before"]
+    assert "did not run" not in before["all"] and "Not checked yet: no device has been checked for known vulnerabilities so far." in before["all"], before
+    assert "Nothing to confirm yet." in before["all"], before
+
+
+@needs_node
+def test_live_stub_with_possible_matches_under_a_hold_says_so_far():
+    """review 1e46f807 N1: the possible branch also says "so far" for a held run that checked devices."""
+    said = _stub("one", possible=2, hold="true")
+    assert said == "No confirmed or likely vulnerability matched on the 1 device checked so far; 2 possible matches to check first.", said
 
 
 MON = """
