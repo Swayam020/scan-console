@@ -88,7 +88,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 <table class="grid">
 <thead><tr><th>Device</th><th>Port</th><th>Proto</th><th>Service</th><th>Product</th></tr></thead>
 <tbody>
-{% for v in appendix_versions %}<tr><td class="mono">{{ v.id }}</td><td>{{ v.port }}</td><td>{{ v.proto }}</td><td>{{ v.service or "not named" }}</td><td class="mono">{{ v.product }}{% if v.not_exact %}<div class="quiet">version not exact ({{ v.not_exact }}): not matched</div>{% endif %}</td></tr>
+{% for v in appendix_versions %}<tr><td class="mono">{{ v.id }}</td><td>{{ v.port }}</td><td>{{ v.proto }}</td><td>{{ v.service or "not named" }}</td><td class="mono">{{ v.product }}{% if v.not_exact %}<div class="quiet">version not exact ({{ v.not_exact | trim }}): not matched</div>{% endif %}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if versions_step.state == "stopped" %}{% set vn = versions_step.finished if versions_step.finished is not none else (appendix_versions | map(attribute="id") | unique | list | length) %}

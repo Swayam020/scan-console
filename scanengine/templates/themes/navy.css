@@ -67,8 +67,7 @@ code, .mono { font-family: var(--mono); font-size: 8.5pt; letter-spacing: -0.01e
                  background: radial-gradient(closest-side, rgb(0 160 255 / .28), rgb(0 112 179 / .10) 60%, transparent) }
 .cover .brand-logo { position: relative; float: none; display: block; height: 15mm; width: auto; margin: 0 0 30mm;
                      filter: brightness(0) invert(1) }
-.cover h1 { position: relative; font-size: 34pt; line-height: 1.08; letter-spacing: -0.03em; color: #FFFFFF; margin: 0 0 3mm;
-            padding-top: 7mm }
+.cover h1 { position: relative; font-size: 34pt; line-height: 1.08; letter-spacing: -0.03em; color: #FFFFFF; margin: 0 0 3mm }   /* r3b NIT-5: no kicker room */
 .cover .org { position: relative; font: 500 13pt/1.4 var(--text); color: #C5D0DD; margin: 0 }
 .meta-grid { position: absolute; left: 18mm; right: 18mm; top: 118mm; clear: both;
              grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 10mm;

@@ -752,7 +752,7 @@ def _cdn_lines(device: dict) -> dict:
 
 def _appendices(devices: list[dict], not_exact: list | None = None) -> tuple[list, list, list]:
     """A: every device, its names, its agent state and its open ports, an edge saying what it is.
-    B: every port that gave a product — a port that answered with nothing is not evidence of
+    B: every port that gave a product or a CPE — a port that answered with nothing is not evidence of
     anything; a port the lookup left unmatched because its version named no one version carries
     that version (FIX 2: vulns.json `version_not_exact`, the lookup's own record). C: web results."""
     # NEXT 274b: keyed (device, port, proto), so an exact tcp port and an inexact udp port with one number are told apart.
@@ -779,10 +779,13 @@ def _appendices(devices: list[dict], not_exact: list | None = None) -> tuple[lis
                                      for p in d["ports"])}
                  | _cdn_lines(d)
                  for d in devices]
+    # NEXT 168 r3b (review db0d5ee0 SHOULD-1, pen (a)): every port the lookup could match (vulns._matchable: a product or a
+    # CPE), as the console counts them; a CPE-only port shows its CPE in the Product cell
     versions = [{"id": d["id"], "port": p["port"], "proto": p["proto"],
-                 "service": p.get("service") or "", "product": p["product"],
+                 "service": p.get("service") or "",
+                 "product": p.get("product") or ", ".join(c for c in p.get("cpes") or [] if isinstance(c, str) and c),
                  "not_exact": unmatched.get((d["id"], p["port"], p["proto"]), any_proto.get((d["id"], p["port"])))}
-                for d in devices for p in d["ports"] if p.get("product")]
+                for d in devices for p in d["ports"] if vulns._matchable(p)]
     web = [{"id": d["id"], "name": _device_name(d), "templates": d["web"],
             "carried": {t: tag for t, tag in (d.get("web_carried") or {}).items()
                         if isinstance(tag, dict)}}
