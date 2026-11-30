@@ -24,7 +24,7 @@ def _run(recs, picked=None):
         pytest.fail(f"a node was found but does not run:\n{NODE_BROKEN}")
     path, env = NODE
     src = f"""
-const TAGS = {json.dumps(int(MAP.read_text().split("const TAGS = ")[1].split(";")[0]))};
+const TAGS = 3, TAG_MAX = 5;
 const LR = {{ critical: 4, high: 3, medium: 2, low: 1, unknown: 0, none: -1 }};
 const M = {{ LEVEL_RANK: LR, labelRank: (v) => v.rank }}, feed = {{ state: {{}} }};
 const recs = new Map({json.dumps(recs)}.map((r) => [r.id, {{ lit: true, sure: true, kev: false, ...r, v: {{ rank: r.rank }} }}]));
@@ -45,8 +45,7 @@ WALK = [  # D-map-1366's four lit devices: .21 is Medium and known exploited, ra
 @needs_node
 def test_item5_a_known_exploited_device_always_gets_its_tag():
     ids = _run(WALK)
-    assert "192.0.2.21" in ids and len(ids) == 3, ids
-    assert ids == ["192.0.2.21", "192.0.2.3", "192.0.2.5"], ids        # the lowest (.8, low) gives up its place
+    assert ids == ["192.0.2.3", "192.0.2.5", "192.0.2.8", "192.0.2.21"], ids   # pen 30 Nov: on top of the top 3, none gives up its place
 
 
 @needs_node
@@ -56,20 +55,28 @@ def test_item5_no_known_exploited_keeps_the_label_order():
 
 
 @needs_node
-def test_item5_more_known_exploited_than_the_budget_tags_every_one():
-    recs = [{"id": f"192.0.2.{k}", "level": "medium", "kev": True, "rank": 100 + k} for k in range(1, 6)] + [{"id": "192.0.2.9", "level": "critical", "rank": 9e5}]
+def test_item5_the_cap_and_the_order_above_it():
+    # within the cap: the top 3 and every known exploited (a critical non-KEV keeps its tag)
+    recs = [{"id": f"192.0.2.{k}", "level": "medium", "kev": True, "rank": 100 + k} for k in range(1, 3)] + [
+        {"id": "192.0.2.9", "level": "critical", "rank": 9e5}, {"id": "192.0.2.8", "level": "high", "rank": 8e5}, {"id": "192.0.2.7", "level": "high", "rank": 7e5}]
+    assert _run(recs) == ["192.0.2.9", "192.0.2.8", "192.0.2.7", "192.0.2.2", "192.0.2.1"]
+    # above the cap: the known exploited first, worst level first (label order within a level), then the top 3; at most 5
+    recs = [{"id": "192.0.2.1", "level": "low", "kev": True, "rank": 101}, {"id": "192.0.2.2", "level": "critical", "kev": True, "rank": 102},
+            {"id": "192.0.2.3", "level": "medium", "kev": True, "rank": 103}, {"id": "192.0.2.4", "level": "medium", "kev": True, "rank": 104},
+            {"id": "192.0.2.9", "level": "critical", "rank": 9e5}, {"id": "192.0.2.8", "level": "high", "rank": 8e5}, {"id": "192.0.2.7", "level": "high", "rank": 7e5}]
     ids = _run(recs)
-    assert ids == [f"192.0.2.{k}" for k in (5, 4, 3, 2, 1)] + ["192.0.2.9"], ids   # every known exploited, then the card's device (the worst)
+    assert ids == ["192.0.2.2", "192.0.2.4", "192.0.2.3", "192.0.2.1", "192.0.2.9"], ids   # the card's device (.9) is already tagged
 
 
 @needs_node
 def test_item5_the_picked_device_is_still_added():
-    ids = _run(WALK, picked="192.0.2.8")
-    assert ids == ["192.0.2.21", "192.0.2.3", "192.0.2.5", "192.0.2.8"], ids
+    ids = _run([*WALK, {"id": "192.0.2.30", "level": "low", "rank": 10}], picked="192.0.2.30")
+    assert ids == ["192.0.2.3", "192.0.2.5", "192.0.2.8", "192.0.2.21", "192.0.2.30"], ids
 
 
 def test_item5_the_rule_is_in_the_page():
     js = MAP.read_text()
-    assert "const all = ranked(), kev = all.filter((r) => r.kev), rest = all.filter((r) => !r.kev);" in js
-    assert "const ids = [...kev, ...rest].slice(0, Math.max(TAGS, kev.length)).map((r) => r.id);" in js
-    assert "const TAGS = 3;" in js
+    assert "const all = ranked(), top = all.slice(0, TAGS), kev = all.filter((r) => r.kev);" in js
+    assert "let pick = [...top, ...kev.filter((r) => !top.includes(r))];" in js
+    assert "if (pick.length > TAG_MAX) pick = [...[...kev].sort((a, b) => M.LEVEL_RANK[b.level] - M.LEVEL_RANK[a.level]), ...top.filter((r) => !r.kev)].slice(0, TAG_MAX);" in js
+    assert "const TAGS = 3, TAG_MAX = 5;" in js

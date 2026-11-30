@@ -16,7 +16,7 @@ const LIST = [                                               // the legend: the 
   { k: 'unknown', label: 'A match with no score' }, { k: 'possible', label: 'Possible matches: check first' }, { k: 'none', label: 'Nothing found' }, { k: 'fragile', label: 'Left alone' },
   { k: 'checking', label: 'Still being checked' }, { k: 'not-checked', label: 'Not checked' },
 ];
-const TAGS = 3;                                              // name tags on the scene: every known-exploited device, the worst devices (model.labelRank) and the one picked
+const TAGS = 3, TAG_MAX = 5;                                 // name tags on the scene: the worst devices (model.labelRank), every known-exploited one on top (at most TAG_MAX), and the one picked
 
 export function mount(host, feed, ctx) {
   const M = ctx.model, { esc, fmt, sevMark, kevTag, svgIcon } = ctx.ui;
@@ -103,11 +103,14 @@ export function mount(host, feed, ctx) {
       .map((a) => ({ l: a.left - c.left, r: a.right - c.left, t: a.top - c.top, b: a.bottom - c.top }));
   }
   const ranked = () => [...sc.recs().values()].filter((r) => r.lit && r.level !== 'none').sort((a, b) => M.labelRank(b.v, feed.state) - M.labelRank(a.v, feed.state));
-  // b10 mid-scan walk item 5 (pen 30 Nov): a known-exploited device always gets its tag (labelRank lifts only a critical one): the
-  // known exploited come first, a lower device gives up its place; more known exploited than TAGS: every one of them is tagged
+  // b10 mid-scan walk item 5 (pen 30 Nov): a known-exploited device gets its tag (labelRank lifts only a critical one), ON TOP of the
+  // top TAGS in label order, never instead of one (a critical device never loses its tag to a medium one); at most TAG_MAX: above
+  // it the known exploited go first, worst level first (label order within a level), then the top TAGS
   function tagIds() {
-    const all = ranked(), kev = all.filter((r) => r.kev), rest = all.filter((r) => !r.kev);
-    const ids = [...kev, ...rest].slice(0, Math.max(TAGS, kev.length)).map((r) => r.id);
+    const all = ranked(), top = all.slice(0, TAGS), kev = all.filter((r) => r.kev);
+    let pick = [...top, ...kev.filter((r) => !top.includes(r))];
+    if (pick.length > TAG_MAX) pick = [...[...kev].sort((a, b) => M.LEVEL_RANK[b.level] - M.LEVEL_RANK[a.level]), ...top.filter((r) => !r.kev)].slice(0, TAG_MAX);
+    const ids = pick.map((r) => r.id);
     const cur = shownId(); if (cur && !ids.includes(cur)) ids.push(cur); return ids;
   }
   // the card's default: the worst level first (confirmed before not confirmed, known exploited first), then the shared label order
