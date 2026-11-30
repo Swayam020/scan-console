@@ -98,7 +98,7 @@ const SEVC = { critical: 'var(--critical)', high: 'var(--high)', medium: 'var(--
 // ---------- small renderers ----------
 const sevMark = (s, text) => { const k = levelClass(s); return `<span class="sev ${k}">${esc(text ?? LEVEL_LABEL[k])}</span>`; };   // a level key only, never the raw value (XSS audit F1)
 // NEXT 248 S1: the qualifier is model.kevWord's ('no score', 'CVSS 0.0' or ''); `true` is the older form of 'no score'. Fixed words only.
-const kevTag = (q = '') => { const Q = { 'no score': '; it has no CVSS score', 'CVSS 0.0': '; NVD scored it CVSS 0.0 (no impact rated)' }, w = q === true ? 'no score' : Q[q] ? q : ''; return `<span class="kevtag" title="On the public CISA list of vulnerabilities known to be exploited${w ? Q[w] : ''}">Known exploited${w ? `, ${w}` : ''}</span>`; };
+const kevTag = (q = '') => { const Q = { 'no score': '; it has no CVSS score', 'CVSS 0.0': '; NVD scored it CVSS 0.0 (no impact rated)' }, w = q === true ? 'no score' : Object.hasOwn(Q, q) ? q : ''; return `<span class="kevtag" title="On the public CISA list of vulnerabilities known to be exploited${w ? Q[w] : ''}">Known exploited${w ? `, ${w}` : ''}</span>`; };
 const conf = (row) => { const h = honesty(row); return `<span class="conf ${h.confirmed ? 'yes' : ''}">${esc(h.text)}</span>`; };
 const clsOf = (id) => CLASSES.find((c) => c.id === id) || CLASSES[CLASSES.length - 1];
 const minibar = (v) => {

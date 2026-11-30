@@ -134,13 +134,13 @@ export const view = {
 
   // the flags: known exploited (a CISA-listed match) and left alone (fragile, never probed)
   flags(v, st, { model, ui }) {
-    return `${model.hasKev(v) ? ui.kevTag() : ''}${st === 'fragile' ? '<span class="dv-flag frag">Left alone</span>' : ''}`;
+    return `${model.hasKev(v) ? ui.kevTag(model.kevWord(v.vulns, model.deviceMark(v).level)) : ''}${st === 'fragile' ? '<span class="dv-flag frag">Left alone</span>' : ''}`;
   },
 
   // item 4 (phones): under 860 px the Flags column is hidden, so the known-exploited tag sits under the name; under 560 px the
   // Address column is hidden too, so a named device shows its address there (an unnamed one is already named by it)
   small(v, { model, ui }) {
-    const ip = ui.nameOf(v) !== v.ip ? `<span class="mono steel dv-sm-ip">${ui.esc(v.ip)}</span>` : '', kev = model.hasKev(v) ? ui.kevTag() : '';
+    const ip = ui.nameOf(v) !== v.ip ? `<span class="mono steel dv-sm-ip">${ui.esc(v.ip)}</span>` : '', kev = model.hasKev(v) ? ui.kevTag(model.kevWord(v.vulns, model.deviceMark(v).level)) : '';
     return ip || kev ? `<div class="dv-sm">${ip}${kev}</div>` : '';
   },
 

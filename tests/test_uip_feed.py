@@ -356,6 +356,8 @@ FRAG_HARNESS = r"""
 const [, , src, lan, casesJson] = process.argv;
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const sevMark = (l) => `[${l}]`, levelOf = (c) => (c >= 7 ? 'high' : 'medium'), kevTag = () => '[KEV]';
+// NEXT 248: the row's own word and the number beside it, as model.js gives them
+const rowWord = (c) => (c === 0 ? 'CVSS 0.0: no impact rated' : levelOf(c)), cvssBeside = (c) => (typeof c === 'number' && c > 0 ? c.toFixed(1) : null);
 // hunt 29 Nov: each row's line is frame.js cveLine (the plain title, note 2 item 2), taken from the file with the rows' code
 const model = { cvePlainTitle: (id) => (id === 'CVE-2000-0001' ? 'A <b>bad</b> one' : `Plain ${id}`), productName: (p) => p?.product || '' };
 const portOf = () => undefined;

@@ -68,7 +68,8 @@ def test_the_vulnerabilities_list_puts_0_0_before_no_score_and_the_panel_names_b
       return V.listData(d, {{ q: '', lvl: 'all', kev: false, sure: '', prod: '' }}, m).map((x) => x.cvss); }})()""")
     assert out == [9.8, 5.0, 0, 0, None, None], out
     assert "unknown: 'No score or 0.0' }" in VULNS
-    assert "g === 'zero' ? model.ZERO_WORD : g === 'unknown' ? 'No score' : LV_WORD[g]" in VULNS   # the null group stays "No score"
+    assert "grpWord = (g) => (g === 'zero' ? model.ZERO_WORD : LV_WORD[g]);" in VULNS and "const LV_WORD = { ...LEVEL_LABEL, unknown: 'No score' };" in VULNS   # the null group stays "No score"
+    assert "kevTag(true)" not in FRAME and "Object.hasOwn(Q, q)" in FRAME          # r2 NIT-1: only known qualifiers
 
 
 @sts.needs_node

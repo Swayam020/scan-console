@@ -246,7 +246,7 @@ export const view = {
     const { feed, model, ui, f } = k, { esc, sevMark, kevTag, fmt } = ui, { levelOf, cveInfo, matchingRan, matchingDone, LEVEL_LABEL } = model;
     const LV_WORD = { ...LEVEL_LABEL, unknown: 'No score' };
     // NEXT 248: the 0.0 rows are their own group in the grey bucket ("CVSS 0.0: no impact rated"), apart from those with no score
-    const grpOf = (c) => (c === 0 ? 'zero' : levelOf(c)), grpWord = (g) => (g === 'zero' ? model.ZERO_WORD : g === 'unknown' ? 'No score' : LV_WORD[g]);   // the list's groups apart; the panel row holds both
+    const grpOf = (c) => (c === 0 ? 'zero' : levelOf(c)), grpWord = (g) => (g === 'zero' ? model.ZERO_WORD : LV_WORD[g]);   // the list's LV_WORD keeps 'No score' for null; only the panel row says both
     let at = '';
     const body = list.map((x) => { const lv = levelOf(x.cvss), g = grpOf(x.cvss), short = [...x.short].join(', ');
       let grp = '';
