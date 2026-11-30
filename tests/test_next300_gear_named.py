@@ -200,3 +200,15 @@ def test_pin_3_the_lan_report_is_byte_identical_with_a_network_gear_label(tmp_pa
         return render_html(trc.build_ctx(where, site, over={"inventory.json": devs}))
     a, b = html(False, tmp_path / "a"), html(True, tmp_path / "b")
     assert GEAR not in b and a == b
+
+
+def test_the_live_feed_passes_run_jsons_map_so_the_hint_agrees_with_the_record(tmp_path):
+    """Mutant m8 (feedview not passing auto_fragile) survived the pure tests: the feed's own pass, on a run on disk (NEXT 275's
+    stage-by-stage fixture), names the Juniper fragile by network-maker and leaves the one fragile by another signature alone."""
+    import test_next275_gradual_roles as g
+    for sig, want in (("network-maker", "network-gear"), ("power-maker", None)):
+        root = tmp_path / sig
+        auto = {"192.0.2.23": {"signature": sig, "why": "test", "signatures": [sig]}}
+        run_dir = g.plant(root, g.upto("versions"), auto=auto)
+        got = g.labels(g.snap(root, run_dir)).get("192.0.2.23")
+        assert (got[0] if got else None) == want, (sig, got)
