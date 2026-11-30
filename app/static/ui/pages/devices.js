@@ -25,6 +25,11 @@ export function rowsInfo(feed, model, ui) {
 export const guessOfRow = (r, model) => (r.cls === 'unknown' && r.v.role_likely?.label ? model.guessShort(r.v.role_likely.label) : null);
 /** a row's type: a guess by its plain singular name (the drawer keeps the long label and its reason), else the role label */
 export const roleOfRow = (r, model, ui) => (r.g ? model.guessOne(r.v.role_likely.label) : ui.roleLabel(r.v));
+/** the table's type cell (pen r2, 1 Dec): a guess is marked the map's way, never as fact: a dashed underline (dv-guess), the caption as
+ *  its title, " (a guess)" for screen readers only; a confirmed or unguessed row is the plain label */
+export const roleCell = (r, model, ui) => (r.g
+  ? `<span class="dv-role dv-guess" title="${ui.esc(model.GUESS_CAPTION)}">${ui.esc(roleOfRow(r, model, ui))}<span class="dv-vh"> (a guess)</span></span>`
+  : `<span class="dv-role">${ui.esc(roleOfRow(r, model, ui))}</span>`);
 
 /** the legend's word for each Worst bucket (the side panel and, for a device with no level, its row: demo walk item 13) */
 const lvWord = (model) => ({ ...model.LEVEL_LABEL, none: 'Nothing found', unknown: 'No score', possible: 'Possible matches: check first' });
@@ -163,7 +168,7 @@ export const view = {
     const { esc, sevMark, svgIcon, nameOf, roleLabel } = ui;
     const nc = (mk) => (mk.sure ? '' : ' nc');
     return list.map((r) => { const { v, st, mk, cls } = r; const named = st !== 'fragile' && st !== 'done' && v.findings.some((x) => x.severity !== 'info');   // 3B note 1: a finding names it
-      return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0" role="button"><td><div class="devcell"><span class="devico">${svgIcon(cls)}</span><span class="name">${esc(nameOf(v))}</span><span class="dv-role">${esc(roleOfRow(r, model, ui))}</span></div>${view.small(v, { model, ui }, mk)}</td><td class="mono steel dv-addr">${esc(v.ip)}</td><td class="num hide-sm">${st !== 'fragile' && model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${
+      return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0" role="button"><td><div class="devcell"><span class="devico">${svgIcon(cls)}</span><span class="name">${esc(nameOf(v))}</span>${roleCell(r, model, ui)}</div>${view.small(v, { model, ui }, mk)}</td><td class="mono steel dv-addr">${esc(v.ip)}</td><td class="num hide-sm">${st !== 'fragile' && model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${
       st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? `<span class="muted">${esc(model.notCheckedWord(v, feed.state, hw?.()))}</span>` : v.vulns.length ? view.minibar(v, { model }) : `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}</span>`
     }</td><td>${(st === 'done' || named) && mk.level !== 'none' ? `<span class="${nc(mk).trim()}">${sevMark(mk.level)}</span>${model.wordSure(v, mk) ? '' : '<div class="conf">not confirmed</div>'}${named ? '<div class="conf">from a finding</div>' : ''}` : view.worstWord({ v, st, mk }, { model, ui })}</td><td class="hide-sm"><div class="dv-flags">${view.flags(v, st, { model, ui }, mk)}</div></td></tr>`; }).join('')
       || `<tr><td colspan="6" class="steel">${model.totals(feed.state).devices == null && !feed.state.phase.live ? (he?.() ? 'Not checked yet.' : 'Not checked in this scan.') : 'No device matches. Clear the filters or the search.'}</td></tr>`;
