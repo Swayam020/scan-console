@@ -401,8 +401,8 @@ def test_pin_r10_per_device_ports_need_the_ports_area_checked():
 
 
 def test_pin_r11_the_bands_live_sign_shows_only_on_a_live_run():
-    """P2 R11 [H], re-anchored at T12 (pen ruling 27 Nov): since T06 every working tab carries a fixed "Live" tag (the tab works
-    today: no title or aria text says so, none added), so the live-run sign is the band's pulsing dot. It is drawn only on
+    """P2 R11 [H], re-anchored at T12 (pen ruling 27 Nov): since T06 every working tab carried a fixed "Live" tag (removed by NEXT 296,
+    NOLIVE-30N; no title or aria text said so, none added), so the live-run sign is the band's pulsing dot. It is drawn only on
     feed.state.phase.live; the failed and stopping lines never draw it. The tab tag names no scan. ("Live" on idle tabs: G3.)"""
     frame = (UI / "frame.js").read_text()
     upd = frame[frame.index("function updateStatus() {"):]
@@ -418,7 +418,11 @@ def test_pin_r11_the_bands_live_sign_shows_only_on_a_live_run():
     assert frame.count("const statusDot") == 1 and frame.count("const DOT =") == 1
     assert frame.count("$('#status-text').innerHTML") == upd.count("$('#status-text').innerHTML") == 4   # the band is written only here
     tag = next(l for l in frame.splitlines() if l.startswith("const tagOf = "))
-    assert '<span class="nv-s live">Live</span>' in tag and not re.search(r"(?i)scan|running|in progress|looking", tag)
+    # NEXT 296 (NOLIVE-30N, Swayam 30 Nov): no "Live" tag on the nav tabs any more; a working tab carries only Team (loopback), a
+    # planned one its Planned tag
+    assert tag == "const tagOf = (t) => (t.planned ? plannedTag(t.phase) : (t.team ? '<span class=\"nv-s team\">Team</span>' : ''));", tag
+    assert "Live" not in tag and not re.search(r"(?i)scan|running|in progress|looking", tag)
+    assert 'nv-s live' not in frame and '.nv-s.live' not in (UI / "css" / "app.css").read_text()        # the tag and its look are gone
     assert 'class="tag live"' not in frame
     assert 'aria-label="Map of your network"' in frame and "Live view of your networks" not in frame
 
