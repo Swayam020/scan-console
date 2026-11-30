@@ -997,7 +997,7 @@ def cves_csv(run_dir: Path) -> tuple[str | None, str | None]:
     # status column keeps the row's own word, so a torn vulns.json still shows what it said
     raw_ruled = [r for r in vulns.load_ruled_out(run_dir) or [] if isinstance(r, dict)]
     checked_ruled = report_vulns.ruled_out_rows(raw_ruled)
-    status_of = {id(n): r.get("status") for r, n in zip(raw_ruled, checked_ruled)}
+    status_of = {id(n): r.get("status") for r, n in zip(raw_ruled, checked_ruled, strict=True)}
     checked = [*rows, *checked_ruled]
     for r in sorted(checked, key=_cves_sort_key):
         dev = str(r.get("device") or "")

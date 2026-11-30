@@ -193,7 +193,7 @@ def test_a_row_with_neither_fix_field_reads_one_phrase(tmp_path):
     assert "fixed in a version not recorded" in annex and "release not recorded version not recorded" not in annex
 
 
-@pytest.mark.xfail(strict=True, reason="NEXT 312 (pen DECIDE-NIGHT-30N 15): the console's NEXT 255 row filter has no twin in "
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="NEXT 312 (pen DECIDE-NIGHT-30N 15): the console's NEXT 255 row filter has no twin in "
                    "the report; unreachable from today's engine (pipeline.py:235-237). Strict: passes once 312 lands, then drop this")
 def test_s1_a_versions_stopped_run_reads_the_same_on_report_and_console(tmp_path):
     from app import feedview
