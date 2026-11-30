@@ -4,6 +4,8 @@ answers 30 Nov): L1, the hypervisors the scanner cannot recognise, always on a r
 generated from the signatures the run recorded (run.json `hypervisor_signatures`); L2, a hypervisor that hides its
 markers, only when the safe check cleared a device. Test data: 192.0.2.x only."""
 import json
+
+import pytest
 import re
 from html import unescape
 from pathlib import Path
@@ -118,3 +120,26 @@ def test_the_lines_come_after_the_block_and_before_the_gaps(tmp_path):
 def test_a_signature_without_a_name_says_the_short_sentence_never_a_raw_id():
     got = hvwords.missed_line({"hypervisor-esxi-auth": {"ports_all": [902, 443]}, "hypervisor-new": {"ports_any": [9]}})
     assert got == L1_SHORT and "hypervisor-new" not in got
+
+
+# --- r4b (review 0f234df5) -----------------------------------------------------------------------------------------
+def test_r4b_nit4_the_template_holds_v1s_block_unchanged():
+    v1 = (REPO / "tests" / "fixtures" / "report-v1.html").read_text()
+    block = re.search(r"\{% set hvm = method\.hypervisor %\}.*?</table>\n\{% endif %\}\n", v1, re.S).group()
+    assert block in (REPO / "scanengine" / "templates" / "report-main.html").read_text()
+
+
+def test_r4b_nit3_three_ports_repeats_and_alternatives_read_as_words():
+    got = hvwords.missed_line({"hypervisor-esxi-auth": {"ports_all": [902, 443, 80]},
+                               "hypervisor-esxi-slp": {"ports_any": [427, 427]},
+                               "hypervisor-proxmox": {"ports_any": [8006, 8007, 8008]}})
+    assert got.startswith("The scanner recognises a hypervisor by its management ports: VMware ESXi (902 with 443 and "
+                          "80, or 427) and Proxmox VE (8006, 8007 or 8008). ")
+
+
+@pytest.mark.parametrize("state", ["failed", "queued", "skipped", "partial"])
+def test_r4b_nit5_l1_shows_whatever_state_the_ports_stage_ended_in(tmp_path, state):
+    # NIT-2 kept as built (pen: "L1 is always shown"): with a ports stage every device got the same treatment, so the
+    # limit holds; the pen may narrow it to done/partial
+    stages = {**STAGES, "ports": StageState(state=state)}
+    assert L1 in _method(_run(tmp_path, DEVICES, stages=stages))

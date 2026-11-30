@@ -20,10 +20,6 @@ def render_html(ctx) -> str:
     return render_main(ctx) + render_annex(ctx)
 
 
-# NEXT 168 PLAN §9b (c): v2 has no "Devices that looked like a hypervisor" block yet; R4 (ui-4) ports v1's method.hypervisor
-# words verbatim, and R8 does not start until these pass. strict: they turn red the day R4 lands, so the marker comes off.
-R4_HV = pytest.mark.xfail(strict=True, reason="NEXT 168 R4: v2 does not yet render v1's hypervisor section (PLAN §9b (c))")
-
 ALL_RAN = {s: "done" for s in hvwords.DEEP}
 NONE_RAN = {s: "skipped" for s in hvwords.DEEP}
 ESXI = {"full_name": "VMware ESXi 8.0.9 build-50000000", "name": "VMware ESXi", "api_type": "HostAgent",

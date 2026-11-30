@@ -350,8 +350,14 @@ def missed_line(signatures: dict | None) -> str:
     by_name: dict[str, list[str]] = {}
     for sig, when in signatures.items():
         (key, ports), = when.items()
-        by_name.setdefault(SIGNATURE_NAMES[sig], []).append((" with " if key == "ports_all" else " or ").join(
-            str(p) for p in ports))
+        ports = [str(p) for p in dict.fromkeys(ports)]          # review r4 NIT-3: a repeated port is named once
+        if len(ports) == 1:
+            alt = ports[0]
+        elif key == "ports_all":                                # "902 with 443", "902 with 443 and 80"
+            alt = ports[0] + " with " + _and(ports[1:])
+        else:                                                   # "8006 or 8007", "8006, 8007 or 8008"
+            alt = ", ".join(ports[:-1]) + " or " + ports[-1]
+        by_name.setdefault(SIGNATURE_NAMES[sig], []).append(alt)
     named = [f"{name} ({', or '.join(alts)})" for name, alts in by_name.items()]
     return f"The scanner recognises a hypervisor by its management ports: {_and(named)}. " + MISSED_TAIL
 
