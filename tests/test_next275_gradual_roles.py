@@ -219,3 +219,19 @@ def test_red15_the_hint_class_words_are_the_consoles_own():
                             ("switch", "", "Network device"), ("domain-controller", "", "Server")]:
         assert likely_roles.hint_class_word(role, os_) == want, role
         assert f"one: '{want}'" in js
+
+
+@pytest.mark.parametrize("hold", ["stopping", "marker"])
+def test_red14_no_new_hint_while_a_stop_is_out_and_the_shown_ones_stay(tmp_path, hold):
+    """Pen ruling (30 Nov, simple form): while the manager says stopping or the stop-not-confirmed marker exists, no new role_hint
+    event; the ones of the last snapshot before the hold stay (FileMemo). A fresh memo under the hold emits none (fails closed)."""
+    from app.manager import STOP_MARKER
+    memo = FileMemo()
+    before = hints(snap(tmp_path, plant(tmp_path, 2, auto={}), memo=memo))         # ports done: T2 hints
+    assert before and not any(e["patch"]["role_likely"]["rule"].startswith("role:") for e in before)
+    run_dir = plant(tmp_path, 3, auto={})                                         # versions done: T3 would come now
+    over = {"stopping": True} if hold == "stopping" else None
+    if hold == "marker":
+        (run_dir / STOP_MARKER).write_text('{"launched": true}')
+    assert hints(snap(tmp_path, run_dir, memo=memo, status_over=over)) == before
+    assert hints(snap(tmp_path, run_dir, memo=FileMemo(), status_over=over)) == []
