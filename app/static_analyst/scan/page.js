@@ -182,11 +182,12 @@ async function onClick(e) {
   if (x) { if (!x.disabled) cancel(); return; }   // off while a call is out or after one was taken (review S-a); send() also refuses a second
   const b = e.target.closest('[data-call]');
   if (!b || b.disabled) return;
-  atEntry = false;
   const fields = calls[Number(b.dataset.call)];
   if (!fields) return;
   const r = await send(fields);
-  if (r !== null) afterCall(r, fields.action);
+  if (r === null) return;
+  atEntry = false;    // NEXT 287 r2 M2: only once the call went out and came back (as onTopClick): a poll while it is out redraws the entry screen, never the old answer
+  afterCall(r, fields.action);
 }
 // #34 (SAFETY): Cancel drops the shown proposal on the server (action=cancel with its answer id: it launches nothing), then leaves
 // for Live as before, so Scan reopens on the true state. A refused or failed cancel changes nothing on the server, and Scan shows
@@ -386,10 +387,10 @@ function stepOf(st, refused) {
   if (st?.stop_failed === true || domFailed()) return { cur: 0, stop: false };
   if (launchHold(st)) return { cur: 3, stop: false };                    // A1: authorised, the scan's own step
   if (ph !== 'running' && stopHeld()) return { cur: 0, stop: false };     // NIT-3
-  if (entryStart(st)) return { cur: 0, stop: false };
   if (ph === 'running') return { cur: 3, stop: false };
   if (ph === 'starting') return { cur: launched && st?.here === true ? 3 : 1, stop: false };   // A1: an authorised start is step 3, never step 1 again
   if (refused) return { cur: 2, stop: false };
+  if (entryStart(st)) return { cur: 0, stop: false };                     // NEXT 287 r2 N1: below refused, as screenHTML orders them
   if (ph !== 'answered') return { cur: 0, stop: false };
   if (!a) return { cur: 1, stop: true };
   if (s === 'ask') return { cur: 2, stop: false };
