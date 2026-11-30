@@ -166,17 +166,18 @@ def _comparable(version: str | None) -> str | None:
 # the CPE's version either); vulns.json records the port ("version not exact (…): not matched"). Only the version field is
 # read, never the product name. The UI's copy of this rule is app/static/ui/model.js versionNotExact; both are tested against
 # tests/fixtures/inexact_versions.json. Exact versions with a distro revision ("7.4p1-21", "2.4.41-4ubuntu0.3",
-# "8.4p1 Debian 5+deb11u3", "5.5.5-10.3.23-MariaDB") stay exact.
+# "8.4p1 Debian 5+deb11u3", "5.5.5-10.3.23-MariaDB", "1.2-3.4") and nmap's SQL Server builds ("13.00.6300.00; SP3+": the "+" is
+# the service pack's) stay exact: a false "not exact" hides real CVEs, the worse direction (review 2462b4b4; pen: no unspaced
+# X-Y form). ASCII only, as the JS copy (no u flag); every alternative is linear in the input's length (a timing test pins it).
 _INEXACT = re.compile("|".join((
     r"\b(?:or|and)\s+(?:earlier|older|before|lower|below|prior|later|newer|above|higher|greater|after)\b",  # X or earlier
     r"^\s*(?:<=?|>=?|=<|=>|~|before\b|prior\s+to\b|up\s+to\b|until\b|through\b|after\b|since\b|from\b|below\b|above\b)\s*\d",
-    r"\d\+(?:\s|$)",                                     # X+ (not 5+deb11u3: a revision goes on with a letter)
+    r"(?:^|\s)\d+(?:\.\d+)*\+(?=\s|$)",                     # X+ as a whole token (not 5+deb11u3, not "SP2+")
     r"[\w.]\s+(?:-|\u2013|to|through|thru|until)\s+\d",    # X - Y, X to Y, X through Y
-    r"^\s*\d+(?:\.\d+)+\s*[-\u2013]\s*\d+(?:\.\d+)+\s*$",   # X-Y, both sides plain dotted numbers
     r"\bbetween\s+\d",                                    # between X and Y
-    r"(?:^|[.\s])[x*](?=[.\s]|$)",                         # 5.X, 2.4.x, 1.*
-    r"\d[\w.]*\s+or\s+\d",                                # X or Y
-)), re.IGNORECASE)
+    r"\d\.[x*](?![A-Za-z0-9])",                           # 5.X, 2.4.x, 1.* (a digit first: not "OS X 10.6")
+    r"(?:^|\s)\d[\w.]*\s+or\s+\d",                         # X or Y (from a token's start: linear, review SHOULD 1)
+)), re.IGNORECASE | re.ASCII)
 
 
 def inexact_version(version: str | None) -> bool:

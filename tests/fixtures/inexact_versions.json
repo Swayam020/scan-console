@@ -1,5 +1,5 @@
 {
-  "_doc": "FIX 2 (Swayam 30 Nov, UNKNOWN-ENV-30N): version fields that name no one version, and exact ones from several products and distros that must stay exact. Each row is [product, version]. Read by tests/test_accuracy_or_earlier.py (scanengine.vulnkb.match_banner.inexact_version) and tests/node/inexact_versions.test.mjs (app/static/ui/model.js versionNotExact): one rule, two copies, one list. The first inexact row is nmap's own string from run 20261130_120518.",
+  "_doc": "FIX 2 (Swayam 30 Nov, UNKNOWN-ENV-30N): version fields that name no one version, and exact ones from several products and distros that must stay exact. Each row is [product, version]. Read by tests/test_accuracy_or_earlier.py (scanengine.vulnkb.match_banner.inexact_version) and tests/test_accuracy_or_earlier_node.py (app/static/ui/model.js versionNotExact): one rule, two copies, one list. The first inexact row is nmap's own string from run 20261130_120518. Review 2462b4b4: nmap's SQL Server builds ('<build>; SP2+') and an unspaced 'X-Y' (no nmap evidence; it reads like a Debian revision) are exact; one non-ASCII row each side (ASCII only, both copies).",
   "inexact": [
     ["MariaDB", "10.3.23 or earlier"],
     ["MariaDB", "10.4.1 or older"],
@@ -11,7 +11,6 @@
     ["OpenSSH", ">= 8.2"],
     ["Apache httpd", "2.4.X"],
     ["Apache httpd", "2.2.15 to 2.2.34"],
-    ["Apache httpd", "2.4.0-2.4.29"],
     ["Apache httpd", "2.4.49 or newer"],
     ["nginx", "1.18+"],
     ["nginx", "<= 1.20.1"],
@@ -29,7 +28,8 @@
     ["Exim smtpd", "up to 4.94"],
     ["lighttpd", "1.4.x"],
     ["Postfix smtpd", "3.4 or below"],
-    ["Apache Tomcat", "9.0.0 – 9.0.30"]
+    ["Apache Tomcat", "9.0.0 – 9.0.30"],
+    ["Acme", "١٫٢ or later"]
   ],
   "exact": [
     ["MariaDB", "10.11.6-MariaDB-0+deb12u1"],
@@ -58,6 +58,14 @@
     ["vsftpd", "3.0.5"],
     ["Before Widget", "1.0"],
     ["Older Systems httpd", "2.1"],
-    ["Earlier Or Later CMS", "3.2.1"]
+    ["Earlier Or Later CMS", "3.2.1"],
+    ["Microsoft SQL Server", "13.00.6300.00; SP3+"],
+    ["Microsoft SQL Server", "9.00.3054; SP2+ MS08-040"],
+    ["Microsoft SQL Server", "10.00.4064; SP2+ MS11-049"],
+    ["Apache httpd", "2.4.0-2.4.29"],
+    ["Acme", "1.2-3.4"],
+    ["Acme", "٣ - ٤"],
+    ["Apple", "OS X 10.6"],
+    ["Acme", "1.2.3 x86_64"]
   ]
 }

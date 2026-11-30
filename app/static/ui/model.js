@@ -112,17 +112,19 @@ const matchable = (p) => Boolean(p?.product) || (Array.isArray(p?.cpes) && p.cpe
 const INEXACT = new RegExp([
   String.raw`\b(?:or|and)\s+(?:earlier|older|before|lower|below|prior|later|newer|above|higher|greater|after)\b`,
   String.raw`^\s*(?:<=?|>=?|=<|=>|~|before\b|prior\s+to\b|up\s+to\b|until\b|through\b|after\b|since\b|from\b|below\b|above\b)\s*\d`,
-  String.raw`\d\+(?:\s|$)`,
+  String.raw`(?:^|\s)\d+(?:\.\d+)*\+(?=\s|$)`,
   String.raw`[\w.]\s+(?:-|\u2013|to|through|thru|until)\s+\d`,
-  String.raw`^\s*\d+(?:\.\d+)+\s*[-\u2013]\s*\d+(?:\.\d+)+\s*$`,
   String.raw`\bbetween\s+\d`,
-  String.raw`(?:^|[.\s])[x*](?=[.\s]|$)`,
-  String.raw`\d[\w.]*\s+or\s+\d`,
+  String.raw`\d\.[x*](?![A-Za-z0-9])`,
+  String.raw`(?:^|\s)\d[\w.]*\s+or\s+\d`,
 ].join('|'), 'i');
 export const versionNotExact = (version) => typeof version === 'string' && version !== '' && INEXACT.test(version);
 /** FIX 2: the drawer's port line under the product once the lookup ran: "version not exact (<version>): not matched" for a port it
- *  could match (a product or a CPE) whose version names no one version; '' otherwise. As vulns.json `version_not_exact`. */
-export const portVersionNote = (p, state) => (matchingRan(state) && matchable(p) && versionNotExact(p?.version)
+ *  could match (a product or a CPE) whose version names no one version; '' otherwise. As vulns.json `version_not_exact`.
+ *  Review 2462b4b4 MUST 1: never when the device has a row (v.vulns, v.possible) on that port: a run looked up before FIX 2 did
+ *  match it, and the line would contradict its own rows (old runs claim nothing). */
+const rowOnPort = (v, port) => [...(v?.vulns || []), ...(v?.possible || [])].some((r) => r && r.port === port);
+export const portVersionNote = (p, state, v) => (matchingRan(state) && matchable(p) && versionNotExact(p?.version) && !rowOnPort(v, p?.port)
   ? `version not exact (${String(p.version).trim()}): not matched` : '');
 /** 3b: the one reason a device is not checked although the lookup ran: none of its ports had a product or a CPE, so there was
  *  nothing to match it against. Lower case, no full stop, as uncheckedWhy. */

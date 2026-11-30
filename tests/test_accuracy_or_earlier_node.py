@@ -21,12 +21,18 @@ HARNESS = r"""
 const [, , root, vectorsJson, portsJson] = process.argv;
 globalThis.document = { querySelector: () => null };
 const M = await import(root + '/model.js');
-const V = JSON.parse(vectorsJson);
+const V = JSON.parse(vectorsJson), PORT0 = JSON.parse(portsJson)[0];
 const ran = { coverage: { vulns: { word: 'checked' } } }, notRan = { coverage: { vulns: { word: 'not checked' } } };
 console.log(JSON.stringify({
   inexact: V.inexact.map(([, v]) => M.versionNotExact(v)), exact: V.exact.map(([, v]) => M.versionNotExact(v)),
   odd: [null, undefined, '', 5].map((v) => M.versionNotExact(v)),
   notes: JSON.parse(portsJson).map((p) => [M.portVersionNote(p, ran), M.portVersionNote(p, notRan)]),
+  // review 2462b4b4 MUST 1: an old-run-shaped device (looked up before FIX 2) with rows on the port: no line; a row on another port: the line
+  old: [[{ port: 3306, cve: 'CVE-2021-0001' }], []].flatMap((rows) => [M.portVersionNote(PORT0, ran, { vulns: rows, possible: [] }),
+                                                     M.portVersionNote(PORT0, ran, { vulns: [], possible: rows })])
+       .concat([M.portVersionNote(PORT0, ran, { vulns: [{ port: 22 }], possible: [{ port: 80 }] })]),
+  // review SHOULD 1: linear at 64 KiB (the old alternative 8 took 8 s here)
+  ms: ['1'.repeat(65536), '1.'.repeat(32768), '1a'.repeat(32768), '1 '.repeat(32768)].map((x) => { const t = Date.now(); M.versionNotExact(x); return Date.now() - t; }),
 }));
 """
 
@@ -53,12 +59,15 @@ def test_the_ui_copy_agrees_with_every_vector_and_says_the_drawer_line(tmp_path)
     assert out["exact"] == [False] * len(vectors["exact"]), [v for v, ok in zip(vectors["exact"], out["exact"]) if ok]
     assert out["odd"] == [False, False, False, False]
     assert out["notes"] == [["version not exact (10.3.23 or earlier): not matched", ""], ["", ""], ["", ""], ["", ""]]
+    assert out["old"] == ["", "", "version not exact (10.3.23 or earlier): not matched",
+                          "version not exact (10.3.23 or earlier): not matched", "version not exact (10.3.23 or earlier): not matched"]
+    assert max(out["ms"]) < 1000, out["ms"]
 
 
 def _py_alternatives():
     src = (ROOT / "scanengine" / "vulnkb" / "match_banner.py").read_text()
     body = src[src.index("_INEXACT = re.compile"):]
-    tup = body[body.index("((") + 1:body.index(")), re.IGNORECASE")+1]
+    tup = body[body.index("((") + 1:body.index(")), re.IGNORECASE | re.ASCII)")+1]
     return list(ast.literal_eval(tup))
 
 
@@ -70,11 +79,11 @@ def _js_alternatives():
 
 def test_the_two_copies_are_the_same_alternatives_in_the_same_order():
     py, js = _py_alternatives(), _js_alternatives()
-    assert len(py) == 8 and py == js
+    assert len(py) == 7 and py == js                  # review 2462b4b4 SHOULD 3 (pen): the unspaced X-Y alternative dropped
 
 
 def test_the_drawer_port_row_prints_the_note():
     frame = (UI / "frame.js").read_text()
     row = frame[frame.index('<table class="t dw-ports">'):]
     row = row[:row.index("</table>")]
-    assert "model.portVersionNote(p, feed.state)" in row
+    assert row.count("model.portVersionNote(p, feed.state, v)") == 1     # once per port (NIT), with the device (MUST 1)

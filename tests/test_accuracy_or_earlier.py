@@ -46,6 +46,15 @@ def test_the_vectors_cover_several_products_each_with_an_exact_pair():
     assert need <= products(VECTORS["inexact"]) and need <= products(VECTORS["exact"])
 
 
+@pytest.mark.parametrize("text", ["1" * 65536, "1." * 32768, "1a" * 32768, "1 " * 32768], ids=["digits", "dots", "letters", "spaces"])
+def test_the_rule_is_linear_on_a_64_kib_field(text):
+    """review 2462b4b4 SHOULD 1: nothing limits the field's length (parsers.py copies it); the old alternative 8 took 65 s here."""
+    import time
+    t = time.monotonic()
+    inexact_version(text)
+    assert time.monotonic() - t < 1.0
+
+
 def test_none_and_empty_are_not_inexact():
     assert inexact_version(None) is False and inexact_version("") is False
 
