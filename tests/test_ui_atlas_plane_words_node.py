@@ -103,7 +103,7 @@ def test_on_a_phone_the_view_buttons_and_names_keep_off_the_internet():
     narrow = css[css.index("@media (max-width: 1100px) {"):]
     assert ".at.plane .at-pov { top: 392px; bottom: auto; max-width: none; }" in narrow[:narrow.index("\n}\n")]
     assert "@media (max-width: 640px) { .at-lab { font-size: 10.5px; } .at-lab b { font-size: 15px; }" in css
-    un = scene[scene.index("  function unclash() {"):scene.index("  function unclash() {") + 2500]
+    un = scene[scene.index("  function unclash() {"):scene.index("\n  function ", scene.index("  function unclash() {") + 10)]   # the whole function (RING-B-30N grew it)
     assert "const sky = opt.plane && labs.querySelector('.at-lab.inet');" in un
     assert un.index("placed.push(box(parseFloat(sky.style.left) - w / 2") < un.index("for (const e of els) {")
 

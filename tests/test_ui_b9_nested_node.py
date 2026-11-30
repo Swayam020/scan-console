@@ -5,7 +5,11 @@ properly alligned"). Live, the map and the 2D twin share one layout (scene.js ne
 - its groups' rings inside it in one row (two rows only when one row would be too small to read), every dot inside its group;
 - the group names on one baseline, the rings evenly spaced and vertically centred in the network ring;
 - the network ring centred between the cards and clear of every card, button and the twin (the view toolbar at 1920);
-- a list of networks: more sit side by side, each its own ring."""
+- a list of networks: more sit side by side, each its own ring.
+RING-B-30N (Swayam 30 Nov 14:0x, layout B, circle packing; pen's tight-pack spec): the groups' rings front-chain packed (the biggest
+first, each next tangent to two on the front chain), rings 4 px apart, the network ring the smallest circle round them 8 px off (no
+growth: area follows the count, equal counts look equal), the subnet a tab standing on its top, each group's name inside its ring
+(the orbits leave a hole for it), fill >= 0.65 where two equal largest rings do not cap it, the widest gap <= 12 px."""
 import json
 import math
 
@@ -45,28 +49,37 @@ def _pt(cx, cy, rx, ry, n, a):
     return cx + math.copysign(abs(c) ** (2 / n), c) * rx, cy + math.copysign(abs(s) ** (2 / n), s) * ry
 
 
+def _round(n, g):
+    """a group's centre in the network's round space (host y over the flatness sq), where every ring is a circle"""
+    return g["x"], (g["y"] - n["cy"]) / n["sq"] + n["cy"]
+
+
 def _check(p, room):
     W, M = room["W"], 10
+    assert p["pack"] == "front"
     for n in p["nets"]:
-        cx, cy, rx, ry, en = n["cx"], n["cy"], n["rx"], n["ry"], n["n"]
-        assert en in (2, 2.5, 3, 4)
-        # every dot inside its group, every group (and its name) inside its network
-        for g in n["groups"]:
-            assert len(g["pts"]) == g["m"]
+        cx, cy, rx, ry, en, sq = n["cx"], n["cy"], n["rx"], n["ry"], n["n"], n["sq"]
+        assert en == 2 and abs(ry - rx * sq) < .01                                       # a circle seen at the scene's tilt
+        gs = n["groups"]
+        for g in gs:
+            assert len(g["pts"]) == g["m"] and abs(g["b"] - g["a"] * sq) < .01
             for dx, dy in g["pts"]:
-                assert _ell(g["x"] + dx, g["y"] + dy, g["x"], g["y"], g["a"], g["b"]) < .95, (g, dx, dy)
-            for t in range(72):
-                a = t / 36 * math.pi
-                assert _ell(g["x"] + math.cos(a) * g["a"], g["y"] + math.sin(a) * g["b"], cx, cy, rx, ry, en) < 1, g
-            for px in (g["x"] - g["nameW"] / 2, g["x"] + g["nameW"] / 2):
-                for py in (g["base"], g["base"] - g["lh"]):
-                    assert _ell(px, py, cx, cy, rx, ry, en) < 1, ("name outside the network ring", g)
-            assert abs(g["base"] - (g["y"] - g["rowB"] - 6)) < .01                    # the name sits on its own row's rings
-        # the subnet: centred on the ring's top line, below the horizon, inside the scene, over every name
+                assert _ell(g["x"] + dx, g["y"] + dy, g["x"], g["y"], g["a"], g["b"]) < .95, (g, dx, dy)   # every dot inside its group
+            assert g["nameW"] == 0 and g["lh"] == 0 and g["nameIn"] > 0 and abs(g["base"] - g["y"]) < .01   # the name inside, at the middle
+            x, y = _round(n, g)
+            assert rx - math.hypot(x - cx, y - cy) - g["a"] >= 8 - .01, ("ring 8 px off the network ring", g)
+            if g["m"] > 1:                                                               # the hole for the name: no dot in the middle
+                assert g["orb"][0] > 0 and min(math.hypot(dx, dy / sq) for dx, dy in g["pts"]) >= g["orb"][0] - .01
+        far = max(math.hypot(_round(n, g)[0] - cx, _round(n, g)[1] - cy) + g["a"] for g in gs)
+        assert rx - far <= 8 + rx * (1 / math.cos(math.pi / 32) - 1) + .01, ("the network ring hugs its groups", rx, far)   # the smallest circle round them (a 32-gon round each ring)
+        for i, g in enumerate(gs):                                                       # 4 px apart, never more than 12 to the nearest
+            gaps = [math.hypot(_round(n, g)[0] - _round(n, h)[0], _round(n, g)[1] - _round(n, h)[1]) - g["a"] - h["a"] for j, h in enumerate(gs) if j != i]
+            if gaps:
+                assert min(gaps) >= 4 - .01 and min(gaps) <= 12, (i, gaps)
+        # the subnet: a tab standing on the ring's top, below the horizon, inside the scene
         lx, ly = n["lab"]
-        assert abs(ly - (cy - ry)) < .01 and abs(lx - cx) < .01
-        assert ly - room["NH"] / 2 >= room["hz"] + 4, (ly, room["hz"])
-        assert all(ly + room["NH"] / 2 < g["base"] - g["lh"] for g in n["groups"])
+        assert abs(lx - cx) < .01 and abs(ly + room["NH"] / 2 - (cy - ry + 2 * 1)) < 2.5, (ly, cy - ry)
+        assert ly - room["NH"] / 2 >= room["hz"] + 4 - .01, (ly, room["hz"])
         assert room["NW"] / 2 + 8 <= lx <= W - 8 - room["NW"] / 2
         # clear of every card, button and the twin, and inside the scene
         assert cx - rx >= 28 - .01 and cx + rx <= W - 28 + .01 and cy + ry <= room["bot"] + .01
@@ -80,54 +93,43 @@ def _check(p, room):
             assert not (b["l"] < lx + room["NW"] / 2 and lx - room["NW"] / 2 < b["r"] and b["t"] < ly + room["NH"] / 2 and ly - room["NH"] / 2 < b["b"]), ("subnet on a box", b)
 
 
-def _rows(n):
-    rows = {}
+def _fill(n):
+    return sum(g["a"] ** 2 for g in n["groups"]) / n["rx"] ** 2
+
+
+SYN_72 = [{"m": 42, "nameW": 150}, {"m": 10, "nameW": 90}, {"m": 10, "nameW": 200}, {"m": 10, "nameW": 170}]   # one big group, three equal
+SYN_72_17 = [{"m": 42, "nameW": 133}, {"m": 10, "nameW": 80}, {"m": 10, "nameW": 178}, {"m": 10, "nameW": 151}]
+
+
+@sts.needs_node
+def test_live_1920_packs_the_rings_tight_round_the_biggest_and_centred_between_the_cards():
+    for groups, room, floor in [(GROUPS, LIVE_1920, .58), (SYN_72, LIVE_1920, .65), (GROUPS_17, LIVE_1366, .56), (SYN_72_17, LIVE_1366, .62)]:
+        p = _plan([{"groups": groups}], room)
+        _check(p, room)
+        n = p["nets"][0]
+        assert _fill(n) >= floor, (room["W"], [g["m"] for g in groups], _fill(n))       # 0.65 where two equal largest rings do not cap it
+        assert abs(n["cx"] - (room["bl"] + room["br"]) / 2) < .01                       # the ring centred between the cards
+    big = _plan([{"groups": GROUPS}], LIVE_1920)
+    assert big["nets"][0]["rx"] >= 500 and big["u"] >= 40, big["u"]                     # big: it fills the free scene
+
+
+@sts.needs_node
+def test_area_follows_the_count_and_equal_counts_look_equal():
+    n = _plan([{"groups": GROUPS}], LIVE_1920)["nets"][0]
+    by = {}
     for g in n["groups"]:
-        rows.setdefault(round(g["y"], 3), []).append(g)
-    return [sorted(r, key=lambda g: g["x"]) for _, r in sorted(rows.items())]
+        by.setdefault(g["m"], set()).add(round(g["a"], 3))
+    assert all(len(v) == 1 for v in by.values()), by                                     # the two groups of 9 the same size
+    a1, a3, a9 = (next(iter(by[m])) for m in (1, 3, 9))
+    assert abs(a9 / a1 - 3) < .01 and abs(a3 / a1 - math.sqrt(3)) < .01                  # radius by the square root of the count
 
 
 @sts.needs_node
-def test_live_1920_is_one_row_aligned_centred_and_clear_of_the_toolbar():
-    p = _plan([{"groups": GROUPS}], LIVE_1920)
-    _check(p, LIVE_1920)
-    n = p["nets"][0]
-    assert p["cols"] == 4 and len(_rows(n)) == 1 and n["n"] in (2, 2.5, 3, 4)           # his pick: the four rings in one row; build 10: a ring that hugs them
-    assert len({round(g["base"], 3) for g in n["groups"]}) == 1                         # one baseline for the names
-    assert all(abs(g["y"] - n["cy"]) < .01 for g in n["groups"])                       # vertically centred in the network ring
-    r = _rows(n)[0]
-    gaps = [(b["x"] - b["w"] / 2) - (a["x"] + a["w"] / 2) for a, b in zip(r, r[1:])]
-    assert max(gaps) - min(gaps) < .01 and min(gaps) > 0, gaps                          # evenly spaced
-    assert abs((r[0]["x"] - r[0]["w"] / 2 + r[-1]["x"] + r[-1]["w"] / 2) / 2 - n["cx"]) < .01   # the row centred in the ring
-    assert abs(n["cx"] - (LIVE_1920["bl"] + LIVE_1920["br"]) / 2) < .01                  # the ring centred between the cards
-    assert n["rx"] >= 500 and p["u"] >= 40, (n["rx"], p["u"])                            # big: it fills the free scene
-
-
-@sts.needs_node
-def test_live_1366_stays_aligned_whichever_rows_it_takes():
-    p = _plan([{"groups": GROUPS_17}], LIVE_1366)
-    _check(p, LIVE_1366)
-    n = p["nets"][0]
-    rows = _rows(n)
-    assert p["u"] >= 18, p["u"]
-    for r in rows:
-        assert len({round(g["base"], 3) for g in r}) == 1                               # one baseline per row
-    cols = [[g["x"] for g in r] for r in rows if len(r) == p["cols"]]
-    for c in cols[1:]:
-        assert all(abs(a - b) < .01 for a, b in zip(c, cols[0]))                        # columns line up between rows
-    mid = (rows[0][0]["y"] + rows[-1][0]["y"]) / 2
-    assert abs(mid - n["cy"]) < .01                                                      # the rows centred in the network ring
-    assert abs(n["cx"] - (LIVE_1366["bl"] + LIVE_1366["br"]) / 2) < .01
-
-
-@sts.needs_node
-def test_one_row_unless_it_is_too_small_to_read():
-    wide = dict(LIVE_1920, boxes=[])
-    assert _plan([{"groups": GROUPS}], wide)["cols"] == 4
-    narrow = dict(LIVE_1920, bl=700, br=1220, boxes=[{"l": 0, "r": 688, "t": -1e9, "b": 1e9}, {"l": 1232, "r": 1920, "t": -1e9, "b": 1e9}])
-    p = _plan([{"groups": GROUPS}], narrow)
-    _check(p, narrow)
-    assert p["cols"] == 2 and p["u"] >= 20, p                                            # 2 x 2 when one row would be tiny
+def test_the_same_groups_in_any_order_get_the_same_layout_live_or_reloaded():
+    a = _plan([{"groups": GROUPS}], LIVE_1920)["nets"][0]["groups"]
+    rev = _plan([{"groups": GROUPS[::-1]}], LIVE_1920)["nets"][0]["groups"][::-1]
+    for g, h in zip(a, rev):
+        assert abs(g["x"] - h["x"]) < .01 and abs(g["y"] - h["y"]) < .01 and abs(g["a"] - h["a"]) < .01
 
 
 @sts.needs_node
@@ -135,11 +137,18 @@ def test_more_networks_sit_side_by_side_each_its_own_ring():
     nets = [{"groups": GROUPS[:2]}, {"groups": GROUPS[2:]}, {"groups": [{"m": 30, "nameW": 120}]}]
     p = _plan(nets, LIVE_1920)
     _check(p, LIVE_1920)
-    ns = sorted(p["nets"], key=lambda n: n["cx"])
+    ns = p["nets"]
     assert len(ns) == 3
-    for a, b in zip(ns, ns[1:]):
-        assert a["cx"] + a["rx"] < b["cx"] - b["rx"]                                       # never touch
-    assert len({round(n["cy"], 3) for n in ns}) == 1
+    NH = LIVE_1920["NH"]
+    for i, a in enumerate(ns):                                                           # never touch, subnet tabs included (RING-B-30N: rows of networks when that fits them bigger)
+        for b in ns[i + 1:]:
+            apart_x = a["cx"] + a["rx"] < b["cx"] - b["rx"] or b["cx"] + b["rx"] < a["cx"] - a["rx"]
+            apart_y = a["cy"] + a["ry"] < b["cy"] - b["ry"] - NH or b["cy"] + b["ry"] < a["cy"] - a["ry"] - NH
+            assert apart_x or apart_y, (a, b)
+    rows = {}
+    for n in ns:
+        rows.setdefault(round(n["cy"], 3), []).append(n)
+    assert len(rows) <= 2 and max(len(r) for r in rows.values()) >= 2                  # side by side, in at most two rows
 
 
 @sts.needs_node
@@ -181,18 +190,15 @@ def test_the_subnet_keeps_its_slash():
     assert ".at-lab.at-net b { font-family: var(--d3-mono);" in CSS
 
 
-@sts.needs_node
-def test_a_name_wider_than_its_ring_takes_two_lines_and_the_ring_holds_it():
-    """review SHOULD 5: the two-line name is the plan's (lines, nameW2, LH2), so the network ring is sized round the taller block.
-    build 10: names wrap only when one-line rings would be under NEST.READ and wrapping fits them bigger."""
-    room = dict(LIVE_1366, bot=LIVE_1366["bot"] - 70)                                 # one-line rings would be under READ here, and wrapping fits them bigger
-    p = _plan([{"groups": GROUPS_17}], room)
-    _check(p, room)
-    by = {g["m"]: g for g in p["nets"][0]["groups"] if g["m"] != 9}
-    two = [g for g in p["nets"][0]["groups"] if g["lines"] == 2]
-    assert two and all(g["nameW"] < 2 * g["a"] or g["nameW"] == g["w"] for g in two)
-    assert all(g["lh"] == 53 for g in two) and all(g["lh"] == 34 for g in p["nets"][0]["groups"] if g["lines"] == 1)
-    assert by[1]["lines"] == 1                                                            # "Endpoints" is one word: one line
+def test_a_name_inside_its_ring_takes_the_fullest_form_that_fits_its_hole():
+    """RING-B-30N: the name in the hole the orbits leave: two lines (name, count), one line, a short name (a likely group's guess in
+    italics), else the count alone; scaled to the hole (never under half size), the full name on hover; a worst device's tag steps over it."""
+    lab = JS[JS.index("  function labels() {"):JS.index("  function unclash() {")]
+    assert "if (FIELD && d.poly && d.nin) {" in lab and 'class="at-lab at-in"' in lab and 'data-fw="' in lab and 'title="${esc(`${name}: ${cnt}`)}"' in lab
+    un = JS[JS.index("  function unclash() {"):JS.index("\n  function ", JS.index("  function unclash() {") + 10)]
+    assert "if (e.dataset.fw) {" in un and "Math.max(.5, kk)" in un and "continue;" in un
+    assert "nin: plan.pack === 'front'," in JS
+    assert ".at-lab.at-in { transform: translate(-50%, -50%);" in CSS and ".at-lab.at-in b.lk { font-style: italic; }" in CSS
 
 
 @sts.needs_node
@@ -239,16 +245,6 @@ def test_a_possible_only_light_is_steel_and_the_key_names_it_apart_from_nothing_
     assert "'Nothing found']" not in key
 
 
-@sts.needs_node
-def test_build10_names_stay_on_one_line_at_1366_when_the_rings_stay_readable():
-    """pen build 10 item 2: at 1366 'Printers and cameras' and 'Not identified yet' keep one line, since the rings still read (u >= READ)."""
-    p = _plan([{"groups": GROUPS_17}], LIVE_1366)
-    _check(p, LIVE_1366)
-    gs = p["nets"][0]["groups"]
-    assert all(g["lines"] == 1 and g["lh"] == 34 for g in gs) and p["u"] >= 20
-    assert all(g["w"] >= g["nameW"] for g in gs)                                    # the column is as wide as its one-line name
-
-
 MAP_1920 = {"W": 1920, "hz": 201, "bot": 700, "LH": 40, "NH": 26, "NW": 250,         # the map at 1920 (render 931f4baf): nothing beside the ground on the left
             "br": 1625, "boxes": [{"l": 24, "r": 663, "t": -1e9, "b": 185}, {"l": 1625, "r": 1895, "t": -1e9, "b": 409},
                                   {"l": 1580, "r": 1895, "t": 726, "b": 1e9}, {"l": 1597, "r": 1895, "t": 842, "b": 1e9}]}
@@ -262,8 +258,7 @@ def test_build10_the_map_ring_keeps_off_the_screen_edge_under_the_filter_card():
     _check(p, MAP_1920)
     n = p["nets"][0]
     assert n["cx"] - n["rx"] >= 72 - .01 and n["cx"] + n["rx"] <= 1625 + .01
-    assert len({round(g["base"], 3) for g in n["groups"]}) == 1 and p["cols"] == 4      # still one row, one baseline
     small = _plan([{"groups": GROUPS_17}], dict(LIVE_1366, bl=None, br=None, boxes=[]))
     m = small["nets"][0]
     assert m["cx"] - m["rx"] >= 1366 * .04 - .01 and m["cx"] + m["rx"] <= 1366 - 1366 * .04 + .01
-    assert "EDGE: 72, FLOOR: .6 }" in JS and "L = Math.max(28, Math.min(NEST.EDGE, W * .04)), R = W - L" in JS
+    assert "EDGE: 72, FLOOR: .6, PACK: 'front'," in JS and "L = Math.max(28, Math.min(NEST.EDGE, W * .04)), R = W - L" in JS
