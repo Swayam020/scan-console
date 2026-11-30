@@ -1,0 +1,149 @@
+"""NEXT 302 (GO-RECS-30N; spec /data/agentic/briefs/next302/SPEC.md, pen rulings DECIDE-NIGHT-30N item 4): a device no role rule
+names this run, that an earlier scan of the same site identified, gets that identification back as a LABEL.
+
+Shape: the 21:53 scan read 47 raw ports instead of 198 (three suites overlapped its port stage), and devices the afternoon scans had
+named fell to "Not identified yet". The earlier scans' evidence was not wrong; this run's was thin.
+
+The label is `role_likely` = {rule: "earlier:<role>", label, why, source: "scan <run id>"}, the field NEXT 270's likely roles use,
+so every console reader works unchanged. `role` is never touched: counts, filters, findings, the fragile set, the probe plan and
+the report (LAN, `roles.role_or_guess`) read what they read today. Assigned in analyse, after likely_roles.assign; no probe.
+
+Rules (each pinned in tests/test_next302_earlier_identification.py):
+- the source is an earlier run's confirmed `role` only, never its role_likely (a guess, or an earlier "earlier:" label, must not
+  become fact through repetition);
+- the same site's runs folder only: a real directory resolving inside it (a symlinked run folder is skipped), a run id before this
+  one, inventory.json and run.json present; at most LOOKBACK_RUNS runs and LOOKBACK_DAYS days back; a file that cannot be read or
+  has an odd shape is skipped, never a failed analyse;
+- matched by MAC only (any shared one); no MAC, a private (locally administered) or torn MAC gives nothing: an address or a
+  rotating MAC can be another device;
+- the newest run in which a matched device had a role gives it; two of this device's MACs naming two different roles in that run:
+  nothing (fails closed);
+- this run's own evidence first: a port-hint likely rule's guess (the device said something about itself) is kept;
+- a fragile device gets the label too (pen Q1: it says what the device is and changes nothing about how it is treated)."""
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from pathlib import Path
+
+from scanengine import likely_roles
+from scanengine.roles import UNKNOWN
+from scanengine.run import RUN_ID_RE
+
+LOOKBACK_RUNS = 20
+LOOKBACK_DAYS = 30
+RULE_PREFIX = "earlier:"
+
+# the console's own words for each role (app/static/ui/feed.js ROLE_LABEL; a test keeps the two the same)
+ROLE_LABEL = {
+    "firewall": "Firewall", "switch": "Network switch", "access-point": "Wi-Fi access point", "domain-controller": "Domain controller",
+    "pam-vault": "Privileged-access vault", "jump-server": "Jump server", "windows": "Windows computer", "linux": "Linux server",
+    "nas": "Network storage", "printer": "Printer", "camera": "Camera or recorder", "website": "Public website",
+    "mail-gateway": "Mail gateway", "vpn-gateway": "VPN gateway",
+}
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def label_of(role: str) -> str:
+    """The role in words: the console's label, else a site role's id said as words (never the raw id)."""
+    return ROLE_LABEL.get(role) or role.replace("-", " ").replace("_", " ").strip().capitalize()
+
+
+def _when(run_id: str) -> datetime | None:
+    try:
+        return datetime.strptime(run_id[:15], "%Y%m%d_%H%M%S")
+    except ValueError:
+        return None
+
+
+def _said(run_id: str) -> str:
+    t = _when(run_id)
+    return f"{t.day} {_MONTHS[t.month - 1]}, {t:%H:%M}"
+
+
+def _macs(device: dict) -> set[str]:
+    """This device's MACs that can name it: 12 hex digits, universally administered."""
+    macs = device.get("macs")
+    if not isinstance(macs, list):
+        return set()
+    out = set()
+    for m in macs:
+        hexed = likely_roles._bare(m) if isinstance(m, str) else None
+        if hexed is not None and not likely_roles._private(hexed):
+            out.add(hexed)
+    return out
+
+
+def earlier_runs(run_dir: Path) -> list[Path]:
+    """The same site's earlier run folders this run may read, newest first (the folder rules of diff.previous_run, any range,
+    profile or end state), at most LOOKBACK_RUNS and none more than LOOKBACK_DAYS before this run."""
+    now = _when(run_dir.name)
+    if now is None or not run_dir.parent.is_dir():
+        return []
+    root = run_dir.parent.resolve()
+    try:
+        names = sorted((d for d in run_dir.parent.iterdir()
+                        if not d.is_symlink() and d.is_dir() and d.resolve().parent == root
+                        and RUN_ID_RE.match(d.name) and d.name < run_dir.name
+                        and (d / "inventory.json").is_file() and (d / "run.json").is_file()), key=lambda d: d.name, reverse=True)
+    except OSError:
+        return []
+    out = []
+    for d in names[:LOOKBACK_RUNS]:
+        t = _when(d.name)
+        if t is not None and (now - t).days < LOOKBACK_DAYS:
+            out.append(d)
+    return out
+
+
+def _earlier_map(run: Path) -> dict[str, set[str]]:
+    """MAC -> the confirmed roles devices with that MAC had in one earlier run; {} for a file that cannot be read or is odd."""
+    try:
+        devices = json.loads((run / "inventory.json").read_text())
+    except (OSError, ValueError, UnicodeDecodeError):
+        return {}
+    if not isinstance(devices, list):
+        return {}
+    out: dict[str, set[str]] = {}
+    for d in devices:
+        if not isinstance(d, dict):
+            continue
+        role = d.get("role")                       # the run's confirmed role only (never its role_likely)
+        if not isinstance(role, str) or not role or role == UNKNOWN:
+            continue
+        for mac in _macs(d):
+            out.setdefault(mac, set()).add(role)
+    return out
+
+
+def assign(devices: list[dict], run_dir: Path, *, port_hint_rules: frozenset) -> None:
+    """role_likely from an earlier scan on each device whose role is unknown, has a MAC that can name it, and carries no
+    port-hint guess of this run (`port_hint_rules`: the ids of likely-roles.yml's rules with a positive port condition)."""
+    want = [d for d in devices if (d.get("role") or UNKNOWN) == UNKNOWN and _macs(d)
+            and not (isinstance(d.get("role_likely"), dict) and d["role_likely"].get("rule") in port_hint_rules)]
+    if not want:
+        return
+    left = {id(d): d for d in want}
+    for run in earlier_runs(run_dir):
+        if not left:
+            break
+        seen = _earlier_map(run)
+        if not seen:
+            continue
+        for key, d in list(left.items()):
+            found = set().union(*(seen.get(m, set()) for m in _macs(d)))
+            if not found:
+                continue                           # not identified in this run: an older one may have
+            del left[key]
+            if len(found) != 1:
+                continue                           # two roles for one device: no label (fails closed)
+            (role,) = found
+            label = label_of(role)
+            d["role_likely"] = {"rule": f"{RULE_PREFIX}{role}", "label": label,
+                                "why": f"Identified as {label} in the scan of {_said(run.name)}. This scan did not see enough to confirm it.",
+                                "source": f"scan {run.name}"}
+
+
+def port_hint_ids(rules: list) -> frozenset:
+    """The ids of the likely rules that read a positive port condition (likely_roles.PORT_HINTS)."""
+    return frozenset(r.id for r in rules if not likely_roles._maker_only(r.when))

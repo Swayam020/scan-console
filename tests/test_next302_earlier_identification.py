@@ -152,7 +152,7 @@ def test_a_symlinked_run_folder_is_skipped_and_nothing_outside_the_site_is_read(
 def test_e_the_newest_identification_wins_and_unknown_runs_are_passed_over(tmp_path):
     _run(tmp_path, "20261129_100000", [_d("192.0.2.25", role="linux")])
     _run(tmp_path, "20261130_100000", [_d("192.0.2.25", role="windows")])
-    _run(tmp_path, "20261130_200000", [_d("192.0.2.25")])                    # newest: not identified
+    _run(tmp_path, "20261130_200000", [_d("192.0.2.25"), _d("192.0.2.30", macs=("00:1b:21:00:00:30",), role="printer")])   # newest: not this one
     (cur,) = _apply(tmp_path, [_d("192.0.2.25")])
     assert cur["role_likely"]["rule"] == "earlier:windows" and "30 Nov, 10:00" in cur["role_likely"]["why"]
 
@@ -198,7 +198,7 @@ def test_analyse_labels_from_the_earlier_scan_and_every_other_file_is_byte_ident
     from scanengine.analyse import analyse
     from test_next275_gradual_roles import CONFIG, NO_SMB, OUI, plant
 
-    hosts = {"192.0.2.25": (PC_MAC, [445], None, None)}
+    hosts = {"192.0.2.25": (PC_MAC, [], None, None)}           # a thin scan: no port this run, the maker guess only
     outs = {}
     for case in ("without", "with"):
         root = tmp_path / case

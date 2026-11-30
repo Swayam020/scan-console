@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 
 from scanengine import coverage as cov
-from scanengine import cdn, hvwords, inventory, likely_roles, rulestats, rules, vulns
+from scanengine import cdn, earlier_roles, hvwords, inventory, likely_roles, rulestats, rules, vulns
 from scanengine.diff import diff, failed_version_hosts, previous_run, versions_left_out
 from scanengine.oui import FIX
 from scanengine.run import check_schema
@@ -77,6 +77,9 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
     record = _run_record(run_dir)
     likely_roles.assign(devices, likely, judged=likely_roles.fragile_judged(record), auto_fragile=record.get("auto_fragile"),
                         site_fragile=scope.fragile)      # the site's own list only (Scope.fragile; the auto set is apart)
+    # NEXT 302: a device still unknown that an earlier scan of this site identified (MAC match) gets that identification back as a
+    # label (role_likely, rule earlier:<role>); a port-hint guess of this run stays; `role` is untouched, as above
+    earlier_roles.assign(devices, run_dir, port_hint_rules=earlier_roles.port_hint_ids(likely))
     findings = _with_fleet(rules.evaluate(devices, ruleset.rules), run_dir, devices, scope,
                            coverage or cov.CoverageConfig(), scope_sha256)
     # HYPERVISOR-CHECK-30N 5d: the 427-on-ESXi action's known-exploited clause, from the vulns step's KEV record
