@@ -22,7 +22,7 @@ def _fn(text, head, end):
 def test_report_pdf_and_csv_are_real_links_and_csv_is_loopback_only():
     rp = _code(RP.read_text())
     act = _fn(rp, "const actions = (live, ran, state) => {", "\n  };")
-    assert "have.html ? `<a class=\"btn rp-btn solid\" href=\"${base}/report\" target=\"_blank\" rel=\"noopener\">Report</a>${pdf}`" in act
+    assert "have.html ? `<a class=\"btn rp-btn solid\" href=\"${base}/report\" target=\"_blank\" rel=\"noopener\">Report</a>${pdf}${annex}`" in act   # NEXT 168: the annex link after the PDF (loopback only)
     assert "have.pdf ? `<a class=\"btn rp-btn\" href=\"${base}/report.pdf\" target=\"_blank\" rel=\"noopener\">PDF</a>`" in act
     assert "const csv = !ctx.lan && ran ? `<a class=\"btn rp-btn\" href=\"${base}/cves.csv\" download>CSV</a>` : '';" in act
     assert "<a class=\"btn rp-btn\" href=\"#/history\">Compare in History</a>" in act

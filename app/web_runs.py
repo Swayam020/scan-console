@@ -625,6 +625,38 @@ def report_pdf(request: Request, site: str, run_id: str):
                         headers={"Content-Disposition": f'inline; filename="{name}_{run_id}.pdf"'})
 
 
+# NEXT 168 step 4: the technical annex, the report's second file. Loopback only (pen, Q2): neither path is in
+# app/security.py LAN_ROUTE_PATTERNS, so the LAN instance answers 404 before these run
+# (tests/test_next168_annex_routes.py pins it). Otherwise exactly as report_page / report_pdf: a held run is a 409, a
+# missing or planted file a 404.
+@router.api_route("/runs/{site}/{run_id}/annex", methods=["GET", "HEAD"])
+def annex_page(request: Request, site: str, run_id: str):
+    c = console(request)
+    if (held := _held(c, site, run_id, REPORT)) is not None:
+        raise HTTPException(status_code=409, detail=held)
+    page = _run_dir(c, site, run_id) / report.ANNEX_HTML
+    if not report.is_plain_file(page):
+        raise HTTPException(status_code=404, detail="no annex generated for this run")
+    return FileResponse(page, media_type="text/html")
+
+
+@router.api_route("/runs/{site}/{run_id}/annex.pdf", methods=["GET", "HEAD"])
+def annex_pdf(request: Request, site: str, run_id: str):
+    c = console(request)
+    if (held := _held(c, site, run_id, REPORT)) is not None:
+        raise HTTPException(status_code=409, detail=held)
+    pdf = _run_dir(c, site, run_id) / report.ANNEX_PDF
+    if not report.is_plain_file(pdf):
+        raise HTTPException(status_code=404, detail="no annex PDF generated for this run")
+    try:
+        org = load_site(site, c.sites_root).report_org
+    except (SiteError, OSError):
+        org = site
+    name = re.sub(r"[^A-Za-z0-9_-]+", "_", org).strip("_") or site
+    return FileResponse(pdf, media_type="application/pdf",
+                        headers={"Content-Disposition": f'inline; filename="{name}_{run_id}_annex.pdf"'})
+
+
 @router.get("/runs/{site}/{run_id}/cves.csv")
 def run_cves_csv(request: Request, site: str, run_id: str):
     """Every CVE this run's lookup decided, with its verdict, as a download — the very rows

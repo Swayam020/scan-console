@@ -1,0 +1,1 @@
+IBM Plex Mono 2.5.0, from IBM official release https://github.com/IBM/plex/releases/tag/%40ibm/plex-mono%402.5.0 (ibm-plex-mono.zip, 6940652 bytes, sha256 prefix 6d23f01257663d8c), downloaded by the laptop 29 Nov 16:53 IST on Swayam's yes. Files: fonts/complete ttf + woff2, Regular (400) + Medium (500), unmodified; LICENSE.txt = SIL OFL 1.1 with Reserved Font Name "Plex".

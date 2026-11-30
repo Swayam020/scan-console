@@ -49,6 +49,8 @@ from scanengine.site import REPORT_TEXT_DEFAULTS, Site, Theme
 from scanengine.sitelock import print_lock_fd
 from scanengine.tools import scrubbed_environ
 from scanengine.text import plural
+from scanengine import report_main
+from scanengine.client_words import client_text
 
 NO_ANALYSIS = "run has no inventory; run analysis first"   # the one refusal message the CLI prints
 OTHER_ROLES = ("camera", "printer", "unknown")  # roles coverage lists host by host, not per role
@@ -860,6 +862,23 @@ def _hypervisor_rows(run_dir: Path, devices: list, run: RunState) -> dict | None
     return {"sentence": sentence, "rows": rows} if rows else None
 
 
+def _main_blocks(run: RunState, run_dir: Path, site: Site | None, devices: list, report: dict,
+                 rows, vctx, kpis: dict, scan_gaps: dict | None) -> dict:
+    """The main report's (v2, NEXT 168) blocks: which areas were checked, the one ranked fix plan
+    (report_plan, the console's own plan.js), the network by area with each device's worst problem
+    and why a fragile one was left alone, and the at-a-glance figures. Every one is counted from the
+    same run files the rest of the context is; nothing here is typed in."""
+    nets = _site_nets(site)
+    allow = site.scope().allow if site else ()          # read as _site_nets reads it: no second rule
+    areas = report_main.areas_of(run, run_dir, devices, rows, vctx)
+    plan = report_main.plan_of(run, devices, report.get("findings") or [], rows, vctx, areas)
+    network = report_main.network_of(
+        devices, plan, allow, lambda d: fragile_reason(run.auto_fragile, nets, d.get("ips")), run.range,
+        report_main.not_reached(scan_gaps), areas["vulns"]["word"], report_main.partly_reached(scan_gaps))
+    return {"areas": report_main.area_rows(areas, run.state), "plan": plan, "network": network,
+            "glance": report_main.glance_of(kpis, plan, network)}
+
+
 def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
     """Everything the report template is filled from, counted from this run folder. `site` may be
     None (an M1 run, or a folder whose site is gone): the report then knows no organisation, has
@@ -889,17 +908,20 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
         site.dir, site_exceptions.known_rule_ids(site.dir)) if site else ([], []))
     try:
         hv_rows = _hypervisor_rows(run_dir, devices, run)     # inside the try: a junk device refuses naming the run
-        return _context(run, devices, report, diff, wazuh, site, now, notes,
-                        _fleet(run_dir, devices, site),
-                        report_vulns.vulns_context(
-                            vulns.load_vulns(run_dir), devices, run.stages.get("vulns"),
-                            (vulns.load_kb_as_of(run_dir) or {}).get("line"),
-                            # the CVEs a distro backport rules out, which the tiers count and no
-                            # table or total shows; None is the run that wrote no such key, which is
-                            # "not recorded" and never "none ruled out"
-                            vulns.load_ruled_out(run_dir)),
-                        analyst_error, exception_items=items, exception_problems=problems,
-                        not_exact=vulns.load_version_not_exact(run_dir), hv_rows=hv_rows)
+        rows = vulns.load_vulns(run_dir)
+        vctx = report_vulns.vulns_context(
+            rows, devices, run.stages.get("vulns"),
+            (vulns.load_kb_as_of(run_dir) or {}).get("line"),
+            # the CVEs a distro backport rules out, which the tiers count and no
+            # table or total shows; None is the run that wrote no such key, which is
+            # "not recorded" and never "none ruled out"
+            vulns.load_ruled_out(run_dir))
+        ctx = _context(run, devices, report, diff, wazuh, site, now, notes,
+                       _fleet(run_dir, devices, site), vctx,
+                       analyst_error, exception_items=items, exception_problems=problems,
+                       not_exact=vulns.load_version_not_exact(run_dir), hv_rows=hv_rows)
+        ctx.update(_main_blocks(run, run_dir, site, devices, report, rows, vctx, ctx["kpis"], ctx["scan_gaps"]))
+        return ctx
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         # a hand-edited or imported folder: refuse naming the run, as for a corrupt file
         raise ReportError(f"{run_dir}: malformed record in the run files "
@@ -1052,20 +1074,63 @@ _ENV = Environment(loader=FileSystemLoader(str(TEMPLATES)),
                    trim_blocks=True, lstrip_blocks=True)
 _ENV.filters["css"] = _css_string
 _ENV.filters["plural"] = plural          # every count in the page agrees its noun through this
+_ENV.filters["client"] = client_text     # the main report's titles and actions (S3: the LAN console's words)
+_ENV.filters["capitalize_first"] = lambda t: (t[:1].upper() + t[1:]) if isinstance(t, str) else t   # not str.capitalize: keeps "SIEM"
 
 
-FONT_URL = re.compile(r"url\(fonts/([A-Za-z0-9_.-]+\.woff2)\)")
+FONT_URL = re.compile(r"url\(fonts/([A-Za-z0-9_.-]+\.(woff2|ttf))\)")
+FONT_MIME = {"woff2": "font/woff2", "ttf": "font/ttf"}
+FONTS = TEMPLATES / "themes" / "fonts"
+
+
+def _inline_fonts(css: str) -> str:
+    """Every `url(fonts/X.woff2|ttf)` in a stylesheet becomes the font itself as a data: URI, so the
+    page prints with nothing fetched. The fonts are files of this package (themes/fonts, OFL)."""
+    def inline(m: re.Match) -> str:
+        data = base64.b64encode((FONTS / m.group(1)).read_bytes()).decode("ascii")
+        return f"url(data:{FONT_MIME[m.group(2)]};base64,{data})"
+    return FONT_URL.sub(inline, css)
 
 
 def _theme_css(name: str) -> str:
     """A site theme's report stylesheet with its fonts inlined: the page prints with nothing
     fetched, so every `url(fonts/X.woff2)` becomes the font itself as a data: URI."""
-    folder = TEMPLATES / "themes"
+    return _inline_fonts((TEMPLATES / "themes" / f"{name}.css").read_text(encoding="utf-8"))
 
-    def inline(m: re.Match) -> str:
-        data = base64.b64encode((folder / "fonts" / m.group(1)).read_bytes()).decode("ascii")
-        return f"url(data:font/woff2;base64,{data})"
-    return FONT_URL.sub(inline, (folder / f"{name}.css").read_text(encoding="utf-8"))
+
+# Report v2 (NEXT 168). One switch for what a site theme still changes in the v2 look (M7, Swayam's
+# call, after the demo; the pen's default 29 Nov): False = the one approved look, and a theme keeps
+# its logo and its accent (its `--navy` band colour becomes the v2 band); True = the theme's whole
+# stylesheet goes in after the v2 one, its own fonts and page boxes winning, as on report v1.
+V2_THEME_FULL = False
+CSS_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+THEME_ACCENT = re.compile(r"--navy:\s*(#(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3}))\s*;")   # opaque only: no alpha digits
+
+
+def _theme_accent(name: str) -> str | None:
+    """The theme's band colour (`--navy` in its :root), or None when it names none."""
+    m = THEME_ACCENT.search((TEMPLATES / "themes" / f"{name}.css").read_text(encoding="utf-8"))
+    return m.group(1) if m else None
+
+
+def v2_css(meta: dict, theme: Theme | None = None) -> str:
+    """The v2 stylesheet for one report, fonts inlined: report-v2.css filled with the run's own
+    running header and footer (every string through the `css` filter), then the theme as
+    V2_THEME_FULL says."""
+    head = " · ".join(x for x in (meta.get("site") and f"site {meta['site']}", meta.get("title"),
+                                  meta.get("started")) if x)
+    foot = " · ".join(x for x in (meta.get("marking"), meta.get("run_id") and f"Run {meta['run_id']}",
+                                  "every figure is counted from this run") if x)   # a missing value is left out, never "None"
+    css = _ENV.get_template("report-v2.css").render(org=meta.get("org") or "", running_head=head, running_foot=foot)
+    if theme is not None:
+        if V2_THEME_FULL:
+            theme_css = (TEMPLATES / "themes" / f"{theme.name}.css").read_text(encoding="utf-8")
+            css += "\n" + CSS_COMMENT.sub("", theme_css)          # a theme's notes never reach the page either
+        else:
+            accent = _theme_accent(theme.name)
+            if accent:
+                css += "\n:root{--band:" + accent + "}"
+    return _inline_fonts(css)
 
 
 def render_html(ctx: dict, theme: Theme | None = None) -> str:
@@ -1083,6 +1148,91 @@ def render_html(ctx: dict, theme: Theme | None = None) -> str:
         theme=theme.name if theme else None,
         theme_css=_theme_css(theme.name) if theme else "",
         theme_logo=_logo_or_none(theme))
+
+
+def render_main(ctx: dict, theme: Theme | None = None) -> str:
+    """The main report (v2, eight pages, the approved design) as one standalone printable page: the
+    v2 stylesheet with its fonts inlined, the same device id -> name map, and nothing fetched."""
+    names = {row["id"]: row["name"] for row in ctx["appendix_inventory"]}
+    return _ENV.get_template("report-main.html").render(
+        ctx, names=names, counts_not_shown=COUNTS_NOT_SHOWN,
+        finding_means=report_main.finding_means,
+        v2_css=v2_css(ctx["meta"], theme),
+        theme=theme.name if theme else None,
+        theme_logo=_logo_or_none(theme))
+
+
+# NEXT 168 step 4: the technical annex, the second file of a report. Its order is SPEC "Annex" (report-v2-plan.md section 7:
+# "the annex's table of contents follows SPEC"): A inventory, B service versions, C web results, D SMB, E TLS/SSH, F SIEM
+# agents not reporting, then the CVE detail: today's section 2b tables, then G-I. Every title is today's appendix heading and
+# every table under it is today's report section, moved with its words (Appendix A-I, section 2b, section 3's services).
+ANNEX_SECTIONS = (("A", "Inventory"), ("B", "Service versions"), ("C", "Web results"), ("D", "SMB fingerprint"),
+                  ("E", "TLS and SSH weaknesses"), ("F", "SIEM agents not reporting"),
+                  ("CVE", "Known vulnerabilities (CVEs)"), ("G", "Ubuntu CVEs with no fix released"),
+                  ("H", "CVE matches the distro has most likely patched (distro-patched, unverified)"),
+                  ("I", "CVEs the distro's own security data rules out"))
+
+
+def _listed(block) -> int:
+    """The rows one capped appendix block stands for: those printed plus the `more` it left out."""
+    return len(block.get("rows") or []) + int(block.get("more") or 0)
+
+
+def _looked(ctx: dict, stage: str, rows: int) -> int | str:
+    """A count for a section filled by one stage: its rows, or "not checked" when the stage did not run to the end and left
+    no row. A row is evidence the run looked; an empty section from a stage that never finished is not a 0."""
+    done = any(s["name"] == stage and s["state"] == "done" for s in ctx["method"]["stages"])
+    return rows if done or rows else "not checked"
+
+
+def annex_index(ctx: dict) -> list[dict]:
+    """The annex's first page: one line per section, with what its section holds, or the word that says why it holds
+    none (SPEC honesty rules: a missing input reads "not checked" / "not recorded", never 0):
+      - "not checked": the step that fills it did not run to the end (one of TLS/SSH alone: the count, and a note);
+      - "not set up": F on a site with no SIEM (SIEM is optional: a choice, never a gap);
+      - "no agents registered": F when the SIEM's register is empty (no agent to be not reporting);
+      - "unreadable": the vulnerability results are there and cannot be read;
+      - "nothing to match": no service had a product or CPE, so no CVE could be looked up (not a clean network);
+      - "not recorded": I on a run written before ruled-out CVEs were recorded.
+    A count of 0 prints "none found" (the pen, 29 Nov): it only arises when the section's step ran to the end.
+    The CVE detail counts hosts (its per-host view lists every tier); B counts its service-version rows (its title), not
+    the exposed-services table it also prints; every other section counts the rows it prints, a capped block its printed
+    rows plus the `more` it left out."""
+    vulns, smb, tls_ssh, fleet = ctx.get("vulns"), ctx["appendix_smb"], ctx["appendix_tls_ssh"], ctx.get("fleet")
+    vdone = bool(vulns) and not vulns.get("unreadable") and vulns.get("status") == "done"
+    vword = "unreadable" if vulns and vulns.get("unreadable") else "not checked"
+    tls, ssh = tls_ssh["tls_checked"], tls_ssh["ssh_checked"]
+    counts = {
+        "A": _looked(ctx, "discover", len(ctx["appendix_inventory"])),
+        "B": _looked(ctx, "versions", len(ctx["appendix_versions"])),
+        "C": _looked(ctx, "web", len(ctx["appendix_web"])),
+        "D": len(smb["rows"]) if smb["checked"] else "not checked",
+        "E": (len(tls_ssh["tls"]) + len(tls_ssh["ssh"])) if tls or ssh else "not checked",
+        "F": ("not set up" if not ctx["coverage"].get("siem_configured") else
+              "not checked" if not fleet or fleet.get("agents") is None else
+              "no agents registered" if not fleet.get("registered") else len(fleet["agents"])),
+        "CVE": (vword if not vdone else "nothing to match" if vulns.get("nothing_to_match") and not vulns.get("shown")
+                else _listed(vulns.get("hosts") or {})),
+        "G": _listed(vulns.get("appendix_nofix") or {}) if vdone else vword,
+        "H": _listed(vulns.get("appendix_unverified") or {}) if vdone else vword,
+        "I": (vword if not vdone else _listed(vulns.get("appendix_ruled") or {}) if vulns.get("ruled_out_recorded")
+              else "not recorded"),
+    }
+    notes = {"E": "SSH not checked" if tls and not ssh else "TLS not checked" if ssh and not tls else None}
+    return [{"letter": k, "title": t, "count": counts[k] if isinstance(counts[k], int) else None,
+             "unit": "host" if k == "CVE" else "row", "word": None if isinstance(counts[k], int) else counts[k],
+             "note": notes.get(k)} for k, t in ANNEX_SECTIONS]
+
+
+def render_annex(ctx: dict, theme: Theme | None = None) -> str:
+    """The technical annex (annex.html): the same context as the main report, every table behind it, one standalone
+    printable page in the v2 look (`v2_css`, report-parts.html), with the same escaping as `render_html`. No figure is counted here that the
+    context did not count; `annex_index` only adds up the rows the context holds."""
+    names = {row["id"]: row["name"] for row in ctx["appendix_inventory"]}
+    annex = annex_index(ctx)
+    return _ENV.get_template("report-annex.html").render(
+        ctx, names=names, annex=annex, sec={row["letter"]: row for row in annex}, v2_css=v2_css(ctx["meta"], theme),
+        theme=theme.name if theme else None, theme_logo=_logo_or_none(theme))
 
 
 def _logo_or_none(theme: Theme | None) -> str | None:
@@ -1177,9 +1327,9 @@ def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
 
     The browser gets a profile of its own, made in the folder the PDF lands in and deleted again
     either way (`PROFILE_PREFIX`), and it runs in its own process group so a timeout takes its
-    children with it; see `_print_in_group`. It prints INTO that profile (`report.pdf.part`) and the engine renames the
+    children with it; see `_print_in_group`. It prints INTO that profile (`<pdf name>.part`: report.pdf.part, annex.pdf.part) and the engine renames the
     file onto the report name after checking it, so an engine killed mid-print leaves the finished page in
-    `.chrome-*/report.pdf.part` (raw: a purge or the next locked print removes it) and no `report.pdf` at all."""
+    `.chrome-*/<pdf name>.part` (raw: a purge or the next locked print removes it) and no `report.pdf` at all."""
     chrome = chrome or find_chrome()
     if not chrome:
         raise PrintError(NO_CHROME)
@@ -1190,7 +1340,7 @@ def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
         _clear_stale_profiles(target.parent)       # NEXT 116: this print holds the lock, so no live browser owns one
     target.unlink(missing_ok=True)       # an earlier print must not pass for this one
     profile = tempfile.mkdtemp(prefix=PROFILE_PREFIX, dir=str(target.parent))
-    out = Path(profile) / "report.pdf.part"       # the browser prints INTO its private profile (0700, random name)...
+    out = Path(profile) / f"{target.name}.part"   # the browser prints INTO its private profile (0700, random name)...
     argv = [chrome, *PDF_FLAGS, f"--user-data-dir={profile}", f"--print-to-pdf={out}",
             PDF_BUDGET, html_path.resolve().as_uri()]
     extra = {"pass_fds": (held,)} if held is not None else {}
@@ -1217,12 +1367,39 @@ def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
     return pdf_path
 
 
+ANNEX_HTML, ANNEX_PDF = "annex.html", "annex.pdf"
+
+
+def annex_paths(run_dir: Path) -> tuple[Path, Path]:
+    """Where a run's technical annex is: fixed names in the run folder, beside report.html and report.pdf (plan C3)."""
+    return run_dir / ANNEX_HTML, run_dir / ANNEX_PDF
+
+
 def generate(run_dir: Path, site: Site | None, now: datetime,
              chrome: str | None = None) -> tuple[Path, Path]:
-    """The report of one finished run, written beside the files it was counted from: the page
-    first, so a machine with no browser still leaves a reader something to open, then the PDF.
-    Returns both paths."""
+    """The report of one finished run, written beside the files it was counted from: the main
+    report and its technical annex (NEXT 168), both from one context, so the annex carries the
+    main report's generated stamp. The two pages first, so a machine with no browser still leaves a
+    reader something to open, then the two PDFs. Returns report.html and report.pdf, as it always
+    has; the annex is at `annex_paths(run_dir)` (plan C3). The main report is the v2 eight pages
+    (`render_main`, C4a); v1's `render_html` stays, uncalled, until the switch is approved (C4b).
+
+    Both pages are rendered before either is written, so a render that fails leaves the old pair
+    as it was rather than a new report beside an old annex. Both page names are refused unless
+    each is a plain file or absent, before either is written (ReportError, as the page always was);
+    each PDF name is refused by its own print (PrintError). An earlier annex.pdf goes before the
+    first print, so a print that fails part-way never leaves an old annex PDF beside a new annex
+    page; render_pdf removes an earlier report.pdf itself."""
     html_path = run_dir / "report.html"
-    _refuse_unless_plain(html_path, ReportError)
-    _write_text_atomic(html_path, render_html(build_context(run_dir, site, now), theme=site.theme if site else None))
-    return html_path, render_pdf(html_path, run_dir / "report.pdf", chrome=chrome)
+    annex_path, annex_pdf = annex_paths(run_dir)
+    for page in (html_path, annex_path):
+        _refuse_unless_plain(page, ReportError)
+    ctx, theme = build_context(run_dir, site, now), site.theme if site else None
+    main_page, annex_page = render_main(ctx, theme=theme), render_annex(ctx, theme=theme)   # C4a: v2; v1 render_html kept uncalled
+    _write_text_atomic(html_path, main_page)
+    _write_text_atomic(annex_path, annex_page)
+    _refuse_unless_plain(annex_pdf)                # a planted annex.pdf link is a refusal, never unlinked as if it were ours
+    annex_pdf.unlink(missing_ok=True)
+    pdf_path = render_pdf(html_path, run_dir / "report.pdf", chrome=chrome)
+    render_pdf(annex_path, annex_pdf, chrome=chrome)
+    return html_path, pdf_path
