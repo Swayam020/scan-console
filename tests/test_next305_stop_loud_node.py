@@ -25,6 +25,8 @@ BAND_OPEN, BAND_CLOSE = "// NEXT 305 band {", "// } NEXT 305 band"
 TAIL = r"""
 const band = new El('b', { id: 'status-unsent', hidden: '' });
 globalThis.$ = (sel) => (sel === '#status-unsent' ? band : null);
+let stoppingNow = false;
+globalThis.stopping = () => stoppingNow;              // frame.js's own stopping() reads the Stop's lines; the case sets it
 const { stopAsking, paintUnsent } = eval(`(() => { ${bandSrc}; return { stopAsking, paintUnsent }; })()`);
 globalThis.__posts = [];
 const { mount } = await import(root + '/uistop.js');
@@ -41,8 +43,9 @@ for (const s of JSON.parse(stepsJson)) {
   if (s === 'escape') for (const f of q('[data-stop-confirm]').listeners.keydown || []) f({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
   if (s === 'yes') q('[data-stop-yes]').click();
   if (s === 'ends') live = false;
+  if (s === 'stopping') stoppingNow = true;
   await flush();
-  paintUnsent(live);                       // the frame's MutationObserver runs updateStatus on every hidden change of the box
+  paintUnsent();                           // the frame's MutationObserver runs updateStatus on every hidden change of the box
   const f = globalThis.__focused;
   out.push({ step: s, band: !band.hidden, open: !q('[data-stop-confirm]').hidden, posts: globalThis.__posts.length,
              focus: f ? [...f.attrs.keys()].find((k) => k.startsWith('data-stop-')) || f.tag : null });
@@ -63,7 +66,7 @@ def _run(tmp_path, steps):
     if path is None:
         pytest.fail(f"node is needed for this test: {NODE_BROKEN}")
     root = tmp_path / "scan"
-    root.mkdir()
+    root.mkdir(parents=True)
     src = UISTOP.read_text()
     assert src.count("from '/static/ui/net.js';") == 1
     (root / "uistop.js").write_text(src.replace("from '/static/ui/net.js';", "from './net.js';"))
@@ -102,9 +105,19 @@ def test_yes_clears_the_band_and_sends_exactly_one_post(tmp_path):
 
 
 @needs_node
-def test_the_band_clears_when_the_run_ends_while_the_confirm_is_open(tmp_path):
+def test_decide_night_the_band_follows_the_confirm_not_the_feeds_live_flag(tmp_path):
+    """DECIDE-NIGHT-30N (5): an open confirm always has its band, even when the feed says not live (a first feed read that failed)."""
     opened, ended = _run(tmp_path, ["open", "ends"])
-    assert opened["band"] and not ended["band"]
+    assert opened["band"] and ended["open"] and ended["band"]
+    (idle,) = _run(tmp_path / "idle", ["look"])                          # a live run, the confirm closed: no band
+    assert not idle["open"] and not idle["band"]
+
+
+@needs_node
+def test_decide_night_the_band_hides_while_a_stop_is_already_out(tmp_path):
+    """DECIDE-NIGHT-30N (4): another console's stop is out ("Stopping…" is the status): no "Not stopped yet" beside it."""
+    opened, out = _run(tmp_path, ["open", "stopping"])
+    assert opened["band"] and out["open"] and not out["band"]
 
 
 def test_the_band_element_sits_beside_the_status_and_is_painted_before_any_early_return():
@@ -115,11 +128,11 @@ def test_the_band_element_sits_beside_the_status_and_is_painted_before_any_early
     upd = js[js.index("function updateStatus() {"):]
     upd = upd[:upd.index("\n}\n")]
     first_return = upd.index("return;")
-    assert upd.index("paintUnsent(s.phase.live);") < first_return     # every path of the band writer paints it
+    assert upd.index("paintUnsent();") < first_return                  # every path of the band writer paints it
     assert js.count("$('#status-text').innerHTML") == 4                 # the band never writes the status text (4-writer pin)
     band = _band_src()
     assert "const stopAsking = () => { const c = document.querySelector('.ui-stop [data-stop-confirm]'); return Boolean(c && !c.hidden); };" in band
-    assert "const paintUnsent = (live) => { const u = $('#status-unsent'); if (u) u.hidden = !(live && stopAsking()); };" in band
+    assert "const paintUnsent = () => { const u = $('#status-unsent'); if (u) u.hidden = !(stopAsking() && !stopping()); };" in band
 
 
 def test_the_confirm_is_loud_yes_first_and_dominant_and_keep_keeps_the_focus():
@@ -151,3 +164,6 @@ def test_review_d508a441_hidden_wins_over_every_status_row_span_rule_and_the_nar
     assert "@media (min-width: 861px) { .ui-stop-pop.loud { max-width: 480px; } }" in css
     assert "@media (min-width: 861px) { .top .status.live:has(.unsent:not([hidden])) { flex-basis: 340px; max-width: 360px; } }" in css
     assert ".top .status.live .status-row > span.unsent:not([hidden]) {" in css
+    # r3 render: below 1280px `.top .status:not(.live) .status-row > span { display: none }` hid a shown band (confirm open, feed not live)
+    assert "@media (max-width: 1280px) { .top .status:not(.live) .status-row > span.unsent:not([hidden]) { display: inline-block; } }" in css
+    assert css.index("span.unsent:not([hidden]) { display: inline-block; }") > css.index(".top .status:not(.live) .status-row > span { display: none; }")

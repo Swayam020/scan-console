@@ -292,14 +292,17 @@ const stopConfirmed = () => !stopFailed() && stoppedHere() === true;
 // F3 (pen 30 Nov): a hold on the shown run's words: a Stop stopping or not confirmed, or the first slot read not answered yet
 const heldNow = () => stopping() || stopFailed() || !slotRead({ lan: LAN });
 // NEXT 305 band {
-// STOP-LOUD-30N (Swayam 30 Nov): while the Stop's confirm is open on a live run, the top bar says "Not stopped yet" beside the status
-// (its own element: the status text's writers are unchanged); the box's MutationObserver (mountStop) repaints on every open / close
+// STOP-LOUD-30N (Swayam 30 Nov): while the Stop's confirm is open, the top bar says "Not stopped yet" beside the status (its own
+// element: the status text's writers are unchanged); the box's MutationObserver (mountStop) repaints on every open / close.
+// DECIDE-NIGHT-30N (pen, review d508a441 #4/#5): it follows the confirm, not the feed's live flag (the confirm opens only from a
+// shown Stop, which needs the slot's stoppable, so never on a dead run; an open confirm never lacks its band), and it is hidden
+// while a stop is already out (stopping(): "Stopping…" is the status then)
 const stopAsking = () => { const c = document.querySelector('.ui-stop [data-stop-confirm]'); return Boolean(c && !c.hidden); };
-const paintUnsent = (live) => { const u = $('#status-unsent'); if (u) u.hidden = !(live && stopAsking()); };
+const paintUnsent = () => { const u = $('#status-unsent'); if (u) u.hidden = !(stopAsking() && !stopping()); };
 // } NEXT 305 band
 function updateStatus() {
   const s = feed.state, done = !s.phase.live && s.run.state !== 'idle';
-  paintUnsent(s.phase.live);                                // NEXT 305: before every return below
+  paintUnsent();                                            // NEXT 305: before every return below
   $('#status-pct').title = ''; $('#status-pct').removeAttribute('aria-label');   // review 3ed5f4d6 10-S1: no live step tooltip under an early return
   $('#status').classList.toggle('done', done);
   $('#status').classList.toggle('live', s.phase.live);     // P2b: room for "step k of n · this step about N % (estimate)" on one line
