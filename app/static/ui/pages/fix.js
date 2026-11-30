@@ -28,13 +28,12 @@ export function mount(host, feed, ctx) {
 
   function render() {
     const d = planData(feed, model, filter);
-    const { s, items, info, ranRan, fragile, fragileInPlan, shownItems, cnt } = d;
+    const { s, items, info, ranRan, fragile, fragileVuln, fragilePort, fragileKev, shownItems, cnt } = d;
     const sw = said(ctx);   // SAFETY T08b (r2): while a Stop is out (not confirmed, or stopping), no stopped / ended words and no run-again
     const k = { model, ui, where: where(), sw, he: heldEnd(ctx) };   // r6 (NEXT 164): he, the end word held until the first slot read
     const notes = [];
     if (!ranRan && !s.phase.live) notes.push(`${model.capFirst(whyNot(ctx, model, s))}, so only findings are ranked here. Devices that were not checked are not shown as fine.`);
-    if (fragile) notes.push(!fragileInPlan ? `${plural(fragile, 'fragile device was', 'fragile devices were')} not probed, on purpose, so no fixes are listed for ${fragile === 1 ? 'it' : 'them'}.`
-      : `${plural(fragile, 'fragile device was', 'fragile devices were')} not probed, on purpose, so no vulnerability fixes are listed for ${fragile === 1 ? 'it' : 'them'}. ${fragileInPlan === fragile ? (fragile === 1 ? 'It is' : fragile === 2 ? 'Both are' : `All ${fragile} are`) : `${fragileInPlan} ${fragileInPlan === 1 ? 'is' : 'are'}`} in the plan only through what ${fragileInPlan === 1 ? 'its open ports show' : 'their open ports show'}.`);
+    if (fragile) notes.push(fragileNote({ fragile, vuln: fragileVuln, port: fragilePort, kev: fragileKev, lan: model.ON_LAN }));   // NEXT 262: what the plan lists
     const html = `<div class="fx-grid"><div class="fx-main">${view.head(d, k)}
       ${notes.length ? `<div class="fx-notes">${notes.map((n) => `<p>${esc(n)}</p>`).join('')}</div>` : ''}
       <section class="fx-plan" aria-label="The plan"><div class="panel-h"><h2>The plan</h2><div class="seg" role="group" aria-label="Show">
@@ -65,16 +64,34 @@ export function planData(feed, model, filter) {
   const all = new Set(); items.forEach((it) => it.devs.forEach((_, id) => all.add(id)));
   const ranRan = model.matchingRan(s), fragileIds = feed.devices().filter((v) => v.fragile).map((v) => v.id), fragile = fragileIds.length;
   const fragileInPlan = fragileIds.filter((id) => all.has(id)).length;   // item 4 #6: a finding from its port listing still reaches a fragile device
+  // NEXT 262: its CVE rows reach the plan too (a version read another way): which way each fragile device came in, and any known exploited
+  const fragileVuln = fragileIds.filter((id) => items.some((it) => it.kind === 'vuln' && it.devs.has(id))).length;
+  const fragilePort = fragileInPlan - fragileVuln;
+  const fragileSet = new Set(fragileIds), fragileKev = s.headline.some((r) => r.kev && fragileSet.has(r.device));
   const kevN = items.filter((x) => x.kev).length;
   // cumulative reach of the first fixes
   const top = items.slice(0, 6), seen = new Set(), steps = top.map((it) => { let add = 0; it.devs.forEach((_, id) => { if (!seen.has(id)) { seen.add(id); add++; } }); return { it, add, cum: seen.size }; });
   const total = all.size || 1;
   const shownItems = items.filter((x) => filter === 'all' || (filter === 'kev' && x.kev) || (filter === 'finding' && x.kind === 'finding') || (filter === 'vuln' && x.kind === 'vuln'));
   const cnt = (f) => items.filter((x) => f === 'kev' ? x.kev : x.kind === f).length;
-  return { s, items, info, all, ranRan, fragile, fragileInPlan, kevN, steps, total, shownItems, cnt };
+  return { s, items, info, all, ranRan, fragile, fragileInPlan, fragileVuln, fragilePort, fragileKev, kevN, steps, total, shownItems, cnt };
 }
 
 const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
+
+/** NEXT 262 (pen 30 Nov): the Fix-first note on fragile devices says what the plan lists. Fragile devices get no probe; one can still
+ *  reach the plan through CVE rows matched to a version read another way (frame.js FRAGILE_CVE_WHY: those sources stay out of the
+ *  LAN view), or through a finding from what its open ports show. Counts in, fixed words out. */
+export function fragileNote({ fragile, vuln = 0, port = 0, kev = false, lan = false }) {
+  const head = plural(fragile, 'fragile device was', 'fragile devices were');
+  if (!vuln && !port) return `${head} not probed, on purpose, so no fixes are listed for ${fragile === 1 ? 'it' : 'them'}.`;
+  const subj = (n) => (n === fragile ? (n === 1 ? 'It is' : n === 2 ? 'Both are' : `All ${n} are`) : `${n} ${n === 1 ? 'is' : 'are'}`);
+  const out = [`${head} not probed, on purpose.`];
+  if (vuln) out.push(`${subj(vuln)} in the plan through ${vuln === 1 ? 'its' : 'their'} known vulnerabilities${kev ? ', known-exploited ones included' : ''}, matched to a software version read another way${lan ? '' : ' (on another address merged into it, in an imported scan, or before it was marked fragile)'}.`);
+  if (port) out.push(`${subj(port)} in the plan only through what ${port === 1 ? 'its' : 'their'} open ports show.`);
+  if (fragile - vuln - port) out.push(`No fixes are listed for the other ${fragile - vuln - port}.`);
+  return out.join(' ');
+}
 const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve'];
 const numWord = (n) => WORDS[n] || String(n);
 // how a run ended, word for word as History says it (pages/history.js END; T01 N1): said only when it did not end done

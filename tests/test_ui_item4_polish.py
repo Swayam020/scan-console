@@ -36,9 +36,9 @@ def test_fix_first_fragile_note_names_fragile_devices_in_the_plan():
     """#6: the note said no fixes are listed for fragile devices right above a finding for nine fragile cameras."""
     fix = _code((UI / "pages" / "fix.js").read_text())
     assert "const fragileInPlan = fragileIds.filter((id) => all.has(id)).length;" in fix
-    note = fix[fix.index("if (fragile) notes.push("):fix.index("const html = `<div class=\"fx-grid\">")]
-    assert note.index("!fragileInPlan ?") < note.index("so no fixes are listed for")
-    assert "so no vulnerability fixes are listed for" in note and "in the plan only through what" in note
+    note = fix[fix.index("export function fragileNote("):fix.index("\n}\n", fix.index("export function fragileNote("))]   # NEXT 262: its own function
+    assert note.index("if (!vuln && !port)") < note.index("so no fixes are listed for")
+    assert "so no vulnerability fixes are listed for" not in note and "in the plan only through what" in note
     assert "confirmed problems first" not in fix
     assert "known-exploited first, then by level, confirmed before not confirmed" in fix
 
