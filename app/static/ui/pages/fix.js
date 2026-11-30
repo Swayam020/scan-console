@@ -86,7 +86,7 @@ const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
 
 /** NEXT 262 (pen 30 Nov): the Fix-first note on fragile devices says what the plan lists. Fragile devices get no probe; one can still
  *  reach the plan through CVE rows matched to a version read another way (frame.js FRAGILE_CVE_WHY: those sources stay out of the
- *  LAN view), only through a possible known-exploited match from a version banner, or only through findings that needed no probe of it
+ *  LAN view), through possible known-exploited matches from a version banner, or only through findings that needed no probe of it
  *  (open ports, maker, name, or the SIEM's agent list: review 1a45bdfa MUST-1). Counts in, fixed words out. */
 export function fragileNote({ fragile, vuln = 0, banner = 0, port = 0, kev = false, lan = false }) {
   const head = plural(fragile, 'fragile device was', 'fragile devices were');
@@ -95,7 +95,7 @@ export function fragileNote({ fragile, vuln = 0, banner = 0, port = 0, kev = fal
   const subj = (n) => (n === fragile ? (n === 1 ? 'It is' : n === 2 ? 'Both are' : `All ${n} are`) : `${n} ${n === 1 ? 'is' : 'are'}`);
   const out = [`${head} not probed, on purpose.`];
   if (vuln) out.push(`${subj(vuln)} in the plan through ${vuln === 1 ? 'its' : 'their'} known vulnerabilities${kev ? ', known-exploited ones included' : ''}, matched to a software version read another way${why}.`);
-  if (banner) out.push(`${subj(banner)} in the plan only through possible known-exploited matches, read from a version banner${vuln ? '' : why}.`);
+  if (banner) out.push(`${subj(banner)} in the plan through possible known-exploited matches, read from a version banner${vuln ? '' : why}.`);   // not 'only': a no-probe finding may name it too (review 390a1b0e MUST-1)
   if (port) out.push(`${subj(port)} in the plan only through findings that needed no probe of ${port === 1 ? 'it' : 'them'}.`);
   const rest = fragile - vuln - banner - port;
   if (rest) out.push(`No fixes are listed for the other ${rest}.`);

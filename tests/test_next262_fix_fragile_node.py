@@ -43,10 +43,10 @@ def test_the_fragile_note_says_what_the_plan_lists():
     assert not any("no vulnerability fixes are listed" in n for n in out)
     banner = _note([{"fragile": 1, "banner": 1, "kev": False, "lan": False},
                     {"fragile": 3, "vuln": 1, "banner": 1, "port": 1, "kev": True, "lan": True}])
-    assert banner[0] == ("1 fragile device was not probed, on purpose. It is in the plan only through possible known-exploited matches, "
+    assert banner[0] == ("1 fragile device was not probed, on purpose. It is in the plan through possible known-exploited matches, "
                          f"read from a version banner{WHY}.")                       # review 1a45bdfa SHOULD-1: not "its known vulnerabilities"
     assert banner[1] == ("3 fragile devices were not probed, on purpose. 1 is in the plan through its known vulnerabilities, known-exploited "
-                         "ones included, matched to a software version read another way. 1 is in the plan only through possible "
+                         "ones included, matched to a software version read another way. 1 is in the plan through possible "
                          "known-exploited matches, read from a version banner. 1 is in the plan only through findings that needed no probe of it.")
     assert not any("open ports show" in n or "replies" in n for n in out + banner)   # review 1a45bdfa MUST-1: true with a SIEM too
 
@@ -81,6 +81,9 @@ def test_plan_data_counts_how_each_fragile_device_reached_the_plan():
     # plan.js drops the banner rule when every device it names already has a CVE item: the device counts once, as vuln
     covered = dict(banner, devices=[{"id": "192.0.2.202"}])
     assert _plan([covered], [row], devs) == [4, 1, 0, 0, True]
+    # review 390a1b0e MUST-1: a fragile camera in the banner rule and camera-on-lan counts as banner, and its sentence is not "only"
+    cam200 = dict(camera, devices=[{"id": "192.0.2.200"}])
+    assert _plan([banner, cam200], [], devs) == [4, 0, 1, 0, False]
     src = FIX.read_text()
     assert ("notes.push(fragileNote({ fragile, vuln: fragileVuln, banner: fragileBanner, port: fragilePort, kev: fragileKev, lan: model.ON_LAN }));" in src)
 
