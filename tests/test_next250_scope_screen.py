@@ -24,14 +24,16 @@ def test_1_the_heading_takes_the_focus_with_a_ring_only_after_keyboard_focus():
     i = draw.index("body.innerHTML = html;")
     kbd = "const kbd = keyLed || document.activeElement?.matches?.(':focus-visible') === true;"
     assert kbd in draw and draw.index(kbd) < i                     # read before the screen replaces the focused element
+    assert draw.index(kbd) < draw.index("calls = next;")           # r2 NIT-3: read before the calls change (calls and markup move together)
     assert "if (head && (shownId !== headFor || wasIn)) { headFor = shownId; head.focus({ focusVisible: kbd }); }" in draw
     assert code.count(".focus(") == 1                              # still the Scan page's only focus move
     assert code.count("addEventListener('keydown'") == 1           # no new key listener
     # the click that led here: from a key (detail 0) on a call button or the top Scan button; set before the call is sent
     on, top = _fn(code, "onClick"), _fn(code, "onTopClick")
-    assert on.index("keyLed = e.detail === 0;") < on.index("await send(")
-    assert top.index("keyLed = e?.detail === 0;") < top.index("await send(")
-    assert code.count("keyLed = ") == 3 and "let keyLed = false;" in code   # the declaration and the two clicks
+    # r2 (review NIT-1): each click's FIRST statement, before any early return (Cancel, Escape's detail-0 click, a miss)
+    assert on.startswith("async function onClick(e) {\n  keyLed = e.detail === 0;\n")
+    assert top.startswith("async function onTopClick(e) {\n  keyLed = e?.detail === 0;\n")
+    assert len(re.findall(r"keyLed\s*=(?!=)", code)) == 3 and "let keyLed = false;" in code   # the declaration and the two clicks, any spacing
 
 
 def test_2_the_legend_names_fragile_only_when_a_square_is_fragile():
