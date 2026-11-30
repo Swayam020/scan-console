@@ -83,6 +83,7 @@ export function createFeed({ snapshot }) {
   const stageCatalog = (!lan && snap.meta?.stages) || Object.fromEntries(Object.entries(STAGE_WORDS).map(([k, plain]) => [k, { plain }]));
   const spanOf = (s, evs) => Math.max(Number(s.duration) || 0, evs.reduce((m, e) => (Number(e.t) > m ? Number(e.t) : m), 0));
   let duration = spanOf(snap, events);   // a run with no `finished` can have events past its duration
+  let runEnd = Number(snap.duration);    // feedview's run_end as sent (spanOf may be later): an update stamped this is no step's end
   let topProgress = 0;                    // the highest live share shown for this run: the gate and the bar never go back (N4)
 
   const handlers = new Map();
@@ -220,7 +221,13 @@ export function createFeed({ snapshot }) {
         const v = state.devices.get(e.id); if (!v) return;
         const patch = structuredClone(e.patch || {});
         if ('role_provisional' in patch) { v.role_provisional = patch.role_provisional; delete patch.role_provisional; }
-        Object.assign(v.record, patch); refresh(v); v.updated_t = t; break;
+        Object.assign(v.record, patch); refresh(v); v.updated_t = t;
+        // NEXT 256: the first time each area's update came (feedview: its stage's own end, at()), for the step lines' stamp on LAN
+        // review 9f429cdd N1: an update with no usable t gives no area time (never the 0 the fold above falls back to), and on LAN an
+        // update stamped exactly the run's end (feedview at(): its stage recorded no end, so it took run_end) gives none either
+        const ut = e.t == null || e.t === '' ? NaN : Number(e.t);
+        if (typeof e.what === 'string' && Number.isFinite(ut) && !(lan && ut === runEnd)) { v.area_t ??= {}; if (!(e.what in v.area_t)) v.area_t[e.what] = ut; }
+        break;
       }
       case 'vuln': state.vulns.push({ ...e.row, service: 'lan', t }); if (e.row?.cve && e.row.title) cveTitles.set(e.row.cve, e.row.title); if (e.row?.cve && (typeof e.row.vector === 'string' || typeof e.row.fixed === 'string')) cveFacts.set(e.row.cve, { vector: typeof e.row.vector === 'string' ? e.row.vector : null, fixed: typeof e.row.fixed === 'string' ? e.row.fixed : null }); break;
       case 'finding': state.findings.push({ ...e.finding, severity: severityKey(e.finding?.severity), service: 'lan', t }); break;
@@ -299,7 +306,7 @@ export function createFeed({ snapshot }) {
   function load(next) {
     if (!next || typeof next !== 'object' || !Array.isArray(next.events)) return false;
     const before = state, sameRun = (next.run?.id ?? null) === (snap.run?.id ?? null) && (next.site?.id ?? null) === (snap.site?.id ?? null);
-    snap = next; events = next.events; duration = spanOf(snap, events);
+    snap = next; events = next.events; duration = spanOf(snap, events); runEnd = Number(snap.duration);
     meta.stop_unconfirmed = snap.stop_unconfirmed === true;                        // SAFETY NEXT 162; NEXT 187: loopback too
     meta.authorisation = authOf(snap);                                              // SAFETY UI polish #16
     meta.run = snap.run || {}; meta.duration = duration; meta.engagement = snap.engagement || {}; meta.scope = snap.scope || { allow: [], fragile: [] }; meta.scope_known = snap.scope != null;   // T06b: the empty lists stay for older readers; scope_known says whether they are real
