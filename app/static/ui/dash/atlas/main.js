@@ -8,6 +8,7 @@ import { createScene } from './scene.js';
 import { mountKey } from './key.js';
 import { CHECKING } from '../../pages/unconfirmed.js';
 import { UNCONF, END_UNCONF, STEP_UNCONF } from '../../pages/unconfirmed.js';   // NEXT 217: the one stop word (the line above is pinned)
+import { WHY_UNCONF, WHY_STOPPING, CHECKING_WHY } from '../../pages/unconfirmed.js';   // NEXT 251 follow-up: a held Stop's why for the scene
 import { inetWord } from '../../pages/inetcard.js';
 import { POV_HTML, wirePov } from './pov.js';
 const STEP_SHORT = { discover: 'Find devices', ports: 'Open ports', versions: 'Services', smb: 'File sharing', web: 'Web pages', tls: 'Encryption',
@@ -225,7 +226,11 @@ export function mount(el, feed, ctx) {
   const alive = () => feed.state.phase.live && !ctx.stopFailed?.() && !ctx.stopping?.() && !checkingSlot();
   // pen ruling 28 Nov: a plain wheel scrolls the page; the first one over the scene says how to zoom (once, for 2 s): pov.js, shared with the map
   const { viewChanged, wheelHint } = povBar;
-  const sc = createScene(root, feed, ctx, { districts: () => M.districtsOf(feed.meta, feed.state), plane: true, inetWord: (n) => inetWord(feed, ctx, n), pick: (id) => ctx.openDevice(id), enterWord: 'Press Enter to open.',
+  // NEXT 251 follow-up (pen 30 Nov): a held Stop's why for the scene's not-checked words (tooltip, card, the count below), in
+  // said()/words()'s order from Live's own signals: its ctx has no lan, so words(ctx) would read "checking" for good on the LAN view;
+  // frame's stopFailed / stopping already read the slot
+  const heldWhy = () => (ctx.stopFailed?.() ? WHY_UNCONF : ctx.stopping?.() ? WHY_STOPPING : checkingSlot() ? CHECKING_WHY : '');
+  const sc = createScene(root, feed, ctx, { districts: () => M.districtsOf(feed.meta, feed.state), plane: true, inetWord: (n) => inetWord(feed, ctx, n), pick: (id) => ctx.openDevice(id), enterWord: 'Press Enter to open.', heldWhy,
     camera: true, alive, viewChanged, wheelHint, twin: hud.twin, busy: () => new Set(alive() ? feed.state.liveStep?.now || [] : []), after: () => { emptyLine(); stepCard(); stepStrip(); }, keep: cards, clear });
   povBar.bind(sc);
   function cards() {                                         // the step card and "Happening now" (frame.js's rail) on the scene: rows keep beside them

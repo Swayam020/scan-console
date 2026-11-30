@@ -455,6 +455,9 @@ export function createScene(root, feed, ctx, opt) {
       if (clearF < f0) { ox = ox0; oy = oy0; dists = layout(opt.districts()); }   // no centred place keeps the size: stay where it was
     }
     const next = new Map();
+    // NEXT 251 follow-up (pen 30 Nov): a held Stop's why (opt.heldWhy: the page's unconfirmed.js words(ctx)?.why) comes before
+    // 'no version was read' in the not-checked words (tooltip, card, Live's count), as whyNot does on the pages
+    const hw = opt.heldWhy?.() || '';
     for (const d of dists) {
       // opt.hoods: each light in its type's pool (spread from the pool's middle in found order); otherwise one disc per network
       const q = d.h ? d.rx / d.h.R : 0, at = d.h ? new Map(d.h.gs.flatMap((g) => g.list.map((v, i) => [v, [g, i]]))) : null;
@@ -465,7 +468,7 @@ export function createScene(root, feed, ctx, opt) {
         if (d.pos) { [cx, cz] = d.pos.get(v.id); r = 0; }   // opt.plane: its cell in the zone
         const mk = M.deviceMark(v), status = M.deviceStatus(v, s);
         const lit = M.deviceChecked(v, s);   // NEXT 232: the one rule Home's "devices checked" reads too (model.js)
-        next.set(v.id, { id: v.id, v, d, x: cx + Math.cos(a) * r, z: cz + Math.sin(a) * r * (at ? HZ : 0.5), level: mk.level, sure: mk.sure, kevNoScore: M.kevNoScore(v.vulns, mk.level), wordSure: M.wordSure(v, mk), status, lit, nover: M.noVersionRead(v, s) ? M.noVersionWhy(s) : '',   // pen 30 Nov 3b
+        next.set(v.id, { id: v.id, v, d, x: cx + Math.cos(a) * r, z: cz + Math.sin(a) * r * (at ? HZ : 0.5), level: mk.level, sure: mk.sure, kevNoScore: M.kevNoScore(v.vulns, mk.level), wordSure: M.wordSure(v, mk), status, lit, nover: M.noVersionRead(v, s) ? (hw || M.noVersionWhy(s)) : !lit ? hw : '',   // pen 30 Nov 3b
           lift: opt.tall && lit && !opt.plane ? (LIFT[mk.level] ?? LIFT.unknown) * (opt.view?.lift ?? 1) : 0, recent: s.phase.live && s.clock - Math.max(v.found_t || 0, v.updated_t || 0) <= RECENT_S,
           inet: M.classOf(v) === 'internet', name: M.nameOf(v), cls: M.classOf(v), cves: v.vulns.length, kev: M.hasKev(v) });
       });
