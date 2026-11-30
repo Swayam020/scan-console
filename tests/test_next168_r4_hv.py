@@ -4,12 +4,11 @@ answers 30 Nov): L1, the hypervisors the scanner cannot recognise, always on a r
 generated from the signatures the run recorded (run.json `hypervisor_signatures`); L2, a hypervisor that hides its
 markers, only when the safe check cleared a device. Test data: 192.0.2.x only."""
 import json
-
-import pytest
 import re
 from html import unescape
 from pathlib import Path
 
+import pytest
 from test_hvcheck_step5d import ESXI, HV_DEV, HV_IP, hv
 from test_report_context import DEVICES, NOW, SITE, STAGES, make_site, plant, run_files
 
@@ -137,9 +136,15 @@ def test_r4b_nit3_three_ports_repeats_and_alternatives_read_as_words():
                           "80, or 427) and Proxmox VE (8006, 8007 or 8008). ")
 
 
-@pytest.mark.parametrize("state", ["failed", "queued", "skipped", "partial"])
-def test_r4b_nit5_l1_shows_whatever_state_the_ports_stage_ended_in(tmp_path, state):
-    # NIT-2 kept as built (pen: "L1 is always shown"): with a ports stage every device got the same treatment, so the
-    # limit holds; the pen may narrow it to done/partial
+@pytest.mark.parametrize("state", ["done", "partial"])
+def test_r4c_l1_shows_when_the_ports_stage_ran(tmp_path, state):
     stages = {**STAGES, "ports": StageState(state=state)}
     assert L1 in _method(_run(tmp_path, DEVICES, stages=stages))
+
+
+@pytest.mark.parametrize("state", ["failed", "queued", "skipped", "running"])
+def test_r4c_l1_is_not_shown_when_the_ports_stage_did_not_run(tmp_path, state):
+    # pen DECIDE-NIGHT-30N item 7 (review r4 NIT-2): the hypervisor hand-off runs only after ports ended done or partial
+    # (pipeline.py:311); otherwise no hypervisor check ran, and a line on its limits would say it did
+    stages = {**STAGES, "ports": StageState(state=state)}
+    assert "recognises a hypervisor" not in _method(_run(tmp_path, DEVICES, stages=stages))

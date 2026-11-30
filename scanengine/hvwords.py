@@ -340,7 +340,8 @@ def _and(parts: list[str]) -> str:
 
 
 def missed_line(signatures: dict | None) -> str:
-    """L1, always shown on a run with a ports stage: the miss is invisible in the data, so it cannot depend on a find.
+    """L1, shown on every run whose ports stage ended done or partial (where the hand-off ran; r4c, pen DECIDE-NIGHT-30N
+    item 7): the miss is invisible in the data, so it cannot depend on a find.
     The ports are the run's own record (RunState.signatures(), already read fail-closed), never typed here and never
     today's rules: a later report names what this run judged with. No record (an older run, a ports stage that did not
     finish, a record that does not read), or a signature without a name: the short sentence, naming no port."""
@@ -362,11 +363,11 @@ def missed_line(signatures: dict | None) -> str:
     return f"The scanner recognises a hypervisor by its management ports: {_and(named)}. " + MISSED_TAIL
 
 
-def limit_lines(devices, signatures: dict | None, has_ports_stage: bool) -> dict:
-    """The method page's L1 (`missed`, None without a ports stage) and L2 (`cleared`, only when the safe check cleared
+def limit_lines(devices, signatures: dict | None, ports_ran: bool) -> dict:
+    """The method page's L1 (`missed`, None unless the ports stage ended done or partial) and L2 (`cleared`, only when the safe check cleared
     at least one device: the inventory's record is the one after the version-scan backstop)."""
     cleared = isinstance(devices, list) and any(
         isinstance(d, dict) and isinstance(d.get("hypervisor"), dict) and d["hypervisor"].get("verdict") == "cleared"
         for d in devices)
-    return {"missed": missed_line(signatures) if has_ports_stage else None,
+    return {"missed": missed_line(signatures) if ports_ran else None,
             "cleared": CLEARED_LINE if cleared else None}
