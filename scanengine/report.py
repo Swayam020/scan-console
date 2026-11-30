@@ -43,7 +43,7 @@ from scanengine.intensity import (KEYS, NMAP_HOSTGROUP_MAX, PRESETS, Intensity, 
                                   nmap_lone_rate, run_speed_line)
 from scanengine.inventory import agent_active, agent_status, fleet
 from scanengine.rules import SEVERITIES
-from scanengine.run import COUNTS_NOT_SHOWN, RUN_ID_RE, RunState, left_out_labels
+from scanengine.run import COUNTS_NOT_SHOWN, RunState, left_out_labels, run_id_ok
 from scanengine.scope import ip_key, parse_ipv4
 from scanengine.site import REPORT_TEXT_DEFAULTS, Site, Theme
 from scanengine.sitelock import print_lock_fd
@@ -1133,10 +1133,22 @@ COUNT_WORDS: dict[str, frozenset] = {
     "mode": frozenset({"parallel"}),                                                       # tls.py: the mass run
     "parallel_source": frozenset({"engagement cap", "site", "default", "scale preset"}),  # intensity.tls_parallel_source
     "httpx_give_ups": frozenset({"not visible"}),                                          # giveups.py
-    "carry_note": frozenset({"full web check forced", "no baseline", "new service", "no body hash to compare", "changed",
-                             "last full check time unusable", "last full check over 7 days ago",
-                             "device identity unknown (no MAC)", "different device at this IP (MAC changed)"}),  # webcarry
+    # r7f (review a38f1a11 SHOULD-1): web.py's carry_note is load_baseline's reason (or web.py's own); the run-naming ones
+    # are CARRY_NOTE_RUN below
+    "carry_note": frozenset({"no profile name for this run", "no previous same-profile, same-range run",
+                             "run start time unreadable"}),
 }
+# webcarry.load_baseline's reasons that name the earlier run: matched whole, the run id checked by run.run_id_ok
+CARRY_NOTE_RUN = ("run {run}: unreadable run.json", "approved scope not recorded for run {run} or this run",
+                  "run {run} ran under another approved scope", "run {run} did not run nuclei",
+                  "run {run} used another Pass A rule", "run {run} used another Pass A tag map",
+                  "run {run} used another Pass B rule", "run {run} used another Pass B tag map",
+                  "nuclei version not recorded for run {run} or this run", "run {run} used another nuclei version",
+                  "nuclei template set not recorded for run {run} or this run",
+                  "run {run} used another nuclei template set", "run {run} has no nuclei.jsonl",
+                  "run {run}: unreadable web-services.json", "run {run} has no httpx.json")
+HV_SKIPPED_WORDS = ("the deep stages were already blocked", "read once already (run.json hypervisor)",
+                    "no versions stage in this run to back a clear up")      # pipeline.py, beside HV_OFF
 # r7e (MINOR-2): the maps whose values are counts of the same thing as the key's name (tls errors: code -> errors); any other
 # map (a name -> services, templates or devices) prints how many names it holds
 COUNT_SUM_KEYS = frozenset({"errors"})
@@ -1152,13 +1164,21 @@ def _count_words() -> dict[str, frozenset]:
     from scanengine.webcarry import PASS_A_SPLIT_RULE
     return COUNT_WORDS | {"capped": frozenset({CAPPED}),
                           "pass_a_rule": frozenset({PASS_A_RULE, PASS_A_SPLIT_RULE}),
-                          "hv_skipped": frozenset({HV_OFF, "the deep stages were already blocked",
-                                                   "read once already (run.json hypervisor)",
-                                                   "no versions stage in this run to back a clear up"}),
+                          "hv_skipped": frozenset({HV_OFF, *HV_SKIPPED_WORDS}),
                           "pass_b_rule": frozenset({PASS_B_RULE, PASS_B_AS_RULE, PASS_B_FALLBACK_RULE})}
 
 
 _SHA = re.compile(r"[0-9a-f]{64}")
+_CARRY_RUN = [re.compile(re.escape(t).replace(re.escape("{run}"), r"(?P<run>\S+)")) for t in CARRY_NOTE_RUN]
+
+
+def _carry_run_note(value: str) -> bool:
+    """One of load_baseline's run-naming reasons, whole, its run id one the engine made."""
+    for pat in _CARRY_RUN:
+        m = pat.fullmatch(value)
+        if m and run_id_ok(m.group("run")):
+            return True
+    return False
 
 
 ANNEX_COUNT_CAP = 20      # r7d (NIT-5): Appendix J prints a long list or mapping's first items and how many more
@@ -1190,7 +1210,9 @@ def count_word(key, value):
             return value
         if isinstance(key, str) and key.endswith("_sha256") and _SHA.fullmatch(value):
             return value
-        if key == "carried_from" and RUN_ID_RE.fullmatch(value):          # r7e: a run id, matched whole
+        if key == "carried_from" and run_id_ok(value):                  # r7e/r7f (NIT-3): a run id the engine made
+            return value
+        if key == "carry_note" and _carry_run_note(value):
             return value
         for head in COUNT_HEADS:
             if value == head or value.startswith(head + ":") or value.startswith(head + " "):

@@ -29,8 +29,22 @@ def _writer_words(path: str, pattern: str) -> list[str]:
     return re.findall(pattern, src)
 
 
-CARRY_WHYS = _writer_words("webcarry.py", r'why = "([^"]+)"')
-PARALLEL_SOURCES = _writer_words("intensity.py", r'return "(engagement cap|site)"') + ["default", "scale preset"]
+def _body(path: str, func: str) -> str:
+    """One function's source, read from its writer (r7f, review a38f1a11 NIT-2: the pins read the writer, never restate it)."""
+    src = (Path(report.__file__).parent / path).read_text(encoding="utf-8")
+    m = re.search(rf"^def {func}\(.*?(?=^\S)", src, re.S | re.M)
+    assert m, func
+    return m.group(0)
+
+
+# r7f (SHOULD-1): web.py's carry_note is webcarry.load_baseline's reason, or web.py's own "run start time unreadable"
+_LOAD = _body("webcarry.py", "load_baseline")
+CARRY_PLAIN = re.findall(r'return None, "([^"]+)"', _LOAD) + _writer_words("stages/web.py", r'baseline, why = None, "([^"]+)"')
+CARRY_RUN = [w.replace("{prev.name}", "{run}").replace("{SERVICES_JSON}", "web-services.json")
+             for w in re.findall(r'return None, f"([^"]+)"', _LOAD)]
+PARALLEL_SOURCES = [w for line in re.findall(r"^\s*return (.*)$", _body("intensity.py", "tls_parallel_source"), re.M)
+                    for w in re.findall(r'"([^"]+)"', line) if w != "today"]
+HV_SKIPPED = _writer_words("pipeline.py", r'hv\["hv_skipped"\] = "([^"]+)"')
 
 SENT = "SENTINELCOUNT"
 TEMPLATE = (Path(report.__file__).parent / "templates" / "report-main.html").read_text(encoding="utf-8")
@@ -62,9 +76,17 @@ TODAY = [("arp_scan", w, w) for w in ("missing", "rejected", "not privileged", "
        ("httpx_give_ups", "not visible", "not visible"), ("hv_skipped", HV_OFF, HV_OFF),
        ("carried_from", "20261110_100000", "20261110_100000"), ("carried_from", "20261110_100000-2", "20261110_100000-2")] \
     + [("parallel_source", w, w) for w in PARALLEL_SOURCES] \
-    + [("hv_skipped", w, w) for w in ("the deep stages were already blocked", "read once already (run.json hypervisor)",
-                                      "no versions stage in this run to back a clear up")] \
-    + [("carry_note", w, w) for w in CARRY_WHYS]
+    + [("hv_skipped", w, w) for w in HV_SKIPPED] \
+    + [("carry_note", w, w) for w in CARRY_PLAIN] \
+    + [("carry_note", w.format(run="20261117_153652"), w.format(run="20261117_153652")) for w in CARRY_RUN]
+
+
+def test_the_writers_words_are_all_read():
+    """The source reads above found the writers' words (an empty read would pin nothing)."""
+    assert len(CARRY_PLAIN) == 3 and "no previous same-profile, same-range run" in CARRY_PLAIN
+    assert set(CARRY_RUN) == set(report.CARRY_NOTE_RUN) and all("{run}" in w for w in CARRY_RUN)
+    assert sorted(PARALLEL_SOURCES) == ["default", "engagement cap", "scale preset", "site"]
+    assert sorted(HV_SKIPPED) == sorted(report.HV_SKIPPED_WORDS)
 
 
 @pytest.mark.parametrize("key,value,shown", TODAY)
@@ -77,6 +99,10 @@ RAW = [("hv_error", f"OSError: [Errno 28] No space left on device: '/data/runs/l
        ("derive_failed", f"versions.json not written: PermissionError {SENT}"),
        ("cleanup_failed", f"the Stop's results could not be sorted: OSError {SENT}"),
        ("carry_note", f"/data/runs/lab/earlier/web.json unreadable {SENT}"),
+       ("carry_note", f"run 20261110_100000 {SENT}"), ("carry_note", f"run {SENT} used another Pass A rule"),
+       ("carry_note", "run 20261110_100000 used another Pass A rule " + SENT),
+       ("carry_note", "run ２０２６１１１０_１０００００ used another Pass A rule"), ("carried_from", "1" * 8 + "_" + "1" * 6 + "-" + "9" * 200),
+       ("carried_from", "２０２６１１１０_１０００００"),
        ("pass_b_fallback", f"tag map unreadable {SENT}"), ("parallel_fallback", f"pool died {SENT}"),
        ("arp_scan", f"used {SENT}"), ("scanner", f"nmap {SENT}"), ("templates_sha256", f"{SENT}"),
        ("pass_b_total_requests", f"not available {SENT}"), ("brand_new_key", f"{SENT}"),
@@ -176,7 +202,9 @@ def test_the_main_template_reads_no_raw_field():
     src = re.sub(r"\{#.*?#\}", "", TEMPLATE, flags=re.S)                        # comments may name them
     assert "raw_why" not in src and "why_not }}" not in src and "why_not|" not in src
     assert not re.search(r"\bst\.reason\b|\bh\.reason\b|\bg\.reason\b|vulns\.note\b|\.counts\.", src)
-    # pre_run_gaps and rule_errors (r7e NIT-8: every use, `{{ }}` and `{% %}` alike, item syntax too): tested or counted only
+    # A lint for the common shapes only (r7f, review a38f1a11 NIT-1: Jinja has more ways back than a pattern can list). The real
+    # guard is behavioural: r7c's test_no_stage_reason_reaches_the_main_report and test_no_engine_text_reaches_the_main_report.
+    # pre_run_gaps and rule_errors: tested or counted, in the usual spellings
     for field in ("pre_run_gaps", "rule_errors"):
         uses = re.findall(rf"\b{field}\b[^%}}]*(?:\}}\}}|%\}})?", src)
         assert uses, field
