@@ -1,0 +1,233 @@
+"""NEXT 302 (GO-RECS-30N; spec /data/agentic/briefs/next302/SPEC.md with the pen's rulings, DECIDE-NIGHT-30N item 4): a device no
+role rule names this run, that an earlier scan of the same site identified (matched by MAC), gets that identification back as a
+LABEL in role_likely (rule "earlier:<role>"), worded "Identified as <label> in the scan of 30 Nov, 15:26. This scan did not see
+enough to confirm it." `role` stays "unknown": counts, filters, findings, the fragile set, the probe plan and the report (LAN) read
+what they read today.
+Rulings pinned here: the source is only an earlier run's confirmed `role`, never its role_likely or an earlier "earlier:" label;
+same site folder only, a symlinked run folder skipped, earlier files read tolerantly; a port-hint likely rule this run keeps its
+role_likely; labels on fragile devices and without the fragile judgement too (Q1). RFC 5737 addresses, synthetic MACs."""
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from scanengine import earlier_roles, likely_roles, roles
+
+SITE_RUNS = "runs/lab"
+NOW = "20261201_090000"
+PC_MAC = "00:1b:21:00:00:25"          # a universally administered MAC (Intel's prefix)
+
+
+def _run(root, rid, devices, *, run_json=True, raw=None):
+    d = Path(root) / SITE_RUNS / rid
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "inventory.json").write_text(raw if raw is not None else json.dumps(devices))
+    if run_json:
+        (d / "run.json").write_text(json.dumps({"id": rid, "range": "198.51.100.0/24", "profile": "standard", "state": "stopped"}))
+    return d
+
+
+def _d(ip, macs=(PC_MAC,), role="unknown", likely=None, fragile=False):
+    out = {"id": ip, "ips": [ip], "macs": list(macs), "role": role, "fragile": fragile, "ports": []}
+    if likely:
+        out["role_likely"] = likely
+    return out
+
+
+MAKER = {"rule": "intel-pc", "label": "PC, laptop or server", "why": "w", "source": "s"}     # a maker-only rule (no port hint)
+PORTY = {"rule": "rtsp-camera", "label": "Camera or recorder", "why": "w", "source": "s"}    # a port-hint rule
+
+
+def _apply(root, devices, port_hints=frozenset({"rtsp-camera"})):
+    now = Path(root) / SITE_RUNS / NOW
+    now.mkdir(parents=True, exist_ok=True)
+    earlier_roles.assign(devices, now, port_hint_rules=port_hints)
+    return devices
+
+
+def test_a_the_2153_shape_an_earlier_windows_comes_back_as_a_label_and_role_stays_unknown(tmp_path):
+    _run(tmp_path, "20261130_152600", [_d("192.0.2.25", role="windows")])
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25", likely=MAKER)])
+    assert cur["role"] == "unknown"
+    assert cur["role_likely"] == {"rule": "earlier:windows", "label": "Windows computer",
+                                  "why": "Identified as Windows computer in the scan of 30 Nov, 15:26. This scan did not see enough to confirm it.",
+                                  "source": "scan 20261130_152600"}
+    assert roles.role(cur) == "unknown" and roles.role_or_guess(cur) == "unknown"      # the report's cell never reads it
+
+
+def test_a_device_with_no_guess_gets_the_earlier_identification_too(tmp_path):
+    _run(tmp_path, "20261130_152600", [_d("192.0.2.25", role="printer")])
+    (cur,) = _apply(tmp_path, [_d("192.0.2.40")])                    # a new address, the same MAC
+    assert cur["role_likely"]["rule"] == "earlier:printer" and cur["role_likely"]["label"] == "Printer"
+
+
+def test_b_a_port_hint_this_run_keeps_its_own_guess(tmp_path):
+    _run(tmp_path, "20261130_152600", [_d("192.0.2.25", role="windows")])
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25", likely=PORTY)])
+    assert cur["role_likely"] == PORTY
+
+
+def test_a_device_this_run_named_is_never_touched(tmp_path):
+    _run(tmp_path, "20261130_152600", [_d("192.0.2.25", role="windows")])
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25", role="linux")])
+    assert cur["role"] == "linux" and "role_likely" not in cur
+
+
+@pytest.mark.parametrize("macs", [(), ("02:00:00:00:00:25",), ("not-a-mac",)])
+def test_c_no_mac_a_private_mac_or_a_torn_one_gets_nothing(tmp_path, macs):
+    _run(tmp_path, "20261130_152600", [_d("192.0.2.25", macs=macs, role="windows")])
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25", macs=macs)])
+    assert "role_likely" not in cur
+
+
+def test_c_an_address_match_alone_is_nothing(tmp_path):
+    _run(tmp_path, "20261130_152600", [_d("192.0.2.25", macs=("00:1b:21:00:00:99",), role="windows")])
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25")])
+    assert "role_likely" not in cur
+
+
+def test_c_two_macs_matching_two_earlier_devices_with_different_roles_is_nothing(tmp_path):
+    other = "00:1b:21:00:00:26"
+    _run(tmp_path, "20261130_152600", [_d("192.0.2.25", role="windows"), _d("192.0.2.26", macs=(other,), role="linux")])
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25", macs=(PC_MAC, other), likely=MAKER)])
+    assert cur["role_likely"] == MAKER                                # fails closed: this run's own guess stays
+
+
+def test_c_any_shared_mac_matches(tmp_path):
+    _run(tmp_path, "20261130_152600", [_d("192.0.2.25", macs=("00:1b:21:00:00:30", PC_MAC), role="windows")])
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25", macs=("02:00:00:00:00:31", PC_MAC.upper()))])
+    assert cur["role_likely"]["rule"] == "earlier:windows"
+
+
+def test_d_the_lookback_stops_at_20_runs_and_30_days(tmp_path):
+    _run(tmp_path, "20261110_080000", [_d("192.0.2.25", role="windows")])      # 21 runs back
+    for k in range(20):
+        _run(tmp_path, f"20261130_{10 + k:02d}0000", [_d("192.0.2.25")])
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25")])
+    assert "role_likely" not in cur
+    for p in (Path(tmp_path) / SITE_RUNS).iterdir():
+        if p.name != NOW:
+            for f in p.iterdir():
+                f.unlink()
+            p.rmdir()
+    _run(tmp_path, "20261031_080000", [_d("192.0.2.25", role="windows")])      # 31 days back
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25")])
+    assert "role_likely" not in cur
+    _run(tmp_path, "20261102_080000", [_d("192.0.2.25", role="linux")])        # 29 days back
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25")])
+    assert cur["role_likely"]["rule"] == "earlier:linux"
+
+
+@pytest.mark.parametrize("raw", ["{not json", json.dumps({"devices": []}), json.dumps([1, "x", None]),
+                                 json.dumps([{"macs": "00:1b:21:00:00:25", "role": "windows"}]),
+                                 json.dumps([{"macs": [PC_MAC], "role": ["windows"]}])])
+def test_d_a_broken_earlier_inventory_is_skipped_never_fatal(tmp_path, raw):
+    _run(tmp_path, "20261130_200000", [], raw=raw)
+    _run(tmp_path, "20261130_152600", [_d("192.0.2.25", role="windows")])
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25")])
+    assert cur["role_likely"]["rule"] == "earlier:windows"
+
+
+def test_d_runs_without_run_json_later_ids_and_odd_names_are_not_read(tmp_path):
+    _run(tmp_path, "20261130_152600", [_d("192.0.2.25", role="windows")], run_json=False)
+    _run(tmp_path, "20261201_100000", [_d("192.0.2.25", role="linux")])         # after this run
+    _run(tmp_path, "notarun", [_d("192.0.2.25", role="printer")])
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25")])
+    assert "role_likely" not in cur
+
+
+def test_a_symlinked_run_folder_is_skipped_and_nothing_outside_the_site_is_read(tmp_path):
+    outside = tmp_path / "elsewhere" / "20261130_152600"
+    outside.mkdir(parents=True)
+    (outside / "inventory.json").write_text(json.dumps([_d("192.0.2.25", role="windows")]))
+    (outside / "run.json").write_text("{}")
+    (tmp_path / SITE_RUNS).mkdir(parents=True)
+    os.symlink(outside, tmp_path / SITE_RUNS / "20261130_152600")
+    _run(tmp_path.parent / (tmp_path.name + "-other"), "20261130_160000", [_d("192.0.2.25", role="linux")])   # another site's folder
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25")])
+    assert "role_likely" not in cur
+
+
+def test_e_the_newest_identification_wins_and_unknown_runs_are_passed_over(tmp_path):
+    _run(tmp_path, "20261129_100000", [_d("192.0.2.25", role="linux")])
+    _run(tmp_path, "20261130_100000", [_d("192.0.2.25", role="windows")])
+    _run(tmp_path, "20261130_200000", [_d("192.0.2.25")])                    # newest: not identified
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25")])
+    assert cur["role_likely"]["rule"] == "earlier:windows" and "30 Nov, 10:00" in cur["role_likely"]["why"]
+
+
+def test_ruling_a_guess_never_becomes_fact_through_repetition(tmp_path):
+    """Only an earlier confirmed `role`: an earlier run's role_likely (a maker guess, or an earlier "earlier:" label) is never read."""
+    _run(tmp_path, "20261130_100000", [_d("192.0.2.25", likely={"rule": "earlier:windows", "label": "Windows computer", "why": "w", "source": "s"})])
+    _run(tmp_path, "20261130_120000", [_d("192.0.2.25", likely=MAKER)])
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25")])
+    assert "role_likely" not in cur
+
+
+def test_q1_a_fragile_device_gets_the_label_and_stays_fragile(tmp_path):
+    _run(tmp_path, "20261130_152600", [_d("192.0.2.25", role="switch")])
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25", fragile=True)])
+    assert cur["fragile"] is True and cur["role"] == "unknown" and cur["role_likely"]["label"] == "Network switch"
+
+
+def test_a_site_role_with_no_listed_label_is_said_in_words_not_as_its_raw_id(tmp_path):
+    _run(tmp_path, "20261130_152600", [_d("192.0.2.25", role="badge-reader")])
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25")])
+    assert cur["role_likely"]["label"] == "Badge reader"
+
+
+def test_the_role_labels_are_the_consoles():
+    js = (Path(__file__).resolve().parents[1] / "app" / "static" / "ui" / "feed.js").read_text()
+    for role_id, label in earlier_roles.ROLE_LABEL.items():
+        assert f"'{role_id}': '{label}'" in js or f"{role_id}: '{label}'" in js, role_id
+
+
+def test_the_reader_reads_role_never_role_likely_and_the_report_never_reads_it():
+    src = (Path(earlier_roles.__file__)).read_text()
+    code = "\n".join(line.split("#")[0] for line in src.splitlines())
+    assert '.get("role")' in code and '"role_likely"' not in code.split("def _earlier_map")[1].split("\ndef ")[0]
+    report = (Path(roles.__file__).parent / "report.py").read_text()
+    assert "role_likely" not in report and "likely_role" not in report
+
+
+# == in analyse =====================================================================================================================
+
+def test_analyse_labels_from_the_earlier_scan_and_every_other_file_is_byte_identical(tmp_path):
+    from helpers import make_scope
+    from scanengine.analyse import analyse
+    from test_next275_gradual_roles import CONFIG, NO_SMB, OUI, plant
+
+    hosts = {"192.0.2.25": (PC_MAC, [445], None, None)}
+    outs = {}
+    for case in ("without", "with"):
+        root = tmp_path / case
+        run_dir = plant(root, {n: "done" for n in NO_SMB}, hosts=hosts, order=NO_SMB)
+        if case == "with":
+            earlier = run_dir.parent / "20261130_152600"
+            earlier.mkdir()
+            (earlier / "inventory.json").write_text(json.dumps([_d("192.0.2.25", role="windows")]))
+            (earlier / "run.json").write_text(json.dumps({"id": earlier.name, "range": "198.51.100.0/24"}))
+        analyse(run_dir, CONFIG, make_scope(["192.0.2.0/24"]), OUI, "192.0.2.0/24", "standard")
+        outs[case] = {n: (run_dir / n).read_text() for n in ("inventory.json", "findings.json", "rule-stats.json", "diff.json")}
+    for n in ("findings.json", "rule-stats.json", "diff.json"):
+        assert outs["with"][n] == outs["without"][n], n
+    (w,), (wo,) = json.loads(outs["with"]["inventory.json"]), json.loads(outs["without"]["inventory.json"])
+    assert wo["role"] == w["role"] == "unknown" and wo["role_likely"]["rule"] != "earlier:windows"
+    assert w["role_likely"]["rule"] == "earlier:windows" and w["role_likely"]["source"] == "scan 20261130_152600"
+    assert {k: v for k, v in w.items() if k != "role_likely"} == {k: v for k, v in wo.items() if k != "role_likely"}
+
+
+# == the console's drawer ===========================================================================================================
+
+def test_the_drawer_says_earlier_scan_not_a_guess_before_the_why():
+    """The drawer's words before a likely role's why (model.guessWords): an earlier identification is no maker guess."""
+    import test_ui_settings_static as sts
+    from test_uip_a3_one_stop_source_node import UI, _node
+    if sts.NODE is None:
+        pytest.skip("node")
+    out = _node(f"""globalThis.document = {{ querySelector: () => null, querySelectorAll: () => [] }};
+(async () => {{ const m = await import({json.dumps((UI / "model.js").as_uri())});
+console.log(JSON.stringify([m.guessWords({{ rule: 'earlier:windows' }}), m.guessWords({{ rule: 'intel-pc' }}), m.guessWords({{ rule: 'earlier:x', stage: 'ports' }})]));
+}})();""")
+    assert out == ["From an earlier scan", "A guess", "From an earlier scan"]
