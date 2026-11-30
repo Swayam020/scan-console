@@ -345,6 +345,11 @@ def missed_line(signatures: dict | None) -> str:
     The ports are the run's own record (RunState.signatures(), already read fail-closed), never typed here and never
     today's rules: a later report names what this run judged with. No record (an older run, a ports stage that did not
     finish, a record that does not read), or a signature without a name: the short sentence, naming no port."""
+    from scanengine.run import hypervisor_signatures_record   # here: the one fail-closed reader of the record
+    # pen's R4 read: a `when` with 0 or 2+ keys, an unknown key or bad ports must never raise and cost the report; the
+    # reader returns None for anything odd, so the line names no port (RunState.signatures() already reads it so: twice
+    # is cheap and keeps this function safe for any caller)
+    signatures = hypervisor_signatures_record(signatures)
     if not signatures or any(s not in SIGNATURE_NAMES for s in signatures):
         return "The scanner recognises a hypervisor by its management ports (this run did not record which ones). " \
                + MISSED_TAIL

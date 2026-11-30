@@ -149,3 +149,10 @@ def test_r4c_l1_is_not_shown_when_the_ports_stage_did_not_run(tmp_path, state):
     # (pipeline.py:311); otherwise no hypervisor check ran, and a line on its limits would say it did
     stages = {**STAGES, "ports": StageState(state=state)}
     assert "recognises a hypervisor" not in _method(_run(tmp_path, DEVICES, stages=stages))
+
+
+# --- R4 pen read (7e25014b): an odd record never raises, it names no port -------------------------------------------
+@pytest.mark.parametrize("when", [{"ports_all": [902, 443], "ports_any": [427]}, {}, {"ports_some": [443]},
+                                  {"ports_any": "443"}, {"ports_any": [True]}, {"ports_any": [0]}, "443", None])
+def test_pen_r4_an_odd_when_says_the_short_sentence_never_raises(when):
+    assert hvwords.missed_line({"hypervisor-esxi-auth": {"ports_all": [902, 443]}, "hypervisor-proxmox": when}) == L1_SHORT
