@@ -33,7 +33,7 @@ console.log(JSON.stringify(m.honesty({{ cve: 'CVE-2024-0001', status: 'vulnerabl
 
 def test_every_place_that_defines_likely_reads_the_constant():
     vulns = (UI / "pages" / "vulns.js").read_text()
-    hint = re.search(r"\{ id: 'likely', label: 'Likely', hint: ([^}]*)\}", vulns).group(1)
+    hint = re.search(r"\{ id: 'likely', label: 'Likely', hint: (.*) \},", vulns).group(1)
     assert "LIKELY_WORDS" in hint and "not confirmed" in hint
     assert "LIKELY_WORDS" in re.search(r"const VULN_LEDE = `[^`]*`", (UI / "frame.js").read_text()).group(0)
     assert "row('Not confirmed', LIKELY_WORDS)" in (UI / "empty.js").read_text()

@@ -7,6 +7,9 @@
  *  The web-check hint never changes it. Kept here (no imports) so feed.js and model.js share the one copy. */
 // every engine status that reads as tier "possible" (scanengine/vulnkb/model.py POSSIBLE_STATUSES)
 const POSSIBLE_STATUSES = ['distro-patched, unverified', 'possible, version banner only', 'client-side flaw, not on this server', 'disputed in NVD'];
+/** NEXT 298 (VULN-ACCURACY-29N): what Likely means, in the report's words (scanengine/report_main.py LIKELY_WORDS). Every console place
+ *  that defines Likely reads this one string; a version banner alone is Possible, never Likely. */
+export const LIKELY_WORDS = "the product's own build was read from the device, and that build is one the flaw affects";
 export function tierOf(row) {
   if (row.status === 'fixed by distro backport') return 'ruled_out';
   // VULN-ACCURACY-29N: a banner row is possible whatever its status (no device reads critical or high from a banner alone)
