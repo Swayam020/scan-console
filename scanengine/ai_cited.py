@@ -12,7 +12,6 @@ nothing says an AI looked: the page reads as if the record were not there. A rec
 unreadable, not a list, or keeps no note is None: no slot at all (a damaged note must not cost the reader the report)."""
 import json
 import re
-import unicodedata
 from pathlib import Path
 
 from scanengine import analyst
@@ -38,21 +37,17 @@ NUMBER_WORDS = re.compile(r"\b(?:zero|one|two|three|four|five|six|seven|eight|ni
                           r"ninety|hundreds?|thousands?|dozens?|half|single|double|twice|thrice|once)\b", re.I)
 DECIMAL = re.compile(r"(?<![\d.])\d+(?:\.\d+)+(?!\.?\d)")   # a sentence's own full stop after it still ends the token
 JOINED = re.compile(r"(?<![\d.,/])\d+(?:[,/]\d+)+(?![,/]?\d)")  # r6c NIT-A: "3,4" and "3/4" are one number each, never in a fact
+PLAIN = re.compile(r"[^\x20-\x7e\n\t]")                         # r6c: the first character a note may not carry
 PERCENT = re.compile(r"\d\s*%|\bper\s*cent\b", re.I)          # r6c NIT-A: no fact holds a percentage
 
 
 def _odd_characters(text: str) -> str | None:
-    """r6c SHOULD-A (review 8929e7ad): the word checks read what the reader sees only if the text has no invisible or
-    look-alike characters. Notes are English: a format, private-use or surrogate character, a non-ASCII letter, or any
-    text NFKC would change (fullwidth, ligatures) is refused, never cleaned."""
-    if unicodedata.normalize("NFKC", text) != text:
-        return "carries characters that normalise to others (fullwidth or compatibility forms)"
-    for c in text:
-        if unicodedata.category(c) in ("Cf", "Co", "Cs", "Cc") and c not in "\n\t":
-            return f"carries an invisible or private character U+{ord(c):04X}"
-        if c.isalpha() and not c.isascii():
-            return f"carries a non-ASCII letter U+{ord(c):04X}"
-    return None
+    """r6c SHOULD-A (review 8929e7ad) + the automated security review of d9d4cfc4: the word checks read what the reader
+    sees only if no character hides, joins or imitates another (soft hyphens, zero-width and combining marks, look-alike
+    letters, fullwidth forms). A deny-list of Unicode categories always misses one, so this is an allow-list: notes are
+    English, and a note with any character outside printable ASCII (plus newline and tab) is refused, never cleaned."""
+    odd = PLAIN.search(text)
+    return None if odd is None else f"carries a character outside plain ASCII (U+{ord(odd.group()):04X})"
 
 
 def _devices(run_dir: Path) -> list[dict]:
