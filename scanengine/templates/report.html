@@ -136,11 +136,17 @@ accepted for a date; an accepted finding is still listed.</p>
 {# One block, two lists: what this run's rules would have caught and what this site's exception
    lines would have annotated are the same kind of unknown, and a reader who came for the rules that
    did not run has to be told about the file that would not read too. #}
-{% if rule_errors or exception_problems %}
+{% if rule_errors or exception_problems or likely_role_errors %}
 <div class="note">
 {% if rule_errors %}<p>These rules could not be read, so what they would have caught is unknown:</p>
 <ul>
 {% for error in rule_errors %}<li>{{ error }}</li>
+{% endfor %}</ul>
+{% endif %}
+{% if likely_role_errors %}<p>These entries of the likely-roles table could not be read, so devices no role rule named
+carry no guess from them:</p>
+<ul>
+{% for error in likely_role_errors %}<li>{{ error }}</li>
 {% endfor %}</ul>
 {% endif %}
 {% if exception_problems %}<p>These site exception lines could not be read, so what they would have

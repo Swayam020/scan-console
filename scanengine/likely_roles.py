@@ -14,6 +14,9 @@ import yaml
 
 CONDITIONS = {"ports_any", "ports_all", "ports_none", "ports_only", "vendor_any", "mac_private", "mac_prefix_none"}
 _PORT_LISTS = ("ports_any", "ports_all", "ports_none", "ports_only")
+# S4 (review dd80035e, pen 30 Nov): a rule that reads only the maker never labels a device the scanner judged fragile; the
+# maker says who made the card, and a fragile device's guess would sit on the Scope page's fragile list against that judgement
+MAKER_ONLY = {"vendor_any"}
 
 
 @dataclass(frozen=True)
@@ -79,7 +82,7 @@ def _private(mac: str) -> bool:
 
 def matches(device: dict, when: dict) -> bool:
     ports = {p.get("port") for p in device.get("ports") or [] if isinstance(p, dict) and type(p.get("port")) is int}
-    macs = [m.lower() for m in device.get("macs") or [] if isinstance(m, str) and m]
+    macs = [m.lower().replace("-", ":") for m in device.get("macs") or [] if isinstance(m, str) and m]   # 02-42-… is 02:42:…
     vendor = device.get("vendor") if isinstance(device.get("vendor"), str) else ""
     checks = {
         "ports_any": lambda w: bool(ports & set(w)),
@@ -99,6 +102,7 @@ def assign(devices: list[dict], rules: list[LikelyRule]) -> None:
         d.pop("role_likely", None)
         if (d.get("role") or "unknown") != "unknown":
             continue
-        hit = next((r for r in rules if matches(d, r.when)), None)
+        fragile = d.get("fragile") is True
+        hit = next((r for r in rules if not (fragile and set(r.when) <= MAKER_ONLY) and matches(d, r.when)), None)
         if hit is not None:
             d["role_likely"] = {"rule": hit.id, "label": hit.label, "why": hit.why, "source": hit.source}

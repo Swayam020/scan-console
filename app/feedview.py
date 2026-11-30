@@ -42,6 +42,7 @@ from scanengine.authority import FREE_RUN_MAX
 from scanengine.auditlog import audit_files
 from scanengine.engagement import EngagementError, load_engagement
 from scanengine.report import is_plain_file
+from scanengine.roles import likely_role
 from scanengine.vulnkb.match_banner import parse_cpe
 from scanengine.report_vulns import addr_key, vuln_totals, vulns_context
 from scanengine.rules import SEVERITIES
@@ -806,8 +807,7 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             # analyst view only, LAN_PATCH does not list it, so the LAN view keeps "Not identified yet" (fails closed)
             ("role", "analyse", bool(d.get("role")),
              {"role": d.get("role"), "role_provisional": False,
-              **({"role_likely": {k: str(d["role_likely"].get(k) or "") for k in ("rule", "label", "why", "source")}}
-                 if isinstance(d.get("role_likely"), dict) and d.get("role") == "unknown" else {})}))
+              **({"role_likely": likely_role(d)} if likely_role(d) else {})}))
         for what, stage, present, patch in wanted:
             if present and shown(stage):
                 events.append({"t": at(stage), "type": "update", "id": did, "what": what,

@@ -16,6 +16,7 @@ from helpers import make_scope
 from scanengine import likely_roles
 from scanengine.analyse import analyse
 from scanengine.roles import role_or_guess
+from test_report_context import site  # noqa: F401  (pytest fixture)
 
 REPO = Path(__file__).resolve().parents[1]
 TABLE = REPO / "config" / "likely-roles.yml"
@@ -50,11 +51,10 @@ CASES = [
     ((), "Ubiquiti Inc", None, "network-gear"),
     ((), "Intel Corporate", None, "pc-nic"),
     ((), "CLOUD NETWORK TECHNOLOGY SINGAPORE PTE. LTD.", None, "pc-nic"),
-    ((), "REALTEK SEMICONDUCTOR CORP.", None, "pc-nic"),
-    ((), "AzureWave Technology Inc.", None, "pc-nic"),
     ((), "Hon Hai Precision Ind. Co.,Ltd.", None, "pc-nic"),
     ((), "Samsung Electronics Co.,Ltd", None, "phone-or-tv"),
-    ((), "Xiaomi Communications Co Ltd", None, "phone-or-tv"),
+    ((), "OnePlus Technology (Shenzhen) Co., Ltd", None, "phone-or-tv"),
+    ((), "NETGEAR", None, "network-gear"),
     ((), PRIVATE, ("da:11:22:33:44:55",), "personal-private-mac"),
     ((49152,), PRIVATE, ("06:11:22:33:44:55",), "personal-private-mac"),
 ]
@@ -78,6 +78,20 @@ STAYS_UNKNOWN = [
     ((), PRIVATE, ("02:42:ac:11:00:02",)),                              # Docker's own prefix
     ((), "Intelbras", None),                                            # a camera maker, not Intel (word boundary)
     ((), "Opportunity Systems", None),                                  # not Oppo
+    # S2 (review dd80035e): makers whose cards ship in many kinds of device name nothing
+    ((), "REALTEK SEMICONDUCTOR CORP.", None),
+    ((), "AzureWave Technology Inc.", None),
+    ((), "Qualcomm Inc.", None),
+    ((), "HUAWEI TECHNOLOGIES CO.,LTD", None),
+    ((), "Sony Interactive Entertainment Inc.", None),
+    ((), "Motorola Mobility LLC, a Lenovo Company", None),
+    ((), "Xiaomi Communications Co Ltd", None),
+    # item 7 vectors: the private bit is the first octet's second-lowest bit, every MAC must have it, every prefix form is caught
+    ((), PRIVATE, ("20:11:22:33:44:55",)),                              # 0x20: bit 1 clear, a global MAC
+    ((), PRIVATE, ("da:11:22:33:44:55", "00:11:22:33:44:66")),          # one private, one global: not "private"
+    ((), PRIVATE, ("02-42-ac-11-00-02",)),                              # Docker's prefix written with dashes
+    ((), PRIVATE, ("52-54-00-12-34-56",)),                              # QEMU/KVM's, with dashes
+    ((), PRIVATE, ("02:42:AC:11:00:02",)),                              # upper case
 ]
 
 
@@ -101,14 +115,53 @@ def test_port_hints_come_before_the_maker_and_the_maker_before_the_private_mac()
 def test_the_guess_never_sets_the_role():
     d = dev((), "Intel Corporate")
     likely(d)
-    assert d["role"] == "unknown" and role_or_guess(d) == "Likely PC or laptop"
+    assert d["role"] == "unknown" and d["role_likely"]["label"] == "PC or laptop"
 
 
-def test_the_report_cell_prefers_the_likely_label_over_the_ttl_hint():
-    assert role_or_guess(dev((), "Intel Corporate", os_family_guess="windows",
-                             role_likely={"rule": "pc-nic", "label": "PC or laptop", "why": "w", "source": "s"})) == "Likely PC or laptop"
-    assert role_or_guess(dev((), "", os_family_guess="windows")) == "Windows family (TTL guess)"            # as before
-    assert role_or_guess(dev((), "", role="printer", role_likely={"label": "PC or laptop"})) == "printer"
+def test_m1_role_or_guess_is_as_it_was_the_report_hosts_page_and_analyst_never_read_the_guess():
+    """M1 (pen 30 Nov): the report (served on LAN), the old hosts page and the analyst keep the cell as on 889d1fe5: a real role,
+    then the TTL hint. Only the console reads the guess, through its own helper."""
+    lk = {"rule": "pc-nic", "label": "PC or laptop", "why": "w", "source": "s"}
+    assert role_or_guess(dev((), "Intel Corporate", os_family_guess="windows", role_likely=lk)) == "Windows family (TTL guess)"
+    assert role_or_guess(dev((), "Intel Corporate", role_likely=lk)) == "unknown"
+    assert role_or_guess(dev((), "", role="printer", role_likely=lk)) == "printer"
+
+
+@pytest.mark.parametrize("value, want", [
+    ({"rule": "pc-nic", "label": "PC or laptop", "why": "w", "source": "s"},
+     {"rule": "pc-nic", "label": "PC or laptop", "why": "w", "source": "s"}),
+    ({"label": "PC or laptop", "why": 3}, {"rule": "", "label": "PC or laptop", "why": "", "source": ""}),
+    ({"label": ""}, None), ({"label": 5}, None), ("PC", None), (None, None),
+], ids=["whole", "torn-fields", "empty-label", "label-not-text", "not-a-mapping", "none"])
+def test_m1_the_consoles_own_helper_passes_a_whole_guess_on_unknown_devices_only(value, want):
+    from scanengine.roles import likely_role
+    assert likely_role(dev((), "", role_likely=value)) == want
+    assert likely_role(dev((), "", role="printer", role_likely=value)) is None
+
+
+def test_s4_a_maker_only_rule_never_labels_a_fragile_device_but_a_port_hint_still_does():
+    assert likely(dev((80,), "CLOUD NETWORK TECHNOLOGY SINGAPORE PTE. LTD.", fragile=True)) is None
+    assert likely(dev((), "Apple, Inc.", fragile=True)) is None
+    assert likely(dev((62078,), "Apple, Inc.", fragile=True))["rule"] == "apple-mobile"
+    assert likely(dev((), "Intel Corporate", fragile=False))["rule"] == "pc-nic"
+
+
+def test_wording_round_dd80035e_the_table_says_what_the_review_asked():
+    rules = {r.id: r for r in likely_roles.load(TABLE)[0]}
+    assert "no service open other than 49152" in rules["personal-private-mac"].why                       # M2
+    assert "virtual machine" in rules["personal-private-mac"].why                                         # N3
+    assert rules["network-gear"].label.startswith("Network equipment or IP phone")                         # S2
+    assert "judgement:" in rules["pc-nic"].source and "judgement:" in rules["dns-appliance"].source        # S3
+    assert "nmap-services: 8009 ajp13" in rules["google-cast"].source and "IANA 8009" not in rules["google-cast"].source  # S5
+    assert "Chromecast" in rules["google-cast"].source and "network requirements" in rules["google-cast"].source.lower()
+    assert "Apple TV" in rules["apple-vendor"].label and "Watch" in rules["apple-vendor"].label           # N2
+    header = TABLE.read_text().split("likely:")[0]
+    assert "unconfirmed" in header                                                                        # N4
+    for gone in ("Huawei", "Sony", "Motorola", "Xiaomi"):
+        assert gone not in rules["phone-or-tv"].when["vendor_any"], gone
+    for gone in ("Realtek", "Qualcomm", "AzureWave"):
+        assert gone not in rules["pc-nic"].when["vendor_any"], gone
+    assert "Netgear" in rules["network-gear"].when["vendor_any"]
 
 
 def test_every_rule_in_the_table_has_a_source_and_the_loader_refuses_a_bad_one(tmp_path):
@@ -171,3 +224,56 @@ def test_labels_only_every_other_byte_the_analyse_writes_is_the_same(tmp_path):
     assert after == out[False]                                    # roles, fragile flags, findings, counts: byte for byte
     assert [d["fragile"] for d in out[True]["inventory.json"]] == [d["fragile"] for d in out[False]["inventory.json"]]
     assert all("role_likely" not in d for d in out[False]["inventory.json"])
+
+
+# --- M1 / S1 / N1 (review dd80035e): the report, the analyst and the report's gaps ---------------------------------------------
+
+LIKELY = {"rule": "pc-nic", "label": "PC or laptop", "why": "its network card was made by a maker of PC network cards", "source": "s"}
+
+
+def _report_devices(with_label):
+    import test_report_context as trc
+    devs = copy.deepcopy(trc.DEVICES) + [trc.device("192.0.2.11", macs=["aa:00:00:00:00:04"], vendor="Intel Corporate",
+                                                    ports=[trc.port(135)]),
+                                         {**trc.device("192.0.2.12", macs=["aa:00:00:00:00:05"]), "os_family_guess": "windows"}]
+    if with_label:
+        devs[3]["role_likely"] = dict(LIKELY)
+        devs[4]["role_likely"] = dict(LIKELY, rule="windows-rpc", label="Windows computer")
+    return devs
+
+
+def _report(tmp_path, site, with_label, findings=None):
+    import test_report_context as trc
+    from scanengine.report import render_html
+    over = {"inventory.json": _report_devices(with_label)}
+    if findings is not None:
+        over["findings.json"] = findings
+    return render_html(trc.build_ctx(tmp_path, site, over=over))
+
+
+def test_m1_the_report_for_devices_with_a_likely_role_is_byte_identical_to_the_report_without(tmp_path, site):
+    """The report is served on LAN (security.LAN_ROUTE_PATTERNS): it keeps 889d1fe5's cell, so the label changes no byte."""
+    a, b = _report(tmp_path / "a", site, False), _report(tmp_path / "b", site, True)
+    assert "Likely" not in b and "PC or laptop" not in b
+    assert a == b
+
+
+def test_s1_the_analyst_counts_a_finding_by_real_roles_only(tmp_path, site):
+    import test_report_context as trc
+    from scanengine.analyst import build_facts
+    hit = {"rule": "rpc-open", "severity": "low", "title": "RPC open", "action": "Close it.",
+           "devices": [{"id": "192.0.2.11", "name": "192.0.2.11"}, {"id": "192.0.2.12", "name": "192.0.2.12"},
+                       {"id": "192.0.2.9", "name": "ADMIN"}]}
+    over = {"inventory.json": _report_devices(True), "findings.json": {"findings": [hit], "rule_errors": []}}
+    pack = build_facts(trc.plant(tmp_path, artefacts=trc.run_files(over)), site, trc.NOW)
+    assert pack["index"]["F:rpc-open"]["data"]["by_role"] == {"unknown": 2, "workstation": 1}       # no guess, no TTL hint
+    assert all("Likely" not in json.dumps(f) for f in pack["facts"])
+
+
+def test_n1_a_table_that_would_not_read_is_in_the_reports_gaps_the_way_rule_errors_are(tmp_path, site):
+    import test_report_context as trc
+    err = "likely-roles.yml: not valid YAML (ScannerError); no likely roles"
+    page = _report(tmp_path, site, False, {"findings": trc.FINDINGS, "rule_errors": [], "likely_role_errors": [err]})
+    assert err in page and "could not be read" in page
+    clean = _report(tmp_path / "c", site, False, {"findings": trc.FINDINGS, "rule_errors": []})
+    assert "likely-roles" not in clean
