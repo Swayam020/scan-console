@@ -22,7 +22,8 @@ const [, , root, vectorsJson, portsJson] = process.argv;
 globalThis.document = { querySelector: () => null };
 const M = await import(root + '/model.js');
 const V = JSON.parse(vectorsJson), PORT0 = JSON.parse(portsJson)[0];
-const ran = { coverage: { vulns: { word: 'checked' } } }, notRan = { coverage: { vulns: { word: 'not checked' } } };
+// NEXT 274b: the row-on-port rule is now the LAN view's (pen ruling A); the analyst view's is in tests/test_next274b_notexact.py
+const ran = { shape: 'lan', coverage: { vulns: { word: 'checked' } } }, notRan = { shape: 'lan', coverage: { vulns: { word: 'not checked' } } };
 console.log(JSON.stringify({
   inexact: V.inexact.map(([, v]) => M.versionNotExact(v)), exact: V.exact.map(([, v]) => M.versionNotExact(v)),
   odd: [null, undefined, '', 5].map((v) => M.versionNotExact(v)),

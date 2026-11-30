@@ -124,7 +124,18 @@ export const versionNotExact = (version) => typeof version === 'string' && versi
  *  Review 2462b4b4 MUST 1: never when the device has a row (v.vulns, v.possible) on that port: a run looked up before FIX 2 did
  *  match it, and the line would contradict its own rows (old runs claim nothing). */
 const rowOnPort = (v, port) => [...(v?.vulns || []), ...(v?.possible || [])].some((r) => r && r.port === port);
-export const portVersionNote = (p, state, v) => (matchingRan(state) && matchable(p) && versionNotExact(p?.version) && !rowOnPort(v, p?.port)
+/** NEXT 274b: CVE rows carry no proto (the matcher keys device, port, cve) and the feed has no ruled-out rows per device, so
+ *  "no row on this port" cannot mean "not matched" on its own: a tcp row hides a udp port's note, and an old run's ruled-out
+ *  rows are in no list here. The analyst view asks the run instead: its vulns step's counts carry versions_not_exact only
+ *  when the engine that writes the note's record ran the lookup, and that engine never matches a not-exact port, so the
+ *  rule alone says it; a run without the count was looked up before the note existed and gets none. The LAN view has no
+ *  stage events (feedview LAN_EVENTS) and keeps FIX 2's reviewed rule above (pen ruling A). */
+const notExactRecorded = (state) => {
+  const counts = (Array.isArray(state?.stages) ? state.stages : []).find((s) => s && s.name === 'vulns')?.counts;
+  return Boolean(counts) && typeof counts === 'object' && Number.isInteger(counts.versions_not_exact);
+};
+export const portVersionNote = (p, state, v) => (matchingRan(state) && matchable(p) && versionNotExact(p?.version)
+  && (state?.shape === 'lan' ? !rowOnPort(v, p?.port) : notExactRecorded(state))
   ? `version not exact (${String(p.version).trim()}): not matched` : '');
 /** 3b: the one reason a device is not checked although the lookup ran: none of its ports had a product or a CPE, so there was
  *  nothing to match it against. Lower case, no full stop, as uncheckedWhy. */
