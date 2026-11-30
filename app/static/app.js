@@ -88,7 +88,7 @@ if (run) {
   // same tuple app/views.py uses; tests/test_z0_leftovers.py ties the two): the
   // auto_fragile_fallback address list (Z3) shows as auto_fragile_fallback_count instead
   const HIDDEN_COUNTS = ["estimate_basis", "auto_fragile_fallback", "estimate_extra_error", "gave_up_hosts",
-                         "vmsa_refused", "finished", "not_finished"];
+                         "vmsa_refused", "finished", "not_finished", "cache_checked", "cache_not_answering"];   // NEXT 301 r2
   const countsText = (counts) => Object.entries(counts || {})
     .filter(([key, value]) => !HIDDEN_COUNTS.includes(key)
       && (value || !QUIET_COUNTS.some((end) => key.endsWith(end))))

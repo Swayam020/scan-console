@@ -49,8 +49,8 @@ def test_discover_merges_tcp_and_arp(tmp_path):
         {"ip": "192.0.2.2", "mac": "", "seen_by": "tcp"},
         {"ip": "192.0.2.3", "mac": "aa:bb:cc:00:00:03", "seen_by": "arp"}]
     # no ping in this context's tools either, and the stage records that instead of nothing at all
-    assert result.counts == {"targets": 4, "live": 2, "tcp": 1, "arp_only": 1,
-                             "arp_scan": "missing", "ping": "missing"}
+    assert result.counts == {"targets": 4, "live": 2, "tcp": 1, "arp_only": 1, "cache_checked": False,
+                             "cache_not_answering": 0, "arp_scan": "missing", "ping": "missing"}   # NEXT 301: no arp-scan, cache kept
 
 
 def test_discover_tool_failure_is_failed(tmp_path):
@@ -291,6 +291,7 @@ def test_discover_merges_the_sweep_arp_scan_and_the_kernel_table(tmp_path):
         {"ip": "192.0.2.3", "mac": "00:11:22:33:44:03", "seen_by": "arp"},   # the fresh reply wins
         {"ip": "192.0.2.4", "mac": "aa:bb:cc:00:00:04", "seen_by": "arp"}]
     assert result.counts == {"targets": 4, "live": 3, "tcp": 1, "arp_only": 2, "arp_scan": "used",
+                             "cache_checked": True, "cache_not_answering": 0,     # NEXT 301: .4 REACHABLE, .3 answered
                              "ping": "missing"}          # no ping in this context's tools
 
 
@@ -342,8 +343,8 @@ def test_a_sweep_that_finds_nobody_says_so(tmp_path):
     assert read(tmp_path, "hosts.json") == []
     # the ping count here is `missing` and not `no live hosts`: no binary is decided first, and a
     # run with no ping has no opinion about this range whatever the sweep found
-    assert result.counts == {"targets": 4, "live": 0, "tcp": 0, "arp_only": 0,
-                             "arp_scan": "missing", "ping": "missing"}
+    assert result.counts == {"targets": 4, "live": 0, "tcp": 0, "arp_only": 0, "cache_checked": False,
+                             "cache_not_answering": 0, "arp_scan": "missing", "ping": "missing"}
     assert result.reason == f"0 hosts found ({result.counts['arp_scan']})"
     assert result.reason == "0 hosts found (missing)"
     # the same on the arp-scan path: off-link says why nothing could be seen at all

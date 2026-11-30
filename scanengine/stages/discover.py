@@ -15,7 +15,7 @@ from xml.etree.ElementTree import ParseError
 
 from scanengine import hostnet
 from scanengine.grammar import Refused
-from scanengine.parsers import nmap_problem, parse_arp_scan, parse_ip_addr, parse_ip_neigh, parse_nmap
+from scanengine.parsers import nmap_problem, parse_arp_scan, parse_ip_addr, parse_ip_neigh_states, parse_nmap
 from scanengine.scope import ip_key
 from scanengine.stages import StageContext, StageResult, timeout_reason
 
@@ -49,8 +49,9 @@ def run(ctx: StageContext) -> StageResult:
     # NEXT 231: a 0 exit over a sweep file that cannot be read is not "0 hosts found": the sweep's own answer is lost
     problem = nmap_problem(ctx.run_dir / "discover.xml")
     status, arp_scan = _arp_scan(ctx, targets)
+    # NEXT 301: the cache is read only now, after the sweep and arp-scan, so a REACHABLE entry is an answer from this run
     result = derive(ctx.run_dir, targets, ctx.read_neigh(), arp_scan,
-                    always_live=_name_addresses(ctx))
+                    always_live=_name_addresses(ctx), arp_status=status)
     ping = _ping_families(ctx)
     result.counts["arp_scan"] = status
     result.counts["ping"] = ping
@@ -131,17 +132,42 @@ def _arp_scan(ctx: StageContext, targets: list[str]) -> tuple[str, dict[str, str
     return "used", parse_arp_scan((ctx.run_dir / "arp.txt").read_text(errors="replace"))
 
 
+CACHE_LISTED = 20      # NEXT 301: addresses named in the discover.log line, then "… and N more"
+
+
+def _cache_filter(cache: dict[str, tuple[str, str]], up: set[str], replies: dict[str, str],
+                  arp_status: str) -> tuple[dict[str, str], list[str] | None, str]:
+    """NEXT 301 (pen 30 Nov): which kernel cache entries count as seen this run, the ones dropped (None = not checked), and the
+    discover.log line. The cache is checked only when arp-scan ran on-link and answered a target: then an entry counts if this
+    run's arp-scan replied for it, the sweep found it up, or the kernel holds it REACHABLE (an ARP answer of the last 15-45 s,
+    read right after the sweep). A STALE / DELAY / PROBE entry nobody confirmed is the kernel's memory of an earlier scan, not a
+    device. With no usable arp-scan answer the table is the only ARP evidence for hosts that drop TCP: kept as before."""
+    if arp_status != "used" or not replies:
+        line = ("discover: arp-scan answered no target: cache not checked, entries kept" if arp_status == "used"
+                else f"discover: cache not checked ({arp_status}): entries kept")    # fails open: never fewer hosts than before
+        return {ip: mac for ip, (mac, _st) in cache.items()}, None, line
+    kept = {ip: mac for ip, (mac, st) in cache.items() if ip in replies or ip in up or st == "REACHABLE"}
+    dropped = sorted(set(cache) - set(kept), key=ip_key)
+    named = ", ".join(dropped[:CACHE_LISTED]) + (f" … and {len(dropped) - CACHE_LISTED} more" if len(dropped) > CACHE_LISTED else "")
+    line = (f"discover: {len(dropped)} address(es) in the scanner's cache, not answering this run's ARP sweep: not listed"
+            + (f": {named}" if dropped else ""))
+    return kept, dropped, line
+
+
 def derive(run_dir: Path, targets: list[str], neigh_text: str,
            arp_scan: dict[str, str] | None = None,
-           always_live: tuple[str, ...] = ()) -> StageResult:
+           always_live: tuple[str, ...] = (), arp_status: str = "") -> StageResult:
     try:                                      # NEXT 231: a missing or unreadable sweep file lists no host (run says why)
         up = {ip for ip, h in parse_nmap(run_dir / "discover.xml").items() if h["state"] == "up"}
     except (OSError, ParseError):
         up = set()
     wanted = set(targets)
+    replies = {ip: mac for ip, mac in (arp_scan or {}).items() if ip in wanted}
+    cached, dropped, cache_line = _cache_filter(parse_ip_neigh_states(neigh_text, wanted), up, replies, arp_status)
+    with (run_dir / "discover.log").open("a", encoding="utf-8") as log:   # r2 NIT 2: the line can hold "…"
+        log.write(cache_line + "\n")
     # a fresh arp-scan reply beats the kernel's cached entry for the same address
-    arp = parse_ip_neigh(neigh_text, wanted) | {ip: mac for ip, mac in (arp_scan or {}).items()
-                                                 if ip in wanted}
+    arp = cached | replies
     hosts = []
     # an address this run resolved a name to is a target it vetted even when it answers no probe: a
     # CDN edge that drops ICMP and TCP joins the list as seen_by "name" instead of vanishing from it
@@ -150,7 +176,8 @@ def derive(run_dir: Path, targets: list[str], neigh_text: str,
         hosts.append({"ip": ip, "mac": arp.get(ip, ""), "seen_by": seen or "name"})
     (run_dir / "hosts.json").write_text(json.dumps(hosts, indent=1))
     counts = {"targets": len(targets), "live": len(hosts),
-              "tcp": len(up), "arp_only": len(set(arp) - up)}
+              "tcp": len(up), "arp_only": len(set(arp) - up),
+              "cache_checked": dropped is not None, "cache_not_answering": len(dropped or ())}
     if always_live:
         # how many of this run's name addresses are on the list because we said so, not because a
         # probe answered: the one number that tells a reader part of it is the resolver's word
