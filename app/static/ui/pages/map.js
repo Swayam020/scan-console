@@ -166,7 +166,10 @@ export function mount(host, feed, ctx) {
     const unsure = {}; for (const r of all) if (r.lit && M.LEVELS.includes(r.level) && !r.sure) unsure[r.level] = (unsure[r.level] || 0) + 1;   // said as such (T07 review MUST-2)
     // B9 item 6: why the fragile ones were left alone, from this run (model.fragileLine), under their row
     const fragWhy = by.fragile ? M.fragileLine(feed.meta.scope, all.filter((r) => r.status === 'fragile').map((r) => r.v)) : null;
-    set(el.list, LIST.filter((x) => by[x.k]).map((x) => `<li><span class="mp-lab"><span class="mp-k ${x.k}">${esc(x.label)}</span>${x.k === 'none' ? `<span class="mp-unsure mp-q">(we cannot see inside ${by.none === 1 ? 'the device' : 'these devices'})</span>` : x.k === 'not-checked' && M.matchingRan(feed.state) ? `<span class="mp-unsure mp-q">(${esc(M.noVersionWhy(feed.state))})</span>` : ''}</span><b class="mono">${fmt(by[x.k])}${unsure[x.k] ? `<span class="mp-unsure"> · ${fmt(unsure[x.k])} not confirmed</span>` : ''}</b>${x.k === 'fragile' && fragWhy ? `<small class="mp-why">${esc(fragWhy)}</small>` : ''}</li>`).join('')
+    // NEXT 251 (pen 30 Nov): the not-checked row's reason follows a hold as the device card does (whyNot: a Stop's words first), then
+    // the lookup's own reason when it ran (noVersionWhy); nothing when neither
+    const ncWhy = by['not-checked'] ? whyNot(ctx, M.legendNoVersion(M), feed.state) : '';
+    set(el.list, LIST.filter((x) => by[x.k]).map((x) => `<li><span class="mp-lab"><span class="mp-k ${x.k}">${esc(x.label)}</span>${x.k === 'none' ? `<span class="mp-unsure mp-q">(we cannot see inside ${by.none === 1 ? 'the device' : 'these devices'})</span>` : x.k === 'not-checked' && ncWhy ? `<span class="mp-unsure mp-q">(${esc(ncWhy)})</span>` : ''}</span><b class="mono">${fmt(by[x.k])}${unsure[x.k] ? `<span class="mp-unsure"> · ${fmt(unsure[x.k])} not confirmed</span>` : ''}</b>${x.k === 'fragile' && fragWhy ? `<small class="mp-why">${esc(fragWhy)}</small>` : ''}</li>`).join('')
       || `<li class="none">${noDevs ? (halting ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : feed.state.phase.live || halting ? 'No devices yet.' : 'No devices found.'}</li>`);
     const note = ['Taller light = worse problem.'];
     if (all.some((r) => r.inet)) note.push('Gold line = a device on a public address you approved.');

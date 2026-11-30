@@ -213,7 +213,7 @@ def test_3b_every_page_says_why_not_just_not_checked():
     # the Map: tag, legend, card
     mp = read("pages/map.js")
     assert "${r.status === 'checking' ? 'Still being checked' : M.notCheckedWord(v, s)}" in mp
-    assert "x.k === 'not-checked' && M.matchingRan(feed.state) ? `<span class=\"mp-unsure mp-q\">(${esc(M.noVersionWhy(feed.state))})</span>`" in mp
+    assert "x.k === 'not-checked' && ncWhy ? `<span class=\"mp-unsure mp-q\">(${esc(ncWhy)})</span>`" in mp   # NEXT 251: the hold first
     assert "Not checked: ${esc(whyNot(ctx, M.forDevice(M, v), s))}." in mp
     # the drawer: its line, its level words and the list's cell
     fr = read("frame.js")
