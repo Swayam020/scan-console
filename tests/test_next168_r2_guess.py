@@ -17,7 +17,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).parent))
 import test_report_context as t                                       # noqa: E402
 
-from scanengine import report                                          # noqa: E402
+from scanengine import report, report_main                             # noqa: E402
 from scanengine.report import build_context, render_annex, render_main  # noqa: E402
 from scanengine.site import load_site                                  # noqa: E402
 
@@ -210,3 +210,58 @@ def test_the_switch_off_says_nothing_of_the_table_on_main(tmp_path, monkeypatch)
     ctx = build_context(t.plant(tmp_path, artefacts=t.run_files({"inventory.json": devices(), "findings.json": fs})),
                         load_site(t.SITE, root=tmp_path), t.NOW)
     assert "device type table" not in render_main(ctx) and "a: x" in text(render_annex(ctx))
+
+
+def test_a_hostile_label_costs_linear_time():
+    """r2c (review e173e520 MINOR-1): 32,000 "(" or spaces took seconds; the label is cut before any pattern reads it."""
+    import time
+    for label in ("(" * 32000, " " * 32000, "a (" * 20000, "(" * 16000 + ")" * 16000):
+        start = time.perf_counter()
+        for _ in range(20):
+            report.guess_one(label)
+        assert time.perf_counter() - start < 0.5, label[:10]
+    assert report.guess_one("Google Cast device (Chromecast, TV or speaker)") == "Google Cast device"
+    assert report.guess_one("Windows (a) computer (b)") == "Windows computer"
+
+
+def test_refused_entries_are_listed_in_the_annex_when_the_inventory_is_empty(tmp_path):
+    """r2c (MINOR-2): main points to Appendix A, so Appendix A lists the entries with no device too."""
+    t.make_site(tmp_path)
+    fs = {"findings": [], "rule_errors": [], "likely_role_errors": ["likely-roles.yml entry 3: no label"]}
+    ctx = build_context(t.plant(tmp_path, artefacts=t.run_files({"inventory.json": [], "findings.json": fs})),
+                        load_site(t.SITE, root=tmp_path), t.NOW)
+    assert "1 entry of the device type table could not be read" in text(section(render_main(ctx), "network"))
+    a = text(re.search(r'<section[^>]*id="annex-a".*?</section>', render_annex(ctx), re.S).group(0))
+    assert "this run's inventory is empty" in a and "likely-roles.yml entry 3: no label" in a
+
+
+@pytest.mark.parametrize("err", ["likely-roles.yml: not valid YAML (ScannerError); no likely roles",
+                                 "likely-roles.yml: no `likely:` list; no likely roles"])
+def test_a_whole_table_refused_says_so_not_one_entry(tmp_path, err):
+    """r2c (NIT-2): likely_roles.load's two whole-file reasons read as the table, not as "1 entry"."""
+    t.make_site(tmp_path)
+    fs = {"findings": t.FINDINGS, "rule_errors": [], "likely_role_errors": [err]}
+    ctx = build_context(t.plant(tmp_path, artefacts=t.run_files({"inventory.json": devices(None, None, None),
+                                                                 "findings.json": fs})), load_site(t.SITE, root=tmp_path), t.NOW)
+    net = text(section(render_main(ctx), "network"))
+    assert "The device type table could not be read, so no device shows a type read from it" in net
+    assert "1 entry" not in net and "ScannerError" not in net and "likely-roles" not in net
+
+
+def test_the_whole_table_reasons_are_the_loaders():
+    src = (Path(report.__file__).parent / "likely_roles.py").read_text(encoding="utf-8")
+    assert src.count('; no likely roles"]') == 2
+
+
+def test_a_long_label_is_cut_before_it_is_read():
+    assert len(report.guess_one("x" * 500)) == report_main.GUESS_LABEL_MAX
+
+
+@pytest.mark.parametrize("err", ["likely-roles.yml: no `likely:` list; no likely roles", "likely-roles.yml entry 2: no label"])
+def test_the_switch_off_says_nothing_of_a_refused_table_on_main(tmp_path, monkeypatch, err):
+    monkeypatch.setattr(report, "SHOW_LIKELY_ON_MAIN", False)
+    t.make_site(tmp_path)
+    fs = {"findings": t.FINDINGS, "rule_errors": [], "likely_role_errors": [err]}
+    ctx = build_context(t.plant(tmp_path, artefacts=t.run_files({"inventory.json": devices(), "findings.json": fs})),
+                        load_site(t.SITE, root=tmp_path), t.NOW)
+    assert "device type table" not in render_main(ctx)

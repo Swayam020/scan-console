@@ -139,7 +139,9 @@ def sentinel_run(tmp_path: Path, *, tools: dict | None = None):
     t.make_site(tmp_path)
     art = dict(t.FULL)
     art["findings.json"] = {"findings": t.FINDINGS,
-                            "rule_errors": [f"site: rules.yml: unreadable: PermissionError: '{tmp_path}/lab/rules.yml' {SENT}-rule"]}
+                            "rule_errors": [f"site: rules.yml: unreadable: PermissionError: '{tmp_path}/lab/rules.yml' {SENT}-rule"],
+                            # R2 (review e173e520 NIT-1): refused likely-roles entries are a count on main too
+                            "likely_role_errors": [f"likely-roles.yml entry 2: '{tmp_path}/x' {SENT}-likely"]}
     run = t.plant(tmp_path, stages=stages, artefacts=art, gaps=[f"no templates at {tmp_path}/templates: {SENT}-gap"],
                   tools=tools)
     st = RunState.load(run)
@@ -205,7 +207,7 @@ def test_the_main_template_reads_no_raw_field():
     # A lint for the common shapes only (r7f, review a38f1a11 NIT-1: Jinja has more ways back than a pattern can list). The real
     # guard is behavioural: r7c's test_no_stage_reason_reaches_the_main_report and test_no_engine_text_reaches_the_main_report.
     # pre_run_gaps and rule_errors: tested or counted, in the usual spellings
-    for field in ("pre_run_gaps", "rule_errors"):
+    for field in ("pre_run_gaps", "rule_errors", "likely_role_errors"):
         uses = re.findall(rf"\b{field}\b[^%}}]*(?:\}}\}}|%\}})?", src)
         assert uses, field
         for use in uses:

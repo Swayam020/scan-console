@@ -1018,6 +1018,9 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
         # prints how many, the loopback annex the entries
         "likely_role_errors": [e for e in (report.get("likely_role_errors") if isinstance(report.get("likely_role_errors"), list)
                                            else []) if isinstance(e, str)],
+        # r2c (review e173e520 NIT-2): likely_roles.load refused the whole table (its two whole-file reasons end so)
+        "likely_table_unread": any(isinstance(e, str) and e.endswith("; no likely roles")
+                                   for e in (report.get("likely_role_errors") if isinstance(report.get("likely_role_errors"), list) else [])),
         # the site's two answers, beside the run's own two above: how many findings every device of
         # which the site has excepted for a date (annotated, so still listed and still counted under
         # their own severity) and the lines of that file the loader could not read

@@ -256,7 +256,8 @@ annotated is unknown:</p>
 {% endfor %}</tbody></table>
 {% endfor %}
 {% if show_guess and network.areas | map(attribute="devices") | sum(start=[]) | selectattr("guess") | list %}<p class="note" id="guess-legend">{{ guess_heading }}: {{ guess_caption }}. These devices are counted as unknown in What the devices are.</p>{% endif %}
-{% if show_guess and likely_role_errors %}<p class="note" id="guess-gaps">{{ likely_role_errors | length | plural("entry", "entries") }} of the device type table could not be read, so some devices may show no type where one could have been read; Appendix A of the technical annex lists {{ "it" if likely_role_errors | length == 1 else "them" }}.</p>{% endif %}
+{% if show_guess and likely_table_unread %}<p class="note" id="guess-gaps">The device type table could not be read, so no device shows a type read from it; Appendix A of the technical annex says why.</p>
+{% elif show_guess and likely_role_errors %}<p class="note" id="guess-gaps">{{ likely_role_errors | length | plural("entry", "entries") }} of the device type table could not be read, so some devices may show no type where one could have been read; Appendix A of the technical annex lists {{ "it" if likely_role_errors | length == 1 else "them" }}.</p>{% endif %}
 <div class="grid2" style="margin-top:4mm"><div><h3>What the devices are</h3><div class="nums" style="font-size:9pt">
 {% for role, n in network.roles %}<div class="r" style="padding:1.4mm 0"><div>{{ role }}</div><div class="mono">{{ n }}</div></div>{% endfor %}</div></div>
 <div><h3>Left alone on purpose <span>{{ network.fragile | length | plural("device") }}</span></h3>

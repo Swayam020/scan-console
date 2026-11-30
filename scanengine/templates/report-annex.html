@@ -76,10 +76,10 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 {% endfor %}</tbody>
 </table>
 {% if appendix_inventory | selectattr("guess") | list %}<p class="note" id="annex-guess-legend">{{ guess_heading }}: {{ guess_caption }}. These devices are counted as unknown.</p>{% endif %}
-{% if likely_role_errors %}<p class="note" id="annex-guess-gaps">Entries of the device type table (config/likely-roles.yml) that could not be read, so they gave no type:</p><ul>{% for e in likely_role_errors[:20] %}<li>{{ e }}</li>{% endfor %}{% if likely_role_errors | length > 20 %}<li>… and {{ likely_role_errors | length - 20 }} more</li>{% endif %}</ul>{% endif %}
 {% else %}
 <p class="empty">Nothing was found: this run's inventory is empty.</p>
 {% endif %}
+{% if likely_role_errors %}<p class="note" id="annex-guess-gaps">Entries of the device type table (config/likely-roles.yml) that could not be read, so they gave no type:</p><ul>{% for e in likely_role_errors[:20] %}<li>{{ e }}</li>{% endfor %}{% if likely_role_errors | length > 20 %}<li>… and {{ likely_role_errors | length - 20 }} more</li>{% endif %}</ul>{% endif %}
 
 </section>
 

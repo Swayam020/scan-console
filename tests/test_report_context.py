@@ -280,7 +280,7 @@ def test_the_context_holds_exactly_the_keys_the_template_asks_for(tmp_path, site
     """`accepted_count` and `exception_problems` (M7 Task 14) are the report's two new answers, and
     they are the template's too: a key nothing renders is a figure nobody reads."""
     ctx = build_ctx(tmp_path, site)
-    assert set(ctx) == {"meta", "kpis", "summary_points", "findings", "rule_errors", "warnings", "likely_role_errors", "services",
+    assert set(ctx) == {"meta", "kpis", "summary_points", "findings", "rule_errors", "warnings", "likely_role_errors", "likely_table_unread", "services",
                         "coverage", "changes", "actions", "method", "appendix_inventory",
                         "appendix_versions", "appendix_web", "appendix_smb", "appendix_tls_ssh",
                         "analyst", "fleet", "web_carry", "vulns", "accepted_count",

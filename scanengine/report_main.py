@@ -232,12 +232,15 @@ GUESS_NAMES = (("Personal device", "Personal devices", "Personal device"),
                ("Phone or TV", "Phones or TVs", "Phone or TV"))
 
 
+GUESS_LABEL_MAX = 120     # r2c (review e173e520 MINOR-1): a label is cut before any pattern reads it, so its cost stays linear
+
+
 def guess_one(label: str) -> str:
     """The short singular name of a likely-role label: a listed one's, else the label with its brackets dropped."""
     for prefix, _, one in GUESS_NAMES:
         if label.startswith(prefix):
             return one
-    return " ".join(re.sub(r"\s*\(.*?\)\s*", " ", label).split())
+    return " ".join(re.sub(r"\([^()]*\)", " ", label[:GUESS_LABEL_MAX]).split())
 
 
 def type_guess(device: dict) -> dict | None:

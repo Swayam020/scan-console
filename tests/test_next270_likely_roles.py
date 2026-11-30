@@ -313,7 +313,9 @@ def test_n1_round_6d0ce384_the_report_says_how_many_table_entries_were_refused(t
     fs = {"findings": trc.FINDINGS, "rule_errors": [], "likely_role_errors": [ERR]}
     ctx = trc.build_ctx(tmp_path / "a", site, over={"inventory.json": _report_devices(False), "findings.json": fs})
     main, annex = render_main(ctx), render_annex(ctx)
-    assert "1 entry of the device type table could not be read" in main and "Appendix A of the technical annex lists it" in main
+    # ERR is a whole-table refusal (r2c, review e173e520 NIT-2: said as the table, not as "1 entry")
+    assert "The device type table could not be read, so no device shows a type read from it" in main
+    assert "Appendix A of the technical annex says why" in main
     assert "likely-roles" not in main and "ScannerError" not in main
     assert ERR in annex
     clean = render_main(trc.build_ctx(tmp_path / "b", site, over={"inventory.json": _report_devices(False),
