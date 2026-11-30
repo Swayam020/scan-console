@@ -70,5 +70,6 @@ def test_item5_the_picked_device_is_still_added():
 
 def test_item5_the_rule_is_in_the_page():
     js = MAP.read_text()
-    assert "const all = ranked(), kev = all.filter((r) => r.kev), ids = [...kev, ...all.filter((r) => !r.kev)].slice(0, Math.max(TAGS, kev.length)).map((r) => r.id);" in js
+    assert "const all = ranked(), kev = all.filter((r) => r.kev), rest = all.filter((r) => !r.kev);" in js
+    assert "const ids = [...kev, ...rest].slice(0, Math.max(TAGS, kev.length)).map((r) => r.id);" in js
     assert "const TAGS = 3;" in js

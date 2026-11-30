@@ -16,7 +16,7 @@ const LIST = [                                               // the legend: the 
   { k: 'unknown', label: 'A match with no score' }, { k: 'possible', label: 'Possible matches: check first' }, { k: 'none', label: 'Nothing found' }, { k: 'fragile', label: 'Left alone' },
   { k: 'checking', label: 'Still being checked' }, { k: 'not-checked', label: 'Not checked' },
 ];
-const TAGS = 3;                                              // name tags on the scene: the worst devices (model.labelRank) and the one picked
+const TAGS = 3;                                              // name tags on the scene: every known-exploited device, the worst devices (model.labelRank) and the one picked
 
 export function mount(host, feed, ctx) {
   const M = ctx.model, { esc, fmt, sevMark, kevTag, svgIcon } = ctx.ui;
@@ -106,7 +106,8 @@ export function mount(host, feed, ctx) {
   // b10 mid-scan walk item 5 (pen 30 Nov): a known-exploited device always gets its tag (labelRank lifts only a critical one): the
   // known exploited come first, a lower device gives up its place; more known exploited than TAGS: every one of them is tagged
   function tagIds() {
-    const all = ranked(), kev = all.filter((r) => r.kev), ids = [...kev, ...all.filter((r) => !r.kev)].slice(0, Math.max(TAGS, kev.length)).map((r) => r.id);
+    const all = ranked(), kev = all.filter((r) => r.kev), rest = all.filter((r) => !r.kev);
+    const ids = [...kev, ...rest].slice(0, Math.max(TAGS, kev.length)).map((r) => r.id);
     const cur = shownId(); if (cur && !ids.includes(cur)) ids.push(cur); return ids;
   }
   // the card's default: the worst level first (confirmed before not confirmed, known exploited first), then the shared label order
