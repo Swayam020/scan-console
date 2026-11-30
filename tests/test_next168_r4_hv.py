@@ -113,3 +113,8 @@ def test_the_lines_come_after_the_block_and_before_the_gaps(tmp_path):
     cleared = {**HV_DEV, "hypervisor": hv("cleared", "negative")}
     got = _method(_run(tmp_path, [*DEVICES, cleared]))
     assert got.index("Devices that looked like a hypervisor") < got.index("The scanner recognises") < got.index(L2[:40])
+
+
+def test_a_signature_without_a_name_says_the_short_sentence_never_a_raw_id():
+    got = hvwords.missed_line({"hypervisor-esxi-auth": {"ports_all": [902, 443]}, "hypervisor-new": {"ports_any": [9]}})
+    assert got == L1_SHORT and "hypervisor-new" not in got
