@@ -298,7 +298,7 @@ def test_save_writes_the_schema_version_this_engine_reads(tmp_path):
     from scanengine.run import RUN_SCHEMA
     _state().save(tmp_path)
     raw = json.loads((tmp_path / "run.json").read_text())
-    assert raw["schema_version"] == RUN_SCHEMA == "1.5"
+    assert raw["schema_version"] == RUN_SCHEMA == "1.6"
     assert list(raw)[0] == "schema_version"               # first, so a reader sees it before anything
     assert RunState.load(tmp_path) == _state()
 

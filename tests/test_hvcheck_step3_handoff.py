@@ -87,7 +87,7 @@ def test_a_guard_given_no_sources_plans_nothing_and_says_so(tmp_path):
 def test_the_plans_candidates_are_exactly_classifys_hypervisor_only_entries(tmp_path):
     run = run_folder(tmp_path)
     scope = make_scope(["192.0.2.0/24"])
-    found = autofragile.classify(run, OUI, scope, load_layers(CONFIG_RULES, None))
+    found = autofragile.classify(run, OUI, scope, load_layers(CONFIG_RULES, None), extra_only=())
     g = Guard(Ctx(scope, run, tmp_path / "tpl"), tmp_path / "audit.jsonl", {}, hv_sources=sources(tmp_path))
     g.hold_handoff()
     planned = {ip for d in g.hv_plan() for ip in d.ips}

@@ -22,7 +22,7 @@ IP = "192.0.2.10"
 
 def _entry(tmp_path, ports):
     write_run(tmp_path, [{"ip": IP, "family": "unix-like"}], {IP: ports})
-    return classify(tmp_path, OUI, SCOPE, RULES).get(IP)
+    return classify(tmp_path, OUI, SCOPE, RULES, extra_only=()).get(IP)
 
 
 def test_a_hypervisor_only_device_records_its_hypervisor_signatures(tmp_path):
@@ -45,7 +45,7 @@ def test_every_address_of_a_device_carries_the_same_list(tmp_path):
     mac = "00:20:00:00:00:01"
     write_run(tmp_path, [{"ip": IP, "mac": mac, "family": "unix-like"}, {"ip": "192.0.2.11", "mac": mac, "family": "unix-like"}],
               {IP: [902, 443], "192.0.2.11": [5480]})
-    out = classify(tmp_path, OUI, SCOPE, RULES)
+    out = classify(tmp_path, OUI, SCOPE, RULES, extra_only=())
     assert out[IP]["signatures"] == out["192.0.2.11"]["signatures"], out
     assert set(out[IP]["signatures"]) == {"hypervisor-esxi-auth", "hypervisor-vcenter"}, out
 
@@ -113,7 +113,7 @@ def test_a_built_in_and_a_site_match_are_listed_built_in_first(tmp_path):
     run = tmp_path / "run"
     run.mkdir()
     write_run(run, [{"ip": IP, "family": "unix-like"}], {IP: [9100, 8888]})
-    e = classify(run, OUI, SCOPE, rules)[IP]
+    e = classify(run, OUI, SCOPE, rules, extra_only=())[IP]
     assert e["signature"] == "printer-ports" and e["signatures"] == ["printer-ports", "site-lab-plc"], e
 
 

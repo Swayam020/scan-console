@@ -64,7 +64,7 @@ ROUTED = {PRINTER: [427, 443, 80], ROUTED_ESXI: [902, 443], SLP_ESXI: [427, 902,
 def test_a_routed_printer_with_slp_and_https_matches_only_the_slp_signature(tmp_path):
     """The precondition: on a routed network nothing else claims it, so before round 4 it was a read candidate."""
     found = autofragile.classify(routed_run(tmp_path, ROUTED), OUI, make_scope(["192.0.2.0/24"]),
-                                 load_layers(CONFIG_RULES, None))
+                                 load_layers(CONFIG_RULES, None), extra_only=())
     assert autofragile.recorded_signatures(found[PRINTER]) == SLP_SIGS
     assert autofragile.recorded_signatures(found[ROUTED_ESXI]) == ESXI_SIGS
 
