@@ -209,20 +209,20 @@ def test_3b_every_page_says_why_not_just_not_checked():
     assert "export const matchingRan = (state) => vulnsWord(state) === 'checked';" in model          # 3c
     # Devices: the row, and the status hint + note through pm (whyNot first, then the reason)
     dv = read("pages/devices.js")
-    assert "st === 'not-checked' ? `<span class=\"muted\">${esc(model.notCheckedWord(v, feed.state))}</span>`" in dv
+    assert "st === 'not-checked' ? `<span class=\"muted\">${esc(model.notCheckedWord(v, feed.state, hw?.()))}</span>`" in dv
     # the Map: tag, legend, card
     mp = read("pages/map.js")
-    assert "${r.status === 'checking' ? 'Still being checked' : M.notCheckedWord(v, s)}" in mp
+    assert "${r.status === 'checking' ? 'Still being checked' : M.notCheckedWord(v, s, words(ctx)?.why)}" in mp
     assert "x.k === 'not-checked' && ncWhy ? `<span class=\"mp-unsure mp-q\">(${esc(ncWhy)})</span>`" in mp   # NEXT 251: the hold first
     assert "Not checked: ${esc(whyNot(ctx, M.forDevice(M, v), s))}." in mp
     # the drawer: its line, its level words and the list's cell
     fr = read("frame.js")
     assert "held ? held.why : model.deviceWhy(v, feed.state, model.uncheckedWhy(feed.state))" in fr
-    assert "st === 'not-checked' ? model.notCheckedWord(v, feed.state) : NOT_DONE_NONE[st]" in fr
-    assert "st === 'not-checked' ? `<span class=\"muted\">${model.notCheckedWord(v, feed.state)}</span>` : minibar(v)" in fr
+    assert "st === 'not-checked' ? model.notCheckedWord(v, feed.state, heldWords(PAGE_CTX)?.why) : NOT_DONE_NONE[st]" in fr
+    assert "st === 'not-checked' ? `<span class=\"muted\">${model.notCheckedWord(v, feed.state, heldWords(PAGE_CTX)?.why)}</span>` : minibar(v)" in fr
     # the light (tooltip + card) and the older 2D flow carry the flag from the rec
     sc = read("dash/atlas/scene.js")
-    assert "nover: M.noVersionRead(v, s) ? M.noVersionWhy(s) : ''," in sc and "${r.nover ? `: ${r.nover}` : ''}" in sc
+    assert "nover: M.noVersionRead(v, s) ? (hw || M.noVersionWhy(s)) : !lit ? hw : ''," in sc and "${r.nover ? `: ${r.nover}` : ''}" in sc
     assert "nover: M.noVersionRead(v, feed.state) ? M.noVersionWhy(feed.state) : ''," in read("dash/flow-2d/main.js")
     # Live's count, Home's "devices checked", the ledger, Changes, the internet card
     assert "not checked${all.some((r) => r.nover) ? `: ${all.find((r) => r.nover).nover}` : ''}" in read("dash/atlas/main.js")
@@ -230,7 +230,7 @@ def test_3b_every_page_says_why_not_just_not_checked():
     assert "nover ? `${fmt(nover)} ${pl(nover, 'device was', 'devices were')} not checked: ${whyNot(ctx, ctx.model.legendNoVersion(ctx.model), feed.state)}.` : ''" in home   # NEXT 251
     assert "'None found on the devices checked' : 'None found'" in home        # 3b NIT 2: the worst-level cell
     assert "whyNot(ctx, model.forDevice(model, v), feed.state)" in read("ledger.js")
-    assert "${esc(model.notCheckedWord(v, s))}" in read("pages/changes.js")
+    assert "${esc(model.notCheckedWord(v, s, words(ctx)?.why))}" in read("pages/changes.js")
     assert "problems not checked${why ? `: ${esc(why)}` : ''}" in read("pages/inetcard.js")   # NEXT 251: why = whyNot(…, legendNoVersion)
 
 

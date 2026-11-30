@@ -122,7 +122,8 @@ export const forDevice = (m, v) => ({ ...m, uncheckedWhy: (st) => deviceWhy(v, s
 // nothing; never the run's reason (map.js keeps off it: NEXT 162 f). Used by the map legend, the internet card and Home's line
 export const legendNoVersion = (m) => ({ ...m, uncheckedWhy: (st) => (m.matchingRan(st) ? m.noVersionWhy(st) : '') });
 /** 3b: a not-checked device's short words on every page: "Not checked", and why when the lookup ran ("…: no version was read") */
-export const notCheckedWord = (v, state) => (noVersionRead(v, state) ? `Not checked: ${noVersionWhy(state)}` : 'Not checked');
+// NEXT 251 follow-up (pen 30 Nov): held = a held Stop's why (unconfirmed.js words(ctx)?.why, the caller's): it comes first, as whyNot
+export const notCheckedWord = (v, state, held) => (held ? `Not checked: ${held}` : noVersionRead(v, state) ? `Not checked: ${noVersionWhy(state)}` : 'Not checked');
 
 /** 'fragile' | 'checking' | 'done' | 'not-checked'
  *  not-checked = matching never ran for this run (skipped / failed / stopped) and the device has no rows: the engine said

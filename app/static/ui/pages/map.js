@@ -8,6 +8,7 @@
 import { createScene } from '../dash/atlas/scene.js';
 import { mountKey } from '../dash/atlas/key.js';
 import { whyNot } from './unconfirmed.js';
+import { words } from './unconfirmed.js';   // NEXT 251 follow-up: a held Stop's why on the tag and the scene's not-checked words
 import { mountInetCard, inetWord } from './inetcard.js';
 import { POV_HTML, wirePov } from '../dash/atlas/pov.js';
 
@@ -81,7 +82,7 @@ export function mount(host, feed, ctx) {
   const inetCard = mountInetCard(el.layer.querySelector('.mp-layer-b'), feed, ctx);
   sc = createScene(root, feed, { ...ctx, tip: document.getElementById('tip') }, {
     districts: () => M.districtsOf(feed.meta, feed.state), tall: true, plane: true, inetWord: (n) => inetWord(feed, ctx, n), keep: cards, clear: foot, pick: (id) => pick(id), enterWord: 'Press Enter to show it below.',
-    dim: dimmed, tags: () => tagIds(), twin: $('.at-twin-b'), after: () => words2(),
+    dim: dimmed, tags: () => tagIds(), twin: $('.at-twin-b'), after: () => words2(), heldWhy: () => words(ctx)?.why,
     camera: true, viewChanged: povBar.viewChanged, wheelHint: povBar.wheelHint,   // build 9 item 3: Live's camera, and with it Live's framing of the devices
     // frame C (ui-1 + ui-3, 29 Nov): the horizon sits no higher than just under the find card, so the nested ring gets the ground
     horizon: () => { const c = $('.at-scene').getBoundingClientRect(), f = $('.mp-find').getBoundingClientRect(); return f.bottom - c.top + 16; },
@@ -192,7 +193,7 @@ export function mount(host, feed, ctx) {
     const where = r.d.n.cidr || r.d.n.label;
     const sys = [v.os, v.vendor].filter(Boolean).join(' · ');
     const ports = M.portsChecked(s) ? `${fmt(v.open_ports)} open ${M.pl(v.open_ports, 'port', 'ports')}` : 'open ports not checked';
-    const tags = [r.status === 'fragile' ? '<span class="mp-k fragile">Left alone on purpose</span>' : !r.lit ? `<span class="mp-k ${r.status}">${r.status === 'checking' ? 'Still being checked' : M.notCheckedWord(v, s)}</span>`
+    const tags = [r.status === 'fragile' ? '<span class="mp-k fragile">Left alone on purpose</span>' : !r.lit ? `<span class="mp-k ${r.status}">${r.status === 'checking' ? 'Still being checked' : M.notCheckedWord(v, s, words(ctx)?.why)}</span>`
       : r.level === 'none' ? (v.possible.length ? '<span class="mp-k possible">Possible matches: check first</span>' : '<span class="mp-k none">Nothing found</span> <span class="conf">(we cannot see inside the device)</span>') : `${sevMark(r.level)}${r.wordSure ? '' : ' <span class="conf">not confirmed</span>'}`];
     if (r.kev) tags.push(kevTag(r.kevNoScore));
     if (r.inet) tags.push('<span class="mp-inet">Public address</span>');
