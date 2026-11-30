@@ -126,7 +126,7 @@ export function mount(host, feed, ctx) {
   const onInput = (e) => { if (e.target.id !== 'sv-q') return; q = e.target.value; focusSearch = true; render(); focusSearch = false; };
   host.addEventListener('input', onInput);
   let last = '', timer = 0;
-  const sig = () => { const t = ctx.model.totals(feed.state); return [t.devices, t.ports, t.matches, t.notConfirmed, feed.state.findings.length, ctx.model.portsChecked(feed.state), feed.state.phase.text, feed.state.run?.state, JSON.stringify(feed.state.coverage || {})].join('|'); };
+  const sig = () => { const t = ctx.model.totals(feed.state); return [t.devices, t.ports, t.matches, feed.state.findings.length, ctx.model.portsChecked(feed.state), feed.state.phase.text, feed.state.run?.state, JSON.stringify(feed.state.coverage || {})].join('|'); };
   const tick = () => { if (timer) return; timer = setTimeout(() => { timer = 0; const s = sig(); if (s !== last) { last = s; render(); } }, 250); };
   const offs = ['reset', 'device', 'vuln', 'update'].map((ev) => feed.on(ev, ev === 'reset' ? () => { last = sig(); render(); } : tick));
   last = sig(); render();

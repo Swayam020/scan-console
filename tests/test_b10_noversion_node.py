@@ -228,7 +228,7 @@ def test_3b_every_page_says_why_not_just_not_checked():
     assert "not checked${all.some((r) => r.nover) ? `: ${all.find((r) => r.nover).nover}` : ''}" in read("dash/atlas/main.js")
     home = read("pages/home.js")
     assert "nover ? `${fmt(nover)} ${pl(nover, 'device was', 'devices were')} not checked: ${whyNot(ctx, ctx.model.legendNoVersion(ctx.model), feed.state)}.` : ''" in home   # NEXT 251
-    assert "'None found on the devices checked' : 'None found'" in home        # 3b NIT 2: the worst-level cell
+    assert "nc || left ? 'None found on the devices checked' : 'None found'" in home        # 3b NIT 2: the worst-level cell
     assert "whyNot(ctx, model.forDevice(model, v), feed.state)" in read("ledger.js")
     assert "${esc(model.notCheckedWord(v, s, words(ctx)?.why))}" in read("pages/changes.js")
     assert "problems not checked${why ? `: ${esc(why)}` : ''}" in read("pages/inetcard.js")   # NEXT 251: why = whyNot(…, legendNoVersion)
