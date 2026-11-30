@@ -626,7 +626,8 @@ def _diff_event(diff: dict, devices: list[dict], named=None) -> dict:
     product}` entries (the engine writes `device` and bare port numbers; proto and product come from
     the inventory when it still lists the port, else None). `named` (review fb8f15f0 MUST-B): when not
     None, only these devices' entries name a product or service (both are -sV's): with versions
-    stopped, the devices that get their services patch (none while the Stop is held)."""
+    stopped, the devices that get their services patch (none while the Stop is held). Accepted (pen, r4 NIT 4): after a
+    confirmed Stop an unfinished or fragile device's entry also drops the port listing's -sT name (fails closed)."""
     ports = {(d["id"], p.get("port")): p for d in devices if _plain(d["id"])
              for p in d.get("ports") or [] if isinstance(p, dict) and _plain(p.get("port"))}
 
@@ -651,16 +652,24 @@ def _diff_event(diff: dict, devices: list[dict], named=None) -> dict:
 
 
 PRODUCT_CONDITIONS = frozenset(rules_mod.VULN_KEYS) | {"product_regex"}
-# review fb8f15f0 MUST-A2: what a Stop in versions holds. Products and CVE rows, and names: a device's names come from
-# versions.json too (nbstat, rdp-ntlm-info, ssl-cert; scanengine/inventory.py), so a name_regex role or rule is held with them.
-HELD_CONDITIONS = PRODUCT_CONDITIONS | {"name_regex"}
+# review 2f6613f0 r4 MUST (pen: an allow-list, to end the leak hunt): the rule conditions a Stop in versions does NOT hold, each
+# because the data it reads is written by no step the Stop cut short: the ports listing (ports_*), the MAC maker (vendor_regex,
+# discover), the SIEM (wazuh*) and the smb, tls and ssh stages' own answers (smbv1 and smb_dc read nxc's `smb` only; tls_* the
+# TLS stage's tls_issues; ssh_fail the SSH stage's). EVERY other condition is held, including any added later (fails closed):
+# product_regex and vuln_* (-sV products and the CVE rows), name_regex (names come from versions' nbstat, rdp-ntlm-info and
+# ssl-cert: review fb8f15f0 MUST-A2) and smb_signing (with the smb stage stopped it is versions' smb2-security-mode, a default
+# script: scanengine/inventory.py smb_signing). role_in is judged by the roles it names (_held_by).
+SAFE_CONDITIONS = frozenset({"ports_all", "ports_any", "vendor_regex", "wazuh", "wazuh_status", "smbv1", "smb_dc",
+                             "tls_ids_any", "tls_severity_at_least", "ssh_fail"})
+HELD_CONDITIONS = frozenset(rules_mod.CONDITIONS) - SAFE_CONDITIONS - {"role_in"}
 
 
 def _held_by(when: dict, held_roles) -> bool:
-    """Whether a rule's conditions read held data: a held condition, or a role_in that names a held role."""
+    """Whether a rule's conditions read held data: any condition not in SAFE_CONDITIONS (role_in aside), or a role_in that
+    names a held role."""
     role_in = when.get("role_in")
     names = set(role_in) if isinstance(role_in, (list, tuple)) else set()
-    return bool(HELD_CONDITIONS & set(when)) or bool(names & set(held_roles))
+    return bool(set(when) - SAFE_CONDITIONS - {"role_in"}) or bool(names & set(held_roles))
 
 
 def _rules_without_products(sites_path: Path, site: str) -> tuple[frozenset, frozenset]:
@@ -669,7 +678,10 @@ def _rules_without_products(sites_path: Path, site: str) -> tuple[frozenset, fro
     gives, and, followed until nothing changes, a role any role rule whose role_in names a held role gives (review fb8f15f0
     MUST-A2: analyse gives roles first, then checks role_in); a rule with a held condition or a role_in naming a held role.
     Fails closed: rules that will not load, or load with any error, give two empty sets, so every such finding hit and role is
-    held; a finding whose rule is not in today's rules (an edited site file) is not in the set either."""
+    held; a finding whose rule is not in today's rules (an edited site file) is not in the set either.
+    Accepted (pen, review 2f6613f0 r4 NITs 3, 6): a device merged by inventory._groups from versions data (NetBIOS name plus
+    certificate SHA-1) keeps its merged `ips` and devices_found count while held (no name or product shows); and hits are
+    judged by today's rules, so a rule id kept but edited from a held condition to a safe one during the hold reads as safe."""
     own = Path(sites_path) / site / "rules.yml"
     try:
         rs = rules_mod.load_layers(PRODUCT_RULES, own if own.is_file() else None)

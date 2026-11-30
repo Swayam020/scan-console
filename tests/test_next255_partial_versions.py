@@ -655,8 +655,10 @@ def test_must_a_no_vuln_or_product_finding_while_held(tmp_path, held, lan):
     out = lan_view(snap) if lan else snap
     got = _findings(out)
     assert "vuln-kev-banner" not in got, got                   # the finding said "see the CVE section", which is empty
-    assert {"smb-signing-not-required", "tls-legacy-protocol"} <= set(got)    # no vuln_*/product_regex condition: unchanged
-    assert out["totals"]["findings"] == len(got) == 2
+    # review 2cd2bf2c..2f6613f0 r4 MUST: smb_signing is versions data on a Stop in versions (smb2-security-mode; smb stopped)
+    assert "smb-signing-not-required" not in got, got
+    assert set(got) == {"tls-legacy-protocol"}                 # a rule on data no stopped step wrote: unchanged
+    assert out["totals"]["findings"] == len(got) == 1
 
 
 @pytest.mark.parametrize("lan", [False, True], ids=["analyst", "lan"])
@@ -699,7 +701,7 @@ def test_must_a_a_rule_it_cannot_judge_is_held(tmp_path):
 
 
 # -- review cc5b300f SHOULD: the loopback host page follows the same hold -------------------------------------------------------
-def _host_page(tmp_path, *, lan=False, out=False, **held):
+def _host_page(tmp_path, *, lan=False, out=False, page="hosts/192.0.2.20", raw=False, **held):
     import re
     from fastapi.testclient import TestClient
     from app.main import create_app
@@ -717,7 +719,9 @@ def _host_page(tmp_path, *, lan=False, out=False, **held):
     c = TestClient(app, base_url="http://192.0.2.50:8765" if lan else "http://127.0.0.1:8765")
     if lan:
         c.auth = ("x", "pw")
-    r = c.get(f"/runs/{site}/{run_id}/hosts/192.0.2.20")
+    r = c.get(f"/runs/{site}/{run_id}/{page}")
+    if raw:
+        return r.status_code, r.text
     return r.status_code, re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", r.text))
 
 
@@ -782,7 +786,7 @@ def test_must_a2_rules_on_a_held_role_and_name_roles_are_held(tmp_path, held, la
     out = lan_view(snap) if lan else snap
     got = _findings(out)
     assert "windows-no-agent" not in got and "tier0-no-agent" not in got, got
-    assert out["totals"]["findings"] == len(got) == 2                         # smb-signing + tls-legacy only
+    assert out["totals"]["findings"] == len(got) == 1                         # tls-legacy only (smb-signing held, r4)
     roles = _roles(out)
     assert "192.0.2.20" not in roles and "192.0.2.21" not in roles, roles    # windows (product) and pam-vault (name) held
 
@@ -799,9 +803,10 @@ def test_must_a2_a_confirmed_stop_sends_the_finished_devices_ones(tmp_path, lan)
 def test_must_a2_the_sets_follow_role_dependencies_and_name_rules(tmp_path):
     from app.feedview import _rules_without_products
     safe, safe_roles = _rules_without_products(tmp_path / "sites", "lab")
-    for rule in ("windows-no-agent", "tier0-no-agent", "agent-not-reporting", "rdp-on-vault", "anydesk", "vuln-kev-banner"):
+    for rule in ("windows-no-agent", "tier0-no-agent", "agent-not-reporting", "rdp-on-vault", "anydesk", "vuln-kev-banner",
+                 "smb-signing-not-required"):
         assert rule not in safe, rule
-    for rule in ("smb-signing-not-required", "tls-legacy-protocol", "printer-on-lan", "camera-on-lan"):
+    for rule in ("tls-legacy-protocol", "printer-on-lan", "camera-on-lan", "rdp-exposed", "vnc-exposed"):
         assert rule in safe, rule
     for role in ("windows", "pam-vault", "jump-server"):
         assert role not in safe_roles, role
@@ -900,3 +905,145 @@ def test_should2_host_page_shows_them_once_the_stop_is_confirmed(tmp_path, monke
     monkeypatch.setitem(globals(), "_stopped_in_versions", planted)
     status, text = _host_page(tmp_path)
     assert status == 200 and "VAULT-PSM01" in text and "ssl/http" in text
+
+
+
+# -- review 2f6613f0 r4 (critical-reviewer CHANGES) ----------------------------------------------------------------------------------
+def test_r4_the_hold_is_an_allow_list_and_every_condition_is_in_exactly_one_set():
+    """A condition is safe only when named in SAFE_CONDITIONS (data no stopped step after ports wrote, or the smb/tls/ssh/wazuh
+    stages' own); every other one, and any condition added later, is held (fails closed). role_in is judged by the roles."""
+    from app import feedview
+    from scanengine import rules
+    assert feedview.SAFE_CONDITIONS == {"ports_all", "ports_any", "vendor_regex", "wazuh", "wazuh_status", "smbv1", "smb_dc",
+                                        "tls_ids_any", "tls_severity_at_least", "ssh_fail"}
+    assert "smb_signing" in feedview.HELD_CONDITIONS and "name_regex" in feedview.HELD_CONDITIONS
+    for key in rules.CONDITIONS - {"role_in"}:
+        assert (key in feedview.SAFE_CONDITIONS) != (key in feedview.HELD_CONDITIONS), key
+    assert feedview._held_by({"a_condition_added_later": 1}, set()) is True
+
+
+@pytest.mark.parametrize("lan", [False, True], ids=["analyst", "lan"])
+@pytest.mark.parametrize("held", HELD, ids=HELD_IDS)
+def test_r4_a_finished_hosts_smb_signing_finding_is_held(tmp_path, held, lan):
+    run_dir, _ = _stopped_in_versions(tmp_path, **held)
+    _set_device(run_dir, "192.0.2.20", smb_signing="not-required", smb=None)
+    _add_findings(run_dir, [{"rule": "smb-signing-not-required", "severity": "medium", "title": "t", "action": "a",
+                             "devices": [{"id": "192.0.2.20", "name": ""}]},
+                            {"rule": "rdp-exposed", "severity": "medium", "title": "t", "action": "a",
+                             "devices": [{"id": "192.0.2.20", "name": ""}]}])
+    snap = _resnap(run_dir, live=held.get("live", False), stop_held=held.get("stop_held", False))
+    out = lan_view(snap) if lan else snap
+    got = _findings(out)
+    assert "smb-signing-not-required" not in got and got.get("rdp-exposed") == ["192.0.2.20"], got   # ports-only control
+    assert out["totals"]["findings"] == len(got)
+
+
+@pytest.mark.parametrize("held", [dict(live=True), dict(marker=True), dict(window=True), dict(out=True)],
+                         ids=["stop-out-run", "stop-unconfirmed", "window-end", "manager-stop-out"])
+def test_r4_host_page_holds_smb_signing(tmp_path, held, monkeypatch):
+    real = _stopped_in_versions
+
+    def planted(tmp, **kw):
+        run_dir, snap = real(tmp, **kw)
+        _set_device(run_dir, "192.0.2.20", smb_signing="not-required", smb=None)
+        return run_dir, snap
+
+    monkeypatch.setitem(globals(), "_stopped_in_versions", planted)
+    status, text = _host_page(tmp_path, **held)
+    assert status == 200 and "not-required" not in text
+
+
+def test_r4_host_page_shows_smb_signing_once_the_stop_is_confirmed(tmp_path, monkeypatch):
+    real = _stopped_in_versions
+
+    def planted(tmp, **kw):
+        run_dir, snap = real(tmp, **kw)
+        _set_device(run_dir, "192.0.2.20", smb_signing="not-required", smb=None)
+        return run_dir, snap
+
+    monkeypatch.setitem(globals(), "_stopped_in_versions", planted)
+    status, text = _host_page(tmp_path)
+    assert status == 200 and "not-required" in text
+
+
+
+# r4 SHOULD-2 (pen ruling b): the pages one click from the host page show only the notice while held, through one shared check
+HELD_PAGE = [dict(live=True), dict(marker=True), dict(window=True), dict(out=True)]
+HELD_PAGE_IDS = ["stop-out-run", "stop-unconfirmed", "window-end", "manager-stop-out"]
+NOTICE = "Held until the stop is confirmed"
+
+
+@pytest.mark.parametrize("page", ["hosts", "findings"])
+@pytest.mark.parametrize("held", HELD_PAGE, ids=HELD_PAGE_IDS)
+def test_r4_hosts_table_and_findings_page_show_only_the_notice_while_held(tmp_path, held, page):
+    import re
+    status, text = _host_page(tmp_path, page=page, **held)
+    assert status == 200 and NOTICE in text, text[:400]
+    for leak in ("VAULT-PSM01", "nginx", "OpenSSH", "pam-vault", "Known-exploited", "SMB signing", "192.0.2.20"):
+        assert leak not in text, (leak, text[:400])
+    assert not re.search(r"CVE-\d{4}-\d+", text)
+
+
+@pytest.mark.parametrize("page", ["hosts", "findings"])
+def test_r4_hosts_table_and_findings_page_once_the_stop_is_confirmed(tmp_path, page):
+    status, text = _host_page(tmp_path, page=page)
+    assert status == 200 and NOTICE not in text
+    assert ("192.0.2.20" in text) if page == "hosts" else ("Legacy TLS offered" in text), text[:400]
+
+
+@pytest.mark.parametrize("name", ["inventory.json", "findings.json", "diff.json"])
+@pytest.mark.parametrize("held", HELD_PAGE, ids=HELD_PAGE_IDS)
+def test_r4_the_raw_files_are_held_while_held(tmp_path, held, name):
+    status, text = _host_page(tmp_path, page=f"files/{name}", raw=True, **held)
+    assert status == 409 and NOTICE in text, (status, text[:300])
+    assert "VAULT-PSM01" not in text and "nginx" not in text
+
+
+@pytest.mark.parametrize("held", HELD_PAGE, ids=HELD_PAGE_IDS)
+def test_r4_run_json_is_still_served_while_held(tmp_path, held):
+    status, _ = _host_page(tmp_path, page="files/run.json", raw=True, **held)
+    assert status == 200
+
+
+def test_r4_the_raw_files_once_the_stop_is_confirmed(tmp_path):
+    status, text = _host_page(tmp_path, page="files/inventory.json", raw=True)
+    assert status == 200 and "192.0.2.20" in text
+
+
+def test_r4_an_unreadable_run_json_holds_the_raw_files(tmp_path, monkeypatch):
+    real = _stopped_in_versions
+
+    def broken(tmp, **kw):
+        run_dir, snap = real(tmp, **kw)
+        (run_dir / "run.json").write_text("{not json")
+        return run_dir, snap
+
+    monkeypatch.setitem(globals(), "_stopped_in_versions", broken)
+    status, _ = _host_page(tmp_path, page="files/inventory.json", raw=True)
+    assert status == 409
+
+
+def test_r4_the_shared_check_fails_closed(tmp_path, monkeypatch):
+    from app import web_runs, web_ui
+    run_dir, _ = _stopped_in_versions(tmp_path)
+    state = json.loads((run_dir / "run.json").read_text())
+    assert state["stages"]["versions"]["state"] == "stopped" and state["state"] == "stopped"
+
+    class C:
+        readonly = False
+        manager = object()
+
+    def boom(*a, **k):
+        raise RuntimeError("cannot read")
+
+    monkeypatch.setattr(web_ui, "_stop_held", boom)
+    assert web_runs.versions_held(C(), run_dir.parent.name, run_dir.name, state, run_dir) is True
+    monkeypatch.setattr(web_ui, "_stop_held", lambda *a: False)
+    assert web_runs.versions_held(C(), run_dir.parent.name, run_dir.name, state, run_dir) is False
+
+
+def test_r4_one_shared_check_for_every_held_page():
+    import inspect
+    from app import web_hosts
+    src = inspect.getsource(web_hosts._versions_held)
+    assert "versions_held(" in src and "stop_unconfirmed" not in src

@@ -378,6 +378,30 @@ def _held(c, site: str, run_id: str, what: str) -> str | None:
     return None
 
 
+# NEXT 255 review 2f6613f0 r4 SHOULD-2 (pen ruling b): what a held page or file says in place of what a Stop in versions kept
+HELD_NOTICE = ("Held until the stop is confirmed: this run was stopped during the version check, and what that step kept is "
+               "not shown until the stop is done and confirmed.")
+HELD_FILES = ("inventory.json", "findings.json", "diff.json")      # the files that carry what versions kept
+
+
+def versions_held(c, site: str, run_id: str, state, run_dir) -> bool:
+    """NEXT 255 [SAFETY: the Stop path]: the one check the host page, the hosts table, the findings page and the held files read
+    (review cc5b300f, 2f6613f0 r4 SHOULD-2). With the versions stage stopped, nothing it kept is shown until the Stop is done
+    and confirmed: run.json not yet "stopped" (a Stop still out, a window end), the stop-not-confirmed marker, or on loopback
+    this console's own stop of this run out or failed (web_ui._stop_held). Fails closed: any error reading those facts holds."""
+    try:
+        stages = state.get("stages") if isinstance(state, dict) else None
+        v = stages.get("versions") if isinstance(stages, dict) else None
+        if not isinstance(v, dict) or v.get("state") != "stopped":
+            return False
+        from app.feedview import stop_unconfirmed      # here, not at the top: feedview imports this module
+        from app.web_ui import _stop_held
+        return bool(state.get("state") != "stopped" or stop_unconfirmed(run_dir)
+                    or (not c.readonly and _stop_held(c, site, run_id)))
+    except Exception:                                   # noqa: BLE001  (any failure: hold)
+        return True
+
+
 def _stop_failed(c, site: str, run_id: str) -> dict | None:
     """`{note}` when a stop of this run did not confirm it stopped, else None (P2 final I-1, pen 26 Nov):
     this console's live run whose stop said not_stopped (`own`, the same gate as /status), or a failed
@@ -484,8 +508,20 @@ def run_file(request: Request, site: str, run_id: str, name: str):
     c = console(request)
     if name not in RUN_FILES:
         raise HTTPException(status_code=404, detail=f"{name} is not a file this console serves")
+    run_dir = _run_dir(c, site, run_id)
+    if name in HELD_FILES:
+        # NEXT 255 r4 SHOULD-2: while a Stop in versions is held, the raw files are not served (run.json read here; a run.json
+        # that cannot be read or parsed holds too, fail closed)
+        try:
+            state = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+        except OSError:
+            state = None
+        except ValueError:
+            state = {"state": "unreadable", "stages": {"versions": {"state": "stopped"}}}
+        if versions_held(c, site, run_id, state, run_dir):
+            raise HTTPException(status_code=409, detail=HELD_NOTICE)
     try:
-        body = (_run_dir(c, site, run_id) / name).read_bytes()
+        body = (run_dir / name).read_bytes()
     except OSError:                                  # a name on the list this run did not write
         raise HTTPException(status_code=404, detail=f"this run has no {name}")
     return Response(content=body, media_type="application/json")
