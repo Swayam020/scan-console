@@ -110,13 +110,13 @@ const matchable = (p) => Boolean(p?.product) || (Array.isArray(p?.cpes) && p.cpe
  *  _INEXACT, the same alternatives in the same order; both are tested against tests/fixtures/inexact_versions.json. The version
  *  field only, never the product name. */
 const INEXACT = new RegExp([
-  String.raw`\b(?:or|and)\s+(?:earlier|older|before|lower|below|prior|later|newer|above|higher|greater|after)\b`,
-  String.raw`^\s*(?:<=?|>=?|=<|=>|~|before\b|prior\s+to\b|up\s+to\b|until\b|through\b|after\b|since\b|from\b|below\b|above\b)\s*\d`,
-  String.raw`(?:^|\s)\d+(?:\.\d+)*\+(?=\s|$)`,
-  String.raw`[\w.]\s+(?:-|\u2013|to|through|thru|until)\s+\d`,
-  String.raw`\bbetween\s+\d`,
+  String.raw`\b(?:or|and)[ \t\n\v\f\r]+(?:earlier|older|before|lower|below|prior|later|newer|above|higher|greater|after)\b`,
+  String.raw`^[ \t\n\v\f\r]*(?:<=?|>=?|=<|=>|~|before\b|prior[ \t\n\v\f\r]+to\b|up[ \t\n\v\f\r]+to\b|until\b|through\b|after\b|since\b|from\b|below\b|above\b)[ \t\n\v\f\r]*\d`,
+  String.raw`(?:^|[ \t\n\v\f\r])\d+(?:\.\d+)*\+(?=[ \t\n\v\f\r]|$)`,
+  String.raw`[\w.][ \t\n\v\f\r]+(?:-|\u2013|to|through|thru|until)[ \t\n\v\f\r]+\d`,
+  String.raw`\bbetween[ \t\n\v\f\r]+\d`,
   String.raw`\d\.[x*](?![A-Za-z0-9])`,
-  String.raw`(?:^|\s)\d[\w.]*\s+or\s+\d`,
+  String.raw`(?:^|[ \t\n\v\f\r])\d[\w.]*[ \t\n\v\f\r]+or[ \t\n\v\f\r]+\d`,
 ].join('|'), 'i');
 export const versionNotExact = (version) => typeof version === 'string' && version !== '' && INEXACT.test(version);
 /** FIX 2: the drawer's port line under the product once the lookup ran: "version not exact (<version>): not matched" for a port it
