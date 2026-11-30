@@ -92,3 +92,16 @@ def test_the_running_footer_never_runs_into_the_page_number(tmp_path):
                           check=True).stdout
     assert re.search(r"Page 2 of \d+", text), text[-400:]
     assert not re.search(r"\S ?Page \d+ of \d+", text.replace("  ", "\n")), re.findall(r".{30}Page \d+ of \d+", text)[:3]
+
+
+def test_r7_look_item3_a_not_checked_vulnerability_page_says_why(tmp_path):
+    """ui-reviewer (next168-r7-8cfd38b3) item 3: page 4 with no lookup was a heading alone on a blank page."""
+    import re
+    from html import unescape
+    from scanengine.report import build_context, render_main
+    make_site(tmp_path)
+    ctx = build_context(plant(tmp_path), load_site(SITE, root=tmp_path), NOW)
+    why = next(a["why"] for a in ctx["areas"]["not_checked"] if a["key"] == "vulns")
+    page = re.search(r'<section class="page" id="cves">(.*?)</section>', render_main(ctx), re.S)
+    text = " ".join(unescape(re.sub(r"<[^>]+>", " ", page.group(1) if page else "")).split())
+    assert why and f"Not checked in this run. {why} Section 7 lists what each step of the scan did." in text, text

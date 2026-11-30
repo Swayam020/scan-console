@@ -232,7 +232,9 @@ annotated is unknown:</p>
 {% if vulns.kb_as_of %}<p class="quiet">{{ vulns.kb_as_of }}</p>{% endif %}
 <p class="quiet">{% for n in vulns.notices %}{{ n }}{% if not loop.last %} {% endif %}{% endfor %}</p>
 {% else %}
-{{ parts.head(4, "Known vulnerabilities", "Not checked in this run.") }}
+{# R7 look review item 3: a page that is only a heading reads as broken; it says why, in page 2's plain words #}
+{% set vna = areas.not_checked | selectattr("key", "equalto", "vulns") | first if areas.not_checked else none %}
+{{ parts.head(4, "Known vulnerabilities", "Not checked in this run.", vna.why ~ " Section 7 lists what each step of the scan did." if vna and vna.why else "Section 7 lists what each step of the scan did.") }}
 {% endif %}
 </section>
 
