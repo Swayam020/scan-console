@@ -30,11 +30,13 @@ STANDARD = __import__("scanengine.engagement", fromlist=["load_profiles"]).load_
 ESXI, PVE, CAMHV, VC_UNCONF, GENERAL = "192.0.2.10", "192.0.2.11", "192.0.2.12", "192.0.2.13", "192.0.2.30"
 SIB_A, SIB_B, LISTED = "192.0.2.20", "192.0.2.50", "192.0.2.51"          # SIB_B and LISTED are on the site's fragile list
 TWO_A, TWO_B = "192.0.2.40", "192.0.2.41"                                   # one ESXi device, two addresses, both 443
+# hv5e rebase (FIX 1): the MAC pairs are a maker no rule names (acme-switch). A Dell pair on [902, 443] is now also
+# bmc-maker in FIX 1's stripped view (902 is an extra-call port), so never a read candidate: test_hv5e_rebase pins that
 HOSTS = [{"ip": ESXI, "family": "unix-like"}, {"ip": PVE, "family": "unix-like"}, {"ip": CAMHV, "family": "unix-like"},
          {"ip": VC_UNCONF, "family": "unix-like"}, {"ip": GENERAL, "family": "unix-like"},
-         {"ip": SIB_A, "mac": mac("dell", 1), "family": "unix-like"}, {"ip": SIB_B, "mac": mac("dell", 1), "family": "unix-like"},
+         {"ip": SIB_A, "mac": mac("acme-switch", 1), "family": "unix-like"}, {"ip": SIB_B, "mac": mac("acme-switch", 1), "family": "unix-like"},
          {"ip": LISTED, "family": "unix-like"},
-         {"ip": TWO_A, "mac": mac("dell", 2), "family": "unix-like"}, {"ip": TWO_B, "mac": mac("dell", 2), "family": "unix-like"}]
+         {"ip": TWO_A, "mac": mac("acme-switch", 2), "family": "unix-like"}, {"ip": TWO_B, "mac": mac("acme-switch", 2), "family": "unix-like"}]
 PORTS = {ESXI: [902, 443], PVE: [8006, 22], CAMHV: [554, 902, 443], VC_UNCONF: [5480, ("u", 443)], GENERAL: [22, 80],
          SIB_A: [902, 443], SIB_B: [902, 443], LISTED: [902, 443], TWO_A: [902, 443], TWO_B: [902, 443]}
 CERT = b"0\x82 CN=login.example.test"

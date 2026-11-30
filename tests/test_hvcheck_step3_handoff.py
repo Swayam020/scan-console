@@ -36,9 +36,11 @@ STANDARD = __import__("scanengine.engagement", fromlist=["load_profiles"]).load_
     __import__("pathlib").Path(__file__).resolve().parents[1] / "config" / "profiles.yml")["standard"]
 ESXI, PVE, CAM, GEN = "192.0.2.10", "192.0.2.11", "192.0.2.12", "192.0.2.30"
 TWO_A, TWO_B = "192.0.2.40", "192.0.2.41"               # one ESXi device, two addresses
+# hv5e rebase (FIX 1): the MAC pairs are a maker no rule names (acme-switch). A Dell pair on [902, 443] is now also
+# bmc-maker in FIX 1's stripped view (902 is an extra-call port), so never a read candidate: test_hv5e_rebase pins that
 HOSTS = [{"ip": ESXI, "family": "unix-like"}, {"ip": PVE, "family": "unix-like"}, {"ip": CAM, "family": "unix-like"},
          {"ip": GEN, "family": "unix-like"},
-         {"ip": TWO_A, "mac": mac("dell", 2), "family": "unix-like"}, {"ip": TWO_B, "mac": mac("dell", 2), "family": "unix-like"}]
+         {"ip": TWO_A, "mac": mac("acme-switch", 2), "family": "unix-like"}, {"ip": TWO_B, "mac": mac("acme-switch", 2), "family": "unix-like"}]
 PORTS = {ESXI: [902, 443], PVE: [8006, 22], CAM: [554, 902, 443], GEN: [22, 80], TWO_A: [902, 443], TWO_B: [902, 443]}
 CERT = b"0\x82 CN=login.example.test"
 NGINX = Answer(error=None, version=11, status=404, reason="Not Found", headers=(("Server", "nginx"), ("Content-Type", "text/html")),
