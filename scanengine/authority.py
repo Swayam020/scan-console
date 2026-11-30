@@ -41,13 +41,21 @@ class Authority:
     not_after: datetime               # the guard starts no tool after this (aware)
     intensity: Intensity | None       # the approval's cap; None = the site's own
     record: dict                      # run.json `authorisation` for an acknowledgement
+    time_budget_s: int | None = None  # NEXT 277 RED 3: the engagement's budget (lowers the site's only); None = the site's own
+
+
+def effective_time_budget(site_s: int | None, approval_s: int | None) -> int | None:
+    """NEXT 277 RED 3 (pen 30 Nov): the run's time budget. An engagement can only lower the site's (the smaller of the two),
+    never raise it; one with no budget leaves the site's; with neither, None (no budget, today's run)."""
+    given = [s for s in (site_s, approval_s) if s is not None]
+    return min(given) if given else None
 
 
 def from_engagement(eng, checksum: str) -> Authority:
     """An approval that `engagement.check` has passed, as the run reads it."""
     return Authority(kind="engagement", id=eng.id, checksum=checksum, ranges=tuple(eng.ranges),
                      not_after=eng.end, intensity=eng.intensity,
-                     record={"id": eng.id, "checksum": checksum})
+                     record={"id": eng.id, "checksum": checksum}, time_budget_s=eng.time_budget_s)
 
 
 def from_acknowledgement(ack: Acknowledgement, network: Network, scope: Scope,

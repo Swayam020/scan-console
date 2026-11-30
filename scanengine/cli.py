@@ -185,6 +185,7 @@ from scanengine import (accuracy, analyst, authorisation, authority, baseline, c
                         prestart, report_vulns, resolve, rulestats, scopeprop, siem, tools, vulns)
 from scanengine import exceptions as site_exceptions
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
+from scanengine.authority import effective_time_budget
 from scanengine.grammar import Ctx
 from scanengine.guard import Guard
 from scanengine.text import plural
@@ -620,8 +621,9 @@ def cmd_run(args) -> int:
                            # site asked for on top of the profile's
                            targets=tuple(named.items) if named is not None else (),
                            ports_extra=site.ports_extra(),
-                           # NEXT 277: the site's time budget (None = no budget, today's run); pipeline.BUDGET_STAGES
-                           time_budget_s=site.time_budget_s)
+                           # NEXT 277: the site's time budget, lowered (never raised) by the engagement's (RED 3);
+                           # None = no budget, today's run; pipeline.BUDGET_STAGES
+                           time_budget_s=effective_time_budget(site.time_budget_s, auth.time_budget_s))
         if not args.no_baseline:
             notes = [baseline.SMB_ANON_NOTE] if "smb" in selected else None
             baseline.append_start(state.id, state.scanner_ip, label, args.profile,

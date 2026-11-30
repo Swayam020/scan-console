@@ -405,7 +405,7 @@ def test_5b_the_run_context_gets_the_sites_budget():
     import inspect
     from scanengine import cli
     src = inspect.getsource(cli)
-    assert src.count("time_budget_s=site.time_budget_s") == 1
+    assert src.count("time_budget_s=effective_time_budget(site.time_budget_s, auth.time_budget_s)") == 1   # RED 3: min()
 
 
 def test_5c_the_scan_page_shows_the_sentence_under_the_ports_fact_and_nothing_on_start():
@@ -429,3 +429,58 @@ def test_14_the_reason_text_is_the_only_new_lan_datum():
     assert diff == {"services"} and a["services"]["word"] == b["services"]["word"]
     assert a["services"]["reason"] == SKIP_WORDS and b["services"]["reason"] == feedview.PLAIN_REASON["skipped"]
     assert "50 min" not in json.dumps(a)                                   # the figures stay analyst-only
+
+
+# -- 3: an engagement only lowers the budget (pen ruling 30 Nov on 71fe05e5) ---------------------------------------------------
+from test_engagement import base_doc, load_doc, site as eng_site, write_doc  # noqa: E402,F401  (fixture)
+
+
+def test_3_an_engagement_budget_loads_and_none_is_no_budget(eng_site):
+    from scanengine.engagement import load_engagement
+    assert load_doc(eng_site, [("time_budget_minutes", 30)]).time_budget_s == 1800
+    write_doc(eng_site, base_doc(eng_site))
+    assert load_engagement(eng_site, base_doc(eng_site)["id"]).time_budget_s is None
+
+
+@pytest.mark.parametrize("value", [True, 90.0, "90", 14, 1441, 0, -5, [90], None])
+def test_3b_an_engagement_budget_must_be_a_plain_whole_number_15_to_1440(eng_site, value):
+    from scanengine.engagement import EngagementError, _engagement
+    doc = base_doc(eng_site) | {"time_budget_minutes": value}
+    with pytest.raises(EngagementError, match="time_budget_minutes"):
+        _engagement("x.yml", doc["id"], eng_site.name, doc)
+
+
+def test_3c_the_checksum_covers_the_budget_and_an_approval_without_one_hashes_as_before(eng_site):
+    from scanengine.engagement import _engagement, engagement_checksum
+    doc = base_doc(eng_site)
+    before = engagement_checksum(_engagement("x", doc["id"], eng_site.name, doc))
+    from dataclasses import replace
+    e = _engagement("x", doc["id"], eng_site.name, doc)
+    assert engagement_checksum(replace(e, time_budget_s=None)) == before
+    with_budget = engagement_checksum(_engagement("x", doc["id"], eng_site.name, doc | {"time_budget_minutes": 30}))
+    assert with_budget != before
+    assert engagement_checksum(_engagement("x", doc["id"], eng_site.name, doc | {"time_budget_minutes": 31})) != with_budget
+
+
+def test_3d_the_run_takes_the_smaller_budget_and_an_engagement_never_raises_the_sites():
+    from scanengine.authority import effective_time_budget
+    assert effective_time_budget(5400, 1800) == 1800               # lowers
+    assert effective_time_budget(1800, 5400) == 1800               # never raises
+    assert effective_time_budget(1800, None) == 1800               # none: the site's
+    assert effective_time_budget(None, 1800) == 1800               # the engagement's alone binds when the site has none
+    assert effective_time_budget(None, None) is None
+
+
+def test_3e_the_authority_carries_the_engagements_budget_and_a_free_run_none(eng_site):
+    from scanengine import authority
+    e = load_doc(eng_site, [("time_budget_minutes", 30)])
+    assert authority.from_engagement(e, "c" * 64).time_budget_s == 1800
+    assert authority.Authority.__dataclass_fields__["time_budget_s"].default is None
+
+
+def test_3f_the_cli_builds_the_run_context_from_the_smaller_budget():
+    import inspect
+    from scanengine import cli
+    src = inspect.getsource(cli)
+    assert src.count("time_budget_s=effective_time_budget(site.time_budget_s, auth.time_budget_s)") == 1
+    assert "time_budget_s=site.time_budget_s" not in src
