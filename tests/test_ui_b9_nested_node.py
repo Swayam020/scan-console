@@ -185,6 +185,22 @@ def test_live_the_map_and_the_twin_draw_the_same_nested_rings():
     assert 'class="at-lab at-net"' in lab
 
 
+def test_b_is_the_only_layout():
+    """pen 30 Nov 17:0x (ui-reviewer SHOULD 1 on 6451331b): the old 'circle'/'rows' packers and their room.pack switch are gone."""
+    plan = JS[JS.index("export function nestPlan(nets0, room) {"):]
+    plan = plan[:plan.index("\n}\n")]
+    for gone in ("packCircle", "packRows", "room.pack", "PACK", "nameBox", "'rows'", "'circle'"):
+        assert gone not in plan, gone
+    assert "packFront(" in plan and "return { u: pick.k, cols: 1, pack: 'front'," in plan
+
+
+@sts.needs_node
+def test_room_pack_is_ignored():
+    a = _plan([{"groups": GROUPS}], LIVE_1920)
+    b = _plan([{"groups": GROUPS}], dict(LIVE_1920, pack="rows"))
+    assert a == b
+
+
 def test_the_subnet_keeps_its_slash():
     """C-live-1366: the subnet's slash read as a space in the display face: the subnet is set in the mono face."""
     assert ".at-lab.at-net b { font-family: var(--d3-mono);" in CSS
@@ -261,4 +277,4 @@ def test_build10_the_map_ring_keeps_off_the_screen_edge_under_the_filter_card():
     small = _plan([{"groups": GROUPS_17}], dict(LIVE_1366, bl=None, br=None, boxes=[]))
     m = small["nets"][0]
     assert m["cx"] - m["rx"] >= 1366 * .04 - .01 and m["cx"] + m["rx"] <= 1366 - 1366 * .04 + .01
-    assert "EDGE: 72, FLOOR: .6, PACK: 'front'," in JS and "L = Math.max(28, Math.min(NEST.EDGE, W * .04)), R = W - L" in JS
+    assert "EDGE: 72, DOT: 12," in JS and "L = Math.max(28, Math.min(NEST.EDGE, W * .04)), R = W - L" in JS
