@@ -1019,7 +1019,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
         "likely_role_errors": [e for e in (report.get("likely_role_errors") if isinstance(report.get("likely_role_errors"), list)
                                            else []) if isinstance(e, str)],
         # r2c (review e173e520 NIT-2): likely_roles.load refused the whole table (its two whole-file reasons end so)
-        "likely_table_unread": any(isinstance(e, str) and e.endswith("; no likely roles")
+        "likely_table_unread": any(isinstance(e, str) and _WHOLE_TABLE.fullmatch(e)
                                    for e in (report.get("likely_role_errors") if isinstance(report.get("likely_role_errors"), list) else [])),
         # the site's two answers, beside the run's own two above: how many findings every device of
         # which the site has excepted for a date (annotated, so still listed and still counted under
@@ -1176,6 +1176,8 @@ def _count_words() -> dict[str, frozenset]:
 
 
 _SHA = re.compile(r"[0-9a-f]{64}")
+# r2d (review 929f7620 NIT-A): likely_roles.load's two whole-file reasons, matched whole (a per-entry reason ends with config text)
+_WHOLE_TABLE = re.compile(r"[^\s:]+: (?:not valid YAML \(\w+\)|no `likely:` list); no likely roles")
 _CARRY_RUN = [re.compile(re.escape(t).replace(re.escape("{run}"), r"(?P<run>\S+)")) for t in CARRY_NOTE_RUN]
 
 

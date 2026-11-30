@@ -265,3 +265,20 @@ def test_the_switch_off_says_nothing_of_a_refused_table_on_main(tmp_path, monkey
     ctx = build_context(t.plant(tmp_path, artefacts=t.run_files({"inventory.json": devices(), "findings.json": fs})),
                         load_site(t.SITE, root=tmp_path), t.NOW)
     assert "device type table" not in render_main(ctx)
+
+
+def test_a_per_entry_reason_ending_like_the_whole_table_is_one_entry(tmp_path):
+    """r2d (review 929f7620 NIT-A): a `when` key named "zz; no likely roles" ends a per-entry reason the same way."""
+    t.make_site(tmp_path)
+    spoof = "likely-roles.yml entry 2: unknown condition(s): zz; no likely roles"
+    fs = {"findings": t.FINDINGS, "rule_errors": [], "likely_role_errors": [spoof]}
+    ctx = build_context(t.plant(tmp_path, artefacts=t.run_files({"inventory.json": devices(), "findings.json": fs})),
+                        load_site(t.SITE, root=tmp_path), t.NOW)
+    net = text(section(render_main(ctx), "network"))
+    assert "1 entry of the device type table could not be read" in net and "no device shows a type" not in net
+
+
+def test_nested_and_multiline_brackets():
+    """r2d (NIT-B): the innermost bracket goes; a bracket over two lines goes whole."""
+    assert report.guess_one("Printer (HP (LaserJet) series)") == "Printer (HP series)"
+    assert report.guess_one("NAS (a\nb)") == "NAS"

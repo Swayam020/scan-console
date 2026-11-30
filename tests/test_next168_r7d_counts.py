@@ -173,7 +173,7 @@ def test_the_main_report_still_says_each_fact_in_fixed_words(tmp_path):
 def test_the_annex_keeps_every_raw_line(tmp_path):
     _, ctx = sentinel_run(tmp_path)
     annex = text(render_annex(ctx))
-    for tag in ("-af", "-sig", "-gap", "-rule", "-hv-discover", "-web"):
+    for tag in ("-af", "-sig", "-gap", "-rule", "-hv-discover", "-web", "-likely"):
         assert f"{SENT}{tag}" in annex, tag
     assert "192.0.2.4/www.example.com" in annex
     # the auto-fragile row's own words, on their own line (not only inside the ports stage's reason, which also holds them)
