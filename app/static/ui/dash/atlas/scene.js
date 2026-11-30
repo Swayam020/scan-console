@@ -804,7 +804,7 @@ export function createScene(root, feed, ctx, opt) {
       const rim = () => { const ys = (d.poly && FIELD ? d.poly.map(([gx, gz]) => prj(gx, gz)[1]) : [0, 1, 2, 3, 4, 5, 6, 7].map((k) => prj(d.cx + Math.cos(k * Math.PI / 4) * d.rx, d.cz + Math.sin(k * Math.PI / 4) * d.rz)[1])).filter(Number.isFinite);   // build 10: the nested field's own ring (its ground shape is not centred on cx, cz)
         return toHost(prj(d.cx, d.cz)[0], (ys.length ? Math.min(...ys) : prj(d.cx, d.cz)[1]) - 6); };   // a turned view: just over the district's top edge on screen, clear of its lights
       const [x, y] = d.pos && !V ? [d.lx, d.ly + (opt.tall ? 6 : 30 * sc)] : V || d.h ? rim() : opt.tall ? toHost(...prj(d.cx, d.cz + d.rz * .9)) : toHost(...prj(d.cx, d.cz - d.rz * .2, 80)), crit = d.n.devices.filter((v) => M.deviceMark(v).level === 'critical').length;
-      const { unsure } = labCounts(d.n.devices, d.c);   // a level from a version match only: said as such (T07 review MUST-2)
+      const { unsure } = labCounts(d.n.devices, d.c);   // a level from not-confirmed rows only (the build read, not checked): said as such (T07 review MUST-2; NEXT 298)
       const name = d.n.name || (d.n.cidr ? 'Network' : d.n.label), nb = d.lines && !V ? d.lines.map(esc).join('<br>') : esc(name);   // frame C: a name wider than its ring on two lines
       let under = '', inY = null;
       if (FIELD && d.poly && d.nin) {   // RING-B-30N: the name inside its ring, in the hole the orbits leave (scaled to it; short or the count alone when small; full name on hover)

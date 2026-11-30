@@ -3,7 +3,7 @@
   scan run --site S --engagement ID --profile quick|standard|full
            (--range CIDR | --target NAME | both)
            [--stages a,b] [--no-baseline] [--no-analyst] [--full-web] [--allow-gaps]
-           [--run-id ID]
+           [--run-id ID] [--despite-unconfirmed-stop]
                                       a `--range` is a network address: `--range 192.0.2.5/28` is
                                       refused, never read as 192.0.2.0/28 (ONE-LIST #12)
                                       `--stages` must be a subset of --profile's stages
@@ -22,6 +22,9 @@
                                       site first: what stops a selected stage is a refusal, what
                                       stops nothing is recorded in run.json's `pre_run_gaps`, and
                                       --allow-gaps starts the run past a refusal, marking it there.
+                                      A run whose stop the console could not confirm refuses every
+                                      run until it is cleared; --despite-unconfirmed-stop (never
+                                      --allow-gaps) starts anyway, marking it there (NEXT 190 b).
                                       A site with no `env.json`, or one older than the doctor would
                                       trust, gets it re-read from this host first (the step
                                       `scan doctor --detect` takes).
@@ -353,8 +356,61 @@ FREE_NO_NAMES = "free mode scans the detected network only; names need an engage
 FREE_NOT_JUDGED = "free run refused: its acknowledgement could not be judged"
 
 
+# NEXT 190 (b): the loopback console writes this file into a run folder when it could not confirm that run's Stop
+# (app/manager.py STOP_MARKER; only the console writes or removes it). While one holds, the console starts nothing on any site,
+# and a scan started here by hand refuses the same way unless --despite-unconfirmed-stop says otherwise.
+STOP_MARKER = "stop-not-confirmed"
+
+
+def unconfirmed_stops(root: Path) -> list[str]:
+    """`<site>/<run>` for every run folder under `root` holding a stop-not-confirmed marker: a plain file (lstat, never
+    opened; a link or a folder of that name is no marker), read as feedview.stop_unconfirmed reads it. Folders are walked as
+    the console's own `_run_dirs` walks them: a site name passing NAME_RE and a run id passing RUN_ID_RE, real folders only
+    (a symlinked site or run folder is never followed), an unlistable folder skipped. Never removes a marker: whether its
+    engine and tools are gone is the console's judgement, not this command's."""
+    import stat as _stat
+
+    def real_dir(path: Path) -> bool:
+        try:
+            return _stat.S_ISDIR(os.lstat(path).st_mode)
+        except OSError:
+            return False
+
+    def listed(path: Path) -> list[Path]:
+        try:
+            return sorted(path.iterdir())
+        except OSError:
+            return []
+    out = []
+    for base in listed(root):
+        if not (NAME_RE.fullmatch(base.name) and real_dir(base)):
+            continue
+        for run in listed(base):
+            if not (RUN_ID_RE.fullmatch(run.name) and real_dir(run)):
+                continue
+            try:
+                if _stat.S_ISREG(os.lstat(run / STOP_MARKER).st_mode):
+                    out.append(f"{base.name}/{run.name}")
+            except OSError:
+                pass
+    return out
+
+
 def cmd_run(args) -> int:
     site = load_site(args.site)                     # a bad site is a message and exit 2
+    # NEXT 190 (b): a stop the console could not confirm may have left a scan's tools running, on this site or another;
+    # refused first (review S2: before any name is looked up, any tool probed, env.json re-read or the run folder made), as
+    # the console refuses its own starts. Its own override only: --allow-gaps (the console's ticked box) waves through
+    # doctor gaps, never this. The fix line names the file read, so a console on another runs root shows (review S1).
+    root = runs_dir()
+    marked = unconfirmed_stops(root)
+    if marked and not args.despite_unconfirmed_stop:
+        for where in marked:
+            _refused(f"scan: run {where}: its stop was not confirmed, so its tools may still be running\n"
+                     f"scan: fix: stop them by hand (runbook); the console clears the mark when it can check they are "
+                     f"gone, else remove {root / where / STOP_MARKER} by hand once they are; "
+                     f"or pass --despite-unconfirmed-stop")
+        return 2
     # a bad profile file is one refusal line and exit 2 (ProfileError is a ValueError, so main's
     # own handler prints it): never a traceback from the ports stage half way through a scan
     profiles = engagement.load_profiles(CONFIG / "profiles.yml")
@@ -514,6 +570,7 @@ def cmd_run(args) -> int:
     # nothing: one list off these checks, `gap_lines`'s own marked shape, so a blocking detail is
     # recorded once, as `started despite: <its reason>`, and never also plain beside itself
     gaps = doctor.gap_lines(checks, overridden=True)
+    gaps += [f"started despite: a stop not confirmed on {where}" for where in marked]   # NEXT 190 (b)
     # one gap among these is worth saying out loud before the first packet rather than after the
     # last: a site whose `scope.deny` holds nothing excludes nothing, and this run will wake whatever
     # is in the range it was pointed at (ONE-LIST #13). Off the doctor's own check, whose sentence
@@ -2395,6 +2452,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--no-analyst", action="store_true")   # no model call: the report has no notes
     r.add_argument("--full-web", action="store_true")     # nuclei on every web service, none carried
     r.add_argument("--allow-gaps", action="store_true")   # start past a blocking doctor gap
+    # start although a run's stop was not confirmed (NEXT 190 b): recorded in pre_run_gaps; --allow-gaps never implies it
+    r.add_argument("--despite-unconfirmed-stop", action="store_true")
     r.add_argument("--run-id")                      # the console names the run (20261112_145000)
     r.set_defaults(func=cmd_run)
     # a client's first site (M7, spec §8d step 1); the siem type is refused by onboarding rather

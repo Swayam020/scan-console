@@ -144,7 +144,7 @@ function home(lan) {
       <div class="hm-score-f"><p>A score for this network will show here, measured from what the scan finds and explained.</p><p class="quiet">It is not built yet, so no grade is shown or guessed.</p></div></aside></div>
   <div class="hm-cols">
     <section class="hm-col hm-fix"><h2>Fix first</h2><p class="quiet hm-from">after the first scan</p><p class="steel">The things to fix first, worst first, in plain words.</p></section>
-    <section class="hm-col hm-numbers"><h2>The numbers</h2><p class="quiet hm-from">after the first scan</p>${row('Devices', 'every device that answers')}${row('Vulnerability matches', 'from what each device runs')}${row('Known-exploited', 'on the CISA KEV list')}${row('Not confirmed', 'from the version a service shows')}</section>
+    <section class="hm-col hm-numbers"><h2>The numbers</h2><p class="quiet hm-from">after the first scan</p>${row('Devices', 'every device that answers')}${row('Vulnerability matches', 'from what each device runs')}${row('Known-exploited', 'on the CISA KEV list')}</section>
     <section class="hm-col hm-net"><h2>The network</h2><p class="quiet hm-from">each from its latest finished scan</p><p class="steel">No finished scan of this network yet.</p></section>
   </div></div>`;
 }
