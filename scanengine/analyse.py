@@ -71,7 +71,9 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
     rules.assign_roles(devices, ruleset.roles)
     # NEXT 270: a label for a device no role rule named (role_likely); `role` is untouched, so nothing below reads it
     likely, likely_errors = likely_roles.load(config_dir / "likely-roles.yml")
-    likely_roles.assign(devices, likely)
+    # NEXT 275 (ruling B in the record): no maker-only label without the ports hand-off's fragile judgement in run.json (a
+    # Stop in ports, a hand-off that raised, an import, a run from before Z0.2); {} for an unreadable run.json closes it too
+    likely_roles.assign(devices, likely, judged=likely_roles.fragile_judged(_run_record(run_dir)))
     findings = _with_fleet(rules.evaluate(devices, ruleset.rules), run_dir, devices, scope,
                            coverage or cov.CoverageConfig(), scope_sha256)
     # HYPERVISOR-CHECK-30N 5d: the 427-on-ESXi action's known-exploited clause, from the vulns step's KEV record

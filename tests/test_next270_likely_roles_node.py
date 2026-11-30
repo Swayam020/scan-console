@@ -62,5 +62,5 @@ def test_the_likely_role_reaches_the_analyst_view_only_and_reads_likely(tmp_path
 
 def test_the_drawer_and_the_scope_page_say_the_guess():
     frame = (UI / "frame.js").read_text()
-    assert "A guess: ${esc(v.role_likely.why)}" in frame[frame.index("<dt>Type</dt>"):][:300]
+    assert "${esc(model.guessWords(v.role_likely))}: ${esc(v.role_likely.why)}" in frame[frame.index("<dt>Type</dt>"):][:300]
     assert "!v.role_likely && v.vendor" in (UI / "pages" / "scope.js").read_text()

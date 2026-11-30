@@ -724,8 +724,9 @@ body[data-surface="paper"] .page .nv-s.plan { border-color: var(--rule-strong); 
 @media (min-width: 861px) { .top .status.failed { flex-basis: 170px; min-width: 140px; } }   /* wide band only; at 860 and below the status has its own full row */
 .top:has(#status.failed) .ui-stop-line.bad { display: none; }   /* NEXT 249 a: the band says it (frame.js, uistop's words); the Stop's line is not said twice */
 /* NEXT 249 b: a failed stop's by-hand note is a full-width strip under the header, never a pop over the page's headings and links; the page,
-   the drawer and Live's stage start below it (--stopnote-h: the shown note's height, frame.js noteRoom). At 860 and below: the bottom sheet. */
-@media (min-width: 861px) {
+   the drawer and Live's stage start below it (--stopnote-h: the shown note's height, frame.js noteRoom). At 860 and below: the bottom sheet.
+   Screen only (n244 r2 N2): print keeps its own 560 px stage. */
+@media screen and (min-width: 861px) {
   .app .ui-stop-pop.bad { top: var(--top); left: 0; right: 0; max-width: none; border-radius: 0; border-width: 0 0 1px; box-shadow: none; padding: 10px 28px; }
   .main { padding-top: var(--stopnote-h, 0px); }
   .drawer { top: calc(var(--top, 60px) + var(--stopnote-h, 0px)); }
