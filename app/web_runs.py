@@ -465,7 +465,8 @@ def _run_page(request: Request, site: str, run_id: str, report_error: str | None
         "analyst": None if running else _analyst_info(c, site, _run_dir(c, site, run_id)),
         # the CVE tier tiles, counted once by the report's own context reader
         # (NEXT 255 r5 NIT 2: held, like the host page, while a Stop in versions is held)
-        "vulns": None if running else (HELD_VULNS if versions_held(c, site, run_id, status, _run_dir(c, site, run_id))
+        "vulns": None if running else (HELD_VULNS if "vulns" in (status.get("stages") or {})   # r6 NIT 3b: no vulns step, no panel
+                                       and versions_held(c, site, run_id, status, _run_dir(c, site, run_id))
                                        else _vulns(c, site, run_id, status)),
         # the run page only offers the CVE download when the route can answer with rows
         "cves_csv": None if running else (_run_dir(c, site, run_id) / vulns.VULNS_JSON).is_file(),

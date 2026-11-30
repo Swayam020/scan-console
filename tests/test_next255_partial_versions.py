@@ -1117,6 +1117,8 @@ def test_r5_rule_stats_file_planted_is_held(tmp_path, held, monkeypatch):
 def test_r5_run_page_holds_the_cve_tiles(tmp_path, held):
     status, text = _host_page(tmp_path, page="", **held)
     assert status == 200 and "CVE results wait until the stop is confirmed" in text, text[:300]
+    _, raw = _host_page(tmp_path / "raw", page="", raw=True, **held)
+    assert 'id="vuln-held"' in raw and "not looked up" not in text          # r6 NIT 2: the held branch itself
     assert "Confirmed" not in text.split("CVEs", 1)[-1][:400]
     assert "unreadable" not in text.split("CVEs", 1)[-1][:400]
 
@@ -1124,3 +1126,40 @@ def test_r5_run_page_holds_the_cve_tiles(tmp_path, held):
 def test_r5_run_page_shows_the_cve_tiles_once_the_stop_is_confirmed(tmp_path):
     status, text = _host_page(tmp_path, page="")
     assert status == 200 and "CVE results wait until the stop is confirmed" not in text and "Confirmed" in text
+
+
+
+# -- review 950ff657 r6 (critical-reviewer APPROVE-WITH-NITS; pen: r7 before the merge) ------------------------------------------
+def test_r6_a_missing_run_json_is_not_held(tmp_path, monkeypatch):
+    """r6 NIT 4: only a missing run.json means there is nothing to hold (no versions stage on record): the file is served."""
+    real = _stopped_in_versions
+
+    def no_record(tmp, **kw):
+        run_dir, snap = real(tmp, **kw)
+        (run_dir / "run.json").unlink()
+        return run_dir, snap
+
+    monkeypatch.setitem(globals(), "_stopped_in_versions", no_record)
+    import json as _json
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+    run_dir, _ = no_record(tmp_path, marker=True)
+    app = create_app(run_dir.parents[1], run_dir.parents[2] / "sites", port=8765)
+    r = TestClient(app, base_url="http://127.0.0.1:8765").get(f"/runs/{run_dir.parent.name}/{run_dir.name}/files/inventory.json")
+    assert r.status_code == 200 and _json.loads(r.text)
+
+
+def test_r6_a_held_run_with_no_vulns_stage_gets_no_cve_panel(tmp_path, monkeypatch):
+    """r6 NIT 3b: the held CVE note only where the run had a vulns stage; a run without one keeps having no CVE panel."""
+    real = _stopped_in_versions
+
+    def no_vulns(tmp, **kw):
+        run_dir, snap = real(tmp, **kw)
+        state = json.loads((run_dir / "run.json").read_text())
+        state["stages"].pop("vulns", None)
+        (run_dir / "run.json").write_text(json.dumps(state))
+        return run_dir, snap
+
+    monkeypatch.setitem(globals(), "_stopped_in_versions", no_vulns)
+    status, raw = _host_page(tmp_path, page="", raw=True, marker=True)
+    assert status == 200 and 'id="vuln-held"' not in raw
