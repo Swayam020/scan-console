@@ -361,7 +361,7 @@ def _changes(diff) -> dict | None:
     if not isinstance(diff, dict) or diff.get("previous") is None:
         return None
     return {k: diff.get(k) for k in ("previous", "new", "gone", "changes", "agents",
-                                             "versions_unchecked")}
+                                             "versions_unchecked", "versions_baseline_left_out")}
 
 
 def _site_scope(site: Site) -> dict:

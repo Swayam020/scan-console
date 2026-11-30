@@ -647,3 +647,192 @@ def test_m18_only_a_skipped_step_reads_the_budget_words():
     cov = feedview.coverage_words("partial", {"versions": {"state": "failed", "reason": "time budget: odd tool text"}})
     lan = feedview._lan_coverage(cov, "partial")
     assert lan["services"]["reason"] == feedview.PLAIN_REASON["failed"]
+
+
+# -- review 30efa997 r2 (critical-reviewer APPROVE-WITH-NITS; pen r3 rulings) ---------------------------------------------------------
+def _dev(id, product):
+    return {"id": id, "macs": [], "wazuh": None, "wazuh_checked": True,
+            "ports": [{"port": 22, "proto": "tcp", "product": product}]}
+
+
+def test_r3_should3_a_baseline_that_left_versions_out_marks_every_matched_device_unchecked():
+    """SHOULD-3 (pen: option a): the baseline's versions stage did not run (time budget), so it has no products to compare;
+    every device in both runs is named unchecked, the same as one the baseline's version call failed on."""
+    from scanengine.diff import diff
+    prev = [_dev("192.0.2.10", ""), _dev("192.0.2.11", "")]
+    cur = [_dev("192.0.2.10", "OpenSSH 9.0"), _dev("192.0.2.11", "OpenSSH 9.0"), _dev("192.0.2.12", "nginx")]
+    d = diff(prev, cur, frozenset(), baseline_left_out=True)
+    assert d["versions_unchecked"] == ["192.0.2.10", "192.0.2.11"] and d["versions_baseline_left_out"] is True
+    assert d["new"] == ["192.0.2.12"] and d["changes"] == []
+    plain = diff(prev, cur)
+    assert plain["versions_unchecked"] == [] and plain["versions_baseline_left_out"] is False
+
+
+@pytest.mark.parametrize("state,reason,want", [
+    ("skipped", "time budget: about 50 min needed, 10 min left of 1 h", True),
+    ("skipped", "authorised time ends first: about 50 min needed, 10 min left", True),
+    ("stopped", "run stopped before this stage", True),
+    ("done", None, False),
+    ("partial", "2 hosts failed", False)])
+def test_r3_should3_versions_left_out_reads_the_baselines_versions_stage(tmp_path, state, reason, want):
+    from scanengine.diff import versions_left_out
+    st = _budget_partial_state()
+    st.stages["versions"].state, st.stages["versions"].reason = state, reason
+    st.save(tmp_path)
+    assert versions_left_out(tmp_path) is want
+
+
+def test_r3_should3_a_profile_without_versions_is_not_left_out(tmp_path):
+    """quick has no versions stage at all (cli records only the profile's stages): both runs have no products, so nothing is
+    named unchecked, as before."""
+    from scanengine.diff import versions_left_out
+    st = _budget_partial_state()
+    del st.stages["versions"]
+    st.save(tmp_path)
+    assert versions_left_out(tmp_path) is False
+
+
+def test_r3_should3_an_unreadable_baseline_record_is_left_out(tmp_path):
+    from scanengine.diff import versions_left_out
+    (tmp_path / "run.json").write_text("{not json")
+    assert versions_left_out(tmp_path) is True
+    assert versions_left_out(tmp_path / "nope") is True
+
+
+def test_r3_should3_analyse_passes_it_to_the_diff(tmp_path, monkeypatch):
+    import shutil
+    from pathlib import Path
+    from helpers import make_scope
+    from scanengine import analyse as analyse_mod
+    prev = tmp_path / "20261130_090000"
+    prev.mkdir()
+    st = _budget_partial_state()
+    st.save(prev)
+    (prev / "inventory.json").write_text(json.dumps([]))
+    monkeypatch.setattr(analyse_mod, "previous_run", lambda *a, **k: prev)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    cfg = tmp_path / "config"
+    cfg.mkdir()
+    shutil.copy(Path(__file__).resolve().parents[1] / "config" / "rules.yml", cfg / "rules.yml")
+    analyse_mod.analyse(run_dir, cfg, make_scope(["192.0.2.0/24"]), {}, "192.0.2.0/24", "standard")
+    assert json.loads((run_dir / "diff.json").read_text())["versions_baseline_left_out"] is True
+
+
+def test_r3_should3_the_report_says_why_versions_were_not_checked(tmp_path):
+    from test_report_context import NOW, SITE, make_site, plant, run_files
+    from scanengine.report import build_context, render_html
+    from scanengine.site import load_site
+    make_site(tmp_path)
+    files = run_files({"diff.json": {"previous": "20261101_100000", "new": [], "gone": [], "changes": [], "agents": None,
+                                     "versions_unchecked": ["192.0.2.5"], "versions_baseline_left_out": True}})
+    page = render_html(build_context(plant(tmp_path, artefacts=files), load_site(SITE, root=tmp_path), NOW))
+    assert "Version changes not checked" in page and "192.0.2.5" in page
+    assert "left its version check out" in page and "version calls failed" not in page
+
+
+# -- r3 (C, pen: before merge): the reviewer r2 probes pE/pF (real block paths) and pH/pI (rendered pages) as tests ----------------
+from scanengine.diff import _comparable  # noqa: E402
+from scanengine.run import BLOCKED_MARK, budget_skipped  # noqa: E402
+# Q2c: the real pipeline paths. A block and a budget skip together: what does _comparable say?
+from helpers import make_ctx                             # noqa: E402
+from scanengine.pipeline import run_pipeline             # noqa: E402
+from scanengine.stages import StageResult                # noqa: E402
+from test_pipeline import new_state, setup               # noqa: E402
+
+
+class _TickClock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        self.t += 1.0
+        return self.t
+
+
+def _done_reg(names):
+    return {n: (lambda c: StageResult("done")) for n in names}
+
+
+def test_r3_pE_handoff_failure_with_budget_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "_monotonic", _TickClock())
+    monkeypatch.setattr(pipeline, "estimate", lambda name, cin, i: 10 ** 6)
+    def boom(*a, **k):
+        raise OSError("synthetic")
+    monkeypatch.setattr(pipeline, "_classified", boom)
+    names = ["discover", "ports", "versions", "smb"]
+    run = setup(tmp_path)
+    ctx = make_ctx(run)
+    ctx.time_budget_s = 900
+    st = run_pipeline(new_state(names), ctx, {}, _done_reg(names))
+    assert st.state == "partial"
+    assert BLOCKED_MARK in st.stages["versions"].reason and st.stages["ports"].state == "partial"
+    assert _comparable(st) is False
+
+
+def test_r3_pF_recorded_set_not_applied_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "_monotonic", _TickClock())
+    monkeypatch.setattr(pipeline, "estimate", lambda name, cin, i: 10 ** 6)
+    names = ["discover", "ports", "versions", "smb"]
+    run = setup(tmp_path)
+    ctx = make_ctx(run)
+    ctx.time_budget_s = 900
+    state = new_state(names)
+    state.auto_fragile = ["not a mapping"]
+    st = run_pipeline(state, ctx, {}, _done_reg(names))
+    assert st.state == "partial" and budget_skipped(st) == []
+    assert all(BLOCKED_MARK in st.stages[n].reason for n in ("versions", "smb"))
+    assert _comparable(st) is False
+
+
+
+from test_web_hosts import DEVICES, FINDINGS, HOSTS_URL, RUN_ID, SITE, build, plant   # noqa: E402
+
+R3_LEFT = {"discover": StageState(state="done"), "ports": StageState(state="done"),
+        "versions": StageState(state="skipped", reason="time budget: about 50 min needed, 10 min left of 1 h"),
+        "web": StageState(state="skipped", reason="authorised time ends first: about 9 min needed, 2 min left"),
+        "analyse": StageState(state="done", counts={"devices": 3, "findings": 3, "rule_errors": 0})}
+R3_URLS = [HOSTS_URL, f"{HOSTS_URL}/192.0.2.10", f"/runs/{SITE}/{RUN_ID}/findings", f"/runs/{SITE}/{RUN_ID}/unclassified",
+        f"/runs/{SITE}/{RUN_ID}"]
+R3_WANT = "versions (time budget), web (authorised time ends first) left out"
+
+
+def _r3_bodies(tmp_path, state, stages):
+    runs_root, made = build(tmp_path)
+    plant(runs_root, RUN_ID, devices=DEVICES, findings=FINDINGS, state=state, stages=stages)
+    out = {}
+    for u in R3_URLS:
+        r = made.get(u)
+        out[u] = (r.status_code, " ".join(r.text.split()))
+    return out
+
+
+def test_r3_pH_partial_run_every_page_names_left_out_and_never_failed(tmp_path):
+    for u, (code, body) in _r3_bodies(tmp_path, "partial", R3_LEFT).items():
+        assert code == 200, u
+        assert R3_WANT in body, u
+        assert "versions failed" not in body and "time budget failed" not in body, u
+        assert "50 min needed" not in body or u.endswith(RUN_ID), u     # figures only on the run page's stage list
+
+
+@pytest.mark.parametrize("word", ["done", "stopped", "interrupted", "imported", "running"])
+def test_r3_pI_no_left_out_notice_unless_partial(tmp_path, word):
+    for u, (code, body) in _r3_bodies(tmp_path, word, R3_LEFT).items():
+        assert "left out —" not in body and "left out\n" not in body and R3_WANT not in body, (word, u)
+
+
+
+def test_r3_nit3_left_out_labels_names_only_skipped_stages():
+    """r2 NIT 3: a failed or stopped stage whose reason happens to start "time budget:" is not left out (as the feed's m18)."""
+    from scanengine.run import left_out_labels
+    stages = {"versions": StageState(state="failed", reason="time budget: about 50 min needed, 10 min left of 1 h"),
+              "web": {"state": "stopped", "reason": "authorised time ends first: about 9 min needed, 2 min left"},
+              "tls": StageState(state="skipped", reason="time budget: about 5 min needed, 1 min left of 1 h")}
+    assert left_out_labels(stages) == ["tls (time budget)"]
+
+
+def test_r3_nit2_the_engagement_file_is_read_once(monkeypatch):
+    import inspect
+    from scanengine import engagement
+    src = inspect.getsource(engagement.load_engagement)
+    assert src.count("read_text(") == 1 and "budget_line_ok(text," in src

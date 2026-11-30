@@ -449,7 +449,8 @@ def test_the_changes_since_the_previous_run_are_the_diff_as_written(tmp_path, si
     assert ctx["changes"] == {"previous": "20261110_100000", "new": ["192.0.2.9"],
                               "gone": ["192.0.2.4"], "changes": DIFF["changes"],
                               "agents": {"before": 1, "after": 1},
-                              "versions_unchecked": None}       # an older diff.json has no such key
+                              "versions_unchecked": None,       # an older diff.json has no such key
+                              "versions_baseline_left_out": None}
 
 
 def test_the_action_list_is_one_row_per_finding_in_finding_order(tmp_path, site):

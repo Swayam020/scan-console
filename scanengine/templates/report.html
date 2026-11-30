@@ -352,7 +352,7 @@ annotated is unknown:</p>
 {# B9 item 4: a port not seen open this run may be filtered or its host busy: never "closed" #}
 {% for c in changes.changes %}<li>{{ c.device }}: {% set parts = [] %}{% if c.opened %}{% set _ = parts.append((c.opened | join(", ")) ~ " newly seen open") %}{% endif %}{% if c.closed %}{% set _ = parts.append((c.closed | join(", ")) ~ " no longer seen open") %}{% endif %}{{ parts | join("; ") if parts else "no port change" }}{% for v in c.versions %}; {{ v }}{% endfor %}</li>
 {% endfor %}
-{% if changes.versions_unchecked %}<li>Version changes not checked, because the earlier run's version calls failed on them: {{ changes.versions_unchecked | join(", ") }}</li>{% endif %}
+{% if changes.versions_unchecked %}<li>Version changes not checked, because {% if changes.versions_baseline_left_out %}the earlier run left its version check out{% else %}the earlier run's version calls failed on them{% endif %}: {{ changes.versions_unchecked | join(", ") }}</li>{% endif %}
 {% if changes.agents %}<li>Agent coverage: {{ changes.agents.before }} agented before, {{ changes.agents.after }} now</li>{% endif %}
 </ul>
 {% else %}
