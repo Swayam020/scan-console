@@ -434,7 +434,7 @@ first. {{ af.gaps }}{% if af.ping %} {{ af.ping }}{% endif %}</p>
 run.json, so the build each tool ran as is not available here.</p>
 {% endif %}
 <p>{% if method.analyst.included %}Analyst notes (section 8) were written by an automated analysis of this run's files and checked against them before they were kept; they are advisory, and sections 1–7 are the record.{% else %}No analyst notes in this report: {{ method.analyst.why_not }}.{% endif %}</p>
-{% if ai_cited %}<p id="ai-cited-method">{# r6b SHOULD-5: said once even when the only notes are on page 4 #}The lines marked "AI note (cited)"{% if ai_cited.general %} and the "Notes from the AI review" page{% endif %} were written by a model from this scan's data and checked against it before they were kept; they are advisory, and the findings are the record.</p>{% endif %}
+{% if ai_cited %}<p id="ai-cited-method">{# r6b SHOULD-5: said once even when the only notes are on page 4 #}{% if ai_cited.by_finding %}The lines marked "AI note (cited)"{% if ai_cited.general %} and the "Notes from the AI review" page{% endif %} were written by a model from this scan's data and checked against it before they were kept; they are advisory{% else %}{# r6c SHOULD-B: only what is on the page #}The "Notes from the AI review" page was written by a model from this scan's data and checked against it before it was kept; it is advisory{% endif %}, and the findings are the record.</p>{% endif %}
 {% if method.retention %}
 <p class="quiet">{{ method.retention }}</p>
 {% else %}

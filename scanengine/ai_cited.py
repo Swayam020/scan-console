@@ -12,6 +12,7 @@ nothing says an AI looked: the page reads as if the record were not there. A rec
 unreadable, not a list, or keeps no note is None: no slot at all (a damaged note must not cost the reader the report)."""
 import json
 import re
+import unicodedata
 from pathlib import Path
 
 from scanengine import analyst
@@ -26,14 +27,32 @@ MAX_NOTES = 50                    # r6b NIT-3: at most this many items are looke
 # r6b SHOULD-2 (review 1eb0cfe2): "may only tighten, never sets a severity". Conservative by design: a word that rates, raises
 # or loosens a finding, or tells the reader to set one aside, refuses the note, inflected forms included; so does a count in
 # words (the number checks see digits only). Over-broad on purpose (it refuses "high port"): a refused note costs nothing.
-SEVERITY = re.compile(r"\b(?:critical\w*|high\w*|medium|low(?:er|est)?|info|informational|sever\w*|urgen\w*|danger\w*|"
-                      r"serious\w*|priorit\w*|risk\w*|minor|major)\b", re.I)
+SEVERITY = re.compile(r"\b(?:critical\w*|high\w*|medium|low(?:er|est)?|info|informational|sever(?:e|ely|er|est|ity|ities)|urgen\w*|danger\w*|"
+                      r"serious\w*|priorit\w*|risk\w*|minor|major|worst|grav(?:e|er|est|ely|ity)|pressing|"
+                      r"exploitab\w*)\b", re.I)                # r6c NIT-A/NIT-B: more raising words; "several" is not one
 LOOSENING = re.compile(r"\b(?:benign|harmless|ignor\w*|false[\s-]+positives?|safe(?:ly)?|resolv\w*|accept\w*|dismiss\w*|"
-                       r"no\s+action|not\s+(?:an?\s+)?(?:issue|problem|concern)|instructions?)\b", re.I)
+                       r"no\s+action|not\s+(?:an?\s+)?(?:issue|problem|concern)|instructions?|fine|mitigat\w*|"
+                       r"patched|disregard\w*|all\s+clear)\b", re.I)   # r6c NIT-A: more loosening and instructing words
 NUMBER_WORDS = re.compile(r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
                           r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|"
                           r"ninety|hundreds?|thousands?|dozens?|half|single|double|twice|thrice|once)\b", re.I)
 DECIMAL = re.compile(r"(?<![\d.])\d+(?:\.\d+)+(?!\.?\d)")   # a sentence's own full stop after it still ends the token
+JOINED = re.compile(r"(?<![\d.,/])\d+(?:[,/]\d+)+(?![,/]?\d)")  # r6c NIT-A: "3,4" and "3/4" are one number each, never in a fact
+PERCENT = re.compile(r"\d\s*%|\bper\s*cent\b", re.I)          # r6c NIT-A: no fact holds a percentage
+
+
+def _odd_characters(text: str) -> str | None:
+    """r6c SHOULD-A (review 8929e7ad): the word checks read what the reader sees only if the text has no invisible or
+    look-alike characters. Notes are English: a format, private-use or surrogate character, a non-ASCII letter, or any
+    text NFKC would change (fullwidth, ligatures) is refused, never cleaned."""
+    if unicodedata.normalize("NFKC", text) != text:
+        return "carries characters that normalise to others (fullwidth or compatibility forms)"
+    for c in text:
+        if unicodedata.category(c) in ("Cf", "Co", "Cs", "Cc") and c not in "\n\t":
+            return f"carries an invisible or private character U+{ord(c):04X}"
+        if c.isalpha() and not c.isascii():
+            return f"carries a non-ASCII letter U+{ord(c):04X}"
+    return None
 
 
 def _devices(run_dir: Path) -> list[dict]:
@@ -58,6 +77,12 @@ def validate(notes: list, index: dict, run_dir: Path) -> tuple[list[dict], list[
         else:
             out, reason = _common(item, "ai_cited", index, run_ips)
         finding = item.get("finding") if isinstance(item, dict) else None
+        if reason is None:
+            reason = _odd_characters(out["text"])
+        if reason is None and (m := PERCENT.search(out["text"])):
+            reason = f"states {m.group()!r}, a percentage (no fact holds one)"
+        if reason is None and (m := JOINED.search(out["text"])):
+            reason = f"states the number {m.group()}, which the cited facts do not hold"
         if reason is None and (m := SEVERITY.search(out["text"])):
             reason = f"states {m.group()!r}, a severity word (the AI never sets a severity)"
         if reason is None and (m := LOOSENING.search(out["text"])):
