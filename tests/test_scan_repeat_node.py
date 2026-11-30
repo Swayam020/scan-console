@@ -148,13 +148,17 @@ def test_every_post_in_these_cases_is_exactly_start(tmp_path):
     if sts.NODE is None:
         pytest.fail(f"a node was found but does not run:\n{sts.NODE_BROKEN}")
     (tmp_path / "page.mjs").write_text(_page_src(PAGE.read_text()))
-    (tmp_path / "harness.mjs").write_text(_harness().replace("console.log(JSON.stringify(out));", "console.log(JSON.stringify(__net.posts));")
-                                          .replace("for (const [name, c] of Object.entries(CASES))",
-                                                   "for (const [name, c] of Object.entries(CASES).filter(([k]) => k === 'network change: A shown, then B'))"))
+    # review N1: every case, not one: each POST any case makes is exactly the start (the top button adds none)
+    # (each case's __net gets one shared posts list here, so the last line holds every case's POSTs; only this test reads it)
+    h = _harness()
+    assert h.count("posts: [], held: null };") == 1
+    h = h.replace("posts: [], held: null };", "posts: (globalThis.__all ??= []), held: null };")
+    (tmp_path / "harness.mjs").write_text(h.replace("console.log(JSON.stringify(out));", "console.log(JSON.stringify(__all));"))
     path, env = sts.NODE
     r = subprocess.run([path, str(tmp_path / "harness.mjs"), (tmp_path / "page.mjs").as_uri()], check=False, env=env, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
-    assert json.loads(r.stdout.strip().splitlines()[-1]) == [{"action": "start", "token": "tok"}] * 2
+    posts = json.loads(r.stdout.strip().splitlines()[-1])
+    assert len(posts) == 8 and all(p == {"action": "start", "token": "tok"} for p in posts), posts    # one per click (8 in 6 cases); the top button adds none
 
 
 def test_the_top_click_sends_nothing_and_fromtop_is_gone():
