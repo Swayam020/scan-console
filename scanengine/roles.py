@@ -40,4 +40,8 @@ def role_or_guess(device: dict) -> str:
     shown = role(device)
     if shown != UNKNOWN:
         return shown
+    # NEXT 270: the likely role (scanengine/likely_roles.py) first, labelled the guess it is; then the TTL hint
+    likely = device.get("role_likely")
+    if isinstance(likely, dict) and isinstance(likely.get("label"), str) and likely["label"]:
+        return f"Likely {likely['label']}"
     return TTL_GUESS_LABELS.get(device.get("os_family_guess")) or UNKNOWN

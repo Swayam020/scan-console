@@ -473,7 +473,7 @@ function openDevice(id) {
       ${st === 'checking' ? '<p class="steel"><span class="live-dot"></span>Still being checked. Its known vulnerabilities appear here as soon as they are matched.</p>' : ''}
       ${st === 'not-checked' ? `<p class="steel">Not checked: ${esc(held ? held.why : model.deviceWhy(v, feed.state, model.uncheckedWhy(feed.state)))}.${LAN || held || model.noVersionRead(v, feed.state) ? '' : ' The next full scan will check it.'}</p>` : ''}
       <dl class="kv">
-        <dt>Type</dt><dd>${esc(roleLabel(v))}</dd>
+        <dt>Type</dt><dd>${esc(roleLabel(v))}${v.role_likely?.why ? `<br><span class="muted">A guess: ${esc(v.role_likely.why)}</span>` : ''}</dd>
         ${v.os ? `<dt>System</dt><dd>${esc(v.os)}</dd>` : ''}${v.vendor ? `<dt>Maker</dt><dd>${esc(v.vendor)}</dd>` : ''}
         <dt>Worst problem</dt><dd>${st === 'done' ? (mk.level === 'none' ? `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'Nothing found (we cannot see inside the device)'}</span>` : `${sevMark(mk.level)}${model.wordSure(v, mk) ? '' : ' <span class="conf" title="Matched from the version number a service shows, not confirmed">not confirmed: a version match</span>'}`) : worstNotDone(st, v)}</dd>
         <dt>Monitoring agent</dt><dd class="muted">${esc(v.agent === 'not-checked' ? 'Not checked (SIEM is optional)' : v.agent_label)}</dd>

@@ -1,0 +1,63 @@
+# NEXT 270 step 1 (Swayam 30 Nov "Yes, send it"): what a device NO role rule in rules.yml named is likely to be, from what the
+# scan already holds (its open ports, its network card's maker, a private MAC). Never a role: the guess is shown as "Likely …"
+# with its reason, and every count, filter, finding rule, the fragile set and the probe plan keep reading `role` ("unknown").
+# General rules, not one office's layout (UNKNOWN-ENV-30N). First match wins: port hints, then the maker, then a private MAC.
+# Conditions (all given must hold): ports_any, ports_all, ports_none (open port numbers, any protocol); ports_only (every open
+# port is in the list; none open also holds); vendor_any (a word of the OUI maker name, whole word, any case); mac_private (every
+# MAC has the locally administered bit set); mac_prefix_none (no MAC starts with one of these). Every rule names its source.
+likely:
+  - id: apple-mobile
+    label: Apple iPhone or iPad
+    when: {ports_any: [62078]}
+    why: port 62078 is open (Apple's lockdown service, used for Wi-Fi sync with iPhone and iPad)
+    source: Apple, "TCP and UDP ports used by Apple software products" (support.apple.com HT202944); IANA lists 62078 as iphone-sync
+  - id: apple-airplay
+    label: Apple Mac or Apple TV (AirPlay)
+    when: {ports_all: [5000, 7000]}
+    why: ports 5000 and 7000 are both open (AirPlay)
+    source: Apple, "TCP and UDP ports used by Apple software products" (support.apple.com HT202944), AirPlay on 5000 and 7000
+  - id: google-cast
+    label: Google Cast device (Chromecast, TV or speaker)
+    when: {ports_all: [8008, 8009]}
+    why: ports 8008 and 8009 are both open (DIAL and the Google Cast channel); 8009 alone is not enough, Tomcat's AJP uses it too
+    source: Google Cast developer documentation (DIAL on 8008, Cast channel on 8009); IANA 8009 ajp13
+  - id: hyperv-host
+    label: Windows Hyper-V host
+    when: {ports_any: [2179]}
+    why: port 2179 is open (Hyper-V's virtual machine connection service)
+    source: Microsoft Learn, Hyper-V Virtual Machine Connection uses TCP 2179 (IANA vmrdp)
+  - id: windows-rpc
+    label: Windows computer
+    when: {ports_all: [135], ports_none: [445]}
+    why: port 135 is open (the Windows RPC endpoint mapper) and 445 is not, so the Windows file-sharing rule did not name it
+    source: Microsoft Learn, "Service overview and network port requirements for Windows" (RPC endpoint mapper, TCP 135)
+  - id: dns-appliance
+    label: Router, firewall or DNS appliance
+    when: {ports_all: [53], ports_any: [80, 443]}
+    why: it answers DNS (port 53) and has a web page (80 or 443), as a router's or firewall's admin page does
+    source: IANA port 53 domain; a home or office gateway serves DNS and a web admin page on one address
+  - id: apple-vendor
+    label: Apple device (Mac, iPhone or iPad)
+    when: {vendor_any: [Apple]}
+    why: its network card was made by Apple
+    source: IEEE OUI registry (the MAC's maker)
+  - id: network-gear
+    label: Network equipment (switch, router or access point)
+    when: {vendor_any: [Juniper, Cisco, Aruba, Ruckus, Ubiquiti, MikroTik, Fortinet, "Palo Alto", "Extreme Networks", Netgear]}
+    why: its network card was made by a maker of network equipment
+    source: IEEE OUI registry (the MAC's maker)
+  - id: pc-nic
+    label: PC or laptop
+    when: {vendor_any: [Intel, AzureWave, Realtek, Liteon, Lite-On, "Cloud Network Technology", "Hon Hai", "Foxconn", Qualcomm, "Rivet Networks", Killer]}
+    why: its network card was made by a maker of PC and laptop network cards
+    source: IEEE OUI registry (the MAC's maker); these makers' Wi-Fi and Ethernet chips are mostly in PCs and laptops
+  - id: phone-or-tv
+    label: Phone or TV
+    when: {vendor_any: [Samsung, Xiaomi, OnePlus, Oppo, Vivo, Huawei, Motorola, LG, Sony, Realme]}
+    why: its network card was made by a maker of phones and TVs
+    source: IEEE OUI registry (the MAC's maker)
+  - id: personal-private-mac
+    label: Personal device (phone or laptop with a private Wi-Fi address)
+    when: {mac_private: true, ports_only: [49152], mac_prefix_none: ["52:54:00", "02:42", "0a:00:27"]}
+    why: it uses a private (randomised) MAC address, as phones and laptops do on Wi-Fi, and offers no service
+    source: IEEE 802 locally administered bit; private Wi-Fi addresses on iOS 14+, Android 10+, Windows 10+; QEMU/KVM, Docker and VirtualBox prefixes left out

@@ -802,8 +802,12 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             ("ssh", "ssh", probed and bool(d.get("ssh")), {"ssh": d.get("ssh")}),
             ("agent", "wazuh", d.get("wazuh") is not None or d.get("wazuh_checked") is True,
              {"wazuh": d.get("wazuh"), "wazuh_checked": d.get("wazuh_checked")}),
+            # NEXT 270: the likely role of a device no rule named ({rule, label, why, source}, scanengine/likely_roles.py):
+            # analyst view only, LAN_PATCH does not list it, so the LAN view keeps "Not identified yet" (fails closed)
             ("role", "analyse", bool(d.get("role")),
-             {"role": d.get("role"), "role_provisional": False}))
+             {"role": d.get("role"), "role_provisional": False,
+              **({"role_likely": {k: str(d["role_likely"].get(k) or "") for k in ("rule", "label", "why", "source")}}
+                 if isinstance(d.get("role_likely"), dict) and d.get("role") == "unknown" else {})}))
         for what, stage, present, patch in wanted:
             if present and shown(stage):
                 events.append({"t": at(stage), "type": "update", "id": did, "what": what,
