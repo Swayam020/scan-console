@@ -112,7 +112,7 @@ def test_b8_an_annex_section_with_rows_starts_a_fresh_page_and_an_empty_one_does
     ctx = trc.build_ctx(tmp_path / "a", site)
     ctx["vulns"] = vulns_context(tth.ROWS, tth.DEVICES, stage=None, ruled_out=[tth.RULED])
     annex = render_annex(ctx)
-    for sid in ("annex-a", "annex-b", "annex-c", "annex-cve", "annex-h"):      # G and I print only with rows of their own
+    for sid in ("annex-a", "annex-b", "annex-c", "annex-cve", "annex-h"):      # G (no fix released) and I (ruled out) print only with rows of their own
         assert re.search(rf'<section (?:id="{sid}" class="page"|class="page" id="{sid}")', annex), sid
     empty = render_annex(trc.build_ctx(tmp_path / "b", site, over={
         "inventory.json": [], "diff.json": None, "wazuh.json": None, "findings.json": {"findings": [], "rule_errors": []}}))

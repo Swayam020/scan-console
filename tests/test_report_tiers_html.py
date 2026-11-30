@@ -256,6 +256,19 @@ def test_each_tile_carries_the_severities_that_tier_counted(tier_page):
     assert all("low" not in expected_counts(n) for n in ("confirmed", "ruled_out"))
 
 
+def test_the_likely_tile_counts_are_the_contexts_own_likely_bands(tmp_path, site):
+    """r1b (review 3368759f NIT-3): R1 reworded the Likely tile, and the tier fixture has no row that reaches likely, so the
+    Likely tile's counts are tied here with two product-build (vmsa) rows, the one kind still likely (report_vulns.tier)."""
+    build = [{**LIKELY, "confidence": "product-build", "source": "vmsa"},
+             {**LIKELY, "cve": "CVE-2026-2007", "cvss": 5.0, "confidence": "product-build", "source": "vmsa"}]
+    rows = [CONF, *build, POSS1, POSS2, CONF2]
+    ctx = vulns_context(rows, DEVICES, stage=None, ruled_out=[RULED])
+    want = {b: n for b, n in ctx["tiers"]["likely"]["by_severity"].items() if n}
+    assert want == {"high": 1, "medium": 1}
+    body = vulns_section(_page(tmp_path, site, rows, [RULED]))
+    assert strip_counts(tile(body, "Likely")) == want
+
+
 def test_a_tile_shows_the_count_of_each_severity_the_tier_counted(tier_page):
     """One critical and one medium CVE is one of each, a tier of one CVE is one band, and the Checked
     tile adds up every CVE of both files (v1 printed these as shares of a strip: 50/50, 100, ...)."""

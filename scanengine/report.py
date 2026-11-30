@@ -1213,6 +1213,7 @@ def render_annex(ctx: dict, theme: Theme | None = None) -> str:
     annex = annex_index(ctx)
     return _ENV.get_template("report-annex.html").render(
         ctx, names=names, annex=annex, sec={row["letter"]: row for row in annex}, v2_css=v2_css(ctx["meta"], theme),
+        likely_words=report_main.LIKELY_WORDS,      # r1b NIT-2: the annex prints "Likely", so it says what it means
         theme=theme.name if theme else None, theme_logo=_logo_or_none(theme))
 
 

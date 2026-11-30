@@ -226,7 +226,8 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
     fix reads by `_no_fix_word`, never fine where it was not checked.
     NEXT 229 (R1): a device with a fragile and a normal address (`partly_left`: its id -> the addresses left alone, from
     kpis["partly"]) had its other addresses probed, so it is not "left alone": it is in neither the fragile list nor the
-    glance count, its worst is read as any other device's, and its row names the address that was left alone."""
+    glance count, its worst is read as any other device's (in no fix: "in what was checked"), and its row names the address
+    that was left alone."""
     partly_left = partly_left or {}
     worst = _worst_by_device(plan)
     groups: dict = {}
@@ -243,7 +244,9 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
         left = partly_left.get(d["id"])
         is_fragile = d.get("fragile") is True and not left
         why = (fragile_why(d) or FRAGILE_NO_REASON) if is_fragile else None
-        w = worst.get(d["id"]) or _no_fix_word(is_fragile, ips, gaps, vulns_word, partly)
+        # r1b (review 3368759f SHOULD-1, pen: MUST): an address left alone was never probed, so a partly-fragile device in no
+        # fix reads "Nothing found in what was checked", never a plain "Nothing found"
+        w = worst.get(d["id"]) or _no_fix_word(is_fragile, ips, gaps, vulns_word, partly | frozenset(left or ()))
         if is_fragile:
             fragile.append({"id": d["id"], "name": _device_name(d), "role": role, "why": why, "worst": w,
                             "worst_word": WORST_WORD[w]})

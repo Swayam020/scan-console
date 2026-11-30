@@ -34,8 +34,9 @@ def _moved_part():
 def test_every_sentence_of_the_appendices_is_moved_verbatim(cls):
     """Appendix A-I's, section 2b's and section 3's empty-state, quiet and note sentences in today's report: each one is in the
     annex, character for character (the closing "Generated ..." line included)."""
-    # the one ruled change (pen 30 Nov, PLAN §9b (b)): v1's "(named in the summary)" reads "(named on page 2)" in v2
-    moved = {t.replace("(named in the summary)", "(named on page 2)") for t in paragraphs(_moved_part(), cls)}
+    # the one ruled change (pen 30 Nov, PLAN §9b (b) + r1b SHOULD-4 (a)): v1's "(named in the summary)" reads, in the annex
+    # (a file of its own), "(named on page 2 of report.pdf)"
+    moved = {t.replace("(named in the summary)", "(named on page 2 of report.pdf)") for t in paragraphs(_moved_part(), cls)}
     assert moved, cls
     assert moved <= paragraphs(ANNEX, cls), moved - paragraphs(ANNEX, cls)
 

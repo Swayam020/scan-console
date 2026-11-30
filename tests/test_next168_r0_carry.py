@@ -296,8 +296,8 @@ def test_m5_m6_m7_the_fragile_and_partly_lines_in_p5_and_the_annex_with_more(tmp
     more = ("On 1 more device a fragile address was left alone (named on page 2), so these counts may leave out CVEs "
             "at that address.")
     p5, cve = _sec(render_main(ctx), "cves"), _sec(render_annex(ctx), "annex-cve")
-    for page in (p5, cve):
-        assert frag in page and more in page
+    assert frag in p5 and more in p5
+    assert frag in cve and more.replace("(named on page 2)", "(named on page 2 of report.pdf)") in cve   # r1b SHOULD-4 (a)
 
 
 def test_m8_the_annex_cover_names_a_left_out_stage_and_a_done_run_does_not(tmp_path, site):  # noqa: F811
@@ -322,6 +322,22 @@ def test_p1_p6_a_partly_fragile_device_is_not_counted_left_alone_and_its_row_nam
     # a device whose every address is fragile keeps the old words and count
     ctx = trc.build_ctx(tmp_path / "w", site)
     assert [g["value"] for g in ctx["glance"] if g["key"] == "fragile"] == [1] and len(ctx["network"]["fragile"]) == 1
+
+
+def test_r1b_a_partly_fragile_device_in_no_fix_reads_nothing_found_in_what_was_checked():
+    """r1b (review 3368759f SHOULD-1, pen: MUST): its fragile address was never probed, so nothing could be found there
+    either: the device in no fix reads "Nothing found in what was checked", and a device probed on every address keeps
+    the plain "Nothing found"."""
+    from scanengine import report_main
+    from scanengine.area_words import CHECKED
+    devs = [{"id": "192.0.2.3", "ips": ["192.0.2.3", "192.0.2.7"], "fragile": True},
+            {"id": "192.0.2.4", "ips": ["192.0.2.4"]}]
+    net = report_main.network_of(devs, {"items": []}, (), lambda d: None, "192.0.2.0/29", vulns_word=CHECKED,
+                                 partly_left={"192.0.2.3": ["192.0.2.7"]})
+    rows = {r["id"]: (r["worst"], r["worst_word"]) for a in net["areas"] for r in a["devices"]}
+    assert rows["192.0.2.3"] == ("nothing_partly", "Nothing found in what was checked")
+    assert rows["192.0.2.4"] == ("nothing", "Nothing found")
+    assert net["fragile"] == []
 
 
 # --- R1 (a) (pen 30 Nov, PLAN §9b): Likely after VULN-ACCURACY, from one source string ---------------------------------
@@ -351,6 +367,8 @@ def test_r1a_every_likely_definition_on_the_pages_is_the_one_string(tmp_path, si
         for sentence in re.split(r"(?<=[.;])\s", _text(page)):
             if re.search(r"\blikely\b", sentence, re.I):
                 assert not any(o in sentence for o in LIKELY_OLD), sentence
+    # r1b (review 3368759f NIT-2, pen): the annex, read on its own, prints "Likely" and says what it means, in the one string
+    assert f'"Likely" means {w}; nothing was tried against it.' in _sec(render_annex(ctx), "annex-cve")
 
 
 def test_r1a_a_banner_rule_finding_says_possible_never_likely():
@@ -360,10 +378,28 @@ def test_r1a_a_banner_rule_finding_says_possible_never_likely():
     assert report_main.BANNER_MEANS.startswith("Possible, not confirmed: ")
 
 
+def test_r1b_p3_a_banner_rule_fix_says_possible_never_likely(tmp_path, site):  # noqa: F811
+    """r1b (review 3368759f SHOULD-2): under VULN-ACCURACY a banner row never puts its device into a vuln fix, so a
+    vuln-kev-banner finding stays on p3 as its own fix; its line (report_main._means) says BANNER_MEANS, not the Likely words."""
+    from scanengine import report_main, report_plan
+    it = report_plan.Item(key="f:vuln-kev-banner", kind="finding", level="medium", sure=False, kev=True, title="", text="")
+    assert report_main.BANNER_MEANS in report_main._means(it) and report_main.LIKELY_MEANS not in report_main._means(it)
+    vuln = report_plan.Item(key="v:nginx 1.18.0", kind="vuln", level="high", sure=False, kev=False, title="", text="")
+    assert report_main.LIKELY_MEANS in report_main._means(vuln) and report_main.BANNER_MEANS not in report_main._means(vuln)
+    banner = {"rule": "vuln-kev-banner", "severity": "medium",
+              "title": "Known-exploited CVE (CISA KEV) possible, version banner only: check first",
+              "action": "Confirm the installed version on the host.", "devices": [{"id": "192.0.2.9", "name": "ADMIN"}]}
+    ctx = trc.build_ctx(tmp_path, site, over={"findings.json": {"findings": [*trc.FINDINGS, banner], "rule_errors": []}})
+    p3 = re.search(r'<section[^>]*id="fix-first".*?(?=<section)', render_main(ctx), re.S).group(0)
+    row = re.search(r'<div class="fix" data-key="f:vuln-kev-banner">.*?</div></div></div>', p3, re.S).group(0)
+    assert report_main.BANNER_MEANS in unescape(row) and report_main.LIKELY_MEANS not in unescape(row)
+
+
 # --- R1 (b): the partly line points at page 2 --------------------------------------------------------------------------
 def test_r1b_the_partly_line_says_named_on_page_2(tmp_path, site):  # noqa: F811
     ctx = _cve_ctx(tmp_path, site, over={"inventory.json": [trc.AGENTED, CAM2, trc.WORKSTATION]})
-    for page, sid in ((render_main(ctx), "cves"), (render_annex(ctx), "annex-cve")):
+    for page, sid, words in ((render_main(ctx), "cves", "left alone (named on page 2),"),
+                             (render_annex(ctx), "annex-cve", "left alone (named on page 2 of report.pdf),")):   # r1b SHOULD-4 (a)
         s = _sec(page, sid)
-        assert "left alone (named on page 2)" in s and "named in the summary" not in s, sid
+        assert words in s and "named in the summary" not in s, sid
     assert PARTLY in _sec(render_main(ctx), "glance")                                # page 2 does name it

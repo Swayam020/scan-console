@@ -345,6 +345,16 @@ def test_the_navy_report_prints_the_sites_cover_kicker_and_note_escaped(tmp_path
     assert "Quote &#34; and &lt;/style&gt; stay text" in annex and "</style> stay text" not in annex
 
 
+def test_a_hostile_cover_kicker_stays_text(tmp_path):
+    """r1b (review 3368759f SHOULD-3): the kicker is escaped as the note is (a `| safe` on it would let site.yml markup in)."""
+    make_site(tmp_path, SITE, config=site_config(SITE, report={
+        "org": "Lab Org", "footer": "Lab Org · SOC", "marking": "Restricted",
+        "cover_kicker": 'Kick "q" </style><b>x</b>'}))
+    page = render_main(build_context(plant(tmp_path), load_site(SITE, root=tmp_path), NOW), theme=Theme(name="navy"))
+    assert '<div class="kick" id="cover-kicker">Kick &#34;q&#34; &lt;/style&gt;&lt;b&gt;x&lt;/b&gt; · ' in page
+    assert "<b>x</b>" not in page and 'Kick "q"' not in page
+
+
 def test_a_report_text_that_is_not_a_string_is_refused(tmp_path):
     make_site(tmp_path, SITE, config=site_config(SITE, report={
         "org": "Lab Org", "footer": "Lab Org · SOC", "marking": ["no"]}))

@@ -19,7 +19,7 @@ def render_html(ctx) -> str:
 def rows_with(html: str, cve: str) -> list:
     """Every table row (main p5's KEV table and the annex's CVE tables) that names this CVE, as its cells."""
     rows = [re.findall(r"<td[^>]*>(.*?)</td>", r, re.S) for r in re.findall(r"<tr[^>]*>(.*?)</tr>", html, re.S)
-            if f">{cve}</td>" in r]
+            if re.search(rf">{cve}(?:</td>|<br>)", r)]          # r1b NIT-4: also a cell that carries a warning
     assert rows, cve
     return rows
 
