@@ -24,10 +24,15 @@ let shownId = null;                      // the answer id of the shown screen (P
 let page = null;                         // the mounted page: { refresh }
 // Swayam 30 Nov 15:10 ("when I go for another scan it skips the first page"): opening Scan shows the start screen, even when the
 // slot still holds an earlier answer (a finished run, or a proposal left unconfirmed). That answer shows again only after a click
-// on this page; a live scan (running / starting) always shows. The top button's own start goes straight to its answer (fromTop)
-let atEntry = false, fromTop = false;
-const entryStart = (st) => atEntry && st?.phase === 'answered' && ['ran', 'ask', 'choose'].includes(st?.answer?.status)
-  && !(st.answer.status === 'ran' && st.run && st.run.state === 'running');
+// on this page; a live scan (running / starting) always shows.
+// SCAN-REPEAT-30N (Swayam 30 Nov, after a finished scan the top button "skips" the start screen "straight to acknowledgement": "I want
+// whole Process to reapeat again"): the top button (and Home's, which frame.js forwards to it) sends nothing. It opens this start
+// screen ('top': over any earlier answer, a refusal too), and only the start screen's own button sends the start, so every
+// scan is start screen -> the network checked again -> what will be scanned + its own OK
+let atEntry = false;                     // false | true (Scan opened) | 'top' (the top button opened it)
+const entryStart = (st) => Boolean(atEntry) && st?.phase === 'answered'
+  && (atEntry === 'top' || ['ran', 'ask', 'choose'].includes(st?.answer?.status))
+  && !(st?.answer?.status === 'ran' && st.run && st.run.state === 'running');
 let clickRefused = false;                // the last call was refused (a 409, or no 2xx): shown once, never resent
 let refusedLine = '';                    // that refusal's own line from the server ('' = the out-of-date screen's own words)
 // item 9 (pen 28 Nov): a refused click says the server's reason, except the real stale case: a 409 whose line is the stale
@@ -186,7 +191,7 @@ async function onClick(e) {
   if (!fields) return;
   const r = await send(fields);
   if (r === null) return;
-  atEntry = false;    // NEXT 287 r2 M2: only once the call went out and came back (as onTopClick): a poll while it is out redraws the entry screen, never the old answer
+  atEntry = false;    // NEXT 287 r2 M2: only once the call went out and came back: a poll while it is out redraws the entry screen, never the old answer
   afterCall(r, fields.action);
 }
 // #34 (SAFETY): Cancel drops the shown proposal on the server (action=cancel with its answer id: it launches nothing), then leaves
@@ -199,12 +204,11 @@ async function cancel() {
   if (r && typeof r === 'object' && r.status >= 200 && r.status < 300) { location.hash = '#/dashboard'; return; }
   afterCall(r, 'cancel');
 }
-async function onTopClick() {
-  const r = await send({ action: 'start' });
-  if (r === null) return;
-  atEntry = false;
-  if (location.hash !== '#/scan') { fromTop = true; location.hash = '#/scan'; }
-  afterCall(r);
+// SCAN-REPEAT-30N: no POST here; the start screen it opens has the one start button (mount keeps 'top'; a page already shown redraws)
+function onTopClick() {
+  atEntry = 'top';
+  if (location.hash !== '#/scan') { location.hash = '#/scan'; return; }
+  if (page) page.refresh();
 }
 
 // ---------- the top-bar button and the dashboard card hook ----------
@@ -241,15 +245,12 @@ function paint() {
   observeStop();
   if (!topBtn) return;
   const running = lastPhase === 'running', starting = lastPhase === 'starting', failed = lastFailed || domFailed(), stopping = !failed && stopHeld();
-  // NEXT 287 M3 (Swayam's pick A, 30 Nov 17:11): the Scan page's entry screen hides a held ask/choose, so there the top button
-  // is the start it shows ({action: 'start'}, as always; the new proposal needs its own OK on its own screen). Once the ask
-  // shows, and off the Scan page, a held proposal waits as before; the failed, stopping and live words come first either way
-  const askOpen = lastAsk && !(page && entryStart(lastSt));
-  // A1 and ui-1 item 2 (B7): off while a call or a scan is starting (every start is refused then) and while a proposal is open
-  // (its own button authorises; this one would only check again), each with its own words; held until the first good read
-  topBtn.disabled = !ready || pending || unread || running || starting || askOpen || failed || stopping;
+  // SCAN-REPEAT-30N + SCAN-TOP-A-30N (settles NEXT 287 M3): the top button sends nothing, it opens the start screen, so it is on over
+  // a held proposal too (a new proposal still needs its own OK on its own screen); A1 and ui-1 item 2 (B7): off while a call or a
+  // scan is starting, running or stopping, each with its own words; held until the first good read
+  topBtn.disabled = !ready || pending || unread || running || starting || failed || stopping;
   if (topLabel) topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping || !ready || unread ? holdWord() : running ? 'Scan running'
-    : starting ? (launched || lastSt?.here !== true || lastSt?.kind !== 'quickstart' ? 'Starting…' : 'Checking…') : askOpen ? 'Waiting for your OK' : TOP_WORD;
+    : starting ? (launched || lastSt?.here !== true || lastSt?.kind !== 'quickstart' ? 'Starting…' : 'Checking…') : TOP_WORD;
   // item 6 (pen go (2)): the settle hold says why on hover; the label stays "Checking…"
   if (!failed && stopping && holdWord() === 'Checking…') topBtn.title = HOLD_WHY; else topBtn.removeAttribute('title');
 }
@@ -654,7 +655,7 @@ function advancedPage(host) {
 export function mount(host, ctx) {
   if (location.hash === '#/scan/advanced') return advancedPage(host);     // T03: the Advanced form, its own page under #/scan
   C = ctx;
-  atEntry = !fromTop; fromTop = false;
+  atEntry = atEntry === 'top' ? 'top' : true;    // SCAN-REPEAT-30N: opened by the top button, or by a link / reload
   style();
   host.innerHTML = pageHTML();
   const steps = host.querySelector('.sc-steps-host'), body = host.querySelector('.sc-body');

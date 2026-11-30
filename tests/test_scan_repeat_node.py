@@ -14,14 +14,13 @@ timers and DOM stubs), with three more steps: `set` (the server's state changes)
 the page again).
 """
 import json
-import re
 import subprocess
 from pathlib import Path
 
 import pytest
-
 import test_ui_settings_static as sts
-from test_next287_entry_start_node import HARNESS as H287, _page_src
+from test_next287_entry_start_node import HARNESS as H287
+from test_next287_entry_start_node import _page_src
 
 REPO = Path(__file__).resolve().parents[1]
 PAGE = REPO / "app" / "static_analyst" / "scan" / "page.js"
@@ -42,6 +41,9 @@ const CASES = {
     { advance: 2.5 }, { click: true, after: ASK_B }] },
   'repeat: over a held refusal': { start: RAN, wire: true, steps: [{ advance: 4.5 }, { click: true, after: REFUSED }, { top: true }] },
   'repeat: after a refused click': { start: RAN, wire: true, steps: [{ advance: 4.5 }, { click: true, reply: { status: 409, json: {} } }, { top: true }] },
+  // the top button off the Scan page over a held refusal: the remount keeps 'top', so the start screen shows, never the refusal
+  'repeat: off the Scan page over a refusal': { start: RAN, wire: true, steps: [{ advance: 4.5 }, { click: true, after: REFUSED }, { destroy: true },
+    { hash: '#/home' }, { top: true }, { remount: true }] },
   'top: running': { start: RUNNING, wire: true, steps: [{ advance: 4.5 }, { top: true }] },
   'top: ask + stopping': { start: { ...ASK, stopping: true }, wire: true, steps: [{ advance: 4.5 }, { top: true }] },
 };
@@ -76,7 +78,7 @@ def runs(tmp_path_factory):
     (tmp / "harness.mjs").write_text(_harness().replace("console.log(JSON.stringify(out));",
                                                          "console.log(JSON.stringify(out)); console.log(JSON.stringify(__net.posts));"))
     path, env = sts.NODE
-    r = subprocess.run([path, str(tmp / "harness.mjs"), (tmp / "page.mjs").as_uri()], env=env, capture_output=True, text=True, timeout=60)
+    r = subprocess.run([path, str(tmp / "harness.mjs"), (tmp / "page.mjs").as_uri()], check=False, env=env, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     lines = r.stdout.strip().splitlines()
     return json.loads(lines[-2])
@@ -95,6 +97,13 @@ def test_a_after_a_finished_run_the_top_click_opens_the_start_screen_and_sends_n
     assert _at(log, "+2.5s")["screen"] == "start", log                                          # a poll keeps it
     last = log[-1]
     assert last["ev"] == "click" and last["screen"] == "ask" and last["posts"] == 2, log         # its own button: one start
+
+
+@sts.needs_node
+def test_a_off_the_scan_page_over_a_refusal_the_remount_shows_the_start_screen(runs):
+    log = runs["repeat: off the Scan page over a refusal"]
+    assert _at(log, "click")["screen"] == "other" and _at(log, "top")["hash"] == "#/scan" and _at(log, "top")["posts"] == 1, log
+    assert _at(log, "remount")["screen"] == "start", log
 
 
 @sts.needs_node
@@ -143,7 +152,7 @@ def test_every_post_in_these_cases_is_exactly_start(tmp_path):
                                           .replace("for (const [name, c] of Object.entries(CASES))",
                                                    "for (const [name, c] of Object.entries(CASES).filter(([k]) => k === 'network change: A shown, then B'))"))
     path, env = sts.NODE
-    r = subprocess.run([path, str(tmp_path / "harness.mjs"), (tmp_path / "page.mjs").as_uri()], env=env, capture_output=True, text=True, timeout=60)
+    r = subprocess.run([path, str(tmp_path / "harness.mjs"), (tmp_path / "page.mjs").as_uri()], check=False, env=env, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout.strip().splitlines()[-1]) == [{"action": "start", "token": "tok"}] * 2
 

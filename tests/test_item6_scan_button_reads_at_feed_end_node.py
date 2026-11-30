@@ -204,7 +204,7 @@ def test_static_the_hold_and_release_are_unchanged_and_readnow_only_reads_sooner
                  "  if (lastFailed || lastStopping) hold('stop');",
                  "  else if (LIVE_PH.includes(was) && !LIVE_PH.includes(lastPhase) && !lastAsk) hold('check');",
                  "  else if (stopSeen) { cleanSince = cleanSince || Date.now(); if (Date.now() - cleanSince >= SETTLE_MS) { stopSeen = false; seenWhy = ''; } }",
-                 "  topBtn.disabled = !ready || pending || unread || running || starting || askOpen || failed || stopping;"):
+                 "  topBtn.disabled = !ready || pending || unread || running || starting || failed || stopping;"):
         assert js.count(line) == 1, line
     i = js.index("export function readNow(key = '') {"); body = js[i:js.index("\n}\n", i)]
     assert body == ("export function readNow(key = '') {\n  if (!topBtn || key === endKey) return;\n  endKey = key;\n  feedEndedAt = Date.now();\n"
