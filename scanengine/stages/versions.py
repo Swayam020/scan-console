@@ -147,6 +147,7 @@ def _run_per_host(ctx: StageContext, targets: dict[str, list[int]], slots: int) 
 
 
 NOT_FINISHED = "stopped before this host's read finished"
+NOT_RECORDED = "its read finished, but the results could not be recorded after the Stop"
 
 
 def _stopped_with_finished(ctx: StageContext, out: Path, order: list[str], futures, stop: Stopped) -> Stopped:
@@ -169,10 +170,21 @@ def _stopped_with_finished(ctx: StageContext, out: Path, order: list[str], futur
     for path in out.glob("*.xml"):
         if path.name not in keep:
             path.unlink(missing_ok=True)
+    counts = {}
     if finished:
-        derive(ctx.run_dir)
+        # pen line-read eb2f2ec7: a derive that raises (a file that will not parse, a disk that will not write) must never
+        # replace the Stop, or the stage would read "failed". No versions.json is left (a half-written one removed), every
+        # finished host reads not finished, and the counts say why; the same Stop is still returned to be raised.
+        try:
+            derive(ctx.run_dir)
+        except Exception as exc:                      # noqa: BLE001  (any failure: the Stop must go up)
+            (ctx.run_dir / "versions.json").unlink(missing_ok=True)
+            not_finished += [{"ip": ip, "reason": NOT_RECORDED} for ip in finished]
+            not_finished.sort(key=lambda h: ip_key(h["ip"]))
+            finished = []
+            counts["derive_failed"] = f"versions.json not written: {type(exc).__name__}"
     stop.counts = {"probed": len(finished), "finished": finished, "not_finished": not_finished,
-                   "failed_hosts": len(failed), "failed": failed}
+                   "failed_hosts": len(failed), "failed": failed, **counts}
     return stop
 
 

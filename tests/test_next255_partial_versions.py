@@ -109,6 +109,28 @@ def test_red1_the_finished_hosts_are_kept_and_the_stop_is_still_raised(tmp_path)
     assert counts["fragile_skipped"] == 0                         # run()'s own counts ride along
 
 
+@pytest.mark.parametrize("where", ["parse", "write"])
+def test_red1b_a_derive_that_raises_never_replaces_the_stop(tmp_path, monkeypatch, where):
+    """Pen line-read eb2f2ec7: derive() failing (a file that will not parse, a disk that will not write) must not turn the
+    stopped stage into a failed one. The same Stop goes up; no versions.json is left (a half-written one is removed); every
+    host reads not finished, with the reason in the counts."""
+    real = versions.derive
+
+    def broken(run_dir):
+        if where == "write":
+            (run_dir / "versions.json").write_text('{"192.0.2.')            # half a file, then the disk fails
+            raise OSError("No space left on device")
+        raise ValueError("not an nmap file")
+    monkeypatch.setattr(versions, "derive", broken)
+    exc, got = _stop_run(tmp_path, {A: "ok", B: "ok", C: "stop-torn"})
+    assert type(exc) is Stopped and got is None
+    assert exc.counts["finished"] == [] and exc.counts["probed"] == 0
+    assert {f["ip"] for f in exc.counts["not_finished"]} == {A, B, C}
+    assert exc.counts["derive_failed"].startswith("versions.json not written")
+    assert ("OSError" if where == "write" else "ValueError") in exc.counts["derive_failed"]
+    monkeypatch.setattr(versions, "derive", real)
+
+
 def test_red2_the_stopped_hosts_files_are_gone_torn_or_whole(tmp_path):
     exc, got = _stop_run(tmp_path, {A: "ok", B: "stop-whole", C: "stop-torn"})
     assert set(got) == {A}                                        # B's file was whole, but its call never returned: not finished
