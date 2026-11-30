@@ -37,7 +37,7 @@ OFFICE_LABELS = [("Personal device (phone or laptop with a private Wi-Fi address
 
 
 def _mix():
-    ds, i = [_dev(1, "server"), _dev(2, "camera"), _dev(3), _dev(4)], 10
+    ds, i = [_dev(1, "server"), _dev(2, "iot"), _dev(3), _dev(4)], 10
     for lab, n in OFFICE_LABELS:
         for _ in range(n):
             ds.append(_dev(i, likely=lab)); i += 1

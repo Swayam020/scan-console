@@ -50,7 +50,7 @@ export function mount(el, feed, ctx) {
   const hud = { pill: root.querySelector('.at-pill'), pillText: root.querySelector('.at-pill span'), ttl: root.querySelector('.at-ttl'), sub: root.querySelector('.at-sub'),
     key: root.querySelector('.at-key'), count: root.querySelector('.at-count'), stub: root.querySelector('.at-stub'), steps: root.querySelector('.at-steps'), stepList: root.querySelector('.at-steps ol'), twin: root.querySelector('.at-twin-b') };
   // UI tonight item 5 (ui-2 key.js 029e3311): "What each mark means", shut by default, at the foot of the step card; busy: the pulse row
-  const markKey = mountKey(root.querySelector('.at-step'), { height: 'plane', news: true, inet: true, busy: true, ring: true, cls: 'at-mk' });
+  const markKey = mountKey(root.querySelector('.at-step'), { height: 'plane', news: true, inet: true, busy: true, ring: true, guess: true, cls: 'at-mk' });
   // pen 29 Nov (final 3/3, his ~1366x768 window): open, the key lies beside the card with its foot level with the button and grows
   // upward; .at clips at the scene's top (under the header), so its height is capped to the room above the button (it scrolls inside)
   const keyRoom = () => { const k = markKey.el; if (!k.open) return; const room = Math.floor(k.getBoundingClientRect().bottom - root.getBoundingClientRect().top - 12);

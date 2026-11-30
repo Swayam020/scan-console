@@ -18,8 +18,13 @@ const stRows = (model, feed) => [
 // ----- data: counts and lists, no markup
 export function rowsInfo(feed, model, ui) {
   const ds = feed.devices(), s = feed.state;
-  return ds.map((v) => ({ v, st: model.deviceStatus(v, s), mk: model.deviceMark(v), cls: ui.classOf(v) }));
+  return ds.map((v) => { const r = { v, st: model.deviceStatus(v, s), mk: model.deviceMark(v), cls: ui.classOf(v) }; r.g = guessOfRow(r, model); return r; });
 }
+/** NEXT 299 C: a device not identified that carries a guess (NEXT 270 role_likely) goes under "Partially identified", by the map's
+ *  plain group name (model.guessShort); null otherwise. "Not identified yet" then counts only the devices with no guess (the map's). */
+export const guessOfRow = (r, model) => (r.cls === 'unknown' && r.v.role_likely?.label ? model.guessShort(r.v.role_likely.label) : null);
+/** a row's type: a guess by its plain singular name (the drawer keeps the long label and its reason), else the role label */
+export const roleOfRow = (r, model, ui) => (r.g ? model.guessOne(r.v.role_likely.label) : ui.roleLabel(r.v));
 
 /** the legend's word for each Worst bucket (the side panel and, for a device with no level, its row: demo walk item 13) */
 const lvWord = (model) => ({ ...model.LEVEL_LABEL, none: 'Nothing found', unknown: 'No score', possible: 'Possible matches: check first' });
@@ -31,7 +36,9 @@ export function summaryData(rows, feed, model, ST) {
   const { LEVELS, CLASSES } = model;
   const LV = [...LEVELS, 'unknown', 'possible', 'none'];   // review 90e14a3e S2: possible-only devices get their own row, as the map's (b9 S5)
   const s = feed.state, noDev = !s.phase.live && model.totals(s).devices == null;   // the run never listed devices: "not checked", never 0
-  const byCls = CLASSES.map((c) => ({ c, n: rows.filter((r) => r.cls === c.id).length })).filter((x) => x.n);
+  const byCls = CLASSES.map((c) => ({ c, n: rows.filter((r) => r.cls === c.id && !r.g).length })).filter((x) => x.n);
+  const gm = new Map(); for (const r of rows) if (r.g) gm.set(r.g, (gm.get(r.g) || 0) + 1);
+  const byGuess = [...gm].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));   // the map's order: the biggest first, then by name
   const maxC = Math.max(1, ...byCls.map((x) => x.n));
   const done = rows.filter((r) => r.st === 'done');
   const lvl = Object.fromEntries(LV.map((l) => [l, { n: 0, sure: 0 }]));
@@ -41,11 +48,11 @@ export function summaryData(rows, feed, model, ST) {
   const lvRows = LV.filter((l) => lvl[l].n || LEVELS.includes(l) || l === 'none');
   const st = Object.fromEntries(ST.map((x) => [x.id, rows.filter((r) => r.st === x.id).length]));
   const ended = ['stopped', 'partial'].includes(s.run.state) && !s.phase.live;
-  return { s, noDev, byCls, maxC, done, lvl, maxL, noCheck, lvRows, st, ended };
+  return { s, noDev, byCls, byGuess, maxC, done, lvl, maxL, noCheck, lvRows, st, ended };
 }
 
 export function chipData(rows, feed, model) {
-  const counts = Object.fromEntries(model.CLASSES.map((c) => [c.id, rows.filter((r) => r.cls === c.id).length]));
+  const counts = Object.fromEntries(model.CLASSES.map((c) => [c.id, rows.filter((r) => r.cls === c.id && !r.g).length]));
   const noDev = !feed.state.phase.live && model.totals(feed.state).devices == null;       // no device list: no "All 0" chip
   return { counts, noDev };
 }
@@ -53,7 +60,7 @@ export function chipData(rows, feed, model) {
 export function listData(rows, f, model, ui) {
   const { LEVEL_RANK, hasKev } = model, { nameOf } = ui;
   const q = f.q;
-  return rows.filter(({ v, st, mk, cls }) => (f.cls === 'all' || cls === f.cls) && (!f.kev || hasKev(v)) && (!f.lvl || (st === 'done' && bucketOf({ v, mk }) === f.lvl)) && (!f.st || st === f.st)
+  return rows.filter(({ v, st, mk, cls, g }) => (f.cls === 'all' || (cls === f.cls && !g)) && (!f.g || g === f.g) && (!f.kev || hasKev(v)) && (!f.lvl || (st === 'done' && bucketOf({ v, mk }) === f.lvl)) && (!f.st || st === f.st)
     && (!q || `${nameOf(v)} ${v.ip} ${[...v.vulns, ...v.possible].map((r) => r.cve).join(' ')}`.toLowerCase().includes(q)))
     .sort((a, b) => LEVEL_RANK[b.mk.level] - LEVEL_RANK[a.mk.level] || b.v.vulns.length - a.v.vulns.length || a.v.ip.localeCompare(b.v.ip, 'en', { numeric: true }));
 }
@@ -94,7 +101,7 @@ export const view = {
   summary(d, { feed, model, ui, f, ST }) {
     const { esc, sevMark, svgIcon, fmt } = ui;
     const LV_WORD = lvWord(model);
-    const { noDev, byCls, done, lvl, noCheck, lvRows, st } = d;
+    const { noDev, byCls, byGuess = [], done, lvl, noCheck, lvRows, st } = d;
     const typeHTML = byCls.length ? byCls.map((x) => `<button class="dv-row" data-fc="${x.c.id}" aria-pressed="${f.cls === x.c.id}"><span class="devico">${svgIcon(x.c.id)}</span><span class="dv-lab">${esc(x.c.label)}</span><b>${fmt(x.n)}</b></button>`).join('') : `<p class="steel">${noDev ? 'Not checked in this scan.' : 'No device found yet.'}</p>`;
 
     const lvlHTML = lvRows.map((l) => {
@@ -108,7 +115,7 @@ export const view = {
     const stHTML = ST.filter((x) => x.id !== 'checking' || live || st.checking).map((x) => `<button class="dv-row st" data-fs="${x.id}" aria-pressed="${f.st === x.id}"><span class="dv-dot st-${x.id}"></span><span class="dv-lab">${x.id === 'checking' ? (live ? '<span class="live-dot"></span>' : '<span class="stat-dot idle"></span>') : ''}${esc(x.label)}<small>${esc(x.hint)}</small></span><b>${noDev ? '—' : fmt(st[x.id])}</b></button>`).join('');
 
     return `
-      <section class="dv-grp"><h2>What it is</h2>${typeHTML}</section>
+      <section class="dv-grp"><h2>What it is</h2>${typeHTML}${byGuess.length ? `<h3 class="dv-sub">Partially identified</h3><p class="dv-foot">${esc(model.GUESS_CAPTION)}.</p>${byGuess.map(([g, n]) => `<button class="dv-row dv-guess" data-fg="${esc(g)}" aria-pressed="${f.g === g}" aria-label="${esc(`${g} (a guess): ${n}`)}"><span class="devico">${svgIcon('unknown')}</span><span class="dv-lab">${esc(g)}</span><b>${fmt(n)}</b></button>`).join('')}` : ''}</section>
       <section class="dv-grp"><h2>Worst problem <small>checked devices</small></h2>${lvlHTML}
         ${done.length ? '' : '<p class="dv-foot">No device has been checked yet, so there is no level to show. This is not the same as nothing found.</p>'}<p class="dv-foot"><span class="sw solid"></span>confirmed <span class="sw hatch"></span>not confirmed. "Nothing found" is not the same as safe: we cannot see inside a device.</p></section>
       <section class="dv-grp"><h2>Was it checked? <small>${noDev ? 'not checked' : `${fmt(model.totals(feed.state).devices)} ${model.pl(model.totals(feed.state).devices, 'device', 'devices')}`}</small></h2>
@@ -155,8 +162,8 @@ export const view = {
   rows(list, { feed, model, ui, he, hw }) {
     const { esc, sevMark, svgIcon, nameOf, roleLabel } = ui;
     const nc = (mk) => (mk.sure ? '' : ' nc');
-    return list.map(({ v, st, mk, cls }) => { const named = st !== 'fragile' && st !== 'done' && v.findings.some((x) => x.severity !== 'info');   // 3B note 1: a finding names it
-      return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0" role="button"><td><div class="devcell"><span class="devico">${svgIcon(cls)}</span><span class="name">${esc(nameOf(v))}</span><span class="dv-role">${esc(roleLabel(v))}</span></div>${view.small(v, { model, ui }, mk)}</td><td class="mono steel dv-addr">${esc(v.ip)}</td><td class="num hide-sm">${st !== 'fragile' && model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${
+    return list.map((r) => { const { v, st, mk, cls } = r; const named = st !== 'fragile' && st !== 'done' && v.findings.some((x) => x.severity !== 'info');   // 3B note 1: a finding names it
+      return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0" role="button"><td><div class="devcell"><span class="devico">${svgIcon(cls)}</span><span class="name">${esc(nameOf(v))}</span><span class="dv-role">${esc(roleOfRow(r, model, ui))}</span></div>${view.small(v, { model, ui }, mk)}</td><td class="mono steel dv-addr">${esc(v.ip)}</td><td class="num hide-sm">${st !== 'fragile' && model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${
       st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? `<span class="muted">${esc(model.notCheckedWord(v, feed.state, hw?.()))}</span>` : v.vulns.length ? view.minibar(v, { model }) : `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}</span>`
     }</td><td>${(st === 'done' || named) && mk.level !== 'none' ? `<span class="${nc(mk).trim()}">${sevMark(mk.level)}</span>${model.wordSure(v, mk) ? '' : '<div class="conf">not confirmed</div>'}${named ? '<div class="conf">from a finding</div>' : ''}` : view.worstWord({ v, st, mk }, { model, ui })}</td><td class="hide-sm"><div class="dv-flags">${view.flags(v, st, { model, ui }, mk)}</div></td></tr>`; }).join('')
       || `<tr><td colspan="6" class="steel">${model.totals(feed.state).devices == null && !feed.state.phase.live ? (he?.() ? 'Not checked yet.' : 'Not checked in this scan.') : 'No device matches. Clear the filters or the search.'}</td></tr>`;
@@ -179,7 +186,7 @@ export function mount(host, feed, ctx) {
   document.head.appendChild(link);
 
   const ST = stRows(pm, feed);
-  const f = { cls: 'all', kev: false, lvl: '', st: '', q: '' };
+  const f = { cls: 'all', kev: false, lvl: '', st: '', q: '', g: '' };
   const k = { feed, model, ui, f, ST, he: () => heldEnd(ctx) };   // F3 (pen 30 Nov): he, a hold on the end words (a Stop out, not confirmed, or the slot not read)
   k.hw = () => words(ctx)?.why;   // NEXT 251 follow-up: a held Stop's why for the not-checked row (rows)
 
@@ -199,7 +206,7 @@ export function mount(host, feed, ctx) {
 
   function drawChips(rows) {
     $('#dv-chips').innerHTML = view.chips(rows, chipData(rows, feed, model), k);
-    $('#dv-clear').hidden = f.cls === 'all' && !f.kev && !f.lvl && !f.st && !f.q;
+    $('#dv-clear').hidden = f.cls === 'all' && !f.kev && !f.lvl && !f.st && !f.q && !f.g;
   }
 
   function drawTable(rows) {
@@ -225,11 +232,12 @@ export function mount(host, feed, ctx) {
 
   host.addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b || !host.contains(b)) return;
-    if (b.dataset.f) { f.cls = b.dataset.f === 'kev' ? f.cls : b.dataset.f; if (b.dataset.f === 'kev') f.kev = !f.kev; else if (b.dataset.f === 'all') { f.cls = 'all'; f.kev = false; } }
-    else if (b.dataset.fc) f.cls = f.cls === b.dataset.fc ? 'all' : b.dataset.fc;
+    if (b.dataset.f) { f.cls = b.dataset.f === 'kev' ? f.cls : b.dataset.f; if (b.dataset.f === 'kev') f.kev = !f.kev; else { f.g = ''; if (b.dataset.f === 'all') { f.cls = 'all'; f.kev = false; } } }
+    else if (b.dataset.fc) { f.cls = f.cls === b.dataset.fc ? 'all' : b.dataset.fc; f.g = ''; }
+    else if (b.dataset.fg) { f.g = f.g === b.dataset.fg ? '' : b.dataset.fg; f.cls = 'all'; }   // NEXT 299 C: one guessed group
     else if (b.dataset.fl) f.lvl = f.lvl === b.dataset.fl ? '' : b.dataset.fl;
     else if (b.dataset.fs) f.st = f.st === b.dataset.fs ? '' : b.dataset.fs;
-    else if (b.id === 'dv-clear') { Object.assign(f, { cls: 'all', kev: false, lvl: '', st: '', q: '' }); $('#dv-q').value = ''; }
+    else if (b.id === 'dv-clear') { Object.assign(f, { cls: 'all', kev: false, lvl: '', st: '', q: '', g: '' }); $('#dv-q').value = ''; }
     else if (b.id === 'dv-refresh-btn') { /* redraw below */ }
     else return;
     tableBusy = false; drawAll();

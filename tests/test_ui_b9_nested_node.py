@@ -207,14 +207,14 @@ def test_the_subnet_keeps_its_slash():
 
 
 def test_a_name_inside_its_ring_takes_the_fullest_form_that_fits_its_hole():
-    """RING-B-30N: the name in the hole the orbits leave: two lines (name, count), one line, a short name (a likely group's guess in
-    italics), else the count alone; scaled to the hole (never under half size), the full name on hover; a worst device's tag steps over it."""
+    """RING-B-30N: the name in the hole the orbits leave: two lines (name, count), one line, a short name (NEXT 299 C: a guess
+    plainly, no italics), else the count alone; scaled to the hole (never under half size), the full name on hover; a worst device's tag steps over it."""
     lab = JS[JS.index("  function labels() {"):JS.index("  function unclash() {")]
-    assert "if (FIELD && d.poly && d.nin) {" in lab and 'class="at-lab at-in"' in lab and 'data-fw="' in lab and 'title="${esc(`${name}: ${cnt}`)}"' in lab
+    assert "if (FIELD && d.poly && d.nin) {" in lab and 'class="at-lab at-in"' in lab and 'data-fw="' in lab and 'title="${esc(`${name}${d.n.guess ? \' (a guess)\' : \'\'}: ${cnt}`)}"' in lab
     un = JS[JS.index("  function unclash() {"):JS.index("\n  function ", JS.index("  function unclash() {") + 10)]
     assert "if (e.dataset.fw) {" in un and "Math.max(.5, kk)" in un and "continue;" in un
     assert "nin: plan.pack === 'front'," in JS
-    assert ".at-lab.at-in { transform: translate(-50%, -50%);" in CSS and ".at-lab.at-in b.lk { font-style: italic; }" in CSS
+    assert ".at-lab.at-in { transform: translate(-50%, -50%);" in CSS and "b.lk" not in CSS
 
 
 @sts.needs_node
