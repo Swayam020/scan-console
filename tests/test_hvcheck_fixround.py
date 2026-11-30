@@ -62,7 +62,7 @@ def test_anything_but_true_or_false_is_a_load_error(tmp_path, value):
 
 def test_the_cli_gives_the_guard_its_sources_only_when_the_site_turns_the_read_on():
     src = (ROOT / "scanengine" / "cli.py").read_text()
-    assert "oui=oui.DEFAULT_OUI) if site.hypervisor_read else None)" in src
+    assert "ports_extra=site.ports_extra()) if site.hypervisor_read else None)" in src   # hv5e rebase §3: HvSources gains profile + ports_extra (as step3 pins)
 
 
 def test_a_guard_says_whether_its_read_is_on(tmp_path):
