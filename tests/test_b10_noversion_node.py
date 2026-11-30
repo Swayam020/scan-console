@@ -253,3 +253,42 @@ def test_3b_home_names_the_devices_with_no_version_read(tmp_path, monkeypatch, f
     out = co._h1(tmp_path, frag=frag, nover=nover)
     assert out["h1"] == want, out
     assert out["att"] == (want if any(nover) else "Nothing to fix in this scan.")   # the Fix first column says the same
+
+
+# the pen 30 Nov (review aeda9b13 NIT 1): the card's bar beside "no device was fully checked" is never the green "None found" bar:
+# it is the not-checked bar with Live's words; a card with a device checked keeps the clean bar (real pages/home.js, b9 harness)
+_BAR_LOG = "console.log(JSON.stringify({ h1: h1 ?"
+
+
+def _bar_card(tmp_path, monkeypatch, frag):
+    import test_ui_b9_carryover_node as co
+    assert co.HEAD.count(_BAR_LOG) == 1
+    head = co.HEAD.replace(_BAR_LOG, "const bars = [...host.innerHTML.matchAll(/<span class=\"hm-bar[^\"]*\"[^>]*>/g)].map((m) => m[0]);\n"
+                           "const wl = host.innerHTML.match(/<span class=\"(?:muted|hm-clean)\">([^<]*)<\\/span><small>worst level<\\/small>/);\n"
+                           "console.log(JSON.stringify({ bars, worst: wl ? wl[1] : null, h1: h1 ?")
+    snap = "started: `start-${id}` }, devices: new Map() }, mark: false });"
+    assert head.count(snap) == 1                        # the card reads its run's own snapshot: give it the case's devices too
+    head = head.replace(snap, "started: `start-${id}` }, devices: new Map((c.frag || []).map((f, k) => [`d${k}`, { id: `d${k}`, fragile: f, vulns: [] }])) }, mark: false });")
+    monkeypatch.setattr(co, "HEAD", head)
+    return co._h1(tmp_path, frag=frag, ends=["done"])
+
+
+@needs_node
+@pytest.mark.parametrize("frag, bar, worst", [
+    ([True] * 3, '<span class="hm-bar nc" title="No known vulnerability or finding; no device was fully checked">',
+     "None found; no device was fully checked"),
+    ([False, True], '<span class="hm-bar clean" title="None found">', None),
+], ids=["all-fragile", "one-checked"])
+def test_nit1_the_bar_beside_no_device_checked_is_never_green(tmp_path, monkeypatch, frag, bar, worst):
+    out = _bar_card(tmp_path, monkeypatch, frag)
+    assert out["bars"] == [bar], out
+    if worst:
+        assert out["worst"] == worst, out
+
+
+def test_nit1_one_rule_for_the_cell_and_the_bar():
+    home = (UI / "pages" / "home.js").read_text()
+    assert "const NONE_CHECKED = 'No known vulnerability or finding; no device was fully checked';" in home
+    assert "const noneChecked = (snap) => { const d = snap.state.devices; return d instanceof Map && d.size > 0 && ![...d.values()].some((v) => ctx.model.deviceChecked(v, snap.state)); };" in home
+    assert "if (noneChecked(snap)) return '<span class=\"muted\">None found; no device was fully checked</span>';" in home
+    assert ": markLevel(snap) === null ? (noneChecked(snap) ? `<span class=\"hm-bar nc\" title=\"${esc(NONE_CHECKED)}\"></span>` : '<span class=\"hm-bar clean\" title=\"None found\"><i></i></span>')" in home

@@ -117,6 +117,10 @@ export function mount(host, feed, ctx) {
     const lv = new Set([...d.values()].map((v) => ctx.model.deviceMark(v).level));
     return LEVELS.find((l) => lv.has(l)) || (lv.has('unknown') ? 'unknown' : null);   // review b34060f7 MUST-1: unscored matches: 'unknown'
   };
+  // the pen 30 Nov (review 8e19da78 NIT 1): devices were found but none was checked at all (all fragile, no version read, or both);
+  // the worst cell and the card's bar both follow it, in Live's words
+  const NONE_CHECKED = 'No known vulnerability or finding; no device was fully checked';
+  const noneChecked = (snap) => { const d = snap.state.devices; return d instanceof Map && d.size > 0 && ![...d.values()].some((v) => ctx.model.deviceChecked(v, snap.state)); };
   // the match check did not run: Live's card names the findings' level, Home says it is a floor (review 1c5c2763 SHOULD-2, the pen's
   // words: "At least Medium · matches not checked"); with no finding level it stays "Not checked", never "None found"
   // critical-words SHOULD-2 (pen 29 Nov): the card passes checked = false while a Stop hold is on its newest run (tools may still run)
@@ -127,7 +131,10 @@ export function mount(host, feed, ctx) {
     if (w === undefined) return '<span class="muted">Not checked</span>';
     if (w === 'unknown') return checked ? ctx.ui.sevMark('unknown', 'No score') : '<span class="muted">Not checked</span>';   // never "None found"
     if (!checked) return w ? `<span class="hm-least">At least ${ctx.ui.sevMark(w, LEVEL_WORD[w])} <span class="muted">· matches not checked</span></span>` : '<span class="muted">Not checked</span>';
-    return w ? ctx.ui.sevMark(w, LEVEL_WORD[w]) : `<span class="hm-clean">${[...snap.state.devices.values()].some((v) => ctx.model.deviceStatus(v, snap.state) === 'not-checked') ? 'None found on the devices checked' : 'None found'}</span>`;   // 3b NIT 2
+    if (w) return ctx.ui.sevMark(w, LEVEL_WORD[w]);
+    // 3b NIT 2 + the pen 30 Nov (review 8e19da78 NIT 1): scoped when a device was not checked; none checked at all: Live's words
+    if (noneChecked(snap)) return '<span class="muted">None found; no device was fully checked</span>';
+    return `<span class="hm-clean">${[...snap.state.devices.values()].some((v) => ctx.model.deviceStatus(v, snap.state) === 'not-checked') ? 'None found on the devices checked' : 'None found'}</span>`;
   }
   // critical-reviewer 65ced90f SHOULD-1: a held run (a Stop out on it; its tools may still run) is no point and is not called finished
   function spark(site, runs) {
@@ -285,7 +292,7 @@ export function mount(host, feed, ctx) {
     // held form; the bar's title keeps the full words
     const short = kind === 'checking' ? 'not shown yet: still checking' : nc;
     const bar = !ok ? `<span class="hm-bar nc" title="${esc(nc[0].toUpperCase() + nc.slice(1))}"></span>`
-      : levels ? `<span class="hm-bar" role="img" aria-label="${esc(levelsAll)}">${LEVELS.filter((l) => Number(by[l]) > 0).map((l) => `<i class="${l}" style="flex-grow:${Number(by[l])}"></i>`).join('')}</span>` : markLevel(snap) === null ? '<span class="hm-bar clean" title="None found"><i></i></span>'
+      : levels ? `<span class="hm-bar" role="img" aria-label="${esc(levelsAll)}">${LEVELS.filter((l) => Number(by[l]) > 0).map((l) => `<i class="${l}" style="flex-grow:${Number(by[l])}"></i>`).join('')}</span>` : markLevel(snap) === null ? (noneChecked(snap) ? `<span class="hm-bar nc" title="${esc(NONE_CHECKED)}"></span>` : '<span class="hm-bar clean" title="None found"><i></i></span>')   // NIT 1: never a green bar
         : Number(by.unknown) > 0 || markLevel(snap) === 'unknown' ? '<span class="hm-bar nm" title="Matches with no score"></span>'   // review 0c1074d8 SHOULD-1
         : '<span class="hm-bar nm" title="No vulnerability matches"></span>';   // review 1c5c2763 SHOULD-1: a finding has a level, so never "None found" here
     // B9 item 6 (Swayam 29 Nov 22:40, "When a scan starts"; pen option c): while this network has a run going (its strip, stripOf),
