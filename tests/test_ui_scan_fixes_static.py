@@ -42,7 +42,7 @@ def test_a1_only_an_accepted_authorising_click_marks_the_launch():
     assert "launched = ok && AUTHORISING.includes(action);" in after
     click = _body(page, "async function onClick(e) {")       # NEXT 287 r2 M2: no call out (null) returns before atEntry and afterCall
     assert "  if (r === null) return;\n" in click and click.endswith("\n  afterCall(r, fields.action);")
-    top = _body(page, "function onTopClick() {")                # SCAN-REPEAT-30N: the top button sends nothing, so it never marks a launch
+    top = _body(page, "function onTopClick(e) {")                # SCAN-REPEAT-30N: the top button sends nothing, so it never marks a launch
     assert "send(" not in top and "afterCall" not in top and "launched" not in top
     pub = _body(page, "function publish(st) {")
     # cleared once the run is seen live, a stop or a failure takes over, or the start is over and no hold is left
