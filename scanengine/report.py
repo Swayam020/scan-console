@@ -43,7 +43,7 @@ from scanengine.intensity import (KEYS, NMAP_HOSTGROUP_MAX, PRESETS, Intensity, 
                                   nmap_lone_rate, run_speed_line)
 from scanengine.inventory import agent_active, agent_status, fleet
 from scanengine.rules import SEVERITIES
-from scanengine.run import COUNTS_NOT_SHOWN, RunState, left_out_labels
+from scanengine.run import COUNTS_NOT_SHOWN, RUN_ID_RE, RunState, left_out_labels
 from scanengine.scope import ip_key, parse_ipv4
 from scanengine.site import REPORT_TEXT_DEFAULTS, Site, Theme
 from scanengine.sitelock import print_lock_fd
@@ -1129,7 +1129,17 @@ COUNT_WORDS: dict[str, frozenset] = {
     "alerts_from_scan": frozenset({"not checked"}),
     "give_up_check": frozenset({"not checked: no readable list of the web targets",
                                 "not checked: no readable list of the scanned devices"}),
+    # r7e (safety delta b718a1f9 MINOR-1): the words every default run records
+    "mode": frozenset({"parallel"}),                                                       # tls.py: the mass run
+    "parallel_source": frozenset({"engagement cap", "site", "default", "scale preset"}),  # intensity.tls_parallel_source
+    "httpx_give_ups": frozenset({"not visible"}),                                          # giveups.py
+    "carry_note": frozenset({"full web check forced", "no baseline", "new service", "no body hash to compare", "changed",
+                             "last full check time unusable", "last full check over 7 days ago",
+                             "device identity unknown (no MAC)", "different device at this IP (MAC changed)"}),  # webcarry
 }
+# r7e (MINOR-2): the maps whose values are counts of the same thing as the key's name (tls errors: code -> errors); any other
+# map (a name -> services, templates or devices) prints how many names it holds
+COUNT_SUM_KEYS = frozenset({"errors"})
 COUNT_HEADS = ("failed", "not checked")        # "failed: arp-scan exited 1" -> "failed"; "not checked for this version (…)"
 
 
@@ -1137,9 +1147,14 @@ def _count_words() -> dict[str, frozenset]:
     """COUNT_WORDS plus the words the engine names in constants (read here, so a changed constant is still its own word)."""
     from scanengine.nuclei_pass_a import PASS_A_RULE
     from scanengine.nuclei_pass_b import PASS_B_AS_RULE, PASS_B_FALLBACK_RULE, PASS_B_RULE
+    from scanengine.pipeline import HV_OFF
     from scanengine.stages.ports import CAPPED
+    from scanengine.webcarry import PASS_A_SPLIT_RULE
     return COUNT_WORDS | {"capped": frozenset({CAPPED}),
-                          "pass_a_rule": frozenset({PASS_A_RULE}),
+                          "pass_a_rule": frozenset({PASS_A_RULE, PASS_A_SPLIT_RULE}),
+                          "hv_skipped": frozenset({HV_OFF, "the deep stages were already blocked",
+                                                   "read once already (run.json hypervisor)",
+                                                   "no versions stage in this run to back a clear up"}),
                           "pass_b_rule": frozenset({PASS_B_RULE, PASS_B_AS_RULE, PASS_B_FALLBACK_RULE})}
 
 
@@ -1165,7 +1180,7 @@ def count_word(key, value):
         return value
     if isinstance(value, dict):
         nums = list(value.values())
-        return sum(nums) if nums and all(type(n) is int for n in nums) else len(value)
+        return sum(nums) if key in COUNT_SUM_KEYS and nums and all(type(n) is int for n in nums) else len(value)
     if isinstance(value, (list, tuple, set, frozenset)):
         return len(value)
     if isinstance(value, str):
@@ -1174,6 +1189,8 @@ def count_word(key, value):
         if isinstance(key, str) and key.startswith("pass_") and value in _PASS_WORDS:
             return value
         if isinstance(key, str) and key.endswith("_sha256") and _SHA.fullmatch(value):
+            return value
+        if key == "carried_from" and RUN_ID_RE.fullmatch(value):          # r7e: a run id, matched whole
             return value
         for head in COUNT_HEADS:
             if value == head or value.startswith(head + ":") or value.startswith(head + " "):
@@ -1328,6 +1345,7 @@ def render_annex(ctx: dict, theme: Theme | None = None) -> str:
     annex = annex_index(ctx)
     return _ENV.get_template("report-annex.html").render(
         ctx, names=names, annex=annex, sec={row["letter"]: row for row in annex}, v2_css=v2_css(ctx["meta"], theme),
+        counts_not_shown=COUNTS_NOT_SHOWN,          # r7e (NIT-9): no reader prints these keys (run.py), Appendix J neither
         likely_words=report_main.LIKELY_WORDS,      # r1b NIT-2: the annex prints "Likely", so it says what it means
         theme=theme.name if theme else None, theme_logo=_logo_or_none(theme))
 

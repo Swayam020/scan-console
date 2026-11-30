@@ -19,6 +19,18 @@ from scanengine.report import COUNT_RECORDED, build_context, count_word, render_
 from scanengine.run import RunState, StageState                        # noqa: E402
 from scanengine.site import load_site                                  # noqa: E402
 from scanengine.stages.ports import CAPPED                             # noqa: E402
+from scanengine.pipeline import HV_OFF                                 # noqa: E402
+from scanengine.webcarry import PASS_A_SPLIT_RULE                      # noqa: E402
+
+
+def _writer_words(path: str, pattern: str) -> list[str]:
+    """The fixed words a writer assigns, read from its source, so a new one fails here until COUNT_WORDS names it."""
+    src = (Path(report.__file__).parent / path).read_text(encoding="utf-8")
+    return re.findall(pattern, src)
+
+
+CARRY_WHYS = _writer_words("webcarry.py", r'why = "([^"]+)"')
+PARALLEL_SOURCES = _writer_words("intensity.py", r'return "(engagement cap|site)"') + ["default", "scale preset"]
 
 SENT = "SENTINELCOUNT"
 TEMPLATE = (Path(report.__file__).parent / "templates" / "report-main.html").read_text(encoding="utf-8")
@@ -45,7 +57,14 @@ TODAY = [("arp_scan", w, w) for w in ("missing", "rejected", "not privileged", "
        ("pass_b_total_requests", "not available", "not available"), ("pass_b_services_without_tags", "not run", "not run"),
        ("pass_b_unmapped_tech", "not run (all carried)", "not run (all carried)"),
        ("templates_sha256", "a" * 64, "a" * 64), ("signature_ports", "failed: AutoFragileError: x", "failed"),
-       ("open", 6, 6), ("pass_b_timed_out", True, True), ("probed", None, None)]
+       ("open", 6, 6), ("pass_b_timed_out", True, True), ("probed", None, None)] \
+    + [("pass_a_rule", PASS_A_SPLIT_RULE, PASS_A_SPLIT_RULE), ("mode", "parallel", "parallel"),          # r7e MINOR-1
+       ("httpx_give_ups", "not visible", "not visible"), ("hv_skipped", HV_OFF, HV_OFF),
+       ("carried_from", "20261110_100000", "20261110_100000"), ("carried_from", "20261110_100000-2", "20261110_100000-2")] \
+    + [("parallel_source", w, w) for w in PARALLEL_SOURCES] \
+    + [("hv_skipped", w, w) for w in ("the deep stages were already blocked", "read once already (run.json hypervisor)",
+                                      "no versions stage in this run to back a clear up")] \
+    + [("carry_note", w, w) for w in CARRY_WHYS]
 
 
 @pytest.mark.parametrize("key,value,shown", TODAY)
@@ -60,7 +79,8 @@ RAW = [("hv_error", f"OSError: [Errno 28] No space left on device: '/data/runs/l
        ("carry_note", f"/data/runs/lab/earlier/web.json unreadable {SENT}"),
        ("pass_b_fallback", f"tag map unreadable {SENT}"), ("parallel_fallback", f"pool died {SENT}"),
        ("arp_scan", f"used {SENT}"), ("scanner", f"nmap {SENT}"), ("templates_sha256", f"{SENT}"),
-       ("pass_b_total_requests", f"not available {SENT}"), ("brand_new_key", f"{SENT}")]
+       ("pass_b_total_requests", f"not available {SENT}"), ("brand_new_key", f"{SENT}"),
+       ("carried_from", f"20261110_100000 {SENT}"), ("carried_from", "20261110_100000\n"), ("mode", f"parallel {SENT}")]
 
 
 @pytest.mark.parametrize("key,value", RAW)
@@ -70,6 +90,9 @@ def test_any_other_string_prints_one_fixed_word(key, value):
 
 def test_a_map_of_counts_prints_its_sum_and_any_other_collection_how_many():
     assert count_word("errors", {"ERR_FCREATE": 3, "mass-mode: timeout": 5}) == 8          # SHOULD-2: 8 errors, not 2
+    # r7e (MINOR-2): a map of names to services, templates or devices prints how many names, not the sum of what they hold
+    for key in ("pass_b_unmapped_tech", "pass_b_unmapped_templates", "pass_b_dropped_tags", "pass_b_as_fallback"):
+        assert count_word(key, {"Acme CMS": 5, "Zope": 2, "odd": 3}) == 3, key
     assert count_word("failed", [{"ip": "192.0.2.5", "reason": SENT}]) == 1
     assert count_word("pass_b_dropped_tags", {"a": ["x"], "b": SENT}) == 2
     assert count_word("x", {}) == 0 and count_word("x", []) == 0
@@ -153,11 +176,15 @@ def test_the_main_template_reads_no_raw_field():
     src = re.sub(r"\{#.*?#\}", "", TEMPLATE, flags=re.S)                        # comments may name them
     assert "raw_why" not in src and "why_not }}" not in src and "why_not|" not in src
     assert not re.search(r"\bst\.reason\b|\bh\.reason\b|\bg\.reason\b|vulns\.note\b|\.counts\.", src)
-    # pre_run_gaps and rule_errors: tested, counted, never printed or iterated
+    # pre_run_gaps and rule_errors (r7e NIT-8: every use, `{{ }}` and `{% %}` alike, item syntax too): tested or counted only
     for field in ("pre_run_gaps", "rule_errors"):
-        for m in re.finditer(rf"{field}[^%}}]*", src):
-            use = m.group(0)
-            assert re.fullmatch(rf"{field}( is none)?\s*|{field}\s*\|\s*length.*|{field} or exception_problems\s*", use), use
+        uses = re.findall(rf"\b{field}\b[^%}}]*(?:\}}\}}|%\}})?", src)
+        assert uses, field
+        for use in uses:
+            assert re.fullmatch(rf"{field}( is none)?\s*%\}}|{field}\s*\|\s*length\b[^}}%]*(\}}\}}|%\}})|{field} or exception_problems\s*%\}}", use), use
+        assert not re.search(rf"\bin\s+(method\.)?{field}\b|=\s*(method\.)?{field}\b|\b(method\.)?{field}\s*\[", src), field
+    assert not re.search(r"\[\s*['\"](reason|note|raw_why|why_not|counts)['\"]\s*\]", src)        # item syntax
+    assert "tojson" not in src and "pprint" not in src
     # counts reach the page only through count_word
     cell = re.search(r"\{% macro counts_cell\(counts\) -%\}(.*?)\{%- endmacro %\}", src, re.S).group(1)
     assert re.findall(r"\{\{.*?\}\}", cell) == ["{{ k }}", "{{ (k, v) | count_word }}"]
@@ -202,3 +229,19 @@ def test_an_analyst_still_running_is_not_called_stopped(tmp_path):
     page = text(render_main(build_context(t.plant(tmp_path, stages=stages, state="running"), load_site(t.SITE, root=tmp_path),
                                           t.NOW)))
     assert "No analyst notes in this report: the analyst had not finished when this report was made." in page
+
+
+def test_appendix_j_prints_no_key_no_reader_prints(tmp_path):
+    """r7e (safety delta b718a1f9 NIT-9): run.py's COUNTS_NOT_SHOWN (finished / not_finished address lists, estimate_basis, …) is
+    printed by no reader, Appendix J included."""
+    from scanengine.run import COUNTS_NOT_SHOWN
+    t.make_site(tmp_path)
+    stages = {**t.STAGES, "versions": StageState(state="stopped", counts={"probed": 2, "finished": ["192.0.2.30"],
+                                                                         "not_finished": [{"ip": "192.0.2.31", "reason": "x"}],
+                                                                         "estimate_basis": {"hosts": 2}})}
+    annex = render_annex(build_context(t.plant(tmp_path, stages=stages), load_site(t.SITE, root=tmp_path), t.NOW))
+    j = text(re.search(r'<section id="annex-j".*?</section>', annex, re.S).group(0))
+    assert "probed=2" in j
+    for key in COUNTS_NOT_SHOWN:
+        assert f"{key}=" not in j, key
+    assert "192.0.2.30" not in j and "192.0.2.31" not in j
