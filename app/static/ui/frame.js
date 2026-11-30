@@ -815,12 +815,13 @@ const drawScanCard = () => { const slot = $('#scan-card'); if (slot) slot.innerH
 // started it kept the old run on every tab. The frame follows it, but a page moves by itself ONLY in the tab whose own Scan click
 // started the call (pen): a tab opened on an older run (from History, by URL, a second tab) never moves, whatever this console or
 // another one runs (the band and the Scan page's card already say a scan is running). The per-tab mark (sessionStorage is per tab;
-// st.here is per console) is set by a click on the top Scan button (Home's mirrors click it too) or on a Scan page call button, with
+// st.here is per console) is set by a click on a Scan page call button ([data-call]; SCAN-REPEAT-30N: not the top Scan button, which
+// sends nothing now and only opens the start screen, whose own button saves the mark), with
 // the held answer's id at that moment, and dropped once a read shows that call over. It follows this console's run that ran, when:
 // the mark stands (it ends on any answer new since the click, a proposal too, or idle once seen), the answer is a new one (not the one held at the click), the read before it was this console's own call in
 // progress (starting, running, or its proposal: ask / choose), and the run's folder was read. Never on the first read; once per run
 // (jumpOnce's sessionStorage mark); to the same top-level tab. This console's own running run is jumpOnce's (the Scan page, where
-// every start lands: onTopClick goes to #/scan).
+// every start lands: the start screen's button is on #/scan).
 const TAB_CALL = 'scan-call-from-this-tab';
 // a click the server refused at once (another scan running, a 409) starts no call: a mark that has seen no call in progress this long
 // after its click lapses, so a later call from another tab can never move this one
@@ -829,7 +830,7 @@ const saveTabCall = (m) => { try { sessionStorage.setItem(TAB_CALL, JSON.stringi
 const tabCall = () => { try { const m = JSON.parse(sessionStorage.getItem(TAB_CALL) || 'null'); return m && typeof m === 'object' && !Array.isArray(m) && typeof m.at === 'number' ? m : null; } catch { return null; } };
 const endTabCall = () => { try { sessionStorage.removeItem(TAB_CALL); } catch { /* nothing kept: nothing to drop */ } };
 function markTabCall(e) {
-  const b = e.target instanceof Element ? e.target.closest('#scan-btn, [data-call]') : null;
+  const b = e.target instanceof Element ? e.target.closest('[data-call]') : null;
   if (!b || b.disabled) return;
   saveTabCall({ was: typeof prevRead?.answer_id === 'string' ? prevRead.answer_id : null, at: Date.now(), seen: false });
 }
