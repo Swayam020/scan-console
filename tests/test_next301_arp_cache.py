@@ -146,3 +146,39 @@ def test_the_parser_reports_each_entrys_state():
         "192.0.2.2": ("aa:bb:cc:00:00:02", "REACHABLE"), "192.0.2.3": ("aa:bb:cc:00:00:03", "STALE")}
     assert parsers.parse_ip_neigh(text, {"192.0.2.2", "192.0.2.3"}) == {"192.0.2.2": "aa:bb:cc:00:00:02",
                                                                         "192.0.2.3": "aa:bb:cc:00:00:03"}   # unchanged
+
+
+# --- r2 (review f1d16c7d NIT 1-3, pen calls 30 Nov) ------------------------------------------------------------------
+def test_r2_nit1_the_two_cache_counts_are_evidence_not_report_rows():
+    """Pen: a raw "cache_not_answering 51" in a client report reads like an internal fault; both stay in run.json counts and
+    the discover.log line, never in the report's, the CLI's or the analyst's count rows (all three filter COUNTS_NOT_SHOWN)."""
+    from scanengine import run as run_mod
+    assert "cache_checked" in run_mod.COUNTS_NOT_SHOWN and "cache_not_answering" in run_mod.COUNTS_NOT_SHOWN
+    assert "arp_only" not in run_mod.COUNTS_NOT_SHOWN and "live" not in run_mod.COUNTS_NOT_SHOWN
+
+
+def test_r2_nit2_the_log_line_is_written_as_utf8_whatever_the_locale(tmp_path, monkeypatch):
+    """The line can hold '…' (more than 20 dropped); a non-UTF-8 default encoding must not crash the stage before hosts.json."""
+    import builtins
+    import io
+    real_open = io.open
+
+    def ascii_default(file, mode="r", buffering=-1, encoding=None, errors=None, newline=None, closefd=True, opener=None):
+        if "b" not in mode and encoding in (None, "locale"):     # pathlib passes "locale" for no encoding
+            encoding = "ascii"                              # a C-locale host without UTF-8 mode
+        return real_open(file, mode, buffering, encoding, errors, newline, closefd, opener)
+    monkeypatch.setattr(builtins, "open", ascii_default)
+    monkeypatch.setattr(io, "open", ascii_default)
+    discover.run(_ctx(tmp_path, _guard(tmp_path, up=UP, replies=ANSWER), _neigh("STALE")))
+    assert " … and 31 more" in (tmp_path / "discover.log").read_text(encoding="utf-8")
+    assert len(_hosts(tmp_path)) == 25
+
+
+def test_r2_nit3_no_other_code_runs_ip_neigh_itself():
+    """A new reader running ["ip", "-4", "neigh"] directly would slip past the parse/read grep; scopeprop's is the gateway MAC
+    for the scope proposal (it lists no host) and hostnet's is the allow-list of the reads themselves."""
+    from pathlib import Path
+    root = Path(discover.__file__).resolve().parents[2]
+    runners = [p.relative_to(root).as_posix() for p in list((root / "scanengine").rglob("*.py")) + list((root / "app").rglob("*.py"))
+               if re.search(r"""["']neigh["']""", p.read_text())]
+    assert sorted(runners) == ["scanengine/hostnet.py", "scanengine/scopeprop.py", "scanengine/stages/discover.py"]
