@@ -24,6 +24,9 @@ def prestart():
     return importlib.import_module("scanengine.prestart")       # imported here, so a RED run fails test by test
 
 
+BASE = 253 - 1          # the network's hosts minus this machine (address_count), minus the template's gateway deny line
+
+
 KEYS = {"ports_estimate_max_s", "ports_estimate_max", "ports_s_per_device", "ports_estimate_targets",
         "ports_estimate_profile", "ports_estimate_basis"}
 
@@ -70,16 +73,16 @@ def test_the_proposal_carries_the_ports_bound_keys(sites, monkeypatch, capsys):
     naabu(monkeypatch, True)
     doc = doc_of(monkeypatch, capsys)
     assert KEYS <= set(doc)
-    assert doc["ports_estimate_targets"] == 253 and doc["ports_estimate_profile"] == "standard"
-    assert doc["ports_estimate_max_s"] == expected(253, found=True)
+    assert doc["ports_estimate_targets"] == BASE and doc["ports_estimate_profile"] == "standard"
+    assert doc["ports_estimate_max_s"] == expected(BASE, found=True)
     assert doc["ports_estimate_max"] == estimate.duration_text(doc["ports_estimate_max_s"])
-    assert doc["ports_s_per_device"] == round(doc["ports_estimate_max_s"] / 253, 1)
+    assert doc["ports_s_per_device"] == round(doc["ports_estimate_max_s"] / BASE, 1)
     assert doc["ports_estimate_basis"] is None
 
 
 def test_the_profile_is_the_one_quickstart_starts():
     assert cli.QUICKSTART_PROFILE == "standard"
-    std, quick = expected(253, found=True), expected(253, found=True, profile="quick")
+    std, quick = expected(BASE, found=True), expected(BASE, found=True, profile="quick")
     assert std != quick                                   # common_ports and the profile's ports move it
 
 
@@ -87,7 +90,7 @@ def test_the_profile_is_the_one_quickstart_starts():
 def test_naabu_found_or_not_moves_it(sites, monkeypatch, capsys, found):
     site_new()
     naabu(monkeypatch, found)
-    assert doc_of(monkeypatch, capsys)["ports_estimate_max_s"] == expected(253, found=found)
+    assert doc_of(monkeypatch, capsys)["ports_estimate_max_s"] == expected(BASE, found=found)
 
 
 def test_without_naabu_the_bound_is_higher_under_scale(sites, monkeypatch, capsys):
@@ -114,7 +117,7 @@ def test_the_sites_intensity_moves_it(sites, monkeypatch, capsys):
     append(d, "site.yml", "intensity: { preset: today }\n")
     today = parse_intensity({"preset": "today"}, d / "site.yml", required=True)
     got = doc_of(monkeypatch, capsys)["ports_estimate_max_s"]
-    assert got == expected(253, found=True, intensity=today) and got != scale
+    assert got == expected(BASE, found=True, intensity=today) and got != scale
 
 
 def test_the_sites_extra_ports_move_it(sites, monkeypatch, capsys):
@@ -123,7 +126,7 @@ def test_the_sites_extra_ports_move_it(sites, monkeypatch, capsys):
     before = doc_of(monkeypatch, capsys)["ports_estimate_max_s"]
     append(d, "site.yml", "ports: { extra: [4840, 47808, 20000] }\n")
     got = doc_of(monkeypatch, capsys)["ports_estimate_max_s"]
-    assert got == expected(253, found=False, extra=load_site("lab").ports_extra()) and got > before
+    assert got == expected(BASE, found=False, extra=load_site("lab").ports_extra()) and got > before
 
 
 def test_a_broken_ruleset_bills_the_stages_fallback_and_says_so(sites, monkeypatch, capsys):
@@ -132,7 +135,7 @@ def test_a_broken_ruleset_bills_the_stages_fallback_and_says_so(sites, monkeypat
     (d / "rules.yml").write_text("fragile: [\n")
     doc = doc_of(monkeypatch, capsys)
     assert doc["ports_estimate_basis"] == "signature_ports_failed"
-    assert doc["ports_estimate_max_s"] == expected(253, found=True, rules=d / "rules.yml")
+    assert doc["ports_estimate_max_s"] == expected(BASE, found=True, rules=d / "rules.yml")
 
 
 # -- the count: what the sweep would touch --------------------------------------------------------------------------
@@ -142,15 +145,15 @@ def test_deny_addresses_are_not_counted(sites, monkeypatch, capsys):
     naabu(monkeypatch, True)
     append(d, "scope.deny", "192.0.2.128/26\n")                 # 64 hosts, none of them this machine
     doc = doc_of(monkeypatch, capsys)
-    assert doc["ports_estimate_targets"] == 253 - 64
-    assert doc["ports_estimate_max_s"] == expected(253 - 64, found=True)
+    assert doc["ports_estimate_targets"] == BASE - 64
+    assert doc["ports_estimate_max_s"] == expected(BASE - 64, found=True)
 
 
 def test_this_machine_denied_is_not_taken_off_twice(sites, monkeypatch, capsys):
     d = site_new()
     naabu(monkeypatch, True)
     append(d, "scope.deny", "192.0.2.10/32\n192.0.2.1/32\n")   # this machine (already out) and the gateway
-    assert doc_of(monkeypatch, capsys)["ports_estimate_targets"] == 252
+    assert doc_of(monkeypatch, capsys)["ports_estimate_targets"] == BASE
 
 
 def test_the_bound_matches_the_sweep_list(sites, monkeypatch, capsys):
@@ -238,6 +241,6 @@ def test_the_text_output_prints_the_ports_line(sites, monkeypatch, capsys):
     assert propose_cli(monkeypatch, texts(**A), "--site", "lab") == 0
     out = capsys.readouterr().out
     (ln,) = [x for x in out.splitlines() if x.strip().startswith("ports estimate:")]
-    mx = estimate.duration_text(expected(253, found=True))
-    assert f"at most {mx} if all 253 addresses answer" in ln and "for each device found" in ln
+    mx = estimate.duration_text(expected(BASE, found=True))
+    assert f"at most {mx} if all {BASE} addresses answer" in ln and "for each device found" in ln
     assert "%" not in ln and "standard profile" in ln

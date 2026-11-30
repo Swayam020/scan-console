@@ -559,11 +559,13 @@ function gridPanel(a) {
     <ul class="sc-legend"><li data-k="me">this machine</li><li data-k="gw">gateway</li><li data-k="fragile">fragile, not probed</li></ul></div>${gridFacts(a, g)}</div></div></section>` : '';
 }
 // beside the grid: the matched network's own address count and interface, the discover estimate only when the proposal holds
-// this one network (its estimate is for every proposed network), and what a square is
+// this one network (its estimate is for every proposed network), the ports bound under the same rule (NEXT 272: the engine's
+// per-device figure and its bound if every address answers, never a guessed share of live devices), and what a square is
 function gridFacts(a, g) {
-  const b = a?.screen?.binds, nets = list(a?.proposal?.networks), nw = nets.find((n) => n && n.cidr === b?.cidr) || {};
+  const b = a?.screen?.binds, nets = list(a?.proposal?.networks), nw = nets.find((n) => n && n.cidr === b?.cidr) || {}, p = a?.proposal || {};
+  const ports = nets.length === 1 && Number.isFinite(Number(p.ports_estimate_max_s)) && p.ports_estimate_max_s != null && typeof p.ports_estimate_max === 'string' && Number.isFinite(p.ports_s_per_device) && Number.isInteger(p.ports_estimate_targets) && p.ports_estimate_targets > 0;
   const est = nets.length === 1 && Number.isFinite(Number(a.proposal.discover_estimate_s)) && a.proposal.discover_estimate_s != null && typeof a.proposal.discover_estimate === 'string' ? a.proposal.discover_estimate : '';
-  return `<div class="sc-facts">${Number.isInteger(nw.address_count) ? `<div><b class="mono">${esc(nw.address_count)}</b><p>addresses, found by this machine${typeof nw.iface === 'string' && nw.iface ? ` on ${esc(nw.iface)}` : ''}. No range was typed.</p></div>` : ''}${est ? `<div><b class="mono">about ${esc(est)}</b><p>to find the devices (estimate). The full scan time depends on how many devices are found.</p></div>` : ''}<p>${g.blocks ? 'Each square is a block of 256 addresses.' : 'Each square is one address.'} Nothing outside this network is touched; a never-touched address is skipped by every scan.</p></div>`;
+  return `<div class="sc-facts">${Number.isInteger(nw.address_count) ? `<div><b class="mono">${esc(nw.address_count)}</b><p>addresses, found by this machine${typeof nw.iface === 'string' && nw.iface ? ` on ${esc(nw.iface)}` : ''}. No range was typed.</p></div>` : ''}${est ? `<div><b class="mono">about ${esc(est)}</b><p>to find the devices (estimate). The full scan time depends on how many devices are found.</p></div>` : ''}${ports ? `<div><b class="mono">at most ${esc(p.ports_estimate_max)}</b><p>to list the open ports if all ${esc(p.ports_estimate_targets)} addresses answer: about ${esc(p.ports_s_per_device)} s for each device found (estimate).</p></div>` : ''}<p>${g.blocks ? 'Each square is a block of 256 addresses.' : 'Each square is one address.'} Nothing outside this network is touched; a never-touched address is skipped by every scan.</p></div>`;
 }
 const statementOf = (sc) => { const l = list(sc.lines).map(String).find((x) => x.trim().startsWith('statement:')); return l ? l.slice(l.indexOf(':') + 1).trim() : ''; };
 function askScreen(a) {

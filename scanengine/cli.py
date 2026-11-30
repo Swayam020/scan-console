@@ -182,7 +182,7 @@ from pathlib import Path
 from scanengine import (accuracy, analyst, authorisation, authority, baseline, cdn, doctor, engagement, engineversion,
                         environment, estimate, evalcorpus,
                         hostscope, inventory, onboarding, oui, purge, purge_delete, report,
-                        report_vulns, resolve, rulestats, scopeprop, siem, tools, vulns)
+                        prestart, report_vulns, resolve, rulestats, scopeprop, siem, tools, vulns)
 from scanengine import exceptions as site_exceptions
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.grammar import Ctx
@@ -1268,6 +1268,14 @@ def cmd_scope_propose(args, host_texts: tuple[str, str, str] | None = None,
                 unchanged = before == [f.read_bytes() if f.exists() else None for f in files]
                 written = not unchanged
                 replaced = old if old != [n.cidr for n in networks] else []
+    try:                                      # NEXT 272: the sweep's own count leaves every deny address out
+        deny = load_cidrs(site.dir / "scope.deny")
+    except ValueError:
+        deny = []                             # the site refused such a file before here; never a smaller count
+    bound = prestart.ports_bound([(n.cidr, n.scanner_ip, n.address_count) for n in networks], deny=deny,
+                                 intensity=site.intensity, ports_extra=site.ports_extra(),
+                                 site_rules=site.rules_file(), naabu=tools.find("naabu") is not None,
+                                 config_dir=CONFIG, profile=QUICKSTART_PROFILE)
     args.replaced = replaced                  # what the write took out of scope.allow (the template's own line aside), for quickstart
     # the --json object, also kept on args for `scan quickstart --json` (which prints its own)
     args.proposal = {"site": site.name,
@@ -1277,7 +1285,7 @@ def cmd_scope_propose(args, host_texts: tuple[str, str, str] | None = None,
                      "excluded": [{"interface": what, "reason": why}
                                   for what, why in proposal.excluded],
                      "notes": notes, "discover_estimate_s": seconds,
-                     "discover_estimate": estimate_text,
+                     "discover_estimate": estimate_text, **bound,
                      "written": written, "unchanged": unchanged, "replaced": replaced}
 
     if args.json:      # one object on stdout, for the console (UX1) [R:S12]; a refusal goes to stderr
@@ -1296,6 +1304,7 @@ def cmd_scope_propose(args, host_texts: tuple[str, str, str] | None = None,
             print(f"  note:     {note}")
         if networks:
             print(f"  discover estimate: {estimate_text}")
+            print(f"  ports estimate: {prestart.words(bound)}")
         if replaced:
             print(f"replaced: {', '.join(replaced)}")
         if written:
@@ -1520,6 +1529,10 @@ def _siteless_proposal(proposal, remove) -> dict:
             "excluded": [{"interface": what, "reason": why} for what, why in proposal.excluded],
             "notes": notes, "discover_estimate_s": seconds,
             "discover_estimate": estimate.duration_text(seconds) if seconds is not None else "unknown",
+            **prestart.ports_bound([(n.cidr, n.scanner_ip, n.address_count) for n in networks], deny=(),
+                                   intensity=DEFAULT_INTENSITY, ports_extra=(), site_rules=None,
+                                   naabu=tools.find("naabu") is not None, config_dir=CONFIG,
+                                   profile=QUICKSTART_PROFILE),
             "written": False, "unchanged": False, "replaced": []}
 
 

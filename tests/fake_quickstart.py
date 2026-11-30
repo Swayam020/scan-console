@@ -113,6 +113,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))    # the repo root, for scanengine
 
 from scanengine.estimate import duration_text, estimate                               # noqa: E402
+from scanengine import prestart                                                       # noqa: E402
 from scanengine.intensity import DEFAULT_INTENSITY, KEYS, resolve_intensity           # noqa: E402
 from scanengine.run import RunState, StageState, now_iso, private_mkdir, run_id_ok    # noqa: E402
 from scanengine.scope import load_cidrs                                               # noqa: E402
@@ -558,7 +559,11 @@ def proposal(proposed: list[dict], remove: list[str], *, site: str | None, writt
             "removed": [n["cidr"] for n in proposed if n["cidr"] in remove], "excluded": list(excluded),
             "notes": [n["note"] for n in proposed if n["note"]] + ([ONE_NETWORK] if len(networks) > 1 else []),
             "discover_estimate_s": seconds,
-            "discover_estimate": text, "written": written, "unchanged": site is not None and not written,
+            "discover_estimate": text,
+            # NEXT 272: the engine's own ports bound (no site's deny here: the fake's sites start without one; no naabu)
+            **prestart.ports_bound([(m["cidr"], m["scanner_ip"], m["address_count"]) for m in map(network_item, networks)],
+                                   deny=(), intensity=DEFAULT_INTENSITY, ports_extra=(), site_rules=None, naabu=False),
+            "written": written, "unchanged": site is not None and not written,
             "replaced": list(replaced)}
 
 
