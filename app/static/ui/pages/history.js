@@ -213,10 +213,17 @@ export function mount(host, feed, ctx) {
     const devA = new Set(a.state.devices.keys()), devB = new Set(b.state.devices.keys());
     const came = [...devB].filter((d) => !devA.has(d)), went = [...devA].filter((d) => !devB.has(d));
     const head = `<p class="steel">${esc(fmtTime(ra.started))} compared with the later ${esc(fmtTime(rb.started))}.</p>`;
-    const devs = `${big(came.length, `${ctx.model.pl(came.length, 'device', 'devices')} new`)}${big(went.length, `${ctx.model.pl(went.length, 'device', 'devices')} gone`)}`;
+    // demo walk 30 Nov item 1 (pen): a scan whose devices were never listed (totals devices null) has nothing to
+    // compare by address, so the device counts are dashes with the reason, never "0 new / 0 gone"
+    const noDevs = [[a, ra], [b, rb]].find(([x]) => x.t.devices == null);
+    const dashBig = (words) => `<div class="hi-big"><b><span class="muted">—</span></b><span>${esc(words)}</span></div>`;
+    const devs = noDevs ? `${dashBig('devices new')}${dashBig('devices gone')}`
+      : `${big(came.length, `${ctx.model.pl(came.length, 'device', 'devices')} new`)}${big(went.length, `${ctx.model.pl(went.length, 'device', 'devices')} gone`)}`;
+    const devWhy = !noDevs ? '' : a.t.devices == null && b.t.devices == null ? '<p class="quiet">Devices are not compared: neither scan checked for devices.</p>'
+      : `<p class="quiet">Devices are not compared: the ${esc((END[noDevs[1].state] || noDevs[1].state).toLowerCase())} scan of ${esc(fmtTime(noDevs[1].started))} did not check for devices.</p>`;
     const unchecked = done.find((r) => { const s = got(r.id); return s && !checked(s); });
     const notCmp = `<p class="quiet">Known vulnerabilities are not compared when one of the two scans did not check for them${unchecked ? `, as with the ${esc((END[unchecked.state] || unchecked.state).toLowerCase())} ${esc(dayOf(unchecked.started, 'short'))} scan` : ''}.</p>`;
-    if (!checked(a) || !checked(b)) return `${head}<div class="hi-cmp">${devs}</div>${notCmp}`;
+    if (!checked(a) || !checked(b)) return `${head}<div class="hi-cmp">${devs}</div>${devWhy}${notCmp}`;
     const key = (row) => `${row.device}|${row.cve}`;
     const va = new Set(a.state.headline.map(key)), vb = new Set(b.state.headline.map(key));
     // "no longer found" only on a device the later scan saw again and checked in full: not left alone as fragile, and not
@@ -228,7 +235,7 @@ export function mount(host, feed, ctx) {
     const apart = goneRows.length - noLonger, open = [...vb].filter((k) => va.has(k)).length;
     // either scan only partly checked: the match counts are said with "(partly checked)" and nothing is highlighted (pen MUST, 16:52)
     const both = full(a) && full(b), pc = both ? '' : ' (partly checked)';
-    return `${head}<div class="hi-cmp">${devs}${big(fresh, `new ${ctx.model.pl(fresh, 'match', 'matches')}${pc}`)}${big(noLonger, `no longer found${pc}`, both)}${big(open, `still open${pc}`)}</div>
+    return `${head}<div class="hi-cmp">${devs}${big(fresh, `new ${ctx.model.pl(fresh, 'match', 'matches')}${pc}`)}${big(noLonger, `no longer found${pc}`, both)}${big(open, `still open${pc}`)}</div>${devWhy}
       <p class="quiet">A match is one known vulnerability on one device, confirmed or likely. “No longer found” counts only devices the later scan saw again and checked in full; a device left alone as fragile, or seen by a scan that was only partly checked, is said apart (${apart ? `${fmt(apart)} ${ctx.model.pl(apart, 'match', 'matches')} in these two scans, not counted` : 'none in these two scans'}).</p>${notCmp}`;
   }
 

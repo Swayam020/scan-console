@@ -72,7 +72,7 @@ export function mount(el, feed, ctx) {
     const room = gateText.clientWidth || 316;
     const wcls = (Object.keys(BIG).find((c) => measure(word, c) <= room) || 'at-big sm') + (ended ? ' ended' : '');
     if (gateText.className !== wcls) gateText.className = wcls;
-    if (gateText.textContent !== word) gateText.textContent = word;
+    if (gateText.textContent !== word) { gateText.textContent = word; delete gateText.dataset.h; }   // item 9: the dash's html cache (set) is stale now
   }
 
   // ---------- the words: the empty line, the step card, the step strip ----------
@@ -127,9 +127,14 @@ export function mount(el, feed, ctx) {
     set(hud.ttl, esc(unconfirmed ? UNCONF : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));
     gateText.hidden = !isLive && !ended;
     if (isLive) fitBig(s.progressKnown === false ? 'Scanning' : `${Math.round(Math.max(0, Math.min(1, s.progress)) * 100)}%`);
-    else if (ended) fitBig(`${n ? fmt(n) : noDevs || halting || unconfirmed || checking ? '—' : 'None'}`, true);   // re-review 432344c0 MUST-1 + final S1: a stop out, or no slot read yet, is no end
+    // demo walk 30 Nov item 9 (pen): the dash alone (a 104 px display dash: a thin line over an empty slot) carries its reason right
+    // under it, in the empty states' style (a small dash, the line below it); the sub line then says nothing more
+    const dash = ended && !n && (noDevs || halting || unconfirmed || checking);
+    const dashWhy = noDevs ? (halting || unconfirmed || checking ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : 'No devices yet.';
+    if (dash) { const html = `<span class="at-dash">—</span><small class="at-why">${esc(dashWhy)}</small>`; if (gateText.className !== 'at-big sm ended nc') gateText.className = 'at-big sm ended nc'; set(gateText, html); }
+    else if (ended) fitBig(`${n ? fmt(n) : 'None'}`, true);   // re-review 432344c0 MUST-1 + final S1: a stop out, or no slot read yet, is no end (the dash above)
     const nets = M.networksOf(feed.meta, s).filter((n) => n.id !== 'external' && n.id !== 'other').length;   // networks only: the other-addresses and internet-facing buckets are not networks; pen item 5: said on the sub line, the card no longer says it
-    set(hud.sub, esc(isLive ? (s.progressKnown === false ? (s.step ? `${M.capFirst(s.step)}.` : 'The scan is running.') : `of the whole scan, estimated.${s.step ? ` ${M.capFirst(s.step)}.` : ''}`)
+    set(hud.sub, dash ? '' : esc(isLive ? (s.progressKnown === false ? (s.step ? `${M.capFirst(s.step)}.` : 'The scan is running.') : `of the whole scan, estimated.${s.step ? ` ${M.capFirst(s.step)}.` : ''}`)
       : ended ? (noDevs ? (halting || unconfirmed || checking ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : !n && (halting || unconfirmed || checking) ? 'No devices yet.' : `${M.pl(n, 'device', 'devices')} found${nets ? ` on ${fmt(nets)} network${nets > 1 ? 's' : ''}` : ''}.`) : 'Devices appear here the moment they answer.'));
     liveCount(isLive && !unconfirmed && !halting && !checking ? s.liveStep : null);
     // the card's headline and three numbers, counted from the devices drawn (each mark's meaning: key.js)

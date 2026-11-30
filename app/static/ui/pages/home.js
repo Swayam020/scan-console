@@ -54,7 +54,11 @@ export function mount(host, feed, ctx) {
   // that end said after it; mixed ends -> no word (each card says its own end). Under a hold (H, anyHeld) no end word at all.
   const SINCE = { stopped: 'which was stopped', partial: 'which finished partly', interrupted: 'which was interrupted', failed: 'which failed', imported: 'which was imported' };
   const lastEnds = () => [...new Set(sites.map((s) => finished(s)[0]?.state).filter(Boolean))];
+  // demo walk 30 Nov item 2 (pen): while a scan runs the page shows that scan, so a finished scan's end word is said as the previous scan's
+  const PREV = { stopped: 'was stopped', partial: 'finished partly', interrupted: 'was interrupted', failed: 'failed', imported: 'was imported' };
   const fromHead = () => { if (H() || anyHeld()) return 'from its latest scan.'; const e = lastEnds();
+    // review 3ed5f4d6 2-S1: a run going on any site (its card says "Scanning now"), not only the shown one; 2-N1: one network only
+    if (feed.state.phase.live || sites.some((x) => liveRun(x))) return e.length === 1 && sites.length === 1 && PREV[e[0]] ? `from its latest scan (the previous scan ${PREV[e[0]]}).` : 'from its latest scan.';
     return e.length === 1 && e[0] === 'done' ? 'from its latest finished scan.' : e.length === 1 && SINCE[e[0]] ? `from its latest scan, ${SINCE[e[0]]}.` : 'from its latest scan.'; };
   const fromEach = () => { const e = lastEnds(); return !H() && !anyHeld() && e.length === 1 && e[0] === 'done' ? 'each from its latest finished scan' : 'each from its latest scan'; };
   const checking = () => !W() && Boolean(words(ctx));   // r7 MUST-1: the slot not read yet (no Stop known): no stopped / ended sentence   // r6: the shown run's end word is held (a Stop out, or the slot not read yet)

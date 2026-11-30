@@ -43,6 +43,10 @@
 .at-big.sm { font-size: 54px; }
 .at-big.ended { color: var(--ink); }
 .at-big[hidden] { display: none; }
+/* demo walk item 9: a dash with its reason under it (the empty states' style: a muted dash, a small steel line) */
+.at-big.nc { display: grid; gap: 6px; white-space: normal; }
+.at-big.nc .at-dash { color: var(--steel); line-height: .8; }
+.at-big.nc .at-why { font-family: var(--d3-text, inherit); font-size: 14.5px; line-height: 1.35; letter-spacing: 0; color: var(--steel); }
 .at-sub { margin: 10px 0 0; color: var(--steel); font-size: 14.5px; }
 .at-count { margin: 12px 0 0; }
 .at-count[hidden] { display: none; }

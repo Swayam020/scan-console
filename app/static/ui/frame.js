@@ -290,6 +290,7 @@ const stopConfirmed = () => !stopFailed() && stoppedHere() === true;
 const heldNow = () => stopping() || stopFailed() || !slotRead({ lan: LAN });
 function updateStatus() {
   const s = feed.state, done = !s.phase.live && s.run.state !== 'idle';
+  $('#status-pct').title = ''; $('#status-pct').removeAttribute('aria-label');   // review 3ed5f4d6 10-S1: no live step tooltip under an early return
   $('#status').classList.toggle('done', done);
   $('#status').classList.toggle('live', s.phase.live);     // P2b: room for "step k of n · this step about N % (estimate)" on one line
   if (!boot.snapshot) { $('#status-text').innerHTML = `${statusDot(boot.problem ? 'unreadable' : 'idle')}${boot.problem ? 'Could not load' : noRun() ? 'No scan yet' : 'No finished scan to show'}`; $('#status-pct').textContent = ''; $('#status-bar').style.width = '0%'; return; }
@@ -324,6 +325,11 @@ function updateStatus() {
   // live (P2b): "step 3 of 9 · this step about 40 % (estimate)": the running step's own estimate, never a whole-run figure (N4)
   $('#status-pct').textContent = !done ? (ph.total ? [`step ${ph.step} of ${ph.total}`, s.step || ''].filter(Boolean).join(' · ') : s.phase.live ? (s.step || '') : `${Math.round(s.progress * 100)}%`)
     : report.html === null ? '' : !report.html ? 'No report yet' : ['done', 'imported'].includes(rs) ? 'Report ready' : 'Partial report';   // the word follows the report file (HEAD probe), never the run state
+  // demo walk 30 Nov item 10 (pen): the live band's line ("step 3 of 12 · this step about 40% (estimate)", ~44 characters) never fit
+  // its ~35-character box and was cut mid-word; "step k of n" shows whole, the step's estimate is in the line's tooltip (and Live's card)
+  const pe = $('#status-pct'); pe.title = !done && ph.total ? pe.textContent : '';
+  if (pe.title) pe.setAttribute('aria-label', pe.title);   // 10-N1: the hidden estimate stays read out
+  if (!done && ph.total) pe.innerHTML = `<span class="st-n">step ${esc(String(ph.step))} of ${esc(String(ph.total))}</span>${s.step ? `<span class="st-x"> · ${esc(s.step)}</span>` : ''}`;
   $('#status-bar').style.width = `${model.barShare(s) * 100}%`;   // a stopped run fills only to the share checked
   const tot = $('#totals'); if (tot) tot.innerHTML = totalsHTML(s);
 }
