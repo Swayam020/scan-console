@@ -1482,7 +1482,8 @@ export function nestPlan(nets0, room) {
     return placed.sort((p, q) => p.i - q.i);
   };
   // 'front' (RING-B-30N, Swayam 14:0x "circular packing ... it should not feel empty"): front-chain packing, after d3-hierarchy's
-  // packSiblings (Wang et al. 2006, "Visualization of large hierarchical data by circle packing"), reimplemented; d3-hierarchy is
+  // packSiblings (https://github.com/d3/d3-hierarchy, src/pack/siblings.js; Wang et al. 2006, "Visualization of large hierarchical
+  // data by circle packing"), reimplemented; d3-hierarchy is
   // Copyright 2010-2021 Mike Bostock, ISC licence: "Permission to use, copy, modify, and/or distribute this software for any purpose
   // with or without fee is hereby granted, provided that the above copyright notice and this permission notice appear in all copies.
   // THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED
