@@ -16,6 +16,7 @@ from scanengine import earlier_roles, likely_roles, roles
 
 SITE_RUNS = "runs/lab"
 NOW = "20261201_090000"
+NO_MAKER_MAC = "00:00:5e:00:00:27"    # universally administered, a prefix no test maker or likely rule names
 PC_MAC = "00:1b:21:00:00:25"          # a universally administered MAC (Intel's prefix)
 
 
@@ -212,8 +213,13 @@ def test_analyse_labels_from_the_earlier_scan_and_every_other_file_is_byte_ident
             (earlier / "run.json").write_text(json.dumps({"id": earlier.name, "range": "198.51.100.0/24"}))
         analyse(run_dir, CONFIG, make_scope(["192.0.2.0/24"]), OUI, "192.0.2.0/24", "standard")
         outs[case] = {n: (run_dir / n).read_text() for n in ("inventory.json", "findings.json", "rule-stats.json", "diff.json", "run.json")}
-    for n in ("findings.json", "rule-stats.json", "diff.json", "run.json"):
+    for n in ("findings.json", "diff.json", "run.json"):
         assert outs["with"][n] == outs["without"][n], n
+    # rule-stats.json stamps the wall-clock second it was written: equal apart from that one stamp (the two analyses can straddle a second)
+    rs = {c: json.loads(outs[c]["rule-stats.json"]) for c in outs}
+    for c in rs:
+        rs[c].pop("generated")                           # rulestats.py: "generated": now_iso()
+    assert rs["with"] == rs["without"]
     (w,), (wo,) = json.loads(outs["with"]["inventory.json"]), json.loads(outs["without"]["inventory.json"])
     assert wo["role"] == w["role"] == "unknown" and wo["role_likely"]["rule"] != "earlier:windows"
     assert w["role_likely"]["rule"] == "earlier:windows" and w["role_likely"]["source"] == "scan 20261130_152600"
@@ -280,17 +286,21 @@ def test_review_m2_analyse_survives_any_error_in_the_lookback(tmp_path, monkeypa
         return real(run)
     monkeypatch.setattr(earlier_roles, "_earlier_map", boom)
     run_dir = plant(tmp_path, {n: "done" for n in NO_SMB}, hosts={"192.0.2.25": (PC_MAC, [], None, None),
-                                                                  "192.0.2.26": ("00:1b:21:00:00:26", [], None, None)}, order=NO_SMB)
-    for rid, devs in (("20261130_152600", [_d("192.0.2.26", macs=("00:1b:21:00:00:26",), role="linux")]),
+                                                                  "192.0.2.26": ("00:1b:21:00:00:26", [], None, None),
+                                                                  "192.0.2.27": (NO_MAKER_MAC, [], None, None)}, order=NO_SMB)
+    for rid, devs in (("20261130_152600", [_d("192.0.2.26", macs=("00:1b:21:00:00:26",), role="linux"),
+                                           _d("192.0.2.27", macs=(NO_MAKER_MAC,), role="printer")]),
                       ("20261130_100000", [_d("192.0.2.25", role="windows")])):
         (run_dir.parent / rid).mkdir()
         (run_dir.parent / rid / "inventory.json").write_text(json.dumps(devs))
         (run_dir.parent / rid / "run.json").write_text("{}")
     analyse(run_dir, CONFIG, make_scope(["192.0.2.0/24"]), OUI, "192.0.2.0/24", "standard")
-    devs = json.loads((run_dir / "inventory.json").read_text())
-    assert len(devs) == 2
-    for dev in devs:                                   # every device keeps this run's own guess: no half-done earlier label
-        assert dev["role"] == "unknown" and dev["role_likely"] and not dev["role_likely"]["rule"].startswith("earlier:")
+    devs = {d["id"]: d for d in json.loads((run_dir / "inventory.json").read_text())}
+    assert set(devs) == {"192.0.2.25", "192.0.2.26", "192.0.2.27"}
+    for ip in ("192.0.2.25", "192.0.2.26"):            # each keeps this run's own guess: no half-done earlier label
+        assert devs[ip]["role"] == "unknown" and devs[ip]["role_likely"] and not devs[ip]["role_likely"]["rule"].startswith("earlier:")
+    # review c9aba613 S-A: a device with no guess of its own, labelled before the lookback raised, is left with no label at all
+    assert devs["192.0.2.27"]["role"] == "unknown" and "role_likely" not in devs["192.0.2.27"]
 
 
 def test_review_m1_an_inventory_linked_to_another_sites_run_is_never_read(tmp_path):
