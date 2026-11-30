@@ -125,6 +125,8 @@ def test_the_annex_keeps_every_raw_line(tmp_path):
     for tag in ("-af", "-sig", "-gap", "-rule", "-hv-discover", "-web"):
         assert f"{SENT}{tag}" in annex, tag
     assert "192.0.2.4/www.example.com" in annex
+    # the auto-fragile row's own words, on their own line (not only inside the ports stage's reason, which also holds them)
+    assert "Treated as fragile automatically, the check's own words: 192.0.2.3 (classification failed: AutoFragileError" in annex
 
 
 def test_no_tool_path_on_the_main_report(tmp_path):
