@@ -247,6 +247,7 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 @media (max-width: 1280px) {
   .totals { grid-template-columns: repeat(3, 1fr); }
   .tot:nth-child(3) { grid-column: 1 / -1; order: 9; border-left: 0; border-top: 1px solid var(--line); }
+  .totals.es-totals { grid-template-columns: repeat(3, minmax(0, 1fr)); }   /* NEXT 264: the empty strip as Live's: 3 tiles, the level tile below */
   .dash { grid-template-columns: 1fr; }
   .rail { grid-template-columns: 1fr 1fr; }
   .steps { grid-template-columns: 1fr 1fr; }
@@ -412,7 +413,8 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .es-one p { color: var(--steel); max-width: 56ch; margin: 0; }
 @media (max-width: 1180px) { .es-dash { grid-template-columns: 1fr; } }
 @media (max-width: 860px) {
-  .es-totals { grid-template-columns: 1fr 1fr; }
+  .totals.es-totals { grid-template-columns: 1fr 1fr; }   /* NEXT 264: beats the 1280 rule above */
+  .es-totals .tot:nth-child(4) { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--line); }   /* NEXT 264: the known-exploited tile has no partner (as Live's .tot.kev) */
   .es-flow { grid-template-columns: 1fr; }
   .es-gate { order: -1; padding: var(--s4) 0; }
 }

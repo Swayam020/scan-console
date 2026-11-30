@@ -139,7 +139,7 @@ export function mount(host, feed, ctx) {
     // the fragile ones as Home's fragile line does ("N fragile devices were left alone"), never an unscoped "None found"
     const ds = [...snap.state.devices.values()], left = ds.filter((v) => v.fragile).length;
     const nc = ds.some((v) => ctx.model.deviceStatus(v, snap.state) === 'not-checked');
-    return `<span class="hm-clean">${nc || left ? 'None found on the devices checked' : 'None found'}${left ? `; ${left} fragile ${ctx.model.pl(left, 'device was', 'devices were')} left alone` : ''}</span>`;
+    return `<span class="hm-clean">${nc || left ? 'None found on the devices checked' : 'None found'}${left ? `; ${fmt(left)} fragile ${ctx.model.pl(left, 'device was', 'devices were')} left alone` : ''}</span>`;
   }
   // critical-reviewer 65ced90f SHOULD-1: a held run (a Stop out on it; its tools may still run) is no point and is not called finished
   function spark(site, runs) {
