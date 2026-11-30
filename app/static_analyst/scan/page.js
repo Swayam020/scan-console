@@ -66,6 +66,8 @@ const domStopping = () => (typeof C?.stopping === 'function' ? C.stopping() : sh
 // r3 SHOULD-1: a fresh load at idle or answered holds too, for SETTLE_MS (a reload can land in that gap), unless no scan was ever
 // run or the answer held is a proposal being read (ask / choose: its confirm is a start, which the server refuses in the gap)
 let lastAsk = false;
+// NEXT 250: the last click on a call button or the top Scan button came from a key (Enter or Space: a click with detail 0)
+let keyLed = false;
 const quietLoad = () => justLoaded() && (lastPhase === 'idle' || (lastPhase === 'answered' && !lastAsk)) && !firstRun();
 const stopHeld = () => lastStopping || stopSeen || domStopping() || quietLoad();
 // what a hold says: a stop seen (a read or the Stop's lines) is 'Stopping…'; a run that just ended or a fresh load is 'Checking…'
@@ -172,6 +174,7 @@ function afterCall(r, action = '') {
   if (page) page.refresh(); else readButton();
 }
 async function onClick(e) {
+  keyLed = e.detail === 0;
   const x = e.target.closest('[data-sc-cancel]');
   if (x) { if (!x.disabled) cancel(); return; }   // off while a call is out or after one was taken (review S-a); send() also refuses a second
   const b = e.target.closest('[data-call]');
@@ -191,7 +194,8 @@ async function cancel() {
   if (r && typeof r === 'object' && r.status >= 200 && r.status < 300) { location.hash = '#/dashboard'; return; }
   afterCall(r, 'cancel');
 }
-async function onTopClick() {
+async function onTopClick(e) {
+  keyLed = e?.detail === 0;
   const r = await send({ action: 'start' });
   if (r === null) return;
   if (location.hash !== '#/scan') location.hash = '#/scan';
@@ -556,7 +560,7 @@ function gridPanel(a) {
   return g ? `<section class="panel sc-grid"><div class="panel-h"><h2 data-sc-head tabindex="-1">What will be scanned</h2><span class="mono steel">${esc(g.cidr)}</span></div><div class="panel-b">
     <div class="sc-gridwrap"><div><div class="sc-sqs ${g.blocks ? 'blk' : ''}" role="img" aria-label="${esc(g.cidr)}">${each(g.squares, (q) => `<i data-k="${esc(q.k)}"${q.f ? ' data-f="1"' : ''}${q.g ? ' data-g="1"' : ''} title="${esc(ipText(q.lo))}${q.per > 1 ? '/24' : ''}${q.marks.length ? `: ${esc(q.marks.join(', '))}` : ''}">${q.per > 1 ? `<b>${esc(q.per)}</b>` : ''}</i>`)}</div>
     ${g.more > 0 ? `<p class="sc-sm steel">${esc(g.more)} more blocks of 256 addresses are not drawn</p>` : ''}
-    <ul class="sc-legend"><li data-k="me">this machine</li><li data-k="gw">gateway</li><li data-k="fragile">fragile, not probed</li></ul></div>${gridFacts(a, g)}</div></div></section>` : '';
+    <ul class="sc-legend"><li data-k="me">this machine</li><li data-k="gw">gateway</li>${g.squares.some((q) => q.f) ? '<li data-k="fragile">fragile, not probed</li>' : ''}</ul></div>${gridFacts(a, g)}</div></div></section>` : '';
 }
 // beside the grid: the matched network's own address count and interface, the discover estimate only when the proposal holds
 // this one network (its estimate is for every proposed network), and what a square is
@@ -691,6 +695,10 @@ export function mount(host, ctx) {
     calls = next;                       // the markup is built: its calls, its answer id and the markup change together
     shownId = st?.phase === 'answered' ? st.answer_id ?? null : null;
     const wasIn = body.contains(document.activeElement);
+    // NEXT 250: the heading's focus ring only when the focus it replaces was keyboard focus (the browser's rule for a script's move),
+    // or the click that led here came from a key (a call disables its button, so that focus is gone by now); a mouse click, a poll's
+    // redraw or a load moves the focus there for screen readers with no ring
+    const kbd = keyLed || document.activeElement?.matches?.(':focus-visible') === true;
     // NEXT 179 N3: the heading below is read when it takes the keyboard, so the polite region does not read the same screen again
     // review 771c6c08 MUST-1: a screen with a scope banner (asked again, widened) stays polite: the region is the banners' only voice
     const quiet = !html.includes('class="sc-banner"') && html.includes('data-sc-head') && (shownId !== headFor || wasIn);
@@ -705,7 +713,7 @@ export function mount(host, ctx) {
     // K4: an authorise screen takes the focus on its heading (tabindex -1), once per answer or when a redraw took it from inside
     // the page, never on "I am authorised": that button is reached by a deliberate Tab and fires only on its own Enter or click
     const head = body.querySelector('[data-sc-head]');
-    if (head && (shownId !== headFor || wasIn)) { headFor = shownId; head.focus(); }
+    if (head && (shownId !== headFor || wasIn)) { headFor = shownId; head.focus({ focusVisible: kbd }); }
     if (quiet) liveTimer = setTimeout(() => { liveTimer = 0; if (!gone) body.setAttribute('aria-live', 'polite'); }, 300);
   }
   // polls: every 1 s while starting, every 10 s while running, none when answered or idle (a failed read tries again in 10 s)

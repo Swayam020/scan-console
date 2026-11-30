@@ -517,7 +517,7 @@ def test_a_square_carries_every_mark_it_has():
         assert words in panel, words
     assert "q.k === 'me' ? ': this machine'" not in panel                       # the title is no longer one mark
     assert ('<ul class="sc-legend"><li data-k="me">this machine</li><li data-k="gw">gateway</li>'
-            '<li data-k="fragile">fragile, not probed</li></ul>') in panel
+            "${g.squares.some((q) => q.f) ? '<li data-k=\"fragile\">fragile, not probed</li>' : ''}</ul>") in panel   # NEXT 250
     css = STYLE.read_text()
     assert re.search(r'\.sc-sqs i\[data-f="1"\]:not\(\[data-k="fragile"\]\)\s*\{[^}]*repeating-linear-gradient', css)
     assert re.search(r'\.sc-sqs i\[data-g="1"\]::before\s*\{[^}]*content:\s*""[^}]*var\(--ok\)', css)

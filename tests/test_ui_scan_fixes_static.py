@@ -41,7 +41,7 @@ def test_a1_only_an_accepted_authorising_click_marks_the_launch():
     after = _body(page, "function afterCall(r, action = '') {")
     assert "launched = ok && AUTHORISING.includes(action);" in after
     assert "if (r !== null) afterCall(r, fields.action);" in _body(page, "async function onClick(e) {")
-    assert _body(page, "async function onTopClick() {").endswith("\n  afterCall(r);")      # the top button's start is no authorise
+    assert _body(page, "async function onTopClick(e) {").endswith("\n  afterCall(r);")      # the top button's start is no authorise
     pub = _body(page, "function publish(st) {")
     # cleared once the run is seen live, a stop or a failure takes over, or the start is over and no hold is left
     clear = ("if (launched && (lastPhase === 'running' || lastFailed || seenWhy === 'stop' || (!LIVE_PH.includes(lastPhase) && "
