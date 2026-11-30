@@ -1005,6 +1005,11 @@ async function poll() {
 // P2b item 5: the shown run's Stop on the top bar (loopback only; the analyst bundle, which LAN never mounts): P2's run-page
 // Stop with every pin, its failed-stop note from the state route, so a reload keeps it
 let stopBox = null;
+// NEXT 249 b: the room the failed stop's by-hand strip takes under the header (app.css); 0 while no such note shows (hidden: no box)
+function noteRoom(box) {
+  const h = Math.max(0, ...[...box.querySelectorAll('.ui-stop-pop.bad')].map((p) => p.offsetHeight));
+  document.documentElement.style.setProperty('--stopnote-h', `${h}px`);
+}
 async function mountStop() {
   if (LAN || !boot.site || !boot.run || !$('#scan-btn')) return;
   try {
@@ -1012,6 +1017,7 @@ async function mountStop() {
     stopBox = mod.mount($('#scan-btn'), { site: boot.site.site, runId: boot.run.id, token: TOKEN, live: () => feed.state.phase.live });
     // T06b (Q2): the bar follows the Stop's own lines (uistop.js unchanged; this only watches which line shows)
     const box = document.querySelector('.ui-stop'); if (box) new MutationObserver(() => { stopSignal(); if (stopMoved()) ledger?.stopChanged?.(); }).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
+    if (box) { noteRoom(box); const ro = new ResizeObserver(() => noteRoom(box)); box.querySelectorAll('.ui-stop-pop.bad').forEach((p) => ro.observe(p)); }
     updateStatus();
   } catch (err) { console.warn('the Stop could not be loaded', err); }
 }

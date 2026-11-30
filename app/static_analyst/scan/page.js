@@ -355,8 +355,11 @@ export function runCard(st, page = false) {
 // once per run id (a sessionStorage mark): this console's own run, its folder known, opens its live dashboard (P2b: the
 // signal flow of that run, never the classic run page); back on #/scan
 // the operator sees the line and the link, never a second jump (P5)
+// NEXT 249 c: the manager keeps phase running after a failed stop (stop_failed), so a new tab on #/scan would land on Live: while the
+// stop failed (the page's own test, screenHTML) it never jumps and never spends the mark; the page shows the stop-failed card
 function jumpOnce(st) {
   if (!(st && st.phase === 'running' && st.here === true && st.site && st.run_id)) return false;
+  if (st.stop_failed === true || domFailed()) return false;
   const mark = 'scan-run-opened:' + st.run_id;
   try {
     if (sessionStorage.getItem(mark)) return false;
@@ -427,7 +430,7 @@ function stoppingScreen(word) {
 }
 // the server's own sentence (stop_note), and where to find the run; no call button while it holds
 function stopFailedScreen(st) {
-  return `<section class="panel sc-msg sc-bad" data-testid="stop-failed"><div class="panel-b"><h2>A stopped scan may still be running</h2><p>${esc(upFirst(st.stop_note) || 'The scan did not confirm it stopped: stop it by hand')}</p><p class="steel">No new scan starts until it is gone. ${byHand(st)}</p></div></section>`;
+  return `<section class="panel sc-msg sc-bad" data-testid="stop-failed"><div class="panel-b"><h2>Stop not confirmed: the scan may still be running</h2><p>${esc(upFirst(st.stop_note) || 'The scan did not confirm it stopped: stop it by hand')}</p><p class="steel">No new scan starts until it is gone. ${byHand(st)}</p></div></section>`;
 }
 // item 6 (pen 00:2x): the new menu has no Runs entry. The by-hand step itself, in the run page's and the Stop's own words
 // (run.html, uistop.js), with a direct link to that run's page when the state names the run; else the words alone
