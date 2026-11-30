@@ -297,7 +297,7 @@ def test_json_output_shape(sites, monkeypatch, capsys):
                         "discover_estimate", "written", "unchanged", "replaced",
                         # NEXT 272: the ports bound (tests/test_next272_ports_estimate.py)
                         "ports_estimate_max_s", "ports_estimate_max", "ports_s_per_device", "ports_estimate_targets",
-                        "ports_estimate_profile", "ports_estimate_basis"}    # no token
+                        "ports_estimate_profile", "ports_estimate_basis", "ports_estimate_floor"}    # no token
     # written, and two networks: no token, and the one-network line among the notes
     assert propose_cli(monkeypatch, texts(**A), "--site", "lab", "--json", "--write") == 0
     doc = json.loads(capsys.readouterr().out)

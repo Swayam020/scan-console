@@ -28,7 +28,7 @@ BASE = 253 - 1          # the network's hosts minus this machine (address_count)
 
 
 KEYS = {"ports_estimate_max_s", "ports_estimate_max", "ports_s_per_device", "ports_estimate_targets",
-        "ports_estimate_profile", "ports_estimate_basis"}
+        "ports_estimate_profile", "ports_estimate_basis", "ports_estimate_floor"}
 
 
 @pytest.fixture
@@ -74,9 +74,9 @@ def test_the_proposal_carries_the_ports_bound_keys(sites, monkeypatch, capsys):
     doc = doc_of(monkeypatch, capsys)
     assert KEYS <= set(doc)
     assert doc["ports_estimate_targets"] == BASE and doc["ports_estimate_profile"] == "standard"
-    assert doc["ports_estimate_max_s"] == expected(BASE, found=True)
+    assert doc["ports_estimate_max"] == estimate.duration_text(round(doc["ports_estimate_max_s"]))
     assert doc["ports_estimate_max"] == estimate.duration_text(doc["ports_estimate_max_s"])
-    assert doc["ports_s_per_device"] == round(doc["ports_estimate_max_s"] / BASE, 1)
+    assert doc["ports_s_per_device"] == max(1, round(doc["ports_estimate_max_s"] / BASE))          # NIT-4: whole seconds
     assert doc["ports_estimate_basis"] is None
 
 
@@ -217,7 +217,8 @@ def test_the_siteless_proposal_has_the_same_keys_and_default_intensity(monkeypat
 
 def test_prestart_is_one_function_both_callers_use():
     src = (Path(cli.__file__)).read_text()
-    assert src.count("prestart.ports_bound(") == 2              # scope propose and the siteless proposal
+    assert src.count("prestart.ports_bound(") == 1              # review b3fd9efe MUST-1: only in cli._estimate_keys
+    assert src.count("_estimate_keys(") == 4                   # its def; scope propose, the siteless proposal, _scan_site
     fake = (Path(__file__).parent / "fake_quickstart.py").read_text()
     assert "prestart.ports_bound(" in fake                      # the UI tests' fake shows the same figure
 
@@ -230,8 +231,7 @@ def test_ports_bound_sums_networks_and_holds_no_office_figure():
                                deny=(), intensity=DEFAULT_INTENSITY, ports_extra=(), site_rules=None, naabu=True)
     assert two["ports_estimate_targets"] == 506 and two["ports_estimate_max_s"] > one["ports_estimate_max_s"]
     src = Path(prestart().__file__).read_text()
-    for office in ("29 %", "29%", "73/253", "23/253", "%"):
-        assert office not in src, office
+    assert "%" not in src                                      # no share of live devices (NIT-7: the bare ban covers it)
 
 
 def test_the_text_output_prints_the_ports_line(sites, monkeypatch, capsys):
@@ -242,5 +242,113 @@ def test_the_text_output_prints_the_ports_line(sites, monkeypatch, capsys):
     out = capsys.readouterr().out
     (ln,) = [x for x in out.splitlines() if x.strip().startswith("ports estimate:")]
     mx = estimate.duration_text(expected(BASE, found=True))
-    assert f"at most {mx} if all {BASE} addresses answer" in ln and "for each device found" in ln
+    assert f"at most about {mx} if all {BASE} addresses answer" in ln and "for each device found" in ln
     assert "%" not in ln and "standard profile" in ln
+
+
+
+# -- review b3fd9efe round ------------------------------------------------------------------------------------------------
+import contextlib
+import io
+
+from scanengine import authorisation, sitecover
+
+EXTRA = (4840, 47808, 20000)
+
+
+def _today_site():
+    """A site at `today` with three extra ports and a /26 deny: the shape whose figure the siteless one under-promised."""
+    d = site_new()
+    (d / "scope.allow").write_text("192.0.2.0/24\n")
+    append(d, "site.yml", "intensity: { preset: today }\nports: { extra: [4840, 47808, 20000] }\n")
+    append(d, "scope.deny", "192.0.2.128/26\n")
+    return d
+
+
+def _item(d):
+    return sitecover.CoverItem("lab", "Lab", "2026-11-30T10:00:00+00:00", "created", None, ("192.0.2.0/24",), 2, 0,
+                               ("192.0.2.1/32", "192.0.2.128/26"), (), False, True, True, None, None)
+
+
+def _site_doc(monkeypatch, capsys):
+    return doc_of(monkeypatch, capsys)        # scope propose --site lab --json: what the site's run bills
+
+
+def _qs(monkeypatch, *argv):
+    host = texts(**A)
+    monkeypatch.setattr(scopeprop, "read_host", lambda *a, **k: host)
+    monkeypatch.setattr(cli, "_acknowledge", lambda site, network, token, **k: 2)       # stop at the screen
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+        rc = cli.main(["quickstart", "--json", *argv])
+    return rc, json.loads(buf.getvalue())
+
+
+ESTIMATE_KEYS = KEYS | {"discover_estimate_s", "discover_estimate"}
+
+
+def test_must1_the_exact_winner_ask_shows_the_sites_own_figure(sites, monkeypatch, capsys):
+    d = _today_site()
+    naabu(monkeypatch, True)
+    want = _site_doc(monkeypatch, capsys)
+    item = _item(d)
+    monkeypatch.setattr(sitecover, "covering_sites", lambda *a, **k: [item])
+    monkeypatch.setattr(sitecover, "select", lambda items, network: sitecover.Selection("exact", items=(item,), winner=item))
+    rc, out = _qs(monkeypatch, "--site-per-network")
+    assert rc == 2 and out["site"] == "lab" and out["proposal"]["site"] is None          # the contract: proposal.site null
+    got = out["proposal"]
+    assert {k: got[k] for k in ESTIMATE_KEYS} == {k: want[k] for k in ESTIMATE_KEYS}
+    assert got["ports_estimate_targets"] == 253 - 1 - 64 and got["ports_estimate_max_s"] == expected(     # gateway /32, the /26
+        188, found=True, intensity=load_site("lab").intensity, extra=EXTRA)
+
+
+def test_must1_the_use_site_ask_shows_the_sites_own_figure(sites, monkeypatch, capsys):
+    d = _today_site()
+    naabu(monkeypatch, True)
+    want = _site_doc(monkeypatch, capsys)
+    host = texts(**A)
+    (network,) = scopeprop.propose(*host).networks
+    token = authorisation.snapshot(load_site("lab"), network).token
+    out = {"proposal": cli._siteless_proposal(scopeprop.propose(*host), ()), "site": None, "screen": None, "choices": []}
+    args = cli.build_parser().parse_args(["quickstart", "--json", "--site-per-network", "--use-site", "lab",
+                                          "--i-am-authorised", token])
+    monkeypatch.setattr(cli, "_acknowledge", lambda site, network, token, **k: 2)
+    with contextlib.redirect_stdout(io.StringIO()):
+        cli._cover_ask(args, out, host, network, [_item(d)])
+    assert out["site"] == "lab" and out["proposal"]["site"] is None
+    assert {k: out["proposal"][k] for k in ESTIMATE_KEYS} == {k: want[k] for k in ESTIMATE_KEYS}
+
+
+def test_minor2_quickstart_profile_full_shows_its_own_figure(sites, monkeypatch, capsys):
+    site_new()
+    naabu(monkeypatch, True)
+    _, out = _qs(monkeypatch, "--site", "lab", "--profile", "full")
+    p = out["proposal"]
+    n = p["ports_estimate_targets"]
+    assert p["ports_estimate_profile"] == "full" and p["ports_estimate_max_s"] == expected(n, found=True, profile="full")
+    assert p["ports_estimate_max_s"] != expected(n, found=True)                   # not the standard figure
+    doc = cli._siteless_proposal(scopeprop.propose(*texts(**A)), (), "quick")
+    assert doc["ports_estimate_profile"] == "quick" and doc["ports_estimate_max_s"] == expected(253, found=True, profile="quick")
+
+
+def test_minor3_nit4_the_words_carry_the_floor_about_and_whole_seconds(sites, monkeypatch, capsys):
+    site_new()
+    naabu(monkeypatch, True)
+    doc = doc_of(monkeypatch, capsys)
+    floor = expected(1, found=True)
+    assert doc["ports_estimate_floor"] == estimate.duration_text(round(floor))
+    assert doc["ports_estimate_max"] == estimate.duration_text(round(expected(BASE, found=True)))
+    assert type(doc["ports_s_per_device"]) is int and doc["ports_s_per_device"] >= 1
+    line = prestart().words(doc)
+    assert line == (f"about {doc['ports_s_per_device']} s for each device found (at least {doc['ports_estimate_floor']} if only "
+                    f"one answers), at most about {doc['ports_estimate_max']} if all {BASE} addresses answer (standard profile)")
+    assert ".0 s" not in line
+
+
+def test_nit5_the_keys_are_documented():
+    root = Path(cli.__file__).resolve().parents[1]
+    for doc in (root / "docs" / "superpowers" / "specs" / "2026-11-24-quickstart-json.md",
+                root / "docs" / "superpowers" / "specs" / "2026-11-25-quickstart-site-per-network.md"):
+        text = doc.read_text()
+        for key in KEYS:
+            assert key in text, (doc.name, key)

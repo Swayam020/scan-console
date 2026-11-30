@@ -1238,11 +1238,6 @@ def cmd_scope_propose(args, host_texts: tuple[str, str, str] | None = None,
     # and a whole gateway read (half a read is a retry [R2:N4])
     authorisable = (len(networks) == 1 and not site_refusal
                     and not (networks[0].gateway_ip and not networks[0].gateway_mac))
-    resolved, _ = resolve_intensity(site.intensity)
-    seconds = estimate.estimate("discover", {"targets": sum(n.address_count for n in networks)},
-                                resolved)
-    estimate_text = estimate.duration_text(seconds) if seconds is not None else "unknown"
-
     refusal, written, unchanged, replaced = None, False, False, []
     if not networks:
         refusal = ("every proposed network was removed: no network to write" if proposal.networks
@@ -1268,14 +1263,9 @@ def cmd_scope_propose(args, host_texts: tuple[str, str, str] | None = None,
                 unchanged = before == [f.read_bytes() if f.exists() else None for f in files]
                 written = not unchanged
                 replaced = old if old != [n.cidr for n in networks] else []
-    try:                                      # NEXT 272: the sweep's own count leaves every deny address out
-        deny = load_cidrs(site.dir / "scope.deny")
-    except ValueError:
-        deny = []                             # the site refused such a file before here; never a smaller count
-    bound = prestart.ports_bound([(n.cidr, n.scanner_ip, n.address_count) for n in networks], deny=deny,
-                                 intensity=site.intensity, ports_extra=site.ports_extra(),
-                                 site_rules=site.rules_file(), naabu=tools.find("naabu") is not None,
-                                 config_dir=CONFIG, profile=QUICKSTART_PROFILE)
+    # NEXT 272: read after the write, so the deny is the run's own; quickstart passes its --profile (review b3fd9efe MINOR-2)
+    keys = _estimate_keys(networks, site, getattr(args, "profile", QUICKSTART_PROFILE))
+    estimate_text = keys["discover_estimate"]
     args.replaced = replaced                  # what the write took out of scope.allow (the template's own line aside), for quickstart
     # the --json object, also kept on args for `scan quickstart --json` (which prints its own)
     args.proposal = {"site": site.name,
@@ -1284,8 +1274,7 @@ def cmd_scope_propose(args, host_texts: tuple[str, str, str] | None = None,
                      "removed": [c for c in proposed if c in args.remove],
                      "excluded": [{"interface": what, "reason": why}
                                   for what, why in proposal.excluded],
-                     "notes": notes, "discover_estimate_s": seconds,
-                     "discover_estimate": estimate_text, **bound,
+                     "notes": notes, **keys,
                      "written": written, "unchanged": unchanged, "replaced": replaced}
 
     if args.json:      # one object on stdout, for the console (UX1) [R:S12]; a refusal goes to stderr
@@ -1304,7 +1293,7 @@ def cmd_scope_propose(args, host_texts: tuple[str, str, str] | None = None,
             print(f"  note:     {note}")
         if networks:
             print(f"  discover estimate: {estimate_text}")
-            print(f"  ports estimate: {prestart.words(bound)}")
+            print(f"  ports estimate: {prestart.words(keys)}")
         if replaced:
             print(f"replaced: {', '.join(replaced)}")
         if written:
@@ -1434,6 +1423,7 @@ def _quickstart(args, out: dict | None) -> int:
     for cidr in args.remove:
         argv += ["--remove", cidr]
     propose_args = build_parser().parse_args(argv)
+    propose_args.profile = args.profile       # review b3fd9efe MINOR-2: the figure is the profile this Start runs
     rc = cmd_scope_propose(propose_args, host_texts=host, show_next=False)
     if out is not None:
         out["proposal"] = getattr(propose_args, "proposal", None)
@@ -1515,24 +1505,40 @@ def _run_and_report(args, out: dict | None, site_name: str) -> int:
     return rc
 
 
-def _siteless_proposal(proposal, remove) -> dict:
+def _estimate_keys(networks, site, profile: str = QUICKSTART_PROFILE) -> dict:
+    """The proposal's estimate keys: the discover line and NEXT 272's ports keys, from `site`'s own intensity, scope.deny,
+    extra ports and rules (None: no site, the default intensity and none of those). One helper for scope propose, the
+    siteless proposal and quickstart's existing-site asks (review b3fd9efe MUST-1), so a screen never shows a figure other
+    than the one its run bills. The discover line keeps address_count, as scope propose always gave it."""
+    intensity = site.intensity if site is not None else DEFAULT_INTENSITY
+    resolved, _ = resolve_intensity(intensity)
+    seconds = estimate.estimate("discover", {"targets": sum(n.address_count for n in networks)}, resolved)
+    deny = []
+    if site is not None:
+        try:                                  # the sweep's own count leaves every deny address out
+            deny = load_cidrs(site.dir / "scope.deny")
+        except ValueError:
+            deny = []                         # the site refused such a file before here; never a smaller count
+    bound = prestart.ports_bound([(n.cidr, n.scanner_ip, n.address_count) for n in networks], deny=deny,
+                                 intensity=intensity, ports_extra=site.ports_extra() if site is not None else (),
+                                 site_rules=site.rules_file() if site is not None else None,
+                                 naabu=tools.find("naabu") is not None, config_dir=CONFIG, profile=profile)
+    return {"discover_estimate_s": seconds,
+            "discover_estimate": estimate.duration_text(seconds) if seconds is not None else "unknown", **bound}
+
+
+def _siteless_proposal(proposal, remove, profile: str = QUICKSTART_PROFILE) -> dict:
     """`scan scope propose --json`'s object built with no site (spec §6.1): the default intensity for the
-    discover estimate, `site` null, nothing written. For `choose` and the 0-network refusal."""
+    discover estimate, `site` null, nothing written. For `choose` and the 0-network refusal; an existing site's
+    ask then swaps in that site's estimate keys (_scan_site), `site` still null."""
     networks = [n for n in proposal.networks if n.cidr not in remove]
     notes = list(proposal.notes) + ([ONE_NETWORK] if len(networks) > 1 else [])
-    resolved, _ = resolve_intensity(DEFAULT_INTENSITY)
-    seconds = estimate.estimate("discover", {"targets": sum(n.address_count for n in networks)}, resolved)
     return {"site": None,
             "networks": [{**asdict(n), "gateway_mac": n.gateway_mac and n.gateway_mac.lower()}
                          for n in networks],
             "removed": [n.cidr for n in proposal.networks if n.cidr in remove],
             "excluded": [{"interface": what, "reason": why} for what, why in proposal.excluded],
-            "notes": notes, "discover_estimate_s": seconds,
-            "discover_estimate": estimate.duration_text(seconds) if seconds is not None else "unknown",
-            **prestart.ports_bound([(n.cidr, n.scanner_ip, n.address_count) for n in networks], deny=(),
-                                   intensity=DEFAULT_INTENSITY, ports_extra=(), site_rules=None,
-                                   naabu=tools.find("naabu") is not None, config_dir=CONFIG,
-                                   profile=QUICKSTART_PROFILE),
+            "notes": notes, **_estimate_keys(networks, None, profile),
             "written": False, "unchanged": False, "replaced": []}
 
 
@@ -1555,7 +1561,7 @@ def _site_per_network(args, out: dict | None) -> int:
                             f"({', '.join(proposed) or 'no network'}); nothing written")
     networks = [n for n in proposal.networks if n.cidr not in args.remove]
     if out is not None:
-        out["proposal"] = _siteless_proposal(proposal, args.remove)
+        out["proposal"] = _siteless_proposal(proposal, args.remove, args.profile)
     if not networks:
         return _refused("scope propose: " + ("every proposed network was removed: no network to write"
                                              if proposal.networks else onboarding.NO_NETWORK))
@@ -1727,6 +1733,10 @@ def _scan_site(args, out: dict | None, host, network, name: str, *, write_scope:
     if out is not None:
         out["site"] = name
     site = load_site(name)
+    if not write_scope and out is not None and isinstance(out.get("proposal"), dict):
+        # review b3fd9efe MUST-1: an existing site (the exact winner, --use-site) is scanned as it stands: its screen shows
+        # that site's own figure (its intensity, deny, extras and rules), never the siteless one; proposal.site stays null
+        out["proposal"].update(_estimate_keys([network], site, args.profile))
     held = []
     wrote = False                  # this call's own writes changed scope bytes: it never accepts a token
     if write_scope:
@@ -1749,6 +1759,7 @@ def _scan_site(args, out: dict | None, host, network, name: str, *, write_scope:
         for cidr in args.remove:
             argv += ["--remove", cidr]
         propose_args = build_parser().parse_args(argv)
+        propose_args.profile = args.profile   # review b3fd9efe MINOR-2
         rc = cmd_scope_propose(propose_args, host_texts=host, show_next=False)
         if out is not None:
             out["proposal"] = getattr(propose_args, "proposal", None)

@@ -4,7 +4,9 @@ Before discovery, how many devices will answer is the one thing not known. This 
 network's share of live addresses says nothing about the next (UNKNOWN-ENV-30N). It gives two figures, both from
 estimate.estimate("ports"), with the inputs the ports stage itself uses:
 - the upper bound: the stage's estimate if every address the sweep would touch answered, which is true on any network;
-- the per-device figure: that bound divided by the count, so "about N s for each device found".
+- the per-device figure: that bound divided by the count, so "about N s for each device found", in whole seconds;
+- the floor: the stage's estimate at one host (review b3fd9efe MINOR-3: a sparse network costs more per device, so the
+  words say "at least F if only one answers" and the reader does not multiply the per-device figure alone).
 
 The count is the one the discover sweep touches (discover._sweep_list → scope.hosts): the network's hosts, minus this
 machine (address_count already leaves it out), minus every scope.deny address. The extra ports come from
@@ -42,7 +44,8 @@ def ports_bound(networks, *, deny, intensity: Intensity, ports_extra, site_rules
     address to touch."""
     targets = sum(sweep_count(cidr, ip, count, deny) for cidr, ip, count in networks)
     out = {"ports_estimate_targets": targets, "ports_estimate_profile": profile, "ports_estimate_basis": None,
-           "ports_estimate_max_s": None, "ports_estimate_max": "unknown", "ports_s_per_device": None}
+           "ports_estimate_max_s": None, "ports_estimate_max": "unknown", "ports_s_per_device": None,
+           "ports_estimate_floor": None}
     try:
         prof = engagement.load_profiles(Path(config_dir) / "profiles.yml")[profile]
     except (engagement.ProfileError, KeyError, OSError):
@@ -51,12 +54,17 @@ def ports_bound(networks, *, deny, intensity: Intensity, ports_extra, site_rules
     if why:
         out["ports_estimate_basis"] = "signature_ports_failed"
     resolved, _ = resolve_intensity(intensity)
-    seconds = estimate.estimate("ports", {"hosts": targets, "naabu": naabu, "ports": prof.get("top_ports", 100),
-                                          "extra": len(extra)}, resolved)
+    def at(hosts):
+        return estimate.estimate("ports", {"hosts": hosts, "naabu": naabu, "ports": prof.get("top_ports", 100),
+                                           "extra": len(extra)}, resolved)
+    seconds = at(targets)
     if seconds is None:
         return out
-    out.update(ports_estimate_max_s=seconds, ports_estimate_max=estimate.duration_text(seconds),
-               ports_s_per_device=round(seconds / targets, 1) if targets else None)
+    floor = at(1) if targets else None
+    # NIT-4: whole seconds in the words (the model bounds probes, not time to the tenth)
+    out.update(ports_estimate_max_s=seconds, ports_estimate_max=estimate.duration_text(round(seconds)),
+               ports_s_per_device=max(1, round(seconds / targets)) if targets else None,
+               ports_estimate_floor=estimate.duration_text(round(floor)) if floor is not None else None)
     return out
 
 
@@ -67,5 +75,6 @@ def words(bound: dict) -> str:
     tail = f" ({bound['ports_estimate_profile']} profile)"
     if bound["ports_s_per_device"] is None:
         return f"no address to list{tail}"
-    return (f"about {bound['ports_s_per_device']} s for each device found, at most {bound['ports_estimate_max']} "
-            f"if all {bound['ports_estimate_targets']} addresses answer{tail}")
+    floor = f" (at least {bound['ports_estimate_floor']} if only one answers)" if bound.get("ports_estimate_floor") else ""
+    return (f"about {bound['ports_s_per_device']} s for each device found{floor}, at most about "
+            f"{bound['ports_estimate_max']} if all {bound['ports_estimate_targets']} addresses answer{tail}")

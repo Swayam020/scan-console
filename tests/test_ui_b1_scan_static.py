@@ -653,14 +653,15 @@ def test_a3_a_confirmation_left_from_an_earlier_run_never_ends_a_later_runs_hold
 
 # -- NEXT 272: the ports bound beside the discover estimate (no guessed live share) ---------------------------------
 
-PORTS_WORDS = ("to list the open ports if all ", " addresses answer: about ", " s for each device found (estimate).")
+PORTS_WORDS = ("Ports step", "to list the open ports if all ", " addresses answer: about ",
+               " s for each device found (at least ", " if only one answers; estimate).")
 
 
 def test_the_grid_facts_show_the_ports_bound_from_the_engines_own_values():
     facts = _fn(PAGE.read_text(), "gridFacts")
     for words in PORTS_WORDS:
         assert words in facts, words
-    assert "at most ${esc(" in facts
+    assert "at most about ${esc(" in facts and "typeof p.ports_estimate_floor === 'string'" in facts
     for key in ("ports_estimate_max_s", "ports_estimate_max", "ports_s_per_device", "ports_estimate_targets"):
         assert key in facts, key
     assert "Number.isInteger(p.ports_estimate_targets) && p.ports_estimate_targets > 0" in facts
@@ -673,3 +674,42 @@ def test_the_ports_words_name_no_share_of_live_devices():
     start = facts.index(PORTS_WORDS[0])
     ports_part = facts[start - 200:start + 300]
     assert "%" not in ports_part.replace("${", "")
+
+
+
+GRID_HARNESS = r"""
+const [src, cases] = [process.argv[2], JSON.parse(process.argv[3])];
+const gridFacts = new Function(src + '\nreturn gridFacts;')();
+console.log(JSON.stringify(cases.map((a) => gridFacts(a, { blocks: false }))));
+"""
+
+
+def _grid_src():
+    page = PAGE.read_text()
+    esc = re.search(r"^export const esc = .*;$", MODEL.read_text(), re.MULTILINE)
+    lst = re.search(r"^const list = .*;$", page, re.MULTILINE)
+    assert esc and lst
+    return esc.group(0)[len("export "):] + "\n" + lst.group(0) + "\n" + _fn(page, "gridFacts")
+
+
+@needs_node
+def test_nit6_an_old_proposal_shows_only_the_discover_line(tmp_path):
+    """Review b3fd9efe NIT-6: a proposal from before NEXT 272 (no ports keys) shows the discover line and no ports block; one
+    with the keys shows both, the block labelled "Ports step"."""
+    if NODE is None:
+        pytest.fail(f"a node was found but does not run:\n{NODE_BROKEN}")
+    net = {"cidr": "192.0.2.0/24", "address_count": 253, "iface": "eth0"}
+    old = {"networks": [net], "discover_estimate_s": 39, "discover_estimate": "39 s"}
+    new = {**old, "ports_estimate_max_s": 300, "ports_estimate_max": "5 min", "ports_s_per_device": 1,
+           "ports_estimate_targets": 252, "ports_estimate_floor": "52 s"}
+    cases = [{"proposal": p, "screen": {"binds": {"cidr": "192.0.2.0/24"}}} for p in (old, new)]
+    harness = tmp_path / "grid.mjs"
+    harness.write_text(GRID_HARNESS)
+    path, env = NODE
+    r = subprocess.run([path, str(harness), _grid_src(), json.dumps(cases)], env=env, capture_output=True, text=True, timeout=30,
+                       check=False)
+    assert r.returncode == 0, r.stderr
+    old_html, new_html = json.loads(r.stdout.strip().splitlines()[-1])
+    assert "about 39 s" in old_html and "Ports step" not in old_html and "at most" not in old_html
+    assert "about 39 s" in new_html and "Ports step" in new_html and "at most about 5 min" in new_html
+    assert "(at least 52 s if only one answers; estimate)" in new_html
