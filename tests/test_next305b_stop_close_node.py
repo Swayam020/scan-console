@@ -24,10 +24,11 @@ EXTRA = r"""
   if (s === 'own-stopping') state = { ...state, stopping: true };            // review 8c2e6ed7 N1: the server keeps stoppable true here
   if (s === 'own-stop-failed') state = { ...state, stop_failed: true };
   if (s === 'other-run') state = { ...state, run_id: 'r2' };                 // the slot now holds another run
+  if (s === 'outside-same-run') state = { ...state, here: false };            // review 60605f57 N1: a console restart, engine still running
   if (s === 'not-live') live = false;                                         // the feed says over; the slot still answers stoppable
   if (s === 'read-fails') globalThis.__get = async () => { throw new Error('down'); };
   if (s === 'look-away') new El('input').focus();
-  if (['ended', 'not-stoppable', 'other-stop', 'own-stopping', 'own-stop-failed', 'other-run', 'not-live', 'read-fails', 'poll'].includes(s)) { const t = timers; timers = []; t.forEach((f) => f()); stop.update(); }
+  if (['ended', 'not-stoppable', 'other-stop', 'own-stopping', 'own-stop-failed', 'other-run', 'outside-same-run', 'not-live', 'read-fails', 'poll'].includes(s)) { const t = timers; timers = []; t.forEach((f) => f()); stop.update(); }
 """
 
 
@@ -39,7 +40,7 @@ def _tail():
         ("  if (s === 'ends') live = false;\n", "  if (s === 'ends') live = false;\n" + EXTRA),
         ("focus: f ? [...f.attrs.keys()].find((k) => k.startsWith('data-stop-')) || f.tag : null });",
          "focus: f ? [...f.attrs.keys()].find((k) => k.startsWith('data-stop-')) || f.attrs.get('id') || f.tag : null,\n"
-         "             line: q('[data-stop-line]') ? [...box.querySelectorAll('[data-stop-line]')].filter((e) => !e.hidden).map((e) => e.dataset.stopLine).join(',') || null : null });"),
+         "             other: !q('[data-stop-other]').hidden, line: q('[data-stop-line]') ? [...box.querySelectorAll('[data-stop-line]')].filter((e) => !e.hidden).map((e) => e.dataset.stopLine).join(',') || null : null });"),
     ]:
         assert tail.count(a) == 1, a
         tail = tail.replace(a, b)
@@ -91,7 +92,8 @@ def test_the_confirm_closes_and_the_band_clears_when_the_run_ends(tmp_path):
 
 
 @needs_node
-@pytest.mark.parametrize("step, line", [("other-stop", "stopping"), ("other-run", None), ("not-live", "button")])
+@pytest.mark.parametrize("step, line", [("other-stop", "stopping"), ("other-run", None), ("outside-same-run", None),
+                                        ("not-live", "button")])
 def test_the_confirm_closes_when_the_run_itself_is_over(tmp_path, step, line):
     opened, after = run(tmp_path, ["open", step])
     assert opened["open"] and not after["open"] and not after["band"] and after["posts"] == 0
@@ -143,3 +145,11 @@ def test_the_close_rule_is_one_block_before_the_confirm_hold():
     rule = src.index("    if (confirming && !pending && runOver) {")
     assert rule < hold
     assert "const runOver = !live() || Boolean(st && (st.here !== true || st.site !== site || st.run_id !== runId));" in src
+
+
+@needs_node
+def test_after_a_console_restart_the_run_reads_started_by_another_console(tmp_path):
+    """Review 60605f57 N1: the same run, no longer this console's (here false): the confirm closes, nothing is sent, and the
+    'started by another console' way shows (this tab's stop would answer stale)."""
+    (_, after) = run(tmp_path, ["open", "outside-same-run"])
+    assert not after["open"] and not after["band"] and after["posts"] == 0 and after["other"]
