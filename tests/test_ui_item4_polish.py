@@ -37,8 +37,8 @@ def test_fix_first_fragile_note_names_fragile_devices_in_the_plan():
     fix = _code((UI / "pages" / "fix.js").read_text())
     assert "const fragileInPlan = fragileIds.filter((id) => all.has(id)).length;" in fix
     note = fix[fix.index("export function fragileNote("):fix.index("\n}\n", fix.index("export function fragileNote("))]   # NEXT 262: its own function
-    assert note.index("if (!vuln && !port)") < note.index("so no fixes are listed for")
-    assert "so no vulnerability fixes are listed for" not in note and "in the plan only through what the scan saw without probing" in note
+    assert note.index("if (!vuln && !banner && !port)") < note.index("so no fixes are listed for")
+    assert "so no vulnerability fixes are listed for" not in note and "in the plan only through findings that needed no probe of" in note
     assert "confirmed problems first" not in fix
     assert "known-exploited first, then by level, confirmed before not confirmed" in fix
 

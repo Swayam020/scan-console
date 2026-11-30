@@ -28,12 +28,12 @@ export function mount(host, feed, ctx) {
 
   function render() {
     const d = planData(feed, model, filter);
-    const { s, items, info, ranRan, fragile, fragileVuln, fragilePort, fragileKev, shownItems, cnt } = d;
+    const { s, items, info, ranRan, fragile, fragileVuln, fragileBanner, fragilePort, fragileKev, shownItems, cnt } = d;
     const sw = said(ctx);   // SAFETY T08b (r2): while a Stop is out (not confirmed, or stopping), no stopped / ended words and no run-again
     const k = { model, ui, where: where(), sw, he: heldEnd(ctx) };   // r6 (NEXT 164): he, the end word held until the first slot read
     const notes = [];
     if (!ranRan && !s.phase.live) notes.push(`${model.capFirst(whyNot(ctx, model, s))}, so only findings are ranked here. Devices that were not checked are not shown as fine.`);
-    if (fragile) notes.push(fragileNote({ fragile, vuln: fragileVuln, port: fragilePort, kev: fragileKev, lan: model.ON_LAN }));   // NEXT 262: what the plan lists
+    if (fragile) notes.push(fragileNote({ fragile, vuln: fragileVuln, banner: fragileBanner, port: fragilePort, kev: fragileKev, lan: model.ON_LAN }));   // NEXT 262: what the plan lists
     const html = `<div class="fx-grid"><div class="fx-main">${view.head(d, k)}
       ${notes.length ? `<div class="fx-notes">${notes.map((n) => `<p>${esc(n)}</p>`).join('')}</div>` : ''}
       <section class="fx-plan" aria-label="The plan"><div class="panel-h"><h2>The plan</h2><div class="seg" role="group" aria-label="Show">
@@ -64,35 +64,41 @@ export function planData(feed, model, filter) {
   const all = new Set(); items.forEach((it) => it.devs.forEach((_, id) => all.add(id)));
   const ranRan = model.matchingRan(s), fragileIds = feed.devices().filter((v) => v.fragile).map((v) => v.id), fragile = fragileIds.length;
   const fragileInPlan = fragileIds.filter((id) => all.has(id)).length;   // item 4 #6: a finding from its port listing still reaches a fragile device
-  // NEXT 262: its CVE rows reach the plan too (a version read another way), as CVE matches or a vuln-* rule on a banner-only match
-  // (review 44faa0ad MUST-1): which way each fragile device came in, and any known exploited ('yes') or possibly so ('possible')
-  const fragileSet = new Set(fragileIds), viaVuln = (it) => it.kind === 'vuln' || it.key.startsWith('f:vuln-');
-  const fragileVuln = fragileIds.filter((id) => items.some((it) => viaVuln(it) && it.devs.has(id))).length;
-  const fragilePort = fragileInPlan - fragileVuln;
-  const fragileKev = s.headline.some((r) => r.kev && fragileSet.has(r.device)) ? 'yes'
-    : items.some((it) => it.kind === 'finding' && it.kev && it.key.startsWith('f:vuln-') && [...it.devs.keys()].some((id) => fragileSet.has(id))) ? 'possible' : '';
+  // NEXT 262: which way each fragile device reached the plan. vuln: its CVE rows (headline: confirmed or likely, a version read
+  // another way); banner: only a vuln-* rule on banner-only matches (review 44faa0ad MUST-1; possible rows count for nothing, so not
+  // "its known vulnerabilities": review 1a45bdfa SHOULD-1); port: only other findings. vuln-* is the built-in rules' id prefix for
+  // rules on vulnerability matches (vuln-kev-confirmed, vuln-kev-banner; config/rules.yml); a site rule named otherwise counts as port.
+  const fragileSet = new Set(fragileIds), inAny = (id, f) => items.some((it) => f(it) && it.devs.has(id));
+  const fragileVuln = fragileIds.filter((id) => inAny(id, (it) => it.kind === 'vuln')).length;
+  const fragileBanner = fragileIds.filter((id) => !inAny(id, (it) => it.kind === 'vuln') && inAny(id, (it) => it.key.startsWith('f:vuln-'))).length;
+  const fragilePort = fragileInPlan - fragileVuln - fragileBanner;
+  const fragileKev = s.headline.some((r) => r.kev && fragileSet.has(r.device));
   const kevN = items.filter((x) => x.kev).length;
   // cumulative reach of the first fixes
   const top = items.slice(0, 6), seen = new Set(), steps = top.map((it) => { let add = 0; it.devs.forEach((_, id) => { if (!seen.has(id)) { seen.add(id); add++; } }); return { it, add, cum: seen.size }; });
   const total = all.size || 1;
   const shownItems = items.filter((x) => filter === 'all' || (filter === 'kev' && x.kev) || (filter === 'finding' && x.kind === 'finding') || (filter === 'vuln' && x.kind === 'vuln'));
   const cnt = (f) => items.filter((x) => f === 'kev' ? x.kev : x.kind === f).length;
-  return { s, items, info, all, ranRan, fragile, fragileInPlan, fragileVuln, fragilePort, fragileKev, kevN, steps, total, shownItems, cnt };
+  return { s, items, info, all, ranRan, fragile, fragileInPlan, fragileVuln, fragileBanner, fragilePort, fragileKev, kevN, steps, total, shownItems, cnt };
 }
 
 const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
 
 /** NEXT 262 (pen 30 Nov): the Fix-first note on fragile devices says what the plan lists. Fragile devices get no probe; one can still
  *  reach the plan through CVE rows matched to a version read another way (frame.js FRAGILE_CVE_WHY: those sources stay out of the
- *  LAN view), or through a finding from what the scan saw without probing it. Counts in, fixed words out. */
-export function fragileNote({ fragile, vuln = 0, port = 0, kev = '', lan = false }) {   // kev: '' | 'yes' | 'possible'
+ *  LAN view), only through a possible known-exploited match from a version banner, or only through findings that needed no probe of it
+ *  (open ports, maker, name, or the SIEM's agent list: review 1a45bdfa MUST-1). Counts in, fixed words out. */
+export function fragileNote({ fragile, vuln = 0, banner = 0, port = 0, kev = false, lan = false }) {
   const head = plural(fragile, 'fragile device was', 'fragile devices were');
-  if (!vuln && !port) return `${head} not probed, on purpose, so no fixes are listed for ${fragile === 1 ? 'it' : 'them'}.`;
+  const why = lan ? '' : ' (on another address merged into it, in an imported scan, or before it was marked fragile)';
+  if (!vuln && !banner && !port) return `${head} not probed, on purpose, so no fixes are listed for ${fragile === 1 ? 'it' : 'them'}.`;
   const subj = (n) => (n === fragile ? (n === 1 ? 'It is' : n === 2 ? 'Both are' : `All ${n} are`) : `${n} ${n === 1 ? 'is' : 'are'}`);
   const out = [`${head} not probed, on purpose.`];
-  if (vuln) out.push(`${subj(vuln)} in the plan through ${vuln === 1 ? 'its' : 'their'} known vulnerabilities${kev === 'yes' ? ', known-exploited ones included' : kev === 'possible' ? ', a possible known-exploited one included (from a version banner only)' : ''}, matched to a software version read another way${lan ? '' : ' (on another address merged into it, in an imported scan, or before it was marked fragile)'}.`);
-  if (port) out.push(`${subj(port)} in the plan only through what the scan saw without probing ${port === 1 ? 'it' : 'them'} (open ports, maker, replies).`);   // review 44faa0ad SHOULD-1
-  if (fragile - vuln - port) out.push(`No fixes are listed for the other ${fragile - vuln - port}.`);
+  if (vuln) out.push(`${subj(vuln)} in the plan through ${vuln === 1 ? 'its' : 'their'} known vulnerabilities${kev ? ', known-exploited ones included' : ''}, matched to a software version read another way${why}.`);
+  if (banner) out.push(`${subj(banner)} in the plan only through possible known-exploited matches, read from a version banner${vuln ? '' : why}.`);
+  if (port) out.push(`${subj(port)} in the plan only through findings that needed no probe of ${port === 1 ? 'it' : 'them'}.`);
+  const rest = fragile - vuln - banner - port;
+  if (rest) out.push(`No fixes are listed for the other ${rest}.`);
   return out.join(' ');
 }
 const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve'];

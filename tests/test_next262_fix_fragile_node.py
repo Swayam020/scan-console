@@ -25,25 +25,30 @@ console.log(JSON.stringify({json.dumps(cases)}.map((c) => F.fragileNote(c))));""
 @sts.needs_node
 def test_the_fragile_note_says_what_the_plan_lists():
     out = _note([
-        {"fragile": 1, "vuln": 0, "port": 0, "kev": "", "lan": False},
-        {"fragile": 1, "vuln": 1, "port": 0, "kev": "yes", "lan": False},
-        {"fragile": 1, "vuln": 0, "port": 1, "kev": "", "lan": False},
-        {"fragile": 3, "vuln": 1, "port": 1, "kev": "", "lan": False},
-        {"fragile": 2, "vuln": 2, "port": 0, "kev": "", "lan": True},
+        {"fragile": 1, "vuln": 0, "port": 0, "kev": False, "lan": False},
+        {"fragile": 1, "vuln": 1, "port": 0, "kev": True, "lan": False},
+        {"fragile": 1, "vuln": 0, "port": 1, "kev": False, "lan": False},
+        {"fragile": 3, "vuln": 1, "port": 1, "kev": False, "lan": False},
+        {"fragile": 2, "vuln": 2, "port": 0, "kev": False, "lan": True},
     ])
     assert out[0] == "1 fragile device was not probed, on purpose, so no fixes are listed for it."
     assert out[1] == ("1 fragile device was not probed, on purpose. It is in the plan through its known vulnerabilities, "
                       f"known-exploited ones included, matched to a software version read another way{WHY}.")
-    assert out[2] == "1 fragile device was not probed, on purpose. It is in the plan only through what the scan saw without probing it (open ports, maker, replies)."
+    assert out[2] == "1 fragile device was not probed, on purpose. It is in the plan only through findings that needed no probe of it."
     assert out[3] == ("3 fragile devices were not probed, on purpose. 1 is in the plan through its known vulnerabilities, matched to a "
-                      f"software version read another way{WHY}. 1 is in the plan only through what the scan saw without probing it (open ports, maker, replies). "
+                      f"software version read another way{WHY}. 1 is in the plan only through findings that needed no probe of it. "
                       "No fixes are listed for the other 1.")
     assert out[4] == ("2 fragile devices were not probed, on purpose. Both are in the plan through their known vulnerabilities, "
                       "matched to a software version read another way.")             # LAN: no sources
     assert not any("no vulnerability fixes are listed" in n for n in out)
-    possible = _note([{"fragile": 1, "vuln": 1, "port": 0, "kev": "possible", "lan": True}])[0]
-    assert possible == ("1 fragile device was not probed, on purpose. It is in the plan through its known vulnerabilities, a possible "
-                        "known-exploited one included (from a version banner only), matched to a software version read another way.")
+    banner = _note([{"fragile": 1, "banner": 1, "kev": False, "lan": False},
+                    {"fragile": 3, "vuln": 1, "banner": 1, "port": 1, "kev": True, "lan": True}])
+    assert banner[0] == ("1 fragile device was not probed, on purpose. It is in the plan only through possible known-exploited matches, "
+                         f"read from a version banner{WHY}.")                       # review 1a45bdfa SHOULD-1: not "its known vulnerabilities"
+    assert banner[1] == ("3 fragile devices were not probed, on purpose. 1 is in the plan through its known vulnerabilities, known-exploited "
+                         "ones included, matched to a software version read another way. 1 is in the plan only through possible "
+                         "known-exploited matches, read from a version banner. 1 is in the plan only through findings that needed no probe of it.")
+    assert not any("open ports show" in n or "replies" in n for n in out + banner)   # review 1a45bdfa MUST-1: true with a SIEM too
 
 
 def _plan(findings, headline, devices):
@@ -55,7 +60,7 @@ const devs = {json.dumps(devices)};
 const feed = {{ state: {{ findings: {json.dumps(findings)}, headline: {json.dumps(headline)}, devices: new Map(), phase: {{}}, run: {{}}, coverage: [], notes: [] }},
   device: (id) => devs.find((d) => d.id === id) || null, devices: () => devs }};
 const d = F.planData(feed, M, 'all');
-console.log(JSON.stringify([d.fragile, d.fragileVuln, d.fragilePort, d.fragileKev]));""")
+console.log(JSON.stringify([d.fragile, d.fragileVuln, d.fragileBanner, d.fragilePort, d.fragileKev]));""")
 
 
 def _dev(ip, fragile=False):
@@ -70,11 +75,14 @@ def test_plan_data_counts_how_each_fragile_device_reached_the_plan():
     camera = {"rule": "camera-on-lan", "severity": "medium", "title": "Camera on the LAN", "action": "Move it.", "devices": [{"id": "192.0.2.201"}]}
     row = {"device": "192.0.2.202", "port": 80, "cve": "CVE-2099-0692", "cvss": 8.8, "kev": True, "confidence": "distro", "status": "vulnerable"}
     devs = [_dev("192.0.2.200", True), _dev("192.0.2.201", True), _dev("192.0.2.202", True), _dev("192.0.2.203", True), _dev("192.0.2.10")]
-    assert _plan([banner], [], devs) == [4, 1, 0, "possible"]
-    assert _plan([camera], [], devs) == [4, 0, 1, ""]
-    assert _plan([banner, camera], [row], devs) == [4, 2, 1, "yes"]
+    assert _plan([banner], [], devs) == [4, 0, 1, 0, False]
+    assert _plan([camera], [], devs) == [4, 0, 0, 1, False]
+    assert _plan([banner, camera], [row], devs) == [4, 1, 1, 1, True]
+    # plan.js drops the banner rule when every device it names already has a CVE item: the device counts once, as vuln
+    covered = dict(banner, devices=[{"id": "192.0.2.202"}])
+    assert _plan([covered], [row], devs) == [4, 1, 0, 0, True]
     src = FIX.read_text()
-    assert ("notes.push(fragileNote({ fragile, vuln: fragileVuln, port: fragilePort, kev: fragileKev, lan: model.ON_LAN }));" in src)
+    assert ("notes.push(fragileNote({ fragile, vuln: fragileVuln, banner: fragileBanner, port: fragilePort, kev: fragileKev, lan: model.ON_LAN }));" in src)
 
 
 def test_the_fix_page_draws_no_score_as_sevmarks_square():
