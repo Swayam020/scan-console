@@ -54,6 +54,21 @@ def _no_real_vulnkb(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("SCAN_VULNKB", str(tmp_path_factory.getbasetemp() / "no-real-vulnkb.sqlite"))
 
 
+@pytest.fixture(autouse=True)
+def _signal_handlers_back():
+    """NEXT 294: TERM, INT and HUP are put back after every test. render_kit.main() run in-process (test_render_kit_root_cleanup)
+    left TERM and INT at SIG_IGN, which every later child of that xdist worker inherits, and bash cannot trap a signal ignored
+    on entry: the fake testssl's hung child in test_tls_parallel never took its TERM ("mass-mode: unknown"). The guard's
+    stop-handler test left its handler on TERM and HUP. tests/test_next294_signal_hygiene.py pins both."""
+    import signal
+    sigs = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    before = [signal.getsignal(s) for s in sigs]
+    yield
+    for sig, handler in zip(sigs, before):
+        if handler is not None:                    # None: set outside Python; left as it is
+            signal.signal(sig, handler)
+
+
 REAL_ENGINE_REFUSED = "tests never launch the real engine (P3-C2-25N)"
 _FAKES_ONLY = pytest.MonkeyPatch()
 
