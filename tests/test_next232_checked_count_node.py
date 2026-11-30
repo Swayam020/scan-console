@@ -54,11 +54,11 @@ def test_home_and_live_read_the_same_rule():
 # model there: matchingRan false and deviceChecked false for every device (deviceMark is 'none' for info only)
 _LIVE = "phase: { live: false, text: '' }"
 _REAL = (co.HEAD.replace("matchingRan: () => true", "matchingRan: () => !c.noMatch")
-         .replace("deviceChecked: (v) => !v.fragile,", "deviceChecked: (v) => !v.fragile && !c.noMatch,")
+         .replace("deviceChecked: (v) => !v.fragile, noneChecked(st) { const d = st.devices; return !st.phase?.live && d instanceof Map && d.size > 0 && ![...d.values()].some((v) => this.deviceChecked(v, st)); }, noneCheckedWhy: () => 'the version check did not finish',", "deviceChecked: (v) => !v.fragile && !c.noMatch, noneChecked(st) { const d = st.devices; return !st.phase?.live && d instanceof Map && d.size > 0 && ![...d.values()].some((v) => this.deviceChecked(v, st)); }, noneCheckedWhy: () => 'the version check did not finish',")
          .replace("findings: [], notes: [], devices: new Map((c.frag", "findings: c.findings || [], notes: [], devices: new Map((c.frag")
          .replace(_LIVE, "phase: { live: Boolean(c.live), text: '' }")
          .replace("(?:Nothing to fix|No device was checked)", "(?:Nothing to fix|No device)"))
-for _old in ("(?:Nothing to fix|No device was checked)", "matchingRan: () => true", "deviceChecked: (v) => !v.fragile,", "findings: [], notes: [], devices: new Map((c.frag", _LIVE):
+for _old in ("(?:Nothing to fix|No device was checked)", "matchingRan: () => true", "deviceChecked: (v) => !v.fragile, noneChecked(st) { const d = st.devices; return !st.phase?.live && d instanceof Map && d.size > 0 && ![...d.values()].some((v) => this.deviceChecked(v, st)); }, noneCheckedWhy: () => 'the version check did not finish',", "findings: [], notes: [], devices: new Map((c.frag", _LIVE):
     assert co.HEAD.count(_old) == 1, _old
 INFO = [{"severity": "info", "title": "zz-info"}]
 

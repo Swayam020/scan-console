@@ -247,7 +247,7 @@ def test_3b_home_names_the_devices_with_no_version_read(tmp_path, monkeypatch, f
     head = co.HEAD.replace(
         "{ id: `d${i}`, fragile: f, vulns: [], ports: [{ port: 22, product: 'OpenSSH' }] }",
         "{ id: `d${i}`, fragile: f, vulns: [], ports: [{ port: 22, product: 'OpenSSH' }], nover: (c.nover || [])[i] }",
-    ).replace("deviceChecked: (v) => !v.fragile,", "deviceChecked: (v) => !v.fragile && !v.nover,")
+    ).replace("deviceChecked: (v) => !v.fragile, noneChecked(st) { const d = st.devices; return !st.phase?.live && d instanceof Map && d.size > 0 && ![...d.values()].some((v) => this.deviceChecked(v, st)); }, noneCheckedWhy: () => 'the version check did not finish',", "deviceChecked: (v) => !v.fragile && !v.nover, noneChecked(st) { const d = st.devices; return !st.phase?.live && d instanceof Map && d.size > 0 && ![...d.values()].some((v) => this.deviceChecked(v, st)); }, noneCheckedWhy: () => 'the version check did not finish',")
     assert head.count("c.nover") == 1 and head.count("!v.nover") == 1
     monkeypatch.setattr(co, "HEAD", head)
     out = co._h1(tmp_path, frag=frag, nover=nover)
@@ -289,6 +289,6 @@ def test_nit1_the_bar_beside_no_device_checked_is_never_green(tmp_path, monkeypa
 def test_nit1_one_rule_for_the_cell_and_the_bar():
     home = (UI / "pages" / "home.js").read_text()
     assert "const NONE_CHECKED = 'No known vulnerability or finding; no device was fully checked';" in home
-    assert "const noneChecked = (snap) => { const d = snap.state.devices; return d instanceof Map && d.size > 0 && ![...d.values()].some((v) => ctx.model.deviceChecked(v, snap.state)); };" in home
+    assert "const noneChecked = (snap) => ctx.model.noneChecked(snap.state);" in home   # pen 30 Nov: the one rule moved to model.js (ui-2's 0-row walk)
     assert "if (noneChecked(snap)) return '<span class=\"muted\">None found; no device was fully checked</span>';" in home
     assert ": markLevel(snap) === null ? (noneChecked(snap) ? `<span class=\"hm-bar nc\" title=\"${esc(NONE_CHECKED)}\"></span>` : '<span class=\"hm-bar clean\" title=\"None found\"><i></i></span>')" in home
