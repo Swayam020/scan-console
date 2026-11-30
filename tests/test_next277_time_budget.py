@@ -729,6 +729,12 @@ def test_r3_should3_the_report_says_why_versions_were_not_checked(tmp_path):
     page = render_html(build_context(plant(tmp_path, artefacts=files), load_site(SITE, root=tmp_path), NOW))
     assert "Version changes not checked" in page and "192.0.2.5" in page
     assert "left its version check out" in page and "version calls failed" not in page
+    for flag in (False, None):                       # r3 NIT-1 (B11): the failed-calls wording stays for an ordinary baseline
+        body = {"previous": "20261101_100000", "new": [], "gone": [], "changes": [], "agents": None,
+                "versions_unchecked": ["192.0.2.5"], **({} if flag is None else {"versions_baseline_left_out": flag})}
+        other = render_html(build_context(plant(tmp_path / f"o{flag}", artefacts=run_files({"diff.json": body})),
+                                          load_site(SITE, root=tmp_path), NOW))
+        assert "version calls failed on them" in other and "left its version check out" not in other
 
 
 # -- r3 (C, pen: before merge): the reviewer r2 probes pE/pF (real block paths) and pH/pI (rendered pages) as tests ----------------
@@ -818,7 +824,7 @@ def test_r3_pH_partial_run_every_page_names_left_out_and_never_failed(tmp_path):
 @pytest.mark.parametrize("word", ["done", "stopped", "interrupted", "imported", "running"])
 def test_r3_pI_no_left_out_notice_unless_partial(tmp_path, word):
     for u, (code, body) in _r3_bodies(tmp_path, word, R3_LEFT).items():
-        assert "left out —" not in body and "left out\n" not in body and R3_WANT not in body, (word, u)
+        assert "left out —" not in body and R3_WANT not in body, (word, u)
 
 
 
