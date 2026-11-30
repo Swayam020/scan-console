@@ -1,5 +1,5 @@
 """NEXT 300 (GO-RECS-30N; spec briefs/next300/SPEC.md, pen OK 30 Nov with `fragile_ok: [network-maker]` ONLY): network gear is
-named even when fragile, and a VMware card with nothing open reads "Virtual machine (VMware)".
+named even when fragile, and a VMware card with nothing open reads "VMware virtual machine or host" (pen r3, review N3).
 
 S4 keeps every maker-only likely rule off a fragile device. rules.yml's `network-maker` signature makes every on-link network
 maker's device fragile, so the table's `network-gear` rule could never fire (Juniper x2, Palo Alto, Ruckus sat in "Not
@@ -26,7 +26,7 @@ from test_report_context import site  # noqa: F401  (pytest fixture)
 REPO = Path(__file__).resolve().parents[1]
 TABLE = REPO / "config" / "likely-roles.yml"
 GEAR = "Network equipment or IP phone (switch, router, access point or desk phone)"
-VM = "Virtual machine (VMware)"
+VM = "VMware virtual machine or host"      # pen DECIDE-NIGHT-30N item 5 (N3): ESXi's VMkernel card is VMware's too
 
 
 def dev(ports=(), vendor="", ips=("192.0.2.50",), fragile=False, role="unknown"):
@@ -78,6 +78,7 @@ def test_the_table_lifts_s4_for_network_gear_by_network_maker_only_and_has_the_v
      "fragile_ok only on a rule with no positive port condition"),
 ])
 def test_the_loader_refuses_a_bad_fragile_ok(tmp_path, extra, why):
+    shutil.copy(REPO / "config" / "rules.yml", tmp_path / "rules.yml")
     item = {"id": "x", "label": "X", "why": "w", "source": "s", "when": {"vendor_any": ["Cisco"]}, **extra}
     p = tmp_path / "likely-roles.yml"
     p.write_text(yaml.safe_dump({"likely": [item]}))
@@ -269,3 +270,28 @@ def test_b1_on_the_live_feed_the_sites_list_blocks_the_lift_and_a_list_change_re
     os.utime(frag, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
     s = g.snap(tmp_path, run_dir, memo=memo)
     assert g.labels(s).get("192.0.2.23") is None
+
+
+@pytest.mark.parametrize("ids, bad", [(["network_maker"], "network_maker"), (["network-maker", "nonesuch"], "nonesuch")])
+def test_n2_an_unknown_signature_id_in_fragile_ok_refuses_the_entry(tmp_path, ids, bad):
+    """Pen DECIDE-NIGHT-30N item 5 (review 6c31d070 N2): a misspelt id refuses the entry at load through the refused-entry path
+    (the console's findings page, never the report), never a silent no-op. The ids are the fragile signatures of the product
+    rules.yml beside the table."""
+    shutil.copy(REPO / "config" / "rules.yml", tmp_path / "rules.yml")
+    good = {"id": "ok", "label": "OK", "why": "w", "source": "s", "when": {"vendor_any": ["Juniper"]}, "fragile_ok": ["network-maker"]}
+    item = {**good, "id": "x", "fragile_ok": ids}
+    p = tmp_path / "likely-roles.yml"
+    p.write_text(yaml.safe_dump({"likely": [good, item]}))
+    rules, errors = likely_roles.load(p)
+    assert [r.id for r in rules] == ["ok"]
+    assert errors == [f"likely-roles.yml entry 2: fragile_ok names no fragile signature of rules.yml: {bad!r}"]
+
+
+def test_n2_no_readable_rules_yml_beside_the_table_refuses_every_fragile_ok(tmp_path):
+    item = {"id": "x", "label": "X", "why": "w", "source": "s", "when": {"vendor_any": ["Juniper"]}, "fragile_ok": ["network-maker"]}
+    plain = {**item, "id": "y"}
+    plain.pop("fragile_ok")
+    p = tmp_path / "likely-roles.yml"
+    p.write_text(yaml.safe_dump({"likely": [item, plain]}))
+    rules, errors = likely_roles.load(p)                    # fails closed: no lift, said so; a rule without fragile_ok loads
+    assert [r.id for r in rules] == ["y"] and errors == ["likely-roles.yml entry 1: fragile_ok names no fragile signature of rules.yml: 'network-maker'"]
