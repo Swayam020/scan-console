@@ -39,7 +39,7 @@ def test_f3_live_and_map_hold():
 
 
 def test_nit3_fix_first_items_drop_the_kev_tag_under_a_hold():
-    assert "${x.kev && !H() ? ctx.ui.kevTag(x.kevNoScore) : ''}" in HOME   # pen 30 Nov: "Known exploited, no score"; still none under a hold
+    assert "${x.kev && !H() ? ctx.ui.kevTag(x.kevWord) : ''}" in HOME   # pen 30 Nov: "Known exploited, no score" (NEXT 248: kevWord); still none under a hold
 
 
 import json  # noqa: E402

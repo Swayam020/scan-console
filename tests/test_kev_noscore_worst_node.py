@@ -57,5 +57,5 @@ def test_the_feed_line_and_the_old_patching_groups():
     line = frame[i:frame.index("buf.vulns.clear();", i)]
     # review b34060f7 NIT-1: "worst: no score", so mid-run ("findings are still being checked, …") it never reads as the findings'
     assert "${p.worst === 'unknown' ? `worst: ${sevMark('unknown', 'no score')}` : `worst ${sevMark(p.worst, LEVEL_LABEL[p.worst].toLowerCase())}`}" in line
-    assert "${p.kev ? (p.kevNoScore ? ' · known exploited, no score' : ' · known exploited') : ''}" in line
+    assert "${p.kev ? ` · known exploited${p.kevWord ? `, ${p.kevWord}` : ''}` : ''}" in line
     assert "worst: 'low', kev: false }" not in frame and "cves: new Set(), worst: 'unknown', kev: false, rows: [] }" in frame   # pen 30 Nov (b): the group keeps its rows

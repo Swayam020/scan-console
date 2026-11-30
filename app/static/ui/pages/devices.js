@@ -133,14 +133,14 @@ export const view = {
   },
 
   // the flags: known exploited (a CISA-listed match) and left alone (fragile, never probed)
-  flags(v, st, { model, ui }) {
-    return `${model.hasKev(v) ? ui.kevTag() : ''}${st === 'fragile' ? '<span class="dv-flag frag">Left alone</span>' : ''}`;
+  flags(v, st, { model, ui }, mk) {   // mk: the row's own mark, from rows() (NEXT 259)
+    return `${model.hasKev(v) ? ui.kevTag(model.kevWord(v.vulns, mk.level)) : ''}${st === 'fragile' ? '<span class="dv-flag frag">Left alone</span>' : ''}`;
   },
 
   // item 4 (phones): under 860 px the Flags column is hidden, so the known-exploited tag sits under the name; under 560 px the
   // Address column is hidden too, so a named device shows its address there (an unnamed one is already named by it)
-  small(v, { model, ui }) {
-    const ip = ui.nameOf(v) !== v.ip ? `<span class="mono steel dv-sm-ip">${ui.esc(v.ip)}</span>` : '', kev = model.hasKev(v) ? ui.kevTag() : '';
+  small(v, { model, ui }, mk) {
+    const ip = ui.nameOf(v) !== v.ip ? `<span class="mono steel dv-sm-ip">${ui.esc(v.ip)}</span>` : '', kev = model.hasKev(v) ? ui.kevTag(model.kevWord(v.vulns, mk.level)) : '';
     return ip || kev ? `<div class="dv-sm">${ip}${kev}</div>` : '';
   },
 
@@ -156,9 +156,9 @@ export const view = {
     const { esc, sevMark, svgIcon, nameOf, roleLabel } = ui;
     const nc = (mk) => (mk.sure ? '' : ' nc');
     return list.map(({ v, st, mk, cls }) => { const named = st !== 'fragile' && st !== 'done' && v.findings.some((x) => x.severity !== 'info');   // 3B note 1: a finding names it
-      return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0" role="button"><td><div class="devcell"><span class="devico">${svgIcon(cls)}</span><span class="name">${esc(nameOf(v))}</span><span class="dv-role">${esc(roleLabel(v))}</span></div>${view.small(v, { model, ui })}</td><td class="mono steel dv-addr">${esc(v.ip)}</td><td class="num hide-sm">${st !== 'fragile' && model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${
+      return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0" role="button"><td><div class="devcell"><span class="devico">${svgIcon(cls)}</span><span class="name">${esc(nameOf(v))}</span><span class="dv-role">${esc(roleLabel(v))}</span></div>${view.small(v, { model, ui }, mk)}</td><td class="mono steel dv-addr">${esc(v.ip)}</td><td class="num hide-sm">${st !== 'fragile' && model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${
       st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? `<span class="muted">${esc(model.notCheckedWord(v, feed.state, hw?.()))}</span>` : v.vulns.length ? view.minibar(v, { model }) : `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}</span>`
-    }</td><td>${(st === 'done' || named) && mk.level !== 'none' ? `<span class="${nc(mk).trim()}">${sevMark(mk.level)}</span>${model.wordSure(v, mk) ? '' : '<div class="conf">not confirmed</div>'}${named ? '<div class="conf">from a finding</div>' : ''}` : view.worstWord({ v, st, mk }, { model, ui })}</td><td class="hide-sm"><div class="dv-flags">${view.flags(v, st, { model, ui })}</div></td></tr>`; }).join('')
+    }</td><td>${(st === 'done' || named) && mk.level !== 'none' ? `<span class="${nc(mk).trim()}">${sevMark(mk.level)}</span>${model.wordSure(v, mk) ? '' : '<div class="conf">not confirmed</div>'}${named ? '<div class="conf">from a finding</div>' : ''}` : view.worstWord({ v, st, mk }, { model, ui })}</td><td class="hide-sm"><div class="dv-flags">${view.flags(v, st, { model, ui }, mk)}</div></td></tr>`; }).join('')
       || `<tr><td colspan="6" class="steel">${model.totals(feed.state).devices == null && !feed.state.phase.live ? (he?.() ? 'Not checked yet.' : 'Not checked in this scan.') : 'No device matches. Clear the filters or the search.'}</td></tr>`;
   },
 

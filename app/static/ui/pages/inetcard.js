@@ -66,7 +66,8 @@ export function mountInetCard(node, feed, ctx) {
       probs = p.n ? `${fmt(p.n)} ${M.pl(p.n, 'problem', 'problems')}${live && !M.matchingDone(s) ? ' so far' : ''}${p.unsure ? ` · ${fmt(p.unsure)} not confirmed` : ''}` : 'nothing found';
       if (p.n) level = `${sevMark(mk.level)}${M.LEVELS.includes(mk.level) && !mk.sure ? ' <span class="conf">not confirmed</span>' : ''}`;
     }
-    const kev = st !== 'fragile' && M.hasKev(v) ? kevTag(M.kevNoScore(v.vulns, mk.level)) : '';   // review fb77eb8d SHOULD-1
+    // NEXT 259 (pen 30 Nov): a fragile device's known-exploited tag shows here too, as on Devices, the map card and its page
+    const kev = M.hasKev(v) ? kevTag(M.kevWord(v.vulns, mk.level)) : '';   // review fb77eb8d SHOULD-1
     return `<li><button class="in-row" data-dev="${esc(v.id)}" type="button">
         <span class="in-who"><b>${esc(M.nameOf(v))}</b><span class="mono">${esc(v.ip)}</span></span><span class="in-lvl">${level}</span>
         <span class="in-what">${esc(M.roleLabel(v))} · ${st === 'fragile' ? '' : `${ports} · `}${probs}</span><span class="in-kev">${kev}</span></button></li>`;

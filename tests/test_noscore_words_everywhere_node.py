@@ -1,6 +1,6 @@
 """Pen 30 Nov (after eaae1c67), from review b34060f7 SHOULD-1/-2 and 6ec40c33 NIT-1:
-(1) a device whose rows carry no score was always "not confirmed" (deviceMark gives sure:false for 'unknown'), even with a CONFIRMED
-    row: the WORD now comes from the rows (model.wordSure); the hollow marks keep deviceMark.sure (NEXT 247, after the demo).
+(1) a device whose rows carry no score was always "not confirmed" (deviceMark gave sure:false for 'unknown'), even with a CONFIRMED
+    row: the WORD now comes from the rows (model.wordSure); since NEXT 247 deviceMark.sure does too, so the marks agree.
 (2) "Low" (or any level) beside "Known exploited" when every known-exploited row is unscored reads as an exploited flaw at that level:
     the tag says "Known exploited, no score" (model.kevNoScore), on the map card and its tip, Fix first (Home, the dashboard rail, the
     Fix page) and both Patching pages, as Live's feed line ("known exploited, no score").
@@ -43,8 +43,8 @@ def test_the_word_comes_from_the_rows():
         "finding": dev(findings=[{"severity": "medium"}]),
     }
     out = _m("Object.fromEntries(Object.entries(" + json.dumps(cases) + ").map(([k, v]) => [k, [m.deviceMark(v).level, m.deviceMark(v).sure, m.wordSure(v)]]))")
-    assert out == {"unscored_confirmed": ["unknown", False, True],          # the mark stays hollow (NEXT 247); the word is confirmed
-                   "unscored_likely": ["unknown", False, False], "unscored_mixed": ["unknown", False, True],
+    assert out == {"unscored_confirmed": ["unknown", True, True],           # NEXT 247: the mark agrees with the word (solid)
+                   "unscored_likely": ["unknown", False, False], "unscored_mixed": ["unknown", True, True],
                    "high_confirmed": ["high", True, True], "high_likely_unscored_confirmed": ["high", False, False],
                    "finding": ["medium", True, True]}, out
 
@@ -59,20 +59,20 @@ def test_known_exploited_no_score():
 
 
 def test_the_kev_tag_and_its_sites():
-    assert "const kevTag = (noScore = false) => " in FRAME and ">Known exploited, no score</span>" in FRAME
+    assert "const kevTag = (q = '') => " in FRAME and ">Known exploited${w ? `, ${w}` : ''}</span>" in FRAME   # NEXT 248 S1: model.kevWord's qualifier
     # the map card and its tip
-    assert "kevNoScore: M.kevNoScore(v.vulns, mk.level), wordSure: M.wordSure(v, mk)" in SCENE
+    assert "kevNoScore: M.kevNoScore(v.vulns, mk.level), kevWord: M.kevWord(v.vulns, mk.level), wordSure: M.wordSure(v, mk)" in SCENE
     assert "${r.wordSure ? '' : ', not confirmed'}" in SCENE and "${r.sure ? '' : ', not confirmed'}" not in SCENE
-    assert "Yes (CISA KEV)${r.kevNoScore ? ', no score' : ''}" in SCENE
-    assert "if (r.kev) tags.push(kevTag(r.kevNoScore));" in MAP and "${r.wordSure ? '' : ' <span class=\"conf\">not confirmed</span>'}" in MAP
+    assert "Yes (CISA KEV)${r.kevWord ? `, ${esc(r.kevWord)}` : ''}" in SCENE
+    assert "if (r.kev) tags.push(kevTag(r.kevWord));" in MAP and "${r.wordSure ? '' : ' <span class=\"conf\">not confirmed</span>'}" in MAP
     # Fix first: the plan item carries it; Home, the rail and the Fix page show it
-    assert "it.kevNoScore = model.kevNoScore(it.rows, it.level)" in PLAN
-    assert "${x.kev && !H() ? ctx.ui.kevTag(x.kevNoScore) : ''}" in HOME
-    assert "${x.kev ? ` ${kevTag(x.kevNoScore)}` : ''}" in FRAME and "${it.kev ? kevTag(it.kevNoScore) : ''}" in FIX
+    assert "it.kevNoScore = model.kevNoScore(it.rows, it.level); it.kevWord = model.kevWord(it.rows, it.level);" in PLAN
+    assert "${x.kev && !H() ? ctx.ui.kevTag(x.kevWord) : ''}" in HOME
+    assert "${x.kev ? ` ${kevTag(x.kevWord)}` : ''}" in FRAME and "${it.kev ? kevTag(it.kevWord) : ''}" in FIX
     # both Patching pages
     # pen 30 Nov (b): both call model.kevNoScore on the group's own rows; the inline kevScored copy is gone
-    assert "${g.kev ? kevTag(model.kevNoScore(g.rows, g.worst)) : ''}" in FRAME and "g.rows.push(r)" in FRAME
-    assert "${g.kev ? kevTag(ctx.model.kevNoScore(g.rows, g.worst)) : ''}" in PATCH and "x.rows.push(r)" in PATCH
+    assert "${g.kev ? kevTag(model.kevWord(g.rows, g.worst)) : ''}" in FRAME and "g.rows.push(r)" in FRAME
+    assert "${g.kev ? kevTag(ctx.model.kevWord(g.rows, g.worst)) : ''}" in PATCH and "x.rows.push(r)" in PATCH
     assert "kevScored" not in FRAME and "kevScored" not in PATCH
 
 
@@ -90,7 +90,7 @@ def test_home_counts_name_the_unscored():
 def test_the_internet_card_tags_known_exploited_no_score_too():
     """review fb77eb8d SHOULD-1: the Map page's internet card (inetcard.js) shows the device's level beside the KEV tag as well."""
     card = (UI / "pages" / "inetcard.js").read_text()
-    assert "const kev = st !== 'fragile' && M.hasKev(v) ? kevTag(M.kevNoScore(v.vulns, mk.level)) : '';" in card
+    assert "const kev = M.hasKev(v) ? kevTag(M.kevWord(v.vulns, mk.level)) : '';" in card   # NEXT 259: fragile too
     assert "kevTag() : ''" not in card
 
 

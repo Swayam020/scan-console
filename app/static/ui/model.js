@@ -17,6 +17,16 @@ export const CLASSES = ASSET_CLASSES;
 
 /** The report's CVSS bands (report_vulns.py band()); no score = 'unknown'. */
 export const levelOf = (cvss) => (typeof cvss !== 'number' || !(cvss > 0)) ? 'unknown' : cvss >= 9 ? 'critical' : cvss >= 7 ? 'high' : cvss >= 4 ? 'medium' : 'low';
+// NEXT 248 (pen 30 Nov): NVD's 0.0 is a real score (CVSS severity "None": no impact rated), not a missing one. It stays in the grey
+// 'unknown' bucket above (no level or colour of its own), but a row at 0.0 says so; a null score stays "No score" and has no number
+// (Number(null).toFixed(1) would print "0.0"). The same words as the report's (report_vulns.ZERO_LABEL).
+export const ZERO_WORD = 'CVSS 0.0: no impact rated';
+export const scored = (cvss) => typeof cvss === 'number' && Number.isFinite(cvss) && cvss >= 0;
+export const rowWord = (cvss) => (cvss === 0 ? ZERO_WORD : LEVEL_LABEL[levelOf(cvss)]);
+export const cvssNum = (cvss) => (scored(cvss) ? cvss.toFixed(1) : null);
+// …beside a row's own word: no second "CVSS 0.0" (the word says it), and none for no score (review 350fcbf8 NIT-1)
+export const cvssBeside = (cvss) => (scored(cvss) && cvss > 0 ? cvss.toFixed(1) : null);
+export const allZero = (rows) => (rows || []).length > 0 && rows.every((r) => r.cvss === 0);
 /** A CVE's title: the row's own `title`, else the CVE id alone. */
 export const cveInfo = (id) => ({ title: cveTitles.get(id) || id, vector: cveFacts.get(id)?.vector || null, fixed: cveFacts.get(id)?.fixed || null });
 // ui-plain (Swayam 29 Nov, note 2): a CVE's short plain title, built ONLY from what the run and the KB hold: the product the
@@ -173,24 +183,29 @@ export function barShare(state) {
 /** How a device is drawn: { level, sure }.
  *  level = the worse of its worst finding (info excluded) and its worst confirmed or likely CVE (v.vulns); a possible-only match
  *          gives no level and no colour (Swayam 25 Nov), it is listed in the device drawer apart;
- *  sure  = true when that level comes from a finding or a confirmed CVE. A version draws sure=false as the same hue but
- *  visibly "not confirmed" (hollow / hatched / translucent, with the word in the legend), never as a solid fill (BRIEF §3.5).
+ *  sure  = true when that level comes from a finding or a confirmed CVE ('unknown': when a row is confirmed, NEXT 247). A version
+ *  draws sure=false as the same hue but visibly "not confirmed" (hollow / hatched / translucent, with the word in the legend), never
+ *  as a solid fill (BRIEF §3.5).
  *  'none' = nothing found (never "safe"). */
 export function deviceMark(v) {
   let level = 'none', sure = 'none';
   const up = (cur, l) => (LEVEL_RANK[l] > LEVEL_RANK[cur] ? l : cur);
   for (const f of v.findings) if (f.severity !== 'info') { level = up(level, f.severity); sure = up(sure, f.severity); }
   for (const r of v.vulns) { const l = levelOf(r.cvss); if (l === 'unknown') continue; level = up(level, l); if (tierOf(r) === 'confirmed') sure = up(sure, l); }
-  if (level === 'none' && v.vulns.length) return { level: 'unknown', sure: false };   // matches with no score: shown, never as "nothing found"
+  // matches with no score: shown, never as "nothing found"; sure when one of them is confirmed (NEXT 247: the rows, not the score)
+  if (level === 'none' && v.vulns.length) return { level: 'unknown', sure: v.vulns.some((r) => tierOf(r) === 'confirmed') };
   return { level, sure: level === 'none' || sure === level };
 }
 export const deviceLevel = (v) => deviceMark(v).level;
-// pen 30 Nov (after eaae1c67): the confirmed / not-confirmed WORD from the rows themselves. deviceMark.sure stays for the marks (a
-// hollow light; NEXT 247), but it is false for every unscored-only device, so a CONFIRMED unscored row never reads "not confirmed".
-export const wordSure = (v, mk = deviceMark(v)) => (mk.level === 'unknown' ? (v.vulns || []).some((r) => levelOf(r.cvss) === 'unknown' && tierOf(r) === 'confirmed') : mk.sure);
+// pen 30 Nov (after eaae1c67): the confirmed / not-confirmed WORD from the rows themselves; since NEXT 247 deviceMark.sure is that too
+// (an unscored-only device is sure when a row is confirmed), so the word and the mark (solid or hollow) always agree.
+export const wordSure = (v, mk = deviceMark(v)) => mk.sure;
 // …and a level beside "Known exploited" whose exploited rows all lack a score: the tag says so ("Known exploited, no score"), as
 // Live's feed line; never at 'unknown' (the level word already says "No score")
 export const kevNoScore = (rows, level) => { const k = (rows || []).filter((r) => r.kev); return level !== 'unknown' && k.length > 0 && k.every((r) => levelOf(r.cvss) === 'unknown'); };
+// NEXT 248 (pen 30 Nov, S1): the tag's qualifier: '' (an exploited row gives the level), 'CVSS 0.0' (every exploited row is at 0.0,
+// so the level comes from other rows) or 'no score' (otherwise); as ", no score" the reader is told the level is not the exploited flaw's
+export const kevWord = (rows, level) => (!kevNoScore(rows, level) ? '' : allZero((rows || []).filter((r) => r.kev)) ? 'CVSS 0.0' : 'no score');
 export const hasKev = (v) => v.vulns.some((r) => r.kev);
 export const levelCounts = (rows) => { const c = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }; for (const r of rows) c[levelOf(r.cvss)]++; return c; };
 
@@ -238,11 +253,12 @@ export function feedProblem(vulns, findings, live, later) {
   const worst = fs.reduce((b, f) => up(b, levelClass(f.severity)), (vulns || []).reduce((b, r) => up(b, levelOf(r.cvss)), 'none'));
   const kevs = (vulns || []).filter((r) => r.kev), kev = kevs.length > 0;
   const kevNoScore = kev && worst !== 'unknown' && kevs.every((r) => levelOf(r.cvss) === 'unknown');
+  const kevW = !kevNoScore ? '' : allZero(kevs) ? 'CVSS 0.0' : 'no score';   // NEXT 248 S1: as model.kevWord
   // review 7c1524ed MUST-1 (NEXT 240): a device with no CVE rows names its findings only ("0 known vulnerabilities" is false when
   // matching did not run: a failed or missing vulns step, an imported run)
   const nV = (vulns || []).length, base = nV ? problemWords(nV, fs.length) : `${figure(fs.length)} ${pl(fs.length, 'finding', 'findings')}`;
   const words = `${base}${live ? (later ? ' so far; findings are still being checked' : ' so far') : ''}`;
-  return { worst, kev, kevNoScore, show: worst === 'critical' || worst === 'high' || kev, words };
+  return { worst, kev, kevNoScore, kevWord: kevW, show: worst === 'critical' || worst === 'high' || kev, words };
 }
 // NEXT 240 (pen 30 Nov): the seed's candidate devices: every device that gets a line (feedProblem's show, over its CVEs and its
 // findings), ranked by feedProblem's worst, then known exploited, then its highest CVE score; at most n, the worst last (the feed

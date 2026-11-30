@@ -2,7 +2,7 @@
    Tokens only (T06A NIT-3: no fixed navy): the paper surface maps --ink, --steel, --faint, --rule, --line, --ear. */
 .pg-fix .page { padding: 22px 40px 48px; max-width: 1480px; }
 .pg-fix .sev.unknown { color: var(--info); }
-.pg-fix .sev.unknown::before { border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
+/* NEXT 262: no ring for 'unknown' (a ring reads 'not confirmed'): app.css's solid square, as sevMark draws it everywhere */
 .pg-fix .fx-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 452px); gap: 48px; align-items: start; }
 .pg-fix .fx-main { min-width: 0; }
 

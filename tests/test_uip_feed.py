@@ -353,9 +353,12 @@ def test_25_every_shipped_fragile_signature_has_plain_words():
 # --- the fragile CVE rows (pen 28 Nov, review f6a9506a FOLLOW-UP): frame.js's fragileCves, lifted from the source, run in node ---
 
 FRAG_HARNESS = r"""
-const [, , src, lan, casesJson] = process.argv;
+const [, , src, lan, casesJson, modelUri] = process.argv;
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const sevMark = (l) => `[${l}]`, levelOf = (c) => (c >= 7 ? 'high' : 'medium'), kevTag = () => '[KEV]';
+// NEXT 259 (r3 NIT 2): the level, the row's own word and the number beside it are model.js's own; the mark shows its word
+globalThis.document = { querySelector: () => null };   // model.js reads one meta tag at load
+const { levelOf, rowWord, cvssBeside } = await import(modelUri);
+const sevMark = (l, w) => `[${l}: ${w}]`, kevTag = () => '[KEV]';
 // hunt 29 Nov: each row's line is frame.js cveLine (the plain title, note 2 item 2), taken from the file with the rows' code
 const model = { cvePlainTitle: (id) => (id === 'CVE-2000-0001' ? 'A <b>bad</b> one' : `Plain ${id}`), productName: (p) => p?.product || '' };
 const portOf = () => undefined;
@@ -370,7 +373,8 @@ console.log(JSON.stringify(out));
 """
 FRAG_ROWS = {"two": [{"cve": "CVE-2000-0001", "cvss": 9.8, "kev": True, "port": 22, "tier": "Confirmed"},
                      {"cve": "CVE-2000-0002", "cvss": 5.0, "port": 80}],
-             "none": [], "markup": [{"cve": "<i>x</i>", "cvss": 5.0, "port": 1}]}
+             "none": [], "markup": [{"cve": "<i>x</i>", "cvss": 5.0, "port": 1}],
+             "zero": [{"cve": "CVE-2099-0490", "cvss": 0.0, "kev": True, "port": 22}, {"cve": "CVE-2099-0491", "cvss": None, "port": 22}]}
 
 
 def _frag(tmp_path, lan):
@@ -383,7 +387,7 @@ def _frag(tmp_path, lan):
     harness = tmp_path / "frag.mjs"
     harness.write_text(FRAG_HARNESS)
     path, env = sts.NODE
-    r = subprocess.run([path, str(harness), src, lan, json.dumps(FRAG_ROWS)], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, str(harness), src, lan, json.dumps(FRAG_ROWS), (UI / "model.js").as_uri()], env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 
@@ -401,9 +405,12 @@ def test_fragile_device_cve_rows_are_listed_marked_on_a_fragile_device(tmp_path)
     assert "not from a probe" not in t.lower()                                  # review f83247c0 MUST 1: not always true
     assert "Confirmed On a fragile device · ExampleD 1.0 on port 22" in t       # SHOULD 2: the row's own confidence word kept
     assert "Likely On a fragile device · port 80" in t                          # NIT: no product, no bare "· on port"
-    assert "[high] CVE-2000-0001 CVSS 9.8 of 10 [KEV]" in t and "A &lt;b&gt;bad&lt;/b&gt; one" in out["two"]["html"]
-    assert "[medium] CVE-2000-0002 CVSS 5.0" in t and "Plain CVE-2000-0002" in t   # hunt 29 Nov: every row has its plain line
+    assert "[critical: Critical] CVE-2000-0001 CVSS 9.8 of 10 [KEV]" in t and "A &lt;b&gt;bad&lt;/b&gt; one" in out["two"]["html"]
+    assert "[medium: Medium] CVE-2000-0002 CVSS 5.0" in t and "Plain CVE-2000-0002" in t   # hunt 29 Nov: every row has its plain line
     assert out["none"]["html"] == ""                                                        # no rows: no heading
+    z = out["zero"]["text"]                                                                  # NEXT 259: a 0.0 row and a null row
+    assert "[unknown: CVSS 0.0: no impact rated] CVE-2099-0490 [KEV]" in z and "[unknown: No score] CVE-2099-0491 Plain" in z
+    assert "of 10" not in z                                                                  # no number beside either word
     assert "&lt;i&gt;x&lt;/i&gt;" in out["markup"]["html"] and "<i>" not in out["markup"]["html"]
     assert "&lt;b&gt;p&lt;/b&gt; on port" in out["markup"]["html"] and "<b>p" not in out["markup"]["html"]
 
@@ -412,7 +419,7 @@ def test_fragile_device_cve_rows_are_listed_marked_on_a_fragile_device(tmp_path)
 def test_fragile_device_cve_source_words_are_the_analysts_only(tmp_path):
     out = _frag(tmp_path, "lan")
     t = out["two"]["text"]
-    assert t.startswith("Known vulnerabilities on a fragile device (2) [high] CVE-2000-0001")   # the mark stays, no source line
+    assert t.startswith("Known vulnerabilities on a fragile device (2) [critical: Critical] CVE-2000-0001")   # the mark stays, no source line
     assert "fragile list" not in t and "imported scan" not in t and t.count("On a fragile device ·") == 2
 
 

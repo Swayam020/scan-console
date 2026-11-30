@@ -172,6 +172,9 @@ def _max(values):
 
 
 CVSS_UNKNOWN = "CVSS unknown"
+# NEXT 248 (pen 30 Nov): NVD's 0.0 is a real score (CVSS severity "None"), not a missing one: still the "unknown" band (no band
+# of its own), but its label says so, in the console's words (app/static/ui/model.js ZERO_WORD)
+ZERO_LABEL = "CVSS 0.0: no impact rated"
 
 
 def _known(cvss) -> bool:
@@ -179,7 +182,12 @@ def _known(cvss) -> bool:
 
 
 def cvss_label(cvss) -> str:
-    return str(cvss) if _known(cvss) else CVSS_UNKNOWN
+    return CVSS_UNKNOWN if not _known(cvss) else ZERO_LABEL if cvss == 0 else str(cvss)
+
+
+def cvss_text(cvss) -> str:
+    """A score in a sentence: "CVSS 7.5", ZERO_LABEL or "CVSS unknown"."""
+    return CVSS_UNKNOWN if not _known(cvss) else ZERO_LABEL if cvss == 0 else f"CVSS {cvss}"
 
 
 def _capped(rows: list, cap: int) -> dict:
@@ -292,7 +300,8 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
         "top_product": None if not by_product else {
             k: by_product[0][k] for k in ("product", "devices", "cves")},
         "worst_cve": None if not by_cve else {
-            k: by_cve[0][k] for k in ("cve", "cvss", "epss", "kev", "confidence")}}
+            **{k: by_cve[0][k] for k in ("cve", "cvss", "epss", "kev", "confidence")},
+            "cvss_text": cvss_text(by_cve[0]["cvss"])}}
     def place(r):
         return (str(r.get("device")), r.get("port") or 0, str(r.get("cve")))
 

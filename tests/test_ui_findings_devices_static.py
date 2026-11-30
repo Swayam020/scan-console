@@ -38,8 +38,8 @@ def test_the_csv_link_line_is_unchanged_and_the_totals_strip_is_gone():
 def test_vulns_groups_by_level_with_the_word_and_no_patch_button():
     vulns = _code(VULNS.read_text())
     rows = _between(vulns, "  rows(list, d, k) {", "  sub(list, d,")
-    assert '<tr class="vn-grp"><td colspan="5">${sevMark(lv, LV_WORD[lv])}' in rows   # each group: the level's shape and word
-    assert '<span class="sr">${esc(LV_WORD[lv])}: </span>' in rows                    # each row: the word for screen readers
+    assert '<tr class="vn-grp"><td colspan="5">${sevMark(lv, grpWord(g))}' in rows    # each group: the level's shape and word (NEXT 248: 0.0 apart)
+    assert '<span class="sr">${esc(model.rowWord(x.cvss))}: </span>' in rows          # each row: the word for screen readers
     assert "data-soon" not in rows and "Patch" not in rows                             # patching is not set up: no per-row button
     assert 'colspan="5"' in rows and 'colspan="8"' not in vulns
     poss = _between(vulns, "  possibleRows:", "  rows(list, d, k) {")
@@ -59,7 +59,7 @@ def test_devices_head_figures_come_from_totals_and_the_status_counts():
 def test_devices_flags_are_known_exploited_and_left_alone_only():
     dev = _code(DEVICES.read_text())
     flags = _between(dev, "  flags(v, st, {", "  rows(list, {")
-    assert "model.hasKev(v) ? ui.kevTag() : ''" in flags
+    assert "model.hasKev(v) ? ui.kevTag(model.kevWord(v.vulns, mk.level)) : ''" in flags   # NEXT 248 r2 NIT-3
     assert "st === 'fragile' ? '<span class=\"dv-flag frag\">Left alone</span>' : ''" in flags
     assert "<th class=\"hide-sm\">Flags</th>" in dev and 'colspan="6"' in dev
 

@@ -181,9 +181,9 @@ export function mount(host, feed, ctx) {
 
   // ---------- the device card: the one picked, else the worst problem on the map ----------
   function problems(v) {
-    const rows = [...v.findings.filter((f) => f.severity !== 'info').map((f) => ({ level: M.levelClass(f.severity), text: M.clientText(f.title), sure: true })),
+    const rows = [...v.findings.filter((f) => f.severity !== 'info').map((f) => ({ level: M.levelClass(f.severity), word: M.LEVEL_LABEL[M.levelClass(f.severity)] || 'No score', text: M.clientText(f.title), sure: true })),
       // note 2 item 2 here too (hunt 29 Nov): the short plain title, never the raw NVD text cut mid-sentence (it stays in the CVE panel)
-      ...v.vulns.map((r) => ({ level: M.levelOf(r.cvss), text: `${r.cve}: ${M.cvePlainTitle(r.cve, [M.productName(v.ports.find((p) => p.port === r.port))], r.cvss)}`, kev: r.kev, sure: M.honesty(r).confirmed }))];
+      ...v.vulns.map((r) => ({ level: M.levelOf(r.cvss), word: M.rowWord(r.cvss), text: `${r.cve}: ${M.cvePlainTitle(r.cve, [M.productName(v.ports.find((p) => p.port === r.port))], r.cvss)}`, kev: r.kev, sure: M.honesty(r).confirmed }))];
     return rows.sort((a, b) => (M.LEVEL_RANK[b.level] ?? -2) - (M.LEVEL_RANK[a.level] ?? -2));
   }
   function drawDevice() {
@@ -195,7 +195,7 @@ export function mount(host, feed, ctx) {
     const ports = M.portsChecked(s) ? `${fmt(v.open_ports)} open ${M.pl(v.open_ports, 'port', 'ports')}` : 'open ports not checked';
     const tags = [r.status === 'fragile' ? '<span class="mp-k fragile">Left alone on purpose</span>' : !r.lit ? `<span class="mp-k ${r.status}">${r.status === 'checking' ? 'Still being checked' : M.notCheckedWord(v, s, words(ctx)?.why)}</span>`
       : r.level === 'none' ? (v.possible.length ? '<span class="mp-k possible">Possible matches: check first</span>' : '<span class="mp-k none">Nothing found</span> <span class="conf">(we cannot see inside the device)</span>') : `${sevMark(r.level)}${r.wordSure ? '' : ' <span class="conf">not confirmed</span>'}`];
-    if (r.kev) tags.push(kevTag(r.kevNoScore));
+    if (r.kev) tags.push(kevTag(r.kevWord));
     if (r.inet) tags.push('<span class="mp-inet">Public address</span>');
     const reach = r.inet
       ? `<p>Found on a public address you approved${M.portsChecked(s) && v.ports?.length ? `, with ${v.ports.slice(0, 4).map((p) => `port <span class="mono">${M.portText(p.port)}</span>`).join(', ')} open` : ''}.</p>`
@@ -209,7 +209,7 @@ export function mount(host, feed, ctx) {
       const rows = problems(v), c = {}; for (const x of rows) c[x.level] = (c[x.level] || 0) + 1;
       const split = ['critical', 'high', 'medium', 'low', 'unknown'].filter((l) => c[l]).map((l) => `${fmt(c[l])} ${l === 'unknown' ? 'with no score' : l}`).join(', ');
       probs = rows.length
-        ? `<h3>Its problems: ${fmt(rows.length)}${split ? ` (${split})` : ''}</h3><ul class="mp-probs">${rows.slice(0, few()).map((x) => `<li title="${esc(x.text)}">${sevMark(x.level, '')}<span><span class="mp-sr">${esc(M.LEVEL_LABEL[x.level] || 'No score')}: </span>${esc(x.text)}${x.sure ? '' : ' <span class="conf">not confirmed</span>'}</span></li>`).join('')}</ul>${rows.length > few() ? `<p class="muted">and ${fmt(rows.length - few())} more on its device page</p>` : ''}`
+        ? `<h3>Its problems: ${fmt(rows.length)}${split ? ` (${split})` : ''}</h3><ul class="mp-probs">${rows.slice(0, few()).map((x) => `<li title="${esc(x.text)}">${sevMark(x.level, '')}<span><span class="mp-sr">${esc(x.word)}: </span>${esc(x.text)}${x.sure ? '' : ' <span class="conf">not confirmed</span>'}</span></li>`).join('')}</ul>${rows.length > few() ? `<p class="muted">and ${fmt(rows.length - few())} more on its device page</p>` : ''}`
         : `<p class="steel">${v.possible.length ? 'No confirmed or likely vulnerability' : 'Nothing found (we cannot see inside the device)'}.</p>`;
     }
     set(el.dev, `<div class="mp-who"><span class="mp-cap">${picked === id ? 'Selected device' : 'The worst problem on the map'}</span>
