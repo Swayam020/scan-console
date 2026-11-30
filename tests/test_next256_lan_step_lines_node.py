@@ -176,8 +176,10 @@ def test_item_6_lan_views_output_is_unchanged(tmp_path):
     assert hashlib.sha256(out.encode()).hexdigest() == LAN_SHA_889, out[:400]
 
 
-# computed at 889d1fe5 under this suite's conftest (no knowledge-base facts on the rows; the output carries no path)
-LAN_SHA_889 = "b719a6b3273dcb7d05790a28742cfd7521fc294ad17bad64858643c248c1a702"
+# computed at 889d1fe5 under this suite's conftest (no knowledge-base facts on the rows; the output carries no path);
+# recomputed at the 256 x 263 merge: 263 (3b336c8f) renames the LAN total `not_confirmed` to `likely` (LAN_TOTALS), the
+# only change in this output (was b719a6b3273dcb7d05790a28742cfd7521fc294ad17bad64858643c248c1a702 on 256 alone)
+LAN_SHA_889 = "d2305d80e54062c9cbaf93ac51da9148fca2d23b874d6f1ec821d8883e7a0045"
 
 
 def test_item_8_the_comment_no_longer_says_lan_says_nothing():
