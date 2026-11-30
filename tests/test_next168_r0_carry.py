@@ -56,9 +56,18 @@ def test_b1_b2_b3_the_glance_page_says_what_the_counts_cover(tmp_path, site):  #
     p2 = _sec(render_main(build_context(trc.plant(tmp_path), site, trc.NOW)), "glance")
     assert (f"{SCOPE_NOTE}. Findings at a fragile address come only from what discovery, port listing and the SIEM's agent "
             "list saw.") in p2
-    # B3: v1's point "These counts leave out what was not probed. …" is summary point 4 of this fixture, and p2 prints the
-    # first 3 by design (PLAN §R1 item 6), so p2 holds the fact through the B1 note above; flagged to the pen at R0's hand-off
-    assert "These counts leave out what was not probed." not in p2 or f"These counts leave out what was not probed. {SCOPE_NOTE}" in p2
+    # B3 (pen 30 Nov: OK as long as p2's note carries the sentence in full and visibly): v1's point "These counts leave out
+    # what was not probed. …" is summary point 4 of this fixture and p2 prints the first 3 by design (PLAN §R1 item 6); the
+    # note under the numbers, on the same kpis.scope_note gate, is a visible paragraph with the whole sentence
+    ctx = build_context(trc.plant(tmp_path / "b3"), site, trc.NOW)
+    assert ctx["summary_points"].index(f"These counts leave out what was not probed. {SCOPE_NOTE}") >= 3
+    assert "These counts leave out what was not probed." not in p2
+    main = render_main(ctx)
+    glance = re.search(r'<section[^>]*id="glance".*?(?=<section)', main, re.S).group(0)
+    note = re.search(r'<p class="quiet">([^<]*Findings at a fragile address[^<]*)</p>', glance).group(1)
+    assert re.sub(r"\s+", " ", note) == (f"{SCOPE_NOTE}. Findings at a fragile address come only from what discovery, port "
+                                         "listing and the SIEM's agent list saw.")
+    assert glance.index(note) > glance.index('<div class="nums">')
 
 
 def test_b2_no_siem_no_siem_words(tmp_path):
@@ -75,7 +84,8 @@ def test_b1_none_fragile_no_note_and_all_fragile_never_says_probed(tmp_path, sit
     assert "Findings at a fragile address" not in out and "leave out" not in out
     allf = [{**d, "fragile": True} for d in trc.DEVICES]
     out = _text(render_main(trc.build_ctx(tmp_path / "all", site, over={"inventory.json": allf})))
-    assert "3 of 3 devices are fragile: left alone, port-listed only" in out and "probed;" not in out
+    assert ("3 of 3 devices are fragile: left alone, port-listed only, never probed for versions, SMB, web, TLS or SSH. "
+            "Findings at a fragile address come only from what discovery, port listing and the SIEM's agent list saw.") in out
 
 
 def test_b4_the_cve_tiers_say_they_may_leave_out_fragile_cves(tmp_path, site):  # noqa: F811
@@ -262,3 +272,36 @@ def test_c4_the_cover_prints_every_date_in_one_style(tmp_path, site):  # noqa: F
     cover = _sec(render_main(build_context(trc.plant(tmp_path), site, trc.NOW)), "cover")
     assert re.findall(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} IST", cover)
     assert not re.search(r"\b\d{1,2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{4}\b", cover)
+
+
+# --- R0 review e066a062: MUST-1 and SHOULD-2 (M5-M8) ----------------------------------------------------------------
+def test_must1_the_fix_first_nothing_line_carries_the_fragile_aside(tmp_path, site):  # noqa: F811
+    # the plan.ran branch (a run whose matching ran and ranked nothing); the standard fixture has no vulns step, so set it
+    ctx = build_context(trc.plant(tmp_path), site, trc.NOW)
+    ctx["plan"] = {**ctx["plan"], "items": [], "count": 0, "ran": True}
+    p3 = _sec(render_main(ctx), "fix-first")
+    assert "Nothing to fix was found; 1 fragile device was left alone. That is not a promise the network is safe" in p3
+    none_fragile = [{**d, "fragile": False} for d in trc.DEVICES]
+    ctx = trc.build_ctx(tmp_path / "n", site, over={"inventory.json": none_fragile})
+    ctx["plan"] = {**ctx["plan"], "items": [], "count": 0, "ran": True}
+    assert "Nothing to fix was found. That is not a promise" in _sec(render_main(ctx), "fix-first")
+
+
+def test_m5_m6_m7_the_fragile_and_partly_lines_in_p5_and_the_annex_with_more(tmp_path, site):  # noqa: F811
+    # one whole fragile device (the camera) and one with a fragile and a normal address: the partly line says "more"
+    two = {**trc.WORKSTATION, "ips": ["192.0.2.9", "192.0.2.7"], "fragile": True}
+    ctx = _cve_ctx(tmp_path, site, over={"inventory.json": [trc.AGENTED, trc.CAMERA, two]})
+    assert (ctx["kpis"]["fragile"], ctx["kpis"]["partly_fragile"]) == (1, 1)
+    frag = "The 1 fragile device was left alone (port-listed only), so these counts may leave out its CVEs."
+    more = ("On 1 more device a fragile address was left alone (named in the summary), so these counts may leave out CVEs "
+            "at that address.")
+    p5, cve = _sec(render_main(ctx), "cves"), _sec(render_annex(ctx), "annex-cve")
+    for page in (p5, cve):
+        assert frag in page and more in page
+
+
+def test_m8_the_annex_cover_names_a_left_out_stage_and_a_done_run_does_not(tmp_path, site):  # noqa: F811
+    ctx = build_context(trc.plant(tmp_path), site, trc.NOW)
+    assert "left out" not in _sec(render_annex(ctx), "annex-cover")
+    ctx["meta"] = {**ctx["meta"], "left_out_stages": ["web (time budget)"]}
+    assert "Partial run: web (time budget) left out" in _sec(render_annex(ctx), "annex-cover")

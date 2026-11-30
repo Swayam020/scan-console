@@ -306,9 +306,14 @@ REPORT_PHRASE_EXEMPT = (
 def test_s6_no_main_report_file_says_the_scan_stopped_or_ended_before_unless_exempt():
     for rel in GUARDED:
         for no, line in enumerate((ENGINE / rel).read_text().splitlines(), 1):
-            if re.search(r"stopped before|ended before|did not finish", line, re.I):
-                name = rel.rsplit("/", 1)[-1]
-                assert any(name == r and sub in line for r, sub, _why in REPORT_PHRASE_EXEMPT), (rel, no, line.strip()[:120])
+            name = rel.rsplit("/", 1)[-1]
+            # an exemption covers its own words only (R0 review NIT-6): they are taken off the line before the search, so a
+            # second stop phrase on the same line is still caught
+            rest = line
+            for r, sub, _why in REPORT_PHRASE_EXEMPT:
+                if name == r:
+                    rest = rest.replace(sub, "")
+            assert not re.search(r"stopped before|ended before|did not finish", rest, re.I), (rel, no, line.strip()[:120])
 
 
 def test_a_stopped_runs_cover_says_only_homes_stop_note(tmp_path, site):

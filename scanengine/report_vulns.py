@@ -115,8 +115,8 @@ def tier(row: dict) -> str:
     status (unverified, banner only, client-side, disputed: `POSSIBLE_STATUSES`) as possible, a
     distro or authenticated row as present on the host. A banner row is possible whatever its
     status says (VULN-ACCURACY-29N: no device reads critical or high from banner-only evidence;
-    an older vulns.json still says 'vulnerable' there). "likely" is what is left, which no row the
-    lookup writes today reaches. Never re-decided here."""
+    an older vulns.json still says 'vulnerable' there). "likely" is what is left, which today only a
+    product-build (vmsa) row reaches. Never re-decided here."""
     status = row.get("status")
     if status == RULED_OUT:
         return "ruled_out"

@@ -114,7 +114,7 @@
 <div><div class="t">{{ it.title }}</div><div class="w">{{ it.means }}</div><div class="w"><b>What to do:</b> {{ it.text }}</div>
 <div class="tags">{{ parts.sev(it.level, it.level_word) }}{% if it.kev %}{{ parts.pill("kev") }}{% endif %}<span class="mut">{{ it.devices | length | plural("device") }}{% if it.cves %} · {{ it.cves | plural("CVE") }}{% endif %}:</span> <span class="mono mut">{{ it.devices[:6] | join(", ") }}{% if it.devices | length > 6 %} and {{ it.devices | length - 6 }} more{% endif %}</span></div></div></div>
 {% else %}
-<p class="empty">{% if plan.ran %}Nothing to fix was found. That is not a promise the network is safe: the scan cannot see inside devices.{% else %}Nothing could be ranked: {{ plan.unchecked_plain }}. That is not the same as nothing found.{% endif %}</p>
+<p class="empty">{% if plan.ran %}Nothing to fix was found{{ fragile_aside }}. That is not a promise the network is safe: the scan cannot see inside devices.{% else %}Nothing could be ranked: {{ plan.unchecked_plain }}. That is not the same as nothing found.{% endif %}</p>
 {% endfor %}</div>
 <div class="side" style="align-self:start">{# never stretched down a second page of fixes #}<h3 style="margin-top:0">Why {{ "this one" if plan.count == 1 else "these" }}</h3>
 {% if plan.reach.steps %}<div class="big">{{ plan.reach.steps[-1].cum }}</div><p class="note" style="color:var(--ink2)">{{ plan.reach.line }}.</p>{% endif %}
