@@ -168,7 +168,8 @@ let route = 'dashboard', viz = null, selected = null, ledger = null;
 const hereId = () => (route === 'planned' ? `planned/${location.hash.replace(/^#\/?/, '').split('/')[1] || ''}` : route);
 const allTabs = () => NAV.flatMap((g) => g.tabs);
 const tabLabel = (r) => (r === 'home' ? 'Overview' : (allTabs().find((t) => t.id === (r === route ? hereId() : r)) || {}).label || 'Overview');
-const tagOf = (t) => (t.planned ? plannedTag(t.phase) : `${t.team ? '<span class="nv-s team">Team</span>' : ''}<span class="nv-s live">Live</span>`);
+// NEXT 296 (NOLIVE-30N, Swayam 30 Nov): no "Live" tag on a working tab; Team (loopback only) and a planned tab's tag stay
+const tagOf = (t) => (t.planned ? plannedTag(t.phase) : (t.team ? '<span class="nv-s team">Team</span>' : ''));
 const countOf = (t) => {
   if (!t.count || !boot.snapshot || feed.state.phase.live) return null;          // T06b (NIT-1): a live run's devices are still being found: no count yet
   const tt = totals(feed.state);
