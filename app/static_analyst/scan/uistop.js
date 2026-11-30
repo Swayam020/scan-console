@@ -25,9 +25,9 @@ const LINES = `
   <span class="ui-stop-line" data-stop-line="stale" hidden>This scan is no longer running</span>
   <span class="ui-stop-line bad" data-stop-line="failed" hidden>The scan did not confirm it stopped</span>
   <button class="ui-stop-line ui-stop-other" type="button" data-stop-other aria-expanded="false" hidden>Started by another console</button>
-  <div class="ui-stop-pop" data-stop-confirm role="dialog" aria-label="Stop this scan" hidden>
+  <div class="ui-stop-pop loud" data-stop-confirm role="dialog" aria-label="Stop this scan" hidden>
     <p>Stop this scan? The steps not finished will read 'not checked'.</p>
-    <div class="row"><button class="btn small danger" type="button" data-stop-yes>Yes, stop it</button><button class="btn small" type="button" data-stop-keep>Keep scanning</button></div>
+    <div class="row"><button class="btn danger stop-yes" type="button" data-stop-yes>Yes, stop it</button><button class="btn small" type="button" data-stop-keep>Keep scanning</button></div>
   </div>
   <div class="ui-stop-pop bad" data-stop-note role="status" hidden>
     <p><b>The scan did not confirm it stopped.</b> <span data-stop-lead>Stop it by hand: </span><span data-stop-note-text></span></p>

@@ -439,8 +439,24 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .ui-stop-pop.bad { border-color: color-mix(in srgb, var(--bad) 60%, transparent); background: var(--bad-bg); }
 .ui-stop-pop code { font-family: var(--mono); font-size: var(--fs-xs); }
 .btn.danger { background: var(--bad); color: #1A0A0D; border-color: transparent; }
+/* NEXT 305 (STOP-LOUD-30N): the open confirm is loud: red, bigger, "YES, STOP IT" first and dominant (focus stays on Keep, K1) */
+.ui-stop-pop.loud { border: 2px solid var(--bad); background: var(--bad-bg); padding: var(--s4) var(--s5); font-size: var(--fs-md, 1rem); box-shadow: 0 0 0 4px color-mix(in srgb, var(--bad) 25%, transparent), var(--shadow-lg); }
+.ui-stop-pop.loud .row { align-items: center; gap: var(--s3); }
+.ui-stop-pop.loud .stop-yes { text-transform: uppercase; font-weight: 800; letter-spacing: .04em; font-size: 1rem; padding: 10px 20px; }
+/* the top bar while the confirm is open (frame.js paintUnsent, live runs only; loopback only: ui.html renders it only there).
+   `hidden` must win over every display rule on the status row's spans (review d508a441 #1: `.top .status.live .status-row > span`
+   showed it on every live run), hence !important, as `.ui-stop [hidden]` above; its live layout follows the live rules below */
+.status-row .unsent { flex: none; align-self: center; text-transform: uppercase; font-weight: 800; font-size: 10px; line-height: 16px; letter-spacing: .04em; color: #fff; background: var(--bad); border-radius: 4px; padding: 0 5px; white-space: nowrap; }
+.status-row .unsent[hidden] { display: none !important; }
+/* the band follows the confirm (DECIDE-NIGHT-30N), so it can show while the feed is not live: the one-line row keeps it beside the
+   status text, which gives way (one line, ellipsis); the row is a grid item, so min-width 0 keeps it inside the box */
+.status-row:has(> .unsent:not([hidden])) { min-width: 0; align-items: center; }
+@media (min-width: 861px) { .top .status:has(.unsent:not([hidden])) { flex-basis: 340px; max-width: 360px; } }
+.status-row:has(> .unsent:not([hidden])) > b { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.status-row:has(> .unsent:not([hidden])) > #status-pct { flex: 0 100 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }   /* the status text keeps its room first */
 .btn.danger:hover { filter: brightness(1.08); }
 @media (max-width: 860px) { .ui-stop-pop { left: var(--s3); right: var(--s3); top: auto; bottom: var(--s3); max-width: none; } }
+@media (min-width: 861px) { .ui-stop-pop.loud { max-width: 480px; } }     /* review #3: the narrow bottom sheet stays full width */
 .ui-stop-other { background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; font: inherit; font-size: var(--fs-sm); }
 .ui-stop-other:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; border-radius: 4px; }
 
@@ -741,6 +757,13 @@ body[data-surface="paper"] .page .nv-s.plan { border-color: var(--rule-strong); 
 .top .status.live { flex: 0 1 230px; min-width: 170px; max-width: 250px; gap: 4px; grid-template-columns: minmax(0, 1fr); }
 .top .status.live .status-row { flex-direction: column; gap: 1px; }
 .top .status.live .status-row > b, .top .status.live .status-row > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
+/* NEXT 305: while the band shows, the live status is two columns: the step's name over "step k of n" on the left (clipped as
+   above), the band on the right, centred on both lines: beside the status, never in place of it; wide screens give it room */
+.top .status.live .status-row:has(> .unsent:not([hidden])) { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; row-gap: 1px; }
+.top .status.live .status-row:has(> .unsent:not([hidden])) > b { grid-column: 1; grid-row: 1; }
+.top .status.live .status-row:has(> .unsent:not([hidden])) > #status-pct { grid-column: 1; grid-row: 2; }
+.top .status.live .status-row > span.unsent:not([hidden]) { grid-column: 2; grid-row: 1 / 3; align-self: center; line-height: 16px; overflow: visible; }
+@media (min-width: 861px) { .top .status.live:has(.unsent:not([hidden])) { flex-basis: 340px; max-width: 360px; } }
 /* demo walk item 10: the step's estimate never fits the live band's line: only "step k of n" shows, whole; the estimate is its tooltip */
 .top .status.live #status-pct .st-x { display: none; }
 .top .ui-stop { flex: none; }
@@ -751,6 +774,8 @@ body[data-surface="paper"] .page .nv-s.plan { border-color: var(--rule-strong); 
 @media (max-width: 1500px) { .top:not(:has(.status.failed)) .site-pick { flex-basis: 132px; max-width: 132px; } }
 @media (max-width: 1400px) { .top .brand b { display: none; } }
 @media (max-width: 1280px) { .top { gap: 10px; padding: 0 16px; } .top .status:not(.live) .status-row > span { display: none; } }
+/* NEXT 305: that rule hides the not-live row's spans, the band among them; a shown band stays shown (an open confirm always has it) */
+@media (max-width: 1280px) { .top .status:not(.live) .status-row > span.unsent:not([hidden]) { display: inline-block; } }
 /* drawer review S2: the failed band keeps its site, narrow and ellipsised, so the alarm always names its network */
 @media (max-width: 1200px) { .top:not(:has(.status.failed)) .site-pick { display: none; } .top:has(.status.failed) .site-pick { flex: 0 0 90px; max-width: 90px; } }
 @media (max-width: 860px) {
