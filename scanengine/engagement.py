@@ -486,11 +486,15 @@ def load_profiles(path) -> dict:
         text = Path(path).read_text(encoding="utf-8", newline="")   # round 3: as written, so a lone CR is seen, not made \n
     except OSError as exc:
         raise ProfileError(f"{path}: {exc}") from exc
+    except UnicodeDecodeError as exc:              # round 4 MINOR-B: a UTF-16 or broken file is one refusal line too
+        raise ProfileError(f"{path}: cannot be read as a profiles file (not UTF-8: {exc})") from exc
     _plain_profiles_file(path, text)
     try:
         doc = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise ProfileError(f"{path}: {exc}") from exc
+    except ValueError as exc:                      # round 4 MINOR-B: a value YAML parses but cannot build (2026-13-45, 5000 digits)
+        raise ProfileError(f"{path}: cannot be read as a profiles file ({exc})") from exc
     if not isinstance(doc, dict):
         raise ProfileError(f"{path}: must be a mapping of profile names to settings")
     out = {name: validate_profile(str(name), entry) for name, entry in doc.items()}
@@ -509,8 +513,9 @@ def _plain_profiles_file(path, text: str) -> None:
     makes loading it costly: a line break other than \\n or \\r\\n (MUST-1); an alias anywhere (MINOR-2/3: one linear
     pass over the parser's events, so no walk re-enters a shared node, a long chain cannot recurse, and no alias names a
     profile); nesting deeper than PROFILE_DEPTH_MAX (PyYAML's composer recurses once per level: RecursionError otherwise);
-    an invisible Unicode format character (category Cf) in any key or value (NIT-5: `common\\u200bports` reads as the key
-    and loads no key). Comments are not events, so a comment may hold any character but the four breaks."""
+    a character outside plain ASCII in any key or value (NIT-5, round 4 MINOR-A: `common\\u200bports`, a combining mark
+    or a Cyrillic letter reads as the key and loads another). Comments are not events, so a comment may hold any character
+    but the four breaks."""
     m = _OTHER_BREAK.search(text)
     if m:
         raise ProfileError(f"{path}: line {text.count(chr(10), 0, m.start()) + 1}: a line break other than \\n or \\r\\n "
@@ -529,16 +534,20 @@ def _plain_profiles_file(path, text: str) -> None:
                     raise ProfileError(f"{where}: nested deeper than {PROFILE_DEPTH_MAX} levels")
             elif isinstance(ev, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
                 depth -= 1
-            elif isinstance(ev, yaml.ScalarEvent) and any(unicodedata.category(ch) == "Cf" for ch in ev.value):
-                raise ProfileError(f"{where}: an invisible format character (Unicode Cf, such as a zero-width space) "
-                                   f"in a key or value")
+            elif isinstance(ev, yaml.ScalarEvent) and not ev.value.isascii():
+                # round 4 MINOR-A: not only Cf: a combining mark, a variation selector, a filler or a look-alike letter makes
+                # a second `common_ports` line for the reader that loads as another key. Plain ASCII only; comments stay free
+                cf = any(unicodedata.category(ch) == "Cf" for ch in ev.value)
+                raise ProfileError(f"{where}: a character outside plain ASCII in a key or value"
+                                   + (" (an invisible format character, Unicode Cf, such as a zero-width space)" if cf else ""))
     except yaml.YAMLError as exc:
-        raise ProfileError(f"{path}: {exc}") from exc
+        raise ProfileError(f"{path}: cannot be read as a profiles file ({exc})") from exc
 
 
 _COMMON_LINE = re.compile(r"\A([ \t]+)common_ports:[ \t]*(true|false)[ \t]*(#.*)?\Z")
 _COMMENT = re.compile(r"(?:\A|[ \t])#")          # YAML: a comment starts at a '#' that begins the line or follows a blank
 _YAML_LINES = re.compile("\r\n|[\r\n\x85  ]")  # PyYAML's own line breaks, so a node's mark.line is an index here
+# (round 4 NIT-3: _plain_profiles_file now refuses every break but \n and \r\n first; the others stay here as a backstop)
 _MERGE = "tag:yaml.org,2002:merge"
 
 
@@ -583,7 +592,7 @@ def _literal_common_ports(path, text: str, profiles: dict) -> None:
             isinstance(v, yaml.MappingNode) and any(k.tag == _MERGE for k, _ in v.value) for v in blocks):
         fail("a merge key at the top or in a profile")
     if len({id(k) for _, _, k, _ in found}) != len(found):
-        fail("an alias repeats it")
+        fail("an alias repeats it")                # backstop: _plain_profiles_file refuses every alias first (round 3)
     words, key_lines = {}, set()
     for node, depth, k, v in found:
         line = k.start_mark.line

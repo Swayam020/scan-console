@@ -289,3 +289,9 @@ def test_round4_depth_8_loads_and_depth_9_is_refused(tmp_path):
 def test_round4_many_sibling_profiles_and_lists_load(tmp_path):
     text = "".join(f"p{i}:\n  stages: [discover]\n  extra_ports: [8080]\n" for i in range(12))
     assert len(load(tmp_path, text)) == 12
+
+
+def test_round4_malformed_yaml_is_one_profile_error_from_the_first_pass(tmp_path):
+    """The linear pass parses first, so its YAMLError is the refusal (the reviewer's noyamlerr mutant passed every test here)."""
+    refused(tmp_path, "quick: [\n", UNREADABLE)
+    refused(tmp_path, "quick:\n  stages: [discover\n", UNREADABLE)
