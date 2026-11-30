@@ -255,7 +255,7 @@ export function mount(host, feed, ctx) {
   const offDiff = feed.on('diff', () => sc.schedule());
   // UI tonight item 5: the shared "What each mark means" key, at the foot of the legend card. Open, the card rises over the 2D twin
   // and scrolls if it must (map.css); the scene does not lay out again, so no light moves while the key is read
-  const key = mountKey($('.mp-legend'), { height: 'plane', news: true, inet: true, cls: 'mp-key' });
+  const key = mountKey($('.mp-legend'), { height: 'plane', news: true, inet: true, guess: true, cls: 'mp-key' });
   sc.render();
 
   return {

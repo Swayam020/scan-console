@@ -14,7 +14,8 @@ from test_safety_next201_history_rereads_on_stop_node import UI
 from helpers import make_scope
 from scanengine.analyse import analyse
 
-# model.js districtsOf as landed (feat/ui-tonight 3e1823e6), renamed: the byte-identical reference of REDs 28 and 26's collapse
+# model.js districtsOf as landed (feat/ui-tonight 3e1823e6), renamed: the byte-identical reference of REDs 28 and 26's collapse;
+# NEXT 299 C (pen 1 Dec): a guessed group's name is model.guessShort's plain name, "(a guess)" in its label, guess: true
 LANDED = r"""
 function landedDistrictsOf(meta, state) {
   const nets = networksOf(meta, state), known = new Set(CLASSES.map((c) => c.id));
@@ -25,8 +26,8 @@ function landedDistrictsOf(meta, state) {
       if (c.id === 'unknown') {
         const by = new Map(); for (const v of devices) { const k = v.role_likely?.label || ''; if (!by.has(k)) by.set(k, []); by.get(k).push(v); }
         for (const [k, ds] of [...by].filter(([k]) => k).sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))) {
-          const nm = `Likely ${k.replace(/\s*\(.*\)\s*$/, '')}`;
-          out.push({ id: `${n.id}|likely|${k}`, cidr: n.cidr, name: nm, label: `${nm}, ${n.label}`, cls: 'unknown', likely: k, net: n.id, devices: ds });
+          const nm = guessShort(k);
+          out.push({ id: `${n.id}|likely|${k}`, cidr: n.cidr, name: nm, label: `${nm} (a guess), ${n.label}`, cls: 'unknown', likely: k, guess: true, net: n.id, devices: ds });
         }
         if (by.has('')) out.push({ id: `${n.id}|unknown`, cidr: n.cidr, name: c.label, label: `${c.label}, ${n.label}`, cls: c.id, net: n.id, devices: by.get('') });
       } else out.push({ id: `${n.id}|${c.id}`, cidr: n.cidr, name: c.label, label: `${c.label}, ${n.label}`, cls: c.id, net: n.id, devices });
@@ -44,7 +45,7 @@ const [, , root, inPath] = process.argv;
 globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };
 const { readFileSync } = await import('node:fs');
 const M = await import(root + '/model.js');
-const { networksOf, classOf, CLASSES, MAX_DISTRICTS } = M;
+const { networksOf, classOf, CLASSES, MAX_DISTRICTS, guessShort } = M;
 @@LANDED@@
 const cases = JSON.parse(readFileSync(inPath, 'utf8'));
 const show = (ds) => ds.map((d) => ({ ...d, devices: d.devices.map((v) => v.ip) }));
@@ -60,7 +61,7 @@ globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };
 const { readFileSync } = await import('node:fs');
 const { createFeed } = await import(root + '/feed.js');
 const M = await import(root + '/model.js');
-const { networksOf, classOf, CLASSES, MAX_DISTRICTS } = M;
+const { networksOf, classOf, CLASSES, MAX_DISTRICTS, guessShort } = M;
 @@LANDED@@
 const cases = JSON.parse(readFileSync(inPath, 'utf8'));
 console.log(JSON.stringify(cases.map(({ meta, snapshot }) => {
@@ -123,10 +124,10 @@ def test_red25_one_network_keeps_the_14_biggest_then_likely_other_then_not_ident
     devices = one_net(TWENTY)
     out = _node(tmp_path, DISTRICTS, [case(devices)])[0]["now"]
     assert len(out) == 16
-    assert [d["name"] for d in out[:14]] == [f"Likely Group {chr(65 + k)}" for k in range(14)]
+    assert [d["name"] for d in out[:14]] == [f"Group {chr(65 + k)}" for k in range(14)]
     other, rest = out[14], out[15]
-    assert other == {"id": "192.0.2.0/24|likely|*other", "cidr": "192.0.2.0/24", "name": "Likely other (21)",
-                     "label": "Likely other (21), Network 192.0.2.0/24", "cls": "unknown", "likely": None, "net": "192.0.2.0/24",
+    assert other == {"id": "192.0.2.0/24|likely|*other", "cidr": "192.0.2.0/24", "name": "Other types (21)",
+                     "label": "Other types (21) (a guess), Network 192.0.2.0/24", "cls": "unknown", "likely": None, "guess": True, "net": "192.0.2.0/24",
                      "devices": [d["ip"] for d in devices if d.get("role_likely", {}).get("label") in
                                  {f"Group {chr(65 + k)}" for k in range(14, 20)}]}
     assert rest["name"] == "Not identified yet" and len(rest["devices"]) == 3
@@ -145,9 +146,9 @@ def test_red26_two_networks_rank_globally_and_only_the_network_that_loses_groups
     assert len(out) == 16
     likely = [d for d in out if d["likely"]]
     assert len(likely) == 15                                                         # K = K0 + 1 = 15 (naive: 16 - 2 networks = 14)
-    assert [d["name"] for d in out if d["net"] == "192.0.2.0/24"] == [f"Likely A{k}" for k in range(5)]   # no "other" on A
+    assert [d["name"] for d in out if d["net"] == "192.0.2.0/24"] == [f"A{k}" for k in range(5)]   # no "other" on A
     on_b = [d["name"] for d in out if d["net"] == "198.51.100.0/24"]
-    assert on_b == [f"Likely B{k:02d}" for k in range(10)] + ["Likely other (10)"]
+    assert on_b == [f"B{k:02d}" for k in range(10)] + ["Other types (10)"]
 
 
 @needs_node
@@ -170,7 +171,7 @@ def test_red27_the_count_and_the_ties_break_by_label_then_network_order(tmp_path
     names = [[d["name"] for d in r["now"]] for r in both]
     assert names[0] == names[1]
     kept = sorted(f"Tie {chr(90 - k)}" for k in range(16))[:14]
-    assert names[0] == [f"Likely {k}" for k in kept] + ["Likely other (4)", "Not identified yet"]
+    assert names[0] == list(kept) + ["Other types (4)", "Not identified yet"]
     assert len(both[0]["now"][14]["devices"]) == 4
     a = one_net([("Same", 3)] + [(f"A{k:02d}", 1) for k in range(10)], unguessed=0)
     b = one_net([("Same", 3)] + [(f"B{k:02d}", 1) for k in range(10)], unguessed=0, base="198.51.100")
@@ -207,7 +208,7 @@ def test_red11_a_live_run_walked_stage_by_stage(tmp_path):
     snaps.append(snap(tmp_path, run_dir, status=_done_status(run_dir)))
     out = _node(tmp_path, FEED, [{"meta": meta, "snapshot": s} for s in snaps])
     d = [o["devs"]["192.0.2.25"] for o in out]
-    assert [o["ds"][0][0] for o in out] == ["Not identified yet", "Likely PC, laptop or server", "Likely Endpoint", "Endpoints"]
+    assert [o["ds"][0][0] for o in out] == ["Not identified yet", "PCs, laptops or servers", "Endpoint", "Endpoints"]
     assert [x["label"] for x in d] == ["Not identified yet", "Likely PC, laptop or server", "Likely Endpoint", "Windows computer"]
     assert [x["guess"] for x in d] == [None, "A guess so far (after the port check)", "A guess so far (after the service check)", None]
     assert [x["prov"] for x in d] == [True, True, True, False]
