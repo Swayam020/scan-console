@@ -147,6 +147,13 @@ def test_the_scan_button_is_loopback_only(client, lan_client):
     assert 'id="scan-btn"' not in lan_client.get("/ui").text
 
 
+def test_next305_the_not_stopped_yet_band_is_loopback_only(client, lan_client):
+    """NEXT 305 review d508a441 #1 (b): the band speaks of the loopback Stop's open confirm; the client's LAN view has no Stop, so
+    the band is not in its page at all (frame.js paintUnsent skips a missing element)."""
+    assert 'id="status-unsent"' in client.get("/ui").text
+    assert 'id="status-unsent"' not in lan_client.get("/ui").text
+
+
 # -- the feed -----------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("path", ["/api/runs/lab/..%2F..%2Fetc/feed", "/api/runs/lab/not-a-run/feed",

@@ -17,5 +17,5 @@ def test_scan_opens_on_the_start_screen_until_a_click():
     assert "if (r === null) return;\n  atEntry = false;" in s      # NEXT 287 r2 M2: once the call went out
     # SCAN-REPEAT-30N: the top button opens the start screen (over any earlier answer); mount keeps its \x27top\x27
     assert "(atEntry === \x27top\x27 || [\x27ran\x27, \x27ask\x27, \x27choose\x27].includes(st?.answer?.status))" in s
-    assert "function onTopClick() {\n  atEntry = \x27top\x27;\n  if (location.hash !== \x27#/scan\x27) { location.hash = \x27#/scan\x27; return; }\n  if (page) page.refresh();\n}" in s
+    assert "function onTopClick(e) {\n  keyLed = e?.detail === 0;\n  atEntry = \x27top\x27;\n  if (location.hash !== \x27#/scan\x27) { location.hash = \x27#/scan\x27; return; }\n  if (page) page.refresh();\n}" in s
     assert "  atEntry = atEntry === \x27top\x27 ? \x27top\x27 : true;" in s

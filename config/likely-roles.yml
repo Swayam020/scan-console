@@ -8,7 +8,9 @@
 # rule names its source; a source line that is our reading, not a published fact, says "judgement:".
 # A port is any port the scan recorded open, "unconfirmed" ones included (a hint, never a finding). A rule that reads only the
 # maker, or anything else with no positive port condition (no ports_any, no ports_all), never labels a device the scanner judged
-# fragile (review dd80035e S4; round 6d0ce384 item 5). MACs are read as bare lower-case hex, whatever their separators.
+# fragile (review dd80035e S4; round 6d0ce384 item 5), unless it lists `fragile_ok` (auto-fragile signature ids) and EVERY address
+# of the device was judged fragile by one of them (NEXT 300; a device on the site's own fragile list never). MACs are read as bare
+# lower-case hex, whatever their separators.
 likely:
   - id: apple-mobile
     label: Apple iPhone or iPad
@@ -48,6 +50,9 @@ likely:
   - id: network-gear
     label: Network equipment or IP phone (switch, router, access point or desk phone)
     when: {vendor_any: [Juniper, Cisco, Aruba, Ruckus, Ubiquiti, MikroTik, Fortinet, "Palo Alto", "Extreme Networks", Netgear]}
+    # NEXT 300 (pen 30 Nov): rules.yml's network-maker signature makes every such on-link maker fragile, so without this the
+    # rule could never fire; it labels a fragile device only when the scanner's own reason is network-maker (likely_roles.py)
+    fragile_ok: [network-maker]
     why: its network card was made by a maker of network equipment and office phones
     source: IEEE OUI registry (the MAC's maker)
   - id: pc-nic
@@ -60,6 +65,11 @@ likely:
     when: {vendor_any: [Samsung, OnePlus, Oppo, Vivo, LG, Realme]}
     why: its network card was made by a maker of phones and TVs
     source: IEEE OUI registry (the MAC's maker)
+  - id: vmware-guest
+    label: VMware virtual machine or host
+    when: {vendor_any: [VMware], ports_only: []}
+    why: its network card is VMware's and no service is open
+    source: "IEEE OUI registry: VMware, Inc. (00:50:56, 00:0C:29, 00:05:69); judgement: most often a guest's virtual card, but an ESXi host's VMkernel card carries the same prefix (pen 30 Nov, review N3)"
   - id: personal-private-mac
     label: Personal device (phone or laptop with a private Wi-Fi address) or a virtual machine
     when: {mac_private: true, ports_only: [49152], mac_prefix_none: ["52:54:00", "02:42", "0a:00:27"]}
