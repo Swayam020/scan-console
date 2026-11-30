@@ -24,6 +24,9 @@ UI = Path(__file__).resolve().parents[1] / "app" / "static" / "ui"
 FRAME = (UI / "frame.js").read_text()
 SEED = FRAME[FRAME.index("function seedFeed() {"):FRAME.index("feed.on('reset'")]
 PUSH = FRAME[FRAME.index("function feedPush("):FRAME.index("function fixRail()")]
+# review 9f429cdd M2: the Stop hold's helpers are frame.js's own (lanUnconfirmed, stopFailed, stopping, heldNow), never stubs; only
+# the loopback slot readers below them are stubbed (LAN has no slot; on the analyst view nothing is out)
+HOLD = FRAME[FRAME.index("const slotHeld = () => !LAN;"):FRAME.index("function updateStatus()")]
 
 # the real feed fold and model; seedFeed and feedPush from frame.js verbatim; the page's other helpers stubbed
 HARNESS = r"""
@@ -41,27 +44,33 @@ const ul = { innerHTML: '', get children() { return lis; }, prepend: (li) => lis
 const h = { textContent: '' };
 const $ = (q) => (q === '#feedlist' ? ul : q === '#feed-h' ? h : null);
 const totals = model.totals, fmt = (n) => String(n), esc = (x) => String(x), sevMark = (x) => x, clientText = (x) => x;
-const eventWords = () => '', stopping = () => false, stopFailed = () => false, heldNow = () => false, flush = () => {};
+const eventWords = () => '', flush = () => {};
+const slotFailed = () => false, slotStopping = () => false, slotRead = () => true, stoppedHere = () => null;
+@@HOLD@@
 const buf = { vulns: new Map() };
 let evHeldSeen = null; const LIVE_EVENTS_SHOWN = 5, LIVE_EVENTS_MIN = 2, FEED_KEEP = 7;
 @@PUSH@@
 @@SEED@@
 seedFeed();
 const text = (li) => li.innerHTML.replace(/<time[^>]*>([^<]*)<\/time>/, ' @$1').replace(/<[^>]+>/g, '').replace(/^[+•]/, '');
-console.log(JSON.stringify({ head: h.textContent, lines: lis.map(text).reverse() }));
+console.log(JSON.stringify({ head: h.textContent, lines: lis.map(text).reverse(), hold: lanUnconfirmed() }));
 """
 
 
-def _lines(tmp_path, snap, lan):
+def _run(tmp_path, snap, lan):
     if NODE is None:
         pytest.fail(f"a node was found but does not run:\n{NODE_BROKEN}")
     (tmp_path / "snap.json").write_text(json.dumps(snap))
-    (tmp_path / "h.mjs").write_text(HARNESS.replace("@@PUSH@@", PUSH).replace("@@SEED@@", SEED))
+    (tmp_path / "h.mjs").write_text(HARNESS.replace("@@PUSH@@", PUSH).replace("@@SEED@@", SEED).replace("@@HOLD@@", HOLD))
     path, env = NODE
     r = subprocess.run([path, str(tmp_path / "h.mjs"), UI.as_uri(), str(tmp_path / "snap.json"), "lan" if lan else "analyst"],
                        env=env, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
-    return json.loads(r.stdout.strip().splitlines()[-1])["lines"]
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def _lines(tmp_path, snap, lan):
+    return _run(tmp_path, snap, lan)["lines"]
 
 
 def _both(tmp_path, run_dir):
@@ -174,3 +183,79 @@ LAN_SHA_889 = "b719a6b3273dcb7d05790a28742cfd7521fc294ad17bad64858643c248c1a702"
 def test_item_8_the_comment_no_longer_says_lan_says_nothing():
     seed = SEED[SEED.index("b10 mid-scan walk item 4"):SEED.index("const top = model.feedPool")]
     assert "the LAN view (no steps listed), says nothing here" not in seed
+
+
+# review 9f429cdd (safety-reviewer) round: M1, M2, N1, N3
+@needs_node
+def test_m1_the_earliest_stamp_of_200k_devices_never_throws(tmp_path):
+    """Math.min(...ts) throws a RangeError past ~120k values (Safari ~65k): the step line's stamp is found by a loop."""
+    snap = lan_view(_snap_of(ui_fixture.plant(tmp_path, "full")[0]))
+    dev = next(e for e in snap["events"] if e["type"] == "device")
+    upd = next(e for e in snap["events"] if e["type"] == "update" and e["what"] == "ports" and e["id"] == dev["id"])
+    n, events = 200_000, []
+    for i in range(n):
+        did = f"d{i}"
+        events.append({**dev, "id": did, "t": 1})
+        events.append({**upd, "id": did, "t": 99 - (i == n - 1) * 69})      # the last one is the earliest: 30 s
+    keep = [e for e in snap["events"] if e["type"] not in ("device", "update")]
+    snap["events"] = events + keep
+    lines = _steps(_lines(tmp_path, snap, True))
+    assert len(lines) == 1 and lines[0].endswith(" @+0:30") and "open port" in lines[0], lines
+
+
+def test_m1_no_spread_into_math_min_or_max_in_the_step_lines():
+    seed = SEED[SEED.index("NEXT 256"):SEED.index("const top = model.feedPool")]
+    assert "Math.min(..." not in seed and "Math.max(..." not in seed and "for (const v of feed.devices())" in seed
+
+
+@needs_node
+def test_m2_lan_stop_not_confirmed_on_noversion_gives_the_ports_line_only(tmp_path):
+    """The reviewer's p3 shape: the stop-not-confirmed marker on a run stopped in Services. frame.js's own lanUnconfirmed() reads
+    the LAN feed's stop_unconfirmed and holds (output `hold`), and only the step that finished (ports) prints its line."""
+    from app.manager import STOP_MARKER
+    run_dir = ui_fixture.plant(tmp_path, "noversion")[0]
+    (run_dir / STOP_MARKER).write_text("")
+    snap = lan_view(_snap_of(run_dir, lan=True))
+    assert snap["stop_unconfirmed"] is True and snap["coverage"]["services"]["word"] != "checked", snap["coverage"]
+    out = _run(tmp_path, snap, True)
+    assert out["hold"] is True, out                      # the real helper, not a stub
+    steps = _steps(out["lines"])
+    assert len(steps) == 1 and "open port" in steps[0], out["lines"]
+    assert out["head"] == "What this scan did"           # the hold: no "Happening now"
+    (run_dir / STOP_MARKER).unlink()                     # control: the same run, no marker, holds nothing
+    assert _run(tmp_path, lan_view(_snap_of(run_dir, lan=True)), True)["hold"] is False
+
+
+@needs_node
+@pytest.mark.parametrize("t", [None, "", "<img onerror=x>"], ids=["no-t", "empty", "not-a-number"])
+def test_n1_an_update_with_no_usable_t_gives_no_stamp_never_plus_0_00(tmp_path, t):
+    snap = lan_view(_snap_of(ui_fixture.plant(tmp_path, "full")[0]))
+    for e in snap["events"]:
+        if e["type"] == "update" and e["what"] == "ports":
+            if t is None:
+                e.pop("t")
+            else:
+                e["t"] = t
+    ports = [x for x in _steps(_lines(tmp_path, snap, True)) if "open port" in x]
+    assert len(ports) == 1 and " @" not in ports[0], ports
+
+
+@needs_node
+def test_n1_a_done_step_with_no_finished_stamp_prints_no_stamp_on_lan_never_run_end(tmp_path):
+    """feedview at() gives such a stage's updates the run's end (run_end); on LAN that is no step's end, so the line has no stamp."""
+    run_dir = ui_fixture.plant(tmp_path, "full")[0]
+    raw = json.loads((run_dir / "run.json").read_text())
+    assert raw["stages"]["ports"]["state"] == "done" and raw["finished"]
+    raw["stages"]["ports"]["finished"] = None
+    (run_dir / "run.json").write_text(json.dumps(raw))
+    snap = lan_view(_snap_of(run_dir))
+    ups = {e["t"] for e in snap["events"] if e["type"] == "update" and e["what"] == "ports"}
+    assert ups == {snap["duration"]}, (ups, snap["duration"])          # the fallback this guards against
+    lines = _steps(_lines(tmp_path, snap, True))
+    ports = [x for x in lines if "open port" in x]
+    assert len(ports) == 1 and " @" not in ports[0], lines
+
+
+def test_n3_one_map_for_the_area_and_its_updates():
+    seed = SEED[SEED.index("NEXT 256"):SEED.index("const top = model.feedPool")]
+    assert "UPD" not in seed and "const AREA = { ports: 'ports', versions: 'services' };" in seed

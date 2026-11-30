@@ -764,8 +764,9 @@ function seedFeed() {
   // (feedview _word: the stage done; never 'partly checked' or 'recorded by an import', which model.portsChecked passes too), and
   // its line is stamped with the area's first update time (feed.js area_t: the stage's end), else no stamp, never the clock.
   // Nothing new is sent to LAN: these are words, port lists and update times its allow-lists already carry.
-  const AREA = { ports: 'ports', versions: 'services' }, UPD = { ports: 'ports', versions: 'services' };
-  const lanAt = (n) => { const ts = feed.devices().map((v) => v.area_t?.[UPD[n]]).filter(Number.isFinite); return ts.length ? Math.min(...ts) : false; };
+  // review 9f429cdd: one map (N3); the earliest time by a loop: a spread into Math.min throws past ~120k values (M1)
+  const AREA = { ports: 'ports', versions: 'services' };
+  const lanAt = (n) => { let m = Infinity; for (const v of feed.devices()) { const x = v.area_t?.[AREA[n]]; if (Number.isFinite(x) && x < m) m = x; } return m === Infinity ? false : m; };
   const step = (n) => (LAN ? (s.coverage?.[AREA[n]]?.word === 'checked' ? { finished_t: lanAt(n) } : undefined)
     : s.stages?.find((x) => x.name === n && x.state === 'done'));
   const at = (st) => (Number.isFinite(st.finished_t) ? st.finished_t : LAN ? false : null);
