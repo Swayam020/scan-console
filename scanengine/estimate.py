@@ -18,7 +18,7 @@ counts_in keys (the pipeline builds them from the upstream stages' recorded coun
   versions / tls: with_open    web: with_open, web_split (bool)
   web (exact, optional): device_urls, the URLs each device's unit probes (bare + one per name),
                          in address order (ints only)
-  report: devices (inventory.json's device count; pipeline._report_estimate, NEXT 168 R7)
+  report: devices (analyse's recorded device count; pipeline._report_estimate, NEXT 168 R7)
   tls (exact, optional): round_sizes, the plain targets of each testssl-mass call; named, the
                          count of name targets (each its own testssl, one after another)
 Where a stage's own input count is not recorded before it runs (version targets, web services, TLS
@@ -206,8 +206,9 @@ def _tls(c: dict, i: Intensity) -> int | None:
 # report (NEXT 168 R7): report.generate() with both PDFs, a Chrome start each, measured on the VM with the v2 main report and
 # annex (briefs/next168/r7, 30 Nov-1 Dec, under an office scan's and other suites' load): 3 devices 3.4-9.5 s (median 3.6),
 # 256: 5.9-11.0 s (median 7.8), 1000: 13.3-19.7 s. A base for the two Chrome starts and the small pages, plus a share per
-# device for the device-long pages: at or above every median, and no measured print reaches twice it (over_twice), so
-# only a print that is really slow reads as slow (tests/test_next168_r7_print.py MEASURED).
+# device for the device-long pages. Its reader is the console's step_over (it says "taking longer" once the elapsed time
+# reaches the estimate; the report stage records no actual_s, so over_twice never sees it): at or above every median, at
+# most a quarter of the measured prints reach it, never above twice the median (tests/test_next168_r7_print.py MEASURED).
 REPORT_S_BASE = 6
 REPORT_S_PER_DEVICE = 0.015
 
