@@ -447,7 +447,7 @@ def _appendix_b(rows, step):
 
 ROW = {"id": "192.0.2.10", "port": 80, "proto": "tcp", "service": "http", "product": "WidgetD 1.0"}
 # review cc5b300f (d): N counts every finished host, and one with no product is not in the table
-PARTIAL_B = "2 hosts finished before the scan stopped (those with a product are listed); 3 were not checked."
+PARTIAL_B = "2 hosts finished before the scan stopped (those with a product or a CPE are listed); 3 were not checked."
 
 
 @pytest.mark.parametrize("reason", ["stopped by user", "authorised window ended"])
@@ -480,9 +480,9 @@ def test_must2_versions_step_carries_the_stop_counts():
 def test_must2_without_a_count_the_listed_hosts_are_counted():
     text = _appendix_b([ROW, {**ROW, "port": 443}, {**ROW, "id": "192.0.2.20"}],
                        {"state": "stopped", "reason": "stopped by user", "finished": None, "not_finished": None})
-    assert "2 hosts finished before the scan stopped (those with a product are listed)." in text
+    assert "2 hosts finished before the scan stopped (those with a product or a CPE are listed)." in text
     one = _appendix_b([ROW], {"state": "stopped", "reason": "stopped by user", "finished": 1, "not_finished": 1})
-    assert "1 host finished before the scan stopped (those with a product are listed); 1 was not checked." in one
+    assert "1 host finished before the scan stopped (those with a product or a CPE are listed); 1 was not checked." in one
 
 
 # S3: the finished lists are address lists: no reader prints them

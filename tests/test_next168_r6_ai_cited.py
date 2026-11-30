@@ -1,0 +1,139 @@
+"""NEXT 168 R6 (PLAN §2 "AI-cited slots, reserved"; AI-PROGRAM-30N steps 6-7; RED list 5): two fixed places for cited AI
+notes, empty by default. The record is the run's `ai_cited.json`, a list of {finding, text, cites}; nothing writes it yet.
+Every note passes the analyst validator's own checks (citations resolve to this run's facts, no number or address the
+cited facts do not hold, no link or markup) and two more: no severity word (AI may only tighten, never sets counts or
+severity) and a `finding` that is null or one of the run's findings (F:<rule>), at most one note each. A kept note with a
+finding prints under that finding on page 4 ("AI note (cited)"); one without prints in "Notes from the AI review" on
+page 8. No record, or no note kept, and nothing reads as if an AI checked anything."""
+import json
+import re
+from html import unescape
+
+import pytest
+from fastapi.testclient import TestClient
+
+import test_report_context as trc
+from app.main import create_app
+from helpers import plant_run as plant_lan_run
+from scanengine import ai_cited
+from scanengine.report import build_context, render_annex, render_main
+from test_report_render import site  # noqa: F401  (pytest fixture)
+
+ON_FINDING = {"finding": "F:no-agent", "text": "Both hosts without an agent are where a quiet attacker would sit (2 of them).",
+              "cites": ["F:no-agent"]}
+GENERAL = {"finding": None, "text": "This run saw 3 devices on 4 addresses.", "cites": ["K:devices", "K:addresses"]}
+AI_WORDS = ("AI note", "Notes from the AI review", "AI review")
+
+
+def _ctx(tmp_path, site, record):  # noqa: F811
+    run = trc.plant(tmp_path)
+    if record is not None:
+        (run / ai_cited.RECORD).write_text(record if isinstance(record, str) else json.dumps(record), encoding="utf-8")
+    return build_context(run, site, trc.NOW)
+
+
+def _sec(page, sid):
+    m = re.search(rf'<section[^>]*id="{sid}"[^>]*>(.*?)</section>', page, re.S)
+    return m.group(1) if m else None
+
+
+def _text(fragment):
+    return " ".join(unescape(re.sub(r"<[^>]+>", " ", fragment or "")).split())
+
+
+def _no_ai_anywhere(ctx):
+    pages = render_main(ctx) + render_annex(ctx)
+    assert not any(w in pages for w in AI_WORDS)
+
+
+def test_no_record_no_slot_and_no_key_value(tmp_path, site):  # noqa: F811
+    ctx = _ctx(tmp_path, site, None)
+    assert ctx["ai_cited"] is None
+    _no_ai_anywhere(ctx)
+
+
+def test_a_valid_record_prints_under_its_finding_and_on_page_8(tmp_path, site):  # noqa: F811
+    ctx = _ctx(tmp_path, site, [ON_FINDING, GENERAL])
+    assert ctx["ai_cited"] == {"by_finding": {"no-agent": [ON_FINDING | {"cites": ["F:no-agent"]}]}, "general": [GENERAL]}
+    main = render_main(ctx)
+    row = re.search(r'<tr class="ai-note" data-rule="no-agent">(.*?)</tr>', main, re.S)
+    assert row and _text(row.group(1)) == f"AI note (cited): {ON_FINDING['text']} [F:no-agent]"
+    assert main.count('class="ai-note"') == 1                              # only the finding it names
+    p8 = _text(_sec(main, "ai-review"))
+    assert p8.startswith("8 Notes from the AI review")
+    assert f"{GENERAL['text']} [K:devices] [K:addresses]" in p8
+    assert "written by a model" in p8.lower() and "sections 1–7 are the record" in p8
+    assert not any(w in render_annex(ctx) for w in AI_WORDS)               # the annex has no slot
+
+
+def test_only_a_finding_note_prints_no_page_8(tmp_path, site):  # noqa: F811
+    main = render_main(_ctx(tmp_path, site, [ON_FINDING]))
+    assert _sec(main, "ai-review") is None and 'class="ai-note"' in main
+
+
+@pytest.mark.parametrize("note, why", [
+    ({**GENERAL, "cites": ["K:nope"]}, "unknown citation"),
+    ({**GENERAL, "cites": []}, "no citation"),
+    ({**GENERAL, "text": "This run saw 5 devices."}, "states the number 5"),
+    ({**GENERAL, "text": "Device 192.0.2.10 matters."}, "names 192.0.2.10"),
+    ({**GENERAL, "text": "See https://example.com now."}, "link or markup"),
+    ({**GENERAL, "text": "<b>3</b> devices."}, "link or markup"),
+    ({**GENERAL, "text": "The 3 devices are a critical risk."}, "severity"),
+    ({**GENERAL, "text": "Treat this as High severity."}, "severity"),
+    ({**ON_FINDING, "finding": "F:made-up"}, "no such finding"),
+    ({**ON_FINDING, "finding": "K:devices"}, "no such finding"),
+    ({**GENERAL, "finding": 7}, "no such finding"),
+    ("a string", "not an object"),
+    ({**GENERAL, "text": ""}, "text is not text"),
+], ids=lambda v: v if isinstance(v, str) else None)
+def test_a_note_that_fails_a_check_is_refused_and_not_printed(tmp_path, site, note, why):  # noqa: F811
+    run = trc.plant(tmp_path)
+    kept, refused = ai_cited.validate([note], ai_cited.index_of(build_context(run, site, trc.NOW), run, site), run)
+    assert kept == [] and len(refused) == 1 and why in refused[0]["reason"], refused
+    ctx = _ctx(tmp_path / "again", site, [note])
+    assert ctx["ai_cited"] is None
+    _no_ai_anywhere(ctx)
+
+
+def test_one_note_per_finding_and_a_cap_on_page_8(tmp_path, site):  # noqa: F811
+    many = [GENERAL | {"text": f"This run saw 3 devices ({n})."} for n in (3, 4, 3, 4, 3, 4, 3)]
+    ctx = _ctx(tmp_path, site, [ON_FINDING, ON_FINDING | {"text": "Again, 2 hosts."}, *many])
+    assert [n["text"] for n in ctx["ai_cited"]["by_finding"]["no-agent"]] == [ON_FINDING["text"]]
+    assert len(ctx["ai_cited"]["general"]) == ai_cited.MAX_GENERAL == 5
+
+
+@pytest.mark.parametrize("record", ["{not json", json.dumps({"notes": [GENERAL]}), json.dumps([]), "null"],
+                         ids=["unreadable", "not-a-list", "empty", "null"])
+def test_a_damaged_or_empty_record_prints_nothing_and_costs_no_report(tmp_path, site, record):  # noqa: F811
+    ctx = _ctx(tmp_path, site, record)
+    assert ctx["ai_cited"] is None
+    _no_ai_anywhere(ctx)
+
+
+def test_the_template_escapes_a_notes_text_and_cites(tmp_path, site):  # noqa: F811
+    """Defence in depth under the validator: whatever reaches the context prints as text."""
+    ctx = _ctx(tmp_path, site, None)
+    bad = {"finding": "F:no-agent", "text": '<img src=x onerror=alert(1)> & "q"', "cites": ['F:<b>x</b>']}
+    ctx["ai_cited"] = {"by_finding": {"no-agent": [bad]}, "general": [bad | {"finding": None}]}
+    main = render_main(ctx)
+    assert "<img" not in main and "<b>x</b>" not in main
+    assert main.count("&lt;img src=x onerror=alert(1)&gt; &amp; &#34;q&#34;") == 2
+    assert main.count("[F:&lt;b&gt;x&lt;/b&gt;]") == 2
+
+
+def test_the_lan_served_report_escapes_a_notes_text_and_cites(tmp_path, site):  # noqa: F811
+    """Pen (R6): the page the LAN instance serves (report.html, on LAN_ROUTE_PATTERNS) carries a kept note escaped."""
+    note = {"finding": None, "text": 'Of 3 devices, 4 addresses answered; "most" < all & that is fine > none.',
+            "cites": ["K:devices", "K:addresses"]}
+    ctx = _ctx(tmp_path, site, [note])
+    assert ctx["ai_cited"]["general"] == [note]
+    runs, sites = tmp_path / "lan" / "runs", tmp_path / "lan" / "sites"
+    sites.mkdir(parents=True)
+    plant_lan_run(runs / "lab", "20261124_120000", files={"report.html": render_main(ctx)})
+    base = "http://192.0.2.50:8765"
+    lan = TestClient(create_app(runs, sites, lan_addr="192.0.2.50", lan_password="pw", port=8765), base_url=base)
+    lan.auth = ("x", "pw")
+    r = lan.get(f"{base}/runs/lab/20261124_120000/report")
+    assert r.status_code == 200
+    assert "Of 3 devices, 4 addresses answered; &#34;most&#34; &lt; all &amp; that is fine &gt; none." in r.text
+    assert "[K:devices] [K:addresses]" in _text(_sec(r.text, "ai-review"))

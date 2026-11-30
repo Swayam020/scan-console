@@ -925,6 +925,8 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
                        analyst_error, exception_items=items, exception_problems=problems,
                        not_exact=vulns.load_version_not_exact(run_dir), hv_rows=hv_rows)
         ctx.update(_main_blocks(run, run_dir, site, devices, report, rows, vctx, ctx["kpis"], ctx["scan_gaps"]))
+        from scanengine import ai_cited          # here: ai_cited -> analyst -> report would be an import cycle at the top
+        ctx["ai_cited"] = ai_cited.for_report(run_dir, ctx, site)   # NEXT 168 R6: None unless a note survives the checks
         return ctx
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         # a hand-edited or imported folder: refuse naming the run, as for a corrupt file

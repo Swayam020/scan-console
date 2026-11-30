@@ -257,12 +257,12 @@ def test_c3_annex_b_names_the_hosts_a_stopped_version_step_finished(tmp_path, si
     assert ctx["appendix_versions"]
     ctx["versions_step"] = {"state": "stopped", "reason": "stopped by user", "finished": 2, "not_finished": 3}
     b = _sec(render_annex(ctx), "annex-b")
-    assert "2 hosts finished before the scan stopped (those with a product are listed); 3 were not checked." in b
+    assert "2 hosts finished before the scan stopped (those with a product or a CPE are listed); 3 were not checked." in b
     # a torn record (no counts): v1 counts the hosts the table lists, and says nothing of the ones not checked
     ctx["versions_step"] = {"state": "stopped", "reason": "stopped by user", "finished": None, "not_finished": None}
     n = len({v["id"] for v in ctx["appendix_versions"]})
     b = _sec(render_annex(ctx), "annex-b")
-    assert f"{n} host{'' if n == 1 else 's'} finished before the scan stopped (those with a product are listed)." in b
+    assert f"{n} host{'' if n == 1 else 's'} finished before the scan stopped (those with a product or a CPE are listed)." in b
     assert "not checked" not in b.split("Exposed services")[0]
     ctx["versions_step"] = {"state": "done", "reason": None, "finished": None, "not_finished": None}
     assert "finished before the scan stopped" not in _sec(render_annex(ctx), "annex-b")

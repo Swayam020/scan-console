@@ -271,7 +271,8 @@ def test_the_context_holds_exactly_the_keys_the_template_asks_for(tmp_path, site
                         "exception_problems", "scan_gaps", "versions_step",   # NEXT 230 (270's N1 note: the console only)
                         # the main report v2's blocks (NEXT 168 step 3), rendered by report-main.html
                         "areas", "plan", "network", "glance",
-                        "versions_not_exact"}                                 # NEXT 168 R3: page 5's FIX 2 count
+                        "versions_not_exact",                                 # NEXT 168 R3: page 5's FIX 2 count
+                        "ai_cited"}                                           # NEXT 168 R6: the cited AI slots
 
 
 def test_meta_describes_the_run_in_the_site_timezone(tmp_path, site):

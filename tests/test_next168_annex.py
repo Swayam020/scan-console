@@ -34,9 +34,17 @@ def _moved_part():
 def test_every_sentence_of_the_appendices_is_moved_verbatim(cls):
     """Appendix A-I's, section 2b's and section 3's empty-state, quiet and note sentences in today's report: each one is in the
     annex, character for character (the closing "Generated ..." line included)."""
-    # the one ruled change (pen 30 Nov, PLAN §9b (b) + r1b SHOULD-4 (a)): v1's "(named in the summary)" reads, in the annex
-    # (a file of its own), "(named on page 2 of report.pdf)"
-    moved = {t.replace("(named in the summary)", "(named on page 2 of report.pdf)") for t in paragraphs(_moved_part(), cls)}
+    # the ruled changes: (pen 30 Nov, PLAN §9b (b) + r1b SHOULD-4 (a)) v1's "(named in the summary)" reads, in the annex
+    # (a file of its own), "(named on page 2 of report.pdf)"; (pen 30 Nov, R3 review 311409ed NIT-B (a)) Annex B lists
+    # CPE-only ports too (R3 r3b SHOULD-1), so "(those with a product are listed)" reads "(… a product or a CPE …)"
+    ruled = {"(named in the summary)": "(named on page 2 of report.pdf)",
+             "(those with a product are listed)": "(those with a product or a CPE are listed)"}
+
+    def as_ruled(t):
+        for old, new in ruled.items():
+            t = t.replace(old, new)
+        return t
+    moved = {as_ruled(t) for t in paragraphs(_moved_part(), cls)}
     assert moved, cls
     assert moved <= paragraphs(ANNEX, cls), moved - paragraphs(ANNEX, cls)
 

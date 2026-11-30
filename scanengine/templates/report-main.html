@@ -143,6 +143,9 @@ accepted for a date; an accepted finding is still listed.</p>
 <td class="ink2" style="width:28%">Action: {{ f.action | client }}
 {% if f.accepted %}<p class="note">{{ "Accepted risk" if f.accepted.decision == "accepted-risk" else "Marked false positive" }} by {{ f.accepted.approver }} — {{ f.accepted.reason }}.</p>{% endif %}
 {% if f.classified_with is defined and f.classified_with.scope_changed_since_approval %}<p class="note">Scope files changed since this run was approved; classification uses the current files.</p>{% endif %}</td></tr>
+{# NEXT 168 R6: a cited AI note on this finding (scanengine/ai_cited.py), only when one passed the checks #}
+{% for n in ((ai_cited or {}).get("by_finding") or {}).get(f.rule) or [] %}<tr class="ai-note" data-rule="{{ f.rule }}"><td colspan="4"><p class="note"><b>AI note (cited):</b> {{ n.text }} <span class="cite">{% for c in n.cites %}[{{ c }}]{% if not loop.last %} {% endif %}{% endfor %}</span></p></td></tr>
+{% endfor %}
 {% endfor %}</tbody></table>
 {% for f in findings if not f.devices and f.agents is defined %}
 <h3>{{ f.title | client }}</h3>
@@ -480,6 +483,16 @@ run.json, so the build each tool ran as is not available here.</p>
 </table>
 {% endif %}
 <p class="quiet">Generated {{ meta.generated }} from the files of run {{ meta.run_id }}.</p>
+</section>
+{% endif %}
+{% if ai_cited and ai_cited.general %}
+{# NEXT 168 R6 (PLAN §2): the reserved page-8 block for cited AI notes with no finding; absent unless one passed the checks #}
+<section class="page" id="ai-review">
+{{ parts.head(8, "Notes from the AI review", "Model-written notes, each citing this scan's data.") }}
+<p class="footnote">Written by a model from this scan's data and checked against it before it was kept: every note cites the facts it rests on, states no number or address they do not hold, and sets no severity. Advisory; the findings in sections 1–7 are the record.</p>
+<ul class="points">
+{% for n in ai_cited.general %}<li>{{ n.text }} <span class="cite">{% for c in n.cites %}[{{ c }}]{% if not loop.last %} {% endif %}{% endfor %}</span></li>
+{% endfor %}</ul>
 </section>
 {% endif %}
 </body>
