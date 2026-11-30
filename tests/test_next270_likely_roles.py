@@ -92,6 +92,8 @@ STAYS_UNKNOWN = [
     ((), PRIVATE, ("02-42-ac-11-00-02",)),                              # Docker's prefix written with dashes
     ((), PRIVATE, ("52-54-00-12-34-56",)),                              # QEMU/KVM's, with dashes
     ((), PRIVATE, ("02:42:AC:11:00:02",)),                              # upper case
+    ((), PRIVATE, ("0242ac110002",)),                                   # round 6d0ce384 item 6: bare hex, Docker's prefix
+    ((), PRIVATE, ("525400123456",)),                                   # bare hex, QEMU/KVM's
 ]
 
 
@@ -115,7 +117,7 @@ def test_port_hints_come_before_the_maker_and_the_maker_before_the_private_mac()
 def test_the_guess_never_sets_the_role():
     d = dev((), "Intel Corporate")
     likely(d)
-    assert d["role"] == "unknown" and d["role_likely"]["label"] == "PC or laptop"
+    assert d["role"] == "unknown" and d["role_likely"]["label"] == "PC, laptop or server"
 
 
 def test_m1_role_or_guess_is_as_it_was_the_report_hosts_page_and_analyst_never_read_the_guess():
@@ -139,6 +141,21 @@ def test_m1_the_consoles_own_helper_passes_a_whole_guess_on_unknown_devices_only
     assert likely_role(dev((), "", role="printer", role_likely=value)) is None
 
 
+def test_item5_round_6d0ce384_a_rule_with_no_positive_port_condition_never_labels_a_fragile_device():
+    """Pen 30 Nov (item 5): a rule with neither ports_any nor ports_all skips fragile devices (it fails toward saying less):
+    vendor_any + ports_none, and personal-private-mac (mac_private + ports_only) too."""
+    assert likely(dev((), PRIVATE, ("da:11:22:33:44:55",), fragile=True)) is None
+    assert likely(dev((49152,), PRIVATE, ("06:11:22:33:44:55",), fragile=True)) is None
+    rule = likely_roles.LikelyRule("x", "X", "why", "src", {"vendor_any": ["Apple"], "ports_none": [62078]})
+    d = dev((), "Apple, Inc.", fragile=True)
+    likely_roles.assign([d], [rule])
+    assert "role_likely" not in d
+    d = dev((), "Apple, Inc.")
+    likely_roles.assign([d], [rule])
+    assert d["role_likely"]["rule"] == "x"
+    assert likely(dev((53, 80), "zte corporation", fragile=True))["rule"] == "dns-appliance"     # a positive port hint still labels
+
+
 def test_s4_a_maker_only_rule_never_labels_a_fragile_device_but_a_port_hint_still_does():
     assert likely(dev((80,), "CLOUD NETWORK TECHNOLOGY SINGAPORE PTE. LTD.", fragile=True)) is None
     assert likely(dev((), "Apple, Inc.", fragile=True)) is None
@@ -149,6 +166,8 @@ def test_s4_a_maker_only_rule_never_labels_a_fragile_device_but_a_port_hint_stil
 def test_wording_round_dd80035e_the_table_says_what_the_review_asked():
     rules = {r.id: r for r in likely_roles.load(TABLE)[0]}
     assert "no service open other than 49152" in rules["personal-private-mac"].why                       # M2
+    assert "UPnP" not in rules["personal-private-mac"].why                                                # round 6d0ce384 item 1
+    assert rules["pc-nic"].label == "PC, laptop or server"                                                # round 6d0ce384 item 4
     assert "virtual machine" in rules["personal-private-mac"].why                                         # N3
     assert rules["network-gear"].label.startswith("Network equipment or IP phone")                         # S2
     assert "judgement:" in rules["pc-nic"].source and "judgement:" in rules["dns-appliance"].source        # S3
@@ -270,10 +289,31 @@ def test_s1_the_analyst_counts_a_finding_by_real_roles_only(tmp_path, site):
     assert all("Likely" not in json.dumps(f) for f in pack["facts"])
 
 
-def test_n1_a_table_that_would_not_read_is_in_the_reports_gaps_the_way_rule_errors_are(tmp_path, site):
+ERR = "likely-roles.yml: not valid YAML (ScannerError); no likely roles"
+
+
+def test_n1_round_6d0ce384_the_report_shows_no_table_gap_it_is_byte_identical(tmp_path, site):
+    """Pen 30 Nov (item 3): the report shows no guess until NEXT 168, so a refused likely-roles entry is no gap in it: the
+    report with refused entries is byte for byte the report without. 168 brings the note back beside the labels."""
     import test_report_context as trc
-    err = "likely-roles.yml: not valid YAML (ScannerError); no likely roles"
-    page = _report(tmp_path, site, False, {"findings": trc.FINDINGS, "rule_errors": [], "likely_role_errors": [err]})
-    assert err in page and "could not be read" in page
-    clean = _report(tmp_path / "c", site, False, {"findings": trc.FINDINGS, "rule_errors": []})
-    assert "likely-roles" not in clean
+    page = _report(tmp_path / "a", site, False, {"findings": trc.FINDINGS, "rule_errors": [], "likely_role_errors": [ERR]})
+    clean = _report(tmp_path / "b", site, False, {"findings": trc.FINDINGS, "rule_errors": []})
+    assert page == clean and "likely-roles" not in page
+
+
+def test_n1_round_6d0ce384_the_console_findings_page_lists_the_refused_entries(tmp_path):
+    """The console (loopback only: /runs/*/*/findings is not on security.LAN_ROUTE_PATTERNS) says which entries were refused."""
+    import re
+    from fastapi.testclient import TestClient
+    import ui_fixture
+    from app.main import create_app
+    from app.security import LAN_ROUTE_PATTERNS
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    block = json.loads((run_dir / "findings.json").read_text())
+    client = TestClient(create_app(run_dir.parents[1], run_dir.parents[2] / "sites", port=8765), base_url="http://127.0.0.1:8765")
+    url = f"/runs/{run_dir.parent.name}/{run_dir.name}/findings"
+    assert not any(re.match(pat, url) for pat in LAN_ROUTE_PATTERNS)
+    assert "likely-roles" not in client.get(url).text
+    (run_dir / "findings.json").write_text(json.dumps({**block, "likely_role_errors": [ERR, 7]}))
+    page = client.get(url).text
+    assert ERR in page and "Likely-role table entries that could not be read" in page

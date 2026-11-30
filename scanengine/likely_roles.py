@@ -14,9 +14,10 @@ import yaml
 
 CONDITIONS = {"ports_any", "ports_all", "ports_none", "ports_only", "vendor_any", "mac_private", "mac_prefix_none"}
 _PORT_LISTS = ("ports_any", "ports_all", "ports_none", "ports_only")
-# S4 (review dd80035e, pen 30 Nov): a rule that reads only the maker never labels a device the scanner judged fragile; the
-# maker says who made the card, and a fragile device's guess would sit on the Scope page's fragile list against that judgement
-MAKER_ONLY = {"vendor_any"}
+# S4 (review dd80035e, pen 30 Nov) and round 6d0ce384 item 5: a rule with no positive port condition (no ports_any, no
+# ports_all: the maker alone, the maker with ports_none, a private MAC) never labels a device the scanner judged fragile; it
+# names no service the device offers, and its guess would sit on the Scope page's fragile list against that judgement
+PORT_HINTS = {"ports_any", "ports_all"}
 
 
 @dataclass(frozen=True)
@@ -75,14 +76,23 @@ def load(path: Path) -> tuple[list[LikelyRule], list[str]]:
     return rules, errors
 
 
-def _private(mac: str) -> bool:
-    hexed = mac.replace(":", "").replace("-", "")
-    return len(hexed) == 12 and all(c in "0123456789abcdefABCDEF" for c in hexed) and bool(int(hexed[1], 16) & 2)
+def _bare(mac: str) -> str | None:
+    """A MAC as 12 lower-case hex digits (colons, dashes or none: round 6d0ce384 item 6), else None (a dotted or torn MAC)."""
+    hexed = mac.replace(":", "").replace("-", "").lower()
+    return hexed if len(hexed) == 12 and all(c in "0123456789abcdef" for c in hexed) else None
+
+
+def _private(hexed: str | None) -> bool:
+    return hexed is not None and bool(int(hexed[1], 16) & 2)
+
+
+def _bare_prefix(prefix: str) -> str:
+    return prefix.replace(":", "").replace("-", "").lower()
 
 
 def matches(device: dict, when: dict) -> bool:
     ports = {p.get("port") for p in device.get("ports") or [] if isinstance(p, dict) and type(p.get("port")) is int}
-    macs = [m.lower().replace("-", ":") for m in device.get("macs") or [] if isinstance(m, str) and m]   # 02-42-… is 02:42:…
+    macs = [_bare(m) for m in device.get("macs") or [] if isinstance(m, str) and m]   # once, before every check
     vendor = device.get("vendor") if isinstance(device.get("vendor"), str) else ""
     checks = {
         "ports_any": lambda w: bool(ports & set(w)),
@@ -91,7 +101,8 @@ def matches(device: dict, when: dict) -> bool:
         "ports_only": lambda w: ports <= set(w),
         "vendor_any": lambda w: any(re.search(rf"(?<![A-Za-z0-9]){re.escape(x)}(?![A-Za-z0-9])", vendor, re.IGNORECASE) for x in w),
         "mac_private": lambda _w: bool(macs) and all(_private(m) for m in macs),
-        "mac_prefix_none": lambda w: not any(m.startswith(x.lower()) for m in macs for x in w),
+        # a MAC that is not 12 hex digits matches no prefix; mac_private already fails on it
+        "mac_prefix_none": lambda w: not any(m is not None and m.startswith(_bare_prefix(x)) for m in macs for x in w),
     }
     return all(checks[k](v) for k, v in when.items())
 
@@ -103,6 +114,6 @@ def assign(devices: list[dict], rules: list[LikelyRule]) -> None:
         if (d.get("role") or "unknown") != "unknown":
             continue
         fragile = d.get("fragile") is True
-        hit = next((r for r in rules if not (fragile and set(r.when) <= MAKER_ONLY) and matches(d, r.when)), None)
+        hit = next((r for r in rules if not (fragile and not PORT_HINTS & set(r.when)) and matches(d, r.when)), None)
         if hit is not None:
             d["role_likely"] = {"rule": hit.id, "label": hit.label, "why": hit.why, "source": hit.source}

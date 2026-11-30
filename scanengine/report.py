@@ -915,9 +915,6 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
         + [p for p in [report_vulns.summary_point(vulns_ctx)] if p],
         "findings": expanded,
         "rule_errors": report.get("rule_errors") or [],
-        # NEXT 270 review N1: entries of config/likely-roles.yml that were refused (a refused entry guesses nothing), listed
-        # beside the rules that would not read; empty on a run whose table read, so the page is as before
-        "likely_role_errors": [e for e in report.get("likely_role_errors") or [] if isinstance(e, str)],
         "warnings": [w for w in report.get("warnings") or [] if isinstance(w, str)],
         # the site's two answers, beside the run's own two above: how many findings every device of
         # which the site has excepted for a date (annotated, so still listed and still counted under

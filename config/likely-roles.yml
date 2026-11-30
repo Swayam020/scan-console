@@ -7,7 +7,8 @@
 # MAC has the locally administered bit set); mac_prefix_none (no MAC starts with one of these; dashes read as colons). Every
 # rule names its source; a source line that is our reading, not a published fact, says "judgement:".
 # A port is any port the scan recorded open, "unconfirmed" ones included (a hint, never a finding). A rule that reads only the
-# maker (vendor_any alone) never labels a device the scanner judged fragile (review dd80035e S4).
+# maker, or anything else with no positive port condition (no ports_any, no ports_all), never labels a device the scanner judged
+# fragile (review dd80035e S4; round 6d0ce384 item 5). MACs are read as bare lower-case hex, whatever their separators.
 likely:
   - id: apple-mobile
     label: Apple iPhone or iPad
@@ -50,10 +51,10 @@ likely:
     why: its network card was made by a maker of network equipment and office phones
     source: IEEE OUI registry (the MAC's maker)
   - id: pc-nic
-    label: PC or laptop
+    label: PC, laptop or server
     when: {vendor_any: [Intel, Liteon, Lite-On, "Cloud Network Technology", "Hon Hai", "Foxconn", "Rivet Networks", Killer]}
-    why: its network card was made by a maker of PC and laptop network cards
-    source: "IEEE OUI registry (the MAC's maker); judgement: these makers' Wi-Fi and Ethernet cards are mostly in PCs and laptops"
+    why: its network card was made by a maker of PC, laptop and server network cards
+    source: "IEEE OUI registry (the MAC's maker); judgement: these makers' Wi-Fi and Ethernet cards are mostly in PCs, laptops and servers"
   - id: phone-or-tv
     label: Phone or TV
     when: {vendor_any: [Samsung, OnePlus, Oppo, Vivo, LG, Realme]}
@@ -62,5 +63,5 @@ likely:
   - id: personal-private-mac
     label: Personal device (phone or laptop with a private Wi-Fi address) or a virtual machine
     when: {mac_private: true, ports_only: [49152], mac_prefix_none: ["52:54:00", "02:42", "0a:00:27"]}
-    why: it uses a private (randomised) MAC address, as phones and laptops do on Wi-Fi, and has no service open other than 49152 (UPnP); a virtual machine can look the same
+    why: it uses a private (randomised) MAC address, as phones and laptops do on Wi-Fi, and has no service open other than 49152; a virtual machine can look the same
     source: IEEE 802 locally administered bit; private Wi-Fi addresses on iOS 14+, Android 10+, Windows 10+; QEMU/KVM, Docker and VirtualBox prefixes left out
