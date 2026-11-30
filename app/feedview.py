@@ -35,7 +35,7 @@ from pathlib import Path
 
 from app import livestep
 from app.manager import STAGE_LOGS, STOP_MARKER
-from app.rundata import run_dir_for
+from app.rundata import PRODUCT_RULES, run_dir_for
 from app.web_runs import RUN_FILES
 from scanengine import acktext, inventory, oui
 from scanengine.authority import FREE_RUN_MAX
@@ -44,6 +44,7 @@ from scanengine.engagement import EngagementError, load_engagement
 from scanengine.report import is_plain_file
 from scanengine.vulnkb.match_banner import parse_cpe
 from scanengine.report_vulns import addr_key, vuln_totals, vulns_context
+from scanengine import rules as rules_mod
 from scanengine.rules import SEVERITIES
 from scanengine.run import StageState
 from scanengine.site import SiteError, load_site, sites_dir
@@ -646,6 +647,26 @@ def _diff_event(diff: dict, devices: list[dict]) -> dict:
             "gone": diff.get("gone") or [], "agents": diff.get("agents"), "changes": changes}
 
 
+PRODUCT_CONDITIONS = frozenset(rules_mod.VULN_KEYS) | {"product_regex"}
+
+
+def _rules_without_products(sites_path: Path, site: str) -> tuple[frozenset, frozenset]:
+    """(rule ids, role names) that read no product and no CVE row, in the product's rules with the site's own on top, the two
+    layers analyse evaluates (review cc5b300f MUST-A). A role name counts only when no product_regex role rule gives it. Fails
+    closed: rules that will not load, or load with any error, give two empty sets, so every such finding hit and role is held;
+    a finding whose rule is not in today's rules (an edited site file) is not in the set either."""
+    own = Path(sites_path) / site / "rules.yml"
+    try:
+        rs = rules_mod.load_layers(PRODUCT_RULES, own if own.is_file() else None)
+    except Exception:
+        return frozenset(), frozenset()
+    if rs.errors:
+        return frozenset(), frozenset()
+    product_roles = {r.role for r in rs.roles if PRODUCT_CONDITIONS & set(r.when)}
+    return (frozenset(r.id for r in rs.rules if not PRODUCT_CONDITIONS & set(r.when)),
+            frozenset(r.role for r in rs.roles if r.role not in product_roles) | {"unknown"})
+
+
 def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
              memo: FileMemo | None = None, lan: bool = False,
              sites_root: Path | None = None, stop_held: bool = False) -> dict | None:
@@ -698,6 +719,19 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
     v_patched = frozenset(d["id"] for d in devices or [] if d.get("fragile") is not True
                           and any(isinstance(p, dict) for p in d.get("ports") or [])
                           and versions_finished & {d["id"], *_lst(d.get("ips"))})
+
+    # review cc5b300f MUST-A (pen: the hold covers findings): while held, a device not in v_patched (every device, while held)
+    # gets no finding hit whose rule reads a product or a CVE row, and no role a product_regex role rule gives
+    v_held = v_stopped and not v_settled
+    safe, safe_roles = _rules_without_products(sites_path, site) if v_held else (frozenset(), frozenset())
+    if v_held and findings is not None:
+        kept = []
+        for f in findings:
+            hits = [h for h in _lst(f.get("devices")) if f.get("rule") in safe
+                    or (isinstance(h, dict) and h.get("id") in v_patched)]
+            if hits:
+                kept.append({**f, "devices": hits})
+        findings = kept
 
     # the vulns step, as load_vulns / load_ruled_out / load_kb_as_of read it, off the memo
     if vdata is NOT_YET:
@@ -834,7 +868,10 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             ("role", "analyse", bool(d.get("role")),
              {"role": d.get("role"), "role_provisional": False}))
         v_finished = did in v_patched
+        role_held = v_held and not v_finished and d.get("role") not in safe_roles
         for what, stage, present, patch in wanted:
+            if what == "role" and role_held:
+                continue                            # review cc5b300f MUST-A: a product-based role, held with the products
             if present and (shown(stage) or (what == "services" and v_finished)):
                 events.append({"t": at(stage), "type": "update", "id": did, "what": what,
                                "port": None, "patch": patch})

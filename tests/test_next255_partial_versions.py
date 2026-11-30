@@ -441,7 +441,8 @@ def _appendix_b(rows, step):
 
 
 ROW = {"id": "192.0.2.10", "port": 80, "proto": "tcp", "service": "http", "product": "WidgetD 1.0"}
-PARTIAL_B = "Only the 2 hosts whose version check finished before the scan stopped are listed; 3 were not checked."
+# review cc5b300f (d): N counts every finished host, and one with no product is not in the table
+PARTIAL_B = "2 hosts finished before the scan stopped (those with a product are listed); 3 were not checked."
 
 
 @pytest.mark.parametrize("reason", ["stopped by user", "authorised window ended"])
@@ -451,10 +452,10 @@ def test_must2_appendix_b_says_only_the_finished_hosts_are_listed(reason):
 
 
 def test_must2_pin_a_done_step_has_no_partial_line_and_no_rows_keeps_its_words():
-    assert "whose version check finished" not in _appendix_b([ROW], {"state": "done", "reason": None, "finished": None,
+    assert "finished before the scan stopped" not in _appendix_b([ROW], {"state": "done", "reason": None, "finished": None,
                                                                     "not_finished": None})
     empty = _appendix_b([], {"state": "stopped", "reason": "stopped by user", "finished": 0, "not_finished": 3})
-    assert "whose version check finished" not in empty and "did not finish" in empty
+    assert "finished before the scan stopped" not in empty and "did not finish" in empty
 
 
 def test_must2_versions_step_carries_the_stop_counts():
@@ -474,7 +475,9 @@ def test_must2_versions_step_carries_the_stop_counts():
 def test_must2_without_a_count_the_listed_hosts_are_counted():
     text = _appendix_b([ROW, {**ROW, "port": 443}, {**ROW, "id": "192.0.2.20"}],
                        {"state": "stopped", "reason": "stopped by user", "finished": None, "not_finished": None})
-    assert "Only the 2 hosts whose version check finished before the scan stopped are listed." in text
+    assert "2 hosts finished before the scan stopped (those with a product are listed)." in text
+    one = _appendix_b([ROW], {"state": "stopped", "reason": "stopped by user", "finished": 1, "not_finished": 1})
+    assert "1 host finished before the scan stopped (those with a product are listed); 1 was not checked." in one
 
 
 # S3: the finished lists are address lists: no reader prints them
@@ -522,46 +525,83 @@ def test_s5_any_failure_in_the_classification_still_raises_the_stop(tmp_path, mo
     assert type(exc) is Stopped and got is None
     assert exc.counts["finished"] == [] and {f["ip"] for f in exc.counts["not_finished"]} == {A, C}
     assert exc.counts["cleanup_failed"] == "the Stop's results could not be sorted: RuntimeError"
+    # review cc5b300f (c): a host that never started is not "its read finished": one label true of every host
+    assert {f["reason"] for f in exc.counts["not_finished"]} == {versions.NOT_SORTED}
+    assert "finished" not in versions.NOT_SORTED.replace("whether its read finished", "")
 
 
-# S6: on loopback, the manager's stopping / stop_failed holds too (before run.json or the marker say so)
-@pytest.mark.parametrize("phase, held", [
-    ({"phase": "running", "here": True, "stopping": True, "stop_failed": False}, True),
-    ({"phase": "running", "here": True, "stopping": False, "stop_failed": True}, True),
-    ({"phase": "idle", "site": None, "run_id": None, "stopping": True, "stop_failed": False}, True),        # slot freed, answer due
-    ({"phase": "idle", "site": None, "run_id": None, "stopping": False, "stop_failed": True, "stop_failed_run": None}, True),
-    ({"phase": "idle", "site": None, "run_id": None, "stopping": False, "stop_failed": True, "stop_failed_run": "x/y"}, False),
-    ({"phase": "idle", "site": None, "run_id": None, "stopping": False, "stop_failed": False}, False),
-], ids=["stopping", "stop-failed", "stopping-slot-freed", "stop-failed-unnamed", "other-run-failed", "no-stop"])
-def test_s6_the_feed_holds_while_the_manager_reports_a_stop(tmp_path, phase, held):
+def test_s5_a_whole_xml_of_an_unfinished_host_that_will_not_delete_derives_nothing(tmp_path, monkeypatch):
+    """Review cc5b300f (c), mutation R7: C's call wrote a whole, parseable XML and was stopped before it returned; deleting it
+    raises OSError. derive reads every file in the folder, so nothing is derived: A's finished read is not recorded either."""
+    real = Path.unlink
+
+    def unlink(self, *a, **k):
+        if self.name == f"{C}.xml":
+            raise OSError("Operation not permitted")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    exc, got = _stop_run(tmp_path, {A: "ok", C: "stop-whole"})
+    assert type(exc) is Stopped and got is None                       # C's TornD product never reaches versions.json
+    assert (tmp_path / "versions" / f"{C}.xml").is_file()
+    assert exc.counts["finished"] == [] and exc.counts["probed"] == 0
+    assert {(f["ip"], f["reason"]) for f in exc.counts["not_finished"]} == {(A, versions.NOT_RECORDED), (C, NOT_FINISHED)}
+    assert exc.counts["cleanup_failed"] == "not every unfinished host's file could be deleted: versions.json not written"
+
+
+# S6 (review cc5b300f: the run-exact facts web_runs._held reads): on loopback, this run's stop still out
+# (manager.stop_out), a failed stop of this run (manager.failed_stop), or this console's own live run whose stop said
+# not_stopped (the own slot's stop_failed) holds too, before run.json or the marker say so; another run's does not
+OTHER = ("other", "20261130_000000")
+
+
+def _s6_body(tmp_path, *, out=(), failed=(), own_failed=False, broken=False):
     from fastapi.testclient import TestClient
     from app.main import create_app
     run_dir, _ = _stopped_in_versions(tmp_path, all_rows=True)
     site, run_id = run_dir.parent.name, run_dir.name
-    if phase.get("phase") == "running":
-        phase = {**phase, "site": site, "run_id": run_id}
+    here = {"this": (site, run_id), "other": OTHER}
     app = create_app(run_dir.parents[1], run_dir.parents[2] / "sites", port=8765)
-    app.state.manager.quickstart_phase = lambda: dict(phase)
+    m = app.state.manager
+    if broken:
+        def boom(*a, **k):
+            raise RuntimeError("lock trouble")
+        m.stop_out = boom
+    else:
+        m.stop_out = lambda s, r: (s, r) in {here[w] for w in out}
+    m.failed_stop = lambda s, r: "tool left running" if (s, r) in {here[w] for w in failed} else None
+    if own_failed:
+        m.active = lambda: (site, run_id)
+        m.quickstart_phase = lambda: {"phase": "running", "here": True, "kind": "scan", "site": site, "run_id": run_id,
+                                      "stopping": False, "stop_failed": True}
     body = TestClient(app, base_url="http://127.0.0.1:8765").get(f"/api/runs/{site}/{run_id}/feed").json()
-    snap = body.get("snapshot", body)
+    return body.get("snapshot", body)
+
+
+@pytest.mark.parametrize("kw, held", [
+    (dict(out=["this"]), True),
+    (dict(failed=["this"]), True),
+    (dict(own_failed=True), True),
+    (dict(out=["other"]), False),
+    (dict(failed=["other"]), False),
+    (dict(), False),
+], ids=["stop-out", "failed-stop", "own-stop-failed", "other-run-out", "other-run-failed", "no-stop"])
+def test_s6_the_feed_holds_while_the_manager_reports_this_runs_stop(tmp_path, kw, held):
+    snap = _s6_body(tmp_path, **kw)
     if held:
         assert _services(snap) == {} and _vuln_devices(snap) == []
     else:
         assert sorted(_services(snap)) == FINISHED and set(_vuln_devices(snap)) <= set(FINISHED)
 
 
-def test_s6_a_phase_that_cannot_be_read_holds(tmp_path):
-    from fastapi.testclient import TestClient
-    from app.main import create_app
-    run_dir, _ = _stopped_in_versions(tmp_path)
-    app = create_app(run_dir.parents[1], run_dir.parents[2] / "sites", port=8765)
+def test_s6_a_manager_that_cannot_be_read_holds(tmp_path):
+    assert _services(_s6_body(tmp_path, broken=True)) == {}
 
-    def broken():
-        raise RuntimeError("lock trouble")
-    app.state.manager.quickstart_phase = broken
-    body = TestClient(app, base_url="http://127.0.0.1:8765").get(
-        f"/api/runs/{run_dir.parent.name}/{run_dir.name}/feed").json()
-    assert _services(body.get("snapshot", body)) == {}
+
+def test_s6_reads_the_run_exact_facts_not_the_phase():
+    src = (Path(__file__).resolve().parents[1] / "app" / "web_ui.py").read_text()
+    body = src[src.index("def _stop_held"):]
+    body = body[:body.index("\ndef ")]
+    assert "stop_out(site, run_id)" in body and "_stop_failed(c, site, run_id)" in body and "quickstart_phase" not in body
 
 
 # pen 30 Nov (after round 1): while the hold is active the vulns coverage word follows it, never "checked"
@@ -579,3 +619,125 @@ def test_vulns_coverage_after_a_confirmed_stop_reads_checked(tmp_path, lan):
     _, snap = _stopped_in_versions(tmp_path, all_rows=True)
     out = lan_view(snap) if lan else snap
     assert out["coverage"]["vulns"]["word"] == (feedview.client_text(feedview.CHECKED) if lan else feedview.CHECKED)
+
+
+# -- review cc5b300f MUST-A (pen ruling: the hold covers findings) ------------------------------------------------------------
+# While the Stop is held, for a device not in v_patched (every device, while held), no finding hit whose rule uses a vuln_* or
+# product_regex condition is sent or counted, and no role patch from a product_regex role. Once the Stop is confirmed, as today.
+def _findings(snap):
+    return {e["finding"]["rule"]: [h["id"] for h in e["finding"]["devices"]] for e in snap["events"] if e.get("type") == "finding"}
+
+
+def _roles(snap):
+    return {e["id"]: e["patch"]["role"] for e in snap["events"] if e.get("type") == "update" and e.get("what") == "role"}
+
+
+def _windows_role(run_dir, device="192.0.2.20"):
+    inv = json.loads((run_dir / "inventory.json").read_text())
+    for d in inv:
+        if d["id"] == device:
+            d["role"] = "windows"                     # rules.yml's product_regex role
+    (run_dir / "inventory.json").write_text(json.dumps(inv))
+
+
+def _resnap(run_dir, *, live=False, stop_held=False):
+    status = _status(run_dir)
+    if live:
+        status = {**(status or {}), "state": "running", "running": True}
+    return snapshot(run_dir.parents[1], run_dir.parent.name, run_dir.name, status, memo=FileMemo(),
+                    sites_root=run_dir.parents[2] / "sites", stop_held=stop_held)
+
+
+@pytest.mark.parametrize("lan", [False, True], ids=["analyst", "lan"])
+@pytest.mark.parametrize("held", HELD, ids=HELD_IDS)
+def test_must_a_no_vuln_or_product_finding_while_held(tmp_path, held, lan):
+    run_dir, snap = _stopped_in_versions(tmp_path, **held)
+    out = lan_view(snap) if lan else snap
+    got = _findings(out)
+    assert "vuln-kev-banner" not in got, got                   # the finding said "see the CVE section", which is empty
+    assert {"smb-signing-not-required", "tls-legacy-protocol"} <= set(got)    # no vuln_*/product_regex condition: unchanged
+    assert out["totals"]["findings"] == len(got) == 2
+
+
+@pytest.mark.parametrize("lan", [False, True], ids=["analyst", "lan"])
+@pytest.mark.parametrize("held", HELD, ids=HELD_IDS)
+def test_must_a_no_product_role_while_held(tmp_path, held, lan):
+    run_dir, _ = _stopped_in_versions(tmp_path, **held)
+    _windows_role(run_dir)
+    snap = _resnap(run_dir, live=held.get("live", False), stop_held=held.get("stop_held", False))
+    out = lan_view(snap) if lan else snap
+    roles = _roles(out)
+    assert "192.0.2.20" not in roles, roles                     # a product-based role, held
+    assert roles.get("192.0.2.21") == "linux"                    # a ports-based role still goes out
+
+
+@pytest.mark.parametrize("lan", [False, True], ids=["analyst", "lan"])
+def test_must_a_a_confirmed_stop_sends_them_as_today(tmp_path, lan):
+    run_dir, _ = _stopped_in_versions(tmp_path)
+    _windows_role(run_dir)
+    snap = _resnap(run_dir)
+    out = lan_view(snap) if lan else snap
+    assert _findings(out)["vuln-kev-banner"] == ["192.0.2.20"] and out["totals"]["findings"] == 3
+    assert _roles(out)["192.0.2.20"] == "windows"
+
+
+def test_must_a_a_rule_it_cannot_judge_is_held(tmp_path):
+    """Fail closed: a finding whose rule is not in today's rules (an edited site file), or rules that will not load, is held."""
+    run_dir, _ = _stopped_in_versions(tmp_path, marker=True)
+    fj = json.loads((run_dir / "findings.json").read_text())
+    rows = fj["findings"] if isinstance(fj, dict) else fj
+    rows.append({"rule": "gone-from-the-rules", "severity": "low", "title": "t", "action": "a",
+                 "devices": [{"id": "192.0.2.10", "name": ""}]})
+    (run_dir / "findings.json").write_text(json.dumps(fj))
+    got = _findings(_resnap(run_dir))
+    assert "gone-from-the-rules" not in got and "vuln-kev-banner" not in got
+    site_dir = run_dir.parents[2] / "sites" / run_dir.parent.name
+    site_dir.mkdir(parents=True, exist_ok=True)
+    (site_dir / "rules.yml").write_text("rules: [ {id: x\n")                # not YAML
+    snap = _resnap(run_dir)
+    assert _findings(snap) == {} and snap["totals"]["findings"] == 0      # nothing can be judged: every hit held
+
+
+# -- review cc5b300f SHOULD: the loopback host page follows the same hold -------------------------------------------------------
+def _host_page(tmp_path, *, lan=False, out=False, **held):
+    import re
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+    run_dir, _ = _stopped_in_versions(tmp_path, **held)
+    inv = json.loads((run_dir / "inventory.json").read_text())
+    for d in inv:                       # web, tls and ssh were stopped before they ran: a real run holds none of their data
+        for k in ("http", "web", "tls_issues", "ssh"):
+            d.pop(k, None)
+    (run_dir / "inventory.json").write_text(json.dumps(inv))
+    site, run_id = run_dir.parent.name, run_dir.name
+    app = create_app(run_dir.parents[1], run_dir.parents[2] / "sites",
+                     **({"lan_addr": "192.0.2.50", "lan_password": "pw", "port": 8765} if lan else {"port": 8765}))
+    if out:
+        app.state.manager.stop_out = lambda s, r: (s, r) == (site, run_id)
+    c = TestClient(app, base_url="http://192.0.2.50:8765" if lan else "http://127.0.0.1:8765")
+    if lan:
+        c.auth = ("x", "pw")
+    r = c.get(f"/runs/{site}/{run_id}/hosts/192.0.2.20")
+    return r.status_code, re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", r.text))
+
+
+@pytest.mark.parametrize("held", [dict(live=True), dict(marker=True), dict(window=True), dict(out=True)],
+                         ids=["stop-out-run", "stop-unconfirmed", "window-end", "manager-stop-out"])
+def test_host_page_holds_cves_and_products_while_held(tmp_path, held):
+    import re
+    status, text = _host_page(tmp_path, **held)
+    assert status == 200
+    assert not re.search(r"CVE-\d{4}-\d+", text), text[:400]
+    assert not any(p in text for p in ("nginx", "OpenSSH")), text[:400]
+    assert "wait until the stop is confirmed" in text
+    assert "vuln-kev-banner" not in text and "Known-exploited" not in text
+
+
+def test_host_page_shows_them_once_the_stop_is_confirmed(tmp_path):
+    import re
+    status, text = _host_page(tmp_path)
+    assert status == 200 and re.search(r"CVE-\d{4}-\d+", text) and ("nginx" in text or "OpenSSH" in text)
+
+
+def test_host_page_pin_lan_has_no_host_page(tmp_path):
+    assert _host_page(tmp_path, lan=True, marker=True)[0] == 404

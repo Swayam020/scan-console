@@ -148,6 +148,9 @@ def _run_per_host(ctx: StageContext, targets: dict[str, list[int]], slots: int) 
 
 NOT_FINISHED = "stopped before this host's read finished"
 NOT_RECORDED = "its read finished, but the results could not be recorded after the Stop"
+# review cc5b300f (c): when the Stop's results could not be sorted at all, whether a host's read finished (or ever started)
+# is not known, so one label true of every host
+NOT_SORTED = "stopped; whether its read finished could not be told"
 
 
 def _stopped_with_finished(ctx: StageContext, out: Path, order: list[str], futures, stop: Stopped) -> Stopped:
@@ -163,7 +166,7 @@ def _stopped_with_finished(ctx: StageContext, out: Path, order: list[str], futur
         stop.counts = _keep_finished(ctx, out, order, futures)
     except Exception as exc:                          # noqa: BLE001  (any failure: the Stop must go up)
         stop.counts = {"probed": 0, "finished": [], "failed_hosts": 0, "failed": [],
-                       "not_finished": [{"ip": ip, "reason": NOT_RECORDED} for ip in order],
+                       "not_finished": [{"ip": ip, "reason": NOT_SORTED} for ip in order],
                        "cleanup_failed": f"the Stop's results could not be sorted: {type(exc).__name__}"}
     return stop
 

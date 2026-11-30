@@ -452,6 +452,23 @@ def _fragile_why(c: Console, site: str, state, device: dict) -> str | None:
     return report.fragile_reason(got, nets, _str_list(device, "ips") or [device["id"]])
 
 
+HELD_CVES = {"unreadable": True, "note": "CVE results wait until the stop is confirmed"}
+
+
+def _versions_held(c: Console, site: str, run_id: str, rd: rundata.RunData) -> bool:
+    """NEXT 255 [SAFETY: the Stop path] (review cc5b300f): the feed's hold, for this page. With the versions stage stopped,
+    nothing it kept is shown until the Stop is done and confirmed: run.json not yet "stopped" (a Stop still out, a window end),
+    the stop-not-confirmed marker, or on loopback this console's own stop of this run out or failed (web_ui._stop_held)."""
+    stages = rd.state.get("stages") if isinstance(rd.state, dict) else None
+    v = stages.get("versions") if isinstance(stages, dict) else None
+    if not isinstance(v, dict) or v.get("state") != "stopped":
+        return False
+    from app.feedview import stop_unconfirmed      # here, not at the top: feedview imports web_runs
+    from app.web_ui import _stop_held
+    return (rd.state.get("state") != "stopped" or stop_unconfirmed(rd.dir)
+            or (not c.readonly and _stop_held(c, site, run_id)))
+
+
 @router.get("/runs/{site}/{run_id}/hosts/{device_id}")
 def host_page(request: Request, site: str, run_id: str, device_id: str, tier: str = ""):
     """One device: its identity, its agent (or either of the two reasons it may not have one) on a
@@ -469,13 +486,23 @@ def host_page(request: Request, site: str, run_id: str, device_id: str, tier: st
     device = _find(rd, device_id)
     if device is None:
         raise HTTPException(status_code=404, detail=f"this run saw no device at {device_id}")
+    held = _versions_held(c, site, run_id, rd)
+    detail = _detail(device)
+    findings = rundata.device_findings(rd, device["id"])
+    if held:
+        # review cc5b300f: while the Stop is held, as the feed holds it, no product, no CVE row and no finding whose rule reads
+        # a product or a CVE row (feedview._rules_without_products: fails closed)
+        from app.feedview import _rules_without_products
+        safe = _rules_without_products(c.sites_root, site)[0]
+        detail["ports"] = [{**p, "product": None} for p in detail["ports"]]
+        findings = [f for f in findings if f.get("rule") in safe]
     return c.render(request, "host.html", {
-        "site": site, "run_id": run_id, "run": rd.state, "device": _detail(device),
+        "site": site, "run_id": run_id, "run": rd.state, "device": detail,
         "fragile_why": _fragile_why(c, site, rd.state, device),
         **views.run_notice(rd.state), "siem_configured": _siem_configured(c, site),
-        "cves": _cves(rd, device["id"], tier, f"/runs/{site}/{run_id}/hosts/{device['id']}"),
+        "cves": HELD_CVES if held else _cves(rd, device["id"], tier, f"/runs/{site}/{run_id}/hosts/{device['id']}"),
         "findings": [{"severity": _text(f, "severity") or "unknown", "rule": _text(f, "rule"),
                       "title": _text(f, "title"), "action": _text(f, "action"),
                       "evidence": _str_list(f, "evidence")}
-                     for f in rundata.device_findings(rd, device["id"])],
+                     for f in findings],
         "history": _history(c, rd, device)})
