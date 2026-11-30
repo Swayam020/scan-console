@@ -322,12 +322,25 @@ export function networksOf(meta, state) {
  *  /24 still reads as Servers, Endpoints, Network devices …; the other-addresses and internet-facing buckets stay whole. A scope
  *  with many networks keeps them whole once the split would pass MAX_DISTRICTS (the map stays readable). Each district carries
  *  `name` (a class label, or the bucket's label), `cidr` ('' for a bucket) and its devices; nothing is named that was not detected. */
-export const MAX_DISTRICTS = 9;
+export const MAX_DISTRICTS = 16;   // likely groups (A: own groups) can add up to ~10 on one network
 export function districtsOf(meta, state) {
   const nets = networksOf(meta, state), known = new Set(CLASSES.map((c) => c.id));
   const split = (n) => {
     const groups = CLASSES.map((c) => ({ c, devices: n.devices.filter((v) => (known.has(classOf(v)) ? classOf(v) : 'unknown') === c.id) })).filter((g) => g.devices.length);
-    return groups.map(({ c, devices }) => ({ id: `${n.id}|${c.id}`, cidr: n.cidr, name: c.label, label: `${c.label}, ${n.label}`, cls: c.id, net: n.id, devices }));
+    // Swayam 30 Nov 13:0x "A: own groups": each likely label (NEXT 270 role_likely) is its own group, said "Likely …", the biggest
+    // first; "Not identified yet" keeps only the devices with no guess
+    const out = [];
+    for (const { c, devices } of groups) {
+      if (c.id === 'unknown') {
+        const by = new Map(); for (const v of devices) { const k = v.role_likely?.label || ''; if (!by.has(k)) by.set(k, []); by.get(k).push(v); }
+        for (const [k, ds] of [...by].filter(([k]) => k).sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))) {
+          const nm = `Likely ${k.replace(/\s*\(.*\)\s*$/, '')}`;
+          out.push({ id: `${n.id}|likely|${k}`, cidr: n.cidr, name: nm, label: `${nm}, ${n.label}`, cls: 'unknown', likely: k, net: n.id, devices: ds });
+        }
+        if (by.has('')) out.push({ id: `${n.id}|unknown`, cidr: n.cidr, name: c.label, label: `${c.label}, ${n.label}`, cls: c.id, net: n.id, devices: by.get('') });
+      } else out.push({ id: `${n.id}|${c.id}`, cidr: n.cidr, name: c.label, label: `${c.label}, ${n.label}`, cls: c.id, net: n.id, devices });
+    }
+    return out;
   };
   const whole = (n) => ({ id: n.id, cidr: n.cidr, name: n.cidr ? 'Network' : n.label, label: n.label, cls: null, net: n.id, devices: n.devices });
   const parts = nets.map((n) => (n.cidr ? split(n) : [whole(n)]));

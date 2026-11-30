@@ -29,25 +29,23 @@ def _fill(n):
 
 @sts.needs_node
 def test_the_groups_fill_the_network_ring():
-    for groups, room, floor in [(GROUPS, LIVE_1920, .28), (GROUPS_17, LIVE_1366, .28), (ONE_1920, LIVE_1920, .55), (ONE_1366, LIVE_1366, .5)]:
+    # RING-B-30N: circle packing, names inside the rings: fill well over build 10's floors (0.28 done, 0.5-0.55 mid-scan)
+    for groups, room, floor in [(GROUPS, LIVE_1920, .58), (GROUPS_17, LIVE_1366, .56), (ONE_1920, LIVE_1920, .9), (ONE_1366, LIVE_1366, .9)]:
         p = _plan([{"groups": groups}], room)
         _check(p, room)                                                         # every dot inside, clear of the cards, subnet on its ring
         n = p["nets"][0]
         assert _fill(n) >= floor, (room["W"], len(groups), _fill(n))
-        assert all(g["lines"] == 1 for g in n["groups"])                       # the names on one line
-        assert len({round(g["base"], 3) for g in n["groups"] if abs(g["y"] - n["groups"][0]["y"]) < .01}) == 1   # one baseline a row
 
 
 @sts.needs_node
 def test_the_ring_hugs_its_groups_and_the_groups_are_readable():
     for groups, room in [(GROUPS, LIVE_1920), (GROUPS_17, LIVE_1366), (ONE_1920, LIVE_1920), (ONE_1366, LIVE_1366)]:
         n = _plan([{"groups": groups}], room)["nets"][0]
-        xl, xr = min(g["x"] - g["w"] / 2 for g in n["groups"]), max(g["x"] + g["w"] / 2 for g in n["groups"])
-        yt, yb = min(g["base"] - g["lh"] for g in n["groups"]), max(g["y"] + g["b"] for g in n["groups"])
-        assert (n["rx"] - (xr - xl) / 2) / n["rx"] <= .2, ("side margin", room["W"], n["rx"], xl, xr)
-        assert (n["ry"] - (yb - yt) / 2) / n["ry"] <= .42, ("top/bottom margin", room["W"], n["ry"], yt, yb)
-        big = max(g["a"] for g in n["groups"])
-        assert all(g["a"] >= .6 * big - .01 and 2 * g["a"] >= g["nameW"] - .01 for g in n["groups"])   # no tiny ring beside a big one
+        sq = n["sq"]
+        far = max(math.hypot(g["x"] - n["cx"], (g["y"] - n["cy"]) / sq) + g["a"] for g in n["groups"])
+        assert n["rx"] - far <= 8 + n["rx"] * (1 / math.cos(math.pi / 32) - 1) + .01, ("margin", room["W"], n["rx"], far)   # 8 px round the outermost
+        assert all(g["a"] >= 30 - .01 for g in n["groups"])                    # NEST.RMIN: a lone device's ring still reads
+        assert all(2 * g["orb"][0] >= 40 for g in n["groups"] if g["m"] > 1), [g["orb"] for g in n["groups"]]   # a hole the name can sit in
 
 
 def _frame(groups, room, views=("low", "top")):
@@ -108,7 +106,7 @@ def test_turned_views_are_framed_and_follow_the_ring_and_names_keep_by_their_rin
     assert "go(name) { if (!opt.camera) return; if (FIELD && (name === 'low' || name === 'top')) { fitFor = { [name]: fitView(VW[name]) }; goTo(fitFor[name]); return; }" in JS
     assert "if (held) { fitFor = { [held]: fitView(VW[held]) }; Object.assign(cam, fitFor[held]); }" in JS   # devices still arriving
     assert "const HG = FIELD ? HOR - FIELD_LIFT : HOR;" in JS and "s * MK]" in JS         # the field's ground; marks keep their size
-    un = JS[JS.index("  function unclash() {"):JS.index("  function unclash() {") + 6000]
+    un = JS[JS.index("  function unclash() {"):JS.index("\n  function ", JS.index("  function unclash() {") + 10)]   # the whole function (RING-B-30N grew it)
     assert "if (y0 - y > (FIELD ? 40 : 120)" in un and "e.dataset.under" in un and "e.dataset.alt" in un
 
 
