@@ -562,3 +562,20 @@ def test_s6_a_phase_that_cannot_be_read_holds(tmp_path):
     body = TestClient(app, base_url="http://127.0.0.1:8765").get(
         f"/api/runs/{run_dir.parent.name}/{run_dir.name}/feed").json()
     assert _services(body.get("snapshot", body)) == {}
+
+
+# pen 30 Nov (after round 1): while the hold is active the vulns coverage word follows it, never "checked"
+@pytest.mark.parametrize("held", HELD, ids=HELD_IDS)
+@pytest.mark.parametrize("lan", [False, True], ids=["analyst", "lan"])
+def test_vulns_coverage_follows_the_hold(tmp_path, held, lan):
+    _, snap = _stopped_in_versions(tmp_path, all_rows=True, **held)
+    out = lan_view(snap) if lan else snap
+    assert out["coverage"]["vulns"] == out["coverage"]["services"], out["coverage"]
+    assert out["coverage"]["vulns"]["word"] != (feedview.client_text(feedview.CHECKED) if lan else feedview.CHECKED)
+
+
+@pytest.mark.parametrize("lan", [False, True], ids=["analyst", "lan"])
+def test_vulns_coverage_after_a_confirmed_stop_reads_checked(tmp_path, lan):
+    _, snap = _stopped_in_versions(tmp_path, all_rows=True)
+    out = lan_view(snap) if lan else snap
+    assert out["coverage"]["vulns"]["word"] == (feedview.client_text(feedview.CHECKED) if lan else feedview.CHECKED)

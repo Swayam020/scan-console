@@ -691,9 +691,9 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
     v_entry = stages.get("versions") or {}
     v_stopped = v_entry.get("state") == "stopped"
     v_fin = (v_entry.get("counts") or {}).get("finished") if v_stopped else None
+    v_settled = state == "stopped" and not stop_held and not stop_unconfirmed(run_dir)    # the Stop is done and confirmed
     versions_finished = frozenset(v_fin) if (
-        state == "stopped" and isinstance(v_fin, list) and v_fin and all(isinstance(i, str) for i in v_fin)
-        and not stop_held and not stop_unconfirmed(run_dir)) else frozenset()
+        v_settled and isinstance(v_fin, list) and v_fin and all(isinstance(i, str) for i in v_fin)) else frozenset()
     # the devices that get that services patch: probed (not fragile), with ports, in the finished list
     v_patched = frozenset(d["id"] for d in devices or [] if d.get("fragile") is not True
                           and any(isinstance(p, dict) for p in d.get("ports") or [])
@@ -756,6 +756,12 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         if totals["matches"] is None and coverage["vulns"]["word"] == CHECKED:
             coverage["vulns"] = {"word": NOT_CHECKED, "state": "unreadable",
                                  "reason": "the vulnerability results cannot be read"}
+    # NEXT 255 (pen 30 Nov, after round 1): with versions stopped, while the hold is on (run.json not yet stopped, which a
+    # window end also leaves, the marker, the manager's stopping/stop_failed) no CVE row is sent, so the vulns word follows
+    # the services word (the held one), never "checked"; once the Stop is confirmed it reads as the vulns step recorded,
+    # over the finished hosts' rows (none when none finished: the lookup ran over nothing, test_b10_noversion_node)
+    if v_stopped and not v_settled and coverage["vulns"]["word"] in (CHECKED, PARTLY):
+        coverage["vulns"] = dict(coverage["services"])
 
     # events
     def at(stage):
