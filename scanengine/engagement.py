@@ -496,43 +496,72 @@ def load_profiles(path) -> dict:
     return out
 
 
-_COMMON_LINE = re.compile(r"\A([ \t]+)common_ports:[ \t]*(true|false)[ \t]*(#.*)?\r?\Z")
+_COMMON_LINE = re.compile(r"\A([ \t]+)common_ports:[ \t]*(true|false)[ \t]*(#.*)?\Z")
 _COMMENT = re.compile(r"(?:\A|[ \t])#")          # YAML: a comment starts at a '#' that begins the line or follows a blank
-_DOC_MARK = re.compile(r"\A(---|\.\.\.)[ \t]*(#.*)?\r?\Z")
+_YAML_LINES = re.compile("\r\n|[\r\n\x85  ]")  # PyYAML's own line breaks, so a node's mark.line is an index here
+_MERGE = "tag:yaml.org,2002:merge"
 
 
 def _literal_common_ports(path, text: str, profiles: dict) -> None:
     """FIX 1 review NIT-6 + NEXT 276 (as site.yml's hypervisor_read): `common_ports` turns probes on, so the value loaded
     must be what the file's own lines say, profile by profile. YAML 1.1 reads yes/on/TRUE as true, a quoted or escaped
-    key ("common\\x5fports") hides the name from a line search, and a nested or block-scalar line can carry the name
-    without being the key. So: the file's top-level lines are its profiles, in the loaded order; a profile that loads a
-    `common_ports` has exactly one line `common_ports: true|false` at its own key indent, whose word is the value
-    loaded; and no other line names common_ports outside a comment. A comment that mentions it is never read."""
+    key ("common\\x5fports") hides the name from a line search, and flow style, merges and aliases move a value away
+    from its line. So the YAML node tree decides (round 2, automated security review of d2f8540a: line grouping guessed
+    the structure): every key named common_ports anywhere is a plain key directly in a block-style profile of a
+    block-style file, at most one per profile, its value a plain true or false on the key's own line, and that line is
+    exactly `common_ports: true|false`; no merge key at the top or in a profile; the loaded value is that word. Then a
+    line scan only adds refusals: a line that names common_ports outside a comment is one of those lines (a block
+    scalar that reads like the key). A comment that mentions it is never read."""
     def fail(why):
         raise ProfileError(f"{path}: common_ports must be the word true or false, once in its own profile, on its own "
                            f"line ({why})")
-    blocks: list[list[str]] = []
-    for ln in text.splitlines():
-        if not ln.strip() or ln.lstrip().startswith("#") or _DOC_MARK.match(ln):
-            continue
-        if not ln[0].isspace():
-            blocks.append([ln])
-        elif blocks:
-            blocks[-1].append(ln)
-    if len(blocks) != len(profiles):
-        fail(f"{len(blocks)} top-level lines for {len(profiles)} profiles")
+    try:
+        root = yaml.compose(text, Loader=yaml.SafeLoader)
+    except yaml.YAMLError as exc:
+        fail(f"the file cannot be read: {exc}")
+    lines = _YAML_LINES.split(text)
+    found = []                                     # (mapping node, depth, key node, value node), aliases re-entered
+
+    def walk(node, depth, path_ids):
+        if id(node) in path_ids:                   # an alias back into its own parent
+            return
+        inner = path_ids | {id(node)}
+        if isinstance(node, yaml.MappingNode):
+            for k, v in node.value:
+                if isinstance(k, yaml.ScalarNode) and k.value == "common_ports":
+                    found.append((node, depth, k, v))
+                walk(k, depth + 1, inner)
+                walk(v, depth + 1, inner)
+        elif isinstance(node, yaml.SequenceNode):
+            for x in node.value:
+                walk(x, depth + 1, inner)
+    walk(root, 0, frozenset())
+    if not isinstance(root, yaml.MappingNode) or len(root.value) != len(profiles):
+        fail("the file's top level is not its profiles, one each")
+    blocks = [v for _, v in root.value]
+    if any(k.tag == _MERGE for k, _ in root.value) or any(
+            isinstance(v, yaml.MappingNode) and any(k.tag == _MERGE for k, _ in v.value) for v in blocks):
+        fail("a merge key at the top or in a profile")
+    if len({id(k) for _, _, k, _ in found}) != len(found):
+        fail("an alias repeats it")
+    words, key_lines = {}, set()
+    for node, depth, k, v in found:
+        line = k.start_mark.line
+        m = _COMMON_LINE.match(lines[line]) if line < len(lines) else None
+        if (depth != 1 or not any(node is b for b in blocks) or node.flow_style or root.flow_style or id(node) in words
+                or k.style is not None or not isinstance(v, yaml.ScalarNode) or v.style is not None
+                or v.value not in ("true", "false") or v.start_mark.line != line or v.end_mark.line != line
+                or not m or len(m.group(1)) != k.start_mark.column or m.group(2) != v.value):
+            fail(f"line {line + 1}: not a plain `common_ports: true|false` line directly in a block-style profile")
+        words[id(node)] = v.value
+        key_lines.add(line)
     for (name, entry), block in zip(profiles.items(), blocks):
-        body = block[1:]
-        indent = next((ln[:len(ln) - len(ln.lstrip())] for ln in body), None)
-        hits = [ln for ln in [block[0], *body] if "common_ports" in _COMMENT.split(ln, 1)[0]]
-        lines = [m for ln in hits if (m := _COMMON_LINE.match(ln)) and m.group(1) == indent]
-        if len(lines) != len(hits):
-            fail(f"profile {name}: a line names it at another depth or in another form")
-        loaded = isinstance(entry, dict) and "common_ports" in entry
-        if not loaded and not lines:
-            continue
-        if not loaded or len(lines) != 1 or (lines[0].group(2) == "true") is not entry["common_ports"]:
+        loaded, word = isinstance(entry, dict) and "common_ports" in entry, words.get(id(block))
+        if loaded != (word is not None) or (loaded and (word == "true") is not entry["common_ports"]):
             fail(f"profile {name}: what loaded is not its one line")
+    for i, ln in enumerate(lines):
+        if "common_ports" in _COMMENT.split(ln, 1)[0] and i not in key_lines:
+            fail(f"line {i + 1}: names it but is not its key")
 
 
 def stage_problems(profiles: dict, profile: str, stages) -> list[str]:
