@@ -76,8 +76,14 @@ def load(path: Path) -> tuple[list[LikelyRule], list[str]]:
     if not isinstance(items, list):
         return [], [f"{Path(path).name}: no `likely:` list; no likely roles"]
     rules, errors, seen = [], [], set()
+    known = None
     for n, item in enumerate(items, 1):
         why = _check(item) or (f"id {item['id']!r} repeats" if item["id"] in seen else None)
+        if not why and item.get("fragile_ok"):
+            if known is None:
+                known = _signature_ids(Path(path).parent / "rules.yml")
+            bad = [x for x in item["fragile_ok"] if x not in known]
+            why = f"fragile_ok names no fragile signature of rules.yml: {bad[0]!r}" if bad else None
         if why:
             errors.append(f"{Path(path).name} entry {n}: {why}")
             continue
@@ -85,6 +91,15 @@ def load(path: Path) -> tuple[list[LikelyRule], list[str]]:
         rules.append(LikelyRule(item["id"], item["label"].strip(), item["why"].strip(), item["source"].strip(), dict(item["when"]),
                                 tuple(item.get("fragile_ok") or ())))
     return rules, errors
+
+
+def _signature_ids(rules_yml: Path) -> frozenset:
+    """NEXT 300 r3 (pen DECIDE-NIGHT-30N item 5, review 6c31d070 N2): the fragile signature ids of the product rules.yml beside the
+    table, which `fragile_ok` may name; an id outside them refuses the entry (never a silent no-op). Unreadable: none (fails closed)."""
+    try:
+        return frozenset(s.id for s in rules_mod.load(rules_yml).fragile)
+    except Exception:
+        return frozenset()
 
 
 def _bare(mac: str) -> str | None:

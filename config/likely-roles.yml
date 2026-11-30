@@ -66,10 +66,10 @@ likely:
     why: its network card was made by a maker of phones and TVs
     source: IEEE OUI registry (the MAC's maker)
   - id: vmware-guest
-    label: Virtual machine (VMware)
+    label: VMware virtual machine or host
     when: {vendor_any: [VMware], ports_only: []}
-    why: its network card is VMware's virtual card and no service is open
-    source: "IEEE OUI registry: VMware, Inc. (its virtual cards use 00:50:56, 00:0C:29, 00:05:69); judgement: with nothing open it is a guest, not an ESXi host (whose management ports are open)"
+    why: its network card is VMware's and no service is open
+    source: "IEEE OUI registry: VMware, Inc. (00:50:56, 00:0C:29, 00:05:69); judgement: most often a guest's virtual card, but an ESXi host's VMkernel card carries the same prefix (pen 30 Nov, review N3)"
   - id: personal-private-mac
     label: Personal device (phone or laptop with a private Wi-Fi address) or a virtual machine
     when: {mac_private: true, ports_only: [49152], mac_prefix_none: ["52:54:00", "02:42", "0a:00:27"]}
