@@ -34,11 +34,20 @@ Env switches (set by the test's launcher):
                             folder exists and status() has no run.json to read, widened (NEXT 166)
   FAKE_ESTIMATE_S=SEC       the first stage's counts carry `estimate_s` SEC, as the pipeline records
                             it at the stage's start (the step estimate's input, P2 §7.4)
-  FAKE_STAGE_FILES=DIR      with FAKE_GATE=FILE: run the stages in --stages order, each `running` until
-                            FILE holds a number above its index (0-based), then copy DIR/<stage>/* into
-                            the run folder (the files that stage writes), mark it `done`; after the last,
-                            kill the tool and finish `done`, exit 0 (the live feed's run, P2b). A SIGINT
-                            meanwhile is the guard's stop, as without these switches
+  FAKE_STAGE_FILES=DIR      with FAKE_GATE=FILE: the real cli's plan and stop (NEXT 254). run.json lists
+                            the --stages scan stages, then vulns, analyse, analyst and report, all
+                            `queued` from the first save (scanengine/cli.py). Each up to analyse runs,
+                            in that order, until FILE holds a number above its index (0-based), then
+                            DIR/<stage>/* is copied into the run folder (the files that stage writes)
+                            and it is `done`; then analyst `skipped` (no analyst configured for this
+                            site), report `done`, the tool killed, the run `done`, exit 0 (the live
+                            feed's run, P2b). A SIGINT is the guard's stop, as the pipeline runs it:
+                            the tool killed; the running scan stage `stopped` "stopped by user" with
+                            only DIR/<stage>-stopped/* (if any) landed; the scan stages after it
+                            `stopped` "run stopped before this stage"; vulns and analyse still run
+                            (DIR/<stage>/*, then DIR/<stage>-stopped/* over it); analyst and report
+                            `stopped` "run stopped before this stage"; the run `stopped`, exit 1.
+                            The other SIGINT switches above still win over this stop
 
 Without FAKE_LATE_HANDLER the handler is installed before the first stage starts, as the engine's is
 (scanengine/cli.py: install_stop_handler just before run_pipeline): a stop sent once a stage reads
@@ -102,21 +111,71 @@ def gate_value(gate: Path) -> int:
         return 0
 
 
-def run_staged(state, run_dir: Path, files: Path, gate: Path, kill_own_tools) -> None:
-    """FAKE_STAGE_FILES: each stage in order runs until the gate passes it, lands its files, ends done."""
+PLANNED_AFTER = ("vulns", "analyse", "analyst", "report")   # cli.py: vulns, analyse, *POST_STAGES
+LOCAL_STAGES = ("vulns", "analyse")         # pipeline.run_pipeline runs these after a Stop too
+POST_STAGES = ("analyst", "report")         # pipeline.POST_STAGES
+BEFORE = "run stopped before this stage"    # the pipeline's reason for a stage a Stop never reached
+
+
+def planned(stages: list[str]) -> list[str]:
+    """The cli's plan: the scan stages asked for, then vulns, analyse and the post stages (once each)."""
+    return [s for s in stages if s not in PLANNED_AFTER] + list(PLANNED_AFTER)
+
+
+def land(files: Path, run_dir: Path, name: str, *, normal: bool = True, stopped: bool = False) -> None:
+    """Copy DIR/<name>/* (when `normal`), then DIR/<name>-stopped/* over it (when `stopped`)."""
+    for src_dir in ([files / name] if normal else []) + ([files / f"{name}-stopped"] if stopped else []):
+        for src in sorted(src_dir.glob("*")) if src_dir.is_dir() else []:
+            shutil.copyfile(src, run_dir / src.name)
+
+
+def run_staged(state, run_dir: Path, files: Path, gate: Path, kill_own_tools, stopped=lambda: False) -> int:
+    """FAKE_STAGE_FILES: each stage up to analyse runs until the gate passes it, lands its files, ends
+    done; `stopped()` true is the guard's stop, finished as the pipeline finishes one. Returns the exit code."""
     for i, (name, stage) in enumerate(list(state.stages.items())):
+        if name in POST_STAGES or stopped():
+            break
         if stage.state != "running":
             stage.state, stage.started = "running", now_iso()
             state.save(run_dir)
-        while gate_value(gate) <= i:
+        while gate_value(gate) <= i and not stopped():
             time.sleep(0.05)
-        for src in sorted((files / name).glob("*")) if (files / name).is_dir() else []:
-            shutil.copyfile(src, run_dir / src.name)
+        if stopped() and name not in LOCAL_STAGES:      # the scan stage the stop caught
+            land(files, run_dir, name, normal=False, stopped=True)
+            stage.state, stage.reason, stage.finished = "stopped", "stopped by user", now_iso()
+            state.save(run_dir)
+            break
+        land(files, run_dir, name, stopped=stopped())
         stage.state, stage.finished = "done", now_iso()
         state.save(run_dir)
+    if stopped():
+        kill_own_tools()
+        for name, stage in state.stages.items():
+            if stage.state == "queued" and name not in LOCAL_STAGES:
+                stage.state, stage.reason = "stopped", BEFORE
+        state.save(run_dir)
+        for name in LOCAL_STAGES:
+            stage = state.stages.get(name)
+            if stage is None or stage.state == "done":
+                continue
+            stage.state, stage.started = "running", now_iso()
+            state.save(run_dir)
+            land(files, run_dir, name, stopped=True)
+            stage.state, stage.finished = "done", now_iso()
+            state.save(run_dir)
+        state.state, state.finished = "stopped", now_iso()
+        state.save(run_dir)
+        return 1
+    if "analyst" in state.stages:
+        state.stages["analyst"].state = "skipped"
+        state.stages["analyst"].reason = "no analyst configured for this site"
+    if "report" in state.stages:
+        report = state.stages["report"]
+        report.state, report.started, report.finished = "done", now_iso(), now_iso()
     kill_own_tools()
     state.state, state.finished = "done", now_iso()
     state.save(run_dir)
+    return 0
 
 
 def main(argv) -> int:
@@ -133,8 +192,11 @@ def main(argv) -> int:
     first_save_after = os.environ.get("FAKE_FIRST_SAVE_AFTER")
     if first_save_after is not None:                # NEXT 166: the folder is there, run.json not yet
         time.sleep(float(first_save_after))
-    stages = {name: StageState() for name in args.stages.split(",")}
-    first = stages[args.stages.split(",")[0]]       # the first stage is the one under way
+    staged = os.environ.get("FAKE_STAGE_FILES")
+    names = args.stages.split(",")
+    names = planned(names) if staged is not None else names    # NEXT 254: the cli's whole plan
+    stages = {name: StageState() for name in names}
+    first = stages[names[0]]                        # the first stage is the one under way
     state = RunState(id=args.run_id, range=args.range, profile=args.profile, started=now_iso(),
                      scanner_ip="192.0.2.6", privileged=False, stages=stages, state="running",
                      site=args.site, engagement=args.engagement, scope_sha256=None,
@@ -232,6 +294,13 @@ def main(argv) -> int:
     def ignore(*_):
         log_sigint()
 
+    stop = []
+
+    def stop_staged(*_):
+        """FAKE_STAGE_FILES: the guard's stop, finished by run_staged as the pipeline finishes one."""
+        log_sigint()
+        stop.append(True)
+
     ignoring = os.environ.get("FAKE_IGNORE_SIGINT") == "1"    # only the manager's kill stops it
     if ignoring:
         handler = ignore_and_start_one_more_tool if late_after is not None else ignore
@@ -241,6 +310,8 @@ def main(argv) -> int:
         handler = post_scan_on_sigint
     elif os.environ.get("FAKE_DONE_ON_SIGINT") == "1":
         handler = done_on_sigint
+    elif staged is not None:
+        handler = stop_staged
     else:
         handler = stop_on_sigint
     signal.signal(signal.SIGINT, handler)           # before any stage starts (I-2)
@@ -252,10 +323,9 @@ def main(argv) -> int:
         # one line that is not a pid at all, as a torn append would leave: no group to kill
         with open(run_dir / "tool-pgids", "a") as pgids:
             pgids.write("not-a-pid\n")
-    staged = os.environ.get("FAKE_STAGE_FILES")
     if staged is not None:
-        run_staged(state, run_dir, Path(staged), Path(os.environ["FAKE_GATE"]), kill_own_tools)
-        return 0
+        return run_staged(state, run_dir, Path(staged), Path(os.environ["FAKE_GATE"]), kill_own_tools,
+                          stopped=lambda: bool(stop))
     while True:
         time.sleep(0.1)
 
