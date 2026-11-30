@@ -66,7 +66,8 @@ const domStopping = () => (typeof C?.stopping === 'function' ? C.stopping() : sh
 // r3 SHOULD-1: a fresh load at idle or answered holds too, for SETTLE_MS (a reload can land in that gap), unless no scan was ever
 // run or the answer held is a proposal being read (ask / choose: its confirm is a start, which the server refuses in the gap)
 let lastAsk = false;
-// NEXT 250: the last click on a call button or the top Scan button came from a key (Enter or Space: a click with detail 0)
+// NEXT 250: the last click anywhere on the Scan page (Escape's Cancel too: its click has detail 0) or on the top Scan button came
+// from a key (Enter or Space: a click with detail 0)
 let keyLed = false;
 const quietLoad = () => justLoaded() && (lastPhase === 'idle' || (lastPhase === 'answered' && !lastAsk)) && !firstRun();
 const stopHeld = () => lastStopping || stopSeen || domStopping() || quietLoad();
@@ -692,13 +693,13 @@ export function mount(host, ctx) {
       backdrop(null); glimpse(null, null);
       return;
     }
+    // NEXT 250: the heading's focus ring only when the focus it replaces was keyboard focus (the browser's rule for a script's move),
+    // or the click that led here came from a key (a call disables its button, so that focus is gone by now); a mouse click, a poll's
+    // redraw or a load moves the focus there for screen readers with no ring (r2 NIT-3: read before the calls change)
+    const kbd = keyLed || document.activeElement?.matches?.(':focus-visible') === true;
     calls = next;                       // the markup is built: its calls, its answer id and the markup change together
     shownId = st?.phase === 'answered' ? st.answer_id ?? null : null;
     const wasIn = body.contains(document.activeElement);
-    // NEXT 250: the heading's focus ring only when the focus it replaces was keyboard focus (the browser's rule for a script's move),
-    // or the click that led here came from a key (a call disables its button, so that focus is gone by now); a mouse click, a poll's
-    // redraw or a load moves the focus there for screen readers with no ring
-    const kbd = keyLed || document.activeElement?.matches?.(':focus-visible') === true;
     // NEXT 179 N3: the heading below is read when it takes the keyboard, so the polite region does not read the same screen again
     // review 771c6c08 MUST-1: a screen with a scope banner (asked again, widened) stays polite: the region is the banners' only voice
     const quiet = !html.includes('class="sc-banner"') && html.includes('data-sc-head') && (shownId !== headFor || wasIn);

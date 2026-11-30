@@ -31,8 +31,8 @@ def test_1_the_heading_takes_the_focus_with_a_ring_only_after_keyboard_focus():
     # the click that led here: from a key (detail 0) on a call button or the top Scan button; set before the call is sent
     on, top = _fn(code, "onClick"), _fn(code, "onTopClick")
     # r2 (review NIT-1): each click's FIRST statement, before any early return (Cancel, Escape's detail-0 click, a miss)
-    assert on.startswith("async function onClick(e) {\n  keyLed = e.detail === 0;\n")
-    assert top.startswith("async function onTopClick(e) {\n  keyLed = e?.detail === 0;\n")
+    assert on.startswith("function onClick(e) {\n  keyLed = e.detail === 0;\n")
+    assert top.startswith("function onTopClick(e) {\n  keyLed = e?.detail === 0;\n")
     assert len(re.findall(r"keyLed\s*=(?!=)", code)) == 3 and "let keyLed = false;" in code   # the declaration and the two clicks, any spacing
 
 
