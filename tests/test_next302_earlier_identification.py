@@ -90,6 +90,7 @@ def test_c_an_address_match_alone_is_nothing(tmp_path):
 def test_c_two_macs_matching_two_earlier_devices_with_different_roles_is_nothing(tmp_path):
     other = "00:1b:21:00:00:26"
     _run(tmp_path, "20261130_152600", [_d("192.0.2.25", role="windows"), _d("192.0.2.26", macs=(other,), role="linux")])
+    _run(tmp_path, "20261129_100000", [_d("192.0.2.25", role="linux")])          # review S1: an older run never settles it
     (cur,) = _apply(tmp_path, [_d("192.0.2.25", macs=(PC_MAC, other), likely=MAKER)])
     assert cur["role_likely"] == MAKER                                # fails closed: this run's own guess stays
 
@@ -121,7 +122,8 @@ def test_d_the_lookback_stops_at_20_runs_and_30_days(tmp_path):
 
 @pytest.mark.parametrize("raw", ["{not json", json.dumps({"devices": []}), json.dumps([1, "x", None]),
                                  json.dumps([{"macs": "00:1b:21:00:00:25", "role": "windows"}]),
-                                 json.dumps([{"macs": [PC_MAC], "role": ["windows"]}])])
+                                 json.dumps([{"macs": [PC_MAC], "role": ["windows"]}]),
+                                 "[" * 200000 + "]" * 200000])                  # review M2: too deep for json (RecursionError)
 def test_d_a_broken_earlier_inventory_is_skipped_never_fatal(tmp_path, raw):
     _run(tmp_path, "20261130_200000", [], raw=raw)
     _run(tmp_path, "20261130_152600", [_d("192.0.2.25", role="windows")])
@@ -209,13 +211,17 @@ def test_analyse_labels_from_the_earlier_scan_and_every_other_file_is_byte_ident
             (earlier / "inventory.json").write_text(json.dumps([_d("192.0.2.25", role="windows")]))
             (earlier / "run.json").write_text(json.dumps({"id": earlier.name, "range": "198.51.100.0/24"}))
         analyse(run_dir, CONFIG, make_scope(["192.0.2.0/24"]), OUI, "192.0.2.0/24", "standard")
-        outs[case] = {n: (run_dir / n).read_text() for n in ("inventory.json", "findings.json", "rule-stats.json", "diff.json")}
-    for n in ("findings.json", "rule-stats.json", "diff.json"):
+        outs[case] = {n: (run_dir / n).read_text() for n in ("inventory.json", "findings.json", "rule-stats.json", "diff.json", "run.json")}
+    for n in ("findings.json", "rule-stats.json", "diff.json", "run.json"):
         assert outs["with"][n] == outs["without"][n], n
     (w,), (wo,) = json.loads(outs["with"]["inventory.json"]), json.loads(outs["without"]["inventory.json"])
     assert wo["role"] == w["role"] == "unknown" and wo["role_likely"]["rule"] != "earlier:windows"
     assert w["role_likely"]["rule"] == "earlier:windows" and w["role_likely"]["source"] == "scan 20261130_152600"
     assert {k: v for k, v in w.items() if k != "role_likely"} == {k: v for k, v in wo.items() if k != "role_likely"}
+    # review S3: the report's (LAN) device table, built from both inventories, is the same: it never shows the earlier label
+    from scanengine import report
+    assert roles.role_or_guess(w) == roles.role_or_guess(wo) == "unknown"
+    assert report._appendices([w]) == report._appendices([wo])
 
 
 # == the console's drawer ===========================================================================================================
@@ -231,3 +237,45 @@ def test_the_drawer_says_earlier_scan_not_a_guess_before_the_why():
 console.log(JSON.stringify([m.guessWords({{ rule: 'earlier:windows' }}), m.guessWords({{ rule: 'intel-pc' }}), m.guessWords({{ rule: 'earlier:x', stage: 'ports' }})]));
 }})();""")
     assert out == ["From an earlier scan", "A guess", "From an earlier scan"]
+
+
+
+@pytest.mark.parametrize("rid, read", [("20261101_090000", False), ("20261101_090001", True)])
+def test_review_s2_exactly_30_days_back_is_not_read_a_second_less_is(tmp_path, rid, read):
+    _run(tmp_path, rid, [_d("192.0.2.25", role="windows")])
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25")])
+    assert ("role_likely" in cur) is read
+
+
+def test_review_m1_a_symlinked_inventory_is_never_read(tmp_path):
+    secret = tmp_path / "elsewhere" / "inv.json"
+    secret.parent.mkdir()
+    secret.write_text(json.dumps([_d("192.0.2.25", role="printer")]))
+    run = _run(tmp_path, "20261130_152600", [])
+    (run / "inventory.json").unlink()
+    os.symlink(secret, run / "inventory.json")
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25")])
+    assert "role_likely" not in cur
+
+
+def test_review_n1_a_symlink_to_a_sibling_run_inside_the_site_is_skipped_too(tmp_path):
+    real = _run(tmp_path, "20261120_100000", [_d("192.0.2.25", macs=("00:1b:21:00:00:77",), role="printer")])
+    _run(tmp_path, "20261125_100000", [_d("192.0.2.25", role="linux")])
+    os.symlink(real, tmp_path / SITE_RUNS / "20261130_152600")
+    (real / "inventory.json").write_text(json.dumps([_d("192.0.2.25", role="windows")]))   # read only through the link's name
+    (cur,) = _apply(tmp_path, [_d("192.0.2.25")])
+    assert cur["role_likely"]["rule"] == "earlier:linux"
+
+
+def test_review_m2_analyse_survives_any_error_in_the_lookback(tmp_path, monkeypatch):
+    from helpers import make_scope
+    from scanengine.analyse import analyse
+    from test_next275_gradual_roles import CONFIG, NO_SMB, OUI, plant
+
+    def boom(*a, **k):
+        raise RuntimeError("lookback")
+    monkeypatch.setattr(earlier_roles, "earlier_runs", boom)
+    run_dir = plant(tmp_path, {n: "done" for n in NO_SMB}, hosts={"192.0.2.25": (PC_MAC, [], None, None)}, order=NO_SMB)
+    analyse(run_dir, CONFIG, make_scope(["192.0.2.0/24"]), OUI, "192.0.2.0/24", "standard")
+    (dev,) = json.loads((run_dir / "inventory.json").read_text())
+    assert dev["role"] == "unknown" and not dev["role_likely"]["rule"].startswith("earlier:")     # this run's own guess, unchanged
