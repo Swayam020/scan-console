@@ -54,7 +54,8 @@ def test_249b_the_by_hand_note_is_a_strip_the_page_starts_below():
     css = CSS.read_text()
     i = css.index("/* NEXT 249 b")
     block = css[i:css.index("\n}\n", i) + 3]
-    assert "@media (min-width: 861px) {" in block
+    # n244 r2 N2: screen only, so a landscape print keeps the print rule's 560 px stage (the block came after it at equal specificity)
+    assert "@media screen and (min-width: 861px) {" in block and "@media (min-width: 861px) {" not in block
     assert ".app .ui-stop-pop.bad { top: var(--top); left: 0; right: 0; max-width: none;" in block
     assert ".main { padding-top: var(--stopnote-h, 0px); }" in block
     assert ".drawer { top: calc(var(--top, 60px) + var(--stopnote-h, 0px)); }" in block
@@ -63,10 +64,13 @@ def test_249b_the_by_hand_note_is_a_strip_the_page_starts_below():
     assert "@media (max-width: 860px) { .ui-stop-pop { left: var(--s3); right: var(--s3); top: auto; bottom: var(--s3); max-width: none; } }" in css
     frame = FRAME.read_text()
     room = _function_body(frame, "noteRoom")
-    assert "box.querySelectorAll('.ui-stop-pop.bad')" in room and "p.offsetHeight" in room
+    # n244 r2 N1 (review mutants): the room is the tallest shown strip (a hidden one is 0, so min would always read 0), and both
+    # strips are watched (the by-hand one is the strip while the run still runs, and it is hidden at mount)
+    assert "const h = Math.max(0, ...[...box.querySelectorAll('.ui-stop-pop.bad')].map((p) => p.offsetHeight));" in room
     assert "document.documentElement.style.setProperty('--stopnote-h'" in room
     mount = _function_body(frame, "mountStop")
-    assert "noteRoom(box);" in mount and "new ResizeObserver(() => noteRoom(box))" in mount and "ro.observe(p)" in mount
+    assert "noteRoom(box);" in mount and "new ResizeObserver(() => noteRoom(box))" in mount
+    assert "box.querySelectorAll('.ui-stop-pop.bad').forEach((p) => ro.observe(p));" in mount
 
 
 JUMP_HARNESS = r"""
