@@ -1269,14 +1269,12 @@ export function worstTags(recs, max = 8) {
 }
 
 
-// build 9 frame C (Swayam 29 Nov 22:44, his OK 22:56: "ok build with the first but make sure they are properly alligned"): each
-// network one ring with its subnet on the ring's top line; its groups' rings inside it in one row (two rows only when one row would
-// be too small to read: under NEST.READ px an orbit), the names on one baseline per row (a name wider than its ring takes two
-// lines, upward), the rings evenly spaced (equal gaps between the columns) and vertically centred in the network ring; the network
-// ring centred between the walls it is given (room.bl, room.br), its subnet below the horizon, clear of every card, button and the
-// twin. A list of networks: more sit side by side, each its own ring. Host px at home: the caller takes every point to the ground
+// build 9 frame C (Swayam 29 Nov 22:44, his OK 22:56) and layout B (30 Nov 14:0x): each network one ring with its subnet a tab on
+// its top; its groups' rings packed inside it (ring pack, below), each name inside its ring; the network ring centred between the
+// walls it is given (room.bl, room.br), below the horizon, clear of every card, button and the twin. A list of networks: more sit
+// side by side (in rows when that fits them bigger), each its own ring. Host px at home: the caller takes every point to the ground
 // the same way, so from any view a dot stays in its group and a group in its network. Pure: node runs it from this file.
-export const NEST = { SQ: .5, READ: 20, GAP: 32, M: 10, EDGE: 72, FLOOR: .6, PACK: 'front', GAP_MAX: 28, DOT: 12, RMIN: 30, OUT_K: .88, SQS: [.5, .55, .6, .65, .7], GROW: 1.3 };   // EDGE (build 10): the ring keeps this far off the host's sides (4% of a narrower host, never under 28)
+export const NEST = { SQ: .5, GAP: 32, M: 10, EDGE: 72, DOT: 12, RMIN: 30, OUT_K: .88, SQS: [.5, .55, .6, .65, .7] };   // EDGE (build 10): the ring keeps this far off the host's sides (4% of a narrower host, never under 28)
 // a point of the network ring (a superellipse: n 2 is the ellipse; a squarer n only where the ellipse would leave the groups too small)
 export const ringPt = (cx, cy, rx, ry, n, a) => { const c = Math.cos(a), s = Math.sin(a); return [cx + Math.sign(c) * Math.abs(c) ** (2 / n) * rx, cy + Math.sign(s) * Math.abs(s) ** (2 / n) * ry]; };
 // build 10 review: a lone group's name sits inside its ring's top (host px: its bottom edge), by 0.4 of the ring's projected height, at
@@ -1295,12 +1293,11 @@ export function orbitSlots(m) {      // the first (the worst) in the middle, the
   return { pts, rings: Math.max(1, k - 1) };
 }
 // ring pack (Swayam 30 Nov 00:3x on build 10: "I want efficient use of space there should [not] be so much left out space between
-// them"; the laptop's spec 11:49): each group's ring sized by its device count (area ~ the count, with a readable floor: dots never
-// touch), its devices on orbits spread by area (orbitPlan), the rings packed tight (NEST.PACK 'circle': the biggest in the middle and
-// the others round it, in a network circle; 'rows': rows, the biggest in the middle of each, in a hugging ellipse), each name over its
-// own ring, the network ring 16-26 px outside the outermost ring or name, the subnet on its top line clear of every name and ring. The
-// packing is worked in "round" space (host y over the rings' flatness sq), then the whole shape grown to the largest size that keeps
-// clear of every card (sq picked from NEST.SQS for the largest groups: the free scene's own shape).
+// them"; the laptop's spec 11:49; layout B, Swayam 30 Nov 14:0x, the pen's tight-pack spec): each group's ring sized by its device
+// count (area ~ the count, with a readable floor: dots never touch), its devices on orbits round a hole for its name (orbitPlan),
+// the rings front-chain packed 4 px apart, the network ring the smallest circle 8 px round them, the subnet a tab on its top. The
+// packing is worked in "round" space (host y over the rings' flatness sq), then sized to the largest that keeps clear of every card
+// (sq picked from NEST.SQS: the free scene's own shape).
 const opMemo = new Map();
 export function orbitPlan(m, sq = 1, h = 0) {   // sq: the ring's flatness; each orbit turned to keep its dots farthest from the orbit inside it; h: the hole (the name's room, unit radius of the outer orbit)
   const key = `${m}|${sq}|${h}`; if (opMemo.has(key)) return opMemo.get(key);
@@ -1375,111 +1372,36 @@ export function minCircle(P) {       // the smallest circle round the points (We
   }
   return [c, r];
 }
-// nets: [{ groups: [{ m, nameW, nameW2?, LH2? }] }] (nameW: the name block's width on one line; nameW2 / LH2: on two lines);
-// room: { W, hz, bot, bl, br, boxes: [{ l, r, t, b }], LH (a name block's height), NH and NW (the subnet's block), pack? ('circle' | 'rows') }
+// nets: [{ groups: [{ m, nameW }] }] (nameW: the name block's width on one line: the hole its ring leaves for it);
+// room: { W, hz, bot, bl, br, boxes: [{ l, r, t, b }], LH (a name block's height), NH and NW (the subnet's block) }
 const frontMemo = new Map();   // RING-B-30N: the packing order per set of counts (packFront)
-const hint = new Map();   // the last size per scene + group count + option: a new device moves it a little
+const hint = new Map();   // the last size per scene + group count + flatness: a new device moves it a little
 export function nestPlan(nets0, room) {
   const nets = nets0.filter((w) => w.groups?.length);   // review SHOULD 6: a network with no group has no ring
   if (!nets.length) return { u: 0, cols: 0, nets: [] };
   const { W, hz, bot, boxes = [], LH = 40, NH = 26, NW = 200 } = room, L = Math.max(28, Math.min(NEST.EDGE, W * .04)), R = W - L, M = NEST.M;
   const bl = Math.max(L, room.bl ?? L), br = Math.min(R, room.br ?? R);   // build 10 (map 1920): with no card beside the ground, the ring still keeps off the screen's edge, under the filter card
-  let PACK = room.pack || NEST.PACK; const IN = PACK === 'front', G = IN ? 4 : Math.min(NEST.GAP_MAX, Math.max(14, W * .016)), NG = 10;   // IN (RING-B-30N): each name inside its ring: it costs no packing room; rings 4 px apart (pen 16:4x: padding 4, margin 8)   // G: ring to ring (host px across); NG: a name to anything
-  const amin = new Map();             // the smallest ring that keeps its dots NEST.DOT px apart and off its line, per (count, flatness)
-  const aMin = (m, sq, h = 0) => {
+  const G = 4, MG = 8;                // RING-B-30N (pen 16:4x): rings 4 px apart (padding), the network ring 8 px round the outermost (margin); each name inside its ring costs no room
+  const amin = new Map();             // the smallest ring that keeps its dots NEST.DOT px apart and off its line, per (count, flatness, hole)
+  const aMin = (m, sq, h) => {        // the outer orbit at 1: the orbits shrink under 0.88 on a small ring (groupAt's sh); what binds is dots 12 px apart and 9 px off the line
     const key = `${m}|${sq}|${h}`; if (amin.has(key)) return amin.get(key);
     const { pts } = orbitPlan(m, sq, h); let d = Infinity;
     for (let i = 0; i < pts.length; i++) for (let j = 0; j < i; j++) d = Math.min(d, Math.hypot(pts[i][0] - pts[j][0], (pts[i][1] - pts[j][1]) * sq));
     const outer = Math.max(0, ...pts.map(([x, y]) => Math.hypot(x, y)));
-    const a = h > 0   // with a hole the outer orbit is at 1: the orbits shrink under 0.88 on a small ring (groupAt's sh); what binds is dots 12 px apart and 9 px off the line
-      ? Math.max(NEST.RMIN, Number.isFinite(d) ? NEST.DOT / d / NEST.OUT_K : 0, Number.isFinite(d) ? NEST.DOT / d * outer + 9 : 0)
-      : Math.max(NEST.RMIN, Number.isFinite(d) ? NEST.DOT / d / NEST.OUT_K : 0, outer ? 9 / (1 - outer * NEST.OUT_K) : 0);
+    const a = Math.max(NEST.RMIN, Number.isFinite(d) ? NEST.DOT / d / NEST.OUT_K : 0, Number.isFinite(d) ? NEST.DOT / d * outer + 9 : 0);
     amin.set(key, a); return a;
   };
-  // one group at size k (host px of radius per sqrt(device)): its ring, orbits and name block, in round space (y / sq)
-  const holeOf = (g, a, sq) => {          // IN: the hole for the name block (its full size, two lines) as a share of the outer orbit, 0.3-0.6 in 0.05 steps
-    if (!IN || g.m < 2) return 0;
+  // one group at size k (host px of radius per sqrt(device)): its ring and orbits, in round space (y / sq)
+  const holeOf = (g, a, sq) => {          // the hole for the name block (its full size, two lines) as a share of the outer orbit, 0.3-0.6 in 0.05 steps
+    if (g.m < 2) return 0;
     const A = Math.hypot(g.nameW / 2, LH / 2 / sq) + NEST.DOT / 2 + 2;
     return Math.round(Math.min(.6, Math.max(.3, A / (a * NEST.OUT_K))) * 20) / 20;
   };
   const groupAt = (g, k, sq) => {
     const h = holeOf(g, Math.max(k * Math.sqrt(g.m), aMin(g.m, sq, .6)), sq);
-    const a = Math.max(k * Math.sqrt(g.m), aMin(g.m, sq, h)), op = orbitPlan(g.m, sq, h), two = g.nameW > 2.2 * a && g.nameW2 != null && g.nameW2 < g.nameW;
+    const a = Math.max(k * Math.sqrt(g.m), aMin(g.m, sq, h)), op = orbitPlan(g.m, sq, h);
     const out = Math.max(0, ...op.orb), sh = out ? Math.min(NEST.OUT_K, (1 - 9 / a) / out) : 1;   // the outer orbit at most 0.88 of the ring, its dots off the line
-    if (IN) return { m: g.m, a, nameW: 0, nameIn: g.nameW, lh: 0, lines: 1, hole: h, rings: op.orb.length, orb: op.orb.map((o) => o * sh * a), pts: op.pts.map(([x, y]) => [x * sh * a, y * sh * a * sq]) };
-    return { m: g.m, a, nameW: two ? g.nameW2 : g.nameW, lh: two ? (g.LH2 ?? LH) : LH, lines: two ? 2 : 1, rings: op.orb.length, orb: op.orb.map((o) => o * sh * a), pts: op.pts.map(([x, y]) => [x * sh * a, y * sh * a * sq]) };
-  };
-  // round space: circle (x, y, a); its name block over it: bottom 6 px (host) over the ring's top
-  const nameBox = (g, x, y, sq) => ({ l: x - g.nameW / 2, r: x + g.nameW / 2, b: y - g.a - 6 / sq, t: y - g.a - 6 / sq - g.lh / sq });
-  const rcd = (b, x, y) => Math.hypot(Math.max(b.l - x, 0, x - b.r), Math.max(b.t - y, 0, y - b.b));   // a box to a point
-  const fits = (g, x, y, sq, placed) => {
-    if (IN) return placed.every((p) => Math.hypot(p.x - x, p.y - y) >= p.a + g.a + G - 1e-6);
-    const nb = nameBox(g, x, y, sq), ng = NG / sq;
-    for (const p of placed) {
-      if (Math.hypot(p.x - x, p.y - y) < p.a + g.a + G - 1e-6) return false;
-      if (rcd(p.nb, x, y) < g.a + ng || rcd(nb, p.x, p.y) < p.a + ng) return false;
-      if (!(nb.l >= p.nb.r + NG || p.nb.l >= nb.r + NG || nb.t >= p.nb.b + ng || p.nb.t >= nb.b + ng)) return false;
-    }
-    return true;
-  };
-  // 'circle': the biggest first, then each next (by size) where the smallest circle round all of them so far stays smallest
-  const keyPts = (p) => [...Array.from({ length: 16 }, (_, t) => [p.x + Math.cos(t / 8 * Math.PI) * p.a * 1.02, p.y + Math.sin(t / 8 * Math.PI) * p.a * 1.02]), [p.nb.l, p.nb.t], [p.nb.r, p.nb.t]];
-  const ring16 = (C) => (C[1] ? Array.from({ length: 16 }, (_, t) => [C[0][0] + Math.cos(t / 8 * Math.PI) * C[1] / Math.cos(Math.PI / 16), C[0][1] + Math.sin(t / 8 * Math.PI) * C[1] / Math.cos(Math.PI / 16)]) : [C[0]]);
-  const packCircle = (gs, sq) => {
-    const order = gs.map((g, i) => i).sort((i, j) => gs[j].a - gs[i].a || i - j), placed = [];
-    let pts = [], C = [[0, 0], 0];
-    for (const i of order) {
-      const g = gs[i]; let best = null;
-      const tryAt = (x, y) => {
-        if (!fits(g, x, y, sq, placed)) return;
-        const kp = keyPts({ ...g, x, y, nb: nameBox(g, x, y, sq) }), inside = kp.every((q) => Math.hypot(q[0] - C[0][0], q[1] - C[0][1]) <= C[1] + 1e-6);
-        const c2 = inside ? C : minCircle([...ring16(C), ...kp]), d = Math.hypot(x - C[0][0], y - C[0][1]);   // the circle so far stands for its points (an upper bound, cheap)
-        if (!best || c2[1] < best.c[1] - 1e-6 || (c2[1] < best.c[1] + 1e-6 && d < best.d - 1e-6)) best = { c: c2, d, x, y, kp };
-      };
-      if (!placed.length) tryAt(0, 0);
-      for (let p = 0; p < placed.length; p++) {
-        const P = placed[p], dp = P.a + g.a + G;
-        for (let t = 0; t < 16; t++) {   // out along each ray to the first spot clear of the rings and names (a name between two rings pushes them apart)
-          const ux = Math.cos((t + .5) / 8 * Math.PI), uy = Math.sin((t + .5) / 8 * Math.PI), lim = dp + 2.2 * (P.lh + g.lh) / sq + 3 * NG / sq, st = Math.max(3, (lim - dp) / 12);
-          let lo = dp - st, hi = null; for (let d = dp; d <= lim; d += st) { if (fits(g, P.x + ux * d, P.y + uy * d, sq, placed)) { hi = d; break; } lo = d; }
-          if (hi == null) continue;
-          if (hi > dp) for (let it = 0; it < 4; it++) { const mid = (lo + hi) / 2; if (fits(g, P.x + ux * mid, P.y + uy * mid, sq, placed)) hi = mid; else lo = mid; }
-          tryAt(P.x + ux * hi, P.y + uy * hi);
-        }
-        for (let q = 0; q < p; q++) {
-          const Q = placed[q], dq = Q.a + g.a + G, dx = Q.x - P.x, dy = Q.y - P.y, D = Math.hypot(dx, dy);
-          if (D < 1e-9 || D > dp + dq || D < Math.abs(dp - dq)) continue;
-          const aa = (dp * dp - dq * dq + D * D) / (2 * D), h = Math.sqrt(Math.max(0, dp * dp - aa * aa)), mx = P.x + aa * dx / D, my = P.y + aa * dy / D;
-          tryAt(mx + h * dy / D, my - h * dx / D); tryAt(mx - h * dy / D, my + h * dx / D);
-        }
-      }
-      if (!best) { const x = C[0][0] + C[1] + g.a + G + g.nameW / 2, y = C[0][1], kp = keyPts({ ...g, x, y, nb: nameBox(g, x, y, sq) }); best = { x, y, kp, c: minCircle([...pts, ...kp]) }; }   // never needed in practice
-      placed.push({ ...g, i, x: best.x, y: best.y, nb: nameBox(g, best.x, best.y, sq) }); pts = [...pts, ...best.kp]; C = placed.length > 1 ? minCircle(pts) : best.c;
-    }
-    return placed.sort((p, q) => p.i - q.i);
-  };
-  // 'rows': rows of rings, the biggest in the middle of each, each ring as close to the last as the rings and names allow
-  const packRows = (gs, sq, nr) => {
-    const order = gs.map((g, i) => i).sort((i, j) => gs[j].a - gs[i].a || i - j), rows = Array.from({ length: nr }, () => ({ ids: [], w: 0 }));
-    for (const i of order) { const r = rows.reduce((b, q) => (q.w < b.w ? q : b)); r.ids.push(i); r.w += Math.max(2 * gs[i].a, gs[i].nameW) + G; }
-    const placed = [], gap = (lo, hi, ok) => { for (let k = 0; k < 24; k++) { const mid = (lo + hi) / 2; if (ok(mid)) hi = mid; else lo = mid; } return hi; };
-    rows.forEach((row, ri) => {
-      const mid = []; row.ids.forEach((i, k) => (k % 2 ? mid.push(i) : mid.unshift(i)));   // the biggest in the middle, smaller outward
-      const line = [];
-      for (const i of mid) {
-        const g = gs[i];
-        const x = line.length ? gap(line[line.length - 1].x, line[line.length - 1].x + 4 * (g.a + line[line.length - 1].a + G) + g.nameW, (x) => fits(g, x, 0, sq, line)) : 0;
-        line.push({ ...g, i, x, y: 0, nb: nameBox(g, x, 0, sq) });
-      }
-      const xl = Math.min(...line.map((p) => Math.min(p.x - p.a, p.nb.l))), xr = Math.max(...line.map((p) => Math.max(p.x + p.a, p.nb.r))), sh = -(xl + xr) / 2;
-      line.forEach((p) => { p.x += sh; p.nb = nameBox(p, p.x, 0, sq); });
-      if (ri) {
-        const lo = Math.max(...placed.map((p) => p.y)), dy = gap(lo, lo + 4 * Math.max(...placed.map((p) => p.a), ...line.map((p) => p.a)) + 4 * LH / sq + 200, (y) => line.every((p) => fits(p, p.x, y, sq, placed)));
-        line.forEach((p) => { p.y = dy; p.nb = nameBox(p, p.x, dy, sq); });
-      }
-      placed.push(...line);
-    });
-    return placed.sort((p, q) => p.i - q.i);
+    return { m: g.m, a, nameIn: g.nameW, hole: h, rings: op.orb.length, orb: op.orb.map((o) => o * sh * a), pts: op.pts.map(([x, y]) => [x * sh * a, y * sh * a * sq]) };
   };
   // 'front' (RING-B-30N, Swayam 14:0x "circular packing ... it should not feel empty"): front-chain packing, after d3-hierarchy's
   // packSiblings (https://github.com/d3/d3-hierarchy, src/pack/siblings.js; Wang et al. 2006, "Visualization of large hierarchical
@@ -1542,72 +1464,20 @@ export function nestPlan(nets0, room) {
         b = a.next;
       }
     }
-    const out = new Array(gs.length); for (const q of C) out[q.i] = { ...gs[q.i], i: q.i, x: q.x, y: q.y, nb: { l: q.x, r: q.x, t: q.y, b: q.y } };
+    const out = new Array(gs.length); for (const q of C) out[q.i] = { ...gs[q.i], i: q.i, x: q.x, y: q.y };
     return out;
   };
-  // the network ring round the packed groups (round space), the subnet's block on its top line clear of every name and ring
-  const outline = (ps, sq, grow, mode) => {
-    const mg = IN ? 8 : Math.min(26, 16 / sq), pts = [];
-    for (const p of ps) {
-      for (let t = 0; t < 32; t++) pts.push([p.x + Math.cos(t / 16 * Math.PI) * (p.a + mg) / Math.cos(Math.PI / 32), p.y + Math.sin(t / 16 * Math.PI) * (p.a + mg) / Math.cos(Math.PI / 32)]);
-      if (!IN) for (const [x, y] of [[p.nb.l - mg, p.nb.t - mg], [p.nb.r + mg, p.nb.t - mg], [p.nb.l - mg, p.nb.b], [p.nb.r + mg, p.nb.b]]) pts.push([x, y]);
-    }
-    let o;
-    if (mode === 'rows') {
-      let best = null; const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]), cx = (Math.min(...xs) + Math.max(...xs)) / 2, y0 = (Math.min(...ys) + Math.max(...ys)) / 2;
-      const H = hull(pts);            // a centred convex ring holds every point once it holds their hull
-      for (const en of [2, 2.5, 3]) {
-        const hy = Math.max(...H.map(([, y]) => Math.abs(y - y0))) * 1.0001;
-        const area = (ry) => { let rx = 0; for (const [x, y] of H) rx = Math.max(rx, Math.abs(x - cx) / Math.max(.02, 1 - Math.abs((y - y0) / ry) ** en) ** (1 / en)); return [nestArea(rx, ry, en), rx]; };
-        const gr = (Math.sqrt(5) - 1) / 2; let lo = hy, hi = hy * 2.6, m1 = hi - gr * (hi - lo), m2 = lo + gr * (hi - lo), f1 = area(m1)[0], f2 = area(m2)[0];
-        for (let it = 0; it < 18; it++) { if (f1 < f2) { hi = m2; m2 = m1; f2 = f1; m1 = hi - gr * (hi - lo); f1 = area(m1)[0]; } else { lo = m1; m1 = m2; f1 = f2; m2 = lo + gr * (hi - lo); f2 = area(m2)[0]; } }
-        const ry = (lo + hi) / 2, [A, rx] = area(ry);
-        if (!best || A < best.A) best = { A, cx, cy: y0, rx, ry, n: en };
-      }
-      o = best;
-    } else { const [[cx, cy], r] = minCircle(hull(pts)); o = { cx, cy, rx: r, ry: r, n: 2 }; }
-    // the subnet's block on the ring's line: at its top, else slid along the top arc to the nearest spot clear of every name and ring
-    const hh = NH / 2 / sq, blk = (x, y) => ({ l: x - NW / 2, r: x + NW / 2, t: y - hh, b: y + hh });
-    if (IN) o.lab = [o.cx, o.cy - o.ry - hh + 2 / sq];   // IN: the subnet a tab standing on the outline's top (no room taken inside)
-    const free = (bk, skip) => ps.every((p) => p === skip || (rcd(bk, p.x, p.y) >= p.a + NG / sq && (bk.l >= p.nb.r + NG || p.nb.l >= bk.r + NG || bk.t >= p.nb.b + NG / sq || p.nb.t >= bk.b + NG / sq)));
-    for (let s = 0; s <= 28 && !o.lab; s++) for (const sg of s ? [-1, 1] : [1]) {
-      const [x, y] = ringPt(o.cx, o.cy, o.rx, o.ry, o.n, -Math.PI / 2 + sg * s * .025); if (free(blk(x, y))) { o.lab = [x, y]; break; }
-    }
-    if (!o.lab) {                     // none: raise the top only (the bottom stays), the subnet at the top
-      let t = 0; const top = () => ringPt(o.cx, o.cy - t / 2, o.rx * (mode !== 'rows' ? (o.ry + t / 2) / o.ry : 1), o.ry + t / 2, o.n, -Math.PI / 2);
-      while (t < 4 * o.ry && !free(blk(...top()))) t += 4;
-      if (mode !== 'rows') o.rx += t / 2; o.ry += t / 2; o.cy -= t / 2; o.lab = [o.cx, o.cy - o.ry];
-    }
-    if (!grow || IN) return o;   // IN: no growth (Swayam 14:0x: area follows the count; equal counts look equal)
-    // then each ring grows into the room left round it, moving a little if it must (at most NEST.GROW of its size: the sizes still
-    // follow the counts), smallest first; the network ring and the subnet stay where they are
-    const inside = (x, y) => Math.abs((x - o.cx) / o.rx) ** o.n + Math.abs((y - o.cy) / o.ry) ** o.n <= 1, lb = blk(...o.lab);
-    const okAt = (p, a, x, y) => {
-      const q = { ...p, a }, nb = nameBox(q, x, y, sq);
-      if (IN) { if (!fits(q, x, y, sq, ps.filter((r) => r !== p))) return false; for (let t = 0; t < 24; t++) if (!inside(x + Math.cos(t / 12 * Math.PI) * (a + mg), y + Math.sin(t / 12 * Math.PI) * (a + mg))) return false; return true; }
-      if (!fits(q, x, y, sq, ps.filter((r) => r !== p))) return false;
-      for (let t = 0; t < 24; t++) if (!inside(x + Math.cos(t / 12 * Math.PI) * (a + mg), y + Math.sin(t / 12 * Math.PI) * (a + mg))) return false;
-      if (![[nb.l - mg, nb.t - mg], [nb.r + mg, nb.t - mg], [nb.l - mg, nb.b], [nb.r + mg, nb.b]].every(([u, v]) => inside(u, v))) return false;
-      return rcd(lb, x, y) >= a + NG / sq && (lb.l >= nb.r + NG || nb.l >= lb.r + NG || lb.t >= nb.b + NG / sq || nb.t >= lb.b + NG / sq);
-    };
-    for (let round = 0; round < 3; round++) for (const p of [...ps].sort((u, v) => u.a0 - v.a0)) {
-      const st = p.a0 * .03;
-      for (let it = 0; it < 12 && p.a + st <= p.a0 * NEST.GROW + 1e-6; it++) {
-        let hit = null;
-        for (const d of [0, st, 2 * st]) { for (let t = 0; t < (d ? 16 : 1) && !hit; t++) { const x = p.x + Math.cos(t / 8 * Math.PI) * d, y = p.y + Math.sin(t / 8 * Math.PI) * d; if (okAt(p, p.a + st, x, y)) hit = [x, y]; } if (hit) break; }
-        if (!hit) break;
-        const k = (p.a + st) / p.a; p.a += st; p.x = hit[0]; p.y = hit[1]; p.orb = p.orb.map((v) => v * k); p.pts = p.pts.map(([x, y]) => [x * k, y * k]); p.nb = nameBox(p, p.x, p.y, sq);
-      }
-    }
-    return o;
+  // the network ring round the packed groups (round space): the smallest circle MG px round them, the subnet a tab standing on its top
+  const outline = (ps, sq) => {
+    const pts = [];
+    for (const p of ps) for (let t = 0; t < 32; t++) pts.push([p.x + Math.cos(t / 16 * Math.PI) * (p.a + MG) / Math.cos(Math.PI / 32), p.y + Math.sin(t / 16 * Math.PI) * (p.a + MG) / Math.cos(Math.PI / 32)]);
+    const [[cx, cy], r] = minCircle(hull(pts));
+    return { cx, cy, rx: r, ry: r, n: 2, lab: [cx, cy - r - NH / 2 / sq + 2 / sq] };
   };
-  const shape = (k, sq, nr, grow = false) => nets.map((w) => {
-    const mode = IN ? 'front' : (PACK === 'rows' && (w.groups.length > 1 || nets.length <= 3)) || w.groups.length > 12 ? 'rows' : 'circle';   // more than 12 groups (none today: 6 classes): rows, which cost far less; many one-group networks: the circle (cheap)
-    const gs0 = w.groups.map((g) => groupAt(g, k, sq)), ps = mode === 'rows' ? packRows(gs0, sq, Math.min(PACK === 'rows' ? nr : Math.ceil(Math.sqrt(gs0.length)), gs0.length)) : mode === 'front' ? packFront(gs0, sq) : packCircle(gs0, sq);
-    ps.forEach((p) => { p.a0 = p.a; });
-    const o = outline(ps, sq, grow, mode);
-    const gs = ps.map((p) => ({ m: p.m, a: p.a, b: p.a * sq, nameW: p.nameW, nameIn: p.nameIn, hole: p.hole, lh: p.lh, lines: p.lines, rings: p.rings, w: Math.max(2 * p.a, p.nameW), ou: p.orb[0] ?? 0, oq: sq,
-      orb: p.orb, pts: p.pts, x: p.x - o.cx, y: (p.y - o.cy) * sq, rowB: p.a * sq, base: IN ? (p.y - o.cy) * sq : (p.y - o.cy) * sq - p.a * sq - 6 }));
+  const shape = (k, sq) => nets.map((w) => {
+    const ps = packFront(w.groups.map((g) => groupAt(g, k, sq)), sq), o = outline(ps, sq);
+    const gs = ps.map((p) => ({ m: p.m, a: p.a, b: p.a * sq, nameW: 0, nameIn: p.nameIn, hole: p.hole, lh: 0, lines: 1, rings: p.rings, w: 2 * p.a, ou: p.orb[0] ?? 0, oq: sq,
+      orb: p.orb, pts: p.pts, x: p.x - o.cx, y: (p.y - o.cy) * sq, rowB: p.a * sq, base: (p.y - o.cy) * sq }));
     return { gs, rx: o.rx, ry: o.ry * sq, n: o.n, sq, lab: [o.lab[0] - o.cx, (o.lab[1] - o.cy) * sq] };
   });
   const place = (ns, nrow = 1) => {   // rows of networks (one row for a few), each row centred between the walls, the rows centred in the height under the subnet
@@ -1634,46 +1504,43 @@ export function nestPlan(nets0, room) {
     }
     return true;
   };
-  // the largest size k that keeps every ring clear, for each flatness (and row count): the largest groups win, then the fuller scene.
-  // Found in a few packings: each packed shape is scaled (no new packing) to the most that stays clear, and k follows that (secant)
-  const n = Math.max(1, ...nets.map((w) => w.groups.length)), N = nets.length, opts = [];
+  // the largest size k that keeps every ring clear, for each flatness: the largest groups win, then the fuller scene.
+  // Found in a few packings: each packed shape is scaled (no new packing) to the most that stays clear, and k follows that
+  const N = nets.length;
   const fw = Math.max(1, br - bl), fh = Math.max(1, bot - hz - 4 - NH / 2), sq0 = NEST.SQS.reduce((b, q) => (Math.abs(q - fh / fw) < Math.abs(b - fh / fw) ? q : b));   // the free scene's own shape
-  const sqs = NEST.SQS.filter((q) => Math.abs(q - sq0) < .051); let nrs = PACK === 'rows' ? Array.from({ length: Math.min(4, Math.ceil(Math.sqrt(n)) + 1) }, (_, i) => i + 1).filter((r) => r <= n) : [1];
-  for (const sq of sqs) for (const nr of nrs) opts.push([sq, nr]);
+  const sqs = NEST.SQS.filter((q) => Math.abs(q - sq0) < .051);
   const fitS = (ns, nw) => {          // the largest scale of these shapes (about their middles) that stays clear: 0 when none
     const at = (f) => place(ns.map((q) => ({ ...q, rx: q.rx * f, ry: q.ry * f, lab: [q.lab[0] * f, q.lab[1] * f] })), nw).every((q) => clear(q, 96));   // coarse here; the pick is checked at 360
     let lo = 0, hi = 8; for (let it = 0; it < 14; it++) { const mid = (lo + hi) / 2; if (at(mid)) lo = mid; else hi = mid; }
     return lo;
   };
   const kTop = Math.min(190, 1.25 * Math.sqrt(fw * fh / (Math.PI * nets.reduce((t, w) => t + w.groups.reduce((u, g) => u + g.m, 0), 0) * NEST.SQS[0])));   // rings alone could not be bigger than the scene
-  const hk = `${PACK}|${W}|${hz}|${bot}|${bl}|${br}|${nets.map((w) => w.groups.length).join(',')}`;
+  const hk = `${W}|${hz}|${bot}|${bl}|${br}|${nets.map((w) => w.groups.length).join(',')}`;
   const solve = () => {
     let top = null;
-    for (const [sq, nr] of opts) {
+    for (const sq of sqs) {
       let nw = 1;   // the rows of networks: the count that lets this packing grow most
-      if (N > 1) { const ns0 = shape(24, sq, nr); let s0 = fitS(ns0, 1); for (let r = 2; r <= Math.ceil(Math.sqrt(N)); r++) { const sr = fitS(ns0, r); if (sr > s0) { s0 = sr; nw = r; } } }
+      if (N > 1) { const ns0 = shape(24, sq); let s0 = fitS(ns0, 1); for (let r = 2; r <= Math.ceil(Math.sqrt(N)); r++) { const sr = fitS(ns0, r); if (sr > s0) { s0 = sr; nw = r; } } }
       // a fixed ladder of sizes (the packing jumps as sizes change, so no root finder), then halve the gap above the biggest that fits
       let best = 0, above = 0;
-      const h = hint.get(`${hk}|${sq}|${nr}`), kS = h ? Math.min(kTop, h * 1.1) : kTop;   // warm: near the size this layout had a device ago
-      for (let k = kS; k >= 3; k *= .82) { if (fitS(shape(k, sq, nr), nw) >= 1) { best = k; break; } above = k; }
-      if (best === kS && kS < kTop) for (let k = kS / .82; ; k /= .82) { if (k > kTop || fitS(shape(Math.min(k, kTop), sq, nr), nw) < 1) { above = Math.min(k, kTop); break; } best = k; }   // still fits: grow
-      if (best && above) for (let it = 0; it < 5; it++) { const mid = (best + above) / 2; if (fitS(shape(mid, sq, nr), nw) >= 1) best = mid; else above = mid; }
-      if (best) { if (hint.size > 64) hint.clear(); hint.set(`${hk}|${sq}|${nr}`, best); }
-      if (!best && fitS(shape(2, sq, nr), nw) >= 1) best = 2;
+      const h = hint.get(`${hk}|${sq}`), kS = h ? Math.min(kTop, h * 1.1) : kTop;   // warm: near the size this layout had a device ago
+      for (let k = kS; k >= 3; k *= .82) { if (fitS(shape(k, sq), nw) >= 1) { best = k; break; } above = k; }
+      if (best === kS && kS < kTop) for (let k = kS / .82; ; k /= .82) { if (k > kTop || fitS(shape(Math.min(k, kTop), sq), nw) < 1) { above = Math.min(k, kTop); break; } best = k; }   // still fits: grow
+      if (best && above) for (let it = 0; it < 5; it++) { const mid = (best + above) / 2; if (fitS(shape(mid, sq), nw) >= 1) best = mid; else above = mid; }
+      if (best) { if (hint.size > 64) hint.clear(); hint.set(`${hk}|${sq}`, best); }
+      if (!best && fitS(shape(2, sq), nw) >= 1) best = 2;
       if (!best) continue;
-      let ns = place(shape(best, sq, nr), nw);
-      for (let t = 0; t < 8 && !ns.every((q) => clear(q, 360)); t++) { best *= .97; ns = place(shape(best, sq, nr), nw); }
+      let ns = place(shape(best, sq), nw);
+      for (let t = 0; t < 8 && !ns.every((q) => clear(q, 360)); t++) { best *= .97; ns = place(shape(best, sq), nw); }
       if (!ns.every((q) => clear(q, 360))) continue;
       const area = ns.reduce((t, q) => t + nestArea(q.rx, q.ry, q.n), 0);
-      if (!top || best > top.k * 1.01 || (best > top.k * .99 && area > top.area)) top = { k: best, ns, area, nr, nw };
+      if (!top || best > top.k * 1.01 || (best > top.k * .99 && area > top.area)) top = { k: best, ns, area, nw };
     }
     return top;
   };
   let pick = solve();
-  if (!pick && PACK !== 'rows' && !IN) { PACK = 'rows'; nrs = Array.from({ length: Math.min(4, Math.ceil(Math.sqrt(n)) + 1) }, (_, i) => i + 1).filter((r) => r <= n); opts.length = 0; for (const sq of sqs) for (const nr of nrs) opts.push([sq, nr]); pick = solve(); }   // no circle fits clear: rows, which pack names tighter
   if (!pick) { boxed = []; pick = solve(); }   // no room clear of every box (a tiny host): still under the horizon, over the floor, inside the host
-  if (!pick) pick = { k: 2, nr: 1, ns: place(shape(2, NEST.SQS[0], 1), Math.ceil(Math.sqrt(N))) };
-  else pick.ns = place(shape(pick.k, pick.ns[0].sq, pick.nr, true), pick.nw);   // the rings grown into their room (the outline and the subnet as found)
-  return { u: pick.k, cols: pick.nr, pack: PACK, nets: pick.ns.map((q) => ({ cx: q.cx, cy: q.cy, rx: q.rx, ry: q.ry, n: q.n, sq: q.sq, lab: q.lab,
+  if (!pick) pick = { k: 2, ns: place(shape(2, NEST.SQS[0]), Math.ceil(Math.sqrt(N))) };
+  return { u: pick.k, cols: 1, pack: 'front', nets: pick.ns.map((q) => ({ cx: q.cx, cy: q.cy, rx: q.rx, ry: q.ry, n: q.n, sq: q.sq, lab: q.lab,
     groups: q.gs.map((g) => ({ ...g, x: q.cx + g.x, y: q.cy + g.y, base: q.cy + g.base })) })) };
 }
