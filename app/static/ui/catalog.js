@@ -90,7 +90,7 @@ export const SERVICES = [
   { id: 'web', group: 'Scanners', name: 'Web exposure check', status: 'live', says: 'Checks web pages for leaked files, exposed settings and AI services that answer without sign-in.' },
   { id: 'domain', group: 'Scanners', name: 'Domain enumeration', status: 'planned', says: 'Next: finds the names under your domains from public sources. Built, not switched on yet.' },
   { id: 'darkweb', group: 'Scanners', name: 'Dark web scanner', status: 'planned', says: 'Later: not built yet.' },
-  { id: 'vulns', group: 'Device engagement', name: 'Device vulnerabilities', status: 'live', says: 'Matches each service version to known vulnerabilities. A match from a version banner alone is marked "not confirmed".' },
+  { id: 'vulns', group: 'Device engagement', name: 'Device vulnerabilities', status: 'live', says: 'Matches each service version to known vulnerabilities. A match from a version banner alone is listed apart as possible.' },
   { id: 'agents', group: 'Device engagement', name: 'Agent coverage', status: 'live', says: 'Shows which devices have an active monitoring agent, and which have none or a silent one.' },
   { id: 'antivirus', group: 'Device engagement', name: 'Antivirus', status: 'planned', says: 'Needs an agent on the device. The scanner works from the network and cannot see inside a device.' },
   { id: 'os-updates', group: 'Device engagement', name: 'OS updates', status: 'planned', says: 'Needs an agent on the device.' },
