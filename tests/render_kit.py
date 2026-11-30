@@ -414,6 +414,10 @@ def _net(args) -> dict:
     return {"cidr": cidr, "gateway": gateway, "mac": args.mac}
 
 
+def _term_as_ctrl_c(signum, frame):
+    raise KeyboardInterrupt
+
+
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
     for port in (args.port, args.lan_port):
@@ -456,6 +460,9 @@ def main(argv=None) -> int:
 
         async def serve():
             await asyncio.gather(*(s.serve() for s in servers))
+        # NEXT 265: a plain `kill` (SIGTERM) stops the kit as Ctrl-C does, so the finally below closes its fakes (uvicorn
+        # catches TERM, then re-raises it into this handler; the default one would end the process before kit.close()).
+        signal.signal(signal.SIGTERM, _term_as_ctrl_c)
         try:
             asyncio.run(serve())
         except KeyboardInterrupt:                         # Ctrl-C: uvicorn re-raises it once it has stopped
