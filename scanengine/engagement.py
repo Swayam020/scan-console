@@ -260,6 +260,12 @@ def load_engagement(site: Site, eid: str) -> Engagement:
     except yaml.YAMLError as exc:
         raise EngagementError(f"{f}: {exc}") from exc
     eng = _engagement(str(f), eid, site.name, doc)
+    if eng.time_budget_s is not None:
+        # review 2cd2bf2c NIT 4: the file's own line is plain digits, as site.yml's must be (no 017, 0x1e, 1_5, 1:30, +20)
+        from scanengine.site import budget_line_ok
+        if not budget_line_ok(f.read_text(encoding="utf-8"), eng.time_budget_s // 60):
+            raise EngagementError(f"{f}: time_budget_minutes: must be written as one plain whole number of minutes on its "
+                                  "own line")
     written = doc.get("checksum") if isinstance(doc, dict) else None
     if written != engagement_checksum(eng):
         # recomputed from what the file was read as: reformatting it changes nothing, an edit is a

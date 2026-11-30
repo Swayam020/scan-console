@@ -448,6 +448,14 @@ _BUDGET_KEY = re.compile(r"^time_budget_minutes\s*:")
 _BUDGET_LINE = re.compile(r"^time_budget_minutes:[ \t]*([0-9]+)[ \t]*(#.*)?$")
 
 
+def budget_line_ok(text: str, value) -> bool:
+    """Whether a file's own text holds exactly one top-level `time_budget_minutes:` line, written as plain digits that are
+    `value` (refuses YAML 1.1's other int forms: 017, 0x1e, 1_5, 1:30, +20; a duplicate key, an anchor or a merge)."""
+    lines = [ln for ln in text.splitlines() if _BUDGET_KEY.match(ln)]
+    m = _BUDGET_LINE.match(lines[0]) if len(lines) == 1 else None
+    return m is not None and int(m.group(1)) == value and not (len(m.group(1)) > 1 and m.group(1).startswith("0"))
+
+
 def _time_budget(value, text: str, f) -> int | None:
     """site.yml's optional `time_budget_minutes: <n>` (NEXT 277): the site's scan time budget, in seconds. Absent or null is no
     budget, so the run is today's. Strict: a YAML int literal (never a bool, a float, a string or a unit), 15..1440, on exactly
@@ -458,10 +466,7 @@ def _time_budget(value, text: str, f) -> int | None:
         return None
     bad = SiteError(f"{f}: time_budget_minutes must be one plain whole number of minutes, {TIME_BUDGET_MIN} to "
                     f"{TIME_BUDGET_MAX}, on its own line, got {value!r}")
-    if type(value) is not int or not TIME_BUDGET_MIN <= value <= TIME_BUDGET_MAX or len(lines) != 1:
-        raise bad
-    m = _BUDGET_LINE.match(lines[0])
-    if m is None or int(m.group(1)) != value:
+    if type(value) is not int or not TIME_BUDGET_MIN <= value <= TIME_BUDGET_MAX or not budget_line_ok(text, value):
         raise bad
     return value * 60
 

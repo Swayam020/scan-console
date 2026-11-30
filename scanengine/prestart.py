@@ -94,7 +94,8 @@ def budget_words(bound: dict, discover_s, budget_s) -> dict:
     elif discover_s + ports_s > budget_s:
         text = (f"If every address answers, finding devices and listing their ports alone could take up to "
                 f"{estimate.duration_text(round(discover_s + ports_s))}, more than this site's time budget of {budget}. The scan "
-                f"keeps to the budget by leaving out later checks that do not fit; each one will read 'not checked: time budget'.")
+                f"keeps to the budget by leaving out later checks that do not fit; each one will be marked as left out to keep to "
+                f"this site's time budget.")
     else:
         text = (f"Within this site's time budget of {budget} for finding devices and listing ports; the later checks depend on "
                 f"how many devices answer.")

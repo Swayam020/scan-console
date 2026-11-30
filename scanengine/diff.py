@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 
 from scanengine.inventory import agent_active
-from scanengine.run import PROBLEM_STATES, RUN_ID_RE, RunState, budget_skipped
+from scanengine.run import BLOCKED_MARK, PROBLEM_STATES, RUN_ID_RE, RunState, budget_skipped
 
 IMPORTED = "imported"
 
@@ -91,22 +91,14 @@ def _comparable(state: RunState) -> bool:
         if bool(problems) and only_versions_partial:
             return True
         # NEXT 277 ruling (c): a run partial only because the site's time budget left stages out is a baseline for the ports
-        # diff (ports is never left out, so its ports data is whole); any other skip (a hand-off block) still is not
-        # A stage skipped with "needs <a left-out stage>" (DEPENDS: vulns needs versions) was left out by the budget too, and so on
-        # down the chain; any other skip still is not.
-        left_out = set(budget_skipped(state))
-        if not left_out:
+        # diff (ports is never left out, so its ports data is whole). Its other skips are judged as the done path judges them:
+        # a skip is no problem stage (siem none, no analyst, a tool not usable, "needs <a left-out stage>"; review 2cd2bf2c
+        # MUST 1). Only the hand-off block (BLOCKED_MARK), which makes a run partial on its own, still refuses.
+        if not budget_skipped(state):
             return False
-        others = {n: s.reason for n, s in state.stages.items() if s.state == "skipped" and n not in left_out}
-        grew = True
-        while grew:
-            grew = False
-            for n, reason in list(others.items()):
-                if isinstance(reason, str) and reason.startswith("needs ") and reason[len("needs "):] in left_out:
-                    left_out.add(n)
-                    del others[n]
-                    grew = True
-        return only_versions_partial and not others
+        blocked = any(s.state == "skipped" and isinstance(s.reason, str) and BLOCKED_MARK in s.reason
+                      for s in state.stages.values())
+        return only_versions_partial and not blocked
     return state.state in ("done", IMPORTED) and only_versions_partial
 
 

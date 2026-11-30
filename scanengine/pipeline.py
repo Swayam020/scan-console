@@ -32,7 +32,8 @@ from scanengine.grammar import Refused
 from scanengine.guard import Stopped
 from scanengine.estimate import estimate
 from scanengine.intensity import clamp_to_ceiling, slots_of
-from scanengine.run import BUDGET_REASON, PROBLEM_STATES, WINDOW_FIRST, RunState, budget_skipped, now_iso
+from scanengine.run import (BLOCKED_MARK, BUDGET_REASON, PROBLEM_STATES, WINDOW_FIRST, RunState, budget_skipped,
+                            now_iso)
 from scanengine.site import SiteError, scope_sha256
 from scanengine.sitelock import LockHeld, acquire_print
 from scanengine.stages import StageContext, confirmed_only, usable
@@ -351,8 +352,8 @@ def _apply_recorded(state: RunState, ctx: StageContext) -> str | None:
     try:
         _widen(ctx, state.auto_fragile)
     except Exception as exc:                # fail closed: no deep stage without the recorded set
-        return (f"recorded auto-fragile set could not be applied ({type(exc).__name__}: {exc}): "
-                "not run, so no deep probe can reach a host the scanner judged fragile")
+        return (f"recorded auto-fragile set could not be applied ({type(exc).__name__}: {exc})"
+                f"{BLOCKED_MARK} the scanner judged fragile")
     return None
 
 
@@ -398,8 +399,7 @@ def _hand_off(state: RunState, ctx: StageContext, oui_table: dict, stage) -> str
         reason = f"auto-fragile hand-off failed ({type(exc).__name__}: {exc})"
         _partial(stage, f"{reason}; no probe stage after ports runs (versions, SMB, web, TLS, "
                         "SSH)")
-        blocked = (f"{reason}: not run, so no deep probe can reach a host the scanner could not "
-                   "judge")
+        blocked = f"{reason}{BLOCKED_MARK} the scanner could not judge"
     stage.counts["auto_fragile_s"] = round(time.monotonic() - started, 3)
     state.save(ctx.run_dir)
     return blocked

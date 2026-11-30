@@ -284,7 +284,7 @@ def test_meta_describes_the_run_in_the_site_timezone(tmp_path, site):
         "marking": REPORT_TEXT_DEFAULTS["marking"],
         "cover_kicker": REPORT_TEXT_DEFAULTS["cover_kicker"],
         "cover_note": REPORT_TEXT_DEFAULTS["cover_note"],
-        "state": "done", "failed_stages": []}
+        "state": "done", "failed_stages": [], "left_out_stages": []}
 
 
 def test_a_partial_run_names_its_failed_stages_for_the_cover(tmp_path, site):

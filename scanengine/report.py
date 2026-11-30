@@ -43,7 +43,7 @@ from scanengine.intensity import (KEYS, NMAP_HOSTGROUP_MAX, PRESETS, Intensity, 
                                   nmap_lone_rate, run_speed_line)
 from scanengine.inventory import agent_active, agent_status, fleet
 from scanengine.rules import SEVERITIES
-from scanengine.run import COUNTS_NOT_SHOWN, RunState, budget_skipped
+from scanengine.run import COUNTS_NOT_SHOWN, RunState, left_out_labels
 from scanengine.scope import ip_key, parse_ipv4
 from scanengine.site import REPORT_TEXT_DEFAULTS, Site, Theme
 from scanengine.sitelock import print_lock_fd
@@ -63,11 +63,10 @@ def failed_scan_stages(run: RunState) -> list[str]:
     """The scan stages this run's run.json says failed, in run.json's own order — the stages the
     cover names when the run is `partial`. Read here rather than imported from pipeline, which
     imports this module: the rule is pipeline's (`pipeline.failed_scan_stages`), including the two
-    advisory post stages, which are a failed stage and never a failed scan. NEXT 277: a stage the site's time budget left out
-    is named too (run.budget_skipped): the profile asked for it and it was not done."""
-    left_out = set(budget_skipped(run))
+    advisory post stages, which are a failed stage and never a failed scan. A stage a time budget left out is not failed:
+    the cover names it apart (meta.left_out_stages, run.left_out_labels; review 2cd2bf2c MINOR 2)."""
     return [name for name, stage in run.stages.items()
-            if (stage.state in ("failed", "partial") and name not in POST_STAGES) or name in left_out]
+            if stage.state in ("failed", "partial") and name not in POST_STAGES]
 
 
 class ReportError(Exception):
@@ -907,6 +906,8 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
                  # the cover's own word on the run: `partial` prints the stages that did not run, so
                  # a report over a half-scanned network never reads as a clean one (audit item 1)
                  "state": run.state, "failed_stages": failed_scan_stages(run),
+                 # NEXT 277: the stages a time budget left out, each with why (the full wording is NEXT 168's)
+                 "left_out_stages": left_out_labels(run.stages),
                  # a themed cover / running header shows these; site.yml report.* or neutral defaults
                  "marking": site.report_marking if site else REPORT_TEXT_DEFAULTS["marking"],
                  "cover_kicker": (site.report_cover_kicker if site

@@ -19,6 +19,9 @@ PROBLEM_STATES = ("failed", "partial")
 # these: the budget's own end, or the authorised window's when that ends first (NEXT 281 change request)
 BUDGET_REASON = "time budget"
 WINDOW_FIRST = "authorised time ends first"
+# the tail of the reason the pipeline skips every deep stage with when the auto-fragile set is not in place (its two hand-off
+# block reasons): such a run is never "done", so a budget skip beside it never makes it a baseline (review 2cd2bf2c MUST 1)
+BLOCKED_MARK = ": not run, so no deep probe can reach a host"
 
 
 def budget_skipped(state) -> list[str]:
@@ -27,6 +30,22 @@ def budget_skipped(state) -> list[str]:
     return [name for name, stage in state.stages.items()
             if stage.state == "skipped" and isinstance(stage.reason, str)
             and stage.reason.startswith((f"{BUDGET_REASON}:", f"{WINDOW_FIRST}:"))]
+
+
+def left_out_labels(stages) -> list[str]:
+    """The stages a time budget left out, each with why, for the report cover and the console's notices (review 2cd2bf2c
+    MINOR 2): "versions (time budget)", or "(authorised time ends first)" when the window was the nearer end. `stages` is
+    run.json's stages as RunState holds them or as a dict body; anything else gives []."""
+    out = []
+    for name, stage in (stages.items() if isinstance(stages, dict) else ()):
+        st, reason = ((stage.get("state"), stage.get("reason")) if isinstance(stage, dict)
+                      else (getattr(stage, "state", None), getattr(stage, "reason", None)))
+        if st != "skipped" or not isinstance(reason, str):
+            continue
+        for head in (BUDGET_REASON, WINDOW_FIRST):
+            if reason.startswith(f"{head}:"):
+                out.append(f"{name} ({head})")
+    return out
 RUN_ID_RE = re.compile(r"^\d{8}_\d{6}(-\d+)?$")
 # RUN_ID_RE has no length limit and its \d takes any Unicode digit, so it accepts names no folder can
 # have (over 255 bytes: ENAMETOOLONG) or that only a hand-typed id would hold. A NEW run id, from

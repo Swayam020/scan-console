@@ -61,6 +61,10 @@
     stages failed, so what they would have looked at was never looked at, and everything in this
     report is what the rest of the run saw.</p>
   {% endif %}
+  {% if meta.left_out_stages %}
+  <p class="note" id="left-out-run"><b>Partial run: {{ meta.left_out_stages|join(", ") }} left out</b> — these checks
+    were not started, so what they would have looked at was never looked at.</p>
+  {% endif %}
 </header>
 
 {# B9 (review 462af543 S1): the done stages that reached no host, and the fragile aside an empty "nothing" line carries #}

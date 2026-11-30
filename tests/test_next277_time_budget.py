@@ -14,6 +14,7 @@ The API these tests expect from the build:
   "Left out to keep to this site's time budget."
 Synthetic addresses only (192.0.2.x)."""
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -80,7 +81,8 @@ def test_4_over_within_and_unknown_say_so_and_never_say_the_scan_fits():
     unknown = prestart.budget_words(_bound(None), 120, 3600)
     assert over["time_budget_s"] == within["time_budget_s"] == unknown["time_budget_s"] == 3600
     assert "more than this site's time budget" in over["time_budget_words"]
-    assert "not checked: time budget" in over["time_budget_words"]
+    assert "left out to keep to this site's time budget" in over["time_budget_words"]      # the feed's own words (NIT 6)
+    assert "not checked: time budget" not in over["time_budget_words"]
     assert "Within this site's time budget" in within["time_budget_words"]
     assert "not known" in unknown["time_budget_words"]
     for w in (over, within, unknown):
@@ -332,9 +334,25 @@ def _budget_partial_state(ports_state="done"):
     return st
 
 
-def test_13_the_report_names_a_budget_skipped_stage_as_a_partial_one():
+def test_13_the_report_names_a_budget_skipped_stage_as_left_out_never_failed():
+    """Review 2cd2bf2c MINOR 2: failed_scan_stages is the failed ones only again; the left-out ones have their own label."""
     from scanengine.report import failed_scan_stages
-    assert failed_scan_stages(_budget_partial_state()) == ["versions"]
+    from scanengine.run import left_out_labels
+    st = _budget_partial_state()
+    assert failed_scan_stages(st) == []
+    assert left_out_labels(st.stages) == ["versions (time budget)"]
+    st.stages["versions"].reason = "authorised time ends first: about 50 min needed, 10 min left"
+    assert left_out_labels(st.stages) == ["versions (authorised time ends first)"]
+    assert left_out_labels({"versions": {"state": "skipped", "reason": "time budget: x"}}) == ["versions (time budget)"]
+
+
+def test_13d_the_report_cover_says_left_out_not_failed():
+    import re
+    tpl = (Path(pipeline.__file__).parent / "templates" / "report.html").read_text()
+    m = re.search(r"\{% if meta.left_out_stages %\}(.*?)\{% endif %\}", tpl, re.S)
+    assert m and "left out" in m.group(1) and "failed" not in m.group(1)
+    from scanengine import report
+    assert '"left_out_stages": left_out_labels(run.stages)' in Path(report.__file__).read_text()
 
 
 def test_13b_a_skip_for_any_other_reason_is_not_a_budget_skip():
@@ -356,11 +374,6 @@ def test_c2_a_stage_skipped_because_it_needs_a_left_out_one_is_still_a_baseline(
     st.stages["vulns"] = StageState(state="skipped", reason="needs versions")
     st.stages["smb2"] = StageState(state="skipped", reason="needs vulns")          # and down the chain
     assert _comparable(st) is True
-    st.stages["web"] = StageState(state="skipped", reason="needs ports")           # a skip the budget did not cause
-    assert _comparable(st) is False
-    st2 = _budget_partial_state()
-    st2.stages["web"] = StageState(state="skipped", reason="auto-fragile set not in place")
-    assert _comparable(st2) is False
 
 
 def test_13c_the_area_reads_not_checked_with_the_budget_words_never_zero():
@@ -484,3 +497,153 @@ def test_3f_the_cli_builds_the_run_context_from_the_smaller_budget():
     src = inspect.getsource(cli)
     assert src.count("time_budget_s=effective_time_budget(site.time_budget_s, auth.time_budget_s)") == 1
     assert "time_budget_s=site.time_budget_s" not in src
+
+
+
+# -- review 2cd2bf2c round 2 (safety-reviewer REQUEST-CHANGES; pen 30 Nov) ---------------------------------------------------------
+# MUST 1: the other skips are judged as the done path judges them (a skip is no problem stage), so a budget site with siem none,
+# no analyst or a tool that is not usable still gets a ports baseline; only the hand-off block (the auto-fragile set not in
+# place: no deep stage ran by design of a failure) still refuses, as such a run is never "done" either.
+@pytest.mark.parametrize("stage, reason", [
+    ("wazuh", "site has no SIEM configured"), ("analyst", "no analyst configured for this site"),
+    ("analyst", "turned off for this run (--no-analyst)"), ("ssh", "tool not usable: ssh-audit not found"),
+], ids=["siem-none", "no-analyst", "analyst-off", "tool-not-usable"])
+def test_must1_a_budget_partial_run_with_an_ordinary_skip_is_a_baseline(stage, reason):
+    from scanengine.diff import _comparable
+    st = _budget_partial_state()
+    st.stages[stage] = StageState(state="skipped", reason=reason)
+    assert _comparable(st) is True
+
+
+def test_must1_a_done_run_with_those_skips_is_a_baseline_too_pin():
+    from scanengine.diff import _comparable
+    st = _budget_partial_state()
+    st.stages["versions"] = StageState(state="done")
+    st.stages["wazuh"] = StageState(state="skipped", reason="site has no SIEM configured")
+    st.state = "done"
+    assert _comparable(st) is True
+
+
+def test_must1_the_hand_off_block_still_refuses(tmp_path, monkeypatch):
+    from scanengine.diff import _comparable
+    from scanengine.run import BLOCKED_MARK
+    st = _budget_partial_state()
+    st.stages["smb"] = StageState(state="skipped", reason="recorded auto-fragile set could not be applied (TypeError: x)"
+                                  + BLOCKED_MARK + " judged fragile")
+    assert _comparable(st) is False
+    st.stages["vulns"] = StageState(state="skipped", reason="needs versions")
+    assert _comparable(st) is False
+    # both block reasons the pipeline writes carry the mark
+    src = Path(pipeline.__file__).read_text()
+    assert src.count("BLOCKED_MARK") >= 2 and "not run, so no deep probe can reach a host" not in src
+
+
+def test_must1_a_budget_partial_run_from_the_pipeline_with_siem_none_is_a_baseline(tmp_path, monkeypatch):
+    from scanengine.diff import _comparable
+    est = {"versions": 10 ** 6}
+
+    def wazuh(ctx):
+        return StageResult("skipped", reason="site has no SIEM configured")
+
+    clock = Clock()
+    monkeypatch.setattr(pipeline, "_monotonic", clock)
+    monkeypatch.setattr(pipeline, "estimate", lambda name, cin, i: est.get(name))
+    names = ["discover", "ports", "versions", "wazuh"]
+    run = setup(tmp_path)
+    ctx = make_ctx(run)
+    ctx.time_budget_s = 900
+    state = run_pipeline(new_state(names), ctx, {}, {"discover": lambda c: StageResult("done"),
+                                                       "ports": lambda c: StageResult("done"),
+                                                       "versions": lambda c: StageResult("done"), "wazuh": wazuh})
+    assert state.state == "partial" and state.stages["wazuh"].state == "skipped"
+    assert _comparable(state) is True
+
+
+# MINOR 2: the console's pages say a left-out stage was left out.
+def test_minor2_run_notice_names_the_left_out_stages():
+    from app import views
+    st = {"state": "partial", "stages": {"versions": {"state": "skipped", "reason": "time budget: about 50 min needed"},
+                                         "ports": {"state": "done"}}}
+    n = views.run_notice(st)
+    assert n["partial_failed"] == [] and n["partial_left_out"] == ["versions (time budget)"]
+    assert views.run_notice({**st, "state": "done"})["partial_left_out"] == []
+
+
+@pytest.mark.parametrize("page", ["hosts.html", "host.html", "findings.html", "unclassified.html"])
+def test_minor2_the_artefact_pages_show_a_left_out_notice(page):
+    from app import views
+    tpl = (Path(views.__file__).parent / "templates" / page).read_text()
+    assert "{% if run_finished and partial_left_out %}" in tpl
+    assert "{{ partial_left_out|join(\", \") }} left out" in tpl
+
+
+def test_minor2_the_run_page_shows_a_left_out_notice():
+    from app import web_runs
+    tpl = (Path(web_runs.__file__).parent / "templates" / "run.html").read_text()
+    assert "{% if state == \"partial\" and left_out %}" in tpl and "{{ left_out|join(\", \") }} left out" in tpl
+    assert '"left_out": left_out_labels(status.get("stages"))' in Path(web_runs.__file__).read_text()
+
+
+# MINOR 3: M13 and M19 (mutations that survived).
+def test_m13_the_budget_clock_is_the_monotonic_one():
+    import time as _time
+    import importlib
+    assert pipeline._monotonic is _time.monotonic
+    src = importlib.util.find_spec("scanengine.pipeline").origin
+    assert "_monotonic = time.monotonic" in Path(src).read_text()
+
+
+def test_m19_depends_and_the_block_come_before_the_budget(tmp_path, monkeypatch):
+    """Plan §12.3: Stop, then the hand-off block, then DEPENDS, then the budget. A stage whose dependency did not run reads
+    "needs <dep>", never the budget's words, even when it would not fit."""
+    clock = Clock()
+    monkeypatch.setattr(pipeline, "_monotonic", clock)
+    monkeypatch.setattr(pipeline, "estimate", lambda name, cin, i: 10 ** 6)
+    run = setup(tmp_path)
+    ctx = make_ctx(run)
+    ctx.time_budget_s = 900
+    state = run_pipeline(new_state(["discover", "ports", "versions", "smb"]), ctx, {},
+                         {"discover": lambda c: StageResult("done"), "ports": lambda c: StageResult("failed", reason="x"),
+                          "versions": lambda c: StageResult("done"), "smb": lambda c: StageResult("done")})
+    assert state.stages["versions"].reason == "needs ports" and state.stages["smb"].reason == "needs ports"
+    assert pipeline.budget_skipped(state) == []
+
+
+def test_m19b_the_block_beats_the_budget(tmp_path, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(pipeline, "_monotonic", clock)
+    monkeypatch.setattr(pipeline, "estimate", lambda name, cin, i: 10 ** 6)
+    monkeypatch.setattr(pipeline, "_apply_recorded", lambda state, ctx: "blocked: x" + pipeline.BLOCKED_MARK)
+    run = setup(tmp_path)
+    ctx = make_ctx(run)
+    ctx.time_budget_s = 900
+    state = run_pipeline(new_state(["discover", "ports", "versions"]), ctx, {},
+                         {n: (lambda c: StageResult("done")) for n in ("discover", "ports", "versions")})
+    assert pipeline.BLOCKED_MARK in state.stages["versions"].reason and pipeline.budget_skipped(state) == []
+
+
+# NIT 4: an engagement file refuses the YAML 1.1 number forms, as site.yml does.
+@pytest.mark.parametrize("text", ["017", "0x1e", "1_5", "1:30", "+20", "0o20", "20.0"])
+def test_nit4_an_engagement_file_refuses_yaml_11_number_forms(eng_site, text):
+    from scanengine.engagement import EngagementError, load_engagement
+    f = write_doc(eng_site, base_doc(eng_site) | {"time_budget_minutes": 30})
+    raw = f.read_text().replace("time_budget_minutes: 30", f"time_budget_minutes: {text}")
+    assert f"time_budget_minutes: {text}" in raw
+    f.write_text(raw)
+    with pytest.raises(EngagementError, match="time_budget_minutes"):
+        load_engagement(eng_site, base_doc(eng_site)["id"])
+
+
+def test_nit4_a_plain_number_line_still_loads(eng_site):
+    from scanengine.engagement import load_engagement
+    write_doc(eng_site, base_doc(eng_site) | {"time_budget_minutes": 30})
+    assert load_engagement(eng_site, base_doc(eng_site)["id"]).time_budget_s == 1800
+
+
+def test_m18_only_a_skipped_step_reads_the_budget_words():
+    """Mutation M18 (survived round 1): the reason head is read only for a skipped step; a failed one whose raw reason starts
+    "time budget:" (a stage's own error text) reads as failed."""
+    from app import feedview
+    cov = feedview.coverage_words("partial", {"versions": {"state": "failed", "reason": "time budget: odd tool text"}})
+    lan = feedview._lan_coverage(cov, "partial")
+    assert lan["services"]["reason"] == feedview.PLAIN_REASON["failed"]
