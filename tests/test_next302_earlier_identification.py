@@ -47,7 +47,8 @@ def _apply(root, devices, port_hints=frozenset({"rtsp-camera"})):
     return devices
 
 
-def test_a_the_2153_shape_an_earlier_windows_comes_back_as_a_label_and_role_stays_unknown(tmp_path):
+def test_a_an_earlier_windows_fills_a_device_with_no_guess_and_role_stays_unknown(tmp_path):
+    # (the 21:53 shape itself, a PC with a maker guess, is now test_r3_analyse_keeps_the_maker_guess_over_an_earlier_os_role)
     _run(tmp_path, "20261130_152600", [_d("192.0.2.25", role="windows")])
     (cur,) = _apply(tmp_path, [_d("192.0.2.25")])                     # r3: no guess of its own this run
     assert cur["role"] == "unknown"
@@ -64,7 +65,7 @@ def test_a_device_with_no_guess_gets_the_earlier_identification_too(tmp_path):
 
 
 def test_b_a_port_hint_this_run_keeps_its_own_guess(tmp_path):
-    _run(tmp_path, "20261130_152600", [_d("192.0.2.25", role="windows")])
+    _run(tmp_path, "20261130_152600", [_d("192.0.2.25", role="printer")])      # r4: a device type (an OS role never replaces any guess)
     (cur,) = _apply(tmp_path, [_d("192.0.2.25", likely=PORTY)])
     assert cur["role_likely"] == PORTY
 
@@ -90,8 +91,9 @@ def test_c_an_address_match_alone_is_nothing(tmp_path):
 
 def test_c_two_macs_matching_two_earlier_devices_with_different_roles_is_nothing(tmp_path):
     other = "00:1b:21:00:00:26"
-    _run(tmp_path, "20261130_152600", [_d("192.0.2.25", role="windows"), _d("192.0.2.26", macs=(other,), role="linux")])
-    _run(tmp_path, "20261129_100000", [_d("192.0.2.25", role="linux")])          # review S1: an older run never settles it
+    # r4 (review 8cfd0c83 M1): device types, so the maker guess is only kept by the fail-closed rule, not by r3's OS rule
+    _run(tmp_path, "20261130_152600", [_d("192.0.2.25", role="printer"), _d("192.0.2.26", macs=(other,), role="camera")])
+    _run(tmp_path, "20261129_100000", [_d("192.0.2.25", role="camera")])         # review S1: an older run never settles it
     (cur,) = _apply(tmp_path, [_d("192.0.2.25", macs=(PC_MAC, other), likely=MAKER)])
     assert cur["role_likely"] == MAKER                                # fails closed: this run's own guess stays
 

@@ -36,6 +36,8 @@ LOOKBACK_DAYS = 30
 RULE_PREFIX = "earlier:"
 # r3 (pen, DECIDE-NIGHT-30N item 12; NEXT 308): an OS role, not a device type. Scans confirm "linux" on network gear (its OS), so an
 # earlier OS role never replaces a guess this run made (maker or port hint); it fills only a device with no guess at all.
+# The product's confirmed OS roles (config/rules.yml). A site rule's own role id (e.g. "linux-server") is not read as an OS: it acts
+# as a device type (review 8cfd0c83 N2; whether a site role can declare itself an OS is a question for Swayam, not built).
 OS_ROLES = frozenset({"linux", "windows"})
 
 # the console's own words for each role (app/static/ui/feed.js ROLE_LABEL; a test keeps the two the same)
