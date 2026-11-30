@@ -75,7 +75,8 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
     # Stop in ports, a hand-off that raised, an import, a run from before Z0.2); {} for an unreadable run.json closes it too
     # NEXT 300: the same record's auto_fragile map lets a rule's fragile_ok agree with the scanner's own fragile reason
     record = _run_record(run_dir)
-    likely_roles.assign(devices, likely, judged=likely_roles.fragile_judged(record), auto_fragile=record.get("auto_fragile"))
+    likely_roles.assign(devices, likely, judged=likely_roles.fragile_judged(record), auto_fragile=record.get("auto_fragile"),
+                        site_fragile=scope.fragile)      # the site's own list only (Scope.fragile; the auto set is apart)
     findings = _with_fleet(rules.evaluate(devices, ruleset.rules), run_dir, devices, scope,
                            coverage or cov.CoverageConfig(), scope_sha256)
     # HYPERVISOR-CHECK-30N 5d: the 427-on-ESXi action's known-exploited clause, from the vulns step's KEV record

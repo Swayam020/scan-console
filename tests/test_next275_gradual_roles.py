@@ -338,7 +338,9 @@ def test_red13_the_pass_imports_no_tool_guard_scope_or_stage_code():
     names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     names |= {f"{n.module}.{a.name}" if n.module else a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
               for a in n.names}
-    assert names <= {"re", "dataclasses.dataclass", "pathlib.Path", "yaml", "scanengine.rules", "__future__.annotations"}, names
+    # NEXT 300 (review 6c31d070 B1): stdlib ipaddress, to test an address against the site's fragile networks passed in
+    assert names <= {"re", "ipaddress", "dataclasses.dataclass", "pathlib.Path", "yaml", "scanengine.rules",
+                     "__future__.annotations"}, names
 
 
 def test_red15_the_python_class_words_are_feed_js_ones():

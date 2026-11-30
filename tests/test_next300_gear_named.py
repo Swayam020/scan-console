@@ -5,7 +5,8 @@ S4 keeps every maker-only likely rule off a fragile device. rules.yml's `network
 maker's device fragile, so the table's `network-gear` rule could never fire (Juniper x2, Palo Alto, Ruckus sat in "Not
 identified" at 21:53). A maker-only rule may now carry `fragile_ok`: it labels a fragile device only when the fragile judgement
 is in place and EVERY one of the device's addresses has an `auto_fragile` entry whose signatures meet the list, so the label
-agrees with the scanner's own reason. A device on the site's own fragile list (no auto entry) keeps S4. A label only:
+agrees with the scanner's own reason. A device with any address on the site's own fragile list keeps S4, auto entry or not
+(review 6c31d070 B1: autofragile.classify judges site-listed addresses too; the site's list wins). A label only:
 `role`, the fragile set, counts, findings, the probe plan and run.json are unchanged (pinned on a replay), and the report (served on
 LAN, `role_or_guess`) never shows it. Synthetic addresses (RFC 5737) and MACs only; no network."""
 import copy
@@ -43,14 +44,17 @@ def table():
     return rules
 
 
-def label(d, auto=None, judged=True):
-    likely_roles.assign([d], table(), judged=judged, auto_fragile=auto)
+NOSITE = ()          # the site's own fragile list, empty
+
+
+def label(d, auto=None, judged=True, site=NOSITE):
+    likely_roles.assign([d], table(), judged=judged, auto_fragile=auto, site_fragile=site)
     return (d.get("role_likely") or {}).get("rule")
 
 
-def live(d, auto=None, judged=True):
+def live(d, auto=None, judged=True, site=NOSITE):
     hint = likely_roles.provisional([d], done={"ports"}, fragile_judged=judged, rules=table(), role_rules=None,
-                                    auto_fragile=auto)[d["id"]]
+                                    auto_fragile=auto, site_fragile=site)[d["id"]]
     return (hint or {}).get("rule")
 
 
@@ -110,6 +114,32 @@ def test_b_c_d_every_other_fragile_case_keeps_s4(run):
         assert run(copy.deepcopy(gear), odd) is None
 
 
+@pytest.mark.parametrize("run", [label, live], ids=["analyse", "live"])
+def test_b1_an_address_on_the_sites_fragile_list_keeps_s4_even_with_a_network_maker_entry(run):
+    """Review 6c31d070 B1: classify writes an entry for a site-listed address too; the site's list wins (report.fragile_reason)."""
+    from ipaddress import IPv4Network as Net
+    gear = dev((), "Cisco Systems, Inc", fragile=True)
+    auto = {"192.0.2.50": entry("network-maker")}
+    assert run(copy.deepcopy(gear), auto) == "network-gear"                                     # the scanner's reason only
+    assert run(copy.deepcopy(gear), auto, site=(Net("192.0.2.50/32"),)) is None                 # listed by the site
+    assert run(copy.deepcopy(gear), auto, site=(Net("192.0.2.0/24"),)) is None                  # inside a listed network
+    assert run(copy.deepcopy(gear), auto, site=(Net("198.51.100.0/24"),)) == "network-gear"     # another network: no effect
+    two = dev((), "Cisco Systems, Inc", ips=("192.0.2.50", "192.0.2.51"), fragile=True)
+    both = {"192.0.2.50": entry("network-maker"), "192.0.2.51": entry("network-maker")}
+    assert run(copy.deepcopy(two), both, site=(Net("192.0.2.51/32"),)) is None                  # any one address listed
+    assert run(copy.deepcopy(gear), auto, site=None) is None                                    # the list unreadable: S4
+    assert run(copy.deepcopy(gear), auto, site=3) is None                                       # odd: S4
+
+
+@pytest.mark.parametrize("run", [label, live], ids=["analyse", "live"])
+def test_n1_every_address_meets_the_list_on_its_own(run):
+    """Review 6c31d070 N1: per address, not the union (address A network-maker + address B another reason: no label)."""
+    two = dev((), "Juniper Networks", ips=("192.0.2.50", "192.0.2.51"), fragile=True)
+    assert run(copy.deepcopy(two), {"192.0.2.50": entry("network-maker"), "192.0.2.51": entry("ports-fallback")}) is None
+    assert run(copy.deepcopy(two), {"192.0.2.50": entry("network-maker"),
+                                    "192.0.2.51": entry("embedded-ttl", "network-maker")}) == "network-gear"
+
+
 def test_b_an_old_entry_with_only_its_first_signature_still_counts():
     assert label(dev((), "Juniper Networks", fragile=True), {"192.0.2.50": {"signature": "network-maker", "why": "w"}}) == "network-gear"
     assert label(dev((), "Juniper Networks", fragile=True), {"192.0.2.50": {"signature": "power-maker", "why": "w"}}) is None
@@ -134,14 +164,13 @@ def test_a_role_rule_still_wins_and_the_role_is_never_set():
 # --- the pen's pins: (1) replay byte-identical but the labels, (2) a Cisco MAC on the site's fragile list, (3) the report ----------
 
 HOSTS = {  # ip -> (mac, ports)
-    "192.0.2.70": ("00:05:85:00:00:70", []),             # Juniper, fragile by network-maker (auto)
-    "192.0.2.71": ("00:1b:54:00:00:71", []),             # Cisco, on the SITE's fragile list only (no auto entry)
+    "192.0.2.70": ("00:05:85:00:00:70", []),             # Juniper, fragile by network-maker (the scanner's classify)
+    "192.0.2.71": ("00:1b:54:00:00:71", []),             # Cisco, on the SITE's fragile list AND judged network-maker by classify
     "192.0.2.72": ("00:50:56:00:00:72", []),             # VMware, nothing open
     "192.0.2.73": ("00:50:56:00:00:73", [22]),           # VMware, ssh open
     "192.0.2.74": ("00:1b:21:00:00:74", []),             # Intel NIC
 }
 OUI = {"000585": "Juniper Networks", "001B54": "Cisco Systems, Inc", "005056": "VMware, Inc.", "001B21": "Intel Corporate"}
-AUTO = {"192.0.2.70": {"signature": "network-maker", "why": "maker", "signatures": ["network-maker"]}}
 
 
 def _config(tmp_path, with_table):
@@ -154,23 +183,32 @@ def _config(tmp_path, with_table):
     return cfg
 
 
+SITE = make_scope(["192.0.2.0/24"], fragile=["192.0.2.71/32"])     # the site's own list: the Cisco only
+
+
 def _plant(run_dir):
+    """The run as the pipeline leaves it: the auto map is what autofragile.classify writes on these stage files (review 6c31d070:
+    never hand-made), and run.json holds it."""
+    from scanengine import autofragile, rules as rules_mod
     run_dir.mkdir(parents=True)
     (run_dir / "hosts.json").write_text(json.dumps([{"ip": ip, "mac": m, "seen_by": "arp"} for ip, (m, _) in HOSTS.items()]))
     (run_dir / "ports.json").write_text(json.dumps({ip: [{"port": p, "proto": "tcp", "state": "open"} for p in ps]
                                                     for ip, (_, ps) in HOSTS.items()}))
+    auto = autofragile.classify(run_dir, OUI, SITE, rules_mod.load(REPO / "config" / "rules.yml"), extra_only=frozenset())
+    assert auto["192.0.2.70"]["signatures"] == ["network-maker"] and "network-maker" in auto["192.0.2.71"]["signatures"]
     (run_dir / "run.json").write_text(json.dumps({"stages": {"ports": {"state": "done", "reason": None,
-                                                                        "counts": {"auto_fragile_count": 1}}},
-                                                  "auto_fragile": AUTO}))
-    return run_dir
+                                                                        "counts": {"auto_fragile_count": len(auto)}}},
+                                                  "auto_fragile": auto}))
+    return run_dir, auto
 
 
 def test_pins_1_2_3_labels_only_on_the_replay(tmp_path):
-    # the pipeline puts the auto set into the scope (pipeline._hand_off); the site's own fragile list holds the Cisco
-    scope = make_scope(["192.0.2.0/24"], fragile=["192.0.2.70/32", "192.0.2.71/32"])
+    # the pipeline puts the auto set into the scope (pipeline._hand_off); the site's own fragile list holds the Cisco only
     out, before = {}, {}
     for with_table in (False, True):
-        run = _plant(tmp_path / f"with-{with_table}" / "run")
+        run, auto = _plant(tmp_path / f"with-{with_table}" / "run")
+        scope = SITE.with_auto_fragile(frozenset(auto))
+        assert scope.fragile == SITE.fragile
         before[with_table] = (run / "run.json").read_bytes()
         analyse(run, _config(tmp_path, with_table), scope, OUI, "192.0.2.0/24", "standard")
         assert (run / "run.json").read_bytes() == before[with_table]                    # (1) run.json untouched
@@ -212,3 +250,22 @@ def test_the_live_feed_passes_run_jsons_map_so_the_hint_agrees_with_the_record(t
         run_dir = g.plant(root, g.upto("versions"), auto=auto)
         got = g.labels(g.snap(root, run_dir)).get("192.0.2.23")
         assert (got[0] if got else None) == want, (sig, got)
+
+
+def test_b1_on_the_live_feed_the_sites_list_blocks_the_lift_and_a_list_change_recomputes(tmp_path):
+    """Review 6c31d070 B1, live path: the feed reads the site's own fragile list (scope.fragile) itself; the same memo, once the
+    site lists the Juniper, drops the label (its scope files' stats are in the hint key)."""
+    import os
+    import test_next275_gradual_roles as g
+    from app.feedview import FileMemo
+    auto = {"192.0.2.23": {"signature": "network-maker", "why": "test", "signatures": ["network-maker"]}}
+    run_dir = g.plant(tmp_path, g.upto("versions"), auto=auto)
+    memo = FileMemo()
+    got = g.labels(g.snap(tmp_path, run_dir, memo=memo)).get("192.0.2.23")
+    assert got and got[0] == "network-gear"
+    frag = tmp_path / "sites" / g.ui_fixture.SITE / "scope.fragile"
+    frag.write_text(frag.read_text() + "192.0.2.23/32\n", encoding="utf-8")
+    st = frag.stat()
+    os.utime(frag, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+    s = g.snap(tmp_path, run_dir, memo=memo)
+    assert g.labels(s).get("192.0.2.23") is None
