@@ -364,6 +364,21 @@ time it took; a stage that took more than twice its estimate is flagged.</p>
 </table>
 {% endif %}
 {% endif %}
+{# NEXT 168 R4 (PLAN §9b (c)): v1's hypervisor block, word for word, then the two limit lines (hv-report-lines.md) #}
+{% set hvm = method.hypervisor %}
+{% if hvm %}
+{% if hvm.sentence %}<p>{{ hvm.sentence }}</p>{% endif %}
+<h3>Devices that looked like a hypervisor</h3>
+<table class="grid">
+<thead><tr><th>Address</th><th>Verdict</th><th>What the scan did</th></tr></thead>
+<tbody>
+{% for r in hvm.rows %}<tr><td class="mono">{{ r.ips | join(", ") }}</td><td>{{ r.verdict }}</td><td>{{ r.line }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% endif %}
+{% set hvl = method.hypervisor_limits %}
+{% if hvl and hvl.missed %}<p class="quiet" id="hv-missed">{{ hvl.missed }}</p>{% endif %}
+{% if hvl and hvl.cleared %}<p class="quiet" id="hv-cleared">{{ hvl.cleared }}</p>{% endif %}
 {% if scan_gaps %}
 <h3>What the scan could not check</h3>
 {% if scan_gaps.version_hosts %}<p>Version detection failed on {{ scan_gaps.version_hosts | length }} host(s), which show no product or version: {% for h in scan_gaps.version_hosts %}{{ h.ip }} ({{ h.reason }}){% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}

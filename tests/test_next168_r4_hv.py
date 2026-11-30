@@ -1,0 +1,115 @@
+"""NEXT 168 R4 (PLAN §9b (c), the hard gate before R8): v2's method page carries v1's "Devices that looked like a
+hypervisor" block word for word, plus the two hypervisor limit lines from briefs/hv-report-lines.md (ui-4, pen's
+answers 30 Nov): L1, the hypervisors the scanner cannot recognise, always on a run with a ports stage, its ports
+generated from the signatures the run recorded (run.json `hypervisor_signatures`); L2, a hypervisor that hides its
+markers, only when the safe check cleared a device. Test data: 192.0.2.x only."""
+import json
+import re
+from html import unescape
+from pathlib import Path
+
+from test_hvcheck_step5d import ESXI, HV_DEV, HV_IP, hv
+from test_report_context import DEVICES, NOW, SITE, STAGES, make_site, plant, run_files
+
+from scanengine import hvread, hvwords, rules
+from scanengine.report import build_context, render_annex, render_main
+from scanengine.run import StageState
+from scanengine.site import load_site
+
+REPO = Path(__file__).resolve().parents[1]
+L1_TAIL = ("A hypervisor whose management ports are filtered or moved, and other hypervisors (for example Hyper-V, "
+           "XCP-ng, Nutanix, KVM), are not recognised, so they were probed like any server. If your network has one, "
+           "add its address to the site's fragile list (scope.fragile in the site folder) and the scanner will "
+           "leave it alone.")
+L1 = ("The scanner recognises a hypervisor by its management ports: VMware ESXi (902 with 443, or 427 with 443), "
+      "vCenter (5480) and Proxmox VE (8006). " + L1_TAIL)
+L1_SHORT = "The scanner recognises a hypervisor by its management ports (this run did not record which ones). " + L1_TAIL
+L2 = ("The safe check clears a device only when its answer shows no sign of a hypervisor. A hypervisor set up to hide "
+      "those signs (for example a company certificate and a management page that gives a plain 'not found') can be "
+      "cleared, and then it gets the normal checks. The version scan that follows looks for the same signs again and "
+      "puts the device back if it finds any.")
+
+
+def _sec(page, sid):
+    m = re.search(rf'<section[^>]*id="{sid}"[^>]*>(.*?)</section>', page, re.S)
+    return m.group(1) if m else ""
+
+
+def _text(fragment):
+    return " ".join(unescape(re.sub(r"<[^>]+>", " ", fragment or "")).split())
+
+
+def _recorded():
+    return hvread.signature_record(rules.load(REPO / "config" / "rules.yml"))
+
+
+def _run(tmp_path, devices, signatures="rules", stages=None):
+    make_site(tmp_path)
+    run_dir = plant(tmp_path, stages=STAGES if stages is None else stages,
+                    artefacts=run_files({"inventory.json": devices}))
+    raw = json.loads((run_dir / "run.json").read_text())
+    raw["hypervisor_signatures"] = _recorded() if signatures == "rules" else signatures
+    (run_dir / "run.json").write_text(json.dumps(raw))
+    return build_context(run_dir, load_site(SITE, root=tmp_path), NOW)
+
+
+def _method(ctx):
+    return _text(_sec(render_main(ctx), "method"))
+
+
+def test_the_v1_block_is_on_the_method_page_word_for_word(tmp_path):
+    page = render_main(_run(tmp_path, [*DEVICES, HV_DEV]))
+    method = _sec(page, "method")
+    assert "<h3>Devices that looked like a hypervisor</h3>" in method
+    assert "<thead><tr><th>Address</th><th>Verdict</th><th>What the scan did</th></tr></thead>" in method
+    assert f'<td class="mono">{HV_IP}</td><td>Confirmed</td>' in method
+    assert "got a safe check first (1 device): 1 was confirmed" in _text(method)
+
+
+def test_no_candidate_no_block(tmp_path):
+    ctx = _run(tmp_path, DEVICES)
+    assert ctx["method"]["hypervisor"] is None
+    assert "Devices that looked like a hypervisor" not in render_main(ctx) + render_annex(ctx)
+
+
+def test_l1_names_the_ports_the_run_recorded(tmp_path):
+    assert L1 in _method(_run(tmp_path, DEVICES))
+
+
+def test_l1_is_generated_from_the_record_never_typed(tmp_path):
+    rec = _recorded()
+    rec["hypervisor-proxmox"] = {"ports_any": [8006, 8007]}
+    rec.pop("hypervisor-vcenter")
+    got = _method(_run(tmp_path, DEVICES, signatures=rec))
+    assert ("The scanner recognises a hypervisor by its management ports: VMware ESXi (902 with 443, or 427 with 443) "
+            "and Proxmox VE (8006 or 8007). ") in got
+
+
+def test_every_built_in_signature_has_a_name_in_the_line():
+    assert set(hvwords.SIGNATURE_NAMES) == set(hvread.HYPERVISOR_SIGNATURES)
+    assert set(_recorded()) == set(hvread.HYPERVISOR_SIGNATURES)     # the rules file holds every one
+
+
+def test_l1_says_the_short_sentence_when_the_run_recorded_none_or_a_bad_record(tmp_path):
+    assert L1_SHORT in _method(_run(tmp_path, DEVICES, signatures=None))
+    assert L1_SHORT in _method(_run(tmp_path / "b", DEVICES, signatures={"hypervisor-proxmox": {"ports_any": []}}))
+
+
+def test_l1_is_not_shown_without_a_ports_stage(tmp_path):
+    stages = {k: v for k, v in STAGES.items() if k != "ports"}
+    got = _method(_run(tmp_path, DEVICES, stages=stages))
+    assert "recognises a hypervisor" not in got
+
+
+def test_l2_only_when_a_device_was_cleared(tmp_path):
+    assert L2 not in _method(_run(tmp_path, [*DEVICES, HV_DEV]))
+    cleared = {**HV_DEV, "hypervisor": hv("cleared", "negative")}
+    assert L2 in _method(_run(tmp_path / "b", [*DEVICES, cleared]))
+    kept = {**HV_DEV, "hypervisor": hv("kept", "unsure", product=ESXI)}
+    assert L2 not in _method(_run(tmp_path / "c", [*DEVICES, kept]))
+
+
+def test_the_lines_come_after_the_block_and_before_the_gaps(tmp_path):
+    cleared = {**HV_DEV, "hypervisor": hv("cleared", "negative")}
+    got = _method(_run(tmp_path, [*DEVICES, cleared]))
+    assert got.index("Devices that looked like a hypervisor") < got.index("The scanner recognises") < got.index(L2[:40])

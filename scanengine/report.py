@@ -1000,7 +1000,10 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
                     | ({"agents": len(f["agents"])} if not f["devices"] and "agents" in f else {})
                     for f in expanded],
         "method": {**_method(run, devices, site, notes, analyst_error, frozenset(p["id"] for p in kpis["partly"])),
-                   "hypervisor": hv_rows}, "analyst": notes,
+                   "hypervisor": hv_rows,
+                   # NEXT 168 R4: L1/L2 (hvwords.limit_lines), the run's own recorded signatures, fail-closed
+                   "hypervisor_limits": hvwords.limit_lines(devices, run.signatures(), "ports" in run.stages)},
+        "analyst": notes,
         "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c,
         # NEXT 168 R3 (PLAN §2 FIX 2): page 5's count of the ports the lookup left unmatched because their version named no
         # one version: Annex B's own marked rows, so its pointer finds every port it counts. None when the run recorded no

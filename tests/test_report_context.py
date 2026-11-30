@@ -46,6 +46,7 @@ import yaml
 from scanengine.exceptions import EXCEPTIONS_FILE
 from scanengine.site import REPORT_TEXT_DEFAULTS
 from scanengine.report import ReportError, build_context
+from scanengine import hvwords
 from scanengine.run import RunState, StageState
 from scanengine.site import load_site
 
@@ -494,6 +495,8 @@ def test_method_reports_stages_tools_fragile_hosts_and_the_site_scope(tmp_path, 
         "fragile_devices": 1,
         "auto_fragile": None,    # Z7: this run never classified (before schema 1.2)
         "hypervisor": None,      # HYPERVISOR-CHECK-30N 5d: no device was a hypervisor candidate
+        # NEXT 168 R4: L1 always with a ports stage (this planted run.json recorded no signatures: the short sentence), L2 none
+        "hypervisor_limits": {"missed": hvwords.missed_line(None), "cleared": None},
         "site_scope": {"allow": ["192.0.2.0/29"], "deny": ["192.0.2.1/32"],
                        "fragile": ["192.0.2.7/32"]},
         "retention": DEFAULT_RETENTION_LINE,

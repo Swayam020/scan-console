@@ -268,7 +268,6 @@ def page(tmp_path, kb):
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", render_html(ctx))))
 
 
-@R4_HV
 def test_the_report_method_section_carries_the_sentence_and_the_table(tmp_path):
     text = page(tmp_path, None)                     # v2: p8 (method) and/or Annex G, whichever R4 puts it on (§9b (c))
     assert "got a safe check first (1 device): 1 was confirmed" in text
@@ -345,7 +344,6 @@ def test_device_text_loses_unicode_format_and_line_characters():
 
 # --- the report: a cleared device with its evidence, and junk ------------------------------------------------------
 
-@R4_HV
 def test_a_cleared_device_shows_its_status_and_server_in_section_7(tmp_path):
     make_site(tmp_path)
     stages = {**STAGES, **{s: StageState("done") for s in hvwords.DEEP}}
