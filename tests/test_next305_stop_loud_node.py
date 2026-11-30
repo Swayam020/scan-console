@@ -160,7 +160,18 @@ def test_review_d508a441_hidden_wins_over_every_status_row_span_rule_and_the_nar
     for sel, body in rules:
         if "display" in body and "!important" in body and ("unsent" in sel or "status-row" in sel):
             assert sel.strip() == ".status-row .unsent[hidden]", sel
-    # every rule that shows the band (display other than none) only matches it shown: `:not([hidden])` (or no [hidden] case at all)
+    # review c5438d27 N1: no !important display rule may match the status row's spans at all (a rival would beat line 450), and
+    # every rule naming the band with a display other than none matches it shown only
+    for sel, body in rules:
+        for one in sel.split(","):
+            one = one.strip()
+            if "display" in body and "!important" in body and re.search(r"\bspan\b|status-row|unsent|#status\b|\.status\b", one):
+                assert one == ".status-row .unsent[hidden]", one
+            shows = re.search(r"display:\s*([a-z-]+)", body)
+            if "unsent" in one and shows and shows.group(1) != "none":
+                assert one.endswith(":not([hidden])") or ":not([hidden])" in one.split("unsent", 1)[1], one
+    # review c5438d27 N2: the live two-column layout while the band shows
+    assert ".top .status.live .status-row:has(> .unsent:not([hidden])) { display: grid; grid-template-columns: minmax(0, 1fr) auto;" in css
     assert "@media (min-width: 861px) { .ui-stop-pop.loud { max-width: 480px; } }" in css
     assert "@media (min-width: 861px) { .top .status.live:has(.unsent:not([hidden])) { flex-basis: 340px; max-width: 360px; } }" in css
     assert ".top .status.live .status-row > span.unsent:not([hidden]) {" in css
