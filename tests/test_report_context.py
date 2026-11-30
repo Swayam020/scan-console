@@ -103,10 +103,13 @@ GAPS = ["started despite: environment descriptor is 40 h old",
 # written before anyone checked, which may not read as a host that passed. The gaps and the line that
 # says where their fixes are are two sentences and two constants, because the second one names this
 # site and a report written for a run with no site recorded cannot name it (`meta.site` is None).
-GAP_SENTENCE = ("Before the run, a check of the scanning computer reported: "   # B9 item 6 (was "found to lack")
-                + "; ".join(GAPS) + ".")
-GAP_FIX = "scan doctor --site lab prints the fix for each of them."
-GAP_FIX_NO_SITE = "scan doctor --site SITE prints the fix for each of them."
+# r7d (safety review ab12f846 SHOULD-1, pen 1 Dec): the doctor's own lines can name host paths ("no templates at <path>"), so the
+# LAN-served main report counts them and the loopback annex's Appendix J names each one (GAP_ANNEX)
+GAP_SENTENCE = (f"Before the run, the check of the scanning computer found {len(GAPS)} gaps; Appendix J of the technical annex "
+                "lists them,")
+GAP_FIX = "and scan doctor --site lab prints the fix for each."
+GAP_FIX_NO_SITE = "and scan doctor --site SITE prints the fix for each."
+GAP_ANNEX = "Pre-run check of the scanning computer: " + "; ".join(GAPS) + "."
 NO_GAP_SENTENCE = "This host passed its pre-run check with no gaps."
 NO_CHECK_SENTENCE = ("This run recorded no pre-run host check, so this report cannot say what the "
                      "host lacked.")
@@ -246,6 +249,18 @@ def unrecord_gaps(run_dir: Path) -> Path:
     raw.pop("pre_run_gaps")
     (run_dir / "run.json").write_text(json.dumps(raw), encoding="utf-8")
     return run_dir
+
+
+def checked_vulns(ctx: dict) -> dict:
+    from scanengine.area_words import CHECKED
+    """NEXT 168 r7d: a test that puts its own `ctx["vulns"]` (a done lookup) in a context built from a run with no vulns step also
+    moves page 2's vulns row to "checked", as a run whose vulns step ran to the end has it: page 4 shows results only when page 2
+    says the area was checked (report-main.html `v_shown`)."""
+    for bucket in ("partly", "recorded", "not_checked"):
+        for row in [r for r in ctx["areas"][bucket] if r["key"] == "vulns"]:
+            ctx["areas"][bucket].remove(row)
+            ctx["areas"]["checked"].append({**row, "word": CHECKED, "why": None})
+    return ctx
 
 
 def build_ctx(tmp_path: Path, site, over: dict | None = None, **run) -> dict:

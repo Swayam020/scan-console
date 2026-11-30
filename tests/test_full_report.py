@@ -176,8 +176,9 @@ def test_the_report_the_run_writes_names_the_gaps_it_carried(tmp_path, monkeypat
     # the sentence saying where the fixes are, in the page the run wrote: this run's record has no
     # site, so the command the operator can paste names the placeholder, not a host
     assert " ".join(GAP_FIX_NO_SITE.split()) in method
+    annex = (run / "annex.html").read_text(encoding="utf-8")         # r7d: each gap is named in the loopback annex (J)
     for gap in GAPS:
-        assert gap in method, f"a gap this run carried is not named: {gap}"
+        assert gap not in method and gap in annex, gap
     assert "This run recorded no pre-run host check" not in method   # it recorded one, gaps and all
 
 
@@ -206,7 +207,7 @@ def test_the_page_the_run_writes_states_an_exception_line_it_could_not_read(tmp_
     html = rendered(exc_run(tmp_path), lab_site)
     body = " ".join(page_section(html, "findings").split())   # §2 is the v2 findings page (C4a)
     assert EXC_PROBLEM_HEADING in body and EXC_PROBLEM in body
-    assert RULE_ERRORS[0] in body                             # the run's own malformed rule too
+    assert "1 rule could not be read" in body and RULE_ERRORS[0] not in body   # r7d: counted; Appendix J names it
     assert html.count('<tr class="finding') == 2
     assert "are accepted for a date" not in body              # nothing to count, so no line
 
@@ -365,6 +366,9 @@ def test_no_analyst_json_means_no_section_and_methodology_says_why(tmp_path, lab
     # r7c: the main report (LAN) says the plain sentence; the stage's own reason is in the annex's Appendix J
     assert "No analyst notes in this report: this step did not run in this scan." in method
     assert "no analyst configured for this site" not in html
+    from test_report_context import NOW
+    annex = report.render_annex(report.build_context(run_dir, lab_site, NOW))
+    assert "Analyst: no analyst configured for this site." in annex                       # r7d (NIT-6): the annex keeps it
     # the analyst has its own line, not a row of the stage table or the "not run to the end" list
     assert "<td>analyst</td>" not in method and "analyst —" not in method
 

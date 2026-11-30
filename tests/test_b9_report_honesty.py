@@ -25,6 +25,7 @@ from scanengine.site import load_site
 from test_report_render import site  # noqa: F401  (pytest fixture)
 import test_ui_settings_static as sts
 from test_uip_a3_one_stop_source_node import _node
+from test_report_context import checked_vulns  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 UI = ROOT / "app" / "static" / "ui"
@@ -70,6 +71,7 @@ def test_2_the_summary_points_say_what_the_counts_cover(page):
 
 def test_3_the_cve_tiers_say_they_cover_the_probed_devices_only(tmp_path, site):  # noqa: F811
     ctx = trc.build_ctx(tmp_path, site)
+    checked_vulns(ctx)        # r7d: page 2 says the lookup ran, as a run with a done vulns step does
     ctx["vulns"] = vulns_context(tth.ROWS, tth.DEVICES, stage=None, ruled_out=[tth.RULED])
     s2b = _text(_part(render_main(ctx), "cves"))
     assert "The 1 fragile device was left alone (port-listed only), so these counts may leave out its CVEs." in s2b
@@ -81,6 +83,7 @@ def test_1_3_no_scope_note_when_nothing_was_left_alone(tmp_path, site):  # noqa:
     none_fragile = [{**d, "fragile": False} for d in trc.DEVICES]
     ctx = trc.build_ctx(tmp_path / "all", site, over={"inventory.json": none_fragile})
     assert (ctx["kpis"]["fragile"], ctx["kpis"]["scope_note"]) == (0, None)
+    checked_vulns(ctx)        # r7d: page 2 says the lookup ran, as a run with a done vulns step does
     ctx["vulns"] = vulns_context(tth.ROWS, tth.DEVICES, stage=None, ruled_out=[tth.RULED])
     # v2's p6 intro explains the fragile mark in general ("A fragile device was left alone on purpose, and says why beside
     # its row"): fixed words, not a claim about this run, so they are taken off before the check
@@ -127,7 +130,10 @@ def test_6_the_pre_run_check_says_what_it_reported(tmp_path, site):  # noqa: F81
     gaps = ["nvd is 11 days old", "unconfirmed: virtualisation, os"]
     out = _text(_v2(build_context(plant(tmp_path, gaps=gaps), site, NOW)))
     assert "found to lack" not in out
-    assert "Before the run, a check of the scanning computer reported: nvd is 11 days old; unconfirmed: virtualisation, os." in out
+    # r7d (SHOULD-1): main counts the gaps; the annex's Appendix J names them
+    assert ("Before the run, the check of the scanning computer found 2 gaps; Appendix J of the technical annex lists them, "
+            "and scan doctor --site lab prints the fix for each.") in out
+    assert "Pre-run check of the scanning computer: nvd is 11 days old; unconfirmed: virtualisation, os." in out   # the annex (J)
 
 
 def test_7_a_done_stage_that_reached_no_host_says_so(tmp_path, site):  # noqa: F811

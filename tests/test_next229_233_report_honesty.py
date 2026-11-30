@@ -13,6 +13,7 @@ from scanengine.report import render_annex, render_main
 from scanengine.report_main import FRAGILE_MEANS
 import test_report_context as trc
 from test_report_render import site  # noqa: F401  (pytest fixture)
+from test_report_context import checked_vulns  # noqa: E402
 
 
 def _v2(ctx) -> str:
@@ -55,6 +56,7 @@ def test_229_a_device_with_one_fragile_address_names_it_and_is_not_called_never_
     assert f"{PARTLY}. Findings at a fragile address come only from what discovery, port listing and the SIEM's agent list saw." in s1
     import test_report_tiers_html as tth
     from scanengine.report_vulns import vulns_context
+    checked_vulns(ctx)        # r7d: page 2 says the lookup ran, as a run with a done vulns step does
     ctx["vulns"] = vulns_context(tth.ROWS, tth.DEVICES, stage=None, ruled_out=[tth.RULED])
     s2b = _text(section(render_main(ctx), "cves"))
     assert "On 1 device a fragile address was left alone (named on page 2), so these counts may leave out CVEs at that address." in s2b

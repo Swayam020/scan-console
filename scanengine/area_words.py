@@ -79,7 +79,8 @@ def area_words(run_state: str, stages: dict[str, dict], *, file_problems: dict |
         for area, ok in recorded.items():
             if ok and AREA_STAGE[area] not in stages:
                 coverage[area] = {"word": RECORDED, "reason": None, "state": "recorded"}
-    if not matches_known and coverage["vulns"]["word"] == CHECKED:
+    # r7d (safety review ab12f846 NIT-2): a partial step whose file gave no results is no more checked than a done one
+    if not matches_known and coverage["vulns"]["word"] in (CHECKED, PARTLY):
         coverage["vulns"] = {"word": NOT_CHECKED, "state": "unreadable",
                              "reason": "the vulnerability results cannot be read"}
     return coverage

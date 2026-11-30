@@ -410,7 +410,7 @@ def test_v1_s_siem_alert_total_is_on_page_7(ctx, page):
 def test_the_contents_list_names_the_annex_but_no_file_the_reader_may_not_open(page):
     """The pen 29 Nov: one wording for every reader (the LAN view serves this same file and never the annex), so the
     main report names no annex file and links none; the console's Reports page keeps the annex.pdf link (loopback)."""
-    assert '<li id="toc-annex">Technical annex (A–I): held by the team that ran the scan</li>' in page
+    assert '<li id="toc-annex">Technical annex (A–J): held by the team that ran the scan</li>' in page
     assert "annex.pdf" not in page and "annex.html" not in page
     assert not re.search(r'href="[^"#]*annex', page)
 

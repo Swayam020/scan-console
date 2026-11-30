@@ -1,0 +1,202 @@
+"""NEXT 168 r7d (safety review ab12f846 MUST-1, MUST-2, SHOULD-1, SHOULD-2, NITs; pen 1 Dec): engine-written text never reaches the
+LAN-served main report. Section 7's counts fail closed (report.count_word), an auto-fragile fallback prints the fixed cause words,
+the pre-run check and unreadable rules are counted, and the main template never reads Appendix J's raw fields. Every raw value is
+in the loopback annex's Appendix J. Fixture addresses are RFC 5737 only."""
+import re
+import sys
+from html import unescape
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+import test_report_context as t                                       # noqa: E402
+
+from scanengine import report                                          # noqa: E402
+from scanengine.nuclei_pass_a import PASS_A_RULE                       # noqa: E402
+from scanengine.nuclei_pass_b import PASS_B_AS_RULE, PASS_B_FALLBACK_RULE, PASS_B_RULE  # noqa: E402
+from scanengine.report import COUNT_RECORDED, build_context, count_word, render_annex, render_main  # noqa: E402
+from scanengine.run import RunState, StageState                        # noqa: E402
+from scanengine.site import load_site                                  # noqa: E402
+from scanengine.stages.ports import CAPPED                             # noqa: E402
+
+SENT = "SENTINELCOUNT"
+TEMPLATE = (Path(report.__file__).parent / "templates" / "report-main.html").read_text(encoding="utf-8")
+
+
+def text(html: str) -> str:
+    return " ".join(unescape(re.sub(r"<[^>]+>", " ", html)).split())
+
+
+# ---- the counts rule (MUST-1, SHOULD-2) -------------------------------------------------------------------------------
+
+# The pen (1 Dec): every plain word a stage records today keeps printing; each is named here from the engine's own writer.
+TODAY = [("arp_scan", w, w) for w in ("missing", "rejected", "not privileged", "off-link", "used")] \
+    + [("arp_scan", "failed: arp-scan exited 1", "failed")] \
+    + [("ping", w, w) for w in ("missing", "rejected", "no live hosts", "names only", "used", "no reply")] \
+    + [("scanner", "nmap", "nmap"), ("scanner", "naabu+nmap", "naabu+nmap"), ("naabu_mode", "syn", "syn"),
+       ("naabu_mode", "connect", "connect"), ("capped", CAPPED, CAPPED), ("alerts_from_scan", "not checked", "not checked"),
+       ("give_up_check", "not checked: no readable list of the web targets", "not checked: no readable list of the web targets"),
+       ("give_up_check", "not checked: no readable list of the scanned devices",
+        "not checked: no readable list of the scanned devices"),
+       ("give_up_check", "not checked for this version (nuclei 3.9.9)", "not checked"),
+       ("pass_a_rule", PASS_A_RULE, PASS_A_RULE), ("pass_b_rule", PASS_B_RULE, PASS_B_RULE),
+       ("pass_b_rule", PASS_B_AS_RULE, PASS_B_AS_RULE), ("pass_b_rule", PASS_B_FALLBACK_RULE, PASS_B_FALLBACK_RULE),
+       ("pass_b_total_requests", "not available", "not available"), ("pass_b_services_without_tags", "not run", "not run"),
+       ("pass_b_unmapped_tech", "not run (all carried)", "not run (all carried)"),
+       ("templates_sha256", "a" * 64, "a" * 64), ("signature_ports", "failed: AutoFragileError: x", "failed"),
+       ("open", 6, 6), ("pass_b_timed_out", True, True), ("probed", None, None)]
+
+
+@pytest.mark.parametrize("key,value,shown", TODAY)
+def test_every_word_a_stage_records_today_still_prints(key, value, shown):
+    assert count_word(key, value) == shown
+
+
+RAW = [("hv_error", f"OSError: [Errno 28] No space left on device: '/data/runs/lab/x/hypervisor/192.0.2.5.json' {SENT}"),
+       ("signature_ports", f"AutoFragileError: '/data/sites/lab/rules.yml' {SENT}"),
+       ("derive_failed", f"versions.json not written: PermissionError {SENT}"),
+       ("cleanup_failed", f"the Stop's results could not be sorted: OSError {SENT}"),
+       ("carry_note", f"/data/runs/lab/earlier/web.json unreadable {SENT}"),
+       ("pass_b_fallback", f"tag map unreadable {SENT}"), ("parallel_fallback", f"pool died {SENT}"),
+       ("arp_scan", f"used {SENT}"), ("scanner", f"nmap {SENT}"), ("templates_sha256", f"{SENT}"),
+       ("pass_b_total_requests", f"not available {SENT}"), ("brand_new_key", f"{SENT}")]
+
+
+@pytest.mark.parametrize("key,value", RAW)
+def test_any_other_string_prints_one_fixed_word(key, value):
+    assert count_word(key, value) == COUNT_RECORDED
+
+
+def test_a_map_of_counts_prints_its_sum_and_any_other_collection_how_many():
+    assert count_word("errors", {"ERR_FCREATE": 3, "mass-mode: timeout": 5}) == 8          # SHOULD-2: 8 errors, not 2
+    assert count_word("failed", [{"ip": "192.0.2.5", "reason": SENT}]) == 1
+    assert count_word("pass_b_dropped_tags", {"a": ["x"], "b": SENT}) == 2
+    assert count_word("x", {}) == 0 and count_word("x", []) == 0
+    assert count_word("x", {"a": True}) == 1                                                  # a bool is not a count
+
+
+# ---- the whole page: a sentinel in every stage's string counts, the auto-fragile fallback, the pre-run check, the rules ---
+
+def sentinel_run(tmp_path: Path, *, tools: dict | None = None):
+    why = (f"classification failed: AutoFragileError: fragile signatures unreadable: site: rules.yml: unreadable: "
+           f"PermissionError: [Errno 13] Permission denied: '{tmp_path}/lab/rules.yml' {SENT}-af")
+    stages = {n: StageState(state="done", counts={"open": 1, "brand_new_key": f"{SENT}-{n}", "hv_error": f"{SENT}-hv-{n}",
+                                                  "timed_out": ["192.0.2.4/www.example.com"],
+                                                  "errors": {"ERR_FCREATE": 3, "mass-mode: timeout": 5}})
+              for n in ("discover", "ports", "versions", "smb", "web", "tls", "ssh", "wazuh", "vulns", "analyse")}
+    stages["ports"] = StageState(state="partial", reason=f"{why}: 1 address(es) with an open port are treated as fragile",
+                                 counts={"open": 6, "signature_ports": f"failed: {SENT}-sig '{tmp_path}/lab/rules.yml'"})
+    t.make_site(tmp_path)
+    art = dict(t.FULL)
+    art["findings.json"] = {"findings": t.FINDINGS,
+                            "rule_errors": [f"site: rules.yml: unreadable: PermissionError: '{tmp_path}/lab/rules.yml' {SENT}-rule"]}
+    run = t.plant(tmp_path, stages=stages, artefacts=art, gaps=[f"no templates at {tmp_path}/templates: {SENT}-gap"],
+                  tools=tools)
+    st = RunState.load(run)
+    st.auto_fragile = {"192.0.2.3": {"signature": "classification-failed", "why": why}}
+    st.save(run)
+    return run, build_context(run, load_site(t.SITE, root=tmp_path), t.NOW)
+
+
+def test_no_engine_text_reaches_the_main_report(tmp_path):
+    _, ctx = sentinel_run(tmp_path)
+    page = render_main(ctx)
+    assert SENT not in page and str(tmp_path) not in page
+    for root in ("/root/", "/data/", "/home/"):
+        assert root not in text(page), root
+
+
+def test_the_main_report_still_says_each_fact_in_fixed_words(tmp_path):
+    _, ctx = sentinel_run(tmp_path)
+    page = text(render_main(ctx))
+    assert "192.0.2.3 classification failed The check that judges hosts could not run" in page              # MUST-2
+    assert ("Before the run, the check of the scanning computer found 1 gap; Appendix J of the technical annex lists it, "
+            "and scan doctor --site lab prints the fix for each.") in page                                      # SHOULD-1
+    assert ("1 rule could not be read, so what it would have caught is unknown; Appendix J of the technical annex lists it."
+            in page)
+    assert f"hv_error={COUNT_RECORDED}" in page and "signature_ports=failed" in page                         # MUST-1
+    assert "errors=8" in page                                                                                   # SHOULD-2
+
+
+def test_the_annex_keeps_every_raw_line(tmp_path):
+    _, ctx = sentinel_run(tmp_path)
+    annex = text(render_annex(ctx))
+    for tag in ("-af", "-sig", "-gap", "-rule", "-hv-discover", "-web"):
+        assert f"{SENT}{tag}" in annex, tag
+    assert "192.0.2.4/www.example.com" in annex
+
+
+def test_no_tool_path_on_the_main_report(tmp_path):
+    """The pen (1 Dec): tonight's v1 report printed each binary's full path; v2 main prints the name and version only (M8)."""
+    tools = {"nmap": {"path": "/root/.local/bin/nmap", "version": "7.95", "privileged": False},
+             "naabu": {"path": "/home/scan/go/bin/naabu", "version": "2.3.0", "privileged": True}}
+    _, ctx = sentinel_run(tmp_path, tools=tools)
+    page = text(render_main(ctx))
+    assert "7.95" in page and "2.3.0" in page
+    assert "/root/" not in page and "/home/" not in page and ".local/bin" not in page
+
+
+def test_appendix_j_cuts_a_long_list():
+    from scanengine.report import ANNEX_COUNT_CAP, annex_count
+    got = annex_count(list(range(ANNEX_COUNT_CAP + 5)))
+    assert got.endswith("… and 5 more") and str(ANNEX_COUNT_CAP) not in got.split("]")[0].split(", ")[-1:]
+    assert annex_count({str(i): i for i in range(ANNEX_COUNT_CAP + 1)}).endswith("… and 1 more")
+    assert annex_count([1, 2]) == [1, 2]
+
+
+# ---- the main template never reads Appendix J's raw fields (the pen: a later edit cannot pull them back) ------------------
+
+def test_the_main_template_reads_no_raw_field():
+    src = re.sub(r"\{#.*?#\}", "", TEMPLATE, flags=re.S)                        # comments may name them
+    assert "raw_why" not in src and "why_not }}" not in src and "why_not|" not in src
+    assert not re.search(r"\bst\.reason\b|\bh\.reason\b|\bg\.reason\b|vulns\.note\b|\.counts\.", src)
+    # pre_run_gaps and rule_errors: tested, counted, never printed or iterated
+    for field in ("pre_run_gaps", "rule_errors"):
+        for m in re.finditer(rf"{field}[^%}}]*", src):
+            use = m.group(0)
+            assert re.fullmatch(rf"{field}( is none)?\s*|{field}\s*\|\s*length.*|{field} or exception_problems\s*", use), use
+    # counts reach the page only through count_word
+    cell = re.search(r"\{% macro counts_cell\(counts\) -%\}(.*?)\{%- endmacro %\}", src, re.S).group(1)
+    assert re.findall(r"\{\{.*?\}\}", cell) == ["{{ k }}", "{{ (k, v) | count_word }}"]
+    assert src.count("counts_cell(") == 2 and "counts_cell(st.counts)" in src      # its definition and its one use
+    # the only `.reason` left is an exception's approver's own words (the site's accepted-risk line)
+    assert re.findall(r"\w+\.reason\b", src) == ["accepted.reason"]
+
+
+# ---- page 4 branches on page 2's bucket (NIT-1, NIT-2); a running analyst (NIT-3) ----------------------------------------
+
+VROW = {"device": "192.0.2.10", "port": 22, "cve": "CVE-2024-6387", "cvss": 8.1, "severity": "high", "confidence": "distro",
+        "product": "OpenSSH", "version": "8.9p1", "kev": False, "epss": 0.5}
+
+
+def _p4(tmp_path, stages, vulns_json, state="done"):
+    t.make_site(tmp_path)
+    art = dict(t.FULL)
+    art["vulns.json"] = vulns_json
+    ctx = build_context(t.plant(tmp_path, stages=stages, artefacts=art, state=state), load_site(t.SITE, root=tmp_path), t.NOW)
+    page = render_main(ctx)
+    p4 = text(re.search(r'<section class="page" id="cves">(.*?)</section>', page, re.S).group(1))
+    word = next(r["word"] for b in ("checked", "partly", "recorded", "not_checked") for r in ctx["areas"][b] if r["key"] == "vulns")
+    return word, p4
+
+
+def test_results_with_no_vulns_step_read_not_checked_on_both_pages(tmp_path):
+    word, p4 = _p4(tmp_path, dict(t.STAGES), {"vulns": [VROW], "ruled_out": []})          # NIT-1: no vulns stage in run.json
+    assert word == "not checked in this scan"
+    assert "Not checked in this run." in p4 and "CVE-2024-6387" not in p4
+
+
+def test_a_partial_step_whose_file_holds_no_results_reads_not_checked_on_both_pages(tmp_path):
+    stages = {**t.STAGES, "vulns": StageState(state="partial", reason=f"{SENT}")}
+    word, p4 = _p4(tmp_path, stages, {"something": "else"})                                 # NIT-2: parses, no rows list
+    assert word == "not checked in this scan"
+    assert "Not checked in this run." in p4 and "Partly checked" not in p4 and "No CVE in the knowledge base" not in p4
+
+
+def test_an_analyst_still_running_is_not_called_stopped(tmp_path):
+    stages = {**t.STAGES, "analyst": StageState(state="running")}
+    t.make_site(tmp_path)
+    page = text(render_main(build_context(t.plant(tmp_path, stages=stages, state="running"), load_site(t.SITE, root=tmp_path),
+                                          t.NOW)))
+    assert "No analyst notes in this report: the analyst had not finished when this report was made." in page

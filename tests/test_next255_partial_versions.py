@@ -500,7 +500,10 @@ def test_s3_finished_lists_are_never_printed():
     src = (Path(__file__).resolve().parents[1] / "scanengine" / "templates" / "report-main.html").read_text()   # 168 R1: v2 p8
     start = src.index("{% macro counts_cell")
     end = src.index("{%- endmacro %}", start) + len("{%- endmacro %}")
-    cell = Environment().from_string(src[start:end] + "{{ counts_cell(c) }}").render(c=counts, counts_not_shown=COUNTS_NOT_SHOWN)
+    from scanengine.report import count_word
+    env = Environment()
+    env.filters["count_word"] = lambda kv: count_word(*kv)          # r7d: the cell prints each count through report.count_word
+    cell = env.from_string(src[start:end] + "{{ counts_cell(c) }}").render(c=counts, counts_not_shown=COUNTS_NOT_SHOWN)
     shown = json.dumps({k: v for k, v in counts.items() if k not in COUNTS_NOT_SHOWN})       # analyst.py's S: fact filter
     for text in (views.counts_text(counts), cell, shown):
         assert not any(h in text for h in hosts), text[:200]

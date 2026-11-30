@@ -391,7 +391,9 @@ def test_finding_lines_are_ordered_worst_first_and_carry_their_severity(html):
 
 def test_the_rule_errors_the_run_reported_are_stated_on_the_findings_page(html):
     body = part(html, "findings")
-    assert RULE_ERRORS[0] in body
+    # r7d (SHOULD-1): the rule's own error line can name a file and an exception, so main counts it; Appendix J names it
+    assert ("1 rule could not be read, so what it would have caught is unknown; Appendix J of the technical annex lists it."
+            in plain(body)) and RULE_ERRORS[0] not in body
     assert re.search(r'class="[^"]*\bnote\b', body), "a rule error is not in a note"
 
 
@@ -495,12 +497,12 @@ def test_an_exception_line_the_site_cannot_read_joins_the_rule_errors(tmp_path, 
     did not run has to be told the file that would not read, too."""
     plant_exceptions(site.dir, EXC_NOT_SIGNED)                  # every key but the approver
     page = exc_page(tmp_path, site)
-    blocks = note_blocks(page, "These rules could not be read")
-    assert len(blocks) == 1, "the two lists are in the one block the page already had"
-    assert RULE_ERRORS[0] in blocks[0]
+    blocks = note_blocks(page, "1 rule could not be read")
+    assert len(blocks) == 1, "the rule count and the exception list are in the one block the page already had"
+    assert RULE_ERRORS[0] not in blocks[0]                      # r7d: counted on main, named in the annex's Appendix J
     assert EXC_PROBLEM in blocks[0]
     assert EXC_PROBLEM_HEADING in plain(blocks[0])
-    assert len(re.findall(r"<ul\b", blocks[0])) == 2, blocks[0]
+    assert len(re.findall(r"<ul\b", blocks[0])) == 1, blocks[0]
     assert plain(page).count("what they would have annotated is unknown") == 1
 
 
@@ -827,8 +829,8 @@ def test_the_gap_sentence_names_every_gap_the_run_recorded(gap_html):
     body = plain(part(gap_html, "method"))
     assert GAP_SENTENCE in body
     assert GAP_FIX in body                        # `scan doctor --site lab`, named as this site's
-    for gap in GAPS:
-        assert gap in body, f"a gap the run carried is not named: {gap}"
+    for gap in GAPS:                              # r7d (SHOULD-1): counted here, named in the annex's Appendix J
+        assert gap not in body, gap
 
 
 def test_a_gap_is_methodology_and_not_a_finding_warning(gap_html):

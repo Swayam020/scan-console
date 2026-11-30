@@ -16,6 +16,7 @@ import test_report_context as trc
 from scanengine.report import render_annex, render_main
 from scanengine.report_vulns import summary_point, vulns_context
 from scanengine.site import load_site
+from test_report_context import checked_vulns  # noqa: E402
 
 UNVERIFIED = "distro-patched, unverified"
 APACHE = "Apache httpd 2.4.52 ((Ubuntu))"
@@ -65,6 +66,7 @@ def _v(rows, devices):
 
 def _page(tmp_path, site, rows, devices):
     ctx = trc.build_ctx(tmp_path, site)
+    checked_vulns(ctx)        # r7d: page 2 says the lookup ran, as a run with a done vulns step does
     ctx["vulns"] = _v(rows, devices)
     return render_main(ctx), render_annex(ctx)
 

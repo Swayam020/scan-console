@@ -14,6 +14,7 @@ from scanengine.run import StageState
 from scanengine.site import load_site
 from test_report_appendix_h import _row, _web01
 from test_report_render import site  # noqa: F401  (pytest fixture)
+from test_report_context import checked_vulns  # noqa: E402
 
 SCOPE_NOTE = "1 of 3 devices is fragile: left alone, port-listed only, never probed for versions, SMB, web, TLS or SSH"
 CAM2 = {**trc.CAMERA, "ips": ["192.0.2.7", "192.0.2.8"]}
@@ -37,6 +38,7 @@ def _both(ctx) -> str:
 
 def _cve_ctx(tmp_path, site, **over):  # noqa: F811
     ctx = trc.build_ctx(tmp_path, site, **over)
+    checked_vulns(ctx)        # r7d: page 2 says the lookup ran, as a run with a done vulns step does
     ctx["vulns"] = vulns_context(tth.ROWS, tth.DEVICES, stage=None, ruled_out=[tth.RULED])
     return ctx
 
@@ -103,7 +105,10 @@ def test_b6_b7_the_method_page_words(tmp_path, site):  # noqa: F811
     gaps = ["nvd is 11 days old", "unconfirmed: virtualisation, os"]
     m = _sec(render_main(build_context(trc.plant(tmp_path, gaps=gaps), site, trc.NOW)), "method")
     assert "found to lack" not in m
-    assert "Before the run, a check of the scanning computer reported: nvd is 11 days old; unconfirmed: virtualisation, os." in m
+    # r7d (SHOULD-1): main counts the gaps; the annex's Appendix J names them
+    assert ("Before the run, the check of the scanning computer found 2 gaps; Appendix J of the technical annex lists them, "
+            "and scan doctor --site lab prints the fix for each.") in m
+    assert "nvd is 11 days old" not in m
     import test_report_auto_fragile as raf
     ctx, _ = raf.build(tmp_path / "a", auto=raf.AUTO, devices=[trc.AGENTED, trc.CAMERA, raf.flagged(trc.WORKSTATION)])
     m = _sec(render_main(ctx), "method")
@@ -167,10 +172,12 @@ def test_p4_beside_the_scanners_own_count_the_pointer(tmp_path, monkeypatch):
 def test_z1_the_worst_cve_card_says_cvss_0_0(tmp_path, site):  # noqa: F811
     zero = _row("192.0.2.20", 80, "CVE-2099-0482", 0.0, kev=True, status="vulnerable", confidence="distro")
     ctx = trc.build_ctx(tmp_path, site)
+    checked_vulns(ctx)        # r7d: page 2 says the lookup ran, as a run with a done vulns step does
     ctx["vulns"] = vulns_context([zero], [_web01()], stage=None)
     p5 = _sec(render_main(ctx), "cves")
     assert f"Worst CVE CVE-2099-0482 {ZERO_LABEL} ·" in p5 and "CVSS 0.0 ·" not in p5
     none = _row("192.0.2.20", 80, "CVE-2099-0483", None, status="vulnerable", confidence="distro")
+    checked_vulns(ctx)        # r7d: page 2 says the lookup ran, as a run with a done vulns step does
     ctx["vulns"] = vulns_context([none], [_web01()], stage=None)
     assert "Worst CVE CVE-2099-0483 CVSS unknown ·" in _sec(render_main(ctx), "cves")
 
@@ -216,6 +223,7 @@ def test_v3_annex_h_has_the_new_title_and_a_why_apart_cell_per_row(tmp_path, sit
 def test_v4_a_counted_row_with_a_warning_prints_it_beside_its_id_and_one_without_prints_none(tmp_path, site):  # noqa: F811
     warn = "a client-side flaw: the SSH client programs, not the server"
     ctx = trc.build_ctx(tmp_path, site)
+    checked_vulns(ctx)        # r7d: page 2 says the lookup ran, as a run with a done vulns step does
     ctx["vulns"] = vulns_context([{**tth.CONF, "warning": warn}, tth.CONF2], tth.DEVICES, stage=None, ruled_out=[])
     annex = render_annex(ctx)
     assert re.search(rf'<td class="mono">{tth.CONF["cve"]}<br><span class="quiet">{warn}</span></td>', annex)

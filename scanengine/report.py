@@ -620,9 +620,14 @@ def auto_rows(run: RunState, nets: tuple) -> list[dict]:
     for ip in sorted(got, key=ip_key):
         entry = got[ip] if isinstance(got[ip], dict) else {}
         if not _site_listed(nets, ip):
-            out.append({"ip": ip, "signature": entry.get("signature"),
-                        "signature_name": _signature_name(entry.get("signature")),
-                        "why": entry.get("why") if isinstance(entry.get("why"), str) else ""})
+            raw = entry.get("why") if isinstance(entry.get("why"), str) else ""
+            sig = entry.get("signature")
+            # r7d (safety review ab12f846 MUST-2): a fallback's `why` is the classifier's own failure text (pipeline.py: the
+            # exception, the head of the ports stage's reason); main prints the fixed cause words, Appendix J the raw text
+            fallback = isinstance(sig, str) and sig in FALLBACKS
+            out.append({"ip": ip, "signature": sig, "signature_name": _signature_name(sig),
+                        "why": FALLBACKS[sig][0][:1].upper() + FALLBACKS[sig][0][1:] if fallback else raw,
+                        "raw_why": raw if fallback else None})
     return out
 
 
@@ -717,6 +722,8 @@ def _analyst_plain(run_state: str, stage, analyst_error: str | None) -> str:
         return "the analyst was not run on this run"
     if stage.state == "done":
         return "the analyst wrote no notes"
+    if stage.state == "running":      # r7d (NIT-3): `scan report` on a live run; area_words reads a running step as stopped
+        return "the analyst had not finished when this report was made"
     plain = _not_checked_reason(run_state, stage.state, stage.reason)
     return plain[0].lower() + plain[1:].rstrip(".")
 
@@ -1106,10 +1113,80 @@ def _css_string(value) -> Markup:
 # One environment for the whole process: the autoescape of a template is decided by its extension,
 # so the stylesheet this file fills in is escaped on the way out too. The block tags are trimmed so
 # the template can be laid out readably without the page inheriting the layout's whitespace.
+# r7d (safety review ab12f846 MUST-1, SHOULD-2; pen 1 Dec): what section 7's "What it recorded" prints for one stage count, on the
+# LAN-served main report. Fail closed: a number, a bool or None as it is; a mapping of whole numbers as their sum (tls `errors`:
+# code -> count); any other list or mapping as how many; a string only when it is one of the engine's fixed words for that key
+# (COUNT_WORDS), or its fixed head ("failed", "not checked") when the rest is the tool's own text; anything else the fixed word
+# COUNT_RECORDED. The raw value is in the loopback annex's Appendix J. A new string count prints COUNT_RECORDED until it is named
+# here (tests/test_next168_r7d_counts.py pins every key below against the engine's own words).
+COUNT_RECORDED = "recorded (Appendix J)"
+_PASS_WORDS = frozenset({"not available", "not run", "not run (all carried)"})
+COUNT_WORDS: dict[str, frozenset] = {
+    "arp_scan": frozenset({"missing", "rejected", "not privileged", "off-link", "used"}),
+    "ping": frozenset({"missing", "rejected", "no live hosts", "names only", "used", "no reply"}),
+    "scanner": frozenset({"nmap", "naabu+nmap"}),
+    "naabu_mode": frozenset({"syn", "connect"}),
+    "alerts_from_scan": frozenset({"not checked"}),
+    "give_up_check": frozenset({"not checked: no readable list of the web targets",
+                                "not checked: no readable list of the scanned devices"}),
+}
+COUNT_HEADS = ("failed", "not checked")        # "failed: arp-scan exited 1" -> "failed"; "not checked for this version (…)"
+
+
+def _count_words() -> dict[str, frozenset]:
+    """COUNT_WORDS plus the words the engine names in constants (read here, so a changed constant is still its own word)."""
+    from scanengine.nuclei_pass_a import PASS_A_RULE
+    from scanengine.nuclei_pass_b import PASS_B_AS_RULE, PASS_B_FALLBACK_RULE, PASS_B_RULE
+    from scanengine.stages.ports import CAPPED
+    return COUNT_WORDS | {"capped": frozenset({CAPPED}),
+                          "pass_a_rule": frozenset({PASS_A_RULE}),
+                          "pass_b_rule": frozenset({PASS_B_RULE, PASS_B_AS_RULE, PASS_B_FALLBACK_RULE})}
+
+
+_SHA = re.compile(r"[0-9a-f]{64}")
+
+
+ANNEX_COUNT_CAP = 20      # r7d (NIT-5): Appendix J prints a long list or mapping's first items and how many more
+
+
+def annex_count(value):
+    """One count as Appendix J prints it: word for word, a long list or mapping cut at ANNEX_COUNT_CAP items."""
+    if isinstance(value, dict) and len(value) > ANNEX_COUNT_CAP:
+        head = dict(list(value.items())[:ANNEX_COUNT_CAP])
+        return f"{head} … and {len(value) - ANNEX_COUNT_CAP} more"
+    if isinstance(value, (list, tuple)) and len(value) > ANNEX_COUNT_CAP:
+        return f"{list(value[:ANNEX_COUNT_CAP])} … and {len(value) - ANNEX_COUNT_CAP} more"
+    return value
+
+
+def count_word(key, value):
+    """One count as the main report prints it (see COUNT_RECORDED above)."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, dict):
+        nums = list(value.values())
+        return sum(nums) if nums and all(type(n) is int for n in nums) else len(value)
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return len(value)
+    if isinstance(value, str):
+        if value in _count_words().get(key, ()):
+            return value
+        if isinstance(key, str) and key.startswith("pass_") and value in _PASS_WORDS:
+            return value
+        if isinstance(key, str) and key.endswith("_sha256") and _SHA.fullmatch(value):
+            return value
+        for head in COUNT_HEADS:
+            if value == head or value.startswith(head + ":") or value.startswith(head + " "):
+                return head
+    return COUNT_RECORDED
+
+
 _ENV = Environment(loader=FileSystemLoader(str(TEMPLATES)),
                    autoescape=select_autoescape(("html", "htm", "css", "xml")),
                    trim_blocks=True, lstrip_blocks=True)
 _ENV.filters["css"] = _css_string
+_ENV.filters["count_word"] = lambda kv: count_word(*kv)   # r7d: (key, value) -> what main prints
+_ENV.filters["annex_count"] = annex_count
 _ENV.filters["plural"] = plural          # every count in the page agrees its noun through this
 _ENV.filters["client"] = client_text     # the main report's titles and actions (S3: the LAN console's words)
 _ENV.filters["capitalize_first"] = lambda t: (t[:1].upper() + t[1:]) if isinstance(t, str) else t   # not str.capitalize: keeps "SIEM"

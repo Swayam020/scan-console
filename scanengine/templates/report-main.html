@@ -18,8 +18,9 @@
 {% macro counts_cell(counts) -%}
 {# estimate_s / actual_s are in the Stage times table; counts_not_shown = scanengine.run.COUNTS_NOT_SHOWN #}
 {% set shown = counts.items() | rejectattr(0, "in", ("estimate_s", "actual_s") + counts_not_shown) | list if counts else [] %}
-{# r7c: a list or a mapping (failed hosts, failed port groups: each with the tool's own reason) prints how many, never its text #}
-{% if shown %}{% for k, v in shown %}{{ k }}={{ v | length if v is iterable and v is not string else v }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}—{% endif %}
+{# r7c/r7d: report.count_word, fail closed: numbers as they are, a list or mapping as how many (a map of counts as its sum), a
+   string only as one of the engine's fixed words; the raw value is Appendix J's (annex, loopback only) #}
+{% if shown %}{% for k, v in shown %}{{ k }}={{ (k, v) | count_word }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}—{% endif %}
 {%- endmacro %}
 {% macro host(ip) -%}
 {{ ip }}{%- set name = names.get(ip) %}{% if name and name != ip %} ({{ name }}){% endif %}
@@ -76,7 +77,7 @@
 <div class="foot"><div><div class="kick" style="margin-bottom:2mm">In this report</div><ul class="toc">
 <li><b>1</b>At a glance</li><li><b>2</b>Fix first</li><li><b>3</b>Findings</li><li><b>4</b>Known vulnerabilities</li>
 <li><b>5</b>Your network</li><li><b>6</b>Changes and monitoring</li><li><b>7</b>Method, scope and limits</li>
-<li id="toc-annex">Technical annex (A–I): held by the team that ran the scan</li></ul></div>
+<li id="toc-annex">Technical annex (A–J): held by the team that ran the scan</li></ul></div>
 <div class="sevbox"><small>{{ plan.count | plural("open problem") }}, by level</small>{{ parts.sevbar(by_level) }}{{ no_score_line() }}
 <p class="note">Every figure is counted from run {{ meta.run_id }}.</p></div></div>
 </section>
@@ -163,10 +164,8 @@ accepted for a date; an accepted finding is still listed.</p>
 {% endif %}
 {% if rule_errors or exception_problems %}
 <div class="note">
-{% if rule_errors %}<p>These rules could not be read, so what they would have caught is unknown:</p>
-<ul>
-{% for error in rule_errors %}<li>{{ error }}</li>
-{% endfor %}</ul>
+{# r7d (safety review ab12f846 SHOULD-1, pen 1 Dec): the engine's own error lines name files and exceptions: main says how many #}
+{% if rule_errors %}<p id="rule-errors">{{ rule_errors | length | plural("rule") }} could not be read, so what {{ "it" if rule_errors | length == 1 else "they" }} would have caught is unknown; Appendix J of the technical annex lists {{ "it" if rule_errors | length == 1 else "them" }}.</p>
 {% endif %}
 {% if exception_problems %}<p>These site exception lines could not be read, so what they would have
 annotated is unknown:</p>
@@ -185,12 +184,16 @@ annotated is unknown:</p>
    the step's own reason (vulns.note: tools, paths, exceptions; Appendix J keeps it) #}
 {% set va = (areas.checked + areas.partly + areas.recorded + areas.not_checked) | selectattr("key", "equalto", "vulns") | first %}
 {% set v_partly = va and va in areas.partly %}
+{# r7d (NIT-1, NIT-2): page 2's bucket decides, not vulns.status: a vulns.json with no vulns stage, a run state outside the table,
+   or a partial step whose file holds no results list all read "not checked" there, so they do here; results show only when
+   page 2's bucket and the lookup's own status agree (fail closed both ways) #}
+{% set v_shown = va and vulns and not vulns.unreadable and "shown" in vulns and (((va in areas.checked or va in areas.recorded) and vulns.status == "done") or (v_partly and vulns.status == "partial")) %}
 {% if vulns %}
 {{ parts.head(4, "Known vulnerabilities", "Software versions matched against the known-vulnerability lists.", "A match is confirmed when the installed version is affected; likely when " ~ likely_words ~ ". A match is not a test: nothing was tried against a device to confirm a match.") }}
-{% if vulns.unreadable or (vulns.status != "done" and not v_partly) %}
+{% if vulns.unreadable or not v_shown %}
 <p class="note" id="vulns-not-checked">Not checked in this run.{% if va and va.why %} {{ va.why }}{% endif %} Section 7 lists what each step of the scan did.</p>
 {% else %}
-{% if v_partly %}<p class="note" id="vulns-partly">Partly checked: part of the network could not be checked in this step, so these results may leave some out. Section 7 lists what each step of the scan did.</p>{% endif %}
+{% if v_partly and v_shown %}<p class="note" id="vulns-partly">Partly checked: part of the network could not be checked in this step, so these results may leave some out. Section 7 lists what each step of the scan did.</p>{% endif %}
 <p class="quiet">CVEs matched from the local vulnerability knowledge base against each service's product, version and CPE. Confidence says how: <b>distro</b> is a match on the exact Ubuntu package version; <b>no fix released</b> means the package is affected and its distro has not shipped a fix yet. Listed apart and never counted here (Appendix H, each with its reason): <b>version banner only</b>, a match on the version a service announces with no distro build string or package data, which a vendor may have patched without changing it, so it needs a check (a known-exploited one is listed first); <b>distro-patched, unverified</b>, a distro-named banner whose package version could not be checked; <b>client-side</b>, an OpenSSH flaw in the client programs (ssh, scp, sftp, ssh-agent), not in an SSH server; <b>disputed</b>, a CVE NVD marks as disputed by the vendor. <b>CVSS unknown</b> means the CVE has no CVSS score yet. <b>CVSS 0.0: no impact rated</b> means NVD scored the CVE 0.0: it rated no impact on confidentiality, integrity or availability; it is counted under No score.{% if vulns.unverified %} {{ vulns.unverified }} possible, see Appendix H.{% endif %}</p>
 {% if vulns.tiers %}
 {# v1's five tiles, every one a count (review 9c37341d item 12): Checked is the four tiers added; under each, its own
@@ -408,7 +411,7 @@ time it took; a stage that took more than twice its estimate is flagged.</p>
 {% if method.pre_run_gaps is none %}
 <p>This run recorded no pre-run host check, so this report cannot say what the host lacked.</p>
 {% elif method.pre_run_gaps %}
-<p>Before the run, a check of the scanning computer reported: {{ method.pre_run_gaps | join("; ") }}. scan doctor --site {{ meta.site or "SITE" }} prints the fix for each of them.</p>
+<p id="pre-run-gaps">Before the run, the check of the scanning computer found {{ method.pre_run_gaps | length | plural("gap") }}; Appendix J of the technical annex lists {{ "it" if method.pre_run_gaps | length == 1 else "them" }}, and scan doctor --site {{ meta.site or "SITE" }} prints the fix for each.</p>
 {% else %}
 <p>This host passed its pre-run check with no gaps.</p>
 {% endif %}

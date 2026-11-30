@@ -9,6 +9,7 @@ from test_report_appendix_h import _row, _web01
 from scanengine.report import render_annex, render_main
 from scanengine.report_vulns import ZERO_LABEL, band, cvss_label, vulns_context
 from scanengine.site import load_site
+from test_report_context import checked_vulns  # noqa: E402
 
 
 def render_html(ctx) -> str:
@@ -42,6 +43,7 @@ def test_the_pdf_rows_and_the_worst_cve_card_say_it(tmp_path, site):
     v = vulns_context([zero, none], [_web01()], stage=None)
     assert v["cards"]["worst_cve"]["cve"] == "CVE-2099-0482" and v["cards"]["worst_cve"]["cvss_text"] == ZERO_LABEL
     ctx = trc.build_ctx(tmp_path, site)
+    checked_vulns(ctx)        # r7d: page 2 says the lookup ran, as a run with a done vulns step does
     ctx["vulns"] = v
     html = render_html(ctx)
     card = re.search(r'<h3[^>]*>Worst CVE</h3>.*?</div>', html, re.S).group(0)    # v2 p5's side card
@@ -57,6 +59,7 @@ def test_a_missing_score_stays_cvss_unknown(tmp_path, site):
     v = vulns_context([none], [_web01()], stage=None)
     assert v["cards"]["worst_cve"]["cvss_text"] == "CVSS unknown"
     ctx = trc.build_ctx(tmp_path, site)
+    checked_vulns(ctx)        # r7d: page 2 says the lookup ran, as a run with a done vulns step does
     ctx["vulns"] = v
     html = render_html(ctx)
     assert ZERO_LABEL not in html.replace("<b>CVSS 0.0: no impact rated</b> means", "")

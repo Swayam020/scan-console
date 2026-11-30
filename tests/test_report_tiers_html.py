@@ -97,6 +97,7 @@ def site(tmp_path):
 def _page(tmp_path, site, rows, ruled_out):
     """The standard run's two pages, its CVE section built from these rows."""
     ctx = trc.build_ctx(tmp_path, site)
+    checked_vulns(ctx)        # r7d: page 2 says the lookup ran, as a run with a done vulns step does
     ctx["vulns"] = vulns_context(rows, DEVICES, stage=None,
                                  ruled_out=ruled_out)
     return Pages(render_main(ctx), render_annex(ctx))
@@ -518,6 +519,7 @@ def test_each_host_block_is_kept_whole_on_a_printed_page(tier_page):
 
 from scanengine.report_vulns import HOST_ROW_CAP          # noqa: E402  (the cap the brief pins: 10)
 from scanengine.vulnkb.model import NOFIX                  # noqa: E402
+from test_report_context import checked_vulns  # noqa: E402
 
 LOW_NOFIX = {"device": WEB, "port": 80, "cve": "CVE-2026-2099", "cvss": 5.3, "kev": False, "epss": None,
              "confidence": "distro", "status": NOFIX, "source": "oval"}
@@ -579,6 +581,7 @@ def _two_service_rows():
 
 def _two_service_page(tmp_path, site, rows):
     ctx = trc.build_ctx(tmp_path, site)
+    checked_vulns(ctx)        # r7d: page 2 says the lookup ran, as a run with a done vulns step does
     ctx["vulns"] = vulns_context(rows, [WEB01_TWO, FILE02], stage=None, ruled_out=[])
     return Pages(render_main(ctx), render_annex(ctx))
 
