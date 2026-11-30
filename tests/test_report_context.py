@@ -569,13 +569,13 @@ def test_appendix_b_lists_every_port_that_gave_a_product(tmp_path, site):
     ctx = build_ctx(tmp_path, site)
     assert ctx["appendix_versions"] == [
         {"id": "192.0.2.5", "port": 22, "proto": "tcp", "service": "ssh",
-         "product": "OpenSSH 8.9"},
+         "product": "OpenSSH 8.9", "not_exact": None},
         {"id": "192.0.2.5", "port": 445, "proto": "tcp", "service": "smb",
-         "product": "Samba smbd 4.16"},
+         "product": "Samba smbd 4.16", "not_exact": None},
         {"id": "192.0.2.9", "port": 22, "proto": "tcp", "service": "ssh",
-         "product": "OpenSSH 9.6"},
+         "product": "OpenSSH 9.6", "not_exact": None},
         {"id": "192.0.2.9", "port": 3389, "proto": "tcp", "service": "ms-wbt-server",
-         "product": "xrdp"}]
+         "product": "xrdp", "not_exact": None}]
 
 
 def test_appendix_c_lists_the_web_results_of_each_device(tmp_path, site):

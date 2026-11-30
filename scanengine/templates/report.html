@@ -545,7 +545,7 @@ run.json, so the build each tool ran as is not available here.</p>
 <table class="grid">
 <thead><tr><th>Device</th><th>Port</th><th>Proto</th><th>Service</th><th>Product</th></tr></thead>
 <tbody>
-{% for v in appendix_versions %}<tr><td>{{ v.id }}</td><td>{{ v.port }}</td><td>{{ v.proto }}</td><td>{{ v.service or "not named" }}</td><td>{{ v.product }}</td></tr>
+{% for v in appendix_versions %}<tr><td>{{ v.id }}</td><td>{{ v.port }}</td><td>{{ v.proto }}</td><td>{{ v.service or "not named" }}</td><td>{{ v.product }}{% if v.not_exact %}<div class="quiet">version not exact ({{ v.not_exact }}): not matched</div>{% endif %}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% else %}

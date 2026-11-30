@@ -32,6 +32,7 @@ from email.utils import parsedate_to_datetime
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from scanengine.vulnkb.match_banner import inexact_version
 from scanengine.vulnkb.model import analyse_vulns_all
 from scanengine.vulnkb.observe import ObservedService
 from scanengine.vulnkb.store import VulnStore
@@ -119,6 +120,14 @@ def observed_services(devices: list[dict]) -> list[ObservedService]:
     return out
 
 
+def version_not_exact(devices: list[dict]) -> list[dict]:
+    """FIX 2: the ports the lookup could match (a product or a CPE) whose version field names no one version ("10.3.23 or
+    earlier", "3.X - 4.X"): the matcher leaves them unmatched, and this says so, port by port, in device then port order.
+    The UI's drawer and the report read it as "version not exact (<version>): not matched"."""
+    return [{"device": d["id"], "port": p.get("port"), "version": p.get("version")}
+            for d in devices for p in d.get("ports") or [] if _matchable(p) and inexact_version(p.get("version"))]
+
+
 _ISO_DAY = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 
 
@@ -161,10 +170,11 @@ def kb_as_of(store: VulnStore) -> dict:
     return kb
 
 
-def _write(path: Path, findings, ruled_out, kb: dict) -> None:
+def _write(path: Path, findings, ruled_out, kb: dict, not_exact: list[dict]) -> None:
     data = {"knowledge_base": kb,
             "vulns": [f.to_json() for f in findings],
-            "ruled_out": [r.to_json() for r in ruled_out]}   # both sorted by (device, port, cve)
+            "ruled_out": [r.to_json() for r in ruled_out],   # both sorted by (device, port, cve)
+            "version_not_exact": not_exact}                    # FIX 2, in device then port order
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(tmp, path)
@@ -214,7 +224,8 @@ def _lookup(run_dir: Path, devices: list[dict], store_path: Path | None) -> Vuln
     finally:
         if store is not None:
             store.close()
-    _write(Path(run_dir) / VULNS_JSON, findings, ruled_out, kb)
+    not_exact = version_not_exact(devices)
+    _write(Path(run_dir) / VULNS_JSON, findings, ruled_out, kb, not_exact)
     # NEXT 70 (a): the stage's counts are the headline's own (`vuln_totals`, the one count the
     # report, the console and the feed read), so report §7 and the console's stage table never
     # show a second CVE arithmetic beside it: confirmed + likely matches, `possible` apart, ruled
@@ -225,6 +236,7 @@ def _lookup(run_dir: Path, devices: list[dict], store_path: Path | None) -> Vuln
     return VulnsResult("done", counts={
         "services": len(services),
         "services_without_product": ports_without_product(devices),
+        "versions_not_exact": len(not_exact),
         **{k: totals[k] for k in STAGE_TOTALS}})
 
 
@@ -267,6 +279,17 @@ def load_ruled_out(run_dir: Path) -> list[dict] | None:
     if not isinstance(data, dict):          # absent, UNREADABLE, or the earliest bare-array form
         return None
     rows = data.get("ruled_out")
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else None
+
+
+def load_version_not_exact(run_dir: Path) -> list[dict] | None:
+    """vulns.json's `version_not_exact` rows (FIX 2): {device, port, version} for each port whose version named no one version,
+    so it was not matched. None when there is no vulns.json, it cannot be read, or it has no such key (a run written before
+    the key existed: not recorded); an empty list is a run where every version was exact."""
+    data = _load(run_dir)
+    if not isinstance(data, dict):
+        return None
+    rows = data.get("version_not_exact")
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else None
 
 
