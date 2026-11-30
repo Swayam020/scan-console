@@ -20,6 +20,7 @@ from scanengine.vulns import VulnsResult
 from test_cli import SITE, site  # noqa: F401  (the fixture)
 
 A, B = "192.0.2.10", "192.0.2.20"
+A2 = "192.0.2.11"                         # a second address of A's card (same MAC): inventory merges it into A
 
 
 def _harness(tmp_path) -> Path:
@@ -27,6 +28,7 @@ def _harness(tmp_path) -> Path:
     h.mkdir()
     (h / "hosts.json").write_text(json.dumps([
         {"ip": A, "mac": "00:00:5e:00:53:0a", "name": "", "seen_by": "tcp+arp"},
+        {"ip": A2, "mac": "00:00:5e:00:53:0a", "name": "", "seen_by": "arp"},
         {"ip": B, "mac": "00:00:5e:00:53:14", "name": "", "seen_by": "tcp+arp"}]))
     (h / "ports.xml").write_text(nmap_xml(xhost(A, ports=xport(22, "ssh")) + xhost(B, ports=xport(22, "ssh"))))
     (h / "versions.xml").write_text(nmap_xml(xhost(A, ports=xport(22, "ssh", "OpenSSH", version="8.9p1"))
@@ -178,7 +180,7 @@ def test_red6_a_finished_host_merged_under_another_address_still_counts(site, tm
     run_dir = _run(site, tmp_path)
     _stopped(run_dir, {A: "8.9p1"}, finished=[A])
     raw = json.loads((run_dir / "run.json").read_text())
-    raw["stages"]["versions"]["counts"]["finished"] = ["192.0.2.99", A]
+    raw["stages"]["versions"]["counts"]["finished"] = ["192.0.2.99", A2]       # not the device's id: one of its addresses
     (run_dir / "run.json").write_text(json.dumps(raw))
     lookup.clear()
     derives.clear()
