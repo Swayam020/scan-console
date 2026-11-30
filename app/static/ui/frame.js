@@ -734,7 +734,9 @@ function seedFeed() {
   const evHold = stopping() || stopFailed(); evHeldSeen = evHold;
   if (h) h.textContent = s.phase.live && !evHold ? 'Happening now' : 'What this scan did';   // a finished scan's list is its summary, not live
   if (!s.devices.size) { feedPush(s.phase.live && !stopping() && !stopFailed() ? 'Looking for devices. Each one shows here as it answers.' : s.phase.live ? 'None found yet in this scan.' : totals(s).devices == null ? (heldNow() ? 'Devices: not checked yet.' : 'Devices: not checked in this scan.') : stopping() || stopFailed() || !slotRead({ lan: LAN }) ? 'None found yet in this scan.' : 'No devices were found in this scan.'); return; }   // SAFETY T07b (T07 SHOULD-1): no "looking" while the Stop says stopping or not confirmed
-  feedPush(`${fmt(totals(s).devices)} ${model.pl(totals(s).devices, 'device', 'devices')} found`, 'found');
+  // pen 30 Nov (review 25ddc8cc NIT 3): the devices line carries Find devices' own end time when known, so the times run in order
+  const stD = s.stages?.find((x) => x.name === 'discover' && x.state === 'done');
+  feedPush(`${fmt(totals(s).devices)} ${model.pl(totals(s).devices, 'device', 'devices')} found`, 'found', stD && Number.isFinite(stD.finished_t) ? stD.finished_t : null);
   // b10 mid-scan walk item 4 (pen 30 Nov): one plain line per finished step, counted off the records this feed holds (never a guess):
   // open ports once Open ports is done (totals: null when the area was not checked), services once Services is done (a port with a
   // product read); a step not done, or the LAN view (no steps listed), says nothing here
@@ -742,7 +744,7 @@ function seedFeed() {
   const stP = step('ports'), stV = step('versions'), nPorts = totals(s).ports;   // stamped with the step's own end time when known
   if (stP && nPorts != null) feedPush(`${fmt(nPorts)} open ${model.pl(nPorts, 'port', 'ports')} found`, 'found', at(stP));
   if (stV) { const nSv = feed.devices().reduce((a, v) => a + (v.ports || []).filter((x) => x?.product).length, 0);
-    feedPush(`${fmt(nSv)} ${model.pl(nSv, 'service', 'services')} identified`, 'found', at(stV)); }
+    if (nSv) feedPush(`${fmt(nSv)} ${model.pl(nSv, 'service', 'services')} identified`, 'found', at(stV)); }   // NIT 2: never "0 services identified"
   const top = model.feedPool(feed.devices());   // NEXT 240: findings rank too (model.feedProblem's worst), CVE devices no longer only
   for (const v of top) { buf.vulns.set(v.id, v.vulns); }
   flush();

@@ -47,16 +47,17 @@ st = lambda name, state, t=None: {"name": name, "state": state, "finished_t": t}
 
 @needs_node
 @pytest.mark.parametrize("stages, checked, want", [
-    ([st("discover", "done", 17), st("ports", "running")], False, [["3 devices found", None]]),
+    ([st("discover", "done", 17), st("ports", "running")], False, [["3 devices found", 17]]),      # NIT 3: Find devices' end time
     ([st("discover", "done", 17), st("ports", "done", 77), st("versions", "running")], True,
-     [["3 devices found", None], ["4 open ports found", 77]]),
+     [["3 devices found", 17], ["4 open ports found", 77]]),
+    ([st("discover", "running"), st("ports", "running")], False, [["3 devices found", None]]),   # discover not done: the clock
     ([st("ports", "done", 77), st("versions", "done", 131), st("smb", "running")], True,
      [["3 devices found", None], ["4 open ports found", 77], ["2 services identified", 131]]),
     ([st("ports", "stopped", 77), st("versions", "stopped", 80)], False, [["3 devices found", None]]),          # not done: no line
     ([st("ports", "partial", 77), st("versions", "done", 131)], True, [["3 devices found", None], ["2 services identified", 131]]),
     ([st("ports", "done", 77)], False, [["3 devices found", None]]),        # totals null (the area not checked): never a 0
     ([], True, [["3 devices found", None]]),                                # the LAN view: no steps listed
-], ids=["ports-running", "ports-done", "services-done", "stopped", "ports-partial", "ports-unchecked", "lan"])
+], ids=["ports-running", "ports-done", "discover-running", "services-done", "stopped", "ports-partial", "ports-unchecked", "lan"])
 def test_item4_one_line_per_finished_step_with_its_count(stages, checked, want):
     assert _seed({"devices": DEVS, "stages": stages, "portsChecked": checked}) == want
 
@@ -89,3 +90,11 @@ def test_review_s1_a_finished_scans_summary_card_keeps_them():
 def test_review_s1_no_end_time_falls_back_to_the_clock():
     out = _seed({"devices": DEVS, "stages": [st("ports", "done", None), st("versions", "done", None)], "portsChecked": True})
     assert out == [["3 devices found", None], ["4 open ports found", None], ["2 services identified", None]]   # feedPush(…, null): its clock
+
+
+# pen 30 Nov (review 25ddc8cc NIT 2): Services done but no port with a product read: no line, never "0 services identified"
+@needs_node
+def test_nit2_no_services_line_when_none_was_identified():
+    devs = [{"open_ports": 2, "ports": [{"port": 22, "product": ""}, {"port": 80}]}, {"open_ports": 0, "ports": []}]
+    out = _seed({"devices": devs, "stages": [st("discover", "done", 10), st("ports", "done", 50), st("versions", "done", 90)], "portsChecked": True})
+    assert out == [["2 devices found", 10], ["2 open ports found", 50]]
