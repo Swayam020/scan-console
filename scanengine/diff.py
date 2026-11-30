@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 
 from scanengine.inventory import agent_active
-from scanengine.run import PROBLEM_STATES, RUN_ID_RE, RunState
+from scanengine.run import BLOCKED_MARK, PROBLEM_STATES, RUN_ID_RE, RunState, budget_skipped
 
 IMPORTED = "imported"
 
@@ -41,16 +41,20 @@ def _agents(prev: list[dict], cur: list[dict]) -> dict | None:
             "after": sum(1 for d in cur if agent_active(d))}
 
 
-def diff(prev: list[dict], cur: list[dict], unchecked: frozenset | set = frozenset()) -> dict:
+def diff(prev: list[dict], cur: list[dict], unchecked: frozenset | set = frozenset(),
+         baseline_left_out: bool = False) -> dict:
     """What changed from `prev` to `cur`. `unchecked`: addresses whose versions the baseline never
     got (its versions stage `failed` list, `failed_version_hosts`): a device with one of them shows
     no version change, and its id is named under `versions_unchecked` so the report can say so
-    (PARTIAL-1). Its opened and closed ports still count: the ports stage did look."""
+    (PARTIAL-1). Its opened and closed ports still count: the ports stage did look.
+    `baseline_left_out` (NEXT 277 review 30efa997 SHOULD-3, pen option a): the baseline's versions stage did not run
+    (`versions_left_out`: a time-budget or window skip, a stop), so it has no products to compare: every device in both runs
+    is unchecked, and `versions_baseline_left_out` says why, so the report does not blame failed version calls."""
     p = {_key(d): d for d in prev}
     c = {_key(d): d for d in cur}
     changes, skipped = [], []
     for k in sorted(set(p) & set(c)):
-        blind = bool(unchecked.intersection(p[k].get("ips") or [p[k]["id"]]))
+        blind = baseline_left_out or bool(unchecked.intersection(p[k].get("ips") or [p[k]["id"]]))
         if blind:
             skipped.append(c[k]["id"])
         before = {(x["port"], x["proto"]): x for x in p[k]["ports"]}
@@ -71,6 +75,7 @@ def diff(prev: list[dict], cur: list[dict], unchecked: frozenset | set = frozens
             "gone": sorted(p[k]["id"] for k in set(p) - set(c)),
             "changes": changes,
             "versions_unchecked": sorted(skipped),
+            "versions_baseline_left_out": bool(baseline_left_out),
             "agents": _agents(prev, cur)}
 
 
@@ -88,7 +93,17 @@ def _comparable(state: RunState) -> bool:
     if state.state == "partial":
         # the pipeline marks any run with a partial scan stage `partial` (pipeline.failed_scan_stages),
         # so this is the shape a real versions-partial run is saved in
-        return bool(problems) and only_versions_partial
+        if bool(problems) and only_versions_partial:
+            return True
+        # NEXT 277 ruling (c): a run partial only because the site's time budget left stages out is a baseline for the ports
+        # diff (ports is never left out, so its ports data is whole). Its other skips are judged as the done path judges them:
+        # a skip is no problem stage (siem none, no analyst, a tool not usable, "needs <a left-out stage>"; review 2cd2bf2c
+        # MUST 1). Only the hand-off block (BLOCKED_MARK), which makes a run partial on its own, still refuses.
+        if not budget_skipped(state):
+            return False
+        blocked = any(s.state == "skipped" and isinstance(s.reason, str) and BLOCKED_MARK in s.reason
+                      for s in state.stages.values())
+        return only_versions_partial and not blocked
     return state.state in ("done", IMPORTED) and only_versions_partial
 
 
@@ -100,6 +115,18 @@ def failed_version_hosts(run_dir: Path) -> frozenset:
         return frozenset(f["ip"] for f in counts["failed"])
     except (ValueError, TypeError, KeyError, OSError):
         return frozenset()
+
+
+def versions_left_out(run_dir: Path) -> bool:
+    """Whether a baseline run's versions stage did not run (NEXT 277 SHOULD-3): recorded, and neither done nor partial (a
+    time-budget or authorised-time skip, a stop). A profile with no versions stage (quick) records none: False, both runs have
+    no products anyway. A record that cannot be read: True (say unchecked rather than read empty products as unchanged)."""
+    try:
+        stages = RunState.load(run_dir).stages
+    except (ValueError, TypeError, KeyError, OSError):
+        return True
+    v = stages.get("versions")
+    return v is not None and v.state not in ("done", "partial")
 
 
 def previous_run(run_dir: Path, target_range: str, profile: str) -> Path | None:

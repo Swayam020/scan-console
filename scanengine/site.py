@@ -244,6 +244,8 @@ class Site:
     # site.yml `hypervisor_read: true` (review 7d987276 M1, the pen's ruling): the one safe hypervisor read at the
     # hand-off runs only on a site that turned it on, on Swayam's go; absent, null or false is off (no read, no plan)
     hypervisor_read: bool = False
+    # site.yml `time_budget_minutes: <n>` (NEXT 277, TIME-BUDGET-S-30N), in seconds; None = no budget, today's run
+    time_budget_s: int | None = None
     # site.yml `retention:` (how long this site's run files are kept); the product policy when absent
     retention: Retention = DEFAULT_RETENTION
 
@@ -411,6 +413,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
     extra_ports = _ports(cfg.get("ports"), f)
     no_deny_list = _no_deny_list(cfg.get("no_deny_list"), f)
     hypervisor_read = _hypervisor_read(cfg.get("hypervisor_read"), f, raw_text)
+    time_budget_s = _time_budget(cfg.get("time_budget_minutes"), raw_text, f)
     try:
         # read by hand like report.*, with its own unknown-key check (site.yml has none overall)
         coverage = parse_coverage(cfg.get("coverage"), str(f))
@@ -442,7 +445,36 @@ def load_site(name: str, root: Path | None = None) -> Site:
                 report_cover_kicker=report_text["cover_kicker"],
                 report_cover_note=report_text["cover_note"],
                 notices=notices, coverage=coverage, retention=retention,
-                extra_ports=extra_ports, no_deny_list=no_deny_list, hypervisor_read=hypervisor_read)
+                extra_ports=extra_ports, no_deny_list=no_deny_list, hypervisor_read=hypervisor_read,
+                time_budget_s=time_budget_s)
+
+
+TIME_BUDGET_MIN, TIME_BUDGET_MAX = 15, 1440          # minutes: below 15 not even discover + ports on a /24; 1440 one day
+_BUDGET_KEY = re.compile(r"^time_budget_minutes\s*:")
+_BUDGET_LINE = re.compile(r"^time_budget_minutes:[ \t]*([0-9]+)[ \t]*(#.*)?$")
+
+
+def budget_line_ok(text: str, value) -> bool:
+    """Whether a file's own text holds exactly one top-level `time_budget_minutes:` line, written as plain digits that are
+    `value` (refuses YAML 1.1's other int forms: 017, 0x1e, 1_5, 1:30, +20; a duplicate key, an anchor or a merge)."""
+    lines = [ln for ln in text.splitlines() if _BUDGET_KEY.match(ln)]
+    m = _BUDGET_LINE.match(lines[0]) if len(lines) == 1 else None
+    return m is not None and int(m.group(1)) == value and not (len(m.group(1)) > 1 and m.group(1).startswith("0"))
+
+
+def _time_budget(value, text: str, f) -> int | None:
+    """site.yml's optional `time_budget_minutes: <n>` (NEXT 277): the site's scan time budget, in seconds. Absent or null is no
+    budget, so the run is today's. Strict: a YAML int literal (never a bool, a float, a string or a unit), 15..1440, on exactly
+    one top-level line of the file's own text whose digits are the loaded value (a duplicate key, an anchor or a merge is
+    refused). Anything else is a load error naming the file and the key."""
+    lines = [ln for ln in text.splitlines() if _BUDGET_KEY.match(ln)]
+    if value is None and not any(_BUDGET_LINE.match(ln) for ln in lines) and len(lines) <= 1:
+        return None
+    bad = SiteError(f"{f}: time_budget_minutes must be one plain whole number of minutes, {TIME_BUDGET_MIN} to "
+                    f"{TIME_BUDGET_MAX}, on its own line, got {value!r}")
+    if type(value) is not int or not TIME_BUDGET_MIN <= value <= TIME_BUDGET_MAX or not budget_line_ok(text, value):
+        raise bad
+    return value * 60
 
 
 # `vulns.hide_low_nofix` is retired: every CVE match is counted and listed. A site.yml written

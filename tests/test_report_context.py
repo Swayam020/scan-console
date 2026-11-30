@@ -284,7 +284,7 @@ def test_meta_describes_the_run_in_the_site_timezone(tmp_path, site):
         "marking": REPORT_TEXT_DEFAULTS["marking"],
         "cover_kicker": REPORT_TEXT_DEFAULTS["cover_kicker"],
         "cover_note": REPORT_TEXT_DEFAULTS["cover_note"],
-        "state": "done", "failed_stages": []}
+        "state": "done", "failed_stages": [], "left_out_stages": []}
 
 
 def test_a_partial_run_names_its_failed_stages_for_the_cover(tmp_path, site):
@@ -449,7 +449,8 @@ def test_the_changes_since_the_previous_run_are_the_diff_as_written(tmp_path, si
     assert ctx["changes"] == {"previous": "20261110_100000", "new": ["192.0.2.9"],
                               "gone": ["192.0.2.4"], "changes": DIFF["changes"],
                               "agents": {"before": 1, "after": 1},
-                              "versions_unchecked": None}       # an older diff.json has no such key
+                              "versions_unchecked": None,       # an older diff.json has no such key
+                              "versions_baseline_left_out": None}
 
 
 def test_the_action_list_is_one_row_per_finding_in_finding_order(tmp_path, site):

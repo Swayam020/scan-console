@@ -61,6 +61,10 @@
     stages failed, so what they would have looked at was never looked at, and everything in this
     report is what the rest of the run saw.</p>
   {% endif %}
+  {% if meta.left_out_stages %}
+  <p class="note" id="left-out-run"><b>Partial run: {{ meta.left_out_stages|join(", ") }} left out</b> — these checks
+    were not started, so what they would have looked at was never looked at.</p>
+  {% endif %}
 </header>
 
 {# B9 (review 462af543 S1): the done stages that reached no host, and the fragile aside an empty "nothing" line carries #}
@@ -348,7 +352,7 @@ annotated is unknown:</p>
 {# B9 item 4: a port not seen open this run may be filtered or its host busy: never "closed" #}
 {% for c in changes.changes %}<li>{{ c.device }}: {% set parts = [] %}{% if c.opened %}{% set _ = parts.append((c.opened | join(", ")) ~ " newly seen open") %}{% endif %}{% if c.closed %}{% set _ = parts.append((c.closed | join(", ")) ~ " no longer seen open") %}{% endif %}{{ parts | join("; ") if parts else "no port change" }}{% for v in c.versions %}; {{ v }}{% endfor %}</li>
 {% endfor %}
-{% if changes.versions_unchecked %}<li>Version changes not checked, because the earlier run's version calls failed on them: {{ changes.versions_unchecked | join(", ") }}</li>{% endif %}
+{% if changes.versions_unchecked %}<li>Version changes not checked, because {% if changes.versions_baseline_left_out %}the earlier run left its version check out{% else %}the earlier run's version calls failed on them{% endif %}: {{ changes.versions_unchecked | join(", ") }}</li>{% endif %}
 {% if changes.agents %}<li>Agent coverage: {{ changes.agents.before }} agented before, {{ changes.agents.after }} now</li>{% endif %}
 </ul>
 {% else %}
