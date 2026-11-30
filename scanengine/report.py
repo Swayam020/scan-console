@@ -752,8 +752,17 @@ def _appendices(devices: list[dict], not_exact: list | None = None) -> tuple[lis
     B: every port that gave a product — a port that answered with nothing is not evidence of
     anything; a port the lookup left unmatched because its version named no one version carries
     that version (FIX 2: vulns.json `version_not_exact`, the lookup's own record). C: web results."""
-    unmatched = {(r.get("device"), r.get("port")): r.get("version") for r in not_exact or []
-                 if isinstance(r.get("version"), str)}
+    # NEXT 274b: keyed (device, port, proto), so an exact tcp port and an inexact udp port with one number are told apart.
+    # A row with no proto key (a FIX 2 run written before 274b) marks its (device, port) on any proto, as it read then;
+    # a proto that is there but not a word marks nothing.
+    unmatched, any_proto = {}, {}
+    for r in not_exact or []:
+        if not isinstance(r.get("version"), str):
+            continue
+        if "proto" not in r:
+            any_proto[(r.get("device"), r.get("port"))] = r["version"]
+        elif isinstance(r["proto"], str) and r["proto"]:
+            unmatched[(r.get("device"), r.get("port"), r["proto"])] = r["version"]
     inventory = [{"id": d["id"], "other_ips": [ip for ip in d["ips"] if ip != d["id"]],
                   "name": _device_name(d), "vendor": d.get("vendor") or "",
                   # a run that decided no role shows the ping TTL's family hint, labelled a guess
@@ -769,7 +778,7 @@ def _appendices(devices: list[dict], not_exact: list | None = None) -> tuple[lis
                  for d in devices]
     versions = [{"id": d["id"], "port": p["port"], "proto": p["proto"],
                  "service": p.get("service") or "", "product": p["product"],
-                 "not_exact": unmatched.get((d["id"], p["port"]))}
+                 "not_exact": unmatched.get((d["id"], p["port"], p["proto"]), any_proto.get((d["id"], p["port"])))}
                 for d in devices for p in d["ports"] if p.get("product")]
     web = [{"id": d["id"], "name": _device_name(d), "templates": d["web"],
             "carried": {t: tag for t, tag in (d.get("web_carried") or {}).items()

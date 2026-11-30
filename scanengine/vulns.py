@@ -124,8 +124,9 @@ def observed_services(devices: list[dict]) -> list[ObservedService]:
 def version_not_exact(devices: list[dict]) -> list[dict]:
     """FIX 2: the ports the lookup could match (a product or a CPE) whose version field names no one version ("10.3.23 or
     earlier", "3.X - 4.X"): the matcher leaves them unmatched, and this says so, port by port, in device then port order.
-    The UI's drawer and the report read it as "version not exact (<version>): not matched"."""
-    return [{"device": d["id"], "port": p.get("port"), "version": p.get("version")}
+    The UI's drawer and the report read it as "version not exact (<version>): not matched". NEXT 274b: with the port's proto,
+    so a tcp and a udp port with the same number are told apart (a row from a run before 274b has none)."""
+    return [{"device": d["id"], "port": p.get("port"), "proto": p.get("proto"), "version": p.get("version")}
             for d in devices for p in d.get("ports") or [] if _matchable(p) and inexact_version(p.get("version"))]
 
 
@@ -351,7 +352,7 @@ def load_ruled_out(run_dir: Path) -> list[dict] | None:
 
 
 def load_version_not_exact(run_dir: Path) -> list[dict] | None:
-    """vulns.json's `version_not_exact` rows (FIX 2): {device, port, version} for each port whose version named no one version,
+    """vulns.json's `version_not_exact` rows (FIX 2): {device, port, proto, version} (no proto before NEXT 274b) for each port whose version named no one version,
     so it was not matched. None when there is no vulns.json, it cannot be read, or it has no such key (a run written before
     the key existed: not recorded); an empty list is a run where every version was exact."""
     data = _load(run_dir)

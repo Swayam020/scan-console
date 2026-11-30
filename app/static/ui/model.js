@@ -121,10 +121,18 @@ const INEXACT = new RegExp([
 export const versionNotExact = (version) => typeof version === 'string' && version !== '' && INEXACT.test(version);
 /** FIX 2: the drawer's port line under the product once the lookup ran: "version not exact (<version>): not matched" for a port it
  *  could match (a product or a CPE) whose version names no one version; '' otherwise. As vulns.json `version_not_exact`.
- *  Review 2462b4b4 MUST 1: never when the device has a row (v.vulns, v.possible) on that port: a run looked up before FIX 2 did
- *  match it, and the line would contradict its own rows (old runs claim nothing). */
-const rowOnPort = (v, port) => [...(v?.vulns || []), ...(v?.possible || [])].some((r) => r && r.port === port);
-export const portVersionNote = (p, state, v) => (matchingRan(state) && matchable(p) && versionNotExact(p?.version) && !rowOnPort(v, p?.port)
+ *  NEXT 278 (pen ruling (a)): one rule for both views. CVE rows carry no proto and the feed has no ruled-out rows per device, so
+ *  "no row on this port" cannot mean "not matched"; the run says it instead: the server's `not_exact_recorded` (feedview
+ *  not_exact_recorded: the vulns step recorded counts.versions_not_exact, so the engine that writes the note's record ran the
+ *  lookup, and it never matches a not-exact port). A run without it (looked up before the note existed) gets none, on either
+ *  view. FIX 2's LAN-only "a row on that port number hides it" rule is gone: a tcp row no longer hides a udp port's note. */
+const notExactRecorded = (state) => state?.not_exact_recorded === true;
+/** S1 (the pen's ruling, 30 Nov): a vmsa row (HYPERVISOR-CHECK-30N) is matched from the build the hypervisor read gave,
+ *  never from the port's version field, so "not matched" beside it would be false. Rows carry `source`; the analyst view
+ *  says the note only when no row on that port is a vmsa one (the engine's record leaves such a port out too). */
+const vmsaOnPort = (v, port) => [...(v?.vulns || []), ...(v?.possible || [])].some((r) => r && r.port === port && r.source === 'vmsa');
+export const portVersionNote = (p, state, v) => (matchingRan(state) && matchable(p) && versionNotExact(p?.version)
+  && notExactRecorded(state) && !vmsaOnPort(v, p?.port)
   ? `version not exact (${String(p.version).trim()}): not matched` : '');
 /** 3b: the one reason a device is not checked although the lookup ran: none of its ports had a product or a CPE, so there was
  *  nothing to match it against. Lower case, no full stop, as uncheckedWhy. */

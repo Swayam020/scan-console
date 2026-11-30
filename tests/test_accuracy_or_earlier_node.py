@@ -22,14 +22,17 @@ const [, , root, vectorsJson, portsJson] = process.argv;
 globalThis.document = { querySelector: () => null };
 const M = await import(root + '/model.js');
 const V = JSON.parse(vectorsJson), PORT0 = JSON.parse(portsJson)[0];
-const ran = { coverage: { vulns: { word: 'checked' } } }, notRan = { coverage: { vulns: { word: 'not checked' } } };
+// NEXT 278: one rule for both views, the server's not_exact_recorded (tests/test_next278_lan_notexact.py); FIX 2's row-on-port rule is gone
+const ran = { shape: 'lan', not_exact_recorded: true, coverage: { vulns: { word: 'checked' } } }, notRan = { shape: 'lan', not_exact_recorded: true, coverage: { vulns: { word: 'not checked' } } };
+const oldRun = { shape: 'lan', coverage: { vulns: { word: 'checked' } } };
 console.log(JSON.stringify({
   inexact: V.inexact.map(([, v]) => M.versionNotExact(v)), exact: V.exact.map(([, v]) => M.versionNotExact(v)),
   odd: [null, undefined, '', 5].map((v) => M.versionNotExact(v)),
   notes: JSON.parse(portsJson).map((p) => [M.portVersionNote(p, ran), M.portVersionNote(p, notRan)]),
-  // review 2462b4b4 MUST 1: an old-run-shaped device (looked up before FIX 2) with rows on the port: no line; a row on another port: the line
-  old: [[{ port: 3306, cve: 'CVE-2021-0001' }], []].flatMap((rows) => [M.portVersionNote(PORT0, ran, { vulns: rows, possible: [] }),
-                                                     M.portVersionNote(PORT0, ran, { vulns: [], possible: rows })])
+  // review 2462b4b4 MUST 1, now by the run (NEXT 278): a run looked up before FIX 2 has no flag, so no line whatever its rows;
+  // a run with the flag says the line beside any non-vmsa row (its lookup never matches a not-exact port)
+  old: [[{ port: 3306, cve: 'CVE-2021-0001' }], []].flatMap((rows) => [M.portVersionNote(PORT0, oldRun, { vulns: rows, possible: [] }),
+                                                     M.portVersionNote(PORT0, ran, { vulns: rows, possible: [] })])
        .concat([M.portVersionNote(PORT0, ran, { vulns: [{ port: 22 }], possible: [{ port: 80 }] })]),
   // review SHOULD 1: linear at 64 KiB (the old alternative 8 took 8 s here)
   ms: ['1'.repeat(65536), '1.'.repeat(32768), '1a'.repeat(32768), '1 '.repeat(32768)].map((x) => { const t = Date.now(); M.versionNotExact(x); return Date.now() - t; }),
@@ -59,8 +62,8 @@ def test_the_ui_copy_agrees_with_every_vector_and_says_the_drawer_line(tmp_path)
     assert out["exact"] == [False] * len(vectors["exact"]), [v for v, ok in zip(vectors["exact"], out["exact"]) if ok]
     assert out["odd"] == [False, False, False, False]
     assert out["notes"] == [["version not exact (10.3.23 or earlier): not matched", ""], ["", ""], ["", ""], ["", ""]]
-    assert out["old"] == ["", "", "version not exact (10.3.23 or earlier): not matched",
-                          "version not exact (10.3.23 or earlier): not matched", "version not exact (10.3.23 or earlier): not matched"]
+    line = "version not exact (10.3.23 or earlier): not matched"
+    assert out["old"] == ["", line, "", line, line]
     assert max(out["ms"]) < 1000, out["ms"]
 
 

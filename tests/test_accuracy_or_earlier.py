@@ -133,7 +133,7 @@ def test_the_step_records_the_port_and_counts_it_and_the_exact_port_still_matche
     assert res.state == "done", res.reason
     data = json.loads((run / "vulns.json").read_text())
     assert [(r["device"], r["cve"]) for r in data["vulns"]] == [("192.0.2.42", "CVE-0000-0202")]   # the MariaDB rows: gone
-    assert data["version_not_exact"] == [{"device": "192.0.2.41", "port": 3306, "version": "10.3.23 or earlier"}]
+    assert data["version_not_exact"] == [{"device": "192.0.2.41", "port": 3306, "proto": "tcp", "version": "10.3.23 or earlier"}]   # proto: NEXT 274b
     assert res.counts["versions_not_exact"] == 1
     assert vulns.load_version_not_exact(run) == data["version_not_exact"]
 
