@@ -152,7 +152,8 @@ def test_item_5b_lan_with_no_update_time_prints_no_stamp_never_the_clock():
 # RED list item 6: nothing new reaches LAN. The lists as they stood at 889d1fe5, and lan_view's output of the full fixture.
 LISTS_889 = {
     "LAN_TOP": ("id", "label", "sample", "site", "engagement", "scope", "run", "knowledge_base", "external",
-                "duration", "events", "totals", "coverage", "shape", "progress", "stop_unconfirmed"),
+                "duration", "events", "totals", "coverage", "shape", "progress", "stop_unconfirmed",
+                "not_exact_recorded"),   # NEXT 278 (a4a0ccc5, pen ruling (a)) adds this one LAN bool on purpose
     "LAN_EVENTS": {"run": ("t", "type", "state", "finished"), "sweep": ("t", "type", "probed", "total"),
                    "device": ("t", "type", "id", "record"), "update": ("t", "type", "id", "what", "port", "patch"),
                    "vuln": ("t", "type", "row"), "finding": ("t", "type", "finding"), "diff": ("t", "type", "diff"),
@@ -179,7 +180,9 @@ def test_item_6_lan_views_output_is_unchanged(tmp_path):
 # computed at 889d1fe5 under this suite's conftest (no knowledge-base facts on the rows; the output carries no path);
 # recomputed at the 256 x 263 merge: 263 (3b336c8f) renames the LAN total `not_confirmed` to `likely` (LAN_TOTALS), the
 # only change in this output (was b719a6b3273dcb7d05790a28742cfd7521fc294ad17bad64858643c248c1a702 on 256 alone)
-LAN_SHA_889 = "d2305d80e54062c9cbaf93ac51da9148fca2d23b874d6f1ec821d8883e7a0045"
+# recomputed again at the x 278 merge: 278 adds `not_exact_recorded` (False here) to LAN_TOP, the only change; its
+# test_red8 pins the body minus that key to d2305d80e540… (the value before 278)
+LAN_SHA_889 = "73d04db96eab7488da69f2ebec02206b1922d8a02c720a0cd622d39442d476e4"
 
 
 def test_item_8_the_comment_no_longer_says_lan_says_nothing():

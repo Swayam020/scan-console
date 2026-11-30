@@ -24,7 +24,9 @@ ROOT = Path(__file__).resolve().parents[1]
 UI = ROOT / "app" / "static" / "ui"
 OLD_LAN_TOP = ("id", "label", "sample", "site", "engagement", "scope", "run", "knowledge_base", "external", "duration", "events",
                "totals", "coverage", "shape", "progress", "stop_unconfirmed")
-BASE_FULL_LAN_SHA = "b719a6b3273dcb7d05790a28742cfd7521fc294ad17bad64858643c248c1a702"     # this test's lan_view of "full" at 0a008ec8
+# re-pinned at the 278 x 263 merge: 263 (3b336c8f) renames the LAN total `not_confirmed` to `likely`; was b719a6b3273d… at
+# 0a008ec8; d2305d80e540… is test_next256's pin of the same output before 278
+BASE_FULL_LAN_SHA = "d2305d80e54062c9cbaf93ac51da9148fca2d23b874d6f1ec821d8883e7a0045"
 
 
 def _snap(run_dir, *, lan=False):
