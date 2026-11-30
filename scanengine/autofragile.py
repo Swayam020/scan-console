@@ -21,7 +21,7 @@ Two pure functions, the pipeline's hand-off (Z5) and the ports stage (Z3) call t
 import json
 from pathlib import Path
 
-from scanengine import inventory
+from scanengine import common_ports, inventory
 from scanengine.oui import FIX, PRIVATE, vendor
 from scanengine.rules import RuleSet, fragile_hit, load_layers
 from scanengine.scope import Scope
@@ -67,12 +67,22 @@ def _read(run_dir: Path, name: str, kind: type):
 
 
 def classify(run_dir: Path, oui_table: dict | None, scope: Scope,
-             ruleset: RuleSet) -> dict[str, dict]:
+             ruleset: RuleSet, *, extra_only) -> dict[str, dict]:
     """Every address of every device a signature matches, with the first matching signature (the
     ruleset's order: built-in, then site) and the facts that fired. Devices come from
     inventory.build over hosts.json and ports.json, so addresses that share a MAC are one device and
-    go together. A device's TTL family is any of its addresses' families."""
+    go together. A device's TTL family is any of its addresses' families.
+
+    `extra_only` (FIX 1 MUST-1, safety-reviewer 238f6397; round 2, the pen's ruling on (c)): a required
+    keyword, so no caller judges on the listed ports alone by forgetting it. It is every TCP port the
+    ports stage's extra calls send (extra_ports: the profile's, the site's, the common, the signature
+    ports). A ports_only signature matches an exact port set, so one such port would take a mark away
+    that a shorter listing gives. Each signature is tried on the device as listed, then on it without
+    those ports: fragile when either matches. Dropping ports can only add marks (fails closed); the
+    signature order still decides which one is named. The cost: a site extra that is already a
+    top-1000 port is stripped too and can over-mark a maker's device (accepted, fails closed)."""
     _check_ruleset(ruleset)
+    strip = {int(p) for p in (extra_only or ())}
     run_dir = Path(run_dir)
     hosts = _read(run_dir, "hosts.json", list)
     ports = _read(run_dir, "ports.json", dict)
@@ -95,8 +105,17 @@ def classify(run_dir: Path, oui_table: dict | None, scope: Scope,
     for device in devices:
         judged = {**device, "ttl_families": sorted({families.get(ip) for ip in device["ips"]}
                                                    - {None})}
+        dropped = sorted({p.get("port") for p in judged.get("ports") or []
+                          if p.get("proto") != "udp" and p.get("port") in strip})
+        bare = ({**judged, "ports": [p for p in judged["ports"]
+                                     if not (p.get("proto") != "udp" and p.get("port") in strip)]}
+                if dropped else None)
         for sig in ruleset.fragile:
             why = fragile_hit(judged, sig.when)
+            if why is None and bare is not None:
+                why = fragile_hit(bare, sig.when)
+                if why is not None:
+                    why += f" (judged without the extra-call ports {', '.join(map(str, dropped))})"
             if why is not None:
                 for ip in device["ips"]:
                     out[ip] = {"signature": sig.id, "why": why}
@@ -121,14 +140,27 @@ def own_extra_ports(profile: dict, ports_extra, naabu: bool) -> list[int]:
                                *(int(p) for p in (ports_extra or ()))]))
 
 
+def extra_call_only_ports(profile: dict, ports_extra, naabu: bool) -> list[int]:
+    """The ports only the extra call lists beyond the signature ports: the profile's, the site's,
+    then the common ports when the profile sets `common_ports: true`; [] for `full` with naabu (no
+    extra call). classify judges each device without them too (FIX 1 MUST-1)."""
+    if profile.get("top_ports", 100) == "full" and naabu:
+        return []
+    common = common_ports.ports() if profile.get("common_ports") is True else []
+    return list(dict.fromkeys([*own_extra_ports(profile, ports_extra, naabu), *common]))
+
+
 def extra_ports(profile: dict, ports_extra, ruleset: RuleSet, naabu: bool) -> list[int]:
-    """The ports stage's extra list (RZ-4): the profile's, the site's, then the signature ports;
-    [] for a `full` profile with naabu (it lists 1-65535). `full` without naabu is capped at nmap's
-    top 1000, so it needs them. A broken ruleset raises for every profile, `full` too."""
+    """The ports stage's extra list (RZ-4): the profile's, the site's, the common service ports
+    when the profile sets `common_ports: true` (FIX 1, scanengine.common_ports), then the signature
+    ports; [] for a `full` profile with naabu (it lists 1-65535). `full` without naabu is capped at
+    nmap's top 1000, so it needs them. A broken ruleset raises for every profile, `full` too.
+    This is the first extra call's list only: a site-fragile host gets own_extra_ports (DQ1), so
+    never a common port."""
     _check_ruleset(ruleset)
     if profile.get("top_ports", 100) == "full" and naabu:
         return []
-    return list(dict.fromkeys([*own_extra_ports(profile, ports_extra, naabu),
+    return list(dict.fromkeys([*extra_call_only_ports(profile, ports_extra, naabu),
                                *signature_ports(ruleset)]))
 
 

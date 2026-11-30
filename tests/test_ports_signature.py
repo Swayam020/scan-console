@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from helpers import FakeGuard, make_ctx, nmap_xml, tool_infos, xhost, xport
-from scanengine import autofragile, rules
+from scanengine import autofragile, common_ports, rules
 from scanengine.engagement import load_profiles
 from scanengine.intensity import SCALE
 from scanengine.stages import ports
@@ -20,10 +20,15 @@ CONFIG = Path(__file__).resolve().parents[1] / "config"
 A, B, C, D = "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5"
 LIVE = [{"ip": ip, "mac": "", "seen_by": "tcp"} for ip in (A, B, C, D)]
 SIG = autofragile.signature_ports(rules.load_layers(CONFIG / "rules.yml", None))
+COMMON = common_ports.ports()      # FIX 1: standard lists them between its own and the signature ports
 PROFILES = load_profiles(CONFIG / "profiles.yml")
 FALLBACK = "signature ports not listed"
 # A has 22 confirmed, B 445, C 3389 (all three keep their deep probes); D has only 80
 TOP_FOUND = [(A, 22), (B, 445), (C, 3389), (D, 80)]
+
+
+def common(name):
+    return COMMON if PROFILES[name].get("common_ports") is True else []
 
 
 def test_the_signature_list_is_the_designs_27():
@@ -114,7 +119,7 @@ def test_naabu_extra_call_holds_the_27(tmp_path, name):
     guard = naabu_guard(tmp_path)
     result = run(tmp_path, guard, PROFILES[name])
     call, = extra_calls(guard)
-    assert listed(call) == [*PROFILES[name].get("extra_ports", []), *SIG]
+    assert listed(call) == [*PROFILES[name].get("extra_ports", []), *common(name), *SIG]
     assert result.state == "done" and "auto_fragile_fallback" not in result.counts
 
 
@@ -125,7 +130,7 @@ def test_nmap_extra_call_holds_the_27_full_included(tmp_path, name):
     result = run(tmp_path, guard, PROFILES[name], naabu=False)
     call, = extra_calls(guard)
     assert set(SIG) <= set(listed(call))
-    assert listed(call) == [*PROFILES[name].get("extra_ports", []), *SIG]
+    assert listed(call) == [*PROFILES[name].get("extra_ports", []), *common(name), *SIG]
     assert result.state == "done" and "auto_fragile_fallback" not in result.counts
     if name == "full":
         assert result.counts["capped"] == ports.CAPPED

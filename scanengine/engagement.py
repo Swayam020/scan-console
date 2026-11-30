@@ -464,7 +464,8 @@ def _extra_ports(value, where: str) -> list[int]:
 
 
 def validate_profile(name: str, entry) -> dict:
-    """One profile's entry, checked, and returned. `extra_ports` is the only key checked beyond the
+    """One profile's entry, checked, and returned. `extra_ports` and `common_ports` (FIX 1: true or
+    false, nothing else) are the only keys checked beyond the
     entry's shape: the stages and top_ports are the stages' own business, as they always were, and
     refusing them here would break every run written before this key existed."""
     where = f"profiles.yml: {name}"
@@ -472,6 +473,8 @@ def validate_profile(name: str, entry) -> dict:
         raise ProfileError(f"{where}: must be a mapping of profile settings")
     if entry.get("extra_ports") is not None:
         entry["extra_ports"] = _extra_ports(entry["extra_ports"], where)
+    if "common_ports" in entry and type(entry["common_ports"]) is not bool:
+        raise ProfileError(f"{where}: common_ports: must be true or false, got {entry['common_ports']!r}")
     return entry
 
 
@@ -488,7 +491,30 @@ def load_profiles(path) -> dict:
         raise ProfileError(f"{path}: {exc}") from exc
     if not isinstance(doc, dict):
         raise ProfileError(f"{path}: must be a mapping of profile names to settings")
-    return {name: validate_profile(str(name), entry) for name, entry in doc.items()}
+    out = {name: validate_profile(str(name), entry) for name, entry in doc.items()}
+    _literal_common_ports(path, text, out)
+    return out
+
+
+_COMMON_KEY = re.compile(r"^.*\bcommon_ports\b.*$", re.MULTILINE)
+_COMMON_LINE = re.compile(r"\A[ \t]+common_ports:[ \t]*(true|false)[ \t]*(#.*)?\r?\Z")
+
+
+def _literal_common_ports(path, text: str, profiles: dict) -> None:
+    """FIX 1 review NIT-6 (as site.yml's hypervisor_read): `common_ports` turns probes on, so only
+    the literal word counts. YAML 1.1 reads yes/on/TRUE as true, and a flow mapping or a quoted
+    key would hide the line, so every line that names the key (comments aside) must be exactly
+    `  common_ports: true|false`, one per profile that has it, and its words must be the values."""
+    lines = [ln for ln in _COMMON_KEY.findall(text) if not ln.lstrip().startswith("#")]
+    words = []
+    for ln in lines:
+        m = _COMMON_LINE.match(ln)
+        if m is None:
+            raise ProfileError(f"{path}: common_ports must be the word true or false, on its own line, got {ln.strip()!r}")
+        words.append(m.group(1) == "true")
+    values = [e["common_ports"] for e in profiles.values() if isinstance(e, dict) and "common_ports" in e]
+    if sorted(words) != sorted(values):
+        raise ProfileError(f"{path}: common_ports must be the word true or false, once per profile, on its own line")
 
 
 def stage_problems(profiles: dict, profile: str, stages) -> list[str]:
