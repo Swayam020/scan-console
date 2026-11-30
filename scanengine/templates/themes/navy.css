@@ -1,6 +1,6 @@
 /* Report theme "navy": inlined after report-v2.css, only while report.V2_THEME_FULL is on (NEXT 168 R1: v1's
-   house.css and report-extra.css are retired; v2 sets no --report-marking, --cover-kicker or --cover-note, so the
-   rules below that read them print nothing and the cover prints the site's kicker and note as text), when the run's site has
+   house.css and report-extra.css are retired; v2 sets no --report-marking, --cover-kicker or --cover-note, and R3 took out
+   the rules that read them (one blanked v2's running head), so the cover prints the site's kicker and note as text), when the run's site has
    `theme: navy` (scanengine/site.py). It only re-skins the house format — same sections, same
    running header and page numbers, same print rules — in a navy design system: navy
    #0A1628, blue #0070B3, cyan #00A0FF, muted #F5F5F5, borders #E5E5E5/#DADADA; Sora semibold
@@ -20,12 +20,11 @@
   --text: "DM Sans", "Segoe UI", Arial, sans-serif; --head: "Sora", "DM Sans", Arial, sans-serif;
   --mono: ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", Consolas, monospace;
   --bars: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='12'%3E%3Cg fill='%230070B3'%3E%3Crect x='0' y='2' width='2' height='8' opacity='.16'/%3E%3Crect x='4' y='2' width='2' height='8' opacity='.32'/%3E%3Crect x='8' y='2' width='2' height='8' opacity='.48'/%3E%3Crect x='12' y='2' width='2' height='8' opacity='.64'/%3E%3Crect x='16' y='2' width='2' height='8' opacity='.8'/%3E%3Crect x='20' y='1' width='2' height='10' opacity='.96'/%3E%3Crect x='24' y='0' width='2' height='12'/%3E%3C/g%3E%3C/svg%3E");
-  --bars-cyan: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='12'%3E%3Cg fill='%2300A0FF'%3E%3Crect x='0' y='2' width='2' height='8' opacity='.16'/%3E%3Crect x='4' y='2' width='2' height='8' opacity='.32'/%3E%3Crect x='8' y='2' width='2' height='8' opacity='.48'/%3E%3Crect x='12' y='2' width='2' height='8' opacity='.64'/%3E%3Crect x='16' y='2' width='2' height='8' opacity='.8'/%3E%3Crect x='20' y='1' width='2' height='10' opacity='.96'/%3E%3Crect x='24' y='0' width='2' height='12'/%3E%3C/g%3E%3C/svg%3E");
 }
 
 @page { margin: 22mm 16mm 20mm;
   @top-left { font-family: "DM Sans", Arial, sans-serif; font-size: 8pt; color: #666666; vertical-align: bottom; padding-bottom: 3mm }
-  @top-right { content: var(--report-marking); font-family: "DM Sans", Arial, sans-serif; font-size: 7.5pt;
+  @top-right { font-family: "DM Sans", Arial, sans-serif; font-size: 7.5pt;
                color: #0070B3; font-weight: 700; letter-spacing: 0.8pt; text-transform: uppercase;
                vertical-align: bottom; padding-bottom: 3mm }
   @bottom-left { font-family: "DM Sans", Arial, sans-serif; font-size: 8pt; color: #666666; vertical-align: top; padding-top: 3mm }
@@ -66,17 +65,10 @@ code, .mono { font-family: var(--mono); font-size: 8.5pt; letter-spacing: -0.01e
 /* a soft brand glow in the band's corner */
 .cover::before { content: ""; position: absolute; right: -40mm; top: -50mm; width: 150mm; height: 150mm; border-radius: 50%;
                  background: radial-gradient(closest-side, rgb(0 160 255 / .28), rgb(0 112 179 / .10) 60%, transparent) }
-.cover::after { content: var(--cover-note);
-                position: absolute; left: 18mm; right: 18mm; bottom: 16mm; padding-top: 4mm;
-                border-top: 0.9mm solid; border-image: linear-gradient(90deg, var(--navy), var(--blue) 55%, var(--cyan)) 1;
-                font: 450 8.5pt/1.5 var(--text); color: #5C6470 }
 .cover .brand-logo { position: relative; float: none; display: block; height: 15mm; width: auto; margin: 0 0 30mm;
                      filter: brightness(0) invert(1) }
 .cover h1 { position: relative; font-size: 34pt; line-height: 1.08; letter-spacing: -0.03em; color: #FFFFFF; margin: 0 0 3mm;
             padding-top: 7mm }
-.cover h1::before { content: var(--cover-kicker); position: absolute; top: 0; left: 0; display: flex; align-items: center;
-                    padding-left: 9.3mm; font: 700 8pt/3.2mm var(--text); letter-spacing: 1pt; text-transform: uppercase; color: var(--cyan);
-                    background: var(--bars-cyan) left center / 6.9mm 3.2mm no-repeat }
 .cover .org { position: relative; font: 500 13pt/1.4 var(--text); color: #C5D0DD; margin: 0 }
 .meta-grid { position: absolute; left: 18mm; right: 18mm; top: 118mm; clear: both;
              grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 10mm;

@@ -997,6 +997,10 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
         "method": {**_method(run, devices, site, notes, analyst_error, frozenset(p["id"] for p in kpis["partly"])),
                    "hypervisor": hv_rows}, "analyst": notes,
         "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c,
+        # NEXT 168 R3 (PLAN §2 FIX 2): page 5's count of the ports the lookup left unmatched because their version named no
+        # one version: Annex B's own marked rows, so its pointer finds every port it counts. None when the run recorded no
+        # `version_not_exact` key (an older run: no count, never a 0); 0 prints no line either.
+        "versions_not_exact": None if not_exact is None else sum(1 for v in appendix_b if v["not_exact"]),
         # NEXT 230: Appendix B's empty line says why (no version step in this profile, or it did not finish)
         # review 09d61ba3 SHOULD-4: worded by the state the run recorded (absent = not in this run's profile)
         "versions_step": _versions_step(run),

@@ -202,6 +202,8 @@ annotated is unknown:</p>
 {% if kpis.partly_fragile %}<p class="quiet">On {{ kpis.partly_fragile }} {{ "more " if kpis.fragile }}{{ "device" if kpis.partly_fragile == 1 else "devices" }} {{ "a fragile address was" if kpis.partly_left == 1 else "fragile addresses were" }} left alone (named on page 2), so these counts may leave out CVEs at {{ "that address" if kpis.partly_left == 1 else "those addresses" }}.</p>{% endif %}
 <p class="quiet">Possible: listed apart and never counted, each with its reason (version banner only, distro-patched unverified, SSH client-side, disputed in NVD); a credentialed check confirms. Ruled out: other scanners report these; the distribution's own security data shows this build is fixed.</p>
 {% endif %}
+{# NEXT 168 R3 (FIX 2): the ports left unmatched for an inexact version, counted once; each is marked in Annex B #}
+{% if versions_not_exact %}<p class="quiet" id="not-exact-count">{{ versions_not_exact | plural("port") }} had no exact version, so {{ "it was" if versions_not_exact == 1 else "they were" }} not matched; {{ "it is" if versions_not_exact == 1 else "each is" }} listed, with the version it gave, in Appendix B of the annex.</p>{% endif %}
 {% if vulns.shown %}
 {# v1's three cards, word for word (review 9c37341d item 12) #}
 {% set c = vulns.cards %}
