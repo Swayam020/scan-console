@@ -106,3 +106,28 @@ def test_the_shipped_file_loads():
     from pathlib import Path
     shipped = Path(__file__).resolve().parents[1] / "config" / "profiles.yml"
     assert load_profiles(shipped)["standard"]["common_ports"] is True
+
+
+# --- round 2 (automated security review of d2f8540a): the YAML node tree, not line grouping, decides -------------------
+# Line grouping guessed the file's structure; these shapes make it guess wrong. Each one loads a common_ports whose key is
+# not a plain `common_ports: true|false` line directly in a block-style profile.
+
+@pytest.mark.parametrize("text", [
+    # a flow mapping split over lines: the key sits on its own line, so line grouping accepted it
+    QUICK + "standard: {stages: [discover],\n  common_ports: true\n  }\n",
+    # the whole file as one flow mapping over several lines
+    "{quick: {stages: [discover]},\n standard: {stages: [discover],\n  common_ports: true\n  }}\n",
+    # a hidden key whose word equals a decoy line inside a multi-line quoted string at the key's indent
+    QUICK + STD + '  note: "x\n  common_ports: false\n  "\n  "common\\x5fports": false\n',
+    # a merge key: the value comes from another profile's line
+    "quick: &q\n  stages: [discover]\n  common_ports: true\nstandard:\n  <<: *q\n",
+    # an alias as the value
+    "quick:\n  stages: [discover]\n  common_ports: &t true\nstandard:\n  stages: [discover]\n  common_ports: *t\n",
+])
+def test_round2_a_key_that_is_not_a_plain_line_of_a_block_profile_is_refused(tmp_path, text):
+    refused(tmp_path, text)
+
+
+def test_round2_a_block_scalar_that_reads_like_the_key_is_still_refused(tmp_path):
+    """Not a key in the node tree, but a reader sees `common_ports: true`: the line scan still refuses it."""
+    refused(tmp_path, QUICK + STD + "  notes: >\n    common_ports: true\n")
