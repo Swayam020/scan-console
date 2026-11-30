@@ -414,6 +414,10 @@ def _net(args) -> dict:
     return {"cidr": cidr, "gateway": gateway, "mac": args.mac}
 
 
+def _term_as_ctrl_c(signum, frame):
+    raise KeyboardInterrupt
+
+
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
     for port in (args.port, args.lan_port):
@@ -433,6 +437,10 @@ def main(argv=None) -> int:
     os.environ["SCAN_RUNS_DIR"], os.environ["SCAN_SITES_DIR"] = str(runs), str(sites)
     kit = build(root, runs, sites, port=args.port, lan_port=args.lan_port,
                 fixture=None if args.fixture == "none" else args.fixture, knobs=_knobs(args), net=_net(args))
+    # NEXT 265: a plain `kill` (SIGTERM) stops the kit as Ctrl-C does, so the finally below closes its fakes (uvicorn catches
+    # TERM, then re-raises it into this handler; the default one would end the process before kit.close()). Set before the
+    # try, so a TERM while the kit plants its fakes closes them too (review 2b).
+    signal.signal(signal.SIGTERM, _term_as_ctrl_c)
     try:
         for app in kit.apps:
             check_fakes(app, kit.classic, kit.quickstart)
@@ -461,6 +469,10 @@ def main(argv=None) -> int:
         except KeyboardInterrupt:                         # Ctrl-C: uvicorn re-raises it once it has stopped
             pass
     finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN); signal.signal(signal.SIGINT, signal.SIG_IGN)   # a second stop never cuts close() short
+        print("render kit: closing", flush=True)
+        if os.environ.get("RENDER_KIT_CLOSE_PAUSE"):     # test hook only (tests/test_next265_kit_term.py): a window for a 2nd stop
+            time.sleep(float(os.environ["RENDER_KIT_CLOSE_PAUSE"]))
         kit.close()
         if args.keep_root:
             print(f"render kit: stopped; its folder stays (--keep-root): {root}")
