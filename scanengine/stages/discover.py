@@ -164,7 +164,7 @@ def derive(run_dir: Path, targets: list[str], neigh_text: str,
     wanted = set(targets)
     replies = {ip: mac for ip, mac in (arp_scan or {}).items() if ip in wanted}
     cached, dropped, cache_line = _cache_filter(parse_ip_neigh_states(neigh_text, wanted), up, replies, arp_status)
-    with (run_dir / "discover.log").open("a") as log:
+    with (run_dir / "discover.log").open("a", encoding="utf-8") as log:   # r2 NIT 2: the line can hold "…"
         log.write(cache_line + "\n")
     # a fresh arp-scan reply beats the kernel's cached entry for the same address
     arp = cached | replies
