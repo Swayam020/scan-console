@@ -118,6 +118,9 @@ export const deviceWhy = (v, state, runWhy) => (noVersionRead(v, state) ? noVers
 /** 3b: a page's model for one device: its uncheckedWhy gives the device's own reason first (deviceWhy). A page passes it to
  *  whyNot (pages/unconfirmed.js), so a Stop out or an unread slot still says the Stop's words first (SAFETY T07d, NEXT 162) */
 export const forDevice = (m, v) => ({ ...m, uncheckedWhy: (st) => deviceWhy(v, st, m.uncheckedWhy(st)) });
+// NEXT 251 (pen 30 Nov): the map legend's not-checked row, passed to whyNot (a Stop's words first): the lookup's own reason when it
+// ran, else nothing; never the run's reason (map.js keeps off it: NEXT 162 f)
+export const legendNoVersion = (m) => ({ ...m, uncheckedWhy: (st) => (m.matchingRan(st) ? m.noVersionWhy(st) : '') });
 /** 3b: a not-checked device's short words on every page: "Not checked", and why when the lookup ran ("…: no version was read") */
 export const notCheckedWord = (v, state) => (noVersionRead(v, state) ? `Not checked: ${noVersionWhy(state)}` : 'Not checked');
 

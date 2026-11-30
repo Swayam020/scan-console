@@ -41,7 +41,7 @@ def test_item9_nothing_found_carries_the_qualifier_on_the_map_and_the_light():
     assert f" : '<span class=\"mp-k none\">Nothing found</span> <span class=\"conf\">{QUAL}</span>') :" in page   # b9 S5: after the possible arm   # the device card's tag
     # the legend row: the same words, said for one device or for several
     assert ("<li><span class=\"mp-lab\"><span class=\"mp-k ${x.k}\">${esc(x.label)}</span>${x.k === 'none' ? "
-            "`<span class=\"mp-unsure mp-q\">(we cannot see inside ${by.none === 1 ? 'the device' : 'these devices'})</span>` : x.k === 'not-checked' && M.matchingRan(feed.state) ? `<span class=\"mp-unsure mp-q\">(${esc(M.noVersionWhy(feed.state))})</span>` : ''}</span>") in page
+            "`<span class=\"mp-unsure mp-q\">(we cannot see inside ${by.none === 1 ? 'the device' : 'these devices'})</span>` : x.k === 'not-checked' && ncWhy ? `<span class=\"mp-unsure mp-q\">(${esc(ncWhy)})</span>` : ''}</span>") in page   # NEXT 251: ncWhy
     assert f" : 'Nothing found {QUAL}') :" in scene   # b9 S5: after the possible arm        # the light's tooltip and spoken line (ui-1's OK, 29 Nov)
     assert "'Nothing found'" not in scene and ">Nothing found</span>'" not in page   # no bare final word left
     css = (MAP.parent / "map.css").read_text()
