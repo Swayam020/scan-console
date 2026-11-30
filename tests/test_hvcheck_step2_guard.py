@@ -31,7 +31,7 @@ ESXI, PVE, CAMHV, VC_UNCONF, GENERAL = "192.0.2.10", "192.0.2.11", "192.0.2.12",
 SIB_A, SIB_B, LISTED = "192.0.2.20", "192.0.2.50", "192.0.2.51"          # SIB_B and LISTED are on the site's fragile list
 TWO_A, TWO_B = "192.0.2.40", "192.0.2.41"                                   # one ESXi device, two addresses, both 443
 # hv5e rebase (FIX 1): the MAC pairs are a maker no rule names (acme-switch). A Dell pair on [902, 443] is now also
-# bmc-maker in FIX 1's stripped view (902 is an extra-call port), so never a read candidate: test_hv5e_rebase pins that
+# bmc-maker in FIX 1's stripped view (902 and 443 are both signature ports, so both are stripped), so never a read candidate: test_hv5e_rebase pins that
 HOSTS = [{"ip": ESXI, "family": "unix-like"}, {"ip": PVE, "family": "unix-like"}, {"ip": CAMHV, "family": "unix-like"},
          {"ip": VC_UNCONF, "family": "unix-like"}, {"ip": GENERAL, "family": "unix-like"},
          {"ip": SIB_A, "mac": mac("acme-switch", 1), "family": "unix-like"}, {"ip": SIB_B, "mac": mac("acme-switch", 1), "family": "unix-like"},

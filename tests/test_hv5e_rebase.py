@@ -101,6 +101,29 @@ def test_a_bmc_that_the_stripped_view_marks_is_never_a_read_candidate(tmp_path, 
     assert entry["signature"] == "hypervisor-esxi-auth"          # FIX 1: the order still names the first hit
 
 
+PAIR_A, PAIR_B = "192.0.2.40", "192.0.2.41"
+
+
+@pytest.mark.parametrize("naabu", [True, False], ids=["naabu", "nmap"])
+def test_a_shared_mac_dell_pair_on_esxi_ports_is_fragile_and_never_planned_under_standard(tmp_path, naabu):
+    """Review b31f366f SHOULD: the case the hvcheck fixtures moved off (a8025768). Two addresses with one Dell MAC, each on
+    [902, 443]: the stripped view drops both signature ports, so bmc-maker's ports_only holds; the device is fragile on
+    hypervisor-esxi-auth + bmc-maker and the guard never plans it, while a plain ESXi on the same run is planned."""
+    run = tmp_path / "run"
+    run.mkdir()
+    ta.write_run(run, [{"ip": ESXI, "family": "unix-like"},
+                       {"ip": PAIR_A, "mac": ta.mac("dell", 2), "family": "unix-like"},
+                       {"ip": PAIR_B, "mac": ta.mac("dell", 2), "family": "unix-like"}],
+                 {ESXI: [902, 443], PAIR_A: [902, 443], PAIR_B: [902, 443]})
+    got = plan_ips(guard_for(tmp_path, run, PROFILES["standard"], naabu))
+    assert ESXI in got and not got & {PAIR_A, PAIR_B}, got
+    ruleset = rules.load_layers(CONFIG_RULES, None)
+    only = autofragile.extra_ports(PROFILES["standard"], (), ruleset, naabu)
+    judged = dict(autofragile.judged_devices(run, ta.OUI, SCOPE, ruleset, extra_only=only))
+    entry = judged[(PAIR_A, PAIR_B)]
+    assert entry["signatures"] == ["hypervisor-esxi-auth", "bmc-maker"], entry
+
+
 @pytest.mark.parametrize("profile", sorted(PROFILES))
 @pytest.mark.parametrize("naabu", [True, False], ids=["naabu", "nmap"])
 @pytest.mark.parametrize("extras", [(), (8443, 902)], ids=["no-extra", "site-extra"])
