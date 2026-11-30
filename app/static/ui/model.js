@@ -134,8 +134,12 @@ const notExactRecorded = (state) => {
   const counts = (Array.isArray(state?.stages) ? state.stages : []).find((s) => s && s.name === 'vulns')?.counts;
   return Boolean(counts) && typeof counts === 'object' && Number.isInteger(counts.versions_not_exact);
 };
+/** S1 (the pen's ruling, 30 Nov): a vmsa row (HYPERVISOR-CHECK-30N) is matched from the build the hypervisor read gave,
+ *  never from the port's version field, so "not matched" beside it would be false. Rows carry `source`; the analyst view
+ *  says the note only when no row on that port is a vmsa one (the engine's record leaves such a port out too). */
+const vmsaOnPort = (v, port) => [...(v?.vulns || []), ...(v?.possible || [])].some((r) => r && r.port === port && r.source === 'vmsa');
 export const portVersionNote = (p, state, v) => (matchingRan(state) && matchable(p) && versionNotExact(p?.version)
-  && (state?.shape === 'lan' ? !rowOnPort(v, p?.port) : notExactRecorded(state))
+  && (state?.shape === 'lan' ? !rowOnPort(v, p?.port) : notExactRecorded(state) && !vmsaOnPort(v, p?.port))
   ? `version not exact (${String(p.version).trim()}): not matched` : '');
 /** 3b: the one reason a device is not checked although the lookup ran: none of its ports had a product or a CPE, so there was
  *  nothing to match it against. Lower case, no full stop, as uncheckedWhy. */
