@@ -85,6 +85,14 @@ TLS_S_PER_ROUND = 60                    # the spec's planning figure: the share 
 # children finish, so ceil(n / parallel) x 75 s is likely high there. Re-measure on a multi-wave run.
 TLS_S_PER_MASS_WAVE = 75
 TLS_S_PER_LONE = 35
+# NEXT 341 (1 Dec, laptop scan QA; pen ruling): testssl over RDP's TLS (ms-wbt-server, 3389) cannot tell the service, so
+# it runs every protocol and cipher check: scanTime 82-115 s per RDP target, and every recorded round under `scale` that
+# held one lasted 91-128 s (14 rounds, 26 Nov-1 Dec, median about 105; rounds without one 61-77 s), as a round ends when
+# its slowest target does. A wave (or a lone call) holding an RDP target is billed this instead of 75 s (or 35 s). Which
+# wave of a multi-wave call an RDP target lands in is not known ahead: up to min(waves, RDP targets) waves, the worst
+# case. Effect: the estimate only (an office run with two RDP rounds 150 -> 230 s, actual 207-263 s); the scan itself
+# runs as before, and the time budget (pipeline._over_budget) may now skip the stage a little sooner.
+TLS_S_PER_RDP_WAVE = 115
 
 
 def _int(counts: dict, key: str) -> int | None:
@@ -194,6 +202,16 @@ def _device_urls(c: dict) -> list[int] | None:
     return value
 
 
+def _rdp_counts(c: dict, rounds: list, named: int) -> tuple[list, int]:
+    """NEXT 341: the RDP targets of each round and of the name targets (pipeline._exact_inputs, ints only). Counts that do
+    not fit the rounds (wrong length, more than the round holds, not whole numbers) are not used: billed as before."""
+    rdp, rdp_named = c.get("rdp_rounds"), _int(c, "rdp_named")
+    if (isinstance(rdp, list) and len(rdp) == len(rounds) and rdp_named is not None and rdp_named <= named
+            and all(isinstance(r, int) and not isinstance(r, bool) and 0 <= r <= n for r, n in zip(rdp, rounds))):
+        return rdp, rdp_named
+    return [0] * len(rounds), 0
+
+
 def _tls(c: dict, i: Intensity) -> int | None:
     if (targets := _share(c, "targets", TLS_TARGETS_PER_OPEN_HOST)) is None:
         return None
@@ -201,6 +219,7 @@ def _tls(c: dict, i: Intensity) -> int | None:
     rounds, named = c.get("round_sizes"), _int(c, "named")
     if named is not None and isinstance(rounds, list) and all(
             isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in rounds):
+        rdp, rdp_named = _rdp_counts(c, rounds, named)
         # NEXT 58 b (Task 16: 120 s estimated, 303 s taken): tls.run never puts a host twice in one
         # mass call, so under `scale` a host with 6 TLS ports is 6 calls, one after another; a call
         # of one target is a lone testssl, and each name target is its own testssl after them.
@@ -208,10 +227,14 @@ def _tls(c: dict, i: Intensity) -> int | None:
         # (every target a lone call) with parallel 1 or fewer than 2 plain targets. The sequential
         # retry of a target the batch timed out on is not modelled: a timeout is not known ahead.
         if parallel <= 1 or sum(rounds) < 2:
-            return (sum(rounds) + named) * TLS_S_PER_LONE
+            lone_rdp = sum(rdp) + rdp_named
+            return (sum(rounds) + named - lone_rdp) * TLS_S_PER_LONE + lone_rdp * TLS_S_PER_RDP_WAVE
         waves = sum(math.ceil(n / parallel) for n in rounds if n >= 2)
+        rdp_waves = sum(min(math.ceil(n / parallel), r) for n, r in zip(rounds, rdp) if n >= 2)    # NEXT 341
         lone = sum(n for n in rounds if n < 2) + named
-        return waves * TLS_S_PER_MASS_WAVE + lone * TLS_S_PER_LONE
+        lone_rdp = sum(r for n, r in zip(rounds, rdp) if n < 2) + rdp_named
+        return ((waves - rdp_waves) * TLS_S_PER_MASS_WAVE + rdp_waves * TLS_S_PER_RDP_WAVE
+                + (lone - lone_rdp) * TLS_S_PER_LONE + lone_rdp * TLS_S_PER_RDP_WAVE)
     return math.ceil(targets / parallel) * TLS_S_PER_ROUND
 
 
