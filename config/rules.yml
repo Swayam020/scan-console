@@ -167,8 +167,53 @@ rules:
   - id: database-on-lan
     severity: info
     title: "Database port open on the LAN"
-    when: { ports_any: [1433, 3306, 5432] }
+    when: { ports_any: [1433, 3306, 5432, 1521, 27017, 6379] }      # NEXT 357: Oracle, MongoDB, Redis too; 1521 is outside the default profile's ports (seen only when a profile scans it)
     action: "Bind to localhost if only used locally; otherwise restrict by firewall."
+  # NEXT 357 (pen 1 Dec): three services the scan saw but never turned into a finding. Role + port (and card maker) conditions
+  # only; no site names or ranges (UNKNOWN-ENV-30N); no probe or port-list change (finding rules add no scanned port). Wording
+  # says what was seen, never "exploitable" (NEXT 360). Our data cannot tell "reachable from the user network": the scan reads a
+  # port from the scanner's own network position, so "open to the scanner" is all these claim.
+  # (a) A VNC web viewer (5800, the old Java viewer) is already vnc-exposed above (ports_any [5800, 5900], medium): nothing added.
+  # (c) A database port on a device that is no server. Role alone cannot say so: role windows is a PC and a server alike, an
+  # unknown role may be a server we could not name, and the camera and printer roles are each set by ONE port (554; 515 or 9100),
+  # so a Windows SQL Server with an RTSP service or a Linux box with LPD reads as a camera or printer (review f7ea2677). So the
+  # role list is network-device only (a vendor-card or SSH-on-maker role), and printers and cameras are read by their card maker,
+  # the same maker lists as the camera-maker and printer-maker fragile rows (vendor_regex works in finding rules; it reads the
+  # device's card maker). Medium, by analogy with vnc-exposed, rdp-exposed and camera-on-lan (an open service port alone is
+  # medium there too), not a measured risk: a data store on such a device is an unplanned install or a forgotten service; the
+  # info rule database-on-lan (any role, below) says nothing of that. 1433 SQL Server, 3306 MySQL, 5432 PostgreSQL, 1521 Oracle,
+  # 27017 MongoDB, 6379 Redis. 1521 is outside the default profile's ports (not in nmap's top 100 nor common_ports), so it is
+  # seen only when a profile scans it; 6379 and 27017 likewise (see the NEXT 315 note above).
+  - id: database-on-endpoint
+    severity: medium
+    title: "Database port open to the scanner on a network device"
+    when: { role_in: [network-device], ports_any: [1433, 3306, 5432, 1521, 27017, 6379] }
+    action: "A database service port (SQL Server 1433, MySQL 3306, PostgreSQL 5432, Oracle 1521, MongoDB 27017 or Redis 6379) is open to the scanner on a network device, which does not normally host a database. Open to the scanner means the scan reached it from its own place on the network; other devices on the same network may reach it too. Confirm what is listening; if it is not needed, stop it, otherwise restrict it by firewall to the hosts that use it."
+  # role_in [camera|printer, unknown]: the card alone is not enough. HP Inc. and old Hewlett Packard cards are on ordinary PCs and
+  # servers, and a camera maker's card can sit in a recorder PC; a host the role rules took for windows or linux is not called a
+  # printer or camera (review r1 8165b159). A printer by card but no printer port has role unknown, which is kept.
+  - id: database-on-camera-maker
+    severity: medium
+    title: "Database port open to the scanner on a device the scan identified as a camera by its network card maker"
+    when: { role_in: [camera, unknown], vendor_regex: "(?i)hikvision|dahua|axis communications|hanwha|uniview|aditya infotech|cp plus|bosch security|samsung techwin|vivotek|mobotix|avigilon|milesight|tiandy|ezviz|honeywell video|raysharp", ports_any: [1433, 3306, 5432, 1521, 27017, 6379] }
+    action: "A database service port (SQL Server 1433, MySQL 3306, PostgreSQL 5432, Oracle 1521, MongoDB 27017 or Redis 6379) is open to the scanner on a device whose network card maker is a camera maker, so the scan identified it as a camera or recorder. Open to the scanner means the scan reached it from its own place on the network; other devices on the same network may reach it too. Confirm what is listening; if it is not needed, stop it, otherwise restrict it by firewall to the hosts that use it."
+  - id: database-on-printer-maker
+    severity: medium
+    title: "Database port open to the scanner on a device the scan identified as a printer by its network card maker"
+    when: { role_in: [printer, unknown], vendor_regex: '(?i)hp inc|hewlett packard(?! enterprise)|kyocera|ricoh|canon|epson|brother|lexmark|xerox|konica|\bsharp\b|toshiba tec|oki electric|fujifilm business|pantum|zebra technologies', ports_any: [1433, 3306, 5432, 1521, 27017, 6379] }
+    action: "A database service port (SQL Server 1433, MySQL 3306, PostgreSQL 5432, Oracle 1521, MongoDB 27017 or Redis 6379) is open to the scanner on a device whose network card maker is a printer maker, so the scan identified it as a printer. Open to the scanner means the scan reached it from its own place on the network; other devices on the same network may reach it too. Confirm what is listening; if it is not needed, stop it, otherwise restrict it by firewall to the hosts that use it."
+  # VMware's authentication service (902), used by VMware Workstation or Player sharing virtual machines, or by a server running
+  # VMware. An ESXi host is the esxi-host role (first match), so a Windows-role device on 902 is not one. Low, by analogy with
+  # anydesk (a remote-access or virtualisation tool to confirm, nothing wrong claimed): it shows a hypervisor on a Windows host,
+  # which the SIEM and patching inventory often miss. Windows servers with VMware are caught too (the role cannot tell).
+  - id: vmware-auth-on-windows
+    severity: low
+    title: "VMware authentication service (port 902) open to the scanner on a Windows host"
+    when: { role_in: [windows], ports_any: [902] }
+    action: "Port 902 (VMware's authentication service) is open to the scanner on this Windows host. VMware Workstation or Player uses it to share virtual machines, and a server running VMware may too. Confirm it is expected and kept patched; if VM sharing is not used, turn it off."
+  # (b) A web server on a workstation is NOT added: role windows is a PC and a server alike (IIS on a server is normal), and the
+  # one role that is always an endpoint, apple-computer, is read by no finding rule on purpose (NEXT 344; a test pins it).
+  # Design question for the pen: an OS condition (the smb stage's OS string, as likely_roles.class_word reads it) would split them.
   # The vulns step's CVE rows (scanengine/vulns.py). A banner alone never makes a critical or a high
   # (VULN-ACCURACY-29N): the engine ignores banner-confidence rows for every critical and high rule
   # and refuses one that names them.
