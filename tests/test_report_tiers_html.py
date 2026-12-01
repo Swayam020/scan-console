@@ -77,8 +77,8 @@ DEVICES = [WEB01, FILE02]
 POSSIBLE_SENTENCE = ("Possible: listed apart and never counted, each with its reason (version banner "
                      "only, distro-patched unverified, SSH client-side, disputed in NVD); a credentialed "
                      "check confirms.")
-RULED_SENTENCE = ("Ruled out: other scanners report these; the distribution's own security data shows "
-                  "this build is fixed.")
+RULED_SENTENCE = ("Ruled out: other scanners report these; the operating system vendor's own security data shows "
+                  "this exact build is fixed.")
 POSSIBLE_LINE = (f"3 CVEs match {APACHE} upstream — possible (version banner only, vendor backports not checked: possible, needs a check; "
                  f"the distribution has most likely patched it; not confirmed), see list")
 RULED_LINE = f"1 ruled out: fixed in {RELEASE} {FIXED}"

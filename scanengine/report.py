@@ -1321,7 +1321,7 @@ ANNEX_SECTIONS = (("A", "Inventory"), ("B", "Service versions"), ("C", "Web resu
                   ("E", "TLS and SSH weaknesses"), ("F", "SIEM agents not reporting"),
                   ("CVE", "Known vulnerabilities (CVEs)"), ("G", "Ubuntu CVEs with no fix released"),
                   ("H", "Possible CVE matches, listed apart and not counted (with the reason)"),
-                  ("I", "CVEs the distro's own security data rules out"),
+                  ("I", "CVEs the operating system vendor's own security data rules out"),
                   ("J", "Stage record, in each step's own words"))
 
 

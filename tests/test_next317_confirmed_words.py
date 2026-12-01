@@ -15,7 +15,7 @@ from scanengine import report_main                                       # noqa:
 
 ROOT = Path(__file__).resolve().parents[1]
 UI = ROOT / "app" / "static" / "ui"
-WORDS = "the operating system vendor's own security data lists the exact package build this service reports as affected"
+WORDS = "the operating system vendor's own security data lists the exact package build the service reports as affected"
 SHORT = "the vendor's security data lists this exact build as affected"
 
 
@@ -43,8 +43,8 @@ def test_a_confirmed_row_says_it_in_those_words_with_its_no_fix_suffix():
     out = _js(f"""const m = await import({json.dumps((UI / 'model.js').as_uri())});
 console.log(JSON.stringify([m.honesty({{ cve: 'CVE-2024-6387', confidence: 'distro', status: 'vulnerable' }}),
   m.honesty({{ cve: 'CVE-2024-6387', confidence: 'distro', status: 'vulnerable, no fix released' }})]));""")
-    assert out[0] == {"text": f"Confirmed: {WORDS}", "confirmed": True, "tier": "confirmed"}
-    assert out[1]["text"] == f"Confirmed: {WORDS} · no fix released yet"
+    assert out[0] == {"text": f"Confirmed: {SHORT}", "confirmed": True, "tier": "confirmed"}
+    assert out[1]["text"] == f"Confirmed: {SHORT} · no fix released yet"
 
 
 def test_every_console_place_that_defines_confirmed_reads_the_constant():
@@ -52,7 +52,7 @@ def test_every_console_place_that_defines_confirmed_reads_the_constant():
     hint = re.search(r"\{ id: 'confirmed', label: 'Confirmed', hint: (.*) \},", vulns).group(1)
     assert "CONFIRMED_SHORT" in hint
     assert "${CONFIRMED_WORDS}" in re.search(r"const VULN_LEDE = `[^`]*`", (UI / "frame.js").read_text()).group(0)
-    assert "confirmed: `Confirmed: ${CONFIRMED_WORDS}`" in (UI / "model.js").read_text()
+    assert "confirmed: `Confirmed: ${CONFIRMED_SHORT}`" in (UI / "model.js").read_text()
     assert "confirmed from the operating system vendor's security data" in (UI / "pages" / "reports.js").read_text()
 
 
@@ -82,7 +82,7 @@ def test_the_main_report_says_confirmed_in_those_words(tmp_path):
 def test_the_annex_says_what_confirmed_means_and_carries_the_distro_label(tmp_path):
     _, annex = _pages(tmp_path)
     assert annex.count(f'"Confirmed" means {WORDS}.') == 1
-    assert f"distro means Confirmed: {WORDS}" in annex
+    assert "distro means Confirmed (see below) (Ubuntu)" in annex
     assert "the operating system vendor's own security data shows the exact package build each service reports already " \
            "carries the fix" in annex
     bad = [s for s in _sentences(annex) if re.search(r"\binstalled\b", s) and re.search(r"onfirm|uled out|fixed|carries", s)]

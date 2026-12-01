@@ -58,7 +58,7 @@ KEV_MEANS = "Attackers are already using this flaw (it is on CISA's list of know
 # py == js). Every confirmed row today is `distro`: the package build the service's banner reports, which the vendor's security
 # data lists as affected; nothing reads what is installed, so no Confirmed sentence says "installed" (only an inside-read source
 # could; tests/test_next317_confirmed_words.py fails the day one is written). CONFIRMED_SHORT: the same claim for a tight slot.
-CONFIRMED_WORDS = "the operating system vendor's own security data lists the exact package build this service reports as affected"
+CONFIRMED_WORDS = "the operating system vendor's own security data lists the exact package build the service reports as affected"
 CONFIRMED_SHORT = "the vendor's security data lists this exact build as affected"
 SURE_MEANS = f"Confirmed: {CONFIRMED_WORDS}."
 # NEXT 168 R1 (a) (pen 30 Nov, VULN-ACCURACY-29N): "likely" is a product's own build read from the device (report_vulns.tier:

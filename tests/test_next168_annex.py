@@ -38,7 +38,15 @@ def test_every_sentence_of_the_appendices_is_moved_verbatim(cls):
     # (a file of its own), "(named on page 2 of report.pdf)"; (pen 30 Nov, R3 review 311409ed NIT-B (a)) Annex B lists
     # CPE-only ports too (R3 r3b SHOULD-1), so "(those with a product are listed)" reads "(… a product or a CPE …)"
     ruled = {"(named in the summary)": "(named on page 2 of report.pdf)",
-             "(those with a product are listed)": "(those with a product or a CPE are listed)"}
+             "(those with a product are listed)": "(those with a product or a CPE are listed)",
+             # NEXT 317 (DECIDE-NIGHT-30N item 22): one Confirmed wording; the vendor, not "distro", and the exact build
+             "the distribution's own security data shows this build is fixed":
+                 "the operating system vendor's own security data shows this exact build is fixed",
+             "this distro's security data shows the installed package already carries the fix":
+                 "the operating system vendor's own security data shows the exact package build each service reports already carries the fix",
+             "<b>distro</b> is a match on the exact Ubuntu package version":
+                 "<b>distro</b> means Confirmed (see below) (Ubuntu)",
+             "its distro has not shipped a fix yet": "its vendor has not shipped a fix yet"}
 
     def as_ruled(t):
         for old, new in ruled.items():
@@ -53,6 +61,9 @@ def test_every_title_is_today_s_appendix_heading():
     for letter, title in report.ANNEX_SECTIONS:
         if letter == "J":       # r7c: new with v2, each step's own reason (main says page 2's plain sentence): no v1 heading
             assert title == "Stage record, in each step's own words"
+        elif letter == "I":     # NEXT 317 (DECIDE-NIGHT-30N 22): "the distro's own" becomes "the operating system vendor's own"
+            assert "Appendix I — CVEs the distro's own security data rules out</h2>" in MAIN
+            assert title == "CVEs the operating system vendor's own security data rules out"
         elif letter == "CVE":
             assert "2b Known vulnerabilities (CVEs)</h2>" in MAIN and title == "Known vulnerabilities (CVEs)"
         else:
