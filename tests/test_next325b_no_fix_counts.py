@@ -38,7 +38,7 @@ def test_a_no_fix_group_is_flagged_and_not_a_kev_fix():
     assert by["v:OpenSSH 8.9p1"].nofix is True and by["v:OpenSSH 8.9p1"].kev is True
     assert by["v:nginx 1.18.0"].nofix is False and by["v:Apache httpd 2.4.52"].nofix is False     # mixed: a fix exists
     assert len(plan.items) == 3                                                    # still in the plan: an open problem
-    assert report_plan.kev_fixes(plan.items) == 2
+    assert report_plan.kev_fixes(plan.items) == 2 and report_plan.kev_held(plan.items) == 1
 
 
 def test_the_console_counts_the_same():
@@ -47,18 +47,20 @@ def test_the_console_counts_the_same():
            f"const devs = {json.dumps({d['id']: {**d, 'names': {}} for d in DEVS})};\n"
            f"const feed = {{ state: {{ findings: [], headline: {json.dumps(ROWS)} }}, device: (id) => devs[id] }};\n"
            "const items = buildPlan(feed, m);\n"
-           "console.log(JSON.stringify({ nofix: Object.fromEntries(items.map((it) => [it.key, !!it.nofix])), kev: m.kevFixes(items) }));")
+           "console.log(JSON.stringify({ nofix: Object.fromEntries(items.map((it) => [it.key, !!it.nofix])), kev: items.kevFixes, held: items.kevHeld }));")
     out = _node("globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };\n(async () => {\n" + src + "\n})();")
-    assert out == {"nofix": {"v:OpenSSH 8.9p1": True, "v:nginx 1.18.0": False, "v:Apache httpd 2.4.52": False}, "kev": 2}
+    assert out == {"nofix": {"v:OpenSSH 8.9p1": True, "v:nginx 1.18.0": False, "v:Apache httpd 2.4.52": False}, "kev": 2, "held": 1}
 
 
 def test_every_kev_fix_count_reads_the_one_count():
-    assert "const kevN = model.kevFixes(items);" in (UI / "pages" / "fix.js").read_text()
-    # home.js inlines it (its page tests pass a partial model): the same expression as model.js kevFixes
-    home, md = (UI / "pages" / "home.js").read_text(), (UI / "model.js").read_text()
-    assert "k = ran && !H() ? items.filter((x) => x.kev && !x.nofix).length : 0;" in home
-    assert "export const kevFixes = (items) => items.filter((x) => x.kev && !x.nofix).length;" in md
-    assert "k = report_plan.kev_fixes(plan.items) if ran else 0" in (ROOT / "scanengine" / "report_main.py").read_text()
+    assert "const kevN = items.kevFixes, kevHeld = items.kevHeld;" in (UI / "pages" / "fix.js").read_text()
+    assert "k = ran && !H() ? items.kevFixes : 0, h = ran && !H() ? items.kevHeld : 0;" in (UI / "pages" / "home.js").read_text()
+    main = (ROOT / "scanengine" / "report_main.py").read_text()
+    assert "k = report_plan.kev_fixes(plan.items) if ran else 0" in main and "h = report_plan.kev_held(plan.items) if ran else 0" in main
+    # r1 SHOULD-1: the p1 figure keeps every known-exploited problem; only p2's "Start at the top" counts the fixes
+    assert '"kev": k + h if ran else None, "kev_fixes": k if ran else None,' in main
+    tpl = (ROOT / "scanengine" / "templates" / "report-main.html").read_text()
+    assert "Start at the top{% if plan.kev_fixes %}" in tpl and "glance_by.kev" in tpl
 
 
 PATCHING = r"""
@@ -92,6 +94,9 @@ def test_patching_leaves_a_no_fix_group_out():
     assert "Not listed: 1 product with no fix released yet; Fix first says what to do until one is out." in html
     only = patching_html(ROWS[:2])                                                   # nothing to patch at all
     assert "Fixes from this scan (0)" in only and "Not listed: 1 product with no fix released yet" in only
+    # r1 SHOULD-3: matches were found, so the empty table never says they will appear once matched
+    assert "Nothing to patch: no fix is released yet for any match found." in only and "Nothing to patch yet" not in only
+    assert "Nothing to patch yet: fixes appear when known vulnerabilities are matched." in patching_html([])
     assert "Not listed" not in patching_html(ROWS[2:3])
 
 
@@ -104,3 +109,70 @@ def test_kev_confirmed_action_names_the_vulnerability_details():
     rules = yaml.safe_load((ROOT / "config" / "rules.yml").read_text())
     action = next(r for r in rules["rules"] if r["id"] == "vuln-kev-confirmed")["action"]
     assert "the vulnerability details say no fix is released yet" in action and "CVE section" not in action
+
+
+# r1 (review f4548d7e): MUST-1 the vuln-kev-confirmed finding the engine raises, NIT-1 a mixed group, SHOULD-2 the sentence
+KEV_FINDING = {"rule": "vuln-kev-confirmed", "severity": "critical", "title": "Known-exploited CVE", "action": "Patch.",
+               "devices": [{"id": "192.0.2.20", "name": "a"}]}
+
+
+def _both(rows, findings):
+    py = report_plan.build_plan(DEVS, findings, rows)
+    src = (f"const m = await import({json.dumps((UI / 'model.js').as_uri())});\n"
+           f"const {{ buildPlan }} = await import({json.dumps((UI / 'pages' / 'plan.js').as_uri())});\n"
+           f"const devs = {json.dumps({d['id']: {**d, 'names': {}} for d in DEVS})};\n"
+           f"const feed = {{ state: {{ findings: {json.dumps(findings)}, headline: {json.dumps(rows)} }}, device: (id) => devs[id] }};\n"
+           "const items = buildPlan(feed, m);\n"
+           "console.log(JSON.stringify({ items: items.map((it) => [it.key, !!it.nofix, !!it.kevfix]), k: items.kevFixes, h: items.kevHeld }));")
+    js = _node("globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };\n(async () => {\n" + src + "\n})();")
+    assert js["items"] == [[it.key, it.nofix, it.kevfix] for it in py.items]
+    assert (js["k"], js["h"]) == (report_plan.kev_fixes(py.items), report_plan.kev_held(py.items))
+    return {it.key: (it.nofix, it.kevfix) for it in py.items}, js["k"], js["h"]
+
+
+def test_the_kev_confirmed_finding_with_no_fix_is_no_kev_fix():
+    by, k, h = _both([_row("CVE-2026-0001", NOFIX)], [KEV_FINDING])
+    assert by == {"f:vuln-kev-confirmed": (True, False), "v:OpenSSH 8.9p1": (True, False)} and (k, h) == (0, 2)
+    # one of its kev rows has a fix: the finding is a kev fix again
+    by, k, h = _both([_row("CVE-2026-0001", NOFIX), _row("CVE-2026-0002")], [KEV_FINDING])
+    assert by["f:vuln-kev-confirmed"] == (False, True) and (k, h) == (2, 0)
+    # a likely (product-build) kev row is not what the rule reads: the confirmed rows alone decide
+    by, _k, _h = _both([_row("CVE-2026-0001", NOFIX), {**_row("CVE-2026-0002"), "confidence": "product-build"}], [KEV_FINDING])
+    assert by["f:vuln-kev-confirmed"] == (True, False)
+
+
+def test_a_mixed_group_counts_only_when_a_kev_row_has_a_fix():
+    rows = [_row("CVE-2026-0001", NOFIX), _row("CVE-2026-0002", kev=False)]          # kev on the no-fix row only
+    by, k, h = _both(rows, [])
+    assert by["v:OpenSSH 8.9p1"] == (False, False) and (k, h) == (0, 1)
+    by, k, h = _both([_row("CVE-2026-0001", NOFIX), _row("CVE-2026-0002")], [])      # a kev row with a fix
+    assert by["v:OpenSSH 8.9p1"] == (False, True) and (k, h) == (1, 0)
+
+
+# (n, k, h) -> the sentence after the kev sentence, both sides
+HELD = [((3, 0, 0), ""),
+        ((3, 2, 1), " One more, already used by attackers, has no fix released yet."),
+        ((5, 1, 2), " Two more, already used by attackers, have no fix released yet."),
+        ((1, 0, 1), " It is for a flaw attackers already use; no fix is released yet."),
+        ((2, 0, 2), " Both are for flaws attackers already use; no fix is released yet."),
+        ((3, 0, 3), " All are for flaws attackers already use; no fix is released yet."),
+        ((3, 0, 1), " One is for a flaw attackers already use; no fix is released yet."),
+        ((4, 0, 2), " Two are for flaws attackers already use; no fix is released yet.")]
+
+
+def test_the_held_sentence_is_one_twin():
+    from scanengine.report_main import held_words
+    assert [held_words(*c) for c, _w in HELD] == [w for _c, w in HELD]
+    src = (f"const {{ heldWords }} = await import({json.dumps((UI / 'pages' / 'plan.js').as_uri())});\n"
+           "const W = ['No', 'One', 'Two', 'Three', 'Four', 'Five'], nw = (n) => W[n] || String(n);\n"
+           f"console.log(JSON.stringify({json.dumps([c for c, _w in HELD])}.map(([n, k, h]) => heldWords(n, k, h, nw))));")
+    assert _node("globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };\n(async () => {\n" + src + "\n})();") == [w for _c, w in HELD]
+
+
+def test_every_headline_says_the_held_sentence():
+    home, fix = (UI / "pages" / "home.js").read_text(), (UI / "pages" / "fix.js").read_text()
+    assert "${esc(second + planMod.heldWords(n, k, h, numWord))}" in home
+    assert "const held = d.ranRan ? heldWords(n, d.kevN, d.kevHeld, numWord) : '';" in fix and "${esc(kev)}${esc(held)}" in fix
+    from scanengine.report_main import _headline
+    hd = _headline("done", True, [], 2, 0, 2)
+    assert hd["hl"] == "Two fixes from this scan." and hd["rest"] == " Both are for flaws attackers already use; no fix is released yet."

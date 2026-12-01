@@ -40,7 +40,7 @@ console.log(JSON.stringify({
   items: items.map((it) => ({ key: it.key, kind: it.kind, level: it.level ?? null, kev: !!it.kev, sure: !!it.sure, title: it.title,
     text: it.text, devs: [...it.devs.keys()], names: [...it.devs.values()], cves: [...it.cves], nofix: !!it.nofix })),
   info: items.info.map((it) => it.key),
-  steps: d.steps.map((s) => ({ key: s.it.key, add: s.add, cum: s.cum })), all: d.all.size, kevN: d.kevN,
+  steps: d.steps.map((s) => ({ key: s.it.key, add: s.add, cum: s.cum })), all: d.all.size, kevN: d.kevN, kevHeld: d.kevHeld,
 }));
 """
 
@@ -214,8 +214,9 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind):
              "devs": i["device_ids"], "names": i["devices"], "cves": i["cves"]} for i in plan["items"]]
     assert main == [{k: v for k, v in {**i, "cves": len(i["cves"])}.items() if k not in ("text", "nofix")} for i in js["items"]]
     if plan["kev"] is not None:                                     # NEXT 325b: one count of the fixes for known-exploited flaws
-        assert plan["kev"] == js["kevN"] == report_plan.kev_fixes(py.items)
+        assert plan["kev_fixes"] == js["kevN"] == report_plan.kev_fixes(py.items)
+        assert plan["kev"] == sum(i["kev"] for i in js["items"]) == js["kevN"] + js["kevHeld"]   # r1 SHOULD-1: p1 figure
     if kind == "kev_nofix":
         held = [i for i in js["items"] if i["nofix"]]
-        assert held and all(i["kev"] for i in held) and js["kevN"] == sum(i["kev"] and not i["nofix"] for i in js["items"]), js
+        assert held and all(i["kev"] for i in held) and js["kevHeld"] >= len(held), js
     assert plan["count"] == len(js["items"]) and plan["reach"]["steps"] == js["steps"] and plan["reach"]["all"] == js["all"]

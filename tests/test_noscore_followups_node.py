@@ -111,7 +111,8 @@ def _home(tmp_path):
     (root / "pages/stopslot.js").write_text("export const stopSlot = () => globalThis.__slot();\n")
     # the real plan with the real model (Home's ctx.model is the harness's stub)
     (root / "pages/plan.js").write_text(f"import * as M from {json.dumps(MODEL.as_uri())};\nimport {{ buildPlan as real }} from {json.dumps(PLAN.as_uri())};\n"
-                                        "export const buildPlan = (feed) => real(feed, M);\n")
+                                        "export const buildPlan = (feed) => real(feed, M);\n"
+                                        f"export {{ heldWords }} from {json.dumps(PLAN.as_uri())};\n")   # NEXT 325b r1
     (root / "net.js").write_text("export const getJSON = (url) => globalThis.__get(url);\n")
     (root / "feed.js").write_text("export const createFeed = ({ snapshot }) => ({ state: snapshot.state, meta: { stop_unconfirmed: snapshot.mark } });\n")
     (root / "package.json").write_text('{"type":"module"}')

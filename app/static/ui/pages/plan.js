@@ -5,6 +5,14 @@
 // Ties: level, then confirmed before not confirmed, then devices reached.
 // Item: { key, kind: 'finding'|'vuln', level, kev, sure, title, action, text (what to do), devs: Map(id -> short name), cves: Set, ...(prods, rows) }
 // buildPlan(feed, model) returns the ranked array; the array's `.info` holds the info-level findings (not problems on their own).
+export const KEV_CONFIRMED_RULE = 'vuln-kev-confirmed';   // report_plan.KEV_CONFIRMED_RULE
+// NEXT 325b r1 (report_main.held_words): the known-exploited plan problems with no fix released yet, after the kev sentence
+export function heldWords(n, k, h, numWord) {
+  if (!h) return '';
+  if (k) return ` ${numWord(h)} more, already used by attackers, ${h === 1 ? 'has' : 'have'} no fix released yet.`;
+  const lead = h === n ? (n === 1 ? 'It is for a flaw' : `${n === 2 ? 'Both' : 'All'} are for flaws`) : `${numWord(h)} ${h === 1 ? 'is for a flaw' : 'are for flaws'}`;
+  return ` ${lead} attackers already use; no fix is released yet.`;
+}
 export function buildPlan(feed, model) {
   const { levelOf, honesty, LEVEL_RANK, fixFor, fixTarget, clientText, nameOf, FIX_LINE, fixLine } = model;
   const rankOf = (l) => LEVEL_RANK[l] ?? 0;
@@ -37,12 +45,19 @@ export function buildPlan(feed, model) {
       const pr = [...it.prods], n = it.cves.size;
       if (it.text === FIX_LINE) it.text = fixLine(it.rows);   // item 4 #23: one CVE or many; NEXT 325: a no-fix row is never told to update
       it.nofix = it.rows.length > 0 && it.rows.every(model.isNoFix);   // NEXT 325b: no fix released for any of its rows (report_plan nofix)
+      it.kevfix = it.rows.some((r) => r.kev && !model.isNoFix(r));     // r1 NIT-1: a kev row a fix clears (report_plan kevfix)
       it.title = `${pr.length ? pr.slice(0, 2).join(' and ') + (pr.length > 2 ? ` and ${pr.length - 2} more` : '') : 'Affected software'}: ${plural(n, 'known vulnerability', 'known vulnerabilities')}`;
+    }
+    for (const it of items) if (it.kind !== 'vuln') {                  // NEXT 325b r1 MUST-1: the vuln-kev-confirmed finding's rows
+      if (it.key === `f:${KEV_CONFIRMED_RULE}`) { const kr = s.headline.filter((r) => it.devs.has(r.device) && r.kev && honesty(r).confirmed); it.nofix = kr.length > 0 && kr.every(model.isNoFix); }
+      it.kevfix = it.kev && !it.nofix;
     }
     const tier = (x) => (x.kev && x.sure ? 1 : x.sure && rankOf(x.level) >= 3 ? 2 : x.kev ? 3 : 4);
     items.sort((a, b) => tier(a) - tier(b) || rankOf(b.level) - rankOf(a.level) || b.sure - a.sure || b.devs.size - a.devs.size);
 
     for (const it of items) { it.action = it.text; it.devices = it.devs; }
     items.info = [...info.values()];
+    items.kevFixes = items.filter((x) => x.kevfix).length;          // report_plan.kev_fixes
+    items.kevHeld = items.filter((x) => x.kev && !x.kevfix).length;  // report_plan.kev_held
     return items;
 }

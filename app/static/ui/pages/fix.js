@@ -1,4 +1,4 @@
-import { buildPlan } from './plan.js';
+import { buildPlan, heldWords } from './plan.js';
 import { said, heldEnd, actionsOff, readSlot, whyNot } from './unconfirmed.js';
 import { siteWhere } from './where.js';
 // rework/js/pages/fix.js: Fix first. A ranked action plan from the findings and the CVE matches (feed only, no invented metric).
@@ -73,13 +73,13 @@ export function planData(feed, model, filter) {
   const fragileBanner = fragileIds.filter((id) => !inAny(id, (it) => it.kind === 'vuln') && inAny(id, (it) => it.key.startsWith('f:vuln-'))).length;
   const fragilePort = fragileInPlan - fragileVuln - fragileBanner;
   const fragileKev = s.headline.some((r) => r.kev && fragileSet.has(r.device));
-  const kevN = model.kevFixes(items);   // NEXT 325b: a group with no fix released is no fix
+  const kevN = items.kevFixes, kevHeld = items.kevHeld;   // NEXT 325b: a fix that clears a known-exploited flaw; the rest held
   // cumulative reach of the first fixes
   const top = items.slice(0, 6), seen = new Set(), steps = top.map((it) => { let add = 0; it.devs.forEach((_, id) => { if (!seen.has(id)) { seen.add(id); add++; } }); return { it, add, cum: seen.size }; });
   const total = all.size || 1;
   const shownItems = items.filter((x) => filter === 'all' || (filter === 'kev' && x.kev) || (filter === 'finding' && x.kind === 'finding') || (filter === 'vuln' && x.kind === 'vuln'));
   const cnt = (f) => items.filter((x) => f === 'kev' ? x.kev : x.kind === f).length;
-  return { s, items, info, all, ranRan, fragile, fragileInPlan, fragileVuln, fragileBanner, fragilePort, fragileKev, kevN, steps, total, shownItems, cnt };
+  return { s, items, info, all, ranRan, fragile, fragileInPlan, fragileVuln, fragileBanner, fragilePort, fragileKev, kevN, kevHeld, steps, total, shownItems, cnt };
 }
 
 const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
@@ -116,9 +116,10 @@ export const view = {
     const first = n ? `${numWord(n)} ${n === 1 ? 'fix' : 'fixes'} ${end ? 'from what the scan found' : 'in the plan'}.` :   // 3B: a run that ended short says where the fixes came from
       !d.ranRan && !d.s.phase.live ? 'No fixes could be ranked.' : 'No fixes in the plan.';   // review d4d5693c SHOULD-2
     const kev = d.ranRan && d.kevN ? ` ${numWord(d.kevN)} ${d.kevN === 1 ? 'is for a flaw' : 'are for flaws'} attackers already use: start at the top.` : '';
+    const held = d.ranRan ? heldWords(n, d.kevN, d.kevHeld, numWord) : '';   // NEXT 325b r1 SHOULD-2
     return `<p class="fx-kicker">Fix first · ${esc(k.where)}${end ? ` · <b class="fx-end">${esc(end)}</b>` : ''}</p>
       <h1 class="fx-h">${n ? `<span class="hl">${esc(first)}</span>` : esc(first)}</h1>
-      <p class="fx-sub">One ranked plan: known-exploited first, then by level, confirmed before not confirmed, with what to do and how many devices each fix reaches.${esc(kev)}</p>`;
+      <p class="fx-sub">One ranked plan: known-exploited first, then by level, confirmed before not confirmed, with what to do and how many devices each fix reaches.${esc(kev)}${esc(held)}</p>`;
   },
   // "Why these": the plan's three figures, how far the first fixes reach, and the two ways on
   why(d, k) {

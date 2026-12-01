@@ -519,8 +519,6 @@ export const NOFIX_LINE_MANY = `No fix is released yet for these CVEs: ${NOFIX_W
 export const isNoFix = (r) => tierOf(r) === 'confirmed' && r.status === 'vulnerable, no fix released';
 /** What to do about one plan group, from its rows (report_plan.py fix_line, pinned equal): no no-fix row -> FIX_LINE(_MANY);
  *  every row no-fix -> NOFIX_LINE(_MANY); some -> update where a fix is released, naming how many CVEs have a no-fix row. */
-/** NEXT 325b: the plan's fixes for a flaw attackers already use; a group with no fix released is no fix (report_plan.kev_fixes). */
-export const kevFixes = (items) => items.filter((x) => x.kev && !x.nofix).length;
 export function fixLine(rows) {
   const id = (r) => r.cve ?? null, cves = new Set(rows.map(id)), nofix = new Set(rows.filter(isNoFix).map(id)), n = cves.size, k = nofix.size;
   if (!k) return n > 1 ? FIX_LINE_MANY : FIX_LINE;

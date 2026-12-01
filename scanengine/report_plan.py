@@ -58,9 +58,18 @@ def fix_line(rows: list) -> str:
     return f"Update the affected product where a fix is released; {which} no fix released yet on at least one device: {NOFIX_WATCH}"
 
 
+KEV_CONFIRMED_RULE = "vuln-kev-confirmed"     # plan.js KEV_CONFIRMED_RULE: the rule finding over the confirmed kev rows
+
+
 def kev_fixes(items: list) -> int:
-    """model.js kevFixes: the plan's fixes for a flaw attackers already use; a group with no fix released is no fix (325b)."""
-    return sum(1 for it in items if it.kev and not it.nofix)
+    """plan.js items.kevFixes: the plan's fixes that clear a flaw attackers already use (NEXT 325b: a group or the
+    vuln-kev-confirmed finding with no fix released is no such fix, nor is a group whose kev rows all lack one)."""
+    return sum(1 for it in items if it.kevfix)
+
+
+def kev_held(items: list) -> int:
+    """plan.js items.kevHeld: known-exploited plan problems with no fix released yet for their known-exploited flaws."""
+    return sum(1 for it in items if it.kev and not it.kevfix)
 
 
 def rank_of(level) -> int:
@@ -109,6 +118,7 @@ class Item:
     rows: list = field(default_factory=list)
     sure_at: str | None = None
     nofix: bool = False            # NEXT 325b: a CVE group whose every row has no fix released yet
+    kevfix: bool = False           # NEXT 325b r1: making it fixes a flaw attackers already use (plan.js it.kevfix)
 
 
 @dataclass
@@ -259,8 +269,15 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
             if it.text == FIX_LINE:                                 # plan.js: one CVE or many (item 4 #23), no fix released (325)
                 it.text = fix_line(it.rows)
             it.nofix = bool(it.rows) and all(is_no_fix(r) for r in it.rows)   # plan.js it.nofix
+            it.kevfix = any(r.get("kev") and not is_no_fix(r) for r in it.rows)   # r1 NIT-1: a kev row a fix clears
             head = (" and ".join(pr[:2]) + (f" and {len(pr) - 2} more" if len(pr) > 2 else "")) if pr else "Affected software"
             it.title = f"{head}: {n} {'known vulnerability' if n == 1 else 'known vulnerabilities'}"
+        else:
+            if it.key == f"f:{KEV_CONFIRMED_RULE}":                    # r1 MUST-1: its rows are the confirmed kev rows
+                kr = [r for r in rows or [] if isinstance(r, dict) and r.get("device") in it.devs and r.get("kev")
+                      and tier_of(r) == "confirmed"]
+                it.nofix = bool(kr) and all(is_no_fix(r) for r in kr)
+            it.kevfix = it.kev and not it.nofix
 
     def tier(x: Item) -> int:
         return 1 if x.kev and x.sure else 2 if x.sure and rank_of(x.level) >= 3 else 3 if x.kev else 4
