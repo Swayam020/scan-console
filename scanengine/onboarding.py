@@ -26,7 +26,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 
 from scanengine.scope import Scope
-from scanengine.site import NAME_RE, REPO_ROOT, SCOPE_FILES, SIEM_TYPES, load_site
+from scanengine.site import NAME_RE, REPO_ROOT, SCOPE_FILES, SIEM_TYPES, SiteError, _report_text_fits, load_site
 
 TEMPLATE_SITE = "example"           # the committed site a new one is made from
 # Read from this checkout and not from sites_dir(): the template ships with the product, so a
@@ -108,6 +108,12 @@ def _checked(draft: SiteDraft) -> None:
     if draft.siem_type == WAZUH and missing:
         raise OnboardingError(f"siem type {WAZUH} needs {' and '.join(missing)}: the SIEM to read "
                               f"and the file its credential is in")
+    # NEXT 309: the footer site_yml_text writes (the org, itself the display name, when none is given) must fit the cap
+    # load_site holds it to, in load_site's own words, or the folder would be written and then refused
+    try:
+        _report_text_fits("footer", draft.report_footer or draft.report_org or draft.display_name, "site.yml")
+    except SiteError as exc:
+        raise OnboardingError(str(exc)) from None
 
 
 def site_yml_text(draft: SiteDraft) -> str:

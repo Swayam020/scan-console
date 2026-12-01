@@ -50,3 +50,23 @@ def test_the_defaults_fit_their_own_caps():
 def test_characters_not_bytes_are_counted(tmp_path):
     site = _load(tmp_path, footer="·" * 120)                             # 240 bytes in UTF-8, 120 characters
     assert site.report_footer == "·" * 120
+
+
+# --- `scan site new`: refused before a folder exists (onboarding's own promise), not after ---------------------------
+
+@pytest.mark.parametrize("over", [{"display_name": "L" * 121}, {"report_org": "L" * 121},
+                                  {"report_footer": "F" * 121}], ids=["display-name", "report-org", "report-footer"])
+def test_scan_site_new_refuses_a_footer_past_the_cap_and_leaves_no_folder(tmp_path, monkeypatch, over):
+    from scanengine.onboarding import OnboardingError
+    from test_onboarding import create, draft
+    monkeypatch.delenv("SCAN_SITES_DIR", raising=False)
+    with pytest.raises(OnboardingError, match=r"report\.footer is 121 characters; at most 120"):
+        create(tmp_path, draft(**over))
+    assert list(tmp_path.iterdir()) == []                               # nothing left behind
+
+
+def test_scan_site_new_takes_a_long_org_with_a_short_footer(tmp_path, monkeypatch):
+    from test_onboarding import create, draft
+    monkeypatch.delenv("SCAN_SITES_DIR", raising=False)
+    d = create(tmp_path, draft(display_name="L" * 121, report_footer="Lab · SOC"))
+    assert load_site(d.name, root=tmp_path).report_footer == "Lab · SOC"
