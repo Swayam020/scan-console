@@ -204,7 +204,7 @@ def _exact_inputs(name: str, ctx: StageContext) -> dict | None:
             run = [t for t in todo if tls.classify_tls(t[2], t[1]) != "skip"]
             plain = [t for t in run if t[3] is None]
             rounds = tls.rounds_by_host(plain) if ctx.intensity.preset == "scale" else [plain]
-            # NEXT 341: how many of each call's targets are RDP (ms-wbt-server, or port 3389 when nmap named no service):
+            # NEXT 341: how many of each call's targets are RDP (nmap's ms-wbt-server/rdp, or port 3389 whatever the name):
             # testssl over RDP runs far longer than over a web server (estimate.TLS_S_PER_RDP_WAVE)
             def rdp(ts):
                 return sum(1 for t in ts if tls._service_name(t[2]) in ("ms-wbt-server", "rdp") or t[1] == 3389)

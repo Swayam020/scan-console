@@ -87,10 +87,11 @@ TLS_S_PER_MASS_WAVE = 75
 TLS_S_PER_LONE = 35
 # NEXT 341 (1 Dec, laptop scan QA; pen ruling): testssl over RDP's TLS (ms-wbt-server, 3389) cannot tell the service, so
 # it runs every protocol and cipher check: scanTime 82-115 s per RDP target, and every recorded round under `scale` that
-# held one lasted 91-128 s (14 rounds, 26 Nov-1 Dec, median about 105; rounds without one 61-77 s), as a round ends when
-# its slowest target does. A wave (or a lone call) holding an RDP target is billed this instead of 75 s (or 35 s). Which
-# wave of a multi-wave call an RDP target lands in is not known ahead: up to min(waves, RDP targets) waves, the worst
-# case. Effect: the estimate only (an office run with two RDP rounds 150 -> 230 s, actual 207-263 s); the scan itself
+# held one from 26 Nov on lasted 91-128 s (16 rounds, median about 105; rounds without one 61-77 s), as a round ends when
+# its slowest target does (on 24 Nov, when every target ran faster, two such rounds took 71 and 77 s). Measured on the
+# office network only: re-measure on another network (UNKNOWN-ENV-30N). A wave (or a lone call) holding an RDP target is
+# billed this instead of 75 s (or 35 s); up to min(waves, RDP targets) waves of a call, the worst case (pen ruling: a
+# call refills its slots as children end, so which wave runs long is not modelled). Effect: the estimate only (an office run with two RDP rounds 150 -> 230 s, actual 207-263 s); the scan itself
 # runs as before, and the time budget (pipeline._over_budget) may now skip the stage a little sooner.
 TLS_S_PER_RDP_WAVE = 115
 

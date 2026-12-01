@@ -1,10 +1,11 @@
 """NEXT 341 (1 Dec, laptop scan QA; pen ruling: keep testssl on RDP, estimate it per wave). The office's "legacy TLS 1.0/1.1
 on RDP" findings come from testssl (tls.json -> rules.yml tls-legacy-protocol), so RDP stays in the TLS stage. But a testssl
 over RDP's TLS (ms-wbt-server on 3389: testssl cannot tell the service, so it runs every protocol and cipher check without
-the HTTP ones) takes far longer than the 75 s a mass wave was billed: every recorded round that held an RDP target lasted
-91-128 s, and the round ends when that target ends. Now pipeline._exact_inputs counts the RDP targets of each round (ints
+the HTTP ones) takes far longer than the 75 s a mass wave was billed: every recorded round from 26 Nov on that held an RDP
+target lasted 91-128 s, and the round ends when that target ends (24 Nov, when every target ran faster: 71 and 77 s).
+Office network only: re-measure on another network (UNKNOWN-ENV-30N). Now pipeline._exact_inputs counts the RDP targets of each round (ints
 only) and estimate._tls bills a wave holding one, and a lone RDP call, at TLS_S_PER_RDP_WAVE. Which wave of a multi-wave
-call an RDP target lands in is not known ahead, so up to min(waves, RDP targets) of them are billed so (the worst case).
+call runs long is not modelled (a call refills its slots), so up to min(waves, RDP targets) of them are (the worst case).
 The share path (no TLS input known) is unchanged. Estimate only: the real scan time does not change.
 
 Recorded numbers only (no addresses, names or run ids): round sizes, RDP targets per round, seconds."""
@@ -17,9 +18,10 @@ from scanengine.estimate import (TLS_S_PER_LONE, TLS_S_PER_MASS_WAVE, TLS_S_PER_
 from scanengine.intensity import SCALE, TODAY
 
 # every recorded mass round under `scale` (parallel 8) that held an RDP target, 26 Nov to 1 Dec: (targets, seconds)
-RDP_ROUNDS = [(4, 94), (3, 104), (4, 102), (3, 111), (4, 108), (3, 117), (5, 104), (4, 118), (6, 128), (4, 116),
+RDP_ROUNDS = [(7, 91), (3, 101), (4, 94), (3, 104), (4, 102), (3, 111), (4, 108), (3, 117), (5, 104), (4, 118), (6, 128), (4, 116),
               (9, 105), (3, 106), (9, 91), (3, 101)]
 NO_RDP_ROUNDS = [(2, 77), (2, 61), (2, 66)]
+EARLY_RDP_ROUNDS = [(8, 77), (4, 71)]          # 24 Nov: every target ran faster then (443 took 32-38 s, later 58-71 s)
 # every recorded TLS stage with a mass call: (round_sizes, RDP targets per round, actual_s, the old estimate_s)
 RECORDED = [([4, 3], [1, 1], 211, 150), ([4, 3], [1, 1], 227, 150), ([4, 3], [1, 1], 240, 150),
             ([5, 4], [1, 1], 263, 150), ([6, 4, 1, 1], [1, 1, 0, 0], 328, 220), ([9, 3], [1, 1], 226, 225),
@@ -35,6 +37,7 @@ def test_an_rdp_round_runs_past_the_mass_wave():
     assert min(secs) > TLS_S_PER_MASS_WAVE and max(s for _n, s in NO_RDP_ROUNDS) <= TLS_S_PER_MASS_WAVE + 2
     assert TLS_S_PER_RDP_WAVE == 115
     assert secs[len(secs) // 2] <= TLS_S_PER_RDP_WAVE <= max(secs)      # above the median, under the slowest
+    assert len(RDP_ROUNDS) == 16 and all(s <= TLS_S_PER_RDP_WAVE for _n, s in EARLY_RDP_ROUNDS)
 
 
 def test_the_recorded_stages_come_closer():
@@ -43,7 +46,7 @@ def test_the_recorded_stages_come_closer():
     new = [estimate("tls", _cin(sizes, rdp), SCALE) for sizes, rdp, _a, _o in RECORDED]
     assert new == [230, 230, 230, 230, 300, 305, 305, 220]
     assert sum(abs(n - a) for n, (_s, _r, a, _o) in zip(new, RECORDED)) \
-        < sum(abs(o - a) for _s, _r, a, o in RECORDED)                                 # 270 s off in all, was 468 s
+        < sum(abs(o - a) for _s, _r, a, o in RECORDED)                                 # 296 s off in all, was 494 s
     assert not any(over_twice(n, a) for n, (_s, _r, a, _o) in zip(new, RECORDED))
     # the stage without RDP keeps its estimate exactly
     assert new[-1] == RECORDED[-1][3]
