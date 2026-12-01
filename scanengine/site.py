@@ -53,7 +53,7 @@ REPORT_TEXT_DEFAULTS = {
 # NEXT 309 (report R7 review NIT-1): the longest report text that fits its place on the page, in characters. A longer one
 # refuses the site at load (it was clipped without a word in the PDF), never cut.
 REPORT_TEXT_MAX = {
-    "footer": 120,          # the running footer's box: about one line (60 words lost their end on page 2)
+    "footer": 120,          # shares the running footer's box (~4 lines) with marking + run id: ~2.4 lines (440 chars clipped)
     "cover_kicker": 60,     # one line on the cover, before " · " and the run's title
     "cover_note": 400,      # the cover's note: a short paragraph (the default is ~150)
 }

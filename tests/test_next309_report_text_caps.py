@@ -1,7 +1,8 @@
 """NEXT 309 (pen 1 Dec, report R7 review NIT-1): a long site.yml report.footer was clipped without a word in the PDF's
 running footer (60 words, ~440 characters, lost its end on page 2), and report.cover_kicker and report.cover_note can
 overflow the cover the same way. Each is capped at load: a longer one refuses the site with a message naming the key, its
-length and the cap, never cut. Caps: footer 120 (the review's figure: about one line of the footer box), cover_kicker 60
+length and the cap, never cut. Caps: footer 120 (the review's figure: with the marking and run id it shares the footer box
+with, ~2.4 of the ~4 lines the box holds), cover_kicker 60
 (one line beside the run's title), cover_note 400 (the default is ~150; a short paragraph). Made-up site, no addresses."""
 import pytest
 
@@ -60,7 +61,7 @@ def test_scan_site_new_refuses_a_footer_past_the_cap_and_leaves_no_folder(tmp_pa
     from scanengine.onboarding import OnboardingError
     from test_onboarding import create, draft
     monkeypatch.delenv("SCAN_SITES_DIR", raising=False)
-    with pytest.raises(OnboardingError, match=r"report\.footer is 121 characters; at most 120"):
+    with pytest.raises(OnboardingError, match=r"report\.footer is 121 characters; at most 120.*--report-footer"):
         create(tmp_path, draft(**over))
     assert list(tmp_path.iterdir()) == []                               # nothing left behind
 

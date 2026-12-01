@@ -113,7 +113,8 @@ def _checked(draft: SiteDraft) -> None:
     try:
         _report_text_fits("footer", draft.report_footer or draft.report_org or draft.display_name, "site.yml")
     except SiteError as exc:
-        raise OnboardingError(str(exc)) from None
+        raise OnboardingError(f"{exc}; pass a shorter --report-footer (it defaults to --report-org, then "
+                              f"--display-name)") from None
 
 
 def site_yml_text(draft: SiteDraft) -> str:
