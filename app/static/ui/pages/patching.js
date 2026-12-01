@@ -26,7 +26,7 @@ export function mount(host, feed, ctx) {
     const selDevs = new Set(sel.flatMap((g) => [...g.devs])), selCves = new Set(sel.flatMap((g) => [...g.clears]));
     const allDevs = new Set(rows.flatMap((g) => [...g.devs])), allCves = new Set(rows.flatMap((g) => [...g.clears]));
     const by = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, byNc = { ...by }; rows.forEach((g) => { by[g.worst]++; if (!g.sure) byNc[g.worst]++; });
-    const kevFix = rows.filter((g) => g.kev).length;
+    const kevFix = rows.filter((g) => g.rows.some((r) => r.kev && !ctx.model.isNoFix(r))).length;   // NEXT 325b r1: a kev row a fix clears
     const steps = [['Pick fixes', 'From this scan, grouped by the upgrade that fixes them.', 'list'], ['Review the change', 'What changes, whether a restart is needed, how to roll back.', 'reports'], ['Get approval', 'Your security lead approves each change.', 'lock'], ['Schedule', 'Inside a maintenance window you set. Every result is logged.', 'clock']];
     const needs = [['Our device agent, or an admin login with write access', 'Not connected', 'Without it nothing can be changed on a device. The scanner only looks from the network.'], ['Your approval for each change', 'Needed every time', 'Nothing is applied without it.'], ['A rollback plan per change', 'Not set', 'Each fix says how to undo it before you approve.'], ['A maintenance window', 'Not set', 'Changes run only inside the window you choose.']];
     host.innerHTML = `<div class="page pg-patching">${head('Patching', 'Apply fixes to devices, with your approval for every change and a way back.')}

@@ -349,8 +349,8 @@ def glance_of(kpis: dict, plan: dict, network: dict) -> list[dict]:
                    "Findings from the scan's rules only; software flaws were not checked in this scan.")},
         {"key": "kev", "value": plan["kev"] if plan["ran"] else None, "word": None if plan["ran"] else "Not checked",
          "label": "Already used by attackers",
-         "means": ("Fixes for flaws on CISA's list of known exploited vulnerabilities; the confirmed ones are at the "
-                   "top of the plan." if plan["ran"] else plan["unchecked_why"][0].upper() + plan["unchecked_why"][1:] + ".")},
+         "means": ("Open problems with a flaw on CISA's list of known exploited vulnerabilities, with or without a fix "
+                   "released yet; the confirmed ones are at the top of the plan." if plan["ran"] else plan["unchecked_why"][0].upper() + plan["unchecked_why"][1:] + ".")},
         {"key": "internet", "value": None, "word": "Not checked", "label": "Answer from the internet",
          "means": "No outside scan on this console: this scan looked from inside the network only."},
         {"key": "fragile", "value": n_frag, "label": "Left alone on purpose", "means": FRAGILE_MEANS},

@@ -176,3 +176,18 @@ def test_every_headline_says_the_held_sentence():
     from scanengine.report_main import _headline
     hd = _headline("done", True, [], 2, 0, 2)
     assert hd["hl"] == "Two fixes from this scan." and hd["rest"] == " Both are for flaws attackers already use; no fix is released yet."
+
+
+# r2 (review 8128a049): SHOULD-r1-1 the p1 figure's words, NIT-r1-1 Patching's kev fix count
+def test_the_p1_figure_says_open_problems_not_fixes():
+    main = (ROOT / "scanengine" / "report_main.py").read_text()
+    assert "Fixes for flaws on CISA's list" not in main
+    assert ("\"Open problems with a flaw on CISA's list of known exploited vulnerabilities, with or without a fix \"\n"
+            "                   \"released yet; the confirmed ones are at the top of the plan.\"") in main
+
+
+def test_patching_counts_a_kev_fix_only_when_a_kev_row_has_a_fix():
+    mixed = [_row("CVE-2026-0001", NOFIX), _row("CVE-2026-0002", kev=False)]          # kev on the no-fix row only
+    html = patching_html(mixed)
+    assert "OpenSSH 8.9p1" in html and "fixes for known-exploited CVEs" not in html and "fix for known-exploited" not in html
+    assert "<b>1</b> fix for known-exploited CVEs" in patching_html([_row("CVE-2026-0001", NOFIX), _row("CVE-2026-0002")])
