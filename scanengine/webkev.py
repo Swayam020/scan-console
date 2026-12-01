@@ -18,6 +18,7 @@ NOT_DONE = ("Known-exploited check of the web checks' CVE matches: not done, no 
 LEVELS = ("critical", "high", "medium", "low")
 NOT_DONE_SOME = ("Known-exploited check of the web checks' CVE matches: not done for some CVEs, no record of them in this "
                 "scan's vulnerability data.")
+CARRIED_SHOWN = 6                    # ids named in the carried-forward sentence; the rest are counted
 CARRIED = "found in an earlier scan, carried forward"
 
 
@@ -62,15 +63,21 @@ def _rating(cvss, template_levels: list[str]) -> tuple[str, str]:
 
 
 def _finding(cve: str, rec: dict, rows: list[dict], devices: dict, names: dict) -> dict:
-    ids = sorted({d for h in rows for d in devices.get(h["ip"], ())})
+    fresh: dict[str, bool] = {}         # device -> every hit that names it was carried (one pass: no scan of rows per device)
+    for h in rows:
+        for d in devices.get(h["ip"], ()):
+            fresh[d] = fresh.get(d, True) and bool(h.get("carried_from"))
+    ids = sorted(fresh)
     sev, why = _rating(rec.get("cvss"), [str(h.get("severity") or "").lower() for h in rows])
-    old = sorted(i for i in ids if all(h.get("carried_from") for h in rows if i in devices.get(h["ip"], ())))
+    old = [i for i in ids if fresh[i]]
     many = len(ids) > 1
     action = (f"The check for {cve} matched on {'these devices' if many else 'this device'}: it answered the way an affected "
               f"device does. This flaw is on CISA's list of vulnerabilities attackers already use. {why} "
               "Update or replace the affected software as its vendor advises, then scan again to confirm.")
     if old:
-        action += (f" On {', '.join(old)} this was {CARRIED} (it was not re-checked in this scan).")
+        shown = ", ".join(old[:CARRIED_SHOWN]) + (f", and {len(old) - CARRIED_SHOWN} more" if len(old) > CARRIED_SHOWN else "")
+        action += (f" On {len(old)} of the devices this check matched on ({shown}) this was {CARRIED} "
+                   "(it was not re-checked in this scan).")
     return {"rule": RULE, "severity": sev, "title": f"The check for {cve} matched: a flaw attackers already use",
             "action": action, "cve": cve, "devices": [{"id": i, "name": names.get(i, "")} for i in ids]}
 
@@ -95,10 +102,14 @@ def apply(findings, devices: list, run_dir: Path, kb: dict | None) -> tuple[list
     if not isinstance(known, dict):
         return findings, [NOT_DONE]
     out, missing = [], False
-    for cve in sorted({c for h in hits for c in h["cve_ids"]}):
+    by_cve: dict[str, list] = {}        # one pass over the hits, not one per CVE
+    for h in hits:
+        for c in h["cve_ids"]:
+            by_cve.setdefault(c, []).append(h)
+    for cve in sorted(by_cve):
         rec = known.get(cve)
         if not isinstance(rec, dict) or type(rec.get("kev")) is not bool:
             missing = True
         elif rec["kev"]:
-            out.append(_finding(cve, rec, [h for h in hits if cve in h["cve_ids"]], by_ip, names))
+            out.append(_finding(cve, rec, by_cve[cve], by_ip, names))
     return list(findings) + out, [NOT_DONE_SOME] if missing else []

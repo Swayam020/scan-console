@@ -280,3 +280,32 @@ def test_a_banner_only_kev_row_and_a_web_hit_on_the_same_cve_count_once(tmp_path
     kev_items = [i.key for i in plan.items if i.kev and "192.0.2.10" in i.devs]
     assert len(kev_items) == 1, kev_items
     assert report_plan.kev_fixes(plan.items) + report_plan.kev_held(plan.items) == 1
+
+
+class _Counting(dict):
+    n = 0
+
+    def get(self, *a):
+        _Counting.n += 1
+        return super().get(*a)
+
+
+def test_the_carried_check_is_one_pass_over_the_hits():
+    """Safety final minor 5: 500 devices x one CVE was rows x devices lookups; now the lookups follow the rows (work, not time)."""
+    n = 500
+    devices = _Counting({f"10.0.{i // 250}.{i % 250}": {f"d{i}"} for i in range(n)})
+    rows = [{"ip": ip, "severity": "high", "carried_from": "x" if i % 2 else None} for i, ip in enumerate(devices)]
+    _Counting.n = 0
+    f = webkev._finding("CVE-2099-0001", {"kev": True, "cvss": 9.8}, rows, devices, {})
+    assert len(f["devices"]) == n
+    assert _Counting.n <= 2 * n, _Counting.n
+
+
+def test_the_carried_sentence_is_bounded_and_counts_the_rest():
+    ips = {f"192.0.2.{i}": {f"192.0.2.{i}"} for i in range(1, 21)}
+    rows = [{"ip": ip, "severity": "high", "carried_from": "x"} for ip in ips]
+    a = webkev._finding("CVE-2099-0001", {"kev": True, "cvss": 9.8}, rows, ips, {})["action"]
+    assert "On 20 of the devices this check matched on (" in a and ", and 14 more) this was found in an earlier scan" in a
+    assert a.count("192.0.2.") == 6, a
+    few = webkev._finding("CVE-2099-0001", {"kev": True, "cvss": 9.8}, rows[:2], ips, {})["action"]
+    assert "On 2 of the devices this check matched on (192.0.2.1, 192.0.2.2) this was" in few and "more" not in few
