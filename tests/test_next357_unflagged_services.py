@@ -39,12 +39,12 @@ def test_no_vnc_port_no_vnc_finding():
 
 # (c) database port on a device that is not a server
 @pytest.mark.parametrize("port", DB_PORTS)
-@pytest.mark.parametrize("role", ["printer", "camera", "network-device", "apple-computer"])
+@pytest.mark.parametrize("role", ["printer", "camera", "network-device"])
 def test_database_port_on_a_non_server_device_is_a_finding(role, port):
     assert fired(role, (port,), "database-on-endpoint")
 
 
-@pytest.mark.parametrize("role", ["linux", "domain-controller", "esxi-host", "jump-server", "pam-vault", "windows", "unknown"])
+@pytest.mark.parametrize("role", ["linux", "domain-controller", "esxi-host", "jump-server", "pam-vault", "windows", "unknown", "apple-computer"])
 def test_database_port_on_a_server_or_unjudgeable_role_is_not_this_finding(role):
     assert not fired(role, (3306,), "database-on-endpoint")
 
@@ -77,24 +77,15 @@ def test_windows_without_902_is_not_flagged():
     assert not fired("windows", (445, 3389), "vmware-auth-on-windows")
 
 
-# (b) web server on an endpoint: the roles say Apple computers are endpoints; windows cannot be split by role
-@pytest.mark.parametrize("port", WEB_PORTS)
-def test_web_port_on_an_apple_computer_is_a_finding_and_is_low(port):
-    assert fired("apple-computer", (port,), "web-server-on-endpoint")
-    assert rule("web-server-on-endpoint").severity == "low"
-
-
-@pytest.mark.parametrize("role", ["printer", "camera", "network-device", "linux", "windows", "unknown", "apple-mobile"])
-def test_web_port_on_other_roles_is_not_this_finding(role):
-    assert not fired(role, (80, 443), "web-server-on-endpoint")
-
-
-def test_apple_computer_without_a_web_port_is_not_flagged():
-    assert not fired("apple-computer", (22, 5000, 7000), "web-server-on-endpoint")
+# (b) web server on a workstation: no rule (role windows is PC and server alike; apple-computer is read by no rule, NEXT 344)
+@pytest.mark.parametrize("role", ["apple-computer", "windows", "printer", "linux", "unknown"])
+def test_a_web_port_alone_is_no_finding_on_any_role(role):
+    ids = lambda ports: {f["rule"] for f in evaluate([{**device("192.0.2.9", ports=ports), "role": role}], RS.rules)}
+    assert ids(WEB_PORTS) == ids(())
 
 
 def test_new_rules_say_what_was_seen_and_name_no_site():
-    for rid in ("database-on-endpoint", "vmware-auth-on-windows", "web-server-on-endpoint"):
+    for rid in ("database-on-endpoint", "vmware-auth-on-windows"):
         r = rule(rid)
         text = (r.title + r.action).lower()
         assert "port" in text and "exploit" not in text

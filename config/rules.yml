@@ -176,13 +176,13 @@ rules:
   # (a) A VNC web viewer (5800, the old Java viewer) is already vnc-exposed above (ports_any [5800, 5900], medium): nothing added.
   # (c) A database port on a device that is no server. Roles cannot split a Windows PC from a Windows server (role windows is both;
   # the server/PC call is made later from the OS string, not a rule condition), and an unknown role may well be a server we could
-  # not name, so only roles that host no database in normal use are listed: printer, camera, network device, Apple computer.
+  # not name, so only roles that host no database in normal use are listed: printer, camera, network device (apple-computer is read by no finding rule, NEXT 344).
   # Medium: a data store on such a device is an unplanned install or a forgotten service, and the generic info rule
   # (database-on-lan) says nothing of that. 1433 SQL Server, 3306 MySQL, 5432 PostgreSQL, 1521 Oracle, 27017 MongoDB, 6379 Redis.
   - id: database-on-endpoint
     severity: medium
-    title: "Database port open to the scanner on a printer, camera, network device or Apple computer"
-    when: { role_in: [printer, camera, network-device, apple-computer], ports_any: [1433, 3306, 5432, 1521, 27017, 6379] }
+    title: "Database port open to the scanner on a printer, camera or network device"
+    when: { role_in: [printer, camera, network-device], ports_any: [1433, 3306, 5432, 1521, 27017, 6379] }
     action: "A database service port (SQL Server 1433, MySQL 3306, PostgreSQL 5432, Oracle 1521, MongoDB 27017 or Redis 6379) is open to the scanner on a device that is not normally a database host. Open to the scanner means the scan reached it from its own place on the network; other devices on the same network may reach it too. Confirm what is listening; if it is not needed, stop it, otherwise restrict it by firewall to the hosts that use it."
   # VMware's authentication daemon (902) on a Windows host: VMware Workstation or Player sharing VMs. An ESXi host is the
   # esxi-host role (first match), so a Windows-role device on 902 is not one. Low: it shows a hypervisor on a desktop-class
@@ -193,15 +193,9 @@ rules:
     title: "VMware authentication service (port 902) open to the scanner on a Windows host"
     when: { role_in: [windows], ports_any: [902] }
     action: "Port 902 (the VMware authentication service) is open to the scanner on this Windows host, which usually means VMware Workstation or Player is sharing virtual machines. Confirm it is expected and kept patched; if VM sharing is not used, turn it off."
-  # (b) A web server on an endpoint. Only Apple computers are an endpoint by role (apple-computer needs the AirPlay and sharing
-  # ports and an Apple card or private MACs); a web port on role windows could be IIS on a server, which the role cannot tell
-  # from a PC, so it is not flagged here (design question: an OS condition would split it). Ports are read, not the service
-  # name: the port set 80/443/8080/8443 is what was seen. Low: Mac web sharing is usually a developer or a forgotten setting.
-  - id: web-server-on-endpoint
-    severity: low
-    title: "Web server port open on an Apple computer"
-    when: { role_in: [apple-computer], ports_any: [80, 443, 8080, 8443] }
-    action: "A web port (80, 443, 8080 or 8443) is open to the scanner on an Apple computer, which does not normally serve web pages. Confirm what is listening (web sharing or a development server); stop it if it is not needed."
+  # (b) A web server on a workstation is NOT added: role windows is a PC and a server alike (IIS on a server is normal), and the
+  # one role that is always an endpoint, apple-computer, is read by no finding rule on purpose (NEXT 344; a test pins it).
+  # Design question for the pen: an OS condition (the smb stage's OS string, as likely_roles.class_word reads it) would split them.
   # The vulns step's CVE rows (scanengine/vulns.py). A banner alone never makes a critical or a high
   # (VULN-ACCURACY-29N): the engine ignores banner-confidence rows for every critical and high rule
   # and refuses one that names them.
