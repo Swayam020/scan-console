@@ -4,7 +4,7 @@ overflow the cover the same way. Each is capped at load: a longer one refuses th
 length and the cap, never cut. Caps: footer 120 (the review's figure: with the marking and run id it shares the footer box
 with, ~2.4 of the ~4 lines the box holds), cover_kicker 60
 (one line beside the run's title), cover_note 400 (the default is ~150; a short paragraph); r2 (pen 1 Dec): marking 60 and
-org 80 (both in the cover band, side by side), and `scan site new` refuses an over-long org before writing too. Made-up
+org 60 (r3: measured, 80 wide letters pushed the cover onto page 2; both in the cover band, side by side), and `scan site new` refuses an over-long org before writing too. Made-up
 site, no addresses."""
 import pytest
 
@@ -13,7 +13,7 @@ from scanengine.site import REPORT_TEXT_DEFAULTS, SiteError, load_site
 from test_site import make_site, site_config
 
 SITE = "lab"
-CAPS = {"footer": 120, "cover_kicker": 60, "cover_note": 400, "marking": 60, "org": 80}   # marking + org: pen 1 Dec (r2)
+CAPS = {"footer": 120, "cover_kicker": 60, "cover_note": 400, "marking": 60, "org": 60}   # marking + org: pen 1 Dec (r2, org 60 r3)
 
 
 def _load(tmp_path, **report):
@@ -58,8 +58,8 @@ def test_characters_not_bytes_are_counted(tmp_path):
 # --- `scan site new`: refused before a folder exists (onboarding's own promise), not after ---------------------------
 
 @pytest.mark.parametrize("over, refused", [
-    ({"display_name": "L" * 81}, r"report\.org is 81 characters; at most 80.*--report-org \(it defaults to --display-name\)"),
-    ({"report_org": "L" * 81}, r"report\.org is 81 characters; at most 80.*--report-org"),
+    ({"display_name": "L" * 61}, r"report\.org is 61 characters; at most 60.*--report-org \(it defaults to --display-name\)"),
+    ({"report_org": "L" * 61}, r"report\.org is 61 characters; at most 60.*--report-org"),
     ({"report_footer": "F" * 121}, r"report\.footer is 121 characters; at most 120.*--report-footer"),
 ], ids=["display-name", "report-org", "report-footer"])
 def test_scan_site_new_refuses_an_org_or_footer_past_its_cap_and_leaves_no_folder(tmp_path, monkeypatch, over, refused):
@@ -83,5 +83,13 @@ def test_scan_site_new_takes_a_long_display_name_with_a_short_org(tmp_path, monk
 def test_scan_site_new_takes_an_org_at_its_cap_as_the_footer_too(tmp_path, monkeypatch):
     from test_onboarding import create, draft
     monkeypatch.delenv("SCAN_SITES_DIR", raising=False)
-    d = create(tmp_path, draft(display_name="L" * 80))
-    assert load_site(d.name, root=tmp_path).report_footer == "L" * 80
+    d = create(tmp_path, draft(display_name="L" * 60))
+    assert load_site(d.name, root=tmp_path).report_footer == "L" * 60
+
+
+def test_a_long_org_is_told_to_use_a_shorter_form(tmp_path):
+    """Pen 1 Dec r3: the refusal says the limit and how a company name usually gets shorter."""
+    with pytest.raises(SiteError) as err:
+        _load(tmp_path, org="Northern Regional Health Services Cooperative Private Limited")      # 61
+    assert "at most 60 fit the cover title, band and running header" in str(err.value)
+    assert 'shorter form of the name, e.g. without "Private Limited"' in str(err.value)

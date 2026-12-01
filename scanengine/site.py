@@ -57,18 +57,21 @@ REPORT_TEXT_MAX = {
     "cover_kicker": 60,     # one line on the cover, before " · " and the run's title
     "cover_note": 400,      # the cover's note: a short paragraph (the default is ~150)
     "marking": 60,          # pen 1 Dec (review 00ad3fb5 item 5): in the footer box too, and upper-case beside the org
-    "org": 80,              # pen 1 Dec: in the cover band beside the marking, and the footer when none is given
+    "org": 60,              # pen 1 Dec r3: measured (briefs/next309): 80 wide letters push the cover onto page 2; 60 fits
 }
 REPORT_TEXT_WHERE = {"footer": "the page footer", "cover_kicker": "the cover's top line", "cover_note": "the cover note",
-                     "marking": "the cover band and page footer", "org": "the cover band"}
+                     "marking": "the cover band and page footer", "org": "the cover title, band and running header"}
+# what to shorten to, where a key has a usual long form (pen 1 Dec r3)
+REPORT_TEXT_HINT = {"org": 'use a shorter form of the name, e.g. without "Private Limited"'}
 
 
 def _report_text_fits(key: str, text: str, f) -> str:
     """`text` when it fits REPORT_TEXT_MAX[key]; else the site is refused with what to shorten."""
     cap = REPORT_TEXT_MAX[key]
     if len(text) > cap:
+        hint = f"; {REPORT_TEXT_HINT[key]}" if key in REPORT_TEXT_HINT else ""
         raise SiteError(f"{f}: report.{key} is {len(text)} characters; at most {cap} fit {REPORT_TEXT_WHERE[key]} "
-                        f"(shorten it in site.yml)")
+                        f"(shorten it in site.yml{hint})")
     return text
 
 
