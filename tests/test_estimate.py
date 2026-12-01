@@ -333,7 +333,7 @@ def test_exact_counts_at_stage_start(tmp_path):                   # R25 deviatio
                               "192.0.2.3": []})
     versions = _stage_counts(run, "versions", 3)
     assert versions["estimate_basis"] == "exact"
-    assert versions["estimate_s"] == 60                          # 2 hosts, ceil(2/16) x 60
+    assert versions["estimate_s"] == 200                         # 2 hosts: one slow call (NEXT 328), above ceil(2/16) x 60
     web = _stage_counts(_planted(_mk(tmp_path, "b"), {"192.0.2.1": [port(80)],
                                                   "192.0.2.2": [port(80), port(8080)]}),
                         "web", 2, {"nuclei": True})
