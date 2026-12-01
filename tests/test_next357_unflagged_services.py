@@ -160,3 +160,37 @@ def test_database_on_lan_info_covers_every_database_port(role, port):
 def test_vmware_wording_is_not_workstation_only():
     text = rule("vmware-auth-on-windows").action
     assert "authentication service" in text and "server" in text.lower()
+
+
+# --- review r1: a maker rule must not call a PC or server a printer or camera (role guard) ---------------------------------
+@pytest.mark.parametrize("vendor,ports,role", [
+    ("HP Inc.", (135, 445, 3389, 1433), "windows"),
+    ("HP Inc.", (445, 3389, 3306), "windows"),
+    ("Hewlett Packard", (22, 5432), "linux"),
+    ("Vivotek Inc.", (135, 445, 3389, 1433), "windows"),
+    ("Mobotix AG", (22, 5432), "linux"),
+])
+def test_end_to_end_a_pc_or_server_with_a_maker_card_gets_no_maker_rule(vendor, ports, role):
+    d, found = real(ports, vendor)
+    assert d["role"] == role
+    assert "database-on-printer-maker" not in found and "database-on-camera-maker" not in found
+    assert "database-on-lan" in found
+
+
+def _fragile_regex(fid):
+    import yaml
+    doc = yaml.safe_load(CONFIG_RULES.read_text())
+    return next(f for f in doc["fragile"] if f["id"] == fid)["when"]["vendor_regex"]
+
+
+@pytest.mark.parametrize("rid,fid", [("database-on-printer-maker", "printer-maker"),
+                                     ("database-on-camera-maker", "camera-maker")])
+def test_maker_rule_regex_equals_its_fragile_row(rid, fid):
+    assert rule(rid).when["vendor_regex"] == _fragile_regex(fid)
+
+
+def test_end_to_end_a_printer_card_on_a_camera_role_and_a_camera_card_on_a_printer_role_get_the_other_rule_only_by_role():
+    d, found = real((554, 3306), "HP Inc.")
+    assert d["role"] == "camera" and "database-on-printer-maker" not in found
+    d, found = real((9100, 3306), "Vivotek Inc.")
+    assert d["role"] == "printer" and "database-on-camera-maker" not in found

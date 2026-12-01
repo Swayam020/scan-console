@@ -189,15 +189,18 @@ rules:
     title: "Database port open to the scanner on a network device"
     when: { role_in: [network-device], ports_any: [1433, 3306, 5432, 1521, 27017, 6379] }
     action: "A database service port (SQL Server 1433, MySQL 3306, PostgreSQL 5432, Oracle 1521, MongoDB 27017 or Redis 6379) is open to the scanner on a network device, which does not normally host a database. Open to the scanner means the scan reached it from its own place on the network; other devices on the same network may reach it too. Confirm what is listening; if it is not needed, stop it, otherwise restrict it by firewall to the hosts that use it."
+  # role_in [camera|printer, unknown]: the card alone is not enough. HP Inc. and old Hewlett Packard cards are on ordinary PCs and
+  # servers, and a camera maker's card can sit in a recorder PC; a host the role rules took for windows or linux is not called a
+  # printer or camera (review r1 8165b159). A printer by card but no printer port has role unknown, which is kept.
   - id: database-on-camera-maker
     severity: medium
     title: "Database port open to the scanner on a device the scan identified as a camera by its network card maker"
-    when: { vendor_regex: "(?i)hikvision|dahua|axis communications|hanwha|uniview|aditya infotech|cp plus|bosch security|samsung techwin|vivotek|mobotix|avigilon|milesight|tiandy|ezviz|honeywell video|raysharp", ports_any: [1433, 3306, 5432, 1521, 27017, 6379] }
+    when: { role_in: [camera, unknown], vendor_regex: "(?i)hikvision|dahua|axis communications|hanwha|uniview|aditya infotech|cp plus|bosch security|samsung techwin|vivotek|mobotix|avigilon|milesight|tiandy|ezviz|honeywell video|raysharp", ports_any: [1433, 3306, 5432, 1521, 27017, 6379] }
     action: "A database service port (SQL Server 1433, MySQL 3306, PostgreSQL 5432, Oracle 1521, MongoDB 27017 or Redis 6379) is open to the scanner on a device whose network card maker is a camera maker, so the scan identified it as a camera or recorder. Open to the scanner means the scan reached it from its own place on the network; other devices on the same network may reach it too. Confirm what is listening; if it is not needed, stop it, otherwise restrict it by firewall to the hosts that use it."
   - id: database-on-printer-maker
     severity: medium
     title: "Database port open to the scanner on a device the scan identified as a printer by its network card maker"
-    when: { vendor_regex: '(?i)hp inc|hewlett packard(?! enterprise)|kyocera|ricoh|canon|epson|brother|lexmark|xerox|konica|\bsharp\b|toshiba tec|oki electric|fujifilm business|pantum|zebra technologies', ports_any: [1433, 3306, 5432, 1521, 27017, 6379] }
+    when: { role_in: [printer, unknown], vendor_regex: '(?i)hp inc|hewlett packard(?! enterprise)|kyocera|ricoh|canon|epson|brother|lexmark|xerox|konica|\bsharp\b|toshiba tec|oki electric|fujifilm business|pantum|zebra technologies', ports_any: [1433, 3306, 5432, 1521, 27017, 6379] }
     action: "A database service port (SQL Server 1433, MySQL 3306, PostgreSQL 5432, Oracle 1521, MongoDB 27017 or Redis 6379) is open to the scanner on a device whose network card maker is a printer maker, so the scan identified it as a printer. Open to the scanner means the scan reached it from its own place on the network; other devices on the same network may reach it too. Confirm what is listening; if it is not needed, stop it, otherwise restrict it by firewall to the hosts that use it."
   # VMware's authentication service (902), used by VMware Workstation or Player sharing virtual machines, or by a server running
   # VMware. An ESXi host is the esxi-host role (first match), so a Windows-role device on 902 is not one. Low, by analogy with
