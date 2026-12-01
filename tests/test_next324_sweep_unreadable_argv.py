@@ -161,7 +161,7 @@ def test_kill_tool_groups_itself_never_kills_an_unreadable_group(runs_root, time
 
 # -- r1 M1: the exec finishes between the identity read and the pending read ------------------------------------------------
 
-def test_exec_finishing_between_the_identity_read_and_the_pending_read_is_killed_on_the_next_pass(runs_root, timeline):  # noqa: F811
+def test_exec_ending_between_the_identity_read_and_the_pending_read_is_killed_next_pass(runs_root, timeline):  # noqa: F811
     """The identity check reads argv empty; before `_argv_pending` reads cmdline the exec finishes, so it reads laid out
     (False). The group now matches: pending, looked at again, killed on pass 2 by the kill's own check, never on pass 1."""
     run_dir, t = timeline([MID, UP], at_read={1: 1})

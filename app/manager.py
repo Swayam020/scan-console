@@ -373,16 +373,26 @@ def _session_id(pid: int) -> int:
     return os.getsid(pid)
 
 
+def _stat_state(stat: bytes) -> bytes | None:
+    """The state letter of a /proc/<pid>/stat line, read after the LAST ')' (comm may hold ')' and any byte, so the stat is
+    parsed as bytes, never decoded), or None when the line cannot be parsed."""
+    parts = stat.rsplit(b")", 1)
+    fields = parts[1].split() if len(parts) == 2 else []
+    return fields[0] if fields else None
+
+
 def _argv_pending(pid: int) -> bool:
     """NEXT 324: that pid is mid-exec, its argv not laid out yet: a live, non-zombie process whose exe link reads but whose
     cmdline reads empty (Popen returns once execve has closed the child's close-on-exec pipe, before the kernel has written
-    the new argv and environ). Not an identity: a reason to look again, never to kill. Anything unreadable: False."""
+    the new argv and environ). Not an identity: a reason to look again, never to kill. A file that cannot be read (the pid
+    is gone, or its files are not ours): False. A stat that cannot be parsed gives no zombie verdict (fail closed: never
+    read as dead), so the exe link and cmdline still decide."""
     try:
-        if Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] in ("Z", "X"):
+        if _stat_state(Path(f"/proc/{pid}/stat").read_bytes()) in (b"Z", b"X"):
             return False
         os.readlink(f"/proc/{pid}/exe")
         return Path(f"/proc/{pid}/cmdline").read_bytes() == b""
-    except (OSError, IndexError, ValueError):
+    except OSError:
         return False
 
 
@@ -506,6 +516,32 @@ def _mid_exec_leader(pgid: int) -> bool:
         return False
 
 
+def _env_hop_leader(pgid: int, exes: set[str]) -> bool:
+    """NEXT 324 r1 m2: a session leader caught in the `#!/usr/bin/env bash` hop of a script tool (testssl.sh). The kernel
+    runs a script's shebang interpreter as [interpreter, its one optional argument, the script, the script's args], so for
+    a moment the leader's exe is env, argv[1] is "bash" and the run's tool is argv[2]; then env execs bash and argv[1] is
+    the tool. Only that shape counts: exe named exactly `env`, argv[2] one of the run's tools. Not an identity: a reason to
+    look again, never to kill. Anything unreadable: False."""
+    try:
+        if _session_id(pgid) != pgid:
+            return False
+        exe = _proc_exe(pgid)
+        if exe is None or os.path.basename(exe) != "env":
+            return False
+        argv = _proc_argv(pgid)
+        return bool(argv) and len(argv) > 2 and os.path.realpath(argv[2]) in exes
+    except (OSError, OverflowError, ValueError):
+        return False
+
+
+def _starting_as_run_tool(pgid: int, exes: set[str]) -> bool:
+    """Whether a group the kill's check just did not match is still to be looked at again (NEXT 324), each on positive
+    evidence only: its leader is mid-exec (`_mid_exec_leader`), in the env hop of a script tool (`_env_hop_leader`), or
+    matches now (r1 M1: the exec finished between the check's argv read and these reads). Never a reason to kill: the
+    group is killed only by the kill's own check on a later pass."""
+    return _mid_exec_leader(pgid) or _env_hop_leader(pgid, exes) or _leads_as_run_tool(pgid, exes)
+
+
 def _live_tool_groups(run_dir: Path, tools: dict | None, pgids: list[int] | None = None) -> list[int]:
     """The groups of this run's tool-pgids (or of `pgids`, already read) that are still one of its
     tools (`_leads_as_run_tool`): asked, never signalled. A zombie leader resolves to no exe and no
@@ -528,8 +564,8 @@ def kill_tool_groups(run_dir: Path, tools: dict | None,
     Anything else is left running and named in the log; a group that has already died, that is not
     ours to signal, or a machine without procfs is skipped, never an error. `skip`: groups an earlier
     pass already handled, so a re-read of the list neither re-checks nor re-logs them. `pending` (NEXT 324): a group left
-    alone because its leader is mid-exec (`_argv_pending`) is appended there too, so the caller looks again; it is never
-    killed on that reading."""
+    alone because its leader is still starting (`_starting_as_run_tool`: mid-exec, the env hop, or matching only on a
+    second read) is appended there too, so the caller looks again; it is never killed on that reading."""
     killed, exes = [], _tool_exes(tools)
     for pgid in _tool_pgids(run_dir):
         if pgid in skip:
@@ -538,9 +574,9 @@ def kill_tool_groups(run_dir: Path, tools: dict | None,
         # procfs (FileNotFoundError) is an OSError of some kind, and a number the kernel call refuses
         # outright is an OverflowError or ValueError: all of them a skip
         if not _leads_as_run_tool(pgid, exes):
-            if pending is not None and _mid_exec_leader(pgid):
+            if pending is not None and _starting_as_run_tool(pgid, exes):
                 pending.append(pgid)
-                LOG.info("pgid %d is starting (argv not laid out yet); looked at again", pgid)
+                LOG.info("pgid %d is starting (not identified yet); looked at again", pgid)
                 continue
             LOG.warning("pgid %d is no longer a scan tool; not killed", pgid)
             continue
@@ -1527,10 +1563,12 @@ class ScanManager:
         middle of the kill just costs one more pass, and the passes are bounded. Every group is
         checked first, because a pid written down minutes ago can be an unrelated program's by now.
 
-        Returns "" or the one sentence about the lines that are not a process group id at all, for
-        the caller to put in the run's reason; it is also written to stderr and the audit log, once,
-        here, where the file was read. `report` False: a second sweep of a stop that already
-        reported them kills the same way and says nothing ("")."""
+        Returns "" or the sentence(s) for the caller to put in the run's reason: the lines that are not a
+        process group id at all, and (NEXT 324) the groups still starting after the last pass, each pgid
+        once, not killed. Each is also written to stderr and the audit log, here. `report` False: a
+        second sweep of a stop that already reported the junk lines kills the same way and does not
+        report them again; a group still starting in this sweep is this sweep's own finding, so it is
+        always said."""
         state = self._load_quiet(run_dir)               # a junk run.json still has its groups killed
         tools = state.tools if state is not None else {}
         seen: set[int] = set()
@@ -1544,13 +1582,14 @@ class ScanManager:
                 break
             pending = []
             kill_tool_groups(run_dir, tools, skip=seen, pending=pending)   # checked kill; a skipped group is left alone
-            seen.update(set(fresh) - set(pending))         # NEXT 324: one caught mid-exec is looked at again next pass
+            seen.update(set(fresh) - set(pending))         # NEXT 324: one still starting is looked at again next pass
             time.sleep(0.05)                     # let a tool starting now record itself
         note = self._report_junk_pgids(run_dir, list(junk)) if report else ""
-        if pending:                              # still mid-exec after the last pass: not killed, and said so
-            LOG.warning("tool group(s) %s could not be identified; not killed", pending)
-            left = (f"tool group(s) {', '.join(map(str, pending))} could not be identified (still starting); "
-                    f"not killed")
+        if pending:                              # still starting after the last pass: not killed, and said so
+            groups = list(dict.fromkeys(pending))  # a pgid written twice is named once (r1 n6)
+            LOG.warning("tool group(s) %s could not be identified; not killed", groups)
+            left = self._report_note(run_dir, f"tool group(s) {', '.join(map(str, groups))} could not be "
+                                              f"identified (still starting); not killed")
             note = f"{note}; {left}" if note else left
         return note
 
@@ -1560,7 +1599,11 @@ class ScanManager:
         guard's own shape, so its row reads like every other row there) — and hand it back."""
         if not junk:
             return ""
-        note = _junk_pgids_note(junk)
+        return self._report_note(run_dir, _junk_pgids_note(junk))
+
+    def _report_note(self, run_dir: Path, note: str) -> str:
+        """One sentence about this run's tool-pgids, said to stderr and as one NOTED record in the site's guard log
+        (`_report_junk_pgids`), and handed back. Neither write can abort a kill."""
         try:
             print(f"scan: warning: {run_dir.parent.name}/{run_dir.name}: {note}", file=sys.stderr)
         except (OSError, ValueError):   # a closed or broken stderr: the audit log is still written

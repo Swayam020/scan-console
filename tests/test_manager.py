@@ -1231,8 +1231,8 @@ def test_a_forced_stop_over_20000_junk_lines_is_quick_and_its_note_is_short(runs
     took 8 s: ~0.41 s thread CPU now, cap 2.0 s).
 
     NEXT 324 n8: with one group that stays mid-exec (never laid out) each of the two sweeps runs all TOOL_KILL_PASSES
-    passes, three reads each (junk, pgids, the kill's own), so the cap counts 3 reads per pass per sweep: 65 measured
-    (85 cap) against 45 measured (65 cap) without it."""
+    passes, three reads each (junk, pgids, the kill's own), so the cap counts 3 reads per pass per sweep: 65-66 measured
+    (85 cap) against 45-47 measured (65 cap) without it."""
     reads, parsed = [0], [0]
     real_lines, real_pgid = manager_module._tool_pgid_lines, manager_module._pgid
     monkeypatch.setattr(manager_module, "_tool_pgid_lines",
