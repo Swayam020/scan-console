@@ -104,3 +104,54 @@ def test_readme_tiers_match_the_engine():
     assert "`product-build`" in text                                     # the likely tier's evidence (vmsa)
     assert "a critical or a high rule cannot list `banner`" in text      # rules.py BANNER_NOT_CRITICAL
     assert "the exact package build the service reports" in text         # NEXT 317's words, never "installed"
+    # r1 (review 5ef64058 NIT-3/NIT-4): rules.py VULN_CONFIDENCES and _vuln_row_ok; mixed groups still say "update where a fix is"
+    assert "never `product-build`" in text and "reads only `distro` and `authenticated` rows" in text
+    assert "never to update to a fixed version" in text
+
+
+# r1 (review 5ef64058): SHOULD-1 Patching, SHOULD-2 drawer lede, NIT-1 cve key, NIT-7 parity, NIT-8 one wording
+def test_a_missing_and_a_null_cve_are_one_key_on_both_sides():
+    rows = [{k: v for k, v in _row("x").items() if k != "cve"}, {**_row("x"), "cve": None}]
+    src = (f"const m = await import({json.dumps((UI / 'model.js').as_uri())});\n"
+           f"console.log(JSON.stringify(m.fixLine({json.dumps(rows)})));")
+    out = _node("globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };\n(async () => {\n" + src + "\n})();")
+    assert out == report_plan.fix_line(rows) == FIX1
+
+
+PATCHING = r"""
+globalThis.document = { querySelector: () => null, querySelectorAll: () => [], createElement: () => ({ remove() {} }), head: { appendChild() {} } };
+const m = await import(MODEL);
+const { mount } = await import(PAGE);
+const devs = { '192.0.2.20': { id: '192.0.2.20', ports: [{ port: 22, product: 'OpenSSH', version: '8.9p1', service: 'ssh' }] },
+               '192.0.2.21': { id: '192.0.2.21', ports: [{ port: 443, product: 'nginx', version: '1.18.0', service: 'https' }] } };
+const feed = { state: { headline: ROWS }, device: (id) => devs[id], devices: () => Object.values(devs), on: () => () => {} };
+const id = (s) => String(s ?? '');
+const ctx = { model: m, ui: { esc: id, svgIcon: () => '', head: (a) => a, fmt: id, sevMark: (l) => l, kevTag: () => '', soonBanner: () => '' } };
+const host = { innerHTML: '', addEventListener() {}, removeEventListener() {}, querySelector: () => null };
+mount(host, feed, ctx);
+console.log(JSON.stringify(host.innerHTML));
+"""
+
+
+def test_patching_never_offers_a_patch_for_a_no_fix_group():
+    rows = [_row("CVE-2026-0001", NOFIX), _row("CVE-2026-0002", NOFIX),                       # OpenSSH: no fix released
+            {**_row("CVE-2026-0003"), "device": "192.0.2.21", "port": 443}]                   # nginx: fixable
+    src = (PATCHING.replace("MODEL", json.dumps((UI / "model.js").as_uri()))
+           .replace("PAGE", json.dumps((UI / "pages" / "patching.js").as_uri())).replace("ROWS", json.dumps(rows)))
+    html = _node("(async () => {\n" + src + "\n})();")
+    ssh = html[html.index("OpenSSH 8.9p1"):]
+    ssh = ssh[:ssh.index("</tr>")]
+    assert NOFIXN in ssh and '<td class="num pt-cvecol">0</td>' in ssh and "No fix released yet" in ssh and ">Patch<" not in ssh
+    web = html[html.index("nginx 1.18.0"):]
+    web = web[:web.index("</tr>")]
+    assert FIX1 in web and '<td class="num pt-cvecol">1</td>' in web and ">Patch<" in web
+    assert "<b>1</b> CVE it clears" in html                                 # the page total: the fixable CVE only
+
+
+def test_the_drawer_says_where_a_fix_is_released_in_the_plans_words():
+    fr = (UI / "frame.js").read_text()
+    assert "To fix one, update the software it names where a fix is released;" in fr
+    assert "out.push(`No fix is released yet for ${name(nofix)} on ${devs(nofix)}: ${model.NOFIX_WATCH}`);" in fr
+    assert "has not released a fix" not in fr
+    # the fallback Patching view counts only the CVEs a fix clears
+    assert "${new Set(g.rows.filter((r) => !model.isNoFix(r)).map((r) => r.cve)).size}" in fr

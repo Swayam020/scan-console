@@ -520,7 +520,7 @@ export const isNoFix = (r) => tierOf(r) === 'confirmed' && r.status === 'vulnera
 /** What to do about one plan group, from its rows (report_plan.py fix_line, pinned equal): no no-fix row -> FIX_LINE(_MANY);
  *  every row no-fix -> NOFIX_LINE(_MANY); some -> update where a fix is released, naming how many CVEs have a no-fix row. */
 export function fixLine(rows) {
-  const cves = new Set(rows.map((r) => r.cve)), nofix = new Set(rows.filter(isNoFix).map((r) => r.cve)), n = cves.size, k = nofix.size;
+  const id = (r) => r.cve ?? null, cves = new Set(rows.map(id)), nofix = new Set(rows.filter(isNoFix).map(id)), n = cves.size, k = nofix.size;
   if (!k) return n > 1 ? FIX_LINE_MANY : FIX_LINE;
   if (rows.every(isNoFix)) return n > 1 ? NOFIX_LINE_MANY : NOFIX_LINE;
   const which = n === 1 ? 'this CVE has' : k === n ? 'each of these CVEs has' : `${k} of these ${n} CVEs ${k === 1 ? 'has' : 'have'}`;

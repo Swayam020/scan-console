@@ -61,7 +61,7 @@ def test_the_panel_says_what_to_do_with_the_facts_it_has_and_keeps_the_nvd_text_
     assert "out.push(`Install the distribution's security update for ${name(sure)} on ${devs(sure)}, then re-scan.`);" in frame
     # review 0456ef20 MUST 1: a confirmed row with no fix released is never told to install an update
     assert "sure = conf1.filter((r) => r.status !== NOFIX), nofix = conf1.filter((r) => r.status === NOFIX)" in frame
-    assert "out.push(`The distribution has not released a fix for ${name(nofix)} on ${devs(nofix)} yet:" in frame
+    assert "out.push(`No fix is released yet for ${name(nofix)} on ${devs(nofix)}: ${model.NOFIX_WATCH}`);" in frame   # NEXT 325
     assert "const NOFIX = 'vulnerable, no fix released'" in frame
     assert "<h3>Technical description</h3><p class=\"steel cv-nvd\">${esc(clientText(ci.title))}</p>" in frame
     vulns = (UI / "pages" / "vulns.js").read_text()
