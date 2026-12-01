@@ -12,6 +12,7 @@ from scanengine.grammar import Ctx, Grammar, Refused, int_between, target_ip
 from scanengine.guard import Guard, Stopped
 from scanengine.intensity import DEFAULT_INTENSITY, SCALE, TODAY, Intensity
 from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES
+from scanengine.parsers import nuclei_lines
 from scanengine.scope import NameMap
 
 
@@ -1285,6 +1286,76 @@ def test_next361_every_nuclei_call_omits_the_raw_request_and_response(ctx, tmp_p
 def test_next361_a_caller_cannot_put_the_raw_pairs_back(ctx, tmp_path, extra):
     with pytest.raises(Refused):
         nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as", *extra])
+
+
+# NEXT 361: what nuclei 3.11.1 still writes under -omit-raw (loopback test in a no-network namespace,
+# /data/agentic/briefs/next361-omitraw/summary.txt): `curl-command` repeats the request, and a template that reuses a
+# value the device returned (an internal extractor in a later request's header) puts that value in it unmasked.
+RAW_HIT = {"template-id": "t", "info": {"name": "n", "severity": "high"}, "matcher-name": "pw-line",
+           "matcher-status": True, "extracted-results": ["v2.1"], "matched-at": "http://192.0.2.5:80/next",
+           "request": "GET /next HTTP/1.1\r\nX-Auth: SECRET-PASSWORD\r\n\r\n",
+           "response": "HTTP/1.1 200 OK\r\n\r\nadmin_password=SECRET-PASSWORD",
+           "curl-command": "curl -X 'GET' -H 'X-Auth: SECRET-PASSWORD' 'http://192.0.2.5:80/next'"}
+RAW_HIT_KEPT = {k: v for k, v in RAW_HIT.items() if k not in ("request", "response", "curl-command")}
+NUCLEI_JLE = ["-u", "http://192.0.2.5:80", "-as", "-jle", "nuclei.jsonl"]
+
+
+def fake_nuclei(ctx, tmp_path, lines: list[str], sleep: float = 0.0, torn: str = ""):
+    """A guard whose nuclei writes `lines` (then an unterminated `torn` tail) to its -jle file, then sleeps."""
+    script = tmp_path / "fake-nuclei.py"
+    script.write_text("#!" + sys.executable + "\n"
+                      "import sys, time\n"
+                      "out = sys.argv[sys.argv.index('-jle') + 1]\n"
+                      "with open(out, 'w') as f:\n"
+                      f"    f.write(''.join(l + '\\n' for l in {lines!r}) + {torn!r})\n"
+                      f"time.sleep({sleep!r})\n", encoding="utf-8")
+    script.chmod(0o755)
+    return Guard(ctx, tmp_path / "audit.jsonl", {"nuclei": str(script)}, intensity=TODAY)
+
+
+def test_next361_the_guard_drops_the_raw_keys_from_every_nuclei_line(ctx, tmp_path):
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT), "", json.dumps(RAW_HIT_KEPT)])
+    assert g.call("nuclei", NUCLEI_JLE, "n.log") == 0
+    text = (ctx.run_dir / "nuclei.jsonl").read_text()
+    assert "SECRET" not in text
+    assert [json.loads(l) for l in text.splitlines() if l.strip()] == [RAW_HIT_KEPT, RAW_HIT_KEPT]  # proof, in order
+
+
+def test_next361_the_curl_command_omit_raw_leaves_is_dropped(ctx, tmp_path):
+    """The line nuclei 3.11.1 writes under -omit-raw: no request or response, but the curl command with the device's
+    value reused in a header (summary.txt, leak3)."""
+    omit_raw_hit = RAW_HIT_KEPT | {"curl-command": RAW_HIT["curl-command"]}
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(omit_raw_hit)])
+    g.call("nuclei", NUCLEI_JLE, "n.log")
+    assert json.loads((ctx.run_dir / "nuclei.jsonl").read_text()) == RAW_HIT_KEPT
+
+
+def test_next361_a_nuclei_call_killed_at_its_timeout_is_scrubbed_too(ctx, tmp_path):
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)], sleep=30)
+    with pytest.raises(_subprocess.TimeoutExpired):
+        g.call("nuclei", NUCLEI_JLE, "n.log", timeout=1.5)
+    assert json.loads((ctx.run_dir / "nuclei.jsonl").read_text()) == RAW_HIT_KEPT
+
+
+def test_next361_a_nuclei_call_ended_by_stop_is_scrubbed_too(ctx, tmp_path):
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)], sleep=30)
+    threading.Timer(1.0, g.stop).start()
+    with pytest.raises(Stopped):
+        g.call("nuclei", NUCLEI_JLE, "n.log")
+    assert json.loads((ctx.run_dir / "nuclei.jsonl").read_text()) == RAW_HIT_KEPT
+
+
+def test_next361_a_torn_last_line_loses_its_raw_tail_and_stays_torn(ctx, tmp_path):
+    """A kill mid-write leaves an unparseable last line: it is cut before its first raw key, so the reader still
+    counts it as one dropped line (parsers.nuclei_lines) and it holds none of the raw text."""
+    whole = json.dumps(RAW_HIT)
+    g = fake_nuclei(ctx, tmp_path, [whole], torn=whole[:whole.index('"curl-command"') + 30])
+    g.call("nuclei", NUCLEI_JLE, "n.log")
+    text = (ctx.run_dir / "nuclei.jsonl").read_text()
+    assert "SECRET" not in text and not [k for k in ('"request"', '"response"', '"curl-command"') if k in text]
+    found, dropped = nuclei_lines(ctx.run_dir / "nuclei.jsonl")
+    assert len(found) == 1 and dropped == 1
+
 
 
 def test_nuclei_always_excludes_the_dns_and_whois_protocols(ctx, tmp_path):

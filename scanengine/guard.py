@@ -89,8 +89,8 @@ from urllib.parse import urlsplit
 
 from scanengine.auditlog import append
 from scanengine.budget import FAMILY, Budget, Slot
-from scanengine.grammar import (GRAMMARS, PINNED_CONFIG_DIR, TESTSSL_MASS_MAX_WAIT, Ctx, Grammar, Refused,
-                                call_names, probe_depth, vet_siem_ssh)
+from scanengine.grammar import (GRAMMARS, NUCLEI_RAW_KEYS, PINNED_CONFIG_DIR, TESTSSL_MASS_MAX_WAIT, Ctx, Grammar,
+                                Refused, call_names, probe_depth, vet_siem_ssh)
 from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling, httpx_limits,
                                   naabu_rate, nmap_limits, nmap_lone_rate, nmap_max_rate,
                                   nuclei_rl, slots_of, tls_parallel_of)
@@ -852,6 +852,8 @@ class Guard:
             finally:
                 with self._lock:
                     self._procs.discard(proc)
+                if tool == "nuclei":            # NEXT 361: however the call ended (exit, timeout, Stop)
+                    drop_nuclei_raw(argv)
         if self.stopped:
             raise Stopped("run was stopped")
         return rc
@@ -958,6 +960,48 @@ def _host_or_range(host: str) -> Net | None:
         return Net(f"{base}/{int(prefix)}", strict=True)
     except ValueError:
         return None
+
+
+_RAW_MARKS = tuple(f'"{k}"'.encode() for k in sorted(NUCLEI_RAW_KEYS))
+
+
+def drop_nuclei_raw(argv: list[str]) -> None:
+    """NEXT 361: the raw exchange out of a finished nuclei call's -jle file (grammar.NUCLEI_RAW_KEYS), so what the
+    device returned is not kept in the run folder. A line holding none is left byte for byte; a line that does not
+    parse (a kill mid-write) is cut before its first raw key name and stays unparseable, counted as dropped by
+    parsers.nuclei_lines as before. Rewritten through a temporary file in the same folder, its mode kept."""
+    if "-jle" not in argv:
+        return
+    path = Path(argv[argv.index("-jle") + 1])
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:             # nuclei writes no file when it finds nothing
+        return
+    out = []
+    for line in data.split(b"\n"):
+        if not any(m in line for m in _RAW_MARKS):
+            out.append(line)
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict):
+            out.append(json.dumps({k: v for k, v in obj.items() if k not in NUCLEI_RAW_KEYS}).encode())
+        else:
+            out.append(line[:min(line.find(m) for m in _RAW_MARKS if m in line)])
+    clean = b"\n".join(out)
+    if clean == data:
+        return
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(clean)
+        os.chmod(tmp, path.stat().st_mode & 0o777)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def _kill_group(proc: subprocess.Popen, grace: float = 5.0) -> None:

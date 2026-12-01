@@ -33,6 +33,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from scanengine import outside_fetch
+from scanengine.grammar import NUCLEI_RAW_KEYS
 from scanengine.diff import _product_key, previous_run
 from scanengine.nuclei_pass_a import PASS_A_RULE
 from scanengine.nuclei_pass_b import PASS_B_AS_RULE, PASS_B_FALLBACK_RULE, PASS_B_RULE
@@ -192,11 +193,6 @@ class Baseline:
     lines: list[dict]                  # the baseline's merged nuclei.jsonl objects
     hosts: dict[str, dict]             # host_ports() of the baseline
     macs: dict[str, str] = field(default_factory=dict)   # host_macs() of the baseline
-
-
-# NEXT 361: what nuclei's -omit-raw leaves out of a hit, and the curl command that repeats its request. A run from
-# before the guard forced -omit-raw kept them, and a carried line is copied run after run: they are dropped on load.
-RAW_KEYS = frozenset({"request", "response", "curl-command"})
 
 
 def _valid_line(obj: dict) -> bool:
@@ -365,7 +361,8 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
                     for url, fp in current_fingerprints(prev / "httpx.json").items()}
     else:
         return None, f"run {prev.name} has no httpx.json"
-    lines = [_bounded({k: v for k, v in o.items() if k not in RAW_KEYS})
+    # NEXT 361: a run from before the guard dropped the raw keys kept them, and a carried line is copied run after run
+    lines = [_bounded({k: v for k, v in o.items() if k not in NUCLEI_RAW_KEYS})
              for o in jsonl(prev / "nuclei.jsonl")[0] if _valid_line(o)]
     return Baseline(prev.name, prev, services, lines, host_ports(prev), host_macs(prev)), None
 
