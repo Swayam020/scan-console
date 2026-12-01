@@ -373,6 +373,19 @@ def _session_id(pid: int) -> int:
     return os.getsid(pid)
 
 
+def _argv_pending(pid: int) -> bool:
+    """NEXT 324: that pid is mid-exec, its argv not laid out yet: a live, non-zombie process whose exe link reads but whose
+    cmdline reads empty (Popen returns once execve has closed the child's close-on-exec pipe, before the kernel has written
+    the new argv and environ). Not an identity: a reason to look again, never to kill. Anything unreadable: False."""
+    try:
+        if Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] in ("Z", "X"):
+            return False
+        os.readlink(f"/proc/{pid}/exe")
+        return Path(f"/proc/{pid}/cmdline").read_bytes() == b""
+    except (OSError, IndexError, ValueError):
+        return False
+
+
 def _proc_exe(pid: int) -> str | None:
     """The real path of the binary that pid runs, or None when /proc cannot say: no procfs, a pid
     that is gone, a process whose files are not ours to read."""
@@ -485,6 +498,14 @@ def _leads_as_run_tool(pgid: int, exes: set[str]) -> bool:
         return False
 
 
+def _mid_exec_leader(pgid: int) -> bool:
+    """A session leader whose argv is not laid out yet (`_argv_pending`); anything unreadable: False."""
+    try:
+        return _session_id(pgid) == pgid and _argv_pending(pgid)
+    except (OSError, OverflowError, ValueError):
+        return False
+
+
 def _live_tool_groups(run_dir: Path, tools: dict | None, pgids: list[int] | None = None) -> list[int]:
     """The groups of this run's tool-pgids (or of `pgids`, already read) that are still one of its
     tools (`_leads_as_run_tool`): asked, never signalled. A zombie leader resolves to no exe and no
@@ -495,7 +516,7 @@ def _live_tool_groups(run_dir: Path, tools: dict | None, pgids: list[int] | None
 
 
 def kill_tool_groups(run_dir: Path, tools: dict | None,
-                     skip: frozenset[int] | set[int] = frozenset()) -> list[int]:
+                     skip: frozenset[int] | set[int] = frozenset(), pending: list[int] | None = None) -> list[int]:
     """Kill the tool groups this run's guard recorded whose leader is still one of its tools, and
     return the pgids killed (audit 1, 14 Nov).
 
@@ -506,7 +527,9 @@ def kill_tool_groups(run_dir: Path, tools: dict | None,
     /proc/<pid>/exe, or by argv[1] for a script — to a path run.json recorded for this run's tools.
     Anything else is left running and named in the log; a group that has already died, that is not
     ours to signal, or a machine without procfs is skipped, never an error. `skip`: groups an earlier
-    pass already handled, so a re-read of the list neither re-checks nor re-logs them."""
+    pass already handled, so a re-read of the list neither re-checks nor re-logs them. `pending` (NEXT 324): a group left
+    alone because its leader is mid-exec (`_argv_pending`) is appended there too, so the caller looks again; it is never
+    killed on that reading."""
     killed, exes = [], _tool_exes(tools)
     for pgid in _tool_pgids(run_dir):
         if pgid in skip:
@@ -515,6 +538,10 @@ def kill_tool_groups(run_dir: Path, tools: dict | None,
         # procfs (FileNotFoundError) is an OSError of some kind, and a number the kernel call refuses
         # outright is an OverflowError or ValueError: all of them a skip
         if not _leads_as_run_tool(pgid, exes):
+            if pending is not None and _mid_exec_leader(pgid):
+                pending.append(pgid)
+                LOG.info("pgid %d is starting (argv not laid out yet); looked at again", pgid)
+                continue
             LOG.warning("pgid %d is no longer a scan tool; not killed", pgid)
             continue
         _kill_group(pgid)
@@ -1508,16 +1535,24 @@ class ScanManager:
         tools = state.tools if state is not None else {}
         seen: set[int] = set()
         junk: dict[str, None] = {}                         # an ordered set: O(1) per line
+        pending: list[int] = []
         for _ in range(TOOL_KILL_PASSES):
             for line in _tool_pgid_junk(run_dir):
                 junk.setdefault(line)                      # the same torn line on every pass
             fresh = [pgid for pgid in _tool_pgids(run_dir) if pgid not in seen]
             if not fresh:
                 break
-            kill_tool_groups(run_dir, tools, skip=seen)   # checked kill; a group it skips is left alone
-            seen.update(fresh)
+            pending = []
+            kill_tool_groups(run_dir, tools, skip=seen, pending=pending)   # checked kill; a skipped group is left alone
+            seen.update(set(fresh) - set(pending))         # NEXT 324: one caught mid-exec is looked at again next pass
             time.sleep(0.05)                     # let a tool starting now record itself
-        return self._report_junk_pgids(run_dir, list(junk)) if report else ""
+        note = self._report_junk_pgids(run_dir, list(junk)) if report else ""
+        if pending:                              # still mid-exec after the last pass: not killed, and said so
+            LOG.warning("tool group(s) %s could not be identified; not killed", pending)
+            left = (f"tool group(s) {', '.join(map(str, pending))} could not be identified (still starting); "
+                    f"not killed")
+            note = f"{note}; {left}" if note else left
+        return note
 
     def _report_junk_pgids(self, run_dir: Path, junk: list[str]) -> str:
         """Say the one sentence in the two places a person looks — this process's stderr, as it

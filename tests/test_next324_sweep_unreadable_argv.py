@@ -20,20 +20,22 @@ class Exec:
     """argv of PID reads empty (mid-exec) for its first `empty` reads, then `then`."""
 
     def __init__(self, seen, empty, then=TESTSSL):
-        self.left, self.then, self.reads = empty, then, 0
+        self.left, self.then, self.reads, self.empty_now = empty, then, 0, False
         seen.argv, self._argv = self.argv, seen.argv
 
     def argv(self, pid):
         if pid != PID:
             return self._argv(pid)
         self.reads += 1
-        if self.left > 0:
+        self.empty_now = self.left > 0
+        if self.empty_now:
             self.left -= 1
             return None
         return self.then
 
     def pending(self, pid):
-        return pid == PID and self.left > 0
+        """What /proc says right after that argv read: still empty, or laid out."""
+        return pid == PID and self.empty_now
 
 
 def _setup(runs_root, fake_proc, monkeypatch, empty, then=TESTSSL):  # noqa: F811
