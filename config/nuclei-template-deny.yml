@@ -294,3 +294,22 @@ templates:
     reason: "Outside fetch the detector misses: Linkerd - an l5d-dtab header routes the request to interact.sh:443"
   - path: http/vulnerabilities/wordpress/w3c-total-cache-ssrf.yaml
     reason: "Outside fetch the detector misses: W3 Total Cache - minify.php?file= is a deflated http://rfi.nessus.org/rfi.txt the target fetches"
+  # Fix round 3 (Swayam 352-R3-1N, 1 Dec): critical re-review fc53fd33 MF-1..MF-6 + the pen's Q2/Q3, exactly these 9
+  - path: http/misconfiguration/aem/aem-cached-pages.yaml
+    reason: "MF-1 Writes: AEM - GET /dispatcher/invalidate.cache with CQ-Handle/CQ-Path /content flushes the dispatcher cache for the whole /content tree (the matcher wants <H1>OK</H1>)"
+  - path: http/cves/2024/CVE-2024-7714.yaml
+    reason: "MF-2 Writes: AI Assistant with ChatGPT by AYS - admin-ajax function=ays_chatgpt_disconnect disconnects the plugin from OpenAI (disables it; the matcher wants true)"
+  - path: http/vulnerabilities/ruijie/ruijie-excu-shell.yaml
+    reason: "MF-3 Command: Ruijie switch - GET /EXCU_SHELL with Command1: show running-config runs a CLI command with no login (returns the full config, secrets included)"
+  - path: http/cves/2024/CVE-2024-6235.yaml
+    reason: "MF-4 Session: NetScaler Console - User-Name: nsroot + Mps-Internal-Request: true acts as the admin and extracts the ADM_SESSIONID session secret"
+  - path: http/vulnerabilities/other/nacos-auth-bypass.yaml
+    reason: "MF-5 Fixed credential: Nacos - the default serverIdentity: security key/value (a shared secret) used as auth to read the user list with password hashes"
+  - path: http/cves/2023/CVE-2023-22893.yaml
+    reason: "MF-6 Forged: Strapi - an alg-none Cognito id_token logs in as a made-up user (Strapi can register it on first login) and returns its jwt"
+  - path: http/cves/2026/CVE-2026-80462.yaml
+    reason: "Pen Q2 Forged: Chef Automate - a fixed client certificate (deployment-service) in the Grpc-Metadata-Grpcgateway-X-Client-Cert header asserts a service identity"
+  - path: http/cves/2026/CVE-2026-25555.yaml
+    reason: "Pen Q2 Fixed credential: OpenBullet2 - an empty X-Api-Key accepted as the admin key (same as the denied CVE-2026-85595)"
+  - path: http/vulnerabilities/other/slims-xss.yaml
+    reason: "Pen Q3 Fixed credential: SLiMS - the GET logs in with the fixed admin/password member account (failed logins can lock the account)"
