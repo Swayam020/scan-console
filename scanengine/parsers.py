@@ -277,6 +277,22 @@ NAMEISH = NAME_SPEC
 NAME_MAX = 253
 
 
+TLS_TEXT_KEYS = ("not_before", "not_after", "subject_dn", "subject_cn", "issuer_dn", "issuer_cn")
+TLS_FLAG_KEYS = ("mismatched", "self_signed")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _tls_object(raw) -> dict | None:
+    """NEXT 353: the certificate fields httpx -tls-grab already wrote, and nothing else of that object: six strings (control
+    characters out, length-bounded like a title; rendered escaped) and two flags that are exactly True/False. None when
+    nothing usable is there, so a row without it means the scanner was shown no certificate."""
+    if not isinstance(raw, dict):
+        return None
+    out = {k: _text(_CONTROL.sub(" ", raw[k])) for k in TLS_TEXT_KEYS if isinstance(raw.get(k), str) and raw[k]}
+    out |= {k: raw[k] for k in TLS_FLAG_KEYS if type(raw.get(k)) is bool}
+    return out or None
+
+
 def parse_httpx(path: Path) -> list[dict]:
     """httpx -json: one row per answered URL, {ip, port: int, scheme, url, status, title,
     webserver, tech}, plus `name` (the hostname, or None) on a row the web stage merged in from a
@@ -318,6 +334,8 @@ def httpx_pairs(path: Path) -> tuple[list[tuple[dict, dict]], int]:
                "status": status if type(status) is int else None,
                "title": _text(obj.get("title")), "webserver": _text(obj.get("webserver")),
                "tech": [_text(t) for t in tech if isinstance(t, str)]}
+        if _tls_object(obj.get("tls")):      # NEXT 353: additive; only the certificate fields, bounded
+            row["tls"] = _tls_object(obj["tls"])
         if "name" in obj:      # a merged name row keeps the vetted IP as its ip (a device is
             raw_name = obj["name"]    # still a device) and gains the name it served under
             row["name"] = raw_name if isinstance(raw_name, str) \

@@ -293,6 +293,8 @@ def _records(run_dir: Path, oui_table: dict, cdn_table: cdn.Table) -> dict[str, 
     edges = cdn.edges(run_dir, cdn_table)      # which answered URLs are a CDN's edge
     for row in parse_httpx(run_dir / "httpx.json"):
         served = {k: row[k] for k in ("port", "url", "status", "title", "webserver", "tech")}
+        if row.get("tls"):                     # NEXT 353: the certificate fields httpx already read (bounded by the parser)
+            served["tls"] = row["tls"]
         if row.get("name"):                    # a name call: which name this service answered for
             served["name"] = row["name"]
         if row["url"] in edges:                # and, when the table can say, that it is an edge
