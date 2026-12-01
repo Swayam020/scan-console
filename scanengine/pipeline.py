@@ -104,6 +104,18 @@ def _attempt(stage, func) -> None:
         stage.state, stage.reason = "failed", f"{type(exc).__name__}: {exc}"
 
 
+def _record_raw_left(stage, guard) -> None:
+    """NEXT 388(b): the web stage's `raw_scrub_failed`, the results files that still hold raw data after one more try
+    (Guard.raw_left), recorded only when there is one; the report says so. A guard with no such count (a test's stand-in)
+    or one that fails records nothing: a count must never stop the run."""
+    try:
+        left = guard.raw_left()
+    except Exception:                   # noqa: BLE001 — an AttributeError from a stand-in guard included
+        return
+    if type(left) is int and left > 0:
+        stage.counts = dict(stage.counts or {}) | {"raw_scrub_failed": left}
+
+
 def _counts_in(name: str, state: RunState, ctx: StageContext) -> dict:
     """What `estimate` needs, from the upstream stages' recorded counts (discover `live`, ports
     `with_open`) and the run's own inputs; {} when an upstream count is not there, which is no
@@ -298,6 +310,8 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             used += max(0.0, _monotonic() - t0)
         stage.finished = now_iso()
         stage.counts = dict(stage.counts or {}) | extra
+        if name == "web":
+            _record_raw_left(stage, ctx.guard)
         if name == "ports" and (stage.counts or {}).get("scanner") == "naabu+nmap":
             # GIVEUP-1: the sweep mode naabu ran in (the guard passes -s s when it is privileged)
             stage.counts["naabu_mode"] = \

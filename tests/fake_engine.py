@@ -379,6 +379,13 @@ def main(argv) -> int:
         # one line that is not a pid at all, as a torn append would leave: no group to kill
         with open(run_dir / "tool-pgids", "a") as pgids:
             pgids.write("not-a-pid\n")
+    die_gate = os.environ.get("FAKE_DIE_ALONE")
+    if die_gate is not None:
+        # NEXT 383: an engine that dies on its own mid-call (no run end, run.json still `running`), its tools gone
+        while not Path(die_gate).exists():
+            time.sleep(0.05)
+        kill_own_tools()
+        os._exit(3)
     if staged is not None:
         return run_staged(state, run_dir, Path(staged), Path(os.environ["FAKE_GATE"]), kill_own_tools,
                           stopped=lambda: bool(stop))

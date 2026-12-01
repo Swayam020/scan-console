@@ -1690,7 +1690,7 @@ def test_next361_no_flag_value_can_be_spelled_jle(ctx, tmp_path):
 def test_next361_a_failed_scrub_is_audited_and_never_hides_the_calls_own_error(ctx, tmp_path, monkeypatch):
     def broken(path):
         raise OSError("disk full")
-    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", broken)
+    monkeypatch.setattr(_guard, "scrub_raw_output", broken)
     g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)], sleep=30)
     with pytest.raises(_subprocess.TimeoutExpired):                # the timeout, not the OSError
         g.call("nuclei", NUCLEI_JLE, "n.log", timeout=1.5)
@@ -1716,8 +1716,8 @@ def test_next361_a_call_start_never_sweeps_the_listed_files(ctx, tmp_path, monke
     listed file (O(calls^2): the 1,000-device harness's web stage went 58 -> 119 s). Counted work, not time."""
     left = [listed_raw(ctx, f"nuclei/dev{i}-a.jsonl") for i in range(40)]
     seen = []
-    real = _guard.scrub_nuclei_jsonl
-    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", lambda path: (seen.append(path), real(path)))
+    real = _guard.scrub_raw_output
+    monkeypatch.setattr(_guard, "scrub_raw_output", lambda path: (seen.append(path), real(path)))
     g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)])
     g.call("nuclei", NUCLEI_JLE, "n.log")
     assert [p.name for p in seen] == ["nuclei.jsonl"]
@@ -1728,28 +1728,28 @@ def test_next361_a_call_start_never_sweeps_the_listed_files(ctx, tmp_path, monke
 
 
 def test_next361_a_file_whose_own_scrub_failed_is_retried_at_the_next_call(ctx, tmp_path, monkeypatch):
-    real, fail = _guard.scrub_nuclei_jsonl, {"on": True}
+    real, fail = _guard.scrub_raw_output, {"on": True}
 
     def flaky(path):
         if fail["on"]:
             raise OSError("disk full")
         real(path)
-    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", flaky)
+    monkeypatch.setattr(_guard, "scrub_raw_output", flaky)
     g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)])
     with pytest.raises(OSError, match="disk full"):
         g.call("nuclei", NUCLEI_JLE, "n.log")
     first = ctx.run_dir / "nuclei.jsonl"
-    assert json.loads(first.read_text()) == RAW_HIT and g._scrub_failed == {first}
+    assert json.loads(first.read_text()) == RAW_HIT and set(g._scrub_failed) == {first}
     fail["on"] = False
     assert g.call("nuclei", ["-u", "http://192.0.2.5:80", "-as", "-jle", "other.jsonl"], "n2.log") == 0
-    assert json.loads(first.read_text()) == RAW_HIT_KEPT and g._scrub_failed == set()
+    assert json.loads(first.read_text()) == RAW_HIT_KEPT and not g._scrub_failed
 
 
 def test_next361_a_call_inside_an_outer_except_still_fails_on_its_own_scrub(ctx, tmp_path, monkeypatch):
     """Final MIN-2: the call's own error is recorded explicitly; an outer handler's exception is not the call's."""
     def broken(path):
         raise OSError("disk full")
-    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", broken)
+    monkeypatch.setattr(_guard, "scrub_raw_output", broken)
     g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)])
     try:
         raise KeyError("the caller's own handled error")
@@ -1763,7 +1763,7 @@ def test_next361_any_scrub_failure_is_audited(ctx, tmp_path, monkeypatch, exc):
     """Final nit 2: not only an OSError; alone the failure is still the call's error."""
     def broken(path):
         raise exc
-    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", broken)
+    monkeypatch.setattr(_guard, "scrub_raw_output", broken)
     g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)])
     with pytest.raises(type(exc)):
         g.call("nuclei", NUCLEI_JLE, "n.log")
@@ -1837,13 +1837,13 @@ def test_next361_the_sweep_never_touches_another_run_folder(ctx, tmp_path):
 
 def test_next361_a_failed_sweep_is_audited_and_goes_on(ctx, tmp_path, monkeypatch):
     bad, good = listed_raw(ctx, "nuclei/dev1-a.jsonl"), listed_raw(ctx, "nuclei/dev2-a.jsonl")
-    real = _guard.scrub_nuclei_jsonl
+    real = _guard.scrub_raw_output
 
     def broken_for_the_old_file(path):
         if path.name == "dev1-a.jsonl":
             raise OSError("read-only")
         real(path)
-    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", broken_for_the_old_file)
+    monkeypatch.setattr(_guard, "scrub_raw_output", broken_for_the_old_file)
     nuclei_guard(ctx, tmp_path).sweep_nuclei_raw(running_too=True)     # never raises
     assert json.loads(good.read_text()) == RAW_HIT_KEPT and json.loads(bad.read_text()) == RAW_HIT
     assert any(r["result"] == "SCRUB-FAILED" and "read-only" in r["reason"] for r in audit_lines(tmp_path))
@@ -1856,25 +1856,25 @@ def test_next392_the_retry_skips_a_file_a_running_call_still_writes(ctx, tmp_pat
     live = ctx.run_dir / "nuclei.jsonl"
     live.write_text(json.dumps(RAW_HIT) + "\n" + json.dumps(RAW_HIT) + "\n")
     before = live.stat().st_ino, live.read_bytes()
-    g._scrub_failed.add(live)
+    g._scrub_failed[live] = "nuclei"
     g._jle_running.add(live)
     g.retry_failed_scrubs()
-    assert (live.stat().st_ino, live.read_bytes()) == before and g._scrub_failed == {live}
+    assert (live.stat().st_ino, live.read_bytes()) == before and set(g._scrub_failed) == {live}
     g._jle_running.discard(live)                       # its call ended: the next retry scrubs it
     g.retry_failed_scrubs()
-    assert [json.loads(x) for x in live.read_text().splitlines()] == [RAW_HIT_KEPT, RAW_HIT_KEPT] and g._scrub_failed == set()
+    assert [json.loads(x) for x in live.read_text().splitlines()] == [RAW_HIT_KEPT, RAW_HIT_KEPT] and not g._scrub_failed
 
 
 def test_next392_a_retry_failure_is_audited_and_never_raised(ctx, tmp_path, monkeypatch):
     """MINOR-2 (mutant MX2: the retry passes in_flight=None): the first call's file keeps failing; the next call still
     runs, returns 0 and has its own file scrubbed; the retry's failure is one more SCRUB-FAILED line."""
-    real = _guard.scrub_nuclei_jsonl
+    real = _guard.scrub_raw_output
 
     def first_file_fails(path):
         if path.name == "nuclei.jsonl":
             raise OSError("disk full")
         real(path)
-    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", first_file_fails)
+    monkeypatch.setattr(_guard, "scrub_raw_output", first_file_fails)
     g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)])
     with pytest.raises(OSError, match="disk full"):
         g.call("nuclei", NUCLEI_JLE, "n.log")
@@ -1882,7 +1882,7 @@ def test_next392_a_retry_failure_is_audited_and_never_raised(ctx, tmp_path, monk
     assert g.call("nuclei", ["-u", "http://192.0.2.5:80", "-as", "-jle", "other.jsonl"], "n2.log") == 0
     assert json.loads((ctx.run_dir / "other.jsonl").read_text()) == RAW_HIT_KEPT
     assert sum(r["result"] == "SCRUB-FAILED" for r in audit_lines(tmp_path)) == failed + 1
-    assert g._scrub_failed == {ctx.run_dir / "nuclei.jsonl"}
+    assert set(g._scrub_failed) == {ctx.run_dir / "nuclei.jsonl"}
 
 
 def test_next392_a_stop_with_a_failed_scrub_ends_the_call_stopped(ctx, tmp_path, monkeypatch):
@@ -1890,7 +1890,7 @@ def test_next392_a_stop_with_a_failed_scrub_ends_the_call_stopped(ctx, tmp_path,
     (the stage reads 'stopped', not 'failed: OSError')."""
     def broken(path):
         raise OSError("disk full")
-    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", broken)
+    monkeypatch.setattr(_guard, "scrub_raw_output", broken)
     g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)], sleep=30)
 
     def stop_when_running():
@@ -1907,7 +1907,7 @@ def test_next392_a_stop_with_a_failed_scrub_ends_the_call_stopped(ctx, tmp_path,
     finally:
         t.join()
     assert audit_lines(tmp_path)[-1]["result"] == "SCRUB-FAILED"
-    assert g._scrub_failed == {ctx.run_dir / "nuclei.jsonl"}       # 392 review NIT-1: in flight, it is still retried
+    assert set(g._scrub_failed) == {ctx.run_dir / "nuclei.jsonl"}       # 392 review NIT-1: in flight, it is still retried
 
 
 def test_next392_the_real_guards_scrub_lock_is_the_one_its_scrubs_take(ctx, tmp_path, monkeypatch):

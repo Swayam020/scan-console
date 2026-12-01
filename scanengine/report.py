@@ -713,6 +713,7 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
         "stage_times": _stage_times(run),
         "speed": _speed_line(run),
         "templates": _templates_line(run, site),      # NEXT 355
+        "raw_left": _raw_left(run),                   # NEXT 388(b)
         "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile") and d["id"] not in partly),
         "auto_fragile": _auto_method(run, devices, site, partly),
         "site_scope": _site_scope(site) if site else None,
@@ -723,6 +724,14 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
                     if stage or analyst_error else "the analyst was not run on this run",
                     # r7c: the main report's words for it, never the stage's or the parser's own text
                     "why_not_plain": None if notes is not None else _analyst_plain(run.state, stage, analyst_error)}}
+
+
+def _raw_left(run: RunState) -> int:
+    """NEXT 388(b): the web stage's `raw_scrub_failed` (results files whose raw data could not be dropped, the engine's
+    count or the console's after a Stop), a positive int only; 0 (no line) for anything else."""
+    s = run.stages.get("web")
+    n = s.counts.get("raw_scrub_failed") if s is not None and isinstance(s.counts, dict) else None
+    return n if type(n) is int and n > 0 else 0
 
 
 def _moment(value) -> datetime | None:

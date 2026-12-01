@@ -32,6 +32,7 @@ import fcntl
 import json
 import logging
 import os
+import re
 import secrets
 import signal
 import stat
@@ -48,10 +49,75 @@ from typing import Literal, Protocol
 from app import quickstart_launch
 from app.console import unreadable_row
 from app.quickstart_launch import QUICKSTART_DIR, QuickstartLauncher, build_argv, call_paths, launch
+from scanengine.auditlog import append as audit_append
 from scanengine.run import RUN_ID_RE, RunState, now_iso, private_mkdir, run_id_ok
 from scanengine.site import NAME_RE
 
 LOG = logging.getLogger("scan-console.manager")
+
+# NEXT 388(c): the only lines the console shows from the web stage's per-call logs (STAGE_LOGS["web"]): what nuclei and
+# httpx write on stderr (briefs/next383-notes.md): their [INF]/[WRN]/[ERR]/[FTL]/[DBG] lines and nuclei's -stats lines.
+# Never a JSON row (httpx's results, response headers included) or a finding line (with its extracted-results), which a
+# run from before 388 still holds in those logs; a log with nothing else shows nothing.
+WEB_LOG_LINE = re.compile(r"\[(?:INF|WRN|ERR|FTL|DBG)\] |\[\d+:\d{2}:\d{2}\] \|")
+
+
+def web_log_lines(lines) -> list[str]:
+    """NEXT 388(c): the stderr-side lines of the web stage's logs, in order (WEB_LOG_LINE, matched at the start)."""
+    return [line for line in lines if WEB_LOG_LINE.match(line)]
+
+
+def sweep_run_raw(runs_root: Path, run_dir: Path) -> int:
+    """NEXT 383: scanengine.guard.scrub_raw_output on every results file listed in this one run folder
+    (guard.sweep_listed: only paths inside it, RUNS-KEEP-1N), for a run whose engine never reached its own run end (a
+    forced Stop, an engine that died alone). The caller has seen the engine and the run's tools gone. A file that
+    cannot be cleaned is kept (P-4 KEEP) and said as one SCRUB-FAILED line in the site's guard log; returns how many.
+    Never raises."""
+    from scanengine import guard as _guard          # the engine's module: loaded only when a sweep is due
+    failed = []
+
+    def audit(target: str, reason: str) -> None:
+        failed.append(target)
+        tool = "httpx" if Path(target).name.startswith("httpx") else "nuclei"
+        record = {"ts": now_iso(), "run": run_dir.name, "result": "SCRUB-FAILED", "tool": tool,
+                  "args": [target[:200]], "reason": reason, "by": "console"}
+        try:
+            audit_append(runs_root / run_dir.parent.name / "audit.jsonl", record)
+        except Exception:                                  # noqa: BLE001 — an audit that cannot be written never raises
+            LOG.warning("run %s: a SCRUB-FAILED line could not be written", run_dir.name)
+
+    def scrub(path: Path) -> None:
+        try:
+            _guard.scrub_raw_output(path)
+        except Exception as exc:                           # noqa: BLE001
+            audit(str(path), f"the raw exchange could not be dropped from the output: {exc}")
+    try:
+        _guard.sweep_listed(run_dir, scrub,
+                            failed=lambda rel, exc: audit(rel, f"a listed output path could not be read: {exc}"))
+    except Exception:                                      # noqa: BLE001 — a sweep never aborts a stop or a reap
+        LOG.exception("run %s: the raw-output sweep failed", run_dir.name)
+    return len(failed)
+
+
+def record_run_raw(runs_root: Path, run_dir: Path, lock=None) -> None:
+    """NEXT 383 + 388(b): sweep_run_raw, then the web stage's `raw_scrub_failed` in run.json set to what is left
+    (removed when nothing is), so the report says it after a Stop too. run.json is read and written under `lock`
+    (the manager's run.json write lock, which _mark_stopped takes too). Never raises."""
+    left = sweep_run_raw(runs_root, run_dir)
+    try:
+        with lock if lock is not None else ExitStack():
+            state = RunState.load(run_dir)
+            web = state.stages.get("web")
+            if web is None:
+                return
+            counts = dict(web.counts) if isinstance(web.counts, dict) else {}
+            new = counts | {"raw_scrub_failed": left} if left else \
+                {k: v for k, v in counts.items() if k != "raw_scrub_failed"}
+            if new != counts:
+                web.counts = new
+                state.save(run_dir)
+    except Exception:                                      # noqa: BLE001 — an unreadable run.json: the audit lines stand
+        LOG.warning("run %s: the raw-output count could not be written to run.json", run_dir.name)
 
 # SAFETY NEXT 162 (pen 22:01): the client's LAN console is its own process with its own manager, so it never sees this
 # console's failed-stop record. While a run is kept as `last_stop_failed`, an empty file of this name sits in its run folder:
@@ -745,6 +811,7 @@ class ScanManager:
         self._stop_running: dict | None = None
         self.slot_lock_wait = SLOT_LOCK_WAIT
         self._lock = threading.Lock()
+        self._state_write = threading.Lock()   # NEXT 383: run.json read-modify-writes here (_mark_stopped, the raw count)
         # {"site","run_id","proc"} while alive; a quickstart slot also carries "kind": "quickstart",
         # its flags and its log path, its site None until its run folder is found, and stays until
         # its watcher has read the answer
@@ -840,6 +907,7 @@ class ScanManager:
         in the same locked section, so nobody sees the slot free before the reason the run never
         started is there to read."""
         proc.wait()
+        self._sweep_died_alone(site, run_id)                         # NEXT 383: outside the lock, before the slot is free
         error = None
         if not (self.runs_root / site / run_id).exists():
             # no run folder at all: the engine got as far as printing why, at most
@@ -1070,6 +1138,8 @@ class ScanManager:
             LOG.exception("quickstart call %s: waiting for the child failed", run_id)
             if proc.poll() is None:
                 return                  # it may still run: the slot stays, never freed on an error
+        if exited_site is not None:
+            self._sweep_died_alone(exited_site, run_id)              # NEXT 383: as _watch
         with self._lock:
             held = None
             try:
@@ -1090,6 +1160,21 @@ class ScanManager:
                     held = None
                 if held is not None:           # last: whoever sees the answer sees its files settled
                     self.last_answer = held
+
+    def _sweep_died_alone(self, site: str, run_id: str) -> None:
+        """NEXT 383 (pen Q1): an engine that exited with its run.json still `running` died alone (a kill, a crash) and
+        never reached its run end's sweep (cli.py): its run is swept here once its tools are gone (record_run_raw). A run
+        that ended, a folder that is not there and a tool still alive are left alone. Never raises."""
+        try:
+            run_dir = self._run_dir(site, run_id)
+            if run_dir is None:
+                return
+            state = self._load_quiet(run_dir)
+            if state is None or state.state != "running" or not self._tools_gone(run_dir):
+                return
+            record_run_raw(self.runs_root, run_dir, self._state_write)
+        except Exception:                                  # noqa: BLE001 — a watcher must not die
+            LOG.exception("run %s: the died-alone sweep failed", run_id)
 
     def _enter_slot_flock(self, stack: ExitStack, run_id: str) -> bool:
         """The slot flock, entered on `stack`; False (and a warning) when it cannot be had."""
@@ -1503,6 +1588,9 @@ class ScanManager:
                                  else GONE_STOPPED_BY_CONSOLE)   # a no-op unless still `running`
         if proc.poll() is None or not self._tools_gone(run_dir):
             return None
+        # NEXT 383: the engine and its tools are gone, so nothing writes this run's results files any more: the call a
+        # forced kill cut is swept here (a graceful stop's engine swept them itself; the files are then clean already)
+        record_run_raw(self.runs_root, run_dir, self._state_write)
         state = self._load_quiet(run_dir)
         if state is None or state.state == "running":
             return None
@@ -1566,7 +1654,10 @@ class ScanManager:
         # junk lines are named here too, as on the forced stop: never dropped in silence (audit 18)
         note = self._report_junk_pgids(run_dir, _tool_pgid_junk(run_dir))
         reason = "engine gone, stopped by console"
-        return self._mark_stopped(run_dir, f"{reason}; {note}" if note else reason)
+        marked = self._mark_stopped(run_dir, f"{reason}; {note}" if note else reason)
+        if self._tools_gone(run_dir):                      # NEXT 383: an engine gone mid-call never swept its run
+            record_run_raw(self.runs_root, run_dir, self._state_write)
+        return marked
 
     def _kill_tool_groups(self, run_dir: Path, *, report: bool = True) -> str:
         """Kill the tool groups the guard recorded, re-reading the list between passes: a guard
@@ -1668,12 +1759,15 @@ class ScanManager:
             if logs:
                 paths.append(max(logs, key=lambda p: p.stat().st_mtime))
         paths.append(self.runs_root / site / f".{run_id}.engine.log")
-        for path in paths:
+        for i, path in enumerate(paths):
             try:
                 data = path.read_bytes()
             except OSError:
                 continue
-            return _decode_tail(data[-max_bytes:])
+            text = _decode_tail(data[-max_bytes:])
+            if stage == "web" and i < len(paths) - 1:      # NEXT 388(c): a web log shows its stderr side, or nothing
+                return "\n".join(web_log_lines(text.splitlines()))
+            return text
         return ""
 
     def history(self, site: str | None = None) -> list[dict]:
@@ -1980,13 +2074,14 @@ class ScanManager:
     def _mark_stopped(self, run_dir: Path, reason: str) -> bool:
         """After a forced kill, or an engine that died without writing anything, say here what its
         run looks like; False when there was no running run in there to stop."""
-        state = self._load(run_dir)
-        if state is None or state.state != "running":
-            return False
-        state.state, state.finished = "stopped", now_iso()
-        self._stop_running_stages(state, reason)
-        state.save(run_dir)
-        return True
+        with self._state_write:                            # NEXT 383: one read-modify-write of run.json at a time
+            state = self._load(run_dir)
+            if state is None or state.state != "running":
+                return False
+            state.state, state.finished = "stopped", now_iso()
+            self._stop_running_stages(state, reason)
+            state.save(run_dir)
+            return True
 
     @staticmethod
     def _stop_running_stages(state: RunState, reason: str) -> None:

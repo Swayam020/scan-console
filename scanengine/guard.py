@@ -76,6 +76,7 @@ audit into (the doctor's `--probe`).
 import hashlib
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -97,6 +98,7 @@ from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling
 from scanengine.scope import Net, Scope, ip_key, parse_ipv4
 from scanengine import autofragile, hvread, hvwire, oui, outside_fetch, rules
 from scanengine.run import private_mkdir
+from scanengine.webcarry import _COOKIE_SPLIT, _cookie
 from scanengine.tools import scrubbed_environ
 from scanengine.stages import confirmed_only
 
@@ -188,8 +190,8 @@ class Guard:
         self.stopped = False
         self.budget = Budget({f: slots_of(self.intensity, f) for f in SLOTTED})
         self._procs: set[subprocess.Popen] = set()
-        self._jle_running: set[Path] = set()        # NEXT 361: the -jle files of nuclei calls still running
-        self._scrub_failed: set[Path] = set()       # NEXT 361 final MIN-1: files whose own scrub failed (audited), retried
+        self._jle_running: set[Path] = set()        # NEXT 361: the results files (nuclei -jle; httpx -o, NEXT 389) of calls still running
+        self._scrub_failed: dict[Path, str] = {}    # NEXT 361 final MIN-1: files whose own scrub failed (audited), retried; -> tool
         # one scrub at a time: a call's own, the retry, the sweep and a stage's in-place rename (scrub_lock)
         self._scrub_lock = threading.Lock()
         self._lock = threading.Lock()
@@ -830,7 +832,7 @@ class Guard:
         # because that ran out is a stop, not a stage timeout
         capped = left is not None and (timeout is None or left <= timeout)
         wait_for = left if capped else timeout
-        out = _jle_path(argv) if tool == "nuclei" else None
+        out = _results_path(tool, argv)
         if out is not None:                          # NEXT 361 r1 (pen SHOULD-2): recorded before the tool starts
             with self._lock:
                 self._jle_running.add(out)
@@ -838,7 +840,11 @@ class Guard:
                 listed.write(f"{out.relative_to(self.ctx.run_dir.resolve())}\n")
             self.retry_failed_scrubs()               # final MIN-1: only the files whose own scrub failed, never the list
         with open(log, "ab") as handle:
-            proc = subprocess.Popen(argv, stdout=handle, stderr=subprocess.STDOUT,
+            # NEXT 388(a): a nuclei or httpx call with its own results file prints every result again on stdout (nuclei
+            # a finding's extracted-results, httpx a row with the response headers): that copy goes nowhere, and the log
+            # keeps the stderr side, which every log reader reads (stats, give-ups, [WRN]/[ERR]; briefs/next383-notes.md)
+            proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL if out is not None else handle,
+                                    stderr=handle if out is not None else subprocess.STDOUT,
                                     stdin=subprocess.DEVNULL, start_new_session=True,
                                     env=self.env(tool))
             # the pid is also the process group (start_new_session=True): the console reads
@@ -874,7 +880,7 @@ class Guard:
                     # failed scrub is audited and the call still says Stopped (the stage reads stopped, not failed)
                     if pending is None and self.stopped:
                         pending = Stopped("run was stopped")
-                    self._scrub(out, in_flight=pending)
+                    self._scrub(out, in_flight=pending, tool=tool)
         if self.stopped:
             raise Stopped("run was stopped")
         return rc
@@ -886,56 +892,55 @@ class Guard:
         holding it: it is not re-entrant, and the call's own scrub would wait on it for ever (392 review NIT-2)."""
         return self._scrub_lock
 
-    def _scrub(self, path: Path, in_flight: BaseException | None) -> None:
-        """scrub_nuclei_jsonl on one call's file, audited when it fails (critical r0 NIT-5): a failure while the
+    def _scrub(self, path: Path, in_flight: BaseException | None, tool: str | None = None) -> None:
+        """scrub_raw_output on one call's file, audited when it fails (critical r0 NIT-5): a failure while the
         call's own error (a timeout, the window, a Stop) is in flight is recorded and that error goes on; alone, the
-        failure is the call's error."""
+        failure is the call's error. `tool` names the call's tool; a retry or a sweep names it from the file's name."""
+        tool = tool or ("httpx" if path.name.startswith("httpx") else "nuclei")
         try:
             with self._scrub_lock:
-                scrub_nuclei_jsonl(path)
+                scrub_raw_output(path)
         except Exception as exc:             # final nit 2: any failure is audited, not only an OSError
             with self._lock:
-                self._scrub_failed.add(path)
-            self._audit({"result": "SCRUB-FAILED", "tool": "nuclei", "args": [str(path)],
+                self._scrub_failed[path] = tool
+            self._audit({"result": "SCRUB-FAILED", "tool": tool, "args": [str(path)],
                          "reason": f"the raw exchange could not be dropped from the output: {exc}"})
             if in_flight is None:
                 raise
         else:
             with self._lock:
-                self._scrub_failed.discard(path)
+                self._scrub_failed.pop(path, None)
 
     def retry_failed_scrubs(self) -> None:
         """NEXT 361 final MIN-1 (scan time): at a nuclei call's start, scrub again only the files whose own scrub failed
         in this engine (audited SCRUB-FAILED), never every listed file (that was O(calls^2)). A file a running call
         still writes is skipped; a failure is audited again and never raised."""
         with self._lock:
-            todo = [p for p in self._scrub_failed if p not in self._jle_running]
-        for path in todo:
-            self._scrub(path, in_flight=RuntimeError("retry: audited, never raised"))
+            todo = [(p, t) for p, t in self._scrub_failed.items() if p not in self._jle_running]
+        for path, tool in todo:
+            self._scrub(path, in_flight=RuntimeError("retry: audited, never raised"), tool=tool)
+
+    def raw_left(self) -> int:
+        """NEXT 388(b): how many results files still hold raw data after one more try (retry_failed_scrubs): the
+        web stage's `raw_scrub_failed` count, which the report states. Never raises."""
+        self.retry_failed_scrubs()
+        with self._lock:
+            return len(self._scrub_failed)
 
     def sweep_nuclei_raw(self, *, running_too: bool = False) -> None:
-        """NEXT 361 r1 (pen SHOULD-2): scrub_nuclei_jsonl on every -jle file this run's guard listed in NUCLEI_OUTPUTS,
+        """NEXT 361 r1 (pen SHOULD-2): scrub_raw_output on every results file this run's guard listed in NUCLEI_OUTPUTS,
         at the end of `scan run` (cli.py), so a file whose own scrub failed is tried once more. A file a running call
         still writes is skipped (a rename under it would lose its later lines), unless `running_too` (the run's end:
         none should run). A listed path outside the run folder is skipped; a failure is audited and the sweep goes on.
-        An engine killed mid-call reaches no run end: its call's file is not cleaned here (NEXT 383)."""
-        root = self.ctx.run_dir.resolve()
-        try:
-            listed = (root / NUCLEI_OUTPUTS).read_text(encoding="utf-8", errors="replace").splitlines()
-        except FileNotFoundError:
-            return
+        An engine killed mid-call reaches no run end: the console sweeps that run (NEXT 383, app/manager.py)."""
         with self._lock:
             running = set() if running_too else set(self._jle_running)
-        for rel in dict.fromkeys(l for l in listed if l.strip()):
-            try:
-                path = (root / rel).resolve()
-            except Exception as exc:         # final N-2: a NUL or a loop in a listed line is audited, never raised
-                self._audit({"result": "SCRUB-FAILED", "tool": "nuclei", "args": [rel[:200]],
-                             "reason": f"a listed output path could not be read: {exc}"})
-                continue
-            if not path.is_relative_to(root) or path == root or path in running:
-                continue
-            self._scrub(path, in_flight=RuntimeError("sweep: audited, never raised"))
+
+        def unreadable(rel: str, exc: BaseException) -> None:     # final N-2: a NUL or a loop in a listed line
+            self._audit({"result": "SCRUB-FAILED", "tool": "nuclei", "args": [rel[:200]],
+                         "reason": f"a listed output path could not be read: {exc}"})
+        sweep_listed(self.ctx.run_dir, lambda path: self._scrub(path, in_flight=_SWEEP_NEVER_RAISES),
+                     skip=running, failed=unreadable)
 
     def stop(self) -> None:
         with self._lock:
@@ -1044,13 +1049,44 @@ def _host_or_range(host: str) -> Net | None:
 _RAW_MARKS = tuple(f'"{k}"'.encode() for k in sorted(NUCLEI_RAW_KEYS))
 
 
-NUCLEI_OUTPUTS = "nuclei-outputs"    # NEXT 361 r1: the run's nuclei -jle files, one path (run-relative) per line
+NUCLEI_OUTPUTS = "nuclei-outputs"    # NEXT 361 r1: the run's results files (nuclei -jle; httpx -o, NEXT 389), one path
+#                                      (run-relative) per line; the name is kept so a run from before reads the same
+RESULTS_FLAGS = {"nuclei": "-jle", "httpx": "-o"}     # NEXT 388(a)/389: the flag that names a tool's own results file
+_SWEEP_NEVER_RAISES = RuntimeError("sweep: audited, never raised")
+
+
+def _results_path(tool: str, argv: list[str]) -> Path | None:
+    """The results file of a vetted nuclei (-jle) or httpx (-o) argv, None for any other tool or a call with none: the
+    grammar refuses a value that starts with '-', so the first such flag is the flag and the next item its out_path
+    (a file inside the run folder)."""
+    flag = RESULTS_FLAGS.get(tool)
+    return Path(argv[argv.index(flag) + 1]) if flag is not None and flag in argv[:-1] else None
 
 
 def _jle_path(argv: list[str]) -> Path | None:
-    """The -jle file of a vetted nuclei argv: the grammar refuses a value that starts with '-', so the first `-jle` is
-    the flag and the next item its out_path (a file inside the run folder)."""
-    return Path(argv[argv.index("-jle") + 1]) if "-jle" in argv[:-1] else None
+    """The -jle file of a vetted nuclei argv (_results_path for nuclei)."""
+    return _results_path("nuclei", argv)
+
+
+def sweep_listed(run_dir: Path, scrub, *, skip=frozenset(), failed) -> None:
+    """NEXT 383: `scrub(path)` on every results file listed in `run_dir`'s NUCLEI_OUTPUTS, the one walk the engine's run
+    end (Guard.sweep_nuclei_raw) and the console's sweep of a run whose engine never reached it (app/manager.py)
+    share. Only paths inside `run_dir` (RUNS-KEEP-1N: never another run's folder), each once, never one in `skip`; a
+    listed line that cannot be resolved goes to `failed(rel, exc)` and the walk goes on; no list is no work."""
+    root = Path(run_dir).resolve()
+    try:
+        listed = (root / NUCLEI_OUTPUTS).read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return
+    for rel in dict.fromkeys(l for l in listed if l.strip()):
+        try:
+            path = (root / rel).resolve()
+        except Exception as exc:
+            failed(rel, exc)
+            continue
+        if not path.is_relative_to(root) or path == root or path in skip:
+            continue
+        scrub(path)
 
 
 def drop_nuclei_raw(data: bytes) -> bytes:
@@ -1075,15 +1111,77 @@ def drop_nuclei_raw(data: bytes) -> bytes:
     return b"\n".join(out)
 
 
+_COOKIE_MARK = re.compile(rb'"set[-_]cookie"', re.IGNORECASE)
+
+
+def _is_cookie_header(name) -> bool:
+    return str(name).lower().replace("-", "_") == "set_cookie"     # as webcarry.header_map names it
+
+
+def _cookie_values(value) -> list[str]:
+    """NEXT 389: one Set-Cookie header's values as webcarry.header_map reduces them (each cookie split out of its line,
+    then name + flags, webcarry._cookie): a value, its expiry and max-age are gone, and header_map reads the result
+    as the same list (each item splits to itself and reduces to itself), so the fingerprint is unchanged."""
+    values = value if isinstance(value, list) else [value]
+    values = [v if isinstance(v, str) else json.dumps(v, sort_keys=True) for v in values]
+    return [_cookie(c) for v in values for c in _COOKIE_SPLIT.split(v) if c.strip()]
+
+
+def drop_cookie_values(data: bytes) -> bytes:
+    """NEXT 389: httpx JSON lines (-irh) with every Set-Cookie header in the row's `header` object reduced to cookie
+    names and flags (_cookie_values). A line that names no Set-Cookie header is left as it was, and so is one whose
+    cookies are already reduced (the rule is idempotent); a line that does not parse (a kill mid-write) is cut before
+    the header's name and stays unparseable, as drop_nuclei_raw cuts a nuclei line."""
+    out = []
+    for line in data.split(b"\n"):
+        mark = _COOKIE_MARK.search(line)
+        if mark is None:
+            out.append(line)
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            obj = None
+        if not isinstance(obj, dict):
+            out.append(line[:mark.start()])
+            continue
+        header = obj.get("header")
+        if isinstance(header, dict):
+            reduced = {k: _cookie_values(v) if _is_cookie_header(k) else v for k, v in header.items()}
+            if reduced != header:
+                out.append(json.dumps({**obj, "header": reduced}).encode())
+                continue
+        out.append(line)
+    return b"\n".join(out)
+
+
+def drop_raw_output(data: bytes) -> bytes:
+    """NEXT 389: the one rule for a listed results file, whichever tool wrote it: nuclei's raw keys (drop_nuclei_raw)
+    and httpx's cookie values (drop_cookie_values). A nuclei line has no `header` object and an httpx row none of the
+    raw keys, so each rule leaves the other tool's lines as they were."""
+    return drop_cookie_values(drop_nuclei_raw(data))
+
+
 def scrub_nuclei_jsonl(path: Path) -> None:
-    """NEXT 361: drop_nuclei_raw on a nuclei JSONL file, so what the device returned is not kept in the run folder.
-    Written through a temporary file in the same folder (fsynced, its mode kept) and renamed over the original; the
-    original stays whole if any step fails; nothing when the file is missing or already clean."""
+    """NEXT 361: drop_nuclei_raw on a nuclei JSONL file, so what the device returned is not kept in the run folder
+    (_rewrite)."""
+    _rewrite(path, drop_nuclei_raw)
+
+
+def scrub_raw_output(path: Path) -> None:
+    """NEXT 361/389: drop_raw_output on a listed results file (nuclei -jle, httpx -o), _rewrite."""
+    _rewrite(path, drop_raw_output)
+
+
+def _rewrite(path: Path, rule) -> None:
+    """`rule` over a file's bytes, written through a temporary file in the same folder (fsynced, its mode kept) and
+    renamed over the original; the original stays whole if any step fails; nothing when the file is missing or
+    already clean."""
     try:
         data = path.read_bytes()
     except FileNotFoundError:             # nuclei writes no file when it finds nothing
         return
-    clean = drop_nuclei_raw(data)
+    clean = rule(data)
     if clean == data:
         return
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")

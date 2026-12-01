@@ -76,7 +76,8 @@ COUNTS_NOT_SHOWN = ("estimate_basis", "auto_fragile_fallback", "estimate_extra_e
                      "finished", "not_finished",   # NEXT 255 (review ac9e0d6a S3): a Stop in versions; `probed` shows the number
                      "cache_checked", "cache_not_answering",   # NEXT 301 r2 (pen): evidence in run.json + discover.log, not a report row
                      "templates_version", "templates_installed",   # NEXT 355: the method section's line says them
-                     "template_safety")   # NEXT 352: per-rule counts (a map of rules: its size is no count); template_safety_entries is shown
+                     "template_safety",   # NEXT 352: per-rule counts (a map of rules: its size is no count); template_safety_entries is shown
+                     "raw_scrub_failed")  # NEXT 388(b): the method line says it (report._raw_left)
 RUN_SCHEMA = "1.6"   # 1.1: `intensity`; 1.2: `auto_fragile`; 1.3: `authorisation`; 1.4: `scan_link`, give-up counts (GIVEUP-1); 1.5: `free_run_hours`; 1.6: `hypervisor`, `hypervisor_signatures`
 SCHEMA_RE = re.compile(r"([0-9]+)\.([0-9]+)")   # fullmatch only; ASCII digits
 

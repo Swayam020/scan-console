@@ -83,7 +83,7 @@ def test_services_from_a_finished_nmap_file_and_checking_from_one_in_flight(tmp_
 
 
 def test_web_tls_and_ssh_events(tmp_path):
-    (tmp_path / "httpx.log").write_text(json.dumps({"host": f"{NET}1", "port": "8443", "status_code": 200, "webserver": "Apache",
+    (tmp_path / "httpx.json").write_text(json.dumps({"host": f"{NET}1", "port": "8443", "status_code": 200, "webserver": "Apache",
                                                     "timestamp": at(120)}) + "\n" + json.dumps({"host": f"{NET}1", "port": "x"}) + "\n")
     tls = tmp_path / "tls"
     tls.mkdir()
@@ -104,7 +104,7 @@ def test_web_tls_and_ssh_events(tmp_path):
 
 
 def test_at_most_max_events_and_long_words_are_cut(tmp_path):
-    (tmp_path / "httpx.log").write_text("".join(json.dumps({"host": f"{NET}1", "port": p, "webserver": "W" * 500, "timestamp": at(p)}) + "\n"
+    (tmp_path / "httpx.json").write_text("".join(json.dumps({"host": f"{NET}1", "port": p, "webserver": "W" * 500, "timestamp": at(p)}) + "\n"
                                                 for p in range(1, 40)))
     out = livestep.events(tmp_path, [dev(f"{NET}1")], T0)
     assert len(out) == livestep.MAX_EVENTS and out[0]["port"] == 39 and len(out[0]["server"]) == livestep.MAX_TEXT
@@ -119,7 +119,7 @@ def test_symlinked_files_and_folders_are_never_followed(tmp_path):
     run = tmp_path / "run"
     run.mkdir()
     os.symlink(outside / "naabu.log", run / "naabu.log")                    # a linked file
-    os.symlink(outside / "naabu.log", run / "httpx.log")
+    os.symlink(outside / "naabu.log", run / "httpx.json")
     os.symlink(outside, run / "versions")                                   # a linked folder
     ssh = run / "ssh"
     ssh.mkdir()
@@ -133,7 +133,7 @@ def test_no_devices_no_start_or_nothing_readable_gives_none_or_empty_and_never_r
     assert livestep.events(tmp_path, None, T0) is None
     assert livestep.events(tmp_path, [dev(f"{NET}1")], None) is None
     assert livestep.events(tmp_path / "missing", [dev(f"{NET}1")], T0) == []
-    (tmp_path / "httpx.log").write_bytes(b"\xff\xfe garbage\n{]\n")
+    (tmp_path / "httpx.json").write_bytes(b"\xff\xfe garbage\n{]\n")
     assert kinds(livestep.events(tmp_path, [dev(f"{NET}1")], T0)) == [("ports", f"{NET}1")]
 
 
@@ -174,7 +174,7 @@ def test_m1_a_growing_file_keeps_one_small_entry_and_is_read_incrementally(tmp_p
 
 
 def test_m1_the_memo_keeps_one_entry_per_path(tmp_path):
-    h = tmp_path / "httpx.log"
+    h = tmp_path / "httpx.json"
     for i in range(1, 30):
         with open(h, "a") as f:
             f.write(json.dumps({"host": f"{NET}1", "port": i, "timestamp": at(i)}) + "\n")
@@ -221,7 +221,7 @@ def test_s2_tls_reads_checked_only_when_the_engine_would_count_it(tmp_path, body
 
 
 def test_s3_a_fifo_never_blocks_the_poll(tmp_path):
-    for name in ("naabu.log", "httpx.log"):
+    for name in ("naabu.log", "httpx.json"):
         os.mkfifo(tmp_path / name)
     (tmp_path / "tls").mkdir()
     os.mkfifo(tmp_path / "tls" / f"{NET}1_443.json")
