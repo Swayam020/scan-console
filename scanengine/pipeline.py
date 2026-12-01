@@ -413,7 +413,8 @@ def _classified_with(ctx: StageContext, oui_table: dict) -> tuple[dict, str | No
     that cannot be read then raises: the hand-off fails closed on it."""
     try:
         ruleset = rules.load_layers(Path(ctx.config_dir) / "rules.yml", ctx.site_rules)
-        # FIX 1 MUST-1 (+ round 2 (c)): no port the extra calls send takes a mark away, signature ports included
+        # FIX 1 MUST-1 (+ round 2 (c)): no port the extra calls send takes a mark away, signature ports included,
+        # except a port network-bgp's ports_none names (NEXT 339, decisions-log)
         only = autofragile.extra_ports(ctx.profile, ctx.ports_extra, ruleset, usable(ctx, "naabu") is not None)
         return autofragile.classify(ctx.run_dir, oui_table, ctx.scope, ruleset, extra_only=only), None, ruleset
     except Exception as exc:

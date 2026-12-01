@@ -457,9 +457,10 @@ def _fragile_facts(device: dict, when: dict) -> list[str] | None:
             facts.append(f"only TCP {', '.join(map(str, sorted(open_ports)))} open" if open_ports
                          else "no TCP port open")
         elif key == "ports_none":
-            # RZ-9: checked on each port set as every other condition is, so a port that only the
-            # full set holds (an unconfirmed one) never removes a mark: the confirmed set matches
-            if set(want) & open_ports:
+            # RZ-9: only a confirmed port removes a mark, in both of fragile_hit's views. An unconfirmed
+            # one never does, even when a positive condition (network-bgp's 179) holds only on the full
+            # set (NEXT 339, review 09e37174 MUST-FIX 1: 179 and 6443 both unconfirmed stay fragile)
+            if set(want) & _tcp_open(_confirmed_only(device)):
                 return None
             facts.append(f"no TCP {', '.join(map(str, want))} open")
         elif key == "on_link":
