@@ -249,13 +249,19 @@ def test_is_fragile_agrees_with_fragile_nets_on_every_address_of_a_24():
         assert scope.is_fragile(ip) == any(addr in net for net in scope.fragile_nets()), ip
 
 
-def test_is_fragile_stays_cheap_with_a_large_auto_set():
+def test_is_fragile_stays_cheap_with_a_large_auto_set(monkeypatch):
+    """NEXT 326: the guard is the work, not a clock. Each call may test the address against the site's own fragile networks
+    (none here) and no more: an is_fragile that walked the 508 auto /32s as networks (~0.17 s for these 2,032 calls) passed
+    the old 2.0 s cap; it now fails the count. The loose thread-CPU cap stays as a backstop for any other slow step."""
     import time
-    # documentation ranges only (AGENT-BRIEF); a loose bound, so a busy xdist worker cannot flake it
+    # documentation ranges only (AGENT-BRIEF)
     hosts = [f"{net}.{i}" for net in ("192.0.2", "198.51.100") for i in range(1, 255)]
     scope = make_scope(["192.0.2.0/24", "198.51.100.0/24"]).with_auto_fragile(hosts)
-    start = time.perf_counter()
+    checks, real = [0], ipaddress.IPv4Network.__contains__
+    monkeypatch.setattr(ipaddress.IPv4Network, "__contains__", lambda net, a: checks.__setitem__(0, checks[0] + 1) or real(net, a))
+    start = time.thread_time()                      # thread CPU, not the wall clock
     for _ in range(4):
         for ip in hosts:
             assert scope.is_fragile(ip)
-    assert time.perf_counter() - start < 2.0        # ~2,000 calls: O(1) each, far under 1 ms
+    assert time.thread_time() - start < 2.0        # ~2,000 calls: O(1) each, ~0.01 s measured
+    assert checks[0] <= 4 * len(hosts) * len(scope.fragile), checks[0]    # no network test per auto-fragile host

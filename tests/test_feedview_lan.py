@@ -565,9 +565,9 @@ def test_diff_agents_are_two_counts(tmp_path, agents, want):
 # -- fix round 1 (24 Nov) -------------------------------------------------------------------------
 def test_client_text_is_linear_in_a_long_run_of_spaces():
     text = " " * 100_000
-    began = time.perf_counter()
+    began = time.thread_time()                      # NEXT 326: thread CPU, not the wall clock
     assert client_text(text) == text
-    assert time.perf_counter() - began < 0.1
+    assert time.thread_time() - began < 0.1
 
 
 def test_a_long_string_is_fast_and_capped_on_lan(tmp_path):
@@ -579,9 +579,9 @@ def test_a_long_string_is_fast_and_capped_on_lan(tmp_path):
     dev["http"][0]["title"] = "x" * 5000
     (run_dir / "inventory.json").write_text(json.dumps(inv))
     snap = _snap_of(run_dir)
-    began = time.perf_counter()
+    began = time.thread_time()                      # NEXT 326: thread CPU, not the wall clock
     lan = lan_view(snap)
-    assert time.perf_counter() - began < 0.1
+    assert time.thread_time() - began < 0.1
     patches = [e["patch"] for e in lan["events"] if e["type"] == "update" and e["id"] == "192.0.2.20"]
     title = next(h["title"] for p in patches for h in p.get("http") or [] if h["title"].startswith("x"))
     assert len(title) == 1000 and title == "x" * 999 + "…"
@@ -674,9 +674,9 @@ def test_each_guard_key_alone(raw, want):
 
 def test_pattern_one_is_linear_when_its_words_are_there():
     text = "(see the ssh-audit list in the appendix)" + " " * 40000 + "x"
-    began = time.perf_counter()
+    began = time.thread_time()                      # NEXT 326: thread CPU, not the wall clock
     out = client_text(text)
-    assert time.perf_counter() - began < 0.1
+    assert time.thread_time() - began < 0.1
     assert out == " (the full list is in the report)" + " " * 40000 + "x"
 
 
@@ -746,9 +746,9 @@ def test_the_cap_back_off_is_linear(tmp_path):
     dev["web"] = [SLOW_CAP] * 50
     (run_dir / "inventory.json").write_text(json.dumps(inv))
     snap = _snap_of(run_dir)
-    began = time.perf_counter()
+    began = time.thread_time()                      # NEXT 326: thread CPU, not the wall clock
     lan = lan_view(snap)
-    assert time.perf_counter() - began < 0.1
+    assert time.thread_time() - began < 0.1
     want = "x" * 998 + "-…"                       # the cut already ends on a boundary: nothing backed off
     patches = [e["patch"] for e in lan["events"] if e["type"] == "update" and e["id"] == "192.0.2.20"]
     assert next(p["names"]["tls"] for p in patches if p.get("names")) == [want] * 200

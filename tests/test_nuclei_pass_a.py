@@ -463,9 +463,9 @@ def test_the_detector_is_linear_on_a_huge_blob_of_letters(tmp_path):
     import time
     blob = "a" * 200_000
     f = _template(tmp_path, "blob.yaml", f"http:\n  - method: POST\n    path:\n      - \"{{{{BaseURL}}}}/x\"\n    body: \"{blob}\"\n")
-    t = time.perf_counter()
+    t = time.thread_time()                          # NEXT 326: this thread's CPU, so a loaded suite cannot flake it
     assert _a.outside_hosts(f) == set()
-    assert time.perf_counter() - t < 0.5
+    assert time.thread_time() - t < 0.5
 
 
 # F2's first fix anchored the scheme with a lookbehind, which un-flagged 5 real templates (CVE-2011-5252's
@@ -491,9 +491,9 @@ def test_the_detector_is_linear_on_near_miss_schemes(tmp_path):
     import time
     for name, blob in (("near", ("a" * 50 + ":/") * 4000), ("glued", ("x" * 40 + "://") * 4500)):
         f = _template(tmp_path, f"{name}.yaml", f"http:\n  - method: POST\n    path:\n      - \"{{{{BaseURL}}}}/x\"\n    body: \"{blob}\"\n")
-        t = time.perf_counter()
+        t = time.thread_time()                      # NEXT 326: thread CPU, not the wall clock
         _a.outside_hosts(f)
-        assert time.perf_counter() - t < 0.5, name
+        assert time.thread_time() - t < 0.5, name
 
 
 PROXY_SHAPES = {
@@ -716,9 +716,9 @@ def test_a_long_or_pathological_flow_is_refused_fast_not_by_backtracking():
     """Security review: whitespace and separators matched in one place only, and a length cap."""
     import time
     for flow in ("http()" + " " * 50000 + "x", ("http() " * 20000), "http(1)" + "\n" * 100000 + "z", "http(" + "9" * 5000 + ")"):
-        t = time.perf_counter()
+        t = time.thread_time()                      # NEXT 326: thread CPU, not the wall clock
         assert _a._flow_ok(flow) is False
-        assert time.perf_counter() - t < 0.2
+        assert time.thread_time() - t < 0.2
     assert _a._flow_ok("http()\njavascript()\n") and _a._flow_ok("http(1) && http(2); dns(1)") and _a._flow_ok("")
     assert _a._flow_ok("http(1) &&")                  # a dangling separator: nothing runs, so it is not a reason to exclude
 
@@ -794,23 +794,23 @@ def test_the_host_line_patterns_are_linear_on_a_long_run_of_spaces():
     """RR2 nit 4: `(.*?)[ \\t]*$` was quadratic (20,000 spaces took 2.7 s); `(.*)$` is not."""
     import time
     text = "Host: a" + " " * 20000 + "b\n@Host: a" + " " * 20000 + "b\n"
-    t0 = time.monotonic()
+    t0 = time.thread_time()                         # NEXT 326: thread CPU, not the wall clock
     _a._PLAIN_HOST_LINE.findall(text)
     _a._AT_HOST_LINE.findall(text)
-    assert time.monotonic() - t0 < 0.5
+    assert time.thread_time() - t0 < 0.5
 
 
 def test_the_expression_and_header_name_checks_are_linear():
     """RR3 C2: a lazy DOTALL `{{.*?}}` over `{{ ` x 20,000 took 9.5 s, `X` + `{{a}}` x 20,000 in a header name 12.6 s."""
     import time
     for text in ("{{ " * 20000, "X" + "{{a}}" * 20000, "{{" * 20000 + "}}"):
-        t0 = time.monotonic()
+        t0 = time.thread_time()                     # NEXT 326: thread CPU, not the wall clock
         _a._decodes(text)
         _a._expressions(text)
         _a._templated_header_name(text)
         _a._bare_variable_line(text)
         _a._raw_head_and_lines(text)
-        assert time.monotonic() - t0 < 0.5
+        assert time.thread_time() - t0 < 0.5
 
 
 def test_the_head_ends_at_the_first_exactly_empty_line():
