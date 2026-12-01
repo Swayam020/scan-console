@@ -217,3 +217,58 @@ def test_pure_apply_matches_analyse(tmp_path):
     f, notes, warns = certs.apply([], devs, START)
     assert [x["rule"] for x in f] == ["tls-cert-expired"] and notes["https"] == 1
     assert certs.apply("junk", devs, START) == ("junk", None, [])        # a non-list findings value is left alone
+
+
+# ---- the annex block (annex C) ----------------------------------------------------------------------------------------------
+
+def test_annex_block_of_a_run_with_no_tls_data_has_the_not_checked_lines_and_no_rows():
+    b = certs.annex_block({"https": 2, "read": 0, "dates_unread": 0, "rows": []})
+    assert b["rows"] == [] and NOT_KEY in " ".join(b["not_checked"]) and NOT_NONWEB in " ".join(b["not_checked"])
+    assert any(l.startswith("Certificates on 2 web services") for l in b["not_checked"])
+
+
+def test_annex_block_of_an_older_run_has_the_standing_lines_only():
+    b = certs.annex_block(None)
+    assert b["rows"] == [] and b["not_checked"] == [certs.NOT_DONE_KEY, certs.NOT_DONE_NONWEB]
+    assert certs.annex_block("junk")["rows"] == [] and certs.annex_block({"rows": "x"})["rows"] == []
+
+
+def test_annex_block_rows_are_bounded_and_clean():
+    rows = [{"device": f"192.0.2.{i % 250}", "name": "n" * 900, "url": "https://192.0.2.1", "kinds": ["self-signed", 5],
+             "text": ["a\x00b" + "z" * 900, 7], "not_after": None} for i in range(certs.NOTES_ROWS_MAX + 20)]
+    b = certs.annex_block({"https": 1, "read": 1, "dates_unread": 0, "rows": rows + ["junk"]})
+    assert len(b["rows"]) == certs.NOTES_ROWS_MAX and all(len(r["text"][0]) <= 400 and "\x00" not in r["text"][0] for r in b["rows"])
+    assert all(r["kinds"] == ["self-signed"] and len(r["name"]) <= certs.NAME_MAX for r in b["rows"])
+
+
+def _annex(tmp_path, notes):
+    from test_report_context import SITE, build_ctx, make_site
+    from scanengine.report import render_annex
+    from scanengine.site import load_site
+    make_site(tmp_path)
+    site = load_site(SITE, root=tmp_path)
+    over = {"findings.json": {"findings": [], "rule_errors": [], **({"cert_notes": notes} if notes is not None else {})}}
+    return render_annex(build_ctx(tmp_path, site, over=over))
+
+
+def _c(page):
+    i = page.index('id="annex-c"')
+    return page[i:page.index('id="annex-d"')]
+
+
+def test_annex_c_prints_notes_escaped_and_never_as_a_finding(tmp_path):
+    evil = "<script>alert(1)</script>"
+    notes = {"https": 1, "read": 1, "dates_unread": 0, "rows": [
+        {"device": "192.0.2.10", "name": "", "url": "https://192.0.2.10", "kinds": ["name mismatch"],
+         "text": [f"the certificate names {evil}, not the address the scan used"], "not_after": None}]}
+    c = _c(_annex(tmp_path, notes))
+    assert "<script>" not in c and "&lt;script&gt;" in c and "192.0.2.10" in c and "name mismatch" in c
+    assert NOT_KEY in c and NOT_NONWEB in c
+
+
+def test_annex_c_without_tls_data_prints_the_lines_and_no_certificate_table(tmp_path):
+    c = _c(_annex(tmp_path, {"https": 1, "read": 0, "dates_unread": 0, "rows": []}))
+    assert NOT_KEY in c and NOT_NONWEB in c and "Certificates on 1 web service: not checked" in c
+    assert "cert-notes" not in c
+    c2 = _c(_annex(tmp_path / "b", None))
+    assert NOT_KEY in c2 and "cert-notes" not in c2

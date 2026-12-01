@@ -130,6 +130,20 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 {% else %}
 <p class="empty">{% if "web" in no_host_stages %}No host to check: no host reached the web step{{ fragile_aside }}.{% else %}Nothing was found: no web template matched any device.{% endif %}</p>
 {% endif %}
+{% if appendix_certs %}
+<h3>Certificates the web check was shown</h3>
+{% if appendix_certs.rows %}
+<p class="note">Notes only, not findings: they are not in the plan and not in any count. Each reads the certificate the scanner was shown, against the scan's start time.</p>
+<table class="grid cert-notes">
+<thead><tr><th>Device</th><th>Name</th><th>Address</th><th>Note</th></tr></thead>
+<tbody>
+{% for c in appendix_certs.rows %}<tr><td class="mono">{{ c.device }}</td><td>{{ c.name }}</td><td class="mono">{{ c.url }}</td><td>{{ c.kinds | join(", ") }}: {{ c.text | join("; ") }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% endif %}
+{% for line in appendix_certs.not_checked %}<p class="empty">{{ line }}</p>
+{% endfor %}
+{% endif %}
 
 </section>
 

@@ -35,7 +35,7 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
-from scanengine import (acktext, hvwords, exceptions as site_exceptions, report_vulns, roles as role_rules,
+from scanengine import (acktext, certs, hvwords, exceptions as site_exceptions, report_vulns, roles as role_rules,
                         unclassified, vulns)
 from scanengine.estimate import duration_text, over_twice
 from scanengine.guard import _kill_group
@@ -1054,6 +1054,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
                        "ports" in run.stages and run.stages["ports"].state in ("done", "partial"))},
         "analyst": notes,
         "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c,
+        "appendix_certs": certs.annex_block(report.get("cert_notes")),     # NEXT 353: annex C only, never a finding or a count
         # NEXT 168 R3 (PLAN §2 FIX 2): page 5's count of the ports the lookup left unmatched because their version named no
         # one version: Annex B's own marked rows, so its pointer finds every port it counts. None when the run recorded no
         # `version_not_exact` key (an older run: no count, never a 0); 0 prints no line either.

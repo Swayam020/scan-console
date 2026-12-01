@@ -282,7 +282,7 @@ def test_the_context_holds_exactly_the_keys_the_template_asks_for(tmp_path, site
     ctx = build_ctx(tmp_path, site)
     assert set(ctx) == {"meta", "kpis", "summary_points", "findings", "rule_errors", "warnings", "likely_role_errors", "likely_table_unread", "services",
                         "coverage", "changes", "actions", "method", "appendix_inventory",
-                        "appendix_versions", "appendix_web", "appendix_smb", "appendix_tls_ssh",
+                        "appendix_versions", "appendix_web", "appendix_certs", "appendix_smb", "appendix_tls_ssh",
                         "analyst", "fleet", "web_carry", "vulns", "accepted_count",
                         "exception_problems", "scan_gaps", "versions_step",   # NEXT 230 (270's N1 note: the console only)
                         # the main report v2's blocks (NEXT 168 step 3), rendered by report-main.html

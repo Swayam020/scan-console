@@ -121,3 +121,32 @@ def apply(findings, devices, started) -> tuple:
     if unread:
         warns.append(not_done_dates(unread))
     return list(findings) + out, {"https": https, "read": read, "dates_unread": unread, "rows": rows}, warns
+
+
+TEXT_MAX = 400
+
+
+def _int(v) -> int:
+    return v if type(v) is int and v >= 0 else 0
+
+
+def annex_block(notes) -> dict:
+    """NEXT 353: what annex C prints about certificates, from findings.json `cert_notes` (None on an older run). {rows: the
+    info notes (device, name, url, kinds, text: bounded, control characters out; the template escapes them), not_checked: the
+    lines for what we do not read}. Never a finding or a count; no row means no table, and the standing lines always print."""
+    n = notes if isinstance(notes, dict) else {}
+    rows = []
+    for r in n.get("rows") if isinstance(n.get("rows"), list) else []:
+        if not isinstance(r, dict) or len(rows) >= NOTES_ROWS_MAX:
+            continue
+        text = [_CONTROL.sub(" ", t)[:TEXT_MAX] for t in r.get("text", []) if isinstance(t, str)] if isinstance(r.get("text"), list) else []
+        kinds = [k for k in r.get("kinds", []) if isinstance(k, str)] if isinstance(r.get("kinds"), list) else []
+        if kinds:
+            rows.append({"device": _name(r.get("device")), "name": _name(r.get("name")), "url": _name(r.get("url")),
+                         "kinds": [_name(k) for k in kinds], "text": text})
+    lines = [NOT_DONE_KEY, NOT_DONE_NONWEB]
+    if _int(n.get("https")) - _int(n.get("read")) > 0:
+        lines.append(not_done_nodata(_int(n["https"]) - _int(n["read"])))
+    if _int(n.get("dates_unread")):
+        lines.append(not_done_dates(_int(n["dates_unread"])))
+    return {"rows": rows, "not_checked": lines}
