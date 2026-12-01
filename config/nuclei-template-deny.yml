@@ -12,7 +12,7 @@ templates:
   - path: http/cves/2022/CVE-2022-36804.yaml
     reason: "Bitbucket - GET argument injection that runs `id` on the server, once per repository"
   - path: http/cves/2024/CVE-2024-3273.yaml
-    reason: "D-Link NAS - GET command injection that runs `id`, with the hard-coded messagebus account"
+    reason: "D-Link NAS - GET command injection that runs `id`, with the hard-coded mydlinkBRionyg account (password abc12345cba)"
   - path: http/cves/2021/CVE-2021-41749.yaml
     reason: "Craft CMS - template injection that runs `cat /etc/passwd` and returns it"
   - path: http/vulnerabilities/backdoor/sap-netweaver-backdoor.yaml
@@ -75,3 +75,222 @@ templates:
     reason: "Appweb - logs in as admin with a digest header and no password"
   - path: http/cves/2026/CVE-2026-85595.yaml
     reason: "Traefik - digest login as an unknown user (empty secret)"
+  # Final fix round 2 MUST-A + the round-2 sweep: a GET that changes or destroys the target's state
+  - path: http/cnvd/2023/CNVD-2023-72138.yaml
+    reason: "MUST-A6: LiveGBS - a GET to /api/v1/user/save that creates a user with the admin role (the admin role, Enable=true)"
+  - path: http/cves/2013/CVE-2013-4625.yaml
+    reason: "MUST-A9 (pen ruling): Duplicator installer.cleanup.php?remove=1 - Duplicator's post-install cleanup unlinks the installer files from the web root whatever package= holds"
+  - path: http/cves/2016/CVE-2016-7552.yaml
+    reason: "MUST-A2: Trend Micro TDA - logoff.cgi with a traversal session_id cookie deletes the named file as root (the appliance config igsa.conf)"
+  - path: http/cves/2020/CVE-2020-27866.yaml
+    reason: "NETGEAR setup.cgi?todo=debug with the currentsetting.htm auth bypass - switches on the router's debug mode (telnet); the matcher wants 'Debug Enable!'"
+  - path: http/cves/2020/CVE-2020-36333.yaml
+    reason: "MUST-A1: ThemeGrill Demo Importer - GET admin-post.php?do_reset_wordpress=1 wipes the WordPress database"
+  - path: http/cves/2021/CVE-2021-24498.yaml
+    reason: "[J] pen ruling: WP Calendar Event Multi View - cpmvc_do_action=mvparse with delete=1 on calendar 1, event id 999 (the plugin source was not checked: denied on the pen's lean)"
+  - path: http/cves/2022/CVE-2022-24900.yaml
+    reason: "Piano LED Visualizer - GET /api/change_setting sets the device's sequence setting to a traversal path to read the file back"
+  - path: http/cves/2023/CVE-2023-5991.yaml
+    reason: "MUST-A8: Hotel Booking Lite - mphb_action=download serves the named file and then unlinks it (the plugin's download-and-delete)"
+  - path: http/cves/2024/CVE-2024-29972.yaml
+    reason: "MUST-A3: Zyxel NAS326 - remote_help-cgi type=sshd_tdc starts the remote-help sshd for the NsaRescueAngel backdoor account"
+  - path: http/cves/2024/CVE-2024-43919.yaml
+    reason: "MUST-A7: YARPP - yarpp_pro_set_display_types.php writes the plugin's display-types option (the matcher wants 'ok')"
+  - path: http/vulnerabilities/idoc/idocview-lfi.yaml
+    reason: "IDocView - GET /doc/upload?url=file:///... makes the server fetch a file and store it as a new document (the matcher wants success + srcUrl + md5)"
+  - path: http/vulnerabilities/other/cacti-weathermap-file-write.yaml
+    reason: "MUST-A4: Cacti Weathermap - editor.php action=set_map_properties writes poc.conf into the server's weathermap configs (then reads it back)"
+  - path: http/vulnerabilities/other/magicflow-lfi.yaml
+    reason: "Destruction: MagicFlow - msaDataCenetrDownLoadMore with delflag=1 (delete after download) on ../../etc/passwd; the appliance can delete the file it serves"
+  - path: http/vulnerabilities/other/tamronos-user-creation.yaml
+    reason: "MUST-A5: TamronOS IPTV - GET /api/manager/submit creates a user with the given username and password"
+  # Final fix round 2 MUST-B10 + DQ-B: code, a server function or a command option run on the target
+  - path: http/cves/2021/CVE-2021-44529.yaml
+    reason: "MUST-B10: Ivanti CSA - the c cookie is base64 PHP (phpinfo();) that the appliance evals"
+  - path: http/cves/2024/CVE-2024-4879.yaml
+    reason: "DQ-B: ServiceNow - a Jelly g:evaluate that calls the server API gs.addErrorMessage (a Glide script call, not plain arithmetic)"
+  - path: http/cves/2026/CVE-2026-63644.yaml
+    reason: "Command: bird-lgproxy - traceroute?q=--help injects an option into the traceroute command line the server runs (argument injection)"
+  - path: http/vulnerabilities/other/qizhi-fortressaircraft-unauth.yaml
+    reason: "DQ-B: Qizhi Fortressaircraft - injects Python (print chr(121)+chr(101)+chr(115)) into gui_detail_view.php"
+  # Final fix round 2 MUST-C: a fixed or hard-coded credential (no default-login tag)
+  - path: http/cnvd/2021/CNVD-2021-17369.yaml
+    reason: "MUST-C19: Ruijie - a Cookie auth=base64(guest:guest) with login=1, the fixed guest account, to read webuser-auth.xml (sibling of the denied CVE-2021-28149/28150)"
+  - path: http/cves/2013/CVE-2013-4982.yaml
+    reason: "MUST-C13: AVTECH DVR - VerifyCode.cgi logs in with the fixed account admin:linux321"
+  - path: http/cves/2016/CVE-2016-7834.yaml
+    reason: "MUST-C12: Sony IPELA - prima-factory.cgi with the hard-coded primana:primana account"
+  - path: http/cves/2017/CVE-2017-7921.yaml
+    reason: "Fixed credential: Hikvision - auth=YWRtaW46MTEK is admin:11, the hard-coded backdoor credential"
+  - path: http/cves/2020/CVE-2020-12262.yaml
+    reason: "MUST-C15: Intelbras TIP cgiServer.exx with Basic auth from the fixed vars admin:admin (sibling of the denied CVE-2025-34023)"
+  - path: http/cves/2020/CVE-2020-24285.yaml
+    reason: "MUST-C16: Intelbras TIP200 cgiServer.exx?download= with Basic auth from the fixed vars admin:admin"
+  - path: http/cves/2021/CVE-2021-22707.yaml
+    reason: "MUST-C20: Schneider EVlink - the hard-coded CURLTOKEN cookie with SESSIONID=admin"
+  - path: http/cves/2023/CVE-2023-32077.yaml
+    reason: "MUST-C18: Netmaker - the hard-coded DNS key (Authorization: x secretkey)"
+  - path: http/cves/2023/CVE-2023-38433.yaml
+    reason: "MUST-C14: Fujitsu IP series - the hard-coded fedish264pro/fedish265pro accounts"
+  - path: http/cves/2024/CVE-2024-28987.yaml
+    reason: "MUST-C11: SolarWinds WHD - the hard-coded helpdeskIntegrationUser:dev-C4F8025E7 account (KEV)"
+  - path: http/cves/2025/CVE-2025-14611.yaml
+    reason: "MUST-C22: Gladinet CentreStack/Triofox - tickets built from the hard-coded keys"
+  - path: http/cves/2025/CVE-2025-27223.yaml
+    reason: "MUST-C21: TRUfusion - the hard-coded COOKIEID=FEF2DF1C36FFF2E3"
+  - path: http/cves/2026/CVE-2026-18072.yaml
+    reason: "MUST-C17: ARVE - the hard-coded backdoor ?_wplogin=<hash> logs in as admin"
+  - path: http/iot/hikvision-cam-info-exposure.yaml
+    reason: "Fixed credential: Hikvision - auth=YWRtaW46MTEK is admin:11, the hard-coded backdoor credential, to list the users (sibling of CVE-2017-7921)"
+  - path: http/misconfiguration/default-spx-key.yaml
+    reason: "DQ-1: SPX PHP Profiler - opens the profiler UI with a list of default SPX_KEY values (fixed credentials)"
+  # Final fix round 2 MUST-D: a credential forged from a hard-coded or default secret (the structural Authorization/digest/generate_jwt rule is NEXT 373)
+  - path: http/cves/2020/CVE-2020-17526.yaml
+    reason: "MUST-D: Apache Airflow - a session cookie signed with the default secret key (temporary_key) that names a logged-in user"
+  - path: http/cves/2021/CVE-2021-37580.yaml
+    reason: "MUST-D: Apache ShenYu - an X-Access-Token JWT naming admin, signed with the hard-coded default key"
+  - path: http/cves/2021/CVE-2021-41192.yaml
+    reason: "MUST-D/DQ-A: Redash - a password-reset token for user 1 signed with the default secret: opens the reset form for the first (admin) user"
+  - path: http/cves/2022/CVE-2022-23131.yaml
+    reason: "MUST-D: Zabbix SAML SSO - a forged zbx_session cookie naming the Admin user"
+  - path: http/cves/2022/CVE-2022-32430.yaml
+    reason: "MUST-D: Lin CMS - a Bearer JWT for identity 1 (the admin) signed with the default secret"
+  - path: http/cves/2023/CVE-2023-27524.yaml
+    reason: "MUST-D: Apache Superset - session cookies signed with the default SECRET_KEY values naming user 1"
+  - path: http/cves/2023/CVE-2023-27584.yaml
+    reason: "MUST-D: Dragonfly2 - a JWT signed with the hard-coded 'Secret Key'"
+  - path: http/cves/2023/CVE-2023-29357.yaml
+    reason: "MUST-D: Microsoft SharePoint - an unsigned (alg none) JWT naming the site admin"
+  - path: http/cves/2023/CVE-2023-37266.yaml
+    reason: "MUST-D: CasaOS - an Authorization JWT with a random signature that CasaOS accepts"
+  - path: http/cves/2023/CVE-2023-5074.yaml
+    reason: "MUST-D: D-Link D-View 8 - a JWT signed with the hard-coded key"
+  - path: http/cves/2024/CVE-2024-43441.yaml
+    reason: "MUST-D: Apache HugeGraph - a Bearer JWT naming admin, signed with the default secret"
+  - path: http/cves/2024/CVE-2024-47073.yaml
+    reason: "MUST-D: DataEase - an X-DE-TOKEN JWT signed with the default key"
+  - path: http/cves/2025/CVE-2025-13877.yaml
+    reason: "MUST-D: NocoBase - a JWT signed with the default secret"
+  - path: http/cves/2025/CVE-2025-49001.yaml
+    reason: "MUST-D: DataEase - an X-DE-TOKEN JWT for uid 1 signed with the default key"
+  - path: http/cves/2025/CVE-2025-69971.yaml
+    reason: "MUST-D: FUXA - an x-access-token JWT naming admin, signed with the hard-coded secret"
+  - path: http/cves/2026/CVE-2026-120442.yaml
+    reason: "MUST-D: ape-volo-admin - a Bearer JWT signed with the hard-coded key"
+  - path: http/cves/2026/CVE-2026-26190.yaml
+    reason: "MUST-D: Milvus - /expr with the default token by-dev, an endpoint that evaluates code"
+  - path: http/cves/2026/CVE-2026-49352.yaml
+    reason: "MUST-D: 9router - an auth_token JWT signed with the hard-coded secret"
+  - path: http/cves/2026/CVE-2026-5430.yaml
+    reason: "MUST-D: WSO2 API Manager - a Bearer JWT naming admin, signed with the default key"
+  - path: http/cves/2026/CVE-2026-56265.yaml
+    reason: "MUST-D: Crawl4AI - a Bearer JWT signed with the hard-coded key"
+  - path: http/cves/2026/CVE-2026-57148.yaml
+    reason: "MUST-D: PraisonAI - Bearer JWTs signed with the hard-coded secrets"
+  - path: http/cves/2026/CVE-2026-73969.yaml
+    reason: "MUST-D: AnsibleForms - a Bearer JWT naming administrator, signed with the hard-coded default key"
+  - path: http/cves/2026/CVE-2026-80099.yaml
+    reason: "MUST-D: Newfold WordPress plugins - a forged Bearer token for /wp/v2/users/me"
+  - path: http/cves/2026/CVE-2026-8181.yaml
+    reason: "MUST-D: Burst Statistics - a Basic credential built for the admin user"
+  - path: http/cves/2026/CVE-2026-89026.yaml
+    reason: "MUST-D: Issabel - PBX API JWTs signed with the hard-coded key"
+  - path: http/misconfiguration/genieacs-default-jwt.yaml
+    reason: "MUST-D: GenieACS - a session cookie signed with the default JWT secret"
+  - path: http/misconfiguration/kerberos-agent-default-jwt.yaml
+    reason: "MUST-D: Kerberos Agent - Bearer JWTs signed with the default secrets"
+  - path: http/vulnerabilities/springblade-info-leak.yaml
+    reason: "MUST-D: SpringBlade - Blade-Auth bearer JWTs signed with the default key"
+  # Final fix round 2 DQ-A: an auth bypass that opens a session as a named privileged user
+  - path: http/cves/2017/CVE-2017-14942.yaml
+    reason: "DQ-A: Intelbras WRN 150 - a Cookie asserting the admin session (admin:language=pt) to download the router config with its passwords"
+  - path: http/cves/2017/CVE-2017-16562.yaml
+    reason: "DQ-A: UserPro - ?up_auto_log=true logs in as the default admin user (the matcher wants the wordpress_logged_in cookie)"
+  - path: http/cves/2017/CVE-2017-7615.yaml
+    reason: "DQ-A: MantisBT verify.php?id=1&confirm_hash= (empty) - opens the password-reset session for user 1 (the administrator) with no token"
+  - path: http/cves/2018/CVE-2018-12455.yaml
+    reason: "DQ-A: Intelbras NPLUG - a Cookie asserting the admin session (admin:) to download the router config with its passwords"
+  - path: http/cves/2020/CVE-2020-4427.yaml
+    reason: "DQ-A: IBM Data Risk Manager - idpSelection?userName=admin registers a SAML session id for the admin user (step 1 of the admin password-reset chain)"
+  - path: http/cves/2021/CVE-2021-32030.yaml
+    reason: "DQ-A: ASUS GT-AC2900 - a forged asus_token cookie (a NUL byte then Invalid) that passes as the admin's session, to read the client list"
+  - path: http/cves/2021/CVE-2021-3297.yaml
+    reason: "DQ-A: Zyxel NBG2105 - a Cookie asserting a logged-in session (login=1) to read the admin status page"
+  - path: http/cves/2021/CVE-2021-42887.yaml
+    reason: "DQ-A: TOTOLINK EX1200T - formLoginAuth.htm?authCode=1&userName=admin&action=login logs in as admin with no password"
+  - path: http/cves/2022/CVE-2022-25226.yaml
+    reason: "[J] pen ruling: ThinVNC - GET /cmd?cmd=connect opens a remote-desktop session with no authentication (a login in all but the credential)"
+  - path: http/cves/2022/CVE-2022-33174.yaml
+    reason: "DQ-A: Powertek PDU - an empty tmpToken cookie that passes as a session, to read the admin password (sys.passwd)"
+  - path: http/cves/2022/CVE-2022-34267.yaml
+    reason: "DQ-A: RWS WorldServer - token=02 is accepted as the administrator's session"
+  - path: http/cves/2022/CVE-2022-38870.yaml
+    reason: "DQ-A: free5GC - a Token: admin header accepted as the admin's session, to read the subscriber list"
+  - path: http/cves/2022/CVE-2022-40843.yaml
+    reason: "DQ-A: Tenda AC1200 - an empty W15Ev2_user cookie that passes as the logged-in session, to download the syslog"
+  - path: http/cves/2022/CVE-2022-42233.yaml
+    reason: "DQ-A: Tenda 11N - a Cookie: admin asserting the admin session"
+  - path: http/cves/2022/CVE-2022-4305.yaml
+    reason: "DQ-A: Login as User or Customer - loginas_return_admin with loginas_old_user_id=1 logs in as user 1 (the admin)"
+  - path: http/cves/2022/CVE-2022-47002.yaml
+    reason: "DQ-A: Masa CMS - a userid cookie (the uuid that last edited content, usually an admin) with an empty userhash, opening that user's profile editor"
+  - path: http/cves/2022/CVE-2022-47003.yaml
+    reason: "DQ-A: Mura CMS - a userid cookie (the uuid that last edited content, usually an admin) with an empty userhash, opening that user's profile editor"
+  - path: http/cves/2023/CVE-2023-2732.yaml
+    reason: "DQ-A: MStore API - GET add-listing?id=1 sets the auth cookie for user 1 (the admin)"
+  - path: http/cves/2024/CVE-2024-26331.yaml
+    reason: "DQ-A: ReCrystallize - a Cookie AdminUsername=admin asserting the admin session"
+  - path: http/cves/2024/CVE-2024-53704.yaml
+    reason: "DQ-A: SonicWall SSL VPN - a null-byte swap cookie that hijacks an active user's VPN session (CVE-2024-53704)"
+  - path: http/cves/2024/CVE-2024-9989.yaml
+    reason: "DQ-A: Crypto WordPress plugin - crypto_connect_ajax_process with param1=admin logs in as admin (the matcher wants wordpress_logged_in)"
+  - path: http/cves/2025/CVE-2025-13390.yaml
+    reason: "DQ-A: WP Directory Kit - auto-login=1&user_id=1 with the weak token logs in as user 1 (the admin)"
+  - path: http/cves/2025/CVE-2025-5947.yaml
+    reason: "DQ-A: Service Finder Bookings - service_finder_switch_back with original_user_id=1 logs in as user 1 (the admin)"
+  - path: http/cves/2025/CVE-2025-9209.yaml
+    reason: "DQ-A: RestroPress - /wp-json/rp/v1/auth?user_id=1 issues a login JWT for user 1 (the admin); the matcher wants that token (the r1 critical review counted it a random probe)"
+  - path: http/cves/2026/CVE-2026-133469.yaml
+    reason: "DQ-A: Xen Orchestra - a forged authenticationToken cookie (j:{}) that passes as a signed-in session, to list users"
+  - path: http/cves/2026/CVE-2026-20896.yaml
+    reason: "DQ-A: Gitea - an X-WEBAUTH-USER header naming the first user found (the admin) as the reverse-proxy-authenticated user"
+  - path: http/cves/2026/CVE-2026-23550.yaml
+    reason: "DQ-A: Modular DS - /api/modular-connector/login/ logs in as an admin (the matcher wants a 302 with wordpress_logged_in)"
+  - path: http/cves/2026/CVE-2026-76460.yaml
+    reason: "DQ-A: Cisco ISE ise-kong - a random APPSESSIONID cookie accepted as an admin API session, to list active sessions"
+  - path: http/vulnerabilities/other/comai-ras-cookie-bypass.yaml
+    reason: "DQ-A: Comai RAS - a Cookie RAS_Admin_UserInfo_UserName=admin asserting the admin session"
+  - path: http/vulnerabilities/other/commax-biometric-auth-bypass.yaml
+    reason: "DQ-A: COMMAX Biometric - CMX_ADMIN_* cookies asserting an admin session, to fetch db_dump.php"
+  - path: http/vulnerabilities/other/nsfocus-auth-bypass.yaml
+    reason: "DQ-A: Nsfocus bastion - includes local_user.php with method=login&user_account=admin, a login as admin"
+  - path: http/vulnerabilities/qax/secsslvpn-auth-bypass.yaml
+    reason: "DQ-A: SecSSLVPN - a Cookie admin_id=1; gw_admin_ticket=1 asserting the admin session"
+  - path: http/vulnerabilities/sangfor/sangfor-edr-auth-bypass.yaml
+    reason: "DQ-A: Sangfor EDR - /ui/login.php?user=admin logs in as admin with no password"
+  - path: http/vulnerabilities/wordpress/wp-woocommerce-email-verification.yaml
+    reason: "DQ-A: Email Verification for WooCommerce - a verify token {'id':1,'code':0} (loose comparison) verifies and logs in as user 1 (the admin)"
+  # Final fix round 2: SQL injection whose tags miss the forced -etags sqli
+  - path: http/cves/2025/CVE-2025-4396.yaml
+    reason: "Untagged SQL injection: Relevanssi - cats=1*sleep(5) (tag time-based-sqli, not sqli)"
+  - path: http/cves/2026/CVE-2026-120735.yaml
+    reason: "Untagged SQL injection: LatePoint - key=IS NOT NULL is spliced into the invoice query's WHERE clause (no sqli tag)"
+  - path: http/cves/2026/CVE-2026-65761.yaml
+    reason: "Untagged SQL injection: EasyStore - an EXTRACTVALUE error-based injection (tag sql-injection, not sqli)"
+  - path: http/vulnerabilities/weaver/weaver-signaturedownload-lfi.yaml
+    reason: "Untagged SQL injection: Weaver E-cology SignatureDownLoad - markId=0 union select (tagged lfi, not sqli)"
+  # Final fix round 2: the target sends requests to other hosts (an outside fetch or a LAN search) by a route the outside-hosts detector cannot read (a bare, encoded, encrypted or header-routed URL; follow-up in the notes)
+  - path: http/cves/2020/CVE-2020-13379.yaml
+    reason: "Outside fetch the detector misses: Grafana avatar - d=http://imgur.com/../1.1.1.1 (double percent-encoded) makes the target fetch imgur.com and 1.1.1.1"
+  - path: http/cves/2021/CVE-2021-22054.yaml
+    reason: "Outside fetch the detector misses: VMware Workspace ONE UEM - BlobHandler.ashx fetches an encrypted URL (the matcher wants the Interactsh Server page)"
+  - path: http/cves/2024/CVE-2024-48360.yaml
+    reason: "Outside fetch the detector misses: Qualitor - viewValidacao.php?url=oast.me makes the target fetch oast.me (the matcher wants the Interactsh Server page)"
+  - path: http/vulnerabilities/avtech/avtech-dvr-ssrf.yaml
+    reason: "Outside fetch the detector misses: AVTECH DVR - Search.cgi?action=scan makes the DVR search its LAN for cameras (requests to hosts beyond the target that the scope never vetted; the matcher wants the found IPAddress lines)"
+  - path: http/vulnerabilities/ibm/websphere-ssrf.yaml
+    reason: "Outside fetch the detector misses: IBM WebSphere Portal - /docpicker/internal_proxy/http/oast.me proxies to oast.me (the matcher wants the Interactsh Server page)"
+  - path: http/vulnerabilities/linkerd/linkerd-ssrf.yaml
+    reason: "Outside fetch the detector misses: Linkerd - an l5d-dtab header routes the request to interact.sh:443"
+  - path: http/vulnerabilities/wordpress/w3c-total-cache-ssrf.yaml
+    reason: "Outside fetch the detector misses: W3 Total Cache - minify.php?file= is a deflated http://rfi.nessus.org/rfi.txt the target fetches"

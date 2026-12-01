@@ -222,7 +222,7 @@ def test_a_payload_file_without_a_tree_to_read_it_from_is_flagged():
 
 
 # the pinned files: any change goes through the safety review
-DENY_SHA256 = "365363ca17bc2d7e17b6defe510ea78e0b2d926bc2fa26fb6d667204d84ccb9c"
+DENY_SHA256 = "6dc2e3aa31be0f153c13004670a6627bb89a88e82fb13561700842fd382da1ed"
 ALLOW_SHA256 = "3f3a997357bd8b0a697a58978c8749d3ab15f02cdcdbec7f372e37744e4b7823"
 NAMED = ("http/cves/2020/CVE-2020-6287.yaml", "http/cves/2023/CVE-2023-6549.yaml", "http/cves/2021/CVE-2021-33044.yaml")
 # safety final 3802952a MUST-1 + the pen's wider sweep: a GET that runs a command or code on the target (no `rce` tag)
@@ -236,14 +236,34 @@ COMMANDS = ('http/cves/2022/CVE-2022-36804.yaml',
             'http/cves/2019/CVE-2019-13372.yaml',
             'http/cves/2001/CVE-2001-0537.yaml',
             'http/vulnerabilities/jolokia/jolokia-file-read-compilerdirectivesadd.yaml',
-            'http/vulnerabilities/springboot/springboot-actuators-jolokia-xxe.yaml')
+            'http/vulnerabilities/springboot/springboot-actuators-jolokia-xxe.yaml',
+            # final fix round 2
+            'http/cves/2021/CVE-2021-44529.yaml',
+            'http/cves/2024/CVE-2024-4879.yaml',
+            'http/cves/2026/CVE-2026-63644.yaml',
+            'http/vulnerabilities/other/qizhi-fortressaircraft-unauth.yaml')
 # found by the same sweep: a GET that changes the target's state (a password, settings, a user, a restore)
 WRITES = ('http/cves/2025/CVE-2025-0674.yaml',
           'http/cves/2024/CVE-2024-5910.yaml',
           'http/cves/2021/CVE-2021-31249.yaml',
           'http/cves/2018/CVE-2018-12675.yaml',
           'http/cves/2017/CVE-2017-12794.yaml',
-          'http/cves/2024/CVE-2024-12209.yaml')
+          'http/cves/2024/CVE-2024-12209.yaml',
+          # final fix round 2
+          'http/cnvd/2023/CNVD-2023-72138.yaml',
+          'http/cves/2013/CVE-2013-4625.yaml',
+          'http/cves/2016/CVE-2016-7552.yaml',
+          'http/cves/2020/CVE-2020-27866.yaml',
+          'http/cves/2020/CVE-2020-36333.yaml',
+          'http/cves/2021/CVE-2021-24498.yaml',
+          'http/cves/2022/CVE-2022-24900.yaml',
+          'http/cves/2023/CVE-2023-5991.yaml',
+          'http/cves/2024/CVE-2024-29972.yaml',
+          'http/cves/2024/CVE-2024-43919.yaml',
+          'http/vulnerabilities/idoc/idocview-lfi.yaml',
+          'http/vulnerabilities/other/cacti-weathermap-file-write.yaml',
+          'http/vulnerabilities/other/magicflow-lfi.yaml',
+          'http/vulnerabilities/other/tamronos-user-creation.yaml')
 # DQ-1 (pen 1 Dec): a login with a fixed or forged credential, none tagged default-login (CAM-DEFLOGIN-1N's spec first)
 LOGINS = ('http/cves/2020/CVE-2020-29583.yaml',
           'http/cves/2024/CVE-2024-20439.yaml',
@@ -259,13 +279,112 @@ LOGINS = ('http/cves/2020/CVE-2020-29583.yaml',
           'http/cnvd/2020/CNVD-2020-23735.yaml',
           'http/cves/2017/CVE-2017-5689.yaml',
           'http/cves/2018/CVE-2018-8715.yaml',
-          'http/cves/2026/CVE-2026-85595.yaml')
+          'http/cves/2026/CVE-2026-85595.yaml',
+          # final fix round 2
+          'http/cnvd/2021/CNVD-2021-17369.yaml',
+          'http/cves/2013/CVE-2013-4982.yaml',
+          'http/cves/2016/CVE-2016-7834.yaml',
+          'http/cves/2017/CVE-2017-7921.yaml',
+          'http/cves/2020/CVE-2020-12262.yaml',
+          'http/cves/2020/CVE-2020-24285.yaml',
+          'http/cves/2021/CVE-2021-22707.yaml',
+          'http/cves/2023/CVE-2023-32077.yaml',
+          'http/cves/2023/CVE-2023-38433.yaml',
+          'http/cves/2024/CVE-2024-28987.yaml',
+          'http/cves/2025/CVE-2025-14611.yaml',
+          'http/cves/2025/CVE-2025-27223.yaml',
+          'http/cves/2026/CVE-2026-18072.yaml',
+          'http/iot/hikvision-cam-info-exposure.yaml',
+          'http/misconfiguration/default-spx-key.yaml')
+
+# Final fix round 2 MUST-D: a credential forged from a hard-coded or default secret (the structural
+# Authorization/digest/generate_jwt rule is NEXT 373)
+FORGED = ('http/cves/2020/CVE-2020-17526.yaml',
+          'http/cves/2021/CVE-2021-37580.yaml',
+          'http/cves/2021/CVE-2021-41192.yaml',
+          'http/cves/2022/CVE-2022-23131.yaml',
+          'http/cves/2022/CVE-2022-32430.yaml',
+          'http/cves/2023/CVE-2023-27524.yaml',
+          'http/cves/2023/CVE-2023-27584.yaml',
+          'http/cves/2023/CVE-2023-29357.yaml',
+          'http/cves/2023/CVE-2023-37266.yaml',
+          'http/cves/2023/CVE-2023-5074.yaml',
+          'http/cves/2024/CVE-2024-43441.yaml',
+          'http/cves/2024/CVE-2024-47073.yaml',
+          'http/cves/2025/CVE-2025-13877.yaml',
+          'http/cves/2025/CVE-2025-49001.yaml',
+          'http/cves/2025/CVE-2025-69971.yaml',
+          'http/cves/2026/CVE-2026-120442.yaml',
+          'http/cves/2026/CVE-2026-26190.yaml',
+          'http/cves/2026/CVE-2026-49352.yaml',
+          'http/cves/2026/CVE-2026-5430.yaml',
+          'http/cves/2026/CVE-2026-56265.yaml',
+          'http/cves/2026/CVE-2026-57148.yaml',
+          'http/cves/2026/CVE-2026-73969.yaml',
+          'http/cves/2026/CVE-2026-80099.yaml',
+          'http/cves/2026/CVE-2026-8181.yaml',
+          'http/cves/2026/CVE-2026-89026.yaml',
+          'http/misconfiguration/genieacs-default-jwt.yaml',
+          'http/misconfiguration/kerberos-agent-default-jwt.yaml',
+          'http/vulnerabilities/springblade-info-leak.yaml',)
+
+# Final fix round 2 DQ-A: an auth bypass that opens a session as a named privileged user
+SESSIONS = ('http/cves/2017/CVE-2017-14942.yaml',
+            'http/cves/2017/CVE-2017-16562.yaml',
+            'http/cves/2017/CVE-2017-7615.yaml',
+            'http/cves/2018/CVE-2018-12455.yaml',
+            'http/cves/2020/CVE-2020-4427.yaml',
+            'http/cves/2021/CVE-2021-32030.yaml',
+            'http/cves/2021/CVE-2021-3297.yaml',
+            'http/cves/2021/CVE-2021-42887.yaml',
+            'http/cves/2022/CVE-2022-25226.yaml',
+            'http/cves/2022/CVE-2022-33174.yaml',
+            'http/cves/2022/CVE-2022-34267.yaml',
+            'http/cves/2022/CVE-2022-38870.yaml',
+            'http/cves/2022/CVE-2022-40843.yaml',
+            'http/cves/2022/CVE-2022-42233.yaml',
+            'http/cves/2022/CVE-2022-4305.yaml',
+            'http/cves/2022/CVE-2022-47002.yaml',
+            'http/cves/2022/CVE-2022-47003.yaml',
+            'http/cves/2023/CVE-2023-2732.yaml',
+            'http/cves/2024/CVE-2024-26331.yaml',
+            'http/cves/2024/CVE-2024-53704.yaml',
+            'http/cves/2024/CVE-2024-9989.yaml',
+            'http/cves/2025/CVE-2025-13390.yaml',
+            'http/cves/2025/CVE-2025-5947.yaml',
+            'http/cves/2025/CVE-2025-9209.yaml',
+            'http/cves/2026/CVE-2026-133469.yaml',
+            'http/cves/2026/CVE-2026-20896.yaml',
+            'http/cves/2026/CVE-2026-23550.yaml',
+            'http/cves/2026/CVE-2026-76460.yaml',
+            'http/vulnerabilities/other/comai-ras-cookie-bypass.yaml',
+            'http/vulnerabilities/other/commax-biometric-auth-bypass.yaml',
+            'http/vulnerabilities/other/nsfocus-auth-bypass.yaml',
+            'http/vulnerabilities/qax/secsslvpn-auth-bypass.yaml',
+            'http/vulnerabilities/sangfor/sangfor-edr-auth-bypass.yaml',
+            'http/vulnerabilities/wordpress/wp-woocommerce-email-verification.yaml',)
+
+# Final fix round 2: SQL injection whose tags miss the forced -etags sqli
+SQLI = ('http/cves/2025/CVE-2025-4396.yaml',
+        'http/cves/2026/CVE-2026-120735.yaml',
+        'http/cves/2026/CVE-2026-65761.yaml',
+        'http/vulnerabilities/weaver/weaver-signaturedownload-lfi.yaml',)
+
+# Final fix round 2: the target sends requests to other hosts (an outside fetch or a LAN search) by a route the
+# outside-hosts detector cannot read (a bare, encoded, encrypted or header-routed URL; follow-up in the notes)
+OUTSIDE = ('http/cves/2020/CVE-2020-13379.yaml',
+           'http/cves/2021/CVE-2021-22054.yaml',
+           'http/cves/2024/CVE-2024-48360.yaml',
+           'http/vulnerabilities/avtech/avtech-dvr-ssrf.yaml',
+           'http/vulnerabilities/ibm/websphere-ssrf.yaml',
+           'http/vulnerabilities/linkerd/linkerd-ssrf.yaml',
+           'http/vulnerabilities/wordpress/w3c-total-cache-ssrf.yaml',)
 
 
 def test_the_denylist_is_pinned_and_holds_every_named_template():
     assert hashlib.sha256(ts.DENY_FILE.read_bytes()).hexdigest() == DENY_SHA256
     got = ts.denied()
-    assert set(NAMED + COMMANDS + WRITES + LOGINS) == set(got) and len(got) == 35
+    assert set(NAMED + COMMANDS + WRITES + LOGINS + FORGED + SESSIONS + SQLI + OUTSIDE) == set(got) and len(got) == 141
     assert all(len(got[p]) > 20 for p in got)                      # each with its own reason
 
 
