@@ -196,13 +196,21 @@ def _decision_ok(decision) -> bool:
             and type(decision.rule) is int and type(decision.promotable) is bool)
 
 
-def after_reads(decision: Decision, reads: Reads, *, ot_light=False) -> Decision:
-    """§1.4 / §1.3 rule 5 on the guard's own light-read verdicts (module doc). Anything that is not a Decision reads as
-    leave_alone; anything that is not a Reads changes nothing."""
+def _reads_ok(reads) -> bool:
+    return (isinstance(reads, Reads) and type(reads.ot_text) is bool and type(reads.old_software) is bool
+            and (reads.product_tier is None or isinstance(reads.product_tier, str))
+            and (reads.product_pattern is None or isinstance(reads.product_pattern, str)))
+
+
+def after_reads(decision: Decision, reads: Reads | None, *, ot_light=False) -> Decision:
+    """§1.4 / §1.3 rule 5 on the guard's own light-read verdicts (module doc). None (no light read made) changes nothing;
+    a decision or verdicts that cannot be read are leave_alone."""
     if not _decision_ok(decision):
         return _forced("left alone: no readable tier decision")
-    if decision.tier == LEAVE_ALONE or not isinstance(reads, Reads):
+    if decision.tier == LEAVE_ALONE or reads is None:
         return decision
+    if not _reads_ok(reads):
+        return _forced("left alone: its light-read verdicts cannot be read")
     if reads.ot_text is True:
         floor = TRULY_FRAGILE if ot_light is True else LEAVE_ALONE
         return Decision(cap(decision.tier, floor), 5, "OT or medical text in a light read", False)

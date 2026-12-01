@@ -188,16 +188,38 @@ def test_leave_alone_never_moves():
 def test_a_promotion_needs_a_named_pattern_and_a_deep_tier():
     base = judge(dev([22], TPLINK))
     for r in (Reads(product_tier=INFRASTRUCTURE), Reads(product_tier=INFRASTRUCTURE, product_pattern=" "),
-              Reads(product_tier=INFRASTRUCTURE, product_pattern=7), Reads(product_tier=TRULY_FRAGILE, product_pattern="p"),
+              Reads(product_tier=TRULY_FRAGILE, product_pattern="p"),
               Reads(product_tier=LEAVE_ALONE, product_pattern="p"), Reads(product_tier="deep", product_pattern="p")):
         assert tiers.after_reads(base, r) == base
     assert tiers.after_reads(base, Reads(product_tier=EMBEDDED, product_pattern="cam-x")).tier == EMBEDDED
 
 
-@pytest.mark.parametrize("reads", [None, {"product_tier": INFRASTRUCTURE, "product_pattern": "p"}, "infrastructure"])
-def test_reads_that_are_not_reads_change_nothing(reads):
+def test_no_light_read_changes_nothing():
     base = judge(dev([22], TPLINK))
-    assert tiers.after_reads(base, reads) == base
+    assert tiers.after_reads(base, None) == base
+
+
+@pytest.mark.parametrize("reads", [{"product_tier": INFRASTRUCTURE, "product_pattern": "p"}, "infrastructure",
+                                   Reads(ot_text="yes"), Reads(ot_text=None), Reads(old_software=1),
+                                   Reads(old_software="no"), Reads(product_tier=["infrastructure"], product_pattern="p"),
+                                   Reads(product_tier=INFRASTRUCTURE, product_pattern=7)],
+                         ids=["mapping", "text", "ot-text-text", "ot-text-none", "old-1", "old-text", "tier-list",
+                              "pattern-int"])
+def test_light_read_verdicts_that_cannot_be_read_are_leave_alone(reads):
+    for base in (judge(dev([22], TPLINK)), judge(dev([22], NETGEAR)), judge(dev([554], HIKVISION))):
+        out = tiers.after_reads(base, reads)
+        assert (out.tier, out.rule) == (LEAVE_ALONE, 1)
+
+
+@pytest.mark.parametrize("ot_light", ["yes", 1, None])
+def test_ot_text_with_an_opt_in_that_is_not_exactly_true_is_leave_alone(ot_light):
+    base = judge(dev([22], TPLINK))
+    assert tiers.after_reads(base, Reads(ot_text=True), ot_light=ot_light).tier == LEAVE_ALONE
+
+
+def test_a_promotable_mark_outside_rule_4_promotes_nothing():
+    odd = Decision(TRULY_FRAGILE, 3, "earned", True)
+    assert tiers.after_reads(odd, Reads(product_tier=INFRASTRUCTURE, product_pattern="p")) == odd
 
 
 @pytest.mark.parametrize("decision", [None, ("infrastructure", 4, "x", True), Decision("deep", 4, "x", True),
@@ -302,6 +324,7 @@ def test_a_ruleset_holding_a_non_built_in_signature_is_refused():
     from scanengine.rules import FragileSig
     rs = load(CONFIG_RULES)
     rs.fragile.append(FragileSig("site-extra", {"ports_any": [5020]}, builtin=False))
+    rs.tiers = {**rs.tiers, "site-extra": "nothing"}
     with pytest.raises(TierError):
         tiers.decide(dev([22], NETGEAR), ("network-maker",), rs)
 
@@ -312,9 +335,15 @@ def test_a_table_that_does_not_name_exactly_the_loaded_signatures_is_refused():
     with pytest.raises(TierError):
         tiers.decide(dev([22], NETGEAR), ("network-maker",), rs)
     rs = load(CONFIG_RULES)
-    rs.tiers = {**rs.tiers, "network-maker": "infrastructure"}
+    rs.tiers = {**rs.tiers, "power-maker": "infrastructure"}         # a row this device does not even match
     with pytest.raises(TierError):
         tiers.decide(dev([22], NETGEAR), ("network-maker",), rs)
+
+
+def test_an_empty_ruleset_with_an_empty_table_is_refused():
+    from scanengine.rules import RuleSet
+    with pytest.raises(TierError):
+        tiers.decide(dev([22], NETGEAR), ("network-maker",), RuleSet(tiers={}))
 
 
 def test_a_printer_row_without_the_printer_maker_list_is_refused():

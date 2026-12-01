@@ -189,6 +189,12 @@ def test_a_broken_built_in_table_is_a_tier_error_and_no_table(tmp_path, why, val
     assert rs.fragile_errors == []          # classification still runs: a tier error only withholds tiers
 
 
+@pytest.mark.parametrize("value", [{}, None, []], ids=["empty", "null", "list"])
+def test_an_empty_table_is_a_tier_error_even_with_no_signature_loaded(tmp_path, value):
+    rs = load(write(tmp_path, "rules.yml", {"fragile_tiers": value}))
+    assert rs.tiers is None and rs.tier_errors
+
+
 def test_a_tier_error_never_stops_classification(tmp_path):
     rs = load(default_with(tmp_path, _broken(network_maker="infrastructure")))
     assert autofragile.signature_ports(rs) == autofragile.signature_ports(load(CONFIG_RULES))
