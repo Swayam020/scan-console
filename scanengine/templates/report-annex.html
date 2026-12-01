@@ -116,7 +116,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 
 </section>
 
-<section id="annex-c"{% if appendix_web %} class="page"{% endif %}>
+<section id="annex-c"{% if appendix_web or appendix_web_services.rows %} class="page"{% endif %}>
 {{ parts.head("C", "Appendix C", sec["C"].title) }}
 {% if web_carry %}<p>{{ web_carry.carried }} of {{ web_carry.total }} web services unchanged since run {{ web_carry.from }}; their check results were reused, and a check is marked carried where only that run found it.</p>
 {% endif %}
@@ -129,6 +129,21 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 </table>
 {% else %}
 <p class="empty">{% if "web" in no_host_stages %}No host to check: no host reached the web step{{ fragile_aside }}.{% else %}Nothing was found: no web template matched any device.{% endif %}</p>
+{% endif %}
+{% set ws = appendix_web_services %}
+{% if ws.rows %}
+<h3>Web services</h3>
+<table class="grid">
+<thead><tr><th>Host</th><th>URL</th><th>Status</th><th>Server</th><th>Technology</th><th>Title</th></tr></thead>
+<tbody>
+{% for w in ws.rows %}<tr><td class="mono">{{ w.id }}{% if w.name != w.id %} ({{ w.name }}){% endif %}</td><td class="mono">{{ w.url }}</td><td>{{ w.status if w.status is not none else "–" }}</td><td>{{ w.server or "–" }}</td><td>{{ w.tech or "–" }}</td><td>{{ w.title or "–" }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% if ws.more %}<p class="quiet">… and {{ ws.more }} more web services, not listed.</p>{% endif %}
+{% if ws.state == "partial" %}<p class="quiet">The web step was partial: it failed on some of the hosts it asked, so this table covers only some hosts (see the methodology).</p>{% endif %}
+{% if kpis.fragile or kpis.partly_fragile %}<p class="quiet">Fragile addresses were left alone (no web checks), so none is listed.</p>{% endif %}
+{% else %}
+<p class="empty">{% set st = ws.state %}{% if st == "absent" %}Web services were not checked in this run: this run's profile has no web step (see the methodology).{% elif st == "skipped" %}Web services were not checked in this run: the web step was skipped{% if ws.reason %}: {{ ws.reason }}.{% else %} (see the methodology).{% endif %}{% elif st == "failed" %}Web services were not checked in this run: the web step failed{% if ws.reason %}: {{ ws.reason }}{% endif %}.{% elif st == "partial" %}Web services were checked on only some hosts: the web step failed on some of the hosts it asked (see the methodology){{ fragile_aside }}. On those it reached, no web service answered.{% elif st != "done" %}Web services were not checked in this run: the web step has no result recorded (see the methodology).{% elif ws.httpx_missing %}Web services could not be listed: the web step's output file is missing from this run{{ fragile_aside }}.{% else %}No web service answered, so there is no web-service table{{ fragile_aside }}.{% endif %}</p>
 {% endif %}
 
 </section>
