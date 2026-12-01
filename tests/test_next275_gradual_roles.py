@@ -324,14 +324,14 @@ def test_red12_the_pass_is_fast_on_a_big_network(monkeypatch):
     so scan time is unchanged. The tables load once per change of their files (FileMemo.role_tables).
     NEXT 313 (1 Dec): the old 75 ms thread-CPU cap flaked (0.123 s beside a parallel suite on main 306754d4; ~35 ms quiet):
     thread CPU still moves with cache and frequency contention. As in the varied-devices test below, the cap is now on the
-    work: at most 2300 rule matches (2052 measured 1 Dec, ~1.12x), which catches an algorithmic loss (a re-scan per stage, a
+    work: at most 2700 rule matches (2052 measured 1 Dec, 2396 with NEXT 315's second network-device rule; ~1.12x), which catches an algorithmic loss (a re-scan per stage, a
     lost unchanged-stage skip). Time keeps a loose guard: an untimed warm-up pass, then best of 5 under 0.25 s CPU (~7x quiet,
     ~2x the worst read under load), which still catches a gross constant-factor loss."""
     devs = [dev(f"{net}.{i}", "Intel Corporate", [f"00:1b:21:00:{n:02x}:{i:02x}"], [135] if i % 3 else [22])
             for n, net in enumerate(("192.0.2", "198.51.100")) for i in range(256)]
     table, roles = tables()
     matched = _count_matches(monkeypatch, devs, table, roles)     # also the warm-up pass (caches, compiled patterns)
-    assert matched <= 2300, matched
+    assert matched <= 2700, matched
     best = min(_timed(devs, table, roles) for _ in range(5))
     assert best < 0.25, best
 
