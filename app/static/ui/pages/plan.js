@@ -19,7 +19,7 @@ export function buildPlan(feed, model) {
   const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
     const s = feed.state, byKey = new Map(), info = new Map();
     for (const f of s.findings) {                                   // rule findings
-      const key = `f:${f.rule || f.title}`, tgt = f.severity === 'info' ? info : byKey;
+      const key = `f:${f.rule || f.title}${typeof f.cve === 'string' ? `:${f.cve}` : ''}`, tgt = f.severity === 'info' ? info : byKey;
       const it = tgt.get(key) || { key, kind: 'finding', level: f.severity, sure: true, kev: /kev/i.test(f.rule || ''), title: clientText(f.title), text: clientText(f.action), devs: new Map(), cves: new Set() };
       for (const d of f.devices || []) { const dv = feed.device(d.id); it.devs.set(d.id, dv ? nameOf(dv) : d.name || d.id); }
       tgt.set(key, it);

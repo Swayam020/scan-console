@@ -9,11 +9,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from scanengine.parsers import nuclei_lines
+from scanengine.parsers import TAGS_MAX, nuclei_lines
 
 RULE = "web-template-kev"                  # contains "kev": report_plan.KEV and plan.js mark the item known-exploited
-TAG_MAX = 20                               # parsers.TAGS_MAX, for the tests
-NOT_DONE = "known-exploited check of web-check hits: not done, no vulnerability data"
+TAG_MAX = TAGS_MAX                         # for the tests
+NOT_DONE = ("Known-exploited check of the web checks' CVE matches: not done, no CISA known-exploited list in this scan's "
+            "vulnerability data.")
 LEVELS = ("critical", "high", "medium", "low")
 CARRIED = "found in an earlier scan, carried forward"
 
@@ -60,7 +61,7 @@ def _rating(cvss, template_levels: list[str]) -> tuple[str, str]:
 
 def _finding(cve: str, rec: dict, rows: list[dict], devices: dict, names: dict) -> dict:
     ids = sorted({d for h in rows for d in devices.get(h["ip"], ())})
-    sev, why = _rating(rec.get("cvss"), [h.get("severity") for h in rows])
+    sev, why = _rating(rec.get("cvss"), [str(h.get("severity") or "").lower() for h in rows])
     old = sorted(i for i in ids if all(h.get("carried_from") for h in rows if i in devices.get(h["ip"], ())))
     many = len(ids) > 1
     action = (f"The check for {cve} matched on {'these devices' if many else 'this device'}: it answered the way an affected "
@@ -69,7 +70,7 @@ def _finding(cve: str, rec: dict, rows: list[dict], devices: dict, names: dict) 
     if old:
         action += (f" On {', '.join(old)} this was {CARRIED} (it was not re-checked in this scan).")
     return {"rule": RULE, "severity": sev, "title": f"The check for {cve} matched: a flaw attackers already use",
-            "action": action, "devices": [{"id": i, "name": names.get(i, "")} for i in ids], "sure": True}
+            "action": action, "cve": cve, "devices": [{"id": i, "name": names.get(i, "")} for i in ids]}
 
 
 def apply(findings, devices: list, run_dir: Path, kb: dict | None) -> tuple[list, list[str]]:

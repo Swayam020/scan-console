@@ -220,6 +220,8 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
             continue
         sev = _severity(f.get("severity"))
         key = f"f:{_js(f.get('rule') or f.get('title'))}"
+        if isinstance(f.get("cve"), str):                           # NEXT 354: one plan item per CVE (plan.js: f.cve)
+            key += f":{f['cve']}"
         tgt = info if sev == "info" else by_key
         it = tgt.get(key) or Item(key=key, kind="finding", level=sev, sure=True,
                                   kev=bool(KEV.search(_js(f.get("rule")) if f.get("rule") else "")),

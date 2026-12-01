@@ -188,7 +188,7 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind):
         # NEXT 325 (review 5ef64058 NIT-7): the fixture's no-fix row (ui_fixture.VULNS) reaches the plan's text on both sides
         assert any(report_plan.NOFIX_WATCH in i["text"] for i in js["items"]), [i["text"] for i in js["items"]]
     if kind == "web_kev":               # plan.js already keys kev on the rule name: no JS change, pinned here
-        item = next(i for i in js["items"] if i["key"] == "f:web-template-kev")
+        item = next(i for i in js["items"] if i["key"] == "f:web-template-kev:CVE-2099-0001")
         assert item["kev"] is True and item["sure"] is True and len(item["devs"]) == 2, js
     if kind == "fragile_row":
         assert "v:the affected software" in [i["key"] for i in js["items"]] and "v:http" not in [i["key"] for i in js["items"]]
