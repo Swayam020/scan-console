@@ -6,7 +6,7 @@ Apple's (OUI) OR every MAC is private (iOS gives each Wi-Fi network its own loca
 Anything else keeps config/likely-roles.yml's `apple-mobile` guess. No UDP and no mDNS reader exist, so no mDNS signal.
 
 Role rules get two role-only conditions for it, as NEXT 315 added `ports_none`: `ports_only` (every open port, any protocol,
-is in the list; the same reading likely-roles and the fragile signatures give it) and `mac_private` (true: the device has a
+is in the list, as likely-roles reads it; a fragile signature's reads TCP only) and `mac_private` (true: the device has a
 MAC and every MAC has the locally administered bit, likely_roles' own reading). The role is no probe input: no fragile
 signature, finding rule or stage reads it. For the console it is an endpoint; for the coverage section it is a host listed
 by itself, as camera and printer are (no one installs a monitoring agent on a phone). Addresses RFC 5737, MACs invented."""
@@ -178,3 +178,16 @@ def test_no_fragile_signature_or_finding_rule_reads_it():
     rs = load(CONFIG_RULES)
     assert not any("apple-mobile" in (r.when.get("role_in") or []) for r in rs.rules)
     assert "apple-mobile" not in CONFIG_RULES.read_text().split("\nfragile:")[1]
+
+
+def test_a_stop_in_versions_never_holds_it(tmp_path):
+    """Review 892f29da MUST 1 + SHOULD 2 (pen: (a)+(b)): the Stop-in-versions hold lists every condition a role or finding rule
+    may carry in exactly one set, the two new role-only ones as safe (they read the ports listing and discover's MACs, data
+    collected before versions), so a confirmed iPhone keeps its role after such a Stop; a role-only condition added later is
+    held (fails closed)."""
+    from app import feedview
+    from scanengine import rules
+    assert {"ports_only", "mac_private"} <= feedview.SAFE_CONDITIONS
+    assert set(rules.ROLE_CONDITIONS) - {"role_in"} == feedview.SAFE_CONDITIONS | feedview.HELD_CONDITIONS
+    _, safe_roles = feedview._rules_without_products(tmp_path / "sites", "lab")
+    assert "apple-mobile" in safe_roles

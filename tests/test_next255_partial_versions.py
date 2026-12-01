@@ -818,7 +818,7 @@ def test_must_a2_the_sets_follow_role_dependencies_and_name_rules(tmp_path):
         assert rule in safe, rule
     for role in ("windows", "pam-vault", "jump-server"):
         assert role not in safe_roles, role
-    assert {"linux", "printer", "camera", "domain-controller", "unknown"} <= safe_roles
+    assert {"linux", "printer", "camera", "domain-controller", "apple-mobile", "unknown"} <= safe_roles   # 332: not held
 
 
 def test_must_a2_a_site_role_rule_on_a_held_role_holds_its_role_too(tmp_path):
@@ -922,8 +922,9 @@ def test_r4_the_hold_is_an_allow_list_and_every_condition_is_in_exactly_one_set(
     stages' own); every other one, and any condition added later, is held (fails closed). role_in is judged by the roles."""
     from app import feedview
     from scanengine import rules
-    assert feedview.SAFE_CONDITIONS == {"ports_all", "ports_any", "ports_none", "vendor_regex", "wazuh", "wazuh_status", "smbv1",
-                                        "smb_dc", "tls_ids_any", "tls_severity_at_least", "ssh_fail"}   # ports_none: NEXT 315
+    assert feedview.SAFE_CONDITIONS == {"ports_all", "ports_any", "ports_none", "ports_only", "mac_private", "vendor_regex",
+                                        "wazuh", "wazuh_status", "smbv1", "smb_dc", "tls_ids_any", "tls_severity_at_least",
+                                        "ssh_fail"}   # ports_none: NEXT 315; ports_only, mac_private: NEXT 332
     assert "smb_signing" in feedview.HELD_CONDITIONS and "name_regex" in feedview.HELD_CONDITIONS
     for key in rules.ROLE_CONDITIONS - {"role_in"}:            # every condition a role or finding rule may carry
         assert (key in feedview.SAFE_CONDITIONS) != (key in feedview.HELD_CONDITIONS), key

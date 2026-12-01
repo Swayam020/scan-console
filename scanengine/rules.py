@@ -24,7 +24,8 @@ CONDITIONS = {"ports_all", "ports_any", "name_regex", "vendor_regex", "product_r
 # port is a server). Role rules only: a finding's unconfirmed-port marking reads positive port conditions alone.
 ROLE_CONDITIONS = CONDITIONS | {"ports_none"}
 # NEXT 332 (pen 1 Dec): an iPhone or iPad is confirmed by its port shape and its card, which needs `ports_only` (every open port,
-# any protocol, is in the list; none open holds, as likely-roles and the fragile signatures read it) and `mac_private` (true:
+# any protocol, is in the list, as likely-roles reads it and every role-rule port condition does; none open holds; a fragile
+# signature's ports_only reads TCP only, rules._fragile_facts) and `mac_private` (true:
 # the device has a MAC and every one has the locally administered bit, likely_roles' own reading). Role rules only, as
 # ports_none: a finding's unconfirmed-port marking reads positive port conditions alone.
 ROLE_ONLY = ("ports_none", "ports_only", "mac_private")
@@ -503,7 +504,8 @@ def assign_roles(devices: list[dict], roles: list[RoleRule]) -> None:
     laptop U-1): when that gives another role, `role_confirmed` keeps it and `role_unconfirmed_ports`
     the unconfirmed ports the chosen rule leans on. The two can differ only because of an unconfirmed port (an
     unconfirmed port has no product): one a positive condition (ports_all / ports_any) of the chosen rule reads, or one a
-    role rule's ports_none (NEXT 315) refuses, so the rule the confirmed ports alone would give is passed over. The full set
+    role rule's ports_none (NEXT 315) refuses or its ports_only (NEXT 332) leaves out, so the rule the confirmed ports alone
+    would give is passed over. The full set
     chooses, so an unconfirmed server port keeps a box a server. Both passes see the device as it came in
     (tpm3 review I-1d), never the role this pass sets."""
     for d in devices:
@@ -523,10 +525,11 @@ def assign_roles(devices: list[dict], roles: list[RoleRule]) -> None:
                 wanted |= set(plain_rule.when.get("ports_none", []))
             d["role_confirmed"] = plain_role
             # `or sorted(marked)`: a defensive fallback that marks every unconfirmed port rather than
-            # none. With today's conditions it is not reached: the confirmed copy can differ only through a
-            # ports_all / ports_any port of the chosen rule or a ports_none port of the passed-over one (an
-            # unconfirmed port has no product and no vuln rows), so marked & wanted is never empty; a future
-            # port-reading condition would land here.
+            # none. With today's shipped rules it is not reached: the confirmed copy can differ only through a
+            # ports_all / ports_any port of the chosen rule, a ports_none port of the passed-over one, or (NEXT 332)
+            # a port outside the passed-over one's ports_only, which today's later rules all read (22, 445, 3389)
+            # (an unconfirmed port has no product and no vuln rows); a site rule leaning only on 62078 or 49152
+            # after apple-mobile would land here.
             d["role_unconfirmed_ports"] = sorted(marked & wanted) or sorted(marked)
 
 

@@ -303,7 +303,8 @@ def _coverage(devices: list[dict], kpis: dict, wazuh: dict | None, site: Site | 
     """Who is monitored and who is not, in three states: an active agent, an agent installed but
     not reporting, and no agent registered. Without a register no state can be claimed, so the
     lists stay empty and `checked` says why. Hosts whose role no one would ask about — a camera,
-    a printer, network equipment (NEXT 308), anything unrecognised — are listed as hosts, not under a role."""
+    a printer, network equipment (NEXT 308), an iPhone or iPad (NEXT 332), anything unrecognised — are listed as hosts,
+    not under a role."""
     checked = kpis["agents"]["checked"]
     by_role: dict[str, list[str]] = {}
     other: list[str] = []
