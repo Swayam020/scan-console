@@ -6,7 +6,7 @@ engine; tests/conftest.py refuses any other engine argv). The launcher puts it i
 the manager's engine-identity check (app.quickstart_launch.is_engine_argv) still sees
 `-m scanengine.cli` in its cmdline. It drops that leading `-m scanengine.cli quickstart`, takes the
 flags app.quickstart_launch.build_argv makes (any other flag: exit 2, no object) and prints one JSON
-object to stdout at exit, `json.dumps(out, indent=1)` as the engine does.
+object to stdout at exit, `json.dumps(out, indent=1)` as the engine does (not on the orphan exit, 97: no object).
 
 The engine is the authority (pen ruling 1a): every shape here is copied from builder R's engine
 (scan-console-qspn-build: scanengine/cli.py `cmd_quickstart`, `_site_per_network`, `_cover_ask`,
@@ -72,7 +72,7 @@ Env switches (set by the test's launcher):
                         copies every covering site's lines (`  copied:` lines, in binds); a site
                         that holds lines another covering site lacks gets `  warning:` lines
   FAKE_QS_CAP=1         every key n is taken: cover_new null, and a call that must make a site is refused
-  FAKE_QS_HOLD=FILE     wait until FILE exists before doing anything else
+  FAKE_QS_HOLD=FILE     wait until FILE exists before doing anything else (the orphan watch alone starts first)
   FAKE_WATCH_READY=FILE touch FILE once the orphan watch is on (tests/fake_engine.py, NEXT 384(a): orphaned,
                         the fake kills its tools and exits 97)
   FAKE_FINISH=1         a confirmed scan is done at once

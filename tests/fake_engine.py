@@ -79,7 +79,7 @@ from scanengine.run import RunState, StageState, now_iso        # noqa: E402
 ORPHANED_RC = 97
 ORPHANED_LINE = "FAKE ORPHANED: parent {parent} gone"
 WATCH_S = 0.5
-OWN_GROUPS: list[int] = []           # the tool groups this fake started (each tool leads its own session)
+OWN_TOOLS: list[subprocess.Popen] = []   # the tools this fake started (each leads its own session: pid == pgid)
 OWN_LOCK = threading.Lock()          # held by a start and by the watch's exit: no tool starts once the watch fires
 
 
@@ -88,7 +88,7 @@ def spawn_own(argv: list[str]) -> subprocess.Popen:
     with OWN_LOCK:
         tool = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, start_new_session=True)
-        OWN_GROUPS.append(tool.pid)
+        OWN_TOOLS.append(tool)
     return tool
 
 
@@ -100,9 +100,11 @@ def watch_parent() -> None:
         while os.getppid() == parent:
             time.sleep(WATCH_S)
         OWN_LOCK.acquire()                                  # never released: the process ends below
-        for pgid in OWN_GROUPS:
+        for tool in OWN_TOOLS:
+            if tool.returncode is not None:                 # already reaped here: its pid may be someone else's now
+                continue
             try:
-                os.killpg(pgid, signal.SIGKILL)
+                os.killpg(tool.pid, signal.SIGKILL)
             except OSError:
                 pass
         try:

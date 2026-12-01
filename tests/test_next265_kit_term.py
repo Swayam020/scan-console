@@ -39,6 +39,7 @@ def test_a_signalled_kit_closes_and_takes_its_fakes(sig, twice, tmp_path):
     if twice:
         env["RENDER_KIT_CLOSE_PAUSE"] = "2"
     env.pop("PYTEST_CURRENT_TEST", None)
+    env["RENDER_KIT_EXIT_PAUSE"] = "5"                   # NEXT 384a review MUST-2: the plant is checked while the kit still lives
     out = tmp_path / "kit.out"
     with out.open("w") as fh:
         # NEXT 321: port 0, the kernel's own free port at bind time. The old walk of 18790..18700 found a port free here
@@ -63,12 +64,17 @@ def test_a_signalled_kit_closes_and_takes_its_fakes(sig, twice, tmp_path):
                 time.sleep(0.05)
             assert "render kit: closing" in out.read_text() and kit.poll() is None, out.read_text()   # closing, still alive
             kit.send_signal(sig)                          # the second stop, inside the close window
-        kit.wait(timeout=30)
-        deadline = time.monotonic() + 10
-        while _alive(fakes[0]) and time.monotonic() < deadline:
-            time.sleep(0.2)
+        # NEXT 384a: a fake that outlives its parent kills itself (its orphan watch), so a check after the kit exits would pass
+        # with close() not killing the plant at all (review MUST-2). close() kills and reaps its children before the kit says
+        # "stopped", and the kit then waits RENDER_KIT_EXIT_PAUSE: the plant is checked there, its parent alive.
+        deadline = time.monotonic() + 30
+        while "render kit: stopped" not in out.read_text() and kit.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
         text = out.read_text()
+        assert "render kit: stopped" in text and kit.poll() is None, text      # closed, still alive: no orphan watch yet
         assert not _alive(fakes[0]), text
+        kit.wait(timeout=30)
+        text = out.read_text()
         assert "render kit: stopped; its folder removed" in text, text
         root = next(l.split("root ", 1)[1] for l in text.splitlines() if l.startswith("render kit: root "))
         assert not Path(root).exists(), root
