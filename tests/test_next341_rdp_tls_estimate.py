@@ -4,8 +4,10 @@ over RDP's TLS (ms-wbt-server on 3389: testssl cannot tell the service, so it ru
 the HTTP ones) takes far longer than the 75 s a mass wave was billed: every recorded round from 26 Nov on that held an RDP
 target lasted 91-128 s, and the round ends when that target ends (24 Nov, when every target ran faster: 71 and 77 s).
 Office network only: re-measure on another network (UNKNOWN-ENV-30N). Now pipeline._exact_inputs counts the RDP targets of each round (ints
-only) and estimate._tls bills a wave holding one, and a lone RDP call, at TLS_S_PER_RDP_WAVE. Which wave of a multi-wave
-call runs long is not modelled (a call refills its slots), so up to min(waves, RDP targets) of them are (the worst case).
+only) and estimate._tls bills a lone RDP call at TLS_S_PER_RDP_WAVE, and a mass call holding one at max(its waves x 75 s,
+TLS_S_PER_RDP_WAVE): it ends when its slowest target does, and it refills its slots as children end, so the RDP target
+need not add a wave (NEXT 341b, pen ruling on review 46260687 N1; the min(waves, RDP targets) worst case it replaces billed
+two recorded 9-target calls 80-98 s over).
 The share path (no TLS input known) is unchanged. Estimate only: the real scan time does not change.
 
 Recorded numbers only (no addresses, names or run ids): round sizes, RDP targets per round, seconds."""
@@ -22,10 +24,11 @@ RDP_ROUNDS = [(7, 91), (3, 101), (4, 94), (3, 104), (4, 102), (3, 111), (4, 108)
               (9, 105), (3, 106), (9, 91), (3, 101)]
 NO_RDP_ROUNDS = [(2, 77), (2, 61), (2, 66)]
 EARLY_RDP_ROUNDS = [(8, 77), (4, 71)]          # 24 Nov: every target ran faster then (443 took 32-38 s, later 58-71 s)
-# every recorded TLS stage with a mass call: (round_sizes, RDP targets per round, actual_s, the old estimate_s)
+# every recorded TLS stage with a mass call from 26 Nov on: (round_sizes, RDP targets per round, actual_s, the old estimate_s)
+# (341b, review 875cc577 n2: the 26 Nov [7, 3] stage was missing; the 24 Nov ones ran faster, EARLY_RDP_ROUNDS)
 RECORDED = [([4, 3], [1, 1], 211, 150), ([4, 3], [1, 1], 227, 150), ([4, 3], [1, 1], 240, 150),
             ([5, 4], [1, 1], 263, 150), ([6, 4, 1, 1], [1, 1, 0, 0], 328, 220), ([9, 3], [1, 1], 226, 225),
-            ([9, 3], [1, 1], 207, 225), ([2, 2, 1, 1], [0, 0, 0, 0], 194, 220)]
+            ([9, 3], [1, 1], 207, 225), ([2, 2, 1, 1], [0, 0, 0, 0], 194, 220), ([7, 3], [1, 1], 207, 150)]
 
 
 def _cin(sizes, rdp, named=0, rdp_named=0):
@@ -44,19 +47,23 @@ def test_the_recorded_stages_come_closer():
     for sizes, rdp, _actual, old in RECORDED:
         assert estimate("tls", {"targets": sum(sizes), "round_sizes": sizes, "named": 0}, SCALE) == old   # the old model
     new = [estimate("tls", _cin(sizes, rdp), SCALE) for sizes, rdp, _a, _o in RECORDED]
-    assert new == [230, 230, 230, 230, 300, 305, 305, 220]
+    assert new == [230, 230, 230, 230, 300, 265, 265, 220, 230]           # 341b: the [9, 3] stages 305 -> 265
     assert sum(abs(n - a) for n, (_s, _r, a, _o) in zip(new, RECORDED)) \
-        < sum(abs(o - a) for _s, _r, a, o in RECORDED)                                 # 296 s off in all, was 494 s
+        < sum(abs(o - a) for _s, _r, a, o in RECORDED)                                 # 239 s off in all, was 551 s
     assert not any(over_twice(n, a) for n, (_s, _r, a, _o) in zip(new, RECORDED))
     # the stage without RDP keeps its estimate exactly
-    assert new[-1] == RECORDED[-1][3]
+    assert new[7] == RECORDED[7][3]
 
 
 def test_each_wave_and_lone_call_holding_rdp_costs_the_rdp_figure():
     W, L, R = TLS_S_PER_MASS_WAVE, TLS_S_PER_LONE, TLS_S_PER_RDP_WAVE
     assert estimate("tls", _cin([20], [0]), SCALE) == 3 * W                         # no RDP: as before
-    assert estimate("tls", _cin([20], [1]), SCALE) == 2 * W + R                     # one of the 3 waves
-    assert estimate("tls", _cin([20], [5]), SCALE) == 3 * R                         # at most every wave
+    # 341b: a mass call costs max(its waves x 75 s, 115 s when it holds an RDP target)
+    assert estimate("tls", _cin([8], [1]), SCALE) == R                              # one wave: the RDP target sets it
+    assert estimate("tls", _cin([9], [1]), SCALE) == 2 * W                          # two waves already cost more
+    assert estimate("tls", _cin([20], [1]), SCALE) == 3 * W                         # the call refills its slots
+    assert estimate("tls", _cin([20], [5]), SCALE) == 3 * W                         # however many it holds
+    assert estimate("tls", _cin([8, 9], [1, 1]), SCALE) == R + 2 * W                # per call, never across calls
     assert estimate("tls", _cin([4, 1], [0, 1]), SCALE) == W + R                    # a lone RDP call
     assert estimate("tls", _cin([3], [0], named=2, rdp_named=1), SCALE) == W + L + R   # a name target on RDP
     # tls.run's sequential path (parallel 1, or under 2 plain targets): every target lone
