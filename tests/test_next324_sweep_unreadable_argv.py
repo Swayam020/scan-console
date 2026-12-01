@@ -13,6 +13,7 @@ Pending (looked at again, never killed on that reading), each on positive eviden
   shebang interpreter) is one of the run's tools; a moment later env has exec'd bash and argv[1] matches.
 
 /proc is faked (`Timeline`, or the real `_argv_pending` fed faked files); no process is signalled."""
+import itertools
 import os
 import subprocess
 import sys
@@ -50,16 +51,27 @@ FOREIGN = Step(True, "/usr/bin/python3", ["python3", "/home/x/other.py"], False)
 
 class Timeline:
     """What /proc says about PID, one step at a time. Each sweep pass ends in time.sleep, which moves to the next step;
-    `at_read` {n: step} moves it right after the n-th argv read, so an exec can finish between two reads of one pass.
-    Every read answers from the step as it is at that moment: `pending` never replays an earlier argv read."""
+    `at` {(kind, n): step} moves it right after the n-th read of that kind ("argv": `_proc_argv`, "cmdline":
+    `_proc_cmdline`, "pending": `_argv_pending`), so an exec can finish between two reads of one pass; `at_read` {n: step}
+    is `at` for argv reads. Every read answers from the step as it is at that moment: none replays an earlier read."""
 
-    def __init__(self, steps, at_read=None):
-        self.steps, self.i, self.at_read = list(steps), 0, dict(at_read or {})
-        self.passes, self.argv_reads, self.killed = 0, 0, []
+    def __init__(self, steps, at_read=None, at=None):
+        self.steps, self.i = list(steps), 0
+        self.at = {**{("argv", n): step for n, step in (at_read or {}).items()}, **(at or {})}
+        self.reads = {"argv": 0, "cmdline": 0, "pending": 0}
+        self.passes, self.killed = 0, []
 
     @property
     def now(self) -> Step:
         return self.steps[min(self.i, len(self.steps) - 1)]
+
+    @property
+    def argv_reads(self):
+        return self.reads["argv"]
+
+    def _read(self, kind):
+        self.reads[kind] += 1
+        self.i = self.at.get((kind, self.reads[kind]), self.i)   # the exec moves on right after this read
 
     def session_id(self, pid):
         return pid if pid == PID and self.now.leader else 1
@@ -71,13 +83,21 @@ class Timeline:
         if pid != PID:
             return None
         argv = self.now.argv
-        self.argv_reads += 1
-        if self.argv_reads in self.at_read:
-            self.i = self.at_read[self.argv_reads]           # the exec finishes right after this read
+        self._read("argv")
         return argv
 
-    def pending(self, pid):
-        return pid == PID and self.now.pending
+    def cmdline(self, pid):
+        """/proc/PID/cmdline as the kernel writes it: b"" mid-exec, else NUL-terminated argv."""
+        if pid != PID:
+            return None
+        argv = self.now.argv
+        self._read("cmdline")
+        return b"" if argv is None else b"".join(a.encode() + b"\x00" for a in argv)
+
+    def pending(self, pid, cmdline=None):
+        live = pid == PID and self.now.pending                 # stat not Z/X and the exe link reads, as of now
+        self._read("pending")
+        return live if cmdline is None else live and cmdline == b""
 
     def kill(self, pgid):
         self.killed.append((pgid, self.passes + 1))          # (group, the pass that killed it)
@@ -89,14 +109,15 @@ class Timeline:
 
 @pytest.fixture
 def timeline(runs_root, monkeypatch):  # noqa: F811
-    def build(steps, at_read=None, pgids=(PID,)):
+    def build(steps, at_read=None, pgids=(PID,), at=None):
         run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
                             stages={"discover": StageState(state="running")})
         plant_pgids(run_dir, *pgids)
-        t = Timeline(steps, at_read)
+        t = Timeline(steps, at_read, at)
         monkeypatch.setattr(manager_module, "_session_id", t.session_id)
         monkeypatch.setattr(manager_module, "_proc_exe", t.exe)
         monkeypatch.setattr(manager_module, "_proc_argv", t.argv)
+        monkeypatch.setattr(manager_module, "_proc_cmdline", t.cmdline, raising=False)
         monkeypatch.setattr(manager_module, "_argv_pending", t.pending)
         monkeypatch.setattr(manager_module, "_kill_group", t.kill)
         monkeypatch.setattr(manager_module.time, "sleep", t.sleep)
@@ -207,6 +228,67 @@ def test_what_is_not_the_env_hop_is_confirmed_not_ours_once(runs_root, timeline,
     run_dir, t = timeline([step])
     assert sweep(runs_root, run_dir) == ""
     assert t.killed == [] and t.passes == 1
+
+
+# -- r2 F1: the env -> bash exec chain moving on between the classifier's reads ----------------------------------------------
+
+ENV_MID = Step(True, "/usr/bin/env", None, True)              # the kernel is laying out env's argv
+BASH_MID = Step(True, "/usr/bin/bash", None, True)            # env has called execve(bash): bash's argv not laid out yet
+
+
+def test_env_execing_bash_between_the_pending_read_and_the_recheck_is_killed_later(runs_root, timeline):  # noqa: F811
+    """The pending read sees env laid out (not mid-exec); env then execs bash, and bash is still mid-exec when the rest of
+    the reads run, so no reading alone said "ours" or "starting" (r1 hole: marked seen, never killed). Classified from one
+    cmdline read, env's laid-out argv already says the env hop: pending, and the bash it becomes is killed on a later pass,
+    never on pass 1."""
+    run_dir, t = timeline([ENV, BASH_MID, BASH], at={("pending", 1): 1, ("cmdline", 1): 1})
+    assert sweep(runs_root, run_dir) == ""
+    assert t.killed and {pgid for pgid, _ in t.killed} == {PID} and min(p for _, p in t.killed) >= 2, t.killed
+
+
+CHAIN_ENV = {"M0": ENV_MID, "E": ENV, "M": BASH_MID, "B": BASH}             # testssl.sh: '#!/usr/bin/env bash'
+CHAIN_BASH = {"M0": MID, "E": MID, "M": MID, "B": BASH}                     # a plain '#!/bin/bash' script
+
+
+@pytest.mark.parametrize("chain", [CHAIN_ENV, CHAIN_BASH], ids=["env-bash", "bash"])
+def test_every_placement_of_the_exec_chain_in_one_pass_is_killed_or_pending(runs_root, monkeypatch, chain):  # noqa: F811
+    """The reviewer's per-read clock (next324-r1-critical-51355b14/probe_fast.py) as a test: every read of /proc is one
+    tick, and the leader moves on M0 -> E -> M -> B at three ticks placed anywhere in one pass of kill_tool_groups. Each
+    placement must end killed (the kill's own check matched) or pending (looked at again): never neither."""
+    order = ["M0", "E", "M", "B"]
+    clock = {"n": 0, "ts": (), "log": []}
+
+    def step(kind):
+        state = order[min(sum(clock["n"] >= t for t in clock["ts"]), 3)]
+        clock["log"].append(f"{kind}:{state}")
+        clock["n"] += 1
+        return chain[state]
+
+    def pending(pid, cmdline=None):                     # every state here is live with a readable exe link
+        now = step("pend")
+        return now.argv is None if cmdline is None else cmdline == b""
+
+    def cmdline(pid):
+        argv = step("cmdline").argv
+        return b"" if argv is None else b"".join(a.encode() + b"\x00" for a in argv)
+
+    monkeypatch.setattr(manager_module, "_tool_pgids", lambda run_dir: [PID])
+    monkeypatch.setattr(manager_module, "_session_id", lambda pid: (step("sid"), pid)[1])
+    monkeypatch.setattr(manager_module, "_proc_exe", lambda pid: step("exe").exe)
+    monkeypatch.setattr(manager_module, "_proc_argv", lambda pid: step("argv").argv)
+    monkeypatch.setattr(manager_module, "_proc_cmdline", cmdline, raising=False)
+    monkeypatch.setattr(manager_module, "_argv_pending", pending)
+    killed = []
+    monkeypatch.setattr(manager_module, "_kill_group", killed.append)
+    holes = []
+    for ts in itertools.combinations_with_replacement(range(16), 3):
+        clock.update(n=0, ts=ts, log=[])
+        killed.clear()
+        found = []
+        manager_module.kill_tool_groups(runs_root, RUN_TOOLS, pending=found)
+        if not killed and not found:
+            holes.append(" ".join(clock["log"]))
+    assert holes == [], f"{len(holes)} placements neither killed nor pending, e.g. {sorted(set(holes))[:3]}"
 
 
 # -- the note: every sweep that leaves a group pending says so where a person looks (n4, n5, n6) ------------------------------
