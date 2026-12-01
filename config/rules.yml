@@ -22,14 +22,19 @@ roles:
     when: { name_regex: "(?i)(^|[^a-z0-9])(psm|jumphost|jump([^a-z]|$)|bastion)" }
   # NEXT 344 (pen 1 Dec): a VMware ESXi host is not a Linux server. First the hypervisor read's own answer (rules.is_esxi:
   # verdict confirmed, apiType HostAgent, an ESXi productLineId); without the read, 902 (VMware's authentication daemon) with
-  # nmap's ESXi httpd product on a web port (nmap-service-probes p/VMware ESXi Server httpd/, older ESX: p/VMware ESX Server
-  # httpd/); 902 alone is also VMware Workstation's on a PC. The product says the web port is open, so 443 is not named: a role
-  # naming it would make the unclassified page stop asking about 443 on every unknown device (unclassified._nobody_mentions).
+  # nmap's ESXi httpd product on any port (p/VMware ESXi Server httpd/, older ESX, 'ESXi Web UI'); 902 alone is also VMware
+  # Workstation's on a PC. Then the ports-only rule below, the normal flow (the read is off by default).
   # Not with 5480 open: vCenter's appliance management (VAMI), whose TLS match prints the same product. No agent installs on ESXi: report.OTHER_ROLES lists it host by host.
   - role: esxi-host
     when: { hypervisor_esxi: true }
   - role: esxi-host
-    when: { ports_any: [902], product_regex: '(?i)\bVMware ESXi? Server httpd', ports_none: [5480] }
+    when: { ports_any: [902], product_regex: '(?i)\bVMware ESXi?\b[^,]*\b(Server httpd|Web UI)', ports_none: [5480] }
+  # Ports only (hypervisor read off, the default; a 902+443 host is fragile so gets no versions stage, hence no product): the
+  # same pair as the fragile signature hypervisor-esxi-auth, so the label agrees with the scanner's safety call (tie test).
+  # Known edge, accepted because fragile already treats it so: a PC running VMware Workstation with Shared VMs listens on 902+443.
+  # 427 (esxi-slp) is left out: SLP is not VMware-only. Names 443, so the unclassified page no longer asks about 443 on unknowns.
+  - role: esxi-host
+    when: { ports_all: [902, 443], ports_none: [5480, 135, 445, 3389] }
   - role: camera
     when: { ports_any: [554] }
   - role: camera

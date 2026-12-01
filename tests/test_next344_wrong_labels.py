@@ -1,8 +1,8 @@
 """NEXT 344 (1 Dec laptop final QA P1 #4; pen brief + design ruling 1 Dec): two wrong role labels, roles only (no fragile
 signature, no probe).
 (a) A VMware ESXi host read `linux` (SSH): role `esxi-host`, "VMware ESXi host", first when the hypervisor read confirmed an
-    ESXi host (rules.is_esxi), else on 902 + 443 with nmap's ESXi httpd product and no 5480 (vCenter's VAMI: its TLS match
-    prints the same product). Server class; coverage lists it host by host (no agent installs on ESXi).
+    ESXi host (rules.is_esxi), else 902 with nmap's ESXi httpd product (any port), else ports 902 + 443 (the fragile signature's pair), never with 5480
+    (vCenter's VAMI), 135, 445 or 3389. Server class; coverage lists it host by host (no agent installs on ESXi).
 (b) A Mac read `printer` (631, IPP printer sharing): the printer role now needs 515 or 9100, or 631 on a printer maker's card.
     A Mac is role `apple-computer`, "Apple computer (Mac)", on 631 + 5000 + 7000 (CUPS sharing plus the AirPlay Receiver pair)
     with an Apple card or every MAC private (332's reading); endpoint class, NOT listed host by host (a Mac takes an agent).
@@ -72,14 +72,43 @@ def test_without_the_read_nmaps_esxi_product_on_902_and_443_names_it():
 
 @pytest.mark.parametrize("kw, want", [
     ({"ports": (22, 443, 902, 5480), "products": {443: ESXI_HTTPD}}, "linux"),                      # vCenter (VAMI 5480)
-    ({"ports": (443, 902), "products": {902: "VMware Authentication Daemon"}}, "unknown"),          # Workstation on a PC
+    ({"ports": (443, 902, 445), "products": {902: "VMware Authentication Daemon"}}, "windows"),     # Workstation on Windows
+    ({"ports": (22, 443, 902, 3389)}, "windows"),                                                   # RDP: a PC
     ({"ports": (22, 443), "products": {443: ESXI_HTTPD}}, "linux"),                                 # no 902
-    ({"ports": (22, 443, 902)}, "linux"),                                                           # no ESXi product
-    ({"ports": (22, 443, 902), "hv": {**ESXI_HV, "verdict": "kept"}}, "linux"),                     # not confirmed
-    ({"ports": (22, 443, 902), "hv": {**ESXI_HV, "product": {"api_type": "HostAgent", "product_line": "ws"}}}, "linux"),
-], ids=["vcenter", "workstation", "no-902", "no-product", "hv-kept", "hv-workstation"])
+    ({"ports": (22, 902)}, "linux"),                                                                # no 443, no product
+    ({"ports": (22, 902), "hv": {**ESXI_HV, "verdict": "kept"}}, "linux"),                          # not confirmed
+    ({"ports": (22, 902), "hv": {**ESXI_HV, "product": {"api_type": "HostAgent", "product_line": "ws"}}}, "linux"),
+    ({"ports": (22, 427, 443)}, "linux"),                                                           # SLP is not VMware-only
+], ids=["vcenter", "workstation", "rdp", "no-902", "no-443-no-product", "hv-kept", "hv-workstation", "slp"])
 def test_not_an_esxi_host(kw, want):
     assert _role(**kw) == want
+
+
+def test_office_shape_read_off_no_products_is_esxi():
+    d = _dev(ports=(22, 80, 443, 902, 8000, 8300, 9080), vendor="Dell Inc.", hv={**ESXI_HV, "verdict": "kept", "why": "check-off"})
+    assign_roles([d], load(CONFIG_RULES).roles)
+    assert d["role"] == "esxi-host"
+
+
+@pytest.mark.parametrize("prod", ["VMware ESX 3.5 Server httpd", "VMware ESX 4.0 Server httpd", "VMware ESXi 4.1 Server httpd", "VMware ESXi Web UI"])
+def test_the_older_and_ui_product_names(prod):
+    assert _role(ports=(80, 902), products={80: prod}) == "esxi-host"
+
+
+def test_the_ports_rule_ties_to_the_fragile_signature():
+    import yaml
+    cfg = yaml.safe_load(Path(CONFIG_RULES).read_text())
+    sig = next(f for f in cfg["fragile"] if f["id"] == "hypervisor-esxi-auth")["when"]["ports_all"]
+    role = next(r for r in cfg["roles"] if r["role"] == "esxi-host" and "ports_all" in r["when"])["when"]["ports_all"]
+    assert sorted(sig) == sorted(role)
+
+
+def test_printer_maker_regex_ties_to_the_fragile_signature():
+    import yaml
+    cfg = yaml.safe_load(Path(CONFIG_RULES).read_text())
+    sig = next(f for f in cfg["fragile"] if f["id"] == "printer-maker")["when"]["vendor_regex"]
+    role = next(r for r in cfg["roles"] if r["role"] == "printer" and "vendor_regex" in r["when"])["when"]["vendor_regex"]
+    assert sig == role
 
 
 def test_a_confirmed_read_wins_over_every_later_rule():
@@ -157,8 +186,10 @@ def test_rule_order():
     esxi = [r for r in load(CONFIG_RULES).roles if r.role == "esxi-host"]
     assert [r.when for r in esxi][0] == {"hypervisor_esxi": True}
     assert esxi[1].when["ports_any"] == [902] and esxi[1].when["ports_none"] == [5480]
-    # 443 is named by no role, so the unclassified page still asks about it on an unknown device (unclassified._nobody_mentions)
-    assert not any(443 in r.when.get(k, []) for r in load(CONFIG_RULES).roles for k in ("ports_all", "ports_any"))
+    assert esxi[2].when["ports_all"] == [902, 443]
+    # the pen accepted (1 Dec): this one rule names 443, so the unclassified page stops asking about 443 (unclassified._nobody_mentions)
+    naming = [r.role for r in load(CONFIG_RULES).roles if any(443 in r.when.get(k, []) for k in ("ports_all", "ports_any"))]
+    assert naming == ["esxi-host"]
 
 
 def _js_list(name):
