@@ -123,7 +123,7 @@ function totalsHTML(s) {
   const NOT = hold ? 'not checked yet' : none ? `not checked: ${esc(model.noneCheckedWhy(s))}` : 'not checked in this scan';
   const NC = `<span class="n nc-dash" title="${hold ? 'Not checked yet' : none ? `Not checked: ${esc(model.noneCheckedWhy(s))}` : 'Not checked in this scan'}">—</span>`;
   const num = (n) => (n == null || !checked ? NC : `<span class="n">${fmt(n)}</span>`);
-  const kevOff = checked && model.kevListMissing(feed.meta.knowledge_base);   // NEXT 354 M2: the KB has no CISA list: not checked, never 0
+  const kevOff = checked && model.kevNotChecked(feed.meta.knowledge_base, t.kev);   // NEXT 354 M2: the KB has no CISA list: not checked, never 0
   const sub = (txt) => (checked ? `<small>${txt}</small>` : `<small>${NOT}</small>`);
   const devNum = t.devices == null ? NC : `<span class="n">${fmt(t.devices)}</span>`;
   const devSub = t.devices == null ? NOT : t.ports == null ? `— open ports: ${NOT}` : `${fmt(t.ports)} open ${model.pl(t.ports, 'port', 'ports')}`;
@@ -134,7 +134,7 @@ function totalsHTML(s) {
   <div class="tot"><span class="l">Known vulnerabilities (CVE) by level</span>
     ${!checked || !t.byLevel ? (s.phase.live ? '<p class="nc-line">Not checked yet: devices are checked for known vulnerabilities later in this scan.</p>' : hold ? '<p class="nc-line">Not checked yet: no device has been checked for known vulnerabilities so far.</p>' : none ? `<p class="nc-line">Not checked: no device was fully checked (${esc(model.noneCheckedWhy(s))}).</p>` : '<p class="nc-line">Not checked in this scan: devices were not checked for known vulnerabilities.</p>') : `<div class="sevbar" role="img" aria-label="${LEVELS.map((x) => `${t.byLevel[x]} ${x}`).join(', ')}">${LEVELS.map((x) => `<i style="flex-grow:${t.byLevel[x] / sum};background:${SEVC[x]}"></i>`).join('')}</div>
     <div class="sevlegend">${LEVELS.map((x) => `<span class="sev ${x}"><b>${fmt(t.byLevel[x])}</b>${LEVEL_LABEL[x].toLowerCase()}</span>`).join('')}${t.byLevel.unknown ? `<span class="sev unknown"><b>${fmt(t.byLevel.unknown)}</b>no score</span>` : ''}</div>`}</div>
-  <div class="tot kev">${kevOff ? NC : num(t.kev)}<span class="l">known-exploited ${model.pl(t.kev, 'match', 'matches')}${kevOff ? '<small>not checked: no CISA known-exploited list loaded</small>' : sub('on the CISA KEV list')}</span></div>`;   // NEXT 252: no 'not confirmed' tile (always 0)
+  <div class="tot kev">${kevOff ? NC : num(t.kev)}<span class="l">known-exploited ${model.pl(t.kev, 'match', 'matches')}${kevOff ? `<small>${model.KEV_MISSING_LOWER}</small>` : sub('on the CISA KEV list')}</span></div>`;   // NEXT 252: no 'not confirmed' tile (always 0)
 }
 
 // ---------- frame ----------

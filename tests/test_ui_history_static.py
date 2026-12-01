@@ -25,7 +25,7 @@ def test_history_is_a_tab():
 def test_history_figures_are_the_feeds_own():
     h = _code(HIST.read_text())
     assert h.count("getJSON(") == 1
-    assert "snaps.set(run.id, { state: f.state, t: ctx.model.totals(f.state), kevOff: ctx.model.kevListMissing(f.meta.knowledge_base), mark: f.meta.stop_unconfirmed === true });" in h   # NEXT 162 b: + its LAN flag
+    assert "snaps.set(run.id, { state: f.state, t, kevOff: ctx.model.kevNotChecked(f.meta.knowledge_base, t.kev), mark: f.meta.stop_unconfirmed === true });" in h   # NEXT 162 b: + its LAN flag
     assert "const checked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null && !ctx.model.noneChecked(r.state);" in h
     assert "    done = runs.filter((r) => FINISHED.includes(r.state));" in h      # B1: in compute(), read again when the Stop changes
     chart = h[h.index("function chart() {"):h.index("function table() {")]
@@ -66,7 +66,7 @@ def test_b1_the_list_says_how_each_scan_ended_and_took():
     assert "<th class=\"num\">Took</th>" in h and "ctx.model.tookWords(r.started, s.state.run?.finished)" in h
     assert "const CUT = ['stopped', 'interrupted'];" in h
     assert "<span class=\"hi-why\">· after step ${fmt(k)}</span>" in h
-    assert '${ok ? cell(s.t.matches) : dash}${ok && s.kevOff ? \'<td class="num" title="Not checked: no CISA known-exploited list loaded"><span class="muted">—</span></td>\' : ok ? cell(s.t.kev) : dash}' in h        # not checked is a dash, never 0
+    assert '${ok ? cell(s.t.matches) : dash}${ok && s.kevOff ? `<td class="num" title="${esc(ctx.model.KEV_MISSING_WORDS)}"><span class="muted">—</span></td>` : ok ? cell(s.t.kev) : dash}' in h        # not checked is a dash, never 0
     assert "function tally()" in h and "if (!runs.length) return 'none yet';" in h
 
 

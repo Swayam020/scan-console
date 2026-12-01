@@ -10,6 +10,11 @@
 # finding naming several devices is annotated only when every one of them is excepted for that
 # rule, and the date shown is the acceptance that lapses first.
 #
+# The known-exploited rules web-template-kev and vuln-kev-confirmed hold one finding per CVE, but an
+# item names only the rule: an accepted line for one of them on a device covers any CVE of that rule
+# on that device, including one a later scan finds. Write one line per device you have looked at,
+# and check the next report's known-exploited list before the date runs out.
+#
 # Two promises, which are the whole point of the file: the finding stays in the report, annotated
 # "accepted until DATE" — it keeps its row in findings.json and its place in every count and in the
 # per-rule statistics — and an expired line annotates nothing, so the finding reappears on its own

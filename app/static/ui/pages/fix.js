@@ -73,8 +73,8 @@ export function planData(feed, model, filter) {
   const fragileBanner = fragileIds.filter((id) => !inAny(id, (it) => it.kind === 'vuln') && inAny(id, (it) => it.key.startsWith('f:vuln-'))).length;
   const fragilePort = fragileInPlan - fragileVuln - fragileBanner;
   const fragileKev = s.headline.some((r) => r.kev && fragileSet.has(r.device));
-  const kevOff = ranRan && model.kevListMissing(feed.meta.knowledge_base);   // NEXT 354 M2: no CISA list in the KB: the count is not checked, not 0
   const kevN = items.kevFixes, kevHeld = items.kevHeld;   // NEXT 325b: a fix that clears a known-exploited flaw; the rest held
+  const kevOff = ranRan && model.kevNotChecked(feed.meta.knowledge_base, kevN + kevHeld);   // NEXT 354 M2 + 379: not checked, not 0; a positive count shows
   // cumulative reach of the first fixes
   const top = items.slice(0, 6), seen = new Set(), steps = top.map((it) => { let add = 0; it.devs.forEach((_, id) => { if (!seen.has(id)) { seen.add(id); add++; } }); return { it, add, cum: seen.size }; });
   const total = all.size || 1;
@@ -132,7 +132,7 @@ export const view = {
       <span class="num">${st.cum}<small> of ${all.size}</small></span></li>`).join('')}</ol>`;
     return `<aside class="fx-why" aria-label="Why these fixes"><h2>Why ${items.length === 1 ? 'this one' : `these ${numWord(items.length).toLowerCase()}`}</h2>
       <div class="fx-sum"><div class="fx-big"><b>${items.length}</b><span>${items.length === 1 ? 'fix' : 'fixes'} in the plan</span></div>
-        <div class="fx-big${ranRan && !kevOff ? ' kev' : ''}"><b>${ranRan && !kevOff ? kevN : '—'}</b><span>fixes for known-exploited CVEs<small>${kevOff ? 'not checked: no CISA known-exploited list loaded' : ranRan ? 'on the CISA list' : 'not checked in this scan'}</small></span></div>
+        <div class="fx-big${ranRan && !kevOff ? ' kev' : ''}"><b>${ranRan && !kevOff ? kevN : '—'}</b><span>fixes for known-exploited CVEs<small>${kevOff ? model.KEV_MISSING_LOWER : ranRan ? 'on the CISA list' : 'not checked in this scan'}</small></span></div>
         <div class="fx-big"><b>${all.size}</b><span>of ${ui.fmt(model.totals(s).devices)} ${model.pl(model.totals(s).devices, 'device', 'devices')}<small>have a finding or a match</small></span></div></div>
       <div class="fx-chart"><h3>The first ${steps.length} ${steps.length === 1 ? 'fix reaches' : 'fixes reach'} ${steps[steps.length - 1].cum} of ${all.size} ${model.pl(all.size, 'device', 'devices')} that need attention</h3>${chart}</div>
       <div class="fx-why-f"><button class="btn soon" data-soon="Sends the whole plan to Patching as one change for approval.">${svgIcon('patch')}Patch the top ${Math.min(5, items.length)}</button><a class="btn" href="#/reports">Reports</a></div></aside>`;

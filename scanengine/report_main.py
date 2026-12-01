@@ -25,6 +25,7 @@ from scanengine.scope import parse_ipv4
 from scanengine.earlier_roles import NOT_IDENTIFIED, label_of
 from scanengine.roles import UNKNOWN, likely_role
 from scanengine.unclassified import device_role
+from scanengine import report_vulns
 from scanengine.report_vulns import _device_name
 from scanengine.vulns import UNREADABLE
 
@@ -197,7 +198,8 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict, kb=None
         line = f"{first} {cum} of {everyone} {_pl(everyone, 'device that needs', 'devices that need')} attention"
     return {"ran": ran, "items": items, "count": n, "kev": k + h if ran else None, "kev_fixes": k if ran else None,
             "kev_words": KEV_MISSING_WORDS,
-            "kev_unlisted": bool(ran and report_plan.kev_list_missing(kb)),    # NEXT 354 M2: KB loaded, no CISA list: not 0
+            # NEXT 354 M2: KB loaded, no CISA list: not 0; NEXT 379: a positive count is shown (a broken KB has both)
+            "kev_unlisted": bool(ran and report_plan.kev_list_missing(kb) and not (k + h)),
             "unchecked_why": None if ran else unchecked_why(run.state, areas.get("vulns"), True),
             "unchecked_plain": None if ran else unchecked_why(run.state, areas.get("vulns"), False),
             "reach": {"steps": steps, "all": everyone, "line": line},
@@ -338,7 +340,7 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
     return {"areas": out, "roles": roles.most_common(), "fragile": fragile, "fragile_means": FRAGILE_MEANS}
 
 
-KEV_MISSING_WORDS = "Not checked: no CISA known-exploited list loaded"     # model.js KEV_MISSING_WORDS
+KEV_MISSING_WORDS = f"Not checked: {report_vulns.KEV_MISSING_REASON}"     # model.js KEV_MISSING_WORDS
 
 
 def glance_of(kpis: dict, plan: dict, network: dict) -> list[dict]:

@@ -104,7 +104,7 @@ def test_two_devices_one_cve_is_one_finding_with_both(tmp_path):
     run, data = run_all(tmp_path, [hit("192.0.2.10", KEV_CVE), hit("192.0.2.21", KEV_CVE)])
     [f] = mine(data)
     assert sorted(d["id"] for d in f["devices"]) == ["192.0.2.10", "192.0.2.21"]
-    assert "these devices" in f["action"]
+    assert "each device named here" in f["action"]       # NEXT 379: the plan may list fewer (S1)
 
 
 def test_a_hit_off_inventory_is_dropped_and_a_hit_on_a_fragile_address_is_the_inventorys_call(tmp_path):
@@ -250,7 +250,8 @@ def test_the_console_pages_carry_the_same_not_checked_words_as_the_report():
     words = report_main.KEV_MISSING_WORDS
     assert f"KEV_MISSING_WORDS = '{words}'" in (ui / "model.js").read_text()
     for page in ("fix.js", "home.js"):
-        assert "KEV_MISSING_WORDS" in (ui / "pages" / page).read_text() or "no CISA known-exploited list loaded" in (ui / "pages" / page).read_text()
+        src = (ui / "pages" / page).read_text()      # NEXT 379: the lower-case form is model.js KEV_MISSING_LOWER, built from the words
+        assert "KEV_MISSING_WORDS" in src or "KEV_MISSING_LOWER" in src
 
 
 def test_the_report_note_uses_the_one_words_constant(tmp_path):
@@ -302,12 +303,13 @@ def test_the_carried_check_is_one_pass_over_the_hits():
 
 
 def test_the_carried_sentence_is_bounded_and_counts_the_rest():
-    ips = {f"192.0.2.{i}": {f"192.0.2.{i}"} for i in range(1, 21)}
-    rows = [{"ip": ip, "severity": "high", "carried_from": "x"} for ip in ips]
-    a = webkev._finding("CVE-2099-0001", {"kev": True, "cvss": 9.8}, rows, ips, {})["action"]
+    ips = {f"192.0.2.{i}": {f"192.0.2.{i}"} for i in range(1, 22)}
+    rows = [{"ip": ip, "severity": "high", "carried_from": "x"} for ip in list(ips)[:20]]
+    fresh = [{"ip": "192.0.2.21", "severity": "high"}]          # NEXT 379: all carried reads "every device named here"
+    a = webkev._finding("CVE-2099-0001", {"kev": True, "cvss": 9.8}, rows + fresh, ips, {})["action"]
     assert "On 20 of the devices this check matched on (" in a and ", and 14 more) this was found in an earlier scan" in a
     assert a.count("192.0.2.") == 6, a
-    few = webkev._finding("CVE-2099-0001", {"kev": True, "cvss": 9.8}, rows[:2], ips, {})["action"]
+    few = webkev._finding("CVE-2099-0001", {"kev": True, "cvss": 9.8}, rows[:2] + fresh, ips, {})["action"]
     assert "On 2 of the devices this check matched on (192.0.2.1, 192.0.2.2) this was" in few and "more" not in few
 
 

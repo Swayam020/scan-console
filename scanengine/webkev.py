@@ -75,12 +75,14 @@ def _finding(cve: str, rec: dict, rows: list[dict], devices: dict, names: dict) 
     sev, why = _rating(rec.get("cvss"), [str(h.get("severity") or "").lower() for h in rows])
     old = [i for i in ids if all_carried[i]]
     many = len(ids) > 1
-    action = (f"The check for {cve} matched on {'these devices' if many else 'this device'}: it answered the way an affected "
+    # NEXT 379 (354 nits): the plan may drop devices from this item (S1), so never 'these devices' over what is listed
+    action = (f"The check for {cve} matched on {'each device named here' if many else 'this device'}: it answered the way an affected "
               f"device does. This flaw is on CISA's list of vulnerabilities attackers already use. {why} "
               "Update or replace the affected software as its vendor advises, then scan again to confirm.")
     if old:
         shown = ", ".join(old[:CARRIED_SHOWN]) + (f", and {len(old) - CARRIED_SHOWN} more" if len(old) > CARRIED_SHOWN else "")
-        where = "this device" if len(old) == 1 and len(ids) == 1 else old[0] if len(old) == 1 else f"{len(old)} of the devices this check matched on ({shown})"
+        where = ("this device" if len(old) == 1 and len(ids) == 1 else old[0] if len(old) == 1
+                 else "every device named here" if len(old) == len(ids) else f"{len(old)} of the devices this check matched on ({shown})")
         action += f" On {where} this was {CARRIED} (it was not re-checked in this scan)."
     return {"rule": RULE, "severity": sev, "title": f"The check for {cve} matched: a flaw attackers already use",
             "action": action, "cve": cve, "devices": [{"id": i, "name": names.get(i, "")} for i in ids]}

@@ -110,7 +110,8 @@ export function mount(host, feed, ctx) {
     const g = gen;                                                // NEXT 201: the read's generation (reread() moves it)
     try {
       const f = createFeed({ snapshot: await getJSON(`/api/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(run.id)}/feed`) });
-      snaps.set(run.id, { state: f.state, t: ctx.model.totals(f.state), kevOff: ctx.model.kevListMissing(f.meta.knowledge_base), mark: f.meta.stop_unconfirmed === true });   // NEXT 162 b: its stop flag (NEXT 187: loopback too)
+      const t = ctx.model.totals(f.state);   // NEXT 379: a positive count is shown even without the CISA list
+      snaps.set(run.id, { state: f.state, t, kevOff: ctx.model.kevNotChecked(f.meta.knowledge_base, t.kev), mark: f.meta.stop_unconfirmed === true });   // NEXT 162 b: its stop flag (NEXT 187: loopback too)
     } catch { snaps.set(run.id, 'failed'); }
     if (g !== gen) { snaps.delete(run.id); if (!gone) load(run); return; }   // NEXT 201: begun before the Stop moved: read it again
     if (gone) return;
@@ -178,7 +179,7 @@ export function mount(host, feed, ctx) {
       const took = s && fin ? ctx.model.tookWords(r.started, s.state.run?.finished) : '';   // demo walk B13: one formatter, as Home and Reports
       return `<tr${live ? ' class="hi-running"' : ''}><td>${fin ? `<input type="checkbox" data-pick="${esc(r.id)}" aria-label="Compare the scan of ${esc(fmtTime(r.started))}" ${picked.has(r.id) ? 'checked' : ''}>` : ''}</td>
         <td>${esc(fmtTime(r.started))}</td><td>${ended(r, s)}</td>
-        ${live || !s ? `${dash}${dash}${dash}${dash}` : `${cell(s.t.devices)}${ok ? cell(s.t.matches) : dash}${ok && s.kevOff ? '<td class="num" title="Not checked: no CISA known-exploited list loaded"><span class="muted">—</span></td>' : ok ? cell(s.t.kev) : dash}<td class="num took">${took ? esc(took) : '<span class="muted">—</span>'}</td>`}
+        ${live || !s ? `${dash}${dash}${dash}${dash}` : `${cell(s.t.devices)}${ok ? cell(s.t.matches) : dash}${ok && s.kevOff ? `<td class="num" title="${esc(ctx.model.KEV_MISSING_WORDS)}"><span class="muted">—</span></td>` : ok ? cell(s.t.kev) : dash}<td class="num took">${took ? esc(took) : '<span class="muted">—</span>'}</td>`}
         <td class="go"><a href="${runHref(r.id)}">${live ? 'Watch it live' : 'Open its dashboard'}</a></td></tr>`;
     };
     return `<table class="t hi-t"><thead><tr><th><span class="sr-only">Compare</span></th><th>Started</th><th>How it ended</th><th class="num">Devices</th><th class="num">Matches</th><th class="num">Known-exploited</th><th class="num">Took</th><th></th></tr></thead><tbody>${runs.map(row).join('')}</tbody></table>`;

@@ -238,6 +238,9 @@ export const wordSure = (v, mk = deviceMark(v)) => mk.sure;
  *  figure is "not checked", never 0. No KB object at all stays the "vulnerability lookup not run" case. */
 export const kevListMissing = (kb) => kb != null && typeof kb === 'object' && !Array.isArray(kb) && !kb.kev;
 export const KEV_MISSING_WORDS = 'Not checked: no CISA known-exploited list loaded';   // report_main.KEV_MISSING_WORDS
+export const KEV_MISSING_LOWER = KEV_MISSING_WORDS.charAt(0).toLowerCase() + KEV_MISSING_WORDS.slice(1);   // NEXT 379: the one lower-case form
+// NEXT 379: not checked only when the count is not positive (a broken KB with kev rows and no dated list shows its count)
+export const kevNotChecked = (kb, n) => kevListMissing(kb) && !(Number(n) > 0);
 export const kevNoScore = (rows, level) => { const k = (rows || []).filter((r) => r.kev); return level !== 'unknown' && k.length > 0 && k.every((r) => levelOf(r.cvss) === 'unknown'); };
 // NEXT 248 (pen 30 Nov, S1): the tag's qualifier: '' (an exploited row gives the level), 'CVSS 0.0' (every exploited row is at 0.0,
 // so the level comes from other rows) or 'no score' (otherwise); as ", no score" the reader is told the level is not the exploited flaw's
