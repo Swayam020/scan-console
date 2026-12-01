@@ -226,7 +226,7 @@ def _stage_counts(stage) -> dict:
 
 def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
                   kb_as_of: str | None = None,
-                  ruled_out: list[dict] | None = None) -> dict | None:
+                  ruled_out: list[dict] | None = None, kev_unlisted: bool = False) -> dict | None:
     """None for a run from before the vulns step (no stage, no vulns.json): no section at all.
     `UNREADABLE` rows get a section that says the results cannot be read, which is a different fact
     from a lookup that did not happen. `ruled_out` is the run's own `ruled_out` rows, or None when
@@ -464,6 +464,9 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
             "total": len(rows), "shown": totals["matches"], "totals": totals,
             "unverified": totals["possible"], "possible_kev": totals["possible_kev"],
             "kb_as_of": kb_as_of,
+            # NEXT 374: the KB was loaded without a CISA known-exploited list (report_plan.kev_list_missing), so no row's
+            # KEV answer is a "no" and the count is not 0: every place prints KEV_NOT_CHECKED instead
+            "kev_unlisted": bool(kev_unlisted),
             # why each possible row is apart (VULN-ACCURACY-29N); the console counts the same
             # codes off the rows (catalog.js possibleWhy), so the LAN totals keep their keys
             "possible_by_reason": possible_by_reason(rows),
@@ -504,11 +507,15 @@ def _tier_lead(v: dict) -> str | None:
     return lead
 
 
+KEV_NOT_CHECKED = "not checked"   # NEXT 374: a CVE's KEV answer when no CISA known-exploited list was loaded
+
+
 def summary_point(v: dict | None) -> str | None:
     if not v or v.get("status") != "done" or "shown" not in v:
         return None
-    text = (f"{plural(v['shown'], 'CVE')} matched on {plural(v['devices'], 'device')} "
-            f"({v['kev']} known-exploited)")
+    kev = (f"known-exploited {KEV_NOT_CHECKED}: no CISA list loaded" if v.get("kev_unlisted")
+           else f"{v['kev']} known-exploited")
+    text = f"{plural(v['shown'], 'CVE')} matched on {plural(v['devices'], 'device')} ({kev})"
     lead = _tier_lead(v)
     if lead:
         # the verdict on every CVE the lookup looked at comes first; what it counted as a finding

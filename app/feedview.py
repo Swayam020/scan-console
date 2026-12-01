@@ -47,6 +47,7 @@ from scanengine.engagement import EngagementError, load_engagement
 from scanengine.report import is_plain_file
 from scanengine.roles import likely_role
 from scanengine.vulnkb.match_banner import parse_cpe
+from scanengine.report_plan import kev_list_missing
 from scanengine.report_vulns import addr_key, vuln_totals, vulns_context
 from scanengine import rules as rules_mod
 from scanengine.rules import SEVERITIES
@@ -855,7 +856,8 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         try:
             stage_obj = None if vstage is None else StageState(
                 state=vstage["state"], reason=vstage["reason"], counts=vstage["counts"])
-            vctx = vulns_context(rows, devices or [], stage_obj, (kb or {}).get("line"), ruled_out)
+            vctx = vulns_context(rows, devices or [], stage_obj, (kb or {}).get("line"), ruled_out,
+                                 kev_unlisted=kev_list_missing(kb))      # NEXT 374
         except (KeyError, TypeError, ValueError, AttributeError):
             vctx = None
     if vctx and isinstance(vctx.get("totals"), dict):

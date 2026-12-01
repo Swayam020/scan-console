@@ -186,7 +186,7 @@ from pathlib import Path
 from scanengine import (accuracy, analyst, authorisation, authority, baseline, cdn, doctor, engagement, engineversion,
                         environment, estimate, evalcorpus,
                         hostscope, inventory, onboarding, oui, purge, purge_delete, report,
-                        prestart, report_vulns, resolve, rulestats, scopeprop, siem, tools, vulns)
+                        prestart, report_plan, report_vulns, resolve, rulestats, scopeprop, siem, tools, vulns)
 from scanengine import exceptions as site_exceptions
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.authority import effective_time_budget
@@ -1079,7 +1079,8 @@ def cves_csv(run_dir: Path) -> tuple[str | None, str | None]:
     and its `ruled_out` rows alike, sorted by ip, port, tier order and CVSS descending — or the
     one line saying why there is no CSV at all: a header over no rows would read as a lookup that
     decided nothing, when this run did no looking up. The tier and the severity band are
-    `report_vulns`'s own, a KEV reads `yes` or `no`, an unknown CVSS and an absent EPSS are empty,
+    `report_vulns`'s own, a KEV reads `yes` or `no` (`not checked` when the KB was loaded without a
+    CISA known-exploited list, NEXT 374), an unknown CVSS and an absent EPSS are empty,
     and the release and fixed version stand on the ruled-out rows alone. `scan export-cves`
     writes the text to stdout or to `--out`; the console's `/cves.csv` route serves it as a
     download; both call this, so the rows are built once."""
@@ -1093,6 +1094,8 @@ def cves_csv(run_dir: Path) -> tuple[str | None, str | None]:
         return None, (f"{where}: no CVE results to export — this run wrote it "
                       f"and it cannot be read")
     names, products = _cves_inventory(run_dir)
+    # NEXT 374: a KB loaded without a CISA known-exploited list answers no row's KEV with "no"
+    kev_no = report_vulns.KEV_NOT_CHECKED if report_plan.kev_list_missing(vulns.load_kb_as_of(run_dir)) else "no"
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(CVES_CSV_COLUMNS)
@@ -1109,7 +1112,7 @@ def cves_csv(run_dir: Path) -> tuple[str | None, str | None]:
             dev, names.get(dev, dev), None if port is None else str(port),
             products.get((dev, port), "unknown"), str(r.get("cve") or ""),
             _cves_num(r.get("cvss")), report_vulns.band(r.get("cvss")),
-            "yes" if r.get("kev") else "no", _cves_num(r.get("epss")),
+            "yes" if r.get("kev") else kev_no, _cves_num(r.get("epss")),
             report_vulns.tier(r), str(status_of.get(id(r), r.get("status")) or ""),
             r.get("release"), r.get("fixed_version"))])
     return out.getvalue(), None

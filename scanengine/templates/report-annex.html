@@ -239,7 +239,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 <table class="grid">
 <thead><tr><th>Device</th><th>Port / product</th><th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>No score</th><th>Max CVSS</th><th>KEV</th><th>Confidence</th></tr></thead>
 <tbody>
-{% for r in vulns.by_device.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} (<span class="mono">{{ r.id }}</span>){% endif %}</td><td class="mono">{{ r.port }} {{ r.product }}</td>{% for s in ("critical", "high", "medium", "low", "unknown") %}<td class="num">{{ r.by_severity[s] }}</td>{% endfor %}<td class="num">{{ r.max_cvss_label }}</td><td>{{ "yes" if r.kev else "no" }}</td><td>{{ r.confidence | join("; ") }}</td></tr>
+{% for r in vulns.by_device.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} (<span class="mono">{{ r.id }}</span>){% endif %}</td><td class="mono">{{ r.port }} {{ r.product }}</td>{% for s in ("critical", "high", "medium", "low", "unknown") %}<td class="num">{{ r.by_severity[s] }}</td>{% endfor %}<td class="num">{{ r.max_cvss_label }}</td><td>{{ "yes" if r.kev else ("not checked" if vulns.kev_unlisted else "no") }}</td><td>{{ r.confidence | join("; ") }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if vulns.by_device.more %}<p class="quiet">… and {{ vulns.by_device.more }} more device/port rows.</p>{% endif %}
@@ -247,7 +247,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 <table class="grid">
 <thead><tr><th>Product and version</th><th>Devices</th><th>CVEs</th><th>Max CVSS</th><th>KEV</th><th>Confidence</th></tr></thead>
 <tbody>
-{% for r in vulns.by_product.rows %}<tr><td class="mono">{{ r.product }}</td><td class="num">{{ r.devices }}</td><td class="num">{{ r.cves }}</td><td class="num">{{ r.max_cvss_label }}</td><td>{{ "yes" if r.kev else "no" }}</td><td>{{ r.confidence | join("; ") }}</td></tr>
+{% for r in vulns.by_product.rows %}<tr><td class="mono">{{ r.product }}</td><td class="num">{{ r.devices }}</td><td class="num">{{ r.cves }}</td><td class="num">{{ r.max_cvss_label }}</td><td>{{ "yes" if r.kev else ("not checked" if vulns.kev_unlisted else "no") }}</td><td>{{ r.confidence | join("; ") }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if vulns.by_product.more %}<p class="quiet">… and {{ vulns.by_product.more }} more products.</p>{% endif %}
@@ -255,7 +255,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 <table class="grid">
 <thead><tr><th>CVE</th><th>Product</th><th>CVSS</th><th>EPSS</th><th>KEV</th><th>Devices</th><th>Confidence</th></tr></thead>
 <tbody>
-{% for r in vulns.by_cve.rows %}<tr><td class="mono">{{ r.cve }}</td><td class="mono">{{ r.products | join(", ") }}</td><td class="num">{{ r.cvss_label }}</td><td class="num">{{ "%.2f"|format(r.epss) if r.epss is not none else "n/a" }}</td><td>{{ "yes" if r.kev else "no" }}</td><td class="num">{{ r.devices }}</td><td>{{ r.confidence | join("; ") }}</td></tr>
+{% for r in vulns.by_cve.rows %}<tr><td class="mono">{{ r.cve }}</td><td class="mono">{{ r.products | join(", ") }}</td><td class="num">{{ r.cvss_label }}</td><td class="num">{{ "%.2f"|format(r.epss) if r.epss is not none else "n/a" }}</td><td>{{ "yes" if r.kev else ("not checked" if vulns.kev_unlisted else "no") }}</td><td class="num">{{ r.devices }}</td><td>{{ r.confidence | join("; ") }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if vulns.by_cve.more %}<p class="quiet">… and {{ vulns.by_cve.more }} more CVEs.</p>{% endif %}
@@ -290,7 +290,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 <table class="grid">
 <thead><tr><th>CVE</th><th>CVSS</th><th title="Known exploited">Kev</th><th>EPSS</th><th>Tier</th></tr></thead>
 <tbody>
-{% for r in s.rows %}<tr><td class="mono">{{ r.cve }}{% if r.warning %}<br><span class="quiet">{{ r.warning }}</span>{% endif %}</td><td class="num">{{ r.cvss_label }}</td><td>{{ "yes" if r.kev else "no" }}</td><td class="num">{{ "%.2f"|format(r.epss) if r.epss is not none else "n/a" }}</td><td>{{ r.tier | capitalize }}</td></tr>
+{% for r in s.rows %}<tr><td class="mono">{{ r.cve }}{% if r.warning %}<br><span class="quiet">{{ r.warning }}</span>{% endif %}</td><td class="num">{{ r.cvss_label }}</td><td>{{ "yes" if r.kev else ("not checked" if vulns.kev_unlisted else "no") }}</td><td class="num">{{ "%.2f"|format(r.epss) if r.epss is not none else "n/a" }}</td><td>{{ r.tier | capitalize }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% endif %}
@@ -337,7 +337,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 <table class="grid unverified">
 <thead><tr><th>Device</th><th>Port / product</th><th>Why apart</th><th>CVEs</th><th>Highest CVSS</th><th>Known exploited (KEV)</th><th>CVE ids</th></tr></thead>
 <tbody>
-{% for r in vulns.appendix_unverified.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} (<span class="mono">{{ r.id }}</span>){% endif %}</td><td class="mono">{{ r.port }} {{ r.product }}</td><td>{{ r.reason }}</td><td class="num">{{ r.count }}</td><td class="num">{{ r.max_cvss_label }}</td><td>{{ r.kev | join(", ") if r.kev else "none" }}</td><td class="mono">{{ r.cves | join(", ") }}</td></tr>
+{% for r in vulns.appendix_unverified.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} (<span class="mono">{{ r.id }}</span>){% endif %}</td><td class="mono">{{ r.port }} {{ r.product }}</td><td>{{ r.reason }}</td><td class="num">{{ r.count }}</td><td class="num">{{ r.max_cvss_label }}</td><td>{{ r.kev | join(", ") if r.kev else ("not checked" if vulns.kev_unlisted else "none") }}</td><td class="mono">{{ r.cves | join(", ") }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if vulns.appendix_unverified.more %}<p class="quiet">… and {{ vulns.appendix_unverified.more }} more device and product rows.</p>{% endif %}
