@@ -50,6 +50,30 @@ REPORT_TEXT_DEFAULTS = {
                    "deliberately, and only as the redacted version outside the security team."),
 }
 
+# NEXT 309 (report R7 review NIT-1): the longest report text that fits its place on the page, in characters. A longer one
+# refuses the site at load (it was clipped without a word in the PDF), never cut.
+REPORT_TEXT_MAX = {
+    "footer": 120,          # shares the running footer's box (~4 lines) with marking + run id: ~2.4 lines (440 chars clipped)
+    "cover_kicker": 60,     # one line on the cover, before " · " and the run's title
+    "cover_note": 400,      # the cover's note: a short paragraph (the default is ~150)
+    "marking": 60,          # pen 1 Dec (review 00ad3fb5 item 5): in the footer box too, and upper-case beside the org
+    "org": 60,              # pen 1 Dec r3: measured (briefs/next309): 80 wide letters push the cover onto page 2; 60 fits
+}
+REPORT_TEXT_WHERE = {"footer": "the page footer", "cover_kicker": "the cover's top line", "cover_note": "the cover note",
+                     "marking": "the cover band and page footer", "org": "the cover title, band and running header"}
+# what to shorten to, where a key has a usual long form (pen 1 Dec r3)
+REPORT_TEXT_HINT = {"org": 'use a shorter form of the name, e.g. without "Private Limited"'}
+
+
+def _report_text_fits(key: str, text: str, f) -> str:
+    """`text` when it fits REPORT_TEXT_MAX[key]; else the site is refused with what to shorten."""
+    cap = REPORT_TEXT_MAX[key]
+    if len(text) > cap:
+        hint = f"; {REPORT_TEXT_HINT[key]}" if key in REPORT_TEXT_HINT else ""
+        raise SiteError(f"{f}: report.{key} is {len(text)} characters; at most {cap} fit {REPORT_TEXT_WHERE[key]} "
+                        f"(shorten it in site.yml{hint})")
+    return text
+
 
 def _logo_mime(head: bytes) -> str | None:
     """The image type the file's first bytes say it is, or None: the extension is not trusted."""
@@ -390,14 +414,14 @@ def load_site(name: str, root: Path | None = None) -> Site:
     report = _require(cfg, "report", where)
     if not isinstance(report, dict):
         raise SiteError(f"{f}: report must be a mapping")
-    report_org = str(_require(report, "org", f"{f} (report)"))
-    report_footer = str(_require(report, "footer", f"{f} (report)"))
+    report_org = _report_text_fits("org", str(_require(report, "org", f"{f} (report)")), f)
+    report_footer = _report_text_fits("footer", str(_require(report, "footer", f"{f} (report)")), f)
     report_text = dict(REPORT_TEXT_DEFAULTS)
     for key in REPORT_TEXT_DEFAULTS:
         if report.get(key) is not None:
             if not isinstance(report[key], str):
                 raise SiteError(f"{f}: report.{key} must be a string")
-            report_text[key] = report[key]
+            report_text[key] = _report_text_fits(key, report[key], f) if key in REPORT_TEXT_MAX else report[key]
 
     analyst = _analyst(cfg.get("analyst"), f) if "analyst" in cfg else None
     # no `theme:` key at all is the product's default look, not the plain one; `neutral` is the
