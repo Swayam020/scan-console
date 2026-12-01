@@ -118,7 +118,8 @@ def test_the_estimate_counts_only_the_calls_the_stage_makes(tmp_path):
     ctx = make_ctx(tmp_path, FakeGuard(tmp_path), tools=tool_infos("testssl"), intensity=Intensity(50, 10, 4),
                    scope=SCOPE)
     exact = pipeline._exact_inputs("tls", ctx)
-    assert exact == {"targets": 5, "round_sizes": [2], "named": 0}
+    # NEXT 341: the RDP counts of each call (none here: the refused MySQL ports and the web ones are no RDP)
+    assert exact == {"targets": 5, "round_sizes": [2], "named": 0, "rdp_rounds": [0], "rdp_named": 0}
 
 
 # --- commit 2: a testssl that ended by itself is not a timeout ---------------------------------------------------------------
