@@ -367,10 +367,37 @@ def _kill_group(pgid: int) -> None:
         pass                                               # already gone, or not ours to kill
 
 
-# The four reads a pid-based kill needs, as module functions so a test can hand kill_tool_groups a
-# pid that is no process on this machine at all and say exactly what /proc claims about it.
+# The five reads a pid-based kill needs (`_session_id`, `_proc_exe`, `_proc_argv`, `_proc_cmdline`, `_argv_pending`), and
+# `_kill_group`, as module functions so a test can hand kill_tool_groups a pid that is no process on this machine at all
+# and say exactly what /proc claims about it (tests/test_manager.py FakeProc).
 def _session_id(pid: int) -> int:
     return os.getsid(pid)
+
+
+def _stat_state(stat: bytes) -> bytes | None:
+    """The state letter of a /proc/<pid>/stat line, read after the LAST ')' (comm may hold ')' and any byte, so the stat is
+    parsed as bytes, never decoded), or None when the line cannot be parsed."""
+    parts = stat.rsplit(b")", 1)
+    fields = parts[1].split() if len(parts) == 2 else []
+    return fields[0] if fields else None
+
+
+def _argv_pending(pid: int, cmdline: bytes | None) -> bool:
+    """NEXT 324: that pid is mid-exec, its argv not laid out yet, judged on the `cmdline` the caller already read (never a
+    second read of it): that read was empty, and the pid is live, not a zombie, with an exe link that reads (Popen returns
+    once execve has closed the child's close-on-exec pipe, before the kernel has written the new argv and environ). Not
+    an identity: a reason to look again, never to kill. A file that cannot be read (the pid is gone, or its files are not
+    ours): False. A stat that cannot be parsed gives no zombie verdict (fail closed: never read as dead), so the exe link
+    decides."""
+    if cmdline != b"":
+        return False
+    try:
+        if _stat_state(Path(f"/proc/{pid}/stat").read_bytes()) in (b"Z", b"X"):
+            return False
+        os.readlink(f"/proc/{pid}/exe")
+        return True
+    except OSError:
+        return False
 
 
 def _proc_exe(pid: int) -> str | None:
@@ -382,6 +409,19 @@ def _proc_exe(pid: int) -> str | None:
         return None
 
 
+def _proc_cmdline(pid: int) -> bytes | None:
+    """/proc/<pid>/cmdline as the kernel gives it (b"" while an exec is laying out argv), or None when it cannot be read."""
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return None
+
+
+def _argv_parts(cmdline: bytes) -> list[str]:
+    """The argv a cmdline holds: NUL-separated, empty parts dropped, each decoded as UTF-8 with bad bytes replaced."""
+    return [part.decode("utf-8", "replace") for part in cmdline.split(b"\x00") if part]
+
+
 def _proc_argv(pid: int) -> list[str] | None:
     """That pid's own argv from /proc, or None. NUL-separated, so a tool started as a script
     through an interpreter (testssl.sh under bash) names the run's tool as argv[1]."""
@@ -390,7 +430,7 @@ def _proc_argv(pid: int) -> list[str] | None:
             raw = handle.read()
     except OSError:
         return None
-    return [part.decode("utf-8", "replace") for part in raw.split(b"\x00") if part] or None
+    return _argv_parts(raw) or None
 
 
 PGID_MAX = 2 ** 31 - 1                                     # the largest pid_t
@@ -485,6 +525,35 @@ def _leads_as_run_tool(pgid: int, exes: set[str]) -> bool:
         return False
 
 
+def _starting_as_run_tool(pgid: int, exes: set[str]) -> bool:
+    """Whether a group the kill's check just did not match is still to be looked at again (NEXT 324): a session leader
+    whose ONE cmdline read (r2 F1: never several reads, which an exec chain can slip between) says, on positive evidence
+    only, that it is one of the run's tools on its way up:
+    - empty, the pid live with a readable exe link (`_argv_pending`): mid-exec, argv not laid out yet;
+    - argv[1] one of the run's tools (r1 M1: the exec finished after the check's own argv read), or the exe is;
+    - argv[0] named exactly `env` and argv[2] one of the run's tools: the `#!/usr/bin/env bash` hop of a script tool
+      (testssl.sh). The kernel runs a script's shebang interpreter as [interpreter, its one optional argument, the
+      script, the script's args]; a moment later env execs bash and argv[1] is the tool.
+    Never a reason to kill: the group is killed only by the kill's own check on a later pass. Anything unreadable: False."""
+    try:
+        if _session_id(pgid) != pgid:
+            return False
+        cmdline = _proc_cmdline(pgid)
+        if cmdline is None:
+            return False
+        if cmdline == b"":
+            return _argv_pending(pgid, cmdline)
+        argv = _argv_parts(cmdline)
+
+        def run_tool(i: int) -> bool:
+            return len(argv) > i and os.path.realpath(argv[i]) in exes
+
+        return (run_tool(1) or (run_tool(2) and os.path.basename(argv[0]) == "env")
+                or _proc_exe(pgid) in exes)
+    except (OSError, OverflowError, ValueError):
+        return False
+
+
 def _live_tool_groups(run_dir: Path, tools: dict | None, pgids: list[int] | None = None) -> list[int]:
     """The groups of this run's tool-pgids (or of `pgids`, already read) that are still one of its
     tools (`_leads_as_run_tool`): asked, never signalled. A zombie leader resolves to no exe and no
@@ -495,7 +564,7 @@ def _live_tool_groups(run_dir: Path, tools: dict | None, pgids: list[int] | None
 
 
 def kill_tool_groups(run_dir: Path, tools: dict | None,
-                     skip: frozenset[int] | set[int] = frozenset()) -> list[int]:
+                     skip: frozenset[int] | set[int] = frozenset(), pending: list[int] | None = None) -> list[int]:
     """Kill the tool groups this run's guard recorded whose leader is still one of its tools, and
     return the pgids killed (audit 1, 14 Nov).
 
@@ -506,7 +575,9 @@ def kill_tool_groups(run_dir: Path, tools: dict | None,
     /proc/<pid>/exe, or by argv[1] for a script — to a path run.json recorded for this run's tools.
     Anything else is left running and named in the log; a group that has already died, that is not
     ours to signal, or a machine without procfs is skipped, never an error. `skip`: groups an earlier
-    pass already handled, so a re-read of the list neither re-checks nor re-logs them."""
+    pass already handled, so a re-read of the list neither re-checks nor re-logs them. `pending` (NEXT 324): a group left
+    alone because its leader is still starting (`_starting_as_run_tool`: mid-exec, the env hop, or matching only on a
+    later read) is appended there too, so the caller looks again; it is never killed on that reading."""
     killed, exes = [], _tool_exes(tools)
     for pgid in _tool_pgids(run_dir):
         if pgid in skip:
@@ -515,6 +586,10 @@ def kill_tool_groups(run_dir: Path, tools: dict | None,
         # procfs (FileNotFoundError) is an OSError of some kind, and a number the kernel call refuses
         # outright is an OverflowError or ValueError: all of them a skip
         if not _leads_as_run_tool(pgid, exes):
+            if pending is not None and _starting_as_run_tool(pgid, exes):
+                pending.append(pgid)
+                LOG.info("pgid %d is starting (not identified yet); looked at again", pgid)
+                continue
             LOG.warning("pgid %d is no longer a scan tool; not killed", pgid)
             continue
         _kill_group(pgid)
@@ -1500,24 +1575,35 @@ class ScanManager:
         middle of the kill just costs one more pass, and the passes are bounded. Every group is
         checked first, because a pid written down minutes ago can be an unrelated program's by now.
 
-        Returns "" or the one sentence about the lines that are not a process group id at all, for
-        the caller to put in the run's reason; it is also written to stderr and the audit log, once,
-        here, where the file was read. `report` False: a second sweep of a stop that already
-        reported them kills the same way and says nothing ("")."""
+        Returns "" or the sentence(s) for the caller to put in the run's reason: the lines that are not a
+        process group id at all, and (NEXT 324) the groups still starting after the last pass, each pgid
+        once, not killed. Each is also written to stderr and the audit log, here. `report` False: a
+        second sweep of a stop that already reported the junk lines kills the same way and does not
+        report them again; a group still starting in this sweep is this sweep's own finding, so it is
+        always said."""
         state = self._load_quiet(run_dir)               # a junk run.json still has its groups killed
         tools = state.tools if state is not None else {}
         seen: set[int] = set()
         junk: dict[str, None] = {}                         # an ordered set: O(1) per line
+        pending: list[int] = []
         for _ in range(TOOL_KILL_PASSES):
             for line in _tool_pgid_junk(run_dir):
                 junk.setdefault(line)                      # the same torn line on every pass
             fresh = [pgid for pgid in _tool_pgids(run_dir) if pgid not in seen]
             if not fresh:
                 break
-            kill_tool_groups(run_dir, tools, skip=seen)   # checked kill; a group it skips is left alone
-            seen.update(fresh)
+            pending = []
+            kill_tool_groups(run_dir, tools, skip=seen, pending=pending)   # checked kill; a skipped group is left alone
+            seen.update(set(fresh) - set(pending))         # NEXT 324: one still starting is looked at again next pass
             time.sleep(0.05)                     # let a tool starting now record itself
-        return self._report_junk_pgids(run_dir, list(junk)) if report else ""
+        note = self._report_junk_pgids(run_dir, list(junk)) if report else ""
+        if pending:                              # still starting after the last pass: not killed, and said so
+            groups = list(dict.fromkeys(pending))  # a pgid written twice is named once (r1 n6)
+            LOG.warning("tool group(s) %s could not be identified; not killed", groups)
+            left = self._report_note(run_dir, f"tool group(s) {', '.join(map(str, groups))} could not be "
+                                              f"identified (still starting); not killed")
+            note = f"{note}; {left}" if note else left
+        return note
 
     def _report_junk_pgids(self, run_dir: Path, junk: list[str]) -> str:
         """Say the one sentence in the two places a person looks — this process's stderr, as it
@@ -1525,7 +1611,11 @@ class ScanManager:
         guard's own shape, so its row reads like every other row there) — and hand it back."""
         if not junk:
             return ""
-        note = _junk_pgids_note(junk)
+        return self._report_note(run_dir, _junk_pgids_note(junk))
+
+    def _report_note(self, run_dir: Path, note: str) -> str:
+        """One sentence about this run's tool-pgids, said to stderr and as one NOTED record in the site's guard log
+        (`_report_junk_pgids`), and handed back. Neither write can abort a kill."""
         try:
             print(f"scan: warning: {run_dir.parent.name}/{run_dir.name}: {note}", file=sys.stderr)
         except (OSError, ValueError):   # a closed or broken stderr: the audit log is still written
