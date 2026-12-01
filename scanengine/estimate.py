@@ -47,6 +47,12 @@ NMAP_TOP_MAX = 1000                     # ports.NMAP_TOP_MAX: without naabu nmap
 # versions: spec 6.7 "ceil(hosts/slots) x 60": one nmap -sV call per device takes about a minute (spec
 # 6.7, 27 min at 16 slots for 430 targets).
 VERSIONS_S_PER_CALL = 60
+# ... but the stage ends when its slowest call ends (NEXT 328, laptop QA 1 Dec): one call over a service that answers no
+# probe walks every -sV probe, about 2.5 to 3 minutes for that host whatever the host count (nmap's own probe waits, so on
+# any network with such a service). 17 recorded `scale` runs, 24 Nov to 1 Dec: 4 to 30 hosts took 173 to 196 s while the
+# per-wave minute said 60 or 120 s (one 2-host run with no such service: 26 s) [J]. So the per-host path costs at least
+# this; from ceil(hosts / slots) = 4 waves up the per-wave figure is larger and unchanged.
+VERSIONS_SLOWEST_CALL_S = 200
 # today's one call (spec 3: "versions 6 min 2 s", 32 hosts, one call over the union of ports).
 VERSIONS_ONE_CALL_S_PER_HOST = (6 * 60 + 2) / 32
 # shares of the hosts-with-open-ports count (spec 4: 700 hosts with open ports -> about 430 version
@@ -142,7 +148,7 @@ def _versions(c: dict, i: Intensity) -> int | None:
     slots = slots_of(i, "nmap")
     if slots <= 1:                            # today: one call over every host
         return math.ceil(hosts * VERSIONS_ONE_CALL_S_PER_HOST)
-    return math.ceil(hosts / slots) * VERSIONS_S_PER_CALL
+    return max(VERSIONS_SLOWEST_CALL_S, math.ceil(hosts / slots) * VERSIONS_S_PER_CALL)
 
 
 def _web(c: dict, i: Intensity) -> int | None:
