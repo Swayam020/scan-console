@@ -51,7 +51,7 @@ from scanengine.tools import scrubbed_environ
 from scanengine.text import plural
 from scanengine import report_main
 from scanengine.client_words import client_text
-from scanengine.area_words import _not_checked_reason
+from scanengine.area_words import CONFIGURED_OFF, _not_checked_reason
 
 NO_ANALYSIS = "run has no inventory; run analysis first"   # the one refusal message the CLI prints
 OTHER_ROLES = ("camera", "printer", "network-device", "unknown")  # roles coverage lists host by host, not per role (308)
@@ -695,10 +695,8 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
         # r7c (pen 1 Dec, "(i)"): `reason` is the stage's own text (tools, exit codes, paths, a SIEM client's exception), for
         # the loopback annex's stage record (Appendix J) only; the LAN-served main report prints `plain`, page 2's sentence for
         # the state (area_words.PLAIN_REASON via _not_checked_reason, which reads only a reason's fixed head), None when done
-        "stages": [{"name": name, "state": s.state, "reason": s.reason, "counts": s.counts,
-                    "plain": None if s.state == "done" else _not_checked_reason(run.state, s.state, s.reason),
-                    "no_host": _reached_none(name, s)}
-                   for name, s in run.stages.items() if name not in POST_STAGES],
+        # NEXT 336: a configured-off step (area_words.CONFIGURED_OFF) says why with its own sentence and is listed apart
+        "stages": [_stage_line(run, name, s) for name, s in run.stages.items() if name not in POST_STAGES],
         "stage_times": _stage_times(run),
         "speed": _speed_line(run),
         "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile") and d["id"] not in partly),
@@ -819,6 +817,17 @@ def _appendices(devices: list[dict], not_exact: list | None = None) -> tuple[lis
                         if isinstance(tag, dict)}}
            for d in devices if d.get("web")]
     return inventory, versions, web
+
+
+def _stage_line(run: RunState, name: str, s) -> dict:
+    """Section 7's record of one scan stage: `plain` is the sentence the main report prints (None when done), `clause` the same
+    without its full stop for a list, `configured` whether the site's settings left the stage out (NEXT 336)."""
+    configured = s.state == "skipped" and isinstance(s.reason, str) and s.reason in CONFIGURED_OFF
+    plain = (CONFIGURED_OFF[s.reason] if configured else
+             None if s.state == "done" else _not_checked_reason(run.state, s.state, s.reason))
+    return {"name": name, "state": s.state, "reason": s.reason, "counts": s.counts, "plain": plain,
+            "clause": plain[:-1] if plain and plain.endswith(".") else plain, "configured": configured,
+            "no_host": _reached_none(name, s)}
 
 
 def _web_carry(run: RunState) -> dict | None:
