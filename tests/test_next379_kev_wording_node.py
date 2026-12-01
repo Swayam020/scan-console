@@ -96,3 +96,51 @@ def test_monitoring_sig_reads_the_knowledge_base():
     src = (UI / "pages" / "monitoring.js").read_text()
     sig = next(line for line in src.splitlines() if "const sig = () =>" in line)
     assert "feed.meta.knowledge_base" in sig, sig
+
+
+# 379 review SHOULD-3: the frame totals panel and Home (numbers row + site card) show a positive count ahead of 'not checked'
+import test_none_checked_words_node as nc          # noqa: E402
+
+NO_LIST_KB = {"kev": None, "line": "x"}
+
+
+def _with_kev(n):
+    st = nc.shape("one")
+    st["totals"] = {**st["totals"], "matches": n, "cves": n, "kev": n, "devices_matched": min(n, 1),
+                    "by_severity": {**st["totals"]["by_severity"], "high": n}}
+    return st
+
+
+def _panel(st, kb):
+    frame = (nc.UI / "frame.js").read_text()
+    return nc._js(f"""
+const model = await import({json.dumps(nc.MODEL)});
+const {{ totals, LEVELS, LEVEL_LABEL }} = model;
+const SEVC = {{}}, fmt = String, esc = (s) => String(s ?? ''), heldNow = () => false;
+const feed = {{ meta: {{ knowledge_base: {json.dumps(kb)} }} }};
+{nc.TO_STATE}
+{nc._fn(frame, "function totalsHTML(s) {")}
+const h = totalsHTML(toState({json.dumps(st)}));
+const text = (x) => x.replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();
+const kev = h.slice(h.indexOf('<div class="tot kev">'));
+console.log(JSON.stringify({{ kev: text(kev), one: /<span class="n">1<\\/span>/.test(kev), dash: /nc-dash/.test(kev) }}));
+""")
+
+
+@needs_node
+def test_the_frame_totals_show_a_positive_count_ahead_of_not_checked():
+    broken = _panel(_with_kev(1), NO_LIST_KB)
+    assert broken["one"] and not broken["dash"] and WORDS not in broken["kev"], broken
+    zero = _panel(_with_kev(0), NO_LIST_KB)
+    assert zero["dash"] and WORDS in zero["kev"], zero
+
+
+@needs_node
+def test_home_row_and_card_show_a_positive_count_ahead_of_not_checked(tmp_path):
+    broken = nc._home(tmp_path / "b", _with_kev(1), kb=NO_LIST_KB)
+    sub, val = broken["rows"]["Known-exploited"]
+    assert val == "1" and WORDS not in sub, broken
+    assert broken["card"][2][0] == "1" and WORDS not in broken["card"][2][1], broken
+    zero = nc._home(tmp_path / "z", _with_kev(0), kb=NO_LIST_KB)
+    assert tuple(zero["rows"]["Known-exploited"]) == (f"not checked: {WORDS}", "—"), zero
+    assert zero["card"][2][0] == "—" and WORDS in zero["card"][2][1], zero

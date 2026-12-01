@@ -282,7 +282,8 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
                 web_cves.setdefault(d, set()).add(it.key[len(f"f:{WEB_KEV_RULE}:"):])
     banner_cves: dict = {}
     for r in rows or []:
-        if isinstance(r, dict) and r.get("kev") and r.get("confidence") == "banner" and r.get("device") in by_id:   # plan.js v.possible
+        if (isinstance(r, dict) and r.get("kev") and r.get("confidence") == "banner" and r.get("device") in by_id
+                and tier_of(r) == "possible"):                     # plan.js reads v.possible (379 review SHOULD-1)
             banner_cves.setdefault(r.get("device"), set()).add(r.get("cve"))
     vuln_devs |= {d for d, cves in web_cves.items() if banner_cves.get(d) and banner_cves[d] <= cves}
     for k, it in list(by_key.items()):                              # a banner-only finding covered by the CVE matches

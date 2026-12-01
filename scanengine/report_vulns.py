@@ -513,8 +513,8 @@ KEV_NOT_CHECKED = "not checked"   # NEXT 374: a CVE's KEV answer when no CISA kn
 # NEXT 379 (374 SHOULD-2): the one reason, and the sentences built from it (report_main.KEV_MISSING_WORDS, model.js twins)
 KEV_MISSING_REASON = "no CISA known-exploited list loaded"
 KEV_NOT_CHECKED_LINE = f"known-exploited {KEV_NOT_CHECKED}: {KEV_MISSING_REASON}"
-KEV_ANNEX_NOTE = (f"Known exploited (CISA KEV) columns: {KEV_NOT_CHECKED} for every CVE without a KEV mark, "
-                  f"{KEV_MISSING_REASON} for this scan.")
+KEV_ANNEX_NOTE = (f"Known exploited (CISA KEV) columns: {KEV_NOT_CHECKED} for every CVE without a KEV mark, because "
+                  f"{KEV_MISSING_REASON.replace(' loaded', ' was loaded')} for this scan.")    # 379 review NIT-2
 
 
 def summary_point(v: dict | None) -> str | None:
