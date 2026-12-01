@@ -491,16 +491,17 @@ def assign_roles(devices: list[dict], roles: list[RoleRule]) -> None:
         d.pop("role_unconfirmed_ports", None)
         d.pop("role_confirmed", None)
         plain = _confirmed_only(d)
-        chosen = next((r for r in roles if matches(d, r.when)), None)
+        at, chosen = next(((i, r) for i, r in enumerate(roles) if matches(d, r.when)), (len(roles), None))
         d["role"] = chosen.role if chosen is not None else "unknown"
         marked = {p["port"] for p in d["ports"] if p.get("unconfirmed")}
         if chosen is None or not marked:
             continue
-        plain_rule = next((r for r in roles if matches(plain, r.when)), None)
+        plain_at, plain_rule = next(((i, r) for i, r in enumerate(roles) if matches(plain, r.when)), (len(roles), None))
         plain_role = plain_rule.role if plain_rule is not None else "unknown"
         if plain_role != chosen.role:
             wanted = {n for k in ("ports_all", "ports_any") for n in chosen.when.get(k, [])}
-            wanted |= set(plain_rule.when.get("ports_none", [])) if plain_rule is not None else set()
+            if plain_at < at:                   # review 445296d0 SHOULD-1: only a rule ahead of the chosen one was passed over
+                wanted |= set(plain_rule.when.get("ports_none", []))
             d["role_confirmed"] = plain_role
             # `or sorted(marked)`: a defensive fallback that marks every unconfirmed port rather than
             # none. With today's conditions it is not reached: the confirmed copy can differ only through a

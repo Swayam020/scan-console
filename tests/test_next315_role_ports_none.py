@@ -110,6 +110,14 @@ def test_only_the_blocking_unconfirmed_port_is_marked():
     assert (d["role"], d.get("role_confirmed"), d.get("role_unconfirmed_ports")) == ("linux", "network-device", [2049])
 
 
+def test_a_ports_none_port_of_a_rule_after_the_chosen_one_is_not_marked():
+    """Review 445296d0 SHOULD-1: windows rests on the unconfirmed 3389 alone; the network-device rule comes after it, so its
+    server port played no part in the choice."""
+    d = _dev("Cisco Systems, Inc", (22, 111, 3389), unconfirmed=(111, 3389))
+    assign_roles([d], load(CONFIG_RULES).roles)
+    assert (d["role"], d.get("role_confirmed"), d.get("role_unconfirmed_ports")) == ("windows", "network-device", [3389])
+
+
 def test_an_unconfirmed_ssh_port_is_marked_as_for_linux():
     d = _dev("Cisco Systems, Inc", (22, 80), unconfirmed=(22,))
     assign_roles([d], load(CONFIG_RULES).roles)

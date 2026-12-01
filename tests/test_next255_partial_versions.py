@@ -922,10 +922,10 @@ def test_r4_the_hold_is_an_allow_list_and_every_condition_is_in_exactly_one_set(
     stages' own); every other one, and any condition added later, is held (fails closed). role_in is judged by the roles."""
     from app import feedview
     from scanengine import rules
-    assert feedview.SAFE_CONDITIONS == {"ports_all", "ports_any", "vendor_regex", "wazuh", "wazuh_status", "smbv1", "smb_dc",
-                                        "tls_ids_any", "tls_severity_at_least", "ssh_fail"}
+    assert feedview.SAFE_CONDITIONS == {"ports_all", "ports_any", "ports_none", "vendor_regex", "wazuh", "wazuh_status", "smbv1",
+                                        "smb_dc", "tls_ids_any", "tls_severity_at_least", "ssh_fail"}   # ports_none: NEXT 315
     assert "smb_signing" in feedview.HELD_CONDITIONS and "name_regex" in feedview.HELD_CONDITIONS
-    for key in rules.CONDITIONS - {"role_in"}:
+    for key in rules.ROLE_CONDITIONS - {"role_in"}:            # every condition a role or finding rule may carry
         assert (key in feedview.SAFE_CONDITIONS) != (key in feedview.HELD_CONDITIONS), key
     assert feedview._held_by({"a_condition_added_later": 1}, set()) is True
 

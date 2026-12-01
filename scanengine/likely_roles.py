@@ -324,7 +324,7 @@ def _role_hit(device: dict, role_rules) -> object | None:
     ports = {p["port"] for p in device["ports"]}           # the set rules.matches builds
     names = any(device["names"][k] for k in ("netbios", "rdp", "tls"))
     smb = device.get("smb") is not None
-    # a cheap first test of what rules.matches would refuse anyway (no ports_none in rules.CONDITIONS; name_regex reads only
+    # a cheap first test of what rules.matches would refuse anyway (ports_none, which role rules may carry since NEXT 315; name_regex reads only
     # truthy names, smb_dc needs an smb record): NEXT 275 RED 12's time cap
     hit = next((r for r in role_rules if _ports_may(r.when, ports) and (names or "name_regex" not in r.when)
                 and (smb or "smb_dc" not in r.when) and rules_mod.matches(device, r.when)), None)
