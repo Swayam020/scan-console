@@ -51,7 +51,11 @@ VERSIONS_S_PER_CALL = 60
 # probe walks every -sV probe, about 2.5 to 3 minutes for that host whatever the host count (nmap's own probe waits, so on
 # any network with such a service). 17 recorded `scale` runs, 24 Nov to 1 Dec: 4 to 30 hosts took 173 to 196 s while the
 # per-wave minute said 60 or 120 s (one 2-host run with no such service: 26 s) [J]. So the per-host path costs at least
-# this; from ceil(hosts / slots) = 4 waves up the per-wave figure is larger and unchanged.
+# this; from ceil(hosts / slots) = 4 waves up the per-wave figure is larger and unchanged. No target: 0 s (the stage ends at
+# once, and a floor there would make the time budget skip it for nothing). 200 is a typical slowest call, not a bound: one
+# call may run to versions.PER_HOST_TIMEOUT. Effect: real scan time is unchanged; under a time budget or a window end
+# (pipeline._over_budget) versions is now skipped when less than about 200 s is left, where before it started with 60 or
+# 120 s left and overran by about 2 min (with a hypervisor seen, that skip runs the backstop, pipeline.py).
 VERSIONS_SLOWEST_CALL_S = 200
 # today's one call (spec 3: "versions 6 min 2 s", 32 hosts, one call over the union of ports).
 VERSIONS_ONE_CALL_S_PER_HOST = (6 * 60 + 2) / 32
@@ -148,6 +152,8 @@ def _versions(c: dict, i: Intensity) -> int | None:
     slots = slots_of(i, "nmap")
     if slots <= 1:                            # today: one call over every host
         return math.ceil(hosts * VERSIONS_ONE_CALL_S_PER_HOST)
+    if not hosts:                             # nothing to probe: no slow call (review 1d5d5621 F1)
+        return 0
     return max(VERSIONS_SLOWEST_CALL_S, math.ceil(hosts / slots) * VERSIONS_S_PER_CALL)
 
 

@@ -48,3 +48,12 @@ def test_one_slow_call_is_the_floor_of_the_per_host_path():
 def test_the_one_call_path_is_unchanged():
     assert estimate("versions", {"hosts": 32}, TODAY) == 6 * 60 + 2
     assert estimate("versions", {"hosts": 2}, TODAY) == math.ceil(2 * (6 * 60 + 2) / 32)
+
+
+def test_no_target_costs_nothing():
+    """review 1d5d5621 F1: the stage ends at once with no target, so a floor there would make the time budget
+    (pipeline._over_budget) skip it for nothing."""
+    assert estimate("versions", {"hosts": 0}, SCALE) == 0                  # exact path
+    assert estimate("versions", {"with_open": 0}, SCALE) == 0              # share path
+    assert estimate("versions", {"with_open": 1}, SCALE) == VERSIONS_SLOWEST_CALL_S
+    assert estimate("versions", {"hosts": 0}, TODAY) == 0                  # the one-call path, as before
