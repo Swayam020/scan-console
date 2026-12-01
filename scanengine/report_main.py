@@ -54,7 +54,13 @@ LEVEL_MEANS = {
 SIEM_MEANS = "A device the SIEM does not see cannot raise an alert when it is attacked."
 MEANS_BY_RULE = dict.fromkeys(("tier0-no-agent", "agent-not-reporting", "windows-no-agent"), SIEM_MEANS)
 KEV_MEANS = "Attackers are already using this flaw (it is on CISA's list of known exploited vulnerabilities)."
-SURE_MEANS = "Confirmed: the installed software version is one the flaw affects."
+# NEXT 317 (pen 1 Dec, DECIDE-NIGHT-30N 22): what Confirmed means, one string (catalog.js CONFIRMED_WORDS is the twin, pinned
+# py == js). Every confirmed row today is `distro`: the package build the service's banner reports, which the vendor's security
+# data lists as affected; nothing reads what is installed, so no Confirmed sentence says "installed" (only an inside-read source
+# could; tests/test_next317_confirmed_words.py fails the day one is written). CONFIRMED_SHORT: the same claim for a tight slot.
+CONFIRMED_WORDS = "the operating system vendor's own security data lists the exact package build this service reports as affected"
+CONFIRMED_SHORT = "the vendor's security data lists this exact build as affected"
+SURE_MEANS = f"Confirmed: {CONFIRMED_WORDS}."
 # NEXT 168 R1 (a) (pen 30 Nov, VULN-ACCURACY-29N): "likely" is a product's own build read from the device (report_vulns.tier:
 # product-build -> likely); a banner alone is possible and never counted. The one source of the Likely words: LIKELY_MEANS,
 # p3's side note, p5's head and p5's Likely tile all print LIKELY_WORDS.

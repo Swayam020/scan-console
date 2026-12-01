@@ -9,6 +9,10 @@
 const POSSIBLE_STATUSES = ['distro-patched, unverified', 'possible, version banner only', 'client-side flaw, not on this server', 'disputed in NVD'];
 /** NEXT 298 (VULN-ACCURACY-29N): what Likely means, in the report's words (scanengine/report_main.py LIKELY_WORDS). Every console place
  *  that defines Likely reads this one string; a version banner alone is Possible, never Likely. */
+/** NEXT 317 (pen 1 Dec): what Confirmed means, the report's words (scanengine/report_main.py CONFIRMED_WORDS / _SHORT, pinned
+ *  py == js). The build the service reports, never "installed": nothing reads inside the device. */
+export const CONFIRMED_WORDS = "the operating system vendor's own security data lists the exact package build this service reports as affected";
+export const CONFIRMED_SHORT = "the vendor's security data lists this exact build as affected";
 export const LIKELY_WORDS = "the product's own build was read from the device, and that build is one the flaw affects";
 export function tierOf(row) {
   if (row.status === 'fixed by distro backport') return 'ruled_out';

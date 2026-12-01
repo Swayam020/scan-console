@@ -170,13 +170,13 @@ def _reports(tmp_path, monkeypatch, likely, confirmed):
 def test_the_reports_page_says_confirmed_only_of_the_confirmed_rows(tmp_path, monkeypatch):
     """Review 3b336c8f MUST-1: likely 1 of 3 prints "2 confirmed", never every match (the LAN client gets this page too)."""
     text = _reports(tmp_path, monkeypatch, 1, 2)
-    assert "2 confirmed from the distribution's package data" in text and "3 confirmed" not in text, text
+    assert "2 confirmed from the operating system vendor's security data" in text and "3 confirmed" not in text, text
 
 
 @needs_node
 def test_the_reports_page_prints_a_dash_when_confirmed_is_unknown(tmp_path, monkeypatch):
     text = _reports(tmp_path, monkeypatch, None, None)
-    assert "— confirmed from the distribution's package data" in text and "3 confirmed" not in text, text
+    assert "— confirmed from the operating system vendor's security data" in text and "3 confirmed" not in text, text
 
 
 def test_the_reports_page_reads_confirmed_from_the_model():
