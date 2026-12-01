@@ -51,7 +51,7 @@ from scanengine.sitelock import print_lock_fd
 from scanengine.tools import scrubbed_environ
 from scanengine.text import plural
 from scanengine.webcarry import TEMPLATES_MAX_AGE_DAYS, TEMPLATES_VERSION_RE
-from scanengine import report_main
+from scanengine import report_main, report_plan
 from scanengine.client_words import client_text
 from scanengine.area_words import CONFIGURED_OFF, _not_checked_reason
 
@@ -1045,13 +1045,14 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
     try:
         hv_rows = _hypervisor_rows(run_dir, devices, run)     # inside the try: a junk device refuses naming the run
         rows = vulns.load_vulns(run_dir)
+        kb = vulns.load_kb_as_of(run_dir)
         vctx = report_vulns.vulns_context(
             rows, devices, run.stages.get("vulns"),
-            (vulns.load_kb_as_of(run_dir) or {}).get("line"),
+            (kb or {}).get("line"),
             # the CVEs a distro backport rules out, which the tiers count and no
             # table or total shows; None is the run that wrote no such key, which is
             # "not recorded" and never "none ruled out"
-            vulns.load_ruled_out(run_dir))
+            vulns.load_ruled_out(run_dir), kev_unlisted=report_plan.kev_list_missing(kb))   # NEXT 374
         ctx = _context(run, devices, report, diff, wazuh, site, now, notes,
                        _fleet(run_dir, devices, site), vctx,
                        analyst_error, exception_items=items, exception_problems=problems,

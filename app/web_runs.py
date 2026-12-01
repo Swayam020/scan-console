@@ -35,7 +35,7 @@ from app.manager import stop_fields
 from app.scanprogress import progress_fields
 from scanengine import acktext
 from scanengine.run import check_schema, left_out_labels
-from scanengine import cli, report, report_vulns, rulestats, vulns
+from scanengine import cli, report, report_plan, report_vulns, rulestats, vulns
 from scanengine.site import SiteError, load_site
 from scanengine.sitelock import LockHeld, acquire, acquire_print
 
@@ -182,12 +182,13 @@ def _vulns(c: Console, site: str, run_id: str, status: dict) -> dict | None:
         return None
     run_dir = _run_dir(c, site, run_id)
     rd = rundata.load_run(c.runs_root, site, run_id, sites_root=c.sites_root)
+    kb = vulns.load_kb_as_of(run_dir)
     return report_vulns.vulns_context(
         vulns.load_vulns(run_dir), rd.devices if rd is not None else [], _StageRow(row),
-        (vulns.load_kb_as_of(run_dir) or {}).get("line"),
+        (kb or {}).get("line"),
         # None is the run whose vulns.json holds no `ruled_out` key: "not recorded", which is not
         # "none ruled out"
-        vulns.load_ruled_out(run_dir))
+        vulns.load_ruled_out(run_dir), kev_unlisted=report_plan.kev_list_missing(kb))     # NEXT 374
 
 
 def _text(item: dict, key: str) -> str:

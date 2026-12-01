@@ -52,9 +52,10 @@ from scanengine.roles import role as _role, role_or_guess as _role_or_guess
 from scanengine.rules import SEVERITIES
 from scanengine.scope import parse_ipv4
 from scanengine.site import SiteError, load_site
+from scanengine.report_plan import kev_list_missing
 # `VULNS_JSON` so the unreadable-results note names the file by the engine's own name for it, the way
 # the run page's own note does (`scanengine/report_vulns.py`)
-from scanengine.vulns import UNREADABLE, VULNS_JSON, load_ruled_out, load_vulns
+from scanengine.vulns import UNREADABLE, VULNS_JSON, load_kb_as_of, load_ruled_out, load_vulns
 
 router = APIRouter()
 
@@ -304,10 +305,11 @@ def _cves(rd: rundata.RunData, device_id: str, tier: str, base: str) -> dict | N
     order = sorted(mine, key=lambda r: (not r.get("kev"), TIERS.index(_tier_of(r)),
                                         -_cvss_score(r.get("cvss")), str(r.get("cve"))))
     keep = order if tier not in TIERS else [r for r in order if _tier_of(r) == tier]
+    kev_unlisted = kev_list_missing(load_kb_as_of(rd.dir))       # NEXT 374: no CISA list loaded, no "no" cell
     counts = {key: len(mine) if key == "all"
               else sum(1 for r in mine if _tier_of(r) == key) for key, _ in CVE_CHIPS}
     return {
-        "tier": tier if tier in TIERS else "all",
+        "tier": tier if tier in TIERS else "all", "kev_unlisted": kev_unlisted,
         "rows": [{"port": _port(r), "cve": _text(r, "cve"),
                   "cvss_label": cvss_label(r.get("cvss")), "kev": bool(r.get("kev")),
                   "tier": _tier_of(r), "tier_label": _tier_of(r).replace("_", " ").capitalize()}

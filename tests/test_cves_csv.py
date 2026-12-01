@@ -102,7 +102,9 @@ ROWS = [
 # the status string the model writes into these rows, and rebinding that name to the rows would
 # compare a CSV cell to a list of dicts.
 RULED_ROWS = [_ruled(WEB, 80, "CVE-2026-2007", 9.1), _ruled(FILE, 22, "CVE-2026-2008", 7.1)]
-VULNS_DOC = {"knowledge_base": {"nvd": "2026-11-12", "line": "Knowledge base as of: NVD 2026-11-12"},
+# NEXT 374: the rows carry KEV answers, so the KB that wrote them loaded a CISA list (a KB without one reads `not checked`)
+VULNS_DOC = {"knowledge_base": {"nvd": "2026-11-12", "kev": "2026-11-12",
+                                "line": "Knowledge base as of: NVD 2026-11-12, KEV 2026-11-12"},
              "vulns": ROWS, "ruled_out": RULED_ROWS}
 
 

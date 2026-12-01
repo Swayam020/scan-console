@@ -215,7 +215,7 @@
       {% for r in cves.rows %}
       <tr data-tier="{{ r.tier }}"><td class="num num-col">{{ r.port }}</td>
         <td class="mono">{{ r.cve }}</td><td class="num num-col">{{ r.cvss_label }}</td>
-        <td>{{ "yes" if r.kev else "no" }}</td><td>{{ r.tier_label }}</td></tr>
+        <td>{{ "yes" if r.kev else ("not checked" if cves.kev_unlisted else "no") }}</td><td>{{ r.tier_label }}</td></tr>
       {% endfor %}
     </tbody>
   </table>
