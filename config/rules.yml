@@ -27,6 +27,14 @@ roles:
     when: { vendor_regex: "(?i)hikvision|dahua|axis communications|hanwha|uniview|aditya infotech|cp plus" }
   - role: printer
     when: { ports_any: [515, 631, 9100] }
+  # NEXT 332 (pen 1 Dec): an iPhone or iPad, confirmed. 62078 is Apple's lockdown service (Wi-Fi sync; IANA iphone-sync, Apple
+  # HT202944); the iOS shape is that port and at most 49152 open (1 Dec office run: all four devices). The card is Apple's
+  # (IEEE registry name), or every MAC is private: iOS gives each Wi-Fi network its own locally administered address by default
+  # (Apple, "Use private Wi-Fi addresses"). Anything else with 62078 keeps likely-roles.yml's apple-mobile guess.
+  - role: apple-mobile
+    when: { ports_any: [62078], ports_only: [62078, 49152], vendor_regex: '(?i)^apple\b' }
+  - role: apple-mobile
+    when: { ports_any: [62078], ports_only: [62078, 49152], mac_private: true }
   - role: windows
     when: { ports_any: [445, 3389] }
   # OpenSSH for Windows: nmap's -sV says version "for_Windows_<n>", which the parser joins into the port's product string;

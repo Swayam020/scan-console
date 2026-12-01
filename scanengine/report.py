@@ -54,7 +54,8 @@ from scanengine.client_words import client_text
 from scanengine.area_words import _not_checked_reason
 
 NO_ANALYSIS = "run has no inventory; run analysis first"   # the one refusal message the CLI prints
-OTHER_ROLES = ("camera", "printer", "network-device", "unknown")  # roles coverage lists host by host, not per role (308)
+OTHER_ROLES = ("camera", "printer", "network-device", "apple-mobile", "unknown")  # roles coverage lists host by host, not per
+# role (308; 332: no one installs a monitoring agent on a phone)
 SUMMARY_SEVERITIES = ("critical", "high")       # severities the summary names one finding at a time
 ANALYST_UNREADABLE = "the analyst's notes could not be read"     # r7c: main's words for analyst_error (raw text: Appendix J)
 POST_STAGES = ("analyst", "report")            # pipeline.POST_STAGES: not scan stages (see _method)

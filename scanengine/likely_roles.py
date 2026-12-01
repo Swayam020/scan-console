@@ -240,6 +240,7 @@ DONE = ("done", "partial")
 # feed.js classOf (role -> asset class) composed with model.js classOf's override; the class word is ASSET_CLASSES `one`
 NETWORK_ROLES = ("firewall", "switch", "access-point", "router", "network-device")
 SERVER_ROLES = ("domain-controller", "pam-vault", "jump-server", "linux", "nas", "website", "mail-gateway", "vpn-gateway")
+ENDPOINT_ROLES = ("apple-mobile",)       # NEXT 332: a confirmed iPhone or iPad (feed.js ENDPOINT_ROLES, the twin)
 CLASS_WORD = {"endpoint": "Endpoint", "server": "Server", "network": "Network device", "iot": "Printer or camera"}
 _SERVER_OS = re.compile(r"server", re.IGNORECASE | re.ASCII)   # as JS /server/i: no "ſ" folding (review 2365e647 NIT-1)
 _WORKSTATION_OS = re.compile(r"Windows (7|8|8\.1|10|11)\b", re.IGNORECASE | re.ASCII)
@@ -309,6 +310,8 @@ def class_word(role: str, device: dict) -> str | None:
             cls = "endpoint"
     elif role in ("printer", "camera"):
         cls = "iot"
+    elif role in ENDPOINT_ROLES:
+        cls = "endpoint"
     else:
         return None
     return CLASS_WORD[cls]
