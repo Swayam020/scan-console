@@ -103,6 +103,13 @@ def test_an_unconfirmed_server_port_keeps_linux_and_marks_that_port():
     assert (d["role"], d.get("role_confirmed"), d.get("role_unconfirmed_ports")) == ("linux", "network-device", [111])
 
 
+def test_only_the_blocking_unconfirmed_port_is_marked():
+    """Not every unconfirmed port the device has (assign_roles' fallback): the one the passed-over rule refused."""
+    d = _dev("NETGEAR", (22, 80, 2049), unconfirmed=(80, 2049))
+    assign_roles([d], load(CONFIG_RULES).roles)
+    assert (d["role"], d.get("role_confirmed"), d.get("role_unconfirmed_ports")) == ("linux", "network-device", [2049])
+
+
 def test_an_unconfirmed_ssh_port_is_marked_as_for_linux():
     d = _dev("Cisco Systems, Inc", (22, 80), unconfirmed=(22,))
     assign_roles([d], load(CONFIG_RULES).roles)

@@ -1,5 +1,6 @@
 # Roles: first match wins, per device. Findings: one per rule, listing every matching device.
-# Conditions (all must hold): ports_all, ports_any, name_regex, vendor_regex, product_regex,
+# Conditions (all must hold): ports_all, ports_any, ports_none (roles only: none of these is open, any protocol; NEXT 315),
+# name_regex, vendor_regex, product_regex,
 # role_in, wazuh (present|absent: an ACTIVE SIEM agent or not), wazuh_status (active|disconnected|
 # never_connected|pending|absent, or a list of them; absent = no agent registered at all), smb_signing (required|not-required), and from the smb stage
 # (NetExec) smbv1 (enabled|disabled) and smb_dc (true|false); a device the smb stage has no
@@ -33,13 +34,18 @@ roles:
   - role: windows
     when: { product_regex: "(?i)\\bfor_windows" }
   # NEXT 308 (pen 1 Dec): SSH on a network or security appliance maker's card proves a management port, not Linux. Only makers
-  # whose cards are, in an office, almost only in network gear, in the IEEE registry's spellings (oui.csv): not plain Cisco
-  # Systems (UCS servers) or Netgear (ReadyNAS), which stay linux until a role rule can exclude server ports (NEXT 315).
+  # whose cards are, in an office, almost only in network gear, in the IEEE registry's spellings (oui.csv). Plain Cisco
+  # Systems (UCS servers) and Netgear (ReadyNAS) are the next rule's, with the server ports excluded (NEXT 315).
   # Brocade, Allied Telesis, H3C, Sangfor and Ruijie also ship server or PC cards. Full names where a short one would catch
   # another registrant (Juniper Systems, WatchGuard Video, Teltonika Telematics); the registry also spells Arista Network and Peplink's
   # Pepwave. Every earlier rule still wins first.
   - role: network-device
     when: { vendor_regex: '(?i)\b(cisco meraki|juniper networks|mist systems|ruckus|ubiquiti|routerboard\.com|fortinet|palo alto networks|extreme networks|cambium networks|mimosa networks|sophos|sonicwall|watchguard technologies|check point software|barracuda networks|arista networks?|peplink|pepwave|draytek|zyxel|cradlepoint|stormshield|teltonika networks)\b', ports_any: [22] }
+  # NEXT 315 (pen 1 Dec): Cisco Systems and Netgear also make servers and NAS boxes, so their SSH box is network gear only
+  # when it answers on no server port: rpcbind, NFS, MySQL, PostgreSQL, SQL Server, Redis, MongoDB, and SMB (445 is
+  # windows' above; named so a NAS or Windows box never hides). Not Cisco SPVTG or Cisco-Linksys (other registrants).
+  - role: network-device
+    when: { vendor_regex: '(?i)\b(cisco systems|netgear)\b', ports_any: [22], ports_none: [111, 2049, 3306, 5432, 1433, 6379, 27017, 445] }
   - role: linux
     when: { ports_any: [22] }
 

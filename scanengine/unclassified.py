@@ -142,6 +142,8 @@ def _vendor_of_a_role(rule: RoleRule, device: dict, auto: bool = False) -> dict 
     ports = set(_ports_of(rule.when.get("ports_any")))
     if ports and not ports & _open_ports(device):     # NEXT 308: the rule also needs a port this device lacks;
         return None                                   # pasted, it would give the device nothing
+    if set(_ports_of(rule.when.get("ports_none"))) & _open_ports(device):    # NEXT 315: or a port it must not have
+        return None
     return _offer(rule, f'vendor "{vendor}" matches {want}',
                   f"the shipped {rule.role} rule names this vendor and this device did not get "
                   f"that role: a site rule of its own gives it" +
