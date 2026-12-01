@@ -547,16 +547,27 @@ def test_a_kubernetes_node_with_bgp_is_not_fragile_and_gets_no_tier():
 # --- importers and purity ---------------------------------------------------------------------------------------------
 
 TIERS_STRINGS = ("scanengine.tiers", ".tiers")     # a string argument of a call that names the module (import_module)
+DYNAMIC = ("import_module", "__import__", "exec", "eval", "compile")   # a non-constant argument may name any module
+CODE_STRINGS = ("exec", "eval", "compile")                             # a constant argument is code: read it too
 
 
-def _imports(path: Path, root: Path = REPO, members: bool = True) -> set[str]:
-    """Every module a file imports, by its full dotted name, relative imports resolved against the file's package
-    (`from . import tiers` and `from .tiers import x` in scanengine/ are scanengine.tiers); with `members`, also each
-    imported name as module.name and every string argument of a call that names the tiers module (importlib.import_module,
-    __import__): the ways in that a plain scan misses (343 T1 review MINOR-2, as the hvwire pin). An attribute named tiers
-    (RuleSet.tiers) is not an import and is never counted."""
-    tree = ast.parse(path.read_text())
-    package = list(path.relative_to(root).parent.parts)
+def _call_name(node: ast.Call) -> str | None:
+    """The builtin or import function a call names: a bare name, `importlib.import_module` / `x.__import__` on any
+    receiver, or `builtins.exec`; never a method such as re.compile."""
+    f = node.func
+    if isinstance(f, ast.Name):
+        return f.id
+    if isinstance(f, ast.Attribute) and (f.attr in ("import_module", "__import__", "getattr")
+                                         or isinstance(f.value, ast.Name) and f.value.id == "builtins"):
+        return f.attr
+    return None
+
+
+def _const_str(node) -> bool:
+    return isinstance(node, ast.Constant) and isinstance(node.value, str)
+
+
+def _scan(tree, package: list[str], members: bool) -> set[str]:
     out = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -567,11 +578,42 @@ def _imports(path: Path, root: Path = REPO, members: bool = True) -> set[str]:
             out.add(module)
             if members:
                 out |= {f"{module}.{a.name}" for a in node.names}
-        elif members and isinstance(node, ast.Call):
-            for arg in [*node.args, *(k.value for k in node.keywords)]:
-                if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and arg.value in TIERS_STRINGS:
-                    out.add("scanengine.tiers")
+                if module == "scanengine" and any(a.name == "*" for a in node.names):
+                    out.add("scanengine.tiers")                 # a star import takes every loaded submodule
+        elif not members:
+            continue
+        elif isinstance(node, ast.Attribute) and node.attr == "tiers" and isinstance(node.value, ast.Name) \
+                and node.value.id == "scanengine":
+            out.add("scanengine.tiers")                         # import scanengine; scanengine.tiers.decide
+        elif isinstance(node, ast.Subscript) and _const_str(node.slice) and node.slice.value in TIERS_STRINGS:
+            out.add("scanengine.tiers")                         # sys.modules['scanengine.tiers']
+        elif isinstance(node, ast.Call):
+            name = _call_name(node)
+            args = [*node.args, *(k.value for k in node.keywords)]
+            if any(_const_str(a) and a.value in TIERS_STRINGS for a in args):
+                out.add("scanengine.tiers")
+            if name == "getattr" and len(node.args) >= 2 and _const_str(node.args[1]) and node.args[1].value == "tiers":
+                out.add("scanengine.tiers")
+            if name in DYNAMIC:
+                if not node.args or not _const_str(node.args[0]):
+                    out.add("scanengine.tiers")                 # a module or code named at run time: banned
+                elif name in CODE_STRINGS:
+                    try:
+                        out |= _scan(ast.parse(node.args[0].value), package, members)
+                    except SyntaxError:
+                        out.add("scanengine.tiers")             # code this cannot read is never trusted
     return out
+
+
+def _imports(path: Path, root: Path = REPO, members: bool = True) -> set[str]:
+    """Every module a file imports, by its full dotted name, relative imports resolved against the file's package
+    (`from . import tiers` and `from .tiers import x` in scanengine/ are scanengine.tiers). With `members`, also each
+    imported name as module.name, and "scanengine.tiers" for every other way in (r0 MINOR-2, r1 MUST-2, as the hvwire
+    pin): a call string naming the module, `scanengine.tiers` read as an attribute, getattr(..., 'tiers'), a
+    sys.modules key, `from scanengine import *`, any import_module / __import__ / exec / eval / compile whose argument is
+    not a constant (none exist in scanengine/ or app/), and a constant exec / eval / compile string read as code. An
+    attribute named tiers on anything else (RuleSet.tiers) is not an import and is never counted."""
+    return _scan(ast.parse(path.read_text()), list(path.relative_to(root).parent.parts), members)
 
 
 def test_only_the_guard_may_import_tiers():
@@ -651,7 +693,7 @@ def test_r1_the_importer_pin_sees_every_way_in(tmp_path, source):
 def test_r1_the_importer_pin_does_not_count_a_tiers_attribute(tmp_path):
     where = tmp_path / "scanengine" / "x.py"
     where.parent.mkdir(parents=True)
-    where.write_text("from .rules import RuleSet\nx = RuleSet().tiers\ny = getattr(RuleSet(), 'tiers')\n")
+    where.write_text("from .rules import RuleSet\nx = RuleSet().tiers\ny = {'tiers': 1}.get('tiers')\n")
     assert "scanengine.tiers" not in _imports(where, root=tmp_path)
 
 
@@ -703,3 +745,66 @@ def test_r1_a_device_whose_fields_cannot_be_read_is_leave_alone():
     box["vendor"] = 5
     d = tiers.decide(box, ("network-maker",), RS)
     assert (d.tier, d.rule) == (LEAVE_ALONE, 1) and "could not be judged" in d.why
+
+
+
+# --- r2 (review reviews-verbatim/next343-t1-r1-critical-e0be5f5c.md) -------------------------------------------------
+
+def _no_vendor(on_link):
+    box = dev([22, 179], JUNIPER, on_link=on_link)
+    del box["vendor"]
+    return box
+
+
+def _vendor_5_off_link():
+    box = dev([22, 179], on_link=False)
+    box["vendor"] = 5
+    return box
+
+
+def _macs_text():
+    box = dev([22, 179], JUNIPER)
+    box["macs"] = MAC
+    return box
+
+
+@pytest.mark.parametrize("make", [lambda: _no_vendor(True), lambda: _no_vendor(False), _vendor_5_off_link, _macs_text],
+                         ids=["no-vendor-on-link", "no-vendor-off-link", "vendor-5-off-link", "macs-text"])
+@pytest.mark.parametrize("sig", ["network-bgp", "network-maker"])
+def test_r2_a_device_with_an_unreadable_vendor_or_macs_is_leave_alone(make, sig):
+    """MUST-1: r1's off-link vendor blanking must not hide a missing or unreadable vendor (leave_alone at 96baff61)."""
+    d = tiers.decide(make(), (sig,), RS)
+    assert (d.tier, d.rule, d.promotable) == (LEAVE_ALONE, 1, False) and "could not be judged" in d.why
+
+
+@pytest.mark.parametrize("source", [
+    "import importlib\nn = 'x'\nimportlib.import_module(n)\n",
+    "import importlib\nimportlib.import_module('scanengine.' + 'tiers')\n",
+    "import importlib\nt = 'tiers'\nimportlib.import_module(f'scanengine.{t}')\n",
+    "name = 'x'\n__import__(name)\n",
+    "import scanengine\ngetattr(scanengine, 'tiers')\n",
+    "import scanengine\nscanengine.tiers.decide\n",
+    "import sys\nsys.modules['scanengine.tiers']\n",
+    "import sys\nsys.modules.get('scanengine.tiers')\n",
+    "from scanengine import *\n",
+    "exec('from scanengine import tiers')\n",
+    "eval(\"__import__('scanengine.tiers')\")\n",
+    "code = 'x'\nexec(code)\n",
+    "exec('this is not ( python')\n",
+], ids=["import-module-var", "concat", "f-string", "dunder-import-var", "getattr", "attribute", "sys-modules",
+        "sys-modules-get", "star", "exec-const", "eval-const", "exec-var", "exec-unparsable"])
+def test_r2_the_importer_pin_sees_every_dynamic_way_in(tmp_path, source):
+    """MUST-2: a tiers attribute read off scanengine, getattr(..., 'tiers'), a sys.modules key, a star import, and any
+    import_module / __import__ / exec / eval / compile whose argument is not a constant (none exist in scanengine/ or app/
+    today); a constant exec or eval string is read as code too."""
+    where = tmp_path / "scanengine" / "x.py"
+    where.parent.mkdir(parents=True)
+    where.write_text(source)
+    assert "scanengine.tiers" in _imports(where, root=tmp_path), _imports(where, root=tmp_path)
+
+
+def test_r2_a_constant_exec_of_other_code_is_not_an_import(tmp_path):
+    where = tmp_path / "scanengine" / "x.py"
+    where.parent.mkdir(parents=True)
+    where.write_text("exec('x = 1')\nimport importlib\nimportlib.import_module('json')\n")
+    assert "scanengine.tiers" not in _imports(where, root=tmp_path)

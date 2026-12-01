@@ -116,9 +116,13 @@ def check_ruleset(ruleset) -> dict[str, str]:
 
 
 def _device_ok(device) -> bool:
-    """The shape every row may read (review NIT-2): a mapping whose ports are mappings with an int port number."""
+    """The shape every row may read (review NIT-2): a mapping whose ports are mappings with an int port number, whose
+    `vendor` is present and is text or None, and whose `macs`, when present, is a list (r1 review MUST-1: `_views` blanks
+    an off-link vendor, so a missing or unreadable one must be caught here, never hidden)."""
     return (isinstance(device, dict) and isinstance(device.get("ports"), list)
-            and all(isinstance(p, dict) and type(p.get("port")) is int for p in device["ports"]))
+            and all(isinstance(p, dict) and type(p.get("port")) is int for p in device["ports"])
+            and "vendor" in device and (device["vendor"] is None or isinstance(device["vendor"], str))
+            and ("macs" not in device or isinstance(device["macs"], list)))
 
 
 def _views(device: dict) -> tuple[dict, dict]:
