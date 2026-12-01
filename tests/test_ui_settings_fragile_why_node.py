@@ -38,7 +38,7 @@ def test_every_built_in_signature_has_a_type_and_a_reason():
 @needs_node
 def test_the_engines_facts_in_plain_words():
     got = _why([["camera-ports", "TCP 554 open"], ["network-bgp", "TCP 179 open"], ["hypervisor-esxi-auth", "TCP 902 + 443 open"],
-                ["network-maker", "on the local network; network card maker 'Example Networks'; no TCP 135, 3389 open"],
+                ["network-maker", "on the local network; network card maker 'Example Networks'; no confirmed TCP 135, 3389 open"],
                 ["zz-local-rule", "x"], [None, "x"], ["camera-ports", None]])
     f = False
     assert got[0] == {"type": "Likely camera or recorder", "why": "Camera video port open (TCP 554)", "fallback": f}
