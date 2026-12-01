@@ -716,7 +716,8 @@ def run(ctx: StageContext) -> StageResult:
     have = set(present)
     args_of = {key: [a for p in paths if p in have and p not in excluded for a in ("-t", p)]
                for key, paths in paths_of.items()}
-    counts["safety_removed_pass_a"] = len(listed_reached(present, excluded))     # NEXT 352
+    # NEXT 352: listed = on the run's one exclusion list, outside fetch or template safety (r0 NIT-3: not "safety_")
+    counts["listed_removed_pass_a"] = len(listed_reached(present, excluded))
     # the calls that had a template until the list took them all: no Pass A call (the grammar needs a -t)
     safety_cut = {key for key, paths in paths_of.items() if any(p in have and p in excluded for p in paths)}
 
@@ -779,9 +780,9 @@ def run(ctx: StageContext) -> StageResult:
                 if not names or not pick(names).paths:
                     without_tags += 1
         ctx.report_counts(dict(counts))
-    counts["safety_removed_pass_b"] = len(removed_b)
+    counts["listed_removed_pass_b"] = len(removed_b)
     emptied_a = {key for key in safety_cut if not args_of[key]}
-    counts["safety_emptied_pass_a"] = len(emptied_a)
+    counts["listed_emptied_pass_a"] = len(emptied_a)
 
     # one estimate for the stage, not one per call: each call's total is read from its own log once
     # it returns (a lone call also has the live watcher), and n_services is the total over every

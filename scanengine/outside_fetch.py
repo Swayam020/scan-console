@@ -90,11 +90,11 @@ def tree_key(root: Path) -> str:
 
 
 def _templates(root: Path):
-    """(relative path, stat) of every template file of the tree."""
-    for suffix in ("*.yaml", "*.yml"):
-        for p in root.rglob(suffix):
-            if p.is_file():
-                yield p.relative_to(root).as_posix(), p.stat()
+    """(relative path, stat) of every template file of the tree: a .yaml or .yml suffix in any case, the test Pass B's tag
+    index uses (nuclei_pass_b), so no file it can hand to -t is left unwalked (r0 review NIT-4)."""
+    for p in root.rglob("*"):
+        if p.suffix.lower() in (".yaml", ".yml") and p.is_file():
+            yield p.relative_to(root).as_posix(), p.stat()
 
 
 def _entries_text(entries) -> str:

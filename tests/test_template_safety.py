@@ -109,6 +109,19 @@ def test_bursts_are_flagged(extra):
     assert reasons(http(f"  - method: GET\n    path: ['{{{{BaseURL}}}}']\n    {extra}\n")) == {"burst"}
 
 
+@pytest.mark.parametrize("flow", ["for (let p of iterate(template.paths)) { set('p', p); http(1) }",
+                                  "while (true) { http(1) }", "template.list.forEach(x => http(1))",
+                                  "for(;;) http(1)"])
+def test_a_flow_that_loops_is_a_burst(flow):
+    """r0 review SHOULD-1: a flow loop repeats a request block with no cap (none in the 1 Dec tree; a bump could bring one)."""
+    assert reasons(GET + f"flow: {flow!r}\n") == {"burst"}
+
+
+def test_a_straight_flow_is_not_flagged_and_a_flow_that_is_not_text_is_unknown():
+    assert reasons(GET + "flow: http(1) && http(2)\n") == set()
+    assert reasons(GET + "flow: [1, 2]\n") == {"unknown"}
+
+
 def test_a_fuzzing_block_is_flagged():
     assert reasons(http("  - method: GET\n    path: ['{{BaseURL}}']\n    fuzzing:\n      - part: query\n"
                         "        type: postfix\n        fuzz: ['x']\n")) == {"fuzzing"}
@@ -161,12 +174,17 @@ def test_the_cap_counts_every_path_of_the_block():
     assert reasons(payloads(f"      p: [{vals}]\n", paths=2)) == {"payloads"}        # 2 x 30 = 60
 
 
-def test_clusterbomb_multiplies_and_the_others_take_the_longest_list():
+def test_only_pitchfork_takes_the_longest_list_every_other_attack_multiplies():
+    """r0 review NIT-2: nuclei may run several payload sets with no `attack:` (or batteringram) as a clusterbomb; the
+    count is the conservative one, the product, except for pitchfork (one request per position)."""
     eight = "[" + ", ".join(f"'v{i}'" for i in range(8)) + "]"
     two_lists = f"      p: {eight}\n      q: {eight}\n"
     assert reasons(payloads(two_lists, attack="clusterbomb")) == {"payloads"}       # 64
     assert reasons(payloads(two_lists, attack="pitchfork")) == set()                # 8
-    assert reasons(payloads(two_lists)) == set()                                    # batteringram: 8
+    assert reasons(payloads(two_lists)) == {"payloads"}                             # no attack: 64
+    assert reasons(payloads(two_lists, attack="batteringram")) == {"payloads"}      # 64
+    assert reasons(payloads(two_lists, attack="sniper")) == {"payloads"}            # an unknown kind: 64
+    assert reasons(payloads(f"      p: {eight}\n")) == set()                        # one set: 8
 
 
 def test_payloads_on_a_post_are_flagged_as_both():

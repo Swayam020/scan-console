@@ -409,3 +409,12 @@ def test_a_template_whose_safety_walk_raises_is_excluded_not_a_refusal_of_every_
     f = REAL(root, tmp_path / "cache")
     assert "http/w.yaml" in lines(f) and "http/ok.yaml" not in lines(f)
     assert outside_fetch.parse_list(f.read_text()).safety["unknown"] == 1
+
+
+@pytest.mark.parametrize("name", ["up.YAML", "up.Yml", "up.yAmL"])
+def test_a_template_with_an_upper_case_suffix_is_walked_like_pass_b_indexes_it(tmp_path, name):
+    """r0 review NIT-4: Pass B's tag index takes any case of .yaml/.yml (nuclei_pass_b), so the walk does too: else such a
+    file could be a Pass B -t, unlisted and unbelted."""
+    root = tree(tmp_path)
+    (root / "http" / name).write_text(POST)
+    assert f"http/{name}" in lines(REAL(root, tmp_path / "cache"))

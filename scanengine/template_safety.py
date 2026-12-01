@@ -9,10 +9,13 @@ a raw POST to its login). Rules (pen rulings on the NEXT 352 plan, 1 Dec):
   method    a request whose method is not GET, HEAD or OPTIONS (`method:`, or a raw request's first line); a method nuclei
             fills from a variable cannot be read here and counts as not allowed
   size      a raw request over RAW_MAX bytes, any raw line, header value or path over LINE_MAX, or a body over RAW_MAX
-  burst     `race`, `race_count`, `threads`, a pipeline setting: many requests at once (the DoS class)
+  burst     `race`, `race_count`, `threads`, a pipeline setting: many requests at once (the DoS class); or a `flow:`
+            that loops (for, while, iterate, forEach): it repeats a request block with no cap (r0 review SHOULD-1)
   payloads  payloads are allowed only when every request of the template is GET or HEAD and the requests they make
             (each block's requests x its payload combinations) are at most PAYLOAD_REQUESTS_MAX; above, or a payload
-            file that cannot be counted, the template is flagged
+            file that cannot be counted, the template is flagged. Combinations: a pitchfork takes the longest list;
+            every other attack (none given, batteringram, clusterbomb, an unknown one) multiplies the lists, the
+            conservative count (r0 review NIT-2)
   fuzzing   a `fuzzing:` block (it rewrites the target's own requests)
   network   a tcp/network or websocket block: raw bytes to a port
   unknown   a top-level key this detector does not know (a protocol a newer nuclei adds): flagged until it is read here
@@ -22,11 +25,13 @@ template that cannot be read is excluded by the outside-fetch walk already (UNRE
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 
 import yaml
 
-DETECTOR = "safety/1"           # bump when the rules below change what they flag: the cached list then rebuilds
+DETECTOR = "safety/2"           # bump when the rules below change what they flag: the cached list then rebuilds
+                                # (2: flow loops, the payload product, r0 review 978fd07e)
 RAW_MAX = 8192
 LINE_MAX = 4096
 PAYLOAD_REQUESTS_MAX = 50
@@ -46,6 +51,7 @@ _HTTP_KEYS = ("http", "requests")
 _NETWORK_KEYS = ("tcp", "network", "websocket")
 _BURST_KEYS = ("race", "race_count", "threads", "pipeline", "pipeline-concurrent-connections",
                "pipeline-requests-per-connection")
+_FLOW_LOOP = re.compile(r"\b(?:for|while)\s*\(|\biterate\s*\(|\.forEach\s*\(")
 
 
 class SafetyConfigError(Exception):
@@ -100,13 +106,12 @@ def _combinations(block: dict, root: Path | None, template: Path | None) -> int 
     counts = [_payload_count(v, root, template) for v in payloads.values()]
     if any(c is None for c in counts):
         return None
-    attack = str(block.get("attack") or "batteringram").lower()
-    if attack == "clusterbomb":
-        total = 1
-        for c in counts:
-            total *= c
-        return total
-    return max(counts, default=1)          # batteringram and pitchfork: one request per position, the longest list bounds it
+    if str(block.get("attack") or "").strip().lower() == "pitchfork":
+        return max(counts, default=1)      # one request per position: the longest list bounds it
+    total = 1                              # clusterbomb, and (conservative) none given, batteringram or unknown
+    for c in counts:
+        total *= c
+    return total
 
 
 def _block_requests(block: dict) -> int:
@@ -121,6 +126,12 @@ def unsafe_reasons(data: dict, root: Path | None = None, template: Path | None =
         out.add("unknown")
     if any(data.get(k) for k in _NETWORK_KEYS):
         out.add("network")
+    flow = data.get("flow")
+    if flow is not None:
+        if not isinstance(flow, str):
+            out.add("unknown")
+        elif _FLOW_LOOP.search(flow):
+            out.add("burst")
     blocks = [b for k in _HTTP_KEYS for b in (data.get(k) if isinstance(data.get(k), list) else [])]
     if any(not isinstance(b, dict) for b in blocks):
         out.add("unknown")

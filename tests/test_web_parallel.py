@@ -606,8 +606,8 @@ def test_listed_files_are_dropped_from_pass_a_and_pass_b_and_counted(tmp_path):
     assert ("192.0.2.4", "b") not in got                                              # nothing left: no Pass B call
     assert got[("192.0.2.7", "a")] == plain[("192.0.2.7", "a")]
     assert got.get(("192.0.2.7", "b")) == plain.get(("192.0.2.7", "b"))
-    assert result.counts["safety_removed_pass_a"] == 1
-    assert result.counts["safety_removed_pass_b"] == len(set(plain[("192.0.2.4", "b")]))
+    assert result.counts["listed_removed_pass_a"] == 1
+    assert result.counts["listed_removed_pass_b"] == len(set(plain[("192.0.2.4", "b")]))
     assert result.state == "done"
 
 
@@ -623,7 +623,7 @@ def test_a_pass_a_call_left_with_no_template_is_not_made_and_its_pass_b_still_ru
     got = calls_by(play)
     assert ("192.0.2.7", "a") not in got
     assert got[("192.0.2.7", "b")] == [t for t in plain[("192.0.2.7", "b")] if t not in excluded]
-    assert result.counts["safety_emptied_pass_a"] == 1
+    assert result.counts["listed_emptied_pass_a"] == 1
     assert result.state == "done"
 
 
@@ -637,14 +637,15 @@ def test_today_keeps_its_directories_and_counts_the_listed_files_inside_them(tmp
     a_lists = [pass_a_t(a) for a, _l in play.nuclei if not nuclei_pass_b(a)]
     assert a_lists and all(t == [p for p in pass_a_template_paths() if p != PASS_A_API_DOCS[0]] for t in a_lists)
     assert "http/exposures/configs" in a_lists[0]
-    assert result.counts["safety_removed_pass_a"] == 2 and result.counts["safety_removed_pass_b"] == 0
+    assert result.counts["listed_removed_pass_a"] == 2 and result.counts["listed_removed_pass_b"] == 0
 
 
 def test_no_listed_template_means_main_s_calls_and_zero_counts(tmp_path):
     play = Play(tmp_path, tech_by_ip=TWO_TECH)
     _g, result = run_web_safety(tmp_path, play)
-    assert result.counts["safety_removed_pass_a"] == 0 and result.counts["safety_removed_pass_b"] == 0
-    assert result.counts["safety_emptied_pass_a"] == 0
+    assert result.counts["listed_removed_pass_a"] == 0 and result.counts["listed_removed_pass_b"] == 0
+    assert result.counts["listed_emptied_pass_a"] == 0
+    assert not [k for k in result.counts if k.startswith("safety_")]       # r0 NIT-3: the list is outside-fetch + safety
 
 
 def test_the_web_counts_record_the_template_filter(tmp_path):
