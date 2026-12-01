@@ -62,7 +62,7 @@ def label_of(role: str) -> str:
     role)"). feed.js roleWords is the twin (DECIDE-NIGHT-30N item 20; tests/test_report_role_nits.py runs both)."""
     if role in ROLE_LABEL:
         return ROLE_LABEL[role]
-    words = role.replace("-", " ").replace("_", " ").strip().capitalize()
+    words = " ".join(role.replace("-", " ").replace("_", " ").split()).capitalize()   # NEXT 319-H: a run of - or _ is one space
     return f"{words} (site role)" if words in ROLE_LABEL.values() or words == NOT_IDENTIFIED else words
 
 

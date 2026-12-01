@@ -64,7 +64,8 @@ export function mount(host, feed, ctx) {
   SHORT.addEventListener('change', onShort);
   let q = '', chip = /^#\/internet\b/.test(location.hash) ? 'inet' : null, picked = null, flat = false;
   if (chip) history.replaceState(history.state, '', `${location.pathname}${location.search}#/map`);   // review NIT-3: the old link arms the layer once (a remount starts with it off)
-  const words = (v) => [M.nameOf(v), v.ip, M.roleLabel(v), v.os, v.vendor, ...(v.ports || []).flatMap((p) => [p.service, p.product, String(p.port)])].filter(Boolean).join(' ').toLowerCase();
+  // NEXT 319-B: the raw role id too (a site role's id finds it; 'unknown' is a key, not a word to search)
+  const words = (v) => [M.nameOf(v), v.ip, M.roleLabel(v), v.role !== 'unknown' && v.role, v.os, v.vendor, ...(v.ports || []).flatMap((p) => [p.service, p.product, String(p.port)])].filter(Boolean).join(' ').toLowerCase();
   const diff = () => feed.state.diff;
   const compared = () => Boolean(diff() && diff().previous != null);
   const isNew = (id) => compared() && (diff().new || []).includes(id);

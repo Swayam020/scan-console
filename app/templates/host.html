@@ -12,7 +12,7 @@
     <a href="/runs/{{ site }}/{{ run_id }}">{{ run_id }}</a> ·
     <a href="/runs/{{ site }}/{{ run_id }}/hosts">Devices</a></p>
   <h1>{{ device.id }}{% if device.fragile %} <span class="label">fragile</span>{% endif %}</h1>
-  <p class="lede">{{ device.role }}{% if device.names %} · known as {{ device.names[0] }}{% endif %}
+  <p class="lede">{{ device.role | role_words }}{% if device.names %} · known as {{ device.names[0] }}{% endif %}
     {% if device.vendor %} · {{ device.vendor }}{% endif %}.</p>
 </div>
 
@@ -46,7 +46,7 @@
       {% else %}labelled <code>{{ device.cdn }}</code>{% endif %}</dd>
     {% endif %}
     <dt>Vendor</dt><dd>{{ device.vendor or "–" }}</dd>
-    <dt>Role</dt><dd>{{ device.role }}</dd>
+    <dt>Role</dt><dd>{{ device.role | role_words }}</dd>
     <dt>SMB signing</dt><dd>{{ device.smb_signing or "–" }}</dd>
     {% if device.smb %}
     <dt>SMB domain</dt><dd>{{ device.smb.domain or "–" }}</dd>
