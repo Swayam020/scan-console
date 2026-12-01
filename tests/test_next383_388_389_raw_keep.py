@@ -165,7 +165,7 @@ def test_a_row_with_no_cookie_keeps_its_bytes():
 
 def test_a_torn_row_loses_its_cookie_tail_and_stays_torn():
     whole = json.dumps(HTTPX_ROW)
-    torn = whole[:whole.index('"set_cookie"') + 30].encode()
+    torn = whole[:whole.index(PLANTED_COOKIE) + len(PLANTED_COOKIE) + 3].encode()     # the value whole, the row torn
     out = _guard.drop_cookie_values(b'{"port": "80"}\n' + torn)
     assert PLANTED_COOKIE.encode() not in out and out.startswith(b'{"port": "80"}\n')
     with pytest.raises(ValueError):
@@ -413,7 +413,10 @@ def test_the_count_lands_in_run_json(tmp_path, monkeypatch):
 from test_manager import RUN_ID, SITE, alive, harness, request, runs_root, wait_until  # noqa: E402,F401
 
 
-def test_a_forced_stop_on_run_a_sweeps_a_and_never_touches_run_b(harness, runs_root):
+def test_a_forced_stop_on_run_a_sweeps_a_and_never_touches_run_b(harness, runs_root, monkeypatch):
+    from app import manager as m
+    # the stop sequence's own sweep: the watcher's died-alone sweep (which may also see a killed engine) is off here
+    monkeypatch.setattr(m.ScanManager, "_sweep_died_alone", lambda self, site, run_id: None)
     h = harness(env={"FAKE_IGNORE_SIGINT": "1"}, stop_grace=1)
     h.manager.start(request(stages=["discover", "web"]))
     a = runs_root / SITE / RUN_ID
@@ -437,7 +440,7 @@ def test_an_engine_that_died_alone_is_swept(harness, runs_root, tmp_path):
     raw_a = plant_raw(a)
     b, kept = other_run(runs_root / SITE)
     gate.write_text("")
-    assert wait_until(lambda: h.manager.active() is None, timeout=15)
+    assert wait_until(lambda: h.manager._active is None, timeout=15)   # the watcher frees the slot (active() goes at exit)
     assert json.loads(raw_a.read_text()) == RAW_HIT_KEPT        # swept before the slot was free
     assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in kept} == kept
 
@@ -449,5 +452,39 @@ def test_an_engine_that_ended_its_run_is_not_swept_again(harness, runs_root, mon
     monkeypatch.setattr(m, "sweep_run_raw", lambda root, run_dir: seen.append(run_dir) or 0)
     h = harness(env={"FAKE_FINISH": "1"})
     h.manager.start(request())
-    assert wait_until(lambda: h.manager.active() is None, timeout=15)
+    assert wait_until(lambda: h.manager._active is None, timeout=15)   # the watcher frees the slot (active() goes at exit)
     assert seen == []
+
+
+def test_the_pipeline_records_the_count_after_the_web_stage(tmp_path):
+    """The wiring: run_pipeline asks the guard once the web stage has ended, and only then (not after ports)."""
+    from helpers import FakeGuard, make_ctx
+    from test_pipeline import new_state, setup
+    from scanengine.pipeline import run_pipeline
+    from scanengine.stages import StageResult
+    run = setup(tmp_path)
+    guard = FakeGuard(run)
+    asked = []
+    guard.raw_left = lambda: asked.append(True) or 3
+    ok = lambda ctx: StageResult("done", counts={"n": 1})       # noqa: E731
+    state = run_pipeline(new_state(["discover", "ports", "web"]), make_ctx(run, guard=guard), {},
+                         registry={"discover": ok, "ports": ok, "web": ok})
+    assert state.stages["web"].counts["raw_scrub_failed"] == 3 and asked == [True]
+    assert "raw_scrub_failed" not in state.stages["ports"].counts
+    assert RunState.load(run).stages["web"].counts["raw_scrub_failed"] == 3
+
+
+from scanengine.run import RunState, StageState  # noqa: E402
+from test_manager import plant_run  # noqa: E402
+
+
+def test_a_stop_of_a_run_whose_engine_already_died_sweeps_it(runs_root):
+    from app.manager import ScanManager
+    a = plant_run(runs_root, RUN_ID, state="running", stages={"web": StageState(state="running")})
+    (a / "engine.pid").write_text("0\n")
+    raw_a = plant_raw(a)
+    b, kept = other_run(runs_root / SITE)
+    assert ScanManager(runs_root).stop(SITE, RUN_ID) is True
+    assert json.loads(raw_a.read_text()) == RAW_HIT_KEPT and PLANTED_COOKIE not in (a / "httpx.json").read_text()
+    assert RunState.load(a).state == "stopped"
+    assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in kept} == kept
