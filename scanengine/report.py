@@ -29,15 +29,15 @@ import shutil
 import stat
 import subprocess
 import tempfile
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
-from scanengine import (acktext, hvwords, exceptions as site_exceptions, report_vulns, roles as role_rules,
-                        unclassified, vulns)
+from scanengine import (acktext, certs, hvwords, exceptions as site_exceptions, report_vulns, roles as role_rules,
+                        textscrub, unclassified, vulns)
 from scanengine.estimate import duration_text, over_twice
 from scanengine.guard import _kill_group
 from scanengine.intensity import (KEYS, NMAP_HOSTGROUP_MAX, PRESETS, Intensity, clamp_to_ceiling,
@@ -135,6 +135,13 @@ def _stamp(value, site: Site | None) -> str:
         return value                      # a stamp we cannot read is shown as it was written
     local = when.astimezone(site.tz())
     return f"{local.strftime('%Y-%m-%d %H:%M')} {site.tz_label(local)}"
+
+
+def _cert_day(site: Site | None):
+    """NEXT 353: how annex C words a certificate's end: the site's own zone, the way the cover prints the run's start."""
+    def day(epoch: int) -> str:
+        return _stamp(datetime.fromtimestamp(epoch, timezone.utc).isoformat(), site)
+    return day
 
 
 def _device_name(device: dict) -> str:
@@ -872,18 +879,12 @@ def _appendices(devices: list[dict], not_exact: list | None = None) -> tuple[lis
 
 WEB_TABLE_CAP = 200     # NEXT 363: Appendix C's web-service table prints this many rows, then "and N more web services"
 WEB_TITLE_MAX = 80      # a page title is the host's own words and can be any length: cut at this many characters
-# C0 and DEL, C1, bidi overrides/isolates and marks, zero-width characters: none prints, and a right-to-left override
-# would reorder a cell in the client's PDF
-_CTRL = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]+")
+_CTRL = textscrub.CTRL      # NEXT 353: one shared scrub (scanengine/textscrub.py)
 
 
 def _web_text(value, limit: int | None = None) -> str:
-    """One httpx value as report text: the host's own words, unchanged but for invisible and control characters made
-    spaces, cut at `limit` characters. Markup is escaped by the template."""
-    if not isinstance(value, str):
-        return ""
-    text = _CTRL.sub(" ", value).strip()
-    return text if limit is None or len(text) <= limit else text[:limit - 1].rstrip() + "…"
+    """One httpx value as report text (the shared scrub, scanengine/textscrub.py)."""
+    return textscrub.scrub(value, limit)
 
 
 def _web_services(devices: list[dict], run: RunState, is_fragile=None, httpx_missing: bool = False) -> dict:
@@ -1150,6 +1151,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
         "analyst": notes,
         "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c,
         "appendix_web_services": _web_services(devices, run, lambda ip: _site_listed(nets, ip) or ip in auto, httpx_missing),
+        "appendix_certs": certs.annex_block(report.get("cert_notes"), _cert_day(site)),     # NEXT 353: annex C only, never a finding or a count
         # NEXT 168 R3 (PLAN §2 FIX 2): page 5's count of the ports the lookup left unmatched because their version named no
         # one version: Annex B's own marked rows, so its pointer finds every port it counts. None when the run recorded no
         # `version_not_exact` key (an older run: no count, never a 0); 0 prints no line either.

@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 
 from scanengine import coverage as cov
-from scanengine import cdn, earlier_roles, hvwords, inventory, likely_roles, rulestats, rules, vulns, webkev
+from scanengine import cdn, certs, earlier_roles, hvwords, inventory, likely_roles, rulestats, rules, vulns, webkev
 from scanengine.diff import diff, failed_version_hosts, previous_run, versions_left_out
 from scanengine.oui import FIX
 from scanengine.run import check_schema
@@ -94,11 +94,14 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
     findings = hvwords.apply_slp_kev(findings, kb)
     # NEXT 354: a web-check hit for a CVE the KB lists as known-exploited; no KEV list: no finding, one "not done" warning
     findings, web_kev_notes = webkev.apply(findings, devices, run_dir, kb)
+    # NEXT 353: certificate findings from the https rows httpx already read (no probe); the dates are read against the run's start
+    findings, cert_notes = certs.apply(findings, devices, record.get("started"))
     findings = sorted(findings, key=lambda f: rules.SEVERITIES.index(f["severity"]))
     (run_dir / "inventory.json").write_text(json.dumps(devices, indent=1))
     (run_dir / "findings.json").write_text(json.dumps(
         {"findings": findings, "rule_errors": ruleset.errors, "cdn_errors": cdn_table.errors,
          "warnings": ([] if oui_table else [NO_VENDOR_TABLE]) + web_kev_notes,
+         **({"cert_notes": cert_notes} if cert_notes is not None else {}),
          # NEXT 270: entries config/likely-roles.yml refused, only when there are some (a refused entry guesses nothing)
          **({"likely_role_errors": likely_errors} if likely_errors else {})}, indent=1))
     # the run's per-rule counts, written beside the findings and the inventory they were counted from
