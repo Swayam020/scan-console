@@ -702,7 +702,9 @@ def test_a_short_gap_between_post_scan_stages_is_waited_on(kind, qs, runs_root, 
     it: forced. Two short gaps with a stage between: waited on, the gap's clock starts again (F-2).
     NEXT 375: the gaps are held by a gate file and measured on a FakeClock, not slept, so a loaded machine
     cannot lengthen one: the old 0.3 s sleeps were forced when the engine was descheduled for 0.5 s."""
-    short = manager_module.BETWEEN_GRACE * 0.6
+    # the spec's own numbers (safety read b6e1ed2f MUST-1), never derived from BETWEEN_GRACE: a 0.3 s gap is waited on,
+    # a 1.2 s one is forced, so a BETWEEN_GRACE moved to 0.01 or 5.0 fails here
+    short = 0.3
     o = Own(qs, kind, stop_grace=0.5)
     clock = FakeClock()
     monkeypatch.setattr(manager_module, "time", clock)
@@ -711,9 +713,10 @@ def test_a_short_gap_between_post_scan_stages_is_waited_on(kind, qs, runs_root, 
     g.saw("wait")                                        # vulns running
     g.step()
     g.saw("between")                                     # the save gap, seen by the manager
+    g.saw("between")                                     # n1: looked at again, so its gap clock has started
     clock.advance(short)
-    assert killpgs(sent) == [], "a save gap between two post-scan stages ended the wait"
     g.saw("between")                                     # still in the gap, looked at again, still waited on
+    assert killpgs(sent) == [], "a save gap between two post-scan stages ended the wait"
     g.step()
     g.saw("wait")                                        # analyse running
     g.step()                                             # the engine ends (analyse interrupted, run stopped)
@@ -726,11 +729,13 @@ def test_a_short_gap_between_post_scan_stages_is_waited_on(kind, qs, runs_root, 
     g.saw("wait")
     g.step()
     g.saw("between")
+    g.saw("between")                                     # n1
     clock.advance(short)
     g.step()
     g.saw("wait")
     g.step()
     g.saw("between")                                     # a second gap: its own clock, not the first one's
+    g.saw("between")                                     # n1
     clock.advance(short)                                 # 2 x short is past BETWEEN_GRACE in all
     g.saw("between")
     assert killpgs(sent) == [], "the gap's clock did not start again"
@@ -745,7 +750,8 @@ def test_a_short_gap_between_post_scan_stages_is_waited_on(kind, qs, runs_root, 
     g.saw("wait")
     g.step()
     g.saw("between")
-    clock.advance(manager_module.BETWEEN_GRACE + 0.1)    # no stage for BETWEEN_GRACE: forced (G6)
+    g.saw("between")                                     # n1
+    clock.advance(1.2)                                   # the spec's 1.2 s gap with no stage: forced (G6)
     assert g.end() == "stopped"
     assert ("killpg", g.run.proc.pid, signal.SIGKILL) in sent
     o.finished()

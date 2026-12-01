@@ -204,8 +204,9 @@ def test_m1_the_earliest_stamp_of_200k_devices_never_throws(tmp_path):
         events.append({**upd, "id": did, "t": 99 - (i == n - 1) * 69})      # the last one is the earliest: 30 s
     keep = [e for e in snap["events"] if e["type"] not in ("device", "update")]
     snap["events"] = events + keep
-    # NEXT 375: 400k events take ~17 s to build and run on a loaded machine: the 60 s ceiling is for a hang, not a speed claim
-    lines = _steps(_lines(tmp_path, snap, True, timeout=900))
+    # NEXT 375: 400k events take ~17 s to build and run on a loaded machine: the ceiling is for a hang, not a speed claim
+    # (60 s failed under a full suite; 300 s, pen r1, keeps a hang from holding a worker for long)
+    lines = _steps(_lines(tmp_path, snap, True, timeout=300))
     assert len(lines) == 1 and lines[0].endswith(" @+0:30") and "open port" in lines[0], lines
 
 
