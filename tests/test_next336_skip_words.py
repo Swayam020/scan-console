@@ -102,30 +102,33 @@ def test_carried_web_results_are_disclosed_on_the_findings_page(tmp_path):
     """r1 (review 438710cc MUST-1/2): they are web check matches in Appendix C, never findings of the table (no rule reads them),
     and a run from before the web/other split says the total only."""
     page = findings_page(page_for(tmp_path, web=StageState(state="done", counts=CARRY)))
-    assert (LEAD + "55 web check matches from that run are carried into Appendix C of the technical annex, which lists web check "
-            "results; they are not rows of the table below.") in page
+    assert (LEAD + "55 check matches from that run were reused. Appendix C of the technical annex lists web check results by device "
+            "and check; they are not rows of the table below.") in page
     assert "web finding" not in page
+    method = text(page_for(Path(str(tmp_path) + "-m"), web=StageState(state="done", counts=CARRY)))       # r2 SHOULD-7: section 7 agrees
+    assert "their check results were reused; Appendix C marks a check as carried where only that run found it" in method
+    assert "each marked" not in method and "findings were carried" not in method
 
 
 def test_the_web_and_other_port_split_is_named(tmp_path):
     split = {**CARRY, "carried_web_findings": 50, "carried_other_findings": 5}
     page = findings_page(page_for(tmp_path, web=StageState(state="done", counts=split)))
-    assert (LEAD + "55 web check matches from that run are carried into Appendix C of the technical annex (50 on those services, "
-            "5 on other ports of the same hosts), which lists web check results;") in page
+    assert (LEAD + "55 check matches from that run were reused (50 on those services, 5 on other ports of the same hosts). Appendix C") in page
     # no other-port line: no split to name
     only = findings_page(page_for(Path(str(tmp_path) + "-w"), web=StageState(state="done", counts={
         **CARRY, "carried_web_findings": 55, "carried_other_findings": 0})))
-    assert "technical annex, which lists" in only and "other ports" not in only
+    assert "were reused. Appendix C" in only and "other ports" not in only
 
 
 def test_one_and_none(tmp_path):
     one = findings_page(page_for(tmp_path, web=StageState(state="done", counts={**CARRY, "carried_findings": 1, "carried": 1})))
     assert ("1 of 10 web services was unchanged since run 20261201_000558 (same page fingerprint, last full check at most 7 days "
-            "ago), so it was not checked again in this scan: 1 web check match from that run is carried into Appendix C of the "
-            "technical annex, which lists web check results; it is not a row of the table below.") in one
+            "ago), so it was not checked again in this scan: 1 check match from that run was reused. Appendix C of the technical "
+            "annex lists web check results by device and check; it is not a row of the table below.") in one
     none = findings_page(page_for(Path(str(tmp_path) + "-0"), web=StageState(state="done", counts={**CARRY, "carried_findings": 0})))
     assert LEAD + "they had no web check match in that run." in none
     assert 'id="carried-web"' not in page_for(Path(str(tmp_path) + "-n"))                 # nothing carried: no line
+
 
 def test_the_raw_reason_never_shows(tmp_path):
     """r1 NIT-7: the stage's raw reason is never in the main report."""
