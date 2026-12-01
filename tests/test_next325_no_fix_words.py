@@ -139,9 +139,8 @@ def test_patching_never_offers_a_patch_for_a_no_fix_group():
     src = (PATCHING.replace("MODEL", json.dumps((UI / "model.js").as_uri()))
            .replace("PAGE", json.dumps((UI / "pages" / "patching.js").as_uri())).replace("ROWS", json.dumps(rows)))
     html = _node("(async () => {\n" + src + "\n})();")
-    ssh = html[html.index("OpenSSH 8.9p1"):]
-    ssh = ssh[:ssh.index("</tr>")]
-    assert NOFIXN in ssh and '<td class="num pt-cvecol">0</td>' in ssh and "No fix released yet" in ssh and ">Patch<" not in ssh
+    # NEXT 325b: a group with no fix released is left out of the list (tests/test_next325b_no_fix_counts.py)
+    assert "OpenSSH 8.9p1" not in html[html.index("<tbody>"):html.index("</tbody>")] and "Not listed: 1 product" in html
     web = html[html.index("nginx 1.18.0"):]
     web = web[:web.index("</tr>")]
     assert FIX1 in web and '<td class="num pt-cvecol">1</td>' in web and ">Patch<" in web

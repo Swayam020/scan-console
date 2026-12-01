@@ -38,9 +38,9 @@ const items = buildPlan(feed, model);
 const d = planData(feed, model, 'all');
 console.log(JSON.stringify({
   items: items.map((it) => ({ key: it.key, kind: it.kind, level: it.level ?? null, kev: !!it.kev, sure: !!it.sure, title: it.title,
-    text: it.text, devs: [...it.devs.keys()], names: [...it.devs.values()], cves: [...it.cves] })),
+    text: it.text, devs: [...it.devs.keys()], names: [...it.devs.values()], cves: [...it.cves], nofix: !!it.nofix })),
   info: items.info.map((it) => it.key),
-  steps: d.steps.map((s) => ({ key: s.it.key, add: s.add, cum: s.cum })), all: d.all.size,
+  steps: d.steps.map((s) => ({ key: s.it.key, add: s.add, cum: s.cum })), all: d.all.size, kevN: d.kevN, kevHeld: d.kevHeld,
 }));
 """
 
@@ -141,7 +141,7 @@ def _widen(run_dir):
 
 @needs_node
 @pytest.mark.parametrize("kind", ["full", "partial", "stopped_findings", "imported", "wide", "fragile_row", "versions_failed",
-                                  "vulns_stopped", "vulns_partial"])
+                                  "vulns_stopped", "vulns_partial", "kev_nofix"])
 def test_report_plan_is_the_consoles_plan(tmp_path, kind):
     run_dir, _site = ui_fixture.plant(tmp_path, kind if kind in ui_fixture.KINDS else "full")
     if kind in ("wide", "fragile_row", "versions_failed"):
@@ -161,6 +161,8 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind):
         _edit(run_dir, "run.json", _stage("stopped", "vulns"))
     if kind == "vulns_partial":         # re-read NIT 1: a partial vulns step still shows its rows
         _edit(run_dir, "run.json", _stage("partial", "vulns"))
+    if kind == "kev_nofix":             # NEXT 325b: a known-exploited CVE with no fix released is no kev fix, on both sides
+        _edit(run_dir, "vulns.json", lambda v: [r.update(kev=True) for r in v["vulns"] if r.get("status") == report_vulns.NOFIX])
     runs_root = run_dir.parents[1]
     status = ScanManager(runs_root).status(run_dir.parent.name, run_dir.name)
     snap = snapshot(runs_root, run_dir.parent.name, run_dir.name, status, memo=FileMemo(), sites_root=tmp_path / "sites")
@@ -193,7 +195,7 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind):
         assert keys.index("f:rdp-nla-off") < keys.index("v:the affected software"), keys   # confirmed before not, at one level
         assert any(i["key"] == "v:http-proxy" for i in js["items"]) and any(i["key"] == "v:the affected software" for i in js["items"]), js
     got = [{"key": it.key, "kind": it.kind, "level": it.level, "kev": it.kev, "sure": it.sure, "title": it.title, "text": it.text,
-            "devs": list(it.devs), "names": list(it.devs.values()), "cves": list(it.cves)} for it in py.items]
+            "devs": list(it.devs), "names": list(it.devs.values()), "cves": list(it.cves), "nofix": it.nofix} for it in py.items]
     assert got == js["items"]
     assert [it.key for it in py.info] == js["info"]
     reach = py.reach()
@@ -210,5 +212,11 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind):
     plan = report.build_context(run_dir, _site, NOW)["plan"]
     main = [{"key": i["key"], "kind": i["kind"], "level": i["level"], "kev": i["kev"], "sure": i["sure"], "title": i["title_raw"],
              "devs": i["device_ids"], "names": i["devices"], "cves": i["cves"]} for i in plan["items"]]
-    assert main == [{k: v for k, v in {**i, "cves": len(i["cves"])}.items() if k != "text"} for i in js["items"]]
+    assert main == [{k: v for k, v in {**i, "cves": len(i["cves"])}.items() if k not in ("text", "nofix")} for i in js["items"]]
+    if plan["kev"] is not None:                                     # NEXT 325b: one count of the fixes for known-exploited flaws
+        assert plan["kev_fixes"] == js["kevN"] == report_plan.kev_fixes(py.items)
+        assert plan["kev"] == sum(i["kev"] for i in js["items"]) == js["kevN"] + js["kevHeld"]   # r1 SHOULD-1: p1 figure
+    if kind == "kev_nofix":
+        held = [i for i in js["items"] if i["nofix"]]
+        assert held and all(i["kev"] for i in held) and js["kevHeld"] >= len(held), js
     assert plan["count"] == len(js["items"]) and plan["reach"]["steps"] == js["steps"] and plan["reach"]["all"] == js["all"]

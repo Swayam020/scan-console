@@ -1,0 +1,193 @@
+"""NEXT 325b (pen 1 Dec, from review 5ef64058 NIT-2/NIT-6 and 5dfa1cde NIT-r1-1): a plan group whose every row is a confirmed
+CVE with no fix released yet is no fix to make. It stays in the plan (an open problem, with NEXT 325's "no fix is released
+yet" line), but:
+  - it is not counted as a fix for a flaw attackers already use (report p1 headline + p2 heading, the console's Home
+    headline and Fix first): one count, report_plan.kev_fixes == model.js kevFixes, over the plan items' `nofix` flag;
+  - the Patching page leaves it out of its fixes, its counts and its picks, and says how many it left out;
+  - rules.yml vuln-kev-confirmed's action names "the vulnerability details" (the report's Known vulnerabilities and the
+    console's Vulnerabilities page and device drawer), not the report-only "CVE section".
+Documentation addresses only."""
+import json
+from pathlib import Path
+
+import yaml
+
+from test_uip_a3_one_stop_source_node import UI, _node
+
+from scanengine import report_plan
+from scanengine.vulnkb.model import NOFIX
+
+ROOT = Path(__file__).resolve().parent.parent
+DEVS = [{"id": "192.0.2.20", "ports": [{"port": 22, "product": "OpenSSH", "version": "8.9p1", "service": "ssh"}]},
+        {"id": "192.0.2.21", "ports": [{"port": 443, "product": "nginx", "version": "1.18.0", "service": "https"}]},
+        {"id": "192.0.2.22", "ports": [{"port": 80, "product": "Apache httpd", "version": "2.4.52", "service": "http"}]}]
+
+
+def _row(cve, status="vulnerable", device="192.0.2.20", port=22, kev=True):
+    return {"device": device, "port": port, "cve": cve, "cvss": 9.8, "kev": kev, "confidence": "distro", "status": status}
+
+
+ROWS = [_row("CVE-2026-0001", NOFIX), _row("CVE-2026-0002", NOFIX),                               # OpenSSH: kev, no fix
+        _row("CVE-2026-0003", device="192.0.2.21", port=443),                                    # nginx: kev, fixable
+        _row("CVE-2026-0004", NOFIX, device="192.0.2.22", port=80), _row("CVE-2026-0005", device="192.0.2.22", port=80)]
+
+
+def test_a_no_fix_group_is_flagged_and_not_a_kev_fix():
+    plan = report_plan.build_plan(DEVS, [], ROWS)
+    by = {it.key: it for it in plan.items}
+    assert by["v:OpenSSH 8.9p1"].nofix is True and by["v:OpenSSH 8.9p1"].kev is True
+    assert by["v:nginx 1.18.0"].nofix is False and by["v:Apache httpd 2.4.52"].nofix is False     # mixed: a fix exists
+    assert len(plan.items) == 3                                                    # still in the plan: an open problem
+    assert report_plan.kev_fixes(plan.items) == 2 and report_plan.kev_held(plan.items) == 1
+
+
+def test_the_console_counts_the_same():
+    src = (f"const m = await import({json.dumps((UI / 'model.js').as_uri())});\n"
+           f"const {{ buildPlan }} = await import({json.dumps((UI / 'pages' / 'plan.js').as_uri())});\n"
+           f"const devs = {json.dumps({d['id']: {**d, 'names': {}} for d in DEVS})};\n"
+           f"const feed = {{ state: {{ findings: [], headline: {json.dumps(ROWS)} }}, device: (id) => devs[id] }};\n"
+           "const items = buildPlan(feed, m);\n"
+           "console.log(JSON.stringify({ nofix: Object.fromEntries(items.map((it) => [it.key, !!it.nofix])), kev: items.kevFixes, held: items.kevHeld }));")
+    out = _node("globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };\n(async () => {\n" + src + "\n})();")
+    assert out == {"nofix": {"v:OpenSSH 8.9p1": True, "v:nginx 1.18.0": False, "v:Apache httpd 2.4.52": False}, "kev": 2, "held": 1}
+
+
+def test_every_kev_fix_count_reads_the_one_count():
+    assert "const kevN = items.kevFixes, kevHeld = items.kevHeld;" in (UI / "pages" / "fix.js").read_text()
+    assert "k = ran && !H() ? items.kevFixes : 0, h = ran && !H() ? items.kevHeld : 0;" in (UI / "pages" / "home.js").read_text()
+    main = (ROOT / "scanengine" / "report_main.py").read_text()
+    assert "k = report_plan.kev_fixes(plan.items) if ran else 0" in main and "h = report_plan.kev_held(plan.items) if ran else 0" in main
+    # r1 SHOULD-1: the p1 figure keeps every known-exploited problem; only p2's "Start at the top" counts the fixes
+    assert '"kev": k + h if ran else None, "kev_fixes": k if ran else None,' in main
+    tpl = (ROOT / "scanengine" / "templates" / "report-main.html").read_text()
+    assert "Start at the top{% if plan.kev_fixes %}" in tpl and "glance_by.kev" in tpl
+
+
+PATCHING = r"""
+globalThis.document = { querySelector: () => null, querySelectorAll: () => [], createElement: () => ({ remove() {} }), head: { appendChild() {} } };
+const m = await import(MODEL);
+const { mount } = await import(PAGE);
+const devs = DEVS;
+const feed = { state: { headline: ROWS }, device: (id) => devs[id], devices: () => Object.values(devs), on: () => () => {} };
+const id = (s) => String(s ?? '');
+const ctx = { model: m, ui: { esc: id, svgIcon: () => '', head: (a) => a, fmt: id, sevMark: (l) => l, kevTag: () => '', soonBanner: () => '' } };
+const host = { innerHTML: '', addEventListener() {}, removeEventListener() {}, querySelector: () => null };
+mount(host, feed, ctx);
+console.log(JSON.stringify(host.innerHTML));
+"""
+
+
+def patching_html(rows):
+    src = (PATCHING.replace("MODEL", json.dumps((UI / "model.js").as_uri()))
+           .replace("PAGE", json.dumps((UI / "pages" / "patching.js").as_uri())).replace("ROWS", json.dumps(rows))
+           .replace("DEVS", json.dumps({d["id"]: d for d in DEVS})))
+    return _node("(async () => {\n" + src + "\n})();")
+
+
+def test_patching_leaves_a_no_fix_group_out():
+    html = patching_html(ROWS)
+    table = html[html.index("<tbody>"):html.index("</tbody>")]
+    assert "OpenSSH" not in table and "nginx 1.18.0" in table and "Apache httpd 2.4.52" in table
+    assert "Fixes from this scan (2)" in html and "of 2 selected" in html            # picks: the two with a fix
+    assert "<b>2</b> CVEs it clears" in html                                        # 0003 and 0005
+    assert "fixes for known-exploited CVEs" in html and "<b>2</b> fixes for known-exploited CVEs" in html
+    assert "Not listed: 1 product with no fix released yet; Fix first says what to do until one is out." in html
+    only = patching_html(ROWS[:2])                                                   # nothing to patch at all
+    assert "Fixes from this scan (0)" in only and "Not listed: 1 product with no fix released yet" in only
+    # r1 SHOULD-3: matches were found, so the empty table never says they will appear once matched
+    assert "Nothing to patch: no fix is released yet for any match found." in only and "Nothing to patch yet" not in only
+    assert "Nothing to patch yet: fixes appear when known vulnerabilities are matched." in patching_html([])
+    assert "Not listed" not in patching_html(ROWS[2:3])
+
+
+def test_the_fallback_patching_view_leaves_it_out_too():
+    fr = (UI / "frame.js").read_text()
+    assert ".filter((g) => g.rows.some((r) => !model.isNoFix(r)))" in fr
+
+
+def test_kev_confirmed_action_names_the_vulnerability_details():
+    rules = yaml.safe_load((ROOT / "config" / "rules.yml").read_text())
+    action = next(r for r in rules["rules"] if r["id"] == "vuln-kev-confirmed")["action"]
+    assert "the vulnerability details say no fix is released yet" in action and "CVE section" not in action
+
+
+# r1 (review f4548d7e): MUST-1 the vuln-kev-confirmed finding the engine raises, NIT-1 a mixed group, SHOULD-2 the sentence
+KEV_FINDING = {"rule": "vuln-kev-confirmed", "severity": "critical", "title": "Known-exploited CVE", "action": "Patch.",
+               "devices": [{"id": "192.0.2.20", "name": "a"}]}
+
+
+def _both(rows, findings):
+    py = report_plan.build_plan(DEVS, findings, rows)
+    src = (f"const m = await import({json.dumps((UI / 'model.js').as_uri())});\n"
+           f"const {{ buildPlan }} = await import({json.dumps((UI / 'pages' / 'plan.js').as_uri())});\n"
+           f"const devs = {json.dumps({d['id']: {**d, 'names': {}} for d in DEVS})};\n"
+           f"const feed = {{ state: {{ findings: {json.dumps(findings)}, headline: {json.dumps(rows)} }}, device: (id) => devs[id] }};\n"
+           "const items = buildPlan(feed, m);\n"
+           "console.log(JSON.stringify({ items: items.map((it) => [it.key, !!it.nofix, !!it.kevfix]), k: items.kevFixes, h: items.kevHeld }));")
+    js = _node("globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };\n(async () => {\n" + src + "\n})();")
+    assert js["items"] == [[it.key, it.nofix, it.kevfix] for it in py.items]
+    assert (js["k"], js["h"]) == (report_plan.kev_fixes(py.items), report_plan.kev_held(py.items))
+    return {it.key: (it.nofix, it.kevfix) for it in py.items}, js["k"], js["h"]
+
+
+def test_the_kev_confirmed_finding_with_no_fix_is_no_kev_fix():
+    by, k, h = _both([_row("CVE-2026-0001", NOFIX)], [KEV_FINDING])
+    assert by == {"f:vuln-kev-confirmed": (True, False), "v:OpenSSH 8.9p1": (True, False)} and (k, h) == (0, 2)
+    # one of its kev rows has a fix: the finding is a kev fix again
+    by, k, h = _both([_row("CVE-2026-0001", NOFIX), _row("CVE-2026-0002")], [KEV_FINDING])
+    assert by["f:vuln-kev-confirmed"] == (False, True) and (k, h) == (2, 0)
+    # a likely (product-build) kev row is not what the rule reads: the confirmed rows alone decide
+    by, _k, _h = _both([_row("CVE-2026-0001", NOFIX), {**_row("CVE-2026-0002"), "confidence": "product-build"}], [KEV_FINDING])
+    assert by["f:vuln-kev-confirmed"] == (True, False)
+
+
+def test_a_mixed_group_counts_only_when_a_kev_row_has_a_fix():
+    rows = [_row("CVE-2026-0001", NOFIX), _row("CVE-2026-0002", kev=False)]          # kev on the no-fix row only
+    by, k, h = _both(rows, [])
+    assert by["v:OpenSSH 8.9p1"] == (False, False) and (k, h) == (0, 1)
+    by, k, h = _both([_row("CVE-2026-0001", NOFIX), _row("CVE-2026-0002")], [])      # a kev row with a fix
+    assert by["v:OpenSSH 8.9p1"] == (False, True) and (k, h) == (1, 0)
+
+
+# (n, k, h) -> the sentence after the kev sentence, both sides
+HELD = [((3, 0, 0), ""),
+        ((3, 2, 1), " One more, already used by attackers, has no fix released yet."),
+        ((5, 1, 2), " Two more, already used by attackers, have no fix released yet."),
+        ((1, 0, 1), " It is for a flaw attackers already use; no fix is released yet."),
+        ((2, 0, 2), " Both are for flaws attackers already use; no fix is released yet."),
+        ((3, 0, 3), " All are for flaws attackers already use; no fix is released yet."),
+        ((3, 0, 1), " One is for a flaw attackers already use; no fix is released yet."),
+        ((4, 0, 2), " Two are for flaws attackers already use; no fix is released yet.")]
+
+
+def test_the_held_sentence_is_one_twin():
+    from scanengine.report_main import held_words
+    assert [held_words(*c) for c, _w in HELD] == [w for _c, w in HELD]
+    src = (f"const {{ heldWords }} = await import({json.dumps((UI / 'pages' / 'plan.js').as_uri())});\n"
+           "const W = ['No', 'One', 'Two', 'Three', 'Four', 'Five'], nw = (n) => W[n] || String(n);\n"
+           f"console.log(JSON.stringify({json.dumps([c for c, _w in HELD])}.map(([n, k, h]) => heldWords(n, k, h, nw))));")
+    assert _node("globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };\n(async () => {\n" + src + "\n})();") == [w for _c, w in HELD]
+
+
+def test_every_headline_says_the_held_sentence():
+    home, fix = (UI / "pages" / "home.js").read_text(), (UI / "pages" / "fix.js").read_text()
+    assert "${esc(second + planMod.heldWords(n, k, h, numWord))}" in home
+    assert "const held = d.ranRan ? heldWords(n, d.kevN, d.kevHeld, numWord) : '';" in fix and "${esc(kev)}${esc(held)}" in fix
+    from scanengine.report_main import _headline
+    hd = _headline("done", True, [], 2, 0, 2)
+    assert hd["hl"] == "Two fixes from this scan." and hd["rest"] == " Both are for flaws attackers already use; no fix is released yet."
+
+
+# r2 (review 8128a049): SHOULD-r1-1 the p1 figure's words, NIT-r1-1 Patching's kev fix count
+def test_the_p1_figure_says_open_problems_not_fixes():
+    main = (ROOT / "scanengine" / "report_main.py").read_text()
+    assert "Fixes for flaws on CISA's list" not in main
+    assert ("\"Open problems with a flaw on CISA's list of known exploited vulnerabilities, with or without a fix \"\n"
+            "                   \"released yet; the confirmed ones are at the top of the plan.\"") in main
+
+
+def test_patching_counts_a_kev_fix_only_when_a_kev_row_has_a_fix():
+    mixed = [_row("CVE-2026-0001", NOFIX), _row("CVE-2026-0002", kev=False)]          # kev on the no-fix row only
+    html = patching_html(mixed)
+    assert "OpenSSH 8.9p1" in html and "fixes for known-exploited CVEs" not in html and "fix for known-exploited" not in html
+    assert "<b>1</b> fix for known-exploited CVEs" in patching_html([_row("CVE-2026-0001", NOFIX), _row("CVE-2026-0002")])

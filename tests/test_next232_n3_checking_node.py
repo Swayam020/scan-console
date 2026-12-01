@@ -52,7 +52,7 @@ def test_under_a_stop_the_fix_column_never_says_the_scan_did_not_check(tmp_path,
 def test_held_words_in_home_source():
     from pathlib import Path
     home = (Path(__file__).resolve().parents[1] / "app/static/ui/pages/home.js").read_text()
-    assert "k = ran && !H() ? items.filter((x) => x.kev).length : 0;" in home                         # SHOULD-1
+    assert "k = ran && !H() ? items.kevFixes : 0, h = ran && !H() ? items.kevHeld : 0;" in home   # NEXT 325b: plan.js counts                         # SHOULD-1
     assert "known vulnerabilities ${H() && !W() ? `are not shown while ${CHECKING_WHY}` : soFar ? 'are not checked yet' : 'were not checked in this scan'}." in home   # SHOULD-2
     assert home.count("const nc = H() && !W() ? `not shown while ${CHECKING_WHY}` : live || W() ? 'not checked yet' : 'not checked in this scan';") == 2   # NIT-1: lede = numbers
 

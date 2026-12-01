@@ -105,7 +105,18 @@ def areas_of(run, run_dir: Path, devices: list, rows, vctx) -> dict:
                                      "vulns.json": _vulns_file_problem(run_dir, rows)})
 
 
-def _headline(run_state: str, ran: bool, findings: list, n: int, k: int) -> dict:
+def held_words(n: int, k: int, h: int) -> str:
+    """plan.js heldWords (NEXT 325b r1): the known-exploited plan problems with no fix released yet, after the kev sentence."""
+    if not h:
+        return ""
+    if k:
+        return f" {num_word(h)} more, already used by attackers, {_pl(h, 'has', 'have')} no fix released yet."
+    lead = (("It is for a flaw" if n == 1 else f"{'Both' if n == 2 else 'All'} are for flaws") if h == n
+            else f"{num_word(h)} {_pl(h, 'is for a flaw', 'are for flaws')}")
+    return f" {lead} attackers already use; no fix is released yet."
+
+
+def _headline(run_state: str, ran: bool, findings: list, n: int, k: int, h: int = 0) -> dict:
     """home.js headline() for an ended run: `lead` + highlighted `hl` + `rest` (one highlighted phrase per page)."""
     if run_state in STOP_NOTE:
         first = STOP_NOTE[run_state].split(".")[0] + "."
@@ -120,7 +131,7 @@ def _headline(run_state: str, ran: bool, findings: list, n: int, k: int) -> dict
     second = ("" if not k else (" It is for a flaw attackers already use." if n == 1 else
                                 f" {'Both' if n == 2 else 'All'} are for flaws attackers already use.") if k == n
               else f" {num_word(k)} {_pl(k, 'is for a flaw', 'are for flaws')} attackers already use.")
-    return {"lead": "", "hl": first, "rest": second}
+    return {"lead": "", "hl": first, "rest": second + held_words(n, k, h)}
 
 
 def finding_means(rule, level) -> str:
@@ -161,7 +172,10 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict) -> dict
     view, shown = report_plan.plan_inputs(run, devices, rows, vctx)
     plan = report_plan.build_plan(view, findings, shown)
     n = len(plan.items)
-    k = sum(1 for it in plan.items if it.kev) if ran else 0
+    # NEXT 325b: k counts the fixes that clear a known-exploited flaw (p2 "Start at the top", the headline), h the known-
+    # exploited problems with no fix released yet; the p1 figure "already used by attackers" keeps every kev problem (r1)
+    k = report_plan.kev_fixes(plan.items) if ran else 0
+    h = report_plan.kev_held(plan.items) if ran else 0
     # R1 A1 (v1's action table, §9b item 12): a finding about SIEM agents and no device counts its agents, never "0 devices"
     agents: dict = {}
     for f in findings or []:
@@ -181,11 +195,11 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict) -> dict
         cum = steps[-1]["cum"]
         first = "The first fix reaches" if len(steps) == 1 else f"The first {len(steps)} fixes reach"
         line = f"{first} {cum} of {everyone} {_pl(everyone, 'device that needs', 'devices that need')} attention"
-    return {"ran": ran, "items": items, "count": n, "kev": k if ran else None,
+    return {"ran": ran, "items": items, "count": n, "kev": k + h if ran else None, "kev_fixes": k if ran else None,
             "unchecked_why": None if ran else unchecked_why(run.state, areas.get("vulns"), True),
             "unchecked_plain": None if ran else unchecked_why(run.state, areas.get("vulns"), False),
             "reach": {"steps": steps, "all": everyone, "line": line},
-            "headline": _headline(run.state, ran, findings, n, k)}
+            "headline": _headline(run.state, ran, findings, n, k, h)}
 
 
 def _worst_by_device(plan: dict) -> dict:
@@ -335,8 +349,8 @@ def glance_of(kpis: dict, plan: dict, network: dict) -> list[dict]:
                    "Findings from the scan's rules only; software flaws were not checked in this scan.")},
         {"key": "kev", "value": plan["kev"] if plan["ran"] else None, "word": None if plan["ran"] else "Not checked",
          "label": "Already used by attackers",
-         "means": ("Fixes for flaws on CISA's list of known exploited vulnerabilities; the confirmed ones are at the "
-                   "top of the plan." if plan["ran"] else plan["unchecked_why"][0].upper() + plan["unchecked_why"][1:] + ".")},
+         "means": ("Open problems with a flaw on CISA's list of known exploited vulnerabilities, with or without a fix "
+                   "released yet; the confirmed ones are at the top of the plan." if plan["ran"] else plan["unchecked_why"][0].upper() + plan["unchecked_why"][1:] + ".")},
         {"key": "internet", "value": None, "word": "Not checked", "label": "Answer from the internet",
          "means": "No outside scan on this console: this scan looked from inside the network only."},
         {"key": "fragile", "value": n_frag, "label": "Left alone on purpose", "means": FRAGILE_MEANS},
