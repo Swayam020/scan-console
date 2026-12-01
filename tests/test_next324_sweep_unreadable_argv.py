@@ -94,10 +94,10 @@ class Timeline:
         self._read("cmdline")
         return b"" if argv is None else b"".join(a.encode() + b"\x00" for a in argv)
 
-    def pending(self, pid, cmdline=None):
+    def pending(self, pid, cmdline):
         live = pid == PID and self.now.pending                 # stat not Z/X and the exe link reads, as of now
         self._read("pending")
-        return live if cmdline is None else live and cmdline == b""
+        return live and cmdline == b""
 
     def kill(self, pgid):
         self.killed.append((pgid, self.passes + 1))          # (group, the pass that killed it)
@@ -117,7 +117,7 @@ def timeline(runs_root, monkeypatch):  # noqa: F811
         monkeypatch.setattr(manager_module, "_session_id", t.session_id)
         monkeypatch.setattr(manager_module, "_proc_exe", t.exe)
         monkeypatch.setattr(manager_module, "_proc_argv", t.argv)
-        monkeypatch.setattr(manager_module, "_proc_cmdline", t.cmdline, raising=False)
+        monkeypatch.setattr(manager_module, "_proc_cmdline", t.cmdline)
         monkeypatch.setattr(manager_module, "_argv_pending", t.pending)
         monkeypatch.setattr(manager_module, "_kill_group", t.kill)
         monkeypatch.setattr(manager_module.time, "sleep", t.sleep)
@@ -164,12 +164,12 @@ def test_a_group_confirmed_not_ours_is_checked_once(runs_root, timeline):  # noq
 
 
 def test_mid_exec_but_not_a_session_leader_is_not_ours_and_checked_once(runs_root, timeline):  # noqa: F811
-    """The session-leader check of `_mid_exec_leader`: a pid that no longer leads its session (reused, a member of some
+    """The session-leader check of `_starting_as_run_tool`: a pid that no longer leads its session (reused, a member of some
     other session) is confirmed not ours whatever its cmdline says: seen at once, no extra passes, no note."""
     run_dir, t = timeline([Step(False, "/usr/bin/bash", None, True)])
     assert sweep(runs_root, run_dir) == ""
     assert t.killed == [] and t.passes == 1
-    assert manager_module._mid_exec_leader(PID) is False
+    assert manager_module._starting_as_run_tool(PID, manager_module._tool_exes(RUN_TOOLS)) is False
 
 
 def test_kill_tool_groups_itself_never_kills_an_unreadable_group(runs_root, timeline):  # noqa: F811
@@ -216,14 +216,30 @@ def test_an_env_hop_that_never_moves_on_is_named_and_not_killed(runs_root, timel
     assert t.killed == [] and t.passes == manager_module.TOOL_KILL_PASSES
 
 
+def test_a_binary_tool_whose_exe_turns_ours_after_the_checks_exe_read_is_killed_later(runs_root, timeline):  # noqa: F811
+    """The classifier's last reading: the exe link is one of the run's tools now (the kill's own check read it before):
+    pending, killed by the kill's own check on pass 2, never on pass 1."""
+    nmap = Step(True, "/usr/bin/nmap", ["/usr/bin/nmap", "-sS"], False)
+    run_dir, t = timeline([Step(True, "/usr/bin/python3", ["python3", "-c", "x"], False), nmap], at_read={1: 1})
+    assert sweep(runs_root, run_dir) == ""
+    assert t.killed == [(PID, 2)]
+
+
+def test_the_env_hop_is_read_from_argv_alone(runs_root, timeline):  # noqa: F811
+    """r2 F1: the hop is told from the one cmdline read (argv[0] named env), not from a second read of the exe link that
+    env may already have left: an exe that cannot be read still leaves it pending, named, never killed."""
+    run_dir, t = timeline([Step(True, None, ENV_HOP, False)])
+    assert sweep(runs_root, run_dir) == LEFT and t.killed == []
+
+
 @pytest.mark.parametrize("step", [
     Step(True, "/usr/bin/env", ["/usr/bin/env", "bash", "/home/x/other.sh"], False),       # argv[2] no tool of the run
     Step(True, "/usr/bin/env", ["/usr/bin/env", "bash"], False),                            # no argv[2] at all
-    Step(True, "/usr/bin/python3", ["/usr/bin/python3", "-u", "/opt/testssl.sh"], False),  # exe not env
-    Step(True, "/usr/bin/printenv", ["/usr/bin/printenv", "bash", "/opt/testssl.sh"], False),   # basename not env
-    Step(True, None, ["/usr/bin/env", "bash", "/opt/testssl.sh"], False),                   # exe unreadable
+    Step(True, "/usr/bin/python3", ["/usr/bin/python3", "-u", "/opt/testssl.sh"], False),  # argv[0] python
+    Step(True, "/usr/bin/printenv", ["/usr/bin/printenv", "bash", "/opt/testssl.sh"], False),   # argv[0] printenv
+    Step(True, "/usr/bin/env", ["/usr/bin/xenv", "bash", "/opt/testssl.sh"], False),       # argv[0] not named env
     Step(False, "/usr/bin/env", ENV_HOP, False),                                            # not a session leader
-], ids=["argv2-not-a-tool", "no-argv2", "exe-python", "exe-printenv", "exe-unreadable", "not-leader"])
+], ids=["argv2-not-a-tool", "no-argv2", "argv0-python", "argv0-printenv", "argv0-not-env", "not-leader"])
 def test_what_is_not_the_env_hop_is_confirmed_not_ours_once(runs_root, timeline, step):  # noqa: F811
     run_dir, t = timeline([step])
     assert sweep(runs_root, run_dir) == ""
@@ -264,9 +280,9 @@ def test_every_placement_of_the_exec_chain_in_one_pass_is_killed_or_pending(runs
         clock["n"] += 1
         return chain[state]
 
-    def pending(pid, cmdline=None):                     # every state here is live with a readable exe link
-        now = step("pend")
-        return now.argv is None if cmdline is None else cmdline == b""
+    def pending(pid, cmdline):                          # every state here is live with a readable exe link
+        step("pend")
+        return cmdline == b""
 
     def cmdline(pid):
         argv = step("cmdline").argv
@@ -276,7 +292,7 @@ def test_every_placement_of_the_exec_chain_in_one_pass_is_killed_or_pending(runs
     monkeypatch.setattr(manager_module, "_session_id", lambda pid: (step("sid"), pid)[1])
     monkeypatch.setattr(manager_module, "_proc_exe", lambda pid: step("exe").exe)
     monkeypatch.setattr(manager_module, "_proc_argv", lambda pid: step("argv").argv)
-    monkeypatch.setattr(manager_module, "_proc_cmdline", cmdline, raising=False)
+    monkeypatch.setattr(manager_module, "_proc_cmdline", cmdline)
     monkeypatch.setattr(manager_module, "_argv_pending", pending)
     killed = []
     monkeypatch.setattr(manager_module, "_kill_group", killed.append)
@@ -355,7 +371,7 @@ def _pending(monkeypatch, files):
     monkeypatch.setattr(manager_module, "Path", files.path_class())
     monkeypatch.setattr(manager_module.os, "readlink", files.readlink)
     try:
-        return manager_module._argv_pending(123)
+        return manager_module._argv_pending(123, manager_module._proc_cmdline(123))
     finally:
         monkeypatch.undo()
 
@@ -389,8 +405,8 @@ def test_the_real_pending_check_on_faked_proc_files(monkeypatch, files, expected
 
 
 def test_the_real_pending_check_reads_this_process_as_laid_out_and_a_dead_pid_as_not_pending():
-    assert manager_module._argv_pending(os.getpid()) is False
-    assert manager_module._argv_pending(dead_pid()) is False
+    for pid in (os.getpid(), dead_pid()):
+        assert manager_module._argv_pending(pid, manager_module._proc_cmdline(pid)) is False
 
 
 def test_the_real_pending_check_reads_a_real_zombie_as_not_pending():
@@ -402,6 +418,6 @@ def test_the_real_pending_check_reads_a_real_zombie_as_not_pending():
             assert time.monotonic() < deadline, "child never became a zombie"
             time.sleep(0.01)
         assert open(f"/proc/{child.pid}/cmdline", "rb").read() == b""
-        assert manager_module._argv_pending(child.pid) is False
+        assert manager_module._argv_pending(child.pid, manager_module._proc_cmdline(child.pid)) is False
     finally:
         child.wait(timeout=10)

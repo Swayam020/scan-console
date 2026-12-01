@@ -136,11 +136,11 @@ RUN_TOOLS = {"nmap": {"path": "/usr/bin/nmap", "version": None, "privileged": Tr
 class FakeProc:
     """What /proc says about a list of pids, and what got killed, with no process behind any of it.
 
-    The five functions of app/manager.py that touch a pid or /proc are the seam
-    (`_session_id`, `_proc_exe`, `_proc_argv`, `_argv_pending`, `_kill_group`), so a test can say exactly
-    which pids still lead a session, which binary each runs, which argv it was started with and which are
-    mid-exec (NEXT 324: argv not laid out yet) — including a pid number that has never been a process on
-    this machine. No fake pid is ever looked up in the real /proc."""
+    The five reads of app/manager.py that touch a pid or /proc (`_session_id`, `_proc_exe`, `_proc_argv`,
+    `_proc_cmdline`, `_argv_pending`) and `_kill_group` are the seam, so a test can say exactly which pids
+    still lead a session, which binary each runs, which argv it was started with and which are mid-exec
+    (NEXT 324: cmdline empty, argv not laid out yet) — including a pid number that has never been a process
+    on this machine. No fake pid is ever looked up in the real /proc."""
 
     def __init__(self, leaders=(), exes=None, argvs=None, raises=None, pending=()):
         self.leaders, self.exes, self.argvs = set(leaders), dict(exes or {}), dict(argvs or {})
@@ -159,8 +159,14 @@ class FakeProc:
     def argv(self, pid):
         return self.argvs.get(pid)
 
-    def argv_pending(self, pid):
-        return pid in self.pending
+    def cmdline(self, pid):
+        if pid in self.pending:
+            return b""
+        argv = self.argvs.get(pid)
+        return None if argv is None else b"".join(part.encode() + b"\x00" for part in argv)
+
+    def argv_pending(self, pid, cmdline):
+        return cmdline == b"" and pid in self.pending
 
     def kill(self, pgid):
         self.killed.append(pgid)
@@ -259,6 +265,7 @@ def fake_proc(monkeypatch):
         monkeypatch.setattr(manager_module, "_session_id", seen.session_id)
         monkeypatch.setattr(manager_module, "_proc_exe", seen.exe)
         monkeypatch.setattr(manager_module, "_proc_argv", seen.argv)
+        monkeypatch.setattr(manager_module, "_proc_cmdline", seen.cmdline)
         monkeypatch.setattr(manager_module, "_argv_pending", seen.argv_pending)
         monkeypatch.setattr(manager_module, "_kill_group", seen.kill)
         return seen
@@ -983,7 +990,8 @@ def os_spies(monkeypatch, kill_spy):
     monkeypatch.setattr(manager_module, "_proc_exe",
                         lambda pid: "/usr/bin/nmap" if pid == GOOD_PGID else None)
     monkeypatch.setattr(manager_module, "_proc_argv", lambda pid: None)
-    monkeypatch.setattr(manager_module, "_argv_pending", lambda pid: False)   # NEXT 324 n7: never the real /proc
+    monkeypatch.setattr(manager_module, "_proc_cmdline", lambda pid: None)            # NEXT 324 n7: never the real /proc
+    monkeypatch.setattr(manager_module, "_argv_pending", lambda pid, cmdline: False)
     return {"kill": kill_spy, "killpg": killpg_calls, "getsid": sid}
 
 
@@ -1244,7 +1252,8 @@ def test_a_forced_stop_over_20000_junk_lines_is_quick_and_its_note_is_short(runs
         os_spies["getsid"].leaders.add(PENDING_PGID)
         monkeypatch.setattr(manager_module, "_proc_exe", lambda pid: {GOOD_PGID: "/usr/bin/nmap",
                                                                       PENDING_PGID: "/usr/bin/bash"}.get(pid))
-        monkeypatch.setattr(manager_module, "_argv_pending", lambda pid: pid == PENDING_PGID)
+        monkeypatch.setattr(manager_module, "_proc_cmdline", lambda pid: b"" if pid == PENDING_PGID else None)
+        monkeypatch.setattr(manager_module, "_argv_pending", lambda pid, cmdline: pid == PENDING_PGID and cmdline == b"")
     run_dir = _many_junk_run(runs_root, lines)
     manager = ScanManager(runs_root, stop_grace=0.1)
     child = _StubbornChild()

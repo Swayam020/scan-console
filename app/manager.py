@@ -367,8 +367,9 @@ def _kill_group(pgid: int) -> None:
         pass                                               # already gone, or not ours to kill
 
 
-# The four reads a pid-based kill needs, as module functions so a test can hand kill_tool_groups a
-# pid that is no process on this machine at all and say exactly what /proc claims about it.
+# The five reads a pid-based kill needs (`_session_id`, `_proc_exe`, `_proc_argv`, `_proc_cmdline`, `_argv_pending`), and
+# `_kill_group`, as module functions so a test can hand kill_tool_groups a pid that is no process on this machine at all
+# and say exactly what /proc claims about it (tests/test_manager.py FakeProc).
 def _session_id(pid: int) -> int:
     return os.getsid(pid)
 
@@ -381,17 +382,20 @@ def _stat_state(stat: bytes) -> bytes | None:
     return fields[0] if fields else None
 
 
-def _argv_pending(pid: int) -> bool:
-    """NEXT 324: that pid is mid-exec, its argv not laid out yet: a live, non-zombie process whose exe link reads but whose
-    cmdline reads empty (Popen returns once execve has closed the child's close-on-exec pipe, before the kernel has written
-    the new argv and environ). Not an identity: a reason to look again, never to kill. A file that cannot be read (the pid
-    is gone, or its files are not ours): False. A stat that cannot be parsed gives no zombie verdict (fail closed: never
-    read as dead), so the exe link and cmdline still decide."""
+def _argv_pending(pid: int, cmdline: bytes | None) -> bool:
+    """NEXT 324: that pid is mid-exec, its argv not laid out yet, judged on the `cmdline` the caller already read (never a
+    second read of it): that read was empty, and the pid is live, not a zombie, with an exe link that reads (Popen returns
+    once execve has closed the child's close-on-exec pipe, before the kernel has written the new argv and environ). Not
+    an identity: a reason to look again, never to kill. A file that cannot be read (the pid is gone, or its files are not
+    ours): False. A stat that cannot be parsed gives no zombie verdict (fail closed: never read as dead), so the exe link
+    decides."""
+    if cmdline != b"":
+        return False
     try:
         if _stat_state(Path(f"/proc/{pid}/stat").read_bytes()) in (b"Z", b"X"):
             return False
         os.readlink(f"/proc/{pid}/exe")
-        return Path(f"/proc/{pid}/cmdline").read_bytes() == b""
+        return True
     except OSError:
         return False
 
@@ -405,6 +409,19 @@ def _proc_exe(pid: int) -> str | None:
         return None
 
 
+def _proc_cmdline(pid: int) -> bytes | None:
+    """/proc/<pid>/cmdline as the kernel gives it (b"" while an exec is laying out argv), or None when it cannot be read."""
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return None
+
+
+def _argv_parts(cmdline: bytes) -> list[str]:
+    """The argv a cmdline holds: NUL-separated, empty parts dropped, each decoded as UTF-8 with bad bytes replaced."""
+    return [part.decode("utf-8", "replace") for part in cmdline.split(b"\x00") if part]
+
+
 def _proc_argv(pid: int) -> list[str] | None:
     """That pid's own argv from /proc, or None. NUL-separated, so a tool started as a script
     through an interpreter (testssl.sh under bash) names the run's tool as argv[1]."""
@@ -413,7 +430,7 @@ def _proc_argv(pid: int) -> list[str] | None:
             raw = handle.read()
     except OSError:
         return None
-    return [part.decode("utf-8", "replace") for part in raw.split(b"\x00") if part] or None
+    return _argv_parts(raw) or None
 
 
 PGID_MAX = 2 ** 31 - 1                                     # the largest pid_t
@@ -508,38 +525,33 @@ def _leads_as_run_tool(pgid: int, exes: set[str]) -> bool:
         return False
 
 
-def _mid_exec_leader(pgid: int) -> bool:
-    """A session leader whose argv is not laid out yet (`_argv_pending`); anything unreadable: False."""
-    try:
-        return _session_id(pgid) == pgid and _argv_pending(pgid)
-    except (OSError, OverflowError, ValueError):
-        return False
-
-
-def _env_hop_leader(pgid: int, exes: set[str]) -> bool:
-    """NEXT 324 r1 m2: a session leader caught in the `#!/usr/bin/env bash` hop of a script tool (testssl.sh). The kernel
-    runs a script's shebang interpreter as [interpreter, its one optional argument, the script, the script's args], so for
-    a moment the leader's exe is env, argv[1] is "bash" and the run's tool is argv[2]; then env execs bash and argv[1] is
-    the tool. Only that shape counts: exe named exactly `env`, argv[2] one of the run's tools. Not an identity: a reason to
-    look again, never to kill. Anything unreadable: False."""
+def _starting_as_run_tool(pgid: int, exes: set[str]) -> bool:
+    """Whether a group the kill's check just did not match is still to be looked at again (NEXT 324): a session leader
+    whose ONE cmdline read (r2 F1: never several reads, which an exec chain can slip between) says, on positive evidence
+    only, that it is one of the run's tools on its way up:
+    - empty, the pid live with a readable exe link (`_argv_pending`): mid-exec, argv not laid out yet;
+    - argv[1] one of the run's tools (r1 M1: the exec finished after the check's own argv read), or the exe is;
+    - argv[0] named exactly `env` and argv[2] one of the run's tools: the `#!/usr/bin/env bash` hop of a script tool
+      (testssl.sh). The kernel runs a script's shebang interpreter as [interpreter, its one optional argument, the
+      script, the script's args]; a moment later env execs bash and argv[1] is the tool.
+    Never a reason to kill: the group is killed only by the kill's own check on a later pass. Anything unreadable: False."""
     try:
         if _session_id(pgid) != pgid:
             return False
-        exe = _proc_exe(pgid)
-        if exe is None or os.path.basename(exe) != "env":
+        cmdline = _proc_cmdline(pgid)
+        if cmdline is None:
             return False
-        argv = _proc_argv(pgid)
-        return bool(argv) and len(argv) > 2 and os.path.realpath(argv[2]) in exes
+        if cmdline == b"":
+            return _argv_pending(pgid, cmdline)
+        argv = _argv_parts(cmdline)
+
+        def run_tool(i: int) -> bool:
+            return len(argv) > i and os.path.realpath(argv[i]) in exes
+
+        return (run_tool(1) or (run_tool(2) and os.path.basename(argv[0]) == "env")
+                or _proc_exe(pgid) in exes)
     except (OSError, OverflowError, ValueError):
         return False
-
-
-def _starting_as_run_tool(pgid: int, exes: set[str]) -> bool:
-    """Whether a group the kill's check just did not match is still to be looked at again (NEXT 324), each on positive
-    evidence only: its leader is mid-exec (`_mid_exec_leader`), in the env hop of a script tool (`_env_hop_leader`), or
-    matches now (r1 M1: the exec finished between the check's argv read and these reads). Never a reason to kill: the
-    group is killed only by the kill's own check on a later pass."""
-    return _mid_exec_leader(pgid) or _env_hop_leader(pgid, exes) or _leads_as_run_tool(pgid, exes)
 
 
 def _live_tool_groups(run_dir: Path, tools: dict | None, pgids: list[int] | None = None) -> list[int]:
@@ -565,7 +577,7 @@ def kill_tool_groups(run_dir: Path, tools: dict | None,
     ours to signal, or a machine without procfs is skipped, never an error. `skip`: groups an earlier
     pass already handled, so a re-read of the list neither re-checks nor re-logs them. `pending` (NEXT 324): a group left
     alone because its leader is still starting (`_starting_as_run_tool`: mid-exec, the env hop, or matching only on a
-    second read) is appended there too, so the caller looks again; it is never killed on that reading."""
+    later read) is appended there too, so the caller looks again; it is never killed on that reading."""
     killed, exes = [], _tool_exes(tools)
     for pgid in _tool_pgids(run_dir):
         if pgid in skip:
