@@ -118,7 +118,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 
 <section id="annex-c"{% if appendix_web %} class="page"{% endif %}>
 {{ parts.head("C", "Appendix C", sec["C"].title) }}
-{% if web_carry %}<p>{{ web_carry.carried }} of {{ web_carry.total }} web services unchanged since run {{ web_carry.from }}; findings carried forward.</p>
+{% if web_carry %}<p>{{ web_carry.carried }} of {{ web_carry.total }} web services unchanged since run {{ web_carry.from }}; their check results were reused, and a check is marked carried where only that run found it.</p>
 {% endif %}
 {% if appendix_web %}
 <table class="grid">

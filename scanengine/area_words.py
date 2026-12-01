@@ -103,6 +103,12 @@ PLAIN_REASON = {
     "time budget": "Left out to keep to this site's time budget.",
     "authorised time ends first": "Left out: it would not finish before the authorised scan time ends.",
 }
+# NEXT 336: a step the site's own settings leave out is not part of the scan, not a step that did not run. Keyed by the stage's
+# whole reason (never a head; the raw reason is never shown): today the SIEM read on a site with no SIEM (stages/wazuh.py; a
+# SIEM is an optional add-on, siem none).
+CONFIGURED_OFF = {
+    "site has no SIEM configured": "This site has no SIEM connected (an optional add-on), so its monitoring was not read.",
+}
 _BUDGET_REASONS = ("time budget", "authorised time ends first")      # scanengine.run BUDGET_REASON, WINDOW_FIRST
 _STAGE_REASONS = ("partial", "failed", "stopped", "skipped")
 _FILE_REASONS = ("missing", "unreadable")
