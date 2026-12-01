@@ -58,6 +58,11 @@ def fix_line(rows: list) -> str:
     return f"Update the affected product where a fix is released; {which} no fix released yet on at least one device: {NOFIX_WATCH}"
 
 
+def kev_fixes(items: list) -> int:
+    """model.js kevFixes: the plan's fixes for a flaw attackers already use; a group with no fix released is no fix (325b)."""
+    return sum(1 for it in items if it.kev and not it.nofix)
+
+
 def rank_of(level) -> int:
     return LEVEL_RANK.get(level, 0) if isinstance(level, str) else 0
 
@@ -103,6 +108,7 @@ class Item:
     prods: list = field(default_factory=list)
     rows: list = field(default_factory=list)
     sure_at: str | None = None
+    nofix: bool = False            # NEXT 325b: a CVE group whose every row has no fix released yet
 
 
 @dataclass
@@ -252,6 +258,7 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
             pr, n = it.prods, len(it.cves)
             if it.text == FIX_LINE:                                 # plan.js: one CVE or many (item 4 #23), no fix released (325)
                 it.text = fix_line(it.rows)
+            it.nofix = bool(it.rows) and all(is_no_fix(r) for r in it.rows)   # plan.js it.nofix
             head = (" and ".join(pr[:2]) + (f" and {len(pr) - 2} more" if len(pr) > 2 else "")) if pr else "Affected software"
             it.title = f"{head}: {n} {'known vulnerability' if n == 1 else 'known vulnerabilities'}"
 

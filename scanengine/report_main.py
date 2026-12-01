@@ -161,7 +161,7 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict) -> dict
     view, shown = report_plan.plan_inputs(run, devices, rows, vctx)
     plan = report_plan.build_plan(view, findings, shown)
     n = len(plan.items)
-    k = sum(1 for it in plan.items if it.kev) if ran else 0
+    k = report_plan.kev_fixes(plan.items) if ran else 0             # NEXT 325b: a group with no fix released is no fix
     # R1 A1 (v1's action table, §9b item 12): a finding about SIEM agents and no device counts its agents, never "0 devices"
     agents: dict = {}
     for f in findings or []:

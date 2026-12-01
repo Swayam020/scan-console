@@ -220,7 +220,7 @@ export function mount(host, feed, ctx) {
       return `<h1 class="hm-h">${m ? `${esc(m[1])}${hl(m[2])}` : esc(first)}</h1>`; }
     if (!ran && !feed.state.findings.length) return `<h1 class="hm-h">${live ? 'The scan has not checked for problems yet.' : 'This scan did not check for problems.'}</h1>`;
     // review 067f10ef SHOULD-1 (pen 30 Nov): under a hold the known-exploited figures are not shown (lede, numbers), so neither is this
-    const items = planMod.buildPlan(feed, ctx.model), n = items.length, k = ran && !H() ? items.filter((x) => x.kev).length : 0;
+    const items = planMod.buildPlan(feed, ctx.model), n = items.length, k = ran && !H() ? items.filter((x) => x.kev && !x.nofix).length : 0;   // NEXT 325b: model.kevFixes, inline (the page tests pass a partial model)
     // ui-4's honesty sweep item 11 (pen 29 Nov): "Nothing to fix" never covers the fragile devices, which were never probed
     if (!n && nothingLeft(live)) return `<h1 class="hm-h">${esc(nothingLeft(live))}</h1>`;
     if (!n) return `<h1 class="hm-h">${live ? 'Nothing to fix so far.' : SHORT.includes(feed.state.run.state) ? 'Nothing to fix was found in what was checked.' : 'Nothing to fix was found.'}</h1>`;

@@ -73,7 +73,7 @@ export function planData(feed, model, filter) {
   const fragileBanner = fragileIds.filter((id) => !inAny(id, (it) => it.kind === 'vuln') && inAny(id, (it) => it.key.startsWith('f:vuln-'))).length;
   const fragilePort = fragileInPlan - fragileVuln - fragileBanner;
   const fragileKev = s.headline.some((r) => r.kev && fragileSet.has(r.device));
-  const kevN = items.filter((x) => x.kev).length;
+  const kevN = model.kevFixes(items);   // NEXT 325b: a group with no fix released is no fix
   // cumulative reach of the first fixes
   const top = items.slice(0, 6), seen = new Set(), steps = top.map((it) => { let add = 0; it.devs.forEach((_, id) => { if (!seen.has(id)) { seen.add(id); add++; } }); return { it, add, cum: seen.size }; });
   const total = all.size || 1;

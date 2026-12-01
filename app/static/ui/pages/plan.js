@@ -36,6 +36,7 @@ export function buildPlan(feed, model) {
     for (const it of items) if (it.kind === 'vuln') {
       const pr = [...it.prods], n = it.cves.size;
       if (it.text === FIX_LINE) it.text = fixLine(it.rows);   // item 4 #23: one CVE or many; NEXT 325: a no-fix row is never told to update
+      it.nofix = it.rows.length > 0 && it.rows.every(model.isNoFix);   // NEXT 325b: no fix released for any of its rows (report_plan nofix)
       it.title = `${pr.length ? pr.slice(0, 2).join(' and ') + (pr.length > 2 ? ` and ${pr.length - 2} more` : '') : 'Affected software'}: ${plural(n, 'known vulnerability', 'known vulnerabilities')}`;
     }
     const tier = (x) => (x.kev && x.sure ? 1 : x.sure && rankOf(x.level) >= 3 ? 2 : x.kev ? 3 : 4);
