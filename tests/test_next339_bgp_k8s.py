@@ -219,6 +219,14 @@ def test_only_network_bgps_kubernetes_ports_are_ports_none_ports_an_extra_call_a
         assert got == allowed
 
 
+def test_every_other_builtin_ports_none_port_is_in_the_top_100():
+    """A site's `ports: extra` can list any port, so outside nmap's top 100 (which every profile's main call lists)
+    only network-bgp's four may be a ports_none port (NEXT 339, decisions-log)."""
+    got = {(s.id, p) for s in ta.RULES.fragile if s.builtin
+           for p in s.when.get("ports_none", []) if p not in ta.NMAP_TOP_100}
+    assert got <= {("network-bgp", p) for p in K8S}
+
+
 # --- a second-order effect: the hypervisor read (review 09e37174 MINOR 5) ------------------------------------------------
 
 @pytest.mark.parametrize("ports, sig", [([22, 179, 6443, 8006], "hypervisor-proxmox"),
