@@ -356,6 +356,11 @@ class Grammar:
 
 
 NUCLEI_EXCLUDED_TAGS = "intrusive,dos,fuzz,fuzzing,default-login,rce,sqli,oast,headless"
+# NEXT 361: the keys of a nuclei hit that hold the raw exchange. -omit-raw (forced below) drops request + response;
+# curl-command stays under it and repeats the request, which can carry a value the device returned (a later request of
+# the template reusing an extracted token: loopback test /data/agentic/briefs/next361-omitraw/summary.txt). The guard
+# drops all three from every nuclei output line (guard.scrub_nuclei_jsonl, after each call and in the sweep) and the carry drops them from an older run's.
+NUCLEI_RAW_KEYS = frozenset({"request", "response", "curl-command"})
 
 # The one nmap script set (NMAP-NOEXT-25N + NMAP-NOEXT-2, Swayam 25 Nov): the default scripts minus the
 # `external` category and ftp-bounce. On nmap 7.993 `default` holds two external ones, http-open-proxy
@@ -406,7 +411,12 @@ GRAMMARS: dict[str, Grammar] = {
         # (nuclei 3.11.1, loopback tests of 26 Nov, /data/agentic/briefs/next118/design.md (f)(g)(h)): the guard forces
         # `-fhr -mr 3` on a call with no -H and `-dr` on a call that carries -H, never both flags; `-fr -fhr` together
         # make nuclei exit. `-ept javascript`: a JS template can open any socket (NEXT 118 S1).
-        forced=("-etags", NUCLEI_EXCLUDED_TAGS, "-ni", "-duc", "-ept", "dns,whois,javascript")),
+        # `-omit-raw` (NEXT 361): nuclei otherwise writes every hit's full request and response into its JSONL, and a
+        # template whose proof is a file or session data the device returned would keep the client's secret in the run
+        # folder and its copies. Nothing reads those fields; the hit keeps template id, matcher, matched-at and
+        # extracted-results. -irr/-include-rr, -sresp and -srd (which would put the pairs back) are not in this grammar;
+        # the curl-command it leaves is dropped by the guard after the call (NUCLEI_RAW_KEYS).
+        forced=("-etags", NUCLEI_EXCLUDED_TAGS, "-ni", "-duc", "-ept", "dns,whois,javascript", "-omit-raw")),
 }
 
 GRAMMARS.update({

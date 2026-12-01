@@ -50,6 +50,7 @@ from urllib.parse import urlsplit
 import json
 
 from scanengine import webcarry
+from scanengine.grammar import NUCLEI_RAW_KEYS
 from scanengine.intensity import slots_of
 
 from scanengine.nuclei_pass_a import (
@@ -382,9 +383,9 @@ def _copy_shared(run_dir: Path, shared: dict[str, list[str]]) -> None:
         for path in sorted(run_dir.glob(pattern)):
             for obj in jsonl(path)[0]:
                 url = webcarry.line_service_url(obj)
-                for sharing in shared.get(url, ()):
+                for sharing in shared.get(url, ()):          # NEXT 361 final MIN-3: no raw exchange in a copy
                     out.append({k: _rehome(v, url, sharing) if k in ("matched-at", "host", "url")
-                                else v for k, v in obj.items()} | {"shared_from": url})
+                                else v for k, v in obj.items() if k not in NUCLEI_RAW_KEYS} | {"shared_from": url})
     (run_dir / SHARED_JSONL).write_text("".join(json.dumps(o) + "\n" for o in out))
 
 
@@ -431,6 +432,13 @@ def listed_reached(paths, excluded) -> set[str]:
     return out
 
 
+def _no_raw(text: str) -> str:
+    """guard.drop_nuclei_raw on text read from a nuclei file (imported here: the guard module imports the stages
+    package)."""
+    from scanengine.guard import drop_nuclei_raw
+    return drop_nuclei_raw(text.encode()).decode()
+
+
 def _merge_findings_counted(run_dir: Path) -> tuple[int, int]:
     """Pass A + Pass B + the carried lines into nuclei.jsonl, as (findings, dropped lines): a
     carried line whose (template, matched-at) a pass found afresh this run is dropped — fresh beats
@@ -441,12 +449,13 @@ def _merge_findings_counted(run_dir: Path) -> tuple[int, int]:
     # order, Pass A's before Pass B's
     for pattern in (PASS_A_GLOB, DEVICE_A_GLOB, PASS_B_GLOB, DEVICE_B_GLOB):
         for path in sorted(run_dir.glob(pattern)):
-            text = path.read_text()
+            # NEXT 361 final MIN-3: a call file whose own scrub failed still gives the merged file no raw exchange
+            text = _no_raw(path.read_text())
             parts.append(text if not text or text.endswith("\n") else text + "\n")
             fresh |= {(o.get("template-id"), o.get("matched-at")) for o in jsonl(path)[0]}
     shared = run_dir / SHARED_JSONL      # B3 copies are this run's own findings: fresh as well
     if shared.exists():
-        parts.append(shared.read_text())
+        parts.append(_no_raw(shared.read_text()))
         fresh |= {(o.get("template-id"), o.get("matched-at")) for o in jsonl(shared)[0]}
     for obj in jsonl(run_dir / webcarry.CARRIED_JSONL)[0]:
         if (obj.get("template-id"), obj.get("matched-at")) not in fresh:

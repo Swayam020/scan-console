@@ -188,9 +188,10 @@ def test_nuclei_forced_flags_appended(ctx):
     final, targets = vet("nuclei", ["-u", "http://192.0.2.5:80", "-t", "http/technologies",
                                     "-jle", "nuclei.jsonl"], ctx)
     assert targets == ["http://192.0.2.5:80"]
-    tail = final[-6:]       # NEXT 110 F6: -ept dns,whois too (nuclei's own public resolvers would carry the scanned IPs out)
+    tail = final[-7:]       # NEXT 110 F6: -ept dns,whois too (nuclei's own public resolvers would carry the scanned IPs out)
     # NEXT 118 S1: javascript too (a JS template can open any socket); the redirect flags are the guard's (guard.py)
-    assert tail == ["-etags", NUCLEI_EXCLUDED_TAGS, "-ni", "-duc", "-ept", "dns,whois,javascript"]
+    # NEXT 361: -omit-raw (a hit's raw request + response would keep what the device returned in the run folder)
+    assert tail == ["-etags", NUCLEI_EXCLUDED_TAGS, "-ni", "-duc", "-ept", "dns,whois,javascript", "-omit-raw"]
     assert "-rl" not in final and "-c" not in final
 
 

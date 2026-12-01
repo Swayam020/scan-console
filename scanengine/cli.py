@@ -191,7 +191,7 @@ from scanengine import exceptions as site_exceptions
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.authority import effective_time_budget
 from scanengine.grammar import Ctx
-from scanengine.guard import Guard, HvSources
+from scanengine.guard import Guard, HvSources, scrub_nuclei_jsonl
 from scanengine.text import plural
 from scanengine import sitecover, sitekey
 from scanengine.intensity import (DEFAULT_INTENSITY, approval_intensity, resolve_intensity, speed_summary,
@@ -695,7 +695,10 @@ def cmd_run(args) -> int:
                                   tz_label=site.tz_label(now), site=site.name, path=site.baseline_file,
                                   notes=notes)
         install_stop_handler(guard)
-        state = run_pipeline(state, ctx, _oui_table())
+        try:
+            state = run_pipeline(state, ctx, _oui_table())
+        finally:
+            guard.sweep_nuclei_raw(running_too=True)    # NEXT 361 r1: the run's end, however it ended
         if not args.no_baseline:
             baseline.mark_end(state.id, _site_clock(state.finished, site), path=site.baseline_file)
     finally:
@@ -1147,6 +1150,8 @@ def cmd_import(args) -> int:
         for name in HARNESS_FILES:
             if (src / name).exists():
                 shutil.copy(src / name, run_dir / name)
+        # NEXT 361 r1: a harness run from before -omit-raw keeps each hit's raw exchange; this run can become a baseline
+        scrub_nuclei_jsonl(run_dir / "nuclei.jsonl")
         hosts = [{"ip": h["ip"], "mac": h.get("mac", ""), "seen_by": h.get("seen_by", "")}
                  for h in json.loads((src / "hosts.json").read_text())]
         (run_dir / "hosts.json").write_text(json.dumps(hosts, indent=1))

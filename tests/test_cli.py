@@ -711,6 +711,44 @@ def test_import_harness_writes_under_the_site(site, tmp_path):
     assert "devices 1" in cli.summary(run_dir)
 
 
+def test_next361_an_imported_nuclei_jsonl_loses_the_raw_exchange(site, tmp_path):
+    """NEXT 361 r1 (critical r0 SHOULD-1): a harness run from before -omit-raw holds each hit's raw request, response
+    and curl command; the import copies its nuclei.jsonl into a run that can become a carry baseline, so it is scrubbed."""
+    harness = make_harness(tmp_path)
+    raw = {"template-id": "t", "info": {"name": "n", "severity": "info"}, "ip": "192.0.2.10",
+           "matched-at": "http://192.0.2.10:80/", "request": "GET / HTTP/1.1\r\nCookie: SECRET\r\n\r\n",
+           "response": "HTTP/1.1 200 OK\r\n\r\nSECRET", "curl-command": "curl -H 'X-Auth: SECRET' http://192.0.2.10:80/"}
+    (harness / "nuclei.jsonl").write_text(json.dumps(raw) + "\n")
+    assert cli.main(["import-harness", str(harness), "--site", SITE, "--range", "192.0.2.0/24",
+                     "--scanner-ip", "192.0.2.83", "--started", "2026-11-12T14:50:00+05:30"]) == 0
+    run_dir, = [p for p in (tmp_path / "runs" / SITE).iterdir() if p.is_dir()]
+    got = json.loads((run_dir / "nuclei.jsonl").read_text())
+    assert "SECRET" not in json.dumps(got) and got["template-id"] == "t" and got["matched-at"] == "http://192.0.2.10:80/"
+    assert json.loads((harness / "nuclei.jsonl").read_text()) == raw       # RUNS-KEEP-1N: the source is never scrubbed
+
+
+@pytest.mark.parametrize("ends", ["done", "raises"])
+def test_next361_the_run_end_sweeps_the_runs_own_nuclei_files(site, monkeypatch, ends):
+    """NEXT 361 r1 (pen SHOULD-2): a call whose own scrub never ran left its listed file raw; `scan run` sweeps the run's
+    list when the pipeline returns or raises."""
+    approve(site)
+    raw = {"template-id": "t", "info": {"name": "n"}, "matched-at": "http://192.0.2.10:80/",
+           "curl-command": "curl -H 'X-Auth: SECRET' http://192.0.2.10:80/"}
+
+    def during(ctx):
+        (ctx.run_dir / "nuclei-pass-a.jsonl").write_text(json.dumps(raw) + "\n")
+        (ctx.run_dir / "nuclei-outputs").write_text("nuclei-pass-a.jsonl\n")
+        if ends == "raises":
+            raise RuntimeError("stage crashed")
+    seen = stub_pipeline(monkeypatch, during=during)
+    if ends == "raises":
+        with pytest.raises(RuntimeError):
+            cli.main(run_args())
+    else:
+        assert cli.main(run_args()) == 0
+    assert "SECRET" not in (seen["ctx"].run_dir / "nuclei-pass-a.jsonl").read_text()
+
+
 def test_run_records_the_engine_commit_in_run_json(site, monkeypatch):
     """ACC1's index compares runs across engine versions, so run.json says which commit built the run."""
     monkeypatch.setattr(cli.engineversion, "engine_commit", lambda root=None: "c" * 40)

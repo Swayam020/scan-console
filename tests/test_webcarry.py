@@ -628,6 +628,28 @@ def test_item6_carried_nuclei_strings_are_bounded(tmp_path):
     assert line["template-id"] == "a" and line["matched-at"] == "http://192.0.2.2:80/a"
 
 
+RAW = {"request": "GET /config.txt HTTP/1.1\r\nCookie: SECRET-SESSION\r\n\r\n",
+       "response": "HTTP/1.1 200 OK\r\n\r\nadmin_password=SECRET-PASSWORD",
+       "curl-command": "curl -X 'GET' -H 'Cookie: SECRET-SESSION' 'http://192.0.2.2:80/config.txt'"}
+
+
+def test_next361_a_carried_line_drops_the_raw_request_and_response(tmp_path):
+    """NEXT 361: a run from before -omit-raw holds each hit's raw request, response and curl command; the carry copies
+    a baseline line run after run, so those keys go, and the proof stays (template, matcher, extracted, matched-at)."""
+    line = nl("a", **RAW, **{"matcher-name": "pw-line", "extracted-results": ["v2.1"], "matcher-status": True})
+    make_run(tmp_path, "20261113_100000", httpx=[hx()], nuclei=[line])
+    base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL,
+                                       scope_sha256=SCOPE)
+    assert why is None
+    got = base.lines[0]
+    assert not set(RAW) & set(got) and "SECRET" not in json.dumps(base.lines)
+    assert got == {k: v for k, v in line.items() if k not in RAW}
+    plan = webcarry.Plan(scan=[], carried=["http://192.0.2.2:80"])
+    carried = webcarry.carry_findings(base, plan, webcarry.host_ports(tmp_path / "20261113_100000"))
+    assert carried and "SECRET" not in json.dumps(carried)
+    assert carried[0]["matcher-name"] == "pw-line" and carried[0]["extracted-results"] == ["v2.1"]
+
+
 @pytest.mark.parametrize("name", ["ports.json", "versions.json"])
 @pytest.mark.parametrize("text", ["[]", "null", "\"x\"", "5", "{\"192.0.2.2\": 7}",
                                   "{\"192.0.2.2\": {\"ports\": 3}}", "{\"192.0.2.2\": [\"x\"]}"])

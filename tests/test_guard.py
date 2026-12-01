@@ -12,6 +12,7 @@ from scanengine.grammar import Ctx, Grammar, Refused, int_between, target_ip
 from scanengine.guard import Guard, Stopped
 from scanengine.intensity import DEFAULT_INTENSITY, SCALE, TODAY, Intensity
 from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES
+from scanengine.parsers import nuclei_lines
 from scanengine.scope import NameMap
 
 
@@ -1267,6 +1268,103 @@ def test_the_pinned_templates_config_points_at_the_guards_own_templates_dir(ctx,
     assert pinned["nuclei-templates-version"] == "v1"                              # the rest is kept as data
 
 
+@pytest.mark.parametrize("call", [["-u", "http://192.0.2.5:80", "-as"],
+                                  ["-u", "http://192.0.2.5:80", "-t", "http/technologies", "-jle", "nuclei.jsonl"],
+                                  ["-u", "https://192.0.2.5:443", "-u", "http://192.0.2.6:8080", "-as", "-silent",
+                                   "-jle", "nuclei-pass-b.jsonl", "-stats", "-sj", "-si", "30"]])
+def test_next361_every_nuclei_call_omits_the_raw_request_and_response(ctx, tmp_path, call):
+    """NEXT 361: without -omit-raw nuclei writes each hit's full request and response into its JSONL, so a template
+    whose proof is a file or session data the device returned would keep the client's secret in the run folder. The
+    guard's argv carries -omit-raw once, and none of nuclei's switches that would put the raw pairs back."""
+    argv = nuclei_guard(ctx, tmp_path).vet("nuclei", call)
+    assert argv.count("-omit-raw") == 1
+    assert not {"-irr", "-include-rr", "-or", "-sresp", "-store-resp", "-srd", "-store-resp-dir"} & set(argv)
+
+
+@pytest.mark.parametrize("extra", [["-irr"], ["-include-rr"], ["-irr=true"], ["-omit-raw=false"], ["-or=false"],
+                                   ["-sresp"], ["-store-resp"], ["-srd", "out"], ["-store-resp-dir", "out"]])
+def test_next361_a_caller_cannot_put_the_raw_pairs_back(ctx, tmp_path, extra):
+    with pytest.raises(Refused):
+        nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as", *extra])
+
+
+# NEXT 361: what nuclei 3.11.1 still writes under -omit-raw (loopback test in a no-network namespace,
+# /data/agentic/briefs/next361-omitraw/summary.txt): `curl-command` repeats the request, and a template that reuses a
+# value the device returned (an internal extractor in a later request's header) puts that value in it unmasked.
+RAW_HIT = {"template-id": "t", "info": {"name": "n", "severity": "high"}, "matcher-name": "pw-line",
+           "matcher-status": True, "extracted-results": ["v2.1"], "matched-at": "http://192.0.2.5:80/next",
+           "request": "GET /next HTTP/1.1\r\nX-Auth: SECRET-PASSWORD\r\n\r\n",
+           "response": "HTTP/1.1 200 OK\r\n\r\nadmin_password=SECRET-PASSWORD",
+           "curl-command": "curl -X 'GET' -H 'X-Auth: SECRET-PASSWORD' 'http://192.0.2.5:80/next'"}
+RAW_HIT_KEPT = {k: v for k, v in RAW_HIT.items() if k not in ("request", "response", "curl-command")}
+NUCLEI_JLE = ["-u", "http://192.0.2.5:80", "-as", "-jle", "nuclei.jsonl"]
+
+
+def fake_nuclei(ctx, tmp_path, lines: list[str], sleep: float = 0.0, torn: str = ""):
+    """A guard whose nuclei writes `lines` (then an unterminated `torn` tail) to its -jle file, then sleeps."""
+    script = tmp_path / "fake-nuclei.py"
+    script.write_text("#!" + sys.executable + "\n"
+                      "import sys, time\n"
+                      "out = sys.argv[sys.argv.index('-jle') + 1]\n"
+                      "with open(out, 'w') as f:\n"
+                      f"    f.write(''.join(l + '\\n' for l in {lines!r}) + {torn!r})\n"
+                      f"time.sleep({sleep!r})\n", encoding="utf-8")
+    script.chmod(0o755)
+    return Guard(ctx, tmp_path / "audit.jsonl", {"nuclei": str(script)}, intensity=TODAY)
+
+
+def test_next361_the_guard_drops_the_raw_keys_from_every_nuclei_line(ctx, tmp_path):
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT), "", json.dumps(RAW_HIT_KEPT)])
+    assert g.call("nuclei", NUCLEI_JLE, "n.log") == 0
+    text = (ctx.run_dir / "nuclei.jsonl").read_text()
+    assert "SECRET" not in text
+    assert [json.loads(l) for l in text.splitlines() if l.strip()] == [RAW_HIT_KEPT, RAW_HIT_KEPT]  # proof, in order
+
+
+def test_next361_the_curl_command_omit_raw_leaves_is_dropped(ctx, tmp_path):
+    """The line nuclei 3.11.1 writes under -omit-raw: no request or response, but the curl command with the device's
+    value reused in a header (summary.txt, leak3)."""
+    omit_raw_hit = RAW_HIT_KEPT | {"curl-command": RAW_HIT["curl-command"]}
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(omit_raw_hit)])
+    g.call("nuclei", NUCLEI_JLE, "n.log")
+    assert json.loads((ctx.run_dir / "nuclei.jsonl").read_text()) == RAW_HIT_KEPT
+
+
+def test_next361_a_nuclei_call_killed_at_its_timeout_is_scrubbed_too(ctx, tmp_path):
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)], sleep=60)
+    with pytest.raises(_subprocess.TimeoutExpired):
+        g.call("nuclei", NUCLEI_JLE, "n.log", timeout=6)          # room for a late start under load
+    assert json.loads((ctx.run_dir / "nuclei.jsonl").read_text()) == RAW_HIT_KEPT
+
+
+def test_next361_a_nuclei_call_ended_by_stop_is_scrubbed_too(ctx, tmp_path):
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)], sleep=30)
+    out = ctx.run_dir / "nuclei.jsonl"
+
+    def stop_once_written():                    # not a fixed delay: under load the tool may start late
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and not (out.exists() and out.read_text().endswith("\n")):
+            time.sleep(0.05)
+        g.stop()
+    threading.Thread(target=stop_once_written, daemon=True).start()
+    with pytest.raises(Stopped):
+        g.call("nuclei", NUCLEI_JLE, "n.log")
+    assert json.loads((ctx.run_dir / "nuclei.jsonl").read_text()) == RAW_HIT_KEPT
+
+
+def test_next361_a_torn_last_line_loses_its_raw_tail_and_stays_torn(ctx, tmp_path):
+    """A kill mid-write leaves an unparseable last line: it is cut before its first raw key, so the reader still
+    counts it as one dropped line (parsers.nuclei_lines) and it holds none of the raw text."""
+    whole = json.dumps(RAW_HIT)
+    g = fake_nuclei(ctx, tmp_path, [whole], torn=whole[:whole.index('"curl-command"') + 30])
+    g.call("nuclei", NUCLEI_JLE, "n.log")
+    text = (ctx.run_dir / "nuclei.jsonl").read_text()
+    assert "SECRET" not in text and not [k for k in ('"request"', '"response"', '"curl-command"') if k in text]
+    found, dropped = nuclei_lines(ctx.run_dir / "nuclei.jsonl")
+    assert len(found) == 1 and dropped == 1
+
+
+
 def test_nuclei_always_excludes_the_dns_and_whois_protocols(ctx, tmp_path):
     """F6: nuclei's built-in resolvers would carry the scanned IPs (PTR lookups of internal addresses) off the network."""
     argv = nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
@@ -1554,3 +1652,198 @@ def test_a_list_over_the_ceiling_means_no_nuclei_call_at_all(ctx, tmp_path, monk
     with pytest.raises(Refused, match="nuclei not run.*would be excluded"):
         nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
     assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"
+
+
+# NEXT 361 r1 (critical r0 690d60cb NIT-3/4/5): the window path, the bytes of a clean line, the file mode, no file,
+# a -t value spelled -jle, and a scrub failure that must not hide the call's own error
+def test_next361_a_nuclei_call_cut_at_the_window_is_scrubbed_too(ctx, tmp_path, monkeypatch):
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)], sleep=60)
+    monkeypatch.setattr(g, "window_left", lambda: 6.0)
+    with pytest.raises(WindowEnded):
+        g.call("nuclei", NUCLEI_JLE, "n.log")
+    assert json.loads((ctx.run_dir / "nuclei.jsonl").read_text()) == RAW_HIT_KEPT
+
+
+def test_next361_a_clean_line_beside_a_raw_one_keeps_its_bytes_and_the_file_its_mode(ctx, tmp_path):
+    clean = '{"template-id":"c","info":{"name":"n"},"matched-at":"http://192.0.2.5:80/"}'     # nuclei's compact form
+    path = ctx.run_dir / "nuclei.jsonl"
+    path.write_text("")
+    path.chmod(0o640)
+    g = fake_nuclei(ctx, tmp_path, [clean, json.dumps(RAW_HIT)])
+    g.call("nuclei", NUCLEI_JLE, "n.log")
+    assert path.read_text().splitlines()[0] == clean and "SECRET" not in path.read_text()
+    assert path.stat().st_mode & 0o777 == 0o640
+
+
+def test_next361_no_output_file_is_no_scrub(tmp_path):
+    _guard.scrub_nuclei_jsonl(tmp_path / "absent.jsonl")
+    assert not (tmp_path / "absent.jsonl").exists()
+
+
+def test_next361_no_flag_value_can_be_spelled_jle(ctx, tmp_path):
+    """critical r0 NIT-4: guard._jle_path reads the value after the first `-jle`; a `-t -jle` would make that a template
+    path. The grammar refuses any value that starts with '-', so the first `-jle` is always the flag."""
+    with pytest.raises(Refused, match="must not start with '-'"):
+        nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-t", "-jle", "-jle", "nuclei.jsonl"])
+
+
+def test_next361_a_failed_scrub_is_audited_and_never_hides_the_calls_own_error(ctx, tmp_path, monkeypatch):
+    def broken(path):
+        raise OSError("disk full")
+    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", broken)
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)], sleep=30)
+    with pytest.raises(_subprocess.TimeoutExpired):                # the timeout, not the OSError
+        g.call("nuclei", NUCLEI_JLE, "n.log", timeout=1.5)
+    assert audit_lines(tmp_path)[-1]["result"] == "SCRUB-FAILED" and "disk full" in audit_lines(tmp_path)[-1]["reason"]
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)])
+    with pytest.raises(OSError, match="disk full"):                # alone, the failure is the call's error
+        g.call("nuclei", NUCLEI_JLE, "n.log")
+
+
+# NEXT 361 r1 (pen SHOULD-2 + Swayam RUNS-KEEP-1N): the sweep scrubs only the files this run's own nuclei calls listed
+def listed_raw(ctx, rel: str) -> Path:
+    """A file a call of this run wrote and whose own scrub did not clean it, listed as the guard lists it."""
+    path = ctx.run_dir / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(RAW_HIT) + "\n")
+    with open(ctx.run_dir / _guard.NUCLEI_OUTPUTS, "a") as f:
+        f.write(rel + "\n")
+    return path
+
+
+def test_next361_a_call_start_never_sweeps_the_listed_files(ctx, tmp_path, monkeypatch):
+    """Final MIN-1 (scan time): a nuclei call scrubs its own file and the files whose own scrub failed, never every
+    listed file (O(calls^2): the 1,000-device harness's web stage went 58 -> 119 s). Counted work, not time."""
+    left = [listed_raw(ctx, f"nuclei/dev{i}-a.jsonl") for i in range(40)]
+    seen = []
+    real = _guard.scrub_nuclei_jsonl
+    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", lambda path: (seen.append(path), real(path)))
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)])
+    g.call("nuclei", NUCLEI_JLE, "n.log")
+    assert [p.name for p in seen] == ["nuclei.jsonl"]
+    assert all(json.loads(p.read_text()) == RAW_HIT for p in left)      # the run-end sweep's work, not a call's
+    assert (ctx.run_dir / _guard.NUCLEI_OUTPUTS).read_text().splitlines()[-1] == "nuclei.jsonl"
+    g.sweep_nuclei_raw(running_too=True)
+    assert all(json.loads(p.read_text()) == RAW_HIT_KEPT for p in left)
+
+
+def test_next361_a_file_whose_own_scrub_failed_is_retried_at_the_next_call(ctx, tmp_path, monkeypatch):
+    real, fail = _guard.scrub_nuclei_jsonl, {"on": True}
+
+    def flaky(path):
+        if fail["on"]:
+            raise OSError("disk full")
+        real(path)
+    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", flaky)
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)])
+    with pytest.raises(OSError, match="disk full"):
+        g.call("nuclei", NUCLEI_JLE, "n.log")
+    first = ctx.run_dir / "nuclei.jsonl"
+    assert json.loads(first.read_text()) == RAW_HIT and g._scrub_failed == {first}
+    fail["on"] = False
+    assert g.call("nuclei", ["-u", "http://192.0.2.5:80", "-as", "-jle", "other.jsonl"], "n2.log") == 0
+    assert json.loads(first.read_text()) == RAW_HIT_KEPT and g._scrub_failed == set()
+
+
+def test_next361_a_call_inside_an_outer_except_still_fails_on_its_own_scrub(ctx, tmp_path, monkeypatch):
+    """Final MIN-2: the call's own error is recorded explicitly; an outer handler's exception is not the call's."""
+    def broken(path):
+        raise OSError("disk full")
+    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", broken)
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)])
+    try:
+        raise KeyError("the caller's own handled error")
+    except KeyError:
+        with pytest.raises(OSError, match="disk full"):
+            g.call("nuclei", NUCLEI_JLE, "n.log")
+
+
+@pytest.mark.parametrize("exc", [ValueError("embedded null byte"), RecursionError("deep")])
+def test_next361_any_scrub_failure_is_audited(ctx, tmp_path, monkeypatch, exc):
+    """Final nit 2: not only an OSError; alone the failure is still the call's error."""
+    def broken(path):
+        raise exc
+    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", broken)
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)])
+    with pytest.raises(type(exc)):
+        g.call("nuclei", NUCLEI_JLE, "n.log")
+    assert audit_lines(tmp_path)[-1]["result"] == "SCRUB-FAILED"
+
+
+def test_next361_a_listed_line_with_a_nul_is_audited_and_the_sweep_goes_on(ctx, tmp_path):
+    with open(ctx.run_dir / _guard.NUCLEI_OUTPUTS, "w") as f:
+        f.write("bad\x00name.jsonl\n")
+    ok = listed_raw(ctx, "nuclei/dev1-a.jsonl")
+    nuclei_guard(ctx, tmp_path).sweep_nuclei_raw(running_too=True)
+    assert json.loads(ok.read_text()) == RAW_HIT_KEPT
+    assert any(r["result"] == "SCRUB-FAILED" for r in audit_lines(tmp_path))
+
+
+def test_next361_a_failed_write_leaves_the_original_whole(tmp_path, monkeypatch):
+    """Final nit 7 (mutant G11, a non-atomic write): the rename fails, the original keeps every byte, no temp is left."""
+    path = tmp_path / "n.jsonl"
+    path.write_text(json.dumps(RAW_HIT) + "\n")
+    before = path.read_bytes()
+
+    def refused(a, b):
+        raise OSError("rename refused")
+    monkeypatch.setattr(_guard.os, "replace", refused)
+    with pytest.raises(OSError, match="rename refused"):
+        _guard.scrub_nuclei_jsonl(path)
+    assert path.read_bytes() == before and [p.name for p in tmp_path.iterdir()] == ["n.jsonl"]
+
+
+def test_next361_the_sweep_does_not_follow_a_directory_symlink_to_a_sibling_run(ctx, tmp_path):
+    """Final MIN-4 (RUNS-KEEP-1N; mutant G8, normpath for resolve): a directory symlink inside this run's folder that
+    points at another run folder: the listed file behind it is that run's and stays exactly as it is."""
+    sibling = tmp_path / "20261130_100000"
+    sibling.mkdir()
+    old = sibling / "nuclei.jsonl"
+    old.write_text(json.dumps(RAW_HIT) + "\n")
+    before = old.read_bytes(), old.stat().st_mtime_ns, old.stat().st_ino
+    (ctx.run_dir / "link").symlink_to(sibling, target_is_directory=True)
+    with open(ctx.run_dir / _guard.NUCLEI_OUTPUTS, "w") as f:
+        f.write("link/nuclei.jsonl\n")
+    nuclei_guard(ctx, tmp_path).sweep_nuclei_raw(running_too=True)
+    assert (old.read_bytes(), old.stat().st_mtime_ns, old.stat().st_ino) == before
+    assert sorted(p.name for p in sibling.iterdir()) == ["nuclei.jsonl"]
+
+
+
+
+def test_next361_the_sweep_skips_a_file_a_running_call_still_writes(ctx, tmp_path):
+    live = listed_raw(ctx, "nuclei-pass-a.jsonl")
+    g = nuclei_guard(ctx, tmp_path)
+    g._jle_running.add(live.resolve())
+    g.sweep_nuclei_raw()
+    assert json.loads(live.read_text()) == RAW_HIT                  # untouched while its call runs
+    g.sweep_nuclei_raw(running_too=True)                             # the run's end
+    assert json.loads(live.read_text()) == RAW_HIT_KEPT
+
+
+def test_next361_the_sweep_never_touches_another_run_folder(ctx, tmp_path):
+    """RUNS-KEEP-1N: run folders from before 361 stay exactly as they are; a listed path that leaves this run's folder
+    (relative or absolute) is skipped."""
+    sibling = tmp_path / "20261130_100000"
+    sibling.mkdir()
+    old = sibling / "nuclei.jsonl"
+    old.write_text(json.dumps(RAW_HIT) + "\n")
+    before = old.read_bytes(), old.stat().st_mtime_ns
+    with open(ctx.run_dir / _guard.NUCLEI_OUTPUTS, "w") as f:
+        f.write(f"../{sibling.name}/nuclei.jsonl\n{old}\n")
+    nuclei_guard(ctx, tmp_path).sweep_nuclei_raw(running_too=True)
+    assert (old.read_bytes(), old.stat().st_mtime_ns) == before
+
+
+def test_next361_a_failed_sweep_is_audited_and_goes_on(ctx, tmp_path, monkeypatch):
+    bad, good = listed_raw(ctx, "nuclei/dev1-a.jsonl"), listed_raw(ctx, "nuclei/dev2-a.jsonl")
+    real = _guard.scrub_nuclei_jsonl
+
+    def broken_for_the_old_file(path):
+        if path.name == "dev1-a.jsonl":
+            raise OSError("read-only")
+        real(path)
+    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", broken_for_the_old_file)
+    nuclei_guard(ctx, tmp_path).sweep_nuclei_raw(running_too=True)     # never raises
+    assert json.loads(good.read_text()) == RAW_HIT_KEPT and json.loads(bad.read_text()) == RAW_HIT
+    assert any(r["result"] == "SCRUB-FAILED" and "read-only" in r["reason"] for r in audit_lines(tmp_path))

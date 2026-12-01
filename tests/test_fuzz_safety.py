@@ -265,7 +265,9 @@ MISC = ("100", "1000", "full", "s", "c", "default", "vuln", "10s", "30s", "sha25
 FOREIGN = ("-iL", "-iR", "-T4", "-T5", "-T3", "--min-rate", "-oN", "-oA", "-rl", "-rate", "-c",
            "-t", "-retries", "-l", "-list", "-M", "-x", "-A", "--privileged", "-headless",
            "-tags", "-etags", "-ni", "-duc", "--localnet", "--file", "--logfile", "--ip",
-           "--warnings", "--connect-timeout", "-per-host-rate-limit", "-irr", "--", "-")
+           "--warnings", "--connect-timeout", "-per-host-rate-limit", "-irr", "--", "-",
+           # NEXT 361: nuclei's raw request/response switches (the grammar forces -omit-raw; a caller sets none)
+           "-include-rr", "-omit-raw", "-or", "-sresp", "-store-resp", "-srd", "-store-resp-dir")
 ALL_FLAGS = tuple(sorted({f for g in GRAMMARS.values() for f in (*g.bare, *g.valued)}
                          | set(FOREIGN)))
 
