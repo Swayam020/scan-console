@@ -323,14 +323,24 @@ def outside_hosts(path: Path) -> set[str]:
     glued to an escape, `%2f%2fhttp://x`, is flagged since). That costs no outside request: the target only answers
     with a Location header, and the only 2 of them that follow redirects stay on the target's own host.
     A template that cannot be read or parsed gives `{UNREADABLE}`: it is excluded (fail closed)."""
+    return hosts_of_template(read_template(path), path)
+
+
+def read_template(path: Path):
+    """A template parsed once (NEXT 352: the outside-fetch and the safety detector read the same parse): its data, None for
+    an empty file, or UNREADABLE when it cannot be read or parsed."""
     try:
-        data = yaml.load(Path(path).read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+        return yaml.load(Path(path).read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     except (OSError, yaml.YAMLError, UnicodeDecodeError, ValueError, RecursionError):
-        return {UNREADABLE}                        # fail closed (NEXT 110 F4): excluded, not allowed
+        return UNREADABLE                          # fail closed (NEXT 110 F4): excluded, not allowed
+
+
+def hosts_of_template(data, path: Path) -> set[str]:
+    """outside_hosts of an already parsed template (read_template's result)."""
     if data is None:
         return set()                               # an empty file is no template at all
     if not isinstance(data, dict):
-        return {UNREADABLE}
+        return {UNREADABLE}                        # UNREADABLE itself, or a list/scalar document
     try:
         return _hosts_of(data, path)
     except Exception:                              # NEXT 123 NEW-4: a RecursionError, or anything else, in ONE template's walk

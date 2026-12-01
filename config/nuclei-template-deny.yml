@@ -1,0 +1,10 @@
+# NEXT 352 (pen ruling 1 Dec): nuclei templates that never run, whatever the tree or the structural rules say
+# (scanengine/template_safety.py). The guard's one -et list always holds them. Paths are relative to the templates dir.
+# A change here changes the list's cache key and goes through the safety review (the test pins this file's sha256).
+templates:
+  - path: http/cves/2020/CVE-2020-6287.yaml
+    reason: SAP RECON - one POST that creates an administrator user on the target
+  - path: http/cves/2023/CVE-2023-6549.yaml
+    reason: Citrix NetScaler - unsafe raw GET with a 20 KB Host line (an out-of-bounds read on the target)
+  - path: http/cves/2021/CVE-2021-33044.yaml
+    reason: Dahua - authentication-bypass POST to the device's login
