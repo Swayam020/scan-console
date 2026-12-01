@@ -3,7 +3,8 @@ a network or security appliance whose only role evidence is SSH (port 22) read `
 of 1 Dec had firewall, Wi-Fi and wireless-bridge makers' devices counted as servers missing an agent. One role rule,
 `network-device`, directly before `linux`: a narrow list of makers whose cards are, in an office, almost only in network
 gear, plus port 22. Plain "Cisco Systems" (UCS servers) and Netgear (ReadyNAS) stay `linux` until role rules can exclude
-server ports (NEXT 315). Vendor strings are the IEEE registry's own spellings; addresses RFC 5737."""
+server ports: NEXT 315 gives them a second rule of their own, with the server ports excluded
+(tests/test_next315_role_ports_none.py). Vendor strings are the IEEE registry's own spellings; addresses RFC 5737."""
 import re
 from pathlib import Path
 
@@ -35,7 +36,7 @@ NETWORK_GEAR = ["Palo Alto Networks", "Ruckus Wireless", "Cambium Networks Limit
                 "PePWave Ltd"]
 
 # makers that also ship server or PC cards, or another maker's near-namesake: they stay `linux` on 22
-STAYS_LINUX = ["Cisco Systems, Inc", "Cisco SPVTG", "Cisco-Linksys, LLC", "NETGEAR", "Brocade Communications Systems LLC",
+STAYS_LINUX = ["Cisco SPVTG", "Cisco-Linksys, LLC", "Brocade Communications Systems LLC",
                "Allied Telesis, Inc.", "New H3C Technologies Co., Ltd", "Sangfor Technologies Inc.",
                "Ruijie Networks Co.,LTD", "ASUSTek COMPUTER INC.", "TP-LINK TECHNOLOGIES CO.,LTD.", "Juniper Systems",
                "WatchGuard Video", "UAB \"Teltonika Telematics\"", "Hewlett Packard Enterprise", "Intel Corporate", ""]
@@ -64,12 +65,13 @@ def test_only_devices_that_were_linux_move():
 
 
 def test_the_rule_sits_directly_before_linux_and_reads_only_maker_and_ssh():
+    """NEXT 315 adds a second network-device rule (Cisco Systems, Netgear) between this one and linux."""
     rs = load(CONFIG_RULES).roles
     i = next(i for i, r in enumerate(rs) if r.role == "network-device")
-    assert rs[i + 1].role == "linux" and rs[i + 1].when == {"ports_any": [22]}
+    assert rs[i + 1].role == "network-device" and rs[i + 2].role == "linux" and rs[i + 2].when == {"ports_any": [22]}
     assert rs[i - 1].role == "windows"
     assert set(rs[i].when) == {"vendor_regex", "ports_any"} and rs[i].when["ports_any"] == [22]
-    assert sum(r.role == "network-device" for r in rs) == 1
+    assert sum(r.role == "network-device" for r in rs) == 2
 
 
 def test_the_maker_pattern_never_matches_plain_cisco_or_netgear():
@@ -162,15 +164,16 @@ def test_likely_roles_names_mikrotik_by_its_registry_name():
 
 
 def test_likely_roles_gear_makers_are_on_the_role_rule():
-    """The two lists in step (spec §3): each likely-roles network-gear maker is one the role rule names, except Aruba
-    (no registry entry of its own), plain Cisco and Netgear (they also make servers and NAS boxes: NEXT 315)."""
-    want = next(r for r in load(CONFIG_RULES).roles if r.role == "network-device").when["vendor_regex"]
+    """The two lists in step (spec §3): each likely-roles network-gear maker is one a network-device role rule names, except
+    Aruba (no registry entry of its own). Plain Cisco and Netgear are NEXT 315's rule's (server ports excluded)."""
+    wants = [r.when["vendor_regex"] for r in load(CONFIG_RULES).roles if r.role == "network-device"]
     spelled = {"Juniper": "Juniper Networks", "Palo Alto": "Palo Alto Networks", "Ruckus": "Ruckus Wireless",
-               "Ubiquiti": "Ubiquiti Inc", "Fortinet": "Fortinet, Inc.", "Extreme Networks": "Extreme Networks, Inc."}
+               "Ubiquiti": "Ubiquiti Inc", "Fortinet": "Fortinet, Inc.", "Extreme Networks": "Extreme Networks, Inc.",
+               "Cisco": "Cisco Systems, Inc", "Netgear": "NETGEAR"}
     for name in _likely_gear():
-        if name in ("Aruba", "Cisco", "Netgear"):      # Cisco, Netgear: they also make servers and NAS boxes (NEXT 315)
+        if name == "Aruba":
             continue
-        assert re.search(want, spelled.get(name, name)), name
+        assert any(re.search(w, spelled.get(name, name)) for w in wants), name
 
 
 def _offers(vendor, ports, role):

@@ -20,6 +20,9 @@ CONDITIONS = {"ports_all", "ports_any", "name_regex", "vendor_regex", "product_r
               "role_in", "wazuh", "wazuh_status", "smb_signing", "smbv1", "smb_dc", "tls_ids_any",
               "tls_severity_at_least", "ssh_fail", "vuln_kev", "vuln_epss_min", "vuln_confidence_in",
               "hypervisor_esxi"}
+# NEXT 315: a role rule may also say which ports must NOT be open (a network maker's SSH box that also answers on a server
+# port is a server). Role rules only: a finding's unconfirmed-port marking reads positive port conditions alone.
+ROLE_CONDITIONS = CONDITIONS | {"ports_none"}
 # The vulns step's rows (device["vulns"], scanengine/vulns.py): every vuln_* condition in a rule
 # must hold on ONE row. A device the step never looked up has no "vulns" key and matches none.
 VULN_KEYS = ("vuln_kev", "vuln_epss_min", "vuln_confidence_in")
@@ -96,13 +99,15 @@ def _is_names(value) -> bool:
     return bool(value) and isinstance(value, list) and all(isinstance(x, str) for x in value)
 
 
-def _check_when(when) -> str | None:
+def _check_when(when, allowed=CONDITIONS) -> str | None:
     if not isinstance(when, dict) or not when:
         return "when must be a non-empty mapping"
-    unknown = sorted(set(when) - CONDITIONS)
+    if "ports_none" in when and "ports_none" not in allowed:
+        return "ports_none is a role-rule condition only"
+    unknown = sorted(set(when) - allowed)
     if unknown:
         return f"unknown condition {unknown[0]!r}"
-    for key in ("ports_all", "ports_any"):
+    for key in ("ports_all", "ports_any", "ports_none"):
         if key in when and not _is_ports(when[key]):
             return f"{key} must be a non-empty list of ports 1-65535"
     for key in REGEX_KEYS:
@@ -218,7 +223,7 @@ def _parse(raw: dict, builtin: bool = True) -> RuleSet:
     _parse_fragile(raw, rs, builtin)
     for i, item in enumerate(raw.get("roles") or []):
         problem = ("must be a mapping" if not isinstance(item, dict)
-                   else "role is required" if not item.get("role") else _check_when(item.get("when")))
+                   else "role is required" if not item.get("role") else _check_when(item.get("when"), ROLE_CONDITIONS))
         if problem:
             rs.errors.append(f"roles[{i}]: {problem}")
             continue
@@ -351,6 +356,7 @@ def matches(device: dict, when: dict, critical: bool = False) -> bool:
         ok = {
             "ports_all": lambda: set(want) <= open_ports,
             "ports_any": lambda: bool(set(want) & open_ports),
+            "ports_none": lambda: not set(want) & open_ports,           # NEXT 315: role rules only (_check_when)
             "name_regex": lambda: any(re.search(want, n) for n in _names(device)),
             "vendor_regex": lambda: bool(re.search(want, device["vendor"] or "")),
             "product_regex": lambda: any(re.search(want, p["product"] or "") for p in device["ports"]),
@@ -476,27 +482,32 @@ def fragile_hit(device: dict, when: dict) -> str | None:
 def assign_roles(devices: list[dict], roles: list[RoleRule]) -> None:
     """First match wins. Each device is also judged on its confirmed ports alone (UNCONF-MARK-1,
     laptop U-1): when that gives another role, `role_confirmed` keeps it and `role_unconfirmed_ports`
-    the unconfirmed ports the chosen rule leans on. No rule condition is negative over ports (ports
-    only via ports_all / ports_any / product_regex, and an unconfirmed port has no product), so the
-    two can differ only because of an unconfirmed port. Both passes see the device as it came in
+    the unconfirmed ports the chosen rule leans on. The two can differ only because of an unconfirmed port (an
+    unconfirmed port has no product): one a positive condition (ports_all / ports_any) of the chosen rule reads, or one a
+    role rule's ports_none (NEXT 315) refuses, so the rule the confirmed ports alone would give is passed over. The full set
+    chooses, so an unconfirmed server port keeps a box a server. Both passes see the device as it came in
     (tpm3 review I-1d), never the role this pass sets."""
     for d in devices:
         d.pop("role_unconfirmed_ports", None)
         d.pop("role_confirmed", None)
         plain = _confirmed_only(d)
-        chosen = next((r for r in roles if matches(d, r.when)), None)
+        at, chosen = next(((i, r) for i, r in enumerate(roles) if matches(d, r.when)), (len(roles), None))
         d["role"] = chosen.role if chosen is not None else "unknown"
         marked = {p["port"] for p in d["ports"] if p.get("unconfirmed")}
         if chosen is None or not marked:
             continue
-        plain_role = next((r.role for r in roles if matches(plain, r.when)), "unknown")
+        plain_at, plain_rule = next(((i, r) for i, r in enumerate(roles) if matches(plain, r.when)), (len(roles), None))
+        plain_role = plain_rule.role if plain_rule is not None else "unknown"
         if plain_role != chosen.role:
             wanted = {n for k in ("ports_all", "ports_any") for n in chosen.when.get(k, [])}
+            if plain_at < at:                   # review 445296d0 SHOULD-1: only a rule ahead of the chosen one was passed over
+                wanted |= set(plain_rule.when.get("ports_none", []))
             d["role_confirmed"] = plain_role
             # `or sorted(marked)`: a defensive fallback that marks every unconfirmed port rather than
-            # none. With today's conditions it is not reached: the confirmed copy can lose a role only
-            # through a ports_all / ports_any port (an unconfirmed port has no product and no vuln
-            # rows), so marked & wanted is never empty; a future port-reading condition would land here.
+            # none. With today's conditions it is not reached: the confirmed copy can differ only through a
+            # ports_all / ports_any port of the chosen rule or a ports_none port of the passed-over one (an
+            # unconfirmed port has no product and no vuln rows), so marked & wanted is never empty; a future
+            # port-reading condition would land here.
             d["role_unconfirmed_ports"] = sorted(marked & wanted) or sorted(marked)
 
 

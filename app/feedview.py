@@ -656,7 +656,7 @@ def _diff_event(diff: dict, devices: list[dict], named=None) -> dict:
 # product_regex and vuln_* (-sV products and the CVE rows), name_regex (names come from versions' nbstat, rdp-ntlm-info and
 # ssl-cert: review fb8f15f0 MUST-A2) and smb_signing (with the smb stage stopped it is versions' smb2-security-mode, a default
 # script: scanengine/inventory.py smb_signing). role_in is judged by the roles it names (_held_by).
-SAFE_CONDITIONS = frozenset({"ports_all", "ports_any", "vendor_regex", "wazuh", "wazuh_status", "smbv1", "smb_dc",
+SAFE_CONDITIONS = frozenset({"ports_all", "ports_any", "ports_none", "vendor_regex", "wazuh", "wazuh_status", "smbv1", "smb_dc",
                              "tls_ids_any", "tls_severity_at_least", "ssh_fail"})
 HELD_CONDITIONS = frozenset(rules_mod.CONDITIONS) - SAFE_CONDITIONS - {"role_in"}
 
