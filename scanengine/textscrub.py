@@ -5,8 +5,10 @@ from __future__ import annotations
 import re
 
 # C0 and DEL, C1, bidi overrides/isolates and marks, zero-width characters: none prints, and a right-to-left override
-# would reorder a cell in the client's PDF
-CTRL = re.compile("[\x00-\x1f\x7f-\x9f​-‏‪-‮⁦-⁩﻿]+")
+# would reorder a cell in the client's PDF. NEXT 385 (363 review nit 2): also the soft hyphen, the Arabic letter mark (a bidi
+# mark), the Mongolian vowel separator, the line and paragraph separators, the word joiner and the invisible operators.
+CTRL = re.compile("[\x00-\x1f\x7f-\x9f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064"
+                  "\u2066-\u2069\ufeff]+")
 
 
 def scrub(value, limit: int | None = None) -> str:
