@@ -527,9 +527,11 @@ class Guard:
 
     def _refuse_listed_templates(self, final: list[str]) -> None:
         """NEXT 352 belt: a `-t` that names a FILE on this run's exclusion list (outside fetch or template safety) is
-        refused, however it is spelled (`./x`, `a/../x`, `a//x`, an absolute path, a symlink inside the tree). nuclei
-        3.11.1's -et already removes such a file (an explicit -t included, measured 1 Dec); this holds if a later nuclei
-        changes that. A `-t` directory stays allowed: nuclei expands it and -et filters what it holds. Callers (the web
+        refused, however it is spelled (`./x`, `a/../x`, `a//x`, an absolute path, a symlink inside the tree); a glob
+        (`*`, `?`, `[`), which nuclei would expand, never reaches here: the grammar refuses it (grammar.template, safety
+        final MIN-2). nuclei 3.11.1's -et already removes such a file (an explicit -t included, measured 1 Dec); this
+        holds if a later nuclei changes that. A `-t` directory stays allowed: nuclei expands it and -et filters what it
+        holds. A symlinked directory is not resolved here (0 in the tree, 1 Dec: NEXT 373). Callers (the web
         stage's Pass A/B) drop listed files before they build a call, so this never fires in the normal flow."""
         listed = self.excluded_templates()
         root = Path(self.ctx.templates_dir).resolve()

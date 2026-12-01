@@ -1474,6 +1474,33 @@ def test_an_absolute_t_or_a_symlink_to_a_listed_file_is_refused(ctx, tmp_path):
             nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-t", value])
 
 
+@pytest.mark.parametrize("value", ["http/cves/2020/CVE-2020-62*.yaml", "http/cves/2020/*", "http/cves/*/CVE-2020-6287.yaml"])
+def test_a_t_glob_that_could_reach_a_listed_file_is_refused_and_audited(ctx, tmp_path, value):
+    """Safety final MIN-2: nuclei expands `*` in -t (findGlobPathMatches); the guard never hands it a pattern."""
+    target = ctx.templates_dir / DENIED
+    target.parent.mkdir(parents=True)
+    target.write_text("id: x\n")
+    with pytest.raises(Refused, match="glob"):
+        nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-t", value])
+    assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"
+
+
+def test_a_malformed_denylist_means_no_nuclei_call_at_all(ctx, tmp_path, monkeypatch):
+    """Safety final MIN-6, through the guard: a deny file that reads but is malformed refuses the call (fail closed)."""
+    from scanengine import outside_fetch
+    bad = tmp_path / "deny.yml"
+    bad.write_text("templates:\n  - path: a.txt\n    reason: r\n")
+    monkeypatch.setattr(outside_fetch.template_safety, "DENY_FILE", bad)
+    monkeypatch.setattr(outside_fetch, "exclusion_file",
+                        lambda d, cache_dir=None: outside_fetch.real_exclusion_file(d, tmp_path / "cache"))
+    (ctx.templates_dir / "http").mkdir(parents=True, exist_ok=True)
+    (ctx.templates_dir / "http" / "g.yaml").write_text("id: g\ninfo: {name: g, severity: info}\nhttp:\n  - method: GET\n"
+                                                      "    path: ['{{BaseURL}}']\n")
+    with pytest.raises(Refused, match="nuclei not run.*safety lists"):
+        nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
+    assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"
+
+
 @pytest.mark.parametrize("value", ["http/cves/", "http/cves/2020", "http/technologies/tech-detect.yaml"])
 def test_a_t_directory_or_an_unlisted_file_is_allowed(ctx, tmp_path, value):
     argv = nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-t", value])

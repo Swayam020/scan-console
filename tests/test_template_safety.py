@@ -222,14 +222,61 @@ def test_a_payload_file_without_a_tree_to_read_it_from_is_flagged():
 
 
 # the pinned files: any change goes through the safety review
-DENY_SHA256 = "69dcfe31c3549fa1abdd264722214f74941b6f56c2eae6807da3910860b34aba"
+DENY_SHA256 = "365363ca17bc2d7e17b6defe510ea78e0b2d926bc2fa26fb6d667204d84ccb9c"
 ALLOW_SHA256 = "3f3a997357bd8b0a697a58978c8749d3ab15f02cdcdbec7f372e37744e4b7823"
 NAMED = ("http/cves/2020/CVE-2020-6287.yaml", "http/cves/2023/CVE-2023-6549.yaml", "http/cves/2021/CVE-2021-33044.yaml")
+# safety final 3802952a MUST-1 + the pen's wider sweep: a GET that runs a command or code on the target (no `rce` tag)
+COMMANDS = ('http/cves/2022/CVE-2022-36804.yaml',
+            'http/cves/2024/CVE-2024-3273.yaml',
+            'http/cves/2021/CVE-2021-41749.yaml',
+            'http/vulnerabilities/backdoor/sap-netweaver-backdoor.yaml',
+            'http/cves/2022/CVE-2022-33891.yaml',
+            'http/cves/2022/CVE-2022-22954.yaml',
+            'http/cves/2019/CVE-2019-0232.yaml',
+            'http/cves/2019/CVE-2019-13372.yaml',
+            'http/cves/2001/CVE-2001-0537.yaml',
+            'http/vulnerabilities/jolokia/jolokia-file-read-compilerdirectivesadd.yaml',
+            'http/vulnerabilities/springboot/springboot-actuators-jolokia-xxe.yaml')
+# found by the same sweep: a GET that changes the target's state (a password, settings, a user, a restore)
+WRITES = ('http/cves/2025/CVE-2025-0674.yaml',
+          'http/cves/2024/CVE-2024-5910.yaml',
+          'http/cves/2021/CVE-2021-31249.yaml',
+          'http/cves/2018/CVE-2018-12675.yaml',
+          'http/cves/2017/CVE-2017-12794.yaml',
+          'http/cves/2024/CVE-2024-12209.yaml')
+# DQ-1 (pen 1 Dec): a login with a fixed or forged credential, none tagged default-login (CAM-DEFLOGIN-1N's spec first)
+LOGINS = ('http/cves/2020/CVE-2020-29583.yaml',
+          'http/cves/2024/CVE-2024-20439.yaml',
+          'http/cves/2025/CVE-2025-32815.yaml',
+          'http/cves/2019/CVE-2019-25246.yaml',
+          'http/cves/2021/CVE-2021-28149.yaml',
+          'http/cves/2021/CVE-2021-28150.yaml',
+          'http/cves/2021/CVE-2021-26294.yaml',
+          'http/cves/2016/CVE-2016-0957.yaml',
+          'http/cves/2025/CVE-2025-34023.yaml',
+          'http/cves/2017/CVE-2017-9833.yaml',
+          'http/cves/2023/CVE-2023-23063.yaml',
+          'http/cnvd/2020/CNVD-2020-23735.yaml',
+          'http/cves/2017/CVE-2017-5689.yaml',
+          'http/cves/2018/CVE-2018-8715.yaml',
+          'http/cves/2026/CVE-2026-85595.yaml')
 
 
-def test_the_denylist_is_pinned_and_holds_the_three_named_templates():
+def test_the_denylist_is_pinned_and_holds_every_named_template():
     assert hashlib.sha256(ts.DENY_FILE.read_bytes()).hexdigest() == DENY_SHA256
-    assert set(NAMED) <= set(ts.denied())
+    got = ts.denied()
+    assert set(NAMED + COMMANDS + WRITES + LOGINS) == set(got) and len(got) == 35
+    assert all(len(got[p]) > 20 for p in got)                      # each with its own reason
+
+
+# safety final N4: the rule code is pinned to the detector version, so a rule change cannot keep a stale cached list
+RULES_PIN = ("safety/3", "74eb2dae044a91fe581fb436d769b907bf4b8e6e55d090ee2317efb13ab136e8")
+
+
+def test_the_rule_code_is_pinned_to_its_detector_version():
+    import inspect
+    got = (ts.DETECTOR, hashlib.sha256(inspect.getsource(ts).encode()).hexdigest())
+    assert got == RULES_PIN, "template_safety.py changed: bump DETECTOR if what it flags can change, then re-pin"
 
 
 def test_the_allowlist_is_pinned_and_starts_empty():

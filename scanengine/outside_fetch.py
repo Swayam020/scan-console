@@ -30,7 +30,9 @@ from scanengine import template_safety
 from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES, UNREADABLE, hosts_of_template, read_template
 from scanengine.run import private_mkdir
 
-DETECTOR = "outside-hosts/11"          # bump when outside_hosts changes what it flags: the cache then rebuilds
+DETECTOR = "outside-hosts/12"          # bump when outside_hosts changes what it flags: the cache then rebuilds
+                                       # (12: the walk reads .json templates too, NEXT 352 safety final MIN-1)
+TEMPLATE_SUFFIXES = (".yaml", ".yml", ".json")     # compared lower-cased
 HEADER = "# scan-console outside-fetch exclusions ({key}): one template path per line, relative to the templates dir\n"
 
 
@@ -91,9 +93,10 @@ def tree_key(root: Path) -> str:
 
 def _templates(root: Path):
     """(relative path, stat) of every template file of the tree: a .yaml or .yml suffix in any case, the test Pass B's tag
-    index uses (nuclei_pass_b), so no file it can hand to -t is left unwalked (r0 review NIT-4)."""
+    index uses (nuclei_pass_b), so no file it can hand to -t is left unwalked (r0 review NIT-4); and .json, a template
+    format nuclei 3.11 loads too (safety final MIN-1: a .json that is no template is listed, unknown or unreadable)."""
     for p in root.rglob("*"):
-        if p.suffix.lower() in (".yaml", ".yml") and p.is_file():
+        if p.suffix.lower() in TEMPLATE_SUFFIXES and p.is_file():
             yield p.relative_to(root).as_posix(), p.stat()
 
 

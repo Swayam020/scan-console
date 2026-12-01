@@ -8,3 +8,70 @@ templates:
     reason: Citrix NetScaler - unsafe raw GET with a 20 KB Host line (an out-of-bounds read on the target)
   - path: http/cves/2021/CVE-2021-33044.yaml
     reason: Dahua - authentication-bypass POST to the device's login
+  # Safety final 3802952a MUST-1 + the pen's sweep (1 Dec): a GET that runs a command or code on the target, no `rce` tag
+  - path: http/cves/2022/CVE-2022-36804.yaml
+    reason: "Bitbucket - GET argument injection that runs `id` on the server, once per repository"
+  - path: http/cves/2024/CVE-2024-3273.yaml
+    reason: "D-Link NAS - GET command injection that runs `id`, with the hard-coded messagebus account"
+  - path: http/cves/2021/CVE-2021-41749.yaml
+    reason: "Craft CMS - template injection that runs `cat /etc/passwd` and returns it"
+  - path: http/vulnerabilities/backdoor/sap-netweaver-backdoor.yaml
+    reason: "SAP NetWeaver - runs `ls` through an attacker's webshell"
+  - path: http/cves/2022/CVE-2022-33891.yaml
+    reason: "Apache Spark UI - doAs command injection that runs `echo ... | rev`"
+  - path: http/cves/2022/CVE-2022-22954.yaml
+    reason: "VMware Workspace ONE - FreeMarker template injection that runs `cat /etc/hosts`"
+  - path: http/cves/2019/CVE-2019-0232.yaml
+    reason: "Apache Tomcat CGI on Windows - command-line injection that runs `echo`"
+  - path: http/cves/2019/CVE-2019-13372.yaml
+    reason: "D-Link Central WiFi Manager - PHP code injection through the username cookie (runs `echo`)"
+  - path: http/cves/2001/CVE-2001-0537.yaml
+    reason: "Cisco IOS - authentication bypass that runs the privileged `show config` command"
+  - path: http/vulnerabilities/jolokia/jolokia-file-read-compilerdirectivesadd.yaml
+    reason: "Jolokia - runs a JVM diagnostic command (compilerDirectivesAdd) to read a file"
+  - path: http/vulnerabilities/springboot/springboot-actuators-jolokia-xxe.yaml
+    reason: "Jolokia - calls logback reloadByURL, which resets the application's logging configuration"
+  # The same sweep: a GET that changes the target's state
+  - path: http/cves/2025/CVE-2025-0674.yaml
+    reason: "Elber - a GET that sets the device password to admin1234"
+  - path: http/cves/2024/CVE-2024-5910.yaml
+    reason: "Palo Alto Expedition - restoreAdmin.php resets the administrator password"
+  - path: http/cves/2021/CVE-2021-31249.yaml
+    reason: "CHIYU TCP/IP converter - a GET that applies device-name and IP settings"
+  - path: http/cves/2018/CVE-2018-12675.yaml
+    reason: "SV3C camera - a set command (setmobilesnapattr) on the camera"
+  - path: http/cves/2017/CVE-2017-12794.yaml
+    reason: "Django demo route /create_user/ - a GET that creates a user"
+  - path: http/cves/2024/CVE-2024-12209.yaml
+    reason: "WP Umbrella - drives the plugin's backup-restore routine to include a file"
+  # DQ-1 (pen 1 Dec): a login with a fixed or forged credential, no `default-login` tag (CAM-DEFLOGIN-1N's spec first)
+  - path: http/cves/2020/CVE-2020-29583.yaml
+    reason: "Zyxel - logs in with the zyfwp backdoor account"
+  - path: http/cves/2024/CVE-2024-20439.yaml
+    reason: "Cisco Smart Licensing Utility - logs in with the static administrator credential"
+  - path: http/cves/2025/CVE-2025-32815.yaml
+    reason: "Infoblox NetMRI - logs in with a hard-coded credential, then reads /etc/shadow"
+  - path: http/cves/2019/CVE-2019-25246.yaml
+    reason: "camera - logs in with admin:admin, then reads /etc/passwd"
+  - path: http/cves/2021/CVE-2021-28149.yaml
+    reason: "Hongdian router - logs in with guest:guest, then path traversal"
+  - path: http/cves/2021/CVE-2021-28150.yaml
+    reason: "Hongdian router - logs in with guest:guest and downloads the configuration backup"
+  - path: http/cves/2021/CVE-2021-26294.yaml
+    reason: "AfterLogic - logs in with the hard-coded caldav_public_user account"
+  - path: http/cves/2016/CVE-2016-0957.yaml
+    reason: "Adobe AEM - logs in with admin:admin through a dispatcher bypass"
+  - path: http/cves/2025/CVE-2025-34023.yaml
+    reason: "Karel - logs in with admin:admin, then path traversal"
+  - path: http/cves/2017/CVE-2017-9833.yaml
+    reason: "Boa camera - logs in with admin:admin (NAME/PWD), then reads a file"
+  - path: http/cves/2023/CVE-2023-23063.yaml
+    reason: "Cellinx - logs in as root with a hard-coded password hash, then reads /etc/passwd"
+  - path: http/cnvd/2020/CNVD-2020-23735.yaml
+    reason: "Xunchi CMS - uses the hard-coded backup password to read a file"
+  - path: http/cves/2017/CVE-2017-5689.yaml
+    reason: "Intel AMT - logs in as admin with an empty digest response"
+  - path: http/cves/2018/CVE-2018-8715.yaml
+    reason: "Appweb - logs in as admin with a digest header and no password"
+  - path: http/cves/2026/CVE-2026-85595.yaml
+    reason: "Traefik - digest login as an unknown user (empty secret)"

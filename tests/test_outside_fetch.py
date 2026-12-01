@@ -103,6 +103,9 @@ def test_the_installed_tree_list_covers_everything_pass_a_pass_b_and_as_could_re
     from scanengine import template_safety
     named = ["http/cves/2020/CVE-2020-6287.yaml", "http/cves/2023/CVE-2023-6549.yaml", "http/cves/2021/CVE-2021-33044.yaml"]
     assert set(named) <= got
+    # safety final 3802952a: every denylist path is a file of this tree (a misspelt or moved path would deny nothing)
+    assert [p for p in template_safety.denied() if not (INSTALLED / p).is_file()] == []
+    assert set(template_safety.denied()) <= got
     for rel in named:
         if (INSTALLED / rel).is_file():
             assert template_safety.unsafe_reasons(outside_fetch.read_template(INSTALLED / rel), INSTALLED, INSTALLED / rel)
@@ -317,8 +320,9 @@ def test_the_three_named_shapes_and_the_denylist_are_in_the_list_and_counted(tmp
     words = line.split()
     assert words[2] == outside_fetch.filter_id()
     counts = dict(zip(words[4::2], map(int, words[5::2])))
+    denied = len(outside_fetch.template_safety.denied())
     assert counts == {"unsafe": 1, "method": 2, "size": 1, "burst": 0, "payloads": 0, "fuzzing": 0, "network": 0,
-                      "unknown": 0, "denied": 3, "lifted": 0, "flagged": 6}        # 3 shapes + 3 denied, distinct
+                      "unknown": 0, "denied": denied, "lifted": 0, "flagged": 3 + denied}      # 3 shapes + denied, distinct
     stats = outside_fetch.parse_list(f.read_text())
     assert stats.safety == counts and stats.filter == outside_fetch.filter_id() and "http/sap.yaml" in stats.paths
 
@@ -383,7 +387,7 @@ def test_the_allowlist_lifts_a_safety_flag_by_sha256_but_never_an_outside_fetch_
     import hashlib
     root = tree(tmp_path)
     (root / "http" / "p.yaml").write_text(POST)
-    both = POST.replace("{{BaseURL}}/x", "https://test.s3.amazonaws.com/x")
+    both = POST.replace("{{BaseURL}}/x", "https://bucket.example.com/x")          # final N2: example.com only
     (root / "http" / "both.yaml").write_text(both)
     sha = {rel: hashlib.sha256((root / rel).read_bytes()).hexdigest() for rel in ("http/p.yaml", "http/both.yaml")}
     allow = tmp_path / "allow.yml"
@@ -418,3 +422,43 @@ def test_a_template_with_an_upper_case_suffix_is_walked_like_pass_b_indexes_it(t
     root = tree(tmp_path)
     (root / "http" / name).write_text(POST)
     assert f"http/{name}" in lines(REAL(root, tmp_path / "cache"))
+
+
+def test_a_json_template_is_walked_and_vetted_like_a_yaml_one(tmp_path):
+    """Safety final MIN-1: nuclei 3.11 loads a .json template (GetTemplateFormatFromExt), so the walk reads one too: a
+    POST in JSON is on the list, and a .json that is no template is listed as unknown or unreadable, never skipped."""
+    import json as _json
+    import yaml as _yaml
+    root = tree(tmp_path)
+    (root / "http" / "p.json").write_text(_json.dumps(_yaml.safe_load(POST)))
+    (root / "http" / "stats.JSON").write_text('{"templates": 1}')
+    (root / "http" / "lines.json").write_text('{"a": 1}\n{"b": 2}\n')
+    got = lines(REAL(root, tmp_path / "cache"))
+    assert {"http/p.json", "http/stats.JSON", "http/lines.json"} <= set(got)
+
+
+@pytest.mark.parametrize("text", ["templates:\n  - path: a.txt\n    reason: r\n", "templates: []\n",
+                                  "templates:\n  - path: a.yaml\n", "templates: x\n"])
+def test_a_readable_but_malformed_denylist_stops_the_build(tmp_path, monkeypatch, text):
+    """Safety final MIN-6 (mutant X2): a deny file that reads but is no list of paths with reasons is no empty denylist."""
+    root = tree(tmp_path)
+    bad = tmp_path / "deny.yml"
+    bad.write_text(text)
+    monkeypatch.setattr(outside_fetch.template_safety, "DENY_FILE", bad)
+    with pytest.raises(outside_fetch.OutsideFetchError, match="safety lists"):
+        REAL(root, tmp_path / "cache")
+    assert not list((tmp_path / "cache").glob("*.list"))
+
+
+def test_a_safety_line_that_does_not_count_every_rule_is_refused(tmp_path):
+    """Safety final N1 (mutant X20): parse_list wants every rule counted, in order."""
+    f = REAL(tree(tmp_path), tmp_path / "cache")
+    text = f.read_text()
+    (line,) = safety_line(f)
+    words = line.split()
+    short = " ".join(words[:4] + words[6:])                       # the first rule's pair gone; the trailer still matches
+    with pytest.raises(outside_fetch.OutsideFetchError, match="every rule"):
+        outside_fetch.parse_list(text.replace(line, short))
+    swapped = " ".join(words[:4] + words[6:8] + words[4:6] + words[8:])
+    with pytest.raises(outside_fetch.OutsideFetchError, match="every rule"):
+        outside_fetch.parse_list(text.replace(line, swapped))
