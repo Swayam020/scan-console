@@ -242,8 +242,17 @@ fragile:
     when: { on_link: true, vendor_regex: "(?i)american power conversion|schneider|eaton|vertiv|liebert|cyberpower|raritan" }
   - id: voip-maker                       # phone makers only: PBXs listen on SIP too
     when: { on_link: true, vendor_regex: "(?i)polycom|yealink|grandstream|cisco-linksys|avaya|snom|fanvil", ports_any: [5060, 5061] }
+  # NEXT 339: BGP 179, unless a Kubernetes API (6443), kubelet (10250) or etcd (2379, 2380) port is open: Calico opens
+  # 179 on every Kubernetes node, and a router runs none of the four. Every other 179 stays fragile: a Linux FRR/bird
+  # router (22 + 179), 179 alone, a node whose Kubernetes ports are filtered. 9090 and NodePorts are not proof (NEXT 347).
+  # ports_none joins no port list (signature_ports reads ports_any / ports_all). The four are in no top-N list: quick, and
+  # full without naabu, never list them, so such a node stays fragile. standard lists them in its extra call and full with
+  # naabu lists every port: there the node is not fragile (FIX 1's view without the extra call's ports has no 179 either:
+  # 179 is a signature port, so that call sends it too; tests/test_next339_bgp_k8s.py pins it).
+  # Known edge, accepted as rare: a white-box SONiC switch with its kubelet feature on (10250 + 179) loses network-bgp and
+  # stays fragile only through another signature (network-maker, embedded-ttl).
   - id: network-bgp
-    when: { ports_any: [179] }
+    when: { ports_any: [179], ports_none: [6443, 10250, 2379, 2380] }
   # network, wireless, ONT and ISP/consumer router makers, any ports or none (RZ-6 a), unless
   # Windows RPC or RDP is open (RZ-9: a PC's NIC; 445 alone is no proof, routers share USB storage)
   - id: network-maker
