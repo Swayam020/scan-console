@@ -198,10 +198,11 @@ def _exact_inputs(name: str, ctx: StageContext) -> dict | None:
             todo = tls.targets(ctx)
             if todo is None:
                 return None
-            # the calls tls.run makes (ints only): an unknown STARTTLS service is skipped before any
-            # call (tls._plan); plain targets join a mass call, by host per call under `scale` and
-            # one call otherwise; each name target is a testssl of its own
-            run = [t for t in todo if tls.classify_tls(t[2], t[1]) != "skip"]
+            # the calls tls.run makes (ints only): an unknown STARTTLS service and a database that refused this
+            # computer (NEXT 327) are skipped before any call (tls.skip_reason, as tls._plan); plain targets join a
+            # mass call, by host per call under `scale` and one call otherwise; each name target is a testssl of its own
+            refused = tls.refused_databases(ctx)
+            run = [t for t in todo if tls.skip_reason(t, refused) is None]
             plain = [t for t in run if t[3] is None]
             sizes = ([len(r) for r in tls.rounds_by_host(plain)]
                      if ctx.intensity.preset == "scale" else [len(plain)])

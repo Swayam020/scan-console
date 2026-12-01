@@ -11,7 +11,8 @@ non-scanProblem row. rc >= 240 is failed, with the ERR_* name in counts.
 
 STARTTLS ports (e.g. LDAP 389/3268) are called with `--starttls` and a documented protocol;
 implicit TLS counterparts (ldaps 636/3269, smtps, imaps, pop3s, ftps) are not. An unknown
-STARTTLS service is skipped with a reason, not counted as failed.
+STARTTLS service is skipped with a reason, not counted as failed. So is a MySQL port that nmap tagged `unauthorized`:
+the database refused this computer, so there is no handshake to test (NEXT 327, `skip_reason`).
 
 testssl refuses to overwrite its --jsonfile (exit 253), so a target whose file already exists is
 not started. One failed target is counted; the stage fails only when every started target failed.
@@ -151,6 +152,45 @@ def starttls_protocol(service: str, port: int) -> str | None:
     return proto
 
 
+# NEXT 327: nmap's own tag for a MySQL/MariaDB server that answered "Host ... is not allowed to connect" in place of its
+# greeting (nmap-service-probes `i/unauthorized/`; parsers._port joins product, version and extrainfo, so it is the last word
+# of versions.json "product"). That server sends an error packet, never a handshake, so `--starttls mysql` has nothing to
+# test (1 Dec office run: "doesn't seem to be a TLS/SSL enabled server", read as a timeout and retried). Such a target is
+# skipped before any call: the rule only ever removes a call.
+REFUSED_TAG = "unauthorized"
+DB_REFUSED = "the database refused this computer; TLS not checked"
+
+
+def refused_databases(ctx: StageContext) -> frozenset[tuple[str, int]]:
+    """(ip, port) of each STARTTLS mysql port whose versions.json record ends in nmap's `unauthorized` tag. Empty when
+    versions.json is missing or unreadable (then every target is called as before)."""
+    try:
+        data = json.loads((ctx.run_dir / "versions.json").read_text())
+    except (OSError, ValueError):
+        return frozenset()
+    out = set()
+    for ip, host in (data.items() if isinstance(data, dict) else ()):
+        for p in (host.get("ports") if isinstance(host, dict) else None) or []:
+            if not isinstance(p, dict):
+                continue
+            product, port, service = p.get("product"), p.get("port"), p.get("service")
+            if (isinstance(product, str) and product.split()[-1:] == [REFUSED_TAG] and isinstance(port, int)
+                    and isinstance(service, str) and starttls_protocol(service, port) == "mysql"):
+                out.add((ip, port))
+    return frozenset(out)
+
+
+def skip_reason(target, refused: frozenset[tuple[str, int]]) -> str | None:
+    """Why `target` (ip, port, service, name) gets no testssl call, or None when it is called. The one rule both the stage
+    (_plan) and the estimate (pipeline._exact_inputs) read."""
+    ip, port, service, _name = target
+    if classify_tls(service, port) == "skip":
+        return f"{ip}:{port} unknown STARTTLS service {service}"
+    if (ip, port) in refused:                       # refused_databases holds STARTTLS mysql ports only
+        return f"{ip}:{port} {DB_REFUSED}"
+    return None
+
+
 def _is_tls(p: dict) -> bool:
     svc = p.get("service", "")
     kind = classify_tls(svc, p.get("port") or 0)
@@ -272,15 +312,18 @@ def _stem(ip: str, port: int, name: str | None) -> str:
 
 
 def _plan(ctx: StageContext, todo, mass: bool):
-    """(to_start, failed, skipped, errors, skip_reasons): skip unknown STARTTLS, never overwrite."""
+    """(to_start, failed, skipped, errors, skip_reasons): skip unknown STARTTLS and a database that refused this
+    computer (skip_reason), never overwrite."""
     start: list[tuple[str, int, str | None, str | None]] = []
     failed = skipped = 0
     errors: dict[str, int] = {}
     skip_reasons: list[str] = []
+    refused = refused_databases(ctx)
     for ip, port, service, name in todo:
-        if classify_tls(service, port) == "skip":
+        why = skip_reason((ip, port, service, name), refused)
+        if why:
             skipped += 1
-            skip_reasons.append(f"{ip}:{port} unknown STARTTLS service {service}")
+            skip_reasons.append(why)
             continue
         stem = _stem(ip, port, name)
         log = ctx.run_dir / f"{stem}.log"
