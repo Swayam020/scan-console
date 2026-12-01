@@ -92,7 +92,7 @@ TLS_S_PER_LONE = 35
 # office network only: re-measure on another network (UNKNOWN-ENV-30N). A lone call holding an RDP target is billed this
 # instead of 35 s. A mass call holding one costs at least this, as it ends when its slowest target does: max(its waves x
 # 75 s, this) (NEXT 341b, pen ruling on review 46260687 N1: a call refills its slots as children end, so its RDP target
-# need not add a wave; the min(waves, RDP targets) worst case billed two recorded 9-target calls 80-98 s over). Effect:
+# need not add a wave; the min(waves, RDP targets) worst case billed two recorded 9-target calls 79-98 s over). Effect:
 # the estimate only (an office run with two RDP rounds 150 -> 230 s, actual 207-263 s); the scan itself runs as before,
 # and the time budget (pipeline._over_budget) may now skip the stage a little sooner.
 TLS_S_PER_RDP_WAVE = 115

@@ -7,7 +7,7 @@ Office network only: re-measure on another network (UNKNOWN-ENV-30N). Now pipeli
 only) and estimate._tls bills a lone RDP call at TLS_S_PER_RDP_WAVE, and a mass call holding one at max(its waves x 75 s,
 TLS_S_PER_RDP_WAVE): it ends when its slowest target does, and it refills its slots as children end, so the RDP target
 need not add a wave (NEXT 341b, pen ruling on review 46260687 N1; the min(waves, RDP targets) worst case it replaces billed
-two recorded 9-target calls 80-98 s over).
+two recorded 9-target calls 79-98 s over).
 The share path (no TLS input known) is unchanged. Estimate only: the real scan time does not change.
 
 Recorded numbers only (no addresses, names or run ids): round sizes, RDP targets per round, seconds."""
@@ -55,7 +55,7 @@ def test_the_recorded_stages_come_closer():
     assert new[7] == RECORDED[7][3]
 
 
-def test_each_wave_and_lone_call_holding_rdp_costs_the_rdp_figure():
+def test_a_lone_rdp_call_costs_the_rdp_figure_and_a_mass_call_at_least_it():
     W, L, R = TLS_S_PER_MASS_WAVE, TLS_S_PER_LONE, TLS_S_PER_RDP_WAVE
     assert estimate("tls", _cin([20], [0]), SCALE) == 3 * W                         # no RDP: as before
     # 341b: a mass call costs max(its waves x 75 s, 115 s when it holds an RDP target)
