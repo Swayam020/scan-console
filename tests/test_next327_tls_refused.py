@@ -13,7 +13,7 @@ import pytest
 
 from helpers import FakeGuard, make_ctx, make_scope, tool_infos
 from scanengine import pipeline
-from scanengine.intensity import Intensity
+from scanengine.intensity import SCALE, Intensity
 from scanengine.stages import tls
 from test_stages import TESTSSL_JSON
 
@@ -298,7 +298,8 @@ def test_the_label_fix_removes_a_retry_only_for_a_service_that_did_not_offer_tls
 # this service", and keeps the mass path's one retry. The sequential path (ERR_CLUELESS + that row) reads the same way; it
 # had its own call already and gets no retry, as before: no call is added.
 NO_HANDSHAKE = "testssl found no TLS handshake on this service"
-SNI = "192.0.2.20:443"       # nmap: ssl/https, with a certificate (the reviewer's scenario)
+SNI = "192.0.2.20:443"       # nmap: https, no certificate read (ssl-cert needs the handshake too): the SNI scenario
+BARE_SSL = "192.0.2.26:4443"  # nmap: a bare `ssl` (its TLS probe got a fatal alert), no certificate (r2 review M1)
 CERT = "192.0.2.21:8443"     # nmap: an unnamed service, but its ssl-cert script read a certificate
 HTTPX = "192.0.2.22:9443"    # nmap: http, no certificate; httpx reached it over https
 LDAPS = "192.0.2.23:636"     # no versions entry, tested by port number: no TLS evidence from nmap or httpx
@@ -308,8 +309,10 @@ STARTTLS_CERT = "192.0.2.25:389"  # ldap, STARTTLS, its ssl-cert read a certific
 
 def seen_as_tls_run(tmp_path):
     (tmp_path / "versions.json").write_text(json.dumps({
-        "192.0.2.20": {"ports": [{"port": 443, "proto": "tcp", "service": "ssl/https", "product": "", "version": "",
-                                  "scripts": {"ssl-cert": "x"}, "cert_sha1": None}], "hostscripts": {}},
+        "192.0.2.20": {"ports": [{"port": 443, "proto": "tcp", "service": "https", "product": "", "version": "",
+                                  "scripts": {}, "cert_sha1": None}], "hostscripts": {}},
+        "192.0.2.26": {"ports": [{"port": 4443, "proto": "tcp", "service": "ssl", "product": "", "version": "",
+                                  "scripts": {}, "cert_sha1": None}], "hostscripts": {}},
         "192.0.2.21": {"ports": [{"port": 8443, "proto": "tcp", "service": "unknown", "product": "", "version": "",
                                   "scripts": {"ssl-cert": "x"}, "cert_sha1": None}], "hostscripts": {}},
         "192.0.2.22": {"ports": [{"port": 9443, "proto": "tcp", "service": "http", "product": "", "version": "",
@@ -325,8 +328,8 @@ def seen_as_tls_run(tmp_path):
                                                      "scheme": "https", "status_code": 200}) + "\n")
 
 
-ALL5 = (SNI, CERT, HTTPX, LDAPS, STARTTLS, STARTTLS_CERT)
-SEEN = (SNI, CERT, HTTPX)
+ALL5 = (SNI, BARE_SSL, CERT, HTTPX, LDAPS, STARTTLS, STARTTLS_CERT)
+SEEN = (SNI, BARE_SSL, CERT, HTTPX)
 
 
 def test_r2_mass_a_port_seen_as_tls_is_failed_with_its_retry_and_the_rest_skipped(tmp_path):
@@ -334,8 +337,8 @@ def test_r2_mass_a_port_seen_as_tls_is_failed_with_its_retry_and_the_rest_skippe
     guard, seen = play(tmp_path, {t: _rows(not_tls(t)) for t in ALL5})
     result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=MASS, scope=SCOPE))
     assert sorted(seen["retries"]) == sorted(SEEN)
-    assert result.counts["failed"] == 3 and result.counts["errors"] == {NO_HANDSHAKE: 3}
-    assert tls.NO_HANDSHAKE == NO_HANDSHAKE and result.counts["retried"] == 3
+    assert result.counts["failed"] == 4 and result.counts["errors"] == {NO_HANDSHAKE: 4}
+    assert tls.NO_HANDSHAKE == NO_HANDSHAKE and result.counts["retried"] == 4
     assert result.counts["skipped"] == 3
     assert sorted(result.counts["skip_reasons"]) == sorted(f"{t} {NOT_TLS_REASON}" for t in (LDAPS, STARTTLS, STARTTLS_CERT))
 
@@ -344,7 +347,7 @@ def test_r2_mass_the_sni_case_recovers_when_its_retry_answers(tmp_path):
     seen_as_tls_run(tmp_path)
     guard, seen = play(tmp_path, {SNI: _rows(not_tls(SNI))}, retry_answers={SNI})
     result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=MASS, scope=SCOPE))
-    assert seen["retries"] == [SNI] and result.counts["recovered"] == 1 and result.counts["checked"] == 6
+    assert seen["retries"] == [SNI] and result.counts["recovered"] == 1 and result.counts["checked"] == 7
     assert "errors" not in result.counts and result.counts["skipped"] == 0
 
 
@@ -365,7 +368,7 @@ def test_r2_sequential_reads_err_clueless_with_the_row_the_same_way_and_adds_no_
     guard, calls = play_sequential(tmp_path, {t: _rows(not_tls(t)) for t in ALL5}, {t: 245 for t in ALL5})
     result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL, scope=SCOPE))
     assert sorted(calls) == sorted(ALL5)                                  # one call each, as before: no retry
-    assert result.counts["failed"] == 3 and result.counts["errors"] == {NO_HANDSHAKE: 3}
+    assert result.counts["failed"] == 4 and result.counts["errors"] == {NO_HANDSHAKE: 4}
     assert result.counts["skipped"] == 3
     assert sorted(result.counts["skip_reasons"]) == sorted(f"{t} {NOT_TLS_REASON}" for t in (LDAPS, STARTTLS, STARTTLS_CERT))
 
@@ -389,5 +392,80 @@ def test_r2_the_tls_evidence_is_read_from_nmap_and_httpx(tmp_path):
     seen_as_tls_run(tmp_path)
     ctx = make_ctx(tmp_path, FakeGuard(tmp_path), tools=tool_infos("testssl"), intensity=MASS, scope=SCOPE)
     assert sorted(f"{ip}:{port}" for ip, port, _s, _n in tls.targets(ctx)) == sorted(ALL5)
-    assert tls.seen_as_tls(ctx) == {("192.0.2.20", 443), ("192.0.2.21", 8443), ("192.0.2.22", 9443), ("192.0.2.25", 389)}
+    assert tls.seen_as_tls(ctx) == {("192.0.2.20", 443), ("192.0.2.21", 8443), ("192.0.2.22", 9443), ("192.0.2.25", 389),
+                                    ("192.0.2.26", 4443)}
     assert tls.seen_as_tls(make_ctx(tmp_path / "nowhere", FakeGuard(tmp_path), scope=SCOPE)) == frozenset()
+
+
+def test_r3_every_port_targets_accepts_on_nmap_evidence_alone_is_seen_as_tls(tmp_path):
+    """r2 review M1: one rule (_tls_evidence) for both, so a port can never be a TLS target for nmap's reasons and then read
+    as "no TLS evidence"."""
+    shapes = [("https", {}), ("ssl", {}), ("ssl/http", {}), ("http", {"ssl-cert": "x"}), ("unknown", {"ssl-cert": "x"}),
+              ("http-proxy", {}), ("unknown", {})]
+    (tmp_path / "versions.json").write_text(json.dumps({f"192.0.2.{30 + i}": {"ports": [
+        {"port": 8000 + i, "proto": "tcp", "service": svc, "product": "", "version": "", "scripts": sc, "cert_sha1": None}],
+        "hostscripts": {}} for i, (svc, sc) in enumerate(shapes)}))
+    ctx = make_ctx(tmp_path, FakeGuard(tmp_path), tools=tool_infos("testssl"), intensity=MASS, scope=SCOPE)
+    implicit = {(ip, port) for ip, port, svc, _n in tls.targets(ctx) if tls.starttls_protocol(svc, port) is None}
+    assert implicit == set(tls.seen_as_tls(ctx)) == {(f"192.0.2.{30 + i}", 8000 + i) for i in range(5)}
+
+
+def test_r3_a_lone_last_round_target_under_scale_counts_its_skip(tmp_path):
+    """r2 review S1: the lone-round call site of _sequential. Host .40 has two STARTTLS ports, .41 one https port: under
+    `scale` round 1 is a mass call over one port of each, round 2 is .40's other port alone, one testssl of its own, which
+    answers "not a TLS server" (245): skipped, counted."""
+    (tmp_path / "versions.json").write_text(json.dumps({
+        "192.0.2.40": {"ports": [{"port": 3306, "proto": "tcp", "service": "mysql", "product": "MySQL", "version": "",
+                                  "scripts": {}, "cert_sha1": None},
+                                 {"port": 389, "proto": "tcp", "service": "ldap", "product": "", "version": "",
+                                  "scripts": {}, "cert_sha1": None}], "hostscripts": {}},
+        "192.0.2.41": {"ports": [{"port": 443, "proto": "tcp", "service": "https", "product": "", "version": "",
+                                  "scripts": {"ssl-cert": "x"}, "cert_sha1": None}], "hostscripts": {}}}))
+    tools = []
+
+    def handler(tool, args, log):
+        tools.append(tool)
+        if tool == "testssl-mass":
+            for line in Path(args[args.index("--file") + 1]).read_text().splitlines():
+                toks = line.split(" ")
+                (tmp_path / toks[toks.index("--jsonfile") + 1]).write_text(TESTSSL_JSON)
+            return 0
+        (tmp_path / args[args.index("--jsonfile") + 1]).write_text(_rows(not_tls(args[-1])))
+        return 245
+    guard = FakeGuard(tmp_path, handler=handler)
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SCALE, scope=SCOPE))
+    assert tools == ["testssl-mass", "testssl"] and result.counts["rounds"] == 2
+    assert result.counts["targets"] == 3 and result.counts["checked"] == 2 and result.counts["failed"] == 0
+    assert result.counts["skipped"] == 1 and len(result.counts["skip_reasons"]) == 1
+    assert result.counts["skip_reasons"][0].endswith(NOT_TLS_REASON)
+
+
+def test_r3_a_name_target_beside_a_mass_call_counts_its_skip(tmp_path):
+    """r2 review S1: the name-target call site of _sequential in the mass path. The name's STARTTLS port answers "not a TLS
+    server" under its pinned address (testssl writes $NODEIP:$PORT): skipped, counted once, beside two plain mass targets."""
+    from test_stages import CDN, CDN_IP, TLS_SCOPE
+    (tmp_path / "versions.json").write_text(json.dumps({
+        "192.0.2.4": {"ports": [{"port": 443, "proto": "tcp", "service": "https", "product": "", "version": "",
+                                 "scripts": {"ssl-cert": "x"}, "cert_sha1": None}], "hostscripts": {}},
+        "192.0.2.7": {"ports": [{"port": 443, "proto": "tcp", "service": "https", "product": "", "version": "",
+                                 "scripts": {"ssl-cert": "x"}, "cert_sha1": None}], "hostscripts": {}},
+        CDN_IP: {"ports": [{"port": 3306, "proto": "tcp", "service": "mysql", "product": "MySQL", "version": "",
+                            "scripts": {}, "cert_sha1": None}], "hostscripts": {}}}))
+    single = []
+
+    def handler(tool, args, log):
+        if tool == "testssl-mass":
+            for line in Path(args[args.index("--file") + 1]).read_text().splitlines():
+                toks = line.split(" ")
+                (tmp_path / toks[toks.index("--jsonfile") + 1]).write_text(TESTSSL_JSON)
+            return 0
+        single.append(args[-1])
+        (tmp_path / args[args.index("--jsonfile") + 1]).write_text(_rows(not_tls(f"{CDN_IP}:3306")))
+        return 245
+    guard = FakeGuard(tmp_path, handler=handler)
+    ctx = make_ctx(tmp_path, guard, scope=TLS_SCOPE, names=((CDN, (CDN_IP,)),), tools=tool_infos("testssl"),
+                   intensity=MASS)
+    result = tls.run(ctx)
+    assert single == [f"{CDN}:3306"] and result.counts["mode"] == "parallel"
+    assert result.counts["checked"] == 2 and result.counts["failed"] == 0 and result.counts["skipped"] == 1
+    assert result.counts["skip_reasons"] == [f"{CDN_IP}:3306 {NOT_TLS_REASON}"]

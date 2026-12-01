@@ -197,12 +197,20 @@ def skip_reason(target, refused: frozenset[tuple[str, int]]) -> str | None:
     return None
 
 
+def _tls_evidence(p: dict) -> bool:
+    """nmap saw TLS on this versions.json port: its ssl-cert script read a certificate, or it named the service https or
+    ssl... (a bare `ssl` is nmap's name for a TLS server that sent a fatal alert, e.g. one that needs SNI; parsers._port
+    keeps only the name, never the ssl/ tunnel prefix). The one test targets() and seen_as_tls both read."""
+    svc = p.get("service", "")
+    return "ssl-cert" in p.get("scripts", {}) or "https" in svc or svc.startswith("ssl")
+
+
 def _is_tls(p: dict) -> bool:
     svc = p.get("service", "")
     kind = classify_tls(svc, p.get("port") or 0)
     if kind in ("starttls", "skip"):
         return True
-    return "ssl-cert" in p.get("scripts", {}) or "https" in svc or svc.startswith("ssl")
+    return _tls_evidence(p)
 
 
 def usable_testssl_json(path: Path) -> bool:
@@ -344,8 +352,9 @@ NO_HANDSHAKE = "testssl found no TLS handshake on this service"
 
 
 def seen_as_tls(ctx: StageContext) -> frozenset[tuple[str, int]]:
-    """(ip, port) where nmap or httpx saw TLS: an ssl-cert script result, an ssl/ or tls/ service, https in nmap's service
-    name, or an https row from httpx. Empty for a file that is missing or unreadable."""
+    """(ip, port) where nmap or httpx saw TLS: nmap's evidence exactly as targets() reads it (_tls_evidence: an ssl-cert
+    script result, a service named https or ssl...), or an https row from httpx. Empty for a file that is missing or
+    unreadable."""
     out: set[tuple[str, int]] = set()
     try:
         data = json.loads((ctx.run_dir / "versions.json").read_text())
@@ -353,11 +362,8 @@ def seen_as_tls(ctx: StageContext) -> frozenset[tuple[str, int]]:
         data = {}
     for ip, host in (data.items() if isinstance(data, dict) else ()):
         for p in (host.get("ports") if isinstance(host, dict) else None) or []:
-            if not isinstance(p, dict) or not isinstance(p.get("port"), int):
-                continue
-            svc = p.get("service") if isinstance(p.get("service"), str) else ""
-            scripts = p.get("scripts") if isinstance(p.get("scripts"), dict) else {}
-            if "ssl-cert" in scripts or _is_tunneled(svc) or "https" in svc.lower():
+            if (isinstance(p, dict) and isinstance(p.get("port"), int) and isinstance(p.get("service", ""), str)
+                    and isinstance(p.get("scripts", {}), dict) and _tls_evidence(p)):
                 out.add((ip, p["port"]))
     try:
         rows = parse_httpx(ctx.run_dir / "httpx.json")
