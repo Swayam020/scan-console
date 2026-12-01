@@ -28,6 +28,8 @@ Env switches (set by the test's launcher):
                             running (`between`: no stage running; the step before it is `done`), sleep
                             SEC; then write state `stopped` and exit (the post-scan stages and the save
                             gaps between them)
+                            NEXT 375: SEC `g` holds the step until the file FAKE_POST_GATE holds a number
+                            above the step's index (0-based), so a test lets a gap end by a file, not a wall clock
   FAKE_DONE_ON_SIGINT=1     on SIGINT kill the tool, finish: every stage and the run `done`, exit 0
                             (a scan that finished while it was being stopped)
   FAKE_FIRST_SAVE_AFTER=SEC sleep SEC between engine.pid and the first run.json save: the gap in which the
@@ -91,7 +93,7 @@ def estimate_counts() -> dict:
 def post_steps(state, run_dir, spec: str) -> None:
     """FAKE_POST_STAGE's steps, in order: `STAGE:SEC` marks STAGE running (the one before it done),
     `between:SEC` leaves no stage running; each saved, then held SEC seconds."""
-    for step in spec.split(","):
+    for idx, step in enumerate(spec.split(",")):
         name, _, seconds = step.rpartition(":")
         for stage in state.stages.values():
             if stage.state == "running":
@@ -100,7 +102,13 @@ def post_steps(state, run_dir, spec: str) -> None:
             stage = state.stages.setdefault(name, StageState())
             stage.state, stage.started = "running", now_iso()
         state.save(run_dir)
-        time.sleep(float(seconds))
+        if seconds == "g":                  # NEXT 375: held until the test's gate file passes this step
+            gate = Path(os.environ["FAKE_POST_GATE"])
+            give_up = time.monotonic() + 120      # a test that never opens it must not hang a suite
+            while gate_value(gate) <= idx and time.monotonic() < give_up:
+                time.sleep(0.005)
+        else:
+            time.sleep(float(seconds))
 
 
 def gate_value(gate: Path) -> int:
