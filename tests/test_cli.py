@@ -101,6 +101,8 @@ def make_site(root: Path, name: str = SITE, scopes: dict | None = None,
     tree.mkdir()
     (tree / "tech-detect.yaml").write_text("id: tech-detect\nseverities:\n- info\n",
                                            encoding="utf-8")
+    (tree / "templates-checksum.txt").write_text("tech-detect.yaml:0123abcd\n",   # NEXT 355: installed now
+                                                 encoding="utf-8")
     cfg = {"name": name, "display_name": "Lab Org", "timezone": timezone,
            "siem": siem or {"type": "none"}, "nuclei_templates": str(tree),
            "report": {"org": "Lab Org", "footer": "Lab Org · SOC"}}

@@ -25,9 +25,10 @@ be known and equal, so a host seen without a MAC (routed, no ARP) is always scan
 """
 import hashlib
 import json
+import os
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -238,6 +239,42 @@ def templates_identity(templates_dir: Path | None, selected: int) -> dict:
         except OSError:
             digest = None
     return {"pass_a_templates_selected": selected, "templates_sha256": digest, "template_filter": template_filter}
+
+
+TEMPLATES_CONFIG = ".templates-config.json"     # nuclei's own record of the set `nuclei -ut` installed
+TEMPLATES_MAX_AGE_DAYS = 30                       # NEXT 355: the report and the doctor warn past this
+TEMPLATES_VERSION_RE = re.compile(r"v?\d{1,4}(?:\.\d{1,4}){1,3}")          # a plain release tag, e.g. v10.5.3
+
+
+def nuclei_config_dir() -> Path:
+    """The operator's nuclei config folder, the one guard._pinned_config_home copies its data files from."""
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "nuclei"
+
+
+def templates_stamp(templates_dir: Path | None, config_dir: Path | None = None) -> dict:
+    """NEXT 355: which template set and since when, for run.json and the doctor; never part of the carry key
+    (templates_sha256 is). No network: `templates_version` is nuclei's `.templates-config.json` version, only while its
+    `nuclei-templates-directory` is this very tree (a tree swapped in by hand never borrows another's version);
+    `templates_installed` is the UTC time on the tree's templates-checksum.txt, which every `nuclei -ut` rewrites (an
+    install date: no release date is kept locally). Each is None when it cannot be read."""
+    version = installed = None
+    if templates_dir is not None:
+        root = Path(templates_dir)
+        try:
+            mtime = (root / TEMPLATES_CHECKSUM).stat().st_mtime
+            installed = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat(timespec="seconds")
+        except (OSError, ValueError, OverflowError):
+            installed = None
+        try:
+            cfg = Path(config_dir) if config_dir is not None else nuclei_config_dir()
+            data = json.loads((cfg / TEMPLATES_CONFIG).read_text(encoding="utf-8"))
+            tag, where = data.get("nuclei-templates-version"), data.get("nuclei-templates-directory")
+            if (isinstance(tag, str) and TEMPLATES_VERSION_RE.fullmatch(tag) and isinstance(where, str) and where
+                    and Path(where).expanduser().resolve() == root.resolve()):
+                version = tag
+        except (OSError, ValueError, AttributeError, RuntimeError):
+            version = None
+    return {"templates_version": version, "templates_installed": installed}
 
 
 def load_baseline(run_dir: Path, target_range: str, profile: str | None,

@@ -49,6 +49,7 @@ from scanengine.site import REPORT_TEXT_DEFAULTS, Site, Theme
 from scanengine.sitelock import print_lock_fd
 from scanengine.tools import scrubbed_environ
 from scanengine.text import plural
+from scanengine.webcarry import TEMPLATES_MAX_AGE_DAYS, TEMPLATES_VERSION_RE
 from scanengine import report_main
 from scanengine.client_words import client_text
 from scanengine.area_words import CONFIGURED_OFF, _not_checked_reason
@@ -701,6 +702,7 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
         "stages": [_stage_line(run, name, s) for name, s in run.stages.items() if name not in POST_STAGES],
         "stage_times": _stage_times(run),
         "speed": _speed_line(run),
+        "templates": _templates_line(run),      # NEXT 355
         "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile") and d["id"] not in partly),
         "auto_fragile": _auto_method(run, devices, site, partly),
         "site_scope": _site_scope(site) if site else None,
@@ -711,6 +713,49 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
                     if stage or analyst_error else "the analyst was not run on this run",
                     # r7c: the main report's words for it, never the stage's or the parser's own text
                     "why_not_plain": None if notes is not None else _analyst_plain(run.state, stage, analyst_error)}}
+
+
+def _moment(value) -> datetime | None:
+    """An ISO time with its zone, or None (a time without one cannot be compared or put in the run's zone)."""
+    if not isinstance(value, str):
+        return None
+    try:
+        when = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return when if when.tzinfo is not None else None
+
+
+def _templates_line(run: RunState) -> dict | None:
+    """NEXT 355: the method section's line for the nuclei template set this run used, from the web stage's counts
+    (webcarry.templates_stamp): the version, the install date in the run's own zone and how many calendar days before
+    the run's start it was installed, plus a warning past TEMPLATES_MAX_AGE_DAYS. An install date, never a release date, so
+    the words never say released. What is not recorded is said so; never a 0-day age. None when the run used no template
+    set (no web stage, or one that never reached nuclei's template pick)."""
+    web = run.stages.get("web")
+    counts = (web.counts or {}) if web else {}
+    if "pass_a_templates_selected" not in counts:
+        return None
+    tag = counts.get("templates_version")
+    version = tag if isinstance(tag, str) and TEMPLATES_VERSION_RE.fullmatch(tag) else None
+    installed, started = _moment(counts.get("templates_installed")), _moment(run.started)
+    if version is None and installed is None:
+        return {"line": "Web check templates: version and install date not recorded for this run.", "warning": None}
+    head = f"Web check templates: {version or 'version not recorded'}, "
+    if installed is None:
+        return {"line": head + "install date not recorded.", "warning": None}
+    local = installed.astimezone(started.tzinfo) if started else installed
+    when = f"installed {local.day} {local:%b %Y}"
+    if started is None:
+        return {"line": head + when + ".", "warning": None}
+    days = (started.date() - local.date()).days       # calendar days in the run's own zone
+    if days <= 0:
+        return {"line": head + when + " (the day of this run).", "warning": None}
+    warning = None
+    if days > TEMPLATES_MAX_AGE_DAYS:
+        warning = (f"The web check templates were installed {days} days before this run, so checks for flaws "
+                   "published after that date were not included.")
+    return {"line": head + when + f" ({plural(days, 'day')} before this run).", "warning": warning}
 
 
 def _analyst_plain(run_state: str, stage, analyst_error: str | None) -> str:

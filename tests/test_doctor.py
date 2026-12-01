@@ -187,6 +187,11 @@ def make_site(root: Path, name: str = SITE, *, templates: Path | None = None,
         tree.mkdir(parents=True, exist_ok=True)
         (tree / "tech-detect.yaml").write_text("id: tech-detect\nseverities:\n- info\n",
                                                encoding="utf-8")
+        # NEXT 355: the install date `nuclei -ut` leaves, as of NOW (the doctor's age is this file's time)
+        stamp = tree / "templates-checksum.txt"
+        stamp.write_text("tech-detect.yaml:0123abcd\n", encoding="utf-8")
+        then = int(NOW.timestamp() * 1_000_000_000)
+        os.utime(stamp, ns=(then, then))
     cfg = {"name": name, "display_name": "Lab Org", "timezone": "UTC",
            "siem": siem or {"type": "none"}, "nuclei_templates": str(tree),
            "report": {"org": "Lab Org", "footer": "Lab Org · SOC"}}
@@ -532,12 +537,12 @@ def test_a_templates_tree_of_notes_only_says_the_same(tmp_path):
 
 
 def test_a_stale_templates_tree_names_its_age(tmp_path):
-    """`TEMPLATES_MAX_AGE_DAYS` past: a templates tree is a checkout, and a checkout says when it was
-    pulled by the time on its newest template. Worth a line; a two-month-old detection still tests
+    """`TEMPLATES_MAX_AGE_DAYS` past: a templates tree says when `nuclei -ut` installed it by the time on
+    its templates-checksum.txt (NEXT 355; it was the newest template's time). Worth a line; a two-month-old detection still tests
     something, so it stops nothing."""
     site = make_site(tmp_path / "sites", "stale")
     then = int((NOW - timedelta(days=45)).timestamp() * 1_000_000_000)
-    os.utime(next(site.nuclei_templates.glob("*.yaml")), ns=(then, then))
+    os.utime(site.nuclei_templates / "templates-checksum.txt", ns=(then, then))     # NEXT 355: the install date
     checks = check_site(site, now=NOW, selected=STANDARD, tools_infos=inventory(),
                         **provisioned(tmp_path))
     got = one(checks, "nuclei-templates")

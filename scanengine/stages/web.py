@@ -652,6 +652,8 @@ def run(ctx: StageContext) -> StageResult:
         "pass_a_templates_selected": len(selected),
         "templates_sha256": templates["templates_sha256"],
         "template_filter": templates["template_filter"],       # NEXT 352: a later run carries only under the same one
+        # NEXT 355: the set's version + install date, for the report's method section (never a carry key)
+        **webcarry.templates_stamp(ctx.templates_dir),
         "pass_b_rule": pb_rule,
         "pass_b_map_sha256": pb_sha,
         "pass_b_templates_selected": "not available",
