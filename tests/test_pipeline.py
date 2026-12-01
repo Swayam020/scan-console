@@ -175,8 +175,7 @@ def test_a_missing_vendor_table_is_a_warning_in_findings_not_silence(tmp_path):
 def test_a_loaded_vendor_table_leaves_no_warning(tmp_path):
     run = setup(tmp_path)
     run_pipeline(new_state(["discover"]), make_ctx(run), {"0050C2": "Example"}, {"discover": ok()})
-    # NEXT 353: the two standing certificate "not checked" lines are the only words left
-    assert not [w for w in json.loads((run / "findings.json").read_text())["warnings"] if not w.startswith("Certificate")]
+    assert json.loads((run / "findings.json").read_text())["warnings"] == []
 
 
 def test_smb_runs_after_versions_and_needs_ports():

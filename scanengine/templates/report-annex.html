@@ -146,9 +146,9 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 <p class="empty">{% set st = ws.state %}{% if st == "absent" %}Web services were not checked in this run: this run's profile has no web step (see the methodology).{% elif st == "skipped" %}Web services were not checked in this run: the web step was skipped{% if ws.reason %}: {{ ws.reason }}.{% else %} (see the methodology).{% endif %}{% elif st == "failed" %}Web services were not checked in this run: the web step failed{% if ws.reason %}: {{ ws.reason }}{% endif %}.{% elif st == "partial" %}Web services were checked on only some hosts: the web step failed on some of the hosts it asked (see the methodology){{ fragile_aside }}. On those it reached, no web service answered.{% elif st != "done" %}Web services were not checked in this run: the web step has no result recorded (see the methodology).{% elif ws.httpx_missing %}Web services could not be listed: the web step's output file is missing from this run{{ fragile_aside }}.{% else %}No web service answered, so there is no web-service table{{ fragile_aside }}.{% endif %}</p>
 {% endif %}
 {% if appendix_certs %}
-<h3>Certificates the web check was shown</h3>
+{% if appendix_certs.rows or appendix_certs.https %}<h3>Certificates the web check was shown</h3>{% endif %}
 {% if appendix_certs.rows %}
-<p class="note">Notes only, not findings: they are not in the plan and not in any count. Each reads the certificate the scanner was shown, against the scan's start time.</p>
+<p class="note">These notes are not findings: they are not in the plan and not in any count. A certificate the scanner saw past its end date is a finding of its own, in the plan. Each note reads the certificate the scanner was shown, against the scan's start time.</p>
 <table class="grid cert-notes">
 <thead><tr><th>Device</th><th>Name</th><th>Address</th><th>Note</th></tr></thead>
 <tbody>

@@ -51,6 +51,10 @@ def run_all(tmp_path, rows, *, started=START, hosts=HOSTS):
     return run, json.loads((run / "findings.json").read_text())
 
 
+def lines(data):
+    return certs.annex_block(data["cert_notes"])["not_checked"]
+
+
 def mine(data):
     return [f for f in data["findings"] if f["rule"].startswith("tls-cert-")]
 
@@ -117,7 +121,8 @@ def test_expiring_self_signed_and_mismatch_are_annex_notes_never_findings(tmp_pa
     assert mine(data) == [] and [f for f in data["findings"] if "cert" in f["rule"]] == []
     assert sorted(kinds(data)) == ["expiring", "name mismatch", "self-signed"]
     mm = next(r for r in data["cert_notes"]["rows"] if "name mismatch" in r["kinds"])
-    assert mm["text"][0] == "the certificate names other.example.com, not the address the scan used"
+    assert "other.example.com" not in json.dumps(data["cert_notes"])        # m1: no certificate name reaches the notes
+    assert certs.annex_block({"rows": [mm]})["rows"][0]["text"] == ["the certificate names a different host, not the address the scan used"]
     assert data["cert_notes"]["read"] == 3 and data["cert_notes"]["https"] == 3
 
 
@@ -146,7 +151,7 @@ def test_an_unreadable_or_missing_date_is_not_checked_never_fine_never_expired(t
     run, data = run_all(tmp_path, [row("192.0.2.10", t=tls(bad, self_signed=True))])
     assert mine(data) == [] and kinds(data) == ["self-signed"]
     assert data["cert_notes"]["dates_unread"] == 1
-    assert any(w.startswith("Certificate dates on 1 web service") and "not checked" in w for w in data["warnings"])
+    assert any(w.startswith("Certificate dates on 1 web service") and "not checked" in w for w in lines(data))
 
 
 def test_no_run_start_means_no_date_verdict(tmp_path):
@@ -164,29 +169,30 @@ def test_a_naive_date_is_read_as_utc(tmp_path):
 def test_an_https_row_with_no_tls_data_is_said_not_a_clean_pass(tmp_path):
     run, data = run_all(tmp_path, [row("192.0.2.10"), row("192.0.2.21", 8443, t=tls("2030-01-01T00:00:00Z"))])
     assert data["cert_notes"]["read"] == 1 and data["cert_notes"]["https"] == 2
-    assert any(w.startswith("Certificates on 1 web service") and "not checked" in w for w in data["warnings"])
+    assert any(w.startswith("Certificates on 1 web service") and "not checked" in w for w in lines(data))
 
 
 def test_an_http_service_is_not_an_https_service_with_no_data(tmp_path):
     run, data = run_all(tmp_path, [row("192.0.2.10", 80, scheme="http")])
-    assert data["cert_notes"]["https"] == 0 and not any(w.startswith("Certificates on") and "web service" in w for w in data["warnings"])
+    assert data["cert_notes"]["https"] == 0 and not any(w.startswith("Certificates on") and "web service" in w for w in lines(data))
 
 
 def test_nothing_read_is_never_zero_expired(tmp_path):
     run, data = run_all(tmp_path, [row("192.0.2.10")])
-    assert data["cert_notes"]["read"] == 0 and mine(data) == [] and any("not checked" in w for w in data["warnings"])
+    assert data["cert_notes"]["read"] == 0 and mine(data) == [] and any("not checked" in w for w in lines(data))
 
 
 def test_the_always_on_not_checked_lines(tmp_path):
     for d in (run_all(tmp_path, [])[1], run_all(tmp_path / "b", [row("192.0.2.10", t=tls("2030-01-01T00:00:00Z"))])[1]):
-        assert NOT_KEY in " ".join(d["warnings"]) and NOT_NONWEB in " ".join(d["warnings"])
+        assert NOT_KEY in " ".join(lines(d)) and NOT_NONWEB in " ".join(lines(d))
+        assert not [w for w in d["warnings"] if "ertificate" in w]          # m3: never in findings.json warnings
 
 
 def test_a_fragile_device_is_untouched_even_when_data_names_it(tmp_path):
     """Fragile hosts get no web or TLS probe, so no row exists; a stray row for one adds no finding, no note, no line."""
     run, data = run_all(tmp_path, [row("192.0.2.40", t=tls("2025-01-01T00:00:00Z", self_signed=True)), row("192.0.2.40", 8443)])
     assert mine(data) == [] and kinds(data) == [] and data["cert_notes"]["https"] == 0
-    assert not any("web service" in w for w in data["warnings"])
+    assert not any("web service" in w for w in lines(data))
 
 
 def test_hostile_strings_stay_text_and_bounded(tmp_path):
@@ -195,13 +201,12 @@ def test_hostile_strings_stay_text_and_bounded(tmp_path):
                                    row("192.0.2.21", 8443, t=tls("2025-01-01T00:00:00Z", subject_cn=evil))])
     blob = json.dumps(data["findings"])
     assert "script" not in blob                                   # finding words carry no certificate string at all
-    mm = next(r for r in data["cert_notes"]["rows"] if "name mismatch" in r["kinds"])
-    assert len(mm["text"][0]) < 400 and "\n" not in mm["text"][0]
+    assert "script" not in json.dumps(data["cert_notes"]) and "script" not in json.dumps(data["warnings"])
 
 
 def test_control_characters_are_stripped_from_names(tmp_path):
     run, data = run_all(tmp_path, [row("192.0.2.10", t=tls("2030-01-01T00:00:00Z", mismatched=True, subject_cn="a\r\nb\x00c"))])
-    assert "\n" not in data["cert_notes"]["rows"][0]["text"][0] and "\x00" not in data["cert_notes"]["rows"][0]["text"][0]
+    assert "b\\u0000c" not in json.dumps(data["cert_notes"]) and "\\r" not in json.dumps(data["cert_notes"])
 
 
 def test_words_hedge_and_never_claim_the_devices_real_state(tmp_path):
@@ -214,9 +219,9 @@ def test_words_hedge_and_never_claim_the_devices_real_state(tmp_path):
 
 def test_pure_apply_matches_analyse(tmp_path):
     devs = [{"id": "192.0.2.10", "ips": ["192.0.2.10"], "names": {}, "http": [{"url": "https://192.0.2.10", "tls": {"not_after": "2025-01-01T00:00:00Z"}}]}]
-    f, notes, warns = certs.apply([], devs, START)
+    f, notes = certs.apply([], devs, START)
     assert [x["rule"] for x in f] == ["tls-cert-expired"] and notes["https"] == 1
-    assert certs.apply("junk", devs, START) == ("junk", None, [])        # a non-list findings value is left alone
+    assert certs.apply("junk", devs, START) == ("junk", None)        # a non-list findings value is left alone
 
 
 # ---- the annex block (annex C) ----------------------------------------------------------------------------------------------
@@ -235,9 +240,9 @@ def test_annex_block_of_an_older_run_has_the_standing_lines_only():
 
 def test_annex_block_rows_are_bounded_and_clean():
     rows = [{"device": f"192.0.2.{i % 250}", "name": "n" * 900, "url": "https://192.0.2.1", "kinds": ["self-signed", 5],
-             "text": ["a\x00b" + "z" * 900, 7], "not_after": None} for i in range(certs.NOTES_ROWS_MAX + 20)]
+             "end": None, "days": None} for i in range(certs.NOTES_ROWS_MAX + 20)]
     b = certs.annex_block({"https": 1, "read": 1, "dates_unread": 0, "rows": rows + ["junk"]})
-    assert len(b["rows"]) == certs.NOTES_ROWS_MAX and all(len(r["text"][0]) <= 400 and "\x00" not in r["text"][0] for r in b["rows"])
+    assert len(b["rows"]) == certs.NOTES_ROWS_MAX and all("\x00" not in r["name"] for r in b["rows"])
     assert all(r["kinds"] == ["self-signed"] and len(r["name"]) <= certs.NAME_MAX for r in b["rows"])
 
 
@@ -260,7 +265,8 @@ def test_annex_c_prints_notes_escaped_and_never_as_a_finding(tmp_path):
     evil = "<script>alert(1)</script>"
     notes = {"https": 1, "read": 1, "dates_unread": 0, "rows": [
         {"device": "192.0.2.10", "name": "", "url": "https://192.0.2.10", "kinds": ["name mismatch"],
-         "text": [f"the certificate names {evil}, not the address the scan used"], "not_after": None}]}
+         "end": None, "days": None}]}
+    notes["rows"][0]["name"] = evil
     c = _c(_annex(tmp_path, notes))
     assert "<script>" not in c and "&lt;script&gt;" in c and "192.0.2.10" in c and "name mismatch" in c
     assert NOT_KEY in c and NOT_NONWEB in c
@@ -272,3 +278,86 @@ def test_annex_c_without_tls_data_prints_the_lines_and_no_certificate_table(tmp_
     assert "cert-notes" not in c
     c2 = _c(_annex(tmp_path / "b", None))
     assert NOT_KEY in c2 and "cert-notes" not in c2
+
+
+# ---- fix round 1 (product review of dae2e894) -------------------------------------------------------------------------------
+
+HOSTILE = "ex\u202eample\u2066.com\u200b\ufeff\u0085x"
+BAD = ("\u202e", "\u2066", "\u200b", "\ufeff", "\u0085")
+
+
+def test_m1_invisible_and_direction_characters_never_reach_the_annex(tmp_path):
+    """MUST-1: the 363 scrub (bidi override and isolate, zero-width, BOM, C1) is the one scrub for certificate text too."""
+    row_ = {"device": "192.0.2.10", "name": HOSTILE, "url": "https://192.0.2." + HOSTILE, "kinds": [HOSTILE, "self-signed"], "end": None, "days": None}
+    notes = {"https": 1, "read": 1, "dates_unread": 0, "rows": [row_]}
+    assert not any(ch in json.dumps(certs.annex_block(notes), ensure_ascii=False) for ch in BAD)
+    c = _c(_annex(tmp_path, notes))
+    assert not any(ch in c for ch in BAD)
+    t = parsers._tls_object({"subject_cn": HOSTILE, "issuer_cn": HOSTILE})
+    assert not any(ch in json.dumps(t, ensure_ascii=False) for ch in BAD)
+    assert not any(ch in certs._name(HOSTILE) for ch in BAD)
+
+
+def test_m1_one_shared_scrub():
+    from scanengine import report, textscrub
+    assert report._CTRL is textscrub.CTRL and not hasattr(certs, "_CONTROL") and not hasattr(parsers, "_CONTROL")
+
+
+def test_m2_expired_is_a_finding_only_never_a_notes_row(tmp_path):
+    run, data = run_all(tmp_path, [row("192.0.2.10", t=tls("2025-01-01T00:00:00Z", self_signed=True)),
+                                   row("192.0.2.21", 8443, t=tls("2025-01-01T00:00:00Z"))])
+    assert [f["rule"] for f in mine(data)] == ["tls-cert-expired"] * 2
+    assert kinds(data) == ["self-signed"]                              # the expired-only service has no row at all
+    assert "expired" not in json.dumps(data["cert_notes"])
+
+
+def test_m2_expired_findings_read_as_distinct_lines_and_the_plan_count_matches(tmp_path):
+    run, data = run_all(tmp_path, [row("192.0.2.10", t=tls("2025-01-01T00:00:00Z")), row("192.0.2.10", 8443, t=tls("2025-01-01T00:00:00Z")),
+                                   row("192.0.2.21", 8443, t=tls("2025-01-01T00:00:00Z"))])
+    titles = [f["title"] for f in mine(data)]
+    assert len(set(titles)) == 3 and any("192.0.2.10:443" in t for t in titles) and any("192.0.2.21:8443" in t for t in titles)
+    plan = report_plan.build_plan(json.loads((run / "inventory.json").read_text()), data["findings"], [])
+    item = next(i for i in plan.items if i.key == "f:tls-cert-expired")
+    assert len(item.devs) == 2 and len(titles) == 3
+    from test_report_context import SITE, build_ctx, make_site
+    from scanengine.site import load_site
+    make_site(tmp_path / "s")
+    ctx = build_ctx(tmp_path / "s", load_site(SITE, root=tmp_path / "s"), over={"findings.json": {"findings": data["findings"], "rule_errors": []}})
+    assert ctx["kpis"]["findings_by_severity"]["low"] == sum(1 for f in data["findings"] if f["severity"] == "low") == len([f for f in ctx["findings"] if f["severity"] == "low"])
+
+
+def test_m4_the_run_start_day_is_said_in_words_never_zero_days():
+    n = {"https": 1, "read": 1, "dates_unread": 0, "rows": [
+        {"device": "192.0.2.10", "name": "", "url": "https://192.0.2.10", "kinds": ["expiring"], "end": 1795000000, "days": 0}]}
+    t = certs.annex_block(n)["rows"][0]["text"][0]
+    assert "on the day of this run" in t and "0 day" not in t
+
+
+def test_m4_edge_end_equals_start_is_expiring_today_not_expired(tmp_path):
+    run, data = run_all(tmp_path, [row("192.0.2.10", t=tls("2026-11-20T10:00:00Z"))])
+    assert mine(data) == [] and kinds(data) == ["expiring"] and data["cert_notes"]["rows"][0]["days"] == 0
+    assert "0 day" not in certs.annex_block(data["cert_notes"])["rows"][0]["text"][0]
+
+
+def test_m6_dates_print_in_the_sites_zone(tmp_path):
+    notes = {"https": 1, "read": 1, "dates_unread": 0, "rows": [
+        {"device": "192.0.2.10", "name": "", "url": "https://192.0.2.10", "kinds": ["expiring"], "end": 1795000000, "days": 5}]}
+    c = _c(_annex(tmp_path, notes))
+    assert "IST" in c and "2026-1" in c
+
+
+def test_nit_heading_only_when_https_services_or_rows(tmp_path):
+    c = _c(_annex(tmp_path, {"https": 0, "read": 0, "dates_unread": 0, "rows": []}))
+    assert "Certificates the web check was shown" not in c and NOT_KEY in c
+    c = _c(_annex(tmp_path / "b", {"https": 1, "read": 0, "dates_unread": 0, "rows": []}))
+    assert "Certificates the web check was shown" in c
+
+
+def test_m5_a_row_shaped_like_httpx_tls_grab_output(tmp_path):
+    """The key names httpx -tls-grab writes (synthetic values; not a recorded real sample)."""
+    t = {"host": "192.0.2.10", "port": "443", "probe_status": True, "tls_version": "tls13", "cipher": "TLS_AES_128_GCM_SHA256",
+         "not_before": "2025-01-01T00:00:00Z", "not_after": "2025-06-01T00:00:00Z", "subject_dn": "CN=a.example.com, O=Example",
+         "subject_cn": "a.example.com", "subject_an": ["a.example.com"], "serial": "01", "issuer_dn": "CN=Test CA", "issuer_cn": "Test CA",
+         "issuer_org": ["Example"], "fingerprint_hash": {"sha256": "ab"}, "self_signed": False, "mismatched": False, "expired": True}
+    run, data = run_all(tmp_path, [row("192.0.2.10", t=t)])
+    assert [f["rule"] for f in mine(data)] == ["tls-cert-expired"]

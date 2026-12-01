@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from scanengine.grammar import NAME_SPEC
+from scanengine import textscrub
 
 RUN_ID_TEXT = re.compile(r"\d{8}_\d{6}(-\d+)?")   # run.RUN_ID_RE's shape, for carried tags
 CVE_ID_TEXT = re.compile(r"CVE-[0-9]{4}-[0-9]{4,9}")      # NEXT 354: a template's classification cve-id, upper-cased, else dropped
@@ -279,7 +280,6 @@ NAME_MAX = 253
 
 TLS_TEXT_KEYS = ("not_before", "not_after", "subject_dn", "subject_cn", "issuer_dn", "issuer_cn")
 TLS_FLAG_KEYS = ("mismatched", "self_signed")
-_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def _tls_object(raw) -> dict | None:
@@ -288,7 +288,7 @@ def _tls_object(raw) -> dict | None:
     nothing usable is there, so a row without it means the scanner was shown no certificate."""
     if not isinstance(raw, dict):
         return None
-    out = {k: _text(_CONTROL.sub(" ", raw[k])) for k in TLS_TEXT_KEYS if isinstance(raw.get(k), str) and raw[k]}
+    out = {k: _text(textscrub.CTRL.sub(" ", raw[k])) for k in TLS_TEXT_KEYS if isinstance(raw.get(k), str) and raw[k]}
     out |= {k: raw[k] for k in TLS_FLAG_KEYS if type(raw.get(k)) is bool}
     return out or None
 
