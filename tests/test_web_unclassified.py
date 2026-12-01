@@ -67,13 +67,13 @@ SCOPE_FILES = {"scope.allow": "192.0.2.0/24\n", "scope.deny": "192.0.2.250/32\n"
                "scope.fragile": "192.0.2.50/32\n"}
 
 # The one device this run gave no role to. 554 is the port the shipped rules call a camera
-# (config/rules.yml:22-23), so the page offers `camera`; 443 belongs to no shipped role at all, so
+# (config/rules.yml:22-23), so the page offers `camera`; 8081 (as 443 did before NEXT 344 named it in the esxi-host rule) belongs to no shipped role at all, so
 # the page says that too rather than inventing one. Its vendor carries markup, because a vendor
 # string is text a tool parsed and a page shows it as text.
 UNKNOWN_CAM = {"id": "192.0.2.30", "ips": ["192.0.2.30", "192.0.2.31"],
                "macs": ["aa:00:00:00:00:1e"], "vendor": "Nexus <b>Security</b> Gateway",
                "names": {"netbios": "HOST-17", "rdp": None, "tls": ["host-17.lab"]},
-               "ports": [{"port": 443, "proto": "tcp", "service": "https", "product": "nginx"},
+               "ports": [{"port": 8081, "proto": "tcp", "service": "https", "product": "nginx"},
                          {"port": 554, "proto": "tcp", "service": "rtsp", "product": ""}],
                "smb_signing": None, "wazuh": None, "wazuh_checked": True, "web": [],
                "fragile": False, "role": "unknown", "evidence": []}
@@ -210,7 +210,7 @@ def test_the_page_lists_the_unclassified_device_with_its_ports_and_its_suggestio
     assert "192.0.2.31" in block                                         # its other address
     assert "aa:00:00:00:00:1e" in block                                  # its hardware address
     assert "Nexus" in block and "HOST-17" in block                       # vendor, and its name
-    assert "443" in block and "tcp" in block                             # port, protocol, service
+    assert "8081" in block and "tcp" in block                             # port, protocol, service
     assert "https" in block and "nginx" in block                         # and what answers on it
     assert "554" in block and "rtsp" in block                            # the other open port
     assert "192.0.2.20" not in body and "192.0.2.10" not in body         # the two that have roles
@@ -220,13 +220,13 @@ def test_the_page_lists_the_unclassified_device_with_its_ports_and_its_suggestio
 
 def test_the_page_offers_the_shipped_camera_rule_and_names_the_port_no_rule_explains(client):
     """The suggestion block is this run's own `suggest` output, most specific answer first, with the
-    lines a person pastes shown as they parse: the shipped `camera` rule for 554, then 443, which
+    lines a person pastes shown as they parse: the shipped `camera` rule for 554, then 8081, which
     no role in either layer mentions, asked about instead of being given a role of its own."""
     body = client.get(UNCLASSIFIED_URL).text
     offers = suggestion_slice(body, "192.0.2.30")
     assert "camera" in offers
     assert "- role: camera" in offers and "ports_any: [554]" in offers  # paste-ready, as it parses
-    assert "554" in offers and "443" in offers                         # both ports, by number
+    assert "554" in offers and "8081" in offers                         # both ports, by number
     assert offers.index("- role: camera") < offers.index("- role: unknown")   # near miss first
 
 
