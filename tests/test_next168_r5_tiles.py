@@ -195,10 +195,10 @@ def test_a_row_with_neither_fix_field_reads_one_phrase(tmp_path):
 
 
 def test_s1_a_versions_stopped_run_reads_the_same_on_report_and_console(tmp_path, monkeypatch, site):  # noqa: F811
-    """NEXT 312 (pen 1 Dec): a run stopped during versions, then `scan rebuild`, gives the report the same Confirmed count as
-    the console. The run is left with an unfinished host's file (an older run or a failed clean-up), and the CVE lookup is
-    recorded: it writes one confirmed row per device it is given. Before 312 rebuild gave it both hosts and the report said
-    2 while the console's NEXT 255 filter said 1. A vulns.json written by a rebuild before 312 is NEXT 318 (pen: not now)."""
+    """NEXT 312 (pen 1 Dec): after `scan rebuild` of a run stopped during versions, the report's Confirmed tile and the
+    console's count agree. The run keeps an unfinished host's file (an older run or a failed clean-up). The CVE lookup is
+    stubbed to write one confirmed row per device it is given. With 312's rule switched off, the lookup gets both hosts and
+    the report reads 2 against the console's 1 (author's mutant). A vulns.json written by a rebuild before 312 is NEXT 318."""
     from app import feedview
     from scanengine import cli
     from scanengine.report import build_context
