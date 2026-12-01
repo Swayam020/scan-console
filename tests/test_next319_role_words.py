@@ -59,7 +59,7 @@ def _map_words(roles):
     if NODE is None:
         pytest.fail(f"a node was found but does not run:\n{NODE_BROKEN}")
     js = (UI / "pages" / "map.js").read_text()
-    line = next(x for x in js.splitlines() if x.lstrip().startswith("const words = (v) =>"))
+    line = next(x for x in js.splitlines() if x.lstrip().startswith("const hay = (v) =>"))
     events = [{"type": "device", "id": f"192.0.2.{50 + i}", "t": 1, "record": {"id": f"192.0.2.{50 + i}", "role": r}}
               for i, r in enumerate(roles)]
     path, env = NODE
@@ -68,7 +68,7 @@ const {{ createFeed }} = await import({json.dumps((UI / "feed.js").as_uri())});
 const M = await import({json.dumps((UI / "model.js").as_uri())});
 {line}
 const f = createFeed({{ snapshot: {{ events: {json.dumps(events)} }} }});
-console.log(JSON.stringify([...f.state.devices.values()].map(words)));"""
+console.log(JSON.stringify([...f.state.devices.values()].map(hay)));"""
     r = subprocess.run([path, "--input-type=module", "-e", src], env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
@@ -100,3 +100,14 @@ def test_the_console_reads_a_run_the_same_way():
 (async () => {{ const f = await import({json.dumps((UI / "feed.js").as_uri())});
 console.log(JSON.stringify({json.dumps(RUNS)}.map(f.roleWords))); }})();""")
     assert out == [report_main.role_word(r) for r in RUNS]
+
+
+def test_the_role_filter_lists_its_options_by_their_words(tmp_path):
+    """Review 9f8e272a NIT-1 (pen 1 Dec yes): the options read as words, so they are in the order of their words."""
+    runs_root, client = wh.build(tmp_path)
+    extra = [{**SITE_ROLE, "id": f"192.0.2.{91 + i}", "ips": [f"192.0.2.{91 + i}"], "role": r}
+             for i, r in enumerate(["access-point", "camera", "zz-site"])]
+    wh.plant(runs_root, wh.RUN_ID, devices=[*wh.DEVICES, SITE_ROLE, *extra], findings=wh.FINDINGS)
+    roles = wh.select_html(client.get(wh.HOSTS_URL).text, "role")
+    shown = [t.strip() for t in re.findall(r'<option value="[^"]+"[^>]*>([^<]*)</option>', roles)]
+    assert shown == sorted(shown, key=str.casefold) and "Wi-fi access point" not in shown and len(shown) == 7, shown

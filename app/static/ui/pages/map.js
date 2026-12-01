@@ -65,7 +65,8 @@ export function mount(host, feed, ctx) {
   let q = '', chip = /^#\/internet\b/.test(location.hash) ? 'inet' : null, picked = null, flat = false;
   if (chip) history.replaceState(history.state, '', `${location.pathname}${location.search}#/map`);   // review NIT-3: the old link arms the layer once (a remount starts with it off)
   // NEXT 319-B: the raw role id too (a site role's id finds it; 'unknown' is a key, not a word to search)
-  const words = (v) => [M.nameOf(v), v.ip, M.roleLabel(v), v.role !== 'unknown' && v.role, v.os, v.vendor, ...(v.ports || []).flatMap((p) => [p.service, p.product, String(p.port)])].filter(Boolean).join(' ').toLowerCase();
+  // review 9f8e272a SHOULD-1: the search is `hay`; a local `words` hid unconfirmed's (the held-Stop why on the Map, since 76627d30)
+  const hay = (v) => [M.nameOf(v), v.ip, M.roleLabel(v), v.role !== 'unknown' && v.role, v.os, v.vendor, ...(v.ports || []).flatMap((p) => [p.service, p.product, String(p.port)])].filter(Boolean).join(' ').toLowerCase();
   const diff = () => feed.state.diff;
   const compared = () => Boolean(diff() && diff().previous != null);
   const isNew = (id) => compared() && (diff().new || []).includes(id);
@@ -76,7 +77,7 @@ export function mount(host, feed, ctx) {
   ];
   // the Internet layer with no device on public addresses dims nothing (the layer card says why)
   const filter = () => (chip === 'inet' && ![...(sc?.recs().values() || [])].some((r) => r.inet) ? null : chip);
-  const matches = (r) => (!q || words(r.v).includes(q)) && (!filter() || CHIPS.find((c) => c.id === filter()).test(r));
+  const matches = (r) => (!q || hay(r.v).includes(q)) && (!filter() || CHIPS.find((c) => c.id === filter()).test(r));
   const dimmed = (r) => Boolean(q || filter()) && !matches(r);
 
   // the Atlas target (Swayam approved 26-27 Nov and 29 Nov 17:38): one wide plane under the find and key cards, over the device card and the twin
