@@ -17,6 +17,17 @@ likely:
     when: {ports_any: [62078]}
     why: port 62078 is open (Apple's lockdown service, used for Wi-Fi sync with iPhone and iPad)
     source: Apple, "TCP and UDP ports used by Apple software products" (support.apple.com HT202944); IANA lists 62078 as iphone-sync
+  # NEXT 344 (pen 1 Dec): IPP alone no longer makes the printer role (rules.yml); these two say what such a device likely is
+  - id: apple-mac
+    label: Apple computer (Mac)
+    when: {ports_all: [631, 7000]}
+    why: it shares a printer over IPP (port 631) and receives AirPlay (port 7000), as a Mac does; an Apple TV runs no IPP
+    source: "Apple, \"TCP and UDP ports used by Apple software products\" (support.apple.com HT202944): IPP 631, AirPlay 7000; judgement: tvOS shares no printer"
+  - id: ipp-only
+    label: Printer or print server (IPP)
+    when: {ports_any: [631]}
+    why: port 631 is open (IPP, the Internet Printing Protocol), as on a printer or a computer sharing one
+    source: IANA port 631 ipp (RFC 8011)
   - id: apple-airplay
     label: Apple Mac or Apple TV (AirPlay)
     when: {ports_all: [5000, 7000]}

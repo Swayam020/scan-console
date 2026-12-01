@@ -47,6 +47,7 @@ ROLE_LABEL = {
     "pam-vault": "Privileged-access vault", "jump-server": "Jump server", "windows": "Windows computer", "linux": "Linux server",
     "nas": "Network storage", "printer": "Printer", "camera": "Camera or recorder", "website": "Public website",
     "mail-gateway": "Mail gateway", "vpn-gateway": "VPN gateway", "apple-mobile": "Apple iPhone or iPad",
+    "esxi-host": "VMware ESXi host", "apple-computer": "Apple computer (Mac)",
 }
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 

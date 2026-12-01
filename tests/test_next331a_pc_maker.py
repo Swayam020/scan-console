@@ -23,7 +23,7 @@ MAKERS = {
     "acer": "Acer Incorporated", "hpe": "Hewlett Packard Enterprise", "azurewave": "AzureWave Technology Inc.",
     "samsung": "Samsung Electronics Co.,Ltd", "intel": "Intel Corporate", "motorola": "Motorola Mobility LLC, a Lenovo Company",
     "italdata": "Italdata Ingegneria dell'Idea S.p.A.", "hptuners": "HP Tuners LLC", "acerperiph": "ACER PERIPHERALS, INC.",
-    "gigacomm": "Giga-byte Communications Inc.", "dellemc": "Dell EMC", "acerinc": "Acer Inc.", "acercomp": "Acer Computer(Shanghai) Limited.",
+    "gigacomm": "Giga-byte Communications Inc.", "dellemc": "Dell EMC", "delltech": "Dell Technologies", "acerinc": "Acer Inc.", "acercomp": "Acer Computer(Shanghai) Limited.",
     "dellonly": "Dell",
 }
 PREFIX = {k: f"0030{i:02X}" for i, k in enumerate(MAKERS)}
@@ -104,7 +104,7 @@ def test_not_labelled_by_it(maker, ports, want):
     assert _label(_dev(maker, ports)) == want
 
 
-@pytest.mark.parametrize("maker", ("dellemc", "acerinc", "acercomp"))
+@pytest.mark.parametrize("maker", ("dellemc", "delltech", "acerinc", "acercomp"))   # delltech: 331a r1 review nit C
 def test_the_brands_other_registry_names_are_labelled(maker):
     assert _label(_dev(maker, (139,))) == "pc-maker"
 

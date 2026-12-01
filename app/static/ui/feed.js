@@ -37,13 +37,15 @@ export const ASSET_CLASSES = [
   { id: 'unknown', label: 'Not identified yet', one: 'Device not identified yet', says: 'Found, but the scan could not tell what it is' },
 ];
 const NETWORK_ROLES = ['firewall', 'switch', 'access-point', 'router', 'network-device'];
-const SERVER_ROLES = ['domain-controller', 'pam-vault', 'jump-server', 'linux', 'nas', 'website', 'mail-gateway', 'vpn-gateway'];
-const ENDPOINT_ROLES = ['apple-mobile'];   // NEXT 332: a confirmed iPhone or iPad (likely_roles.ENDPOINT_ROLES, the twin)
+const SERVER_ROLES = ['domain-controller', 'pam-vault', 'jump-server', 'linux', 'nas', 'website', 'mail-gateway', 'vpn-gateway',
+  'esxi-host'];
+const ENDPOINT_ROLES = ['apple-mobile', 'apple-computer'];   // NEXT 332, 344: a confirmed iPhone/iPad or Mac (likely_roles.ENDPOINT_ROLES, the twin)
 export const ROLE_LABEL = {
   firewall: 'Firewall', switch: 'Network switch', 'access-point': 'Wi-Fi access point', 'network-device': 'Network equipment', 'domain-controller': 'Domain controller',
   'pam-vault': 'Privileged-access vault', 'jump-server': 'Jump server', windows: 'Windows computer', linux: 'Linux server', nas: 'Network storage',
   printer: 'Printer', camera: 'Camera or recorder', website: 'Public website', 'mail-gateway': 'Mail gateway', 'vpn-gateway': 'VPN gateway',
-  'apple-mobile': 'Apple iPhone or iPad', unknown: 'Not identified yet',
+  'apple-mobile': 'Apple iPhone or iPad', 'esxi-host': 'VMware ESXi host', 'apple-computer': 'Apple computer (Mac)',
+  unknown: 'Not identified yet',
 };
 // a role as the console says it: its label, else a site role's id said as words, "(site role)" where those words are a label's
 // already; any other text unchanged. The twin of scanengine/report_main.role_word + earlier_roles.label_of (DECIDE-NIGHT-30N 20)
