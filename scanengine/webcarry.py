@@ -194,6 +194,11 @@ class Baseline:
     macs: dict[str, str] = field(default_factory=dict)   # host_macs() of the baseline
 
 
+# NEXT 361: what nuclei's -omit-raw leaves out of a hit, and the curl command that repeats its request. A run from
+# before the guard forced -omit-raw kept them, and a carried line is copied run after run: they are dropped on load.
+RAW_KEYS = frozenset({"request", "response", "curl-command"})
+
+
 def _valid_line(obj: dict) -> bool:
     return "template-id" in obj and isinstance(obj.get("info"), dict)
 
@@ -360,7 +365,8 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
                     for url, fp in current_fingerprints(prev / "httpx.json").items()}
     else:
         return None, f"run {prev.name} has no httpx.json"
-    lines = [_bounded(o) for o in jsonl(prev / "nuclei.jsonl")[0] if _valid_line(o)]
+    lines = [_bounded({k: v for k, v in o.items() if k not in RAW_KEYS})
+             for o in jsonl(prev / "nuclei.jsonl")[0] if _valid_line(o)]
     return Baseline(prev.name, prev, services, lines, host_ports(prev), host_macs(prev)), None
 
 

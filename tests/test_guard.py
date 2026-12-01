@@ -1267,6 +1267,26 @@ def test_the_pinned_templates_config_points_at_the_guards_own_templates_dir(ctx,
     assert pinned["nuclei-templates-version"] == "v1"                              # the rest is kept as data
 
 
+@pytest.mark.parametrize("call", [["-u", "http://192.0.2.5:80", "-as"],
+                                  ["-u", "http://192.0.2.5:80", "-t", "http/technologies", "-jle", "nuclei.jsonl"],
+                                  ["-u", "https://192.0.2.5:443", "-u", "http://192.0.2.6:8080", "-as", "-silent",
+                                   "-jle", "nuclei-pass-b.jsonl", "-stats", "-sj", "-si", "30"]])
+def test_next361_every_nuclei_call_omits_the_raw_request_and_response(ctx, tmp_path, call):
+    """NEXT 361: without -omit-raw nuclei writes each hit's full request and response into its JSONL, so a template
+    whose proof is a file or session data the device returned would keep the client's secret in the run folder. The
+    guard's argv carries -omit-raw once, and none of nuclei's switches that would put the raw pairs back."""
+    argv = nuclei_guard(ctx, tmp_path).vet("nuclei", call)
+    assert argv.count("-omit-raw") == 1
+    assert not {"-irr", "-include-rr", "-or", "-sresp", "-store-resp", "-srd", "-store-resp-dir"} & set(argv)
+
+
+@pytest.mark.parametrize("extra", [["-irr"], ["-include-rr"], ["-irr=true"], ["-omit-raw=false"], ["-or=false"],
+                                   ["-sresp"], ["-store-resp"], ["-srd", "out"], ["-store-resp-dir", "out"]])
+def test_next361_a_caller_cannot_put_the_raw_pairs_back(ctx, tmp_path, extra):
+    with pytest.raises(Refused):
+        nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as", *extra])
+
+
 def test_nuclei_always_excludes_the_dns_and_whois_protocols(ctx, tmp_path):
     """F6: nuclei's built-in resolvers would carry the scanned IPs (PTR lookups of internal addresses) off the network."""
     argv = nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
