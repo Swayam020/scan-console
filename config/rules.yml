@@ -139,7 +139,7 @@ rules:
     severity: critical
     title: "Known-exploited CVE (CISA KEV) confirmed by the operating system vendor's security data"
     when: { vuln_kev: true, vuln_confidence_in: [distro, authenticated] }
-    action: "Patch the package now (CISA lists the CVE as exploited in the wild); see the CVE section for the fixed version."
+    action: "Patch the package now where a fix is released (CISA lists the CVE as exploited in the wild); where the CVE section says no fix is released yet, limit who can reach the service until one is out."
   - id: vuln-kev-banner
     severity: medium
     title: "Known-exploited CVE (CISA KEV) possible, version banner only: check first"

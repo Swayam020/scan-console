@@ -10,8 +10,8 @@ export function mount(host, feed, ctx) {
     const g = new Map();
     for (const r of feed.state.headline) {
       const v = feed.device(r.device), key = fixTarget(r, v ? productOf(v, r) : '');
-      const x = g.get(key) || { fix: key, devs: new Set(), cves: new Set(), worst: 'unknown', kev: false, sure: false, rows: [] };
-      x.devs.add(r.device); x.cves.add(r.cve); const l = levelOf(r.cvss); if (LEVEL_RANK[l] > LEVEL_RANK[x.worst]) x.worst = l; x.kev ||= r.kev; x.rows.push(r); if (ctx.model.honesty(r).confirmed && LEVEL_RANK[l] >= LEVEL_RANK[x.sureWorst || 'unknown']) { x.sure = true; x.sureWorst = l; } g.set(key, x);
+      const x = g.get(key) || { fix: key, devs: new Set(), cves: new Set(), clears: new Set(), worst: 'unknown', kev: false, sure: false, rows: [] };
+      x.devs.add(r.device); x.cves.add(r.cve); if (!ctx.model.isNoFix(r)) x.clears.add(r.cve); /* NEXT 325: a no-fix CVE is not one a fix clears */ const l = levelOf(r.cvss); if (LEVEL_RANK[l] > LEVEL_RANK[x.worst]) x.worst = l; x.kev ||= r.kev; x.rows.push(r); if (ctx.model.honesty(r).confirmed && LEVEL_RANK[l] >= LEVEL_RANK[x.sureWorst || 'unknown']) { x.sure = true; x.sureWorst = l; } g.set(key, x);
     }
     for (const x of g.values()) x.sure = !!x.sureWorst && LEVEL_RANK[x.sureWorst] >= LEVEL_RANK[x.worst];   // confirmed at the worst level only (review 2)
     return [...g.values()].sort((a, b) => LEVEL_RANK[b.worst] - LEVEL_RANK[a.worst] || b.kev - a.kev || b.devs.size - a.devs.size);
@@ -20,8 +20,8 @@ export function mount(host, feed, ctx) {
     const rows = groups();
     if (!seeded && rows.length) { rows.slice(0, 3).forEach((g) => picked.add(g.fix)); seeded = true; }
     const sel = rows.filter((g) => picked.has(g.fix));
-    const selDevs = new Set(sel.flatMap((g) => [...g.devs])), selCves = new Set(sel.flatMap((g) => [...g.cves]));
-    const allDevs = new Set(rows.flatMap((g) => [...g.devs])), allCves = new Set(rows.flatMap((g) => [...g.cves]));
+    const selDevs = new Set(sel.flatMap((g) => [...g.devs])), selCves = new Set(sel.flatMap((g) => [...g.clears]));
+    const allDevs = new Set(rows.flatMap((g) => [...g.devs])), allCves = new Set(rows.flatMap((g) => [...g.clears]));
     const by = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, byNc = { ...by }; rows.forEach((g) => { by[g.worst]++; if (!g.sure) byNc[g.worst]++; });
     const kevFix = rows.filter((g) => g.kev).length;
     const steps = [['Pick fixes', 'From this scan, grouped by the upgrade that fixes them.', 'list'], ['Review the change', 'What changes, whether a restart is needed, how to roll back.', 'reports'], ['Get approval', 'Your security lead approves each change.', 'lock'], ['Schedule', 'Inside a maintenance window you set. Every result is logged.', 'clock']];
@@ -35,7 +35,7 @@ export function mount(host, feed, ctx) {
             <div class="pt-legend">${['critical', 'high', 'medium', 'low', 'unknown'].filter((k) => by[k]).map((k) => `<span>${sevMark(k)} <b>${by[k]}</b>${byNc[k] ? ` <span class="muted">(${byNc[k]} not confirmed)</span>` : ''}</span>`).join('')}<span class="muted">fixes by worst level; hatched = not confirmed</span></div>
             <div class="pt-nums"><span><b>${fmt(allDevs.size)}</b> ${ctx.model.pl(allDevs.size, 'device', 'devices')}</span><span><b>${fmt(allCves.size)}</b> ${ctx.model.pl(allCves.size, 'CVE', 'CVEs')} it clears</span>${kevFix ? `<span><b>${fmt(kevFix)}</b> ${ctx.model.pl(kevFix, 'fix', 'fixes')} for known-exploited CVEs</span>` : ''}</div></div>
           <div class="table-wrap pt-tw"><table class="t"><thead><tr><th></th><th>Fix</th><th>Worst</th><th class="num pt-devcol">Devices</th><th class="num pt-cvecol">CVEs it clears</th><th></th></tr></thead><tbody>
-          ${rows.map((g, i) => `<tr class="${g.sure ? '' : 'nc'}"><td class="pt-cb"><label class="pt-lab"><input type="checkbox" data-fix="${i}" aria-label="Select: ${esc(g.fix)}" ${picked.has(g.fix) ? 'checked' : ''}></label></td><td class="name">${esc(g.fix)} ${g.kev ? kevTag(ctx.model.kevWord(g.rows, g.worst)) : ''}<div class="muted small">${esc(g.cves.size > 1 ? ctx.model.FIX_LINE_MANY : ctx.model.FIX_LINE)}</div></td><td>${g.sure ? sevMark(g.worst) : `<span class="pt-ncm">${sevMark(g.worst, LEVEL_LABEL[g.worst] + ', not confirmed')}</span>`}</td><td class="num pt-devcol">${g.devs.size}</td><td class="num pt-cvecol">${g.cves.size}</td><td><button class="btn small soon" data-soon="Applies this fix after approval. Needs the device agent.">Patch</button></td></tr>`).join('') || '<tr><td colspan="6" class="steel">Nothing to patch yet: fixes appear when known vulnerabilities are matched.</td></tr>'}
+          ${rows.map((g, i) => `<tr class="${g.sure ? '' : 'nc'}"><td class="pt-cb"><label class="pt-lab"><input type="checkbox" data-fix="${i}" aria-label="Select: ${esc(g.fix)}" ${picked.has(g.fix) ? 'checked' : ''}></label></td><td class="name">${esc(g.fix)} ${g.kev ? kevTag(ctx.model.kevWord(g.rows, g.worst)) : ''}<div class="muted small">${esc(ctx.model.fixLine(g.rows))}</div></td><td>${g.sure ? sevMark(g.worst) : `<span class="pt-ncm">${sevMark(g.worst, LEVEL_LABEL[g.worst] + ', not confirmed')}</span>`}</td><td class="num pt-devcol">${g.devs.size}</td><td class="num pt-cvecol">${g.clears.size}</td><td>${g.clears.size ? '<button class="btn small soon" data-soon="Applies this fix after approval. Needs the device agent.">Patch</button>' : '<span class="chip">No fix released yet</span>'}</td></tr>`).join('') || '<tr><td colspan="6" class="steel">Nothing to patch yet: fixes appear when known vulnerabilities are matched.</td></tr>'}
           </tbody></table></div>
           <div class="pt-foot"><span><b>${sel.length}</b> of ${rows.length} selected · ${fmt(selDevs.size)} ${ctx.model.pl(selDevs.size, 'device', 'devices')} · ${fmt(selCves.size)} ${ctx.model.pl(selCves.size, 'CVE', 'CVEs')}</span></div></section>
         <aside class="pt-side">

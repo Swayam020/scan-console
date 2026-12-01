@@ -21,11 +21,41 @@ from scanengine.rules import SEVERITIES
 LEVEL_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "unknown": 0, "info": 0, "none": -1}
 FIX_LINE = "Update the affected product to a version that fixes this CVE."   # model.js FIX_LINE
 FIX_LINE_MANY = "Update the affected product to a version that fixes these CVEs."   # model.js FIX_LINE_MANY (item 4 #23)
+# NEXT 325: a confirmed row whose status says no fix is released yet is never told to update (model.js NOFIX_*, fixLine)
+NOFIX_WATCH = ("watch the operating system vendor's security notices, and limit who can reach the service until a fix is "
+               "out.")
+NOFIX_LINE = f"No fix is released yet for this CVE: {NOFIX_WATCH}"
+NOFIX_LINE_MANY = f"No fix is released yet for these CVEs: {NOFIX_WATCH}"
 REACH_CAP = 6                                                                # fix.js: items.slice(0, 6)
 # model.js GENERATED; JS `$` is the string's end (\Z here) and JS `\b` is ASCII (re.ASCII)
 GENERATED = re.compile(r"auto_generated|_certificate\Z|^localhost(\.|\Z)|^(default|self-signed)\b", re.I | re.ASCII)
 BANNER = re.compile(r"banner", re.I)
 KEV = re.compile(r"kev", re.I)
+
+
+def is_no_fix(row: dict) -> bool:
+    """model.js isNoFix: a confirmed row whose status says no fix is released yet (frame.js cveFixLines' NOFIX)."""
+    return tier_of(row) == "confirmed" and row.get("status") == report_vulns.NOFIX
+
+
+def fix_line(rows: list) -> str:
+    """model.js fixLine: what to do about one plan group, from its rows. No no-fix row: FIX_LINE (one CVE) or FIX_LINE_MANY;
+    every row no-fix: NOFIX_LINE or NOFIX_LINE_MANY; some: update where a fix is released and name how many CVEs have a
+    no-fix row (on at least one device)."""
+    cves, nofix = [], []
+    for r in rows:
+        if r.get("cve") not in cves:
+            cves.append(r.get("cve"))
+        if is_no_fix(r) and r.get("cve") not in nofix:
+            nofix.append(r.get("cve"))
+    n, k = len(cves), len(nofix)
+    if not k:
+        return FIX_LINE_MANY if n > 1 else FIX_LINE
+    if all(is_no_fix(r) for r in rows):
+        return NOFIX_LINE_MANY if n > 1 else NOFIX_LINE
+    which = ("this CVE has" if n == 1 else "each of these CVEs has" if k == n
+             else f"{k} of these {n} CVEs {'has' if k == 1 else 'have'}")
+    return f"Update the affected product where a fix is released; {which} no fix released yet on at least one device: {NOFIX_WATCH}"
 
 
 def rank_of(level) -> int:
@@ -220,8 +250,8 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
     for it in items:
         if it.kind == "vuln":
             pr, n = it.prods, len(it.cves)
-            if n > 1 and it.text == FIX_LINE:                       # plan.js: "76 known vulnerabilities" never reads "fixes this CVE"
-                it.text = FIX_LINE_MANY
+            if it.text == FIX_LINE:                                 # plan.js: one CVE or many (item 4 #23), no fix released (325)
+                it.text = fix_line(it.rows)
             head = (" and ".join(pr[:2]) + (f" and {len(pr) - 2} more" if len(pr) > 2 else "")) if pr else "Affected software"
             it.title = f"{head}: {n} {'known vulnerability' if n == 1 else 'known vulnerabilities'}"
 

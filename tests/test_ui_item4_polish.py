@@ -133,10 +133,13 @@ def test_a_fix_for_many_cves_never_says_this_cve():
     assert "export const FIX_LINE = 'Update the affected product to a version that fixes this CVE.';" in md
     assert "export const FIX_LINE_MANY = 'Update the affected product to a version that fixes these CVEs.';" in md
     pl = (UI / "pages" / "plan.js").read_text()
-    assert "fixFor, fixTarget, clientText, nameOf, FIX_LINE, FIX_LINE_MANY } = model;" in pl
-    assert "if (n > 1 && it.text === FIX_LINE) it.text = FIX_LINE_MANY;" in pl
+    # NEXT 325: both read model.fixLine, which keeps FIX_LINE / FIX_LINE_MANY for a group with no no-fix row
+    # (tests/test_next325_no_fix_words.py pins the sentence, py == js)
+    assert "fixFor, fixTarget, clientText, nameOf, FIX_LINE, fixLine } = model;" in pl
+    assert "if (it.text === FIX_LINE) it.text = fixLine(it.rows);" in pl
     pt = (UI / "pages" / "patching.js").read_text()
-    assert "${esc(g.cves.size > 1 ? ctx.model.FIX_LINE_MANY : ctx.model.FIX_LINE)}" in pt
+    assert "${esc(ctx.model.fixLine(g.rows))}" in pt
+    assert "if (!k) return n > 1 ? FIX_LINE_MANY : FIX_LINE;" in md
 
 
 def test_analyst_skipped_stages_show_no_time_and_vulns_reads_matches():

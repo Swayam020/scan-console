@@ -512,6 +512,20 @@ if (!ON_LAN) { try { clientText = (await import('/static/ui/analyst/toolwords.js
 export const FIX_LINE = 'Update the affected product to a version that fixes this CVE.';
 export const FIX_LINE_MANY = 'Update the affected product to a version that fixes these CVEs.';   // item 4 #23: a plan fix that clears more than one
 export const fixFor = (_row, _product) => FIX_LINE;
+/** NEXT 325: a confirmed row whose status says no fix is released yet is never told to update (report_plan.py NOFIX_*, fix_line). */
+export const NOFIX_WATCH = "watch the operating system vendor's security notices, and limit who can reach the service until a fix is out.";
+export const NOFIX_LINE = `No fix is released yet for this CVE: ${NOFIX_WATCH}`;
+export const NOFIX_LINE_MANY = `No fix is released yet for these CVEs: ${NOFIX_WATCH}`;
+export const isNoFix = (r) => tierOf(r) === 'confirmed' && r.status === 'vulnerable, no fix released';
+/** What to do about one plan group, from its rows (report_plan.py fix_line, pinned equal): no no-fix row -> FIX_LINE(_MANY);
+ *  every row no-fix -> NOFIX_LINE(_MANY); some -> update where a fix is released, naming how many CVEs have a no-fix row. */
+export function fixLine(rows) {
+  const id = (r) => r.cve ?? null, cves = new Set(rows.map(id)), nofix = new Set(rows.filter(isNoFix).map(id)), n = cves.size, k = nofix.size;
+  if (!k) return n > 1 ? FIX_LINE_MANY : FIX_LINE;
+  if (rows.every(isNoFix)) return n > 1 ? NOFIX_LINE_MANY : NOFIX_LINE;
+  const which = n === 1 ? 'this CVE has' : k === n ? 'each of these CVEs has' : `${k} of these ${n} CVEs ${k === 1 ? 'has' : 'have'}`;
+  return `Update the affected product where a fix is released; ${which} no fix released yet on at least one device: ${NOFIX_WATCH}`;
+}
 /** What a fix applies to: the product, so one fix groups every CVE of that product. */
 export const fixTarget = (_row, product) => product || 'the affected software';
 

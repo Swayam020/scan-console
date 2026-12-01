@@ -168,6 +168,8 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind):
     py = _py_plan(run_dir)
     if kind == "full":
         assert len(js["items"]) >= 3 and any(i["kind"] == "vuln" for i in js["items"]), js   # the fixture exercises both kinds
+        # NEXT 325 (review 5ef64058 NIT-7): the fixture's no-fix row (ui_fixture.VULNS) reaches the plan's text on both sides
+        assert any(report_plan.NOFIX_WATCH in i["text"] for i in js["items"]), [i["text"] for i in js["items"]]
     if kind == "fragile_row":
         assert "v:the affected software" in [i["key"] for i in js["items"]] and "v:http" not in [i["key"] for i in js["items"]]
     if kind == "versions_failed":

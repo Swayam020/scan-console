@@ -189,16 +189,22 @@ CPEs against a local knowledge base (NVD, Ubuntu OVAL, CISA KEV, FIRST EPSS) and
 (default `~/.local/share/scan-console/vulnkb.sqlite`) and is filled by `scan update-kb`, the only
 command that downloads (it needs both flags above), or copied in with `scan import-kb`. With no KB,
 or an empty one, the step is skipped and the run page and report say so. `scan rebuild` and
-`import-harness` re-run it. Each CVE carries a confidence: `banner` (the announced version only:
-shown as "not confirmed", never raised to critical by a rule), `distro` (exact Ubuntu package
-version) or `authenticated`. Rules can use `vuln_kev`, `vuln_epss_min` and `vuln_confidence_in`; a
-critical rule cannot list `banner`. The report's CVE section has summary cards and tables by device,
-product and CVE. Every no-fix row is counted and shown, and Appendix G also lists them (no CVSS
-shows in the tables as "CVSS unknown"); "distro-patched, unverified" matches go to Appendix H and no
-rule fires on them — Appendix H prints one row per device, port and product, listing every CVE id of
-that group. Both are still counted, by CVE. Every CVE the lookup decided also gets one of four tiers
-— `confirmed` (a distro or authenticated match), `likely` (a banner no distro data answers),
-`possible` (a distro-patched, unverified banner) and `ruled_out` — and the last of these is written
+`import-harness` re-run it. Each CVE carries a confidence: `banner` (only the version the service
+announces matched: never raised to critical or high by a rule), `distro` (the operating system
+vendor's own security data, Ubuntu OVAL today, lists the exact package build the service reports as
+affected), `product-build` (the product's own build was read from the device: VMware ESXi today) or
+`authenticated` (an inside read; nothing writes it yet). Rules can use `vuln_kev`, `vuln_epss_min`
+and `vuln_confidence_in` (which takes `banner`, `distro` or `authenticated`, never `product-build`); a
+critical or a high rule cannot list `banner` and reads only `distro` and `authenticated` rows. The report's CVE section
+has summary cards and tables by device, product and CVE. Every no-fix row is counted and shown, and
+Appendix G also lists them (no CVSS shows in the tables as "CVSS unknown"); the report's plan and
+the console tell a no-fix row to limit who can reach the service, never to update to a fixed version. Possible matches
+are listed apart and not counted, in Appendix H, and no rule fires on a distro-patched unverified,
+client-side or disputed one — Appendix H prints one row per device, port, product and reason,
+listing every CVE id of that group. Every CVE the lookup decided also gets one of four tiers —
+`confirmed` (a `distro` or `authenticated` match), `likely` (a `product-build` match; nothing was
+tried against it), `possible` (any `banner` match, or a distro-patched unverified, client-side or
+disputed one) and `ruled_out` — and the last of these is written
 to `vulns.json` under its own `ruled_out` key, one row per CVE with the release and package version
 that decided it, kept out of `vulns` so no rule, finding or risk total can read it as a
 vulnerability. The report's tiles, the console's run and device pages and `scan export-cves` all
