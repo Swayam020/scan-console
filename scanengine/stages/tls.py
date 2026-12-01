@@ -11,7 +11,8 @@ non-scanProblem row. rc >= 240 is failed, with the ERR_* name in counts.
 
 STARTTLS ports (e.g. LDAP 389/3268) are called with `--starttls` and a documented protocol;
 implicit TLS counterparts (ldaps 636/3269, smtps, imaps, pop3s, ftps) are not. An unknown
-STARTTLS service is skipped with a reason, not counted as failed.
+STARTTLS service is skipped with a reason, not counted as failed. So is a MySQL port that nmap tagged `unauthorized`:
+the database refused this computer, so there is no handshake to test (NEXT 327, `skip_reason`).
 
 testssl refuses to overwrite its --jsonfile (exit 253), so a target whose file already exists is
 not started. One failed target is counted; the stage fails only when every started target failed.
@@ -24,7 +25,12 @@ the stage writes tls/targets.txt itself (O_EXCL, O_NOFOLLOW, 0600), one canonica
 line. Mass mode returns no per-target exit code, so each target is judged from its own JSON:
 checked when usable, else failed with a `mass-mode: ...` error name. A child testssl killed at
 MAX_WAIT_TEST still writes a closing `scanTime: Scan interrupted` row (its TERM trap runs the JSON
-footer), so such a JSON is failed (`mass-mode: timeout`), never silently checked. A non-empty
+footer), so such a JSON is failed (`mass-mode: timeout`), never silently checked. testssl writes that footer on its own
+early exits too (NEXT 327, `early_exit`): unless the mass log says the parent killed it, a FATAL "Can't connect" is
+`mass-mode: could not connect` (still retried once) and "doesn't seem to be a TLS/SSL enabled server" is skipped with
+that reason (no retry) for a STARTTLS target or a port nmap and httpx never saw TLS on, and failed with `NO_HANDSHAKE` and
+its retry where they did (no SNI to an IP target); anything else stays a timeout. The sequential path reads ERR_CLUELESS
+with that row the same way, without a retry. A non-empty
 existing per-target log would make the child exit ERR_FCREATE, so it is pre-checked like the JSON.
 tls.json and the counts keep their keys; counts gain mode, parallel and targets_file_sha256.
 Targets are grouped into rounds by host (`rounds_by_host`: round k holds each host's k-th target).
@@ -58,6 +64,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -151,12 +158,59 @@ def starttls_protocol(service: str, port: int) -> str | None:
     return proto
 
 
+# NEXT 327: nmap's own tag for a MySQL/MariaDB server that answered "Host ... is not allowed to connect" in place of its
+# greeting (nmap-service-probes `i/unauthorized/`; parsers._port joins product, version and extrainfo, so it is the last word
+# of versions.json "product"). That server sends an error packet, never a handshake, so `--starttls mysql` has nothing to
+# test (1 Dec office run: "doesn't seem to be a TLS/SSL enabled server", read as a timeout and retried). Such a target is
+# skipped before any call: the rule only ever removes a call.
+REFUSED_TAG = "unauthorized"
+DB_REFUSED = "the database refused this computer; TLS not checked"
+
+
+def refused_databases(ctx: StageContext) -> frozenset[tuple[str, int]]:
+    """(ip, port) of each STARTTLS mysql port whose versions.json record ends in nmap's `unauthorized` tag. Empty when
+    versions.json is missing or unreadable (then every target is called as before)."""
+    try:
+        data = json.loads((ctx.run_dir / "versions.json").read_text())
+    except (OSError, ValueError):
+        return frozenset()
+    out = set()
+    for ip, host in (data.items() if isinstance(data, dict) else ()):
+        for p in (host.get("ports") if isinstance(host, dict) else None) or []:
+            if not isinstance(p, dict):
+                continue
+            product, port, service = p.get("product"), p.get("port"), p.get("service")
+            if (isinstance(product, str) and product.split()[-1:] == [REFUSED_TAG] and isinstance(port, int)
+                    and isinstance(service, str) and starttls_protocol(service, port) == "mysql"):
+                out.add((ip, port))
+    return frozenset(out)
+
+
+def skip_reason(target, refused: frozenset[tuple[str, int]]) -> str | None:
+    """Why `target` (ip, port, service, name) gets no testssl call, or None when it is called. The one rule both the stage
+    (_plan) and the estimate (pipeline._exact_inputs) read."""
+    ip, port, service, _name = target
+    if classify_tls(service, port) == "skip":
+        return f"{ip}:{port} unknown STARTTLS service {service}"
+    if (ip, port) in refused:                       # refused_databases holds STARTTLS mysql ports only
+        return f"{ip}:{port} {DB_REFUSED}"
+    return None
+
+
+def _tls_evidence(p: dict) -> bool:
+    """nmap saw TLS on this versions.json port: its ssl-cert script read a certificate, or it named the service https or
+    ssl... (a bare `ssl` is nmap's name for a TLS server that sent a fatal alert, e.g. one that needs SNI; parsers._port
+    keeps only the name, never the ssl/ tunnel prefix). The one test targets() and seen_as_tls both read."""
+    svc = p.get("service", "")
+    return "ssl-cert" in p.get("scripts", {}) or "https" in svc or svc.startswith("ssl")
+
+
 def _is_tls(p: dict) -> bool:
     svc = p.get("service", "")
     kind = classify_tls(svc, p.get("port") or 0)
     if kind in ("starttls", "skip"):
         return True
-    return "ssl-cert" in p.get("scripts", {}) or "https" in svc or svc.startswith("ssl")
+    return _tls_evidence(p)
 
 
 def usable_testssl_json(path: Path) -> bool:
@@ -231,6 +285,101 @@ MASS_BUDGET = "mass-mode: batch budget exhausted"
 MASS_LOG = "tls/testssl-mass.log"
 
 
+MASS_CONNECT = "mass-mode: could not connect"
+NOT_TLS = "this service did not offer TLS"
+# NEXT 327: testssl writes the `Scan interrupted` footer whenever it ends with SCAN_TIME 0: on a MAX_WAIT_TEST kill (its TERM
+# trap) and when it exits early on its own (fatal(); "doesn't seem to be a TLS/SSL enabled server" then exit under
+# --warnings batch). The parent's own words for a kill, under the killed child's command line in the mass log
+# (get_next_message_testing_parallel_result): "timeout" (MAX_WAIT_TEST) and "stopped" (only from the parent's own
+# cleanup(), normally the budget TERM that `budget_out` already reads first).
+KILL_WORDS = frozenset({"Test timed out before it completed.", "Test was stopped before it completed."})
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_JSONFILE = re.compile(r"--jsonfile (\S+)")
+
+
+def killed_in_mass_log(run_dir: Path) -> set[str] | None:
+    """The --jsonfile names (basenames) of the children the testssl-mass parent says it killed, from its log: each child's
+    verdict is a `====` line, its command line, then its output or one of KILL_WORDS. None when the log cannot be read or a
+    kill line is not under a command line naming a --jsonfile: then no target of the batch is read as an early exit."""
+    try:
+        text = (run_dir / MASS_LOG).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    killed: set[str] = set()
+    current, expect_cmd = None, False
+    for raw in text.splitlines():
+        line = _ANSI.sub("", raw).strip()
+        if len(line) >= 10 and set(line) == {"="}:
+            current, expect_cmd = None, True
+            continue
+        if expect_cmd and line:
+            m = _JSONFILE.search(line)
+            current, expect_cmd = (Path(m.group(1)).name if m else None), False
+            continue
+        if line in KILL_WORDS:
+            if current is None:
+                return None
+            killed.add(current)
+    return killed
+
+
+def early_exit(path: Path, target: str, killed: set[str] | None) -> str | None:
+    """How a child whose JSON has the `Scan interrupted` footer ended, by testssl's own words, in this order: None when the
+    parent killed it (or the log cannot say it did not), "connect" for a FATAL scanProblem "Can't connect to '<target>'",
+    "not_tls" for "<target> doesn't seem to be a TLS/SSL enabled server.", else None. None keeps today's reading: a
+    timeout, retried once."""
+    if killed is None or path.name in killed:
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return None
+    rows = [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+    if any(r.get("id") == "scanProblem" and r.get("severity") == "FATAL"
+           and str(r.get("finding", "")).startswith(f"Can't connect to '{target}'") for r in rows):
+        return "connect"
+    if any(r.get("id") == "optimal_proto" and r.get("severity") == "WARN"
+           and r.get("finding") == f"{target} doesn't seem to be a TLS/SSL enabled server." for r in rows):
+        return "not_tls"
+    return None
+
+
+# NEXT 327 r2 (pen ruling on review S1): testssl sends no SNI to an IP target, so a TLS server that wants one gives the same
+# "doesn't seem to be a TLS/SSL enabled server" answer. Where nmap or httpx saw TLS on the port, that is a TLS port we could
+# not test: failed, with testssl's own finding, and the mass path's one retry kept. Only a STARTTLS target, or a port with no
+# TLS evidence, is skipped.
+NO_HANDSHAKE = "testssl found no TLS handshake on this service"
+
+
+def seen_as_tls(ctx: StageContext) -> frozenset[tuple[str, int]]:
+    """(ip, port) where nmap or httpx saw TLS: nmap's evidence exactly as targets() reads it (_tls_evidence: an ssl-cert
+    script result, a service named https or ssl...), or an https row from httpx. Empty for a file that is missing or
+    unreadable."""
+    out: set[tuple[str, int]] = set()
+    try:
+        data = json.loads((ctx.run_dir / "versions.json").read_text())
+    except (OSError, ValueError):
+        data = {}
+    for ip, host in (data.items() if isinstance(data, dict) else ()):
+        for p in (host.get("ports") if isinstance(host, dict) else None) or []:
+            if (isinstance(p, dict) and isinstance(p.get("port"), int) and isinstance(p.get("service", ""), str)
+                    and isinstance(p.get("scripts", {}), dict) and _tls_evidence(p)):
+                out.add((ip, p["port"]))
+    try:
+        rows = parse_httpx(ctx.run_dir / "httpx.json")
+    except (OSError, ValueError):
+        rows = []
+    out.update((r["ip"], r["port"]) for r in rows if r.get("scheme") == "https")
+    return frozenset(out)
+
+
+def not_tls_is_skip(target, seen: frozenset[tuple[str, int]]) -> bool:
+    """For testssl's "not a TLS server" answer: True (skipped, NOT_TLS, no retry) for a STARTTLS target or a port nmap and
+    httpx never saw TLS on; False (failed, NO_HANDSHAKE) for a port they did."""
+    ip, port, proto, _name = target
+    return proto is not None or (ip, port) not in seen
+
+
 def interrupted_testssl_json(path: Path) -> bool:
     """True when testssl's JSON footer says the scan was interrupted (killed child)."""
     try:
@@ -272,15 +421,18 @@ def _stem(ip: str, port: int, name: str | None) -> str:
 
 
 def _plan(ctx: StageContext, todo, mass: bool):
-    """(to_start, failed, skipped, errors, skip_reasons): skip unknown STARTTLS, never overwrite."""
+    """(to_start, failed, skipped, errors, skip_reasons): skip unknown STARTTLS and a database that refused this
+    computer (skip_reason), never overwrite."""
     start: list[tuple[str, int, str | None, str | None]] = []
     failed = skipped = 0
     errors: dict[str, int] = {}
     skip_reasons: list[str] = []
+    refused = refused_databases(ctx)
     for ip, port, service, name in todo:
-        if classify_tls(service, port) == "skip":
+        why = skip_reason((ip, port, service, name), refused)
+        if why:
             skipped += 1
-            skip_reasons.append(f"{ip}:{port} unknown STARTTLS service {service}")
+            skip_reasons.append(why)
             continue
         stem = _stem(ip, port, name)
         log = ctx.run_dir / f"{stem}.log"
@@ -409,11 +561,13 @@ def _add_rows(issues: dict, ip: str, port: int, name: str | None, json_path: Pat
         issues.setdefault(ip, []).extend(rows)
 
 
-def _sequential(ctx: StageContext, start, issues: dict, errors: dict) -> tuple[int, int]:
-    """One testssl at a time over `start`, rows and error names into the caller's: (checked,
-    failed). A target that runs out of time here already had a call to itself, so it is not
-    retried."""
-    checked = failed = 0
+def _sequential(ctx: StageContext, start, issues: dict, errors: dict,
+                skip_reasons: list[str]) -> tuple[int, int, int]:
+    """One testssl at a time over `start`, rows, error names and skip reasons into the caller's: (checked,
+    failed, skipped). A target that runs out of time here already had a call to itself, so it is not
+    retried; nor is one that answered "not a TLS server" (NEXT 327 r2: read as the mass path reads it)."""
+    checked = failed = skipped = 0
+    seen = None
     for ip, port, proto, name in start:
         stem = _stem(ip, port, name)
         try:
@@ -421,6 +575,15 @@ def _sequential(ctx: StageContext, start, issues: dict, errors: dict) -> tuple[i
                                 f"{stem}.log", timeout=TARGET_TIMEOUT)
         except subprocess.TimeoutExpired:
             failed += 1
+            continue
+        if rc == 245 and early_exit(ctx.run_dir / f"{stem}.json", f"{ip}:{port}", set()) == "not_tls":
+            seen = seen_as_tls(ctx) if seen is None else seen      # ERR_CLUELESS with testssl's own not-TLS row
+            if not_tls_is_skip((ip, port, proto, name), seen):
+                skipped += 1
+                skip_reasons.append(f"{ip}:{port} {NOT_TLS}")
+            else:
+                failed += 1
+                _bump(errors, NO_HANDSHAKE)
             continue
         if not isinstance(rc, int) or rc >= 240:
             failed += 1
@@ -433,14 +596,14 @@ def _sequential(ctx: StageContext, start, issues: dict, errors: dict) -> tuple[i
             continue
         checked += 1
         _add_rows(issues, ip, port, name, json_path)
-    return checked, failed
+    return checked, failed, skipped
 
 
 def _run_sequential(ctx: StageContext, todo) -> StageResult:
     issues: dict[str, list[dict]] = {}
     start, failed, skipped, errors, skip_reasons = _plan(ctx, todo, mass=False)
-    checked, failed_now = _sequential(ctx, start, issues, errors)
-    return _finish(ctx, todo, issues, checked, failed + failed_now, skipped, errors, skip_reasons)
+    checked, failed_now, skipped_now = _sequential(ctx, start, issues, errors, skip_reasons)
+    return _finish(ctx, todo, issues, checked, failed + failed_now, skipped + skipped_now, errors, skip_reasons)
 
 
 def _retry(ctx: StageContext, target, issues: dict) -> bool:
@@ -517,9 +680,10 @@ def _run_mass(ctx: StageContext, todo, parallel: int, named=()) -> StageResult:
     mass_rounds = 0
     for k, rnd in enumerate(rounds, 1):
         if len(rnd) < 2:                      # a lone target: the sequential path, a testssl to itself
-            n_checked, n_failed = _sequential(ctx, rnd, issues, errors)
+            n_checked, n_failed, n_skipped = _sequential(ctx, rnd, issues, errors, skip_reasons)
             checked += n_checked
             failed += n_failed
+            skipped += n_skipped
             continue
         mass_rounds += 1
         text = "".join(mass_line(f"{ip}:{port}", proto, gctx) + "\n"
@@ -560,10 +724,10 @@ def _run_mass(ctx: StageContext, todo, parallel: int, named=()) -> StageResult:
     # The run's name targets, one testssl at a time: their results are the run's own, whatever the
     # batch did, so they are counted here and never retried below.
     n_start, n_failed, n_skipped, n_errors, n_skip_reasons = _plan(ctx, named, mass=False)
-    n_checked, n_failed_now = _sequential(ctx, n_start, issues, errors)
+    n_checked, n_failed_now, n_skipped_now = _sequential(ctx, n_start, issues, errors, skip_reasons)
     checked += n_checked
     failed += n_failed + n_failed_now
-    skipped += n_skipped
+    skipped += n_skipped + n_skipped_now
     skip_reasons += n_skip_reasons
     for key, n in n_errors.items():
         errors[key] = errors.get(key, 0) + n
@@ -572,6 +736,8 @@ def _run_mass(ctx: StageContext, todo, parallel: int, named=()) -> StageResult:
     # nothing about the host, only about the batch it was in, so it waits for the one call below
     # and its error name is only recorded when that call gives no answer either.
     timed_out: list[tuple[tuple, str]] = []
+    killed = killed_in_mass_log(ctx.run_dir)
+    seen = seen_as_tls(ctx)
     for (ip, port, proto, name), budget_out in judged:
         json_path = ctx.run_dir / f"{_stem(ip, port, name)}.json"
         if budget_out and (interrupted_testssl_json(json_path)
@@ -580,7 +746,14 @@ def _run_mass(ctx: StageContext, todo, parallel: int, named=()) -> StageResult:
             timed_out.append(((ip, port, proto, name), MASS_BUDGET))
             continue
         if interrupted_testssl_json(json_path):
-            timed_out.append(((ip, port, proto, name), MASS_TIMEOUT))   # MAX_WAIT_TEST killed it
+            # NEXT 327: the footer alone does not say a kill; testssl's own words decide (early_exit)
+            how = early_exit(json_path, f"{ip}:{port}", killed)
+            if how == "not_tls" and not_tls_is_skip((ip, port, proto, name), seen):
+                skipped += 1                         # nothing to retry: the service answered, without TLS
+                skip_reasons.append(f"{ip}:{port} {NOT_TLS}")
+                continue
+            timed_out.append(((ip, port, proto, name), NO_HANDSHAKE if how == "not_tls"     # seen as TLS: r2
+                              else MASS_CONNECT if how == "connect" else MASS_TIMEOUT))
             continue
         if not usable_testssl_json(json_path):
             failed += 1
