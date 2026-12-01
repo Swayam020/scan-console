@@ -41,7 +41,7 @@ export function buildPlan(feed, model) {
     for (const it of byKey.values()) { it.kevNoScore = model.kevNoScore(it.rows, it.level); it.kevWord = model.kevWord(it.rows, it.level); }   // pen 30 Nov: "Known exploited, no score" (findings: no rows, never)
     for (const it of byKey.values()) it.zero = it.kind === 'vuln' && it.level === 'unknown' && model.allZero(it.rows);   // NEXT 248: every row at 0.0
     // a "banner only" finding is the same problem as the CVE matches already in the plan: drop it when every device it names is covered
-    const vulnDevs = new Set(); for (const it of byKey.values()) if (it.kind === 'vuln') it.devs.forEach((_, id) => vulnDevs.add(id));
+    const vulnDevs = new Set(); for (const it of byKey.values()) if (it.kind === 'vuln' || it.key.startsWith(`f:${WEB_KEV_RULE}`)) it.devs.forEach((_, id) => vulnDevs.add(id));
     for (const [k, it] of [...byKey]) if (it.kind === 'finding' && /banner/i.test(it.key) && it.devs.size && [...it.devs.keys()].every((id) => vulnDevs.has(id))) byKey.delete(k);
     for (const it of byKey.values()) if (it.kind === 'finding' && /banner/i.test(it.key)) it.sure = false;
     const items = [...byKey.values()];

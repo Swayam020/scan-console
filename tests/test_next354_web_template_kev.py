@@ -257,3 +257,26 @@ def test_the_report_note_uses_the_one_words_constant(tmp_path):
     src = (REPO / "scanengine" / "templates" / "report-main.html").read_text()
     assert "Not checked: no CISA known-exploited list loaded" not in src and "plan.kev_words" in src
     assert report_main.plan_of.__defaults__ is not None            # kb is a keyword the report passes
+
+
+def test_a_banner_only_kev_row_and_a_web_hit_on_the_same_cve_count_once(tmp_path):
+    """Safety final MF2 (probe P6): vuln_fixture's KB lists CVE-0000-0101 as KEV and matches it by banner only on 192.0.2.10; the
+    nuclei hit for the same CVE on that device must not make a second kev plan item (figure 1, not 2)."""
+    from vuln_fixture import HOSTS as VHOSTS
+    run = plant_run(tmp_path / "run", VHOSTS)
+    (run / "nuclei.jsonl").write_text(hit("192.0.2.10", "CVE-0000-0101", severity="critical") + "\n")
+    scope = make_scope(["192.0.2.0/24"])
+    res = vulns.run_vulns(run, inventory.build(run, {}, scope), build_store(tmp_path / "kb.sqlite"))
+    assert res.state == "done", res
+    cfg = tmp_path / "config"
+    cfg.mkdir()
+    shutil.copy(REPO / "config" / "rules.yml", cfg / "rules.yml")
+    (cfg / "cdn.yml").write_text("cdns: []\n", encoding="utf-8")
+    analyse(run, cfg, scope, {}, "192.0.2.0/24", "standard")
+    data = json.loads((run / "findings.json").read_text())
+    rows = json.loads((run / "vulns.json").read_text())["vulns"]
+    assert any(r["cve"] == "CVE-0000-0101" and r["device"] == "192.0.2.10" and r["kev"] for r in rows)
+    plan = report_plan.build_plan(json.loads((run / "inventory.json").read_text()), data["findings"], rows)
+    kev_items = [i.key for i in plan.items if i.kev and "192.0.2.10" in i.devs]
+    assert len(kev_items) == 1, kev_items
+    assert report_plan.kev_fixes(plan.items) + report_plan.kev_held(plan.items) == 1
