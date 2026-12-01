@@ -64,10 +64,12 @@ likely:
   # positive port condition), so S4 holds: a firewalled on-link Dell or Lenovo (bmc-maker), HP Inc (printer-maker) or ASUSTek
   # (network-maker) with no TCP port open is judged fragile by rules.yml and gets no label. HPE is not a PC brand. Lenovo's
   # laptops carry LCFC's card; the bare word "Lenovo" is left out: it is in Motorola's phone name ("a Lenovo Company") and
-  # Lenovo's own phone and tablet maker names, and a phone gets no guess from its maker alone (test_next270).
+  # Lenovo's own phone and tablet maker names, and a phone gets no guess from its maker alone (test_next270). Names, not bare
+  # words, where a bare word reaches another maker (review 3da01fa6): "Dell" is in "dell'Idea" (an ID-card reader maker),
+  # "Acer" in Acer's peripheral and network arms, "GIGA-BYTE" in its phone arm; "HP Inc", never "HP" (HP Tuners, ProCurve).
   - id: pc-maker
     label: PC, laptop or server
-    when: {vendor_any: [Dell, "HP Inc", LCFC, ASUSTek, Micro-Star, GIGA-BYTE, Gigabyte, Acer], ports_only: [135, 139, 445, 3389, 5040, 5357, 7680]}
+    when: {vendor_any: ["Dell Inc", "Dell EMC", "Dell Technologies", "HP Inc", LCFC, ASUSTek, Micro-Star, "GIGA-BYTE TECHNOLOGY", "Acer Incorporated", "Acer Inc", "Acer Computer"], ports_only: [135, 139, 445, 3389, 5040, 5357, 7680]}
     why: its network card was made by a PC maker and nothing is open but the ports a Windows PC opens (or nothing)
     source: "IEEE OUI registry (the MAC's maker); Microsoft Learn, \"Service overview and network port requirements for Windows\" (135, 139, 445, 3389, 5357) and Delivery Optimization (7680); judgement: 5040 is the Connected Devices Platform service, and these makers' cards are built into their PCs and laptops"
   - id: phone-or-tv

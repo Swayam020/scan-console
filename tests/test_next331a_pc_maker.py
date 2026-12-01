@@ -22,6 +22,9 @@ MAKERS = {
     "asus": "ASUSTek COMPUTER INC.", "msi": "Micro-Star INTL CO., LTD.", "gigabyte": "GIGA-BYTE TECHNOLOGY CO.,LTD.",
     "acer": "Acer Incorporated", "hpe": "Hewlett Packard Enterprise", "azurewave": "AzureWave Technology Inc.",
     "samsung": "Samsung Electronics Co.,Ltd", "intel": "Intel Corporate", "motorola": "Motorola Mobility LLC, a Lenovo Company",
+    "italdata": "Italdata Ingegneria dell'Idea S.p.A.", "hptuners": "HP Tuners LLC", "acerperiph": "ACER PERIPHERALS, INC.",
+    "gigacomm": "Giga-byte Communications Inc.", "dellemc": "Dell EMC", "acerinc": "Acer Inc.", "acercomp": "Acer Computer(Shanghai) Limited.",
+    "dellonly": "Dell",
 }
 PREFIX = {k: f"0030{i:02X}" for i, k in enumerate(MAKERS)}
 OUI = {p: MAKERS[k] for k, p in PREFIX.items()}
@@ -65,6 +68,7 @@ def test_the_rule_reuses_pc_nics_label_and_sits_after_it():
     assert "windows" not in rules["pc-maker"].label.lower()
     assert "judgement:" in rules["pc-maker"].source
     assert not likely_roles.PORT_HINTS & set(rules["pc-maker"].when)          # reads no service: S4 applies
+    assert rules["pc-maker"].fragile_ok == ()                                   # review 3da01fa6 #2: never lifts S4
 
 
 @pytest.mark.parametrize("maker", BRANDS)
@@ -73,7 +77,7 @@ def test_a_brand_with_windows_client_ports_is_labelled(maker, ports):
     assert _label(_dev(maker, ports)) == "pc-maker"
 
 
-@pytest.mark.parametrize("maker", ("lcfc", "msi", "gigabyte", "acer"))
+@pytest.mark.parametrize("maker", ("lcfc", "msi", "gigabyte", "acer", "acerinc", "acercomp"))
 def test_a_brand_no_signature_reads_with_no_port_is_labelled(maker):
     assert _label(_dev(maker)) == "pc-maker"
 
@@ -89,11 +93,25 @@ def test_a_brand_no_signature_reads_with_no_port_is_labelled(maker):
     ("samsung", (), "phone-or-tv"),      # unchanged
     ("lenovo", (139,), None),            # the bare Lenovo word is not in the list (phones and tablets carry it)
     ("motorola", (139,), None),
+    ("italdata", (), None),              # review 3da01fa6: "dell'Idea" holds the word Dell; the rule names Dell's own names
+    ("hptuners", (), None),              # "HP Inc", never the bare HP
+    ("acerperiph", (), None),            # Acer's peripheral arm, not its PCs
+    ("gigacomm", (), None),              # GIGA-BYTE's phone arm
     ("intel", (), "pc-nic"),             # unchanged: the chip maker's rule comes first
     ("dell", (135, 139), "windows-rpc"), # a port rule first, unchanged
 ])
 def test_not_labelled_by_it(maker, ports, want):
     assert _label(_dev(maker, ports)) == want
+
+
+@pytest.mark.parametrize("maker", ("dellemc", "acerinc", "acercomp"))
+def test_the_brands_other_registry_names_are_labelled(maker):
+    assert _label(_dev(maker, (139,))) == "pc-maker"
+
+
+def test_the_one_registrant_named_just_dell_is_left_out():
+    """Review 3da01fa6 #1: the names list drops the one prefix registered as plain "Dell" (accepted, a guess)."""
+    assert _label(_dev("dellonly", (139,))) is None
 
 
 def test_a_fragile_device_gets_no_label():
