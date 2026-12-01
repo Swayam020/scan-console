@@ -165,7 +165,7 @@ def test_its_words_in_python_and_js():
 
 
 def test_it_is_an_endpoint_in_python_and_js():
-    assert likely_roles.ENDPOINT_ROLES == ("apple-mobile",) == _js_tuple("ENDPOINT_ROLES")
+    assert "apple-mobile" in likely_roles.ENDPOINT_ROLES and likely_roles.ENDPOINT_ROLES == _js_tuple("ENDPOINT_ROLES")   # 344: + Mac
     assert likely_roles.class_word("apple-mobile", _dev()) == likely_roles.CLASS_WORD["endpoint"]
     assert "if (ENDPOINT_ROLES.includes(role)) return 'endpoint';" in FEED_JS.read_text()
 
