@@ -879,7 +879,19 @@ def _appendices(devices: list[dict], not_exact: list | None = None) -> tuple[lis
 
 WEB_TABLE_CAP = 200     # NEXT 363: Appendix C's web-service table prints this many rows, then "and N more web services"
 WEB_TITLE_MAX = 80      # a page title is the host's own words and can be any length: cut at this many characters
-_CTRL = textscrub.CTRL      # NEXT 353: one shared scrub (scanengine/textscrub.py)
+_CTRL = textscrub.CTRL      # NEXT 353: one shared scrub (scanengine/textscrub.py); NEXT 385 widened it there
+# NEXT 385 (363 review note 7): a stage reason is the engine's own text, but a tool or file problem can name a path on the
+# scanner (a rejected binary, an unreadable file); the client's report names none. An absolute or home path, not one inside a
+# URL, a port pair (80/443) or a word pair (and/or): the character before it is no letter, digit, slash, colon or dot. A
+# segment may start with a dot (~/.config) but never ends with one (a sentence's full stop stays).
+PATH_SCRUBBED = "(a path on the scanner)"
+_SEG = r"\.?[\w@+-](?:[\w.@+-]*[\w@+-])?"
+_PATH = re.compile(rf"(?<![\w/:.~])(?:~|(?=/))(?:/{_SEG})+")
+
+
+def no_paths(text):
+    """`text` with each file path on the scanner put as PATH_SCRUBBED; a non-string is returned as it is."""
+    return _PATH.sub(PATH_SCRUBBED, text) if isinstance(text, str) else text
 
 
 def _web_text(value, limit: int | None = None) -> str:
@@ -899,7 +911,11 @@ def _web_services(devices: list[dict], run: RunState, is_fragile=None, httpx_mis
         for h in d["http"]:
             if not isinstance(h, dict) or not isinstance(h.get("url"), str):
                 continue
-            if is_fragile and is_fragile(urlsplit(h["url"]).hostname or ""):
+            try:
+                host = urlsplit(h["url"]).hostname or ""
+            except ValueError:      # NEXT 385: a hand-edited URL that cannot be split costs its row, not the report
+                continue
+            if is_fragile and is_fragile(host):
                 continue
             status = h.get("status")
             tech = h.get("tech")
@@ -912,7 +928,8 @@ def _web_services(devices: list[dict], run: RunState, is_fragile=None, httpx_mis
     stage = run.stages.get("web")
     return {"rows": rows[:WEB_TABLE_CAP], "more": max(0, len(rows) - WEB_TABLE_CAP),
             "state": stage.state if stage else "absent",
-            "reason": client_text(stage.reason) if stage and stage.reason else None, "httpx_missing": httpx_missing}
+            "reason": client_text(no_paths(stage.reason)) if stage and stage.reason else None,
+            "httpx_missing": httpx_missing}
 
 
 def _stage_line(run: RunState, name: str, s) -> dict:
@@ -1173,7 +1190,7 @@ def _versions_step(run: RunState) -> dict:
     counts = stage.counts if isinstance(stage.counts, dict) else {}
     size = {k: len(v) if isinstance(v, list) else None for k, v in
             ((k, counts.get(k)) for k in ("finished", "not_finished"))}
-    return {"state": stage.state, "reason": stage.reason, **size}
+    return {"state": stage.state, "reason": no_paths(stage.reason), **size}     # NEXT 385: no path on the scanner
 
 # --- the context as a page, the page as a PDF ----------------------------------------------------
 
