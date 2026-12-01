@@ -22,7 +22,6 @@ CONDITIONS = {"ports_all", "ports_any", "name_regex", "vendor_regex", "product_r
               "hypervisor_esxi"}
 # NEXT 315: a role rule may also say which ports must NOT be open (a network maker's SSH box that also answers on a server
 # port is a server). Role rules only: a finding's unconfirmed-port marking reads positive port conditions alone.
-ROLE_CONDITIONS = CONDITIONS | {"ports_none"}
 # NEXT 332 (pen 1 Dec): an iPhone or iPad is confirmed by its port shape and its card, which needs `ports_only` (every open port,
 # any protocol, is in the list, as likely-roles reads it and every role-rule port condition does; none open holds; a fragile
 # signature's ports_only reads TCP only, rules._fragile_facts) and `mac_private` (true:
@@ -527,9 +526,10 @@ def assign_roles(devices: list[dict], roles: list[RoleRule]) -> None:
             # `or sorted(marked)`: a defensive fallback that marks every unconfirmed port rather than
             # none. With today's shipped rules it is not reached: the confirmed copy can differ only through a
             # ports_all / ports_any port of the chosen rule, a ports_none port of the passed-over one, or (NEXT 332)
-            # a port outside the passed-over one's ports_only, which today's later rules all read (22, 445, 3389)
-            # (an unconfirmed port has no product and no vuln rows); a site rule leaning only on 62078 or 49152
-            # after apple-mobile would land here.
+            # a port outside the passed-over one's ports_only, which today's later port rules all read (22, 445,
+            # 3389) (an unconfirmed port has no product and no vuln rows). It is reached when a later rule needs no
+            # port: windows' product rule on a for_Windows product on 62078 or 49152 (not seen), or a site rule
+            # leaning only on 62078 or 49152 after apple-mobile; every unconfirmed port is then marked.
             d["role_unconfirmed_ports"] = sorted(marked & wanted) or sorted(marked)
 
 

@@ -183,8 +183,8 @@ def test_no_fragile_signature_or_finding_rule_reads_it():
 def test_a_stop_in_versions_never_holds_it(tmp_path):
     """Review 892f29da MUST 1 + SHOULD 2 (pen: (a)+(b)): the Stop-in-versions hold lists every condition a role or finding rule
     may carry in exactly one set, the two new role-only ones as safe (they read the ports listing and discover's MACs, data
-    collected before versions), so a confirmed iPhone keeps its role after such a Stop; a role-only condition added later is
-    held (fails closed)."""
+    collected before versions), so a confirmed iPhone keeps its role after such a Stop. A role-only condition added later and
+    not listed safe would be held (fails closed: _held_by reads SAFE alone), and the partition assert names it."""
     from app import feedview
     from scanengine import rules
     assert {"ports_only", "mac_private"} <= feedview.SAFE_CONDITIONS
