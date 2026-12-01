@@ -45,7 +45,7 @@ def test_every_sentence_of_the_appendices_is_moved_verbatim(cls):
              "this distro's security data shows the installed package already carries the fix":
                  "the operating system vendor's own security data shows the exact package build each service reports already carries the fix",
              "<b>distro</b> is a match on the exact Ubuntu package version":
-                 "<b>distro</b> means Confirmed (see below) (Ubuntu)",
+                 "<b>distro</b> (Ubuntu) means Confirmed (see below)",
              "its distro has not shipped a fix yet": "its vendor has not shipped a fix yet"}
 
     def as_ruled(t):

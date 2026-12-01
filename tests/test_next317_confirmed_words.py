@@ -82,7 +82,7 @@ def test_the_main_report_says_confirmed_in_those_words(tmp_path):
 def test_the_annex_says_what_confirmed_means_and_carries_the_distro_label(tmp_path):
     _, annex = _pages(tmp_path)
     assert annex.count(f'"Confirmed" means {WORDS}.') == 1
-    assert "distro means Confirmed (see below) (Ubuntu)" in annex
+    assert "distro (Ubuntu) means Confirmed (see below)" in annex
     assert "the operating system vendor's own security data shows the exact package build each service reports already " \
            "carries the fix" in annex
     bad = [s for s in _sentences(annex) if re.search(r"\binstalled\b", s) and re.search(r"onfirm|uled out|fixed|carries", s)]
