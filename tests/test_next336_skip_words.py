@@ -103,7 +103,7 @@ def test_carried_web_results_are_disclosed_on_the_findings_page(tmp_path):
     and a run from before the web/other split says the total only."""
     page = findings_page(page_for(tmp_path, web=StageState(state="done", counts=CARRY)))
     assert (LEAD + "55 check matches from that run were reused. Appendix C of the technical annex lists web check results by device "
-            "and check; they are not rows of the table below.") in page
+            "and check; those matches are not rows of the table below.") in page
     assert "web finding" not in page
     method = text(page_for(Path(str(tmp_path) + "-m"), web=StageState(state="done", counts=CARRY)))       # r2 SHOULD-7: section 7 agrees
     assert "their check results were reused; Appendix C marks a check as carried where only that run found it" in method
@@ -124,7 +124,7 @@ def test_one_and_none(tmp_path):
     one = findings_page(page_for(tmp_path, web=StageState(state="done", counts={**CARRY, "carried_findings": 1, "carried": 1})))
     assert ("1 of 10 web services was unchanged since run 20261201_000558 (same page fingerprint, last full check at most 7 days "
             "ago), so it was not checked again in this scan: 1 check match from that run was reused. Appendix C of the technical "
-            "annex lists web check results by device and check; it is not a row of the table below.") in one
+            "annex lists web check results by device and check; that match is not a row of the table below.") in one
     none = findings_page(page_for(Path(str(tmp_path) + "-0"), web=StageState(state="done", counts={**CARRY, "carried_findings": 0})))
     assert LEAD + "they had no web check match in that run." in none
     assert 'id="carried-web"' not in page_for(Path(str(tmp_path) + "-n"))                 # nothing carried: no line
