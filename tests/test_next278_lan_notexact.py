@@ -125,6 +125,7 @@ def test_red8_the_lan_body_differs_only_by_the_key(tmp_path):
     run_dir, _ = ui_fixture.plant(tmp_path, "full")
     out = lan_view(_snap(run_dir, lan=True))
     assert out.pop("not_exact_recorded") is False
+    assert out["knowledge_base"].pop("kev") == "2026-11-14"        # NEXT 354 MF1: the one other key, the KEV feed's date
     assert hashlib.sha256(json.dumps(out, sort_keys=True).encode()).hexdigest() == BASE_FULL_LAN_SHA
 
 

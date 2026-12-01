@@ -32,7 +32,7 @@ const snap = JSON.parse(fs.readFileSync(snapPath, 'utf8'));
 const { createFeed } = await import(root + '/feed.js');
 const model = await import(root + '/model.js');
 const { buildPlan } = await import(root + '/pages/plan.js');
-const { planData } = await import(root + '/pages/fix.js');
+const { planData, view } = await import(root + '/pages/fix.js');
 const feed = createFeed({ snapshot: snap });
 const items = buildPlan(feed, model);
 const d = planData(feed, model, 'all');
@@ -40,7 +40,9 @@ console.log(JSON.stringify({
   items: items.map((it) => ({ key: it.key, kind: it.kind, level: it.level ?? null, kev: !!it.kev, sure: !!it.sure, title: it.title,
     text: it.text, devs: [...it.devs.keys()], names: [...it.devs.values()], cves: [...it.cves], nofix: !!it.nofix })),
   info: items.info.map((it) => it.key),
-  steps: d.steps.map((s) => ({ key: s.it.key, add: s.add, cum: s.cum })), all: d.all.size, kevN: d.kevN, kevHeld: d.kevHeld,
+  steps: d.steps.map((s) => ({ key: s.it.key, add: s.add, cum: s.cum })), all: d.all.size, kevN: d.kevN, kevHeld: d.kevHeld, kevOff: d.kevOff,
+  head: view.head(d, { model, ui: { esc: (x) => String(x ?? '') }, where: 'w', he: '' }),
+  why: view.why(d, { model, ui: { esc: (x) => String(x ?? ''), svgIcon: () => '', fmt: String } }),
 }));
 """
 
@@ -139,10 +141,16 @@ def _widen(run_dir):
     (run_dir / "vulns.json").write_text(json.dumps(vdata))
 
 
+LAN_KINDS = ("full", "web_kev", "web_kev_row", "web_kev_all", "web_kev_possible", "web_kev_banner", "kb_nokev")       # NEXT 354 MF1/MF2: the client's LAN feed carries kev (date) and cve
+
+
 @needs_node
+@pytest.mark.parametrize("lan", [False, True], ids=["analyst", "lan"])
 @pytest.mark.parametrize("kind", ["full", "partial", "stopped_findings", "imported", "wide", "fragile_row", "versions_failed",
-                                  "vulns_stopped", "vulns_partial", "kev_nofix"])
-def test_report_plan_is_the_consoles_plan(tmp_path, kind):
+                                  "vulns_stopped", "vulns_partial", "kev_nofix", "web_kev", "web_kev_row", "web_kev_all", "web_kev_possible", "web_kev_banner", "kb_nokev", "kb_nokev_novulns"])
+def test_report_plan_is_the_consoles_plan(tmp_path, kind, lan):
+    if lan and kind not in LAN_KINDS:
+        pytest.skip("the LAN variants are the NEXT 354 kinds")
     run_dir, _site = ui_fixture.plant(tmp_path, kind if kind in ui_fixture.KINDS else "full")
     if kind in ("wide", "fragile_row", "versions_failed"):
         _widen(run_dir)
@@ -163,15 +171,72 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind):
         _edit(run_dir, "run.json", _stage("partial", "vulns"))
     if kind == "kev_nofix":             # NEXT 325b: a known-exploited CVE with no fix released is no kev fix, on both sides
         _edit(run_dir, "vulns.json", lambda v: [r.update(kev=True) for r in v["vulns"] if r.get("status") == report_vulns.NOFIX])
+    if kind in ("kb_nokev", "kb_nokev_novulns"):   # NEXT 354 M2: the KB is loaded but holds no CISA KEV list: a kev count of 0 is "not checked"
+        _edit(run_dir, "vulns.json", lambda v: v["knowledge_base"].update(kev=None))
+    if kind == "kb_nokev_novulns":      # S-c: a KB beside a vulns step that did not run: the plan's own "not run" case, no KEV words
+        _edit(run_dir, "run.json", _stage("skipped", "vulns"))
+    if kind in ("web_kev", "web_kev_row", "web_kev_all", "web_kev_possible", "web_kev_banner"):               # NEXT 354: a web-template-kev finding (two devices, one carried) is the same item on both sides
+        def web_kev(fdata):
+            from scanengine import webkev
+            inv = json.loads((run_dir / "inventory.json").read_text())
+            ips = [d["ips"][0] for d in inv[:2]]
+            cve = "CVE-2099-0001"
+            lines = [{"template-id": "t", "ip": ip, "port": "80", "info": {"severity": "high", "classification": {"cve-id": [cve]}},
+                      **({"carried_from": "20261101_010000"} if n else {})} for n, ip in enumerate(ips)]
+            lines.append({"template-id": "t2", "ip": ips[1], "port": "81",
+                          "info": {"severity": "high", "classification": {"cve-id": ["CVE-2099-0003"]}}})
+            (run_dir / "nuclei.jsonl").write_text("\n".join(json.dumps(x) for x in lines))
+            kb = {"kev": "2026-11-10", "web_kev": {cve: {"kev": True, "cvss": 9.8}, "CVE-2099-0003": {"kev": True, "cvss": None}}}
+            fl, _ = webkev.apply(fdata["findings"] if isinstance(fdata, dict) else fdata, inv, run_dir, kb)
+            assert [len(f["devices"]) for f in fl[-2:]] == [2, 1], fl[-2:]
+            if isinstance(fdata, dict):
+                fdata["findings"] = fl
+        _edit(run_dir, "findings.json", web_kev)
+        if kind == "web_kev_banner":    # MF2: the banner-only KEV row + its vuln-kev-banner finding on the web finding's device 0 are the same problem
+            ip0 = json.loads((run_dir / "inventory.json").read_text())[0]["id"]
+            brow = {"device": ip0, "port": 80, "cve": "CVE-2099-0001", "cvss": 9.8, "kev": True, "confidence": "banner",
+                    "status": "possible, version banner only", "source": "banner", "epss": 0.1, "nuclei_hint": False, "cvss_version": "3.1"}
+            _edit(run_dir, "vulns.json", lambda v: v["vulns"].append(brow))
+            def banner(fd):
+                nxt = next(f for f in fd["findings"] if f["rule"] == "vuln-kev-banner")
+                nxt["devices"] = [{"id": ip0, "name": ip0}]
+            _edit(run_dir, "findings.json", banner)
+        if kind not in ("web_kev", "web_kev_banner"):           # S1: a known-exploited row for CVE-2099-0001 on device 0 (all: on both): the web item skips it
+            devs = [d["id"] for d in json.loads((run_dir / "inventory.json").read_text())[:2]]
+            devs = devs if kind == "web_kev_all" else devs[:1]
+            row = {"port": 80, "cve": "CVE-2099-0001", "cvss": 9.8, "kev": True, "confidence": "distro",
+                   "status": "vulnerable", "source": "oval", "epss": 0.1, "nuclei_hint": False, "cvss_version": "3.1"}
+            if kind == "web_kev_possible":   # a possible (banner-only) row is no plan item, so it covers nothing
+                row |= {"confidence": "banner", "status": "possible, version banner only"}
+            _edit(run_dir, "vulns.json", lambda v: v["vulns"].extend({**row, "device": d} for d in devs))
     runs_root = run_dir.parents[1]
     status = ScanManager(runs_root).status(run_dir.parent.name, run_dir.name)
     snap = snapshot(runs_root, run_dir.parent.name, run_dir.name, status, memo=FileMemo(), sites_root=tmp_path / "sites")
+    if lan:
+        from app.feedview import lan_view
+        snap = lan_view(snap)
     js = _node_plan(tmp_path, snap)
     py = _py_plan(run_dir)
     if kind == "full":
         assert len(js["items"]) >= 3 and any(i["kind"] == "vuln" for i in js["items"]), js   # the fixture exercises both kinds
         # NEXT 325 (review 5ef64058 NIT-7): the fixture's no-fix row (ui_fixture.VULNS) reaches the plan's text on both sides
         assert any(report_plan.NOFIX_WATCH in i["text"] for i in js["items"]), [i["text"] for i in js["items"]]
+    if kind == "web_kev_all":           # every web device of the CVE is covered: the item is gone on both sides; CVE-3 stays
+        assert not any(i["key"] == "f:web-template-kev:CVE-2099-0001" for i in js["items"]), js
+        assert any(i["key"] == "f:web-template-kev:CVE-2099-0003" for i in js["items"]), js
+    if kind == "web_kev_banner":        # MF2: one kev item for that device, the banner finding is dropped; both devices stay on the web item
+        assert not any(i["key"] == "f:vuln-kev-banner" for i in js["items"]), js
+        assert len(next(i for i in js["items"] if i["key"] == "f:web-template-kev:CVE-2099-0001")["devs"]) == 2, js
+    if kind == "web_kev_possible":
+        assert len(next(i for i in js["items"] if i["key"] == "f:web-template-kev:CVE-2099-0001")["devs"]) == 2, js
+    if kind == "web_kev_row":
+        one = next(i for i in js["items"] if i["key"] == "f:web-template-kev:CVE-2099-0001")
+        assert len(one["devs"]) == 1, js                      # S1: 2 devices, one covered by its kev row
+    if kind == "web_kev":               # plan.js already keys kev on the rule name: no JS change, pinned here
+        item = next(i for i in js["items"] if i["key"] == "f:web-template-kev:CVE-2099-0001")
+        assert item["kev"] is True and item["sure"] is True and len(item["devs"]) == 2, js
+        two = next(i for i in js["items"] if i["key"] == "f:web-template-kev:CVE-2099-0003")     # M1: a second CVE is its own item
+        assert two["kev"] is True and len(two["devs"]) == 1 and "CVE-2099-0003" in two["title"], js
     if kind == "fragile_row":
         assert "v:the affected software" in [i["key"] for i in js["items"]] and "v:http" not in [i["key"] for i in js["items"]]
     if kind == "versions_failed":
@@ -213,6 +278,18 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind):
     main = [{"key": i["key"], "kind": i["kind"], "level": i["level"], "kev": i["kev"], "sure": i["sure"], "title": i["title_raw"],
              "devs": i["device_ids"], "names": i["devices"], "cves": i["cves"]} for i in plan["items"]]
     assert main == [{k: v for k, v in {**i, "cves": len(i["cves"])}.items() if k not in ("text", "nofix")} for i in js["items"]]
+    words = "Not checked: no CISA known-exploited list loaded"
+    assert plan["kev_unlisted"] is js["kevOff"] is (kind == "kb_nokev")            # S-c: a KB beside a vulns step that did not run is False
+    assert (words in js["head"]) is (kind == "kb_nokev") and ((words.lower()[:1] + words[1:]) in js["why"]) is (kind == "kb_nokev")
+    if kind == "kb_nokev":
+        assert "<b>—</b>" in js["why"] and "fixes for known-exploited CVEs" in js["why"], js["why"]                 # NEXT 354 M2: one rule on both sides
+    glance = next(g for g in report.build_context(run_dir, _site, NOW)["glance"] if g["key"] == "kev")
+    if kind == "kb_nokev":
+        assert glance["value"] is None and glance["word"] == "Not checked" and "no CISA known-exploited list loaded" in glance["means"]
+        html = report.render_main(report.build_context(run_dir, _site, NOW))
+        assert 'id="kev-not-checked"' in html and "Not checked: no CISA known-exploited list loaded." in html
+    else:
+        assert 'id="kev-not-checked"' not in report.render_main(report.build_context(run_dir, _site, NOW))
     if plan["kev"] is not None:                                     # NEXT 325b: one count of the fixes for known-exploited flaws
         assert plan["kev_fixes"] == js["kevN"] == report_plan.kev_fixes(py.items)
         assert plan["kev"] == sum(i["kev"] for i in js["items"]) == js["kevN"] + js["kevHeld"]   # r1 SHOULD-1: p1 figure

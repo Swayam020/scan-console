@@ -37,7 +37,7 @@ export function mount(host, feed, ctx) {
     const html = `<div class="fx-grid"><div class="fx-main">${view.head(d, k)}
       ${notes.length ? `<div class="fx-notes">${notes.map((n) => `<p>${esc(n)}</p>`).join('')}</div>` : ''}
       <section class="fx-plan" aria-label="The plan"><div class="panel-h"><h2>The plan</h2><div class="seg" role="group" aria-label="Show">
-        <button data-f="all" aria-pressed="${filter === 'all'}">All ${items.length}</button><button data-f="kev" aria-pressed="${filter === 'kev'}">Known exploited ${cnt('kev')}</button>
+        <button data-f="all" aria-pressed="${filter === 'all'}">All ${items.length}</button><button data-f="kev" aria-pressed="${filter === 'kev'}"${d.kevOff ? ` title="${esc(model.KEV_MISSING_WORDS)}"` : ''}>Known exploited ${d.kevOff ? '—' : cnt('kev')}</button>
         <button data-f="finding" aria-pressed="${filter === 'finding'}">Findings ${cnt('finding')}</button><button data-f="vuln" aria-pressed="${filter === 'vuln'}">Vulnerabilities ${cnt('vuln')}</button></div></div>
         <div class="panel-b"><ol class="fx-list">${shownItems.map((it) => itemHTML(it, items.indexOf(it))).join('') || `<li class="fx-empty">${items.length ? 'Nothing in this view.' : (s.phase.live ? 'Nothing yet. Fixes appear here as the scan checks the devices.' : !ranRan ? `Nothing could be ranked: ${model.capFirst(whyNot(ctx, model, s))}. That is not the same as nothing found.${model.ON_LAN || actionsOff(ctx) ? '' : ' Run the scan again to get a plan.'}` : 'Nothing to fix was found. That is not a promise the network is safe: the scan cannot see inside devices.')}</li>`}</ol></div></section>
       ${info.length ? `<section class="fx-info"><div class="panel-h"><h2>Good to know</h2><span class="muted small">Not problems on their own</span></div><div class="panel-b"><ul>${info.map((it) => `<li>${sevMark('info', 'Info')}<div><b>${esc(it.title)}</b><p>${esc(it.text)} <span class="muted">${plural(it.devs.size, 'device', 'devices')}</span></p></div></li>`).join('')}</ul></div></section>` : ''}</div>
@@ -73,13 +73,14 @@ export function planData(feed, model, filter) {
   const fragileBanner = fragileIds.filter((id) => !inAny(id, (it) => it.kind === 'vuln') && inAny(id, (it) => it.key.startsWith('f:vuln-'))).length;
   const fragilePort = fragileInPlan - fragileVuln - fragileBanner;
   const fragileKev = s.headline.some((r) => r.kev && fragileSet.has(r.device));
+  const kevOff = ranRan && model.kevListMissing(feed.meta.knowledge_base);   // NEXT 354 M2: no CISA list in the KB: the count is not checked, not 0
   const kevN = items.kevFixes, kevHeld = items.kevHeld;   // NEXT 325b: a fix that clears a known-exploited flaw; the rest held
   // cumulative reach of the first fixes
   const top = items.slice(0, 6), seen = new Set(), steps = top.map((it) => { let add = 0; it.devs.forEach((_, id) => { if (!seen.has(id)) { seen.add(id); add++; } }); return { it, add, cum: seen.size }; });
   const total = all.size || 1;
   const shownItems = items.filter((x) => filter === 'all' || (filter === 'kev' && x.kev) || (filter === 'finding' && x.kind === 'finding') || (filter === 'vuln' && x.kind === 'vuln'));
   const cnt = (f) => items.filter((x) => f === 'kev' ? x.kev : x.kind === f).length;
-  return { s, items, info, all, ranRan, fragile, fragileInPlan, fragileVuln, fragileBanner, fragilePort, fragileKev, kevN, kevHeld, steps, total, shownItems, cnt };
+  return { s, items, info, all, ranRan, fragile, fragileInPlan, fragileVuln, fragileBanner, fragilePort, fragileKev, kevN, kevHeld, kevOff, steps, total, shownItems, cnt };
 }
 
 const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
@@ -115,7 +116,7 @@ export const view = {
     const end = k.he ?? endWord(d.s.run && d.s.run.state);   // T08b: a Stop is out, never "Stopped"; r6: Checking… before the first slot read
     const first = n ? `${numWord(n)} ${n === 1 ? 'fix' : 'fixes'} ${end ? 'from what the scan found' : 'in the plan'}.` :   // 3B: a run that ended short says where the fixes came from
       !d.ranRan && !d.s.phase.live ? 'No fixes could be ranked.' : 'No fixes in the plan.';   // review d4d5693c SHOULD-2
-    const kev = d.ranRan && d.kevN ? ` ${numWord(d.kevN)} ${d.kevN === 1 ? 'is for a flaw' : 'are for flaws'} attackers already use: start at the top.` : '';
+    const kev = d.ranRan && d.kevOff ? ` ${k.model.KEV_MISSING_WORDS}.` : d.ranRan && d.kevN ? ` ${numWord(d.kevN)} ${d.kevN === 1 ? 'is for a flaw' : 'are for flaws'} attackers already use: start at the top.` : '';
     const held = d.ranRan ? heldWords(n, d.kevN, d.kevHeld, numWord) : '';   // NEXT 325b r1 SHOULD-2
     return `<p class="fx-kicker">Fix first · ${esc(k.where)}${end ? ` · <b class="fx-end">${esc(end)}</b>` : ''}</p>
       <h1 class="fx-h">${n ? `<span class="hl">${esc(first)}</span>` : esc(first)}</h1>
@@ -124,14 +125,14 @@ export const view = {
   // "Why these": the plan's three figures, how far the first fixes reach, and the two ways on
   why(d, k) {
     const { model, ui } = k, { esc, svgIcon } = ui, { levelClass } = model;
-    const { s, items, all, ranRan, kevN, steps, total } = d;
+    const { s, items, all, ranRan, kevN, kevOff, steps, total } = d;
     if (!items.length) return '<aside class="fx-why" aria-label="Why these fixes"><h2>The plan</h2><p class="steel">Fixes appear here once the scan finds something to fix.</p></aside>';
     const chart = `<ol class="fx-steps" aria-label="How many devices the first fixes reach">${steps.map((st, i) => `<li><span class="n">${i + 1}</span><span class="lab" title="${esc(st.it.title)}">${esc(st.it.title)}</span>
       <span class="track"><i class="prev" style="width:${((st.cum - st.add) / total) * 100}%"></i><i class="add lv-${levelClass(st.it.level)} ${st.it.sure ? '' : 'unsure'}" style="width:${(st.add / total) * 100}%"></i></span>
       <span class="num">${st.cum}<small> of ${all.size}</small></span></li>`).join('')}</ol>`;
     return `<aside class="fx-why" aria-label="Why these fixes"><h2>Why ${items.length === 1 ? 'this one' : `these ${numWord(items.length).toLowerCase()}`}</h2>
       <div class="fx-sum"><div class="fx-big"><b>${items.length}</b><span>${items.length === 1 ? 'fix' : 'fixes'} in the plan</span></div>
-        <div class="fx-big${ranRan ? ' kev' : ''}"><b>${ranRan ? kevN : '—'}</b><span>fixes for known-exploited CVEs<small>${ranRan ? 'on the CISA list' : 'not checked in this scan'}</small></span></div>
+        <div class="fx-big${ranRan && !kevOff ? ' kev' : ''}"><b>${ranRan && !kevOff ? kevN : '—'}</b><span>fixes for known-exploited CVEs<small>${kevOff ? 'not checked: no CISA known-exploited list loaded' : ranRan ? 'on the CISA list' : 'not checked in this scan'}</small></span></div>
         <div class="fx-big"><b>${all.size}</b><span>of ${ui.fmt(model.totals(s).devices)} ${model.pl(model.totals(s).devices, 'device', 'devices')}<small>have a finding or a match</small></span></div></div>
       <div class="fx-chart"><h3>The first ${steps.length} ${steps.length === 1 ? 'fix reaches' : 'fixes reach'} ${steps[steps.length - 1].cum} of ${all.size} ${model.pl(all.size, 'device', 'devices')} that need attention</h3>${chart}</div>
       <div class="fx-why-f"><button class="btn soon" data-soon="Sends the whole plan to Patching as one change for approval.">${svgIcon('patch')}Patch the top ${Math.min(5, items.length)}</button><a class="btn" href="#/reports">Reports</a></div></aside>`;

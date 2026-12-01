@@ -33,7 +33,9 @@ def test_the_head_is_a_kicker_and_the_plans_own_count():
 def test_the_why_panel_keeps_the_figures_and_their_not_checked_words():
     fix = _code(FIX.read_text())
     why = fix[fix.index("why(d, k) {"):fix.index("item(it, i, {", fix.index("why(d, k) {"))]
-    assert "<b>${ranRan ? kevN : '—'}</b>" in why and "ranRan ? 'on the CISA list' : 'not checked in this scan'" in why
+    # NEXT 354 M2: no CISA list in the KB reads "not checked: no CISA known-exploited list loaded", never 0
+    assert "<b>${ranRan && !kevOff ? kevN : '—'}</b>" in why and "ranRan ? 'on the CISA list' : 'not checked in this scan'" in why
+    assert "kevOff ? 'not checked: no CISA known-exploited list loaded'" in why
     assert "ui.fmt(model.totals(s).devices)} ${model.pl(model.totals(s).devices, 'device', 'devices')}<small>" in why
     assert "model.pl(all.size, 'device', 'devices')} that need attention" in why
 

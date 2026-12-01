@@ -334,6 +334,7 @@ export function createFeed({ snapshot }) {
     meta.stop_unconfirmed = snap.stop_unconfirmed === true;                        // SAFETY NEXT 162; NEXT 187: loopback too
     meta.not_exact_recorded = snap.not_exact_recorded === true;                    // NEXT 278
     meta.authorisation = authOf(snap);                                              // SAFETY UI polish #16
+    meta.knowledge_base = snap.knowledge_base || null;                              // NEXT 354: the vulns step writes it after the boot snapshot; M2 reads it live
     meta.run = snap.run || {}; meta.duration = duration; meta.engagement = snap.engagement || {}; meta.scope = snap.scope || { allow: [], fragile: [] }; meta.scope_known = snap.scope != null;   // T06b: the empty lists stay for older readers; scope_known says whether they are real
     if (!sameRun) topProgress = 0;
     rebuild();

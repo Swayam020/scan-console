@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 
 from scanengine import coverage as cov
-from scanengine import cdn, earlier_roles, hvwords, inventory, likely_roles, rulestats, rules, vulns
+from scanengine import cdn, earlier_roles, hvwords, inventory, likely_roles, rulestats, rules, vulns, webkev
 from scanengine.diff import diff, failed_version_hosts, previous_run, versions_left_out
 from scanengine.oui import FIX
 from scanengine.run import check_schema
@@ -90,11 +90,15 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
     findings = _with_fleet(rules.evaluate(devices, ruleset.rules), run_dir, devices, scope,
                            coverage or cov.CoverageConfig(), scope_sha256)
     # HYPERVISOR-CHECK-30N 5d: the 427-on-ESXi action's known-exploited clause, from the vulns step's KEV record
-    findings = hvwords.apply_slp_kev(findings, vulns.load_kb_as_of(run_dir))
+    kb = vulns.load_kb_as_of(run_dir)
+    findings = hvwords.apply_slp_kev(findings, kb)
+    # NEXT 354: a web-check hit for a CVE the KB lists as known-exploited; no KEV list: no finding, one "not done" warning
+    findings, web_kev_notes = webkev.apply(findings, devices, run_dir, kb)
+    findings = sorted(findings, key=lambda f: rules.SEVERITIES.index(f["severity"]))
     (run_dir / "inventory.json").write_text(json.dumps(devices, indent=1))
     (run_dir / "findings.json").write_text(json.dumps(
         {"findings": findings, "rule_errors": ruleset.errors, "cdn_errors": cdn_table.errors,
-         "warnings": [] if oui_table else [NO_VENDOR_TABLE],
+         "warnings": ([] if oui_table else [NO_VENDOR_TABLE]) + web_kev_notes,
          # NEXT 270: entries config/likely-roles.yml refused, only when there are some (a refused entry guesses nothing)
          **({"likely_role_errors": likely_errors} if likely_errors else {})}, indent=1))
     # the run's per-rule counts, written beside the findings and the inventory they were counted from

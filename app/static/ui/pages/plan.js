@@ -5,6 +5,7 @@
 // Ties: level, then confirmed before not confirmed, then devices reached.
 // Item: { key, kind: 'finding'|'vuln', level, kev, sure, title, action, text (what to do), devs: Map(id -> short name), cves: Set, ...(prods, rows) }
 // buildPlan(feed, model) returns the ranked array; the array's `.info` holds the info-level findings (not problems on their own).
+export const WEB_KEV_RULE = 'web-template-kev';   // report_plan.WEB_KEV_RULE
 export const KEV_CONFIRMED_RULE = 'vuln-kev-confirmed';   // report_plan.KEV_CONFIRMED_RULE
 // NEXT 325b r1 (report_main.held_words): the known-exploited plan problems with no fix released yet, after the kev sentence
 export function heldWords(n, k, h, numWord) {
@@ -18,11 +19,14 @@ export function buildPlan(feed, model) {
   const rankOf = (l) => LEVEL_RANK[l] ?? 0;
   const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
     const s = feed.state, byKey = new Map(), info = new Map();
+    // NEXT 354 S1: a device with a confirmed/likely kev row for a CVE is already in that CVE's vuln item (report_plan kev_rows)
+    const kevRows = new Set(s.headline.filter((r) => r.kev && feed.device(r.device)).map((r) => `${r.device}\u0000${r.cve}`));
     for (const f of s.findings) {                                   // rule findings
-      const key = `f:${f.rule || f.title}`, tgt = f.severity === 'info' ? info : byKey;
+      const key = `f:${f.rule || f.title}${typeof f.cve === 'string' ? `:${f.cve}` : ''}`, tgt = f.severity === 'info' ? info : byKey;
       const it = tgt.get(key) || { key, kind: 'finding', level: f.severity, sure: true, kev: /kev/i.test(f.rule || ''), title: clientText(f.title), text: clientText(f.action), devs: new Map(), cves: new Set() };
-      for (const d of f.devices || []) { const dv = feed.device(d.id); it.devs.set(d.id, dv ? nameOf(dv) : d.name || d.id); }
-      tgt.set(key, it);
+      const skip = typeof f.cve === 'string' && f.rule === WEB_KEV_RULE;
+      for (const d of f.devices || []) { if (skip && kevRows.has(`${d.id}\u0000${f.cve}`)) continue; const dv = feed.device(d.id); it.devs.set(d.id, dv ? nameOf(dv) : d.name || d.id); }
+      if (it.devs.size || !skip) tgt.set(key, it);
     }
     for (const r of s.headline) {                                      // CVE matches grouped by the fix that clears them
       const v = feed.device(r.device); if (!v) continue;
@@ -37,7 +41,7 @@ export function buildPlan(feed, model) {
     for (const it of byKey.values()) { it.kevNoScore = model.kevNoScore(it.rows, it.level); it.kevWord = model.kevWord(it.rows, it.level); }   // pen 30 Nov: "Known exploited, no score" (findings: no rows, never)
     for (const it of byKey.values()) it.zero = it.kind === 'vuln' && it.level === 'unknown' && model.allZero(it.rows);   // NEXT 248: every row at 0.0
     // a "banner only" finding is the same problem as the CVE matches already in the plan: drop it when every device it names is covered
-    const vulnDevs = new Set(); for (const it of byKey.values()) if (it.kind === 'vuln') it.devs.forEach((_, id) => vulnDevs.add(id));
+    const vulnDevs = new Set(); for (const it of byKey.values()) if (it.kind === 'vuln' || it.key.startsWith(`f:${WEB_KEV_RULE}`)) it.devs.forEach((_, id) => vulnDevs.add(id));
     for (const [k, it] of [...byKey]) if (it.kind === 'finding' && /banner/i.test(it.key) && it.devs.size && [...it.devs.keys()].every((id) => vulnDevs.has(id))) byKey.delete(k);
     for (const it of byKey.values()) if (it.kind === 'finding' && /banner/i.test(it.key)) it.sure = false;
     const items = [...byKey.values()];

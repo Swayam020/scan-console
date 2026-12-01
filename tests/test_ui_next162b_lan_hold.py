@@ -131,7 +131,7 @@ def test_safety_next162_b_each_page_keeps_every_read_runs_own_flag_and_holds_by_
     # the flag of the feed each page read for that run, kept beside its figures (no new read: the same getJSON as before)
     assert ("scope: Array.isArray(f.meta.scope?.allow) ? f.meta.scope.allow : [], mark: f.meta.stop_unconfirmed === true"
             " || snapOf(site, run.id)?.mark === true });") in pages["home"]   # A5 r1 SHOULD-1: a flag read true stays true (mount)
-    assert "snaps.set(run.id, { state: f.state, t: ctx.model.totals(f.state), mark: f.meta.stop_unconfirmed === true });" in pages["history"]
+    assert "snaps.set(run.id, { state: f.state, t: ctx.model.totals(f.state), kevOff: ctx.model.kevListMissing(f.meta.knowledge_base), mark: f.meta.stop_unconfirmed === true });" in pages["history"]
     assert "report: snap?.run?.report || {}, mark: f.meta.stop_unconfirmed === true });" in pages["reports"]
     for name, src in pages.items():
         assert src.count("/feed`") == 1 if name == "reports" else src.count("getJSON(") == (2 if name == "home" else 1), name

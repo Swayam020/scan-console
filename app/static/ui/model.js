@@ -234,6 +234,10 @@ export const deviceLevel = (v) => deviceMark(v).level;
 export const wordSure = (v, mk = deviceMark(v)) => mk.sure;
 // …and a level beside "Known exploited" whose exploited rows all lack a score: the tag says so ("Known exploited, no score"), as
 // Live's feed line; never at 'unknown' (the level word already says "No score")
+/** NEXT 354 M2 (report_plan.kev_list_missing): the knowledge base was loaded (an object) but holds no CISA KEV list: a known-exploited
+ *  figure is "not checked", never 0. No KB object at all stays the "vulnerability lookup not run" case. */
+export const kevListMissing = (kb) => kb != null && typeof kb === 'object' && !Array.isArray(kb) && !kb.kev;
+export const KEV_MISSING_WORDS = 'Not checked: no CISA known-exploited list loaded';   // report_main.KEV_MISSING_WORDS
 export const kevNoScore = (rows, level) => { const k = (rows || []).filter((r) => r.kev); return level !== 'unknown' && k.length > 0 && k.every((r) => levelOf(r.cvss) === 'unknown'); };
 // NEXT 248 (pen 30 Nov, S1): the tag's qualifier: '' (an exploited row gives the level), 'CVSS 0.0' (every exploited row is at 0.0,
 // so the level comes from other rows) or 'no score' (otherwise); as ", no score" the reader is told the level is not the exploited flaw's

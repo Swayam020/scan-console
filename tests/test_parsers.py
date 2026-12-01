@@ -62,7 +62,8 @@ def test_parse_nuclei(tmp_path):
     (tmp_path / "n.jsonl").write_text(json.dumps(line) + "\n\n")
     assert parse_nuclei(tmp_path / "n.jsonl") == [{
         "template": "rdweb-panel", "severity": "info", "name": "RD Web", "ip": "192.0.2.5",
-        "port": 443, "matched": "https://192.0.2.5:443/RDWeb", "extracted": ["x"]}]
+        "port": 443, "matched": "https://192.0.2.5:443/RDWeb", "extracted": ["x"],
+        "tags": [], "cve_ids": []}]   # NEXT 354: two additive keys
 
 
 def test_parse_nuclei_missing_file_is_empty(tmp_path):
@@ -80,7 +81,7 @@ def test_parse_nuclei_skips_torn_and_unusable_lines(tmp_path):
         ""]) + "\n")
     assert parse_nuclei(tmp_path / "n.jsonl") == [{
         "template": "tech-detect", "severity": "info", "name": "t", "ip": "192.0.2.5",
-        "port": 80, "matched": "http://192.0.2.5:80", "extracted": []}]
+        "port": 80, "matched": "http://192.0.2.5:80", "extracted": [], "tags": [], "cve_ids": []}]
 
 
 def test_nuclei_lines_counts_the_lines_that_held_no_finding(tmp_path):

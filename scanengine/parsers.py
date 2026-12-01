@@ -9,8 +9,26 @@ from urllib.parse import urlsplit
 from scanengine.grammar import NAME_SPEC
 
 RUN_ID_TEXT = re.compile(r"\d{8}_\d{6}(-\d+)?")   # run.RUN_ID_RE's shape, for carried tags
+CVE_ID_TEXT = re.compile(r"CVE-[0-9]{4}-[0-9]{4,9}")      # NEXT 354: a template's classification cve-id, upper-cased, else dropped
+TAG_TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,39}")
+TAGS_MAX, CVES_MAX = 20, 10                        # the template's own text: bounded, never a free sentence. tags have no decision reader (the KB is the authority, never the tag): kept for the audit record only
+
 NEIGH_LIVE = {"REACHABLE", "STALE", "DELAY", "PROBE"}
 MAC_RE = re.compile(r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}")
+
+
+def _template_tags(info: dict) -> list[str]:
+    raw = info.get("tags")
+    raw = raw.split(",") if isinstance(raw, str) else raw if isinstance(raw, list) else []
+    return [t for t in (x.strip() for x in raw if isinstance(x, str)) if TAG_TEXT.fullmatch(t)][:TAGS_MAX]
+
+
+def _template_cves(info: dict) -> list[str]:
+    cls = info.get("classification")
+    raw = cls.get("cve-id") if isinstance(cls, dict) else None
+    raw = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
+    got = {x.strip().upper() for x in raw if isinstance(x, str)}
+    return sorted(c for c in got if CVE_ID_TEXT.fullmatch(c))[:CVES_MAX]
 
 
 def _ipv4(value: str) -> bool:
@@ -142,7 +160,9 @@ def nuclei_lines(path: Path) -> tuple[list[dict], int]:
                         "name": f["info"].get("name", ""), "ip": ip,
                         "port": int(port) if str(port or "").isdigit() else None,
                         "matched": f.get("matched-at", f.get("host", "")),
-                        "extracted": f.get("extracted-results", [])}
+                        "extracted": f.get("extracted-results", []),
+                        # NEXT 354: additive; the template's tags and the CVE ids its classification names
+                        "tags": _template_tags(f["info"]), "cve_ids": _template_cves(f["info"])}
                        # incremental web: a finding copied from an earlier run says so
                        | {k: f[k] for k in ("carried_from", "checked_in")
                           if isinstance(f.get(k), str) and RUN_ID_TEXT.fullmatch(f[k])})
