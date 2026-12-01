@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 from scanengine.coverage import run_epoch
-from scanengine.textscrub import CTRL, scrub
+from scanengine.textscrub import scrub
 
 RULE_EXPIRED = "tls-cert-expired"
 SOON_DAYS = 30
@@ -62,24 +62,34 @@ def _dev_name(d: dict) -> str:
     return next((x for x in (n.get("netbios"), n.get("rdp"), *tls) if isinstance(x, str) and x), "")
 
 
-def _where(url: str) -> str:
-    """host:port of a service URL, nothing else (no scheme, credentials, path or query), scrubbed and bounded."""
-    return _name(urlsplit(url).netloc.rpartition("@")[2])
+def _where(url) -> str:
+    """host:port of a service URL, nothing else (no scheme, credentials, path or query), scrubbed and bounded; "" for
+    a URL that cannot be split (NEXT 390: a hand-edited "https://[..." costs its address, never the analyse or report)
+    or anything but a string."""
+    try:
+        return _name(urlsplit(url).netloc.rpartition("@")[2]) if isinstance(url, str) else ""
+    except ValueError:
+        return ""
 
 
 def _expired_finding(dev: dict, url: str) -> dict:
     # title and action stay generic: the plan merges every finding of a rule into one item and reads the first one's words;
     # the service is carried in `where` (printed per finding on the findings page, and in annex C)
+    where = _where(url)
     return {"rule": RULE_EXPIRED, "severity": "low",
             "title": "A web service showed a certificate past its end date",
             "action": ("The certificate the scanner was shown by this web service had passed its end date when the scan started. "
                        "Renew or replace it, then scan again to confirm."),
-            "url": "https://" + _where(url), "where": _where(url), "devices": [{"id": dev["id"], "name": _dev_name(dev)}]}
+            # NEXT 390 (353 r2 n3): no host means no url (never a bare "https://"); the finding and its device stand
+            **({"url": "https://" + where} if where else {}), "where": where,
+            "devices": [{"id": dev["id"], "name": _dev_name(dev)}]}
 
 
 def apply(findings, devices, started) -> tuple:
     """(findings plus one `tls-cert-expired` per (device, URL) whose certificate had ended by `started`; the annex block
-    {read, https, dates_unread, rows} or None when `findings` is not a list). `expired` is a finding and is never a notes row;
+    {read, https, dates_unread, rows, past_end, past_end_total} or None when `findings` is not a list). A row and a
+    past-end entry name the service by `where` (host:port) only, never the URL (NEXT 390, 353 r2 n1); past_end is cut
+    at NOTES_ROWS_MAX and past_end_total says how many there were (n2). `expired` is a finding and is never a notes row;
     the rows hold only the info kinds (expiring, self-signed, name mismatch) and no certificate text: annex_block words them."""
     if not isinstance(findings, list):
         return findings, None
@@ -115,10 +125,10 @@ def apply(findings, devices, started) -> tuple:
             if t.get("mismatched") is True:
                 kinds.append("name mismatch")
             if kinds and len(rows) < NOTES_ROWS_MAX:
-                rows.append({"device": d["id"], "name": _dev_name(d), "url": url, "kinds": kinds,
+                rows.append({"device": d["id"], "name": _dev_name(d), "where": _where(url), "kinds": kinds,
                              "end": end if "expiring" in kinds else None, "days": days})
     return list(findings) + out, {"https": https, "read": read, "dates_unread": unread, "rows": rows,
-                                  "past_end": past[:NOTES_ROWS_MAX]}
+                                  "past_end": past[:NOTES_ROWS_MAX], "past_end_total": len(past)}
 
 
 def _int(v) -> int:
@@ -145,8 +155,10 @@ def _words(kind: str, end, days, day) -> str | None:
 
 def annex_block(notes, day=None) -> dict:
     """NEXT 353: what annex C prints about certificates, from findings.json `cert_notes` (None on an older run). {rows: the
-    info notes (device, name, url, kinds, text: scrubbed, bounded; the template escapes them), not_checked: the lines for what
-    we do not read, https: the https services seen}. `day(epoch)` words a date (the site's zone in the report; UTC by default).
+    info notes (device, name, where: host:port, kinds, text: scrubbed, bounded; the template escapes them), not_checked: the
+    lines for what we do not read, https: the https services seen, past_end, past_end_more: how many past-end services the
+    cut list leaves out}. An older findings.json (NEXT 390: a row with the raw `url`, no `where`; no past_end_total) is read
+    the same way: its url is cut to host:port here. `day(epoch)` words a date (the site's zone in the report; UTC by default).
     Never a finding or a count; no row means no table, and the standing lines always print. `expired` is a finding, so a row
     never carries it (an older findings.json that did is cleaned here)."""
     day = day or _utc_day
@@ -160,7 +172,8 @@ def annex_block(notes, day=None) -> dict:
         days = r.get("days") if type(r.get("days")) is int and r.get("days") >= 0 else None
         text = [t for t in (_words(k, end, days, day) for k in kinds) if t]
         if kinds:
-            rows.append({"device": _name(r.get("device")), "name": _name(r.get("name")), "url": _name(r.get("url")),
+            where = _name(r["where"]) if isinstance(r.get("where"), str) else _where(r.get("url"))
+            rows.append({"device": _name(r.get("device")), "name": _name(r.get("name")), "where": where,
                          "kinds": kinds, "text": text})
     lines = [NOT_DONE_KEY, NOT_DONE_NONWEB]
     if _int(n.get("https")) - _int(n.get("read")) > 0:
@@ -169,4 +182,6 @@ def annex_block(notes, day=None) -> dict:
         lines.append(not_done_dates(_int(n["dates_unread"])))
     past = [{"device": _name(p.get("device")), "where": _name(p.get("where"))} for p in n.get("past_end", [])[:NOTES_ROWS_MAX]
             if isinstance(p, dict)] if isinstance(n.get("past_end"), list) else []
-    return {"rows": rows, "not_checked": lines, "https": _int(n.get("https")), "past_end": past}
+    total = n.get("past_end_total")
+    more = total - len(past) if type(total) is int and total > len(past) else 0
+    return {"rows": rows, "not_checked": lines, "https": _int(n.get("https")), "past_end": past, "past_end_more": more}

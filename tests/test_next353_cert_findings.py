@@ -321,7 +321,7 @@ def test_m2_expired_findings_read_as_distinct_lines_and_the_plan_count_matches(t
     plan = report_plan.build_plan(json.loads((run / "inventory.json").read_text()), data["findings"], [])
     item = next(i for i in plan.items if i.key == "f:tls-cert-expired")
     assert len(item.devs) == 2 and len(titles) == 3
-    assert "192.0.2." not in item.title and "192.0.2." not in str(getattr(item, "text", ""))   # one item for 2+ services: no single address
+    assert "192.0.2." not in item.title and "192.0.2." not in item.text   # one item for 2+ services: no single address
     from test_report_context import SITE, build_ctx, make_site
     from scanengine.site import load_site
     make_site(tmp_path / "s")
