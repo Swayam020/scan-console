@@ -45,9 +45,9 @@ from scanengine.authority import FREE_RUN_MAX
 from scanengine.auditlog import audit_files
 from scanengine.engagement import EngagementError, load_engagement
 from scanengine.report import is_plain_file
+from scanengine.report_plan import kev_list_missing
 from scanengine.roles import likely_role
 from scanengine.vulnkb.match_banner import parse_cpe
-from scanengine.report_plan import kev_list_missing
 from scanengine.report_vulns import addr_key, vuln_totals, vulns_context
 from scanengine import rules as rules_mod
 from scanengine.rules import SEVERITIES

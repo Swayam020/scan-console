@@ -23,6 +23,7 @@ from scanengine.report import build_context, render_annex, render_main
 from scanengine.report_vulns import summary_point, vulns_context
 from scanengine.run import StageState
 from scanengine.site import load_site
+from scanengine.vulnkb.model import UNVERIFIED
 
 DEV = "192.0.2.20"
 NO_LIST = {"line": "NVD 2026-11-30", "nvd": "2026-11-30"}             # loaded, no CISA list
@@ -44,8 +45,8 @@ def site(tmp_path):
     return load_site(trc.SITE, root=tmp_path)
 
 
-def _ctx(tmp_path, site, kb):
-    doc = {"vulns": ROWS, "ruled_out": [], **({"knowledge_base": kb} if kb is not None else {})}
+def _ctx(tmp_path, site, kb, rows=ROWS):
+    doc = {"vulns": rows, "ruled_out": [], **({"knowledge_base": kb} if kb is not None else {})}
     return build_context(trc.plant(tmp_path, artefacts=trc.run_files({"vulns.json": doc}),
                                    stages={**trc.STAGES, "vulns": StageState(state="done")}), site, trc.NOW)
 
@@ -97,6 +98,20 @@ def test_the_annex_kev_cells(tmp_path, site, kb, want):
     cvetables = html[html.index("CVEs matched from the local vulnerability knowledge base"):]
     cells = set(re.findall(r"<td[^>]*>(yes|no|not checked)</td>", cvetables))
     assert cells == {want}
+
+
+# the version banner alone, no distro data: Appendix H lists it apart (review 3d6a8a65 MUST-1)
+UNVERIFIED_ROW = {**_row("CVE-2026-3003", 7.5), "confidence": "banner", "status": UNVERIFIED, "source": "nvd"}
+
+
+@pytest.mark.parametrize("kb, want", [(NO_LIST, NOT_CHECKED), (WITH_LIST, "none")])
+def test_the_unverified_appendix_kev_cell(tmp_path, site, kb, want):
+    html = render_annex(_ctx(tmp_path, site, kb, rows=[*ROWS, UNVERIFIED_ROW]))
+    appendix = html[html.index('id="annex-h"'):]
+    appendix = appendix[:appendix.index("</table>")]
+    assert "CVE-2026-3003" in appendix
+    cells = re.findall(r"<td>(none|not checked|no)</td>", appendix)
+    assert cells == [want]
 
 
 # --- the console's device page -----------------------------------------------------------------

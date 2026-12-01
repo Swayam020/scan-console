@@ -1095,7 +1095,8 @@ def cves_csv(run_dir: Path) -> tuple[str | None, str | None]:
                       f"and it cannot be read")
     names, products = _cves_inventory(run_dir)
     # NEXT 374: a KB loaded without a CISA known-exploited list answers no row's KEV with "no"
-    kev_no = report_vulns.KEV_NOT_CHECKED if report_plan.kev_list_missing(vulns.load_kb_as_of(run_dir)) else "no"
+    kev_unlisted = report_plan.kev_list_missing(vulns.load_kb_as_of(run_dir))
+    kev_no = report_vulns.KEV_NOT_CHECKED if kev_unlisted else "no"
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(CVES_CSV_COLUMNS)
