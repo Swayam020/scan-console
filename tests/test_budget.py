@@ -119,7 +119,7 @@ def test_cancel_all_wakes_waiters():
     start = time.monotonic()
     budget.cancel_all()
     for t, box in waiters:
-        t.join(0.5)
+        t.join(5)                                        # a 0.5 s join flaked under suite load (lessons-log 1 Dec ui-3); join returns as soon as it ends
         assert not t.is_alive() and isinstance(box["error"], Budget.Cancelled)
     assert time.monotonic() - start < 0.5
     with pytest.raises(Budget.Cancelled):                # and nothing is granted after it
@@ -236,7 +236,7 @@ def test_cancel_all_wakes_exclusive_waiter():
     t, box = exclusive_waiter(budget, "nmap", B, time.monotonic() + 60)
     time.sleep(0.1)
     budget.cancel_all()
-    t.join(0.5)
+    t.join(5)
     assert not t.is_alive() and isinstance(box["error"], Budget.Cancelled)
     with pytest.raises(Budget.Cancelled):
         budget.acquire("nmap", B, None, exclusive=True)
@@ -249,7 +249,7 @@ def test_cancel_all_wakes_a_call_waiting_behind_an_exclusive_one():
     t, box = waiter(budget, "nmap", B)
     time.sleep(0.1)
     budget.cancel_all()
-    t.join(0.5)
+    t.join(5)                            # was 0.5: flaked under suite load (81987ce0 suite, 1 Dec)
     assert not t.is_alive() and isinstance(box["error"], Budget.Cancelled)
 
 
