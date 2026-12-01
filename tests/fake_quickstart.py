@@ -73,6 +73,8 @@ Env switches (set by the test's launcher):
                         that holds lines another covering site lacks gets `  warning:` lines
   FAKE_QS_CAP=1         every key n is taken: cover_new null, and a call that must make a site is refused
   FAKE_QS_HOLD=FILE     wait until FILE exists before doing anything else
+  FAKE_WATCH_READY=FILE touch FILE once the orphan watch is on (tests/fake_engine.py, NEXT 384(a): orphaned,
+                        the fake kills its tools and exits 97)
   FAKE_FINISH=1         a confirmed scan is done at once
   FAKE_STAGE_FILES=DIR  with FAKE_GATE=FILE: a confirmed scan runs and stops as tests/fake_engine.py's
                         staged mode does (NEXT 254), over the real twelve stages; done also writes
@@ -119,7 +121,7 @@ from scanengine.run import RunState, StageState, now_iso, private_mkdir, run_id_
 from scanengine.scope import load_cidrs                                               # noqa: E402
 from scanengine.site import NAME_RE                                                   # noqa: E402
 from scanengine.text import plural                                                    # noqa: E402
-from fake_engine import estimate_counts, post_steps, run_staged   # noqa: E402  (the script's own folder: tests/)
+from fake_engine import estimate_counts, post_steps, run_staged, spawn_own, watch_parent   # noqa: E402  (tests/)
 
 ENGINE_PREFIX = ["-m", "scanengine.cli", "quickstart"]
 DEFAULT_NET = {"cidr": "192.0.2.0/24", "gateway": "192.0.2.1", "mac": "02:00:5e:00:00:01"}
@@ -450,8 +452,7 @@ class Call:
             self.out["report"] = str(report)
             return 0
         # one tool-like child in its own session (pid == pgid), recorded as the guard records it
-        tool = subprocess.Popen(["sleep", "300"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, start_new_session=True)
+        tool = spawn_own(["sleep", "300"])
         with open(run_dir / "tool-pgids", "a") as pgids:
             pgids.write(f"{tool.pid}\n")
         staged = os.environ.get("FAKE_STAGE_FILES")
@@ -870,6 +871,7 @@ def order(items) -> list[dict]:
 
 
 def main(argv) -> int:
+    watch_parent()              # NEXT 384(a): exit 97 once orphaned (tests/fake_engine.py)
     if argv[:3] == ENGINE_PREFIX:
         argv = argv[3:]
     args = parse(argv)
