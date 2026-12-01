@@ -172,6 +172,19 @@ def test_mid_exec_but_not_a_session_leader_is_not_ours_and_checked_once(runs_roo
     assert manager_module._starting_as_run_tool(PID, manager_module._tool_exes(RUN_TOOLS)) is False
 
 
+def test_a_session_leader_whose_cmdline_cannot_be_read_is_checked_once(runs_root, timeline, monkeypatch):  # noqa: F811
+    """NEXT 330 (324 r2 n1): a leader whose one cmdline read fails (`_proc_cmdline` None: the pid is gone, or its files are
+    not ours) gives no positive evidence that it is starting, so it is confirmed not ours: seen at once, no extra passes,
+    no note, never killed. Before this case a pending reading of None (mutant U) survived every test."""
+    run_dir, t = timeline([Step(True, "/usr/bin/bash", None, True)])          # live-looking, exe readable, argv unreadable
+    reads = []
+    monkeypatch.setattr(manager_module, "_proc_cmdline", lambda pid: reads.append(pid) or None)
+    assert sweep(runs_root, run_dir) == ""
+    assert t.killed == [] and t.passes == 1
+    assert reads == [PID]                                                     # one read decided it
+    assert manager_module._starting_as_run_tool(PID, manager_module._tool_exes(RUN_TOOLS)) is False
+
+
 def test_kill_tool_groups_itself_never_kills_an_unreadable_group(runs_root, timeline):  # noqa: F811
     run_dir, t = timeline([MID])
     assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == [] and t.killed == []
