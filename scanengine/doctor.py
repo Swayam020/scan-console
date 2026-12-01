@@ -320,7 +320,8 @@ def _templates_check(site: Site, now: datetime) -> Check:
     if when is None:
         return Check("nuclei-templates", False, TEMPLATES_AGE_UNKNOWN.format(version=version),
                      TEMPLATES_BUMP, False)
-    # calendar days in the doctor's own zone, as the report counts them in the run's (r1 S3): 23:00 yesterday is a day ago
+    # calendar days in the doctor's own zone, as the report counts them in the site's (or the run's) (r1 S3): 23:00
+    # yesterday is a day ago
     days = max((now.date() - when.astimezone(now.tzinfo).date()).days, 0) if now.tzinfo else _days_since(when, now)
     if days > TEMPLATES_MAX_AGE_DAYS:
         return Check("nuclei-templates", False,

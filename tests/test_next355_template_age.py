@@ -365,6 +365,55 @@ def test_n3_an_unreadable_checksum_file_reads_as_not_readable(tmp_path, monkeypa
 
 def test_runbook_restores_the_config_on_abort_and_prewarms_the_live_list():
     text = (Path(__file__).resolve().parents[1] / "docs" / "ops" / "template-bump.md").read_text(encoding="utf-8")
-    for must in (".templates-config.json.before-bump", "restore", "mv ", "never `cp", "pre-warm",
+    for must in (".templates-config.json.before-bump", "restore", "`mv`", "never `cp", "pre-warm",
                  "the template safety lists cannot be read", "# safety"):
         assert must in text, must
+
+
+# ---- fix round 2 (critical-reviewer r1 ecbb3c28) --------------------------------------------------------------------
+
+def test_new1_the_annex_names_the_template_set(tmp_path):
+    """The stamp is hidden from the stage tables (COUNTS_NOT_SHOWN), so Appendix J prints the method line once."""
+    from test_next168_r4_hv import _sec, _text
+    from test_report_context import NOW, SITE, STAGES, make_site, plant, run_files
+    from scanengine.report import build_context, render_annex
+    from scanengine.site import load_site
+    make_site(tmp_path)
+    stages = dict(STAGES) | {"web": StageState(state="done", counts=web_counts(installed="2026-09-01T06:00:00+00:00"))}
+    run_dir = plant(tmp_path, stages=stages, artefacts=run_files({}))
+    text = _text(_sec(render_annex(build_context(run_dir, load_site(SITE, root=tmp_path), NOW)), "annex-j"))
+    assert "Web check templates: v10.5.3, installed 1 Sep 2026 (72 days before this run)." in text
+    assert "templates_version=" not in text and "templates_installed=" not in text
+
+
+def test_new2_method_passes_the_site_to_the_template_line(tmp_path):
+    from test_report_context import SITE, make_site
+    from scanengine.site import load_site
+    make_site(tmp_path, tz="UTC")
+    run = run_with(web_counts(installed="2026-11-11T20:00:00+00:00"))
+    got = report._method(run, [], load_site(SITE, root=tmp_path), None)["templates"]
+    assert got["line"].endswith("installed 11 Nov 2026 (1 day before this run).")
+
+
+def test_new3_a_checksum_file_whose_time_cannot_be_read_is_not_recorded(tmp_path, monkeypatch):
+    """The file is there but its time is no date (a stat that fails, a time out of range): the stamp has no install date
+    and the doctor says 'missing or not readable', not 'missing'."""
+    tree = plant_tree(tmp_path / "tpl", datetime(2026, 11, 1, tzinfo=timezone.utc))
+
+    class Broken(datetime):
+        @classmethod
+        def fromtimestamp(cls, *a, **k):
+            raise OverflowError("timestamp out of range")
+    monkeypatch.setattr(webcarry, "datetime", Broken)
+    assert (tree / webcarry.TEMPLATES_CHECKSUM).is_file()
+    assert webcarry.templates_stamp(tree, tmp_path / "none")["templates_installed"] is None
+
+    class S:
+        nuclei_templates = tree
+    got = doctor._templates_check(S, NOW)
+    assert (got.ok, got.blocking) == (False, False) and "missing or not readable" in got.detail
+
+
+def test_runbook_r2_prewarm_runs_as_the_scanning_user():
+    text = (Path(__file__).resolve().parents[1] / "docs" / "ops" / "template-bump.md").read_text(encoding="utf-8")
+    assert "as the same user, with the same HOME and XDG_CACHE_HOME, that runs scans" in text
