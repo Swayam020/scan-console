@@ -214,7 +214,7 @@ HOSTS = {  # ip -> (mac, ports): several makers; the OUI table below names them
     "192.0.2.61": ("00:1b:21:00:00:01", [135, 2179]),       # Intel, Hyper-V
     "192.0.2.62": ("a6:00:00:00:00:02", []),                # private MAC, no service
     "192.0.2.63": ("00:1b:21:00:00:03", []),                # Intel NIC
-    "192.0.2.64": ("f0:18:98:00:00:04", [62078]),           # Apple
+    "192.0.2.64": ("f0:18:98:00:00:04", [62078, 7000]),     # Apple, not the iOS shape (NEXT 332 would confirm 62078 alone)
     "192.0.2.65": ("00:05:85:00:00:05", []),                # Juniper
     "192.0.2.66": ("00:1b:21:00:00:06", [22, 80]),          # Intel, a Linux server the role rules name
 }

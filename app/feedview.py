@@ -656,9 +656,14 @@ def _diff_event(diff: dict, devices: list[dict], named=None) -> dict:
 # product_regex and vuln_* (-sV products and the CVE rows), name_regex (names come from versions' nbstat, rdp-ntlm-info and
 # ssl-cert: review fb8f15f0 MUST-A2) and smb_signing (with the smb stage stopped it is versions' smb2-security-mode, a default
 # script: scanengine/inventory.py smb_signing). role_in is judged by the roles it names (_held_by).
-SAFE_CONDITIONS = frozenset({"ports_all", "ports_any", "ports_none", "vendor_regex", "wazuh", "wazuh_status", "smbv1", "smb_dc",
-                             "tls_ids_any", "tls_severity_at_least", "ssh_fail"})
-HELD_CONDITIONS = frozenset(rules_mod.CONDITIONS) - SAFE_CONDITIONS - {"role_in"}
+# NEXT 332 (pen 1 Dec, review 892f29da SHOULD 2): the role-only ports_only and mac_private are safe too. They read only data
+# collected before versions (the ports listing, as ports_any/ports_none do; discover's MACs, as vendor_regex does), so they
+# change what is shown after a Stop and never what is probed. Held, a confirmed iPhone would read "Not identified yet" after a
+# Stop where main showed its likely label.
+SAFE_CONDITIONS = frozenset({"ports_all", "ports_any", "ports_none", "ports_only", "mac_private", "vendor_regex", "wazuh",
+                             "wazuh_status", "smbv1", "smb_dc", "tls_ids_any", "tls_severity_at_least", "ssh_fail"})
+# every condition a role or finding rule may carry (ROLE_CONDITIONS: the role-only ones too, NEXT 332 review 892f29da MUST 1)
+HELD_CONDITIONS = frozenset(rules_mod.ROLE_CONDITIONS) - SAFE_CONDITIONS - {"role_in"}
 
 
 def _held_by(when: dict, held_roles) -> bool:

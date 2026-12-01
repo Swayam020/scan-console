@@ -22,7 +22,13 @@ CONDITIONS = {"ports_all", "ports_any", "name_regex", "vendor_regex", "product_r
               "hypervisor_esxi"}
 # NEXT 315: a role rule may also say which ports must NOT be open (a network maker's SSH box that also answers on a server
 # port is a server). Role rules only: a finding's unconfirmed-port marking reads positive port conditions alone.
-ROLE_CONDITIONS = CONDITIONS | {"ports_none"}
+# NEXT 332 (pen 1 Dec): an iPhone or iPad is confirmed by its port shape and its card, which needs `ports_only` (every open port,
+# any protocol, is in the list, as likely-roles reads it and every role-rule port condition does; none open holds; a fragile
+# signature's ports_only reads TCP only, rules._fragile_facts) and `mac_private` (true:
+# the device has a MAC and every one has the locally administered bit, likely_roles' own reading). Role rules only, as
+# ports_none: a finding's unconfirmed-port marking reads positive port conditions alone.
+ROLE_ONLY = ("ports_none", "ports_only", "mac_private")
+ROLE_CONDITIONS = CONDITIONS | set(ROLE_ONLY)
 # The vulns step's rows (device["vulns"], scanengine/vulns.py): every vuln_* condition in a rule
 # must hold on ONE row. A device the step never looked up has no "vulns" key and matches none.
 VULN_KEYS = ("vuln_kev", "vuln_epss_min", "vuln_confidence_in")
@@ -102,14 +108,17 @@ def _is_names(value) -> bool:
 def _check_when(when, allowed=CONDITIONS) -> str | None:
     if not isinstance(when, dict) or not when:
         return "when must be a non-empty mapping"
-    if "ports_none" in when and "ports_none" not in allowed:
-        return "ports_none is a role-rule condition only"
+    for key in ROLE_ONLY:
+        if key in when and key not in allowed:
+            return f"{key} is a role-rule condition only"
     unknown = sorted(set(when) - allowed)
     if unknown:
         return f"unknown condition {unknown[0]!r}"
-    for key in ("ports_all", "ports_any", "ports_none"):
+    for key in ("ports_all", "ports_any", "ports_none", "ports_only"):
         if key in when and not _is_ports(when[key]):
             return f"{key} must be a non-empty list of ports 1-65535"
+    if "mac_private" in when and when["mac_private"] is not True:
+        return "mac_private must be true"
     for key in REGEX_KEYS:
         if key in when:
             if not isinstance(when[key], str):
@@ -344,6 +353,14 @@ def _vulns_match(device: dict, when: dict, critical: bool) -> bool:
                                           for r in rows)
 
 
+def _macs_private(device: dict) -> bool:
+    """mac_private (NEXT 332): the device has a MAC and every one is locally administered, read exactly as
+    likely_roles reads it (one rule for both; imported here, since likely_roles imports this module)."""
+    from scanengine.likely_roles import _bare, _private
+    macs = [_bare(m) for m in device.get("macs") or [] if isinstance(m, str) and m]
+    return bool(macs) and all(_private(m) for m in macs)
+
+
 def matches(device: dict, when: dict, critical: bool = False) -> bool:
     """critical: the rule is a critical or a high one (BANNER_CAPPED), so banner-confidence vuln
     rows do not count."""
@@ -357,6 +374,8 @@ def matches(device: dict, when: dict, critical: bool = False) -> bool:
             "ports_all": lambda: set(want) <= open_ports,
             "ports_any": lambda: bool(set(want) & open_ports),
             "ports_none": lambda: not set(want) & open_ports,           # NEXT 315: role rules only (_check_when)
+            "ports_only": lambda: open_ports <= set(want),               # NEXT 332: role rules only
+            "mac_private": lambda: _macs_private(device),               # NEXT 332: role rules only
             "name_regex": lambda: any(re.search(want, n) for n in _names(device)),
             "vendor_regex": lambda: bool(re.search(want, device["vendor"] or "")),
             "product_regex": lambda: any(re.search(want, p["product"] or "") for p in device["ports"]),
@@ -484,7 +503,8 @@ def assign_roles(devices: list[dict], roles: list[RoleRule]) -> None:
     laptop U-1): when that gives another role, `role_confirmed` keeps it and `role_unconfirmed_ports`
     the unconfirmed ports the chosen rule leans on. The two can differ only because of an unconfirmed port (an
     unconfirmed port has no product): one a positive condition (ports_all / ports_any) of the chosen rule reads, or one a
-    role rule's ports_none (NEXT 315) refuses, so the rule the confirmed ports alone would give is passed over. The full set
+    role rule's ports_none (NEXT 315) refuses or its ports_only (NEXT 332) leaves out, so the rule the confirmed ports alone
+    would give is passed over. The full set
     chooses, so an unconfirmed server port keeps a box a server. Both passes see the device as it came in
     (tpm3 review I-1d), never the role this pass sets."""
     for d in devices:
@@ -504,10 +524,12 @@ def assign_roles(devices: list[dict], roles: list[RoleRule]) -> None:
                 wanted |= set(plain_rule.when.get("ports_none", []))
             d["role_confirmed"] = plain_role
             # `or sorted(marked)`: a defensive fallback that marks every unconfirmed port rather than
-            # none. With today's conditions it is not reached: the confirmed copy can differ only through a
-            # ports_all / ports_any port of the chosen rule or a ports_none port of the passed-over one (an
-            # unconfirmed port has no product and no vuln rows), so marked & wanted is never empty; a future
-            # port-reading condition would land here.
+            # none. With today's shipped rules it is not reached: the confirmed copy can differ only through a
+            # ports_all / ports_any port of the chosen rule, a ports_none port of the passed-over one, or (NEXT 332)
+            # a port outside the passed-over one's ports_only, which today's later port rules all read (22, 445,
+            # 3389) (an unconfirmed port has no product and no vuln rows). It is reached when a later rule needs no
+            # port: windows' product rule on a for_Windows product on 62078 or 49152 (not seen), or a site rule
+            # leaning only on 62078 or 49152 after apple-mobile; every unconfirmed port is then marked.
             d["role_unconfirmed_ports"] = sorted(marked & wanted) or sorted(marked)
 
 

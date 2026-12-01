@@ -83,7 +83,8 @@ def prov(devices, done, judged=True, smb_in_run=True, role_rules="product"):
 # ip -> mac, open ports, versions rows (None: the bare ports), smb record (nxc's shape) or None
 HOSTS = {
     "192.0.2.21": ("00:1b:21:00:00:21", [135, 139], None, None),            # Intel, RPC without 445: windows-rpc (port rule)
-    "192.0.2.22": ("f0:18:98:00:00:22", [62078], None, None),               # Apple phone: apple-mobile (port rule)
+    # NEXT 332: 62078 with 7000 (read by no rule alone) is not the iOS shape, so it stays the likely port-rule label here
+    "192.0.2.22": ("f0:18:98:00:00:22", [62078, 7000], None, None),         # Apple phone: apple-mobile (port rule)
     "192.0.2.23": ("00:05:85:00:00:23", [], None, None),                    # Juniper, no port: network-gear (maker-only)
     "192.0.2.24": ("00:1b:21:00:00:24", [22], [{"port": 22, "proto": "tcp", "service": "ssh", "product": "OpenSSH",
                                                "version": "9.6", "cpes": []}], None),   # Intel + 22: pc-nic, then role linux
@@ -192,7 +193,7 @@ def upto(name, order=STD, last="running"):
 
 def test_red1_the_ports_tier_is_the_270_table_first_match():
     devs = [dev("192.0.2.21", "Intel Corporate", ["00:1b:21:00:00:21"], [135, 139]),
-            dev("192.0.2.22", "Apple, Inc.", ["f0:18:98:00:00:22"], [62078]),
+            dev("192.0.2.22", "Apple, Inc.", ["f0:18:98:00:00:22"], [62078, 7000]),     # NEXT 332: not the iOS shape
             dev("192.0.2.23", "Juniper Networks", ["00:05:85:00:00:23"]),
             dev("192.0.2.24", "Intel Corporate", ["00:1b:21:00:00:24"], [22]),
             dev("192.0.2.27", "Apple, Inc.", ["f0:18:98:00:00:27"], [5000, 7000]),
@@ -210,7 +211,7 @@ def test_red1_the_ports_tier_is_the_270_table_first_match():
 def test_red2_ruling_b_nothing_before_the_judgement_and_no_maker_guess_on_a_fragile_device():
     devs = [dev("192.0.2.23", "Juniper Networks", ["00:05:85:00:00:23"]),
             dev("192.0.2.21", "Intel Corporate", ["00:1b:21:00:00:21"], [80], fragile=True),          # site-listed or auto
-            dev("192.0.2.22", "Apple, Inc.", ["f0:18:98:00:00:22"], [62078], fragile=True)]
+            dev("192.0.2.22", "Apple, Inc.", ["f0:18:98:00:00:22"], [62078, 7000], fragile=True)]
     assert not any(prov(devs, {"discover"}, judged=False).values())
     assert not any(prov(devs, {"discover", "ports"}, judged=False).values())       # port rules included
     assert not any(prov(devs, {"discover", "ports", "versions", "smb"}, judged=False).values())
@@ -429,7 +430,7 @@ def test_red20_one_read_the_status_dict_never_the_file(tmp_path):
 # == the record (REDs 21-24, and 20's hand-off failure points through run_pipeline) =================================================
 
 NIC, JUNIPER, PHONE, RPC, PRINTER = "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5", "192.0.2.12"
-PIPE_HOSTS = {NIC: ("00:1b:21:00:00:02", []), JUNIPER: ("00:05:85:00:00:03", []), PHONE: ("f0:18:98:00:00:04", [62078]),
+PIPE_HOSTS = {NIC: ("00:1b:21:00:00:02", []), JUNIPER: ("00:05:85:00:00:03", []), PHONE: ("f0:18:98:00:00:04", [62078, 7000]),
               RPC: ("00:1b:21:00:00:05", [135]), PRINTER: ("00:1b:21:00:00:12", [9100])}
 
 
