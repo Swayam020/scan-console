@@ -31,7 +31,7 @@ MEASURED = {3: [3.46, 3.39, 3.57, 4.72, 5.6, 4.89, 3.45, 9.47], 64: [5.07], 256:
 @pytest.mark.parametrize("devices", sorted(MEASURED))
 def test_the_report_estimate_is_the_typical_print_and_few_prints_pass_it(devices):
     """Review r7 SHOULD-1: the estimate's reader is the console's step_over (app/scanprogress.py), which fires once the
-    elapsed time reaches the estimate (over_twice never sees the report stage: it records no actual_s). So: at or above
+    elapsed time reaches the estimate (the stage records its actual_s since NEXT 310, after the print). So: at or above
     the median print, at most a quarter of the measured prints at or past it, and not padded past twice the median."""
     runs, est = sorted(MEASURED[devices]), _est({"devices": devices})
     median = runs[len(runs) // 2]
@@ -56,7 +56,9 @@ def test_the_report_stage_records_its_estimate_from_analyses_device_count(tmp_pa
     n = finished.stages["analyse"].counts["devices"]
     assert n == len(json.loads((run / "inventory.json").read_text()))
     assert finished.stages["report"].state == "done"
-    assert finished.stages["report"].counts == {"estimate_s": _est({"devices": n})}
+    counts = finished.stages["report"].counts
+    assert counts == {"estimate_s": _est({"devices": n}), "actual_s": counts["actual_s"]}      # NEXT 310: its own time too
+    assert isinstance(counts["actual_s"], int) and counts["actual_s"] >= 0
 
 
 def test_an_estimate_that_fails_costs_the_estimate_never_the_print(tmp_path, monkeypatch):
@@ -90,7 +92,8 @@ def test_r7_nit4_a_rerun_without_an_estimate_keeps_no_older_one(tmp_path, monkey
     ctx = make_ctx(run)
     monkeypatch.setattr(pipeline, "_print_report", lambda ctx, now: None)
     pipeline._post_stage(state, ctx, "report")
-    assert state.stages["report"].counts == {"other": 1}
+    counts = state.stages["report"].counts
+    assert counts == {"other": 1, "actual_s": counts.get("actual_s")} and isinstance(counts["actual_s"], int)   # NEXT 310
 
 
 def test_the_printed_report_and_annex_embed_cid_truetype_only(tmp_path):

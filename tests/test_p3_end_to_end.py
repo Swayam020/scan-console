@@ -488,6 +488,16 @@ def test_the_render_kit_kills_only_its_own_tool_groups(tmp_path, monkeypatch):
     tagged = subprocess.Popen(sleep, start_new_session=True, env={**os.environ, render_kit.KIT_TAG_VAR: kit.tag})
     other = subprocess.Popen(sleep, start_new_session=True)
     try:
+        # NEXT 322: Popen returns once the child's close-on-exec pipe closes, early in execve, before the kernel has laid
+        # out the new argv and environ: /proc/<pid>/environ can read empty for a moment (main 6c003670's first suite).
+        # Wait, bounded, until both are `sleep 120` with an environ, so neither assert below reads that moment.
+        def execed(pid):
+            try:
+                return (Path(f"/proc/{pid}/cmdline").read_bytes() == b"sleep\0" + b"120\0"
+                        and Path(f"/proc/{pid}/environ").read_bytes() != b"")
+            except OSError:
+                return False
+        assert wait_until(lambda: execed(tagged.pid) and execed(other.pid), WAIT)
         assert carries_env(tagged.pid, render_kit.KIT_TAG_VAR, kit.tag)
         assert not carries_env(other.pid, render_kit.KIT_TAG_VAR, kit.tag)
         run_dir = runs / "net-x" / "20261125_100000"

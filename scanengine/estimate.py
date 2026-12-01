@@ -207,7 +207,7 @@ def _tls(c: dict, i: Intensity) -> int | None:
 # annex (briefs/next168/r7, 30 Nov-1 Dec, under an office scan's and other suites' load): 3 devices 3.4-9.5 s (median 3.6),
 # 256: 5.9-11.0 s (median 7.8), 1000: 13.3-19.7 s. A base for the two Chrome starts and the small pages, plus a share per
 # device for the device-long pages. Its reader is the console's step_over (it says "taking longer" once the elapsed time
-# reaches the estimate; the report stage records no actual_s, so over_twice never sees it): at or above every median, at
+# reaches the estimate; the stage records its actual_s after the print, NEXT 310): at or above every median, at
 # most a quarter of the measured prints reach it, never above twice the median (tests/test_next168_r7_print.py MEASURED).
 REPORT_S_BASE = 6
 REPORT_S_PER_DEVICE = 0.015

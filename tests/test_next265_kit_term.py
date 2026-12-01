@@ -4,7 +4,6 @@ SIGTERM, shuts down, restores the previous handler (the default) and re-raises i
 SIGINT. Fakes only: the kit's --elsewhere plant (tests/fake_quickstart.py in its own session, the leaked processes' shape)."""
 import os
 import signal
-import socket
 import subprocess
 import sys
 import time
@@ -14,17 +13,6 @@ import pytest
 
 TESTS = Path(__file__).resolve().parent
 KIT = TESTS / "render_kit.py"
-
-
-def _free_port():
-    for port in range(18790, 18700, -1):                  # kit-stop's range; the first free one
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
-    pytest.skip("no free kit port in 18700-18799")
 
 
 def _alive(pid):
@@ -47,14 +35,16 @@ def test_a_signalled_kit_closes_and_takes_its_fakes(sig, twice, tmp_path):
     """Review 2b: a second stop while the kit closes is ignored (its finally sets TERM and INT to SIG_IGN first). Re-review
     SHOULD-2: the second TERM goes only once the kit says "closing" (held there by RENDER_KIT_CLOSE_PAUSE), and is asserted sent
     to a live kit. Without the SIG_IGN line it lands in that pause, raises KeyboardInterrupt and close() never runs (RED)."""
-    port = _free_port()
     env = {**os.environ, "PYTHONUNBUFFERED": "1"}
     if twice:
         env["RENDER_KIT_CLOSE_PAUSE"] = "2"
     env.pop("PYTEST_CURRENT_TEST", None)
     out = tmp_path / "kit.out"
     with out.open("w") as fh:
-        kit = subprocess.Popen([sys.executable, str(KIT), "--port", str(port), "--elsewhere"], cwd=TESTS.parent,
+        # NEXT 321: port 0, the kernel's own free port at bind time. The old walk of 18790..18700 found a port free here
+        # and the kit bound it later, so two suites starting together both took 18790 (Errno 98). Nothing here talks to
+        # the kit over HTTP: the test needs only that it serves, and its signals
+        kit = subprocess.Popen([sys.executable, str(KIT), "--port", "0", "--elsewhere"], cwd=TESTS.parent,
                                stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT, env=env)
     fakes = []
     try:
