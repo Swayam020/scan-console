@@ -52,8 +52,13 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
 
 
 def label_of(role: str) -> str:
-    """The role in words: the console's label, else a site role's id said as words (never the raw id)."""
-    return ROLE_LABEL.get(role) or role.replace("-", " ").replace("_", " ").strip().capitalize()
+    """The role in words: the console's label, else a site role's id said as words (never the raw id). A site role whose words
+    equal a console label says so (review f6f4c2f7 NIT-1, pen 1 Dec: "linux-server" beside "linux" reads "Linux server (site
+    role)"). feed.js roleWords is the twin (DECIDE-NIGHT-30N item 20; tests/test_report_role_nits.py runs both)."""
+    if role in ROLE_LABEL:
+        return ROLE_LABEL[role]
+    words = role.replace("-", " ").replace("_", " ").strip().capitalize()
+    return f"{words} (site role)" if words in ROLE_LABEL.values() else words
 
 
 def _when(run_id: str) -> datetime | None:
