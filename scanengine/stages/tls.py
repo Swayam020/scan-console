@@ -25,7 +25,10 @@ the stage writes tls/targets.txt itself (O_EXCL, O_NOFOLLOW, 0600), one canonica
 line. Mass mode returns no per-target exit code, so each target is judged from its own JSON:
 checked when usable, else failed with a `mass-mode: ...` error name. A child testssl killed at
 MAX_WAIT_TEST still writes a closing `scanTime: Scan interrupted` row (its TERM trap runs the JSON
-footer), so such a JSON is failed (`mass-mode: timeout`), never silently checked. A non-empty
+footer), so such a JSON is failed (`mass-mode: timeout`), never silently checked. testssl writes that footer on its own
+early exits too (NEXT 327, `early_exit`): unless the mass log says the parent killed it, a FATAL "Can't connect" is
+`mass-mode: could not connect` (still retried once) and "doesn't seem to be a TLS/SSL enabled server" is skipped with
+that reason (no retry); anything else stays a timeout. A non-empty
 existing per-target log would make the child exit ERR_FCREATE, so it is pre-checked like the JSON.
 tls.json and the counts keep their keys; counts gain mode, parallel and targets_file_sha256.
 Targets are grouped into rounds by host (`rounds_by_host`: round k holds each host's k-th target).
@@ -59,6 +62,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -269,6 +273,64 @@ MASS_SCANPROBLEM = "mass-mode: scanProblem"
 # thing as testssl killing one child at MAX_WAIT_TEST (MASS_TIMEOUT)
 MASS_BUDGET = "mass-mode: batch budget exhausted"
 MASS_LOG = "tls/testssl-mass.log"
+
+
+MASS_CONNECT = "mass-mode: could not connect"
+NOT_TLS = "this service did not offer TLS"
+# NEXT 327: testssl writes the `Scan interrupted` footer whenever it ends with SCAN_TIME 0: on a MAX_WAIT_TEST kill (its TERM
+# trap) and when it exits early on its own (fatal(); "doesn't seem to be a TLS/SSL enabled server" then exit under
+# --warnings batch). The parent's own words for a kill, under the killed child's command line in the mass log
+# (get_next_message_testing_parallel_result): "timeout" and "stopped".
+KILL_WORDS = frozenset({"Test timed out before it completed.", "Test was stopped before it completed."})
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_JSONFILE = re.compile(r"--jsonfile (\S+)")
+
+
+def killed_in_mass_log(run_dir: Path) -> set[str] | None:
+    """The --jsonfile names (basenames) of the children the testssl-mass parent says it killed, from its log: each child's
+    verdict is a `====` line, its command line, then its output or one of KILL_WORDS. None when the log cannot be read or a
+    kill line is not under a command line naming a --jsonfile: then no target of the batch is read as an early exit."""
+    try:
+        text = (run_dir / MASS_LOG).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    killed: set[str] = set()
+    current, expect_cmd = None, False
+    for raw in text.splitlines():
+        line = _ANSI.sub("", raw).strip()
+        if len(line) >= 10 and set(line) == {"="}:
+            current, expect_cmd = None, True
+            continue
+        if expect_cmd and line:
+            m = _JSONFILE.search(line)
+            current, expect_cmd = (Path(m.group(1)).name if m else None), False
+            continue
+        if line in KILL_WORDS:
+            if current is None:
+                return None
+            killed.add(current)
+    return killed
+
+
+def early_exit(path: Path, target: str, killed: set[str] | None) -> str | None:
+    """How a child whose JSON has the `Scan interrupted` footer ended, by testssl's own words, in this order: None when the
+    parent killed it (or the log cannot say it did not), "connect" for a FATAL scanProblem "Can't connect to '<target>'",
+    "not_tls" for "<target> doesn't seem to be a TLS/SSL enabled server.", else None. None keeps today's reading: a
+    timeout, retried once."""
+    if killed is None or path.name in killed:
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return None
+    rows = [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+    if any(r.get("id") == "scanProblem" and r.get("severity") == "FATAL"
+           and str(r.get("finding", "")).startswith(f"Can't connect to '{target}'") for r in rows):
+        return "connect"
+    if any(r.get("id") == "optimal_proto" and r.get("severity") == "WARN"
+           and r.get("finding") == f"{target} doesn't seem to be a TLS/SSL enabled server." for r in rows):
+        return "not_tls"
+    return None
 
 
 def interrupted_testssl_json(path: Path) -> bool:
@@ -615,6 +677,7 @@ def _run_mass(ctx: StageContext, todo, parallel: int, named=()) -> StageResult:
     # nothing about the host, only about the batch it was in, so it waits for the one call below
     # and its error name is only recorded when that call gives no answer either.
     timed_out: list[tuple[tuple, str]] = []
+    killed = killed_in_mass_log(ctx.run_dir)
     for (ip, port, proto, name), budget_out in judged:
         json_path = ctx.run_dir / f"{_stem(ip, port, name)}.json"
         if budget_out and (interrupted_testssl_json(json_path)
@@ -623,7 +686,13 @@ def _run_mass(ctx: StageContext, todo, parallel: int, named=()) -> StageResult:
             timed_out.append(((ip, port, proto, name), MASS_BUDGET))
             continue
         if interrupted_testssl_json(json_path):
-            timed_out.append(((ip, port, proto, name), MASS_TIMEOUT))   # MAX_WAIT_TEST killed it
+            # NEXT 327: the footer alone does not say a kill; testssl's own words decide (early_exit)
+            how = early_exit(json_path, f"{ip}:{port}", killed)
+            if how == "not_tls":                     # nothing to retry: the service answered, without TLS
+                skipped += 1
+                skip_reasons.append(f"{ip}:{port} {NOT_TLS}")
+                continue
+            timed_out.append(((ip, port, proto, name), MASS_CONNECT if how == "connect" else MASS_TIMEOUT))
             continue
         if not usable_testssl_json(json_path):
             failed += 1
