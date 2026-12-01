@@ -821,6 +821,41 @@ def _appendices(devices: list[dict], not_exact: list | None = None) -> tuple[lis
     return inventory, versions, web
 
 
+WEB_TABLE_CAP = 200     # NEXT 363: Appendix C's web-service table prints this many rows, then "and N more web services"
+WEB_TITLE_MAX = 80      # a page title is the host's own words and can be any length: cut at this many characters
+_CTRL = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+def _web_text(value, limit: int | None = None) -> str:
+    """One httpx value as report text: the host's own words with control characters made spaces, the tool names put in
+    client words (as the main report's titles are), cut at `limit` characters. Markup is escaped by the template."""
+    if not isinstance(value, str):
+        return ""
+    text = client_text(_CTRL.sub(" ", value)).strip()
+    return text if limit is None or len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def _web_services(devices: list[dict]) -> dict:
+    """NEXT 363: one row per web service httpx answered (the device record's `http`, the rows the device page shows), by host
+    then port: host, URL, status, server, technology, title. A fragile device has none to list. Capped; `more` is the rest."""
+    rows = []
+    for d in devices:
+        if d.get("fragile") or not isinstance(d.get("http"), list):
+            continue
+        for h in d["http"]:
+            if not isinstance(h, dict) or not isinstance(h.get("url"), str):
+                continue
+            status = h.get("status")
+            tech = h.get("tech")
+            rows.append({"id": d["id"], "name": _device_name(d), "url": _web_text(h["url"], 200),
+                         "status": status if isinstance(status, int) and not isinstance(status, bool) else None,
+                         "server": _web_text(h.get("webserver"), 60),
+                         "tech": _web_text(", ".join(t for t in tech if isinstance(t, str)) if isinstance(tech, list) else "", 120),
+                         "title": _web_text(h.get("title"), WEB_TITLE_MAX)})
+    rows.sort(key=lambda r: (ip_key(r["id"]), r["url"]))      # stable: host address, then URL
+    return {"rows": rows[:WEB_TABLE_CAP], "more": max(0, len(rows) - WEB_TABLE_CAP)}
+
+
 def _stage_line(run: RunState, name: str, s) -> dict:
     """Section 7's record of one scan stage: `plain` is the sentence the main report prints (None when done), `clause` the same
     without its full stop for a list, `configured` whether the site's settings left the stage out (NEXT 336)."""
@@ -1054,6 +1089,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
                        "ports" in run.stages and run.stages["ports"].state in ("done", "partial"))},
         "analyst": notes,
         "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c,
+        "appendix_web_services": _web_services(devices),
         # NEXT 168 R3 (PLAN §2 FIX 2): page 5's count of the ports the lookup left unmatched because their version named no
         # one version: Annex B's own marked rows, so its pointer finds every port it counts. None when the run recorded no
         # `version_not_exact` key (an older run: no count, never a 0); 0 prints no line either.

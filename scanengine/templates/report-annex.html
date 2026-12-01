@@ -116,7 +116,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 
 </section>
 
-<section id="annex-c"{% if appendix_web %} class="page"{% endif %}>
+<section id="annex-c"{% if appendix_web or appendix_web_services.rows %} class="page"{% endif %}>
 {{ parts.head("C", "Appendix C", sec["C"].title) }}
 {% if web_carry %}<p>{{ web_carry.carried }} of {{ web_carry.total }} web services unchanged since run {{ web_carry.from }}; their check results were reused, and a check is marked carried where only that run found it.</p>
 {% endif %}
@@ -129,6 +129,18 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 </table>
 {% else %}
 <p class="empty">{% if "web" in no_host_stages %}No host to check: no host reached the web step{{ fragile_aside }}.{% else %}Nothing was found: no web template matched any device.{% endif %}</p>
+{% endif %}
+{% if appendix_web_services.rows %}
+<h3>Web services</h3>
+<table class="grid">
+<thead><tr><th>Host</th><th>URL</th><th>Status</th><th>Server</th><th>Technology</th><th>Title</th></tr></thead>
+<tbody>
+{% for w in appendix_web_services.rows %}<tr><td class="mono">{{ w.id }}{% if w.name != w.id %} ({{ w.name }}){% endif %}</td><td class="mono">{{ w.url }}</td><td>{{ w.status if w.status is not none else "–" }}</td><td>{{ w.server or "–" }}</td><td>{{ w.tech or "–" }}</td><td>{{ w.title or "–" }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% if appendix_web_services.more %}<p class="quiet">… and {{ appendix_web_services.more }} more web services, not listed.</p>{% endif %}
+{% else %}
+<p class="empty">No web service answered, so there is no web-service table.</p>
 {% endif %}
 
 </section>
