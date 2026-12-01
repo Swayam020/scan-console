@@ -201,12 +201,12 @@ def _laughs(levels, fan):
     "quick:\n  stages: &s [discover]\nstandard:\n  stages: *s\n",                                # a plain alias, no common_ports
     "lab:\n  tag: &q quick\n" + S + "*q :\n" + S + "  common_ports: true\n",                      # C5: an alias as a profile name
     _chain(1200),                                                                             # the RecursionError case
-    _laughs(6, 10),                                                                           # the exponential walk
+    _laughs(8, 10),          # the exponential walk (NEXT 326: 10**8 visits; at (6, 10) a re-entering walk took 0.31 s, under the cap)
 ], ids=["plain", "C5-name", "chain-1200", "fan-out"])
 def test_round3_an_alias_anywhere_refuses_the_file_fast(tmp_path, text):
-    t0 = time.monotonic()
+    t0 = time.thread_time()                         # NEXT 326: thread CPU, not the wall clock (a wait on the disk is not counted)
     refused(tmp_path, text, ALIAS)
-    assert time.monotonic() - t0 < 2.0
+    assert time.thread_time() - t0 < 2.0
 
 
 def test_round3_an_anchor_alone_still_loads(tmp_path):

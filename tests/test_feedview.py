@@ -388,9 +388,9 @@ def test_vector_pattern_is_strict_and_linear():
     """review 0456ef20 MUST 3: the old pattern backtracked exponentially on a long failing vector (n=24: 5 s under the KB lock)."""
     import time
     from app.feedview import CVSS3_VECTOR
-    t = time.monotonic()
+    t = time.thread_time()                          # NEXT 326: thread CPU, not the wall clock
     assert not CVSS3_VECTOR.fullmatch("CVSS:3.1" + "/AV:N" * 40 + "/")
-    assert time.monotonic() - t < 0.5
+    assert time.thread_time() - t < 0.5
     assert CVSS3_VECTOR.fullmatch("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:P/RL:O")
 
 

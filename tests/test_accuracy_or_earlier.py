@@ -50,9 +50,9 @@ def test_the_vectors_cover_several_products_each_with_an_exact_pair():
 def test_the_rule_is_linear_on_a_64_kib_field(text):
     """review 2462b4b4 SHOULD 1: nothing limits the field's length (parsers.py copies it); the old alternative 8 took 65 s here."""
     import time
-    t = time.monotonic()
+    t = time.thread_time()                          # NEXT 326: thread CPU, not the wall clock
     inexact_version(text)
-    assert time.monotonic() - t < 1.0
+    assert time.thread_time() - t < 1.0
 
 
 def test_none_and_empty_are_not_inexact():

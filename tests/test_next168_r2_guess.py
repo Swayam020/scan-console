@@ -216,10 +216,10 @@ def test_a_hostile_label_costs_linear_time():
     """r2c (review e173e520 MINOR-1): 32,000 "(" or spaces took seconds; the label is cut before any pattern reads it."""
     import time
     for label in ("(" * 32000, " " * 32000, "a (" * 20000, "(" * 16000 + ")" * 16000):
-        start = time.perf_counter()
+        start = time.thread_time()                  # NEXT 326: thread CPU, not the wall clock
         for _ in range(20):
             report.guess_one(label)
-        assert time.perf_counter() - start < 0.5, label[:10]
+        assert time.thread_time() - start < 0.5, label[:10]
     assert report.guess_one("Google Cast device (Chromecast, TV or speaker)") == "Google Cast device"
     assert report.guess_one("Windows (a) computer (b)") == "Windows computer"
 
