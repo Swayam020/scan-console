@@ -869,8 +869,9 @@ def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:
                 est = _report_estimate(state, ctx.intensity)
             except Exception:                 # an estimate must never stop the print (as for the scan stages)
                 est = None
-            # review r7 NIT-4: a rerun without an estimate never keeps an older one
-            kept = {k: v for k, v in (stage.counts if isinstance(stage.counts, dict) else {}).items() if k != "estimate_s"}
+            # review r7 NIT-4: a rerun without an estimate never keeps an older one; NEXT 310: nor an older print's time
+            kept = {k: v for k, v in (stage.counts if isinstance(stage.counts, dict) else {}).items()
+                    if k not in ("estimate_s", "actual_s")}
             stage.counts = kept if est is None else {**kept, "estimate_s": est}
         state.save(ctx.run_dir)
         now = datetime.now().astimezone()
@@ -889,6 +890,10 @@ def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:
         except Exception as exc:              # a bug here must not lose the run or its findings
             stage.state, stage.reason = "failed", f"{type(exc).__name__}: {exc}"
         stage.finished = now_iso()
+        if name == "report" and (actual := _seconds(stage)) is not None:
+            # NEXT 310: the print's own time, as every scan stage records it (done, failed or stopped alike), so the run
+            # page says "took" and over_twice can read a slow print
+            stage.counts = {**(stage.counts if isinstance(stage.counts, dict) else {}), "actual_s": actual}
         if name == "analyst" and stage.state in ("done", "failed"):
             # the run page's analyst panel (and its Ask again button) reads this file; the engine
             # never writes `running` here, so a console restart can never mistake a live engine's
