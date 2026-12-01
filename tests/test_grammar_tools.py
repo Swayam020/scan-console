@@ -215,3 +215,13 @@ def test_a_nuclei_template_value_with_a_comma_is_refused(ctx):
     import pytest
     with pytest.raises(Refused):
         GRAMMARS["nuclei"].vet(["-u", "http://192.0.2.5:80", "-t", "http/a.yaml,/tmp/x.yaml"], ctx)
+
+
+
+@pytest.mark.parametrize("value", ["http/cves/2020/CVE-2020-00*.yaml", "http/cves/2020/*", "http/?.yaml", "http/[ab].yaml"])
+def test_a_nuclei_template_value_with_a_glob_is_refused(ctx, value):
+    """NEXT 352 safety final MIN-2: nuclei globs a -t holding `*`, so one value could name a listed file the belt never
+    saw; `?` and `[` too (no template path holds any of them)."""
+    from scanengine.grammar import GRAMMARS, Refused
+    with pytest.raises(Refused, match="glob"):
+        GRAMMARS["nuclei"].vet(["-u", "http://192.0.2.5:80", "-t", value], ctx)

@@ -42,7 +42,7 @@ import subprocess
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -418,6 +418,19 @@ def _record_pass_a_stats(counts: dict, total: int, n_services: int,
     report(dict(counts))
 
 
+def listed_reached(paths, excluded) -> set[str]:
+    """NEXT 352: the listed template files a -t list reaches: a listed file it names, or one inside a directory it names
+    (nuclei expands a directory; the list's -et removes them there)."""
+    out: set[str] = set()
+    for p in paths:
+        if p in excluded:
+            out.add(p)
+        elif not p.endswith((".yaml", ".yml")):
+            prefix = p.rstrip("/") + "/"
+            out.update(e for e in excluded if e.startswith(prefix))
+    return out
+
+
 def _merge_findings_counted(run_dir: Path) -> tuple[int, int]:
     """Pass A + Pass B + the carried lines into nuclei.jsonl, as (findings, dropped lines): a
     carried line whose (template, matched-at) a pass found afresh this run is dropped — fresh beats
@@ -638,6 +651,9 @@ def run(ctx: StageContext) -> StageResult:
         "pass_a_map_sha256": pa_sha,
         "pass_a_templates_selected": len(selected),
         "templates_sha256": templates["templates_sha256"],
+        "template_filter": templates["template_filter"],       # NEXT 352: a later run carries only under the same one
+        # NEXT 355: the set's version + install date, for the report's method section (never a carry key)
+        **webcarry.templates_stamp(ctx.templates_dir),
         "pass_b_rule": pb_rule,
         "pass_b_map_sha256": pb_sha,
         "pass_b_templates_selected": "not available",
@@ -660,6 +676,17 @@ def run(ctx: StageContext) -> StageResult:
                        "pass_b_as_fallback": ALL_CARRIED}
         _publish_findings(counts, ctx.run_dir)
         return StageResult("done", counts=counts)
+
+    # NEXT 110 F1: build or check the outside-fetch list once, here, so no nuclei slot sits waiting on a cold build; a
+    # refusal (no list, no nuclei) ends the stage like a refused call, before any call or thread exists. A FakeGuard has
+    # none. NEXT 352: built before the -t lists, so they leave out every template FILE the list holds (the guard's -t
+    # belt would refuse one); a -t directory stays and the list's -et filters inside it.
+    prewarm = getattr(ctx.guard, "prewarm_outside_fetch", None)
+    if prewarm is not None:
+        counts["outside_fetch_prewarm_s"] = prewarm()
+        counts.update(getattr(ctx.guard, "outside_fetch_counts", dict)())      # NEXT 130 (1): the list's size is visible
+        ctx.report_counts(dict(counts))
+    excluded = getattr(ctx.guard, "excluded_templates", frozenset)()
 
     # -t only for paths the site's tree really holds: nuclei loads the paths it has and says
     # nothing about the ones it does not (measured 17 Nov with the x-powered-by path), so the
@@ -689,8 +716,12 @@ def run(ctx: StageContext) -> StageResult:
         counts["pass_a_tree_selected"] = counts["pass_a_templates_selected"]
         counts["pass_a_templates_selected"] = len(union)
     have = set(present)
-    args_of = {key: [a for p in paths if p in have for a in ("-t", p)]
+    args_of = {key: [a for p in paths if p in have and p not in excluded for a in ("-t", p)]
                for key, paths in paths_of.items()}
+    # NEXT 352: listed = on the run's one exclusion list, outside fetch or template safety (r0 NIT-3: not "safety_")
+    counts["listed_removed_pass_a"] = len(listed_reached(present, excluded))
+    # the calls that had a template until the list took them all: no Pass A call (the grammar needs a -t)
+    safety_cut = {key for key, paths in paths_of.items() if any(p in have and p in excluded for p in paths)}
 
     # Pass B under scale (B-tech/v3): per call, the templates for the tech httpx saw on that call's
     # URLs; a call whose tech gives no template path (mapped, or its own name as a tag: PASSB-2) gets no
@@ -702,6 +733,8 @@ def run(ctx: StageContext) -> StageResult:
     unmapped_templates: dict[str, int] = {}
     as_jobs: set[int] = set()                  # PASSB-3: calls that run main's -as, not a -t list
     as_devices: dict[str, set[str | None]] = {}     # unrecognised over-cap name -> devices
+    removed_b: set[str] = set()                     # NEXT 352: listed files a Pass B -t list would have named
+    selected_b = 0
     if per_device and not fallback:
         index: dict[str, list[str]] | None = None
         dropped_tags: dict[str, int] = {}
@@ -725,12 +758,16 @@ def run(ctx: StageContext) -> StageResult:
                 for n in broad:
                     as_devices.setdefault(n, set()).add(job.ip)
             elif picked.paths:
-                pass_b[id(job)] = picked
+                selected_b += len(picked.paths)
+                safe = [p for p in picked.paths if p not in excluded]
+                removed_b |= set(picked.paths) - set(safe)
+                if safe:        # every one listed: no Pass B call, as for a tech with no template
+                    pass_b[id(job)] = replace(picked, paths=safe)
         # TECHWAF-1: a PASSB-3 -as call already runs the detect templates, so its Pass A drops them
         for key in as_jobs:
             args_of[key] = [a for p in args_of[key][1::2] if p not in PASS_A_DETECT
                             for a in ("-t", p)]
-        counts["pass_b_templates_selected"] = sum(len(p.paths) for p in pass_b.values())
+        counts["pass_b_templates_selected"] = selected_b
         counts["pass_b_dropped_tags"] = dict(sorted(dropped_tags.items()))
         # a service is one -u of one call (a name service asks its pinned address, which is httpx's key)
         for job in jobs:
@@ -745,6 +782,9 @@ def run(ctx: StageContext) -> StageResult:
                 if not names or not pick(names).paths:
                     without_tags += 1
         ctx.report_counts(dict(counts))
+    counts["listed_removed_pass_b"] = len(removed_b)
+    emptied_a = {key for key in safety_cut if not args_of[key]}
+    counts["listed_emptied_pass_a"] = len(emptied_a)
 
     # one estimate for the stage, not one per call: each call's total is read from its own log once
     # it returns (a lone call also has the live watcher), and n_services is the total over every
@@ -816,6 +856,8 @@ def run(ctx: StageContext) -> StageResult:
         for job in unit:
             if abort.is_set():
                 return
+            if id(job) in emptied_a:        # NEXT 352: every template it had is on the list
+                continue
             rc = call(pass_a_args(job), job.log_a)
             if job.name is not None:
                 _rename_lines(ctx.run_dir / job.out_a, job.probes)
@@ -849,14 +891,6 @@ def run(ctx: StageContext) -> StageResult:
                     failures_b.append((job, rc))
 
     try:
-        # NEXT 110 F1: build or check the outside-fetch list once, here, so no nuclei slot sits
-        # waiting on a cold build; a refusal (no list, no nuclei) ends the stage like a refused
-        # call. Inside the try, so the stats watcher is stopped either way. A FakeGuard has none.
-        prewarm = getattr(ctx.guard, "prewarm_outside_fetch", None)
-        if prewarm is not None:
-            counts["outside_fetch_prewarm_s"] = prewarm()
-            counts.update(getattr(ctx.guard, "outside_fetch_counts", dict)())      # NEXT 130 (1): the list's size is visible
-            ctx.report_counts(dict(counts))
         if per_device:      # one pool task per device, as many at once as the run's nuclei slots
             with ThreadPoolExecutor(max_workers=slots_of(ctx.intensity, "nuclei"),
                                     thread_name_prefix="nuclei-device") as pool:

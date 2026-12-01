@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from scanengine import webcarry
+from scanengine import outside_fetch, webcarry
 from scanengine.nuclei_pass_b import PASS_B_AS_RULE, PASS_B_RULE
 from scanengine.nuclei_pass_a import PASS_A_RULE
 from scanengine.run import RunState, StageState
@@ -15,7 +15,8 @@ NOW = datetime.fromisoformat("2026-11-13T12:00:00+05:30")
 NUCLEI = "3.11.1"
 TPL_TEXT = "http/exposures/a.yaml:0123abcd\n"      # a release's templates-checksum.txt
 TPL = {"pass_a_templates_selected": 0,
-       "templates_sha256": hashlib.sha256(TPL_TEXT.encode()).hexdigest()}
+       "templates_sha256": hashlib.sha256(TPL_TEXT.encode()).hexdigest(),
+       "template_filter": outside_fetch.filter_id()}        # NEXT 352: which exclusion list's filter the run used
 SCOPE = "5" * 64                                      # the approved scope's sha256
 MACS = {"192.0.2.2": "02:00:5e:00:00:02", "192.0.2.3": "02:00:5e:00:00:03"}
 
@@ -573,7 +574,8 @@ def test_item4_a_baseline_without_a_recorded_template_set_is_not_used(tmp_path):
 
 def test_item4_templates_identity(tmp_path):
     assert webcarry.templates_identity(None, 0) == {"pass_a_templates_selected": 0,
-                                                    "templates_sha256": None}
+                                                    "templates_sha256": None,
+                                                    "template_filter": outside_fetch.filter_id()}
     (tmp_path / "templates-checksum.txt").write_text(TPL_TEXT)
     assert webcarry.templates_identity(tmp_path, 0) == TPL
 
@@ -754,7 +756,7 @@ def test_v3_baseline_carries_into_a_v3_run_by_tree_count(tmp_path):
     from scanengine.nuclei_pass_b import PASS_B_AS_RULE as B
     counts = {"findings": 0, "pass_a_rule": webcarry.PASS_A_SPLIT_RULE, "pass_b_rule": B,
               "pass_a_map_sha256": "m1", "pass_a_tree_selected": 0, "templates_sha256": TPL["templates_sha256"],
-              "pass_a_templates_selected": 7}
+              "pass_a_templates_selected": 7, "template_filter": TPL["template_filter"]}
     root = tmp_path / "site"
     make_run(root, "20261113_100000", httpx=[hx()], web_counts=counts)
     (root / "20261113_100000" / "nuclei.jsonl").write_text("")
@@ -762,3 +764,30 @@ def test_v3_baseline_carries_into_a_v3_run_by_tree_count(tmp_path):
         root / "20261113_110000", "192.0.2.0/29", "standard", NUCLEI, TPL, scope_sha256=SCOPE,
         pass_a_rule=webcarry.PASS_A_SPLIT_RULE, pass_a_map_sha256="m1")
     assert got is not None, reason
+
+
+# NEXT 352 (pen-accepted, notes "web carry"): a baseline is carried only under this run's own template filter. A baseline
+# from before 352 (no filter recorded) or under another filter may hold matches of a template this run's list removes.
+@pytest.mark.parametrize("base_filter,now_filter,reason", [
+    (None, TPL["template_filter"], "template filter not recorded"),              # a run from before 352
+    ("outside-hosts/11+safety/0@000000000000", TPL["template_filter"], "another nuclei template filter"),
+    (TPL["template_filter"], None, "template filter not recorded")])          # this engine's lists cannot be read
+def test_352_the_baseline_must_have_this_runs_template_filter(tmp_path, base_filter, now_filter, reason):
+    counts = {"findings": 0, "pass_a_rule": PASS_A_RULE, "pass_b_rule": PASS_B_AS_RULE} | TPL
+    counts = {k: v for k, v in (counts | {"template_filter": base_filter}).items() if v is not None}
+    make_run(tmp_path, "20261113_100000", httpx=[hx()], web_counts=counts)
+    base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI,
+                                       templates=TPL | {"template_filter": now_filter}, scope_sha256=SCOPE)
+    assert base is None and reason in why
+
+
+def test_352_the_same_filter_is_a_baseline(tmp_path):
+    make_run(tmp_path, "20261113_100000", httpx=[hx()])
+    base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI,
+                                       templates=TPL, scope_sha256=SCOPE)
+    assert base is not None, why
+
+
+def test_352_identity_says_none_when_the_safety_lists_cannot_be_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(outside_fetch.template_safety, "DENY_FILE", tmp_path / "gone.yml")
+    assert webcarry.templates_identity(None, 0)["template_filter"] is None

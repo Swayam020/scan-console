@@ -1,0 +1,5 @@
+# NEXT 352 (pen ruling Q1, 1 Dec): templates whose structural safety flags (scanengine/template_safety.py) are lifted
+# after a review clears them BY NAME. Each entry: path (relative to the templates dir), sha256 of the reviewed file, reason.
+# A template whose bytes change no longer matches its sha256 and is excluded again until it is re-reviewed. An
+# outside-fetch flag is never lifted here. Starts EMPTY; the test pins this file's sha256.
+templates: []

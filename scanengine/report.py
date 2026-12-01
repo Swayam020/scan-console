@@ -31,6 +31,7 @@ import subprocess
 import tempfile
 from datetime import date, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
@@ -49,6 +50,7 @@ from scanengine.site import REPORT_TEXT_DEFAULTS, Site, Theme
 from scanengine.sitelock import print_lock_fd
 from scanengine.tools import scrubbed_environ
 from scanengine.text import plural
+from scanengine.webcarry import TEMPLATES_MAX_AGE_DAYS, TEMPLATES_VERSION_RE
 from scanengine import report_main
 from scanengine.client_words import client_text
 from scanengine.area_words import CONFIGURED_OFF, _not_checked_reason
@@ -701,6 +703,7 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
         "stages": [_stage_line(run, name, s) for name, s in run.stages.items() if name not in POST_STAGES],
         "stage_times": _stage_times(run),
         "speed": _speed_line(run),
+        "templates": _templates_line(run, site),      # NEXT 355
         "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile") and d["id"] not in partly),
         "auto_fragile": _auto_method(run, devices, site, partly),
         "site_scope": _site_scope(site) if site else None,
@@ -711,6 +714,52 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
                     if stage or analyst_error else "the analyst was not run on this run",
                     # r7c: the main report's words for it, never the stage's or the parser's own text
                     "why_not_plain": None if notes is not None else _analyst_plain(run.state, stage, analyst_error)}}
+
+
+def _moment(value) -> datetime | None:
+    """An ISO time with its zone, or None (a time without one cannot be compared or put in the run's zone)."""
+    if not isinstance(value, str):
+        return None
+    try:
+        when = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return when if when.tzinfo is not None else None
+
+
+def _templates_line(run: RunState, site: Site | None = None) -> dict | None:
+    """NEXT 355: the method section's line for the nuclei template set this run used, from the web stage's counts
+    (webcarry.templates_stamp): the version, the install date and how many calendar days before the run's start it was
+    installed, both in the site's zone when the run has a site (the zone the report prints the start in, `_stamp`), else
+    in the run's own (r1 S2), plus a warning past TEMPLATES_MAX_AGE_DAYS. An install date, never a release date, so
+    the words never say released. What is not recorded is said so; never a 0-day age. None when the run used no template
+    set (no web stage, or one that never reached nuclei's template pick)."""
+    web = run.stages.get("web")
+    counts = (web.counts or {}) if web else {}
+    if "pass_a_templates_selected" not in counts:
+        return None
+    tag = counts.get("templates_version")
+    version = tag if isinstance(tag, str) and TEMPLATES_VERSION_RE.fullmatch(tag) else None
+    installed, started = _moment(counts.get("templates_installed")), _moment(run.started)
+    if version is None and installed is None:
+        return {"line": "Web check templates: version and install date not recorded for this run.", "warning": None}
+    head = f"Web check templates: {version or 'version not recorded'}, "
+    if installed is None:
+        return {"line": head + "install date not recorded.", "warning": None}
+    if site is not None and started is not None:
+        started = started.astimezone(site.tz())
+    local = installed.astimezone(started.tzinfo) if started else installed
+    when = f"installed {local.day} {local:%b %Y}"
+    if started is None:
+        return {"line": head + when + ".", "warning": None}
+    days = (started.date() - local.date()).days       # calendar days in that one zone
+    if days <= 0:
+        return {"line": head + when + " (the day of this run).", "warning": None}
+    warning = None
+    if days > TEMPLATES_MAX_AGE_DAYS:
+        warning = (f"The web check templates were installed {days} days before this run, so checks for flaws "
+                   "published after that date were not included.")
+    return {"line": head + when + f" ({plural(days, 'day')} before this run).", "warning": warning}
 
 
 def _analyst_plain(run_state: str, stage, analyst_error: str | None) -> str:
@@ -819,6 +868,50 @@ def _appendices(devices: list[dict], not_exact: list | None = None) -> tuple[lis
                         if isinstance(tag, dict)}}
            for d in devices if d.get("web")]
     return inventory, versions, web
+
+
+WEB_TABLE_CAP = 200     # NEXT 363: Appendix C's web-service table prints this many rows, then "and N more web services"
+WEB_TITLE_MAX = 80      # a page title is the host's own words and can be any length: cut at this many characters
+# C0 and DEL, C1, bidi overrides/isolates and marks, zero-width characters: none prints, and a right-to-left override
+# would reorder a cell in the client's PDF
+_CTRL = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]+")
+
+
+def _web_text(value, limit: int | None = None) -> str:
+    """One httpx value as report text: the host's own words, unchanged but for invisible and control characters made
+    spaces, cut at `limit` characters. Markup is escaped by the template."""
+    if not isinstance(value, str):
+        return ""
+    text = _CTRL.sub(" ", value).strip()
+    return text if limit is None or len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def _web_services(devices: list[dict], run: RunState, is_fragile=None, httpx_missing: bool = False) -> dict:
+    """NEXT 363: one row per web service httpx answered (the device record's `http`, the rows the device page shows), by host
+    address then URL: host, URL, status, server, technology, title. A row whose URL host is itself a fragile address is
+    dropped (no probe reaches one); the device's other addresses keep theirs. Capped; `more` is the rest. `state`/`reason`
+    are the web stage's, so the note says why there is no table (absent = not in this run's profile)."""
+    rows = []
+    for d in devices:
+        if not isinstance(d.get("http"), list):
+            continue
+        for h in d["http"]:
+            if not isinstance(h, dict) or not isinstance(h.get("url"), str):
+                continue
+            if is_fragile and is_fragile(urlsplit(h["url"]).hostname or ""):
+                continue
+            status = h.get("status")
+            tech = h.get("tech")
+            rows.append({"id": d["id"], "name": _device_name(d), "url": _web_text(h["url"], 200),
+                         "status": status if isinstance(status, int) and not isinstance(status, bool) else None,
+                         "server": _web_text(h.get("webserver"), 60),
+                         "tech": _web_text(", ".join(t for t in tech if isinstance(t, str)) if isinstance(tech, list) else "", 120),
+                         "title": _web_text(h.get("title"), WEB_TITLE_MAX)})
+    rows.sort(key=lambda r: (ip_key(r["id"]), r["url"]))      # stable: host address, then URL
+    stage = run.stages.get("web")
+    return {"rows": rows[:WEB_TABLE_CAP], "more": max(0, len(rows) - WEB_TABLE_CAP),
+            "state": stage.state if stage else "absent",
+            "reason": client_text(stage.reason) if stage and stage.reason else None, "httpx_missing": httpx_missing}
 
 
 def _stage_line(run: RunState, name: str, s) -> dict:
@@ -962,7 +1055,8 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
         ctx = _context(run, devices, report, diff, wazuh, site, now, notes,
                        _fleet(run_dir, devices, site), vctx,
                        analyst_error, exception_items=items, exception_problems=problems,
-                       not_exact=vulns.load_version_not_exact(run_dir), hv_rows=hv_rows)
+                       not_exact=vulns.load_version_not_exact(run_dir), hv_rows=hv_rows,
+                       httpx_missing=not (run_dir / "httpx.json").exists())
         ctx.update(_main_blocks(run, run_dir, site, devices, report, rows, vctx, ctx["kpis"], ctx["scan_gaps"]))
         from scanengine import ai_cited          # here: ai_cited -> analyst -> report would be an import cycle at the top
         ctx["ai_cited"] = ai_cited.for_report(run_dir, ctx, site)   # NEXT 168 R6: None unless a note survives the checks
@@ -987,7 +1081,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
              fleet_ctx: dict | None = None, vulns_ctx: dict | None = None,
              analyst_error: str | None = None, exception_items: list | None = None,
              exception_problems: list | None = None, not_exact: list | None = None,
-             hv_rows: dict | None = None) -> dict:
+             hv_rows: dict | None = None, httpx_missing: bool = False) -> dict:
     findings = sorted(report.get("findings") or [],
                       key=lambda f: SEVERITIES.index(f["severity"]))   # stable: file order stands
     # an exception lapses on a calendar date, and the date this report is written on is the site's
@@ -1054,6 +1148,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
                        "ports" in run.stages and run.stages["ports"].state in ("done", "partial"))},
         "analyst": notes,
         "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c,
+        "appendix_web_services": _web_services(devices, run, lambda ip: _site_listed(nets, ip) or ip in auto, httpx_missing),
         "appendix_certs": certs.annex_block(report.get("cert_notes")),     # NEXT 353: annex C only, never a finding or a count
         # NEXT 168 R3 (PLAN §2 FIX 2): page 5's count of the ports the lookup left unmatched because their version named no
         # one version: Annex B's own marked rows, so its pointer finds every port it counts. None when the run recorded no
@@ -1164,7 +1259,9 @@ CARRY_NOTE_RUN = ("run {run}: unreadable run.json", "approved scope not recorded
                   "run {run} used another Pass B rule", "run {run} used another Pass B tag map",
                   "nuclei version not recorded for run {run} or this run", "run {run} used another nuclei version",
                   "nuclei template set not recorded for run {run} or this run",
-                  "run {run} used another nuclei template set", "run {run} has no nuclei.jsonl",
+                  "run {run} used another nuclei template set",
+                  "nuclei template filter not recorded for run {run} or this run",       # NEXT 352
+                  "run {run} used another nuclei template filter", "run {run} has no nuclei.jsonl",
                   "run {run}: unreadable web-services.json", "run {run} has no httpx.json")
 HV_SKIPPED_WORDS = ("the deep stages were already blocked", "read once already (run.json hypervisor)",
                     "no versions stage in this run to back a clear up")      # pipeline.py, beside HV_OFF

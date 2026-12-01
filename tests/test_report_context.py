@@ -282,7 +282,7 @@ def test_the_context_holds_exactly_the_keys_the_template_asks_for(tmp_path, site
     ctx = build_ctx(tmp_path, site)
     assert set(ctx) == {"meta", "kpis", "summary_points", "findings", "rule_errors", "warnings", "likely_role_errors", "likely_table_unread", "services",
                         "coverage", "changes", "actions", "method", "appendix_inventory",
-                        "appendix_versions", "appendix_web", "appendix_certs", "appendix_smb", "appendix_tls_ssh",
+                        "appendix_versions", "appendix_web", "appendix_web_services", "appendix_certs", "appendix_smb", "appendix_tls_ssh",
                         "analyst", "fleet", "web_carry", "vulns", "accepted_count",
                         "exception_problems", "scan_gaps", "versions_step",   # NEXT 230 (270's N1 note: the console only)
                         # the main report v2's blocks (NEXT 168 step 3), rendered by report-main.html
@@ -506,6 +506,7 @@ def test_method_reports_stages_tools_fragile_hosts_and_the_site_scope(tmp_path, 
              "counts": {"agents_active": 1, "alerts_from_scan": 7}, "plain": None, "clause": None, "configured": False, "no_host": False},
             {"name": "analyse", "state": "done", "reason": None,
              "counts": {"devices": 3, "findings": 3, "rule_errors": 1}, "plain": None, "clause": None, "configured": False, "no_host": False}],
+        "templates": None,       # NEXT 355: the web stage was skipped, so no template set was used
         "tools": TOOL_VERSIONS,
         "fragile_devices": 1,
         "auto_fragile": None,    # Z7: this run never classified (before schema 1.2)

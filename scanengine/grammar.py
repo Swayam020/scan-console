@@ -183,6 +183,8 @@ def out_path(value: str, ctx: Ctx) -> str:
 def template(value: str, ctx: Ctx) -> str:
     if "," in value:                      # nuclei splits -t on commas: `a.yaml,/tmp/x.yaml` names a template outside the tree
         raise Refused(f"template path {value!r} holds a comma")
+    if any(c in value for c in "*?["):    # NEXT 352 safety final MIN-2: nuclei globs a -t value (findGlobPathMatches), so
+        raise Refused(f"template path {value!r} holds a glob character")   # the guard's belt would vet a pattern
     root = ctx.templates_dir.resolve()
     resolved = (root / value).resolve()
     if resolved == root or not resolved.is_relative_to(root):

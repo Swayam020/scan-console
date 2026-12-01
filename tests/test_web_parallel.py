@@ -551,3 +551,105 @@ def test_a_refused_prewarm_ends_the_stage_before_any_nuclei_call(tmp_path):
     with pytest.raises(Refused, match="nuclei not run"):
         run_web_prewarm(tmp_path, play, raises=Refused("nuclei not run: test"))
     assert nuclei_calls(play) == []
+
+
+# NEXT 352: the web stage drops every listed template FILE from its Pass A and Pass B -t lists before it builds a call
+# (the guard's -t belt would refuse it), counts what it removed, and makes no call that is left with no -t.
+class SafetyGuard(PrewarmGuard):
+    """A PrewarmGuard whose run list excludes `excluded` (the real guard's excluded_templates)."""
+
+    def __init__(self, run_dir, handler, excluded=()):
+        super().__init__(run_dir, handler)
+        self.excluded = frozenset(excluded)
+
+    def excluded_templates(self) -> frozenset:
+        assert self.prewarmed_after, "asked for the list before it was made"
+        return self.excluded
+
+
+PYTHON_DETECT = "http/technologies/python-detect.yaml"        # a Pass B template no Pass A list holds
+
+
+def run_web_safety(tmp_path, play, excluded=(), intensity=SCALE, table=TWO_DEVICES):
+    versions_json(tmp_path, table)
+    guard = SafetyGuard(tmp_path, play, excluded=excluded)
+    tree = with_products_tree(tmp_path / "tpl")
+    (tree / PYTHON_DETECT).write_text("id: x\ninfo:\n  name: x\n  severity: info\n  tags: tech,python\n")
+    ctx = make_ctx(tmp_path, guard, scope=SCOPE, profile={"nuclei": True}, tools=tool_infos("nuclei", "httpx"),
+                   intensity=intensity, templates_dir=tree)
+    return guard, web.run(ctx)
+
+
+def with_products_tree(root):
+    tree = pass_tree(root)
+    with_products(tree)
+    return tree
+
+
+def calls_by(play):
+    """(ip, pass) -> the call's -t list, for every nuclei call."""
+    return {(ip_of(urls_of(a)[0]), "b" if nuclei_pass_b(a) else "a"): pass_a_t(a) for a, _l in play.nuclei}
+
+
+def test_listed_files_are_dropped_from_pass_a_and_pass_b_and_counted(tmp_path):
+    before = Play(tmp_path / "before", tech_by_ip=TWO_TECH)
+    (tmp_path / "before").mkdir()
+    run_web_safety(tmp_path / "before", before)
+    plain = calls_by(before)
+    assert plain[("192.0.2.4", "b")] and PRODUCT_NGINX in plain[("192.0.2.4", "a")]
+    excluded = {PRODUCT_NGINX, *plain[("192.0.2.4", "b")]}
+    play = Play(tmp_path, tech_by_ip=TWO_TECH)
+    _g, result = run_web_safety(tmp_path, play, excluded=excluded)
+    got = calls_by(play)
+    assert not [t for ts in got.values() for t in ts if t in excluded]
+    assert got[("192.0.2.4", "a")] == [t for t in plain[("192.0.2.4", "a")] if t not in excluded]
+    assert ("192.0.2.4", "b") not in got                                              # nothing left: no Pass B call
+    assert got[("192.0.2.7", "a")] == plain[("192.0.2.7", "a")]
+    assert got.get(("192.0.2.7", "b")) == plain.get(("192.0.2.7", "b"))
+    assert result.counts["listed_removed_pass_a"] == 1
+    assert result.counts["listed_removed_pass_b"] == len(set(plain[("192.0.2.4", "b")]))
+    assert result.state == "done"
+
+
+def test_a_pass_a_call_left_with_no_template_is_not_made_and_its_pass_b_still_runs(tmp_path):
+    before = Play(tmp_path / "before", tech_by_ip=TWO_TECH)
+    (tmp_path / "before").mkdir()
+    run_web_safety(tmp_path / "before", before)
+    plain = calls_by(before)
+    excluded = set(plain[("192.0.2.7", "a")])
+    assert PYTHON_DETECT in plain[("192.0.2.7", "b")] and PYTHON_DETECT not in excluded
+    play = Play(tmp_path, tech_by_ip=TWO_TECH)
+    _g, result = run_web_safety(tmp_path, play, excluded=excluded)
+    got = calls_by(play)
+    assert ("192.0.2.7", "a") not in got
+    assert got[("192.0.2.7", "b")] == [t for t in plain[("192.0.2.7", "b")] if t not in excluded]
+    assert result.counts["listed_emptied_pass_a"] == 1
+    assert result.state == "done"
+
+
+def test_today_keeps_its_directories_and_counts_the_listed_files_inside_them(tmp_path):
+    """today's Pass A hands nuclei whole directories (-et filters inside them); a listed explicit file is dropped, and both
+    kinds count as removed. Pass B is -as there (nuclei picks; -et filters), so nothing to drop."""
+    from scanengine.nuclei_pass_a import PASS_A_API_DOCS
+    excluded = {PASS_A_API_DOCS[0], PRODUCT_NGINX, "http/cves/2020/not-in-pass-a.yaml"}
+    play = Play(tmp_path)
+    _g, result = run_web_safety(tmp_path, play, excluded=excluded, intensity=TODAY)
+    a_lists = [pass_a_t(a) for a, _l in play.nuclei if not nuclei_pass_b(a)]
+    assert a_lists and all(t == [p for p in pass_a_template_paths() if p != PASS_A_API_DOCS[0]] for t in a_lists)
+    assert "http/exposures/configs" in a_lists[0]
+    assert result.counts["listed_removed_pass_a"] == 2 and result.counts["listed_removed_pass_b"] == 0
+
+
+def test_no_listed_template_means_main_s_calls_and_zero_counts(tmp_path):
+    play = Play(tmp_path, tech_by_ip=TWO_TECH)
+    _g, result = run_web_safety(tmp_path, play)
+    assert result.counts["listed_removed_pass_a"] == 0 and result.counts["listed_removed_pass_b"] == 0
+    assert result.counts["listed_emptied_pass_a"] == 0
+    assert not [k for k in result.counts if k.startswith("safety_")]       # r0 NIT-3: the list is outside-fetch + safety
+
+
+def test_the_web_counts_record_the_template_filter(tmp_path):
+    from scanengine import outside_fetch
+    play = Play(tmp_path, tech_by_ip=TWO_TECH)
+    _g, result = run_web_safety(tmp_path, play)
+    assert result.counts["template_filter"] == outside_fetch.filter_id()
