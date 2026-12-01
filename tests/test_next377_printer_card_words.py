@@ -34,12 +34,13 @@ def test_the_rule_claims_no_identification():
     assert "identified" not in (r.title + r.action).lower()
 
 
-def test_no_client_text_in_the_product_says_identified_as_a_printer():
+def test_no_client_text_in_the_product_says_identified_as_a_printer_camera_or_recorder():
+    """NEXT 387 (377 review N1, pen): the camera rule's words too."""
     hits = []
     for top in ("config", "scanengine", "app", "docs"):
         for p in (ROOT / top).rglob("*"):
             if p.is_file() and p.suffix in {".yml", ".yaml", ".py", ".js", ".html", ".md", ".json", ".txt"}:
-                if re.search(r"identified (it )?as a printer", p.read_text(encoding="utf-8", errors="replace")):
+                if re.search(r"identified (it )?as a (printer|camera|recorder)", p.read_text(encoding="utf-8", errors="replace")):
                     hits.append(str(p.relative_to(ROOT)))
     assert hits == []
 
