@@ -208,9 +208,10 @@ def test_a_site_signature_on_179_restores_the_mark(tmp_path, listing):
 @pytest.mark.parametrize("naabu", [True, False])
 @pytest.mark.parametrize("profile", sorted(ta.PROFILES))
 def test_only_network_bgps_kubernetes_ports_are_ports_none_ports_an_extra_call_alone_lists(profile, naabu):
-    """FIX 1 MUST-1: no port only an extra call lists takes a mark away. NEXT 339 makes one exception, network-bgp's four
-    ports. Any other built-in ports_none port that only an extra call lists would be a silent fail-open: this goes red."""
-    only = set(autofragile.extra_call_only_ports(ta.PROFILES[profile], (), naabu))
+    """FIX 1 MUST-1: no port only an extra call lists (signature ports included) takes a mark away. NEXT 339 makes one
+    exception, network-bgp's four ports. Any other built-in ports_none port that only an extra call lists would be a silent
+    fail-open: this goes red. Conservative: a top-101..1000 port under standard is flagged too (none is today)."""
+    only = set(autofragile.extra_ports(ta.PROFILES[profile], (), ta.RULES, naabu)) - ta.NMAP_TOP_100
     got = {(s.id, p) for s in ta.RULES.fragile if s.builtin for p in s.when.get("ports_none", []) if p in only}
     allowed = {("network-bgp", p) for p in K8S}
     assert got <= allowed

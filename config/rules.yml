@@ -203,7 +203,7 @@ rules:
 # ports stage every device is tested against EVERY signature (any match makes it fragile; the first match is recorded as `signature`, every match in `signatures`); a match
 # makes all its addresses fragile for the rest of the run: discovery and the port list only.
 # Conditions: ports_any, ports_all, ports_only (every open TCP port is in the list; none open
-# counts), ports_none (none of these is open), on_link (true: the host has a MAC), ttl_family (unix-like|windows|network-device, or a
+# counts), ports_none (none of these is open and confirmed: an unconfirmed port never removes a mark), on_link (true: the host has a MAC), ttl_family (unix-like|windows|network-device, or a
 # list: the ping reply's family; no reply matches none), vendor_regex and vendor_not_regex (the
 # network card's maker: on-link only, an empty maker is an unknown one). Ports and TTL fire on every
 # host. A device matches on its confirmed ports alone or on all of them. A site rules.yml may add
