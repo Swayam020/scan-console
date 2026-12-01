@@ -31,6 +31,7 @@ import subprocess
 import tempfile
 from datetime import date, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
@@ -823,27 +824,33 @@ def _appendices(devices: list[dict], not_exact: list | None = None) -> tuple[lis
 
 WEB_TABLE_CAP = 200     # NEXT 363: Appendix C's web-service table prints this many rows, then "and N more web services"
 WEB_TITLE_MAX = 80      # a page title is the host's own words and can be any length: cut at this many characters
-_CTRL = re.compile(r"[\x00-\x1f\x7f]+")
+# C0 and DEL, C1, bidi overrides/isolates and marks, zero-width characters: none prints, and a right-to-left override
+# would reorder a cell in the client's PDF
+_CTRL = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]+")
 
 
 def _web_text(value, limit: int | None = None) -> str:
-    """One httpx value as report text: the host's own words with control characters made spaces, the tool names put in
-    client words (as the main report's titles are), cut at `limit` characters. Markup is escaped by the template."""
+    """One httpx value as report text: the host's own words, unchanged but for invisible and control characters made
+    spaces, cut at `limit` characters. Markup is escaped by the template."""
     if not isinstance(value, str):
         return ""
-    text = client_text(_CTRL.sub(" ", value)).strip()
+    text = _CTRL.sub(" ", value).strip()
     return text if limit is None or len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
-def _web_services(devices: list[dict]) -> dict:
+def _web_services(devices: list[dict], run: RunState, is_fragile=None, httpx_missing: bool = False) -> dict:
     """NEXT 363: one row per web service httpx answered (the device record's `http`, the rows the device page shows), by host
-    then port: host, URL, status, server, technology, title. A fragile device has none to list. Capped; `more` is the rest."""
+    address then URL: host, URL, status, server, technology, title. A row whose URL host is itself a fragile address is
+    dropped (no probe reaches one); the device's other addresses keep theirs. Capped; `more` is the rest. `state`/`reason`
+    are the web stage's, so the note says why there is no table (absent = not in this run's profile)."""
     rows = []
     for d in devices:
-        if d.get("fragile") or not isinstance(d.get("http"), list):
+        if not isinstance(d.get("http"), list):
             continue
         for h in d["http"]:
             if not isinstance(h, dict) or not isinstance(h.get("url"), str):
+                continue
+            if is_fragile and is_fragile(urlsplit(h["url"]).hostname or ""):
                 continue
             status = h.get("status")
             tech = h.get("tech")
@@ -853,7 +860,10 @@ def _web_services(devices: list[dict]) -> dict:
                          "tech": _web_text(", ".join(t for t in tech if isinstance(t, str)) if isinstance(tech, list) else "", 120),
                          "title": _web_text(h.get("title"), WEB_TITLE_MAX)})
     rows.sort(key=lambda r: (ip_key(r["id"]), r["url"]))      # stable: host address, then URL
-    return {"rows": rows[:WEB_TABLE_CAP], "more": max(0, len(rows) - WEB_TABLE_CAP)}
+    stage = run.stages.get("web")
+    return {"rows": rows[:WEB_TABLE_CAP], "more": max(0, len(rows) - WEB_TABLE_CAP),
+            "state": stage.state if stage else "absent",
+            "reason": client_text(stage.reason) if stage and stage.reason else None, "httpx_missing": httpx_missing}
 
 
 def _stage_line(run: RunState, name: str, s) -> dict:
@@ -997,7 +1007,8 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
         ctx = _context(run, devices, report, diff, wazuh, site, now, notes,
                        _fleet(run_dir, devices, site), vctx,
                        analyst_error, exception_items=items, exception_problems=problems,
-                       not_exact=vulns.load_version_not_exact(run_dir), hv_rows=hv_rows)
+                       not_exact=vulns.load_version_not_exact(run_dir), hv_rows=hv_rows,
+                       httpx_missing=not (run_dir / "httpx.json").exists())
         ctx.update(_main_blocks(run, run_dir, site, devices, report, rows, vctx, ctx["kpis"], ctx["scan_gaps"]))
         from scanengine import ai_cited          # here: ai_cited -> analyst -> report would be an import cycle at the top
         ctx["ai_cited"] = ai_cited.for_report(run_dir, ctx, site)   # NEXT 168 R6: None unless a note survives the checks
@@ -1022,7 +1033,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
              fleet_ctx: dict | None = None, vulns_ctx: dict | None = None,
              analyst_error: str | None = None, exception_items: list | None = None,
              exception_problems: list | None = None, not_exact: list | None = None,
-             hv_rows: dict | None = None) -> dict:
+             hv_rows: dict | None = None, httpx_missing: bool = False) -> dict:
     findings = sorted(report.get("findings") or [],
                       key=lambda f: SEVERITIES.index(f["severity"]))   # stable: file order stands
     # an exception lapses on a calendar date, and the date this report is written on is the site's
@@ -1089,7 +1100,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
                        "ports" in run.stages and run.stages["ports"].state in ("done", "partial"))},
         "analyst": notes,
         "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c,
-        "appendix_web_services": _web_services(devices),
+        "appendix_web_services": _web_services(devices, run, lambda ip: _site_listed(nets, ip) or ip in auto, httpx_missing),
         # NEXT 168 R3 (PLAN §2 FIX 2): page 5's count of the ports the lookup left unmatched because their version named no
         # one version: Annex B's own marked rows, so its pointer finds every port it counts. None when the run recorded no
         # `version_not_exact` key (an older run: no count, never a 0); 0 prints no line either.
