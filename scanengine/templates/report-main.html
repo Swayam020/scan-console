@@ -110,7 +110,7 @@
 {# ---------------------------------------------------------------- page 3: fix first #}
 <section class="page" id="fix-first">
 <div class="kick"><span class="tab">2</span>Fix first</div>
-<h1>Start at the top{% if plan.kev %}: <span class="hl">{% if plan.kev == 1 %}one fix is for a flaw{% else %}{{ plan.kev }} fixes are for flaws{% endif %} attackers already use</span>{% endif %}.</h1>
+<h1>Start at the top{% if plan.kev_fixes %}: <span class="hl">{% if plan.kev_fixes == 1 %}one fix is for a flaw{% else %}{{ plan.kev_fixes }} fixes are for flaws{% endif %} attackers already use</span>{% endif %}.</h1>
 <p class="lede">One ranked plan: confirmed problems first, known-exploited ones at the top, with what to do and how many devices each fix reaches.</p>
 <div style="display:grid;grid-template-columns:1fr 52mm;gap:7mm;margin-top:5mm"><div style="border-top:1px solid var(--rule)">
 {% for it in plan["items"] %}<div class="fix" data-key="{{ it.key }}"><div class="no">{{ loop.index }}</div>
