@@ -83,7 +83,7 @@ FEED = "const feed = { state: { run: { state: c.ends[0], started: 'start-r0', fi
 OUT = "page.destroy();"
 
 
-def _home(tmp_path, st):
+def _home(tmp_path, st, kb=None):
     h = hw.HARNESS
     model_at = h.index("  model: { tookWords:")
     model_end = h.index("\n", model_at)
@@ -93,8 +93,8 @@ def _home(tmp_path, st):
     h = (h[:model_at] + "  model: M };" + h[model_end:])
     h = h.replace("const { mount } = await import(root + '/pages/home.js');",
                   f"const {{ mount }} = await import(root + '/pages/home.js');\nconst M = await import({json.dumps(MODEL)});\n{TO_STATE}\nconst ST = toState(c.st);")
-    h = h.replace(get_at, "  return Promise.resolve({ state: toState(c.st), mark: false });")
-    h = h.replace(FEED, "const feed = { state: ST,")
+    h = h.replace(get_at, "  return Promise.resolve({ state: toState(c.st), kb: c.kb, mark: false });")
+    h = h.replace(FEED, "const feed = { state: ST,").replace("  meta: {}, on() {", "  meta: { knowledge_base: c.kb }, on() {")
     h = h.replace(OUT, "const nums = [...host.innerHTML.matchAll(/<div class=\"hm-row\"><div><b>([^<]*)<\\/b><small>([\\s\\S]*?)<\\/small><\\/div><span class=\"hm-n[^\"]*\">([^<]*)<\\/span>/g)].map((m) => [m[1], text(m[2]), m[3]]);\n"
                        "const cnums = host.innerHTML.match(/<div class=\"hm-nums\">([\\s\\S]*?)<\\/div>\\s*<\\/div>\\s*<div class=\"hm-card-f\">/);\n"
                        "console.log(JSON.stringify({ lede: lede ? text(lede[1]) : null, nums, card: cnums ? [...cnums[1].matchAll(/<div>([\\s\\S]*?)<small>([\\s\\S]*?)<\\/small>/g)].map((m) => [text(m[1]), text(m[2])]) : null }));\n" + OUT)
@@ -108,13 +108,13 @@ def _home(tmp_path, st):
     (root / "pages/stopslot.js").write_text("export const stopSlot = () => globalThis.__slot();\n")
     (root / "pages/plan.js").write_text("export const buildPlan = () => [];\n")
     (root / "net.js").write_text("export const getJSON = (url) => globalThis.__get(url);\n")
-    (root / "feed.js").write_text("export const createFeed = ({ snapshot }) => ({ state: snapshot.state, meta: { stop_unconfirmed: snapshot.mark } });\n")
+    (root / "feed.js").write_text("export const createFeed = ({ snapshot }) => ({ state: snapshot.state, meta: { stop_unconfirmed: snapshot.mark, knowledge_base: snapshot.kb } });\n")
     (root / "package.json").write_text('{"type":"module"}')
     (tmp_path / "h.mjs").write_text(h)
     path, env = NODE if NODE else (None, None)
     if path is None:
         pytest.fail(f"node is needed for this test: {NODE_BROKEN}")
-    case = {"ends": [st["run"]["state"]], "st": st}
+    case = {"ends": [st["run"]["state"]], "st": st, "kb": kb if kb is not None else {"kev": "2026-11-10"}}
     r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), json.dumps(case)], capture_output=True, text=True, env=env, timeout=60)
     assert r.returncode == 0, r.stderr[-2000:]
     out = json.loads(r.stdout.strip().splitlines()[-1])
@@ -160,6 +160,7 @@ def test_live_totals_panel(kind):
 const model = await import({json.dumps(MODEL)});
 const {{ totals, LEVELS, LEVEL_LABEL }} = model;
 const SEVC = {{}}, fmt = String, esc = (s) => String(s ?? ''), heldNow = () => false;
+const feed = {{ meta: {{ knowledge_base: {{ kev: '2026-11-10' }} }} }};
 {TO_STATE}
 {_fn(frame, "function totalsHTML(s) {")}
 const h = totalsHTML(toState({json.dumps(shape(kind))}));

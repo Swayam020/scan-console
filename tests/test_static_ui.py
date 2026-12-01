@@ -668,8 +668,9 @@ def test_5c_device_counts_in_the_text_are_the_totals():
 
 def test_5c_known_exploited_fixes_read_a_dash_when_the_check_did_not_run():
     fix = (UI / "pages" / "fix.js").read_text()
-    assert "<b>${ranRan ? kevN : '—'}</b>" in fix and "ranRan ? 'on the CISA list' : 'not checked in this scan'" in fix
-    assert "<div class=\"fx-big${ranRan ? ' kev' : ''}\">" in fix or "fx-big${ranRan ? ' kev' : ''}" in fix
+    # NEXT 354 M2: a KB with no CISA list reads the same dash with its own words (test_ui_fix_static.py pins the same)
+    assert "<b>${ranRan && !kevOff ? kevN : '—'}</b>" in fix and "ranRan ? 'on the CISA list' : 'not checked in this scan'" in fix
+    assert "fx-big${ranRan && !kevOff ? ' kev' : ''}" in fix
 
 
 def test_5c_the_helper_names_the_check():

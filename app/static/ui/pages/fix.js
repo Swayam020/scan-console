@@ -73,7 +73,7 @@ export function planData(feed, model, filter) {
   const fragileBanner = fragileIds.filter((id) => !inAny(id, (it) => it.kind === 'vuln') && inAny(id, (it) => it.key.startsWith('f:vuln-'))).length;
   const fragilePort = fragileInPlan - fragileVuln - fragileBanner;
   const fragileKev = s.headline.some((r) => r.kev && fragileSet.has(r.device));
-  const kevOff = Boolean(model.kevListMissing?.(feed.meta?.knowledge_base));   // NEXT 354 M2: no CISA list in the KB: the count is not checked, not 0
+  const kevOff = ranRan && model.kevListMissing(feed.meta.knowledge_base);   // NEXT 354 M2: no CISA list in the KB: the count is not checked, not 0
   const kevN = items.kevFixes, kevHeld = items.kevHeld;   // NEXT 325b: a fix that clears a known-exploited flaw; the rest held
   // cumulative reach of the first fixes
   const top = items.slice(0, 6), seen = new Set(), steps = top.map((it) => { let add = 0; it.devs.forEach((_, id) => { if (!seen.has(id)) { seen.add(id); add++; } }); return { it, add, cum: seen.size }; });

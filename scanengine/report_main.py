@@ -196,6 +196,7 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict, kb=None
         first = "The first fix reaches" if len(steps) == 1 else f"The first {len(steps)} fixes reach"
         line = f"{first} {cum} of {everyone} {_pl(everyone, 'device that needs', 'devices that need')} attention"
     return {"ran": ran, "items": items, "count": n, "kev": k + h if ran else None, "kev_fixes": k if ran else None,
+            "kev_words": KEV_MISSING_WORDS,
             "kev_unlisted": bool(ran and report_plan.kev_list_missing(kb)),    # NEXT 354 M2: KB loaded, no CISA list: not 0
             "unchecked_why": None if ran else unchecked_why(run.state, areas.get("vulns"), True),
             "unchecked_plain": None if ran else unchecked_why(run.state, areas.get("vulns"), False),

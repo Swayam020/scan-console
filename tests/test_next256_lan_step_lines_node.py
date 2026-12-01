@@ -173,7 +173,9 @@ def test_item_6_the_lan_lists_are_as_they_were():
 
 def test_item_6_lan_views_output_is_unchanged(tmp_path):
     run_dir = ui_fixture.plant(tmp_path, "full")[0]
-    out = json.dumps(lan_view(_snap_of(run_dir)), sort_keys=True)
+    view = lan_view(_snap_of(run_dir))
+    assert view["knowledge_base"].pop("kev")                       # NEXT 354 MF1: the KEV feed's date, the one added key; the pin is without it
+    out = json.dumps(view, sort_keys=True)
     assert hashlib.sha256(out.encode()).hexdigest() == LAN_SHA_889, out[:400]
 
 

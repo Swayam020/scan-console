@@ -16,6 +16,8 @@ TAG_MAX = TAGS_MAX                         # for the tests
 NOT_DONE = ("Known-exploited check of the web checks' CVE matches: not done, no CISA known-exploited list in this scan's "
             "vulnerability data.")
 LEVELS = ("critical", "high", "medium", "low")
+NOT_DONE_SOME = ("Known-exploited check of the web checks' CVE matches: not done for some CVEs, no record of them in this "
+                "scan's vulnerability data.")
 CARRIED = "found in an earlier scan, carried forward"
 
 
@@ -99,4 +101,4 @@ def apply(findings, devices: list, run_dir: Path, kb: dict | None) -> tuple[list
             missing = True
         elif rec["kev"]:
             out.append(_finding(cve, rec, [h for h in hits if cve in h["cve_ids"]], by_ip, names))
-    return list(findings) + out, [NOT_DONE] if missing else []
+    return list(findings) + out, [NOT_DONE_SOME] if missing else []

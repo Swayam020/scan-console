@@ -273,18 +273,18 @@ export function mount(host, feed, ctx) {
     // pen 30 Nov (ui-2's 0-row walk, item 2): the run ended with not one device checked: "—" and the reason, as mid-scan, never 0
     const noneC = ran && !live && ctx.model.noneChecked(feed.state), got = ran && !noneC, ncN = noneC ? `not checked: ${esc(ctx.model.noneCheckedWhy(feed.state))}` : nc;
     const s = sites.find((x) => x.site === ctx.site), runs = s ? finished(s) : [];
-    const kevOff = Boolean(ctx.model.kevListMissing?.(feed.meta?.knowledge_base));   // NEXT 354 M2: the KB has no CISA list: not checked, never 0
+    const kevOff = ran && ctx.model.kevListMissing(feed.meta.knowledge_base);   // NEXT 354 M2: the KB has no CISA list: not checked, never 0
     const row = (label, n, sub, trend = '') => `<div class="hm-row"><div><b>${label}</b><small>${sub}</small></div><span class="hm-n${n == null ? ' hm-nc' : ''}">${n == null ? '—' : fmt(n)}</span><span class="hm-trend">${trend}</span></div>`;
     return row('Devices', t.devices, t.devices == null ? nc : t.ports == null ? `open ports: ${nc}` : `${fmt(t.ports)} open ${pl(t.ports, 'port', 'ports')}`)
       + row('Vulnerability matches', got ? t.matches : null, got ? `confirmed or likely · ${fmt(t.unique)} different ${pl(t.unique, 'CVE', 'CVEs')}` : ncN, got && runs.length > 1 ? spark(ctx.site, runs) : '')   // a trend needs two finished scans
-      + row('Known-exploited', got && !kevOff ? t.kev : null, !got ? ncN : kevOff ? esc(ctx.model.KEV_MISSING_WORDS.toLowerCase()) : pkOf(t) ? `on the CISA KEV list, of these matches · <span class="hm-kev">${pkMore(t)}</span>` : 'on the CISA KEV list');   // review f00a0df8 MUST-1: the colour on its own span (.hm-row small is faint)
+      + row('Known-exploited', got && !kevOff ? t.kev : null, !got ? ncN : kevOff ? esc('not checked: no CISA known-exploited list loaded') : pkOf(t) ? `on the CISA KEV list, of these matches · <span class="hm-kev">${pkMore(t)}</span>` : 'on the CISA KEV list');   // review f00a0df8 MUST-1: the colour on its own span (.hm-row small is faint)
   }
   function card(s) {
     const runs = finished(s), latest = runs[0] || null, snap = latest ? snapOf(s.site, latest.id) : null;
     const name = esc(s.display_name || s.site);
     if (!latest) return `<section class="hm-card"><div class="hm-card-h"><h3>${name}</h3></div><p class="steel">No finished scan of this network yet.</p></section>`;
     if (!snap) return `<section class="hm-card"><div class="hm-card-h"><h3>${name}</h3></div><p class="steel">${snaps.get(keyOf(s.site, latest.id)) === 'failed' ? 'Its latest scan could not be read.' : 'Reading its latest scan…'}</p></section>`;
-    const kevOffC = Boolean(ctx.model.kevListMissing?.(snap.kb));   // NEXT 354 M2
+    const kevOffC = ctx.model.matchingRan(snap.state) && !ctx.model.noneChecked(snap.state) && ctx.model.kevListMissing(snap.kb);   // NEXT 354 M2
     const t = snap.t, by = t.byLevel || {}, ok = !held(s, latest) && matchesChecked(snap), run = snap.state.run || {};
     const cnt = ok && !noneChecked(snap);   // pen 30 Nov (ui-2's 0-row walk, item 4): none checked: the two counts are "—"; the worst cell keeps its words
     const num = (n) => (n == null ? '<b class="hm-nc">—</b>' : `<b>${fmt(n)}</b>`);
@@ -314,7 +314,7 @@ export function mount(host, feed, ctx) {
       <div class="hm-nums">
         <div>${worst(snap, ok, kind ? short : '')}<small>worst level</small></div>
         <div>${cnt ? num(t.matches) : '<b class="hm-nc">—</b>'}<small>confirmed or likely${levelsAll ? `<br>${esc(levelsAll)}` : ok ? '' : `<br>${esc(short)}`}</small></div>
-        <div>${cnt && !kevOffC ? `<b class="${Number(t.kev) > 0 ? 'hm-kev' : ''}">${fmt(t.kev)}</b>` : '<b class="hm-nc">—</b>'}<small>${kevOffC ? esc(ctx.model.KEV_MISSING_WORDS.toLowerCase()) : 'known-exploited (CISA KEV)'}${cnt && !kevOffC && pkOf(t) ? `<br><span class="hm-kev">${pkMore(t)}</span>` : ''}</small></div>
+        <div>${cnt && !kevOffC ? `<b class="${Number(t.kev) > 0 ? 'hm-kev' : ''}">${fmt(t.kev)}</b>` : '<b class="hm-nc">—</b>'}<small>${kevOffC ? esc('not checked: no CISA known-exploited list loaded') : 'known-exploited (CISA KEV)'}${cnt && !kevOffC && pkOf(t) ? `<br><span class="hm-kev">${pkMore(t)}</span>` : ''}</small></div>
       </div>
       <div class="hm-card-f"><span class="quiet">${snap.scope.length ? `${esc(snap.scope.join(' · '))} · ` : ''}${prior ? 'Scan of' : `${held(s, latest) || run.state !== 'done' ? 'Latest scan' : 'Latest finished scan'}`} ${esc(fmtTime(run.started))}${endOf(s, latest, run.state) ? ` · <b class="hm-end">${esc(endOf(s, latest, run.state))}</b>` : ''}</span>
         <span class="hm-trend">${runs.length > 1 ? spark(s.site, runs) : ''}</span><a class="hm-go" href="${runHref(s.site, latest.id)}">Open its dashboard</a></div>${prior ? '</div>' : ''}</section>`;

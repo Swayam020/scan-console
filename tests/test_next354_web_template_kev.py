@@ -172,7 +172,7 @@ def test_a_cve_missing_from_the_web_kev_record_is_not_done(tmp_path):
     (run / "nuclei.jsonl").write_text(hit("192.0.2.10", KEV_CVE) + "\n")
     devs = [{"id": "192.0.2.10", "ips": ["192.0.2.10"], "names": {}}]
     got, notes = webkev.apply([], devs, run, {"kev": "2026-11-10", "web_kev": {PLAIN_CVE: {"kev": True, "cvss": 5.0}}})
-    assert got == [] and notes == [NOT_DONE]
+    assert got == [] and notes == [webkev.NOT_DONE_SOME] and "no CISA" not in webkev.NOT_DONE_SOME
 
 
 def test_a_device_with_a_fresh_and_a_carried_hit_is_not_called_carried(tmp_path):
@@ -251,3 +251,9 @@ def test_the_console_pages_carry_the_same_not_checked_words_as_the_report():
     assert f"KEV_MISSING_WORDS = '{words}'" in (ui / "model.js").read_text()
     for page in ("fix.js", "home.js"):
         assert "KEV_MISSING_WORDS" in (ui / "pages" / page).read_text() or "no CISA known-exploited list loaded" in (ui / "pages" / page).read_text()
+
+
+def test_the_report_note_uses_the_one_words_constant(tmp_path):
+    src = (REPO / "scanengine" / "templates" / "report-main.html").read_text()
+    assert "Not checked: no CISA known-exploited list loaded" not in src and "plan.kev_words" in src
+    assert report_main.plan_of.__defaults__ is not None            # kb is a keyword the report passes
