@@ -87,3 +87,11 @@ def test_the_path_scrub_leaves_ports_urls_and_words_alone():
     assert report.no_paths(text) == text
     assert report.no_paths("read /etc/x.conf and ~/a/b, then /opt") == f"read {SCRUBBED} and {SCRUBBED}, then {SCRUBBED}"
     assert report.no_paths(None) is None
+
+
+def test_the_shared_scrub_takes_the_new_characters_for_every_caller():
+    """After the rebase onto NEXT 353: the widened set lives in the shared scanengine/textscrub.py (web table and
+    certificate text alike); report._CTRL is that same pattern."""
+    from scanengine import textscrub
+    assert report._CTRL is textscrub.CTRL
+    assert textscrub.scrub("a b­c؜d⁠e") == "a b c d e"
