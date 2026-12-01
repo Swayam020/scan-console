@@ -14,6 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 
 import test_report_context as t                                       # noqa: E402
+from test_l98_js_modules_parse import needs_node                      # noqa: E402
 from scanengine import earlier_roles, report, report_main             # noqa: E402
 from scanengine.report import build_context, render_main              # noqa: E402
 from scanengine.site import load_site                                  # noqa: E402
@@ -60,6 +61,7 @@ def test_a_site_role_that_reads_like_a_console_role_says_site_role():
     assert earlier_roles.label_of("linux") == "Linux server"
     assert earlier_roles.label_of("my-site-role") == "My site role"
     assert report_main.role_word("linux-server") == "Linux server (site role)"
+    assert report_main.role_word("not-identified-yet") == "Not identified yet (site role)"     # SHOULD-1: never unknown's words
 
 
 def test_two_rows_on_p6_are_told_apart(tmp_path):
@@ -71,26 +73,23 @@ def test_two_rows_on_p6_are_told_apart(tmp_path):
 
 # --- NIT-2 ----------------------------------------------------------------------------------------------------------------------
 
-IDS = ["linux", "linux-server", "my-site-role", "x_y", "network-device", "unknown", "Windows family (TTL guess)", "camera"]
+IDS = ["linux", "linux-server", "my-site-role", "x_y", "network-device", "unknown", "Windows family (TTL guess)", "camera",
+       "not-identified-yet", "not_identified_yet"]     # review 7307158a SHOULD-1: JS also holds unknown's label
 
 
+@needs_node                       # review 7307158a NIT-C: a node that does not run is a failure (house rule), never a skip
 def test_the_console_says_a_role_as_the_report_does():
-    import test_ui_settings_static as sts
     from test_uip_a3_one_stop_source_node import UI, _node
-    if sts.NODE is None:
-        pytest.skip("node")
     out = _node(f"""globalThis.document = {{ querySelector: () => null, querySelectorAll: () => [] }};
 (async () => {{ const f = await import({json.dumps((UI / "feed.js").as_uri())});
 console.log(JSON.stringify({json.dumps(IDS)}.map(f.roleWords))); }})();""")
     assert out == [report_main.role_word(r) for r in IDS]
 
 
+@needs_node
 def test_the_consoles_device_row_says_the_role_that_way_too():
     """Mutant N6: the device view's role_label (what model.roleLabel shows on every page) goes through roleWords."""
-    import test_ui_settings_static as sts
     from test_uip_a3_one_stop_source_node import UI, _node
-    if sts.NODE is None:
-        pytest.skip("node")
     ids = ["linux", "linux-server", "my-site-role", "network-device"]
     events = [{"type": "device", "id": f"192.0.2.{50 + i}", "t": 1, "record": {"id": f"192.0.2.{50 + i}", "role": r}}
               for i, r in enumerate(ids)]

@@ -22,7 +22,7 @@ from scanengine import report_plan
 from scanengine.area_words import CHECKED, NOT_CHECKED, PARTLY, PLAIN_REASON, RECORDED, _not_checked_reason, area_words
 from scanengine.client_words import client_text
 from scanengine.scope import parse_ipv4
-from scanengine.earlier_roles import label_of
+from scanengine.earlier_roles import NOT_IDENTIFIED, label_of
 from scanengine.roles import UNKNOWN, likely_role
 from scanengine.unclassified import device_role
 from scanengine.report_vulns import _device_name
@@ -236,9 +236,8 @@ GUESS_NAMES = (("Personal device", "Personal devices", "Personal device"),
 GUESS_LABEL_MAX = 120     # r2c (review e173e520 MINOR-1): a label is cut before any pattern reads it, so its cost stays linear
 
 
-# Pen 1 Dec (DECIDE-NIGHT-30N 13.1): a device no rule named reads the console's words, not the role key "unknown" (roles.UNKNOWN
-# stays the key every count and filter reads; only what the page prints changes)
-NOT_IDENTIFIED = "Not identified yet"
+# Pen 1 Dec (DECIDE-NIGHT-30N 13.1): a device no rule named reads the console's words (NOT_IDENTIFIED, from earlier_roles), not
+# the role key "unknown" (roles.UNKNOWN stays the key every count and filter reads; only what the page prints changes)
 
 
 def role_word(role):

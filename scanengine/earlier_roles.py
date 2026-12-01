@@ -51,6 +51,11 @@ ROLE_LABEL = {
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
+# The words for roles.UNKNOWN (pen 1 Dec, DECIDE-NIGHT-30N 13.1; report_main imports it). feed.js keeps it as ROLE_LABEL.unknown,
+# so a site role reading these words takes the marker too (review 7307158a SHOULD-1: py == js)
+NOT_IDENTIFIED = "Not identified yet"
+
+
 def label_of(role: str) -> str:
     """The role in words: the console's label, else a site role's id said as words (never the raw id). A site role whose words
     equal a console label says so (review f6f4c2f7 NIT-1, pen 1 Dec: "linux-server" beside "linux" reads "Linux server (site
@@ -58,7 +63,7 @@ def label_of(role: str) -> str:
     if role in ROLE_LABEL:
         return ROLE_LABEL[role]
     words = role.replace("-", " ").replace("_", " ").strip().capitalize()
-    return f"{words} (site role)" if words in ROLE_LABEL.values() else words
+    return f"{words} (site role)" if words in ROLE_LABEL.values() or words == NOT_IDENTIFIED else words
 
 
 def _when(run_id: str) -> datetime | None:
