@@ -139,10 +139,16 @@ def _widen(run_dir):
     (run_dir / "vulns.json").write_text(json.dumps(vdata))
 
 
+LAN_KINDS = ("full", "web_kev", "web_kev_row", "kb_nokev")       # NEXT 354 MF1/MF2: the client's LAN feed carries kev (date) and cve
+
+
 @needs_node
+@pytest.mark.parametrize("lan", [False, True], ids=["analyst", "lan"])
 @pytest.mark.parametrize("kind", ["full", "partial", "stopped_findings", "imported", "wide", "fragile_row", "versions_failed",
                                   "vulns_stopped", "vulns_partial", "kev_nofix", "web_kev", "web_kev_row", "kb_nokev"])
-def test_report_plan_is_the_consoles_plan(tmp_path, kind):
+def test_report_plan_is_the_consoles_plan(tmp_path, kind, lan):
+    if lan and kind not in LAN_KINDS:
+        pytest.skip("the LAN variants are the NEXT 354 kinds")
     run_dir, _site = ui_fixture.plant(tmp_path, kind if kind in ui_fixture.KINDS else "full")
     if kind in ("wide", "fragile_row", "versions_failed"):
         _widen(run_dir)
@@ -190,6 +196,9 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind):
     runs_root = run_dir.parents[1]
     status = ScanManager(runs_root).status(run_dir.parent.name, run_dir.name)
     snap = snapshot(runs_root, run_dir.parent.name, run_dir.name, status, memo=FileMemo(), sites_root=tmp_path / "sites")
+    if lan:
+        from app.feedview import lan_view
+        snap = lan_view(snap)
     js = _node_plan(tmp_path, snap)
     py = _py_plan(run_dir)
     if kind == "full":

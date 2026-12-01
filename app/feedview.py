@@ -1103,7 +1103,8 @@ LAN_SCOPE = ("allow", "fragile")                    # lists of CIDR strings; `de
 LAN_RUN = ("id", "profile", "started", "finished", "state", "report")
 LAN_REPORT = ("html", "pdf")                     # two booleans: does the run have a report page, a PDF
 LAN_RUN_STEPS = "steps"
-LAN_KNOWLEDGE_BASE = ("line",)
+LAN_KNOWLEDGE_BASE = ("line", "kev")       # NEXT 354 MF1: `kev` is the CISA feed's DATE only (DATE shape), so the console can tell
+                                           # "no KEV list loaded" from a list that holds none; no other feed field is sent
 # P0's vuln_totals keys plus `findings`, spelt out: a key P0 adds reaches LAN only by a change here
 LAN_TOTALS = ("devices_found", "devices_matched", "matches", "cves", "kev", "likely", "by_severity",
               "possible", "possible_kev", "ruled_out", "findings")
@@ -1130,7 +1131,7 @@ LAN_SSH = ("port", "fail")
 LAN_WAZUH = ("name", "os", "status", "last_keepalive")
 LAN_ROW = ("device", "port", "cve", "cvss", "kev", "epss", "confidence", "status", "source", "title",
            "vector", "fixed")   # ui-plain: public NVD facts by CVE id (kb_facts), validated there
-LAN_FINDING = ("rule", "severity", "title", "action", "devices", "agents")
+LAN_FINDING = ("rule", "severity", "title", "action", "devices", "agents", "cve")   # NEXT 354 MF2: `cve` only as a CVE id (CVE shape)
 LAN_FINDING_DEVICE = ("id", "name")
 LAN_FINDING_AGENT = ("id", "name", "ip", "status", "age_days", "scope")
 LAN_DIFF = ("previous", "new", "gone", "agents", "changes")
@@ -1173,6 +1174,9 @@ STEP_PCT_MAX = 95                                 # app/scanprogress.py CAP: a l
 SEVERITY = "severity"         # a finding's severity: one of rules.SEVERITIES, else None (XSS audit F1)
 TEXT = "text"                 # a string only, through client_text; anything else (a 5 in a stamp) is None
 RAW, RAW_STRINGS = "raw", "raw_strings"
+DATE, CVE = "date", "cve"      # NEXT 354: a feed date (YYYY-MM-DD) and a CVE id, each full-matched, else None: never target or feed text
+DATE_TEXT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+CVE_TEXT = re.compile(r"CVE-[0-9]{4}-[0-9]{4,9}")
 
 
 def _obj(keys: tuple, **sub) -> tuple:
@@ -1200,7 +1204,7 @@ _LAN_EVENT_SHAPES = {
         ssh=_list(_obj(LAN_SSH, port=INT, fail=STRINGS)), wazuh=_obj(LAN_WAZUH, name=RAW, os=RAW))),
     "vuln": _obj(LAN_EVENTS["vuln"], row=_obj(LAN_ROW, port=INT, title=RAW)),
     "finding": _obj(LAN_EVENTS["finding"], finding=_obj(
-        LAN_FINDING, severity=SEVERITY, devices=_list(_obj(LAN_FINDING_DEVICE, name=RAW)),
+        LAN_FINDING, severity=SEVERITY, cve=CVE, devices=_list(_obj(LAN_FINDING_DEVICE, name=RAW)),
         agents=_list(_obj(LAN_FINDING_AGENT, name=RAW)))),
     "diff": _obj(LAN_EVENTS["diff"], diff=_obj(
         LAN_DIFF, new=STRINGS, gone=STRINGS, agents=_obj(LAN_DIFF_AGENTS, before=INT, after=INT),
@@ -1212,7 +1216,7 @@ _LAN_PARTS = {"site": _obj(LAN_SITE), "engagement": _obj(LAN_ENGAGEMENT),
               "scope": _obj(LAN_SCOPE, allow=CIDRS, fragile=CIDRS),
               "run": _obj(LAN_RUN, started=TEXT, finished=TEXT,
                            report=_obj(LAN_REPORT, html=BOOL, pdf=BOOL)),          # stamps: strings or None
-              "knowledge_base": _obj(LAN_KNOWLEDGE_BASE),
+              "knowledge_base": _obj(LAN_KNOWLEDGE_BASE, kev=DATE),
               "progress": _obj(LAN_PROGRESS, step_name=STEP_WORD, step_pct=STEP_PCT, step_over=BOOL),
               "stop_unconfirmed": BOOL,                    # NEXT 162: True or False, nothing else
               "not_exact_recorded": BOOL,                  # NEXT 278: True or False, nothing else
@@ -1274,6 +1278,9 @@ def _copy(value, shape):
             else None
     if shape == INT:
         return value if isinstance(value, int) and not isinstance(value, bool) else None
+    if shape in (DATE, CVE):
+        pat = DATE_TEXT if shape == DATE else CVE_TEXT
+        return value if isinstance(value, str) and len(value) <= 20 and pat.fullmatch(value) else None
     if shape == TEXT:
         return _lan_text(value) if isinstance(value, str) else None
     if shape == STRINGS:

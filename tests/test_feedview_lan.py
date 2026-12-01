@@ -39,7 +39,7 @@ LAN_NESTED = {
     "scope": {"allow", "fragile"},
     "run": {"id", "profile", "started", "finished", "steps", "state", "report"},         # steps, never stage_order
     "run.report": {"html", "pdf"},                                              # two booleans (T6 sweep S1)
-    "knowledge_base": {"line"},
+    "knowledge_base": {"line", "kev"},
     "totals": LAN_TOTALS,
     "totals.by_severity": LAN_BANDS,
     "coverage": LAN_AREAS,
@@ -56,7 +56,7 @@ LAN_NESTED = {
     f"{_P}.ssh[]": {"port", "fail"},
     f"{_P}.wazuh": {"name", "os", "status", "last_keepalive"},
     "events[vuln].row": {"device", "port", "cve", "cvss", "kev", "epss", "confidence", "status", "source", "title"},
-    "events[finding].finding": {"rule", "severity", "title", "action", "devices", "agents"},
+    "events[finding].finding": {"rule", "severity", "title", "action", "devices", "agents", "cve"},
     "events[finding].finding.devices[]": {"id", "name"},
     "events[finding].finding.agents[]": {"id", "name", "ip", "status", "age_days", "scope"},
     "events[diff].diff": {"previous", "new", "gone", "agents", "changes"},
@@ -249,7 +249,7 @@ def test_never_on_lan(tmp_path):
     assert not {"stages", "logs", "files", "audit_note", "meta"} & set(lan)
     assert not {e["type"] for e in lan["events"]} & {"stage", "log", "audit", "file"}
     assert not {"range", "scanner_ip", "privileged", "tools"} & set(lan["run"])
-    assert "deny" not in lan["scope"] and set(lan["knowledge_base"]) == {"line"}
+    assert "deny" not in lan["scope"] and set(lan["knowledge_base"]) <= {"line", "kev"}
 
 
 def test_every_engine_string_is_client_text(tmp_path):
@@ -896,3 +896,25 @@ def test_next162_while_the_stop_is_not_confirmed_no_lan_reason_says_stopped(tmp_
         if c != plain["coverage"][area]:
             assert plain["coverage"][area]["reason"] == PLAIN_REASON_LITERAL["stopped"], area
     assert feedview.PLAIN_REASON == PLAIN_REASON_LITERAL                       # the table itself unchanged
+
+
+# -- NEXT 354 MF1/MF2: the KB's KEV date and a finding's CVE id reach the LAN feed only as what they are --------------
+
+@pytest.mark.parametrize("value, kept", [("2026-11-10", "2026-11-10"), ("2026-11-10<script>", None), ("x" * 300, None),
+                                         ("2026-1-1", None), ("\u0662026-11-10", None), (20261110, None), (None, None),
+                                         ("<b>2026-11-10</b>", None)])
+def test_next354_the_kb_kev_value_is_a_date_or_nothing(value, kept):
+    import app.feedview as fv
+    got = fv._copy({"line": "Knowledge base as of", "kev": value, "nvd": "2026-11-12", "oval": {"x": 1}}, fv._LAN_PARTS["knowledge_base"])
+    assert set(got) <= {"line", "kev"} and got["kev"] == kept
+
+
+@pytest.mark.parametrize("value, kept", [("CVE-2099-0001", "CVE-2099-0001"), ("cve-2099-0001", None), ("CVE-2099-0001 <b>x</b>", None),
+                                         ("CVE-2099-" + "1" * 300, None), ("CVE-2099-12", None), ("CVE-\u0662099-0001", None),
+                                         (["CVE-2099-0001"], None), (5, None)])
+def test_next354_a_finding_cve_is_a_cve_id_or_nothing(value, kept):
+    import app.feedview as fv
+    shape = fv._LAN_EVENT_SHAPES["finding"]
+    got = fv._copy({"t": 0, "type": "finding", "finding": {"rule": "web-template-kev", "severity": "high", "title": "t", "action": "a",
+                                                           "devices": [], "cve": value}}, shape)
+    assert got["finding"]["cve"] == kept
