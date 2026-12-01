@@ -51,7 +51,7 @@ def test_the_engines_facts_in_plain_words():
 
 @needs_node
 def test_review_3109a2d2_maker_words_unconfirmed_ports_and_the_failed_check():
-    got = _why([["embedded-unknown-maker", "on the local network; only TCP 80 open; network card maker 'Acme' is not a known PC or server maker"],
+    got = _why([["embedded-unknown-maker", "on the local network; only TCP 80 confirmed open; network card maker 'Acme' is not a known PC or server maker"],
                 ["camera-ports", "TCP 554 open (an unconfirmed port counts)"],
                 ["classification-failed", "x"], ["ports-fallback", "x"]])
     assert got[0]["why"] == "Only basic service ports, not a known PC or server maker"          # MUST 1: never "(Acme)"

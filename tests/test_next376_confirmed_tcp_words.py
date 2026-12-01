@@ -30,5 +30,8 @@ def test_network_bgp_end_to_end_through_autofragile(tmp_path):
 
 
 def test_no_generator_writes_the_bare_no_tcp_claim():
+    """NEXT 386 (376 review N1): the ports_only literals too; the behaviour is pinned in test_next386_ports_only_confirmed."""
     src = (Path(__file__).resolve().parents[1] / "scanengine" / "rules.py").read_text(encoding="utf-8")
     assert not re.search(r'f"no TCP \{', src)
+    assert '"no TCP port open"' not in src and 'only TCP {\', \'.join(map(str, sorted(open_ports)))} open"' not in src
+    assert 'seen = "confirmed open" if confirmed else "open"' in src

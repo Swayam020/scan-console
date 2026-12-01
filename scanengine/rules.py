@@ -429,11 +429,12 @@ def _tcp_open(device: dict) -> set[int]:
     return {p["port"] for p in device["ports"] if p.get("proto") != "udp"}
 
 
-def _fragile_facts(device: dict, when: dict) -> list[str] | None:
+def _fragile_facts(device: dict, when: dict, confirmed: bool = False) -> list[str] | None:
     """The facts that make `device` match `when`, one per condition in its order; None when one
     fails. Port and TTL conditions read every host. A vendor condition reads the network card's
     maker, which only an on-link host (one with a MAC) has: off-link neither form of it holds.
-    On-link, an empty maker is an unknown one."""
+    On-link, an empty maker is an unknown one. `confirmed`: `device` holds its confirmed ports only
+    (fragile_hit's first pass), so a ports_only fact says "confirmed open" (NEXT 386)."""
     open_ports = _tcp_open(device)
     on_link = bool(device.get("macs"))
     vendor = device.get("vendor") or ""
@@ -454,8 +455,11 @@ def _fragile_facts(device: dict, when: dict) -> list[str] | None:
         elif key == "ports_only":
             if not open_ports <= set(want):
                 return None
-            facts.append(f"only TCP {', '.join(map(str, sorted(open_ports)))} open" if open_ports
-                         else "no TCP port open")
+            # NEXT 386: the first pass read the confirmed ports only, and quick never asks most ports, so it says
+            # "confirmed"; the second pass (every port seen) keeps the plain words and gets "(an unconfirmed port counts)"
+            seen = "confirmed open" if confirmed else "open"
+            facts.append(f"only TCP {', '.join(map(str, sorted(open_ports)))} {seen}" if open_ports
+                         else f"no TCP port {seen}")
         elif key == "ports_none":
             # RZ-9: only a confirmed port removes a mark, in both of fragile_hit's views. An unconfirmed
             # one never does, even when a positive condition (network-bgp's 179) holds only on the full
@@ -491,7 +495,7 @@ def fragile_hit(device: dict, when: dict) -> str | None:
     """Why `device` matches one fragile signature's `when`, or None. It matches on its confirmed
     ports alone or on all of them, unconfirmed ones included (an unconfirmed port counts): a subset
     or absence condition (ports_only, ports_none) can hold on the first and fail on the second."""
-    facts = _fragile_facts(_confirmed_only(device), when)
+    facts = _fragile_facts(_confirmed_only(device), when, confirmed=True)
     if facts is not None:
         return "; ".join(facts)
     facts = _fragile_facts(device, when)
