@@ -135,9 +135,11 @@
 <p class="quiet" id="accepted-findings">{{ accepted_count }} of {{ findings | length }} findings are
 accepted for a date; an accepted finding is still listed.</p>
 {% endif %}
-{# NEXT 336: web findings carried from an earlier run are disclosed next to the findings, not only in section 7 #}
+{# NEXT 336 (r1, review 438710cc MUST-1): web check results carried from an earlier run are disclosed next to the findings too, not
+   only in section 7. They are nuclei template matches (Appendix C of the annex), never rows of this table: no rule reads them. #}
 {% if web_carry %}
-<p class="quiet" id="carried-web">{% if web_carry.findings %}{{ web_carry.findings | plural("web finding") }} in this report {{ "comes" if web_carry.findings == 1 else "come" }} from run {{ web_carry.from }}: {{ web_carry.carried }} of {{ web_carry.total }} web services {{ "was" if web_carry.carried == 1 else "were" }} unchanged since then (same page fingerprint, last full check at most 7 days ago), so {{ "it was" if web_carry.carried == 1 else "they were" }} not checked again in this scan; Appendix C of the technical annex marks each.{% else %}No web findings come from an earlier run: {{ web_carry.carried }} of {{ web_carry.total }} web services {{ "was" if web_carry.carried == 1 else "were" }} unchanged since run {{ web_carry.from }} and had none then, so {{ "it was" if web_carry.carried == 1 else "they were" }} not checked again in this scan.{% endif %}</p>
+{% set were = "was" if web_carry.carried == 1 else "were" %}
+<p class="quiet" id="carried-web">{{ web_carry.carried }} of {{ web_carry.total }} web services {{ were }} unchanged since run {{ web_carry.from }} (same page fingerprint, last full check at most 7 days ago), so {{ "it was" if web_carry.carried == 1 else "they were" }} not checked again in this scan: {% if web_carry.findings %}{{ web_carry.findings | plural("web check match", "web check matches") }} from that run {{ "is" if web_carry.findings == 1 else "are" }} carried into Appendix C of the technical annex{% if web_carry.web_findings is not none and web_carry.other_findings %} ({{ web_carry.web_findings }} on those services, {{ web_carry.other_findings }} on other ports of the same hosts){% endif %}, which lists web check results; {{ "it is not a row" if web_carry.findings == 1 else "they are not rows" }} of the table below.{% else %}{{ "it" if web_carry.carried == 1 else "they" }} had no web check match in that run.{% endif %}</p>
 {% endif %}
 {% if findings %}
 <table style="margin-top:4mm"><thead><tr><th>Problem</th><th>Level</th><th>Where</th><th>What to do</th></tr></thead><tbody>
@@ -366,7 +368,7 @@ rather than left out.</p>
 <table>
 <thead><tr><th>Stage</th><th>State</th><th>What it recorded</th><th>Reason</th></tr></thead>
 <tbody>
-{% for st in method.stages %}<tr><td>{{ st.name }}</td><td>{{ st.state }}{% if st.no_host %}: no host to check{% endif %}</td><td>{{ counts_cell(st.counts) }}</td><td>{{ st.plain or "—" }}</td></tr>
+{% for st in method.stages %}<tr><td>{{ st.name }}</td><td>{{ "not part of this scan" if st.configured else st.state }}{% if st.no_host %}: no host to check{% endif %}</td><td>{{ counts_cell(st.counts) }}</td><td>{{ st.plain or "—" }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if method.stage_times %}

@@ -71,6 +71,7 @@ def test_the_stage_table_says_the_configured_sentence(tmp_path):
     page = page_for(tmp_path)
     row = re.search(r"<tr><td>wazuh</td>(.*?)</tr>", page, re.S).group(1)
     assert NO_SIEM in unescape(row) and PLAIN_REASON["skipped"] not in unescape(row)
+    assert "<td>not part of this scan</td>" in row and "skipped" not in row       # r1 NIT-6: the State column too
 
 
 def test_any_other_skip_still_did_not_run(tmp_path):
@@ -87,22 +88,48 @@ def test_no_skip_at_all_reads_as_before(tmp_path):
 
 
 CARRY = {"carried": 12, "scanned": 9, "carried_from": "20261201_000558", "carried_findings": 55}
+LEAD = ("12 of 21 web services were unchanged since run 20261201_000558 (same page fingerprint, last full check at most 7 days "
+        "ago), so they were not checked again in this scan: ")
 
 
-def test_carried_web_findings_are_disclosed_on_the_findings_page(tmp_path):
-    page = page_for(tmp_path, web=StageState(state="done", counts=CARRY))
-    m = re.search(r'<section class="page" id="findings">(.*?)</section>', page, re.S)
+def findings_page(html: str) -> str:
+    m = re.search(r'<section class="page" id="findings">(.*?)</section>', html, re.S)
     assert m
-    want = ("55 web findings in this report come from run 20261201_000558: 12 of 21 web services were unchanged since then "
-            "(same page fingerprint, last full check at most 7 days ago), so they were not checked again in this scan; "
-            "Appendix C of the technical annex marks each.")
-    assert want in text(m.group(1))
-    one = page_for(Path(str(tmp_path) + "-1"), web=StageState(state="done", counts={**CARRY, "carried_findings": 1, "carried": 1}))
-    assert "1 web finding in this report comes from run 20261201_000558: 1 of 10 web services was unchanged" in text(one)
-    none = page_for(Path(str(tmp_path) + "-0"), web=StageState(state="done", counts={**CARRY, "carried_findings": 0}))
-    assert ("No web findings come from an earlier run: 12 of 21 web services were unchanged since run 20261201_000558 and "
-            "had none then") in text(none)
-    assert "come from run" not in text(page_for(Path(str(tmp_path) + "-n")))            # nothing carried: no line
+    return text(m.group(1))
+
+
+def test_carried_web_results_are_disclosed_on_the_findings_page(tmp_path):
+    """r1 (review 438710cc MUST-1/2): they are web check matches in Appendix C, never findings of the table (no rule reads them),
+    and a run from before the web/other split says the total only."""
+    page = findings_page(page_for(tmp_path, web=StageState(state="done", counts=CARRY)))
+    assert (LEAD + "55 web check matches from that run are carried into Appendix C of the technical annex, which lists web check "
+            "results; they are not rows of the table below.") in page
+    assert "web finding" not in page
+
+
+def test_the_web_and_other_port_split_is_named(tmp_path):
+    split = {**CARRY, "carried_web_findings": 50, "carried_other_findings": 5}
+    page = findings_page(page_for(tmp_path, web=StageState(state="done", counts=split)))
+    assert (LEAD + "55 web check matches from that run are carried into Appendix C of the technical annex (50 on those services, "
+            "5 on other ports of the same hosts), which lists web check results;") in page
+    # no other-port line: no split to name
+    only = findings_page(page_for(Path(str(tmp_path) + "-w"), web=StageState(state="done", counts={
+        **CARRY, "carried_web_findings": 55, "carried_other_findings": 0})))
+    assert "technical annex, which lists" in only and "other ports" not in only
+
+
+def test_one_and_none(tmp_path):
+    one = findings_page(page_for(tmp_path, web=StageState(state="done", counts={**CARRY, "carried_findings": 1, "carried": 1})))
+    assert ("1 of 10 web services was unchanged since run 20261201_000558 (same page fingerprint, last full check at most 7 days "
+            "ago), so it was not checked again in this scan: 1 web check match from that run is carried into Appendix C of the "
+            "technical annex, which lists web check results; it is not a row of the table below.") in one
+    none = findings_page(page_for(Path(str(tmp_path) + "-0"), web=StageState(state="done", counts={**CARRY, "carried_findings": 0})))
+    assert LEAD + "they had no web check match in that run." in none
+    assert 'id="carried-web"' not in page_for(Path(str(tmp_path) + "-n"))                 # nothing carried: no line
+
+def test_the_raw_reason_never_shows(tmp_path):
+    """r1 NIT-7: the stage's raw reason is never in the main report."""
+    assert "site has no SIEM configured" not in page_for(tmp_path)
 
 
 def test_only_a_skipped_stage_is_configured_off(tmp_path):
