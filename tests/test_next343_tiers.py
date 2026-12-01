@@ -703,8 +703,9 @@ def test_r1_only_a_truly_fragile_rule_4_decision_is_promoted():
     assert tiers.after_reads(odd, Reads(product_tier=INFRASTRUCTURE, product_pattern="p")) == odd
 
 
-@pytest.mark.parametrize("device", [None, {}, {"ports": "22"}, {"ports": [22]}, {"ports": [{"port": "22"}]},
-                                    {"ports": [{"port": True, "proto": "tcp"}]}],
+@pytest.mark.parametrize("device", [None, {}, {"ports": "22", "vendor": ""}, {"ports": [22], "vendor": ""},
+                                    {"ports": [{"port": "22"}], "vendor": ""},
+                                    {"ports": [{"port": True, "proto": "tcp"}], "vendor": ""}],
                          ids=["none", "empty", "ports-str", "ports-ints", "port-str", "port-bool"])
 def test_r1_a_device_that_cannot_be_read_is_leave_alone_even_on_a_plain_row(device):
     """NIT-2: a plain row (camera-ports: embedded) never reads the device, so the device's shape is checked first."""
@@ -742,8 +743,8 @@ def test_r1_a_leave_alone_decision_keeps_its_own_reason(reads):
 def test_r1_a_device_whose_fields_cannot_be_read_is_leave_alone():
     """A device of the right shape whose maker field is not text: the role rules cannot read it, so it is never guessed."""
     box = dev([22], NETGEAR)
-    box["vendor"] = 5
-    d = tiers.decide(box, ("network-maker",), RS)
+    box["ports"][0]["product"] = 5          # the shape is right; a role rule cannot read the product (r2: vendor=5 is
+    d = tiers.decide(box, ("network-maker",), RS)       # now caught by _device_ok, so this reaches decide's except)
     assert (d.tier, d.rule) == (LEAVE_ALONE, 1) and "could not be judged" in d.why
 
 
