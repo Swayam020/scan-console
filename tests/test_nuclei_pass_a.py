@@ -556,9 +556,12 @@ def test_a_deeply_nested_template_is_unreadable_not_an_escape(tmp_path):
 
 def test_the_detector_version_and_the_pass_a_rule_move_together():
     """[J] A baseline is carried only when the Pass A rule id matches; a DETECTOR bump (what the detector flags) that did not
-    bump the rule would carry baselines made with the old detector. Change one: this goes red until you read it and change both."""
+    bump the rule would carry baselines made with the old detector. Change one: this goes red until you read it and change both.
+    NEXT 352 (outside-hosts/12, the .json walk): read; the rule stays. Since 352 the run's template_filter holds DETECTOR and
+    webcarry.load_baseline carries only under the same filter, so a DETECTOR bump alone already stops every carry."""
     from scanengine import outside_fetch
-    assert (outside_fetch.DETECTOR, _a.PASS_A_RULE) == ("outside-hosts/11", "A-recommended/v9")
+    assert (outside_fetch.DETECTOR, _a.PASS_A_RULE) == ("outside-hosts/12", "A-recommended/v9")
+    assert outside_fetch.filter_id().startswith(outside_fetch.DETECTOR + "+")
 
 
 # -- NEXT 118 (NEXT118-RULINGS-26N): an allow-only backstop. A template is allowed only if every request origin is the target.
@@ -706,10 +709,11 @@ def test_interactsh_url_is_not_a_target_variable():
 
 
 def test_the_detector_and_both_pass_a_rules_moved_with_the_origin_backstop():
-    """NEXT 118: what the detector flags changed, so no baseline made before is carried (as NEXT 110 F10)."""
+    """NEXT 118: what the detector flags changed, so no baseline made before is carried (as NEXT 110 F10). NEXT 352 moved
+    DETECTOR to outside-hosts/12 with the rules kept: its template_filter gate stops the carry (test above)."""
     from scanengine import outside_fetch, webcarry
     assert (outside_fetch.DETECTOR, _a.PASS_A_RULE, webcarry.PASS_A_SPLIT_RULE) == (
-        "outside-hosts/11", "A-recommended/v9", "A-recommended/v10")
+        "outside-hosts/12", "A-recommended/v9", "A-recommended/v10")
 
 
 def test_a_long_or_pathological_flow_is_refused_fast_not_by_backtracking():

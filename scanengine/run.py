@@ -74,7 +74,8 @@ COUNTS_NOT_SHOWN = ("estimate_basis", "auto_fragile_fallback", "estimate_extra_e
                      "gave_up_hosts",   # GIVEUP-1: the per-service give-up rows; the stage shows the number
                      "vmsa_refused",    # HYPERVISOR-CHECK-30N: our own data file's check, never a client count
                      "finished", "not_finished",   # NEXT 255 (review ac9e0d6a S3): a Stop in versions; `probed` shows the number
-                     "cache_checked", "cache_not_answering")   # NEXT 301 r2 (pen): evidence in run.json + discover.log, not a report row
+                     "cache_checked", "cache_not_answering",   # NEXT 301 r2 (pen): evidence in run.json + discover.log, not a report row
+                     "template_safety")   # NEXT 352: per-rule counts (a map of rules: its size is no count); template_safety_entries is shown
 RUN_SCHEMA = "1.6"   # 1.1: `intensity`; 1.2: `auto_fragile`; 1.3: `authorisation`; 1.4: `scan_link`, give-up counts (GIVEUP-1); 1.5: `free_run_hours`; 1.6: `hypervisor`, `hypervisor_signatures`
 SCHEMA_RE = re.compile(r"([0-9]+)\.([0-9]+)")   # fullmatch only; ASCII digits
 

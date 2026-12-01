@@ -520,8 +520,32 @@ class Guard:
         # redirects (NEXT 118, NEXT118-FIX-26N M2/M3): -fhr compares a redirect with the request's own Host, so a call that
         # carries -H (a name call) follows none (-dr); every other call follows same-host redirects, at most 3 hops
         redirects = ["-dr"] if "-H" in final else ["-fhr", "-mr", "3"]
-        return [*final, *redirects, "-et", self._exclusion_list(), "-rl", str(nuclei_rl(capped)),
+        excluded = self._exclusion_list()
+        self._refuse_listed_templates(final)
+        return [*final, *redirects, "-et", excluded, "-rl", str(nuclei_rl(capped)),
                 "-c", str(capped.web_concurrency)]
+
+    def _refuse_listed_templates(self, final: list[str]) -> None:
+        """NEXT 352 belt: a `-t` that names a FILE on this run's exclusion list (outside fetch or template safety) is
+        refused, however it is spelled (`./x`, `a/../x`, `a//x`, an absolute path, a symlink inside the tree); a glob
+        (`*`, `?`, `[`), which nuclei would expand, never reaches here: the grammar refuses it (grammar.template, safety
+        final MIN-2). nuclei 3.11.1's -et already removes such a file (an explicit -t included, measured 1 Dec); this
+        holds if a later nuclei changes that. A `-t` directory stays allowed: nuclei expands it and -et filters what it
+        holds. A symlinked directory is not resolved here (0 in the tree, 1 Dec: NEXT 373). Callers (the web
+        stage's Pass A/B) drop listed files before they build a call, so this never fires in the normal flow."""
+        listed = self.excluded_templates()
+        root = Path(self.ctx.templates_dir).resolve()
+        for flag, value in zip(final, final[1:]):
+            if flag != "-t":
+                continue
+            names = {os.path.normpath(value)}
+            resolved = (root / value).resolve()
+            if resolved.is_relative_to(root):
+                names.add(resolved.relative_to(root).as_posix())
+            hit = sorted(names & listed)
+            if hit:
+                raise Refused(f"template {value!r} is on this run's nuclei exclusion list ({hit[0]}: it makes an "
+                              "outside request or can change or overload the target): nuclei not run")
 
     def _point_templates_config(self, config: Path) -> None:
         """nuclei resolves -t, -et and -as against `nuclei-templates-directory` of this file, while the exclusion list is
@@ -573,10 +597,20 @@ class Guard:
 
     def outside_fetch_counts(self) -> dict:
         """The list's size for the web stage's counts (NEXT 130): how many templates it excludes, how many of the tree's
-        templates the detector could not read, how many it walked. Empty until a list has been made for this run."""
+        templates the detector could not read, how many it walked; NEXT 352 (pen ruling (c)): which filter made it
+        (`template_filter`) and how many templates each safety rule flagged (`template_safety`). Empty until a list has
+        been made for this run."""
         st = self._exclusion_stats
         return {} if st is None else {"outside_fetch_entries": st.entries, "outside_fetch_unreadable": st.unreadable,
-                                      "outside_fetch_walked": st.walked}
+                                      "outside_fetch_walked": st.walked, "template_filter": st.filter,
+                                      "template_safety": dict(st.safety or {}),
+                                      "template_safety_entries": (st.safety or {}).get("flagged", 0)}
+
+    def excluded_templates(self) -> frozenset:
+        """The template paths (relative to the templates dir) this run's exclusion list holds; empty until it is made.
+        The web stage drops them from its -t lists (NEXT 352), and the -t belt refuses them."""
+        st = self._exclusion_stats
+        return frozenset() if st is None else st.paths
 
     def prewarm_outside_fetch(self) -> float:
         """Pin nuclei's config and build or check the list now, before any nuclei process exists or any slot is waiting

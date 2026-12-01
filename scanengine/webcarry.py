@@ -31,6 +31,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from scanengine import outside_fetch
 from scanengine.diff import _product_key, previous_run
 from scanengine.nuclei_pass_a import PASS_A_RULE
 from scanengine.nuclei_pass_b import PASS_B_AS_RULE, PASS_B_FALLBACK_RULE, PASS_B_RULE
@@ -223,14 +224,20 @@ TEMPLATES_CHECKSUM = "templates-checksum.txt"   # shipped in every nuclei-templa
 def templates_identity(templates_dir: Path | None, selected: int) -> dict:
     """What says which nuclei template set this run used. nuclei -version prints the engine only,
     so the tree's own templates-checksum.txt (one checksum per template, rewritten by every
-    `nuclei -ut`) is hashed; with the count Pass A selected. No file = None = never carried."""
+    `nuclei -ut`) is hashed; with the count Pass A selected. No file = None = never carried.
+    NEXT 352: and which filter makes this engine's nuclei exclusion list (outside_fetch.filter_id); None when its deny
+    or allow file cannot be read (that run calls no nuclei anyway, and is never a baseline)."""
+    try:
+        template_filter = outside_fetch.filter_id()
+    except outside_fetch.OutsideFetchError:
+        template_filter = None
     digest = None
     if templates_dir is not None:
         try:
             digest = hashlib.sha256((Path(templates_dir) / TEMPLATES_CHECKSUM).read_bytes()).hexdigest()
         except OSError:
             digest = None
-    return {"pass_a_templates_selected": selected, "templates_sha256": digest}
+    return {"pass_a_templates_selected": selected, "templates_sha256": digest, "template_filter": template_filter}
 
 
 def load_baseline(run_dir: Path, target_range: str, profile: str | None,
@@ -282,6 +289,13 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
         then["pass_a_templates_selected"] = web.counts["pass_a_tree_selected"]    # beside the tree's count
     if templates is None or not templates.get("templates_sha256") or not then["templates_sha256"]:
         return None, f"nuclei template set not recorded for run {prev.name} or this run"
+    # NEXT 352: a baseline made under another template filter, or before 352 (none recorded), may hold matches of a
+    # template this run's exclusion list removes (an unsafe or state-changing one): never carried forward
+    then_filter = (web.counts or {}).get("template_filter")
+    if not templates.get("template_filter") or not then_filter:
+        return None, f"nuclei template filter not recorded for run {prev.name} or this run"
+    if then_filter != templates["template_filter"]:
+        return None, f"run {prev.name} used another nuclei template filter"
     if then != {k: templates.get(k) for k in then}:
         return None, f"run {prev.name} used another nuclei template set"
     if not (prev / "nuclei.jsonl").is_file():

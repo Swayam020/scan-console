@@ -9,6 +9,12 @@ cache folder, so the walk (18 s cold on the scanner VM; the warm check 1.5 s, on
 pre-warm) happens once per template update. It is a floor-plus: the 17 pinned paths (OUTSIDE_FETCH_TEMPLATES) are always
 in it. It fails closed: a tree that cannot be read, holds no template, or a list that cannot be written is an
 OutsideFetchError, and the guard refuses the nuclei call rather than run it unexcluded.
+
+NEXT 352: the same walk also flags the templates whose requests can change or overload the target (template_safety.py:
+unsafe raw, a method other than GET/HEAD/OPTIONS, oversized, bursts, payload floods, fuzzing, raw sockets, an unknown
+protocol key), each template parsed once for both detectors. The list is the union, plus the pinned denylist; its
+`# safety` line counts each rule. The ceiling holds for the union: over it, or a deny/allow file that cannot be read, is an
+OutsideFetchError like any other (pen ruling (a): no nuclei call runs, never on a smaller list).
 """
 from __future__ import annotations
 
@@ -20,10 +26,13 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES, UNREADABLE, outside_hosts
+from scanengine import template_safety
+from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES, UNREADABLE, hosts_of_template, read_template
 from scanengine.run import private_mkdir
 
-DETECTOR = "outside-hosts/11"          # bump when outside_hosts changes what it flags: the cache then rebuilds
+DETECTOR = "outside-hosts/12"          # bump when outside_hosts changes what it flags: the cache then rebuilds
+                                       # (12: the walk reads .json templates too, NEXT 352 safety final MIN-1)
+TEMPLATE_SUFFIXES = (".yaml", ".yml", ".json")     # compared lower-cased
 HEADER = "# scan-console outside-fetch exclusions ({key}): one template path per line, relative to the templates dir\n"
 
 
@@ -39,7 +48,11 @@ MIN_TREE_FOR_CEILING = 500
 MAX_EXCLUDED_SHARE = 0.5
 MAX_UNREADABLE_SHARE = 0.02
 _STATS_RE = re.compile(r"^# walked (\d+) unreadable (\d+)$")
+_SAFETY_RE = re.compile(r"^# safety (\S+) ([0-9a-f]{12})((?: [a-z]+ \d+)+)$")
 _HEADER_RE = re.compile(r"^# scan-console outside-fetch exclusions \(([0-9a-f]+)\): ")
+# the `# safety` line's counts, in this order: each rule, the denylist's size, the templates the allowlist lifted, and
+# `flagged` = the distinct templates the safety part puts on the list (flagged by any rule, or denied)
+SAFETY_KEYS = (*template_safety.REASONS, "denied", "lifted", "flagged")
 
 
 @dataclass(frozen=True)
@@ -47,6 +60,19 @@ class ListStats:
     entries: int
     walked: int
     unreadable: int
+    safety: dict | None = None          # NEXT 352: SAFETY_KEYS -> templates
+    filter: str | None = None           # which detectors and deny/allow files made the list (filter_id)
+    paths: frozenset = frozenset()      # the excluded paths themselves (the guard's -t belt)
+
+
+def filter_id() -> str:
+    """Which filter makes this engine's list: both detectors' versions and the deny/allow files' key. Recorded in the web
+    stage's counts (run.json, pen ruling (c)); a web baseline made under another filter is never carried. Raises
+    OutsideFetchError when the deny or allow file cannot be read."""
+    try:
+        return f"{DETECTOR}+{template_safety.DETECTOR}@{template_safety.config_key()}"
+    except template_safety.SafetyConfigError as exc:
+        raise OutsideFetchError(f"the template safety lists cannot be read: {exc}") from exc
 
 
 def default_cache_dir() -> Path:
@@ -57,7 +83,7 @@ def tree_key(root: Path) -> str:
     """What identifies this tree's contents cheaply: its own `.checksum` (nuclei-templates writes one per release), the
     size and modification time of every template (a template added or edited without a release changes the key; one stat
     each, no parse), and the detector's version."""
-    h = hashlib.sha256(f"{DETECTOR}|{root}".encode())
+    h = hashlib.sha256(f"{filter_id()}|{root}".encode())
     checksum = root / ".checksum"
     h.update(checksum.read_bytes() if checksum.is_file() else b"no-checksum")
     for rel, st in sorted(_templates(root)):               # every template: its path, size and mtime (a stat each, no parse)
@@ -66,11 +92,12 @@ def tree_key(root: Path) -> str:
 
 
 def _templates(root: Path):
-    """(relative path, stat) of every template file of the tree."""
-    for suffix in ("*.yaml", "*.yml"):
-        for p in root.rglob(suffix):
-            if p.is_file():
-                yield p.relative_to(root).as_posix(), p.stat()
+    """(relative path, stat) of every template file of the tree: a .yaml or .yml suffix in any case, the test Pass B's tag
+    index uses (nuclei_pass_b), so no file it can hand to -t is left unwalked (r0 review NIT-4); and .json, a template
+    format nuclei 3.11 loads too (safety final MIN-1: a .json that is no template is listed, unknown or unreadable)."""
+    for p in root.rglob("*"):
+        if p.suffix.lower() in TEMPLATE_SUFFIXES and p.is_file():
+            yield p.relative_to(root).as_posix(), p.stat()
 
 
 def _entries_text(entries) -> str:
@@ -82,9 +109,14 @@ def _trailer(entries) -> str:
     return f"# end {len(entries)} {hashlib.sha256(body.encode()).hexdigest()}\n"
 
 
-def render_list(key: str, entries, walked: int = 0, unreadable: int = 0) -> str:
-    """The list file's text: header, entries, one `# walked N unreadable M` line, the trailer (count + hash of the entries)."""
-    return HEADER.format(key=key) + _entries_text(entries) + f"# walked {walked} unreadable {unreadable}\n" + _trailer(entries)
+def render_list(key: str, entries, walked: int = 0, unreadable: int = 0, safety: dict | None = None) -> str:
+    """The list file's text: header, entries, one `# walked N unreadable M` line, one `# safety <filter> <key> <rule> <n>
+    ...` line (NEXT 352: every key of SAFETY_KEYS), the trailer (count + hash)."""
+    counts = {r: (safety or {}).get(r, 0) for r in SAFETY_KEYS}
+    fid = filter_id()
+    line = f"# safety {fid} {fid.rsplit('@', 1)[1]}" + "".join(f" {r} {n}" for r, n in counts.items()) + "\n"
+    return (HEADER.format(key=key) + _entries_text(entries) + f"# walked {walked} unreadable {unreadable}\n" + line
+            + _trailer(entries))
 
 
 def parse_list(text: str, key: str | None = None) -> ListStats:
@@ -100,14 +132,56 @@ def parse_list(text: str, key: str | None = None) -> ListStats:
         raise OutsideFetchError("the outside-fetch list has no trailer")
     body = lines[:-1]
     stats = [_STATS_RE.match(l) for l in body if l.startswith("# walked ")]
+    safety = [_SAFETY_RE.match(l) for l in body if l.startswith("# safety ")]
     entries = [l for l in body if not l.startswith("#")]
-    if len(stats) != 1 or stats[0] is None or any(l.startswith("#") and not l.startswith("# walked ") for l in body):
+    if len(stats) != 1 or stats[0] is None or any(l.startswith("#") and not l.startswith(("# walked ", "# safety "))
+                                                   for l in body):
         raise OutsideFetchError("the outside-fetch list has no (or a malformed) size line")
+    # NEXT 352: exactly one safety line, made by this engine's filter (a list from before 352, or another filter, is not one)
+    if len(safety) != 1 or safety[0] is None or safety[0].group(1) != filter_id():
+        raise OutsideFetchError("the outside-fetch list has no safety line from this engine's template filter")
+    words = safety[0].group(3).split()
+    rules = dict(zip(words[0::2], (int(n) for n in words[1::2])))
+    if list(rules) != list(SAFETY_KEYS):
+        raise OutsideFetchError("the outside-fetch list's safety line does not count every rule")
     if lines[-1] + "\n" != _trailer(entries):
         raise OutsideFetchError("the outside-fetch list's trailer does not match its entries")
     if not set(OUTSIDE_FETCH_TEMPLATES) <= set(entries):
         raise OutsideFetchError("the outside-fetch list lacks a pinned template")
-    return ListStats(entries=len(entries), walked=int(stats[0].group(1)), unreadable=int(stats[0].group(2)))
+    if not set(_denied()) <= set(entries):
+        raise OutsideFetchError("the outside-fetch list lacks a template of the pinned denylist")
+    return ListStats(entries=len(entries), walked=int(stats[0].group(1)), unreadable=int(stats[0].group(2)),
+                     safety=rules, filter=safety[0].group(1), paths=frozenset(entries))
+
+
+def _denied() -> dict[str, str]:
+    try:
+        return template_safety.denied()
+    except template_safety.SafetyConfigError as exc:
+        raise OutsideFetchError(f"the template safety lists cannot be read: {exc}") from exc
+
+
+def _allowed() -> dict[str, str]:
+    try:
+        return template_safety.allowed()
+    except template_safety.SafetyConfigError as exc:
+        raise OutsideFetchError(f"the template safety lists cannot be read: {exc}") from exc
+
+
+def _flags(root: Path, rel: str, allow: dict[str, str]) -> tuple[set[str], set[str], bool]:
+    """(outside hosts, safety rules, lifted) of one template, parsed once. A safety walk that fails flags `unknown`."""
+    path = root / rel
+    data = read_template(path)
+    hosts = hosts_of_template(data, path)
+    if not isinstance(data, dict):
+        return hosts, set(), False
+    try:
+        rules = template_safety.unsafe_reasons(data, root, path)
+    except Exception:                       # one template's walk must not refuse every call: it is excluded instead
+        rules = {"unknown"}
+    if rules and template_safety.lifted(rel, path, allow):
+        return hosts, set(), True
+    return hosts, rules, False
 
 
 def _valid(target: Path, key: str) -> bool:
@@ -141,9 +215,14 @@ def exclusion_file(templates_dir, cache_dir=None) -> Path:
             if not files:
                 raise OutsideFetchError(f"the nuclei templates directory {root} holds no template: nothing to build "
                                         "the outside-fetch exclusions from")
-            hosts = {rel: outside_hosts(root / rel) for rel in files}
-            found = {rel for rel, h in hosts.items() if h}
+            allow, deny = _allowed(), _denied()
+            flags = {rel: _flags(root, rel, allow) for rel in files}
+            hosts = {rel: f[0] for rel, f in flags.items()}
+            found = {rel for rel, h in hosts.items() if h} | {rel for rel, f in flags.items() if f[1]}
             unreadable = sum(1 for h in hosts.values() if UNREADABLE in h)
+            safety = {r: sum(1 for f in flags.values() if r in f[1]) for r in template_safety.REASONS}
+            safety |= {"denied": len(deny), "lifted": sum(1 for f in flags.values() if f[2]),
+                       "flagged": len({rel for rel, f in flags.items() if f[1]} | set(deny))}
             if len(files) >= MIN_TREE_FOR_CEILING:
                 if unreadable > MAX_UNREADABLE_SHARE * len(files):
                     raise OutsideFetchError(f"{unreadable} of {len(files)} templates are unreadable to the detector "
@@ -151,12 +230,12 @@ def exclusion_file(templates_dir, cache_dir=None) -> Path:
                 if len(found) > MAX_EXCLUDED_SHARE * len(files):
                     raise OutsideFetchError(f"{len(found)} of {len(files)} templates would be excluded "
                                             "(a detector problem): not running nuclei on what is left")
-            entries = sorted(found | set(OUTSIDE_FETCH_TEMPLATES))
+            entries = sorted(found | set(OUTSIDE_FETCH_TEMPLATES) | set(deny))
             private_mkdir(cache, exist_ok=True)
             os.chmod(cache, 0o700)
             fd, tmp = tempfile.mkstemp(dir=cache, prefix=".outside-fetch-", suffix=".tmp")      # 0600, its own name
             with os.fdopen(fd, "w", encoding="utf-8") as out:
-                out.write(render_list(key, entries, walked=len(files), unreadable=unreadable))
+                out.write(render_list(key, entries, walked=len(files), unreadable=unreadable, safety=safety))
                 out.flush()
                 os.fsync(out.fileno())                  # on disk before the name points at it
             os.replace(tmp, target)                     # atomic: a second run never reads half a list

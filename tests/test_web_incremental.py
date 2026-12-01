@@ -242,3 +242,22 @@ def test_a_name_url_on_two_addresses_names_no_device_for_the_carry_plan():
     # the same address heard twice is still one device
     again = {"app.example.com": one["app.example.com"] * 2}
     assert _name_url_ips(again) == {uname: "192.0.2.3"}
+
+
+def test_352_the_first_run_after_the_filter_came_in_scans_everything_and_says_why(tmp_path):
+    """Pen 1 Dec ruling (2): the first run after 352 has no web carry (no earlier run recorded a template filter), and
+    the run says so in words the report prints: carry_note is load_baseline's reason, kept whole by count_word."""
+    from scanengine.report import count_word
+    from scanengine.nuclei_pass_a import PASS_A_RULE
+    from scanengine.nuclei_pass_b import PASS_B_AS_RULE
+    from test_webcarry import TPL
+    before_352 = {"findings": 1, "pass_a_rule": PASS_A_RULE, "pass_b_rule": PASS_B_AS_RULE} | {
+        k: v for k, v in TPL.items() if k != "template_filter"}
+    run_dir = setup(tmp_path, base_lines=[nl("a")], web_counts=before_352)
+    guard = player(run_dir, [hx(), hx(ip="192.0.2.3")])
+    result = web.run(ctx_for(run_dir, guard))
+    assert nuclei_urls(guard) == [[A, B], [A, B]]
+    note = f"nuclei template filter not recorded for run {BASE} or this run"
+    assert result.counts["carried"] == 0 and result.counts["carry_note"] == note
+    assert count_word("carry_note", note) == note
+    assert result.counts["template_filter"]         # this run records it, so the next one can carry

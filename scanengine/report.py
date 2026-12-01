@@ -1163,7 +1163,9 @@ CARRY_NOTE_RUN = ("run {run}: unreadable run.json", "approved scope not recorded
                   "run {run} used another Pass B rule", "run {run} used another Pass B tag map",
                   "nuclei version not recorded for run {run} or this run", "run {run} used another nuclei version",
                   "nuclei template set not recorded for run {run} or this run",
-                  "run {run} used another nuclei template set", "run {run} has no nuclei.jsonl",
+                  "run {run} used another nuclei template set",
+                  "nuclei template filter not recorded for run {run} or this run",       # NEXT 352
+                  "run {run} used another nuclei template filter", "run {run} has no nuclei.jsonl",
                   "run {run}: unreadable web-services.json", "run {run} has no httpx.json")
 HV_SKIPPED_WORDS = ("the deep stages were already blocked", "read once already (run.json hypervisor)",
                     "no versions stage in this run to back a clear up")      # pipeline.py, beside HV_OFF
