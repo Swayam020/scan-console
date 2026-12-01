@@ -57,20 +57,20 @@ console.log(JSON.stringify({ head: h.textContent, lines: lis.map(text).reverse()
 """
 
 
-def _run(tmp_path, snap, lan):
+def _run(tmp_path, snap, lan, timeout=60):
     if NODE is None:
         pytest.fail(f"a node was found but does not run:\n{NODE_BROKEN}")
     (tmp_path / "snap.json").write_text(json.dumps(snap))
     (tmp_path / "h.mjs").write_text(HARNESS.replace("@@PUSH@@", PUSH).replace("@@SEED@@", SEED).replace("@@HOLD@@", HOLD))
     path, env = NODE
     r = subprocess.run([path, str(tmp_path / "h.mjs"), UI.as_uri(), str(tmp_path / "snap.json"), "lan" if lan else "analyst"],
-                       env=env, capture_output=True, text=True, timeout=60)
+                       env=env, capture_output=True, text=True, timeout=timeout)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 
 
-def _lines(tmp_path, snap, lan):
-    return _run(tmp_path, snap, lan)["lines"]
+def _lines(tmp_path, snap, lan, timeout=60):
+    return _run(tmp_path, snap, lan, timeout)["lines"]
 
 
 def _both(tmp_path, run_dir):
@@ -206,7 +206,9 @@ def test_m1_the_earliest_stamp_of_200k_devices_never_throws(tmp_path):
         events.append({**upd, "id": did, "t": 99 - (i == n - 1) * 69})      # the last one is the earliest: 30 s
     keep = [e for e in snap["events"] if e["type"] not in ("device", "update")]
     snap["events"] = events + keep
-    lines = _steps(_lines(tmp_path, snap, True))
+    # NEXT 375: 400k events take ~17 s to build and run on a loaded machine: the ceiling is for a hang, not a speed claim
+    # (60 s failed under a full suite; 300 s, pen r1, keeps a hang from holding a worker for long)
+    lines = _steps(_lines(tmp_path, snap, True, timeout=300))
     assert len(lines) == 1 and lines[0].endswith(" @+0:30") and "open port" in lines[0], lines
 
 

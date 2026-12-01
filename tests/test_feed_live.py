@@ -391,16 +391,22 @@ def _cpu(call):
     return out, time.process_time() - began
 
 
-def test_a_poll_on_254_devices_is_cpu_bound(tmp_path, make_app, live_route):
+def test_a_poll_on_254_devices_is_cpu_bound(tmp_path, make_app, live_route, monkeypatch):
     plant_live(tmp_path, 3, n=254)                                     # vulns running: 254 devices, all files
     client = make_app()
     cursor = feed(client).json()["cursor"]                              # the cold build
+    builds = []                                                         # NEXT 375: the work, counted: load cannot move it
+    real = feedview.inventory.build
+    monkeypatch.setattr(feedview.inventory, "build", lambda *a, **k: builds.append(1) or real(*a, **k))
     costs = []
     for _ in range(5):
         r, cost = _cpu(lambda: feed(client, f"?since={cursor}"))
         costs.append(cost)
         assert r.json() == {"cursor": cursor, "unchanged": True}
-    assert max(costs) < POLL_CPU_S, costs
+    assert builds == [], "an unchanged poll rebuilt the devices"
+    # the cheapest poll: a load spike (another thread, a collection) adds to some polls, never to all five; a poll
+    # that really did the 254 devices' work would cost every one of them (a memo that never hits: seconds each)
+    assert min(costs) < POLL_CPU_S, costs
 
 
 def test_a_lan_poll_on_254_devices_is_cpu_bound(tmp_path, make_app, live_route, monkeypatch):
@@ -414,6 +420,9 @@ def test_a_lan_poll_on_254_devices_is_cpu_bound(tmp_path, make_app, live_route, 
     cursor = feed(lan).json()["cursor"]                                 # the cold build
     monkeypatch.setattr(web_ui, "progress_fields", lambda *_a: {
         "step_name": feedview.STAGE_CATALOG["vulns"]["plain"], "step_pct": 1, "step_over": False})
+    builds = []                                                         # NEXT 375: the work, counted (see the analyst test)
+    real = feedview.inventory.build
+    monkeypatch.setattr(feedview.inventory, "build", lambda *a, **k: builds.append(1) or real(*a, **k))
     hits, misses = [], []
     for _ in range(3):
         r, cost = _cpu(lambda: feed(lan, f"?since={cursor}"))
@@ -425,7 +434,8 @@ def test_a_lan_poll_on_254_devices_is_cpu_bound(tmp_path, make_app, live_route, 
         body, cost = _cpu(lambda: feed(lan, f"?since={cursor}").json())
         misses.append(cost)
         assert body["progress"]["step_pct"] == pct and len(of(body, "device")) == 254
-    assert max(hits) < POLL_CPU_S and max(misses) < POLL_CPU_S, (hits, misses)
+    assert builds == [], "a poll rebuilt the devices"
+    assert min(hits) < POLL_CPU_S and min(misses) < POLL_CPU_S, (hits, misses)    # NEXT 375: the cheapest of each (see above)
 
 
 def test_the_live_build_is_memoised_until_a_stage_file_changes(tmp_path, monkeypatch):

@@ -450,27 +450,37 @@ def test_stopped_means_no_tool_left(kind, qs, runs_root, sent, monkeypatch):
 
 # --- S13 the post-scan wait --------------------------------------------------------------------------
 
-def stop_watching(m: ScanManager, run_id: str) -> SimpleNamespace:
-    """stop_own in a thread, the phase read meanwhile; the stop_phase values seen, in order."""
+def record_phases(m: ScanManager, monkeypatch) -> list:
+    """Every stop phase the manager sets, in order, recorded where it is set (NEXT 375): a poll of
+    quickstart_phase() every 20 ms missed `signalled` when the machine was loaded for longer than stop_grace."""
+    seen: list = []
+    real = m._set_stop_phase
+
+    def record(slot, phase):
+        if not seen or seen[-1] != phase:
+            seen.append(phase)
+        return real(slot, phase)
+    monkeypatch.setattr(m, "_set_stop_phase", record)
+    return seen
+
+
+def stop_watching(m: ScanManager, run_id: str, seen: list) -> SimpleNamespace:
+    """stop_own in a thread; the stop_phase values it set (`seen`, from record_phases), in order."""
+    seen.clear()
     began = time.monotonic()
     t, out = in_thread(m.stop_own, run_id)
-    seen: list = []
-    while t.is_alive():
-        phase = m.quickstart_phase().get("stop_phase")
-        if phase is not None and (not seen or seen[-1] != phase):
-            seen.append(phase)
-        time.sleep(0.02)
     t.join()
-    return SimpleNamespace(result=out[0], phases=seen, took=time.monotonic() - began)
+    return SimpleNamespace(result=out[0], phases=list(seen), took=time.monotonic() - began)
 
 
 @KINDS
-def test_post_scan_wait(kind, qs, runs_root, owned, sent):
+def test_post_scan_wait(kind, qs, runs_root, owned, sent, monkeypatch):
     o = Own(qs, kind, stop_grace=0.5)
+    seen = record_phases(o.m, monkeypatch)
 
     # analyse with no tool alive: waited on, not killed, until the engine writes stopped and exits
     run = o.start({"FAKE_POST_STAGE": "analyse:2"})
-    stop = stop_watching(o.m, run.run_id)
+    stop = stop_watching(o.m, run.run_id, seen)
     assert stop.result == "stopped"
     assert killpgs(sent) == [], "the post-scan wait killed an engine that was finishing its report"
     assert stop.phases == ["signalled", "finishing_report"]          # G3
@@ -484,7 +494,7 @@ def test_post_scan_wait(kind, qs, runs_root, owned, sent):
     tool = owned()
     with open(run.run_dir / "tool-pgids", "a") as pgids:
         pgids.write(f"{tool.pid}\n")
-    stop = stop_watching(o.m, run.run_id)
+    stop = stop_watching(o.m, run.run_id, seen)
     assert stop.result == "stopped" and stop.took < 10
     assert ("killpg", run.proc.pid, signal.SIGKILL) in sent
     assert wait_until(lambda: not alive(tool.pid))
@@ -493,7 +503,7 @@ def test_post_scan_wait(kind, qs, runs_root, owned, sent):
     # between two stages, no tool alive: forced after stop_grace (G6)
     sent.clear()
     run = o.start({"FAKE_POST_STAGE": "between:30"})
-    stop = stop_watching(o.m, run.run_id)
+    stop = stop_watching(o.m, run.run_id, seen)
     assert stop.result == "stopped" and stop.took < 10
     assert ("killpg", run.proc.pid, signal.SIGKILL) in sent
     assert "finishing_report" not in stop.phases
@@ -503,7 +513,7 @@ def test_post_scan_wait(kind, qs, runs_root, owned, sent):
     sent.clear()
     o.m.post_grace = 2
     run = o.start({"FAKE_POST_STAGE": "analyse:30"})
-    stop = stop_watching(o.m, run.run_id)
+    stop = stop_watching(o.m, run.run_id, seen)
     assert stop.result == "stopped"
     assert 1.8 <= stop.took < 15, stop.took
     assert ("killpg", run.proc.pid, signal.SIGKILL) in sent
@@ -627,29 +637,123 @@ def test_phase_carries_kind_stoppable_stopping(kind, qs, plants, runs_root, owne
 
 # --- the fix round of the Task 1 xhigh review (566c2da): I-1, M-1, M-2, M-3 ---------------------------
 
+class FakeClock:
+    """The manager's own clock (NEXT 375): `monotonic` moves only when the test says, `sleep` yields briefly and
+    moves nothing, so how long a gap "lasted" to stop_own is what the test advanced, never how loaded the machine
+    was. Anything else on `time` is the real one."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        time.sleep(0.002)
+
+    def advance(self, seconds):
+        self.now += seconds
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+class GatedStop:
+    """stop_own on a run whose fake engine holds each FAKE_POST_STAGE step (`:g`) until `step()` opens its gate,
+    under a FakeClock; `saw(what)` waits until the manager has looked at the run again and found `what`."""
+
+    def __init__(self, o, monkeypatch, tmp_path, spec, clock):
+        self.o, self.clock, self.gate = o, clock, tmp_path / "post-gate"
+        self.gate.write_text("0")
+        self.looked: list = []
+        real = o.m._post_scan_state
+
+        def look(run_dir):
+            got = real(run_dir)
+            self.looked.append(got)
+            return got
+        monkeypatch.setattr(o.m, "_post_scan_state", look)
+        self.run = o.start({"FAKE_POST_STAGE": spec, "FAKE_POST_GATE": str(self.gate)})
+        self.opened = 0
+        self.thread, self.out = in_thread(o.m.stop_own, self.run.run_id)
+        assert wait_until(lambda: o.m.quickstart_phase()["stop_phase"] == "signalled", WAIT)
+        # the engine has stopped its tool and is in its first post-scan step (a "force" look is a tool still alive)
+        assert wait_until(lambda: real(self.run.run_dir) != "force", WAIT), "the engine never got to its post-scan steps"
+        clock.advance(o.m.stop_grace + 0.01)          # stop_grace over: the post-scan wait begins
+
+    def saw(self, what: str) -> None:
+        mark = len(self.looked)
+        assert wait_until(lambda: what in self.looked[mark:], WAIT), f"the manager never saw {what!r} again; it looked {self.looked[mark:][-5:]} ({len(self.looked)} looks)"
+
+    def step(self) -> None:
+        self.opened += 1
+        self.gate.write_text(str(self.opened))
+
+    def end(self):
+        self.thread.join(WAIT)
+        assert not self.thread.is_alive(), "stop_own never returned"
+        return self.out[0]
+
+
 @KINDS
-def test_a_short_gap_between_post_scan_stages_is_waited_on(kind, qs, runs_root, sent):
+def test_a_short_gap_between_post_scan_stages_is_waited_on(kind, qs, runs_root, sent, monkeypatch, tmp_path):
     """I-1 (P2-T1-I1-26N): the engine saves run.json between vulns and analyse; a read in that gap
-    (no stage running) must not SIGKILL it. 0.3 s < BETWEEN_GRACE: waited on; 1.2 s: forced. Two 0.3 s
-    gaps (0.6 s in all) with a stage between: waited on, the gap's clock starts again (F-2)."""
+    (no stage running) must not SIGKILL it. A gap shorter than BETWEEN_GRACE: waited on; one that lasts
+    it: forced. Two short gaps with a stage between: waited on, the gap's clock starts again (F-2).
+    NEXT 375: the gaps are held by a gate file and measured on a FakeClock, not slept, so a loaded machine
+    cannot lengthen one: the old 0.3 s sleeps were forced when the engine was descheduled for 0.5 s."""
+    # the spec's own numbers (safety read b6e1ed2f MUST-1), never derived from BETWEEN_GRACE: a 0.3 s gap is waited on,
+    # a 1.2 s one is forced, so a BETWEEN_GRACE moved to 0.01 or 5.0 fails here
+    short = 0.3
     o = Own(qs, kind, stop_grace=0.5)
-    run = o.start({"FAKE_POST_STAGE": "vulns:1,between:0.3,analyse:1"})
-    stop = stop_watching(o.m, run.run_id)
-    assert stop.result == "stopped"
+    clock = FakeClock()
+    monkeypatch.setattr(manager_module, "time", clock)
+
+    g = GatedStop(o, monkeypatch, tmp_path, "vulns:g,between:g,analyse:g", clock)
+    g.saw("wait")                                        # vulns running
+    g.step()
+    g.saw("between")                                     # the save gap, seen by the manager
+    g.saw("between")                                     # n1: looked at again, so its gap clock has started
+    clock.advance(short)
+    g.saw("between")                                     # still in the gap, looked at again, still waited on
     assert killpgs(sent) == [], "a save gap between two post-scan stages ended the wait"
-    assert RunState.load(run.run_dir).stages["analyse"].reason == "interrupted"     # the fake's own end
+    g.step()
+    g.saw("wait")                                        # analyse running
+    g.step()                                             # the engine ends (analyse interrupted, run stopped)
+    assert g.end() == "stopped"
+    assert killpgs(sent) == [], "a save gap between two post-scan stages ended the wait"
+    assert RunState.load(g.run.run_dir).stages["analyse"].reason == "interrupted"     # the fake's own end
     o.finished()
 
-    run = o.start({"FAKE_POST_STAGE": "vulns:1,between:0.3,vulns:0.3,between:0.3,analyse:1"})
-    stop = stop_watching(o.m, run.run_id)
-    assert stop.result == "stopped" and killpgs(sent) == [], "the gap's clock did not start again"
+    g = GatedStop(o, monkeypatch, tmp_path, "vulns:g,between:g,vulns:g,between:g,analyse:g", clock)
+    g.saw("wait")
+    g.step()
+    g.saw("between")
+    g.saw("between")                                     # n1
+    clock.advance(short)
+    g.step()
+    g.saw("wait")
+    g.step()
+    g.saw("between")                                     # a second gap: its own clock, not the first one's
+    g.saw("between")                                     # n1
+    clock.advance(short)                                 # 2 x short is past BETWEEN_GRACE in all
+    g.saw("between")
+    assert killpgs(sent) == [], "the gap's clock did not start again"
+    g.step()
+    g.saw("wait")
+    g.step()
+    assert g.end() == "stopped" and killpgs(sent) == [], "the gap's clock did not start again"
     o.finished()
 
     sent.clear()
-    run = o.start({"FAKE_POST_STAGE": "vulns:1,between:1.2,analyse:30"})     # well past it (F-8)
-    stop = stop_watching(o.m, run.run_id)
-    assert stop.result == "stopped" and stop.took < 10
-    assert ("killpg", run.proc.pid, signal.SIGKILL) in sent         # no stage for 1.2 s: forced (G6)
+    g = GatedStop(o, monkeypatch, tmp_path, "vulns:g,between:g,analyse:g", clock)
+    g.saw("wait")
+    g.step()
+    g.saw("between")
+    g.saw("between")                                     # n1
+    clock.advance(1.2)                                   # the spec's 1.2 s gap with no stage: forced (G6)
+    assert g.end() == "stopped"
+    assert ("killpg", g.run.proc.pid, signal.SIGKILL) in sent
     o.finished()
 
 
