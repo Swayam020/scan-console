@@ -242,7 +242,8 @@ def test_warnings_match_the_vendor_table_the_case_runs_with(name):
     (`scanengine/analyse.py:61-64`). `"warnings": []` beside no table is a contradiction: it claims
     a complete run out of a lookup that read nothing."""
     case = read_json(case_dir(name) / "case.json")
-    warnings = read_json(case_dir(name) / "expected.json")["warnings"]
+    # NEXT 353: the standing certificate "not checked" lines ride in every run's warnings; this test is about the vendor table
+    warnings = [w for w in read_json(case_dir(name) / "expected.json")["warnings"] if not w.startswith("Certificate")]
     assert warnings == ([] if case.get("oui") else [NO_VENDOR_TABLE]), f"{name}: {warnings}"
 
 
