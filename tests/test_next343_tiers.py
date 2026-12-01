@@ -686,3 +686,20 @@ def test_r1_an_off_link_vendor_is_never_read():
     box["vendor"] = JUNIPER
     assert tiers.decide(box, ("network-bgp",), RS).tier == TRULY_FRAGILE
     assert tier(dev([22, 179], JUNIPER)) == INFRASTRUCTURE
+
+
+@pytest.mark.parametrize("reads", [Reads(ot_text=True), Reads(old_software=True), "not reads"],
+                         ids=["ot-text", "old-software", "unreadable"])
+def test_r1_a_leave_alone_decision_keeps_its_own_reason(reads):
+    """A forced leave_alone (an exclusion, a run with no build) is returned as it is: no light-read verdict rewrites its rule
+    or its reason in the record."""
+    forced = tiers.decide(dev([22], NETGEAR), ("network-maker",), RS, forced="excluded by the site")
+    assert tiers.after_reads(forced, reads) == forced
+
+
+def test_r1_a_device_whose_fields_cannot_be_read_is_leave_alone():
+    """A device of the right shape whose maker field is not text: the role rules cannot read it, so it is never guessed."""
+    box = dev([22], NETGEAR)
+    box["vendor"] = 5
+    d = tiers.decide(box, ("network-maker",), RS)
+    assert (d.tier, d.rule) == (LEAVE_ALONE, 1) and "could not be judged" in d.why
