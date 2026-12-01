@@ -8,7 +8,7 @@
 // four summary panels. A row still opens the CVE drawer (frame.js, unchanged). No "first seen", P-rank or per-row Patch
 // button: the feed carries no first-seen date, and patching is not set up.
 
-import { AREA_WORDS, LIKELY_WORDS } from '../catalog.js';
+import { AREA_WORDS, LIKELY_WORDS, CONFIRMED_SHORT } from '../catalog.js';
 import { words, heldEnd, readSlot, whyNot } from './unconfirmed.js';
 
 export function mount(host, feed, ctx) {
@@ -86,7 +86,7 @@ export function mount(host, feed, ctx) {
 
 const SEVC = { critical: 'var(--critical)', high: 'var(--high)', medium: 'var(--medium)', low: 'var(--low)', unknown: 'var(--info)' };
 const TIERS = [
-  { id: 'confirmed', label: 'Confirmed', hint: 'By the installed package version' },
+  { id: 'confirmed', label: 'Confirmed', hint: `${CONFIRMED_SHORT[0].toUpperCase()}${CONFIRMED_SHORT.slice(1)}` },   // NEXT 317
   { id: 'likely', label: 'Likely', hint: `${LIKELY_WORDS[0].toUpperCase()}${LIKELY_WORDS.slice(1)}; not confirmed` },   // NEXT 298
   { id: 'possible', label: 'Possible', hint: 'Listed apart, not counted: version banner only, distro-patched, client-side or disputed' },
 ];

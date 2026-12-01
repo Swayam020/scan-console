@@ -1306,6 +1306,7 @@ def render_main(ctx: dict, theme: Theme | None = None) -> str:
     return _ENV.get_template("report-main.html").render(
         ctx, names=names, counts_not_shown=COUNTS_NOT_SHOWN,
         finding_means=report_main.finding_means, likely_words=report_main.LIKELY_WORDS,
+        confirmed_words=report_main.CONFIRMED_WORDS, confirmed_short=report_main.CONFIRMED_SHORT,   # NEXT 317
         show_guess=SHOW_LIKELY_ON_MAIN, guess_heading=GUESS_HEADING, guess_caption=GUESS_CAPTION,
         v2_css=v2_css(ctx["meta"], theme),
         theme=theme.name if theme else None,
@@ -1320,7 +1321,7 @@ ANNEX_SECTIONS = (("A", "Inventory"), ("B", "Service versions"), ("C", "Web resu
                   ("E", "TLS and SSH weaknesses"), ("F", "SIEM agents not reporting"),
                   ("CVE", "Known vulnerabilities (CVEs)"), ("G", "Ubuntu CVEs with no fix released"),
                   ("H", "Possible CVE matches, listed apart and not counted (with the reason)"),
-                  ("I", "CVEs the distro's own security data rules out"),
+                  ("I", "CVEs the operating system vendor's own security data rules out"),
                   ("J", "Stage record, in each step's own words"))
 
 
@@ -1386,6 +1387,7 @@ def render_annex(ctx: dict, theme: Theme | None = None) -> str:
         ctx, names=names, annex=annex, sec={row["letter"]: row for row in annex}, v2_css=v2_css(ctx["meta"], theme),
         guess_heading=GUESS_HEADING, guess_caption=GUESS_CAPTION,
         counts_not_shown=COUNTS_NOT_SHOWN,          # r7e (NIT-9): no reader prints these keys (run.py), Appendix J neither
+        confirmed_words=report_main.CONFIRMED_WORDS,   # NEXT 317: the annex prints "Confirmed" too, so it says what it means
         likely_words=report_main.LIKELY_WORDS,      # r1b NIT-2: the annex prints "Likely", so it says what it means
         theme=theme.name if theme else None, theme_logo=_logo_or_none(theme))
 

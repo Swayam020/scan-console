@@ -7,7 +7,7 @@
 // entry, this file never imports analyst/, and there is no Scan button and no token.
 import { createFeed } from './feed.js';
 import { getJSON, headOk } from './net.js';
-import { AREA_WORDS, LIKELY_WORDS } from './catalog.js';
+import { AREA_WORDS, LIKELY_WORDS, CONFIRMED_WORDS } from './catalog.js';
 import * as model from './model.js';
 import { ICON, svgIcon } from './icons.js';
 import { mountLedger } from './ledger.js';
@@ -453,7 +453,7 @@ const fragileCves = (v, rows) => (rows.length ? `<h3>Known vulnerabilities on a 
 // sweep 2 #26 (28 Nov): the class word "Printer or camera" sat above "Type: Camera or recorder"; an identified printer or camera's
 // chip names its own type (the Type row's word), so the two agree. Every other class's word is a generic of its type already.
 // Swayam 29 Nov ("present the information so the person can understand it"): what a list is, why it matters, what to do
-const VULN_LEDE = `<p class="steel dw-lede">Published flaws (CVEs) in the software versions this device shows. Each line says how sure the match is: confirmed, when the exact distribution package build the service reports is listed as affected in the distribution's own security data; or likely, when ${LIKELY_WORDS}; not confirmed. To fix one, update the software it names; the Fix first page lists the problems, worst first.</p>`;
+const VULN_LEDE = `<p class="steel dw-lede">Published flaws (CVEs) in the software versions this device shows. Each line says how sure the match is: confirmed, when ${CONFIRMED_WORDS}; or likely, when ${LIKELY_WORDS}; not confirmed. To fix one, update the software it names; the Fix first page lists the problems, worst first.</p>`;
 const POSSIBLE_LEDE = '<p class="steel dw-lede">These are not counted as problems, and each says why. The version number a service announces matches the flaw, but a vendor or a Linux distribution often fixes a flaw without changing that number, so the number alone cannot show it is there; some flaws are only in the SSH client programs, not this server; and some the vendor disputes. A logged-in scan (not set up yet), which reads what is actually installed, would settle most of them.</p>';
 const CVSS_TITLE = 'Severity score from the published CVE record, 0 to 10; higher is worse';
 // a fragile device says why it was left alone, from the scanner's own reason (model.js fragileReasons; nothing on a feed without them)
@@ -504,8 +504,8 @@ function openDevice(id) {
   $('#drawer').setAttribute('data-testid', 'device-detail');
 }
 // note 2 item 3 (pen's conditions): what to do names the product, the version seen, the first fixed version when the KB has
-// one (NVD, every vulnerable range agreeing; feedview kb_facts) and the devices. A confirmed row matched the installed distribution
-// package: the distribution's update is the fix (backports keep old version numbers, NEXT 210), so no upstream version is named there.
+// one (NVD, every vulnerable range agreeing; feedview kb_facts) and the devices. A confirmed row matched the package build the service
+// reports: the distribution's update is the fix (backports keep old version numbers, NEXT 210), so no upstream version is named there.
 function cveFixLines(id, firm) {
   const { fixed } = cveInfo(id), portIn = (r) => { const v = feed.device(r.device); return v ? portOf(v, r.port) : null; };
   const uniq = (xs) => [...new Set(xs.filter(Boolean))];

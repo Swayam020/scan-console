@@ -139,7 +139,7 @@ export function mount(host, feed, ctx) {
     if (!ran || !st.rows) return `<p class="rp-plain">${ran ? 'No matches to confirm.' : live ? 'Nothing to confirm yet.' : 'Nothing to confirm: the known-vulnerability check did not run.'}</p>`;
     // fmtN prints "—" when the confirmed figure is unknown (model.totals confirmed: null; review 3b336c8f MUST-1)
     return `<div class="rp-conf" role="img" aria-label="${fmtN(st.sure)} confirmed"><i class="yes" style="flex-grow:${Number(st.sure) || 0}"></i></div>
-      <div class="rp-conf-key"><span><b>${fmtN(st.sure)}</b> confirmed from the distribution's package data</span></div>`;
+      <div class="rp-conf-key"><span><b>${fmtN(st.sure)}</b> confirmed from the operating system vendor's security data</span></div>`;
   }
 
   // the head: a sentence that states where this scan's report stands, with one highlighted phrase

@@ -137,7 +137,7 @@ rules:
   # and refuses one that names them.
   - id: vuln-kev-confirmed
     severity: critical
-    title: "Known-exploited CVE (CISA KEV) confirmed by the distro package version"
+    title: "Known-exploited CVE (CISA KEV) confirmed by the operating system vendor's security data"
     when: { vuln_kev: true, vuln_confidence_in: [distro, authenticated] }
     action: "Patch the package now (CISA lists the CVE as exploited in the wild); see the CVE section for the fixed version."
   - id: vuln-kev-banner

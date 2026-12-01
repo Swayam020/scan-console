@@ -3,7 +3,7 @@
 // counted from vulnerability rows: the figures come from state.totals (the snapshot's one count).
 import { ASSET_CLASSES, cveTitles, cveFacts, FILE_WHY } from './feed.js';
 import { tierOf, productText, possibleWhy, possibleSort, possibleSplit, possibleReasons, POSSIBLE_WHY } from './catalog.js';
-import { LIKELY_WORDS } from './catalog.js';   // NEXT 298
+import { LIKELY_WORDS, CONFIRMED_SHORT } from './catalog.js';   // NEXT 298, NEXT 317
 
 export const LEVELS = ['critical', 'high', 'medium', 'low'];
 export const LEVEL_LABEL = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', unknown: 'No score', info: 'Info', none: 'Nothing found', 'not-checked': 'Not checked' };
@@ -61,7 +61,7 @@ export function cvePlainTitle(id, prods, cvss) {
 
 export { tierOf, productText, possibleWhy, possibleSort, possibleSplit, possibleReasons, POSSIBLE_WHY };
 const TIER_TEXT = {
-  confirmed: "Confirmed: the distribution's security data lists this package build as affected",   // review c82b5eaf MUST 2: the build the service reports, not read from inside
+  confirmed: `Confirmed: ${CONFIRMED_SHORT}`,   // review c82b5eaf MUST 2: the build the service reports, not read from inside
   likely: `Likely: ${LIKELY_WORDS}; not confirmed`,   // NEXT 298: the report's words
   possible: 'Possible: listed apart, not confirmed',
   ruled_out: 'Ruled out: fixed by a distribution update',
