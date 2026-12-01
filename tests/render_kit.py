@@ -478,6 +478,9 @@ def main(argv=None) -> int:
             print(f"render kit: stopped; its folder stays (--keep-root): {root}")
         else:                                             # NEXT 239: no p3-render-kit-* root left behind
             print(f"render kit: stopped; its folder {'removed' if remove_root(root) else 'NOT removed'}: {root}")
+        if os.environ.get("RENDER_KIT_EXIT_PAUSE"):      # test hook only (tests/test_next265_kit_term.py, NEXT 384a review MUST-2):
+            sys.stdout.flush()                           # the kit lives on after close(), so its fakes' orphan watch cannot have
+            time.sleep(float(os.environ["RENDER_KIT_EXIT_PAUSE"]))   # killed them yet: their death there is close()'s
     return 0
 
 

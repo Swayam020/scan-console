@@ -10,6 +10,8 @@ recorded. It scans nothing and touches no network.
 
 Env switches (set by the test's launcher):
   FAKE_RUNS=DIR             runs root: the run folder is DIR/<site>/<run id> (required)
+  FAKE_WATCH_READY=FILE     touch FILE once the orphan watch is on (NEXT 384(a): an orphaned fake kills its
+                            tools and exits 97, never on a timer)
   FAKE_IGNORE_SIGINT=1      ignore SIGINT, so only the manager's forced kill stops it
   FAKE_LATE_TOOL=SEC        with FAKE_IGNORE_SIGINT: SEC after a SIGINT, start one more tool and
                             record it, as a guard still mid-way through starting one would
@@ -68,6 +70,53 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))    # the repo root, for scanengine
 
 from scanengine.run import RunState, StageState, now_iso        # noqa: E402
+
+# NEXT 384(a): a fake never outlives the process that started it. It runs in a session of its own and may wait for good,
+# so when its parent (a pytest worker, the render kit) is killed no teardown runs and the fake lived on for hours. The
+# watch fires only when the parent changes from the one recorded at start, never on a timer: it kills the tool groups
+# this fake started, writes ORPHANED_LINE to stderr and exits ORPHANED_RC, a code no stop gives (a Stop test can never
+# take it for one it caused). FAKE_WATCH_READY=FILE (tests only): touched once the watch is on.
+ORPHANED_RC = 97
+ORPHANED_LINE = "FAKE ORPHANED: parent {parent} gone"
+WATCH_S = 0.5
+OWN_TOOLS: list[subprocess.Popen] = []   # the tools this fake started (each leads its own session: pid == pgid)
+OWN_LOCK = threading.Lock()          # held by a start and by the watch's exit: no tool starts once the watch fires
+
+
+def spawn_own(argv: list[str]) -> subprocess.Popen:
+    """One tool-like child in its own session (pid == pgid, as the guard records it), known to the watch."""
+    with OWN_LOCK:
+        tool = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+        OWN_TOOLS.append(tool)
+    return tool
+
+
+def watch_parent() -> None:
+    """Start the orphan watch (NEXT 384(a)); the first thing each fake's main() does."""
+    parent = os.getppid()
+
+    def watch() -> None:
+        while os.getppid() == parent:
+            time.sleep(WATCH_S)
+        OWN_LOCK.acquire()                                  # never released: the process ends below
+        for tool in OWN_TOOLS:
+            if tool.returncode is not None:                 # already reaped here: its pid may be someone else's now
+                continue
+            try:
+                os.killpg(tool.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        try:
+            os.write(2, (ORPHANED_LINE.format(parent=parent) + "\n").encode())
+        except OSError:
+            pass
+        os._exit(ORPHANED_RC)
+
+    threading.Thread(target=watch, name="fake-orphan-watch", daemon=True).start()
+    ready = os.environ.get("FAKE_WATCH_READY")
+    if ready:
+        Path(ready).touch()
 
 
 def parse(argv):
@@ -187,6 +236,7 @@ def run_staged(state, run_dir: Path, files: Path, gate: Path, kill_own_tools, st
 
 
 def main(argv) -> int:
+    watch_parent()
     args = parse(argv)
     if args.cmd != "run":
         print(f"fake engine: expected the run command, got {args.cmd!r}", file=sys.stderr)
@@ -227,9 +277,7 @@ def main(argv) -> int:
 
     def spawn_tool() -> subprocess.Popen:
         """One tool-like child, in its own session so its pid is its pgid, as the guard records it."""
-        tool = subprocess.Popen(["sleep", "300"], stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                start_new_session=True)
+        tool = spawn_own(["sleep", "300"])
         with open(run_dir / "tool-pgids", "a") as pgids:           # pgid == pid: new session
             pgids.write(f"{tool.pid}\n")
         tools.append(tool)
