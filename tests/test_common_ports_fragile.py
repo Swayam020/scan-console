@@ -1,5 +1,5 @@
 """FIX 1 fix round (safety-reviewer 238f6397 MUST-1, the pen 30 Nov): a port only the extra call lists (the common
-ports, the profile's extra_ports, the site's `ports: extra:`) can never take an auto-fragile mark away. The ports_only
+ports, the profile's extra_ports, the site's `ports: extra:`) can never take an auto-fragile mark away, except a port network-bgp's ports_none names (NEXT 339, decisions-log). The ports_only
 signatures (printer-maker, bmc-maker, embedded-unknown-maker) match an exact port set, so one such port used to make a
 device NOT fragile, and -sV, web and TLS then reached it (also true on main since AI1 for the AI ports and site extras).
 classify now judges each device on its full port set AND on it minus every extra-call-only port: fragile if any view

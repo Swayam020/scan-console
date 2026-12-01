@@ -17,7 +17,7 @@ data clusters, containers, consoles, AI servers) to that same call, after its ow
 ports; they never join the site-fragile call below. Under `today` the one-call confirmation (below) sends each
 non-site-fragile host the union of every such host's open ports, common ones included: port listing
 only, at most the list's ports more (FIX 1 review MINOR-3, accepted). A port only the extra call lists
-never takes an auto-fragile mark away: classify judges each device without them too (MUST-1). Since DQ1 (below) it covers the live addresses the
+never takes an auto-fragile mark away, except a port network-bgp's ports_none names (NEXT 339, decisions-log): classify judges each device without them too (MUST-1). Since DQ1 (below) it covers the live addresses the
 site does not list fragile, and the site-fragile ones get a call of their own with the same two
 lists and no signature-only port. An extra call that fails keeps everything the top-N call found
 — the counts say `extra_ports: failed: <tool> exited N` — but since Z3 it is no longer harmless
