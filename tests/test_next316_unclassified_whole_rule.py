@@ -23,7 +23,8 @@ def _offered(rule, dev):
 # --- a matched maker: every other condition must hold ---------------------------------------
 
 VENDOR_AND = {
-    "ports_all": ({"ports_all": [80, 443]}, dict(ports=(80, 443)), dict(ports=(80,))),
+    # (80 alone is one port short: that near miss is offered, with the maker holding: test_one_port_short_...)
+    "ports_all": ({"ports_all": [80, 443]}, dict(ports=(80, 443)), dict(ports=(22,))),
     "name_regex": ({"name_regex": "(?i)^kiosk-"}, dict(netbios="KIOSK-01"), dict(netbios="DESK-01")),
     "product_regex": ({"product_regex": "(?i)acmeos", "ports_any": [8080]}, dict(ports=(8080,), product="AcmeOS 2"),
                       dict(ports=(8080,), product="nginx")),

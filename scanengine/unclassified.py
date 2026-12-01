@@ -27,7 +27,7 @@ import json
 import re
 
 from scanengine.roles import UNKNOWN, role as device_role      # see the module docstring
-from scanengine.rules import RoleRule
+from scanengine.rules import RoleRule, matches
 
 PORT_KEYS = ("ports_all", "ports_any")     # the conditions that name a port
 # What a host name's one-character change may be: lower-case letters, digits and the two separators
@@ -86,6 +86,20 @@ def _offer(rule: RoleRule, evidence: str, because: str) -> dict:
     return {"role": rule.role, "when": dict(rule.when), "evidence": evidence, "because": because}
 
 
+def _rest_holds(rule: RoleRule, device: dict, subject: str) -> bool:
+    """NEXT 316: every condition of `rule` but `subject` (the one a near miss reads) holds for the device, as the engine's own
+    matcher reads it, so a pasted rule would give the device its role once that one is settled: a site rule pairing a maker
+    with ports_all, a name, a product or ports_none is offered only to a device it fits (NEXT 308 and 315 checked only the
+    ports beside a maker). A record matches cannot read (junk) gets no offer, never an error."""
+    rest = {k: v for k, v in rule.when.items() if k != subject}
+    if not rest:
+        return True
+    try:
+        return matches(device, rest)
+    except (KeyError, TypeError, AttributeError, re.error):
+        return False
+
+
 # --- the four near misses, and the port nobody mentions --------------------------------------
 
 def _answers_on(rule: RoleRule, device: dict, auto: bool = False) -> dict | None:
@@ -108,7 +122,7 @@ def _one_port_short(rule: RoleRule, device: dict, auto: bool = False) -> dict | 
     port it is missing, which is the one thing a person can go and check."""
     want = set(_ports_of(rule.when.get("ports_all")))
     missing = want - _open_ports(device)
-    if len(missing) != 1 or not want - missing:
+    if len(missing) != 1 or not want - missing or not _rest_holds(rule, device, "ports_all"):
         return None
     return _offer(rule, f"{_listed(want - missing)} open, {_listed(missing)} not seen",
                   f"this device is one port short of the shipped {rule.role} rule "
@@ -137,12 +151,7 @@ def _vendor_of_a_role(rule: RoleRule, device: dict, auto: bool = False) -> dict 
         matched = re.search(want, vendor)
     except re.error:                            # a site layer's own typo: no suggestion, no raise
         return None
-    if not matched:
-        return None
-    ports = set(_ports_of(rule.when.get("ports_any")))
-    if ports and not ports & _open_ports(device):     # NEXT 308: the rule also needs a port this device lacks;
-        return None                                   # pasted, it would give the device nothing
-    if set(_ports_of(rule.when.get("ports_none"))) & _open_ports(device):    # NEXT 315: or a port it must not have
+    if not matched or not _rest_holds(rule, device, "vendor_regex"):     # NEXT 308/315/316: pasted, it must apply
         return None
     return _offer(rule, f'vendor "{vendor}" matches {want}',
                   f"the shipped {rule.role} rule names this vendor and this device did not get "
@@ -167,6 +176,8 @@ def _one_character_from(rule: RoleRule, device: dict, auto: bool = False) -> dic
     try:
         pattern = re.compile(want)
     except re.error:
+        return None
+    if not _rest_holds(rule, device, "name_regex"):
         return None
     for name in _names(device):
         if len(name) > MAX_NAME or pattern.search(name):
