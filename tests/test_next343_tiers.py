@@ -551,3 +551,16 @@ def test_tiers_is_pure():
     banned = {"open", "Path", "socket", "subprocess", "time", "sleep", "monotonic", "read_text", "write_text", "os",
               "json", "load_layers", "load", "print", "eval", "exec", "__import__"}
     assert not used & banned, used & banned
+
+
+def test_a_maker_name_without_a_card_is_no_printer_maker():
+    """A vendor is a network card's maker: a device with no MAC has none, whatever its record says (fail closed)."""
+    device = dev([631], on_link=False)
+    device["vendor"] = BROTHER
+    assert tier(device) == TRULY_FRAGILE
+    assert tier(dev([631], BROTHER)) == EMBEDDED
+
+
+def test_a_leave_alone_decision_never_moves_even_when_marked_promotable():
+    odd = Decision(LEAVE_ALONE, 4, "x", True)
+    assert tiers.after_reads(odd, Reads(product_tier=INFRASTRUCTURE, product_pattern="p")) == odd
