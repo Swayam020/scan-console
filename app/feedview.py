@@ -1088,7 +1088,7 @@ def stop_unconfirmed(run_dir: Path) -> bool:
 # What a client on the LAN receives: an allow-list copy of the analyst snapshot, built new at every
 # depth (the snapshot's events hold the memo's own objects). A key, event type or area these lists
 # do not name is not copied, so it is not sent; nothing is ever deleted from a deny list. Each list
-# is global-constraints.md "LAN feed shape", verbatim.
+# is the LAN_TOP / LAN_NESTED literal in tests/test_feedview_lan.py (the test pins each list, verbatim).
 LAN_TOP = ("id", "label", "sample", "site", "engagement", "scope", "run", "knowledge_base", "external",
            "duration", "events", "totals", "coverage", "shape", "progress", "stop_unconfirmed",
            "not_exact_recorded")

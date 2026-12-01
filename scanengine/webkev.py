@@ -56,10 +56,14 @@ def _rating(cvss, template_levels: list[str]) -> tuple[str, str]:
     nvd = _band(cvss)
     if nvd:
         return nvd, f"NVD rating {cvss} ({nvd})."
+    if isinstance(cvss, (int, float)) and not isinstance(cvss, bool) and cvss == 0:
+        zero = "NVD gives it no severity score (0.0)"
+    else:
+        zero = "No NVD rating is held for it"
     own = [x for x in LEVELS if x in template_levels]
     if own:
-        return own[0], f"No NVD rating is held for it, so this uses the check's own rating ({own[0]})."
-    return "medium", "No NVD rating is held for it and the check gave none, so this is rated medium because it is on that list."
+        return own[0], f"{zero}, so this uses the check's own rating ({own[0]})."
+    return "medium", f"{zero} and the check gave none, so this is rated medium because it is on that list."
 
 
 def _finding(cve: str, rec: dict, rows: list[dict], devices: dict, names: dict) -> dict:

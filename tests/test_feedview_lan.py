@@ -1,7 +1,7 @@
 """app/feedview.py `lan_view`: the client's copy of a run (P1 Task 3; I6, N2, B4, B5).
 
-The allow-list and the plain sentences below are this file's own literal copies of
-global-constraints.md, never the product's constants: a key the product adds to its list fails
+The allow-list and the plain sentences below are this file's own literal lists (LAN_TOP, LAN_NESTED; the
+originals were copied from global-constraints.md), never the product's constants: a key the product adds to its list fails
 here. `MUST_GO` comes from the fixture, which plants every carrier into the run's own files.
 """
 import copy
@@ -910,7 +910,7 @@ def test_next354_the_kb_kev_value_is_a_date_or_nothing(value, kept):
 
 
 @pytest.mark.parametrize("value, kept", [("CVE-2099-0001", "CVE-2099-0001"), ("cve-2099-0001", None), ("CVE-2099-0001 <b>x</b>", None),
-                                         ("CVE-2099-" + "1" * 300, None), ("CVE-2099-12", None), ("CVE-\u0662099-0001", None),
+                                         ("CVE-2099-" + "1" * 300, None), ("CVE-2099-12", None), ("CVE-2099-1234567890", None), ("CVE-2099-123456789", "CVE-2099-123456789"), ("CVE-\u0662099-0001", None),
                                          (["CVE-2099-0001"], None), (5, None)])
 def test_next354_a_finding_cve_is_a_cve_id_or_nothing(value, kept):
     import app.feedview as fv

@@ -110,7 +110,7 @@
 {# ---------------------------------------------------------------- page 3: fix first #}
 <section class="page" id="fix-first">
 <div class="kick"><span class="tab">2</span>Fix first</div>
-<h1>Start at the top{% if plan.kev_fixes %}: <span class="hl">{% if plan.kev_fixes == 1 %}one fix is for a flaw{% else %}{{ plan.kev_fixes }} fixes are for flaws{% endif %} attackers already use</span>{% endif %}.</h1>
+<h1>Start at the top{% if plan.kev_fixes and not plan.kev_unlisted %}: <span class="hl">{% if plan.kev_fixes == 1 %}one fix is for a flaw{% else %}{{ plan.kev_fixes }} fixes are for flaws{% endif %} attackers already use</span>{% endif %}.</h1>
 {% if plan.kev_unlisted %}<p class="note" id="kev-not-checked"><b>{{ plan.kev_words }}.</b> A count of problems attackers already use is not given, because it could not be checked in this scan.</p>{% endif %}
 <p class="lede">One ranked plan: confirmed problems first, known-exploited ones at the top, with what to do and how many devices each fix reaches.</p>
 <div style="display:grid;grid-template-columns:1fr 52mm;gap:7mm;margin-top:5mm"><div style="border-top:1px solid var(--rule)">

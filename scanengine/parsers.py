@@ -11,7 +11,7 @@ from scanengine.grammar import NAME_SPEC
 RUN_ID_TEXT = re.compile(r"\d{8}_\d{6}(-\d+)?")   # run.RUN_ID_RE's shape, for carried tags
 CVE_ID_TEXT = re.compile(r"CVE-[0-9]{4}-[0-9]{4,9}")      # NEXT 354: a template's classification cve-id, upper-cased, else dropped
 TAG_TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,39}")
-TAGS_MAX, CVES_MAX = 20, 10                        # the template's own text: bounded, never a free sentence
+TAGS_MAX, CVES_MAX = 20, 10                        # the template's own text: bounded, never a free sentence. tags have no decision reader (the KB is the authority, never the tag): kept for the audit record only
 
 NEIGH_LIVE = {"REACHABLE", "STALE", "DELAY", "PROBE"}
 MAC_RE = re.compile(r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}")

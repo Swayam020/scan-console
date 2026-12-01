@@ -309,3 +309,39 @@ def test_the_carried_sentence_is_bounded_and_counts_the_rest():
     assert a.count("192.0.2.") == 6, a
     few = webkev._finding("CVE-2099-0001", {"kev": True, "cvss": 9.8}, rows[:2], ips, {})["action"]
     assert "On 2 of the devices this check matched on (192.0.2.1, 192.0.2.2) this was" in few and "more" not in few
+
+
+def test_a_hit_on_an_address_no_device_owns_alone_gives_no_finding_and_no_notes(tmp_path):
+    """Safety final minor 7 (mutant W3): the by_ip filter. With only an off-inventory hit and no KEV list there is nothing to
+    say (not NOT_DONE), and with a KEV list there is no finding."""
+    (tmp_path / "nuclei.jsonl").write_text(hit("198.51.100.9", KEV_CVE) + "\n")
+    devices = [{"id": "192.0.2.10", "ips": ["192.0.2.10"], "names": {}}]
+    assert webkev.apply([], devices, tmp_path, {"kev": None}) == ([], [])
+    assert webkev.apply([], devices, tmp_path, {"kev": "2026-11-10", "web_kev": {KEV_CVE: {"kev": True, "cvss": 9.8}}}) == ([], [])
+
+
+def test_the_cve_list_is_capped_and_only_ascii_digits_pass(tmp_path):
+    """Minor 7 (mutants P1, P2): CVES_MAX keeps 10 of 15 valid ids; an Arabic-Indic digit id is no CVE id."""
+    path = tmp_path / "n.jsonl"
+    ids = [f"CVE-2099-{i:04d}" for i in range(1, 16)]
+    line = json.loads(hit("192.0.2.10", ids[0]))
+    line["info"]["classification"]["cve-id"] = ids + ["CVE-2099-١٢٣٤"]
+    path.write_text(json.dumps(line) + "\n")
+    got, _ = parsers.nuclei_lines(path)
+    assert got[0]["cve_ids"] == ids[:10] and parsers.CVES_MAX == 10
+    line["info"]["classification"]["cve-id"] = ["CVE-2099-١٢٣٤"]
+    path.write_text(json.dumps(line) + "\n")
+    assert parsers.nuclei_lines(path)[0][0]["cve_ids"] == []
+
+
+def test_an_nvd_score_of_zero_is_worded_as_no_score_not_as_missing():
+    """Safety final nit 8."""
+    sev, why = webkev._rating(0.0, ["high"])
+    assert sev == "high" and "NVD gives it no severity score (0.0)" in why and "No NVD rating is held" not in why
+    assert "No NVD rating is held for it" in webkev._rating(None, ["high"])[1]
+
+
+def test_the_fix_first_headline_drops_its_kev_clause_when_the_list_is_missing():
+    """Nit 10: the h1 says a count of flaws attackers use only when the KEV list was there to check against."""
+    src = (REPO / "scanengine" / "templates" / "report-main.html").read_text()
+    assert "{% if plan.kev_fixes and not plan.kev_unlisted %}" in src
