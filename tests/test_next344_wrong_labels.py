@@ -132,7 +132,9 @@ def test_a_mac(kw):
     ({"ports": (631, 7000), "macs": (PRIVATE,)}, "unknown", "apple-mac"),                     # no 5000
     ({"ports": (5000, 7000), "vendor": "Apple, Inc."}, "unknown", "apple-airplay"),           # no 631: Mac or Apple TV
     ({"ports": (631, 5000, 7000), "vendor": "Applied Materials"}, "unknown", "apple-mac"),
-], ids=["global", "mixed-macs", "no-macs", "no-5000", "no-631", "applied"])
+    ({"ports": (631, 7000), "vendor": "Apple, Inc."}, "unknown", "apple-mac"),                # Apple card, no 5000
+    ({"ports": (631, 5000, 7000), "vendor": "Pineapple Systems"}, "unknown", "apple-mac"),    # name not anchored at the start
+], ids=["global", "mixed-macs", "no-macs", "no-5000", "no-631", "applied", "apple-card-no-5000", "pineapple"])
 def test_not_confirmed_a_mac(kw, role, likely):
     assert _role(**kw) == role
     assert _likely(**kw) == likely
