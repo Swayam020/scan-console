@@ -1847,3 +1847,76 @@ def test_next361_a_failed_sweep_is_audited_and_goes_on(ctx, tmp_path, monkeypatc
     nuclei_guard(ctx, tmp_path).sweep_nuclei_raw(running_too=True)     # never raises
     assert json.loads(good.read_text()) == RAW_HIT_KEPT and json.loads(bad.read_text()) == RAW_HIT
     assert any(r["result"] == "SCRUB-FAILED" and "read-only" in r["reason"] for r in audit_lines(tmp_path))
+
+
+# NEXT 392 (361 r2 critical MINOR-1/2, N-a): the retry's two promises and a Stop's own word
+def test_next392_the_retry_skips_a_file_a_running_call_still_writes(ctx, tmp_path):
+    """MINOR-1 (mutant MX1: the retry ignores _jle_running): a failed file a call writes again is not renamed under it."""
+    g = nuclei_guard(ctx, tmp_path)
+    live = ctx.run_dir / "nuclei.jsonl"
+    live.write_text(json.dumps(RAW_HIT) + "\n" + json.dumps(RAW_HIT) + "\n")
+    before = live.stat().st_ino, live.read_bytes()
+    g._scrub_failed.add(live)
+    g._jle_running.add(live)
+    g.retry_failed_scrubs()
+    assert (live.stat().st_ino, live.read_bytes()) == before and g._scrub_failed == {live}
+    g._jle_running.discard(live)                       # its call ended: the next retry scrubs it
+    g.retry_failed_scrubs()
+    assert [json.loads(x) for x in live.read_text().splitlines()] == [RAW_HIT_KEPT, RAW_HIT_KEPT] and g._scrub_failed == set()
+
+
+def test_next392_a_retry_failure_is_audited_and_never_raised(ctx, tmp_path, monkeypatch):
+    """MINOR-2 (mutant MX2: the retry passes in_flight=None): the first call's file keeps failing; the next call still
+    runs, returns 0 and has its own file scrubbed; the retry's failure is one more SCRUB-FAILED line."""
+    real = _guard.scrub_nuclei_jsonl
+
+    def first_file_fails(path):
+        if path.name == "nuclei.jsonl":
+            raise OSError("disk full")
+        real(path)
+    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", first_file_fails)
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)])
+    with pytest.raises(OSError, match="disk full"):
+        g.call("nuclei", NUCLEI_JLE, "n.log")
+    failed = sum(r["result"] == "SCRUB-FAILED" for r in audit_lines(tmp_path))
+    assert g.call("nuclei", ["-u", "http://192.0.2.5:80", "-as", "-jle", "other.jsonl"], "n2.log") == 0
+    assert json.loads((ctx.run_dir / "other.jsonl").read_text()) == RAW_HIT_KEPT
+    assert sum(r["result"] == "SCRUB-FAILED" for r in audit_lines(tmp_path)) == failed + 1
+    assert g._scrub_failed == {ctx.run_dir / "nuclei.jsonl"}
+
+
+def test_next392_a_stop_with_a_failed_scrub_ends_the_call_stopped(ctx, tmp_path, monkeypatch):
+    """N-a: a Stop from another thread ends wait() normally; a scrub failure then is audited and the call says Stopped
+    (the stage reads 'stopped', not 'failed: OSError')."""
+    def broken(path):
+        raise OSError("disk full")
+    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", broken)
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)], sleep=30)
+
+    def stop_when_running():
+        for _ in range(500):
+            if g._procs:
+                g.stop()
+                return
+            time.sleep(0.01)
+    t = threading.Thread(target=stop_when_running)
+    t.start()
+    try:
+        with pytest.raises(_guard.Stopped):
+            g.call("nuclei", NUCLEI_JLE, "n.log")
+    finally:
+        t.join()
+    assert audit_lines(tmp_path)[-1]["result"] == "SCRUB-FAILED"
+    assert g._scrub_failed == {ctx.run_dir / "nuclei.jsonl"}       # 392 review NIT-1: in flight, it is still retried
+
+
+def test_next392_the_real_guards_scrub_lock_is_the_one_its_scrubs_take(ctx, tmp_path, monkeypatch):
+    """392 review MINOR-1 (mutants MG1/MG2: the property renamed, or a fresh lock): the web rename holds the very lock the
+    guard's own scrub takes."""
+    from scanengine.stages import web
+    g = nuclei_guard(ctx, tmp_path)
+    assert g.scrub_lock is g._scrub_lock and g.scrub_lock is g.scrub_lock
+    held = []
+    monkeypatch.setattr(web, "_rename_lines", lambda path, probes: held.append(g._scrub_lock.locked()))
+    web._rename_held(g, ctx.run_dir / "nuclei.jsonl", [])
+    assert held == [True]

@@ -38,6 +38,7 @@ nuclei/. A device's calls run one after another in one pool task and the devices
 as many as the slots; a device whose call timed out is named and the others go on. With one slot
 (`today`) the stage makes exactly the calls above, in the same order.
 """
+import contextlib
 import subprocess
 import threading
 from collections.abc import Callable
@@ -312,6 +313,14 @@ def _name_answered(path: Path, probes: list[_NameProbe]) -> list[_NameProbe]:
         scheme = obj.get("scheme") if obj.get("scheme") in ("http", "https") else parts.scheme
         got.add((scheme, _obj_port(obj, parts)))
     return [p for p in probes if (s := urlsplit(p.name_url)) and (s.scheme, s.port) in got]
+
+
+def _rename_held(guard, path: Path, probes: list[_NameProbe]) -> None:
+    """NEXT 392 (361 r2 critical N-c): _rename_lines under the guard's scrub lock: the in-place rewrite and a retry of
+    the same file (its own scrub failed under a timeout) never interleave. A guard without the lock (a test double)
+    renames as before."""
+    with getattr(guard, "scrub_lock", None) or contextlib.nullcontext():
+        _rename_lines(path, probes)
 
 
 def _rename_lines(path: Path, probes: list[_NameProbe]) -> None:
@@ -869,7 +878,7 @@ def run(ctx: StageContext) -> StageResult:
                 continue
             rc = call(pass_a_args(job), job.log_a)
             if job.name is not None:
-                _rename_lines(ctx.run_dir / job.out_a, job.probes)
+                _rename_held(ctx.guard, ctx.run_dir / job.out_a, job.probes)
             read_total(job)
             with lock:
                 if rc is None:
@@ -891,7 +900,7 @@ def run(ctx: StageContext) -> StageResult:
                     ran_b_logs.append(job.log_b)
             rc = call(pass_b_args(job), job.log_b)
             if job.name is not None:
-                _rename_lines(ctx.run_dir / job.out_b, job.probes)
+                _rename_held(ctx.guard, ctx.run_dir / job.out_b, job.probes)
             with lock:
                 if rc is None:
                     timeouts_b.append(job)

@@ -190,7 +190,8 @@ class Guard:
         self._procs: set[subprocess.Popen] = set()
         self._jle_running: set[Path] = set()        # NEXT 361: the -jle files of nuclei calls still running
         self._scrub_failed: set[Path] = set()       # NEXT 361 final MIN-1: files whose own scrub failed (audited), retried
-        self._scrub_lock = threading.Lock()          # one scrub at a time: a call's own and the sweep
+        # one scrub at a time: a call's own, the retry, the sweep and a stage's in-place rename (scrub_lock)
+        self._scrub_lock = threading.Lock()
         self._lock = threading.Lock()
         self._exclusion_lock = threading.Lock()
         self._exclusion: str | None = None      # the run's own copy of the outside-fetch list, made once per guard
@@ -869,10 +870,21 @@ class Guard:
                     self._procs.discard(proc)
                     self._jle_running.discard(out)
                 if out is not None:             # NEXT 361: however the call ended (exit, timeout, window, Stop)
+                    # NEXT 392 (N-a): a Stop from another thread ends wait() normally: it is the call's error, so a
+                    # failed scrub is audited and the call still says Stopped (the stage reads stopped, not failed)
+                    if pending is None and self.stopped:
+                        pending = Stopped("run was stopped")
                     self._scrub(out, in_flight=pending)
         if self.stopped:
             raise Stopped("run was stopped")
         return rc
+
+    @property
+    def scrub_lock(self) -> threading.Lock:
+        """NEXT 392 (N-c): the one lock every scrub takes; a stage that rewrites a nuclei file in place (web.py's name
+        rename) holds it too, so a retry of that file never interleaves with the rewrite. Never call the guard while
+        holding it: it is not re-entrant, and the call's own scrub would wait on it for ever (392 review NIT-2)."""
+        return self._scrub_lock
 
     def _scrub(self, path: Path, in_flight: BaseException | None) -> None:
         """scrub_nuclei_jsonl on one call's file, audited when it fails (critical r0 NIT-5): a failure while the
