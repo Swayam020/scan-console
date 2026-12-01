@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 from scanengine.coverage import run_epoch
 from scanengine.textscrub import CTRL, scrub
@@ -61,13 +62,19 @@ def _dev_name(d: dict) -> str:
     return next((x for x in (n.get("netbios"), n.get("rdp"), *tls) if isinstance(x, str) and x), "")
 
 
+def _where(url: str) -> str:
+    """host:port of a service URL, nothing else (no scheme, credentials, path or query), scrubbed and bounded."""
+    return _name(urlsplit(url).netloc.rpartition("@")[2])
+
+
 def _expired_finding(dev: dict, url: str) -> dict:
-    where = _name(url.split("://", 1)[-1])
+    # title and action stay generic: the plan merges every finding of a rule into one item and reads the first one's words;
+    # the service is carried in `where` (printed per finding on the findings page, and in annex C)
     return {"rule": RULE_EXPIRED, "severity": "low",
-            "title": f"A web service ({where}) showed a certificate past its end date",
-            "action": (f"The certificate the scanner was shown by the web service at {where} had passed its end date when the scan started. "
+            "title": "A web service showed a certificate past its end date",
+            "action": ("The certificate the scanner was shown by this web service had passed its end date when the scan started. "
                        "Renew or replace it, then scan again to confirm."),
-            "url": url, "devices": [{"id": dev["id"], "name": _dev_name(dev)}]}
+            "url": "https://" + _where(url), "where": _where(url), "devices": [{"id": dev["id"], "name": _dev_name(dev)}]}
 
 
 def apply(findings, devices, started) -> tuple:
@@ -77,7 +84,7 @@ def apply(findings, devices, started) -> tuple:
     if not isinstance(findings, list):
         return findings, None
     start = run_epoch(started)
-    out, rows = [], []
+    out, rows, past = [], [], []
     https = read = unread = 0
     seen = set()
     for d in devices if isinstance(devices, list) else []:
@@ -99,6 +106,7 @@ def apply(findings, devices, started) -> tuple:
                 unread += 1
             elif end < start:
                 out.append(_expired_finding(d, url))
+                past.append({"device": d["id"], "where": _where(url)})
             elif end - start < SOON_DAYS * 86400:
                 days = 0 if end - start < 86400 else math.ceil((end - start) / 86400)
                 kinds.append("expiring")
@@ -109,8 +117,8 @@ def apply(findings, devices, started) -> tuple:
             if kinds and len(rows) < NOTES_ROWS_MAX:
                 rows.append({"device": d["id"], "name": _dev_name(d), "url": url, "kinds": kinds,
                              "end": end if "expiring" in kinds else None, "days": days})
-    return list(findings) + out, {"https": https, "read": read, "dates_unread": unread, "rows": rows}
-
+    return list(findings) + out, {"https": https, "read": read, "dates_unread": unread, "rows": rows,
+                                  "past_end": past[:NOTES_ROWS_MAX]}
 
 
 def _int(v) -> int:
@@ -124,7 +132,7 @@ def _utc_day(epoch: int) -> str:
 def _words(kind: str, end, days, day) -> str | None:
     if kind == "expiring":
         if days == 0:
-            return "the certificate the scanner was shown expires on the day of this run" + (f" ({day(end)})" if end is not None else "")
+            return "the certificate the scanner was shown expires within a day of the scan start" + (f" ({day(end)})" if end is not None else "")
         if isinstance(days, int) and end is not None:
             return f"the certificate the scanner was shown ends on {day(end)}, in {days} day{'' if days == 1 else 's'} from the scan start"
         return "the certificate the scanner was shown ends within 30 days of the scan start"
@@ -159,4 +167,6 @@ def annex_block(notes, day=None) -> dict:
         lines.append(not_done_nodata(_int(n["https"]) - _int(n["read"])))
     if _int(n.get("dates_unread")):
         lines.append(not_done_dates(_int(n["dates_unread"])))
-    return {"rows": rows, "not_checked": lines, "https": _int(n.get("https"))}
+    past = [{"device": _name(p.get("device")), "where": _name(p.get("where"))} for p in n.get("past_end", [])[:NOTES_ROWS_MAX]
+            if isinstance(p, dict)] if isinstance(n.get("past_end"), list) else []
+    return {"rows": rows, "not_checked": lines, "https": _int(n.get("https")), "past_end": past}

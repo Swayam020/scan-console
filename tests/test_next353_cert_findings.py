@@ -315,14 +315,21 @@ def test_m2_expired_findings_read_as_distinct_lines_and_the_plan_count_matches(t
     run, data = run_all(tmp_path, [row("192.0.2.10", t=tls("2025-01-01T00:00:00Z")), row("192.0.2.10", 8443, t=tls("2025-01-01T00:00:00Z")),
                                    row("192.0.2.21", 8443, t=tls("2025-01-01T00:00:00Z"))])
     titles = [f["title"] for f in mine(data)]
-    assert len(set(titles)) == 3 and any("192.0.2.10:443" in t for t in titles) and any("192.0.2.21:8443" in t for t in titles)
+    assert len(set(titles)) == 1 and not any(ch.isdigit() for ch in titles[0])                  # generic title, no address
+    assert sorted(f["where"] for f in mine(data)) == ["192.0.2.10:443", "192.0.2.10:8443", "192.0.2.21:8443"]
+    assert not any("192.0.2." in f["action"] for f in mine(data))
     plan = report_plan.build_plan(json.loads((run / "inventory.json").read_text()), data["findings"], [])
     item = next(i for i in plan.items if i.key == "f:tls-cert-expired")
     assert len(item.devs) == 2 and len(titles) == 3
+    assert "192.0.2." not in item.title and "192.0.2." not in str(getattr(item, "text", ""))   # one item for 2+ services: no single address
     from test_report_context import SITE, build_ctx, make_site
     from scanengine.site import load_site
     make_site(tmp_path / "s")
     ctx = build_ctx(tmp_path / "s", load_site(SITE, root=tmp_path / "s"), over={"findings.json": {"findings": data["findings"], "rule_errors": []}})
+    from scanengine.report import render_main
+    page = render_main(ctx)
+    for w in ("192.0.2.10:443", "192.0.2.10:8443", "192.0.2.21:8443"):       # the findings page names each service
+        assert w in page, w
     assert ctx["kpis"]["findings_by_severity"]["low"] == sum(1 for f in data["findings"] if f["severity"] == "low") == len([f for f in ctx["findings"] if f["severity"] == "low"])
 
 
@@ -330,7 +337,7 @@ def test_m4_the_run_start_day_is_said_in_words_never_zero_days():
     n = {"https": 1, "read": 1, "dates_unread": 0, "rows": [
         {"device": "192.0.2.10", "name": "", "url": "https://192.0.2.10", "kinds": ["expiring"], "end": 1795000000, "days": 0}]}
     t = certs.annex_block(n)["rows"][0]["text"][0]
-    assert "on the day of this run" in t and "0 day" not in t
+    assert "within a day of the scan start" in t and "on the day of this run" not in t and "0 day" not in t
 
 
 def test_m4_edge_end_equals_start_is_expiring_today_not_expired(tmp_path):
@@ -343,7 +350,10 @@ def test_m6_dates_print_in_the_sites_zone(tmp_path):
     notes = {"https": 1, "read": 1, "dates_unread": 0, "rows": [
         {"device": "192.0.2.10", "name": "", "url": "https://192.0.2.10", "kinds": ["expiring"], "end": 1795000000, "days": 5}]}
     c = _c(_annex(tmp_path, notes))
-    assert "IST" in c and "2026-1" in c
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+    want = datetime.fromtimestamp(1795000000, timezone.utc).astimezone(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d %H:%M") + " IST"
+    assert f"ends on {want}, in 5 days" in c
 
 
 def test_nit_heading_only_when_https_services_or_rows(tmp_path):
@@ -361,3 +371,24 @@ def test_m5_a_row_shaped_like_httpx_tls_grab_output(tmp_path):
          "issuer_org": ["Example"], "fingerprint_hash": {"sha256": "ab"}, "self_signed": False, "mismatched": False, "expired": True}
     run, data = run_all(tmp_path, [row("192.0.2.10", t=t)])
     assert [f["rule"] for f in mine(data)] == ["tls-cert-expired"]
+
+
+def test_where_is_host_and_port_only():
+    devs = [{"id": "192.0.2.10", "ips": ["192.0.2.10"], "names": {}, "http": [
+        {"url": "https://user:pw@192.0.2.10:8443/a/b?x=<script>", "tls": {"not_after": "2025-01-01T00:00:00Z"}}]}]
+    [f] = certs.apply([], devs, START)[0]
+    assert f["where"] == "192.0.2.10:8443" and "pw" not in json.dumps(f) and "script" not in f["where"]
+
+
+def test_under_a_day_after_a_1530_start_reads_within_a_day_with_the_site_zone_time(tmp_path):
+    """Run start 15:30 IST (10:00 UTC). Ends 10 h later = next calendar day 01:30 IST; and ends exactly at the start."""
+    for end, stamp in (("2026-11-20T20:00:00Z", "2026-11-21 01:30 IST"), ("2026-11-20T10:00:00Z", "2026-11-20 15:30 IST")):
+        run, data = run_all(tmp_path / end[:13], [row("192.0.2.10", t=tls(end))])
+        c = _c(_annex(tmp_path / ("a" + end[:13]), data["cert_notes"]))
+        assert f"expires within a day of the scan start ({stamp})" in c and "on the day of this run" not in c
+
+
+def test_the_annex_lists_each_past_end_certificate_as_a_service_line(tmp_path):
+    run, data = run_all(tmp_path, [row("192.0.2.10", t=tls("2025-01-01T00:00:00Z")), row("192.0.2.10", 8443, t=tls("2025-01-01T00:00:00Z"))])
+    c = _c(_annex(tmp_path / "x", data["cert_notes"]))
+    assert "192.0.2.10:443" in c and "192.0.2.10:8443" in c and "findings page" in c

@@ -137,6 +137,13 @@ def _stamp(value, site: Site | None) -> str:
     return f"{local.strftime('%Y-%m-%d %H:%M')} {site.tz_label(local)}"
 
 
+def _cert_day(site: Site | None):
+    """NEXT 353: how annex C words a certificate's end: the site's own zone, the way the cover prints the run's start."""
+    def day(epoch: int) -> str:
+        return _stamp(datetime.fromtimestamp(epoch, timezone.utc).isoformat(), site)
+    return day
+
+
 def _device_name(device: dict) -> str:
     """The best name the run has for a device, falling back to the address it is known by."""
     n = device.get("names") or {}
@@ -1143,7 +1150,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
         "analyst": notes,
         "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c,
         "appendix_web_services": _web_services(devices, run, lambda ip: _site_listed(nets, ip) or ip in auto, httpx_missing),
-        "appendix_certs": certs.annex_block(report.get("cert_notes"), lambda e: _stamp(datetime.fromtimestamp(e, timezone.utc).isoformat(), site)),     # NEXT 353: annex C only, never a finding or a count
+        "appendix_certs": certs.annex_block(report.get("cert_notes"), _cert_day(site)),     # NEXT 353: annex C only, never a finding or a count
         # NEXT 168 R3 (PLAN §2 FIX 2): page 5's count of the ports the lookup left unmatched because their version named no
         # one version: Annex B's own marked rows, so its pointer finds every port it counts. None when the run recorded no
         # `version_not_exact` key (an older run: no count, never a 0); 0 prints no line either.
