@@ -66,7 +66,7 @@ def test_b1_the_list_says_how_each_scan_ended_and_took():
     assert "<th class=\"num\">Took</th>" in h and "ctx.model.tookWords(r.started, s.state.run?.finished)" in h
     assert "const CUT = ['stopped', 'interrupted'];" in h
     assert "<span class=\"hi-why\">· after step ${fmt(k)}</span>" in h
-    assert "${ok ? cell(s.t.matches) : dash}${ok && s.kevOff ? '<td class="num" title="Not checked: no CISA known-exploited list loaded"><span class="muted">—</span></td>' : ok ? cell(s.t.kev) : dash}" in h        # not checked is a dash, never 0
+    assert '${ok ? cell(s.t.matches) : dash}${ok && s.kevOff ? \'<td class="num" title="Not checked: no CISA known-exploited list loaded"><span class="muted">—</span></td>\' : ok ? cell(s.t.kev) : dash}' in h        # not checked is a dash, never 0
     assert "function tally()" in h and "if (!runs.length) return 'none yet';" in h
 
 
