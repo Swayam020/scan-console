@@ -1,0 +1,271 @@
+"""NEXT 352: the structural template safety detector (scanengine/template_safety.py). The forced -etags are the template
+author's tags, so a template that creates a user, an unsafe raw request with an oversized line, or a login bypass POST
+passes them when its tags say only `cve,kev,vuln`. These tests hold fixtures SHAPED like the three named templates
+(CVE-2020-6287, CVE-2023-6549, CVE-2021-33044): their method, raw form and size only, no real exploit body."""
+import hashlib
+
+import pytest
+import yaml
+
+from scanengine import template_safety as ts
+
+# a raw POST that creates a user (the SAP RECON shape); its tags pass the forced -etags
+SAP_LIKE = """id: sap-like
+info: {name: s, severity: critical, tags: "cve,sap,kev,vuln"}
+http:
+  - raw:
+      - |
+        POST /example/CreateUser HTTP/1.1
+        Host: {{Hostname}}
+        Content-Type: text/xml
+
+        <user>example</user>
+    matchers:
+      - type: status
+        status: [200]
+"""
+# an unsafe raw GET whose Host line is about 5 KB (the Citrix shape: 20 KB in the real one)
+CITRIX_LIKE = ("id: citrix-like\ninfo: {name: c, severity: high, tags: \"citrix,kev\"}\nhttp:\n  - raw:\n      - |+\n"
+               "        GET /example HTTP/1.1\n        Host: " + "a" * 5000 + "\n\n    unsafe: true\n")
+# a raw POST to a device login path (the Dahua shape)
+DAHUA_LIKE = """id: dahua-like
+info: {name: d, severity: critical, tags: "cve,dahua,kev"}
+http:
+  - raw:
+      - |
+        POST /example/RPC2_Login HTTP/1.1
+        Host: {{Hostname}}
+        Content-Type: application/json
+
+        {"method": "example"}
+"""
+GET = "id: g\ninfo: {name: g, severity: info, tags: t}\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n"
+
+
+def reasons(text, **kw):
+    return ts.unsafe_reasons(yaml.safe_load(text), **kw)
+
+
+def http(block: str) -> str:
+    return "id: x\ninfo: {name: x, severity: info, tags: t}\nhttp:\n" + block
+
+
+@pytest.mark.parametrize("text,want", [(SAP_LIKE, {"method"}), (CITRIX_LIKE, {"unsafe", "size"}),
+                                       (DAHUA_LIKE, {"method"})], ids=["sap", "citrix", "dahua"])
+def test_the_three_named_shapes_are_flagged_by_structure_not_tags(text, want):
+    assert reasons(text) == want
+
+
+def test_a_plain_get_is_not_flagged():
+    assert reasons(GET) == set()
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD", "OPTIONS", "get", " head "])
+def test_get_head_and_options_are_allowed(method):
+    assert reasons(http(f"  - method: {method!r}\n    path: ['{{{{BaseURL}}}}/x']\n")) == set()
+
+
+@pytest.mark.parametrize("method", ["POST", "put", "DELETE", "PATCH", "TRACE", "CONNECT", "'{{method}}'", "[GET]"])
+def test_any_other_method_or_one_from_a_variable_is_flagged(method):
+    assert "method" in reasons(http(f"  - method: {method}\n    path: ['{{{{BaseURL}}}}/x']\n"))
+
+
+def test_a_raw_request_method_is_its_first_word_after_any_annotation():
+    ok = http("  - raw:\n      - |\n        @timeout: 5s\n        GET /x HTTP/1.1\n        Host: {{Hostname}}\n")
+    bad = http("  - raw:\n      - |\n        @timeout: 5s\n        PUT /x HTTP/1.1\n        Host: {{Hostname}}\n")
+    assert reasons(ok) == set() and reasons(bad) == {"method"}
+
+
+def test_one_post_among_get_blocks_flags_the_template():
+    two = GET + "  - method: POST\n    path: ['{{BaseURL}}/y']\n"
+    assert reasons(two) == {"method"}
+
+
+def test_the_old_requests_key_is_read_like_http():
+    assert reasons("id: o\ninfo: {name: o, severity: info}\nrequests:\n  - method: POST\n    path: ['{{BaseURL}}']\n") \
+        == {"method"}
+
+
+def test_unsafe_alone_is_flagged():
+    assert reasons(http("  - raw:\n      - |\n        GET / HTTP/1.1\n        Host: {{Hostname}}\n    unsafe: true\n")) \
+        == {"unsafe"}
+
+
+@pytest.mark.parametrize("block", [
+    "  - raw:\n      - |\n        GET / HTTP/1.1\n        X-Pad: " + "b" * (ts.LINE_MAX + 1) + "\n",          # one long line
+    "  - raw:\n      - |\n        GET / HTTP/1.1\n" + "        X: " + "c" * 900 + "\n" * 1 + "".join(
+        f"        X{i}: " + "c" * 900 + "\n" for i in range(10)),                                            # > RAW_MAX in all
+    "  - method: GET\n    path: ['{{BaseURL}}/" + "d" * (ts.LINE_MAX + 1) + "']\n",                          # long path
+    "  - method: GET\n    path: ['{{BaseURL}}']\n    body: '" + "e" * (ts.RAW_MAX + 1) + "'\n",              # big body
+    "  - method: GET\n    path: ['{{BaseURL}}']\n    headers:\n      X-Big: '" + "f" * (ts.LINE_MAX + 1) + "'\n",
+], ids=["line", "raw", "path", "body", "header"])
+def test_oversized_requests_are_flagged(block):
+    assert reasons(http(block)) == {"size"}
+
+
+@pytest.mark.parametrize("extra", ["race: true", "race_count: 10", "threads: 10", "pipeline: true",
+                                   "pipeline-concurrent-connections: 40", "pipeline-requests-per-connection: 100"])
+def test_bursts_are_flagged(extra):
+    assert reasons(http(f"  - method: GET\n    path: ['{{{{BaseURL}}}}']\n    {extra}\n")) == {"burst"}
+
+
+def test_a_fuzzing_block_is_flagged():
+    assert reasons(http("  - method: GET\n    path: ['{{BaseURL}}']\n    fuzzing:\n      - part: query\n"
+                        "        type: postfix\n        fuzz: ['x']\n")) == {"fuzzing"}
+
+
+@pytest.mark.parametrize("key", ["tcp", "network", "websocket"])
+def test_raw_socket_protocols_are_flagged(key):
+    text = f"id: n\ninfo: {{name: n, severity: info}}\n{key}:\n  - inputs:\n      - data: 'x'\n    host: ['{{{{Hostname}}}}']\n"
+    assert reasons(text) == {"network"}
+
+
+def test_an_unknown_top_level_key_is_flagged_until_it_is_read_here():
+    assert reasons(GET + "quic:\n  - path: x\n") == {"unknown"}
+
+
+@pytest.mark.parametrize("block", ["  - just a string\n", "  - raw: 5\n    method: GET\n"])
+def test_a_request_block_of_an_unexpected_shape_is_flagged(block):
+    assert "unknown" in reasons(http(block))
+
+
+def test_the_protocols_the_guard_never_runs_are_known_not_unknown():
+    for key in ("dns", "whois", "javascript", "code", "file", "headless", "ssl", "workflows"):
+        assert "unknown" not in reasons(f"id: k\ninfo: {{name: k, severity: info}}\n{key}: []\n")
+
+
+# payloads (pen ruling Q2): GET/HEAD only, and at most PAYLOAD_REQUESTS_MAX requests in all
+def payloads(values: str, method="GET", attack=None, paths=1):
+    path = "".join(f"      - '{{{{BaseURL}}}}/{i}/{{{{p}}}}'\n" for i in range(paths))
+    return http(f"  - method: {method}\n    path:\n{path}" + (f"    attack: {attack}\n" if attack else "")
+                + f"    payloads:\n{values}")
+
+
+def test_a_short_get_payload_list_is_allowed():
+    assert reasons(payloads("      p: ['a', 'b', 'c']\n")) == set()
+
+
+def test_a_payload_list_over_the_cap_is_flagged():
+    over = ", ".join(f"'v{i}'" for i in range(ts.PAYLOAD_REQUESTS_MAX + 1))
+    assert reasons(payloads(f"      p: [{over}]\n")) == {"payloads"}
+
+
+def test_exactly_the_cap_is_allowed():
+    at = ", ".join(f"'v{i}'" for i in range(ts.PAYLOAD_REQUESTS_MAX))
+    assert reasons(payloads(f"      p: [{at}]\n")) == set()
+
+
+def test_the_cap_counts_every_path_of_the_block():
+    vals = ", ".join(f"'v{i}'" for i in range(30))
+    assert reasons(payloads(f"      p: [{vals}]\n", paths=1)) == set()
+    assert reasons(payloads(f"      p: [{vals}]\n", paths=2)) == {"payloads"}        # 2 x 30 = 60
+
+
+def test_clusterbomb_multiplies_and_the_others_take_the_longest_list():
+    eight = "[" + ", ".join(f"'v{i}'" for i in range(8)) + "]"
+    two_lists = f"      p: {eight}\n      q: {eight}\n"
+    assert reasons(payloads(two_lists, attack="clusterbomb")) == {"payloads"}       # 64
+    assert reasons(payloads(two_lists, attack="pitchfork")) == set()                # 8
+    assert reasons(payloads(two_lists)) == set()                                    # batteringram: 8
+
+
+def test_payloads_on_a_post_are_flagged_as_both():
+    assert reasons(payloads("      p: ['a']\n", method="POST")) == {"method", "payloads"}
+
+
+def test_payloads_on_options_are_flagged():
+    assert reasons(payloads("      p: ['a']\n", method="OPTIONS")) == {"payloads"}
+
+
+def test_a_payload_file_is_counted_from_the_templates_dir(tmp_path):
+    (tmp_path / "helpers").mkdir()
+    (tmp_path / "helpers" / "few.txt").write_text("a\nb\n\nc\n")
+    (tmp_path / "helpers" / "many.txt").write_text("".join(f"w{i}\n" for i in range(ts.PAYLOAD_REQUESTS_MAX + 1)))
+    tpl = tmp_path / "http" / "t.yaml"
+    assert reasons(payloads("      p: helpers/few.txt\n"), root=tmp_path, template=tpl) == set()
+    assert reasons(payloads("      p: helpers/many.txt\n"), root=tmp_path, template=tpl) == {"payloads"}
+
+
+@pytest.mark.parametrize("value", ["helpers/missing.txt", "../outside.txt", "/etc/hostname", "{'x': 1}"])
+def test_a_payload_that_cannot_be_counted_is_flagged(tmp_path, value):
+    (tmp_path.parent / "outside.txt").write_text("a\n")
+    assert reasons(payloads(f"      p: {value}\n"), root=tmp_path, template=tmp_path / "t.yaml") == {"payloads"}
+
+
+def test_a_payload_file_without_a_tree_to_read_it_from_is_flagged():
+    assert reasons(payloads("      p: helpers/few.txt\n")) == {"payloads"}
+
+
+# the pinned files: any change goes through the safety review
+DENY_SHA256 = "69dcfe31c3549fa1abdd264722214f74941b6f56c2eae6807da3910860b34aba"
+ALLOW_SHA256 = "3f3a997357bd8b0a697a58978c8749d3ab15f02cdcdbec7f372e37744e4b7823"
+NAMED = ("http/cves/2020/CVE-2020-6287.yaml", "http/cves/2023/CVE-2023-6549.yaml", "http/cves/2021/CVE-2021-33044.yaml")
+
+
+def test_the_denylist_is_pinned_and_holds_the_three_named_templates():
+    assert hashlib.sha256(ts.DENY_FILE.read_bytes()).hexdigest() == DENY_SHA256
+    assert set(NAMED) <= set(ts.denied())
+
+
+def test_the_allowlist_is_pinned_and_starts_empty():
+    assert hashlib.sha256(ts.ALLOW_FILE.read_bytes()).hexdigest() == ALLOW_SHA256
+    assert ts.allowed() == {}
+
+
+@pytest.mark.parametrize("text", ["", "templates: []\n", "templates: x\n", "- a\n",
+                                  "templates:\n  - path: a.yaml\n", "templates:\n  - path: a.txt\n    reason: r\n",
+                                  "templates:\n  - path: a.yaml\n    reason: '  '\n", "{{{"])
+def test_a_denylist_that_is_not_a_list_of_paths_with_reasons_is_an_error(tmp_path, text):
+    f = tmp_path / "deny.yml"
+    f.write_text(text)
+    with pytest.raises(ts.SafetyConfigError):
+        ts.denied(f)
+
+
+@pytest.mark.parametrize("entry", ["  - path: a.yaml\n    reason: r\n", "  - path: a.yaml\n    sha256: abc\n    reason: r\n",
+                                   "  - path: a.yaml\n    sha256: " + "G" * 64 + "\n    reason: r\n",
+                                   "  - path: a.yaml\n    sha256: " + "a" * 64 + "\n"])
+def test_an_allowlist_entry_needs_a_path_a_sha256_and_a_reason(tmp_path, entry):
+    f = tmp_path / "allow.yml"
+    f.write_text("templates:\n" + entry)
+    with pytest.raises(ts.SafetyConfigError):
+        ts.allowed(f)
+
+
+def test_a_missing_config_file_is_an_error_not_an_empty_list(tmp_path):
+    with pytest.raises(ts.SafetyConfigError):
+        ts.denied(tmp_path / "gone.yml")
+    with pytest.raises(ts.SafetyConfigError):
+        ts.allowed(tmp_path / "gone.yml")
+    with pytest.raises(ts.SafetyConfigError):
+        ts.config_key(tmp_path / "gone.yml", ts.ALLOW_FILE)
+
+
+def test_the_config_files_are_read_when_asked_so_a_moved_file_is_seen(tmp_path, monkeypatch):
+    """The module's DENY_FILE/ALLOW_FILE are looked up at call time, not frozen into default arguments."""
+    monkeypatch.setattr(ts, "DENY_FILE", tmp_path / "gone.yml")
+    with pytest.raises(ts.SafetyConfigError):
+        ts.denied()
+    with pytest.raises(ts.SafetyConfigError):
+        ts.config_key()
+
+
+def test_the_config_key_changes_with_either_file(tmp_path):
+    deny, allow = tmp_path / "d.yml", tmp_path / "a.yml"
+    deny.write_text(ts.DENY_FILE.read_text())
+    allow.write_text("templates: []\n")
+    first = ts.config_key(deny, allow)
+    allow.write_text("templates: []\n# reviewed\n")
+    assert ts.config_key(deny, allow) != first
+
+
+def test_the_allowlist_lifts_a_file_only_while_its_bytes_are_the_reviewed_ones(tmp_path):
+    tpl = tmp_path / "http" / "p.yaml"
+    tpl.parent.mkdir()
+    tpl.write_text(SAP_LIKE)
+    allow = {"http/p.yaml": hashlib.sha256(tpl.read_bytes()).hexdigest()}
+    assert ts.lifted("http/p.yaml", tpl, allow)
+    assert not ts.lifted("http/other.yaml", tpl, allow)
+    tpl.write_text(SAP_LIKE + "# edited\n")
+    assert not ts.lifted("http/p.yaml", tpl, allow)
+    assert not ts.lifted("http/p.yaml", tmp_path / "gone.yaml", allow)

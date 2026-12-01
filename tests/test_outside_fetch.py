@@ -98,6 +98,14 @@ def test_the_installed_tree_list_covers_everything_pass_a_pass_b_and_as_could_re
     assert set(OUTSIDE_FETCH_TEMPLATES) <= got and len(got) > 1000
     assert "http/exposures/tokens/stripe/stripe-secret-key.yaml" in got
     assert "http/technologies/tech-detect.yaml" not in got                        # its interactsh is a matcher word
+    # NEXT 352: the three named templates the forced -etags let through are on it (measured 1 Dec: by their structure
+    # too, not only the denylist), and the union stays under the ceiling (else REAL raised)
+    from scanengine import template_safety
+    named = ["http/cves/2020/CVE-2020-6287.yaml", "http/cves/2023/CVE-2023-6549.yaml", "http/cves/2021/CVE-2021-33044.yaml"]
+    assert set(named) <= got
+    for rel in named:
+        if (INSTALLED / rel).is_file():
+            assert template_safety.unsafe_reasons(outside_fetch.read_template(INSTALLED / rel), INSTALLED, INSTALLED / rel)
 
 
 def test_a_template_edited_in_place_changes_the_key_even_with_no_release_or_folder_change(tmp_path):
@@ -141,13 +149,13 @@ def test_threads_on_a_cold_cache_build_once_and_none_is_refused(tmp_path, monkey
     import threading
     root = _counting_tree(tmp_path)
     seen, lock = [], threading.Lock()
-    real = outside_fetch.outside_hosts
+    real = outside_fetch.read_template            # NEXT 352: each template is parsed once, for both detectors
 
     def counting(p):
         with lock:
             seen.append(p)
         return real(p)
-    monkeypatch.setattr(outside_fetch, "outside_hosts", counting)
+    monkeypatch.setattr(outside_fetch, "read_template", counting)
     n_templates = len([1 for _ in root.rglob("*.yaml")])
     barrier, results, errors = threading.Barrier(8), [], []
 
@@ -285,3 +293,119 @@ def test_parse_list_refuses_a_list_that_is_not_whole(tmp_path, damage):
            "no-header": "\n".join(text.splitlines()[1:]) + "\n"}[damage]
     with pytest.raises(outside_fetch.OutsideFetchError):
         outside_fetch.parse_list(bad)
+
+
+# NEXT 352: the template safety detector's flags join the same list -------------------------------------------------------
+from test_template_safety import CITRIX_LIKE, DAHUA_LIKE, NAMED, SAP_LIKE      # noqa: E402
+
+POST = "id: p\ninfo: {name: p, severity: info, tags: t}\nhttp:\n  - method: POST\n    path:\n      - \"{{BaseURL}}/x\"\n"
+
+
+def safety_line(path):
+    return [l for l in Path(path).read_text().splitlines() if l.startswith("# safety ")]
+
+
+def test_the_three_named_shapes_and_the_denylist_are_in_the_list_and_counted(tmp_path):
+    root = tree(tmp_path)
+    for name, text in (("sap", SAP_LIKE), ("citrix", CITRIX_LIKE), ("dahua", DAHUA_LIKE)):
+        (root / "http" / f"{name}.yaml").write_text(text)
+    f = REAL(root, tmp_path / "cache")
+    got = lines(f)
+    assert {"http/sap.yaml", "http/citrix.yaml", "http/dahua.yaml"} <= set(got) and "http/ok.yaml" not in got
+    assert set(NAMED) <= set(got)                                                # the pinned denylist, absent tree or not
+    (line,) = safety_line(f)
+    words = line.split()
+    assert words[2] == outside_fetch.filter_id()
+    counts = dict(zip(words[4::2], map(int, words[5::2])))
+    assert counts == {"unsafe": 1, "method": 2, "size": 1, "burst": 0, "payloads": 0, "fuzzing": 0, "network": 0,
+                      "unknown": 0, "denied": 3, "lifted": 0, "flagged": 6}        # 3 shapes + 3 denied, distinct
+    stats = outside_fetch.parse_list(f.read_text())
+    assert stats.safety == counts and stats.filter == outside_fetch.filter_id() and "http/sap.yaml" in stats.paths
+
+
+def test_a_list_from_before_352_has_no_safety_line_and_is_rebuilt_not_trusted(tmp_path):
+    root = tree(tmp_path, http__p_yaml=POST)
+    first = REAL(root, tmp_path / "cache")
+    old = "".join(l + "\n" for l in first.read_text().splitlines()
+                  if not l.startswith("# safety ") and l != "http/p_yaml")               # the trailer still matches...
+    with pytest.raises(outside_fetch.OutsideFetchError, match="safety line"):
+        outside_fetch.parse_list(old)
+    first.write_text(old)
+    again = REAL(root, tmp_path / "cache")
+    assert safety_line(again) and set(NAMED) <= set(lines(again))
+
+
+def test_a_list_made_by_another_filter_is_not_this_engines(tmp_path, monkeypatch):
+    root = tree(tmp_path)
+    text = REAL(root, tmp_path / "cache").read_text()
+    monkeypatch.setattr(outside_fetch.template_safety, "DETECTOR", "safety/0")
+    with pytest.raises(outside_fetch.OutsideFetchError, match="safety line"):
+        outside_fetch.parse_list(text)
+
+
+def test_a_list_missing_a_denylist_path_is_refused(tmp_path):
+    root = tree(tmp_path)
+    text = REAL(root, tmp_path / "cache").read_text()
+    body = [l for l in text.splitlines()[:-1] if l != NAMED[0]]
+    entries = [l for l in body if not l.startswith("#")]
+    with pytest.raises(outside_fetch.OutsideFetchError, match="denylist"):
+        outside_fetch.parse_list("\n".join(body) + "\n" + outside_fetch._trailer(entries))
+
+
+def test_the_ceiling_counts_the_union_and_fails_closed_never_on_a_smaller_list(tmp_path, monkeypatch):
+    """Pen ruling (a): over the ceiling, no list at all (no nuclei call), not the outside-fetch half of it. 12 templates:
+    4 outside-fetch + 3 POST = 7 > 6, while either detector alone stays under half."""
+    monkeypatch.setattr(outside_fetch, "MIN_TREE_FOR_CEILING", 10)
+    root = tree(tmp_path)
+    for i in range(4):
+        (root / "http" / f"out{i}.yaml").write_text(BAD)
+    for i in range(3):
+        (root / "http" / f"post{i}.yaml").write_text(POST)
+    for i in range(4):
+        (root / "http" / f"good{i}.yaml").write_text(GOOD)
+    assert len(list(root.rglob("*.yaml"))) == 12
+    with pytest.raises(outside_fetch.OutsideFetchError, match="would be excluded"):
+        REAL(root, tmp_path / "cache")
+    assert not list((tmp_path / "cache").glob("*.list"))                             # nothing written, nothing smaller
+    (root / "http" / "post2.yaml").write_text(GOOD)                                  # 6 of 12: at the ceiling, allowed
+    assert "http/post0.yaml" in lines(REAL(root, tmp_path / "cache"))
+
+
+@pytest.mark.parametrize("which", ["DENY_FILE", "ALLOW_FILE"])
+def test_a_deny_or_allow_file_that_cannot_be_read_fails_closed(tmp_path, monkeypatch, which):
+    root = tree(tmp_path)
+    monkeypatch.setattr(outside_fetch.template_safety, which, tmp_path / "gone.yml")
+    with pytest.raises(outside_fetch.OutsideFetchError, match="safety lists"):
+        REAL(root, tmp_path / "cache")
+
+
+def test_the_allowlist_lifts_a_safety_flag_by_sha256_but_never_an_outside_fetch_flag(tmp_path, monkeypatch):
+    import hashlib
+    root = tree(tmp_path)
+    (root / "http" / "p.yaml").write_text(POST)
+    both = POST.replace("{{BaseURL}}/x", "https://test.s3.amazonaws.com/x")
+    (root / "http" / "both.yaml").write_text(both)
+    sha = {rel: hashlib.sha256((root / rel).read_bytes()).hexdigest() for rel in ("http/p.yaml", "http/both.yaml")}
+    allow = tmp_path / "allow.yml"
+    allow.write_text("templates:\n" + "".join(f"  - path: {rel}\n    sha256: {h}\n    reason: reviewed\n"
+                                              for rel, h in sha.items()))
+    monkeypatch.setattr(outside_fetch.template_safety, "ALLOW_FILE", allow)
+    f = REAL(root, tmp_path / "cache")
+    assert "http/p.yaml" not in lines(f) and "http/both.yaml" in lines(f)
+    assert outside_fetch.parse_list(f.read_text()).safety["lifted"] == 2
+    (root / "http" / "p.yaml").write_text(POST + "# edited after the review\n")
+    assert "http/p.yaml" in lines(REAL(root, tmp_path / "cache"))                   # new bytes: excluded again
+
+
+def test_a_template_whose_safety_walk_raises_is_excluded_not_a_refusal_of_every_call(tmp_path, monkeypatch):
+    root = tree(tmp_path, http__w_yaml=GOOD)
+    (root / "http/w_yaml").rename(root / "http/w.yaml")
+
+    def boom(data, root=None, template=None):
+        if template is not None and template.name == "w.yaml":
+            raise RecursionError("deep")
+        return set()
+    monkeypatch.setattr(outside_fetch.template_safety, "unsafe_reasons", boom)
+    f = REAL(root, tmp_path / "cache")
+    assert "http/w.yaml" in lines(f) and "http/ok.yaml" not in lines(f)
+    assert outside_fetch.parse_list(f.read_text()).safety["unknown"] == 1

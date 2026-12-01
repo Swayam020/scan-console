@@ -1920,7 +1920,8 @@ def test_run_records_the_final_extra_ports(tmp_path, monkeypatch):
 
 NUCLEI = "3.11.1"                     # the nuclei version the carry baseline compares
 TPL = {"pass_a_templates_selected": 0,
-       "templates_sha256": hashlib.sha256(b"a template set\n").hexdigest()}
+       "templates_sha256": hashlib.sha256(b"a template set\n").hexdigest(),
+       "template_filter": __import__("scanengine.outside_fetch", fromlist=["filter_id"]).filter_id()}   # NEXT 352
 
 
 def plant_finished_web(ctx, state) -> None:

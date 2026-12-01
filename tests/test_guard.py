@@ -1448,3 +1448,82 @@ def test_a_prewarm_that_cannot_pin_the_config_is_an_audited_refusal(ctx, tmp_pat
         g.prewarm_outside_fetch()
     rec = audit_lines(tmp_path)[-1]
     assert rec["result"] == "REFUSED" and "No space left" in rec["reason"]
+
+
+# NEXT 352: the guard's -t belt. nuclei 3.11.1's -et already beats an explicit -t (notes, Step 0); the belt refuses a -t
+# that names a listed FILE anyway, so a nuclei that changes that precedence still never runs one. A directory stays allowed.
+DENIED = "http/cves/2020/CVE-2020-6287.yaml"          # on the pinned denylist (config/nuclei-template-deny.yml)
+
+
+@pytest.mark.parametrize("value", [DENIED, f"./{DENIED}", "http/cves/2020/../2020/CVE-2020-6287.yaml",
+                                   "http/cves//2020/CVE-2020-6287.yaml", OUTSIDE_FETCH_TEMPLATES[0]])
+def test_a_t_that_names_a_listed_file_is_refused_and_audited(ctx, tmp_path, value):
+    with pytest.raises(Refused, match="exclusion list"):
+        nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-t", value])
+    rec = audit_lines(tmp_path)[-1]
+    assert rec["result"] == "REFUSED" and "exclusion list" in rec["reason"]
+
+
+def test_an_absolute_t_or_a_symlink_to_a_listed_file_is_refused(ctx, tmp_path):
+    target = ctx.templates_dir / DENIED
+    target.parent.mkdir(parents=True)
+    target.write_text("id: x\n")
+    (ctx.templates_dir / "http" / "innocent.yaml").symlink_to(target)
+    for value in (str(target), "http/innocent.yaml"):
+        with pytest.raises(Refused, match="exclusion list"):
+            nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-t", value])
+
+
+@pytest.mark.parametrize("value", ["http/cves/", "http/cves/2020", "http/technologies/tech-detect.yaml"])
+def test_a_t_directory_or_an_unlisted_file_is_allowed(ctx, tmp_path, value):
+    argv = nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-t", value])
+    assert argv[argv.index("-t") + 1] == value and "-et" in argv
+
+
+def test_one_listed_t_among_many_refuses_the_whole_call(ctx, tmp_path):
+    with pytest.raises(Refused, match="exclusion list"):
+        nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-t", "http/technologies/a.yaml",
+                                                   "-t", DENIED, "-t", "http/technologies/b.yaml"])
+
+
+def test_the_guard_names_the_excluded_templates_once_the_list_is_made(ctx, tmp_path):
+    g = nuclei_guard(ctx, tmp_path)
+    assert g.excluded_templates() == frozenset()                                  # no list yet
+    g.prewarm_outside_fetch()
+    assert DENIED in g.excluded_templates() and set(OUTSIDE_FETCH_TEMPLATES) <= g.excluded_templates()
+
+
+def test_the_stage_counts_carry_the_filter_and_every_safety_rule(ctx, tmp_path):
+    """Pen ruling (c): which filter made the list, and how many templates each rule removed, are in run.json."""
+    from scanengine import outside_fetch, template_safety
+    g = nuclei_guard(ctx, tmp_path)
+    g.prewarm_outside_fetch()
+    counts = g.outside_fetch_counts()
+    assert counts["template_filter"] == outside_fetch.filter_id()
+    assert set(counts["template_safety"]) == {*template_safety.REASONS, "denied", "lifted", "flagged"}
+    assert counts["template_safety"]["denied"] >= 3 and counts["template_safety_entries"] >= 3
+
+
+def test_the_per_rule_map_stays_in_run_json_and_the_reports_print_one_number():
+    """`template_safety=10` would be the number of rules, not of templates: the map is run.json evidence only (as
+    cache_checked), and `template_safety_entries` is the one number the console and the reports print."""
+    from scanengine.report import count_word
+    from scanengine.run import COUNTS_NOT_SHOWN
+    assert "template_safety" in COUNTS_NOT_SHOWN and "template_safety_entries" not in COUNTS_NOT_SHOWN
+    assert count_word("template_safety_entries", 2746) == 2746
+
+
+def test_a_list_over_the_ceiling_means_no_nuclei_call_at_all(ctx, tmp_path, monkeypatch):
+    """Pen ruling (a), through the guard: the real build over a tree where half and more is unsafe refuses the call."""
+    from scanengine import outside_fetch
+    monkeypatch.setattr(outside_fetch, "MIN_TREE_FOR_CEILING", 4)
+    monkeypatch.setattr(outside_fetch, "exclusion_file",
+                        lambda d, cache_dir=None: outside_fetch.real_exclusion_file(d, tmp_path / "cache"))
+    post = "id: p\ninfo: {name: p, severity: info}\nhttp:\n  - method: POST\n    path: ['{{BaseURL}}']\n"
+    (ctx.templates_dir / "http").mkdir(parents=True)
+    for i in range(5):
+        (ctx.templates_dir / "http" / f"p{i}.yaml").write_text(post)
+    (ctx.templates_dir / "http" / "g.yaml").write_text(post.replace("POST", "GET"))
+    with pytest.raises(Refused, match="nuclei not run.*would be excluded"):
+        nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
+    assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"

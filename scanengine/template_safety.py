@@ -167,8 +167,10 @@ def _load_yaml(path: Path):
         raise SafetyConfigError(f"{path.name} cannot be read ({type(exc).__name__})") from exc
 
 
-def denied(path: Path = DENY_FILE) -> dict[str, str]:
-    """The pinned denylist: template path (relative to the templates dir) -> why. Always excluded, whatever the tree."""
+def denied(path: Path | None = None) -> dict[str, str]:
+    """The pinned denylist (DENY_FILE, read at call time): template path (relative to the templates dir) -> why. Always
+    excluded, whatever the tree."""
+    path = DENY_FILE if path is None else path
     data = _load_yaml(path)
     entries = data.get("templates") if isinstance(data, dict) else None
     if not isinstance(entries, list) or not entries:
@@ -182,8 +184,10 @@ def denied(path: Path = DENY_FILE) -> dict[str, str]:
     return out
 
 
-def allowed(path: Path = ALLOW_FILE) -> dict[str, str]:
-    """The reviewed allowlist: template path -> the sha256 its reviewed bytes had. Empty at first (pen ruling Q1)."""
+def allowed(path: Path | None = None) -> dict[str, str]:
+    """The reviewed allowlist (ALLOW_FILE, read at call time): template path -> the sha256 its reviewed bytes had. Empty
+    at first (pen ruling Q1)."""
+    path = ALLOW_FILE if path is None else path
     data = _load_yaml(path)
     entries = data.get("templates") if isinstance(data, dict) else None
     if not isinstance(entries, list):
@@ -198,10 +202,10 @@ def allowed(path: Path = ALLOW_FILE) -> dict[str, str]:
     return out
 
 
-def config_key(deny: Path = DENY_FILE, allow: Path = ALLOW_FILE) -> str:
+def config_key(deny: Path | None = None, allow: Path | None = None) -> str:
     """What the cached list depends on besides the tree: this detector's version and both files' bytes."""
     h = hashlib.sha256(DETECTOR.encode())
-    for p in (deny, allow):
+    for p in (DENY_FILE if deny is None else deny, ALLOW_FILE if allow is None else allow):
         try:
             h.update(p.read_bytes())
         except OSError as exc:

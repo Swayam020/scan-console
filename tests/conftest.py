@@ -43,8 +43,10 @@ def _stub_outside_fetch(monkeypatch, tmp_path_factory):
     def stub(templates_dir, cache_dir=None):
         calls.append(templates_dir)                # tests can see which tree the guard asked about
         f = tmp_path_factory.getbasetemp() / "outside-fetch-stub.list"
-        floor = sorted({*OUTSIDE_FETCH_TEMPLATES, *template_safety.denied()})    # NEXT 352: the denylist is floor too
-        f.write_text(outside_fetch.render_list("0" * 20, floor, walked=len(floor)))
+        denied = template_safety.denied()
+        floor = sorted({*OUTSIDE_FETCH_TEMPLATES, *denied})                     # NEXT 352: the denylist is floor too
+        f.write_text(outside_fetch.render_list("0" * 20, floor, walked=len(floor), safety={"denied": len(denied),
+                                                                                           "flagged": len(denied)}))
         return f
     stub.calls = calls
     monkeypatch.setattr(outside_fetch, "exclusion_file", stub)

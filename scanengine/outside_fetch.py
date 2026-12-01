@@ -48,6 +48,9 @@ MAX_UNREADABLE_SHARE = 0.02
 _STATS_RE = re.compile(r"^# walked (\d+) unreadable (\d+)$")
 _SAFETY_RE = re.compile(r"^# safety (\S+) ([0-9a-f]{12})((?: [a-z]+ \d+)+)$")
 _HEADER_RE = re.compile(r"^# scan-console outside-fetch exclusions \(([0-9a-f]+)\): ")
+# the `# safety` line's counts, in this order: each rule, the denylist's size, the templates the allowlist lifted, and
+# `flagged` = the distinct templates the safety part puts on the list (flagged by any rule, or denied)
+SAFETY_KEYS = (*template_safety.REASONS, "denied", "lifted", "flagged")
 
 
 @dataclass(frozen=True)
@@ -55,7 +58,7 @@ class ListStats:
     entries: int
     walked: int
     unreadable: int
-    safety: dict | None = None          # NEXT 352: templates per safety rule, plus `denied` and `lifted`
+    safety: dict | None = None          # NEXT 352: SAFETY_KEYS -> templates
     filter: str | None = None           # which detectors and deny/allow files made the list (filter_id)
     paths: frozenset = frozenset()      # the excluded paths themselves (the guard's -t belt)
 
@@ -105,8 +108,8 @@ def _trailer(entries) -> str:
 
 def render_list(key: str, entries, walked: int = 0, unreadable: int = 0, safety: dict | None = None) -> str:
     """The list file's text: header, entries, one `# walked N unreadable M` line, one `# safety <filter> <key> <rule> <n>
-    ...` line (NEXT 352: every rule of template_safety.REASONS, plus denied and lifted), the trailer (count + hash)."""
-    counts = {r: (safety or {}).get(r, 0) for r in (*template_safety.REASONS, "denied", "lifted")}
+    ...` line (NEXT 352: every key of SAFETY_KEYS), the trailer (count + hash)."""
+    counts = {r: (safety or {}).get(r, 0) for r in SAFETY_KEYS}
     fid = filter_id()
     line = f"# safety {fid} {fid.rsplit('@', 1)[1]}" + "".join(f" {r} {n}" for r, n in counts.items()) + "\n"
     return (HEADER.format(key=key) + _entries_text(entries) + f"# walked {walked} unreadable {unreadable}\n" + line
@@ -136,7 +139,7 @@ def parse_list(text: str, key: str | None = None) -> ListStats:
         raise OutsideFetchError("the outside-fetch list has no safety line from this engine's template filter")
     words = safety[0].group(3).split()
     rules = dict(zip(words[0::2], (int(n) for n in words[1::2])))
-    if list(rules) != [*template_safety.REASONS, "denied", "lifted"]:
+    if list(rules) != list(SAFETY_KEYS):
         raise OutsideFetchError("the outside-fetch list's safety line does not count every rule")
     if lines[-1] + "\n" != _trailer(entries):
         raise OutsideFetchError("the outside-fetch list's trailer does not match its entries")
@@ -215,7 +218,8 @@ def exclusion_file(templates_dir, cache_dir=None) -> Path:
             found = {rel for rel, h in hosts.items() if h} | {rel for rel, f in flags.items() if f[1]}
             unreadable = sum(1 for h in hosts.values() if UNREADABLE in h)
             safety = {r: sum(1 for f in flags.values() if r in f[1]) for r in template_safety.REASONS}
-            safety |= {"denied": len(deny), "lifted": sum(1 for f in flags.values() if f[2])}
+            safety |= {"denied": len(deny), "lifted": sum(1 for f in flags.values() if f[2]),
+                       "flagged": len({rel for rel, f in flags.items() if f[1]} | set(deny))}
             if len(files) >= MIN_TREE_FOR_CEILING:
                 if unreadable > MAX_UNREADABLE_SHARE * len(files):
                     raise OutsideFetchError(f"{unreadable} of {len(files)} templates are unreadable to the detector "
