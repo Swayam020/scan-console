@@ -50,7 +50,7 @@ const LABELS = new Set(Object.values(ROLE_LABEL));
 export function roleWords(role) {
   if (typeof role !== 'string' || !ROLE_ID.test(role)) return role;
   if (Object.hasOwn(ROLE_LABEL, role)) return ROLE_LABEL[role];
-  const w = role.replace(/[-_]/g, ' ').trim();
+  const w = role.replace(/[-_]+/g, ' ').trim();             // NEXT 319-H: a run of - or _ is one space (the twin splits on runs)
   const words = w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
   return LABELS.has(words) ? `${words} (site role)` : words;
 }

@@ -1211,14 +1211,30 @@ def _many_junk_run(runs_root, lines):
     return run_dir
 
 
-def test_a_forced_stop_over_20000_junk_lines_is_quick_and_its_note_is_short(runs_root, os_spies):
+def test_a_forced_stop_over_20000_junk_lines_is_quick_and_its_note_is_short(runs_root, os_spies, monkeypatch):
+    """NEXT 320 (pen 1 Dec): the cap is on the work, not the wall clock. Most of a forced stop's ~2.3 s is the bounded waits
+    (TOOLS_GONE_WAIT polled every 0.05 s, BETWEEN_GRACE every 0.1 s); the old `< 3.0 s` wall cap failed at 3.6 s beside a
+    parallel suite (6abaa88e, 1 Dec). Now: the file is read at most as often as those waits and the kill passes allow (each
+    poll sleeps, so load can only lower the count; 45-47 measured), every read parses each line once (a per-line rescan is
+    caught), and a loose CPU guard catches a quadratic step that makes no call of its own (the O(n²) junk list that once
+    took 8 s: ~0.41 s thread CPU now, cap 2.0 s)."""
+    reads, parsed = [0], [0]
+    real_lines, real_pgid = manager_module._tool_pgid_lines, manager_module._pgid
+    monkeypatch.setattr(manager_module, "_tool_pgid_lines",
+                        lambda run_dir: reads.__setitem__(0, reads[0] + 1) or real_lines(run_dir))
+    monkeypatch.setattr(manager_module, "_pgid", lambda line: parsed.__setitem__(0, parsed[0] + 1) or real_pgid(line))
     run_dir = _many_junk_run(runs_root, [f"torn{i}" for i in range(MANY_JUNK)])
     manager = ScanManager(runs_root, stop_grace=0.1)
     child = _StubbornChild()
     manager._active = {"site": SITE, "run_id": RUN_ID, "proc": child}
-    began = time.monotonic()
+    cpu = time.thread_time()
     assert manager.stop(SITE, RUN_ID) is True
-    assert time.monotonic() - began < 3.0                  # was 8 s: the junk list was O(n²)
+    cpu = time.thread_time() - cpu
+    most_reads = (int(manager_module.TOOLS_GONE_WAIT / 0.05) + int(manager_module.BETWEEN_GRACE / 0.1)
+                  + 2 * manager_module.TOOL_KILL_PASSES + 10)
+    assert 0 < reads[0] <= most_reads, (reads[0], most_reads)
+    assert parsed[0] <= reads[0] * (MANY_JUNK + 1), (parsed[0], reads[0])        # one parse per line per read
+    assert cpu < 2.0, cpu                                   # was 8 s wall: the junk list was O(n²)
     reason = RunState.load(run_dir).stages["discover"].reason
     assert f"tool-pgids held {MANY_JUNK} lines" in reason
     assert reason.endswith(f"and {MANY_JUNK - manager_module.JUNK_NAMED} more"), reason[-60:]

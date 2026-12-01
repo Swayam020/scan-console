@@ -334,8 +334,8 @@ export function mount(host, feed, ctx) {
   function liveStrip() {
     return sites.map((s) => { const x = stripOf(s); if (!x) return ''; const r = x.run;
       const shown = !x.stop && ctx.site === s.site && ctx.runId === r.id && feed.state.phase.live;
-      const words = x.stop || (shown ? [feed.state.phase.text, feed.state.step].filter(Boolean).join(' · ') : 'Running now');
-      return `<section class="hm-live"><span class="live-dot"></span><div class="hm-grow"><b>Scanning ${esc(s.display_name || s.site)}</b><p class="quiet">${esc(words)}</p></div>${shown && feed.state.progressKnown !== false ? `<div class="hm-gate"><i style="width:${Math.round(Math.max(0, Math.min(1, feed.state.progress)) * 100)}%"></i></div>` : ''}<a class="btn small" href="${runHref(s.site, r.id)}">Watch it live</a></section>`; }).join('');
+      const line = x.stop || (shown ? [feed.state.phase.text, feed.state.step].filter(Boolean).join(' · ') : 'Running now');
+      return `<section class="hm-live"><span class="live-dot"></span><div class="hm-grow"><b>Scanning ${esc(s.display_name || s.site)}</b><p class="quiet">${esc(line)}</p></div>${shown && feed.state.progressKnown !== false ? `<div class="hm-gate"><i style="width:${Math.round(Math.max(0, Math.min(1, feed.state.progress)) * 100)}%"></i></div>` : ''}<a class="btn small" href="${runHref(s.site, r.id)}">Watch it live</a></section>`; }).join('');
   }
   // the first three steps of the one plan (plan.js): a rank number, never a tick box (no fix is tracked here)
   function attention() {

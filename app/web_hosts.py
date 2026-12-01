@@ -46,6 +46,7 @@ from scanengine.inventory import agent_active, agent_status
 # `_role`, and so do the engine's KPI and statistics readers (`scanengine/roles.py`,
 # `scanengine/unclassified.py`, `scanengine/rulestats.py`); only the list's role cell may instead
 # show the ping TTL's family hint, labelled a guess (`role_or_guess`)
+from scanengine.report_main import role_word
 from scanengine.report_vulns import TIERS, cvss_label, ruled_out_rows, tier as _tier_of
 from scanengine.roles import role as _role, role_or_guess as _role_or_guess
 from scanengine.rules import SEVERITIES
@@ -431,7 +432,8 @@ def hosts_table(request: Request, site: str, run_id: str, role: str = "", agent:
     return c.render(request, "hosts.html", {
         "site": site, "run_id": run_id, "run": rd.state, **views.run_notice(rd.state),
         "rows": [_row(rd, d) for d in kept], "total": len(devices),
-        "roles": sorted({_role(d) for d in devices}),
+        # review 9f8e272a NIT-1: the options show words (role_words), so they are in the order of their words; the value stays the id
+        "roles": sorted({_role(d) for d in devices}, key=lambda r: (role_word(r).casefold(), r)),
         "agents": AGENT_STATES, "agent_labels": AGENT_LABELS,
         "role": role, "agent": agent, "q": q, "siem_configured": siem,
         "filters_on": bool(role or agent or needle),

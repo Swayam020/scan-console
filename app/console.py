@@ -11,6 +11,7 @@ from fastapi import Request
 from fastapi.templating import Jinja2Templates
 
 from app import views
+from scanengine.report_main import role_word
 from scanengine.run import RUN_ID_RE, RunState
 from scanengine.site import NAME_RE, SiteError, Theme, load_site
 
@@ -29,7 +30,8 @@ def make_templates() -> Jinja2Templates:
     templates = Jinja2Templates(directory=APP_DIR / "templates")
     templates.env.filters.update(when=views.when, took=views.took, exact=views.exact,
                                  day_label=views.day_label, clock=views.clock,
-                                 counts_line=views.counts_line, plural=views.plural)
+                                 counts_line=views.counts_line, plural=views.plural,
+                                 role_words=role_word)    # NEXT 319-F: a role in words (the twin of feed.js roleWords)
     templates.env.globals.update(run_labels=views.RUN_LABELS, stage_labels=views.STAGE_LABELS,
                                  lights=views.LIGHTS, run_label=views.run_label,
                                  stage_label=views.stage_label, light=views.light)
