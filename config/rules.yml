@@ -271,3 +271,34 @@ fragile:
   - id: embedded-unknown-maker
     list_ports: false
     when: { on_link: true, ports_only: [21, 23, 53, 80, 443, 8000, 8080, 8443], ports_any: [21, 23, 53, 80, 443, 8000, 8080, 8443], vendor_not_regex: '(?i)\b(dell(?!\x27)|hewlett packard enterprise|lenovo|lcfc|intel corporate|super ?micro|vmware|microsoft|apple|giga-?byte|micro-star|qemu|xensource)\b' }
+
+# Fragile tiers (NEXT 343, FRAGILE-TIERS-1N; spec v6 §1.3): how gently the guard may look at a fragile device, by what
+# each built-in signature above earns. Read by the guard alone (scanengine/tiers.py). Shadow mode (tiers.FRAGILE_TIERS_ON
+# is false): no probe reads a tier, and fragile hosts still get discovery and the port list only. Built in only: a site
+# rules.yml that names fragile_tiers is a fragile error (classification stops; every host with an open port is fragile).
+# Every built-in signature is named exactly once; any other shape is a load error and no device gets a tier (leave_alone).
+# Classes (scanengine/rules.py TIER_CLASSES): embedded, truly_fragile = that tier. printer = embedded only when 9100 or 515
+# is open and confirmed or the card is a printer-maker signature maker (631 alone earns nothing). network = infrastructure
+# only when the built-in first-match role is network-device (the roles above, on the full and the confirmed ports).
+# hypervisor = infrastructure only when the guard's own hypervisor read confirmed it (no card maker is hypervisor evidence:
+# ESXi runs on every server maker's box). ot_medical = leave_alone (truly_fragile only under the site's fragile_ot_light).
+# nothing = neutral. Several earning signatures: the most cautious wins; none: truly_fragile.
+fragile_tiers:
+  printer-ports: printer
+  printer-maker: embedded
+  camera-ports: embedded
+  camera-maker: embedded
+  ot-ics-ports: ot_medical
+  medical-ports: ot_medical
+  hypervisor-esxi-auth: hypervisor
+  hypervisor-esxi-slp: nothing
+  hypervisor-vcenter: hypervisor
+  hypervisor-proxmox: hypervisor
+  bmc-maker: embedded
+  power-maker: truly_fragile
+  voip-maker: embedded
+  network-bgp: network
+  network-maker: network
+  embedded-ttl: nothing
+  embedded-telnet: nothing
+  embedded-unknown-maker: nothing

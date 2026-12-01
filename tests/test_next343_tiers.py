@@ -1,0 +1,553 @@
+"""NEXT 343 T1 (FRAGILE-TIERS-1N, spec v6 §1.2-§1.4, §7): scanengine/tiers.py, the pure tier judgement the guard alone will
+call. Shadow mode: FRAGILE_TIERS_ON is False and nothing probes by tier.
+
+What is pinned here:
+- §1.3's order (one test walks it rule by rule): forced leave_alone (caller's reason, unreadable signatures, a signature the
+  built-in table does not name, OT/medical without fragile_ot_light) > forced truly_fragile (OT/medical under
+  fragile_ot_light) > the most cautious earned tier > nothing earned = truly_fragile; then the light-read verdicts (§1.4):
+  OT/medical text, then old embedded software, then the one promotion (rule-4 devices only); a tier only moves toward caution.
+- I3 (built-in only: a site-layered ruleset is refused, a site signature earns nothing), I6 (port-only signatures earn
+  nothing without the guard's own hypervisor record or the network-device role; no server maker counts for a hypervisor
+  row), I7 (forced signal and OT text block promotion; old software is judged before promotion), I16 (unknown-network
+  fixtures, at least three makers per tier, off-link devices too), the run.json-side half of I1 (a device's recorded
+  `hypervisor` and `role` are never read), the T1 half of I5 (FRAGILE_TIERS_ON pinned False), and the importer/purity pin.
+- [J, fail closed] a condition a row needs (the network-device role, a printer job port) must hold on the device's full
+  port list AND on its confirmed ports alone: an unconfirmed port never raises a tier.
+Synthetic RFC 5737 addresses; maker names as the IEEE registry prints them; made-up MACs."""
+import ast
+from pathlib import Path
+
+import pytest
+
+from scanengine import tiers
+from scanengine.rules import RoleRule, fragile_hit, load, load_layers
+from scanengine.tiers import (EMBEDDED, INFRASTRUCTURE, LEAVE_ALONE, TIERS, TRULY_FRAGILE, Decision, Reads,
+                              TierError)
+
+REPO = Path(__file__).resolve().parents[1]
+CONFIG_RULES = REPO / "config" / "rules.yml"
+RS = load(CONFIG_RULES)
+MAC = "00:10:00:00:00:01"
+
+NETGEAR = "NETGEAR"
+ZYXEL = "Zyxel Communications Corporation"
+DRAYTEK = "DrayTek Corp."
+UBIQUITI = "Ubiquiti Inc"
+JUNIPER = "Juniper Networks"
+CISCO = "Cisco Systems, Inc"
+TPLINK = "TP-LINK TECHNOLOGIES CO.,LTD."
+TENDA = "Tenda Technology Co.,Ltd.Dongguan branch"
+DLINK = "D-Link International"
+APPLE = "Apple, Inc."
+DELL = "Dell Inc."
+HPE = "Hewlett Packard Enterprise"
+LENOVO = "Lenovo"
+SUPERMICRO = "Super Micro Computer, Inc."
+HIKVISION = "Hangzhou Hikvision Digital Technology Co.,Ltd."
+AXIS = "Axis Communications AB"
+BROTHER = "Brother industries, LTD."
+HPINC = "HP Inc."
+KYOCERA = "KYOCERA Corporation"
+YEALINK = "YEALINK(XIAMEN) NETWORK TECHNOLOGY CO.,LTD."
+APC = "AMERICAN POWER CONVERSION CORP"
+ACME = "Acme Widgets Ltd"                      # a maker no list names
+
+
+def dev(ports=(), vendor="", on_link=True, unconfirmed=(), families=(), ip="192.0.2.10", **extra) -> dict:
+    """An inventory-shaped device (inventory.build's keys that the rules read)."""
+    rows = [{"port": p, "proto": "tcp", "product": ""} for p in ports]
+    rows += [{"port": p, "proto": "tcp", "product": "", "unconfirmed": True} for p in unconfirmed]
+    return {"id": ip, "ips": [ip], "macs": [MAC] if on_link else [], "vendor": vendor if on_link else "",
+            "os_family_guess": (families or (None,))[0], "ttl_families": list(families),
+            "names": {"netbios": None, "rdp": None, "tls": []}, "ports": rows, "hypervisor": None, "role": None,
+            **extra}
+
+
+def sigs(device, ruleset=RS) -> tuple:
+    """The signatures the classifier records for `device` (autofragile.judged_devices' first view), in ruleset order."""
+    return tuple(s.id for s in ruleset.fragile if fragile_hit(device, s.when) is not None)
+
+
+def judge(device, **kw) -> Decision:
+    return tiers.decide(device, sigs(device), RS, **kw)
+
+
+def tier(device, **kw) -> str:
+    return judge(device, **kw).tier
+
+
+# --- shadow mode and the constants ---------------------------------------------------------------------------------
+
+def test_fragile_tiers_are_off():
+    """I5: shadow mode. Flipping it is T11 alone, after the whole-branch final review and Swayam's go."""
+    assert tiers.FRAGILE_TIERS_ON is False
+
+
+def test_the_tiers_deepest_first():
+    assert TIERS == ("infrastructure", "embedded", "truly_fragile", "leave_alone")
+    assert (INFRASTRUCTURE, EMBEDDED, TRULY_FRAGILE, LEAVE_ALONE) == TIERS
+
+
+def test_most_cautious_and_cap_only_ever_lower():
+    for a in TIERS:
+        for b in TIERS:
+            got = tiers.cap(a, b)
+            assert TIERS.index(got) == max(TIERS.index(a), TIERS.index(b))
+            assert tiers.most_cautious([a, b]) == got
+    assert tiers.cap(INFRASTRUCTURE, TRULY_FRAGILE) == TRULY_FRAGILE
+    assert tiers.cap(LEAVE_ALONE, INFRASTRUCTURE) == LEAVE_ALONE
+
+
+@pytest.mark.parametrize("bad", ["Infrastructure", "deep", "", None, 0, ["embedded"]])
+def test_an_unknown_tier_is_refused_everywhere(bad):
+    with pytest.raises(TierError):
+        tiers.caution(bad)
+    with pytest.raises(TierError):
+        tiers.cap(INFRASTRUCTURE, bad)
+    with pytest.raises(TierError):
+        tiers.cap(bad, LEAVE_ALONE)
+    with pytest.raises(TierError):
+        tiers.most_cautious([EMBEDDED, bad])
+
+
+def test_most_cautious_of_nothing_is_refused():
+    with pytest.raises(TierError):
+        tiers.most_cautious([])
+
+
+# --- §1.3: the order, pinned rule by rule ----------------------------------------------------------------------------
+
+def test_the_order_of_section_1_3_rule_by_rule():
+    """One device gains a stronger signal at each step; each step's rule beats every later one. Rule 6: after the
+    decision a tier only moves toward caution, except the one promotion of a rule-4 device."""
+    netgear_ssh = dev([22], NETGEAR)
+    # rule 3: earned, network-device role -> infrastructure
+    d = judge(netgear_ssh)
+    assert (d.tier, d.rule) == (INFRASTRUCTURE, 3)
+    # rule 3, most cautious of several earning signatures: + a camera port (554 makes the role camera too)
+    d = judge(dev([22, 554], NETGEAR))
+    assert (d.tier, d.rule) == (EMBEDDED, 3)
+    # rule 3 again: power-maker (truly_fragile) beats camera-ports (embedded)
+    d = judge(dev([554], APC))
+    assert (d.tier, d.rule) == (TRULY_FRAGILE, 3)
+    # rule 2 (forced truly_fragile under fragile_ot_light) beats every earned tier: + Modbus 502
+    ot = dev([22, 502], NETGEAR)
+    d = judge(ot, ot_light=True)
+    assert (d.tier, d.rule) == (TRULY_FRAGILE, 2)
+    # rule 1 (OT/medical without fragile_ot_light) beats rule 2's opt-in being off and every earned tier
+    d = judge(ot)
+    assert (d.tier, d.rule) == (LEAVE_ALONE, 1)
+    # rule 1 (the caller's forced reason) beats the OT opt-in
+    d = judge(ot, ot_light=True, forced="excluded: the ports stage's fallback named it")
+    assert (d.tier, d.rule) == (LEAVE_ALONE, 1) and "fallback" in d.why
+    # rule 4: nothing earned (a consumer router with SSH: role linux) -> truly_fragile, the only promotable one
+    d = judge(dev([22], TPLINK))
+    assert (d.tier, d.rule, d.promotable) == (TRULY_FRAGILE, 4, True)
+    assert not any(judge(x).promotable for x in (netgear_ssh, dev([554], APC)))
+    assert not judge(ot, ot_light=True).promotable and not judge(ot).promotable
+
+
+def test_rule_5_order_ot_text_then_old_software_then_promotion():
+    base = judge(dev([22], TPLINK))                       # rule 4, promotable
+    product = Reads(product_tier=INFRASTRUCTURE, product_pattern="ssh-example-router")
+    # promotion alone: the one move toward depth
+    up = tiers.after_reads(base, product)
+    assert (up.tier, up.rule) == (INFRASTRUCTURE, 5) and "ssh-example-router" in up.why and not up.promotable
+    # old software is judged before promotion: truly_fragile, no promotion
+    old = tiers.after_reads(base, Reads(old_software=True, product_tier=INFRASTRUCTURE, product_pattern="p"))
+    assert (old.tier, old.rule, old.promotable) == (TRULY_FRAGILE, 5, False)
+    # OT/medical text before both: leave_alone (truly_fragile only under fragile_ot_light)
+    ot = tiers.after_reads(base, Reads(ot_text=True, old_software=True, product_tier=EMBEDDED, product_pattern="p"))
+    assert (ot.tier, ot.rule) == (LEAVE_ALONE, 5)
+    ot_light = tiers.after_reads(base, Reads(ot_text=True, product_tier=EMBEDDED, product_pattern="p"), ot_light=True)
+    assert (ot_light.tier, ot_light.rule) == (TRULY_FRAGILE, 5)
+
+
+def test_light_reads_only_ever_lower_an_earned_tier():
+    """Rule 6: OT text and old software lower an earned tier; a product match never raises one (not rule 4)."""
+    infra = judge(dev([22], NETGEAR))
+    assert tiers.after_reads(infra, Reads(old_software=True)).tier == TRULY_FRAGILE
+    assert tiers.after_reads(infra, Reads(ot_text=True)).tier == LEAVE_ALONE
+    assert tiers.after_reads(infra, Reads(ot_text=True), ot_light=True).tier == TRULY_FRAGILE
+    emb = judge(dev([554], HIKVISION))
+    assert tiers.after_reads(emb, Reads(product_tier=INFRASTRUCTURE, product_pattern="p")) == emb
+    for t in TIERS:
+        for r in (Reads(), Reads(ot_text=True), Reads(old_software=True),
+                  Reads(product_tier=INFRASTRUCTURE, product_pattern="p")):
+            d = Decision(t, 3, "earned", False)
+            assert TIERS.index(tiers.after_reads(d, r).tier) >= TIERS.index(t)
+
+
+def test_leave_alone_never_moves():
+    for d in (judge(dev([502], ACME)), judge(dev([22], TPLINK), forced="site scope.fragile")):
+        assert d.tier == LEAVE_ALONE
+        for r in (Reads(product_tier=INFRASTRUCTURE, product_pattern="p"), Reads(ot_text=True), Reads()):
+            assert tiers.after_reads(d, r, ot_light=True).tier == LEAVE_ALONE
+
+
+def test_a_promotion_needs_a_named_pattern_and_a_deep_tier():
+    base = judge(dev([22], TPLINK))
+    for r in (Reads(product_tier=INFRASTRUCTURE), Reads(product_tier=INFRASTRUCTURE, product_pattern=" "),
+              Reads(product_tier=INFRASTRUCTURE, product_pattern=7), Reads(product_tier=TRULY_FRAGILE, product_pattern="p"),
+              Reads(product_tier=LEAVE_ALONE, product_pattern="p"), Reads(product_tier="deep", product_pattern="p")):
+        assert tiers.after_reads(base, r) == base
+    assert tiers.after_reads(base, Reads(product_tier=EMBEDDED, product_pattern="cam-x")).tier == EMBEDDED
+
+
+@pytest.mark.parametrize("reads", [None, {"product_tier": INFRASTRUCTURE, "product_pattern": "p"}, "infrastructure"])
+def test_reads_that_are_not_reads_change_nothing(reads):
+    base = judge(dev([22], TPLINK))
+    assert tiers.after_reads(base, reads) == base
+
+
+@pytest.mark.parametrize("decision", [None, ("infrastructure", 4, "x", True), Decision("deep", 4, "x", True),
+                                      Decision(INFRASTRUCTURE, 4, "x", "yes")])
+def test_a_decision_that_is_not_one_reads_as_leave_alone(decision):
+    out = tiers.after_reads(decision, Reads(product_tier=INFRASTRUCTURE, product_pattern="p"))
+    assert out.tier == LEAVE_ALONE and out.rule == 1
+
+
+# --- rule 1: forced leave_alone (every path its own test) -----------------------------------------------------------
+
+def test_a_forced_reason_is_leave_alone():
+    d = judge(dev([22], NETGEAR), forced="the auto-fragile set gained it after the plan (versions backstop)")
+    assert (d.tier, d.rule, d.promotable) == (LEAVE_ALONE, 1, False) and "backstop" in d.why
+
+
+@pytest.mark.parametrize("forced", ["", "  ", 0, ["x"]])
+def test_a_forced_reason_that_is_not_text_is_still_leave_alone(forced):
+    d = tiers.decide(dev([22], NETGEAR), ("network-maker",), RS, forced=forced)
+    assert d.tier == LEAVE_ALONE and d.rule == 1
+
+
+@pytest.mark.parametrize("signatures", [None, (), [], "network-maker", ("network-maker", ""), ("network-maker", 7),
+                                        ("network-maker", "network-maker"), {"network-maker": 1}],
+                         ids=["none", "empty-tuple", "empty-list", "text", "blank", "not-text", "duplicate", "mapping"])
+def test_unreadable_signatures_are_leave_alone(signatures):
+    d = tiers.decide(dev([22], NETGEAR), signatures, RS)
+    assert (d.tier, d.rule) == (LEAVE_ALONE, 1)
+
+
+def test_a_list_of_signatures_is_read_like_a_tuple():
+    assert tiers.decide(dev([22], NETGEAR), ["network-maker"], RS).tier == INFRASTRUCTURE
+
+
+def test_a_signature_the_built_in_table_does_not_name_is_leave_alone():
+    """I3: a site signature (or any id the built-in table lacks) never earns: the device is not judged at all."""
+    d = tiers.decide(dev([22], NETGEAR), ("network-maker", "site-bgp"), RS)
+    assert (d.tier, d.rule) == (LEAVE_ALONE, 1) and "site-bgp" in d.why
+
+
+@pytest.mark.parametrize("sig, ports", [("ot-ics-ports", [502]), ("ot-ics-ports", [102]), ("ot-ics-ports", [44818]),
+                                        ("medical-ports", [104]), ("medical-ports", [2575])])
+def test_every_ot_or_medical_device_is_leave_alone_without_the_opt_in(sig, ports):
+    """I13 (pure side): forced signal, no fragile_ot_light -> leave_alone; with it, truly_fragile, never more."""
+    for vendor in (NETGEAR, HIKVISION, ACME, ""):
+        device = dev([22, *ports], vendor)
+        assert sig in sigs(device)
+        assert (judge(device).tier, judge(device).rule) == (LEAVE_ALONE, 1)
+        assert (judge(device, ot_light=True).tier, judge(device, ot_light=True).rule) == (TRULY_FRAGILE, 2)
+
+
+@pytest.mark.parametrize("ot_light", ["yes", 1, None])
+def test_the_ot_opt_in_must_be_exactly_true(ot_light):
+    assert judge(dev([502], ACME), ot_light=ot_light).tier == LEAVE_ALONE
+
+
+def test_a_device_that_cannot_be_judged_is_leave_alone():
+    broken = dev([22], NETGEAR)
+    del broken["ports"]
+    d = tiers.decide(broken, ("network-maker",), RS)
+    assert (d.tier, d.rule) == (LEAVE_ALONE, 1) and "could not be judged" in d.why
+    assert tiers.decide("192.0.2.10", ("network-maker",), RS).tier == LEAVE_ALONE
+
+
+# --- the ruleset: built-in only, whole, or no judgement at all (every refusal path) ----------------------------------
+
+def test_a_site_layered_ruleset_is_refused(tmp_path):
+    """I3: tiers read the built-in ruleset only; site roles go first in a layered set, so it is refused whole."""
+    site = tmp_path / "site-rules.yml"
+    site.write_text("roles:\n  - role: network-device\n    when: { ports_any: [22] }\n")
+    layered = load_layers(CONFIG_RULES, site)
+    with pytest.raises(TierError, match="built-in"):
+        tiers.decide(dev([22], TPLINK), ("network-maker",), layered)
+
+
+def test_a_site_layered_ruleset_without_a_site_file_is_the_built_in_one():
+    assert tiers.decide(dev([22], NETGEAR), ("network-maker",), load_layers(CONFIG_RULES, None)).tier == INFRASTRUCTURE
+
+
+def test_a_ruleset_with_no_table_is_refused(tmp_path):
+    rs = load(CONFIG_RULES)
+    rs.tiers = None
+    with pytest.raises(TierError, match="table"):
+        tiers.decide(dev([22], NETGEAR), ("network-maker",), rs)
+
+
+def test_a_ruleset_with_a_tier_error_is_refused():
+    rs = load(CONFIG_RULES)
+    rs.tier_errors.append("fragile_tiers: something")
+    with pytest.raises(TierError):
+        tiers.decide(dev([22], NETGEAR), ("network-maker",), rs)
+
+
+def test_a_ruleset_with_a_fragile_error_is_refused():
+    rs = load(CONFIG_RULES)
+    rs.fragile_error("fragile[0]: something")
+    with pytest.raises(TierError):
+        tiers.decide(dev([22], NETGEAR), ("network-maker",), rs)
+
+
+def test_a_ruleset_holding_a_non_built_in_signature_is_refused():
+    from scanengine.rules import FragileSig
+    rs = load(CONFIG_RULES)
+    rs.fragile.append(FragileSig("site-extra", {"ports_any": [5020]}, builtin=False))
+    with pytest.raises(TierError):
+        tiers.decide(dev([22], NETGEAR), ("network-maker",), rs)
+
+
+def test_a_table_that_does_not_name_exactly_the_loaded_signatures_is_refused():
+    rs = load(CONFIG_RULES)
+    rs.tiers = {k: v for k, v in rs.tiers.items() if k != "power-maker"}
+    with pytest.raises(TierError):
+        tiers.decide(dev([22], NETGEAR), ("network-maker",), rs)
+    rs = load(CONFIG_RULES)
+    rs.tiers = {**rs.tiers, "network-maker": "infrastructure"}
+    with pytest.raises(TierError):
+        tiers.decide(dev([22], NETGEAR), ("network-maker",), rs)
+
+
+def test_a_printer_row_without_the_printer_maker_list_is_refused():
+    rs = load(CONFIG_RULES)
+    rs.fragile = [s for s in rs.fragile if s.id != "printer-maker"]
+    rs.tiers = {k: v for k, v in rs.tiers.items() if k != "printer-maker"}
+    with pytest.raises(TierError, match="printer-maker"):
+        tiers.decide(dev([9100], BROTHER), ("printer-ports",), rs)
+
+
+@pytest.mark.parametrize("ruleset", [None, {}, "rules.yml"])
+def test_something_that_is_not_a_ruleset_is_refused(ruleset):
+    with pytest.raises(TierError):
+        tiers.decide(dev([22], NETGEAR), ("network-maker",), ruleset)
+
+
+def test_site_roles_never_raise_a_tier_even_when_smuggled_into_the_roles():
+    """I3 belt and braces: a built-in-shaped set whose roles were changed after load is not something tiers can see,
+    so the role is judged with the built-in role list the set carries; a test pins that the shipped list puts a TP-Link
+    SSH box at linux, and that a role rule added in front changes the judgement (so the site refusal above matters)."""
+    rs = load(CONFIG_RULES)
+    assert tiers.decide(dev([22], TPLINK), ("network-maker",), rs).tier == TRULY_FRAGILE
+    rs.roles.insert(0, RoleRule("network-device", {"ports_any": [22]}))
+    assert tiers.decide(dev([22], TPLINK), ("network-maker",), rs).tier == INFRASTRUCTURE
+
+
+# --- I6: port-only signatures and server makers ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("ports, families, expect", [
+    ([902, 443], (), {"hypervisor-esxi-auth"}),
+    ([5480], (), {"hypervisor-vcenter"}),
+    ([8006], (), {"hypervisor-proxmox"}),
+    ([427, 443], (), {"hypervisor-esxi-slp"}),
+    ([179], (), {"network-bgp"}),
+    ([179], ("network-device",), {"network-bgp", "embedded-ttl"}),
+    ([22, 179], (), {"network-bgp"}),
+], ids=["902+443", "5480", "8006", "427+443", "179", "179+ttl", "22+179-linux"])
+@pytest.mark.parametrize("on_link", [False, True], ids=["off-link", "on-link"])
+def test_port_only_signatures_earn_nothing_alone(ports, families, expect, on_link):
+    device = dev(ports, ACME, on_link=on_link, families=families)
+    assert expect <= set(sigs(device))
+    d = judge(device)
+    assert (d.tier, d.rule) == (TRULY_FRAGILE, 4)
+
+
+@pytest.mark.parametrize("vendor", [DELL, HPE, LENOVO, SUPERMICRO])
+@pytest.mark.parametrize("ports", [[902, 443], [902, 443, 22], [5480], [8006], [8006, 22]])
+def test_a_server_maker_never_counts_for_a_hypervisor_row(vendor, ports):
+    """MF7: ESXi runs on every server maker's box; a maker is no hypervisor evidence."""
+    d = judge(dev(ports, vendor))
+    assert d.tier in (TRULY_FRAGILE, EMBEDDED)
+    assert d.tier != INFRASTRUCTURE
+
+
+@pytest.mark.parametrize("ports, sig", [([902, 443], "hypervisor-esxi-auth"), ([5480], "hypervisor-vcenter"),
+                                        ([8006], "hypervisor-proxmox")])
+def test_the_guards_own_hypervisor_record_earns_infrastructure(ports, sig):
+    device = dev(ports, ACME, on_link=False)
+    assert judge(device, hv_confirmed=True).tier == INFRASTRUCTURE
+    assert judge(device, hv_confirmed=False).tier == TRULY_FRAGILE
+
+
+@pytest.mark.parametrize("hv", ["confirmed", 1, None, {"verdict": "confirmed"}])
+def test_only_exactly_true_counts_as_the_guards_hypervisor_record(hv):
+    assert judge(dev([902, 443], ACME), hv_confirmed=hv).tier == TRULY_FRAGILE
+
+
+def test_the_slp_row_never_earns_even_with_a_hypervisor_record():
+    assert judge(dev([427, 443], ACME), hv_confirmed=True).tier == TRULY_FRAGILE
+
+
+def test_a_router_maker_with_ssh_and_bgp_is_infrastructure_but_bgp_alone_is_not():
+    assert tier(dev([22, 179], JUNIPER)) == INFRASTRUCTURE
+    assert tier(dev([179], JUNIPER)) == TRULY_FRAGILE          # no SSH: the role is not network-device
+    assert tier(dev([22, 179], ACME)) == TRULY_FRAGILE         # a Linux FRR router: role linux
+
+
+# --- I1 (run.json side): recorded hypervisor and role are never read -------------------------------------------------
+
+def test_a_recorded_hypervisor_verdict_is_never_read():
+    """MF4: run.json `hypervisor` says confirmed (inventory copies it onto the device), the guard saw no read."""
+    recorded = {"verdict": "confirmed", "product": {"api_type": "HostAgent", "product_line": "embeddedEsx"}}
+    device = dev([902, 443], ACME, hypervisor=recorded)
+    assert tier(device) == TRULY_FRAGILE
+    # nor does it move the role: a Netgear SSH box whose record says ESXi keeps the network-device judgement
+    assert tier(dev([22], NETGEAR, hypervisor=recorded)) == INFRASTRUCTURE
+
+
+def test_a_recorded_role_is_never_read():
+    assert tier(dev([22], TPLINK, role="network-device")) == TRULY_FRAGILE
+    assert tier(dev([22], NETGEAR, role="linux")) == INFRASTRUCTURE
+
+
+def test_decide_does_not_change_the_device():
+    device = dev([22, 3306], CISCO, unconfirmed=[9100], hypervisor={"verdict": "confirmed"})
+    before = repr(device)
+    judge(device)
+    assert repr(device) == before
+
+
+# --- [J] an unconfirmed port never raises a tier ---------------------------------------------------------------------
+
+def test_the_network_role_must_hold_on_the_confirmed_ports_too():
+    # SSH seen only unconfirmed: the confirmed ports alone give no role
+    assert tier(dev([], NETGEAR, unconfirmed=[22])) == TRULY_FRAGILE
+
+
+def test_the_network_role_must_hold_on_the_full_ports_too():
+    # Cisco Systems with SSH and an unconfirmed MySQL: the full list says server (NEXT 315's ports_none)
+    assert tier(dev([22], CISCO)) == INFRASTRUCTURE
+    assert tier(dev([22], CISCO, unconfirmed=[3306])) == TRULY_FRAGILE
+
+
+def test_a_printer_job_port_must_be_confirmed():
+    assert tier(dev([9100], ACME)) == EMBEDDED
+    assert tier(dev([631], ACME, unconfirmed=[9100])) == TRULY_FRAGILE
+    assert tier(dev([515], ACME, on_link=False)) == EMBEDDED
+
+
+def test_a_udp_port_is_no_printer_job_port():
+    device = dev([631], ACME)
+    device["ports"].append({"port": 9100, "proto": "udp", "product": ""})
+    assert tier(device) == TRULY_FRAGILE
+
+
+# --- I16: unknown-network fixtures, at least three makers per tier ---------------------------------------------------
+
+INFRA_CASES = [
+    ("netgear ssh", dev([22], NETGEAR)),
+    ("zyxel ssh", dev([22, 443], ZYXEL)),
+    ("draytek ssh", dev([22, 80], DRAYTEK)),
+    ("ubiquiti ssh no 554", dev([22, 443], UBIQUITI)),
+    ("juniper ssh + bgp", dev([22, 179], JUNIPER)),
+    ("cisco ssh, no server port", dev([22, 443], CISCO)),
+]
+EMBEDDED_CASES = [
+    ("ubiquiti ssh + 554", dev([22, 554], UBIQUITI)),
+    ("hikvision camera", dev([80, 554], HIKVISION)),
+    ("axis camera off-link", dev([554], on_link=False)),
+    ("brother printer 9100", dev([80, 9100], BROTHER)),
+    ("hp inc printer 631 + web", dev([80, 443, 631], HPINC)),
+    ("kyocera web only", dev([80, 443], KYOCERA)),
+    ("yealink phone", dev([80, 5060], YEALINK)),
+    ("dell idrac web only", dev([443], DELL)),
+    ("supermicro ipmi web", dev([80, 443], SUPERMICRO)),
+]
+TRULY_CASES = [
+    ("tp-link consumer router ssh", dev([22, 80], TPLINK)),
+    ("tenda router ssh", dev([22, 80], TENDA)),
+    ("d-link router ssh", dev([22], DLINK)),
+    ("mac sharing a printer (631)", dev([22, 631, 5000, 7000], APPLE)),
+    ("server maker 902+443 no read", dev([902, 443], DELL)),
+    ("apc ups card", dev([80, 443], APC)),
+    ("unknown maker web only", dev([80], ACME)),
+    ("netgear off-link ssh (no maker)", dev([22, 179], NETGEAR, on_link=False)),
+    ("telnet unix-like", dev([23], ACME, families=("unix-like",))),
+]
+LEAVE_CASES = [
+    ("netgear ssh + modbus", dev([22, 502], NETGEAR)),
+    ("siemens-ish s7 off-link", dev([102], on_link=False)),
+    ("ethernet/ip", dev([80, 44818], ACME)),
+    ("dicom", dev([104], DELL)),
+    ("hl7", dev([2575], HPE)),
+]
+
+
+@pytest.mark.parametrize("name, device", INFRA_CASES, ids=[c[0] for c in INFRA_CASES])
+def test_unknown_network_infrastructure(name, device):
+    assert sigs(device) and tier(device) == INFRASTRUCTURE
+
+
+@pytest.mark.parametrize("name, device", EMBEDDED_CASES, ids=[c[0] for c in EMBEDDED_CASES])
+def test_unknown_network_embedded(name, device):
+    assert sigs(device) and tier(device) == EMBEDDED
+
+
+@pytest.mark.parametrize("name, device", TRULY_CASES, ids=[c[0] for c in TRULY_CASES])
+def test_unknown_network_truly_fragile(name, device):
+    assert sigs(device) and tier(device) == TRULY_FRAGILE
+
+
+@pytest.mark.parametrize("name, device", LEAVE_CASES, ids=[c[0] for c in LEAVE_CASES])
+def test_unknown_network_leave_alone(name, device):
+    assert sigs(device) and tier(device) == LEAVE_ALONE
+
+
+def test_the_fixtures_cover_at_least_three_makers_per_tier():
+    for cases in (INFRA_CASES, EMBEDDED_CASES, TRULY_CASES, LEAVE_CASES):
+        assert len({c[1]["vendor"] for c in cases}) >= 3
+
+
+def test_a_kubernetes_node_with_bgp_is_not_fragile_and_gets_no_tier():
+    """I16: after NEXT 339 a node with 179 and a confirmed Kubernetes port matches no signature; were it ever asked
+    about, a device with no signature is leave_alone (fail closed)."""
+    node = dev([22, 179, 6443, 10250], DELL)
+    assert sigs(node) == ()
+    assert tiers.decide(node, sigs(node), RS).tier == LEAVE_ALONE
+
+
+# --- importers and purity ---------------------------------------------------------------------------------------------
+
+def _imports(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text())
+    out = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            out |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            out.add(node.module or "")
+            if node.module == "scanengine":
+                out |= {f"scanengine.{a.name}" for a in node.names}
+    return out
+
+
+def test_only_the_guard_may_import_tiers():
+    """§1.1: tiers.py is called by the guard only (no stage, the pipeline, the app or the CLI). T1 has no importer yet."""
+    importers = []
+    for root in ("scanengine", "app"):
+        for path in sorted((REPO / root).rglob("*.py")):
+            if path.name == "tiers.py" and path.parent.name == "scanengine":
+                continue
+            if "scanengine.tiers" in _imports(path):
+                importers.append(path.relative_to(REPO).as_posix())
+    assert set(importers) <= {"scanengine/guard.py"}, importers
+
+
+def test_tiers_is_pure():
+    """No I/O, no clock, no process, no socket: it imports only these, and names no file or network call."""
+    path = REPO / "scanengine" / "tiers.py"
+    assert _imports(path) <= {"dataclasses", "re", "scanengine.rules"}
+    tree = ast.parse(path.read_text())
+    used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | \
+        {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    banned = {"open", "Path", "socket", "subprocess", "time", "sleep", "monotonic", "read_text", "write_text", "os",
+              "json", "load_layers", "load", "print", "eval", "exec", "__import__"}
+    assert not used & banned, used & banned
