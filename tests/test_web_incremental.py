@@ -261,3 +261,28 @@ def test_352_the_first_run_after_the_filter_came_in_scans_everything_and_says_wh
     assert result.counts["carried"] == 0 and result.counts["carry_note"] == note
     assert count_word("carry_note", note) == note
     assert result.counts["template_filter"]         # this run records it, so the next one can carry
+
+
+# NEXT 361 final MIN-3: a per-call file whose own scrub failed (an OSError while a timeout was in flight) still gives the
+# merged nuclei.jsonl and the shared copies no raw exchange
+RAW = {"request": "GET / HTTP/1.1\r\nX-Auth: SECRET-PASSWORD\r\n\r\n", "response": "HTTP/1.1 200 OK\r\n\r\nSECRET-PASSWORD",
+       "curl-command": "curl -H 'X-Auth: SECRET-PASSWORD' 'http://192.0.2.5:80/'"}
+
+
+def test_next361_the_merge_drops_the_raw_exchange_and_keeps_the_findings(tmp_path):
+    hit = nl("a") | {"matched-at": "http://192.0.2.5:80/x"}
+    (tmp_path / web.PASS_A_JSONL).write_text(json.dumps(hit | RAW) + "\n" + json.dumps(nl("b") | RAW)[:60])   # + torn
+    assert web._merge_findings_counted(tmp_path) == (1, 1)
+    merged = (tmp_path / "nuclei.jsonl").read_text()
+    assert "SECRET" not in merged and json.loads(merged.splitlines()[0]) == hit
+
+
+def test_next361_the_shared_copies_drop_the_raw_exchange(tmp_path):
+    hit = nl("a") | {"matched-at": "http://192.0.2.5:80/x"}
+    (tmp_path / web.PASS_A_JSONL).write_text(json.dumps(hit | RAW) + "\n")
+    web._copy_shared(tmp_path, {"http://192.0.2.5:80": ["http://192.0.2.6:80"]})
+    lines = (tmp_path / web.SHARED_JSONL).read_text().splitlines()
+    assert len(lines) == 1 and "SECRET" not in lines[0] and not set(RAW) & set(json.loads(lines[0]))
+    (tmp_path / web.SHARED_JSONL).write_text(json.dumps(hit | RAW | {"shared_from": "x"}) + "\n")   # an older copy
+    web._merge_findings_counted(tmp_path)
+    assert "SECRET" not in (tmp_path / "nuclei.jsonl").read_text()

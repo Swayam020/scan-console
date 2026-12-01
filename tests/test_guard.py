@@ -1702,8 +1702,7 @@ def test_next361_a_failed_scrub_is_audited_and_never_hides_the_calls_own_error(c
 
 # NEXT 361 r1 (pen SHOULD-2 + Swayam RUNS-KEEP-1N): the sweep scrubs only the files this run's own nuclei calls listed
 def listed_raw(ctx, rel: str) -> Path:
-    """A file a call of this run wrote and whose own scrub never ran (the engine killed mid-call), listed as the guard
-    lists it."""
+    """A file a call of this run wrote and whose own scrub did not clean it, listed as the guard lists it."""
     path = ctx.run_dir / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(RAW_HIT) + "\n")
@@ -1712,12 +1711,104 @@ def listed_raw(ctx, rel: str) -> Path:
     return path
 
 
-def test_next361_the_next_nuclei_call_sweeps_what_a_killed_call_left(ctx, tmp_path):
-    left = listed_raw(ctx, "nuclei/dev1-a.jsonl")
+def test_next361_a_call_start_never_sweeps_the_listed_files(ctx, tmp_path, monkeypatch):
+    """Final MIN-1 (scan time): a nuclei call scrubs its own file and the files whose own scrub failed, never every
+    listed file (O(calls^2): the 1,000-device harness's web stage went 58 -> 119 s). Counted work, not time."""
+    left = [listed_raw(ctx, f"nuclei/dev{i}-a.jsonl") for i in range(40)]
+    seen = []
+    real = _guard.scrub_nuclei_jsonl
+    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", lambda path: (seen.append(path), real(path)))
     g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)])
     g.call("nuclei", NUCLEI_JLE, "n.log")
-    assert json.loads(left.read_text()) == RAW_HIT_KEPT
-    assert (ctx.run_dir / _guard.NUCLEI_OUTPUTS).read_text().splitlines() == ["nuclei/dev1-a.jsonl", "nuclei.jsonl"]
+    assert [p.name for p in seen] == ["nuclei.jsonl"]
+    assert all(json.loads(p.read_text()) == RAW_HIT for p in left)      # the run-end sweep's work, not a call's
+    assert (ctx.run_dir / _guard.NUCLEI_OUTPUTS).read_text().splitlines()[-1] == "nuclei.jsonl"
+    g.sweep_nuclei_raw(running_too=True)
+    assert all(json.loads(p.read_text()) == RAW_HIT_KEPT for p in left)
+
+
+def test_next361_a_file_whose_own_scrub_failed_is_retried_at_the_next_call(ctx, tmp_path, monkeypatch):
+    real, fail = _guard.scrub_nuclei_jsonl, {"on": True}
+
+    def flaky(path):
+        if fail["on"]:
+            raise OSError("disk full")
+        real(path)
+    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", flaky)
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)])
+    with pytest.raises(OSError, match="disk full"):
+        g.call("nuclei", NUCLEI_JLE, "n.log")
+    first = ctx.run_dir / "nuclei.jsonl"
+    assert json.loads(first.read_text()) == RAW_HIT and g._scrub_failed == {first}
+    fail["on"] = False
+    assert g.call("nuclei", ["-u", "http://192.0.2.5:80", "-as", "-jle", "other.jsonl"], "n2.log") == 0
+    assert json.loads(first.read_text()) == RAW_HIT_KEPT and g._scrub_failed == set()
+
+
+def test_next361_a_call_inside_an_outer_except_still_fails_on_its_own_scrub(ctx, tmp_path, monkeypatch):
+    """Final MIN-2: the call's own error is recorded explicitly; an outer handler's exception is not the call's."""
+    def broken(path):
+        raise OSError("disk full")
+    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", broken)
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)])
+    try:
+        raise KeyError("the caller's own handled error")
+    except KeyError:
+        with pytest.raises(OSError, match="disk full"):
+            g.call("nuclei", NUCLEI_JLE, "n.log")
+
+
+@pytest.mark.parametrize("exc", [ValueError("embedded null byte"), RecursionError("deep")])
+def test_next361_any_scrub_failure_is_audited(ctx, tmp_path, monkeypatch, exc):
+    """Final nit 2: not only an OSError; alone the failure is still the call's error."""
+    def broken(path):
+        raise exc
+    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", broken)
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)])
+    with pytest.raises(type(exc)):
+        g.call("nuclei", NUCLEI_JLE, "n.log")
+    assert audit_lines(tmp_path)[-1]["result"] == "SCRUB-FAILED"
+
+
+def test_next361_a_listed_line_with_a_nul_is_audited_and_the_sweep_goes_on(ctx, tmp_path):
+    with open(ctx.run_dir / _guard.NUCLEI_OUTPUTS, "w") as f:
+        f.write("bad\x00name.jsonl\n")
+    ok = listed_raw(ctx, "nuclei/dev1-a.jsonl")
+    nuclei_guard(ctx, tmp_path).sweep_nuclei_raw(running_too=True)
+    assert json.loads(ok.read_text()) == RAW_HIT_KEPT
+    assert any(r["result"] == "SCRUB-FAILED" for r in audit_lines(tmp_path))
+
+
+def test_next361_a_failed_write_leaves_the_original_whole(tmp_path, monkeypatch):
+    """Final nit 7 (mutant G11, a non-atomic write): the rename fails, the original keeps every byte, no temp is left."""
+    path = tmp_path / "n.jsonl"
+    path.write_text(json.dumps(RAW_HIT) + "\n")
+    before = path.read_bytes()
+
+    def refused(a, b):
+        raise OSError("rename refused")
+    monkeypatch.setattr(_guard.os, "replace", refused)
+    with pytest.raises(OSError, match="rename refused"):
+        _guard.scrub_nuclei_jsonl(path)
+    assert path.read_bytes() == before and [p.name for p in tmp_path.iterdir()] == ["n.jsonl"]
+
+
+def test_next361_the_sweep_does_not_follow_a_directory_symlink_to_a_sibling_run(ctx, tmp_path):
+    """Final MIN-4 (RUNS-KEEP-1N; mutant G8, normpath for resolve): a directory symlink inside this run's folder that
+    points at another run folder: the listed file behind it is that run's and stays exactly as it is."""
+    sibling = tmp_path / "20261130_100000"
+    sibling.mkdir()
+    old = sibling / "nuclei.jsonl"
+    old.write_text(json.dumps(RAW_HIT) + "\n")
+    before = old.read_bytes(), old.stat().st_mtime_ns, old.stat().st_ino
+    (ctx.run_dir / "link").symlink_to(sibling, target_is_directory=True)
+    with open(ctx.run_dir / _guard.NUCLEI_OUTPUTS, "w") as f:
+        f.write("link/nuclei.jsonl\n")
+    nuclei_guard(ctx, tmp_path).sweep_nuclei_raw(running_too=True)
+    assert (old.read_bytes(), old.stat().st_mtime_ns, old.stat().st_ino) == before
+    assert sorted(p.name for p in sibling.iterdir()) == ["nuclei.jsonl"]
+
+
 
 
 def test_next361_the_sweep_skips_a_file_a_running_call_still_writes(ctx, tmp_path):
@@ -1744,8 +1835,8 @@ def test_next361_the_sweep_never_touches_another_run_folder(ctx, tmp_path):
     assert (old.read_bytes(), old.stat().st_mtime_ns) == before
 
 
-def test_next361_a_failed_sweep_is_audited_and_the_call_goes_on(ctx, tmp_path, monkeypatch):
-    listed_raw(ctx, "nuclei/dev1-a.jsonl")
+def test_next361_a_failed_sweep_is_audited_and_goes_on(ctx, tmp_path, monkeypatch):
+    bad, good = listed_raw(ctx, "nuclei/dev1-a.jsonl"), listed_raw(ctx, "nuclei/dev2-a.jsonl")
     real = _guard.scrub_nuclei_jsonl
 
     def broken_for_the_old_file(path):
@@ -1753,7 +1844,6 @@ def test_next361_a_failed_sweep_is_audited_and_the_call_goes_on(ctx, tmp_path, m
             raise OSError("read-only")
         real(path)
     monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", broken_for_the_old_file)
-    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)])
-    assert g.call("nuclei", NUCLEI_JLE, "n.log") == 0
-    assert "SECRET" not in (ctx.run_dir / "nuclei.jsonl").read_text()
+    nuclei_guard(ctx, tmp_path).sweep_nuclei_raw(running_too=True)     # never raises
+    assert json.loads(good.read_text()) == RAW_HIT_KEPT and json.loads(bad.read_text()) == RAW_HIT
     assert any(r["result"] == "SCRUB-FAILED" and "read-only" in r["reason"] for r in audit_lines(tmp_path))
