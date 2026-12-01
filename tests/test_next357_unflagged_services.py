@@ -111,6 +111,8 @@ def real(ports, vendor="", unconfirmed=()):
     ("Kyocera Document Solutions", (80, 3306), "unknown", "database-on-printer-maker"),
     ("Brother Industries", (9100, 3306), "printer", "database-on-printer-maker"),
     ("HP Inc.", (631, 1433), "printer", "database-on-printer-maker"),
+    ("Raysharp Technology", (80, 1433), "unknown", "database-on-camera-maker"),
+    ("Canon Inc.", (80, 27017), "unknown", "database-on-printer-maker"),
     ("Ubiquiti Inc", (22, 27017), "network-device", "database-on-endpoint"),
     ("Fortinet, Inc.", (22, 3306), "network-device", "database-on-endpoint"),
 ])
