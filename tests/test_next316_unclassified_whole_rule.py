@@ -74,9 +74,26 @@ def test_a_rule_of_one_condition_is_offered_as_before():
     assert _offered(RoleRule("kiosk", {"name_regex": "(?i)^kiosk-"}), _dev(netbios="KIOSC-01"))
 
 
-@pytest.mark.parametrize("junk", [{"ports": None}, {"ports": [None, "x"]}, {"names": None}, {"vendor": None},
-                                  {"ports": [{"port": 80}]}])
+def test_the_page_s_own_device_an_unknown_one_gets_the_maker_offer_only_when_the_rest_holds():
+    """Review 6abaa88e SHOULD-1: the console's page shows only devices with no role."""
+    rule = RoleRule("kiosk", {"vendor_regex": "(?i)acme kiosks", "name_regex": "(?i)^kiosk-"})
+    assert _offered(rule, _dev(vendor="Acme Kiosks Ltd", netbios="KIOSK-01"))
+    assert not _offered(rule, _dev(vendor="Acme Kiosks Ltd", netbios="DESK-01"))
+
+
+JUNK_RULE = RoleRule("kiosk", {"vendor_regex": "(?i)acme", "ports_all": [80, 443], "product_regex": "(?i)acmeos"})
+
+
+def test_the_junk_cases_control_is_offered():
+    assert _offered(JUNK_RULE, _dev(ports=(80,), vendor="Acme", product="AcmeOS 2"))     # one port short, the rest holds
+
+
+@pytest.mark.parametrize("junk", [{"ports": None}, {"ports": [None, "x"]}, {"vendor": None}, {"ports": [{"port": 80}]}])
 def test_a_junk_record_gets_no_offer_and_no_error(junk):
-    rule = RoleRule("kiosk", {"vendor_regex": "(?i)acme", "ports_all": [80, 443], "product_regex": "x"})
-    dev = {**_dev(ports=(80,), vendor="Acme"), **junk}
-    unclassified.suggest(dev, [rule])                                 # must not raise
+    dev = {**_dev(ports=(80,), vendor="Acme", product="AcmeOS 2"), **junk}
+    assert not _offered(JUNK_RULE, dev)                               # and no raise
+
+
+def test_junk_the_rule_never_reads_changes_nothing():
+    dev = {**_dev(ports=(80,), vendor="Acme", product="AcmeOS 2"), "names": None}
+    assert _offered(JUNK_RULE, dev)

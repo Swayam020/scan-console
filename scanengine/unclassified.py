@@ -90,7 +90,9 @@ def _rest_holds(rule: RoleRule, device: dict, subject: str) -> bool:
     """NEXT 316: every condition of `rule` but `subject` (the one a near miss reads) holds for the device, as the engine's own
     matcher reads it, so a pasted rule would give the device its role once that one is settled: a site rule pairing a maker
     with ports_all, a name, a product or ports_none is offered only to a device it fits (NEXT 308 and 315 checked only the
-    ports beside a maker). A record matches cannot read (junk) gets no offer, never an error."""
+    ports beside a maker). A record matches cannot read (junk) gets no offer, never an error. One known gap: a `role_in`
+    condition reads the page's "unknown" where analyse reads None (inventory.py), so `role_in: [unknown]` may be offered
+    here and never apply; no shipped rule asks it (review 6abaa88e NIT-1)."""
     rest = {k: v for k, v in rule.when.items() if k != subject}
     if not rest:
         return True
@@ -141,8 +143,10 @@ def _is_auto(device: dict, auto_fragile) -> bool:
 
 
 def _vendor_of_a_role(rule: RoleRule, device: dict, auto: bool = False) -> dict | None:
-    """A `vendor_regex` that matched a device this run gave another role to, or none: the evidence
-    quotes the regex it matched, so a reader can see why this role is being offered."""
+    """A `vendor_regex` that matched a device the rule's role did not go to: the evidence quotes the regex it matched, so a
+    reader can see why this role is being offered. Since NEXT 316 the rest of the rule must hold too, so on the console's
+    page (unknown devices, judged by the rules analyse used) this offer appears only when the rules changed after the run
+    or the inventory predates roles; a caller handing another role's device sees it whenever an earlier rule won."""
     want = rule.when.get("vendor_regex")
     vendor = _text(device, "vendor")
     if not want or not vendor or _text(device, "role") == rule.role:
