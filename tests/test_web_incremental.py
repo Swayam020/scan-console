@@ -286,3 +286,20 @@ def test_next361_the_shared_copies_drop_the_raw_exchange(tmp_path):
     (tmp_path / web.SHARED_JSONL).write_text(json.dumps(hit | RAW | {"shared_from": "x"}) + "\n")   # an older copy
     web._merge_findings_counted(tmp_path)
     assert "SECRET" not in (tmp_path / "nuclei.jsonl").read_text()
+
+
+# NEXT 392 (361 r2 critical N-c): a name call's rename takes the guard's scrub lock, so a concurrent retry of the
+# same file (its own scrub failed under a timeout) cannot interleave with the in-place rewrite
+def test_next392_the_name_rename_holds_the_guards_scrub_lock(tmp_path, monkeypatch):
+    import threading as _t
+    lock = _t.Lock()
+    held = []
+    monkeypatch.setattr(web, "_rename_lines", lambda path, probes: held.append(lock.locked()))
+    web._rename_held(type("G", (), {"scrub_lock": lock})(), tmp_path / "x.jsonl", [])
+    web._rename_held(object(), tmp_path / "x.jsonl", [])         # a guard without the lock (a test double): no lock
+    assert held == [True, False]
+
+
+def test_next392_every_name_rename_in_the_stage_goes_through_the_lock():
+    src = (web.__file__ and open(web.__file__).read())
+    assert "_rename_lines(ctx.run_dir" not in src and src.count("_rename_held(ctx.guard, ctx.run_dir / job.out_") == 2

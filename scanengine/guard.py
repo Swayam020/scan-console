@@ -869,10 +869,20 @@ class Guard:
                     self._procs.discard(proc)
                     self._jle_running.discard(out)
                 if out is not None:             # NEXT 361: however the call ended (exit, timeout, window, Stop)
+                    # NEXT 392 (N-a): a Stop from another thread ends wait() normally: it is the call's error, so a
+                    # failed scrub is audited and the call still says Stopped (the stage reads stopped, not failed)
+                    if pending is None and self.stopped:
+                        pending = Stopped("run was stopped")
                     self._scrub(out, in_flight=pending)
         if self.stopped:
             raise Stopped("run was stopped")
         return rc
+
+    @property
+    def scrub_lock(self) -> threading.Lock:
+        """NEXT 392 (N-c): the one lock every scrub takes; a stage that rewrites a nuclei file in place (web.py's name
+        rename) holds it too, so a retry of that file never interleaves with the rewrite."""
+        return self._scrub_lock
 
     def _scrub(self, path: Path, in_flight: BaseException | None) -> None:
         """scrub_nuclei_jsonl on one call's file, audited when it fails (critical r0 NIT-5): a failure while the
