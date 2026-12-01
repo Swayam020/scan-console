@@ -483,9 +483,11 @@ def _scan_gaps(run: RunState) -> dict | None:
         return sorted(((str(k), v) for k, v in got.items() if type(v) is int),
                       key=lambda kv: (-kv[1], kv[0])) if isinstance(got, dict) else []
 
-    gaps = {"version_hosts": rows("versions", "failed", ("ip", "reason")),
-            "port_groups": [{**g, "hosts": [h for h in g["hosts"] if isinstance(h, str)]
-                             if isinstance(g["hosts"], list) else []}
+    # NEXT 391 (385 r0 SHOULD-1): a failed version call's or port group's reason is the tool's own text and can hold an
+    # exception naming a path on the scanner; Appendix J prints it with no path (no_paths, as the stage reasons)
+    gaps = {"version_hosts": [{**h, "reason": no_paths(h["reason"])} for h in rows("versions", "failed", ("ip", "reason"))],
+            "port_groups": [{**g, "reason": no_paths(g["reason"]),
+                             "hosts": [h for h in g["hosts"] if isinstance(h, str)] if isinstance(g["hosts"], list) else []}
                             for g in rows("ports", "failed_groups", ("group", "hosts", "reason"))],
             "unmapped_tech": tally("pass_b_unmapped_tech"),
             "unmapped_templates": tally("pass_b_unmapped_templates"),
@@ -1322,13 +1324,17 @@ ANNEX_COUNT_CAP = 20      # r7d (NIT-5): Appendix J prints a long list or mappin
 
 
 def annex_count(value):
-    """One count as Appendix J prints it: word for word, a long list or mapping cut at ANNEX_COUNT_CAP items."""
+    """One count as Appendix J prints it: word for word, a long list or mapping cut at ANNEX_COUNT_CAP items, with no path
+    on the scanner (NEXT 391: the versions `failed` and ports `failed_groups` lists carry the tool's own reasons; a value
+    holding no path is returned as it was)."""
     if isinstance(value, dict) and len(value) > ANNEX_COUNT_CAP:
         head = dict(list(value.items())[:ANNEX_COUNT_CAP])
-        return f"{head} … and {len(value) - ANNEX_COUNT_CAP} more"
+        return no_paths(f"{head} … and {len(value) - ANNEX_COUNT_CAP} more")
     if isinstance(value, (list, tuple)) and len(value) > ANNEX_COUNT_CAP:
-        return f"{list(value[:ANNEX_COUNT_CAP])} … and {len(value) - ANNEX_COUNT_CAP} more"
-    return value
+        return no_paths(f"{list(value[:ANNEX_COUNT_CAP])} … and {len(value) - ANNEX_COUNT_CAP} more")
+    text = str(value) if isinstance(value, (dict, list, tuple)) else value
+    clean = no_paths(text)
+    return value if clean == text else clean          # pen 391: no path, the value itself (type kept)
 
 
 def count_word(key, value):
@@ -1363,6 +1369,7 @@ _ENV = Environment(loader=FileSystemLoader(str(TEMPLATES)),
 _ENV.filters["css"] = _css_string
 _ENV.filters["count_word"] = lambda kv: count_word(*kv)   # r7d: (key, value) -> what main prints
 _ENV.filters["annex_count"] = annex_count
+_ENV.filters["no_paths"] = no_paths              # NEXT 391: Appendix J's stage reasons
 _ENV.filters["role_word"] = report_main.role_word       # pen 1 Dec: "unknown" prints as the console's "Not identified yet"
 _ENV.filters["plural"] = plural          # every count in the page agrees its noun through this
 _ENV.filters["client"] = client_text     # the main report's titles and actions (S3: the LAN console's words)
