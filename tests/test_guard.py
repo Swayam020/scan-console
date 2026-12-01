@@ -1907,3 +1907,16 @@ def test_next392_a_stop_with_a_failed_scrub_ends_the_call_stopped(ctx, tmp_path,
     finally:
         t.join()
     assert audit_lines(tmp_path)[-1]["result"] == "SCRUB-FAILED"
+    assert g._scrub_failed == {ctx.run_dir / "nuclei.jsonl"}       # 392 review NIT-1: in flight, it is still retried
+
+
+def test_next392_the_real_guards_scrub_lock_is_the_one_its_scrubs_take(ctx, tmp_path, monkeypatch):
+    """392 review MINOR-1 (mutants MG1/MG2: the property renamed, or a fresh lock): the web rename holds the very lock the
+    guard's own scrub takes."""
+    from scanengine.stages import web
+    g = nuclei_guard(ctx, tmp_path)
+    assert g.scrub_lock is g._scrub_lock and g.scrub_lock is g.scrub_lock
+    held = []
+    monkeypatch.setattr(web, "_rename_lines", lambda path, probes: held.append(g._scrub_lock.locked()))
+    web._rename_held(g, ctx.run_dir / "nuclei.jsonl", [])
+    assert held == [True]

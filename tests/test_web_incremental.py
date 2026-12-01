@@ -301,5 +301,6 @@ def test_next392_the_name_rename_holds_the_guards_scrub_lock(tmp_path, monkeypat
 
 
 def test_next392_every_name_rename_in_the_stage_goes_through_the_lock():
-    src = (web.__file__ and open(web.__file__).read())
+    from pathlib import Path as _P
+    src = _P(web.__file__).read_text()
     assert "_rename_lines(ctx.run_dir" not in src and src.count("_rename_held(ctx.guard, ctx.run_dir / job.out_") == 2
