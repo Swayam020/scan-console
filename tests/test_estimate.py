@@ -474,11 +474,11 @@ def test_share_basis_after_a_partial_ports_stage_counts_only_confirmed_hosts(tmp
 from scanengine import autofragile, rules                      # noqa: E402
 from helpers import tool_infos                                  # noqa: E402
 
-# the design's time table: hosts x 27 / rate (naabu_rate or nmap_lone_rate), in seconds
-Z4_CELLS = [(SCALE, 254, True, 6.9), (SCALE, 254, False, 22.9),
-            (SCALE, 1000, True, 27.0), (SCALE, 1000, False, 90.0),
-            (TODAY, 254, True, 22.9), (TODAY, 254, False, 22.9),
-            (TODAY, 1000, True, 90.0), (TODAY, 1000, False, 90.0)]
+# the design's time table: hosts x 37 / rate (naabu_rate or nmap_lone_rate), in seconds (NEXT 343 T2: 27 -> 37 ports)
+Z4_CELLS = [(SCALE, 254, True, 9.4), (SCALE, 254, False, 31.3),
+            (SCALE, 1000, True, 37.0), (SCALE, 1000, False, 123.3),
+            (TODAY, 254, True, 31.3), (TODAY, 254, False, 31.3),
+            (TODAY, 1000, True, 123.3), (TODAY, 1000, False, 123.3)]
 
 
 def _real_ruleset():
@@ -488,7 +488,7 @@ def _real_ruleset():
 @pytest.mark.parametrize("preset,hosts,naabu,seconds", Z4_CELLS)
 def test_z4_table_cell(preset, hosts, naabu, seconds):
     n = len(autofragile.extra_ports({"top_ports": 100}, (), _real_ruleset(), naabu))
-    assert n == 27                                  # the length comes from extra_ports, not typed here
+    assert n == 37                                  # the length comes from extra_ports, not typed here
     base = {"hosts": hosts, "ports": 100, "naabu": naabu}
     added = estimate("ports", {**base, "extra": n}, preset) - estimate("ports", base, preset)
     assert abs(added - seconds) <= 1                # whole-second ceilings
@@ -503,9 +503,9 @@ def test_z4_full_with_naabu_bills_nothing():
 
 def test_z4_full_without_naabu_bills_the_call():
     n = len(autofragile.extra_ports({"top_ports": "full"}, (), _real_ruleset(), False))
-    assert n == 27
+    assert n == 37
     base = {"hosts": 1000, "ports": "full", "naabu": False}
-    assert estimate("ports", {**base, "extra": n}, SCALE) - estimate("ports", base, SCALE) in (90, 91)
+    assert estimate("ports", {**base, "extra": n}, SCALE) - estimate("ports", base, SCALE) in (123, 124)
 
 
 def _ports_counts(run, profile, tools, **kw):
@@ -581,7 +581,7 @@ def test_z4_site_rules_reaching_the_helper(tmp_path):
     good = tmp_path / "good.yml"
     good.write_text("fragile:\n  - id: site-lab-plc\n    when: { ports_any: [8888] }\n")
     got = _ports_counts(run, {"top_ports": 100}, tools, site_rules=good)
-    assert got["extra"] == 27 and "basis" not in got
+    assert got["extra"] == 37 and "basis" not in got
 
 
 # --- NEXT 58 b: web per device, tls per mass call (Task 16: web 74 s est / 254 s, tls 120 / 303) ---

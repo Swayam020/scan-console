@@ -34,6 +34,7 @@ VENDORS = {
     "hp": "Hewlett Packard",
     "azurewave": "AzureWave Technology Inc.", "liteon": "Liteon Technology Corporation",
     "honhai": "Hon Hai Precision Ind. Co.,Ltd.",
+    "rockwell": "Rockwell Automation", "gehc": "GE Healthcare",            # NEXT 343 T2
 }
 PREFIX = {key: f"0010{i:02X}" for i, key in enumerate(VENDORS)}
 OUI = {PREFIX[k]: name for k, name in VENDORS.items()}
@@ -84,8 +85,9 @@ PORT_ROWS = [
     ("printer-ports", [631, 22], "unix-like"),
     ("camera-ports", [554], "unix-like"), ("camera-ports", [37777], "unix-like"),
     *[("ot-ics-ports", [p], "unix-like") for p in (502, 102, 44818, 20000, 2404, 1911, 4911, 9600,
-                                                    789, 18245, 18246)],
-    *[("medical-ports", [p], "windows") for p in (104, 2575, 11112)],
+                                                    789, 18245, 18246, 4840, 1962, 2455, 1217, 20547, 5094)],
+    ("ot-ics-melsec", [5006, 5007], "unix-like"),
+    *[("medical-ports", [p], "windows") for p in (104, 2575, 11112, 2761, 2762)],
     ("hypervisor-esxi-auth", [902, 443, 22], "unix-like"),
     ("hypervisor-esxi-slp", [427, 443], "unix-like"),
     ("hypervisor-vcenter", [5480, 22], "unix-like"),
@@ -131,6 +133,10 @@ VENDOR_ROWS = [
     ("network-maker", "sagemcom", [53, 80, 443]),
     ("network-maker", "asus", [53, 80, 443]),
     ("camera-maker", "bosch", [80, 8000]),                      # no 554
+    ("ot-maker", "rockwell", [80]),                             # NEXT 343 T2
+    ("ot-maker", "rockwell", []),
+    ("medical-maker", "gehc", [80, 443]),
+    ("medical-maker", "gehc", []),
 ]
 
 
@@ -495,33 +501,34 @@ def test_a_site_signature_adds_hosts(tmp_path):
 # --- extra_ports -------------------------------------------------------------------------------------
 
 SIGNATURE_PORTS = {9100, 515, 631, 554, 37777, 502, 102, 44818, 20000, 2404, 1911, 4911, 9600, 789,
-                   18245, 18246, 104, 2575, 11112, 902, 443, 427, 5480, 8006, 5060, 5061, 179}
+                   18245, 18246, 104, 2575, 11112, 902, 443, 427, 5480, 8006, 5060, 5061, 179,
+                   4840, 1962, 2455, 1217, 20547, 5094, 5006, 5007, 2761, 2762}      # NEXT 343 T2: + 10
 
 
-def test_the_signature_ports_are_the_designs_27():
-    assert len(SIGNATURE_PORTS) == 27
+def test_the_signature_ports_are_the_designs_37():
+    assert len(SIGNATURE_PORTS) == 37
     got = autofragile.signature_ports(RULES)
-    assert len(got) == 27 and set(got) == SIGNATURE_PORTS
+    assert len(got) == 37 and set(got) == SIGNATURE_PORTS
 
 
 @pytest.mark.parametrize("naabu", [True, False])
-def test_quick_lists_the_27(naabu):
+def test_quick_lists_the_37(naabu):
     got = extra_ports(PROFILES["quick"], (), RULES, naabu)
-    assert len(got) == 27 and set(got) == SIGNATURE_PORTS
+    assert len(got) == 37 and set(got) == SIGNATURE_PORTS
 
 
 @pytest.mark.parametrize("naabu", [True, False])
-def test_standard_lists_its_ai_ports_and_the_27(naabu):
+def test_standard_lists_its_ai_ports_and_the_37(naabu):
     got = extra_ports(PROFILES["standard"], (), RULES, naabu)
     assert got[:5] == [11434, 7860, 8188, 6274, 6333]
     assert got[5:43] == common_ports.ports()                       # FIX 1: the common service ports
-    assert set(got[43:]) == SIGNATURE_PORTS and len(got) == 70
+    assert set(got[43:]) == SIGNATURE_PORTS and len(got) == 80
 
 
-def test_full_without_naabu_lists_the_27():
+def test_full_without_naabu_lists_the_37():
     """nmap caps `full` at the top 1000: the signature ports are not all in it."""
     got = extra_ports(PROFILES["full"], (), RULES, False)
-    assert len(got) == 27 and set(got) == SIGNATURE_PORTS
+    assert len(got) == 37 and set(got) == SIGNATURE_PORTS
 
 
 def test_full_with_naabu_lists_none():
@@ -531,7 +538,7 @@ def test_full_with_naabu_lists_none():
 def test_site_extra_ports_join_once():
     got = extra_ports(PROFILES["quick"], (8888, 502, 8888), RULES, True)
     assert got[0] == 8888 and got.count(502) == 1 and got.count(8888) == 1
-    assert len(got) == 28
+    assert len(got) == 38
 
 
 def test_only_built_in_signatures_add_ports(tmp_path):

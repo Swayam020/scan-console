@@ -21,6 +21,7 @@ export function mount(host, feed, ctx) {
   // sweep 2 #25: config/rules.yml's fragile signature ids (a family, or its prefix) in plain words. Each rule is a guess from a maker,
   // a port or a ping reply, so every word is hedged (review 322dc82b SHOULD 2); the first match wins, so a longer id goes first
   const SIG_WORDS = [['printer', 'Looks like a printer'], ['camera', 'Looks like a camera or recorder'], ['ot-ics', 'May be industrial control equipment'],
+    ['ot-maker', 'May be industrial control equipment'],
     ['medical', 'May be medical equipment'], ['hypervisor', 'Looks like a virtual machine host'], ['bmc', 'May be a server management card'],
     ['power', 'May be a UPS or power unit'], ['voip', 'Looks like a desk phone'], ['network-bgp', 'Looks like a router'], ['network', 'Looks like network equipment'],
     ['embedded-ttl', 'Answers ping like a router or small device'], ['embedded', 'Looks like a small embedded device']];
