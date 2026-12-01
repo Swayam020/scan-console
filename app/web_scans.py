@@ -170,19 +170,24 @@ def _preview(site: Site, range_text: str) -> dict:
 
 # The probed tool inventory, read **once per console process**: the gate has to know what a run of
 # this host could start, and the only way to know is to run each found tool's fixed version argv
-# (`scanengine/tools.py:144-159`, each capped at 10 s). A page view may not pay that on every request,
+# (`scanengine/tools.py`: `inventory`, side by side, each probe capped at 10 s and an identity probe
+# that runs out of time asked once more under 30 s). A page view may not pay that on every request,
 # so the first gate call probes the host and every later one reuses that answer — it is a property of
 # this host, not of this request. Keyed on the identity of the seam itself, because a replaced
 # `tools.inventory` *is* a different host (a test's fake, a reloaded module), and an inventory cached
-# across that would tell a page about tools this machine has not got.
+# across that would tell a page about tools this machine has not got. An answer in which any tool's
+# probe ran out of time (NEXT 393) is about that moment's load, not this host, so it is used for the
+# page that asked and probed again on the next one; a clean answer is kept as before.
 _PROBED: tuple[object, dict] | None = None
 
 
 def _probed_inventory() -> dict:
-    """This host's probing inventory: probed the first time the gate is asked, remembered after."""
+    """This host's probing inventory: probed the first time the gate is asked, remembered after
+    (unless a tool could not be confirmed in time)."""
     global _PROBED
     seam = tools.inventory
-    if _PROBED is None or _PROBED[0] is not seam:
+    if _PROBED is None or _PROBED[0] is not seam \
+            or any(info.timed_out for info in _PROBED[1].values()):
         _PROBED = (seam, seam(probe=True))
     return _PROBED[1]
 

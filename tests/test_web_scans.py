@@ -612,6 +612,31 @@ def test_a_binary_that_fails_its_identity_check_is_a_gap_only_a_probe_can_find(t
     assert launcher.argvs == []
 
 
+def test_a_tool_too_busy_to_confirm_is_a_busy_gap_and_is_probed_again_next_time(tmp_path, monkeypatch):
+    """NEXT 393: a probe that ran out of time says "busy, try again", never "replace it", and still
+    refuses the POST the CLI would refuse; the console does not keep that answer for the life of the
+    process (it is about this moment's load, not this host), so the next page probes again, and a
+    clean answer is then kept as before."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    busy = host_infos()
+    busy["nmap"] = tools.ToolInfo("nmap", "/opt/nmap", False, None,
+                                  tools.TIMED_OUT.format(name="nmap"), timed_out=True)
+    answers, probes = [busy, busy, host_infos()], []
+
+    def seam(search=None, probe=False):
+        probes.append(probe)
+        return dict(answers[min(len(probes) - 1, 2)])
+    monkeypatch.setattr(tools, "inventory", seam)
+    body = unescape(client.get(f"/scans/new?site={SITE}").text)
+    assert "try again in a few minutes: the machine was too busy to confirm nmap" in body
+    assert "replace it" not in body and INSTALL not in body
+    assert post(client, app).status_code == 400 and launcher.argvs == []
+    body = unescape(client.get(f"/scans/new?site={SITE}").text)
+    assert "too busy" not in body
+    client.get(f"/scans/new?site={SITE}")
+    assert probes == [True, True, True]          # busy, busy (the POST), clean; then kept
+
+
 def test_a_broken_exceptions_file_costs_the_form_nothing_and_starts_the_run(tmp_path, monkeypatch):
     """The page's gate reads the site's `exceptions.yml` as the CLI's does, so both ask the same
     questions of one folder — and an unreadable item is an annotation on the run, never a reason to

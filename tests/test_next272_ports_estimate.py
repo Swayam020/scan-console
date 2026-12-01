@@ -104,6 +104,7 @@ def test_without_naabu_the_bound_is_higher_under_scale(sites, monkeypatch, capsy
 def test_the_proposal_runs_no_tool(sites, monkeypatch, capsys):
     site_new()
     monkeypatch.setattr(cli.tools, "identify", lambda *a, **k: pytest.fail("identify ran a tool"))
+    monkeypatch.setattr(cli.tools, "identity_check", lambda *a, **k: pytest.fail("identity_check ran a tool"))
     monkeypatch.setattr(cli.tools, "version", lambda *a, **k: pytest.fail("version ran a tool"))
     monkeypatch.setattr(cli.tools, "has_raw_caps", lambda *a, **k: pytest.fail("getcap ran"))
     naabu(monkeypatch, True)

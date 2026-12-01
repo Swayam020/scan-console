@@ -62,6 +62,9 @@ ENV_MAX_AGE_HOURS = 24
 NOT_FOUND = "not found on PATH (~/.local/bin first)"
 INSTALL = "install it (see README: Tool installation)"
 REPLACED = "replace it: the binary at {path} is not {name}"
+# NEXT 393: a probe that ran out of time twice says nothing about the binary, so its fix is to ask again
+# on a quieter machine, never to replace a binary that may be fine. The tool still is not used.
+BUSY = "try again in a few minutes: the machine was too busy to confirm {name}"
 NO_RAW = "no raw sockets: SYN and UDP fall back"
 RAW_OK = "raw sockets available"
 # spec §5 `:132-136`: a step the operator runs by hand on each raw-socket tool; the app never calls
@@ -226,7 +229,10 @@ def _tool_checks(infos: dict, selected) -> list[Check]:
         if info is None or not info.path:
             detail, fix = NOT_FOUND, INSTALL
         elif info.rejected:
-            detail, fix = info.rejected, REPLACED.format(path=info.path, name=name)
+            # rejected either way (not usable, so it blocks a stage with no other route); only the
+            # fix differs: a timed-out probe is asked again, a wrong binary is replaced
+            detail, fix = info.rejected, (BUSY if info.timed_out is True else REPLACED).format(
+                path=info.path, name=name)
         else:
             checks.append(Check(f"tool:{name}", True, _found(info), "", False))
             continue

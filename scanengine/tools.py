@@ -7,7 +7,9 @@ import os
 import re
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 LOCAL_BIN = Path.home() / ".local" / "bin"
@@ -25,7 +27,8 @@ STAGE_TOOLS = ("nmap", "nuclei", "naabu", "arp-scan", "nxc", "httpx", "testssl",
 # testssl.sh in mass mode (one call over the tls stage's targets file, plan E).
 TOOL_ALIASES = {"testssl-mass": "testssl"}
 # Fixed local argv per tool, so a version probe can never reach the network: the ProjectDiscovery
-# tools get -duc, which switches their update-server check off, and every probe times out at 10 s.
+# tools get -duc, which switches their update-server check off, and every probe times out at 10 s
+# (an identity probe that does is asked once more under 30 s: IDENTITY_TIMEOUTS, NEXT 393).
 VERSION_ARGS = {"nmap": ["--version"], "nuclei": ["-version", "-duc"],
                 "naabu": ["-version", "-duc"], "httpx": ["-version", "-duc"],
                 "nxc": ["--version"], "testssl": ["--version"],
@@ -43,6 +46,25 @@ IDENTITY: dict[str, tuple[list[str] | None, str]] = {
     # only iputils' ping names its suite; a BusyBox ping prints its own usage banner instead
     "ping": (None, r"iputils")}
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# NEXT 393 (1 Dec): under three test suites' load the probe inventory took ~30 s and nxc and testssl,
+# both fine, were refused as "not nxc ... replace it". A probe that runs out of time says nothing about
+# the binary, so it is its own answer. It is retried once with a longer limit (a tool's identity wait is
+# at most sum(IDENTITY_TIMEOUTS) = 40 s), and a tool still unconfirmed after that is rejected with the
+# busy words below: it is never run, because "unconfirmed" is never "confirmed".
+IDENTITY_TIMEOUTS = (10, 30)
+TIMED_OUT = "could not confirm {name} in time: the machine is busy; try again"
+# The per-tool probes run side by side, one worker per tool on the fixed list at most, so the
+# inventory takes about as long as its slowest tool (worst case: getcap 5 s + 40 s + version 10 s),
+# not the sum of all nine. Each worker runs the same fixed argv a serial inventory ran.
+PROBE_WORKERS = len(BINARIES)
+
+
+class Identity(Enum):
+    """What an identity probe found. Only CONFIRMED lets a tool run; every other answer, and any
+    value that is not one of these, keeps it out of the guard's paths."""
+    CONFIRMED = "confirmed"
+    WRONG = "wrong"            # answered, and not as that tool; or could not be started at all
+    TIMED_OUT = "timed out"    # no answer within either limit: nothing is known about the binary
 
 
 @dataclass(frozen=True)
@@ -52,6 +74,12 @@ class ToolInfo:
     privileged: bool
     version: str | None = None
     rejected: str | None = None    # why a found binary is not used; set only by a probing inventory
+    timed_out: bool = False        # rejected because its identity probe ran out of time (NEXT 393)
+
+    def __post_init__(self):
+        if self.timed_out and not self.rejected:
+            # a tool that could not be confirmed is never a usable one: refuse to build it as such
+            raise ValueError(f"{self.name}: a timed-out tool must carry its rejection")
 
 
 def _search_path() -> str:
@@ -137,15 +165,23 @@ def scrubbed_environ() -> dict[str, str]:
             and name.upper() not in PROXY_NAMES}
 
 
-def _output(path: str, argv: list[str], run) -> str | None:
-    """stdout + stderr of a fixed local probe argv, ANSI colour stripped; None on any error. The probe
-    starts with the scrubbed environment, as a scan call does (env-strip review MAJOR-1)."""
+def _probe(path: str, argv: list[str], run, limit: int) -> tuple[str | None, bool]:
+    """(stdout + stderr of a fixed local probe argv, ANSI colour stripped, or None on any error;
+    whether the error was the time limit). The probe starts with the scrubbed environment, as a scan
+    call does (env-strip review MAJOR-1)."""
     try:
-        out = run([path, *argv], capture_output=True, text=True, timeout=10,
+        out = run([path, *argv], capture_output=True, text=True, timeout=limit,
                   stdin=subprocess.DEVNULL, env=scrubbed_environ())
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return ANSI_RE.sub("", f"{out.stdout or ''}\n{out.stderr or ''}")
+    except subprocess.TimeoutExpired:
+        return None, True
+    except OSError:
+        return None, False
+    return ANSI_RE.sub("", f"{out.stdout or ''}\n{out.stderr or ''}"), False
+
+
+def _output(path: str, argv: list[str], run) -> str | None:
+    """A version probe's text, or None on any error or timeout (10 s)."""
+    return _probe(path, argv, run, IDENTITY_TIMEOUTS[0])[0]
 
 
 def version(name: str, path: str, run=subprocess.run) -> str | None:
@@ -169,33 +205,60 @@ def version(name: str, path: str, run=subprocess.run) -> str | None:
     return fallback
 
 
-def identify(name: str, path: str, run=subprocess.run) -> bool:
-    """Whether the binary at path is the tool it is named after; False on any error, so a binary
-    that cannot prove what it is never runs a scan."""
+def identity_check(name: str, path: str, run=subprocess.run) -> Identity:
+    """Whether the binary at path is the tool it is named after. A probe that runs out of time is
+    asked once more under the longer limit, with the same argv; still no answer is TIMED_OUT, which
+    says nothing about the binary. Any other error (it cannot be started) and any answer without the
+    tool's own words is WRONG, as is a name with no identity on file."""
     argv, pattern = IDENTITY.get(name, (None, None))
     argv = argv if argv is not None else VERSION_ARGS.get(name)
     if pattern is None or argv is None:
-        return False
-    text = _output(path, argv, run)
-    return text is not None and re.search(pattern, text, re.IGNORECASE | re.MULTILINE) is not None
+        return Identity.WRONG
+    for limit in IDENTITY_TIMEOUTS:
+        text, timed_out = _probe(path, argv, run, limit)
+        if not timed_out:
+            break
+    else:
+        return Identity.TIMED_OUT
+    if text is not None and re.search(pattern, text, re.IGNORECASE | re.MULTILINE) is not None:
+        return Identity.CONFIRMED
+    return Identity.WRONG
 
 
-def inventory(search: str | None = None, probe: bool = False) -> dict[str, ToolInfo]:
+def identify(name: str, path: str, run=subprocess.run) -> bool:
+    """Whether the binary at path is the tool it is named after; False on any error or timeout, so a
+    binary that cannot prove what it is never runs a scan."""
+    return identity_check(name, path, run=run) is Identity.CONFIRMED
+
+
+def _tool_info(name: str, search: str | None, probe: bool, run) -> ToolInfo:
+    """One tool's inventory row. Allow-only: a probed tool keeps no rejection only when its identity
+    is CONFIRMED; TIMED_OUT gets the busy words, and anything else the wrong-binary words."""
+    path = find(name, search)
+    privileged = bool(path) and name in RAW_TOOLS and has_raw_caps(path, run=run)
+    if not (path and probe):
+        return ToolInfo(name, path, privileged)
+    outcome = identity_check(name, path, run=run)
+    if outcome is Identity.CONFIRMED:
+        return ToolInfo(name, path, privileged, version(name, path, run=run))
+    if outcome is Identity.TIMED_OUT:
+        return ToolInfo(name, path, privileged, None, TIMED_OUT.format(name=name), timed_out=True)
+    return ToolInfo(name, path, privileged, None, f"not {name}: identity check failed")
+
+
+def inventory(search: str | None = None, probe: bool = False,
+              run=subprocess.run) -> dict[str, ToolInfo]:
     """`probe` runs each found tool's version argv and identity check; only a run asks for it,
     because the console reads the inventory on every page view and must never execute a scanning
     tool. A found binary that fails the identity check is kept (the run records it) but marked
-    rejected, so paths() leaves it out and its stage skips as missing."""
-    infos = {}
-    for name in BINARIES:
-        path = find(name, search)
-        privileged = bool(path) and name in RAW_TOOLS and has_raw_caps(path)
-        if path and probe and not identify(name, path):
-            infos[name] = ToolInfo(name, path, privileged, None,
-                                   f"not {name}: identity check failed")
-            continue
-        infos[name] = ToolInfo(name, path, privileged,
-                               version(name, path) if path and probe else None)
-    return infos
+    rejected, so paths() leaves it out and its stage skips as missing. A probing inventory runs the
+    tools side by side in a pool of at most PROBE_WORKERS; the rows come back in BINARIES order, and
+    an error no probe classifies stops the whole inventory, as a serial one would."""
+    if not probe:
+        return {name: _tool_info(name, search, False, run) for name in BINARIES}
+    with ThreadPoolExecutor(max_workers=PROBE_WORKERS) as pool:
+        rows = {name: pool.submit(_tool_info, name, search, True, run) for name in BINARIES}
+        return {name: row.result() for name, row in rows.items()}
 
 
 def paths(infos: dict[str, ToolInfo]) -> dict[str, str]:

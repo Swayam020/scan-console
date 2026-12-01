@@ -1991,7 +1991,8 @@ def cmd_engagement_check(args) -> int:
 def cmd_tools(args) -> int:
     """Probes each found tool (version + identity): run by a person, never by the console."""
     for name, info in tools.inventory(probe=True).items():
-        status = "MISSING" if not info.path else "REJECTED" if info.rejected else "yes"
+        status = ("MISSING" if not info.path else "BUSY" if info.rejected and info.timed_out
+                  else "REJECTED" if info.rejected else "yes")
         print(f"{name:<10} {status:<8} {info.version or '':<8} "
               f"{'privileged' if info.privileged else '':<11} {info.path or ''}"
               + (f"  ({info.rejected})" if info.rejected else ""))
