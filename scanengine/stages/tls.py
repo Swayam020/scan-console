@@ -280,7 +280,8 @@ NOT_TLS = "this service did not offer TLS"
 # NEXT 327: testssl writes the `Scan interrupted` footer whenever it ends with SCAN_TIME 0: on a MAX_WAIT_TEST kill (its TERM
 # trap) and when it exits early on its own (fatal(); "doesn't seem to be a TLS/SSL enabled server" then exit under
 # --warnings batch). The parent's own words for a kill, under the killed child's command line in the mass log
-# (get_next_message_testing_parallel_result): "timeout" and "stopped".
+# (get_next_message_testing_parallel_result): "timeout" (MAX_WAIT_TEST) and "stopped" (only from the parent's own
+# cleanup(), normally the budget TERM that `budget_out` already reads first).
 KILL_WORDS = frozenset({"Test timed out before it completed.", "Test was stopped before it completed."})
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _JSONFILE = re.compile(r"--jsonfile (\S+)")

@@ -152,7 +152,8 @@ def cannot_connect(target):
 KILLED_ROWS = _rows({"id": "SSLv2", "severity": "OK", "finding": "not offered"})          # what a killed child leaves
 
 
-def play(tmp_path, bodies, killed=(), log=True, retry_answers=()):
+def play(tmp_path, bodies, killed=(), log=True, retry_answers=(), kill_line="Test timed out before it completed.",
+         colour=lambda line: line):
     """testssl-mass: each line's JSON from `bodies` (target -> text; default a good one) and the parent's log block for it,
     "Test timed out before it completed." for a target in `killed`; `log=False` writes no mass log. A single `testssl` call is a
     retry: recorded, answered with a good JSON only for a target in `retry_answers`."""
@@ -170,8 +171,8 @@ def play(tmp_path, bodies, killed=(), log=True, retry_answers=()):
             toks = line.split(" ")
             target, js = toks[-1], tmp_path / toks[toks.index("--jsonfile") + 1]
             js.write_text(bodies.get(target, TESTSSL_JSON))
-            out += ["=" * 40, f"/usr/bin/testssl --quiet --mode parallel --jsonfile {js} {' '.join(toks[2:])}"]
-            out += ["", "Test timed out before it completed.", ""] if target in killed else \
+            out += [colour("=" * 40), colour(f"/usr/bin/testssl --quiet --mode parallel --jsonfile {js} {' '.join(toks[2:])}")]
+            out += ["", colour(kill_line), ""] if target in killed else \
                    [f" Start 2026-12-01 10:44:21        -->> {target} <<--", f" Done 2026-12-01 10:45:21 [  60s] -->> {target} <<--"]
         if log:
             with open(tmp_path / tls.MASS_LOG, "a") as f:
@@ -220,6 +221,23 @@ def test_a_a_kill_in_the_mass_log_stays_a_timeout_whatever_the_rows_say(tmp_path
     result, seen = judge(tmp_path, bodies, killed={DB, ALT, WEB})
     assert sorted(seen["retries"]) == sorted([DB, ALT, WEB])
     assert result.counts["errors"] == {tls.MASS_TIMEOUT: 3} and result.counts["skipped"] == 0
+
+
+def bold(line):
+    return f"\x1b[1m{line}\x1b[m"
+
+
+@pytest.mark.parametrize("kw", [{"colour": bold}, {"kill_line": "Test was stopped before it completed."},
+                                {"colour": bold, "kill_line": "Test was stopped before it completed."}],
+                         ids=["colour-codes", "stopped", "both"])
+def test_a_kill_is_read_through_colour_codes_and_in_either_of_the_parents_words(tmp_path, kw):
+    """Review S2 (critical 1ad5e5bb): testssl 3.2.5 prints the bar, command line and kill line uncoloured, and "stopped" comes
+    from the parent's own cleanup(); a later version that colours them, or that stop, must still keep the killed child's retry
+    even when its JSON already holds the not-TLS row."""
+    result, seen = judge(tmp_path, {DB: _rows(not_tls(DB))}, killed={DB}, **kw)
+    assert seen["retries"] == [DB]
+    assert result.counts["errors"] == {tls.MASS_TIMEOUT: 1} and result.counts["skipped"] == 0
+    assert tls.killed_in_mass_log(tmp_path) == {"192.0.2.5_3306.json"}
 
 
 def test_scan_problem_is_read_before_not_tls(tmp_path):
