@@ -40,8 +40,15 @@ export function buildPlan(feed, model) {
     for (const it of byKey.values()) if (it.kind === 'vuln') it.sure = !!it.sureAt && rankOf(it.sureAt) >= rankOf(it.level);   // confirmed only when a confirmed row sits at the group's worst level (review 2)
     for (const it of byKey.values()) { it.kevNoScore = model.kevNoScore(it.rows, it.level); it.kevWord = model.kevWord(it.rows, it.level); }   // pen 30 Nov: "Known exploited, no score" (findings: no rows, never)
     for (const it of byKey.values()) it.zero = it.kind === 'vuln' && it.level === 'unknown' && model.allZero(it.rows);   // NEXT 248: every row at 0.0
-    // a "banner only" finding is the same problem as the CVE matches already in the plan: drop it when every device it names is covered
-    const vulnDevs = new Set(); for (const it of byKey.values()) if (it.kind === 'vuln' || it.key.startsWith(`f:${WEB_KEV_RULE}`)) it.devs.forEach((_, id) => vulnDevs.add(id));
+    // a "banner only" finding is the same problem as the CVE matches already in the plan: drop it when every device it names is covered;
+    // NEXT 379: a kept web check hit covers a device only when it names every banner-only KEV CVE there (report_plan banner_cves)
+    const vulnDevs = new Set(); for (const it of byKey.values()) if (it.kind === 'vuln') it.devs.forEach((_, id) => vulnDevs.add(id));
+    const webPre = `f:${WEB_KEV_RULE}:`, webCves = new Map();
+    for (const it of byKey.values()) if (it.key.startsWith(webPre)) it.devs.forEach((_, id) => { if (!webCves.has(id)) webCves.set(id, new Set()); webCves.get(id).add(it.key.slice(webPre.length)); });
+    for (const [id, cves] of webCves) {      // a banner row is always possible (catalog tierOf): the device's own v.possible holds it
+      const b = new Set(((feed.device(id) || {}).possible || []).filter((r) => r && r.kev && r.confidence === 'banner').map((r) => r.cve));
+      if (b.size && [...b].every((c) => cves.has(c))) vulnDevs.add(id);
+    }
     for (const [k, it] of [...byKey]) if (it.kind === 'finding' && /banner/i.test(it.key) && it.devs.size && [...it.devs.keys()].every((id) => vulnDevs.has(id))) byKey.delete(k);
     for (const it of byKey.values()) if (it.kind === 'finding' && /banner/i.test(it.key)) it.sure = false;
     const items = [...byKey.values()];

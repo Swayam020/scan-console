@@ -305,7 +305,7 @@ def _cves(rd: rundata.RunData, device_id: str, tier: str, base: str) -> dict | N
     order = sorted(mine, key=lambda r: (not r.get("kev"), TIERS.index(_tier_of(r)),
                                         -_cvss_score(r.get("cvss")), str(r.get("cve"))))
     keep = order if tier not in TIERS else [r for r in order if _tier_of(r) == tier]
-    kev_unlisted = kev_list_missing(load_kb_as_of(rd.dir))       # NEXT 374: no CISA list loaded, no "no" cell
+    kev_unlisted = kev_list_missing(load_kb_as_of(rd.dir))       # NEXT 374: KEV list missing, no "no" cell
     counts = {key: len(mine) if key == "all"
               else sum(1 for r in mine if _tier_of(r) == key) for key, _ in CVE_CHIPS}
     return {

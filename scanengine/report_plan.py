@@ -272,8 +272,19 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
     for it in by_key.values():
         if it.kind == "vuln":
             it.sure = bool(it.sure_at) and rank_of(it.sure_at) >= rank_of(it.level)
-    # NEXT 354 MF2: a kept web check hit on a KEV CVE covers its devices too (else the banner-only KEV row counts the same device twice)
-    vuln_devs = {d for it in by_key.values() if it.kind == "vuln" or it.key.startswith(f"f:{WEB_KEV_RULE}") for d in it.devs}
+    # a device with CVE matches in the plan covers its banner-only finding (the same software); NEXT 354 MF2 + NEXT 379: a kept
+    # web check hit covers it only when it names every banner-only KEV CVE on that device (another CVE is another flaw)
+    vuln_devs = {d for it in by_key.values() if it.kind == "vuln" for d in it.devs}
+    web_cves: dict = {}
+    for it in by_key.values():
+        if it.key.startswith(f"f:{WEB_KEV_RULE}:"):
+            for d in it.devs:
+                web_cves.setdefault(d, set()).add(it.key[len(f"f:{WEB_KEV_RULE}:"):])
+    banner_cves: dict = {}
+    for r in rows or []:
+        if isinstance(r, dict) and r.get("kev") and r.get("confidence") == "banner" and r.get("device") in by_id:   # plan.js v.possible
+            banner_cves.setdefault(r.get("device"), set()).add(r.get("cve"))
+    vuln_devs |= {d for d, cves in web_cves.items() if banner_cves.get(d) and banner_cves[d] <= cves}
     for k, it in list(by_key.items()):                              # a banner-only finding covered by the CVE matches
         if it.kind == "finding" and BANNER.search(it.key) and it.devs and all(d in vuln_devs for d in it.devs):
             del by_key[k]

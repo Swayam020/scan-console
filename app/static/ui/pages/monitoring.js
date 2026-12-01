@@ -26,8 +26,8 @@ export function mount(host, feed, ctx) {
       held = heldEnd(ctx),
       // the baseline words follow the end state: only done, partial and imported are a baseline
       baseWord = held || (live ? 'This scan is still running' : ['stopped', 'interrupted'].includes(rs) ? 'Stopped part way: not a full baseline' : ['failed', 'unreadable'].includes(rs) ? 'Did not finish: not a full baseline' : ctx.model.noneChecked(feed.state) ? 'No device was fully checked: not a full baseline' : 'This scan is the baseline');   // NEXT 261 (2)
-    const kevOff = ran && ctx.model.kevListMissing(feed.meta.knowledge_base);   // NEXT 354 M2: no CISA list in the KB: not checked, never 0
-    const base = [[t.devices, ctx.model.pl(t.devices, 'device', 'devices')], [t.ports, `open ${ctx.model.pl(t.ports, 'port', 'ports')}`], [ran ? t.matches : live ? 'Not yet' : 'Not checked', `vulnerability ${ctx.model.pl(t.matches, 'match', 'matches')}`], [ran && kevOff ? 'Not checked' : ran ? t.kev : live ? 'Not yet' : 'Not checked', kevOff ? 'known exploited (not checked: no CISA known-exploited list loaded)' : 'known exploited']];
+    const kevOff = ran && ctx.model.kevNotChecked(feed.meta.knowledge_base, t.kev);   // NEXT 354 M2: no CISA list in the KB: not checked, never 0
+    const base = [[t.devices, ctx.model.pl(t.devices, 'device', 'devices')], [t.ports, `open ${ctx.model.pl(t.ports, 'port', 'ports')}`], [ran ? t.matches : live ? 'Not yet' : 'Not checked', `vulnerability ${ctx.model.pl(t.matches, 'match', 'matches')}`], [ran && kevOff ? 'Not checked' : ran ? t.kev : live ? 'Not yet' : 'Not checked', kevOff ? `known exploited (${ctx.model.KEV_MISSING_LOWER})` : 'known exploited']];
     const loop = [['monitor', 'Scan again', 'On the schedule you set, inside the approved window.'], ['changes', 'Compare', 'Against the last scan: new devices, ports and vulnerabilities.'], ['lock', 'Alert', 'One alert per change, to the people you choose.']];
     host.innerHTML = `<div class="page pg-monitoring">${head('Monitoring', 'Scans that repeat on their own, and an alert when something changes.')}
       ${soonBanner('monitor', 'Not set up yet: planned (the Continuous tier)', 'Scheduled scans run only inside the approved window, skip fragile devices and log each window. The first scheduled scan at a site needs your OK.')}
@@ -47,7 +47,7 @@ export function mount(host, feed, ctx) {
       <section class="panel mo-feed"><div class="panel-h"><h2>Alerts</h2></div><div class="panel-b"><p class="steel">No alerts yet. When a repeating scan finds a change, it is listed here with the device, what changed and when.</p></div></section></div>`;
   }
   let last = '', timer = 0;
-  const sig = () => { const t = ctx.model.totals(feed.state), g = feed.state.counts?.agents || {}; return [heldEnd(ctx), t.devices, t.ports, t.matches, t.kev, feed.state.phase.live, ctx.model.matchingRan(feed.state), g.active, g.silent, g.absent, g.not_checked].join('|'); };
+  const sig = () => { const t = ctx.model.totals(feed.state), g = feed.state.counts?.agents || {}; return [heldEnd(ctx), JSON.stringify(feed.meta.knowledge_base ?? null), t.devices, t.ports, t.matches, t.kev, feed.state.phase.live, ctx.model.matchingRan(feed.state), g.active, g.silent, g.absent, g.not_checked].join('|'); };
   const tick = () => { if (timer) return; timer = setTimeout(() => { timer = 0; const s = sig(); if (s !== last) { last = s; render(); } }, 250); };
   const offs = ['reset', 'device', 'vuln', 'update', 'run'].map((ev) => feed.on(ev, ev === 'reset' ? () => { last = sig(); render(); } : tick));
   const redraw = () => { last = sig(); render(); };

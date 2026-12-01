@@ -18,7 +18,7 @@ import pytest
 import test_report_context as trc
 from test_console_tiers import _get, _words, cve_rows, host_url
 from app import web_hosts
-from scanengine import cli
+from scanengine import cli, report_vulns
 from scanengine.report import build_context, render_annex, render_main
 from scanengine.report_vulns import summary_point, vulns_context
 from scanengine.run import StageState
@@ -60,7 +60,7 @@ def _cve_point(ctx):
 
 def test_the_summary_point_says_not_checked_never_zero_without_the_list(tmp_path, site):
     point = _cve_point(_ctx(tmp_path, site, NO_LIST))
-    assert "0 known-exploited" not in point and "(known-exploited not checked: no CISA list loaded)" in point
+    assert "0 known-exploited" not in point and f"({report_vulns.KEV_NOT_CHECKED_LINE})" in point   # NEXT 379: the one sentence
 
 
 @pytest.mark.parametrize("kb", [WITH_LIST, None])     # None: an older vulns.json with no knowledge_base key

@@ -467,6 +467,8 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
             # NEXT 374: the KB was loaded without a CISA known-exploited list (report_plan.kev_list_missing), so no row's
             # KEV answer is a "no" and the count is not 0: every place prints KEV_NOT_CHECKED instead
             "kev_unlisted": bool(kev_unlisted),
+            "kev_note": KEV_NOT_CHECKED_LINE if kev_unlisted else None,      # NEXT 379: the worst CVE line
+            "kev_annex_note": KEV_ANNEX_NOTE if kev_unlisted else None,       # NEXT 379: the annex says why
             # why each possible row is apart (VULN-ACCURACY-29N); the console counts the same
             # codes off the rows (catalog.js possibleWhy), so the LAN totals keep their keys
             "possible_by_reason": possible_by_reason(rows),
@@ -508,13 +510,18 @@ def _tier_lead(v: dict) -> str | None:
 
 
 KEV_NOT_CHECKED = "not checked"   # NEXT 374: a CVE's KEV answer when no CISA known-exploited list was loaded
+# NEXT 379 (374 SHOULD-2): the one reason, and the sentences built from it (report_main.KEV_MISSING_WORDS, model.js twins)
+KEV_MISSING_REASON = "no CISA known-exploited list loaded"
+KEV_NOT_CHECKED_LINE = f"known-exploited {KEV_NOT_CHECKED}: {KEV_MISSING_REASON}"
+KEV_ANNEX_NOTE = (f"Known exploited (CISA KEV) columns: {KEV_NOT_CHECKED} for every CVE without a KEV mark, "
+                  f"{KEV_MISSING_REASON} for this scan.")
 
 
 def summary_point(v: dict | None) -> str | None:
     if not v or v.get("status") != "done" or "shown" not in v:
         return None
-    kev = (f"known-exploited {KEV_NOT_CHECKED}: no CISA list loaded" if v.get("kev_unlisted")
-           else f"{v['kev']} known-exploited")
+    # NEXT 379: a positive count is shown even then (only a broken KB has both: KEV rows and no dated list)
+    kev = KEV_NOT_CHECKED_LINE if v.get("kev_unlisted") and not v.get("kev") else f"{v['kev']} known-exploited"
     text = f"{plural(v['shown'], 'CVE')} matched on {plural(v['devices'], 'device')} ({kev})"
     lead = _tier_lead(v)
     if lead:

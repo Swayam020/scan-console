@@ -35,7 +35,7 @@ def test_the_why_panel_keeps_the_figures_and_their_not_checked_words():
     why = fix[fix.index("why(d, k) {"):fix.index("item(it, i, {", fix.index("why(d, k) {"))]
     # NEXT 354 M2: no CISA list in the KB reads "not checked: no CISA known-exploited list loaded", never 0
     assert "<b>${ranRan && !kevOff ? kevN : '—'}</b>" in why and "ranRan ? 'on the CISA list' : 'not checked in this scan'" in why
-    assert "kevOff ? 'not checked: no CISA known-exploited list loaded'" in why
+    assert "kevOff ? model.KEV_MISSING_LOWER" in why       # NEXT 379: model.js's one lower-case form
     assert "ui.fmt(model.totals(s).devices)} ${model.pl(model.totals(s).devices, 'device', 'devices')}<small>" in why
     assert "model.pl(all.size, 'device', 'devices')} that need attention" in why
 

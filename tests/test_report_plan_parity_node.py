@@ -141,13 +141,13 @@ def _widen(run_dir):
     (run_dir / "vulns.json").write_text(json.dumps(vdata))
 
 
-LAN_KINDS = ("full", "web_kev", "web_kev_row", "web_kev_all", "web_kev_possible", "web_kev_banner", "kb_nokev")       # NEXT 354 MF1/MF2: the client's LAN feed carries kev (date) and cve
+LAN_KINDS = ("full", "web_kev", "web_kev_row", "web_kev_all", "web_kev_possible", "web_kev_banner", "web_kev_banner_other", "kb_nokev")       # NEXT 354 MF1/MF2: the client's LAN feed carries kev (date) and cve
 
 
 @needs_node
 @pytest.mark.parametrize("lan", [False, True], ids=["analyst", "lan"])
 @pytest.mark.parametrize("kind", ["full", "partial", "stopped_findings", "imported", "wide", "fragile_row", "versions_failed",
-                                  "vulns_stopped", "vulns_partial", "kev_nofix", "web_kev", "web_kev_row", "web_kev_all", "web_kev_possible", "web_kev_banner", "kb_nokev", "kb_nokev_novulns"])
+                                  "vulns_stopped", "vulns_partial", "kev_nofix", "web_kev", "web_kev_row", "web_kev_all", "web_kev_possible", "web_kev_banner", "web_kev_banner_other", "kb_nokev", "kb_nokev_novulns"])
 def test_report_plan_is_the_consoles_plan(tmp_path, kind, lan):
     if lan and kind not in LAN_KINDS:
         pytest.skip("the LAN variants are the NEXT 354 kinds")
@@ -175,7 +175,7 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind, lan):
         _edit(run_dir, "vulns.json", lambda v: v["knowledge_base"].update(kev=None))
     if kind == "kb_nokev_novulns":      # S-c: a KB beside a vulns step that did not run: the plan's own "not run" case, no KEV words
         _edit(run_dir, "run.json", _stage("skipped", "vulns"))
-    if kind in ("web_kev", "web_kev_row", "web_kev_all", "web_kev_possible", "web_kev_banner"):               # NEXT 354: a web-template-kev finding (two devices, one carried) is the same item on both sides
+    if kind in ("web_kev", "web_kev_row", "web_kev_all", "web_kev_possible", "web_kev_banner", "web_kev_banner_other"):               # NEXT 354: a web-template-kev finding (two devices, one carried) is the same item on both sides
         def web_kev(fdata):
             from scanengine import webkev
             inv = json.loads((run_dir / "inventory.json").read_text())
@@ -192,16 +192,16 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind, lan):
             if isinstance(fdata, dict):
                 fdata["findings"] = fl
         _edit(run_dir, "findings.json", web_kev)
-        if kind == "web_kev_banner":    # MF2: the banner-only KEV row + its vuln-kev-banner finding on the web finding's device 0 are the same problem
-            ip0 = json.loads((run_dir / "inventory.json").read_text())[0]["id"]
-            brow = {"device": ip0, "port": 80, "cve": "CVE-2099-0001", "cvss": 9.8, "kev": True, "confidence": "banner",
+        if kind in ("web_kev_banner", "web_kev_banner_other"):    # MF2: the banner-only KEV row + its vuln-kev-banner finding on the web finding's device 0 are the same problem
+            ip0 = json.loads((run_dir / "inventory.json").read_text())[0]["id"]     # NEXT 379 other: a banner row for another CVE
+            brow = {"device": ip0, "port": 80, "cve": "CVE-2099-0005" if kind == "web_kev_banner_other" else "CVE-2099-0001", "cvss": 9.8, "kev": True, "confidence": "banner",
                     "status": "possible, version banner only", "source": "banner", "epss": 0.1, "nuclei_hint": False, "cvss_version": "3.1"}
             _edit(run_dir, "vulns.json", lambda v: v["vulns"].append(brow))
             def banner(fd):
                 nxt = next(f for f in fd["findings"] if f["rule"] == "vuln-kev-banner")
                 nxt["devices"] = [{"id": ip0, "name": ip0}]
             _edit(run_dir, "findings.json", banner)
-        if kind not in ("web_kev", "web_kev_banner"):           # S1: a known-exploited row for CVE-2099-0001 on device 0 (all: on both): the web item skips it
+        if kind not in ("web_kev", "web_kev_banner", "web_kev_banner_other"):           # S1: a known-exploited row for CVE-2099-0001 on device 0 (all: on both): the web item skips it
             devs = [d["id"] for d in json.loads((run_dir / "inventory.json").read_text())[:2]]
             devs = devs if kind == "web_kev_all" else devs[:1]
             row = {"port": 80, "cve": "CVE-2099-0001", "cvss": 9.8, "kev": True, "confidence": "distro",
@@ -227,6 +227,8 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind, lan):
     if kind == "web_kev_banner":        # MF2: one kev item for that device, the banner finding is dropped; both devices stay on the web item
         assert not any(i["key"] == "f:vuln-kev-banner" for i in js["items"]), js
         assert len(next(i for i in js["items"] if i["key"] == "f:web-template-kev:CVE-2099-0001")["devs"]) == 2, js
+    if kind == "web_kev_banner_other":  # NEXT 379: banner CVE-5 + web CVE-1 on one device are two flaws: the banner item stays
+        assert any(i["key"] == "f:vuln-kev-banner" for i in js["items"]), js
     if kind == "web_kev_possible":
         assert len(next(i for i in js["items"] if i["key"] == "f:web-template-kev:CVE-2099-0001")["devs"]) == 2, js
     if kind == "web_kev_row":
