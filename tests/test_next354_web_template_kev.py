@@ -345,3 +345,14 @@ def test_the_fix_first_headline_drops_its_kev_clause_when_the_list_is_missing():
     """Nit 10: the h1 says a count of flaws attackers use only when the KEV list was there to check against."""
     src = (REPO / "scanengine" / "templates" / "report-main.html").read_text()
     assert "{% if plan.kev_fixes and not plan.kev_unlisted %}" in src
+
+
+def test_the_carried_sentence_for_one_device_says_this_device():
+    """Critical r2 nit 5."""
+    one = {"192.0.2.1": {"192.0.2.1"}}
+    row = [{"ip": "192.0.2.1", "severity": "high", "carried_from": "x"}]
+    a = webkev._finding("CVE-2099-0001", {"kev": True, "cvss": 9.8}, row, one, {})["action"]
+    assert " On this device this was found in an earlier scan" in a and "1 of the devices" not in a
+    two = {**one, "192.0.2.2": {"192.0.2.2"}}
+    b = webkev._finding("CVE-2099-0001", {"kev": True, "cvss": 9.8}, row + [{"ip": "192.0.2.2", "severity": "high"}], two, {})["action"]
+    assert " On 192.0.2.1 this was found in an earlier scan" in b

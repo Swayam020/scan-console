@@ -67,21 +67,21 @@ def _rating(cvss, template_levels: list[str]) -> tuple[str, str]:
 
 
 def _finding(cve: str, rec: dict, rows: list[dict], devices: dict, names: dict) -> dict:
-    fresh: dict[str, bool] = {}         # device -> every hit that names it was carried (one pass: no scan of rows per device)
+    all_carried: dict[str, bool] = {}         # device -> every hit that names it was carried (one pass: no scan of rows per device)
     for h in rows:
         for d in devices.get(h["ip"], ()):
-            fresh[d] = fresh.get(d, True) and bool(h.get("carried_from"))
-    ids = sorted(fresh)
+            all_carried[d] = all_carried.get(d, True) and bool(h.get("carried_from"))
+    ids = sorted(all_carried)
     sev, why = _rating(rec.get("cvss"), [str(h.get("severity") or "").lower() for h in rows])
-    old = [i for i in ids if fresh[i]]
+    old = [i for i in ids if all_carried[i]]
     many = len(ids) > 1
     action = (f"The check for {cve} matched on {'these devices' if many else 'this device'}: it answered the way an affected "
               f"device does. This flaw is on CISA's list of vulnerabilities attackers already use. {why} "
               "Update or replace the affected software as its vendor advises, then scan again to confirm.")
     if old:
         shown = ", ".join(old[:CARRIED_SHOWN]) + (f", and {len(old) - CARRIED_SHOWN} more" if len(old) > CARRIED_SHOWN else "")
-        action += (f" On {len(old)} of the devices this check matched on ({shown}) this was {CARRIED} "
-                   "(it was not re-checked in this scan).")
+        where = "this device" if len(old) == 1 and len(ids) == 1 else old[0] if len(old) == 1 else f"{len(old)} of the devices this check matched on ({shown})"
+        action += f" On {where} this was {CARRIED} (it was not re-checked in this scan)."
     return {"rule": RULE, "severity": sev, "title": f"The check for {cve} matched: a flaw attackers already use",
             "action": action, "cve": cve, "devices": [{"id": i, "name": names.get(i, "")} for i in ids]}
 

@@ -2,6 +2,7 @@
 known-exploited figure. The real feed.js, model.js and pages run in node over a real ui_fixture run (analyst and LAN shapes) whose
 KB has no CISA list (kev null) or a dated one; net.js and the Stop's slot are stubs."""
 import json
+import re
 import shutil
 import subprocess
 
@@ -15,6 +16,7 @@ from app.manager import ScanManager
 
 WORDS = "no CISA known-exploited list loaded"
 SHAPES = ["analyst", "lan"]
+ZERO_KEV = re.compile(r"(?i)(\b0\b\s*(so far\s*)?\(?known[- ]exploited|known[- ]exploited\s*:?\s*0\b)")
 
 HARNESS = r"""
 const [, , root, caseJson] = process.argv;
@@ -125,6 +127,7 @@ def _page(tmp_path, page, snap, shape):
 def test_the_pages_never_print_0_for_a_missing_cisa_list(tmp_path, page, shape):
     got = _page(tmp_path / "off", page, _snaps(tmp_path / "off", None)[shape], shape)["html"]
     assert WORDS in got, got
+    assert not ZERO_KEV.search(re.sub(r"<[^>]+>", " ", got)), got      # critical r2 minor 3: no 0 figure beside the label either
     kept = _page(tmp_path / "on", page, _snaps(tmp_path / "on", "2026-11-14")[shape], shape)["html"]
     assert WORDS not in kept, kept
 
@@ -136,3 +139,62 @@ def test_the_fix_first_filter_button_has_no_zero_for_a_missing_list(tmp_path, sh
     assert "Known exploited —" in off and WORDS in off, off
     on = _page(tmp_path / "on", "fix", _snaps(tmp_path / "on", "2026-11-14")[shape], shape)["text"]
     assert "Known exploited —" not in on and WORDS not in on and "Known exploited" in on, on
+
+
+def _live(snap):
+    snap = json.loads(json.dumps(snap))
+    snap["run"]["state"] = "running"
+    for e in snap["events"]:                    # the feed's run state is replayed from its events
+        if e.get("type") == "run":
+            e["state"], e["finished"] = "running", None
+    return snap
+
+
+@needs_node
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("live", [False, True], ids=["finished", "live"])
+def test_reports_known_exploited_is_not_0_so_far_when_the_list_is_missing(tmp_path, shape, live):
+    """Critical r2 MUST-FIX 2: the live branch printed "0 so far" before the KEV-missing gate."""
+    snap = _snaps(tmp_path / "off", None)[shape]
+    got = _page(tmp_path / "off", "reports", _live(snap) if live else snap, shape)["html"]
+    text = re.sub(r"<[^>]+>", " ", got)
+    assert WORDS in got and not ZERO_KEV.search(text) and "0 so far" not in text, text
+
+
+SUMMARY = r"""
+const [, , root, caseJson] = process.argv;
+const c = JSON.parse(caseJson);
+globalThis.document = { createElement: () => ({ remove() {} }), head: { appendChild() {} }, querySelector: () => null, querySelectorAll: () => [] };
+globalThis.window = { addEventListener() {}, removeEventListener() {} };
+globalThis.__slot = () => Promise.resolve({ failed: false, stopping: false });
+const { createFeed } = await import(root + '/feed.js');
+const model = await import(root + '/model.js');
+const { collect, summaryData, view } = await import(root + '/pages/vulns.js');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (x) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[x]);
+const ui = { esc, fmt: String, sevMark: () => '' };
+const feed = createFeed({ snapshot: c.snap });
+const m = { ...model, uncheckedWhy: () => 'x' };
+const sd = summaryData(collect(feed, m), feed, m);
+console.log(JSON.stringify({ html: view.summary(sd, { feed, model: m, ui, f: { lvl: 'all', kev: false, sure: '', prod: '', q: '' }, he: () => false }), kev: sd.T.kev }));
+"""
+
+
+@needs_node
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("live", [False, True], ids=["finished", "live"])
+def test_the_vulnerabilities_known_exploited_card_says_not_checked_when_the_list_is_missing(tmp_path, shape, live):
+    """Critical r2 MUST-FIX 1 (vulns.js view.summary): a dash and the words, no "None matched so far", no "Show only these"."""
+    def card(sub, kev):
+        snap = _snaps(tmp_path / sub, kev)[shape]
+        root = _ui_copy(tmp_path / sub)
+        (tmp_path / sub / "h.mjs").write_text(SUMMARY)
+        path, env = _node()
+        r = subprocess.run([path, str(tmp_path / sub / "h.mjs"), root.as_uri(), json.dumps({"snap": _live(snap) if live else snap})],
+                           capture_output=True, text=True, env=env, timeout=60)
+        assert r.returncode == 0, r.stderr[-2000:]
+        html = json.loads(r.stdout.strip().splitlines()[-1])["html"]
+        return html.split('class="panel vn-kevcard"')[1].split("</section>")[0]
+    off = card("off", None)
+    assert WORDS in off and "None matched" not in off and "Show only these" not in off and '<span class="n">0</span>' not in off, off
+    on = card("on", "2026-11-14")
+    assert WORDS not in on and '<span class="n">—</span>' not in on, on
