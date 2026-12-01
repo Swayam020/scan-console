@@ -389,7 +389,10 @@ def test_every_selected_template_that_makes_an_outside_request_is_excluded_by_th
     assert outside <= set(_a.OUTSIDE_FETCH_TEMPLATES), sorted(outside - set(_a.OUTSIDE_FETCH_TEMPLATES))
     # NEXT 118: the origin backstop also excludes a selected template whose origin cannot be proved; that costs few
     undecided = {rel for rel, hosts in found.items() if hosts and rel not in outside}
-    assert len(undecided) == 3, sorted(undecided)     # NEXT 118 N4: the measured cost: mcp-streamable-http-exposure, vtigercrm-data-exposed, x-backend-server-header-detect (extractor named hostname, M1); a new loss is seen
+    # NEXT 118 N4: the measured cost, named so a new loss or a template that leaves the set is seen. NEXT 338 (1 Dec, templates
+    # v10.5.3): mcp-streamable-http-exposure left it (its every origin is now the target); was 3 at NEXT 118
+    assert undecided == {"http/exposures/files/vtigercrm-data-exposed.yaml",
+                         "http/misconfiguration/x-backend-server-header-detect.yaml"}, sorted(undecided)   # extractor named hostname, M1
     # the list holds nothing the engine could never select, so a template update that renames one is noticed
     assert all((INSTALLED / rel).is_file() for rel in _a.OUTSIDE_FETCH_TEMPLATES), "a pinned path is gone from the tree"
 
