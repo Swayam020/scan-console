@@ -89,10 +89,12 @@ TLS_S_PER_LONE = 35
 # it runs every protocol and cipher check: scanTime 82-115 s per RDP target, and every recorded round under `scale` that
 # held one from 26 Nov on lasted 91-128 s (16 rounds, median about 105; rounds without one 61-77 s), as a round ends when
 # its slowest target does (on 24 Nov, when every target ran faster, two such rounds took 71 and 77 s). Measured on the
-# office network only: re-measure on another network (UNKNOWN-ENV-30N). A wave (or a lone call) holding an RDP target is
-# billed this instead of 75 s (or 35 s); up to min(waves, RDP targets) waves of a call, the worst case (pen ruling: a
-# call refills its slots as children end, so which wave runs long is not modelled). Effect: the estimate only (an office run with two RDP rounds 150 -> 230 s, actual 207-263 s); the scan itself
-# runs as before, and the time budget (pipeline._over_budget) may now skip the stage a little sooner.
+# office network only: re-measure on another network (UNKNOWN-ENV-30N). A lone call holding an RDP target is billed this
+# instead of 35 s. A mass call holding one costs at least this, as it ends when its slowest target does: max(its waves x
+# 75 s, this) (NEXT 341b, pen ruling on review 46260687 N1: a call refills its slots as children end, so its RDP target
+# need not add a wave; the min(waves, RDP targets) worst case billed two recorded 9-target calls 79-98 s over). Effect:
+# the estimate only (an office run with two RDP rounds 150 -> 230 s, actual 207-263 s); the scan itself runs as before,
+# and the time budget (pipeline._over_budget) may now skip the stage a little sooner.
 TLS_S_PER_RDP_WAVE = 115
 
 
@@ -230,12 +232,12 @@ def _tls(c: dict, i: Intensity) -> int | None:
         if parallel <= 1 or sum(rounds) < 2:
             lone_rdp = sum(rdp) + rdp_named
             return (sum(rounds) + named - lone_rdp) * TLS_S_PER_LONE + lone_rdp * TLS_S_PER_RDP_WAVE
-        waves = sum(math.ceil(n / parallel) for n in rounds if n >= 2)
-        rdp_waves = sum(min(math.ceil(n / parallel), r) for n, r in zip(rounds, rdp) if n >= 2)    # NEXT 341
+        # NEXT 341b: a mass call holding an RDP target lasts at least that target's run
+        mass = sum(max(math.ceil(n / parallel) * TLS_S_PER_MASS_WAVE, TLS_S_PER_RDP_WAVE if r else 0)
+                   for n, r in zip(rounds, rdp) if n >= 2)
         lone = sum(n for n in rounds if n < 2) + named
         lone_rdp = sum(r for n, r in zip(rounds, rdp) if n < 2) + rdp_named
-        return ((waves - rdp_waves) * TLS_S_PER_MASS_WAVE + rdp_waves * TLS_S_PER_RDP_WAVE
-                + (lone - lone_rdp) * TLS_S_PER_LONE + lone_rdp * TLS_S_PER_RDP_WAVE)
+        return mass + (lone - lone_rdp) * TLS_S_PER_LONE + lone_rdp * TLS_S_PER_RDP_WAVE
     return math.ceil(targets / parallel) * TLS_S_PER_ROUND
 
 
