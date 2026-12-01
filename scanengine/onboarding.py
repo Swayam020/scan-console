@@ -110,11 +110,15 @@ def _checked(draft: SiteDraft) -> None:
                               f"and the file its credential is in")
     # NEXT 309: the footer site_yml_text writes (the org, itself the display name, when none is given) must fit the cap
     # load_site holds it to, in load_site's own words, or the folder would be written and then refused
-    try:
-        _report_text_fits("footer", draft.report_footer or draft.report_org or draft.display_name, "site.yml")
-    except SiteError as exc:
-        raise OnboardingError(f"{exc}; pass a shorter --report-footer (it defaults to --report-org, then "
-                              f"--display-name)") from None
+    # pen 1 Dec: and the org it writes (--report-org, else the display name) the org cap, checked first
+    for key, text, hint in (("org", draft.report_org or draft.display_name,
+                             "pass a shorter --report-org (it defaults to --display-name)"),
+                            ("footer", draft.report_footer or draft.report_org or draft.display_name,
+                             "pass a shorter --report-footer (it defaults to --report-org, then --display-name)")):
+        try:
+            _report_text_fits(key, text, "site.yml")
+        except SiteError as exc:
+            raise OnboardingError(f"{exc}; {hint}") from None
 
 
 def site_yml_text(draft: SiteDraft) -> str:

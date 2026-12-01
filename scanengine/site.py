@@ -56,8 +56,11 @@ REPORT_TEXT_MAX = {
     "footer": 120,          # shares the running footer's box (~4 lines) with marking + run id: ~2.4 lines (440 chars clipped)
     "cover_kicker": 60,     # one line on the cover, before " · " and the run's title
     "cover_note": 400,      # the cover's note: a short paragraph (the default is ~150)
+    "marking": 60,          # pen 1 Dec (review 00ad3fb5 item 5): in the footer box too, and upper-case beside the org
+    "org": 80,              # pen 1 Dec: in the cover band beside the marking, and the footer when none is given
 }
-REPORT_TEXT_WHERE = {"footer": "the page footer", "cover_kicker": "the cover's top line", "cover_note": "the cover note"}
+REPORT_TEXT_WHERE = {"footer": "the page footer", "cover_kicker": "the cover's top line", "cover_note": "the cover note",
+                     "marking": "the cover band and page footer", "org": "the cover band"}
 
 
 def _report_text_fits(key: str, text: str, f) -> str:
@@ -408,7 +411,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
     report = _require(cfg, "report", where)
     if not isinstance(report, dict):
         raise SiteError(f"{f}: report must be a mapping")
-    report_org = str(_require(report, "org", f"{f} (report)"))
+    report_org = _report_text_fits("org", str(_require(report, "org", f"{f} (report)")), f)
     report_footer = _report_text_fits("footer", str(_require(report, "footer", f"{f} (report)")), f)
     report_text = dict(REPORT_TEXT_DEFAULTS)
     for key in REPORT_TEXT_DEFAULTS:

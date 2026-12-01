@@ -3,7 +3,9 @@ running footer (60 words, ~440 characters, lost its end on page 2), and report.c
 overflow the cover the same way. Each is capped at load: a longer one refuses the site with a message naming the key, its
 length and the cap, never cut. Caps: footer 120 (the review's figure: with the marking and run id it shares the footer box
 with, ~2.4 of the ~4 lines the box holds), cover_kicker 60
-(one line beside the run's title), cover_note 400 (the default is ~150; a short paragraph). Made-up site, no addresses."""
+(one line beside the run's title), cover_note 400 (the default is ~150; a short paragraph); r2 (pen 1 Dec): marking 60 and
+org 80 (both in the cover band, side by side), and `scan site new` refuses an over-long org before writing too. Made-up
+site, no addresses."""
 import pytest
 
 from scanengine import site as site_module
@@ -11,7 +13,7 @@ from scanengine.site import REPORT_TEXT_DEFAULTS, SiteError, load_site
 from test_site import make_site, site_config
 
 SITE = "lab"
-CAPS = {"footer": 120, "cover_kicker": 60, "cover_note": 400}
+CAPS = {"footer": 120, "cover_kicker": 60, "cover_note": 400, "marking": 60, "org": 80}   # marking + org: pen 1 Dec (r2)
 
 
 def _load(tmp_path, **report):
@@ -44,7 +46,7 @@ def test_the_reviews_60_word_footer_is_refused(tmp_path):
 
 
 def test_the_defaults_fit_their_own_caps():
-    for key in ("cover_kicker", "cover_note"):
+    for key in ("cover_kicker", "cover_note", "marking"):
         assert len(REPORT_TEXT_DEFAULTS[key]) <= CAPS[key]
 
 
@@ -55,19 +57,31 @@ def test_characters_not_bytes_are_counted(tmp_path):
 
 # --- `scan site new`: refused before a folder exists (onboarding's own promise), not after ---------------------------
 
-@pytest.mark.parametrize("over", [{"display_name": "L" * 121}, {"report_org": "L" * 121},
-                                  {"report_footer": "F" * 121}], ids=["display-name", "report-org", "report-footer"])
-def test_scan_site_new_refuses_a_footer_past_the_cap_and_leaves_no_folder(tmp_path, monkeypatch, over):
+@pytest.mark.parametrize("over, refused", [
+    ({"display_name": "L" * 81}, r"report\.org is 81 characters; at most 80.*--report-org \(it defaults to --display-name\)"),
+    ({"report_org": "L" * 81}, r"report\.org is 81 characters; at most 80.*--report-org"),
+    ({"report_footer": "F" * 121}, r"report\.footer is 121 characters; at most 120.*--report-footer"),
+], ids=["display-name", "report-org", "report-footer"])
+def test_scan_site_new_refuses_an_org_or_footer_past_its_cap_and_leaves_no_folder(tmp_path, monkeypatch, over, refused):
     from scanengine.onboarding import OnboardingError
     from test_onboarding import create, draft
     monkeypatch.delenv("SCAN_SITES_DIR", raising=False)
-    with pytest.raises(OnboardingError, match=r"report\.footer is 121 characters; at most 120.*--report-footer"):
+    with pytest.raises(OnboardingError, match=refused):
         create(tmp_path, draft(**over))
     assert list(tmp_path.iterdir()) == []                               # nothing left behind
 
 
-def test_scan_site_new_takes_a_long_org_with_a_short_footer(tmp_path, monkeypatch):
+def test_scan_site_new_takes_a_long_display_name_with_a_short_org(tmp_path, monkeypatch):
+    """The display name itself is not report text: only the org and footer it stands in for are capped."""
     from test_onboarding import create, draft
     monkeypatch.delenv("SCAN_SITES_DIR", raising=False)
-    d = create(tmp_path, draft(display_name="L" * 121, report_footer="Lab · SOC"))
-    assert load_site(d.name, root=tmp_path).report_footer == "Lab · SOC"
+    d = create(tmp_path, draft(display_name="L" * 121, report_org="Lab Org"))
+    site = load_site(d.name, root=tmp_path)
+    assert (site.report_org, site.report_footer) == ("Lab Org", "Lab Org")
+
+
+def test_scan_site_new_takes_an_org_at_its_cap_as_the_footer_too(tmp_path, monkeypatch):
+    from test_onboarding import create, draft
+    monkeypatch.delenv("SCAN_SITES_DIR", raising=False)
+    d = create(tmp_path, draft(display_name="L" * 80))
+    assert load_site(d.name, root=tmp_path).report_footer == "L" * 80
