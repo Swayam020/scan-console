@@ -15,6 +15,7 @@ What is pinned here:
   port list AND on its confirmed ports alone: an unconfirmed port never raises a tier.
 Synthetic RFC 5737 addresses; maker names as the IEEE registry prints them; made-up MACs."""
 import ast
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -545,16 +546,31 @@ def test_a_kubernetes_node_with_bgp_is_not_fragile_and_gets_no_tier():
 
 # --- importers and purity ---------------------------------------------------------------------------------------------
 
-def _imports(path: Path) -> set[str]:
+TIERS_STRINGS = ("scanengine.tiers", ".tiers")     # a string argument of a call that names the module (import_module)
+
+
+def _imports(path: Path, root: Path = REPO, members: bool = True) -> set[str]:
+    """Every module a file imports, by its full dotted name, relative imports resolved against the file's package
+    (`from . import tiers` and `from .tiers import x` in scanengine/ are scanengine.tiers); with `members`, also each
+    imported name as module.name and every string argument of a call that names the tiers module (importlib.import_module,
+    __import__): the ways in that a plain scan misses (343 T1 review MINOR-2, as the hvwire pin). An attribute named tiers
+    (RuleSet.tiers) is not an import and is never counted."""
     tree = ast.parse(path.read_text())
+    package = list(path.relative_to(root).parent.parts)
     out = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             out |= {a.name for a in node.names}
         elif isinstance(node, ast.ImportFrom):
-            out.add(node.module or "")
-            if node.module == "scanengine":
-                out |= {f"scanengine.{a.name}" for a in node.names}
+            base = package[:len(package) - (node.level - 1)] if node.level else []
+            module = ".".join([*base, *((node.module or "").split(".") if node.module else [])])
+            out.add(module)
+            if members:
+                out |= {f"{module}.{a.name}" for a in node.names}
+        elif members and isinstance(node, ast.Call):
+            for arg in [*node.args, *(k.value for k in node.keywords)]:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and arg.value in TIERS_STRINGS:
+                    out.add("scanengine.tiers")
     return out
 
 
@@ -573,7 +589,7 @@ def test_only_the_guard_may_import_tiers():
 def test_tiers_is_pure():
     """No I/O, no clock, no process, no socket: it imports only these, and names no file or network call."""
     path = REPO / "scanengine" / "tiers.py"
-    assert _imports(path) <= {"dataclasses", "re", "scanengine.rules"}
+    assert _imports(path, members=False) <= {"dataclasses", "re", "scanengine.rules"}
     tree = ast.parse(path.read_text())
     used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | \
         {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
@@ -593,3 +609,80 @@ def test_a_maker_name_without_a_card_is_no_printer_maker():
 def test_a_leave_alone_decision_never_moves_even_when_marked_promotable():
     odd = Decision(LEAVE_ALONE, 4, "x", True)
     assert tiers.after_reads(odd, Reads(product_tier=INFRASTRUCTURE, product_pattern="p")) == odd
+
+
+# --- r1 (review reviews-verbatim/next343-t1-r0-safety-96baff61.md) ---------------------------------------------------
+
+WINDOWS_ROLE = "  - role: windows\n    when: { ports_any: [445, 3389] }\n"
+
+
+@pytest.mark.parametrize("broken", ["  - role: windows\n    when: { ports_any: [445, 3389, 0] }\n",
+                                    "  - role: windows\n    when: { ports_any: [445, 3389], no_such_condition: 1 }\n"],
+                         ids=["bad-port", "unknown-condition"])
+def test_r1_a_built_in_role_that_fails_to_load_refuses_the_ruleset(tmp_path, broken):
+    """MINOR-1: a role rule that fails to load is skipped, so the first-match role is judged on a list with a gap (a Juniper
+    box with 22+179+3389 would turn network-device, infrastructure). Any load error in the built-in set refuses it whole."""
+    text = CONFIG_RULES.read_text()
+    assert text.count(WINDOWS_ROLE) == 1
+    path = tmp_path / "rules.yml"
+    path.write_text(text.replace(WINDOWS_ROLE, broken))
+    rs = load(path)
+    assert rs.errors and not rs.fragile_errors and not rs.tier_errors and rs.tiers
+    box = dev([22, 179, 3389], JUNIPER)
+    assert tiers.decide(box, sigs(box), RS).tier == TRULY_FRAGILE
+    with pytest.raises(TierError):
+        tiers.decide(box, sigs(box, rs), rs)
+
+
+@pytest.mark.parametrize("source", [
+    "from . import tiers\n", "from .tiers import decide\n", "from .. import tiers\n", "import scanengine.tiers\n",
+    "from scanengine import tiers\n", "from scanengine.tiers import decide\n",
+    "import importlib\nimportlib.import_module('scanengine.tiers')\n",
+    "import importlib\nimportlib.import_module('.tiers', 'scanengine')\n", "__import__('scanengine.tiers')\n",
+])
+def test_r1_the_importer_pin_sees_every_way_in(tmp_path, source):
+    """MINOR-2: relative and dynamic imports are seen (a `from .. import tiers` one level down too)."""
+    where = tmp_path / "scanengine" / ("sub" if "from .. " in source else "") / "x.py"
+    where.parent.mkdir(parents=True, exist_ok=True)
+    where.write_text(source)
+    assert "scanengine.tiers" in _imports(where, root=tmp_path), _imports(where, root=tmp_path)
+
+
+def test_r1_the_importer_pin_does_not_count_a_tiers_attribute(tmp_path):
+    where = tmp_path / "scanengine" / "x.py"
+    where.parent.mkdir(parents=True)
+    where.write_text("from .rules import RuleSet\nx = RuleSet().tiers\ny = getattr(RuleSet(), 'tiers')\n")
+    assert "scanengine.tiers" not in _imports(where, root=tmp_path)
+
+
+def test_r1_only_a_truly_fragile_rule_4_decision_is_promoted():
+    """NIT-1 (§1.4 rule 3): a hand-made rule-4 decision at another tier never rises."""
+    odd = Decision(EMBEDDED, 4, "x", True)
+    assert tiers.after_reads(odd, Reads(product_tier=INFRASTRUCTURE, product_pattern="p")) == odd
+
+
+@pytest.mark.parametrize("device", [None, {}, {"ports": "22"}, {"ports": [22]}, {"ports": [{"port": "22"}]},
+                                    {"ports": [{"port": True, "proto": "tcp"}]}],
+                         ids=["none", "empty", "ports-str", "ports-ints", "port-str", "port-bool"])
+def test_r1_a_device_that_cannot_be_read_is_leave_alone_even_on_a_plain_row(device):
+    """NIT-2: a plain row (camera-ports: embedded) never reads the device, so the device's shape is checked first."""
+    d = tiers.decide(device, ("camera-ports",), RS)
+    assert (d.tier, d.rule) == (LEAVE_ALONE, 1) and "could not be judged" in d.why
+
+
+@pytest.mark.parametrize("bad", ["int-key", "not-a-signature"])
+def test_r1_a_hand_built_ruleset_of_the_wrong_shape_is_a_tier_error(bad):
+    """NIT-3: never a TypeError or AttributeError."""
+    rs = (dataclasses.replace(RS, tiers={**RS.tiers, 5: "nothing"}) if bad == "int-key"
+          else dataclasses.replace(RS, fragile=[*RS.fragile, "camera-ports"]))
+    with pytest.raises(TierError):
+        tiers.check_ruleset(rs)
+
+
+def test_r1_an_off_link_vendor_is_never_read():
+    """NIT-5: a vendor is a card's maker; with no MAC the network-device role is judged with no vendor, as the printer
+    path does (an off-link box whose record names Juniper with 22+179 earns nothing)."""
+    box = dev([22, 179], on_link=False)
+    box["vendor"] = JUNIPER
+    assert tiers.decide(box, ("network-bgp",), RS).tier == TRULY_FRAGILE
+    assert tier(dev([22, 179], JUNIPER)) == INFRASTRUCTURE

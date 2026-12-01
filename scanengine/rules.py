@@ -11,7 +11,9 @@ RuleSet.fragile_errors as well as errors, because the classifier refuses to run 
 `fragile_tiers:` (NEXT 343, FRAGILE-TIERS-1N, spec v6 §1.2) is built in only: what each built-in signature earns, read by
 scanengine/tiers.py for the guard. A site rules.yml that names the key at all is a fragile error (classification stops and
 fails closed). A built-in table that does not name every loaded built-in signature exactly once with a known class goes to
-RuleSet.tier_errors (and errors) and is withheld (`tiers` None: no device gets a tier); it never stops classification."""
+RuleSet.tier_errors (and errors) and is withheld (`tiers` None: no device gets a tier); it never stops classification.
+Because tier errors are also in `errors`, every reader of `errors` shows them too (findings.json rule_errors, the analyst's
+rule-error line, the console's held-versions check): cautious and visible; the shipped table is pinned clean by a test."""
 import re
 from dataclasses import dataclass, field
 from pathlib import Path

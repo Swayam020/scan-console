@@ -25,7 +25,7 @@ only the guard's own record (`hv_confirmed`)."""
 import re
 from dataclasses import dataclass
 
-from scanengine.rules import TIER_CLASSES, RuleSet, matches
+from scanengine.rules import TIER_CLASSES, FragileSig, RuleSet, matches
 
 FRAGILE_TIERS_ON = False        # shadow mode: flipping it is T11 alone
 
@@ -89,12 +89,17 @@ def check_ruleset(ruleset) -> dict[str, str]:
         raise TierError("no ruleset to judge with")
     if ruleset.site:
         raise TierError("a site-layered ruleset: tiers read the built-in rules alone")
-    if ruleset.fragile_errors or ruleset.tier_errors:
+    # any load error, a role rule's too (review MINOR-1): a skipped role leaves the first-match role list with a gap
+    if ruleset.errors or ruleset.fragile_errors or ruleset.tier_errors:
         raise TierError("the built-in ruleset has errors: "
-                        + "; ".join([*ruleset.fragile_errors, *ruleset.tier_errors]))
+                        + "; ".join(str(e) for e in [*ruleset.errors, *ruleset.fragile_errors, *ruleset.tier_errors]))
     table = ruleset.tiers
     if not isinstance(table, dict) or not table:
         raise TierError("no fragile_tiers table in the built-in rules")
+    if any(not isinstance(k, str) or not isinstance(v, str) for k, v in table.items()):
+        raise TierError("the fragile_tiers table must map signature ids to class names")
+    if not isinstance(ruleset.fragile, list) or any(not isinstance(s, FragileSig) for s in ruleset.fragile):
+        raise TierError("the ruleset's signatures cannot be read")
     if any(not s.builtin for s in ruleset.fragile):
         raise TierError("a signature that is not built in is loaded: tiers read the built-in rules alone")
     ids = [s.id for s in ruleset.fragile]
@@ -110,10 +115,18 @@ def check_ruleset(ruleset) -> dict[str, str]:
     return dict(table)
 
 
+def _device_ok(device) -> bool:
+    """The shape every row may read (review NIT-2): a mapping whose ports are mappings with an int port number."""
+    return (isinstance(device, dict) and isinstance(device.get("ports"), list)
+            and all(isinstance(p, dict) and type(p.get("port")) is int for p in device["ports"]))
+
+
 def _views(device: dict) -> tuple[dict, dict]:
     """The device as the full port list shows it and as its confirmed ports alone show it, with the recorded hypervisor
-    verdict and role taken off (never read here)."""
-    full = {**device, "hypervisor": None, "role": None}
+    verdict and role taken off (never read here), and no vendor without a card: a vendor is a network card's maker
+    (review NIT-5, as `_printer`)."""
+    full = {**device, "hypervisor": None, "role": None,
+            "vendor": device.get("vendor") if device.get("macs") else None}
     confirmed = {**full, "ports": [p for p in full["ports"] if not p.get("unconfirmed")]}
     return full, confirmed
 
@@ -166,6 +179,8 @@ def decide(device: dict, signatures, ruleset: RuleSet, *, hv_confirmed=False, fo
     if forced is not None:
         return _forced(f"left alone: {forced}" if isinstance(forced, str) and forced.strip()
                        else "left alone: forced by the guard")
+    if not _device_ok(device):
+        return _forced("left alone: the device could not be judged (not a readable device record)")
     sigs = _signatures(signatures)
     if sigs is None:
         return _forced("left alone: its signatures cannot be read")
@@ -217,7 +232,8 @@ def after_reads(decision: Decision, reads: Reads | None, *, ot_light=False) -> D
     if reads.old_software is True:
         return Decision(cap(decision.tier, TRULY_FRAGILE), 5, "old embedded software in a light read", False)
     pattern = reads.product_pattern
-    if (decision.promotable and decision.rule == 4 and reads.product_tier in PROMOTION_TIERS
+    if (decision.promotable and decision.rule == 4 and decision.tier == TRULY_FRAGILE
+            and reads.product_tier in PROMOTION_TIERS
             and isinstance(pattern, str) and pattern.strip()):
         return Decision(reads.product_tier, 5, f"{reads.product_tier}: product pattern {pattern}", False)
     return decision
