@@ -319,7 +319,7 @@ annotated is unknown:</p>
 {% for role, ids in coverage.without_agent_by_role | dictsort %}<li>{{ role | role_word }}: {{ ids | join(", ") }}</li>
 {% endfor %}</ul>
 {% endif %}
-{% if coverage.without_agent_other %}<p class="quiet">Other devices without an agent, listed one at a time: {{ coverage.without_agent_other | join(", ") }}.</p>{% endif %}
+{% if coverage.without_agent_other %}<p class="quiet">{{ "Other devices" if coverage.without_agent_by_role else "Devices" }} without an agent, listed one at a time: {{ coverage.without_agent_other | join(", ") }}.</p>{% endif %}
 <p class="note">A device the SIEM does not see cannot raise an alert when it is attacked.</p>
 {% else %}
 <p>SIEM agent coverage was not checked in this run, so it can claim neither a monitored host nor an unmonitored one.</p>

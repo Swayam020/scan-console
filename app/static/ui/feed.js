@@ -43,6 +43,17 @@ export const ROLE_LABEL = {
   'pam-vault': 'Privileged-access vault', 'jump-server': 'Jump server', windows: 'Windows computer', linux: 'Linux server', nas: 'Network storage',
   printer: 'Printer', camera: 'Camera or recorder', website: 'Public website', 'mail-gateway': 'Mail gateway', 'vpn-gateway': 'VPN gateway', unknown: 'Not identified yet',
 };
+// a role as the console says it: its label, else a site role's id said as words, "(site role)" where those words are a label's
+// already; any other text unchanged. The twin of scanengine/report_main.role_word + earlier_roles.label_of (DECIDE-NIGHT-30N 20)
+const ROLE_ID = /^[a-z0-9][a-z0-9_-]*$/;
+const LABELS = new Set(Object.values(ROLE_LABEL));
+export function roleWords(role) {
+  if (typeof role !== 'string' || !ROLE_ID.test(role)) return role;
+  if (Object.hasOwn(ROLE_LABEL, role)) return ROLE_LABEL[role];
+  const w = role.replace(/[-_]/g, ' ').trim();
+  const words = w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+  return LABELS.has(words) ? `${words} (site role)` : words;
+}
 export const AGENT_LABEL = {
   active: 'Monitoring agent active', disconnected: 'Monitoring agent not reporting', never_connected: 'Monitoring agent never connected',
   pending: 'Monitoring agent pending', absent: 'No monitoring agent', 'not-checked': 'Monitoring coverage not checked',
@@ -118,7 +129,7 @@ export function createFeed({ snapshot }) {
   function refresh(v) {                                      // re-derive the view from its raw record
     const rec = v.record;
     v.name = bestName(rec); v.label = v.name || v.id; v.vendor = rec.vendor || '';
-    v.role = rec.role || 'unknown'; v.role_label = ROLE_LABEL[v.role] || v.role;
+    v.role = rec.role || 'unknown'; v.role_label = roleWords(v.role);
     // NEXT 270: a device no rule named may carry the engine's likely role (feedview, analyst view only): its label says "Likely …"
     // and its reason rides along; v.role stays 'unknown', so every count, group and filter reads what it read before
     const lk = rec.role_likely;

@@ -310,7 +310,7 @@ def _coverage(devices: list[dict], kpis: dict, wazuh: dict | None, site: Site | 
         for d in devices:
             if d.get("wazuh"):
                 continue
-            role = d.get("role") or "unknown"
+            role = role_rules.role(d)        # review f6f4c2f7 NIT-5: the one reader of the field (a list or a number reads unknown)
             if role in OTHER_ROLES:
                 other.append(d["id"])
             else:
