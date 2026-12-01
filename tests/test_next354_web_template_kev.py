@@ -1,0 +1,161 @@
+"""NEXT 354: a confirmed web-check hit for a CVE the knowledge base lists as known-exploited becomes a finding that counts
+in "Already used by attackers" and in Fix first. The KB is the authority, never the template's own tag; no KEV list in the
+run's KB means no finding and a visible "not done" line. Synthetic only: RFC 5737 addresses, made-up CVE ids."""
+import json
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+from helpers import make_scope
+from vuln_fixture import build_store, plant_run, vport
+
+from scanengine import inventory, parsers, report_main, report_plan, vulns, webkev
+from scanengine.analyse import analyse
+from scanengine.vulnkb.store import CveRecord, KevRecord, VulnStore
+
+REPO = Path(__file__).resolve().parents[1]
+KEV_CVE, PLAIN_CVE = "CVE-2099-0001", "CVE-2099-0002"
+NOT_DONE = "known-exploited check of web-check hits: not done, no vulnerability data"
+HOSTS = {"192.0.2.10": [vport(80, "http", "", "", [])], "192.0.2.21": [vport(80, "http", "", "", [])],
+         "192.0.2.40": [vport(9100, "jetdirect", "", "", [])]}
+
+
+def hit(ip, cve, severity="high", tags=("cve", "kev"), **extra):
+    return json.dumps({"template-id": f"t-{cve.lower()}", "ip": ip, "port": "80", "matched-at": f"http://{ip}/",
+                       "info": {"name": "A check", "severity": severity, "tags": list(tags),
+                                "classification": {"cve-id": [cve]}}, **extra})
+
+
+def carried(ip, cve, **kw):
+    return hit(ip, cve, carried_from="20261101_010000", checked_in="20261101_010000", **kw)
+
+
+def kb_with(path, *, kev=(KEV_CVE,), cvss=9.8, drop_kev_feed=False):
+    build_store(path)
+    s = VulnStore(path)
+    s.initialize()
+    for cve in (KEV_CVE, PLAIN_CVE):
+        s.upsert_cve(CveRecord(cve, None, None, "synthetic", cvss, "3.1", None))
+    for cve in kev:
+        s.upsert_kev(KevRecord(cve, None, None, None, None))
+    if drop_kev_feed:
+        s.delete_meta("kev")
+    s.close()
+    return path
+
+
+def run_all(tmp_path, lines, *, kb=True, **kbkw):
+    run = plant_run(tmp_path / "run", HOSTS)
+    (run / "nuclei.jsonl").write_text("\n".join(lines) + "\n")
+    scope = make_scope(["192.0.2.0/24"], fragile=["192.0.2.40"])
+    if kb:
+        res = vulns.run_vulns(run, inventory.build(run, {}, scope), kb_with(tmp_path / "kb.sqlite", **kbkw))
+        assert res.state == "done", res
+    cfg = tmp_path / "config"
+    cfg.mkdir()
+    shutil.copy(REPO / "config" / "rules.yml", cfg / "rules.yml")
+    (cfg / "cdn.yml").write_text("cdns: []\n", encoding="utf-8")
+    analyse(run, cfg, scope, {}, "192.0.2.0/24", "standard")
+    return run, json.loads((run / "findings.json").read_text())
+
+
+def mine(data):
+    return [f for f in data["findings"] if f["rule"] == webkev.RULE]
+
+
+def plan_of(run, data):
+    return report_plan.build_plan(json.loads((run / "inventory.json").read_text()), data["findings"], [])
+
+
+def test_a_kev_template_hit_is_a_kev_plan_item_counted_in_fix_first(tmp_path):
+    run, data = run_all(tmp_path, [hit("192.0.2.10", KEV_CVE)])
+    [f] = mine(data)
+    assert f["severity"] == "critical" and [d["id"] for d in f["devices"]] == ["192.0.2.10"] and KEV_CVE in f["title"]
+    plan = plan_of(run, data)
+    item = next(i for i in plan.items if i.key == f"f:{webkev.RULE}")
+    assert item.kev is True and item.sure is True
+    assert report_plan.kev_fixes(plan.items) + report_plan.kev_held(plan.items) == 1     # report_main's "already used" count
+
+
+def test_a_template_tagged_kev_whose_cve_the_kb_does_not_list_adds_nothing(tmp_path):
+    run, data = run_all(tmp_path, [hit("192.0.2.10", PLAIN_CVE, tags=("cve", "kev"))])
+    assert mine(data) == [] and NOT_DONE not in data["warnings"]
+
+
+def test_a_kb_with_no_kev_list_gives_no_finding_and_says_so(tmp_path):
+    run, data = run_all(tmp_path, [hit("192.0.2.10", KEV_CVE)], drop_kev_feed=True)
+    assert mine(data) == [] and NOT_DONE in data["warnings"]
+
+
+def test_no_kb_at_all_gives_no_finding_and_says_so(tmp_path):
+    run, data = run_all(tmp_path, [hit("192.0.2.10", KEV_CVE)], kb=False)
+    assert mine(data) == [] and NOT_DONE in data["warnings"]
+
+
+def test_no_cve_hits_no_line(tmp_path):
+    line = json.dumps({"template-id": "tech-detect", "ip": "192.0.2.10", "port": "80", "info": {"severity": "info"}})
+    run, data = run_all(tmp_path, [line], kb=False)
+    assert mine(data) == [] and NOT_DONE not in data["warnings"]
+
+
+def test_two_devices_one_cve_is_one_finding_with_both(tmp_path):
+    run, data = run_all(tmp_path, [hit("192.0.2.10", KEV_CVE), hit("192.0.2.21", KEV_CVE)])
+    [f] = mine(data)
+    assert sorted(d["id"] for d in f["devices"]) == ["192.0.2.10", "192.0.2.21"]
+    assert "these devices" in f["action"]
+
+
+def test_a_fragile_device_is_never_listed_and_a_hit_off_inventory_is_dropped(tmp_path):
+    run, data = run_all(tmp_path, [hit("192.0.2.10", KEV_CVE), hit("192.0.2.77", KEV_CVE)])
+    [f] = mine(data)
+    assert [d["id"] for d in f["devices"]] == ["192.0.2.10"]
+
+
+def test_a_carried_hit_counts_and_says_it_was_carried_forward(tmp_path):
+    run, data = run_all(tmp_path, [carried("192.0.2.21", KEV_CVE), hit("192.0.2.10", KEV_CVE)])
+    [f] = mine(data)
+    assert sorted(d["id"] for d in f["devices"]) == ["192.0.2.10", "192.0.2.21"]
+    assert "found in an earlier scan, carried forward" in f["action"] and "192.0.2.21" in f["action"].split("carried forward")[0]
+    run2, data2 = run_all(tmp_path / "b", [hit("192.0.2.10", KEV_CVE)])
+    assert "carried forward" not in mine(data2)[0]["action"]
+
+
+def test_the_words_never_overclaim_and_name_the_nvd_rating(tmp_path):
+    run, data = run_all(tmp_path, [hit("192.0.2.10", KEV_CVE)])
+    [f] = mine(data)
+    text = f["title"] + " " + f["action"]
+    assert "exploitable" not in text.lower() and "exploited" not in text.lower()
+    assert "NVD rating 9.8" in text and "attackers already use" in text and "answered the way an affected device does" in text
+
+
+def test_severity_falls_back_to_the_template_and_says_which(tmp_path):
+    run, data = run_all(tmp_path, [hit("192.0.2.10", KEV_CVE, severity="medium")], cvss=None)
+    [f] = mine(data)
+    assert f["severity"] == "medium" and "NVD" in f["action"] and "No NVD rating" in f["action"]
+    run, data = run_all(tmp_path / "c", [hit("192.0.2.10", KEV_CVE, severity="info")], cvss=None)
+    assert mine(data)[0]["severity"] == "medium"          # on the list: never hidden among the info items
+
+
+def test_nuclei_lines_keeps_tags_and_cve_ids_bounded(tmp_path):
+    path = tmp_path / "n.jsonl"
+    path.write_text(hit("192.0.2.10", "cve-2099-0001", tags=("a" * 500, "ok", "bad tag\n") + tuple(f"t{i}" for i in range(99)))
+                    + "\n" + hit("192.0.2.10", "not-a-cve") + "\n")
+    got, _ = parsers.nuclei_lines(path)
+    assert got[0]["cve_ids"] == ["CVE-2099-0001"] and got[1]["cve_ids"] == []
+    assert "ok" in got[0]["tags"] and len(got[0]["tags"]) <= webkev.TAG_MAX and all(len(t) <= 40 for t in got[0]["tags"])
+    assert {"template", "severity", "name", "ip", "port", "matched", "extracted"} <= set(got[0])
+
+
+def test_kb_part_marks_a_kev_cve_only_when_the_kev_list_is_loaded(tmp_path):
+    class Store:
+        def is_kev(self, c):
+            return c == KEV_CVE
+
+        def get_cve(self, c):
+            return CveRecord(c, None, None, None, 7.5, "3.1", None)
+    run = tmp_path / "r"
+    run.mkdir()
+    (run / "nuclei.jsonl").write_text(hit("192.0.2.10", KEV_CVE) + "\n")
+    assert webkev.kb_part(Store(), {"kev": None}, run) == {}
+    assert webkev.kb_part(Store(), {"kev": "2026-11-10"}, run) == {"web_kev": {KEV_CVE: {"kev": True, "cvss": 7.5}}}

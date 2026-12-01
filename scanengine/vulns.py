@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from scanengine.vulnkb.match_banner import inexact_version
-from scanengine import hvwords
+from scanengine import hvwords, webkev
 from scanengine.vulnkb.model import analyse_vulns_all
 from scanengine.vulnkb.observe import ObservedService
 from scanengine.vulnkb.store import VulnStore
@@ -286,6 +286,7 @@ def _lookup(run_dir: Path, devices: list[dict], store_path: Path | None) -> Vuln
         findings, vmsa_added = merge_vmsa(findings, ruled_out, hv_rows)
         kb = kb_as_of(store)
         kb = {**kb, **hvwords.slp_kev(store, kb)}       # HYPERVISOR-CHECK-30N 5d: the 427 action's KEV clause
+        kb = {**kb, **webkev.kb_part(store, kb, run_dir)}   # NEXT 354: the web-check hits' CVEs against the KEV list
     except sqlite3.Error as exc:
         return VulnsResult("failed", f"{path}: cannot read the vulnerability knowledge base "
                                      f"({exc})")

@@ -141,7 +141,7 @@ def _widen(run_dir):
 
 @needs_node
 @pytest.mark.parametrize("kind", ["full", "partial", "stopped_findings", "imported", "wide", "fragile_row", "versions_failed",
-                                  "vulns_stopped", "vulns_partial", "kev_nofix"])
+                                  "vulns_stopped", "vulns_partial", "kev_nofix", "web_kev"])
 def test_report_plan_is_the_consoles_plan(tmp_path, kind):
     run_dir, _site = ui_fixture.plant(tmp_path, kind if kind in ui_fixture.KINDS else "full")
     if kind in ("wide", "fragile_row", "versions_failed"):
@@ -163,6 +163,21 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind):
         _edit(run_dir, "run.json", _stage("partial", "vulns"))
     if kind == "kev_nofix":             # NEXT 325b: a known-exploited CVE with no fix released is no kev fix, on both sides
         _edit(run_dir, "vulns.json", lambda v: [r.update(kev=True) for r in v["vulns"] if r.get("status") == report_vulns.NOFIX])
+    if kind == "web_kev":               # NEXT 354: a web-template-kev finding (two devices, one carried) is the same item on both sides
+        def web_kev(fdata):
+            from scanengine import webkev
+            inv = json.loads((run_dir / "inventory.json").read_text())
+            ips = [d["ips"][0] for d in inv[:2]]
+            cve = "CVE-2099-0001"
+            lines = [{"template-id": "t", "ip": ip, "port": "80", "info": {"severity": "high", "classification": {"cve-id": [cve]}},
+                      **({"carried_from": "20261101_010000"} if n else {})} for n, ip in enumerate(ips)]
+            (run_dir / "nuclei.jsonl").write_text("\n".join(json.dumps(x) for x in lines))
+            kb = {"kev": "2026-11-10", "web_kev": {cve: {"kev": True, "cvss": 9.8}}}
+            fl, _ = webkev.apply(fdata["findings"] if isinstance(fdata, dict) else fdata, inv, run_dir, kb)
+            assert fl[-1]["rule"] == "web-template-kev" and len(fl[-1]["devices"]) == 2, fl[-1]
+            if isinstance(fdata, dict):
+                fdata["findings"] = fl
+        _edit(run_dir, "findings.json", web_kev)
     runs_root = run_dir.parents[1]
     status = ScanManager(runs_root).status(run_dir.parent.name, run_dir.name)
     snap = snapshot(runs_root, run_dir.parent.name, run_dir.name, status, memo=FileMemo(), sites_root=tmp_path / "sites")
@@ -172,6 +187,9 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind):
         assert len(js["items"]) >= 3 and any(i["kind"] == "vuln" for i in js["items"]), js   # the fixture exercises both kinds
         # NEXT 325 (review 5ef64058 NIT-7): the fixture's no-fix row (ui_fixture.VULNS) reaches the plan's text on both sides
         assert any(report_plan.NOFIX_WATCH in i["text"] for i in js["items"]), [i["text"] for i in js["items"]]
+    if kind == "web_kev":               # plan.js already keys kev on the rule name: no JS change, pinned here
+        item = next(i for i in js["items"] if i["key"] == "f:web-template-kev")
+        assert item["kev"] is True and item["sure"] is True and len(item["devs"]) == 2, js
     if kind == "fragile_row":
         assert "v:the affected software" in [i["key"] for i in js["items"]] and "v:http" not in [i["key"] for i in js["items"]]
     if kind == "versions_failed":
