@@ -892,7 +892,8 @@ def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:
         stage.finished = now_iso()
         if name == "report" and (actual := _seconds(stage)) is not None:
             # NEXT 310: the print's own time, as every scan stage records it (done, failed or stopped alike), so the run
-            # page says "took" and over_twice can read a slow print
+            # page says "took"; the appendix's Stage times leave the post stages out (pen 1 Dec: kept so), so over_twice
+            # never reads it there, and a print never sees its own time (it is written after the PDF)
             stage.counts = {**(stage.counts if isinstance(stage.counts, dict) else {}), "actual_s": actual}
         if name == "analyst" and stage.state in ("done", "failed"):
             # the run page's analyst panel (and its Ask again button) reads this file; the engine
