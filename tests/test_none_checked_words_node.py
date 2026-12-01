@@ -377,7 +377,7 @@ VULNS_SUM = """
 const M = await import({model});
 const {{ view, summaryData }} = await import({vulns});
 {to_state}
-const feed = {{ state: toState({st}) }};
+const feed = {{ state: toState({st}), meta: {{}} }};
 const k = {{ feed, model: M, f: {{ lvl: 'all', kev: false, sure: 'all', prod: '' }}, ui: {{ fmt: String, esc: (x) => String(x ?? ''), sevMark: (l, w) => w, kevTag: () => '' }}, he: () => {he} }};
 const sd = summaryData({{ rows: [], cves: [], prods: [] }}, feed, M);
 const text = (x) => x.replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();
