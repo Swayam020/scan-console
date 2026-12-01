@@ -171,10 +171,12 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind):
             cve = "CVE-2099-0001"
             lines = [{"template-id": "t", "ip": ip, "port": "80", "info": {"severity": "high", "classification": {"cve-id": [cve]}},
                       **({"carried_from": "20261101_010000"} if n else {})} for n, ip in enumerate(ips)]
+            lines.append({"template-id": "t2", "ip": ips[1], "port": "81",
+                          "info": {"severity": "high", "classification": {"cve-id": ["CVE-2099-0003"]}}})
             (run_dir / "nuclei.jsonl").write_text("\n".join(json.dumps(x) for x in lines))
-            kb = {"kev": "2026-11-10", "web_kev": {cve: {"kev": True, "cvss": 9.8}}}
+            kb = {"kev": "2026-11-10", "web_kev": {cve: {"kev": True, "cvss": 9.8}, "CVE-2099-0003": {"kev": True, "cvss": None}}}
             fl, _ = webkev.apply(fdata["findings"] if isinstance(fdata, dict) else fdata, inv, run_dir, kb)
-            assert fl[-1]["rule"] == "web-template-kev" and len(fl[-1]["devices"]) == 2, fl[-1]
+            assert [len(f["devices"]) for f in fl[-2:]] == [2, 1], fl[-2:]
             if isinstance(fdata, dict):
                 fdata["findings"] = fl
         _edit(run_dir, "findings.json", web_kev)
@@ -190,6 +192,8 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind):
     if kind == "web_kev":               # plan.js already keys kev on the rule name: no JS change, pinned here
         item = next(i for i in js["items"] if i["key"] == "f:web-template-kev:CVE-2099-0001")
         assert item["kev"] is True and item["sure"] is True and len(item["devs"]) == 2, js
+        two = next(i for i in js["items"] if i["key"] == "f:web-template-kev:CVE-2099-0003")     # M1: a second CVE is its own item
+        assert two["kev"] is True and len(two["devs"]) == 1 and "CVE-2099-0003" in two["title"], js
     if kind == "fragile_row":
         assert "v:the affected software" in [i["key"] for i in js["items"]] and "v:http" not in [i["key"] for i in js["items"]]
     if kind == "versions_failed":
