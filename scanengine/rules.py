@@ -462,7 +462,8 @@ def _fragile_facts(device: dict, when: dict) -> list[str] | None:
             # set (NEXT 339, review 09e37174 MUST-FIX 1: 179 and 6443 both unconfirmed stay fragile)
             if set(want) & _tcp_open(_confirmed_only(device)):
                 return None
-            facts.append(f"no TCP {', '.join(map(str, want))} open")
+            # NEXT 376: only the confirmed ports were read, and a run may never have asked these (quick, full without naabu)
+            facts.append(f"no confirmed TCP {', '.join(map(str, want))} open")
         elif key == "on_link":
             if on_link is not want:
                 return None

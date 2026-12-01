@@ -74,10 +74,10 @@ def test_a_node_with_ssh_too_is_not_fragile(tmp_path, k8s):
 def test_every_other_179_host_stays_fragile_through_network_bgp(tmp_path, ports):
     got = entry(tmp_path, ports)
     assert got is not None and got["signature"] == "network-bgp" and got["signatures"] == ["network-bgp"]
-    assert got["why"] == "TCP 179 open; no TCP 6443, 10250, 2379, 2380 open"
+    assert got["why"] == "TCP 179 open; no confirmed TCP 6443, 10250, 2379, 2380 open"
 
 
-WHY = "TCP 179 open; no TCP 6443, 10250, 2379, 2380 open"
+WHY = "TCP 179 open; no confirmed TCP 6443, 10250, 2379, 2380 open"
 
 
 @pytest.mark.parametrize("listing", [(), "standard"], ids=["no-extra-call", "standard"])
@@ -325,7 +325,7 @@ def test_full_with_naabu_has_no_extra_call_so_the_node_is_not_fragile(tmp_path, 
 @needs_node
 def test_the_console_words_for_the_new_why_still_name_179():
     from test_ui_settings_fragile_why_node import _why
-    got = _why([["network-bgp", "TCP 179 open; no TCP 6443, 10250, 2379, 2380 open"],
-                ["network-bgp", "TCP 179 open; no TCP 6443, 10250, 2379, 2380 open (an unconfirmed port counts)"]])
+    got = _why([["network-bgp", "TCP 179 open; no confirmed TCP 6443, 10250, 2379, 2380 open"],
+                ["network-bgp", "TCP 179 open; no confirmed TCP 6443, 10250, 2379, 2380 open (an unconfirmed port counts)"]])
     assert got[0] == {"type": "Likely router", "why": "Routing port open, BGP (TCP 179)", "fallback": False}
     assert got[1]["why"] == "Routing port open, BGP (TCP 179; a port not confirmed)"

@@ -223,7 +223,7 @@ def test_ports_none_holds_on_the_confirmed_or_the_full_set():
     assert fragile_hit({**dev(ports=[3389]), **on}, when) is None
     assert fragile_hit({**dev(ports=[445], unconfirmed=[135]), **on}, when)
     assert fragile_hit({**dev(unconfirmed=[3389]), **on}, when)
-    assert "no TCP 135, 3389 open" in fragile_hit({**dev(ports=[445]), **on}, when)
+    assert "no confirmed TCP 135, 3389 open" in fragile_hit({**dev(ports=[445]), **on}, when)
 
 
 def test_the_network_maker_row_carries_ports_none():
