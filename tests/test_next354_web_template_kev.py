@@ -195,3 +195,59 @@ def test_two_kev_cves_on_two_devices_are_two_plan_items_each_with_its_own_device
 def test_the_template_severity_is_read_lower_case(tmp_path):
     run, data = run_all(tmp_path, [hit("192.0.2.10", KEV_CVE, severity="HIGH")], cvss=None)
     assert mine(data)[0]["severity"] == "high"
+
+
+@pytest.mark.parametrize("kb, missing", [(None, False), ("junk", False), ({}, True), ({"kev": None}, True), ({"kev": ""}, True),
+                                        ({"kev": "2026-11-10"}, False)])
+def test_kev_list_missing_is_a_loaded_kb_without_a_kev_date(kb, missing):
+    assert report_plan.kev_list_missing(kb) is missing
+
+
+def test_the_glance_figure_reads_not_checked_never_zero_when_the_kev_list_is_missing():
+    plan = {"ran": True, "kev": 0, "kev_unlisted": True, "count": 3, "unchecked_why": None}
+    g = next(x for x in report_main.glance_of({"devices": 1, "unknown_role": 0}, plan, {"fragile": []}) if x["key"] == "kev")
+    assert g["value"] is None and g["word"] == "Not checked" and "no CISA known-exploited list loaded" in g["means"]
+    plan["kev_unlisted"] = False
+    g = next(x for x in report_main.glance_of({"devices": 1, "unknown_role": 0}, plan, {"fragile": []}) if x["key"] == "kev")
+    assert g["value"] == 0
+
+
+def _kev_item(dev_ids, cve="CVE-2099-0001"):
+    return {"rule": webkev.RULE, "cve": cve, "severity": "high", "title": cve, "action": "x",
+            "devices": [{"id": i, "name": i} for i in dev_ids]}
+
+
+def _row(dev, cve, kev=True):
+    return {"device": dev, "port": 80, "cve": cve, "cvss": 9.8, "kev": kev, "confidence": "distro", "status": "vulnerable",
+            "source": "oval"}
+
+
+def _plan(findings, rows, devs=("192.0.2.10", "192.0.2.21")):
+    view = [{"id": d, "ips": [d], "names": {}, "ports": [{"port": 80, "proto": "tcp", "service": "http", "product": "", "version": ""}]}
+            for d in devs]
+    return report_plan.build_plan(view, findings, rows)
+
+
+def test_a_device_whose_kev_row_lists_the_same_cve_is_not_counted_twice():
+    plan = _plan([_kev_item(["192.0.2.10", "192.0.2.21"])], [_row("192.0.2.10", "CVE-2099-0001")])
+    item = next(i for i in plan.items if i.key.startswith("f:web-template-kev"))
+    assert list(item.devs) == ["192.0.2.21"]                       # the row's device is already in the vuln item
+
+
+def test_when_every_device_is_covered_the_web_item_disappears():
+    plan = _plan([_kev_item(["192.0.2.10"])], [_row("192.0.2.10", "CVE-2099-0001")])
+    assert not [i for i in plan.items if i.key.startswith("f:web-template-kev")]
+
+
+def test_a_non_kev_row_or_another_cve_does_not_skip_the_device():
+    for rows in ([_row("192.0.2.10", "CVE-2099-0001", kev=False)], [_row("192.0.2.10", "CVE-2099-0009")]):
+        plan = _plan([_kev_item(["192.0.2.10"])], rows)
+        assert [list(i.devs) for i in plan.items if i.key.startswith("f:web-template-kev")] == [["192.0.2.10"]]
+
+
+def test_the_console_pages_carry_the_same_not_checked_words_as_the_report():
+    ui = REPO / "app" / "static" / "ui"
+    words = report_main.KEV_MISSING_WORDS
+    assert f"KEV_MISSING_WORDS = '{words}'" in (ui / "model.js").read_text()
+    for page in ("fix.js", "home.js"):
+        assert "KEV_MISSING_WORDS" in (ui / "pages" / page).read_text() or "no CISA known-exploited list loaded" in (ui / "pages" / page).read_text()

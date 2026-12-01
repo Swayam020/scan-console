@@ -913,7 +913,7 @@ def _main_blocks(run: RunState, run_dir: Path, site: Site | None, devices: list,
     nets = _site_nets(site)
     allow = site.scope().allow if site else ()          # read as _site_nets reads it: no second rule
     areas = report_main.areas_of(run, run_dir, devices, rows, vctx)
-    plan = report_main.plan_of(run, devices, report.get("findings") or [], rows, vctx, areas)
+    plan = report_main.plan_of(run, devices, report.get("findings") or [], rows, vctx, areas, vulns.load_kb_as_of(run_dir))
     network = report_main.network_of(
         devices, plan, allow, lambda d: fragile_reason(run.auto_fragile, nets, d.get("ips")), run.range,
         report_main.not_reached(scan_gaps), areas["vulns"]["word"], report_main.partly_reached(scan_gaps),

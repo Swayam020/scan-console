@@ -167,7 +167,7 @@ def unchecked_why(run_state: str, vulns_area: dict, stop_words: bool) -> str:
     return "this scan ended before the check for known vulnerabilities ran"
 
 
-def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict) -> dict:
+def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict, kb=None) -> dict:
     ran = areas["vulns"]["word"] in (CHECKED, PARTLY)                    # model.js matchingRan
     view, shown = report_plan.plan_inputs(run, devices, rows, vctx)
     plan = report_plan.build_plan(view, findings, shown)
@@ -196,6 +196,7 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict) -> dict
         first = "The first fix reaches" if len(steps) == 1 else f"The first {len(steps)} fixes reach"
         line = f"{first} {cum} of {everyone} {_pl(everyone, 'device that needs', 'devices that need')} attention"
     return {"ran": ran, "items": items, "count": n, "kev": k + h if ran else None, "kev_fixes": k if ran else None,
+            "kev_unlisted": bool(ran and report_plan.kev_list_missing(kb)),    # NEXT 354 M2: KB loaded, no CISA list: not 0
             "unchecked_why": None if ran else unchecked_why(run.state, areas.get("vulns"), True),
             "unchecked_plain": None if ran else unchecked_why(run.state, areas.get("vulns"), False),
             "reach": {"steps": steps, "all": everyone, "line": line},
@@ -336,6 +337,9 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
     return {"areas": out, "roles": roles.most_common(), "fragile": fragile, "fragile_means": FRAGILE_MEANS}
 
 
+KEV_MISSING_WORDS = "Not checked: no CISA known-exploited list loaded"     # model.js KEV_MISSING_WORDS
+
+
 def glance_of(kpis: dict, plan: dict, network: dict) -> list[dict]:
     """Page 2's figures. A figure the run could not count reads "Not checked", never 0."""
     n_frag = len(network["fragile"])
@@ -347,9 +351,11 @@ def glance_of(kpis: dict, plan: dict, network: dict) -> list[dict]:
          "means": ("One line per fix on the next page: a weak setting, or software with known vulnerabilities, "
                    "on one or more devices." if plan["ran"] else
                    "Findings from the scan's rules only; software flaws were not checked in this scan.")},
-        {"key": "kev", "value": plan["kev"] if plan["ran"] else None, "word": None if plan["ran"] else "Not checked",
+        {"key": "kev", "value": plan["kev"] if plan["ran"] and not plan.get("kev_unlisted") else None,
+         "word": "Not checked" if plan.get("kev_unlisted") or not plan["ran"] else None,
          "label": "Already used by attackers",
-         "means": ("Open problems with a flaw on CISA's list of known exploited vulnerabilities, with or without a fix "
+         "means": (KEV_MISSING_WORDS + "." if plan.get("kev_unlisted") else
+                   "Open problems with a flaw on CISA's list of known exploited vulnerabilities, with or without a fix "
                    "released yet; the confirmed ones are at the top of the plan." if plan["ran"] else plan["unchecked_why"][0].upper() + plan["unchecked_why"][1:] + ".")},
         {"key": "internet", "value": None, "word": "Not checked", "label": "Answer from the internet",
          "means": "No outside scan on this console: this scan looked from inside the network only."},

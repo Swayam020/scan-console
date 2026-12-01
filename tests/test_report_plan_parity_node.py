@@ -40,7 +40,7 @@ console.log(JSON.stringify({
   items: items.map((it) => ({ key: it.key, kind: it.kind, level: it.level ?? null, kev: !!it.kev, sure: !!it.sure, title: it.title,
     text: it.text, devs: [...it.devs.keys()], names: [...it.devs.values()], cves: [...it.cves], nofix: !!it.nofix })),
   info: items.info.map((it) => it.key),
-  steps: d.steps.map((s) => ({ key: s.it.key, add: s.add, cum: s.cum })), all: d.all.size, kevN: d.kevN, kevHeld: d.kevHeld,
+  steps: d.steps.map((s) => ({ key: s.it.key, add: s.add, cum: s.cum })), all: d.all.size, kevN: d.kevN, kevHeld: d.kevHeld, kevOff: d.kevOff,
 }));
 """
 
@@ -141,7 +141,7 @@ def _widen(run_dir):
 
 @needs_node
 @pytest.mark.parametrize("kind", ["full", "partial", "stopped_findings", "imported", "wide", "fragile_row", "versions_failed",
-                                  "vulns_stopped", "vulns_partial", "kev_nofix", "web_kev"])
+                                  "vulns_stopped", "vulns_partial", "kev_nofix", "web_kev", "web_kev_row", "kb_nokev"])
 def test_report_plan_is_the_consoles_plan(tmp_path, kind):
     run_dir, _site = ui_fixture.plant(tmp_path, kind if kind in ui_fixture.KINDS else "full")
     if kind in ("wide", "fragile_row", "versions_failed"):
@@ -163,7 +163,9 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind):
         _edit(run_dir, "run.json", _stage("partial", "vulns"))
     if kind == "kev_nofix":             # NEXT 325b: a known-exploited CVE with no fix released is no kev fix, on both sides
         _edit(run_dir, "vulns.json", lambda v: [r.update(kev=True) for r in v["vulns"] if r.get("status") == report_vulns.NOFIX])
-    if kind == "web_kev":               # NEXT 354: a web-template-kev finding (two devices, one carried) is the same item on both sides
+    if kind == "kb_nokev":              # NEXT 354 M2: the KB is loaded but holds no CISA KEV list: a kev count of 0 is "not checked"
+        _edit(run_dir, "vulns.json", lambda v: v["knowledge_base"].update(kev=None))
+    if kind in ("web_kev", "web_kev_row"):               # NEXT 354: a web-template-kev finding (two devices, one carried) is the same item on both sides
         def web_kev(fdata):
             from scanengine import webkev
             inv = json.loads((run_dir / "inventory.json").read_text())
@@ -180,6 +182,11 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind):
             if isinstance(fdata, dict):
                 fdata["findings"] = fl
         _edit(run_dir, "findings.json", web_kev)
+        if kind == "web_kev_row":       # S1: device 0 already has a known-exploited row for CVE-2099-0001: the web item skips it
+            dev0 = json.loads((run_dir / "inventory.json").read_text())[0]["id"]
+            _edit(run_dir, "vulns.json", lambda v: v["vulns"].append(
+                {"device": dev0, "port": 80, "cve": "CVE-2099-0001", "cvss": 9.8, "kev": True, "confidence": "distro",
+                 "status": "vulnerable", "source": "oval", "epss": 0.1, "nuclei_hint": False, "cvss_version": "3.1"}))
     runs_root = run_dir.parents[1]
     status = ScanManager(runs_root).status(run_dir.parent.name, run_dir.name)
     snap = snapshot(runs_root, run_dir.parent.name, run_dir.name, status, memo=FileMemo(), sites_root=tmp_path / "sites")
@@ -189,6 +196,9 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind):
         assert len(js["items"]) >= 3 and any(i["kind"] == "vuln" for i in js["items"]), js   # the fixture exercises both kinds
         # NEXT 325 (review 5ef64058 NIT-7): the fixture's no-fix row (ui_fixture.VULNS) reaches the plan's text on both sides
         assert any(report_plan.NOFIX_WATCH in i["text"] for i in js["items"]), [i["text"] for i in js["items"]]
+    if kind == "web_kev_row":
+        one = next(i for i in js["items"] if i["key"] == "f:web-template-kev:CVE-2099-0001")
+        assert len(one["devs"]) == 1, js                      # S1: 2 devices, one covered by its kev row
     if kind == "web_kev":               # plan.js already keys kev on the rule name: no JS change, pinned here
         item = next(i for i in js["items"] if i["key"] == "f:web-template-kev:CVE-2099-0001")
         assert item["kev"] is True and item["sure"] is True and len(item["devs"]) == 2, js
@@ -235,6 +245,14 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind):
     main = [{"key": i["key"], "kind": i["kind"], "level": i["level"], "kev": i["kev"], "sure": i["sure"], "title": i["title_raw"],
              "devs": i["device_ids"], "names": i["devices"], "cves": i["cves"]} for i in plan["items"]]
     assert main == [{k: v for k, v in {**i, "cves": len(i["cves"])}.items() if k not in ("text", "nofix")} for i in js["items"]]
+    assert plan["kev_unlisted"] is js["kevOff"] is (kind == "kb_nokev")                 # NEXT 354 M2: one rule on both sides
+    glance = next(g for g in report.build_context(run_dir, _site, NOW)["glance"] if g["key"] == "kev")
+    if kind == "kb_nokev":
+        assert glance["value"] is None and glance["word"] == "Not checked" and "no CISA known-exploited list loaded" in glance["means"]
+        html = report.render_main(report.build_context(run_dir, _site, NOW))
+        assert 'id="kev-not-checked"' in html and "Not checked: no CISA known-exploited list loaded." in html
+    else:
+        assert 'id="kev-not-checked"' not in report.render_main(report.build_context(run_dir, _site, NOW))
     if plan["kev"] is not None:                                     # NEXT 325b: one count of the fixes for known-exploited flaws
         assert plan["kev_fixes"] == js["kevN"] == report_plan.kev_fixes(py.items)
         assert plan["kev"] == sum(i["kev"] for i in js["items"]) == js["kevN"] + js["kevHeld"]   # r1 SHOULD-1: p1 figure

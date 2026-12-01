@@ -58,7 +58,14 @@ def fix_line(rows: list) -> str:
     return f"Update the affected product where a fix is released; {which} no fix released yet on at least one device: {NOFIX_WATCH}"
 
 
+WEB_KEV_RULE = "web-template-kev"              # webkev.RULE (plan.js WEB_KEV_RULE)
 KEV_CONFIRMED_RULE = "vuln-kev-confirmed"     # plan.js KEV_CONFIRMED_RULE: the rule finding over the confirmed kev rows
+
+
+def kev_list_missing(kb) -> bool:
+    """plan.js/model.js kevListMissing: the run's knowledge base was loaded (an object) but holds no CISA KEV list, so a count of
+    known-exploited problems is "not checked", never 0. No KB object at all is the existing "vulnerability lookup not run" case."""
+    return isinstance(kb, dict) and not kb.get("kev")
 
 
 def kev_fixes(items: list) -> int:
@@ -215,6 +222,10 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
     by_id = {d.get("id"): d for d in devices or [] if isinstance(d, dict)}
     by_key: dict[str, Item] = {}
     info: dict[str, Item] = {}
+    # NEXT 354 S1: a device whose confirmed/likely kev row lists a CVE is already in that CVE's vuln item; a web-template-kev
+    # finding for the same CVE skips it (plan.js kevRows)
+    kev_rows = {(r.get("device"), r.get("cve")) for r in rows or [] if isinstance(r, dict) and r.get("kev")
+                and r.get("device") in by_id and tier_of(r) in ("confirmed", "likely")}
     for f in findings or []:                                        # rule findings
         if not isinstance(f, dict):
             continue
@@ -226,11 +237,15 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
         it = tgt.get(key) or Item(key=key, kind="finding", level=sev, sure=True,
                                   kev=bool(KEV.search(_js(f.get("rule")) if f.get("rule") else "")),
                                   title=_text(f.get("title")), text=_text(f.get("action")))
+        skip = isinstance(f.get("cve"), str) and f.get("rule") == WEB_KEV_RULE
         for d in f.get("devices") or []:
             d = d if isinstance(d, dict) else {}                    # JS reads d.id of a non-object as undefined
+            if skip and (d.get("id"), f["cve"]) in kev_rows:
+                continue
             dv = by_id.get(d.get("id"))
             it.devs[d.get("id")] = name_of(dv) if dv else (d.get("name") or d.get("id"))
-        tgt[key] = it
+        if it.devs or not skip:                                     # S1: every device covered by a kev row: no item
+            tgt[key] = it
     for r in rows or []:                                            # CVE matches grouped by the fix that clears them
         if not isinstance(r, dict) or tier_of(r) not in ("confirmed", "likely"):
             continue
