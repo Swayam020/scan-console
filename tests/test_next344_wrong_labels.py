@@ -73,13 +73,14 @@ def test_without_the_read_nmaps_esxi_product_on_902_and_443_names_it():
 @pytest.mark.parametrize("kw, want", [
     ({"ports": (22, 443, 902, 5480), "products": {443: ESXI_HTTPD}}, "linux"),                      # vCenter (VAMI 5480)
     ({"ports": (443, 902, 445), "products": {902: "VMware Authentication Daemon"}}, "windows"),     # Workstation on Windows
+    ({"ports": (22, 135, 443, 902)}, "linux"),                                                      # 135 blocks the ports rule
     ({"ports": (22, 443, 902, 3389)}, "windows"),                                                   # RDP: a PC
     ({"ports": (22, 443), "products": {443: ESXI_HTTPD}}, "linux"),                                 # no 902
     ({"ports": (22, 902)}, "linux"),                                                                # no 443, no product
     ({"ports": (22, 902), "hv": {**ESXI_HV, "verdict": "kept"}}, "linux"),                          # not confirmed
     ({"ports": (22, 902), "hv": {**ESXI_HV, "product": {"api_type": "HostAgent", "product_line": "ws"}}}, "linux"),
     ({"ports": (22, 427, 443)}, "linux"),                                                           # SLP is not VMware-only
-], ids=["vcenter", "workstation", "rdp", "no-902", "no-443-no-product", "hv-kept", "hv-workstation", "slp"])
+], ids=["vcenter", "workstation", "rpc", "rdp", "no-902", "no-443-no-product", "hv-kept", "hv-workstation", "slp"])
 def test_not_an_esxi_host(kw, want):
     assert _role(**kw) == want
 
@@ -99,8 +100,8 @@ def test_the_ports_rule_ties_to_the_fragile_signature():
     import yaml
     cfg = yaml.safe_load(Path(CONFIG_RULES).read_text())
     sig = next(f for f in cfg["fragile"] if f["id"] == "hypervisor-esxi-auth")["when"]["ports_all"]
-    role = next(r for r in cfg["roles"] if r["role"] == "esxi-host" and "ports_all" in r["when"])["when"]["ports_all"]
-    assert sorted(sig) == sorted(role)
+    w = next(r for r in cfg["roles"] if r["role"] == "esxi-host" and "ports_all" in r["when"])["when"]
+    assert sorted(sig) == sorted(w["ports_all"] + w["ports_any"])
 
 
 def test_printer_maker_regex_ties_to_the_fragile_signature():
@@ -186,8 +187,9 @@ def test_rule_order():
     esxi = [r for r in load(CONFIG_RULES).roles if r.role == "esxi-host"]
     assert [r.when for r in esxi][0] == {"hypervisor_esxi": True}
     assert esxi[1].when["ports_any"] == [902] and esxi[1].when["ports_none"] == [5480]
-    assert esxi[2].when["ports_all"] == [902, 443]
-    # the pen accepted (1 Dec): this one rule names 443, so the unclassified page stops asking about 443 (unclassified._nobody_mentions)
+    assert esxi[2].when["ports_all"] == [902] and esxi[2].when["ports_any"] == [443]
+    # the pen accepted (1 Dec): this one rule names 443, so the unclassified page stops asking about 443 (unclassified._nobody_mentions);
+    # 902 sits in ports_all alone so _one_port_short offers no esxi-host to an unknown device with 443 (test below)
     naming = [r.role for r in load(CONFIG_RULES).roles if any(443 in r.when.get(k, []) for k in ("ports_all", "ports_any"))]
     assert naming == ["esxi-host"]
 
@@ -230,3 +232,12 @@ def test_the_live_hints_cheap_pretest_skips_only_a_true_hypervisor_rule_without_
     assert likely_roles._role_hit(d, [RoleRule("x", {"hypervisor_esxi": True}), RoleRule("y", {"ports_any": [22]})]).role == "y"
     d["hypervisor"] = ESXI_HV
     assert likely_roles._role_hit(d, [RoleRule("x", {"hypervisor_esxi": True}), RoleRule("y", {"ports_any": [22]})]).role == "x"
+
+
+def test_no_esxi_offer_on_an_unknown_device_with_443():
+    from scanengine import unclassified
+    for ports in ((80, 443), (443,), (443, 8443)):
+        d = _dev(ports=ports, vendor="American Power Conversion Corp")
+        assign_roles([d], load(CONFIG_RULES).roles)
+        assert d["role"] == "unknown"
+        assert not [x for x in unclassified.suggest(d, load(CONFIG_RULES).roles) if x["role"] == "esxi-host"]

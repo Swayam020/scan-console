@@ -32,9 +32,10 @@ roles:
   # Ports only (hypervisor read off, the default; a 902+443 host is fragile so gets no versions stage, hence no product): the
   # same pair as the fragile signature hypervisor-esxi-auth, so the label agrees with the scanner's safety call (tie test).
   # Known edge, accepted because fragile already treats it so: a PC running VMware Workstation with Shared VMs listens on 902+443.
-  # 427 (esxi-slp) is left out: SLP is not VMware-only. Names 443, so the unclassified page no longer asks about 443 on unknowns.
+  # 427 (esxi-slp) is left out: SLP is not VMware-only. Names 443, so the unclassified page no longer asks about 443 on unknowns. 902 in ports_all and 443 in ports_any (not both in
+  # ports_all): the same two ports required, but unclassified._one_port_short then offers no esxi-host to every unknown device with 443.
   - role: esxi-host
-    when: { ports_all: [902, 443], ports_none: [5480, 135, 445, 3389] }
+    when: { ports_all: [902], ports_any: [443], ports_none: [5480, 135, 445, 3389] }
   - role: camera
     when: { ports_any: [554] }
   - role: camera
