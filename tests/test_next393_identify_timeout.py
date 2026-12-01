@@ -200,8 +200,11 @@ def test_a_wrong_binary_is_still_refused_exactly_as_before(found_all):
     assert "nxc" not in tools.paths(infos)
 
 
-def test_an_unexpected_identity_answer_fails_closed_as_wrong(found_all, monkeypatch):
-    monkeypatch.setattr(tools, "identity_check", lambda name, path, **kw: "maybe")
+@pytest.mark.parametrize("odd", [None, "maybe", "confirmed", True, 1])
+def test_an_unexpected_identity_answer_fails_closed_as_wrong(found_all, monkeypatch, odd):
+    """Allow-only (pen, NEXT 393 r0): only Identity.CONFIRMED gives a runnable row. None, a plain
+    string (even the enum's own value "confirmed"), True: refused with the wrong-binary words."""
+    monkeypatch.setattr(tools, "identity_check", lambda name, path, **kw: odd)
     infos = tools.inventory(probe=True, run=answer_by_argv())
     assert all(i.rejected == f"not {n}: identity check failed" and not i.timed_out
                for n, i in infos.items())
@@ -262,7 +265,10 @@ def test_the_probes_really_run_in_parallel(found_all):
     assert infos["nmap"].rejected is None and infos["nxc"].rejected is None
 
 
-def test_the_pool_is_bounded(found_all):
+@pytest.mark.parametrize("workers", [None, 3])
+def test_the_pool_is_bounded(found_all, monkeypatch, workers):
+    if workers is not None:
+        monkeypatch.setattr(tools, "PROBE_WORKERS", workers)
     lock, live, peak = threading.Lock(), [0], [0]
     base = answer_by_argv()
 
