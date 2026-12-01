@@ -56,7 +56,8 @@ def test_report_line_and_marks(tmp_path, site):  # noqa: F811
     assert ctx["web_carry"] == {"carried": 3, "total": 4, "from": BASE, "findings": 5,
                                 "web_findings": None, "other_findings": None}
     annex, main = report.render_annex(ctx), report.render_main(ctx)
-    assert f"3 of 4 web services unchanged since run {BASE}; findings carried forward." in annex
+    assert (f"3 of 4 web services unchanged since run {BASE}; their check results were reused, and a check is marked "
+            "carried where only that run found it.") in annex                     # NEXT 336 r3: the main report's words
     assert f"apache-verify (carried from run {BASE}, last checked in run 20261111_100000)" in annex
     assert "fresh-one (carried" not in annex
     assert "nothing carried over from an" not in main and "One thing is" in main      # the method page says it too
@@ -65,7 +66,7 @@ def test_report_line_and_marks(tmp_path, site):  # noqa: F811
 def test_report_without_carry_has_no_line(tmp_path, site):  # noqa: F811
     ctx = build_ctx(tmp_path, site)
     main, annex = report.render_main(ctx), report.render_annex(ctx)
-    assert "findings carried forward" not in main + annex and "carried from run" not in main + annex
+    assert "check results were reused" not in main + annex and "carried from run" not in main + annex
     assert "nothing carried over from an" in main
 
 

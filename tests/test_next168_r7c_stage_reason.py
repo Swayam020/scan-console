@@ -113,7 +113,7 @@ def test_section_seven_says_the_plain_sentence_per_stage(tmp_path):
     assert cells["discover"] == PLAIN_REASON["partial"]
     assert cells["wazuh"] == PLAIN_REASON["failed"]
     method = text(page)
-    assert f"Not run to the end: discover — {PLAIN_REASON['partial']}" in method
+    assert f"Not run to the end: discover — {PLAIN_REASON['partial'][:-1]}; " in method   # NEXT 336: one full stop, at the end
     # scan_gaps keeps the host and the group, never the tool's reason
     assert "Version detection failed on 1 host(s), which show no product or version: 192.0.2.10." in method
     assert "group 1 (192.0.2.11)" in method

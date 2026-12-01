@@ -135,6 +135,12 @@
 <p class="quiet" id="accepted-findings">{{ accepted_count }} of {{ findings | length }} findings are
 accepted for a date; an accepted finding is still listed.</p>
 {% endif %}
+{# NEXT 336 (r1, review 438710cc MUST-1): web check results carried from an earlier run are disclosed next to the findings too, not
+   only in section 7. They are nuclei template matches (Appendix C of the annex), never rows of this table: no rule reads them. #}
+{% if web_carry %}
+{% set were = "was" if web_carry.carried == 1 else "were" %}
+<p class="quiet" id="carried-web">{{ web_carry.carried }} of {{ web_carry.total }} web services {{ were }} unchanged since run {{ web_carry.from }} (same page fingerprint, last full check at most 7 days ago), so {{ "it was" if web_carry.carried == 1 else "they were" }} not checked again in this scan: {% if web_carry.findings %}{{ web_carry.findings | plural("check match", "check matches") }} from that run {{ "was" if web_carry.findings == 1 else "were" }} reused{% if web_carry.web_findings is not none and web_carry.other_findings %} ({{ web_carry.web_findings }} on those services, {{ web_carry.other_findings }} on other ports of the same hosts){% endif %}. Appendix C of the technical annex lists web check results by device and check; {{ "that match is not a row" if web_carry.findings == 1 else "those matches are not rows" }} of the table below.{% else %}{{ "it" if web_carry.carried == 1 else "they" }} had no web check match in that run.{% endif %}</p>
+{% endif %}
 {% if findings %}
 <table style="margin-top:4mm"><thead><tr><th>Problem</th><th>Level</th><th>Where</th><th>What to do</th></tr></thead><tbody>
 {% for f in findings %}
@@ -355,14 +361,14 @@ annotated is unknown:</p>
 same stages with the same forced flags, with no judgement calls{% if web_carry %}. One thing is
 carried over: {{ web_carry.carried }} of {{ web_carry.total }} web services were unchanged since run
 {{ web_carry.from }} (same page fingerprint, last full check at most 7 days ago), so nuclei did not
-re-check them and their findings were carried forward, each marked in Appendix C{% else %} and
+re-check them and their check results were reused; Appendix C marks a check as carried where only that run found it{% else %} and
 nothing carried over from an earlier answer{% endif %}. What a stage did not look at is named below
 rather than left out.</p>
 {% if method.stages %}
 <table>
 <thead><tr><th>Stage</th><th>State</th><th>What it recorded</th><th>Reason</th></tr></thead>
 <tbody>
-{% for st in method.stages %}<tr><td>{{ st.name }}</td><td>{{ st.state }}{% if st.no_host %}: no host to check{% endif %}</td><td>{{ counts_cell(st.counts) }}</td><td>{{ st.plain or "—" }}</td></tr>
+{% for st in method.stages %}<tr><td>{{ st.name }}</td><td>{{ "not part of this scan" if st.configured else st.state }}{% if st.no_host %}: no host to check{% endif %}</td><td>{{ counts_cell(st.counts) }}</td><td>{{ st.plain or "—" }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if method.stage_times %}
@@ -409,8 +415,10 @@ time it took; a stage that took more than twice its estimate is flagged.</p>
 {% if scan_gaps.unmapped_templates %}<p>Templates per unrecognised tag (name: templates; a tag over {{ scan_gaps.tag_max }} is too broad for Pass B's tag selection): {% for n, c in scan_gaps.unmapped_templates %}{{ n }}: {{ c }}{% if c == 0 %} (nothing to run){% elif c > scan_gaps.tag_max %}{% if n in scan_gaps.as_fallback_names %} (too broad for a tag: automatic scan ran){% else %} (too broad, not run){% endif %}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
 {% if scan_gaps.as_fallback %}<p>Unrecognised technologies whose tag is too broad: Pass B ran the automatic scan on those devices instead ({% for n, c in scan_gaps.as_fallback %}{{ n }}: {{ c }}{% if not loop.last %}; {% endif %}{% endfor %}).</p>{% endif %}
 {% endif %}
-{% set skipped = method.stages | selectattr("state", "ne", "done") | list %}
-<p>{% if not method.stages %}This run recorded no stages (profile {{ meta.profile }}, e.g. imported from an earlier scan), so this report cannot say which stages ran or were skipped.{% elif skipped %}Not run to the end: {% for st in skipped %}{{ st.name }}{% if st.plain %} — {{ st.plain }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}.{% else %}No stage was skipped: every stage ran to the end.{% endif %}</p>
+{# NEXT 336: a step the site's settings leave out is "not part of this scan", apart from one that did not run to the end #}
+{% set off = method.stages | selectattr("configured") | list %}
+{% set skipped = method.stages | selectattr("state", "ne", "done") | rejectattr("configured") | list %}
+<p>{% if not method.stages %}This run recorded no stages (profile {{ meta.profile }}, e.g. imported from an earlier scan), so this report cannot say which stages ran or were skipped.{% else %}{% if off %}Not part of this scan: {% for st in off %}{{ st.name }} — {{ st.clause }}{% if not loop.last %}; {% endif %}{% endfor %}. {% endif %}{% if skipped %}Not run to the end: {% for st in skipped %}{{ st.name }}{% if st.clause %} — {{ st.clause }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}.{% elif off %}Every other stage ran to the end.{% else %}No stage was skipped: every stage ran to the end.{% endif %}{% endif %}</p>
 {% if method.pre_run_gaps is none %}
 <p>This run recorded no pre-run host check, so this report cannot say what the host lacked.</p>
 {% elif method.pre_run_gaps %}
