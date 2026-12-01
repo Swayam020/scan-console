@@ -43,7 +43,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from scanengine import analyse, authorisation, authority, engagement, environment, oui, tools
+from scanengine import analyse, authorisation, authority, engagement, environment, oui, tools, webcarry
+from scanengine.text import plural
 from scanengine.site import SCOPE_FILES, Site
 from scanengine.vulnkb.update import ALL_FEEDS
 from scanengine.vulns import GET_A_KB
@@ -53,7 +54,7 @@ from scanengine.vulns import GET_A_KB
 # that stale answers a question wrongly rather than not at all, and a descriptor that stale
 # describes a host that may no longer be there.
 OUI_MAX_AGE_DAYS = 90
-TEMPLATES_MAX_AGE_DAYS = 30
+TEMPLATES_MAX_AGE_DAYS = webcarry.TEMPLATES_MAX_AGE_DAYS      # 30: the report warns at the same age (NEXT 355)
 FEED_MAX_AGE_DAYS = 7
 KB_HARD_MAX_AGE_DAYS = 30
 ENV_MAX_AGE_HOURS = 24
@@ -77,7 +78,11 @@ TEMPLATES_FIX = "point site.yml nuclei_templates at a nuclei-templates tree"
 # (`scanengine/analyse.py:13-14, 59`): the run loses the roles a maker gives, not the run.
 OUI_OLD = "IEEE vendor table is {days} days old"
 NO_TEMPLATES = "no templates at {path}: no web finding from a template"
-TEMPLATES_OLD = "newest nuclei template is {days} days old"
+# NEXT 355: the set's age is its install date (templates-checksum.txt, rewritten by every `nuclei -ut`), never a release date
+TEMPLATES_OLD = "nuclei templates {version} installed {days} days ago (over {limit}): flaws published since are not checked"
+TEMPLATES_AGE_UNKNOWN = ("nuclei templates {version}: install date not recorded (templates-checksum.txt missing or not "
+                         "readable), so their age is unknown")
+TEMPLATES_BUMP = "run the reviewed template bump (docs/ops/template-bump.md)"
 NO_KB = "no vulnerability KB to look this run up in: the report lists no CVEs"
 NO_FEED = "no {name} data loaded"
 FEED_OLD = "{name} is {days} days old"
@@ -299,21 +304,32 @@ def _templates_check(site: Site, now: datetime) -> Check:
     """The tree the site points `nuclei` at (`site.nuclei_templates`, scanengine/site.py:238): no
     tree, or one holding no template, and the web stage confirms the services and tests none of them
     — a hole in the report's web section, not a reason to refuse, since the example site's own value
-    (`sites/example/site.yml:7`) points at a folder no client host is promised to have. A tree is a
-    checkout, and a checkout says when it was pulled by the time on its newest template: a detection
-    two months old still detects, so an old one annotates too."""
+    (`sites/example/site.yml:7`) points at a folder no client host is promised to have. NEXT 355: the
+    set's age is its install date, the one the run stamps (webcarry.templates_stamp: the time on
+    templates-checksum.txt, which every `nuclei -ut` rewrites), not the newest template's own time; no
+    such file is an age not known. A detection two months old still detects, so an old or unknown age
+    annotates and blocks nothing; the fix is the reviewed bump, never a refresh before a run."""
     tree = Path(site.nuclei_templates)
-    found = sorted(tree.glob("**/*.yaml")) if tree.is_dir() else []
+    found = sum(1 for _ in tree.glob("**/*.yaml")) if tree.is_dir() else 0
     if not found:
         return Check("nuclei-templates", False, NO_TEMPLATES.format(path=tree),
                      TEMPLATES_FIX, False)
-    newest = max(p.stat().st_mtime for p in found)
-    days = _days_since(datetime.fromtimestamp(newest, tz=timezone.utc), now)
+    stamp = webcarry.templates_stamp(tree)
+    version = stamp["templates_version"] or "(version not recorded)"
+    when = _stamp(stamp["templates_installed"])
+    if when is None:
+        return Check("nuclei-templates", False, TEMPLATES_AGE_UNKNOWN.format(version=version),
+                     TEMPLATES_BUMP, False)
+    # calendar days in the doctor's own zone, as the report counts them in the site's (or the run's) (r1 S3): 23:00
+    # yesterday is a day ago
+    days = max((now.date() - when.astimezone(now.tzinfo).date()).days, 0) if now.tzinfo else _days_since(when, now)
     if days > TEMPLATES_MAX_AGE_DAYS:
-        return Check("nuclei-templates", False, TEMPLATES_OLD.format(days=days),
-                     TEMPLATES_FIX, False)
+        return Check("nuclei-templates", False,
+                     TEMPLATES_OLD.format(version=version, days=days, limit=TEMPLATES_MAX_AGE_DAYS),
+                     TEMPLATES_BUMP, False)
+    age = "today" if days == 0 else f"{plural(days, 'day')} ago"
     return Check("nuclei-templates", True,
-                 f"{tree}: {len(found)} templates, newest {days} days old", "", False)
+                 f"{tree}: {found} templates, {version}, installed {age}", "", False)
 
 
 def _is_feed(name: str, family: str) -> bool:

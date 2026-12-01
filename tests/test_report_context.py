@@ -506,6 +506,7 @@ def test_method_reports_stages_tools_fragile_hosts_and_the_site_scope(tmp_path, 
              "counts": {"agents_active": 1, "alerts_from_scan": 7}, "plain": None, "clause": None, "configured": False, "no_host": False},
             {"name": "analyse", "state": "done", "reason": None,
              "counts": {"devices": 3, "findings": 3, "rule_errors": 1}, "plain": None, "clause": None, "configured": False, "no_host": False}],
+        "templates": None,       # NEXT 355: the web stage was skipped, so no template set was used
         "tools": TOOL_VERSIONS,
         "fragile_devices": 1,
         "auto_fragile": None,    # Z7: this run never classified (before schema 1.2)
