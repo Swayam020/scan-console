@@ -10,7 +10,8 @@ a raw POST to its login). Rules (pen rulings on the NEXT 352 plan, 1 Dec):
             fills from a variable cannot be read here and counts as not allowed
   size      a raw request over RAW_MAX bytes, any raw line, header value or path over LINE_MAX, or a body over RAW_MAX
   burst     `race`, `race_count`, `threads`, a pipeline setting: many requests at once (the DoS class); or a `flow:`
-            that loops (for, while, iterate, forEach): it repeats a request block with no cap (r0 review SHOULD-1)
+            that loops (for, while, iterate, an array callback such as forEach/map/some/filter/reduce/find): it repeats
+            a request block with no cap (r0 review SHOULD-1, r1 NIT 1)
   payloads  payloads are allowed only when every request of the template is GET or HEAD and the requests they make
             (each block's requests x its payload combinations) are at most PAYLOAD_REQUESTS_MAX; above, or a payload
             file that cannot be counted, the template is flagged. Combinations: a pitchfork takes the longest list;
@@ -30,8 +31,8 @@ from pathlib import Path
 
 import yaml
 
-DETECTOR = "safety/2"           # bump when the rules below change what they flag: the cached list then rebuilds
-                                # (2: flow loops, the payload product, r0 review 978fd07e)
+DETECTOR = "safety/3"           # bump when the rules below change what they flag: the cached list then rebuilds
+                                # (2: flow loops, the payload product, r0 review 978fd07e; 3: array callbacks, r1 NIT 1)
 RAW_MAX = 8192
 LINE_MAX = 4096
 PAYLOAD_REQUESTS_MAX = 50
@@ -51,7 +52,9 @@ _HTTP_KEYS = ("http", "requests")
 _NETWORK_KEYS = ("tcp", "network", "websocket")
 _BURST_KEYS = ("race", "race_count", "threads", "pipeline", "pipeline-concurrent-connections",
                "pipeline-requests-per-connection")
-_FLOW_LOOP = re.compile(r"\b(?:for|while)\s*\(|\biterate\s*\(|\.forEach\s*\(")
+# a loop statement, nuclei's iterate(), or an array callback (r1 review NIT 1): each repeats a request block per element
+_FLOW_LOOP = re.compile(r"\b(?:for|while)\s*\(|\biterate\s*\("
+                        r"|\.(?:forEach|flatMap|map|some|every|filter|reduce(?:Right)?|find(?:Last)?(?:Index)?)\s*\(")
 
 
 class SafetyConfigError(Exception):

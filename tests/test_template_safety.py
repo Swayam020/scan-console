@@ -117,6 +117,13 @@ def test_a_flow_that_loops_is_a_burst(flow):
     assert reasons(GET + f"flow: {flow!r}\n") == {"burst"}
 
 
+@pytest.mark.parametrize("call", ["map", "some", "every", "filter", "reduce", "find"])
+def test_a_flow_that_runs_a_request_from_an_array_callback_is_a_burst(call):
+    """r1 review NIT 1 (pen 1 Dec: fold it in): an array callback repeats the block once per element, like forEach."""
+    assert reasons(GET + f"flow: {f'template.paths.{call}(p => http(1))'!r}\n") == {"burst"}
+    assert reasons(GET + f"flow: {f'template.paths.{call} (p => http(1))'!r}\n") == {"burst"}
+
+
 def test_a_straight_flow_is_not_flagged_and_a_flow_that_is_not_text_is_unknown():
     assert reasons(GET + "flow: http(1) && http(2)\n") == set()
     assert reasons(GET + "flow: [1, 2]\n") == {"unknown"}
