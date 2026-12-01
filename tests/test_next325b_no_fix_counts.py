@@ -60,7 +60,7 @@ def test_every_kev_fix_count_reads_the_one_count():
     # r1 SHOULD-1: the p1 figure keeps every known-exploited problem; only p2's "Start at the top" counts the fixes
     assert '"kev": k + h if ran else None, "kev_fixes": k if ran else None,' in main
     tpl = (ROOT / "scanengine" / "templates" / "report-main.html").read_text()
-    assert "Start at the top{% if plan.kev_fixes %}" in tpl and "glance_by.kev" in tpl
+    assert "Start at the top{% if plan.kev_fixes and not plan.kev_unlisted %}" in tpl and "glance_by.kev" in tpl
 
 
 PATCHING = r"""
