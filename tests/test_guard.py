@@ -1331,15 +1331,22 @@ def test_next361_the_curl_command_omit_raw_leaves_is_dropped(ctx, tmp_path):
 
 
 def test_next361_a_nuclei_call_killed_at_its_timeout_is_scrubbed_too(ctx, tmp_path):
-    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)], sleep=30)
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)], sleep=60)
     with pytest.raises(_subprocess.TimeoutExpired):
-        g.call("nuclei", NUCLEI_JLE, "n.log", timeout=1.5)
+        g.call("nuclei", NUCLEI_JLE, "n.log", timeout=6)          # room for a late start under load
     assert json.loads((ctx.run_dir / "nuclei.jsonl").read_text()) == RAW_HIT_KEPT
 
 
 def test_next361_a_nuclei_call_ended_by_stop_is_scrubbed_too(ctx, tmp_path):
     g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)], sleep=30)
-    threading.Timer(1.0, g.stop).start()
+    out = ctx.run_dir / "nuclei.jsonl"
+
+    def stop_once_written():                    # not a fixed delay: under load the tool may start late
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and not (out.exists() and out.read_text().endswith("\n")):
+            time.sleep(0.05)
+        g.stop()
+    threading.Thread(target=stop_once_written, daemon=True).start()
     with pytest.raises(Stopped):
         g.call("nuclei", NUCLEI_JLE, "n.log")
     assert json.loads((ctx.run_dir / "nuclei.jsonl").read_text()) == RAW_HIT_KEPT
@@ -1645,3 +1652,108 @@ def test_a_list_over_the_ceiling_means_no_nuclei_call_at_all(ctx, tmp_path, monk
     with pytest.raises(Refused, match="nuclei not run.*would be excluded"):
         nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
     assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"
+
+
+# NEXT 361 r1 (critical r0 690d60cb NIT-3/4/5): the window path, the bytes of a clean line, the file mode, no file,
+# a -t value spelled -jle, and a scrub failure that must not hide the call's own error
+def test_next361_a_nuclei_call_cut_at_the_window_is_scrubbed_too(ctx, tmp_path, monkeypatch):
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)], sleep=60)
+    monkeypatch.setattr(g, "window_left", lambda: 6.0)
+    with pytest.raises(WindowEnded):
+        g.call("nuclei", NUCLEI_JLE, "n.log")
+    assert json.loads((ctx.run_dir / "nuclei.jsonl").read_text()) == RAW_HIT_KEPT
+
+
+def test_next361_a_clean_line_beside_a_raw_one_keeps_its_bytes_and_the_file_its_mode(ctx, tmp_path):
+    clean = '{"template-id":"c","info":{"name":"n"},"matched-at":"http://192.0.2.5:80/"}'     # nuclei's compact form
+    path = ctx.run_dir / "nuclei.jsonl"
+    path.write_text("")
+    path.chmod(0o640)
+    g = fake_nuclei(ctx, tmp_path, [clean, json.dumps(RAW_HIT)])
+    g.call("nuclei", NUCLEI_JLE, "n.log")
+    assert path.read_text().splitlines()[0] == clean and "SECRET" not in path.read_text()
+    assert path.stat().st_mode & 0o777 == 0o640
+
+
+def test_next361_no_output_file_is_no_scrub(tmp_path):
+    _guard.scrub_nuclei_jsonl(tmp_path / "absent.jsonl")
+    assert not (tmp_path / "absent.jsonl").exists()
+
+
+def test_next361_no_flag_value_can_be_spelled_jle(ctx, tmp_path):
+    """critical r0 NIT-4: guard._jle_path reads the value after the first `-jle`; a `-t -jle` would make that a template
+    path. The grammar refuses any value that starts with '-', so the first `-jle` is always the flag."""
+    with pytest.raises(Refused, match="must not start with '-'"):
+        nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-t", "-jle", "-jle", "nuclei.jsonl"])
+
+
+def test_next361_a_failed_scrub_is_audited_and_never_hides_the_calls_own_error(ctx, tmp_path, monkeypatch):
+    def broken(path):
+        raise OSError("disk full")
+    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", broken)
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)], sleep=30)
+    with pytest.raises(_subprocess.TimeoutExpired):                # the timeout, not the OSError
+        g.call("nuclei", NUCLEI_JLE, "n.log", timeout=1.5)
+    assert audit_lines(tmp_path)[-1]["result"] == "SCRUB-FAILED" and "disk full" in audit_lines(tmp_path)[-1]["reason"]
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)])
+    with pytest.raises(OSError, match="disk full"):                # alone, the failure is the call's error
+        g.call("nuclei", NUCLEI_JLE, "n.log")
+
+
+# NEXT 361 r1 (pen SHOULD-2 + Swayam RUNS-KEEP-1N): the sweep scrubs only the files this run's own nuclei calls listed
+def listed_raw(ctx, rel: str) -> Path:
+    """A file a call of this run wrote and whose own scrub never ran (the engine killed mid-call), listed as the guard
+    lists it."""
+    path = ctx.run_dir / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(RAW_HIT) + "\n")
+    with open(ctx.run_dir / _guard.NUCLEI_OUTPUTS, "a") as f:
+        f.write(rel + "\n")
+    return path
+
+
+def test_next361_the_next_nuclei_call_sweeps_what_a_killed_call_left(ctx, tmp_path):
+    left = listed_raw(ctx, "nuclei/dev1-a.jsonl")
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)])
+    g.call("nuclei", NUCLEI_JLE, "n.log")
+    assert json.loads(left.read_text()) == RAW_HIT_KEPT
+    assert (ctx.run_dir / _guard.NUCLEI_OUTPUTS).read_text().splitlines() == ["nuclei/dev1-a.jsonl", "nuclei.jsonl"]
+
+
+def test_next361_the_sweep_skips_a_file_a_running_call_still_writes(ctx, tmp_path):
+    live = listed_raw(ctx, "nuclei-pass-a.jsonl")
+    g = nuclei_guard(ctx, tmp_path)
+    g._jle_running.add(live.resolve())
+    g.sweep_nuclei_raw()
+    assert json.loads(live.read_text()) == RAW_HIT                  # untouched while its call runs
+    g.sweep_nuclei_raw(running_too=True)                             # the run's end
+    assert json.loads(live.read_text()) == RAW_HIT_KEPT
+
+
+def test_next361_the_sweep_never_touches_another_run_folder(ctx, tmp_path):
+    """RUNS-KEEP-1N: run folders from before 361 stay exactly as they are; a listed path that leaves this run's folder
+    (relative or absolute) is skipped."""
+    sibling = tmp_path / "20261130_100000"
+    sibling.mkdir()
+    old = sibling / "nuclei.jsonl"
+    old.write_text(json.dumps(RAW_HIT) + "\n")
+    before = old.read_bytes(), old.stat().st_mtime_ns
+    with open(ctx.run_dir / _guard.NUCLEI_OUTPUTS, "w") as f:
+        f.write(f"../{sibling.name}/nuclei.jsonl\n{old}\n")
+    nuclei_guard(ctx, tmp_path).sweep_nuclei_raw(running_too=True)
+    assert (old.read_bytes(), old.stat().st_mtime_ns) == before
+
+
+def test_next361_a_failed_sweep_is_audited_and_the_call_goes_on(ctx, tmp_path, monkeypatch):
+    listed_raw(ctx, "nuclei/dev1-a.jsonl")
+    real = _guard.scrub_nuclei_jsonl
+
+    def broken_for_the_old_file(path):
+        if path.name == "dev1-a.jsonl":
+            raise OSError("read-only")
+        real(path)
+    monkeypatch.setattr(_guard, "scrub_nuclei_jsonl", broken_for_the_old_file)
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)])
+    assert g.call("nuclei", NUCLEI_JLE, "n.log") == 0
+    assert "SECRET" not in (ctx.run_dir / "nuclei.jsonl").read_text()
+    assert any(r["result"] == "SCRUB-FAILED" and "read-only" in r["reason"] for r in audit_lines(tmp_path))

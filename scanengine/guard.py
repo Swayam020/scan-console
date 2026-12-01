@@ -188,6 +188,8 @@ class Guard:
         self.stopped = False
         self.budget = Budget({f: slots_of(self.intensity, f) for f in SLOTTED})
         self._procs: set[subprocess.Popen] = set()
+        self._jle_running: set[Path] = set()        # NEXT 361: the -jle files of nuclei calls still running
+        self._scrub_lock = threading.Lock()          # one scrub at a time: a call's own and the sweep
         self._lock = threading.Lock()
         self._exclusion_lock = threading.Lock()
         self._exclusion: str | None = None      # the run's own copy of the outside-fetch list, made once per guard
@@ -826,6 +828,13 @@ class Guard:
         # because that ran out is a stop, not a stage timeout
         capped = left is not None and (timeout is None or left <= timeout)
         wait_for = left if capped else timeout
+        out = _jle_path(argv) if tool == "nuclei" else None
+        if out is not None:                          # NEXT 361 r1 (pen SHOULD-2): recorded before the tool starts
+            with self._lock:
+                self._jle_running.add(out)
+            with open(self.ctx.run_dir / NUCLEI_OUTPUTS, "a") as listed:
+                listed.write(f"{out.relative_to(self.ctx.run_dir.resolve())}\n")
+            self.sweep_nuclei_raw()                  # what an earlier call left (its own scrub never ran)
         with open(log, "ab") as handle:
             proc = subprocess.Popen(argv, stdout=handle, stderr=subprocess.STDOUT,
                                     stdin=subprocess.DEVNULL, start_new_session=True,
@@ -852,11 +861,44 @@ class Guard:
             finally:
                 with self._lock:
                     self._procs.discard(proc)
-                if tool == "nuclei":            # NEXT 361: however the call ended (exit, timeout, Stop)
-                    drop_nuclei_raw(argv)
+                    self._jle_running.discard(out)
+                if out is not None:             # NEXT 361: however the call ended (exit, timeout, window, Stop)
+                    self._scrub(out, in_flight=sys.exc_info()[1])
         if self.stopped:
             raise Stopped("run was stopped")
         return rc
+
+    def _scrub(self, path: Path, in_flight: BaseException | None) -> None:
+        """scrub_nuclei_jsonl on one call's file, audited when it fails (critical r0 NIT-5): a failure while the
+        call's own error (a timeout, the window, a Stop) is in flight is recorded and that error goes on; alone, the
+        failure is the call's error."""
+        try:
+            with self._scrub_lock:
+                scrub_nuclei_jsonl(path)
+        except OSError as exc:
+            self._audit({"result": "SCRUB-FAILED", "tool": "nuclei", "args": [str(path)],
+                         "reason": f"the raw exchange could not be dropped from the output: {exc}"})
+            if in_flight is None:
+                raise
+
+    def sweep_nuclei_raw(self, *, running_too: bool = False) -> None:
+        """NEXT 361 r1 (pen SHOULD-2): scrub_nuclei_jsonl on every -jle file this run's guard listed in NUCLEI_OUTPUTS,
+        so a call whose own scrub never ran (the engine killed mid-call) is cleaned by the next nuclei call or at the
+        run's end. A file a running call still writes is skipped (a rename under it would lose its later lines),
+        unless `running_too` (the run's end: none should run). A listed path outside the run folder is skipped; a
+        failure is audited and the sweep goes on."""
+        root = self.ctx.run_dir.resolve()
+        try:
+            listed = (root / NUCLEI_OUTPUTS).read_text(encoding="utf-8", errors="replace").splitlines()
+        except FileNotFoundError:
+            return
+        with self._lock:
+            running = set() if running_too else set(self._jle_running)
+        for rel in dict.fromkeys(l for l in listed if l.strip()):
+            path = (root / rel).resolve()
+            if not path.is_relative_to(root) or path == root or path in running:
+                continue
+            self._scrub(path, in_flight=RuntimeError("sweep: audited, never raised"))
 
     def stop(self) -> None:
         with self._lock:
@@ -965,14 +1007,21 @@ def _host_or_range(host: str) -> Net | None:
 _RAW_MARKS = tuple(f'"{k}"'.encode() for k in sorted(NUCLEI_RAW_KEYS))
 
 
-def drop_nuclei_raw(argv: list[str]) -> None:
-    """NEXT 361: the raw exchange out of a finished nuclei call's -jle file (grammar.NUCLEI_RAW_KEYS), so what the
-    device returned is not kept in the run folder. A line holding none is left byte for byte; a line that does not
-    parse (a kill mid-write) is cut before its first raw key name and stays unparseable, counted as dropped by
-    parsers.nuclei_lines as before. Rewritten through a temporary file in the same folder, its mode kept."""
-    if "-jle" not in argv:
-        return
-    path = Path(argv[argv.index("-jle") + 1])
+NUCLEI_OUTPUTS = "nuclei-outputs"    # NEXT 361 r1: the run's nuclei -jle files, one path (run-relative) per line
+
+
+def _jle_path(argv: list[str]) -> Path | None:
+    """The -jle file of a vetted nuclei argv: the grammar refuses a value that starts with '-', so the first `-jle` is
+    the flag and the next item its out_path (a file inside the run folder)."""
+    return Path(argv[argv.index("-jle") + 1]) if "-jle" in argv[:-1] else None
+
+
+def scrub_nuclei_jsonl(path: Path) -> None:
+    """NEXT 361: the raw exchange (grammar.NUCLEI_RAW_KEYS) out of a nuclei JSONL file, so what the device returned is
+    not kept in the run folder. A line in which no raw key name appears is left as it was; a line holding one is
+    rewritten without the three keys; a line that does not parse (a kill mid-write) is cut before the first raw key
+    name and stays unparseable, counted as dropped by parsers.nuclei_lines as before. Written through a temporary file
+    in the same folder (fsynced, its mode kept) and renamed over the original; nothing when the file is missing."""
     try:
         data = path.read_bytes()
     except FileNotFoundError:             # nuclei writes no file when it finds nothing
@@ -997,6 +1046,8 @@ def drop_nuclei_raw(argv: list[str]) -> None:
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(clean)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.chmod(tmp, path.stat().st_mode & 0o777)
         os.replace(tmp, path)
     except BaseException:
