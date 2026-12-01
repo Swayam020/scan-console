@@ -1,5 +1,5 @@
 """NEXT 387 (377 review N3, pen 1 Dec): database-on-camera-maker fires on role camera or unknown with a camera maker's
-network card, and the card-only camera role (rules.yml) takes a Hikvision, Dahua or Axis card whatever ports are open, so
+network card, and the card-only camera role (rules.yml) takes any card in its maker list whatever ports are open, so
 a recorder or a PC running video software reads as a camera. Like 377, the words state the card and say the device may
 be a camera, a recorder or a computer; they never say the scan identified it. Same id, role_in, match and severity; a
 confirmed camera (RTSP 554) gets the same words. Vendors and addresses are generic (UNKNOWN-ENV-30N)."""

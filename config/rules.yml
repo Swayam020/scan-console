@@ -195,7 +195,7 @@ rules:
   # NEXT 377 (pen pick A, 1 Dec): on role unknown no port shape tells a printer from a PC or point-of-sale terminal with an HP,
   # Hewlett Packard, Toshiba TEC, Zebra or Sharp card and only a database port open, so the printer rule's words state the
   # card and say it may be a printer or a computer; they never say the scan identified a printer (also on role printer).
-  # NEXT 387 (pen, 1 Dec): the camera rule the same way. The card-only camera role takes a Hikvision, Dahua or Axis card on any
+  # NEXT 387 (pen, 1 Dec): the camera rule the same way. The card-only camera role takes any card in its maker list on any
   # port set, and those cards are in recorders and the PCs that run them, so it may be a camera, a recorder or a computer.
   - id: database-on-camera-maker
     severity: medium
