@@ -296,8 +296,8 @@ def test_doctor_age_comes_from_the_checksum_file_not_the_newest_template(tmp_pat
 def test_doctor_missing_checksum_is_an_unknown_age_warning(tmp_path, monkeypatch):
     got = tcheck(tmp_path, monkeypatch, None)
     assert (got.ok, got.blocking) == (False, False)
-    assert got.detail == ("nuclei templates v10.5.3: install date not recorded (no templates-checksum.txt), "
-                          "so their age is unknown")
+    assert got.detail == ("nuclei templates v10.5.3: install date not recorded (templates-checksum.txt missing or not "
+                          "readable), so their age is unknown")
     assert got.fix == "run the reviewed template bump (docs/ops/template-bump.md)"
 
 
@@ -316,4 +316,55 @@ def test_doctor_same_day_install_is_today(tmp_path, monkeypatch):
 def test_the_bump_runbook_holds_the_pens_steps():
     text = (Path(__file__).resolve().parents[1] / "docs" / "ops" / "template-bump.md").read_text(encoding="utf-8").lower()
     for must in ("nuclei -ut -ud", "never during a scan", "# walked", "# end", "45%", "50%", "swap by hand"):
+        assert must in text, must
+
+
+# ---- fix round 1 (critical-reviewer e40599bc) -----------------------------------------------------------------------
+
+class _Site:
+    """Only what _templates_line reads from a site: its zone."""
+    def __init__(self, tz):
+        self._tz = tz
+
+    def tz(self):
+        return self._tz
+
+
+def test_s2_with_a_site_the_date_and_days_are_in_the_sites_zone():
+    """The report prints the run's start in the site's zone; the install date and its day count follow it. 20:00 UTC on
+    11 Nov is 12 Nov in the scanner's +05:30 but still 11 Nov in a UTC site, a day before the run's 12 Nov."""
+    run = run_with(web_counts(installed="2026-11-11T20:00:00+00:00"))
+    assert report._templates_line(run)["line"].endswith("installed 12 Nov 2026 (the day of this run).")
+    got = report._templates_line(run, _Site(timezone.utc))
+    assert got["line"] == "Web check templates: v10.5.3, installed 11 Nov 2026 (1 day before this run)."
+    assert report._method(run, [], None, None)["templates"] == report._templates_line(run)
+
+
+def test_s3_doctor_counts_calendar_days_in_the_hosts_zone(tmp_path, monkeypatch):
+    """Installed at 23:00 yesterday (the doctor's clock), read at 09:00: one day ago, not today."""
+    yesterday_23 = NOW.replace(hour=23) - timedelta(days=1)
+    assert tcheck(tmp_path, monkeypatch, yesterday_23).detail.endswith("v10.5.3, installed 1 day ago")
+
+
+def test_s3_doctor_and_report_agree_at_the_edge(tmp_path, monkeypatch):
+    """31 calendar days but under 31 x 24 h: both say over 30."""
+    when = NOW.replace(hour=23) - timedelta(days=31)
+    got = tcheck(tmp_path, monkeypatch, when)
+    assert got.ok is False and "installed 31 days ago" in got.detail
+
+
+def test_n2_the_stamp_is_not_a_stage_table_row():
+    from scanengine.run import COUNTS_NOT_SHOWN
+    assert {"templates_version", "templates_installed"} <= set(COUNTS_NOT_SHOWN)
+
+
+def test_n3_an_unreadable_checksum_file_reads_as_not_readable(tmp_path, monkeypatch):
+    got = tcheck(tmp_path, monkeypatch, None)
+    assert "templates-checksum.txt missing or not readable" in got.detail
+
+
+def test_runbook_restores_the_config_on_abort_and_prewarms_the_live_list():
+    text = (Path(__file__).resolve().parents[1] / "docs" / "ops" / "template-bump.md").read_text(encoding="utf-8")
+    for must in (".templates-config.json.before-bump", "restore", "mv ", "never `cp", "pre-warm",
+                 "the template safety lists cannot be read", "# safety"):
         assert must in text, must

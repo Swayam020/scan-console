@@ -80,8 +80,8 @@ OUI_OLD = "IEEE vendor table is {days} days old"
 NO_TEMPLATES = "no templates at {path}: no web finding from a template"
 # NEXT 355: the set's age is its install date (templates-checksum.txt, rewritten by every `nuclei -ut`), never a release date
 TEMPLATES_OLD = "nuclei templates {version} installed {days} days ago (over {limit}): flaws published since are not checked"
-TEMPLATES_AGE_UNKNOWN = ("nuclei templates {version}: install date not recorded (no templates-checksum.txt), "
-                         "so their age is unknown")
+TEMPLATES_AGE_UNKNOWN = ("nuclei templates {version}: install date not recorded (templates-checksum.txt missing or not "
+                         "readable), so their age is unknown")
 TEMPLATES_BUMP = "run the reviewed template bump (docs/ops/template-bump.md)"
 NO_KB = "no vulnerability KB to look this run up in: the report lists no CVEs"
 NO_FEED = "no {name} data loaded"
@@ -310,7 +310,7 @@ def _templates_check(site: Site, now: datetime) -> Check:
     such file is an age not known. A detection two months old still detects, so an old or unknown age
     annotates and blocks nothing; the fix is the reviewed bump, never a refresh before a run."""
     tree = Path(site.nuclei_templates)
-    found = sorted(tree.glob("**/*.yaml")) if tree.is_dir() else []
+    found = sum(1 for _ in tree.glob("**/*.yaml")) if tree.is_dir() else 0
     if not found:
         return Check("nuclei-templates", False, NO_TEMPLATES.format(path=tree),
                      TEMPLATES_FIX, False)
@@ -320,14 +320,15 @@ def _templates_check(site: Site, now: datetime) -> Check:
     if when is None:
         return Check("nuclei-templates", False, TEMPLATES_AGE_UNKNOWN.format(version=version),
                      TEMPLATES_BUMP, False)
-    days = _days_since(when, now)
+    # calendar days in the doctor's own zone, as the report counts them in the run's (r1 S3): 23:00 yesterday is a day ago
+    days = max((now.date() - when.astimezone(now.tzinfo).date()).days, 0) if now.tzinfo else _days_since(when, now)
     if days > TEMPLATES_MAX_AGE_DAYS:
         return Check("nuclei-templates", False,
                      TEMPLATES_OLD.format(version=version, days=days, limit=TEMPLATES_MAX_AGE_DAYS),
                      TEMPLATES_BUMP, False)
     age = "today" if days == 0 else f"{plural(days, 'day')} ago"
     return Check("nuclei-templates", True,
-                 f"{tree}: {len(found)} templates, {version}, installed {age}", "", False)
+                 f"{tree}: {found} templates, {version}, installed {age}", "", False)
 
 
 def _is_feed(name: str, family: str) -> bool:
