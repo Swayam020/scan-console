@@ -19,6 +19,7 @@ from test_l98_js_modules_parse import needs_node                       # noqa: E
 from test_none_checked_words_node import _js, TO_STATE                 # noqa: E402
 
 from scanengine.report import render_main                              # noqa: E402
+from test_cli import site  # noqa: E402,F401  (the fixture, for S1)
 
 UI = Path(__file__).resolve().parent.parent / "app" / "static" / "ui"
 BASE = {"device": "192.0.2.10", "port": 22, "product": "OpenSSH", "version": "8.9p1", "kev": False, "epss": 0.5}
@@ -193,25 +194,35 @@ def test_a_row_with_neither_fix_field_reads_one_phrase(tmp_path):
     assert "fixed in a version not recorded" in annex and "release not recorded version not recorded" not in annex
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="NEXT 312 (pen DECIDE-NIGHT-30N 15): the console's NEXT 255 row filter has no twin in "
-                   "the report; a scan never writes it (pipeline.py:235-237), but `scan rebuild` of a run stopped in versions does (cli.py "
-                   "cmd_rebuild runs vulns over the whole inventory: review a3a6ec11 MINOR-2). Strict: passes once 312 lands, then drop this")
-def test_s1_a_versions_stopped_run_reads_the_same_on_report_and_console(tmp_path):
+def test_s1_a_versions_stopped_run_reads_the_same_on_report_and_console(tmp_path, monkeypatch, site):  # noqa: F811
+    """NEXT 312 (pen 1 Dec): a run stopped during versions, then `scan rebuild`, gives the report the same Confirmed count as
+    the console. The run is left with an unfinished host's file (an older run or a failed clean-up), and the CVE lookup is
+    recorded: it writes one confirmed row per device it is given. Before 312 rebuild gave it both hosts and the report said
+    2 while the console's NEXT 255 filter said 1. A vulns.json written by a rebuild before 312 is NEXT 318 (pen: not now)."""
     from app import feedview
-    import test_report_context as t
+    from scanengine import cli
     from scanengine.report import build_context
-    from scanengine.run import StageState
     from scanengine.site import load_site
-    rows = [{**CONFIRMED, "device": "192.0.2.5", "port": 22}, {**CONFIRMED, "device": "192.0.2.9", "port": 22,
-                                                                 "cve": "CVE-2023-0001"}]
-    stages = {**t.STAGES, "versions": StageState(state="stopped", counts={"finished": ["192.0.2.5"]}),
-              "vulns": StageState(state="done")}
-    t.make_site(tmp_path)
-    run = t.plant(tmp_path, stages=stages, state="stopped", artefacts={**t.FULL, "vulns.json": {"vulns": rows, "ruled_out": []}})
-    ctx = build_context(run, load_site(t.SITE, root=tmp_path), t.NOW)
+    from scanengine.vulns import VulnsResult
+    from test_cli import SITE
+    from test_next312_rebuild_versions_stopped import A, B, _run, _stopped
+    from test_report_context import NOW
+
+    def lookup(run_dir, devices, store_path=None):
+        rows = [{**CONFIRMED, "device": d["id"], "port": 22, "cve": f"CVE-2024-{6387 + i}"} for i, d in enumerate(devices)]
+        (run_dir / "vulns.json").write_text(json.dumps({"vulns": rows, "ruled_out": []}))
+        return VulnsResult("done", None, {"devices": len(devices)})
+    monkeypatch.setattr(cli.vulns, "run_vulns", lookup)
+    run = _run(site, tmp_path)
+    _stopped(run, {A: "8.9p1", B: "7.4"}, finished=[A])
+    assert cli.main(["rebuild", str(run)]) == 0
+    assert [r["device"] for r in json.loads((run / "vulns.json").read_text())["vulns"]] == [A]
+    ctx = build_context(run, load_site(SITE, root=tmp_path / "sites"), NOW)
     status = json.loads((run / "run.json").read_text())
-    T = feedview.lan_view(feedview.snapshot(tmp_path / "runs", t.SITE, t.RUN_ID, status, lan=True, sites_root=tmp_path))["totals"]
-    assert tiles(render_main(ctx)).get("Confirmed") == str(T["matches"] - T["likely"])
+    T = feedview.lan_view(feedview.snapshot(tmp_path / "runs", SITE, run.name, status, lan=True,
+                                            sites_root=tmp_path / "sites"))["totals"]
+    assert T["matches"] - T["likely"] == 1
+    assert tiles(render_main(ctx)).get("Confirmed") == "1"
 
 
 def test_a_row_with_one_fix_field_names_it_and_the_missing_one(tmp_path):
