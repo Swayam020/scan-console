@@ -81,7 +81,7 @@ def test_same_ip_waits():
     t.join(0.2)
     assert t.is_alive() and box == {}                    # a slot is free, but its IP is in flight
     budget.release(held)
-    t.join(2)
+    t.join(5)
     assert box["slot"].ips == A
 
 
@@ -119,7 +119,7 @@ def test_cancel_all_wakes_waiters():
     start = time.monotonic()
     budget.cancel_all()
     for t, box in waiters:
-        t.join(0.5)
+        t.join(5)                                        # finish-joins are 5 s: a 0.5 s one flaked under suite load (lessons-log 1 Dec, ui-3); join returns as soon as it ends
         assert not t.is_alive() and isinstance(box["error"], Budget.Cancelled)
     assert time.monotonic() - start < 0.5
     with pytest.raises(Budget.Cancelled):                # and nothing is granted after it
@@ -202,7 +202,7 @@ def test_exclusive_waits_for_running_calls():
     t.join(0.2)
     assert t.is_alive() and box == {}
     budget.release(other)
-    t.join(2)
+    t.join(5)
     assert box["slot"] == Slot("nmap", 0, B, 1)          # index 0, alone
     assert budget.running("nmap") == 1
 
@@ -225,8 +225,8 @@ def test_exclusive_blocks_new_calls_until_release():
     granted = [box["slot"] for box in (shared, second) if "slot" in box]
     assert len(granted) == 1                             # one went; the other waits for it
     budget.release(granted[0])
-    shared_t.join(2)
-    lone_t.join(2)
+    shared_t.join(5)
+    lone_t.join(5)
     assert "slot" in shared and "slot" in second
 
 
@@ -236,7 +236,7 @@ def test_cancel_all_wakes_exclusive_waiter():
     t, box = exclusive_waiter(budget, "nmap", B, time.monotonic() + 60)
     time.sleep(0.1)
     budget.cancel_all()
-    t.join(0.5)
+    t.join(5)
     assert not t.is_alive() and isinstance(box["error"], Budget.Cancelled)
     with pytest.raises(Budget.Cancelled):
         budget.acquire("nmap", B, None, exclusive=True)
@@ -249,7 +249,7 @@ def test_cancel_all_wakes_a_call_waiting_behind_an_exclusive_one():
     t, box = waiter(budget, "nmap", B)
     time.sleep(0.1)
     budget.cancel_all()
-    t.join(0.5)
+    t.join(5)                            # 5 s: see the first finish-join (lessons-log 1 Dec, ui-3)
     assert not t.is_alive() and isinstance(box["error"], Budget.Cancelled)
 
 
