@@ -136,14 +136,16 @@ RUN_TOOLS = {"nmap": {"path": "/usr/bin/nmap", "version": None, "privileged": Tr
 class FakeProc:
     """What /proc says about a list of pids, and what got killed, with no process behind any of it.
 
-    The four functions of app/manager.py that touch a pid or /proc are the seam
-    (`_session_id`, `_proc_exe`, `_proc_argv`, `_kill_group`), so a test can say exactly which pids
-    still lead a session, which binary each runs and which argv it was started with — including a
-    pid number that has never been a process on this machine."""
+    The five functions of app/manager.py that touch a pid or /proc are the seam
+    (`_session_id`, `_proc_exe`, `_proc_argv`, `_argv_pending`, `_kill_group`), so a test can say exactly
+    which pids still lead a session, which binary each runs, which argv it was started with and which are
+    mid-exec (NEXT 324: argv not laid out yet) — including a pid number that has never been a process on
+    this machine. No fake pid is ever looked up in the real /proc."""
 
-    def __init__(self, leaders=(), exes=None, argvs=None, raises=None):
+    def __init__(self, leaders=(), exes=None, argvs=None, raises=None, pending=()):
         self.leaders, self.exes, self.argvs = set(leaders), dict(exes or {}), dict(argvs or {})
         self.raises = dict(raises or {})          # pid -> the OSError os.getsid would raise
+        self.pending = set(pending)               # pids whose argv is not laid out yet (mid-exec)
         self.killed: list[int] = []               # what kill_tool_groups SIGKILLed, in order
 
     def session_id(self, pid):
@@ -156,6 +158,9 @@ class FakeProc:
 
     def argv(self, pid):
         return self.argvs.get(pid)
+
+    def argv_pending(self, pid):
+        return pid in self.pending
 
     def kill(self, pgid):
         self.killed.append(pgid)
@@ -254,6 +259,7 @@ def fake_proc(monkeypatch):
         monkeypatch.setattr(manager_module, "_session_id", seen.session_id)
         monkeypatch.setattr(manager_module, "_proc_exe", seen.exe)
         monkeypatch.setattr(manager_module, "_proc_argv", seen.argv)
+        monkeypatch.setattr(manager_module, "_argv_pending", seen.argv_pending)
         monkeypatch.setattr(manager_module, "_kill_group", seen.kill)
         return seen
 
@@ -977,6 +983,7 @@ def os_spies(monkeypatch, kill_spy):
     monkeypatch.setattr(manager_module, "_proc_exe",
                         lambda pid: "/usr/bin/nmap" if pid == GOOD_PGID else None)
     monkeypatch.setattr(manager_module, "_proc_argv", lambda pid: None)
+    monkeypatch.setattr(manager_module, "_argv_pending", lambda pid: False)   # NEXT 324 n7: never the real /proc
     return {"kill": kill_spy, "killpg": killpg_calls, "getsid": sid}
 
 
@@ -1211,19 +1218,34 @@ def _many_junk_run(runs_root, lines):
     return run_dir
 
 
-def test_a_forced_stop_over_20000_junk_lines_is_quick_and_its_note_is_short(runs_root, os_spies, monkeypatch):
+PENDING_PGID = 4099                                        # NEXT 324: a group whose leader stays mid-exec all stop long
+
+
+@pytest.mark.parametrize("pending", [False, True], ids=["junk", "junk+pending"])
+def test_a_forced_stop_over_20000_junk_lines_is_quick_and_its_note_is_short(runs_root, os_spies, monkeypatch, pending):
     """NEXT 320 (pen 1 Dec): the cap is on the work, not the wall clock. Most of a forced stop's ~2.3 s is the bounded waits
     (TOOLS_GONE_WAIT polled every 0.05 s, BETWEEN_GRACE every 0.1 s); the old `< 3.0 s` wall cap failed at 3.6 s beside a
     parallel suite (6abaa88e, 1 Dec). Now: the file is read at most as often as those waits and the kill passes allow (each
     poll sleeps, so load can only lower the count; 45-47 measured), every read parses each line once (a per-line rescan is
     caught), and a loose CPU guard catches a quadratic step that makes no call of its own (the O(n²) junk list that once
-    took 8 s: ~0.41 s thread CPU now, cap 2.0 s)."""
+    took 8 s: ~0.41 s thread CPU now, cap 2.0 s).
+
+    NEXT 324 n8: with one group that stays mid-exec (never laid out) each of the two sweeps runs all TOOL_KILL_PASSES
+    passes, three reads each (junk, pgids, the kill's own), so the cap counts 3 reads per pass per sweep: 65 measured
+    (85 cap) against 45 measured (65 cap) without it."""
     reads, parsed = [0], [0]
     real_lines, real_pgid = manager_module._tool_pgid_lines, manager_module._pgid
     monkeypatch.setattr(manager_module, "_tool_pgid_lines",
                         lambda run_dir: reads.__setitem__(0, reads[0] + 1) or real_lines(run_dir))
     monkeypatch.setattr(manager_module, "_pgid", lambda line: parsed.__setitem__(0, parsed[0] + 1) or real_pgid(line))
-    run_dir = _many_junk_run(runs_root, [f"torn{i}" for i in range(MANY_JUNK)])
+    lines = [f"torn{i}" for i in range(MANY_JUNK)]
+    if pending:
+        lines.append(str(PENDING_PGID))
+        os_spies["getsid"].leaders.add(PENDING_PGID)
+        monkeypatch.setattr(manager_module, "_proc_exe", lambda pid: {GOOD_PGID: "/usr/bin/nmap",
+                                                                      PENDING_PGID: "/usr/bin/bash"}.get(pid))
+        monkeypatch.setattr(manager_module, "_argv_pending", lambda pid: pid == PENDING_PGID)
+    run_dir = _many_junk_run(runs_root, lines)
     manager = ScanManager(runs_root, stop_grace=0.1)
     child = _StubbornChild()
     manager._active = {"site": SITE, "run_id": RUN_ID, "proc": child}
@@ -1231,17 +1253,23 @@ def test_a_forced_stop_over_20000_junk_lines_is_quick_and_its_note_is_short(runs
     assert manager.stop(SITE, RUN_ID) is True
     cpu = time.thread_time() - cpu
     most_reads = (int(manager_module.TOOLS_GONE_WAIT / 0.05) + int(manager_module.BETWEEN_GRACE / 0.1)
-                  + 2 * manager_module.TOOL_KILL_PASSES + 10)
+                  + (2 * 3 if pending else 2) * manager_module.TOOL_KILL_PASSES + 10)
     assert 0 < reads[0] <= most_reads, (reads[0], most_reads)
-    assert parsed[0] <= reads[0] * (MANY_JUNK + 1), (parsed[0], reads[0])        # one parse per line per read
+    assert parsed[0] <= reads[0] * (MANY_JUNK + 2), (parsed[0], reads[0])        # one parse per line per read
     assert cpu < 2.0, cpu                                   # was 8 s wall: the junk list was O(n²)
+    assert (PENDING_PGID, signal.SIGKILL) not in os_spies["killpg"]   # never killed on a mid-exec reading
     reason = RunState.load(run_dir).stages["discover"].reason
     assert f"tool-pgids held {MANY_JUNK} lines" in reason
-    assert reason.endswith(f"and {MANY_JUNK - manager_module.JUNK_NAMED} more"), reason[-60:]
+    more = f"and {MANY_JUNK - manager_module.JUNK_NAMED} more"
+    left = f"; tool group(s) {PENDING_PGID} could not be identified (still starting); not killed"
+    assert reason.endswith(more + left if pending else more), reason[-160:]
     assert "'torn0'" in reason and f"'torn{manager_module.JUNK_NAMED}'" not in reason
     assert len(reason) < 1500, len(reason)
     noted = _junk_records(runs_root)
-    assert len(noted) == 1 and len(noted[0]["reason"]) < 1500
+    junk_noted = [r for r in noted if r["reason"].startswith("tool-pgids held")]
+    assert len(junk_noted) == 1 and len(junk_noted[0]["reason"]) < 1500
+    # both sweeps (forced, then after the reap) name the group still starting, each in the audit log
+    assert [r["reason"] for r in noted if r not in junk_noted] == ([left[2:]] * 2 if pending else [])
 
 
 def test_recover_over_20000_junk_lines_keeps_its_note_short(runs_root, os_spies):
