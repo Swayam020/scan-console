@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 
 from scanengine import coverage as cov
-from scanengine import cdn, certs, earlier_roles, hvwords, inventory, likely_roles, rulestats, rules, vulns, webkev
+from scanengine import cdn, certs, earlier_roles, hvwords, inventory, likely_roles, rulestats, rules, vulns, webfind, webkev
 from scanengine.diff import diff, failed_version_hosts, previous_run, versions_left_out
 from scanengine.oui import FIX
 from scanengine.run import check_schema
@@ -94,6 +94,8 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
     findings = hvwords.apply_slp_kev(findings, kb)
     # NEXT 354: a web-check hit for a CVE the KB lists as known-exploited; no KEV list: no finding, one "not done" warning
     findings, web_kev_notes = webkev.apply(findings, devices, run_dir, kb)
+    # NEXT 402: every other non-info web-check match is a finding at the check's own severity (no raw value kept)
+    findings = webfind.apply(findings, devices, run_dir)
     # NEXT 353: certificate findings from the https rows httpx already read (no probe); the dates are read against the run's start
     findings, cert_notes = certs.apply(findings, devices, record.get("started"))
     findings = sorted(findings, key=lambda f: rules.SEVERITIES.index(f["severity"]))
