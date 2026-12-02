@@ -829,3 +829,15 @@ def test_a_str_subclass_is_no_ipv4_literal(monkeypatch):
     monkeypatch.setattr(lightwire, "_tcp_socket", lambda: (_ for _ in ()).throw(AssertionError("socket")))
     assert not lightwire.ipv4_literal(_LyingStr("127.0.0.1"))
     assert lightwire.read(_LyingStr("127.0.0.1"), 22, "ssh").error == "not_ipv4"
+
+
+@pytest.mark.parametrize("name", ["openers", "open-no-gt"])
+def test_a_hostile_page_read_end_to_end_costs_no_extra_cpu(serve, name):
+    """MUST-1 through read() itself (the call site, not only `_title`): a 127.0.0.1 page of almost CAP hostile bytes is
+    read in well under a second of this process's CPU (the old regex took about 6 s on "openers")."""
+    body = TITLE_BOMBS[name][:lightwire.CAP - 200]
+    srv = serve(answer_with(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body))
+    t0 = time.process_time()
+    a = lightwire.read(LOCAL, srv.port, "http", wall_s=5.0)
+    assert a.error is None and a.status == 200 and a.title is None, a
+    assert time.process_time() - t0 < 0.5

@@ -78,8 +78,9 @@ a fragile device (scanengine/lightwire.py, imported by the guard alone), built l
 tiers.FRAGILE_TIERS_ON is exactly True (read at call time; shadow mode until T11), the run is not stopped and its window
 is open, the hand-off is not held, and the read is on the guard's own light plan (`_light_plan`: None on main, so every
 read is refused until T7a builds it; {(ip, port, kind): LightDevice}). Refused too (audited, the wire never reached): a
-never-port (tiers.NEVER_PORTS or the device's own printing ports), a pair off tiers' read table, a leave_alone device or
-a tier that is not one, a device with an address that is denied, on the site's scope.fragile or not auto-fragile, a
+never-port (tiers.NEVER_PORTS or the device's own printing ports), a pair off tiers' read table (ssh only on 22 or a port
+the device's ports.json names exactly "ssh": LightDevice.ssh_named), a leave_alone device or a tier that is not one, a
+target or device address that is denied, on the site's scope.fragile or not auto-fragile, a
 device whose first light read got no answer at all (N10), a tls read (or an http read of a tls-then-http port) while the
 pinned tls context could not be built, an http read of a tls-then-http port before that port's tls read (https only
 where it succeeded), a second try of the same read, a read while another read of the same device is in flight. Reads of
@@ -538,6 +539,7 @@ class Guard:
         if (not lightwire.ipv4_literal(ip) or type(port) is not int or not 1 <= port <= 65535
                 or not isinstance(kind, str) or kind not in tiers.READ_KINDS):
             raise Refused("not a light read: an IPv4 address, a port and one of ssh, tls, http")
+        self._light_scope(ip)                            # the target itself first (I15), then every device address
         if self._light_plan is None:
             raise Refused("no light-read plan: a light read needs the guard's own plan first")
         key = (ip, port, kind)
@@ -555,20 +557,14 @@ class Guard:
             raise Refused(f"{ip}: its device is leave_alone")
         if port in tiers.NEVER_PORTS or port in device.never:
             raise Refused(f"{ip} {port}: a never-port, never read")
-        if not tiers.table_allows(port, kind):
+        if not tiers.table_allows(port, kind, device.ssh_named):
             raise Refused(f"{port} {kind}: not on the guard's read table")
-        scope = self.ctx.scope
         for x in device.ips:
-            if not scope.allows(x):
-                raise Refused(f"{x}: not allowed by scope (allow minus deny)")
-            if any(parse_ipv4(x) in net for net in scope.fragile):
-                raise Refused(f"{x}: on the site's scope.fragile, so left alone")
-            if x not in scope.auto_fragile:
-                raise Refused(f"{x}: not an auto-fragile address of this run")
+            self._light_scope(x)
         if any(self._light_first.get(x) is False for x in device.ips):
             raise Refused(f"{ip}: its device's first light read got no answer at all, so its other reads are skipped")
         https = False
-        tls_first = (ip, port, tiers.TLS) in device.reads
+        tls_first = port in tiers.TLS_THEN_HTTP_PORTS     # the frozen table decides, never the plan entry (r1)
         if kind == tiers.TLS or (kind == tiers.HTTP and tls_first):
             if not lightwire.tls_ready():
                 raise Refused(f"{ip} {port}: the tls kind is disabled (the pinned context could not be built)")
@@ -582,6 +578,17 @@ class Guard:
         if self._light_busy.intersection(device.ips):
             raise Refused(f"{ip}: a light read of its device is in flight")
         return device, https
+
+    def _light_scope(self, x: str) -> None:
+        """Refused unless `x` is allowed by scope (allow minus deny), not on the site's scope.fragile, and an
+        auto-fragile address of this run."""
+        scope = self.ctx.scope
+        if not scope.allows(x):
+            raise Refused(f"{x}: not allowed by scope (allow minus deny)")
+        if any(parse_ipv4(x) in net for net in scope.fragile):
+            raise Refused(f"{x}: on the site's scope.fragile, so left alone")
+        if x not in scope.auto_fragile:
+            raise Refused(f"{x}: not an auto-fragile address of this run")
 
     def _light_exchange(self, key: tuple, device: "LightDevice", https: bool, last, args: list):
         ip, port, kind = key
@@ -1159,17 +1166,20 @@ class _HvStopped(Refused):
 @dataclass(frozen=True)
 class LightDevice:
     """One fragile device in the guard's light plan (NEXT 343 T3; T7a builds it): its addresses, its tier, its planned
-    reads (tiers.read_plan) and the ports never read on it (tiers.never_ports: its printing-named ports too)."""
+    reads (tiers.read_plan), the ports never read on it (tiers.never_ports: its printing-named ports too) and the ports
+    its ports.json names exactly "ssh" (tiers.ssh_named_ports: the door's table passes ssh only there and on 22)."""
     ips: tuple
     tier: str
     reads: tuple
     never: frozenset = frozenset()
+    ssh_named: frozenset = frozenset()
 
 
 def _light_device_ok(device) -> bool:
     return (type(device) is LightDevice and type(device.ips) is tuple and bool(device.ips)
             and all(lightwire.ipv4_literal(x) for x in device.ips) and type(device.reads) is tuple
-            and type(device.never) is frozenset)
+            and type(device.never) is frozenset and type(device.ssh_named) is frozenset
+            and all(type(p) is int and 1 <= p <= 65535 for p in device.ssh_named))
 
 
 def _arg(value) -> str:

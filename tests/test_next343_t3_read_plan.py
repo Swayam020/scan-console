@@ -217,7 +217,7 @@ def test_a_random_device_never_gets_a_never_port_or_an_off_table_pair():
         named = {r["port"] for rs in rows.values() for r in rs if r["service"].strip().lower() in tiers.NEVER_SERVICES}
         for ip, port, kind in tiers.read_plan(rows, RS):
             assert port not in tiers.NEVER_PORTS and port not in named and port not in (161, 162)
-            assert tiers.table_allows(port, kind)
+            assert tiers.table_allows(port, kind, tiers.ssh_named_ports(rows))      # r1: ssh only on 22 or a named port
             assert kind != "http" or (port, "http") in tiers.READ_TABLE or port == 8008
             assert kind != "tls" or (port, "tls") in tiers.READ_TABLE
 

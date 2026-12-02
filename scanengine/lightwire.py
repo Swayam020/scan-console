@@ -41,7 +41,8 @@ KINDS = (SSH, TLS, HTTP)
 USER_AGENT = "scan-console-lightread/1"
 _OCTET = r"(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
 _IPV4 = re.compile(rf"{_OCTET}(?:\.{_OCTET}){{3}}")
-_TITLE = re.compile(rb"<title[^>]*>(.*?)</title\s*>", re.IGNORECASE | re.DOTALL)
+_TAG_END = frozenset(b">/ \t\n\r\f")       # what may follow "<title" for it to be the title tag
+_SPACE = frozenset(b" \t\n\r\f")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
@@ -67,7 +68,7 @@ class LightAnswer:
 
 def ipv4_literal(ip) -> bool:
     """A canonical dotted quad in ASCII digits: no name, no leading zero, no space, no other spelling."""
-    return isinstance(ip, str) and ip.isascii() and _IPV4.fullmatch(ip) is not None
+    return type(ip) is str and ip.isascii() and _IPV4.fullmatch(ip) is not None        # exact str: no lying subclass
 
 
 def _port_ok(port) -> bool:
@@ -79,6 +80,9 @@ def _build_pin(ssl_mod):
     try:
         if getattr(ssl_mod, "HAS_TLSv1", False) is not True:
             return None
+        version = getattr(ssl_mod, "OPENSSL_VERSION_INFO", None)
+        if type(version) is not tuple or not version or type(version[0]) is not int or version[0] < 3:
+            return None                          # before OpenSSL 3, set_ecdh_curve does not narrow a client's groups
         floor = getattr(ssl_mod.TLSVersion, "TLSv1", None)
         ceiling = getattr(ssl_mod.TLSVersion, "TLSv1_3", None)
         if floor is None or ceiling is None:
@@ -331,6 +335,29 @@ def _http(sock, ip: str, deadline: float, cap: int, st: dict, done, scheme: str)
     except OSError:
         error = "incomplete"
     seen()
-    match = _TITLE.search(body)
-    return done(error, scheme=scheme, status=status, server=server, title=_text(match.group(1)) if match else None,
-                truncated=reader.total >= cap)
+    return done(error, scheme=scheme, status=status, server=server, title=_title(body), truncated=reader.total >= cap)
+
+
+def _title(body: bytes) -> str | None:
+    """The first <title>…</title> text, found in linear time: each scan is a forward find that never steps back, so a
+    hostile 64 KiB body costs one pass (MUST-1, r1: the old backtracking regex was quadratic and held the GIL). A tag
+    name must end right after "title"; the closer is "</title", optional white space, then ">"."""
+    low, n = body.lower(), len(body)                    # bytes.lower is ASCII-only: offsets stay the same
+    at = low.find(b"<title")
+    while at >= 0 and (at + 6 >= n or low[at + 6] not in _TAG_END):
+        at = low.find(b"<title", at + 6)
+    if at < 0:
+        return None
+    start = low.find(b">", at + 6)
+    if start < 0:
+        return None
+    start += 1
+    close = low.find(b"</title", start)
+    while close >= 0:
+        k = close + 7
+        while k < n and low[k] in _SPACE:
+            k += 1
+        if k < n and low[k] == 0x3E:
+            return _text(body[start:close])
+        close = low.find(b"</title", k)
+    return None

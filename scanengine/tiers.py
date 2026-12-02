@@ -100,15 +100,26 @@ def _port_ok(port) -> bool:
 
 def _ipv4_ok(ip) -> bool:
     """A canonical dotted quad in ASCII digits only: no name, no leading zero, no space."""
-    return isinstance(ip, str) and ip.isascii() and _IPV4.fullmatch(ip) is not None
+    return type(ip) is str and ip.isascii() and _IPV4.fullmatch(ip) is not None      # exact str: no lying subclass
 
 
-def table_allows(port, kind) -> bool:
-    """Whether (port, kind) may ever be a light read: on READ_TABLE, or 8008 as http, or ssh on any port (a port
-    ports.json names ssh). The door's backstop; the service-name conditions are read_plan's."""
+def table_allows(port, kind, ssh_named: frozenset = frozenset()) -> bool:
+    """Whether (port, kind) may ever be a light read: on READ_TABLE, or 8008 as http, or ssh on a port in `ssh_named`
+    (the device's ports ports.json names exactly "ssh": `ssh_named_ports`). The door's backstop, the same rule as
+    read_plan applied apart from it (pen ruling, r1); a `ssh_named` that is not a frozenset of ports allows nothing."""
     if not _port_ok(port) or not isinstance(kind, str) or kind not in READ_KINDS:
         return False
-    return (port, kind) in READ_TABLE or (kind == HTTP and port == HTTP_NAMED_PORT) or kind == SSH
+    if type(ssh_named) is not frozenset or not all(_port_ok(p) for p in ssh_named):
+        return False
+    return ((port, kind) in READ_TABLE or (kind == HTTP and port == HTTP_NAMED_PORT)
+            or (kind == SSH and port in ssh_named))
+
+
+def ssh_named_ports(device_ports) -> frozenset:
+    """The ports a device's ports.json names exactly "ssh" on a confirmed tcp entry (any of its addresses): the ports
+    `table_allows` may pass for ssh besides 22. Pure; raises TierError for a record it cannot read."""
+    return frozenset(e["port"] for _, e in _device_rows(device_ports)
+                     if e.get("proto") == "tcp" and not e.get("unconfirmed") and _service(e) == SSH_NAME)
 
 
 def ot_medical_ports(ruleset) -> frozenset:
