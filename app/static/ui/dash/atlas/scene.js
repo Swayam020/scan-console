@@ -874,7 +874,7 @@ export function createScene(root, feed, ctx, opt) {
     for (const e of nets) if (!e.dataset.alt && !e.classList.contains('at-sup')) placed.push(netBox(e));   // frame C: centred on its ring; turned (data-alt): placed after the group names
     for (const e of nets) {   // NEXT 435: the dashed ring's tab never sits on a network's label: its top line, else under it, else its bottom line
       if (e.dataset.alt || !e.classList.contains('at-sup')) continue;
-      const top = [parseFloat(e.style.left), parseFloat(e.style.top)], spots = e.dataset.bot ? [top, [top[0], +e.dataset.bot]] : [top];
+      const line = [parseFloat(e.style.left), parseFloat(e.style.top)], spots = e.dataset.bot ? [line, [line[0], +e.dataset.bot]] : [line];
       const [x, y] = supSpot(e.offsetWidth, e.offsetHeight, spots, placed);
       e.style.left = `${x.toFixed(1)}px`; e.style.top = `${y.toFixed(1)}px`; placed.push(netBox(e));
     }
