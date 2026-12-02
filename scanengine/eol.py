@@ -27,6 +27,8 @@ SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 CYCLE = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}")
 MISREAD = re.compile(r"kev|banner|smb")          # words report_plan / plan.js / services.js act on in a rule id
 MATCH_KINDS = ("nmap_product", "nuclei_template", "hypervisor_product_line")
+ENDS = ("end-of-life", "general-support")       # what the date ends: upstream releases, or the vendor's general support
+RUN_ID = re.compile(r"[0-9]{8}_[0-9]{6}")
 NMAP_VERSION = re.compile(r"([0-9]{1,4})\.([0-9]{1,4})(?:\.[0-9]{1,6}){0,3}")
 TAG_VERSION = re.compile(r"v?([0-9]{1,4})\.([0-9]{1,4})\.[0-9]{1,6}(?:[-+][A-Za-z0-9.-]{1,40})?")
 
@@ -37,7 +39,10 @@ class EolTableError(ValueError):
 
 def load_all(path: Path | None = None) -> dict:
     """Every product of the table, verified or not, checked: {slug: {name, match, source, verified, cycles}}."""
-    raw = yaml.safe_load(Path(path or TABLE).read_text(encoding="utf-8")) or {}
+    try:
+        raw = yaml.safe_load(Path(path or TABLE).read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        raise EolTableError(f"eol.yml: not YAML ({type(exc).__name__})") from None
     products = raw.get("products") if isinstance(raw, dict) else None
     if not isinstance(products, dict):
         raise EolTableError("eol.yml: no `products` mapping")
@@ -50,6 +55,13 @@ def load_all(path: Path | None = None) -> dict:
         match = p.get("match")
         if not isinstance(match, dict) or len(match) != 1 or next(iter(match)) not in MATCH_KINDS:
             raise EolTableError(f"eol.yml: {slug} needs exactly one match of {MATCH_KINDS}")
+        (kind, value), = match.items()
+        ok = ((isinstance(value, list) and value and all(isinstance(v, str) and v.strip() for v in value))
+              if kind == "nmap_product" else (isinstance(value, str) and value.strip() != ""))
+        if not ok:
+            raise EolTableError(f"eol.yml: {slug} {kind} must be " + ("a list of names" if kind == "nmap_product" else "a name"))
+        if p.get("ends") not in ENDS:
+            raise EolTableError(f"eol.yml: {slug} needs ends: {' | '.join(ENDS)}")
         source = p.get("source")
         if not isinstance(source, str) or not source.startswith("https://"):
             raise EolTableError(f"eol.yml: {slug} has no https source")
@@ -61,8 +73,8 @@ def load_all(path: Path | None = None) -> dict:
         for c, d in cycles.items():
             if not isinstance(c, str) or not CYCLE.fullmatch(c) or not isinstance(d, date) or isinstance(d, datetime):
                 raise EolTableError(f"eol.yml: {slug} cycle {c!r} needs a 'MAJOR.MINOR' key and a date")
-        out[slug] = {"name": p["name"].strip(), "match": dict(match), "source": source, "verified": p["verified"],
-                     "cycles": dict(cycles)}
+        out[slug] = {"name": p["name"].strip(), "match": dict(match), "ends": p["ends"], "source": source,
+                     "verified": p["verified"], "cycles": dict(cycles)}
     return out
 
 
@@ -117,13 +129,18 @@ def _seen(devices: list, run_dir: Path, table: dict) -> list[tuple[str, str, str
         except OSError:
             hits = []
         for h in hits:
-            slug, dev = templates.get(h.get("template")), by_ip.get(h.get("ip"))
+            if not isinstance(h.get("template"), str) or not isinstance(h.get("ip"), str):
+                continue                                  # review r0 S2: a line whose fields are not text is no record
+            slug, dev = templates.get(h["template"]), by_ip.get(h["ip"])
             values = h.get("extracted") if isinstance(h.get("extracted"), list) else []
+            # review r0 S3: incremental web copies an earlier run's hit (carried_from); it counts, and says which run read it
+            checked = h.get("checked_in") if isinstance(h.get("carried_from"), str) else None
+            told = f", as checked in run {checked}" if isinstance(checked, str) and RUN_ID.fullmatch(checked) else ""
             for v in values:
                 m = TAG_VERSION.fullmatch(v) if isinstance(v, str) else None
                 if slug and dev and m:
                     where = f"{h['ip']}:{h['port']}" if isinstance(h.get("port"), int) else h["ip"]
-                    out.append((slug, f"{int(m[1])}.{int(m[2])}", dev["id"], f"{where} ({v})"))
+                    out.append((slug, f"{int(m[1])}.{int(m[2])}", dev["id"], f"{where} ({v}{told})"))
     return out
 
 
@@ -136,8 +153,12 @@ def _finding(slug: str, cycle: str, ended: date, start: date, rows: list, p: dic
     why = (f"High: that date is more than {HIGH_AFTER_DAYS} days before this scan started ({start.isoformat()})." if late
            else f"Medium: that date is less than {HIGH_AFTER_DAYS} days before this scan started ({start.isoformat()}); "
                 "it becomes high once it is more.")
-    action = (f"{p['name']} {cycle} reached its end of life on {ended.isoformat()} ({p['source']}): it gets no more "
-              f"security fixes. Seen on {shown}. Upgrade to a supported release, then scan again. {why}")
+    # review r0 S4: never "no fix exists": a distribution may backport fixes, and ESXi's date ends general support only
+    ends = (f"reached the end of general support on {ended.isoformat()} ({p['source']}): its maker ships no regular "
+            "fixes for it any more" if p["ends"] == "general-support" else
+            f"reached its upstream end of life on {ended.isoformat()} ({p['source']}): its maker ships no fixes for it any "
+            "more (a Linux distribution may still patch its own build)")
+    action = f"{p['name']} {cycle} {ends}. Seen on {shown}. Upgrade to a supported release, then scan again. {why}"
     return {"rule": f"{RULE_PREFIX}{slug}-{cycle}", "severity": "high" if late else "medium",
             "title": f"End-of-life software: {p['name']} {cycle}", "action": action,
             "devices": [{"id": i, "name": names.get(i, "")} for i in ids]}

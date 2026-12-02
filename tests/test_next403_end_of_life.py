@@ -24,14 +24,15 @@ from scanengine.report_plan import build_plan
 REPO = Path(__file__).resolve().parents[1]
 STARTED = "2026-12-01T23:08:31+05:30"
 TABLE = {
-    "kubernetes": {"name": "Kubernetes", "match": {"nuclei_template": "kubernetes-version"},
+    "kubernetes": {"name": "Kubernetes", "match": {"nuclei_template": "kubernetes-version"}, "ends": "end-of-life",
                    "source": "https://endoflife.date/kubernetes", "verified": True,
                    "cycles": {"1.29": date(2025, 2, 28), "1.31": date(2026, 10, 28), "1.33": date(2027, 6, 28)}},
-    "vmware-esxi": {"name": "VMware ESXi", "match": {"hypervisor_product_line": "embeddedEsx"},
+    "vmware-esxi": {"name": "VMware ESXi", "match": {"hypervisor_product_line": "embeddedEsx"}, "ends": "general-support",
                     "source": "https://endoflife.date/esxi", "verified": True, "cycles": {"7.0": date(2025, 4, 2)}},
-    "nginx": {"name": "nginx", "match": {"nmap_product": ["nginx"]}, "source": "https://endoflife.date/nginx",
+    "nginx": {"name": "nginx", "match": {"nmap_product": ["nginx"]}, "ends": "end-of-life",
+              "source": "https://endoflife.date/nginx",
               "verified": True, "cycles": {"1.18": date(2021, 4, 20)}},
-    "apache-httpd": {"name": "Apache HTTP Server", "match": {"nmap_product": ["Apache httpd"]},
+    "apache-httpd": {"name": "Apache HTTP Server", "match": {"nmap_product": ["Apache httpd"]}, "ends": "end-of-life",
                      "source": "https://endoflife.date/apache-http-server", "verified": False,
                      "cycles": {"2.2": date(2017, 7, 11)}},
 }
@@ -149,7 +150,7 @@ def test_a_confirmed_esxi_hosts_own_version_counts_a_kept_or_unconfirmed_read_do
 
 def test_no_run_start_is_no_end_of_life_finding(tmp_path, table):
     _, data = run_all(tmp_path, started=None)
-    assert mine(data) == {}
+    assert mine(data) == {} and not any("end-of-life" in w for w in data["warnings"])     # skipped, not failed
 
 
 def test_each_cycle_is_its_own_fix_first_item_and_no_reader_misreads_its_id(tmp_path, table):
@@ -180,7 +181,7 @@ def test_an_unverified_product_is_never_read(tmp_path):
     it; load_all() is for the table test only."""
     p = tmp_path / "eol.yml"
     p.write_text("products:\n  nginx:\n    name: nginx\n    match: {nmap_product: [nginx]}\n"
-                 "    source: https://endoflife.date/nginx\n    verified: false\n    cycles: {'1.18': 2021-04-20}\n")
+                 "    ends: end-of-life\n    source: https://endoflife.date/nginx\n    verified: false\n    cycles: {'1.18': 2021-04-20}\n")
     assert eol.load(p) == {} and set(eol.load_all(p)) == {"nginx"}
 
 
@@ -188,7 +189,7 @@ def test_an_unverified_product_is_never_read(tmp_path):
 def test_a_slug_a_reader_would_misread_or_that_is_not_plain_is_refused(tmp_path, bad):
     p = tmp_path / "eol.yml"
     p.write_text(f"products:\n  '{bad}':\n    name: X\n    match: {{nmap_product: [x]}}\n"
-                 "    source: https://endoflife.date/x\n    verified: true\n    cycles: {'1.0': 2020-01-01}\n")
+                 "    ends: end-of-life\n    source: https://endoflife.date/x\n    verified: true\n    cycles: {'1.0': 2020-01-01}\n")
     with pytest.raises(eol.EolTableError):
         eol.load(p)
 
@@ -217,3 +218,77 @@ def test_a_hypervisor_product_on_a_read_that_is_not_confirmed_is_not_read():
             for i, v in enumerate(("confirmed", "kept", "reading", "cleared"))]
     got = eol._seen(devs, Path("/nonexistent-run"), {k: v for k, v in TABLE.items() if k == "vmware-esxi"})
     assert got == [("vmware-esxi", "7.0", "192.0.2.30", "192.0.2.30 (7.0.3, build 19482537)")]
+
+
+# --- review r0 (product-reviewer, c83a4c07) --------------------------------------------------------------------------
+
+PRODUCT = ("products:\n  nginx:\n    name: nginx\n    match: {match}\n    ends: end-of-life\n"
+           "    source: https://endoflife.date/nginx\n    verified: true\n    cycles: {{'1.18': 2021-04-20}}\n")
+
+
+@pytest.mark.parametrize("text", ["products: [\n", "products:\n  nginx: {name: [\n", PRODUCT.format(match="{nmap_product: nginx}"),
+                                  PRODUCT.format(match="{nmap_product: [1]}"), PRODUCT.format(match="{nmap_product: []}"),
+                                  PRODUCT.format(match="{nuclei_template: [x]}"),
+                                  PRODUCT.format(match="{hypervisor_product_line: {a: b}}"),
+                                  PRODUCT.format(match="{nmap_product: [nginx]}").replace("end-of-life", "soon")])
+def test_m1_a_table_that_is_not_yaml_or_has_a_wrong_value_type_is_a_table_error(tmp_path, text):
+    p = tmp_path / "eol.yml"
+    p.write_text(text)
+    with pytest.raises(eol.EolTableError):
+        eol.load(p)
+
+
+def test_m1_any_error_in_the_check_is_a_warning_and_analyse_goes_on(tmp_path, monkeypatch):
+    def broken(*a, **k):
+        raise TypeError("unhashable type: 'list'")
+    monkeypatch.setattr(eol, "apply", broken)
+    _, data = run_all(tmp_path)
+    assert mine(data) == {} and "end-of-life check not done: TypeError" in data["warnings"]
+
+
+@pytest.mark.parametrize("field", ["template-id", "ip"])
+def test_s2_a_nuclei_line_whose_template_or_address_is_not_text_is_skipped(tmp_path, field):
+    """Directly: inventory.build already fails on a list `ip` before analyse reaches this check (pre-existing, told the pen)."""
+    line = json.loads(k8s("192.0.2.21", "v1.29.15"))
+    line[field] = [line[field]]
+    (tmp_path / "nuclei.jsonl").write_text(json.dumps(line) + "\n" + k8s("192.0.2.22", "v1.29.15") + "\n")
+    devs = [{"id": ip, "ips": [ip], "ports": []} for ip in ("192.0.2.21", "192.0.2.22")]
+    got = eol._seen(devs, tmp_path, {"kubernetes": TABLE["kubernetes"]})
+    assert got == [("kubernetes", "1.29", "192.0.2.22", "192.0.2.22:6443 (v1.29.15)")]
+
+
+def test_s3_a_hit_carried_from_an_earlier_run_counts_and_says_which_run_checked_it(tmp_path, table):
+    line = json.loads(k8s("192.0.2.21", "v1.29.15"))
+    line |= {"carried_from": "20261101_010000", "checked_in": "20261101_010000"}
+    _, data = run_all(tmp_path, [json.dumps(line)])
+    f = k8s_rows(data)["end-of-life:kubernetes-1.29"]
+    assert "192.0.2.21:6443 (v1.29.15, as checked in run 20261101_010000)" in f["action"]
+
+
+def test_s4_the_words_say_upstream_or_general_support_and_never_that_no_fix_exists(tmp_path, table, monkeypatch):
+    t = {k: dict(v) for k, v in TABLE.items()}
+    t["nginx"]["ends"], t["vmware-esxi"]["ends"] = "end-of-life", "general-support"
+    monkeypatch.setattr(eol, "load", lambda path=None: {k: v for k, v in t.items() if v["verified"]})
+    product = {"name": "VMware ESXi", "version": "7.0.3", "build": "19482537", "product_line": "embeddedEsx"}
+    hosts = dict(HOSTS) | {"192.0.2.30": [vport(443, "https", "", "", [])]}
+    hv = {"192.0.2.30": {"verdict": "confirmed", "kinds": ["vmware"], "why": "about", "product": product}}
+    _, data = run_all(tmp_path, hosts=hosts, hv=hv)
+    got = mine(data)
+    ng, esx = got["end-of-life:nginx-1.18"]["action"], got["end-of-life:vmware-esxi-7.0"]["action"]
+    assert "reached its upstream end of life on 2021-04-20" in ng and "a Linux distribution may still patch its own build" in ng
+    assert "reached the end of general support on 2025-04-02" in esx
+    assert all("no more security fixes" not in a for a in (ng, esx))
+
+
+@pytest.mark.parametrize("days, severity", [(365, "medium"), (366, "high")])
+def test_n8_the_365_day_edge(tmp_path, monkeypatch, days, severity):
+    from datetime import timedelta
+    t = {"nginx": dict(TABLE["nginx"], cycles={"1.18": date(2026, 12, 1) - timedelta(days=days)})}
+    monkeypatch.setattr(eol, "load", lambda path=None: t)
+    _, data = run_all(tmp_path)
+    assert mine(data)["end-of-life:nginx-1.18"]["severity"] == severity
+
+
+def test_n9_the_shipped_table_reads_nothing_until_r20_verifies_it():
+    """Flip this pin in the commit that sets `verified: true` from the laptop's R20 note (403-RULINGS 4)."""
+    assert eol.load() == {} and eol.load_all()

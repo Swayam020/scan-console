@@ -105,7 +105,7 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
     try:
         findings = eol.apply(findings, devices, run_dir, record.get("started"))
         eol_notes = []
-    except (OSError, ValueError) as exc:                  # a broken table: the check says it was not done, analyse goes on
+    except Exception as exc:                              # review r0 M1: any failure says the check was not done, analyse goes on
         eol_notes = [f"end-of-life check not done: {type(exc).__name__}"]
     findings = sorted(findings, key=lambda f: rules.SEVERITIES.index(f["severity"]))
     (run_dir / "inventory.json").write_text(json.dumps(devices, indent=1))
