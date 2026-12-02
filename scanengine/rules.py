@@ -6,7 +6,14 @@ load_layers() puts an optional per-site rules.yml on top of the product default 
 `fragile:` (Z0.2 auto-fragile) is a third list: signatures the classifier (scanengine/autofragile.py)
 tests every device against after the ports stage, any-match, never first-match. Its problems go to
 RuleSet.fragile_errors as well as errors, because the classifier refuses to run on any of them
-(fail closed). A site may add signatures; disabling, replacing or re-using a built-in id is an error."""
+(fail closed). A site may add signatures; disabling, replacing or re-using a built-in id is an error.
+
+`fragile_tiers:` (NEXT 343, FRAGILE-TIERS-1N, spec v6 §1.2) is built in only: what each built-in signature earns, read by
+scanengine/tiers.py for the guard. A site rules.yml that names the key at all is a fragile error (classification stops and
+fails closed). A built-in table that does not name every loaded built-in signature exactly once with a known class goes to
+RuleSet.tier_errors (and errors) and is withheld (`tiers` None: no device gets a tier); it never stops classification.
+Because tier errors are also in `errors`, every reader of `errors` shows them too (findings.json rule_errors, the analyst's
+rule-error line, the console's held-versions check): cautious and visible; the shipped table is pinned clean by a test."""
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,6 +62,15 @@ FRAGILE_CONDITIONS = {"ports_all", "ports_any", "ports_only", "ports_none", "on_
 FRAGILE_KEYS = ("id", "when", "list_ports")
 VENDOR_KEYS = ("vendor_regex", "vendor_not_regex")
 TTL_FAMILIES = ("unix-like", "windows", "network-device")    # stages/discover.py ttl_family
+# NEXT 343 (spec v6 §1.3): what a built-in signature earns, by class; scanengine/tiers.py gives each its meaning. A closed
+# list: any other value is a tier error. embedded / truly_fragile: that tier. printer: embedded only with a confirmed 9100 or
+# 515 or a printer-maker card. network: infrastructure only when the built-in first-match role is network-device.
+# hypervisor: infrastructure only with the guard's own hypervisor-read record. ot_medical: leave_alone (truly_fragile under
+# the site's fragile_ot_light). nothing: neutral.
+TIER_CLASSES = ("embedded", "truly_fragile", "printer", "network", "hypervisor", "ot_medical", "nothing")
+TIERS_KEY = "fragile_tiers"
+SITE_TIERS = (f"{TIERS_KEY} is built in only: a site rules.yml may not set how a fragile device is tiered, so the "
+              "classifier does not run on this file (every host with an open port is fragile) and no tier is planned")
 
 
 @dataclass(frozen=True)
@@ -90,10 +106,18 @@ class RuleSet:
     errors: list[str] = field(default_factory=list)
     fragile: list[FragileSig] = field(default_factory=list)
     fragile_errors: list[str] = field(default_factory=list)   # also in errors; any one stops classify
+    # NEXT 343: the built-in `fragile_tiers:` table {signature id: class}, None when absent or withheld (tier_errors)
+    tiers: dict[str, str] | None = None
+    tier_errors: list[str] = field(default_factory=list)      # also in errors; any one withholds the table
+    site: bool = False          # a site layer was put on top (load_layers with a site file): tiers.py refuses such a set
 
     def fragile_error(self, text: str) -> None:
         self.errors.append(text)
         self.fragile_errors.append(text)
+
+    def tier_error(self, text: str) -> None:
+        self.errors.append(text)
+        self.tier_errors.append(text)
 
 
 def _is_ports(value) -> bool:
@@ -227,9 +251,37 @@ def _parse_fragile(raw: dict, rs: RuleSet, builtin: bool) -> None:
                                      item.get("list_ports", True)))
 
 
+def _parse_tiers(raw: dict, rs: RuleSet, builtin: bool) -> None:
+    """NEXT 343: the key in a site file is a fragile error, whatever its value. In the built-in file: a mapping naming
+    exactly the loaded built-in signatures, each once, with a TIER_CLASSES value; anything else is a tier error and no
+    table. Called after _parse_fragile, so a signature that failed to load leaves its row unmatched (no table)."""
+    if TIERS_KEY not in raw:
+        return
+    if not builtin:
+        rs.fragile_error(SITE_TIERS)
+        return
+    table = raw[TIERS_KEY]
+    if not isinstance(table, dict) or not table:
+        rs.tier_error(f"{TIERS_KEY} must be a non-empty mapping of signature id to class")
+        return
+    problems = []
+    for sig, cls in table.items():
+        if not isinstance(sig, str) or not isinstance(cls, str) or cls not in TIER_CLASSES:
+            problems.append(f"{TIERS_KEY}: {sig!r}: the class must be one of {', '.join(TIER_CLASSES)}, not {cls!r}")
+    loaded = [s.id for s in rs.fragile if s.builtin]
+    named = [k for k in table if isinstance(k, str)]
+    problems += [f"{TIERS_KEY}: {k!r} is not a loaded built-in signature" for k in named if k not in loaded]
+    problems += [f"{TIERS_KEY}: built-in signature {k!r} has no row" for k in loaded if k not in table]
+    for problem in problems:
+        rs.tier_error(problem)
+    if not problems:
+        rs.tiers = dict(table)
+
+
 def _parse(raw: dict, builtin: bool = True) -> RuleSet:
     rs = RuleSet()
     _parse_fragile(raw, rs, builtin)
+    _parse_tiers(raw, rs, builtin)
     for i, item in enumerate(raw.get("roles") or []):
         problem = ("must be a mapping" if not isinstance(item, dict)
                    else "role is required" if not item.get("role") else _check_when(item.get("when"), ROLE_CONDITIONS))
@@ -291,12 +343,14 @@ def load_layers(default: Path, site: Path | None) -> RuleSet:
     if problem is not None:                   # a list, a string, a number, not YAML: holds nothing
         return RuleSet(roles=list(base.roles), rules=list(base.rules),
                        errors=[*base.errors, problem], fragile=list(base.fragile),
-                       fragile_errors=[*base.fragile_errors, problem])
+                       fragile_errors=[*base.fragile_errors, problem],
+                       tiers=base.tiers, tier_errors=list(base.tier_errors), site=True)
     top = _parse(site_raw, builtin=False)
     rs = RuleSet(roles=[*top.roles, *base.roles], rules=list(base.rules),
                  errors=[*base.errors, *(f"site: {e}" for e in top.errors)],
                  fragile=list(base.fragile),
-                 fragile_errors=[*base.fragile_errors, *(f"site: {e}" for e in top.fragile_errors)])
+                 fragile_errors=[*base.fragile_errors, *(f"site: {e}" for e in top.fragile_errors)],
+                 tiers=base.tiers, tier_errors=list(base.tier_errors), site=True)
     builtin_ids = {s.id for s in base.fragile}
     for sig in top.fragile:
         if sig.id in builtin_ids:
