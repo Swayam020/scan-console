@@ -1275,15 +1275,22 @@ def test_a_health_stop_never_waits_on_its_audit_lines(g, tmp_path, wire, pings, 
     _every_later_door_is_refused(g, tmp_path, wire, pings)
 
 
-@pytest.mark.parametrize("case", ["sample-1-result", "sample-2-result", "baseline-line", "stopped-line"])
+@pytest.mark.parametrize("case", ["sample-1-result", "sample-2-result", "baseline-line", "stopped-line",
+                                  "judge-no-number-baseline-line", "judge-no-number-stopped-line"])
 def test_a_stop_at_baseline_never_waits_on_its_audit_lines(g, tmp_path, wire, pings, monkeypatch, case):
     """S1: a failed baseline sample records "skipped: no baseline" and the device's stop under the lock BEFORE the
-    sample's RESULT line, the BASELINE line or the STOPPED line is written."""
-    wire["answers"][(A, 22)] = [cok("ssh"), cbad("ssh")] if case == "sample-2-result" else [cbad("ssh")]
+    sample's RESULT line, the BASELINE line or the STOPPED line is written; so does a baseline the judge gives as no
+    number after two clean samples (the stop then comes after the loop, before the BASELINE line)."""
+    if case.startswith("judge-no-number"):
+        monkeypatch.setattr(guard_mod.healthjudge, "baseline", lambda samples: "0.1")
+    else:
+        wire["answers"][(A, 22)] = [cok("ssh"), cbad("ssh")] if case == "sample-2-result" else [cbad("ssh")]
     match = {"sample-1-result": lambda r: r.get("result") == "RESULT" and r.get("sample") == 1,
              "sample-2-result": lambda r: r.get("result") == "RESULT" and r.get("sample") == 2,
              "baseline-line": lambda r: r.get("result") == "BASELINE",
-             "stopped-line": lambda r: r.get("result") == "STOPPED"}[case]
+             "stopped-line": lambda r: r.get("result") == "STOPPED",
+             "judge-no-number-baseline-line": lambda r: r.get("result") == "BASELINE",
+             "judge-no-number-stopped-line": lambda r: r.get("result") == "STOPPED"}[case]
     hit = _audit_fails_once(g, monkeypatch, lambda r: r.get("tool") == "health" and match(r))
     with pytest.raises(OSError):
         g.baseline(A, 22)
@@ -1399,3 +1406,22 @@ def test_the_final_check_waits_10_s_after_the_later_of_the_last_step_and_the_sto
     clock["waits"].clear()
     g.final_check(A)
     assert clock["waits"][0] == 9.0
+
+
+@pytest.mark.parametrize("bad", ["stop-time", "step-time"])
+def test_a_final_wait_whose_start_cannot_be_read_waits_the_full_10_s(g, clock, wire, pings, bad):
+    """N4, fail closed: a stop time or a last-step time the guard cannot read counts as now, so the final check waits
+    the whole 10 s from the call, never less."""
+    based(g, (A, 22), (A, 443))
+    g._deep_step_ended(A, 22)
+    if bad == "stop-time":
+        wire["answers"][(A, 443)] = [cbad("http")]
+        g.health(A, 443)
+        g._health_why[A] = dict(g._health_why[A], seen=None)
+        g._health_why[B] = dict(g._health_why[B], seen=float("nan"))
+    else:
+        g._deep_end[(A, B)] = "soon"
+    clock["t"] += 4.0
+    clock["waits"].clear()
+    g.final_check(A)
+    assert clock["waits"][0] == 10.0
