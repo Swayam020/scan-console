@@ -10,6 +10,7 @@ register/unregister hooks, never raises, no retry. `seconds` runs from the conne
   body, no redirect (https: a fresh TLS connection with the pinned context).
 `ok` is True only for a clean answer (error None). Every server is a local test server on 127.0.0.1."""
 import socket
+import threading
 import time
 
 import pytest
@@ -62,12 +63,23 @@ def test_ssh_that_closes_mid_line_is_not_an_answer(serve):
     assert a.ok is False and a.error in ("closed", "wrong_kind"), a
 
 
+def _held(release):
+    """A server script that says nothing until the test releases it (at most 60 s): only the client's wall ends the
+    check (r1 N2: the bounds below stay far from the wall the test sets and far below the 10 s default)."""
+    return lambda s, conn: release.wait(60)
+
+
 def test_a_silent_ssh_port_times_out_at_the_wall(serve):
-    srv = serve(lambda s, conn: time.sleep(2))
-    t0 = time.monotonic()
-    a = lightwire.check(LOCAL, srv.port, "ssh", wall_s=0.3)
+    release = threading.Event()
+    srv = serve(_held(release))
+    try:
+        t0 = time.monotonic()
+        a = lightwire.check(LOCAL, srv.port, "ssh", wall_s=0.3)
+        took = time.monotonic() - t0
+    finally:
+        release.set()
     assert (a.ok, a.error) == (False, "timeout"), a
-    assert time.monotonic() - t0 < 1.5
+    assert took < 5.0
 
 
 def test_a_refused_port_fails():
@@ -152,14 +164,20 @@ def test_an_http_port_that_closes_without_a_byte_fails(serve):
 
 
 def test_a_slow_http_server_times_out_at_the_wall(serve):
+    release = threading.Event()
+
     def drip(srv, conn):
         srv.read_request(conn)
-        time.sleep(2)
+        release.wait(60)
     srv = serve(drip)
-    t0 = time.monotonic()
-    a = lightwire.check(LOCAL, srv.port, "http", wall_s=0.4)
+    try:
+        t0 = time.monotonic()
+        a = lightwire.check(LOCAL, srv.port, "http", wall_s=0.4)
+        took = time.monotonic() - t0
+    finally:
+        release.set()
     assert (a.ok, a.error) == (False, "timeout"), a
-    assert time.monotonic() - t0 < 1.5
+    assert took < 5.0
 
 
 def test_a_status_line_dripped_past_the_wall_times_out(serve):
@@ -231,20 +249,25 @@ def test_register_and_unregister_see_every_socket(serve, certs):
 
 
 def test_a_shut_socket_ends_the_check(serve):
-    """Stop shuts the registered socket (guard._shut): the check ends at once, not at its wall."""
-    srv = serve(lambda s, conn: time.sleep(3))
+    """Stop shuts the registered socket (guard._shut): the check ends at once, not at its wall (a 30 s wall; the
+    server holds the connection silent until released: r1 N2, a load-tolerant bound)."""
+    release = threading.Event()
+    srv = serve(_held(release))
     socks = []
 
     def reg(s):
         socks.append(s)
         return True
-    import threading
-    t = threading.Thread(target=lambda: (wait_for(lambda: len(socks) >= 2), socks[-1].shutdown(socket.SHUT_RDWR)))
+    t = threading.Thread(target=lambda: (wait_for(lambda: len(socks) >= 2, 15.0), socks[-1].shutdown(socket.SHUT_RDWR)))
     t.start()
-    t0 = time.monotonic()
-    a = lightwire.check(LOCAL, srv.port, "ssh", wall_s=5.0, register=reg, unregister=lambda s: None)
-    t.join()
-    assert a.ok is False and time.monotonic() - t0 < 2.0, a
+    try:
+        t0 = time.monotonic()
+        a = lightwire.check(LOCAL, srv.port, "ssh", wall_s=30.0, register=reg, unregister=lambda s: None)
+        took = time.monotonic() - t0
+        t.join()
+    finally:
+        release.set()
+    assert a.ok is False and a.error != "timeout" and took < 15.0, a
 
 
 def test_check_never_raises(monkeypatch):
