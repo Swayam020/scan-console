@@ -16,7 +16,7 @@ from pathlib import Path
 
 import yaml
 
-from scanengine.parsers import nuclei_lines
+from scanengine.parsers import RUN_ID_TEXT, nuclei_lines
 from scanengine.scope import ip_key
 
 TABLE = Path(__file__).resolve().parent / "vulnkb" / "eol.yml"
@@ -28,7 +28,6 @@ CYCLE = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}")
 MISREAD = re.compile(r"kev|banner|smb")          # words report_plan / plan.js / services.js act on in a rule id
 MATCH_KINDS = ("nmap_product", "nuclei_template", "hypervisor_product_line")
 ENDS = ("end-of-life", "general-support")       # what the date ends: upstream releases, or the vendor's general support
-RUN_ID = re.compile(r"[0-9]{8}_[0-9]{6}")
 NMAP_VERSION = re.compile(r"([0-9]{1,4})\.([0-9]{1,4})(?:\.[0-9]{1,6}){0,3}")
 TAG_VERSION = re.compile(r"v?([0-9]{1,4})\.([0-9]{1,4})\.[0-9]{1,6}(?:[-+][A-Za-z0-9.-]{1,40})?")
 
@@ -56,8 +55,10 @@ def load_all(path: Path | None = None) -> dict:
         if not isinstance(match, dict) or len(match) != 1 or next(iter(match)) not in MATCH_KINDS:
             raise EolTableError(f"eol.yml: {slug} needs exactly one match of {MATCH_KINDS}")
         (kind, value), = match.items()
-        ok = ((isinstance(value, list) and value and all(isinstance(v, str) and v.strip() for v in value))
-              if kind == "nmap_product" else (isinstance(value, str) and value.strip() != ""))
+        if kind == "nmap_product":
+            ok = isinstance(value, list) and bool(value) and all(isinstance(v, str) and v.strip() for v in value)
+        else:
+            ok = isinstance(value, str) and value.strip() != ""
         if not ok:
             raise EolTableError(f"eol.yml: {slug} {kind} must be " + ("a list of names" if kind == "nmap_product" else "a name"))
         if p.get("ends") not in ENDS:
@@ -134,8 +135,9 @@ def _seen(devices: list, run_dir: Path, table: dict) -> list[tuple[str, str, str
             slug, dev = templates.get(h["template"]), by_ip.get(h["ip"])
             values = h.get("extracted") if isinstance(h.get("extracted"), list) else []
             # review r0 S3: incremental web copies an earlier run's hit (carried_from); it counts, and says which run read it
-            checked = h.get("checked_in") if isinstance(h.get("carried_from"), str) else None
-            told = f", as checked in run {checked}" if isinstance(checked, str) and RUN_ID.fullmatch(checked) else ""
+            # (product r1 S1: checked_in, else carried_from, as inventory reads it; the run id shape parsers keeps)
+            checked = (h.get("checked_in") or h["carried_from"]) if isinstance(h.get("carried_from"), str) else None
+            told = f", as checked in run {checked}" if isinstance(checked, str) and RUN_ID_TEXT.fullmatch(checked) else ""
             for v in values:
                 m = TAG_VERSION.fullmatch(v) if isinstance(v, str) else None
                 if slug and dev and m:

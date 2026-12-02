@@ -292,3 +292,15 @@ def test_n8_the_365_day_edge(tmp_path, monkeypatch, days, severity):
 def test_n9_the_shipped_table_reads_nothing_until_r20_verifies_it():
     """Flip this pin in the commit that sets `verified: true` from the laptop's R20 note (403-RULINGS 4)."""
     assert eol.load() == {} and eol.load_all()
+
+
+@pytest.mark.parametrize("extra, run", [({"carried_from": "20261101_010000"}, "20261101_010000"),
+                                        ({"carried_from": "20261101_010000", "checked_in": "20261102_020000-2"},
+                                         "20261102_020000-2")])
+def test_r1_s1_a_carried_hit_names_its_run_as_inventory_reads_it(tmp_path, extra, run):
+    """product r1 S1: checked_in, else carried_from (inventory's fallback); a run id with a "-N" suffix (parsers.RUN_ID_TEXT)."""
+    line = json.loads(k8s("192.0.2.21", "v1.29.15")) | extra
+    (tmp_path / "nuclei.jsonl").write_text(json.dumps(line) + "\n")
+    got = eol._seen([{"id": "192.0.2.21", "ips": ["192.0.2.21"], "ports": []}], tmp_path,
+                    {"kubernetes": TABLE["kubernetes"]})
+    assert got == [("kubernetes", "1.29", "192.0.2.21", f"192.0.2.21:6443 (v1.29.15, as checked in run {run})")]
