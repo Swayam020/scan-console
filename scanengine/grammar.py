@@ -696,7 +696,9 @@ GRAMMARS["testssl-mass"] = MassTestsslGrammar(
 SIEM_SSH_OPTIONS = ("-q", "-o", "StrictHostKeyChecking=accept-new",
                     "-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=password",
                     "-o", "NumberOfPasswordPrompts=1")
-SIEM_REMOTE = "sudo python3 -"         # the script comes on stdin; only read-only scripts are sent
+# the script comes on stdin; only read-only scripts are sent. -I (NEXT 432 O1): isolated, so the ssh user's cwd is not
+# on sys.path (a json.py planted there ran as root under `python3 -`), and no user site or PYTHON* variable is read
+SIEM_REMOTE = "sudo python3 -I -"
 
 
 def vet_siem_ssh(args: list[str], siem_host: str | None) -> tuple[list[str], list[str]]:
@@ -706,7 +708,7 @@ def vet_siem_ssh(args: list[str], siem_host: str | None) -> tuple[list[str], lis
     call), and never option-shaped even then: site.py refuses such a host at load (M1) and this is
     the second wall. A script argument is what AGENTS_PY / ALERTS_PY take — a UTC stamp, an address —
     so one that starts with '-' or carries a control character is refused rather than relied on to
-    be harmless. The remote command is the fixed `sudo python3 -` plus each argument shell-quoted,
+    be harmless. The remote command is the fixed `sudo python3 -I -` plus each argument shell-quoted,
     built here and never taken from the caller; `--` ends ssh's options right before the host."""
     args = list(args)
     if not args:

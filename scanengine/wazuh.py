@@ -2,7 +2,7 @@
 
 Uses the triage skill's SSH_ASKPASS method. The askpass helper reads the password file in
 place; the password never enters argv, the repo, the run folder or a log. Scripts are sent on
-stdin to `sudo python3 -` and only read (global.db is opened mode=ro). The host and the
+stdin to `sudo python3 -I -` (isolated: NEXT 432 O1) and only read (global.db is opened mode=ro). The host and the
 credential file come from the site (see scanengine.siem), so nothing here names one deployment.
 
 The ssh argv is not built here (GUARD-W). SshRunner hands `[host, *args]` to the vetter it was
@@ -19,7 +19,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from scanengine.grammar import Refused
+from scanengine.grammar import SIEM_REMOTE, SIEM_SSH_OPTIONS, Refused
 
 # NEXT 429 O1: one JSON array per row, ASCII (json.dumps escapes every character str.splitlines would break on, and
 # every byte the register's text may hold): free text an agent reports (its OS name) can no longer end a row and start
@@ -165,6 +165,11 @@ def parse_pipe_register(text: str) -> Register:
     return Register(agents, dropped)
 
 
+def siem_remote(args: list[str]) -> str:
+    """The one remote command an ssh call may carry: SIEM_REMOTE plus each argument shell-quoted, as the grammar builds it."""
+    return SIEM_REMOTE + " " + " ".join(shlex.quote(a) for a in args)
+
+
 class SshRunner:
     """One read-only script per call, on the manager over ssh. `vet` is required: there is no way
     to build a runner whose ssh call skips the guard's grammar."""
@@ -181,6 +186,10 @@ class SshRunner:
             argv = self.vet([self.host, *args])
         except Refused as exc:
             raise WazuhError(f"guard refused the ssh call: {exc}") from None
+        # second wall (NEXT 432 O1): ssh runs only the one argv the grammar builds, the isolated read on this runner's
+        # host; any other remote command (the old `sudo python3 -` among them) is refused before ssh starts
+        if argv != ["ssh", *SIEM_SSH_OPTIONS, "--", self.host, siem_remote(args)]:
+            raise WazuhError("the vetted ssh call is not the isolated read on this host; its remote command is refused")
         with tempfile.TemporaryDirectory(prefix="scan-askpass-") as tmp:
             askpass = Path(tmp) / "askpass.sh"
             askpass.write_text(f'#!/bin/sh\ncat {shlex.quote(str(self.pass_file))}\n')
@@ -190,7 +199,7 @@ class SshRunner:
             # the argv is the grammar's (scanengine/grammar.py, vet_siem_ssh): the options forced,
             # `--` before the host so it is only ever the destination (OpenSSH getopt; checked with
             # `ssh -G -- -oProxyCommand=id x`: refused as a hostname, never an option. M1), and the
-            # remote command `sudo python3 -` plus the shell-quoted args
+            # remote command `sudo python3 -I -` plus the shell-quoted args
             # NEXT 427: UTF-8 whatever the locale, errors="replace": bytes that are not UTF-8 in the manager's answer or
             # in ssh's stderr read as U+FFFD instead of raising; a line that is then no register row is dropped and
             # counted, an answer that is then no JSON is the ValueError it was. The script is ASCII: it goes on stdin
