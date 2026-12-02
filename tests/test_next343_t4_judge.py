@@ -464,6 +464,13 @@ def test_s1_text_past_the_search_cap_blocks_promotion(reads):
     assert tiers.after_reads(decide(ROUTER), got) == decide(ROUTER)
 
 
+def test_s1_text_of_exactly_the_search_cap_is_searched_in_full_and_does_not_block():
+    """The boundary: SEARCH_CAP characters are searched in full (no block); one more blocks promotion."""
+    for reads in (http(title="x" * 4096), http(server="x" * 4096), ssh(b"x" * 4096)):
+        assert judge({**reads, **http(title="EdgeOS", port=8443)}, RUN).product_tier == INFRASTRUCTURE
+    assert judge(http(title="x" * 4089 + " WinCC"), RUN).ot_text is True                  # 4095 characters
+
+
 def test_s1_old_software_past_the_cap_is_still_found():
     assert judge(http(server="x" * 300 + " Boa/0.94"), RUN).old_software is True
     assert judge(http(server="nginx\x00RomPager/4.07"), RUN).old_software is True
