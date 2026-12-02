@@ -50,3 +50,12 @@ def test_every_web_stage_that_reaches_nuclei_records_the_filter(tmp_path, fresh_
     assert c["carried_from"] == BASE
     assert (c["scanned"] > 0) is fresh_rows
     assert c["template_filter"] == webcarry.templates_identity(None, 0)["template_filter"] and c["template_filter"]
+
+
+def test_a_run_from_before_412_keeps_its_old_note_whole_in_the_report():
+    """Product r0 nit 1: a 1 Dec run.json holds the old wording; a re-rendered report still prints it, never "recorded"."""
+    from scanengine.report import count_word
+    old = "nuclei template filter not recorded for run 20261201_103522 or this run"
+    assert count_word("carry_note", old) == old
+    assert count_word("carry_note", "nuclei template filter not recorded for run ../x or this run") != \
+        "nuclei template filter not recorded for run ../x or this run"

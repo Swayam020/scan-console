@@ -47,3 +47,10 @@ def test_no_rows_no_pointer_and_no_host_text_on_the_main_report(tmp_path, site):
     run2, _ = _with_http(tmp_path / "b", {"192.0.2.5": [_row(title="Secret Title", webserver="SrvX", tech=("TechY",))]})
     html = render_main(build_context(run2, site, NOW))
     assert "Secret Title" not in html and "SrvX" not in html and "TechY" not in html and "http://192.0.2.5:80" not in html
+
+
+def test_a_partial_web_stage_says_so_on_the_pointer(tmp_path, site):
+    """Product r0 nit 3: the annex's partial caveat is repeated on the main line."""
+    run, _ = _with_http(tmp_path, {"192.0.2.5": [_row()]}, web=StageState(state="partial"))
+    text = " ".join(POINTER.search(render_main(build_context(run, site, NOW))).group(1).split())
+    assert text.endswith("in Appendix C of the annex (the web step was partial: some hosts it asked were not checked).")
