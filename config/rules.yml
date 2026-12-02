@@ -2,7 +2,8 @@
 # Conditions (all must hold): ports_all, ports_any, ports_none (roles only: none of these is open, any protocol; NEXT 315),
 # name_regex, vendor_regex, product_regex,
 # role_in, wazuh (present|absent: an ACTIVE SIEM agent or not), wazuh_status (active|disconnected|
-# never_connected|pending|absent, or a list of them; absent = no agent registered at all), smb_signing (required|not-required), and from the smb stage
+# never_connected|pending|absent|unknown, or a list of them; absent = no agent registered at all; unknown = a
+# registered agent whose status is none of the four the scanner reads), smb_signing (required|not-required), and from the smb stage
 # (NetExec) smbv1 (enabled|disabled) and smb_dc (true|false); a device the smb stage has no
 # record for matches neither smbv1 nor smb_dc state. From the tls stage (testssl.sh): tls_ids_any
 # [ids] (any issue with one of these ids) and tls_severity_at_least (low|medium|high|critical; a

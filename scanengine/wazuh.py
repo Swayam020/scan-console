@@ -134,7 +134,7 @@ def parse_agents(text: str) -> Register:
             continue
         try:
             row = _row(json.loads(line))
-        except ValueError:
+        except (ValueError, RecursionError):     # RecursionError: a line nested too deep (safety r0 N2)
             row = None
         if row is None:
             dropped += 1
@@ -149,9 +149,11 @@ def parse_pipe_register(text: str) -> Register:
     own field count because the last field — the OS name — is free text and may hold a `|` itself:
     an exact field count used to drop such a row, and a whole register of them, with no count and no
     reason (audit item 3). A line with fewer fields than the register has is no row and is counted;
-    a blank line is neither."""
+    a blank line is neither. Split at "\\n" only, one trailing "\\r" taken off (safety r0 M1: the OS name is the
+    same free text here, and `scan import-harness` still copies such a file into a new run)."""
     agents, dropped = [], 0
-    for line in text.splitlines():
+    for line in text.split("\n"):
+        line = line[:-1] if line.endswith("\r") else line
         if not line.strip():
             continue
         f = line.split("|", REGISTER_FIELDS - 1)

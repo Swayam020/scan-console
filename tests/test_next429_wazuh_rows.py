@@ -114,3 +114,52 @@ def test_an_old_run_folders_pipe_register_still_reads(tmp_path):
                                             "os": "Windows | Server", "last_keepalive": 1794475000}]
     from scanengine.wazuh import parse_pipe_register
     assert parse_pipe_register("garbage line\n").dropped == 1
+
+
+# --- safety r0 (f1952580) minors ------------------------------------------------------------------
+
+@pytest.mark.parametrize("ch", SPLITTERS.values(), ids=SPLITTERS.keys())
+def test_an_old_pipe_register_never_forges_a_row_either(tmp_path, ch):
+    """M1: `scan import-harness` still copies a pipe-format wazuh_agents.txt into a new run; its OS name is the same
+    free text, so the old reader splits at "\\n" only too (a "\\r\\n" line end still reads as one)."""
+    (tmp_path / inventory.AGENTS_TXT).write_bytes(
+        ("7|pc-b|192.0.2.9|any|disconnected|1794400000|Linux" + ch + FORGED + "\r\n").encode("utf-8"))
+    rows = inventory._agents(tmp_path)
+    assert [(a["ip"], a["status"]) for a in rows] == [("192.0.2.9", "disconnected")]
+    assert rows[0]["os"] == "Linux" + ch + FORGED
+
+
+def test_an_old_pipe_register_with_invalid_utf8_still_reads(tmp_path):
+    (tmp_path / inventory.AGENTS_TXT).write_bytes(b"7|pc-\xff|192.0.2.9|any|disconnected|1794400000|Win\xfe 11\n")
+    (row,) = inventory._agents(tmp_path)
+    assert (row["name"], row["os"]) == ("pc-�", "Win� 11")
+
+
+def test_a_text_column_that_is_not_utf8_reads_with_a_replacement_not_a_failed_read(tmp_path):
+    """M2: without the script's text_factory one such OS name stopped the whole read (every device: not checked)."""
+    path = register_db(tmp_path, [(6, "pc-a", "192.0.2.5", "any", "active", 1794475000, "x")])
+    c = sqlite3.connect(path)
+    c.execute("update agent set os_name = CAST(x'57696eff' AS TEXT), name = CAST(x'70632dfe' AS TEXT)")
+    c.commit()
+    c.close()
+    proc = subprocess.run([sys.executable, "-"], input=AGENTS_PY.replace(DB, str(path)), capture_output=True,
+                          text=True, encoding="utf-8", errors="replace")
+    assert proc.returncode == 0, proc.stderr
+    register = parse_agents(proc.stdout)
+    assert [(a["name"], a["os"]) for a in register] == [("pc-�", "Win�")] and register.dropped == 0
+
+
+def test_the_manager_answer_is_ascii_whatever_the_register_holds(tmp_path):
+    """N1: every character the register's text may hold leaves the manager escaped."""
+    rows = [(6, "pé-中", "192.0.2.5", "any", "active", 1794475000, "Windows ®   \U0001f600 \x00")]
+    out = manager_answer(tmp_path, rows)
+    assert out.isascii()
+    (a,) = parse_agents(out)
+    assert (a["name"], a["os"]) == rows[0][1:7:5]
+
+
+def test_a_line_nested_too_deep_is_dropped_not_a_crash():
+    """N2: json raises RecursionError (not a ValueError) on deep nesting: a dropped line, like any other."""
+    good = json.dumps([7, "pc-b", "192.0.2.9", "any", "disconnected", 1794400000, "Linux"])
+    register = parse_agents(good + "\n" + "[" * 100000 + "\n")
+    assert [a["ip"] for a in register] == ["192.0.2.9"] and register.dropped == 1

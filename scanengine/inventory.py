@@ -161,8 +161,10 @@ def hypervisor_of(record: dict, ips) -> dict | None:
 
 def _raw_status(agent: dict):
     """The register's own status word, kept as it came (NEXT 429 O2: an empty or unknown word reads `unknown` in
-    agent_status, never active); only a row with no status at all is the old register that listed active agents only."""
-    return agent["status"] if "status" in agent else ACTIVE
+    agent_status, never active). Every register format since statuses carries one, so a row without it is no legacy
+    row: it reads unknown too (safety r0 M3, pen 2 Dec). The legacy case is an older inventory's device record, which
+    agent_status still reads active."""
+    return agent.get("status", "")
 
 
 def _brief(agent: dict) -> dict:
@@ -285,7 +287,8 @@ def _agents(run_dir: Path) -> list[dict] | None:
     if (run_dir / AGENTS_JSON).exists():
         return json.loads((run_dir / AGENTS_JSON).read_text())
     if (run_dir / AGENTS_TXT).exists():
-        return list(parse_pipe_register((run_dir / AGENTS_TXT).read_text()))
+        # bytes, decoded here: read_text() would turn a lone "\r" in an OS name into a line end (safety r0 M1)
+        return list(parse_pipe_register((run_dir / AGENTS_TXT).read_bytes().decode("utf-8", "replace")))
     return None
 
 

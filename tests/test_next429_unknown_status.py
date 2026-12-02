@@ -136,3 +136,16 @@ def lab_site(tmp_path):
     from test_report_context import make_site
     make_site(tmp_path)
     return load_site("lab", root=tmp_path)
+
+
+def test_a_register_row_without_a_status_reads_unknown_a_device_record_without_one_stays_active(tmp_path):
+    """safety r0 M3 (pen 2 Dec: option a): every register format since statuses carries one, so a row without it is
+    no legacy row and never reads monitored; the legacy case is an older inventory's DEVICE record, which stays active."""
+    row = {k: v for k, v in agent("7", "pc-b", "192.0.2.9", "active", KEEP_NEW).items() if k != "status"}
+    plant(tmp_path, ["192.0.2.9"], [row])
+    (d,) = build(tmp_path, {}, SCOPE)
+    assert agent_status(d) == "unknown" and not agent_active(d)
+    assert "agent-status-unknown" in fired(dev(None, d["wazuh"]))            # its record, on a Windows host
+    assert fleet(tmp_path, [d])["not_reporting"] == 1                   # the fleet and the device now agree
+    legacy = {k: v for k, v in SILENT.items() if k != "status"}
+    assert agent_status(dev("windows", legacy)) == "active"
