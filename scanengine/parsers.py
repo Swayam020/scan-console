@@ -402,11 +402,26 @@ def parse_testssl(path: Path) -> list[dict]:
 
 
 SSH_ALGORITHM_KINDS = ("kex", "key", "enc", "mac")
+# NEXT 401: the host-key fingerprints ssh-audit -j already prints (public hashes of the server's public keys, no new probe):
+# the SHA256 ones only, as "<key type> SHA256:<base64>", bounded; samehost reads them to see one machine on two addresses
+SSH_FINGERPRINTS_MAX = 16
+_SSH_HASH = re.compile(r"[A-Za-z0-9+/]{43}=?")
+_SSH_KEYTYPE = re.compile(r"[a-z0-9][a-z0-9@.-]{0,63}")
+
+
+def _ssh_fingerprints(items) -> list[str]:
+    out = set()
+    for f in items if isinstance(items, list) else []:
+        if (isinstance(f, dict) and f.get("hash_alg") == "SHA256" and isinstance(f.get("hash"), str)
+                and isinstance(f.get("hostkey"), str) and _SSH_HASH.fullmatch(f["hash"])
+                and _SSH_KEYTYPE.fullmatch(f["hostkey"])):
+            out.add(f"{f['hostkey']} SHA256:{f['hash']}")
+    return sorted(out)[:SSH_FINGERPRINTS_MAX]
 
 
 def parse_ssh_audit(text: str) -> dict | None:
     """ssh-audit -j -> {software, fail: [algorithm names with a fail note], warn: how many
-    algorithms carry a warn note, cves: [ids]}, from the last line that parses as a JSON object
+    algorithms carry a warn note, cves: [ids], fingerprints: [SHA256 host-key fingerprints] (NEXT 401)}, from the last line that parses as a JSON object
     (stderr noise can precede it); None when there is no report at all."""
     obj = None
     for line in reversed(text.splitlines()):
@@ -432,4 +447,5 @@ def parse_ssh_audit(text: str) -> dict | None:
     cves = [c.get("name") if isinstance(c, dict) else c for c in obj.get("cves") or []]
     return {"software": _text(banner.get("software")) or _text(banner.get("raw")),
             "fail": fail, "warn": warn,
-            "cves": [_text(c) for c in cves if isinstance(c, str) and c]}
+            "cves": [_text(c) for c in cves if isinstance(c, str) and c],
+            "fingerprints": _ssh_fingerprints(obj.get("fingerprints"))}

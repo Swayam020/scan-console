@@ -382,4 +382,6 @@ def attach(devices: list[dict], rows: list[dict] | None) -> None:
     for r in rows:
         by_device.setdefault(r.get("device"), []).append({k: r.get(k) for k in keep})
     for d in devices:
-        d["vulns"] = by_device.get(d["id"], [])
+        # NEXT 401: a device merged after build (samehost) keeps its lower address as the id; a row an older vulns step
+        # keyed by the other address is still its own
+        d["vulns"] = [r for key in dict.fromkeys([d["id"], *(d.get("ips") or [])]) for r in by_device.get(key, [])]

@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from scanengine import cdn, inventory, vulns
+from scanengine import cdn, inventory, samehost, vulns
 from scanengine.analyse import analyse
 from scanengine.coverage import FLEET_RULES, CoverageConfig
 from scanengine.report_vulns import POSSIBLE_SHORT, band, reason_of, tier
@@ -131,8 +131,8 @@ def run_case(case_dir: Path, *, work_root: Path | None = None) -> CaseResult:
         scope = _write_scope(spec, work / "scope")
         if (case_dir / KB_FILE).is_file():
             kb = build_kb(_read(case_dir / KB_FILE), work / "vulnkb.sqlite")
-            res = vulns.run_vulns(run_dir, inventory.build(run_dir, spec.get("oui") or {}, scope,
-                                                           cdn.load(CONFIG / "cdn.yml")), kb)
+            res = vulns.run_vulns(run_dir, samehost.merge(inventory.build(run_dir, spec.get("oui") or {}, scope,
+                                                                          cdn.load(CONFIG / "cdn.yml"))), kb)
             if res.state != "done":
                 raise EvalError(f"{case_dir / KB_FILE}: the vulns step did not run ({res.reason})")
         analyse(run_dir, CONFIG, scope, spec.get("oui") or {}, spec["range"], spec["profile"],

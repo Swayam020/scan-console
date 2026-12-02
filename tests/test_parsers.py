@@ -317,7 +317,7 @@ def test_parse_ssh_audit_reads_the_last_json_object_through_noise():
     assert got == {"software": "OpenSSH_8.9p1",
                    "fail": ["diffie-hellman-group1-sha1", "ecdh-sha2-nistp256", "ssh-rsa",
                             "3des-cbc", "hmac-sha1"],
-                   "warn": 3, "cves": ["CVE-2021-41617"]}
+                   "warn": 3, "cves": ["CVE-2021-41617"], "fingerprints": []}
 
 
 def test_parse_ssh_audit_without_an_object_is_none():
