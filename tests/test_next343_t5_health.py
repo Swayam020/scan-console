@@ -89,6 +89,10 @@ def plan(guard, *devices):
     guard._tier_base = {ips: tiers.Decision(e.tier, 3, "test", False) for ips, e in guard._tier_plan.items()
                         if e.tier in tiers.TIERS}      # the build's decision the after-read re-judge starts from
     guard._tier_mode = "slow-deep"                      # and the build's mode (the write path fails closed without one)
+    guard._tier_reads = {ips: () for ips in guard._tier_plan}         # and the build's per-device read index
+    for d in devices:
+        if type(d) is LightDevice and type(d.ips) is tuple and type(d.reads) is tuple:
+            guard._tier_reads[d.ips] = d.reads
 
 
 def lights(guard, **over):

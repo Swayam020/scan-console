@@ -55,6 +55,11 @@ def test_an_ssh_line_is_searched_too():
     assert lightjudge.embedded_hits(reads) == ("cam-dahua-model",)
 
 
+def test_an_ssh_line_is_searched_as_utf8_too():
+    """r1 (r0 N8, R7): a no-break space inside the product words is found only in the line's UTF-8 view."""
+    assert lightjudge.embedded_hits(ssh(b"SSH-2.0-x HP\xc2\xa0LaserJet Pro M404\r\n")) == ("prn-hp-ews",)
+
+
 def test_hits_come_in_table_order_from_every_answer():
     reads = http("Brother HL-L2350DW series") | http(server="Hikvision-Webs", port=8080)
     assert lightjudge.embedded_hits(reads) == ("prn-brother-ews", "cam-hikvision-server")

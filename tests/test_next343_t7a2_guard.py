@@ -245,12 +245,16 @@ def test_the_run_date_is_the_guards_own_read_once_at_build(g, wire, monkeypatch)
     assert g.tier_of(FW) == INF                         # 2012 is not old in 2015
 
 
-def test_a_date_it_cannot_read_blocks_promotion(g, wire, monkeypatch):
-    monkeypatch.setattr(guard_mod, "_tier_today", lambda: 1 / 0)
-    build(g)
-    wire["answers"][(RT, 80, "http")] = ok("http", title="EdgeOS")
-    read_all(g, RT)
-    assert g.tier_of(RT) == TF
+@pytest.mark.parametrize("today", [lambda: 1 / 0, lambda: None, lambda: "2026-12-03"])
+def test_a_date_it_cannot_read_refuses_the_build(g, wire, monkeypatch, today):
+    """r1 N6: with no run date neither promotion nor old-software demotion can be judged: no plan, every address
+    leave_alone, every door refused."""
+    monkeypatch.setattr(guard_mod, "_tier_today", today)
+    with pytest.raises(Refused, match="run date"):
+        build(g)
+    assert g.tier_of(FW) == LA and "run date" in g.tier_record()["error"]
+    with pytest.raises(Refused):
+        g.lightread(FW, 22, "ssh")
 
 
 # --- T4 pick 1: an errored text of another tier vetoes (seen with the ceiling lifted) -----------------------------------
@@ -686,3 +690,145 @@ def test_a_withdrawal_gives_every_device_its_words(g, wire):
     build(g)
     g.hold_handoff()
     assert {d["why"] for d in g.tier_record()["devices"]} == {guard_mod.TIER_WITHDRAWN}
+
+
+# --- r1 (r0 safety S1, S3, N1, N2, N3, N4) -------------------------------------------------------------------------------------
+def test_no_basis_while_the_devices_last_read_is_in_flight(g, wire):
+    """S1: the basis waits until the device's last read is judged (an OT text there drops the device)."""
+    build(g)
+    g.lightread(FW, 22, "ssh")
+    g.lightread(FW, 443, "tls")
+    seen = {}
+
+    def answer(ip, port, kind, **kw):
+        with pytest.raises(Refused, match="in flight"):
+            g.tier_template_basis(FW)
+        seen["inside"] = True
+        return ok("http", title="SIMATIC S7-1500 web", scheme="https")
+    guard_mod.lightwire.read = answer
+    g.lightread(FW, 443, "http")
+    assert seen == {"inside": True} and g.tier_of(FW) == LA
+    with pytest.raises(Refused):
+        g.tier_template_basis(FW)
+
+
+def test_two_embedded_classes_hold_as_embedded(g, wire):
+    """S3 (R4): a printer and a camera text on one device: held "embedded", A.9's words."""
+    build(g)
+    wire["answers"][(FW, 443, "http")] = ok("http", title="HP LaserJet Pro M404", server="Hikvision-Webs",
+                                            scheme="https")
+    read_all(g, FW)
+    d = entry(g, FW)
+    assert (d["tier"], d["held"], d["why"]) == (LA, "embedded", tiers.HOLD_WHY["embedded"])
+
+
+def test_camera_text_on_the_read_that_completes_a_promotion_holds(g, wire):
+    """S3 (R12): the last read both completes a rule-4 promotion and shows camera text: held, never infrastructure."""
+    build(g)
+    wire["answers"][(RT, 80, "http")] = ok("http", title="EdgeOS")
+    wire["answers"][(RT, 22, "ssh")] = ok("ssh", banner=b"SSH-2.0-OpenSSH_9.6 Hikvision-Webs\r\n")
+    for port, kind in ((80, "http"), (8080, "http"), (22, "ssh")):      # the camera text comes last
+        g.lightread(RT, port, kind)
+    d = entry(g, RT)
+    assert (d["tier"], d["held"]) == (LA, "camera") and g.tier_of(RT) == LA
+
+
+@pytest.mark.parametrize("where", ["rejudge", "cap"])
+def test_a_write_path_that_raises_leaves_the_device_alone_and_keeps_a_hold(g, wire, monkeypatch, where):
+    """S3 (R3) and N7: `_tier_entry`'s own error is leave_alone, "ceiling: internal error"; a hold already set stays."""
+    build(g)
+    cam = next(k for k in g._tier_plan if CAMD in k)
+    monkeypatch.setattr(tiers, "cap", lambda *a, **k: 1 / 0)
+    if where == "rejudge":
+        wire["answers"][(FW, 22, "ssh")] = ok("ssh", banner=OLD_BANNER)
+        g.lightread(FW, 22, "ssh")
+    else:
+        g.cap_tiers(TF)
+        with g._lock:
+            g._tier_write(cam, INF, "x", 3, None, None)
+        assert g._tier_plan[cam].held == "camera"
+    d = entry(g, FW)
+    assert (d["tier"], d["why"]) == (LA, "ceiling: internal error")
+
+
+def test_a_cap_landing_while_a_promotion_is_audited_wins_and_records_no_empty_move(g, wire, monkeypatch):
+    """N1, N2: the promotion writes only over the entry it judged; a cap in between leaves the cap's tier, and the record
+    gains no truly_fragile -> truly_fragile move."""
+    build(g)
+    wire["answers"][(RT, 80, "http")] = ok("http", title="EdgeOS")
+    g.lightread(RT, 80, "http")
+    g.lightread(RT, 8080, "http")
+    real = g._audit
+
+    def capping(rec):
+        real(rec)
+        if rec.get("result") == "MOVED":
+            g.cap_tiers(TF)
+    monkeypatch.setattr(g, "_audit", capping)
+    g.lightread(RT, 22, "ssh")
+    assert g.tier_of(RT) == TF and entry(g, RT)["moves"] == []
+
+
+@pytest.mark.parametrize("what", ["cap", "hold"])
+def test_a_cap_or_hold_landing_during_the_build_is_applied_at_the_build(g, wire, monkeypatch, what):
+    """N4 (R5): the build-end recap applies a cap or a hold that came after the entries were made."""
+    real = g._audit
+
+    def during(rec):
+        real(rec)
+        if rec.get("result") == "PLANNED":
+            g.cap_tiers(TF) if what == "cap" else g.hold_handoff()
+    monkeypatch.setattr(g, "_audit", during)
+    build(g)
+    assert g.tier_of(FW) == (TF if what == "cap" else LA)
+    if what == "hold":
+        assert {d["why"] for d in g.tier_record()["devices"]} == {guard_mod.TIER_WITHDRAWN}
+
+
+_PLANS = ("_tier_plan", "_light_plan")
+_MUTATORS = {"update", "pop", "popitem", "setdefault", "clear", "__setitem__", "__delitem__"}
+
+
+def test_no_hidden_writes_to_the_plans():
+    """N3: beyond the writer pin's assignments: no `del`, no mutating call and no write through an alias of either plan,
+    anywhere in guard.py but `_tier_write` (its one item write) and the build."""
+    tree = ast.parse((REPO / "scanengine" / "guard.py").read_text())
+    bad = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or fn.name in ("__init__", "tier_plan_build"):
+            continue
+        aliases = {t.id for n in ast.walk(fn) if isinstance(n, ast.Assign) and isinstance(n.value, ast.Attribute)
+                   and n.value.attr in _PLANS for t in n.targets if isinstance(t, ast.Name)}
+
+        def names_plan(node):
+            return ((isinstance(node, ast.Attribute) and node.attr in _PLANS)
+                    or (isinstance(node, ast.Name) and node.id in aliases))
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Delete) and any(isinstance(t, ast.Subscript) and names_plan(t.value) for t in n.targets):
+                bad.append((fn.name, "del"))
+            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in _MUTATORS
+                    and names_plan(n.func.value)):
+                bad.append((fn.name, n.func.attr))
+            targets = n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(n, ast.AugAssign) else []
+            if any(isinstance(t, ast.Subscript) and names_plan(t.value) for t in targets) and fn.name != "_tier_write":
+                bad.append((fn.name, "item write"))
+    assert bad == []
+
+
+def test_a_promotion_never_writes_over_an_entry_that_changed_while_it_was_audited(g, wire, monkeypatch):
+    """N1 (M46): defence in depth: whatever changed the entry between the MOVED line and the write (here leave_alone,
+    with no cap or hold behind it), the promotion does not write over it."""
+    build(g)
+    wire["answers"][(RT, 80, "http")] = ok("http", title="EdgeOS")
+    g.lightread(RT, 80, "http")
+    g.lightread(RT, 8080, "http")
+    real = g._audit
+
+    def changing(rec):
+        real(rec)
+        if rec.get("result") == "MOVED":
+            ips = next(k for k in g._tier_plan if RT in k)
+            g._tier_plan[ips] = dataclasses.replace(g._tier_plan[ips], tier=LA, why="changed meanwhile")
+    monkeypatch.setattr(g, "_audit", changing)
+    g.lightread(RT, 22, "ssh")
+    assert g.tier_of(RT) == LA and entry(g, RT)["why"] == "changed meanwhile"

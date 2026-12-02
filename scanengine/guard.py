@@ -150,7 +150,8 @@ the mode's cap, `cap_tiers`' max (narrow-only, any order), then the ceiling last
 `tiers.EMBEDDED_LIVE is not True` a device that is or would be embedded, or whose light reads showed any embedded product
 text, is leave_alone with A.9's words). The build computes its entries with `_tier_entry` too. After each light read,
 before its RESULT line, `_tier_rejudge` judges the device again from the guard's own reads (lightjudge.judge with the
-guard's UTC date read once at build, `_tier_today`; tiers.after_reads from the build's own decision): a move toward
+guard's UTC date read once at build, `_tier_today`, a date it cannot read refusing the build; tiers.after_reads from
+the build's own decision; only the device's own planned reads, from the build's per-device index): a move toward
 caution is in force at once, then audited (MOVED); the one promotion (truly_fragile, rule 4, to a product pattern's tier)
 only once every planned read of the device was tried and no errored answer's text fullmatches a pattern of another tier
 (lightjudge.errored_tiers; unreadable: no promotion), audited first, in force after; its earning class is the ONE
@@ -161,7 +162,8 @@ device decided by rule 4 or by old software, every address listed, mode slow-dee
 embedded step"; nothing raises a tier. The light plan is never rewritten: the doors read the device's CURRENT entry in the
 tier plan (none: refused). lightread refuses a leave_alone, embedded or held device; baseline and health also a
 truly_fragile one ("light reads only") and any device whose planned reads are not all tried ("light reads not
-finished"), as does `tier_template_basis`. A hold of the hand-off after the build withdraws the plan for good (audited
+finished"), as does `tier_template_basis` (and while a read of the device is in flight, so it never hands out a tier
+its last read has not been judged against). A hold of the hand-off after the build withdraws the plan for good (audited
 WITHDRAWN): every entry leave_alone, every door (final_check too) and the basis refused, and no later write undoes it.
 `tier_record()` is the live plan, each device with its `moves`.
 """
@@ -366,6 +368,7 @@ class Guard:
         self._tier_base: dict = {}
         self._embedded_seen: dict = {}
         self._tier_moves: dict = {}
+        self._tier_reads: dict = {}            # device address tuple -> its planned light reads (r1 S2: per device)
         # NEXT 343 T3: the light reads. The plan is None until T7a builds it ({(ip, port, kind): LightDevice}); the rest
         # is the guard's own record: each read's answer, the reads tried, and per ADDRESS (so two plan entries that share
         # an address still share these) its device's first answer (N10), when its last read ended and whether one is in
@@ -709,10 +712,11 @@ class Guard:
             deep = src.fragile_deep
             deep = deep if type(deep) is tuple and all(type(n) is Net for n in deep) else ()    # P2: else none
             try:                                                # Q5: the run date, read once
-                today = _tier_today()
-                run_date = today if type(today) is date else None
+                run_date = _tier_today()
             except Exception:
-                run_date = None                                 # lightjudge: no old-software verdict, no promotion
+                run_date = None
+            if type(run_date) is not date:                      # r1 N6: no date, no old-software demotion: no plan
+                raise Refused("no tier plan: the run date could not be read")
             with self._lock:
                 self._tier_mode, self._tier_ot_light, self._tier_run_date, self._tier_deep = mode, ot_light, run_date, deep
             the_set = frozenset(scope.auto_fragile)
@@ -737,11 +741,15 @@ class Guard:
                 self._audit({"result": "PLANNED", "tool": TIERPLAN, "args": [], "devices": record["devices"]})
             except Exception as exc:
                 raise Refused(f"no tier plan: its audit line could not be written ({type(exc).__name__})") from None
+            index: dict = {ips: () for ips in plan}
+            for d in light.values():
+                index[d.ips] = d.reads
             with self._lock:
                 self._tier_plan = plan
                 self._light_plan = light
                 self._tier_record = record
                 self._tier_base = bases
+                self._tier_reads = index
                 self._tier_recap_all()                          # a cap_tiers or a hold since the entries were made
         except Refused as exc:
             with self._lock:
@@ -842,8 +850,9 @@ class Guard:
                       and not why.endswith(FRAGILE_DEEP_WAITS)):
                     why = f"{why}; {FRAGILE_DEEP_WAITS}"    # P2: A.7's record only; no raise is written
             return TierDevice(ips, capped, why, held, rule, earned, maker, tuple(product_ids))
-        except Exception:
-            return TierDevice(ips, tiers.LEAVE_ALONE, "ceiling: internal error", None, rule, None, maker, ())
+        except Exception:                           # r1 N7: a hold already set is kept
+            kept = old.held if type(old) is TierDevice and type(old.held) is str else None
+            return TierDevice(ips, tiers.LEAVE_ALONE, "ceiling: internal error", kept, rule, None, maker, ())
 
     def _tier_write(self, ips, tier, why, rule, earned, maker, product_ids=(), *, deep=False) -> "TierDevice":
         """Under `_lock`, with the plan in force: THE one write of a tier-plan entry after the build (pen pin 2): what
@@ -870,7 +879,7 @@ class Guard:
                 lower = True
             if lower:
                 made = self._tier_write(ips, cur.tier, cur.why, cur.rule, cur.earned, cur.maker, cur.product_ids)
-                self._tier_moves.setdefault(ips, []).append({"from": cur.tier, "to": made.tier, "why": made.why})
+                self._tier_move(ips, cur, made)
 
     def cap_tiers(self, max_tier) -> None:
         """v6 §5.3 n-4: no device deeper than `max_tier` from now on (T8's budget skip calls it): narrow-only (the cap in
@@ -886,11 +895,15 @@ class Guard:
                      "max_tier": max_tier if type(max_tier) is str else _arg(max_tier), "in_force": in_force})
 
     def _light_done(self, ips) -> bool:
-        """Under `_lock`: every planned light read of the device `ips` was tried (J2, Q3)."""
-        plan = self._light_plan
-        if plan is None:
-            return False
-        return all(k in self._light_tried for k, d in list(plan.items()) if type(d) is LightDevice and d.ips == ips)
+        """Under `_lock`: every planned light read of the device `ips` was tried (J2, Q3); False for a device the build's
+        read index does not name (fail closed). Per device (r1 S2): never a walk of the whole plan."""
+        reads = self._tier_reads.get(ips)
+        return type(reads) is tuple and all(k in self._light_tried for k in reads)
+
+    def _tier_move(self, ips, cur, made) -> None:
+        """Under `_lock`: the device's record of a move, only when its tier or hold changed (r1 N2)."""
+        if made.tier != cur.tier or made.held != cur.held:
+            self._tier_moves.setdefault(ips, []).append({"from": cur.tier, "to": made.tier, "why": made.why})
 
     def _tier_rejudge(self, ips) -> None:
         """After a light read of the device `ips` (module doc): judged again from the guard's own reads; a move toward
@@ -902,8 +915,9 @@ class Guard:
             if type(cur) is not TierDevice:
                 return
             base = self._tier_base.get(ips)
-            reads = {k: v for k, v in list(self._light_reads.items())
-                     if type(k) is tuple and len(k) == 3 and k[0] in ips}
+            planned_reads = self._tier_reads.get(ips)
+            reads = ({k: self._light_reads[k] for k in planned_reads if k in self._light_reads}
+                     if type(planned_reads) is tuple else None)             # r1 S2: this device's reads only
             done = self._light_done(ips)
             run_date, ot_light = self._tier_run_date, self._tier_ot_light
         promote, deep, held, ids, earned = False, False, None, (), None
@@ -946,19 +960,20 @@ class Guard:
             if planned.tier == cur.tier and planned.held == cur.held:
                 return
             audit_first = _deeper(planned.tier, cur.tier)
+            judged_from = cur
             if not audit_first:                         # toward caution: in force first (as a health stop)
                 made = self._tier_write(ips, *proposal, deep=deep)
-                self._tier_moves.setdefault(ips, []).append({"from": cur.tier, "to": made.tier, "why": made.why})
+                self._tier_move(ips, cur, made)
         moved_line = {"result": "MOVED", "tool": TIERPLAN, "args": [], "ips": list(ips), "from": cur.tier,
                       "to": planned.tier, "why": planned.why}
         self._audit(moved_line)
         if audit_first:                                 # the promotion: audited first, in force after (r0 S3)
             with self._lock:
                 cur = self._tier_plan.get(ips)
-                if type(cur) is not TierDevice:
+                if cur is not judged_from:              # r1 N1: only over the very entry it judged (else: no write)
                     return
                 made = self._tier_write(ips, *proposal, deep=deep)
-                self._tier_moves.setdefault(ips, []).append({"from": cur.tier, "to": made.tier, "why": made.why})
+                self._tier_move(ips, cur, made)
 
     def _tier_devices(self, plan, moves) -> list:
         """The record's devices of `plan`, each with its moves."""
@@ -1002,6 +1017,8 @@ class Guard:
                 raise Refused(f"{ip}: not on the tier plan: no tier template")
             if not self._light_done(entry.ips):                  # Q3: the deep door waits for every light read
                 raise Refused(f"{ip}: light reads not finished: no tier template")
+            if self._light_busy.intersection(entry.ips):        # r1 S1: ... and for its judgement
+                raise Refused(f"{ip}: a read or check of its device is in flight: no tier template")
         if entry.tier not in tiers.TEMPLATE_TIERS:
             raise Refused(f"{ip}: its device is {entry.tier}: no tier template")
         if entry.held is not None or (entry.tier == tiers.EMBEDDED and tiers.EMBEDDED_LIVE is not True):
