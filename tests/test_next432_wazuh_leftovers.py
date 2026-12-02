@@ -273,12 +273,12 @@ console.log(JSON.stringify({_json.dumps(recs)}.map((r) => [f.agentState(r), f.ag
 def test_live_labels_an_unknown_word_as_the_report_does():
     long = "x" * 60
     got = _agent([{"wazuh_checked": True, "wazuh": {"status": "upgrading"}},
-                  {"wazuh_checked": True, "wazuh": {"status": "act‮ive"}},
+                  {"wazuh_checked": True, "wazuh": {"status": "act\u202eive"}},
                   {"wazuh_checked": True, "wazuh": {"status": long}},
                   {"wazuh_checked": True, "wazuh": {"status": ""}},
                   {"wazuh_checked": True, "wazuh": {"status": 3}},
                   {"wazuh_checked": True, "wazuh": {"status": "Active"}},
-                  {"wazuh_checked": True, "wazuh": {"status": "a b c d"}},
+                  {"wazuh_checked": True, "wazuh": {"status": "a b\xa0c\u2028d"}},
                   {"wazuh_checked": True, "wazuh": {"status": "\U0001f600" * 41}}])
     assert got == [["unknown", "Monitoring agent status unknown (upgrading)"],
                    ["unknown", "Monitoring agent status unknown (act?ive)"],
@@ -306,7 +306,7 @@ def test_live_counts_unknown_apart_and_the_monitoring_page_shows_it():
     feed, page = FEED.read_text(), (UI / "pages" / "monitoring.js").read_text()
     assert "const agents = { active: 0, silent: 0, unknown: 0, absent: 0, not_checked: 0 };" in feed
     assert "else if (v.agent === 'unknown') agents.unknown += 1;" in feed
-    assert "[a.unknown, 'watched, status unknown']" in page and "g.unknown" in page
+    assert "[a.unknown, 'agent installed, status unknown']" in page and "watched, status unknown" not in page and "g.unknown" in page
 
 
 def test_the_dashboard_counts_unknown_apart(tmp_path, monkeypatch):
@@ -326,3 +326,86 @@ def test_the_dashboard_counts_unknown_apart(tmp_path, monkeypatch):
     bar = page[page.index('<div class="coverage-bar"'):page.index("</div>", page.index('<div class="coverage-bar"'))]
     assert bar.count('class="on"') == 1 and bar.count('class="silent"') == 1 and bar.count('class="agent-unknown"') == 1
     assert '<span class="agent-unknown">Installed, status unknown</span>' in page
+
+
+# --- 432 r1 (r0 safety review 5d565c9f) ------------------------------------------------------------------------------
+
+# NIT-1: the wall's command is its own literal, so a grammar that slid back to `sudo python3 -` is still refused
+def test_the_wall_holds_when_the_grammar_itself_regresses(tmp_path, monkeypatch):
+    monkeypatch.setattr(grammar, "SIEM_REMOTE", "sudo python3 -")
+    monkeypatch.setattr(wazuh, "SIEM_REMOTE", "sudo python3 -", raising=False)    # every copy of the grammar's constant
+    started, runner = run_with(tmp_path, monkeypatch, partial(siem_ssh_argv, siem_host=HOST))
+    with pytest.raises(WazuhError, match="remote command"):
+        runner("x", ["a"])
+    assert started == []
+
+
+def test_the_wall_pins_the_isolated_read_as_a_literal():
+    import ast
+    tree = ast.parse(Path(wazuh.__file__).read_text())
+    names = {a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names}
+    assert "SIEM_REMOTE" not in names                       # not the grammar's constant
+    assert wazuh.ISOLATED_READ == ("sudo", "python3", "-I", "-")
+    assert wazuh.siem_remote(["a b"]) == "sudo python3 -I - 'a b'"
+
+
+# SHOULD-1: an agent in a status the scanner does not know is counted, register-wide, as "not active", never as
+# "not reporting" (the fleet line, the dark-agent findings, the analyst's fact and its prompt)
+def _unknown_and_silent_run(tmp_path):
+    import json
+    from test_agent_health import agent, health_run
+    run = health_run(tmp_path)
+    path = run / "wazuh_agents.json"
+    path.write_text(json.dumps([*json.loads(path.read_text()), agent("9", "odd.lab", "192.0.2.20", "upgrading", None)]))
+    return run
+
+
+def _lab_site(tmp_path):
+    from scanengine.site import load_site
+    from test_report_context import make_site
+    make_site(tmp_path / "sites")
+    return load_site("lab", root=tmp_path / "sites")
+
+
+def test_the_fleet_line_says_not_active(tmp_path):
+    from test_report_context import NOW
+    from scanengine import report
+    site = _lab_site(tmp_path)
+    ctx = report.build_context(_unknown_and_silent_run(tmp_path), site, NOW)
+    assert ctx["fleet"]["line"].startswith("3 of 4 registered SIEM agents are not active; ")
+    html, annex = report.render_main(ctx), report.render_annex(ctx)
+    assert "registered SIEM agents are not reporting" not in html + annex
+
+
+@pytest.mark.parametrize("rule", ["RULE_IN", "RULE_OUT", "RULE_UNKNOWN"])
+def test_the_dark_agent_titles_say_not_active(rule):
+    from scanengine import coverage
+    title = coverage.TEXT[getattr(coverage, rule)][0]
+    assert title.endswith(" are not active") and "not reporting" not in title
+
+
+def test_the_fleet_table_lines_say_not_active():
+    from scanengine import report
+    src = (Path(report.__file__).parent / "templates" / "report-main.html").read_text()
+    assert 'plural("registered agent") }}, not reporting, whose' not in src
+    assert src.count('plural("registered agent") }}, not active, whose last address did not answer this scan') == 2
+
+
+def test_the_analyst_reads_not_active(tmp_path):
+    from scanengine import analyst
+    from test_report_context import NOW
+    site = _lab_site(tmp_path)
+    value = analyst.build_facts(_unknown_and_silent_run(tmp_path), site, NOW)["index"]["K:siem_fleet"]["data"]["value"]
+    assert value == {"registered": 4, "active": 1, "not_active": 3, "seen_online": value["seen_online"]}
+    prompt = (Path(analyst.__file__).parent / "templates" / "analyst-system.txt").read_text()
+    assert "SIEM agents that are not active" in prompt and "how many are not active" in prompt
+    assert "SIEM agents that are not reporting" not in prompt
+
+
+# NIT-3: Live tests blankness with Python's own whitespace set (str.strip), not String.trim
+@sts.needs_node
+def test_live_blankness_is_python_s():
+    got = _agent([{"wazuh_checked": True, "wazuh": {"status": "\x1c\x1f\x85"}},
+                  {"wazuh_checked": True, "wazuh": {"status": "\ufeff"}}])
+    assert got == [["unknown", "Monitoring agent status unknown"],
+                   ["unknown", "Monitoring agent status unknown (?)"]]
