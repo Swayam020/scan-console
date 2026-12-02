@@ -541,7 +541,7 @@ def _tier_build(state: RunState, ctx: StageContext, stage) -> None:
     for its tier plan once and copy its record into run.json. No build, and an error record (every device leave_alone),
     when ports' counts hold the key of the ports stage's own fallback (any value, the empty list included: that call
     listed no address's OT or medical ports) or any recorded auto-fragile entry is a failed classification. The exclude
-    set is that fallback's addresses, rebuilt from the counts: empty whenever a build runs (belt and braces). Never
+    set is that fallback's addresses, so it is empty whenever a build runs: the call passes an empty set. Never
     raises: a tier-code failure is the error record and nothing else changes (I4)."""
     try:
         counts = stage.counts if isinstance(stage.counts, dict) else {}

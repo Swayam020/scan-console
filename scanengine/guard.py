@@ -128,8 +128,9 @@ hypervisor plan and classify use), the guard's own `tier_sources` (TierSources: 
 the profile, the extra ports, the mode, fragile_deep, fragile_ot_light; never `hv_sources`, and `hv_on` never reads it)
 and its own hypervisor record (`_hv_seen`: every verdict of its own hvread, per device, kept across the widen). Refused
 (audited TIERPLAN REFUSED; no plan: every door refuses and every address is leave_alone) unless this guard held the
-hand-off and then widened (a successful widen), with no widen tried before that hold (a resume's recorded set), the hand-off
-not held again, once per guard, with sources whose built-in ruleset tiers can judge with. The set: the scope's auto-fragile
+hand-off and then widened (a successful widen), with no widen tried before that hold (a resume's recorded set), one hold and
+one successful widen after it (no widen since), the hand-off not held again, its PLANNED line written before the plan
+takes effect, an exclude set of address strings only, once per guard, with sources whose built-in ruleset tiers can judge with. The set: the scope's auto-fragile
 addresses at build. A device with an address outside it, on the site's scope.fragile, in `exclude` (narrow-only) or not a
 canonical IPv4 the scope allows is leave_alone; an address of the set the judgement places on no device too. Then
 `tiers.decide` (the guard's own hypervisor verdict; fragile_ot_light only as exactly True), the mode's cap (a mode not
@@ -317,7 +318,8 @@ class Guard:
         self._hv_seen: dict = {}
         self._held_once = False
         self._widened_before_hold = False
-        self._widened_after_hold = False
+        self._holds = 0                        # hold_handoff calls
+        self._widens_after_hold = 0            # successful widens after the first hold
         self._tier_built = False
         self._tier_plan = None
         self._tier_record = None
@@ -446,7 +448,7 @@ class Guard:
                 self._handoff = False           # the set is in place: the hand-off is over (a refusal keeps the flag)
                 self._hv_plan = None            # and its plan with it (the verdict record `_hv_seen` stays)
                 if self._held_once:
-                    self._widened_after_hold = True
+                    self._widens_after_hold += 1
         if problem is not None:
             self._audit({"result": "REFUSED", "tool": WIDEN, "args": [], "reason": problem})
             raise Refused(problem)
@@ -460,6 +462,7 @@ class Guard:
         with self._lock:
             self._handoff = True
             self._held_once = True
+            self._holds += 1
         self._audit({"result": "HELD", "tool": HANDOFF, "args": []})
 
     @property
@@ -626,8 +629,9 @@ class Guard:
                 self._tier_built = True
                 if self._handoff:
                     raise Refused("no tier plan while the auto-fragile hand-off is held")
-                if not self._held_once or not self._widened_after_hold:
-                    raise Refused("no tier plan: it is built only after this guard held the hand-off and then widened")
+                if self._holds != 1 or self._widens_after_hold != 1:       # r0 S2: that widen is the last one
+                    raise Refused("no tier plan: it is built only after this guard held the hand-off and then widened, "
+                                  "once each, with no widen since")
                 if self._widened_before_hold:
                     raise Refused("no tier plan: the scope was widened before the hand-off (a resumed run)")
                 scope = self.ctx.scope
@@ -644,21 +648,27 @@ class Guard:
                 ports = json.loads((self.ctx.run_dir / "ports.json").read_text())
                 if not isinstance(ports, dict):
                     raise ValueError("ports.json is not a mapping")
-                excluded = frozenset(x for x in exclude if isinstance(x, str))
             except Exception as exc:
                 raise Refused(f"no tier plan: its sources or the run folder could not be read "
                               f"({type(exc).__name__}: {exc})") from None
+            if (type(exclude) not in (frozenset, set, tuple, list)
+                    or any(type(x) is not str for x in exclude)):            # r0 S1: narrow-only, never dropped
+                raise Refused("no tier plan: the exclude set is not a collection of address strings")
+            excluded = frozenset(exclude)
             mode = src.mode if type(src.mode) is str and src.mode in MODES else "leave-alone"
             ot_light = src.ot_light is True
             the_set = frozenset(scope.auto_fragile)
             plan: dict = {}
             light: dict = {}
-            for ips, entry, device in devices:
-                ips = tuple(sorted(ips, key=ip_key))
-                if not the_set.intersection(ips):
-                    continue                                    # not fragile: no plan entry at all
-                plan[ips] = self._tier_device(ips, entry, device, ruleset, scope, excluded, hv_seen, mode, ot_light,
-                                              ports, light)
+            try:
+                for ips, entry, device in devices:
+                    ips = tuple(sorted(ips, key=ip_key))
+                    if not the_set.intersection(ips):
+                        continue                                # not fragile: no plan entry at all
+                    plan[ips] = self._tier_device(ips, entry, device, ruleset, scope, excluded, hv_seen, mode,
+                                                  ot_light, ports, light)
+            except Exception as exc:                            # r0 N1: e.g. a TierError from decide; audited
+                raise Refused(f"no tier plan: a device could not be judged ({type(exc).__name__}: {exc})") from None
             placed = {ip for ips in plan for ip in ips}
             for ip in sorted(the_set - placed, key=ip_key):
                 plan[(ip,)] = TierDevice((ip,), tiers.LEAVE_ALONE, "left alone: the guard's own judgement places this "
@@ -666,6 +676,10 @@ class Guard:
             record = {"devices": [{"ips": list(d.ips), "tier": d.tier, "why": d.why, "held": d.held, "rule": d.rule,
                                    "earned": d.earned}
                                   for d in sorted(plan.values(), key=lambda d: ip_key(d.ips[0]))]}
+            try:                                                # r0 S3: audited first, then in force
+                self._audit({"result": "PLANNED", "tool": TIERPLAN, "args": [], "devices": record["devices"]})
+            except Exception as exc:
+                raise Refused(f"no tier plan: its audit line could not be written ({type(exc).__name__})") from None
             with self._lock:
                 self._tier_plan = plan
                 self._light_plan = light
@@ -676,7 +690,6 @@ class Guard:
                     self._tier_error = str(exc)
             self._audit({"result": "REFUSED", "tool": TIERPLAN, "args": [], "reason": str(exc)})
             raise
-        self._audit({"result": "PLANNED", "tool": TIERPLAN, "args": [], "devices": record["devices"]})
         return self.tier_record()
 
     def _tier_device(self, ips, entry, device, ruleset, scope, excluded, hv_seen, mode, ot_light, ports, light):
@@ -713,8 +726,9 @@ class Guard:
                 held = tiers.embedded_hold(device, sigs, ruleset) if sigs is not None else None
                 if held is None and (decision.tier == tiers.EMBEDDED or tier == tiers.EMBEDDED):
                     held = tiers.EMBEDDED
-                if held is not None:
-                    tier, why, earned = tiers.LEAVE_ALONE, tiers.HOLD_WHY[held], None
+                if held is not None:            # r0 N2: a forced reason (scope.fragile, exclude, ...) stays the why
+                    tier, earned = tiers.LEAVE_ALONE, None
+                    why = why if forced is not None else tiers.HOLD_WHY[held]
         except Exception:
             tier, why, earned, held = tiers.LEAVE_ALONE, "ceiling: internal error", None, None
         maker = device.get("vendor") if isinstance(device, dict) and device.get("macs") else None

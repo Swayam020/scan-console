@@ -299,7 +299,7 @@ def test_save_writes_the_schema_version_this_engine_reads(tmp_path):
     from scanengine.run import RUN_SCHEMA
     _state().save(tmp_path)
     raw = json.loads((tmp_path / "run.json").read_text())
-    assert raw["schema_version"] == RUN_SCHEMA == "1.6"
+    assert raw["schema_version"] == RUN_SCHEMA == "1.7"
     assert list(raw)[0] == "schema_version"               # first, so a reader sees it before anything
     assert RunState.load(tmp_path) == _state()
 
@@ -314,7 +314,7 @@ def test_a_run_json_without_schema_version_is_v1_and_loads_as_today(tmp_path):
 
 def test_a_newer_minor_loads_and_its_new_keys_are_ignored(tmp_path):
     _state().save(tmp_path)
-    _write_version(tmp_path, "1.7", future_field={"a": 1})
+    _write_version(tmp_path, "1.8", future_field={"a": 1})
     assert RunState.load(tmp_path) == _state()
 
 

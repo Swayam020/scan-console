@@ -169,3 +169,22 @@ def test_the_shadow_run_keeps_every_stage_and_count(tmp_path, monkeypatch):
         assert {k: state.stages[stage].counts.get(k) for k in want} == want, stage
     assert state.fragile_tiers is not None
     assert not [x for x in lines if x.get("tool") == "lightread" and x.get("result") != "REFUSED"]
+
+
+
+def test_a_real_plan_changes_no_stage_no_count_and_reads_nothing(tmp_path):
+    """I5 with a non-empty plan (r0 S4: the run_small shadow test plans no device): the same run with and without tier
+    sources gives the same stages, counts and auto-fragile set; the only difference is the record and its audit line."""
+    a = make_guard(tmp_path / "a")
+    state_a, seen_a = run(tmp_path / "a", a)
+    b = make_guard(tmp_path / "b", tier=False)
+    state_b, seen_b = run(tmp_path / "b", b)
+    assert len(state_a.fragile_tiers["devices"]) >= 10 and "error" in state_b.fragile_tiers
+    assert seen_a == seen_b and state_a.auto_fragile == state_b.auto_fragile
+    untimed = lambda st: {n: (s.state, {k: v for k, v in s.counts.items() if not k.endswith("_s")})  # noqa: E731
+                          for n, s in st.stages.items()}            # durations vary run to run
+    assert untimed(state_a) == untimed(state_b)
+    import json
+    lines = [json.loads(x) for x in (tmp_path / "a" / "audit.jsonl").read_text().splitlines()]
+    assert not [x for x in lines if x.get("tool") == "lightread"]
+    assert [x["result"] for x in lines if x.get("tool") == "tierplan"] == ["PLANNED"]

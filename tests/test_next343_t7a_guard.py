@@ -17,6 +17,7 @@ build; T6 r2 spec note: the earning class; pen 3 Dec): the guard's own tier plan
   `entry_allowed` call, refused when the class and a known product disagree (pen 3 Dec).
 Fakes only: no socket opens. Documentation addresses only."""
 import ast
+import ipaddress
 import dataclasses
 import json
 from pathlib import Path
@@ -355,6 +356,7 @@ def test_a_read_plan_that_raises_leaves_only_that_device_alone(g, monkeypatch):
     monkeypatch.setattr(tiers, "read_plan", picky)
     d = by_ip(handed(g))
     assert d[NET]["tier"] == LA and d[ZYX]["tier"] == INF
+    assert d[NET]["earned"] is None and "light-read plan" in d[NET]["why"]       # r0 S4 MJ
 
 
 def test_shadow_mode_still_refuses_every_light_read(g):
@@ -446,7 +448,7 @@ def _assigning_functions(tree, attr):
         for node in ast.walk(fn):
             targets = node.targets if isinstance(node, ast.Assign) else (
                 [node.target] if isinstance(node, (ast.AugAssign, ast.AnnAssign)) else [])
-            if any(isinstance(t, ast.Attribute) and t.attr == attr for t in targets):
+            if any(isinstance(n, ast.Attribute) and n.attr == attr for t in targets for n in ast.walk(t)):
                 out.append(fn.name)
     return out
 
@@ -527,3 +529,121 @@ def test_a_refused_widen_after_the_hold_is_not_a_widen(g):
     with pytest.raises(Refused, match="held the hand-off and then widened"):
         g.tier_plan_build(exclude=frozenset())
     assert g._tier_plan is None
+
+
+
+@pytest.mark.parametrize("src", ["class G:\n    def f(self):\n        self._tier_plan, x = {}, 1\n",
+                                 "class G:\n    def f(self):\n        (self._tier_plan, self.y) = ({}, 2)\n"])
+def test_the_write_pin_sees_a_tuple_target(src):
+    """r0 S4 MG."""
+    assert _assigning_functions(ast.parse(src), "_tier_plan") == ["f"]
+
+
+# --- r0 safety review (reviews-verbatim/next343-t7a1-r0-safety-0e76bb49.md) --------------------------------------------------
+@pytest.mark.parametrize("exclude", [str(NET), {ipaddress.IPv4Address(NET)}, None, {NET: 1}, [NET, 7], b"x"])
+def test_an_exclude_set_not_of_address_strings_refuses_the_build(g, exclude):
+    """S1: exclude only narrows; anything it cannot read refuses the whole plan (audited)."""
+    g.hold_handoff()
+    g.widen_scope(g.ctx.scope.with_auto_fragile(AUTO))
+    with pytest.raises(Refused, match="exclude"):
+        g.tier_plan_build(exclude=exclude)
+    assert g._tier_plan is None and g._light_plan is None and g.tier_of(NET) == LA
+    assert "exclude" in g.tier_record()["error"]
+
+
+@pytest.mark.parametrize("exclude", [[NET], (NET,), {NET}, frozenset({NET})])
+def test_an_exclude_collection_of_strings_narrows(g, exclude):
+    d = by_ip(handed(g, exclude=exclude))
+    assert d[NET]["tier"] == LA and "exclude" in d[NET]["why"] and d[ZYX]["tier"] == INF
+
+
+def test_a_second_widen_after_the_hand_off_refuses_the_build(g):
+    """S2: the backstop's shape (a later widen adds an address with no hold)."""
+    g.hold_handoff()
+    g.widen_scope(g.ctx.scope.with_auto_fragile(AUTO - {NET}))
+    g.widen_scope(g.ctx.scope.with_auto_fragile(AUTO))
+    with pytest.raises(Refused, match="once each"):
+        g.tier_plan_build(exclude=frozenset())
+    assert g._tier_plan is None and g._light_plan is None
+
+
+def test_hold_widen_hold_widen_refuses_the_build(g):
+    """S2."""
+    for _ in range(2):
+        g.hold_handoff()
+        g.widen_scope(g.ctx.scope.with_auto_fragile(AUTO))
+    with pytest.raises(Refused, match="once each"):
+        g.tier_plan_build(exclude=frozenset())
+
+
+def test_a_refused_widen_after_the_hand_off_does_not_count(g):
+    """S2: a widen that took no effect is not a widen; the plan builds."""
+    g.hold_handoff()
+    g.widen_scope(g.ctx.scope.with_auto_fragile(AUTO))
+    with pytest.raises(Refused):
+        g.widen_scope(make_scope(["198.51.100.0/24"]))
+    assert by_ip(g.tier_plan_build(exclude=frozenset()))[NET]["tier"] == INF
+
+
+def test_a_refused_widen_before_the_hold_still_bars_the_plan(g):
+    """S4 MB: any widen TRIED before the hold."""
+    with pytest.raises(Refused):
+        g.widen_scope(make_scope(["198.51.100.0/24"]))
+    with pytest.raises(Refused, match="widened before the hand-off"):
+        handed(g)
+
+
+def test_the_plan_is_in_force_only_after_its_planned_line(g, monkeypatch):
+    """S3: if the PLANNED line cannot be written there is no plan (and run.json's error is the truth)."""
+    real = g._audit
+
+    def fail_planned(entry):
+        if entry.get("result") == "PLANNED":
+            raise OSError("disk full")
+        return real(entry)
+    monkeypatch.setattr(g, "_audit", fail_planned)
+    with pytest.raises(Refused, match="audit line"):
+        handed(g)
+    assert g._tier_plan is None and g._light_plan is None and g.tier_of(NET) == LA
+    assert "audit line" in g.tier_record()["error"]
+    assert [x["result"] for x in audit(g.audit_path.parent) if x.get("tool") == guard_mod.TIERPLAN] == ["REFUSED"]
+
+
+def test_a_planned_line_comes_before_the_plan(g, monkeypatch):
+    """S3: when the PLANNED line is written the plan is not yet in force."""
+    real = g._audit
+    seen = []
+
+    def watch(entry):
+        if entry.get("result") == "PLANNED":
+            seen.append(g._tier_plan)
+        return real(entry)
+    monkeypatch.setattr(g, "_audit", watch)
+    handed(g)
+    assert seen == [None] and g._tier_plan is not None
+
+
+def test_a_denied_address_in_the_set_is_left_alone(g):
+    """S4 MA: the scope's deny wins over the auto set."""
+    sc = g.ctx.scope
+    g.ctx = dataclasses.replace(g.ctx, scope=make_scope(["192.0.2.0/24"], deny=[f"{NET}/32"], fragile=[f"{SITE}/32"]))
+    assert sc.fragile == g.ctx.scope.fragile
+    d = by_ip(handed(g))
+    assert d[NET]["tier"] == LA and "does not allow" in d[NET]["why"] and d[ZYX]["tier"] == INF
+    assert not [k for k in g._light_plan if k[0] == NET]
+
+
+def test_a_device_judging_error_refuses_the_build_audited(g, monkeypatch):
+    """N1: a TierError from decide is an audited refusal, and the record says why."""
+    def boom(*a, **k):
+        raise tiers.TierError("bad device")
+    monkeypatch.setattr(tiers, "decide", boom)
+    with pytest.raises(Refused, match="could not be judged"):
+        handed(g)
+    assert "could not be judged" in g.tier_record()["error"] and g._light_plan is None
+
+
+def test_a_held_class_keeps_a_forced_reason(g):
+    """N2: an excluded camera stays held, and its why names the exclusion."""
+    d = by_ip(handed(g, exclude=frozenset({CAM})))[CAM]
+    assert (d["tier"], d["held"]) == (LA, "camera") and "exclude" in d["why"]
