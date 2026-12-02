@@ -88,11 +88,15 @@ def test_two_addresses_with_one_host_key_and_one_name_are_one_device(tmp_path):
     assert any("same SSH host key ssh-ed25519 SHA256:7Wq0dXbN" in e and "192.0.2.69" in e for e in dev["evidence"])
 
 
-def test_one_name_missing_still_merges(tmp_path):
-    run = plant(tmp_path, {"192.0.2.11": audit(KEY, RSA), "192.0.2.69": audit(RSA, KEY)},
-                names={"192.0.2.11": "dash.example.com"})
-    (dev,) = merged(run)
-    assert dev["ips"] == ["192.0.2.11", "192.0.2.69"]
+@pytest.mark.parametrize("names", [{"192.0.2.11": "dash.example.com"}, None,
+                                   {"192.0.2.11": "localhost", "192.0.2.69": "localhost"}])
+def test_a_key_with_no_second_signal_on_both_is_a_note_not_a_merge(tmp_path, names):
+    """Pen Q-401-S: a copied public key (ssh-audit does not prove the private key) with one name missing, no names, or
+    only a generated certificate name never merges."""
+    run = plant(tmp_path, {"192.0.2.11": audit(KEY, RSA), "192.0.2.69": audit(RSA, KEY)}, names=names)
+    a, b = merged(run)
+    assert a["ips"] == ["192.0.2.11"] and b["ips"] == ["192.0.2.69"]
+    assert any("not merged" in e and "copied public key alone" in e for e in a["evidence"])
 
 
 def test_different_names_are_a_note_not_a_merge(tmp_path):
@@ -114,12 +118,14 @@ def test_a_key_on_three_devices_is_a_note_not_a_merge(tmp_path):
 @pytest.mark.parametrize("b", [audit(KEY, software="OpenSSH_8.9p1 Ubuntu-3ubuntu0.18"), audit(KEY, RSA), audit(),
                                audit(RSA)])
 def test_other_software_another_key_set_or_no_key_never_merges(tmp_path, b):
-    run = plant(tmp_path, {"192.0.2.11": audit(KEY), "192.0.2.69": b})
+    run = plant(tmp_path, {"192.0.2.11": audit(KEY), "192.0.2.69": b},
+                names={"192.0.2.11": "dash.example.com", "192.0.2.69": "dash.example.com"})
     assert [d["ips"] for d in merged(run)] == [["192.0.2.11"], ["192.0.2.69"]]
 
 
 def test_a_fragile_device_is_never_merged(tmp_path):
-    run = plant(tmp_path, {"192.0.2.11": audit(KEY), "192.0.2.40": audit(KEY)})
+    run = plant(tmp_path, {"192.0.2.11": audit(KEY), "192.0.2.40": audit(KEY)},
+                names={"192.0.2.11": "dash.example.com", "192.0.2.40": "dash.example.com"})
     assert [d["ips"] for d in merged(run)] == [["192.0.2.11"], ["192.0.2.40"]]
 
 
@@ -171,7 +177,9 @@ def test_analyse_and_the_vulnerability_step_use_the_merged_device(tmp_path, monk
     from test_pipeline import new_state
     from scanengine import pipeline, vulns
     from scanengine.analyse import analyse
-    hosts = {ip: [vport(22, "ssh", "OpenSSH", "9.6p1 Ubuntu 3ubuntu13.15", [])] for ip in ("192.0.2.11", "192.0.2.69")}
+    cert = dict(vport(443, "https", "nginx", "", []), scripts={"ssl-cert": "Subject: commonName=dash.example.com"},
+                cert_sha1="d1")
+    hosts = {ip: [vport(22, "ssh", "OpenSSH", "9.6p1 Ubuntu 3ubuntu13.15", []), cert] for ip in ("192.0.2.11", "192.0.2.69")}
     run = plant_run(tmp_path / "run", hosts)
     (run / "ssh.json").write_text(json.dumps({"192.0.2.11": audit(KEY), "192.0.2.69": audit(KEY)}))
     seen = []
@@ -207,3 +215,33 @@ def test_a_merged_device_keeps_the_worse_smb_answer_of_its_two_addresses():
                                                                       "dc": False}
     assert samehost.MERGE_RULES["smb_signing"](["required", None]) == "required"
     assert samehost.MERGE_RULES["smb"]([None, None]) is None
+
+
+def test_a_merged_device_without_an_agent_on_either_address_shows_none():
+    """Pen Q-401-S: every coverage or safety fact takes the worse value of the two addresses."""
+    agent = {"id": "001", "name": "dash", "os": "", "status": "active", "last_keepalive": None, "other_agents": []}
+    dark = dict(agent, id="002", status="disconnected")
+    w = samehost.MERGE_RULES["wazuh"]
+    assert w([agent, None]) is None and w([None, agent]) is None
+    assert w([agent, dark]) == dark and w([dark, agent]) == dark and w([agent, agent]) == agent
+    assert samehost.MERGE_RULES["fragile"]([False, True]) is True
+    assert samehost.MERGE_RULES["wazuh_checked"]([True, False]) is False
+
+
+def test_the_merge_never_reaches_a_probe_target_the_guard_scope_or_the_fragile_marks():
+    """Pen Q-401-S: samehost's output goes only to analyse (inventory, findings, plan counts, the diff), the report, and
+    the vulnerability step's rows (vulns attach); never to a module that picks targets, the Guard, scope or the fragile
+    marks. Every function that names samehost is listed here; a new one fails this test until it is reviewed (C6)."""
+    import ast
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    users = set()
+    for f in sorted((root / "scanengine").rglob("*.py")) + sorted((root / "app").rglob("*.py")):
+        if f.name == "samehost.py":
+            continue
+        tree = ast.parse(f.read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and "samehost" in ast.unparse(node):
+                users.add(f"{f.relative_to(root)}:{node.name}")
+    assert users == {"scanengine/analyse.py:analyse", "scanengine/pipeline.py:_vulns_stage",
+                     "scanengine/cli.py:_vulns_step", "scanengine/evalcorpus.py:run_case"}

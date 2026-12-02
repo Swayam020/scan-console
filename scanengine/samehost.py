@@ -11,13 +11,18 @@ Two devices merge when (all of):
 - no other device holds any of those keys (a key on 3+ devices is a cloned image or a maker's default key: a note only,
   NEXT 417 may make it a finding);
 - their SSH software strings are equal;
-- their names are equal or one has none (different names: a note only);
+- a second signal is present and equal on BOTH (pen Q-401-S, 2 Dec: ssh-audit does not prove a box holds the private key,
+  so a copied public key alone is never enough): a name of the same kind (NetBIOS, RDP, or the TLS certificate names, a
+  generated one such as localhost never counting: report_plan.GENERATED), or a shared MAC; a name missing on either side,
+  or names that differ, is a note only;
 - neither is fragile (a fragile device stays as the site and the scanner marked it).
 Anything else that shares a key gets an evidence note and stays as it was."""
 from __future__ import annotations
 
 from collections import defaultdict
 
+from scanengine.inventory import ACTIVE
+from scanengine.report_plan import GENERATED
 from scanengine.scope import ip_key
 
 KEY_SHOWN = 12          # base64 characters of a fingerprint an evidence line shows
@@ -73,6 +78,14 @@ def _smb(values):
     return out
 
 
+def _wazuh(values):
+    """The worse coverage of the two addresses (pen Q-401-S): an address with no agent leaves the machine without one; of
+    two registrations, one that does not report wins."""
+    if any(v is None for v in values):
+        return None
+    return next((v for v in values if isinstance(v, dict) and v.get("status") != ACTIVE), values[0])
+
+
 def _concat(values):
     return [x for v in values for x in v or []]
 
@@ -98,7 +111,7 @@ MERGE_RULES = {
     "ports": _ports,
     "smb_signing": _signing,
     "smb": _smb,
-    "wazuh": _first,
+    "wazuh": _wazuh,
     "wazuh_checked": lambda vs: all(vs),
     "previous_agents": _previous,
     "web": _union,
@@ -124,9 +137,30 @@ def _software(d: dict) -> frozenset:
     return frozenset(a.get("software") or "" for a in d.get("ssh") or [] if isinstance(a, dict))
 
 
-def _name_set(d: dict) -> frozenset:
+def _names_by_kind(d: dict) -> dict:
+    """{kind: the device's names of that kind} for the kinds it has one of; a generated TLS name never counts."""
     n = d.get("names") if isinstance(d.get("names"), dict) else {}
-    return frozenset(x.lower() for x in (n.get("netbios"), n.get("rdp"), *(n.get("tls") or [])) if isinstance(x, str) and x)
+    out = {}
+    for kind in ("netbios", "rdp"):
+        if isinstance(n.get(kind), str) and n[kind].strip():
+            out[kind] = frozenset({n[kind].strip().lower()})
+    tls = frozenset(x.lower() for x in n.get("tls") or [] if isinstance(x, str) and x.strip() and not GENERATED.search(x))
+    if tls:
+        out["tls"] = tls
+    return out
+
+
+def _second_signal(a: dict, b: dict) -> str | None:
+    """None when a second signal agrees on both devices; else why not (pen Q-401-S)."""
+    if set(a.get("macs") or []) & set(b.get("macs") or []):
+        return None
+    na, nb = _names_by_kind(a), _names_by_kind(b)
+    common = set(na) & set(nb)
+    if any(na[k] != nb[k] for k in common):
+        return "different names"
+    if not common:
+        return "no name or MAC on both to confirm it (a copied public key alone is not enough)"
+    return None
 
 
 def _shown(key: str) -> str:
@@ -144,10 +178,7 @@ def _why_not(a: dict, b: dict, holders: dict) -> str | None:
         return "a fragile device is never merged"
     if _software(a) != _software(b):
         return "SSH software differs"
-    na, nb = _name_set(a), _name_set(b)
-    if na and nb and na != nb:
-        return "different names"
-    return None
+    return _second_signal(a, b)
 
 
 def merge(devices: list) -> list:
