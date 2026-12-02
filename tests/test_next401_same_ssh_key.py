@@ -193,3 +193,17 @@ def test_analyse_and_the_vulnerability_step_use_the_merged_device(tmp_path, monk
     inv = json.loads((run / "inventory.json").read_text())
     assert [d["ips"] for d in inv] == [["192.0.2.11", "192.0.2.69"]]
     assert [r["cve"] for r in inv[0]["vulns"]] == ["CVE-2026-0401"]
+
+
+def test_a_merged_device_keeps_the_worse_smb_answer_of_its_two_addresses():
+    """Security review of 261614f8: the merge never takes the first address's answer where the other's is worse."""
+    a = {k: None for k in samehost.MERGE_RULES} | {"id": "192.0.2.11", "ips": ["192.0.2.11"], "smb_signing": "required",
+                                                    "smb": {"domain": "EX", "smbv1": False, "null_auth": False, "dc": False}}
+    b = dict(a, id="192.0.2.69", ips=["192.0.2.69"], smb_signing="not-required",
+             smb={"domain": None, "smbv1": True, "null_auth": None, "dc": False})
+    both = [a, b]
+    assert samehost.MERGE_RULES["smb_signing"]([d["smb_signing"] for d in both]) == "not-required"
+    assert samehost.MERGE_RULES["smb"]([d["smb"] for d in both]) == {"domain": "EX", "smbv1": True, "null_auth": False,
+                                                                      "dc": False}
+    assert samehost.MERGE_RULES["smb_signing"](["required", None]) == "required"
+    assert samehost.MERGE_RULES["smb"]([None, None]) is None

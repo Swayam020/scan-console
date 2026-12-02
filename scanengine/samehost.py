@@ -54,6 +54,25 @@ def _carried(values):
     return dict(sorted(out.items()))
 
 
+def _signing(values):
+    """The worse answer of the two addresses: one that does not require SMB signing is a finding for the machine."""
+    return "not-required" if "not-required" in values else _first(values)
+
+
+SMB_WORST = ("smbv1", "null_auth", "dc")        # smb_facts' booleans: True on either address holds for the machine
+
+
+def _smb(values):
+    got = [v for v in values if isinstance(v, dict)]
+    if not got:
+        return None
+    out = {k: next((v[k] for v in got if v.get(k) is not None), None) for k in dict.fromkeys(k for v in got for k in v)}
+    for k in SMB_WORST:
+        if any(v.get(k) is True for v in got):
+            out[k] = True
+    return out
+
+
 def _concat(values):
     return [x for v in values for x in v or []]
 
@@ -77,8 +96,8 @@ MERGE_RULES = {
     "os_family_guess": _first,
     "names": _names,
     "ports": _ports,
-    "smb_signing": _first,
-    "smb": _first,
+    "smb_signing": _signing,
+    "smb": _smb,
     "wazuh": _first,
     "wazuh_checked": lambda vs: all(vs),
     "previous_agents": _previous,
