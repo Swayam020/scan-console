@@ -178,7 +178,9 @@ def test_the_report_the_run_writes_names_the_gaps_it_carried(tmp_path, monkeypat
     assert " ".join(GAP_FIX_NO_SITE.split()) in method
     annex = (run / "annex.html").read_text(encoding="utf-8")         # r7d: each gap is named in the loopback annex (J)
     for gap in GAPS:
-        assert gap not in method and gap in annex, gap
+        # NEXT 393 r2: through no_paths, so the templates gap names no tree on the scanner
+        assert gap not in method and report.no_paths(gap) in annex, gap
+    assert "~/nuclei-templates" not in annex and report.PATH_SCRUBBED in annex
     assert "This run recorded no pre-run host check" not in method   # it recorded one, gaps and all
 
 

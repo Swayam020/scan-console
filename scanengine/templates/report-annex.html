@@ -401,7 +401,8 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 {# r7d (safety review ab12f846 MUST-2, SHOULD-1): the raw lines the main report counts or says in fixed words #}
 {% set afr = (method.auto_fragile.rows if method.auto_fragile else []) | selectattr("raw_why") | list %}
 {% if afr %}<p class="quiet">Treated as fragile automatically, the check's own words: {% for r in afr %}<span class="mono">{{ r.ip }}</span> ({{ r.raw_why }}){% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
-{% if method.pre_run_gaps %}<p class="quiet">Pre-run check of the scanning computer: {{ method.pre_run_gaps | join("; ") }}.</p>{% endif %}
+{# NEXT 393 r2 (critical r1 note): a gap is a failing check's own detail and one names a path on the scanner (doctor.NO_TEMPLATES): printed through no_paths, as Appendix J's reasons #}
+{% if method.pre_run_gaps %}<p class="quiet">Pre-run check of the scanning computer: {{ method.pre_run_gaps | map("no_paths") | join("; ") }}.</p>{% endif %}
 {% if rule_errors %}<p class="quiet">Rules that could not be read:</p><ul class="quiet">{% for e in rule_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
 </section>
 

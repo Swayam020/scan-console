@@ -189,7 +189,7 @@ def test_inventory_runs_no_binary_unless_asked_to_probe(tmp_path, monkeypatch):
 def test_inventory_records_the_version_of_a_found_tool_only(tmp_path, monkeypatch):
     make_exe(tmp_path, "nmap")
     monkeypatch.setattr(tools, "version", lambda name, path, **kw: "7.95")
-    monkeypatch.setattr(tools, "identify", lambda name, path, **kw: True)
+    monkeypatch.setattr(tools, "identity_check", lambda name, path, **kw: tools.Identity.CONFIRMED)
     infos = tools.inventory(search=str(tmp_path), probe=True)
     assert infos["nmap"].version == "7.95"
     assert infos["nuclei"].version is None       # not found: probed never, version never
@@ -277,7 +277,8 @@ def test_a_found_impostor_is_rejected_and_left_out_of_paths(tmp_path, monkeypatc
     make_exe(tmp_path, "httpx")
     make_exe(tmp_path, "nmap")
     monkeypatch.setattr(tools, "version", lambda name, path, **kw: "1.0")
-    monkeypatch.setattr(tools, "identify", lambda name, path, **kw: name != "httpx")
+    monkeypatch.setattr(tools, "identity_check", lambda name, path, **kw:
+                        tools.Identity.WRONG if name == "httpx" else tools.Identity.CONFIRMED)
     infos = tools.inventory(search=str(tmp_path), probe=True)
     assert infos["httpx"].path == str(tmp_path / "httpx")          # found, but
     assert infos["httpx"].rejected == "not httpx: identity check failed"
@@ -286,7 +287,7 @@ def test_a_found_impostor_is_rejected_and_left_out_of_paths(tmp_path, monkeypatc
 
 
 def test_a_missing_tool_is_not_rejected(tmp_path, monkeypatch):
-    monkeypatch.setattr(tools, "identify", lambda name, path, **kw: False)
+    monkeypatch.setattr(tools, "identity_check", lambda name, path, **kw: tools.Identity.WRONG)
     infos = tools.inventory(search=str(tmp_path), probe=True)
     assert all(i.rejected is None for i in infos.values())
 
@@ -296,6 +297,7 @@ def test_inventory_checks_no_identity_unless_asked_to_probe(tmp_path, monkeypatc
     def boom(*a, **kw):
         raise AssertionError("identity probed")
     monkeypatch.setattr(tools, "identify", boom)
+    monkeypatch.setattr(tools, "identity_check", boom)
     infos = tools.inventory(search=str(tmp_path))
     assert infos["httpx"].rejected is None and tools.paths(infos) == {"httpx": str(tmp_path / "httpx")}
 

@@ -6,7 +6,7 @@ with which message, and the command line it hands the manager — without a chil
 network. `local_ips` is monkeypatched on app.web_scans so the target preview and the hosts check
 see a machine with no addresses in the test ranges, and `tools.inventory` is faked to a host with
 every stage tool (`host_infos`), because the doctor's gate the page runs asks that host the
-probing question a run asks (`app/web_scans.py`: `_probed_inventory`, once per process) and would
+probing question a run asks (`app/web_scans.py`: `_probed_inventory`, a clean answer once per process) and would
 otherwise pass or fail on what this checkout's machine happens to have installed and answer back.
 The KB is planted the same way (`stale_kb`): `SCAN_VULNKB` points at a store of the test's own, so
 no test here dates this host's knowledge or lacks it by accident.
@@ -90,7 +90,7 @@ def host_infos(missing: tuple[str, ...] = ()) -> dict:
     """What this machine has, as the page reads it: every tool a stage calls, found and uncapped, less
     the ones a test says are missing — kept as a key with no path, the shape `tools.inventory` answers
     with (`scanengine/tools.py:150-158`). The page's gate asks for a **probing** inventory, the one a
-    run gets (`app/web_scans.py`: `_probed_inventory`, probed once per process), and this fake answers
+    run gets (`app/web_scans.py`: `_probed_inventory`, a clean answer probed once per process), and this fake answers
     both ways, so a tool a test removes is one that is *not found* and no identity check is planted
     beside it."""
     return {name: tools.ToolInfo(name, None if name in missing else f"/opt/{name}", False)
@@ -610,6 +610,41 @@ def test_a_binary_that_fails_its_identity_check_is_a_gap_only_a_probe_can_find(t
     assert INSTALL not in body                                 # the binary is there; installing is not
     assert post(client, app).status_code == 400
     assert launcher.argvs == []
+
+
+def test_a_tool_too_busy_to_confirm_is_a_busy_gap_and_is_probed_again_next_time(tmp_path, monkeypatch):
+    """NEXT 393: a probe that ran out of time says "busy, try again", never "replace it", and still
+    refuses the POST the CLI would refuse; the console does not keep that answer for the life of the
+    process (it is about this moment's load, not this host): it keeps it for
+    `BUSY_REPROBE_AFTER_S` (r1 MINOR-1: no 40 s probe per page view), the POST inside that minute is
+    refused on the kept answer, the first page after it probes again, and a clean answer is then kept
+    as before."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    now = [5000.0]
+    monkeypatch.setattr(web_scans, "_clock", lambda: now[0])
+    busy = host_infos()
+    busy["nmap"] = tools.ToolInfo("nmap", "/opt/nmap", False, None,
+                                  tools.TIMED_OUT.format(name="nmap"), timed_out=True)
+    answers, probes = [busy, busy, host_infos()], []
+
+    def seam(search=None, probe=False):
+        probes.append(probe)
+        return dict(answers[min(len(probes) - 1, 2)])
+    monkeypatch.setattr(tools, "inventory", seam)
+    body = unescape(client.get(f"/scans/new?site={SITE}").text)
+    assert ("try again in a few minutes: the machine was too busy to confirm nmap; if a quiet machine "
+            "still says this, run /opt/nmap --version by hand") in body
+    assert "replace it" not in body and INSTALL not in body
+    assert post(client, app).status_code == 400 and launcher.argvs == []    # the kept answer refuses
+    assert probes == [True]
+    now[0] += web_scans.BUSY_REPROBE_AFTER_S
+    assert post(client, app).status_code == 400 and launcher.argvs == []    # probed again: still busy
+    now[0] += web_scans.BUSY_REPROBE_AFTER_S
+    body = unescape(client.get(f"/scans/new?site={SITE}").text)
+    assert "too busy" not in body
+    now[0] += 10 ** 6
+    client.get(f"/scans/new?site={SITE}")
+    assert probes == [True, True, True]          # busy, busy (the POST after the minute), clean; then kept
 
 
 def test_a_broken_exceptions_file_costs_the_form_nothing_and_starts_the_run(tmp_path, monkeypatch):
