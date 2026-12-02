@@ -48,3 +48,26 @@ def test_nit5_a_killed_fake_group_is_gone():
     assert fp.session_id(4242) == 4242
     fp.kill(4242)
     assert fp.session_id(4242) != 4242 and fp.killed == [4242]
+
+
+# --- safety r0 (20c92632 APPROVE-WITH-NITS) -----------------------------------------------------------------------------
+
+def test_r0_minor1_an_overlong_domain_lowercases_at_str_speed():
+    """MINOR-1: the per-character generator cost ~200x str.lower (1 MB Domain + 1 MB SameSite: 0.44 s per call, and a row
+    is reduced several times a run). bytes.lower() lowercases ASCII A-Z only, at C speed."""
+    import time
+    dotted_i = "\u0130"
+    domain, samesite = f"Ex{KELVIN}AMPLE." * 300_000, f"LaX{dotted_i}" * 500_000
+    start = time.perf_counter()
+    (got,) = cookie_list(f"a=1; Domain={domain}; SameSite={samesite}")
+    took = time.perf_counter() - start
+    start = time.perf_counter()                       # the old per-character rule on the same two values: load scales both
+    for val in (domain, samesite):
+        "".join(c.lower() if c.isascii() else c for c in val)
+    assert took < 0.5 * (time.perf_counter() - start)
+    assert "domain=" + f"ex{KELVIN}ample." * 300_000 in got and "samesite=" + f"lax{dotted_i}" * 500_000 in got
+
+
+@pytest.mark.parametrize("val", ["EXAMPLE.com", f"Ex{KELVIN}ample", "İSTANBUL", "\ud800Lax", "ÄſS", "", "LAX\x00"])
+def test_r0_minor1_the_fast_lowercase_is_the_ascii_only_rule(val):
+    assert cookie_list(f"a=1; SameSite={val}") == [f"a=; samesite={''.join(c.lower() if c.isascii() else c for c in val)}"]
