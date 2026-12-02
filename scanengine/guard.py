@@ -99,7 +99,9 @@ http if (ip, port, http) is planned (https only where that port's tls light read
   "skipped: no baseline"); two fresh checks (the light read is no sample), the larger kept with the (kind, https) pair
   in `_baseline`, which health and final_check use as recorded, never re-derived; then one `ping -c 1 -W 1 -n` per
   address through the guard's own call (`_ping_base`: answered or not). A failed sample: "skipped: no baseline" and the
-  device joins the stopped set as "stopped answering at baseline".
+  device joins the stopped set as "stopped answering at baseline". A ping (baseline or final) cut by an error once the
+  run is over (a Stop or window end whose REFUSED line could not be written, read under the lock) is no "lost" ping:
+  Stopped / WindowEnded is raised, nothing kept (r4 N1).
 - `health(ip, port)`: one check against the baseline, kept as `_health_last[(ip, port)] = (time, verdict, seconds)`;
   FAILED, SLOW, a judge exception or an answer that is no verdict puts the device in the stopped set ("stopped
   answering" / "stopped: device slowed down"), audited (STOPPED) with the baseline and the time seen.
@@ -1131,7 +1133,8 @@ class Guard:
 
     def _health_ping(self, ip, wall_s=None) -> str:
         """One `ping -c 1 -W 1 -n ip` through the guard's own call (its grammar, audit, slot): ANSWERED on exit 0, LOST
-        otherwise (no reply, refused, timed out); NOT_CHECKED when the wall cut it. Stopped / WindowEnded propagate."""
+        otherwise (no reply, refused, timed out); NOT_CHECKED when the wall cut it. Stopped / WindowEnded propagate, and
+        are raised for any other error once the run is over (`_run_over`, under `_lock`): never a "lost" ping (r4 N1)."""
         timeout = HEALTH_PING_TIMEOUT_S if wall_s is None else min(HEALTH_PING_TIMEOUT_S, wall_s)
         try:
             rc = self._call("ping", [*HEALTH_PING_ARGS, ip], HEALTH_PING_LOG, timeout, wall_s=wall_s)
@@ -1142,7 +1145,11 @@ class Guard:
         except subprocess.TimeoutExpired:
             walled = wall_s is not None and wall_s < HEALTH_PING_TIMEOUT_S
             return healthjudge.NOT_CHECKED if walled else healthjudge.LOST
-        except Exception:
+        except Exception as exc:
+            with self._lock:
+                over = self._run_over()
+            if over is not None:
+                raise over from exc                     # r4 N1: a Stop line's write failed; the ping was never sent
             return healthjudge.LOST
         return healthjudge.ANSWERED if type(rc) is int and rc == 0 else healthjudge.LOST
 
