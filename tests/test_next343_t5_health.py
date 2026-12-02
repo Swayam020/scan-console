@@ -1649,3 +1649,93 @@ def test_a_final_ping_that_raises_the_runs_end_keeps_no_record_whatever_the_wind
     assert not g.stopped and g.window_left() is None
     assert (A, B) not in g._final and g._light_busy == set()
     assert not [r for r in health_lines(tmp_path) if r["result"] == "FINAL"]
+
+
+# --- r4 (critical r2 N1) -------------------------------------------------------------------------------------------------
+
+def _ping_audit_fails_once(guard, monkeypatch, result):
+    """guard._audit raises OSError (ENOSPC) once, on the first ping line whose result is `result`; the rest is written."""
+    real_audit = guard._audit
+    hit = []
+
+    def audit_(record):
+        if not hit and record.get("tool") == "ping" and record.get("result") == result:
+            hit.append(dict(record))
+            raise OSError(28, "No space left on device")
+        return real_audit(record)
+    monkeypatch.setattr(guard, "_audit", audit_)
+    return hit
+
+
+def _end_at_ping(guard, monkeypatch, over, which):
+    """The run ends (Stop or window end) as the guard's `which`-th ping call starts; the real `_call` then runs."""
+    end, _ = _run_ends(guard, monkeypatch, over)
+    real_call = guard._call
+    n = {"v": 0}
+
+    def call(tool, *a, **k):
+        if tool == "ping":
+            n["v"] += 1
+            if n["v"] == which:
+                end()
+        return real_call(tool, *a, **k)
+    monkeypatch.setattr(guard, "_call", call)
+
+
+@pytest.mark.parametrize("over", ["stop", "window"])
+def test_a_baseline_ping_refused_by_the_runs_end_whose_refused_write_fails_keeps_no_baseline(real, tmp_path,
+                                                                                            monkeypatch, over):
+    """Critical r2 N1: the run ends as the baseline ping starts and the ping's REFUSED line cannot be written. The ping
+    was never sent, so it is not "lost": Stopped / WindowEnded is raised (the OSError its cause), no baseline and no
+    baseline ping are kept, and no BASELINE line is written."""
+    guard = real(0)
+    _end_at_ping(guard, monkeypatch, over, 1)
+    hit = _ping_audit_fails_once(guard, monkeypatch, "REFUSED")
+    with pytest.raises(Stopped) as got:
+        guard.baseline(A, 22)
+    assert got.type is (Stopped if over == "stop" else WindowEnded)
+    assert isinstance(got.value.__cause__, OSError)
+    assert [r["result"] for r in hit] == ["REFUSED"]
+    assert (A, 22) not in guard._baseline and A not in guard._ping_base
+    assert not [r for r in health_lines(tmp_path) if r["result"] == "BASELINE"]
+    assert guard._light_busy == set() and guard._health_stopped == set()
+    assert not os.path.exists(tmp_path / "run" / guard_mod.HEALTH_PING_LOG)       # no ping started
+
+
+@pytest.mark.parametrize("over", ["stop", "window"])
+def test_a_final_ping_refused_by_the_runs_end_whose_refused_write_fails_keeps_no_record(real, tmp_path, monkeypatch,
+                                                                                       over):
+    """Critical r2 N1, the final check: the same double fault at the final ping raises Stopped / WindowEnded from the
+    ping itself (the OSError its cause), keeps no FinalRecord and writes no FINAL line."""
+    guard = real(0)
+    guard.baseline(A, 22)
+    assert guard._ping_base[A] is True
+    guard._deep_step_ended(A, 22)
+    _end_at_ping(guard, monkeypatch, over, 1)
+    hit = _ping_audit_fails_once(guard, monkeypatch, "REFUSED")
+    with pytest.raises(Stopped) as got:
+        guard.final_check(A)
+    assert got.type is (Stopped if over == "stop" else WindowEnded)
+    assert isinstance(got.value.__cause__, OSError)
+    assert [r["result"] for r in hit] == ["REFUSED"]
+    assert (A, B) not in guard._final and guard._light_busy == set()
+    assert not [r for r in health_lines(tmp_path) if r["result"] == "FINAL"]
+
+
+@pytest.mark.parametrize("door", ["baseline", "final"])
+def test_a_ping_whose_audit_write_fails_while_the_run_goes_on_still_reads_lost(real, tmp_path, monkeypatch, door):
+    """The N1 fix raises only once the run is over: a failed ping line while the run goes on is still no answer (the
+    baseline keeps ping lost; the final record keeps its ping lost)."""
+    guard = real(0)
+    if door == "final":
+        guard.baseline(A, 22)
+        guard._deep_step_ended(A, 22)
+    hit = _ping_audit_fails_once(guard, monkeypatch, "ALLOWED")
+    if door == "baseline":
+        assert guard.baseline(A, 22) is not None
+        assert guard._ping_base[A] is False and (A, 22) in guard._baseline
+        assert [r["ping"] for r in health_lines(tmp_path) if r["result"] == "BASELINE"] == [hj.LOST]
+    else:
+        got = guard.final_check(A)
+        assert got.ping == hj.LOST and guard._final[(A, B)] is got
+    assert [r["result"] for r in hit] == ["ALLOWED"]
