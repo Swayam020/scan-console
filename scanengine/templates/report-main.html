@@ -461,6 +461,8 @@ first. {{ af.gaps }}{% if af.ping %} {{ af.ping }}{% endif %}</p>
 <p class="quiet">{{ method.templates.line }}</p>
 {% if method.templates.warning %}<p>{{ method.templates.warning }}</p>{% endif %}
 {% endif %}
+{# NEXT 388(b): results files the guard could not clean (disk full): said, never hidden #}
+{% if method.raw_left %}<p>Raw web-check data may remain in this run folder ({{ method.raw_left }} file(s) could not be cleaned).</p>{% endif %}
 {% if method.tools %}
 <p class="quiet">The exact tools this run called, taken from run.json:</p>
 {# Plan section 7 M8 (a deliberate change from v1, the approved SPEC): the client copy has no tool path column. #}

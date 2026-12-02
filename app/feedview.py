@@ -34,7 +34,7 @@ from datetime import datetime
 from pathlib import Path
 
 from app import livestep
-from app.manager import STAGE_LOGS, STOP_MARKER
+from app.manager import STAGE_LOGS, STOP_MARKER, web_log_lines
 from app.rundata import PRODUCT_RULES, run_dir_for
 from app.web_runs import RUN_FILES
 from scanengine import acktext, inventory, likely_roles, oui
@@ -575,6 +575,20 @@ def _site_meta(sites_root: Path, site: str, status: dict | None, lan: bool = Fal
     return site_out, engagement, scope_out
 
 
+def stage_logs(run_dir: Path) -> dict[str, list[str]]:
+    """Each stage's log tail (_log_tail), a stage with none left out. NEXT 388(c): the web stage's per-call logs show
+    their stderr-side lines only (manager.web_log_lines), never an httpx row or a nuclei finding line, also from a run
+    written before 388; filtered to nothing, the stage is left out."""
+    out = {}
+    for name, patterns in STAGE_LOGS.items():
+        lines = _log_tail(run_dir, patterns)
+        if name == "web":
+            lines = web_log_lines(lines)
+        if lines:
+            out[name] = lines
+    return out
+
+
 def _log_tail(run_dir: Path, patterns) -> list[str]:
     """The last LOG_LINES lines of a stage's logs, oldest file first; only files inside the run."""
     root = run_dir.resolve()
@@ -997,8 +1011,7 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             audit.append({"t": _seconds(started, record.get("ts")), "type": "audit",
                           "stage": stage, "line": record})
         events.extend(audit)
-        logs = {n: lines for n, patterns in STAGE_LOGS.items()
-                if (lines := _log_tail(run_dir, patterns))}
+        logs = stage_logs(run_dir)
 
     events.sort(key=lambda e: e["t"])               # stable: insertion order breaks ties
     if state not in LIVE:

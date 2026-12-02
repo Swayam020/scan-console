@@ -271,7 +271,7 @@ pass_a = (name.startswith("nuclei-pass-a") if name.startswith("nuclei-pass-")
 per_url = TIMING["nuclei_pass_a_requests_per_url" if pass_a else "nuclei_pass_b_requests_per_url"]
 total = per_url * len(urls)
 if "-stats" in ARGS:
-    print("[INF] Requests: 0/%d" % total, flush=True)       # what the stage's counts read
+    print("[INF] Requests: 0/%d" % total, file=sys.stderr, flush=True)   # stderr, as nuclei 3.11.1 (NEXT 388 r1 NIT-4)
 sim = total / int(val("-rl"))                                # the guard's own injected -rl
 simulate(sim)
 open(out, "w").close()                                       # no findings: an empty export

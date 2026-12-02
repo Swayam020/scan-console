@@ -90,7 +90,8 @@ if (run) {
   const HIDDEN_COUNTS = ["estimate_basis", "auto_fragile_fallback", "estimate_extra_error", "gave_up_hosts",
                          "vmsa_refused", "finished", "not_finished", "cache_checked", "cache_not_answering",   // NEXT 301 r2
                          "templates_version", "templates_installed",   // NEXT 355: the report's method line says them
-                         "template_safety"];   // NEXT 352: per-rule map; template_safety_entries is shown
+                         "template_safety",    // NEXT 352: per-rule map; template_safety_entries is shown
+                         "raw_scrub_failed"];  // NEXT 388(b): the report's method line says it
   const countsText = (counts) => Object.entries(counts || {})
     .filter(([key, value]) => !HIDDEN_COUNTS.includes(key)
       && (value || !QUIET_COUNTS.some((end) => key.endsWith(end))))

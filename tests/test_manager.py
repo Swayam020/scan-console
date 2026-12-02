@@ -985,7 +985,11 @@ def os_spies(monkeypatch, kill_spy):
     os.getpid()), and /proc says GOOD_PGID runs the run's nmap."""
     killpg_calls: list[tuple[int, int]] = []
     sid = SidSpy(leaders={GOOD_PGID})
-    monkeypatch.setattr(manager_module.os, "killpg", lambda pgid, sig: killpg_calls.append((pgid, sig)))
+    def killpg(pgid, sig):
+        killpg_calls.append((pgid, sig))
+        if sig == signal.SIGKILL:                 # 383 r2: a SIGKILLed group is gone, as the kernel says next (no 2 s wait)
+            sid.leaders.discard(pgid)
+    monkeypatch.setattr(manager_module.os, "killpg", killpg)
     monkeypatch.setattr(manager_module.os, "getsid", sid)
     monkeypatch.setattr(manager_module, "_proc_exe",
                         lambda pid: "/usr/bin/nmap" if pid == GOOD_PGID else None)
@@ -1016,7 +1020,8 @@ def test_recover_does_not_raise_on_odd_tool_pgid_lines(runs_root, os_spies):
     run_dir = _odd_pgids_run(runs_root)
     assert ScanManager(runs_root).recover() == [RUN_ID]
     assert os_spies["killpg"] == [(GOOD_PGID, signal.SIGKILL)]       # the good group is still killed
-    assert os_spies["getsid"].calls == [GOOD_PGID]                   # no odd line reaches the kernel
+    # no odd line reaches the kernel (383 r2: recover asks again whether the killed group is gone before its sweep)
+    assert os_spies["getsid"].calls and set(os_spies["getsid"].calls) == {GOOD_PGID}
     assert os_spies["kill"].calls == []
     assert RunState.load(run_dir).state == "interrupted"
 

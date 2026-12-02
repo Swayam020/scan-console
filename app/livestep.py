@@ -147,7 +147,8 @@ def _versions(run_dir: Path, ids: dict, devices: list):
 #   "services"  versions/<ip>.xml ending </nmaprun>: "services" [{port, name, product, version, guess}] (at most MAX_LIST), "more";
 #               t = nmap's <finished time=>; guess = nmap named the service from its port table only (method="table", no product)
 #   "checking"  versions/<ip>.xml not finished yet: "what" = "services"; t = nmap's <nmaprun start=>
-#   "web"       httpx.log JSON lines: "port", "status" (int), "server"; t = its timestamp
+#   "web"       httpx.json (httpx's -o results file; NEXT 388(c): never its log) JSON lines: "port", "status" (int),
+#               "server"; t = its timestamp. Only those four fields (and the address, for the device) are read
 #   "tls"       tls/[<name>_]<ip>_<port>[.retry].json usable as the engine counts it (tls.py usable_testssl_json, not interrupted):
 #               "port"; t = the JSON's modification time. A log with no "Done" line yet, written within TLS_FRESH seconds: kind
 #               "checking", what "tls" (review 43a9ea57 S1: a target the engine gave up on stops reading "checking"; a .retry
@@ -366,7 +367,7 @@ def _web_rows(body: bytes) -> list:
 
 
 def _ev_web(run_dir: Path, ids: dict) -> list:
-    got = _memo(run_dir / "httpx.log", TAIL_BYTES, _web_rows)
+    got = _memo(run_dir / "httpx.json", TAIL_BYTES, _web_rows)     # NEXT 388(c): -o streams as stdout did
     return [{"t": t, "kind": "web", "device": ids[ip], "port": port, "status": st, "server": server}
             for ip, port, st, server, t in (got[0] if got else []) if ip in ids and t is not None]
 

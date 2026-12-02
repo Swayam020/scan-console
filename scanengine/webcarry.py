@@ -61,15 +61,21 @@ VOLATILE_HEADERS = frozenset({
     "x_cache_hits", "x_served_by", "x_timer", "report_to", "nel", "content_length"})
 MAX_HEADERS = 64
 _COOKIE_VALUED = ("samesite", "path", "domain")
-# httpx -irh joins several Set-Cookie headers into one string with ", " (seen on 127.0.0.1); split
-# only where a new name= follows, so an Expires date's comma stays inside its cookie
-_COOKIE_SPLIT = re.compile(r",\s*(?=[^;,=\s]+=)")
+# httpx -irh joins several Set-Cookie headers into one string with ", " (v1.12.0 on 127.0.0.1, kit transcript
+# reviews-verbatim/next383-r2-httpx-cookie-joiner-kit.txt). NEXT 383 r2 (pen ruling on 389 NIT-1): a cookie is kept only
+# by an RFC 6265 token name directly followed by "="; a new cookie starts only at that exact joiner followed by such a
+# name, never at a bare comma inside a value (`sid=x,S3CRETv4lue==` is one cookie, sid) and never inside an Expires date
+# (`Wed, 02 Dec` / `02-Dec-2026` are followed by a space or ";", never "=")
+_COOKIE_TOKEN = r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+"
+_COOKIE_SPLIT = re.compile(rf", (?={_COOKIE_TOKEN}=)")
+_COOKIE_NAMED = re.compile(rf"\s*({_COOKIE_TOKEN})=")
 
 
 def _cookie(value: str) -> str:
-    """One Set-Cookie reduced to its name and attribute flags: value, expires, max-age dropped."""
+    """One Set-Cookie reduced to `name=` and its attribute flags: value, expires, max-age dropped. The "=" stays, so the
+    reduced item is itself a named cookie and reduces to itself (cookie_list is idempotent)."""
     parts = [p.strip() for p in value.split(";")]
-    name = parts[0].split("=", 1)[0].strip()
+    name = parts[0].split("=", 1)[0].strip() + "="
     attrs = []
     for p in parts[1:]:
         key, _, val = p.partition("=")
@@ -80,6 +86,14 @@ def _cookie(value: str) -> str:
             val = val.strip()
             attrs.append(f"{key}={val if key == 'path' else val.lower()}")
     return "; ".join([name, *sorted(attrs)])
+
+
+def cookie_list(values) -> list[str]:
+    """One Set-Cookie header's value(s), a string or a list, as the reduced cookies it holds: split at httpx's joiner,
+    and every item that does not start with a token name and "=" dropped (a value fragment is never kept as a name)."""
+    values = values if isinstance(values, list) else [values]
+    values = [v if isinstance(v, str) else json.dumps(v, sort_keys=True) for v in values]
+    return [_cookie(c) for v in values for c in _COOKIE_SPLIT.split(v) if _COOKIE_NAMED.match(c)]
 
 
 def header_map(headers) -> dict[str, list[str]] | None:
@@ -96,7 +110,7 @@ def header_map(headers) -> dict[str, list[str]] | None:
         values = value if isinstance(value, list) else [value]
         values = [v if isinstance(v, str) else json.dumps(v, sort_keys=True) for v in values]
         if name == "set_cookie":
-            values = [_cookie(c) for v in values for c in _COOKIE_SPLIT.split(v) if c.strip()]
+            values = cookie_list(values)
         out.setdefault(name, []).extend(v[:SCANNED_TEXT_MAX] for v in values)
     return {k: sorted(out[k]) for k in sorted(out)}
 
