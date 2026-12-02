@@ -774,6 +774,22 @@ def test_the_final_check_waits_10_s_after_the_last_step_then_checks_each_port_an
     assert final["verdict"] == "answering" and final["ping"] == "answered"
 
 
+def test_a_final_check_in_an_open_window_keeps_its_record(tmp_path, monkeypatch, clock, wire, pings):
+    """r2 critical S2: production always has a window end (authority.py); a clean final check inside an open window
+    keeps its record and writes its FINAL line (the record check must not read an open window as over)."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
+    guard = make_guard(tmp_path, not_after=datetime.now(timezone.utc) + timedelta(hours=1))
+    plan(guard, D1, D2, DL)
+    lights(guard)
+    fake_call(guard, pings)
+    based(guard, (A, 22))
+    guard._deep_step_ended(A, 22)
+    got = guard.final_check(A)
+    assert got.verdict == hj.ANSWERING
+    assert guard._final[(A, B)] is got
+    assert [r for r in health_lines(tmp_path) if r["result"] == "FINAL"][-1]["verdict"] == "answering"
+
+
 def test_a_partial_wait_counts_from_the_last_step(g, clock, wire):
     based(g, (A, 22))
     g._deep_step_ended(A, 22)
@@ -1190,6 +1206,7 @@ def test_a_hung_final_ping_cut_by_the_wall_is_not_checked_time(tmp_path, monkeyp
     guard.baseline(A, 22)
     guard._deep_step_ended(A, 22)
     guard.tool_paths["ping"] = _sleepy_ping(tmp_path, 30)
+    monkeypatch.setattr(guard_mod, "HEALTH_PING_TIMEOUT_S", 60.0)  # r2 critical S1: only the wall may cut the ping
 
     def eat(ip, port, kind, kw):
         clock["t"] += hj.FINAL_WALL_S - 1.5                       # 1 s of wall left after the ping's gap
