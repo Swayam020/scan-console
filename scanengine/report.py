@@ -891,7 +891,7 @@ def _appendices(devices: list[dict], not_exact: list | None = None) -> tuple[lis
         elif isinstance(r["proto"], str) and r["proto"]:
             unmatched[(r.get("device"), r.get("port"), r["proto"])] = r["version"]
     inventory = [{"id": d["id"], "other_ips": [ip for ip in d["ips"] if ip != d["id"]],
-                  "name": _device_name(d), "vendor": d.get("vendor") or "",
+                  "name": _device_name(d), "vendor": report_main.maker_words(d),           # NEXT 406: + the brand
                   # a run that decided no role shows the ping TTL's family hint, labelled a guess
                   "role": role_rules.role_or_guess(d), "guess": report_main.type_guess(d),   # R2
                   "agent": ("not checked" if not d.get("wazuh_checked")        # the run cannot say

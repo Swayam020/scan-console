@@ -882,7 +882,7 @@ def test_appendix_a_lists_every_device_with_its_names_agent_and_open_ports(annex
     for text in ("FILE01", "192.0.2.6", "Apple, Inc.", "Server", "file01.lab",          # r9: role in the console's words
                  "22/tcp", "445/tcp", "8000/tcp"):
         assert text in row, f"192.0.2.5's row omits {text}"               # two NICs, three ports
-    for ip, name, role, port_ in (("192.0.2.7", "CAM01", "Camera or recorder", "80/tcp"),   # r9: roles in the console's words
+    for ip, name, role, port_ in (("192.0.2.7", "CAM01", "Camera or video recorder", "80/tcp"),   # r9: roles in the console's words
                                   ("192.0.2.9", "ADMIN", "Workstation", "3389/tcp")):
         host = row_holding(body, ip)
         assert name in host and role in host and port_ in host, f"{ip}'s row is incomplete"

@@ -432,7 +432,7 @@ const ROLE_FALLBACK = { router: 'Router' };
  *  wins, so a longer id goes first. A signature this list does not know returns null: the caller keeps its own words. */
 const FRAGILE_SIGS = [
   ['printer-maker', 'Printer', 'printer maker, web ports only'], ['printer', 'Printer', 'printer ports open'],
-  ['camera-maker', 'Camera or recorder', 'camera maker'], ['camera', 'Camera or recorder', 'camera video port open'],
+  ['camera-maker', 'Camera or video recorder', 'camera maker'], ['camera', 'Camera or video recorder', 'camera video port open'],
   ['ot-maker', 'Industrial control', 'card maker also makes industrial control equipment'], ['ot-ics', 'Industrial control', 'industrial control port open'],
   ['medical-maker', 'Medical device', 'card maker also makes medical equipment'], ['medical', 'Medical device', 'medical imaging or records port open'],
   ['hypervisor-esxi', 'Hypervisor host', 'VMware ESXi ports open'], ['hypervisor-vcenter', 'Hypervisor host', 'VMware vCenter port open'],

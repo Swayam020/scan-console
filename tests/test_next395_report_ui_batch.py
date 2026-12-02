@@ -44,3 +44,233 @@ def test_397_the_console_plan_and_the_report_plan_both_read_the_port(tmp_path):
     pt = [i.title for i in py.items if i.kind == "vuln"]
     assert any(t.startswith("Service on port 8081") for t in jt) and any(t.startswith("Service on port 8081") for t in pt)
     assert not any("http-proxy" in t for t in jt + pt)
+
+
+# --- 395 / 406a / 408: the words analyse adds after every role step (scanengine/devicewords.py), display only ----------------
+
+try:
+    from scanengine import devicewords
+except ImportError:              # RED before the module exists: each test fails on its own
+    devicewords = None
+
+GW_MAC = "00:1b:17:00:00:01"
+
+
+def dev(ip, *, vendor="", macs=(), role="unknown", ports=(), likely=None, fragile=False):
+    d = {"id": ip, "ips": [ip], "macs": list(macs), "vendor": vendor, "role": role, "fragile": fragile,
+         "ports": [{"port": p, "proto": "tcp", "service": "", "product": "", "version": "", "cpes": []} for p in ports],
+         "names": {"netbios": None, "rdp": None, "tls": []}}
+    if likely:
+        d["role_likely"] = likely
+    return d
+
+
+GEAR = {"rule": "network-gear", "label": "Network equipment or IP phone (switch, router, access point or desk phone)",
+        "why": "its network card was made by a maker of network equipment and office phones", "source": "IEEE OUI registry"}
+
+
+def test_395_the_device_behind_the_acknowledged_gateway_mac_is_named_as_the_gateway():
+    devs = [dev("192.0.2.1", vendor="Palo Alto Networks", macs=[GW_MAC], ports=[22, 80, 443], likely=GEAR, fragile=True),
+            dev("192.0.2.2", vendor="Palo Alto Networks", macs=["00:1b:17:00:00:02"]),
+            dev("192.0.2.3", vendor="Dell Inc.", macs=["00:11:22:00:00:03"], role="linux")]
+    devicewords.apply(devs, {"authorisation": {"gateway_mac": GW_MAC.upper()}})
+    assert devs[0]["gateway"] == "Firewall or router (Palo Alto Networks), this network's gateway"
+    assert "gateway" not in devs[1] and "gateway" not in devs[2]
+
+
+@pytest.mark.parametrize("record", [{}, {"authorisation": None}, {"authorisation": {"gateway_mac": None}},
+                                    {"authorisation": {"gateway_mac": ""}}, {"authorisation": {"gateway_mac": ["x"]}},
+                                    {"authorisation": "x"}])
+def test_395_no_recorded_gateway_mac_names_no_gateway_never_a_guess(record):
+    devs = [dev("192.0.2.1", vendor="Palo Alto Networks", macs=[GW_MAC], likely=GEAR)]
+    devicewords.apply(devs, record)
+    assert "gateway" not in devs[0]
+
+
+def test_395_a_gateway_with_a_named_role_keeps_its_role_words_and_an_unknown_maker_is_not_named():
+    devs = [dev("192.0.2.1", macs=[GW_MAC], role="linux"), dev("192.0.2.9", vendor="Unknown vendor", macs=["00:00:00:00:00:09"])]
+    devicewords.apply(devs, {"authorisation": {"gateway_mac": GW_MAC}})
+    assert devs[0]["gateway"] == "Linux server, this network's gateway"
+    devs = [dev("192.0.2.9", vendor="Unknown vendor", macs=[GW_MAC])]
+    devicewords.apply(devs, {"authorisation": {"gateway_mac": GW_MAC}})
+    assert devs[0]["gateway"] == "Firewall or router, this network's gateway"
+
+
+@pytest.mark.parametrize("vendor, brand", [("Aditya Infotech Ltd.", "CP Plus"), ("ADITYA INFOTECH LTD.", "CP Plus"),
+                                           ("Prama Hikvision India Private Limited", "Hikvision"),
+                                           ("Hangzhou Hikvision Digital Technology Co.,Ltd.", None), ("", None),
+                                           ("Not Aditya Infotech", None)])
+def test_406_a_maker_the_alias_table_lists_gets_a_display_brand_and_its_vendor_is_untouched(vendor, brand):
+    devs = [dev("192.0.2.40", vendor=vendor, ports=[554])]
+    devicewords.apply(devs, {})
+    assert devs[0].get("brand") == brand and devs[0]["vendor"] == vendor
+
+
+def test_406_the_gateway_words_name_the_brand_beside_the_maker():
+    devs = [dev("192.0.2.1", vendor="Aditya Infotech Ltd.", macs=[GW_MAC])]
+    devicewords.apply(devs, {"authorisation": {"gateway_mac": GW_MAC}})
+    assert devs[0]["gateway"] == "Firewall or router (CP Plus, card maker Aditya Infotech Ltd.), this network's gateway"
+
+
+def test_408_network_gear_with_no_open_tcp_port_says_no_management_is_reachable_from_here():
+    devs = [dev("192.0.2.7", vendor="Juniper Networks", likely=dict(GEAR), fragile=True),
+            dev("192.0.2.8", vendor="Juniper Networks", likely=dict(GEAR), ports=[22]),
+            dev("192.0.2.9", vendor="Dell Inc.", likely={**GEAR, "rule": "pc-maker", "label": "PC, laptop or server"})]
+    devicewords.apply(devs, {})
+    why = devs[0]["role_likely"]["why"]
+    assert why == ("it answers on the network but closed every TCP port the scan tried, so no management is reachable from this "
+                   "network: it is likely cloud-managed or managed from a separate network; its network card was made by a "
+                   "maker of network equipment and office phones")
+    assert devs[0]["role_likely"]["label"] == GEAR["label"] and devs[0]["role_likely"]["rule"] == "network-gear"
+    assert devs[1]["role_likely"]["why"] == GEAR["why"] and devs[2]["role_likely"]["why"] == GEAR["why"]
+
+
+def test_the_words_change_no_role_vendor_fragile_mark_or_mac():
+    import copy
+    devs = [dev("192.0.2.1", vendor="Palo Alto Networks", macs=[GW_MAC], ports=[22, 80, 443], likely=dict(GEAR), fragile=True),
+            dev("192.0.2.7", vendor="Juniper Networks", likely=dict(GEAR), fragile=True),
+            dev("192.0.2.40", vendor="Aditya Infotech Ltd.", role="camera", ports=[554, 37777], fragile=True)]
+    before = copy.deepcopy(devs)
+    devicewords.apply(devs, {"authorisation": {"gateway_mac": GW_MAC}})
+    keep = ("id", "ips", "macs", "vendor", "role", "fragile", "ports", "names")
+    assert [{k: d[k] for k in keep} for d in devs] == [{k: d[k] for k in keep} for d in before]
+
+
+# --- the report: p6 Type cell, Annex A maker, the camera words ----------------------------------------------------------------
+
+def _report(tmp_path, devs):
+    import test_next168_r2_guess as g
+    from scanengine.report import render_annex, render_main
+    ctx = g.ctx_of(tmp_path, devs)
+    return g, render_main(ctx), render_annex(ctx)
+
+
+def test_395_the_gateway_reads_its_words_in_the_p6_type_cell(tmp_path):
+    import test_report_context as t
+    gw = t.device("192.0.2.1", macs=[GW_MAC], netbios="EDGE1")
+    gw |= {"vendor": "Palo Alto Networks", "role_likely": GEAR, "gateway": "Firewall or router (Palo Alto Networks), this network's gateway"}
+    g, page, _ = _report(tmp_path, [t.AGENTED, gw])
+    assert g.p6_row(page, "EDGE1")[2] == "Firewall or router (Palo Alto Networks), this network's gateway"
+
+
+def test_406_annex_a_names_the_brand_beside_the_card_maker_and_a_camera_reads_camera_or_video_recorder(tmp_path):
+    import test_report_context as t
+    cam = dict(t.CAMERA) | {"vendor": "Aditya Infotech Ltd.", "brand": "CP Plus"}
+    g, page, annex = _report(tmp_path, [t.AGENTED, cam])
+    row = g.annex_row(annex, cam["id"])
+    assert "Aditya Infotech Ltd. (CP Plus brand)" in row
+    assert "Camera or video recorder" in row
+    assert "Camera or video recorder" in g.text(g.section(page, "network"))
+
+
+# --- the console: feedview's role patch carries gateway and brand (analyst view only), feed.js shows them ---------------------
+
+FEED_HARNESS = r"""
+const [, , root, snapPath] = process.argv;
+globalThis.document = { createElement: () => ({ remove() {} }), head: { appendChild() {} }, querySelector: () => null, querySelectorAll: () => [] };
+globalThis.window = { addEventListener() {}, removeEventListener() {} };
+const fs = await import('node:fs');
+const { createFeed } = await import(root + '/feed.js');
+const feed = createFeed({ snapshot: JSON.parse(fs.readFileSync(snapPath, 'utf8')) });
+const out = {};
+for (const id of JSON.parse(process.argv[4])) { const v = feed.device(id); out[id] = v && { role_label: v.role_label, brand: v.brand ?? null, likely: v.role_likely ? v.role_likely.label : null, vendor: v.vendor }; }
+console.log(JSON.stringify(out));
+"""
+
+
+def _console(tmp_path, edit, ids, lan=False):
+    import shutil
+    import subprocess
+    from app.manager import ScanManager
+    from test_l98_js_modules_parse import NODE, NODE_BROKEN
+    from test_report_plan_parity_node import UI, _edit
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    _edit(run_dir, "inventory.json", edit)
+    runs_root = run_dir.parents[1]
+    status = ScanManager(runs_root).status(run_dir.parent.name, run_dir.name)
+    snap = snapshot(runs_root, run_dir.parent.name, run_dir.name, status, memo=FileMemo(), sites_root=tmp_path / "sites")
+    if lan:
+        from app.feedview import lan_view
+        snap = lan_view(snap)
+    root = tmp_path / "ui"
+    for rel in ("feed.js", "model.js", "catalog.js"):
+        shutil.copy(UI / rel, root / rel) if root.exists() else (root.mkdir(), shutil.copy(UI / rel, root / rel))
+    (root / "package.json").write_text('{"type":"module"}')
+    (tmp_path / "h.mjs").write_text(FEED_HARNESS)
+    (tmp_path / "snap.json").write_text(json.dumps(snap))
+    path, env = NODE if NODE else (None, None)
+    if path is None:
+        pytest.fail(f"node is needed: {NODE_BROKEN}")
+    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), str(tmp_path / "snap.json"), json.dumps(ids)],
+                       capture_output=True, text=True, env=env, timeout=60)
+    assert r.returncode == 0, r.stderr[-3000:]
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def _mark(inv):
+    a, b = inv[0], inv[1]
+    a["gateway"] = "Firewall or router (Palo Alto Networks), this network's gateway"
+    a["role"] = "unknown"
+    a["role_likely"] = GEAR
+    b["vendor"], b["brand"] = "Aditya Infotech Ltd.", "CP Plus"
+
+
+@needs_node
+def test_395_406_the_console_names_the_gateway_and_the_brand_in_the_analyst_view(tmp_path):
+    inv = json.loads((ui_fixture.plant(tmp_path / "probe", "full")[0] / "inventory.json").read_text())
+    ids = [inv[0]["id"], inv[1]["id"]]
+    got = _console(tmp_path, _mark, ids)
+    assert got[ids[0]]["role_label"] == "Firewall or router (Palo Alto Networks), this network's gateway"
+    assert got[ids[0]]["likely"] is None                     # named, so no "Partially identified" guess beside it
+    assert got[ids[1]]["brand"] == "CP Plus" and got[ids[1]]["vendor"] == "Aditya Infotech Ltd."
+
+
+@needs_node
+def test_395_406_the_lan_view_carries_neither(tmp_path):
+    inv = json.loads((ui_fixture.plant(tmp_path / "probe", "full")[0] / "inventory.json").read_text())
+    ids = [inv[0]["id"], inv[1]["id"]]
+    got = _console(tmp_path, _mark, ids, lan=True)
+    assert "gateway" not in got[ids[0]]["role_label"] and got[ids[1]]["brand"] is None
+
+
+# --- analyse: wired after every role step; role, vendor, fragile marks and run.json byte-equal with and without it ---------
+
+def _analysed(tmp_path, monkeypatch, *, words: bool, auth=True):
+    import shutil
+    from pathlib import Path
+    from helpers import make_scope
+    from vuln_fixture import plant_run, vport
+    from scanengine import analyse as analyse_mod
+    if not words:
+        monkeypatch.setattr(analyse_mod.devicewords, "apply", lambda devices, record: devices)
+    hosts = {"192.0.2.1": [vport(22, "ssh", "", "", []), vport(443, "https", "", "", [])],
+             "192.0.2.7": [], "192.0.2.40": [vport(554, "rtsp", "", "", [])]}
+    run = plant_run(tmp_path / "run", hosts)
+    (run / "hosts.json").write_text(json.dumps([{"ip": ip, "mac": f"00:1b:17:00:00:{n:02x}", "seen_by": "arp"}
+                                                for n, ip in enumerate(hosts, 1)]))
+    record = {"started": "2026-12-01T23:08:31+05:30"} | ({"authorisation": {"gateway_mac": GW_MAC}} if auth else {})
+    (run / "run.json").write_text(json.dumps(record))
+    cfg = tmp_path / "config"
+    cfg.mkdir()
+    repo = Path(__file__).resolve().parents[1]
+    shutil.copy(repo / "config" / "rules.yml", cfg / "rules.yml")
+    (cfg / "cdn.yml").write_text("cdns: []\n", encoding="utf-8")
+    analyse_mod.analyse(run, cfg, make_scope(["192.0.2.0/24"], fragile=["192.0.2.40"]), {}, "192.0.2.0/24", "standard")
+    return run, json.loads((run / "inventory.json").read_text()), (run / "run.json").read_bytes(), \
+        json.loads((run / "findings.json").read_text())
+
+
+def test_analyse_names_the_gateway_and_changes_nothing_a_probe_or_count_reads(tmp_path, monkeypatch):
+    _, inv, rj, fd = _analysed(tmp_path / "a", monkeypatch, words=True)
+    gw = next(d for d in inv if d["id"] == "192.0.2.1")
+    assert gw["gateway"].endswith(", this network's gateway")
+    with monkeypatch.context() as m:
+        _, inv0, rj0, fd0 = _analysed(tmp_path / "b", m, words=False)
+    keep = ("id", "ips", "macs", "vendor", "role", "fragile", "ports")
+    assert [{k: d.get(k) for k in keep} for d in inv] == [{k: d.get(k) for k in keep} for d in inv0]
+    assert rj == rj0 and [f["rule"] for f in fd["findings"]] == [f["rule"] for f in fd0["findings"]]
+
+
+def test_analyse_with_no_recorded_gateway_mac_names_no_gateway(tmp_path, monkeypatch):
+    _, inv, _, _ = _analysed(tmp_path, monkeypatch, words=True, auth=False)
+    assert not any("gateway" in d for d in inv)
