@@ -19,14 +19,29 @@ ARP_RE = re.compile(r"^\S+ \((\d+\.\d+\.\d+\.\d+)\) at ([0-9a-fA-F:]+) on (\S+)(
 ROUTE_IFACE_RE = re.compile(r"^\s*interface: (\S+)", re.M)
 ROUTE_GATEWAY_RE = re.compile(r"^\s*gateway: (\d+\.\d+\.\d+\.\d+)", re.M)
 BROADCAST_MAC = "ff:ff:ff:ff:ff:ff"
-# NEXT 428: how every read of this machine's own state (the `ip -4` reads, macOS's route/ifconfig/arp, the environment's
-# fixed argvs) decodes its output: UTF-8 whatever the locale, an odd byte as the four ASCII characters `\xff`. A Linux
-# interface name may hold any byte but '/', ':' and whitespace; strict decoding raised UnicodeDecodeError (scan run,
-# the scope proposal and the authority check crashed). Never errors="replace": every odd byte would be the one U+FFFD,
-# so two names differing only in odd bytes would read as ONE interface and authority._leaks would take another link for
-# the scan link (fail open). backslashreplace keeps them apart and stays plain ASCII; such a name then fails closed where
-# it would reach a tool (grammar.iface refuses it). Limit: an interface literally named `eth\xff` reads as b"eth\xff".
-HOST_TEXT = {"text": True, "encoding": "utf-8", "errors": "backslashreplace"}
+# NEXT 428: every read of this machine's own state (the `ip -4` reads, macOS's route/ifconfig/arp, the environment's
+# fixed argvs) takes the output as BYTES and turns it into text here, the same on every host and in every locale. A
+# Linux interface name may hold any byte but '/', ':' and whitespace, so each byte reads as: printable ASCII (but the
+# backslash) itself; TAB and LF themselves (the only separators the parsers then see); a backslash two backslashes;
+# any other byte the four characters \xNN (lowercase hex). Injective: two different outputs never read the same, so
+# two interface names never read as one. errors="replace" made b"eth\xff" and b"eth\xfe" one name, and under
+# backslashreplace a name that is literally the text eth\xff read as b"eth\xff": authority._leaks then took the other
+# link for the scan link and passed (fail open). No byte a name may hold (a 0x1c-0x1f control; U+0085, U+2028, U+3000
+# in UTF-8) becomes a separator that str.split, splitlines or \S would cut a line or a field at. Plain ASCII: nothing
+# later raises writing or printing it. An escaped name fails closed where it would reach a tool: the guard's interface
+# grammar refuses a backslash (grammar.iface).
+_HOST_ESCAPES = {b: ("\\\\" if b == 0x5C else f"\\x{b:02x}") for b in range(256)
+                 if not (0x20 <= b < 0x7F and b != 0x5C) and b not in (0x09, 0x0A)}
+
+
+def host_text(out: bytes | str | None) -> str:
+    """One host read's output as text (see _HOST_ESCAPES). A str is hostnet's own macOS answer, built from reads this
+    already turned into text (`_out`), and is kept as it is; None (no output) is ""."""
+    if out is None:
+        return ""
+    if isinstance(out, str):
+        return out
+    return out.decode("latin-1").translate(_HOST_ESCAPES)
 
 
 # The only argvs `run` starts: the engine's own read-only `ip -4` questions (discover's neighbours
@@ -75,7 +90,7 @@ def _darwin_ip(args: list[str]) -> str:
 
 def _out(argv: list[str]) -> str:
     try:
-        return subprocess.run(argv, capture_output=True, **HOST_TEXT).stdout
+        return host_text(subprocess.run(argv, capture_output=True).stdout)
     except OSError:
         return ""
 

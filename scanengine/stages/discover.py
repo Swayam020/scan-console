@@ -28,11 +28,11 @@ PING_TIMEOUT = 10
 
 
 def read_neigh() -> str:
-    return hostnet.run(["ip", "-4", "neigh"], capture_output=True, **hostnet.HOST_TEXT).stdout
+    return hostnet.host_text(hostnet.run(["ip", "-4", "neigh"], capture_output=True).stdout)
 
 
 def read_addrs() -> str:
-    return hostnet.run(["ip", "-4", "-o", "addr", "show"], capture_output=True, **hostnet.HOST_TEXT).stdout
+    return hostnet.host_text(hostnet.run(["ip", "-4", "-o", "addr", "show"], capture_output=True).stdout)
 
 
 def run(ctx: StageContext) -> StageResult:

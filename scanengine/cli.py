@@ -2158,8 +2158,8 @@ def _run_host_argv(argv: list[str]) -> str:
     `systemd-detect-virt` prints `none` and exits 1 on a host it cannot place, which is an answer
     rather than a failure. Nothing in the argv table this reads reaches the network
     (`scanengine/environment.py:44-61`)."""
-    return subprocess.run(argv, capture_output=True, **hostnet.HOST_TEXT, timeout=HOST_ARGV_TIMEOUT,
-                          check=False).stdout
+    return hostnet.host_text(subprocess.run(argv, capture_output=True, timeout=HOST_ARGV_TIMEOUT,
+                                            check=False).stdout)
 
 
 def _scan_link(iface: str | None) -> dict | None:
