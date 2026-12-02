@@ -242,3 +242,10 @@ def test_bokeh_5006_beside_web_ports_only_stays_an_ordinary_host(tmp_path):
 def test_a_word_bounded_term_inside_a_longer_word_is_neither(name):
     got = sigs(dev([80], name))
     assert "ot-maker" not in got and "medical-maker" not in got, (name, got)
+
+
+def test_the_old_fix1_stand_in_4840_now_marks_a_printer_nic_ot():
+    """FIX 1's tests used 4840 as a made-up site extra that spared a printer NIC (web ports only); since T2 it is OPC UA,
+    an OT signature port: the same device is now fragile and left alone (the cautious direction; those tests use 23456)."""
+    box = dev([80, 443, 4840], "HP Inc.")
+    assert sigs(box)[:1] == ("ot-ics-ports",) and tiers.decide(box, sigs(box), RS).tier == tiers.LEAVE_ALONE
