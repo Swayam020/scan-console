@@ -104,8 +104,12 @@ def fake_ssh(tmp_path, monkeypatch, out: bytes, err: bytes = b"", code: int = 0,
     return SshRunner(HOST, tmp_path / "ssh-pass", partial(siem_ssh_argv, siem_host=HOST)), keep, seen
 
 
+# AGENTS_PY's wire format since NEXT 429 O1: one JSON array per register row
+ROW = b'[6, "pc-a", "192.0.2.5", "any", "active", 1794475000, "Microsoft Windows 11 Pro"]\n'
+
+
 def test_ssh_output_with_invalid_utf8_reads_and_its_noise_line_is_dropped_and_counted(tmp_path, monkeypatch):
-    row = b"6|pc-a|192.0.2.5|any|active|1794475000|Microsoft Windows 11 Pro\n"
+    row = ROW
     runner, keep, seen = fake_ssh(tmp_path, monkeypatch, row + BAD)
     out = runner(AGENTS_PY, [])
     assert "\ufffd" in out and seen["argv"] == siem_ssh_argv([HOST], HOST)   # the vetted argv was the one asked for
@@ -115,7 +119,7 @@ def test_ssh_output_with_invalid_utf8_reads_and_its_noise_line_is_dropped_and_co
 
 
 def test_a_row_with_invalid_utf8_in_a_free_text_field_still_reads(tmp_path, monkeypatch):
-    runner, _, _ = fake_ssh(tmp_path, monkeypatch, b"7|pc-\xff|192.0.2.9|any|active|1794475000|Win\xfe 11\n")
+    runner, _, _ = fake_ssh(tmp_path, monkeypatch, b'[7, "pc-\xff", "192.0.2.9", "any", "active", 1794475000, "Win\xfe 11"]\n')
     (agent,) = parse_agents(runner(AGENTS_PY, []))
     assert agent["ip"] == "192.0.2.9" and agent["name"] == "pc-\ufffd" and agent["os"] == "Win\ufffd 11"
 
@@ -148,8 +152,7 @@ def test_the_scripts_sent_on_stdin_are_ascii():
 
 def test_ssh_banner_of_invalid_utf8_on_stderr_with_exit_0_still_reads(tmp_path, monkeypatch):
     """The likeliest real trigger (safety r0 NIT-2b): a pre-auth banner on ssh's stderr, the answer itself clean."""
-    row = b"6|pc-a|192.0.2.5|any|active|1794475000|Microsoft Windows 11 Pro\n"
-    runner, _, _ = fake_ssh(tmp_path, monkeypatch, row, err=b"Welcome \xa9 " + BAD)
+    runner, _, _ = fake_ssh(tmp_path, monkeypatch, ROW, err=b"Welcome \xa9 " + BAD)
     register = parse_agents(runner(AGENTS_PY, []))
     assert [(a["ip"], a["status"]) for a in register] == [("192.0.2.5", "active")] and register.dropped == 0
 
