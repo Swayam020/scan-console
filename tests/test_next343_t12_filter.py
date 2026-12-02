@@ -31,10 +31,23 @@ NOTE = tf.FIVE + ". Seen: one GET of /status; the matcher needs the product name
 def tables(monkeypatch):
     """tiers.py's maker and product tables (they move there at T6 r1): a stand-in naming the vendors the tests use."""
     from scanengine import tiers
-    monkeypatch.setattr(tiers, "MAKER_VENDORS", {"palo alto networks": frozenset({"paloaltonetworks"}),
-                                                 "example maker": frozenset({"examplevendor"})}, raising=False)
+    monkeypatch.setattr(tiers, "MAKER_VENDORS", {"palo alto networks": maker_row(frozenset({"paloaltonetworks"})),
+                                                 "example maker": maker_row(frozenset({"examplevendor"}))},
+                        raising=False)
     monkeypatch.setattr(tiers, "PRODUCTS", {"net-example": types.SimpleNamespace(
-        tier="infrastructure", pairs=frozenset({("exampleproduct-vendor", "router")}))}, raising=False)
+        cls="network", pairs=frozenset({("exampleproduct-vendor", "router")}))}, raising=False)
+
+
+class maker_row(tuple):
+    """T6 r1's shape (3dd40b9a tiers.Maker): a tuple (class, vendors, by_vendor) read by field; iterating it yields the
+    class string and the flag, never vendor names."""
+    __slots__ = ()
+    cls = property(lambda self: self[0])
+    vendors = property(lambda self: self[1])
+    by_vendor = property(lambda self: self[2])
+
+    def __new__(klass, vendors, cls="network", by_vendor=True):
+        return tuple.__new__(klass, (cls, vendors, by_vendor))
 
 
 def doc_text(*, tid="CVE-2099-0001", tags="cve,kev,examplevendor", severity="critical", vendor="examplevendor",
@@ -361,6 +374,41 @@ def test_a_row_outside_the_scope_is_refused(tmp_path, kw):
 def test_high_non_kev_with_a_product_table_vendor_is_in_scope(tmp_path):
     out = build(tmp_path, {GOOD: doc_text(vendor="exampleproduct-vendor", severity="high", tags="cve")})
     assert out[0].vendor == "exampleproduct-vendor" and not out[0].kev
+
+
+def test_scope_reads_a_maker_row_by_its_vendors_field(tmp_path, monkeypatch):
+    """T6's Maker is a tuple: iterating it gives "network" and True, so scope must read .vendors (else nothing listed)."""
+    from scanengine import tiers
+    monkeypatch.setattr(tiers, "MAKER_VENDORS", {"example maker": maker_row(frozenset({"examplevendor"}))})
+    monkeypatch.setattr(tiers, "PRODUCTS", {})
+    assert tf.scope_vendors() == frozenset({"examplevendor"})
+    assert build(tmp_path, {GOOD: doc_text()})[0].vendor == "examplevendor"
+
+
+@pytest.mark.parametrize("bad", ["maker-plain-set", "maker-vendors-list", "product-no-pairs", "product-pairs-list",
+                                 "maker-vendor-not-str", "product-pair-not-two-str"])
+def test_a_table_row_of_another_shape_means_no_list(tmp_path, monkeypatch, bad):
+    """Fail closed: a row not shaped as T6's (frozenset vendors of str; frozenset pairs of (str, str)) is no scope."""
+    from scanengine import tiers
+    ns = types.SimpleNamespace
+    makers = {"example maker": maker_row(frozenset({"examplevendor"}))}
+    products = {"net-example": ns(cls="network", pairs=frozenset({("exampleproduct-vendor", "router")}))}
+    if bad == "maker-plain-set":
+        makers = {"example maker": frozenset({"examplevendor"})}
+    elif bad == "maker-vendors-list":
+        makers = {"example maker": maker_row(["examplevendor"])}
+    elif bad == "maker-vendor-not-str":
+        makers = {"example maker": maker_row(frozenset({1}))}
+    elif bad == "product-no-pairs":
+        products = {"net-example": ns(cls="network")}
+    elif bad == "product-pairs-list":
+        products = {"net-example": ns(cls="network", pairs=[("exampleproduct-vendor", "router")])}
+    else:
+        products = {"net-example": ns(cls="network", pairs=frozenset({("exampleproduct-vendor",)}))}
+    monkeypatch.setattr(tiers, "MAKER_VENDORS", makers)
+    monkeypatch.setattr(tiers, "PRODUCTS", products)
+    with pytest.raises(TierListError, match="table row"):
+        build(tmp_path, {GOOD: doc_text()})
 
 
 def test_no_tables_in_tiers_means_no_list(tmp_path, monkeypatch):

@@ -253,12 +253,23 @@ def entry(rel: str, raw: bytes, doc: dict) -> TierTemplate:
 def scope_vendors() -> frozenset[str]:
     """Every nuclei vendor tiers.py's maker and product tables name (D.4 scope). The tables move into tiers.py at T6 r1;
     until they are there, nothing is in scope and every list fails (fail closed)."""
-    from scanengine import tiers
+    from scanengine import tiers     # read-only: these two tables, nothing that decides a tier (tests pin it)
     makers, products = getattr(tiers, "MAKER_VENDORS", None), getattr(tiers, "PRODUCTS", None)
     if makers is None or products is None:
         raise TierListError("tiers.py holds no maker or product table yet: no tier list")
-    return frozenset(v for vendors in makers.values() for v in vendors) | frozenset(
-        vendor for product in products.values() for vendor, _p in product.pairs)
+    out: set[str] = set()
+    for row in makers.values():      # T6 r1: Maker(class, vendors, by_vendor), read by field, never iterated
+        vendors = getattr(row, "vendors", None)
+        if not isinstance(vendors, frozenset) or not all(isinstance(v, str) for v in vendors):
+            raise TierListError("a maker table row has no frozenset of vendor names: no tier list")
+        out |= vendors
+    for row in products.values():    # Product(class, pairs): frozenset of (vendor, product)
+        pairs = getattr(row, "pairs", None)
+        if not isinstance(pairs, frozenset) or not all(
+                isinstance(p, tuple) and len(p) == 2 and all(isinstance(x, str) for x in p) for p in pairs):
+            raise TierListError("a product table row has no frozenset of (vendor, product) pairs: no tier list")
+        out |= {vendor for vendor, _product in pairs}
+    return frozenset(out)
 
 
 def in_scope(item: TierTemplate, vendors: frozenset[str]) -> bool:

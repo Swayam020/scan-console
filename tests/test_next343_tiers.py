@@ -16,6 +16,7 @@ What is pinned here:
 Synthetic RFC 5737 addresses; maker names as the IEEE registry prints them; made-up MACs."""
 import ast
 import dataclasses
+import re
 from pathlib import Path
 
 import pytest
@@ -631,7 +632,106 @@ def test_only_the_guard_may_import_tiers():
                 continue
             if "scanengine.tiers" in _imports(path):
                 importers.append(path.relative_to(REPO).as_posix())
-    assert set(importers) <= {"scanengine/guard.py", "scanengine/lightjudge.py", "scanengine/tierselect.py"}, importers
+    assert set(importers) <= {"scanengine/guard.py", "scanengine/lightjudge.py", "scanengine/tierfilter.py",
+                                "scanengine/tierselect.py"}, importers
+
+
+# T12 (pen ruling 3 Dec): tierfilter.py may import tiers ONLY to read its two vendor tables (v6.1 D.4 scope); the pin
+# below holds it to that: no other name of tiers, no function that decides a tier, no other way in.
+TIERFILTER_TIERS_READS = frozenset({"MAKER_VENDORS", "PRODUCTS"})
+
+
+def _tierfilter_tiers_problems(source: str) -> list[str]:
+    """Every way `source` reaches scanengine.tiers other than `from scanengine import tiers` (no alias) whose name is
+    used only as `tiers.<table>` or `getattr(tiers, "<table>"[, default])` with <table> in TIERFILTER_TIERS_READS."""
+    tree = ast.parse(source)
+    parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    problems, binds = [], 0
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level:
+                problems.append(f"relative import (level {node.level}) {module!r}")
+            elif module == "scanengine.tiers" or module.startswith("scanengine.tiers."):
+                problems.append(f"from {module} import {[a.name for a in node.names]}")
+            elif module == "scanengine":
+                for alias in node.names:
+                    if alias.name == "*":
+                        problems.append("from scanengine import *")
+                    elif alias.name == "tiers":
+                        if alias.asname is not None:
+                            problems.append(f"tiers imported as {alias.asname}")
+                        binds += 1
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "scanengine.tiers" or alias.name.startswith("scanengine.tiers.") or (
+                        alias.name == "scanengine" and alias.asname):
+                    problems.append(f"import {alias.name}" + (f" as {alias.asname}" if alias.asname else ""))
+        elif isinstance(node, ast.Attribute) and node.attr == "tiers":
+            problems.append("an attribute named tiers")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and (
+                node.value.strip() == "tiers" or re.search(r"scanengine[./]tiers\b", node.value)):
+            problems.append(f"a string naming the module: {node.value[:40]!r}")   # prose naming tiers.py is fine
+        elif isinstance(node, ast.Name) and node.id == "tiers":
+            up = parent.get(node)
+            table = (isinstance(up, ast.Attribute) and up.value is node and isinstance(up.ctx, ast.Load)
+                     and up.attr in TIERFILTER_TIERS_READS)
+            got = (isinstance(up, ast.Call) and isinstance(up.func, ast.Name) and up.func.id == "getattr"
+                   and up.args and up.args[0] is node and 2 <= len(up.args) <= 3 and not up.keywords
+                   and isinstance(up.args[1], ast.Constant) and up.args[1].value in TIERFILTER_TIERS_READS)
+            if not (table or got):
+                problems.append(f"tiers used at line {node.lineno} other than to read {sorted(TIERFILTER_TIERS_READS)}")
+        elif isinstance(node, (ast.arg, ast.FunctionDef, ast.ClassDef, ast.alias)) and (
+                getattr(node, "arg", None) == "tiers" or getattr(node, "name", None) == "tiers"
+                and not isinstance(node, ast.alias) or isinstance(node, ast.alias) and node.asname == "tiers"):
+            problems.append("a binding named tiers")
+    if binds > 1:
+        problems.append(f"{binds} imports of tiers (one only)")
+    return problems
+
+
+def test_tierfilter_reads_only_the_vendor_tables_from_tiers():
+    source = (REPO / "scanengine" / "tierfilter.py").read_text()
+    assert _tierfilter_tiers_problems(source) == []
+    assert "scanengine.tiers" in _imports(REPO / "scanengine" / "tierfilter.py")     # the read the allowance is for
+
+
+_GOOD_READ = "def f():\n    from scanengine import tiers\n    return getattr(tiers, 'MAKER_VENDORS', None), tiers.PRODUCTS\n"
+
+
+@pytest.mark.parametrize("source", [
+    "from scanengine.tiers import MAKER_VENDORS\n",
+    "from scanengine.tiers import entry_allowed\n",
+    "from scanengine import tiers as t\nt.decide\n",
+    "from scanengine import tiers\ntiers.decide(1)\n",
+    "from scanengine import tiers\ntiers.entry_allowed\n",
+    "from scanengine import tiers\ngetattr(tiers, 'decide')\n",
+    "from scanengine import tiers\nname = 'MAKER_VENDORS'\ngetattr(tiers, name)\n",
+    "from scanengine import tiers\ngetattr(tiers, 'PRODUCTS', None, 1)\n",
+    "from scanengine import tiers\nx = tiers\n",
+    "from scanengine import tiers\nf(tiers)\n",
+    "from scanengine import tiers\nvars(tiers)['decide']\n",
+    "from scanengine import tiers\ntiers.MAKER_VENDORS = {}\n",
+    "from scanengine import tiers\ndef tiers(): pass\n",
+    "from . import tiers\ntiers.PRODUCTS\n",
+    "from .tiers import PRODUCTS\n",
+    "import scanengine.tiers\nscanengine.tiers.PRODUCTS\n",
+    "import scanengine as se\nse.tiers.PRODUCTS\n",
+    "import scanengine\nscanengine.tiers.PRODUCTS\n",
+    "from scanengine import *\n",
+    "import importlib\nimportlib.import_module('scanengine.tiers')\n",
+    "import sys\nsys.modules['scanengine.tiers'].decide\n",
+    "import scanengine\ngetattr(scanengine, 'tiers').decide\n",
+    "__import__('scanengine', fromlist=['tiers'])\n",
+    "def f(tiers):\n    return tiers.PRODUCTS\n",
+    _GOOD_READ + "def g():\n    from scanengine import tiers\n    return tiers.PRODUCTS\n",
+])
+def test_the_tierfilter_pin_refuses_every_other_way_in(source):
+    assert _tierfilter_tiers_problems(source), source
+
+
+def test_the_tierfilter_pin_allows_the_table_read():
+    assert _tierfilter_tiers_problems(_GOOD_READ) == []
 
 
 def test_tiers_is_pure():
