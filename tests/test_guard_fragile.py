@@ -483,7 +483,9 @@ def run_small(tmp_path, monkeypatch, net=None, profile_name="standard", seen=Non
 # test on that tree, twice): every stage's state and the counts that say which hosts each stage
 # picked. The check must change none of them. (actual_s and the tls targets file hash vary by run.)
 BEFORE_STATES = {"discover": "done", "ports": "done", "versions": "done", "smb": "done",
-                 "web": "done", "tls": "done", "ssh": "done", "wazuh": "skipped", "analyse": "done"}
+                 "web": "done", "login": "skipped", "tls": "done", "ssh": "done", "wazuh": "skipped", "analyse": "done"}
+# NEXT 409: login is skipped here because this fake run's site never set default_login_read; the
+# stage's own tests (test_next409_login.py) pin what it does when the site turns it on
 BEFORE_COUNTS = {
     "discover": {"live": 8, "targets": 13, "tcp": 8, "ping": "used", "via_names": 0},
     "ports": {"hosts": 8, "open_ports": 15, "with_open": 6, "scanner": "naabu+nmap"},

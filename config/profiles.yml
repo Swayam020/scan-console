@@ -15,12 +15,12 @@ quick:
   top_ports: 100
   nuclei: false
 standard:
-  stages: [discover, ports, versions, smb, web, tls, ssh, wazuh]
+  stages: [discover, ports, versions, smb, web, login, tls, ssh, wazuh]
   top_ports: 1000
   nuclei: true
   extra_ports: [11434, 7860, 8188, 6274, 6333]
   common_ports: true
 full:
-  stages: [discover, ports, versions, smb, web, tls, ssh, wazuh]
+  stages: [discover, ports, versions, smb, web, login, tls, ssh, wazuh]
   top_ports: full
   nuclei: true

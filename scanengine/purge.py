@@ -68,7 +68,7 @@ RAW_NAMES = ("arp.txt", "naabu.json", "naabu-extra.json", "naabu-extra-fragile.j
 # takes its class; `inventory.json` and `findings.json` are derived, not records, because
 # `scan rebuild` regenerates them from this run's own raw (D3).
 DERIVED_NAMES = ("hosts.json", "ports.json", "versions.json", "smb.json", "tls.json", "ssh.json",
-                 "wazuh.json", "web-services.json", "inventory.json", "findings.json", "diff.json",
+                 "wazuh.json", "login.json", "web-services.json", "inventory.json", "findings.json", "diff.json",
                  "rule-stats.json",      # scanengine/rulestats.py: `scan rebuild` rewrites it (E9)
                  "accuracy.json",        # scanengine/accuracy.py: `scan validate` rewrites it from inventory + truth
                  # `scan validate --site S --all`, at the site's top level: it belongs to no run, so a purge keeps

@@ -82,6 +82,9 @@ class StageContext:
     # the site's `ports: extra:` (Site.ports_extra()): ports beyond the profile's, scanned as a
     # second call of a stage's own; () = the site asked for nothing beyond its profile's ports
     ports_extra: tuple[int, ...] = ()
+    # NEXT 409 (CAM-DEFLOGIN-1N): the site's `default_login_read: true` (Site.default_login_read);
+    # False = the site did not turn the vendor default-login read on, and the stage skips (stages/login.py)
+    login_read: bool = False
 
     @property
     def label(self) -> str:

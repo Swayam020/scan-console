@@ -191,7 +191,8 @@ def test_web_needs_ports_only_so_quick_can_run_httpx():
 
 def test_tls_runs_after_web_and_needs_ports():
     from scanengine.pipeline import DEPENDS, STAGE_ORDER, default_registry
-    assert STAGE_ORDER.index("tls") == STAGE_ORDER.index("web") + 1
+    # NEXT 409: login sits between (it reads web's answers), so tls is two after web, not one
+    assert STAGE_ORDER.index("tls") == STAGE_ORDER.index("login") + 1 == STAGE_ORDER.index("web") + 2
     assert DEPENDS["tls"] == "ports" and "tls" in default_registry()
 
 
@@ -205,7 +206,7 @@ def test_ssh_runs_after_tls_and_needs_ports():
 def test_profiles_select_the_m5_stages():
     import yaml
     from scanengine.pipeline import STAGE_ORDER
-    assert STAGE_ORDER == ("discover", "ports", "versions", "smb", "web", "tls", "ssh", "wazuh")
+    assert STAGE_ORDER == ("discover", "ports", "versions", "smb", "web", "login", "tls", "ssh", "wazuh")
     profiles = yaml.safe_load((CONFIG / "profiles.yml").read_text())
     assert profiles["quick"] == {"stages": ["discover", "ports", "web", "wazuh"],
                                  "top_ports": 100, "nuclei": False}      # web = httpx only

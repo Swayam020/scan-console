@@ -49,17 +49,18 @@ from scanengine.site import SiteError, scope_sha256
 from scanengine.sitelock import LockHeld, acquire_print
 from scanengine.stages import StageContext, confirmed_only, usable
 
-STAGE_ORDER = ("discover", "ports", "versions", "smb", "web", "tls", "ssh", "wazuh")
+STAGE_ORDER = ("discover", "ports", "versions", "smb", "web", "login", "tls", "ssh", "wazuh")
 # web needs ports only: it takes candidates from versions.json when that stage ran, else from
-# ports.json, so the quick profile (no versions) still runs httpx
+# ports.json, so the quick profile (no versions) still runs httpx. login follows web: its targets
+# are the web answers httpx already recorded (NEXT 409, CAM-DEFLOGIN-1N).
 DEPENDS = {"ports": "discover", "versions": "ports", "smb": "ports", "web": "ports",
-           "tls": "ports", "ssh": "ports"}
+           "login": "web", "tls": "ports", "ssh": "ports"}
 
 
 def default_registry() -> dict:
-    from scanengine.stages import discover, ports, smb, ssh, tls, versions, web, wazuh
+    from scanengine.stages import discover, login, ports, smb, ssh, tls, versions, web, wazuh
     return {"discover": discover.run, "ports": ports.run, "versions": versions.run,
-            "smb": smb.run, "web": web.run, "tls": tls.run, "ssh": ssh.run,
+            "smb": smb.run, "web": web.run, "login": login.run, "tls": tls.run, "ssh": ssh.run,
             "wazuh": wazuh.run}
 
 
@@ -82,7 +83,7 @@ HV_GRACE_S = 15.0                       # then each started read gets this long 
 # a probe stage whose estimate does not fit in what is left of min(budget, authorised window). Only these may be left out;
 # discover and ports are never left out but count; wazuh, vulns, analyse and the post stages (the AI notes, the report) are
 # neither left out nor counted. The budget never sets guard.stopped, never kills a stage and changes no rate or timeout.
-BUDGET_STAGES = ("versions", "smb", "web", "tls", "ssh")
+BUDGET_STAGES = ("versions", "smb", "web", "login", "tls", "ssh")
 BUDGET_COUNTED = ("discover", "ports") + BUDGET_STAGES
 _monotonic = time.monotonic                 # the budget's clock: a wall-clock jump never skips or admits a stage
 POLL_S = 0.2                            # how often a post stage looks at Stop while it waits

@@ -685,6 +685,8 @@ def cmd_run(args) -> int:
                            # site asked for on top of the profile's
                            targets=tuple(named.items) if named is not None else (),
                            ports_extra=site.ports_extra(),
+                           # NEXT 409: the site's default-login read switch (site.yml default_login_read)
+                           login_read=site.default_login_read,
                            # NEXT 277: the site's time budget, lowered (never raised) by the engagement's (RED 3);
                            # None = no budget, today's run; pipeline.BUDGET_STAGES
                            time_budget_s=effective_time_budget(site.time_budget_s, auth.time_budget_s))
