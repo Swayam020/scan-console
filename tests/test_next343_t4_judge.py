@@ -4,9 +4,11 @@
 - OT_MEDICAL_TEXT, PROMOTION_PATTERNS and OLD_SOFTWARE: every row has an id, a hit and a near-miss here (a row added
   without both fails the coverage tests). The pen's rule: bare "ABB", "Siemens" and "Philips" never count alone; a vendor
   name alone never promotes (pen Q2).
-- judge: only answers with error None count (a truncated http answer too); anything unreadable counts for nothing and
-  blocks promotion; two tiers named means no promotion; the run date is passed in; never raises; its output satisfies
-  tiers._reads_ok.
+- judge: OT/medical text and old software count from any answer with readable text, whatever its error; promotion only
+  from answers whose error is None (a truncated http answer too) (343-T4 Q1). An entry it cannot read counts for nothing
+  and blocks promotion; input it cannot read at all (not a dict, or an internal error) is lightjudge.UNREADABLE, which
+  tiers.after_reads turns into leave_alone (343-T4 Q2). Two tiers named means no promotion; the run date is passed in;
+  never raises.
 - I7 through judge then tiers.after_reads, with the real built-in ruleset's decisions: OT text blocks promotion, old
   software beats a promotion pattern, and only a rule-4 decision is promoted.
 Addresses 192.0.2.x / 198.51.100.x and names example.com only."""
@@ -438,17 +440,87 @@ def test_no_reads_is_no_verdict():
     assert judge({}, RUN) == Reads()
 
 
+def test_the_unreadable_verdict_is_not_a_reads_so_after_reads_leaves_the_device_alone():
+    """343-T4 Q2 (pen): judge's answer for input it cannot read at all is lightjudge.UNREADABLE, a frozen value that is
+    not a tiers.Reads, so tiers._reads_ok fails and after_reads (unchanged) gives leave_alone."""
+    u = lightjudge.UNREADABLE
+    assert not isinstance(u, Reads) and tiers._reads_ok(u) is False
+    assert isinstance(u.why, str) and u.why
+    with pytest.raises(Exception):
+        u.why = "x"
+    for d in (decide(ROUTER), decide(CAMERA), decide(INFRA_BOX)):
+        assert tiers.after_reads(d, u).tier == LEAVE_ALONE
+
+
 @pytest.mark.parametrize("bad", [None, [], "x", 7, [((IP, 80, "http"), None)], MappingProxyType(http(title="EdgeOS"))])
-def test_light_reads_that_are_not_a_dict_give_nothing(bad):
-    assert judge(bad, RUN) == Reads()
+def test_light_reads_that_are_not_a_dict_are_unreadable_and_leave_the_device_alone(bad):
+    got = judge(bad, RUN)
+    assert got is lightjudge.UNREADABLE
+    assert tiers.after_reads(decide(ROUTER), got).tier == LEAVE_ALONE
+    assert tiers.after_reads(decide(INFRA_BOX), got).tier == LEAVE_ALONE
 
 
-@pytest.mark.parametrize("error", ["timeout", "closed", "incomplete", "garbage", "stopped", "tls", "error"])
-def test_an_answer_with_an_error_counts_for_nothing(error):
+def test_an_internal_exception_is_unreadable_and_leaves_the_device_alone(monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("judge broke")
+    monkeypatch.setattr(lightjudge, "_judge", boom)
+    got = judge(http(title="EdgeOS"), RUN)
+    assert got is lightjudge.UNREADABLE
+    assert tiers.after_reads(decide(ROUTER), got).tier == LEAVE_ALONE
+    assert tiers.after_reads(decide(CAMERA), got).tier == LEAVE_ALONE
+
+
+def test_no_reads_made_changes_nothing():
+    """None (the caller made no light read) and judge on an empty dict both leave the decision as it was."""
+    assert judge({}, RUN) == Reads()
+    for d in (decide(ROUTER), decide(CAMERA), decide(INFRA_BOX)):
+        assert tiers.after_reads(d, None) == d
+        assert tiers.after_reads(d, judge({}, RUN)) == d
+
+
+ERRORS = ["timeout", "closed", "incomplete", "garbage", "stopped", "tls", "error", "no_banner", "too_large"]
+
+
+@pytest.mark.parametrize("error", ERRORS)
+def test_an_errored_answer_counts_for_ot_text_and_old_software_but_never_promotes(error):
+    """343-T4 Q1 (pen): caution counts from any answer with readable text, whatever its error; promotion only from an
+    answer whose error is None."""
     reads = {**http(title="SIMATIC S7-1500", server="Boa/0.94", error=error),
              **ssh(b"SSH-2.0-dropbear_2012.55\r\n", error=error), **tls(make_cert(subject_o="Moxa"), error=error)}
-    assert judge(reads, RUN) == Reads()
+    assert judge(reads, RUN) == Reads(ot_text=True, old_software=True)
     assert judge(http(title="EdgeOS", error=error), RUN) == Reads()
+    assert judge(ssh(b"SSH-2.0-ROSSSH\r\n", error=error), RUN) == Reads()
+    assert judge(tls(make_cert(subject_o="Moxa"), error=error), RUN) == Reads(ot_text=True)
+    assert judge(http(server="RomPager/4.07", error=error), RUN) == Reads(old_software=True)
+
+
+def test_an_incomplete_simatic_title_leaves_the_device_alone():
+    reads = judge(http(title="SIMATIC S7-1500", error="incomplete"), RUN)
+    assert reads.ot_text is True
+    assert tiers.after_reads(decide(ROUTER), reads).tier == LEAVE_ALONE
+    assert tiers.after_reads(decide(ROUTER, ot_light=True), reads, ot_light=True).tier == TRULY_FRAGILE
+
+
+def test_an_errored_promotion_title_does_not_promote():
+    reads = judge(http(title="RouterOS router configuration page", error="incomplete"), RUN)
+    assert reads == Reads()
+    assert tiers.after_reads(decide(ROUTER), reads) == decide(ROUTER)
+    mixed = judge({**http(title="AXIS M3045-V Network Camera", error="timeout", port=8080), **http(title="EdgeOS")}, RUN)
+    assert mixed == Reads(product_tier=INFRASTRUCTURE, product_pattern="net-ubiquiti-edgeos")   # only clean ones name
+
+
+def test_an_errored_partial_dropbear_banner_is_old_software():
+    for banner in (b"SSH-2.0-dropbear_2012.55", b"SSH-2.0-dropbear_2012.55 partial comm"):
+        reads = judge(ssh(banner, error="incomplete"), RUN)
+        assert reads.old_software is True
+        assert tiers.after_reads(decide(INFRA_BOX), reads).tier == TRULY_FRAGILE
+
+
+def test_an_errored_answer_with_unreadable_fields_or_certificate_blocks_promotion():
+    for key, answer in (((IP2, 80, "http"), Odd(**{**GOOD_HTTP, "error": "incomplete", "title": b"SIMATIC"})),
+                        ((IP2, 443, "tls"), Odd(kind="tls", error="timeout", cert_der=b"\x30\x03\x02\x01")),
+                        ((IP2, 22, "ssh"), Odd(kind="ssh", error="incomplete", banner="SSH-2.0-dropbear_2012.55"))):
+        assert judge({**http(title="EdgeOS"), key: answer}, RUN) == Reads()
 
 
 def test_a_truncated_http_answer_still_counts():
@@ -474,7 +546,7 @@ class Raising:
 
 
 GOOD_HTTP = dict(kind="http", error=None, answered=True, title=None, server=None)
-UNREADABLE = {
+BAD_ENTRIES = {
     "kind-mismatch": ((IP, 80, "http"), Odd(**{**GOOD_HTTP, "kind": "ssh"})),
     "unknown-kind": ((IP, 80, "gopher"), Odd(**{**GOOD_HTTP, "kind": "gopher"})),
     "title-bytes": ((IP, 80, "http"), Odd(**{**GOOD_HTTP, "title": b"SIMATIC"})),
@@ -494,15 +566,20 @@ UNREADABLE = {
 }
 
 
-@pytest.mark.parametrize("tag", sorted(UNREADABLE))
+@pytest.mark.parametrize("tag", sorted(BAD_ENTRIES))
 def test_an_unreadable_answer_counts_for_nothing_and_blocks_promotion(tag):
-    key, answer = UNREADABLE[tag]
+    """343-T4 Q2: one bad entry only blocks promotion; it never forces leave_alone. The tier stays as earned."""
+    key, answer = BAD_ENTRIES[tag]
     reads = {**http(title="EdgeOS", ip=IP2, port=8080), key: answer}
-    assert judge(reads, RUN) == Reads()
+    got = judge(reads, RUN)
+    assert got == Reads() and tiers._reads_ok(got)
+    assert tiers.after_reads(decide(ROUTER), got) == decide(ROUTER)          # rule 4: not promoted, not left alone
+    assert tiers.after_reads(decide(CAMERA), got) == decide(CAMERA)          # rule 3: embedded, as earned
+    assert tiers.after_reads(decide(INFRA_BOX), got) == decide(INFRA_BOX)    # rule 3: infrastructure, as earned
 
 
 def test_an_unreadable_answer_does_not_hide_other_answers_caution():
-    key, answer = UNREADABLE["raising"]
+    key, answer = BAD_ENTRIES["raising"]
     reads = {key: answer, **http(title="SIMATIC", server="Boa/0.94", ip=IP2, port=8080)}
     assert judge(reads, RUN) == Reads(ot_text=True, old_software=True)
 
@@ -536,7 +613,7 @@ def test_one_tier_named_by_several_patterns_records_every_id_in_table_order():
     assert judge(a, RUN) == judge(b, RUN) == want
 
 
-def test_judge_never_raises_and_its_output_is_always_readable():
+def test_judge_never_raises_and_gives_a_readable_reads_or_the_unreadable_verdict():
     class BadDict(dict):
         def items(self):
             raise RuntimeError("items")
@@ -544,13 +621,16 @@ def test_judge_never_raises_and_its_output_is_always_readable():
         def __iter__(self):
             raise RuntimeError("iter")
 
-    cases = [None, {}, BadDict(http(title="EdgeOS")), *({k: v} for k, v in UNREADABLE.values()),
+    cases = [None, {}, BadDict(http(title="EdgeOS")), *({k: v} for k, v in BAD_ENTRIES.values()),
              http(title="x" * 100000), http(server="Boa/" + "1." * 50000), ssh(b"SSH-2.0-" + b"\xff" * 100000),
              tls(b"\x30\x84\xff\xff\xff\xff"), {(IP, 80, "http"): LightAnswer(kind="http", error=None, answered=True,
                                                                            title="EdgeOS", server="Boa/0.9")}]
     for case in cases:
         got = judge(case, RUN)
-        assert tiers._reads_ok(got), case
+        if type(case) is dict:
+            assert tiers._reads_ok(got), case                   # a dict is judged entry by entry
+        else:
+            assert got is lightjudge.UNREADABLE, case            # None, a dict subclass: not judged at all
 
 
 def test_judge_caps_long_text_before_matching():
@@ -578,11 +658,13 @@ def decide(device, **kw) -> Decision:
 ROUTER = dev([22, 80], "TP-LINK TECHNOLOGIES CO.,LTD.")         # nothing earned: rule 4 (I16)
 CAMERA = dev([80, 554], "Hangzhou Hikvision Digital Technology Co.,Ltd.")    # earned embedded: rule 3
 OT_BOX = dev([502, 80], "Acme Widgets Ltd")                    # forced OT: rule 1, or rule 2 under fragile_ot_light
+INFRA_BOX = dev([22, 443], "NETGEAR")                          # earned infrastructure: rule 3 (Ruling 4)
 
 
 def test_the_fixture_decisions():
     assert (decide(ROUTER).tier, decide(ROUTER).rule, decide(ROUTER).promotable) == (TRULY_FRAGILE, 4, True)
     assert (decide(CAMERA).tier, decide(CAMERA).rule) == (EMBEDDED, 3)
+    assert (decide(INFRA_BOX).tier, decide(INFRA_BOX).rule) == (INFRASTRUCTURE, 3)
     assert (decide(OT_BOX).tier, decide(OT_BOX, ot_light=True).tier, decide(OT_BOX, ot_light=True).rule) == \
         (LEAVE_ALONE, TRULY_FRAGILE, 2)
 
