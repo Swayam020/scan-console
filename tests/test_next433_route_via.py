@@ -11,12 +11,15 @@ O2: a neighbour entry ending ` proto X` (a learned entry) has its state before t
 O3: a host whose `ip` cannot be run (OSError) used to raise out of run.local_ips into the CLI and the console; the
 scanner's own addresses are now NOT READ, which refuses the run (an empty set would scan this machine itself).
 Text in, RFC 5737 addresses and RFC 7042 MACs only; no `ip` is run."""
+import json
 from types import SimpleNamespace
 
 import pytest
 
 from scanengine import authority, hostnet, parsers, run, scopeprop
+from test_quickstart import fresh  # noqa: F401  (a fixture)
 from test_run_free_mode import acked  # noqa: F401  (the fixture)
+from test_scope_propose_cli import sites  # noqa: F401  (a fixture)
 
 MAC = "00:00:5e:00:53:01"
 ADDR = ("1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever\n"
@@ -190,7 +193,7 @@ def test_minor1_a_default_route_this_reader_cannot_place_is_unread_not_no_route(
     assert net.no_gateway_reason == scopeprop.NG_UNREAD and scopeprop.NG_UNREAD not in scopeprop.NO_GATEWAY_REASONS
     assert any("default route could not be read" in n and "cannot be acknowledged" in n for n in p.notes)
     site = make_site(tmp_path)
-    with pytest.raises(AuthorisationError, match="no reason why"):
+    with pytest.raises(AuthorisationError, match="default route could not be read: this network cannot be acknowledged"):
         acknowledge(site, net, token=network_token(site, net), now=NOW)
 
 
@@ -287,7 +290,7 @@ def _kernel(asked):
 def test_od2_a_range_holding_the_link_broadcast_is_refused(allowed):
     import ipaddress
     why = authority._leaks(ipaddress.IPv4Network(allowed), network(), ADDR, _kernel([]))
-    assert len(why) == 1 and "192.0.2.255" in why[0] and "broadcast address" in why[0]
+    assert len(why) == 1 and "192.0.2.255" in why[0] and "eth0's broadcast address" in why[0]
 
 
 @pytest.mark.parametrize("kind", sorted(parsers.ROUTE_TYPES - {"unicast"}))
@@ -295,7 +298,7 @@ def test_od2_every_typed_answer_on_the_link_is_refused(kind):
     import ipaddress
     why = authority._leaks(ipaddress.IPv4Network("192.0.2.9/32"), network(), ADDR,
                            lambda ip: f"{kind} {ip} dev eth0 table local src 192.0.2.5 uid 0 \n    cache \n")
-    assert len(why) == 1 and f"a {kind} address" in why[0]
+    assert len(why) == 1 and f"answered as {kind}, not as one host" in why[0]
 
 
 def test_od2_a_unicast_answer_is_a_host():
@@ -313,6 +316,68 @@ def test_od2_a_normal_run_with_the_scanner_inside_its_allowed_network_still_pass
     asked.clear()
     assert authority._leaks(ipaddress.IPv4Network("192.0.2.4/31"), network(), ADDR, _kernel(asked)) == []
     assert asked == ["192.0.2.4"]                                   # .5 is this machine's own: not asked
-    asked.clear()
-    assert authority._leaks(ipaddress.IPv4Network("192.0.2.0/24"), network(), ADDR,
-                            lambda ip: _kernel(asked)("192.0.2.5")) != []   # had it been asked, `local` refuses
+    why = authority._leaks(ipaddress.IPv4Network("192.0.2.0/24"), network(), ADDR,      # had it been asked, on eth0:
+                           lambda ip: f"local {ip} dev eth0 table local src 192.0.2.5 uid 0 \n    cache <local> \n")
+    assert len(why) == 1 and "answered as local" in why[0]                               # the type alone refuses it
+
+
+# --- fix round 2: critical r1 (5c14510a) MINOR-1 and NIT-1 -----------------------------------------------------
+
+def _unread_texts():
+    """A host on 192.0.2.0/24 whose default-route answer has a word this reader does not know before `dev`."""
+    from test_authorisation import A, texts
+    addr, route, neigh = texts(**A)
+    return addr, route.replace(" via ", " frob 1 via ", 1), neigh
+
+
+def test_r1_minor1_the_screen_offers_no_token_and_names_the_cause(tmp_path):
+    from scanengine import authorisation
+    from test_authorisation import make_site
+    site = make_site(tmp_path)
+    (net,) = scopeprop.propose(*_unread_texts()).networks
+    assert authorisation.route_unread(net)
+    text = "\n".join(authorisation.screen(site, net))
+    assert "token:" not in text and authorisation.ROUTE_UNREAD in text and "address range only" not in text
+    from test_authorisation import A, ack, net as read_net
+    acked_now = ack(site, read_net(**A))                       # acknowledged behind its gateway; the route now unread
+    assert authorisation.check_ack(acked_now, site, net) == [authorisation.ROUTE_UNREAD]
+
+
+def test_r1_minor1_the_consoles_quickstart_refuses_before_any_site_is_made(fresh, monkeypatch, capsys):
+    from test_quickstart_site_per_network import FLAG, quick_json, writes_nothing
+    from test_run_free_mode import on_host
+    on_host(monkeypatch, _unread_texts())
+    rc, doc, err = quick_json(capsys, *FLAG)
+    assert rc == 2 and doc["status"] == "refused" and "default route could not be read" in err
+    assert "token" not in json.dumps(doc).lower().replace("_token", "")
+    writes_nothing(fresh, doc)
+
+
+def test_r1_minor1_scope_propose_points_nowhere_and_authorise_refuses_with_no_token(sites, monkeypatch, capsys):
+    from scanengine import cli
+    from test_scope_propose_cli import propose_cli, site_new
+    site_new()
+    capsys.readouterr()
+    assert propose_cli(monkeypatch, _unread_texts(), "--site", "lab", "--write") == 0
+    out = capsys.readouterr().out
+    assert "next:" not in out and "token:" not in out and "default route could not be read" in out
+    assert "address range only" not in out
+    rc = cli.main(["site", "authorise", "--site", "lab"])
+    captured = capsys.readouterr()
+    assert rc == 2 and "default route could not be read" in captured.err and "token:" not in captured.out
+
+
+@pytest.mark.parametrize("allowed", ["192.0.2.255/32", "192.0.2.254/31", "192.0.2.0/32", "192.0.2.0/31"])
+def test_r1_nit1_the_link_broadcast_or_network_address_is_refused_with_no_route_type(allowed):
+    """macOS prints no route type: the arithmetic refuses it on every host."""
+    import ipaddress
+    why = authority._leaks(ipaddress.IPv4Network(allowed), network(), ADDR,
+                           lambda ip: f"{ip} dev eth0 src 192.0.2.5 uid 0 \n    cache \n")
+    assert len(why) == 1 and "not one host" in why[0] and ("broadcast address" in why[0] or "network address" in why[0])
+
+
+@pytest.mark.parametrize("allowed", ["192.0.2.9/32", "192.0.2.8/31", "192.0.2.252/30", "192.0.2.0/24"])
+def test_r1_nit1_an_ordinary_narrow_or_whole_range_still_passes(allowed):
+    import ipaddress
+    assert authority._leaks(ipaddress.IPv4Network(allowed), network(), ADDR,
+                            lambda ip: f"{ip} dev eth0 src 192.0.2.5 uid 0 \n    cache \n") == []

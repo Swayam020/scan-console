@@ -137,6 +137,13 @@ def _leaks(allowed: ipaddress.IPv4Network, network: Network, addr_text: str,
         if iface != network.iface and subnet.overlaps(allowed):
             return [f"part of {allowed} is on {iface} ({ip}/{subnet.prefixlen}), not only on "
                     f"{network.iface}: {NARROW}"]
+    if own is not None and own.prefixlen <= 30 and allowed.prefixlen >= 31:
+        # NEXT 433 critical r1 NIT-1: a /31 or /32 scans every address it holds, so one holding the link's broadcast
+        # (or its network address) would reach every host on the link, denied and fragile included; by arithmetic,
+        # so a host that prints no route type (macOS) is refused too
+        for edge, what in ((own.broadcast_address, "broadcast"), (own.network_address, "network")):
+            if edge in allowed:
+                return [f"{edge} in {allowed} is {network.iface}'s {what} address ({own}), not one host: {NARROW}"]
     for ip in _probe_ends(allowed, set(attached)):     # never this machine's own address (they answer `local`)
         route = parse_route_get(ask_route(ip))
         via, dev = (route.via, route.dev) if route else (None, None)
@@ -145,7 +152,7 @@ def _leaks(allowed: ipaddress.IPv4Network, network: Network, addr_text: str,
         if route.kind not in (None, "unicast"):
             # NEXT 433 OD-2: a typed answer (broadcast, local, multicast...) is not a host on the link: a /32 or
             # /31 holding the link's broadcast address would probe every host on it, denied and fragile included
-            return [f"{ip} in {allowed} is a {route.kind} address, not one host on {network.iface}: {NARROW}"]
+            return [f"{ip} in {allowed} is answered as {route.kind}, not as one host on {network.iface}: {NARROW}"]
         if via == "?":
             return [f"part of {allowed} is routed through a gateway this check could not read, not on "
                     f"{network.iface}'s own link: {NARROW}"]
