@@ -100,3 +100,47 @@ def test_the_real_guard_starts_ssh_audit_with_the_skip(tmp_path):
     record = [json.loads(x) for x in (tmp_path / "audit.jsonl").read_text().splitlines()][-1]
     assert record["result"] == "ALLOWED" and record["tool"] == "ssh-audit"
     assert "--skip-rate-test" in json.dumps(record)
+
+
+# --- safety r0 MINOR-2 (pen 2 Dec): a build that does not know the forced flag is refused at the start, by name -------
+
+OLD_HELP = "# ssh-audit v2.0.0, https://github.com/jtesta/ssh-audit\nusage: ssh-audit [-h] [-1] [-2] [-4] [-6] [-b] [-c]\n"
+NEW_HELP = ("# ssh-audit v3.9.0, https://github.com/jtesta/ssh-audit\n"
+            "  --skip-rate-test      skip the connection rate test during standard audits\n")
+
+
+def _help(text):
+    import subprocess
+
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, stdout=text, stderr="")
+    return run
+
+
+def test_the_needed_flag_is_the_forced_one():
+    from scanengine import tools
+    assert tools.NEEDED_FLAGS == {"ssh-audit": SSH_AUDIT_FORCED[0]}
+
+
+def test_an_ssh_audit_without_the_flag_is_too_old_not_confirmed():
+    from scanengine import tools
+    assert tools.identity_check("ssh-audit", "/opt/ssh-audit", run=_help(OLD_HELP)) is tools.Identity.TOO_OLD
+    assert tools.identity_check("ssh-audit", "/opt/ssh-audit", run=_help(NEW_HELP)) is tools.Identity.CONFIRMED
+
+
+def test_a_too_old_ssh_audit_is_kept_out_of_the_guard_with_a_clear_reason(monkeypatch):
+    from scanengine import tools
+    monkeypatch.setattr(tools, "find", lambda name, search=None: f"/opt/{name}")
+    row = tools._tool_info("ssh-audit", None, True, _help(OLD_HELP))
+    assert row.rejected == ("ssh-audit is too old: its help lists no --skip-rate-test, which every call needs; "
+                            "install a newer ssh-audit")
+    assert "/opt" not in row.rejected                   # path-free: it reaches run.json and the report
+    assert "ssh-audit" not in tools.paths({"ssh-audit": row})
+    ok = tools._tool_info("ssh-audit", None, True, _help(NEW_HELP))
+    assert ok.rejected is None and tools.paths({"ssh-audit": ok}) == {"ssh-audit": "/opt/ssh-audit"}
+
+
+def test_the_flag_check_does_not_rescue_a_wrong_binary():
+    from scanengine import tools
+    text = "usage: something-else --skip-rate-test\n"
+    assert tools.identity_check("ssh-audit", "/opt/ssh-audit", run=_help(text)) is tools.Identity.WRONG
