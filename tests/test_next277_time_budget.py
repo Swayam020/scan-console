@@ -140,7 +140,7 @@ def test_6b_discover_ports_wazuh_and_analyse_are_never_budget_skipped(tmp_path, 
     assert {"discover", "ports", "wazuh"} <= set(ran)
     assert state.stages["analyse"].state == "done"
     assert set(pipeline.budget_skipped(state)) == {"versions", "smb", "web", "tls", "ssh"}
-    assert set(pipeline.BUDGET_STAGES) == {"versions", "smb", "web", "tls", "ssh"}
+    assert set(pipeline.BUDGET_STAGES) == {"versions", "smb", "web", "login", "tls", "ssh"}
 
 
 def test_7_a_running_stage_is_never_killed_and_the_next_is_judged_by_what_is_left(tmp_path, monkeypatch):

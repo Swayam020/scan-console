@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 
 from scanengine import coverage as cov
-from scanengine import cdn, certs, earlier_roles, eol, hvwords, inventory, likely_roles, rulestats, rules, samehost, vulns, \
+from scanengine import cdn, certs, earlier_roles, eol, hvwords, inventory, likely_roles, loginread, rulestats, rules, samehost, vulns, \
     webfind, webkev
 from scanengine.diff import diff, failed_version_hosts, previous_run, versions_left_out
 from scanengine.oui import FIX
@@ -107,11 +107,17 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
         eol_notes = []
     except Exception as exc:                              # review r0 M1: any failure says the check was not done, analyse goes on
         eol_notes = [f"end-of-life check not done: {type(exc).__name__}"]
+    # NEXT 409 (CAM-DEFLOGIN-1N): a vendor default login that opened the device's own page, from the
+    # login stage's login.json; its not-checked words join the warnings, like the end-of-life notes
+    try:
+        findings, login_notes = loginread.apply(findings, devices, run_dir)
+    except Exception as exc:                              # same rule as eol: says not done, analyse goes on
+        login_notes = [f"default-login check not done: {type(exc).__name__}"]
     findings = sorted(findings, key=lambda f: rules.SEVERITIES.index(f["severity"]))
     (run_dir / "inventory.json").write_text(json.dumps(devices, indent=1))
     (run_dir / "findings.json").write_text(json.dumps(
         {"findings": findings, "rule_errors": ruleset.errors, "cdn_errors": cdn_table.errors,
-         "warnings": ([] if oui_table else [NO_VENDOR_TABLE]) + web_kev_notes + eol_notes,
+         "warnings": ([] if oui_table else [NO_VENDOR_TABLE]) + web_kev_notes + eol_notes + login_notes,
          **({"cert_notes": cert_notes} if cert_notes is not None else {}),
          # NEXT 270: entries config/likely-roles.yml refused, only when there are some (a refused entry guesses nothing)
          **({"likely_role_errors": likely_errors} if likely_errors else {})}, indent=1))
