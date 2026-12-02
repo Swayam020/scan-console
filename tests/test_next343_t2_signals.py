@@ -232,3 +232,13 @@ def test_bokeh_5006_beside_web_ports_only_stays_an_ordinary_host(tmp_path):
     device = dev([5006, 80, 443], families=("unix-like",))
     assert sigs(device) == ()
     assert sigs(dev([5006, 5007, 80, 443], families=("unix-like",))) == ("ot-ics-melsec",)
+
+
+# --- mutant survivor RX12 (2 Dec): each word-bounded term must not match inside a longer word (unknown networks: a name we
+# have never seen). Made-up names, except Zollner (an electronics contract maker) and Abbey Systems (in the 1 Dec copy).
+@pytest.mark.parametrize("name", ["Pomrono Example Ltd", "Gizmoxa Example GmbH", "Wagonwheel Example Inc", "Emersonia Example",
+                                  "Siemensstadt Example AG", "Zollner Elektronik AG", "Baxterwood Example", "Abbey Systems Ltd",
+                                  "Jaewoncnc", "Paramedicals Example"])
+def test_a_word_bounded_term_inside_a_longer_word_is_neither(name):
+    got = sigs(dev([80], name))
+    assert "ot-maker" not in got and "medical-maker" not in got, (name, got)
