@@ -477,14 +477,14 @@ def test_r1_three_spellings_of_one_file_give_one_entry():
 
 
 def test_r1_every_single_character_is_allowed_exactly_as_the_d1_class_says():
-    allowed = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-")
+    chars = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-")
     wrong = []
     for cp in [*range(0, 0x3000), 0xfeff, 0xff0e, 0xff0f, 0x1d7ce, 0x10ffff]:
         c = chr(cp)
         if c in "/.":
             continue                    # a separator or a dot alone changes the parts: their own tests above
         e = t("fortinet", "fortios", path=f"http/x{c}y.yaml")
-        if allowed(e, INFRA, "Fortinet, Inc.", ()) is not (c in allowed):
+        if allowed(e, INFRA, "Fortinet, Inc.", ()) is not (c in chars):
             wrong.append(hex(cp))
     assert not wrong, wrong[:20]
 

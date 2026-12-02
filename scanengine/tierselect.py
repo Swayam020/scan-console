@@ -8,7 +8,9 @@ guard or the fragile stage may import it (stages/fragile.py, T8; a static test p
 (T12): it reads any object with the §D TierTemplate attributes (path, sha256, template_id, severity, tags, vendor,
 product, kev).
 
-select(entries, *, tier, maker, product_ids) -> tuple of batches, each a tuple of at most BATCH (10) entries.
+select(entries, *, tier, maker, product_ids, earned) -> tuple of batches, each a tuple of at most BATCH (10) entries.
+`earned` (required, T6 r2): the class that earned the device's tier, passed to entry_allowed unchanged (the guard's own
+judgement, never the stage's guess: T7a/T7b).
 - Which entries: exactly those tiers.entry_allowed allows (the one shared rule; tiers.py holds it and the tables, r1
   ruling 1). select has no matching rule of its own: it reads each entry's fields once, asks entry_allowed about that
   one reading, and orders what is allowed.
@@ -30,7 +32,7 @@ __all__ = ("BATCH", "DEEP_SEVERITIES", "EMBEDDED", "INFRASTRUCTURE", "MAKER_VEND
            "entry_allowed", "select")
 
 
-def _select(entries, tier, maker, product_ids):
+def _select(entries, tier, maker, product_ids, earned):
     if type(entries) not in (tuple, list):
         return ()
     if type(tier) is not str or tier not in TIERS:
@@ -46,7 +48,7 @@ def _select(entries, tier, maker, product_ids):
             reading = TemplateEntry(*(getattr(entry, name) for name in TEMPLATE_FIELDS))
         except Exception:
             continue                                # fail closed: an entry that cannot be read is dropped
-        if entry_allowed(reading, tier, maker, ids) is True:
+        if entry_allowed(reading, tier, maker, ids, earned=earned) is True:
             (first if reading.kev is True else then).append((entry, reading.path))
     chosen, seen_ids, seen_paths = [], set(), set()
     for entry, path in first + then:
@@ -58,9 +60,9 @@ def _select(entries, tier, maker, product_ids):
     return tuple(tuple(chosen[i:i + BATCH]) for i in range(0, len(chosen), BATCH))
 
 
-def select(entries, *, tier, maker, product_ids) -> tuple:
+def select(entries, *, tier, maker, product_ids, earned) -> tuple:
     """The batches of tier templates one device gets (module doc). Never raises: anything it cannot read gives ()."""
     try:
-        return _select(entries, tier, maker, product_ids)
+        return _select(entries, tier, maker, product_ids, earned)
     except Exception:
         return ()

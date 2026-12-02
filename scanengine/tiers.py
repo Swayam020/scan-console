@@ -32,10 +32,14 @@ port ports.json names exactly "ssh" (then that port gets the ssh read alone [J])
 OT/medical signature port) and a device's printing-named ports are never read, on any kind or door. `read_plan` turns one
 device's confirmed tcp ports into its reads; anything it cannot read raises TierError (no plan for that device).
 
-T6 (v6.1 §D.2, §D.3; r1 pen rulings 2 Dec): the tier-template tables and `entry_allowed`, the ONE per-entry rule that
+T6 (v6.1 §D.2, §D.3; r1 pen rulings 2 Dec; r2 pen rulings T6-R1-RULINGS-3D: `earned`, the class that earned the tier,
+a required keyword; network rows only for network-device role makers; a known product means its pairs on both tiers):
+the tier-template tables and `entry_allowed`, the ONE per-entry rule that
 tierselect.select (stage side) and the guard's own §D.3 check (T7b) both use. Pure, never raises (False on anything it
-cannot read). The tables are MappingProxyType over dicts no name holds, of tuple rows: nothing at run time can change
-what entry_allowed sees (r1 ruling 6). Every row has a class; a row counts only for the tier its class earns."""
+cannot read). The tables are MappingProxyType over dicts no name holds, of tuple rows: no ordinary write (an item, a
+module name, a row) can change what entry_allowed sees (r1 ruling 6); a deliberate monkeypatch (a row class's attribute,
+the dict reached through gc, a rebound module global) still can, as it can any Python code (r1 critical NIT-2). Every row
+has a class; a row counts only for the tier its class earns."""
 import re
 from dataclasses import dataclass
 
@@ -496,29 +500,31 @@ MAKER_VENDORS = MappingProxyType({
     "zyxel communications corporation": _net("zyxel"),
     "cisco systems inc": _net("cisco"), "cisco systems, inc": _net("cisco"),
     "netgear": _net("netgear"),
-    # network: the network-maker signature's makers with templates in the tree (infrastructure only as network-device)
-    "tp-link technologies co.,ltd.": _net("tp-link"), "tp-link systems inc": _net("tp-link"),
-    "tp-link systems inc.": _net("tp-link"),
-    "d-link international": _net("dlink", "d-link"), "d-link corporation": _net("dlink", "d-link"),
-    "d-link systems, inc.": _net("dlink", "d-link"), "d-link middle east fzco": _net("dlink", "d-link"),
-    "d-link (shanghai) limited corp.": _net("dlink", "d-link"),
-    "huawei technologies co.,ltd": _net("huawei"), "huawei technologies co., ltd.": _net("huawei"),
-    "huawei device co., ltd.": _net("huawei"),
-    "zte corporation": _net("zte"),
-    "alcatel-lucent enterprise": _net("alcatel-lucent"),
-    "ruijie networks co.,ltd": _net("ruijie", "ruijienetworks"),
-    "allied telesis, inc.": _net("alliedtelesis", "allied_telesis"),
-    "allied telesis k.k.": _net("alliedtelesis", "allied_telesis"),
-    "allied telesis, k.k.": _net("alliedtelesis", "allied_telesis"),
-    "new h3c technologies co., ltd": _net("h3c"), "hangzhou h3c technologies co., limited": _net("h3c"),
-    "tenda technology co.,ltd.dongguan branch": _net("tenda", "tendacn"),
-    "shen zhen tenda technology co.,ltd": _net("tenda", "tendacn"),
-    "tenda technology co., ltd.": _net("tenda", "tendacn"),
-    "cisco-linksys, llc": _net("linksys"), "linksys usa, inc": _net("linksys"), "the linksys group, inc.": _net("linksys"),
-    "asustek computer inc.": _net("asus"),
-    "totolink technology int\u2018l limited": _net("totolink"),      # the registry's own quote mark
-    "trendnet, inc.": _net("trendnet"),
-    "sangfor technologies inc.": _net("sangfor"),
+    # network: the network-maker signature's makers that no network-device role names (rules.yml roles): empty, so a
+    # hypervisor or other host on such a board or card gets nothing by it (pen ruling T6 r1 SHOULD-1(a)); each row
+    # returns when NEXT 424 (real role changes) adds the vendor to the role
+    "tp-link technologies co.,ltd.": _net(), "tp-link systems inc": _net(),
+    "tp-link systems inc.": _net(),
+    "d-link international": _net(), "d-link corporation": _net(),
+    "d-link systems, inc.": _net(), "d-link middle east fzco": _net(),
+    "d-link (shanghai) limited corp.": _net(),
+    "huawei technologies co.,ltd": _net(), "huawei technologies co., ltd.": _net(),
+    "huawei device co., ltd.": _net(),
+    "zte corporation": _net(),
+    "alcatel-lucent enterprise": _net(),
+    "ruijie networks co.,ltd": _net(),
+    "allied telesis, inc.": _net(),
+    "allied telesis k.k.": _net(),
+    "allied telesis, k.k.": _net(),
+    "new h3c technologies co., ltd": _net(), "hangzhou h3c technologies co., limited": _net(),
+    "tenda technology co.,ltd.dongguan branch": _net(),
+    "shen zhen tenda technology co.,ltd": _net(),
+    "tenda technology co., ltd.": _net(),
+    "cisco-linksys, llc": _net(), "linksys usa, inc": _net(), "the linksys group, inc.": _net(),
+    "asustek computer inc.": _net(),
+    "totolink technology int\u2018l limited": _net(),      # the registry's own quote mark
+    "trendnet, inc.": _net(),
+    "sangfor technologies inc.": _net(),
     # camera: the camera-maker signature
     "hangzhou hikvision digital technology co.,ltd.": _cam("hikvision"),
     "prama hikvision india private limited": _cam("hikvision"),
@@ -621,12 +627,16 @@ def _template(entry):
     return severity, _optional_text(vendor), _optional_text(product), kev
 
 
-def _device(tier, maker, product_ids):
+def _device(tier, maker, product_ids, earned):
     """(maker vendors, pattern pairs) that count for this device on this tier; raises _Bad for a malformed request.
-    A row counts only for the tier its class earns. infrastructure with a pattern of its tier given: the pairs alone
-    (r1 ruling 2: vendor AND product; the maker adds nothing); else the maker row's vendors, unless it is a
-    product-only row (r1 ruling 4)."""
+    A pattern row counts only for the tier its class earns; a maker row only when its class IS `earned`, the class that
+    earned the device's tier (r2, pen ruling T6-R1-RULINGS-3D B; a hypervisor earning matches no maker row). With a
+    pattern of this tier given (the product is known), on either tier: the pairs alone (r1 ruling 2, r2 NIT-3 ruling:
+    vendor AND product; the maker adds nothing); else the maker row's vendors, unless it is a product-only row (r1
+    ruling 4)."""
     if type(tier) is not str or tier not in TEMPLATE_TIERS:
+        raise _Bad
+    if type(earned) is not str or earned not in TEMPLATE_CLASSES or CLASS_TIER[earned] != tier:
         raise _Bad
     if maker is not None and type(maker) is not str:
         raise _Bad
@@ -637,24 +647,26 @@ def _device(tier, maker, product_ids):
         row = PRODUCTS.get(pid)
         if row is not None and CLASS_TIER[row.cls] == tier:
             pairs, known = pairs | row.pairs, True
-    if tier == INFRASTRUCTURE and known:
+    if known:
         return frozenset(), pairs
     row = MAKER_VENDORS.get(maker.strip().lower()) if maker is not None else None
-    if row is None or row.by_vendor is not True or CLASS_TIER[row.cls] != tier:
+    if row is None or row.by_vendor is not True or row.cls != earned:
         return frozenset(), pairs
     return row.vendors, pairs
 
 
-def entry_allowed(entry, tier, maker, product_ids) -> bool:
-    """Whether one tier template may run against one device (v6.1 §D.2, §D.3): `entry` of the §D TierTemplate shape,
-    `tier` exactly embedded or infrastructure, `maker` the card's OUI maker (None or a str), `product_ids` the light-read
-    pattern ids (a tuple, list, frozenset or set of strs).
-    - embedded: KEV, and the entry's vendor is the maker row's, or its (vendor, product) a counted pattern's pair.
-    - infrastructure: KEV, or severity high/critical; with a pattern of this tier given, (vendor, product) must be one of
-      its pairs; else the vendor must be the maker row's.
+def entry_allowed(entry, tier, maker, product_ids, *, earned) -> bool:
+    """Whether one tier template may run against one device (v6.1 §D.2, §D.3, signature amended by T6 r2): `entry` of
+    the §D TierTemplate shape, `tier` exactly embedded or infrastructure, `maker` the card's OUI maker (None or a str),
+    `product_ids` the light-read pattern ids (a tuple, list, frozenset or set of strs), `earned` (required keyword, no
+    default) exactly the class that earned the device's tier: network, hypervisor, camera, printer, voip or bmc, and a
+    class that earns `tier` (CLASS_TIER). A maker row counts only when its class is `earned`.
+    - With a pattern of this tier given (the product is known): (vendor, product) must be one of its pairs.
+    - Else: the entry's vendor must be the maker row's.
+    - embedded: KEV; infrastructure: KEV, or severity high/critical.
     Matching is exact after lowercasing (the maker also stripped). False for anything it cannot read; never raises."""
     try:
-        vendors, pairs = _device(tier, maker, product_ids)
+        vendors, pairs = _device(tier, maker, product_ids, earned)
         severity, vendor, product, kev = _template(entry)
         if vendor is None or not (vendor in vendors or (vendor, product) in pairs):
             return False

@@ -211,7 +211,7 @@ def test_refuses_and_never_raises_on_an_internal_error(monkeypatch):
             raise RuntimeError("internal")
 
     monkeypatch.setattr(tiers, "MAKER_VENDORS", Boom())
-    assert entry_allowed(t("fortinet", "fortios"), INFRA, "Fortinet, Inc.", ()) is False
+    assert entry_allowed(t("fortinet", "fortios"), INFRA, "Fortinet, Inc.", (), earned="network") is False
 
 
 def test_returns_exactly_a_bool():
