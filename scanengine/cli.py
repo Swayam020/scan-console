@@ -193,7 +193,7 @@ from scanengine.authority import effective_time_budget
 from scanengine.grammar import Ctx
 from scanengine.guard import Guard, HvSources, scrub_nuclei_jsonl
 from scanengine.text import plural
-from scanengine import samehost, sitecover, sitekey
+from scanengine import hostnet, samehost, sitecover, sitekey
 from scanengine.intensity import (DEFAULT_INTENSITY, approval_intensity, resolve_intensity, speed_summary,
                                   tls_parallel_source)
 from scanengine.inventory import agent_active
@@ -2158,7 +2158,7 @@ def _run_host_argv(argv: list[str]) -> str:
     `systemd-detect-virt` prints `none` and exits 1 on a host it cannot place, which is an answer
     rather than a failure. Nothing in the argv table this reads reaches the network
     (`scanengine/environment.py:44-61`)."""
-    return subprocess.run(argv, capture_output=True, text=True, timeout=HOST_ARGV_TIMEOUT,
+    return subprocess.run(argv, capture_output=True, **hostnet.HOST_TEXT, timeout=HOST_ARGV_TIMEOUT,
                           check=False).stdout
 
 

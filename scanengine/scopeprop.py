@@ -91,7 +91,7 @@ def read_host(run=hostnet.run) -> tuple[str, str, str]:
     """(addr, route, neigh) texts; a host without `ip` answers empty, which proposes nothing."""
     def ask(argv):
         try:
-            return run(argv, capture_output=True, text=True).stdout or ""
+            return run(argv, capture_output=True, **hostnet.HOST_TEXT).stdout or ""
         except OSError:
             return ""
     return (ask(["ip", "-4", "-o", "addr", "show"]),

@@ -19,6 +19,14 @@ ARP_RE = re.compile(r"^\S+ \((\d+\.\d+\.\d+\.\d+)\) at ([0-9a-fA-F:]+) on (\S+)(
 ROUTE_IFACE_RE = re.compile(r"^\s*interface: (\S+)", re.M)
 ROUTE_GATEWAY_RE = re.compile(r"^\s*gateway: (\d+\.\d+\.\d+\.\d+)", re.M)
 BROADCAST_MAC = "ff:ff:ff:ff:ff:ff"
+# NEXT 428: how every read of this machine's own state (the `ip -4` reads, macOS's route/ifconfig/arp, the environment's
+# fixed argvs) decodes its output: UTF-8 whatever the locale, an odd byte as the four ASCII characters `\xff`. A Linux
+# interface name may hold any byte but '/', ':' and whitespace; strict decoding raised UnicodeDecodeError (scan run,
+# the scope proposal and the authority check crashed). Never errors="replace": every odd byte would be the one U+FFFD,
+# so two names differing only in odd bytes would read as ONE interface and authority._leaks would take another link for
+# the scan link (fail open). backslashreplace keeps them apart and stays plain ASCII; such a name then fails closed where
+# it would reach a tool (grammar.iface refuses it). Limit: an interface literally named `eth\xff` reads as b"eth\xff".
+HOST_TEXT = {"text": True, "encoding": "utf-8", "errors": "backslashreplace"}
 
 
 # The only argvs `run` starts: the engine's own read-only `ip -4` questions (discover's neighbours
@@ -67,7 +75,7 @@ def _darwin_ip(args: list[str]) -> str:
 
 def _out(argv: list[str]) -> str:
     try:
-        return subprocess.run(argv, capture_output=True, text=True).stdout
+        return subprocess.run(argv, capture_output=True, **HOST_TEXT).stdout
     except OSError:
         return ""
 

@@ -86,7 +86,7 @@ def route_get(ip: str, run=hostnet.run) -> str:
     """The kernel's answer to `ip -4 route get IP` (already on hostnet's allow-list); "" when it
     cannot be asked, which `_route_via` reads as no interface: a refusal, never a pass."""
     try:
-        return run(["ip", "-4", "route", "get", ip], capture_output=True, text=True).stdout or ""
+        return run(["ip", "-4", "route", "get", ip], capture_output=True, **hostnet.HOST_TEXT).stdout or ""
     except OSError:
         return ""
 
