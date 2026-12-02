@@ -451,6 +451,14 @@ def _no_raw(text: str) -> str:
     return drop_nuclei_raw(text.encode()).decode()
 
 
+def _line_key(obj: dict) -> tuple | None:
+    """(template-id, matched-at) of one raw nuclei line, the key fresh-beats-carried compares by; None when either is not
+    text or null (NEXT 423: a list or object there made the key unhashable and took the web stage down). The line itself
+    is left to nuclei_lines, which counts it as unreadable or reads it."""
+    key = (obj.get("template-id"), obj.get("matched-at"))
+    return key if all(isinstance(k, (str, type(None))) for k in key) else None
+
+
 def _merge_findings_counted(run_dir: Path) -> tuple[int, int]:
     """Pass A + Pass B + the carried lines into nuclei.jsonl, as (findings, dropped lines): a
     carried line whose (template, matched-at) a pass found afresh this run is dropped — fresh beats
@@ -464,13 +472,13 @@ def _merge_findings_counted(run_dir: Path) -> tuple[int, int]:
             # NEXT 361 final MIN-3: a call file whose own scrub failed still gives the merged file no raw exchange
             text = _no_raw(path.read_text())
             parts.append(text if not text or text.endswith("\n") else text + "\n")
-            fresh |= {(o.get("template-id"), o.get("matched-at")) for o in jsonl(path)[0]}
+            fresh |= {_line_key(o) for o in jsonl(path)[0]} - {None}
     shared = run_dir / SHARED_JSONL      # B3 copies are this run's own findings: fresh as well
     if shared.exists():
         parts.append(_no_raw(shared.read_text()))
-        fresh |= {(o.get("template-id"), o.get("matched-at")) for o in jsonl(shared)[0]}
+        fresh |= {_line_key(o) for o in jsonl(shared)[0]} - {None}
     for obj in jsonl(run_dir / webcarry.CARRIED_JSONL)[0]:
-        if (obj.get("template-id"), obj.get("matched-at")) not in fresh:
+        if _line_key(obj) not in fresh:             # None (no key to compare by) is never in fresh: the line stays
             parts.append(json.dumps(obj) + "\n")
     (run_dir / MERGED_JSONL).write_text("".join(parts))
     results, dropped = nuclei_lines(run_dir / MERGED_JSONL)

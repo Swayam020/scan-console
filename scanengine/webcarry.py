@@ -37,7 +37,7 @@ from scanengine.grammar import NUCLEI_RAW_KEYS
 from scanengine.diff import _product_key, previous_run
 from scanengine.nuclei_pass_a import PASS_A_RULE
 from scanengine.nuclei_pass_b import PASS_B_AS_RULE, PASS_B_FALLBACK_RULE, PASS_B_RULE
-from scanengine.parsers import SCANNED_TEXT_MAX, httpx_pairs, jsonl
+from scanengine.parsers import SCANNED_TEXT_MAX, httpx_pairs, jsonl, nuclei_line_ip
 from scanengine.run import RunState
 
 PASS_A_SPLIT_RULE = "A-recommended/v10"  # scale's Pass A, split per service by httpx tech (B2), + PASS_A_DETECT
@@ -210,7 +210,9 @@ class Baseline:
 
 
 def _valid_line(obj: dict) -> bool:
-    return "template-id" in obj and isinstance(obj.get("info"), dict)
+    """A baseline line the next run may carry: one parsers.nuclei_lines would read (NEXT 423: an ip or host that is not
+    text, or a host that will not split, is no line to carry, and would take finding_address down)."""
+    return nuclei_line_ip(obj) is not None
 
 
 CARRIED_LIST_MAX = 20    # items kept per list in a carried line (extracted-results and the like)

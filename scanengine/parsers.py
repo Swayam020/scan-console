@@ -137,6 +137,23 @@ def parse_nuclei(path: Path) -> list[dict]:
     return nuclei_lines(path)[0]
 
 
+def nuclei_line_ip(f) -> str | None:
+    """NEXT 423: the address one nuclei line names (its ip, else its host URL's host name, else ""), or None when the line is
+    unreadable: not an object, a template-id that is not text, no info object, an ip or host that is not text (a list, an
+    object, a number), or a host that will not split. A list ip took inventory.build down (unhashable); the web stage's
+    carry read the same line. null reads as missing, as a key nuclei left out. nuclei_lines and webcarry's baseline both
+    read lines through this, so the two never disagree on which lines count."""
+    if not isinstance(f, dict) or not isinstance(f.get("template-id"), str) or not isinstance(f.get("info"), dict):
+        return None
+    raw_ip, raw_host = f.get("ip"), f.get("host")
+    if not isinstance(raw_ip, (str, type(None))) or not isinstance(raw_host, (str, type(None))):
+        return None
+    try:
+        return raw_ip or urlsplit(raw_host or "").hostname or ""
+    except ValueError:                                    # a host that will not split ("http://[192.0.2.5")
+        return None
+
+
 def nuclei_lines(path: Path) -> tuple[list[dict], int]:
     """The findings, and the number of lines that held none: nine results read off twelve lines is a
     different fact from nine results, and `jsonl` below counts the same thing the same way (audit
@@ -152,18 +169,8 @@ def nuclei_lines(path: Path) -> tuple[list[dict], int]:
         except ValueError:
             dropped += 1
             continue                                      # torn line, the writer was killed
-        if not isinstance(f, dict) or not isinstance(f.get("template-id"), str) or not isinstance(f.get("info"), dict):
-            dropped += 1
-            continue
-        # NEXT 423: an ip or host that is not text (a list, an object, a number) is an unreadable line, counted: a list ip
-        # took inventory.build down (unhashable). null reads as missing, as a key nuclei left out.
-        raw_ip, raw_host = f.get("ip"), f.get("host")
-        if not isinstance(raw_ip, (str, type(None))) or not isinstance(raw_host, (str, type(None))):
-            dropped += 1
-            continue
-        try:
-            ip = raw_ip or urlsplit(raw_host or "").hostname or ""
-        except ValueError:                                # a host that will not split ("http://[192.0.2.5")
+        ip = nuclei_line_ip(f)                            # NEXT 423: None = a line that holds no usable finding
+        if ip is None:
             dropped += 1
             continue
         port = f.get("port")

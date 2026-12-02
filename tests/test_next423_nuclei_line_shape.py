@@ -54,3 +54,37 @@ def test_inventory_build_survives_any_ip_shape_and_keeps_the_good_line(tmp_path,
     _write(tmp_path / "nuclei.jsonl", other, GOOD)
     (dev,) = inventory.build(tmp_path, {}, SCOPE)
     assert dev["web"] == ["tech-detect"]
+
+
+# --- review of the same bad line elsewhere (self-review before the first review): the web stage's carry and merge read raw
+# nuclei lines themselves, so the same line took the NEXT run's web stage down
+
+BAD_LINES = [{"ip": ["192.0.2.2"]}, {"host": {"u": 1}}, {"ip": None, "host": "http://[192.0.2.2"}, {"template-id": ["x"]},
+             {"ip": 7}]
+BAD_IDS = ["list-ip", "dict-host", "unsplittable-host", "list-template", "int-ip"]
+
+
+@pytest.mark.parametrize("bad", BAD_LINES, ids=BAD_IDS)
+def test_a_baseline_keeps_no_line_nuclei_lines_would_drop(tmp_path, bad):
+    from scanengine import webcarry
+    from test_webcarry import NUCLEI, SCOPE, TPL, current, hx, make_run, nl
+    make_run(tmp_path, "20261113_100000", httpx=[hx()], nuclei=[nl("a") | bad, nl("b")])
+    base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL, scope_sha256=SCOPE)
+    assert base is not None, why
+    assert [o["template-id"] for o in base.lines] == ["b"]
+    got = webcarry.carry_findings(base, webcarry.Plan(scan=[], carried=["http://192.0.2.2:80"]), {})
+    assert [o["template-id"] for o in got] == ["b"]      # never raises on what the baseline kept
+
+
+@pytest.mark.parametrize("bad,found_dropped", [({"template-id": ["x"]}, (2, 2)), ({"template-id": {"a": 1}}, (2, 2)),
+                                               ({"matched-at": ["http://192.0.2.2:80/"]}, (4, 0)),
+                                               ({"matched-at": {"u": 1}}, (4, 0))],
+                         ids=["list-template", "dict-template", "list-matched", "dict-matched"])
+def test_the_web_merge_survives_an_unhashable_key_and_counts_as_the_reader_does(tmp_path, bad, found_dropped):
+    """A fresh and a carried line each with the bad key, beside a good one of each: the merge never raises; a non-text
+    template-id is two unreadable lines (nuclei_lines), an odd matched-at is no key to compare by, so the lines stay."""
+    from scanengine.stages import web
+    from test_webcarry import nl
+    (tmp_path / web.PASS_A_JSONL).write_text(json.dumps(nl("a") | bad) + "\n" + json.dumps(nl("b")) + "\n")
+    (tmp_path / "nuclei-carried.jsonl").write_text(json.dumps(nl("c") | bad) + "\n" + json.dumps(nl("d")) + "\n")
+    assert web._merge_findings_counted(tmp_path) == found_dropped
