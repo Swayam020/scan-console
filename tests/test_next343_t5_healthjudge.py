@@ -50,6 +50,8 @@ def test_the_words_are_fixed():
     assert (PASS, SLOW, FAILED) == ("pass", "slow", "failed")
     assert NOT_CHECKED == "not checked: time"
     assert PING_NOT_SENT == "ping not sent: no answer at baseline"
+    assert hj.PING_NO_BASELINE == "ping not sent: no baseline ping"          # r1 (safety r0 N5)
+    assert hj.NOT_CHECKED_ERROR == "not checked: error"                       # r1 (safety r0 S1)
     assert (ANSWERED, LOST) == ("answered", "lost")
     assert (ANSWERING, ENTIRELY) == ("answering", "stopped answering entirely")
 
@@ -166,6 +168,20 @@ def test_a_ping_not_sent_reads_exactly_as_a_lost_ping(ports):
     """Pen 343-T5 (b): when the baseline ping got no answer, the final ping is not sent and recorded as such; the
     verdict equals the count-it-as-lost reading."""
     assert final_verdict(ports, PING_NOT_SENT) == final_verdict(ports, LOST)
+
+
+@pytest.mark.parametrize("ports", [{P1: FAILED}, {P1: PASS}, {P1: SLOW, P2: FAILED}, {P1: NOT_CHECKED, P2: FAILED},
+                                   {P1: FAILED, P2: FAILED}, {P1: NOT_CHECKED}], ids=repr)
+@pytest.mark.parametrize("ping", ["no-baseline-ping", "error"])
+def test_a_ping_never_sent_or_cut_by_an_error_reads_exactly_as_a_lost_ping(ports, ping):
+    """r1 (safety r0 N5, S1): an address never pinged at baseline, and a ping an audit failure cut, are lost."""
+    word = hj.PING_NO_BASELINE if ping == "no-baseline-ping" else hj.NOT_CHECKED_ERROR
+    assert final_verdict(ports, word) == final_verdict(ports, LOST)
+
+
+def test_a_port_an_error_cut_counts_as_lost():
+    assert final_verdict({P1: hj.NOT_CHECKED_ERROR}, LOST) == ENTIRELY
+    assert final_verdict({P1: hj.NOT_CHECKED_ERROR, P2: PASS}, LOST) == ANSWERING
 
 
 @pytest.mark.parametrize("value", ["PASS", "answered", None, 1, True, "pass ", "slow\n"], ids=repr)

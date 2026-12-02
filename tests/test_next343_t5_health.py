@@ -799,12 +799,19 @@ def test_the_ping_is_not_sent_when_the_baseline_ping_got_no_answer(g, tmp_path, 
     assert final["ping"] == "ping not sent: no answer at baseline"
 
 
-def test_an_address_with_no_baseline_ping_gets_no_final_ping(g, wire, pings):
+def test_an_address_with_no_baseline_ping_gets_no_final_ping(g, tmp_path, wire, pings):
+    """r1 (safety r0 N5): an address never pinged at baseline has its own label, not "no answer at baseline"; the
+    verdict still reads it as lost."""
     based(g, (A, 22))
     g._deep_step_ended(A, 22)
     del g._ping_base[A]
     pings["calls"].clear()
-    assert g.final_check(A).ping == hj.PING_NOT_SENT and pings["calls"] == []
+    wire["answers"][(A, 22)] = [cbad("ssh")]
+    got = g.final_check(A)
+    assert got.ping == hj.PING_NO_BASELINE == "ping not sent: no baseline ping" and pings["calls"] == []
+    assert got.verdict == hj.ENTIRELY
+    final = [r for r in health_lines(tmp_path) if r["result"] == "FINAL"][-1]
+    assert final["ping"] == "ping not sent: no baseline ping"
 
 
 def test_a_deep_port_with_no_baseline_is_lost_without_a_check(g, wire, pings):
@@ -886,7 +893,7 @@ def test_a_final_check_on_another_address_of_the_device_reads_the_same_record(g,
     pings["calls"].clear()
     got = g.final_check(B)
     assert dict(got.ports) == {(A, 22): hj.PASS}
-    assert got.ping == hj.PING_NOT_SENT and pings["calls"] == []   # B had no baseline ping
+    assert got.ping == hj.PING_NO_BASELINE and pings["calls"] == []   # B had no baseline ping (r1 N5)
     assert g._final[(A, B)] is got
 
 
@@ -916,7 +923,7 @@ def test_a_stop_during_a_final_check_shuts_it(g, wire, pings):
 
 
 @pytest.mark.parametrize("case", ["hand-off", "denied-device-address", "site-fragile-target", "not-auto-fragile",
-                                  "no-plan", "bad-tier", "entry-unreadable", "stopped"])
+                                  "no-plan", "bad-tier", "entry-unreadable", "stopped", "n10", "two-devices"])
 def test_final_check_refuses(g, tmp_path, wire, pings, monkeypatch, case):
     based(g, (A, 22), (C, 22))
     g._deep_step_ended(A, 22)
@@ -1211,3 +1218,182 @@ def test_the_baseline_ping_waits_out_the_gap_after_the_second_sample(g, clock, w
     assert clock["waits"] == [0.5, 0.5]
     ((waits, at),) = seen
     assert waits == [0.5, 0.5] and at == 1001.0                    # both gaps were waited before the ping went
+
+
+# --- r1 (safety review r0 of 7b547bf7: S1, S2, N1, N2, N4, N5) ----------------------------------------------------------
+
+def _audit_fails_once(g, monkeypatch, match):
+    """g._audit raises OSError (ENOSPC) once, on the first line `match` accepts; every other line is written."""
+    real = g._audit
+    hit = []
+
+    def audit_(record):
+        if not hit and match(record):
+            hit.append(dict(record))
+            raise OSError(28, "No space left on device")
+        return real(record)
+    monkeypatch.setattr(g, "_audit", audit_)
+    return hit
+
+
+def _every_later_door_is_refused(g, tmp_path, wire, pings):
+    """After a health stop of D1: health, baseline and lightread on either address are refused, no wire contact."""
+    wire["calls"].clear()
+    wire["reads"].clear()
+    pings["calls"].clear()
+    g._light_tried.discard((B, 636, "tls"))
+    refused(g, tmp_path, wire, "health", (A, 443), "health-stopped")
+    refused(g, tmp_path, wire, "health", (B, 80), "health-stopped")
+    refused(g, tmp_path, wire, "baseline", (B, 80), "health-stopped")
+    refused(g, tmp_path, wire, "baseline", (A, 443), "health-stopped")
+    with pytest.raises(Refused, match="health-stopped"):
+        g.lightread(B, 636, "tls")
+    assert wire["calls"] == [] and wire["reads"] == [] and pings["calls"] == []
+
+
+@pytest.mark.parametrize("case", ["failed", "slow", "unjudged"])
+@pytest.mark.parametrize("line", ["RESULT", "STOPPED"])
+def test_a_health_stop_never_waits_on_its_audit_lines(g, tmp_path, wire, pings, monkeypatch, case, line):
+    """S1: the device joins the stopped set (with its record) under the lock BEFORE the check's RESULT line or its
+    STOPPED line is written, so a failed audit write (ENOSPC, EIO) cannot lose the stop."""
+    based(g, (A, 22), (A, 443))
+    reason = {"failed": guard_mod.STOPPED_SILENT, "slow": guard_mod.STOPPED_SLOW,
+              "unjudged": guard_mod.STOPPED_UNJUDGED}[case]
+    wire["answers"][(A, 22)] = [cbad("ssh") if case == "failed" else cok("ssh", 3.0 if case == "slow" else 0.02)]
+    if case == "unjudged":
+        monkeypatch.setattr(guard_mod.healthjudge, "verdict", lambda *a: 1 / 0)
+    hit = _audit_fails_once(g, monkeypatch, lambda r: r.get("result") == line and r.get("tool") == "health")
+    with pytest.raises(OSError):
+        g.health(A, 22)
+    assert hit and hit[0]["result"] == line
+    assert g._health_stopped >= {A, B}
+    assert g._health_why[A]["reason"] == reason and g._health_why[B]["port"] == 22
+    assert g._health_last[(A, 22)][1] == (hj.SLOW if case == "slow" else hj.FAILED)
+    assert g._light_busy == set()
+    _every_later_door_is_refused(g, tmp_path, wire, pings)
+
+
+@pytest.mark.parametrize("case", ["sample-1-result", "sample-2-result", "baseline-line", "stopped-line"])
+def test_a_stop_at_baseline_never_waits_on_its_audit_lines(g, tmp_path, wire, pings, monkeypatch, case):
+    """S1: a failed baseline sample records "skipped: no baseline" and the device's stop under the lock BEFORE the
+    sample's RESULT line, the BASELINE line or the STOPPED line is written."""
+    wire["answers"][(A, 22)] = [cok("ssh"), cbad("ssh")] if case == "sample-2-result" else [cbad("ssh")]
+    match = {"sample-1-result": lambda r: r.get("result") == "RESULT" and r.get("sample") == 1,
+             "sample-2-result": lambda r: r.get("result") == "RESULT" and r.get("sample") == 2,
+             "baseline-line": lambda r: r.get("result") == "BASELINE",
+             "stopped-line": lambda r: r.get("result") == "STOPPED"}[case]
+    hit = _audit_fails_once(g, monkeypatch, lambda r: r.get("tool") == "health" and match(r))
+    with pytest.raises(OSError):
+        g.baseline(A, 22)
+    assert hit
+    assert g._health_stopped >= {A, B} and g._health_why[A]["reason"] == guard_mod.STOPPED_AT_BASELINE
+    assert g._baseline_skip[(A, 22)] == guard_mod.SKIPPED_NO_BASELINE and (A, 22) not in g._baseline
+    assert g._light_busy == set()
+    _every_later_door_is_refused(g, tmp_path, wire, pings)
+
+
+@pytest.mark.parametrize("first", ["failed", "pass"])
+def test_a_final_verdict_never_waits_on_an_audit_line(g, tmp_path, wire, pings, monkeypatch, first):
+    """S1 for the final check [J]: an audit write that fails mid-check still leaves the device's FinalRecord, the
+    checks done so far kept, every port and the ping not yet done "not checked: error" (lost), so T7b's run-wide count
+    sees a device that stopped answering entirely. The error still propagates; no second final check."""
+    based(g, (A, 22), (A, 443))
+    g._deep_step_ended(A, 22)
+    g._deep_step_ended(A, 443)
+    wire["calls"].clear()
+    pings["calls"].clear()
+    wire["answers"][(A, 22)] = [cbad("ssh") if first == "failed" else cok("ssh")]
+    hit = _audit_fails_once(g, monkeypatch, lambda r: r.get("tool") == "health" and r.get("result") == "RESULT"
+                            and r.get("step") == "final")
+    with pytest.raises(OSError):
+        g.final_check(A)
+    assert hit and [c[:2] for c in wire["calls"]] == [(A, 22)] and pings["calls"] == []
+    got = g._final[(A, B)]
+    assert dict(got.ports) == {(A, 22): hj.FAILED if first == "failed" else hj.PASS, (A, 443): hj.NOT_CHECKED_ERROR}
+    assert got.ping == hj.NOT_CHECKED_ERROR
+    assert got.verdict == (hj.ENTIRELY if first == "failed" else hj.ANSWERING)
+    assert g._light_busy == set()
+    refused(g, tmp_path, wire, "final_check", (B,), "one final check only")
+
+
+def test_the_final_check_holds_the_in_flight_slot_during_its_wait_and_its_checks(g, tmp_path, clock, wire, pings):
+    """S2, pen ruling (c): final_check holds the device's in-flight slot from its 10 s wait to its end, so no light
+    read, baseline or health check of the device overlaps it (mutant R3)."""
+    based(g, (A, 22))
+    g._deep_step_ended(A, 22)
+    g._light_tried.discard((B, 636, "tls"))
+    wire["reads"].clear()
+    seen = []
+
+    def inside(where):
+        for door, args in (("lightread", (B, 636, "tls")), ("health", (A, 22)), ("baseline", (A, 443)),
+                           ("baseline", (B, 80))):
+            with pytest.raises(Refused, match="in flight"):
+                getattr(g, door)(*args)
+        seen.append(where)
+
+    clock["on_wait"] = lambda: None if seen else inside("wait")
+
+    def hook(ip, port, kind, kw):
+        if seen == ["wait"]:
+            inside("check")
+    wire["hook"] = hook
+    g.final_check(A)
+    assert seen == ["wait", "check"] and wire["reads"] == []
+
+
+@pytest.mark.parametrize("before", ["lightread", "health"])
+def test_a_health_check_waits_the_gap_after_the_devices_last_read_or_check(g, clock, wire, before):
+    """S2, §2.5: health waits 0.5 s after the device's last read or check ended (mutant R10)."""
+    based(g, (A, 22), (A, 443))
+    if before == "lightread":
+        g._light_tried.discard((B, 636, "tls"))
+        g.lightread(B, 636, "tls")
+    else:
+        g.health(A, 443)
+    clock["waits"].clear()
+    assert g.health(A, 22) == hj.PASS
+    assert clock["waits"] == [0.5]
+
+
+def test_a_stop_during_the_wait_raises_stopped_even_with_nothing_to_contact(g, tmp_path, clock, wire, pings):
+    """N1 (mutant C11): a Stop during the 10 s wait, a deep port with no baseline and a baseline ping that got no
+    answer: the final check raises Stopped and records nothing (no FinalRecord, no FINAL line)."""
+    pings["rc"] = 1
+    based(g, (A, 22))
+    assert g._ping_base[A] is False
+    g._deep_step_ended(A, 443)                                     # no baseline on 443
+    wire["calls"].clear()
+    pings["calls"].clear()
+    clock["on_wait"] = g.stop
+    with pytest.raises(Stopped):
+        g.final_check(A)
+    assert (A, B) not in g._final and wire["calls"] == [] and pings["calls"] == []
+    assert [r for r in health_lines(tmp_path) if r["result"] == "FINAL"] == []
+
+
+@pytest.mark.parametrize("order", ["stop-after-step", "step-after-stop", "baseline-stop-after-step"])
+def test_the_final_check_waits_10_s_after_the_later_of_the_last_step_and_the_stop(g, clock, wire, pings, order):
+    """N4, spec §3 "after its last step or its stop and after 10 s": the wait counts from whichever is later."""
+    based(g, (A, 22), (A, 443))
+    if order == "step-after-stop":
+        wire["answers"][(A, 443)] = [cbad("http")]
+        g.health(A, 443)
+        clock["t"] += 3.0
+        g._deep_step_ended(A, 22)
+    else:
+        g._deep_step_ended(A, 22)
+        clock["t"] += 3.0
+        if order == "stop-after-step":
+            wire["answers"][(A, 443)] = [cbad("http")]
+            g.health(A, 443)
+        else:
+            g._light_tried.discard((B, 636, "tls"))
+            g._light_reads[(B, 636, "tls")] = lok("tls")
+            wire["answers"][(B, 636)] = [cbad("tls")]
+            assert g.baseline(B, 636) is None
+    assert A in g._health_stopped
+    clock["t"] += 1.0
+    clock["waits"].clear()
+    g.final_check(A)
+    assert clock["waits"][0] == 9.0
