@@ -223,7 +223,8 @@ def test_nmap_rows_never_say_name_mismatch(tmp_path):
     ("rsa", 1024, True), ("rsa", 2047, True), ("rsa", 2048, False), ("rsa", 4096, False),
     ("dsa", 1024, True), ("dsa", 2048, True), ("dsa", 3072, True), ("dsa", None, True),
     ("ec", 192, True), ("ec", 223, True), ("ec", 224, False), ("ec", 256, False),
-    ("ed25519", 256, False), ("ed448", 456, False), ("", 512, False), ("rsa", None, False), ("ec", None, False),
+    ("ed25519", 256, False), ("ed448", 456, False), ("ed25519", None, False), ("", 512, False), ("dh", 512, False),
+    ("rsa", None, False), ("ec", None, False),
 ])
 def test_weak_key_thresholds(tmp_path, ktype, bits, weak):
     run, data = run_all(tmp_path, {"192.0.2.10": [cport(3389, "ms-wbt-server", cert(key_type=ktype, key_bits=bits))]})
@@ -411,3 +412,12 @@ def test_the_key_note_is_built_only_from_an_allow_listed_type_and_an_int():
                      {"ip": "192.0.2.10", "port": 3394, "cert": "junk"}, "junk"]}
     f, notes = certs.apply([], [dev], START)
     assert f == [] and "<" not in json.dumps(notes)
+
+
+def test_a_key_size_counts_as_read_only_when_it_could_be_judged():
+    def nokey(c):
+        dev = {"id": "192.0.2.10", "ips": ["192.0.2.10"], "names": {}, "http": [], "certs": [{"ip": "192.0.2.10", "port": 3389, "cert": c}]}
+        return certs.apply([], [dev], START)[1]["nokey"]
+    assert [nokey(cert(key_type=t, key_bits=b)) for t, b in (("rsa", 2048), ("ec", 256), ("dsa", None), ("ed25519", None),
+                                                               ("ed448", None), ("rsa", None), ("ec", None), ("dh", 2048), ("", 2048))] \
+        == [0, 0, 0, 0, 0, 1, 1, 1, 1]

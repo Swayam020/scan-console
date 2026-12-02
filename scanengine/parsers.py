@@ -40,6 +40,49 @@ def _ipv4(value: str) -> bool:
     return True
 
 
+# NEXT 353 step 2 (pen 353-DESIGN-3D, option A): the ssl-cert table nmap's -sV already writes (a `default` script, so no
+# probe and no argv change) kept as a small cert object: the dates as nmap wrote them (datetime.format_timestamp: ISO, UTC
+# when there is no offset), an allow-listed key type, the key bits as an int, and self-signed as subject == issuer. No
+# subject, issuer or extension text is kept, so nothing new from the remote reaches a report.
+CERT_KEY_TYPES = frozenset({"rsa", "dsa", "ec", "ed25519", "ed448", "dh"})
+CERT_NAME_ELEMS_MAX = 64
+_CERT_DATE = re.compile(r"\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(Z|[+-]\d{2}:\d{2})?")
+_CERT_BITS = re.compile(r"[1-9]\d{0,4}")
+
+
+def _elem(table, key: str) -> str | None:
+    if table is None:
+        return None
+    e = next((x for x in table.findall("elem") if x.get("key") == key), None)
+    return e.text.strip() if e is not None and isinstance(e.text, str) else None
+
+
+def _cert_date(value: str | None) -> str | None:
+    return value if isinstance(value, str) and _CERT_DATE.fullmatch(value) else None
+
+
+def _cert_name(table) -> tuple | None:
+    """A subject or issuer table as a comparable tuple; None when absent, empty or too big to be a certificate name."""
+    if table is None:
+        return None
+    items = [(e.get("key") or "", e.text or "") for e in table.iter("elem")]
+    return tuple(sorted(items)) if 0 < len(items) <= CERT_NAME_ELEMS_MAX else None
+
+
+def _cert(script: ET.Element) -> dict:
+    tables = {}
+    for t in script.findall("table"):
+        tables.setdefault(t.get("key"), t)
+    pub, validity = tables.get("pubkey"), tables.get("validity")
+    ktype = (_elem(pub, "type") or "").lower()
+    raw_bits = _elem(pub, "bits")
+    bits = int(raw_bits) if raw_bits is not None and _CERT_BITS.fullmatch(raw_bits) and int(raw_bits) <= 65536 else None
+    subject, issuer = _cert_name(tables.get("subject")), _cert_name(tables.get("issuer"))
+    return {"not_before": _cert_date(_elem(validity, "notBefore")), "not_after": _cert_date(_elem(validity, "notAfter")),
+            "key_type": ktype if ktype in CERT_KEY_TYPES else "", "key_bits": bits,
+            "self_signed": subject is not None and subject == issuer}
+
+
 def _port(port: ET.Element) -> dict:
     svc = port.find("service")
     attrs = svc.attrib if svc is not None else {}
@@ -54,7 +97,10 @@ def _port(port: ET.Element) -> dict:
             "service": attrs.get("name", ""),
             "product": " ".join(filter(None, (attrs.get(k) for k in ("product", "version", "extrainfo")))),
             "version": attrs.get("version", ""), "cpes": cpes,
-            "scripts": scripts, "cert_sha1": sha1}
+            "scripts": scripts, "cert_sha1": sha1,
+            # NEXT 353: present only when nmap ran ssl-cert on the port, so every other row reads as before
+            **({"cert": _cert(cs)} if (cs := next((s for s in port.findall("script") if s.get("id") == "ssl-cert"),
+                                                  None)) is not None else {})}
 
 
 def parse_nmap(path: Path) -> dict[str, dict]:

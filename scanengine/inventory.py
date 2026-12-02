@@ -347,6 +347,10 @@ def _records(run_dir: Path, oui_table: dict, cdn_table: cdn.Table) -> dict[str, 
                        "rdp": rdp_name(vports),
                        "tls": tls_names(vports),
                        "sha1": {p["cert_sha1"] for p in vports if p.get("cert_sha1")},
+                       # NEXT 353 step 2: nmap's ssl-cert object per port (parsers._cert), with its address: certs.py
+                       # checks it against the run start; build() drops a fragile address's rows
+                       "certs": [{"ip": ip, "port": p["port"], "cert": p["cert"]} for p in vports
+                                 if isinstance(p.get("cert"), dict) and p.get("proto", "tcp") == "tcp"],
                        # version and cpes as nmap gave them (Task 13): the vulns step's input
                        # `unconfirmed` (UNCONF-MARK-1): naabu's port whose nmap group failed, kept
                        # with no version; present only when true, so a confirmed port reads as before
@@ -444,6 +448,8 @@ def build(run_dir: Path, oui_table: dict, scope: Scope,
                 if held is None or (held.get("unconfirmed") and not p.get("unconfirmed")):
                     by_key[(p["port"], p["proto"])] = p     # a confirmed sighting beats a marked one
         ports = list(by_key.values())
+        # NEXT 353 step 2: never a fragile address's certificate, even when a versions file names it by mistake
+        cert_rows = [c for ip in ips if not scope.is_fragile(ip) for c in records[ip]["certs"]]
         wazuh, previous = _pick([a for r in recs for a in r["agents"]], reference)
         devices.append({
             "id": ips[0], "ips": ips, "macs": sorted({r["mac"].lower() for r in recs if r["mac"]}),
@@ -473,5 +479,7 @@ def build(run_dir: Path, oui_table: dict, scope: Scope,
             "ssh": [a for r in recs for a in r["ssh"]],
             "fragile": any(scope.is_fragile(ip) for ip in ips),
             "hypervisor": hypervisor_of(hv_record, ips),
-            "role": None, "evidence": evidence})
+            "role": None, "evidence": evidence,
+            # present only when there is one, so a device without certificate data reads as before
+            **({"certs": cert_rows} if cert_rows else {})})
     return sorted(devices, key=lambda d: ip_key(d["id"]))

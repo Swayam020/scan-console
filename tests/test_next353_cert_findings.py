@@ -151,7 +151,7 @@ def test_an_unreadable_or_missing_date_is_not_checked_never_fine_never_expired(t
     run, data = run_all(tmp_path, [row("192.0.2.10", t=tls(bad, self_signed=True))])
     assert mine(data) == [] and kinds(data) == ["self-signed"]
     assert data["cert_notes"]["dates_unread"] == 1
-    assert any(w.startswith("Certificate dates on 1 web service") and "not checked" in w for w in lines(data))
+    assert any(w.startswith("Certificate dates on 1 TLS service") and "not checked" in w for w in lines(data))   # 353 step 2 words
 
 
 def test_no_run_start_means_no_date_verdict(tmp_path):
@@ -169,7 +169,7 @@ def test_a_naive_date_is_read_as_utc(tmp_path):
 def test_an_https_row_with_no_tls_data_is_said_not_a_clean_pass(tmp_path):
     run, data = run_all(tmp_path, [row("192.0.2.10"), row("192.0.2.21", 8443, t=tls("2030-01-01T00:00:00Z"))])
     assert data["cert_notes"]["read"] == 1 and data["cert_notes"]["https"] == 2
-    assert any(w.startswith("Certificates on 1 web service") and "not checked" in w for w in lines(data))
+    assert any(w.startswith("Certificates on 1 TLS service") and "not checked" in w for w in lines(data))        # 353 step 2 words
 
 
 def test_an_http_service_is_not_an_https_service_with_no_data(tmp_path):
@@ -183,8 +183,12 @@ def test_nothing_read_is_never_zero_expired(tmp_path):
 
 
 def test_the_always_on_not_checked_lines(tmp_path):
+    """353 step 2: a new run counts what it could not read (httpx gives no key size: every https port is counted there) and
+    always says fragile devices are not checked; the two step-1 constants stay for an older findings.json only."""
     for d in (run_all(tmp_path, [])[1], run_all(tmp_path / "b", [row("192.0.2.10", t=tls("2030-01-01T00:00:00Z"))])[1]):
-        assert NOT_KEY in " ".join(lines(d)) and NOT_NONWEB in " ".join(lines(d))
+        got = lines(d)
+        assert certs.NOT_DONE_FRAGILE in got and NOT_KEY not in " ".join(got) and NOT_NONWEB not in " ".join(got)
+        assert "Certificate key size on 2 TLS services: not checked, the scan returned no key size for them." in got
         assert not [w for w in d["warnings"] if "ertificate" in w]          # m3: never in findings.json warnings
 
 
@@ -358,9 +362,11 @@ def test_m6_dates_print_in_the_sites_zone(tmp_path):
 
 def test_nit_heading_only_when_https_services_or_rows(tmp_path):
     c = _c(_annex(tmp_path, {"https": 0, "read": 0, "dates_unread": 0, "rows": []}))
-    assert "Certificates the web check was shown" not in c and NOT_KEY in c
+    assert "Certificates the scan was shown" not in c and NOT_KEY in c
     c = _c(_annex(tmp_path / "b", {"https": 1, "read": 0, "dates_unread": 0, "rows": []}))
-    assert "Certificates the web check was shown" in c
+    assert "Certificates the scan was shown" in c and "web check was shown" not in c
+    c = _c(_annex(tmp_path / "c", {"https": 0, "read": 0, "dates_unread": 0, "rows": [], "tls": 1, "nocert": 1, "nokey": 1}))
+    assert "Certificates the scan was shown" in c                    # 353 step 2: a non-web TLS port alone shows the heading
 
 
 def test_m5_a_row_shaped_like_httpx_tls_grab_output(tmp_path):
