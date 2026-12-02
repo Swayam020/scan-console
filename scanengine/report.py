@@ -696,7 +696,8 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
     run whose engine recorded none, which the template states rather than leaves blank — the
     hosts only ever listed, the site's scope and the site's retention policy, both of which a run
     that recorded no site cannot state either, and what the pre-run doctor left in
-    `pre_run_gaps` — the names the host lacked, never a value measured off it (None when run.json
+    `pre_run_gaps` — each failing check's own detail, which can name a path on the scanner (the
+    templates tree it looked in), so the annex prints them through `no_paths` (None when run.json
     carried no such key, a run written before the check existed). The two post-scan stages are not
     scan stages: `report` is this very page (still running while it prints), and `analyst` gets its
     own line saying whether section 8 exists and, if not, why. `analyst_error` is that why when the

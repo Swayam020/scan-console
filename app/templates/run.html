@@ -261,7 +261,8 @@
       </section>
 
       {# What the doctor found on this host before the run started (M7): run.json's own
-         `pre_run_gaps`, a name each, and never a value measured off the host. Three answers, one
+         `pre_run_gaps`, each failing check's own detail; one can name a path on this scanner (the
+         templates tree), which this operator page shows and the report's annex scrubs. Three answers, one
          per case — gaps, a host it found nothing missing from, and a run written before the check
          existed — so the panel is never an empty box. #}
       {% set gaps = run.get("pre_run_gaps") %}

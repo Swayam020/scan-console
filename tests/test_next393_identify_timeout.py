@@ -29,8 +29,9 @@ GENUINE = {
     "nxc": "usage: nxc [-h] [--version]\n    Netexec: a network execution tool\n",
     "ping": "ping from iputils 20240117\n",
 }
-BUSY_NXC = ("could not confirm nxc in time: the machine is busy; try again "
-            "(if a quiet machine still says this, run /opt/nxc --help by hand)")
+# r2 MUST-1: the rejection is path-free (it reaches run.json and the client's report); the hand check is
+# only in the operator's places (the doctor's fix line, `scan tools`)
+BUSY_NXC = "could not confirm nxc in time: the machine is busy; try again"
 
 
 def proc(out="", err=""):
@@ -160,8 +161,33 @@ def test_a_timed_out_tool_info_must_carry_a_rejection():
 
 
 def test_the_busy_reason_is_plain_words_and_never_says_replace():
-    assert tools.busy_reason("nxc", "/opt/nxc") == BUSY_NXC
+    assert tools.TIMED_OUT.format(name="nxc") == BUSY_NXC
     assert "replac" not in tools.TIMED_OUT.lower() and "not nxc" not in BUSY_NXC
+
+
+@pytest.mark.parametrize("path", ["/opt/nxc", "/opt/my tools/nxc"])
+def test_the_busy_rejection_names_no_path_and_no_hand_check(found_all, monkeypatch, path):
+    """r2 MUST-1: `rejected` is the client-report text (run.json, report-main's tool table, the annex's
+    pre-run line): it never names the scanner's path or tells the reader to run anything."""
+    monkeypatch.setattr(tools, "find", lambda name, search=None: path if name == "nxc"
+                        else f"/opt/{tools.BINARIES[name][0]}")
+    nxc = tools.inventory(probe=True, run=nxc_at(path, timed_out=("nxc",)))["nxc"]
+    assert nxc.timed_out is True and nxc.rejected == BUSY_NXC
+    assert "/opt/" not in nxc.rejected and "by hand" not in nxc.rejected
+    assert set(tools.TIMED_OUT.replace("{name}", "")) & set("{}") == set()      # {name} is its only field
+
+
+def test_identity_argv_hands_out_a_copy(monkeypatch):
+    """r2 NIT-6: a caller that changes what identity_argv returned never changes a later probe's argv."""
+    for name, want in (("nxc", ["--help"]), ("nmap", ["--version"]), ("nuclei", ["-version", "-duc"])):
+        got = tools.identity_argv(name)
+        got.append("-u")
+        got[0] = "--evil"
+        run = FakeRun(proc(GENUINE[name]))
+        assert tools.identity_check(name, f"/opt/{name}", run=run) is tools.Identity.CONFIRMED
+        assert run.calls[0][0] == [f"/opt/{name}", *want]
+        assert tools.identity_argv(name) == want
+        assert tools.hand_check(name, f"/opt/{name}") == " ".join([f"/opt/{name}", *want])
 
 
 @pytest.mark.parametrize("name", sorted(tools.BINARIES))
@@ -174,7 +200,6 @@ def test_the_hand_check_is_the_tools_own_identity_argv(name):
     tools.identity_check(name, path, run=run)
     assert run.calls[0][0] == [path, *tools.identity_argv(name)]
     assert tools.hand_check(name, path) == " ".join(run.calls[0][0])
-    assert f"run {tools.hand_check(name, path)} by hand" in tools.busy_reason(name, path)
 
 
 def test_the_hand_check_quotes_a_path_it_could_not_copy_as_one_word():
@@ -206,6 +231,12 @@ def answer_by_argv(timed_out=(), wrong=(), seen=None):
             return proc("garbage 1.0\n")
         return proc(GENUINE[name])
     return run
+
+
+def nxc_at(path, **kw):
+    """answer_by_argv, with nxc found at `path` (which may hold a blank) instead of /opt/nxc."""
+    base = answer_by_argv(**kw)
+    return lambda argv, **k: base(["/opt/nxc", *argv[1:]] if argv[0] == path else argv, **k)
 
 
 @pytest.fixture
@@ -346,10 +377,10 @@ def test_a_page_view_inventory_runs_nothing_and_uses_no_pool(found_all, monkeypa
 
 # --- the doctor and the run's refusal: busy, not "replace it" --------------------------------------
 
-def busy_infos(name="nxc"):
+def busy_infos(name="nxc", path=None):
     infos = {n: tools.ToolInfo(n, f"/opt/{n}", n in tools.RAW_TOOLS) for n in tools.STAGE_TOOLS}
-    infos[name] = tools.ToolInfo(name, f"/opt/{name}", False, None,
-                                 tools.busy_reason(name, f"/opt/{name}"), timed_out=True)
+    infos[name] = tools.ToolInfo(name, path or f"/opt/{name}", False, None,
+                                 tools.TIMED_OUT.format(name=name), timed_out=True)
     return infos
 
 
@@ -357,13 +388,31 @@ def test_the_doctor_says_busy_for_a_timed_out_tool_and_still_blocks(monkeypatch)
     checks = doctor._tool_checks(busy_infos("nmap"), ["discover"])
     got = next(c for c in checks if c.id == "tool:nmap")
     assert got.ok is False and got.blocking is True                 # the run is still refused
-    assert got.detail == ("could not confirm nmap in time: the machine is busy; try again "
-                          "(if a quiet machine still says this, run /opt/nmap --version by hand)")
+    assert got.detail == "could not confirm nmap in time: the machine is busy; try again"
     assert got.fix == ("try again in a few minutes: the machine was too busy to confirm nmap; "
                        "if a quiet machine still says this, run /opt/nmap --version by hand")
     assert got.fix == doctor.BUSY.format(name="nmap", path="/opt/nmap",
                                          check=tools.hand_check("nmap", "/opt/nmap"))
     assert "replac" not in (got.detail + got.fix).lower()
+
+
+# r2 MINOR-2: the fix line's hand check is each tool's own identity argv, spelled out here (never computed
+# from the code under test), so a doctor that falls back to `<path> --version` fails on nxc and the PD tools
+HAND_CHECKS = [("nxc", "/opt/nxc", ["smb"], "/opt/nxc --help"),
+               ("naabu", "/opt/naabu", ["ports"], "/opt/naabu -version -duc"),
+               ("nuclei", "/opt/nuclei", ["web"], "/opt/nuclei -version -duc"),
+               ("ping", "/opt/ping", ["discover"], "/opt/ping -V"),
+               ("nmap", "/opt/my tools/nmap", ["discover"], "'/opt/my tools/nmap' --version")]
+
+
+@pytest.mark.parametrize("name, path, stages, check", HAND_CHECKS)
+def test_the_doctor_fix_names_the_tools_own_hand_check(name, path, stages, check):
+    got = next(c for c in doctor._tool_checks(busy_infos(name, path), stages) if c.id == f"tool:{name}")
+    assert got.ok is False
+    assert got.fix == (f"try again in a few minutes: the machine was too busy to confirm {name}; "
+                       f"if a quiet machine still says this, run {check} by hand")
+    assert got.detail == f"could not confirm {name} in time: the machine is busy; try again"
+    assert got.fix.count("by hand") == 1 and "by hand" not in got.detail
 
 
 def test_the_doctor_still_says_replace_it_for_a_wrong_binary():
@@ -470,13 +519,20 @@ def test_the_window_counts_from_the_end_of_the_probe(console, monkeypatch):
     assert seam.probes == 1
 
 
-def test_a_clock_that_runs_backwards_probes_again(console, monkeypatch):
+@pytest.mark.parametrize("bend", ["backwards", "nan stamp", "nan clock", "inf stamp"])
+def test_a_clock_that_runs_backwards_probes_again(console, monkeypatch, bend):
     # an elapsed time the code cannot make sense of is not "inside the window": probe, never trust
     web_scans, clock = console
     seam = Seam(busy_answer)
     monkeypatch.setattr(tools, "inventory", seam)
     web_scans._probed_inventory()
-    clock.now -= 1
+    if bend == "backwards":
+        clock.now -= 1
+    elif bend == "nan clock":
+        clock.now = float("nan")
+    else:
+        seam_, infos, _ = web_scans._PROBED
+        web_scans._PROBED = (seam_, infos, float("nan") if bend == "nan stamp" else float("inf"))
     web_scans._probed_inventory()
     assert seam.probes == 2
 
@@ -562,3 +618,53 @@ def test_a_probe_that_raises_caches_nothing_and_the_next_call_probes(console, mo
     assert web_scans._PROBED is None
     assert "nxc" not in tools.paths(web_scans._probed_inventory())
     assert calls == [True, True]
+
+
+# --- the client's reports: a busy tool names no path on the scanner (r2 MUST-1, item 2) -------------
+# run.json `tools.<name>.rejected` prints raw in the main report's tool table (report-main.html, "rejected:
+# ... (its stage did not use it)"), and `pre_run_gaps` (doctor.gap_lines: each failing check's detail)
+# in the annex's pre-run line. Neither may carry the scanner's binary path or an instruction to run it.
+
+def _busy_run(tmp_path, monkeypatch, path, extra_gaps=()):
+    from test_report_context import make_site, plant
+    monkeypatch.setattr(tools, "find", lambda name, search=None: path if name == "nxc"
+                        else f"/opt/{tools.BINARIES[name][0]}")
+    monkeypatch.setattr(tools.os, "geteuid", lambda: 0)
+    infos = tools.inventory(probe=True, run=nxc_at(path, timed_out=("nxc",)))
+    # run.json's `tools`, the shape cmd_run records (scanengine/cli.py, `tools={i.name: ...}`)
+    recorded = {i.name: {"path": i.path, "version": i.version, "privileged": i.privileged}
+                | ({"rejected": i.rejected} if i.rejected else {})
+                for i in infos.values() if i.path}
+    gaps = doctor.gap_lines(doctor._tool_checks(infos, ["smb"]), overridden=True) + list(extra_gaps)
+    assert any("could not confirm nxc in time" in g for g in gaps)
+    make_site(tmp_path)
+    return plant(tmp_path, tools=recorded, gaps=gaps)
+
+
+@pytest.mark.parametrize("path", ["/opt/nxc", "/opt/my tools/nxc"])
+def test_the_main_report_and_the_annex_name_no_path_for_a_busy_tool(tmp_path, monkeypatch, path):
+    from html import unescape
+    from test_report_context import NOW, SITE
+    from scanengine import report
+    from scanengine.site import load_site
+    run_dir = _busy_run(tmp_path, monkeypatch, path)
+    ctx = report.build_context(run_dir, load_site(SITE, root=tmp_path), NOW)
+    main, annex = unescape(report.render_main(ctx)), unescape(report.render_annex(ctx))
+    assert f"rejected: {BUSY_NXC} (its stage did not use it)" in main
+    assert f"started despite: {BUSY_NXC}" in annex
+    for page in (main, annex):
+        assert "/opt/" not in page and "by hand" not in page and "--help" not in page
+
+
+def test_the_annex_pre_run_line_scrubs_a_path_in_any_gap(tmp_path, monkeypatch):
+    """Item 2 (on main before this branch): the templates check's detail names the tree it looked in
+    (doctor.NO_TEMPLATES); the annex prints every pre-run gap through no_paths, as Appendix J's reasons."""
+    from html import unescape
+    from test_report_context import NOW, SITE
+    from scanengine import report
+    from scanengine.site import load_site
+    templates = doctor.NO_TEMPLATES.format(path="/opt/scan/nuclei-templates")
+    run_dir = _busy_run(tmp_path, monkeypatch, "/opt/nxc", extra_gaps=[templates])
+    annex = unescape(report.render_annex(report.build_context(run_dir, load_site(SITE, root=tmp_path), NOW)))
+    assert f"no templates at {report.PATH_SCRUBBED}: no web finding from a template" in annex
+    assert "/opt/" not in annex

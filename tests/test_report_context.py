@@ -45,7 +45,7 @@ import yaml
 
 from scanengine.exceptions import EXCEPTIONS_FILE
 from scanengine.site import REPORT_TEXT_DEFAULTS
-from scanengine.report import ReportError, build_context
+from scanengine.report import ReportError, build_context, no_paths
 from scanengine import hvwords
 from scanengine.run import RunState, StageState
 from scanengine.site import load_site
@@ -109,7 +109,8 @@ GAP_SENTENCE = (f"Before the run, the check of the scanning computer found {len(
                 "lists them,")
 GAP_FIX = "and scan doctor --site lab prints the fix for each."
 GAP_FIX_NO_SITE = "and scan doctor --site SITE prints the fix for each."
-GAP_ANNEX = "Pre-run check of the scanning computer: " + "; ".join(GAPS) + "."
+# NEXT 393 r2: the annex prints each gap through no_paths (the templates gap names no tree on the scanner)
+GAP_ANNEX = "Pre-run check of the scanning computer: " + "; ".join(no_paths(g) for g in GAPS) + "."
 NO_GAP_SENTENCE = "This host passed its pre-run check with no gaps."
 NO_CHECK_SENTENCE = ("This run recorded no pre-run host check, so this report cannot say what the "
                      "host lacked.")

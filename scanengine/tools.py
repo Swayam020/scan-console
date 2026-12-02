@@ -51,12 +51,14 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # both fine, were refused as "not nxc ... replace it". A probe that runs out of time says nothing about
 # the binary, so it is its own answer. It is retried once with a longer limit (a tool's identity wait is
 # at most sum(IDENTITY_TIMEOUTS) = 40 s), and a tool still unconfirmed after that is rejected with the
-# busy words below: it is never run, because "unconfirmed" is never "confirmed". A binary that really
-# hangs reads "busy" for ever, so the words also name the hand check that tells the two apart: the
-# identity probe's own fixed argv on that path (`hand_check`), for the operator to run, never the app.
+# busy words below: it is never run, because "unconfirmed" is never "confirmed". TIMED_OUT is the row's
+# `rejected`, which run.json records and the client's main report prints, so it names the tool and nothing
+# on the scanner (r2 MUST-1, NEXT 385). A binary that really hangs reads "busy" for ever, so the operator's
+# places (doctor.BUSY's fix line, `scan tools`) add HAND_CHECK: the identity probe's own fixed argv on that
+# path (`hand_check`), for the operator to run, never the app.
 IDENTITY_TIMEOUTS = (10, 30)
-TIMED_OUT = ("could not confirm {name} in time: the machine is busy; try again "
-             "(if a quiet machine still says this, run {check} by hand)")
+TIMED_OUT = "could not confirm {name} in time: the machine is busy; try again"
+HAND_CHECK = "if a quiet machine still says this, run {check} by hand"
 # The per-tool probes run side by side, one worker per tool on the fixed list at most, so the
 # inventory takes about as long as its slowest tool (worst case: getcap 5 s + 40 s + version 10 s),
 # not the sum of all nine. Each worker runs the same fixed argv a serial inventory ran.
@@ -211,10 +213,11 @@ def version(name: str, path: str, run=subprocess.run) -> str | None:
 
 
 def identity_argv(name: str) -> list[str] | None:
-    """The fixed local argv a tool's identity probe runs (IDENTITY's own, else VERSION_ARGS), or None
-    for a name with neither."""
+    """The fixed local argv a tool's identity probe runs (IDENTITY's own, else VERSION_ARGS), as a fresh
+    list (a caller that changes it never changes a later probe), or None for a name with neither."""
     argv = IDENTITY.get(name, (None, None))[0]
-    return argv if argv is not None else VERSION_ARGS.get(name)
+    argv = argv if argv is not None else VERSION_ARGS.get(name)
+    return list(argv) if argv is not None else None
 
 
 def hand_check(name: str, path: str) -> str:
@@ -222,11 +225,6 @@ def hand_check(name: str, path: str) -> str:
     quiet machine still cannot confirm the tool (words only: nothing here runs it). A name with no
     identity argv, which no timed-out row has, falls back to `<path> --version`."""
     return shlex.join([path, *(identity_argv(name) or ["--version"])])
-
-
-def busy_reason(name: str, path: str) -> str:
-    """A timed-out tool's rejection: busy, try again, and the hand check; never "replace it"."""
-    return TIMED_OUT.format(name=name, check=hand_check(name, path))
 
 
 def identity_check(name: str, path: str, run=subprocess.run) -> Identity:
@@ -266,7 +264,7 @@ def _tool_info(name: str, search: str | None, probe: bool, run) -> ToolInfo:
     if outcome is Identity.CONFIRMED:
         return ToolInfo(name, path, privileged, version(name, path, run=run))
     if outcome is Identity.TIMED_OUT:
-        return ToolInfo(name, path, privileged, None, busy_reason(name, path), timed_out=True)
+        return ToolInfo(name, path, privileged, None, TIMED_OUT.format(name=name), timed_out=True)
     return ToolInfo(name, path, privileged, None, f"not {name}: identity check failed")
 
 

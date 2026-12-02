@@ -194,7 +194,12 @@ _PROBED: tuple[object, dict, float] | None = None      # (seam, answer, _clock()
 def _probed_inventory() -> dict:
     """This host's probing inventory: probed the first time the gate is asked and remembered after;
     an answer with a tool that could not be confirmed in time is remembered for BUSY_REPROBE_AFTER_S,
-    and an elapsed time outside [0, that) (the clock ran back) is never read as inside it."""
+    and an elapsed time outside [0, that) (the clock ran back, or is not a number) is never read as
+    inside it. An inventory that raises is never remembered: the error reaches the page that asked (its
+    500, fail closed: no gate answer is made up, NEXT 415), the lock is let go, and each page waiting on
+    it then probes in turn, one after another, not side by side. That serial wait (up to one probe per
+    waiter) is the cost of an already failing host only; a remembered error would hide a host that
+    recovered."""
     global _PROBED
     with _PROBE_LOCK:
         seam = tools.inventory

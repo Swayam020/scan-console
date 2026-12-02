@@ -624,7 +624,7 @@ def test_a_tool_too_busy_to_confirm_is_a_busy_gap_and_is_probed_again_next_time(
     monkeypatch.setattr(web_scans, "_clock", lambda: now[0])
     busy = host_infos()
     busy["nmap"] = tools.ToolInfo("nmap", "/opt/nmap", False, None,
-                                  tools.busy_reason("nmap", "/opt/nmap"), timed_out=True)
+                                  tools.TIMED_OUT.format(name="nmap"), timed_out=True)
     answers, probes = [busy, busy, host_infos()], []
 
     def seam(search=None, probe=False):
