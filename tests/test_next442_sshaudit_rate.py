@@ -57,14 +57,26 @@ def test_every_allowed_shape_carries_it(ctx):
     ["-g", "2048", "192.0.2.5"],                # ... nor ask for the GEX modulus tests by size
     ["--threads", "32", "192.0.2.5"],
     ["-T", "targets.txt"],                      # nor a targets file
+    ["--conn-rate-test", "3", "192.0.2.5"],     # nor the DHEat paths the skip does not stop (ssh_audit.py:1215-1219)
+    ["--dheat", "3", "192.0.2.5"],
+    ["-c", "192.0.2.5"],                        # nor client mode
+    ["-P", "x", "192.0.2.5"],                   # nor a policy run
 ])
 def test_a_caller_cannot_change_the_audit_shape(ctx, args):
     with pytest.raises(Refused):
         GRAMMAR.vet(args, ctx)
 
 
+def test_the_grammar_allows_only_the_stage_s_own_flags():
+    """Review r0 MINOR-1: the shape is pinned, so a later edit that opens any other flag (one that runs DHEat code
+    --skip-rate-test does not stop, such as --conn-rate-test or --dheat) fails here first."""
+    assert GRAMMAR.bare == frozenset({"-j"})
+    assert set(GRAMMAR.valued) == {"-p"}
+
+
 def test_the_ssh_stage_call_reaches_the_tool_with_the_skip(ctx, tmp_path):
-    """The stage's own argv (stages/ssh.py), vetted as the guard vets it."""
+    """The stage's argv shape (a hand copy of stages/ssh.py's; test_stages.py pins the stage's exact argv), vetted as
+    the guard vets it."""
     final, _ = GRAMMAR.vet(["-j", "-p", "22", "192.0.2.5"], ctx)
     assert final == ["--skip-rate-test", "-j", "-p", "22", "192.0.2.5"]
 

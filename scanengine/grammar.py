@@ -474,7 +474,8 @@ GRAMMARS.update({
         defaults_before=(("--ip", "one"),),      # one pin per call: --ip is not repeatable
         name_pinned="--ip",
         single_target_last=True),
-    # ssh-audit: one ip:port per call. NEXT 442: --skip-rate-test is forced on every call. Without it, a standard audit of
+    # ssh-audit: the stage sends one ip:port per call (a second target makes ssh-audit exit 2, auditing nothing).
+    # NEXT 442: --skip-rate-test is forced on every call. Without it, a standard audit of
     # a server offering any Diffie-Hellman key exchange ends with ssh-audit's DHEat rate test, 3 sockets at once opening
     # up to 38 connections in 1.5 s (ssh_audit.py:1230-1235, pinned v3.9.0): a burst, not an audit. The caller cannot
     # give or drop it (it is not in `bare`); argparse reads it before the target.
