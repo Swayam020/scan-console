@@ -799,14 +799,25 @@ def test_r1_the_note_says_what_was_seen(note, ok):
             tf.parse_notes(line)
 
 
-# SHOULD-2: the shipped list against tiers.py as it is, no stand-in. Until T6's tables are on this base it must fail
-# closed; once they are (the rebase), it must build the two shipped rows, so a T6 field rename turns this red.
+# SHOULD-2 (r1 SHOULD-A: no fail-closed branch now T6 is the base): the shipped list against tiers.py as it is, no
+# stand-in; a T6 table or field rename turns this red.
 def test_r1_the_shipped_list_against_the_real_tables(tmp_path):
-    from scanengine import tiers
-    if not hasattr(tiers, "MAKER_VENDORS"):
-        with pytest.raises(TierListError, match="no maker or product table"):
-            tf.build_allowlist(LIST, NOTES, FIX, fresh(tmp_path))
-        return
     out = tf.build_allowlist(LIST, NOTES, FIX, fresh(tmp_path))
     assert [t.template_id for t in out] == ["CVE-2024-0012", "CVE-2025-0108"]
     assert "paloaltonetworks" in tf.scope_vendors()
+
+
+# r1 critical NIT-A: a stray closer first is refused at once, not after PyYAML's quadratic scan of the openers after it
+def test_r2_a_closer_first_is_refused_at_once():
+    import time
+    start = time.monotonic()
+    with pytest.raises(ValueError):
+        tf.strict_load(("id: x\ninfo: " + "]" * 30000 + "[" * 32000 + "\n").encode())
+    assert time.monotonic() - start < 2.0
+
+
+# r1 critical NIT-D: a cut id inside one comma-separated cve-id string is still cut
+@pytest.mark.parametrize("value", ["CVE-2099-0001,CVE-2022-0342", " cve-2099-0001 , cve-2022-0342 "])
+def test_r2_a_cut_id_in_a_comma_list_is_cut(value):
+    text = doc_text(tid="other-id").replace("  tags:", f"  classification:\n    cve-id: '{value}'\n  tags:")
+    assert tf.cut_reason(tf.strict_load(text.encode())) == "id CVE-2022-0342"

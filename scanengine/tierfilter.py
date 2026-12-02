@@ -139,7 +139,8 @@ def strict_load(raw: bytes):
             if isinstance(token, (yaml.TagToken, yaml.AnchorToken, yaml.AliasToken)):
                 raise ValueError(f"a {type(token).__name__[:-5].lower()} in the YAML")
             depth += isinstance(token, _OPEN) - isinstance(token, _CLOSE)
-            if depth > NEST_MAX:      # r1 MUST-2: refused at once, not a RecursionError 30 s later
+            if not 0 <= depth <= NEST_MAX:   # r1 MUST-2: at once, not a RecursionError 30 s later; r2 NIT-A: a stray
+                #                              closer first (depth < 0) is refused too, before PyYAML's slow scan of the rest
                 raise ValueError(f"nested deeper than {NEST_MAX}")
         loader = _Strict(text)
         try:
@@ -273,12 +274,18 @@ def _cve(value) -> str | None:
     return value.strip().upper() if isinstance(value, str) else None
 
 
+def _cves(value) -> set[str | None]:
+    """r2 NIT-D: every id a cve-id value names, a comma-separated string included."""
+    items = value if isinstance(value, list) else [value]
+    return {_cve(part) for item in items for part in (item.split(",") if isinstance(item, str) else [item])}
+
+
 def cut_reason(doc: dict) -> str | None:
     """D.4: why the template is dropped (a reviewed id, or the first cut tag), else None."""
     ids = {_cve(doc.get("id"))}                     # r0 NIT-1: case and spaces do not hide an id; nor does another id
     cves = _info(doc).get("classification", {})
     cves = cves.get("cve-id") if isinstance(cves, dict) else None
-    ids |= {_cve(c) for c in (cves if isinstance(cves, list) else [cves])}
+    ids |= _cves(cves)
     hit_id = sorted(i for i in ids if i in CUT_IDS)
     if hit_id:
         return f"id {hit_id[0]}"

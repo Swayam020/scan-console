@@ -642,6 +642,7 @@ TIERFILTER_TIERS_READS = frozenset({"MAKER_VENDORS", "PRODUCTS"})
 # r0 SHOULD-1 (T12 r1): the dynamic ways round an AST pin, none of which tierfilter needs
 TIERFILTER_BANNED_NAMES = frozenset({"globals", "vars", "locals", "__import__", "eval", "exec", "compile", "importlib",
                                      "sys", "__builtins__", "breakpoint"})
+TIERFILTER_BANNED_ATTRS = frozenset({"sys", "modules", "__getattribute__", "import_module"})   # r2 NIT-B: os.sys...
 TIERFILTER_DUNDERS = frozenset({"__globals__", "__dict__", "__builtins__", "__code__", "__closure__", "__subclasses__",
                                 "__mro__", "__bases__", "__class__", "__module__", "__loader__", "__spec__"})
 # r0 SHOULD-1 + NIT-4: tierfilter imports exactly these (pure: no process, socket, clock or other scanengine module), and
@@ -682,7 +683,7 @@ def _tierfilter_tiers_problems(source: str) -> list[str]:
                     problems.append(f"import {alias.name}" + (f" as {alias.asname}" if alias.asname else ""))
         elif isinstance(node, ast.Attribute) and node.attr == "tiers":
             problems.append("an attribute named tiers")
-        elif isinstance(node, ast.Attribute) and node.attr in TIERFILTER_DUNDERS:
+        elif isinstance(node, ast.Attribute) and (node.attr in TIERFILTER_DUNDERS or node.attr in TIERFILTER_BANNED_ATTRS):
             problems.append(f"{node.attr}: a way round the pin")                        # r0 SHOULD-1
         elif isinstance(node, ast.Name) and node.id in TIERFILTER_BANNED_NAMES:
             problems.append(f"{node.id}: a way round the pin")
@@ -766,6 +767,10 @@ def test_the_tierfilter_pin_allows_the_table_read():
     "def f(row):\n    return row.__class__.__module__\n",
     "def f(o, n):\n    return getattr(o, n)\n",
     "eval('1')\n",
+    "import os\nos.sys.modules['scanengine.ti' + 'ers'].decide\n",            # r1 critical NIT-B
+    "import dataclasses\ndataclasses.sys\n",
+    "def f(x):\n    return object.__getattribute__(x, 'tier')\n",
+    "import os\nos.modules\n",
 ])
 def test_the_tierfilter_pin_refuses_the_r0_routes(source):
     assert _tierfilter_tiers_problems(source), source
