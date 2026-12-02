@@ -443,3 +443,29 @@ def test_select_never_raises_on_a_mixed_bag():
                 out = select(bag, tier=tier, maker=maker, product_ids=pids)
                 assert type(out) is tuple
     assert tierselect.BATCH == 10
+
+
+class _RaisingMeta(type):
+    def __eq__(cls, other):
+        raise RuntimeError("no comparing me")
+
+    __hash__ = type.__hash__
+
+
+class OddList(metaclass=_RaisingMeta):
+    """Its type cannot even be compared: any check that compares types raises."""
+
+
+@pytest.mark.parametrize("where", ("entries", "product_ids"))
+def test_an_input_whose_type_cannot_be_compared_gives_nothing(where):
+    e = [t("fortinet", "fortios")]
+    entries, ids = (OddList(), ()) if where == "entries" else (e, OddList())
+    assert select(entries, tier=INFRA, maker="Fortinet, Inc.", product_ids=ids) == ()
+
+
+def test_an_internal_error_gives_nothing_never_an_exception(monkeypatch):
+    def boom(*_args):
+        raise RuntimeError("internal")
+
+    monkeypatch.setattr(tierselect, "_wanted", boom)
+    assert select([t("fortinet", "fortios")], tier=INFRA, maker="Fortinet, Inc.", product_ids=()) == ()
