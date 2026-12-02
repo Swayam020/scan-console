@@ -98,6 +98,8 @@ def _port(port: ET.Element) -> dict:
             "product": " ".join(filter(None, (attrs.get(k) for k in ("product", "version", "extrainfo")))),
             "version": attrs.get("version", ""), "cpes": cpes,
             "scripts": scripts, "cert_sha1": sha1,
+            # NEXT 353 r1: nmap writes an SSL-wrapped service as name="http" tunnel="ssl"; kept only as that one value
+            **({"tunnel": "ssl"} if attrs.get("tunnel") == "ssl" else {}),
             # NEXT 353: present only when nmap ran ssl-cert on the port, so every other row reads as before
             **({"cert": _cert(cs)} if (cs := next((s for s in port.findall("script") if s.get("id") == "ssl-cert"),
                                                   None)) is not None else {})}

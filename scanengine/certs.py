@@ -171,12 +171,12 @@ def _cert_rows(d: dict) -> dict[tuple[str, int], dict]:
     return dict(sorted(out.items()))
 
 
-def _tls_service(p) -> int | None:
-    svc = p.get("service") if isinstance(p, dict) else None
-    port = p.get("port") if isinstance(p, dict) else None
-    if isinstance(svc, str) and type(port) is int and ("https" in svc or svc.startswith("ssl")):
-        return port
-    return None
+def _url_host(url: str) -> str:
+    """The URL's host, lower case, for matching (never printed: `where` is the printed form)."""
+    try:
+        return (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return ""
 
 
 def apply(findings, devices, started) -> tuple:
@@ -187,8 +187,9 @@ def apply(findings, devices, started) -> tuple:
     n1); past_end is cut at NOTES_ROWS_MAX and past_end_total says how many there were (n2). `expired` is a finding and is
     never a notes row; the rows hold only the info kinds (expiring, self-signed, name mismatch) and no certificate text.
     NEXT 353 step 2: on a port httpx read a certificate for, httpx's dates and flags win (it may carry the name's cert);
-    nmap's row adds only the key size there, so one port never gets two expired findings. tls/nocert/nokey count the
-    device's TLS ports (an https row, an nmap cert row, or a port nmap named https/ssl*) without a certificate / a key size."""
+    nmap's row adds only the key size there, so one port never gets two expired findings (r1: per address and port; a row
+    for a name covers its port on every address). tls/nocert/nokey count the device's TLS services, per (host, port): an
+    https row, an nmap cert row, or inventory's `tls_ports` (ssl tunnel, https/ssl* name), without a certificate / key size."""
     if not isinstance(findings, list):
         return findings, None
     start = run_epoch(started)
@@ -205,48 +206,53 @@ def apply(findings, devices, started) -> tuple:
     for d in devices if isinstance(devices, list) else []:
         if not isinstance(d, dict) or not isinstance(d.get("id"), str) or d.get("fragile") is True:
             continue
-        tls_ports, cert_ports, key_ports, httpx_ports = set(), set(), set(), set()
+        ips = {ip for ip in d.get("ips") if isinstance(ip, str)} if isinstance(d.get("ips"), list) else set()
+        # r1 (SHOULD-2): keyed by (host, port). An https row's host is an address of this device or a name; a name row cannot
+        # say which address answered, so its read covers that port on every address ("*")
+        tls_keys, cert_keys, key_keys, httpx_keys = set(), set(), set(), set()
         for h in d.get("http") if isinstance(d.get("http"), list) else []:
             url = h.get("url") if isinstance(h, dict) else None
             if not isinstance(url, str) or not url.lower().startswith("https://") or (d["id"], url) in seen:
                 continue
             seen.add((d["id"], url))
             https += 1
-            port = _url_port(url)
-            if port is not None:
-                tls_ports.add(port)
+            where, port = _where(url), _url_port(url)
+            host = _url_host(url)
+            key = (host, port) if host and port is not None else None
+            if key is not None:
+                tls_keys.add(key)
             t = h.get("tls")
             if not isinstance(t, dict) or not t:
                 continue
             read += 1
-            if port is not None:
-                httpx_ports.add(port)
-                cert_ports.add(port)
+            if key is not None:
+                cert_keys.add(key)
+                httpx_keys.add(key if host in ips else ("*", port))
             kinds = []
             verdict, end, days = _date_verdict(t, start)
             if verdict == "unread":
                 unread += 1
             elif verdict == "expired":
-                out.append(_expired_finding(d, _where(url), url=True))
-                past.append({"device": d["id"], "where": _where(url)})
+                out.append(_expired_finding(d, where, url=True))
+                past.append({"device": d["id"], "where": where})
             elif verdict == "expiring":
                 kinds.append("expiring")
             if t.get("self_signed") is True:
                 kinds.append("self-signed")
             if t.get("mismatched") is True:
                 kinds.append("name mismatch")
-            note(d, _where(url), kinds, end, days)
+            note(d, where, kinds, end, days)
         for (ip, port), c in _cert_rows(d).items():
             where = f"{ip}:{port}"
-            tls_ports.add(port)
-            cert_ports.add(port)
+            tls_keys.add((ip, port))
+            cert_keys.add((ip, port))
             k = _key_read(c)
             if k is not None:
-                key_ports.add(port)
+                key_keys.add((ip, port))
                 words = key_note(*k)
                 if words is not None:
                     out.append(_weak_finding(d, where, words))
-            if port in httpx_ports:
+            if (ip, port) in httpx_keys or ("*", port) in httpx_keys:
                 continue                                    # httpx wins the dates and flags on this port
             kinds = []
             verdict, end, days = _date_verdict(c, start)
@@ -260,13 +266,13 @@ def apply(findings, devices, started) -> tuple:
             if c.get("self_signed") is True:
                 kinds.append("self-signed")
             note(d, where, kinds, end, days)
-        for p in d.get("ports") if isinstance(d.get("ports"), list) else []:
-            port = _tls_service(p)
-            if port is not None:
-                tls_ports.add(port)
-        tls_total += len(tls_ports)
-        nocert += len(tls_ports - cert_ports)
-        nokey += len(tls_ports - key_ports)
+        for t in d.get("tls_ports") if isinstance(d.get("tls_ports"), list) else []:
+            ip, port = (t.get("ip"), t.get("port")) if isinstance(t, dict) else (None, None)
+            if ip in ips and type(port) is int and 0 < port < 65536:
+                tls_keys.add((ip, port))
+        tls_total += len(tls_keys)
+        nocert += len(tls_keys - cert_keys)
+        nokey += len(tls_keys - key_keys)
     return list(findings) + out, {"https": https, "read": read, "dates_unread": unread, "rows": rows,
                                   "past_end": past[:NOTES_ROWS_MAX], "past_end_total": len(past),
                                   "tls": tls_total, "nocert": nocert, "nokey": nokey}
@@ -331,5 +337,6 @@ def annex_block(notes, day=None) -> dict:
             if isinstance(p, dict)] if isinstance(n.get("past_end"), list) else []
     total = n.get("past_end_total")
     more = total - len(past) if type(total) is int and total > len(past) else 0
+    # r1 NIT: the heading names the source the file was built from: an older findings.json read web services only
     return {"rows": rows, "not_checked": lines, "https": _int(n.get("https")), "tls": _int(n.get("tls")), "past_end": past,
-            "past_end_more": more}
+            "past_end_more": more, "source": "scan" if type(n.get("tls")) is int else "web check"}
