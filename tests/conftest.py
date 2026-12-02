@@ -197,3 +197,7 @@ def pytest_sessionstart(session):
         if tr is not None:
             tr.write_line("WARNING: a parallel run outside coord/suite.sh: if it is killed, its fakes outlive it "
                           "(NEXT 265); stop suites with suite-stop.sh", yellow=True, bold=True)
+
+
+# L-2DEC-XDIST-ID (Swayam 2 Dec): a test id holding a memory address fails the run, focused or full (tests/stable_ids.py).
+from stable_ids import pytest_collection_modifyitems  # noqa: E402,F401
