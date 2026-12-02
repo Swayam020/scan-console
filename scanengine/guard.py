@@ -99,7 +99,7 @@ from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling
 from scanengine.scope import Net, Scope, ip_key, parse_ipv4
 from scanengine import autofragile, hvread, hvwire, oui, outside_fetch, rules
 from scanengine.run import private_mkdir
-from scanengine.webcarry import _COOKIE_SPLIT, _cookie
+from scanengine.webcarry import cookie_list
 from scanengine.tools import scrubbed_environ
 from scanengine.stages import confirmed_only
 
@@ -1077,8 +1077,12 @@ def sweep_listed(run_dir: Path, scrub, *, skip=frozenset(), failed) -> None:
     listed line that cannot be resolved goes to `failed(rel, exc)` and the walk goes on; no list is no work."""
     root = Path(run_dir).resolve()
     try:
-        listed = (root / NUCLEI_OUTPUTS).read_text(encoding="utf-8", errors="replace").splitlines()
+        # r2 (critical r1 NIT-2): the list is read as the files are (_read_regular): a FIFO there never blocks a sweep
+        listed = _read_regular(root / NUCLEI_OUTPUTS).decode("utf-8", errors="replace").splitlines()
     except FileNotFoundError:
+        return
+    except OSError as exc:              # a list that cannot be read: what it names is unknown, so said, never "clean"
+        failed(NUCLEI_OUTPUTS, exc)
         return
     for rel in dict.fromkeys(l for l in listed if l.strip()):
         try:
@@ -1124,11 +1128,9 @@ def _cookie_values(value) -> list[str]:
     """NEXT 389: one Set-Cookie header's values as webcarry.header_map reduces them (each cookie split out of its line,
     then name + flags, webcarry._cookie): a value, its expiry and max-age are gone, and header_map reads the result
     as the same list (each item splits to itself and reduces to itself), so the fingerprint is unchanged."""
-    values = value if isinstance(value, list) else [value]
-    values = [v if isinstance(v, str) else json.dumps(v, sort_keys=True) for v in values]
-    # r1 NIT-2: an item that reduces to nothing (no name) is written "=", which header_map keeps and reduces to "" as it
-    # reduced the original, so the rule stays idempotent and the fingerprint unchanged
-    return [_cookie(c) or "=" for v in values for c in _COOKIE_SPLIT.split(v) if c.strip()]
+    # r2 (pen NIT-1): webcarry.cookie_list, the one rule: an item with no token name directly followed by "=" (a value
+    # fragment, an empty name) is dropped, here and in header_map alike, so the fingerprint is unchanged
+    return cookie_list(value)
 
 
 def drop_cookie_values(data: bytes) -> bytes:

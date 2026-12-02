@@ -293,6 +293,8 @@ def _merge_httpx(run_dir: Path, name_calls: list[tuple[str, Path, list[_NameProb
                 obj["url"] = probe.name_url
                 obj["host"] = probe.ip
             parts.append(json.dumps(obj) + "\n")
+    # 383 safety NIT-3: no cookie rule here: each name call's file was scrubbed after its own call (a failed scrub raises
+    # and fails the stage before this merge), and the merged file is scrubbed again at run end (sweep_listed)
     (run_dir / HTTPX_JSON).write_text("".join(parts))
     return bad
 

@@ -723,8 +723,8 @@ def test_q1_header_map_rules():
     assert list(m) == sorted(m) and "date" not in m
     assert m["server"] == ["nginx"] and m["x_multi"] == ["a", "b"]
     assert len(m["x_long"][0]) == 200
-    assert m["set_cookie"] == sorted(["A; domain=example.org; httponly; path=/x; samesite=strict",
-                                      "b; secure"])
+    assert m["set_cookie"] == sorted(["A=; domain=example.org; httponly; path=/x; samesite=strict",
+                                      "b=; secure"])
 
 
 def test_q1_httpx_joins_several_set_cookies_with_a_comma():
@@ -733,7 +733,7 @@ def test_q1_httpx_joins_several_set_cookies_with_a_comma():
     joined = ("SESS=44af; Path=/; Secure; HttpOnly; Max-Age=60, "
               "TRACK=17945; Path=/; SameSite=Lax; Expires=Sat, 14 Nov 2026 06:00:00 GMT")
     m = webcarry.header_map({"set_cookie": joined})
-    assert m["set_cookie"] == ["SESS; httponly; path=/; secure", "TRACK; path=/; samesite=lax"]
+    assert m["set_cookie"] == ["SESS=; httponly; path=/; secure", "TRACK=; path=/; samesite=lax"]
     one = webcarry.fingerprint(hxh(set_cookie="SESS=1; Path=/; Secure; HttpOnly; Max-Age=60"))
     two = webcarry.fingerprint(hxh(set_cookie="SESS=1; Path=/; Secure; HttpOnly; Max-Age=60, "
                                               "TRACK=2; Path=/"))

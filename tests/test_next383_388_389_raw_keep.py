@@ -116,7 +116,7 @@ def test_an_httpx_results_file_keeps_cookie_names_and_flags_only(ctx, tmp_path):
     text = (ctx.run_dir / "httpx.json").read_text()
     assert PLANTED_COOKIE not in text
     got = json.loads(text)
-    assert got["header"]["set_cookie"] == ["SID; httponly; path=/", "lang; samesite=lax; secure"]
+    assert got["header"]["set_cookie"] == ["SID=; httponly; path=/", "lang=; samesite=lax; secure"]
     assert {k: v for k, v in got.items() if k != "header"} == {k: v for k, v in HTTPX_ROW.items() if k != "header"}
     assert {k: v for k, v in got["header"].items() if k != "set_cookie"} == \
         {k: v for k, v in HTTPX_ROW["header"].items() if k != "set_cookie"}
@@ -154,7 +154,7 @@ def test_a_header_spelled_set_cookie_is_reduced_however_it_is_spelled():
     row = {"port": "80", "header": {"Set-Cookie": f"SID={PLANTED_COOKIE}", "SET_COOKIE": [f"x={PLANTED_COOKIE}"]}}
     out = _guard.drop_cookie_values(json.dumps(row).encode())
     assert PLANTED_COOKIE.encode() not in out
-    assert json.loads(out)["header"] == {"Set-Cookie": ["SID"], "SET_COOKIE": ["x"]}
+    assert json.loads(out)["header"] == {"Set-Cookie": ["SID="], "SET_COOKIE": ["x="]}
 
 
 def test_a_row_with_no_cookie_keeps_its_bytes():
@@ -552,7 +552,7 @@ def test_r1_an_engine_that_died_alone_with_a_tool_still_alive_is_not_swept(harne
 
 def test_r1_a_quickstart_call_that_died_alone_is_swept_by_its_watcher(runs_root):
     """SHOULD-1 (MD): the one-click Scan's watcher (_watch_quickstart) sweeps a child that exited with its run.json
-    still `running` (engine.pid = the child's pid, as cli.py writes it), before the slot is free."""
+    still `running` (engine.pid = the child's pid, as cli.py writes it); the slot is freed after (the order is not pinned here)."""
     import subprocess
     from app.manager import ScanManager
     a = plant_run(runs_root, RUN_ID, state="running", stages={"web": StageState(state="running")})
@@ -634,11 +634,48 @@ def test_r1_a_link_at_a_results_path_is_not_followed(tmp_path):
     assert json.loads(target.read_text()) == RAW_HIT
 
 
-@pytest.mark.parametrize("cookie", ["=v", "; ", ["=v", "b=2"], "=v; Secure"])
-def test_r1_an_unnamed_cookie_reduces_idempotently_and_keeps_the_fingerprint(cookie):
-    """NIT-2: an item that reduces to nothing is written '=', so a second pass changes nothing and header_map reads the
-    reduced row as it read the raw one (no needless rescan)."""
+# ---- 383 r2 (pen ruling on 389 NIT-1; critical r1 NIT-2) ----------------------------------------------------------------
+
+# httpx v1.12.0 -irh, as seen on 127.0.0.1 (reviews-verbatim/next383-r2-httpx-cookie-joiner-kit.txt): one string, ", "
+KIT_JOINED = ("a=1; Path=/; Expires=Wed, 02 Dec 2026 07:28:00 GMT; HttpOnly, b=2; Expires=Wed, 02-Dec-2026 07:28:00 GMT; "
+              "Secure, c=x,S3CRETv4lue==; Path=/")
+
+
+@pytest.mark.parametrize("cookie, want", [
+    ("sid=x,S3CRETv4lue==", ["sid="]),                                           # a bare comma in a value: one cookie
+    ("sid=x,S3CRETv4lue==; Path=/", ["sid=; path=/"]),
+    ("id=1; Expires=Wed, 02 Dec 2026 07:28:00 GMT; Secure", ["id=; secure"]),     # IMF-fixdate Expires
+    ("id=1; Expires=Wed, 02-Dec-2026 07:28:00 GMT; Secure", ["id=; secure"]),     # the dashed (RFC 850-like) Expires
+    (KIT_JOINED, ["a=; httponly; path=/", "b=; secure", "c=; path=/"]),          # three cookies as httpx joins them
+    ("PLANTED, VALUE", []), ("PLANTED", []), ("a b=PLANTED", []),                # no token name directly before "="
+    ("=v", []), ("; ", []), (["=v", "b=2"], ["b="]), ("=v; Secure", []),         # an empty name: dropped (was NIT-2's "=")
+])
+def test_r2_only_a_token_name_followed_by_equals_is_kept_and_the_rule_is_idempotent(cookie, want):
     row = {**HTTPX_ROW, "header": {**HTTPX_ROW["header"], "set_cookie": cookie}}
     once = _guard.drop_cookie_values(json.dumps(row).encode())
-    assert _guard.drop_cookie_values(once) == once
-    assert webcarry.header_map(json.loads(once)["header"]) == webcarry.header_map(row["header"])
+    assert json.loads(once)["header"]["set_cookie"] == want
+    assert "S3CRET" not in once.decode() and "PLANTED" not in once.decode()
+    assert _guard.drop_cookie_values(once) == once                              # a second pass changes nothing
+    assert webcarry.header_map(json.loads(once)["header"]) == webcarry.header_map(row["header"])   # same fingerprint
+
+
+def test_r2_a_fifo_as_the_list_file_never_hangs_the_sweep(tmp_path):
+    """Critical r1 NIT-2: the list (nuclei-outputs) is read as a results file is: a FIFO there is an OSError the
+    console's sweep counts and audits (a list it cannot read is never "nothing left"), at once, never a read that waits
+    for a writer."""
+    import threading
+    from app import manager as m
+    a = tmp_path / "lab" / "20261112_145000"
+    a.mkdir(parents=True)
+    os.mkfifo(a / _guard.NUCLEI_OUTPUTS)
+    got = []
+    t = threading.Thread(target=lambda: got.append(m.sweep_run_raw(tmp_path, a)), daemon=True)
+    t.start()
+    t.join(5)
+    if t.is_alive():
+        os.close(os.open(a / _guard.NUCLEI_OUTPUTS, os.O_WRONLY | os.O_NONBLOCK))
+        pytest.fail("the sweep blocked on a FIFO list")
+    assert got == [1]
+    audit = [json.loads(l) for l in (tmp_path / "lab" / "audit.jsonl").read_text().splitlines()]
+    assert [(r["result"], r["args"]) for r in audit] == [("SCRUB-FAILED", [_guard.NUCLEI_OUTPUTS])]
+    assert "not a regular file" in audit[0]["reason"]
