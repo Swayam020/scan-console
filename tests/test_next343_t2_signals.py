@@ -168,3 +168,67 @@ def test_settings_says_a_maker_matched_for_the_maker_rows():
     assert med["type"] == "Likely medical device" and med["why"].startswith("Medical equipment maker")
     assert "port" not in med["why"].split("(")[0]
     assert melsec["type"] == "Likely industrial control" and "TCP 5006, 5007" in melsec["why"]
+
+
+# --- pen condition 1 (2 Dec, §1.3 rule 1 "every OT/medical device", fail closed): the tier is leave_alone when ANY recorded
+# signature is OT/medical, not only the first; row order sets only the label shown. Two-maker names are made up (the 1 Dec
+# oui.csv copy holds none matching camera/network/power/bmc and OT/medical; only Nokia Siemens Networks: network + OT).
+TWO_SIGNALS = [  # (vendor or "", ports, the non-OT/medical signature, the OT/medical one)
+    ("Hikvision Siemens Example", [80], "camera-maker", "ot-maker"),
+    ("Hikvision Medical Example", [80], "camera-maker", "medical-maker"),
+    ("Cisco Rockwell Automation Example", [22, 80], "network-maker", "ot-maker"),
+    ("Schneider Medical Example", [80], "power-maker", "medical-maker"),
+    ("Dell Siemens Example", [443], "bmc-maker", "ot-maker"),
+    ("Hangzhou Hikvision Digital Technology Co.,Ltd.", [80, 502], "camera-maker", "ot-ics-ports"),
+    ("Cisco Systems, Inc", [22, 2762], "network-maker", "medical-ports"),
+]
+OUI_TWO = {f"0010{i:02X}": v for i, (v, *_rest) in enumerate(TWO_SIGNALS)}
+
+
+def _classified(tmp_path, i, ruleset):
+    vendor, ports, *_ = TWO_SIGNALS[i]
+    run = tmp_path / f"run{i}-{len(list(tmp_path.iterdir()))}"
+    run.mkdir()
+    (run / "hosts.json").write_text(json.dumps([{"ip": "192.0.2.30", "mac": f"00:10:{i:02x}:00:00:01",
+                                                 "seen_by": "tcp+arp", "ttl": 64, "os_family_guess": "unix-like"}]))
+    (run / "ports.json").write_text(json.dumps({"192.0.2.30": [
+        {"port": p, "proto": "tcp", "service": "", "product": "", "version": "", "cpes": [], "scripts": {},
+         "cert_sha1": None} for p in ports]}))
+    from helpers import make_scope
+    return autofragile.classify(run, OUI_TWO, make_scope(["192.0.2.0/24"]), ruleset, extra_only=())["192.0.2.30"]
+
+
+@pytest.mark.parametrize("i", range(len(TWO_SIGNALS)), ids=[f"{a}+{b}" for *_x, a, b in TWO_SIGNALS])
+def test_any_ot_or_medical_signature_makes_the_device_leave_alone_whatever_the_row_order(tmp_path, i):
+    import dataclasses
+    import itertools
+    vendor, ports, other, ot = TWO_SIGNALS[i]
+    device, firsts = dev(ports, vendor), []
+    for ruleset in (RS, dataclasses.replace(RS, fragile=list(reversed(RS.fragile)))):
+        recorded = autofragile.recorded_signatures(_classified(tmp_path, i, ruleset))
+        assert recorded is not None and {other, ot} <= set(recorded)
+        firsts.append(recorded[0])
+        for perm in itertools.permutations(recorded):
+            d = tiers.decide(device, perm, RS)
+            assert (d.tier, d.rule, d.promotable) == (tiers.LEAVE_ALONE, 1, False), (perm, d)
+            assert ot in d.why
+            d = tiers.decide(device, perm, RS, ot_light=True)
+            assert (d.tier, d.rule) == (tiers.TRULY_FRAGILE, 2), (perm, d)
+    # in one of the two orders the label shown (the first id) is not an OT/medical row: the tier did not follow the label
+    assert any(RS.tiers[f] != "ot_medical" for f in firsts), firsts
+
+
+def test_no_shipped_camera_row_and_ot_or_medical_row_share_a_one_maker_name():
+    """The count the pen asked for (2 Dec): IEEE names matching camera-maker and ot-maker/medical-maker. Pinned on a sample
+    of real camera names; the full oui.csv count (0 on the 1 Dec copy) is in the branch notes."""
+    for name in ("Hangzhou Hikvision Digital Technology Co.,Ltd.", "Zhejiang Dahua Technology Co., Ltd.",
+                 "Axis Communications AB", "Bosch Security Systems B.V.", "Honeywell Video Systems"):
+        got = sigs(dev([80], name))
+        assert "camera-maker" in got and "ot-maker" not in got and "medical-maker" not in got, (name, got)
+
+
+# --- pen condition 2 (2 Dec): 5006 alone, beside web ports only, is the Bokeh case: its own test, not the pair's inverse.
+def test_bokeh_5006_beside_web_ports_only_stays_an_ordinary_host(tmp_path):
+    device = dev([5006, 80, 443], families=("unix-like",))
+    assert sigs(device) == ()
+    assert sigs(dev([5006, 5007, 80, 443], families=("unix-like",))) == ("ot-ics-melsec",)
