@@ -13,8 +13,9 @@ scanengine/tierselect.py imports them from there.
   for the tier its class earns (network, hypervisor -> infrastructure; camera, printer, voip, bmc -> embedded).
 - r1 ruling 4 (NIT-3): the corporate-parent rows (Meraki -> cisco, Ruckus -> ruckuswireless/commscope) never count on the
   vendor alone.
-- r1 ruling 6 (S3): the tables are immutable: no mutable container is reachable from them or named by either module,
-  and a write raises.
+- r1 ruling 6 (S3): the tables are immutable to ordinary writes: no mutable container is named by either module or
+  reachable through the tables' items and rows, and a write raises. A deliberate monkeypatch (a row class's attribute,
+  gc) is out of this pin's reach (r1 critical NIT-2).
 Both tables are pinned whole here: any edit is a reviewed edit of this file too."""
 import gc
 import re
@@ -73,30 +74,31 @@ EXPECTED_MAKERS = {
     "zyxel communications corporation": (NET, {"zyxel"}),
     "cisco systems inc": (NET, {"cisco"}), "cisco systems, inc": (NET, {"cisco"}),
     "netgear": (NET, {"netgear"}),
-    # network: the network-maker signature's makers with templates in the tree
-    "tp-link technologies co.,ltd.": (NET, {"tp-link"}), "tp-link systems inc": (NET, {"tp-link"}),
-    "tp-link systems inc.": (NET, {"tp-link"}),
-    "d-link international": (NET, {"dlink", "d-link"}), "d-link corporation": (NET, {"dlink", "d-link"}),
-    "d-link systems, inc.": (NET, {"dlink", "d-link"}), "d-link middle east fzco": (NET, {"dlink", "d-link"}),
-    "d-link (shanghai) limited corp.": (NET, {"dlink", "d-link"}),
-    "huawei technologies co.,ltd": (NET, {"huawei"}), "huawei technologies co., ltd.": (NET, {"huawei"}),
-    "huawei device co., ltd.": (NET, {"huawei"}),
-    "zte corporation": (NET, {"zte"}),
-    "alcatel-lucent enterprise": (NET, {"alcatel-lucent"}),
-    "ruijie networks co.,ltd": (NET, {"ruijie", "ruijienetworks"}),
-    "allied telesis, inc.": (NET, {"alliedtelesis", "allied_telesis"}),
-    "allied telesis k.k.": (NET, {"alliedtelesis", "allied_telesis"}),
-    "allied telesis, k.k.": (NET, {"alliedtelesis", "allied_telesis"}),
-    "new h3c technologies co., ltd": (NET, {"h3c"}), "hangzhou h3c technologies co., limited": (NET, {"h3c"}),
-    "tenda technology co.,ltd.dongguan branch": (NET, {"tenda", "tendacn"}),
-    "shen zhen tenda technology co.,ltd": (NET, {"tenda", "tendacn"}),
-    "tenda technology co., ltd.": (NET, {"tenda", "tendacn"}),
-    "cisco-linksys, llc": (NET, {"linksys"}), "linksys usa, inc": (NET, {"linksys"}),
-    "the linksys group, inc.": (NET, {"linksys"}),
-    "asustek computer inc.": (NET, {"asus"}),
-    "totolink technology int‘l limited": (NET, {"totolink"}),
-    "trendnet, inc.": (NET, {"trendnet"}),
-    "sangfor technologies inc.": (NET, {"sangfor"}),
+    # network: the network-maker signature's makers that no network-device role names: empty (pen ruling T6 r1 SHOULD-1(a));
+    # each returns when NEXT 424 (real role changes) adds the vendor to the role
+    "tp-link technologies co.,ltd.": (NET, set()), "tp-link systems inc": (NET, set()),
+    "tp-link systems inc.": (NET, set()),
+    "d-link international": (NET, set()), "d-link corporation": (NET, set()),
+    "d-link systems, inc.": (NET, set()), "d-link middle east fzco": (NET, set()),
+    "d-link (shanghai) limited corp.": (NET, set()),
+    "huawei technologies co.,ltd": (NET, set()), "huawei technologies co., ltd.": (NET, set()),
+    "huawei device co., ltd.": (NET, set()),
+    "zte corporation": (NET, set()),
+    "alcatel-lucent enterprise": (NET, set()),
+    "ruijie networks co.,ltd": (NET, set()),
+    "allied telesis, inc.": (NET, set()),
+    "allied telesis k.k.": (NET, set()),
+    "allied telesis, k.k.": (NET, set()),
+    "new h3c technologies co., ltd": (NET, set()), "hangzhou h3c technologies co., limited": (NET, set()),
+    "tenda technology co.,ltd.dongguan branch": (NET, set()),
+    "shen zhen tenda technology co.,ltd": (NET, set()),
+    "tenda technology co., ltd.": (NET, set()),
+    "cisco-linksys, llc": (NET, set()), "linksys usa, inc": (NET, set()),
+    "the linksys group, inc.": (NET, set()),
+    "asustek computer inc.": (NET, set()),
+    "totolink technology int‘l limited": (NET, set()),
+    "trendnet, inc.": (NET, set()),
+    "sangfor technologies inc.": (NET, set()),
     # camera makers
     "hangzhou hikvision digital technology co.,ltd.": (CAM, {"hikvision"}),
     "prama hikvision india private limited": (CAM, {"hikvision"}),
@@ -233,6 +235,27 @@ def test_every_maker_row_is_a_maker_the_rule_of_its_class_names(cls):
     for key in keys:
         assert key == key.strip().lower() and key, key
         assert any(rx.search(key) for rx in rxs), (cls, key)
+
+
+def test_every_vendor_only_network_row_is_a_network_device_role_maker():
+    """Pen ruling T6 r1 SHOULD-1(a): a network maker row that counts on its vendor alone must be a maker a built-in
+    network-device role names, so it counts only on a box that role made network gear, never on a hypervisor (or other
+    infrastructure) host whose board or card happens to be that maker's. Rows outside the role stay empty until NEXT 424."""
+    roles = [re.compile(r.when["vendor_regex"]) for r in RS.roles if r.role == "network-device"]
+    assert roles
+    counted = [k for k, row in tiers.MAKER_VENDORS.items() if row.cls == NET and row.by_vendor is True and row.vendors]
+    assert counted
+    for key in counted:
+        assert any(rx.search(key) for rx in roles), key
+
+
+@pytest.mark.parametrize("vendor", ("alcatel-lucent", "allied_telesis", "alliedtelesis", "asus", "d-link", "dlink", "h3c",
+                                    "huawei", "linksys", "ruijie", "ruijienetworks", "sangfor", "tenda", "tendacn",
+                                    "totolink", "tp-link", "trendnet", "zte"))
+def test_the_vendors_no_network_device_role_names_are_in_neither_table(vendor):
+    """SHOULD-1(a): these 18 nuclei vendor names leave both tables (T12's list scope loses their rows)."""
+    assert all(vendor not in row.vendors for row in tiers.MAKER_VENDORS.values())
+    assert all(vendor != v for row in tiers.PRODUCTS.values() for v, _ in row.pairs)
 
 
 def test_no_maker_row_is_a_hypervisor():

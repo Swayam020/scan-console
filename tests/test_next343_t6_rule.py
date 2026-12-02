@@ -6,11 +6,12 @@ allowed only if all hold:
 - tier is exactly "embedded" or "infrastructure"; maker None or exactly a str; product_ids a tuple, list, frozenset or
   set of exact strs; the entry exactly the §D shape (tests/test_next343_t6_select.py BAD_ENTRIES, PATH_*);
 - the entry has a vendor;
-- a maker row counts only if its class earns `tier` and it counts on the vendor alone (not Meraki, Ruckus);
-  a pattern row counts only if its class earns `tier`;
-- embedded: KEV, and the vendor is the maker row's or (vendor, product) is a counted pattern's pair;
-- infrastructure: KEV or high/critical; if a pattern of this tier is given, (vendor, product) must be one of its pairs
-  (the maker adds nothing); else the vendor must be the maker row's."""
+- `earned` (r2, pen ruling T6-R1-RULINGS-3D B: a required keyword) is exactly one of the six classes and earns `tier`;
+- a maker row counts only if its class IS `earned` and it counts on the vendor alone (not Meraki, Ruckus); a hypervisor
+  earning matches no maker row (SHOULD-1(b)); a pattern row counts only if its class earns `tier`;
+- a pattern of this tier given (the product is known), on either tier (r2, NIT-3 ruling): (vendor, product) must be one
+  of its pairs, the maker adds nothing; else the vendor must be the maker row's;
+- embedded: KEV; infrastructure: KEV or high/critical."""
 import hashlib
 from dataclasses import dataclass
 
@@ -34,9 +35,27 @@ class T:
     kev: bool
 
 
-def entry_allowed(*args, **kwargs):
-    """tiers.entry_allowed, looked up at call time."""
-    return tiers.entry_allowed(*args, **kwargs)
+_AUTO = object()
+_DEFAULT_EARNED = {INFRA: "network", EMB: "camera"}
+
+
+def auto_earned(tier, maker):
+    """T6 r2 (pen ruling T6-R1-RULINGS-3D B): the class that earned the device's tier, when a test does not name it: the
+    class of its card's maker row when that row's class earns this tier (the usual case: the card earned it), else
+    network for infrastructure, camera for embedded. Tests of `earned` itself pass it explicitly."""
+    row = tiers.MAKER_VENDORS.get(maker.strip().lower()) if type(maker) is str else None
+    if row is not None and tiers.CLASS_TIER[row.cls] == tier:
+        return row.cls
+    return _DEFAULT_EARNED.get(tier, "network") if type(tier) is str else "network"
+
+
+def entry_allowed(*args, earned=_AUTO, **kwargs):
+    """tiers.entry_allowed, looked up at call time; `earned` from auto_earned when the test does not give it."""
+    if earned is _AUTO:
+        tier = args[1] if len(args) > 1 else kwargs.get("tier")
+        maker = args[2] if len(args) > 2 else kwargs.get("maker")
+        earned = auto_earned(tier, maker)
+    return tiers.entry_allowed(*args, earned=earned, **kwargs)
 
 
 def t(vendor, product=None, severity="critical", kev=True, path="http/cves/2099/CVE-2099-00001.yaml"):
@@ -75,10 +94,23 @@ def test_keywords_work_too():
 
 # --- every refusal path ------------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("tier", ("truly_fragile", "leave_alone", "", "EMBEDDED", " infrastructure", None, 1),
-                         ids=("truly_fragile", "leave_alone", "empty", "upper", "padded", "none", "int"))
+class AlwaysEqual(str):
+    """r1 critical NIT-1: a str subclass equal to everything would pass `tier in TEMPLATE_TIERS` and every class gate
+    (`CLASS_TIER[row.cls] == tier` through the reflected __eq__); only the exact-str check stops it."""
+    def __eq__(self, other):
+        return True
+
+    def __hash__(self):
+        return hash("infrastructure")
+
+
+@pytest.mark.parametrize("tier", ("truly_fragile", "leave_alone", "", "EMBEDDED", " infrastructure", None, 1,
+                                  AlwaysEqual("infrastructure"), AlwaysEqual("embedded")),
+                         ids=("truly_fragile", "leave_alone", "empty", "upper", "padded", "none", "int",
+                              "always-equal-infrastructure", "always-equal-embedded"))
 def test_refuses_a_tier_that_is_not_one_of_the_two(tier):
     assert entry_allowed(t("fortinet", "fortios"), tier, "Fortinet, Inc.", ("net-fortigate",)) is False
+    assert entry_allowed(t("hikvision", "ds-2cd2032-i_firmware"), tier, "Fortinet, Inc.", ("net-fortigate",)) is False
 
 
 class StrSub(str):
@@ -185,3 +217,86 @@ def test_refuses_and_never_raises_on_an_internal_error(monkeypatch):
 def test_returns_exactly_a_bool():
     for args in ((t("fortinet", "fortios"), INFRA, "Fortinet, Inc.", ()), (None, None, None, None)):
         assert type(entry_allowed(*args)) is bool
+
+
+# --- T6 r2 (pen ruling T6-R1-RULINGS-3D): `earned`, the embedded known-product rule ----------------------------------
+
+def test_r2_earned_is_a_required_keyword_with_no_default():
+    with pytest.raises(TypeError):
+        tiers.entry_allowed(t("fortinet", "fortios"), INFRA, "Fortinet, Inc.", ())
+    with pytest.raises(TypeError):
+        tiers.entry_allowed(t("fortinet", "fortios"), INFRA, "Fortinet, Inc.", (), "network")
+
+
+class _AlwaysEqualEarned(str):
+    def __eq__(self, other):
+        return True
+
+    def __hash__(self):
+        return hash("network")
+
+
+@pytest.mark.parametrize("earned", (None, "", "NETWORK", " network", "router", "nothing", "embedded", "infrastructure",
+                                    1, b"network", ("network",), _AlwaysEqualEarned("network")),
+                         ids=("none", "empty", "upper", "padded", "unknown", "nothing", "a-tier", "the-other-tier",
+                              "int", "bytes", "tuple", "always-equal"))
+def test_r2_an_unknown_or_unexpected_earned_gives_nothing(earned):
+    for e, tier, maker, ids in ((t("fortinet", "fortios"), INFRA, "Fortinet, Inc.", ()),
+                                (t("fortinet", "fortios"), INFRA, None, ("net-fortigate",)),
+                                (t("hikvision", "ds-2cd2032-i_firmware"), EMB, HIK, ("cam-hikvision-model",))):
+        assert tiers.entry_allowed(e, tier, maker, ids, earned=earned) is False
+
+
+@pytest.mark.parametrize("earned,tier", (("hypervisor", EMB), ("network", EMB), ("camera", INFRA), ("printer", INFRA),
+                                         ("voip", INFRA), ("bmc", INFRA)))
+def test_r2_an_earned_class_of_the_other_tier_gives_nothing(earned, tier):
+    """A class earns one tier (CLASS_TIER): an earning that does not give `tier` is no device the guard can have."""
+    for e, maker, ids in ((t("fortinet", "fortios"), "Fortinet, Inc.", ("net-fortigate",)),
+                          (t("hikvision", "ds-2cd2032-i_firmware"), HIK, ("cam-hikvision-model",))):
+        assert tiers.entry_allowed(e, tier, maker, ids, earned=earned) is False
+
+
+def test_r2_a_maker_row_counts_only_when_its_class_earned_the_tier():
+    e = t("fortinet", "fortios")
+    assert tiers.entry_allowed(e, INFRA, "Fortinet, Inc.", (), earned="network") is True
+    assert tiers.entry_allowed(e, INFRA, "Fortinet, Inc.", (), earned="hypervisor") is False
+    h = t("hikvision", "anything")
+    assert tiers.entry_allowed(h, EMB, HIK, (), earned="camera") is True
+    for other in ("printer", "voip", "bmc"):
+        assert tiers.entry_allowed(h, EMB, HIK, (), earned=other) is False
+
+
+@pytest.mark.parametrize("maker,vendor", (("Cisco Systems, Inc", "cisco"), ("Fortinet, Inc.", "fortinet"),
+                                          ("Hewlett Packard Enterprise", "hpe"), ("Dell Inc.", "dell")))
+def test_r2_a_hypervisor_earning_never_lets_the_card_maker_count(maker, vendor):
+    """SHOULD-1(b): a hypervisor-earned tier (hv read confirmed, no hv-* pattern) gets nothing by its NIC or board maker
+    (Cisco UCS no ASA templates); with an hv pattern known, only that pattern's pairs."""
+    for kev in (True, False):
+        assert tiers.entry_allowed(t(vendor, "x", kev=kev), INFRA, maker, (), earned="hypervisor") is False
+        assert tiers.entry_allowed(t(vendor, "x", kev=kev), INFRA, maker, ("hv-esxi",), earned="hypervisor") is False
+        assert tiers.entry_allowed(t("vmware", "esxi", kev=kev), INFRA, maker, ("hv-esxi",), earned="hypervisor") is True
+
+
+def test_r2_a_dell_card_box_that_earned_embedded_by_printer_ports_gets_no_idrac_kev():
+    idrac = t("dell", "emc_idrac7", path="http/cves/2018/CVE-2018-1207.yaml")
+    assert tiers.entry_allowed(idrac, EMB, "Dell Inc.", (), earned="printer") is False
+    assert tiers.entry_allowed(idrac, EMB, "Dell Inc.", (), earned="bmc") is True        # an iDRAC itself still does
+
+
+def test_r2_an_hp_printer_with_its_pattern_known_gets_no_ilo_kev():
+    """NIT-3 ruling: prn-hp-ews known -> only its pairs; the hp maker row adds nothing (no iLO 4, filed under hp)."""
+    ilo = t("hp", "integrated_lights-out_4_firmware", path="http/cves/2017/CVE-2017-12542.yaml")
+    laserjet = t("hp", "laserjet")
+    assert tiers.entry_allowed(ilo, EMB, "HP Inc.", ("prn-hp-ews",), earned="printer") is False
+    assert tiers.entry_allowed(laserjet, EMB, "HP Inc.", ("prn-hp-ews",), earned="printer") is True
+    assert tiers.entry_allowed(ilo, EMB, "HP Inc.", (), earned="printer") is True       # unknown product: as before
+
+
+def test_r2_embedded_known_product_takes_only_its_pairs_never_the_makers_other_products():
+    other = t("hikvision", "intercom_broadcast_system")
+    fw = t("hikvision", "ds-2cd2032-i_firmware")
+    assert tiers.entry_allowed(other, EMB, HIK, ("cam-hikvision-model",), earned="camera") is False
+    assert tiers.entry_allowed(fw, EMB, HIK, ("cam-hikvision-model",), earned="camera") is True
+    assert tiers.entry_allowed(other, EMB, HIK, (), earned="camera") is True
+    # a pattern of the other tier does not make the product known (r1 ruling 5 kept)
+    assert tiers.entry_allowed(other, EMB, HIK, ("net-fortigate",), earned="camera") is True

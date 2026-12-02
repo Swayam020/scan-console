@@ -23,7 +23,7 @@ from dataclasses import dataclass
 import pytest
 
 from scanengine import tiers, tierselect
-from scanengine.tierselect import select
+from scanengine.tierselect import select as _select
 
 EMB, INFRA = "embedded", "infrastructure"
 HIK = "Hangzhou Hikvision Digital Technology Co.,Ltd."
@@ -53,6 +53,32 @@ def t(vendor, product=None, severity="critical", kev=True, path=None, tags=None)
         tags = frozenset({"cve", "kev"} if kev else {"cve"})
     return T(path=path, sha256=hashlib.sha256(path.encode()).hexdigest(), template_id=path.rsplit("/", 1)[-1][:-5],
              severity=severity, tags=tags, vendor=vendor, product=product, kev=kev)
+
+
+_AUTO = object()
+_DEFAULT_EARNED = {INFRA: "network", EMB: "camera"}
+
+
+def auto_earned(tier, maker):
+    """T6 r2 (pen ruling T6-R1-RULINGS-3D B): the class that earned the device's tier, when a test does not name it: the
+    class of its card's maker row when that row's class earns this tier (the usual case: the card earned it), else
+    network for infrastructure, camera for embedded. Tests of `earned` itself pass it explicitly."""
+    row = tiers.MAKER_VENDORS.get(maker.strip().lower()) if type(maker) is str else None
+    if row is not None and tiers.CLASS_TIER[row.cls] == tier:
+        return row.cls
+    return _DEFAULT_EARNED.get(tier, "network") if type(tier) is str else "network"
+
+
+def select(*args, earned=_AUTO, **kwargs):
+    """tierselect.select with `earned` from auto_earned when the test does not give it."""
+    if earned is _AUTO:
+        earned = auto_earned(kwargs.get("tier"), kwargs.get("maker"))
+    return _select(*args, earned=earned, **kwargs)
+
+
+def allowed(entry, tier, maker, ids, earned=_AUTO):
+    """tiers.entry_allowed with `earned` as select's wrapper gives it."""
+    return tiers.entry_allowed(entry, tier, maker, ids, earned=auto_earned(tier, maker) if earned is _AUTO else earned)
 
 
 def flat(batches):
@@ -100,11 +126,12 @@ def test_embedded_never_takes_high_or_critical_entries_that_are_not_kev():
     assert select(e, tier=EMB, maker=HIK, product_ids=("cam-hikvision-model",)) == ()
 
 
-def test_embedded_maker_and_product_together_is_the_union_in_input_order():
+def test_r2_embedded_with_a_product_known_takes_only_its_pairs_never_the_makers():
+    """T6 r2 (NIT-3 ruling): a known embedded pattern means its pairs alone, as on infrastructure (r1 it was the union)."""
     by_product = t("dahuasecurity", "ipc-hum7xxx_firmware")
     by_maker = t("hikvision", HIK_FW)
     got = select([by_product, by_maker], tier=EMB, maker=HIK, product_ids=("cam-dahua-model",))
-    same(got, [by_product, by_maker])
+    same(got, [by_product])
 
 
 # --- infrastructure, no product known: the maker's vendor (network rows) ---------------------------------------------
@@ -209,7 +236,7 @@ def test_r1_esxi_on_a_server_card_gets_only_vmware_esxi(maker):
                                                        kev=False), t("dell", "emc_idrac7"),
                t("lenovo", "xclarity"), t("supermicro", "bmc")]
     vm = _vmware()
-    got = select(server + vm, tier=INFRA, maker=maker, product_ids=("hv-esxi",))
+    got = select(server + vm, tier=INFRA, maker=maker, product_ids=("hv-esxi",), earned="hypervisor")
     same(got, [vm[0], vm[1]])
 
 
@@ -220,6 +247,7 @@ def test_r1_a_server_card_on_infrastructure_with_no_pattern_gets_nothing(maker):
     entries += [t("dell", "emc_idrac7", kev=False), t("dell", "emc_idrac7"), t("lenovo", "x"), t("supermicro", "x")]
     entries += _vmware()
     assert select(entries, tier=INFRA, maker=maker, product_ids=()) == ()
+    assert select(entries, tier=INFRA, maker=maker, product_ids=(), earned="hypervisor") == ()
 
 
 def test_r1_a_dell_host_gets_no_idrac_or_avamar_on_infrastructure():
@@ -227,7 +255,8 @@ def test_r1_a_dell_host_gets_no_idrac_or_avamar_on_infrastructure():
     avamar = t("dell", "emc_avamar,emc_integrated_data_protection_appliance", kev=False,
                path="http/cves/2018/CVE-2018-1217.yaml")
     for pids in ((), ("hv-esxi",), ("hv-proxmox",), ("hv-vcenter",)):
-        assert select([idrac, avamar], tier=INFRA, maker="Dell Inc.", product_ids=pids) == ()
+        for earned in ("network", "hypervisor"):
+            assert select([idrac, avamar], tier=INFRA, maker="Dell Inc.", product_ids=pids, earned=earned) == ()
 
 
 @pytest.mark.parametrize("maker", ("HP Inc.", "ASUSTeK COMPUTER INC."))
@@ -241,13 +270,14 @@ def test_r1_a_proxmox_box_on_an_hp_or_asus_board_gets_only_proxmox(maker):
     login = t("asus", "rt-n16", severity="high", kev=False,
               path="http/default-logins/asus/asus-rtn16-default-login.yaml", tags=frozenset({"default-login"}))
     pve = t("proxmox", "proxmox", severity="high", kev=False)
-    got = select([printer, ilo, router, login, pve], tier=INFRA, maker=maker, product_ids=("hv-proxmox",))
+    got = select([printer, ilo, router, login, pve], tier=INFRA, maker=maker, product_ids=("hv-proxmox",),
+                 earned="hypervisor")
     same(got, [pve])
 
 
 CLASS_CASES = {   # (maker, vendor, the tier its class earns, the other tier)
     "network": ("Fortinet, Inc.", "fortinet", INFRA, EMB),
-    "network-consumer": ("ASUSTeK COMPUTER INC.", "asus", INFRA, EMB),
+    "network-zyxel": ("Zyxel Communications Corporation", "zyxel", INFRA, EMB),   # r2: ASUS's row is empty (SHOULD-1(a))
     "camera": (HIK, "hikvision", EMB, INFRA),
     "printer": ("Canon Inc.", "canon", EMB, INFRA),
     "voip": ("Yealink(Xiamen) Network Technology Co.,Ltd.", "yealink", EMB, INFRA),
@@ -322,7 +352,19 @@ def test_r1_a_pattern_of_the_other_tier_does_not_make_the_product_known():
 
 NO_TIER = {"truly_fragile": "truly_fragile", "leave_alone": "leave_alone", "empty": "", "upper": "EMBEDDED",
            "padded": " infrastructure", "unknown": "deep", "none": None, "int": 1, "bytes": b"embedded",
-           "list": ["embedded"]}
+           "list": ["embedded"], "always-equal": None}
+
+
+class _AlwaysEqual(str):
+    """r1 critical NIT-1: equal to every tier and class; only select's and entry_allowed's exact-str checks stop it."""
+    def __eq__(self, other):
+        return True
+
+    def __hash__(self):
+        return hash("infrastructure")
+
+
+NO_TIER["always-equal"] = _AlwaysEqual("infrastructure")
 
 
 @pytest.mark.parametrize("label", sorted(NO_TIER))
@@ -419,7 +461,7 @@ PATH_ACCEPTED = {"plain": "http/cves/2024/CVE-2024-0012.yaml", "one-part": "x.ya
 def test_r1_a_path_outside_the_d1_rule_is_dropped(label):
     e = t("fortinet", "fortios", path=PATH_REFUSED[label])
     assert select([e], tier=INFRA, maker="Fortinet, Inc.", product_ids=()) == ()
-    assert tiers.entry_allowed(e, INFRA, "Fortinet, Inc.", ()) is False
+    assert allowed(e, INFRA, "Fortinet, Inc.", ()) is False
 
 
 @pytest.mark.parametrize("label", sorted(PATH_ACCEPTED))
@@ -442,7 +484,7 @@ def test_r1_every_single_character_is_allowed_exactly_as_the_d1_class_says():
         if c in "/.":
             continue                    # a separator or a dot alone changes the parts: their own tests above
         e = t("fortinet", "fortios", path=f"http/x{c}y.yaml")
-        if tiers.entry_allowed(e, INFRA, "Fortinet, Inc.", ()) is not (c in allowed):
+        if allowed(e, INFRA, "Fortinet, Inc.", ()) is not (c in allowed):
             wrong.append(hex(cp))
     assert not wrong, wrong[:20]
 
@@ -732,8 +774,78 @@ def test_select_chooses_exactly_what_entry_allowed_allows_kev_first(tier):
     for maker in CORPUS_MAKERS:
         for ids in CORPUS_IDS:
             out = flat(select(corpus, tier=tier, maker=maker, product_ids=ids))
-            want = [e for e in corpus if tiers.entry_allowed(e, tier, maker, ids)]
+            want = [e for e in corpus if allowed(e, tier, maker, ids)]
             want = [e for e in want if e.kev] + [e for e in want if not e.kev]
             assert [id(e) for e in out] == [id(e) for e in want], (maker, ids)
             seen_any += bool(out)
     assert seen_any >= 8
+
+
+class _Shifty:
+    """A §D-shaped entry whose fields change after their first read (a stage-side object can do this): select must
+    judge the one reading it took, never read the entry again (module doc; kills r1 mutant M32)."""
+
+    def __init__(self, base):
+        object.__setattr__(self, "_base", base)
+        object.__setattr__(self, "_reads", {})
+
+    def __getattr__(self, name):
+        reads = object.__getattribute__(self, "_reads")
+        reads[name] = reads.get(name, 0) + 1
+        base = object.__getattribute__(self, "_base")
+        if reads[name] == 1:
+            return getattr(base, name)
+        return {"vendor": "example", "kev": False, "severity": "info"}.get(name, getattr(base, name))
+
+
+def test_r1_select_reads_each_field_once_and_judges_that_reading():
+    entry = _Shifty(t("hikvision", HIK_FW))
+    got = flat(select([entry], tier=EMB, maker=HIK, product_ids=()))
+    assert len(got) == 1 and got[0] is entry
+    assert object.__getattribute__(entry, "_reads") == {name: 1 for name in tiers.TEMPLATE_FIELDS}
+
+
+# --- T6 r2 (pen ruling T6-R1-RULINGS-3D): `earned` reaches entry_allowed; SHOULD-1(a); the two crossings ---------------
+
+def test_r2_select_needs_earned_and_passes_it_on():
+    with pytest.raises(TypeError):
+        _select([t("fortinet", "fortios")], tier=INFRA, maker="Fortinet, Inc.", product_ids=())
+    e = t("fortinet", "fortios")
+    same(_select([e], tier=INFRA, maker="Fortinet, Inc.", product_ids=(), earned="network"), [e])
+    assert _select([e], tier=INFRA, maker="Fortinet, Inc.", product_ids=(), earned="hypervisor") == ()
+    assert _select([e], tier=INFRA, maker="Fortinet, Inc.", product_ids=(), earned="router") == ()
+
+
+@pytest.mark.parametrize("earned", ("network", "hypervisor"))
+@pytest.mark.parametrize("maker,vendor,path", (
+        ("ASUSTeK COMPUTER INC.", "asus", "http/cves/2021/CVE-2021-32030.yaml"),
+        ("Huawei Technologies Co.,Ltd", "huawei", "http/cves/2099/huawei.yaml"),
+        ("TP-LINK TECHNOLOGIES CO.,LTD.", "tp-link", "http/cves/2099/tplink.yaml"),
+        ("New H3C Technologies Co., Ltd", "h3c", "http/cves/2099/h3c.yaml")), ids=("asus", "huawei", "tp-link", "h3c"))
+def test_r2_a_board_maker_no_network_device_role_names_gives_nothing_on_infrastructure(maker, vendor, path, earned):
+    """SHOULD-1(a): an hv-confirmed box on an ASUS / Huawei / TP-Link / H3C board (8006 or 902+443) gets no router KEV."""
+    entries = [t(vendor, "router_firmware", path=path), t(vendor, "x", kev=False)]
+    assert select(entries, tier=INFRA, maker=maker, product_ids=(), earned=earned) == ()
+
+
+def test_r2_cisco_ucs_on_a_hypervisor_earning_gets_no_asa_templates():
+    """SHOULD-1(b) through `earned`: Cisco's row is a network-device role row, so only the earning stops it."""
+    asa = t("cisco", "adaptive_security_appliance_software")
+    asa_hi = t("cisco", "adaptive_security_appliance_software", kev=False)
+    esxi = t("vmware", "esxi")
+    assert select([asa, asa_hi], tier=INFRA, maker="Cisco Systems, Inc", product_ids=(), earned="hypervisor") == ()
+    same(select([asa, asa_hi, esxi], tier=INFRA, maker="Cisco Systems, Inc", product_ids=("hv-esxi",),
+                earned="hypervisor"), [esxi])
+    same(select([asa, asa_hi], tier=INFRA, maker="Cisco Systems, Inc", product_ids=(), earned="network"), [asa, asa_hi])
+
+
+def test_r2_an_hp_printer_with_prn_hp_ews_gets_no_ilo_kev():
+    ilo = t("hp", "integrated_lights-out_4_firmware", path="http/cves/2017/CVE-2017-12542.yaml")
+    lj = t("hp", "laserjet")
+    same(select([ilo, lj], tier=EMB, maker="HP Inc.", product_ids=("prn-hp-ews",), earned="printer"), [lj])
+
+
+def test_r2_a_dell_card_box_that_earned_embedded_by_printer_ports_gets_no_idrac_kev():
+    idrac = t("dell", "emc_idrac7", path="http/cves/2018/CVE-2018-1207.yaml")
+    assert select([idrac], tier=EMB, maker="Dell Inc.", product_ids=(), earned="printer") == ()
+    same(select([idrac], tier=EMB, maker="Dell Inc.", product_ids=(), earned="bmc"), [idrac])
