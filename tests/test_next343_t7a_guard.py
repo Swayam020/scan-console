@@ -227,7 +227,8 @@ def test_each_device_gets_the_guards_own_tier(g, tmp_path):
 
 def test_the_record_carries_tier_why_held_rule_and_earned(g):
     d = by_ip(handed(g))
-    assert set(d[NET]) == {"ips", "tier", "why", "held", "rule", "earned"}
+    assert set(d[NET]) == {"ips", "tier", "why", "held", "rule", "earned", "moves"}       # T7a-2: + moves
+    assert d[NET]["moves"] == []
     assert (d[NET]["earned"], d[NET]["held"], d[NET]["rule"]) == ("network", None, 3)
     assert d[TWO_A]["ips"] == [TWO_A, TWO_B]
     assert d[TPL]["earned"] is None and d[OT]["earned"] is None
@@ -407,6 +408,12 @@ def read_all_clean(g, ip, monkeypatch):
         g.lightread(ip_, port, kind)
 
 
+def tried(g, ip):
+    """T7a-2 (pen Q3): mark every planned read of `ip`'s device tried, so the basis reaches its own checks."""
+    key = next(k for k in g._tier_plan if ip in k)
+    g._light_tried.update(k for k in g._light_plan if k[0] in key)
+
+
 def test_the_template_basis_of_a_planned_device(g, monkeypatch):
     handed(g)
     read_all_clean(g, NET, monkeypatch)
@@ -430,7 +437,8 @@ def test_no_template_basis_for_an_infrastructure_device_with_no_earning_class(tm
     handed(g)
     key = next(k for k in g._tier_plan if NET in k)
     g._tier_plan[key] = dataclasses.replace(g._tier_plan[key], earned=None)
-    with pytest.raises(Refused):
+    tried(g, NET)
+    with pytest.raises(Refused, match="no one earning class"):
         g.tier_template_basis(NET)
 
 
@@ -448,6 +456,7 @@ def test_a_class_and_a_known_product_that_disagree_are_refused_before_any_entry_
     handed(g)
     key = next(k for k in g._tier_plan if ip in k)
     g._tier_plan[key] = dataclasses.replace(g._tier_plan[key], earned=earned, product_ids=products)
+    tried(g, ip)
     with pytest.raises(Refused, match="earn"):
         g.tier_template_basis(ip)
     assert calls == []
@@ -524,6 +533,7 @@ def test_an_embedded_entry_gets_no_basis_while_the_ceiling_holds_even_unheld(g):
 def test_a_truly_fragile_device_is_refused_by_its_tier(g):
     """Mutant E06: the refusal names the tier (it never reaches the agreement check)."""
     handed(g)
+    tried(g, TPL)
     with pytest.raises(Refused, match="truly_fragile: no tier template"):
         g.tier_template_basis(TPL)
 

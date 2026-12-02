@@ -367,6 +367,24 @@ def test_a_cap_that_is_not_a_tier_leaves_everything_alone(g, wire, bad):
     assert {d["tier"] for d in g.tier_record()["devices"]} == {LA}
 
 
+def test_a_cap_at_embedded_while_the_ceiling_holds_is_light_reads_only_never_a_hold(g, wire, tmp_path):
+    """I-CEIL-7: a cap is no evidence. While embedded is not live, a cap at embedded keeps an infrastructure device at
+    truly_fragile (inside the cap), never held, so caps in any order give one plan."""
+    build(g)
+    g.cap_tiers(EMB)
+    d = entry(g, FW)
+    assert d["tier"] == TF and d["held"] is None and d["moves"] == [
+        {"from": INF, "to": TF, "why": d["why"]}] and "capped by cap_tiers at truly_fragile" in d["why"]
+    assert [x["in_force"] for x in audit(tmp_path) if x["result"] == "CAPPED"] == [EMB]
+
+
+def test_a_cap_at_embedded_is_embedded_once_the_ceiling_lifts(g, wire, monkeypatch):
+    monkeypatch.setattr(tiers, "EMBEDDED_LIVE", True)
+    build(g)
+    g.cap_tiers(EMB)
+    assert g.tier_of(FW) == EMB
+
+
 def test_a_cap_before_the_build_applies_at_the_build(g, wire):
     g.cap_tiers(TF)
     build(g)

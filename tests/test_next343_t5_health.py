@@ -78,13 +78,17 @@ def make_guard(tmp_path, not_after=None, tool_paths=None):
 
 
 def plan(guard, *devices):
-    """The light plan, and (T7a-2: the doors read the current tier from the tier plan) one tier-plan entry per device:
+    """The light plan, and (T7a-2: the doors read the current tier from the tier plan) one tier-plan entry and build
+    decision per device:
     a light-read tier (embedded, truly_fragile) stands as infrastructure there, so these door tests keep testing the
     door; leave_alone and an unknown tier stay as given."""
     guard._light_plan = {r: d for d in devices for r in d.reads}
     guard._tier_plan = {d.ips: TierDevice(d.ips, tiers.INFRASTRUCTURE if d.tier in tiers.TIERS[:3] else d.tier,
                                           "test", None, 3, None, None)
                         for d in devices if type(d.ips) is tuple}
+    guard._tier_base = {ips: tiers.Decision(e.tier, 3, "test", False) for ips, e in guard._tier_plan.items()
+                        if e.tier in tiers.TIERS}      # the build's decision the after-read re-judge starts from
+    guard._tier_mode = "slow-deep"                      # and the build's mode (the write path fails closed without one)
 
 
 def lights(guard, **over):
@@ -134,7 +138,7 @@ def wire(monkeypatch):
 
     def no_read(*a, **k):
         state["reads"].append(a)
-        return LightAnswer(kind="ssh", error=None, answered=True)
+        return LightAnswer(kind=a[2], error=None, answered=True)       # T7a-2: an answer of another kind is unreadable
     monkeypatch.setattr(guard_mod.lightwire, "read", no_read)
     return state
 
@@ -611,6 +615,7 @@ def _set_up(g, case, monkeypatch):
         return (C, 443), "never-port", Refused
     if case == "off-table":
         plan(g, LightDevice(ips=(C,), tier="embedded", reads=((C, 2222, "ssh"),)))
+        g._light_tried.add((C, 2222, "ssh"))            # T7a-2 Q3: its one planned read was tried
         return (C, 2222), "read table", Refused
     if case == "entry-unreadable":
         g._light_plan = {(C, 22, "ssh"): "not a device"}
@@ -708,10 +713,10 @@ def test_a_read_after_a_check_waits_the_gap(g, clock, wire):
 
 def test_a_check_and_a_read_of_one_device_never_overlap(g, tmp_path, wire):
     based(g, (A, 22))
-    g._light_tried.discard((B, 636, "tls"))
     inner = []
 
     def hook(ip, port, kind, kw):
+        g._light_tried.discard((B, 636, "tls"))        # T7a-2 Q3: the check waits for every read, so untried only here
         with pytest.raises(Refused, match="in flight"):
             g.lightread(B, 636, "tls")
         with pytest.raises(Refused, match="in flight"):
@@ -1456,7 +1461,6 @@ def test_the_final_check_waits_10_s_after_the_later_of_the_last_step_and_the_sto
             wire["answers"][(A, 443)] = [cbad("http")]
             g.health(A, 443)
         else:
-            g._light_tried.discard((B, 636, "tls"))
             g._light_reads[(B, 636, "tls")] = lok("tls")
             wire["answers"][(B, 636)] = [cbad("tls")]
             assert g.baseline(B, 636) is None
