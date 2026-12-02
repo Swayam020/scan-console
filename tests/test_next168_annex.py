@@ -120,7 +120,7 @@ def test_an_empty_siem_register_is_said_and_never_reads_every_agent_reporting(tm
                fleet={"registered": 0, "active": 0, "agents": [], "line": "0 agents registered"})
     assert _idx(ctx)["F"]["word"] == "no agents registered"
     f = _section(render_annex(ctx), "F")
-    assert "the SIEM has no registered agent" in f and "every registered agent is reporting" not in f
+    assert "the SIEM has no registered agent" in f and "every registered agent is active" not in f
 
 
 def test_a_web_stage_that_did_not_finish_reads_not_checked_never_zero(tmp_path, site):
