@@ -57,6 +57,7 @@ from scanengine.vulnkb.http import (
     clean_http_date,
     condition_kwargs,
     unchanged_meta,
+    validator_url,
 )
 from scanengine.vulnkb.memory import rss_bytes
 from scanengine.vulnkb.store import FeedMeta, OvalPackageState, VulnStore, highest_fix
@@ -365,6 +366,10 @@ def stream_import_oval_xml(
     return stats.rows
 
 
+class _LicenceFailed(Exception):
+    """The OVAL LICENSE fetch failed: no file can be imported without it, so the run stops (one try)."""
+
+
 def fetch_ubuntu_oval(
     store: VulnStore,
     *,
@@ -406,8 +411,12 @@ def fetch_ubuntu_oval(
                 if result.unchanged:
                     results.append(unchanged_meta(store, feed, cond))
                     continue
+                store.drop_validator(feed)       # r1: a changed file; a failed import is never "unchanged" later
                 if not licence:
-                    http_get(OVAL_LICENSE, dest=license_path, max_bytes=LICENSE_MAX_BYTES)
+                    try:
+                        http_get(OVAL_LICENSE, dest=license_path, max_bytes=LICENSE_MAX_BYTES)
+                    except Exception as exc:     # r1 (safety r0 SHOULD-3): one licence try stops the run
+                        raise _LicenceFailed() from exc
                     licence.append(license_path)
                 with open_bzip2_stream(dest, max_bytes=OVAL_MAX_UNCOMPRESSED_BYTES) as fp:
                     stats = OvalImportStats()
@@ -430,15 +439,23 @@ def fetch_ubuntu_oval(
                     attribution=attribution,
                     etag=clean_etag(result.etag),
                     http_last_modified=clean_http_date(result.last_modified),
+                    validator_url=validator_url(result, url),
                 )
                 store.set_meta(meta)
                 results.append(meta)
+            except _LicenceFailed as stop:
+                store.rollback_batch()
+                dest.unlink(missing_ok=True)
+                failures.append(("LICENSE", stop.__cause__))
+                break
             except Exception as exc:
                 # One release failing (e.g. its decompressed cap) must not stop the
                 # others; the first error is re-raised after the loop.
                 store.rollback_batch()
                 dest.unlink(missing_ok=True)
                 failures.append((f"{release}-{kind}", exc))
+        if failures and failures[-1][0] == "LICENSE":
+            break
     if failures:
         first = failures[0][1]
         first.add_note("oval feeds failed: " + ", ".join(name for name, _ in failures))

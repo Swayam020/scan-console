@@ -95,8 +95,10 @@ class HttpGetResult:
 # --- NEXT 446 (KB-DELTA-3D): conditional requests -----------------------------------------------------------------------
 # A validator is kept, and sent, only in its grammar: an RFC 9110 entity-tag (visible ASCII, no quote, no space inside)
 # of at most ETAG_MAX characters, or an HTTP-date of at most HTTP_DATE_MAX printable ASCII characters. No CR or LF can
-# reach a request header. Conditions go only to the template's own host (a redirect to another host drops them), and a
-# 304 or an ETag counts only when the condition was sent and every hop stayed on that host (pen pins, 3 Dec).
+# reach a request header. Validators belong to the URL whose response carried them (EPSS: the dated file its stable URL
+# redirects to; safety r0 SHOULD-1): the condition goes only to exactly that URL, on the template's own host, and a
+# 304 or an ETag counts only from the hop that carried it, every hop on that host (pen pins, 3 Dec). A 304 whose ETag
+# is not the stored one (weak comparison) is an error.
 ETAG_MAX = 200
 HTTP_DATE_MAX = 64
 CONDITION_HEADERS = ("If-None-Match", "If-Modified-Since")
@@ -127,6 +129,7 @@ def clean_http_date(value: object) -> str | None:
 class Validators:
     etag: str | None
     last_modified: str | None
+    at_url: str | None = None    # the URL that sent them, when not the template URL itself (EPSS's dated file)
 
     def headers(self) -> list[tuple[str, str]]:
         """The condition headers, from clean values only."""
@@ -225,19 +228,21 @@ class AllowedRedirectHandler(urllib.request.HTTPRedirectHandler):
             return None
         old_host = (urlparse(req.full_url).hostname or "").lower()
         new_host = (urlparse(newurl).hostname or "").lower()
-        trail = getattr(req, "vulnkb_trail", None)
-        if trail is not None:            # NEXT 446: every host the request went to, shared along the chain
-            trail.append(new_host)
-            new_req.vulnkb_trail = trail
         if old_host != new_host:
             # urllib forwards custom headers on redirect; never send the
             # NVD apiKey to a different host.
             _drop_header(new_req, "apiKey")
-        first = trail[0] if trail else old_host
-        if new_host != first:
-            # NEXT 446 (pen pin): the condition goes only to the template's own host
-            for name in CONDITION_HEADERS:
-                _drop_header(new_req, name)
+        state = getattr(req, "vulnkb_state", None)
+        for name in CONDITION_HEADERS:   # NEXT 446: never forwarded; re-added only for the URL the validators came from
+            _drop_header(new_req, name)
+        if state is not None:
+            state["trail"].append(new_host)
+            state["sent_to"] = None
+            if state["headers"] and newurl == state["target"] and new_host == state["trail"][0]:
+                for name, value in state["headers"]:
+                    new_req.add_header(name, value)
+                state["sent_to"] = newurl
+            new_req.vulnkb_state = state
         return new_req
 
 
@@ -287,7 +292,7 @@ def https_get(
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     try:
-        response, trail, sent = _open(url, timeout=timeout, api_key=api_key, condition=condition)
+        response, state = _open(url, timeout=timeout, api_key=api_key, condition=condition)
     except _NotModified as nm:
         dest.unlink(missing_ok=True)
         return nm.result
@@ -301,7 +306,7 @@ def https_get(
                 raise RateLimitError(f"http 429 for {url}")
             if status != 200:
                 raise HttpError(f"http {status} for {url}")
-            same = _same_etag(response, trail, sent, condition)
+            same = _same_etag(response, state, condition)
             if same is not None:
                 return same          # the stored ETag: closed before any body byte is read
             length = response.headers.get("Content-Length")
@@ -365,38 +370,61 @@ def _open(url: str, *, timeout: float, api_key: str | None = None, condition: Va
     if api_key:
         # NVD documents the apiKey HTTP header for the 2.0 API.
         request.add_header("apiKey", api_key)
-    sent = condition.headers() if condition is not None else []
-    for name, value in sent:
-        request.add_header(name, value)
-    trail = [(urlparse(url).hostname or "").lower()]
-    request.vulnkb_trail = trail
+    headers = condition.headers() if condition is not None else []
+    state = {"trail": [(urlparse(url).hostname or "").lower()], "headers": headers,
+             "target": (condition.at_url or url) if condition is not None else None, "sent_to": None}
+    if headers and state["target"] == url:
+        for name, value in headers:
+            request.add_header(name, value)
+        state["sent_to"] = url
+    request.vulnkb_state = state
     opener = _build_opener(context)
     try:
         response = opener.open(request, timeout=timeout)
     except urllib.error.HTTPError as exc:
         if exc.code == 304:
-            if sent and _one_host(trail):
+            if _carried(state, exc.geturl()) and _etag_agrees(exc.headers.get("ETag") if exc.headers else None,
+                                                              condition):
                 raise _NotModified(HttpGetResult(final_url=exc.geturl() or url, status=304, last_modified=None,
                                                  sha256="", byte_size=0, etag=None, unchanged=True)) from None
-            raise HttpError(f"http 304 for {url} with no condition sent to that host") from exc
+            raise HttpError(f"http 304 for {url} not answering the condition sent (none, another URL, another ETag)"
+                            ) from exc
         if exc.code == 429:
             raise RateLimitError(f"http 429 for {url}") from exc
         raise HttpError(f"http {exc.code} for {url}") from exc
-    return response, trail, bool(sent)
+    return response, state
 
 
-def _one_host(trail: list[str]) -> bool:
-    return len(set(trail)) == 1
+def _carried(state: dict, answered_url: str | None) -> bool:
+    """The hop that answered is the one that carried the condition, and every hop stayed on one host."""
+    return (state["sent_to"] is not None and answered_url == state["sent_to"]
+            and len(set(state["trail"])) == 1)
 
 
-def _same_etag(response, trail, sent, condition) -> HttpGetResult | None:
-    """A 200 that carries the stored ETag (the server ignored the condition): unchanged, on the template's host only."""
+def _weak(tag: str) -> str:
+    return tag[2:] if tag.startswith("W/") else tag
+
+
+def _etag_agrees(got: str | None, condition: Validators | None) -> bool:
+    """A 304's ETag, when it has one, is the stored one (RFC 9110 weak comparison); none stored: not compared."""
+    stored = clean_etag(condition.etag) if condition is not None else None
+    return got is None or stored is None or _weak(got) == _weak(stored)
+
+
+def _same_etag(response, state, condition) -> HttpGetResult | None:
+    """A 200 that carries the stored ETag (the server ignored the condition): unchanged, from the hop that carried it."""
     stored = clean_etag(condition.etag) if condition is not None else None
     got = response.headers.get("ETag")
-    if sent and stored and _one_host(trail) and got == stored:
+    if stored and _carried(state, response.geturl()) and got == stored:
         return HttpGetResult(final_url=response.geturl(), status=200, last_modified=response.headers.get("Last-Modified"),
                              sha256="", byte_size=0, etag=got, unchanged=True)
     return None
+
+
+def validator_url(result: HttpGetResult, template_url: str) -> str | None:
+    """FeedMeta.validator_url: the URL whose response carried the validators, when not the template URL (a redirect)."""
+    has = clean_etag(result.etag) or clean_http_date(result.last_modified)
+    return result.final_url if has and result.final_url != template_url else None
 
 
 def condition_kwargs(condition: Validators | None) -> dict:
@@ -427,7 +455,7 @@ def https_check(url: str, *, condition: Validators | None, timeout: float,
         raise UrlNotAllowedError(f"url not allowed: {url}")
     _before_deadline(deadline_at, url)
     try:
-        response, trail, sent = _open(url, timeout=timeout, condition=condition)
+        response, state = _open(url, timeout=timeout, condition=condition)
     except _NotModified as nm:
         return nm.result
     with response:
@@ -436,7 +464,7 @@ def https_check(url: str, *, condition: Validators | None, timeout: float,
             raise RateLimitError(f"http 429 for {url}")
         if status != 200:
             raise HttpError(f"http {status} for {url}")
-        same = _same_etag(response, trail, sent, condition)
+        same = _same_etag(response, state, condition)
         if same is not None:
             return same
         return HttpGetResult(final_url=response.geturl(), status=200,
@@ -450,7 +478,7 @@ def https_get_bytes(url: str, *, max_bytes: int, timeout: float, deadline_at: fl
     if not url_is_allowed(url):
         raise UrlNotAllowedError(f"url not allowed: {url}")
     _before_deadline(deadline_at, url)
-    response, _trail, _sent = _open(url, timeout=timeout)
+    response, _state = _open(url, timeout=timeout)
     with response:
         status = getattr(response, "status", None) or response.getcode()
         if status == 429:
