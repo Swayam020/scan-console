@@ -48,7 +48,7 @@ _N = [0]
 
 def t(vendor, product=None, severity="critical", kev=True, path=None, tags=None):
     _N[0] += 1
-    path = path or f"http/cves/2099/CVE-2099-{_N[0]:05d}.yaml"
+    path = f"http/cves/2099/CVE-2099-{_N[0]:05d}.yaml" if path is None else path
     if tags is None:
         tags = frozenset({"cve", "kev"} if kev else {"cve"})
     return T(path=path, sha256=hashlib.sha256(path.encode()).hexdigest(), template_id=path.rsplit("/", 1)[-1][:-5],

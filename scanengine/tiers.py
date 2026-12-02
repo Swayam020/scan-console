@@ -30,7 +30,12 @@ succeeded: the guard decides), a tls-only port a tls pair alone (never an http G
 22 an ssh pair. A service name adds only two things: 8008 as http when ports.json names it exactly "http", and ssh on a
 port ports.json names exactly "ssh" (then that port gets the ssh read alone [J]). NEVER_PORTS (the fixed list and every
 OT/medical signature port) and a device's printing-named ports are never read, on any kind or door. `read_plan` turns one
-device's confirmed tcp ports into its reads; anything it cannot read raises TierError (no plan for that device)."""
+device's confirmed tcp ports into its reads; anything it cannot read raises TierError (no plan for that device).
+
+T6 (v6.1 §D.2, §D.3; r1 pen rulings 2 Dec): the tier-template tables and `entry_allowed`, the ONE per-entry rule that
+tierselect.select (stage side) and the guard's own §D.3 check (T7b) both use. Pure, never raises (False on anything it
+cannot read). The tables are MappingProxyType over dicts no name holds, of tuple rows: nothing at run time can change
+what entry_allowed sees (r1 ruling 6). Every row has a class; a row counts only for the tier its class earns."""
 import re
 from dataclasses import dataclass
 
@@ -373,3 +378,286 @@ def after_reads(decision: Decision, reads: Reads | None, *, ot_light=False) -> D
             and isinstance(pattern, str) and pattern.strip()):
         return Decision(reads.product_tier, 5, f"{reads.product_tier}: product pattern {pattern}", False)
     return decision
+
+
+# --- T6: the tier-template tables and the one per-entry rule (v6.1 §D.2, §D.3; r1 pen rulings 2 Dec) -----------------
+# MAKER_VENDORS: an IEEE MA-L maker name as the registry spells it (lowercased, stripped) -> Maker(class, the nuclei
+# vendor names (info.metadata.vendor) of the pinned tree, whether it counts on the vendor alone). Rows: every registry
+# spelling the network-device role rules name, the network-maker signature's makers with templates in the tree, and the
+# embedded signatures' makers (camera, printer, BMC, VoIP) with templates. An empty row is a maker considered with no
+# vendor in the tree. [J] VMware's and Proxmox's cards are no row: a card names the hardware, not what runs on it; ESXi,
+# vCenter and Proxmox come in through their light-read patterns (so no maker row is of class hypervisor).
+# PRODUCTS: every lightjudge PROMOTION_PATTERNS id -> Product(class, (vendor, product) pairs spelled as the pinned tree
+# spells info.metadata), except ("cisco", "nx-os") [J: NVD's CPE spelling, no template in the tree yet].
+# tests/test_next343_t6_table.py pins both whole, every class and the class -> tier map.
+MappingProxyType = type(type.__dict__)    # types.MappingProxyType, named without an import (tiers imports only re,
+#                                           dataclasses and rules: tests pin it): a read-only view, no write method
+NETWORK, HYPERVISOR, CAMERA, PRINTER, VOIP, BMC = "network", "hypervisor", "camera", "printer", "voip", "bmc"
+CLASS_TIER = MappingProxyType({NETWORK: INFRASTRUCTURE, HYPERVISOR: INFRASTRUCTURE,     # r1 ruling 1
+                               CAMERA: EMBEDDED, PRINTER: EMBEDDED, VOIP: EMBEDDED, BMC: EMBEDDED})
+TEMPLATE_CLASSES = frozenset(CLASS_TIER)
+TEMPLATE_TIERS = frozenset({INFRASTRUCTURE, EMBEDDED})
+SEVERITIES = frozenset({"info", "low", "medium", "high", "critical", "unknown"})
+DEEP_SEVERITIES = frozenset({"high", "critical"})       # infrastructure's second step (v6 §2.2 (c))
+TEMPLATE_FIELDS = ("path", "sha256", "template_id", "severity", "tags", "vendor", "product", "kev")
+_HEX = frozenset("0123456789abcdef")
+_PATH_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-")    # §D.1's class
+_ID_TYPES = (tuple, list, frozenset, set)
+
+
+def _field(index: int) -> property:
+    return property(lambda self: self[index])
+
+
+class Maker(tuple):
+    """A maker row: a tuple (no write, no frozen-dataclass bypass): class, vendors, by_vendor."""
+    __slots__ = ()
+    cls, vendors, by_vendor = _field(0), _field(1), _field(2)
+    # by_vendor False: a corporate-parent remap that never counts on the vendor alone (r1 ruling 4)
+
+    def __new__(klass, cls: str, vendors: frozenset, by_vendor: bool = True):
+        return tuple.__new__(klass, (cls, vendors, by_vendor))
+
+    @property
+    def tier(self) -> str:
+        return CLASS_TIER[self[0]]
+
+
+class Product(tuple):
+    """A product row: class, pairs ({(nuclei vendor, nuclei product)})."""
+    __slots__ = ()
+    cls, pairs = _field(0), _field(1)
+
+    def __new__(klass, cls: str, pairs: frozenset):
+        return tuple.__new__(klass, (cls, pairs))
+
+    @property
+    def tier(self) -> str:
+        return CLASS_TIER[self[0]]
+
+
+class TemplateEntry(tuple):
+    """One read of a §D TierTemplate's fields, in TEMPLATE_FIELDS order (tierselect reads each entry once, then asks
+    entry_allowed about this reading)."""
+    __slots__ = ()
+    path, sha256, template_id, severity, tags, vendor, product, kev = (_field(i) for i in range(8))
+
+    def __new__(klass, *values):
+        if len(values) != len(TEMPLATE_FIELDS):
+            raise TypeError("a TemplateEntry holds exactly the eight §D fields")
+        return tuple.__new__(klass, values)
+
+
+def _net(*vendors: str) -> Maker:
+    return Maker(NETWORK, frozenset(vendors))
+
+
+def _cam(*vendors: str) -> Maker:
+    return Maker(CAMERA, frozenset(vendors))
+
+
+def _prn(*vendors: str) -> Maker:
+    return Maker(PRINTER, frozenset(vendors))
+
+
+def _bmc(*vendors: str) -> Maker:
+    return Maker(BMC, frozenset(vendors))
+
+
+def _voip(*vendors: str) -> Maker:
+    return Maker(VOIP, frozenset(vendors))
+
+
+MAKER_VENDORS = MappingProxyType({
+    # network: the network-device role rules (rules.yml roles: SSH on a network or security maker's card)
+    "arista network, inc.": _net(), "arista networks": _net(), "arista networks, inc.": _net(),   # no arista vendor
+    "barracuda networks, inc.": _net("barracuda"),
+    "cambium networks limited": _net(),                                                         # none in tree
+    "check point software technologies": _net("checkpoint"),
+    "check point software technologies ltd.": _net("checkpoint"),
+    "cisco meraki": Maker(NETWORK, frozenset({"cisco"}), False),    # [J] the tree files Meraki under cisco; product only
+    "cradlepoint, inc": _net(),                                                                 # none in tree
+    "draytek corp.": _net("draytek"),
+    "extreme networks, inc.": _net("extremenetworks"),
+    "fortinet, inc.": _net("fortinet"),
+    "juniper networks": _net("juniper"),
+    "mimosa networks": _net(),                                                                  # none in tree
+    "mist systems, inc.": _net("juniper"),             # [J] Mist is Juniper's
+    "palo alto networks": _net("paloaltonetworks"),
+    "pepwave ltd": _net("peplink"), "peplink international ltd.": _net("peplink"), "pepwave limited": _net("peplink"),
+    "routerboard.com": _net("mikrotik"),
+    "ruckus wireless": Maker(NETWORK, frozenset({"ruckuswireless", "commscope"}), False),   # [J] commscope: product only
+    "sonicwall": _net("sonicwall"),                    # SonicWALL, SonicWall, "SonicWall ", Sonicwall
+    "sophos ltd": _net("sophos"),
+    "stormshield": _net(),                                                                      # none in tree
+    "teltonika networks uab": _net("teltonika"), "uab teltonika networks": _net("teltonika"),
+    "ubiquiti inc": _net("ui"),
+    "watchguard technologies, inc.": _net("watchguard"),
+    "zyxel communications corporation": _net("zyxel"),
+    "cisco systems inc": _net("cisco"), "cisco systems, inc": _net("cisco"),
+    "netgear": _net("netgear"),
+    # network: the network-maker signature's makers with templates in the tree (infrastructure only as network-device)
+    "tp-link technologies co.,ltd.": _net("tp-link"), "tp-link systems inc": _net("tp-link"),
+    "tp-link systems inc.": _net("tp-link"),
+    "d-link international": _net("dlink", "d-link"), "d-link corporation": _net("dlink", "d-link"),
+    "d-link systems, inc.": _net("dlink", "d-link"), "d-link middle east fzco": _net("dlink", "d-link"),
+    "d-link (shanghai) limited corp.": _net("dlink", "d-link"),
+    "huawei technologies co.,ltd": _net("huawei"), "huawei technologies co., ltd.": _net("huawei"),
+    "huawei device co., ltd.": _net("huawei"),
+    "zte corporation": _net("zte"),
+    "alcatel-lucent enterprise": _net("alcatel-lucent"),
+    "ruijie networks co.,ltd": _net("ruijie", "ruijienetworks"),
+    "allied telesis, inc.": _net("alliedtelesis", "allied_telesis"),
+    "allied telesis k.k.": _net("alliedtelesis", "allied_telesis"),
+    "allied telesis, k.k.": _net("alliedtelesis", "allied_telesis"),
+    "new h3c technologies co., ltd": _net("h3c"), "hangzhou h3c technologies co., limited": _net("h3c"),
+    "tenda technology co.,ltd.dongguan branch": _net("tenda", "tendacn"),
+    "shen zhen tenda technology co.,ltd": _net("tenda", "tendacn"),
+    "tenda technology co., ltd.": _net("tenda", "tendacn"),
+    "cisco-linksys, llc": _net("linksys"), "linksys usa, inc": _net("linksys"), "the linksys group, inc.": _net("linksys"),
+    "asustek computer inc.": _net("asus"),
+    "totolink technology int\u2018l limited": _net("totolink"),      # the registry's own quote mark
+    "trendnet, inc.": _net("trendnet"),
+    "sangfor technologies inc.": _net("sangfor"),
+    # camera: the camera-maker signature
+    "hangzhou hikvision digital technology co.,ltd.": _cam("hikvision"),
+    "prama hikvision india private limited": _cam("hikvision"),
+    "zhejiang dahua technology co., ltd.": _cam("dahuasecurity", "dahua"),
+    "zhejiang dahua technologyco.,ltd": _cam("dahuasecurity", "dahua"),
+    "axis communications ab": _cam(),                                                           # none in tree
+    "zhejiang uniview technologies co.,ltd.": _cam("uniview"), "zhejiang uniview technologies co., ltd.": _cam("uniview"),
+    "vivotek, inc.": _cam("vivotek"),
+    "mobotix ag": _cam("mobotix"),
+    "xiamen milesight iot co., ltd.": _cam("milesight"),
+    # printer: the printer-maker signature
+    "hp inc.": _prn("hp"), "hewlett packard": _prn("hp"),
+    "brother industries, ltd.": _prn(),                                                         # none in tree
+    "kyocera document solutions inc.": _prn("kyocera"), "kyocera corporation": _prn("kyocera"),
+    "canon inc.": _prn("canon"),
+    "lexmark international, inc.": _prn("lexmark"),
+    "xerox corporation": _prn("xerox"),
+    "sharp corporation": _prn("sharp"), "sharp corporation.": _prn("sharp"),
+    # bmc: the bmc-maker signature
+    "dell inc.": _bmc("dell"), "dell emc": _bmc("dell"), "dell": _bmc("dell"), "dell technologies": _bmc("dell"),
+    "hewlett packard enterprise": _bmc("hpe", "hp"),   # [J] the tree files iLO 4 under hp, iLO 5 under hpe
+    "lenovo": _bmc("lenovo"),
+    "super micro computer, inc.": _bmc("supermicro"),
+    # voip: the voip-maker signature
+    "polycom": _voip("polycom"),
+    "yealink(xiamen) network technology co.,ltd.": _voip("yealink"),
+    "xiamen yealink network technology co.,ltd": _voip("yealink"),
+    "grandstream networks, inc.": _voip("grandstream"), "grandstream networks inc": _voip("grandstream"),
+    "avaya inc": _voip("avaya"), "avaya llc": _voip("avaya"),
+})
+
+
+def _pr(cls: str, *pairs: tuple[str, str]) -> Product:
+    return Product(cls, frozenset(pairs))
+
+
+_HIK_PAIRS = (("hikvision", "ds-2cd2032-i_firmware"), ("hikvision", "ds-2cd2026g2-iu\\/sl_firmware"))  # tree's spelling
+_CISCO_IOS = (("cisco", "ios"), ("cisco", "ios_xe"))    # [J] IOS XE answers with the same SSH and Server words
+PRODUCTS = MappingProxyType({
+    "net-mikrotik-webfig": _pr(NETWORK, ("mikrotik", "routeros")),
+    "net-mikrotik-ssh": _pr(NETWORK, ("mikrotik", "routeros")),
+    "net-juniper-jweb": _pr(NETWORK, ("juniper", "junos"), ("juniper", "srx100")),   # [J] srx100: J-Web's CVE
+    "net-fortigate": _pr(NETWORK, ("fortinet", "fortios"), ("fortinet", "fortigate"),
+                         ("fortinet", "fortiproxy")),     # r1 ruling 3: CVE-2022-40684, CVE-2024-55591 are filed so
+    "net-cisco-ios-ssh": _pr(NETWORK, *_CISCO_IOS),
+    "net-cisco-ios-server": _pr(NETWORK, *_CISCO_IOS),
+    "net-cisco-nxos": _pr(NETWORK, ("cisco", "nx-os")),
+    "net-ubiquiti-edgeos": _pr(NETWORK, ("ui", "edgeos")),
+    "net-ubiquiti-unifi": _pr(NETWORK, ("ui", "unifi_network_application")),
+    "net-pfsense": _pr(NETWORK, ("netgate", "pfsense"), ("pfsense", "pfsense")),
+    "net-opnsense": _pr(NETWORK, ("opnsense", "opnsense")),
+    "hv-esxi": _pr(HYPERVISOR, ("vmware", "esxi")),
+    "hv-vcenter": _pr(HYPERVISOR, ("vmware", "vcenter_server")),
+    "hv-proxmox": _pr(HYPERVISOR, ("proxmox", "proxmox")),
+    "hv-proxmox-api": _pr(HYPERVISOR, ("proxmox", "proxmox")),
+    "prn-hp-ews": _pr(PRINTER, ("hp", "laserjet"), ("hp", "color_laserjet_pro_mfp_m183_7kw56a"),
+                      ("hp", "officejet_pro_8730_m9l80a")),       # [J] the tree's HP printer products, models included
+    "prn-brother-ews": _pr(PRINTER),                                                            # none in tree
+    "cam-hikvision-model": _pr(CAMERA, *_HIK_PAIRS),     # [J] the tree's DS-2CD firmware products
+    "cam-hikvision-server": _pr(CAMERA, *_HIK_PAIRS),
+    "cam-axis": _pr(CAMERA),                                                                    # none in tree
+    "cam-dahua-model": _pr(CAMERA, ("dahuasecurity", "ipc-hum7xxx_firmware"),
+                           ("dahuasecurity", "dh-ipc-hdbw23a0rn-zs_firmware")),     # [J] the tree's IPC-H... products
+})
+
+
+class _Bad(Exception):
+    """An entry or a request that is not exactly the §D shape."""
+
+
+def _text(value) -> str:
+    if type(value) is not str:
+        raise _Bad
+    return value
+
+
+def _optional_text(value):
+    return None if value is None else _text(value).lower()
+
+
+def _path_ok(path: str) -> bool:
+    """§D.1 exactly: ^[A-Za-z0-9._/-]+$, no ".." anywhere [J: as written, not only as a part], no leading or trailing
+    "/", no empty or "." part."""
+    if not path or ".." in path or not all(c in _PATH_CHARS for c in path):
+        return False
+    return all(part not in ("", ".") for part in path.split("/"))
+
+
+def _template(entry):
+    """(severity, vendor, product, kev) of an entry exactly of the §D shape; raises for any other."""
+    values = tuple(getattr(entry, name) for name in TEMPLATE_FIELDS)
+    path, sha, template_id, severity, tags, vendor, product, kev = values
+    _text(path), _text(sha), _text(template_id), _text(severity)
+    if type(tags) is not frozenset or any(type(tag) is not str for tag in tags):
+        raise _Bad
+    if type(kev) is not bool or kev != ("kev" in tags):
+        raise _Bad
+    if severity not in SEVERITIES or len(sha) != 64 or not all(c in _HEX for c in sha) or not _path_ok(path):
+        raise _Bad
+    return severity, _optional_text(vendor), _optional_text(product), kev
+
+
+def _device(tier, maker, product_ids):
+    """(maker vendors, pattern pairs) that count for this device on this tier; raises _Bad for a malformed request.
+    A row counts only for the tier its class earns. infrastructure with a pattern of its tier given: the pairs alone
+    (r1 ruling 2: vendor AND product; the maker adds nothing); else the maker row's vendors, unless it is a
+    product-only row (r1 ruling 4)."""
+    if type(tier) is not str or tier not in TEMPLATE_TIERS:
+        raise _Bad
+    if maker is not None and type(maker) is not str:
+        raise _Bad
+    if type(product_ids) not in _ID_TYPES or any(type(pid) is not str for pid in product_ids):
+        raise _Bad
+    pairs, known = frozenset(), False
+    for pid in product_ids:
+        row = PRODUCTS.get(pid)
+        if row is not None and CLASS_TIER[row.cls] == tier:
+            pairs, known = pairs | row.pairs, True
+    if tier == INFRASTRUCTURE and known:
+        return frozenset(), pairs
+    row = MAKER_VENDORS.get(maker.strip().lower()) if maker is not None else None
+    if row is None or row.by_vendor is not True or CLASS_TIER[row.cls] != tier:
+        return frozenset(), pairs
+    return row.vendors, pairs
+
+
+def entry_allowed(entry, tier, maker, product_ids) -> bool:
+    """Whether one tier template may run against one device (v6.1 §D.2, §D.3): `entry` of the §D TierTemplate shape,
+    `tier` exactly embedded or infrastructure, `maker` the card's OUI maker (None or a str), `product_ids` the light-read
+    pattern ids (a tuple, list, frozenset or set of strs).
+    - embedded: KEV, and the entry's vendor is the maker row's, or its (vendor, product) a counted pattern's pair.
+    - infrastructure: KEV, or severity high/critical; with a pattern of this tier given, (vendor, product) must be one of
+      its pairs; else the vendor must be the maker row's.
+    Matching is exact after lowercasing (the maker also stripped). False for anything it cannot read; never raises."""
+    try:
+        vendors, pairs = _device(tier, maker, product_ids)
+        severity, vendor, product, kev = _template(entry)
+        if vendor is None or not (vendor in vendors or (vendor, product) in pairs):
+            return False
+        return kev or (tier == INFRASTRUCTURE and severity in DEEP_SEVERITIES)
+    except Exception:
+        return False

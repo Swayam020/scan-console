@@ -637,7 +637,7 @@ def test_only_the_guard_may_import_tiers():
 def test_tiers_is_pure():
     """No I/O, no clock, no process, no socket: it imports only these, and names no file or network call."""
     path = REPO / "scanengine" / "tiers.py"
-    assert _imports(path, members=False) <= {"dataclasses", "re", "scanengine.rules", "types", "typing"}   # T6 r1: types, typing
+    assert _imports(path, members=False) <= {"dataclasses", "re", "scanengine.rules"}
     tree = ast.parse(path.read_text())
     used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | \
         {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
