@@ -1092,3 +1092,112 @@ def test_only_the_guard_calls_lightwire_check():
 def test_the_guard_doc_describes_the_health_doors():
     doc = guard_mod.__doc__
     assert "NEXT 343 T5" in doc and "final_check" in doc and "baseline" in doc
+
+
+# --- mutant pins (briefs/next343-t5-mutants-*.txt) --------------------------------------------------------------------
+
+@pytest.mark.parametrize("record", [
+    guard_mod.HealthBaseline(kind="tls", https=True, seconds=0.02, samples=()),
+    guard_mod.HealthBaseline(kind="ping", https=False, seconds=0.02, samples=()),
+    guard_mod.HealthBaseline(kind="ssh", https=1, seconds=0.02, samples=()),
+    guard_mod.HealthBaseline(kind="ssh", https=False, seconds=float("nan"), samples=()),
+    guard_mod.HealthBaseline(kind="ssh", https=False, seconds=-1.0, samples=()),
+    ("ssh", False, 0.02),
+], ids=["https-on-tls", "unknown-kind", "https-not-bool", "nan", "negative", "tuple"])
+def test_a_baseline_record_that_cannot_be_read_refuses_the_check(g, tmp_path, wire, record):
+    g._baseline[(A, 22)] = record
+    refused(g, tmp_path, wire, "health", (A, 22), "baseline record cannot be read")
+
+
+def test_a_final_check_never_contacts_a_port_that_became_a_never_port(g, wire):
+    based(g, (A, 22), (A, 443))
+    g._deep_step_ended(A, 22)
+    g._deep_step_ended(A, 443)
+    plan(g, LightDevice(ips=(A, B), tier="truly_fragile", reads=D1.reads, never=frozenset({443})), D2, DL)
+    wire["calls"].clear()
+    got = g.final_check(A)
+    assert dict(got.ports) == {(A, 22): hj.PASS, (A, 443): hj.FAILED}
+    assert [c[:2] for c in wire["calls"]] == [(A, 22)]
+
+
+def _sleepy_ping(tmp_path, seconds):
+    script = tmp_path / "sleepyping"
+    script.write_text(f"#!/bin/sh\nsleep {seconds}\nexit 0\n")
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    return str(script)
+
+
+def test_a_slot_granted_at_or_past_the_wall_starts_no_tool(tmp_path, monkeypatch, clock):
+    """Guard._call's wall: a slot free at once but the wall already spent: refused (audited), no tool started."""
+    guard = make_guard(tmp_path, tool_paths={"ping": _fake_ping(tmp_path, 0)})
+    with pytest.raises(guard_mod._WallReached):
+        guard._call("ping", PING_ARGS + [A], guard_mod.HEALTH_PING_LOG, None, wall_s=0.0)
+    lines = [r for r in audit(tmp_path) if r["tool"] == "ping"]
+    assert [r["result"] for r in lines] == ["REFUSED"] and "wall" in lines[0]["reason"]
+    assert not (tmp_path / "run" / "tool-pgids").exists()
+
+
+def test_the_wall_caps_a_tools_timeout(tmp_path, monkeypatch, clock):
+    """Guard._call's wall also bounds the tool's run, with no timeout of its own: a ping that hangs ends at the wall."""
+    import subprocess
+    guard = make_guard(tmp_path, tool_paths={"ping": _sleepy_ping(tmp_path, 4)})
+    t0 = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        guard._call("ping", PING_ARGS + [A], guard_mod.HEALTH_PING_LOG, None, wall_s=0.5)
+    assert time.monotonic() - t0 < 3.0
+
+
+def test_a_hung_final_ping_cut_by_the_wall_is_not_checked_time(tmp_path, monkeypatch, clock, wire):
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
+    guard = make_guard(tmp_path, tool_paths={"ping": _fake_ping(tmp_path, 0)})
+    plan(guard, D1, D2, DL)
+    lights(guard)
+    guard.baseline(A, 22)
+    guard._deep_step_ended(A, 22)
+    guard.tool_paths["ping"] = _sleepy_ping(tmp_path, 4)
+
+    def eat(ip, port, kind, kw):
+        clock["t"] += hj.FINAL_WALL_S - 1.5                       # 1 s of wall left after the ping's gap
+    wire["hook"] = eat
+    t0 = time.monotonic()
+    assert guard.final_check(A).ping == hj.NOT_CHECKED
+    assert time.monotonic() - t0 < 3.5
+
+
+def test_only_the_guard_reaches_its_walled_call():
+    """`Guard._call`'s wall_s is the guard's own (the final check's ping); no stage or app code calls `_call`."""
+    found = []
+    for d in ("scanengine", "app"):
+        for p in (REPO / d).rglob("*.py"):
+            if p.name == "guard.py" and p.parent.name == "scanengine":
+                continue
+            tree = ast.parse(p.read_text())
+            if any(isinstance(n, ast.Attribute) and n.attr == "_call" for n in ast.walk(tree)) or any(
+                    isinstance(n, ast.Constant) and n.value == "_call" for n in ast.walk(tree)):
+                found.append(p.relative_to(REPO).as_posix())
+    assert found == [], found
+
+
+def test_a_gap_past_the_wall_is_never_waited(g, clock, wire, pings):
+    """Mutant C7: the final check gives up a request whose 0.5 s gap would end past the wall without waiting it, so the
+    check never runs past its 30 s."""
+    based(g, (A, 22), (A, 443))
+    g._deep_step_ended(A, 22)
+    g._deep_step_ended(A, 443)
+    clock["waits"].clear()
+
+    def slow(ip, port, kind, kw):
+        clock["t"] += 29.7
+    wire["hook"] = slow
+    got = g.final_check(A)
+    assert clock["waits"] == [10.0]
+    assert dict(got.ports)[(A, 443)] == hj.NOT_CHECKED and got.ping == hj.NOT_CHECKED
+
+
+def test_a_device_keeps_its_first_stop_record(g, tmp_path):
+    """Mutant S3: the stopped set's record is the first one. Every door refuses a stopped device, so a second stop of
+    the same address cannot come through them; the record is pinned on _health_stop itself."""
+    g._health_stop(D1, A, 22, guard_mod.STOPPED_SLOW, 0.1, 0.5, 1.0, [A, "22"])
+    g._health_stop(D1, A, 443, guard_mod.STOPPED_SILENT, 0.1, 10.0, 2.0, [A, "443"])
+    assert g._health_why[A]["reason"] == guard_mod.STOPPED_SLOW and g._health_why[B]["port"] == 22
+    assert g._health_stopped == {A, B}

@@ -261,3 +261,16 @@ def test_the_walls_are_the_light_reads():
     assert sig["connect_s"].default == lightwire.CONNECT_S == 5.0
     assert sig["handshake_s"].default == lightwire.HANDSHAKE_S == 5.0
     assert sig["wall_s"].default == lightwire.WALL_S == 10.0
+
+
+# --- mutant pins ----------------------------------------------------------------------------------------------------------
+
+def test_http_seconds_stop_at_the_first_byte_not_the_line_end(serve):
+    def drip(srv, conn):
+        srv.read_request(conn)
+        conn.sendall(b"H")
+        time.sleep(0.4)
+        conn.sendall(b"TTP/1.1 200 OK\r\n\r\n")
+    srv = serve(drip)
+    a = lightwire.check(LOCAL, srv.port, "http")
+    assert a.ok and a.seconds < 0.3, a
