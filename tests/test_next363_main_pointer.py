@@ -24,14 +24,14 @@ def test_the_network_page_points_to_appendix_c_with_the_count(tmp_path, site):
     m = POINTER.search(_network(render_main(build_context(run, site, NOW))))
     assert m, "no pointer to the web-service table"
     text = " ".join(m.group(1).split())
-    assert text == ("2 web services answered; each is listed, with its address, status, server, technology and page title, "
+    assert text == ("2 web services answered; each is listed, with its URL, status, server, technology and page title, "
                     "in Appendix C of the annex.")
 
 
 def test_one_service_reads_singular(tmp_path, site):
     run, _ = _with_http(tmp_path, {"192.0.2.5": [_row()]})
     text = " ".join(POINTER.search(render_main(build_context(run, site, NOW))).group(1).split())
-    assert text.startswith("1 web service answered; it is listed, with its address,")
+    assert text.startswith("1 web service answered; it is listed, with its URL,")
 
 
 def test_the_count_includes_the_rows_past_the_annex_cap(tmp_path, site):

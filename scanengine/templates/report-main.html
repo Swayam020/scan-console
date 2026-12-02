@@ -273,7 +273,7 @@ annotated is unknown:</p>
 <p class="note">{{ services | length | plural("open service") }} answered on the network; each is listed, with the devices it answered on, in Appendix B of the annex.</p>
 {# NEXT 363: a pointer to the annex's web-service table; a count only, never the hosts' own text (URL, title, server) here #}
 {% set ws = appendix_web_services %}{% set ws_n = ws.rows | length + ws.more %}
-{% if ws.rows %}<p class="note" id="web-services-pointer">{{ ws_n | plural("web service") }} answered; {% if ws.more %}the first {{ ws.rows | length }} are listed, with their{% elif ws_n == 1 %}it is listed, with its{% else %}each is listed, with its{% endif %} address, status, server, technology and page title, in Appendix C of the annex.</p>{% endif %}</div></div>
+{% if ws.rows %}<p class="note" id="web-services-pointer">{{ ws_n | plural("web service") }} answered; {% if ws.more %}the first {{ ws.rows | length }} are listed, with their{% elif ws_n == 1 %}it is listed, with its{% else %}each is listed, with its{% endif %} URL, status, server, technology and page title, in Appendix C of the annex.</p>{% endif %}</div></div>
 </section>
 
 {# ---------------------------------------------------------------- page 7: changes + monitoring (v1 sections 5 and 4, moved) #}
