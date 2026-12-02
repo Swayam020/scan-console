@@ -636,3 +636,53 @@ def test_the_record_carries_moves(g, wire):
     wire["answers"][(FW, 22, "ssh")] = ok("ssh", banner=OLD_BANNER)
     g.lightread(FW, 22, "ssh")
     assert entry(g, FW)["moves"] == [{"from": INF, "to": TF, "why": "old embedded software in a light read"}]
+
+
+# --- mutant killers (r0 prep: M12, M18, M23, M30) -------------------------------------------------------------------------------
+def test_no_write_un_holds_a_device(g, wire):
+    """M12: held is sticky in the write path itself, whatever a later write proposes."""
+    build(g)
+    ips = next(k for k in g._tier_plan if CAMD in k)
+    with g._lock:
+        made = g._tier_write(ips, INF, "a write that would deepen", 3, "network", None)
+    assert (made.tier, made.held) == (LA, "camera") and g.tier_of(CAMD) == LA
+
+
+def test_a_leave_alone_device_is_never_promoted(g, wire, monkeypatch):
+    """M18: the one promotion starts only from truly_fragile (a re-judge that raised left the device alone)."""
+    build(g)
+    wire["answers"][(RT, 80, "http")] = ok("http", title="EdgeOS")
+    g.lightread(RT, 80, "http")
+    real = tiers.after_reads
+    monkeypatch.setattr(tiers, "after_reads", lambda *a, **k: 1 / 0)
+    g.lightread(RT, 8080, "http")
+    assert g.tier_of(RT) == LA
+    monkeypatch.setattr(tiers, "after_reads", real)
+    g._light_reads[(RT, 22, "ssh")] = ok("ssh")
+    g._light_tried.add((RT, 22, "ssh"))
+    g._tier_rejudge((RT,))
+    assert g.tier_of(RT) == LA
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_a_looser_cap_later_never_lets_a_promotion_past_the_earlier_one(tmp_path, wire, before):
+    """M23: cap_tiers is narrow-only for every later write, the build and a promotion included."""
+    g = make(tmp_path)
+    if before:
+        g.cap_tiers(TF)
+        g.cap_tiers(INF)
+    build(g)
+    if not before:
+        g.cap_tiers(TF)
+        g.cap_tiers(INF)
+    assert g.tier_of(FW) == TF
+    wire["answers"][(RT, 80, "http")] = ok("http", title="EdgeOS")
+    read_all(g, RT)
+    assert g.tier_of(RT) == TF
+
+
+def test_a_withdrawal_gives_every_device_its_words(g, wire):
+    """M30: every entry, one that was leave_alone already included, says the plan was withdrawn."""
+    build(g)
+    g.hold_handoff()
+    assert {d["why"] for d in g.tier_record()["devices"]} == {guard_mod.TIER_WITHDRAWN}
