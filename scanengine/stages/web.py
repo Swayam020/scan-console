@@ -556,12 +556,13 @@ def _sort_key(host: str) -> tuple[int, ...]:
 
 def _gave_up_on(log_text: str, ask: list[str]) -> list[tuple[tuple[str, int], int | str | None]]:
     """NEXT 440: (socket, times) for every socket a call's own log says nuclei gave up on, in log order, kept only
-    when the call itself asked that socket: a line naming any other socket, or no port, strikes nothing. Read line by
-    line (the pattern is anchored to a line start, so this is the same match): a line the parser cannot read (440 r0
-    SHOULD-1: an unbalanced `[` in the token, a count past int's digit limit) strikes nothing and never fails the stage."""
+    when the call itself asked that socket: a line naming any other socket, or no port, strikes nothing. Read one
+    "\n"-ended line at a time, the only line start giveups' pattern (re.M) knows (440 critical r1 SHOULD-1: str.splitlines
+    also splits at "\r" and other separators, which would let text after one count as a line start); a line the parser
+    cannot read (440 r0 SHOULD-1) strikes nothing and never fails the stage."""
     asked = {_socket(u) for u in ask} - {None}
     out = []
-    for line in log_text.splitlines():
+    for line in log_text.split("\n"):
         if "Skipped" not in line:
             continue
         try:

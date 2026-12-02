@@ -348,13 +348,22 @@ BAD = ["[INF] Skipped http://[x:80 from target list as found unresponsive 30 tim
 
 
 @pytest.mark.parametrize("intensity", [TODAY, SCALE], ids=["today", "scale"])
-@pytest.mark.parametrize("bad", BAD, ids=["bracket", "digits"])
+@pytest.mark.parametrize("bad", BAD[:1], ids=["bracket"])
 def test_a_line_the_parser_cannot_read_strikes_nothing_and_never_fails_the_stage(tmp_path, intensity, bad):
     log = "web-pass-a.log" if intensity is TODAY else "nuclei/192.0.2.4-a.log"
     base = _baseline(tmp_path, intensity)
     play, _g, result = run_web(tmp_path / "run", lambda a, lg: bad if lg == log else "", intensity=intensity)
     assert calls(play) == base and result.state == "done"
     assert result.counts["give_up_stopped"] == []
+
+
+@pytest.mark.parametrize("intensity", [TODAY, SCALE], ids=["today", "scale"])
+def test_a_count_past_int_s_digit_limit_is_a_stop_with_no_count(tmp_path, intensity):
+    """r2 (critical r1 NIT-1): giveups reads the line as a give-up with no count, and so does the budget."""
+    log = "web-pass-a.log" if intensity is TODAY else "nuclei/192.0.2.4-a.log"
+    _p, _g, result = run_web(tmp_path, lambda a, lg: BAD[1] if lg == log else "", intensity=intensity)
+    assert [(r["ip"], r["port"], r["times"]) for r in result.counts["give_up_stopped"]] == [("192.0.2.4", 80, None)]
+    assert result.state == "done"
 
 
 def test_a_good_line_beside_an_unreadable_one_still_stops_its_socket(tmp_path):
@@ -445,3 +454,25 @@ def test_a_stop_right_after_a_new_stop_keeps_its_row(tmp_path):
                 report_counts=lambda c: seen.append(json.loads(json.dumps(c))), stop_on=("192.0.2.3",))
     assert seen[-1]["give_up_stopped"] == [{"ip": "192.0.2.7", "port": 8080, "after": "addresses pass A",
                                             "times": 30, "skipped": []}]
+
+
+
+# --- r2 (critical r1 SHOULD-1, NIT-1) -----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("sep", ["\r", "\v", "\f", "\x1c", "\x85", "\u2028"])
+def test_only_a_newline_starts_a_line(tmp_path, sep):
+    """Text after a \\r (or any separator but \\n) is not at a line start: no stop, as giveups' own reader says."""
+    text = f"[ERR] x{sep}" + SKIP.format(sock="192.0.2.4:80")
+    base = _baseline(tmp_path)
+    play, _g, result = run_web(tmp_path / "run", lambda a, lg: text if lg == "nuclei/192.0.2.4-a.log" else "")
+    assert calls(play) == base and result.counts["give_up_stopped"] == []
+    assert giveups.parse_nuclei_rows(text) == []
+
+
+@pytest.mark.parametrize("bad", BAD, ids=["bracket", "digits"])
+def test_giveups_reads_an_odd_line_without_raising_and_still_counts_a_good_one(tmp_path, bad):
+    d = _services_run(tmp_path)
+    (d / "web-pass-a.log").write_text(bad + SKIP.format(sock="192.0.2.4:80"))
+    c = giveups.stage_counts(d, "web", TOOLS)
+    assert c["gave_up"] == 1
+    assert c.get("unattributed", 0) == (1 if bad is BAD[0] else 0)    # "[x" names no socket; the long count is .4:80

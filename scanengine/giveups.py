@@ -26,8 +26,8 @@ NMAP_BANNER = re.compile(r"^Starting Nmap\b", re.M)
 
 
 def _host_port(token: str) -> tuple[str, int] | None:
-    parts = urlsplit(token if "://" in token else f"//{token}")
-    try:
+    try:            # NEXT 440 critical r1 NIT-1: an unbalanced "[" in the token is no host:port, never an error
+        parts = urlsplit(token if "://" in token else f"//{token}")
         port = parts.port
     except ValueError:
         return None
@@ -39,7 +39,10 @@ def parse_nuclei_rows(text: str) -> list[tuple[str, int, int | str | None]]:
     the error count, "permanent" for the one-permanent-error variant, None when the line has neither."""
     out = []
     for m in NUCLEI_GIVEUP.finditer(text):
-        times = int(m.group(2)) if m.group(2) else "permanent" if m.group(3) else None
+        try:        # NEXT 440 critical r1 NIT-1: a count past int's digit limit is no count, never an error
+            times = int(m.group(2)) if m.group(2) else "permanent" if m.group(3) else None
+        except ValueError:
+            times = None
         hp = _host_port(m.group(1))
         # a token with no port, or one that does not parse, is kept with port None: it can name no
         # target, so the stage counts it as unattributed and never drops it silently
