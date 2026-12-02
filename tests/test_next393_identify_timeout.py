@@ -29,7 +29,8 @@ GENUINE = {
     "nxc": "usage: nxc [-h] [--version]\n    Netexec: a network execution tool\n",
     "ping": "ping from iputils 20240117\n",
 }
-BUSY_NXC = "could not confirm nxc in time: the machine is busy; try again"
+BUSY_NXC = ("could not confirm nxc in time: the machine is busy; try again "
+            "(if a quiet machine still says this, run /opt/nxc --help by hand)")
 
 
 def proc(out="", err=""):
@@ -130,6 +131,20 @@ def test_the_retry_runs_the_same_fixed_local_argv_with_no_shell():
         assert "env" in kw
 
 
+def test_both_identity_calls_get_the_scrubbed_environment(monkeypatch):
+    """r1 NIT-2: the 10 s call and the 30 s retry each start with `scrubbed_environ()`, never the
+    operator's shell: a phone-home and a proxy variable planted in os.environ reach neither."""
+    monkeypatch.setenv("PDCP_X", "upload-me")
+    monkeypatch.setenv("https_proxy", "http://198.51.100.7:3128")
+    monkeypatch.setenv("HTTPS_PROXY", "http://198.51.100.7:3128")
+    run = FakeRun(timeout(), timeout())
+    assert tools.identity_check("nxc", "/opt/nxc", run=run) is tools.Identity.TIMED_OUT
+    assert [kw["timeout"] for _, kw in run.calls] == [10, 30]
+    for _, kw in run.calls:
+        assert kw["env"] == tools.scrubbed_environ()
+        assert not {"PDCP_X", "https_proxy", "HTTPS_PROXY"} & set(kw["env"])
+
+
 def test_the_total_identity_wait_per_tool_is_bounded():
     assert sum(tools.IDENTITY_TIMEOUTS) <= 40
     assert len(tools.IDENTITY_TIMEOUTS) == 2
@@ -145,8 +160,32 @@ def test_a_timed_out_tool_info_must_carry_a_rejection():
 
 
 def test_the_busy_reason_is_plain_words_and_never_says_replace():
-    assert tools.TIMED_OUT.format(name="nxc") == BUSY_NXC
+    assert tools.busy_reason("nxc", "/opt/nxc") == BUSY_NXC
     assert "replac" not in tools.TIMED_OUT.lower() and "not nxc" not in BUSY_NXC
+
+
+@pytest.mark.parametrize("name", sorted(tools.BINARIES))
+def test_the_hand_check_is_the_tools_own_identity_argv(name):
+    """r1 NIT-4: a binary that really hangs reads "busy" for ever, so the words name the one command
+    that tells the operator which it is: the identity probe's own fixed argv on that path, never a
+    guessed `--version` (iputils ping refuses it; nxc proves itself only through --help)."""
+    path = f"/opt/{name}"
+    run = FakeRun(proc(GENUINE[name]))
+    tools.identity_check(name, path, run=run)
+    assert run.calls[0][0] == [path, *tools.identity_argv(name)]
+    assert tools.hand_check(name, path) == " ".join(run.calls[0][0])
+    assert f"run {tools.hand_check(name, path)} by hand" in tools.busy_reason(name, path)
+
+
+def test_the_hand_check_quotes_a_path_it_could_not_copy_as_one_word():
+    # the words are for copying into a shell: a path with a blank or a ; stays one word, runs nothing else
+    assert tools.hand_check("nmap", "/opt/my tools/nmap;id") == "'/opt/my tools/nmap;id' --version"
+
+
+def test_the_hand_check_for_a_name_with_no_identity_argv_still_names_a_version_call():
+    # no row has this today (every TIMED_OUT row is a tool with an identity); fail to the plain words
+    assert tools.identity_argv("not-a-tool") is None
+    assert tools.hand_check("not-a-tool", "/opt/x") == "/opt/x --version"
 
 
 # --- inventory: a timed-out tool is not run, a wrong one is refused as before --------------------
@@ -310,7 +349,7 @@ def test_a_page_view_inventory_runs_nothing_and_uses_no_pool(found_all, monkeypa
 def busy_infos(name="nxc"):
     infos = {n: tools.ToolInfo(n, f"/opt/{n}", n in tools.RAW_TOOLS) for n in tools.STAGE_TOOLS}
     infos[name] = tools.ToolInfo(name, f"/opt/{name}", False, None,
-                                 tools.TIMED_OUT.format(name=name), timed_out=True)
+                                 tools.busy_reason(name, f"/opt/{name}"), timed_out=True)
     return infos
 
 
@@ -318,9 +357,12 @@ def test_the_doctor_says_busy_for_a_timed_out_tool_and_still_blocks(monkeypatch)
     checks = doctor._tool_checks(busy_infos("nmap"), ["discover"])
     got = next(c for c in checks if c.id == "tool:nmap")
     assert got.ok is False and got.blocking is True                 # the run is still refused
-    assert got.detail == "could not confirm nmap in time: the machine is busy; try again"
-    assert got.fix == "try again in a few minutes: the machine was too busy to confirm nmap"
-    assert got.fix == doctor.BUSY.format(name="nmap", path="/opt/nmap")
+    assert got.detail == ("could not confirm nmap in time: the machine is busy; try again "
+                          "(if a quiet machine still says this, run /opt/nmap --version by hand)")
+    assert got.fix == ("try again in a few minutes: the machine was too busy to confirm nmap; "
+                       "if a quiet machine still says this, run /opt/nmap --version by hand")
+    assert got.fix == doctor.BUSY.format(name="nmap", path="/opt/nmap",
+                                         check=tools.hand_check("nmap", "/opt/nmap"))
     assert "replac" not in (got.detail + got.fix).lower()
 
 
@@ -334,3 +376,189 @@ def test_the_doctor_still_says_replace_it_for_a_wrong_binary():
 def test_a_timed_out_tool_is_not_usable_for_the_doctor():
     assert doctor._usable(busy_infos("nmap"), "nmap") is False
     assert [c.id for c in doctor._caps_checks(busy_infos("nmap"))] == ["caps:arp-scan", "caps:naabu"]
+
+
+# --- the console's cache of a busy answer (r1 MINOR-1) -------------------------------------------
+# A tool still unconfirmed after 40 s made every page view and every POST /scans probe again (40 s+,
+# nine processes each), and concurrent views each ran their own. A busy answer is now kept for
+# BUSY_REPROBE_AFTER_S on a monotonic clock, one lock makes concurrent gate calls share one probe, and
+# the kept answer still keeps the tool out: it is the same rejected row, and the engine re-probes at
+# cmd_run whatever the console holds.
+
+class Clock:
+    def __init__(self, now=1000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+def busy_answer():
+    return busy_infos("nxc")
+
+
+def clean_answer():
+    return {n: tools.ToolInfo(n, f"/opt/{n}", n in tools.RAW_TOOLS) for n in tools.STAGE_TOOLS}
+
+
+class Seam:
+    """A fake `tools.inventory` that counts its probing calls and answers from `answer()`."""
+
+    def __init__(self, answer, gate=None):
+        self.answer, self.gate, self.probes = answer, gate, 0
+        self.lock = threading.Lock()
+
+    def __call__(self, search=None, probe=False):
+        assert probe is True
+        with self.lock:
+            self.probes += 1
+        if self.gate is not None:
+            assert self.gate.wait(5), "the slow probe was never let go"
+        return self.answer()
+
+
+@pytest.fixture
+def console(monkeypatch):
+    from app import web_scans
+    clock = Clock()
+    monkeypatch.setattr(web_scans, "_PROBED", None)
+    monkeypatch.setattr(web_scans, "_clock", clock, raising=False)    # RED at 798e8572 had none
+    return web_scans, clock
+
+
+def test_the_busy_reprobe_wait_is_a_minute_on_the_monotonic_clock():
+    from app import web_scans
+    assert web_scans.BUSY_REPROBE_AFTER_S == 60
+    assert web_scans._clock is time.monotonic
+
+
+def test_two_calls_inside_the_window_probe_once_and_the_tool_stays_out(console, monkeypatch):
+    web_scans, clock = console
+    seam = Seam(busy_answer)
+    monkeypatch.setattr(tools, "inventory", seam)
+    first = web_scans._probed_inventory()
+    clock.now += web_scans.BUSY_REPROBE_AFTER_S - 0.5
+    second = web_scans._probed_inventory()
+    assert seam.probes == 1
+    for infos in (first, second):                       # the kept answer still refuses the tool
+        assert infos["nxc"].timed_out is True and infos["nxc"].rejected
+        assert "nxc" not in tools.paths(infos)
+
+
+def test_a_call_after_the_window_probes_again(console, monkeypatch):
+    web_scans, clock = console
+    seam = Seam(busy_answer)
+    monkeypatch.setattr(tools, "inventory", seam)
+    web_scans._probed_inventory()
+    clock.now += web_scans.BUSY_REPROBE_AFTER_S
+    web_scans._probed_inventory()
+    assert seam.probes == 2
+
+
+def test_the_window_counts_from_the_end_of_the_probe(console, monkeypatch):
+    # a 40 s probe must not eat the window: the answer is stamped when it comes back
+    web_scans, clock = console
+
+    def slow():
+        clock.now += 45
+        return busy_answer()
+    seam = Seam(slow)
+    monkeypatch.setattr(tools, "inventory", seam)
+    web_scans._probed_inventory()
+    clock.now += web_scans.BUSY_REPROBE_AFTER_S - 1
+    web_scans._probed_inventory()
+    assert seam.probes == 1
+
+
+def test_a_clock_that_runs_backwards_probes_again(console, monkeypatch):
+    # an elapsed time the code cannot make sense of is not "inside the window": probe, never trust
+    web_scans, clock = console
+    seam = Seam(busy_answer)
+    monkeypatch.setattr(tools, "inventory", seam)
+    web_scans._probed_inventory()
+    clock.now -= 1
+    web_scans._probed_inventory()
+    assert seam.probes == 2
+
+
+def test_a_busy_answer_then_a_clean_one_is_kept_for_good(console, monkeypatch):
+    web_scans, clock = console
+    answers = [busy_answer(), clean_answer()]
+    seam = Seam(lambda: answers.pop(0) if len(answers) > 1 else answers[0])
+    monkeypatch.setattr(tools, "inventory", seam)
+    web_scans._probed_inventory()
+    clock.now += web_scans.BUSY_REPROBE_AFTER_S
+    assert "nxc" in tools.paths(web_scans._probed_inventory())
+    clock.now += 10 ** 6
+    web_scans._probed_inventory()
+    assert seam.probes == 2
+
+
+def test_a_clean_answer_is_never_probed_again(console, monkeypatch):
+    web_scans, clock = console
+    seam = Seam(clean_answer)
+    monkeypatch.setattr(tools, "inventory", seam)
+    for step in (0, 1, web_scans.BUSY_REPROBE_AFTER_S, 10 ** 6, -5):
+        clock.now += step
+        web_scans._probed_inventory()
+    assert seam.probes == 1
+
+
+@pytest.mark.parametrize("cached", [busy_answer, clean_answer])
+def test_a_replaced_inventory_is_a_new_host_even_inside_the_window(console, monkeypatch, cached):
+    web_scans, clock = console
+    first = Seam(cached)
+    monkeypatch.setattr(tools, "inventory", first)
+    web_scans._probed_inventory()
+    second = Seam(busy_answer)
+    monkeypatch.setattr(tools, "inventory", second)
+    got = web_scans._probed_inventory()
+    assert (first.probes, second.probes) == (1, 1)
+    assert "nxc" not in tools.paths(got)
+
+
+@pytest.mark.parametrize("answer", [busy_answer, clean_answer])
+def test_concurrent_gate_calls_share_one_probe(console, monkeypatch, answer):
+    web_scans, _ = console
+    gate = threading.Event()
+    seam = Seam(answer, gate=gate)
+    monkeypatch.setattr(tools, "inventory", seam)
+    n, ready, got = 6, [], []
+    lock = threading.Lock()
+
+    def view():
+        with lock:
+            ready.append(1)
+        infos = web_scans._probed_inventory()
+        with lock:
+            got.append(infos)
+    threads = [threading.Thread(target=view) for _ in range(n)]
+    for t in threads:
+        t.start()
+    deadline = time.monotonic() + 5
+    while (len(ready) < n or seam.probes < 1) and time.monotonic() < deadline:
+        time.sleep(0.001)
+    time.sleep(0.02)                         # let the other views reach the gate while the probe runs
+    gate.set()
+    for t in threads:
+        t.join(5)
+    assert seam.probes == 1 and len(got) == n
+    assert all(infos is got[0] for infos in got)
+
+
+def test_a_probe_that_raises_caches_nothing_and_the_next_call_probes(console, monkeypatch):
+    # fail closed: an inventory error reaches the page (no gate answer is made up), and the lock is let go
+    web_scans, _ = console
+    calls = []
+
+    def seam(search=None, probe=False):
+        calls.append(probe)
+        if len(calls) == 1:
+            raise ValueError("unparseable")
+        return busy_answer()
+    monkeypatch.setattr(tools, "inventory", seam)
+    with pytest.raises(ValueError):
+        web_scans._probed_inventory()
+    assert web_scans._PROBED is None
+    assert "nxc" not in tools.paths(web_scans._probed_inventory())
+    assert calls == [True, True]

@@ -14,6 +14,8 @@ read through the engine's own loader, `engagement.load_profiles`, so a profile t
 is refused here as well."""
 import ipaddress
 import logging
+import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -176,20 +178,32 @@ def _preview(site: Site, range_text: str) -> dict:
 # this host, not of this request. Keyed on the identity of the seam itself, because a replaced
 # `tools.inventory` *is* a different host (a test's fake, a reloaded module), and an inventory cached
 # across that would tell a page about tools this machine has not got. An answer in which any tool's
-# probe ran out of time (NEXT 393) is about that moment's load, not this host, so it is used for the
-# page that asked and probed again on the next one; a clean answer is kept as before.
-_PROBED: tuple[object, dict] | None = None
+# probe ran out of time (NEXT 393) is about that moment's load, not this host, so it is kept only for
+# BUSY_REPROBE_AFTER_S after it came back (r1 MINOR-1: a probe costs 40 s+ and nine processes, and
+# re-running it on every page view and POST loaded a machine that was already too busy), then the
+# next gate call probes again; a clean answer is kept as before. A kept busy answer is still the
+# rejected row (the tool stays out of `tools.paths`, the gate lists it), and `cmd_run` probes and
+# gates again whatever this cache holds, so keeping it can refuse a run, never let one through.
+# One lock: concurrent gate calls wait for the one probe in flight and share its answer.
+BUSY_REPROBE_AFTER_S = 60
+_clock = time.monotonic          # the seam a test turns; read at call time
+_PROBE_LOCK = threading.Lock()
+_PROBED: tuple[object, dict, float] | None = None      # (seam, answer, _clock() when it came back)
 
 
 def _probed_inventory() -> dict:
-    """This host's probing inventory: probed the first time the gate is asked, remembered after
-    (unless a tool could not be confirmed in time)."""
+    """This host's probing inventory: probed the first time the gate is asked and remembered after;
+    an answer with a tool that could not be confirmed in time is remembered for BUSY_REPROBE_AFTER_S,
+    and an elapsed time outside [0, that) (the clock ran back) is never read as inside it."""
     global _PROBED
-    seam = tools.inventory
-    if _PROBED is None or _PROBED[0] is not seam \
-            or any(info.timed_out for info in _PROBED[1].values()):
-        _PROBED = (seam, seam(probe=True))
-    return _PROBED[1]
+    with _PROBE_LOCK:
+        seam = tools.inventory
+        if _PROBED is None or _PROBED[0] is not seam or (
+                any(info.timed_out for info in _PROBED[1].values())
+                and not 0 <= _clock() - _PROBED[2] < BUSY_REPROBE_AFTER_S):
+            answer = seam(probe=True)
+            _PROBED = (seam, answer, _clock())
+        return _PROBED[1]
 
 
 def _gate_lines(site: Site, now: datetime, stages: list[str], engagement: str = "") -> list[str]:
@@ -200,16 +214,17 @@ def _gate_lines(site: Site, now: datetime, stages: list[str], engagement: str = 
     would let a run scan nothing.
 
     The gate is handed the same three answers `cmd_run` refuses on: this host's probing inventory
-    (`_probed_inventory`, once per process, so a page load spawns no probes) and this host's KB meta
-    rows (`scanengine/vulns.py`: `kb_meta_rows`, the very rows the run's gate dates). Without them the
-    page cannot see two of the three blocking families: it shows no gap and no `--allow-gaps` box,
-    starts the run, and the engine refuses it before the run folder exists — a 404 for a reason the
+    (`_probed_inventory`: a clean answer once per process, so a later page load spawns no probes; one
+    with a tool too busy to confirm at most once a minute, shared by concurrent pages) and this host's
+    KB meta rows (`scanengine/vulns.py`: `kb_meta_rows`, the very rows the run's gate dates). Without
+    them the page cannot see two of the three blocking families: it shows no gap and no `--allow-gaps`
+    box, starts the run, and the engine refuses it before the run folder exists — a 404 for a reason the
     operator can only read out of `runs/NAME/ID/.ID.engine.log`. The site's `exceptions.yml` problems
     are read in as well, the engine's one reading of them, so both gates ask the same questions of one
     folder; they annotate a run, never a launch, so they are no part of the lines returned here. An
     approval other than the one the form chose is another engagement's problem, and the chosen one is
-    `engagement_check`'s, above — `doctor.for_run` drops the first, and the page has already printed
-    the second."""
+    `engagement_check`'s, above — `doctor.for_run` drops the first, and the page has already printed the
+    second."""
     checks = doctor.for_run(doctor.check_site(
         site, now=now, selected=stages, tools_infos=_probed_inventory(),
         kb_meta=vulns.kb_meta_rows(),

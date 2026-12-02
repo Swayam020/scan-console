@@ -63,8 +63,11 @@ NOT_FOUND = "not found on PATH (~/.local/bin first)"
 INSTALL = "install it (see README: Tool installation)"
 REPLACED = "replace it: the binary at {path} is not {name}"
 # NEXT 393: a probe that ran out of time twice says nothing about the binary, so its fix is to ask again
-# on a quieter machine, never to replace a binary that may be fine. The tool still is not used.
-BUSY = "try again in a few minutes: the machine was too busy to confirm {name}"
+# on a quieter machine, never to replace a binary that may be fine. The tool still is not used. A binary
+# that really hangs would say this for ever, so the words end on the hand check (`tools.hand_check`,
+# the identity probe's own argv) that tells a busy machine from a hung binary; nothing here runs it.
+BUSY = ("try again in a few minutes: the machine was too busy to confirm {name}; "
+        "if a quiet machine still says this, run {check} by hand")
 NO_RAW = "no raw sockets: SYN and UDP fall back"
 RAW_OK = "raw sockets available"
 # spec §5 `:132-136`: a step the operator runs by hand on each raw-socket tool; the app never calls
@@ -232,7 +235,7 @@ def _tool_checks(infos: dict, selected) -> list[Check]:
             # rejected either way (not usable, so it blocks a stage with no other route); only the
             # fix differs: a timed-out probe is asked again, a wrong binary is replaced
             detail, fix = info.rejected, (BUSY if info.timed_out is True else REPLACED).format(
-                path=info.path, name=name)
+                path=info.path, name=name, check=tools.hand_check(name, info.path))
         else:
             checks.append(Check(f"tool:{name}", True, _found(info), "", False))
             continue

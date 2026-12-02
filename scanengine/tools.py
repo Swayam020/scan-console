@@ -5,6 +5,7 @@
 """
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -50,9 +51,12 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # both fine, were refused as "not nxc ... replace it". A probe that runs out of time says nothing about
 # the binary, so it is its own answer. It is retried once with a longer limit (a tool's identity wait is
 # at most sum(IDENTITY_TIMEOUTS) = 40 s), and a tool still unconfirmed after that is rejected with the
-# busy words below: it is never run, because "unconfirmed" is never "confirmed".
+# busy words below: it is never run, because "unconfirmed" is never "confirmed". A binary that really
+# hangs reads "busy" for ever, so the words also name the hand check that tells the two apart: the
+# identity probe's own fixed argv on that path (`hand_check`), for the operator to run, never the app.
 IDENTITY_TIMEOUTS = (10, 30)
-TIMED_OUT = "could not confirm {name} in time: the machine is busy; try again"
+TIMED_OUT = ("could not confirm {name} in time: the machine is busy; try again "
+             "(if a quiet machine still says this, run {check} by hand)")
 # The per-tool probes run side by side, one worker per tool on the fixed list at most, so the
 # inventory takes about as long as its slowest tool (worst case: getcap 5 s + 40 s + version 10 s),
 # not the sum of all nine. Each worker runs the same fixed argv a serial inventory ran.
@@ -147,7 +151,8 @@ def has_raw_caps(path: str, run=subprocess.run) -> bool:
 #     tool must never route through, or leak target traffic to, a proxy that happens to be in the
 #     operator's shell. The readers: Go net/http in nuclei, httpx and naabu (HTTP(S)_PROXY, NO_PROXY), httpx's
 #     own env fallback, nuclei's ALL_PROXY; nmap's NSE scripts read none. A tool that reads none loses nothing.
-# Everything else is inherited. Guard.env (every scan call) and _output (every version probe) use it.
+# Everything else is inherited. Guard.env (every scan call) and _probe (every identity and version
+# probe, the 30 s identity retry included) use it.
 PHONE_HOME_PREFIXES = ("PDCP_",)
 PHONE_HOME_NAMES = frozenset({"ENABLE_CLOUD_UPLOAD", "ENABLE_CLOUD_UPLOADS", "PHONE_OUT",
                               "GITHUB_TEMPLATE_REPO", "GITLAB_SERVER_URL", "GITLAB_REPOSITORY_IDS",
@@ -205,13 +210,32 @@ def version(name: str, path: str, run=subprocess.run) -> str | None:
     return fallback
 
 
+def identity_argv(name: str) -> list[str] | None:
+    """The fixed local argv a tool's identity probe runs (IDENTITY's own, else VERSION_ARGS), or None
+    for a name with neither."""
+    argv = IDENTITY.get(name, (None, None))[0]
+    return argv if argv is not None else VERSION_ARGS.get(name)
+
+
+def hand_check(name: str, path: str) -> str:
+    """The identity probe as one shell-quoted command line, for the operator to run by hand when a
+    quiet machine still cannot confirm the tool (words only: nothing here runs it). A name with no
+    identity argv, which no timed-out row has, falls back to `<path> --version`."""
+    return shlex.join([path, *(identity_argv(name) or ["--version"])])
+
+
+def busy_reason(name: str, path: str) -> str:
+    """A timed-out tool's rejection: busy, try again, and the hand check; never "replace it"."""
+    return TIMED_OUT.format(name=name, check=hand_check(name, path))
+
+
 def identity_check(name: str, path: str, run=subprocess.run) -> Identity:
     """Whether the binary at path is the tool it is named after. A probe that runs out of time is
     asked once more under the longer limit, with the same argv; still no answer is TIMED_OUT, which
     says nothing about the binary. Any other error (it cannot be started) and any answer without the
     tool's own words is WRONG, as is a name with no identity on file."""
-    argv, pattern = IDENTITY.get(name, (None, None))
-    argv = argv if argv is not None else VERSION_ARGS.get(name)
+    pattern = IDENTITY.get(name, (None, None))[1]
+    argv = identity_argv(name)
     if pattern is None or argv is None:
         return Identity.WRONG
     for limit in IDENTITY_TIMEOUTS:
@@ -242,7 +266,7 @@ def _tool_info(name: str, search: str | None, probe: bool, run) -> ToolInfo:
     if outcome is Identity.CONFIRMED:
         return ToolInfo(name, path, privileged, version(name, path, run=run))
     if outcome is Identity.TIMED_OUT:
-        return ToolInfo(name, path, privileged, None, TIMED_OUT.format(name=name), timed_out=True)
+        return ToolInfo(name, path, privileged, None, busy_reason(name, path), timed_out=True)
     return ToolInfo(name, path, privileged, None, f"not {name}: identity check failed")
 
 
@@ -253,7 +277,10 @@ def inventory(search: str | None = None, probe: bool = False,
     tool. A found binary that fails the identity check is kept (the run records it) but marked
     rejected, so paths() leaves it out and its stage skips as missing. A probing inventory runs the
     tools side by side in a pool of at most PROBE_WORKERS; the rows come back in BINARIES order, and
-    an error no probe classifies stops the whole inventory, as a serial one would."""
+    an error no probe classifies stops the whole inventory, as a serial one would, with one difference:
+    the other tools' probes are not cut short, they run to their own end (each capped by its time
+    limits, up to ~55 s) before the error is raised, and a Ctrl-C waits for them the same way. That is
+    harmless because every probe is a fixed local argv with no target (VERSION_ARGS, IDENTITY)."""
     if not probe:
         return {name: _tool_info(name, search, False, run) for name in BINARIES}
     with ThreadPoolExecutor(max_workers=PROBE_WORKERS) as pool:

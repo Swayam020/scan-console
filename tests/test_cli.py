@@ -495,7 +495,7 @@ def test_scan_tools_probes_and_prints_versions_and_rejections(monkeypatch, capsy
 def test_scan_tools_says_busy_for_a_tool_it_could_not_confirm_in_time(monkeypatch, capsys):
     """NEXT 393: `scan tools` marks a timed-out probe BUSY, not REJECTED, with the plain reason."""
     infos = dict(NO_TOOLS, nxc=tools.ToolInfo("nxc", "/usr/bin/nxc", False, None,
-                                              tools.TIMED_OUT.format(name="nxc"), timed_out=True),
+                                              tools.busy_reason("nxc", "/usr/bin/nxc"), timed_out=True),
                  httpx=tools.ToolInfo("httpx", "/usr/bin/httpx", False, None,
                                       "not httpx: identity check failed"))
     monkeypatch.setattr(cli.tools, "inventory", lambda search=None, probe=False: dict(infos))
@@ -505,6 +505,7 @@ def test_scan_tools_says_busy_for_a_tool_it_could_not_confirm_in_time(monkeypatc
     httpx = next(l for l in out if l.startswith("httpx "))
     assert "BUSY" in nxc and "REJECTED" not in nxc
     assert "could not confirm nxc in time: the machine is busy; try again" in nxc
+    assert "run /usr/bin/nxc --help by hand" in nxc
     assert "REJECTED" in httpx
 
 
@@ -1497,7 +1498,7 @@ def test_run_refuses_a_host_that_cannot_run_a_selected_stage_before_any_run_fold
 def busy_nmap() -> dict:
     """NEXT 393: nmap found, but its identity probe ran out of time (twice)."""
     return dict(DOCTOR_INFOS, nmap=tools.ToolInfo("nmap", "/opt/nmap", True, None,
-                                                  tools.TIMED_OUT.format(name="nmap"), timed_out=True))
+                                                  tools.busy_reason("nmap", "/opt/nmap"), timed_out=True))
 
 
 def test_run_refuses_a_host_too_busy_to_confirm_a_tool_and_says_so_without_replace(tmp_path, monkeypatch,
@@ -1513,8 +1514,10 @@ def test_run_refuses_a_host_too_busy_to_confirm_a_tool_and_says_so_without_repla
     assert cli.main(run_args()) == 2
     err = capsys.readouterr().err
     lines = [ln for ln in err.splitlines() if ln]
-    assert lines == ["scan: could not confirm nmap in time: the machine is busy; try again",
-                     "scan: fix: try again in a few minutes: the machine was too busy to confirm nmap"]
+    assert lines == ["scan: could not confirm nmap in time: the machine is busy; try again "
+                     "(if a quiet machine still says this, run /opt/nmap --version by hand)",
+                     "scan: fix: try again in a few minutes: the machine was too busy to confirm nmap; "
+                     "if a quiet machine still says this, run /opt/nmap --version by hand"]
     assert "replac" not in err.lower()
     assert seen == {} and planted_runs(tmp_path) == []
 
@@ -1529,7 +1532,9 @@ def test_run_allow_gaps_on_a_busy_host_starts_without_the_unconfirmed_tool(tmp_p
     assert cli.main(run_args("--allow-gaps")) == 0
     assert "nmap" not in seen["ctx"].guard.tool_paths
     saved = json.loads((seen["ctx"].run_dir / "run.json").read_text())
-    assert saved["tools"]["nmap"]["rejected"] == "could not confirm nmap in time: the machine is busy; try again"
+    assert saved["tools"]["nmap"]["rejected"] == ("could not confirm nmap in time: the machine is busy; "
+                                                  "try again (if a quiet machine still says this, run "
+                                                  "/opt/nmap --version by hand)")
 
 
 def test_run_allow_gaps_starts_on_the_same_host_and_records_the_gap_it_started_despite(tmp_path,
