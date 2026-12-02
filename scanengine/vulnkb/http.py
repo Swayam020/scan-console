@@ -238,7 +238,8 @@ class AllowedRedirectHandler(urllib.request.HTTPRedirectHandler):
         if state is not None:
             state["trail"].append(new_host)
             state["sent_to"] = None
-            if state["headers"] and newurl == state["target"] and new_host == state["trail"][0]:
+            # r2 N3: only while every hop so far stayed on the template's host (never on a hop back to it)
+            if state["headers"] and newurl == state["target"] and len(set(state["trail"])) == 1:
                 for name, value in state["headers"]:
                     new_req.add_header(name, value)
                 state["sent_to"] = newurl

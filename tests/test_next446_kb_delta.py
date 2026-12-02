@@ -950,3 +950,64 @@ def test_r1_check_refuses_a_store_with_a_leftover_rollback_journal(tmp_path):
     Path(str(path) + "-journal").write_bytes(b"x" * 64)
     r = _check(path, Net(), feeds=["kev"])
     assert r.exit_code == 1 and r.lines[0] == "store: error: OperationalError"
+
+
+# --- r2 (critical r1 N1-N4) ---------------------------------------------------------------------------------------------
+
+def test_r2_a_304_from_a_hop_after_the_one_that_carried_the_condition_is_an_error(tmp_path, monkeypatch):
+    # N1: S -> D1 (carries the condition) -> D1b answers 304: not the hop that carried it
+    later = "https://epss.empiricalsecurity.com/epss_scores-2026-12-03b.csv.gz"
+    h = _install(monkeypatch, [_redirect_to(DATED), _redirect_to(later), (304, {}, b"")])
+    with pytest.raises(HttpError, match="304"):
+        https_get(EPSS_CURRENT, dest=tmp_path / "d", max_bytes=1024,
+                  condition=Validators(etag=ETAG, last_modified=LM, at_url=DATED))
+    assert h.headers[1]["if-none-match"] == ETAG and "if-none-match" not in h.headers[2]
+
+
+def test_r2_an_at_url_on_another_allowed_host_gets_no_condition(tmp_path, monkeypatch):
+    # N2: even redirected to exactly that URL, another host never receives the condition
+    other = KEV_LICENSE
+    h = _install(monkeypatch, [_redirect_to(other), lambda req: _response(req, body=b"full", url=other)])
+    r = https_get(EPSS_CURRENT, dest=tmp_path / "d", max_bytes=1024,
+                  condition=Validators(etag=ETAG, last_modified=LM, at_url=other))
+    assert "if-none-match" not in h.headers[1] and "if-modified-since" not in h.headers[1] and not r.unchanged
+
+
+def test_r2_a_hop_back_to_the_first_host_gets_no_condition(tmp_path, monkeypatch):
+    # N3: A -> B -> A: once the chain left the host, the condition is not sent again
+    h = _install(monkeypatch, [_redirect_to(KEV_LICENSE), _redirect_to(DATED),
+                               lambda req: _response(req, body=b"full", url=DATED)])
+    https_get(EPSS_CURRENT, dest=tmp_path / "d", max_bytes=1024,
+              condition=Validators(etag=ETAG, last_modified=LM, at_url=DATED))
+    assert all("if-none-match" not in x and "if-modified-since" not in x for x in h.headers)
+
+
+def test_r2_a_failed_oval_import_drops_its_validator(store, tmp_path, monkeypatch):
+    # N4: OVAL rows are committed before set_meta; a 0-row file must not leave a validator behind
+    from scanengine.vulnkb import oval as oval_mod
+    files = _oval_files()
+    fetch_ubuntu_oval(store, allow_network=True, http_get=_server(files, []), work_dir=tmp_path / "w",
+                      releases=("jammy",))
+    now = datetime.now(timezone.utc)
+    assert store.condition("oval-jammy-cve", OVAL_CVE_BZ2.format(release="jammy"), now=now) is not None
+    monkeypatch.setattr(oval_mod, "stream_import_oval_xml", lambda *a, **k: 0)
+    with pytest.raises(Exception):
+        fetch_ubuntu_oval(store, allow_network=True, http_get=_server(files, [], etag='"new"'),
+                          work_dir=tmp_path / "w", releases=("jammy",))
+    assert store.condition("oval-jammy-cve", OVAL_CVE_BZ2.format(release="jammy"), now=now) is None
+
+
+def test_r2_a_failed_kev_import_drops_its_validator(store, tmp_path, monkeypatch):
+    # N4: KEV
+    from scanengine.vulnkb import kev as kev_mod
+    fetch_kev(store, allow_network=True, http_get=_server(_kev_files(), []), work_dir=tmp_path / "w")
+    now = datetime.now(timezone.utc)
+    assert store.condition("kev", KEV_JSON, now=now) is not None
+
+    def boom(*a, **k):
+        raise ValueError("bad json")
+
+    monkeypatch.setattr(kev_mod, "import_kev_json", boom)
+    with pytest.raises(ValueError):
+        fetch_kev(store, allow_network=True, http_get=_server(_kev_files(), [], etag='"new"'), work_dir=tmp_path / "w")
+    assert store.condition("kev", KEV_JSON, now=now) is None and store.is_kev("CVE-0000-3001")
