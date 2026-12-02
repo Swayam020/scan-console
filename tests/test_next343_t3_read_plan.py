@@ -77,11 +77,20 @@ def test_table_allows_takes_8008_http_and_ssh_on_22_or_a_named_port_and_nothing_
     assert tiers.table_allows(2222, "ssh", frozenset({2222}))
     assert not tiers.table_allows(2223, "ssh", frozenset({2222}))
     assert not tiers.table_allows(2222, "ssh", {2222})                      # a mutable set is not read
-    assert not tiers.table_allows(443, "tls", frozenset({443})) or (443, "tls") in tiers.READ_TABLE
+    assert not tiers.table_allows(2222, "tls", frozenset({2222}))           # NEXT 426 NIT-A: ssh_named adds ssh only
     assert not tiers.table_allows(8081, "http", frozenset({8081}))           # ssh_named adds ssh only
     assert not tiers.table_allows(8081, "http") and not tiers.table_allows(8081, "tls")
     for bad in [(443, "https"), (443, "TLS"), (True, "ssh"), ("22", "ssh"), (443, None), (0, "ssh"), (65536, "ssh")]:
         assert not tiers.table_allows(*bad), bad
+
+
+def test_a_ssh_named_set_holding_a_bool_or_a_non_int_allows_nothing():
+    """NEXT 426 NIT-B: True == 1 and hashes as 1, so frozenset({True}) would pass port 1 by membership alone."""
+    assert not tiers.table_allows(1, "ssh", frozenset({True}))
+    assert not tiers.table_allows(2222, "ssh", frozenset({2222, True}))
+    assert not tiers.table_allows(22, "ssh", frozenset({False}))                 # 22 itself is refused with the bad set
+    for bad in (frozenset({2222.0}), frozenset({"2222"}), frozenset({2222, None}), frozenset({0}), frozenset({65536})):
+        assert not tiers.table_allows(2222, "ssh", bad), bad
 
 
 def test_the_never_ports_are_the_fixed_list_and_the_ot_medical_signature_ports():
