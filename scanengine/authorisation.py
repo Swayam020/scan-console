@@ -56,9 +56,13 @@ NOT_ACKNOWLEDGED = ("this network is not acknowledged (or its gateway changed): 
                     "run scan quickstart or scan site authorise")
 GATEWAY_RETRY = "gateway not in the neighbour table yet: retry in a moment"
 # NEXT 433 critical r1 MINOR-1: a default route propose could not read (scopeprop.NG_UNREAD) is no reason a gateway
-# may go unrecorded: like half a read, no token, refused before anything is written, never a reason to ask again
-ROUTE_UNREAD = "this machine's default route could not be read: this network cannot be acknowledged until it can"
-READ_AGAIN = (GATEWAY_RETRY, ROUTE_UNREAD)    # _acknowledge's own refusals, never a reason to ask again
+# may go unrecorded: like half a read, no token and nothing acknowledged (the console's quickstart writes no site;
+# `scope propose --write` and a named-site quickstart may already have written scope.allow), never a reason to ask
+# again. NEXT 434 (r2 NIT-B): the line says what to do, since retrying reads the same answer.
+ROUTE_UNREAD = ("this machine's default route could not be read: this network cannot be acknowledged until it can; "
+                "the engine did not understand this machine's route answer: report it")
+# NEXT 434 (r2 NIT-A): the refusals that are _acknowledge's own (no token for this read), never a reason to ask again
+ACK_OWN_REFUSALS = (GATEWAY_RETRY, ROUTE_UNREAD)
 MANAGED = "a managed site: use its engagement"
 TEMPLATE = "sites/example is the template: make a site of your own with scan site new"
 NO_GATEWAY_LINE = f"no gateway recorded: {NO_GATEWAY_COST}"
@@ -571,7 +575,8 @@ def screen(site: Site, network: Network, snap: Snapshot | None = None) -> list[s
     intensity value, the statement and the file version; then that auto-fragile devices are added
     at run time, and the token. `snap` is the caller's own read, so the token it checks is the one
     printed here. A gateway known by address but not yet in the neighbour table gets
-    the retry line and no token [R2:N4]: a token for half a read would acknowledge the wrong network."""
+    the retry line and no token [R2:N4]: a token for half a read would acknowledge the wrong network. A default route
+    that could not be read (NEXT 433) gets ROUTE_UNREAD and no token, for the same reason."""
     snap = snap if snap is not None else snapshot(site, network)
     if snap.site != site.name or snap.cidr != network.cidr:
         raise AuthorisationError(f"screen for site {site.name} / {network.cidr} was given the snapshot of "

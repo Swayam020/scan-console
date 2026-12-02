@@ -32,7 +32,8 @@ from scanengine.engagement import check as engagement_check, load_engagement
 from scanengine.engagement import load_profiles, stage_problems
 from scanengine.engagement import ProfileError
 from scanengine.hostscope import split_hosts
-from scanengine.run import local_ips
+from scanengine.run import attached_links, local_ips
+from scanengine.scope import link_edges
 from scanengine.site import Site, SiteError, load_site
 
 router = APIRouter()
@@ -139,17 +140,21 @@ def _preview(site: Site, range_text: str) -> dict:
     scope = site.scope()
     try:
         mine = local_ips()                       # NEXT 433 O3: own addresses not read is a ValueError, refused below
-        hosts = scope.hosts(str(net), exclude=mine)
+        links = attached_links()                 # NEXT 434: a link's broadcast or network address is never a target
+        hosts = scope.hosts(str(net), exclude=mine, links=links)
     except ValueError as exc:                    # outside allow, or a range spanning two blocks
         return {"text": str(exc), "lines": []}
     text = f"{len(hosts)} in-scope target{'s' if len(hosts) != 1 else ''} in {net}"
     if net.num_addresses > PREVIEW_LIST_LIMIT:
         return {"text": text, "lines": ["too wide a range to list the excluded addresses"]}
-    denied, own, fragile = [], [], []
+    denied, own, fragile, edged = [], [], [], []
+    edges = link_edges(links)
     for addr in net.hosts():                     # the order the run itself would drop them in
         ip = str(addr)
         if ip in mine:
             own.append(ip)
+        elif ip in edges:
+            edged.append(ip)
         elif any(addr in d for d in scope.deny):
             denied.append(ip)
         elif scope.is_fragile(ip):
@@ -165,6 +170,8 @@ def _preview(site: Site, range_text: str) -> dict:
         lines.append(named("excluded, scope.deny", denied))
     if own:
         lines.append(named("excluded, this machine", own))
+    if edged:
+        lines.append(named("excluded, link broadcast or network address", edged))
     if fragile:
         lines.append(named("ports only, fragile", fragile))
     return {"text": text, "lines": lines}
@@ -363,7 +370,7 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
                                      [s for s in chosen_stages if s in STAGE_ORDER]))
     if chosen is not None and range:                 # no range typed: the names are the targets
         try:
-            targets = chosen.scope().hosts(range, exclude=local_ips())
+            targets = chosen.scope().hosts(range, exclude=local_ips(), links=attached_links())
         except ValueError as exc:
             errors.append(str(exc))
         else:

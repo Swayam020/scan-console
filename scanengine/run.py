@@ -347,7 +347,9 @@ class OwnAddressesUnread(ValueError):
     """This machine's own addresses could not be read: every caller refuses (an empty set would scan this machine)."""
 
 
-def local_ips(run=hostnet.run) -> set[str]:
+def _attached(run) -> dict:                 # address -> (interface, ipaddress.IPv4Network)
+    """This machine's IPv4 addresses, each with its interface and subnet: OwnAddressesUnread when they cannot be
+    read (NEXT 433 O3, OD-1), never an empty answer."""
     try:
         proc = run(["ip", "-4", "-o", "addr"], capture_output=True)
     except OSError as exc:      # no `ip` on this host (NEXT 433 O3): not read, never read as none
@@ -360,6 +362,15 @@ def local_ips(run=hostnet.run) -> set[str]:
         raise OwnAddressesUnread(f"this machine's own addresses could not be read (ip exited {proc.returncode}, "
                                  f"{len(attached)} addresses): nothing is scanned, so the scan cannot reach this "
                                  "machine itself")
+    return attached
+
+
+def local_ips(run=hostnet.run) -> set[str]:
     # by field position, an address only (parse_ip_addr; NEXT 431: an interface named `inet` gave {'inet'}, so this
     # machine's own address was not excluded); own LAN addresses only, scope.allow decides loopback
-    return {ip for ip in attached if not ip.startswith("127.")}
+    return {ip for ip in _attached(run) if not ip.startswith("127.")}
+
+
+def attached_links(run=hostnet.run) -> tuple:     # of ipaddress.IPv4Network
+    """Every network this machine is on (NEXT 434): whose broadcast and network address `Scope.hosts` never targets."""
+    return tuple(sorted({subnet for _iface, subnet in _attached(run).values()}))

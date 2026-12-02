@@ -16,7 +16,7 @@ from xml.etree.ElementTree import ParseError
 from scanengine import hostnet
 from scanengine.grammar import Refused
 from scanengine.parsers import nmap_problem, parse_arp_scan, parse_ip_addr, parse_ip_neigh_states, parse_nmap
-from scanengine.scope import ip_key
+from scanengine.scope import ip_key, link_edges
 from scanengine.stages import StageContext, StageResult, timeout_reason
 
 # a ping sweep of the whole range gets 20 min (audit 8): past that the run says so and stops,
@@ -85,9 +85,10 @@ def _sweep_list(ctx: StageContext) -> list[str]:
     """The addresses to sweep: the range's in-scope hosts, plus every address a name resolved to,
     each once and address-sorted — an edge inside the range too is swept once, not twice. No range
     (a name-only run) is nothing to expand, not an empty range: scope.hosts("") raises."""
-    hosts = (set(ctx.scope.hosts(ctx.target_range, exclude=ctx.local_ips))
+    hosts = (set(ctx.scope.hosts(ctx.target_range, exclude=ctx.local_ips, links=ctx.links))
              if ctx.target_range else set())
-    return sorted(hosts | set(_name_addresses(ctx)), key=ip_key)
+    # NEXT 434: a name that resolves to a link's broadcast or network address is no host either
+    return sorted((hosts | set(_name_addresses(ctx))) - link_edges(ctx.links), key=ip_key)
 
 
 def _on_link_iface(ctx: StageContext) -> str | None:

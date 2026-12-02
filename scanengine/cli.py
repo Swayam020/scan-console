@@ -198,9 +198,10 @@ from scanengine.intensity import (DEFAULT_INTENSITY, approval_intensity, resolve
                                   tls_parallel_source)
 from scanengine.inventory import agent_active
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
-from scanengine.run import (COUNTS_NOT_SHOWN, PROBLEM_STATES, RUN_ID_RE, RunState, run_id_ok, StageState, local_ips, new_run_dir, now_iso,
+from scanengine.run import (COUNTS_NOT_SHOWN, PROBLEM_STATES, RUN_ID_RE, RunState, run_id_ok, StageState, attached_links, local_ips, new_run_dir, now_iso,
                             private_mkdir, scanner_route_for)
 from scanengine.scope import NameMap, host_bits_refusal, load_cidrs
+from scanengine.scope import link_edges as scope_link_edges
 from scanengine.site import (NAME_RE, Retention, Site, SiteError, load_site, scope_sha256,
                              sites_dir)
 from scanengine.sitelock import PRINT_ORPHAN_HINT, LockHeld, acquire, acquire_print
@@ -397,6 +398,14 @@ def unconfirmed_stops(root: Path) -> list[str]:
     return out
 
 
+def _edges_said(cidr: str, links) -> str:
+    """Why a range is left with no target when it held only a link's broadcast or network address (NEXT 434)."""
+    net = ipaddress.IPv4Network(cidr)
+    held = [e for e in sorted(scope_link_edges(links), key=ipaddress.IPv4Address) if ipaddress.IPv4Address(e) in net]
+    return (f": {', '.join(held)} is a broadcast or network address of this machine's link, which reaches every host "
+            "on it: never a target; take it out of the range" if held else "")
+
+
 def cmd_run(args) -> int:
     site = load_site(args.site)                     # a bad site is a message and exit 2
     # NEXT 190 (b): a stop the console could not confirm may have left a scan's tools running, on this site or another;
@@ -454,6 +463,7 @@ def cmd_run(args) -> int:
     # and the run can widen what is scanned [R:S2]
     scope = site.scope()
     mine = local_ips()
+    links = attached_links()        # NEXT 434: no link's broadcast or network address is ever a target
     target_range = args.range
     if free:
         # the acknowledgement gate (D-24a): the site holds one, the allow file's one network is
@@ -481,11 +491,11 @@ def cmd_run(args) -> int:
     targets = []
     if target_range is not None:
         try:
-            targets = scope.hosts(target_range, exclude=mine)
+            targets = scope.hosts(target_range, exclude=mine, links=links)
         except ValueError as exc:
             return _refused(str(exc))
         if not targets:
-            return _refused("no in-scope addresses in that range")
+            return _refused("no in-scope addresses in that range" + _edges_said(target_range, links))
     if free:
         # a record, not a gate here: the acknowledgement binds deny and fragile itself
         try:
@@ -671,7 +681,7 @@ def cmd_run(args) -> int:
                                             oui=oui.DEFAULT_OUI, profile=profile,
                                             ports_extra=site.ports_extra()) if site.hypervisor_read else None))
         ctx = StageContext(run_dir=run_dir, target_range=target_range or "", scope=scope, guard=guard,
-                           profile=profile, local_ips=mine, read_neigh=discover.read_neigh,
+                           profile=profile, local_ips=mine, links=links, read_neigh=discover.read_neigh,
                            read_addrs=discover.read_addrs,
                            started=state.started, scanner_ip=state.scanner_ip, config_dir=CONFIG,
                            siem=siem.for_site(site, guard=guard) if "wazuh" in selected else None,
@@ -1258,7 +1268,8 @@ def _acknowledge(site: Site, network: scopeprop.Network, token: str | None, *, l
     `authorisation.snapshot` read after the scope is written, its `screen` printed, and only that
     snapshot's token acknowledges (ONECLICK-4). 0 = acknowledged; 2 = stopped, nothing written,
     with the exact command to type next (`again`, then `--i-am-authorised TOKEN`). A gateway known
-    by address but not yet by MAC gets the retry line and no token [R2:N4]. `scans` says the
+    by address but not yet by MAC gets the retry line and no token [R2:N4], an unread default route ROUTE_UNREAD and
+    no token (NEXT 433). `scans` says the
     caller would scan next, so a stop says nothing was scanned either. `out` (quickstart --json)
     gets the screen's lines, the values the token hashes, the preset label and, only when this call
     stops to ask, the token it will check on the next call; and the file when one is written. `extra`
@@ -1366,7 +1377,7 @@ def cmd_scope_propose(args, host_texts: tuple[str, str, str] | None = None,
     if site_refusal:
         notes.append(site_refusal)
     # where `next:` may point at `scan site authorise`: one network, a site that can be acknowledged,
-    # and a whole gateway read (half a read is a retry [R2:N4])
+    # and a whole gateway read (half a read is a retry [R2:N4]; an unread default route is ROUTE_UNREAD, NEXT 433)
     authorisable = (len(networks) == 1 and not site_refusal
                     and not (networks[0].gateway_ip and not networks[0].gateway_mac)
                     and not authorisation.route_unread(networks[0]))
@@ -1585,8 +1596,8 @@ def _quickstart(args, out: dict | None) -> int:
         ack, reasons = None, [str(exc)]   # another engine's file: replaced whole by a new one
     problems = authorisation.check_ack(ack, site, network)
     if ack is not None:
-        # the half read is _acknowledge's own refusal line, never a reason to ask
-        reasons += [p for p in problems if p not in authorisation.READ_AGAIN]
+        # the half read and the unread route are _acknowledge's own refusal lines, never a reason to ask
+        reasons += [p for p in problems if p not in authorisation.ACK_OWN_REFUSALS]
     if problems:
         for reason in reasons:
             print(f"quickstart: asks again: {reason}")
@@ -1819,7 +1830,7 @@ def _cover_ask(args, out: dict | None, host, network, items, note: str | None = 
                 reasons.append(f"{it.site}: {it.ack_note}")
             if ack is not None:
                 reasons += [f"{it.site}: {p}" for p in authorisation.check_ack(ack, site, network)
-                            if p not in authorisation.READ_AGAIN]
+                            if p not in authorisation.ACK_OWN_REFUSALS]
         else:
             lines.append(f"  cannot be used: {it.why}")
         cover.append({"site": it.site, "display_name": it.display_name, "created": it.created,
@@ -1918,7 +1929,7 @@ def _scan_site(args, out: dict | None, host, network, name: str, *, write_scope:
         reasons.append(str(exc))
     if ack is not None:
         reasons += [p for p in authorisation.check_ack(ack, site, network)
-                    if p not in authorisation.READ_AGAIN]
+                    if p not in authorisation.ACK_OWN_REFUSALS]
     for reason in reasons:
         print(f"quickstart: asks again: {reason}")
     new = ipaddress.IPv4Network(network.cidr)
