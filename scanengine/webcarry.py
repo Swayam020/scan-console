@@ -37,7 +37,7 @@ from scanengine.grammar import NUCLEI_RAW_KEYS
 from scanengine.diff import _product_key, previous_run
 from scanengine.nuclei_pass_a import PASS_A_RULE
 from scanengine.nuclei_pass_b import PASS_B_AS_RULE, PASS_B_FALLBACK_RULE, PASS_B_RULE
-from scanengine.parsers import SCANNED_TEXT_MAX, httpx_pairs, jsonl, nuclei_line_ip
+from scanengine.parsers import SCANNED_TEXT_MAX, httpx_pairs, jsonl, nuclei_line_ip, nuclei_port
 from scanengine.run import RunState
 
 PASS_A_SPLIT_RULE = "A-recommended/v10"  # scale's Pass A, split per service by httpx tech (B2), + PASS_A_DETECT
@@ -152,7 +152,7 @@ def finding_address(obj: dict) -> tuple[str, int | None]:
     """(ip, port) of one raw nuclei line, as parsers.parse_nuclei reads it."""
     ip = obj.get("ip") or urlsplit(obj.get("host", "") or "").hostname or ""
     port = obj.get("port")
-    return ip, int(port) if str(port or "").isdigit() else None
+    return ip, nuclei_port(port)                      # NEXT 423: ASCII digits only, never raises
 
 
 def host_ports(run_dir: Path) -> dict[str, dict]:

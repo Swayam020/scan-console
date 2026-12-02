@@ -88,3 +88,20 @@ def test_the_web_merge_survives_an_unhashable_key_and_counts_as_the_reader_does(
     (tmp_path / web.PASS_A_JSONL).write_text(json.dumps(nl("a") | bad) + "\n" + json.dumps(nl("b")) + "\n")
     (tmp_path / "nuclei-carried.jsonl").write_text(json.dumps(nl("c") | bad) + "\n" + json.dumps(nl("d")) + "\n")
     assert web._merge_findings_counted(tmp_path) == found_dropped
+
+
+# pen 2 Dec: a port that str.isdigit() passes but int() refuses ("²") raised; a non-ASCII digit ("٣") read as port 3. Only
+# ASCII digits are a port; anything else is no port (the line stays, as a port-less line always did).
+@pytest.mark.parametrize("odd", ["²", "٣", "8²", "１", "9" * 5000, "123456"],
+                         ids=["superscript", "arabic-indic", "mixed", "fullwidth", "5000-digits", "six-digits"])
+def test_a_port_of_non_ascii_digits_is_no_port_and_never_raises(tmp_path, odd):
+    from scanengine import webcarry
+    got, dropped = parsers.nuclei_lines(_write(tmp_path / "n.jsonl", GOOD | {"port": odd}))
+    assert dropped == 0 and got[0]["port"] is None
+    assert webcarry.finding_address(GOOD | {"port": odd}) == ("192.0.2.5", None)
+
+
+def test_an_ascii_port_still_reads():
+    from scanengine import webcarry
+    assert webcarry.finding_address(GOOD | {"port": "8080"}) == ("192.0.2.5", 8080)
+    assert webcarry.finding_address(GOOD | {"port": 443}) == ("192.0.2.5", 443)

@@ -154,6 +154,14 @@ def nuclei_line_ip(f) -> str | None:
         return None
 
 
+def nuclei_port(port) -> int | None:
+    """The port a nuclei line names: ASCII digits only (pen 2 Dec, NEXT 423: "²" passed str.isdigit() and raised in int(), and
+    "٣" read as 3), at most 5 of them (a longer string is no port, and past 4300 digits int() raises); anything else is no
+    port, as a missing one."""
+    text = str(port or "")
+    return int(text) if len(text) <= 5 and text.isascii() and text.isdigit() else None
+
+
 def nuclei_lines(path: Path) -> tuple[list[dict], int]:
     """The findings, and the number of lines that held none: nine results read off twelve lines is a
     different fact from nine results, and `jsonl` below counts the same thing the same way (audit
@@ -176,7 +184,7 @@ def nuclei_lines(path: Path) -> tuple[list[dict], int]:
         port = f.get("port")
         results.append({"template": f["template-id"], "severity": f["info"].get("severity", "unknown"),
                         "name": f["info"].get("name", ""), "ip": ip,
-                        "port": int(port) if str(port or "").isdigit() else None,
+                        "port": nuclei_port(port),
                         "matched": f.get("matched-at", f.get("host", "")),
                         "extracted": f.get("extracted-results", []),
                         # NEXT 354: additive; the template's tags and the CVE ids its classification names
