@@ -64,6 +64,9 @@ def test_every_title_is_today_s_appendix_heading():
         elif letter == "I":     # NEXT 317 (DECIDE-NIGHT-30N 22): "the distro's own" becomes "the operating system vendor's own"
             assert "Appendix I — CVEs the distro's own security data rules out</h2>" in MAIN
             assert title == "CVEs the operating system vendor's own security data rules out"
+        elif letter == "F":     # NEXT 432 r1 critical SHOULD-A: the count holds unknown-status agents too: "not active"
+            assert "Appendix F — SIEM agents not reporting</h2>" in MAIN
+            assert title == "SIEM agents not active"
         elif letter == "CVE":
             assert "2b Known vulnerabilities (CVEs)</h2>" in MAIN and title == "Known vulnerabilities (CVEs)"
         else:

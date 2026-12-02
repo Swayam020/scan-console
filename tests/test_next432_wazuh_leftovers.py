@@ -409,3 +409,13 @@ def test_live_blankness_is_python_s():
                   {"wazuh_checked": True, "wazuh": {"status": "\ufeff"}}])
     assert got == [["unknown", "Monitoring agent status unknown"],
                    ["unknown", "Monitoring agent status unknown (?)"]]
+
+
+# r1 critical SHOULD-A: the Appendix F title over that count says "not active" too (index and heading)
+def test_the_appendix_f_title_says_not_active(tmp_path):
+    from test_report_context import NOW
+    from scanengine import report
+    ctx = report.build_context(_unknown_and_silent_run(tmp_path), _lab_site(tmp_path), NOW)
+    annex = report.render_annex(ctx)
+    assert dict(report.ANNEX_SECTIONS)["F"] == "SIEM agents not active"
+    assert "SIEM agents not active" in annex and "SIEM agents not reporting" not in annex

@@ -1529,10 +1529,10 @@ def render_main(ctx: dict, theme: Theme | None = None) -> str:
 
 # NEXT 168 step 4: the technical annex, the second file of a report. Its order is SPEC "Annex" (report-v2-plan.md section 7:
 # "the annex's table of contents follows SPEC"): A inventory, B service versions, C web results, D SMB, E TLS/SSH, F SIEM
-# agents not reporting, then the CVE detail: today's section 2b tables, then G-I. Every title is today's appendix heading and
+# agents not active (NEXT 432 r1: an unknown status counts there), then the CVE detail: today's section 2b tables, then G-I. Every title is today's appendix heading and
 # every table under it is today's report section, moved with its words (Appendix A-I, section 2b, section 3's services).
 ANNEX_SECTIONS = (("A", "Inventory"), ("B", "Service versions"), ("C", "Web results"), ("D", "SMB fingerprint"),
-                  ("E", "TLS and SSH weaknesses"), ("F", "SIEM agents not reporting"),
+                  ("E", "TLS and SSH weaknesses"), ("F", "SIEM agents not active"),
                   ("CVE", "Known vulnerabilities (CVEs)"), ("G", "Ubuntu CVEs with no fix released"),
                   ("H", "Possible CVE matches, listed apart and not counted (with the reason)"),
                   ("I", "CVEs the operating system vendor's own security data rules out"),
@@ -1556,7 +1556,7 @@ def annex_index(ctx: dict) -> list[dict]:
     none (SPEC honesty rules: a missing input reads "not checked" / "not recorded", never 0):
       - "not checked": the step that fills it did not run to the end (one of TLS/SSH alone: the count, and a note);
       - "not set up": F on a site with no SIEM (SIEM is optional: a choice, never a gap);
-      - "no agents registered": F when the SIEM's register is empty (no agent to be not reporting);
+      - "no agents registered": F when the SIEM's register is empty (no agent to be not active);
       - "unreadable": the vulnerability results are there and cannot be read;
       - "nothing to match": no service had a product or CPE, so no CVE could be looked up (not a clean network);
       - "not recorded": I on a run written before ruled-out CVEs were recorded.
