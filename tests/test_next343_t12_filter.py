@@ -786,6 +786,8 @@ def test_r1_a_cut_id_is_cut_however_written(tid, top):
 @pytest.mark.parametrize("note, ok", [
     (tf.FIVE + ". xxxxxxxxxxxxxxxxxxxxxxxxx", False),
     (tf.FIVE + ". Seen: short", False),
+    (tf.FIVE + ". " + "x" * 30, False),                           # r1 mutant "note seen": no "Seen:" at all
+    ("x " + tf.FIVE + ". Seen: one GET of /status, matcher 200", False),   # the five must open the note
     (tf.FIVE + ". Seen: one GET of /status, matcher 200", True),
 ])
 def test_r1_the_note_says_what_was_seen(note, ok):
