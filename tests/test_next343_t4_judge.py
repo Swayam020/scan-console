@@ -466,7 +466,9 @@ def test_s1_text_past_the_search_cap_blocks_promotion(reads):
 
 def test_s1_text_of_exactly_the_search_cap_is_searched_in_full_and_does_not_block():
     """The boundary: SEARCH_CAP characters are searched in full (no block); one more blocks promotion."""
-    for reads in (http(title="x" * 4096), http(server="x" * 4096), ssh(b"x" * 4096)):
+    # r2 SHOULD-1: a clean banner past BANNER_CAP is refused and blocks, so the banner boundary is an errored answer
+    for reads in (http(title="x" * 4096, error="incomplete"), http(server="x" * 4096, error="incomplete"),
+                  ssh(b"x" * 4096, error="incomplete")):
         assert judge({**reads, **http(title="EdgeOS", port=8443)}, RUN).product_tier == INFRASTRUCTURE
     assert judge(http(title="x" * 4089 + " WinCC"), RUN).ot_text is True                  # 4095 characters
 
@@ -945,3 +947,194 @@ def test_i7_promotion_happens_only_for_a_rule_4_decision():
 def test_i7_two_tiers_leave_a_rule_4_device_truly_fragile():
     reads = judge({**http(title="EdgeOS"), **http(title="AXIS M3045-V Network Camera", port=8080)}, RUN)
     assert tiers.after_reads(decide(ROUTER), reads).tier == TRULY_FRAGILE
+
+
+# --- r2: refused clean text vetoes, unreadable-key certificates still searched, issuer flag, Server tokens, OT views -----
+
+CISCO_255 = b"SSH-2.0-Cisco-1.25" + b" " * 237                          # the wire's cut line: 255 bytes, no LF, error None
+
+
+@pytest.mark.parametrize("refused, other", [
+    (ssh(CISCO_255), http(title="HP LaserJet M404")),                                     # reviewer veto.py, wire-shaped
+    (http(title="EdgeOS" + " " * 300), http(server="Hikvision-Webs", port=8080)),       # reviewer veto.py, non-wire
+    (http(title="x" * 257), http(title="EdgeOS", port=8080)),                             # title over TEXT_CAP
+    (http(server="x" * 257), http(title="EdgeOS", port=8080)),                            # Server over TEXT_CAP
+    (ssh(b"SSH-2.0-OpenSSH_8.4 " + b"x" * 240 + b"\n"), http(title="EdgeOS")),          # banner over BANNER_CAP
+    (ssh(b"SSH-2.0-OpenSSH_8.4"), http(title="EdgeOS")),                                  # banner with no LF
+], ids=["veto-cisco-255-no-lf", "veto-edgeos-300", "title-over-cap", "server-over-cap", "banner-over-cap",
+        "banner-no-lf"])
+def test_r2_should1_a_clean_answer_whose_text_is_refused_blocks_promotion(refused, other):
+    """r2 SHOULD-1 (pen's cautious call): a clean answer whose title, Server header or banner promotion_ids refuses
+    (over its cap, or a banner without its LF) blocks promotion for the device, as an unsearched text does: the refused
+    text could have named another tier."""
+    assert judge(other, RUN).product_tier is not None                       # alone, the other answer promotes
+    got = judge({**refused, **other}, RUN)
+    assert got == Reads()
+    assert tiers.after_reads(decide(ROUTER), got) == decide(ROUTER)          # rule 4: stays truly_fragile
+
+
+@pytest.mark.parametrize("refused", [
+    ssh(CISCO_255, error="incomplete"), http(title="x" * 257, error="incomplete"),
+    ssh(b"SSH-2.0-OpenSSH_8.4", error="incomplete")], ids=["banner", "title", "banner-no-lf"])
+def test_r2_should1_an_errored_answer_keeps_todays_behaviour(refused):
+    """Pen ruling Q1 unchanged: an errored answer never promotes and (today) does not veto another answer's promotion;
+    whether it should veto is the pen's open question, not changed here."""
+    got = judge({**refused, **http(title="EdgeOS", port=8080)}, RUN)
+    assert got == Reads(product_tier=INFRASTRUCTURE, product_pattern="net-ubiquiti-edgeos")
+
+
+def test_r2_should1_a_whole_line_at_the_caps_still_promotes():
+    """The boundary: a banner of BANNER_CAP bytes ending in LF and a title of TEXT_CAP characters are not refused."""
+    banner = b"SSH-2.0-ROSSSH" + b" " * 240 + b"\n"
+    title = "EdgeOS" + " " * 250
+    assert judge({**ssh(banner), **http(title=title)}, RUN).product_tier == INFRASTRUCTURE
+    assert judge({**ssh(b"SSH-2.0-OpenSSH_8.4\r\n"), **http(server="x" * 256), **http(title="EdgeOS", port=8080)},
+                 RUN).product_tier == INFRASTRUCTURE
+
+
+SIMATIC_SUBJECT = _attrs((ATTR["CN"], UTF8, b"SIMATIC S7-1500"), (ATTR["O"], UTF8, b"Siemens"))
+QUIET_SUBJECT = _attrs((ATTR["CN"], UTF8, b"d.example.com"))
+EC_OID_RAW = bytes.fromhex("2a8648ce3d0201")
+_EC_POINT = _tlv(0x03, b"\x00\x04" + b"\x11" * 64)
+BAD_SPKI = {
+    "ec-null-params": _seq(_seq(_tlv(0x06, EC_OID_RAW), b"\x05\x00"), _EC_POINT),
+    "ec-int-params": _seq(_seq(_tlv(0x06, EC_OID_RAW), _tlv(0x02, b"\x01")), _EC_POINT),
+    "alg-padded-arc": _seq(_seq(_tlv(0x06, b"\x2a\x80\x48"), b"\x05\x00"), _tlv(0x03, b"\x00" + b"\x01" * 8)),
+    "alg-empty-oid": _seq(_seq(_tlv(0x06, b""), b"\x05\x00"), _tlv(0x03, b"\x00" + b"\x01" * 8)),
+    "alg-cut-oid": _seq(_seq(_tlv(0x06, b"\x2a\x86"), b"\x05\x00"), _tlv(0x03, b"\x00" + b"\x01" * 8)),
+    "rsa-negative": _seq(_seq(_tlv(0x06, bytes.fromhex("2a864886f70d010101")), b"\x05\x00"),
+                         _tlv(0x03, b"\x00" + _seq(_tlv(0x02, b"\x80" + b"\x00" * 127), _tlv(0x02, b"\x01\x00\x01")))),
+}
+BAD_VALIDITY = {
+    "utctime-no-seconds-after": _seq(_tlv(0x17, b"240101000000Z"), _tlv(0x17, b"2501010000Z")),
+    "utctime-no-seconds-before": _seq(_tlv(0x17, b"2401010000Z"), _tlv(0x17, b"250101000000Z")),
+    "one-time": _seq(_tlv(0x17, b"240101000000Z")),
+    "not-a-time": _seq(_tlv(0x0C, b"240101000000Z"), _tlv(0x17, b"250101000000Z")),
+}
+
+
+def _cert_with(subject: bytes, *, spki: bytes | None = None, validity: bytes | None = None) -> bytes:
+    alg = _seq(_tlv(0x06, bytes.fromhex("2a864886f70d01010b")), b"\x05\x00")
+    key = _seq(_tlv(0x02, b"\x00" + b"\xc1" * 256), _tlv(0x02, b"\x01\x00\x01"))
+    spki = _seq(_seq(_tlv(0x06, bytes.fromhex("2a864886f70d010101")), b"\x05\x00"),
+                _tlv(0x03, b"\x00" + key)) if spki is None else spki
+    validity = _seq(_tlv(0x17, b"240101000000Z"), _tlv(0x17, b"280101000000Z")) if validity is None else validity
+    body = _seq(_tlv(0xA0, _tlv(0x02, b"\x02")), _tlv(0x02, b"\x01"), alg, _name("ca.example.com"), validity, subject,
+                spki)
+    return _seq(body, alg, _tlv(0x03, b"\x00" + b"\x5a" * 32))
+
+
+UNREADABLE_PARTS = {**{k: {"spki": v} for k, v in BAD_SPKI.items()}, **{k: {"validity": v} for k, v in BAD_VALIDITY.items()}}
+
+
+def test_r2_the_certificate_builder_reads_when_every_part_is_good():
+    assert lightjudge.cert_facts(_cert_with(SIMATIC_SUBJECT)) is not None
+
+
+@pytest.mark.parametrize("tag", sorted(UNREADABLE_PARTS))
+def test_r2_should2_a_certificate_with_an_unreadable_key_or_validity_is_still_searched_for_ot_text(tag):
+    """r2 SHOULD-2: the subject and issuer are searched for OT/medical text even when the key or the validity cannot be
+    read (reviewer n5/n5b): CN "SIMATIC S7-1500" gives ot_text, so a rule-4 device and an earned tier are left alone.
+    cert_facts still gives None, so T10 gets no key or validity facts it did not read."""
+    der = _cert_with(SIMATIC_SUBJECT, **UNREADABLE_PARTS[tag])
+    assert lightjudge.cert_facts(der) is None
+    alone = judge(tls(der), RUN)
+    assert alone == Reads(ot_text=True)
+    with_title = judge({**tls(der), **http(title="EdgeOS")}, RUN)
+    assert with_title.ot_text is True
+    for device in (ROUTER, INFRA_BOX, CAMERA):
+        assert tiers.after_reads(decide(device), alone).tier == LEAVE_ALONE
+    assert tiers.after_reads(decide(ROUTER), with_title).tier == LEAVE_ALONE
+
+
+@pytest.mark.parametrize("tag", sorted(UNREADABLE_PARTS))
+def test_r2_should2_such_a_certificate_still_blocks_promotion(tag):
+    der = _cert_with(QUIET_SUBJECT, **UNREADABLE_PARTS[tag])
+    assert judge({**tls(der), **http(title="EdgeOS")}, RUN) == Reads()
+    assert judge(tls(der), RUN) == Reads()
+
+
+def test_r2_should2_a_certificate_it_cannot_walk_gives_no_names():
+    """Only the key and the validity may be unreadable: a malformed Name, or DER it cannot walk, still counts for
+    nothing (and blocks promotion)."""
+    bad_name = _seq(_tlv(0x30, _seq(_tlv(0x06, ATTR["CN"]), _tlv(0x0C, b"SIMATIC"))))
+    for der in (_cert_with(bad_name, spki=BAD_SPKI["ec-null-params"]),
+                _cert_with(SIMATIC_SUBJECT, spki=BAD_SPKI["ec-null-params"])[:-1]):
+        assert lightjudge.cert_names(der) is None
+        assert judge({**tls(der), **http(title="EdgeOS")}, RUN) == Reads()
+
+
+def test_r2_nit1_the_issuers_whole_flag_blocks_promotion():
+    """r2 NIT-1 (reviewer mutant B): an issuer value past VALUE_CAP, or of no known string type, cannot be searched in
+    full, so it blocks promotion as the subject's does."""
+    subject = _attrs((ATTR["CN"], UTF8, b"d.example.com"))
+    for issuer in (_attrs((ATTR["CN"], UTF8, b"ca.example.com"), (ATTR["description"], UTF8, b"x" * 1025)),
+                   _attrs((ATTR["CN"], UTF8, b"ca.example.com"), (ATTR["description"], 0x04, b"plain"))):
+        der = make_cert_attrs(subject, issuer)
+        assert lightjudge.cert_facts(der).names_whole is False
+        assert judge({**tls(der), **http(title="EdgeOS")}, RUN) == Reads()
+    ok = make_cert_attrs(subject, _attrs((ATTR["CN"], UTF8, b"ca.example.com"), (ATTR["description"], UTF8, b"x" * 1024)))
+    assert judge({**tls(ok), **http(title="EdgeOS")}, RUN).product_tier == INFRASTRUCTURE
+
+
+@pytest.mark.parametrize("server", [
+    "Boa/0.94.14rc21,", "Boa/0.94.14rc21;", "nginx,Boa/0.94", "nginx; Boa/0.94", "RomPager/4.07-beta",
+    "Allegro-Software-RomPager/4.07-beta UPnP/1.0", "(Boa/0.94", "nginx (Boa/0.94", "x/1 (y) (RomPager/4.07"])
+def test_r2_nit2_old_software_behind_a_separator_a_suffix_or_an_open_comment(server):
+    """r2 NIT-2 (cautious; no new rows, no years): Server products are split on "," and ";" too (http.client joins two
+    Server headers with ", "), a version is read by its leading numbers (4.07-beta is 4.07), and the words of a comment
+    left open are read as products too."""
+    got = judge({**http(server=server), **http(title="EdgeOS", port=8080)}, RUN)
+    assert got.old_software is True, server
+    assert tiers.after_reads(decide(ROUTER), got).tier == TRULY_FRAGILE
+
+
+@pytest.mark.parametrize("product, version", [("RomPager", "5.40-beta"), ("RomPager", "beta-4.07"),
+                                              ("RomPager", "1234567.1"), ("RomPager", "-4.07")])
+def test_r2_nit2_leading_numbers_only(product, version):
+    assert is_old(product, version, RUN) is False, version
+
+
+@pytest.mark.parametrize("title, row_id", [
+    ("Allen‐Bradley", "ot-allen-bradley"), ("S7&#8209;1200", "ot-siemens-s7"), ("S7‑1200", "ot-siemens-s7"),
+    ("S7−1200", "ot-siemens-s7"), ("S7–1500", "ot-siemens-s7"), ("S7&minus;1500", "ot-siemens-s7"),
+    ("SIMA​TIC", "ot-siemens-simatic"), ("SIMA\xadTIC", "ot-siemens-simatic"),
+    ("SIMA&shy;TIC", "ot-siemens-simatic"), ("Win﻿CC", "ot-siemens-wincc"), ("Mo⁠xa", "ot-moxa"),
+    ("GE_Healthcare", "med-ge-healthcare"), ("GE-Healthcare", "med-ge-healthcare"),
+    ("GE‐Healthcare", "med-ge-healthcare"), ("Picture_Archiving", "med-pacs-picture-archiving"),
+    ("Picture-Archiving", "med-pacs-picture-archiving"), ("Honeywell_Experion", "ot-honeywell-experion"),
+    ("Experion-PKS", "ot-honeywell-experion"), ("ABB_AC500", "ot-abb-controller"), ("ABB-AC-800M", "ot-abb-controller"),
+    ("System_800xA", "ot-abb-800xa"), ("B._Braun", "med-b-braun"), ("Phoenix_Contact", "ot-phoenix-contact"),
+    ("Allen_Bradley", "ot-allen-bradley")])
+def test_r2_nit3_format_characters_dashes_and_joiners_do_not_hide_ot_text(title, row_id):
+    """r2 NIT-3 (OT search only): invisible format characters (Unicode Cf) dropped, Unicode dashes made "-", and the
+    multi-word rows take a space, "_", "-" or nothing between their words."""
+    assert row_id in ot_medical_ids(title), title
+    got = judge({**http(title=title), **http(title="EdgeOS", port=8080)}, RUN)
+    assert got.ot_text is True
+    assert tiers.after_reads(decide(ROUTER), got).tier == LEAVE_ALONE
+
+
+def test_r2_nit3_a_format_character_next_to_a_word_is_still_a_boundary():
+    """Dropping format characters is an extra view: the text as given is searched too, so "SIMATIC​plant" (whose
+    joined form has no boundary) is still found."""
+    assert "ot-siemens-simatic" in ot_medical_ids("SIMATIC​plant")
+    assert "ot-moxa" in ot_medical_ids("x​Moxa­NPort")
+
+
+@pytest.mark.parametrize("title", ["Edge​OS", "Edge\xadOS", "FortiGate VM64‐KVM", "UniFi‐OS",
+                                   "Login ‐ Juniper Networks Web Management"])
+def test_r2_nit3_promotion_text_is_not_normalised(title):
+    assert promotion_ids("title", title) == (), title
+    assert judge(http(title=title), RUN) == Reads(), title
+
+
+def test_r2_nit3_the_format_class_is_exactly_unicode_cf():
+    """The module drops format characters with a fixed class (no unicodedata import); it must be exactly category Cf
+    for this Python's Unicode, and the dash map exactly the dashes named."""
+    import sys
+    import unicodedata
+    every = "".join(chr(c) for c in range(sys.maxunicode + 1))
+    cf = {ch for ch in every if unicodedata.category(ch) == "Cf"}
+    assert set(lightjudge._FORMAT.findall(every)) == cf
+    assert set(lightjudge._DASHES) == {chr(c) for c in (*range(0x2010, 0x2016), 0x2212, 0xFE58, 0xFE63, 0xFF0D)}

@@ -395,6 +395,63 @@ def test_n5_only_a_well_formed_algorithm_oid_and_named_or_explicit_ec_parameters
         assert cert_facts(cert(tbs(spki=bad))) is None
 
 
+def test_r2_cert_names_reads_the_names_when_the_key_or_validity_cannot_be_read():
+    """r2 SHOULD-2: cert_names gives (names_text, names_whole) for any certificate whose structure and Names it can
+    read, whether or not its key and validity are readable; cert_facts keeps its None for those (T10 gets nothing it
+    did not read)."""
+    subj = name((CN, 0x0C, b"SIMATIC S7-1500"), (O, 0x0C, b"Siemens"))
+    good = cert(tbs(subject=subj))
+    assert lightjudge.cert_names(good) == (cert_facts(good).names_text, True) == ("SIMATIC S7-1500 / Siemens / "
+                                                                                  "ca.example.com", True)
+    for part in ({"spki": seq(seq(oid(EC_OID), b"\x05\x00"), tlv(0x03, b"\x00\x04"))},
+                 {"spki": seq(seq(oid(b"\x2b\x65\x80")), tlv(0x03, b"\x00\x01"))},
+                 {"spki": rsa_spki(b"")},
+                 {"valid": validity(na=tlv(0x17, b"2501010000Z"))},
+                 {"valid": seq(tlv(0x17, b"240101000000Z"))}):
+        der = cert(tbs(subject=subj, **part))
+        assert cert_facts(der) is None, part
+        assert lightjudge.cert_names(der) == ("SIMATIC S7-1500 / Siemens / ca.example.com", True), part
+    cut = cert(tbs(subject=name((CN, 0x0C, b"a"), (C, 0x0C, b"y" * 1025)), valid=seq()))
+    assert lightjudge.cert_names(cut) == ("a / " + "y" * 1024 + " / ca.example.com", False)
+    issuer_cut = cert(tbs(issuer=name((CN, 0x0C, b"ca"), (C, 0x04, b"z")), valid=seq()))
+    assert lightjudge.cert_names(issuer_cut) == ("host.example.com / ca / z", False)
+
+
+@pytest.mark.parametrize("der", [
+    cert(tbs(subject=seq(tlv(0x30, seq(oid(CN), tlv(0x0C, b"x")))), valid=seq())),        # a malformed subject
+    cert(tbs(issuer=seq(tlv(0x31, seq(oid(CN)))), valid=seq())),                          # a malformed issuer
+    cert(tbs(subject=name((CN, 0x04, b"octets")), valid=seq())),                           # a kept label, no codec
+    cert(tbs(version=tlv(0xA0, tlv(0x02, b"\x03")), valid=seq())),                         # version 4
+    cert(tbs(tail=tlv(0x02, b"\x01"), valid=seq())),                                       # an unknown TBS tail
+    cert(tbs(valid=seq()))[:-1], cert(tbs(valid=seq()), extra=b"\x00"), b"", None, "30", b"\x30\x00"],
+    ids=["bad-subject", "bad-issuer", "kept-no-codec", "version-4", "bad-tail", "cut", "trailing", "empty", "none",
+         "str", "empty-seq"])
+def test_r2_cert_names_is_none_for_anything_else(der):
+    assert lightjudge.cert_names(der) is None
+
+
+def test_r2_cert_names_never_raises(monkeypatch):
+    def boom(*a):
+        raise RuntimeError("x")
+    monkeypatch.setattr(lightjudge, "_name", boom)
+    assert lightjudge.cert_names(GOOD) is None
+
+
+@pytest.mark.parametrize("text, want", [
+    ("4.07-beta", (4, 7)), ("0.94.14rc21", (0, 94, 14)), ("4.07", (4, 7)), ("4", (4,)), ("1.2.3.4", (1, 2, 3, 4)),
+    ("2.25b", (2, 25)), ("4.07.x", (4, 7)), ("10.0-rc1", (10, 0)), ("4.", (4,))])
+def test_r2_version_reads_the_leading_numbers(text, want):
+    """r2 NIT-2: a version is its leading dot-separated numbers (at most four), up to the first part that is not all
+    digits, whose leading digits count too."""
+    assert lightjudge._version(text) == want
+
+
+@pytest.mark.parametrize("text", ["", "beta", "-4.07", ".5", "1234567", "1234567.1", "x4.07", "\u0664.07", None, 4,
+                                  "1" * 65])
+def test_r2_version_refuses_text_with_no_leading_number(text):
+    assert lightjudge._version(text) is None
+
+
 # --- structure ----------------------------------------------------------------------------------------------------------
 
 def test_the_optional_tbs_parts_are_taken_in_order_and_nothing_else():
@@ -559,7 +616,10 @@ def test_ssh_product_refuses_anything_else(banner):
     ("Microsoft-IIS/10.0", [("Microsoft-IIS", "10.0")]),
     ("  thttpd/2.25b  ", [("thttpd", "2.25b")]),
     ("a/1 (nested (comment) here) b/2", [("a", "1"), ("b", "2")]),
-    ("a/1(unclosed b/2", [("a", "1")]),
+    ("a/1(unclosed b/2", [("a", "1"), ("unclosed", None), ("b", "2")]),       # r2 NIT-2: an open comment is read
+    ("a/1 (c/3) (open d/4", [("a", "1"), ("open", None), ("d", "4")]),          # only the comment left open
+    ("Boa/0.94.14rc21,", [("Boa", "0.94.14rc21")]), ("Boa/0.94.14rc21;", [("Boa", "0.94.14rc21")]),
+    ("nginx, Boa/0.94;x/1", [("nginx", None), ("Boa", "0.94"), ("x", "1")]),
     ("bad/ ok/1 /x a//b c/1/2", [("ok", "1")]),
     ("", []), ("()", [])])
 def test_server_products_reads_the_tokens(header, want):
@@ -701,6 +761,9 @@ HOSTILE_TEXT = {
     "phoenix": "Phoenix " * 32, "allen": "Allen-Allen-" * 21, "hp": "HP Color LaserJet Pro MFP Enterprise " * 7,
     "axis": "AXIS M3045-V " * 19, "proxmox": "a" * 200 + " - Proxmox Virtual", "dots": "." * 256, "spaces": " " * 256,
     "digits": "1" * 256, "parens": "(" * 256, "slashes": "a/" * 128, "dahua": "IPC-H" * 51,
+    "zw-simatic": "SIMA\u200b" * 51, "shy-s7": "S7\xad\u2010" * 64, "dashes": "\u2010\u2212" * 128,
+    "ge-joiners": "GE_ GE- GE\u2011" * 18, "commas": "Boa/0.94," * 28, "open-comments": "(a/1 " * 51,
+    "versions": "RomPager/4.07-beta " * 13,
 }
 
 
