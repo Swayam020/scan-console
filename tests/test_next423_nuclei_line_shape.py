@@ -187,8 +187,9 @@ def test_r1_new1_a_line_whose_service_the_bound_cuts_is_no_baseline(tmp_path):
     service was carried. A line whose service URL the bound changes is unreadable for the carry: no baseline."""
     from scanengine import webcarry
     from test_webcarry import NUCLEI, SCOPE, TPL, current, hx, make_run, nl
-    name = ".".join(["a" * 60] * 3) + ".example.com"           # a legal DNS name of 195 characters
-    line = nl("a") | {"matched-at": f"http://{name}:8080/login", "host": f"http://{name}:8080"}
+    name = ".".join(["a" * 60] * 3) + ".example.com"           # a legal DNS name of 194 characters
+    line = nl("a") | {"matched-at": f"http://{name}:8080/login", "host": f"http://{name}:8080", "port": "8080"}
+    assert webcarry.line_service_url(line) == f"http://{name}:8080"   # (critical r2 nit) the raw line names its service
     make_run(tmp_path, "20261113_100000", httpx=[hx()], nuclei=[line, nl("b")])
     base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL, scope_sha256=SCOPE)
     assert base is None and why == "run 20261113_100000 has unreadable nuclei lines"
