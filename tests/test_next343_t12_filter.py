@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+import time
 import types
 from pathlib import Path
 
@@ -28,9 +29,12 @@ NOTE = tf.FIVE + ". Seen: one GET of /status; the matcher needs the product name
 
 
 @pytest.fixture(autouse=True)
-def tables(monkeypatch):
-    """tiers.py's maker and product tables (they move there at T6 r1): a stand-in naming the vendors the tests use."""
+def tables(monkeypatch, request):
+    """tiers.py's maker and product tables (they move there at T6 r1): a stand-in naming the vendors the tests use. A test
+    named *_real_tables gets tiers.py as it is (r0 SHOULD-2)."""
     from scanengine import tiers
+    if request.function.__name__.endswith("_real_tables"):
+        return
     monkeypatch.setattr(tiers, "MAKER_VENDORS", {"palo alto networks": maker_row(frozenset({"paloaltonetworks"})),
                                                  "example maker": maker_row(frozenset({"examplevendor"}))},
                         raising=False)
@@ -644,3 +648,163 @@ def test_template_safety_is_imported_not_changed():
     """T12 imports NEXT 352's template_safety and never edits it: its rules' version string is unchanged."""
     assert template_safety.DETECTOR == "safety/3"
     assert yaml.__name__ == "yaml"
+
+
+# --- r1 (r0 safety review 25c769dd) ------------------------------------------------------------------------------------
+
+def _get(path: str, top: str = "", headers: str = "") -> str:
+    return doc_text(top=top, block="  - method: GET\n    path:\n      - '" + path + "'\n" + headers + MATCH)
+
+
+VAR_P = "variables:\n  p: '{{rand_text_alpha(100000)}}'\n"
+
+
+@pytest.mark.parametrize("text, rule", [
+    # MUST-1: a call, a variable or nuclei's other marker in the request (each was passes() None at 25c769dd)
+    (_get('{{BaseURL}}/{{rand_text_alpha(100000,"}")}}'), "path"),
+    (_get("{{BaseURL}}/status", headers="    headers:\n      X-A: '{{rand_text_alpha(100000,\"}\")}}'\n"), "headers"),
+    (_get('{{BaseURL}}/{{concat(p,"}")}}', top=VAR_P), "path"),
+    (_get("{{BaseURL}}/§p§", top=VAR_P), "variables"),
+    (_get("{{BaseURL}}/status", top=VAR_P, headers="    headers:\n      X-A: '§p§'\n"), "variables"),
+    (_get('{{BaseURL}}/{{replace(base64_decode("Ly8xOTIuMC4yLjk5L3g="),"}","")}}'), "path"),
+    (_get("{{BaseURL}}/status", top="variables:\n  BaseURL: 'http://192.0.2.99'\n"), "variables"),
+    (_get("{{RootURL}}/status", top="variables:\n  rooturl: 'http://192.0.2.99'\n"), "variables"),
+    (_get("{{BaseURL}}/status", top="variables:\n  Hostname: 192.0.2.99\n"), "variables"),
+    (_get("{{BaseURL}}/status", top="variables:\n  1: x\n"), "variables"),
+    (_get("{{BaseURL}}/{{Hostname}}"), "path"),
+    (_get("{{BaseURL}}/a}b"), "path"),
+    (_get("{{BaseURL}}/a{b"), "path"),
+    (_get("{{BaseURL}}/{{randstr}"), "path"),
+    (_get("{{BaseURL}}/status", headers="    headers:\n      X-A: 'a}'\n"), "headers"),
+    (_get("{{BaseURL}}/" + "{{randstr}}" * 70), "size"),           # helpers count at their sent width
+    (_get("{{BaseURL}}/a\\b"), "path"),                               # NIT-2: the backslash check itself
+])
+def test_r1_each_way_into_the_request_is_refused(text, rule):
+    assert check(text) == rule
+
+
+@pytest.mark.parametrize("path", ["{{BaseURL}}/{{randstr}}.js", "{{BaseURL}}/{{randstr_1}}", "{{RootURL}}?a={{randstr}}",
+                                  "{{BaseURL}}/" + "{{randstr}}" * 60])
+def test_r1_a_helper_marker_still_passes(path):
+    assert check(_get(path)) is None
+
+
+def test_r1_a_run_of_braces_is_refused_in_linear_time():
+    text = _get("{{BaseURL}}/" + "{" * 20000)
+    t0 = time.monotonic()
+    assert check(text) == "path"
+    assert time.monotonic() - t0 < 1.0          # NIT-5: 6.3 s at 25c769dd
+
+
+# MUST-2: any failure is a TierListError (build), False (vet), a skipped row (scan_tree)
+NEST = "id: CVE-2099-0002\ninfo: " + "[" * 30000 + "\n"
+COMPLEX = doc_text() + "? [a]\n: b\n"
+
+
+@pytest.mark.parametrize("body", [NEST, COMPLEX])
+def test_r1_odd_yaml_is_a_value_error_at_once(body):
+    t0 = time.monotonic()
+    with pytest.raises(ValueError):
+        tf.strict_load(body.encode())
+    assert time.monotonic() - t0 < 2.0           # the nest was a RecursionError after 30 s
+
+
+@pytest.mark.parametrize("body", [NEST, COMPLEX])
+def test_r1_odd_yaml_in_a_listed_row_is_a_list_error(tmp_path, body):
+    with pytest.raises(TierListError):
+        build(tmp_path, {GOOD: body})
+
+
+def test_r1_scan_tree_skips_odd_yaml(tmp_path):
+    tree = tree_with(tmp_path, {GOOD: doc_text(), "http/a.yaml": NEST, "http/b.yaml": COMPLEX})
+    assert [r for _s, r in tf.scan_tree(tree, frozenset({"examplevendor"}))] == [GOOD]
+
+
+def test_r1_any_other_failure_in_the_build_is_a_list_error(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise KeyError("x")
+    monkeypatch.setattr(tf, "entry", boom)
+    with pytest.raises(TierListError, match="KeyError"):
+        build(tmp_path, {GOOD: doc_text()})
+
+
+def test_r1_scan_tree_skips_a_row_that_fails_any_other_way(tmp_path, monkeypatch):
+    monkeypatch.setattr(tf, "entry", lambda *a, **k: (_ for _ in ()).throw(IndexError("x")))
+    assert tf.scan_tree(tree_with(tmp_path, {GOOD: doc_text()}), frozenset({"examplevendor"})) == []
+
+
+class _Raises:
+    @property
+    def vendors(self):
+        raise IndexError("x")
+
+
+@pytest.mark.parametrize("makers", [[maker_row(frozenset({"a"}))], {"m": _Raises()}, 7])
+def test_r1_tables_of_any_other_shape_are_a_list_error(monkeypatch, makers):
+    from scanengine import tiers
+    monkeypatch.setattr(tiers, "MAKER_VENDORS", makers, raising=False)
+    with pytest.raises(TierListError):
+        tf.scope_vendors()
+
+
+def test_r1_vet_is_false_on_any_failure(tmp_path):
+    item = tf.TierTemplate(None, "0" * 64, "x", "high", frozenset(), None, None, False)
+    assert tf.vet(item, tmp_path) is False
+    assert tf.vet(tf.TierTemplate(GOOD, "0" * 64, "x", "high", frozenset(), None, None, False), None) is False
+
+
+def test_r1_an_empty_list_is_a_list_error(tmp_path):
+    with pytest.raises(TierListError, match="no rows"):
+        build(tmp_path, {GOOD: doc_text()}, rels=[])
+
+
+# NIT-2: the two checks no test caught
+def test_r1_the_copy_is_hashed_again_after_writing(tmp_path, monkeypatch):
+    monkeypatch.setattr(tf, "vet", lambda *a: False)
+    with pytest.raises(TierListError, match="does not hash"):
+        build(tmp_path, {GOOD: doc_text()})
+
+
+def test_r1_a_folder_of_another_user_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(tf.os, "getuid", lambda: os.stat(tmp_path).st_uid + 1)
+    with pytest.raises(TierListError, match="private folder of ours"):
+        build(tmp_path, {GOOD: doc_text()})
+
+
+# NIT-1: an id is cut whatever its case or spacing, and under another id by its classification
+@pytest.mark.parametrize("tid, top", [
+    ("cve-2022-0342", ""), (" CVE-2022-0342 ", ""),
+    ("other-id", "  classification:\n    cve-id: CVE-2022-0342\n"),
+    ("other-id", "  classification:\n    cve-id:\n      - cve-2022-0342\n"),
+])
+def test_r1_a_cut_id_is_cut_however_written(tid, top):
+    text = doc_text(tid=tid).replace("  tags:", top + "  tags:")
+    assert tf.cut_reason(tf.strict_load(text.encode())) == "id CVE-2022-0342"
+
+
+# NIT-3: the note states the five, then ". Seen: " and what was seen
+@pytest.mark.parametrize("note, ok", [
+    (tf.FIVE + ". xxxxxxxxxxxxxxxxxxxxxxxxx", False),
+    (tf.FIVE + ". Seen: short", False),
+    (tf.FIVE + ". Seen: one GET of /status, matcher 200", True),
+])
+def test_r1_the_note_says_what_was_seen(note, ok):
+    line = f"{'0' * 64}  {GOOD}  {note}\n"
+    if ok:
+        assert tf.parse_notes(line)[0][2] == note
+    else:
+        with pytest.raises(TierListError):
+            tf.parse_notes(line)
+
+
+# SHOULD-2: the shipped list against tiers.py as it is, no stand-in. Until T6's tables are on this base it must fail
+# closed; once they are (the rebase), it must build the two shipped rows, so a T6 field rename turns this red.
+def test_r1_the_shipped_list_against_the_real_tables(tmp_path):
+    from scanengine import tiers
+    if not hasattr(tiers, "MAKER_VENDORS"):
+        with pytest.raises(TierListError, match="no maker or product table"):
+            tf.build_allowlist(LIST, NOTES, FIX, fresh(tmp_path))
+        return
+    out = tf.build_allowlist(LIST, NOTES, FIX, fresh(tmp_path))
+    assert [t.template_id for t in out] == ["CVE-2024-0012", "CVE-2025-0108"]
+    assert "paloaltonetworks" in tf.scope_vendors()

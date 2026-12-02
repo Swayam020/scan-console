@@ -83,8 +83,12 @@ FIVE = ("GET/HEAD only; no command or code runs; no credential sent; no secret, 
 _PATH = re.compile(r"\{\{(?:BaseURL|RootURL)\}\}(?:[/?][^\s]*)?")
 _REL = re.compile(r"[A-Za-z0-9._/-]+")
 _HEADER_NAME = re.compile(r"[A-Za-z0-9-]{1,64}")
-_MARKER = re.compile(r"\{\{([^}]*)\}\}")
-_HELPER = re.compile(r"[a-z_][a-z0-9_]*")
+_TOKEN = re.compile(r"\{\{([A-Za-z_][A-Za-z0-9_]{0,63})\}\}")   # r1 MUST-1: only a plain {{name}}, read in one linear pass
+_HELPERS = re.compile(r"randstr(?:_[0-9]{1,2})?")               # the only markers a path or header value may hold
+HELPER_WIDTH = 64                     # a helper's value is at most this long in the rendered request (randstr: 27)
+# r1 MUST-1: nuclei's own values for an http request; a variables key that names one (any case) could re-point the request
+BUILTINS = frozenset(n.lower() for n in ("BaseURL", "RootURL", "Hostname", "Host", "Port", "Path", "File", "Scheme",
+                                         "Input", "FQDN", "RDN", "DN", "SD", "TLD", "ip", "randstr", "interactsh-url"))
 _SHA = re.compile(r"[0-9a-f]{64}")
 
 
@@ -107,6 +111,12 @@ class TierTemplate:
 
 # --- strict YAML (D.1: duplicate keys, non-plain tags, aliases, merge keys and multi-document files fail) -------------
 
+NEST_MAX = 32                         # the pinned tree nests at most 6 deep (measured 3 Dec)
+_OPEN = (yaml.FlowSequenceStartToken, yaml.FlowMappingStartToken, yaml.BlockSequenceStartToken,
+         yaml.BlockMappingStartToken)
+_CLOSE = (yaml.FlowSequenceEndToken, yaml.FlowMappingEndToken, yaml.BlockEndToken)
+
+
 class _Strict(yaml.SafeLoader):
     def construct_mapping(self, node, deep=False):
         seen = set()
@@ -124,15 +134,21 @@ def strict_load(raw: bytes):
     """The template parsed with no tag, anchor or alias token, one document, no duplicate or merge key; else ValueError."""
     try:
         text = raw.decode("utf-8")
+        depth = 0
         for token in yaml.scan(text, Loader=yaml.SafeLoader):
             if isinstance(token, (yaml.TagToken, yaml.AnchorToken, yaml.AliasToken)):
                 raise ValueError(f"a {type(token).__name__[:-5].lower()} in the YAML")
+            depth += isinstance(token, _OPEN) - isinstance(token, _CLOSE)
+            if depth > NEST_MAX:      # r1 MUST-2: refused at once, not a RecursionError 30 s later
+                raise ValueError(f"nested deeper than {NEST_MAX}")
         loader = _Strict(text)
         try:
             return loader.get_single_data()          # a second document raises ComposerError
         finally:
             loader.dispose()
-    except (UnicodeDecodeError, yaml.YAMLError) as exc:
+    except ValueError:
+        raise
+    except Exception as exc:          # r1 MUST-2: YAMLError, a complex key's TypeError, a deep nest's RecursionError...
         raise ValueError(f"not strict YAML ({type(exc).__name__})") from exc
 
 
@@ -145,8 +161,26 @@ def _block(doc: dict):
     return lists[0][0]
 
 
-def _helpers_only(text: str) -> bool:
-    return all(_HELPER.fullmatch(m) for m in _MARKER.findall(text))
+def _plain(text: str) -> str | None:
+    """r1 MUST-1: `text` (the path after its {{BaseURL}} / {{RootURL}}, or a header value) as the request sends it, every
+    helper marker counted at HELPER_WIDTH: None when it holds a marker that is not a helper, any `{`, `}` or `§` left once
+    the helpers are taken out (a DSL call, a variable, nuclei's other marker), or a variable's name ("variables" is then
+    the caller's answer: see _fed)."""
+    out, at = [], 0
+    for m in _TOKEN.finditer(text):
+        if not _HELPERS.fullmatch(m.group(1)):
+            return None
+        out.append(text[at:m.start()])
+        out.append("x" * HELPER_WIDTH)
+        at = m.end()
+    out.append(text[at:])
+    plain = "".join(out)
+    return None if any(c in plain for c in "{}\u00a7") else plain
+
+
+def _fed(text: str, variables: dict) -> bool:
+    """True when `text` names a template variable as a marker: variables may only feed the matchers."""
+    return any(m.group(1) in variables for m in _TOKEN.finditer(text)) or "\u00a7" in text
 
 
 def _extractors_ok(block: dict) -> bool:
@@ -189,23 +223,31 @@ def passes(doc: object, raw: bytes) -> str | None:
         if type(method) is not str or method.strip().upper() not in METHODS:
             return "method"
         path = paths[0]
+        variables = doc.get("variables") or {}
+        if not isinstance(variables, dict) or any(type(k) is not str or k.lower() in BUILTINS for k in variables):
+            return "variables"        # r1 MUST-1: a key naming nuclei's own value (BaseURL...) could re-point the request
         if not _PATH.fullmatch(path):
             return "path"
-        rest = path.split("}}", 1)[1]
-        if "//" in rest or "@" in rest or "\\" in rest or not _helpers_only(rest):
-            return "path"
+        head = path[:path.index("}}") + 2]          # {{BaseURL}} or {{RootURL}}, by _PATH
+        rest = path[len(head):]
         headers = block.get("headers")
         headers = {} if headers is None else headers
-        if not isinstance(headers, dict) or any(
-                type(k) is not str or not _HEADER_NAME.fullmatch(k) or k.lower() == "host" or type(v) not in (str, int)
-                or any(c in str(v) for c in "\r\n\t") or not _helpers_only(str(v)) for k, v in headers.items()):
+        if not isinstance(headers, dict):
             return "headers"
-        variables = doc.get("variables") or {}
-        if not isinstance(variables, dict):
+        if _fed(rest, variables) or any(_fed(str(v), variables) for v in headers.values()):
             return "variables"
-        if any(m in variables for text in (rest, *(str(v) for v in headers.values())) for m in _MARKER.findall(text)):
-            return "variables"
-        rendered = f"{method} {path} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in headers.items())
+        plain = _plain(rest)
+        if plain is None or "//" in rest or "@" in rest or "\\" in rest:
+            return "path"
+        sent = {}
+        for k, v in headers.items():
+            value = _plain(str(v)) if type(v) in (str, int) else None
+            if (type(k) is not str or not _HEADER_NAME.fullmatch(k) or k.lower() == "host" or value is None
+                    or any(c in value for c in "\r\n\t")):
+                return "headers"
+            sent[k] = value
+        rendered = (f"{method} {head}{plain} HTTP/1.1\r\n"     # r1 MUST-1: the request as sent, helpers at full width
+                    + "".join(f"{k}: {v}\r\n" for k, v in sent.items()))
         if len(rendered.encode("utf-8")) > REQUEST_MAX:
             return "size"
         if not _extractors_ok(block):
@@ -227,10 +269,19 @@ def _tags(doc: dict) -> frozenset[str]:
     return frozenset(t.strip().lower() for t in str(tags or "").split(",") if t.strip())
 
 
+def _cve(value) -> str | None:
+    return value.strip().upper() if isinstance(value, str) else None
+
+
 def cut_reason(doc: dict) -> str | None:
     """D.4: why the template is dropped (a reviewed id, or the first cut tag), else None."""
-    if doc.get("id") in CUT_IDS:
-        return f"id {doc['id']}"
+    ids = {_cve(doc.get("id"))}                     # r0 NIT-1: case and spaces do not hide an id; nor does another id
+    cves = _info(doc).get("classification", {})
+    cves = cves.get("cve-id") if isinstance(cves, dict) else None
+    ids |= {_cve(c) for c in (cves if isinstance(cves, list) else [cves])}
+    hit_id = sorted(i for i in ids if i in CUT_IDS)
+    if hit_id:
+        return f"id {hit_id[0]}"
     hit = sorted(_tags(doc) & CUT_TAGS)
     return f"tag {hit[0]}" if hit else None
 
@@ -252,7 +303,17 @@ def entry(rel: str, raw: bytes, doc: dict) -> TierTemplate:
 
 def scope_vendors() -> frozenset[str]:
     """Every nuclei vendor tiers.py's maker and product tables name (D.4 scope). The tables move into tiers.py at T6 r1;
-    until they are there, nothing is in scope and every list fails (fail closed)."""
+    until they are there, nothing is in scope and every list fails (fail closed). r1 MUST-2: tables of any other shape
+    are a TierListError, whatever raised."""
+    try:
+        return _scope_vendors()
+    except TierListError:
+        raise
+    except Exception as exc:
+        raise TierListError(f"tiers.py's maker or product table cannot be read ({type(exc).__name__})") from exc
+
+
+def _scope_vendors() -> frozenset[str]:
     from scanengine import tiers     # read-only: these two tables, nothing that decides a tier (tests pin it)
     makers, products = getattr(tiers, "MAKER_VENDORS", None), getattr(tiers, "PRODUCTS", None)
     if makers is None or products is None:
@@ -346,7 +407,7 @@ def parse_notes(text: str) -> list[tuple[str, str, str]]:
         if not sep or not sep2 or not _SHA.fullmatch(sha) or not _safe_rel(rel):
             raise TierListError(f"tier notes line {n}: not '<sha256>  <path>  <note>'")
         if (not note or len(note) > NOTE_MAX or any(not 0x20 <= ord(c) <= 0x7E for c in note)
-                or FIVE not in note or len(note.replace(FIVE, "").strip(" ;.:-")) < 20):
+                or not note.startswith(FIVE + ". Seen: ") or len(note) - len(FIVE + ". Seen: ") < 20):   # r0 NIT-3
             raise TierListError(f"tier notes line {n}: the note breaks the note grammar or names nothing seen")
         rows.append((sha, rel, note))
     return rows
@@ -364,6 +425,17 @@ def _fresh_private(dest: Path) -> None:
 
 
 def build_allowlist(list_path: Path, notes_path: Path, tree: Path, dest: Path) -> tuple[TierTemplate, ...]:
+    """D.1: see _build. r1 MUST-2: ANY failure is a TierListError (the run then records "tier templates: none (list
+    error)"), whatever raised it."""
+    try:
+        return _build(list_path, notes_path, tree, dest)
+    except TierListError:
+        raise
+    except Exception as exc:
+        raise TierListError(f"tier list cannot be built ({type(exc).__name__})") from exc
+
+
+def _build(list_path: Path, notes_path: Path, tree: Path, dest: Path) -> tuple[TierTemplate, ...]:
     """The run's tier allowlist, built once per run by the guard (v6.1 D.1), all or nothing: every row of the list is a
     regular file under `tree` with the listed sha256, strict YAML, passes(), not cut (D.4), in scope, with its reviewed
     note (same sha AND path, same order, no note without a row); the bytes that were checked are written into `dest`
@@ -375,6 +447,8 @@ def build_allowlist(list_path: Path, notes_path: Path, tree: Path, dest: Path) -
         denylist = template_safety.denied()
     except (OSError, UnicodeDecodeError, template_safety.SafetyConfigError) as exc:
         raise TierListError(f"tier list or notes cannot be read ({type(exc).__name__})") from exc
+    if not rows:
+        raise TierListError("tier list: no rows (an empty list is a list error, never a quiet dark tier; r0 NIT-7)")
     if [(sha, rel) for sha, rel, _note in notes] != rows:
         raise TierListError("tier notes: one note per list row, the same sha256 and path, in the same order")
     vendors = scope_vendors()
@@ -417,7 +491,7 @@ def vet(entry: TierTemplate, dest: Path) -> bool:
     at most 64 KiB, with the entry's sha256."""
     try:
         return hashlib.sha256(read_plain(dest, entry.path, COPY_MAX)).hexdigest() == entry.sha256
-    except TierListError:
+    except Exception:                 # r1 MUST-2: any failure means the copy is not used
         return False
 
 
@@ -430,15 +504,15 @@ def scan_tree(tree: Path, vendors: frozenset[str]) -> list[tuple[str, str]]:
     root = Path(tree)
     for path in sorted((root / "http").rglob("*.yaml")):
         rel = path.relative_to(root).as_posix()
-        try:
+        try:                          # r1 MUST-2: a template that fails any way is not a row
             raw = read_plain(root, rel, COPY_MAX)
             doc = strict_load(raw)
-        except (TierListError, ValueError):
+            if passes(doc, raw) is None and cut_reason(doc) is None and rel not in denylist:
+                item = entry(rel, raw, doc)
+                if in_scope(item, vendors):
+                    rows.append((item.sha256, rel))
+        except Exception:
             continue
-        if passes(doc, raw) is None and cut_reason(doc) is None and rel not in denylist:
-            item = entry(rel, raw, doc)
-            if in_scope(item, vendors):
-                rows.append((item.sha256, rel))
     return sorted(rows, key=lambda r: r[1].encode())
 
 

@@ -639,6 +639,17 @@ def test_only_the_guard_may_import_tiers():
 # T12 (pen ruling 3 Dec): tierfilter.py may import tiers ONLY to read its two vendor tables (v6.1 D.4 scope); the pin
 # below holds it to that: no other name of tiers, no function that decides a tier, no other way in.
 TIERFILTER_TIERS_READS = frozenset({"MAKER_VENDORS", "PRODUCTS"})
+# r0 SHOULD-1 (T12 r1): the dynamic ways round an AST pin, none of which tierfilter needs
+TIERFILTER_BANNED_NAMES = frozenset({"globals", "vars", "locals", "__import__", "eval", "exec", "compile", "importlib",
+                                     "sys", "__builtins__", "breakpoint"})
+TIERFILTER_DUNDERS = frozenset({"__globals__", "__dict__", "__builtins__", "__code__", "__closure__", "__subclasses__",
+                                "__mro__", "__bases__", "__class__", "__module__", "__loader__", "__spec__"})
+# r0 SHOULD-1 + NIT-4: tierfilter imports exactly these (pure: no process, socket, clock or other scanengine module), and
+# only the guard and T6's tierselect import tierfilter.
+TIERFILTER_IMPORTS = frozenset({"hashlib", "os", "re", "stat", "dataclasses", "dataclasses.dataclass", "pathlib",
+                                "pathlib.Path", "pathlib.PurePosixPath", "yaml", "scanengine", "scanengine.template_safety",
+                                "scanengine.tiers", "__future__", "__future__.annotations"})
+TIERFILTER_IMPORTERS = frozenset({"scanengine/guard.py", "scanengine/tierselect.py"})
 
 
 def _tierfilter_tiers_problems(source: str) -> list[str]:
@@ -654,6 +665,8 @@ def _tierfilter_tiers_problems(source: str) -> list[str]:
                 problems.append(f"relative import (level {node.level}) {module!r}")
             elif module == "scanengine.tiers" or module.startswith("scanengine.tiers."):
                 problems.append(f"from {module} import {[a.name for a in node.names]}")
+            elif module != "scanengine" and any(a.name in ("tiers", "*") for a in node.names):
+                problems.append(f"from {module} import tiers (another module's tiers)")   # r0 SHOULD-1: guard.tiers
             elif module == "scanengine":
                 for alias in node.names:
                     if alias.name == "*":
@@ -669,6 +682,13 @@ def _tierfilter_tiers_problems(source: str) -> list[str]:
                     problems.append(f"import {alias.name}" + (f" as {alias.asname}" if alias.asname else ""))
         elif isinstance(node, ast.Attribute) and node.attr == "tiers":
             problems.append("an attribute named tiers")
+        elif isinstance(node, ast.Attribute) and node.attr in TIERFILTER_DUNDERS:
+            problems.append(f"{node.attr}: a way round the pin")                        # r0 SHOULD-1
+        elif isinstance(node, ast.Name) and node.id in TIERFILTER_BANNED_NAMES:
+            problems.append(f"{node.id}: a way round the pin")
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr"
+              and not (len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str))):
+            problems.append(f"getattr with a name built at run time, line {node.lineno}")
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and (
                 node.value.strip() == "tiers" or re.search(r"scanengine[./]tiers\b", node.value)):
             problems.append(f"a string naming the module: {node.value[:40]!r}")   # prose naming tiers.py is fine
@@ -732,6 +752,32 @@ def test_the_tierfilter_pin_refuses_every_other_way_in(source):
 
 def test_the_tierfilter_pin_allows_the_table_read():
     assert _tierfilter_tiers_problems(_GOOD_READ) == []
+
+
+@pytest.mark.parametrize("source", [          # T12 r1: the r0 safety review's SHOULD-1 routes (B1 and P6)
+    "from scanengine.guard import tiers as _t\n_ = _t.decide\n",
+    "from scanengine.lightjudge import tiers\ntiers.decide\n",
+    "from scanengine.guard import *\n",
+    _GOOD_READ + "globals()['ti' + 'ers']\n",
+    "import scanengine\ngetattr(scanengine, 'ti' + 'ers')\n",
+    "importlib.import_module('scanengine.ti' + 'ers')\n",
+    "sys.modules['scanengine.ti' + 'ers']\n",
+    "def f(row):\n    return type(row).__new__.__globals__['decide']\n",
+    "def f(row):\n    return row.__class__.__module__\n",
+    "def f(o, n):\n    return getattr(o, n)\n",
+    "eval('1')\n",
+])
+def test_the_tierfilter_pin_refuses_the_r0_routes(source):
+    assert _tierfilter_tiers_problems(source), source
+
+
+def test_tierfilter_imports_only_its_set_and_only_the_guard_and_tierselect_import_it():
+    path = REPO / "scanengine" / "tierfilter.py"
+    assert _imports(path) <= TIERFILTER_IMPORTS, _imports(path) - TIERFILTER_IMPORTS
+    importers = {p.relative_to(REPO).as_posix() for root in ("scanengine", "app") for p in sorted((REPO / root).rglob("*.py"))
+                 if p != path and any(m == "scanengine.tierfilter" or m.startswith("scanengine.tierfilter.")
+                                      for m in _imports(p))}
+    assert importers <= TIERFILTER_IMPORTERS, importers
 
 
 def test_tiers_is_pure():
