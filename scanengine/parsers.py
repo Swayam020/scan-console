@@ -137,6 +137,38 @@ def parse_nuclei(path: Path) -> list[dict]:
     return nuclei_lines(path)[0]
 
 
+def nuclei_line_ip(f) -> str | None:
+    """NEXT 423: the address one nuclei line names (its ip, else its host URL's host name, else ""), or None when the line is
+    unreadable: not an object, a template-id that is not text, no info object, an ip or host that is not text (a list, an
+    object, a number), or a host that will not split. A list ip took inventory.build down (unhashable); the web stage's
+    carry read the same line. null reads as missing, as a key nuclei left out. nuclei_lines and webcarry's baseline both
+    read lines through this, so the two never disagree on which lines count."""
+    if not isinstance(f, dict) or not isinstance(f.get("template-id"), str) or not isinstance(f.get("info"), dict):
+        return None
+    return nuclei_line_address(f)
+
+
+def nuclei_line_address(f: dict) -> str | None:
+    """The address part of nuclei_line_ip alone (any object, whatever its template-id): its ip, else its host URL's host name,
+    else ""; None when the ip or host is not text or null, or the host will not split. webcarry.finding_address reads every
+    raw line through this (safety r0 MUST-1: the B3 shared copy read a bad line there and took the web stage down)."""
+    raw_ip, raw_host = f.get("ip"), f.get("host")
+    if not isinstance(raw_ip, (str, type(None))) or not isinstance(raw_host, (str, type(None))):
+        return None
+    try:
+        return raw_ip or urlsplit(raw_host or "").hostname or ""
+    except ValueError:                                    # a host that will not split ("http://[192.0.2.5")
+        return None
+
+
+def nuclei_port(port) -> int | None:
+    """The port a nuclei line names: ASCII digits only (pen 2 Dec, NEXT 423: "²" passed str.isdigit() and raised in int(), and
+    "٣" read as 3), at most 5 of them (a longer string is no port, and past 4300 digits int() raises); anything else is no
+    port, as a missing one."""
+    text = str(port or "")
+    return int(text) if len(text) <= 5 and text.isascii() and text.isdigit() else None
+
+
 def nuclei_lines(path: Path) -> tuple[list[dict], int]:
     """The findings, and the number of lines that held none: nine results read off twelve lines is a
     different fact from nine results, and `jsonl` below counts the same thing the same way (audit
@@ -149,17 +181,17 @@ def nuclei_lines(path: Path) -> tuple[list[dict], int]:
             continue
         try:
             f = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):              # safety r0 NIT-1: a line nested past Python's limit, too
             dropped += 1
             continue                                      # torn line, the writer was killed
-        if not isinstance(f, dict) or "template-id" not in f or not isinstance(f.get("info"), dict):
+        ip = nuclei_line_ip(f)                            # NEXT 423: None = a line that holds no usable finding
+        if ip is None:
             dropped += 1
             continue
-        ip = f.get("ip") or urlsplit(f.get("host", "")).hostname or ""
         port = f.get("port")
         results.append({"template": f["template-id"], "severity": f["info"].get("severity", "unknown"),
                         "name": f["info"].get("name", ""), "ip": ip,
-                        "port": int(port) if str(port or "").isdigit() else None,
+                        "port": nuclei_port(port),
                         "matched": f.get("matched-at", f.get("host", "")),
                         "extracted": f.get("extracted-results", []),
                         # NEXT 354: additive; the template's tags and the CVE ids its classification names
@@ -182,7 +214,7 @@ def jsonl(path: Path) -> tuple[list[dict], int]:
             continue
         try:
             obj = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):              # NEXT 423 safety r0 NIT-1: nested past Python's limit, too
             bad += 1
             continue
         if isinstance(obj, dict):

@@ -231,8 +231,8 @@ def test_a_merged_device_without_an_agent_on_either_address_shows_none():
 
 def test_the_merge_never_reaches_a_probe_target_the_guard_scope_or_the_fragile_marks():
     """Pen Q-401-S: samehost's output goes only to analyse (inventory, findings, plan counts, the diff), the report, and
-    the vulnerability step's rows (vulns attach); never to a module that picks targets, the Guard, scope or the fragile
-    marks. Every function that names samehost is listed here; a new one fails this test until it is reviewed (C6)."""
+    the vulnerability step's rows (vulns attach), and (NEXT 419) the console's live view before analyse (display only); never
+    to a module that picks targets, the Guard, scope or the fragile marks. Every function that names samehost is listed here; a new one fails this test until it is reviewed (C6)."""
     import ast
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
@@ -245,7 +245,8 @@ def test_the_merge_never_reaches_a_probe_target_the_guard_scope_or_the_fragile_m
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and "samehost" in ast.unparse(node):
                 users.add(f"{f.relative_to(root)}:{node.name}")
     assert users == {"scanengine/analyse.py:analyse", "scanengine/pipeline.py:_vulns_stage",
-                     "scanengine/cli.py:_vulns_step", "scanengine/evalcorpus.py:run_case"}
+                     "scanengine/cli.py:_vulns_step", "scanengine/evalcorpus.py:run_case",
+                     "app/feedview.py:live_devices"}     # NEXT 419: the console's live view, display only (C6 review)
     # product r0 nit: an import under another name (module level or inside a function) is a caller too
     importers = set()
     for f in sorted((root / "scanengine").rglob("*.py")) + sorted((root / "app").rglob("*.py")):
@@ -255,7 +256,7 @@ def test_the_merge_never_reaches_a_probe_target_the_guard_scope_or_the_fragile_m
             if any("samehost" in n for n in names) or "samehost" in mod:
                 importers.add(str(f.relative_to(root)))
     assert importers == {"scanengine/analyse.py", "scanengine/pipeline.py", "scanengine/cli.py",
-                         "scanengine/evalcorpus.py"}
+                         "scanengine/evalcorpus.py", "app/feedview.py"}        # NEXT 419
 
 
 
@@ -274,3 +275,13 @@ def test_a_shared_mac_is_a_second_signal_but_never_over_names_that_disagree():
     assert one["ips"] == ["192.0.2.11", "192.0.2.69"]
     a, b = samehost.merge([_dev("192.0.2.11", mac, netbios="A"), _dev("192.0.2.69", mac, netbios="B")])
     assert any("different names" in e for e in a["evidence"]) and b["ips"] == ["192.0.2.69"]
+
+
+def test_safety_r0_minor2_a_key_on_many_devices_lists_a_bounded_number_of_addresses():
+    """NEXT 423/419 safety r0 MINOR-2: the cloned-key note listed every holder on every holder (quadratic; the live view
+    rebuilds it each poll): it names at most NOTE_IDS_SHOWN addresses and how many more."""
+    devs = [_dev(f"192.0.2.{i}") for i in range(1, 41)]
+    out = samehost.merge(devs)
+    note = next(e for e in out[0]["evidence"] if "40 devices" in e)
+    assert note.count("192.0.2.") == samehost.NOTE_IDS_SHOWN and "and 32 more" in note
+    assert len(note) < 400
