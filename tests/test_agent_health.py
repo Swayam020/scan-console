@@ -218,7 +218,7 @@ def test_report_coverage_tells_active_silent_and_absent_apart(tmp_path, lab_site
     from test_report_context import NOW
     ctx = report.build_context(health_run(tmp_path), lab_site, NOW)
     assert ctx["kpis"]["agents"] == {"checked": True, "devices": 1, "addresses": 2,
-                                     "not_reporting": 1}
+                                     "not_reporting": 1, "status_unknown": 0}
     cov = ctx["coverage"]
     assert [a["id"] for a in cov["with_agent"]] == ["192.0.2.5"]
     assert [(a["id"], a["agent_name"], a["status"]) for a in cov["not_reporting"]] == [

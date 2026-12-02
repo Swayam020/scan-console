@@ -95,7 +95,8 @@ def facts_of(ctx: dict, devices: list[dict], site: Site | None) -> dict:
             "count": len(f["devices"]), "by_role": dict(sorted(by_role.items())),
             "without_agent": sum(1 for r in hit if r.get("agent") == "no"),
             "agent_not_reporting": sum(1 for r in hit if r.get("agent_status") not in
-                                       (None, "active", "absent", "not checked")),
+                                       (None, "active", "absent", "not checked", "unknown")),
+            "agent_status_unknown": sum(1 for r in hit if r.get("agent_status") == "unknown"),   # NEXT 432 N6
             # UNCONF-MARK-1: the analyst sees which hits rest only on unconfirmed ports
             "devices": [{"id": d["id"], "name": d["name"],
                          **({"unconfirmed_ports": d["unconfirmed_ports"]}

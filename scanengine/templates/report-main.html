@@ -298,7 +298,7 @@ annotated is unknown:</p>
 <p id="no-siem">No SIEM is configured for this site.</p>
 {% else %}
 {% if coverage.checked %}
-<p>The run looked every device up in the SIEM agent register: {{ kpis.agents.devices }} of {{ kpis.devices }} devices have an active agent, {{ coverage.not_reporting | length }} have an agent installed but not reporting, and {{ kpis.devices - kpis.agents.devices - coverage.not_reporting | length }} have no agent registered.</p>
+<p>The run looked every device up in the SIEM agent register: {{ kpis.agents.devices }} of {{ kpis.devices }} devices have an active agent, {{ coverage.not_reporting | length }} have an agent installed but not reporting, {% if coverage.status_unknown %}{{ coverage.status_unknown | length }} have an agent installed whose status the scanner does not know, {% endif %}and {{ kpis.devices - kpis.agents.devices - coverage.not_reporting | length - coverage.status_unknown | length }} have no agent registered.</p>
 {% if fleet %}<p id="fleet-line">{{ fleet.line }}{% if fleet.not_reporting %} (Appendix F){% endif %}.</p>{% endif %}
 {% if coverage.with_agent %}
 <h3>Active agent</h3>
@@ -312,6 +312,13 @@ annotated is unknown:</p>
 <table><thead><tr><th>Device</th><th>Name</th><th>SIEM agent</th><th>Status</th><th>Last keepalive</th></tr></thead>
 <tbody>
 {% for a in coverage.not_reporting %}<tr><td class="mono">{{ a.id }}</td><td>{{ a.name }}</td><td>{{ a.agent_name }}</td><td>{{ a.status }}</td><td>{{ a.last_keepalive }}</td></tr>
+{% endfor %}</tbody></table>
+{% endif %}
+{% if coverage.status_unknown %}
+<h3>Agent installed, status unknown</h3>
+<table><thead><tr><th>Device</th><th>Name</th><th>SIEM agent</th><th>Status</th><th>Last keepalive</th></tr></thead>
+<tbody>
+{% for a in coverage.status_unknown %}<tr><td class="mono">{{ a.id }}</td><td>{{ a.name }}</td><td>{{ a.agent_name }}</td><td>{{ a.status }}</td><td>{{ a.last_keepalive }}</td></tr>
 {% endfor %}</tbody></table>
 {% endif %}
 {% if coverage.previous_agents %}

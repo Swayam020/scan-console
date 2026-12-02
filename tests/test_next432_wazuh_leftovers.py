@@ -171,3 +171,158 @@ def test_a_register_mostly_unreadable_is_not_checked(tmp_path, bad, verdict):
 def test_the_inventory_and_the_fleet_agree_on_a_unreadable_register(tmp_path):
     (tmp_path / inventory.AGENTS_TXT).write_bytes(b"garbage\nmore garbage\n")
     assert inventory.fleet(tmp_path, []) is None
+
+
+# --- N6 (429 r0 NIT-6): `unknown` is its own state, never filed under "installed, not reporting" ----------------------
+# N5 (429 r0 NIT-5): the Live UI shows it as the report does, `unknown (<word>)`, cut and printable, and counts it apart.
+
+import json as _json                                                     # noqa: E402
+from pathlib import Path                                                 # noqa: E402
+
+from scanengine import analyst, report                                   # noqa: E402
+from scanengine.inventory import agent_not_reporting, agent_status_unknown    # noqa: E402
+from test_agent_health import SILENT, dev                                # noqa: E402
+from test_next429_unknown_status import lab_site, unknown_run            # noqa: E402,F401  (fixture)
+
+STATES = {"active": (False, False), "disconnected": (True, False), "never_connected": (True, False),
+          "pending": (True, False), "upgrading": (False, True), "": (False, True), "Active": (False, True)}
+
+
+@pytest.mark.parametrize("raw, want", STATES.items(), ids=[k or "blank" for k in STATES])
+def test_not_reporting_and_status_unknown_are_two_states(raw, want):
+    d = dev("windows", dict(SILENT, status=raw))
+    assert (agent_not_reporting(d), agent_status_unknown(d)) == want
+
+
+def test_no_agent_and_not_checked_are_neither():
+    for d in (dev("windows", None), dev("windows", None, checked=False)):
+        assert not agent_not_reporting(d) and not agent_status_unknown(d)
+
+
+def test_the_report_files_unknown_apart_from_not_reporting(tmp_path, lab_site):
+    from test_report_context import NOW
+    ctx = report.build_context(unknown_run(tmp_path, "upgrading"), lab_site, NOW)
+    assert ctx["kpis"]["agents"] == {"checked": True, "devices": 1, "addresses": 2, "not_reporting": 0,
+                                     "status_unknown": 1}
+    cov = ctx["coverage"]
+    assert cov["not_reporting"] == []
+    assert [(a["id"], a["agent_name"], a["status"]) for a in cov["status_unknown"]] == [
+        ("192.0.2.9", "admin.lab", "unknown (upgrading)")]
+    assert "1 of 3 devices run an active SIEM agent; 1 more has one installed whose status is unknown" \
+        in ctx["summary_points"]
+    html = report.render_main(ctx)
+    assert "installed but not reporting" not in html.lower().replace("0 have an agent installed but not reporting", "")
+    assert "Agent installed, status unknown" in html and "unknown (upgrading)" in html
+    assert "1 have an agent installed whose status the scanner does not know" in html
+
+
+def test_the_analyst_counts_unknown_apart(tmp_path, lab_site):
+    from test_report_context import NOW
+    index = analyst.build_facts(unknown_run(tmp_path, "upgrading"), lab_site, NOW)["index"]
+    data = index["F:no-agent"]["data"]                     # the fixture's finding names the camera and the odd host
+    assert (data["agent_not_reporting"], data["agent_status_unknown"]) == (0, 1)
+
+
+def test_console_kpis_count_unknown_apart():
+    from app.rundata import RunData, kpis
+    devices = [dev("windows", SILENT), dev("windows", dict(SILENT, status="active")),
+               dev("windows", dict(SILENT, status="upgrading")), dev("windows", None)]
+    k = kpis(RunData(site="lab", run_id="20261112_140000", dir=Path("."), state={}, devices=devices))
+    assert (k["agented_devices"], k["agent_not_reporting"], k["agent_status_unknown"]) == (1, 1, 1)
+
+
+def test_the_device_page_and_hosts_filter_say_status_unknown(tmp_path):
+    from test_web_hosts import DEVICE_B, RUN_ID, SITE, build as build_hosts, plant as plant_hosts
+    runs_root, client = build_hosts(tmp_path)
+    odd = dict(DEVICE_B, wazuh=dict(SILENT, os="Linux", status="upgrading", other_agents=[]))
+    plant_hosts(runs_root, RUN_ID, devices=[odd])
+    body = client.get(f"/runs/{SITE}/{RUN_ID}/hosts/192.0.2.20").text
+    assert "installed, not reporting" not in body and 'id="agent-status-unknown"' in body
+    assert "installed, status unknown" in body and "unknown (upgrading)" in body
+    assert "192.0.2.20" in client.get(f"/runs/{SITE}/{RUN_ID}/hosts", params={"agent": "unknown"}).text
+    assert "192.0.2.20" not in client.get(f"/runs/{SITE}/{RUN_ID}/hosts", params={"agent": "not-reporting"}).text
+
+
+def test_the_cli_summary_counts_unknown_apart(tmp_path):
+    from scanengine import cli
+    devices = [dict(dev("windows", SILENT), id="192.0.2.9", ips=["192.0.2.9"]),
+               dict(dev("windows", dict(SILENT, status="upgrading")), id="192.0.2.10", ips=["192.0.2.10"])]
+    (tmp_path / "inventory.json").write_text(_json.dumps(devices))
+    (tmp_path / "findings.json").write_text(_json.dumps({"findings": [], "rule_errors": []}))
+    line = cli.summary(tmp_path).splitlines()[0]
+    assert "agent installed, not reporting 1" in line and "agent status unknown 1" in line
+
+
+# --- N5: feed.js ------------------------------------------------------------------------------------------------------
+
+import test_ui_settings_static as sts                                    # noqa: E402
+from test_uip_a3_one_stop_source_node import UI, _node                   # noqa: E402
+
+FEED = UI / "feed.js"
+
+
+def _agent(recs):
+    src = f"""(async () => {{
+const f = await import({_json.dumps(FEED.as_uri())});
+console.log(JSON.stringify({_json.dumps(recs)}.map((r) => [f.agentState(r), f.agentLabel(r)])));
+}})();"""
+    return _node(src)
+
+
+@sts.needs_node
+def test_live_labels_an_unknown_word_as_the_report_does():
+    long = "x" * 60
+    got = _agent([{"wazuh_checked": True, "wazuh": {"status": "upgrading"}},
+                  {"wazuh_checked": True, "wazuh": {"status": "act‮ive"}},
+                  {"wazuh_checked": True, "wazuh": {"status": long}},
+                  {"wazuh_checked": True, "wazuh": {"status": ""}},
+                  {"wazuh_checked": True, "wazuh": {"status": 3}},
+                  {"wazuh_checked": True, "wazuh": {"status": "Active"}},
+                  {"wazuh_checked": True, "wazuh": {"status": "a b c d"}},
+                  {"wazuh_checked": True, "wazuh": {"status": "\U0001f600" * 41}}])
+    assert got == [["unknown", "Monitoring agent status unknown (upgrading)"],
+                   ["unknown", "Monitoring agent status unknown (act?ive)"],
+                   ["unknown", f"Monitoring agent status unknown ({'x' * 40})"],
+                   ["unknown", "Monitoring agent status unknown"],
+                   ["unknown", "Monitoring agent status unknown"],
+                   ["unknown", "Monitoring agent status unknown (Active)"],
+                   ["unknown", "Monitoring agent status unknown (a b?c?d)"],
+                   ["unknown", f"Monitoring agent status unknown ({chr(0x1f600) * 40})"]]
+
+
+@sts.needs_node
+def test_live_keeps_the_known_states_and_the_legacy_record():
+    got = _agent([{"wazuh_checked": True, "wazuh": {"status": s}} for s in
+                  ("active", "disconnected", "never_connected", "pending")]
+                 + [{"wazuh_checked": True, "wazuh": {"name": "pc"}}, {"wazuh_checked": True, "wazuh": None},
+                    {"wazuh_checked": False, "wazuh": {"status": "active"}}])
+    assert got == [["active", "Monitoring agent active"], ["disconnected", "Monitoring agent not reporting"],
+                   ["never_connected", "Monitoring agent never connected"], ["pending", "Monitoring agent pending"],
+                   ["active", "Monitoring agent active"], ["absent", "No monitoring agent"],
+                   ["not-checked", "Monitoring coverage not checked"]]
+
+
+def test_live_counts_unknown_apart_and_the_monitoring_page_shows_it():
+    feed, page = FEED.read_text(), (UI / "pages" / "monitoring.js").read_text()
+    assert "const agents = { active: 0, silent: 0, unknown: 0, absent: 0, not_checked: 0 };" in feed
+    assert "else if (v.agent === 'unknown') agents.unknown += 1;" in feed
+    assert "[a.unknown, 'watched, status unknown']" in page and "g.unknown" in page
+
+
+def test_the_dashboard_counts_unknown_apart(tmp_path, monkeypatch):
+    from test_report_context import AGENTED, CAMERA, WORKSTATION, plant as plant_run
+    from test_site import make_site
+    from test_theme import client_over
+    client = client_over(tmp_path, monkeypatch)
+    make_site(tmp_path / "sites")
+    silent = dict(WORKSTATION, id="192.0.2.10", ips=["192.0.2.10"], wazuh=dict(SILENT, name="b.lab", other_agents=[]))
+    odd = dict(WORKSTATION, wazuh=dict(SILENT, name="a.lab", status="upgrading", other_agents=[]))
+    from test_report_context import run_files
+    plant_run(tmp_path, artefacts=run_files({"inventory.json": [AGENTED, CAMERA, silent, odd]}))
+    page = client.get("/classic").text
+    assert 'data-not-reporting="1"' in page and 'data-status-unknown="1"' in page
+    assert "1 installed, not reporting" in page and "1 installed, status unknown" in page
+    assert "1 more have an agent that is not reporting; 1 more have an agent whose status is unknown" in page
+    bar = page[page.index('<div class="coverage-bar"'):page.index("</div>", page.index('<div class="coverage-bar"'))]
+    assert bar.count('class="on"') == 1 and bar.count('class="silent"') == 1 and bar.count('class="agent-unknown"') == 1
+    assert '<span class="agent-unknown">Installed, status unknown</span>' in page

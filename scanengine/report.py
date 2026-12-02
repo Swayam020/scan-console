@@ -42,7 +42,8 @@ from scanengine.estimate import duration_text, over_twice
 from scanengine.guard import _kill_group
 from scanengine.intensity import (KEYS, NMAP_HOSTGROUP_MAX, PRESETS, Intensity, clamp_to_ceiling,
                                   nmap_lone_rate, run_speed_line)
-from scanengine.inventory import agent_active, agent_status, agent_status_text, fleet
+from scanengine.inventory import (agent_active, agent_not_reporting, agent_status, agent_status_text,
+                                  agent_status_unknown, fleet)
 from scanengine.rules import SEVERITIES
 from scanengine.run import COUNTS_NOT_SHOWN, RunState, left_out_labels, run_id_ok
 from scanengine.scope import ip_key, parse_ipv4
@@ -156,7 +157,8 @@ def _kpis(devices: list[dict], findings: list[dict], wazuh: dict | None, is_frag
     checked = bool(devices) and all(d.get("wazuh_checked") for d in devices)
     # monitored = an active agent; one installed but silent is its own count, never "covered"
     agented = [d for d in devices if agent_active(d)] if checked else []
-    silent = [d for d in devices if d.get("wazuh") and not agent_active(d)] if checked else []
+    silent = [d for d in devices if agent_not_reporting(d)] if checked else []
+    odd = [d for d in devices if agent_status_unknown(d)] if checked else []     # NEXT 432 N6: apart from silent
     by_severity = dict.fromkeys(SEVERITIES, 0)     # all five, always, so the template can loop
     for f in findings:
         by_severity[f["severity"]] += 1
@@ -194,7 +196,7 @@ def _kpis(devices: list[dict], findings: list[dict], wazuh: dict | None, is_frag
             "unknown_role": len(unclassified.unknown(devices)),
             "agents": {"checked": checked, "devices": len(agented),
                        "addresses": sum(len(d["ips"]) for d in agented),
-                       "not_reporting": len(silent)},
+                       "not_reporting": len(silent), "status_unknown": len(odd)},
             "findings_by_severity": by_severity,
             "high_or_critical": by_severity["critical"] + by_severity["high"],
             "alerts_from_scan": alerts if isinstance(alerts, int) and not isinstance(alerts, bool)
@@ -301,10 +303,12 @@ def _summary_points(findings: list[dict], kpis: dict, siem_configured: bool = Tr
         points.append("No SIEM is configured for this site")
         return points
     agents = kpis["agents"]
-    silent = agents.get("not_reporting", 0)
+    silent, odd = agents.get("not_reporting", 0), agents.get("status_unknown", 0)
     points.append(f"{agents['devices']} of {kpis['devices']} devices run an active SIEM agent"
                   + (f"; {silent} more {'has' if silent == 1 else 'have'} one installed but not "
                      "reporting" if silent else "")
+                  + (f"; {odd} more {'has' if odd == 1 else 'have'} one installed whose status is unknown"
+                     if odd else "")
                   if agents["checked"] else "SIEM agent coverage was not checked in this run")
     points.append(f"The SIEM raised {plural(kpis['alerts_from_scan'], 'alert')} about the scan"
                   if kpis["alerts_from_scan"] is not None else "SIEM alerts were not checked")
@@ -367,8 +371,12 @@ def _coverage(devices: list[dict], kpis: dict, wazuh: dict | None, site: Site | 
             "not_reporting": [{"id": d["id"], "name": _device_name(d),
                                "agent_name": d["wazuh"]["name"], "status": agent_status_text(d),
                                "last_keepalive": _keepalive(d["wazuh"].get("last_keepalive"), site)}
-                              for d in devices if checked and d.get("wazuh")
-                              and not agent_active(d)],
+                              for d in devices if checked and agent_not_reporting(d)],
+            # NEXT 432 N6: a status the scanner does not know, shown as `unknown (<word>)`, never under "not reporting"
+            "status_unknown": [{"id": d["id"], "name": _device_name(d),
+                                "agent_name": d["wazuh"]["name"], "status": agent_status_text(d),
+                                "last_keepalive": _keepalive(d["wazuh"].get("last_keepalive"), site)}
+                               for d in devices if checked and agent_status_unknown(d)],
             "without_agent_by_role": by_role, "without_agent_other": other,
             # FM1: a device that answered on an address whose only registrations were too dark to
             # assign to it: no agent of its own, and this says whose address it was last.

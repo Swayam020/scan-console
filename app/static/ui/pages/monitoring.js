@@ -15,7 +15,7 @@ export function mount(host, feed, ctx) {
     // a missing count is "—", never a zero (pen nit, 4c320839)
     const body = !connected
       ? '<p class="steel">No monitoring system is connected, so this scan did not check which devices one watches. Everything else here works without one.</p>'
-      : `<div class="mo-nums">${[[a.active, 'watched and reporting'], [a.silent, 'watched but silent'], [a.absent, 'not watched'], [a.not_checked, 'not checked']]
+      : `<div class="mo-nums">${[[a.active, 'watched and reporting'], [a.silent, 'watched but silent'], [a.unknown, 'watched, status unknown'], [a.absent, 'not watched'], [a.not_checked, 'not checked']]
         .map(([n, l]) => `<div><b class="${n == null ? 'mo-nc' : ''}">${n == null ? '—' : fmt(n)}</b><span>${l}</span></div>`).join('')}</div><p class="quiet">Of ${fmt(lan)} ${ctx.model.pl(lan, 'device', 'devices')} on the inside networks, from this scan.</p>`;
     return `<section class="panel mo-gap"><div class="panel-h"><h2>Seen by your monitoring</h2><span class="chip">${connected ? 'From this scan' : 'Not connected'}</span></div><div class="panel-b">${body}</div></section>`;
   }
@@ -47,7 +47,7 @@ export function mount(host, feed, ctx) {
       <section class="panel mo-feed"><div class="panel-h"><h2>Alerts</h2></div><div class="panel-b"><p class="steel">No alerts yet. When a repeating scan finds a change, it is listed here with the device, what changed and when.</p></div></section></div>`;
   }
   let last = '', timer = 0;
-  const sig = () => { const t = ctx.model.totals(feed.state), g = feed.state.counts?.agents || {}; return [heldEnd(ctx), JSON.stringify(feed.meta.knowledge_base ?? null), t.devices, t.ports, t.matches, t.kev, feed.state.phase.live, ctx.model.matchingRan(feed.state), g.active, g.silent, g.absent, g.not_checked].join('|'); };
+  const sig = () => { const t = ctx.model.totals(feed.state), g = feed.state.counts?.agents || {}; return [heldEnd(ctx), JSON.stringify(feed.meta.knowledge_base ?? null), t.devices, t.ports, t.matches, t.kev, feed.state.phase.live, ctx.model.matchingRan(feed.state), g.active, g.silent, g.unknown, g.absent, g.not_checked].join('|'); };
   const tick = () => { if (timer) return; timer = setTimeout(() => { timer = 0; const s = sig(); if (s !== last) { last = s; render(); } }, 250); };
   const offs = ['reset', 'device', 'vuln', 'update', 'run'].map((ev) => feed.on(ev, ev === 'reset' ? () => { last = sig(); render(); } : tick));
   const redraw = () => { last = sig(); render(); };

@@ -80,6 +80,20 @@ def agent_active(device: dict) -> bool:
     return agent_status(device) == ACTIVE
 
 
+NOT_REPORTING = ("disconnected", "never_connected", "pending")
+
+
+def agent_not_reporting(device: dict) -> bool:
+    """Installed, not reporting: a registered agent in one of the register's own silent states. An `unknown` status is
+    not this (NEXT 432 N6): the scanner does not know what that word means, so it is counted and shown apart."""
+    return isinstance(device.get("wazuh"), dict) and agent_status(device) in NOT_REPORTING
+
+
+def agent_status_unknown(device: dict) -> bool:
+    """Installed, status unknown: a registered agent whose status is none of KNOWN_STATUSES (NEXT 429 O2, 432 N6)."""
+    return isinstance(device.get("wazuh"), dict) and agent_status(device) == UNKNOWN
+
+
 def _rank(agent: dict) -> tuple:
     """Sort key, best first: the active registration, then the freshest keepalive."""
     keep = agent.get("last_keepalive")
