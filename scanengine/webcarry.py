@@ -71,6 +71,11 @@ _COOKIE_SPLIT = re.compile(rf", (?={_COOKIE_TOKEN}=)")
 _COOKIE_NAMED = re.compile(rf"\s*({_COOKIE_TOKEN})=")
 
 
+def _ascii_lower(text: str) -> str:
+    """text with ASCII A-Z lowercased and every other character kept (NEXT 422)."""
+    return text.encode("utf-8", "surrogatepass").lower().decode("utf-8", "surrogatepass")
+
+
 def _cookie(value: str) -> str:
     """One Set-Cookie reduced to `name=` and its attribute flags: value, expires, max-age dropped. The "=" stays, so the
     reduced item is itself a named cookie and reduces to itself (cookie_list is idempotent)."""
@@ -84,7 +89,11 @@ def _cookie(value: str) -> str:
             attrs.append(key)
         elif key in _COOKIE_VALUED:
             val = val.strip()
-            attrs.append(f"{key}={val if key == 'path' else val.lower()}")
+            # NEXT 422 (383 r2 NIT-2): ASCII letters only; str.lower() turns U+212A KELVIN SIGN into 'k', so a joiner could
+            # appear after the reduction and cookie_list was not idempotent. bytes.lower() lowercases A-Z only, at C speed
+            # (safety r0 MINOR-1: a per-character loop cost ~200x on a hostile megabyte Domain); surrogatepass keeps a lone
+            # surrogate from the JSON as it is
+            attrs.append(f"{key}={val if key == 'path' else _ascii_lower(val)}")
     return "; ".join([name, *sorted(attrs)])
 
 
