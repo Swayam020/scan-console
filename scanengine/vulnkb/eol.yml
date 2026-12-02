@@ -1,0 +1,70 @@
+# End-of-life dates for NEXT 403 (scanengine/eol.py; pen rulings 403-RULINGS, 2 Dec 2026).
+# Source: endoflife.date product pages (one URL per product below); for VMware ESXi the date is the end of GENERAL
+# support (Broadcom's lifecycle; endoflife.date/esxi mirrors it), and technical guidance runs on after it.
+# As of 2026-12-02 every date here was entered by hand from memory, NOT read from its source: each product says
+# `verified: false` until the laptop's research note R20 (research/notes) checks every date against its source page.
+# This file is pinned in git, dated here, and never fetched: no scan, rebuild or update reads anything from the network
+# for it. A new or changed date is a reviewed commit.
+#
+# Rules for this file (as vmsa_builds.yml / not_server.yml):
+# - a product is read only with `verified: true`; until then load() skips it (every product below is unverified today);
+# - slug: lower-case letters, digits and "-" (it becomes the rule id `end-of-life:<slug>-<cycle>`, never a word another
+#   reader acts on: kev, banner, smb); a cycle is "MAJOR.MINOR" and its date the day support ended;
+# - ends: end-of-life (upstream stops releasing fixes; a distribution may still patch its own build) or general-support
+#   (the vendor's general support ended; the finding says so and never claims no fix exists);
+# - match is one of: nmap_product (a list of nmap's product names, exact, with a version recorded), nuclei_template (a
+#   detection whose extracted value is the version), hypervisor_product_line (the hypervisor read's productLineId,
+#   confirmed only);
+# - only cycles already past (or near) their end are listed; a cycle not listed is no finding, never "supported";
+# - left out on purpose (403-RULINGS 3-4): lighttpd and OpenSSH (no vendor end-of-life date), Prometheus and PHP (no
+#   exact version any of our tools records: nmap names neither on the office services).
+products:
+  kubernetes:
+    name: Kubernetes
+    match: {nuclei_template: kubernetes-version}
+    ends: end-of-life
+    source: https://endoflife.date/kubernetes
+    verified: false
+    cycles:
+      "1.25": 2023-10-28
+      "1.26": 2024-02-28
+      "1.27": 2024-06-28
+      "1.28": 2024-10-28
+      "1.29": 2025-02-28
+      "1.30": 2025-06-28
+      "1.31": 2025-10-28
+      "1.32": 2026-02-28
+      "1.33": 2026-06-28
+  vmware-esxi:
+    name: VMware ESXi
+    match: {hypervisor_product_line: embeddedEsx}
+    ends: general-support
+    source: https://endoflife.date/esxi
+    verified: false
+    cycles:
+      "5.5": 2018-09-19
+      "6.0": 2020-03-12
+      "6.5": 2022-10-15
+      "6.7": 2022-10-15
+      "7.0": 2025-10-02
+  nginx:
+    name: nginx
+    match: {nmap_product: [nginx]}
+    ends: end-of-life
+    source: https://endoflife.date/nginx
+    verified: false
+    cycles:
+      "1.18": 2021-04-20
+      "1.20": 2022-05-24
+      "1.22": 2023-04-11
+      "1.24": 2024-04-23
+      "1.26": 2025-04-23
+  apache-httpd:
+    name: Apache HTTP Server
+    match: {nmap_product: [Apache httpd]}
+    ends: end-of-life
+    source: https://endoflife.date/apache-http-server
+    verified: false
+    cycles:
+      "2.0": 2013-07-10
+      "2.2": 2017-07-11
