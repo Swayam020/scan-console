@@ -1588,3 +1588,22 @@ def test_a_failed_sample_gives_no_baseline_whatever_the_judge_says(g, tmp_path, 
     assert (A, 22) not in g._baseline and g._baseline_skip[(A, 22)] == guard_mod.SKIPPED_NO_BASELINE
     assert g._health_why[A]["reason"] == guard_mod.STOPPED_AT_BASELINE and pings["calls"] == []
     assert [r["baseline"] for r in health_lines(tmp_path) if r["result"] == "BASELINE"] == [None]
+
+
+@pytest.mark.parametrize("left", ["raises", "nan", "text"])
+def test_a_window_that_cannot_be_read_when_the_final_record_is_kept_keeps_none(g, tmp_path, wire, pings, monkeypatch,
+                                                                              left):
+    """r2 S1, fail closed: when the final record would be kept, a window whose seconds left cannot be read counts as
+    ended: no record, no FINAL line, WindowEnded."""
+    based(g, (A, 22))
+    g._deep_step_ended(A, 22)
+
+    def bad():
+        if left == "raises":
+            raise ValueError("unreadable")
+        return float("nan") if left == "nan" else "60"
+    pings["hook"] = lambda: monkeypatch.setattr(g, "window_left", bad)
+    with pytest.raises(WindowEnded):
+        g.final_check(A)
+    assert (A, B) not in g._final and g._light_busy == set()
+    assert not [r for r in health_lines(tmp_path) if r["result"] == "FINAL"]

@@ -112,9 +112,10 @@ http if (ip, port, http) is planned (https only where that port's tls light read
   the address's baseline ping got no answer ("ping not sent: no answer at baseline") or the address was never pinged
   at baseline ("ping not sent: no baseline ping"); both read as lost. What the wall cuts is "not checked: time"; what
   an error cuts (a failed audit write) is "not checked: error", lost, and the record is still kept before the error
-  propagates. Its gate is the one above minus three: the stopped set (it runs after a stop by design), a leave_alone
-  cap [J], and the read-table and tls-kind vets (it uses each port's recorded pair, never a re-derived one); never-ports
-  are per port, as said. Kept as `_final[device]`, audited (FINAL).
+  propagates, unless the run is over by then (a Stop or window end, read under the lock: no record, Stopped /
+  WindowEnded raised). Its gate is the one above minus three: the stopped set (it runs after a stop by design), a
+  leave_alone cap [J], and the read-table and tls-kind vets (it uses each port's recorded pair, never a re-derived
+  one); never-ports are per port, as said. Kept as `_final[device]`, audited (FINAL).
 All three share lightread's per-address in-flight set and 0.5 s gap (one connection per device, §2.5); T7b's
 cross-family per-device lock replaces both. Stop wakes their waits and shuts their sockets (the light reads' own).
 A Stop or window end during a check records no device stop: the run is over, not the device.
@@ -996,7 +997,7 @@ class Guard:
         return max(ends)
 
     def _baseline_run(self, ip, port, device, kind, https, last, args):
-        samples = []
+        samples, record = [], None
         for n in range(1, healthjudge.BASELINE_SAMPLES + 1):
             self._health_gap(last)
             answer, stopped, ended = self._health_wire(ip, port, kind, https, args, "baseline", sample=n)
@@ -1006,7 +1007,7 @@ class Guard:
             except Exception:
                 clean = None
             if not (stopped or ended) and not _is_seconds(clean):
-                self._baseline_fail(device, ip, port, answer.seconds, last)   # before its RESULT line (r1 S1)
+                record = self._baseline_fail(device, ip, port, answer.seconds, last)   # before its RESULT line (r1 S1)
             self._health_result(args, ip, port, "baseline", answer, stopped, ended, sample=n)
             samples.append(answer)
             if not _is_seconds(clean):
@@ -1016,8 +1017,9 @@ class Guard:
         except Exception:
             seconds = None
         scheme = ("https" if https else "http") if kind == tiers.HTTP else None
-        if not _is_seconds(seconds):
-            record = self._baseline_fail(device, ip, port, samples[-1].seconds, last)   # before the BASELINE line
+        if record is not None or not _is_seconds(seconds):   # a failed sample: no baseline, whatever the judge says
+            if record is None:
+                record = self._baseline_fail(device, ip, port, samples[-1].seconds, last)   # before the BASELINE line
             self._audit({"result": "BASELINE", "tool": HEALTH, "args": args, "ip": ip, "port": port, "kind": kind,
                          "scheme": scheme, "baseline": None, "reason": SKIPPED_NO_BASELINE})
             self._health_stop_audit(args, device, record)
@@ -1066,17 +1068,23 @@ class Guard:
             ping = self._final_checks(ip, device, todo, bases, last, wall_end, ping_base, results, args)
         except (Stopped, WindowEnded):
             raise                                       # the run is over, not the device: no record
-        except Exception:
-            self._final_keep(device, todo, results, ping)   # r1 S1 [J]: what is not done is lost, the record kept
+        except Exception as exc:
+            _, over = self._final_keep(device, todo, results, ping)   # r1 S1 [J]: what is not done is lost, kept
+            if over is not None:
+                raise over from exc                     # r2 S1: unless the run is over (a Stop line's write failed)
             raise
-        record = self._final_keep(device, todo, results, ping)
+        record, over = self._final_keep(device, todo, results, ping)
+        if over is not None:
+            raise over                                  # r2 S1: the run ended during the checks: no record, no FINAL line
         self._audit({"result": "FINAL", "tool": HEALTH, "args": args, "device": list(device.ips),
                      "verdict": record.verdict, "ports": [[x, p, r] for (x, p), r in record.ports], "ping": record.ping})
         return record
 
-    def _final_keep(self, device, todo, results, ping) -> "FinalRecord":
-        """The device's FinalRecord, kept under `_lock` (before its FINAL line): every deep-probed port and the ping not
-        done is "not checked: error" (lost); the verdict fails closed to "stopped answering entirely"."""
+    def _final_keep(self, device, todo, results, ping) -> tuple:
+        """(the device's FinalRecord, None), the record kept under `_lock` (before its FINAL line): every deep-probed
+        port and the ping not done is "not checked: error" (lost); the verdict fails closed to "stopped answering
+        entirely". Once the run is over (`_run_over`, read under the same lock) nothing is kept: (record, the Stopped /
+        WindowEnded to raise) (r2 S1)."""
         ports = tuple((k, results.get(k, healthjudge.NOT_CHECKED_ERROR)) for k in todo)
         ping = healthjudge.NOT_CHECKED_ERROR if ping is None else ping
         try:
@@ -1087,8 +1095,22 @@ class Guard:
             verdict = healthjudge.ENTIRELY                # fail closed: the cautious reading
         record = FinalRecord(verdict=verdict, ports=ports, ping=ping)
         with self._lock:
-            self._final[device.ips] = record
-        return record
+            over = self._run_over()
+            if over is None:
+                self._final[device.ips] = record
+        return record, over
+
+    def _run_over(self):
+        """Under `_lock`: the Stopped / WindowEnded (returned, not raised) of a run that is over, else None. A window
+        whose seconds left cannot be read counts as ended (fail closed)."""
+        if self.stopped:
+            return Stopped("run was stopped")
+        try:
+            left = self.window_left()
+            ended = left is not None and not (type(left) in (int, float) and left > 0)
+        except Exception:
+            ended = True
+        return WindowEnded(WINDOW_ENDED) if ended else None
 
     def _final_checks(self, ip, device, todo, bases, last, wall_end, ping_base, results, args) -> str:
         """The final check's port checks (into `results`, each before its RESULT line) and its ping's result."""
