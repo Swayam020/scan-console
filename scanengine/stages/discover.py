@@ -77,7 +77,8 @@ def _name_addresses(ctx: StageContext) -> tuple[str, ...]:
     """What this run's name targets resolved to and its scope still allows, address-sorted: a name
     that resolved to a denied address was dropped at run start (scanengine.resolve) and scope.allows
     is the same test again here, so a denied address is never swept."""
-    return tuple(sorted({a for t in ctx.targets for a in t.addresses if ctx.scope.allows(a)},
+    edges = link_edges(ctx.links)       # NEXT 434: never a link's broadcast or network address, swept or always_live
+    return tuple(sorted({a for t in ctx.targets for a in t.addresses if ctx.scope.allows(a) and a not in edges},
                         key=ip_key))
 
 

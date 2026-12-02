@@ -218,3 +218,35 @@ def test_nit_d_site_cover_refuses_an_unread_route(tmp_path):
     with pytest.raises(sitecover.CoverRefused) as exc:
         sitecover.covering_sites(tmp_path / "sites", tmp_path / "runs", net)
     assert exc.value.reason == authorisation.ROUTE_UNREAD
+
+
+# --- security review (13b247f9): a name that resolves to an edge, refused where names are resolved ------------------
+
+def test_a_name_resolving_to_the_links_broadcast_is_refused_at_resolution():
+    from scanengine import resolve
+    scope = make_scope(["192.0.2.0/24"])
+    got = resolve.resolve_targets(["edge.example.com", "both.example.com"], scope,
+                                  resolve=lambda n: ["192.0.2.255"] if n.startswith("edge") else ["192.0.2.255", "192.0.2.77"],
+                                  resolve_v6=lambda n: [], edges=link_edges((LINK,)))
+    assert [(t.name, t.addresses) for t in got.items] == [("both.example.com", ("192.0.2.77",))]
+    assert got.items[0].refused == ({"address": "192.0.2.255", "reason": resolve.LINK_EDGE},)
+    assert got.refused_names == ({"name": "edge.example.com", "reason": f"{resolve.LINK_EDGE}: 192.0.2.255"},)
+
+
+def test_discover_never_marks_an_edge_always_live():
+    """`_name_addresses` feeds both the sweep and derive's always_live: an edge is dropped in it, not only in the sweep."""
+    ctx = SimpleNamespace(scope=make_scope(["192.0.2.0/24"]), links=(LINK,),
+                          targets=[SimpleNamespace(addresses=("192.0.2.255", "192.0.2.0", "192.0.2.77"))])
+    assert discover._name_addresses(ctx) == ("192.0.2.77",)
+
+
+def test_a_run_at_a_name_resolving_only_to_the_links_broadcast_is_refused(tmp_path, monkeypatch, capsys):
+    from test_cli import GONE, HOST_SCOPES, NAME, approve, stub_pipeline, target_args, use_site
+    site = use_site(tmp_path, monkeypatch, scopes=HOST_SCOPES)
+    approve(site, ranges=[], hosts=(NAME, GONE))
+    monkeypatch.setattr(cli, "resolver", lambda name: ["192.0.2.255"])
+    monkeypatch.setattr(cli, "attached_links", lambda: (LINK,))
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(target_args([NAME])) == 2
+    assert "a broadcast or network address of this machine's link: 192.0.2.255" in capsys.readouterr().err
+    assert seen == {}

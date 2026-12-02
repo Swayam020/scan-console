@@ -540,7 +540,7 @@ def cmd_run(args) -> int:
     named = None
     if names:
         named = resolve_targets(names, scope, resolve=resolver, patterns=site.host_patterns(),
-                                exclude=mine)
+                                exclude=mine, edges=scope_link_edges(links))
         for refusal in named.refused_names:
             _refused(f"scan: target {refusal['name']} refused: {refusal['reason']}")
         if not named.ok:
