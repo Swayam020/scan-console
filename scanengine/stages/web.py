@@ -474,11 +474,11 @@ def _merge_findings_counted(run_dir: Path) -> tuple[int, int]:
             # NEXT 361 final MIN-3: a call file whose own scrub failed still gives the merged file no raw exchange
             text = _no_raw(path.read_text())
             parts.append(text if not text or text.endswith("\n") else text + "\n")
-            fresh |= {_line_key(o) for o in jsonl(path)[0]} - {None}
+            fresh |= {_line_key(o) for o in jsonl(path)[0] if nuclei_line_ip(o) is not None} - {None}   # r1 NEW-2
     shared = run_dir / SHARED_JSONL      # B3 copies are this run's own findings: fresh as well
     if shared.exists():
         parts.append(_no_raw(shared.read_text()))
-        fresh |= {_line_key(o) for o in jsonl(shared)[0]} - {None}
+        fresh |= {_line_key(o) for o in jsonl(shared)[0] if nuclei_line_ip(o) is not None} - {None}   # r1 NEW-2
     for obj in jsonl(run_dir / webcarry.CARRIED_JSONL)[0]:
         if _line_key(obj) not in fresh:             # None (no key to compare by) is never in fresh: the line stays
             parts.append(json.dumps(obj) + "\n")

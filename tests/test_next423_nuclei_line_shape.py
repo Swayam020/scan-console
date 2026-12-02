@@ -178,3 +178,27 @@ def test_r0_nit1_a_deeply_nested_line_is_counted_not_raised(tmp_path):
     path.write_text("[" * 200_000 + "\n" + json.dumps(GOOD) + "\n")
     assert [len(x) if isinstance(x, list) else x for x in parsers.nuclei_lines(path)] == [1, 1]
     assert parsers.jsonl(path)[1] == 1
+
+
+# --- critical r1 (4c621ea1 APPROVE-WITH-NITS) ---------------------------------------------------------------------------
+
+def test_r1_new1_a_line_whose_service_the_bound_cuts_is_no_baseline(tmp_path):
+    """NEW-1 (since 361): _bounded cut a long name URL's ':port', so the carried line named no service and was lost while its
+    service was carried. A line whose service URL the bound changes is unreadable for the carry: no baseline."""
+    from scanengine import webcarry
+    from test_webcarry import NUCLEI, SCOPE, TPL, current, hx, make_run, nl
+    name = ".".join(["a" * 60] * 3) + ".example.com"           # a legal DNS name of 195 characters
+    line = nl("a") | {"matched-at": f"http://{name}:8080/login", "host": f"http://{name}:8080"}
+    make_run(tmp_path, "20261113_100000", httpx=[hx()], nuclei=[line, nl("b")])
+    base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL, scope_sha256=SCOPE)
+    assert base is None and why == "run 20261113_100000 has unreadable nuclei lines"
+
+
+def test_r1_new2_an_unreadable_fresh_line_never_shadows_a_carried_one(tmp_path):
+    """NEW-2: fresh-beats-carried took its keys from every pass line, so an unreadable fresh line with a carried line's
+    (template-id, matched-at) removed the carried finding. Only lines the reader keeps are fresh."""
+    from scanengine.stages import web
+    from test_webcarry import nl
+    (tmp_path / web.PASS_A_JSONL).write_text(json.dumps(nl("a") | {"ip": ["192.0.2.2"]}) + "\n")
+    (tmp_path / "nuclei-carried.jsonl").write_text(json.dumps(nl("a")) + "\n")
+    assert web._merge_findings_counted(tmp_path) == (1, 1)

@@ -386,7 +386,9 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
     lines = [_bounded({k: v for k, v in o.items() if k not in NUCLEI_RAW_KEYS}) for o in raw]
     # NEXT 423 safety r0 SHOULD-1 + MINOR-1: a line the reader drops (torn, a non-text ip or host, ...), whole or once bounded,
     # is a finding no carry can bring forward while its service would still be carried: no baseline, the web check runs again
-    if torn or not all(_valid_line(o) and _valid_line(b) for o, b in zip(raw, lines)):
+    # (critical r1 NEW-1: and a line whose service URL the bound cuts, a long name losing its port, names no service to carry)
+    if torn or not all(_valid_line(o) and _valid_line(b) and line_service_url(o) == line_service_url(b)
+                       for o, b in zip(raw, lines)):
         return None, f"run {prev.name} has unreadable nuclei lines"
     return Baseline(prev.name, prev, services, lines, host_ports(prev), host_macs(prev)), None
 
