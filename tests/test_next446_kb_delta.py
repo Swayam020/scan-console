@@ -740,6 +740,12 @@ def test_check_the_last_request_gets_only_what_is_left(tmp_path):
 
 def test_check_the_nvd_wait_counts_against_the_deadline(tmp_path):
     path = _kb(tmp_path, feeds=("nvd",))
+    s = VulnStore(path)
+    s.initialize()
+    s.set_meta(FeedMeta(feed="nvd-2025", source_url="x", retrieved_at=NOW.isoformat(),
+                        last_modified="2026-12-01T00:00:00-05:00", content_sha256="ab" * 32, byte_size=1,
+                        license_name="L", attribution="A"))
+    s.close()
     t = {"now": 0.0}
     waits = []
 
@@ -787,3 +793,11 @@ def test_scan_update_kb_has_the_check(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli, "check_kb", lambda **_k: (_ for _ in ()).throw(AssertionError("no")))
     assert scan_cli.main(["update-kb", "--check", "--store", str(tmp_path / "kb.sqlite")]) == 2
     assert "no network call made" in capsys.readouterr().err
+
+
+def test_check_refuses_a_store_with_an_unfinished_wal(tmp_path):
+    path = _kb(tmp_path, feeds=("kev",))
+    Path(str(path) + "-wal").write_bytes(b"x" * 64)
+    before = _snapshot(tmp_path)
+    r = _check(path, Net(), feeds=["kev"])
+    assert r.exit_code == 1 and r.lines[0] == "store: error: OperationalError" and _snapshot(tmp_path) == before

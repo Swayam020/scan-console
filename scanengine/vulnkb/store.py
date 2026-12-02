@@ -10,6 +10,7 @@ import re
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -111,6 +112,15 @@ CREATE TABLE IF NOT EXISTS nuclei_hints (
     cve_id TEXT PRIMARY KEY,
     template_id TEXT NOT NULL
 );
+
+-- NEXT 446: the server's validators of the file a complete meta row came from (written with that row, in one
+-- transaction; a store without this table, older or from an old bundle, just sends no condition)
+CREATE TABLE IF NOT EXISTS validators (
+    feed TEXT PRIMARY KEY,
+    url TEXT NOT NULL,
+    etag TEXT,
+    last_modified TEXT
+);
 """
 
 
@@ -125,6 +135,8 @@ class FeedMeta:
                                  # the same for every feed (fix wave 3 item 14)
     license_name: str
     attribution: str             # exact publisher text, not paraphrased
+    etag: str | None = None                  # NEXT 446: the server's ETag / Last-Modified for source_url (only clean
+    http_last_modified: str | None = None    # values are stored; EPSS's last_modified is its score date, not this)
 
 
 @dataclass(frozen=True)
@@ -243,6 +255,7 @@ def _row_cpe(row: sqlite3.Row) -> CpeMatch:
 
 
 def _row_meta(row: sqlite3.Row) -> FeedMeta:
+    keys = row.keys()
     return FeedMeta(
         feed=row["feed"],
         source_url=row["source_url"],
@@ -252,7 +265,14 @@ def _row_meta(row: sqlite3.Row) -> FeedMeta:
         byte_size=row["byte_size"],
         license_name=row["license_name"],
         attribution=row["attribution"],
+        etag=row["v_etag"] if "v_etag" in keys else None,
+        http_last_modified=row["v_last_modified"] if "v_last_modified" in keys else None,
     )
+
+
+VALIDATOR_MAX_AGE = timedelta(days=7)    # NEXT 446 (pen 3 Dec): older -> one plain GET, so a stuck 304 cannot freeze a feed
+_META_SELECT = ("SELECT meta.*, v.etag AS v_etag, v.last_modified AS v_last_modified FROM meta "
+                "LEFT JOIN validators v ON v.feed = meta.feed")
 
 
 def _row_oval(row: sqlite3.Row) -> OvalPackageState:
@@ -328,6 +348,21 @@ class VulnStore:
         store._conn = conn
         return store
 
+    @classmethod
+    def open_unchanging(cls, path: Path) -> VulnStore:
+        """NEXT 446 `--check`: the store read with nothing written beside it. A plain mode=ro open of this WAL store
+        leaves -shm and -wal files; immutable=1 takes no lock and writes none. A non-empty -wal (an update running or
+        one that did not finish) is refused, since immutable would not read it: an error, never a stale answer."""
+        wal = Path(str(path) + "-wal")
+        if wal.exists() and wal.stat().st_size > 0:
+            raise sqlite3.OperationalError("the store has an unfinished write-ahead log (an update running?)")
+        store = cls(path)
+        conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+        conn.row_factory = sqlite3.Row
+        conn.isolation_level = None
+        store._conn = conn
+        return store
+
     def table_names(self) -> set[str]:
         return {r[0] for r in self._db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
@@ -358,6 +393,30 @@ class VulnStore:
         self.close()
 
     def set_meta(self, meta: FeedMeta) -> None:
+        """The feed's meta row and its validators (clean ones only; none clears the old) in one transaction."""
+        from scanengine.vulnkb.http import clean_etag, clean_http_date
+        own = not self._in_batch()
+        if own:
+            self.begin_batch()
+        try:
+            self._set_meta_row(meta)
+            etag, last_modified = clean_etag(meta.etag), clean_http_date(meta.http_last_modified)
+            if etag or last_modified:
+                self._db.execute(
+                    "INSERT INTO validators (feed, url, etag, last_modified) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(feed) DO UPDATE SET url = excluded.url, etag = excluded.etag, "
+                    "last_modified = excluded.last_modified",
+                    (meta.feed, meta.source_url, etag, last_modified))
+            else:
+                self._db.execute("DELETE FROM validators WHERE feed = ?", (meta.feed,))
+        except BaseException:
+            if own:
+                self.rollback_batch()
+            raise
+        if own:
+            self.commit_batch()
+
+    def _set_meta_row(self, meta: FeedMeta) -> None:
         self._db.execute(
             """
             INSERT INTO meta (
@@ -384,20 +443,49 @@ class VulnStore:
                 meta.attribution,
             ),
         )
-        self._maybe_commit()
 
     def delete_meta(self, feed: FeedName) -> None:
-        """Mark a feed incomplete: without its meta row the next update re-imports it."""
+        """Mark a feed incomplete: without its meta row the next update re-imports it (and sends no condition)."""
         self._db.execute("DELETE FROM meta WHERE feed = ?", (feed,))
+        if self._has_validators():
+            self._db.execute("DELETE FROM validators WHERE feed = ?", (feed,))
         self._maybe_commit()
 
+    def _has_validators(self) -> bool:
+        return self._db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'validators'"
+                                ).fetchone() is not None
+
     def get_meta(self, feed: FeedName) -> FeedMeta | None:
-        row = self._db.execute("SELECT * FROM meta WHERE feed = ?", (feed,)).fetchone()
+        if self._has_validators():
+            row = self._db.execute(_META_SELECT + " WHERE meta.feed = ?", (feed,)).fetchone()
+        else:
+            row = self._db.execute("SELECT * FROM meta WHERE feed = ?", (feed,)).fetchone()
         return None if row is None else _row_meta(row)
 
     def iter_meta(self) -> Iterator[FeedMeta]:
-        for row in self._db.execute("SELECT * FROM meta ORDER BY feed"):
+        sql = _META_SELECT + " ORDER BY meta.feed" if self._has_validators() else "SELECT * FROM meta ORDER BY feed"
+        for row in self._db.execute(sql):
             yield _row_meta(row)
+
+    def condition(self, feed: FeedName, url: str, *, now: datetime):
+        """NEXT 446: the Validators to send for `url`, or None (a plain GET). Only when the feed has a complete meta
+        row AND a validator stored for exactly this template URL, retrieved at most VALIDATOR_MAX_AGE ago (an
+        unreadable, zone-less or future time: None)."""
+        from scanengine.vulnkb.http import Validators, clean_etag, clean_http_date
+        meta = self.get_meta(feed)
+        if meta is None or not self._has_validators():
+            return None
+        row = self._db.execute("SELECT url, etag, last_modified FROM validators WHERE feed = ?", (feed,)).fetchone()
+        if row is None or row["url"] != url or meta.source_url != url:
+            return None
+        try:
+            retrieved = datetime.fromisoformat(meta.retrieved_at)
+        except (TypeError, ValueError):
+            return None
+        if retrieved.tzinfo is None or not timedelta(0) <= now - retrieved <= VALIDATOR_MAX_AGE:
+            return None
+        cond = Validators(etag=clean_etag(row["etag"]), last_modified=clean_http_date(row["last_modified"]))
+        return cond if cond.headers() else None
 
     def upsert_cve(self, rec: CveRecord) -> None:
         self._db.execute(
