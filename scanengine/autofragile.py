@@ -136,10 +136,29 @@ def judged_devices(run_dir: Path, oui_table: dict | None, scope: Scope,
         # HYPERVISOR-CHECK-30N step 1: every signature is tested and every match recorded (`signatures`, ruleset order);
         # `signature` and `why` stay the first match's for every existing reader (FIX 1: the order still names it)
         hits = [(sig.id, why) for sig in ruleset.fragile if (why := hit(sig.when)) is not None]
+        # NEXT 418, the pen's pin: only a device no other view marks is judged this way, so a marked device keeps exactly
+        # its signatures (the guard's hypervisor plan and the tiers read them) and the view can only add a mark. It can
+        # only add a ports_only row (removing ports never satisfies a ports_any / ports_all); none is a hypervisor row.
+        if not hits and dropped:
+            hits = [(sig.id, why) for sig in ruleset.fragile if (why := _own_view(judged, dropped, sig.when)) is not None]
         entry = ({"signature": hits[0][0], "why": hits[0][1], "signatures": list(dict.fromkeys(i for i, _ in hits))}
                  if hits else None)
         out.append((tuple(device["ips"]), entry))
     return out
+
+
+def _own_view(judged: dict, dropped: list[int], when: dict) -> str | None:
+    """NEXT 418 (fix C, F form; the pen 2 Dec): `when` judged on the device without only the extra-call ports it does not
+    name. FIX 1's bare view strips every extra-call port, signature ports too (round 2 (c)), so a ports_only row with a
+    ports_any (embedded-unknown-maker) lost its own port: an unknown-maker card with {443, 9443} was judged on {}.
+    A port the row names (ports_only / any / all / none) is kept, so a ports_none port is never stripped here (bare does)."""
+    named = {n for k in ("ports_only", "ports_any", "ports_all", "ports_none") for n in when.get(k, [])}
+    own = sorted(set(dropped) - named)
+    if not own or own == dropped:                     # nothing to strip, or the bare view, already tested
+        return None
+    view = {**judged, "ports": [p for p in judged["ports"] if not (p.get("proto") != "udp" and p.get("port") in own)]}
+    why = fragile_hit(view, when)
+    return None if why is None else why + f" (judged without the extra-call ports {', '.join(map(str, own))})"
 
 
 def recorded_signatures(entry) -> tuple[str, ...] | None:
