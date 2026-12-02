@@ -370,12 +370,13 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
                                      [s for s in chosen_stages if s in STAGE_ORDER]))
     if chosen is not None and range:                 # no range typed: the names are the targets
         try:
-            targets = chosen.scope().hosts(range, exclude=local_ips(), links=attached_links())
+            site_scope, mine, links = chosen.scope(), local_ips(), attached_links()
+            targets = site_scope.hosts(range, exclude=mine, links=links)
         except ValueError as exc:
             errors.append(str(exc))
         else:
-            if not targets:
-                errors.append("no in-scope addresses in that range")
+            if not targets:     # NEXT 434 nit 3: says the edge, as `scan run` does
+                errors.append("no in-scope addresses in that range" + site_scope.edges_said(range, mine, links=links))
     # the doctor's gate, one call before `manager.start` is reached, so a refusal never builds an
     # argv: the same lines `scan run` prints and exits 2 on, and the same one box that says the
     # operator read them and is starting anyway (`--allow-gaps`, which the run records).

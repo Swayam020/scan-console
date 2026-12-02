@@ -347,30 +347,31 @@ class OwnAddressesUnread(ValueError):
     """This machine's own addresses could not be read: every caller refuses (an empty set would scan this machine)."""
 
 
-def _attached(run) -> dict:                 # address -> (interface, ipaddress.IPv4Network)
-    """This machine's IPv4 addresses, each with its interface and subnet: OwnAddressesUnread when they cannot be
-    read (NEXT 433 O3, OD-1), never an empty answer."""
+def _attached(run) -> tuple[dict, str]:     # (address -> (interface, ipaddress.IPv4Network), the answer's text)
+    """This machine's IPv4 addresses, each with its interface and subnet, and the text they were read from:
+    OwnAddressesUnread when they cannot be read (NEXT 433 O3, OD-1), never an empty answer."""
     try:
         proc = run(["ip", "-4", "-o", "addr"], capture_output=True)
     except OSError as exc:      # no `ip` on this host (NEXT 433 O3): not read, never read as none
         raise OwnAddressesUnread(f"this machine's own addresses could not be read ({exc.strerror or exc}): "
                                  "nothing is scanned, so the scan cannot reach this machine itself") from exc
-    attached = parsers.parse_ip_addr(hostnet.host_text(proc.stdout))
+    text = hostnet.host_text(proc.stdout)
+    attached = parsers.parse_ip_addr(text)
     # NEXT 433 safety r0 OD-1: `ip` that ran and failed, or an answer with no IPv4 address at all (every host has
     # loopback; macOS answers "" when ifconfig cannot be run) is not read either, never "this machine has none"
     if proc.returncode != 0 or not attached:
         raise OwnAddressesUnread(f"this machine's own addresses could not be read (ip exited {proc.returncode}, "
                                  f"{len(attached)} addresses): nothing is scanned, so the scan cannot reach this "
                                  "machine itself")
-    return attached
+    return attached, text
 
 
 def local_ips(run=hostnet.run) -> set[str]:
     # by field position, an address only (parse_ip_addr; NEXT 431: an interface named `inet` gave {'inet'}, so this
     # machine's own address was not excluded); own LAN addresses only, scope.allow decides loopback
-    return {ip for ip in _attached(run) if not ip.startswith("127.")}
+    return {ip for ip in _attached(run)[0] if not ip.startswith("127.")}
 
 
 def attached_links(run=hostnet.run) -> tuple:     # of ipaddress.IPv4Network
     """Every network this machine is on (NEXT 434): whose broadcast and network address `Scope.hosts` never targets."""
-    return tuple(sorted({subnet for _iface, subnet in _attached(run).values()}))
+    return tuple(sorted(set(parsers.parse_ip_subnets(_attached(run)[1]))))      # every line, not one per address

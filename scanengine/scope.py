@@ -239,3 +239,14 @@ class Scope:
         edges = link_edges(links)
         return [str(ip) for ip in net.hosts()
                 if self.allows(str(ip)) and str(ip) not in exclude and str(ip) not in edges]
+
+    def edges_said(self, cidr: str, exclude: set[str] = frozenset(), *,
+                   links: Iterable[ipaddress.IPv4Network]) -> str:
+        """Why `cidr` has no target when the links' edges are the reason (it would have one without them), else ''
+        (NEXT 434 safety r0 nit 1: a range empty for another reason never blames its own ends)."""
+        held = self.hosts(cidr, exclude, links=())          # what the range would target without the links
+        if not held or self.hosts(cidr, exclude, links=links):
+            return ""
+        verb = "is a broadcast or network address" if len(held) == 1 else "are broadcast or network addresses"
+        return (f": {', '.join(held)} {verb} of this machine's link, which reaches every host on it: never a target; "
+                "take it out of the range")

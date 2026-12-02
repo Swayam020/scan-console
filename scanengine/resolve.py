@@ -97,7 +97,7 @@ class Targets:
 def resolve_targets(names: Iterable[str], scope: Scope, *, resolve: Resolver = a_records,
                     resolve_v6: Resolver = aaaa_records, now: Callable[[], str] = now_iso,
                     patterns: Sequence[HostPattern] = (),
-                    exclude: Iterable[str] = (), edges: Iterable[str] = ()) -> Targets:
+                    exclude: Iterable[str] = (), edges: Iterable[str]) -> Targets:
     """Each name once, in the order it was said: a name keeps the addresses `_refusal` leaves it
     (`exclude` = the scanner's own addresses, `edges` = its links' broadcast and network addresses,
     scope.link_edges, NEXT 434), and is refused when none of them are left."""
@@ -131,7 +131,7 @@ def run_target_label(range_text: str | None, names: Iterable[str]) -> str:
     return f"{range_text} + {hosts}" if range_text else hosts
 
 
-def _refusal(scope: Scope, addr_text: str, exclude: frozenset[str], edges: frozenset[str] = frozenset()) -> str:
+def _refusal(scope: Scope, addr_text: str, exclude: frozenset[str], edges: frozenset[str]) -> str:
     """Why a resolver answer is not this run's to probe, '' when it is. `Scope.allows` is not the
     test: a name may resolve outside scope.allow (the CDN case), but only to a public address — a
     private one must be the site's own (scope.allow, the engagement's ranges aside, since the

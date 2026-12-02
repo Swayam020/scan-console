@@ -29,7 +29,7 @@ from scanengine.site import Site
 FREE_RUN_MAX = timedelta(hours=8)          # ONECLICK-1: the guard stops a free run after this
 NARROW = "one network per scan; narrow scope.allow"
 # NEXT 434 (r2 NIT-C): an address that reaches every host on the link is taken out, not narrowed to
-TAKE_OUT = "it reaches every host on the link: take it out of scope.allow"
+TAKE_OUT = "it is not one host on the link: take it out of scope.allow"
 NO_AUTHORITY = ("no engagement and no acknowledgement: run scan quickstart --site {site} "
                 "(free/internal) or pass --engagement ID")
 

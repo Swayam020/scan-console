@@ -68,9 +68,10 @@ def test_a_narrow_range_never_targets_the_links_edges(cidr, want):
 
 
 def test_a_range_wider_than_the_link_keeps_every_host_but_the_links_edges():
-    got = make_scope(["192.0.0.0/22"]).hosts("192.0.0.0/22", links=(LINK,))
-    assert "192.0.2.0" not in got and "192.0.2.255" not in got
-    assert {"192.0.1.255", "192.0.3.0", "192.0.2.1", "192.0.2.254"} <= set(got) and len(got) == 1022 - 2
+    """r0 Minor 3: RFC 5737 only: a /26 link inside a /24 range."""
+    got = make_scope(["192.0.2.0/24"]).hosts("192.0.2.0/24", links=nets("192.0.2.64/26"))
+    assert "192.0.2.64" not in got and "192.0.2.127" not in got
+    assert {"192.0.2.63", "192.0.2.65", "192.0.2.126", "192.0.2.128"} <= set(got) and len(got) == 254 - 2
 
 
 def test_an_ordinary_range_on_the_link_is_unchanged():
@@ -250,3 +251,92 @@ def test_a_run_at_a_name_resolving_only_to_the_links_broadcast_is_refused(tmp_pa
     assert cli.main(target_args([NAME])) == 2
     assert "a broadcast or network address of this machine's link: 192.0.2.255" in capsys.readouterr().err
     assert seen == {}
+
+
+# --- safety r0 (2c45c9a3) minors and nits ---------------------------------------------------------------------------
+
+def _unread():
+    raise run.OwnAddressesUnread("this machine's own addresses could not be read (test)")
+
+
+def test_minor1_a_free_run_whose_links_cannot_be_read_is_refused(acked, monkeypatch, capsys):
+    from test_cli import stub_pipeline
+    monkeypatch.setattr(cli, "attached_links", _unread)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 2
+    err = capsys.readouterr().err
+    assert "could not be read" in err and "Traceback" not in err and seen == {} and no_run(tmp_path_of(acked))
+
+
+def test_minor1_an_engagement_run_whose_links_cannot_be_read_is_refused(tmp_path, monkeypatch, capsys):
+    from test_cli import EID, SITE, approve, stub_pipeline, use_site
+    site = use_site(tmp_path, monkeypatch)
+    approve(site, ranges=("192.0.2.128/25",))
+    monkeypatch.setattr(cli, "attached_links", _unread)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(["run", "--site", SITE, "--engagement", EID, "--range", "192.0.2.128/25",
+                     "--profile", "quick", "--no-baseline"]) == 2
+    assert "could not be read" in capsys.readouterr().err and seen == {}
+
+
+def test_minor1_the_console_refuses_when_the_links_cannot_be_read(tmp_path, monkeypatch):
+    from datetime import timedelta
+    from test_web_scans import EID_WIDE, NOW, SITE, WIDE_RANGE, build, post, write_engagement
+    app, launcher, client = build(tmp_path, monkeypatch)
+    monkeypatch.setattr("app.web_scans.attached_links", _unread)
+    write_engagement(tmp_path / "sites", EID_WIDE, ranges=(WIDE_RANGE,),
+                     start=NOW - timedelta(hours=1), end=NOW + timedelta(hours=1))
+    body = client.get(f"/scans/new?site={SITE}").text
+    assert "could not be read" in body and "in-scope target" not in body
+    resp = post(client, app)
+    assert resp.status_code == 400 and "could not be read" in resp.text and launcher.argvs == []
+
+
+def test_minor2_the_same_address_on_two_interfaces_keeps_both_links():
+    text = ("1: lo    inet 192.0.2.10/32 scope global lo\\       valid_lft forever\n"
+            "2: eth0    inet 192.0.2.10/24 brd 192.0.2.255 scope global eth0\\       valid_lft forever\n")
+    assert run.attached_links(fake_ip(text)) == nets("192.0.2.0/24", "192.0.2.10/32")
+    assert make_scope(["192.0.2.0/24"]).hosts("192.0.2.255/32", links=run.attached_links(fake_ip(text))) == []
+
+
+def test_nit1_a_range_empty_for_another_reason_never_blames_its_own_ends(tmp_path, monkeypatch, capsys):
+    """A /30 link whose one other host is denied: empty because of the deny and the scanner, not the edges."""
+    from test_cli import EID, SITE, approve, stub_pipeline, use_site
+    site = use_site(tmp_path, monkeypatch)
+    approve(site, ranges=("192.0.2.248/30",))
+    monkeypatch.setattr(cli, "attached_links", lambda: nets("192.0.2.248/30"))
+    monkeypatch.setattr(cli, "local_ips", lambda: {"192.0.2.249"})
+    (site.dir / "scope.deny").write_text("192.0.2.250/32\n")
+    seen = stub_pipeline(monkeypatch)
+    rc = cli.main(["run", "--site", SITE, "--engagement", EID, "--range", "192.0.2.248/30",
+                   "--profile", "quick", "--no-baseline"])
+    err = capsys.readouterr().err
+    assert rc == 2 and seen == {} and "broadcast or network address" not in err
+
+
+def test_nit1_the_wording_names_only_what_the_edges_removed():
+    scope = make_scope(["192.0.2.0/24"])
+    assert scope.edges_said("192.0.2.255/32", links=(LINK,)) == (
+        ": 192.0.2.255 is a broadcast or network address of this machine's link, which reaches every host on it: "
+        "never a target; take it out of the range")
+    assert scope.edges_said("192.0.2.254/31", links=(LINK,)) == ""        # .254 is still a target: nothing to say
+    assert scope.edges_said("192.0.2.9/32", links=(LINK,)) == ""          # no edge in it
+    assert scope.edges_said("192.0.2.255/32", {"192.0.2.255"}, links=(LINK,)) == ""   # empty for another reason
+
+
+def test_nit2_name_resolution_must_be_told_the_edges():
+    from scanengine import resolve
+    with pytest.raises(TypeError):
+        resolve.resolve_targets(["a.example.com"], make_scope(["192.0.2.0/24"]), resolve=lambda n: [])
+
+
+def test_nit3_the_console_form_names_the_edge(tmp_path, monkeypatch):
+    from test_web_scans import build, post
+    app, launcher, client = build(tmp_path, monkeypatch)
+    monkeypatch.setattr("app.web_scans.attached_links", lambda: nets("192.0.2.0/30"))
+    resp = post(client, app, range="192.0.2.3/32")
+    assert resp.status_code == 400 and "192.0.2.3 is a broadcast or network address" in resp.text
+
+
+def test_nit5_the_typed_answer_says_not_one_host():
+    assert authority.TAKE_OUT == "it is not one host on the link: take it out of scope.allow"

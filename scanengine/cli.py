@@ -398,13 +398,6 @@ def unconfirmed_stops(root: Path) -> list[str]:
     return out
 
 
-def _edges_said(cidr: str, links) -> str:
-    """Why a range is left with no target when it held only a link's broadcast or network address (NEXT 434)."""
-    net = ipaddress.IPv4Network(cidr)
-    held = [e for e in sorted(scope_link_edges(links), key=ipaddress.IPv4Address) if ipaddress.IPv4Address(e) in net]
-    return (f": {', '.join(held)} is a broadcast or network address of this machine's link, which reaches every host "
-            "on it: never a target; take it out of the range" if held else "")
-
 
 def cmd_run(args) -> int:
     site = load_site(args.site)                     # a bad site is a message and exit 2
@@ -495,7 +488,8 @@ def cmd_run(args) -> int:
         except ValueError as exc:
             return _refused(str(exc))
         if not targets:
-            return _refused("no in-scope addresses in that range" + _edges_said(target_range, links))
+            return _refused("no in-scope addresses in that range"
+                            + scope.edges_said(target_range, exclude=mine, links=links))
     if free:
         # a record, not a gate here: the acknowledgement binds deny and fragile itself
         try:
