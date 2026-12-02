@@ -1,5 +1,6 @@
 """NEXT 343 T4 (FRAGILE-TIERS-1N, spec v6 §1.3 rule 5, §1.4): the guard's judgement of its own light reads. Pure: it
-imports only re, datetime, dataclasses and scanengine.tiers (a static test pins it); no socket, TLS, process, file or
+imports only re, html (unescape), datetime, dataclasses and scanengine.tiers (a static test pins it); no socket, TLS,
+process, file or
 clock, and it reads the wire's answers duck-typed, so it never imports the wire module. Only the guard may import it
 (T7a wires it in; a static test pins the importers). The tables are built in, with no site key (spec :128).
 
@@ -8,23 +9,32 @@ Parsers (each never raises; anything it cannot read gives None, or an empty list
   minimal lengths and one-byte tags only; at most DER_CAP bytes, MAX_DEPTH levels and MAX_TLVS elements, the whole tree
   walked before any field is read, and nothing after the certificate. Gives the validity (aware UTC datetimes; UTCTime
   and GeneralizedTime as RFC 5280 section 4.1.2.5 writes them), the key (rsa with the modulus bit length, ec with the
-  curve's name or dotted OID, or other), and the subject and issuer as short text (CN, O, OU in that order, each value
-  cleaned, the whole capped at TEXT_CAP characters). NEXT 407's expiry comes from here; the finding itself is T10.
-- ssh_product(banner): the software part of an `SSH-2.0-<softwareversion> <comments>` line, split at its first "_" or
-  "-" into (product, version or None).
-- server_products(header): the product[/version] tokens of a Server header, comments dropped.
+  curve's name or dotted OID, or other; a malformed algorithm OID, or ec parameters that are neither a named curve nor
+  explicit, give None), and the subject and issuer as short text (CN, O, OU in that order, each value cleaned, the whole
+  capped at TEXT_CAP characters). For the OT search it also gives names_text: every attribute value of the subject then
+  the issuer (each up to VALUE_CAP bytes; a value of no known string type read as Latin-1), up to SEARCH_CAP
+  characters, and names_whole: False when any of that was cut or not decoded (r1 S2). NEXT 407's expiry comes from
+  here; the finding itself is T10.
+- ssh_product(banner): the software part of an `SSH-2.0-<softwareversion> <comments>` line, read from the banner
+  cleaned as for promotion (r1 N7), split at its first "_" or "-" into (product, version or None).
+- server_products(header): the product[/version] tokens of a Server header's first SEARCH_CAP characters, cleaned,
+  comments dropped.
 Every regex is linear by construction: no * or +, every repeat bounded, no repeated group (a static test pins it), and
 every input is capped before matching (a CPU test pins the hostile cases).
 
 Tables (each row has an id; tests hold a hit and a near-miss for every row):
-- OT_MEDICAL_TEXT: vendor and product words, case-insensitive and word-bounded, searched in a title, a Server header, a
-  certificate's subject and issuer, and an SSH banner. Bare "ABB", "Siemens" and "Philips" are no row: they count only
-  through a product word (pen rule).
+- OT_MEDICAL_TEXT: vendor and product words, case-insensitive and word-bounded, searched in a title, a Server header,
+  every attribute of a certificate's subject and issuer, and an SSH banner (as Latin-1 and as UTF-8): the first
+  SEARCH_CAP characters of each, as given and with HTML character references unescaped (r1 S1, S3). Bare "ABB",
+  "Siemens" and "Philips" are no row: they count only through a product word (pen rule).
 - PROMOTION_PATTERNS: (id, field, regex, tier), each matched against the whole field (anchored at both ends) and case-
   sensitive: specific product forms only, never a vendor name alone (pen Q2). Network and hypervisor products give
-  infrastructure; printers and cameras give embedded.
+  infrastructure; printers and cameras give embedded. Only text the wire could have kept whole is matched: a title or
+  Server header of at most TEXT_CAP characters, a banner of at most BANNER_CAP bytes ending in its LF (r1 S1, N6).
 - OLD_SOFTWARE: product -> its release year from the version (or always old); old = release year <= run year - 10. Only
   the settled rows (pen Q1: no release year from memory); a later commit adds R21's rows as version ranges with years.
+  A product token is looked up whole and by its last "-" part (Allegro-Software-RomPager is RomPager), and a self-dated
+  version by its leading YYYY.nn (2014.63-ubnt is 2014) (r1 S4, the cautious reading).
 
 judge(light_reads, run_date) -> tiers.Reads or UNREADABLE, for ONE device's {(ip, port, kind): answer}.
 - Caution counts from every answer with readable text, whatever its error (pen 343-T4 Q1): ot_text is any OT/medical word
@@ -33,12 +43,15 @@ judge(light_reads, run_date) -> tiers.Reads or UNREADABLE, for ONE device's {(ip
 - Promotion counts only from answers whose error is None (an http answer cut at the wire's cap too): every matched
   pattern names the same tier -> that tier and the ids in table order; two tiers -> none.
 - Fail closed: an entry whose key, answer or certificate it cannot read counts for nothing and blocks promotion, never
-  more (the tier stays as earned); a run date it cannot read blocks promotion too (old software must be judged first).
+  more (the tier stays as earned); a run date it cannot read blocks promotion too (old software must be judged first);
+  so does an answer whose text could not be searched in full for OT text (past SEARCH_CAP, a certificate name value
+  past VALUE_CAP or of no known string type) (r1 S1, S2).
 - Input it cannot read at all (light_reads not exactly a dict, or any internal error) gives UNREADABLE (pen 343-T4 Q2):
   a frozen value that is not a tiers.Reads, so tiers.after_reads, unchanged, finds it unreadable and gives leave_alone.
   No light read made is the caller's None, and an empty dict gives Reads(): both change nothing.
 Never raises. The order of rule 5 (OT text, then old software, then promotion) is tiers.after_reads'; this records each
 verdict faithfully."""
+import html
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -51,6 +64,7 @@ MAX_TLVS = 4096            # elements in one certificate (a real one has a few h
 TEXT_CAP = 256             # characters kept of a title, a Server header, a subject or an issuer
 BANNER_CAP = 255           # bytes of an SSH identification line
 VALUE_CAP = 1024           # bytes of one name attribute decoded
+SEARCH_CAP = 4096          # characters of one text searched for OT text and Server products (16 x TEXT_CAP; r1 S1)
 OID_CAP = 32               # bytes of an OID spelled out as dotted text
 ARC_CAP = 9                # bytes of one OID arc
 OLD_YEARS = 10             # old = released this many years or more before the run
@@ -77,12 +91,13 @@ _SSH_ID = re.compile(r"SSH-(?:2\.0|1\.99)-([A-Za-z][A-Za-z0-9.+]{0,63})(?:[_-]([
 _PRODUCT = re.compile(r"([A-Za-z0-9!#$%&'*.^_`|~+-]{1,64})(?:/([A-Za-z0-9!#$%&'*.^_`|~+-]{1,64}))?")
 _NUMBER = re.compile(r"[0-9]{1,6}")
 _NUMBER_SUFFIX = re.compile(r"([0-9]{1,6})[A-Za-z][A-Za-z0-9]{0,15}")
-_SELF_DATED = re.compile(r"([0-9]{4})\.[0-9]{1,4}")
+_SELF_DATED = re.compile(r"([0-9]{4})\.[0-9]{1,4}(?![0-9])")
 
 
-def _clean(text: str) -> str:
-    """At most TEXT_CAP characters of `text`, control characters made spaces, white space collapsed (as the wire)."""
-    return " ".join(_CONTROL.sub(" ", text[:TEXT_CAP]).split())
+def _clean(text: str, cap: int = TEXT_CAP) -> str:
+    """`text` as the wire keeps it (lightwire.py:174): control characters made spaces, white space collapsed, then at
+    most `cap` characters. Only the first SEARCH_CAP characters are read."""
+    return " ".join(_CONTROL.sub(" ", text[:SEARCH_CAP]).split())[:cap]
 
 
 # --- the DER walker ----------------------------------------------------------------------------------------------------
@@ -96,6 +111,8 @@ class CertFacts:
     curve: str | None           # ec: P-256, P-384, P-521 or the dotted OID (None for explicit parameters)
     subject: str
     issuer: str
+    names_text: str = ""        # every attribute value of the subject then the issuer, for the OT search (r1 S2)
+    names_whole: bool = True    # False: a value was cut at VALUE_CAP or not decoded, or the text cut at SEARCH_CAP
 
 
 def _header(buf: bytes, pos: int, end: int):
@@ -178,9 +195,12 @@ def _time(buf: bytes, head) -> datetime | None:
         return None
 
 
-def _name(buf: bytes, head) -> str | None:
-    """CN, O and OU of a Name as short text; None when any part of the Name cannot be read."""
+def _name(buf: bytes, head):
+    """(CN, O and OU of a Name as short text, every attribute value cleaned, whole); None when any part of the Name
+    cannot be read. `whole` is False when a value was cut at VALUE_CAP bytes or is of no known string type (its bytes
+    are then read as Latin-1, for the OT search only)."""
     found = {label: [] for label in NAME_ORDER}
+    values, whole = [], True
     rdns = _children(buf, head[1], head[2])
     if rdns is None:
         return None
@@ -193,14 +213,18 @@ def _name(buf: bytes, head) -> str | None:
             if pair is None or len(pair) != 2 or pair[0][0] != OID:
                 return None
             label = NAME_ATTRS.get(buf[pair[0][1]:pair[0][2]])
-            if label is None:
-                continue
             tag, start, stop = pair[1]
             codec = STRING_CODECS.get(tag)
-            if codec is None:
+            if codec is None and label is not None:
                 return None
-            found[label].append(_clean(buf[start:min(stop, start + VALUE_CAP)].decode(codec, "replace")))
-    return ", ".join(f"{label}={value}" for label in NAME_ORDER for value in found[label])[:TEXT_CAP]
+            if codec is None or stop - start > VALUE_CAP:
+                whole = False
+            value = _clean(buf[start:min(stop, start + VALUE_CAP)].decode(codec or "latin-1", "replace"), VALUE_CAP)
+            values.append(value)
+            if label is not None:
+                found[label].append(value)
+    text = ", ".join(f"{label}={value}" for label in NAME_ORDER for value in found[label])[:TEXT_CAP]
+    return text, values, whole
 
 
 def _positive_int(raw: bytes) -> bool:
@@ -250,7 +274,7 @@ def _key(buf: bytes, head):
         return None
     alg_oid = buf[alg[0][1]:alg[0][2]]
     bits = buf[parts[1][1]:parts[1][2]]
-    if not bits:
+    if not bits or _dotted(alg_oid) is None:          # r1 N5: a malformed algorithm OID is not read as "other"
         return None
     if alg_oid == RSA_OID:
         if len(alg) == 2 and (alg[1][0] != NULL or alg[1][1] != alg[1][2]):
@@ -261,8 +285,10 @@ def _key(buf: bytes, head):
         if len(alg) != 2:
             return None
         tag, start, stop = alg[1]
-        if tag != OID:
+        if tag == SEQ:                                 # explicit parameters: no name
             return ("ec", None, None)
+        if tag != OID:                                 # r1 N5: NULL (implicitlyCA) or anything else is not read
+            return None
         raw = buf[start:stop]
         curve = CURVES.get(raw) or _dotted(raw)
         return None if curve is None else ("ec", None, curve)
@@ -302,7 +328,9 @@ def _cert_facts(der) -> CertFacts | None:
     issuer, subject, key = _name(der, issuer_at), _name(der, subject_at), _key(der, spki_at)
     if None in (not_before, not_after, issuer, subject, key):
         return None
-    return CertFacts(not_before, not_after, key[0], key[1], key[2], subject, issuer)
+    names = " / ".join(subject[1] + issuer[1])
+    whole = subject[2] and issuer[2] and len(names) <= SEARCH_CAP
+    return CertFacts(not_before, not_after, key[0], key[1], key[2], subject[0], issuer[0], names[:SEARCH_CAP], whole)
 
 
 def cert_facts(der) -> CertFacts | None:
@@ -316,19 +344,21 @@ def cert_facts(der) -> CertFacts | None:
 # --- banners and headers -----------------------------------------------------------------------------------------------
 
 def ssh_product(banner) -> tuple[str, str | None] | None:
-    """(product, version or None) of an SSH-2.0 (or 1.99) identification line given as bytes, or None."""
+    """(product, version or None) of an SSH-2.0 (or 1.99) identification line given as bytes, or None. The line is read
+    cleaned, as for promotion (r1 N7): a control character or white space around it cannot hide the product."""
     if type(banner) is not bytes:
         return None
-    found = _SSH_ID.match(banner[:BANNER_CAP].decode("latin-1"))
+    found = _SSH_ID.match(_clean(banner[:BANNER_CAP].decode("latin-1")))
     return None if found is None else (found.group(1), found.group(2))
 
 
 def server_products(header) -> list[tuple[str, str | None]]:
-    """The product[/version] tokens of a Server header's first TEXT_CAP characters, comments dropped; [] otherwise."""
+    """The product[/version] tokens of a Server header's first SEARCH_CAP characters, cleaned, comments dropped; []
+    otherwise."""
     if type(header) is not str:
         return []
     kept, depth = [], 0
-    for ch in header[:TEXT_CAP]:
+    for ch in _clean(header, SEARCH_CAP):
         if ch == "(":
             depth += 1
             kept.append(" ")
@@ -388,8 +418,8 @@ class AgeRow:
     def verdict(self, version, run_year: int) -> bool:
         if self.any_version_old:
             return True
-        if self.self_dating:
-            found = _SELF_DATED.fullmatch(version) if type(version) is str else None
+        if self.self_dating:                # the leading YYYY.nn, then a non-digit or the end (r1 S4)
+            found = _SELF_DATED.match(version) if type(version) is str else None
             year = int(found.group(1)) if found else None
             return year is not None and FIRST_YEAR <= year <= run_year - OLD_YEARS
         parsed = _version(version)
@@ -424,7 +454,8 @@ def is_old(product, version, run_date) -> bool:
     year = _run_year(run_date)
     if year is None or type(product) is not str:
         return False
-    row = _AGE_BY_PRODUCT.get(product.lower())
+    name = product.lower()
+    row = _AGE_BY_PRODUCT.get(name) or _AGE_BY_PRODUCT.get(name.rsplit("-", 1)[-1])
     return row is not None and row.verdict(version, year) is True
 
 
@@ -469,21 +500,27 @@ OT_MEDICAL_TEXT = (
     TextRow("med-ge-healthcare", _words("GE[ ]Healthcare"), "medical maker (brief)"),
     TextRow("med-philips-intellispace", _words("IntelliSpace"), "Philips medical product (brief; pen rule)"),
     TextRow("med-philips-intellivue", _words("IntelliVue"), "Philips patient monitors (brief; pen rule)"),
-    TextRow("med-dicom", _words("DICOM"), "medical imaging protocol (brief)"),
+    TextRow("med-dicom", _words("DICOM", tail=False),
+            "medical imaging protocol (brief); compounds such as DICOMweb count too (r1 N4) [J]"),
     TextRow("med-pacs", _words("PACS"), "picture archiving system (brief); also building access control [J]"),
     TextRow("med-pacs-picture-archiving", _words("Picture[ ]Archiving"), "PACS spelled out (brief: PACS words)"),
-    TextRow("med-draeger", _words("Dr(?:ae|ä)ger"), "medical maker, Draeger and Dräger (brief)"),
+    TextRow("med-draeger", _words("Dr(?:ae|ä|a|\ufffd)ger", tail=False),
+            "medical maker: Draeger, Dräger, Drager, and the wire's U+FFFD for a Latin-1 a-umlaut; Drägerwerk too "
+            "(r1 N4) [J]"),
     TextRow("med-baxter", _words("Baxter"), "medical maker (brief); a bare word, cautious direction [J]"),
     TextRow("med-b-braun", _words("B\\.[ ]?Braun"), "medical maker (brief)"),
 )
 
 
 def ot_medical_ids(text) -> tuple[str, ...]:
-    """The ids of every OT_MEDICAL_TEXT row found in `text` (cleaned and capped first), in table order."""
+    """The ids of every OT_MEDICAL_TEXT row found in the first SEARCH_CAP characters of `text`, cleaned, as given or with
+    HTML character references unescaped (r1 S3: a title keeps its raw text; both are read, so an entity that turns
+    into a letter cannot hide a word), in table order."""
     if type(text) is not str:
         return ()
-    text = _clean(text)
-    return tuple(row.id for row in OT_MEDICAL_TEXT if row.regex.search(text))
+    text = text[:SEARCH_CAP]
+    views = (_clean(text, SEARCH_CAP), _clean(html.unescape(text), SEARCH_CAP))
+    return tuple(row.id for row in OT_MEDICAL_TEXT if any(row.regex.search(view) for view in views))
 
 
 # --- PROMOTION_PATTERNS ------------------------------------------------------------------------------------------------
@@ -505,7 +542,8 @@ def _p(row_id: str, field: str, body: str, tier: str, source: str) -> Pattern:
     return Pattern(row_id, field, re.compile(body), tier, source)
 
 
-MEMORY = "product string from memory, not checked against a capture offline: a wrong one never fires [J]"
+MEMORY = ("product string from memory, not checked against a capture offline: a typo can only miss a promotion, but a"
+          " pattern too broad can cause one, so the laptop checks every pattern against real devices before T11 [J]")
 PROMOTION_PATTERNS = (
     _p("net-mikrotik-webfig", "title", "RouterOS router configuration page", INFRA, f"MikroTik WebFig; {MEMORY}"),
     _p("net-mikrotik-ssh", "banner", r"SSH-2\.0-ROSSSH", INFRA, f"MikroTik RouterOS's own SSH server; {MEMORY}"),
@@ -548,9 +586,12 @@ _PATTERN_BY_ID = {row.id: row for row in PROMOTION_PATTERNS}
 
 
 def promotion_ids(field, text) -> tuple[str, ...]:
-    """The ids of every PROMOTION_PATTERNS row for `field` whose regex matches all of `text` (cleaned and capped
-    first), in table order; () for a field that is not title, server or banner."""
+    """The ids of every PROMOTION_PATTERNS row for `field` whose regex matches all of `text` (cleaned first), in table
+    order; () for a field that is not title, server or banner, or a text longer than the wire keeps (r1 S1: TEXT_CAP
+    characters, BANNER_CAP for a banner)."""
     if type(field) is not str or field not in FIELDS or type(text) is not str:
+        return ()
+    if len(text) > (BANNER_CAP if field == "banner" else TEXT_CAP):
         return ()
     text = _clean(text)
     return tuple(row.id for row in PROMOTION_PATTERNS if row.field == field and row.regex.fullmatch(text))
@@ -570,8 +611,10 @@ _MISSING = object()
 
 
 def _seen(key, answer):
-    """(texts by field, products, clean) of one answer, whatever its error (`clean`: its error is None, so it may
-    promote); None when the key, the answer, its error or its certificate cannot be read."""
+    """(texts for the OT search, products, texts by field that may promote, whole) of one answer. The first two count
+    whatever its error; a text may promote only from an answer whose error is None (Q1) and only if the wire could have
+    kept it whole (r1 S1, N6). `whole`: every text was searched in full for OT text. None when the key, the answer, its
+    error or its certificate cannot be read."""
     if type(key) is not tuple or len(key) != 3:
         return None
     ip, port, kind = key
@@ -589,22 +632,27 @@ def _seen(key, answer):
         banner = getattr(answer, "banner", _MISSING)
         if type(banner) is not bytes:
             return None
-        banner = banner[:BANNER_CAP]
+        head = banner[:SEARCH_CAP]
         product = ssh_product(banner)
-        return {"banner": _clean(banner.decode("latin-1"))}, ([product] if product else []), clean
+        whole_line = len(banner) <= BANNER_CAP and banner.endswith(b"\n")      # not cut (N6), not past the cap (S1)
+        promote = {"banner": banner.decode("latin-1")} if clean and whole_line else {}
+        return ([head.decode("latin-1"), head.decode("utf-8", "replace")], [product] if product else [], promote,
+                len(banner) <= SEARCH_CAP)
     if kind == tiers.TLS:
         der = getattr(answer, "cert_der", _MISSING)
         if der is None or (type(der) is bytes and not der):
-            return {}, [], clean
+            return [], [], {}, True
         facts = cert_facts(der)
         if facts is None:
             return None
-        return {"subject": facts.subject, "issuer": facts.issuer}, [], clean
+        return [facts.names_text], [], {}, facts.names_whole
     title, server = getattr(answer, "title", _MISSING), getattr(answer, "server", _MISSING)
     if any(value is not None and type(value) is not str for value in (title, server)):
         return None
-    texts = {field: _clean(value) for field, value in (("title", title), ("server", server)) if value}
-    return texts, server_products(texts.get("server")), clean
+    texts = {field: value for field, value in (("title", title), ("server", server)) if value}
+    promote = {field: value for field, value in texts.items() if clean and len(value) <= TEXT_CAP}
+    return (list(texts.values()), server_products(server), promote,
+            all(len(value) <= SEARCH_CAP for value in texts.values()))
 
 
 def _judge(light_reads, run_date):
@@ -621,14 +669,13 @@ def _judge(light_reads, run_date):
         if seen is None:
             blocked = True
             continue
-        texts, products, clean = seen
-        ot = ot or any(ot_medical_ids(text) for text in texts.values())
+        texts, products, promote, whole = seen
+        ot = ot or any(ot_medical_ids(text) for text in texts)
         old = old or any(is_old(product, version, run_date) for product, version in products)
-        if not clean:                               # an answer with an error never promotes (Q1)
-            continue
-        for field in FIELDS:
-            if field in texts:
-                hits.update(promotion_ids(field, texts[field]))
+        blocked = blocked or not whole              # OT text could hide past what was searched (r1 S1, S2)
+        for field in FIELDS:                        # empty for an answer with an error (Q1)
+            if field in promote:
+                hits.update(promotion_ids(field, promote[field]))
     named = {_PATTERN_BY_ID[i].tier for i in hits}
     if blocked or len(named) != 1 or not named <= set(tiers.PROMOTION_TIERS):
         return tiers.Reads(ot_text=ot, old_software=old)
