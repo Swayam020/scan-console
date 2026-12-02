@@ -112,6 +112,13 @@ def register_dropped(rows) -> int:
     return getattr(rows, "dropped", 0)
 
 
+def register_unreadable(rows) -> bool:
+    """More than half the register's lines are not rows: it is no register. The wazuh stage then writes none and the
+    inventory reads a .txt one as none (NEXT 432 OD-1), so both say "not checked" rather than "no agent" everywhere."""
+    dropped = register_dropped(rows)
+    return dropped * 2 > len(rows) + dropped
+
+
 def _row(fields) -> dict | None:
     """One register row from AGENTS_PY's seven values, or None when they are not seven scalars of the right kind."""
     if not isinstance(fields, list) or len(fields) != REGISTER_FIELDS:
@@ -150,11 +157,16 @@ def parse_pipe_register(text: str) -> Register:
     an exact field count used to drop such a row, and a whole register of them, with no count and no
     reason (audit item 3). A line with fewer fields than the register has is no row and is counted;
     a blank line is neither. Split at "\\n" only, one trailing "\\r" taken off (safety r0 M1: the OS name is the
-    same free text here, and `scan import-harness` still copies such a file into a new run)."""
+    same free text here, and `scan import-harness` still copies such a file into a new run). A line holding a NUL is no
+    row and is counted (NEXT 432 NIT-1). A CR-only (classic Mac) file reads as one line, its rows folded into the first
+    OS name: fail-closed (the lost rows' devices read absent), no known producer (429 critical r1 NIT-2)."""
     agents, dropped = [], 0
     for line in text.split("\n"):
         line = line[:-1] if line.endswith("\r") else line
         if not line.strip():
+            continue
+        if "\x00" in line:          # NEXT 432 NIT-1: no register text holds a NUL; a UTF-16 file holds one per character
+            dropped += 1
             continue
         f = line.split("|", REGISTER_FIELDS - 1)
         if len(f) != REGISTER_FIELDS:

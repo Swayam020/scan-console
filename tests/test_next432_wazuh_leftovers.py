@@ -116,3 +116,58 @@ def test_a_module_planted_in_the_ssh_users_folder_is_never_imported(tmp_path):
                           env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(home)})
     assert not marker.exists(), proc
     assert proc.returncode == 0 and '"pc-a"' in proc.stdout, proc
+
+
+# --- NIT-1, NIT-2, OD-1 (429 critical r1): the old pipe register (wazuh_agents.txt) read by inventory ------------------
+
+from scanengine import inventory                                     # noqa: E402
+from scanengine.wazuh import parse_pipe_register                     # noqa: E402
+
+PIPE = ["6|pc-a|192.0.2.5|any|active|1794475000|Linux", "7|pc-b|192.0.2.9|any|disconnected|1794400000|Windows 11"]
+
+
+def txt_run(tmp_path, raw: bytes):
+    (tmp_path / inventory.AGENTS_TXT).write_bytes(raw)
+    return inventory._agents(tmp_path)
+
+
+def test_a_line_holding_a_nul_is_no_row_and_is_counted():
+    reg = parse_pipe_register("\n".join([PIPE[0], "7|pc-b|192.0.2.9|any|active|1794400000|Win\x00dows"]) + "\n")
+    assert [a["name"] for a in reg] == ["pc-a"] and reg.dropped == 1
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be"])
+def test_a_utf16_register_is_not_read_as_rows(tmp_path, encoding):
+    """PowerShell 5.1 `>` writes UTF-16: base raised, 429 read it as garbage rows (every device absent, silently). Now
+    every line holds a NUL, so the register is unreadable: not checked, as the stage says of one (OD-1 rule)."""
+    raw = ("\r\n".join(PIPE) + "\r\n").encode(encoding)
+    assert txt_run(tmp_path, raw) is None
+
+
+@pytest.mark.parametrize("bom", [b"\xff\xfe", b"\xfe\xff"])
+def test_a_utf16_byte_order_mark_alone_refuses_the_register(tmp_path, bom):
+    assert txt_run(tmp_path, bom + ("\n".join(PIPE) + "\n").encode()) is None
+
+
+def test_a_readable_register_reads_as_before(tmp_path):
+    rows = txt_run(tmp_path, ("\r\n".join(PIPE) + "\r\n").encode())
+    assert [(a["ip"], a["status"]) for a in rows] == [("192.0.2.5", "active"), ("192.0.2.9", "disconnected")]
+
+
+def test_an_empty_register_is_an_empty_register(tmp_path):
+    assert txt_run(tmp_path, b"") == [] and txt_run(tmp_path, b"\n\n") == []
+
+
+@pytest.mark.parametrize("bad, verdict", [(1, "rows"), (2, "rows"), (3, None), (9, None)])
+def test_a_register_mostly_unreadable_is_not_checked(tmp_path, bad, verdict):
+    """OD-1: the .txt's dropped-line count was thrown away, so an all-unreadable register read as an empty one (every
+    device `absent`, uncounted). The wazuh stage's own rule now holds here too: more than half the lines unreadable is
+    no register (stages/wazuh.py: dropped * 2 > lines), so the run reads `not checked`."""
+    raw = ("\n".join(PIPE + ["garbage"] * bad) + "\n").encode()
+    got = txt_run(tmp_path, raw)
+    assert (got is None) if verdict is None else [a["name"] for a in got] == ["pc-a", "pc-b"]
+
+
+def test_the_inventory_and_the_fleet_agree_on_a_unreadable_register(tmp_path):
+    (tmp_path / inventory.AGENTS_TXT).write_bytes(b"garbage\nmore garbage\n")
+    assert inventory.fleet(tmp_path, []) is None

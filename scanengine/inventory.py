@@ -38,7 +38,7 @@ from scanengine.oui import vendor
 from scanengine.parsers import parse_httpx, parse_nuclei, testssl_capped
 from scanengine.run import check_schema, hypervisor_record
 from scanengine.scope import Scope, ip_key
-from scanengine.wazuh import parse_pipe_register
+from scanengine.wazuh import parse_pipe_register, register_unreadable
 
 AGENTS_JSON = "wazuh_agents.json"     # the wazuh stage writes it; absent means no coverage
 AGENTS_TXT = "wazuh_agents.txt"       # M1 runs and import-harness folders hold the raw register
@@ -281,14 +281,19 @@ def _load(run_dir: Path, name: str, default):
 
 def _agents(run_dir: Path) -> list[dict] | None:
     """The agent register this run holds, newest format first; None when the stage wrote neither
-    file, which is the one thing that makes `wazuh_checked` false. The unreadable-line count the old
-    text format carries belongs to the stage that read it, not to a device record, so only the rows
-    are kept here."""
+    file, which is the one thing that makes `wazuh_checked` false. The old text format (M1 and
+    import-harness folders; no stage read it) is judged here by the stage's own rule (NEXT 432 OD-1): a
+    file whose lines are mostly not rows, or that starts with a UTF-16 byte order mark (NIT-1), is no
+    register, so None ("not checked") rather than an empty register (every device "no agent", uncounted)."""
     if (run_dir / AGENTS_JSON).exists():
         return json.loads((run_dir / AGENTS_JSON).read_text())
     if (run_dir / AGENTS_TXT).exists():
         # bytes, decoded here: read_text() would turn a lone "\r" in an OS name into a line end (safety r0 M1)
-        return list(parse_pipe_register((run_dir / AGENTS_TXT).read_bytes().decode("utf-8", "replace")))
+        raw = (run_dir / AGENTS_TXT).read_bytes()
+        if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+            return None
+        register = parse_pipe_register(raw.decode("utf-8", "replace"))
+        return None if register_unreadable(register) else list(register)
     return None
 
 
