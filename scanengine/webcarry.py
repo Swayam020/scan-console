@@ -84,7 +84,9 @@ def _cookie(value: str) -> str:
             attrs.append(key)
         elif key in _COOKIE_VALUED:
             val = val.strip()
-            attrs.append(f"{key}={val if key == 'path' else val.lower()}")
+            # NEXT 422 (383 r2 NIT-2): ASCII letters only; str.lower() turns U+212A KELVIN SIGN into 'k', so a joiner could
+            # appear after the reduction and cookie_list was not idempotent
+            attrs.append(f"{key}={val if key == 'path' else ''.join(c.lower() if c.isascii() else c for c in val)}")
     return "; ".join([name, *sorted(attrs)])
 
 

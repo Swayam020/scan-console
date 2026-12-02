@@ -170,6 +170,7 @@ class FakeProc:
 
     def kill(self, pgid):
         self.killed.append(pgid)
+        self.leaders.discard(pgid)                # the group is gone (NEXT 422, 383 r2 NIT-5: no TOOLS_GONE_WAIT per test)
 
 
 class Harness:

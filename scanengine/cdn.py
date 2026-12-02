@@ -104,14 +104,12 @@ def label(server: str, headers: dict, cookies: Iterable[str], table: Table) -> s
 
 
 def _cookie_names(header: dict) -> list[str]:
-    """The cookie NAMES of a raw `set_cookie` value or values: several cookies ride one line, so it
-    is split where the incremental web check splits it — `webcarry._COOKIE_SPLIT`, imported here
-    because webcarry reaches inventory, which reads this table. Only a cookie's name is evidence;
-    its value, expiry and flags are never looked at."""
-    from scanengine.webcarry import _COOKIE_SPLIT
-    return [c.split(";", 1)[0].split("=", 1)[0].strip()
-            for value in _values(header.get("set_cookie"))
-            for c in _COOKIE_SPLIT.split(value) if c.strip()]
+    """The cookie NAMES of a raw or reduced `set_cookie` value or values, read off `webcarry.cookie_list`, the incremental
+    web check's own reader (NEXT 422, 383 r2 NIT-4: one rule, so a raw and a reduced row name the same cookies, and an item
+    with no token name and "=" names none). Imported here because webcarry reaches inventory, which reads this table. Only
+    a cookie's name is evidence; its value, expiry and flags are never looked at."""
+    from scanengine.webcarry import cookie_list
+    return [c.split("=", 1)[0] for c in cookie_list(_values(header.get("set_cookie")))]
 
 
 def edges(run_dir: Path, table: Table) -> dict[str, str]:
