@@ -57,6 +57,8 @@ def test_chrome_path_still_wins_over_the_configured_browser(tmp_path, monkeypatc
     "other: 1\n",                          # no key
     "- just a list\n",                     # not a mapping
     "chrome_path: [unclosed\n",            # not YAML
+    "chrome_path: chrome\n",               # relative (r0 #6): found from the cwd, which differs per process
+    "chrome_path: ~/chrome\n",             # not expanded: relative too
 ])
 def test_a_configured_path_that_is_not_an_executable_file_falls_through_to_the_path_names(tmp_path, monkeypatch, text):
     plain = browser(tmp_path, "plain", 0o644)
@@ -65,6 +67,16 @@ def test_a_configured_path_that_is_not_an_executable_file_falls_through_to_the_p
     monkeypatch.delenv("CHROME_PATH", raising=False)
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/chromium" if name == "chromium" else None)
     assert report.find_chrome() == "/usr/bin/chromium"
+
+
+def test_a_relative_chrome_path_is_never_used_even_when_the_cwd_holds_one(tmp_path, monkeypatch):
+    """r0 #6: the console and the engine run from different folders, so a relative path would name two files."""
+    browser(tmp_path, "chrome")
+    monkeypatch.chdir(tmp_path)
+    config(tmp_path, monkeypatch, "chrome_path: chrome\n")
+    monkeypatch.delenv("CHROME_PATH", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    assert report.find_chrome() is None
 
 
 def test_no_config_file_and_no_browser_is_none_and_the_message_names_the_config(tmp_path, monkeypatch):
@@ -145,9 +157,31 @@ def test_a_failed_report_stage_becomes_done_with_an_audit_line_keeping_the_old_r
     assert report.record_remade(run_dir, "example", NOW) is True
     stage = RunState.load(run_dir).stages["report"]
     assert (stage.state, stage.reason) == ("done", None)
-    assert audit_lines(run_dir) == [{"ts": "2026-12-02T21:30:00+00:00", "event": "report_remade", "site": "example",
-                                     "run": run_dir.name, "was": "failed", "reason": report.NO_CHROME}]
+    assert audit_lines(run_dir) == [{"ts": "2026-12-02T21:30:00+00:00", "event": "report_remade",
+                                     "result": "REPORT-REMADE", "tool": "report", "site": "example",
+                                     "run": run_dir.name, "was": "failed",
+                                     "reason": "the report was made again; the report stage had failed: "
+                                               + report.NO_CHROME}]
     assert RunState.load(run_dir).state == "done" and RunState.load(run_dir).stages["analyse"].state == "done"
+
+
+@pytest.mark.parametrize("run_state", ["partial", "interrupted", "stopped"])
+def test_any_finished_run_has_its_failed_report_stage_made_good(tmp_path, run_state):
+    """r0 #2: a partial run (a scan stage failed) is the likely real case, not only done."""
+    run_dir = failed_report_run(tmp_path, run_state=run_state)
+    assert report.record_remade(run_dir, "example", NOW) is True
+    loaded = RunState.load(run_dir)
+    assert loaded.stages["report"].state == "done" and loaded.state == run_state
+
+
+def test_the_audit_names_the_run_folder_as_the_guard_does(tmp_path):
+    """r0 #3: the feed matches audit lines on the folder name."""
+    run_dir = failed_report_run(tmp_path)
+    raw = json.loads((run_dir / "run.json").read_text())
+    raw["id"] = "something-else"
+    (run_dir / "run.json").write_text(json.dumps(raw))
+    report.record_remade(run_dir, "example", NOW)
+    assert audit_lines(run_dir)[0]["run"] == run_dir.name
 
 
 @pytest.mark.parametrize("run_state, stage", [("running", "failed"), ("done", "done"), ("done", "skipped"),
@@ -239,7 +273,28 @@ def test_the_console_re_print_turns_the_failed_stage_into_done(tmp_path, monkeyp
                        data={"token": app.state.console.token})
     assert resp.status_code == 303
     assert RunState.load(run_dir).stages["report"].state == "done"
-    assert [(r["event"], r["reason"]) for r in audit_lines(run_dir)] == [("report_remade", report.NO_CHROME)]
+    assert [(r["event"], r["reason"].endswith(report.NO_CHROME)) for r in audit_lines(run_dir)] == [("report_remade", True)]
+
+
+def test_the_console_re_print_whose_audit_cannot_be_written_still_redirects_and_logs(tmp_path, monkeypatch, caplog):
+    """r0 #1: a good print is never a 500 because audit.jsonl is unwritable; run.json keeps saying failed."""
+    from test_web_runs import DONE_ID, SITE, build, plant_run
+    app, _l, client = build(tmp_path, monkeypatch)
+    stages = {"analyse": StageState(state="done"), "report": StageState(state="failed", reason=report.NO_CHROME)}
+    run_dir = plant_run(tmp_path / "runs", DONE_ID, stages=stages,
+                        files={"inventory.json": "[]", "findings.json": '{"findings": []}'})
+    _fake_print(monkeypatch)
+
+    def refuse(path, record):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(report.auditlog, "append", refuse)
+    with caplog.at_level("WARNING", logger="scan-console.runs"):
+        resp = client.post(f"/runs/{SITE}/{DONE_ID}/report", follow_redirects=False,
+                           data={"token": app.state.console.token})
+    assert resp.status_code == 303 and (run_dir / "report.pdf").is_file()
+    assert RunState.load(run_dir).stages["report"].state == "failed"
+    assert any("run.json not updated" in r.getMessage() for r in caplog.records)
 
 
 def test_the_console_re_print_that_fails_leaves_the_stage_failed(tmp_path, monkeypatch):

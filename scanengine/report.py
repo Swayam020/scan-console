@@ -1625,9 +1625,9 @@ def configured_chrome(config: Path | None = None) -> str | None:
     except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError):
         return None
     path = doc.get("chrome_path") if isinstance(doc, dict) else None
-    if not isinstance(path, str) or not path.strip():
-        return None
-    path = os.path.expanduser(path.strip())
+    if not isinstance(path, str) or not os.path.isabs(path.strip()):     # r0 #6: the console and the engine run from
+        return None                                                     # different folders, so only an absolute path
+    path = path.strip()
     return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
 
 
@@ -1765,14 +1765,19 @@ def annex_paths(run_dir: Path) -> tuple[Path, Path]:
 
 
 REMADE_EVENT = "report_remade"
+REMADE_RESULT = "REPORT-REMADE"          # r0 #7: the scope page's audit tail reads result/tool/reason
+REMADE_REASON = "the report was made again; the report stage had failed: "
 
 
 def record_remade(run_dir: Path, site: str, now: datetime) -> bool:
     """NEXT 438: after a print that made the PDFs (`scan report`, the console's re-print), a finished run whose report
     stage says `failed` now says `done`. The audit line comes first, keeping the failure's own words, so run.json never
-    says done without the log saying when and why; run.json is read again here, under the caller's site lock. Only a
-    `failed` report stage of a run that is not running is changed, nothing else in run.json. True when it changed; an
-    audit or run.json that cannot be written raises OSError, and run.json then still says failed."""
+    says done without the log saying when and why. Only a `failed` report stage of a run that is not running is
+    changed, nothing else in run.json. What keeps a writer off run.json here is the caller's per-run print lock (held
+    across the print and this call) and the `running` check on run.json read again here: the site lock the callers also
+    hold is shared and only keeps a purge out, and an engine does not write run.json after its final save. True when it
+    changed; an audit or run.json that cannot be written raises OSError, and run.json then still says failed. An audit
+    line written before a run.json save that failed is kept: a second try writes a second line (r0 #5, accepted)."""
     try:
         state = RunState.load(run_dir)
     except (OSError, ValueError, TypeError, KeyError):
@@ -1780,9 +1785,10 @@ def record_remade(run_dir: Path, site: str, now: datetime) -> bool:
     stage = state.stages.get("report")
     if stage is None or stage.state != "failed" or state.state == "running":
         return False
-    auditlog.append(run_dir.parent / auditlog.AUDIT, {
-        "ts": now.astimezone(timezone.utc).isoformat(timespec="seconds"), "event": REMADE_EVENT, "site": site,
-        "run": state.id, "was": "failed", "reason": stage.reason})
+    auditlog.append(run_dir.parent / auditlog.AUDIT, {     # `run` is the folder name, as the guard writes it (r0 #3)
+        "ts": now.astimezone(timezone.utc).isoformat(timespec="seconds"), "event": REMADE_EVENT,
+        "result": REMADE_RESULT, "tool": "report", "site": site, "run": run_dir.name, "was": "failed",
+        "reason": f"{REMADE_REASON}{stage.reason}"})
     stage.state, stage.reason = "done", None
     state.save(run_dir)
     return True

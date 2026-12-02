@@ -397,6 +397,9 @@ def unconfirmed_stops(root: Path) -> list[str]:
     return out
 
 
+NO_PRINT_AT_START = f"{report.NO_CHROME}: this run's report stage will fail to print the PDF report"
+
+
 def cmd_run(args) -> int:
     site = load_site(args.site)                     # a bad site is a message and exit 2
     # NEXT 190 (b): a stop the console could not confirm may have left a scan's tools running, on this site or another;
@@ -888,9 +891,6 @@ def _oui_table(path: Path | None = None) -> dict:
     if not table:
         print(f"scan: warning: {NO_VENDOR_TABLE}", file=sys.stderr)
     return table
-
-
-NO_PRINT_AT_START = f"{report.NO_CHROME}: this run's report stage will fail to print the PDF report"
 
 
 def cmd_report(args) -> int:
