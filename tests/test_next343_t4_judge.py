@@ -1104,7 +1104,7 @@ def test_r2_nit2_leading_numbers_only(product, version):
     ("GE‐Healthcare", "med-ge-healthcare"), ("Picture_Archiving", "med-pacs-picture-archiving"),
     ("Picture-Archiving", "med-pacs-picture-archiving"), ("Honeywell_Experion", "ot-honeywell-experion"),
     ("Experion-PKS", "ot-honeywell-experion"), ("ABB_AC500", "ot-abb-controller"), ("ABB-AC-800M", "ot-abb-controller"),
-    ("System_800xA", "ot-abb-800xa"), ("B._Braun", "med-b-braun"), ("Phoenix_Contact", "ot-phoenix-contact"),
+    ("System_800xA", "ot-abb-800xa"), ("System800xA", "ot-abb-800xa"), ("B._Braun", "med-b-braun"), ("Phoenix_Contact", "ot-phoenix-contact"),
     ("Allen_Bradley", "ot-allen-bradley")])
 def test_r2_nit3_format_characters_dashes_and_joiners_do_not_hide_ot_text(title, row_id):
     """r2 NIT-3 (OT search only): invisible format characters (Unicode Cf) dropped, Unicode dashes made "-", and the

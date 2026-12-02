@@ -439,7 +439,8 @@ def test_r2_cert_names_never_raises(monkeypatch):
 
 @pytest.mark.parametrize("text, want", [
     ("4.07-beta", (4, 7)), ("0.94.14rc21", (0, 94, 14)), ("4.07", (4, 7)), ("4", (4,)), ("1.2.3.4", (1, 2, 3, 4)),
-    ("2.25b", (2, 25)), ("4.07.x", (4, 7)), ("10.0-rc1", (10, 0)), ("4.", (4,))])
+    ("2.25b", (2, 25)), ("4.07.x", (4, 7)), ("10.0-rc1", (10, 0)), ("4.", (4,)), ("1.2a.3", (1, 2)),
+    ("1.2.3.4.5", (1, 2, 3, 4))])
 def test_r2_version_reads_the_leading_numbers(text, want):
     """r2 NIT-2: a version is its leading dot-separated numbers (at most four), up to the first part that is not all
     digits, whose leading digits count too."""
@@ -618,6 +619,7 @@ def test_ssh_product_refuses_anything_else(banner):
     ("a/1 (nested (comment) here) b/2", [("a", "1"), ("b", "2")]),
     ("a/1(unclosed b/2", [("a", "1"), ("unclosed", None), ("b", "2")]),       # r2 NIT-2: an open comment is read
     ("a/1 (c/3) (open d/4", [("a", "1"), ("open", None), ("d", "4")]),          # only the comment left open
+    ("x/1 (Boa/0.94 (c) d/4", [("x", "1"), ("Boa", "0.94"), ("c", None), ("d", "4")]),   # from the outer open "("
     ("Boa/0.94.14rc21,", [("Boa", "0.94.14rc21")]), ("Boa/0.94.14rc21;", [("Boa", "0.94.14rc21")]),
     ("nginx, Boa/0.94;x/1", [("nginx", None), ("Boa", "0.94"), ("x", "1")]),
     ("bad/ ok/1 /x a//b c/1/2", [("ok", "1")]),
