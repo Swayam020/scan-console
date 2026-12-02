@@ -1682,9 +1682,9 @@ def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
             PDF_BUDGET, html_path.resolve().as_uri()]
     extra = {"pass_fds": (held,)} if held is not None else {}
     try:
-        # NEXT 427: errors="replace": bytes that are not UTF-8 on the browser's stdout/stderr (also read after a timeout's
-        # group kill) never raise; only the exit code and the file decide
-        printed = run(argv, capture_output=True, text=True, errors="replace", timeout=timeout,
+        # NEXT 427: UTF-8 whatever the locale, errors="replace": bytes that are not UTF-8 on the browser's stdout/stderr
+        # (also read after a timeout's group kill) never raise; only the exit code and the file decide
+        printed = run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
                       stdin=subprocess.DEVNULL, env=scrubbed_environ(), **extra)   # no shell proxy (NEXT 105)
     except subprocess.TimeoutExpired as exc:
         raise PrintError(f"{target}: Chrome did not finish in {timeout} s") from exc
