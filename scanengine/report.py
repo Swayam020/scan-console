@@ -42,7 +42,7 @@ from scanengine.estimate import duration_text, over_twice
 from scanengine.guard import _kill_group
 from scanengine.intensity import (KEYS, NMAP_HOSTGROUP_MAX, PRESETS, Intensity, clamp_to_ceiling,
                                   nmap_lone_rate, run_speed_line)
-from scanengine.inventory import agent_active, agent_status, fleet
+from scanengine.inventory import agent_active, agent_status, agent_status_text, fleet
 from scanengine.rules import SEVERITIES
 from scanengine.run import COUNTS_NOT_SHOWN, RunState, left_out_labels, run_id_ok
 from scanengine.scope import ip_key, parse_ipv4
@@ -365,7 +365,7 @@ def _coverage(devices: list[dict], kpis: dict, wazuh: dict | None, site: Site | 
             "with_agent": [{"id": d["id"], "name": _device_name(d), "agent_name": d["wazuh"]["name"]}
                            for d in devices if checked and agent_active(d)],
             "not_reporting": [{"id": d["id"], "name": _device_name(d),
-                               "agent_name": d["wazuh"]["name"], "status": agent_status(d),
+                               "agent_name": d["wazuh"]["name"], "status": agent_status_text(d),
                                "last_keepalive": _keepalive(d["wazuh"].get("last_keepalive"), site)}
                               for d in devices if checked and d.get("wazuh")
                               and not agent_active(d)],

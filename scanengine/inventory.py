@@ -46,14 +46,33 @@ ACTIVE = "active"                     # the one connection status that means "mo
 STALE_AGENT_DAYS = 7                  # longer than this dark and the address has moved on (FM1)
 
 
+KNOWN_STATUSES = (ACTIVE, "disconnected", "never_connected", "pending")   # the register's words the scanner reads
+UNKNOWN = "unknown"                   # any other word: never monitored (NEXT 429 O2)
+SHOWN_WORD = 40                       # the most of an unknown word a page shows
+
+
 def agent_status(device: dict) -> str:
     """The device's agent state as the rules and pages name it: `absent` with no registered agent,
-    else its status. A record without one predates statuses, when only active agents were mapped."""
+    else its status. A record without one predates statuses, when only active agents were mapped.
+    NEXT 429 O2: a status that is none of KNOWN_STATUSES (a newer Wazuh state, a garbled register,
+    an empty word) is `unknown`, which no rule reads as monitored; the record keeps the raw word."""
     agent = device.get("wazuh")
     if not isinstance(agent, dict):
         return "absent"
-    status = agent.get("status")
-    return status if isinstance(status, str) and status else ACTIVE
+    if "status" not in agent:
+        return ACTIVE
+    status = agent["status"]
+    return status if status in KNOWN_STATUSES else UNKNOWN
+
+
+def agent_status_text(device: dict) -> str:
+    """agent_status for a page: an unknown status with the register's own word beside it, `unknown (<word>)`,
+    the word cut to SHOWN_WORD characters with anything unprintable as `?` (it is free text from the manager)."""
+    status = agent_status(device)
+    raw = device["wazuh"].get("status") if status == UNKNOWN else None
+    if not isinstance(raw, str) or not raw.strip():
+        return status
+    return f"{UNKNOWN} ({''.join(c if c.isprintable() else '?' for c in raw[:SHOWN_WORD])})"
 
 
 def agent_active(device: dict) -> bool:
@@ -140,10 +159,16 @@ def hypervisor_of(record: dict, ips) -> dict | None:
     return out
 
 
+def _raw_status(agent: dict):
+    """The register's own status word, kept as it came (NEXT 429 O2: an empty or unknown word reads `unknown` in
+    agent_status, never active); only a row with no status at all is the old register that listed active agents only."""
+    return agent["status"] if "status" in agent else ACTIVE
+
+
 def _brief(agent: dict) -> dict:
     """One registration as another device's record of it: enough to say who last used the address."""
     return {"id": agent["id"], "name": agent["name"],
-            "status": agent.get("status") or ACTIVE, "last_keepalive": agent.get("last_keepalive")}
+            "status": _raw_status(agent), "last_keepalive": agent.get("last_keepalive")}
 
 
 def _pick(candidates: list[dict], reference: int | None = None) -> tuple[dict | None, list[dict]]:
@@ -158,7 +183,7 @@ def _pick(candidates: list[dict], reference: int | None = None) -> tuple[dict | 
     if fresh:
         best, *rest = sorted(fresh, key=_rank)
         wazuh = {"id": best["id"], "name": best["name"], "os": best.get("os", ""),
-                 "status": best.get("status") or ACTIVE,
+                 "status": _raw_status(best),
                  "last_keepalive": best.get("last_keepalive"),
                  "other_agents": [_brief(a) for a in rest]}
     return wazuh, [_brief(a) for a in stale]

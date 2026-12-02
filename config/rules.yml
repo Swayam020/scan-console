@@ -104,6 +104,13 @@ rules:
     # registration now sitting on a camera, printer or unknown device must not fire.
     when: { role_in: [windows, linux, domain-controller, pam-vault, jump-server], wazuh_status: [disconnected, never_connected, pending] }
     action: "Restart the agent service and check connectivity to the manager (port 1514/1515); re-enrol if the key is stale."
+  - id: agent-status-unknown
+    severity: medium
+    title: "SIEM agent in a state the scanner does not know"
+    # registered on this address with a status that is none of the four above (a newer Wazuh state, a garbled
+    # register): never read as monitored, and not called silent either (NEXT 429 O2). The same roles as above.
+    when: { role_in: [windows, linux, domain-controller, pam-vault, jump-server], wazuh_status: unknown }
+    action: "Check the agent's status on the manager; the scanner reads only active, disconnected, never_connected and pending."
   - id: rdp-on-vault
     severity: high
     title: "Privileged-access vault accepts RDP"
