@@ -191,3 +191,29 @@ def test_a_slug_a_reader_would_misread_or_that_is_not_plain_is_refused(tmp_path,
                  "    source: https://endoflife.date/x\n    verified: true\n    cycles: {'1.0': 2020-01-01}\n")
     with pytest.raises(eol.EolTableError):
         eol.load(p)
+
+
+# --- the readers, directly (each holds even when inventory's own rules would already have dropped the record) ----------
+
+def test_nmap_name_is_what_stands_before_the_whole_version():
+    assert eol._nmap_name({"product": "nginx 1.18.0 (Ubuntu)", "version": "1.18.0"}) == "nginx"
+    assert eol._nmap_name({"product": "nginx 1.18.0", "version": "1.18.0"}) == "nginx"
+    assert eol._nmap_name({"product": "nginx 1.18.0x", "version": "1.18.0"}) is None      # not the whole version
+    assert eol._nmap_name({"product": "nginx", "version": ""}) is None
+    assert eol._nmap_name({"product": None, "version": "1.18.0"}) is None
+
+
+@pytest.mark.parametrize("version", ["1.18.x", "v1.18.0", "1.18.0-custom", "release 1.18.0", "1.18"])
+def test_an_nmap_version_that_is_not_only_numbers_is_not_read(version):
+    dev = {"id": "192.0.2.10", "ips": ["192.0.2.10"],
+           "ports": [{"port": 80, "product": f"nginx {version}", "version": version}]}
+    got = eol._seen([dev], Path("/nonexistent-run"), {k: v for k, v in TABLE.items() if k == "nginx"})
+    assert got == ([("nginx", "1.18", "192.0.2.10", "192.0.2.10:80 (1.18)")] if version == "1.18" else [])
+
+
+def test_a_hypervisor_product_on_a_read_that_is_not_confirmed_is_not_read():
+    product = {"version": "7.0.3", "build": "19482537", "product_line": "embeddedEsx"}
+    devs = [{"id": f"192.0.2.3{i}", "ips": [f"192.0.2.3{i}"], "ports": [], "hypervisor": {"verdict": v, "product": product}}
+            for i, v in enumerate(("confirmed", "kept", "reading", "cleared"))]
+    got = eol._seen(devs, Path("/nonexistent-run"), {k: v for k, v in TABLE.items() if k == "vmware-esxi"})
+    assert got == [("vmware-esxi", "7.0", "192.0.2.30", "192.0.2.30 (7.0.3, build 19482537)")]
