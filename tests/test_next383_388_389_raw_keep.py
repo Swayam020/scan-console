@@ -649,6 +649,9 @@ KIT_JOINED = ("a=1; Path=/; Expires=Wed, 02 Dec 2026 07:28:00 GMT; HttpOnly, b=2
     (KIT_JOINED, ["a=; httponly; path=/", "b=; secure", "c=; path=/"]),          # three cookies as httpx joins them
     ("PLANTED, VALUE", []), ("PLANTED", []), ("a b=PLANTED", []),                # no token name directly before "="
     ("=v", []), ("; ", []), (["=v", "b=2"], ["b="]), ("=v; Secure", []),         # an empty name: dropped (was NIT-2's "=")
+    # critical r2 SHOULD-1: the RFC 6265 token class (not "anything but ;,= and space") and the exact ", " joiner (not
+    # ",\s+") are pinned
+    ("sid=x, /S3CRET=1", ["sid="]), ("{S3CRET}=1", []), ("sid=x,  S3CRET=1", ["sid="]), ("sid=x,\tS3CRET=1", ["sid="]),
 ])
 def test_r2_only_a_token_name_followed_by_equals_is_kept_and_the_rule_is_idempotent(cookie, want):
     row = {**HTTPX_ROW, "header": {**HTTPX_ROW["header"], "set_cookie": cookie}}
