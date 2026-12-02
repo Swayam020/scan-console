@@ -35,7 +35,8 @@ device's confirmed tcp ports into its reads; anything it cannot read raises Tier
 T6 (v6.1 §D.2, §D.3; r1 pen rulings 2 Dec; r2 pen rulings T6-R1-RULINGS-3D: `earned`, the class that earned the tier,
 a required keyword; network rows only for network-device role makers; a known product means its pairs on both tiers):
 the tier-template tables and `entry_allowed`, the ONE per-entry rule that
-tierselect.select (stage side) and the guard's own §D.3 check (T7b) both use. Pure, never raises (False on anything it
+tierselect.select (stage side) and the guard's own §D.3 check (T7b) both use. Pure, never raises once called (a call that
+omits the required `earned` keyword is a TypeError at the call, by design: r2 critical NIT-2) (False on anything it
 cannot read). The tables are MappingProxyType over dicts no name holds, of tuple rows: no ordinary write (an item, a
 module name, a row) can change what entry_allowed sees (r1 ruling 6); a deliberate monkeypatch (a row class's attribute,
 the dict reached through gc, a rebound module global) still can, as it can any Python code (r1 critical NIT-2). Every row
@@ -664,7 +665,9 @@ def entry_allowed(entry, tier, maker, product_ids, *, earned) -> bool:
     - With a pattern of this tier given (the product is known): (vendor, product) must be one of its pairs.
     - Else: the entry's vendor must be the maker row's.
     - embedded: KEV; infrastructure: KEV, or severity high/critical.
-    Matching is exact after lowercasing (the maker also stripped). False for anything it cannot read; never raises."""
+    Matching is exact after lowercasing (the maker also stripped). False for anything it cannot read; never raises once
+    called. A call without `earned` (or with it positional) is a TypeError raised by Python at the call, by design: the
+    guard cannot forget it (T7b: do not wrap the call expecting a bool for that case)."""
     try:
         vendors, pairs = _device(tier, maker, product_ids, earned)
         severity, vendor, product, kev = _template(entry)

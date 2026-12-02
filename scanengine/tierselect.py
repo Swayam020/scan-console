@@ -19,7 +19,8 @@ judgement, never the stage's guess: T7a/T7b).
 - Every entry returned `is` one of the entries given. Any tier but embedded or infrastructure gives nothing.
 - Fail closed: `entries` not exactly a tuple or a list, a maker neither None nor exactly a str, or product_ids not
   exactly a tuple, list, frozenset or set of exact strs: nothing at all. An entry entry_allowed refuses, or whose fields
-  cannot be read, is dropped. Never raises (any internal error gives nothing).
+  cannot be read, is dropped. Never raises once called (any internal error gives nothing); a call without the required
+  `earned` keyword is a TypeError at the call, by design.
 - [J] The pattern ids are cut to those the product table names before the per-entry calls (an unknown id counts for
   nothing in entry_allowed too), so a long id list costs once per device, not once per entry."""
 from scanengine.tiers import (DEEP_SEVERITIES, EMBEDDED, INFRASTRUCTURE, MAKER_VENDORS, PRODUCTS, SEVERITIES,
