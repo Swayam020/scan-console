@@ -68,13 +68,31 @@ def _name(cn: str, o: str = "") -> bytes:
     return _seq(*(_tlv(0x31, _seq(_tlv(0x06, a), _tlv(0x0C, v.encode()))) for a, v in rdn))
 
 
-def make_cert(subject_cn="host.example.com", subject_o="", issuer_cn="ca.example.com", issuer_o="") -> bytes:
+def make_cert(subject_cn="host.example.com", subject_o="", issuer_cn="ca.example.com", issuer_o="", *,
+              subject: bytes | None = None, issuer: bytes | None = None) -> bytes:
     alg = _seq(_tlv(0x06, bytes.fromhex("2a864886f70d01010b")), b"\x05\x00")
     key = _seq(_tlv(0x02, b"\x00" + b"\xc1" * 256), _tlv(0x02, b"\x01\x00\x01"))
     spki = _seq(_seq(_tlv(0x06, bytes.fromhex("2a864886f70d010101")), b"\x05\x00"), _tlv(0x03, b"\x00" + key))
-    body = _seq(_tlv(0xA0, _tlv(0x02, b"\x02")), _tlv(0x02, b"\x01"), alg, _name(issuer_cn, issuer_o),
-                _seq(_tlv(0x17, b"240101000000Z"), _tlv(0x17, b"280101000000Z")), _name(subject_cn, subject_o), spki)
+    issuer = _name(issuer_cn, issuer_o) if issuer is None else issuer
+    subject = _name(subject_cn, subject_o) if subject is None else subject
+    body = _seq(_tlv(0xA0, _tlv(0x02, b"\x02")), _tlv(0x02, b"\x01"), alg, issuer,
+                _seq(_tlv(0x17, b"240101000000Z"), _tlv(0x17, b"280101000000Z")), subject, spki)
     return _seq(body, alg, _tlv(0x03, b"\x00" + b"\x5a" * 32))
+
+
+def _attrs(*pairs: tuple[bytes, int, bytes]) -> bytes:
+    return _seq(*(_tlv(0x31, _seq(_tlv(0x06, a), _tlv(tag, v))) for a, tag, v in pairs))
+
+
+def make_cert_attrs(subject: bytes, issuer: bytes | None = None) -> bytes:
+    """A certificate whose subject (and issuer) Names are given as built by _attrs."""
+    return make_cert(subject=subject, issuer=issuer)
+
+
+ATTR = {"CN": bytes.fromhex("550403"), "O": bytes.fromhex("55040a"), "OU": bytes.fromhex("55040b"),
+        "L": bytes.fromhex("550407"), "title": bytes.fromhex("55040c"), "description": bytes.fromhex("55040d"),
+        "serialNumber": bytes.fromhex("550405"), "unstructuredName": bytes.fromhex("2a864886f70d010902")}
+UTF8, IA5 = 0x0C, 0x16
 
 
 def test_the_builder_makes_a_certificate_the_parser_reads():
@@ -179,10 +197,10 @@ OT_NEAR = {
     "med-ge-healthcare": "GE Appliances",
     "med-philips-intellispace": "IntelliSpaces",
     "med-philips-intellivue": "IntelliVuer",
-    "med-dicom": "Dicomp",
+    "med-dicom": "Medicom",
     "med-pacs": "Impacs Solutions",
     "med-pacs-picture-archiving": "Picture Archive",
-    "med-draeger": "Drager",
+    "med-draeger": "Dreger",
     "med-baxter": "Baxterville",
     "med-b-braun": "B. Braunstein",
 }
@@ -226,6 +244,45 @@ def test_bare_abb_siemens_and_philips_count_only_next_to_a_product_word():
     assert ot_medical_ids("ABB AC 800M") == ("ot-abb-controller",)
     assert ot_medical_ids("Dräger Delta") == ("med-draeger",)
     assert ot_medical_ids("DRÄGER") == ("med-draeger",)
+
+
+@pytest.mark.parametrize("text, row_id", [
+    ("Drager Infinity", "med-draeger"), ("DRAGER", "med-draeger"), ("Dr\ufffdger Delta", "med-draeger"),
+    ("Drägerwerk AG", "med-draeger"), ("Draegerwerk AG", "med-draeger"), ("DICOMweb viewer", "med-dicom"),
+    ("dicomserver", "med-dicom"), ("WADO DICOMweb", "med-dicom")])
+def test_n4_drager_spellings_and_dicom_compounds_are_medical(text, row_id):
+    """r1 N4 (cautious direction): Drager without the umlaut or the e, the wire's U+FFFD for a Latin-1 a-umlaut, the
+    company name Drägerwerk [J], and DICOM inside a compound word (DICOMweb) all count."""
+    assert row_id in ot_medical_ids(text), text
+    assert judge({**http(title="EdgeOS"), **http(title=text, port=8080)}, RUN).ot_text is True
+
+
+@pytest.mark.parametrize("text", ["S7-12345", "Galaxy S7-12345", "Dreger", "Dregerwerk", "Medicom", "Pedicom"])
+def test_more_ot_near_misses(text):
+    """r1 N1 (the S7 row's digit tail) and the near-misses kept after N4 widened Dräger and DICOM."""
+    assert ot_medical_ids(text) == (), text
+
+
+@pytest.mark.parametrize("title, row_id", [
+    ("Allen&nbsp;Bradley", "ot-allen-bradley"), ("GE&nbsp;Healthcare", "med-ge-healthcare"),
+    ("Dr&auml;ger", "med-draeger"), ("Dr&#228;ger", "med-draeger"), ("Dr&#xE4;ger", "med-draeger"),
+    ("Phoenix&nbsp;Contact", "ot-phoenix-contact"), ("B.&nbsp;Braun", "med-b-braun"),
+    ("Picture&#32;Archiving", "med-pacs-picture-archiving"), ("S7&#45;1200", "ot-siemens-s7"),
+    ("SIMATIC&auml;", "ot-siemens-simatic"), ("Allen&#45;Bradley", "ot-allen-bradley")])
+def test_s3_html_character_references_are_unescaped_for_the_ot_search(title, row_id):
+    """r1 S3: the wire keeps a title's raw text; the OT/medical search reads it unescaped too (and as it is, so an
+    entity that turns into a letter cannot hide a word: "SIMATIC&auml;")."""
+    assert row_id in ot_medical_ids(title), title
+    reads = judge({**http(title="EdgeOS"), **http(title=title, port=8080)}, RUN)
+    assert reads.ot_text is True
+    assert tiers.after_reads(decide(ROUTER), reads).tier == LEAVE_ALONE
+
+
+def test_s3_promotion_text_is_not_unescaped():
+    """r1 S3: unescaping is for the OT search only; a title that spells a product with references does not promote."""
+    for title in ("Edge&#79;S", "EdgeOS&nbsp;", "&#69;dgeOS", "Login&#32;|&#32;OPNsense"):
+        assert promotion_ids("title", title) == (), title
+        assert judge(http(title=title), RUN) == Reads(), title
 
 
 @pytest.mark.parametrize("row_id", sorted(OT_HIT))
@@ -351,20 +408,94 @@ def test_promotion_text_is_cleaned_like_the_wire():
     assert promotion_ids("title", "Login  |  OPNsense") == ("net-opnsense",)
 
 
+def test_s1_clean_collapses_then_cuts_as_the_wire_does():
+    """r1 S1: lightwire.py:174 collapses white space and then cuts at TEXT_CAP; _clean does the same."""
+    assert lightjudge._clean("a" + " " * 300 + "b") == "a b"
+    assert lightjudge._clean("a" + "\x00" * 300 + "b") == "a b"
+    assert lightjudge._clean("x" * 300) == "x" * 256
+
+
+@pytest.mark.parametrize("field, text", [
+    ("title", "FortiGate" + " " * 300 + "x"), ("title", "EdgeOS" + " " * 300), ("title", "EdgeOS" + "\x00" * 251),
+    ("title", " " * 251 + "EdgeOS"), ("server", "cisco-IOS" + " " * 300), ("server", "Hikvision-Webs" + "\t" * 243),
+    ("banner", "SSH-2.0-ROSSSH" + " " * 242)])
+def test_s1_text_longer_than_its_cap_never_promotes(field, text):
+    """r1 S1: a title or Server header longer than TEXT_CAP, or a banner longer than BANNER_CAP, before cleaning,
+    never promotes (the wire never gives one; a caller that does is not trusted)."""
+    assert len(text) > (lightjudge.BANNER_CAP if field == "banner" else lightjudge.TEXT_CAP)
+    assert promotion_ids(field, text) == ()
+    reads = {"title": http(title=text), "server": http(server=text),
+             "banner": ssh(text.encode("latin-1") + b"\n")}[field]
+    assert judge(reads, RUN).product_tier is None
+    assert tiers.after_reads(decide(ROUTER), judge(reads, RUN)) == decide(ROUTER)
+
+
+def test_s1_text_at_its_cap_still_promotes():
+    title = "EdgeOS" + " " * 250
+    assert len(title) == lightjudge.TEXT_CAP and promotion_ids("title", title) == ("net-ubiquiti-edgeos",)
+    banner = b"SSH-2.0-ROSSSH" + b" " * 240 + b"\n"
+    assert len(banner) == lightjudge.BANNER_CAP
+    assert judge(ssh(banner), RUN).product_tier == INFRASTRUCTURE
+
+
+@pytest.mark.parametrize("reads", [
+    http(title="EdgeOS" + "\x00" * 300 + " SIMATIC"), http(title="x" * 300 + " SIMATIC"),
+    http(title=" " * 4000 + "WinCC"), http(server="nginx" + " " * 300 + "Moxa"),
+    ssh(b"SSH-2.0-OpenSSH_8.4 " + b"x" * 300 + b" Moxa\r\n"), ssh(b"SSH-2.0-OpenSSH_8.4 Dr\xc3\xa4ger\r\n"),
+    ssh(b"SSH-2.0-OpenSSH_8.4 Dr\xe4ger\r\n")], ids=["nul-run", "x-run", "space-run", "server", "banner",
+                                                       "banner-utf8", "banner-latin1"])
+def test_s1_ot_text_past_the_cap_is_still_found(reads):
+    """r1 S1: the OT/medical search reads up to SEARCH_CAP characters of each text (bytes of a banner, read as Latin-1
+    and as UTF-8), not only the first TEXT_CAP."""
+    assert lightjudge.SEARCH_CAP == 4096
+    got = judge({**reads, **http(title="EdgeOS", ip=IP, port=8443)}, RUN)
+    assert got.ot_text is True
+    assert tiers.after_reads(decide(ROUTER), got).tier == LEAVE_ALONE
+
+
+@pytest.mark.parametrize("reads", [
+    http(title="x" * 4097), http(server="x" * 4097), ssh(b"SSH-2.0-OpenSSH_8.4 " + b"x" * 4100 + b"\r\n")],
+    ids=["title", "server", "banner"])
+def test_s1_text_past_the_search_cap_blocks_promotion(reads):
+    """r1 S1: text longer than SEARCH_CAP cannot be searched in full for OT/medical text, so the device is not
+    promoted (it keeps the tier it earned)."""
+    got = judge({**reads, **http(title="EdgeOS", ip=IP, port=8443)}, RUN)
+    assert got == Reads()
+    assert tiers.after_reads(decide(ROUTER), got) == decide(ROUTER)
+
+
+def test_s1_old_software_past_the_cap_is_still_found():
+    assert judge(http(server="x" * 300 + " Boa/0.94"), RUN).old_software is True
+    assert judge(http(server="nginx\x00RomPager/4.07"), RUN).old_software is True
+
+
+def test_n3_the_pattern_source_note_says_what_a_wrong_pattern_can_do():
+    """r1 N3: a typo can only miss a promotion; a pattern too broad can cause one, so the laptop checks every pattern
+    against real devices before T11."""
+    note = lightjudge.MEMORY
+    assert "never fires" not in note
+    assert "typo" in note and "too broad" in note and "real devices before T11" in note
+    assert all(note in row.source for row in PROMOTION_PATTERNS)
+
+
 # --- old software: every row a hit and a near-miss ---------------------------------------------------------------------
 
 AGE_HIT = {
-    "age-dropbear": [("dropbear", "2012.55"), ("dropbear", "2016.74"), ("Dropbear", "2014.63")],
+    "age-dropbear": [("dropbear", "2012.55"), ("dropbear", "2016.74"), ("Dropbear", "2014.63"),
+                     ("dropbear", "2014.63-ubnt"), ("dropbear", "2014.63.1"), ("dropbear", "2016.74x")],
     "age-boa": [("Boa", "0.94.14rc21"), ("Boa", "0.94.13"), ("boa", None), ("BOA", "1.0")],
-    "age-rompager": [("RomPager", "4.07"), ("RomPager", "4.51"), ("RomPager", "2.10"), ("rompager", "4")],
+    "age-rompager": [("RomPager", "4.07"), ("RomPager", "4.51"), ("RomPager", "2.10"), ("rompager", "4"),
+                     ("Allegro-RomPager", "4.07"), ("Allegro-Software-RomPager", "4.06")],
 }
 AGE_NEAR = {
     "age-dropbear": [("dropbear", "2017.75"), ("dropbear", "2022.83"), ("dropbear", "0.52"), ("dropbear", None),
-                     ("dropbear", "2014.63-ubnt"), ("dropbear", "2027.01"), ("dropbear", "1989.01"),
-                     ("dropbear", "14.63"), ("dropbearx", "2012.55")],
-    "age-boa": [("Boater", "1.0"), ("boa-constrictor", "1.0"), ("Boas", "0.94")],
+                     ("dropbear", "2014.12345"), ("dropbear", "x2014.63"), ("dropbear", "12014.63"),
+                     ("dropbear", "2027.01"), ("dropbear", "1989.01"), ("dropbear", "2017.75-ubnt"),
+                     ("dropbear", "14.63"), ("dropbearx", "2012.55"), ("vendor-dropbearx", "2012.55")],
+    "age-boa": [("Boater", "1.0"), ("boa-constrictor", "1.0"), ("Boas", "0.94"), ("Boa_x", "1.0")],
     "age-rompager": [("RomPager", "5.40"), ("RomPager", "10.0"), ("RomPager", "abc"), ("RomPager", None),
-                     ("RomPager", ""), ("RomPagerX", "4.07"), ("Allegro-RomPager", "4.07")],
+                     ("RomPager", ""), ("RomPagerX", "4.07"), ("Allegro-RomPagerX", "4.07"),
+                     ("RomPager-Allegro", "4.07"), ("Allegro-Software-RomPager", "5.40")],
 }
 
 
@@ -432,6 +563,38 @@ def test_judge_takes_the_run_date_it_is_given():
     reads = ssh(b"SSH-2.0-dropbear_2014.63\r\n")
     assert judge(reads, date(2024, 1, 1)).old_software is True
     assert judge(reads, date(2023, 1, 1)).old_software is False
+
+
+@pytest.mark.parametrize("reads", [
+    ssh(b"SSH-2.0-dropbear_2014.63-ubnt\r\n"), ssh(b"SSH-2.0-dropbear_2012.55-vendor_build\r\n"),
+    http(server="Allegro-Software-RomPager/4.06"), http(server="Allegro-RomPager/4.51 UPnP/1.0")])
+def test_s4_suffixed_dropbear_and_vendor_prefixed_rompager_are_old(reads):
+    """r1 S4 (the pen's cautious reading; settled rows only): a Dropbear version is judged on its leading YYYY.nn, and
+    a product token on its last "-" part, so a vendor suffix or prefix cannot hide old software."""
+    got = judge({**reads, **http(title="EdgeOS", port=8443)}, RUN)
+    assert got.old_software is True
+    assert tiers.after_reads(decide(ROUTER), got).tier == TRULY_FRAGILE
+
+
+@pytest.mark.parametrize("banner", [
+    b"\x00SSH-2.0-dropbear_2012.55\r\n", b"SSH-2.0-dropbear_2012.55\t\r\n", b" SSH-2.0-dropbear_2012.55\r\n",
+    b"SSH-2.0-dropbear_2012.55\x00x\r\n", b"\x00\x1b\x7fSSH-2.0-dropbear_2012.55\r\n"])
+def test_n7_old_software_is_read_from_the_cleaned_banner(banner):
+    """r1 N7: ssh_product reads the same cleaned banner as promotion and the OT search, so a control character or white
+    space around the identification cannot hide an old Dropbear while a title promotes."""
+    got = judge({**ssh(banner), **http(title="EdgeOS")}, RUN)
+    assert got.old_software is True, banner
+    assert tiers.after_reads(decide(ROUTER), got).tier == TRULY_FRAGILE
+
+
+@pytest.mark.parametrize("banner", [
+    b"SSH-2.0-ROSSSH" + b" " * 241, b"SSH-2.0-ROSSSH" + b"\t" * 241, b"SSH-2.0-ROSSSH", b"SSH-2.0-ROSSSH\r",
+    b"SSH-2.0-ROSSSH\r\n" + b"x"])
+def test_n6_a_banner_without_its_line_ending_never_promotes(banner):
+    """r1 N6: the wire keeps a line up to and with its LF; a line of BANNER_CAP bytes with no LF was cut, so it does not
+    promote, even with no error. Only a whole line ending in LF may promote."""
+    assert judge(ssh(banner), RUN) == Reads()
+    assert judge(ssh(b"SSH-2.0-ROSSSH\n"), RUN).product_tier == INFRASTRUCTURE
 
 
 # --- judge: what counts ------------------------------------------------------------------------------------------------
@@ -545,6 +708,10 @@ class Raising:
         raise RuntimeError(name)
 
 
+class Sub(str):
+    """A str subclass: a lying value the judge does not read."""
+
+
 GOOD_HTTP = dict(kind="http", error=None, answered=True, title=None, server=None)
 BAD_ENTRIES = {
     "kind-mismatch": ((IP, 80, "http"), Odd(**{**GOOD_HTTP, "kind": "ssh"})),
@@ -563,6 +730,13 @@ BAD_ENTRIES = {
     "key-port-bool": ((IP, True, "http"), LightAnswer(kind="http", error=None, answered=True)),
     "key-ip-int": ((3221225994, 80, "http"), LightAnswer(kind="http", error=None, answered=True)),
     "key-str": ("192.0.2.10:80:http", LightAnswer(kind="http", error=None, answered=True)),
+    "key-port-0": ((IP, 0, "http"), LightAnswer(kind="http", error=None, answered=True)),
+    "key-port-65536": ((IP, 65536, "http"), LightAnswer(kind="http", error=None, answered=True)),
+    "key-port-neg": ((IP, -1, "http"), LightAnswer(kind="http", error=None, answered=True)),
+    "title-str-subclass": ((IP, 80, "http"), Odd(**{**GOOD_HTTP, "title": Sub("SIMATIC")})),
+    "server-str-subclass": ((IP, 80, "http"), Odd(**{**GOOD_HTTP, "server": Sub("Boa/0.94")})),
+    "error-str-subclass": ((IP, 80, "http"), Odd(**{**GOOD_HTTP, "error": Sub("timeout")})),
+    "kind-str-subclass": ((IP, 80, "http"), Odd(**{**GOOD_HTTP, "kind": Sub("http")})),
 }
 
 
@@ -633,10 +807,62 @@ def test_judge_never_raises_and_gives_a_readable_reads_or_the_unreadable_verdict
             assert got is lightjudge.UNREADABLE, case            # None, a dict subclass: not judged at all
 
 
-def test_judge_caps_long_text_before_matching():
-    """A title past the cap is matched on its first 256 characters only (the wire already caps it)."""
-    assert judge(http(title="x" * 300 + " SIMATIC"), RUN).ot_text is False
+def test_judge_searches_long_text_up_to_the_search_cap():
+    """r1 S1: a title past TEXT_CAP is still searched for OT text, up to SEARCH_CAP characters (was: the first 256)."""
+    assert judge(http(title="x" * 300 + " SIMATIC"), RUN).ot_text is True
     assert judge(http(title="SIMATIC " + "x" * 300), RUN).ot_text is True
+    assert judge(http(title="x" * 4096 + " SIMATIC"), RUN).ot_text is False      # past the bound: not seen ...
+    unsearched = {**http(title="x" * 4096 + " SIMATIC"), **http(title="EdgeOS", port=8080)}
+    assert judge(unsearched, RUN) == Reads()                                     # ... so no promotion
+
+
+# --- certificates: every subject and issuer attribute is searched (r1 S2) ----------------------------------------------
+
+@pytest.mark.parametrize("attr, tag, value", [
+    ("L", UTF8, b"SIMATIC Plant 3"), ("title", UTF8, b"WinCC Runtime"), ("description", UTF8, b"IntelliVue MX450"),
+    ("unstructuredName", IA5, b"Modicon M580"), ("serialNumber", 0x13, b"S7-1500"), ("OU", UTF8, b"Moxa NPort")])
+@pytest.mark.parametrize("where", ["subject", "issuer"])
+def test_s2_ot_text_in_any_certificate_attribute_is_found(attr, tag, value, where):
+    plain = _attrs((ATTR["CN"], UTF8, b"d.example.com"), (ATTR["OU"], UTF8, b"Unit One"))
+    name = _attrs((ATTR["CN"], UTF8, b"d.example.com"), (ATTR["OU"], UTF8, b"Unit One"), (ATTR[attr], tag, value))
+    der = make_cert_attrs(name, plain) if where == "subject" else make_cert_attrs(plain, name)
+    assert lightjudge.cert_facts(der) is not None
+    got = judge({**http(title="EdgeOS"), **tls(der)}, RUN)
+    assert got.ot_text is True, (attr, where)
+    assert tiers.after_reads(decide(ROUTER), got).tier == LEAVE_ALONE
+
+
+def test_s2_ot_text_after_long_kept_values_is_found():
+    """The reviewer's p11 case: CN, O and OU of 64 characters each (X.520's bounds), then a second OU with SIMATIC; and
+    p1 P2a: a CN of 250 characters then O=SIMATIC."""
+    long = _attrs((ATTR["CN"], UTF8, b"c" * 64), (ATTR["O"], UTF8, b"o" * 64), (ATTR["OU"], UTF8, b"u" * 64),
+                  (ATTR["OU"], UTF8, b"Plant SIMATIC"))
+    assert judge({**http(title="EdgeOS"), **tls(make_cert_attrs(long))}, RUN).ot_text is True
+    assert judge({**http(title="EdgeOS"), **tls(make_cert(subject_cn="d" * 250, subject_o="SIMATIC"))}, RUN).ot_text
+    facts = lightjudge.cert_facts(make_cert_attrs(long))
+    assert facts.subject.startswith("CN=" + "c" * 64) and len(facts.subject) <= 256        # the display is unchanged
+
+
+def test_s2_an_attribute_value_of_an_unknown_string_type_is_searched_and_blocks_promotion():
+    """An attribute outside CN/O/OU whose value is not a known string type is still searched (its bytes read as
+    Latin-1), and, as it could not be decoded, it blocks promotion [J]."""
+    odd = _attrs((ATTR["CN"], UTF8, b"d.example.com"), (ATTR["description"], 0x04, b"SIMATIC"))
+    assert judge(tls(make_cert_attrs(odd)), RUN).ot_text is True
+    quiet = _attrs((ATTR["CN"], UTF8, b"d.example.com"), (ATTR["description"], 0x04, b"plain"))
+    assert judge({**http(title="EdgeOS"), **tls(make_cert_attrs(quiet))}, RUN) == Reads()
+
+
+def test_s2_a_name_past_the_value_or_total_cap_blocks_promotion():
+    """Each value is searched up to VALUE_CAP bytes and both Names together up to SEARCH_CAP characters; a certificate
+    with more than that cannot be searched in full, so it blocks promotion (and still gives the OT text it holds)."""
+    over_value = _attrs((ATTR["CN"], UTF8, b"d.example.com"), (ATTR["description"], UTF8, b"x" * 1025))
+    at_value = _attrs((ATTR["CN"], UTF8, b"d.example.com"), (ATTR["description"], UTF8, b"x" * 1024))
+    many = _attrs(*[(ATTR["OU"], UTF8, b"u" * 60)] * 70)                                 # 70 x 63 > 4096
+    assert judge({**http(title="EdgeOS"), **tls(make_cert_attrs(at_value))}, RUN).product_tier == INFRASTRUCTURE
+    assert judge({**http(title="EdgeOS"), **tls(make_cert_attrs(over_value))}, RUN) == Reads()
+    assert judge({**http(title="EdgeOS"), **tls(make_cert_attrs(many))}, RUN) == Reads()
+    late = _attrs((ATTR["description"], UTF8, b"x" * 1000 + b" SIMATIC"))
+    assert judge(tls(make_cert_attrs(late)), RUN).ot_text is True
 
 
 # --- I7: through judge, then tiers.after_reads, with the real built-in decisions ---------------------------------------

@@ -254,6 +254,24 @@ def test_control_characters_are_cleaned_and_text_is_capped_at_256():
     assert many is not None and len(many.issuer) <= 256
 
 
+def test_every_attribute_value_of_both_names_is_kept_for_the_ot_search():
+    """r1 S2: names_text holds every attribute value of the subject then the issuer (not only CN, O and OU), each up to
+    VALUE_CAP bytes, joined, up to SEARCH_CAP characters; names_whole says all of it was read."""
+    subject = name((C, 0x13, b"DE"), (O, 0x13, b"Org One"), (OU, 0x0C, b"Unit"), (CN, 0x0C, b"a.example.com"),
+                   (OU, 0x0C, b"Second\x00Unit"), (bytes.fromhex("550407"), 0x0C, b"Plant  3"),
+                   (bytes.fromhex("2a864886f70d010902"), 0x16, b"unstructured"))
+    facts = cert_facts(cert(tbs(subject=subject)))
+    assert facts.subject == "CN=a.example.com, O=Org One, OU=Unit, OU=Second Unit"
+    assert facts.names_text == "DE / Org One / Unit / a.example.com / Second Unit / Plant 3 / unstructured / ca.example.com"
+    assert facts.names_whole is True
+    odd = cert_facts(cert(tbs(subject=name((CN, 0x0C, b"a"), (C, 0x04, b"\x00raw\xe4")))))
+    assert odd.names_text == "a / raw\xe4 / ca.example.com" and odd.names_whole is False      # not a string type
+    cut = cert_facts(cert(tbs(subject=name((CN, 0x0C, b"a"), (C, 0x0C, b"y" * 1025)))))
+    assert cut.names_text == "a / " + "y" * 1024 + " / ca.example.com" and cut.names_whole is False
+    many = cert_facts(cert(tbs(issuer=name(*[(OU, 0x0C, b"u" * 60)] * 70))))
+    assert len(many.names_text) == lightjudge.SEARCH_CAP and many.names_whole is False
+
+
 def test_an_empty_name_is_empty_text():
     facts = cert_facts(cert(tbs(subject=seq())))
     assert facts.subject == ""
@@ -333,8 +351,16 @@ def test_the_rsa_key_size_is_the_modulus_bit_length(modulus, bits):
     seq(seq(oid(EC_OID), oid(b"\x2b\x80\x01")), tlv(0x03, b"\x00\x04")),       # a non-minimal arc
     seq(seq(oid(EC_OID), oid(b"\x2b" + b"\x81" * 40 + b"\x01")), tlv(0x03, b"\x00\x04")),  # an oversize OID
     seq(seq(tlv(0x02, b"\x01")), tlv(0x03, b"\x00")),                          # an algorithm that is not an OID
+    seq(seq(oid(b"")), tlv(0x03, b"\x00\x01")),                                 # r1 N5: an empty algorithm OID
+    seq(seq(oid(b"\x2b\x65\x80")), tlv(0x03, b"\x00\x01")),                     # an algorithm OID cut mid-arc
+    seq(seq(oid(b"\x2b\x80\x65")), tlv(0x03, b"\x00\x01")),                     # a padded arc
+    seq(seq(oid(b"\x2b" + b"\x81" * 40 + b"\x01")), tlv(0x03, b"\x00\x01")),      # an oversize algorithm OID
+    seq(seq(oid(EC_OID), b"\x05\x00"), tlv(0x03, b"\x00\x04")),                 # ec with NULL parameters
+    seq(seq(oid(EC_OID), tlv(0x02, b"\x01")), tlv(0x03, b"\x00\x04")),           # ec parameters an INTEGER
+    seq(seq(oid(EC_OID), tlv(0x0C, b"P-256")), tlv(0x03, b"\x00\x04")),           # ec parameters a string
 ], ids=["negative", "non-minimal", "empty-int", "unused-bits", "no-exponent", "trailing", "not-seq", "empty-bits",
-        "rsa-params", "no-key", "empty-curve", "cut-curve", "padded-arc", "long-curve", "alg-not-oid"])
+        "rsa-params", "no-key", "empty-curve", "cut-curve", "padded-arc", "long-curve", "alg-not-oid", "alg-empty-oid",
+        "alg-cut-oid", "alg-padded-arc", "alg-long-oid", "ec-null", "ec-int", "ec-string"])
 def test_a_key_that_cannot_be_read_is_none(spki):
     assert cert_facts(cert(tbs(spki=spki))) is None
 
@@ -354,6 +380,19 @@ def test_an_unknown_key_algorithm_is_other():
     spki = seq(seq(oid(bytes.fromhex("2b6570"))), tlv(0x03, b"\x00" + b"\x01" * 32))      # Ed25519
     facts = cert_facts(cert(tbs(spki=spki)))
     assert (facts.key_type, facts.key_bits, facts.curve) == ("other", None, None)
+    spki = seq(seq(oid(bytes.fromhex("2a864886f70d01010a")), seq()), tlv(0x03, b"\x00\x01"))  # RSASSA-PSS, params
+    assert cert_facts(cert(tbs(spki=spki))).key_type == "other"
+
+
+def test_n5_only_a_well_formed_algorithm_oid_and_named_or_explicit_ec_parameters_are_read():
+    """r1 N5 [J]: a key whose algorithm OID is malformed, or an ec key whose parameters are neither a named curve (OID)
+    nor explicit (SEQUENCE), is unreadable: cert_facts gives None, like every other key it cannot read, so the
+    certificate's answer blocks promotion and T10 reports no key facts it did not read."""
+    explicit = seq(seq(oid(EC_OID), seq(tlv(0x02, b"\x01"))), tlv(0x03, b"\x00\x04"))
+    assert (cert_facts(cert(tbs(spki=explicit))).key_type, cert_facts(cert(tbs(spki=explicit))).curve) == ("ec", None)
+    for bad in (seq(seq(oid(EC_OID), b"\x05\x00"), tlv(0x03, b"\x00\x04")),
+                seq(seq(oid(b"\x2b\x65\x80")), tlv(0x03, b"\x00\x01"))):
+        assert cert_facts(cert(tbs(spki=bad))) is None
 
 
 # --- structure ----------------------------------------------------------------------------------------------------------
@@ -393,8 +432,10 @@ def _hdr(tag: int, raw_len: bytes) -> bytes:
     relen(+1),                                                                      # one byte too long
     relen(-1),                                                                      # one byte too short
     GOOD + b"\x00",                                                                 # a trailing byte
+    GOOD + b"\x30\x00",                                                             # a whole TLV after it (r1 N1)
+    GOOD + GOOD,                                                                    # a second certificate after it
 ], ids=["empty", "one-byte", "empty-seq", "indefinite", "nonminimal-81", "nonminimal-82", "4gib", "five-bytes",
-        "reserved", "high-tag", "too-long", "too-short", "trailing"])
+        "reserved", "high-tag", "too-long", "too-short", "trailing", "trailing-tlv", "two-certs"])
 def test_bad_der_is_none(der):
     assert cert_facts(der) is None
 
@@ -487,15 +528,21 @@ def test_a_raising_inner_step_is_none(monkeypatch):
     (b"SSH-1.99-Cisco-1.25\r\n", ("Cisco", "1.25")),
     (b"SSH-2.0-ROSSSH\r\n", ("ROSSSH", None)),
     (b"SSH-2.0-dropbear\n", ("dropbear", None)),
-    (b"SSH-2.0-OpenSSH_for_Windows_8.1\r\n", ("OpenSSH", "for_Windows_8.1"))])
+    (b"SSH-2.0-OpenSSH_for_Windows_8.1\r\n", ("OpenSSH", "for_Windows_8.1")),
+    (b"SSH-2.0-dropbear_2014.63-ubnt\r\n", ("dropbear", "2014.63-ubnt")),
+    # r1 N7: the banner is cleaned as for promotion first (control characters made spaces, white space collapsed)
+    (b"\x00SSH-2.0-dropbear_2012.55\r\n", ("dropbear", "2012.55")),
+    (b" SSH-2.0-dropbear_2014.63", ("dropbear", "2014.63")),
+    (b"SSH-2.0-dropbear_2014.63\x00x", ("dropbear", "2014.63")),
+    (b"SSH-2.0-dropbear_2012.55\t\r\n", ("dropbear", "2012.55"))])
 def test_ssh_product_reads_the_software_part(banner, want):
     assert ssh_product(banner) == want
 
 
 @pytest.mark.parametrize("banner", [
     b"", b"SSH-1.5-OpenSSH_1.2\r\n", b"SSH-2.0-\r\n", b"SSH-2.0- dropbear_2014.63\r\n", b"ssh-2.0-dropbear_2014.63\r\n",
-    b"HTTP/1.1 400 Bad Request\r\n", b"SSH-2.0-Foo/1.2\r\n", b"SSH-2.0-dropbear_\r\n", b" SSH-2.0-dropbear_2014.63",
-    b"SSH-2.0-" + b"a" * 200 + b"\r\n", "SSH-2.0-dröpbear_2014.63".encode(), b"SSH-2.0-dropbear_2014.63\x00x",
+    b"HTTP/1.1 400 Bad Request\r\n", b"SSH-2.0-Foo/1.2\r\n", b"SSH-2.0-dropbear_\r\n", b"x SSH-2.0-dropbear_2014.63",
+    b"SSH-2.0-" + b"a" * 200 + b"\r\n", "SSH-2.0-dröpbear_2014.63".encode(), b"SSH-2.0-dropbear_2014.63\xffx",
     None, "SSH-2.0-dropbear_2014.63", bytearray(b"SSH-2.0-dropbear_2014.63")])
 def test_ssh_product_refuses_anything_else(banner):
     assert ssh_product(banner) is None
@@ -522,13 +569,15 @@ def test_server_products_reads_the_tokens(header, want):
 def test_server_products_takes_text_only_and_caps_it():
     for bad in (None, b"Boa/0.94", 7, ["Boa/0.94"]):
         assert server_products(bad) == []
-    assert server_products("x" * 300 + " Boa/0.94") == []          # past the 256-character cap: never seen
+    assert server_products("x" * 300 + " Boa/0.94") == [("Boa", "0.94")]      # r1 S1: read up to SEARCH_CAP
+    assert server_products("x" * 4096 + " Boa/0.94") == []                       # past SEARCH_CAP: never seen
     assert server_products("Boa/0.94 " + "x" * 300) == [("Boa", "0.94")]
+    assert server_products("nginx\x00Boa/0.94") == [("nginx", None), ("Boa", "0.94")]   # cleaned first
 
 
 # --- purity, importers, regexes and CPU ---------------------------------------------------------------------------------
 
-ALLOWED_IMPORTS = {"re", "datetime", "dataclasses", "typing", "scanengine.tiers"}
+ALLOWED_IMPORTS = {"re", "html", "datetime", "dataclasses", "typing", "scanengine.tiers"}   # html: unescape (r1 S3)
 BANNED_NAMES = {"socket", "ssl", "subprocess", "os", "sys", "lightwire", "importlib", "builtins", "__import__", "exec",
                 "eval", "compile", "open", "Path", "globals", "locals", "vars", "print", "input", "breakpoint", "time"}
 BANNED_ATTRS = {"today", "now", "utcnow", "monotonic", "sleep", "system", "popen", "connect", "read_text", "read_bytes",
@@ -653,6 +702,15 @@ HOSTILE_TEXT = {
     "axis": "AXIS M3045-V " * 19, "proxmox": "a" * 200 + " - Proxmox Virtual", "dots": "." * 256, "spaces": " " * 256,
     "digits": "1" * 256, "parens": "(" * 256, "slashes": "a/" * 128, "dahua": "IPC-H" * 51,
 }
+
+
+@pytest.mark.parametrize("tag", sorted(HOSTILE_TEXT))
+def test_cpu_hostile_text_at_the_search_cap(tag):
+    """r1 S1/S3: the OT/medical search and server_products read up to SEARCH_CAP characters, unescaped too."""
+    text = (HOSTILE_TEXT[tag] * 20)[:lightjudge.SEARCH_CAP]
+    assert _cpu(lightjudge.ot_medical_ids, text) < 0.1
+    assert _cpu(lightjudge.ot_medical_ids, ("&auml;" + text)[:lightjudge.SEARCH_CAP]) < 0.1
+    assert _cpu(server_products, text) < 0.1
 
 
 @pytest.mark.parametrize("tag", sorted(HOSTILE_TEXT))
