@@ -76,7 +76,7 @@ from scanengine.nuclei_pass_b import (
     tag_map_sha256,
     unmapped_names,
 )
-from scanengine.parsers import httpx_pairs, jsonl, nuclei_lines
+from scanengine.parsers import httpx_pairs, jsonl, nuclei_line_ip, nuclei_lines
 from scanengine.run import private_mkdir
 from scanengine.scope import ip_key
 from scanengine.stages import (StageContext, StageResult, confirmed_only, timeout_reason,
@@ -394,6 +394,8 @@ def _copy_shared(run_dir: Path, shared: dict[str, list[str]]) -> None:
     for pattern in (PASS_A_GLOB, DEVICE_A_GLOB, PASS_B_GLOB, DEVICE_B_GLOB):
         for path in sorted(run_dir.glob(pattern)):
             for obj in jsonl(path)[0]:
+                if nuclei_line_ip(obj) is None:          # NEXT 423 safety r0: a line the reader drops is counted once, never copied
+                    continue
                 url = webcarry.line_service_url(obj)
                 for sharing in shared.get(url, ()):          # NEXT 361 final MIN-3: no raw exchange in a copy
                     out.append({k: _rehome(v, url, sharing) if k in ("matched-at", "host", "url")

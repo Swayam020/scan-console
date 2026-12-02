@@ -65,15 +65,13 @@ BAD_IDS = ["list-ip", "dict-host", "unsplittable-host", "list-template", "int-ip
 
 
 @pytest.mark.parametrize("bad", BAD_LINES, ids=BAD_IDS)
-def test_a_baseline_keeps_no_line_nuclei_lines_would_drop(tmp_path, bad):
+def test_carry_findings_never_raises_on_a_line_the_reader_drops(tmp_path, bad):
+    """load_baseline refuses such a baseline (r0 SHOULD-1, below); carry_findings holds on its own too."""
     from scanengine import webcarry
-    from test_webcarry import NUCLEI, SCOPE, TPL, current, hx, make_run, nl
-    make_run(tmp_path, "20261113_100000", httpx=[hx()], nuclei=[nl("a") | bad, nl("b")])
-    base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL, scope_sha256=SCOPE)
-    assert base is not None, why
-    assert [o["template-id"] for o in base.lines] == ["b"]
+    from test_webcarry import nl
+    base = webcarry.Baseline("20261113_100000", tmp_path, {"http://192.0.2.2:80": {}}, [nl("a") | bad, nl("b")], {})
     got = webcarry.carry_findings(base, webcarry.Plan(scan=[], carried=["http://192.0.2.2:80"]), {})
-    assert [o["template-id"] for o in got] == ["b"]      # never raises on what the baseline kept
+    assert "b" in [o["template-id"] for o in got]
 
 
 @pytest.mark.parametrize("bad,found_dropped", [({"template-id": ["x"]}, (2, 2)), ({"template-id": {"a": 1}}, (2, 2)),
@@ -105,3 +103,78 @@ def test_an_ascii_port_still_reads():
     from scanengine import webcarry
     assert webcarry.finding_address(GOOD | {"port": "8080"}) == ("192.0.2.5", 8080)
     assert webcarry.finding_address(GOOD | {"port": 443}) == ("192.0.2.5", 443)
+
+
+# --- safety-reviewer r0 (c1c3f1cb CHANGES) ------------------------------------------------------------------------------
+
+# MUST-1: the B3 shared-copy path read the same bad line through finding_address. (Only lines with a good matched-at
+# reach finding_address there.)
+MATCHED = "http://192.0.2.2:80/a"
+SHARED_BAD = [{"ip": None, "host": {"u": 1}}, {"ip": "", "host": ["x"]}, {"host": 7}, {"ip": None, "host": "http://[192.0.2.2"},
+              {"ip": ["192.0.2.2"]}, {"template-id": ["x"]}]
+SHARED_IDS = ["dict-host", "list-host", "int-host", "unsplittable-host", "list-ip", "list-template"]
+
+
+@pytest.mark.parametrize("bad", SHARED_BAD, ids=SHARED_IDS)
+def test_r0_must1_the_shared_copy_skips_a_line_the_reader_drops_and_never_raises(tmp_path, bad):
+    from scanengine.stages import web
+    from test_webcarry import nl
+    line = nl("a") | {"matched-at": MATCHED} | bad
+    (tmp_path / web.PASS_A_JSONL).write_text(json.dumps(line) + "\n" + json.dumps(nl("b")) + "\n")
+    web._copy_shared(tmp_path, {"http://192.0.2.2:80": ["http://192.0.2.3:80"]})
+    copies = [json.loads(x) for x in (tmp_path / web.SHARED_JSONL).read_text().splitlines()]
+    assert [c["template-id"] for c in copies] == ["b"]          # NIT-2: an unreadable line is counted once, not copied
+
+
+@pytest.mark.parametrize("bad", SHARED_BAD, ids=SHARED_IDS)
+def test_r0_must1_finding_address_never_raises(bad):
+    from scanengine import webcarry
+    from test_webcarry import nl
+    ip, _port = webcarry.finding_address(nl("a") | bad)
+    assert isinstance(ip, str)
+
+
+# SHOULD-1 + MINOR-1: a baseline holding a line the reader drops (or a torn line) is no baseline: its service would be carried
+# while its finding is lost. The whole web check runs again (fail closed), and the carry note says why.
+@pytest.mark.parametrize("bad", BAD_LINES, ids=BAD_IDS)
+def test_r0_should1_a_baseline_with_an_unreadable_line_is_no_baseline(tmp_path, bad):
+    from scanengine import webcarry
+    from test_webcarry import NUCLEI, SCOPE, TPL, current, hx, make_run, nl
+    make_run(tmp_path, "20261113_100000", httpx=[hx()], nuclei=[nl("a") | bad, nl("b")])
+    base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL, scope_sha256=SCOPE)
+    assert base is None and why == "run 20261113_100000 has unreadable nuclei lines"
+
+
+def test_r0_should1_a_torn_baseline_line_is_no_baseline(tmp_path):
+    from scanengine import webcarry
+    from test_webcarry import NUCLEI, SCOPE, TPL, current, hx, make_run, nl
+    make_run(tmp_path, "20261113_100000", httpx=[hx()], nuclei=[nl("b")])
+    with open(tmp_path / "20261113_100000" / "nuclei.jsonl", "a") as fh:
+        fh.write('{"template-id": "a", "info": {')
+    base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL, scope_sha256=SCOPE)
+    assert base is None and "unreadable nuclei lines" in why
+
+
+def test_r0_minor1_a_line_the_bound_makes_unreadable_is_no_baseline(tmp_path):
+    from scanengine import webcarry
+    from test_webcarry import NUCLEI, SCOPE, TPL, current, hx, make_run, nl
+    host = "http://" + "u" * 185 + "@[2001:db8::1]/x"
+    line = {k: v for k, v in nl("a").items() if k != "ip"} | {"host": host}
+    assert parsers.nuclei_line_ip(line) is not None             # whole, it reads
+    make_run(tmp_path, "20261113_100000", httpx=[hx()], nuclei=[line, nl("b")])
+    base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL, scope_sha256=SCOPE)
+    assert base is None and "unreadable nuclei lines" in why
+
+
+def test_r0_should1_the_new_carry_note_prints_whole_in_the_report():
+    from scanengine.report import count_word
+    note = "run 20261113_100000 has unreadable nuclei lines"
+    assert count_word("carry_note", note) == note
+
+
+# NIT-1 (on main before this branch): a deeply nested line is an unreadable line, never a RecursionError
+def test_r0_nit1_a_deeply_nested_line_is_counted_not_raised(tmp_path):
+    path = tmp_path / "n.jsonl"
+    path.write_text("[" * 200_000 + "\n" + json.dumps(GOOD) + "\n")
+    assert [len(x) if isinstance(x, list) else x for x in parsers.nuclei_lines(path)] == [1, 1]
+    assert parsers.jsonl(path)[1] == 1

@@ -1329,7 +1329,8 @@ CARRY_NOTE_RUN = ("run {run}: unreadable run.json", "approved scope not recorded
                   "run {run} used another nuclei template set",
                   "nuclei template filter not recorded for run {run}; this run records it, so the next run can carry",  # 352, 412
                   "run {run} used another nuclei template filter", "run {run} has no nuclei.jsonl",
-                  "run {run}: unreadable web-services.json", "run {run} has no httpx.json")
+                  "run {run}: unreadable web-services.json", "run {run} has no httpx.json",
+                  "run {run} has unreadable nuclei lines")                                                   # NEXT 423
 # reasons an earlier engine wrote into run.json that today's load_baseline no longer writes: a re-rendered report of such a run
 # still prints them whole (product r0 nit 1: 1 Dec runs, NEXT 352 to 412)
 CARRY_NOTE_RUN_BEFORE = ("nuclei template filter not recorded for run {run} or this run",)

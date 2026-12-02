@@ -39,7 +39,7 @@ def test_the_live_view_shows_one_machine_on_two_addresses_as_one_device(tmp_path
     assert b in json.dumps(merged) or a in json.dumps(merged)
 
 
-def test_the_live_devices_are_the_merged_build(tmp_path, monkeypatch):
+def test_the_live_devices_are_the_merged_build(tmp_path):
     run_dir = plant_live(tmp_path, ANALYSE_RUNNING)
     a, b = _one_machine_on_two(run_dir, tmp_path)
     got = FileMemo().live_devices(run_dir, tmp_path / "sites", run_dir.parent.name, None)

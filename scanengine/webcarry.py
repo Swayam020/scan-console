@@ -37,7 +37,7 @@ from scanengine.grammar import NUCLEI_RAW_KEYS
 from scanengine.diff import _product_key, previous_run
 from scanengine.nuclei_pass_a import PASS_A_RULE
 from scanengine.nuclei_pass_b import PASS_B_AS_RULE, PASS_B_FALLBACK_RULE, PASS_B_RULE
-from scanengine.parsers import SCANNED_TEXT_MAX, httpx_pairs, jsonl, nuclei_line_ip, nuclei_port
+from scanengine.parsers import SCANNED_TEXT_MAX, httpx_pairs, jsonl, nuclei_line_address, nuclei_line_ip, nuclei_port
 from scanengine.run import RunState
 
 PASS_A_SPLIT_RULE = "A-recommended/v10"  # scale's Pass A, split per service by httpx tech (B2), + PASS_A_DETECT
@@ -149,8 +149,9 @@ def current_fingerprints(httpx_json: Path) -> dict[str, str | None]:
 
 
 def finding_address(obj: dict) -> tuple[str, int | None]:
-    """(ip, port) of one raw nuclei line, as parsers.parse_nuclei reads it."""
-    ip = obj.get("ip") or urlsplit(obj.get("host", "") or "").hostname or ""
+    """(ip, port) of one raw nuclei line, as parsers.parse_nuclei reads it; "" for an ip or host the reader would refuse
+    (NEXT 423 safety r0 MUST-1: never raises, whatever the line holds)."""
+    ip = nuclei_line_address(obj) or ""
     port = obj.get("port")
     return ip, nuclei_port(port)                      # NEXT 423: ASCII digits only, never raises
 
@@ -381,8 +382,12 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
     else:
         return None, f"run {prev.name} has no httpx.json"
     # NEXT 361: a run from before the guard dropped the raw keys kept them, and a carried line is copied run after run
-    lines = [_bounded({k: v for k, v in o.items() if k not in NUCLEI_RAW_KEYS})
-             for o in jsonl(prev / "nuclei.jsonl")[0] if _valid_line(o)]
+    raw, torn = jsonl(prev / "nuclei.jsonl")
+    lines = [_bounded({k: v for k, v in o.items() if k not in NUCLEI_RAW_KEYS}) for o in raw]
+    # NEXT 423 safety r0 SHOULD-1 + MINOR-1: a line the reader drops (torn, a non-text ip or host, ...), whole or once bounded,
+    # is a finding no carry can bring forward while its service would still be carried: no baseline, the web check runs again
+    if torn or not all(_valid_line(o) and _valid_line(b) for o, b in zip(raw, lines)):
+        return None, f"run {prev.name} has unreadable nuclei lines"
     return Baseline(prev.name, prev, services, lines, host_ports(prev), host_macs(prev)), None
 
 

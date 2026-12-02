@@ -275,3 +275,13 @@ def test_a_shared_mac_is_a_second_signal_but_never_over_names_that_disagree():
     assert one["ips"] == ["192.0.2.11", "192.0.2.69"]
     a, b = samehost.merge([_dev("192.0.2.11", mac, netbios="A"), _dev("192.0.2.69", mac, netbios="B")])
     assert any("different names" in e for e in a["evidence"]) and b["ips"] == ["192.0.2.69"]
+
+
+def test_safety_r0_minor2_a_key_on_many_devices_lists_a_bounded_number_of_addresses():
+    """NEXT 423/419 safety r0 MINOR-2: the cloned-key note listed every holder on every holder (quadratic; the live view
+    rebuilds it each poll): it names at most NOTE_IDS_SHOWN addresses and how many more."""
+    devs = [_dev(f"192.0.2.{i}") for i in range(1, 41)]
+    out = samehost.merge(devs)
+    note = next(e for e in out[0]["evidence"] if "40 devices" in e)
+    assert note.count("192.0.2.") == samehost.NOTE_IDS_SHOWN and "and 32 more" in note
+    assert len(note) < 400

@@ -145,6 +145,13 @@ def nuclei_line_ip(f) -> str | None:
     read lines through this, so the two never disagree on which lines count."""
     if not isinstance(f, dict) or not isinstance(f.get("template-id"), str) or not isinstance(f.get("info"), dict):
         return None
+    return nuclei_line_address(f)
+
+
+def nuclei_line_address(f: dict) -> str | None:
+    """The address part of nuclei_line_ip alone (any object, whatever its template-id): its ip, else its host URL's host name,
+    else ""; None when the ip or host is not text or null, or the host will not split. webcarry.finding_address reads every
+    raw line through this (safety r0 MUST-1: the B3 shared copy read a bad line there and took the web stage down)."""
     raw_ip, raw_host = f.get("ip"), f.get("host")
     if not isinstance(raw_ip, (str, type(None))) or not isinstance(raw_host, (str, type(None))):
         return None
@@ -174,7 +181,7 @@ def nuclei_lines(path: Path) -> tuple[list[dict], int]:
             continue
         try:
             f = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):              # safety r0 NIT-1: a line nested past Python's limit, too
             dropped += 1
             continue                                      # torn line, the writer was killed
         ip = nuclei_line_ip(f)                            # NEXT 423: None = a line that holds no usable finding
@@ -207,7 +214,7 @@ def jsonl(path: Path) -> tuple[list[dict], int]:
             continue
         try:
             obj = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):              # NEXT 423 safety r0 NIT-1: nested past Python's limit, too
             bad += 1
             continue
         if isinstance(obj, dict):
