@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, field
 from dataclasses import fields as dataclass_fields
 from datetime import datetime
 from pathlib import Path
-from scanengine import hostnet      # no blank line above: every line below keeps its number
+from scanengine import hostnet, parsers      # no blank line above: every line below keeps its number
 
 STAGE_STATES = ("queued", "running", "done", "skipped", "partial", "failed", "stopped")
 # A stage that failed outright, or on part of its targets (`partial`): either way part of the
@@ -342,11 +342,6 @@ def scanner_ip_for(target: str, run=hostnet.run) -> str | None:
 
 def local_ips(run=hostnet.run) -> set[str]:
     out = hostnet.host_text(run(["ip", "-4", "-o", "addr"], capture_output=True).stdout)
-    ips = set()
-    for line in out.splitlines():
-        fields = line.split()
-        if "inet" in fields:
-            ip = fields[fields.index("inet") + 1].split("/")[0]
-            if not ip.startswith("127."):     # own LAN addresses only; scope.allow decides loopback
-                ips.add(ip)
-    return ips
+    # by field position, an address only (parse_ip_addr; NEXT 431: an interface named `inet` gave {'inet'}, so this
+    # machine's own address was not excluded); own LAN addresses only, scope.allow decides loopback
+    return {ip for ip in parsers.parse_ip_addr(out) if not ip.startswith("127.")}
