@@ -38,7 +38,7 @@ from scanengine.oui import vendor
 from scanengine.parsers import parse_httpx, parse_nuclei, testssl_capped
 from scanengine.run import check_schema, hypervisor_record
 from scanengine.scope import Scope, ip_key
-from scanengine.wazuh import parse_agents
+from scanengine.wazuh import parse_pipe_register
 
 AGENTS_JSON = "wazuh_agents.json"     # the wazuh stage writes it; absent means no coverage
 AGENTS_TXT = "wazuh_agents.txt"       # M1 runs and import-harness folders hold the raw register
@@ -46,14 +46,33 @@ ACTIVE = "active"                     # the one connection status that means "mo
 STALE_AGENT_DAYS = 7                  # longer than this dark and the address has moved on (FM1)
 
 
+KNOWN_STATUSES = (ACTIVE, "disconnected", "never_connected", "pending")   # the register's words the scanner reads
+UNKNOWN = "unknown"                   # any other word: never monitored (NEXT 429 O2)
+SHOWN_WORD = 40                       # the most of an unknown word a page shows
+
+
 def agent_status(device: dict) -> str:
     """The device's agent state as the rules and pages name it: `absent` with no registered agent,
-    else its status. A record without one predates statuses, when only active agents were mapped."""
+    else its status. A record without one predates statuses, when only active agents were mapped.
+    NEXT 429 O2: a status that is none of KNOWN_STATUSES (a newer Wazuh state, a garbled register,
+    an empty word) is `unknown`, which no rule reads as monitored; the record keeps the raw word."""
     agent = device.get("wazuh")
     if not isinstance(agent, dict):
         return "absent"
-    status = agent.get("status")
-    return status if isinstance(status, str) and status else ACTIVE
+    if "status" not in agent:
+        return ACTIVE
+    status = agent["status"]
+    return status if status in KNOWN_STATUSES else UNKNOWN
+
+
+def agent_status_text(device: dict) -> str:
+    """agent_status for a page: an unknown status with the register's own word beside it, `unknown (<word>)`,
+    the word cut to SHOWN_WORD characters with anything unprintable as `?` (it is free text from the manager)."""
+    status = agent_status(device)
+    raw = device["wazuh"].get("status") if status == UNKNOWN else None
+    if not isinstance(raw, str) or not raw.strip():
+        return status
+    return f"{UNKNOWN} ({''.join(c if c.isprintable() else '?' for c in raw[:SHOWN_WORD])})"
 
 
 def agent_active(device: dict) -> bool:
@@ -140,10 +159,18 @@ def hypervisor_of(record: dict, ips) -> dict | None:
     return out
 
 
+def _raw_status(agent: dict):
+    """The register's own status word, kept as it came (NEXT 429 O2: an empty or unknown word reads `unknown` in
+    agent_status, never active). Every register format since statuses carries one, so a row without it is no legacy
+    row: it reads unknown too (safety r0 M3, pen 2 Dec). The legacy case is an older inventory's device record, which
+    agent_status still reads active."""
+    return agent.get("status", "")
+
+
 def _brief(agent: dict) -> dict:
     """One registration as another device's record of it: enough to say who last used the address."""
     return {"id": agent["id"], "name": agent["name"],
-            "status": agent.get("status") or ACTIVE, "last_keepalive": agent.get("last_keepalive")}
+            "status": _raw_status(agent), "last_keepalive": agent.get("last_keepalive")}
 
 
 def _pick(candidates: list[dict], reference: int | None = None) -> tuple[dict | None, list[dict]]:
@@ -158,7 +185,7 @@ def _pick(candidates: list[dict], reference: int | None = None) -> tuple[dict | 
     if fresh:
         best, *rest = sorted(fresh, key=_rank)
         wazuh = {"id": best["id"], "name": best["name"], "os": best.get("os", ""),
-                 "status": best.get("status") or ACTIVE,
+                 "status": _raw_status(best),
                  "last_keepalive": best.get("last_keepalive"),
                  "other_agents": [_brief(a) for a in rest]}
     return wazuh, [_brief(a) for a in stale]
@@ -260,7 +287,8 @@ def _agents(run_dir: Path) -> list[dict] | None:
     if (run_dir / AGENTS_JSON).exists():
         return json.loads((run_dir / AGENTS_JSON).read_text())
     if (run_dir / AGENTS_TXT).exists():
-        return list(parse_agents((run_dir / AGENTS_TXT).read_text()))
+        # bytes, decoded here: read_text() would turn a lone "\r" in an OS name into a line end (safety r0 M1)
+        return list(parse_pipe_register((run_dir / AGENTS_TXT).read_bytes().decode("utf-8", "replace")))
     return None
 
 

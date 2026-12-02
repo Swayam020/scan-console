@@ -620,7 +620,8 @@ def _imports(path: Path, root: Path = REPO, members: bool = True) -> set[str]:
 
 
 def test_only_the_guard_may_import_tiers():
-    """§1.1: tiers.py is called by the guard only (no stage, the pipeline, the app or the CLI). T1 has no importer yet."""
+    """§1.1: tiers.py is called by the guard only (no stage, the pipeline, the app or the CLI). T4: lightjudge.py too, for
+    tiers.Reads alone; tests/test_next343_t4_parsers.py pins that only the guard imports lightjudge."""
     importers = []
     for root in ("scanengine", "app"):
         for path in sorted((REPO / root).rglob("*.py")):
@@ -628,7 +629,7 @@ def test_only_the_guard_may_import_tiers():
                 continue
             if "scanengine.tiers" in _imports(path):
                 importers.append(path.relative_to(REPO).as_posix())
-    assert set(importers) <= {"scanengine/guard.py"}, importers
+    assert set(importers) <= {"scanengine/guard.py", "scanengine/lightjudge.py"}, importers
 
 
 def test_tiers_is_pure():

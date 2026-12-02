@@ -26,6 +26,7 @@ from scanengine.report_plan import GENERATED
 from scanengine.scope import ip_key
 
 KEY_SHOWN = 12          # base64 characters of a fingerprint an evidence line shows
+NOTE_IDS_SHOWN = 8      # addresses a cloned-key note names; the rest are a count
 
 
 def _first(values):
@@ -204,7 +205,9 @@ def merge(devices: list) -> list:
     for key in sorted(shared):
         idx = [i for i in holders[key] if i not in gone]
         if len(holders[key]) > 2:
-            ids = ", ".join(devices[i]["id"] for i in holders[key])
+            # NEXT 423/419 safety r0 MINOR-2: bounded (every holder carries the note; the live view rebuilds it each poll)
+            shown = [devices[i]["id"] for i in holders[key][:NOTE_IDS_SHOWN]]
+            ids = ", ".join(shown) + (f" and {len(holders[key]) - len(shown)} more" if len(holders[key]) > len(shown) else "")
             for i in idx:
                 note(i, f"same SSH host key {_shown(key)} on {len(holders[key])} devices ({ids}): a cloned image or a "
                         "maker's default key, not merged")

@@ -37,7 +37,7 @@ from scanengine.grammar import NUCLEI_RAW_KEYS
 from scanengine.diff import _product_key, previous_run
 from scanengine.nuclei_pass_a import PASS_A_RULE
 from scanengine.nuclei_pass_b import PASS_B_AS_RULE, PASS_B_FALLBACK_RULE, PASS_B_RULE
-from scanengine.parsers import SCANNED_TEXT_MAX, httpx_pairs, jsonl
+from scanengine.parsers import SCANNED_TEXT_MAX, httpx_pairs, jsonl, nuclei_line_address, nuclei_line_ip, nuclei_port
 from scanengine.run import RunState
 
 PASS_A_SPLIT_RULE = "A-recommended/v10"  # scale's Pass A, split per service by httpx tech (B2), + PASS_A_DETECT
@@ -71,6 +71,11 @@ _COOKIE_SPLIT = re.compile(rf", (?={_COOKIE_TOKEN}=)")
 _COOKIE_NAMED = re.compile(rf"\s*({_COOKIE_TOKEN})=")
 
 
+def _ascii_lower(text: str) -> str:
+    """text with ASCII A-Z lowercased and every other character kept (NEXT 422)."""
+    return text.encode("utf-8", "surrogatepass").lower().decode("utf-8", "surrogatepass")
+
+
 def _cookie(value: str) -> str:
     """One Set-Cookie reduced to `name=` and its attribute flags: value, expires, max-age dropped. The "=" stays, so the
     reduced item is itself a named cookie and reduces to itself (cookie_list is idempotent)."""
@@ -84,7 +89,11 @@ def _cookie(value: str) -> str:
             attrs.append(key)
         elif key in _COOKIE_VALUED:
             val = val.strip()
-            attrs.append(f"{key}={val if key == 'path' else val.lower()}")
+            # NEXT 422 (383 r2 NIT-2): ASCII letters only; str.lower() turns U+212A KELVIN SIGN into 'k', so a joiner could
+            # appear after the reduction and cookie_list was not idempotent. bytes.lower() lowercases A-Z only, at C speed
+            # (safety r0 MINOR-1: a per-character loop cost ~200x on a hostile megabyte Domain); surrogatepass keeps a lone
+            # surrogate from the JSON as it is
+            attrs.append(f"{key}={val if key == 'path' else _ascii_lower(val)}")
     return "; ".join([name, *sorted(attrs)])
 
 
@@ -149,10 +158,11 @@ def current_fingerprints(httpx_json: Path) -> dict[str, str | None]:
 
 
 def finding_address(obj: dict) -> tuple[str, int | None]:
-    """(ip, port) of one raw nuclei line, as parsers.parse_nuclei reads it."""
-    ip = obj.get("ip") or urlsplit(obj.get("host", "") or "").hostname or ""
+    """(ip, port) of one raw nuclei line, as parsers.parse_nuclei reads it; "" for an ip or host the reader would refuse
+    (NEXT 423 safety r0 MUST-1: never raises, whatever the line holds)."""
+    ip = nuclei_line_address(obj) or ""
     port = obj.get("port")
-    return ip, int(port) if str(port or "").isdigit() else None
+    return ip, nuclei_port(port)                      # NEXT 423: ASCII digits only, never raises
 
 
 def host_ports(run_dir: Path) -> dict[str, dict]:
@@ -210,7 +220,9 @@ class Baseline:
 
 
 def _valid_line(obj: dict) -> bool:
-    return "template-id" in obj and isinstance(obj.get("info"), dict)
+    """A baseline line the next run may carry: one parsers.nuclei_lines would read (NEXT 423: an ip or host that is not
+    text, or a host that will not split, is no line to carry, and would take finding_address down)."""
+    return nuclei_line_ip(obj) is not None
 
 
 CARRIED_LIST_MAX = 20    # items kept per list in a carried line (extracted-results and the like)
@@ -344,8 +356,11 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
     # NEXT 352: a baseline made under another template filter, or before 352 (none recorded), may hold matches of a
     # template this run's exclusion list removes (an unsafe or state-changing one): never carried forward
     then_filter = (web.counts or {}).get("template_filter")
-    if not templates.get("template_filter") or not then_filter:
-        return None, f"nuclei template filter not recorded for run {prev.name} or this run"
+    # NEXT 412: the note names the side with no filter. This run's comes first: without one it calls no nuclei either.
+    if not templates.get("template_filter"):
+        return None, "nuclei template filter not recorded for this run (a template safety list is unreadable)"
+    if not then_filter:
+        return None, f"nuclei template filter not recorded for run {prev.name}; this run records it, so the next run can carry"
     if then_filter != templates["template_filter"]:
         return None, f"run {prev.name} used another nuclei template filter"
     if then != {k: templates.get(k) for k in then}:
@@ -376,8 +391,14 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
     else:
         return None, f"run {prev.name} has no httpx.json"
     # NEXT 361: a run from before the guard dropped the raw keys kept them, and a carried line is copied run after run
-    lines = [_bounded({k: v for k, v in o.items() if k not in NUCLEI_RAW_KEYS})
-             for o in jsonl(prev / "nuclei.jsonl")[0] if _valid_line(o)]
+    raw, torn = jsonl(prev / "nuclei.jsonl")
+    lines = [_bounded({k: v for k, v in o.items() if k not in NUCLEI_RAW_KEYS}) for o in raw]
+    # NEXT 423 safety r0 SHOULD-1 + MINOR-1: a line the reader drops (torn, a non-text ip or host, ...), whole or once bounded,
+    # is a finding no carry can bring forward while its service would still be carried: no baseline, the web check runs again
+    # (critical r1 NEW-1: and a line whose service URL the bound cuts, a long name losing its port, names no service to carry)
+    if torn or not all(_valid_line(o) and _valid_line(b) and line_service_url(o) == line_service_url(b)
+                       for o, b in zip(raw, lines)):
+        return None, f"run {prev.name} has unreadable nuclei lines"
     return Baseline(prev.name, prev, services, lines, host_ports(prev), host_macs(prev)), None
 
 

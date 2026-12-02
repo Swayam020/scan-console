@@ -53,7 +53,8 @@ LEVEL_MEANS = {
 # a rule whose level text would misread it (review 9c37341d item 7, the pen: level text + this override until a per-rule
 # `means:` field exists): the SIEM-agent rules are monitoring gaps, and say so in section 6's own words
 SIEM_MEANS = "A device the SIEM does not see cannot raise an alert when it is attacked."
-MEANS_BY_RULE = dict.fromkeys(("tier0-no-agent", "agent-not-reporting", "windows-no-agent"), SIEM_MEANS)
+MEANS_BY_RULE = dict.fromkeys(("tier0-no-agent", "agent-not-reporting", "agent-status-unknown", "windows-no-agent"),
+                              SIEM_MEANS)
 KEV_MEANS = "Attackers are already using this flaw (it is on CISA's list of known exploited vulnerabilities)."
 # NEXT 317 (pen 1 Dec, DECIDE-NIGHT-30N 22): what Confirmed means, one string (catalog.js CONFIRMED_WORDS is the twin, pinned
 # py == js). Every confirmed row today is `distro`: the package build the service's banner reports, which the vendor's security
@@ -285,6 +286,20 @@ def guess_one(label: str) -> str:
     return " ".join(re.sub(r"\([^()]*\)", " ", label[:GUESS_LABEL_MAX]).split())
 
 
+def maker_words(device: dict) -> str:
+    """NEXT 406: the card maker as the annex prints it, with the display brand devicewords gave it ("Aditya Infotech Ltd. (CP
+    Plus brand)"); the vendor alone, else ""."""
+    vendor = device.get("vendor") if isinstance(device.get("vendor"), str) else ""
+    brand = device.get("brand") if isinstance(device.get("brand"), str) else ""
+    return f"{vendor} ({brand[:40]} brand)" if vendor and brand else vendor
+
+
+def gateway_words(device: dict) -> str | None:
+    """NEXT 395: devicewords' words for the device behind the run's acknowledged gateway MAC, else None."""
+    words = device.get("gateway")
+    return words[:160] if isinstance(words, str) and words.strip() else None
+
+
 def type_guess(device: dict) -> dict | None:
     """{name, why} for a device with a likely role and no real one (roles.likely_role), else None."""
     lk = likely_role(device)
@@ -328,7 +343,7 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
             fragile.append({"id": d["id"], "name": _device_name(d), "role": role, "why": why, "worst": w,
                             "worst_word": WORST_WORD[w]})
         groups.setdefault(key, []).append({"id": d["id"], "ips": ips, "name": _device_name(d), "role": role,
-                                           "guess": type_guess(d), "fragile": is_fragile,
+                                           "guess": None if gateway_words(d) else type_guess(d), "gateway": gateway_words(d), "fragile": is_fragile,
                                            "worst": w, "worst_word": WORST_WORD[w], "why": why, "left": left or []})
     keys = [k for k in order if k in groups] + [k for k in groups if k not in order]
     out = []

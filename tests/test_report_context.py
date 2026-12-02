@@ -509,6 +509,12 @@ def test_method_reports_stages_tools_fragile_hosts_and_the_site_scope(tmp_path, 
              "counts": {"devices": 3, "findings": 3, "rule_errors": 1}, "plain": None, "clause": None, "configured": False, "no_host": False}],
         "templates": None,       # NEXT 355: the web stage was skipped, so no template set was used
         "raw_left": 0,           # NEXT 388(b): no results file was left raw
+        # NEXT 411: the services the lookup passed over, with why; no stage counted "possible"
+        "unversioned": {"rows": [{"ip": "192.0.2.5", "port": 8000, "proto": "tcp", "service": "http-alt",
+                                  "why": "the service named no product in what it answered"},
+                                 {"ip": "192.0.2.7", "port": 80, "proto": "tcp", "service": "http",
+                                  "why": "fragile device: left alone, so its version was not read"}], "total": 2, "more": 0},
+        "possible_counted": False,
         "tools": TOOL_VERSIONS,
         "fragile_devices": 1,
         "auto_fragile": None,    # Z7: this run never classified (before schema 1.2)

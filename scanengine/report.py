@@ -42,7 +42,7 @@ from scanengine.estimate import duration_text, over_twice
 from scanengine.guard import _kill_group
 from scanengine.intensity import (KEYS, NMAP_HOSTGROUP_MAX, PRESETS, Intensity, clamp_to_ceiling,
                                   nmap_lone_rate, run_speed_line)
-from scanengine.inventory import agent_active, agent_status, fleet
+from scanengine.inventory import agent_active, agent_status, agent_status_text, fleet
 from scanengine.rules import SEVERITIES
 from scanengine.run import COUNTS_NOT_SHOWN, RunState, left_out_labels, run_id_ok
 from scanengine.scope import ip_key, parse_ipv4
@@ -365,7 +365,7 @@ def _coverage(devices: list[dict], kpis: dict, wazuh: dict | None, site: Site | 
             "with_agent": [{"id": d["id"], "name": _device_name(d), "agent_name": d["wazuh"]["name"]}
                            for d in devices if checked and agent_active(d)],
             "not_reporting": [{"id": d["id"], "name": _device_name(d),
-                               "agent_name": d["wazuh"]["name"], "status": agent_status(d),
+                               "agent_name": d["wazuh"]["name"], "status": agent_status_text(d),
                                "last_keepalive": _keepalive(d["wazuh"].get("last_keepalive"), site)}
                               for d in devices if checked and d.get("wazuh")
                               and not agent_active(d)],
@@ -718,6 +718,25 @@ def _reached_none(name: str, stage) -> bool:
     return stage.state == "done" and key is not None and counts.get(key) == 0
 
 
+UNVERSIONED_SHOWN = 40         # NEXT 411: Appendix J's list of services no CVE could be matched to, then "and N more"
+
+
+def _unversioned(devices: list[dict]) -> dict:
+    """NEXT 411: each service the vulnerability lookup passed over (vulns._matchable: no product string, no CPE), in device
+    then port order, with why: its device was left alone as fragile (no version probe reached it), or the service named no
+    product in what it answered. Its nmap service name is nmap's guess from the port number, so the annex says so."""
+    rows = []
+    for d in devices:
+        for p in d.get("ports") or []:
+            if not isinstance(p, dict) or vulns._matchable(p):
+                continue
+            rows.append({"ip": d["id"], "port": p.get("port"), "proto": p.get("proto") or "tcp",
+                         "service": p.get("service") if isinstance(p.get("service"), str) else "",
+                         "why": ("fragile device: left alone, so its version was not read" if d.get("fragile") is True
+                                 else "the service named no product in what it answered")})
+    return {"rows": rows[:UNVERSIONED_SHOWN], "total": len(rows), "more": max(0, len(rows) - UNVERSIONED_SHOWN)}
+
+
 def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict | None,
             analyst_error: str | None = None, partly: frozenset = frozenset()) -> dict:
     """How this run was made: the stages in run.json's own order, the tools it recorded — {} for a
@@ -743,6 +762,8 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
         "speed": _speed_line(run),
         "templates": _templates_line(run, site),      # NEXT 355
         "raw_left": _raw_left(run),                   # NEXT 388(b)
+        "unversioned": _unversioned(devices),         # NEXT 411
+        "possible_counted": any("possible" in (s.counts or {}) for s in run.stages.values()),   # NEXT 411
         "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile") and d["id"] not in partly),
         "auto_fragile": _auto_method(run, devices, site, partly),
         "site_scope": _site_scope(site) if site else None,
@@ -891,7 +912,7 @@ def _appendices(devices: list[dict], not_exact: list | None = None) -> tuple[lis
         elif isinstance(r["proto"], str) and r["proto"]:
             unmatched[(r.get("device"), r.get("port"), r["proto"])] = r["version"]
     inventory = [{"id": d["id"], "other_ips": [ip for ip in d["ips"] if ip != d["id"]],
-                  "name": _device_name(d), "vendor": d.get("vendor") or "",
+                  "name": _device_name(d), "vendor": report_main.maker_words(d),           # NEXT 406: + the brand
                   # a run that decided no role shows the ping TTL's family hint, labelled a guess
                   "role": role_rules.role_or_guess(d), "guess": report_main.type_guess(d),   # R2
                   "agent": ("not checked" if not d.get("wazuh_checked")        # the run cannot say
@@ -1316,7 +1337,8 @@ COUNT_WORDS: dict[str, frozenset] = {
     # r7f (review a38f1a11 SHOULD-1): web.py's carry_note is load_baseline's reason (or web.py's own); the run-naming ones
     # are CARRY_NOTE_RUN below
     "carry_note": frozenset({"no profile name for this run", "no previous same-profile, same-range run",
-                             "run start time unreadable"}),
+                             "run start time unreadable",
+                             "nuclei template filter not recorded for this run (a template safety list is unreadable)"}),  # 412
 }
 # webcarry.load_baseline's reasons that name the earlier run: matched whole, the run id checked by run.run_id_ok
 CARRY_NOTE_RUN = ("run {run}: unreadable run.json", "approved scope not recorded for run {run} or this run",
@@ -1326,9 +1348,13 @@ CARRY_NOTE_RUN = ("run {run}: unreadable run.json", "approved scope not recorded
                   "nuclei version not recorded for run {run} or this run", "run {run} used another nuclei version",
                   "nuclei template set not recorded for run {run} or this run",
                   "run {run} used another nuclei template set",
-                  "nuclei template filter not recorded for run {run} or this run",       # NEXT 352
+                  "nuclei template filter not recorded for run {run}; this run records it, so the next run can carry",  # 352, 412
                   "run {run} used another nuclei template filter", "run {run} has no nuclei.jsonl",
-                  "run {run}: unreadable web-services.json", "run {run} has no httpx.json")
+                  "run {run}: unreadable web-services.json", "run {run} has no httpx.json",
+                  "run {run} has unreadable nuclei lines")                                                   # NEXT 423
+# reasons an earlier engine wrote into run.json that today's load_baseline no longer writes: a re-rendered report of such a run
+# still prints them whole (product r0 nit 1: 1 Dec runs, NEXT 352 to 412)
+CARRY_NOTE_RUN_BEFORE = ("nuclei template filter not recorded for run {run} or this run",)
 HV_SKIPPED_WORDS = ("the deep stages were already blocked", "read once already (run.json hypervisor)",
                     "no versions stage in this run to back a clear up")      # pipeline.py, beside HV_OFF
 # r7e (MINOR-2): the maps whose values are counts of the same thing as the key's name (tls errors: code -> errors); any other
@@ -1353,7 +1379,7 @@ def _count_words() -> dict[str, frozenset]:
 _SHA = re.compile(r"[0-9a-f]{64}")
 # r2d (review 929f7620 NIT-A): likely_roles.load's two whole-file reasons, matched whole (a per-entry reason ends with config text)
 _WHOLE_TABLE = re.compile(r"[^\s:]+: (?:not valid YAML \(\w+\)|no `likely:` list); no likely roles")
-_CARRY_RUN = [re.compile(re.escape(t).replace(re.escape("{run}"), r"(?P<run>\S+)")) for t in CARRY_NOTE_RUN]
+_CARRY_RUN = [re.compile(re.escape(t).replace(re.escape("{run}"), r"(?P<run>\S+)")) for t in CARRY_NOTE_RUN + CARRY_NOTE_RUN_BEFORE]
 
 
 def _carry_run_note(value: str) -> bool:
@@ -1682,7 +1708,9 @@ def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
             PDF_BUDGET, html_path.resolve().as_uri()]
     extra = {"pass_fds": (held,)} if held is not None else {}
     try:
-        printed = run(argv, capture_output=True, text=True, timeout=timeout,
+        # NEXT 427: UTF-8 whatever the locale, errors="replace": bytes that are not UTF-8 on the browser's stdout/stderr
+        # (also read after a timeout's group kill) never raise; only the exit code and the file decide
+        printed = run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
                       stdin=subprocess.DEVNULL, env=scrubbed_environ(), **extra)   # no shell proxy (NEXT 105)
     except subprocess.TimeoutExpired as exc:
         raise PrintError(f"{target}: Chrome did not finish in {timeout} s") from exc

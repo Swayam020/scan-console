@@ -15,9 +15,10 @@ from scanengine.stages import wazuh as wazuh_stage
 from scanengine.wazuh import (AGENTS_PY, ALERTS_PY, SshRunner, WazuhError, parse_agents,
                               utc_since)
 
-AGENTS = ("0|wazuh-server|127.0.0.1|127.0.0.1|active|253402300799|Amazon Linux\n"
-          "6|pc-a|192.0.2.5|any|active|1794475000|Microsoft Windows 11 Pro\n"
-          "7|pc-b|192.0.2.9|any|disconnected|1794400000|Microsoft Windows 11 Pro\n")
+AGENTS = "".join(json.dumps(r) + "\n" for r in (        # AGENTS_PY's wire format: one JSON array per row (NEXT 429)
+    [0, "wazuh-server", "127.0.0.1", "127.0.0.1", "active", 253402300799, "Amazon Linux"],
+    [6, "pc-a", "192.0.2.5", "any", "active", 1794475000, "Microsoft Windows 11 Pro"],
+    [7, "pc-b", "192.0.2.9", "any", "disconnected", 1794400000, "Microsoft Windows 11 Pro"]))
 HOST = "siem-reader@198.51.100.9"          # documentation range; no real host is contacted
 
 
@@ -279,12 +280,12 @@ def alert_about(address, rule):
 
 
 def test_an_alert_counts_only_where_the_scanner_address_stands_alone(tmp_path):
-    """10.0.0.15 and 110.0.0.1 hold 10.0.0.1 as a substring and are other hosts; only 10.0.0.1
-    itself, followed by a non-digit, is the scanner (M2)."""
+    """192.0.2.15 and 1192.0.2.1 hold 192.0.2.1 as a substring and are other text; only 192.0.2.1
+    itself, followed by a non-digit, is the scanner (M2). RFC 5737 addresses only (NEXT 429 O3)."""
     path = tmp_path / "alerts.json"
     path.write_text("".join(alert_about(a, r) + "\n" for a, r in (
-        ("10.0.0.15", "9001"), ("110.0.0.1", "9002"), ("10.0.0.1", "9003"), ("10.0.0.1:22", "9004"))))
-    proc = subprocess.run([sys.executable, "-", "2026-11-12T09:20:00", "10.0.0.1", str(path)],
+        ("192.0.2.15", "9001"), ("1192.0.2.1", "9002"), ("192.0.2.1", "9003"), ("192.0.2.1:22", "9004"))))
+    proc = subprocess.run([sys.executable, "-", "2026-11-12T09:20:00", "192.0.2.1", str(path)],
                           input=ALERTS_PY, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
     assert sorted(a["rule"] for a in json.loads(proc.stdout)) == ["9003", "9004"]

@@ -442,7 +442,7 @@ def test_fragile_device_drawer_lists_them_and_marks_its_possible_rows():
 CHIP_HARNESS = r"""
 const [, , src] = process.argv;
 const ONE = { iot: 'Printer or camera', server: 'Server', unknown: 'Device not identified yet' };
-const LABEL = { camera: 'Camera or recorder', printer: 'Printer', linux: 'Linux server' };
+const LABEL = { camera: 'Camera or video recorder', printer: 'Printer', linux: 'Linux server' };
 const classOf = (v) => ({ camera: 'iot', printer: 'iot', linux: 'server' })[v.role] || 'unknown';
 const clsOf = (id) => ({ one: ONE[id] });
 const roleLabel = (v) => (v.role_label && v.role_label !== v.role ? v.role_label : LABEL[v.role] || 'Not identified yet');
@@ -466,5 +466,5 @@ def test_26_the_drawer_chip_names_a_printer_or_camera_by_its_own_type(tmp_path):
     r = subprocess.run([path, str(harness), src], env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout.strip().splitlines()[-1]) == [
-        "Camera or recorder", "Printer", "Office printer",       # the Type row's own word
+        "Camera or video recorder", "Printer", "Office printer",       # the Type row's own word
         "Server", "Device not identified yet", "Device not identified yet"]   # other classes keep the class word

@@ -43,7 +43,7 @@ const ENDPOINT_ROLES = ['apple-mobile', 'apple-computer'];   // NEXT 332, 344: a
 export const ROLE_LABEL = {
   firewall: 'Firewall', switch: 'Network switch', 'access-point': 'Wi-Fi access point', 'network-device': 'Network equipment', 'domain-controller': 'Domain controller',
   'pam-vault': 'Privileged-access vault', 'jump-server': 'Jump server', windows: 'Windows computer', linux: 'Linux server', nas: 'Network storage',
-  printer: 'Printer', camera: 'Camera or recorder', website: 'Public website', 'mail-gateway': 'Mail gateway', 'vpn-gateway': 'VPN gateway',
+  printer: 'Printer', camera: 'Camera or video recorder', website: 'Public website', 'mail-gateway': 'Mail gateway', 'vpn-gateway': 'VPN gateway',
   'apple-mobile': 'Apple iPhone or iPad', 'esxi-host': 'VMware ESXi host', 'apple-computer': 'Apple computer (Mac)',
   unknown: 'Not identified yet',
 };
@@ -142,6 +142,11 @@ export function createFeed({ snapshot }) {
       ? { label: lk.label, why: typeof lk.why === 'string' ? lk.why : '',
         ...(typeof lk.stage === 'string' && lk.stage ? { stage: lk.stage } : {}) } : null;   // NEXT 275: a mid-scan hint's stage
     if (v.role_likely) v.role_label = `Likely ${v.role_likely.label}`;
+    // NEXT 395/406 (report/UI batch): the device behind the run's acknowledged gateway reads devicewords' words (named, so no
+    // guess beside it); a maker the alias table lists carries its display brand. Analyst view only (feedview's role patch)
+    const gw = typeof rec.gateway === 'string' && rec.gateway.trim() ? rec.gateway.slice(0, 160) : '';
+    if (gw) { v.role_likely = null; v.role_label = gw; }
+    v.brand = typeof rec.brand === 'string' && rec.brand.trim() ? rec.brand.slice(0, 40) : null;
     v.asset_class = classOf(rec, v.service);
     v.ports = rec.ports || []; v.open_ports = v.ports.length;
     v.products = [...new Set(v.ports.map(productText).filter(Boolean))];

@@ -72,6 +72,20 @@ guard (GUARD-W): `vet_siem` vets its argv with the allow-only ssh grammar (scane
 the same ALLOWED/REFUSED audit line as every other tool, and wazuh.py runs exactly the argv it hands
 back. `siem_ssh_argv` is that grammar with no audit line, for the one caller that has no run to
 audit into (the doctor's `--probe`).
+
+NEXT 343 T3 (FRAGILE-TIERS-1N, spec v6 §2.1, §2.5): `lightread(ip, port, kind)` is the guard's door to one light read of
+a fragile device (scanengine/lightwire.py, imported by the guard alone), built like `hvread`. It runs only when
+tiers.FRAGILE_TIERS_ON is exactly True (read at call time; shadow mode until T11), the run is not stopped and its window
+is open, the hand-off is not held, and the read is on the guard's own light plan (`_light_plan`: None on main, so every
+read is refused until T7a builds it; {(ip, port, kind): LightDevice}). Refused too (audited, the wire never reached): a
+never-port (tiers.NEVER_PORTS or the device's own printing ports), a pair off tiers' read table (ssh only on 22 or a port
+the device's ports.json names exactly "ssh": LightDevice.ssh_named), a leave_alone device or a tier that is not one, a
+target or device address that is denied, on the site's scope.fragile or not auto-fragile, a
+device whose first light read got no answer at all (N10), a tls read (or an http read of a tls-then-http port) while the
+pinned tls context could not be built, an http read of a tls-then-http port before that port's tls read (https only
+where it succeeded), a second try of the same read, a read while another read of the same device is in flight. Reads of
+one device start at least LIGHT_GAP_S after the last one ended; Stop wakes that wait and shuts the open read sockets.
+Each read is audited (ALLOWED, then RESULT) and kept in `_light_reads` for the tier judgement (T4, T7a).
 """
 import hashlib
 import json
@@ -97,7 +111,7 @@ from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling
                                   naabu_rate, nmap_limits, nmap_lone_rate, nmap_max_rate,
                                   nuclei_rl, slots_of, tls_parallel_of)
 from scanengine.scope import Net, Scope, ip_key, parse_ipv4
-from scanengine import autofragile, hvread, hvwire, loginread, loginwire, oui, outside_fetch, rules
+from scanengine import autofragile, hvread, hvwire, lightwire, loginread, loginwire, oui, outside_fetch, rules, tiers
 from scanengine.run import private_mkdir
 from scanengine.webcarry import cookie_list
 from scanengine.tools import scrubbed_environ
@@ -122,6 +136,17 @@ HANDOFF = "handoff"              # the hand-off flag's name on its audit line
 HV_MAX_READS = 4                 # hypervisor reads at once, on distinct devices (plan v4 §2)
 HANDOFF_REFUSAL = ("the auto-fragile hand-off is in progress: no tool may reach a host until the auto-fragile set is "
                    "in place (only the one hypervisor read may)")
+LIGHTREAD = "lightread"          # the light read's name on its audit lines (NEXT 343 T3)
+LIGHT_GAP_S = 0.5                # reads of one device start at least this long after its last one ended (§2.5, Q2)
+
+
+def _light_now() -> float:
+    return time.monotonic()
+
+
+def _light_wait(event: threading.Event, seconds: float) -> bool:
+    """Wait out a light read's gap; Stop sets `event`, so the wait ends at once."""
+    return event.wait(seconds)
 
 
 def widen_refusal(old: Scope, new) -> str | None:
@@ -214,6 +239,18 @@ class Guard:
         self._hv_tried: set[tuple[str, str]] = set()
         self._hv_socks: set = set()
         self._hv_busy: set = set()             # the devices (their address tuples) with a read in flight
+        # NEXT 343 T3: the light reads. The plan is None until T7a builds it ({(ip, port, kind): LightDevice}); the rest
+        # is the guard's own record: each read's answer, the reads tried, and per ADDRESS (so two plan entries that share
+        # an address still share these) its device's first answer (N10), when its last read ended and whether one is in
+        # flight; then the open read sockets and the event Stop sets
+        self._light_plan = None
+        self._light_reads: dict = {}
+        self._light_tried: set = set()
+        self._light_first: dict = {}
+        self._light_last: dict = {}
+        self._light_busy: set = set()
+        self._light_socks: set = set()
+        self._light_halt = threading.Event()
         # NEXT 409 (CAM-DEFLOGIN-1N): the default-login read's own state. The table loads once per
         # guard, from the pinned file, so a stage sees exactly what the door will re-pin against;
         # a file the rules refuse is `load_error` and every read refuses with that one reason.
@@ -471,6 +508,150 @@ class Guard:
     def _hv_unregister(self, sock) -> None:
         with self._lock:
             self._hv_socks.discard(sock)
+
+    # --- NEXT 343 T3: the light reads (spec v6 §2.1, §2.5) --------------------------------------------------------------
+    def lightread(self, ip, port, kind) -> "lightwire.LightAnswer":
+        """One planned light read (module doc): the LightAnswer, kept in `_light_reads`. Refused (Refused, audited) as
+        the module doc lists; Stopped / WindowEnded raise before the wire is reached, or after the RESULT line when
+        either came during the read."""
+        args = [_arg(ip), _arg(port), _arg(kind)]
+        if tiers.FRAGILE_TIERS_ON is not True:
+            self._audit({"result": "REFUSED", "tool": LIGHTREAD, "args": args,
+                         "reason": "fragile tiers are off (shadow mode): no light read"})
+            raise Refused("fragile tiers are off (shadow mode): no light read")
+        self._still_running(LIGHTREAD, args)
+        try:
+            with self._lock:
+                if self.stopped:
+                    raise _HvStopped("run was stopped")
+                device, https = self._light_vet(ip, port, kind)
+                key = (ip, port, kind)
+                self._light_tried.add(key)
+                self._light_busy.update(device.ips)
+                ends = [self._light_last[x] for x in device.ips if x in self._light_last]
+                last = max(ends) if ends else None
+        except Refused as exc:
+            self._audit({"result": "REFUSED", "tool": LIGHTREAD, "args": args, "reason": str(exc)})
+            if isinstance(exc, _HvStopped):
+                raise Stopped("run was stopped") from None
+            raise Refused(str(exc)) from None
+        try:
+            return self._light_exchange(key, device, https, last, args)
+        finally:
+            with self._lock:
+                self._light_busy.difference_update(device.ips)
+                now = _light_now()
+                for x in device.ips:
+                    self._light_last[x] = now
+
+    def _light_vet(self, ip, port, kind) -> tuple:
+        """Under `_lock`: (the read's LightDevice, whether its http read is https), or Refused."""
+        if self._handoff:
+            raise Refused(HANDOFF_REFUSAL)
+        if (not lightwire.ipv4_literal(ip) or type(port) is not int or not 1 <= port <= 65535
+                or not isinstance(kind, str) or kind not in tiers.READ_KINDS):
+            raise Refused("not a light read: an IPv4 address, a port and one of ssh, tls, http")
+        self._light_scope(ip)                            # the target itself first (I15), then every device address
+        if self._light_plan is None:
+            raise Refused("no light-read plan: a light read needs the guard's own plan first")
+        key = (ip, port, kind)
+        try:
+            device = self._light_plan.get(key)
+        except Exception:
+            raise Refused("the light-read plan cannot be read") from None
+        if device is None:
+            raise Refused(f"not a planned read: {ip} {port} {kind}")
+        if not _light_device_ok(device) or key not in device.reads or ip not in device.ips:
+            raise Refused(f"the plan's entry for {ip} {port} {kind} cannot be read")
+        if device.tier not in tiers.TIERS:
+            raise Refused(f"{ip}: its device has no tier the guard knows ({device.tier!r})")
+        if device.tier == tiers.LEAVE_ALONE:
+            raise Refused(f"{ip}: its device is leave_alone")
+        if port in tiers.NEVER_PORTS or port in device.never:
+            raise Refused(f"{ip} {port}: a never-port, never read")
+        if not tiers.table_allows(port, kind, device.ssh_named):
+            raise Refused(f"{port} {kind}: not on the guard's read table")
+        for x in device.ips:
+            self._light_scope(x)
+        if any(self._light_first.get(x) is False for x in device.ips):
+            raise Refused(f"{ip}: its device's first light read got no answer at all, so its other reads are skipped")
+        https = False
+        tls_first = port in tiers.TLS_THEN_HTTP_PORTS     # the frozen table decides, never the plan entry (r1)
+        if kind == tiers.TLS or (kind == tiers.HTTP and tls_first):
+            if not lightwire.tls_ready():
+                raise Refused(f"{ip} {port}: the tls kind is disabled (the pinned context could not be built)")
+        if kind == tiers.HTTP and tls_first:
+            done = self._light_reads.get((ip, port, tiers.TLS))
+            if done is None:
+                raise Refused(f"{ip} {port}: the tls read of this port comes first")
+            https = done.error is None
+        if key in self._light_tried:
+            raise Refused(f"one try only: {ip} {port} {kind} was already read")
+        if self._light_busy.intersection(device.ips):
+            raise Refused(f"{ip}: a light read of its device is in flight")
+        return device, https
+
+    def _light_scope(self, x: str) -> None:
+        """Refused unless `x` is allowed by scope (allow minus deny), not on the site's scope.fragile, and an
+        auto-fragile address of this run."""
+        scope = self.ctx.scope
+        if not scope.allows(x):
+            raise Refused(f"{x}: not allowed by scope (allow minus deny)")
+        if any(parse_ipv4(x) in net for net in scope.fragile):
+            raise Refused(f"{x}: on the site's scope.fragile, so left alone")
+        if x not in scope.auto_fragile:
+            raise Refused(f"{x}: not an auto-fragile address of this run")
+
+    def _light_exchange(self, key: tuple, device: "LightDevice", https: bool, last, args: list):
+        ip, port, kind = key
+        if last is not None:
+            gap = last + LIGHT_GAP_S - _light_now()
+            if gap > 0:
+                _light_wait(self._light_halt, gap)
+        left = self._still_running(LIGHTREAD, args)      # a Stop or the window end during the gap: no read
+        self._audit({"result": "ALLOWED", "tool": LIGHTREAD, "args": args, "ip": ip, "port": port, "kind": kind,
+                     "scheme": ("https" if https else "http") if kind == tiers.HTTP else None})
+        wall = lightwire.WALL_S if left is None else max(0.0, min(lightwire.WALL_S, left))
+        try:
+            answer = lightwire.read(ip, port, kind, https=https, wall_s=wall, register=self._light_register,
+                                    unregister=self._light_unregister)
+        except Exception:                                # lightwire never raises; were it to, the read is no answer
+            answer = None
+        if not isinstance(answer, lightwire.LightAnswer):
+            answer = lightwire.LightAnswer(kind=kind, error="error", answered=False)
+        with self._lock:
+            stopped = self.stopped
+        ended = not stopped and (self.window_left() is not None and self.window_left() <= 0)
+        if stopped or ended:
+            answer = replace(answer, error="stopped")
+        with self._lock:
+            self._light_reads[key] = answer
+            for x in device.ips:
+                self._light_first.setdefault(x, answer.answered is True)
+        self._audit({"result": "RESULT", "tool": LIGHTREAD, "args": args, "ip": ip, "port": port, "kind": kind,
+                     "error": answer.error, "answered": answer.answered, "seconds": answer.seconds,
+                     "bytes_read": answer.bytes_read, "writes": answer.writes, "scheme": answer.scheme,
+                     "status": answer.status, "protocol": answer.protocol,
+                     "cipher": answer.cipher[0] if answer.cipher else None, "truncated": answer.truncated,
+                     "cert_sha256": hashlib.sha256(answer.cert_der).hexdigest() if answer.cert_der else None})
+        if stopped:
+            raise Stopped("run was stopped")
+        if ended:
+            raise WindowEnded(WINDOW_ENDED)
+        return answer
+
+    def _light_register(self, sock) -> bool:
+        """Track a light read's socket so Stop can shut it; False once the run is stopped (lightwire then sends nothing)."""
+        with self._lock:
+            self._light_socks.add(sock)
+            stopped = self.stopped
+        if stopped:
+            _shut(sock)
+        return not stopped
+
+    def _light_unregister(self, sock) -> None:
+        with self._lock:
+            self._light_socks.discard(sock)
 
     # --- NEXT 409 (CAM-DEFLOGIN-1N): the one default-login read -------------------------------------------------------
     def loginread(self, ip: str, port: int, scheme: str, row: dict) -> tuple:
@@ -1036,9 +1217,10 @@ class Guard:
         with self._lock:
             self.stopped = True
             procs = list(self._procs)
-            socks = list(self._hv_socks)
+            socks = list(self._hv_socks) + list(self._light_socks)
+        self._light_halt.set()                       # a light read waiting out its gap stops waiting
         self.budget.cancel_all()                     # no queued call starts after this
-        for sock in socks:                           # a hypervisor read in flight ends now
+        for sock in socks:                           # a hypervisor or light read in flight ends now
             _shut(sock)
         for sock in list(self._login_socks):         # NEXT 409: so does a login read
             _shut(sock)
@@ -1069,6 +1251,33 @@ class HvSources:
 
 class _HvStopped(Refused):
     """A Stop seen inside hvread's locked vet: audited as a refusal, raised as Stopped."""
+
+
+@dataclass(frozen=True)
+class LightDevice:
+    """One fragile device in the guard's light plan (NEXT 343 T3; T7a builds it): its addresses, its tier, its planned
+    reads (tiers.read_plan), the ports never read on it (tiers.never_ports: its printing-named ports too) and the ports
+    its ports.json names exactly "ssh" (tiers.ssh_named_ports: the door's table passes ssh only there and on 22)."""
+    ips: tuple
+    tier: str
+    reads: tuple
+    never: frozenset = frozenset()
+    ssh_named: frozenset = frozenset()
+
+
+def _light_device_ok(device) -> bool:
+    return (type(device) is LightDevice and type(device.ips) is tuple and bool(device.ips)
+            and all(lightwire.ipv4_literal(x) for x in device.ips) and type(device.reads) is tuple
+            and type(device.never) is frozenset and type(device.ssh_named) is frozenset
+            and all(type(p) is int and 1 <= p <= 65535 for p in device.ssh_named))
+
+
+def _arg(value) -> str:
+    """An argument as an audit line shows it, whatever it is."""
+    try:
+        return str(value)[:100]
+    except Exception:
+        return f"<{type(value).__name__}>"
 
 
 @dataclass(frozen=True)

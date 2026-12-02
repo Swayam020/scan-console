@@ -2,7 +2,8 @@
 
 §3: the guard's hypervisor plan judges with FIX 1's two views, the same `extra_only` the pipeline's classify gets, which
 it computes itself from its own sources (HvSources gains the run's profile and the site's extra ports, both required).
-A device that a stripped view also marks as something else (a maker's BMC) is never a hypervisor-only read candidate.
+A device that a stripped view also marks as something else (a maker's BMC) is never a hypervisor-only read candidate,
+unless no listed or bare view marks it (418 form F: the own-signature view runs only then).
 §6 (S1): version_not_exact leaves out a (device, port, tcp) that carries VMSA rows: no "not matched" note beside them.
 §7 (R4 Q4): run.json `hypervisor_signatures`, the built-in hypervisor signatures the hand-off judged with, written
 once from the ruleset it loaded, read on or off; schema 1.6. Synthetic data only (RFC 5737, 00:00:5e:00:53:xx MACs,

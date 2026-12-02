@@ -41,7 +41,7 @@ from fastapi import APIRouter, HTTPException, Request
 from app import rundata, views
 from app.console import Console, console
 from scanengine import report
-from scanengine.inventory import agent_active, agent_status
+from scanengine.inventory import agent_active, agent_status_text
 # the engine's one role rule, under this module's own name: the table's filter and its select read
 # `_role`, and so do the engine's KPI and statistics readers (`scanengine/roles.py`,
 # `scanengine/unclassified.py`, `scanengine/rulestats.py`); only the list's role cell may instead
@@ -223,7 +223,7 @@ def _agent_info(device: dict) -> dict:
     wazuh = device.get("wazuh")
     info = wazuh if isinstance(wazuh, dict) else {}
     return {"id": _text(info, "id"), "name": _text(info, "name"), "os": _text(info, "os"),
-            "status": agent_status(device) if info else "",
+            "status": agent_status_text(device) if info else "",   # NEXT 429 O2: unknown (<word>)
             "last_keepalive": _keepalive_text(info.get("last_keepalive")) if info else "",
             # other registrations on the same address: recent ones a re-enrol or DHCP left behind
             "others": [{"id": _text(a, "id"), "name": _text(a, "name"),

@@ -15,8 +15,9 @@ from scanengine.site import Site
 from scanengine.stages import wazuh as wazuh_stage
 from scanengine.wazuh import AGENTS_PY, ALERTS_PY, Register, WazuhError
 
-AGENTS_TEXT = ("0|wazuh-server|127.0.0.1|127.0.0.1|active|253402300799|Amazon Linux\n"
-               "6|pc-a|192.0.2.5|any|active|1794475000|Microsoft Windows 11 Pro\n")
+AGENTS_TEXT = "".join(json.dumps(r) + "\n" for r in (   # AGENTS_PY's wire format: one JSON array per row (NEXT 429)
+    [0, "wazuh-server", "127.0.0.1", "127.0.0.1", "active", 253402300799, "Amazon Linux"],
+    [6, "pc-a", "192.0.2.5", "any", "active", 1794475000, "Microsoft Windows 11 Pro"]))
 AGENTS = [{"id": "0", "name": "wazuh-server", "ip": "127.0.0.1", "status": "active",
            "os": "Amazon Linux", "last_keepalive": 253402300799},
           {"id": "6", "name": "pc-a", "ip": "192.0.2.5", "status": "active",
@@ -215,6 +216,8 @@ def test_inventory_reads_the_agents_json_file(tmp_path):
 
 def test_inventory_still_reads_the_agents_txt_file(tmp_path):
     write_hosts(tmp_path, "192.0.2.5")
-    (tmp_path / "wazuh_agents.txt").write_text(AGENTS_TEXT)
+    # an old run folder's raw register: the pipe wire format AGENTS_PY printed before NEXT 429
+    (tmp_path / "wazuh_agents.txt").write_text("0|wazuh-server|127.0.0.1|127.0.0.1|active|253402300799|Amazon Linux\n"
+                                               "6|pc-a|192.0.2.5|any|active|1794475000|Microsoft Windows 11 Pro\n")
     dev, = build(tmp_path, {}, make_scope(["192.0.2.0/24"]))
     assert dev["wazuh"]["name"] == "pc-a" and dev["wazuh_checked"] is True

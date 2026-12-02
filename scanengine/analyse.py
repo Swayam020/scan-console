@@ -6,6 +6,8 @@ from pathlib import Path
 from scanengine import coverage as cov
 from scanengine import cdn, certs, earlier_roles, eol, hvwords, inventory, likely_roles, loginread, rulestats, rules, samehost, vulns, \
     webfind, webkev
+from scanengine import cdn, certs, devicewords, earlier_roles, eol, hvwords, inventory, likely_roles, rulestats, rules, \
+    samehost, vulns, webfind, webkev
 from scanengine.diff import diff, failed_version_hosts, previous_run, versions_left_out
 from scanengine.oui import FIX
 from scanengine.run import check_schema
@@ -90,6 +92,17 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
             d.pop("role_likely", None)
             if lk is not None:
                 d["role_likely"] = lk
+    # NEXT 395/406/408 (report/UI batch): display words only (gateway, brand, no-management reason); role, vendor and the
+    # fragile marks are never written there, and a failure leaves every device as it was
+    before = [(d, {k: d.get(k) for k in ("role_likely", "gateway", "brand")}) for d in devices]
+    try:
+        devicewords.apply(devices, record)
+    except Exception:
+        for d, kept in before:
+            for k, v in kept.items():
+                d.pop(k, None)
+                if v is not None:
+                    d[k] = v
     findings = _with_fleet(rules.evaluate(devices, ruleset.rules), run_dir, devices, scope,
                            coverage or cov.CoverageConfig(), scope_sha256)
     # HYPERVISOR-CHECK-30N 5d: the 427-on-ESXi action's known-exploited clause, from the vulns step's KEV record
