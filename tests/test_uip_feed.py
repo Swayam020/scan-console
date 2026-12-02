@@ -339,7 +339,7 @@ def test_25_every_shipped_fragile_signature_has_plain_words():
     import yaml
     js = (UI / "pages" / "scope.js").read_text()
     words = re.findall(r"\['([a-z-]+)', '([^']+)'\]", js[js.index("const SIG_WORDS = ["):js.index("]];", js.index("const SIG_WORDS = [")) + 2])
-    assert len(words) == 12
+    assert len(words) == 13
     ids = [f["id"] for f in yaml.safe_load((Path(__file__).resolve().parents[1] / "config" / "rules.yml").read_text())["fragile"]]
     first = {sid: next((w for pre, w in words if sid == pre or sid.startswith(f"{pre}-")), None) for sid in ids}
     assert all(first.values()), first

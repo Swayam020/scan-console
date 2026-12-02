@@ -18,12 +18,12 @@ from scanengine.guard import Guard
 IP = "192.0.2.10"
 PROFILES = ta.PROFILES
 STANDARD = load_profiles(ta.CONFIG_RULES.parent / "profiles.yml")["standard"]
-def extra_only():                                 # 4840 stands for a site extra (OPC UA)
-    return autofragile.extra_call_only_ports(STANDARD, (4840,), True)
+def extra_only():                                 # 23456: a made-up site extra (T2 made 4840 an OT port)
+    return autofragile.extra_call_only_ports(STANDARD, (23456,), True)
 CASES = [("printer-maker", "hpinc", [80, 443]), ("printer-maker", "brother", [80]),
          ("bmc-maker", "supermicro", [22, 80, 443, 5900]), ("bmc-maker", "dell", [22, 443]),
          ("embedded-unknown-maker", "unlisted", [80, 443]), ("embedded-unknown-maker", "unlisted", [8000])]
-ADDED = [9443, 6443, 2375, 11434, 4840]           # common (mgmt, k8s, docker), an AI extra_ports port, the site extra
+ADDED = [9443, 6443, 2375, 11434, 23456]          # common (mgmt, k8s, docker), an AI extra_ports port, the site extra
 
 
 def judged(tmp_path, key, ports, extra_only):
@@ -32,9 +32,9 @@ def judged(tmp_path, key, ports, extra_only):
 
 
 def test_the_extra_call_only_ports_are_the_common_the_profiles_and_the_sites():
-    assert extra_only() == list(dict.fromkeys([*STANDARD["extra_ports"], 4840, *common_ports.ports()]))
+    assert extra_only() == list(dict.fromkeys([*STANDARD["extra_ports"], 23456, *common_ports.ports()]))
     assert autofragile.extra_call_only_ports(PROFILES["quick"], (), True) == []
-    assert autofragile.extra_call_only_ports({"top_ports": "full"}, (4840,), True) == []     # no extra call
+    assert autofragile.extra_call_only_ports({"top_ports": "full"}, (23456,), True) == []     # no extra call
 
 
 @pytest.mark.parametrize("sig, key, ports", CASES)
@@ -99,11 +99,11 @@ def test_the_pipeline_passes_the_runs_extra_call_only_ports(tmp_path, monkeypatc
     monkeypatch.setattr(autofragile, "classify", spy)
     ta.write_run(tmp_path, [{"ip": IP, "mac": ta.mac("hpinc"), "family": "unix-like"}], {IP: [80, 443, 9443]})
     ctx = replace(make_ctx(tmp_path, guard=FakeGuard(tmp_path), profile=STANDARD, tools=tool_infos("nmap", "naabu"),
-                           ports_extra=(4840,)), config_dir=ta.CONFIG_RULES.parent)
+                           ports_extra=(23456,)), config_dir=ta.CONFIG_RULES.parent)
     found, why = pipeline._classified(ctx, ta.OUI)
     # round 2 (c): every port the extra calls send, signature ports included (tests/test_fix1_round2.py)
     ruleset = rules.load_layers(ta.CONFIG_RULES.parent / "rules.yml", None)
-    assert why is None and seen["extra_only"] == autofragile.extra_ports(STANDARD, (4840,), ruleset, True)
+    assert why is None and seen["extra_only"] == autofragile.extra_ports(STANDARD, (23456,), ruleset, True)
     assert set(extra_only()) <= set(seen["extra_only"])
     assert found[IP]["signature"] == "printer-maker"
 

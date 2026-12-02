@@ -21,7 +21,8 @@ EXAMPLE_SITE_RULES = REPO / "sites" / "example" / "rules.yml"
 # embedded-ttl :264, embedded-telnet :266, embedded-unknown-maker :271)
 SHIPPED = {
     "printer-ports": "printer", "printer-maker": "embedded", "camera-ports": "embedded", "camera-maker": "embedded",
-    "ot-ics-ports": "ot_medical", "medical-ports": "ot_medical",
+    "ot-ics-ports": "ot_medical", "ot-ics-melsec": "ot_medical", "medical-ports": "ot_medical",
+    "medical-maker": "ot_medical", "ot-maker": "ot_medical",                  # NEXT 343 T2
     "hypervisor-esxi-auth": "hypervisor", "hypervisor-esxi-slp": "nothing", "hypervisor-vcenter": "hypervisor",
     "hypervisor-proxmox": "hypervisor", "bmc-maker": "embedded", "power-maker": "truly_fragile",
     "voip-maker": "embedded", "network-bgp": "network", "network-maker": "network",

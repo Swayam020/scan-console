@@ -433,7 +433,8 @@ const ROLE_FALLBACK = { router: 'Router' };
 const FRAGILE_SIGS = [
   ['printer-maker', 'Printer', 'printer maker, web ports only'], ['printer', 'Printer', 'printer ports open'],
   ['camera-maker', 'Camera or recorder', 'camera maker'], ['camera', 'Camera or recorder', 'camera video port open'],
-  ['ot-ics', 'Industrial control', 'industrial control port open'], ['medical', 'Medical device', 'medical imaging or records port open'],
+  ['ot-maker', 'Industrial control', 'card maker also makes industrial control equipment'], ['ot-ics', 'Industrial control', 'industrial control port open'],
+  ['medical-maker', 'Medical device', 'card maker also makes medical equipment'], ['medical', 'Medical device', 'medical imaging or records port open'],
   ['hypervisor-esxi', 'Hypervisor host', 'VMware ESXi ports open'], ['hypervisor-vcenter', 'Hypervisor host', 'VMware vCenter port open'],
   ['hypervisor-proxmox', 'Hypervisor host', 'Proxmox port open'], ['hypervisor', 'Hypervisor host', 'virtual machine host ports open'],
   ['bmc', 'Server management card', 'server maker, management ports only'], ['power', 'UPS or power unit', 'power equipment maker'],

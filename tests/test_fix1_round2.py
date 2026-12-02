@@ -54,7 +54,7 @@ def test_an_hp_nic_with_80_and_902_under_quick_keeps_printer_maker(tmp_path, mon
     assert "without the extra-call ports 902" in found[IP]["why"]
 
 
-@pytest.mark.parametrize("extras", [(), (4840,)], ids=["no-site-extras", "site-extra"])
+@pytest.mark.parametrize("extras", [(), (23456,)], ids=["no-site-extras", "site-extra"])
 @pytest.mark.parametrize("naabu", [True, False], ids=["naabu", "nmap"])
 @pytest.mark.parametrize("name", ["quick", "standard", "full"])
 def test_what_classify_strips_is_every_port_the_extra_calls_send(tmp_path, monkeypatch, name, naabu, extras):
@@ -75,15 +75,16 @@ def test_what_classify_strips_is_every_port_the_extra_calls_send(tmp_path, monke
 
 def test_full_nmap_only_strips_the_site_extra_and_the_profiles(tmp_path, monkeypatch):
     seen = spy_classify(monkeypatch)
-    ta.write_run(tmp_path, [{"ip": IP, "mac": ta.mac("hpinc"), "family": "unix-like"}], {IP: [80, 443, 4840]})
+    ta.write_run(tmp_path, [{"ip": IP, "mac": ta.mac("hpinc"), "family": "unix-like"}], {IP: [80, 443, 23456]})
     ctx = replace(make_ctx(tmp_path, guard=FakeGuard(tmp_path), profile=PROFILES["full"], tools=tool_infos("nmap"),
-                           ports_extra=(4840,)), config_dir=ta.CONFIG_RULES.parent)
+                           ports_extra=(23456,)), config_dir=ta.CONFIG_RULES.parent)
     found, why = pipeline._classified(ctx, ta.OUI)
     ruleset = rules.load_layers(ta.CONFIG_RULES.parent / "rules.yml", None)
-    assert why is None and seen["extra_only"] == autofragile.extra_ports(PROFILES["full"], (4840,), ruleset, False)
-    assert 4840 in seen["extra_only"]
+    assert why is None and seen["extra_only"] == autofragile.extra_ports(PROFILES["full"], (23456,), ruleset, False)
+    assert 23456 in seen["extra_only"]
     assert found[IP]["signature"] == "printer-maker"
-    # the same run with naabu: full lists every port in one call, so nothing is stripped and 4840 spares the NIC
+    # the same run with naabu: full lists every port in one call, so nothing is stripped and 23456 spares the NIC
+    # (23456 is a made-up site extra; the old 4840 is an OT signature port since NEXT 343 T2)
     seen.clear()
     ctx = replace(ctx, tools=tool_infos("nmap", "naabu"))
     found, _ = pipeline._classified(ctx, ta.OUI)

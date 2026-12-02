@@ -259,7 +259,7 @@ rules:
 # host. A device matches on its confirmed ports alone or on all of them. A site rules.yml may add
 # signatures under `fragile:`; disabling, replacing or re-using a built-in id is a load error, and
 # any error stops the classifier (every host with an open port is then fragile). Every port in a
-# built-in ports_any / ports_all joins the ports stage's extra list (27 ports), except where
+# built-in ports_any / ports_all joins the ports stage's extra list (35 ports), except where
 # list_ports is false. BACnet 47808/udp and IPMI 623/udp: not detectable until UDP exists (RZ-3).
 # Vendor lists: check them against real OUI strings (design open question 5).
 fragile:
@@ -274,10 +274,31 @@ fragile:
     when: { ports_any: [554, 37777] }
   - id: camera-maker
     when: { on_link: true, vendor_regex: "(?i)hikvision|dahua|axis communications|hanwha|uniview|aditya infotech|cp plus|bosch security|samsung techwin|vivotek|mobotix|avigilon|milesight|tiandy|ezviz|honeywell video|raysharp" }
-  - id: ot-ics-ports                     # Modbus, S7, EtherNet/IP, DNP3, IEC-104, Niagara Fox, FINS, Red Lion, GE SRTP
-    when: { ports_any: [502, 102, 44818, 20000, 2404, 1911, 4911, 9600, 789, 18245, 18246] }
-  - id: medical-ports                    # DICOM, HL7 MLLP, DICOM alt
-    when: { ports_any: [104, 2575, 11112] }
+  # Modbus, S7, EtherNet/IP, DNP3, IEC-104, Niagara Fox, FINS, Red Lion, GE SRTP; NEXT 343 T2: OPC UA 4840, PCWorx 1962,
+  # CODESYS 2455 and 1217, ProConOS 20547, HART-IP 5094
+  - id: ot-ics-ports
+    when: { ports_any: [502, 102, 44818, 20000, 2404, 1911, 4911, 9600, 789, 18245, 18246, 4840, 1962, 2455, 1217, 20547, 5094] }
+  # NEXT 343 T2: MELSEC 5006/5007 only as a pair; 5006 alone is Bokeh's default port (a data-science workstation is not OT).
+  # One of them with another OT signal is caught by that signal. list_ports false (r0 safety MUST-1): neither port marks a
+  # device alone, and listing them would show ports main never showed (an unknown maker with HTTPS + 5007 then lost its mark).
+  # The pair marks a device when another listing finds both (full with naabu, a site extra).
+  - id: ot-ics-melsec
+    list_ports: false
+    when: { ports_all: [5006, 5007] }
+  - id: medical-ports                    # DICOM, HL7 MLLP, DICOM alt; NEXT 343 T2: DICOM over TLS 2762, DICOM ISCL 2761
+    when: { ports_any: [104, 2575, 11112, 2761, 2762] }
+  # NEXT 343 T2: medical and OT/ICS/building-control card makers, any ports or none. Terms checked against the IEEE MA-L
+  # names (oui.csv, 1 Dec copy). medical goes first: a Siemens or Omron healthcare card matches both, and the first match is
+  # the one a reader is shown. Over-matching is the cautious side: such a device is only left alone. A generic "medical"
+  # word catches the smaller makers (every such name in the copy is a medical equipment maker).
+  - id: medical-maker
+    when: { on_link: true, vendor_regex: '(?i)\bmedical\b|biomedic|ge healthcare|philips (healthcare|patient monitoring|medical)|siemens healthcare|healthcare sector|dr(\u00e4|ae)gerwerk|draeger|mindray|\bbaxter\b|b\. ?braun|fresenius|medtronic|hill-rom|welch allyn|nihon kohden|masimo|carestream|becton|carefusion|\bzoll\b|biotronik|abbott (diagnostics|point of care)|roche diagnostics|stryker|esaote|omron healthcare|viasys|huntleigh|karl storz|varex imaging|sirona dental|duerr dental|kavo dental|maquet|getinge|physio-?control|mortara instrument|\bschiller ag\b|fukuda denshi|\bmedison\b|respironics|\bresmed\b|sysmex|beckman (coulter|lab\. automation)|\bvarian\b|\bdatex\b' }
+  # Yokogawa, Digi International and eWON are not in the 1 Dec copy: kept for a later one. r1 (pen, 2 Dec): widened with
+  # only-OT names; bare Honeywell and General Electric are deferred (handhelds, cameras, office gear would be left alone). Fujitsu Siemens Computers made PCs.
+  # Nokia Siemens Networks and Siemens Home & Office (phones) match: accepted, the cautious side. Nokia Siemens Networks
+  # matches network-maker too: this row is first, so a reader is told OT.
+  - id: ot-maker
+    when: { on_link: true, vendor_regex: '(?i)rockwell automation|(?<!fujitsu )\bsiemens\b|mitsubishi[ -]electric|\bomron\b|beckhoff|phoenix contact|\bwago\b|\bmoxa\b|hirschmann|yokogawa|\babb\b|\bemerson\b|lantronix|digi international|hms industrial|\bewon\b|advantech|johnson controls|tridium|red lion controls|ruggedcom|schweitzer engineering|hima paul hildebrandt|invensys|unitronics|b&r industrial automation|bosch rexroth|westermo|honeywell (environmental & combustion controls|connected building)|yamatake-honeywell' }
   - id: hypervisor-esxi-auth             # VMware auth daemon with the host client
     when: { ports_all: [902, 443] }
   - id: hypervisor-esxi-slp
@@ -339,7 +360,10 @@ fragile_tiers:
   camera-ports: embedded
   camera-maker: embedded
   ot-ics-ports: ot_medical
+  ot-ics-melsec: ot_medical
   medical-ports: ot_medical
+  medical-maker: ot_medical
+  ot-maker: ot_medical
   hypervisor-esxi-auth: hypervisor
   hypervisor-esxi-slp: nothing
   hypervisor-vcenter: hypervisor

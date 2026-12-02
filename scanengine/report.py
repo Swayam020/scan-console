@@ -535,7 +535,7 @@ def _speed_line(run: RunState) -> str | None:
 NOT_PROBED = ("versions", "SMB", "web", "TLS", "SSH")     # what a fragile host is never sent
 SIGNATURE_NAMES = (                                       # id prefix -> the words a reader gets
     ("printer", "printer or multifunction device"), ("camera", "camera or recorder"),
-    ("ot-ics", "OT, ICS or building control"), ("medical", "medical device"),
+    ("ot-ics", "OT, ICS or building control"), ("ot-maker", "OT, ICS or building control"), ("medical", "medical device"),
     ("hypervisor", "hypervisor host"), ("bmc", "server management controller"),
     ("power", "UPS or power unit"), ("voip", "phone or phone adapter"),
     ("network", "network device"), ("embedded", "embedded device"))

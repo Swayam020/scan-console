@@ -34,6 +34,7 @@ VENDORS = {
     "hp": "Hewlett Packard",
     "azurewave": "AzureWave Technology Inc.", "liteon": "Liteon Technology Corporation",
     "honhai": "Hon Hai Precision Ind. Co.,Ltd.",
+    "rockwell": "Rockwell Automation", "gehc": "GE Healthcare",            # NEXT 343 T2
 }
 PREFIX = {key: f"0010{i:02X}" for i, key in enumerate(VENDORS)}
 OUI = {PREFIX[k]: name for k, name in VENDORS.items()}
@@ -84,8 +85,9 @@ PORT_ROWS = [
     ("printer-ports", [631, 22], "unix-like"),
     ("camera-ports", [554], "unix-like"), ("camera-ports", [37777], "unix-like"),
     *[("ot-ics-ports", [p], "unix-like") for p in (502, 102, 44818, 20000, 2404, 1911, 4911, 9600,
-                                                    789, 18245, 18246)],
-    *[("medical-ports", [p], "windows") for p in (104, 2575, 11112)],
+                                                    789, 18245, 18246, 4840, 1962, 2455, 1217, 20547, 5094)],
+    ("ot-ics-melsec", [5006, 5007], "unix-like"),
+    *[("medical-ports", [p], "windows") for p in (104, 2575, 11112, 2761, 2762)],
     ("hypervisor-esxi-auth", [902, 443, 22], "unix-like"),
     ("hypervisor-esxi-slp", [427, 443], "unix-like"),
     ("hypervisor-vcenter", [5480, 22], "unix-like"),
@@ -131,6 +133,10 @@ VENDOR_ROWS = [
     ("network-maker", "sagemcom", [53, 80, 443]),
     ("network-maker", "asus", [53, 80, 443]),
     ("camera-maker", "bosch", [80, 8000]),                      # no 554
+    ("ot-maker", "rockwell", [80]),                             # NEXT 343 T2
+    ("ot-maker", "rockwell", []),
+    ("medical-maker", "gehc", [80, 443]),
+    ("medical-maker", "gehc", []),
 ]
 
 
@@ -246,11 +252,26 @@ NMAP_TOP_100 = {7, 9, 13, 21, 22, 23, 25, 26, 37, 53, 79, 80, 81, 88, 106, 110, 
                 49153, 49154, 49155, 49156, 49157}
 
 
+# NEXT 343 T2 r0 safety MUST-1, pen pick A (2 Dec): the one exception, an additive row whose ports are listed by no profile.
+# Listing 5006/5007 showed ports main never showed, and an unknown maker with HTTPS + 5007 lost its embedded mark; unlisted,
+# every device is judged as on main (the pair marks a device only when another listing finds both: full with naabu, a site
+# extra). NEXT 418 (classify strips only the extra ports a signature does not name) may list them again.
+UNLISTED_OUTSIDE_TOP_100 = {"ot-ics-melsec"}
+
+
+def test_the_only_unlisted_row_outside_the_top_100_is_melsec():
+    outside = {s.id for s in RULES.fragile if not s.list_ports
+               and not {p for k in ("ports_any", "ports_all", "ports_only") for p in s.when.get(k, [])} <= NMAP_TOP_100}
+    assert outside == UNLISTED_OUTSIDE_TOP_100
+    melsec = next(s for s in RULES.fragile if s.id == "ot-ics-melsec")
+    assert set(melsec.when) == {"ports_all"} and melsec.when["ports_all"] == [5006, 5007]     # additive only: a pair, no maker
+
+
 def test_every_unlisted_rows_ports_are_in_nmaps_top_100():
     """A `list_ports: false` row's ports are not in the extra call: safe only while the top-N call
     of every profile (quick = 100) lists them."""
     assert len(NMAP_TOP_100) == 100
-    unlisted = [s for s in RULES.fragile if not s.list_ports]
+    unlisted = [s for s in RULES.fragile if not s.list_ports and s.id not in UNLISTED_OUTSIDE_TOP_100]
     assert unlisted
     for s in unlisted:
         named = {p for k in ("ports_any", "ports_all", "ports_only") for p in s.when.get(k, [])}
@@ -495,33 +516,34 @@ def test_a_site_signature_adds_hosts(tmp_path):
 # --- extra_ports -------------------------------------------------------------------------------------
 
 SIGNATURE_PORTS = {9100, 515, 631, 554, 37777, 502, 102, 44818, 20000, 2404, 1911, 4911, 9600, 789,
-                   18245, 18246, 104, 2575, 11112, 902, 443, 427, 5480, 8006, 5060, 5061, 179}
+                   18245, 18246, 104, 2575, 11112, 902, 443, 427, 5480, 8006, 5060, 5061, 179,
+                   4840, 1962, 2455, 1217, 20547, 5094, 2761, 2762}      # NEXT 343 T2: + 8 (MELSEC unlisted)
 
 
-def test_the_signature_ports_are_the_designs_27():
-    assert len(SIGNATURE_PORTS) == 27
+def test_the_signature_ports_are_the_designs_35():
+    assert len(SIGNATURE_PORTS) == 35
     got = autofragile.signature_ports(RULES)
-    assert len(got) == 27 and set(got) == SIGNATURE_PORTS
+    assert len(got) == 35 and set(got) == SIGNATURE_PORTS
 
 
 @pytest.mark.parametrize("naabu", [True, False])
-def test_quick_lists_the_27(naabu):
+def test_quick_lists_the_35(naabu):
     got = extra_ports(PROFILES["quick"], (), RULES, naabu)
-    assert len(got) == 27 and set(got) == SIGNATURE_PORTS
+    assert len(got) == 35 and set(got) == SIGNATURE_PORTS
 
 
 @pytest.mark.parametrize("naabu", [True, False])
-def test_standard_lists_its_ai_ports_and_the_27(naabu):
+def test_standard_lists_its_ai_ports_and_the_35(naabu):
     got = extra_ports(PROFILES["standard"], (), RULES, naabu)
     assert got[:5] == [11434, 7860, 8188, 6274, 6333]
     assert got[5:43] == common_ports.ports()                       # FIX 1: the common service ports
-    assert set(got[43:]) == SIGNATURE_PORTS and len(got) == 70
+    assert set(got[43:]) == SIGNATURE_PORTS and len(got) == 78
 
 
-def test_full_without_naabu_lists_the_27():
+def test_full_without_naabu_lists_the_35():
     """nmap caps `full` at the top 1000: the signature ports are not all in it."""
     got = extra_ports(PROFILES["full"], (), RULES, False)
-    assert len(got) == 27 and set(got) == SIGNATURE_PORTS
+    assert len(got) == 35 and set(got) == SIGNATURE_PORTS
 
 
 def test_full_with_naabu_lists_none():
@@ -531,7 +553,7 @@ def test_full_with_naabu_lists_none():
 def test_site_extra_ports_join_once():
     got = extra_ports(PROFILES["quick"], (8888, 502, 8888), RULES, True)
     assert got[0] == 8888 and got.count(502) == 1 and got.count(8888) == 1
-    assert len(got) == 28
+    assert len(got) == 36
 
 
 def test_only_built_in_signatures_add_ports(tmp_path):

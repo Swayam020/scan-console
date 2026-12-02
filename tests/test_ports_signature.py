@@ -31,8 +31,8 @@ def common(name):
     return COMMON if PROFILES[name].get("common_ports") is True else []
 
 
-def test_the_signature_list_is_the_designs_27():
-    assert len(SIG) == 27 == len(set(SIG))
+def test_the_signature_list_is_the_designs_35():
+    assert len(SIG) == 35 == len(set(SIG))      # NEXT 343 T2: 27 + 8 (MELSEC unlisted)
 
 
 def setup(tmp_path, rules_text=None):

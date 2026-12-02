@@ -10,7 +10,7 @@ Two pure functions, the pipeline's hand-off (Z5) and the ports stage (Z3) call t
   hosts.json / ports.json cannot be read raises AutoFragileError and classifies nothing.
 - extra_ports(): the ports stage's extra call's list (since DQ1 for the hosts the site does not
   list fragile): the profile's extra ports, the site's
-  `ports: extra:`, then every port of a built-in signature (27), once each; none for `full` with
+  `ports: extra:`, then every port of a built-in signature (35), once each; none for `full` with
   naabu, which lists every port already. A broken ruleset raises: the list would be short.
 - own_extra_ports(): the profile's and the site's part of that list alone, no signature port they
   do not name themselves: what a host the site lists fragile gets (DQ1, ports stage).

@@ -546,7 +546,7 @@ def test_a_kubernetes_node_with_bgp_is_not_fragile_and_gets_no_tier():
 
 # --- importers and purity ---------------------------------------------------------------------------------------------
 
-TIERS_STRINGS = ("scanengine.tiers", ".tiers")     # a string argument of a call that names the module (import_module)
+TIERS_STRINGS = ("scanengine.tiers", ".tiers", "scanengine/tiers.py")   # a string argument that names the module or its file
 DYNAMIC = ("import_module", "__import__", "exec", "eval", "compile")   # a non-constant argument may name any module
 CODE_STRINGS = ("exec", "eval", "compile")                             # a constant argument is code: read it too
 
@@ -569,6 +569,8 @@ def _const_str(node) -> bool:
 
 def _scan(tree, package: list[str], members: bool) -> set[str]:
     out = set()
+    aliases = {"scanengine"} | {a.asname for n in ast.walk(tree) if isinstance(n, ast.Import)   # import scanengine as se
+                                for a in n.names if a.name == "scanengine" and a.asname}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             out |= {a.name for a in node.names}
@@ -582,9 +584,10 @@ def _scan(tree, package: list[str], members: bool) -> set[str]:
                     out.add("scanengine.tiers")                 # a star import takes every loaded submodule
         elif not members:
             continue
-        elif isinstance(node, ast.Attribute) and node.attr == "tiers" and isinstance(node.value, ast.Name) \
-                and node.value.id == "scanengine":
-            out.add("scanengine.tiers")                         # import scanengine; scanengine.tiers.decide
+        elif isinstance(node, ast.Attribute) and node.attr == "tiers" and (
+                isinstance(node.value, ast.Name) and node.value.id in aliases
+                or isinstance(node.value, ast.Call) and _call_name(node.value) in ("__import__", "import_module")):
+            out.add("scanengine.tiers")     # scanengine.tiers / se.tiers / __import__('scanengine').tiers (r2 N1)
         elif isinstance(node, ast.Subscript) and _const_str(node.slice) and node.slice.value in TIERS_STRINGS:
             out.add("scanengine.tiers")                         # sys.modules['scanengine.tiers']
         elif isinstance(node, ast.Call):
@@ -792,8 +795,14 @@ def test_r2_a_device_with_an_unreadable_vendor_or_macs_is_leave_alone(make, sig)
     "eval(\"__import__('scanengine.tiers')\")\n",
     "code = 'x'\nexec(code)\n",
     "exec('this is not ( python')\n",
+    # T2, pen ruling on r2 N1 (2 Dec): the reviewer's partial fix
+    "import scanengine as se\nse.tiers.decide\n",
+    "__import__('scanengine').tiers\n",
+    "import importlib\nimportlib.import_module('scanengine').tiers\n",
+    "import importlib.util\nimportlib.util.spec_from_file_location('t', 'scanengine/tiers.py')\n",
 ], ids=["import-module-var", "concat", "f-string", "dunder-import-var", "getattr", "attribute", "sys-modules",
-        "sys-modules-get", "star", "exec-const", "eval-const", "exec-var", "exec-unparsable"])
+        "sys-modules-get", "star", "exec-const", "eval-const", "exec-var", "exec-unparsable",
+        "alias-attribute", "dunder-import-attribute", "import-module-attribute", "file-path"])
 def test_r2_the_importer_pin_sees_every_dynamic_way_in(tmp_path, source):
     """MUST-2: a tiers attribute read off scanengine, getattr(..., 'tiers'), a sys.modules key, a star import, and any
     import_module / __import__ / exec / eval / compile whose argument is not a constant (none exist in scanengine/ or app/
@@ -808,4 +817,13 @@ def test_r2_a_constant_exec_of_other_code_is_not_an_import(tmp_path):
     where = tmp_path / "scanengine" / "x.py"
     where.parent.mkdir(parents=True)
     where.write_text("exec('x = 1')\nimport importlib\nimportlib.import_module('json')\n")
+    assert "scanengine.tiers" not in _imports(where, root=tmp_path)
+
+
+def test_t2_a_tiers_attribute_off_other_values_is_not_an_import(tmp_path):
+    """N1's fix reads `.tiers` only off scanengine (by any alias) or off an import call: RuleSet.tiers stays legal."""
+    where = tmp_path / "scanengine" / "x.py"
+    where.parent.mkdir(parents=True)
+    where.write_text("from scanengine.rules import load\nimport json as se\nload('r.yml').tiers\nse.tiers\n"
+                     "import scanengine.rules as sr\nsr.tiers\n")
     assert "scanengine.tiers" not in _imports(where, root=tmp_path)

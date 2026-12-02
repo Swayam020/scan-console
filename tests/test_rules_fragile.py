@@ -14,7 +14,7 @@ CONFIG_RULES = Path(__file__).resolve().parents[1] / "config" / "rules.yml"
 EXAMPLE_SITE_RULES = Path(__file__).resolve().parents[1] / "sites" / "example" / "rules.yml"
 
 BUILTIN_IDS = ["printer-ports", "printer-maker", "camera-ports", "camera-maker", "ot-ics-ports",
-               "medical-ports", "hypervisor-esxi-auth", "hypervisor-esxi-slp", "hypervisor-vcenter",
+               "ot-ics-melsec", "medical-ports", "medical-maker", "ot-maker", "hypervisor-esxi-auth", "hypervisor-esxi-slp", "hypervisor-vcenter",
                "hypervisor-proxmox", "bmc-maker", "power-maker", "voip-maker", "network-bgp",
                "network-maker", "embedded-ttl", "embedded-telnet", "embedded-unknown-maker"]
 
