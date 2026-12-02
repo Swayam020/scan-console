@@ -23,7 +23,7 @@ lists and no signature-only port. An extra call that fails keeps everything the 
 — the counts say `extra_ports: failed: <tool> exited N` — but since Z3 it is no longer harmless
 (below).
 
-Signature ports (Z0 Z3, RZ-4): the auto-fragile signatures' TCP ports (autofragile.extra_ports, 27
+Signature ports (Z0 Z3, RZ-4): the auto-fragile signatures' TCP ports (autofragile.extra_ports, 35
 today) join that one extra call for every profile, `full` without naabu included (nmap caps it at
 the top 1000); `full` with naabu lists 1-65535 and makes no extra call. So the extra call is no
 longer optional, and its failure fails closed: a non-zero exit is retried once (same argv, same

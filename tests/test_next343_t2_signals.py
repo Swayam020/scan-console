@@ -74,9 +74,9 @@ def test_one_melsec_port_with_another_ot_signal_is_ot():
     assert "ot-maker" in sigs(dev([5006], "Mitsubishi Electric Corporation"))
 
 
-def test_the_signature_ports_gain_the_ten_added_ports():
+def test_the_signature_ports_gain_the_eight_listed_ports():
     got = autofragile.signature_ports(RS)
-    assert set(OT_ADDED + MELSEC + DICOM_ADDED) <= set(got) and len(got) == len(set(got)) == 37
+    assert set(OT_ADDED + DICOM_ADDED) <= set(got) and not set(MELSEC) & set(got) and len(got) == len(set(got)) == 35
 
 
 OT_MAKERS = ["Rockwell Automation", "SIEMENS AG", "Siemens Industrial Automation Products Ltd., Chengdu",
@@ -268,3 +268,31 @@ def test_the_old_fix1_stand_in_4840_now_marks_a_printer_nic_ot():
     an OT signature port: the same device is now fragile and left alone (the cautious direction; those tests use 23456)."""
     box = dev([80, 443, 4840], "HP Inc.")
     assert sigs(box)[:1] == ("ot-ics-ports",) and tiers.decide(box, sigs(box), RS).tier == tiers.LEAVE_ALONE
+
+
+# --- r0 safety MUST-1 (pen pick A, 2 Dec): ot-ics-melsec lists no port. Listing 5006/5007 would show a device ports main never
+# showed; an unknown card maker with HTTPS + 5007 then failed ports_only and the bare view stripped 443 too: the mark was lost.
+# Through the real classify, with what each profile's own extra call would list (the port is shown only if a list names it).
+@pytest.mark.parametrize("port", [5006, 5007])
+@pytest.mark.parametrize("profile, naabu", [("quick", True), ("standard", True), ("full", False)])
+def test_an_unknown_maker_with_https_and_one_melsec_port_keeps_its_mark(tmp_path, port, profile, naabu):
+    from helpers import make_scope
+    from scanengine.engagement import load_profiles
+    extra = autofragile.extra_ports(load_profiles(REPO / "config" / "profiles.yml")[profile], (), RS, naabu)
+    listed = [p for p in (443, port) if p == 443 or p in extra]
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "hosts.json").write_text(json.dumps([{"ip": "192.0.2.32", "mac": "00:10:0a:00:00:01", "seen_by": "tcp+arp",
+                                                 "ttl": 64, "os_family_guess": "unix-like"}]))
+    (run / "ports.json").write_text(json.dumps({"192.0.2.32": [
+        {"port": p, "proto": "tcp", "service": "", "product": "", "version": "", "cpes": [], "scripts": {},
+         "cert_sha1": None} for p in listed]}))
+    got = autofragile.classify(run, {"00100A": "Shenzhen Example Tech Co., Ltd."}, make_scope(["192.0.2.0/24"]), RS,
+                               extra_only=extra).get("192.0.2.32")
+    assert got is not None and got["signature"] == "embedded-unknown-maker"
+    assert port not in extra                                     # main never listed it; T2 must not either
+
+
+def test_the_melsec_row_lists_no_port():
+    melsec = next(s for s in RS.fragile if s.id == "ot-ics-melsec")
+    assert melsec.list_ports is False and not set(MELSEC) & set(autofragile.signature_ports(RS))
