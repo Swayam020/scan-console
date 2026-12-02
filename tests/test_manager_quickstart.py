@@ -1667,8 +1667,8 @@ def test_the_fake_run_lists_every_stage_a_real_run_plans(qs, runs_root):
     run_dir = runs_root / site / run_id
     wait_run(run_dir)
     stages = json.loads((run_dir / "run.json").read_text())["stages"]
-    assert list(stages) == real and len(real) == 12
-    assert [s["state"] for s in stages.values()] == ["running"] + ["queued"] * 11
+    assert list(stages) == real and len(real) == 13
+    assert [s["state"] for s in stages.values()] == ["running"] + ["queued"] * 12
     assert m.stop(site, run_id) is True
     assert answered(m)["object"]["status"] == "ran"
     after = json.loads((run_dir / "run.json").read_text())["stages"]
