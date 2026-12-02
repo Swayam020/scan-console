@@ -26,13 +26,19 @@ Tables (each row has an id; tests hold a hit and a near-miss for every row):
 - OLD_SOFTWARE: product -> its release year from the version (or always old); old = release year <= run year - 10. Only
   the settled rows (pen Q1: no release year from memory); a later commit adds R21's rows as version ranges with years.
 
-judge(light_reads, run_date) -> tiers.Reads, for ONE device's {(ip, port, kind): answer}. Only answers whose error is
-None count (an http answer cut at the wire's cap too). ot_text: any OT/medical word in any field; old_software: any
-banner or Server product the table says is old on the run date given (never today's date). Promotion: every matched
-pattern names the same tier -> that tier and the ids in table order; two tiers -> none. Fail closed: an answer, key or
-certificate it cannot read counts for nothing and blocks promotion; so does a run date it cannot read (old software must
-be judged before a promotion). A light_reads that is not exactly a dict gives Reads(). Never raises. The order of rule 5
-(OT text, then old software, then promotion) is tiers.after_reads'; this records each verdict faithfully."""
+judge(light_reads, run_date) -> tiers.Reads or UNREADABLE, for ONE device's {(ip, port, kind): answer}.
+- Caution counts from every answer with readable text, whatever its error (pen 343-T4 Q1): ot_text is any OT/medical word
+  in a title, Server header, banner or readable certificate; old_software is any banner or Server product the table says
+  is old on the run date given (never today's date).
+- Promotion counts only from answers whose error is None (an http answer cut at the wire's cap too): every matched
+  pattern names the same tier -> that tier and the ids in table order; two tiers -> none.
+- Fail closed: an entry whose key, answer or certificate it cannot read counts for nothing and blocks promotion, never
+  more (the tier stays as earned); a run date it cannot read blocks promotion too (old software must be judged first).
+- Input it cannot read at all (light_reads not exactly a dict, or any internal error) gives UNREADABLE (pen 343-T4 Q2):
+  a frozen value that is not a tiers.Reads, so tiers.after_reads, unchanged, finds it unreadable and gives leave_alone.
+  No light read made is the caller's None, and an empty dict gives Reads(): both change nothing.
+Never raises. The order of rule 5 (OT text, then old software, then promotion) is tiers.after_reads'; this records each
+verdict faithfully."""
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -552,12 +558,20 @@ def promotion_ids(field, text) -> tuple[str, ...]:
 
 # --- judge -------------------------------------------------------------------------------------------------------------
 
+@dataclass(frozen=True)
+class Unreadable:
+    """judge's verdict on input it cannot read at all. Deliberately not a tiers.Reads: tiers._reads_ok fails on it, so
+    tiers.after_reads gives leave_alone (pen 343-T4 Q2)."""
+    why: str
+
+
+UNREADABLE = Unreadable("the light reads could not be judged")
 _MISSING = object()
 
 
 def _seen(key, answer):
-    """(texts by field, products) one answer gives: nothing for an answer with an error; None when the key, the answer
-    or its certificate cannot be read."""
+    """(texts by field, products, clean) of one answer, whatever its error (`clean`: its error is None, so it may
+    promote); None when the key, the answer, its error or its certificate cannot be read."""
     if type(key) is not tuple or len(key) != 3:
         return None
     ip, port, kind = key
@@ -568,33 +582,34 @@ def _seen(key, answer):
     if type(said) is not str or said != kind:
         return None
     error = getattr(answer, "error", _MISSING)
-    if error is not None:
-        return ({}, []) if type(error) is str else None
+    if error is not None and type(error) is not str:
+        return None
+    clean = error is None
     if kind == tiers.SSH:
         banner = getattr(answer, "banner", _MISSING)
         if type(banner) is not bytes:
             return None
         banner = banner[:BANNER_CAP]
         product = ssh_product(banner)
-        return {"banner": _clean(banner.decode("latin-1"))}, ([product] if product else [])
+        return {"banner": _clean(banner.decode("latin-1"))}, ([product] if product else []), clean
     if kind == tiers.TLS:
         der = getattr(answer, "cert_der", _MISSING)
         if der is None or (type(der) is bytes and not der):
-            return {}, []
+            return {}, [], clean
         facts = cert_facts(der)
         if facts is None:
             return None
-        return {"subject": facts.subject, "issuer": facts.issuer}, []
+        return {"subject": facts.subject, "issuer": facts.issuer}, [], clean
     title, server = getattr(answer, "title", _MISSING), getattr(answer, "server", _MISSING)
     if any(value is not None and type(value) is not str for value in (title, server)):
         return None
     texts = {field: _clean(value) for field, value in (("title", title), ("server", server)) if value}
-    return texts, server_products(texts.get("server"))
+    return texts, server_products(texts.get("server")), clean
 
 
-def _judge(light_reads, run_date) -> tiers.Reads:
+def _judge(light_reads, run_date):
     if type(light_reads) is not dict:
-        return tiers.Reads()
+        return UNREADABLE
     blocked = _run_year(run_date) is None          # old software cannot be judged: no promotion
     ot = old = False
     hits = set()
@@ -606,9 +621,11 @@ def _judge(light_reads, run_date) -> tiers.Reads:
         if seen is None:
             blocked = True
             continue
-        texts, products = seen
+        texts, products, clean = seen
         ot = ot or any(ot_medical_ids(text) for text in texts.values())
         old = old or any(is_old(product, version, run_date) for product, version in products)
+        if not clean:                               # an answer with an error never promotes (Q1)
+            continue
         for field in FIELDS:
             if field in texts:
                 hits.update(promotion_ids(field, texts[field]))
@@ -619,9 +636,10 @@ def _judge(light_reads, run_date) -> tiers.Reads:
                        product_pattern=",".join(row.id for row in PROMOTION_PATTERNS if row.id in hits))
 
 
-def judge(light_reads, run_date) -> tiers.Reads:
-    """The guard's verdicts on one device's light reads (module doc). Never raises: anything unreadable gives Reads()."""
+def judge(light_reads, run_date) -> "tiers.Reads | Unreadable":
+    """The guard's verdicts on one device's light reads (module doc). Never raises: input it cannot read at all gives
+    UNREADABLE, which tiers.after_reads turns into leave_alone."""
     try:
         return _judge(light_reads, run_date)
     except Exception:
-        return tiers.Reads()
+        return UNREADABLE
