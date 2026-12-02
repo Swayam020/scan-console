@@ -53,7 +53,8 @@ LEVEL_MEANS = {
 # a rule whose level text would misread it (review 9c37341d item 7, the pen: level text + this override until a per-rule
 # `means:` field exists): the SIEM-agent rules are monitoring gaps, and say so in section 6's own words
 SIEM_MEANS = "A device the SIEM does not see cannot raise an alert when it is attacked."
-MEANS_BY_RULE = dict.fromkeys(("tier0-no-agent", "agent-not-reporting", "windows-no-agent"), SIEM_MEANS)
+MEANS_BY_RULE = dict.fromkeys(("tier0-no-agent", "agent-not-reporting", "agent-status-unknown", "windows-no-agent"),
+                              SIEM_MEANS)
 KEV_MEANS = "Attackers are already using this flaw (it is on CISA's list of known exploited vulnerabilities)."
 # NEXT 317 (pen 1 Dec, DECIDE-NIGHT-30N 22): what Confirmed means, one string (catalog.js CONFIRMED_WORDS is the twin, pinned
 # py == js). Every confirmed row today is `distro`: the package build the service's banner reports, which the vendor's security
