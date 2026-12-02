@@ -19,7 +19,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from scanengine.grammar import SIEM_REMOTE, SIEM_SSH_OPTIONS, Refused
+from scanengine.grammar import SIEM_SSH_OPTIONS, Refused
 
 # NEXT 429 O1: one JSON array per row, ASCII (json.dumps escapes every character str.splitlines would break on, and
 # every byte the register's text may hold): free text an agent reports (its OS name) can no longer end a row and start
@@ -177,9 +177,15 @@ def parse_pipe_register(text: str) -> Register:
     return Register(agents, dropped)
 
 
+# NEXT 432 r1 NIT-1: the wall's own literal, not the grammar's SIEM_REMOTE: a grammar that slid back to `sudo python3 -`
+# is still refused here (tests pin grammar.SIEM_REMOTE to the same words)
+ISOLATED_READ = ("sudo", "python3", "-I", "-")
+
+
 def siem_remote(args: list[str]) -> str:
-    """The one remote command an ssh call may carry: SIEM_REMOTE plus each argument shell-quoted, as the grammar builds it."""
-    return SIEM_REMOTE + " " + " ".join(shlex.quote(a) for a in args)
+    """The one remote command an ssh call may carry: ISOLATED_READ plus each argument shell-quoted, as the grammar
+    builds it."""
+    return " ".join(ISOLATED_READ) + " " + " ".join(shlex.quote(a) for a in args)
 
 
 class SshRunner:

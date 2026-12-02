@@ -95,7 +95,10 @@ const bestName = (rec) => rec.names?.netbios || rec.names?.rdp || (rec.names?.tl
 // a record with no status at all predates statuses (only active agents were mapped then)
 const KNOWN_AGENT = new Set(['active', 'disconnected', 'never_connected', 'pending']);
 const SHOWN_WORD = 40;
-const UNPRINTABLE = /[\p{C}\p{Z}]/u;                       // Python's str.isprintable(), the plain space aside
+const UNPRINTABLE = /[\p{C}\p{Z}]/u;                       // Python's str.isprintable(), the plain space aside: a close
+// mirror (the browser's Unicode tables, not Python's UCD), display only: the state never depends on it (432 r1 NIT-3)
+// Python's str.isspace() set, so blankness is str.strip()'s (String.trim() also strips U+FEFF and keeps \x1c-\x1f, \x85)
+const PY_SPACE = /^[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$/;
 export function agentState(rec) {
   if (!rec.wazuh_checked) return 'not-checked';
   const w = rec.wazuh;
@@ -107,7 +110,7 @@ export function agentLabel(rec) {
   const state = agentState(rec);
   if (state !== 'unknown') return AGENT_LABEL[state];
   const raw = rec.wazuh.status;
-  if (typeof raw !== 'string' || !raw.trim()) return AGENT_LABEL.unknown;
+  if (typeof raw !== 'string' || PY_SPACE.test(raw)) return AGENT_LABEL.unknown;
   const shown = Array.from(raw).slice(0, SHOWN_WORD).map((c) => (c !== ' ' && UNPRINTABLE.test(c) ? '?' : c)).join('');
   return `${AGENT_LABEL.unknown} (${shown})`;
 }

@@ -224,7 +224,7 @@ def test_report_coverage_tells_active_silent_and_absent_apart(tmp_path, lab_site
     assert [(a["id"], a["agent_name"], a["status"]) for a in cov["not_reporting"]] == [
         ("192.0.2.9", "admin.lab", "disconnected")]
     assert cov["without_agent_other"] == ["192.0.2.7"] and cov["without_agent_by_role"] == {}
-    assert ctx["fleet"]["line"] == ("2 of 3 registered SIEM agents are not reporting; "
+    assert ctx["fleet"]["line"] == ("2 of 3 registered SIEM agents are not active; "
                                     "1 of them was seen online in this scan")
     row = next(r for r in ctx["appendix_inventory"] if r["id"] == "192.0.2.9")
     assert row["agent"] == "admin.lab (disconnected)" and row["agent_status"] == "disconnected"
@@ -236,7 +236,7 @@ def test_report_page_shows_the_fleet_line_and_the_silent_agents_table(tmp_path, 
     from test_report_context import NOW
     ctx = report.build_context(health_run(tmp_path), lab_site, NOW)
     html, annex = report.render_main(ctx), report.render_annex(ctx)
-    assert "2 of 3 registered SIEM agents are not reporting" in html and "2 of 3 registered SIEM agents are not reporting" in annex
+    assert "2 of 3 registered SIEM agents are not active" in html and "2 of 3 registered SIEM agents are not active" in annex
     appendix = annex[annex.index('<section id="annex-f"'):]
     assert "admin.lab" in appendix and "gone-pc" in appendix and "never" in appendix
     assert "2026-11-11" in appendix                     # KEEP_OLD, on the site clock
@@ -259,7 +259,7 @@ def test_the_analyst_sees_each_device_s_agent_status_and_the_fleet(tmp_path, lab
     assert index["D:192.0.2.5"]["data"]["agent_status"] == "active"
     assert index["D:192.0.2.7"]["data"]["agent_status"] == "absent"
     assert index["K:siem_fleet"]["data"]["value"] == {"registered": 3, "active": 1,
-                                                       "not_reporting": 2, "seen_online": 1}
+                                                       "not_active": 2, "seen_online": 1}
 
 
 # --- console --------------------------------------------------------------------------------------
@@ -424,7 +424,7 @@ def test_the_report_page_says_the_address_was_last_used_by_that_agent(tmp_path, 
     assert f"address last used by agent old-cam (last seen {stamp})" in html
     # the camera is no longer a device with an agent installed: the register's one dark agent was
     # seen long before this run started, so the fleet line cannot claim anyone was seen online
-    assert "1 of 2 registered SIEM agents are not reporting; 0 of them were seen online" in html
+    assert "1 of 2 registered SIEM agents are not active; 0 of them were seen online" in html
     appendix = annex[annex.index('<section id="annex-f"'):]
     assert "address last used by agent old-cam" in appendix
     # section 6 says it too, right after the three states, and it is not the annex's copy

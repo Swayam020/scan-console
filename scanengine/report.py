@@ -396,7 +396,7 @@ def _fleet(run_dir: Path, devices: list[dict], site: Site | None) -> dict | None
     if f is None:
         return None
     seen = f["seen_online"]
-    line = (f"{f['not_reporting']} of {f['registered']} registered SIEM agents are not reporting; "
+    line = (f"{f['not_reporting']} of {f['registered']} registered SIEM agents are not active; "
             f"{seen} of them {'was' if seen == 1 else 'were'} seen online in this scan")
     return {**f, "line": line,
             "agents": [{**a, "last_keepalive": _keepalive(a["last_keepalive"], site),
