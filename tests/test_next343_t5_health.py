@@ -1393,20 +1393,28 @@ def test_a_health_check_waits_the_gap_after_the_devices_last_read_or_check(g, cl
     assert clock["waits"] == [0.5]
 
 
-def test_a_stop_during_the_wait_raises_stopped_even_with_nothing_to_contact(g, tmp_path, clock, wire, pings):
-    """N1 (mutant C11): a Stop during the 10 s wait, a deep port with no baseline and a baseline ping that got no
-    answer: the final check raises Stopped and records nothing (no FinalRecord, no FINAL line)."""
+@pytest.mark.parametrize("over", ["stop", "window"])
+def test_a_stop_during_the_wait_raises_stopped_even_with_nothing_to_contact(g, tmp_path, clock, wire, pings,
+                                                                           monkeypatch, over):
+    """N1 (mutant C11): a Stop (or the window's end) during the 10 s wait, a deep port with no baseline and a baseline
+    ping that got no answer: the final check is refused after the wait, audited (REFUSED, its reason), raises Stopped /
+    WindowEnded and records nothing (no FinalRecord, no FINAL line). r2: the refusal line is the pin, since the
+    record's own check would also stop it."""
     pings["rc"] = 1
     based(g, (A, 22))
     assert g._ping_base[A] is False
     g._deep_step_ended(A, 443)                                     # no baseline on 443
     wire["calls"].clear()
     pings["calls"].clear()
-    clock["on_wait"] = g.stop
-    with pytest.raises(Stopped):
+    clock["on_wait"] = g.stop if over == "stop" else lambda: monkeypatch.setattr(g, "window_left", lambda: 0.0)
+    with pytest.raises(Stopped) as got:
         g.final_check(A)
+    assert got.type is (Stopped if over == "stop" else WindowEnded)
     assert (A, B) not in g._final and wire["calls"] == [] and pings["calls"] == []
-    assert [r for r in health_lines(tmp_path) if r["result"] == "FINAL"] == []
+    lines = health_lines(tmp_path)
+    assert [r for r in lines if r["result"] == "FINAL"] == []
+    assert (lines[-1]["result"], lines[-1]["args"], lines[-1]["reason"]) == (
+        "REFUSED", [A], "run was stopped" if over == "stop" else guard_mod.WINDOW_ENDED)
 
 
 @pytest.mark.parametrize("order", ["stop-after-step", "step-after-stop", "baseline-stop-after-step"])
@@ -1605,5 +1613,22 @@ def test_a_window_that_cannot_be_read_when_the_final_record_is_kept_keeps_none(g
     pings["hook"] = lambda: monkeypatch.setattr(g, "window_left", bad)
     with pytest.raises(WindowEnded):
         g.final_check(A)
+    assert (A, B) not in g._final and g._light_busy == set()
+    assert not [r for r in health_lines(tmp_path) if r["result"] == "FINAL"]
+
+
+@pytest.mark.parametrize("raised", [Stopped("run was stopped"), WindowEnded(guard_mod.WINDOW_ENDED)],
+                         ids=["stopped", "window-ended"])
+def test_a_final_ping_that_raises_the_runs_end_keeps_no_record_whatever_the_window_reads(g, tmp_path, wire, pings,
+                                                                                         raised):
+    """Mutant F5 (r2): `_call` raises WindowEnded from its own clock (the budget's monotonic deadline, the window-capped
+    tool timeout) while `window_left()` may still read a little time left; Stopped / WindowEnded from a check is never
+    kept as a record, whatever `_run_over` reads afterwards."""
+    based(g, (A, 22))
+    g._deep_step_ended(A, 22)
+    pings["raise"] = raised
+    with pytest.raises(type(raised)):
+        g.final_check(A)
+    assert not g.stopped and g.window_left() is None
     assert (A, B) not in g._final and g._light_busy == set()
     assert not [r for r in health_lines(tmp_path) if r["result"] == "FINAL"]
