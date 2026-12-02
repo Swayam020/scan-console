@@ -1,0 +1,5 @@
+# The PDF report's browser (NEXT 438). The engine prints report.pdf and annex.pdf with a headless Chrome or Chromium.
+# Lookup order: the CHROME_PATH environment variable, then chrome_path below, then google-chrome, google-chrome-stable,
+# chromium and chromium-browser on PATH. A chrome_path that is not an executable regular file is skipped.
+# This machine's pinned Chromium; on another machine, change it or remove the line to use the browser on PATH.
+chrome_path: /data/agentic/ui-rework-tools/browsers/chromium-1255/chrome-linux64/chrome
