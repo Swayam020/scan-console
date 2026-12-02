@@ -479,7 +479,8 @@ def _give_up_gaps(counts) -> dict:
                  for stage, label in (("web", "Web check"), ("ports", "Port check"),
                                       ("versions", "Version check"))
                  if isinstance(counts(stage).get("give_up_check"), str)]
-    return {"give_up_services": [f"{r['ip']}:{r['port']}" for r in web],
+    # NEXT 440 r0 NIT-3: a name service says its name, so it does not read as a second copy of the address's own service
+    return {"give_up_services": [f"{r['name'] if isinstance(r.get('name'), str) else r['ip']}:{r['port']}" for r in web],
             "give_up_service_devices": len({r["ip"] for r in web}),
             "give_up_carried": [f"{r['ip']}:{r['port']}" for r in carried],
             "give_up_unknown_carried": num("web", "gave_up_unknown_carried"),

@@ -174,7 +174,10 @@ def _budget_rows(stopped, targets: set) -> list[tuple[tuple, dict]]:
         for url in row["skipped"]:
             if not isinstance(url, str):
                 continue
-            key = (urlsplit(url).hostname, _url_port(url))
+            try:                                # 440 r0 NIT-2: an odd URL gives nothing, never an error
+                key = (urlsplit(url).hostname, _url_port(url))
+            except ValueError:
+                continue
             if key not in targets or key[1] != row["port"]:
                 continue
             out.append((key, {"ip": row["ip"], "port": row["port"], "tool": "nuclei"}

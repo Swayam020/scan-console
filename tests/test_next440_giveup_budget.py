@@ -55,14 +55,14 @@ def tools(version):
             "httpx": ToolInfo("httpx", "/opt/httpx", False, version)}
 
 
-def run_web(tmp_path, say, intensity=SCALE, names=NAMES, version=CHECKED, table=TABLE):
+def run_web(tmp_path, say, intensity=SCALE, names=NAMES, version=CHECKED, table=TABLE, report_counts=None, **play_kw):
     tmp_path.mkdir(parents=True, exist_ok=True)
     versions_json(tmp_path, table)
-    play = GiveUpPlay(tmp_path, say)
+    play = GiveUpPlay(tmp_path, say, **play_kw)
     guard = FakeGuard(tmp_path, handler=play)
     tree = pass_tree(tmp_path / "tpl")
     ctx = make_ctx(tmp_path, guard, scope=SCOPE, names=names, profile={"nuclei": True},
-                   tools=tools(version), intensity=intensity, templates_dir=tree)
+                   tools=tools(version), intensity=intensity, templates_dir=tree, report_counts=report_counts)
     return play, guard, web.run(ctx)
 
 
@@ -321,3 +321,101 @@ def test_the_gaps_say_whether_later_checks_were_skipped():
         return _scan_gaps(run)
     assert gaps(WEB_GAP | {"give_up_skipped_urls": 2})["give_up_skipped"] is True
     assert gaps(WEB_GAP | {"give_up_skipped_urls": "x", "give_up_skipped_calls": True})["give_up_skipped"] is False
+
+
+# --- r1: mutants M11, M15 survived on ae9e7f3a; safety r0 SHOULD-1, SHOULD-2, NIT-1, NIT-2, NIT-3 ---------------------------
+
+def test_a_pass_b_give_up_strikes_the_later_pass_b_calls(tmp_path):
+    play, _g, result = run_web(tmp_path, on("web-pass-b.log", "192.0.2.4:443"), intensity=TODAY)
+    c = calls(play)
+    assert urls_of(c["nuclei-pass-b.jsonl"]) == ["https://192.0.2.4:443", "http://192.0.2.4:80", "http://192.0.2.7:8080"]
+    assert urls_of(c[f"nuclei-pass-b-{NAME}.jsonl"]) == ["https://192.0.2.3:443", "http://192.0.2.4:80"]
+    assert result.counts["give_up_stopped"] == [{"ip": "192.0.2.4", "port": 443, "after": "addresses pass B",
+                                                 "times": 30, "skipped": [f"https://{NAME}:443"]}]
+
+
+@pytest.mark.parametrize("url", ["http://198.51.100.9:80", "http://192.0.2.4:8080", "not a url", 7, "http://[x"])
+def test_giveups_ignores_a_struck_url_that_is_no_web_target_of_this_run_or_another_port(tmp_path, url):
+    d = _services_run(tmp_path)
+    stopped = [{"ip": "192.0.2.4", "port": 80, "after": "addresses pass A", "times": 30, "skipped": [url]}]
+    c = giveups.stage_counts(d, "web", TOOLS, stopped=stopped)
+    assert c["gave_up"] == 1
+    assert json.loads((d / "web-services.json").read_text())[f"http://{NAME}:80"]["gave_up"] is False
+
+
+BAD = ["[INF] Skipped http://[x:80 from target list as found unresponsive 30 times\n",
+       "[INF] Skipped 192.0.2.4:80 from target list as found unresponsive " + "9" * 5000 + " times\n"]
+
+
+@pytest.mark.parametrize("intensity", [TODAY, SCALE], ids=["today", "scale"])
+@pytest.mark.parametrize("bad", BAD, ids=["bracket", "digits"])
+def test_a_line_the_parser_cannot_read_strikes_nothing_and_never_fails_the_stage(tmp_path, intensity, bad):
+    log = "web-pass-a.log" if intensity is TODAY else "nuclei/192.0.2.4-a.log"
+    base = _baseline(tmp_path, intensity)
+    play, _g, result = run_web(tmp_path / "run", lambda a, lg: bad if lg == log else "", intensity=intensity)
+    assert calls(play) == base and result.state == "done"
+    assert result.counts["give_up_stopped"] == []
+
+
+def test_a_good_line_beside_an_unreadable_one_still_stops_its_socket(tmp_path):
+    say = lambda a, lg: BAD[0] + SKIP.format(sock="192.0.2.4:80") if lg == "nuclei/192.0.2.4-a.log" else ""  # noqa: E731
+    play, _g, _r = run_web(tmp_path, say)
+    assert urls_of(calls(play)["nuclei/192.0.2.4-b.jsonl"]) == ["https://192.0.2.4:443"]
+
+
+def test_text_in_a_log_before_the_call_is_not_the_call_s_own(tmp_path):
+    """NIT-1: the guard appends to a log; what was there before the call (a Pass B log, which the play never rewrites)
+    is no give-up of this call, so the name's later Pass B on the same socket keeps it."""
+    base = _baseline(tmp_path)
+    (tmp_path / "run" / "nuclei").mkdir(parents=True)
+    (tmp_path / "run" / "nuclei" / "192.0.2.4-b.log").write_text(SKIP.format(sock="192.0.2.4:80"))
+    play, _g, result = run_web(tmp_path / "run", nobody)
+    key = f"nuclei/192.0.2.4-{NAME}-b.jsonl"
+    assert calls(play)[key] == base[key]
+    assert result.counts["give_up_stopped"] == []
+
+
+def test_a_stop_keeps_the_budget_s_record_in_the_reported_counts(tmp_path):
+    """SHOULD-2: the plain call gives up on .4:80; the name call (narrowed) is then stopped. The last counts the stage
+    reported, which the pipeline keeps on a Stop, hold the row and the struck name service."""
+    from scanengine.guard import Stopped
+    seen = []
+    with pytest.raises(Stopped):
+        run_web(tmp_path, on("web-pass-a.log", "192.0.2.4:80"), intensity=TODAY,
+                report_counts=lambda c: seen.append(json.loads(json.dumps(c))), stop_on=("192.0.2.3",))
+    assert seen[-1]["give_up_stopped"] == [{"ip": "192.0.2.4", "port": 80, "after": "addresses pass A", "times": 30,
+                                            "skipped": [f"http://{NAME}:80"]}]
+    assert seen[-1]["give_up_skipped_urls"] == 1
+
+
+def test_after_a_stop_the_pipeline_still_marks_the_struck_service(tmp_path):
+    from scanengine.guard import Stopped
+    run = tmp_path / "20261112_145000"
+    run.mkdir()
+    shutil.copy(CONFIG / "rules.yml", run / "rules.yml")
+    (run / "hosts.json").write_text("[]")
+    for f in _services_run(tmp_path).iterdir():
+        shutil.copy(f, run / f.name)
+
+    def web_stage(ctx):
+        ctx.report_counts({"give_up_stopped": STOPPED, "give_up_skipped_urls": 1})
+        raise Stopped("run was stopped")
+
+    state = RunState(id=run.name, range="192.0.2.0/29", profile="standard", started="2026-11-12T14:50:00+05:30",
+                     scanner_ip="192.0.2.6", privileged=False, tools=TOOLS,
+                     stages={"discover": StageState(), "ports": StageState(), "web": StageState(),
+                             "analyse": StageState()})
+    state = run_pipeline(state, make_ctx(run), {}, {
+        "discover": lambda ctx: StageResult("done"), "ports": lambda ctx: StageResult("done"), "web": web_stage})
+    assert state.stages["web"].state == "stopped"
+    assert state.stages["web"].counts["gave_up"] == 2
+    assert json.loads((run / "web-services.json").read_text())[f"http://{NAME}:80"]["gave_up"] is True
+
+
+def test_the_report_names_a_name_service_by_its_name(tmp_path):
+    s = _section(tmp_path, {"gave_up": 2, "gave_up_hosts": [
+        {"ip": "192.0.2.4", "port": 80, "tool": "nuclei"},
+        {"ip": "192.0.2.4", "port": 80, "tool": "nuclei", "name": NAME, "skipped_after": "addresses pass A"}],
+        "give_up_skipped_urls": 1})
+    assert f"192.0.2.4:80, {NAME}:80" in s
+    assert "stopped testing 2 web services on 1 device" in s
