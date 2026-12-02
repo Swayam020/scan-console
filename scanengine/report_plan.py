@@ -148,6 +148,11 @@ class Plan:
         return {"steps": steps, "all": len(everyone)}
 
 
+def _port_text(value) -> str:
+    """model.js portText: a port number as text, else an em dash."""
+    return str(value) if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else "\u2014"
+
+
 def _js(value) -> str:
     """String(value) as JS gives it, for the keys and words the plan builds from engine values."""
     if value is None:
@@ -253,7 +258,10 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
         if v is None:
             continue
         p = next((x for x in v.get("ports") or [] if _same(x.get("port"), r.get("port"))), None)
-        prod = (" ".join(_js(x) for x in (p.get("product"), p.get("version")) if x) or p.get("service") or "") if p else ""
+        # NEXT 397: a port with no product reads by its number, never nmap's service name (on such a port it is often only nmap's
+        # guess from the port number, "jgroups" for 7800); twin of plan.js
+        prod = (" ".join(_js(x) for x in (p.get("product"), p.get("version")) if x) or f"Service on port {_port_text(p.get('port'))}"
+                ) if p else ""
         key = f"v:{prod or 'the affected software'}"
         lv = level_of(r.get("cvss"))
         it = by_key.get(key) or Item(key=key, kind="vuln", level="unknown", sure=False, kev=False, title="", text=FIX_LINE)

@@ -144,7 +144,8 @@ from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling
                                   naabu_rate, nmap_limits, nmap_lone_rate, nmap_max_rate,
                                   nuclei_rl, slots_of, tls_parallel_of)
 from scanengine.scope import Net, Scope, ip_key, parse_ipv4
-from scanengine import autofragile, healthjudge, hvread, hvwire, lightwire, oui, outside_fetch, rules, tiers
+from scanengine import (autofragile, healthjudge, hvread, hvwire, lightwire, loginread, loginwire, oui, outside_fetch,
+                         rules, tiers)
 from scanengine.run import private_mkdir
 from scanengine.webcarry import cookie_list
 from scanengine.tools import scrubbed_environ
@@ -164,6 +165,7 @@ AUTO_FRAGILE_REFUSAL = ("fragile (scope.fragile, or auto-fragile: judged by this
 AUTO_MARK = " (auto-fragile)"
 WIDEN = "widen_scope"            # the scope swap's name on its audit line (it is no tool)
 HVREAD = "hvread"                # the hypervisor read's name on its audit lines (HYPERVISOR-CHECK-30N)
+LOGINREAD = "loginread"          # NEXT 409: the default-login read's name on its audit lines
 HANDOFF = "handoff"              # the hand-off flag's name on its audit line
 HV_MAX_READS = 4                 # hypervisor reads at once, on distinct devices (plan v4 §2)
 HANDOFF_REFUSAL = ("the auto-fragile hand-off is in progress: no tool may reach a host until the auto-fragile set is "
@@ -294,6 +296,17 @@ class Guard:
         self._light_busy: set = set()
         self._light_socks: set = set()
         self._light_halt = threading.Event()
+        # NEXT 409 (CAM-DEFLOGIN-1N): the default-login read's own state. The table loads once per
+        # guard, from the pinned file, so a stage sees exactly what the door will re-pin against;
+        # a file the rules refuse is `load_error` and every read refuses with that one reason.
+        self._login_tried: set[tuple[str, int]] = set()
+        self._login_socks: set = set()
+        try:
+            table = loginread.load()
+            self.login_table = {"rows": table["rows"], "errors": table["errors"],
+                                "table_sha256": table["table_sha256"]}
+        except loginread.TableError as exc:
+            self.login_table = {"rows": [], "errors": [], "table_sha256": "", "load_error": str(exc)}
         # NEXT 343 T5: the health record, all guard-side (a stage never reports a result). Per (ip, port): the baseline
         # (HealthBaseline: its kind/https pair is fixed here), the ports tried and skipped, the last check; per address:
         # the baseline ping (answered or not) and the grow-only stopped set with its first record; per device (its
@@ -702,6 +715,82 @@ class Guard:
     def _light_unregister(self, sock) -> None:
         with self._lock:
             self._light_socks.discard(sock)
+
+    # --- NEXT 409 (CAM-DEFLOGIN-1N): the one default-login read -------------------------------------------------------
+    def loginread(self, ip: str, port: int, scheme: str, row: dict) -> tuple:
+        """One default-login try: (loginwire's Answer, loginread's verdict word). The stage hands
+        the row it chose, but the door re-pins everything against its OWN table copy: the row by
+        maker, the port against the row's ports and httpx's row, the address against the scope, a
+        row that is not the scope's or a port the row refuses is a refusal, never a read. In
+        order, audited like hvread: refuse after a Stop or past the window, refuse while the
+        hand-off flag is held (the auto set is not in place yet), refuse a second try per
+        (address, port); then the ALLOWED line with the row's sha256 (never its pair), the one
+        request `loginread.request_bytes` builds sent once by loginwire under the window's seconds,
+        and the RESULT line with the verdict word. Stopped / WindowEnded raise after the RESULT
+        line when either came during the read."""
+        args = [str(ip), str(port), str(scheme)]
+        left = self._still_running(LOGINREAD, args)
+        try:
+            with self._lock:
+                if self.stopped:
+                    raise _HvStopped("run was stopped")
+                if self._handoff:
+                    raise Refused(HANDOFF_REFUSAL)
+                table = self.login_table
+                if table.get("load_error"):
+                    raise Refused(f"no login read: {table['load_error']}")
+                pinned = next((r for r in table["rows"] if r["maker"] == row.get("maker")), None)
+                if pinned is None or pinned["sha"] != row.get("sha"):
+                    raise Refused("no login read: the row is not in this guard's table copy")
+                if port not in pinned["ports"]:
+                    raise Refused("no login read: the port is not one the row names")
+                if parse_ipv4(ip) is None or not self.ctx.scope.allows(ip):
+                    raise Refused("no login read: the address is not one this run may reach")
+                if self.ctx.scope.is_fragile(ip):
+                    raise Refused("no login read: the address is fragile")
+                if (ip, port) in self._login_tried:
+                    raise Refused("one try only: this address and port were already read")
+                if len(self._login_tried) >= loginread.MAX_LOGIN_READS:
+                    raise Refused(f"the run's cap of {loginread.MAX_LOGIN_READS} login reads is reached")
+                request = loginread.request_bytes(pinned, ip, port, scheme)
+                self._login_tried.add((ip, port))
+        except (Refused, ValueError) as exc:
+            self._audit({"result": "REFUSED", "tool": LOGINREAD, "args": args, "reason": str(exc)})
+            if isinstance(exc, _HvStopped):
+                raise Stopped("run was stopped") from None
+            raise Refused(str(exc)) from None
+        self._audit({"result": "ALLOWED", "tool": LOGINREAD, "args": args, "ip": ip, "port": port,
+                     "row_sha256": pinned["sha"],
+                     "request_sha256": hashlib.sha256(request).hexdigest()})
+        wall = loginwire.WALL_S if left is None else max(0.0, min(loginwire.WALL_S, left))
+        answer = loginwire.exchange_plain(ip, port, request, wall_s=wall,
+                                         register=self._login_register,
+                                         unregister=self._login_unregister)
+        with self._lock:
+            stopped = self.stopped
+        ended = not stopped and (self.window_left() is not None and self.window_left() <= 0)
+        verdict = loginread.judge(answer)
+        self._audit({"result": "RESULT", "tool": LOGINREAD, "args": args, "ip": ip, "port": port,
+                     "error": answer.error, "status": answer.status, "bytes_read": answer.bytes_read,
+                     "writes": answer.writes, "seconds": answer.seconds, "verdict": verdict})
+        if stopped:
+            raise Stopped("run was stopped")
+        if ended:
+            raise WindowEnded(WINDOW_ENDED)
+        return answer, verdict
+
+    def _login_register(self, sock) -> bool:
+        """Track a read's socket so Stop can shut it; False once the run is stopped."""
+        with self._lock:
+            self._login_socks.add(sock)
+            stopped = self.stopped
+        if stopped:
+            _shut(sock)
+        return not stopped
+
+    def _login_unregister(self, sock) -> None:
+        with self._lock:
+            self._login_socks.discard(sock)
 
     # --- NEXT 343 T5: the health check (spec v6 §3; module doc) -----------------------------------------------------------
     def baseline(self, ip, port) -> "HealthBaseline | None":
@@ -1659,6 +1748,8 @@ class Guard:
         self._light_halt.set()                       # a light read waiting out its gap stops waiting
         self.budget.cancel_all()                     # no queued call starts after this
         for sock in socks:                           # a hypervisor or light read in flight ends now
+            _shut(sock)
+        for sock in list(self._login_socks):         # NEXT 409: so does a login read
             _shut(sock)
         for proc in procs:
             _kill_group(proc)

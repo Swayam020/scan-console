@@ -365,7 +365,7 @@ def test_state_phases_on_the_fake_engine(qs_rig, roots, tmp_path, lan_client):
     assert set(running["run"]) == RUN_KEYS
     assert running["run"]["state"] == "running"
     assert running["run"]["site_name"] == f"Network {NET['cidr']}"     # the fake's site.yml display name
-    assert running["run"]["step"] == 1 and running["run"]["steps"] == 12   # stage 1 runs, the other 11 are queued (the real plan)
+    assert running["run"]["step"] == 1 and running["run"]["steps"] == 13   # stage 1 runs, the other 12 are queued (the real plan)
     assert lan_client.get("/api/scan/state").status_code == 404
     assert qs_rig.manager.stop(site, run_id)
     stopped = qs_rig.wait_phase("answered")
@@ -380,7 +380,7 @@ def test_state_phases_on_the_fake_engine(qs_rig, roots, tmp_path, lan_client):
     assert wait_until(lambda: qs_rig.state()["answer_id"] == done_id, WAIT)
     ran = qs_rig.state()
     assert ran["phase"] == "answered" and ran["answer"]["status"] == "ran"
-    assert ran["run"]["state"] == "done" and ran["run"]["step"] == ran["run"]["steps"] == 12
+    assert ran["run"]["state"] == "done" and ran["run"]["step"] == ran["run"]["steps"] == 13
     assert (runs / site / done_id / "run.json").is_file()
 
 

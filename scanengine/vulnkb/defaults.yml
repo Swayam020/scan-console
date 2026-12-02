@@ -1,0 +1,28 @@
+# Vendor default logins for the default-login check (scanengine/loginread.py).
+# Source of this file's SHAPE: the eol.yml rules (dated header, verified gate, slug rules).
+# Every row is CANDIDATE data collected 2 Dec 2026 from vendor support documentation research;
+# no row is `verified: true` until the reviewer's note pins it to a named vendor document
+# (the R20 pattern from NEXT 403). Until then load() reads the table and uses no row: the check
+# says "no pinned row yet" instead of guessing, per the honesty rule.
+# Rules:
+# - maker: a lower-case key matched against the device's vendor name (from the IEEE table or a
+#   banner), substring, first row wins;
+# - user/password: printable token-safe strings only (no spaces, no CR/LF): request_bytes refuses
+#   anything else, so the file can never forge a header line; an empty password is the word "" ;
+# - ports: the http/https ports the probe may use on a row's maker (must also be a service httpx
+#   answered for that device);
+# - verified/source: a row is read only with `verified: true` and a non-empty `source`.
+version: 1
+rows:
+  - {maker: hikvision, user: admin, password: "12345", ports: [80, 8000], verified: false, source: ""}
+  - {maker: dahua, user: admin, password: admin, ports: [80, 8080], verified: false, source: ""}
+  - {maker: axis, user: root, password: pass, ports: [80, 8080], verified: false, source: ""}
+  - {maker: hanwha, user: admin, password: "4321", ports: [80], verified: false, source: ""}
+  - {maker: bosch, user: admin, password: "", ports: [80, 443], verified: false, source: ""}
+  - {maker: canon, user: admin, password: canon, ports: [80], verified: false, source: ""}
+  - {maker: hp, user: admin, password: admin, ports: [80, 443], verified: false, source: ""}
+  - {maker: epson, user: admin, password: "", ports: [80], verified: false, source: ""}
+  - {maker: lexmark, user: admin, password: admin, ports: [80], verified: false, source: ""}
+  - {maker: kyocera, user: Admin, password: Admin, ports: [80], verified: false, source: ""}
+  - {maker: ricoh, user: admin, password: password, ports: [80], verified: false, source: ""}
+  - {maker: xerox, user: "1111", password: "1111", ports: [80, 443], verified: false, source: ""}

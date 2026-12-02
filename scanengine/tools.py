@@ -132,7 +132,9 @@ def has_raw_caps(path: str, run=subprocess.run) -> bool:
     if os.geteuid() == 0:
         return True
     try:
-        out = run(["getcap", path], capture_output=True, text=True, timeout=5).stdout
+        # NEXT 415: getcap prints the path, which may hold bytes that are not UTF-8: replaced, so the path no longer
+        # matches and grants nothing (fail closed), never a UnicodeDecodeError
+        out = run(["getcap", path], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5).stdout
     except (OSError, subprocess.TimeoutExpired):
         return False
     return any(_grants_raw(_cap_field(line, path)) for line in (out or "").splitlines())
@@ -177,7 +179,9 @@ def _probe(path: str, argv: list[str], run, limit: int) -> tuple[str | None, boo
     whether the error was the time limit). The probe starts with the scrubbed environment, as a scan
     call does (env-strip review MAJOR-1)."""
     try:
-        out = run([path, *argv], capture_output=True, text=True, timeout=limit,
+        # NEXT 415: a banner that is not UTF-8 is replaced, never a UnicodeDecodeError that took the whole inventory down;
+        # the identity words then simply do not match (WRONG: the binary runs no scan)
+        out = run([path, *argv], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=limit,
                   stdin=subprocess.DEVNULL, env=scrubbed_environ())
     except subprocess.TimeoutExpired:
         return None, True

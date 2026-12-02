@@ -663,8 +663,11 @@ BASE_SHA_9 = {
 def _base_sha(s, root):
     s = json.loads(json.dumps(s).replace(str(root), "<root>"))
     for e in s["events"]:
-        if e.get("type") == "update" and e.get("what") == "role" and e["patch"].get("role_likely", 0) is None:
-            del e["patch"]["role_likely"]
+        if e.get("type") == "update" and e.get("what") == "role":
+            # NEXT 395/406 (report/UI batch): the patch always carries gateway and brand, None on a device with neither
+            for k in ("role_likely", "gateway", "brand"):
+                if k in e["patch"] and e["patch"][k] is None:
+                    del e["patch"][k]
     return hashlib.sha256(json.dumps(s, sort_keys=True).encode()).hexdigest()
 
 

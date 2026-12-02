@@ -268,6 +268,9 @@ class Site:
     # site.yml `hypervisor_read: true` (review 7d987276 M1, the pen's ruling): the one safe hypervisor read at the
     # hand-off runs only on a site that turned it on, on Swayam's go; absent, null or false is off (no read, no plan)
     hypervisor_read: bool = False
+    # site.yml `default_login_read: true` (NEXT 409, CAM-DEFLOGIN-1N): the vendor default-login read
+    # runs only on a site that turned it on, on Swayam's go; absent, null or false is off (no read)
+    default_login_read: bool = False
     # site.yml `time_budget_minutes: <n>` (NEXT 277, TIME-BUDGET-S-30N), in seconds; None = no budget, today's run
     time_budget_s: int | None = None
     # site.yml `retention:` (how long this site's run files are kept); the product policy when absent
@@ -437,6 +440,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
     extra_ports = _ports(cfg.get("ports"), f)
     no_deny_list = _no_deny_list(cfg.get("no_deny_list"), f)
     hypervisor_read = _hypervisor_read(cfg.get("hypervisor_read"), f, raw_text)
+    default_login_read = _default_login_read(cfg.get("default_login_read"), f, raw_text)
     time_budget_s = _time_budget(cfg.get("time_budget_minutes"), raw_text, f)
     try:
         # read by hand like report.*, with its own unknown-key check (site.yml has none overall)
@@ -470,6 +474,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
                 report_cover_note=report_text["cover_note"],
                 notices=notices, coverage=coverage, retention=retention,
                 extra_ports=extra_ports, no_deny_list=no_deny_list, hypervisor_read=hypervisor_read,
+                default_login_read=default_login_read,
                 time_budget_s=time_budget_s)
 
 
@@ -524,6 +529,24 @@ def _hypervisor_read(value, f, text: str) -> bool:
     m = _HV_READ_LINE.match(lines[0]) if len(lines) == 1 else None
     if not isinstance(value, bool) or m is None or m.group(1) != ("true" if value else "false"):
         raise SiteError(f"{f}: hypervisor_read must be the word true or false, on one line, got {value!r}"
+                        + (f" ({len(lines)} lines name it)" if len(lines) > 1 else ""))
+    return value
+
+
+_LOGIN_READ_KEY = re.compile(r"^default_login_read\b.*$", re.MULTILINE)
+_LOGIN_READ_LINE = re.compile(r"\Adefault_login_read:[ \t]*(true|false)[ \t]*(#.*)?\r?\Z")
+
+
+def _default_login_read(value, f, text: str) -> bool:
+    """site.yml's optional `default_login_read:` (NEXT 409, CAM-DEFLOGIN-1N): the same rule as
+    hypervisor_read — the literal word true or false only, on one line; absent or null is off, any
+    other value refuses the file (a "yes" or 1 never turns a probe on by accident)."""
+    if value is None:
+        return False
+    lines = _LOGIN_READ_KEY.findall(text)
+    m = _LOGIN_READ_LINE.match(lines[0]) if len(lines) == 1 else None
+    if not isinstance(value, bool) or m is None or m.group(1) != ("true" if value else "false"):
+        raise SiteError(f"{f}: default_login_read must be the word true or false, on one line, got {value!r}"
                         + (f" ({len(lines)} lines name it)" if len(lines) > 1 else ""))
     return value
 

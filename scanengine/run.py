@@ -332,7 +332,7 @@ def parse_route_dev(text: str) -> str | None:
 
 def scanner_route_for(target: str, run=hostnet.run) -> tuple[str | None, str | None]:
     """(source address, interface) the routing table picks for `target`, from ONE `ip route get`."""
-    out = run(["ip", "-4", "route", "get", target], capture_output=True, text=True).stdout
+    out = hostnet.host_text(run(["ip", "-4", "route", "get", target], capture_output=True).stdout)
     return parse_route_src(out), parse_route_dev(out)
 
 
@@ -341,7 +341,7 @@ def scanner_ip_for(target: str, run=hostnet.run) -> str | None:
 
 
 def local_ips(run=hostnet.run) -> set[str]:
-    out = run(["ip", "-4", "-o", "addr"], capture_output=True, text=True).stdout
+    out = hostnet.host_text(run(["ip", "-4", "-o", "addr"], capture_output=True).stdout)
     ips = set()
     for line in out.splitlines():
         fields = line.split()

@@ -25,7 +25,7 @@ def test_product_text_adds_the_version_only_when_missing():
 
 
 def test_pages_print_products_through_product_text():
-    for rel, call in (("feed.js", "v.ports.map(productText)"), ("pages/plan.js", "model.productText(p) || p.service"),
+    for rel, call in (("feed.js", "v.ports.map(productText)"), ("pages/plan.js", "model.productText(p) || `Service on port ${model.portText(p.port)}`"),   # NEXT 397: never nmap's port guess
                       ("pages/vulns.js", "model.productText(p) || p.service || ''"), ("pages/patching.js", "ctx.model.productText(p) || p.service")):
         src = _code((UI / rel).read_text())
         assert call in src, rel

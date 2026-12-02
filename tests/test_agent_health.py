@@ -43,10 +43,11 @@ def by_id(devices):
 # --- the register carries the keepalive ------------------------------------------------------------
 
 def test_parse_agents_keeps_the_keepalive_as_wazuh_stores_it():
-    rows = parse_agents("0|mgr|127.0.0.1|127.0.0.1|active|253402300799|Linux\n"
-                        "7|pc-b|192.0.2.9|any|disconnected|1794400000|Windows\n"
-                        "8|pc-c|any|any|never_connected||Windows\n"
-                        "9|pc-d|192.0.2.12|any|pending|0|Windows\n")
+    rows = parse_agents("".join(json.dumps(r) + "\n" for r in (
+        [0, "mgr", "127.0.0.1", "127.0.0.1", "active", 253402300799, "Linux"],
+        [7, "pc-b", "192.0.2.9", "any", "disconnected", 1794400000, "Windows"],
+        [8, "pc-c", "any", "any", "never_connected", None, "Windows"],
+        [9, "pc-d", "192.0.2.12", "any", "pending", 0, "Windows"])))
     assert [r["last_keepalive"] for r in rows] == [253402300799, KEEP_OLD, None, None]
     assert rows[1]["status"] == "disconnected"
 

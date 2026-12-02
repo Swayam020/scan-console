@@ -1165,8 +1165,11 @@ export function createScene(root, feed, ctx, opt) {
       <div class="r"><span>Worst</span><span>${esc(levelText(r))}</span></div>
       ${r.status === 'not-checked' ? `<div class="r"><span>Known vulnerabilities</span><span>${r.nover ? `not checked: ${r.nover}` : 'not checked'}</span></div>` : r.lit && r.status !== 'fragile' ? `<div class="r"><span>Known vulnerabilities</span><span class="mono">${fmt(r.cves)}</span></div>` : ''}
       ${r.kev ? `<div class="r"><span>Known exploited</span><span>Yes (CISA KEV)${r.kevWord ? `, ${esc(r.kevWord)}` : ''}</span></div>` : ''}`;
-    tip.style.left = `${Math.min(cx + window.scrollX + 14, window.scrollX + innerWidth - 300)}px`;
-    tip.style.top = `${cy + window.scrollY + 14}px`;
+    // NEXT 399: inside the window and clear of the open device panel, the nav column and the key card, on every edge
+    const avoid = [...document.querySelectorAll(M.TIP_AVOID)].map((e) => e.getBoundingClientRect()).filter((r) => r.width && r.height);
+    const de = document.documentElement, spot = M.tipSpot({ cx, cy, w: tip.offsetWidth, h: tip.offsetHeight, vw: de.clientWidth, vh: de.clientHeight, avoid });
+    tip.style.left = `${spot.left + window.scrollX}px`;
+    tip.style.top = `${spot.top + window.scrollY}px`;
     tip.classList.add('on');
   }
   function hideTip() { if (tip?.classList.contains('on')) tip.classList.remove('on'); }

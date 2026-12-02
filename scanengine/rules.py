@@ -49,7 +49,7 @@ RULE_KEYS = ("id", "severity", "title", "when", "action")
 REGEX_KEYS = ("name_regex", "vendor_regex", "product_regex")
 WAZUH_STATES = ("present", "absent")      # an ACTIVE agent or not: what "monitored" means
 # wazuh_status: which state exactly — the register's connection statuses, or no agent registered
-WAZUH_STATUSES = ("active", "disconnected", "never_connected", "pending", "absent")
+WAZUH_STATUSES = ("active", "disconnected", "never_connected", "pending", "absent", "unknown")   # unknown: NEXT 429 O2
 SMB_SIGNING_STATES = ("required", "not-required")   # what inventory.smb_signing can report
 SMBV1_STATES = ("enabled", "disabled")              # from the smb stage (NetExec)
 TLS_SEVERITIES = ("low", "medium", "high", "critical")   # testssl.sh's, lower-cased, in order

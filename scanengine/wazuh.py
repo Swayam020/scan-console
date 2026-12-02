@@ -11,6 +11,7 @@ audit line, or `guard.siem_ssh_argv` for the doctor, which has no run — and ru
 that comes back. A refusal is a WazuhError naming the field, so the stage fails with the guard's
 reason and ssh never starts.
 """
+import json
 import os
 import shlex
 import subprocess
@@ -20,11 +21,15 @@ from pathlib import Path
 
 from scanengine.grammar import Refused
 
+# NEXT 429 O1: one JSON array per row, ASCII (json.dumps escapes every character str.splitlines would break on, and
+# every byte the register's text may hold): free text an agent reports (its OS name) can no longer end a row and start
+# a forged one. A text column that is not UTF-8 reads with U+FFFD rather than stopping the read.
 AGENTS_PY = """\
-import sqlite3
+import json, sqlite3
 c = sqlite3.connect("file:/var/ossec/queue/db/global.db?mode=ro", uri=True)
+c.text_factory = lambda b: b.decode("utf-8", "replace")
 for r in c.execute("select id,name,ip,register_ip,connection_status,last_keepalive,os_name from agent order by id"):
-    print("|".join("" if x is None else str(x) for x in r))
+    print(json.dumps(list(r)))
 """
 
 ALERTS_PY = """\
@@ -107,16 +112,48 @@ def register_dropped(rows) -> int:
     return getattr(rows, "dropped", 0)
 
 
+def _row(fields) -> dict | None:
+    """One register row from AGENTS_PY's seven values, or None when they are not seven scalars of the right kind."""
+    if not isinstance(fields, list) or len(fields) != REGISTER_FIELDS:
+        return None
+    if not all(x is None or isinstance(x, str) or (isinstance(x, int) and not isinstance(x, bool)) for x in fields):
+        return None
+    f = ["" if x is None else str(x) for x in fields]
+    return {"id": f[0], "name": f[1], "ip": f[2], "status": f[4], "os": f[6], "last_keepalive": _keepalive(f[5])}
+
+
 def parse_agents(text: str) -> Register:
-    """The register as rows: every agent whatever its connection_status (active, disconnected,
-    never_connected, pending), so an installed agent that stopped reporting is still visible, plus
-    the count of lines that are not one (`Register.dropped`). The split is capped at the register's
+    """The register as AGENTS_PY prints it: every agent whatever its connection_status (active, disconnected,
+    never_connected, pending), so an installed agent that stopped reporting is still visible, plus the count of lines
+    that are not a row (`Register.dropped`). One JSON array per line, split at "\\n" only (NEXT 429 O1: str.splitlines
+    also breaks on \\x0b, \\x1c-\\x1e, \\x85, \\u2028..., which let an agent's OS name forge a second, active row); a
+    line that is not an array of the register's seven scalars is counted, a blank line is neither."""
+    agents, dropped = [], 0
+    for line in text.split("\n"):
+        if not line.strip():
+            continue
+        try:
+            row = _row(json.loads(line))
+        except (ValueError, RecursionError):     # RecursionError: a line nested too deep (safety r0 N2)
+            row = None
+        if row is None:
+            dropped += 1
+            continue
+        agents.append(row)
+    return Register(agents, dropped)
+
+
+def parse_pipe_register(text: str) -> Register:
+    """The old wire format, `|`-joined fields, as M1 run folders and import-harness folders hold it
+    (inventory.AGENTS_TXT): data already on disk, read as it always was. The split is capped at the register's
     own field count because the last field — the OS name — is free text and may hold a `|` itself:
     an exact field count used to drop such a row, and a whole register of them, with no count and no
     reason (audit item 3). A line with fewer fields than the register has is no row and is counted;
-    a blank line is neither."""
+    a blank line is neither. Split at "\\n" only, one trailing "\\r" taken off (safety r0 M1: the OS name is the
+    same free text here, and `scan import-harness` still copies such a file into a new run)."""
     agents, dropped = [], 0
-    for line in text.splitlines():
+    for line in text.split("\n"):
+        line = line[:-1] if line.endswith("\r") else line
         if not line.strip():
             continue
         f = line.split("|", REGISTER_FIELDS - 1)
@@ -154,9 +191,13 @@ class SshRunner:
             # `--` before the host so it is only ever the destination (OpenSSH getopt; checked with
             # `ssh -G -- -oProxyCommand=id x`: refused as a hostname, never an option. M1), and the
             # remote command `sudo python3 -` plus the shell-quoted args
+            # NEXT 427: UTF-8 whatever the locale, errors="replace": bytes that are not UTF-8 in the manager's answer or
+            # in ssh's stderr read as U+FFFD instead of raising; a line that is then no register row is dropped and
+            # counted, an answer that is then no JSON is the ValueError it was. The script is ASCII: it goes on stdin
+            # unchanged
             try:
                 proc = subprocess.run(
-                    argv, input=script, capture_output=True, text=True, env=env,
+                    argv, input=script, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
                     timeout=self.timeout)
             except subprocess.TimeoutExpired:
                 raise WazuhError(f"ssh to {self.host} timed out after {self.timeout} s") from None

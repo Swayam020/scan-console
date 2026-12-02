@@ -74,6 +74,7 @@ DERIVED_FILES = {"inventory.json": json.dumps([DEVICE]) + "\n",
                  "findings.json": json.dumps({"findings": [FINDING], "rule_errors": []}) + "\n",
                  "diff.json": json.dumps({"new": [], "gone": [], "changed": []}) + "\n",
                  "wazuh.json": json.dumps({"alerts_from_scan": 3}) + "\n",
+                 "login.json": json.dumps({"table_sha256": "0" * 64, "entries": []}) + "\n",   # NEXT 409: derived, listed
                  "vulns.json": json.dumps({"matches": []}) + "\n",
                  "rule-stats.json": json.dumps({"version": 1, "rules": {}}) + "\n",   # M7 E9: derived, listed
                  "analyst.json": json.dumps({"summary": [], "chains": [], "priorities": [],

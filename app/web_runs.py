@@ -46,7 +46,7 @@ router = APIRouter()
 # stays inside it. `rule-stats.json` is the one artefact meant to leave the folder (E9, spec §8d
 # `:483-485`: counts only, never hostnames), named by the writer so the two cannot drift.
 RUN_FILES = ("run.json", "inventory.json", "findings.json", "diff.json", "wazuh.json",
-             rulestats.STATS_FILE)
+             "login.json", rulestats.STATS_FILE)
 LOG_TAIL_BYTES = 16384            # the same window the manager tails for the status endpoint
 
 

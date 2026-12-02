@@ -45,7 +45,7 @@ ROLE_LABEL = {
     "firewall": "Firewall", "switch": "Network switch", "access-point": "Wi-Fi access point", "domain-controller": "Domain controller",
     "network-device": "Network equipment",
     "pam-vault": "Privileged-access vault", "jump-server": "Jump server", "windows": "Windows computer", "linux": "Linux server",
-    "nas": "Network storage", "printer": "Printer", "camera": "Camera or recorder", "website": "Public website",
+    "nas": "Network storage", "printer": "Printer", "camera": "Camera or video recorder", "website": "Public website",
     "mail-gateway": "Mail gateway", "vpn-gateway": "VPN gateway", "apple-mobile": "Apple iPhone or iPad",
     "esxi-host": "VMware ESXi host", "apple-computer": "Apple computer (Mac)",
 }
