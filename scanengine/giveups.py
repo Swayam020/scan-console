@@ -161,7 +161,29 @@ def _log_scope(run_dir, path) -> tuple[str | None, str | None]:
     return (m.group("ip"), m.group("name")) if m else (None, None)
 
 
-def _stage_counts(run_dir, stage: str, tools: dict | None) -> dict | None:
+def _budget_rows(stopped, targets: set) -> list[tuple[tuple, dict]]:
+    """NEXT 440: ((key host, port), gave_up_hosts row) for every service the web stage's give-up budget struck from a later
+    call (its `give_up_stopped` rows, each with the service URLs it struck): those services were not fully tested either.
+    Only a service of this run's own web targets counts; an odd row or URL gives nothing."""
+    out = []
+    for row in stopped if isinstance(stopped, list) else ():
+        if not (isinstance(row, dict) and isinstance(row.get("ip"), str) and type(row.get("port")) is int
+                and isinstance(row.get("skipped"), list)):
+            continue
+        after = row.get("after") if isinstance(row.get("after"), str) else None
+        for url in row["skipped"]:
+            if not isinstance(url, str):
+                continue
+            key = (urlsplit(url).hostname, _url_port(url))
+            if key not in targets or key[1] != row["port"]:
+                continue
+            out.append((key, {"ip": row["ip"], "port": row["port"], "tool": "nuclei"}
+                        | ({"name": key[0]} if key[0] != row["ip"] else {})
+                        | ({"skipped_after": after} if after else {})))
+    return out
+
+
+def _stage_counts(run_dir, stage: str, tools: dict | None, stopped=None) -> dict | None:
     """The stage's give-up counts, read from its logs after it ended; None when none of its logs is
     there (the tool did not run: no claim either way). `tools` is run.json's `tools` (name ->
     {"version": ...}). A tool version other than the regexes' gives `give_up_check` and no number.
@@ -202,6 +224,10 @@ def _stage_counts(run_dir, stage: str, tools: dict | None) -> dict | None:
             host, name, n = first[(k, port)]
             hosts.append({"ip": host, "port": port, "tool": tool}
                          | ({"name": name} if name else {}) | ({"times": n} if n is not None else {}))
+        for key, row in _budget_rows(stopped, targets):     # NEXT 440: struck from a later call: a gap, never "tested"
+            if key not in rows:
+                rows.append(key)
+                hosts.append(row)
         _record_scanned(run_dir, set(rows), logs, run_dir)
     else:
         # ports: the stage's INPUT (hosts.json, always there); versions: ports.json (its input)
@@ -287,11 +313,12 @@ def _carried_counts(run_dir) -> tuple[dict, list] | None:
     return {"gave_up_carried": len(rows), "gave_up_unknown_carried": unknown}, rows
 
 
-def stage_counts(run_dir, stage: str, tools: dict | None) -> dict | None:
+def stage_counts(run_dir, stage: str, tools: dict | None, stopped=None) -> dict | None:
     """The stage's give-up counts (see _stage_counts). The web stage also says httpx's give-ups are
     not visible: under our flags it never printed its skip line, with or without -silent (the
-    25 Nov loopback check, plan Task 0), so the report must not read "none" for them."""
-    counts = _stage_counts(run_dir, stage, tools)
+    25 Nov loopback check, plan Task 0), so the report must not read "none" for them. `stopped`: the web stage's own
+    give_up_stopped rows (NEXT 440), whose struck services count as given up too."""
+    counts = _stage_counts(run_dir, stage, tools, stopped if stage == "web" else None)
     # only when httpx got as far as nuclei (its services file or a pass log): a failed httpx stays without counts
     got_to_nuclei = counts is not None or (run_dir / "web-services.json").exists()
     if stage == "web" and got_to_nuclei and any(run_dir.glob("httpx*.log")):

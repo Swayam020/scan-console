@@ -279,9 +279,10 @@ def test_the_pipeline_hands_the_web_stage_s_stops_to_giveups(tmp_path):
         shutil.copy(f, run / f.name)
     state = RunState(id=run.name, range="192.0.2.0/29", profile="standard", started="2026-11-12T14:50:00+05:30",
                      scanner_ip="192.0.2.6", privileged=False, tools=TOOLS,
-                     stages={"discover": StageState(), "web": StageState(), "analyse": StageState()})
+                     stages={"discover": StageState(), "ports": StageState(), "web": StageState(),
+                             "analyse": StageState()})
     state = run_pipeline(state, make_ctx(run), {}, {
-        "discover": lambda ctx: StageResult("done"),
+        "discover": lambda ctx: StageResult("done"), "ports": lambda ctx: StageResult("done"),
         "web": lambda ctx: StageResult("done", counts={"give_up_stopped": STOPPED, "give_up_skipped_urls": 1})})
     assert state.stages["web"].counts["gave_up"] == 2
 

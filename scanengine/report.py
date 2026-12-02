@@ -486,7 +486,9 @@ def _give_up_gaps(counts) -> dict:
             "give_up_devices": machines,
             "give_up_not_checked": unchecked,
             "give_up_unattributed": sum(num(s, "unattributed") for s in ("web", "ports", "versions")),
-            "httpx_blind": counts("web").get("httpx_give_ups") == "not visible"}
+            "httpx_blind": counts("web").get("httpx_give_ups") == "not visible",
+            # NEXT 440: the budget struck those services from later calls (or dropped a call whole)
+            "give_up_skipped": num("web", "give_up_skipped_urls") + num("web", "give_up_skipped_calls") > 0}
 
 
 def _scan_gaps(run: RunState) -> dict | None:
