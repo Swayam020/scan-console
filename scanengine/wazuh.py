@@ -154,9 +154,12 @@ class SshRunner:
             # `--` before the host so it is only ever the destination (OpenSSH getopt; checked with
             # `ssh -G -- -oProxyCommand=id x`: refused as a hostname, never an option. M1), and the
             # remote command `sudo python3 -` plus the shell-quoted args
+            # NEXT 427: errors="replace": bytes that are not UTF-8 in the manager's answer or in ssh's stderr read as
+            # U+FFFD instead of raising; a line that is then no register row is dropped and counted, an answer that is
+            # then no JSON is the ValueError it was. The script is ASCII: it goes on stdin unchanged
             try:
                 proc = subprocess.run(
-                    argv, input=script, capture_output=True, text=True, env=env,
+                    argv, input=script, capture_output=True, text=True, errors="replace", env=env,
                     timeout=self.timeout)
             except subprocess.TimeoutExpired:
                 raise WazuhError(f"ssh to {self.host} timed out after {self.timeout} s") from None
