@@ -419,3 +419,29 @@ def test_the_report_names_a_name_service_by_its_name(tmp_path):
         "give_up_skipped_urls": 1})
     assert f"192.0.2.4:80, {NAME}:80" in s
     assert "stopped testing 2 web services on 1 device" in s
+
+
+# --- r1 mutants on 37ffb656: M3 (a whole Pass A call struck), M18 (a Stop right after a new stop) ------------------------
+
+@pytest.mark.parametrize("intensity,log", [(TODAY, "web-pass-a.log"), (SCALE, "nuclei/192.0.2.4-a.log")],
+                         ids=["today", "scale"])
+def test_a_name_s_pass_a_whose_every_socket_was_given_up_on_is_never_made(tmp_path, intensity, log):
+    play, guard, result = run_web(tmp_path, on(log, "192.0.2.4:443", "192.0.2.4:80"), intensity=intensity,
+                                  names=((NAME, ("192.0.2.4",)),),
+                                  table={k: v for k, v in TABLE.items() if k != "192.0.2.3"})
+    named = [jle for jle in calls(play) if NAME in jle]
+    assert named == []                                         # neither the name's Pass A nor its Pass B
+    assert all(urls_of(a) for a, _log in play.nuclei)
+    assert result.counts["give_up_skipped_calls"] == 2 + (1 if intensity is SCALE else 0)   # scale: .4's own B too
+    assert result.state == "done"
+
+
+def test_a_stop_right_after_a_new_stop_keeps_its_row(tmp_path):
+    """The plain call gives up on .7:8080 (no later call strikes anything yet); the name call is then stopped."""
+    from scanengine.guard import Stopped
+    seen = []
+    with pytest.raises(Stopped):
+        run_web(tmp_path, on("web-pass-a.log", "192.0.2.7:8080"), intensity=TODAY,
+                report_counts=lambda c: seen.append(json.loads(json.dumps(c))), stop_on=("192.0.2.3",))
+    assert seen[-1]["give_up_stopped"] == [{"ip": "192.0.2.7", "port": 8080, "after": "addresses pass A",
+                                            "times": 30, "skipped": []}]
