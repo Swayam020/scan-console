@@ -279,3 +279,11 @@ def test_template_basis_never_raises():
         def __iter__(self):
             raise RuntimeError("x")
     assert tiers.template_basis(tiers.INFRASTRUCTURE, "network", Boom()) is False
+
+
+def test_a_class_of_another_tier_is_never_the_earning_class(monkeypatch):
+    """Mutant A07: even if a class row named another tier's class, earning_class gives nothing."""
+    table = dict(tiers.SIGNATURE_CLASS)
+    table["network-maker"] = "camera"
+    monkeypatch.setattr(tiers, "SIGNATURE_CLASS", table)
+    assert earned(dev([22], FORTINET)) is None

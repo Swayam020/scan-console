@@ -460,3 +460,70 @@ def test_only_init_and_the_build_assign_the_plans(attr):
         assert f'"{attr}"' not in text and f"'{attr}'" not in text, f
         if f.name != "guard.py":
             assert attr not in text, f
+
+
+# --- r0 builder mutants (briefs/next343-t7a1-mutants-0e76bb49.txt) ---------------------------------------------------------
+def test_sources_of_another_type_are_refused_and_audited(tmp_path):
+    """Mutant B06: the hypervisor sources (or anything not TierSources) never feed the tier plan."""
+    run, csv = write_world(tmp_path)
+    for odd in (HvSources(rules=RULES, site_rules=None, oui=csv, profile=STANDARD, ports_extra=()), {"rules": RULES}, "x"):
+        g = make_guard(tmp_path / str(id(odd)))
+        g.tier_sources = odd
+        with pytest.raises(Refused, match="no tier sources"):
+            handed(g)
+        assert g._light_plan is None and "error" in g.tier_record()
+
+
+def test_a_device_with_no_signature_says_so(g):
+    """Mutant C04."""
+    d = by_ip(handed(g, auto=AUTO | {K8S}))[K8S]
+    assert d["tier"] == LA and "no signature" in d["why"]
+
+
+def test_a_set_address_on_no_device_is_recorded_left_alone(g):
+    """Mutant C11: an address of the set that no judged device holds (not in hosts.json at all)."""
+    d = by_ip(handed(g, auto=AUTO | {"192.0.2.99"}))["192.0.2.99"]
+    assert d["tier"] == LA and "no device" in d["why"] and d["earned"] is None
+
+
+def test_a_decided_embedded_tier_is_held_even_when_no_signature_holds(g, monkeypatch):
+    """Mutant D04: the third bullet of A.2 (the result is embedded) holds on its own."""
+    monkeypatch.setattr(tiers, "embedded_hold", lambda *a, **k: None)
+    d = by_ip(handed(g))[CAM]
+    assert (d["tier"], d["held"], d["why"]) == (LA, "embedded", tiers.HOLD_WHY["embedded"])
+
+
+def test_an_embedded_entry_gets_no_basis_while_the_ceiling_holds_even_unheld(g):
+    """Mutant E05: the second wall behind the plan (A.4)."""
+    handed(g)
+    key = next(k for k in g._tier_plan if CAM in k)
+    g._tier_plan[key] = dataclasses.replace(g._tier_plan[key], tier=EMB, held=None, earned="camera")
+    with pytest.raises(Refused, match="embedded checks not switched on yet"):
+        g.tier_template_basis(CAM)
+
+
+def test_a_truly_fragile_device_is_refused_by_its_tier(g):
+    """Mutant E06: the refusal names the tier (it never reaches the agreement check)."""
+    handed(g)
+    with pytest.raises(Refused, match="truly_fragile: no tier template"):
+        g.tier_template_basis(TPL)
+
+
+def test_the_widen_after_the_hold_is_its_own_wall(g):
+    """Mutant B03: held, never widened, the hand-off flag cleared some other way: still no plan."""
+    g.hold_handoff()
+    g._handoff = False                       # no code path does this today; the build must not rest on it alone
+    with pytest.raises(Refused, match="held the hand-off and then widened"):
+        g.tier_plan_build(exclude=frozenset())
+    assert g._tier_plan is None and g._light_plan is None
+
+
+def test_a_refused_widen_after_the_hold_is_not_a_widen(g):
+    """Mutant B05: only a widen that took effect counts."""
+    g.hold_handoff()
+    with pytest.raises(Refused):
+        g.widen_scope(make_scope(["198.51.100.0/24"]))
+    g._handoff = False
+    with pytest.raises(Refused, match="held the hand-off and then widened"):
+        g.tier_plan_build(exclude=frozenset())
+    assert g._tier_plan is None
