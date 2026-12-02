@@ -307,3 +307,20 @@ def test_the_console_re_print_that_fails_leaves_the_stage_failed(tmp_path, monke
     resp = client.post(f"/runs/{SITE}/{DONE_ID}/report", data={"token": app.state.console.token})
     assert resp.status_code == 503
     assert RunState.load(run_dir).stages["report"].state == "failed" and audit_lines(run_dir) == []
+
+
+def test_a_re_made_report_is_no_guard_call_in_the_run_feed(tmp_path):
+    """r1 finding 1: the feed's audit events are guard calls (the Pipeline view counts every non-ALLOWED one refused):
+    the report_remade line stays in audit.jsonl and on the scope page, never in the feed."""
+    from app.feedview import FileMemo, audit_lines
+    from scanengine import auditlog
+    run_dir = failed_report_run(tmp_path)
+    auditlog.append(run_dir.parent / "audit.jsonl", {"ts": "2026-12-02T15:00:00+00:00", "result": "ALLOWED",
+                                                     "tool": "nmap", "run": run_dir.name, "targets": ["192.0.2.5"]})
+    assert report.record_remade(run_dir, "example", NOW) is True
+    assert [r["result"] for r in audit_lines(run_dir.parent, run_dir.name, FileMemo())] == ["ALLOWED"]
+    assert [r.get("event") for r in audit_lines_file(run_dir)] == [None, "report_remade"]
+
+
+def audit_lines_file(run_dir):
+    return [json.loads(line) for line in (run_dir.parent / "audit.jsonl").read_text().splitlines()]
