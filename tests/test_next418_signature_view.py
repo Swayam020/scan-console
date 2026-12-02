@@ -2,9 +2,10 @@
 send, signature ports too (round 2 (c)). A ports_only signature with a ports_any (embedded-unknown-maker) then loses its
 own positive port: an on-link unknown-maker device with {443, 9443} under standard is judged on {} and is NOT fragile, so
 -sV, web and TLS reach it. FIX 1's invariant test stripped extra_call_only_ports, the pipeline strips extra_ports, so no
-test saw it. Fix C: a third view per signature strips only the extra-call ports that signature does not name; a device is
-marked when any view matches (views only add marks). The bare view stays (a ports_none port that only the extra call
-listed is cleared only there).
+test saw it. Fix C, F form (the pen 2 Dec): a third view per signature strips only the extra-call ports that signature
+does not name, and runs ONLY for a device neither the listed nor the bare view marks under any signature, so a marked
+device keeps exactly its entry (the hypervisor plan and the tiers read it). The bare view stays (a ports_none port that
+only the extra call listed is cleared only there).
 Synthetic RFC 5737 addresses; OUI test prefixes."""
 import pytest
 import yaml
@@ -26,7 +27,18 @@ def pipeline_strip(profile, naabu, site=()):
 
 
 def mac_n(key, n):
-    return f"00:20:00:00:{n // 256:02x}:{n % 256:02x}" if key == "unlisted" else ta.mac(key, n)
+    """A distinct MAC per n for any key, n up to 65535 (ta.mac's one byte would grow a third hex digit past 255: an
+    unreadable MAC, judged as no maker; review r0 MINOR-3)."""
+    p = "002000" if key == "unlisted" else ta.PREFIX[key]
+    return f"{p[0:2]}:{p[2:4]}:{p[4:6]}:00:{n // 256:02x}:{n % 256:02x}"
+
+
+@pytest.mark.parametrize("n", [1, 255, 256, 4000])
+def test_mac_n_keeps_every_makers_name(n):
+    from scanengine import oui
+    for key, name in ta.VENDORS.items():
+        assert oui.vendor(mac_n(key, n), ta.OUI) == name
+    assert oui.vendor(mac_n("unlisted", n), ta.OUI) == "Unknown vendor"
 
 
 def judged(tmp_path, key, ports, strip):
@@ -49,6 +61,15 @@ def test_pre1_an_unknown_maker_https_device_with_a_standard_extra_port_is_fragil
     assert got is not None and got["signature"] == "embedded-unknown-maker"
     left_out = got["why"].rsplit("(judged without the extra-call ports ", 1)[1].rstrip(")").split(", ")
     assert {str(p) for p in added} <= set(left_out)          # 80 / 8443 alone mark in bare; 443 alone needs the own view
+
+
+@pytest.mark.parametrize("naabu", [True, False], ids=["naabu", "nmap"])
+def test_pre1_an_unconfirmed_443_with_a_confirmed_extra_port_is_fragile(tmp_path, naabu):
+    """Review r0 MINOR-1: the own view goes through fragile_hit's second pass (an unconfirmed port counts) too."""
+    got = judged(tmp_path, "unlisted", [("u", 443), 9443], pipeline_strip("standard", naabu))
+    assert got is not None and got["signature"] == "embedded-unknown-maker"
+    assert "(an unconfirmed port counts)" in got["why"]
+    assert got["why"].endswith("(judged without the extra-call ports 9443)")
 
 
 def test_pre1_the_why_names_the_ports_the_device_was_judged_on(tmp_path):
@@ -217,3 +238,19 @@ def test_the_own_view_never_runs_for_a_device_another_view_marks(tmp_path, monke
     assert all(got[(ip,)] is not None for ip in both)
     assert {ips[0] for ips in calls} == set(unmarked)
     assert got[("192.0.2.1",)]["signatures"] == ["hypervisor-esxi-auth"]
+
+
+def test_a_site_signature_gets_the_own_view_too(tmp_path):
+    """Review r0 MINOR-2: a site rules.yml row (rules.load_layers) of the PRE-1 shape is judged on its own view as well."""
+    site = tmp_path / "site-rules.yml"
+    site.write_text(yaml.safe_dump({"fragile": [{"id": "site-acme-cam", "when": {
+        "on_link": True, "vendor_regex": "(?i)acme switching", "ports_only": [443, 8443], "ports_any": [443, 8443]}}]}))
+    ruleset = rules.load_layers(ta.CONFIG_RULES, site)
+    assert not ruleset.fragile_errors and "site-acme-cam" in {s.id for s in ruleset.fragile}
+    run = tmp_path / "run"
+    run.mkdir()
+    ta.write_run(run, [{"ip": IP, "mac": ta.mac("acme-switch"), "family": "unix-like"}], {IP: [443, 9443]})
+    strip = autofragile.extra_ports(PROFILES["standard"], (), ruleset, True)
+    got = classify(run, ta.OUI, ta.SCOPE, ruleset, extra_only=strip).get(IP)
+    assert got is not None and "site-acme-cam" in got["signatures"]
+    assert classify(run, ta.OUI, ta.SCOPE, ruleset, extra_only=()).get(IP) is None   # listed alone: not marked

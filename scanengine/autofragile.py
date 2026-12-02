@@ -78,8 +78,9 @@ def classify(run_dir: Path, oui_table: dict | None, scope: Scope,
     ports stage's extra calls send (extra_ports: the profile's, the site's, the common, the signature
     ports). A ports_only signature matches an exact port set, so one such port would take a mark away
     that a shorter listing gives. Each signature is tried on the device as listed, then on it without
-    those ports: fragile when either matches. Dropping ports can only add marks (fails closed); the
-    signature order still decides which one is named. The cost: a site extra that is already a
+    those ports: fragile when either matches. NEXT 418: a device neither view marks is then tried on a
+    third view per signature, without only the ports that signature does not name (`_own_view`).
+    Dropping ports can only add marks (fails closed); the signature order still decides which one is named. The cost: a site extra that is already a
     top-1000 port is stripped too and can over-mark a maker's device (accepted, fails closed)."""
     out: dict[str, dict] = {}
     for ips, entry in judged_devices(run_dir, oui_table, scope, ruleset, extra_only=extra_only):
@@ -93,7 +94,8 @@ def judged_devices(run_dir: Path, oui_table: dict | None, scope: Scope,
                    ruleset: RuleSet, *, extra_only) -> list[tuple[tuple[str, ...], dict | None]]:
     """Every device inventory.build makes of the run, as (its addresses, its classify entry or None): what classify
     flattens per address, and what the guard's hypervisor plan reads (HYPERVISOR-CHECK-30N), so the two never disagree.
-    `extra_only` is classify's (FIX 1), required here too, so the guard's plan judges on the same two views. Raises
+    `extra_only` is classify's (FIX 1), required here too, so the guard's plan judges on the same views (FIX 1's two,
+    then NEXT 418's own view for a device neither marks). Raises
     AutoFragileError exactly as classify does."""
     _check_ruleset(ruleset)
     strip = {int(p) for p in (extra_only or ())}
@@ -138,7 +140,10 @@ def judged_devices(run_dir: Path, oui_table: dict | None, scope: Scope,
         hits = [(sig.id, why) for sig in ruleset.fragile if (why := hit(sig.when)) is not None]
         # NEXT 418, the pen's pin: only a device no other view marks is judged this way, so a marked device keeps exactly
         # its signatures (the guard's hypervisor plan and the tiers read them) and the view can only add a mark. It can
-        # only add a ports_only row (removing ports never satisfies a ports_any / ports_all); none is a hypervisor row.
+        # only add a row with ports_only AND a ports_any / ports_all: a row without ports_only would have matched the
+        # listed view (fewer ports never satisfy a ports_any / ports_all; its ports_none ports are kept), and a
+        # ports_only row with no positive port condition matches bare first (bare holds fewer ports). Built in, that is
+        # embedded-unknown-maker alone: no hypervisor and no ot_medical row (review r0 NIT-2).
         if not hits and dropped:
             hits = [(sig.id, why) for sig in ruleset.fragile if (why := _own_view(judged, dropped, sig.when)) is not None]
         entry = ({"signature": hits[0][0], "why": hits[0][1], "signatures": list(dict.fromkeys(i for i, _ in hits))}
