@@ -33,15 +33,17 @@ YEALINK, ACME, HPINC = "Yealink(Xiamen) Network Technology Co.,Ltd.", "Acme Widg
 
 
 def dev(ports, vendor=None, ip="192.0.2.10"):
+    """An inventory-shaped device (as tests/test_next343_tiers.py's dev: the keys the rules read)."""
     on_link = vendor is not None
-    return {"ips": [ip], "ports": [{"port": p, "proto": "tcp"} for p in ports], "vendor": vendor,
-            "macs": [MAC] if on_link else [], "os_family_guess": "unix-like", "role": None, "hypervisor": None}
+    return {"id": ip, "ips": [ip], "ports": [{"port": p, "proto": "tcp", "product": ""} for p in ports],
+            "vendor": vendor if on_link else "", "macs": [MAC] if on_link else [], "os_family_guess": "unix-like",
+            "ttl_families": ["unix-like"], "names": {"netbios": None, "rdp": None, "tls": []}, "role": None,
+            "hypervisor": None}
 
 
 def sigs(device):
     from scanengine.autofragile import fragile_hit
-    judged = {**device, "ttl_families": ["unix-like"]}
-    return tuple(s.id for s in RS.fragile if fragile_hit(judged, s.when) is not None)
+    return tuple(s.id for s in RS.fragile if fragile_hit(device, s.when) is not None)
 
 
 def earned(device, hv=False):

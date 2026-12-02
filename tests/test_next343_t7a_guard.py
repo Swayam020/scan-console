@@ -69,7 +69,7 @@ ANSWER = Answer(error=None, version=11, status=200, reason="OK", headers=(("Serv
 
 def write_world(tmp_path):
     run = tmp_path / "run"
-    run.mkdir(exist_ok=True)
+    run.mkdir(parents=True, exist_ok=True)
     hosts = [{"ip": ip, "family": "unix-like", **({"mac": mac(k, i + 1)} if k else {})}
              for i, (ip, k, _) in enumerate(DEVICES)]
     hosts += [{"ip": TWO_A, "family": "unix-like", "mac": mac("fortinet", 0x40)},

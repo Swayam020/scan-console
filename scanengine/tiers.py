@@ -676,3 +676,102 @@ def entry_allowed(entry, tier, maker, product_ids, *, earned) -> bool:
         return kev or (tier == INFRASTRUCTURE and severity in DEEP_SEVERITIES)
     except Exception:
         return False
+
+
+# --- T7a-1: the ceiling, the hold and the earning class (v6.1 §A; T6 r2 spec note, pen rulings 3 Dec) ------------------
+# v6.1 A.1: the infrastructure-only ceiling. A built-in constant, never a setting: read at call time as
+# `tiers.EMBEDDED_LIVE is not True` (anything but the object True holds). Lifting it is a code change under the embedded
+# step's own review and Swayam's go (A.8); tests pin that nothing else assigns it and no key names it (I-CEIL-11).
+EMBEDDED_LIVE = False
+# A.9: a held device's words, by the class that held it ("embedded": a hold no class names)
+HOLD_WHY = MappingProxyType({
+    CAMERA: "left alone: camera checks are not switched on yet",
+    PRINTER: "left alone: printer checks are not switched on yet",
+    VOIP: "left alone: phone checks are not switched on yet",
+    BMC: "left alone: server management card checks are not switched on yet",
+    EMBEDDED: "left alone: embedded device checks are not switched on yet",
+})
+# The template class each built-in fragile_tiers signature earns with (None: it earns no template tier). Pinned both ways
+# against rules.yml fragile_tiers (every id once, no extra key); a signature this does not name gives no class.
+SIGNATURE_CLASS = MappingProxyType({
+    "printer-ports": PRINTER, "printer-maker": PRINTER, "camera-ports": CAMERA, "camera-maker": CAMERA,
+    "ot-ics-ports": None, "ot-ics-melsec": None, "medical-ports": None, "medical-maker": None, "ot-maker": None,
+    "hypervisor-esxi-auth": HYPERVISOR, "hypervisor-esxi-slp": None, "hypervisor-vcenter": HYPERVISOR,
+    "hypervisor-proxmox": HYPERVISOR, "bmc-maker": BMC, "power-maker": None, "voip-maker": VOIP,
+    "network-bgp": NETWORK, "network-maker": NETWORK, "embedded-ttl": None, "embedded-telnet": None,
+    "embedded-unknown-maker": None,
+})
+
+
+def embedded_hold(device, signatures, ruleset) -> str | None:
+    """v6.1 A.2, on the signatures alone, before and apart from the most-cautious rule: the class of the first signature
+    (ruleset order as recorded) whose own row earns `embedded` on this device (camera, printer, voip, bmc; "embedded" when
+    that signature has no class), or None when none does. Raises (TierError or any exception) when it cannot judge: the
+    guard then leaves the device alone ("ceiling: internal error", A.6)."""
+    table = check_ruleset(ruleset)
+    if not _device_ok(device):
+        raise TierError("the device could not be judged for the hold")
+    sigs = _signatures(signatures)
+    if sigs is None:
+        raise TierError("its signatures cannot be read for the hold")
+    for sig in sigs:
+        cls = table.get(sig)
+        if cls is None:
+            raise TierError(f"signature {sig} is not in the built-in tier table")
+        if cls != "ot_medical" and _earns(cls, device, ruleset, False) == EMBEDDED:
+            return SIGNATURE_CLASS.get(sig) or EMBEDDED
+    return None
+
+
+def earning_class(device, signatures, ruleset, decision, *, hv_confirmed=False) -> str | None:
+    """The ONE template class of the signatures that earned `decision`'s tier (T6 r2 spec note, pen 3 Dec): for a rule-3
+    decision of a template tier, the SIGNATURE_CLASS values of the signatures whose own row earns that tier on this device
+    (as `decide` judged it: the same `hv_confirmed`). Exactly one class, of that tier: it; two or more, a signature with no
+    class, any other decision or anything it cannot read: None (no tier template). Never raises."""
+    try:
+        if not _decision_ok(decision) or decision.rule != 3 or decision.tier not in TEMPLATE_TIERS:
+            return None
+        table = check_ruleset(ruleset)
+        sigs = _signatures(signatures)
+        if sigs is None or not _device_ok(device):
+            return None
+        earning = [s for s in sigs if table.get(s) not in (None, "ot_medical")
+                   and _earns(table[s], device, ruleset, hv_confirmed) == decision.tier]
+        classes = {SIGNATURE_CLASS.get(s) for s in earning}
+        if len(classes) != 1:
+            return None
+        (cls,) = classes
+        return cls if type(cls) is str and CLASS_TIER.get(cls) == decision.tier else None
+    except Exception:
+        return None
+
+
+def promoted_class(pattern, tier) -> str | None:
+    """After a promotion (§1.4 rule 3): the known product's PRODUCTS class alone, when it earns `tier`; else None."""
+    try:
+        if type(pattern) is not str or type(tier) is not str:
+            return None
+        row = PRODUCTS.get(pattern)
+        return row.cls if row is not None and CLASS_TIER.get(row.cls) == tier else None
+    except Exception:
+        return None
+
+
+def template_basis(tier, earned, product_ids) -> bool:
+    """The guard's agreement check before any entry_allowed call (pen 3 Dec): `earned` is a class that earns `tier`, and
+    every known product id is a PRODUCTS row whose class IS `earned` (entry_allowed counts a product's pairs by tier, not
+    by class, so the guard is where they must agree). False for anything else; never raises."""
+    try:
+        if type(tier) is not str or tier not in TEMPLATE_TIERS:
+            return False
+        if type(earned) is not str or earned not in TEMPLATE_CLASSES or CLASS_TIER[earned] != tier:
+            return False
+        if type(product_ids) not in _ID_TYPES:
+            return False
+        for pid in product_ids:
+            row = PRODUCTS.get(pid) if type(pid) is str else None
+            if row is None or row.cls != earned:
+                return False
+        return True
+    except Exception:
+        return False

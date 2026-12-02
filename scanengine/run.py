@@ -192,6 +192,10 @@ class RunState:
     # rules at the resume. Every reader asks `signatures()`, the fail-closed reading (no report reads it yet): the app's rows
     # which replace the asdict copy with it (manager.status/history, web_runs._rows; hv5e-r4 review SHOULD-1)
     hypervisor_signatures: dict | None = None
+    # fragile_tiers (NEXT 343 T7a-1, ruling (B) 1 Dec): the guard's own tier plan, copied for the record and the report
+    # (Guard.tier_record: {"devices": [...]}, or {"error": why there is none}); written by the pipeline after the hand-off,
+    # read back by nothing (the guard's plan is the only source of a tier)
+    fragile_tiers: dict | None = None
 
     def signatures(self) -> dict | None:
         """The recorded hypervisor signatures, read fail-closed (hypervisor_signatures_record): a fresh copy, or None

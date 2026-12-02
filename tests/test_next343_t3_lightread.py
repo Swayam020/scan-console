@@ -553,15 +553,18 @@ def _light_plan_writes(path: Path) -> list[tuple]:
     return hits
 
 
-def test_only_guard_init_sets_the_light_plan_and_only_to_none():
-    """Q3: T7a lifts this pin when it builds the plan."""
+def test_only_guard_init_and_the_tier_build_set_the_light_plan():
+    """Q3, lifted by T7a-1: __init__ sets it to None, and Guard.tier_plan_build alone sets it, once, to the plan it built
+    (its local `light`); nothing else in scanengine or app writes it, in any form the pin sees."""
     found = {}
     for d in ("scanengine", "app"):
         for p in (REPO / d).rglob("*.py"):
             hits = _light_plan_writes(p)
             if hits:
                 found[p.relative_to(REPO).as_posix()] = hits
-    assert found == {"scanengine/guard.py": [("Guard", "__init__", "None")]}, found
+    assert found == {"scanengine/guard.py": [("Guard", "__init__", "None"),
+                                             ("Guard", "tier_plan_build", "Assign:" + ast.dump(ast.Name("light"))[:40])]}, \
+        found
 
 
 @pytest.mark.parametrize("src", ["class G:\n    def f(self):\n        self._light_plan = {}\n",
