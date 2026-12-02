@@ -15,7 +15,7 @@ the same in every locale. Two failed designs are pinned here (safety r0 7e448714
   Python splits on (U+2028, U+0085, U+3000, U+1680; the ASCII controls 0x1c-0x1f) cut the `ip` line or field, so the
   other link's address line vanishes or its route `dev` reads as the scan link's name (fail open again).
 An escaped name fails closed where it would reach a tool: the guard's interface grammar refuses it (grammar.iface),
-and /sys/class/net/<name> is not found (scan_link wireless: not known).
+and its wireless note is "not known" without asking /sys/class/net (the escaped text may be another link's real name).
 
 Local scripts in tmp_path only (a fake `ip`, a fake tool): no network, no interface is made, no process starts from
 the guard."""
@@ -37,7 +37,7 @@ OTHER = b"eth\xfe"                           # another link whose name differs o
 LITERAL = b"eth\\xff"                        # another link named with the seven ASCII characters e t h \ x f f
 MAC = b"00:00:5e:00:53:01"                   # documentation MACs (RFC 7042)
 MAC2 = b"00:00:5e:00:53:02"
-# bytes a Linux interface name may hold (the kernel refuses only '/', ':' and C isspace: space \t \n \v \f \r) that
+# bytes a Linux interface name may hold (the kernel refuses only '/', ':' and its isspace: space \t \n \v \f \r, 0xa0) that
 # Python's str.split / splitlines / \S treat as a separator
 SEPARATORS = {"U+2028": b"\xe2\x80\xa8", "U+0085": b"\xc2\x85", "U+3000": b"\xe3\x80\x80", "U+1680": b"\xe1\x9a\x80",
               "0x1c": b"\x1c", "0x1d": b"\x1d", "0x1e": b"\x1e", "0x1f": b"\x1f"}
@@ -301,3 +301,37 @@ def test_an_excluded_prefix_stays_a_prefix(tmp_path):
                                 f"-4 route get {scopeprop.ROUTE_PROBE}": b"", "-4 neigh": b""})
     proposal = scopeprop.propose(*scopeprop.read_host(run=runner(script)))
     assert proposal.networks == () and proposal.excluded == (("wg\\xff 198.51.100.2/24", scopeprop.R_IFACE),)
+
+
+def test_hostnet_run_passes_the_callers_keywords_unchanged(tmp_path, monkeypatch):
+    """Critical r1 N1: the callers' own default run= (hostnet.run) must hand subprocess.run their bytes mode untouched;
+    text mode injected there would give host_text a str it keeps as it is."""
+    script, seen = host(tmp_path), []
+
+    def fake(argv, **kw):
+        seen.append(kw)
+        return REAL_RUN([str(script), *argv[1:]], **kw)
+    monkeypatch.setattr(hostnet.sys, "platform", "linux")
+    monkeypatch.setattr(hostnet.subprocess, "run", fake)
+    addr, route, neigh = scopeprop.read_host()        # default run=hostnet.run
+    assert "dev eth\\xff" in neigh and len(seen) == 3 and all(reads_bytes(k) for k in seen)
+
+
+def test_the_host_escapes_cannot_be_changed():
+    """Critical r1 N2: a table no importer can change (a 0x1c let through would split the ip text again)."""
+    with pytest.raises(TypeError):
+        hostnet._HOST_ESCAPES[0x1C] = "\x1c"
+
+
+def test_an_escaped_name_is_never_looked_up_in_sysfs():
+    """Critical r1 N3: the escaped text of b"eth\\xff" is the real name of a link literally called eth\\xff; its
+    wireless note must not describe that other link."""
+    from scanengine import environment
+    asked = []
+
+    def read(path):
+        asked.append(path)
+        return "DEVTYPE=wlan\n"
+    probes = environment.Probes(read, lambda argv: "", {})
+    assert environment.link_is_wireless(probes, "eth\\xff") is None and asked == []
+    assert environment.link_is_wireless(probes, "wlan0") is True

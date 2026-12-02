@@ -22,7 +22,7 @@ BROADCAST_MAC = "ff:ff:ff:ff:ff:ff"
 # NEXT 428: every read of this machine's own state (the `ip -4` reads, macOS's route/ifconfig/arp, the environment's
 # fixed argvs) takes the output as BYTES and turns it into text here, the same on every host and in every locale. A
 # Linux interface name may hold any byte but '/', ':' and whitespace, so each byte reads as: printable ASCII (but the
-# backslash) itself; TAB and LF themselves (the only separators the parsers then see); a backslash two backslashes;
+# backslash) itself; TAB and LF themselves (the only control bytes kept); a backslash two backslashes;
 # any other byte the four characters \xNN (lowercase hex). Injective: two different outputs never read the same, so
 # two interface names never read as one. errors="replace" made b"eth\xff" and b"eth\xfe" one name, and under
 # backslashreplace a name that is literally the text eth\xff read as b"eth\xff": authority._leaks then took the other
@@ -30,8 +30,8 @@ BROADCAST_MAC = "ff:ff:ff:ff:ff:ff"
 # in UTF-8) becomes a separator that str.split, splitlines or \S would cut a line or a field at. Plain ASCII: nothing
 # later raises writing or printing it. An escaped name fails closed where it would reach a tool: the guard's interface
 # grammar refuses a backslash (grammar.iface).
-_HOST_ESCAPES = {b: ("\\\\" if b == 0x5C else f"\\x{b:02x}") for b in range(256)
-                 if not (0x20 <= b < 0x7F and b != 0x5C) and b not in (0x09, 0x0A)}
+_HOST_ESCAPES = tuple(chr(b) if (0x20 <= b < 0x7F and b != 0x5C) or b in (0x09, 0x0A)     # a tuple: no importer
+                      else "\\\\" if b == 0x5C else f"\\x{b:02x}" for b in range(256))     # can change a read
 
 
 def host_text(out: bytes | str | None) -> str:
