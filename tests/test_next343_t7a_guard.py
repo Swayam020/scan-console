@@ -394,8 +394,22 @@ def test_ot_light_counts_only_as_exactly_true(tmp_path, ot, want):
 
 
 # --- what T7b reads before any entry_allowed call (pen 3 Dec) ------------------------------------------------------------------
-def test_the_template_basis_of_a_planned_device(g):
+def read_all_clean(g, ip, monkeypatch):
+    """T7a-2 (pen Q3): the basis waits for every planned read of the device; each read here answers clean."""
+    from scanengine.lightwire import LightAnswer
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
+    monkeypatch.setattr(guard_mod.lightwire, "tls_ready", lambda: True)
+    monkeypatch.setattr(guard_mod, "_light_wait", lambda event, seconds: event.is_set())
+    monkeypatch.setattr(guard_mod.lightwire, "read",
+                        lambda ip, port, kind, **kw: LightAnswer(kind=kind, error=None, answered=True))
+    for ip_, port, kind in sorted((k for k in g._light_plan if k[0] == ip),
+                                  key=lambda k: (k[1], ["ssh", "tls", "http"].index(k[2]))):
+        g.lightread(ip_, port, kind)
+
+
+def test_the_template_basis_of_a_planned_device(g, monkeypatch):
     handed(g)
+    read_all_clean(g, NET, monkeypatch)
     assert g.tier_template_basis(NET) == (INF, "Fortinet, Inc.", (), "network")
 
 
@@ -453,10 +467,13 @@ def _assigning_functions(tree, attr):
     return out
 
 
-@pytest.mark.parametrize("attr", ["_light_plan", "_tier_plan"])
-def test_only_init_and_the_build_assign_the_plans(attr):
+@pytest.mark.parametrize("attr, writers", [("_light_plan", ["__init__", "tier_plan_build"]),
+                                           ("_tier_plan", ["__init__", "_tier_write", "tier_plan_build"])])
+def test_only_init_and_the_build_assign_the_plans(attr, writers):
+    """NEXT 426; T7a-2 (pen pin 3): the light plan is never reassigned after the build; a tier-plan entry changes only
+    through the one write path (`_tier_write`: mode cap, cap_tiers, ceiling last)."""
     tree = ast.parse((REPO / "scanengine" / "guard.py").read_text())
-    assert sorted(set(_assigning_functions(tree, attr))) == ["__init__", "tier_plan_build"]
+    assert sorted(set(_assigning_functions(tree, attr))) == writers
     for f in [*(REPO / "scanengine").rglob("*.py"), *(REPO / "app").rglob("*.py")]:
         text = f.read_text()
         assert f'"{attr}"' not in text and f"'{attr}'" not in text, f

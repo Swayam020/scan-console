@@ -38,7 +38,7 @@ from scanengine import guard as guard_mod
 from scanengine import healthjudge as hj
 from scanengine import lightwire, tiers
 from scanengine.grammar import Ctx, Refused
-from scanengine.guard import Guard, LightDevice, Stopped, WindowEnded
+from scanengine.guard import Guard, LightDevice, Stopped, TierDevice, WindowEnded
 from scanengine.lightwire import CheckAnswer, LightAnswer
 
 REPO = Path(__file__).resolve().parents[1]
@@ -78,7 +78,13 @@ def make_guard(tmp_path, not_after=None, tool_paths=None):
 
 
 def plan(guard, *devices):
+    """The light plan, and (T7a-2: the doors read the current tier from the tier plan) one tier-plan entry per device:
+    a light-read tier (embedded, truly_fragile) stands as infrastructure there, so these door tests keep testing the
+    door; leave_alone and an unknown tier stay as given."""
     guard._light_plan = {r: d for d in devices for r in d.reads}
+    guard._tier_plan = {d.ips: TierDevice(d.ips, tiers.INFRASTRUCTURE if d.tier in tiers.TIERS[:3] else d.tier,
+                                          "test", None, 3, None, None)
+                        for d in devices if type(d.ips) is tuple}
 
 
 def lights(guard, **over):
