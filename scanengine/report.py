@@ -1013,7 +1013,10 @@ def _appendix_tls_ssh(run: RunState, devices: list[dict]) -> dict:
     """E: each TLS issue testssl.sh reported, and each SSH service with a failing algorithm or a
     banner CVE (a clean audit says nothing worth a row)."""
     tls = [{"id": d["id"], "name": _device_name(d), "port": i["port"], "issue": i["id"],
-            "severity": str(i["severity"]).lower(), "finding": i["finding"], "cve": i["cve"]}
+            "severity": str(i["severity"]).lower(), "finding": i["finding"], "cve": i["cve"],
+            # NEXT 396: a capped row prints testssl's own severity beside ours, and why
+            "tool_severity": str(i["tool_severity"]).lower() if i.get("tool_severity") else None,
+            "why": i.get("why") if isinstance(i.get("why"), str) else None}
            for d in devices for i in d.get("tls_issues") or []]
     ssh = [{"id": d["id"], "name": _device_name(d), "port": a["port"], "software": a["software"],
             "fail": ", ".join(a["fail"]), "warn": a["warn"], "cves": ", ".join(a["cves"])}

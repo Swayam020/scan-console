@@ -798,7 +798,8 @@ def test_appendix_e_lists_tls_issues_and_ssh_audits_with_something_to_say(tmp_pa
     e = ctx["appendix_tls_ssh"]
     assert e["tls_checked"] and e["ssh_checked"]
     assert e["tls"] == [{"id": "192.0.2.5", "name": "FILE01", "port": 443, "issue": "TLS1",
-                         "severity": "low", "finding": "offered (deprecated)", "cve": ""}]
+                         "severity": "low", "finding": "offered (deprecated)", "cve": "",
+                         "tool_severity": None, "why": None}]
     assert e["ssh"] == [{"id": "192.0.2.5", "name": "FILE01", "port": 22,
                          "software": "OpenSSH_8.9p1", "fail": "ssh-rsa, hmac-sha1", "warn": 2,
                          "cves": "CVE-2021-41617"}]

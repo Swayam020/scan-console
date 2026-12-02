@@ -353,6 +353,24 @@ TESTSSL_VULNS = {"heartbleed", "CCS", "ticketbleed", "ROBOT", "secure_renego",
                  "DROWN", "LOGJAM", "BEAST", "RC4", "LUCKY13", "winshock", "opossum"}
 TESTSSL_NEVER = ("cert_", "overall_grade", "DNS_CAArecord", "HSTS", "security_headers", "cmdline_")
 TESTSSL_ACT_SEVERITIES = ("MEDIUM", "HIGH", "CRITICAL")
+_TESTSSL_RANK = {"LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+# NEXT 396 (pen ruling 396-Q, 2 Dec; research request R19): ids whose testssl.sh severity overstates the risk, capped (only
+# ever lowered) with a plain reason; the row keeps testssl's own severity as `tool_severity`. Client-initiated
+# renegotiation (CVE-2011-1473): NVD CVSS v2 5.0 MEDIUM.
+TESTSSL_SEVERITY_CAP = {"secure_client_renego": "MEDIUM"}
+TESTSSL_CAP_WHY = {"secure_client_renego": (
+    "a client may start renegotiation, a denial-of-service concern (CVE-2011-1473) disputed by the OpenSSL project, "
+    "not a break of the encryption; rated medium here")}
+
+
+def testssl_capped(row: dict) -> dict:
+    """NEXT 396: a vulnerability row of a capped id above its cap, at the cap, with `tool_severity` (testssl's own) and
+    `why`; any other row as it is. Also applied to a tls.json an older run wrote (inventory), so it is idempotent."""
+    rid, sev = row.get("id"), row.get("severity")
+    cap = TESTSSL_SEVERITY_CAP.get(rid) if isinstance(rid, str) else None
+    if cap is None or row.get("kind") != "vulnerability" or _TESTSSL_RANK.get(sev, 0) <= _TESTSSL_RANK[cap]:
+        return row
+    return {**row, "severity": cap, "tool_severity": sev, "why": TESTSSL_CAP_WHY[rid]}
 
 
 def parse_testssl(path: Path) -> list[dict]:
@@ -377,9 +395,9 @@ def parse_testssl(path: Path) -> list[dict]:
         else:
             continue
         cve = row.get("cve")
-        rows.append({"port": _port_number(row.get("port")), "id": rid, "kind": kind,
-                     "severity": sev, "finding": _text(finding),
-                     "cve": cve if isinstance(cve, str) else ""})
+        rows.append(testssl_capped({"port": _port_number(row.get("port")), "id": rid, "kind": kind,
+                                    "severity": sev, "finding": _text(finding),
+                                    "cve": cve if isinstance(cve, str) else ""}))
     return rows
 
 
