@@ -86,6 +86,31 @@ pinned tls context could not be built, an http read of a tls-then-http port befo
 where it succeeded), a second try of the same read, a read while another read of the same device is in flight. Reads of
 one device start at least LIGHT_GAP_S after the last one ended; Stop wakes that wait and shuts the open read sockets.
 Each read is audited (ALLOWED, then RESULT) and kept in `_light_reads` for the tier judgement (T4, T7a).
+
+NEXT 343 T5 (spec v6 §3, §2.5, §5.2): the health check, three more guard doors on the light plan, each judged by the pure
+`healthjudge` and timed on the wire by `lightwire.check` (the application's answer of the port's kind: the SSH line, the
+TLS handshake, the first byte of an HTTP status line; never a bare connect). Each is refused (audited, the wire never
+reached) exactly as a light read is (shadow mode, Stop, window, hand-off, an IPv4 literal and a port, scope for the
+target and every device address, the plan holding the port for one readable device, its tier, never-ports, the read
+table, N10, the tls kind, a read or check of the device in flight), and baseline and health refuse every address of a
+device in the grow-only `_health_stopped` set (lightread too). The kind is the guard's, from its plan, never the caller's:
+http if (ip, port, http) is planned (https only where that port's tls light read was clean), else tls, else ssh.
+- `baseline(ip, port)`: once per (ip, port), only after a clean light read of that kind (an unclean one records
+  "skipped: no baseline"); two fresh checks (the light read is no sample), the larger kept with the (kind, https) pair
+  in `_baseline`, which health and final_check use as recorded, never re-derived; then one `ping -c 1 -W 1 -n` per
+  address through the guard's own call (`_ping_base`: answered or not). A failed sample: "skipped: no baseline" and the
+  device joins the stopped set as "stopped answering at baseline".
+- `health(ip, port)`: one check against the baseline, kept as `_health_last[(ip, port)] = (time, verdict, seconds)`;
+  FAILED, SLOW, a judge exception or an answer that is no verdict puts the device in the stopped set ("stopped
+  answering" / "stopped: device slowed down"), audited (STOPPED) with the baseline and the time seen.
+- `final_check(ip)`: once per device, only for one with a deep step (`_deep_step_ended`, T7b's to call), 10 s after
+  the last; then under one 30 s wall (the ping family's slot wait included: `_call`'s wall), one check per deep-probed
+  port and one ping, which is not sent when the address's baseline ping got no answer ("ping not sent: no answer at
+  baseline", read as lost); what the wall cuts is "not checked: time". Exempt from the stopped set (it runs after a
+  stop by design) and from a leave_alone cap [J], from nothing else. Kept as `_final[device]`, audited (FINAL).
+All three share lightread's per-address in-flight set and 0.5 s gap (one connection per device, §2.5); T7b's
+cross-family per-device lock replaces both. Stop wakes their waits and shuts their sockets (the light reads' own).
+A Stop or window end during a check records no device stop: the run is over, not the device.
 """
 import hashlib
 import json
@@ -111,7 +136,7 @@ from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling
                                   naabu_rate, nmap_limits, nmap_lone_rate, nmap_max_rate,
                                   nuclei_rl, slots_of, tls_parallel_of)
 from scanengine.scope import Net, Scope, ip_key, parse_ipv4
-from scanengine import autofragile, hvread, hvwire, lightwire, oui, outside_fetch, rules, tiers
+from scanengine import autofragile, healthjudge, hvread, hvwire, lightwire, oui, outside_fetch, rules, tiers
 from scanengine.run import private_mkdir
 from scanengine.webcarry import cookie_list
 from scanengine.tools import scrubbed_environ
@@ -137,6 +162,17 @@ HANDOFF_REFUSAL = ("the auto-fragile hand-off is in progress: no tool may reach 
                    "in place (only the one hypervisor read may)")
 LIGHTREAD = "lightread"          # the light read's name on its audit lines (NEXT 343 T3)
 LIGHT_GAP_S = 0.5                # reads of one device start at least this long after its last one ended (§2.5, Q2)
+HEALTH = "health"                # the health check's name on its audit lines (NEXT 343 T5)
+HEALTH_PING_LOG = "health-ping.log"     # the baseline and final pings' log, in the run folder
+HEALTH_PING_ARGS = ("-c", "1", "-W", "1", "-n")   # one echo request, 1 s to answer, no name resolved (the ping grammar)
+HEALTH_PING_TIMEOUT_S = 5.0      # the ping's call timeout (it answers or gives up within 1 s)
+SKIPPED_NO_BASELINE = "skipped: no baseline"
+STOPPED_SLOW = "stopped: device slowed down"
+STOPPED_SILENT = "stopped answering"
+STOPPED_AT_BASELINE = "stopped answering at baseline"
+STOPPED_UNJUDGED = "stopped: the check could not be judged"
+HEALTH_STOPPED = "health-stopped"   # the refusal's prefix for an address of a stopped device
+WALL_REFUSAL = "final-check wall: the call could not start before the wall"
 
 
 def _light_now() -> float:
@@ -250,6 +286,22 @@ class Guard:
         self._light_busy: set = set()
         self._light_socks: set = set()
         self._light_halt = threading.Event()
+        # NEXT 343 T5: the health record, all guard-side (a stage never reports a result). Per (ip, port): the baseline
+        # (HealthBaseline: its kind/https pair is fixed here), the ports tried and skipped, the last check; per address:
+        # the baseline ping (answered or not) and the grow-only stopped set with its first record; per device (its
+        # address tuple): the deep-probed (ip, port)s and the last deep step's end (T7b fills both through
+        # _deep_step_ended), the final checks tried and their records
+        self._baseline: dict = {}
+        self._baseline_tried: set = set()
+        self._baseline_skip: dict = {}
+        self._ping_base: dict = {}
+        self._health_last: dict = {}
+        self._health_stopped: set = set()
+        self._health_why: dict = {}
+        self._deep_ports: dict = {}
+        self._deep_end: dict = {}
+        self._final_tried: set = set()
+        self._final: dict = {}
 
     def vet(self, tool: str, args: list[str]) -> list[str]:
         try:
@@ -563,6 +615,8 @@ class Guard:
             self._light_scope(x)
         if any(self._light_first.get(x) is False for x in device.ips):
             raise Refused(f"{ip}: its device's first light read got no answer at all, so its other reads are skipped")
+        if any(x in self._health_stopped for x in device.ips):
+            raise Refused(f"{HEALTH_STOPPED}: {ip}: its device was stopped by a health check")
         https = False
         tls_first = port in tiers.TLS_THEN_HTTP_PORTS     # the frozen table decides, never the plan entry (r1)
         if kind == tiers.TLS or (kind == tiers.HTTP and tls_first):
@@ -640,6 +694,385 @@ class Guard:
     def _light_unregister(self, sock) -> None:
         with self._lock:
             self._light_socks.discard(sock)
+
+    # --- NEXT 343 T5: the health check (spec v6 §3; module doc) -----------------------------------------------------------
+    def baseline(self, ip, port) -> "HealthBaseline | None":
+        """The port's baseline (module doc): the HealthBaseline, or None when a sample failed (the port is then skipped
+        and the device stopped). Refused (audited) as the module doc lists; Stopped / WindowEnded as lightread."""
+        args = [_arg(ip), _arg(port)]
+        self._health_on(args)
+        self._still_running(HEALTH, args)
+        try:
+            with self._lock:
+                if self.stopped:
+                    raise _HvStopped("run was stopped")
+                device = self._health_gate(ip, port)
+                if (ip, port) in self._baseline_tried:
+                    raise Refused(f"one baseline only: {ip} {port} was already tried")
+                kind, https = self._health_kind(device, ip, port)
+                self._baseline_tried.add((ip, port))
+                self._light_busy.update(device.ips)
+                last = self._last_end(device)
+        except Refused as exc:
+            self._health_refused(args, exc)
+        try:
+            return self._baseline_run(ip, port, device, kind, https, last, args)
+        finally:
+            self._health_release(device)
+
+    def health(self, ip, port) -> str:
+        """One check of a baselined port (module doc): healthjudge's PASS, SLOW or FAILED, kept guard-side."""
+        args = [_arg(ip), _arg(port)]
+        self._health_on(args)
+        self._still_running(HEALTH, args)
+        try:
+            with self._lock:
+                if self.stopped:
+                    raise _HvStopped("run was stopped")
+                device = self._health_gate(ip, port)
+                base = self._baseline.get((ip, port))
+                if base is None:
+                    raise Refused(f"{ip} {port}: no baseline for this port, so no health check")
+                if not _baseline_ok(base):
+                    raise Refused(f"{ip} {port}: its baseline record cannot be read")
+                self._health_pair_vet(device, ip, port, base.kind)
+                self._light_busy.update(device.ips)
+                last = self._last_end(device)
+        except Refused as exc:
+            self._health_refused(args, exc)
+        try:
+            self._health_gap(last)
+            answer, stopped, ended = self._health_wire(ip, port, base.kind, base.https, args, "check")
+            now = _light_now()
+            if stopped or ended:
+                self._health_result(args, ip, port, "check", answer, stopped, ended)
+            verdict, judged = self._judge(base.seconds, answer)
+            with self._lock:
+                self._health_last[(ip, port)] = (now, verdict, answer.seconds)
+            self._health_result(args, ip, port, "check", answer, False, False, verdict=verdict, baseline=base.seconds)
+            if verdict != healthjudge.PASS:
+                reason = (STOPPED_UNJUDGED if not judged else STOPPED_SLOW if verdict == healthjudge.SLOW
+                          else STOPPED_SILENT)
+                self._health_stop(device, ip, port, reason, base.seconds, answer.seconds, now, args)
+            return verdict
+        finally:
+            self._health_release(device)
+
+    def final_check(self, ip) -> "FinalRecord":
+        """The device's final check (module doc): its FinalRecord, kept in `_final[device]` and audited."""
+        args = [_arg(ip)]
+        self._health_on(args)
+        self._still_running(HEALTH, args)
+        try:
+            with self._lock:
+                if self.stopped:
+                    raise _HvStopped("run was stopped")
+                device = self._health_gate(ip, None)
+                ports = self._deep_ports.get(device.ips)
+                if not ports:
+                    raise Refused(f"{ip}: no deep step on its device, so no final check")
+                if device.ips in self._final_tried:
+                    raise Refused(f"one final check only: {ip}'s device already had one")
+                todo = sorted(ports, key=lambda p: (ip_key(p[0]), p[1]))
+                bases = {p: self._baseline.get(p) for p in todo}
+                ping_base = self._ping_base.get(ip)
+                end = self._deep_end.get(device.ips)
+                self._final_tried.add(device.ips)
+                self._light_busy.update(device.ips)
+                last = self._last_end(device)
+        except Refused as exc:
+            self._health_refused(args, exc)
+        try:
+            return self._final_run(ip, device, todo, bases, ping_base, end, last, args)
+        finally:
+            self._health_release(device)
+
+    def _deep_step_ended(self, ip, port) -> None:
+        """T7b's call when a tier deep step on (ip, port) ended (in T5 only tests call it): the device's deep-probed
+        ports and its last step's end, which final_check reads. Refused (audited) off the plan."""
+        try:
+            with self._lock:
+                if not lightwire.ipv4_literal(ip) or type(port) is not int or not 1 <= port <= 65535:
+                    raise Refused("not a deep step: an IPv4 address and a port")
+                if self._light_plan is None:
+                    raise Refused("no light-read plan")
+                device = self._health_device(ip, port)
+                self._deep_ports.setdefault(device.ips, set()).add((ip, port))
+                self._deep_end[device.ips] = _light_now()
+        except Refused as exc:
+            self._audit({"result": "REFUSED", "tool": HEALTH, "args": [_arg(ip), _arg(port)], "step": "deep-ended",
+                         "reason": str(exc)})
+            raise
+
+    def _health_on(self, args: list) -> None:
+        if tiers.FRAGILE_TIERS_ON is not True:
+            self._audit({"result": "REFUSED", "tool": HEALTH, "args": args,
+                         "reason": "fragile tiers are off (shadow mode): no health check"})
+            raise Refused("fragile tiers are off (shadow mode): no health check")
+
+    def _health_refused(self, args: list, exc: Refused):
+        self._audit({"result": "REFUSED", "tool": HEALTH, "args": args, "reason": str(exc)})
+        if isinstance(exc, _HvStopped):
+            raise Stopped("run was stopped") from None
+        raise Refused(str(exc)) from None
+
+    def _health_release(self, device) -> None:
+        with self._lock:
+            self._light_busy.difference_update(device.ips)
+            now = _light_now()
+            for x in device.ips:
+                self._light_last[x] = now
+
+    def _last_end(self, device):
+        ends = [self._light_last[x] for x in device.ips if x in self._light_last]
+        return max(ends) if ends else None
+
+    def _health_gate(self, ip, port):
+        """Under `_lock`: the device a health door may reach (port None: final_check, by address), or Refused."""
+        final = port is None
+        if self._handoff:
+            raise Refused(HANDOFF_REFUSAL)
+        if not lightwire.ipv4_literal(ip) or not final and (type(port) is not int or not 1 <= port <= 65535):
+            raise Refused("not a health check: an IPv4 address and a port")
+        self._light_scope(ip)
+        if self._light_plan is None:
+            raise Refused("no light-read plan: a health check needs the guard's own plan first")
+        device = self._health_device(ip, port)
+        if device.tier not in tiers.TIERS:
+            raise Refused(f"{ip}: its device has no tier the guard knows ({device.tier!r})")
+        if device.tier == tiers.LEAVE_ALONE and not final:
+            raise Refused(f"{ip}: its device is leave_alone")
+        for x in device.ips:
+            self._light_scope(x)
+        if any(self._light_first.get(x) is False for x in device.ips):
+            raise Refused(f"{ip}: its device's first light read got no answer at all, so it gets no health check")
+        if not final and any(x in self._health_stopped for x in device.ips):
+            raise Refused(f"{HEALTH_STOPPED}: {ip}: its device was stopped by a health check")
+        if self._light_busy.intersection(device.ips):
+            raise Refused(f"{ip}: a read or check of its device is in flight")
+        if not final and (port in tiers.NEVER_PORTS or port in device.never):
+            raise Refused(f"{ip} {port}: a never-port, never checked")
+        return device
+
+    def _health_device(self, ip, port):
+        """Under `_lock`: the one readable LightDevice the plan holds for (ip, port) under any read kind (port None:
+        for any planned read of ip), or Refused."""
+        try:
+            if port is None:
+                found = [d for k, d in self._light_plan.items()
+                         if type(k) is tuple and len(k) == 3 and type(k[0]) is str and k[0] == ip]
+            else:
+                found = [d for d in (self._light_plan.get((ip, port, k)) for k in tiers.READ_KINDS) if d is not None]
+        except Exception:
+            raise Refused("the light-read plan cannot be read") from None
+        where = ip if port is None else f"{ip} {port}"
+        if not found:
+            raise Refused(f"not a planned port: {where}" if port is not None else f"not a planned address: {ip}")
+        device = found[0]
+        if any(d is not device for d in found) or not _light_device_ok(device) or ip not in device.ips:
+            raise Refused(f"the plan's entry for {where} cannot be read")
+        if port is not None and any(self._light_plan.get((ip, port, k)) is device and (ip, port, k) not in device.reads
+                                    for k in tiers.READ_KINDS):
+            raise Refused(f"the plan's entry for {where} cannot be read")
+        return device
+
+    def _health_kind(self, device, ip, port) -> tuple:
+        """Under `_lock`: the (kind, https) pair of the port's checks, from the guard's own plan and light reads (module
+        doc), never the caller's; Refused unless that kind's light read ended clean ("skipped: no baseline" recorded)."""
+        plan = self._light_plan
+        kind = next(k for k in (tiers.HTTP, tiers.TLS, tiers.SSH) if plan.get((ip, port, k)) is device)
+        https = False
+        if kind == tiers.HTTP and port in tiers.TLS_THEN_HTTP_PORTS:
+            tls = self._light_reads.get((ip, port, tiers.TLS))
+            https = type(tls) is lightwire.LightAnswer and tls.error is None
+        self._health_pair_vet(device, ip, port, kind)
+        light = self._light_reads.get((ip, port, kind))
+        if light is None:
+            raise Refused(f"{ip} {port}: no light read of this port yet ({kind})")
+        want = ("https" if https else "http") if kind == tiers.HTTP else None
+        if not (type(light) is lightwire.LightAnswer and light.error is None and light.answered is True
+                and light.scheme == want):
+            self._baseline_skip[(ip, port)] = SKIPPED_NO_BASELINE
+            raise Refused(f"{ip} {port}: {SKIPPED_NO_BASELINE} (its {kind} light read did not end clean)")
+        return kind, https
+
+    def _health_pair_vet(self, device, ip, port, kind) -> None:
+        if not tiers.table_allows(port, kind, device.ssh_named):
+            raise Refused(f"{port} {kind}: not on the guard's read table")
+        if kind == tiers.TLS or (kind == tiers.HTTP and port in tiers.TLS_THEN_HTTP_PORTS):
+            if not lightwire.tls_ready():
+                raise Refused(f"{ip} {port}: the tls kind is disabled (the pinned context could not be built)")
+
+    def _health_gap(self, last) -> None:
+        if last is not None:
+            gap = last + LIGHT_GAP_S - _light_now()
+            if gap > 0:
+                _light_wait(self._light_halt, gap)
+
+    def _health_wire(self, ip, port, kind, https, args, step, sample=None, cap=None) -> tuple:
+        """One check on the wire: (CheckAnswer, stopped, window ended). Its wall: WALL_S, capped by the window and by
+        `cap` (the final check's wall). A Stop or the window's end before it: Stopped / WindowEnded, nothing sent."""
+        left = self._still_running(HEALTH, args)
+        self._audit({"result": "ALLOWED", "tool": HEALTH, "args": args, "step": step, "sample": sample, "ip": ip,
+                     "port": port, "kind": kind,
+                     "scheme": ("https" if https else "http") if kind == tiers.HTTP else None})
+        wall = lightwire.WALL_S if left is None else max(0.0, min(lightwire.WALL_S, left))
+        if cap is not None:
+            wall = max(0.0, min(wall, cap))
+        try:
+            answer = lightwire.check(ip, port, kind, https=https, wall_s=wall, register=self._light_register,
+                                     unregister=self._light_unregister)
+        except Exception:                                # check never raises; were it to, the check failed
+            answer = None
+        if type(answer) is not lightwire.CheckAnswer:
+            answer = lightwire.CheckAnswer(kind=kind, ok=False, error="error")
+        with self._lock:
+            stopped = self.stopped
+        ended = not stopped and (self.window_left() is not None and self.window_left() <= 0)
+        if stopped or ended:
+            answer = replace(answer, ok=False, error="stopped")
+        return answer, stopped, ended
+
+    def _health_result(self, args, ip, port, step, answer, stopped, ended, sample=None, **extra) -> None:
+        """The RESULT line of one check; then Stopped / WindowEnded when either came during it."""
+        self._audit({"result": "RESULT", "tool": HEALTH, "args": args, "step": step, "sample": sample, "ip": ip,
+                     "port": port, "kind": answer.kind, "ok": answer.ok, "error": answer.error,
+                     "seconds": answer.seconds, "bytes_read": answer.bytes_read, "writes": answer.writes, **extra})
+        if stopped:
+            raise Stopped("run was stopped")
+        if ended:
+            raise WindowEnded(WINDOW_ENDED)
+
+    def _judge(self, base, answer) -> tuple:
+        """(verdict, judged): healthjudge's verdict, or (FAILED, False) when it raised or gave no verdict (I8)."""
+        try:
+            verdict = healthjudge.verdict(base, answer)
+            if type(verdict) is str and verdict in healthjudge.VERDICTS:
+                return verdict, True
+        except Exception:
+            pass
+        return healthjudge.FAILED, False
+
+    def _health_stop(self, device, ip, port, reason, base, seconds, now, args) -> None:
+        """The device joins the grow-only stopped set (every address; the first record kept), audited."""
+        record = {"reason": reason, "ip": ip, "port": port, "baseline": base, "seconds": seconds, "seen": now}
+        with self._lock:
+            for x in device.ips:
+                self._health_stopped.add(x)
+                self._health_why.setdefault(x, record)
+        self._audit({"result": "STOPPED", "tool": HEALTH, "args": args, "device": list(device.ips), **record})
+
+    def _baseline_run(self, ip, port, device, kind, https, last, args):
+        samples = []
+        for n in range(1, healthjudge.BASELINE_SAMPLES + 1):
+            self._health_gap(last)
+            answer, stopped, ended = self._health_wire(ip, port, kind, https, args, "baseline", sample=n)
+            last = _light_now()
+            self._health_result(args, ip, port, "baseline", answer, stopped, ended, sample=n)
+            samples.append(answer)
+            try:
+                clean = healthjudge.clean_seconds(answer)
+            except Exception:
+                clean = None
+            if not _is_seconds(clean):
+                break                                   # one failed sample is enough: no second connection
+        try:
+            seconds = healthjudge.baseline(samples)
+        except Exception:
+            seconds = None
+        scheme = ("https" if https else "http") if kind == tiers.HTTP else None
+        if not _is_seconds(seconds):
+            with self._lock:
+                self._baseline_skip[(ip, port)] = SKIPPED_NO_BASELINE
+            self._audit({"result": "BASELINE", "tool": HEALTH, "args": args, "ip": ip, "port": port, "kind": kind,
+                         "scheme": scheme, "baseline": None, "reason": SKIPPED_NO_BASELINE})
+            self._health_stop(device, ip, port, STOPPED_AT_BASELINE, None, samples[-1].seconds, last, args)
+            return None
+        with self._lock:
+            pinged = ip in self._ping_base
+        if not pinged:
+            self._health_gap(last)
+            answered = self._health_ping(ip) == healthjudge.ANSWERED
+            with self._lock:
+                self._ping_base.setdefault(ip, answered)
+        record = HealthBaseline(kind=kind, https=https, seconds=seconds, samples=tuple(a.seconds for a in samples))
+        with self._lock:
+            self._baseline[(ip, port)] = record
+            ping = self._ping_base.get(ip)
+        self._audit({"result": "BASELINE", "tool": HEALTH, "args": args, "ip": ip, "port": port, "kind": kind,
+                     "scheme": scheme, "baseline": seconds,
+                     "ping": healthjudge.ANSWERED if ping is True else healthjudge.LOST})
+        return record
+
+    def _health_ping(self, ip, wall_s=None) -> str:
+        """One `ping -c 1 -W 1 -n ip` through the guard's own call (its grammar, audit, slot): ANSWERED on exit 0, LOST
+        otherwise (no reply, refused, timed out); NOT_CHECKED when the wall cut it. Stopped / WindowEnded propagate."""
+        timeout = HEALTH_PING_TIMEOUT_S if wall_s is None else min(HEALTH_PING_TIMEOUT_S, wall_s)
+        try:
+            rc = self._call("ping", [*HEALTH_PING_ARGS, ip], HEALTH_PING_LOG, timeout, wall_s=wall_s)
+        except Stopped:
+            raise
+        except _WallReached:
+            return healthjudge.NOT_CHECKED
+        except subprocess.TimeoutExpired:
+            walled = wall_s is not None and wall_s < HEALTH_PING_TIMEOUT_S
+            return healthjudge.NOT_CHECKED if walled else healthjudge.LOST
+        except Exception:
+            return healthjudge.LOST
+        return healthjudge.ANSWERED if type(rc) is int and rc == 0 else healthjudge.LOST
+
+    def _final_run(self, ip, device, todo, bases, ping_base, end, last, args) -> "FinalRecord":
+        if end is not None:
+            wait = end + healthjudge.FINAL_DELAY_S - _light_now()
+            if wait > 0:
+                _light_wait(self._light_halt, wait)
+        self._still_running(HEALTH, args)               # a Stop or the window's end during the wait: no check
+        wall_end = _light_now() + healthjudge.FINAL_WALL_S
+        results = {}
+        for x, p in todo:
+            base = bases.get((x, p))
+            if not _baseline_ok(base) or p in tiers.NEVER_PORTS or p in device.never:
+                results[(x, p)] = healthjudge.FAILED      # never checked without its own baseline: counts as lost
+                continue
+            if not self._final_gap(last, wall_end):
+                results[(x, p)] = healthjudge.NOT_CHECKED
+                continue
+            answer, stopped, ended = self._health_wire(x, p, base.kind, base.https, args, "final",
+                                                       cap=wall_end - _light_now())
+            last = _light_now()
+            if stopped or ended:
+                self._health_result(args, x, p, "final", answer, stopped, ended)
+            verdict, _ = self._judge(base.seconds, answer)
+            results[(x, p)] = verdict
+            self._health_result(args, x, p, "final", answer, False, False, verdict=verdict, baseline=base.seconds)
+        if ping_base is not True:
+            ping = healthjudge.PING_NOT_SENT
+        elif not self._final_gap(last, wall_end):
+            ping = healthjudge.NOT_CHECKED
+        else:
+            ping = self._health_ping(ip, wall_s=wall_end - _light_now())
+        try:
+            verdict = healthjudge.final_verdict(results, ping)
+            if type(verdict) is not str or verdict not in (healthjudge.ANSWERING, healthjudge.ENTIRELY):
+                verdict = healthjudge.ENTIRELY
+        except Exception:
+            verdict = healthjudge.ENTIRELY                # fail closed: the cautious reading
+        record = FinalRecord(verdict=verdict, ports=tuple(results.items()), ping=ping)
+        with self._lock:
+            self._final[device.ips] = record
+        self._audit({"result": "FINAL", "tool": HEALTH, "args": args, "device": list(device.ips), "verdict": verdict,
+                     "ports": [[x, p, r] for (x, p), r in results.items()], "ping": ping})
+        return record
+
+    def _final_gap(self, last, wall_end) -> bool:
+        """Wait out the gap before the next final-check request; False (no wait) when it would end at or past the wall,
+        or the wall has passed."""
+        gap = 0.0 if last is None else last + LIGHT_GAP_S - _light_now()
+        if _light_now() + max(gap, 0.0) >= wall_end:
+            return False
+        if gap > 0:
+            _light_wait(self._light_halt, gap)
+        return _light_now() < wall_end
 
     def _audit_allowed(self, tool: str, final: list[str], targets: list[str],
                        names: tuple[str, ...], slot: Slot | None = None,
@@ -961,6 +1394,13 @@ class Guard:
         (what a grammar reads may have changed during the wait) and write the ALLOWED line with the
         slot; start the tool. The slot is released however the call ends. `exclusive`: the stage
         says this call runs alone, so it waits for and holds every slot of its family."""
+        return self._call(tool, args, log_name, timeout, exclusive=exclusive)
+
+    def _call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None, *,
+              exclusive: bool = False, wall_s: float | None = None) -> int:
+        """`call`, plus the guard's own wall for its own calls (NEXT 343 T5: the final check's ping): `wall_s` seconds
+        from now bound the wait for the slot and the tool's timeout, as the window does, and can only shorten either.
+        A wait or a start past it is refused (audited) with _WallReached. No stage reaches this: `call` passes none."""
         left = self._still_running(tool, args)
         try:
             final, targets, names = self._vet_args(tool, args, exclusive)
@@ -968,10 +1408,18 @@ class Guard:
             self._audit({"result": "REFUSED", "tool": tool, "args": list(args), "reason": str(exc)})
             raise
         deadline = None if left is None else time.monotonic() + left
+        wall_at, walled = None, False
+        if wall_s is not None:
+            wall_at = time.monotonic() + max(0.0, wall_s)
+            walled = deadline is None or wall_at < deadline
+            deadline = wall_at if walled else deadline
         try:
             slot = self.budget.acquire(FAMILY.get(tool, tool), _call_ips(final, targets), deadline,
                                        exclusive=exclusive)
         except Budget.Expired:
+            if walled:
+                self._audit({"result": "REFUSED", "tool": tool, "args": list(args), "reason": WALL_REFUSAL})
+                raise _WallReached(WALL_REFUSAL) from None
             self._audit({"result": "REFUSED", "tool": tool, "args": list(args),
                          "reason": WINDOW_ENDED})
             raise WindowEnded(WINDOW_ENDED) from None
@@ -982,6 +1430,12 @@ class Guard:
         try:
             left = self._still_running(tool, args)       # the wait may have outlived either
             final, targets, names = self._vet_again(tool, args, slot, exclusive)
+            if wall_at is not None:
+                rest = wall_at - time.monotonic()
+                if rest <= 0:
+                    self._audit({"result": "REFUSED", "tool": tool, "args": list(args), "reason": WALL_REFUSAL})
+                    raise _WallReached(WALL_REFUSAL)
+                timeout = rest if timeout is None else min(timeout, rest)
             self._audit_allowed(tool, final, targets, names, slot, exclusive)
             return self._run(tool, args, [self.tool_paths[tool], *final], log_name, timeout, left)
         finally:
@@ -1161,6 +1615,37 @@ class HvSources:
 
 class _HvStopped(Refused):
     """A Stop seen inside hvread's locked vet: audited as a refusal, raised as Stopped."""
+
+
+class _WallReached(Refused):
+    """The guard's own wall (`Guard._call`'s wall_s, NEXT 343 T5) passed before the call could start."""
+
+
+@dataclass(frozen=True)
+class HealthBaseline:
+    """One port's baseline (NEXT 343 T5): the kind and https pair it was taken with (health and final_check use exactly
+    this pair), the larger of the two samples, and both samples' seconds."""
+    kind: str
+    https: bool
+    seconds: float
+    samples: tuple
+
+
+@dataclass(frozen=True)
+class FinalRecord:
+    """One device's final check (NEXT 343 T5): the verdict, ((ip, port), result) per deep-probed port, the ping."""
+    verdict: str
+    ports: tuple
+    ping: str
+
+
+def _is_seconds(value) -> bool:
+    return type(value) in (int, float) and value == value and 0 <= value < float("inf")
+
+
+def _baseline_ok(base) -> bool:
+    return (type(base) is HealthBaseline and type(base.kind) is str and base.kind in tiers.READ_KINDS
+            and type(base.https) is bool and (not base.https or base.kind == tiers.HTTP) and _is_seconds(base.seconds))
 
 
 @dataclass(frozen=True)

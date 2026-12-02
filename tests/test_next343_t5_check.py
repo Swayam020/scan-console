@@ -81,7 +81,7 @@ def test_tls_times_the_handshake_with_no_sni_and_sends_nothing_after(serve, cert
     srv = serve(lambda s, conn: s.read_rest(conn), ctx_modern(certs))
     a = lightwire.check(LOCAL, srv.port, "tls")
     assert (a.ok, a.error, a.writes) == (True, None, 0), a
-    assert srv.sni == [None] and srv.handshakes == 1
+    assert wait_for(lambda: srv.handshakes == 1) and srv.sni == [None]       # the server counts after the client returns
     assert wait_for(lambda: srv.received == [b""]), srv.received
 
 
