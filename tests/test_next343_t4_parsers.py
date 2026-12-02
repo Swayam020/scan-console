@@ -405,6 +405,29 @@ def test_an_inner_length_that_runs_past_its_parent_is_none():
     assert cert_facts(bad) is None
 
 
+@pytest.mark.parametrize("raw, ok", [
+    (b"\x0c\x05hello", True),                     # the same value, minimal
+    (b"\x0c\x81\x05hello", False),                # long form for a short length
+    (b"\x0c\x82\x00\x05hello", False),            # a leading zero length byte
+    (b"\x0c\x80hello\x00\x00", False),            # indefinite
+], ids=["minimal", "nonminimal-81", "nonminimal-82", "indefinite"])
+def test_a_length_encoding_inside_a_valid_certificate_must_be_minimal_and_definite(raw, ok):
+    subject = seq(tlv(0x31, seq(oid(CN), raw)))
+    assert (cert_facts(cert(tbs(subject=subject))) is not None) is ok
+
+
+def test_a_high_tag_number_anywhere_is_none():
+    assert cert_facts(cert(tbs(tail=tlv(0xA3, seq(b"\x04\x01\x00"))))) is not None
+    assert cert_facts(cert(tbs(tail=tlv(0xA3, seq(b"\x9f\x02\x01\x00"))))) is None
+
+
+def test_more_elements_than_max_tlvs_is_none():
+    """A real certificate has a few hundred elements; past MAX_TLVS the walk stops (each OU adds four)."""
+    assert lightjudge.MAX_TLVS == 4096
+    assert cert_facts(cert(tbs(issuer=name(*[(OU, 0x0C, b"u")] * 1000)))) is not None
+    assert cert_facts(cert(tbs(issuer=name(*[(OU, 0x0C, b"u")] * 1030)))) is None
+
+
 def test_deep_nesting_is_none():
     deep = b"\x05\x00"
     for _ in range(40):
