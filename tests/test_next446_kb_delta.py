@@ -227,12 +227,63 @@ def _redirect_to(target):
     return first
 
 
+DATED = "https://epss.empiricalsecurity.com/epss_scores-2026-12-03.csv.gz"
+DATED_NEXT = "https://epss.empiricalsecurity.com/epss_scores-2026-12-04.csv.gz"
+
+
 def test_a_same_host_redirect_keeps_the_condition_and_its_304_counts(tmp_path, monkeypatch):
-    dated = "https://epss.empiricalsecurity.com/epss_scores-2026-12-03.csv.gz"
-    h = _install(monkeypatch, [_redirect_to(dated), (304, {}, b"")])
-    r = https_get(EPSS_CURRENT, dest=tmp_path / "d", max_bytes=1024, condition=COND)
+    # r1 (safety r0 SHOULD-1): the condition goes to the URL whose response gave the validators (the dated file)
+    h = _install(monkeypatch, [_redirect_to(DATED), (304, {}, b"")])
+    r = https_get(EPSS_CURRENT, dest=tmp_path / "d", max_bytes=1024,
+                  condition=Validators(etag=ETAG, last_modified=LM, at_url=DATED))
     assert r.unchanged is True
+    assert "if-none-match" not in h.headers[0] and "if-modified-since" not in h.headers[0]
     assert h.headers[1]["if-none-match"] == ETAG and h.headers[1]["if-modified-since"] == LM
+
+
+def test_r1_a_304_from_the_stable_url_itself_is_an_error(tmp_path, monkeypatch):
+    # safety r0 SHOULD-1: the stable URL answering 304 for the dated file's validators would freeze EPSS for 7 days
+    h = _install(monkeypatch, [(304, {}, b"")])
+    with pytest.raises(HttpError, match="304"):
+        https_get(EPSS_CURRENT, dest=tmp_path / "d", max_bytes=1024,
+                  condition=Validators(etag=ETAG, last_modified=LM, at_url=DATED))
+    assert "if-none-match" not in h.headers[0] and "if-modified-since" not in h.headers[0]
+
+
+def test_r1_a_redirect_to_a_new_dated_file_sends_no_condition(tmp_path, monkeypatch):
+    h = _install(monkeypatch, [_redirect_to(DATED_NEXT), (200, {"ETag": ETAG}, b"new day")])
+    dest = tmp_path / "d"
+    r = https_get(EPSS_CURRENT, dest=dest, max_bytes=1024,
+                  condition=Validators(etag=ETAG, last_modified=LM, at_url=DATED))
+    assert "if-none-match" not in h.headers[1] and "if-modified-since" not in h.headers[1]
+    assert r.unchanged is False and dest.read_bytes() == b"new day" and r.final_url == DATED_NEXT
+
+
+def test_r1_a_304_on_a_new_dated_file_is_an_error(tmp_path, monkeypatch):
+    _install(monkeypatch, [_redirect_to(DATED_NEXT), (304, {}, b"")])
+    with pytest.raises(HttpError, match="304"):
+        https_get(EPSS_CURRENT, dest=tmp_path / "d", max_bytes=1024,
+                  condition=Validators(etag=ETAG, last_modified=LM, at_url=DATED))
+
+
+def test_r1_check_a_304_from_the_stable_url_itself_is_an_error(monkeypatch):
+    _install(monkeypatch, [(304, {}, b"")])
+    with pytest.raises(HttpError, match="304"):
+        https_check(EPSS_CURRENT, condition=Validators(etag=ETAG, last_modified=LM, at_url=DATED), timeout=30.0,
+                    deadline_at=None)
+
+
+@pytest.mark.parametrize("sent_back", ['"other"', 'W/"other"'])
+def test_r1_a_304_carrying_another_etag_is_an_error(tmp_path, monkeypatch, sent_back):
+    # safety r0 nit 5
+    _install(monkeypatch, [(304, {"ETag": sent_back}, b"")])
+    with pytest.raises(HttpError, match="304"):
+        https_get(KEV_JSON, dest=tmp_path / "d", max_bytes=1024, condition=COND)
+
+
+def test_r1_a_304_carrying_the_weak_form_of_the_stored_etag_counts(tmp_path, monkeypatch):
+    _install(monkeypatch, [(304, {"ETag": "W/" + ETAG}, b"")])
+    assert https_get(KEV_JSON, dest=tmp_path / "d", max_bytes=1024, condition=COND).unchanged is True
 
 
 def test_pen_pin_a_redirect_to_another_allowed_host_drops_the_condition(tmp_path, monkeypatch):
@@ -395,6 +446,25 @@ def test_unclean_validators_are_not_stored(store):
     assert store.condition("kev", KEV_JSON, now=NOW) is None
 
 
+def test_r1_unclean_validators_never_reach_the_table(store):
+    # safety r0 M22: cleaned on write, not only on read
+    store.set_meta(_meta(etag="no-quotes", lm=LM))
+    assert [tuple(r) for r in store._db.execute("SELECT etag, last_modified FROM validators")] == [(None, LM)]
+    store.set_meta(_meta(etag=ETAG, lm="later"))
+    assert [tuple(r) for r in store._db.execute("SELECT etag, last_modified FROM validators")] == [(ETAG, None)]
+
+
+def test_r1_the_validators_keep_the_url_that_sent_them(store):
+    store.set_meta(FeedMeta(**{**_meta("epss", EPSS_CURRENT).__dict__, "validator_url": DATED}))
+    assert store.condition("epss", EPSS_CURRENT, now=NOW) == Validators(etag=ETAG, last_modified=LM, at_url=DATED)
+
+
+def test_r1_validators_from_another_host_are_not_kept(store):
+    store.set_meta(FeedMeta(**{**_meta("epss", EPSS_CURRENT).__dict__, "validator_url": KEV_JSON}))
+    assert store.condition("epss", EPSS_CURRENT, now=NOW) is None
+    assert store._db.execute("SELECT COUNT(*) FROM validators").fetchone()[0] == 0
+
+
 @pytest.mark.parametrize("age, sent", [(timedelta(days=6, hours=23), True), (timedelta(days=7, seconds=1), False),
                                        (timedelta(days=-2), False)])
 def test_a_validator_older_than_seven_days_sends_no_condition(store, age, sent):
@@ -424,11 +494,12 @@ def test_the_meta_row_and_its_validator_are_one_transaction(store, monkeypatch):
             return getattr(real, name)
 
     monkeypatch.setattr(type(store), "_db", property(lambda self: Boom()))
+    newer = FeedMeta(**{**_meta(etag='"new"').__dict__, "retrieved_at": NOW.isoformat(), "content_sha256": "1" * 64})
     with pytest.raises(sqlite3.OperationalError):
-        store.set_meta(_meta(etag='"new"'))
+        store.set_meta(newer)
     monkeypatch.undo()
-    assert store.get_meta("kev").etag == '"old"'
-    assert store.get_meta("kev").retrieved_at == _meta().retrieved_at
+    got = store.get_meta("kev")          # r1 (safety r0 M12): the meta row did not move either
+    assert got.etag == '"old"' and got.content_sha256 == "0" * 64 and got.retrieved_at == _meta().retrieved_at
 
 
 def test_an_old_store_without_the_table_reads_no_condition(tmp_path):
@@ -483,6 +554,67 @@ def test_kev_stores_its_validators_then_sends_them(store, tmp_path):
     assert calls == [(KEV_JSON, Validators(etag=ETAG, last_modified=LM))]       # no licence fetch when unchanged
     assert meta == before and store.get_meta("kev") == before
     assert store.is_kev("CVE-0000-3001")
+
+
+def test_r1_kev_unchanged_with_a_meta_row_but_no_validator_is_an_error(store, tmp_path):
+    # safety r0 M5: pen pin 1's "meta row present, no validator" case at the fetcher
+    calls: list = []
+    store.set_meta(_meta(etag=None, lm=None))
+    before = store.get_meta("kev")
+    with pytest.raises(HttpError):
+        fetch_kev(store, allow_network=True, http_get=_server(_kev_files(), calls, unchanged={KEV_JSON}),
+                  work_dir=tmp_path / "w")
+    assert calls == [(KEV_JSON, None)] and store.get_meta("kev") == before
+
+
+def test_r1_a_failed_epss_import_drops_its_validator(store, tmp_path, monkeypatch):
+    # safety r0 nit 6: rows partly replaced + the old validator = a 304 would keep the half table for 7 days
+    import gzip
+    from scanengine.vulnkb import epss as epss_mod
+    files = {EPSS_CURRENT: gzip.compress((FX / "epss" / "epss_scores-synthetic.csv").read_bytes())}
+    fetch_epss(store, allow_network=True, http_get=_server(files, []), work_dir=tmp_path / "w")
+    assert store.condition("epss", EPSS_CURRENT, now=datetime.now(timezone.utc)) is not None
+
+    def half(fp, s):
+        s._db.execute("DELETE FROM epss")        # committed chunks of a replace that then fails
+        s._maybe_commit()
+        raise ValueError("bad row")
+
+    monkeypatch.setattr(epss_mod, "stream_import_epss_csv", half)
+    with pytest.raises(ValueError):
+        fetch_epss(store, allow_network=True, http_get=_server(files, [], etag='"new"'), work_dir=tmp_path / "w")
+    assert store.condition("epss", EPSS_CURRENT, now=datetime.now(timezone.utc)) is None
+
+
+def test_r1_epss_keeps_the_dated_url_its_validators_came_from(store, tmp_path):
+    import gzip
+    files = {EPSS_CURRENT: gzip.compress((FX / "epss" / "epss_scores-synthetic.csv").read_bytes())}
+    base = _server(files, [])
+
+    def redirected(url, **kw):
+        r = base(url, **kw)
+        return HttpGetResult(**{**r.__dict__, "final_url": DATED})
+
+    fetch_epss(store, allow_network=True, http_get=redirected, work_dir=tmp_path / "w")
+    assert store.condition("epss", EPSS_CURRENT, now=datetime.now(timezone.utc)).at_url == DATED
+
+
+def test_r1_an_oval_licence_failure_stops_the_run(store, tmp_path):
+    # safety r0 SHOULD-3: one licence try, not one per changed file (base 6b5c5fa0: 1 request)
+    files, calls = _oval_files(), []
+    inner = _server(files, calls)
+
+    def http_get(url, **kw):
+        if url == OVAL_LICENSE:
+            calls.append((url, None))
+            raise HttpError("http 503")
+        return inner(url, **kw)
+
+    with pytest.raises(HttpError):
+        fetch_ubuntu_oval(store, allow_network=True, http_get=http_get, work_dir=tmp_path / "w",
+                          releases=("jammy", "noble"))
+    assert [u for u, _ in calls] == [OVAL_CVE_BZ2.format(release="jammy"), OVAL_LICENSE]
+    assert list(store.iter_meta()) == [] and not list((tmp_path / "w").glob("*.bz2"))
 
 
 def test_pen_pin_kev_unchanged_without_a_condition_is_an_error(store, tmp_path):
@@ -801,3 +933,20 @@ def test_check_refuses_a_store_with_an_unfinished_wal(tmp_path):
     before = _snapshot(tmp_path)
     r = _check(path, Net(), feeds=["kev"])
     assert r.exit_code == 1 and r.lines[0] == "store: error: OperationalError" and _snapshot(tmp_path) == before
+
+
+def test_r1_check_follows_a_symlinked_store_to_its_wal(tmp_path):
+    # safety r0 SHOULD-2: SQLite keeps the -wal beside the target, not beside the link
+    path = _kb(tmp_path, feeds=("kev",))
+    link = tmp_path / "link.sqlite"
+    link.symlink_to(path)
+    Path(str(path) + "-wal").write_bytes(b"x" * 64)
+    r = _check(link, Net(), feeds=["kev"])
+    assert r.exit_code == 1 and r.lines[0] == "store: error: OperationalError"
+
+
+def test_r1_check_refuses_a_store_with_a_leftover_rollback_journal(tmp_path):
+    path = _kb(tmp_path, feeds=("kev",))
+    Path(str(path) + "-journal").write_bytes(b"x" * 64)
+    r = _check(path, Net(), feeds=["kev"])
+    assert r.exit_code == 1 and r.lines[0] == "store: error: OperationalError"
