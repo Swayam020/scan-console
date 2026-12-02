@@ -94,6 +94,26 @@ MEDICAL_MAKERS = ["GE Healthcare", "GE Medical System(China) Co., Ltd.", "Philip
                   "Carefusion", "ZOLL Lifecor Corporation", "Nonin Medical Inc.", "BIOTRONIK GmbH & Co",
                   "Abbott Point of Care", "Roche Diagnostics GmbH", "Stryker Corporation", "ESAOTE S.p.A.",
                   "Omron Healthcare Co., Ltd", "Karl Storz Imaging", "Varex Imaging", "SIRONA DENTAL SYSTEMS GmbH & Co. KG"]
+# r1 (pen MINOR-1 ruling, 2 Dec): widened with names that are only OT or only medical, each as the 1 Dec oui.csv prints it.
+OT_MAKERS += ["Red Lion Controls, LP", "Red Lion Controls Inc.", "RuggedCom Inc.", "RuggedCom", "SCHWEITZER ENGINEERING",
+              "HIMA PAUL HILDEBRANDT GmbH Co. KG", "Invensys", "Invensys Controls UK Limited", "Unitronics LTD",
+              "B&R Industrial Automation GmbH ", "Bosch Rexroth AG", "Bosch Rexroth (Changzhou) Co. Ltd.",
+              "Westermo Network Technologies AB", "Westermo Neratec AG",
+              "TOSHIBA MITSUBISHI-ELECTRIC INDUSTRIAL SYSTEMS CORPORATION", "MITSUBISHI ELECTRIC AUTOMATION (CHINA) LTD.",
+              "Honeywell Environmental & Combustion Controls", "Honeywell Connected Building", "YAMATAKE-HONEYWELL CO., LTD."]
+MEDICAL_MAKERS += ["Maquet GmbH", "Maquet Critical Care AB", "Getinge Sterilization AB", "Physio-Control, Inc",
+                   "Mortara Instrument, Inc.", "SCHILLER AG", "FUKUDA DENSHI CO., LTD.", "Medison Co., Ltd.",
+                   "MEDISON Xray Co., Ltd", "Respironics, Inc.", "ResMed Ltd", "Sysmex Corporation", "Beckman Coulter K.K.",
+                   "BECKMAN LAB. AUTOMATION DIV.", "VARIAN", "DATEX DIVISION OF", "GE Healthcare"]
+# deferred (pen, 2 Dec): broad conglomerate names whose cards are often handhelds, cameras or office gear; leave_alone would
+# hide them from the scan. Near-misses of the new terms too.
+DEFERRED_OR_NEAR = ["Honeywell", "Honeywell SPS", "Honeywell International Inc", "GENERAL ELECTRIC CORPORATION",
+                    "General Electric Digital Energy", "OLYMPUS CORPORATION", "OLYMPUS IMAGE SYSTEMS, INC.",
+                    "Zahner-Elektrik Ingeborg Zahner-Schiller GmbH & Co. KG.", "Beckmann GmbH", "Mitsubishi Precision Co.,LTd.",
+                    "MITSUBISHI CHEMICAL AMERICA, INC.", "Himachal Futuristic Communications Ltd", "Himax Technologies, Inc",
+                    "APC by Schneider Electric"]
+
+
 NOT_OT_OR_MEDICAL = ["Fujitsu Siemens Computers", "Philips Lighting BV", "Philips Oral Healthcare, Inc.", "Dell Inc.",
                      "Apple, Inc.", "Bytedance", "TALARIS SYSTEMS, INC.", "Jaewoncnc", "DIGI I'S LTD", "Hewlett Packard"]
 
@@ -110,7 +130,7 @@ def test_a_medical_maker_card_is_medical_first(maker):
     assert sigs(dev([80], maker))[:1] == ("medical-maker",)
 
 
-@pytest.mark.parametrize("maker", NOT_OT_OR_MEDICAL)
+@pytest.mark.parametrize("maker", NOT_OT_OR_MEDICAL + DEFERRED_OR_NEAR)
 def test_other_makers_are_neither(maker):
     got = sigs(dev([22, 445], maker))
     assert "ot-maker" not in got and "medical-maker" not in got, got

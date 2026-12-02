@@ -292,12 +292,13 @@ fragile:
   # the one a reader is shown. Over-matching is the cautious side: such a device is only left alone. A generic "medical"
   # word catches the smaller makers (every such name in the copy is a medical equipment maker).
   - id: medical-maker
-    when: { on_link: true, vendor_regex: '(?i)\bmedical\b|biomedic|ge healthcare|philips (healthcare|patient monitoring|medical)|siemens healthcare|healthcare sector|dr(\u00e4|ae)gerwerk|draeger|mindray|\bbaxter\b|b\. ?braun|fresenius|medtronic|hill-rom|welch allyn|nihon kohden|masimo|carestream|becton|carefusion|\bzoll\b|biotronik|abbott (diagnostics|point of care)|roche diagnostics|stryker|esaote|omron healthcare|viasys|huntleigh|karl storz|varex imaging|sirona dental|duerr dental|kavo dental' }
-  # Yokogawa, Digi International and eWON are not in the 1 Dec copy: kept for a later one. Fujitsu Siemens Computers made PCs.
+    when: { on_link: true, vendor_regex: '(?i)\bmedical\b|biomedic|ge healthcare|philips (healthcare|patient monitoring|medical)|siemens healthcare|healthcare sector|dr(\u00e4|ae)gerwerk|draeger|mindray|\bbaxter\b|b\. ?braun|fresenius|medtronic|hill-rom|welch allyn|nihon kohden|masimo|carestream|becton|carefusion|\bzoll\b|biotronik|abbott (diagnostics|point of care)|roche diagnostics|stryker|esaote|omron healthcare|viasys|huntleigh|karl storz|varex imaging|sirona dental|duerr dental|kavo dental|maquet|getinge|physio-?control|mortara instrument|\bschiller ag\b|fukuda denshi|\bmedison\b|respironics|\bresmed\b|sysmex|beckman (coulter|lab\. automation)|\bvarian\b|\bdatex\b' }
+  # Yokogawa, Digi International and eWON are not in the 1 Dec copy: kept for a later one. r1 (pen, 2 Dec): widened with
+  # only-OT names; bare Honeywell and General Electric are deferred (handhelds, cameras, office gear would be left alone). Fujitsu Siemens Computers made PCs.
   # Nokia Siemens Networks and Siemens Home & Office (phones) match: accepted, the cautious side. Nokia Siemens Networks
   # matches network-maker too: this row is first, so a reader is told OT.
   - id: ot-maker
-    when: { on_link: true, vendor_regex: '(?i)rockwell automation|(?<!fujitsu )\bsiemens\b|mitsubishi electric|\bomron\b|beckhoff|phoenix contact|\bwago\b|\bmoxa\b|hirschmann|yokogawa|\babb\b|\bemerson\b|lantronix|digi international|hms industrial|\bewon\b|advantech|johnson controls|tridium' }
+    when: { on_link: true, vendor_regex: '(?i)rockwell automation|(?<!fujitsu )\bsiemens\b|mitsubishi[ -]electric|\bomron\b|beckhoff|phoenix contact|\bwago\b|\bmoxa\b|hirschmann|yokogawa|\babb\b|\bemerson\b|lantronix|digi international|hms industrial|\bewon\b|advantech|johnson controls|tridium|red lion controls|ruggedcom|schweitzer engineering|hima paul hildebrandt|invensys|unitronics|b&r industrial automation|bosch rexroth|westermo|honeywell (environmental & combustion controls|connected building)|yamatake-honeywell' }
   - id: hypervisor-esxi-auth             # VMware auth daemon with the host client
     when: { ports_all: [902, 443] }
   - id: hypervisor-esxi-slp
