@@ -213,6 +213,7 @@ def test_a_merged_device_keeps_the_worse_smb_answer_of_its_two_addresses():
     assert samehost.MERGE_RULES["smb_signing"]([d["smb_signing"] for d in both]) == "not-required"
     assert samehost.MERGE_RULES["smb"]([d["smb"] for d in both]) == {"domain": "EX", "smbv1": True, "null_auth": False,
                                                                       "dc": False}
+    assert samehost.MERGE_RULES["smb"]([{"dc": False}, {"dc": True}])["dc"] is True
     assert samehost.MERGE_RULES["smb_signing"](["required", None]) == "required"
     assert samehost.MERGE_RULES["smb"]([None, None]) is None
 
@@ -245,3 +246,31 @@ def test_the_merge_never_reaches_a_probe_target_the_guard_scope_or_the_fragile_m
                 users.add(f"{f.relative_to(root)}:{node.name}")
     assert users == {"scanengine/analyse.py:analyse", "scanengine/pipeline.py:_vulns_stage",
                      "scanengine/cli.py:_vulns_step", "scanengine/evalcorpus.py:run_case"}
+    # product r0 nit: an import under another name (module level or inside a function) is a caller too
+    importers = set()
+    for f in sorted((root / "scanengine").rglob("*.py")) + sorted((root / "app").rglob("*.py")):
+        for node in ast.walk(ast.parse(f.read_text())):
+            names = ([a.name for a in node.names] if isinstance(node, (ast.Import, ast.ImportFrom)) else [])
+            mod = node.module or "" if isinstance(node, ast.ImportFrom) else ""
+            if any("samehost" in n for n in names) or "samehost" in mod:
+                importers.add(str(f.relative_to(root)))
+    assert importers == {"scanengine/analyse.py", "scanengine/pipeline.py", "scanengine/cli.py",
+                         "scanengine/evalcorpus.py"}
+
+
+
+def _dev(ip, mac="", tls=(), netbios=None, keys=(KEY,)):
+    return {k: None for k in samehost.MERGE_RULES} | {
+        "id": ip, "ips": [ip], "macs": [mac] if mac else [], "names": {"netbios": netbios, "rdp": None, "tls": list(tls)},
+        "ssh": audit(*keys), "fragile": False, "evidence": [], "ports": [], "web": [], "http": [], "tls_issues": [],
+        "cdn_names": [], "previous_agents": [], "web_carried": {}}
+
+
+def test_a_shared_mac_is_a_second_signal_but_never_over_names_that_disagree():
+    """Product r0 SHOULD-3: build() already joins same-MAC addresses, so this is for a list built otherwise; names that
+    differ stay a note even with a shared MAC."""
+    mac = "00:11:22:00:00:aa"
+    (one,) = samehost.merge([_dev("192.0.2.11", mac), _dev("192.0.2.69", mac)])
+    assert one["ips"] == ["192.0.2.11", "192.0.2.69"]
+    a, b = samehost.merge([_dev("192.0.2.11", mac, netbios="A"), _dev("192.0.2.69", mac, netbios="B")])
+    assert any("different names" in e for e in a["evidence"]) and b["ips"] == ["192.0.2.69"]

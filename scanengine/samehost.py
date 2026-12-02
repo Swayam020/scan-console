@@ -152,12 +152,14 @@ def _names_by_kind(d: dict) -> dict:
 
 def _second_signal(a: dict, b: dict) -> str | None:
     """None when a second signal agrees on both devices; else why not (pen Q-401-S)."""
-    if set(a.get("macs") or []) & set(b.get("macs") or []):
-        return None
     na, nb = _names_by_kind(a), _names_by_kind(b)
     common = set(na) & set(nb)
     if any(na[k] != nb[k] for k in common):
-        return "different names"
+        return "different names"                  # names that disagree win over a shared MAC (product r0 SHOULD-3)
+    # a shared MAC: build() (inventory._groups) has already made such addresses one device, so this holds only for a
+    # list built some other way; kept so the rule reads as the pen worded it
+    if set(a.get("macs") or []) & set(b.get("macs") or []):
+        return None
     if not common:
         return "no name or MAC on both to confirm it (a copied public key alone is not enough)"
     return None

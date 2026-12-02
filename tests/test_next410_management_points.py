@@ -67,3 +67,21 @@ def test_no_vulnerability_rows_keep_the_findings_order(tmp_path, site):
     assert ctx["summary_points"][:3] == ["SMB signing not required: 1 device (FILE01)",
                                          "No Wazuh agent: 2 devices (CAM01, ADMIN)",
                                          "0 medium, 0 low, 1 info findings"]
+
+
+
+def test_only_critical_and_high_plan_items_lead_an_unlisted_high_finding_follows_and_a_likely_one_says_so():
+    """Product r0 MUST-2: the level filter, the findings the plan does not list ("then the rest") and the likely mark."""
+    from scanengine.report import _summary_points
+    kpis = {"findings_by_severity": {"medium": 1, "low": 0, "info": 0}, "agents": {"checked": False}, "devices": 3,
+            "alerts_from_scan": None}
+    plan = [{"kind": "vuln", "level": "medium", "title_raw": "Medium Thing 1.0: 1 known vulnerability", "devices": ["A"],
+             "sure": True, "key": "v:m"},
+            {"kind": "vuln", "level": "high", "title_raw": "OpenSSH 9.6: 2 known vulnerabilities", "devices": ["ADMIN"],
+             "sure": False, "key": "v:h"}]
+    unlisted = {"rule": "smb-signing-off", "severity": "high", "title": "SMB signing not required",
+                "devices": [{"id": "192.0.2.5", "name": "FILE01"}]}
+    points = _summary_points([unlisted], kpis, False, plan_items=plan)
+    assert points[0] == "OpenSSH 9.6: 2 known vulnerabilities on 1 device (ADMIN), not confirmed"
+    assert points[1] == "SMB signing not required: 1 device (FILE01)"
+    assert not any("Medium Thing" in p for p in points)

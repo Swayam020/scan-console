@@ -111,3 +111,13 @@ def test_the_title_and_ids_are_bounded_and_have_no_control_characters(tmp_path):
     _, data = run_all(tmp_path, [web("192.0.2.10", "long-name", "medium", "N‮ame\x1b[31m" + "x" * 500)], kb=False)
     f = checks(data)["web-check:long-name"]
     assert len(f["title"]) <= len("Web check: ") + webfind.NAME_MAX and "‮" not in f["title"] and "\x1b" not in f["title"]
+
+
+
+def test_a_misread_word_in_any_case_gets_a_neutral_id_and_the_worst_severity_of_a_check_wins(tmp_path):
+    """Product r0 nits: the misread words in any letter case; one check matched at two severities is one finding at the
+    higher."""
+    for template in ("KEVlar-panel", "Apache-BANNER", "SMBghost"):
+        assert not any(w in webfind.rule_of(template).lower() for w in ("kev", "banner", "smb"))
+    _, data = run_all(tmp_path, [web("192.0.2.10", "two-sev", "low"), web("192.0.2.21", "two-sev", "high")], kb=False)
+    assert checks(data)["web-check:two-sev"]["severity"] == "high"
