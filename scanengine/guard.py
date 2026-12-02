@@ -130,7 +130,7 @@ and its own hypervisor record (`_hv_seen`: every verdict of its own hvread, per 
 (audited TIERPLAN REFUSED; no plan: every door refuses and every address is leave_alone) unless this guard held the
 hand-off and then widened (a successful widen), with no widen tried before that hold (a resume's recorded set), one hold and
 one successful widen after it (no widen since), the hand-off not held again, its PLANNED line written before the plan
-takes effect, an exclude set of address strings only, once per guard, with sources whose built-in ruleset tiers can judge with. The set: the scope's auto-fragile
+takes effect, an exclude set of canonical IPv4 strings only, once per guard, with sources whose built-in ruleset tiers can judge with. The set: the scope's auto-fragile
 addresses at build. A device with an address outside it, on the site's scope.fragile, in `exclude` (narrow-only) or not a
 canonical IPv4 the scope allows is leave_alone; an address of the set the judgement places on no device too. Then
 `tiers.decide` (the guard's own hypervisor verdict; fragile_ot_light only as exactly True), the mode's cap (a mode not
@@ -652,8 +652,9 @@ class Guard:
                 raise Refused(f"no tier plan: its sources or the run folder could not be read "
                               f"({type(exc).__name__}: {exc})") from None
             if (type(exclude) not in (frozenset, set, tuple, list)
-                    or any(type(x) is not str for x in exclude)):            # r0 S1: narrow-only, never dropped
-                raise Refused("no tier plan: the exclude set is not a collection of address strings")
+                    or any(type(x) is not str or parse_ipv4(x) is None or str(parse_ipv4(x)) != x
+                           for x in exclude)):          # r0 S1, r1 S1: canonical IPv4 strings only, never dropped
+                raise Refused("no tier plan: the exclude set is not a collection of canonical address strings")
             excluded = frozenset(exclude)
             mode = src.mode if type(src.mode) is str and src.mode in MODES else "leave-alone"
             ot_light = src.ot_light is True

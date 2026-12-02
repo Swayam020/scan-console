@@ -540,7 +540,8 @@ def test_the_write_pin_sees_a_tuple_target(src):
 
 
 # --- r0 safety review (reviews-verbatim/next343-t7a1-r0-safety-0e76bb49.md) --------------------------------------------------
-@pytest.mark.parametrize("exclude", [str(NET), {ipaddress.IPv4Address(NET)}, None, {NET: 1}, [NET, 7], b"x"])
+@pytest.mark.parametrize("exclude", [str(NET), {ipaddress.IPv4Address(NET)}, None, {NET: 1}, [NET, 7], b"x",
+                                     {"192.0.2.010"}, {" " + NET}, {NET + "/32"}, {"192.0.2.0/24"}, {NET + "\n"}])
 def test_an_exclude_set_not_of_address_strings_refuses_the_build(g, exclude):
     """S1: exclude only narrows; anything it cannot read refuses the whole plan (audited)."""
     g.hold_handoff()
@@ -647,3 +648,29 @@ def test_a_held_class_keeps_a_forced_reason(g):
     """N2: an excluded camera stays held, and its why names the exclusion."""
     d = by_ip(handed(g, exclude=frozenset({CAM})))[CAM]
     assert (d["tier"], d["held"]) == (LA, "camera") and "exclude" in d["why"]
+
+
+
+def test_a_second_hold_before_the_widen_refuses_the_build(g):
+    """r1 N1: hold, hold, widen: only the hold count refuses it."""
+    g.hold_handoff()
+    g.hold_handoff()
+    g.widen_scope(g.ctx.scope.with_auto_fragile(AUTO))
+    with pytest.raises(Refused, match="once each"):
+        g.tier_plan_build(exclude=frozenset())
+    assert g._tier_plan is None
+
+
+def test_both_tier_plan_audit_lines_failing_leaves_no_plan(g, monkeypatch):
+    """r1 N2: the PLANNED write and then the REFUSED write fail: the error propagates, there is no plan."""
+    real = g._audit
+
+    def fail(entry):
+        if entry.get("tool") == guard_mod.TIERPLAN:
+            raise OSError("disk full")
+        return real(entry)
+    monkeypatch.setattr(g, "_audit", fail)
+    with pytest.raises(OSError):
+        handed(g)
+    assert g._tier_plan is None and g._light_plan is None and g.tier_of(NET) == LA
+    assert "audit line" in g.tier_record()["error"]

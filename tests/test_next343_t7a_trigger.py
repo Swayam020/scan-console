@@ -188,3 +188,30 @@ def test_a_real_plan_changes_no_stage_no_count_and_reads_nothing(tmp_path):
     lines = [json.loads(x) for x in (tmp_path / "a" / "audit.jsonl").read_text().splitlines()]
     assert not [x for x in lines if x.get("tool") == "lightread"]
     assert [x["result"] for x in lines if x.get("tool") == "tierplan"] == ["PLANNED"]
+
+
+
+@pytest.mark.parametrize("verdict", ["confirmed", "cleared"])
+def test_the_pipeline_with_the_hypervisor_read_builds_once_after_its_one_widen(tmp_path, monkeypatch, verdict):
+    """r1 N3: the real Guard with hv_sources through run_pipeline: one hold, the reads, one widen, then the plan. A
+    confirmed Proxmox host is infrastructure earned by hypervisor; a cleared one is not on the plan (leave_alone)."""
+    import json
+    from scanengine import guard as guard_mod
+    from scanengine.hvread import Verdict
+    from test_next343_t7a_guard import ANSWER, CONFIRMED, PVE, by_ip
+    v = CONFIRMED if verdict == "confirmed" else Verdict("cleared", "not-a-hypervisor")
+    monkeypatch.setattr(guard_mod.hvwire, "exchange", lambda ip, port, request, **kw: ANSWER)
+    monkeypatch.setattr(guard_mod.hvread, "judge", lambda kind, answer, sigs: v)
+    g = make_guard(tmp_path, hv=True)
+    state, _ = run(tmp_path, g)
+    lines = [json.loads(x) for x in (tmp_path / "audit.jsonl").read_text().splitlines()]
+    order = [(x["tool"], x["result"]) for x in lines if x["tool"] in ("handoff", "widen_scope", "tierplan")]
+    assert order[:3] == [("handoff", "HELD"), ("widen_scope", "WIDENED"), ("tierplan", "PLANNED")]
+    assert set(order[3:]) <= {("widen_scope", "WIDENED")}         # only the versions backstop comes after the build
+    assert g._holds == 1 and g._widened_before_hold is False
+    assert [r for _, r in order].count("WIDENED") == g._widens_after_hold
+    d = by_ip(state.fragile_tiers)
+    if verdict == "confirmed":
+        assert (d[PVE]["tier"], d[PVE]["earned"]) == ("infrastructure", "hypervisor")
+    else:
+        assert PVE not in d and g.tier_of(PVE) == "leave_alone"
