@@ -524,8 +524,8 @@ def _is_vm_guest(probes: Probes) -> bool:
 
 
 def link_is_wireless(probes: Probes, iface: str | None) -> bool | None:
-    if not iface or "/" in iface or iface.startswith("."):
-        return None
+    if not iface or "/" in iface or iface.startswith(".") or "\\" in iface:
+        return None             # NEXT 428: an escaped name (hostnet.host_text) may be another link's real name: not known
     base = f"/sys/class/net/{iface}"
     uevent = _read(probes, f"{base}/uevent")
     if uevent is None:
