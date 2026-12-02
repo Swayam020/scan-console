@@ -13,8 +13,9 @@ entirely").
   SLOW_FLOOR_S) (exactly equal is not slow); else PASS.
 - final_verdict(ports, ping): ENTIRELY ("stopped answering entirely") when every port's result is lost and the ping is
   lost; else ANSWERING. A port answered only as PASS or SLOW (FAILED, NOT_CHECKED and anything else are lost); the ping
-  answered only as ANSWERED (LOST, NOT_CHECKED, PING_NOT_SENT and anything else are lost: a ping not sent because the
-  baseline ping got no answer reads exactly as a lost one). ports must be a non-empty dict, else ENTIRELY.
+  answered only as ANSWERED (LOST, NOT_CHECKED, NOT_CHECKED_ERROR, PING_NOT_SENT, PING_NO_BASELINE and anything else
+  are lost: a ping not sent because the baseline ping got no answer, or because the address was never pinged at
+  baseline, reads exactly as a lost one). ports must be a non-empty dict, else ENTIRELY.
 
 The constants FINAL_DELAY_S, FINAL_WALL_S (the final check) and CHECK_MAX_AGE_S (T7b's precondition on deep calls) are
 the guard's; they live here so every number of §3 is in one place."""
@@ -31,6 +32,8 @@ PASS, SLOW, FAILED = "pass", "slow", "failed"
 NOT_CHECKED = "not checked: time"
 ANSWERED, LOST = "answered", "lost"
 PING_NOT_SENT = "ping not sent: no answer at baseline"
+PING_NO_BASELINE = "ping not sent: no baseline ping"    # the address was never pinged at baseline (r1 N5)
+NOT_CHECKED_ERROR = "not checked: error"                # cut by an error, e.g. a failed audit write (r1 S1)
 ANSWERING, ENTIRELY = "answering", "stopped answering entirely"
 VERDICTS = (PASS, SLOW, FAILED)
 

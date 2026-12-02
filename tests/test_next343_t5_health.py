@@ -1203,9 +1203,11 @@ def test_a_gap_past_the_wall_is_never_waited(g, clock, wire, pings):
 
 def test_a_device_keeps_its_first_stop_record(g, tmp_path):
     """Mutant S3: the stopped set's record is the first one. Every door refuses a stopped device, so a second stop of
-    the same address cannot come through them; the record is pinned on _health_stop itself."""
-    g._health_stop(D1, A, 22, guard_mod.STOPPED_SLOW, 0.1, 0.5, 1.0, [A, "22"])
-    g._health_stop(D1, A, 443, guard_mod.STOPPED_SILENT, 0.1, 10.0, 2.0, [A, "443"])
+    the same address cannot come through them; the record is pinned on _health_stop_record itself (r1: the stop is
+    recorded before its audit line, so it has no line of its own)."""
+    with g._lock:
+        g._health_stop_record(D1, A, 22, guard_mod.STOPPED_SLOW, 0.1, 0.5, 1.0)
+        g._health_stop_record(D1, A, 443, guard_mod.STOPPED_SILENT, 0.1, 10.0, 2.0)
     assert g._health_why[A]["reason"] == guard_mod.STOPPED_SLOW and g._health_why[B]["port"] == 22
     assert g._health_stopped == {A, B}
 

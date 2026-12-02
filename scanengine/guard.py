@@ -103,11 +103,18 @@ http if (ip, port, http) is planned (https only where that port's tls light read
 - `health(ip, port)`: one check against the baseline, kept as `_health_last[(ip, port)] = (time, verdict, seconds)`;
   FAILED, SLOW, a judge exception or an answer that is no verdict puts the device in the stopped set ("stopped
   answering" / "stopped: device slowed down"), audited (STOPPED) with the baseline and the time seen.
+  A stop (and a baseline's "skipped: no baseline") is recorded under the lock BEFORE any audit line of that check, so
+  a failed audit write (a full disk) raises but cannot lose the stop (r1 S1).
 - `final_check(ip)`: once per device, only for one with a deep step (`_deep_step_ended`, T7b's to call), 10 s after
-  the last; then under one 30 s wall (the ping family's slot wait included: `_call`'s wall), one check per deep-probed
-  port and one ping, which is not sent when the address's baseline ping got no answer ("ping not sent: no answer at
-  baseline", read as lost); what the wall cuts is "not checked: time". Exempt from the stopped set (it runs after a
-  stop by design) and from a leave_alone cap [J], from nothing else. Kept as `_final[device]`, audited (FINAL).
+  the later of its last deep step and its health stop (spec §3); then under one 30 s wall (the ping family's slot wait
+  included: `_call`'s wall), one check per deep-probed port with that port's recorded baseline pair, and one ping. A
+  port with no readable baseline, or one that became a never-port, is lost without contact. The ping is not sent when
+  the address's baseline ping got no answer ("ping not sent: no answer at baseline") or the address was never pinged
+  at baseline ("ping not sent: no baseline ping"); both read as lost. What the wall cuts is "not checked: time"; what
+  an error cuts (a failed audit write) is "not checked: error", lost, and the record is still kept before the error
+  propagates. Its gate is the one above minus three: the stopped set (it runs after a stop by design), a leave_alone
+  cap [J], and the read-table and tls-kind vets (it uses each port's recorded pair, never a re-derived one); never-ports
+  are per port, as said. Kept as `_final[device]`, audited (FINAL).
 All three share lightread's per-address in-flight set and 0.5 s gap (one connection per device, §2.5); T7b's
 cross-family per-device lock replaces both. Stop wakes their waits and shuts their sockets (the light reads' own).
 A Stop or window end during a check records no device stop: the run is over, not the device.
@@ -747,13 +754,15 @@ class Guard:
             if stopped or ended:
                 self._health_result(args, ip, port, "check", answer, stopped, ended)
             verdict, judged = self._judge(base.seconds, answer)
-            with self._lock:
+            reason = None if verdict == healthjudge.PASS else (
+                STOPPED_UNJUDGED if not judged else STOPPED_SLOW if verdict == healthjudge.SLOW else STOPPED_SILENT)
+            with self._lock:                            # the verdict and the stop, before any audit line (r1 S1)
                 self._health_last[(ip, port)] = (now, verdict, answer.seconds)
+                record = (None if reason is None
+                          else self._health_stop_record(device, ip, port, reason, base.seconds, answer.seconds, now))
             self._health_result(args, ip, port, "check", answer, False, False, verdict=verdict, baseline=base.seconds)
-            if verdict != healthjudge.PASS:
-                reason = (STOPPED_UNJUDGED if not judged else STOPPED_SLOW if verdict == healthjudge.SLOW
-                          else STOPPED_SILENT)
-                self._health_stop(device, ip, port, reason, base.seconds, answer.seconds, now, args)
+            if record is not None:
+                self._health_stop_audit(args, device, record)
             return verdict
         finally:
             self._health_release(device)
@@ -776,7 +785,7 @@ class Guard:
                 todo = sorted(ports, key=lambda p: (ip_key(p[0]), p[1]))
                 bases = {p: self._baseline.get(p) for p in todo}
                 ping_base = self._ping_base.get(ip)
-                end = self._deep_end.get(device.ips)
+                end = self._final_from(device)
                 self._final_tried.add(device.ips)
                 self._light_busy.update(device.ips)
                 last = self._last_end(device)
@@ -953,14 +962,38 @@ class Guard:
             pass
         return healthjudge.FAILED, False
 
-    def _health_stop(self, device, ip, port, reason, base, seconds, now, args) -> None:
-        """The device joins the grow-only stopped set (every address; the first record kept), audited."""
+    def _health_stop_record(self, device, ip, port, reason, base, seconds, now) -> dict:
+        """Under `_lock`, before any audit line (r1 S1): every device address joins the grow-only stopped set, the
+        first record kept. Returns this stop's record for its STOPPED line."""
         record = {"reason": reason, "ip": ip, "port": port, "baseline": base, "seconds": seconds, "seen": now}
-        with self._lock:
-            for x in device.ips:
-                self._health_stopped.add(x)
-                self._health_why.setdefault(x, record)
+        for x in device.ips:
+            self._health_stopped.add(x)
+            self._health_why.setdefault(x, record)
+        return record
+
+    def _health_stop_audit(self, args, device, record) -> None:
         self._audit({"result": "STOPPED", "tool": HEALTH, "args": args, "device": list(device.ips), **record})
+
+    def _baseline_fail(self, device, ip, port, seconds, now) -> dict:
+        """A failed baseline (pen NEW 2): "skipped: no baseline" for the port and the device's stop "stopped answering
+        at baseline", both recorded under `_lock` before any audit line (r1 S1). Returns the stop's record."""
+        with self._lock:
+            self._baseline_skip[(ip, port)] = SKIPPED_NO_BASELINE
+            return self._health_stop_record(device, ip, port, STOPPED_AT_BASELINE, None, seconds, now)
+
+    def _final_from(self, device):
+        """Under `_lock`: the time the final check's 10 s count from, the later of the device's last deep step's end and
+        its health stop (spec §3 "after its last step or its stop"). A time it cannot read counts as now (the full
+        wait: fail closed)."""
+        now = _light_now()
+        end = self._deep_end.get(device.ips)
+        ends = [end if _is_seconds(end) else now]
+        for x in device.ips:
+            why = self._health_why.get(x)
+            if why is not None:
+                seen = why.get("seen") if type(why) is dict else None
+                ends.append(seen if _is_seconds(seen) else now)
+        return max(ends)
 
     def _baseline_run(self, ip, port, device, kind, https, last, args):
         samples = []
@@ -968,12 +1001,14 @@ class Guard:
             self._health_gap(last)
             answer, stopped, ended = self._health_wire(ip, port, kind, https, args, "baseline", sample=n)
             last = _light_now()
-            self._health_result(args, ip, port, "baseline", answer, stopped, ended, sample=n)
-            samples.append(answer)
             try:
                 clean = healthjudge.clean_seconds(answer)
             except Exception:
                 clean = None
+            if not (stopped or ended) and not _is_seconds(clean):
+                self._baseline_fail(device, ip, port, answer.seconds, last)   # before its RESULT line (r1 S1)
+            self._health_result(args, ip, port, "baseline", answer, stopped, ended, sample=n)
+            samples.append(answer)
             if not _is_seconds(clean):
                 break                                   # one failed sample is enough: no second connection
         try:
@@ -982,11 +1017,10 @@ class Guard:
             seconds = None
         scheme = ("https" if https else "http") if kind == tiers.HTTP else None
         if not _is_seconds(seconds):
-            with self._lock:
-                self._baseline_skip[(ip, port)] = SKIPPED_NO_BASELINE
+            record = self._baseline_fail(device, ip, port, samples[-1].seconds, last)   # before the BASELINE line
             self._audit({"result": "BASELINE", "tool": HEALTH, "args": args, "ip": ip, "port": port, "kind": kind,
                          "scheme": scheme, "baseline": None, "reason": SKIPPED_NO_BASELINE})
-            self._health_stop(device, ip, port, STOPPED_AT_BASELINE, None, samples[-1].seconds, last, args)
+            self._health_stop_audit(args, device, record)
             return None
         with self._lock:
             pinged = ip in self._ping_base
@@ -1022,13 +1056,42 @@ class Guard:
         return healthjudge.ANSWERED if type(rc) is int and rc == 0 else healthjudge.LOST
 
     def _final_run(self, ip, device, todo, bases, ping_base, end, last, args) -> "FinalRecord":
-        if end is not None:
-            wait = end + healthjudge.FINAL_DELAY_S - _light_now()
-            if wait > 0:
-                _light_wait(self._light_halt, wait)
+        wait = end + healthjudge.FINAL_DELAY_S - _light_now()
+        if wait > 0:
+            _light_wait(self._light_halt, wait)
         self._still_running(HEALTH, args)               # a Stop or the window's end during the wait: no check
         wall_end = _light_now() + healthjudge.FINAL_WALL_S
-        results = {}
+        results, ping = {}, None
+        try:
+            ping = self._final_checks(ip, device, todo, bases, last, wall_end, ping_base, results, args)
+        except (Stopped, WindowEnded):
+            raise                                       # the run is over, not the device: no record
+        except Exception:
+            self._final_keep(device, todo, results, ping)   # r1 S1 [J]: what is not done is lost, the record kept
+            raise
+        record = self._final_keep(device, todo, results, ping)
+        self._audit({"result": "FINAL", "tool": HEALTH, "args": args, "device": list(device.ips),
+                     "verdict": record.verdict, "ports": [[x, p, r] for (x, p), r in record.ports], "ping": record.ping})
+        return record
+
+    def _final_keep(self, device, todo, results, ping) -> "FinalRecord":
+        """The device's FinalRecord, kept under `_lock` (before its FINAL line): every deep-probed port and the ping not
+        done is "not checked: error" (lost); the verdict fails closed to "stopped answering entirely"."""
+        ports = tuple((k, results.get(k, healthjudge.NOT_CHECKED_ERROR)) for k in todo)
+        ping = healthjudge.NOT_CHECKED_ERROR if ping is None else ping
+        try:
+            verdict = healthjudge.final_verdict(dict(ports), ping)
+            if type(verdict) is not str or verdict not in (healthjudge.ANSWERING, healthjudge.ENTIRELY):
+                verdict = healthjudge.ENTIRELY
+        except Exception:
+            verdict = healthjudge.ENTIRELY                # fail closed: the cautious reading
+        record = FinalRecord(verdict=verdict, ports=ports, ping=ping)
+        with self._lock:
+            self._final[device.ips] = record
+        return record
+
+    def _final_checks(self, ip, device, todo, bases, last, wall_end, ping_base, results, args) -> str:
+        """The final check's port checks (into `results`, each before its RESULT line) and its ping's result."""
         for x, p in todo:
             base = bases.get((x, p))
             if not _baseline_ok(base) or p in tiers.NEVER_PORTS or p in device.never:
@@ -1045,24 +1108,11 @@ class Guard:
             verdict, _ = self._judge(base.seconds, answer)
             results[(x, p)] = verdict
             self._health_result(args, x, p, "final", answer, False, False, verdict=verdict, baseline=base.seconds)
-        if ping_base is not True:
-            ping = healthjudge.PING_NOT_SENT
-        elif not self._final_gap(last, wall_end):
-            ping = healthjudge.NOT_CHECKED
-        else:
-            ping = self._health_ping(ip, wall_s=wall_end - _light_now())
-        try:
-            verdict = healthjudge.final_verdict(results, ping)
-            if type(verdict) is not str or verdict not in (healthjudge.ANSWERING, healthjudge.ENTIRELY):
-                verdict = healthjudge.ENTIRELY
-        except Exception:
-            verdict = healthjudge.ENTIRELY                # fail closed: the cautious reading
-        record = FinalRecord(verdict=verdict, ports=tuple(results.items()), ping=ping)
-        with self._lock:
-            self._final[device.ips] = record
-        self._audit({"result": "FINAL", "tool": HEALTH, "args": args, "device": list(device.ips), "verdict": verdict,
-                     "ports": [[x, p, r] for (x, p), r in results.items()], "ping": ping})
-        return record
+        if ping_base is not True:                       # False: no answer at baseline; else never pinged there (N5)
+            return healthjudge.PING_NOT_SENT if ping_base is False else healthjudge.PING_NO_BASELINE
+        if not self._final_gap(last, wall_end):
+            return healthjudge.NOT_CHECKED
+        return self._health_ping(ip, wall_s=wall_end - _light_now())
 
     def _final_gap(self, last, wall_end) -> bool:
         """Wait out the gap before the next final-check request; False (no wait) when it would end at or past the wall,
