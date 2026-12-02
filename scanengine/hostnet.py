@@ -2,7 +2,7 @@
 
 Linux runs the argv it was given, unchanged. macOS ships no iproute2, so `run` answers the same
 argv from `route`, `ifconfig` and `arp` and prints the answer in `ip`'s own line format: the three
-readers of that format (`run.parse_route_src`, `parsers.parse_ip_addr`, `parsers.parse_ip_neigh`)
+readers of that format (`parsers.parse_route_get`, `parsers.parse_ip_addr`, `parsers.parse_ip_neigh`)
 stay the only readers, and no caller has to know which host it is on. `run` refuses (ValueError)
 any argv but the engine's own `ip -4` reads (neigh, addr, route get ADDRESS): it is not a way to start
 another process."""
@@ -18,7 +18,7 @@ INET_RE = re.compile(r"^\s+inet (\d+\.\d+\.\d+\.\d+) (?:--> \S+ )?netmask 0x([0-
 ARP_RE = re.compile(r"^\S+ \((\d+\.\d+\.\d+\.\d+)\) at ([0-9a-fA-F:]+) on (\S+)(.*)$")
 ROUTE_IFACE_RE = re.compile(r"^\s*interface: (\S+)", re.M)
 ROUTE_GATEWAY_RE = re.compile(r"^\s*gateway: (\S+)", re.M)
-_ON_LINK_GATEWAY_RE = re.compile(r"link#\d+|[0-9A-Fa-f]{1,2}(:[0-9A-Fa-f]{1,2}){5}")   # macOS: on the link itself
+_ON_LINK_GATEWAY_RE = re.compile(r"link#\d+")      # macOS: an interface route, on the link itself
 BROADCAST_MAC = "ff:ff:ff:ff:ff:ff"
 # NEXT 428: every read of this machine's own state (the `ip -4` reads, macOS's route/ifconfig/arp, the environment's
 # fixed argvs) takes the output as BYTES and turns it into text here, the same on every host and in every locale. A
@@ -136,7 +136,8 @@ def arp_to_ip_neigh(text: str) -> str:
 
 def route_gateway(route_text: str) -> str | None:
     """The gateway macOS `route -n get` names, as `ip` would print its via: None only for a route on the link itself
-    (no gateway, link#N, or a neighbour's MAC); any other word (an IPv6 next hop) is a via (NEXT 433)."""
+    (no gateway line, or link#N, an interface route); any other word is a via (NEXT 433): an IPv6 next hop, and a
+    MAC, which is a route added through a router's link address (safety r0 NIT-1)."""
     gw = ROUTE_GATEWAY_RE.search(route_text)
     if gw is None or _ON_LINK_GATEWAY_RE.fullmatch(gw.group(1)):
         return None

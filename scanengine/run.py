@@ -349,10 +349,17 @@ class OwnAddressesUnread(ValueError):
 
 def local_ips(run=hostnet.run) -> set[str]:
     try:
-        out = hostnet.host_text(run(["ip", "-4", "-o", "addr"], capture_output=True).stdout)
+        proc = run(["ip", "-4", "-o", "addr"], capture_output=True)
     except OSError as exc:      # no `ip` on this host (NEXT 433 O3): not read, never read as none
         raise OwnAddressesUnread(f"this machine's own addresses could not be read ({exc.strerror or exc}): "
                                  "nothing is scanned, so the scan cannot reach this machine itself") from exc
+    attached = parsers.parse_ip_addr(hostnet.host_text(proc.stdout))
+    # NEXT 433 safety r0 OD-1: `ip` that ran and failed, or an answer with no IPv4 address at all (every host has
+    # loopback; macOS answers "" when ifconfig cannot be run) is not read either, never "this machine has none"
+    if proc.returncode != 0 or not attached:
+        raise OwnAddressesUnread(f"this machine's own addresses could not be read (ip exited {proc.returncode}, "
+                                 f"{len(attached)} addresses): nothing is scanned, so the scan cannot reach this "
+                                 "machine itself")
     # by field position, an address only (parse_ip_addr; NEXT 431: an interface named `inet` gave {'inet'}, so this
     # machine's own address was not excluded); own LAN addresses only, scope.allow decides loopback
-    return {ip for ip in parsers.parse_ip_addr(out) if not ip.startswith("127.")}
+    return {ip for ip in attached if not ip.startswith("127.")}

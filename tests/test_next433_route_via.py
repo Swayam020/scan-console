@@ -110,7 +110,7 @@ def test_propose_survives_a_via_that_is_no_address():
 
 
 @pytest.mark.parametrize("gw,via", [("fe80::1%en0", "fe80::1%en0"), ("2001:db8::1", "2001:db8::1"),
-                                    ("192.0.2.1", "192.0.2.1"), ("link#4", None), (MAC, None)])
+                                    ("192.0.2.1", "192.0.2.1"), ("link#4", None), (MAC, MAC)])
 def test_the_macos_answer_prints_a_gateway_off_the_link_as_a_via(gw, via):
     route = "   route to: 203.0.113.1\ndestination: default\n  interface: en0\n    gateway: " + gw + "\n"
     got = hostnet.route_gateway(route)
@@ -172,3 +172,147 @@ def test_the_cli_refuses_a_run_when_its_own_addresses_are_not_read(acked, monkey
     assert cli.main(free_args()) == 2
     assert "own addresses could not be read" in capsys.readouterr().err
     assert seen == {} and no_run(tmp_path_of(acked))
+
+
+# --- fix round: safety r0 (2a640b01) MINOR-1, NIT-1..3, out-of-diff OD-1 and OD-2 ---------------------------
+
+UNPLACED = "203.0.113.1 frob 1 via 192.0.2.1 dev eth0 src 192.0.2.5 uid 0\n    cache\n"
+
+
+def test_minor1_a_default_route_this_reader_cannot_place_is_unread_not_no_route(tmp_path):
+    """The base bound the gateway's MAC here; reading it as "no default route" would make it a range-only network
+    that an old acknowledgement of a lab with no default route matches. Unread cannot be acknowledged at all."""
+    from scanengine.authorisation import AuthorisationError, acknowledge, network_token
+    from test_authorisation import NOW, make_site
+    p = scopeprop.propose(ADDR, UNPLACED, NEIGH)
+    (net,) = p.networks
+    assert (net.gateway_ip, net.gateway_mac) == (None, None)
+    assert net.no_gateway_reason == scopeprop.NG_UNREAD and scopeprop.NG_UNREAD not in scopeprop.NO_GATEWAY_REASONS
+    assert any("default route could not be read" in n and "cannot be acknowledged" in n for n in p.notes)
+    site = make_site(tmp_path)
+    with pytest.raises(AuthorisationError, match="no reason why"):
+        acknowledge(site, net, token=network_token(site, net), now=NOW)
+
+
+def test_minor1_no_answer_at_all_is_still_no_default_route():
+    (net,) = scopeprop.propose(ADDR, "", NEIGH).networks
+    assert net.no_gateway_reason == scopeprop.NG_NO_ROUTE
+    (net,) = scopeprop.propose(ADDR, " \n", NEIGH).networks
+    assert net.no_gateway_reason == scopeprop.NG_NO_ROUTE
+
+
+def test_minor1_an_unread_answer_matches_no_acknowledged_range_only_entry():
+    import ipaddress
+    from scanengine.authorisation import AckNetwork, matching_entries
+    (net,) = scopeprop.propose(ADDR, UNPLACED, NEIGH).networks
+    entry = AckNetwork(cidr="192.0.2.0/24", gateway_mac=None, no_gateway_reason=scopeprop.NG_NO_ROUTE,
+                       **{k: v for k, v in _ack_fields().items()})
+    ack = SimpleNamespace(networks=[entry])
+    assert matching_entries(ack, ipaddress.IPv4Network("192.0.2.0/24"), net) == []
+
+
+def _ack_fields():
+    import dataclasses
+    from scanengine.authorisation import AckNetwork
+    keep = {"cidr", "gateway_mac", "no_gateway_reason"}
+    out = {}
+    for f in dataclasses.fields(AckNetwork):
+        if f.name not in keep:
+            out[f.name] = () if f.name in ("deny", "fragile") else None
+    return out
+
+
+def test_nit1_a_macos_gateway_named_by_its_mac_is_a_via():
+    route = "   route to: 203.0.113.1\ndestination: default\n  interface: en0\n    gateway: " + MAC + "\n"
+    assert hostnet.route_gateway(route) == MAC
+    assert hostnet.route_gateway("   route to: 192.0.2.9\n  interface: en0\n") is None   # no gateway line: on the link
+
+
+@pytest.mark.parametrize("kind", sorted(parsers.ROUTE_TYPES))
+def test_nit2_every_route_type_word_is_read_as_the_type(kind):
+    got = parsers.parse_route_get(f"{kind} 192.0.2.77 dev eth0 src 192.0.2.5 uid 0 \n    cache \n")
+    assert (got.kind, got.dst, got.dev, got.src, got.via) == (kind, "192.0.2.77", "eth0", "192.0.2.5", None)
+
+
+@pytest.mark.parametrize("key", sorted(parsers.ROUTE_PAIRS - {"via", "dev", "src"}))
+def test_nit2_every_known_key_before_dev_is_walked_past(key):
+    got = parsers.parse_route_get(f"192.0.2.77 {key} 7 via 192.0.2.1 dev eth0 src 192.0.2.5\n")
+    assert (got.via, got.dev, got.src) == ("192.0.2.1", "eth0", "192.0.2.5")
+
+
+def test_nit2_realm_is_a_known_key():
+    assert "realm" in parsers.ROUTE_PAIRS
+
+
+def test_nit3_an_unread_gateway_is_named_as_such_in_the_refusal():
+    import ipaddress
+    why = authority._leaks(ipaddress.IPv4Network("192.0.2.0/24"), network(), ADDR,
+                           lambda ip: f"{ip} frob 1 dev eth0 src 192.0.2.5 via 192.0.2.1\n")
+    assert why and "?" not in why[0]
+    why = authority._leaks(ipaddress.IPv4Network("192.0.2.0/24"), network(), ADDR,
+                           lambda ip: f"{ip} dev eth0 src 192.0.2.5 uid 0\n    nexthop via 192.0.2.1 dev eth0\n")
+    assert len(why) == 1 and "could not read" in why[0] and "gateway ?" not in why[0]
+
+
+def _answers(argv, rc=0, out=""):
+    return SimpleNamespace(returncode=rc, stdout=out.encode())
+
+
+@pytest.mark.parametrize("rc,out", [(1, ""), (2, ADDR), (0, ""), (0, "garbage\n")],
+                         ids=["failed-empty", "failed-with-text", "empty", "no-address"])
+def test_od1_ip_that_ran_and_failed_or_named_no_address_is_not_read(rc, out):
+    with pytest.raises(run.OwnAddressesUnread, match="own addresses could not be read"):
+        run.local_ips(lambda argv, **kw: _answers(argv, rc, out))
+
+
+def test_od1_a_normal_answer_still_reads_and_loopback_alone_reads_none():
+    assert run.local_ips(lambda argv, **kw: _answers(argv, 0, ADDR)) == {"192.0.2.5"}
+    lo = ADDR.splitlines(keepends=True)[0]
+    assert run.local_ips(lambda argv, **kw: _answers(argv, 0, lo)) == set()
+
+
+def _kernel(asked):
+    """The kernel's answer: this machine's own address is `local` on lo, the link broadcast `broadcast`."""
+    def ask(ip):
+        asked.append(ip)
+        if ip == "192.0.2.5":
+            return f"local {ip} dev lo table local src 192.0.2.5 uid 0 \n    cache <local> \n"
+        if ip == "192.0.2.255":
+            return f"broadcast {ip} dev eth0 table local src 192.0.2.5 uid 0 \n    cache <local,brd> \n"
+        return f"{ip} dev eth0 src 192.0.2.5 uid 0 \n    cache \n"
+    return ask
+
+
+@pytest.mark.parametrize("allowed", ["192.0.2.255/32", "192.0.2.254/31"])
+def test_od2_a_range_holding_the_link_broadcast_is_refused(allowed):
+    import ipaddress
+    why = authority._leaks(ipaddress.IPv4Network(allowed), network(), ADDR, _kernel([]))
+    assert len(why) == 1 and "192.0.2.255" in why[0] and "broadcast address" in why[0]
+
+
+@pytest.mark.parametrize("kind", sorted(parsers.ROUTE_TYPES - {"unicast"}))
+def test_od2_every_typed_answer_on_the_link_is_refused(kind):
+    import ipaddress
+    why = authority._leaks(ipaddress.IPv4Network("192.0.2.9/32"), network(), ADDR,
+                           lambda ip: f"{kind} {ip} dev eth0 table local src 192.0.2.5 uid 0 \n    cache \n")
+    assert len(why) == 1 and f"a {kind} address" in why[0]
+
+
+def test_od2_a_unicast_answer_is_a_host():
+    import ipaddress
+    assert authority._leaks(ipaddress.IPv4Network("192.0.2.9/32"), network(), ADDR,
+                            lambda ip: f"unicast {ip} dev eth0 src 192.0.2.5 uid 0 \n    cache \n") == []
+
+
+def test_od2_a_normal_run_with_the_scanner_inside_its_allowed_network_still_passes():
+    """Pen 2 Dec: the scanner's own address answers `local`; it is never asked, so the type check cannot refuse it."""
+    import ipaddress
+    asked = []
+    assert authority._leaks(ipaddress.IPv4Network("192.0.2.0/24"), network(), ADDR, _kernel(asked)) == []
+    assert asked == ["192.0.2.1", "192.0.2.254"]
+    asked.clear()
+    assert authority._leaks(ipaddress.IPv4Network("192.0.2.4/31"), network(), ADDR, _kernel(asked)) == []
+    assert asked == ["192.0.2.4"]                                   # .5 is this machine's own: not asked
+    asked.clear()
+    assert authority._leaks(ipaddress.IPv4Network("192.0.2.0/24"), network(), ADDR,
+                            lambda ip: _kernel(asked)("192.0.2.5")) != []   # had it been asked, `local` refuses

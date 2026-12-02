@@ -125,7 +125,7 @@ ROUTE_TYPES = frozenset({"unicast", "local", "broadcast", "multicast", "anycast"
                          "prohibit", "throw", "nat", "xresolve"})
 ROUTE_PAIRS = frozenset({"from", "via", "dev", "table", "src", "uid", "mark", "iif", "oif", "proto", "scope",
                          "metric", "tos", "dsfield", "expires", "mtu", "advmss", "hoplimit", "realms", "error", "pref",
-                         "nhid", "rtt", "rttvar", "cwnd", "initcwnd", "initrwnd", "window", "ssthresh", "reordering",
+                         "nhid", "realm", "rtt", "rttvar", "cwnd", "initcwnd", "initrwnd", "window", "ssthresh", "reordering",
                          "features", "quickack", "congctl", "rto_min", "ttl-propagate", "vrf"})
 ROUTE_FAMILIES = frozenset({"inet", "inet6"})
 
@@ -145,7 +145,9 @@ def parse_route_get(text: str) -> RouteGet | None:
     `via inet6 fe80::1`, which a dotted-quad search read as no gateway: the leak check's fail-open). The walk stops
     at the first word that is no pair key, so a later `dev` is never read (no interface: the callers refuse); a `via`
     word anywhere after that point, or on a later line, still makes a via (`?` when its value cannot be placed), so
-    an unfamiliar answer never reads as on the link. None for an empty answer."""
+    an unfamiliar answer never reads as on the link. None for an empty answer. The callers: the leak check and the
+    scanner's own route refuse an answer with no interface; the scope proposal records it as unread (NG_UNREAD),
+    which cannot be acknowledged (safety r0 MINOR-1)."""
     lines = text.split("\n")
     f = lines[0].split()
     if not f:

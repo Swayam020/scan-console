@@ -30,7 +30,7 @@ def neigh(ip, name, mac=MAC, state="REACHABLE", flags=""):
 
 
 def answer(text):
-    return lambda argv, **kw: SimpleNamespace(stdout=text.encode())
+    return lambda argv, **kw: SimpleNamespace(returncode=0, stdout=text.encode())
 
 
 # --- run.local_ips ---------------------------------------------------------------------------------

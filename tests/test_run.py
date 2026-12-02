@@ -263,7 +263,7 @@ def test_scanner_ip_for_uses_ip_route():
 def test_local_ips_parses_ip_addr_and_leaves_out_loopback():
     out = ("1: lo    inet 127.0.0.1/8 scope host lo\n"
            "3: wlo1    inet 192.0.2.83/24 brd 192.0.2.255 scope global wlo1\n")
-    fake = lambda cmd, **kw: SimpleNamespace(stdout=out)  # noqa: E731
+    fake = lambda cmd, **kw: SimpleNamespace(returncode=0, stdout=out)  # noqa: E731
     assert local_ips(run=fake) == {"192.0.2.83"}     # loopback is governed by scope.allow alone
 
 

@@ -37,6 +37,10 @@ NG_NO_VIA = "route-without-gateway"         # a default route on this interface 
 NG_OFF_SUBNET = "gateway-off-subnet"
 NG_SHARED = "shared-router-mac"
 NO_GATEWAY_REASONS = (NG_NO_ROUTE, NG_OTHER_IFACE, NG_NO_VIA, NG_OFF_SUBNET, NG_SHARED)
+# NEXT 433 safety r0 MINOR-1: a default-route answer the reader cannot place (a word it does not know before `dev`) is
+# NOT "no default route": the reason is kept OUT of NO_GATEWAY_REASONS, so `acknowledge` refuses it and no
+# acknowledged range-only entry matches it (authorisation.matching_entries compares the reason)
+NG_UNREAD = "route-unread"
 # ONECLICK-4 (a), R8 Tier A only (research/notes/R8-shared-router-macs.md): protocol virtual-router
 # MACs, reserved by the protocol for its virtual router (R8 rates the Cisco ranges PARTIAL: Cisco does not
 # state they never appear on hardware). Behind one, the "gateway" is any site's VRRP group 1,
@@ -181,7 +185,9 @@ def propose(addr_text: str, route_text: str, neigh_text: str) -> Proposal:
                 notes.append(f"{iface} is on {subnet}, larger than /{MAX_PROPOSED_PREFIX}: "
                              f"narrowed to this machine's own {net} (/{FALLBACK_PREFIX})")
             gw_ip = gw_mac = None
-            if via_dev is None:
+            if via_dev is None and route_text.strip():
+                why, reason = "this machine's default route could not be read", NG_UNREAD
+            elif via_dev is None:
                 why, reason = "no default route", NG_NO_ROUTE
             elif via_dev != iface:
                 why = f"the default route ({f'{via} ' if via else ''}on {via_dev}) does not lead through {iface}"
@@ -198,7 +204,9 @@ def propose(addr_text: str, route_text: str, neigh_text: str) -> Proposal:
                 elif shared_router_mac(gw_mac):      # ONECLICK-4 (a): no identity, range only
                     why, reason = f"the gateway {via} {SHARED_ROUTER_NOTE}", NG_SHARED
                     gw_ip = gw_mac = None
-            if why:
+            if reason == NG_UNREAD:
+                notes.append(f"{why}: {net} cannot be acknowledged until it can")
+            elif why:
                 notes.append(f"{why}: no gateway recorded for {net} ({NO_GATEWAY_COST})")
             networks[str(net)] = Network(str(net), iface, ip, gw_ip, gw_mac, net.num_addresses - 3,
                                          reason)
