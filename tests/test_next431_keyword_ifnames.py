@@ -1,9 +1,11 @@
 """NEXT 431 (428 out-of-diff, 2 Dec; C6: authority and scope reads of the host's own `ip` answers): Linux lets root name
 an interface any word without whitespace, '/' or ':' -- `lladdr`, `inet`, `dev`, `src`, `via` included -- and the readers
 that searched a line for a keyword took the interface's name for it:
-  * scopeprop._gateway_mac: a gateway behind an interface named `lladdr` was recorded with the MAC "lladdr" (the
-    ack's MAC binding then matched any network with that cidr);
-  * parsers.parse_ip_neigh_states (discover's neighbour cache): the same, for every host behind such an interface;
+  * scopeprop._gateway_mac: a gateway behind an interface named `lladdr` was proposed with the MAC "lladdr" (every
+    ack path refuses a MAC that is not one, so that side failed closed: safety r0 NIT-2);
+  * parsers.parse_ip_neigh_states (discover's neighbour cache): the same for every host behind such an interface,
+    the fail-open one: hosts the cache alone found all read the MAC "lladdr", merged into one device with no vendor,
+    so no vendor-based fragile signature could mark them;
   * run.local_ips: an interface named `inet` gave {'inet'}, so the scanner's own address was not excluded.
 Each now reads the line by field position (`ip -4 -o addr`: index, name, "inet", address; `ip -4 neigh`: address, "dev",
 name, then "lladdr" and the address at fixed places). The route readers (regexes over `ip route get`) already read the
@@ -14,7 +16,7 @@ import pytest
 
 from scanengine import parsers, run, scopeprop
 
-MAC, OTHER = "02:00:5e:10:00:01", "02:00:5e:10:00:02"
+MAC, OTHER = "00:00:5e:00:53:01", "00:00:5e:00:53:02"          # RFC 7042 documentation range
 KEYWORDS = ["lladdr", "inet", "dev", "src", "via", "brd", "scope", "router", "REACHABLE"]
 
 
@@ -72,6 +74,8 @@ def test_a_gateway_on_another_interface_named_like_a_keyword_is_not_this_one():
     "192.0.2.1 dev eth0 FAILED lladdr " + MAC + " REACHABLE\n",   # lladdr not where the table prints it
     "192.0.2.1 eth0 lladdr " + MAC + " REACHABLE\n",       # no "dev" where it belongs
     "192.0.2.1 dev eth0 lladdr\n",
+    "192.0.2.1 via eth0 lladdr " + MAC + " REACHABLE\n",   # six fields, "dev" not second (safety r0 MINOR-1)
+    "192.0.2.1 dev eth0 lladdr REACHABLE\n",                # five fields: no address between (safety r0 NIT-1)
 ])
 def test_a_line_without_an_address_at_its_place_gives_none(line):
     assert scopeprop._gateway_mac(line, "192.0.2.1", "eth0") is None
