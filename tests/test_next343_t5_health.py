@@ -1201,3 +1201,13 @@ def test_a_device_keeps_its_first_stop_record(g, tmp_path):
     g._health_stop(D1, A, 443, guard_mod.STOPPED_SILENT, 0.1, 10.0, 2.0, [A, "443"])
     assert g._health_why[A]["reason"] == guard_mod.STOPPED_SLOW and g._health_why[B]["port"] == 22
     assert g._health_stopped == {A, B}
+
+
+def test_the_baseline_ping_waits_out_the_gap_after_the_second_sample(g, clock, wire, pings):
+    """Mutant C2: the ping is one more contact with the device; it keeps the 0.5 s gap like the samples ([J])."""
+    seen = []
+    pings["hook"] = lambda: seen.append((list(clock["waits"]), clock["t"]))
+    g.baseline(A, 22)
+    assert clock["waits"] == [0.5, 0.5]
+    ((waits, at),) = seen
+    assert waits == [0.5, 0.5] and at == 1001.0                    # both gaps were waited before the ping went
