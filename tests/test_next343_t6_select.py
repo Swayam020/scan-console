@@ -288,6 +288,7 @@ BAD_ENTRIES = {
     "severity-int": lambda: _bad(severity=9),
     "severity-unknown-word": lambda: _bad(severity="severe"),
     "severity-none": lambda: _bad(severity=None),
+    "severity-upper": lambda: _bad(severity="CRITICAL"),
     "sha256-short": lambda: _bad(sha256="a" * 63),
     "sha256-upper": lambda: _bad(sha256="A" * 64),
     "sha256-not-hex": lambda: _bad(sha256="g" * 64),
