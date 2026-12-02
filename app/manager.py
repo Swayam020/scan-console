@@ -1820,6 +1820,10 @@ class ScanManager:
             self._stop_running_stages(state, f"console restarted; {note}" if note
                                       else "console restarted")
             state.save(run_dir)
+            # NEXT 383 r1 (safety SHOULD-2): an engine that died with this console (a reboot) never swept its run, and a
+            # Stop now finds nothing `running`: swept here once its tools are gone, its own folder only, never raised
+            if self._tools_gone(run_dir):
+                record_run_raw(self.runs_root, run_dir, self._state_write)
             fixed.append(run_dir.name)
         try:
             with self._lock, self._slot_flock():

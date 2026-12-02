@@ -78,6 +78,7 @@ import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -937,7 +938,8 @@ class Guard:
             running = set() if running_too else set(self._jle_running)
 
         def unreadable(rel: str, exc: BaseException) -> None:     # final N-2: a NUL or a loop in a listed line
-            self._audit({"result": "SCRUB-FAILED", "tool": "nuclei", "args": [rel[:200]],
+            self._audit({"result": "SCRUB-FAILED", "tool": "httpx" if Path(rel).name.startswith("httpx") else "nuclei",
+                         "args": [rel[:200]],
                          "reason": f"a listed output path could not be read: {exc}"})
         sweep_listed(self.ctx.run_dir, lambda path: self._scrub(path, in_flight=_SWEEP_NEVER_RAISES),
                      skip=running, failed=unreadable)
@@ -1124,7 +1126,9 @@ def _cookie_values(value) -> list[str]:
     as the same list (each item splits to itself and reduces to itself), so the fingerprint is unchanged."""
     values = value if isinstance(value, list) else [value]
     values = [v if isinstance(v, str) else json.dumps(v, sort_keys=True) for v in values]
-    return [_cookie(c) for v in values for c in _COOKIE_SPLIT.split(v) if c.strip()]
+    # r1 NIT-2: an item that reduces to nothing (no name) is written "=", which header_map keeps and reduces to "" as it
+    # reduced the original, so the rule stays idempotent and the fingerprint unchanged
+    return [_cookie(c) or "=" for v in values for c in _COOKIE_SPLIT.split(v) if c.strip()]
 
 
 def drop_cookie_values(data: bytes) -> bytes:
@@ -1173,12 +1177,23 @@ def scrub_raw_output(path: Path) -> None:
     _rewrite(path, drop_raw_output)
 
 
+def _read_regular(path: Path) -> bytes:
+    """NEXT 383 r1 (safety SHOULD-3): a results file's bytes, opened without blocking and without following a last-part
+    link, and only when it is a regular file: a FIFO, a device or a link at a listed path raises OSError (the caller's
+    SCRUB-FAILED, counted) instead of hanging the console's Stop or its watcher (as _read_pid and livestep._memo)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError(f"not a regular file: {path.name}")
+        return handle.read()
+
+
 def _rewrite(path: Path, rule) -> None:
     """`rule` over a file's bytes, written through a temporary file in the same folder (fsynced, its mode kept) and
     renamed over the original; the original stays whole if any step fails; nothing when the file is missing or
     already clean."""
     try:
-        data = path.read_bytes()
+        data = _read_regular(path)
     except FileNotFoundError:             # nuclei writes no file when it finds nothing
         return
     clean = rule(data)

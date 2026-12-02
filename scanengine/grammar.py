@@ -359,7 +359,7 @@ NUCLEI_EXCLUDED_TAGS = "intrusive,dos,fuzz,fuzzing,default-login,rce,sqli,oast,h
 # NEXT 361: the keys of a nuclei hit that hold the raw exchange. -omit-raw (forced below) drops request + response;
 # curl-command stays under it and repeats the request, which can carry a value the device returned (a later request of
 # the template reusing an extracted token: loopback test /data/agentic/briefs/next361-omitraw/summary.txt). The guard
-# drops all three from every nuclei output line (guard.scrub_nuclei_jsonl, after each call and in the sweep) and the carry drops them from an older run's.
+# drops all three from every nuclei output line (guard.scrub_raw_output, after each call and in the sweeps: the engine's run end and the console's, NEXT 383) and the carry drops them from an older run's.
 NUCLEI_RAW_KEYS = frozenset({"request", "response", "curl-command"})
 
 # The one nmap script set (NMAP-NOEXT-25N + NMAP-NOEXT-2, Swayam 25 Nov): the default scripts minus the

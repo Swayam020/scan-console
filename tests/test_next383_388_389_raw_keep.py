@@ -488,3 +488,157 @@ def test_a_stop_of_a_run_whose_engine_already_died_sweeps_it(runs_root):
     assert json.loads(raw_a.read_text()) == RAW_HIT_KEPT and PLANTED_COOKIE not in (a / "httpx.json").read_text()
     assert RunState.load(a).state == "stopped"
     assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in kept} == kept
+
+
+# ---- 383 r1 (safety-reviewer b8dc926e SHOULD-1..3, NIT-2) ---------------------------------------------------------------
+
+def _raw(raw_a: Path, run_dir: Path) -> bool:
+    return json.loads(raw_a.read_text()) == RAW_HIT and PLANTED_COOKIE in (run_dir / "httpx.json").read_text()
+
+
+def test_r1_a_forced_stop_with_a_tool_still_alive_sweeps_nothing(harness, runs_root, monkeypatch):
+    """SHOULD-1 (MB): the stop sequence sweeps only once the engine AND its tools are gone (pen Q1)."""
+    from app import manager as m
+    monkeypatch.setattr(m.ScanManager, "_sweep_died_alone", lambda self, site, run_id: None)
+    monkeypatch.setattr(m.ScanManager, "_tools_gone", lambda self, run_dir: False)
+    h = harness(env={"FAKE_IGNORE_SIGINT": "1"}, stop_grace=1)
+    h.manager.start(request(stages=["discover", "web"]))
+    a = runs_root / SITE / RUN_ID
+    assert wait_until(lambda: (a / "tool-pgids").is_file())
+    raw_a = plant_raw(a)
+    h.manager.stop(SITE, RUN_ID)
+    assert _raw(raw_a, a)
+
+
+def test_r1_a_forced_stop_counts_what_it_could_not_clean_in_run_json(harness, runs_root, monkeypatch):
+    """SHOULD-1 (MO): 388(b) 'the Stop path too', through a real forced Stop: the count lands in run.json's web stage."""
+    from app import manager as m
+    monkeypatch.setattr(m.ScanManager, "_sweep_died_alone", lambda self, site, run_id: None)
+    h = harness(env={"FAKE_IGNORE_SIGINT": "1"}, stop_grace=1)
+    h.manager.start(request(stages=["discover", "web"]))
+    a = runs_root / SITE / RUN_ID
+    assert wait_until(lambda: (a / "tool-pgids").is_file())
+    plant_raw(a)
+    monkeypatch.setattr(_guard, "scrub_raw_output", lambda p: (_ for _ in ()).throw(OSError("No space left")))
+    assert h.manager.stop(SITE, RUN_ID) is True
+    assert RunState.load(a).stages["web"].counts.get("raw_scrub_failed") == 2
+
+
+def test_r1_a_dead_engine_stop_with_a_tool_still_alive_sweeps_nothing(runs_root, monkeypatch):
+    """SHOULD-1 (MC)."""
+    from app.manager import ScanManager
+    monkeypatch.setattr(ScanManager, "_tools_gone", lambda self, run_dir: False)
+    a = plant_run(runs_root, RUN_ID, state="running", stages={"web": StageState(state="running")})
+    (a / "engine.pid").write_text("0\n")
+    raw_a = plant_raw(a)
+    ScanManager(runs_root).stop(SITE, RUN_ID)
+    assert _raw(raw_a, a)
+
+
+def test_r1_an_engine_that_died_alone_with_a_tool_still_alive_is_not_swept(harness, runs_root, tmp_path, monkeypatch):
+    """SHOULD-1 (MA): the watcher's died-alone sweep waits for the run's tools too."""
+    from app import manager as m
+    monkeypatch.setattr(m.ScanManager, "_tools_gone", lambda self, run_dir: False)
+    gate = tmp_path / "die-now"
+    h = harness(env={"FAKE_DIE_ALONE": str(gate)})
+    h.manager.start(request(stages=["discover", "web"]))
+    a = runs_root / SITE / RUN_ID
+    assert wait_until(lambda: (a / "tool-pgids").is_file())
+    raw_a = plant_raw(a)
+    gate.write_text("")
+    assert wait_until(lambda: h.manager._active is None, timeout=15)
+    assert _raw(raw_a, a)
+
+
+def test_r1_a_quickstart_call_that_died_alone_is_swept_by_its_watcher(runs_root):
+    """SHOULD-1 (MD): the one-click Scan's watcher (_watch_quickstart) sweeps a child that exited with its run.json
+    still `running` (engine.pid = the child's pid, as cli.py writes it), before the slot is free."""
+    import subprocess
+    from app.manager import ScanManager
+    a = plant_run(runs_root, RUN_ID, state="running", stages={"web": StageState(state="running")})
+    raw_a = plant_raw(a)
+    b, kept = other_run(runs_root / SITE)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.3)"])
+    (a / "engine.pid").write_text(f"{child.pid}\n")
+    mgr = ScanManager(runs_root)
+    slot = {"proc": child, "run_id": RUN_ID, "kind": "quickstart", "site": None}
+    mgr._active = slot
+    mgr._watch_quickstart(slot)
+    assert json.loads(raw_a.read_text()) == RAW_HIT_KEPT and PLANTED_COOKIE not in (a / "httpx.json").read_text()
+    assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in kept} == kept
+
+
+def test_r1_a_console_restart_over_a_dead_engine_sweeps_its_run(runs_root, monkeypatch):
+    """SHOULD-2 (probe P2): recover() marks the run interrupted and, its tools gone, sweeps it (a later Stop finds
+    nothing running); a scrub it cannot do is counted; a tool still alive is left alone; run B never touched."""
+    from app.manager import ScanManager
+    a = plant_run(runs_root, RUN_ID, state="running", stages={"web": StageState(state="running")})
+    (a / "engine.pid").write_text("999999\n")
+    raw_a = plant_raw(a)
+    b, kept = other_run(runs_root / SITE)
+    assert RUN_ID in ScanManager(runs_root).recover()
+    assert RunState.load(a).state == "interrupted"
+    assert json.loads(raw_a.read_text()) == RAW_HIT_KEPT and PLANTED_COOKIE not in (a / "httpx.json").read_text()
+    assert "raw_scrub_failed" not in RunState.load(a).stages["web"].counts
+    assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in kept} == kept
+
+
+def test_r1_a_console_restart_counts_a_failed_sweep_and_waits_for_live_tools(runs_root, monkeypatch):
+    from app.manager import ScanManager
+    a = plant_run(runs_root, RUN_ID, state="running", stages={"web": StageState(state="running")})
+    (a / "engine.pid").write_text("999999\n")
+    raw_a = plant_raw(a)
+    monkeypatch.setattr(ScanManager, "_tools_gone", lambda self, run_dir: False)
+    ScanManager(runs_root).recover()
+    assert _raw(raw_a, a) and RunState.load(a).state == "interrupted"
+    monkeypatch.undo()
+    b = plant_run(runs_root, "20261112_150000", state="running", stages={"web": StageState(state="running")})
+    (b / "engine.pid").write_text("999999\n")
+    plant_raw(b)
+    monkeypatch.setattr(_guard, "scrub_raw_output", lambda p: (_ for _ in ()).throw(OSError("No space left")))
+    ScanManager(runs_root).recover()
+    assert RunState.load(b).stages["web"].counts.get("raw_scrub_failed") == 2
+
+
+def test_r1_a_fifo_at_a_listed_path_never_hangs_the_sweep(tmp_path):
+    """SHOULD-3 (probe P6): a FIFO (or any non-regular file) at a listed results path is a counted SCRUB-FAILED, at
+    once, never a read that waits for a writer (the Stop request thread and the watcher both sweep)."""
+    import threading
+    from app import manager as m
+    site = tmp_path / "lab"
+    a = site / "20261112_145000"
+    a.mkdir(parents=True)
+    raw_a = plant_raw(a)
+    os.mkfifo(a / "nuclei.jsonl")
+    with open(a / _guard.NUCLEI_OUTPUTS, "a") as f:
+        f.write("nuclei.jsonl\n")
+    got = []
+    t = threading.Thread(target=lambda: got.append(m.sweep_run_raw(tmp_path, a)), daemon=True)
+    t.start()
+    t.join(5)
+    if t.is_alive():                                           # free the blocked reader before failing
+        os.close(os.open(a / "nuclei.jsonl", os.O_WRONLY | os.O_NONBLOCK))
+        pytest.fail("the sweep blocked on a FIFO")
+    assert got == [1] and json.loads(raw_a.read_text()) == RAW_HIT_KEPT      # the rest still swept
+    audit = [json.loads(l) for l in (site / "audit.jsonl").read_text().splitlines()]
+    assert [r["result"] for r in audit] == ["SCRUB-FAILED"] and "not a regular file" in audit[0]["reason"]
+
+
+def test_r1_a_link_at_a_results_path_is_not_followed(tmp_path):
+    target = tmp_path / "elsewhere.jsonl"
+    target.write_text(json.dumps(RAW_HIT) + "\n")
+    link = tmp_path / "nuclei.jsonl"
+    link.symlink_to(target)
+    with pytest.raises(OSError):
+        _guard.scrub_raw_output(link)
+    assert json.loads(target.read_text()) == RAW_HIT
+
+
+@pytest.mark.parametrize("cookie", ["=v", "; ", ["=v", "b=2"], "=v; Secure"])
+def test_r1_an_unnamed_cookie_reduces_idempotently_and_keeps_the_fingerprint(cookie):
+    """NIT-2: an item that reduces to nothing is written '=', so a second pass changes nothing and header_map reads the
+    reduced row as it read the raw one (no needless rescan)."""
+    row = {**HTTPX_ROW, "header": {**HTTPX_ROW["header"], "set_cookie": cookie}}
+    once = _guard.drop_cookie_values(json.dumps(row).encode())
+    assert _guard.drop_cookie_values(once) == once
+    assert webcarry.header_map(json.loads(once)["header"]) == webcarry.header_map(row["header"])
