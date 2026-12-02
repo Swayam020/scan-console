@@ -556,3 +556,49 @@ def test_the_light_plan_pin_sees_every_write(tmp_path, src):
     p = tmp_path / "m.py"
     p.write_text(src)
     assert _light_plan_writes(p)
+
+
+# --- added with the code commit: plan entries that share an address, a wire that raises --------------------------------
+
+def test_two_plan_entries_sharing_an_address_share_the_gap_the_busy_mark_and_n10(g, tmp_path, clock, wire):
+    """A malformed plan (two devices naming one address) must not open a second read on that address at once, nor
+    skip the gap, nor escape N10: the guard keeps these per address."""
+    x = LightDevice(ips=(A,), tier="truly_fragile", reads=((A, 22, "ssh"),))
+    y = LightDevice(ips=(A, B), tier="truly_fragile", reads=((A, 80, "http"), (B, 80, "http")))
+    plan(g, x, y)
+    inner = []
+
+    def hook(ip, port, kind, kw):
+        if port == 22:
+            with pytest.raises(Refused, match="in flight"):
+                g.lightread(A, 80, "http")
+            inner.append("refused")
+    wire["hook"] = hook
+    g.lightread(A, 22, "ssh")
+    assert inner == ["refused"]
+    g.lightread(B, 80, "http")
+    assert clock["waits"] == [0.5]                                           # B's device holds A: the gap applies
+
+
+def test_n10_follows_an_address_into_another_plan_entry(g, tmp_path, wire):
+    x = LightDevice(ips=(A,), tier="truly_fragile", reads=((A, 22, "ssh"),))
+    y = LightDevice(ips=(A, B), tier="truly_fragile", reads=((B, 80, "http"),))
+    plan(g, x, y)
+    wire["answers"][(A, 22, "ssh")] = silent("ssh")
+    g.lightread(A, 22, "ssh")
+    refused(g, tmp_path, wire, (B, 80, "http"), "no answer")
+
+
+def test_a_wire_that_raises_is_recorded_as_no_answer(g, tmp_path, wire):
+    def hook(ip, port, kind, kw):
+        raise RuntimeError("boom")
+    wire["hook"] = hook
+    got = g.lightread(A, 22, "ssh")
+    assert (got.error, got.answered) == ("error", False)
+    assert audit(tmp_path)[-1]["result"] == "RESULT" and g._light_busy == set()
+
+
+@pytest.mark.parametrize("ips", [("example.com",), ("192.0.2.010",), ()])
+def test_a_plan_entry_whose_addresses_are_not_literals_is_refused(g, tmp_path, wire, ips):
+    g._light_plan = {(A, 22, "ssh"): LightDevice(ips=ips, tier="truly_fragile", reads=((A, 22, "ssh"),))}
+    refused(g, tmp_path, wire, (A, 22, "ssh"), "plan")

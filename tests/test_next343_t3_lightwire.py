@@ -663,3 +663,22 @@ def test_lightwire_imports_only_what_a_wire_needs():
     assert got <= LIGHTWIRE_IMPORTS, got - LIGHTWIRE_IMPORTS
     names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
     assert not names & {"__import__", "exec", "eval", "compile", "open", "subprocess", "os"}
+
+
+# --- added with the code commit: other framings ------------------------------------------------------------------------
+
+def test_a_chunked_and_a_close_delimited_answer_give_the_title(serve):
+    srv = serve(answer_with(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                            b"8\r\n<title>C\r\n9\r\nhunked</t\r\n6\r\nitle>x\r\n0\r\n\r\n"))
+    a = lightwire.read(LOCAL, srv.port, "http")
+    assert (a.error, a.status, a.title) == (None, 200, "Chunked"), a
+    srv = serve(answer_with(b"HTTP/1.0 200 OK\r\nServer: old\r\n\r\n<html><title>Closed</title>"))
+    a = lightwire.read(LOCAL, srv.port, "http")
+    assert (a.error, a.server, a.title) == (None, "old", "Closed"), a
+
+
+def test_control_characters_in_a_title_or_server_are_dropped_and_long_text_cut(serve):
+    srv = serve(answer_with(b"HTTP/1.1 200 OK\r\nServer: a\x01b" + b"s" * 400 + b"\r\nContent-Length: 30\r\n\r\n"
+                            b"<title>x\x1b[31my\x00z</title>    "))
+    a = lightwire.read(LOCAL, srv.port, "http")
+    assert a.title == "x [31my z" and a.server.startswith("a b") and len(a.server) == lightwire.TEXT_CAP, a
