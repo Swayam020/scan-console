@@ -4,8 +4,8 @@ that searched a line for a keyword took the interface's name for it:
   * scopeprop._gateway_mac: a gateway behind an interface named `lladdr` was proposed with the MAC "lladdr" (every
     ack path refuses a MAC that is not one, so that side failed closed: safety r0 NIT-2);
   * parsers.parse_ip_neigh_states (discover's neighbour cache): the same for every host behind such an interface,
-    the fail-open one: hosts the cache alone found all read the MAC "lladdr", merged into one device with no vendor,
-    so no vendor-based fragile signature could mark them;
+    the fail-open one: every host whose MAC came from the kernel cache read the MAC "lladdr", merged into one
+    device with no vendor, so no vendor-based fragile signature could mark them;
   * run.local_ips: an interface named `inet` gave {'inet'}, so the scanner's own address was not excluded.
 Each now reads the line by field position (`ip -4 -o addr`: index, name, "inet", address; `ip -4 neigh`: address, "dev",
 name, then "lladdr" and the address at fixed places). The route readers (regexes over `ip route get`) already read the

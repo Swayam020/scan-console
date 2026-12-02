@@ -17,7 +17,8 @@ INET_RE = re.compile(r"^\s+inet (\d+\.\d+\.\d+\.\d+) (?:--> \S+ )?netmask 0x([0-
 # `? (192.0.2.1) at 0:0:5e:0:53:a on en0 ifscope [ethernet]`; `(incomplete)` is not an address
 ARP_RE = re.compile(r"^\S+ \((\d+\.\d+\.\d+\.\d+)\) at ([0-9a-fA-F:]+) on (\S+)(.*)$")
 ROUTE_IFACE_RE = re.compile(r"^\s*interface: (\S+)", re.M)
-ROUTE_GATEWAY_RE = re.compile(r"^\s*gateway: (\d+\.\d+\.\d+\.\d+)", re.M)
+ROUTE_GATEWAY_RE = re.compile(r"^\s*gateway: (\S+)", re.M)
+_ON_LINK_GATEWAY_RE = re.compile(r"link#\d+|[0-9A-Fa-f]{1,2}(:[0-9A-Fa-f]{1,2}){5}")   # macOS: on the link itself
 BROADCAST_MAC = "ff:ff:ff:ff:ff:ff"
 # NEXT 428: every read of this machine's own state (the `ip -4` reads, macOS's route/ifconfig/arp, the environment's
 # fixed argvs) takes the output as BYTES and turns it into text here, the same on every host and in every locale. A
@@ -78,9 +79,8 @@ def _darwin_ip(args: list[str]) -> str:
     words = [a for a in args if not a.startswith("-")]
     if words[:2] == ["route", "get"] and len(words) == 3:
         route = _out(["route", "-n", "get", words[2]])
-        iface, gw = ROUTE_IFACE_RE.search(route), ROUTE_GATEWAY_RE.search(route)
-        return route_src_line(words[2], iface.group(1), _out(["ifconfig"]),
-                              gw.group(1) if gw else None) if iface else ""
+        iface = ROUTE_IFACE_RE.search(route)
+        return route_src_line(words[2], iface.group(1), _out(["ifconfig"]), route_gateway(route)) if iface else ""
     if words[:1] == ["addr"]:
         return ifconfig_to_ip_addr(_out(["ifconfig"]))
     if words[:1] == ["neigh"]:
@@ -132,6 +132,15 @@ def arp_to_ip_neigh(text: str) -> str:
         state = "PERMANENT" if "permanent" in rest.split() else "STALE"
         lines.append(f"{addr} dev {iface} lladdr {mac} {state}")
     return "".join(f"{line}\n" for line in lines)
+
+
+def route_gateway(route_text: str) -> str | None:
+    """The gateway macOS `route -n get` names, as `ip` would print its via: None only for a route on the link itself
+    (no gateway, link#N, or a neighbour's MAC); any other word (an IPv6 next hop) is a via (NEXT 433)."""
+    gw = ROUTE_GATEWAY_RE.search(route_text)
+    if gw is None or _ON_LINK_GATEWAY_RE.fullmatch(gw.group(1)):
+        return None
+    return gw.group(1)
 
 
 def route_src_line(target: str, iface: str, ifconfig_text: str, gateway: str | None = None) -> str:

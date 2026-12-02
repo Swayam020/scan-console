@@ -137,8 +137,8 @@ def _preview(site: Site, range_text: str) -> dict:
     except ValueError:
         return {"text": f"{range_text} is not an IPv4 CIDR", "lines": []}
     scope = site.scope()
-    mine = local_ips()
     try:
+        mine = local_ips()                       # NEXT 433 O3: own addresses not read is a ValueError, refused below
         hosts = scope.hosts(str(net), exclude=mine)
     except ValueError as exc:                    # outside allow, or a range spanning two blocks
         return {"text": str(exc), "lines": []}

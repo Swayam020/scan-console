@@ -4,11 +4,10 @@
 scanned and why anything else was left out. `read_host` asks them, through `hostnet.run`, which
 refuses every argv but the engine's own `ip -4` reads. Nothing here sends a packet."""
 import ipaddress
-import re
 from dataclasses import dataclass
 
 from . import hostnet
-from .parsers import NEIGH_LIVE, neigh_entry, parse_ip_addr
+from .parsers import NEIGH_LIVE, neigh_entry, parse_ip_addr, parse_route_get
 
 # A documentation address: the kernel answers with the default route; nothing is sent.
 ROUTE_PROBE = "203.0.113.1"
@@ -54,9 +53,6 @@ SHARED_ROUTER_NOTE = "answers with a shared router address (VRRP/HSRP/GLBP)"
 # Two up interfaces on one network (a docked laptop: wired and Wi-Fi): a free run cannot tell which link a
 # packet leaves by, and narrowing scope.allow cannot fix that, so the one fix named is the real one.
 TWICE = "this machine is on {net} twice ({ifaces}): disconnect one, then run again"
-_VIA_RE = re.compile(r"\bvia (\d+\.\d+\.\d+\.\d+)")
-_DEV_RE = re.compile(r"\bdev (\S+)")
-_SRC_RE = re.compile(r"\bsrc (\d+\.\d+\.\d+\.\d+)")
 
 
 @dataclass(frozen=True)
@@ -81,6 +77,14 @@ class Proposal:
 def shared_router_mac(mac: str | None) -> bool:
     """A protocol virtual-router MAC (R8 Tier A): VRRP v4/v6, CARP, HSRP v1/v2, GLBP."""
     return mac is not None and mac.lower().startswith(SHARED_ROUTER_MAC_PREFIXES)
+
+
+def _ipv4(text) -> bool:
+    try:
+        ipaddress.IPv4Address(text)
+    except ValueError:
+        return False
+    return True
 
 
 def _is_private(net) -> bool:
@@ -112,8 +116,10 @@ def _gateway_mac(neigh_text: str, gateway: str, iface: str) -> str | None:
 
 
 def _route_via(route_text: str) -> tuple[str | None, str | None]:
-    via, dev = _VIA_RE.search(route_text), _DEV_RE.search(route_text)
-    return (via.group(1) if via else None, dev.group(1) if dev else None)
+    """(via, dev) of an `ip route get` answer, read by position (parsers.parse_route_get): ANY next hop is a via,
+    an IPv6 one included (NEXT 433), so the leak check refuses a range routed through it."""
+    route = parse_route_get(route_text)
+    return (route.via, route.dev) if route else (None, None)
 
 
 def same_network_links(addr_text: str, subnet, iface: str) -> list[str]:
@@ -138,8 +144,8 @@ def propose(addr_text: str, route_text: str, neigh_text: str) -> Proposal:
     networks: dict[str, Network] = {}
     excluded: list[tuple[str, str]] = []
     notes: list[str] = []
-    src = _SRC_RE.search(route_text)
-    src = src.group(1) if src else None
+    route = parse_route_get(route_text)
+    src = route.src if route and _ipv4(route.src) else None
     # two addresses on one network (wired + Wi-Fi, or an alias) keep the one the kernel routes through:
     # the default route's interface first, then its source address, then the listed order
     ordered = sorted(parse_ip_addr(addr_text).items(),
@@ -182,7 +188,7 @@ def propose(addr_text: str, route_text: str, neigh_text: str) -> Proposal:
                 reason = NG_OTHER_IFACE
             elif via is None:
                 why, reason = f"the default route on {iface} names no gateway", NG_NO_VIA
-            elif ipaddress.ip_address(via) not in subnet:
+            elif not _ipv4(via) or ipaddress.IPv4Address(via) not in subnet:     # an IPv6 next hop: off it (NEXT 433)
                 why, reason = f"the default gateway {via} is not on {subnet}", NG_OFF_SUBNET
             else:
                 why, reason, gw_ip = None, None, via
