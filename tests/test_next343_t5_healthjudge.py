@@ -73,7 +73,8 @@ def test_one_sample_that_is_not_clean_gives_no_baseline(bad):
 
 
 @pytest.mark.parametrize("samples", [[], [clean(0.02)], [clean(0.02)] * 3, None, "ab", 7, {0: clean(0.1), 1: clean(0.1)},
-                                     iter([clean(0.1), clean(0.1)])], ids=repr)
+                                     iter([clean(0.1), clean(0.1)])],
+                         ids=lambda v: "iterator" if type(v).__name__ == "list_iterator" else repr(v))  # stable for xdist
 def test_anything_but_exactly_two_samples_gives_no_baseline(samples):
     assert baseline(samples) is None
 
