@@ -268,7 +268,7 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind, lan):
         assert js["info"] == ["f:ntp-mode6"] and any(i["level"] == "unknown" for i in js["items"]), js
         keys = [i["key"] for i in js["items"]]
         assert keys.index("f:rdp-nla-off") < keys.index("v:the affected software"), keys   # confirmed before not, at one level
-        assert any(i["key"] == "v:http-proxy" for i in js["items"]) and any(i["key"] == "v:the affected software" for i in js["items"]), js
+        assert any(i["key"] == "v:Service on port 8081" for i in js["items"]) and any(i["key"] == "v:the affected software" for i in js["items"]), js # NEXT 397: the port, never the service guess
     got = [{"key": it.key, "kind": it.kind, "level": it.level, "kev": it.kev, "sure": it.sure, "title": it.title, "text": it.text,
             "devs": list(it.devs), "names": list(it.devs.values()), "cves": list(it.cves), "nofix": it.nofix} for it in py.items]
     assert got == js["items"]

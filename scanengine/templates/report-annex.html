@@ -395,6 +395,9 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 {% if scan_gaps and scan_gaps.version_hosts %}<p class="quiet">Version detection failed: {% for h in scan_gaps.version_hosts %}<span class="mono">{{ h.ip }}</span> ({{ h.reason }}){% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
 {% if scan_gaps and scan_gaps.port_groups %}<p class="quiet">Port confirmation failed: {% for g in scan_gaps.port_groups %}group {{ g.group }} (<span class="mono">{{ g.hosts | join(", ") }}</span>; {{ g.reason }}){% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
 {% if vulns and vulns.note %}<p class="quiet">Vulnerability step: {{ vulns.note }}.</p>{% endif %}
+{# NEXT 411: the services the lookup passed over, each with why, and what the step's "possible" count is #}
+{% set uv = method.unversioned %}{% if uv and uv.total %}<p class="quiet">Services no CVE could be matched to (no product name or CPE was read), {{ uv.total }}: {% for r in uv.rows %}<span class="mono">{{ r.ip }}:{{ r.port }}/{{ r.proto }}</span>{% if r.service %} {{ r.service }} (nmap's name){% endif %}, {{ r.why }}{% if not loop.last %}; {% endif %}{% endfor %}{% if uv.more %}; and {{ uv.more }} more{% endif %}.</p>{% endif %}
+{% if method.possible_counted %}<p class="quiet">possible: CVEs whose product and version match upstream but that this scan could not confirm on the device (Appendix H lists each with its reason); they are never counted as found.</p>{% endif %}
 {# NEXT 355 r2: the stamp is hidden from the stage table above (COUNTS_NOT_SHOWN); the method line says it once #}
 {% if method.templates %}<p class="quiet">{{ method.templates.line }}</p>{% endif %}
 {% if method.raw_left %}<p class="quiet">Raw web-check data may remain in this run folder ({{ method.raw_left }} file(s) could not be cleaned).</p>{% endif %}

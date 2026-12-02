@@ -973,7 +973,9 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             # analyst view only, LAN_PATCH does not list it, so the LAN view keeps "Not identified yet" (fails closed).
             # NEXT 275 (RED 8): always carried, None when analyse gave none, so the record clears a mid-scan hint
             ("role", "analyse", bool(d.get("role")),
-             {"role": d.get("role"), "role_provisional": False, "role_likely": likely_role(d)}))
+             {"role": d.get("role"), "role_provisional": False, "role_likely": likely_role(d),
+              # NEXT 395/406 (report/UI batch): devicewords' display words, analyst view only (LAN_PATCH lists neither)
+              "gateway": _words(d.get("gateway"), 160), "brand": _words(d.get("brand"), 40)}))
         v_finished = did in v_patched
         role_held = v_held and not v_finished and d.get("role") not in safe_roles
         for what, stage, present, patch in wanted:
@@ -1055,6 +1057,11 @@ def not_exact_recorded(raw_stages) -> bool:
     entry = raw_stages.get("vulns") if isinstance(raw_stages, dict) else None
     counts = entry.get("counts") if isinstance(entry, dict) else None
     return isinstance(counts, dict) and type(counts.get("versions_not_exact")) is int
+
+
+def _words(value, cap: int) -> str | None:
+    """A display word analyse wrote (scanengine/devicewords.py), as text and cut at `cap`; anything else None."""
+    return value[:cap] if isinstance(value, str) and value.strip() else None
 
 
 def free_authorisation(status: dict | None, engagement: dict | None) -> dict | None:
