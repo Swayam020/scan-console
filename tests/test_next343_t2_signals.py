@@ -158,16 +158,16 @@ def test_settings_says_a_maker_matched_for_the_maker_rows():
     js = ("globalThis.document = { querySelector: () => null };"
           f"import('{(REPO / 'app' / 'static' / 'ui' / 'model.js').as_uri()}').then((m) => console.log(JSON.stringify("
           "[['ot-maker', \"network card maker 'Rockwell Automation'\"], ['medical-maker', \"network card maker 'GE Healthcare'\"],"
-          " ['ot-ics-melsec', 'TCP 5006, 5007 open']].map(([s, w]) => m.fragileWhy(s, w)))));")
+          " ['ot-ics-melsec', 'TCP 5006 + 5007 open']].map(([s, w]) => m.fragileWhy(s, w)))));")
     path, env = NODE
     out = subprocess.run([path, "--input-type=module", "-e", js], env=env, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     ot, med, melsec = json.loads(out.stdout)
-    assert ot["type"] == "Likely industrial control" and ot["why"].startswith("Industrial control maker")
+    assert ot["type"] == "Likely industrial control" and ot["why"].startswith("Card maker also makes industrial control equipment")
     assert "Rockwell Automation" in ot["why"]
-    assert med["type"] == "Likely medical device" and med["why"].startswith("Medical equipment maker")
+    assert med["type"] == "Likely medical device" and med["why"].startswith("Card maker also makes medical equipment")
     assert "port" not in med["why"].split("(")[0]
-    assert melsec["type"] == "Likely industrial control" and "TCP 5006, 5007" in melsec["why"]
+    assert melsec["type"] == "Likely industrial control" and "TCP 5006 + 5007" in melsec["why"]   # rules.py's format
 
 
 # --- pen condition 1 (2 Dec, §1.3 rule 1 "every OT/medical device", fail closed): the tier is leave_alone when ANY recorded
@@ -228,10 +228,29 @@ def test_no_shipped_camera_row_and_ot_or_medical_row_share_a_one_maker_name():
 
 
 # --- pen condition 2 (2 Dec): 5006 alone, beside web ports only, is the Bokeh case: its own test, not the pair's inverse.
-def test_bokeh_5006_beside_web_ports_only_stays_an_ordinary_host(tmp_path):
-    device = dev([5006, 80, 443], families=("unix-like",))
-    assert sigs(device) == ()
-    assert sigs(dev([5006, 5007, 80, 443], families=("unix-like",))) == ("ot-ics-melsec",)
+# r0 safety MINOR-2: through the real classify, on hosts the product would judge (off-link, and an Intel card), with the run's
+# own extra_ports list as extra_only (the pipeline's), for every profile.
+def _bokeh_run(tmp_path, ports, mac, profile, naabu):
+    from helpers import make_scope
+    from scanengine.engagement import load_profiles
+    run = tmp_path / f"r{len(list(tmp_path.iterdir()))}"
+    run.mkdir()
+    (run / "hosts.json").write_text(json.dumps([{"ip": "192.0.2.31", "mac": mac, "seen_by": "tcp+arp" if mac else "tcp",
+                                                 "ttl": 64, "os_family_guess": "unix-like"}]))
+    (run / "ports.json").write_text(json.dumps({"192.0.2.31": [
+        {"port": p, "proto": "tcp", "service": "", "product": "", "version": "", "cpes": [], "scripts": {},
+         "cert_sha1": None} for p in ports]}))
+    extra = autofragile.extra_ports(load_profiles(REPO / "config" / "profiles.yml")[profile], (), RS, naabu)
+    return autofragile.classify(run, {"001009": "Intel Corporate"}, make_scope(["192.0.2.0/24"]), RS,
+                                extra_only=extra).get("192.0.2.31")
+
+
+@pytest.mark.parametrize("mac", ["", "00:10:09:00:00:01"], ids=["off-link", "intel-card"])
+@pytest.mark.parametrize("profile, naabu", [("quick", True), ("standard", True), ("full", False), ("full", True)])
+def test_bokeh_5006_beside_web_ports_only_stays_an_ordinary_host(tmp_path, mac, profile, naabu):
+    assert _bokeh_run(tmp_path, [5006, 80, 443], mac, profile, naabu) is None
+    pair = _bokeh_run(tmp_path, [5006, 5007, 80, 443], mac, profile, naabu)
+    assert pair is not None and pair["signature"] == "ot-ics-melsec"
 
 
 # --- mutant survivor RX12 (2 Dec): each word-bounded term must not match inside a longer word (unknown networks: a name we

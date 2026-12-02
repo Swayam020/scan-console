@@ -124,7 +124,7 @@ def test_the_sites_extra_ports_move_it(sites, monkeypatch, capsys):
     d = site_new()
     naabu(monkeypatch, False)
     before = doc_of(monkeypatch, capsys)["ports_estimate_max_s"]
-    append(d, "site.yml", "ports: { extra: [4840, 47808, 20000] }\n")
+    append(d, "site.yml", "ports: { extra: [23456, 47808, 20000] }\n")
     got = doc_of(monkeypatch, capsys)["ports_estimate_max_s"]
     assert got == expected(BASE, found=False, extra=load_site("lab").ports_extra()) and got > before
 
@@ -253,14 +253,14 @@ import io
 
 from scanengine import authorisation, sitecover
 
-EXTRA = (4840, 47808, 20000)
+EXTRA = (23456, 47808, 20000)
 
 
 def _today_site():
     """A site at `today` with three extra ports and a /26 deny: the shape whose figure the siteless one under-promised."""
     d = site_new()
     (d / "scope.allow").write_text("192.0.2.0/24\n")
-    append(d, "site.yml", "intensity: { preset: today }\nports: { extra: [4840, 47808, 20000] }\n")
+    append(d, "site.yml", "intensity: { preset: today }\nports: { extra: [23456, 47808, 20000] }\n")
     append(d, "scope.deny", "192.0.2.128/26\n")
     return d
 
