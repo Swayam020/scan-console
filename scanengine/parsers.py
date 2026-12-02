@@ -152,10 +152,20 @@ def nuclei_lines(path: Path) -> tuple[list[dict], int]:
         except ValueError:
             dropped += 1
             continue                                      # torn line, the writer was killed
-        if not isinstance(f, dict) or "template-id" not in f or not isinstance(f.get("info"), dict):
+        if not isinstance(f, dict) or not isinstance(f.get("template-id"), str) or not isinstance(f.get("info"), dict):
             dropped += 1
             continue
-        ip = f.get("ip") or urlsplit(f.get("host", "")).hostname or ""
+        # NEXT 423: an ip or host that is not text (a list, an object, a number) is an unreadable line, counted: a list ip
+        # took inventory.build down (unhashable). null reads as missing, as a key nuclei left out.
+        raw_ip, raw_host = f.get("ip"), f.get("host")
+        if not isinstance(raw_ip, (str, type(None))) or not isinstance(raw_host, (str, type(None))):
+            dropped += 1
+            continue
+        try:
+            ip = raw_ip or urlsplit(raw_host or "").hostname or ""
+        except ValueError:                                # a host that will not split ("http://[192.0.2.5")
+            dropped += 1
+            continue
         port = f.get("port")
         results.append({"template": f["template-id"], "severity": f["info"].get("severity", "unknown"),
                         "name": f["info"].get("name", ""), "ip": ip,
