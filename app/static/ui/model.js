@@ -432,7 +432,7 @@ const ROLE_FALLBACK = { router: 'Router' };
  *  wins, so a longer id goes first. A signature this list does not know returns null: the caller keeps its own words. */
 const FRAGILE_SIGS = [
   ['printer-maker', 'Printer', 'printer maker, web ports only'], ['printer', 'Printer', 'printer ports open'],
-  ['camera-maker', 'Camera or video recorder', 'camera maker'], ['camera', 'Camera or video recorder', 'camera video port open'],
+  ['camera-maker', 'Camera or recorder', 'camera maker'], ['camera', 'Camera or recorder', 'camera video port open'],
   ['ot-maker', 'Industrial control', 'card maker also makes industrial control equipment'], ['ot-ics', 'Industrial control', 'industrial control port open'],
   ['medical-maker', 'Medical device', 'card maker also makes medical equipment'], ['medical', 'Medical device', 'medical imaging or records port open'],
   ['hypervisor-esxi', 'Hypervisor host', 'VMware ESXi ports open'], ['hypervisor-vcenter', 'Hypervisor host', 'VMware vCenter port open'],
@@ -498,6 +498,19 @@ export function fragileLine(scope, devices) {
   if (kinds.length > 1) return kinds.map((k) => `${n[k]} ${FRAGILE_COUNT[k]}`).join(' · ');
   return kinds[0] === 'safe' && n.safe === 1 ? 'to be safe: this scan could not judge it' : FRAGILE_LINE[kinds[0]];
 }
+/** NEXT 399 (Swayam 1 Dec): where a hover tooltip goes, in window px. Beside the dot (right and below, then left, then above),
+ * the first spot inside the window (8 px margin) that covers none of `avoid` (the open device panel, the nav column, the
+ * map's key card: TIP_AVOID); none clear: the first inside the window; none at all: held inside the window. */
+export const TIP_AVOID = '.drawer.on, .side, .mp-legend';
+export function tipSpot({ cx, cy, w, h, vw, vh, avoid = [], gap = 14, pad = 8 }) {
+  const spots = [[cx + gap, cy + gap], [cx - gap - w, cy + gap], [cx + gap, cy - gap - h], [cx - gap - w, cy - gap - h]];
+  const inView = ([l, t]) => l >= pad && t >= pad && l + w <= vw - pad && t + h <= vh - pad;
+  const covers = ([l, t]) => avoid.some((r) => l < r.right && l + w > r.left && t < r.bottom && t + h > r.top);
+  const hold = (v, size, room) => Math.max(pad, Math.min(v, room - size - pad));
+  const [l, t] = spots.find((s) => inView(s) && !covers(s)) || spots.find(inView) || spots[0];
+  return { left: Math.round(hold(l, w, vw)), top: Math.round(hold(t, h, vh)) };
+}
+
 export const roleLabel = (v) => (v.role_label && v.role_label !== v.role ? v.role_label : ROLE_FALLBACK[v.role] || v.role_label || 'Not identified yet');
 
 /** Plain words for the client: never a stage or a tool (Swayam 23 Nov: no "part of scan it is on"). */

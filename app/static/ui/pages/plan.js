@@ -30,7 +30,7 @@ export function buildPlan(feed, model) {
     }
     for (const r of s.headline) {                                      // CVE matches grouped by the fix that clears them
       const v = feed.device(r.device); if (!v) continue;
-      const p = v.ports.find((x) => x.port === r.port), prod = p ? model.productText(p) || `Service on port ${p.port}` : '';   // NEXT 397: never nmap's port-guessed service name (report_plan twin)
+      const p = v.ports.find((x) => x.port === r.port), prod = p ? model.productText(p) || `Service on port ${model.portText(p.port)}` : '';   // NEXT 397: never the scanner's port-guessed service name (report_plan twin)
       const text = fixFor(r, prod), key = `v:${fixTarget(r, prod)}`, l = levelOf(r.cvss);   // the fix line is one sentence; a fix groups by the product it applies to
       const it = byKey.get(key) || { key, kind: 'vuln', level: 'unknown', sure: false, kev: false, title: '', text, devs: new Map(), cves: new Set(), prods: new Set(), rows: [] };
       if (rankOf(l) > rankOf(it.level)) it.level = l;

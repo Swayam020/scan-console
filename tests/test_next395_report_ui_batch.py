@@ -317,3 +317,79 @@ def test_411_more_than_the_cap_says_how_many_more_and_a_run_with_none_says_nothi
     named = t.device("192.0.2.22", macs=["aa:00:00:00:00:22"], netbios="WEB22",
                      ports=[t.port(443, service="https", product="nginx 1.24.0")])
     assert "Services no CVE could be matched" not in _annex_j(tmp_path / "b", [named])
+
+
+# --- 399: the map and Live tooltips stay inside the window and clear of the side panels, on every edge --------------------------
+
+TIP_HARNESS = r"""
+const [, , root, cases] = process.argv;
+globalThis.document = { createElement: () => ({ remove() {} }), head: { appendChild() {} }, querySelector: () => null, querySelectorAll: () => [] };
+globalThis.window = { addEventListener() {}, removeEventListener() {} };
+const { tipSpot } = await import(root + '/model.js');
+console.log(JSON.stringify(JSON.parse(cases).map((c) => tipSpot(c))));
+"""
+
+VW, VH, TW, TH = 1280, 800, 280, 120
+DRAWER = {"left": 720, "top": 60, "right": 1280, "bottom": 800}        # the device panel, open on the right
+SIDE = {"left": 0, "top": 0, "right": 220, "bottom": 800}              # the nav column on the left
+
+
+def _spots(tmp_path, cases):
+    import shutil
+    import subprocess
+    from test_l98_js_modules_parse import NODE, NODE_BROKEN
+    from test_report_plan_parity_node import UI
+    root = tmp_path / "ui"
+    root.mkdir()
+    for rel in ("feed.js", "model.js", "catalog.js"):
+        shutil.copy(UI / rel, root / rel)
+    (root / "package.json").write_text('{"type":"module"}')
+    (tmp_path / "t.mjs").write_text(TIP_HARNESS)
+    if not NODE:
+        pytest.fail(f"node is needed: {NODE_BROKEN}")
+    path, env = NODE
+    full = [{"cx": c[0], "cy": c[1], "w": TW, "h": TH, "vw": VW, "vh": VH, "avoid": c[2]} for c in cases]
+    r = subprocess.run([path, str(tmp_path / "t.mjs"), root.as_uri(), json.dumps(full)], capture_output=True, text=True,
+                       env=env, timeout=60)
+    assert r.returncode == 0, r.stderr[-3000:]
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def _clear(spot, rects):
+    l, t = spot["left"], spot["top"]
+    inside = 8 <= l and l + TW <= VW - 8 and 8 <= t and t + TH <= VH - 8
+    return inside and not any(l < r["right"] and l + TW > r["left"] and t < r["bottom"] and t + TH > r["top"] for r in rects)
+
+
+@needs_node
+def test_399_every_dot_near_any_edge_or_panel_gets_a_tooltip_in_view_and_clear_of_the_panels(tmp_path):
+    cases = [(600, 300, []),                 # open ground: below and to the right, as before
+             (1270, 300, []), (300, 790, []), (1270, 790, []), (2, 2, []),           # each window edge and corner
+             (700, 300, [DRAWER]), (700, 760, [DRAWER]),                              # just left of the open panel
+             (230, 300, [SIDE, DRAWER]), (230, 790, [SIDE, DRAWER])]                  # the left-most dot, both panels open
+    got = _spots(tmp_path, cases)
+    assert got[0] == {"left": 614, "top": 314}
+    for (cx, cy, rects), spot in zip(cases, got):
+        assert _clear(spot, rects), ((cx, cy), spot)
+    assert got[5]["left"] + TW <= cases[5][0] and got[7]["left"] >= SIDE["right"]   # flipped left of the dot; never under the nav
+
+
+@needs_node
+def test_399_no_room_anywhere_still_keeps_it_in_the_window(tmp_path):
+    wall = {"left": 0, "top": 0, "right": VW, "bottom": VH}
+    spot, = _spots(tmp_path, [(1279, 799, [wall])])
+    assert 8 <= spot["left"] <= VW - TW - 8 and 8 <= spot["top"] <= VH - TH - 8
+
+
+def test_399_both_views_place_their_tooltip_with_the_helper():
+    from test_report_plan_parity_node import UI
+    for rel in ("dash/atlas/scene.js", "dash/flow-2d/main.js"):
+        js = (UI / rel).read_text()
+        assert "M.tipSpot(" in js and "innerWidth - 300" not in js, rel
+        assert "M.TIP_AVOID" in js, rel
+
+
+@pytest.mark.parametrize("value, want", [(8081, "8081"), (0, "0"), (-1, "—"), (True, "—"), (None, "—"), ("80", "—")])
+def test_397_the_port_reads_as_model_js_porttext_does(value, want):
+    from scanengine.report_plan import _port_text
+    assert _port_text(value) == want
