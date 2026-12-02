@@ -21,7 +21,16 @@ promotion of a rule-4 device on a named product pattern. Rule 6: otherwise a tie
 [J, fail closed] a row's condition (the network-device role, a printer job port) must hold on the device's full port list
 AND on its confirmed ports alone, so an unconfirmed port never raises a tier. A device's recorded `hypervisor` (run.json,
 copied by inventory) and `role` are never read: the role is judged here from the built-in roles, and hypervisor evidence is
-only the guard's own record (`hv_confirmed`)."""
+only the guard's own record (`hv_confirmed`).
+
+T3 (§2.1, §2.5, I12, I19): the guard-owned light-read table. READ_TABLE is the frozen (port, kind) allowlist, a snapshot
+of today's lists that imports nothing from the web or tls stages, so an edit to a stage's candidates never widens the
+guard: a tls-then-http port has a tls and an http pair (the http read is https only where that port's tls read
+succeeded: the guard decides), a tls-only port a tls pair alone (never an http GET), an http-only port an http pair alone,
+22 an ssh pair. A service name adds only two things: 8008 as http when ports.json names it exactly "http", and ssh on a
+port ports.json names exactly "ssh" (then that port gets the ssh read alone [J]). NEVER_PORTS (the fixed list and every
+OT/medical signature port) and a device's printing-named ports are never read, on any kind or door. `read_plan` turns one
+device's confirmed tcp ports into its reads; anything it cannot read raises TierError (no plan for that device)."""
 import re
 from dataclasses import dataclass
 
@@ -59,6 +68,129 @@ class Reads:
     old_software: bool = False              # a banner or Server header 10+ years older than the run
     product_tier: str | None = None         # the tier a matched product pattern names (infrastructure or embedded)
     product_pattern: str | None = None      # that pattern's id, recorded
+
+
+# --- T3: the light-read table (§2.1) and never-ports (§2.5) --------------------------------------------------------------
+SSH, TLS, HTTP = "ssh", "tls", "http"
+READ_KINDS = (SSH, TLS, HTTP)
+TLS_THEN_HTTP_PORTS = frozenset({443, 8443, 8006, 5480, 4443, 9443, 10443})    # the last five: coverage, not safety [J]
+TLS_ONLY_PORTS = frozenset({636, 3269, 465, 993, 995, 990})                     # implicit TLS: never an http GET
+HTTP_ONLY_PORTS = frozenset({80, 3000, 5000, 8000, 8080, 8888, 11434, 7860, 8188, 6274, 6333})
+SSH_PORTS = frozenset({22})
+HTTP_NAMED_PORT, HTTP_NAME = 8008, "http"      # 8008 is read as http only when ports.json names it exactly this
+SSH_NAME = "ssh"                               # any other port is read as ssh only when ports.json names it exactly this
+READ_TABLE = frozenset({(p, TLS) for p in TLS_THEN_HTTP_PORTS} | {(p, HTTP) for p in TLS_THEN_HTTP_PORTS}
+                       | {(p, TLS) for p in TLS_ONLY_PORTS} | {(p, HTTP) for p in HTTP_ONLY_PORTS}
+                       | {(p, SSH) for p in SSH_PORTS})
+FIXED_NEVER_PORTS = frozenset({9100, 9101, 9102, 9103, 515, 631, 21, 23, 69, 161, 162, 554, 5060, 8291, 4786})
+# the built-in ot_medical rows' ports (ot-ics-ports, ot-ics-melsec, medical-ports), frozen here so the door has a floor
+# without a ruleset; a test pins it equal to `ot_medical_ports` of config/rules.yml
+OT_MEDICAL_PORTS = frozenset({502, 102, 44818, 20000, 2404, 1911, 4911, 9600, 789, 18245, 18246, 4840, 1962, 2455, 1217,
+                              20547, 5094, 5006, 5007, 104, 2575, 11112, 2761, 2762})
+NEVER_PORTS = FIXED_NEVER_PORTS | OT_MEDICAL_PORTS
+NEVER_SERVICES = frozenset({"jetdirect", "ipp", "printer", "pdl-datastream"})   # ports.json names: never read
+_PORT_KEYS = ("ports_any", "ports_all", "ports_only")                           # a row's positive port conditions
+_OCTET = r"(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
+_IPV4 = re.compile(rf"{_OCTET}(?:\.{_OCTET}){{3}}")
+
+
+def _port_ok(port) -> bool:
+    return type(port) is int and 1 <= port <= 65535
+
+
+def _ipv4_ok(ip) -> bool:
+    """A canonical dotted quad in ASCII digits only: no name, no leading zero, no space."""
+    return type(ip) is str and ip.isascii() and _IPV4.fullmatch(ip) is not None      # exact str: no lying subclass
+
+
+def table_allows(port, kind, ssh_named: frozenset = frozenset()) -> bool:
+    """Whether (port, kind) may ever be a light read: on READ_TABLE, or 8008 as http, or ssh on a port in `ssh_named`
+    (the device's ports ports.json names exactly "ssh": `ssh_named_ports`). The door's backstop, the same rule as
+    read_plan applied apart from it (pen ruling, r1); a `ssh_named` that is not a frozenset of ports allows nothing."""
+    if not _port_ok(port) or not isinstance(kind, str) or kind not in READ_KINDS:
+        return False
+    if type(ssh_named) is not frozenset or not all(_port_ok(p) for p in ssh_named):
+        return False
+    return ((port, kind) in READ_TABLE or (kind == HTTP and port == HTTP_NAMED_PORT)
+            or (kind == SSH and port in ssh_named))
+
+
+def ssh_named_ports(device_ports) -> frozenset:
+    """The ports a device's ports.json names exactly "ssh" on a confirmed tcp entry (any of its addresses): the ports
+    `table_allows` may pass for ssh besides 22. Pure; raises TierError for a record it cannot read."""
+    return frozenset(e["port"] for _, e in _device_rows(device_ports)
+                     if e.get("proto") == "tcp" and not e.get("unconfirmed") and _service(e) == SSH_NAME)
+
+
+def ot_medical_ports(ruleset) -> frozenset:
+    """Every port a positive condition of a built-in ot_medical row names (TierError if the ruleset cannot be judged)."""
+    table = check_ruleset(ruleset)
+    out = set()
+    for sig in ruleset.fragile:
+        if table.get(sig.id) != "ot_medical":
+            continue
+        for key in _PORT_KEYS:
+            value = sig.when.get(key, [])
+            if not isinstance(value, list) or not all(_port_ok(p) for p in value):
+                raise TierError(f"the {sig.id} row's {key} cannot be read")
+            out |= set(value)
+    return frozenset(out)
+
+
+def _service(entry) -> str:
+    name = entry.get("service", "")
+    if name is None:
+        return ""
+    if not isinstance(name, str):
+        raise TierError("a port's service name is not text")
+    return name
+
+
+def _device_rows(device_ports) -> list[tuple[str, dict]]:
+    """(address, entry) for every port entry of the device, after checking the whole record can be read."""
+    if not isinstance(device_ports, dict):
+        raise TierError("a device's ports must be a mapping of address to port entries")
+    rows = []
+    for ip, entries in device_ports.items():
+        if not _ipv4_ok(ip):
+            raise TierError(f"not an IPv4 address: {ip!r}")
+        if not isinstance(entries, list):
+            raise TierError(f"{ip}: its port entries are not a list")
+        for entry in entries:
+            if not isinstance(entry, dict) or not _port_ok(entry.get("port")):
+                raise TierError(f"{ip}: a port entry cannot be read")
+            _service(entry)
+            rows.append((ip, entry))
+    return rows
+
+
+def never_ports(device_ports, ruleset) -> frozenset:
+    """The ports never read on this device: NEVER_PORTS, the built-in ot_medical rows' ports, and every port any of its
+    addresses names jetdirect, ipp, printer or pdl-datastream (any entry: unconfirmed and udp ones too)."""
+    named = {e["port"] for _, e in _device_rows(device_ports) if _service(e).strip().lower() in NEVER_SERVICES}
+    return NEVER_PORTS | ot_medical_ports(ruleset) | frozenset(named)
+
+
+def read_plan(device_ports, ruleset) -> tuple:
+    """One device's light reads, (ip, port, kind), from its ports.json entries ({address: [entry, ...]}): only entries
+    with proto exactly "tcp" and no truthy `unconfirmed` (confirmed_only, R29), each port by READ_TABLE or the two
+    service-name rules, minus `never_ports`. Ordered by address, then port, then ssh, tls, http (a port's tls read before
+    its http read). Never changes its input; raises TierError for a record or a ruleset it cannot read."""
+    never = never_ports(device_ports, ruleset)
+    reads = set()
+    for ip, entry in _device_rows(device_ports):
+        port = entry["port"]
+        if entry.get("proto") != "tcp" or entry.get("unconfirmed") or port in never:
+            continue
+        name = _service(entry)
+        if name == SSH_NAME:
+            reads.add((ip, port, SSH))
+            continue
+        kinds = {k for k in READ_KINDS if (port, k) in READ_TABLE}
+        if port == HTTP_NAMED_PORT and name == HTTP_NAME:
+            kinds.add(HTTP)
+        reads |= {(ip, port, k) for k in kinds}
+    return tuple(sorted(reads, key=lambda r: (tuple(int(x) for x in r[0].split(".")), r[1], READ_KINDS.index(r[2]))))
 
 
 def caution(tier) -> int:
