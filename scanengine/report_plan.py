@@ -253,7 +253,7 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
         if v is None:
             continue
         p = next((x for x in v.get("ports") or [] if _same(x.get("port"), r.get("port"))), None)
-        # NEXT 397: a port with no product reads by its number, never nmap's service name (on such a port it can be only nmap's
+        # NEXT 397: a port with no product reads by its number, never nmap's service name (on such a port it is often only nmap's
         # guess from the port number, "jgroups" for 7800); twin of plan.js
         prod = (" ".join(_js(x) for x in (p.get("product"), p.get("version")) if x) or f"Service on port {_js(p.get('port'))}"
                 ) if p else ""

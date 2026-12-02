@@ -718,6 +718,25 @@ def _reached_none(name: str, stage) -> bool:
     return stage.state == "done" and key is not None and counts.get(key) == 0
 
 
+UNVERSIONED_SHOWN = 40         # NEXT 411: Appendix J's list of services no CVE could be matched to, then "and N more"
+
+
+def _unversioned(devices: list[dict]) -> dict:
+    """NEXT 411: each service the vulnerability lookup passed over (vulns._matchable: no product string, no CPE), in device
+    then port order, with why: its device was left alone as fragile (no version probe reached it), or the service named no
+    product in what it answered. Its nmap service name is nmap's guess from the port number, so the annex says so."""
+    rows = []
+    for d in devices:
+        for p in d.get("ports") or []:
+            if not isinstance(p, dict) or vulns._matchable(p):
+                continue
+            rows.append({"ip": d["id"], "port": p.get("port"), "proto": p.get("proto") or "tcp",
+                         "service": p.get("service") if isinstance(p.get("service"), str) else "",
+                         "why": ("fragile device: left alone, so its version was not read" if d.get("fragile") is True
+                                 else "the service named no product in what it answered")})
+    return {"rows": rows[:UNVERSIONED_SHOWN], "total": len(rows), "more": max(0, len(rows) - UNVERSIONED_SHOWN)}
+
+
 def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict | None,
             analyst_error: str | None = None, partly: frozenset = frozenset()) -> dict:
     """How this run was made: the stages in run.json's own order, the tools it recorded — {} for a
@@ -743,6 +762,8 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
         "speed": _speed_line(run),
         "templates": _templates_line(run, site),      # NEXT 355
         "raw_left": _raw_left(run),                   # NEXT 388(b)
+        "unversioned": _unversioned(devices),         # NEXT 411
+        "possible_counted": any("possible" in (s.counts or {}) for s in run.stages.values()),   # NEXT 411
         "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile") and d["id"] not in partly),
         "auto_fragile": _auto_method(run, devices, site, partly),
         "site_scope": _site_scope(site) if site else None,

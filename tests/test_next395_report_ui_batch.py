@@ -274,3 +274,46 @@ def test_analyse_names_the_gateway_and_changes_nothing_a_probe_or_count_reads(tm
 def test_analyse_with_no_recorded_gateway_mac_names_no_gateway(tmp_path, monkeypatch):
     _, inv, _, _ = _analysed(tmp_path, monkeypatch, words=True, auth=False)
     assert not any("gateway" in d for d in inv)
+
+
+# --- 411: Appendix J names the services no CVE could be matched to, and why, and says what "possible" means -----------------
+
+def _annex_j(tmp_path, devs, vulns_counts=None):
+    import re
+    import test_report_context as t
+    from scanengine.report import build_context, render_annex
+    from scanengine.run import StageState
+    from scanengine.site import load_site
+    import test_next168_r2_guess as g
+    t.make_site(tmp_path)
+    stages = dict(t.STAGES) | ({"vulns": StageState(state="done", counts=vulns_counts)} if vulns_counts else {})
+    run = t.plant(tmp_path, artefacts=t.run_files({"inventory.json": devs}), stages=stages)
+    annex = render_annex(build_context(run, load_site(t.SITE, root=tmp_path), t.NOW))
+    m = re.search(r'<section id="annex-j" class="page">(.*?)</section>', annex, re.S)
+    return g.text(m.group(1))
+
+
+def test_411_appendix_j_lists_each_unversioned_service_with_its_reason(tmp_path):
+    import test_report_context as t
+    bare = t.device("192.0.2.21", macs=["aa:00:00:00:00:21"], netbios="APP21", ports=[t.port(7800, service="jgroups")])
+    named = t.device("192.0.2.22", macs=["aa:00:00:00:00:22"], netbios="WEB22",
+                     ports=[t.port(443, service="https", product="nginx 1.24.0")])
+    j = _annex_j(tmp_path, [t.CAMERA, bare, named], {"services": 1, "services_without_product": 2, "possible": 3})
+    assert "Services no CVE could be matched to (no product name or CPE was read), 2:" in j
+    assert "192.0.2.7:80/tcp http (nmap's name), fragile device: left alone, so its version was not read" in j
+    assert "192.0.2.21:7800/tcp jgroups (nmap's name), the service named no product in what it answered" in j
+    assert "192.0.2.22:443" not in j
+    assert ("possible: CVEs whose product and version match upstream but that this scan could not confirm on the device "
+            "(Appendix H lists each with its reason); they are never counted as found") in j
+
+
+def test_411_more_than_the_cap_says_how_many_more_and_a_run_with_none_says_nothing(tmp_path):
+    import test_report_context as t
+    many = [t.device(f"192.0.2.{100 + n}", macs=[f"aa:00:00:00:01:{n:02x}"], netbios=f"H{n}", ports=[t.port(9000 + n)])
+            for n in range(45)]
+    j = _annex_j(tmp_path / "a", many)
+    from scanengine import report
+    assert f"and {45 - report.UNVERSIONED_SHOWN} more" in j and "possible:" not in j
+    named = t.device("192.0.2.22", macs=["aa:00:00:00:00:22"], netbios="WEB22",
+                     ports=[t.port(443, service="https", product="nginx 1.24.0")])
+    assert "Services no CVE could be matched" not in _annex_j(tmp_path / "b", [named])
