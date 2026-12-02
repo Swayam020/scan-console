@@ -490,6 +490,22 @@ def test_a_pin_that_cannot_be_built_is_none(over):
     assert lightwire._build_pin(_fake_ssl(**over)) is None
 
 
+def test_the_fake_ssl_module_builds_a_pin_when_nothing_fails():
+    """The control for the cases above and below: each one fails for its own reason only."""
+    assert lightwire._build_pin(_fake_ssl()) is not None
+
+
+class _StuckVersionCtx(_FakeCtx):
+    """A context whose version setters are silently ignored: it reads back TLS 1.2 to 1.2."""
+    minimum_version = property(lambda self: ssl.TLSVersion.TLSv1_2, lambda self, v: None)
+    maximum_version = property(lambda self: ssl.TLSVersion.TLSv1_2, lambda self, v: None)
+
+
+def test_a_pin_whose_versions_do_not_read_back_is_none():
+    """Mutant W13 (ui-3, 5ca85cc5): a floor or ceiling that did not stick means no pin (fail closed)."""
+    assert lightwire._build_pin(_fake_ssl(SSLContext=_StuckVersionCtx)) is None
+
+
 def test_the_real_ssl_module_builds_the_pin_even_with_warnings_as_errors():
     with warnings.catch_warnings():
         warnings.simplefilter("error")

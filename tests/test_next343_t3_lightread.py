@@ -451,6 +451,23 @@ def test_after_the_window_ends_every_read_is_refused(tmp_path, monkeypatch, cloc
     refused(guard, tmp_path, wire, (A, 22, "ssh"), "window", exc=WindowEnded)
 
 
+def test_a_window_that_ends_during_the_read_raises_after_the_result_line(tmp_path, monkeypatch, clock, wire):
+    """Mutant G18 (ui-3, 5ca85cc5): the window ending mid-read marks the answer stopped AND raises WindowEnded."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
+    guard = make_guard(tmp_path, not_after=datetime.now(timezone.utc) + timedelta(seconds=30))
+    plan(guard, D1)
+
+    def hook(ip, port, kind, kw):
+        monkeypatch.setattr(guard, "window_left", lambda: 0.0)
+        return LightAnswer(kind=kind, error=None, answered=True, banner=b"SSH-2.0-x\r\n")
+    wire["hook"] = hook
+    with pytest.raises(WindowEnded):
+        guard.lightread(A, 22, "ssh")
+    results = [r for r in audit(tmp_path) if r["result"] == "RESULT"]
+    assert results and results[-1]["error"] == "stopped"
+    assert guard._light_reads[(A, 22, "ssh")].error == "stopped" and guard._light_busy == set()
+
+
 def test_the_wall_is_capped_by_the_window_left(tmp_path, monkeypatch, clock, wire):
     monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
     guard = make_guard(tmp_path, not_after=datetime.now(timezone.utc) + timedelta(seconds=3))
