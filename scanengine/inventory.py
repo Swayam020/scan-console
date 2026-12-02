@@ -38,7 +38,7 @@ from scanengine.oui import vendor
 from scanengine.parsers import parse_httpx, parse_nuclei, testssl_capped
 from scanengine.run import check_schema, hypervisor_record
 from scanengine.scope import Scope, ip_key
-from scanengine.wazuh import parse_agents
+from scanengine.wazuh import parse_pipe_register
 
 AGENTS_JSON = "wazuh_agents.json"     # the wazuh stage writes it; absent means no coverage
 AGENTS_TXT = "wazuh_agents.txt"       # M1 runs and import-harness folders hold the raw register
@@ -260,7 +260,7 @@ def _agents(run_dir: Path) -> list[dict] | None:
     if (run_dir / AGENTS_JSON).exists():
         return json.loads((run_dir / AGENTS_JSON).read_text())
     if (run_dir / AGENTS_TXT).exists():
-        return list(parse_agents((run_dir / AGENTS_TXT).read_text()))
+        return list(parse_pipe_register((run_dir / AGENTS_TXT).read_text()))
     return None
 
 
