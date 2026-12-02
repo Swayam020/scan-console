@@ -1425,3 +1425,19 @@ def test_a_final_wait_whose_start_cannot_be_read_waits_the_full_10_s(g, clock, w
     clock["waits"].clear()
     g.final_check(A)
     assert clock["waits"][0] == 10.0
+
+
+@pytest.mark.parametrize("judge", ["raises", "no-verdict"])
+def test_a_final_verdict_the_judge_cannot_give_is_stopped_answering_entirely(g, tmp_path, wire, pings, monkeypatch,
+                                                                            judge):
+    """Fail closed (mutant F14): a final_verdict that raises, or answers with no verdict, reads as the cautious
+    "stopped answering entirely", even when every port and the ping answered."""
+    based(g, (A, 22))
+    g._deep_step_ended(A, 22)
+    monkeypatch.setattr(guard_mod.healthjudge, "final_verdict",
+                        (lambda *a: 1 / 0) if judge == "raises" else (lambda *a: "answering "))
+    got = g.final_check(A)
+    assert dict(got.ports) == {(A, 22): hj.PASS} and got.ping == hj.ANSWERED
+    assert got.verdict == hj.ENTIRELY and g._final[(A, B)] is got
+    final = [r for r in health_lines(tmp_path) if r["result"] == "FINAL"][-1]
+    assert final["verdict"] == "stopped answering entirely"
