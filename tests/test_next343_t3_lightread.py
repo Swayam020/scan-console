@@ -183,7 +183,7 @@ def test_with_no_plan_every_read_is_refused(g, tmp_path, wire):
 
 def test_a_read_off_the_plan_is_refused(g, tmp_path, wire):
     refused(g, tmp_path, wire, (A, 8080, "http"), "not a planned read")
-    refused(g, tmp_path, wire, (PLAIN, 22, "ssh"), "not a planned read")
+    refused(g, tmp_path, wire, (PLAIN, 22, "ssh"), "auto-fragile")         # r1 NIT-2: the target's scope first
     refused(g, tmp_path, wire, (C, 636, "http"), "not a planned read")
 
 
@@ -231,7 +231,8 @@ def test_a_pair_off_the_read_table_is_refused_even_when_planned(g, tmp_path, wir
 
 
 def test_8008_http_and_ssh_on_a_named_port_pass_the_table(g, wire):
-    plan(g, LightDevice(ips=(C,), tier="embedded", reads=((C, 8008, "http"), (C, 2222, "ssh"))))
+    plan(g, LightDevice(ips=(C,), tier="embedded", reads=((C, 8008, "http"), (C, 2222, "ssh")),
+                        ssh_named=frozenset({2222})))
     g.lightread(C, 8008, "http")
     g.lightread(C, 2222, "ssh")
     assert [c[:3] for c in wire["calls"]] == [(C, 8008, "http"), (C, 2222, "ssh")]
@@ -619,3 +620,106 @@ def test_a_wire_that_raises_is_recorded_as_no_answer(g, tmp_path, wire):
 def test_a_plan_entry_whose_addresses_are_not_literals_is_refused(g, tmp_path, wire, ips):
     g._light_plan = {(A, 22, "ssh"): LightDevice(ips=ips, tier="truly_fragile", reads=((A, 22, "ssh"),))}
     refused(g, tmp_path, wire, (A, 22, "ssh"), "plan")
+
+
+# --- r1 (safety r0 36158915) ---------------------------------------------------------------------------------------------
+
+def test_http_alone_on_a_tls_then_http_port_is_refused_tls_first(g, tmp_path, wire):
+    """MINOR-2: tls-before-http comes from the frozen table, not the plan entry: a mis-shaped plan with http only on 443
+    gets no plain http."""
+    plan(g, LightDevice(ips=(C,), tier="embedded", reads=((C, 443, "http"),)))
+    refused(g, tmp_path, wire, (C, 443, "http"), "tls read of this port comes first")
+
+
+def test_http_alone_on_a_tls_then_http_port_is_refused_while_tls_is_disabled(g, tmp_path, wire, monkeypatch):
+    monkeypatch.setattr(guard_mod.lightwire, "_PIN", None)
+    plan(g, LightDevice(ips=(C,), tier="embedded", reads=((C, 8443, "http"),)))
+    refused(g, tmp_path, wire, (C, 8443, "http"), "tls kind is disabled")
+
+
+def test_ssh_on_a_port_not_named_ssh_is_refused_even_when_planned(g, tmp_path, wire):
+    """Pen ruling: the table's ssh gate is 22 or a port the device's ports.json names exactly ssh (ssh_named)."""
+    plan(g, LightDevice(ips=(C,), tier="embedded", reads=((C, 2222, "ssh"),)))
+    refused(g, tmp_path, wire, (C, 2222, "ssh"), "read table")
+    plan(g, LightDevice(ips=(C,), tier="embedded", reads=((C, 2222, "ssh"),), ssh_named=frozenset({2200})))
+    refused(g, tmp_path, wire, (C, 2222, "ssh"), "read table")
+
+
+def test_a_never_port_wins_over_ssh_named(g, tmp_path, wire):
+    plan(g, LightDevice(ips=(C,), tier="embedded", reads=((C, 23, "ssh"),), ssh_named=frozenset({23})))
+    refused(g, tmp_path, wire, (C, 23, "ssh"), "never")
+
+
+@pytest.mark.parametrize("named", [{2222}, frozenset({"2222"}), frozenset({True}), frozenset({0}), None],
+                         ids=["set", "str", "bool", "zero", "none"])
+def test_an_ssh_named_that_cannot_be_read_is_refused(g, tmp_path, wire, named):
+    plan(g, LightDevice(ips=(C,), tier="embedded", reads=((C, 22, "ssh"),), ssh_named=named))
+    refused(g, tmp_path, wire, (C, 22, "ssh"), "plan")
+
+
+class _LyingStr(str):
+    def __eq__(self, other):
+        return True
+
+    __hash__ = str.__hash__
+
+
+def test_a_str_subclass_target_is_refused(g, tmp_path, wire):
+    """NIT-2: X1, an address whose __eq__ lies, never matches a plan entry."""
+    refused(g, tmp_path, wire, (_LyingStr("192.0.2.20"), 22, "ssh"), "not a light read")
+
+
+@pytest.mark.parametrize("target, match", [(DENIED, "not allowed"), (SITE, "scope.fragile"), (PLAIN, "auto-fragile")])
+def test_the_target_address_itself_is_checked_against_scope(g, tmp_path, wire, target, match):
+    """NIT-2: scope binds the target as well as its device: checked before the plan is read, so even with no plan
+    the reason names the scope."""
+    g._light_plan = None
+    refused(g, tmp_path, wire, (target, 22, "ssh"), match)
+
+
+def _exchange_refs(path: Path) -> list[tuple]:
+    """Each reference to Guard._light_exchange (attribute, name, or a string naming it): (class, function) per hit."""
+    tree = ast.parse(path.read_text())
+    hits = []
+
+    def walk(node, cls=None, fn=None):
+        for child in ast.iter_child_nodes(node):
+            c, f = cls, fn
+            if isinstance(child, ast.ClassDef):
+                c = child.name
+            elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                f = child.name
+            if (isinstance(child, ast.Attribute) and child.attr == "_light_exchange"
+                    or isinstance(child, ast.Name) and child.id == "_light_exchange"
+                    or isinstance(child, ast.Constant) and isinstance(child.value, str)
+                    and "_light_exchange" in child.value and not _docstring(node, child)):
+                hits.append((c, f))
+            walk(child, c, f)
+    walk(tree)
+    return hits
+
+
+def _docstring(parent, node) -> bool:
+    body = getattr(parent, "body", None)
+    return bool(body) and isinstance(body[0], ast.Expr) and body[0].value is node
+
+
+def test_only_guard_lightread_calls_light_exchange():
+    """NIT-1: _light_exchange skips the flag, the plan, scope and never-ports: only lightread may reach it. (sys.modules
+    and vars() routes are left for T7a.)"""
+    found = {}
+    for d in ("scanengine", "app"):
+        for p in (REPO / d).rglob("*.py"):
+            hits = _exchange_refs(p)
+            if hits:
+                found[p.relative_to(REPO).as_posix()] = hits
+    assert found == {"scanengine/guard.py": [("Guard", "lightread")]}, found
+
+
+@pytest.mark.parametrize("src", ["def f(g):\n    g._light_exchange(1, 2, 3, 4, 5)\n",
+                                 "def f(g):\n    return getattr(g, '_light_exchange')\n",
+                                 "from scanengine.guard import Guard\nx = Guard._light_exchange\n"])
+def test_the_light_exchange_pin_sees_each_way_in(tmp_path, src):
+    p = tmp_path / "m.py"
+    p.write_text(src)
+    assert _exchange_refs(p)

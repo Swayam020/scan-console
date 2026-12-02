@@ -69,9 +69,16 @@ def test_no_tls_handshake_on_an_http_only_port():
         assert not tiers.table_allows(port, "tls")
 
 
-def test_table_allows_takes_8008_http_and_ssh_on_any_port_and_nothing_else():
+def test_table_allows_takes_8008_http_and_ssh_on_22_or_a_named_port_and_nothing_else():
+    """r1 (pen ruling): ssh passes only on 22 or on a port the device's ports.json names exactly "ssh"."""
     assert tiers.table_allows(8008, "http")
-    assert tiers.table_allows(2222, "ssh")
+    assert tiers.table_allows(22, "ssh")
+    assert not tiers.table_allows(2222, "ssh")
+    assert tiers.table_allows(2222, "ssh", frozenset({2222}))
+    assert not tiers.table_allows(2223, "ssh", frozenset({2222}))
+    assert not tiers.table_allows(2222, "ssh", {2222})                      # a mutable set is not read
+    assert not tiers.table_allows(443, "tls", frozenset({443})) or (443, "tls") in tiers.READ_TABLE
+    assert not tiers.table_allows(8081, "http", frozenset({8081}))           # ssh_named adds ssh only
     assert not tiers.table_allows(8081, "http") and not tiers.table_allows(8081, "tls")
     for bad in [(443, "https"), (443, "TLS"), (True, "ssh"), ("22", "ssh"), (443, None), (0, "ssh"), (65536, "ssh")]:
         assert not tiers.table_allows(*bad), bad
@@ -294,3 +301,46 @@ def test_nothing_in_scanengine_or_app_calls_read_plan_yet():
 
 def test_a_fresh_load_of_the_built_in_rules_gives_the_same_ot_medical_ports():
     assert tiers.ot_medical_ports(load(CONFIG_RULES)) == tiers.OT_MEDICAL_PORTS
+
+
+# --- r1 (safety r0 36158915; pen ruling on the ssh backstop, NIT-2) ----------------------------------------------------
+
+def test_ssh_named_ports_are_the_confirmed_tcp_ports_named_exactly_ssh():
+    device = {IP: [row(2222, "ssh"), row(2223, "SSH"), row(2224, "ssh", unconfirmed=True), row(2225, "ssh", proto="udp"),
+                   row(22, "ssh")],
+              IP2: [row(8022, "ssh"), row(80, "http")]}
+    assert tiers.ssh_named_ports(device) == frozenset({2222, 22, 8022})
+    assert tiers.ssh_named_ports({}) == frozenset()
+    assert type(tiers.ssh_named_ports(device)) is frozenset
+
+
+@pytest.mark.parametrize("device", [None, {IP: [{"port": "22", "proto": "tcp", "service": "ssh"}]},
+                                    {"example.com": [row(22, "ssh")]}], ids=repr)
+def test_ssh_named_ports_of_a_record_it_cannot_read_raises(device):
+    with pytest.raises(TierError):
+        tiers.ssh_named_ports(device)
+
+
+def test_every_planned_read_passes_the_table_with_the_devices_ssh_named_ports():
+    """The plan and the table are two gates over one rule: each planned read passes table_allows(…, ssh_named)."""
+    rng = random.Random(3431)
+    pool = sorted(TLS_THEN_HTTP | TLS_ONLY | HTTP_ONLY | {22, 8008, 2222, 2200, 8081})
+    for _ in range(300):
+        rows = {ip: [row(rng.choice(pool), rng.choice(["", "ssh", "http", "SSH"]), unconfirmed=rng.random() < 0.2)
+                     for _ in range(rng.randint(0, 6))] for ip in (IP, IP2)}
+        named = tiers.ssh_named_ports(rows)
+        for _, port, kind in tiers.read_plan(rows, RS):
+            assert tiers.table_allows(port, kind, named), (port, kind, named)
+
+
+class _LyingStr(str):
+    def __eq__(self, other):
+        return True
+
+    __hash__ = str.__hash__
+
+
+def test_a_str_subclass_is_no_address():
+    assert not tiers._ipv4_ok(_LyingStr("192.0.2.10"))
+    with pytest.raises(TierError):
+        tiers.read_plan({_LyingStr("192.0.2.10"): [row(22)]}, RS)

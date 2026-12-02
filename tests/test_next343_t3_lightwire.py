@@ -473,7 +473,8 @@ def _fake_ssl(**over):
     class TLSVersion:
         TLSv1, TLSv1_3 = ssl.TLSVersion.TLSv1, ssl.TLSVersion.TLSv1_3
     ns = {"SSLContext": _FakeCtx, "PROTOCOL_TLS_CLIENT": ssl.PROTOCOL_TLS_CLIENT, "CERT_NONE": ssl.CERT_NONE,
-          "TLSVersion": TLSVersion, "HAS_TLSv1": True, "OP_NO_TICKET": 0, "OP_NO_RENEGOTIATION": 0}
+          "TLSVersion": TLSVersion, "HAS_TLSv1": True, "OP_NO_TICKET": 0, "OP_NO_RENEGOTIATION": 0,
+          "OPENSSL_VERSION_INFO": (3, 5, 9, 0, 15)}
     ns.update(over)
     return type("FakeSsl", (), ns)
 
@@ -698,3 +699,133 @@ def test_control_characters_in_a_title_or_server_are_dropped_and_long_text_cut(s
                             b"<title>x\x1b[31my\x00z</title>    "))
     a = lightwire.read(LOCAL, srv.port, "http")
     assert a.title == "x [31my z" and a.server.startswith("a b") and len(a.server) == lightwire.TEXT_CAP, a
+
+
+# --- r1 (safety r0 36158915) ---------------------------------------------------------------------------------------------
+
+TITLE_BOMBS = {
+    "openers": b"<title>" * 9362,
+    "open-no-gt": b"<title" * 10922,
+    "closers-only": b"</title>" * 8192,
+    "open-then-closers-no-gt": b"<title" + b"</title" * 9361,
+    "mixed": (b"<TiTlE x='1'" + b"<" * 50 + b"</tItLe") * 1000,
+}
+
+
+@pytest.mark.parametrize("name", sorted(TITLE_BOMBS))
+def test_title_extraction_is_linear_on_hostile_bodies(name):
+    """MUST-1: the title of a 64 KiB body is found in well under 0.1 s of CPU, whatever its shape."""
+    body = TITLE_BOMBS[name][:lightwire.CAP]
+    t0 = time.process_time()
+    lightwire._title(body)
+    assert time.process_time() - t0 < 0.1
+
+
+@pytest.mark.parametrize("body, title", [
+    (b"<html><title>Plain</title>", "Plain"),
+    (b"<TITLE lang='en'> Mixed  Case </TiTlE >", "Mixed Case"),
+    (b"<titlebar>no</titlebar><title>Real</title>", "Real"),
+    (b"<title>Unclosed", None),
+    (b"<title", None),
+    (b"no title here", None),
+    (b"</title><title>Second</title>", "Second"),
+    (b"<title>\xc3\xa9t\xc3\xa9</title>", "été"),
+    (b"<title></title>", None),
+])
+def test_title_extraction_shapes(body, title):
+    assert lightwire._title(body) == title
+
+
+class _ConnectRecorder:
+    """A socket that records each settimeout and raises TimeoutError at connect (MINOR-1, mutant M3)."""
+
+    def __init__(self):
+        self.timeouts, self.at_connect = [], None
+
+    def settimeout(self, t):
+        self.timeouts.append(t)
+
+    def connect(self, addr):
+        self.at_connect = self.timeouts[-1]
+        raise TimeoutError("timed out")
+
+    def close(self):
+        pass
+
+
+def test_the_connect_is_capped_by_the_wall(monkeypatch):
+    sock = _ConnectRecorder()
+    monkeypatch.setattr(lightwire, "_tcp_socket", lambda: sock)
+    a = lightwire.read(LOCAL, 22, "ssh", wall_s=1.0)
+    assert a.error == "timeout" and sock.at_connect is not None and sock.at_connect <= 1.0, sock.timeouts
+
+
+def test_a_syn_dropping_listener_ends_at_the_wall():
+    """MINOR-1 on a real socket: a listener with a full backlog drops SYNs on Linux loopback."""
+    s = socket.socket()
+    s.bind((LOCAL, 0))
+    s.listen(0)
+    port = s.getsockname()[1]
+    fill = []
+    try:
+        for _ in range(8):
+            c = socket.socket()
+            c.setblocking(False)
+            try:
+                c.connect((LOCAL, port))
+            except BlockingIOError:
+                pass
+            fill.append(c)
+        time.sleep(0.3)
+        probe = socket.socket()
+        probe.settimeout(0.3)
+        try:
+            probe.connect((LOCAL, port))
+            pytest.skip("this kernel did not drop the SYN")
+        except TimeoutError:
+            pass
+        finally:
+            probe.close()
+        t0 = time.monotonic()
+        a = lightwire.read(LOCAL, port, "ssh", wall_s=1.0)
+        assert a.error == "timeout" and a.answered is False and time.monotonic() - t0 < 1.5, a
+    finally:
+        for c in fill:
+            c.close()
+        s.close()
+
+
+def test_the_handshake_is_capped_by_the_wall(serve):
+    """MINOR-1 (mutant M4): a silent TLS peer with the default handshake_s and wall_s=1 ends in about 1 s."""
+    srv = serve(lambda s, conn: (conn.recv(4096), time.sleep(4)))
+    t0 = time.monotonic()
+    a = lightwire.read(LOCAL, srv.port, "tls", wall_s=1.0)
+    assert a.error == "timeout" and a.answered is False and time.monotonic() - t0 < 1.5, a
+
+
+def test_the_https_handshake_is_capped_by_the_wall(serve):
+    srv = serve(lambda s, conn: (conn.recv(4096), time.sleep(4)))
+    t0 = time.monotonic()
+    a = lightwire.read(LOCAL, srv.port, "http", https=True, wall_s=1.0)
+    assert a.error == "timeout" and time.monotonic() - t0 < 1.5, a
+
+
+def test_an_openssl_older_than_3_builds_no_pin():
+    """NIT-3: on 1.1.1 set_ecdh_curve does not narrow a client's offered groups, so the single-group pin is unproven."""
+    assert lightwire._build_pin(_fake_ssl(OPENSSL_VERSION_INFO=(1, 1, 1, 23, 15))) is None
+    assert lightwire._build_pin(_fake_ssl(OPENSSL_VERSION_INFO=None)) is None
+    assert lightwire._build_pin(_fake_ssl(OPENSSL_VERSION_INFO=(3, 0, 0, 0, 0))) is not None
+
+
+class _LyingStr(str):
+    def __eq__(self, other):
+        return True
+
+    __hash__ = str.__hash__
+
+
+def test_a_str_subclass_is_no_ipv4_literal(monkeypatch):
+    """NIT-2: only an exact str is an address."""
+    monkeypatch.setattr(lightwire, "_tcp_socket", lambda: (_ for _ in ()).throw(AssertionError("socket")))
+    assert not lightwire.ipv4_literal(_LyingStr("127.0.0.1"))
+    assert lightwire.read(_LyingStr("127.0.0.1"), 22, "ssh").error == "not_ipv4"
