@@ -231,8 +231,8 @@ def test_a_merged_device_without_an_agent_on_either_address_shows_none():
 
 def test_the_merge_never_reaches_a_probe_target_the_guard_scope_or_the_fragile_marks():
     """Pen Q-401-S: samehost's output goes only to analyse (inventory, findings, plan counts, the diff), the report, and
-    the vulnerability step's rows (vulns attach); never to a module that picks targets, the Guard, scope or the fragile
-    marks. Every function that names samehost is listed here; a new one fails this test until it is reviewed (C6)."""
+    the vulnerability step's rows (vulns attach), and (NEXT 419) the console's live view before analyse (display only); never
+    to a module that picks targets, the Guard, scope or the fragile marks. Every function that names samehost is listed here; a new one fails this test until it is reviewed (C6)."""
     import ast
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
@@ -245,7 +245,8 @@ def test_the_merge_never_reaches_a_probe_target_the_guard_scope_or_the_fragile_m
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and "samehost" in ast.unparse(node):
                 users.add(f"{f.relative_to(root)}:{node.name}")
     assert users == {"scanengine/analyse.py:analyse", "scanengine/pipeline.py:_vulns_stage",
-                     "scanengine/cli.py:_vulns_step", "scanengine/evalcorpus.py:run_case"}
+                     "scanengine/cli.py:_vulns_step", "scanengine/evalcorpus.py:run_case",
+                     "app/feedview.py:live_devices"}     # NEXT 419: the console's live view, display only (C6 review)
     # product r0 nit: an import under another name (module level or inside a function) is a caller too
     importers = set()
     for f in sorted((root / "scanengine").rglob("*.py")) + sorted((root / "app").rglob("*.py")):
@@ -255,7 +256,7 @@ def test_the_merge_never_reaches_a_probe_target_the_guard_scope_or_the_fragile_m
             if any("samehost" in n for n in names) or "samehost" in mod:
                 importers.add(str(f.relative_to(root)))
     assert importers == {"scanengine/analyse.py", "scanengine/pipeline.py", "scanengine/cli.py",
-                         "scanengine/evalcorpus.py"}
+                         "scanengine/evalcorpus.py", "app/feedview.py"}        # NEXT 419
 
 
 

@@ -37,7 +37,7 @@ from app import livestep
 from app.manager import STAGE_LOGS, STOP_MARKER, web_log_lines
 from app.rundata import PRODUCT_RULES, run_dir_for
 from app.web_runs import RUN_FILES
-from scanengine import acktext, inventory, likely_roles, oui
+from scanengine import acktext, inventory, likely_roles, oui, samehost
 from scanengine.area_words import (AREA_FILE, AREA_STAGE, BEING, CHECKED, LIVE, NOT_CHECKED,  # noqa: F401 (re-exported)
                                    PARTLY, PLAIN_REASON, RECORDED, TABLE_STATES, WAITING, _FILE_REASONS,
                                    _STAGE_REASONS, _not_checked_reason, _word, area_words, coverage_words)
@@ -310,7 +310,9 @@ class FileMemo:
             try:
                 scope = _live_scope(Path(sites_root), site, auto)
                 try:
-                    built = inventory.build(run_dir, _oui_table(), scope)
+                    # NEXT 419: the devices analyse will write (samehost.merge, as analyse.py:71), display only: the
+                    # guard, the probe lists and the fragile marks read inventory.build themselves, never this view
+                    built = samehost.merge(inventory.build(run_dir, _oui_table(), scope))
                     value = json.loads(json.dumps(built), parse_constant=_no_constant, parse_float=_finite)
                     good = True
                 except LIVE_BUILD_ERRORS:
