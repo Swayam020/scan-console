@@ -421,3 +421,82 @@ def test_a_key_size_counts_as_read_only_when_it_could_be_judged():
     assert [nokey(cert(key_type=t, key_bits=b)) for t, b in (("rsa", 2048), ("ec", 256), ("dsa", None), ("ed25519", None),
                                                                ("ed448", None), ("rsa", None), ("ec", None), ("dh", 2048), ("", 2048))] \
         == [0, 0, 0, 0, 0, 1, 1, 1, 1]
+
+
+# ---- r1 (product r0 083c4ed0: SHOULD-1, SHOULD-2, SHOULD-3, NIT heading) -----------------------------------------------------
+
+def test_r1_should1_nmap_tunnel_ssl_is_kept_and_counted_as_a_tls_service(tmp_path):
+    """Real nmap XML writes an SSL-wrapped web port as name="http" tunnel="ssl"; the parser keeps `tunnel` and the count
+    sees it (it was dropped, so such a port was never counted as a TLS service without data)."""
+    port = parse_one(tmp_path, '<port protocol="tcp" portid="8443"><state state="open"/><service name="http" tunnel="ssl"/></port>')
+    assert port["tunnel"] == "ssl" and port["service"] == "http"
+    (tmp_path / "b").mkdir()
+    plain = parse_one(tmp_path / "b", '<port protocol="tcp" portid="80"><state state="open"/><service name="http"/></port>')
+    assert "tunnel" not in plain
+    (tmp_path / "c").mkdir()
+    odd = parse_one(tmp_path / "c", '<port protocol="tcp" portid="81"><state state="open"/><service name="http" tunnel="x&lt;b&gt;"/></port>')
+    assert "tunnel" not in odd
+    p = vport(8443, "http", "", "", [])
+    p["tunnel"] = "ssl"
+    run, data = run_all(tmp_path / "r", {"192.0.2.10": [p, cport(80, "http")]})
+    assert (data["cert_notes"]["tls"], data["cert_notes"]["nocert"]) == (1, 1)
+    inv = json.loads((run / "inventory.json").read_text())
+    assert inv[0]["tls_ports"] == [{"ip": "192.0.2.10", "port": 8443}]
+    assert all("tunnel" not in q for q in inv[0]["ports"])                   # ports rows stay byte-as-before
+
+
+def test_r1_should1_no_tls_ports_key_for_a_device_without_one_or_a_fragile_one(tmp_path):
+    run, data = run_all(tmp_path, {"192.0.2.10": [cport(22, "ssh")], FRAGILE: [cport(443, "https")]})
+    inv = {d["id"]: d for d in json.loads((run / "inventory.json").read_text())}
+    assert "tls_ports" not in inv["192.0.2.10"] and "tls_ports" not in inv[FRAGILE]
+
+
+def _two(http, certs_, tls_ports=()):
+    return [{"id": "192.0.2.10", "ips": ["192.0.2.10", "192.0.2.11"], "names": {}, "http": http, "certs": certs_,
+             "tls_ports": list(tls_ports)}]
+
+
+def test_r1_should2_an_httpx_read_on_one_address_never_hides_an_expired_cert_on_another():
+    http = [{"url": "https://192.0.2.10:443", "tls": {"not_after": "2030-01-01T00:00:00Z"}}]
+    cs = [{"ip": "192.0.2.11", "port": 443, "cert": cert(PAST)}, {"ip": "192.0.2.10", "port": 443, "cert": cert(PAST)}]
+    f, notes = certs.apply([], _two(http, cs), START)
+    assert [(x["rule"], x["where"]) for x in f] == [("tls-cert-expired", "192.0.2.11:443")]
+
+
+def test_r1_should2_counts_are_per_address_and_port():
+    http = [{"url": "https://192.0.2.10:443", "tls": {"not_after": "2030-01-01T00:00:00Z"}}]
+    cs = [{"ip": "192.0.2.10", "port": 443, "cert": cert()}]
+    tp = [{"ip": "192.0.2.10", "port": 443}, {"ip": "192.0.2.11", "port": 443}]
+    f, notes = certs.apply([], _two(http, cs, tp), START)
+    assert (notes["tls"], notes["nocert"], notes["nokey"]) == (2, 1, 1)
+
+
+def test_r1_should2_a_name_row_covers_its_port_on_every_address_of_the_device():
+    """A row httpx read for a NAME cannot say which address answered: its dates win on that port for every address (never two
+    expired findings for one port); nmap still adds the key size."""
+    http = [{"url": "https://a.example.com:443", "name": "a.example.com", "tls": {"not_after": "2025-01-01T00:00:00Z"}}]
+    cs = [{"ip": "192.0.2.10", "port": 443, "cert": cert(PAST, key_bits=1024)}, {"ip": "192.0.2.11", "port": 443, "cert": cert(PAST)}]
+    f, notes = certs.apply([], _two(http, cs), START)
+    assert sorted((x["rule"], x["where"]) for x in f) == [("tls-cert-expired", "a.example.com:443"),
+                                                          ("tls-cert-weak-key", "192.0.2.10:443")]
+
+
+@pytest.mark.parametrize("with_tls", [True, False])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_r1_should3_httpx_present_or_absent_and_list_order(with_tls, reverse):
+    http = [{"url": "https://192.0.2.10:443", **({"tls": {"not_after": "2030-01-01T00:00:00Z"}} if with_tls else {})},
+            {"url": "https://192.0.2.10:8443", "tls": {"not_after": "2030-01-01T00:00:00Z"}}]
+    cs = [{"ip": "192.0.2.10", "port": 443, "cert": cert(PAST)}, {"ip": "192.0.2.10", "port": 8443, "cert": cert(PAST)}]
+    if reverse:
+        http, cs = http[::-1], cs[::-1]
+    f, notes = certs.apply([], _two(http, cs), START)
+    want = [] if with_tls else [("tls-cert-expired", "192.0.2.10:443")]
+    assert sorted((x["rule"], x["where"]) for x in f) == want
+    assert "url" not in (f[0] if f else {})                    # nmap's verdict: no url
+
+
+def test_r1_nit_an_older_findings_json_keeps_the_old_heading(tmp_path):
+    c = _c(_annex(tmp_path, {"https": 1, "read": 0, "dates_unread": 0, "rows": []}))
+    assert "Certificates the web check was shown" in c and "Certificates the scan was shown" not in c
+    c = _c(_annex(tmp_path / "b", {"https": 1, "read": 0, "dates_unread": 0, "rows": [], "tls": 1, "nocert": 1, "nokey": 1}))
+    assert "Certificates the scan was shown" in c

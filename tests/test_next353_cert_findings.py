@@ -362,9 +362,9 @@ def test_m6_dates_print_in_the_sites_zone(tmp_path):
 
 def test_nit_heading_only_when_https_services_or_rows(tmp_path):
     c = _c(_annex(tmp_path, {"https": 0, "read": 0, "dates_unread": 0, "rows": []}))
-    assert "Certificates the scan was shown" not in c and NOT_KEY in c
+    assert "was shown</h3>" not in c and NOT_KEY in c
     c = _c(_annex(tmp_path / "b", {"https": 1, "read": 0, "dates_unread": 0, "rows": []}))
-    assert "Certificates the scan was shown" in c and "web check was shown" not in c
+    assert "Certificates the web check was shown" in c          # an older findings.json keeps its heading (353 r1 NIT)
     c = _c(_annex(tmp_path / "c", {"https": 0, "read": 0, "dates_unread": 0, "rows": [], "tls": 1, "nocert": 1, "nokey": 1}))
     assert "Certificates the scan was shown" in c                    # 353 step 2: a non-web TLS port alone shows the heading
 
