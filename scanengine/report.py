@@ -1337,7 +1337,8 @@ COUNT_WORDS: dict[str, frozenset] = {
     # r7f (review a38f1a11 SHOULD-1): web.py's carry_note is load_baseline's reason (or web.py's own); the run-naming ones
     # are CARRY_NOTE_RUN below
     "carry_note": frozenset({"no profile name for this run", "no previous same-profile, same-range run",
-                             "run start time unreadable"}),
+                             "run start time unreadable",
+                             "nuclei template filter not recorded for this run (a template safety list is unreadable)"}),  # 412
 }
 # webcarry.load_baseline's reasons that name the earlier run: matched whole, the run id checked by run.run_id_ok
 CARRY_NOTE_RUN = ("run {run}: unreadable run.json", "approved scope not recorded for run {run} or this run",
@@ -1347,9 +1348,12 @@ CARRY_NOTE_RUN = ("run {run}: unreadable run.json", "approved scope not recorded
                   "nuclei version not recorded for run {run} or this run", "run {run} used another nuclei version",
                   "nuclei template set not recorded for run {run} or this run",
                   "run {run} used another nuclei template set",
-                  "nuclei template filter not recorded for run {run} or this run",       # NEXT 352
+                  "nuclei template filter not recorded for run {run}; this run records it, so the next run can carry",  # 352, 412
                   "run {run} used another nuclei template filter", "run {run} has no nuclei.jsonl",
                   "run {run}: unreadable web-services.json", "run {run} has no httpx.json")
+# reasons an earlier engine wrote into run.json that today's load_baseline no longer writes: a re-rendered report of such a run
+# still prints them whole (product r0 nit 1: 1 Dec runs, NEXT 352 to 412)
+CARRY_NOTE_RUN_BEFORE = ("nuclei template filter not recorded for run {run} or this run",)
 HV_SKIPPED_WORDS = ("the deep stages were already blocked", "read once already (run.json hypervisor)",
                     "no versions stage in this run to back a clear up")      # pipeline.py, beside HV_OFF
 # r7e (MINOR-2): the maps whose values are counts of the same thing as the key's name (tls errors: code -> errors); any other
@@ -1374,7 +1378,7 @@ def _count_words() -> dict[str, frozenset]:
 _SHA = re.compile(r"[0-9a-f]{64}")
 # r2d (review 929f7620 NIT-A): likely_roles.load's two whole-file reasons, matched whole (a per-entry reason ends with config text)
 _WHOLE_TABLE = re.compile(r"[^\s:]+: (?:not valid YAML \(\w+\)|no `likely:` list); no likely roles")
-_CARRY_RUN = [re.compile(re.escape(t).replace(re.escape("{run}"), r"(?P<run>\S+)")) for t in CARRY_NOTE_RUN]
+_CARRY_RUN = [re.compile(re.escape(t).replace(re.escape("{run}"), r"(?P<run>\S+)")) for t in CARRY_NOTE_RUN + CARRY_NOTE_RUN_BEFORE]
 
 
 def _carry_run_note(value: str) -> bool:

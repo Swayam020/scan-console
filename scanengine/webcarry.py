@@ -344,8 +344,11 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
     # NEXT 352: a baseline made under another template filter, or before 352 (none recorded), may hold matches of a
     # template this run's exclusion list removes (an unsafe or state-changing one): never carried forward
     then_filter = (web.counts or {}).get("template_filter")
-    if not templates.get("template_filter") or not then_filter:
-        return None, f"nuclei template filter not recorded for run {prev.name} or this run"
+    # NEXT 412: the note names the side with no filter. This run's comes first: without one it calls no nuclei either.
+    if not templates.get("template_filter"):
+        return None, "nuclei template filter not recorded for this run (a template safety list is unreadable)"
+    if not then_filter:
+        return None, f"nuclei template filter not recorded for run {prev.name}; this run records it, so the next run can carry"
     if then_filter != templates["template_filter"]:
         return None, f"run {prev.name} used another nuclei template filter"
     if then != {k: templates.get(k) for k in then}:

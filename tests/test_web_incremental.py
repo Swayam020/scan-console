@@ -257,7 +257,7 @@ def test_352_the_first_run_after_the_filter_came_in_scans_everything_and_says_wh
     guard = player(run_dir, [hx(), hx(ip="192.0.2.3")])
     result = web.run(ctx_for(run_dir, guard))
     assert nuclei_urls(guard) == [[A, B], [A, B]]
-    note = f"nuclei template filter not recorded for run {BASE} or this run"
+    note = f"nuclei template filter not recorded for run {BASE}; this run records it, so the next run can carry"  # NEXT 412
     assert result.counts["carried"] == 0 and result.counts["carry_note"] == note
     assert count_word("carry_note", note) == note
     assert result.counts["template_filter"]         # this run records it, so the next one can carry

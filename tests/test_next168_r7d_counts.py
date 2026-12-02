@@ -83,7 +83,7 @@ TODAY = [("arp_scan", w, w) for w in ("missing", "rejected", "not privileged", "
 
 def test_the_writers_words_are_all_read():
     """The source reads above found the writers' words (an empty read would pin nothing)."""
-    assert len(CARRY_PLAIN) == 3 and "no previous same-profile, same-range run" in CARRY_PLAIN
+    assert len(CARRY_PLAIN) == 4 and "no previous same-profile, same-range run" in CARRY_PLAIN
     assert set(CARRY_RUN) == set(report.CARRY_NOTE_RUN) and all("{run}" in w for w in CARRY_RUN)
     assert sorted(PARALLEL_SOURCES) == ["default", "engagement cap", "scale preset", "site"]
     assert sorted(HV_SKIPPED) == sorted(report.HV_SKIPPED_WORDS)
