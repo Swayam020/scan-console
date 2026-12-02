@@ -159,7 +159,10 @@ PASS_A_NOT_PRODUCT_TAGS = frozenset({"apache", "microsoft", "windows"})
 _EXCLUDED_TAGS = {t.strip().lower() for t in NUCLEI_EXCLUDED_TAGS.split(",") if t.strip()}
 _YAML_SUFFIXES = {".yaml", ".yml"}
 STATS_REQUESTS = re.compile(r"Requests:\s*(\d+)\s*/\s*(\d+)", re.IGNORECASE)
-SKIP_NO_TAGS = re.compile(r"Skipping automatic scan since no tags were found", re.IGNORECASE)
+SKIP_NO_TAGS = re.compile(r"Skipping automatic scan since no tags were found", re.IGNORECASE)   # older nuclei, once per call
+# NEXT 400: nuclei 3.11.1 prints no SKIP_NO_TAGS line; per -as target it prints (stderr) "[INF] Found <n> tags and <m>
+# matches on detection templates on <url> [...]". A target with 0 tags gets no tag scan. ASCII digits only.
+FOUND_TAGS = re.compile(r"Found ([0-9]+) tags? and [0-9]+ match(?:es)? on detection templates on \S", re.IGNORECASE)
 
 
 def pass_a_template_paths(tech: list[str] | None = None,
@@ -754,7 +757,11 @@ def first_nuclei_stats(text: str, *, complete_lines_only: bool = False) -> tuple
 
 
 def parse_services_without_tags(text: str) -> int:
-    """How many Pass B targets nuclei skipped because no tech tags were found."""
+    """How many Pass B targets nuclei skipped because no tech tags were found. A log with the per-target FOUND_TAGS
+    lines (nuclei 3.11.1) is counted by them alone (0 tags), so a target never counts twice; else the SKIP_NO_TAGS lines."""
+    per_target = FOUND_TAGS.findall(text)
+    if per_target:
+        return sum(1 for tags in per_target if int(tags) == 0)
     return len(SKIP_NO_TAGS.findall(text))
 
 
