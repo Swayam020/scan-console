@@ -1316,7 +1316,8 @@ COUNT_WORDS: dict[str, frozenset] = {
     # r7f (review a38f1a11 SHOULD-1): web.py's carry_note is load_baseline's reason (or web.py's own); the run-naming ones
     # are CARRY_NOTE_RUN below
     "carry_note": frozenset({"no profile name for this run", "no previous same-profile, same-range run",
-                             "run start time unreadable"}),
+                             "run start time unreadable",
+                             "nuclei template filter not recorded for this run (a template safety list is unreadable)"}),  # 412
 }
 # webcarry.load_baseline's reasons that name the earlier run: matched whole, the run id checked by run.run_id_ok
 CARRY_NOTE_RUN = ("run {run}: unreadable run.json", "approved scope not recorded for run {run} or this run",
@@ -1326,7 +1327,7 @@ CARRY_NOTE_RUN = ("run {run}: unreadable run.json", "approved scope not recorded
                   "nuclei version not recorded for run {run} or this run", "run {run} used another nuclei version",
                   "nuclei template set not recorded for run {run} or this run",
                   "run {run} used another nuclei template set",
-                  "nuclei template filter not recorded for run {run} or this run",       # NEXT 352
+                  "nuclei template filter not recorded for run {run}; this run records it, so the next run can carry",  # 352, 412
                   "run {run} used another nuclei template filter", "run {run} has no nuclei.jsonl",
                   "run {run}: unreadable web-services.json", "run {run} has no httpx.json")
 HV_SKIPPED_WORDS = ("the deep stages were already blocked", "read once already (run.json hypervisor)",
