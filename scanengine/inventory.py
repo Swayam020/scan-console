@@ -35,7 +35,7 @@ from pathlib import Path
 
 from scanengine import cdn
 from scanengine.oui import vendor
-from scanengine.parsers import parse_httpx, parse_nuclei
+from scanengine.parsers import parse_httpx, parse_nuclei, testssl_capped
 from scanengine.run import check_schema, hypervisor_record
 from scanengine.scope import Scope, ip_key
 from scanengine.wazuh import parse_agents
@@ -332,7 +332,9 @@ def _records(run_dir: Path, oui_table: dict, cdn_table: cdn.Table) -> dict[str, 
                        "web": web.get(ip, set()), "http": rows,
                        "cdn": labels[0] if labels else None, "cdn_names": names,
                        "web_fresh": fresh.get(ip, set()), "web_carried": carried.get(ip, {}),
-                       "tls_issues": tls_issues.get(ip, []), "ssh": ssh.get(ip, [])}
+                       # NEXT 396: a capped testssl id reads at its cap, also from an older run's tls.json
+                       "tls_issues": [testssl_capped(i) if isinstance(i, dict) else i for i in tls_issues.get(ip, [])],
+                       "ssh": ssh.get(ip, [])}
     return records
 
 

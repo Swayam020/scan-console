@@ -243,28 +243,56 @@ def _with_agent_stamps(findings: list[dict], site: Site | None) -> list[dict]:
             if not f["devices"] and isinstance(f.get("agents"), list) else f for f in findings]
 
 
-def _summary_points(findings: list[dict], kpis: dict, siem_configured: bool = True) -> list[str]:
+def _finding_point(f: dict) -> str:
+    """One critical/high rule finding as a management point: its title, how many devices (or agents) and up to three names."""
+    if not f["devices"] and isinstance(f.get("agents"), list):   # a device-less fleet finding
+        names = [str(a.get("name") or a.get("id") or "unknown") for a in f["agents"] if isinstance(a, dict)]
+        unit = "agent"
+    else:
+        # UNCONF-MARK-1: a device whose hit rests only on unconfirmed ports says so here too
+        names = [d["name"] + (" (port not confirmed)" if d.get("unconfirmed_ports") else "") for d in f["devices"]]
+        unit = "device"
+    shown = ", ".join(names[:3]) + ("…" if len(names) > 3 else "")
+    return f"{f['title']}: {plural(len(names), unit)} ({shown})"       # NEXT 410: "1 device", never "1 device(s)"
+
+
+def _vuln_point(it: dict) -> str:
+    """NEXT 410: a critical/high known-vulnerability item of the Fix-first plan (report_main.plan_of) as a management point,
+    in the plan's own title ("OpenSSH 9.6: 2 known vulnerabilities"); a likely (not confirmed) item says so."""
+    names = [str(n) for n in it.get("devices") or []]
+    shown = ", ".join(names[:3]) + ("…" if len(names) > 3 else "")
+    return (f"{it['title_raw']} on {plural(len(names), 'device')} ({shown})"
+            + ("" if it.get("sure") else ", not confirmed"))
+
+
+def _summary_points(findings: list[dict], kpis: dict, siem_configured: bool = True,
+                    plan_items: list | None = None) -> list[str]:
     """The sentences a reader skims: the worst findings by name, then what the run covered, then
-    what the SIEM saw. A device list too long to name in full is cut after three with an ellipsis,
+    what the SIEM saw. NEXT 410: with the Fix-first plan's items (`plan_items`, report_main.plan_of) the critical and
+    high points come in the plan's order, its known-vulnerability items among them (page 2 prints the first three); a
+    critical/high finding the plan does not list (a banner-only one its CVE item covers) follows them. A device list too long to name in full is cut after three with an ellipsis,
     so a point never runs over; anything the run did not check says so instead of counting zero.
     A site that names no SIEM (`siem: {type: none}`) has nothing either of the two SIEM sentences
     could be "not checked" against, so it gets the one line section 4 carries instead — the flag
     comes from `coverage.siem_configured`, and a report with no site keeps today's two sentences."""
+    worst = [f for f in findings if f["severity"] in SUMMARY_SEVERITIES]
     points = []
-    for f in findings:
-        if f["severity"] not in SUMMARY_SEVERITIES:
-            continue
-        if not f["devices"] and isinstance(f.get("agents"), list):   # a device-less fleet finding
-            names = [str(a.get("name") or a.get("id") or "unknown") for a in f["agents"]
-                     if isinstance(a, dict)]
-            unit = "agent(s)"
-        else:
-            # UNCONF-MARK-1: a device whose hit rests only on unconfirmed ports says so here too
-            names = [d["name"] + (" (port not confirmed)" if d.get("unconfirmed_ports") else "")
-                     for d in f["devices"]]
-            unit = "device(s)"
-        shown = ", ".join(names[:3]) + ("…" if len(names) > 3 else "")
-        points.append(f"{f['title']}: {len(names)} {unit} ({shown})")
+    if plan_items is not None:
+        by_key: dict = {}
+        for f in worst:                                            # report_plan.build_plan's key for a rule finding
+            key = f"f:{report_plan._js(f.get('rule') or f.get('title'))}"
+            by_key.setdefault(key + (f":{f['cve']}" if isinstance(f.get("cve"), str) else ""), []).append(f)
+        led = []
+        for it in plan_items:
+            if it.get("level") not in SUMMARY_SEVERITIES:
+                continue
+            if it.get("kind") == "vuln":
+                points.append(_vuln_point(it))
+            for f in by_key.get(it.get("key"), []) if it.get("kind") == "finding" else []:
+                points.append(_finding_point(f))
+                led.append(f)
+        worst = [f for f in worst if not any(f is g for g in led)]
+    points += [_finding_point(f) for f in worst]
     sev = kpis["findings_by_severity"]
     points.append(f"{sev['medium']} medium, {sev['low']} low, {sev['info']} info findings")
     if kpis.get("scope_note"):
@@ -278,7 +306,7 @@ def _summary_points(findings: list[dict], kpis: dict, siem_configured: bool = Tr
                   + (f"; {silent} more {'has' if silent == 1 else 'have'} one installed but not "
                      "reporting" if silent else "")
                   if agents["checked"] else "SIEM agent coverage was not checked in this run")
-    points.append(f"The SIEM raised {kpis['alerts_from_scan']} alert(s) about the scan"
+    points.append(f"The SIEM raised {plural(kpis['alerts_from_scan'], 'alert')} about the scan"
                   if kpis["alerts_from_scan"] is not None else "SIEM alerts were not checked")
     return points
 
@@ -995,7 +1023,10 @@ def _appendix_tls_ssh(run: RunState, devices: list[dict]) -> dict:
     """E: each TLS issue testssl.sh reported, and each SSH service with a failing algorithm or a
     banner CVE (a clean audit says nothing worth a row)."""
     tls = [{"id": d["id"], "name": _device_name(d), "port": i["port"], "issue": i["id"],
-            "severity": str(i["severity"]).lower(), "finding": i["finding"], "cve": i["cve"]}
+            "severity": str(i["severity"]).lower(), "finding": i["finding"], "cve": i["cve"],
+            # NEXT 396: a capped row prints testssl's own severity beside ours, and why
+            "tool_severity": str(i["tool_severity"]).lower() if i.get("tool_severity") else None,
+            "why": i.get("why") if isinstance(i.get("why"), str) else None}
            for d in devices for i in d.get("tls_issues") or []]
     ssh = [{"id": d["id"], "name": _device_name(d), "port": a["port"], "software": a["software"],
             "fail": ", ".join(a["fail"]), "warn": a["warn"], "cves": ", ".join(a["cves"])}
@@ -1089,6 +1120,10 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
                        not_exact=vulns.load_version_not_exact(run_dir), hv_rows=hv_rows,
                        httpx_missing=not (run_dir / "httpx.json").exists())
         ctx.update(_main_blocks(run, run_dir, site, devices, report, rows, vctx, ctx["kpis"], ctx["scan_gaps"]))
+        # NEXT 410: the management points lead with the plan's critical/high items, in its order
+        ctx["summary_points"] = (_summary_points(ctx["findings"], ctx["kpis"], ctx["coverage"]["siem_configured"],
+                                                 plan_items=ctx["plan"]["items"])
+                                 + [p for p in [report_vulns.summary_point(vctx)] if p])
         from scanengine import ai_cited          # here: ai_cited -> analyst -> report would be an import cycle at the top
         ctx["ai_cited"] = ai_cited.for_report(run_dir, ctx, site)   # NEXT 168 R6: None unless a note survives the checks
         return ctx

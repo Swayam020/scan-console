@@ -193,7 +193,7 @@ from scanengine.authority import effective_time_budget
 from scanengine.grammar import Ctx
 from scanengine.guard import Guard, HvSources, scrub_nuclei_jsonl
 from scanengine.text import plural
-from scanengine import sitecover, sitekey
+from scanengine import samehost, sitecover, sitekey
 from scanengine.intensity import (DEFAULT_INTENSITY, approval_intensity, resolve_intensity, speed_summary,
                                   tls_parallel_source)
 from scanengine.inventory import agent_active
@@ -848,7 +848,7 @@ def _vulns_step(run_dir: Path, scope, oui_table: dict, only: frozenset | None = 
     run whose versions step was stopped): the lookup covers just the devices the console patches (feedview v_patched): an id
     or address in it, and not fragile (the site's fragile list as it reads now, as the console's); None: all of them."""
     started = now_iso()
-    devices = inventory.build(run_dir, oui_table, scope, cdn.load(CONFIG / "cdn.yml"))
+    devices = samehost.merge(inventory.build(run_dir, oui_table, scope, cdn.load(CONFIG / "cdn.yml")))   # NEXT 401: as analyse
     if only is not None:
         devices = [d for d in devices if d.get("fragile") is not True and only & {d.get("id"), *(d.get("ips") or [])}]
         print(f"scan: versions was stopped and {why}: no CVE lookup for any device, as the console shows none" if why else

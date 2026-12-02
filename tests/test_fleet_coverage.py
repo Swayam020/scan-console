@@ -324,8 +324,8 @@ def test_a_device_less_finding_raised_to_high_reads_as_agents_in_the_summary(tmp
     run_dir = _analysed(tmp_path, coverage=CoverageConfig(severity_inscope="high"))
     points = report.build_context(run_dir, _lab(tmp_path), NOW)["summary_points"]
     assert ("SIEM agents last seen on the assessed network are not reporting: "
-            "1 agent(s) (pc-inside)") in points
-    assert not any("0 device(s)" in p for p in points)
+            "1 agent (pc-inside)") in points
+    assert not any("0 devices" in p for p in points)
 
 
 def _findings_page(html):
@@ -541,4 +541,4 @@ def test_r6_a_missing_name_id_or_address_reads_unknown_in_the_report_and_summary
     from scanengine.coverage import RULE_UNKNOWN
     f = next(f for f in ctx["findings"] if f["rule"] == RULE_UNKNOWN)
     assert report._summary_points([dict(f, severity="high")], ctx["kpis"])[0].endswith(
-        "1 agent(s) (unknown)")
+        "1 agent (unknown)")

@@ -361,12 +361,12 @@ def test_the_summary_lists_worst_findings_then_coverage_then_alerts(tmp_path, si
     """A device list the point can name in full is not a truncated list, so it has no ellipsis."""
     ctx = build_ctx(tmp_path, site)
     assert ctx["summary_points"] == [
-        "SMB signing not required: 1 device(s) (FILE01)",
-        "No Wazuh agent: 2 device(s) (CAM01, ADMIN)",
+        "SMB signing not required: 1 device (FILE01)",
+        "No Wazuh agent: 2 devices (CAM01, ADMIN)",
         "0 medium, 0 low, 1 info findings",
         "These counts leave out what was not probed. 1 of 3 devices is fragile: left alone, port-listed only, never probed for versions, SMB, web, TLS or SSH",   # B9 items 1-3
         "1 of 3 devices run an active SIEM agent",
-        "The SIEM raised 7 alert(s) about the scan"]
+        "The SIEM raised 7 alerts about the scan"]
 
 
 def test_findings_carry_every_affected_device_with_its_addresses(tmp_path, site):
@@ -441,14 +441,14 @@ def test_the_summary_of_a_site_with_no_siem_says_that_instead_of_naming_a_siem(t
     points = build_ctx(tmp_path / "run-none-summary",
                        load_site("none-site", root=none_root))["summary_points"]
     assert points == [
-        "SMB signing not required: 1 device(s) (FILE01)",
-        "No Wazuh agent: 2 device(s) (CAM01, ADMIN)",
+        "SMB signing not required: 1 device (FILE01)",
+        "No Wazuh agent: 2 devices (CAM01, ADMIN)",
         "0 medium, 0 low, 1 info findings",
         "These counts leave out what was not probed. 1 of 3 devices is fragile: left alone, port-listed only, never probed for versions, SMB, web, TLS or SSH",   # B9 items 1-3
         "No SIEM is configured for this site"]
     assert not [p for p in points if "SIEM agent" in p or "SIEM alerts" in p], points
     assert build_ctx(tmp_path / "run-siem-summary", site)["summary_points"][-2:] == [
-        "1 of 3 devices run an active SIEM agent", "The SIEM raised 7 alert(s) about the scan"]
+        "1 of 3 devices run an active SIEM agent", "The SIEM raised 7 alerts about the scan"]
 
 
 def test_the_summary_of_a_site_with_no_siem_still_reports_what_the_scan_saw(tmp_path, site):
@@ -458,11 +458,11 @@ def test_the_summary_of_a_site_with_no_siem_still_reports_what_the_scan_saw(tmp_
     none_root = tmp_path / "no-siem-summary2"
     make_site(none_root, name="none-site", siem=NO_SIEM)
     none = build_ctx(tmp_path / "run-none-summary2", load_site("none-site", root=none_root))
-    assert none["summary_points"][1] == "No Wazuh agent: 2 device(s) (CAM01, ADMIN)"
+    assert none["summary_points"][1] == "No Wazuh agent: 2 devices (CAM01, ADMIN)"
     assert none["summary_points"][2] == "0 medium, 0 low, 1 info findings"
     unsited = build_ctx(tmp_path / "run-unsited-summary", None)["summary_points"]
     assert unsited[-2:] == ["1 of 3 devices run an active SIEM agent",
-                            "The SIEM raised 7 alert(s) about the scan"]
+                            "The SIEM raised 7 alerts about the scan"]
 
 
 def test_the_changes_since_the_previous_run_are_the_diff_as_written(tmp_path, site):
@@ -694,7 +694,7 @@ def test_a_summary_point_that_names_five_devices_cuts_the_list_with_an_ellipsis(
                                             action="Restrict RDP.", devices=hits)],
                           "rule_errors": []}})
     assert ctx["summary_points"] == [
-        "Remote desktop exposed: 5 device(s) (N02, N03, N04…)",
+        "Remote desktop exposed: 5 devices (N02, N03, N04…)",
         "0 medium, 0 low, 0 info findings",
         "0 of 5 devices run an active SIEM agent",
         "SIEM alerts were not checked"]
@@ -720,7 +720,7 @@ def test_a_device_that_sent_no_name_at_all_is_listed_by_its_address(tmp_path, si
                           "rule_errors": []}})
     assert ctx["findings"][0]["devices"] == [{"id": "192.0.2.7", "name": "192.0.2.7",
                                               "ips": ["192.0.2.7"], "accepted": None}]
-    assert ctx["summary_points"][0] == "No Wazuh agent: 1 device(s) (192.0.2.7)"
+    assert ctx["summary_points"][0] == "No Wazuh agent: 1 device (192.0.2.7)"
     assert ctx["appendix_inventory"] == [
         {"id": "192.0.2.7", "other_ips": [], "name": "192.0.2.7", "vendor": "",
          "role": "unknown", "guess": None, "agent": "no", "agent_status": "absent", "ports": "80/tcp"}]
@@ -800,7 +800,8 @@ def test_appendix_e_lists_tls_issues_and_ssh_audits_with_something_to_say(tmp_pa
     e = ctx["appendix_tls_ssh"]
     assert e["tls_checked"] and e["ssh_checked"]
     assert e["tls"] == [{"id": "192.0.2.5", "name": "FILE01", "port": 443, "issue": "TLS1",
-                         "severity": "low", "finding": "offered (deprecated)", "cve": ""}]
+                         "severity": "low", "finding": "offered (deprecated)", "cve": "",
+                         "tool_severity": None, "why": None}]
     assert e["ssh"] == [{"id": "192.0.2.5", "name": "FILE01", "port": 22,
                          "software": "OpenSSH_8.9p1", "fail": "ssh-rsa, hmac-sha1", "warn": 2,
                          "cves": "CVE-2021-41617"}]
@@ -898,7 +899,7 @@ def test_an_exception_annotates_a_finding_and_removes_nothing(tmp_path, site):
     assert [f["rule"] for f in ctx["findings"]] == [EXC_RULE, "web-panel"]
     assert ctx["kpis"]["findings_by_severity"] == {"critical": 0, "high": 1, "medium": 0, "low": 0,
                                                    "info": 1}
-    assert ctx["summary_points"][0] == f"{EXC_TITLE}: 2 device(s) (ADMIN, CAM01)"
+    assert ctx["summary_points"][0] == f"{EXC_TITLE}: 2 devices (ADMIN, CAM01)"
     assert ctx["actions"][0]["action"] == EXC_ACTION     # the acceptance asks for no less work
 
 

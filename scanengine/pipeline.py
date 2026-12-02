@@ -36,7 +36,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from scanengine import analyst, autofragile, cdn, estimate as estimates, giveups, exceptions as site_exceptions, hvread, \
-    inventory, report, rules, vulns
+    inventory, report, rules, samehost, vulns
 from scanengine.analyse import analyse
 from scanengine.analyst_validate import AnalystError
 from scanengine.grammar import Refused
@@ -816,8 +816,8 @@ def _vulns_stage(state: RunState, ctx: StageContext, oui_table: dict) -> None:
     stage.state, stage.started = "running", now_iso()
     state.save(ctx.run_dir)
     try:
-        devices = inventory.build(ctx.run_dir, oui_table, ctx.scope,
-                                  cdn.load(ctx.config_dir / "cdn.yml"))
+        devices = samehost.merge(inventory.build(ctx.run_dir, oui_table, ctx.scope,       # NEXT 401: rows keyed as analyse
+                                                 cdn.load(ctx.config_dir / "cdn.yml")))   # keys its devices
         res = vulns.run_vulns(ctx.run_dir, devices, ctx.vulnkb)
         stage.state, stage.reason, stage.counts = res.state, res.reason, res.counts
     except Exception as exc:

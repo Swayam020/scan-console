@@ -4,7 +4,8 @@ from datetime import date
 from pathlib import Path
 
 from scanengine import coverage as cov
-from scanengine import cdn, certs, earlier_roles, hvwords, inventory, likely_roles, rulestats, rules, vulns, webkev
+from scanengine import cdn, certs, earlier_roles, hvwords, inventory, likely_roles, rulestats, rules, samehost, vulns, \
+    webfind, webkev
 from scanengine.diff import diff, failed_version_hosts, previous_run, versions_left_out
 from scanengine.oui import FIX
 from scanengine.run import check_schema
@@ -65,7 +66,9 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
     # the table is kept, not inlined: its `errors` say which cdn.yml entries were refused, and a
     # refusal the reader never sees reads as a clean table
     cdn_table = cdn.load(config_dir / "cdn.yml")
-    devices = inventory.build(run_dir, oui_table, scope, cdn_table)
+    # NEXT 401: one machine on two addresses (the same SSH host keys) is one device in what a reader counts; after build,
+    # never in it (the fragile marks and the guard's plan read build as before)
+    devices = samehost.merge(inventory.build(run_dir, oui_table, scope, cdn_table))
     vulns.attach(devices, vulns.load_vulns(run_dir))   # the vulns step's rows, for vuln_* rules
     ruleset = rules.load_layers(config_dir / "rules.yml", site_rules)
     rules.assign_roles(devices, ruleset.roles)
@@ -94,6 +97,8 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
     findings = hvwords.apply_slp_kev(findings, kb)
     # NEXT 354: a web-check hit for a CVE the KB lists as known-exploited; no KEV list: no finding, one "not done" warning
     findings, web_kev_notes = webkev.apply(findings, devices, run_dir, kb)
+    # NEXT 402: every other non-info web-check match is a finding at the check's own severity (no raw value kept)
+    findings = webfind.apply(findings, devices, run_dir)
     # NEXT 353: certificate findings from the https rows httpx already read (no probe); the dates are read against the run's start
     findings, cert_notes = certs.apply(findings, devices, record.get("started"))
     findings = sorted(findings, key=lambda f: rules.SEVERITIES.index(f["severity"]))

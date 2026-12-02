@@ -970,7 +970,7 @@ def test_ssh_audits_ssh_services_and_port_22_but_never_fragile_hosts(tmp_path):
     assert saved["192.0.2.6"] == [{"port": 2222, "software": "OpenSSH_8.9p1",
                                    "fail": ["diffie-hellman-group1-sha1", "ecdh-sha2-nistp256",
                                             "ssh-rsa", "3des-cbc", "hmac-sha1"],
-                                   "warn": 3, "cves": ["CVE-2021-41617"]}]
+                                   "warn": 3, "cves": ["CVE-2021-41617"], "fingerprints": []}]   # NEXT 401
     assert result.state == "done"                 # exit 3 with a report is a completed audit
     assert result.counts == {"targets": 2, "checked": 2, "failed": 0, "with_failures": 2}
 

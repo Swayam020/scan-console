@@ -353,6 +353,24 @@ TESTSSL_VULNS = {"heartbleed", "CCS", "ticketbleed", "ROBOT", "secure_renego",
                  "DROWN", "LOGJAM", "BEAST", "RC4", "LUCKY13", "winshock", "opossum"}
 TESTSSL_NEVER = ("cert_", "overall_grade", "DNS_CAArecord", "HSTS", "security_headers", "cmdline_")
 TESTSSL_ACT_SEVERITIES = ("MEDIUM", "HIGH", "CRITICAL")
+_TESTSSL_RANK = {"LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+# NEXT 396 (pen ruling 396-Q, 2 Dec; research request R19): ids whose testssl.sh severity overstates the risk, capped (only
+# ever lowered) with a plain reason; the row keeps testssl's own severity as `tool_severity`. Client-initiated
+# renegotiation (CVE-2011-1473): NVD CVSS v2 5.0 MEDIUM.
+TESTSSL_SEVERITY_CAP = {"secure_client_renego": "MEDIUM"}
+TESTSSL_CAP_WHY = {"secure_client_renego": (
+    "a client may start renegotiation, a denial-of-service concern (CVE-2011-1473) disputed by the OpenSSL project, "
+    "not a break of the encryption; rated medium here")}
+
+
+def testssl_capped(row: dict) -> dict:
+    """NEXT 396: a vulnerability row of a capped id above its cap, at the cap, with `tool_severity` (testssl's own) and
+    `why`; any other row as it is. Also applied to a tls.json an older run wrote (inventory), so it is idempotent."""
+    rid, sev = row.get("id"), row.get("severity")
+    cap = TESTSSL_SEVERITY_CAP.get(rid) if isinstance(rid, str) else None
+    if cap is None or row.get("kind") != "vulnerability" or _TESTSSL_RANK.get(sev, 0) <= _TESTSSL_RANK[cap]:
+        return row
+    return {**row, "severity": cap, "tool_severity": sev, "why": TESTSSL_CAP_WHY[rid]}
 
 
 def parse_testssl(path: Path) -> list[dict]:
@@ -377,18 +395,33 @@ def parse_testssl(path: Path) -> list[dict]:
         else:
             continue
         cve = row.get("cve")
-        rows.append({"port": _port_number(row.get("port")), "id": rid, "kind": kind,
-                     "severity": sev, "finding": _text(finding),
-                     "cve": cve if isinstance(cve, str) else ""})
+        rows.append(testssl_capped({"port": _port_number(row.get("port")), "id": rid, "kind": kind,
+                                    "severity": sev, "finding": _text(finding),
+                                    "cve": cve if isinstance(cve, str) else ""}))
     return rows
 
 
 SSH_ALGORITHM_KINDS = ("kex", "key", "enc", "mac")
+# NEXT 401: the host-key fingerprints ssh-audit -j already prints (public hashes of the server's public keys, no new probe):
+# the SHA256 ones only, as "<key type> SHA256:<base64>", bounded; samehost reads them to see one machine on two addresses
+SSH_FINGERPRINTS_MAX = 16
+_SSH_HASH = re.compile(r"[A-Za-z0-9+/]{43}=?")
+_SSH_KEYTYPE = re.compile(r"[a-z0-9][a-z0-9@.-]{0,63}")
+
+
+def _ssh_fingerprints(items) -> list[str]:
+    out = set()
+    for f in items if isinstance(items, list) else []:
+        if (isinstance(f, dict) and f.get("hash_alg") == "SHA256" and isinstance(f.get("hash"), str)
+                and isinstance(f.get("hostkey"), str) and _SSH_HASH.fullmatch(f["hash"])
+                and _SSH_KEYTYPE.fullmatch(f["hostkey"])):
+            out.add(f"{f['hostkey']} SHA256:{f['hash']}")
+    return sorted(out)[:SSH_FINGERPRINTS_MAX]
 
 
 def parse_ssh_audit(text: str) -> dict | None:
     """ssh-audit -j -> {software, fail: [algorithm names with a fail note], warn: how many
-    algorithms carry a warn note, cves: [ids]}, from the last line that parses as a JSON object
+    algorithms carry a warn note, cves: [ids], fingerprints: [SHA256 host-key fingerprints] (NEXT 401)}, from the last line that parses as a JSON object
     (stderr noise can precede it); None when there is no report at all."""
     obj = None
     for line in reversed(text.splitlines()):
@@ -414,4 +447,5 @@ def parse_ssh_audit(text: str) -> dict | None:
     cves = [c.get("name") if isinstance(c, dict) else c for c in obj.get("cves") or []]
     return {"software": _text(banner.get("software")) or _text(banner.get("raw")),
             "fail": fail, "warn": warn,
-            "cves": [_text(c) for c in cves if isinstance(c, str) and c]}
+            "cves": [_text(c) for c in cves if isinstance(c, str) and c],
+            "fingerprints": _ssh_fingerprints(obj.get("fingerprints"))}
