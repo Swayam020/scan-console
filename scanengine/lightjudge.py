@@ -612,9 +612,9 @@ _MISSING = object()
 
 def _seen(key, answer):
     """(texts for the OT search, products, texts by field that may promote, whole) of one answer. The first two count
-    whatever its error; a text may promote only from an answer whose error is None (Q1) and only if the wire could have
-    kept it whole (r1 S1, N6). `whole`: every text was searched in full for OT text. None when the key, the answer, its
-    error or its certificate cannot be read."""
+    whatever its error; a text may promote only from an answer whose error is None (Q1), a banner only as a whole line
+    (r1 N6; promotion_ids refuses a text past its cap, S1). `whole`: every text was searched in full for OT text. None
+    when the key, the answer, its error or its certificate cannot be read."""
     if type(key) is not tuple or len(key) != 3:
         return None
     ip, port, kind = key
@@ -634,8 +634,7 @@ def _seen(key, answer):
             return None
         head = banner[:SEARCH_CAP]
         product = ssh_product(banner)
-        whole_line = len(banner) <= BANNER_CAP and banner.endswith(b"\n")      # not cut (N6), not past the cap (S1)
-        promote = {"banner": banner.decode("latin-1")} if clean and whole_line else {}
+        promote = {"banner": banner.decode("latin-1")} if clean and banner.endswith(b"\n") else {}   # not cut (N6)
         return ([head.decode("latin-1"), head.decode("utf-8", "replace")], [product] if product else [], promote,
                 len(banner) <= SEARCH_CAP)
     if kind == tiers.TLS:
@@ -650,7 +649,7 @@ def _seen(key, answer):
     if any(value is not None and type(value) is not str for value in (title, server)):
         return None
     texts = {field: value for field, value in (("title", title), ("server", server)) if value}
-    promote = {field: value for field, value in texts.items() if clean and len(value) <= TEXT_CAP}
+    promote = texts if clean else {}
     return (list(texts.values()), server_products(server), promote,
             all(len(value) <= SEARCH_CAP for value in texts.values()))
 
