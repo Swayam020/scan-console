@@ -84,10 +84,9 @@ def test_hunt_drawer_and_map_show_the_plain_title_and_a_product_once():
     od = frame[frame.index("function openDevice(id) {"):frame.index("\n}\n", frame.index("function openDevice(id) {"))]
     assert "const cveLine = (v, r) => `<p>${esc(model.cvePlainTitle(r.cve, [model.productName(portOf(v, r.port))], r.cvss))}</p>`;" in frame
     assert frame.count("${cveLine(v, r)}") == 2 and "ci.title !== r.cve" not in frame       # the done list and the fragile list
-    # NEXT 461 (review 461-R1-3D MUST-1): a header-disclosed row names the product the response showed;
-    # every other row keeps the port's own product, shown once
-    assert "const p = portOf(v, row.port); return p ? model.productText(p) || p.service : ''; };" in frame
-    assert "return row.disclosed_as;" in frame
+    # NEXT 461 (review r1 MUST-1): the one shared helper names every row's product, header rows included
+    assert "const productOf = (v, row) => model.rowProduct(row, portOf(v, row.port), 'text');" in frame
+    assert "export function rowProduct(row, port, form = 'text')" in (UI / "model.js").read_text()
     # FIX 2 (ef2f4fac) adds the version-not-exact note inside the same cell, after the product; the product still shows once
     cell = ('<td class="steel">${esc(model.productText(p) || \'—\')}${((note) => (note ? `<br><span class="muted">${esc(note)}</span>` : \'\'))'
             '(model.portVersionNote(p, feed.state, v))}</td>')

@@ -377,10 +377,12 @@ def _lookup(run_dir: Path, devices: list[dict], store_path: Path | None) -> Vuln
     totals = vuln_totals([f.to_json() for f in findings], devices,
                          [r.to_json() for r in ruled_out])
     counts = {"services": len(services)}
-    # NEXT 461: how many of `services` were matched on a version a header disclosed, so the step's
-    # figures are not read as "nmap named this many". Only when non-zero, like the web stage's
+    # NEXT 461: how many header products were matched (one per device, port and disclosed text),
+    # so the step's figures are not read as "nmap named this many" and a product filed under two
+    # NVD vendor names is not counted twice. Only when non-zero, like the web stage's
     # httpx_rows_dropped: a run with no header row keeps the counts it always had.
-    header_count = sum(1 for s in services if s.disclosed_in == DISCLOSED_IN)
+    header_count = len({(s.device, s.port, s.disclosed_as)
+                        for s in services if s.disclosed_in == DISCLOSED_IN})
     if header_count:
         counts["services_from_headers"] = header_count
     counts.update({

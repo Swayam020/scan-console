@@ -36,3 +36,35 @@ def test_a_header_row_the_distro_layer_set_aside_reads_unverified():
 console.log(JSON.stringify(c.possibleWhy({{
   status: 'distro-patched, unverified', disclosed_in: 'http-header', kev: false }})));""")
     assert out == "unverified"
+
+
+def test_the_possible_list_names_the_disclosed_product_and_the_port_product():
+    # review r1 MUST-1: the Possible tab's collect() must name PHP 8.4.26 for the header row and
+    # Apache for the port's own row, one port holding both
+    out = _js(f"""const m = await import({json.dumps((UI / 'model.js').as_uri())});
+const v = await import({json.dumps((UI / 'pages' / 'vulns.js').as_uri())});
+const rows = [
+  {{ cve: 'CVE-0000-4610', device: '192.0.2.10', port: 80, cvss: 9.8, kev: true,
+     status: 'possible, version banner only', confidence: 'banner',
+     disclosed_in: 'http-header', disclosed_as: 'PHP 8.4.26' }},
+  {{ cve: 'CVE-0000-0301', device: '192.0.2.10', port: 80, cvss: 6.1, kev: false,
+     status: 'vulnerable', confidence: 'distro' }},
+];
+const device = {{ id: '192.0.2.10', names: {{}}, ports: [{{ port: 80, product: 'Apache httpd 2.4.52', version: '2.4.52', service: 'http' }}] }};
+const feed = {{ device: (id) => (id === '192.0.2.10' ? device : null),
+  state: {{ vulns: rows, headline: rows.filter((r) => ['confirmed', 'likely'].includes(m.tierOf(r))) }} }};
+const d = v.collect(feed, m);
+console.log(JSON.stringify({{ possible: d.possible.map((x) => ({{
+  where: [...x.where], prods: [...x.prods], short: [...x.short], names: [...x.names] }})),
+  prods: d.prods }}));""")
+    assert out["possible"] == [{"where": ["PHP 8.4.26"], "prods": ["PHP 8.4.26"],
+                                "short": ["PHP 8.4.26"], "names": ["PHP 8.4.26"]}]
+    assert out["prods"] == [["Apache httpd 2.4.52", 1]]      # the port's own product, as prodName shows it
+
+
+def test_every_product_name_a_row_shows_goes_through_the_one_helper():
+    vulns = (UI / "pages" / "vulns.js").read_text()
+    assert vulns.count("model.rowProduct(") == 4          # productOf, prodName, shortOf, nameOfP
+    assert "productText(p)" not in vulns and "shortProduct(p)" not in vulns
+    frame = (UI / "frame.js").read_text()
+    assert frame.count("model.rowProduct(") == 4          # productOf, cveFixLines name, devTable, prods

@@ -428,12 +428,13 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
 
     def hosts_rows():
         """One row per host the lookup decided anything about (`checked`, the ruled-out rows
-        included), its services in port order, each standing on its rows or on its two groups
-        alone: a host with nothing but unverified or nothing but ruled-out CVEs is still a host the
-        lookup looked at. Hosts are ordered by what a reader would look at first — KEVs, then the
-        verdicts, worst first — then by device id. Uncapped: the host table caps this list, and
-        Appendix I walks all of it, because the hosts it exists for are the ones this sort puts
-        last."""
+        included), its services in (port, product) order — one line per product, so a port holding
+        an nmap product and a header product prints both — each standing on its rows or on its two
+        groups alone: a host with nothing but unverified or nothing but ruled-out CVEs is still a
+        host the lookup looked at. Hosts are ordered by what a reader would look at first — KEVs,
+        then the verdicts, worst first — then by device id. Uncapped: the host table caps this
+        list, and Appendix I walks all of it, because the hosts it exists for are the ones this
+        sort puts last."""
         per_host: dict[str, list[dict]] = {}
         every_row: dict[str, list[dict]] = {}       # the host's whole checked set: its counts and KEV badge
         for r in checked:
@@ -441,14 +442,17 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
             per_host.setdefault(r.get("device"), []).append(r)
         out = []
         for dev, rs in per_host.items():
-            per_port: dict[str, list[dict]] = {}
+            # review r1 MUST-2: one service per (port, product), so a header product never takes the
+            # port's nmap name (or the first row's product) for a whole line in Appendix I
+            per_service: dict[tuple, list[dict]] = {}
             for r in rs:
-                per_port.setdefault(r.get("port"), []).append(r)
+                per_service.setdefault((r.get("port"), prod(r)), []).append(r)
             services = []
-            for port_, prs in sorted(per_port.items(), key=lambda kv: kv[0] or 0):
+            for (port_, product), prs in sorted(per_service.items(),
+                                                key=lambda kv: (kv[0][0] or 0, str(kv[0][1]))):
                 by_tier = {t: [r for r in prs if tier(r) == t] for t in TIERS}
                 poss, ruled = by_tier["possible"], by_tier["ruled_out"]
-                services.append({"port": port_, "product": prod(prs[0]),
+                services.append({"port": port_, "product": product,
                                  "rows": service_rows(by_tier["confirmed"] + by_tier["likely"]),
                                  "possible": possible_group(poss) if poss else None,
                                  "ruled_out": ruled_group(ruled) if ruled else None})

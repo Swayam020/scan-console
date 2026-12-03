@@ -85,10 +85,11 @@ def test_the_tech_entry_reads_x_powered_by_php():
     assert {p.disclosed_as for p in got} == {"PHP 8.4.26"}
 
 
-def test_nginx_is_looked_up_under_both_real_nvd_vendors():
-    # the KB files most nginx CVEs under f5:nginx and a few under nginx:nginx (MINOR-3)
+def test_nginx_is_looked_up_under_every_real_nvd_name():
+    # the KB files nginx under nginx:nginx, f5:nginx and f5:nginx_open_source (review r1 MINOR-1)
     got = header_versions("nginx/1.18.0", [])
-    assert [(p.vendor, p.product) for p in got] == [("nginx", "nginx"), ("f5", "nginx")]
+    assert [(p.vendor, p.product) for p in got] == [
+        ("nginx", "nginx"), ("f5", "nginx"), ("f5", "nginx_open_source")]
     assert {p.disclosed_as for p in got} == {"nginx 1.18.0"}
 
 
@@ -141,7 +142,7 @@ def test_the_missed_php_flaw_is_a_banner_only_kev_row_shown_first(tmp_path):
     assert kev["kev"] is True and kev["disclosed_in"] == "http-header"
     assert kev["disclosed_as"] == "PHP 8.4.26"      # MUST-1: the row says what it saw
     assert kev["cvss"] == 9.8                       # context only, never a tier
-    assert res.counts["services_from_headers"] == 4  # php and nginx, each under its two real vendors
+    assert res.counts["services_from_headers"] == 2  # two header products (php, nginx), not their vendor pairs
     vctx = vulns_context(rows, devices, None)
     assert vctx["possible_by_reason"]["banner_header_only"] == 3
     groups = vctx["appendix_unverified"]["rows"]
@@ -176,11 +177,48 @@ def test_a_header_row_never_takes_the_nmap_product_name(tmp_path):
     # nmap's own row keeps its name; the header row's name never appears on it
     assert apache and apache[0]["product"].startswith("Apache httpd")
     assert "PHP 8.4.26" not in apache[0]["product"]
+    # review r1 NIT-2: the Appendix I service lines name the same two products apart too
+    services = vctx["hosts"]["rows"][0]["services"]
+    assert [(s["port"], s["product"]) for s in services] == [
+        (80, "Apache httpd 2.4.52"), (80, "PHP 8.4.26")]
+    assert "CVE-0000-0301" in next(s for s in services
+                                   if s["product"] == "Apache httpd 2.4.52")["possible"]["cves"]
+
+
+def _port_device(ip="192.0.2.21"):
+    return {"id": ip, "names": {},
+            "ports": [{"port": 80, "proto": "tcp", "service": "http",
+                       "product": "Apache httpd 2.4.52", "version": "2.4.52", "cpes": []}]}
+
+
+APACHE_CONFIRMED = {"device": "192.0.2.21", "port": 80, "cve": "CVE-0000-0301",
+                    "source": "oval", "confidence": "distro", "cvss": 6.1, "kev": False,
+                    "epss": None, "status": "vulnerable", "nuclei_hint": False,
+                    "cvss_version": "3.1"}
+PHP_HEADER_POSSIBLE = {"device": "192.0.2.21", "port": 80, "cve": PHP_KEV,
+                       "source": "nvd", "confidence": "banner", "cvss": 9.8, "kev": True,
+                       "epss": None, "status": "possible, version banner only",
+                       "nuclei_hint": False, "disclosed_in": "http-header",
+                       "disclosed_as": "PHP 8.4.26"}
+
+
+def test_one_port_with_two_products_is_two_service_lines_in_any_row_order():
+    # MUST-2: the per-port service is keyed on (port, product), never on the first row's product
+    for order in ((PHP_HEADER_POSSIBLE, APACHE_CONFIRMED), (APACHE_CONFIRMED, PHP_HEADER_POSSIBLE)):
+        vctx = vulns_context(list(order), [_port_device()], None, ruled_out=[])
+        services = vctx["hosts"]["rows"][0]["services"]
+        assert [(s["port"], s["product"]) for s in services] == [
+            (80, "Apache httpd 2.4.52"), (80, "PHP 8.4.26")]
+        by_product = {s["product"]: s for s in services}
+        assert [r["cve"] for r in by_product["Apache httpd 2.4.52"]["rows"]] == ["CVE-0000-0301"]
+        assert by_product["PHP 8.4.26"]["possible"]["cves"] == [PHP_KEV]
 
 
 def test_the_console_drawer_names_the_disclosed_product():
-    frame = (UI / "frame.js").read_text()
-    assert "row.disclosed_in === 'http-header'" in frame and "row.disclosed_as" in frame
+    # review r1 MUST-1: one shared helper (model.js rowProduct) names it, and the drawer uses it
+    model = (UI / "model.js").read_text()
+    assert "row.disclosed_in === 'http-header'" in model and "row.disclosed_as" in model
+    assert "const productOf = (v, row) => model.rowProduct(row, portOf(v, row.port), 'text');" in (UI / "frame.js").read_text()
 
 
 # -- duplicates: nmap wins on the same (device, port, vendor:product) --------------------------------

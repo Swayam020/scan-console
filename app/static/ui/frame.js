@@ -108,8 +108,7 @@ const minibar = (v) => {
 };
 const portOf = (v, port) => v.ports.find((p) => p.port === port);
 // hunt 29 Nov: catalog productText, so a product that already names its version is not followed by it again ("OpenSSH 8.7 protocol 2.0 8.7")
-const productOf = (v, row) => { if (row.disclosed_in === 'http-header' && typeof row.disclosed_as === 'string' && row.disclosed_as) return row.disclosed_as;   // NEXT 461 MUST-1: the product the response showed, never the port listing's name
-  const p = portOf(v, row.port); return p ? model.productText(p) || p.service : ''; };
+const productOf = (v, row) => model.rowProduct(row, portOf(v, row.port), 'text');   // NEXT 461 MUST-1: one helper, header rows included
 // note 2 item 2 on the drawer and map too (hunt 29 Nov): a short plain title per CVE; the full NVD text stays in the CVE panel
 const cveLine = (v, r) => `<p>${esc(model.cvePlainTitle(r.cve, [model.productName(portOf(v, r.port))], r.cvss))}</p>`;
 
@@ -512,7 +511,7 @@ function cveFixLines(id, firm) {
   const { fixed } = cveInfo(id), portIn = (r) => { const v = feed.device(r.device); return v ? portOf(v, r.port) : null; };
   const uniq = (xs) => [...new Set(xs.filter(Boolean))];
   const devs = (rs) => { const ns = uniq(rs.map((r) => { const v = feed.device(r.device); return v ? nameOf(v) : r.device; })); return `${ns.slice(0, 3).join(', ')}${ns.length > 3 ? ` and ${ns.length - 3} more` : ''}`; };
-  const name = (rs) => uniq(rs.map((r) => { const p = portIn(r); return p ? model.productName(p) : ''; })).join(' and ') || 'the affected software';
+  const name = (rs) => uniq(rs.map((r) => model.rowProduct(r, portIn(r), 'nameOnly'))).join(' and ') || 'the affected software';
   const seen = (rs) => uniq(rs.map((r) => String(portIn(r)?.version || '').trim().split(/\s+/)[0]));
   // review 0456ef20 MUST 1: a confirmed row whose status says no fix is released yet is never told to install an update
   const NOFIX = 'vulnerable, no fix released', conf1 = firm.filter((r) => model.tierOf(r) === 'confirmed');
@@ -527,9 +526,9 @@ function openCve(id) {
   const r0 = rows[0], ci = cveInfo(id), firm = rows.filter((r) => model.tierOf(r) !== 'possible'), possible = rows.filter((r) => model.tierOf(r) === 'possible');
   const nDev = (rs) => new Set(rs.map((r) => r.device)).size;
   // note 2 item 1: name and address on one line, then the software as the device shows it (the long banner lives here) and how sure
-  const devTable = (rs) => `<table class="t cv-devs"><tbody>${rs.map((r) => { const v = feed.device(r.device); if (!v) return ''; const pp = portOf(v, r.port), prod = pp ? model.productText(pp) || pp.service || '' : '';
+  const devTable = (rs) => `<table class="t cv-devs"><tbody>${rs.map((r) => { const v = feed.device(r.device); if (!v) return ''; const pp = portOf(v, r.port), prod = model.rowProduct(r, pp, 'text');
     return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0" role="button"><td class="cv-who"><b title="${esc(nameOf(v))}">${esc(nameOf(v))}</b>${nameOf(v) !== v.ip ? ` <span class="mono steel">${esc(v.ip)}</span>` : ''}</td><td>${prod ? `<div class="cv-prod">${esc(prod)} <span class="muted">on port <span class="mono">${portText(r.port)}</span></span></div>` : ''}${conf(r)}</td></tr>`; }).join('')}</tbody></table>`;
-  const prods = [...new Set(rows.map((r) => { const v = feed.device(r.device), p = v && portOf(v, r.port); return p ? model.productName(p) : ''; }).filter(Boolean))];   // possible rows are no vulnerability at a severity, and get no Patch button
+  const prods = [...new Set(rows.map((r) => { const v = feed.device(r.device), p = v && portOf(v, r.port); return model.rowProduct(r, p, 'nameOnly'); }).filter(Boolean))];   // possible rows are no vulnerability at a severity, and get no Patch button
   selected = null; viz?.highlight?.(null);
   openDrawer(`
     <div class="drawer-h"><div>${firm.length ? sevMark(levelOf(r0.cvss), rowWord(r0.cvss)) : '<span class="conf">Possible</span>'} ${r0.kev ? kevTag() : ''}

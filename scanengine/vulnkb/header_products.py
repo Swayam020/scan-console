@@ -22,20 +22,22 @@ from scanengine.vulnkb.match_banner import inexact_version
 DISCLOSED_IN = "http-header"
 
 # header product name (lower case) -> the NVD CPE vendor:product pairs a version under that name is
-# filed under; each pair cites the NVD CPE its vendor names. Two products have a second real vendor
-# in the KB (461-R1-3D MINOR-3, read off /data/agentic/vulnkb/current.sqlite at 3 Dec): nginx is
-# mostly f5:nginx (703 cpe matches) with a few nginx:nginx (2), and PHP has php:php (16,894) plus
-# php_group:php (4, old PHP releases). All four pairs are looked up, so neither set is missed. The
-# other vendors that share the http_server product name (ibm, oracle, hp, ...) are different
-# products, not Apache httpd, so an "Apache" response is never mapped to them. IIS is absent on
-# purpose: its Server header carries a two-part version ("Microsoft-IIS/10.0"), which the
-# full-version rule below never looks up.
+# filed under; each pair cites the NVD CPE its vendor names. Three products have a second real name
+# in the KB (461-R1-3D MINOR-3 and r1 MINOR-1, read off /data/agentic/vulnkb/current.sqlite at
+# 3 Dec): nginx is mostly f5:nginx (703 cpe matches, 41 distinct CVEs) with a few nginx:nginx (2)
+# and, from 2024 on, f5:nginx_open_source (72 rows, 39 distinct CVEs, none of them also under the
+# other two names); PHP has php:php (16,894) plus php_group:php (4, old PHP releases). All five
+# pairs are looked up, so no set is missed. The other vendors that share the http_server product
+# name (ibm, oracle, hp, ...) are different products, not Apache httpd, so an "Apache" response is
+# never mapped to them. IIS is absent on purpose: its Server header carries a two-part version
+# ("Microsoft-IIS/10.0"), which the full-version rule below never looks up.
 HEADER_PRODUCTS = {
     "php": (("php", "php"), ("php_group", "php")),   # cpe:2.3:a:php:php and cpe:2.3:a:php_group:php
     "apache": (("apache", "http_server"),),          # cpe:2.3:a:apache:http_server (Apache httpd)
     "apache httpd": (("apache", "http_server"),),    # nmap's own product string for the same
     "apache http server": (("apache", "http_server"),),
-    "nginx": (("nginx", "nginx"), ("f5", "nginx")),  # cpe:2.3:a:nginx:nginx and cpe:2.3:a:f5:nginx
+    # cpe:2.3:a:nginx:nginx, cpe:2.3:a:f5:nginx and cpe:2.3:a:f5:nginx_open_source
+    "nginx": (("nginx", "nginx"), ("f5", "nginx"), ("f5", "nginx_open_source")),
     "lighttpd": (("lighttpd", "lighttpd"),),         # cpe:2.3:a:lighttpd:lighttpd
 }
 
