@@ -53,6 +53,14 @@ def _stub_outside_fetch(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _no_configured_chrome(monkeypatch, tmp_path_factory):
+    """NEXT 438: config/report.yml names this VM's pinned Chromium; a test finds no browser through it unless it points
+    report.CHROME_CONFIG at its own file (a real-print test still takes CHROME_PATH by hand, as before)."""
+    from scanengine import report
+    monkeypatch.setattr(report, "CHROME_CONFIG", tmp_path_factory.getbasetemp() / "no-report-config.yml")
+
+
+@pytest.fixture(autouse=True)
 def _no_real_links(monkeypatch):
     """NEXT 434: `scan run` and the console read this machine's links (run.attached_links) beside local_ips, which
     tests fake; without this every such test would read the real host. Tests get no links unless they set their own

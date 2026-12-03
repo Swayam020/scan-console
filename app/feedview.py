@@ -279,7 +279,9 @@ class FileMemo:
                                                     parse_constant=_no_constant, parse_float=_finite)
                             except (ValueError, RecursionError):
                                 continue
-                            if isinstance(record, dict) and record.get("run") == run_id:
+                            # NEXT 438 r1: a line with an `event` (report_remade, acknowledged) is the engine's
+                            # own record, not a guard call: the Pipeline view counts every non-ALLOWED line refused
+                            if isinstance(record, dict) and record.get("run") == run_id and "event" not in record:
                                 state.lines.append(record)
                 except OSError:
                     pass
@@ -377,7 +379,8 @@ _MEMO = FileMemo()
 
 def audit_lines(site_dir: Path, run_id: str, memo: FileMemo) -> list[dict]:
     """This run's guard lines (ALLOWED, REFUSED, ...) from the site's live and rotated audit logs,
-    each file read by byte offset and filtered on `record["run"]`. Oldest file first."""
+    each file read by byte offset and filtered on `record["run"]`, without the engine's own `event` lines
+    (NEXT 438: a re-made report is no guard call). Oldest file first."""
     out: list[dict] = []
     for path in audit_files(Path(site_dir)):
         out.extend(memo.audit_tail(path, run_id))

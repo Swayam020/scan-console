@@ -33,6 +33,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import yaml
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
@@ -45,6 +46,7 @@ from scanengine.intensity import (KEYS, NMAP_HOSTGROUP_MAX, PRESETS, Intensity, 
 from scanengine.inventory import (agent_active, agent_not_reporting, agent_status, agent_status_text,
                                   agent_status_unknown, fleet)
 from scanengine.rules import SEVERITIES
+from scanengine import auditlog
 from scanengine.run import COUNTS_NOT_SHOWN, RunState, left_out_labels, run_id_ok
 from scanengine.scope import ip_key, parse_ipv4
 from scanengine.site import REPORT_TEXT_DEFAULTS, Site, Theme
@@ -1281,7 +1283,12 @@ CHROME_ENV = "CHROME_PATH"            # a machine whose browser is not on PATH p
 # The four names the plan pins, in order: a Debian/Ubuntu box with the Google package, the same
 # package's other name, the distro build, and the distro build's other name.
 CHROME_NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
-NO_CHROME = "no Chrome found: install google-chrome or chromium, or point CHROME_PATH at one"
+# NEXT 438: the browser a machine keeps outside PATH, named once in config (chrome_path), so neither the console nor
+# `scan run` needs CHROME_PATH set by hand. CHROME_PATH still wins; a configured path that is not an executable regular
+# file is passed over for the four names, never used.
+CHROME_CONFIG = Path(__file__).resolve().parents[1] / "config" / "report.yml"
+NO_CHROME = ("no Chrome found: install google-chrome or chromium, set chrome_path in config/report.yml, "
+             "or point CHROME_PATH at one")
 # The print flags are pinned by the plan and take no caller input: no GPU (a headless box has no
 # useful one), no sandbox (the browser is started by a scan user, not by a desktop session), no
 # browser-drawn header or footer (the page numbers come from the CSS `@page` margin boxes), and a
@@ -1623,13 +1630,30 @@ def _logo_or_none(theme: Theme | None) -> str | None:
         return None
 
 
+def configured_chrome(config: Path | None = None) -> str | None:
+    """`chrome_path` from config/report.yml when it names an executable regular file, else None (NEXT 438): no file, a
+    file that is not YAML, no key, a key that is not a string, or a path that is gone or not executable are all the same
+    nothing, so the lookup goes on to the four names and a print with none says NO_CHROME."""
+    try:
+        doc = yaml.safe_load((config or CHROME_CONFIG).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError):
+        return None
+    path = doc.get("chrome_path") if isinstance(doc, dict) else None
+    if not isinstance(path, str) or not os.path.isabs(path.strip()):     # r0 #6: the console and the engine run from
+        return None                                                     # different folders, so only an absolute path
+    path = path.strip()
+    return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
+
+
 def find_chrome() -> str | None:
     """The browser to print with, or None: `CHROME_PATH` wins — a blank one is no path, so it means
-    the same as an unset one — and otherwise the four names are looked for in order. None is an
-    answer, not a failure: the caller says in words that this machine cannot print."""
+    the same as an unset one — then config/report.yml's `chrome_path` (NEXT 438), and otherwise the four names are
+    looked for in order. None is an answer, not a failure: the caller says in words that this machine cannot print."""
     path = os.environ.get(CHROME_ENV)
     if path:
         return path
+    if (configured := configured_chrome()) is not None:
+        return configured
     for name in CHROME_NAMES:
         found = shutil.which(name)
         if found:
@@ -1752,6 +1776,36 @@ ANNEX_HTML, ANNEX_PDF = "annex.html", "annex.pdf"
 def annex_paths(run_dir: Path) -> tuple[Path, Path]:
     """Where a run's technical annex is: fixed names in the run folder, beside report.html and report.pdf (plan C3)."""
     return run_dir / ANNEX_HTML, run_dir / ANNEX_PDF
+
+
+REMADE_EVENT = "report_remade"
+REMADE_RESULT = "REPORT-REMADE"          # r0 #7: the scope page's audit tail reads result/tool/reason
+REMADE_REASON = "the report was made again; the report stage had failed: "
+
+
+def record_remade(run_dir: Path, site: str, now: datetime) -> bool:
+    """NEXT 438: after a print that made the PDFs (`scan report`, the console's re-print), a finished run whose report
+    stage says `failed` now says `done`. The audit line comes first, keeping the failure's own words, so run.json never
+    says done without the log saying when and why. Only a `failed` report stage of a run that is not running is
+    changed, nothing else in run.json. What keeps a writer off run.json here is the caller's per-run print lock (held
+    across the print and this call) and the `running` check on run.json read again here: the site lock the callers also
+    hold is shared and only keeps a purge out, and an engine does not write run.json after its final save. True when it
+    changed; an audit or run.json that cannot be written raises OSError, and run.json then still says failed. An audit
+    line written before a run.json save that failed is kept: a second try writes a second line (r0 #5, accepted)."""
+    try:
+        state = RunState.load(run_dir)
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+    stage = state.stages.get("report")
+    if stage is None or stage.state != "failed" or state.state == "running":
+        return False
+    auditlog.append(run_dir.parent / auditlog.AUDIT, {     # `run` is the folder name, as the guard writes it (r0 #3)
+        "ts": now.astimezone(timezone.utc).isoformat(timespec="seconds"), "event": REMADE_EVENT,
+        "result": REMADE_RESULT, "tool": "report", "site": site, "run": run_dir.name, "was": "failed",
+        "reason": f"{REMADE_REASON}{stage.reason}"})
+    stage.state, stage.reason = "done", None
+    state.save(run_dir)
+    return True
 
 
 def generate(run_dir: Path, site: Site | None, now: datetime,
