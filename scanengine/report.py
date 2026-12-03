@@ -1099,13 +1099,15 @@ def _main_blocks(run: RunState, run_dir: Path, site: Site | None, devices: list,
     nets = _site_nets(site)
     allow = site.scope().allow if site else ()          # read as _site_nets reads it: no second rule
     areas = report_main.areas_of(run, run_dir, devices, rows, vctx)
-    plan = report_main.plan_of(run, devices, report.get("findings") or [], rows, vctx, areas, vulns.load_kb_as_of(run_dir))
+    kb = vulns.load_kb_as_of(run_dir)
+    plan = report_main.plan_of(run, devices, report.get("findings") or [], rows, vctx, areas, kb)
     network = report_main.network_of(
         devices, plan, allow, lambda d: fragile_reason(run.auto_fragile, nets, d.get("ips")), run.range,
         report_main.not_reached(scan_gaps), areas["vulns"]["word"], report_main.partly_reached(scan_gaps),
         {p["id"]: p["left"] for p in kpis.get("partly") or []})
     return {"areas": report_main.area_rows(areas, run.state), "plan": plan, "network": network,
-            "glance": report_main.glance_of(kpis, plan, network)}
+            "glance": report_main.glance_of(kpis, plan, network),
+            "kev_first": report_main.kev_first_of(rows, devices, areas, kb)}   # NEXT 465
 
 
 def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
