@@ -93,6 +93,7 @@ def plan(guard, *devices):
     for d in devices:
         if type(d) is LightDevice and type(d.ips) is tuple and type(d.reads) is tuple:
             guard._tier_reads[d.ips] = d.reads
+    guard._tier_index = {ip: ips for ips in guard._tier_plan for ip in ips}     # and its address index (NEXT 460)
 
 
 def lights(guard, **over):
@@ -1131,14 +1132,14 @@ def _refs(path: Path, name: str) -> list[tuple]:
 
 
 def test_nothing_but_the_guard_records_a_deep_step_and_t5_has_no_caller():
-    """T7b calls `_deep_step_ended` from its deep-call path; in T5 only tests do."""
+    """T7b calls `_deep_step_ended` from its deep-call path (the tier nuclei door), and nothing else does."""
     found = {}
     for d in ("scanengine", "app"):
         for p in (REPO / d).rglob("*.py"):
             hits = _refs(p, "_deep_step_ended")
             if hits:
                 found[p.relative_to(REPO).as_posix()] = hits
-    assert found == {}, found
+    assert found == {"scanengine/guard.py": [("Guard", "tiernuclei")]}, found
 
 
 def test_only_the_guard_calls_lightwire_check():

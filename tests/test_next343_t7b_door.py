@@ -220,9 +220,10 @@ def test_the_argv_carries_none_of_the_refused_flags(g, wire):
 
 # --- refusals at the door (nothing started; audited) ---------------------------------------------------------------------
 def refused(g, tmp_path, match, ip=PAN, port=443, paths=(T1,)):
+    before = len(nuclei_runs(g))
     with pytest.raises(Refused, match=match):
         g.tiernuclei(ip, port, list(paths) if isinstance(paths, tuple) else paths)
-    assert nuclei_runs(g) == []
+    assert len(nuclei_runs(g)) == before                # this call started nothing
     last = [x for x in audit(tmp_path) if x.get("tool") == guard_mod.TIERNUCLEI][-1]
     assert last["result"] == "REFUSED"
     return last
@@ -872,7 +873,9 @@ FNS = {n.name: n for n in ast.walk(TREE) if isinstance(n, ast.FunctionDef)}
 
 
 def _calls_with_tier(fn):
-    return [n for n in ast.walk(fn) if isinstance(n, ast.Call) and any(k.arg == "tier" for k in n.keywords)]
+    """Method calls handing a `tier=` on (a dataclass built with a `tier` field, e.g. LightDevice(tier=...), is none)."""
+    return [n for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and any(k.arg == "tier" for k in n.keywords)]
 
 
 def test_only_the_door_hands_a_tier_call_to_the_private_path():
