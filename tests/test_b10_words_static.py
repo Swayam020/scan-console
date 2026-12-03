@@ -40,7 +40,7 @@ def test_an_unread_window_is_never_called_this_window():
 
 
 def test_a_queued_step_reads_not_started():
-    assert "running: 'running', queued: 'not started', interrupted: 'interrupted' };" in HOME
+    assert "running: 'running', queued: 'not started', interrupted: 'interrupted', off: 'not part of this scan' };" in HOME   # + NEXT 351
     assert "'not run'" not in HOME
     assert "st.includes('partial') || st.includes('done') ? 'partial' : 'queued';" in HOME   # review SHOULD-1
     assert "ended ? 'not started'" in LIVE and "'not run'" not in LIVE                       # SHOULD-2: Live's strip says the same
