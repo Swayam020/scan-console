@@ -10,6 +10,7 @@ Findings page."""
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 from collections import defaultdict
 
 from scanengine.report_plan import GENERATED
@@ -35,9 +36,19 @@ def _keys(device: dict) -> frozenset:
 
 
 def _norm(name: str) -> str:
-    """Lowercase, first label only: file01.example.com and FILE01 both become file01."""
+    """Lowercase. An IP literal or a "*." wildcard is kept whole; every other name keeps
+    only its first label (file01.example.com and FILE01 both become file01)."""
     text = name.strip().lower()
-    return text.split(".", 1)[0] if text else ""
+    if not text:
+        return ""
+    try:
+        ipaddress.ip_address(text)
+        return text
+    except ValueError:
+        pass
+    if text.startswith("*."):
+        return text
+    return text.split(".", 1)[0]
 
 
 def _name_set(device: dict) -> set[str]:
@@ -86,12 +97,13 @@ def _names_differ(a: dict, b: dict) -> bool:
     return bool(sa and sb and sa.isdisjoint(sb))
 
 
-def _rule_of(holders: list[dict]) -> str:
-    material = ",".join(sorted(d["id"] for d in holders))
+def _rule_of(keys: list[str]) -> str:
+    """Stable across address changes: the group's sorted host-key fingerprints, not device ids."""
+    material = ",".join(sorted(keys))
     return RULE_PREFIX + hashlib.sha1(material.encode()).hexdigest()[:12]
 
 
-def _finding(holders: list[dict]) -> dict:
+def _finding(holders: list[dict], keys: list[str]) -> dict:
     holders = sorted(holders, key=lambda d: _order(d["id"]))
     n = len(holders)
     shown = [_display(d) for d in holders[:DEVICES_SHOWN]]
@@ -100,7 +112,7 @@ def _finding(holders: list[dict]) -> dict:
         listed += f", and {n - DEVICES_SHOWN} more. {FULL_LIST}"
     action = f"The same SSH host key was seen on {listed}. {MEANS} {IT}"
     return {
-        "rule": _rule_of(holders),
+        "rule": _rule_of(keys),
         "severity": SEVERITY,
         "title": f"Same SSH host key on {n} devices",
         "action": action,
@@ -126,12 +138,18 @@ def apply(findings, devices) -> list:
     groups: dict[frozenset[int], list[str]] = defaultdict(list)
     for key, idx in holders.items():
         groups[frozenset(idx)].append(key)
-    extra = []
-    for idx_set in groups:
-        idx = list(idx_set)
-        if len(idx) < 2:
+    candidates = []
+    for idx_set, keys in groups.items():
+        if len(idx_set) < 2:
             continue
+        idx = list(idx_set)
         if len(idx) == 2 and not _names_differ(devices[idx[0]], devices[idx[1]]):
             continue
-        extra.append(_finding([devices[i] for i in idx]))
+        candidates.append((idx_set, keys))
+    extra = []
+    for idx_set, keys in candidates:
+        # A smaller clone group already covered by a larger firing set is not its own finding.
+        if any(idx_set < other for other, _ in candidates):
+            continue
+        extra.append(_finding([devices[i] for i in idx_set], keys))
     return findings + extra

@@ -25,6 +25,7 @@ SCOPE = make_scope(["192.0.2.0/24"], fragile=["192.0.2.40/32"])
 # Mixed host-key types as ssh-audit records them on one machine.
 ECDSA = "ecdsa-sha2-nistp256 SHA256:AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdEFG"
 MIXED = (KEY, RSA, ECDSA)
+DROPBEAR = "Dropbear_2019.78"   # a second SSH vendor, used only as a recorded software string
 
 TITLE_2 = "Same SSH host key on 2 devices"
 TITLE_3 = "Same SSH host key on 3 devices"
@@ -281,3 +282,58 @@ def test_a_failed_check_is_a_warning_and_analyse_goes_on(tmp_path, monkeypatch):
     doc = json.loads((run / "findings.json").read_text(encoding="utf-8"))
     assert "shared host key check not done: RuntimeError" in doc["warnings"]
     assert _shared(doc["findings"]) == []
+
+
+def test_ip_literal_names_are_compared_whole():
+    """An appliance that uses its address as the name is compared whole, not cut at the first dot."""
+    got = _shared(_findings([
+        _dev("192.0.2.7", "192.0.2.5"),
+        _dev("192.0.2.9", "192.0.2.6"),
+    ]))
+    assert len(got) == 1 and got[0]["title"] == TITLE_2
+
+
+def test_wildcard_names_are_compared_whole():
+    got = _shared(_findings([
+        _dev("192.0.2.7", tls=["*.example.com"]),
+        _dev("192.0.2.9", tls=["*.example.org"]),
+    ]))
+    assert len(got) == 1 and got[0]["title"] == TITLE_2
+
+
+def test_the_rule_id_follows_the_keys_not_the_device_ids():
+    import hashlib
+    a = _shared(_findings([
+        _dev("192.0.2.7", "CAM01"),
+        _dev("192.0.2.9", "ADMIN"),
+    ]))
+    b = _shared(_findings([
+        _dev("192.0.2.21", "CAM01"),
+        _dev("192.0.2.22", "ADMIN"),
+    ]))
+    assert len(a) == 1 and len(b) == 1
+    assert a[0]["rule"] == b[0]["rule"]
+    expected = "ssh-shared-hostkey:" + hashlib.sha1(KEY.encode()).hexdigest()[:12]
+    assert a[0]["rule"] == expected
+
+
+def test_a_nested_key_group_is_dropped_when_a_larger_group_fires():
+    # K1 on A,B,C and K2 only on A,B (one clone regenerated a key): one finding, on 3 devices.
+    got = _shared(_findings([
+        _dev("192.0.2.5", "FILE01", keys=(KEY, RSA)),
+        _dev("192.0.2.7", "CAM01", keys=(KEY, RSA)),
+        _dev("192.0.2.9", "ADMIN", keys=(KEY,)),
+    ]))
+    assert len(got) == 1
+    assert got[0]["title"] == TITLE_3
+    assert [d["id"] for d in got[0]["devices"]] == ["192.0.2.5", "192.0.2.7", "192.0.2.9"]
+
+
+def test_a_second_ssh_vendor_still_becomes_a_finding():
+    got = _shared(_findings([
+        _dev("192.0.2.7", "CAM01", software=SOFT),
+        _dev("192.0.2.9", "ADMIN", software=DROPBEAR),
+    ]))
+    assert len(got) == 1 and got[0]["title"] == TITLE_2
+    assert _plain(got[0]) == TEXT_2
+
