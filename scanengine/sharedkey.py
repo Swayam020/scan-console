@@ -35,17 +35,42 @@ def _keys(device: dict) -> frozenset:
     )
 
 
+def _as_ip(name: str) -> str | None:
+    """The address a name stands for, or None. A trailing port or trailing dot is
+    stripped first; IPv6 may be written in brackets, with or without a port. The
+    result is the parsed form, so expanded and compressed IPv6 compare equal."""
+    text = name.strip().lower()
+    if not text:
+        return None
+    if text.endswith("."):
+        text = text[:-1]
+    if text.startswith("["):
+        end = text.find("]")
+        if end == -1:
+            return None
+        inner, rest = text[1:end], text[end + 1:]
+        if rest and not rest.startswith(":"):
+            return None
+        text = inner
+    elif text.count(":") == 1:
+        host, port = text.split(":", 1)
+        if port.isdigit():
+            text = host
+    try:
+        return str(ipaddress.ip_address(text))
+    except ValueError:
+        return None
+
+
 def _norm(name: str) -> str:
     """Lowercase. An IP literal or a "*." wildcard is kept whole; every other name keeps
     only its first label (file01.example.com and FILE01 both become file01)."""
     text = name.strip().lower()
     if not text:
         return ""
-    try:
-        ipaddress.ip_address(text)
-        return text
-    except ValueError:
-        pass
+    addr = _as_ip(name)
+    if addr is not None:
+        return addr
     if text.startswith("*."):
         return text
     return text.split(".", 1)[0]
@@ -131,7 +156,7 @@ def apply(findings, devices) -> list:
         if not isinstance(device, dict) or not isinstance(device.get("id"), str):
             continue
         seen = set()
-        for key in _keys(device):
+        for key in sorted(_keys(device)):
             if key not in seen:
                 holders[key].append(i)
                 seen.add(key)
@@ -152,4 +177,5 @@ def apply(findings, devices) -> list:
         if any(idx_set < other for other, _ in candidates):
             continue
         extra.append(_finding([devices[i] for i in idx_set], keys))
+    extra.sort(key=lambda f: (_order(f["devices"][0]["id"]), f["rule"]))
     return findings + extra

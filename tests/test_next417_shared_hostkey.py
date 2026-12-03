@@ -10,6 +10,9 @@ test_a_pair_401_merged_is_not_a_finding (build + samehost.merge).
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 import shutil
 from pathlib import Path
 
@@ -336,4 +339,98 @@ def test_a_second_ssh_vendor_still_becomes_a_finding():
     ]))
     assert len(got) == 1 and got[0]["title"] == TITLE_2
     assert _plain(got[0]) == TEXT_2
+
+
+def test_overlapping_key_groups_keep_both_findings():
+    """K1 on A,B and K2 on B,C (neither set contains the other): two findings, different rule ids."""
+    got = _shared(_findings([
+        _dev("192.0.2.5", "FILE01", keys=(KEY,)),
+        _dev("192.0.2.7", "CAM01", keys=(KEY, RSA)),
+        _dev("192.0.2.9", "ADMIN", keys=(RSA,)),
+    ]))
+    assert len(got) == 2
+    assert {f["title"] for f in got} == {TITLE_2}
+    rules = {f["rule"] for f in got}
+    assert len(rules) == 2
+    groups = {tuple(d["id"] for d in f["devices"]) for f in got}
+    assert groups == {("192.0.2.5", "192.0.2.7"), ("192.0.2.7", "192.0.2.9")}
+
+
+def test_ip_port_and_trailing_dot_names_count_as_the_address():
+    # The two spellings of the same address must not fire; two different addresses must.
+    assert _shared(_findings([
+        _dev("192.0.2.7", "192.0.2.5:443"),
+        _dev("192.0.2.9", "192.0.2.5."),
+    ])) == []
+    got = _shared(_findings([
+        _dev("192.0.2.7", "192.0.2.5:443"),
+        _dev("192.0.2.9", "192.0.2.6:443"),
+    ]))
+    assert len(got) == 1 and got[0]["title"] == TITLE_2
+
+
+def test_bracketed_and_bare_ipv6_names_count_as_the_address():
+    assert _shared(_findings([
+        _dev("192.0.2.7", "[2001:db8::1]:22"),
+        _dev("192.0.2.9", "2001:db8::1"),
+    ])) == []
+    got = _shared(_findings([
+        _dev("192.0.2.7", "[2001:db8::1]:22"),
+        _dev("192.0.2.9", "[2001:db8::2]:22"),
+    ]))
+    assert len(got) == 1 and got[0]["title"] == TITLE_2
+
+
+def test_ipv6_names_are_compared_in_parsed_form():
+    assert _shared(_findings([
+        _dev("192.0.2.7", "2001:db8:0:0:0:0:0:1"),
+        _dev("192.0.2.9", "2001:db8::1"),
+    ])) == []
+
+
+_ORDER_SCRIPT = r"""
+import json
+from scanengine import sharedkey
+
+KEY = "ssh-ed25519 SHA256:7Wq0dXbN3vYp4m2s9LkQ1hJ8cR6tU5zA0eF3gH2iJkM"
+RSA = "ssh-rsa SHA256:Zx9yW8vU7tS6rQ5pO4nM3lK2jI1hG0fE9dC8bA7z6Yw"
+ECDSA = "ecdsa-sha2-nistp256 SHA256:AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdEFG"
+
+def dev(ip, name, keys):
+    return {"id": ip, "ips": [ip], "macs": [],
+            "names": {"netbios": name, "rdp": None, "tls": []}, "ports": [],
+            "ssh": [{"port": 22, "software": "OpenSSH_9.0", "fail": [], "warn": 0,
+                     "cves": [], "fingerprints": list(keys)}],
+            "fragile": False, "evidence": []}
+
+devices = [
+    dev("192.0.2.5", "HUB", (KEY, RSA, ECDSA)),
+    dev("192.0.2.7", "CAM01", (KEY,)),
+    dev("192.0.2.9", "ADMIN", (RSA,)),
+    dev("192.0.2.11", "FILE01", (ECDSA,)),
+]
+got = [f for f in sharedkey.apply([], devices)
+       if str(f.get("rule") or "").startswith("ssh-shared-hostkey")]
+print(json.dumps([(f["rule"], [d["id"] for d in f["devices"]]) for f in got]))
+"""
+
+
+def _order_under(seed: str) -> str:
+    env = {**os.environ, "PYTHONHASHSEED": seed}
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, "-c", _ORDER_SCRIPT],
+        env=env, cwd=root, capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+def test_finding_order_is_stable_under_two_hash_seeds():
+    one = _order_under("1")
+    two = _order_under("5")
+    assert one == two, (one, two)
+    import json as _json
+    rows = _json.loads(one)
+    assert len(rows) == 3
 
