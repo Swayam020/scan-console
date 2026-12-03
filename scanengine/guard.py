@@ -121,6 +121,28 @@ http if (ip, port, http) is planned (https only where that port's tls light read
 All three share lightread's per-address in-flight set and 0.5 s gap (one connection per device, §2.5); T7b's
 cross-family per-device lock replaces both. Stop wakes their waits and shuts their sockets (the light reads' own).
 A Stop or window end during a check records no device stop: the run is over, not the device.
+
+NEXT 343 T7a-1 (spec v6 §1.1, §1.3; v6.1 §A.1-A.2, A.6, A.9; T6 r2 spec note): the guard's own tier plan.
+`tier_plan_build(exclude)` builds it once, from the run folder (autofragile.judged_device_records: the judgement the
+hypervisor plan and classify use), the guard's own `tier_sources` (TierSources: the built-in rules alone, the vendor table,
+the profile, the extra ports, the mode, fragile_deep, fragile_ot_light; never `hv_sources`, and `hv_on` never reads it)
+and its own hypervisor record (`_hv_seen`: every verdict of its own hvread, per device, kept across the widen). Refused
+(audited TIERPLAN REFUSED; no plan: every door refuses and every address is leave_alone) unless this guard held the
+hand-off and then widened (a successful widen), with no widen tried before that hold (a resume's recorded set), one hold and
+one successful widen after it (no widen since), the hand-off not held again, its PLANNED line written before the plan
+takes effect, an exclude set of canonical IPv4 strings only, once per guard, with sources whose built-in ruleset tiers can judge with. The set: the scope's auto-fragile
+addresses at build. A device with an address outside it, on the site's scope.fragile, in `exclude` (narrow-only) or not a
+canonical IPv4 the scope allows is leave_alone; an address of the set the judgement places on no device too. Then
+`tiers.decide` (the guard's own hypervisor verdict; fragile_ot_light only as exactly True), the mode's cap (a mode not
+exactly one of the three words is leave-alone), then the ceiling last (v6.1 A.2): while `tiers.EMBEDDED_LIVE is not True`, a
+device whose signatures hold (`tiers.embedded_hold`) or whose tier is embedded is leave_alone, `held` its class, why A.9's
+words; a raise there leaves that device alone, "ceiling: internal error". Each device keeps the ONE class that earned its
+tier (`tiers.earning_class`; None: no tier template). The light plan holds every read (`tiers.read_plan`) of every device
+not leave_alone, keyed per read, with the device's full address tuple; a read plan that raises leaves that device alone.
+`tier_record()` is run.json's copy (the pipeline writes it; nothing reads it back); `tier_of(ip)` the plan's tier
+(leave_alone when unplanned); `tier_template_basis(ip)` what T7b reads before any tiers.entry_allowed call: refused off the
+template tiers, for a held device or an embedded one while the ceiling holds, and when the earning class and a known
+product disagree (tiers.template_basis).
 """
 import hashlib
 import json
@@ -173,6 +195,9 @@ HV_MAX_READS = 4                 # hypervisor reads at once, on distinct devices
 HANDOFF_REFUSAL = ("the auto-fragile hand-off is in progress: no tool may reach a host until the auto-fragile set is "
                    "in place (only the one hypervisor read may)")
 LIGHTREAD = "lightread"          # the light read's name on its audit lines (NEXT 343 T3)
+TIERPLAN = "tierplan"            # the tier plan build's name on its audit lines (NEXT 343 T7a-1)
+MODES = ("slow-deep", "light-only", "leave-alone")          # spec v6 §4: anything else reads as leave-alone (J4)
+MODE_CAP = {"slow-deep": tiers.INFRASTRUCTURE, "light-only": tiers.TRULY_FRAGILE, "leave-alone": tiers.LEAVE_ALONE}
 LIGHT_GAP_S = 0.5                # reads of one device start at least this long after its last one ended (§2.5, Q2)
 HEALTH = "health"                # the health check's name on its audit lines (NEXT 343 T5)
 HEALTH_PING_LOG = "health-ping.log"     # the baseline and final pings' log, in the run folder
@@ -252,7 +277,8 @@ class Guard:
     def __init__(self, ctx: Ctx, audit_path: Path, tool_paths: dict[str, str],
                  grammars: dict[str, Grammar] | None = None, audit_extra: dict | None = None,
                  intensity: Intensity | None = None, not_after: datetime | None = None,
-                 siem_host: str | None = None, hv_sources: "HvSources | None" = None):
+                 siem_host: str | None = None, hv_sources: "HvSources | None" = None,
+                 tier_sources: "TierSources | None" = None):
         self.ctx = ctx
         self.audit_path = audit_path
         self.tool_paths = tool_paths
@@ -286,6 +312,18 @@ class Guard:
         self._hv_tried: set[tuple[str, str]] = set()
         self._hv_socks: set = set()
         self._hv_busy: set = set()             # the devices (their address tuples) with a read in flight
+        # NEXT 343 T7a-1: the guard's own hypervisor record (device address tuple -> its hvread verdicts, kept across the
+        # widen), the hold / widen order the build checks, and the tier plan (None until built: every address leave_alone)
+        self.tier_sources = tier_sources       # never hv_sources; hv_on reads hv_sources alone (I18)
+        self._hv_seen: dict = {}
+        self._held_once = False
+        self._widened_before_hold = False
+        self._holds = 0                        # hold_handoff calls
+        self._widens_after_hold = 0            # successful widens after the first hold
+        self._tier_built = False
+        self._tier_plan = None
+        self._tier_record = None
+        self._tier_error = None
         # NEXT 343 T3: the light reads. The plan is None until T7a builds it ({(ip, port, kind): LightDevice}); the rest
         # is the guard's own record: each read's answer, the reads tried, and per ADDRESS (so two plan entries that share
         # an address still share these) its device's first answer (N10), when its last read ended and whether one is in
@@ -400,13 +438,17 @@ class Guard:
         calls it between stages, when no call is in flight; a call that reads `self.ctx` reads
         either the old Ctx or the new one, never half of each."""
         with self._lock:
+            if not self._held_once:                     # T7a-1: any widen tried before the hold (a resume) bars a plan
+                self._widened_before_hold = True
             problem = widen_refusal(self.ctx.scope, scope)
             if problem is None and self._hv_busy:      # review de5fe250 S3: never while a hypervisor read runs
                 problem = "scope change refused: a hypervisor read is in flight"
             if problem is None:
                 self.ctx = replace(self.ctx, scope=scope)
                 self._handoff = False           # the set is in place: the hand-off is over (a refusal keeps the flag)
-                self._hv_plan = None            # and its plan with it
+                self._hv_plan = None            # and its plan with it (the verdict record `_hv_seen` stays)
+                if self._held_once:
+                    self._widens_after_hold += 1
         if problem is not None:
             self._audit({"result": "REFUSED", "tool": WIDEN, "args": [], "reason": problem})
             raise Refused(problem)
@@ -419,6 +461,8 @@ class Guard:
         `vet_siem`): while the guard's scope does not yet hold the auto set, only `hvread` may reach a host."""
         with self._lock:
             self._handoff = True
+            self._held_once = True
+            self._holds += 1
         self._audit({"result": "HELD", "tool": HANDOFF, "args": []})
 
     @property
@@ -549,6 +593,8 @@ class Guard:
         if stopped or ended:
             answer = replace(answer, error="stopped")
         verdict = hvread.judge(kind, answer, device.signatures)
+        with self._lock:                        # T7a-1 (MF4): the guard's own record, kept across the widen
+            self._hv_seen.setdefault(device.ips, []).append(verdict)
         self._audit({"result": "RESULT", "tool": HVREAD, "args": args, "ip": ip, "port": port, "kind": kind,
                      "error": answer.error, "status": answer.status, "bytes_read": answer.bytes_read,
                      "writes": answer.writes, "seconds": answer.seconds, "verdict": verdict.verdict,
@@ -573,6 +619,174 @@ class Guard:
             self._hv_socks.discard(sock)
 
     # --- NEXT 343 T3: the light reads (spec v6 §2.1, §2.5) --------------------------------------------------------------
+    # --- NEXT 343 T7a-1: the guard's own tier plan (module doc) ----------------------------------------------------------
+    def tier_plan_build(self, exclude=frozenset()) -> dict:
+        """Build the tier plan once (module doc); returns its record. Refused (audited) as the module doc says."""
+        try:
+            with self._lock:
+                if self._tier_built:
+                    raise Refused("a tier plan is built once per run")
+                self._tier_built = True
+                if self._handoff:
+                    raise Refused("no tier plan while the auto-fragile hand-off is held")
+                if self._holds != 1 or self._widens_after_hold != 1:       # r0 S2: that widen is the last one
+                    raise Refused("no tier plan: it is built only after this guard held the hand-off and then widened, "
+                                  "once each, with no widen since")
+                if self._widened_before_hold:
+                    raise Refused("no tier plan: the scope was widened before the hand-off (a resumed run)")
+                scope = self.ctx.scope
+                hv_seen = {ips: tuple(v) for ips, v in self._hv_seen.items()}
+            src = self.tier_sources
+            if type(src) is not TierSources:
+                raise Refused("no tier plan: the guard was given no tier sources")
+            try:
+                ruleset = rules.load_layers(Path(src.rules), None)
+                tiers.check_ruleset(ruleset)
+                oui_table = oui.load_oui(Path(src.oui))
+                only = autofragile.extra_ports(src.profile, src.ports_extra, ruleset, "naabu" in self.tool_paths)
+                devices = autofragile.judged_device_records(self.ctx.run_dir, oui_table, scope, ruleset, extra_only=only)
+                ports = json.loads((self.ctx.run_dir / "ports.json").read_text())
+                if not isinstance(ports, dict):
+                    raise ValueError("ports.json is not a mapping")
+            except Exception as exc:
+                raise Refused(f"no tier plan: its sources or the run folder could not be read "
+                              f"({type(exc).__name__}: {exc})") from None
+            if (type(exclude) not in (frozenset, set, tuple, list)
+                    or any(type(x) is not str or parse_ipv4(x) is None or str(parse_ipv4(x)) != x
+                           for x in exclude)):          # r0 S1, r1 S1: canonical IPv4 strings only, never dropped
+                raise Refused("no tier plan: the exclude set is not a collection of canonical address strings")
+            excluded = frozenset(exclude)
+            mode = src.mode if type(src.mode) is str and src.mode in MODES else "leave-alone"
+            ot_light = src.ot_light is True
+            the_set = frozenset(scope.auto_fragile)
+            plan: dict = {}
+            light: dict = {}
+            try:
+                for ips, entry, device in devices:
+                    ips = tuple(sorted(ips, key=ip_key))
+                    if not the_set.intersection(ips):
+                        continue                                # not fragile: no plan entry at all
+                    plan[ips] = self._tier_device(ips, entry, device, ruleset, scope, excluded, hv_seen, mode,
+                                                  ot_light, ports, light)
+            except Exception as exc:                            # r0 N1: e.g. a TierError from decide; audited
+                raise Refused(f"no tier plan: a device could not be judged ({type(exc).__name__}: {exc})") from None
+            placed = {ip for ips in plan for ip in ips}
+            for ip in sorted(the_set - placed, key=ip_key):
+                plan[(ip,)] = TierDevice((ip,), tiers.LEAVE_ALONE, "left alone: the guard's own judgement places this "
+                                         "address on no device", None, 1, None, None)
+            record = {"devices": [{"ips": list(d.ips), "tier": d.tier, "why": d.why, "held": d.held, "rule": d.rule,
+                                   "earned": d.earned}
+                                  for d in sorted(plan.values(), key=lambda d: ip_key(d.ips[0]))]}
+            try:                                                # r0 S3: audited first, then in force
+                self._audit({"result": "PLANNED", "tool": TIERPLAN, "args": [], "devices": record["devices"]})
+            except Exception as exc:
+                raise Refused(f"no tier plan: its audit line could not be written ({type(exc).__name__})") from None
+            with self._lock:
+                self._tier_plan = plan
+                self._light_plan = light
+                self._tier_record = record
+        except Refused as exc:
+            with self._lock:
+                if self._tier_plan is None:
+                    self._tier_error = str(exc)
+            self._audit({"result": "REFUSED", "tool": TIERPLAN, "args": [], "reason": str(exc)})
+            raise
+        return self.tier_record()
+
+    def _tier_device(self, ips, entry, device, ruleset, scope, excluded, hv_seen, mode, ot_light, ports, light):
+        """One device's TierDevice (module doc); adds its reads to `light` when it is not leave_alone."""
+        forced = None
+        outside = [ip for ip in ips if ip not in scope.auto_fragile]
+        if outside:
+            forced = f"an address outside the guard's fragile set ({', '.join(outside)})"
+        elif any(parse_ipv4(ip) is None or str(parse_ipv4(ip)) != ip or not scope.allows(ip) for ip in ips):
+            forced = "an address the scope does not allow"
+        elif any(parse_ipv4(ip) in net for ip in ips for net in scope.fragile):
+            forced = "on the site's scope.fragile"
+        elif excluded.intersection(ips):
+            forced = "in the hand-off's exclude set"
+        sigs = autofragile.recorded_signatures(entry)
+        if forced is None and sigs is None:
+            forced = "the guard's own judgement found no signature"
+        hv = hvread.combine(hv_seen.get(ips, ())) == "confirmed"
+        try:
+            decision = tiers.decide(device, sigs, ruleset, hv_confirmed=hv, forced=forced, ot_light=ot_light)
+        except tiers.TierError:
+            raise
+        except Exception as exc:
+            decision = tiers.Decision(tiers.LEAVE_ALONE, 1, f"left alone: the device could not be judged "
+                                                            f"({type(exc).__name__})", False)
+        tier = tiers.cap(decision.tier, MODE_CAP[mode])
+        why = decision.why if tier == decision.tier else f"{decision.why}; capped by the mode {mode}"
+        earned = tiers.earning_class(device, sigs, ruleset, decision, hv_confirmed=hv)
+        if tier not in tiers.TEMPLATE_TIERS:
+            earned = None
+        held = None
+        try:                                        # the ceiling, last (v6.1 A.2, A.6)
+            if tiers.EMBEDDED_LIVE is not True:
+                held = tiers.embedded_hold(device, sigs, ruleset) if sigs is not None else None
+                if held is None and (decision.tier == tiers.EMBEDDED or tier == tiers.EMBEDDED):
+                    held = tiers.EMBEDDED
+                if held is not None:            # r0 N2: a forced reason (scope.fragile, exclude, ...) stays the why
+                    tier, earned = tiers.LEAVE_ALONE, None
+                    why = why if forced is not None else tiers.HOLD_WHY[held]
+        except Exception:
+            tier, why, earned, held = tiers.LEAVE_ALONE, "ceiling: internal error", None, None
+        maker = device.get("vendor") if isinstance(device, dict) and device.get("macs") else None
+        maker = maker if isinstance(maker, str) and maker else None
+        if tier != tiers.LEAVE_ALONE:
+            try:
+                rows = {ip: ports.get(ip) or [] for ip in ips}
+                reads = tiers.read_plan(rows, ruleset)
+                lightdev = LightDevice(ips=ips, tier=tier, reads=reads, never=frozenset(tiers.never_ports(rows, ruleset)),
+                                       ssh_named=frozenset(tiers.ssh_named_ports(rows)))
+            except Exception as exc:
+                tier, earned = tiers.LEAVE_ALONE, None
+                why = f"left alone: its light-read plan could not be made ({type(exc).__name__})"
+            else:
+                for read in reads:
+                    light[read] = lightdev
+        return TierDevice(ips, tier, why, held, decision.rule, earned, maker)
+
+    def tier_record(self) -> dict:
+        """run.json's copy of the plan (a fresh one), or {"error": why there is none}."""
+        with self._lock:
+            record, error = self._tier_record, self._tier_error
+        if record is not None:
+            return json.loads(json.dumps(record))
+        return {"error": error or "no tier plan was built"}
+
+    def tier_of(self, ip) -> str:
+        """The plan's tier for `ip`: leave_alone with no plan or no entry."""
+        with self._lock:
+            plan = self._tier_plan
+            if plan is None:
+                return tiers.LEAVE_ALONE
+            entry = next((d for ips, d in plan.items() if ip in ips), None)
+        return tiers.LEAVE_ALONE if entry is None else entry.tier
+
+    def tier_template_basis(self, ip) -> tuple:
+        """(tier, maker, product ids, earning class) of `ip`'s planned device: what T7b passes to tiers.entry_allowed.
+        Refused (module doc) with no plan, unplanned, off the template tiers, held or embedded while the ceiling holds,
+        or when the earning class and a known product disagree; it never calls entry_allowed."""
+        if not lightwire.ipv4_literal(ip):
+            raise Refused("not an address: no tier template")
+        with self._lock:
+            plan = self._tier_plan
+            if plan is None:
+                raise Refused("no tier plan: no tier template")
+            entry = next((d for ips, d in plan.items() if ip in ips), None)
+        if entry is None:
+            raise Refused(f"{ip}: not on the tier plan: no tier template")
+        if entry.tier not in tiers.TEMPLATE_TIERS:
+            raise Refused(f"{ip}: its device is {entry.tier}: no tier template")
+        if entry.held is not None or (entry.tier == tiers.EMBEDDED and tiers.EMBEDDED_LIVE is not True):
+            raise Refused(f"{ip}: embedded checks not switched on yet")
+        if not tiers.template_basis(entry.tier, entry.earned, entry.product_ids):
+            raise Refused(f"{ip}: no one earning class for its tier, or the earning class and a known product "
+                          f"disagree: no tier template")
+        return entry.tier, entry.maker, tuple(entry.product_ids), entry.earned
+
     def lightread(self, ip, port, kind) -> "lightwire.LightAnswer":
         """One planned light read (module doc): the LightAnswer, kept in `_light_reads`. Refused (Refused, audited) as
         the module doc lists; Stopped / WindowEnded raise before the wire is reached, or after the RESULT line when
@@ -612,7 +826,7 @@ class Guard:
         if self._handoff:
             raise Refused(HANDOFF_REFUSAL)
         if (not lightwire.ipv4_literal(ip) or type(port) is not int or not 1 <= port <= 65535
-                or not isinstance(kind, str) or kind not in tiers.READ_KINDS):
+                or type(kind) is not str or kind not in tiers.READ_KINDS):        # NEXT 426: exactly a str
             raise Refused("not a light read: an IPv4 address, a port and one of ssh, tls, http")
         self._light_scope(ip)                            # the target itself first (I15), then every device address
         if self._light_plan is None:
@@ -1781,6 +1995,36 @@ class HvSources:
     oui: Path
     profile: dict
     ports_extra: tuple
+
+
+@dataclass(frozen=True)
+class TierSources:
+    """What `Guard.tier_plan_build` loads and reads (NEXT 343 T7a-1, MF1), given by the CLI at guard build (T9): the
+    product rules.yml alone (no site rules field at all), the IEEE vendor table's file, the run's profile and the site's
+    extra ports (the plan strips exactly classify's extra-call ports, as HvSources), the effective mode, the site's
+    fragile_deep networks and fragile_ot_light. Never `hv_sources`. All read fail-closed by the build."""
+    rules: Path
+    oui: Path
+    profile: dict
+    ports_extra: tuple
+    mode: str
+    fragile_deep: tuple
+    ot_light: bool
+
+
+@dataclass(frozen=True)
+class TierDevice:
+    """One device in the guard's tier plan (NEXT 343 T7a-1): its addresses, tier, why, the class that held it under the
+    ceiling (or None), the §1.3 rule that decided, the ONE class that earned its tier (None: no tier template), its card
+    maker (None off the link) and the product ids its light reads named (T7a-2 fills them)."""
+    ips: tuple
+    tier: str
+    why: str
+    held: str | None
+    rule: int
+    earned: str | None
+    maker: str | None
+    product_ids: tuple = ()
 
 
 class _HvStopped(Refused):

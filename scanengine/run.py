@@ -78,7 +78,7 @@ COUNTS_NOT_SHOWN = ("estimate_basis", "auto_fragile_fallback", "estimate_extra_e
                      "templates_version", "templates_installed",   # NEXT 355: the method section's line says them
                      "template_safety",   # NEXT 352: per-rule counts (a map of rules: its size is no count); template_safety_entries is shown
                      "raw_scrub_failed")  # NEXT 388(b): the method line says it (report._raw_left)
-RUN_SCHEMA = "1.6"   # 1.1: `intensity`; 1.2: `auto_fragile`; 1.3: `authorisation`; 1.4: `scan_link`, give-up counts (GIVEUP-1); 1.5: `free_run_hours`; 1.6: `hypervisor`, `hypervisor_signatures`
+RUN_SCHEMA = "1.7"   # 1.1: `intensity`; 1.2: `auto_fragile`; 1.3: `authorisation`; 1.4: `scan_link`, give-up counts (GIVEUP-1); 1.5: `free_run_hours`; 1.6: `hypervisor`, `hypervisor_signatures`; 1.7: `fragile_tiers` (NEXT 343 T7a-1)
 SCHEMA_RE = re.compile(r"([0-9]+)\.([0-9]+)")   # fullmatch only; ASCII digits
 
 
@@ -192,6 +192,10 @@ class RunState:
     # rules at the resume. Every reader asks `signatures()`, the fail-closed reading (no report reads it yet): the app's rows
     # which replace the asdict copy with it (manager.status/history, web_runs._rows; hv5e-r4 review SHOULD-1)
     hypervisor_signatures: dict | None = None
+    # fragile_tiers (NEXT 343 T7a-1, ruling (B) 1 Dec): the guard's own tier plan, copied for the record and the report
+    # (Guard.tier_record: {"devices": [...]}, or {"error": why there is none}); written by the pipeline after the hand-off,
+    # read back by nothing (the guard's plan is the only source of a tier)
+    fragile_tiers: dict | None = None
 
     def signatures(self) -> dict | None:
         """The recorded hypervisor signatures, read fail-closed (hypervisor_signatures_record): a fresh copy, or None

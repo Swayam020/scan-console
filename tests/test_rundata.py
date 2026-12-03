@@ -376,7 +376,7 @@ def test_a_run_of_a_newer_major_or_a_malformed_schema_is_no_run(runs_root, versi
     assert comparable_runs(runs_root, SITE, RUN_ID) == []
 
 
-@pytest.mark.parametrize("version", ["1.0", "1.7", "0.9"])
+@pytest.mark.parametrize("version", ["1.0", "1.8", "0.9"])
 def test_a_run_of_this_major_or_an_older_one_still_loads(runs_root, version):
     """A newer minor adds keys this console ignores; an older or equal major reads as before."""
     with_schema(plant(runs_root, RUN_ID, artefacts=FULL), version)
