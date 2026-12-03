@@ -424,11 +424,13 @@ def small_network():
     return net
 
 
-def run_small(tmp_path, monkeypatch, net=None, profile_name="standard", seen=None, recorded=None, hv_sources=None):
+def run_small(tmp_path, monkeypatch, net=None, profile_name="standard", seen=None, recorded=None, hv_sources=None,
+              tier_sources=None):
     """The whole fake run. `net` (default small_network()) and `profile_name` change what it scans;
     `seen`, a dict, gets the run's guard and stage context, so a test can call the guard after it;
     `recorded` is a run.json `auto_fragile` set the run starts with (a resume, Z0.2 RZ-1); `hv_sources` goes to the
-    Guard (HYPERVISOR-CHECK-30N: where its hypervisor plan loads the ruleset and vendor table)."""
+    Guard (HYPERVISOR-CHECK-30N: where its hypervisor plan loads the ruleset and vendor table); `tier_sources` too
+    (NEXT 343 T7a-1: the guard's own tier plan sources), only when given."""
     fake_env, write_tools = fake_tools().fake_env, fake_tools().write_tools
     from scanengine.auditlog import AUDIT
     from scanengine.engagement import load_profiles
@@ -457,7 +459,8 @@ def run_small(tmp_path, monkeypatch, net=None, profile_name="standard", seen=Non
     templates = pass_tree(tmp_path / "templates")
     names = NameMap(tuple(net.names.items()))
     scope = make_scope([net.range], fragile=[net.fragile_range]).with_names(names)
-    g = Guard(Ctx(scope, run_dir, templates, names), audit, tool_paths, intensity=SCALE, hv_sources=hv_sources)
+    g = Guard(Ctx(scope, run_dir, templates, names), audit, tool_paths, intensity=SCALE, hv_sources=hv_sources,
+              **({} if tier_sources is None else {"tier_sources": tier_sources}))
     profile = load_profiles(config / "profiles.yml")[profile_name]
     tools = {n: ToolInfo(n, p, False, "0", None) for n, p in tool_paths.items()}
     ctx = StageContext(

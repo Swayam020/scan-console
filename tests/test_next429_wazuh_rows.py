@@ -132,7 +132,7 @@ def test_an_old_pipe_register_never_forges_a_row_either(tmp_path, ch):
 def test_an_old_pipe_register_with_invalid_utf8_still_reads(tmp_path):
     (tmp_path / inventory.AGENTS_TXT).write_bytes(b"7|pc-\xff|192.0.2.9|any|disconnected|1794400000|Win\xfe 11\n")
     (row,) = inventory._agents(tmp_path)
-    assert (row["name"], row["os"]) == ("pc-�", "Win� 11")
+    assert (row["name"], row["os"]) == ("pc-\ufffd", "Win\ufffd 11")
 
 
 def test_a_text_column_that_is_not_utf8_reads_with_a_replacement_not_a_failed_read(tmp_path):
@@ -146,12 +146,12 @@ def test_a_text_column_that_is_not_utf8_reads_with_a_replacement_not_a_failed_re
                           text=True, encoding="utf-8", errors="replace")
     assert proc.returncode == 0, proc.stderr
     register = parse_agents(proc.stdout)
-    assert [(a["name"], a["os"]) for a in register] == [("pc-�", "Win�")] and register.dropped == 0
+    assert [(a["name"], a["os"]) for a in register] == [("pc-\ufffd", "Win\ufffd")] and register.dropped == 0
 
 
 def test_the_manager_answer_is_ascii_whatever_the_register_holds(tmp_path):
     """N1: every character the register's text may hold leaves the manager escaped."""
-    rows = [(6, "pé-中", "192.0.2.5", "any", "active", 1794475000, "Windows ®   \U0001f600 \x00")]
+    rows = [(6, "p\u00e9-\u4e2d", "192.0.2.5", "any", "active", 1794475000, "Windows \u00ae \u2028 \U0001f600 \x00")]
     out = manager_answer(tmp_path, rows)
     assert out.isascii()
     (a,) = parse_agents(out)

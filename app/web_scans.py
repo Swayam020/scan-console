@@ -32,7 +32,8 @@ from scanengine.engagement import check as engagement_check, load_engagement
 from scanengine.engagement import load_profiles, stage_problems
 from scanengine.engagement import ProfileError
 from scanengine.hostscope import split_hosts
-from scanengine.run import local_ips
+from scanengine.run import attached_links, local_ips
+from scanengine.scope import link_edges
 from scanengine.site import Site, SiteError, load_site
 
 router = APIRouter()
@@ -137,19 +138,23 @@ def _preview(site: Site, range_text: str) -> dict:
     except ValueError:
         return {"text": f"{range_text} is not an IPv4 CIDR", "lines": []}
     scope = site.scope()
-    mine = local_ips()
     try:
-        hosts = scope.hosts(str(net), exclude=mine)
+        mine = local_ips()                       # NEXT 433 O3: own addresses not read is a ValueError, refused below
+        links = attached_links()                 # NEXT 434: a link's broadcast or network address is never a target
+        hosts = scope.hosts(str(net), exclude=mine, links=links)
     except ValueError as exc:                    # outside allow, or a range spanning two blocks
         return {"text": str(exc), "lines": []}
     text = f"{len(hosts)} in-scope target{'s' if len(hosts) != 1 else ''} in {net}"
     if net.num_addresses > PREVIEW_LIST_LIMIT:
         return {"text": text, "lines": ["too wide a range to list the excluded addresses"]}
-    denied, own, fragile = [], [], []
+    denied, own, fragile, edged = [], [], [], []
+    edges = link_edges(links)
     for addr in net.hosts():                     # the order the run itself would drop them in
         ip = str(addr)
         if ip in mine:
             own.append(ip)
+        elif ip in edges:
+            edged.append(ip)
         elif any(addr in d for d in scope.deny):
             denied.append(ip)
         elif scope.is_fragile(ip):
@@ -165,6 +170,8 @@ def _preview(site: Site, range_text: str) -> dict:
         lines.append(named("excluded, scope.deny", denied))
     if own:
         lines.append(named("excluded, this machine", own))
+    if edged:
+        lines.append(named("excluded, link broadcast or network address", edged))
     if fragile:
         lines.append(named("ports only, fragile", fragile))
     return {"text": text, "lines": lines}
@@ -363,12 +370,13 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
                                      [s for s in chosen_stages if s in STAGE_ORDER]))
     if chosen is not None and range:                 # no range typed: the names are the targets
         try:
-            targets = chosen.scope().hosts(range, exclude=local_ips())
+            site_scope, mine, links = chosen.scope(), local_ips(), attached_links()
+            targets = site_scope.hosts(range, exclude=mine, links=links)
         except ValueError as exc:
             errors.append(str(exc))
         else:
-            if not targets:
-                errors.append("no in-scope addresses in that range")
+            if not targets:     # NEXT 434 nit 3: says the edge, as `scan run` does
+                errors.append("no in-scope addresses in that range" + site_scope.edges_said(range, mine, links=links))
     # the doctor's gate, one call before `manager.start` is reached, so a refusal never builds an
     # argv: the same lines `scan run` prints and exits 2 on, and the same one box that says the
     # operator read them and is starting anyway (`--allow-gaps`, which the run records).

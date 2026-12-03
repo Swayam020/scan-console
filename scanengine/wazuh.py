@@ -2,7 +2,7 @@
 
 Uses the triage skill's SSH_ASKPASS method. The askpass helper reads the password file in
 place; the password never enters argv, the repo, the run folder or a log. Scripts are sent on
-stdin to `sudo python3 -` and only read (global.db is opened mode=ro). The host and the
+stdin to `sudo python3 -I -` (isolated: NEXT 432 O1) and only read (global.db is opened mode=ro). The host and the
 credential file come from the site (see scanengine.siem), so nothing here names one deployment.
 
 The ssh argv is not built here (GUARD-W). SshRunner hands `[host, *args]` to the vetter it was
@@ -19,7 +19,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from scanengine.grammar import Refused
+from scanengine.grammar import SIEM_SSH_OPTIONS, Refused
 
 # NEXT 429 O1: one JSON array per row, ASCII (json.dumps escapes every character str.splitlines would break on, and
 # every byte the register's text may hold): free text an agent reports (its OS name) can no longer end a row and start
@@ -112,6 +112,13 @@ def register_dropped(rows) -> int:
     return getattr(rows, "dropped", 0)
 
 
+def register_unreadable(rows) -> bool:
+    """More than half the register's lines are not rows: it is no register. The wazuh stage then writes none and the
+    inventory reads a .txt one as none (NEXT 432 OD-1), so both say "not checked" rather than "no agent" everywhere."""
+    dropped = register_dropped(rows)
+    return dropped * 2 > len(rows) + dropped
+
+
 def _row(fields) -> dict | None:
     """One register row from AGENTS_PY's seven values, or None when they are not seven scalars of the right kind."""
     if not isinstance(fields, list) or len(fields) != REGISTER_FIELDS:
@@ -150,11 +157,16 @@ def parse_pipe_register(text: str) -> Register:
     an exact field count used to drop such a row, and a whole register of them, with no count and no
     reason (audit item 3). A line with fewer fields than the register has is no row and is counted;
     a blank line is neither. Split at "\\n" only, one trailing "\\r" taken off (safety r0 M1: the OS name is the
-    same free text here, and `scan import-harness` still copies such a file into a new run)."""
+    same free text here, and `scan import-harness` still copies such a file into a new run). A line holding a NUL is no
+    row and is counted (NEXT 432 NIT-1). A CR-only (classic Mac) file reads as one line, its rows folded into the first
+    OS name: fail-closed (the lost rows' devices read absent), no known producer (429 critical r1 NIT-2)."""
     agents, dropped = [], 0
     for line in text.split("\n"):
         line = line[:-1] if line.endswith("\r") else line
         if not line.strip():
+            continue
+        if "\x00" in line:          # NEXT 432 NIT-1: no register text holds a NUL; a UTF-16 file holds one per character
+            dropped += 1
             continue
         f = line.split("|", REGISTER_FIELDS - 1)
         if len(f) != REGISTER_FIELDS:
@@ -163,6 +175,17 @@ def parse_pipe_register(text: str) -> Register:
         agents.append({"id": f[0], "name": f[1], "ip": f[2], "status": f[4], "os": f[6],
                        "last_keepalive": _keepalive(f[5])})
     return Register(agents, dropped)
+
+
+# NEXT 432 r1 NIT-1: the wall's own literal, not the grammar's SIEM_REMOTE: a grammar that slid back to `sudo python3 -`
+# is still refused here (tests pin grammar.SIEM_REMOTE to the same words)
+ISOLATED_READ = ("sudo", "python3", "-I", "-")
+
+
+def siem_remote(args: list[str]) -> str:
+    """The one remote command an ssh call may carry: ISOLATED_READ plus each argument shell-quoted, as the grammar
+    builds it."""
+    return " ".join(ISOLATED_READ) + " " + " ".join(shlex.quote(a) for a in args)
 
 
 class SshRunner:
@@ -181,6 +204,10 @@ class SshRunner:
             argv = self.vet([self.host, *args])
         except Refused as exc:
             raise WazuhError(f"guard refused the ssh call: {exc}") from None
+        # second wall (NEXT 432 O1): ssh runs only the one argv the grammar builds, the isolated read on this runner's
+        # host; any other remote command (the old `sudo python3 -` among them) is refused before ssh starts
+        if argv != ["ssh", *SIEM_SSH_OPTIONS, "--", self.host, siem_remote(args)]:
+            raise WazuhError("the vetted ssh call is not the isolated read on this host; its remote command is refused")
         with tempfile.TemporaryDirectory(prefix="scan-askpass-") as tmp:
             askpass = Path(tmp) / "askpass.sh"
             askpass.write_text(f'#!/bin/sh\ncat {shlex.quote(str(self.pass_file))}\n')
@@ -190,7 +217,7 @@ class SshRunner:
             # the argv is the grammar's (scanengine/grammar.py, vet_siem_ssh): the options forced,
             # `--` before the host so it is only ever the destination (OpenSSH getopt; checked with
             # `ssh -G -- -oProxyCommand=id x`: refused as a hostname, never an option. M1), and the
-            # remote command `sudo python3 -` plus the shell-quoted args
+            # remote command `sudo python3 -I -` plus the shell-quoted args
             # NEXT 427: UTF-8 whatever the locale, errors="replace": bytes that are not UTF-8 in the manager's answer or
             # in ssh's stderr read as U+FFFD instead of raising; a line that is then no register row is dropped and
             # counted, an answer that is then no JSON is the ValueError it was. The script is ASCII: it goes on stdin

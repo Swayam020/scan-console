@@ -31,6 +31,7 @@ def resolved(names, scope, v4=(), v6=(), **kw):
     kw.setdefault("resolve", lambda name: list(v4))
     kw.setdefault("resolve_v6", lambda name: list(v6))
     kw.setdefault("now", lambda: NOW)
+    kw.setdefault("edges", ())          # NEXT 434: required; no link edges unless a test sets them
     return resolve_targets(names, scope, **kw)
 
 

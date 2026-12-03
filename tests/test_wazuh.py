@@ -154,7 +154,7 @@ def test_the_ssh_argv_ends_its_options_before_the_host(tmp_path, monkeypatch):
     argv = seen["argv"]
     at = argv.index(HOST)
     assert argv[at - 1] == "--" and argv.count("--") == 1
-    assert argv[at + 1:] == ["sudo python3 - a"]
+    assert argv[at + 1:] == ["sudo python3 -I - a"]
 
 
 def test_an_option_shaped_host_never_reaches_ssh(tmp_path, monkeypatch):
@@ -178,7 +178,7 @@ def test_an_option_shaped_host_never_reaches_ssh(tmp_path, monkeypatch):
 EXPECTED_ARGV = ["ssh", "-q", "-o", "StrictHostKeyChecking=accept-new",
                  "-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=password",
                  "-o", "NumberOfPasswordPrompts=1", "--", HOST,
-                 "sudo python3 - 2026-11-12T09:20:00 192.0.2.6"]
+                 "sudo python3 -I - 2026-11-12T09:20:00 192.0.2.6"]
 
 
 def no_network(*_a, **_k):
@@ -263,7 +263,7 @@ def test_a_site_with_no_siem_host_refuses_every_ssh_call(tmp_path):
 def test_the_forced_options_are_the_ones_ssh_has_always_had():
     """D-11 (pinning, sudo) is not decided here: the grammar forces today's options, unchanged."""
     assert SIEM_SSH_OPTIONS == tuple(EXPECTED_ARGV[1:10])
-    assert siem_ssh_argv([HOST], HOST) == [*EXPECTED_ARGV[:12], "sudo python3 - "]
+    assert siem_ssh_argv([HOST], HOST) == [*EXPECTED_ARGV[:12], "sudo python3 -I - "]
 
 
 def test_the_runner_needs_a_vetter():

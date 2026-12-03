@@ -214,7 +214,8 @@ GENUINE = {
     "httpx": "\n    __    __  __       _  __\n\n\t\tprojectdiscovery.io\n\n"
              "[INF] Current Version: v1.12.0\n",
     "arp-scan": "arp-scan 1.10.0\n\nCopyright (C) 2005-2023 Roy Hills\n",
-    "ssh-audit": "\x1b[0;36m# ssh-audit v3.9.0, https://github.com/jtesta/ssh-audit\x1b[0m\n",
+    "ssh-audit": "\x1b[0;36m# ssh-audit v3.9.0, https://github.com/jtesta/ssh-audit\x1b[0m\n"
+                 "  --skip-rate-test      skip the connection rate test during standard audits\n",
     "testssl": "\x1b[1m\n###########################################################\n"
                "    testssl.sh version 3.2.5 from https://testssl.sh/\n",
     "nxc": "usage: nxc [-h] [--version] [-t THREADS] ...\n\n     .   .\n"
