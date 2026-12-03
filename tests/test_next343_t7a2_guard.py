@@ -751,6 +751,51 @@ def test_a_write_path_that_raises_leaves_the_device_alone_and_keeps_a_hold(g, wi
     assert (d["tier"], d["why"]) == (LA, "ceiling: internal error")
 
 
+def test_a_write_path_that_raises_at_the_build_keeps_the_signature_hold(g, wire, monkeypatch):
+    """r1 critical NIT-3: a hold that comes with the failing call (here the build's camera signature hold, `old` None)
+    stays on the entry: leave_alone, "ceiling: internal error", held "camera"."""
+    monkeypatch.setattr(tiers, "cap", lambda *a, **k: 1 / 0)
+    build(g)
+    d = entry(g, CAMD)
+    assert (d["tier"], d["why"], d["held"]) == (LA, "ceiling: internal error", "camera")
+    assert entry(g, FW)["held"] is None
+
+
+def test_a_device_the_read_index_does_not_name_is_never_done(g, wire):
+    """r1 critical NIT-2 (X3): `_light_done` fails closed for a device missing from the build's read index: the doors
+    refuse it as unfinished, whatever its reads."""
+    build(g)
+    wire["answers"][(RT, 80, "http")] = ok("http", title="EdgeOS")
+    read_all(g, RT)
+    assert g.tier_template_basis(RT)[0] == INF
+    rt = next(k for k in g._tier_plan if RT in k)
+    with g._lock:
+        del g._tier_reads[rt]
+        assert g._light_done(rt) is False
+    with pytest.raises(Refused, match="light reads not finished"):
+        g.tier_template_basis(RT)
+
+
+def test_the_re_judge_reads_one_device_never_the_whole_plan():
+    """r1 critical NIT-2 (X2), r0 S2's cost: `_light_done` and `_tier_rejudge` never name the light plan and never walk
+    the guard's stored reads (no iteration, items/keys/values or copy of `_light_reads`); they go through the
+    device's own entry in `_tier_reads`."""
+    tree = ast.parse((REPO / "scanengine" / "guard.py").read_text())
+    fns = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    for name in ("_light_done", "_tier_rejudge"):
+        fn = fns[name]
+        attrs = [n for n in ast.walk(fn) if isinstance(n, ast.Attribute)]
+        assert not [a for a in attrs if a.attr == "_light_plan"], name
+        assert any(a.attr == "_tier_reads" for a in attrs), name
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Attribute) and n.attr in ("items", "keys", "values", "copy"):
+                assert not (isinstance(n.value, ast.Attribute) and n.value.attr == "_light_reads"), name
+            if isinstance(n, (ast.For, ast.comprehension)):
+                assert not (isinstance(n.iter, ast.Attribute) and n.iter.attr == "_light_reads"), name
+            if isinstance(n, ast.Call) and n.args:
+                assert not any(isinstance(a, ast.Attribute) and a.attr == "_light_reads" for a in n.args), name
+
+
 def test_a_cap_landing_while_a_promotion_is_audited_wins_and_records_no_empty_move(g, wire, monkeypatch):
     """N1, N2: the promotion writes only over the entry it judged; a cap in between leaves the cap's tier, and the record
     gains no truly_fragile -> truly_fragile move."""
@@ -785,34 +830,50 @@ def test_a_cap_or_hold_landing_during_the_build_is_applied_at_the_build(g, wire,
         assert {d["why"] for d in g.tier_record()["devices"]} == {guard_mod.TIER_WITHDRAWN}
 
 
-_PLANS = ("_tier_plan", "_light_plan")
-_MUTATORS = {"update", "pop", "popitem", "setdefault", "clear", "__setitem__", "__delitem__"}
+_PLANS = ("_tier_plan", "_light_plan", "_tier_reads")
+_MUTATORS = {"update", "pop", "popitem", "setdefault", "clear", "__setitem__", "__delitem__", "__ior__"}
+_PLAN_READERS = {("tier_record", "_tier_devices"): "plan"}     # the one call that hands a plan on; its parameter is read only
 
 
 def test_no_hidden_writes_to_the_plans():
-    """N3: beyond the writer pin's assignments: no `del`, no mutating call and no write through an alias of either plan,
-    anywhere in guard.py but `_tier_write` (its one item write) and the build."""
+    """N3 (r1 critical SHOULD-1, NIT-1): beyond the writer pin's assignments: no `del`, no mutating call (bound, or
+    unbound with a plan as an argument, e.g. `dict.update(plan, ...)`) and no write through an alias of a plan, anywhere
+    in guard.py but `_tier_write` (its one `_tier_plan` item write) and the build. A plan is handed to another function
+    only in `_PLAN_READERS`, whose receiving parameter is held to the same rules."""
     tree = ast.parse((REPO / "scanengine" / "guard.py").read_text())
-    bad = []
+    callee_alias = {callee: param for (_, callee), param in _PLAN_READERS.items()}
+    bad, handed = [], set()
     for fn in ast.walk(tree):
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or fn.name in ("__init__", "tier_plan_build"):
             continue
-        aliases = {t.id for n in ast.walk(fn) if isinstance(n, ast.Assign) and isinstance(n.value, ast.Attribute)
-                   and n.value.attr in _PLANS for t in n.targets if isinstance(t, ast.Name)}
+        aliases = {t.id: n.value.attr for n in ast.walk(fn) if isinstance(n, ast.Assign)
+                   and isinstance(n.value, ast.Attribute) and n.value.attr in _PLANS
+                   for t in n.targets if isinstance(t, ast.Name)}
+        if fn.name in callee_alias:
+            aliases[callee_alias[fn.name]] = "_tier_plan"
 
-        def names_plan(node):
-            return ((isinstance(node, ast.Attribute) and node.attr in _PLANS)
-                    or (isinstance(node, ast.Name) and node.id in aliases))
+        def plan_of(node):
+            if isinstance(node, ast.Attribute) and node.attr in _PLANS:
+                return node.attr
+            return aliases.get(node.id) if isinstance(node, ast.Name) else None
         for n in ast.walk(fn):
-            if isinstance(n, ast.Delete) and any(isinstance(t, ast.Subscript) and names_plan(t.value) for t in n.targets):
+            if isinstance(n, ast.Delete) and any(isinstance(t, ast.Subscript) and plan_of(t.value) for t in n.targets):
                 bad.append((fn.name, "del"))
-            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in _MUTATORS
-                    and names_plan(n.func.value)):
-                bad.append((fn.name, n.func.attr))
+            if isinstance(n, ast.Call):
+                args = [*n.args, *(k.value for k in n.keywords)]
+                if isinstance(n.func, ast.Attribute) and n.func.attr in _MUTATORS and (
+                        plan_of(n.func.value) or any(plan_of(a) for a in args)):
+                    bad.append((fn.name, n.func.attr))
+                callee = n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", None)
+                if any(plan_of(a) for a in args):
+                    handed.add((fn.name, callee))
             targets = n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(n, ast.AugAssign) else []
-            if any(isinstance(t, ast.Subscript) and names_plan(t.value) for t in targets) and fn.name != "_tier_write":
-                bad.append((fn.name, "item write"))
+            for t in targets:
+                if isinstance(t, ast.Subscript) and plan_of(t.value) and not (
+                        fn.name == "_tier_write" and plan_of(t.value) == "_tier_plan"):
+                    bad.append((fn.name, "item write"))
     assert bad == []
+    assert handed == set(_PLAN_READERS)
 
 
 def test_a_promotion_never_writes_over_an_entry_that_changed_while_it_was_audited(g, wire, monkeypatch):

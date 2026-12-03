@@ -850,8 +850,9 @@ class Guard:
                       and not why.endswith(FRAGILE_DEEP_WAITS)):
                     why = f"{why}; {FRAGILE_DEEP_WAITS}"    # P2: A.7's record only; no raise is written
             return TierDevice(ips, capped, why, held, rule, earned, maker, tuple(product_ids))
-        except Exception:                           # r1 N7: a hold already set is kept
-            kept = old.held if type(old) is TierDevice and type(old.held) is str else None
+        except Exception:                           # r1 N7: a hold already set is kept, and one that came with the call
+            kept = (held if type(held) is str
+                    else old.held if type(old) is TierDevice and type(old.held) is str else None)
             return TierDevice(ips, tiers.LEAVE_ALONE, "ceiling: internal error", kept, rule, None, maker, ())
 
     def _tier_write(self, ips, tier, why, rule, earned, maker, product_ids=(), *, deep=False) -> "TierDevice":
