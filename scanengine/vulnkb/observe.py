@@ -16,6 +16,9 @@ class ObservedService:
     package: str | None = None   # e.g. 'openssh-server', if known
     distro_release: str | None = None  # Ubuntu codename if known (inventory or inferred)
     service: str | None = None   # nmap service name, e.g. 'ssh' (helps the package table)
+    # NEXT 461: set on a service whose product version came from an HTTP header (the Server header
+    # or a tech entry), not from an nmap version probe; None on every nmap-observed service.
+    disclosed_in: str | None = None
 
 
 DISTRO_TOKENS = (

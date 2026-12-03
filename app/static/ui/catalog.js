@@ -37,11 +37,12 @@ export function productText(p) {
 export const POSSIBLE_WHY = {
   kev_banner_only: 'known exploited, version banner only: check first',
   banner_only: 'version banner only, vendor backports not checked: possible, needs a check',
+  banner_header_only: 'version seen in an HTTP header, exploitability not proven',
   not_server: 'affects the SSH client programs, not this SSH server',
   disputed: 'disputed in NVD: the vendor does not accept it as a flaw',
   unverified: 'the distribution has most likely patched it; not confirmed',
 };
-const POSSIBLE_SHORT = { kev_banner_only: 'known exploited, version banner only', banner_only: 'version banner only', not_server: 'SSH client-side only', disputed: 'disputed in NVD', unverified: 'distro-patched, unverified' };
+const POSSIBLE_SHORT = { kev_banner_only: 'known exploited, version banner only', banner_only: 'version banner only', banner_header_only: 'header version only', not_server: 'SSH client-side only', disputed: 'disputed in NVD', unverified: 'distro-patched, unverified' };
 export const POSSIBLE_ORDER = Object.keys(POSSIBLE_WHY);
 /** A possible row's reason code (report_vulns.reason); null for any other tier. */
 export function possibleWhy(row) {
@@ -49,6 +50,7 @@ export function possibleWhy(row) {
   if (row.status === 'client-side flaw, not on this server') return 'not_server';
   if (row.status === 'disputed in NVD') return 'disputed';
   if (row.status === 'distro-patched, unverified') return 'unverified';
+  if (row.disclosed_in === 'http-header') return 'banner_header_only';
   return row.kev ? 'kev_banner_only' : 'banner_only';
 }
 /** Possible rows in the order they are listed: known exploited banner-only first, then by reason. */

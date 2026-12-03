@@ -18,7 +18,12 @@ recorded" (`load_ruled_out` -> None), never as none ruled out. A bare array (wri
 the date line) still loads.
 
 The services are the inventory's port records (inventory.build): the nmap product string as the
-banner, nmap's CPEs and version. Matching, confidence and the KEV/EPSS join are
+banner, nmap's CPEs and version. NEXT 461 adds one per (device, web port, product) whose full
+version an HTTP header already disclosed (the Server header or a tech entry, both read by httpx
+and stored on the device's own http rows): the same banner matcher reads it, the finding carries
+`disclosed_in: "http-header"`, and it keeps the banner-only treatment (possible, never counted).
+No probe is added; nmap's row wins when it already named the same product with a usable version.
+Matching, confidence and the KEV/EPSS join are
 scanengine.vulnkb.model.analyse_vulns_all; nothing is decided here. A port with neither is
 passed over, and counted (`services_without_product`), so a step that matched nothing cannot be
 read as a step that looked everything up and found the network clean.
@@ -32,7 +37,8 @@ from email.utils import parsedate_to_datetime
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from scanengine.vulnkb.match_banner import inexact_version
+from scanengine.vulnkb.header_products import DISCLOSED_IN, header_versions, product_for_name
+from scanengine.vulnkb.match_banner import inexact_version, parse_cpe
 from scanengine import hvwords, webkev
 from scanengine.vulnkb.model import analyse_vulns_all
 from scanengine.vulnkb.observe import ObservedService
@@ -106,8 +112,74 @@ def ports_without_product(devices: list[dict]) -> int:
     return sum(1 for d in devices for p in d.get("ports") or [] if not _matchable(p))
 
 
+def _nmap_version(p: dict) -> str | None:
+    """The version the nmap port itself can be matched on: the port's version (unless it names no
+    one version or does not start with a digit), else its CPE's. None means the port contributes
+    no banner row (match_banner.service_version's own rule)."""
+    version = p.get("version")
+    if version:
+        return version if version[0].isdigit() and not inexact_version(version) else None
+    for cpe in p.get("cpes") or []:
+        parsed = parse_cpe(cpe) if isinstance(cpe, str) else None
+        if parsed is not None and parsed.version and parsed.version[0].isdigit():
+            return parsed.version
+    return None
+
+
+def _nmap_products(device: dict) -> set[tuple]:
+    """(port, vendor, product) every product the nmap side already named *with a version it can
+    match* for this device: its application CPEs, or its product string through the same header
+    table ("Apache httpd"). A header row for one of these adds nothing: nmap's own row is the one
+    the lookup matches (461 ruling 6). A product nmap named with no usable version matches nothing,
+    so it does not hide the header's full version."""
+    out = set()
+    for p in device.get("ports") or []:
+        if _nmap_version(p) is None:
+            continue
+        port = p.get("port")
+        for cpe in p.get("cpes") or []:
+            parsed = parse_cpe(cpe) if isinstance(cpe, str) else None
+            if parsed is not None:
+                out.add((port, parsed.vendor, parsed.product))
+        vp = product_for_name(p.get("product"))
+        if vp is not None:
+            out.add((port, vp[0], vp[1]))
+    return out
+
+
+def header_services(devices: list[dict]) -> list[ObservedService]:
+    """NEXT 461: one per (device, web port, product) whose version an HTTP header already discloses
+    (the Server header's `webserver` or a `tech` entry, both off the device record's own http rows).
+    The banner is the raw header text, so a distro token it names ("(Ubuntu)") still points the row
+    at the distro layer exactly as an nmap banner would; the synthetic CPE carries the full version
+    so the ordinary banner matcher reads it. nmap's ports and the services it already named are
+    skipped: no probe is added, nothing new is sent, and nmap always wins a duplicate."""
+    out = []
+    for d in devices:
+        nmap = _nmap_products(d)
+        seen = set()
+        for h in d.get("http") or []:
+            if not isinstance(h, dict):
+                continue
+            port = h.get("port")
+            if type(port) is not int:
+                continue
+            for hp in header_versions(h.get("webserver"), h.get("tech")):
+                key = (port, hp.vendor, hp.product)
+                if key in nmap or key in seen:
+                    continue
+                seen.add(key)
+                cpe = f"cpe:2.3:a:{hp.vendor}:{hp.product}:{hp.version}:*:*:*:*:*:*:*"
+                out.append(ObservedService(device=d["id"], port=port, banner=hp.text, cpe=cpe,
+                                           cpes=(cpe,), version=hp.version, service="http",
+                                           disclosed_in=DISCLOSED_IN))
+    return out
+
+
 def observed_services(devices: list[dict]) -> list[ObservedService]:
-    """One per port that has a product string or a CPE to match; in device, then port order."""
+    """One per port that has a product string or a CPE to match, in device, then port order; then
+    the versions an HTTP header disclosed on a web port nmap could not name (NEXT 461). The nmap
+    services come first, so the first-wins (device, port, cve) key keeps nmap's row."""
     out = []
     for d in devices:
         for p in d.get("ports") or []:
@@ -118,6 +190,7 @@ def observed_services(devices: list[dict]) -> list[ObservedService]:
             out.append(ObservedService(device=d["id"], port=p.get("port"), banner=product,
                                        cpe=None, cpes=cpes, version=p.get("version") or None,
                                        service=p.get("service") or None))
+    out.extend(header_services(devices))
     return out
 
 
@@ -302,12 +375,19 @@ def _lookup(run_dir: Path, devices: list[dict], store_path: Path | None) -> Vuln
     from scanengine.report_vulns import vuln_totals
     totals = vuln_totals([f.to_json() for f in findings], devices,
                          [r.to_json() for r in ruled_out])
-    return VulnsResult("done", counts={
-        "services": len(services),
+    counts = {"services": len(services)}
+    # NEXT 461: how many of `services` were matched on a version a header disclosed, so the step's
+    # figures are not read as "nmap named this many". Only when non-zero, like the web stage's
+    # httpx_rows_dropped: a run with no header row keeps the counts it always had.
+    header_count = sum(1 for s in services if s.disclosed_in == DISCLOSED_IN)
+    if header_count:
+        counts["services_from_headers"] = header_count
+    counts.update({
         "services_without_product": ports_without_product(devices),
         "versions_not_exact": len(not_exact),
         **{k: totals[k] for k in STAGE_TOTALS}, **vmsa_counts(vmsa_added, vmsa_refused,
-                                                                    likely=_vmsa_likely(findings))})
+                                                              likely=_vmsa_likely(findings))})
+    return VulnsResult("done", counts=counts)
 
 
 def _load(run_dir: Path):
