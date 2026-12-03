@@ -196,11 +196,12 @@ from scanengine.text import plural
 from scanengine import hostnet, samehost, sitecover, sitekey
 from scanengine.intensity import (DEFAULT_INTENSITY, approval_intensity, resolve_intensity, speed_summary,
                                   tls_parallel_source)
-from scanengine.inventory import agent_active
+from scanengine.inventory import agent_active, agent_not_reporting, agent_status_unknown
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
-from scanengine.run import (COUNTS_NOT_SHOWN, PROBLEM_STATES, RUN_ID_RE, RunState, run_id_ok, StageState, local_ips, new_run_dir, now_iso,
+from scanengine.run import (COUNTS_NOT_SHOWN, PROBLEM_STATES, RUN_ID_RE, RunState, run_id_ok, StageState, attached_links, local_ips, new_run_dir, now_iso,
                             private_mkdir, scanner_route_for)
 from scanengine.scope import NameMap, host_bits_refusal, load_cidrs
+from scanengine.scope import link_edges as scope_link_edges
 from scanengine.site import (NAME_RE, Retention, Site, SiteError, load_site, scope_sha256,
                              sites_dir)
 from scanengine.sitelock import PRINT_ORPHAN_HINT, LockHeld, acquire, acquire_print
@@ -241,11 +242,13 @@ def summary(run_dir: Path) -> str:
     devices = json.loads(inv.read_text())
     findings = json.loads(fin.read_text())
     agented = [d for d in devices if agent_active(d)]       # monitored: an active agent only
-    silent = sum(1 for d in devices if d["wazuh"] and not agent_active(d))
+    silent = sum(1 for d in devices if agent_not_reporting(d))
+    odd = sum(1 for d in devices if agent_status_unknown(d))      # NEXT 432 N6: counted apart
     coverage = (" · SIEM agents not checked" if any(not d.get("wazuh_checked", True) for d in devices)
                 else f" · with active SIEM agent {len(agented)} devices"
                      f" / {sum(len(d['ips']) for d in agented)} addresses"
-                     + (f" · agent installed, not reporting {silent}" if silent else ""))
+                     + (f" · agent installed, not reporting {silent}" if silent else "")
+                     + (f" · agent status unknown {odd}" if odd else ""))
     lines = [f"run {run_dir.name}: addresses {sum(len(d['ips']) for d in devices)} · devices {len(devices)}"
              + coverage]
     for f in findings["findings"]:
@@ -397,6 +400,7 @@ def unconfirmed_stops(root: Path) -> list[str]:
     return out
 
 
+
 def cmd_run(args) -> int:
     site = load_site(args.site)                     # a bad site is a message and exit 2
     # NEXT 190 (b): a stop the console could not confirm may have left a scan's tools running, on this site or another;
@@ -454,6 +458,7 @@ def cmd_run(args) -> int:
     # and the run can widen what is scanned [R:S2]
     scope = site.scope()
     mine = local_ips()
+    links = attached_links()        # NEXT 434: no link's broadcast or network address is ever a target
     target_range = args.range
     if free:
         # the acknowledgement gate (D-24a): the site holds one, the allow file's one network is
@@ -481,11 +486,12 @@ def cmd_run(args) -> int:
     targets = []
     if target_range is not None:
         try:
-            targets = scope.hosts(target_range, exclude=mine)
+            targets = scope.hosts(target_range, exclude=mine, links=links)
         except ValueError as exc:
             return _refused(str(exc))
         if not targets:
-            return _refused("no in-scope addresses in that range")
+            return _refused("no in-scope addresses in that range"
+                            + scope.edges_said(target_range, exclude=mine, links=links))
     if free:
         # a record, not a gate here: the acknowledgement binds deny and fragile itself
         try:
@@ -530,7 +536,7 @@ def cmd_run(args) -> int:
     named = None
     if names:
         named = resolve_targets(names, scope, resolve=resolver, patterns=site.host_patterns(),
-                                exclude=mine)
+                                exclude=mine, edges=scope_link_edges(links))
         for refusal in named.refused_names:
             _refused(f"scan: target {refusal['name']} refused: {refusal['reason']}")
         if not named.ok:
@@ -671,7 +677,7 @@ def cmd_run(args) -> int:
                                             oui=oui.DEFAULT_OUI, profile=profile,
                                             ports_extra=site.ports_extra()) if site.hypervisor_read else None))
         ctx = StageContext(run_dir=run_dir, target_range=target_range or "", scope=scope, guard=guard,
-                           profile=profile, local_ips=mine, read_neigh=discover.read_neigh,
+                           profile=profile, local_ips=mine, links=links, read_neigh=discover.read_neigh,
                            read_addrs=discover.read_addrs,
                            started=state.started, scanner_ip=state.scanner_ip, config_dir=CONFIG,
                            siem=siem.for_site(site, guard=guard) if "wazuh" in selected else None,
@@ -1260,7 +1266,8 @@ def _acknowledge(site: Site, network: scopeprop.Network, token: str | None, *, l
     `authorisation.snapshot` read after the scope is written, its `screen` printed, and only that
     snapshot's token acknowledges (ONECLICK-4). 0 = acknowledged; 2 = stopped, nothing written,
     with the exact command to type next (`again`, then `--i-am-authorised TOKEN`). A gateway known
-    by address but not yet by MAC gets the retry line and no token [R2:N4]. `scans` says the
+    by address but not yet by MAC gets the retry line and no token [R2:N4], an unread default route ROUTE_UNREAD and
+    no token (NEXT 433). `scans` says the
     caller would scan next, so a stop says nothing was scanned either. `out` (quickstart --json)
     gets the screen's lines, the values the token hashes, the preset label and, only when this call
     stops to ask, the token it will check on the next call; and the file when one is written. `extra`
@@ -1268,6 +1275,8 @@ def _acknowledge(site: Site, network: scopeprop.Network, token: str | None, *, l
     `widened:` line of `--site-per-network`)."""
     if network.gateway_ip is not None and network.gateway_mac is None:
         return _refused(f"{label}: {authorisation.GATEWAY_RETRY}")   # no token for half a read
+    if authorisation.route_unread(network):
+        return _refused(f"{label}: {authorisation.ROUTE_UNREAD}")    # NEXT 433: no token for an unread route
     snap = authorisation.snapshot(site, network)     # one read: what the screen prints is what is hashed
     lines = authorisation.screen(site, network, snap)
     if extra:
@@ -1334,6 +1343,8 @@ def _gateway_text(n: scopeprop.Network) -> str:
         return f"{n.gateway_ip} ({n.gateway_mac.lower()})"
     if n.gateway_ip:
         return f"{n.gateway_ip}: {authorisation.GATEWAY_RETRY}"
+    if authorisation.route_unread(n):
+        return f"none recorded: {authorisation.ROUTE_UNREAD}"
     # ONECLICK-3: allowed, and what it costs; ONECLICK-4 (c): and why
     return f"none recorded: {scopeprop.NO_GATEWAY_COST} (why: {n.no_gateway_reason})"
 
@@ -1364,9 +1375,10 @@ def cmd_scope_propose(args, host_texts: tuple[str, str, str] | None = None,
     if site_refusal:
         notes.append(site_refusal)
     # where `next:` may point at `scan site authorise`: one network, a site that can be acknowledged,
-    # and a whole gateway read (half a read is a retry [R2:N4])
+    # and a whole gateway read (half a read is a retry [R2:N4]; an unread default route is ROUTE_UNREAD, NEXT 433)
     authorisable = (len(networks) == 1 and not site_refusal
-                    and not (networks[0].gateway_ip and not networks[0].gateway_mac))
+                    and not (networks[0].gateway_ip and not networks[0].gateway_mac)
+                    and not authorisation.route_unread(networks[0]))
     refusal, written, unchanged, replaced = None, False, False, []
     if not networks:
         refusal = ("every proposed network was removed: no network to write" if proposal.networks
@@ -1582,8 +1594,8 @@ def _quickstart(args, out: dict | None) -> int:
         ack, reasons = None, [str(exc)]   # another engine's file: replaced whole by a new one
     problems = authorisation.check_ack(ack, site, network)
     if ack is not None:
-        # the half read is _acknowledge's own refusal line, never a reason to ask
-        reasons += [p for p in problems if p != authorisation.GATEWAY_RETRY]
+        # the half read and the unread route are _acknowledge's own refusal lines, never a reason to ask
+        reasons += [p for p in problems if p not in authorisation.ACK_OWN_REFUSALS]
     if problems:
         for reason in reasons:
             print(f"quickstart: asks again: {reason}")
@@ -1711,6 +1723,8 @@ def _site_per_network(args, out: dict | None) -> int:
     (network,) = networks
     if network.gateway_ip is not None and network.gateway_mac is None:
         return _refused(f"quickstart: {authorisation.GATEWAY_RETRY}")      # no stable key for half a read
+    if authorisation.route_unread(network):
+        return _refused(f"quickstart: {authorisation.ROUTE_UNREAD}; nothing written")   # before any site is made
     if args.run_id is not None:
         taken = next(iter(sorted(runs_dir().glob(f"*/{args.run_id}"))), None)
         if taken is not None:
@@ -1814,7 +1828,7 @@ def _cover_ask(args, out: dict | None, host, network, items, note: str | None = 
                 reasons.append(f"{it.site}: {it.ack_note}")
             if ack is not None:
                 reasons += [f"{it.site}: {p}" for p in authorisation.check_ack(ack, site, network)
-                            if p != authorisation.GATEWAY_RETRY]
+                            if p not in authorisation.ACK_OWN_REFUSALS]
         else:
             lines.append(f"  cannot be used: {it.why}")
         cover.append({"site": it.site, "display_name": it.display_name, "created": it.created,
@@ -1913,7 +1927,7 @@ def _scan_site(args, out: dict | None, host, network, name: str, *, write_scope:
         reasons.append(str(exc))
     if ack is not None:
         reasons += [p for p in authorisation.check_ack(ack, site, network)
-                    if p != authorisation.GATEWAY_RETRY]
+                    if p not in authorisation.ACK_OWN_REFUSALS]
     for reason in reasons:
         print(f"quickstart: asks again: {reason}")
     new = ipaddress.IPv4Network(network.cidr)

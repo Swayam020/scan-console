@@ -34,7 +34,7 @@ from datetime import date
 from pathlib import Path
 
 from scanengine import exceptions as site_exceptions, run, unclassified
-from scanengine.inventory import agent_active
+from scanengine.inventory import agent_active, agent_not_reporting, agent_status_unknown
 from scanengine.rules import SEVERITIES
 from scanengine.diff import profiles_comparable
 from scanengine.run import RUN_ID_RE, run_id_ok
@@ -292,8 +292,9 @@ def kpis(rd: RunData) -> dict:
         "agents_checked": bool(devices) and all(d.get("wazuh_checked") for d in devices),
         # monitored = an active agent; one installed but silent is counted on its own
         "agented_devices": sum(1 for d in devices if agent_active(d)),
-        "agent_not_reporting": sum(1 for d in devices
-                                   if isinstance(d.get("wazuh"), dict) and not agent_active(d)),
+        "agent_not_reporting": sum(1 for d in devices if agent_not_reporting(d)),
+        # NEXT 432 N6: a status the scanner does not know is its own count, never "not reporting"
+        "agent_status_unknown": sum(1 for d in devices if agent_status_unknown(d)),
         "findings_by_severity": by_severity,
         "alerts_from_scan": counted,
         "accepted": sum(1 for a in accepts if a is not None and not a["partial"])}

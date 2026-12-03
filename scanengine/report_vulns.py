@@ -55,13 +55,17 @@ def addr_key(ip) -> tuple:
 POSSIBLE_REASONS = {
     "kev_banner_only": "known exploited, version banner only: check first",
     "banner_only": "version banner only, vendor backports not checked: possible, needs a check",
+    # NEXT 461: the version came from the web server's response (a Server header or a tech entry,
+    # which can also read the served page), not a version probe
+    "banner_header_only": "version seen in the web server's response, exploitability not proven",
     "not_server": "affects the SSH client programs, not this SSH server",
     "disputed": "disputed in NVD: the vendor does not accept it as a flaw",
     "unverified": "the distribution has most likely patched it; not confirmed",
 }
 REASON_ORDER = tuple(POSSIBLE_REASONS)
 POSSIBLE_SHORT = {"kev_banner_only": "known exploited, version banner only",
-                  "banner_only": "version banner only", "not_server": "SSH client-side only",
+                  "banner_only": "version banner only", "banner_header_only": "response version only",
+                  "not_server": "SSH client-side only",
                   "disputed": "disputed in NVD", "unverified": "distro-patched, unverified"}
 
 
@@ -77,6 +81,10 @@ def reason_of(row: dict) -> str | None:
         return "disputed"
     if status == UNVERIFIED:
         return "unverified"
+    # NEXT 461: a header-disclosed version keeps its own reason even when the KB marks it known
+    # exploited: the group still sorts KEV-first and carries the KEV ids (461-DESIGN-3D ruling 2)
+    if row.get("disclosed_in") == "http-header":
+        return "banner_header_only"
     return "kev_banner_only" if row.get("kev") else "banner_only"
 
 
@@ -95,7 +103,9 @@ def label(row: dict) -> str:
     if status in (NOT_SERVER, DISPUTED):
         return f"{confidence}, {status}"
     if confidence == "banner":
-        return ("banner, distro-patched, unverified" if status == UNVERIFIED
+        if status == UNVERIFIED:
+            return "banner, distro-patched, unverified"
+        return ("response version only, possible" if row.get("disclosed_in") == "http-header"
                 else "banner only, possible")
     if status == NOFIX:
         return f"{confidence}, no fix released"
@@ -265,6 +275,12 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
         return _device_name(d) if d else dev_id
 
     def prod(r):
+        # NEXT 461 (review 461-R1-3D MUST-1): a header-disclosed row names the product the response
+        # showed ("PHP 8.4.26"), never the nmap port's product: an "Apache httpd" port must not label
+        # a header PHP group, and two header products on one port are two named groups.
+        if r.get("disclosed_in") == "http-header" and isinstance(r.get("disclosed_as"), str) \
+                and r["disclosed_as"]:
+            return r["disclosed_as"]
         return product.get((r.get("device"), r.get("port")), "unknown")
 
     # by device (one row per device and port)
@@ -412,12 +428,13 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
 
     def hosts_rows():
         """One row per host the lookup decided anything about (`checked`, the ruled-out rows
-        included), its services in port order, each standing on its rows or on its two groups
-        alone: a host with nothing but unverified or nothing but ruled-out CVEs is still a host the
-        lookup looked at. Hosts are ordered by what a reader would look at first — KEVs, then the
-        verdicts, worst first — then by device id. Uncapped: the host table caps this list, and
-        Appendix I walks all of it, because the hosts it exists for are the ones this sort puts
-        last."""
+        included), its services in (port, product) order — one line per product, so a port holding
+        an nmap product and a header product prints both — each standing on its rows or on its two
+        groups alone: a host with nothing but unverified or nothing but ruled-out CVEs is still a
+        host the lookup looked at. Hosts are ordered by what a reader would look at first — KEVs,
+        then the verdicts, worst first — then by device id. Uncapped: the host table caps this
+        list, and Appendix I walks all of it, because the hosts it exists for are the ones this
+        sort puts last."""
         per_host: dict[str, list[dict]] = {}
         every_row: dict[str, list[dict]] = {}       # the host's whole checked set: its counts and KEV badge
         for r in checked:
@@ -425,14 +442,17 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
             per_host.setdefault(r.get("device"), []).append(r)
         out = []
         for dev, rs in per_host.items():
-            per_port: dict[str, list[dict]] = {}
+            # review r1 MUST-2: one service per (port, product), so a header product never takes the
+            # port's nmap name (or the first row's product) for a whole line in Appendix I
+            per_service: dict[tuple, list[dict]] = {}
             for r in rs:
-                per_port.setdefault(r.get("port"), []).append(r)
+                per_service.setdefault((r.get("port"), prod(r)), []).append(r)
             services = []
-            for port_, prs in sorted(per_port.items(), key=lambda kv: kv[0] or 0):
+            for (port_, product), prs in sorted(per_service.items(),
+                                                key=lambda kv: (kv[0][0] or 0, str(kv[0][1]))):
                 by_tier = {t: [r for r in prs if tier(r) == t] for t in TIERS}
                 poss, ruled = by_tier["possible"], by_tier["ruled_out"]
-                services.append({"port": port_, "product": prod(prs[0]),
+                services.append({"port": port_, "product": product,
                                  "rows": service_rows(by_tier["confirmed"] + by_tier["likely"]),
                                  "possible": possible_group(poss) if poss else None,
                                  "ruled_out": ruled_group(ruled) if ruled else None})

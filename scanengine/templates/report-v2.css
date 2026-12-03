@@ -114,3 +114,8 @@ b.mono,.mono b,td.mono b{font-weight:500}
 .quiet{font-size:9pt;color:var(--ink2);margin:2mm 0}
 .empty{font-size:10pt;color:var(--ink2);padding:3mm 0;border-bottom:1px solid var(--rule)}
 p+p,table+p,p+table,ul+p{margin-top:2mm}
+
+#fix-first .kev-first{border:1px solid var(--rule);padding:3mm 4mm;margin:0 0 5mm;break-inside:avoid}
+#fix-first .kev-first h2{margin:0;font-size:13pt}
+#fix-first .kev-first ul{margin:2mm 0 0;padding-left:5mm}
+#fix-first .kev-first li{margin:1.2mm 0;font-size:9.5pt}

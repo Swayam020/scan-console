@@ -22,7 +22,19 @@ set_ecdh_curve, any step refused) `_PIN` is None, `tls_ready()` is False, and ev
 closed.
 
 `answered` is False when the device gave no answer at all: the connect failed, or the connection gave nothing back (no
-byte, no TLS record) before it closed or the wall clock ran out. The guard's N10 rule reads it."""
+byte, no TLS record) before it closed or the wall clock ran out. The guard's N10 rule reads it.
+
+NEXT 343 T5 (spec v6 §3 "What it times"): `check(ip, port, kind, https=...)` is the health check's wire, for
+`Guard.baseline`, `Guard.health` and `Guard.final_check` only. The same rules as `read` (an IPv4 literal, the walls, the
+pinned context with no SNI, the register hooks, one connection, no retry, never raises); it times the application's
+answer of the port's kind, never a bare TCP connect, and `CheckAnswer.seconds` runs from the connect's start to:
+- ssh: the first line complete (its LF within BANNER_CAP bytes), which must start "SSH-" (else "wrong_kind"). Nothing
+  is sent.
+- tls: the finished handshake (a fresh connection). Nothing is sent after it.
+- http: the first byte of the answer, after exactly `read`'s one GET / (https: over a fresh pinned handshake). The
+  answer must open with a status line `HTTP/1.0|1.1 NNN [reason]` (NNN 100-599) ending in its LF within STATUS_CAP bytes,
+  else "wrong_kind"; the read stops there and closes: no further header, no body, no redirect followed.
+`ok` is True only when `error` is None; a failed check's seconds are the time it took to fail."""
 import http.client
 import io
 import re
@@ -33,6 +45,7 @@ import warnings
 from dataclasses import dataclass
 
 CAP = 64 * 1024                    # bytes an http read takes from its connection, headers included
+STATUS_CAP = 256                   # bytes an http health check takes: the status line and no more (T5)
 BANNER_CAP = 255                   # bytes an ssh read takes
 TEXT_CAP = 256                     # characters kept of a Server header or a title
 CONNECT_S, HANDSHAKE_S, WALL_S = 5.0, 5.0, 10.0
@@ -44,6 +57,7 @@ _IPV4 = re.compile(rf"{_OCTET}(?:\.{_OCTET}){{3}}")
 _TAG_END = frozenset(b">/ \t\n\r\f")       # what may follow "<title" for it to be the title tag
 _SPACE = frozenset(b" \t\n\r\f")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_STATUS = re.compile(rb"HTTP/1\.[01] [1-5][0-9][0-9](?:[ \t][^\r\n]{0,240})?\r?\n")    # one whole status line (T5)
 
 
 @dataclass(frozen=True)
@@ -203,46 +217,14 @@ def read(ip, port, kind, *, https=False, connect_s: float = CONNECT_S, handshake
             ctx = _PIN
             if ctx is None:
                 return done("tls_disabled")
-        raw = _tcp_socket()
-        socks.append(raw)
-        if register and register(raw) is False:
-            return done("stopped")
-        try:
-            raw.settimeout(left(connect_s))
-            raw.connect((ip, port))
-        except ConnectionRefusedError:
-            return done("refused")
-        except TimeoutError:
-            return done("timeout")
-        except OSError:
-            return done("unreachable")
-        if register and register(raw) is False:           # a Stop between register() and connect(): nothing sent
-            return done("stopped")
+        sock, scheme, error = _open(ip, port, ctx, socks, register, left, connect_s, handshake_s, st)
+        if error is not None:
+            return done(error)
         if label == SSH:
-            return _ssh(raw, deadline, st, done)
-        sock, scheme = raw, "http"
-        if ctx is not None:
-            tls = ctx.wrap_socket(raw, server_hostname=None, do_handshake_on_connect=False)
-            socks.append(tls)
-            if register and register(tls) is False:
-                return done("stopped")
-            try:
-                tls.settimeout(left(handshake_s))
-                tls.do_handshake()
-            except TimeoutError:
-                return done("timeout")
-            except (ssl.SSLEOFError, ssl.SSLZeroReturnError, ConnectionError):
-                return done("closed")                      # closed with no TLS answer
-            except ssl.SSLError:
-                st["answered"] = True                      # an alert, or bytes that are not TLS: an answer
-                return done("tls")
-            except OSError:
-                return done("closed")
-            st["answered"] = True
-            if label == TLS:
-                return done(None, protocol=tls.version(), cipher=tls.cipher(),
-                            cert_der=tls.getpeercert(binary_form=True) or b"")
-            sock, scheme = tls, "https"
+            return _ssh(sock, deadline, st, done)
+        if label == TLS:
+            return done(None, protocol=sock.version(), cipher=sock.cipher(),
+                        cert_der=sock.getpeercert(binary_form=True) or b"")
         return _http(sock, ip, deadline, cap, st, done, scheme)
     except Exception:                      # never raises: an unforeseen failure is named
         return done("error")
@@ -254,6 +236,49 @@ def read(ip, port, kind, *, https=False, connect_s: float = CONNECT_S, handshake
                 pass
             if unregister:
                 unregister(s)
+
+
+def _open(ip: str, port: int, ctx, socks: list, register, left, connect_s: float, handshake_s: float, st: dict):
+    """The one connection a read or a check makes: a TCP connect, `register` asked before and after it (False: stopped,
+    nothing sent), then with `ctx` one pinned handshake with no SNI (its socket registered too). (socket, scheme, None),
+    or (None, None, error). st["answered"] is set once the device answered at TLS level (an alert counts); st
+    ["handshake_at"] when the handshake finished. Every socket made is appended to `socks` for the caller to close."""
+    raw = _tcp_socket()
+    socks.append(raw)
+    if register and register(raw) is False:
+        return None, None, "stopped"
+    try:
+        raw.settimeout(left(connect_s))
+        raw.connect((ip, port))
+    except ConnectionRefusedError:
+        return None, None, "refused"
+    except TimeoutError:
+        return None, None, "timeout"
+    except OSError:
+        return None, None, "unreachable"
+    if register and register(raw) is False:               # a Stop between register() and connect(): nothing sent
+        return None, None, "stopped"
+    if ctx is None:
+        return raw, "http", None
+    tls = ctx.wrap_socket(raw, server_hostname=None, do_handshake_on_connect=False)
+    socks.append(tls)
+    if register and register(tls) is False:
+        return None, None, "stopped"
+    try:
+        tls.settimeout(left(handshake_s))
+        tls.do_handshake()
+    except TimeoutError:
+        return None, None, "timeout"
+    except (ssl.SSLEOFError, ssl.SSLZeroReturnError, ConnectionError):
+        return None, None, "closed"                        # closed with no TLS answer
+    except ssl.SSLError:
+        st["answered"] = True                              # an alert, or bytes that are not TLS: an answer
+        return None, None, "tls"
+    except OSError:
+        return None, None, "closed"
+    st["handshake_at"] = time.monotonic()
+    st["answered"] = True
+    return tls, "https", None
 
 
 def _ssh(sock, deadline: float, st: dict, done) -> LightAnswer:
@@ -361,3 +386,129 @@ def _title(body: bytes) -> str | None:
             return _text(body[start:close])
         close = low.find(b"</title", k)
     return None
+
+
+# --- NEXT 343 T5: the health check's wire (module doc) -------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class CheckAnswer:
+    """One health check as the wire saw it: `ok` only for a clean answer of the port's kind (error None)."""
+    kind: str
+    ok: bool
+    error: str | None
+    seconds: float = 0.0
+    bytes_read: int = 0
+    writes: int = 0
+    scheme: str | None = None
+
+
+def check(ip, port, kind, *, https=False, connect_s: float = CONNECT_S, handshake_s: float = HANDSHAKE_S,
+          wall_s: float = WALL_S, register=None, unregister=None) -> CheckAnswer:
+    """One health check (module doc). Built as `read` is, step for step, so a check opens exactly what a read opens."""
+    start = time.monotonic()
+    deadline = start + wall_s
+    socks = []
+    st = {"in": 0, "writes": 0, "at": None}
+    label = kind if isinstance(kind, str) and kind in KINDS else "?"
+
+    def done(error, scheme=None):
+        end = st["at"] if error is None and st["at"] is not None else time.monotonic()
+        return CheckAnswer(kind=label, ok=error is None, error=error, seconds=round(end - start, 6),
+                           bytes_read=st["in"], writes=st["writes"], scheme=scheme)
+
+    def left(cap_s):
+        return max(0.01, min(cap_s, deadline - time.monotonic()))
+
+    try:
+        if not ipv4_literal(ip):
+            return done("not_ipv4")
+        if not _port_ok(port):
+            return done("bad_port")
+        if label == "?" or type(https) is not bool or (https and label != HTTP):
+            return done("bad_kind")
+        ctx = None
+        if label == TLS or https:
+            ctx = _PIN
+            if ctx is None:
+                return done("tls_disabled")
+        sock, scheme, error = _open(ip, port, ctx, socks, register, left, connect_s, handshake_s, st)
+        if error is not None:
+            return done(error)
+        if label == SSH:
+            return _check_ssh(sock, deadline, st, done)
+        if label == TLS:
+            st["at"] = st["handshake_at"]
+            return done(None)
+        return _check_http(sock, ip, deadline, st, done, scheme)
+    except Exception:                      # never raises: an unforeseen failure is named
+        return done("error")
+    finally:
+        for s in reversed(socks):
+            try:
+                s.close()
+            except OSError:
+                pass
+            if unregister:
+                unregister(s)
+
+
+def _first_line(sock, deadline: float, st: dict, cap: int) -> bytes:
+    """Bytes up to the first LF or `cap`; st["first_at"] is when the first byte came and st["line_at"] when the LF did.
+    Raises TimeoutError at the wall, OSError when the connection fails."""
+    buf = b""
+    while len(buf) < cap and b"\n" not in buf:
+        rest = deadline - time.monotonic()
+        if rest <= 0:
+            raise _Wall("wall clock")
+        sock.settimeout(rest)
+        chunk = sock.recv(cap - len(buf))
+        if not chunk:
+            break
+        now = time.monotonic()
+        if not buf:
+            st["first_at"] = now
+        buf += chunk
+        st["in"] = len(buf)
+        if b"\n" in chunk:
+            st["line_at"] = now
+    return buf
+
+
+def _check_ssh(sock, deadline: float, st: dict, done) -> CheckAnswer:
+    try:
+        buf = _first_line(sock, deadline, st, BANNER_CAP)
+    except TimeoutError:
+        return done("timeout")
+    except OSError:
+        return done("closed")
+    cut = buf.find(b"\n")
+    if cut < 0:
+        return done("no_answer" if not buf else "wrong_kind" if len(buf) >= BANNER_CAP else "closed")
+    if not buf.startswith(b"SSH-"):
+        return done("wrong_kind")
+    st["at"] = st.get("line_at")
+    return done(None)
+
+
+def _check_http(sock, ip: str, deadline: float, st: dict, done, scheme: str) -> CheckAnswer:
+    try:
+        sock.settimeout(max(0.01, deadline - time.monotonic()))
+        sock.sendall(request_bytes(ip))
+        st["writes"] = 1
+    except TimeoutError:
+        return done("timeout", scheme)
+    except OSError:
+        return done("closed", scheme)
+    try:
+        buf = _first_line(sock, deadline, st, STATUS_CAP)
+    except TimeoutError:
+        return done("timeout", scheme)
+    except OSError:
+        return done("closed" if st["in"] else "no_answer", scheme)
+    cut = buf.find(b"\n")
+    if cut < 0:
+        return done("no_answer" if not buf else "wrong_kind" if len(buf) >= STATUS_CAP else "closed", scheme)
+    if _STATUS.fullmatch(buf[:cut + 1]) is None:
+        return done("wrong_kind", scheme)
+    st["at"] = st.get("first_at")
+    return done(None, scheme)

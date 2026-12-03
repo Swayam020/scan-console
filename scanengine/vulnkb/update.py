@@ -21,9 +21,18 @@ from pathlib import Path
 
 from scanengine.vulnkb.epss import fetch_epss
 from scanengine.vulnkb.http import (
+    EPSS_CURRENT,
+    KEV_JSON,
+    NVD_FEED_META,
+    OVAL_CVE_BZ2,
+    OVAL_USN_BZ2,
+    DeadlineExceededError,
     HttpGetResult,
     NetworkDisabledError,
+    NvdRateLimiter,
+    https_check,
     https_get,
+    https_get_bytes,
     load_nvd_api_key,
 )
 from scanengine.vulnkb.kev import fetch_kev
@@ -31,10 +40,13 @@ from scanengine.vulnkb.memory import MAXRSS_UNIT, MemoryTracker
 from scanengine.vulnkb.nvd import (
     NVD_NOTICE_START_HERE,
     NVD_NOTICE_TOU,
+    _meta_matches_store,
     fetch_nvd_feeds,
+    nvd_feed_names,
+    parse_nvd_meta,
 )
 from scanengine.vulnkb.oval import DEFAULT_UBUNTU_RELEASES, fetch_ubuntu_oval
-from scanengine.vulnkb.store import FeedMeta, VulnStore
+from scanengine.vulnkb.store import VALIDATOR_MAX_AGE, FeedMeta, VulnStore
 
 ALL_FEEDS: tuple[str, ...] = ("nvd", "oval", "kev", "epss")
 # Run order: cheapest first, NVD last (largest; the one whose memory matters most).
@@ -55,6 +67,7 @@ class DownloadRecord:
     byte_size: int
     sha256: str
     seconds: float
+    unchanged: bool = False      # NEXT 446: the server said the file is unchanged; nothing was downloaded
 
 
 @dataclass(frozen=True)
@@ -259,7 +272,8 @@ def _recording(http_get: Callable[..., HttpGetResult], log: list[DownloadRecord]
         result = http_get(url, **kwargs)
         log.append(DownloadRecord(url=url, final_url=result.final_url,
                                   byte_size=result.byte_size, sha256=result.sha256,
-                                  seconds=round(time.monotonic() - start, 3)))
+                                  seconds=round(time.monotonic() - start, 3),
+                                  unchanged=bool(getattr(result, "unchanged", False))))
         return result
     return wrapped
 
@@ -343,6 +357,7 @@ def update_kb(
                 notes.append(f"{name} failed: {type(exc).__name__}: {exc}"
                              + (f" ({extra})" if extra else ""))
             tracker.snapshot()
+        notes += [f"{_feed_of(d.url)}: unchanged" for d in downloads if d.unchanged]    # NEXT 446
         write_attribution(store, attribution_path, failed=failed)
         metas = list(store.iter_meta())
     finally:
@@ -365,3 +380,142 @@ def update_kb(
         duration_s=round(time.monotonic() - started, 1),
         failed=failed,
     )
+
+
+def _feed_of(url: str) -> str:
+    """The feed name a KEV / EPSS / OVAL template URL fills (a note's label)."""
+    if url == KEV_JSON:
+        return "kev"
+    if url == EPSS_CURRENT:
+        return "epss"
+    m = re.search(r"/com\.ubuntu\.([a-z0-9.-]+)\.(cve|usn)\.oval\.xml\.bz2$", url)
+    return f"oval-{m.group(1)}-{m.group(2)}" if m else url
+
+
+# --- NEXT 446: update-kb --check (read-only) ------------------------------------------------------------------------
+CHECK_DEADLINE_S = 300.0          # pen 3 Dec: one total deadline (NVD: 27 .meta at >= 6 s apart is ~160 s alone)
+CHECK_REQUEST_TIMEOUT_S = 30.0    # per request, never more than what is left
+NVD_META_CHECK_MAX = 4096         # a .meta is ~300 bytes; read into memory only
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    lines: list[str]
+    changed: list[str]            # feed names as --feeds takes them, in RUN_ORDER
+    errors: list[str]
+    exit_code: int                # 1 any error (error wins) / 0 something changed / 10 nothing changed
+
+
+def _check_items(selected, releases, nvd_names):
+    for name in RUN_ORDER:
+        if name not in selected:
+            continue
+        if name == "kev":
+            yield "kev", "kev", KEV_JSON
+        elif name == "epss":
+            yield "epss", "epss", EPSS_CURRENT
+        elif name == "oval":
+            for release in releases:
+                for kind, template in (("cve", OVAL_CVE_BZ2), ("usn", OVAL_USN_BZ2)):
+                    yield "oval", f"oval-{release}-{kind}", template.format(release=release)
+        else:
+            for n in nvd_names or nvd_feed_names():
+                yield "nvd", f"nvd-{n}", NVD_FEED_META.format(name=n)
+
+
+def _no_condition_why(meta: FeedMeta, url: str, now: datetime) -> str:
+    if not (meta.etag or meta.http_last_modified) or meta.source_url != url:
+        return "changed (no validator stored)"
+    try:
+        retrieved = datetime.fromisoformat(meta.retrieved_at)
+        if retrieved.tzinfo is not None and now - retrieved > VALIDATOR_MAX_AGE:
+            return "changed (validator older than 7 days)"
+    except (TypeError, ValueError):
+        pass
+    return "changed (validator time unreadable)"
+
+
+def check_kb(
+    *,
+    store_path: Path | None = None,
+    allow_network: bool = False,
+    feeds: list[str] | None = None,
+    ubuntu_releases: tuple[str, ...] = DEFAULT_UBUNTU_RELEASES,
+    nvd_names: list[str] | None = None,
+    probe: Callable[..., HttpGetResult] | None = None,
+    get_bytes: Callable[..., bytes] | None = None,
+    now: datetime | None = None,
+    deadline_s: float = CHECK_DEADLINE_S,
+    clock: Callable[[], float] = time.monotonic,
+    sleeper: Callable[[float], None] = time.sleep,
+) -> CheckResult:
+    """Which feeds changed since the store's copy, writing nothing: the store is opened read-only (mode=ro, no schema,
+    no directory made), no work folder, no download. KEV / EPSS / OVAL: the conditional request of an update, closed
+    before any body byte (https_check); the store is read immutable (VulnStore.open_unchanging); a feed not in the store, with no validator or an old one is "changed" with no
+    request. NVD: each .meta into memory (https_get_bytes, capped), compared as fetch_nvd_feeds does, under its rate
+    limit, no API key. One total deadline (each request gets at most CHECK_REQUEST_TIMEOUT_S of what is left); a feed
+    not reached in time is an error. A line per feed shows the exception type only (no URL, no key, no header)."""
+    if not allow_network:
+        raise NetworkDisabledError("check_kb requires allow_network=True")
+    selected = parse_feeds(",".join(feeds)) if feeds else list(ALL_FEEDS)
+    store_path = Path(store_path) if store_path else default_store_path()
+    probe = probe or https_check
+    get_bytes = get_bytes or https_get_bytes
+    now = now or datetime.now(timezone.utc)
+    deadline_at = clock() + deadline_s
+
+    def left() -> float:
+        return deadline_at - clock()
+
+    def timeout() -> float:
+        if left() <= 0:
+            raise DeadlineExceededError("no time left")
+        return min(CHECK_REQUEST_TIMEOUT_S, left())
+
+    def wait(delay: float) -> None:          # the NVD rate limit's wait counts against the deadline
+        if delay >= left():
+            raise DeadlineExceededError("no time left to wait for the NVD rate limit")
+        sleeper(delay)
+
+    if not store_path.is_file():
+        return CheckResult(["store: error: not found"], [], ["store"], 1)
+    try:
+        store = VulnStore.open_unchanging(store_path)
+    except sqlite3.Error as exc:
+        return CheckResult([f"store: error: {type(exc).__name__}"], [], ["store"], 1)
+    lines: list[str] = []
+    changed: list[str] = []
+    errors: list[str] = []
+    limiter = NvdRateLimiter(has_api_key=False, clock=clock, sleeper=wait)
+    try:
+        for top, feed, url in _check_items(selected, ubuntu_releases, nvd_names):
+            try:
+                meta = store.get_meta(feed)
+                if meta is None:
+                    state = "changed (not in the store)"
+                elif top == "nvd":
+                    timeout()
+                    limiter.wait()
+                    body = get_bytes(url, max_bytes=NVD_META_CHECK_MAX, timeout=timeout(), deadline_at=deadline_at)
+                    same = _meta_matches_store(meta, parse_nvd_meta(body.decode("utf-8", errors="replace")))
+                    state = "unchanged (.meta matches)" if same else "changed (.meta differs)"
+                else:
+                    cond = store.condition(feed, url, now=now)
+                    if cond is None:
+                        state = _no_condition_why(meta, url, now)
+                    else:
+                        r = probe(url, condition=cond, timeout=timeout(), deadline_at=deadline_at)
+                        state = ("changed (the server sent the file)" if not r.unchanged
+                                 else "unchanged (304)" if r.status == 304 else "unchanged (same etag)")
+            except DeadlineExceededError:
+                state = "error: deadline"
+            except Exception as exc:  # one feed failing must not hide the others; the type only
+                state = f"error: {type(exc).__name__}"
+            lines.append(f"{feed}: {state}")
+            bucket = errors if state.startswith("error") else changed if state.startswith("changed") else None
+            if bucket is not None and top not in bucket:
+                bucket.append(top)
+    finally:
+        store.close()
+    lines.append("changed: " + (",".join(changed) or "none"))
+    return CheckResult(lines, changed, errors, 1 if errors else 0 if changed else 10)
