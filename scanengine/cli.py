@@ -196,7 +196,7 @@ from scanengine.text import plural
 from scanengine import hostnet, samehost, sitecover, sitekey
 from scanengine.intensity import (DEFAULT_INTENSITY, approval_intensity, resolve_intensity, speed_summary,
                                   tls_parallel_source)
-from scanengine.inventory import agent_active
+from scanengine.inventory import agent_active, agent_not_reporting, agent_status_unknown
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
 from scanengine.run import (COUNTS_NOT_SHOWN, PROBLEM_STATES, RUN_ID_RE, RunState, run_id_ok, StageState, attached_links, local_ips, new_run_dir, now_iso,
                             private_mkdir, scanner_route_for)
@@ -242,11 +242,13 @@ def summary(run_dir: Path) -> str:
     devices = json.loads(inv.read_text())
     findings = json.loads(fin.read_text())
     agented = [d for d in devices if agent_active(d)]       # monitored: an active agent only
-    silent = sum(1 for d in devices if d["wazuh"] and not agent_active(d))
+    silent = sum(1 for d in devices if agent_not_reporting(d))
+    odd = sum(1 for d in devices if agent_status_unknown(d))      # NEXT 432 N6: counted apart
     coverage = (" · SIEM agents not checked" if any(not d.get("wazuh_checked", True) for d in devices)
                 else f" · with active SIEM agent {len(agented)} devices"
                      f" / {sum(len(d['ips']) for d in agented)} addresses"
-                     + (f" · agent installed, not reporting {silent}" if silent else ""))
+                     + (f" · agent installed, not reporting {silent}" if silent else "")
+                     + (f" · agent status unknown {odd}" if odd else ""))
     lines = [f"run {run_dir.name}: addresses {sum(len(d['ips']) for d in devices)} · devices {len(devices)}"
              + coverage]
     for f in findings["findings"]:
