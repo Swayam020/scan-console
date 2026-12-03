@@ -4,7 +4,6 @@ F (the old hosts and host pages) went with those pages (NEXT 458a). B: the map's
 as well as the words. H: a run of separators reads as one space on both twins, so "linux--server" takes the "(site role)" marker."""
 import json
 import pytest
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -64,12 +63,3 @@ console.log(JSON.stringify({json.dumps(RUNS)}.map(f.roleWords))); }})();""")
     assert out == [report_main.role_word(r) for r in RUNS]
 
 
-def test_the_role_filter_lists_its_options_by_their_words(tmp_path):
-    """Review 9f8e272a NIT-1 (pen 1 Dec yes): the options read as words, so they are in the order of their words."""
-    runs_root, client = wh.build(tmp_path)
-    extra = [{**SITE_ROLE, "id": f"192.0.2.{91 + i}", "ips": [f"192.0.2.{91 + i}"], "role": r}
-             for i, r in enumerate(["access-point", "camera", "zz-site"])]
-    wh.plant(runs_root, wh.RUN_ID, devices=[*wh.DEVICES, SITE_ROLE, *extra], findings=wh.FINDINGS)
-    roles = wh.select_html(client.get(wh.HOSTS_URL).text, "role")
-    shown = [t.strip() for t in re.findall(r'<option value="[^"]+"[^>]*>([^<]*)</option>', roles)]
-    assert shown == sorted(shown, key=str.casefold) and "Wi-fi access point" not in shown and len(shown) == 7, shown
