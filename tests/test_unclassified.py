@@ -1,8 +1,8 @@
 """The unknown-device module (M7 Task 17): which devices a run gave no role to, and what a person
 could write for one of them.
 
-`unknown` is the hosts table's own rule (`app/web_hosts.py:147-150`), reached by importing the
-function that page already applies, so the number on a KPI and the row a filter keeps can never
+`unknown` is the role layer's own rule (`scanengine/roles.py` role, the one the old hosts table applied
+before NEXT 458a removed it), so the number on a KPI and the row a filter keeps can never
 disagree about what "no role" means: the word `unknown`, a null, an empty string and an inventory
 written before roles existed are all one fact.
 
@@ -23,7 +23,7 @@ expectation is a role and a port that ship today: 554 and the camera vendor list
 import copy
 from pathlib import Path
 
-from app.web_hosts import _role
+from scanengine.roles import role as _role
 from scanengine import rules, unclassified
 
 REPO = Path(__file__).resolve().parents[1]
@@ -69,10 +69,11 @@ def test_a_device_with_no_role_of_any_kind_is_one_of_the_unknown_ones():
     assert unclassified.unknown([]) == []
 
 
-def test_the_unknown_rule_is_the_one_the_hosts_table_already_applies():
+def test_the_unknown_rule_is_the_one_the_role_layer_applies():
     """One rule, two readers: a role key that is absent altogether — an inventory written before
-    devices carried roles — is unknown here exactly as it is on the hosts table, so the KPI's count
-    and that page's `role=unknown` filter count the same devices."""
+    devices carried roles — is unknown here exactly as `scanengine.roles.role` reads it (the rule the
+    old hosts table applied too, gone with NEXT 458a), so the KPI's count and every role filter count
+    the same devices."""
     no_key = {k: v for k, v in device("192.0.2.9", role="camera", ports=[554]).items()
               if k != "role"}
     devices = [device("192.0.2.5", role="unknown"), device("192.0.2.6", role=None),

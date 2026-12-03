@@ -16,7 +16,7 @@ from app.main import create_app
 from scanengine import report
 from test_analyst_run import console_with_analyst, wait_status
 from test_lan_routes import BASE, _routes
-from test_web_report import fake_print, post
+from test_web_report import ANALYSED, fake_print, post
 from test_web_runs import DONE_ID, SITE, build, plant_run
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,9 +63,10 @@ GONE_FILES = ["app/addrmap.py", "app/web_hosts.py", "app/web_findings.py", "app/
 # How a kept file would still name a deleted page: a run's own page, its status/stop/hosts/findings, the site pages,
 # the runs list and the classic dashboard. Kept routes (report, annex, cves.csv, files, unclassified, analyst) never match.
 OLD_LINK = re.compile(r"""(?x)
-    ["'`]/classic\b | ["'`]/runs["'`?] | /runs/\{\{\s*site\s*\}\}/\{\{\s*run_id\s*\}\}["'] |
+    ["'`]/classic\b | ["'`]/runs["'`?] | /runs/\{\{[^}]*\}\}/\{\{[^}]*\}\}["'] |
     \}/(?:hosts|findings|status|stop)\b | /sites/[^"'`\s]*/(?:compare|scope)\b |
-    /runs/\$\{[^}]+\}/\$\{[^}]+\}["'`]
+    f["']/runs/\{[^}]+\}/\{[^}]+\}["'] |
+    href=["']/runs/\$\{[^}]+\}/\$\{[^}]+\}["'] | href=["']\$\{(?:base|rb|runBase\(\))\}["']
 """)
 
 
@@ -115,9 +116,14 @@ def test_the_deleted_files_are_gone():
     assert [f for f in GONE_FILES if (ROOT / f).exists()] == []
 
 
+# Pen Q1 (3 Dec): the classic new-scan form is the /ui Advanced form's server until 458d, and its run links and its 303 to
+# /runs/<site>/<run id> are that form's contract (advanced.js runOf/linkOf read the path and open Live), so they stay.
+ADVANCED_CONTRACT = {"app/web_scans.py", "app/templates/new_scan.html"}
+
+
 def test_no_kept_page_or_script_names_a_deleted_page():
-    kept = [*APP.glob("templates/*.html"), *APP.glob("static/**/*.js"), *APP.glob("static_analyst/**/*.js"),
-            *APP.glob("*.py")]
+    kept = [p for p in (*APP.glob("templates/*.html"), *APP.glob("static/**/*.js"), *APP.glob("static_analyst/**/*.js"),
+                        *APP.glob("*.py")) if str(p.relative_to(ROOT)) not in ADVANCED_CONTRACT]
     hits = [f"{p.relative_to(ROOT)}:{n}: {line.strip()[:120]}" for p in kept
             for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if OLD_LINK.search(line)]
     assert hits == []
@@ -138,7 +144,7 @@ def test_an_html_error_page_points_at_the_console_only(loop):
 
 def test_post_report_is_a_204_with_no_redirect(tmp_path, monkeypatch):
     app, _l, client = build(tmp_path, monkeypatch)
-    plant_run(tmp_path / "runs", DONE_ID)
+    plant_run(tmp_path / "runs", DONE_ID, files=ANALYSED)
     fake_print(monkeypatch)
     r = post(client, app)
     assert r.status_code == 204 and "location" not in r.headers and r.content == b""
@@ -147,7 +153,7 @@ def test_post_report_is_a_204_with_no_redirect(tmp_path, monkeypatch):
 
 def test_post_report_print_error_is_a_503_json_detail(tmp_path, monkeypatch):
     app, _l, client = build(tmp_path, monkeypatch)
-    plant_run(tmp_path / "runs", DONE_ID)
+    plant_run(tmp_path / "runs", DONE_ID, files=ANALYSED)
     fake_print(monkeypatch, fail=report.NO_CHROME)
     r = post(client, app)
     assert r.status_code == 503 and r.json() == {"detail": report.NO_CHROME}
@@ -155,7 +161,7 @@ def test_post_report_print_error_is_a_503_json_detail(tmp_path, monkeypatch):
 
 def test_post_report_report_error_is_a_409_json_detail(tmp_path, monkeypatch):
     app, _l, client = build(tmp_path, monkeypatch)
-    plant_run(tmp_path / "runs", DONE_ID)
+    plant_run(tmp_path / "runs", DONE_ID, files=ANALYSED)
     fake_print(monkeypatch)
 
     def refuse(*a, **kw):

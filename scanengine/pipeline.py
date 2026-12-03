@@ -1,7 +1,7 @@
 """Run the selected stages in order, honour dependencies and Stop, and keep run.json current.
 
 After the deterministic `analyse`, two post-scan stages run inside the same engine process, so the
-run page shows them live and Stop works between them: `analyst` (advisory notes from the site's
+the console shows them live and Stop works between them: `analyst` (advisory notes from the site's
 model) and `report` (report.html + report.pdf). Neither can fail the run: the findings written by
 `analyse` are the record, and a model that is down or a machine without Chrome is a failed stage
 with its reason, never a failed scan. A run.json that does not list them (an older caller) runs
@@ -865,7 +865,7 @@ def _print_report(ctx: StageContext, now):
 def _report_estimate(state: RunState, i) -> int | None:
     """NEXT 168 R7: the report stage's estimate, from the device count analyse recorded (its stage counts, as every other
     estimate reads an upstream stage's counts; review r7 SHOULD-2: no second read of inventory.json, which a FIFO could
-    hang outside the Stop check). None without a count. Only for the console's progress and the run page: the report is
+    hang outside the Stop check). None without a count. Only for the console's progress: the report is
     never budgeted or skipped for time."""
     stage = state.stages.get("analyse")
     counts = stage.counts if stage is not None and isinstance(stage.counts, dict) else {}
@@ -917,7 +917,7 @@ def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:
             # never reads it there, and a print never sees its own time (it is written after the PDF)
             stage.counts = {**(stage.counts if isinstance(stage.counts, dict) else {}), "actual_s": actual}
         if name == "analyst" and stage.state in ("done", "failed"):
-            # the run page's analyst panel (and its Ask again button) reads this file; the engine
+            # the analyst page (and its Ask again button) reads this file; the engine
             # never writes `running` here, so a console restart can never mistake a live engine's
             # analyst for one it abandoned (web_analyst.recover_analyst)
             (ctx.run_dir / "analyst.status").write_text(

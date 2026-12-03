@@ -112,8 +112,8 @@
                                       every CVE the lookup decided, with its verdict, as CSV: one
                                       row each — the `ruled_out` ones and the ones the report's
                                       tables hide included — on stdout, or into the file --out
-                                      names; the run page offers the console's own download of
-                                      the same rows
+                                      names; the console offers its own download of the same
+                                      rows
   scan analyst RUN_DIR [--site S]     AI notes (advisory) beside the run: analyst.md/json
   scan import-harness DIR --site S --range CIDR --scanner-ip IP --started ISO [--oui CSV]
   scan eval [CASE]… [--root DIR] [--freeze]
@@ -554,7 +554,7 @@ def cmd_run(args) -> int:
     # reason and its one fix, the shape of every other refusal here — and what stops nothing goes into
     # run.json as `pre_run_gaps`, off this one call, so even a run that stopped at stage one says what
     # this host could not do. `doctor.for_run` drops the approvals this run is not using. This site's
-    # `exceptions.yml` problems ride along, read the way the findings page reads them: an unreadable
+    # `exceptions.yml` problems ride along, read the way the run reader reads them: an unreadable
     # item annotates the run, as the committed template promises, and stops nothing.
     checks = doctor.for_run(doctor.check_site(site, now=now, selected=selected,
                                               tools_infos=infos, kb_meta=_kb_rows(),
@@ -638,7 +638,7 @@ def cmd_run(args) -> int:
                          targets_refused=([dict(r) for r in named.refused_names]
                                           if named is not None else None),
                          # the ports this site asked for beyond its profile's, looked up at run start:
-                         # the run page shows them even when the ports stage never ran
+                         # the console shows them even when the ports stage never ran
                          ports_extra=list(site.ports_extra()) or None,
                          engine_commit=engineversion.engine_commit(),   # which engine built it (ACC1)
                          # D-23: what the profile meant when this run started (profiles.yml is not hashed)
@@ -2242,7 +2242,7 @@ def cmd_doctor(args) -> int:
     analyst_probe = (lambda: _analyst_models(site)) if args.probe else None
     # Everything the doctor is asked to date or to call is handed over, never looked up beside it:
     # the inventory this run would use, the KB store the vulns step would read, this site's
-    # descriptor, and this site's `exceptions.yml` problems — the lines the findings page prints, from
+    # descriptor, and this site's `exceptions.yml` problems — the lines the run reader prints, from
     # the same loader and the same rule ids (`scanengine/exceptions.py`: `problem_lines`), because the
     # template a new site is copied from tells the operator that this command prints one line per
     # unreadable item. A site with no such file gives no lines, which is that loader's own "nothing to
@@ -2607,8 +2607,8 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--confirm")                         # one descriptor kind, vouched for
     d.add_argument("--operator")                        # whose name that confirmation carries
     d.add_argument("--json", action="store_true")       # one object, for the console
-    # the profile decides which stages' tools may stop a run; `standard` is the one the run page and
-    # the New-scan page offer, so it is the one the doctor assumes
+    # the profile decides which stages' tools may stop a run; `standard` is the one the scan pages
+    # offer, so it is the one the doctor assumes
     d.add_argument("--profile", choices=("quick", "standard", "full"), default="standard")
     d.set_defaults(func=cmd_doctor)
     b = sub.add_parser("rebuild")

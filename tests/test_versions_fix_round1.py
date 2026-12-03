@@ -47,8 +47,7 @@ def test_partial_is_a_problem_state_everywhere():
     assert views.failed_stages({"versions": {"state": "partial"}}) == ["versions"]
     assert cli.exit_code(st) == 1
     assert not diff._comparable(st)
-    assert views.STAGE_LABELS["partial"] == "Partial"
-    assert "partial" in (cli.Path(__file__).parents[1] / "app/static/app.js").read_text()
+    assert views.run_label("partial") == "Partial"
 
 
 def test_clean_run_still_exits_zero_and_is_comparable():

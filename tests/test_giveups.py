@@ -60,14 +60,10 @@ def test_nmap_parses_from_the_last_banner_only():
     assert giveups.last_attempt("no banner here\n") == "no banner here\n"
 
 
-def test_gave_up_hosts_is_hidden_in_engine_and_console():
-    from pathlib import Path
-    import re
+def test_gave_up_hosts_is_hidden_in_the_engine():
+    # the console's run-page copy of the list (app.js HIDDEN_COUNTS) went with that page (NEXT 458a)
     from scanengine.run import COUNTS_NOT_SHOWN
     assert "gave_up_hosts" in COUNTS_NOT_SHOWN
-    js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
-    listed = set(re.findall(r'"([^"]+)"', re.search(r"const HIDDEN_COUNTS = \[([^\]]*)\]", js).group(1)))
-    assert "gave_up_hosts" in listed
 
 
 def test_run_schema_is_the_minor_that_adds_scan_link_and_give_up_keys():

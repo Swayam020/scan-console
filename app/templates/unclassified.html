@@ -4,17 +4,13 @@
    specific answer first, and the block they paste as. Below the devices are the two files that answer
    an unknown: this site's own `rules.yml`, and `scope.fragile` for a host that must not be probed.
    Every value here is this run's `inventory.json`, read through app/rundata.py, and the devices are
-   the ones a `role=unknown` filter keeps on the devices page, so the two pages cannot disagree about
-   one inventory. A device's own block is the element carrying `data-device="<address>"` and its
+   the ones /ui Devices shows with no role, so the two cannot disagree about one inventory. A device's own block is the element carrying `data-device="<address>"` and its
    suggestions the one carrying `data-suggestions="<address>"`; id="no-unknowns" is what the page says
-   when there is nothing unclassified. The hooks the tests read, the same kind of hook id="kpis" is on
-   the findings page. #}
-{% from "base.html" import run_links %}
+   when there is nothing unclassified. The hooks the tests read. #}
 {% block title %}Unknowns · {{ run_id }} · {{ site }} · SecureWatch Scan{% endblock %}
 {% block content %}
 <div class="page-head">
-  <p class="crumbs"><a href="/runs">Runs</a> ·
-    <a href="/runs/{{ site }}/{{ run_id }}">{{ run_id }}</a> · unknowns</p>
+  <p class="crumbs"><a href="/ui?site={{ site|urlencode }}&amp;run={{ run_id|urlencode }}">Console</a> · {{ run_id }} · unknowns</p>
   <h1>Unknowns · {{ site }}</h1>
   {% if rows %}
   <p class="lede">No role for {{ rows|length|plural("device") }} of the {{ total }} this run saw: the
@@ -24,8 +20,6 @@
     this page to say anything about.</p>
   {% endif %}
 </div>
-
-{{ run_links(site, run_id, "unclassified") }}
 
 {% if not run_finished %}
 <p class="notice notice-warn">This run is {{ run_label(run.state) }}. Its devices are written by the
@@ -46,10 +40,10 @@
 <section class="panel" id="unknowns">
   {% for d in rows %}
   {# One device, and only this device: its addresses, its hardware addresses, its vendor, every name
-     this run has for it and one row per open port, in the same words the device's own page uses. #}
+     this run has for it and one row per open port, in the same words /ui Devices uses. #}
   <article class="unknown" data-device="{{ d.id }}">
     <div class="panel-head">
-      <h2><a class="mono" href="/runs/{{ site }}/{{ run_id }}/hosts/{{ d.id }}">{{ d.id }}</a>
+      <h2><span class="mono">{{ d.id }}</span>
         {% if d.fragile %}<span class="label">fragile</span>{% endif %}</h2>
       <p class="quiet">{{ d.ports|length|plural("port") }} open; the rules gave it no role.</p>
     </div>

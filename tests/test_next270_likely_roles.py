@@ -326,21 +326,3 @@ def test_n1_round_6d0ce384_the_report_says_how_many_table_entries_were_refused(t
     clean = render_main(trc.build_ctx(tmp_path / "b", site, over={"inventory.json": _report_devices(False),
                                                                "findings.json": {"findings": trc.FINDINGS, "rule_errors": []}}))
     assert "device type table" not in clean
-
-
-def test_n1_round_6d0ce384_the_console_findings_page_lists_the_refused_entries(tmp_path):
-    """The console (loopback only: /runs/*/*/findings is not on security.LAN_ROUTE_PATTERNS) says which entries were refused."""
-    import re
-    from fastapi.testclient import TestClient
-    import ui_fixture
-    from app.main import create_app
-    from app.security import LAN_ROUTE_PATTERNS
-    run_dir, _ = ui_fixture.plant(tmp_path, "full")
-    block = json.loads((run_dir / "findings.json").read_text())
-    client = TestClient(create_app(run_dir.parents[1], run_dir.parents[2] / "sites", port=8765), base_url="http://127.0.0.1:8765")
-    url = f"/runs/{run_dir.parent.name}/{run_dir.name}/findings"
-    assert not any(re.match(pat, url) for pat in LAN_ROUTE_PATTERNS)
-    assert "likely-roles" not in client.get(url).text
-    (run_dir / "findings.json").write_text(json.dumps({**block, "likely_role_errors": [ERR, 7]}))
-    page = client.get(url).text
-    assert ERR in page and "Likely-role table entries that could not be read" in page

@@ -93,7 +93,7 @@ export function mount(host, feed, ctx) {
     try {
       const body = new URLSearchParams({ token: ctx.token });
       const ok = await postForm(`/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(ctx.runId)}/report`, body);
-      ctx.toast(ok === 'busy' ? '<b>A report is already being made for this run.</b> This page checks again in a minute.' : ok === 'slow' ? '<b>The report is taking longer than usual.</b> This page checks again in a minute.' : ok ? '<b>Report made.</b> It is ready to open.' : '<b>The report could not be made.</b> Try again, or check the scan.');
+      ctx.toast(ok === 'busy' ? '<b>A report is already being made for this run.</b> This page checks again in a minute.' : ok === 'slow' ? '<b>The report is taking longer than usual.</b> This page checks again in a minute.' : ok === true ? '<b>Report made.</b> It is ready to open.' : ok && typeof ok.detail === 'string' ? `<b>The report could not be made:</b> ${esc(ok.detail)}` : '<b>The report could not be made.</b> Try again, or check the scan.');   // NEXT 458a: the server's own reason, escaped
       await ctx.markReport(ok === true);                 // every outcome: a failed print may still have written report.html
       if (ok === 'busy') setTimeout(() => ctx.markReport(false), 60000);   // another print (a second tab) is under way
       if (ok === 'slow') setTimeout(() => ctx.markReport(false), 60000);   // the server may still be printing after the 120 s abort (NEXT 94 m-b)
@@ -180,8 +180,13 @@ export function mount(host, feed, ctx) {
     const annex = !ctx.lan && have.annex ? `<a class="btn rp-btn" href="${base}/annex" target="_blank" rel="noopener">Annex</a>` : '';   // NEXT 168: loopback only
     const rep = have.html ? `<a class="btn rp-btn solid" href="${base}/report" target="_blank" rel="noopener">Report</a>${pdf}${annex}` : have.html === false ? `${mk}<span class="rp-quiet rp-none-yet">No report yet</span>` : '';
     const csv = !ctx.lan && ran ? `<a class="btn rp-btn" href="${base}/cves.csv" download>CSV</a>` : '';   // every CVE the lookup decided (loopback only)
+    // NEXT 458a (pen Q2, Q4): what only the old run page linked, loopback only: the analyst page (until 458c) and the run's raw
+    // data files, only the names the feed says this run wrote (feedview RUN_FILES; the route serves that allow-list only)
+    const analystLink = ctx.lan ? '' : `<a class="btn rp-btn" href="${base}/analyst">Analyst notes</a>`;
+    const names = ctx.lan ? [] : [...new Set((feed.state.files || []).map((f) => f && f.name).filter((n) => typeof n === 'string' && /^[a-z][a-z.-]*\.json$/.test(n)))];
+    const data = names.length ? `<span class="rp-note rp-files">Download run data: ${names.map((n) => `<a href="${base}/files/${encodeURIComponent(n)}" download>${esc(n)}</a>`).join(' · ')}</span>` : '';
     const note = CUT.includes(state) ? 'The report of what was found before the stop.' : 'The report lists every device and every match, with what to do.';
-    return `${rep}${csv}<a class="btn rp-btn" href="#/history">Compare in History</a><span class="rp-note">${note}</span>`;
+    return `${rep}${csv}${analystLink}<a class="btn rp-btn" href="#/history">Compare in History</a><span class="rp-note">${note}</span>${data}`;
   };
 
   // page 1 of the client report, as scanengine/templates/report-main.html lays out its cover and page 2: only what this page's

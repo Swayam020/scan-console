@@ -67,7 +67,7 @@ def run(ctx: StageContext) -> StageResult:
                          f"{c['tcp']} from the sweep's readable part, {c['arp_only']} from ARP only, "
                          f"{c.get('via_names', 0)} from names ({status})")
     elif not result.counts.get("live"):
-        # a sweep that found nobody is a fact worth the run page, not a quiet `done` with a zero in
+        # a sweep that found nobody is a fact worth the feed, not a quiet `done` with a zero in
         # a count: say how many hosts, and how the ARP part of the sweep went, in the reason line
         result.reason = f"0 hosts found ({status})"
     return result
@@ -234,7 +234,7 @@ def _ping_families(ctx: StageContext) -> str:
     scope only through a name, and those are never asked), `no reply` (every host was silent, or
     every ping was refused: the subnet did not answer), `used`. Which of these it was is the
     difference between "this box has no ping", "this ping is not ping" and "this range drops ICMP",
-    and a run page that recorded nothing cannot tell a reader any of them."""
+    and a run record that says nothing cannot tell a reader any of them."""
     info = ctx.tools.get("ping")
     if info is None or not info.path:
         return "missing"

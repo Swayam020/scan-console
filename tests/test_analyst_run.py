@@ -122,18 +122,21 @@ def test_console_runs_the_analyst_in_the_background_and_shows_the_page(tmp_path,
     app, client, run_dir = console_with_analyst(tmp_path, monkeypatch)
     resp = client.post(f"/runs/{SITE}/{DONE_ID}/analyst", data={"token": app.state.console.token},
                        follow_redirects=False)
-    assert resp.status_code == 303
+    assert resp.status_code == 303 and resp.headers["location"] == f"/runs/{SITE}/{DONE_ID}/analyst"
     assert wait_status(run_dir) == "done"
     page = client.get(f"/runs/{SITE}/{DONE_ID}/analyst")
     assert page.status_code == 200 and "the run's findings are the record" in page.text
     assert "test/model" not in page.text and "AI-generated" not in page.text   # no model on the page
-    assert f'href="/runs/{SITE}/{DONE_ID}/findings"' in page.text        # F: cites link to findings
+    assert '<span class="cite">[F:' in page.text and "/findings" not in page.text   # cites are tags: the findings page went (458a)
     assert "SMB signing is off on FILE01." in page.text
 
 
-def test_console_analyst_page_is_404_before_any_analysis(tmp_path, monkeypatch):
+def test_console_analyst_page_offers_start_and_no_notes_before_any_analysis(tmp_path, monkeypatch):
+    # NEXT 458a (pen Q2): the analyst page is always there for a run on record; it carries the run page's old Start form
     _app, client, _run = console_with_analyst(tmp_path, monkeypatch)
-    assert client.get(f"/runs/{SITE}/{DONE_ID}/analyst").status_code == 404
+    page = client.get(f"/runs/{SITE}/{DONE_ID}/analyst")
+    assert page.status_code == 200 and "Ask the analyst" in page.text and 'id="advisory"' not in page.text
+    assert client.get(f"/runs/{SITE}/20261112_000000/analyst").status_code == 404   # a run with no record
 
 
 def test_a_second_post_while_running_is_409(tmp_path, monkeypatch):
@@ -144,11 +147,12 @@ def test_a_second_post_while_running_is_409(tmp_path, monkeypatch):
     assert resp.status_code == 409
 
 
-def test_a_failed_analysis_is_shown_on_the_run_page(tmp_path, monkeypatch):
+def test_a_failed_analysis_is_shown_on_the_analyst_page(tmp_path, monkeypatch):
     app, client, run_dir = console_with_analyst(tmp_path, monkeypatch, raw="not json")
     client.post(f"/runs/{SITE}/{DONE_ID}/analyst", data={"token": app.state.console.token})
     assert wait_status(run_dir).startswith("failed")
-    assert "the answer is not JSON" in client.get(f"/runs/{SITE}/{DONE_ID}").text
+    page = client.get(f"/runs/{SITE}/{DONE_ID}/analyst").text
+    assert "the answer is not JSON" in page and "Ask the analyst" in page
 
 
 def test_hostile_text_in_the_analysis_is_escaped(tmp_path, monkeypatch):
@@ -163,12 +167,12 @@ def test_hostile_text_in_the_analysis_is_escaped(tmp_path, monkeypatch):
 
 
 def test_the_analyst_status_endpoint_and_the_page_hook_let_the_page_refresh_itself(tmp_path, monkeypatch):
-    """While the analyst works the run page polls a small status URL and reloads when it is done,
+    """While the analyst works the analyst page polls a small status URL and reloads when it is done,
     instead of asking the reader to reload by hand."""
     app, client, run_dir = console_with_analyst(tmp_path, monkeypatch)
     assert client.get(f"/runs/{SITE}/{DONE_ID}/analyst/status").json() == {"status": None}
     (run_dir / "analyst.status").write_text("running")
     assert client.get(f"/runs/{SITE}/{DONE_ID}/analyst/status").json() == {"status": "running"}
-    page = client.get(f"/runs/{SITE}/{DONE_ID}").text
+    page = client.get(f"/runs/{SITE}/{DONE_ID}/analyst").text
     assert f'data-analyst-status-url="/runs/{SITE}/{DONE_ID}/analyst/status"' in page
     assert "Reload to check" not in page

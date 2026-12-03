@@ -19,7 +19,7 @@ BINARIES = {"nmap": ("nmap",), "nuclei": ("nuclei",), "naabu": ("naabu",), "http
             "ssh-audit": ("ssh-audit",), "ping": ("ping",)}
 RAW_TOOLS = {"nmap", "naabu", "arp-scan"}
 # The tools a stage calls: since M5, every tool in BINARIES. Only these are a gap worth
-# a dashboard warning (a test keeps this in step with the guard.call sites in stages/).
+# a console warning (a test keeps this in step with the guard.call sites in stages/).
 # ping joins as optional, the way arp-scan is: the discover sweep stands without it, the
 # TTL family hint is simply not said.
 STAGE_TOOLS = ("nmap", "nuclei", "naabu", "arp-scan", "nxc", "httpx", "testssl", "ssh-audit",

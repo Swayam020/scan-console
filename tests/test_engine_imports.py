@@ -36,13 +36,13 @@ def test_the_engine_modules_import_with_no_console_and_no_web_framework():
     assert got.stdout.splitlines()[0] == "False False []"
 
 
-def test_the_console_and_the_engine_ask_one_and_the_same_role_rule():
-    """One rule, two readers: the console's private name is the engine's own function, so a KPI
-    count and the `role=unknown` filter cannot drift apart by one copy of the fallback."""
-    from app.web_hosts import _role
+def test_the_unknowns_page_and_the_engine_ask_one_and_the_same_role_rule():
+    """One rule, two readers: the unknowns page's rule (scanengine.unclassified) is the role layer's own function, so the
+    count and the list cannot drift apart by one copy of the fallback (the hosts page's copy went, NEXT 458a)."""
+    from scanengine import unclassified
     from scanengine.roles import role
 
-    assert _role is role
+    assert unclassified.device_role is role
     assert role({"role": "printer"}) == "printer"        # the run's own word, kept as written
     for junk in (None, "", ["linux"], 7):
         assert role({"role": junk}) == "unknown"         # a null, an empty word, a list, a number

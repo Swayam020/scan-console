@@ -47,7 +47,6 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 from app import quickstart_launch
-from app.console import unreadable_row
 from app.quickstart_launch import QUICKSTART_DIR, QuickstartLauncher, build_argv, call_paths, launch
 from scanengine.auditlog import append as audit_append
 from scanengine.run import RUN_ID_RE, RunState, now_iso, private_mkdir, run_id_ok
@@ -239,7 +238,7 @@ def _run_key(rec: dict) -> str | None:
 
 def stop_fields(phase: dict) -> dict:
     """The five stop fields of a `quickstart_phase()` dict, each NO_STOP_FIELDS' value when absent
-    (the state route's and the run page's `own`: one shape)."""
+    (the state route's `own`: one shape)."""
     return {key: phase.get(key, default) for key, default in NO_STOP_FIELDS.items()}
 
 
@@ -661,18 +660,6 @@ def kill_tool_groups(run_dir: Path, tools: dict | None,
         _kill_group(pgid)
         killed.append(pgid)
     return killed
-
-
-def _decode_tail(chunk: bytes) -> str:
-    """Decode a tail cut at a byte boundary: one partial character at either end is dropped."""
-    for lead in range(4):                                  # a continuation byte without its lead
-        part = chunk[lead:] if lead else chunk
-        for drop in range(4):                              # a lead byte whose bytes got cut off
-            try:
-                return (part[:len(part) - drop] if drop else part).decode("utf-8")
-            except UnicodeDecodeError:
-                continue
-    return ""
 
 
 def _elapsed(started: str | None, now: datetime) -> int | None:
@@ -1381,7 +1368,7 @@ class ScanManager:
     def failed_stop(self, site: str, run_id: str) -> str | None:
         """The note (TOOL_LEFT_RUNNING / TOOLS_UNCHECKED) of a failed stop of exactly this run whose tool
         lives on or cannot be checked (O-1, `_tool_left_locked`, re-checked here as on every phase
-        read), else None. Read only, under the lock: the run page says it after a reload, when the
+        read), else None. Read only, under the lock: the feed says it after a reload, when the
         slot has freed and `own` is null (P2 final I-1)."""
         with self._lock:
             left = self._tool_left_locked()
@@ -1474,11 +1461,11 @@ class ScanManager:
         return self._run_stop_sequence(slot, proc, run_dir) or "not_stopped"
 
     def stop(self, site: str, run_id: str) -> bool:
-        """The classic stop route's: this console's own run goes through the one stop sequence
+        """The direct stop: this console's own run goes through the one stop sequence
         `stop_own` uses (SIGINT; after stop_grace the forced kill of the engine's session and every
         tool group the guard wrote down, late ones included, unless the post-scan wait applies), once:
         a run already `stopping` is not signalled again. It returns True whatever that sequence found
-        (R3, G5: this route has never said more; the run page's Stop uses `stop_own`).
+        (R3, G5: this method has never said more; the /ui Stop uses `stop_own`).
 
         A run this console is not running is stopped rather than refused when its engine has already
         died: those tool groups are precisely what nothing else can reach, and its run.json is still
@@ -1698,7 +1685,7 @@ class ScanManager:
 
     def _report_junk_pgids(self, run_dir: Path, junk: list[str]) -> str:
         """Say the one sentence in the two places a person looks — this process's stderr, as it
-        happens, and this site's guard log, the file the scope page shows (one record, in the
+        happens, and this site's guard log (one record, in the
         guard's own shape, so its row reads like every other row there) — and hand it back."""
         if not junk:
             return ""
@@ -1744,55 +1731,6 @@ class ScanManager:
         status["current_stage"] = next(
             (name for name, s in state.stages.items() if s.state == "running"), None)
         return status
-
-    def log_tail(self, site: str, run_id: str, max_bytes: int = 16384) -> str:
-        """The tail of what the run is doing now: the running stage's own log, else the engine's."""
-        run_dir = self._run_dir(site, run_id)
-        if run_dir is None or max_bytes <= 0:
-            return ""
-        status = self.status(site, run_id)
-        stage = status.get("current_stage") if status else None
-        paths = []
-        if stage in STAGE_LOGS:                            # a stage name is still just a name
-            logs = [p for pattern in STAGE_LOGS[stage] for p in run_dir.glob(pattern)
-                    if p.is_file()]
-            if logs:
-                paths.append(max(logs, key=lambda p: p.stat().st_mtime))
-        paths.append(self.runs_root / site / f".{run_id}.engine.log")
-        for i, path in enumerate(paths):
-            try:
-                data = path.read_bytes()
-            except OSError:
-                continue
-            text = _decode_tail(data[-max_bytes:])
-            if stage == "web" and i < len(paths) - 1:      # NEXT 388(c): a web log shows its stderr side, or nothing
-                return "\n".join(web_log_lines(text.splitlines()))
-            return text
-        return ""
-
-    def history(self, site: str | None = None) -> list[dict]:
-        """Every run folder of a run id's shape, newest first, from every site or one: a run whose
-        run.json we can read as its own state says, and one whose run.json exists and we cannot read
-        as `unreadable` (audit item 7) — a run a power loss left half-written is a run that happened,
-        and a list that drops it says it never did. A run id starts with its start time, so the ids
-        sort in that order; junk, and a run-id folder with no run.json at all, is not a run."""
-        rows = []
-        for run_dir in self._run_dirs(site):
-            state = self._load(run_dir)
-            if state is None:
-                if not (run_dir / "run.json").is_file():
-                    continue                            # an empty or foreign folder, not a run
-                row = unreadable_row(run_dir)
-            else:
-                row = asdict(state)
-                row["hypervisor_signatures"] = state.signatures()   # fail-closed, as status() (hv5e SHOULD-1)
-                # SAFETY NEXT 205: the same read as status(): run.json says `running` only while we can see a live engine
-                if row["state"] == "running" and not self._engine_alive(run_dir.parent.name, run_dir.name, run_dir):
-                    row["state"] = "interrupted"
-            row["site"], row["run_id"] = run_dir.parent.name, run_dir.name   # the path is the truth
-            rows.append(row)
-        rows.sort(key=lambda row: row["run_id"], reverse=True)
-        return rows
 
     # -- recovery ------------------------------------------------------------------------------
 

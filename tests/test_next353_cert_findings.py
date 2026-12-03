@@ -391,4 +391,4 @@ def test_under_a_day_after_a_1530_start_reads_within_a_day_with_the_site_zone_ti
 def test_the_annex_lists_each_past_end_certificate_as_a_service_line(tmp_path):
     run, data = run_all(tmp_path, [row("192.0.2.10", t=tls("2025-01-01T00:00:00Z")), row("192.0.2.10", 8443, t=tls("2025-01-01T00:00:00Z"))])
     c = _c(_annex(tmp_path / "x", data["cert_notes"]))
-    assert "192.0.2.10:443" in c and "192.0.2.10:8443" in c and "findings page" in c
+    assert "192.0.2.10:443" in c and "192.0.2.10:8443" in c and "report's findings section" in c

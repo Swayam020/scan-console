@@ -180,8 +180,8 @@ class Retention:
     keep_last: int = 3                   # newest runs kept of every class
     trash: bool = True                   # move purged files to a trash folder, do not delete them
     trash_days: int | None = 7           # how long the trash keeps them; None: never expires
-    # 8 MiB, not 64: the scope page reads an audit log over every request, newest lines first
-    # (app/web_scope.py::_audit_tail), and a rotation is one more file it then has to reach into
+    # 8 MiB, not 64: keeps a site's audit log small enough to read whole; a rotation is one more
+    # file a reader then has to reach into
     audit_max_bytes: int = 8 * 1024 * 1024
 
 

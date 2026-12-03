@@ -151,7 +151,7 @@ def _device_name(device: dict) -> str:
 
 
 def _kpis(devices: list[dict], findings: list[dict], wazuh: dict | None, is_fragile=None) -> dict:
-    # what the run itself claims, as app.rundata.kpis does: every device must say its agent state
+    # what the run itself claims: every device must say its agent state
     # was looked up, and a run that found no devices proves nothing either
     checked = bool(devices) and all(d.get("wazuh_checked") for d in devices)
     # monitored = an active agent; one installed but silent is its own count, never "covered"
@@ -214,8 +214,8 @@ def _expand_findings(findings: list[dict], devices: list[dict], items: list,
     """Worst first, each hit carrying the addresses its device answered on as well as the name, and
     every device the SITE has excepted carrying what that exception says of it under `accepted`
     (None for every other device, the finding naming no exception at all included). A finding is
-    accepted as a whole only when every device of it is — the rule the findings page applies too,
-    the one function `site_exceptions.accepted` — and then the annotation the card prints is the
+    accepted as a whole only when every device of it is — the one rule `site_exceptions.accepted`
+    applies — and then the annotation the report prints is the
     acceptance that lapses first, the date that answer is given by, so the line under the action and
     the dates beside the devices cannot disagree."""
     by_id = {d["id"]: d for d in devices}
@@ -627,7 +627,7 @@ SITE_LISTED_WORDS = "listed fragile by this site (scope.fragile)"
 
 
 def fragile_reason(auto_fragile, nets: tuple, ips) -> str | None:
-    """Why a fragile device is fragile, in the words the console host page shows (DQ2,
+    """Why a fragile device is fragile, in the words the report shows (DQ2,
     PEN-RECS-24N-2). The site's own scope.fragile (`nets`) wins: a device with any site-listed
     address is the site's, as section 7 counts it (`_auto_method`). Otherwise the scanner's
     signature and its why, for the first of the device's addresses (in its own order) the run's

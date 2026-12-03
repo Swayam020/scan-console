@@ -1,5 +1,6 @@
-"""P2 Task 5: Stop and progress end to end from the run page (spec §8 E2E), and the render kit's stop
-knobs. The app as `create_app` builds it, over the fake engines of both kinds (tests/fake_engine.py,
+"""P2 Task 5: Stop and progress end to end (spec §8 E2E), and the render kit's stop knobs. The run page and its /status
+went with the old pages (NEXT 458a): Stop's source is now read where /ui reads it (the state route's stop fields, P2b
+item 5) and progress where /ui reads it (the state route and the run's feed). The app as `create_app` builds it, over the fake engines of both kinds (tests/fake_engine.py,
 tests/fake_quickstart.py), through tests/test_p2_stop_end_to_end.py's `Rig`; signals are counted at
 the sender, one layer (tests/test_manager_stop_own.py's `sent`). Synthetic data only (RFC 5737), no
 network, no real scan."""
@@ -18,22 +19,22 @@ KINDS = ("classic", "quickstart")
 STOP_FIELDS = {"kind", "stoppable", "stopping", "stop_failed", "stop_phase"}
 
 
-def run_page_status(rig, run) -> dict:
-    r = rig.client.get(f"/runs/{run.site}/{run.run_id}/status")
-    assert r.status_code == 200, r.text
-    return r.json()
+def own_of(rig) -> dict:
+    """The state route's stop fields: what /ui's Stop reads (uistop.js)."""
+    state = rig.state()
+    return {k: state[k] for k in STOP_FIELDS}
 
 
-def stop_from_the_run_page(kind, rig_of, sent):  # noqa: F811
-    """Start a run of `kind`, read Stop's source the way the run page does (its `/status` `own`),
-    and POST the stop with that page's run id."""
+def stop_from_the_console(kind, rig_of, sent):  # noqa: F811
+    """Start a run of `kind`, read Stop's source the way /ui does (the state route's stop fields), and POST the stop with
+    the run id the state route names."""
     rig = rig_of(kind)
     run = rig.start()
-    own = run_page_status(rig, run)["own"]
-    assert set(own) == STOP_FIELDS
+    own = own_of(rig)
     assert own["kind"] == kind and own["stoppable"] is True
     assert own["stopping"] is False and own["stop_failed"] is False
-    r = rig.post(action="stop", run=run.run_id)              # the id the run page was opened on
+    assert (rig.state()["site"], rig.state()["run_id"]) == (run.site, run.run_id)
+    r = rig.post(action="stop", run=run.run_id)              # the id the state route named
     assert r.status_code == 202, r.text
     assert r.json() == {"stopped": run.run_id, "status": "stopped"}
     assert len(sigints(sent)) == 1
@@ -61,21 +62,21 @@ def stop_from_the_run_page(kind, rig_of, sent):  # noqa: F811
     assert after["kind"] is None and after["stop_phase"] is None
     assert {k: after[k] for k in ("stoppable", "stopping", "stop_failed")} == dict.fromkeys(
         ("stoppable", "stopping", "stop_failed"), False)
-    assert run_page_status(rig, run)["own"] is None          # a finished run has no Stop
+    assert own_of(rig)["kind"] is None                       # a finished run has no Stop
 
 
-def test_stop_a_classic_run_from_its_run_page(rig_of, sent):  # noqa: F811
-    stop_from_the_run_page("classic", rig_of, sent)
+def test_stop_a_classic_run_from_the_console(rig_of, sent):  # noqa: F811
+    stop_from_the_console("classic", rig_of, sent)
 
 
-def test_stop_a_quickstart_run_from_its_run_page(rig_of, sent):  # noqa: F811
-    stop_from_the_run_page("quickstart", rig_of, sent)
+def test_stop_a_quickstart_run_from_the_console(rig_of, sent):  # noqa: F811
+    stop_from_the_console("quickstart", rig_of, sent)
 
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_progress_on_the_state_route(kind, rig_of, sent, monkeypatch):  # noqa: F811
     """A fake whose running step carries `estimate_s` 100 (FAKE_ESTIMATE_S): the state route's run
-    and the run page's `/status` give the step's plain name and its percent, rising with the clock,
+    and the run's feed (what /ui's Live reads) give the step's plain name and its percent, rising with the clock,
     capped at 95, then `step_over`. The clock is progress's own, stepped from the stage's start."""
     import app.scanprogress as scanprogress
     rig = rig_of(kind)
@@ -90,8 +91,8 @@ def test_progress_on_the_state_route(kind, rig_of, sent, monkeypatch):  # noqa: 
     for elapsed in (10, 40, 99, 100, 500):
         clock[0] = began + elapsed
         card = rig.state()["run"]
-        page = run_page_status(rig, run)["progress"]
-        assert page == {k: card[k] for k in ("step_name", "step_pct", "step_over")}
+        feed = rig.client.get(f"/api/runs/{run.site}/{run.run_id}/feed").json()["progress"]
+        assert {k: feed[k] for k in ("step_name", "step_pct", "step_over")} == {k: card[k] for k in ("step_name", "step_pct", "step_over")}
         seen.append((card["step_pct"], card["step_over"]))
     from app.feedview import STAGE_CATALOG
     assert card["step_name"] == STAGE_CATALOG[name]["plain"]
@@ -154,8 +155,8 @@ def test_the_kit_stop_fails_gives_not_stopped_and_stop_failed(kind, rig_of, sent
         engine = rig.manager._active["proc"]
         r = rig.post(action="stop", run=run.run_id)
         assert r.status_code == 409 and r.json()["error"] == "not_stopped", r.text
-        own = run_page_status(rig, run)["own"]
-        assert own is not None and own["stop_failed"] is True and own["stoppable"] is False
+        own = own_of(rig)
+        assert own["kind"] == kind and own["stop_failed"] is True and own["stoppable"] is False
         assert held.engines == [engine]                       # the real child, kept for the kit to reap
         assert engine.poll() is None                          # the stub's SIGINT never reached it
         assert all(pid != engine.pid for _, pid, _ in sigints(sent))

@@ -536,7 +536,7 @@ def test_the_log_moves_into_the_site_and_quickstart_is_pruned(qs, runs_root):
     assert paths.answer.exists()                           # the child's stdout is still open on it
     with open(site_log, "a") as log:
         log.write("engine: a line in the moved log\n")
-    assert "a line in the moved log" in m.log_tail(site, run_id)
+    assert "a line in the moved log" in site_log.read_text()
     assert purge.classify(site_log.name) == "raw"
     assert purge._belongs_to(site_log.name) == (run_id, True)
     assert m.stop(site, run_id)

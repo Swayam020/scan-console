@@ -74,7 +74,7 @@ def _where(url) -> str:
 
 def _expired_finding(dev: dict, url: str) -> dict:
     # title and action stay generic: the plan merges every finding of a rule into one item and reads the first one's words;
-    # the service is carried in `where` (printed per finding on the findings page, and in annex C)
+    # the service is carried in `where` (printed per finding in the report's findings section and in annex C)
     where = _where(url)
     return {"rule": RULE_EXPIRED, "severity": "low",
             "title": "A web service showed a certificate past its end date",

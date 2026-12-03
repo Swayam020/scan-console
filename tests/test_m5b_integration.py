@@ -112,10 +112,6 @@ def test_the_vulns_step_writes_vulns_json_from_the_kb(tmp_path, no_network):
     totals = vulns_context(vulns_mod.load_vulns(run), inventory.build(run, {}, SCOPE), None, None,
                            vulns_mod.load_ruled_out(run))["totals"]
     assert {k: res.counts[k] for k in vulns_mod.STAGE_TOTALS} == {k: totals[k] for k in vulns_mod.STAGE_TOTALS}
-    # as the console's stage table speaks it
-    from app.views import counts_text
-    assert counts_text(res.counts) == ("services 3 · services without product 1 · versions not exact 0 · matches 3 · kev 0 · "
-                                       "likely 0 · possible 3 · ruled out 1")
 
 
 def test_a_missing_kb_skips_the_step_with_a_note_and_creates_nothing(tmp_path, no_network):
@@ -217,17 +213,10 @@ def test_the_pipeline_records_a_skipped_vulns_step_and_still_analyses(tmp_path, 
     assert v.state == "skipped" and "no vulnerability knowledge base" in v.reason
     assert state.stages["analyse"].state == "done"
     saved = json.loads((run / "run.json").read_text())
-    assert saved["stages"]["vulns"]["reason"] == v.reason       # what the run page shows
+    assert saved["stages"]["vulns"]["reason"] == v.reason       # what /ui's stage list shows (the feed reads run.json)
+    assert "scan update-kb" in v.reason                          # the note the old run page's stage table pinned (NEXT 458a)
     devices = json.loads((run / "inventory.json").read_text())
     assert all("vulns" not in d for d in devices)                # not looked up: no claim
-
-
-def test_the_run_page_shows_the_skipped_vulns_note(tmp_path, no_network):
-    from app.web_runs import _stage_rows
-    run, state = _pipeline(tmp_path, tmp_path / "absent.sqlite")
-    rows_ = _stage_rows(json.loads((run / "run.json").read_text()))
-    v = next(r for r in rows_ if r["name"] == "vulns")
-    assert v["state"] == "skipped" and "scan update-kb" in v["reason"]
 
 
 def test_rebuild_reruns_the_vulns_step_and_records_it(tmp_path, monkeypatch, no_network):

@@ -61,14 +61,14 @@ def run_id_ok(run_id: str) -> bool:
 # The run states whose artefacts are all there, so a reader may treat the run as finished: `done`,
 # `partial` (it finished, naming the scan stage that failed) and `imported` (a harness run
 # `scan import-harness` recorded whole). The engine owns the tuple because a keep rule inside it
-# cannot import the app; app.rundata aliases it, so every page's import still resolves (M7b).
+# cannot import the app; app.rundata aliases it, so the console's import still resolves (M7b).
 COMPLETE = ("done", "partial", "imported")
 # run.json's schema, "MAJOR.MINOR" (SCH1-min). A file without the key was written before it existed
 # and is 1.0. A newer minor only adds keys, which `load` ignores; a newer major may change what a key
 # means, so `load` refuses it rather than misread a run. Bump the minor for an added key, the major
 # only for a change an older engine would misread.
-# stage counts run.json keeps but no reader prints as a count (the console's stage table and the client
-# report's): an address list (Z3's ports fallback; its _count is shown instead), the estimate's basis
+# stage counts run.json keeps but no reader prints as a count (the client report's): an address list
+# (Z3's ports fallback; its _count is shown instead), the estimate's basis
 # and its fallback reason (Z4). One tuple, so the two readers cannot drift (Z0 final review S1).
 COUNTS_NOT_SHOWN = ("estimate_basis", "auto_fragile_fallback", "estimate_extra_error",
                      "gave_up_hosts",   # GIVEUP-1: the per-service give-up rows; the stage shows the number
@@ -148,8 +148,8 @@ class RunState:
     # good name still says out loud that the other got nothing. Both None for a range-only run.
     targets: list[dict] | None = None
     targets_refused: list[dict] | None = None
-    # the site's `ports: extra:` as the run started, a preset name already looked up: the run page
-    # can show the final list even when the ports stage never ran. None for a site with no block.
+    # the site's `ports: extra:` as the run started, a preset name already looked up: so the run
+    # can use the final list even when the ports stage never ran. None for a site with no block.
     ports_extra: list[int] | None = None
     # the git commit of the engine that wrote this run (scanengine.engineversion): None outside a git checkout and for
     # a run.json written before this key existed. ACC1's index (`scan validate --all`) compares runs by it.

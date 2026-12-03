@@ -1068,7 +1068,7 @@ def _words(value, cap: int) -> str | None:
 
 def free_authorisation(status: dict | None, engagement: dict | None) -> dict | None:
     """SAFETY (UI polish #16, 28 Nov; UI-EFFORT-1 authorisation words): what authorised a free run (D-24a), for the
-    Settings page: the one sentence the report cover and the run page print (scanengine.acktext, so the three cannot
+    Settings page: the one sentence the report cover and this page print (scanengine.acktext, so the two cannot
     word it differently) and the run's free-run limit in hours: run.json `free_run_hours` (NEXT 236, recorded at start), else
     today's authority.FREE_RUN_MAX (ONECLICK-1) with `free_run_hours_recorded` False. Display only: the guard enforces not_after.
     None for an engagement run (its approver is the engagement), and for a run whose record is missing or not a record:

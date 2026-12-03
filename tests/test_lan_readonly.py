@@ -318,14 +318,12 @@ def test_get_scans_new_and_the_dashboard_are_closed_in_lan_mode(tmp_path):
 def test_loopback_instance_needs_no_password_and_still_offers_a_new_scan(tmp_path):
     _app, client = loopback_client(tmp_path)
     assert client.get("/", follow_redirects=False).headers["location"] == "/ui"     # P2b: / opens the new console
-    resp = client.get("/classic")                                                  # the classic dashboard, kept by URL
-    assert resp.status_code == 200
-    assert "New scan" in resp.text
-    assert 'href="/scans/new"' in resp.text
-    assert "internal and sensitive" not in resp.text
-    assert client.get("/scans/new").status_code == 200
-    # a write is not refused as read-only: it reaches the handler (wrong token → 403 token)
-    stop = client.post(f"/runs/{SITE}/{RUN_ID}/stop", data={"token": "wrong"})
+    ui = client.get("/ui")                                                         # the console (/classic went, NEXT 458a)
+    assert ui.status_code == 200 and "internal and sensitive" not in ui.text
+    assert client.get("/scans/new").status_code == 200                             # the /ui Advanced form's server (until 458d)
+    # a write is not refused as read-only: it reaches the handler (wrong token → 403 token); the run page's POST stop went
+    # with it (458a), so the console's own Stop is the write here
+    stop = client.post("/ui/scan", data={"token": "wrong", "action": "stop", "run": RUN_ID})
     assert stop.status_code == 403
     assert security.TOKEN_ERROR in stop.text or "token" in stop.text.lower()
     assert stop.text != security.READ_ONLY

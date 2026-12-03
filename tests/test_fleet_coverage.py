@@ -435,34 +435,6 @@ def _fleet_finding(**over):
                  "classified_with": {"scope_sha256": SHA, "ranges": RANGES}}, **over)
 
 
-def _console(tmp_path):
-    from test_web_findings import build
-    from test_web_findings import plant as web_plant
-    from test_report_context import make_site
-    runs_root, client = build(tmp_path)
-    make_site(tmp_path / "sites", name="lab")
-    web_plant(runs_root, "20261112_140000", devices=[], findings=[_fleet_finding()])
-    return client
-
-
-def test_r2_the_console_findings_page_shows_the_agents_evidence(tmp_path):
-    from test_web_findings import card_html, visible
-    body = _console(tmp_path).get("/runs/lab/20261112_140000/findings").text
-    card = visible(card_html(body, "fleet-agent-dark-inscope"))
-    for text in ("pc-inside", "192.0.2.20", "disconnected", "3 days", "in scope",
-                 "address unknown"):
-        assert text in card, text
-    assert "None" not in card and "unknown" in card
-
-
-def test_r2_fix_next_on_the_dashboard_shows_the_agents_too(tmp_path):
-    body = _console(tmp_path).get("/classic").text
-    panel = body[body.index("Fix next"):]
-    panel = panel[:panel.index("</section>")]
-    assert "pc-inside" in panel and "192.0.2.20" in panel and "2 agents" in panel
-    assert "None" not in panel
-
-
 def test_r3_the_analyst_is_told_about_device_less_findings_and_sees_the_fleet_ids(tmp_path):
     from scanengine import analyst
     prompt = (Path(analyst.__file__).parent / "templates" / "analyst-system.txt").read_text()

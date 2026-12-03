@@ -20,13 +20,6 @@ def _product_key(product: str) -> str:
     return _SERVER_TIME_RE.sub("", product or "").strip()
 
 
-def profiles_comparable(a: str, b: str) -> bool:
-    """For the compare page only (comparable_runs and the pair check): same profile, or either
-    run was imported from a harness, which the page then flags with a warning. previous_run does
-    not use this: the automatic baseline stays same-profile."""
-    return a == b or a == IMPORTED or b == IMPORTED
-
-
 def _key(device: dict) -> str:
     return device["macs"][0] if device.get("macs") else device["id"]
 

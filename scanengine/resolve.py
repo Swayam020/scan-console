@@ -147,7 +147,7 @@ def _refusal(scope: Scope, addr_text: str, exclude: frozenset[str]) -> str:
 
 
 def _matched(name: str, patterns: tuple[HostPattern, ...]) -> str:
-    """The entry that admitted this name, so a run page can say why an unexpected subdomain under an
+    """The entry that admitted this name, so the console can say why an unexpected subdomain under an
     approved wildcard was accepted; '' when the site's file says nothing about the name."""
     try:
         normalised = normalise(name)

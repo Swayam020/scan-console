@@ -463,13 +463,8 @@ def test_the_fallback_says_its_size_as_a_number(tmp_path):
     assert result.counts["auto_fragile_fallback_count"] == 1
 
 
-def test_the_run_page_prints_the_fallback_count_not_the_list():
-    """Item 5: views.counts_text and app.js both hide the address list; the count stays."""
-    from app import views
-    counts = {"hosts": 4, "auto_fragile_fallback": [{"ip": D, "reason": FALLBACK}],
-              "auto_fragile_fallback_count": 1}
-    text = views.counts_text(counts)
-    assert text == "hosts 4 · auto fragile fallback count 1"
-    assert D not in text
-    js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text()
-    assert '"auto_fragile_fallback"' in js and "HIDDEN_COUNTS" in js
+def test_the_address_list_is_a_count_nobody_prints():
+    """Item 5: the address list is one of the counts no reader prints (scanengine.run COUNTS_NOT_SHOWN, which the report's
+    stage table reads); its count stays. The run page's twin (views.counts_text, app.js) went with that page (NEXT 458a)."""
+    from scanengine.run import COUNTS_NOT_SHOWN
+    assert "auto_fragile_fallback" in COUNTS_NOT_SHOWN and "auto_fragile_fallback_count" not in COUNTS_NOT_SHOWN
