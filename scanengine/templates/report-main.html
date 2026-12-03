@@ -110,6 +110,22 @@
 {# ---------------------------------------------------------------- page 3: fix first #}
 <section class="page" id="fix-first">
 <div class="kick"><span class="tab">2</span>Fix first</div>
+{% if kev_first %}
+<div class="kev-first" id="kev-first">
+<h2>{{ kev_first["title"] }}</h2>
+{% if kev_first["items"] %}
+<p class="note">{{ kev_first["means"] }}</p>
+<ul>
+{% for it in kev_first["items"] %}<li><span class="mono">{{ it["cve"] }}</span>{% for d in it["devices"] %}
+<span class="mut">{% if d["name"] and d["name"] != d["id"] %}{{ d["name"] }} (<span class="mono">{{ d["id"] }}</span>){% else %}<span class="mono">{{ d["id"] }}</span>{% endif %}{% if d["check_first"] %} - check first (version banner only){% endif %}</span>{% if not loop.last %}; {% endif %}{% endfor %}
+{% if it["check_first"] %}<span class="check-first">check first</span>{% endif %}</li>
+{% endfor %}
+</ul>
+{% else %}
+<p class="note">{{ kev_first["empty_line"] }}</p>
+{% endif %}
+</div>
+{% endif %}
 <h1>Start at the top{% if plan.kev_fixes and not plan.kev_unlisted %}: <span class="hl">{% if plan.kev_fixes == 1 %}one fix is for a flaw{% else %}{{ plan.kev_fixes }} fixes are for flaws{% endif %} attackers already use</span>{% endif %}.</h1>
 {% if plan.kev_unlisted %}<p class="note" id="kev-not-checked"><b>{{ plan.kev_words }}.</b> A count of problems attackers already use is not given, because it could not be checked in this scan.</p>{% endif %}
 <p class="lede">One ranked plan: confirmed problems first, known-exploited ones at the top, with what to do and how many devices each fix reaches.</p>
