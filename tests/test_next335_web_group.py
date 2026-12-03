@@ -199,3 +199,46 @@ def test_the_role_pass_strips_it_until_web_is_done():
     assert likely_roles.strip(d, {"discover", "ports"})["web_services"] == {}
     assert likely_roles.strip(d, {"discover", "ports", "web"})["web_services"] == d["web_services"]
     assert "web_services" not in likely_roles.strip(dict(t.DEVICES[0]), {"discover"})
+
+
+# ---- r1 (pen 3 Dec, C6: what a client view may show) ----
+
+PLANT = {"x-check": [{"ip": "192.0.2.99", "port": 4433, "results": 7}]}   # values no other fixture field holds
+
+
+def test_r1_the_lan_view_never_carries_web_services(tmp_path):
+    """The feed builds its device records from named fields (feedview: the web area sends `http` and `web`); lan_view copies
+    only its allow-lists. A planted `web_services` on every device reaches neither the owner's feed nor the LAN view."""
+    import ui_fixture
+    from app.feedview import FileMemo, lan_view, snapshot
+    from app.manager import ScanManager
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    inv = run_dir / "inventory.json"
+    devices = json.loads(inv.read_text())
+    for d in devices:
+        d["web_services"] = PLANT
+    inv.write_text(json.dumps(devices))
+    runs_root = run_dir.parents[1]
+    status = ScanManager(runs_root).status(run_dir.parent.name, run_dir.name)
+    snap = snapshot(runs_root, run_dir.parent.name, run_dir.name, status, memo=FileMemo(), sites_root=runs_root.parent / "sites")
+    for shape in (snap, lan_view(snap)):
+        text = json.dumps(shape, default=str)
+        assert "web_services" not in text and "x-check" not in text and "4433" not in text
+
+
+def test_r1_where_range_checks_port_and_results():
+    dev = "192.0.2.10"
+    assert webgroup.where([{"ip": dev, "port": 0, "results": 1}, {"ip": dev, "port": 65536, "results": 1},
+                           {"ip": dev, "port": -1, "results": 1}, {"ip": dev, "port": 22, "results": 0}], dev) == ""
+    assert webgroup.where([{"ip": dev, "port": 1, "results": 1}, {"ip": dev, "port": 65535, "results": 2}], dev) \
+        == "port 1, port 65535 (2 results)"
+
+
+def test_r1_the_analyst_stage_facts_carry_checks_not_raw_lines(tmp_path, site):  # noqa: F811
+    from scanengine import analyst
+    run_dir, _ = _run(tmp_path)
+    facts = {f["id"]: f["data"] for f in analyst.build_facts(run_dir, site, t.NOW)["facts"]}
+    assert facts["S:web"]["counts"] == {"checks": 4, "nuclei_lines_dropped": 0}
+    old, _ = _run(Path(str(tmp_path) + "-old"), counts={"findings": 7})
+    facts = {f["id"]: f["data"] for f in analyst.build_facts(old, site, t.NOW)["facts"]}
+    assert facts["S:web"]["counts"] == {"findings": 7}

@@ -65,7 +65,7 @@ def _usable(entry) -> bool:
     except ValueError:
         return False
     port, n = entry.get("port"), entry.get("results")
-    return (port is None or _port(port) is not None) and _port(n) is not None and n >= 1
+    return (port is None or (_port(port) is not None and 1 <= port <= 65535)) and _port(n) is not None and n >= 1
 
 
 def where(entries, device_id: str) -> str:

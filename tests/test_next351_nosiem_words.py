@@ -136,3 +136,38 @@ def test_the_analyst_gap_says_not_part_of_this_scan(tmp_path):
 def test_another_skip_keeps_its_gap_words(tmp_path):
     gaps = _facts(tmp_path, web=StageState(state="skipped", reason="needs ports"))
     assert "stage web was skipped: needs ports" in gaps
+
+
+# ---- r1 (pen 3 Dec): the new UI's "This scan" panel (pages/home.js), the product ----
+
+from test_next205_home_dead_stage_node import run_home  # noqa: E402,F401  (ui-3's node harness, the real home.js)
+from test_l98_js_modules_parse import needs_node        # noqa: E402
+
+OFF = {"name": "wazuh", "state": "skipped", "reason": NO_SIEM}
+
+
+def _rows(out):
+    return {b: (k, w) for k, b, w in out["rows"]}
+
+
+@needs_node
+def test_r1_home_a_step_of_only_the_no_siem_stage_is_not_part_of_this_scan(run_home):  # noqa: F811
+    out = run_home(ends=["stopped"], stages=[{"name": "discover", "state": "done"}, OFF, {"name": "vulns", "state": "stopped"}])
+    assert _rows(out)["What runs on each device"] == ("skipped", "not part of this scan"), out
+
+
+@needs_node
+def test_r1_home_the_no_siem_stage_never_words_its_step(run_home):  # noqa: F811
+    out = run_home(ends=["stopped"], stages=[{"name": "web", "state": "done"}, OFF, {"name": "vulns", "state": "stopped"}])
+    assert _rows(out)["What runs on each device"] == ("done", "done"), out          # was "done" too: unchanged
+    out = run_home(ends=["stopped"], stages=[{"name": "smb", "state": "skipped", "reason": "nxc not installed"}, OFF,
+                                             {"name": "vulns", "state": "stopped"}])
+    assert _rows(out)["What runs on each device"] == ("skipped", "skipped"), out    # another skip keeps its word
+    out = run_home(ends=["stopped"], stages=[dict(OFF, reason=NO_SIEM + "; x"), {"name": "vulns", "state": "stopped"}])
+    assert _rows(out)["What runs on each device"] == ("skipped", "skipped"), out    # a head match is no key
+
+
+def test_r1_home_twin_holds_the_same_reasons():
+    js = (ROOT / "app/static/ui/pages/home.js").read_text()
+    assert sorted(_js_list(js, "CONFIGURED_OFF")) == sorted(CONFIGURED_OFF)
+    assert "const offStage = (x) => x.state === 'skipped' && CONFIGURED_OFF.includes(x.reason);" in js
