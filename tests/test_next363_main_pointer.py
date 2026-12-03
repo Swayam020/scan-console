@@ -4,7 +4,6 @@ status, server, technology and page title. The main report itself shows no URL, 
 on 192.0.2.x only."""
 import re
 
-from scanengine import report
 from scanengine.report import build_context, render_main
 from scanengine.run import StageState
 from test_next363_web_table import _row, _with_http
@@ -34,11 +33,11 @@ def test_one_service_reads_singular(tmp_path, site):
     assert text.startswith("1 web service answered; it is listed, with its URL,")
 
 
-def test_the_count_includes_the_rows_past_the_annex_cap(tmp_path, site):
-    n = report.WEB_TABLE_CAP + 3
+def test_a_long_list_says_each_service_is_listed(tmp_path, site):
+    n = 203
     run, _ = _with_http(tmp_path, {"192.0.2.5": [_row(8000 + i, f"http://192.0.2.5:{8000 + i}") for i in range(n)]})
     text = POINTER.search(render_main(build_context(run, site, NOW))).group(1)
-    assert text.startswith(f"{n} web services answered;") and "the first" in text
+    assert text.startswith(f"{n} web services answered; each is listed,") and "the first" not in text
 
 
 def test_no_rows_no_pointer_and_no_host_text_on_the_main_report(tmp_path, site):

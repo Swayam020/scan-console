@@ -139,7 +139,6 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 {% for w in ws.rows %}<tr><td class="mono">{{ w.id }}{% if w.name != w.id %} ({{ w.name }}){% endif %}</td><td class="mono">{{ w.url }}</td><td>{{ w.status if w.status is not none else "–" }}</td><td>{{ w.server or "–" }}</td><td>{{ w.tech or "–" }}</td><td>{{ w.title or "–" }}</td></tr>
 {% endfor %}</tbody>
 </table>
-{% if ws.more %}<p class="quiet">… and {{ ws.more }} more web services, not listed.</p>{% endif %}
 {% if ws.state == "partial" %}<p class="quiet">The web step was partial: it failed on some of the hosts it asked, so this table covers only some hosts (see the methodology).</p>{% endif %}
 {% if kpis.fragile or kpis.partly_fragile %}<p class="quiet">Fragile addresses were left alone (no web checks), so none is listed.</p>{% endif %}
 {% else %}

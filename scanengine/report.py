@@ -951,7 +951,10 @@ def _appendices(devices: list[dict], not_exact: list | None = None) -> tuple[lis
     return inventory, versions, web
 
 
-WEB_TABLE_CAP = 200     # NEXT 363: Appendix C's web-service table prints this many rows, then "and N more web services"
+# NEXT 473 (pen override, 3 Dec, of the brief's 3x rule; ruling 469-COST-3D: the annex is the full technical record):
+# Appendix C lists every web service, no cap. The cost check on 2000 made-up services measured render_annex 8.5 ms with
+# the old 200-row cap vs 35.2 ms uncapped (4.15x; repeat 7.8 -> 34.4 ms, 4.43x), annex HTML 843 KB -> 1.15 MB: negligible
+# beside a scan, so the rows are not capped (the measurements are pinned in tests/test_next473_appendix_c_full.py).
 WEB_TITLE_MAX = 80      # a page title is the host's own words and can be any length: cut at this many characters
 _CTRL = textscrub.CTRL      # NEXT 353: one shared scrub (scanengine/textscrub.py); NEXT 385 widened it there
 # NEXT 385 (363 review note 7): a stage reason is the engine's own text, but a tool or file problem can name a path on the
@@ -976,8 +979,9 @@ def _web_text(value, limit: int | None = None) -> str:
 def _web_services(devices: list[dict], run: RunState, is_fragile=None, httpx_missing: bool = False) -> dict:
     """NEXT 363: one row per web service httpx answered (the device record's `http`, the rows the device page shows), by host
     address then URL: host, URL, status, server, technology, title. A row whose URL host is itself a fragile address is
-    dropped (no probe reaches one); the device's other addresses keep theirs. Capped; `more` is the rest. `state`/`reason`
-    are the web stage's, so the note says why there is no table (absent = not in this run's profile)."""
+    dropped (no probe reaches one); the device's other addresses keep theirs. Every row is listed: the annex is the full
+    record (NEXT 473). `state`/`reason` are the web stage's, so the note says why there is no table (absent = not in this
+    run's profile)."""
     rows = []
     for d in devices:
         if not isinstance(d.get("http"), list):
@@ -1000,7 +1004,7 @@ def _web_services(devices: list[dict], run: RunState, is_fragile=None, httpx_mis
                          "title": _web_text(h.get("title"), WEB_TITLE_MAX)})
     rows.sort(key=lambda r: (ip_key(r["id"]), r["url"]))      # stable: host address, then URL
     stage = run.stages.get("web")
-    return {"rows": rows[:WEB_TABLE_CAP], "more": max(0, len(rows) - WEB_TABLE_CAP),
+    return {"rows": rows,
             "state": stage.state if stage else "absent",
             "reason": client_text(no_paths(stage.reason)) if stage and stage.reason else None,
             "httpx_missing": httpx_missing}
