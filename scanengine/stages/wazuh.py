@@ -7,7 +7,7 @@ state unclaimed, not an empty register and not "no agent" on every host (audit i
 import json
 
 from scanengine.stages import StageContext, StageResult
-from scanengine.wazuh import WazuhError, register_dropped, utc_since
+from scanengine.wazuh import WazuhError, register_dropped, register_unreadable, utc_since
 
 NOT_CHECKED = "not checked"        # the alert count, with no scanner address to look for
 
@@ -25,7 +25,7 @@ def run(ctx: StageContext) -> StageResult:
     if dropped:                            # 0 dropped lines is not a fact worth the stage's counts
         counts["agents_lines_dropped"] = dropped
     lines = len(agents) + dropped
-    if dropped * 2 > lines:                     # more than half the register is not a register
+    if register_unreadable(agents):             # more than half the register is not a register
         # and no wazuh_agents.json: the inventory then leaves wazuh_checked false on every device,
         # so the run says "agent coverage not checked" instead of "no agent" on every host
         return StageResult("failed", counts=counts,

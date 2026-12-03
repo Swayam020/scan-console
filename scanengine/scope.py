@@ -86,6 +86,13 @@ def load_cidrs(path: Path) -> list[Net]:
     return nets
 
 
+def link_edges(links: Iterable[ipaddress.IPv4Network]) -> frozenset[str]:
+    """The broadcast and network address of every link of four or more addresses (/30 and wider; a /31 or /32 link
+    has none, RFC 3021): never a run's target (NEXT 434). Arithmetic, so a host that prints no route type (macOS)
+    is covered too. Only this machine's own links: a narrowed scope.allow's ends are ordinary hosts on the link."""
+    return frozenset(str(a) for n in links if n.prefixlen <= 30 for a in (n.network_address, n.broadcast_address))
+
+
 @dataclass(frozen=True)
 class NameMap:
     """What the run's name targets resolved to: each name with its addresses, in the order the run
@@ -220,8 +227,26 @@ class Scope:
         `is_fragile` does, so an auto-fragile host (Z0.2) is refused on both paths."""
         return any(net.overlaps(f) for f in self.fragile_nets())
 
-    def hosts(self, cidr: str, exclude: set[str] = frozenset()) -> list[str]:
+    def hosts(self, cidr: str, exclude: set[str] = frozenset(), *,
+              links: Iterable[ipaddress.IPv4Network]) -> list[str]:
+        """The run's targets in `cidr`: allowed, not in `exclude` (this machine's own addresses), and never the
+        broadcast or network address of one of this machine's links (`links`, `run.attached_links`; NEXT 434):
+        a /31 or /32 range, or a range wider than the link, would otherwise put one in the list, and a probe
+        of it reaches every host on the link, denied and fragile included. Required, so no caller forgets it."""
         net = ipaddress.IPv4Network(cidr)
         if not any(net.subnet_of(a) for a in self.allow):
             raise ValueError(f"{cidr} is not inside scope.allow")
-        return [str(ip) for ip in net.hosts() if self.allows(str(ip)) and str(ip) not in exclude]
+        edges = link_edges(links)
+        return [str(ip) for ip in net.hosts()
+                if self.allows(str(ip)) and str(ip) not in exclude and str(ip) not in edges]
+
+    def edges_said(self, cidr: str, exclude: set[str] = frozenset(), *,
+                   links: Iterable[ipaddress.IPv4Network]) -> str:
+        """Why `cidr` has no target when the links' edges are the reason (it would have one without them), else ''
+        (NEXT 434 safety r0 nit 1: a range empty for another reason never blames its own ends)."""
+        held = self.hosts(cidr, exclude, links=())          # what the range would target without the links
+        if not held or self.hosts(cidr, exclude, links=links):
+            return ""
+        verb = "is a broadcast or network address" if len(held) == 1 else "are broadcast or network addresses"
+        return (f": {', '.join(held)} {verb} of this machine's link, which reaches every host on it: never a target; "
+                "take it out of the range")

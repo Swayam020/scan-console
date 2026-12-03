@@ -52,6 +52,19 @@ export const productName = (p) => { const prod = String(p?.product || '').trim()
 /** One short product + version for a port: the name and the first word of its version ("OpenSSH 9.6p1"). */
 export const shortProduct = (p) => { const name = productName(p), ver = String(p?.version || '').trim().split(/\s+/)[0] || '';
   return !name ? ver : !ver || name.toLowerCase().includes(ver.toLowerCase()) ? name : `${name} ${ver}`; };
+/** NEXT 461 (review r1 MUST-1): the product a row stands on, for every place a product name is shown.
+ *  A row whose version came from the web server's response names that product ("PHP 8.4.26"); every
+ *  other row uses the port record, in the form the caller shows: 'text' (product and version),
+ *  'name' (the port's own product string), 'short' (name + first version word) or 'nameOnly'
+ *  (productName's rule). One helper, so a header row can never be labelled with the port's product. */
+export function rowProduct(row, port, form = 'text') {
+  if (row && row.disclosed_in === 'http-header' && typeof row.disclosed_as === 'string' && row.disclosed_as) return row.disclosed_as;
+  if (!port) return '';
+  if (form === 'name') return port.product || port.service || '';
+  if (form === 'short') return shortProduct(port);
+  if (form === 'nameOnly') return productName(port);
+  return productText(port) || port.service || '';
+}
 export function cvePlainTitle(id, prods, cvss) {
   const ps = [...new Set((prods || []).filter((x) => typeof x === 'string' && x))];
   const who = ps.length ? `${ps.slice(0, 2).join(' and ')}${ps.length > 2 ? ` and ${ps.length - 2} more` : ''}` : 'Affected software';

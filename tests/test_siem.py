@@ -125,7 +125,7 @@ def test_for_site_without_a_guard_still_vets_with_the_grammar(tmp_path):
     """The doctor's `--probe` has no run and so no guard: its call is still the grammar's argv."""
     site = make_site(tmp_path, "wazuh", host=HOST, cred=tmp_path / "ssh-pass")
     vet = for_site(site).runner.vet
-    assert vet([HOST])[-2:] == [HOST, "sudo python3 - "]
+    assert vet([HOST])[-2:] == [HOST, "sudo python3 -I - "]
     with pytest.raises(Exception, match="siem.host"):
         vet(["siem-reader@198.51.100.10"])
 
