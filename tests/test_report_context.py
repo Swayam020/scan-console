@@ -518,6 +518,7 @@ def test_method_reports_stages_tools_fragile_hosts_and_the_site_scope(tmp_path, 
         "possible_counted": False,
         "tools": TOOL_VERSIONS,
         "fragile_devices": 1,
+        "targets_refused": [],   # NEXT 467: this run was pointed at no names, so none got no scan
         "auto_fragile": None,    # Z7: this run never classified (before schema 1.2)
         "hypervisor": None,      # HYPERVISOR-CHECK-30N 5d: no device was a hypervisor candidate
         # NEXT 168 R4: L1 always with a ports stage (this planted run.json recorded no signatures: the short sentence), L2 none

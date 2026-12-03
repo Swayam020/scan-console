@@ -778,6 +778,88 @@ def _role_hint_events(memo: FileMemo, run_dir: Path, status: dict, stages: dict,
     return memo.role_hints(run_dir, key, [view(d) for d in devices], compute, frozen=frozen)
 
 
+# -- NEXT 467: the target-name panel's data (REFUSED-NAMES-PORT-3D) ------------------------------------
+# What the old run page showed about a run aimed at hostnames: one row per name target — the name, the addresses
+# it resolved to in the run's own scan order, when they were resolved, the `scope.hosts` entry that admitted it,
+# and the addresses the resolver refused, each with its reason (run.json `targets`, scanengine.resolve.Target.
+# as_json) — then one row per name that got no scan at all (`targets_refused`, scanengine.resolve.Targets.
+# refused_names). Loopback only: a name is client data, so `snapshot` builds these rows only when `lan` is False
+# and the keys are not in LAN_TOP. Junk in run.json reads as nothing, as every run-file record does here; a run
+# with no names reads as [].
+
+def _field_text(item: dict, key: str) -> str:
+    """A target record's string field, or "": a record may hold a null, a list, nothing at all."""
+    value = item.get(key)
+    return value if isinstance(value, str) else ""
+
+
+def _field_strings(item: dict, key: str) -> list[str]:
+    """A target record's list-of-strings field, junk and all: only the strings survive, and they keep run.json's
+    order, which for a target's addresses IS this run's scan order."""
+    values = item.get(key)
+    return [v for v in values if isinstance(v, str)] if isinstance(values, list) else []
+
+
+def _field_records(item: dict, key: str) -> list[dict]:
+    """A target record's list-of-records field: only the records survive."""
+    values = item.get(key)
+    return [v for v in values if isinstance(v, dict)] if isinstance(values, list) else []
+
+
+def _day_words(dt: datetime, now: datetime) -> str:
+    """Today, Yesterday, 3 Nov, or 3 Nov 2020 for another year: the old run page's words (views.day_label)."""
+    days = (now.date() - dt.date()).days
+    if days == 0:
+        return "Today"
+    if days == 1:
+        return "Yesterday"
+    return f"{dt.day} {dt:%b}" if dt.year == now.year else f"{dt.day} {dt:%b %Y}"
+
+
+def _target_stamps(iso: str) -> tuple[str, str]:
+    """A resolution stamp as the panel prints it and as its hover spells it; one this reader cannot read prints
+    the text run.json held rather than raising a 500 on the feed."""
+    try:
+        dt = datetime.fromisoformat(iso)
+        return f"{_day_words(dt, datetime.now())}, {dt:%H:%M}", f"{dt.day} {dt:%b %Y}, {dt:%H:%M:%S}"
+    except (TypeError, ValueError):
+        return iso, iso
+
+
+def _target_rows(status: dict | None) -> list[dict]:
+    """The names this run was pointed at, as its panel shows them (the old run page's `_target_rows`): each name,
+    the addresses it resolved to in the order this run scans them, when they were resolved, the `scope.hosts`
+    entry that admitted it, and the addresses this run would not probe, each with the resolver's own reason.
+    Empty for a run with no name targets — every range-only run, and every run written before names — which is
+    what leaves the page as it was; junk in run.json reads as nothing, as every other run file does here."""
+    rows = []
+    values = (status or {}).get("targets")
+    for target in values if isinstance(values, list) else []:
+        if not isinstance(target, dict) or not _field_text(target, "name"):
+            continue
+        when, exact = _target_stamps(_field_text(target, "resolved_at"))
+        rows.append({"name": _field_text(target, "name"),
+                     "addresses": _field_strings(target, "addresses"),
+                     "resolved": when, "resolved_exact": exact,
+                     "matched": _field_text(target, "matched"),
+                     "refused": [{"address": _field_text(r, "address"), "reason": _field_text(r, "reason")}
+                                 for r in _field_records(target, "refused")]})
+    return rows
+
+
+def _refused_rows(status: dict | None) -> list[dict]:
+    """The name targets this run refused outright, each with the reason it got no scan (the old run page's
+    `_refused_rows`): a run that went ahead on the names that did resolve is still `done`, and these are the hole
+    in what it looked at."""
+    rows = []
+    values = (status or {}).get("targets_refused")
+    for refused in values if isinstance(values, list) else []:
+        if not isinstance(refused, dict) or not _field_text(refused, "name"):
+            continue
+        rows.append({"name": _field_text(refused, "name"), "reason": _field_text(refused, "reason")})
+    return rows
+
+
 def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
              memo: FileMemo | None = None, lan: bool = False,
              sites_root: Path | None = None, stop_held: bool = False) -> dict | None:
@@ -1038,6 +1120,11 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             "meta": {"stages": STAGE_CATALOG}, "stages": stages, "logs": logs,
             "files": [n for n in RUN_FILES if (run_dir / n).is_file()],
             "audit_note": None if (lan or audit) else NO_AUDIT_NOTE,
+            # NEXT 467 (REFUSED-NAMES-PORT-3D): the names this run was pointed at, and the ones it refused, for the
+            # Live view's Targets panel: loopback only, never built for the LAN (a name is client data, and the LAN
+            # view shows nothing new), and not in LAN_TOP.
+            "targets": None if lan else _target_rows(status),
+            "targets_refused": None if lan else _refused_rows(status),
             "authorisation": free_authorisation(status, engagement),       # SAFETY UI polish #16; not in LAN_TOP
             # feat/ui-live3 (Swayam 29 Nov): the running stage's live count from files the engine writes as it goes (app/livestep.py);
             # loopback only: not in LAN_TOP, and not even read for the LAN

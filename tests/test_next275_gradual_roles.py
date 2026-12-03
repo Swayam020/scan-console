@@ -649,14 +649,17 @@ def test_red9_pin_a_run_that_is_not_live_has_no_hint_events(tmp_path, kind):
 
 # the analyst snapshot of each ui_fixture kind at the base (feat/ui-tonight 81f8b675, computed under this suite's conftest and the
 # oui fixture: the vuln catalog the suite uses differs from the VM's), the tmp root written "<root>" and a role
-# patch's `role_likely: None` (RED 8: the record now always carries it) taken out: byte-identical otherwise (review 2365e647 SHOULD-3)
+# patch's `role_likely: None` (RED 8: the record now always carries it) taken out: byte-identical otherwise (review 2365e647 SHOULD-3).
+# NEXT 467 moved the hash once, on purpose: the analyst snapshot gained the loopback-only `targets` / `targets_refused`
+# keys (the run's target-name panel's data; [] for every ui_fixture kind, which plants no name targets), and the LAN
+# snapshot never builds them. Recompute here only with a change that deliberately moves the snapshot, and say which.
 BASE_SHA_9 = {
-    "full": "0bbdd26ab61a5f3a366556baa4867d78026abae936fa9d4ff52ff29524c7eb52",
-    "stopped": "fecfcb5ff9c4a94e5a8ae76afa4ac4a549d71c925edae80ba4a122d87b8043c8",
-    "partial": "246382f4a856fe526b9e49b32e2ff5c63a7a1b75542be2b48931cd3f3dc3b212",
-    "imported": "5068206fe5fe7ea4ffc250be7bb773070d37465b8eafc5dd84933f9bc2ba57b5",
-    "interrupted": "b84511dc93967b8bd14823e4e72f56ee85c86f7d20d4ab6284424a81a09980ef",
-    "failed": "6a5999b0028c383e6a923d10e1dd1cf38f597a4f8ae5ae070651f949663e4429",
+    "full": "8691dfaca997b3ca87e8f85defe8261c709423d98aa804e9433ef85091a9b774",
+    "stopped": "ad805188e0200a8c751874102a401fee404fd87796445bdbbf7e51c4f85f737d",
+    "partial": "3a43da3432072ccdb472ef622d6e708da67aa0444d4bdc5497952b39bdb2d7ff",
+    "imported": "620fd2e23280f912b937a533e5515f59ccfaead1dd43f7c17ae65502a96770c1",
+    "interrupted": "90d06da995cc03ee4a682a55cdddf9411c34a93cbf04216e74a1f39675a9f0c2",
+    "failed": "d33ff659f6cda8c66abb31ce16c67a7293c7bbd3807144d2d6959fe56f8ccf4a",
 }
 
 

@@ -79,6 +79,18 @@ const authOf = (snap) => { const a = snap.authorisation; return a && typeof a ==
   && Number.isInteger(a.free_run_hours) && a.free_run_hours > 0 && typeof a.cidr === 'string' && a.cidr && typeof a.acknowledged === 'string' && a.acknowledged
   ? { sentence: a.sentence, free_run_hours: a.free_run_hours, free_run_hours_recorded: a.free_run_hours_recorded === true, cidr: a.cidr, acknowledged: a.acknowledged } : null; };   // NEXT 236: only an exact true is the run's own limit
 
+// NEXT 467: the run's target-name panel data (the old run page's Targets block, ported to /ui). The analyst snapshot
+// carries `targets` / `targets_refused`; the LAN shape carries neither, and these read nothing on it. Rows are
+// shape-checked as feedview shapes them: a torn record drops that row, never a half row; a name is text, never markup.
+const wordOf = (v) => (typeof v === 'string' ? v : '');
+const targetsOf = (xs) => (Array.isArray(xs) ? xs : []).flatMap((t) => (!t || typeof t !== 'object' || !wordOf(t.name) ? []
+  : [{ name: t.name, addresses: (Array.isArray(t.addresses) ? t.addresses : []).filter((a) => typeof a === 'string'),
+    resolved: wordOf(t.resolved), resolved_exact: wordOf(t.resolved_exact), matched: wordOf(t.matched),
+    refused: (Array.isArray(t.refused) ? t.refused : []).flatMap((r) => (r && typeof r === 'object' && typeof r.address === 'string'
+      ? [{ address: r.address, reason: wordOf(r.reason) }] : [])) }]));
+const refusedTargetsOf = (xs) => (Array.isArray(xs) ? xs : []).flatMap((r) => (r && typeof r === 'object' && wordOf(r.name)
+  ? [{ name: r.name, reason: wordOf(r.reason) }] : []));
+
 function classOf(rec, service) {
   if (service === 'external') return 'internet';
   const role = rec.role || 'unknown';
@@ -144,6 +156,8 @@ export function createFeed({ snapshot }) {
     not_exact_recorded: snap.not_exact_recorded === true,        // NEXT 278: the version-not-exact note's one source, both views (false when missing)
     siem: WORD_RAN.slice(0, 2).includes(agentWord) ? 'connected' : 'none',      // the SIEM is an optional add-on: unchecked agents mean none
     services: SERVICES, stages: stageCatalog, severities: SEVERITIES, duration,
+    // NEXT 467: the Targets panel's rows, loopback only (the LAN shape keeps none, whatever a body carried)
+    targets: lan ? [] : targetsOf(snap.targets), targets_refused: lan ? [] : refusedTargetsOf(snap.targets_refused),
   };
 
   let state;

@@ -748,6 +748,23 @@ def _unversioned(devices: list[dict]) -> dict:
     return {"rows": rows[:UNVERSIONED_SHOWN], "total": len(rows), "more": max(0, len(rows) - UNVERSIONED_SHOWN)}
 
 
+def _refused_targets(run: RunState) -> list[dict]:
+    """NEXT 467: the name targets this run refused outright, each with the reason it got no scan — §7 says out
+    loud which names were not scanned and why (run.json `targets_refused`, scanengine.resolve.Targets.
+    refused_names). Strings only, junk records dropped; [] for a range-only run, every run written before name
+    targets, and a run.json that holds neither key."""
+    rows = []
+    values = run.targets_refused
+    for refused in values if isinstance(values, list) else []:
+        if not isinstance(refused, dict):
+            continue
+        name, reason = refused.get("name"), refused.get("reason")
+        if not isinstance(name, str) or not name:
+            continue
+        rows.append({"name": name, "reason": reason if isinstance(reason, str) else ""})
+    return rows
+
+
 def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict | None,
             analyst_error: str | None = None, partly: frozenset = frozenset()) -> dict:
     """How this run was made: the stages in run.json's own order, the tools it recorded — {} for a
@@ -776,6 +793,7 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
         "unversioned": _unversioned(devices),         # NEXT 411
         "possible_counted": any("possible" in (s.counts or {}) for s in run.stages.values()),   # NEXT 411
         "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile") and d["id"] not in partly),
+        "targets_refused": _refused_targets(run),     # NEXT 467: the names that got no scan, each with why
         "auto_fragile": _auto_method(run, devices, site, partly),
         "site_scope": _site_scope(site) if site else None,
         "retention": _retention(site) if site else None,
