@@ -2,6 +2,10 @@
 devices, or on 2 devices with different names (a cloned image or a firmware default
 key). Pairs that NEXT 401 already merged into one machine must not fire. Made-up
 data only (documentation addresses 192.0.2.x, invented fingerprints). No new probe.
+
+test_one_device_with_several_addresses_is_not_a_finding was dropped: a single
+hand-built record can never be two holders. The real case is covered by
+test_a_pair_401_merged_is_not_a_finding (build + samehost.merge).
 """
 from __future__ import annotations
 
@@ -13,22 +17,20 @@ from helpers import make_scope
 from test_inventory import port, write_run
 from test_next401_same_ssh_key import KEY, RSA, SOFT, audit
 
-from scanengine import samehost
+from scanengine import samehost, sharedkey
 from scanengine.inventory import build
-from scanengine.scope import ip_key
-
-try:
-    from scanengine import sharedkey
-except ImportError:
-    sharedkey = None
 
 SCOPE = make_scope(["192.0.2.0/24"], fragile=["192.0.2.40/32"])
+
+# Mixed host-key types as ssh-audit records them on one machine.
+ECDSA = "ecdsa-sha2-nistp256 SHA256:AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdEFG"
+MIXED = (KEY, RSA, ECDSA)
 
 TITLE_2 = "Same SSH host key on 2 devices"
 TITLE_3 = "Same SSH host key on 3 devices"
 MEANS = (
     "That usually means a cloned machine image or a factory-default key. "
-    "Anyone who has that key can pose as any of these devices."
+    "Anyone who gets the private key from one of them can pose as any of the others."
 )
 IT = "Regenerate the SSH host keys on each of these devices, then scan again."
 SEEN_2 = "The same SSH host key was seen on CAM01 (192.0.2.7), ADMIN (192.0.2.9)."
@@ -38,6 +40,7 @@ SEEN_3 = (
 )
 TEXT_2 = f"{TITLE_2} {SEEN_2} {MEANS} {IT}"
 TEXT_3 = f"{TITLE_3} {SEEN_3} {MEANS} {IT}"
+FULL_LIST = "The full list is on the Findings page."
 
 
 def _dev(ip, name=None, keys=(KEY,), software=SOFT, ips=None, fragile=False, tls=()):
@@ -64,10 +67,6 @@ def _shared(findings):
 
 
 def _plain(finding):
-    devs = ", ".join(
-        f"{d['name']} ({d['id']})" if d.get("name") else d["id"]
-        for d in finding["devices"]
-    )
     return f"{finding['title']} {finding['action']}"
 
 
@@ -88,6 +87,16 @@ def _plant(tmp_path, ssh, names=None):
 
 def _merged(run_dir):
     return samehost.merge(build(run_dir, {}, SCOPE))
+
+
+def _config(tmp_path):
+    cfg = tmp_path / "config"
+    cfg.mkdir()
+    root = Path(__file__).resolve().parents[1] / "config"
+    for name in ("rules.yml", "cdn.yml", "likely-roles.yml"):
+        if (root / name).is_file():
+            shutil.copy(root / name, cfg / name)
+    return cfg
 
 
 def test_three_devices_with_the_same_key_become_a_finding():
@@ -133,6 +142,28 @@ def test_two_devices_with_no_names_are_not_a_finding():
     ])) == []
 
 
+def test_file01_and_file01_example_com_are_the_same_name():
+    assert _shared(_findings([
+        _dev("192.0.2.7", "FILE01"),
+        _dev("192.0.2.9", tls=["file01.example.com"]),
+    ])) == []
+
+
+def test_cam01_and_cam02_are_different_names():
+    got = _shared(_findings([
+        _dev("192.0.2.7", "CAM01"),
+        _dev("192.0.2.9", "CAM02"),
+    ]))
+    assert len(got) == 1 and got[0]["title"] == TITLE_2
+
+
+def test_overlapping_name_sets_are_not_different():
+    assert _shared(_findings([
+        _dev("192.0.2.7", tls=["a.example.com", "b.example.com"]),
+        _dev("192.0.2.9", tls=["b.example.com"]),
+    ])) == []
+
+
 def test_a_pair_401_merged_is_not_a_finding(tmp_path):
     run = _plant(tmp_path, {"192.0.2.11": audit(KEY), "192.0.2.69": audit(KEY)},
                  names={"192.0.2.11": "dash.example.com", "192.0.2.69": "dash.example.com"})
@@ -166,13 +197,6 @@ def test_two_addresses_with_different_names_still_become_a_finding_after_401(tmp
     assert [d["id"] for d in got[0]["devices"]] == ["192.0.2.7", "192.0.2.9"]
 
 
-def test_one_device_with_several_addresses_is_not_a_finding():
-    # A machine 401 already joined (or a single record with several IPs) is one device.
-    assert _shared(_findings([
-        _dev("192.0.2.5", "DASH", ips=["192.0.2.5", "192.0.2.7", "192.0.2.9"]),
-    ])) == []
-
-
 def test_the_device_list_is_capped_and_the_full_list_stays_on_the_finding():
     devs = [_dev(f"192.0.2.{n}", f"H{n}") for n in range(1, 9)]
     got = _shared(_findings(devs))
@@ -182,9 +206,23 @@ def test_the_device_list_is_capped_and_the_full_list_stays_on_the_finding():
     assert len(f["devices"]) == 8
     assert [d["id"] for d in f["devices"]] == [f"192.0.2.{n}" for n in range(1, 9)]
     assert "and 2 more" in f["action"]
-    assert "The full list is in the annex." in f["action"]
+    assert FULL_LIST in f["action"]
+    assert "in the annex" not in f["action"]
     assert "H7 (192.0.2.7)" not in f["action"]
     assert "H1 (192.0.2.1)" in f["action"]
+
+
+def test_three_devices_sharing_three_keys_give_one_finding():
+    # One cloned image shares RSA, ECDSA and ED25519 on the same three hosts.
+    findings = _findings([
+        _dev("192.0.2.5", "FILE01", keys=MIXED),
+        _dev("192.0.2.7", "CAM01", keys=MIXED),
+        _dev("192.0.2.9", "ADMIN", keys=MIXED),
+    ])
+    got = _shared(findings)
+    assert len(got) == 1
+    assert got[0]["title"] == TITLE_3
+    assert _plain(got[0]) == TEXT_3
 
 
 def test_a_second_shared_key_is_its_own_finding():
@@ -202,8 +240,17 @@ def test_a_second_shared_key_is_its_own_finding():
     assert all(r.startswith("ssh-shared-hostkey:") for r in rules)
 
 
+def test_a_merged_device_is_listed_with_all_its_addresses():
+    got = _shared(_findings([
+        _dev("192.0.2.5", "DASH", ips=["192.0.2.5", "192.0.2.11"]),
+        _dev("192.0.2.9", "ADMIN"),
+    ]))
+    assert len(got) == 1
+    assert "DASH (192.0.2.5, 192.0.2.11)" in got[0]["action"]
+    assert "ADMIN (192.0.2.9)" in got[0]["action"]
+
+
 def test_analyse_writes_the_finding(tmp_path):
-    from helpers import make_ctx
     from scanengine.analyse import analyse
 
     (tmp_path / "run").mkdir()
@@ -214,14 +261,23 @@ def test_analyse_writes_the_finding(tmp_path):
     }, names={"192.0.2.5": "file01.example.com",
               "192.0.2.7": "cam01.example.com",
               "192.0.2.9": "admin.example.com"})
-    cfg = tmp_path / "config"
-    cfg.mkdir()
-    root = Path(__file__).resolve().parents[1] / "config"
-    for name in ("rules.yml", "cdn.yml", "likely-roles.yml"):
-        if (root / name).is_file():
-            shutil.copy(root / name, cfg / name)
-    analyse(run, cfg, SCOPE, {}, "192.0.2.0/24", "standard")
+    analyse(run, _config(tmp_path), SCOPE, {}, "192.0.2.0/24", "standard")
     doc = json.loads((run / "findings.json").read_text(encoding="utf-8"))
     got = _shared(doc["findings"])
     assert len(got) == 1 and got[0]["title"] == TITLE_3
     assert got[0]["severity"] == "medium"
+
+
+def test_a_failed_check_is_a_warning_and_analyse_goes_on(tmp_path, monkeypatch):
+    from scanengine.analyse import analyse
+
+    def broken(findings, devices):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(sharedkey, "apply", broken)
+    (tmp_path / "run").mkdir()
+    run = _plant(tmp_path / "run", {"192.0.2.5": audit(KEY)})
+    analyse(run, _config(tmp_path), SCOPE, {}, "192.0.2.0/24", "standard")
+    doc = json.loads((run / "findings.json").read_text(encoding="utf-8"))
+    assert "shared host key check not done: RuntimeError" in doc["warnings"]
+    assert _shared(doc["findings"]) == []

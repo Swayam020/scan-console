@@ -3,8 +3,10 @@
 
 Read-only, after NEXT 401's same-host merge: it uses the host-key fingerprints ssh-audit and
 nmap already recorded, and it never fires for a pair 401 already joined into one machine. No
-new probe, no change to what is sent on the network. One finding per shared key; the action
-lists devices capped at DEVICES_SHOWN, and the finding keeps the full list for the annex."""
+new probe, no change to what is sent on the network. One finding per set of devices that
+share keys (a cloned image often shares RSA, ECDSA and ED25519 together). The action lists
+devices capped at DEVICES_SHOWN; the finding keeps the full list, and a cap points to the
+Findings page."""
 from __future__ import annotations
 
 import hashlib
@@ -12,6 +14,16 @@ from collections import defaultdict
 
 from scanengine.report_plan import GENERATED
 from scanengine.scope import ip_key
+
+RULE_PREFIX = "ssh-shared-hostkey:"
+SEVERITY = "medium"
+DEVICES_SHOWN = 6
+MEANS = (
+    "That usually means a cloned machine image or a factory-default key. "
+    "Anyone who gets the private key from one of them can pose as any of the others."
+)
+IT = "Regenerate the SSH host keys on each of these devices, then scan again."
+FULL_LIST = "The full list is on the Findings page."
 
 
 def _keys(device: dict) -> frozenset:
@@ -22,29 +34,22 @@ def _keys(device: dict) -> frozenset:
     )
 
 
-def _names_by_kind(device: dict) -> dict:
+def _norm(name: str) -> str:
+    """Lowercase, first label only: file01.example.com and FILE01 both become file01."""
+    text = name.strip().lower()
+    return text.split(".", 1)[0] if text else ""
+
+
+def _name_set(device: dict) -> set[str]:
     n = device.get("names") if isinstance(device.get("names"), dict) else {}
-    out = {}
+    values = []
     for kind in ("netbios", "rdp"):
         if isinstance(n.get(kind), str) and n[kind].strip():
-            out[kind] = frozenset({n[kind].strip().lower()})
-    tls = frozenset(
-        x.lower() for x in n.get("tls") or []
-        if isinstance(x, str) and x.strip() and not GENERATED.search(x)
-    )
-    if tls:
-        out["tls"] = tls
-    return out
-
-RULE_PREFIX = "ssh-shared-hostkey:"
-SEVERITY = "medium"
-DEVICES_SHOWN = 6
-MEANS = (
-    "That usually means a cloned machine image or a factory-default key. "
-    "Anyone who has that key can pose as any of these devices."
-)
-IT = "Regenerate the SSH host keys on each of these devices, then scan again."
-ANNEX = "The full list is in the annex."
+            values.append(n[kind])
+    for value in n.get("tls") or []:
+        if isinstance(value, str) and value.strip() and not GENERATED.search(value):
+            values.append(value)
+    return {norm for value in values if (norm := _norm(value))}
 
 
 def _label(device: dict) -> str:
@@ -56,9 +61,15 @@ def _label(device: dict) -> str:
     return ""
 
 
+def _ips(device: dict) -> list[str]:
+    ips = [ip for ip in (device.get("ips") or [device["id"]]) if isinstance(ip, str)]
+    return ips or [device["id"]]
+
+
 def _display(device: dict) -> str:
-    name = _label(device)
-    return f"{name} ({device['id']})" if name else device["id"]
+    """The Findings table's form: name (ip, ip), with every address of a merged device."""
+    name = _label(device) or device["id"]
+    return f"{name} ({', '.join(_ips(device))})"
 
 
 def _order(device_id: str) -> tuple:
@@ -69,30 +80,27 @@ def _order(device_id: str) -> tuple:
 
 
 def _names_differ(a: dict, b: dict) -> bool:
-    """Two devices have different names: 401's same-kind names disagree, or each has a
-    display name and those names are not the same."""
-    na, nb = _names_by_kind(a), _names_by_kind(b)
-    common = set(na) & set(nb)
-    if any(na[k] != nb[k] for k in common):
-        return True
-    la, lb = _label(a).lower(), _label(b).lower()
-    return bool(la and lb and la != lb)
+    """Two devices have different names only when their normalised name sets share nothing.
+    A device with no name is not 'different'."""
+    sa, sb = _name_set(a), _name_set(b)
+    return bool(sa and sb and sa.isdisjoint(sb))
 
 
-def _rule_of(key: str) -> str:
-    return RULE_PREFIX + hashlib.sha1(key.encode()).hexdigest()[:12]
+def _rule_of(holders: list[dict]) -> str:
+    material = ",".join(sorted(d["id"] for d in holders))
+    return RULE_PREFIX + hashlib.sha1(material.encode()).hexdigest()[:12]
 
 
-def _finding(key: str, holders: list[dict]) -> dict:
+def _finding(holders: list[dict]) -> dict:
     holders = sorted(holders, key=lambda d: _order(d["id"]))
     n = len(holders)
     shown = [_display(d) for d in holders[:DEVICES_SHOWN]]
     listed = ", ".join(shown)
     if n > DEVICES_SHOWN:
-        listed += f", and {n - DEVICES_SHOWN} more. {ANNEX}"
+        listed += f", and {n - DEVICES_SHOWN} more. {FULL_LIST}"
     action = f"The same SSH host key was seen on {listed}. {MEANS} {IT}"
     return {
-        "rule": _rule_of(key),
+        "rule": _rule_of(holders),
         "severity": SEVERITY,
         "title": f"Same SSH host key on {n} devices",
         "action": action,
@@ -101,9 +109,9 @@ def _finding(key: str, holders: list[dict]) -> dict:
 
 
 def apply(findings, devices) -> list:
-    """findings plus one Medium finding per SSH host key shared by 3 or more devices, or
-    by 2 devices with different names. A key that lives on only one device (including a
-    machine 401 already merged) adds nothing."""
+    """findings plus one Medium finding per set of devices that share SSH host keys, when
+    the set has 3 or more devices, or 2 devices with different names. A key that lives on
+    only one device (including a machine 401 already merged) adds nothing."""
     if not isinstance(findings, list) or not isinstance(devices, list):
         return findings
     holders: dict[str, list[int]] = defaultdict(list)
@@ -115,12 +123,15 @@ def apply(findings, devices) -> list:
             if key not in seen:
                 holders[key].append(i)
                 seen.add(key)
+    groups: dict[frozenset[int], list[str]] = defaultdict(list)
+    for key, idx in holders.items():
+        groups[frozenset(idx)].append(key)
     extra = []
-    for key in sorted(holders):
-        idx = holders[key]
+    for idx_set in groups:
+        idx = list(idx_set)
         if len(idx) < 2:
             continue
         if len(idx) == 2 and not _names_differ(devices[idx[0]], devices[idx[1]]):
             continue
-        extra.append(_finding(key, [devices[i] for i in idx]))
+        extra.append(_finding([devices[i] for i in idx]))
     return findings + extra
