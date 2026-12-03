@@ -69,18 +69,18 @@ def _tbody_rows(part):
 
 
 def test_the_annex_lists_every_kev_when_the_hosts_table_caps(tmp_path, site):
-    """The shape the review found: 55 known-exploited CVEs on 55 of 60 hosts. The context still caps
-    its host table at TABLE_CAP for the main pages and the console; the annex prints all 55 hosts and
-    all 55 KEV ids."""
+    """The shape the review found: 55 known-exploited CVEs on 55 of 60 hosts (and a non-KEV CVE on
+    each of the other five). The context still caps its host table at TABLE_CAP for the main pages
+    and the console (25 shown, 35 more); the annex prints all 60 hosts and all 55 KEV ids."""
     devices = [_device(n) for n in range(1, 61)]
     rows = ([_row(f"192.0.2.{n}", f"CVE-2026-7{n:03d}", kev=True) for n in range(1, 56)]
             + [_row(f"192.0.2.{n}", f"CVE-2026-8{n:03d}") for n in range(56, 61)])
     ctx, page = _annex(tmp_path, site, rows, devices)
     v = ctx["vulns"]
-    assert len(v["hosts"]["rows"]) == TABLE_CAP and v["hosts"]["more"] == 30, \
+    assert len(v["hosts"]["rows"]) == TABLE_CAP and v["hosts"]["more"] == 35, \
         "the context the main pages read still caps its host table"
     cve = _section(page, "CVE")
-    assert cve.count('<div class="cve-host">') == 55
+    assert cve.count('<div class="cve-host">') == 60
     for n in range(1, 56):
         assert f"CVE-2026-7{n:03d}" in cve, n
     assert "more hosts." not in cve

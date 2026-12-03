@@ -223,6 +223,12 @@ def _capped(rows: list, cap: int) -> dict:
     return {"rows": rows[:cap], "more": max(0, len(rows) - cap)}
 
 
+def _full(rows: list) -> dict:
+    """The annex's copy of a table: the same `{rows, more}` shape as `_capped`, with every row and
+    `more` 0 so a later reader cannot mistake this for a short list."""
+    return {"rows": list(rows), "more": 0}
+
+
 def _device_name(device: dict) -> str:
     n = device.get("names") or {}
     return n.get("netbios") or n.get("rdp") or (n.get("tls") or [""])[0] or device["id"]
@@ -343,11 +349,11 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
         return (str(r.get("device")), r.get("port") or 0, str(r.get("cve")))
 
     def listed(rs):
-        return _capped([{"id": r.get("device"), "name": name(r.get("device")),
-                         "port": r.get("port"), "product": prod(r), "cve": r.get("cve"),
-                         "cvss": r.get("cvss"), "cvss_label": cvss_label(r.get("cvss")),
-                         "kev": bool(r.get("kev")), "confidence": label(r)}
-                        for r in sorted(rs, key=place)], APPENDIX_CAP)
+        return [{"id": r.get("device"), "name": name(r.get("device")),
+                 "port": r.get("port"), "product": prod(r), "cve": r.get("cve"),
+                 "cvss": r.get("cvss"), "cvss_label": cvss_label(r.get("cvss")),
+                 "kev": bool(r.get("kev")), "confidence": label(r)}
+                for r in sorted(rs, key=place)]
 
     def unverified_groups(rs):
         """Appendix H's rows: one per device, port, product and reason (`reason_of`), so a
@@ -372,7 +378,7 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
                    "cves": [str(r.get("cve")) for r in by_score]}
             ordered.append((order, row))
         ordered.sort(key=lambda kv: kv[0])
-        return _capped([row for _, row in ordered], APPENDIX_CAP)
+        return [row for _, row in ordered]
 
     def service_rows(rs):
         """One service's confirmed and likely rows: a KEV outranks any tier and any CVSS, then the
@@ -458,14 +464,14 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
                                  "ruled_out": ruled_group(ruled) if ruled else None})
             # a KEV the distro ruled out gives this host no badge: that row is the negative the
             # distro decided, and no KEV count here is a claim that the host is exposed
-            more = cap_rows(services)
             # counts read the host's whole checked set, as the tier tiles do; the KEV badge counts
-            # its confirmed and likely rows only, as the headline does
+            # its confirmed and likely rows only, as the headline does. HOST_ROW_CAP is applied
+            # later on a copy for the main pages; this list keeps every service row for the annex.
             alls = every_row[dev]
             kev = sum(1 for r in alls if r.get("kev") and tier(r) in ("confirmed", "likely"))
             out.append({"id": dev, "name": name(dev), "kev": kev,
                         "counts": {t: sum(1 for r in alls if tier(r) == t) for t in TIERS},
-                        "services": services, "more": more})
+                        "services": services, "more": 0})
         out.sort(key=lambda h: (-h["kev"], -h["counts"]["confirmed"], -h["counts"]["likely"],
                                 -h["counts"]["possible"], addr_key(h["id"])))
         return out
@@ -474,11 +480,25 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
         """Appendix I's rows: one per host and service with a group the distro rules
         out, walked off the uncapped `hosts_rows()` in that list's own order — the hosts with
         nothing but decided negatives are exactly the ones the capped table sorts away."""
-        return _capped([{"id": h["id"], "name": h["name"], "port": s["port"],
-                         "product": s["product"], "ruled_out": s["ruled_out"]}
-                        for h in hosts for s in h["services"] if s["ruled_out"]], APPENDIX_CAP)
+        return [{"id": h["id"], "name": h["name"], "port": s["port"],
+                 "product": s["product"], "ruled_out": s["ruled_out"]}
+                for h in hosts for s in h["services"] if s["ruled_out"]]
 
-    hosts = hosts_rows()
+    def hosts_for_main(full):
+        """A copy of the per-host view with HOST_ROW_CAP applied, so the annex can keep every
+        service row while the main pages and the console still see the short list."""
+        out = []
+        for h in full:
+            services = [{**s, "rows": list(s["rows"])} for s in h["services"]]
+            more = cap_rows(services)
+            out.append({**h, "services": services, "more": more})
+        return out
+
+    hosts_full = hosts_rows()
+    hosts_main = hosts_for_main(hosts_full)
+    nofix_all = listed(nofix)
+    unverified_all = unverified_groups(unverified)
+    ruled_all = appendix_ruled(hosts_full)
 
     return {"status": status, "note": stage.reason if stage is not None else None,
             "total": len(rows), "shown": totals["matches"], "totals": totals,
@@ -503,12 +523,22 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
             # reads it: confirmed = matches - likely, both None ("—") when likely is out of range, which the engine never writes
             "tiles": _tiles(totals),
             "ruled_out_recorded": ruled_out is not None,
-            # the per-host view, capped like every other table, and the same groups Appendix I lists
-            # in full: a reader of the capped table is sent to the appendix, not left short of it
-            "hosts": _capped(hosts, TABLE_CAP), "appendix_ruled": appendix_ruled(hosts),
+            # the per-host view, capped like every other table for the main pages, the console,
+            # the feed and the export. The annex key is the same tables with every row (NEXT 469).
+            "hosts": _capped(hosts_main, TABLE_CAP), "appendix_ruled": _capped(ruled_all, APPENDIX_CAP),
             "by_device": _capped(by_device, TABLE_CAP), "by_product": _capped(by_product, TABLE_CAP),
             "by_cve": _capped(by_cve, TABLE_CAP),
-            "appendix_nofix": listed(nofix), "appendix_unverified": unverified_groups(unverified),
+            "appendix_nofix": _capped(nofix_all, APPENDIX_CAP),
+            "appendix_unverified": _capped(unverified_all, APPENDIX_CAP),
+            "annex": {
+                "hosts": _full(hosts_full),
+                "by_device": _full(by_device),
+                "by_product": _full(by_product),
+                "by_cve": _full(by_cve),
+                "appendix_nofix": _full(nofix_all),
+                "appendix_unverified": _full(unverified_all),
+                "appendix_ruled": _full(ruled_all),
+            },
             "notices": list(NOTICES)}
 
 

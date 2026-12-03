@@ -1556,6 +1556,14 @@ def _looked(ctx: dict, stage: str, rows: int) -> int | str:
     return rows if done or rows else "not checked"
 
 
+def _vulns_for_annex(vulns: dict | None) -> dict:
+    """The tables the annex prints and counts: the uncapped `annex` copy when `vulns_context`
+    built one, otherwise the same dict the main pages read (an older or failed context)."""
+    if isinstance(vulns, dict) and isinstance(vulns.get("annex"), dict):
+        return {**vulns, **vulns["annex"]}
+    return vulns or {}
+
+
 def annex_index(ctx: dict) -> list[dict]:
     """The annex's first page: one line per section, with what its section holds, or the word that says why it holds
     none (SPEC honesty rules: a missing input reads "not checked" / "not recorded", never 0):
@@ -1569,7 +1577,7 @@ def annex_index(ctx: dict) -> list[dict]:
     The CVE detail counts hosts (its per-host view lists every tier); B counts its service-version rows (its title), not
     the exposed-services table it also prints; every other section counts the rows it prints, a capped block its printed
     rows plus the `more` it left out."""
-    vulns, smb, tls_ssh, fleet = ctx.get("vulns"), ctx["appendix_smb"], ctx["appendix_tls_ssh"], ctx.get("fleet")
+    vulns, smb, tls_ssh, fleet = _vulns_for_annex(ctx.get("vulns")), ctx["appendix_smb"], ctx["appendix_tls_ssh"], ctx.get("fleet")
     vdone = bool(vulns) and not vulns.get("unreadable") and vulns.get("status") == "done"
     vword = "unreadable" if vulns and vulns.get("unreadable") else "not checked"
     tls, ssh = tls_ssh["tls_checked"], tls_ssh["ssh_checked"]
@@ -1598,12 +1606,17 @@ def annex_index(ctx: dict) -> list[dict]:
 
 def render_annex(ctx: dict, theme: Theme | None = None) -> str:
     """The technical annex (annex.html): the same context as the main report, every table behind it, one standalone
-    printable page in the v2 look (`v2_css`, report-parts.html), with the same escaping as `render_main`. No figure is counted here that the
-    context did not count; `annex_index` only adds up the rows the context holds."""
-    names = {row["id"]: row["name"] for row in ctx["appendix_inventory"]}
-    annex = annex_index(ctx)
+    printable page in the v2 look (`v2_css`, report-parts.html), with the same escaping as `render_main`. When
+    `vulns_context` built an uncapped `annex` copy (NEXT 469), the annex prints and counts that copy; the main
+    pages keep the capped keys. No figure is counted here that the annex view did not count."""
+    page = ctx
+    v = ctx.get("vulns")
+    if isinstance(v, dict) and isinstance(v.get("annex"), dict):
+        page = {**ctx, "vulns": {**v, **v["annex"]}}
+    names = {row["id"]: row["name"] for row in page["appendix_inventory"]}
+    annex = annex_index(page)
     return _ENV.get_template("report-annex.html").render(
-        ctx, names=names, annex=annex, sec={row["letter"]: row for row in annex}, v2_css=v2_css(ctx["meta"], theme),
+        page, names=names, annex=annex, sec={row["letter"]: row for row in annex}, v2_css=v2_css(page["meta"], theme),
         guess_heading=GUESS_HEADING, guess_caption=GUESS_CAPTION,
         counts_not_shown=COUNTS_NOT_SHOWN,          # r7e (NIT-9): no reader prints these keys (run.py), Appendix J neither
         confirmed_words=report_main.CONFIRMED_WORDS,   # NEXT 317: the annex prints "Confirmed" too, so it says what it means
