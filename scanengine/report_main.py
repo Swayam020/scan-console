@@ -400,19 +400,28 @@ KEV_FIRST_MEANS = (
     "That means the flaw is exploited somewhere in the world, not that it is proven on this device."
 )
 KEV_FIRST_EMPTY = "None of the matched CVEs are on CISA's list of known exploited vulnerabilities."
+KEV_FIRST_CHECK = (
+    "Marked 'check first': inferred from a version banner only; "
+    "confirm on the device before treating it as present."
+)
+KEV_FIRST_ANNEX = "Every match is listed in the annex."
+KEV_FIRST_CAP_CVES = 8
+KEV_FIRST_CAP_DEVICES = 6
 
 
 def kev_first_of(rows, devices, areas, kb) -> dict | None:
     """NEXT 465: the Fix-first page block for CVE matches whose KB row carries the CISA KEV flag.
 
-    None when the vulns check did not run or the knowledge base has no KEV list (those cases
-    already have other wording). When the check ran and the list is present, the block is always
-    shown: the KEV CVEs, or one plain line if none matched. A possible-tier (banner-only) KEV
-    row is labelled "check first" and is never counted as confirmed (VULN-ACCURACY-29N).
+    None when the vulns check did not run, or when `kb` is not a dict with a KEV list date
+    (those cases already have other wording). When the check ran and the list is present, the
+    block is always shown: the KEV CVEs, or one plain line if none matched. A possible-tier
+    KEV row is labelled from report_vulns.reason_of / POSSIBLE_SHORT, never counted as
+    confirmed (VULN-ACCURACY-29N). The template caps the list at KEV_FIRST_CAP_CVES CVEs and
+    KEV_FIRST_CAP_DEVICES devices; this context keeps the full lists.
     """
     if (areas.get("vulns") or {}).get("word") not in (CHECKED, PARTLY):
         return None
-    if report_plan.kev_list_missing(kb):
+    if not isinstance(kb, dict) or report_plan.kev_list_missing(kb):
         return None
     if rows is UNREADABLE or not isinstance(rows, list):
         return None
@@ -433,11 +442,15 @@ def kev_first_of(rows, devices, areas, kb) -> dict | None:
         seen = set()
         for row in matches:
             dev = row.get("device")
+            reason = report_vulns.reason_of(row)
+            label = report_vulns.POSSIBLE_SHORT[reason] if reason else None
+            check = report_vulns.tier(row) == "possible"
             if dev in seen:
-                if report_vulns.tier(row) != "possible":
+                if not check:
                     for d in devices_out:
                         if d["id"] == dev:
                             d["check_first"] = False
+                            d["label"] = None
                 continue
             seen.add(dev)
             rec = by_id.get(dev)
@@ -445,7 +458,8 @@ def kev_first_of(rows, devices, areas, kb) -> dict | None:
             devices_out.append({
                 "id": dev,
                 "name": name,
-                "check_first": report_vulns.tier(row) == "possible",
+                "check_first": check,
+                "label": label,
             })
         check_first = bool(devices_out) and all(d["check_first"] for d in devices_out)
         scores = [row.get("cvss") for row in matches if isinstance(row.get("cvss"), (int, float))]
@@ -461,11 +475,13 @@ def kev_first_of(rows, devices, areas, kb) -> dict | None:
         return float(n) if isinstance(n, (int, float)) else -1.0
 
     items.sort(key=lambda it: (it["check_first"], -_cvss(it), str(it["cve"])))
+    shown = items[:KEV_FIRST_CAP_CVES]
+    explain = any(d.get("label") for it in shown for d in it["devices"][:KEV_FIRST_CAP_DEVICES])
     return {
         "title": KEV_FIRST_TITLE,
         "means": KEV_FIRST_MEANS,
         "items": items,
-        "confirmed": sum(1 for it in items if not it["check_first"]),
-        "check_first": sum(1 for it in items if it["check_first"]),
         "empty_line": None if items else KEV_FIRST_EMPTY,
+        "check_line": KEV_FIRST_CHECK if explain else None,
+        "annex": KEV_FIRST_ANNEX if items else None,
     }
