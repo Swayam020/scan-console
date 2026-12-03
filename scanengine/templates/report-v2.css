@@ -115,8 +115,6 @@ b.mono,.mono b,td.mono b{font-weight:500}
 .cover .feed-ages ul{display:grid;grid-template-columns:repeat(2,1fr);gap:0 8mm;list-style:none;padding:0;margin:0}
 .cover .feed-ages li{font:400 9.5pt "Hanken Grotesk";border-bottom:1px solid var(--rule);padding:1.6mm 0}
 .cover .feed-ages .name{font-weight:600}
-.cover .feed-ages .note{margin-top:2.5mm}
-
 .nums .r .v.word{font:600 9pt "Hanken Grotesk";color:var(--mut);white-space:nowrap}
 .quiet{font-size:9pt;color:var(--ink2);margin:2mm 0}
 .empty{font-size:10pt;color:var(--ink2);padding:3mm 0;border-bottom:1px solid var(--rule)}

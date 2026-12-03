@@ -489,12 +489,9 @@ def kev_first_of(rows, devices, areas, kb) -> dict | None:
         "cap_devices": KEV_FIRST_CAP_DEVICES,
     }
 
-FEED_AGES_HEADING = "Vulnerability feeds"
+FEED_AGES_HEADING = "Vulnerability feed age on the scan day"
 DATE_UNKNOWN = "date unknown"
-FEED_STALE_DAYS = 7
-FEED_STALE_WARNING = (
-    f"Feed older than {FEED_STALE_DAYS} days: newer vulnerabilities may be missing from this report."
-)
+SAME_DAY = "same day as the scan"
 FEED_LABELS = (("nvd", "NVD"), ("oval", "OVAL"), ("kev", "KEV"), ("epss", "EPSS"))
 
 
@@ -504,17 +501,10 @@ def _site_tz(site):
 
 
 def _as_date(value, tz=None) -> date | None:
-    """A calendar date from a knowledge-base stamp or the run start. Unreadable values
-    are None (the cover then says date unknown); a zoned datetime is converted to `tz`
-    when one is given, so the day matches the stamps the report already prints."""
-    if value is None or value == "":
-        return None
-    if isinstance(value, datetime):
-        if tz is not None and value.tzinfo is not None:
-            value = value.astimezone(tz)
-        return value.date()
-    if isinstance(value, date):
-        return value
+    """A calendar date from a knowledge-base stamp or the run start. Unreadable
+    values are None (the cover then says date unknown); a zoned datetime is
+    converted to `tz` when one is given, so the day matches the stamps the
+    report already prints."""
     if not isinstance(value, str):
         return None
     text = value.strip()
@@ -536,43 +526,45 @@ def _feed_date(kb, key, tz=None) -> date | None:
         return None
     val = kb.get(key)
     if key == "oval" and isinstance(val, dict):
-        dates = [d for d in (_as_date(v, tz) for v in val.values()) if d is not None]
-        return min(dates) if dates else None
+        if not val:
+            return None
+        dates = []
+        for v in val.values():
+            d = _as_date(v, tz)
+            if d is None:
+                return None
+            dates.append(d)
+        return min(dates)
     return _as_date(val, tz)
 
 
-def _age_words(days: int, stale: bool) -> str:
-    if days <= 0:
-        age = "same day"
-    elif days == 1:
-        age = "1 day old"
-    else:
-        age = f"{days} days old"
-    return f"{age}, stale" if stale else age
+def _age_words(days: int) -> str:
+    if days == 1:
+        return "1 day old"
+    return f"{days} days old"
 
 
 def feed_ages_of(kb, started, site=None) -> dict:
-    """The cover's feed-age block (NEXT 439): NVD, OVAL, KEV and EPSS, each as calendar
-    days from the knowledge-base date to the run's own date, never now. A feed older than
-    FEED_STALE_DAYS is marked stale and the block carries FEED_STALE_WARNING. A missing
-    or unreadable date, or a run with no start date to measure against, is date unknown.
-    OVAL is stored per release; the age is the oldest dated release so a stale subset is
-    not hidden by a newer one."""
+    """The cover's feed-age block (NEXT 439): NVD, OVAL, KEV and EPSS, each as
+    calendar days from the knowledge-base date to the run's own date in the
+    site's zone, never now. A missing, unreadable, or future date, or a run
+    with no start date to measure against, is date unknown. OVAL is stored
+    per release; if any release has no date, OVAL is date unknown, otherwise
+    the age is the oldest dated release."""
     tz = _site_tz(site)
     run_day = _as_date(started, tz)
     feeds = []
-    any_stale = False
     for key, label in FEED_LABELS:
         day = _feed_date(kb, key, tz)
         if day is None or run_day is None:
-            feeds.append({"key": key, "label": label, "days": None,
-                          "unknown": True, "stale": False, "words": DATE_UNKNOWN})
-            continue
-        days = (run_day - day).days
-        stale = days > FEED_STALE_DAYS
-        any_stale = any_stale or stale
-        feeds.append({"key": key, "label": label, "days": days,
-                      "unknown": False, "stale": stale, "words": _age_words(days, stale)})
-    return {"heading": FEED_AGES_HEADING, "feeds": feeds,
-            "warning": FEED_STALE_WARNING if any_stale else None,
-            "stale_days": FEED_STALE_DAYS}
+            words = DATE_UNKNOWN
+        else:
+            days = (run_day - day).days
+            if days < 0:
+                words = DATE_UNKNOWN
+            elif days == 0:
+                words = SAME_DAY
+            else:
+                words = _age_words(days)
+        feeds.append({"key": key, "label": label, "words": words})
+    return {"heading": FEED_AGES_HEADING, "feeds": feeds}
