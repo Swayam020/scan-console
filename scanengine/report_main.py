@@ -492,6 +492,12 @@ def kev_first_of(rows, devices, areas, kb) -> dict | None:
 FEED_AGES_HEADING = "Vulnerability feed age on the scan day"
 DATE_UNKNOWN = "date unknown"
 SAME_DAY = "same day as the scan"
+FEED_CHECK_STALE_DAYS = 7          # NEXT 470: a week of failed refreshes = the refresh is broken
+STALE = "stale"
+FEED_CHECK_STALE_WARNING = (
+    f"Knowledge base not checked for over {FEED_CHECK_STALE_DAYS} days: newer vulnerabilities may "
+    "be missing from this report."
+)
 FEED_LABELS = (("nvd", "NVD"), ("oval", "OVAL"), ("kev", "KEV"), ("epss", "EPSS"))
 
 
@@ -547,13 +553,20 @@ def _age_words(days: int) -> str:
 def feed_ages_of(kb, started, site=None) -> dict:
     """The cover's feed-age block (NEXT 439): NVD, OVAL, KEV and EPSS, each as
     calendar days from the knowledge-base date to the run's own date in the
-    site's zone, never now. A missing, unreadable, or future date, or a run
-    with no start date to measure against, is date unknown. OVAL is stored
-    per release; if any release has no date, OVAL is date unknown, otherwise
-    the age is the oldest dated release."""
+    site's zone, never now. NEXT 470: a feed is also marked stale when the KB's
+    last successful CHECK of it is more than FEED_CHECK_STALE_DAYS calendar days
+    before the run's date (the refresh is broken) — never because the feed's own
+    data date is old — and the block then carries one warning line. No stamp (a
+    KB written before 470), an unreadable or future one, or no run start: not
+    stale. A missing, unreadable, or future date, or a run with no start date to
+    measure against, is date unknown. OVAL is stored per release; if any release
+    has no date, OVAL is date unknown, otherwise the age is the oldest dated
+    release."""
     tz = _site_tz(site)
     run_day = _as_date(started, tz)
+    checked = kb.get("checked") if isinstance(kb, dict) else None
     feeds = []
+    any_stale = False
     for key, label in FEED_LABELS:
         day = _feed_date(kb, key, tz)
         if day is None or run_day is None:
@@ -566,5 +579,12 @@ def feed_ages_of(kb, started, site=None) -> dict:
                 words = SAME_DAY
             else:
                 words = _age_words(days)
-        feeds.append({"key": key, "label": label, "words": words})
-    return {"heading": FEED_AGES_HEADING, "feeds": feeds}
+        check_day = _as_date(checked.get(key), tz) if isinstance(checked, dict) else None
+        stale = (check_day is not None and run_day is not None
+                 and (run_day - check_day).days > FEED_CHECK_STALE_DAYS)
+        any_stale = any_stale or stale
+        if stale:
+            words = f"{words}, {STALE}"
+        feeds.append({"key": key, "label": label, "stale": stale, "words": words})
+    return {"heading": FEED_AGES_HEADING, "feeds": feeds,
+            "warning": FEED_CHECK_STALE_WARNING if any_stale else None}

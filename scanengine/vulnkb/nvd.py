@@ -374,4 +374,7 @@ def fetch_nvd_feeds(
                 store.rollback_batch()
                 gz_path.unlink(missing_ok=True)
                 raise
+    # NEXT 470: every selected NVD feed finished (a .meta match counts); a failing name raises above and stamps
+    # nothing. Each name's data/meta committed already; no rollback can follow this point (pen ruling 1).
+    store.set_feed_check("nvd", datetime.now(timezone.utc).isoformat())
     return results

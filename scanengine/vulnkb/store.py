@@ -122,6 +122,14 @@ CREATE TABLE IF NOT EXISTS validators (
     etag TEXT,
     last_modified TEXT
 );
+
+-- NEXT 470 (G10-R1-3D): when each logical feed's refresh last SUCCEEDED — NVD, OVAL, KEV, EPSS, not the physical
+-- nvd-*/oval-* rows; a 304 counts, a failure never. A store written before 470 has no table: no stamps, and the
+-- report cover then says nothing stale (never "stale" because a feed's own data date is old).
+CREATE TABLE IF NOT EXISTS feed_checks (
+    feed TEXT PRIMARY KEY,
+    checked_at TEXT NOT NULL      -- ISO-8601 UTC
+);
 """
 
 
@@ -483,6 +491,29 @@ class VulnStore:
         sql = _META_SELECT + " ORDER BY meta.feed" if self._has_validators() else "SELECT * FROM meta ORDER BY feed"
         for row in self._db.execute(sql):
             yield _row_meta(row)
+
+    def set_feed_check(self, feed: FeedName, checked_at: str) -> None:
+        """NEXT 470: record that this logical feed was successfully refreshed (a 304 included) at `checked_at`.
+        The fetchers call it inside the feed's own transaction where the feed has one (KEV: the rows, the meta and
+        this stamp in one batch), so a rollback never leaves a stamp without the data it came from."""
+        self._db.execute(
+            "INSERT INTO feed_checks (feed, checked_at) VALUES (?, ?) "
+            "ON CONFLICT(feed) DO UPDATE SET checked_at = excluded.checked_at",
+            (feed, checked_at))
+        self._maybe_commit()
+
+    def feed_checks(self) -> dict[str, str]:
+        """NEXT 470: {logical feed: ISO-8601 UTC stamp} of the feeds whose refresh last succeeded. {} for a store
+        written before the table existed (an old KB or bundle): nothing was recorded, which is not an error and is
+        why the report cover says nothing stale for it."""
+        if not self._has_feed_checks():
+            return {}
+        return {row["feed"]: row["checked_at"]
+                for row in self._db.execute("SELECT feed, checked_at FROM feed_checks")}
+
+    def _has_feed_checks(self) -> bool:
+        return self._db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'feed_checks'"
+                                ).fetchone() is not None
 
     def condition(self, feed: FeedName, url: str, *, now: datetime):
         """NEXT 446: the Validators to send for `url`, or None (a plain GET). Only when the feed has a complete meta

@@ -225,7 +225,10 @@ def _day(meta) -> str | None:
 
 def kb_as_of(store: VulnStore) -> dict:
     """The KB's feed dates from its meta rows. NVD: the newest of its feeds (the yearly files and
-    the modified feed); OVAL: one date per release and kind; KEV; EPSS (its score date)."""
+    the modified feed); OVAL: one date per release and kind; KEV; EPSS (its score date). `checked`
+    (NEXT 470) is apart: per feed, when its refresh last SUCCEEDED (a 304 included), None for a
+    store written before the stamp existed — the cover marks a feed stale from this, never from the
+    feed's own date."""
     nvd, oval, kev, epss = [], {}, None, None
     for meta in store.iter_meta():
         day = _day(meta)
@@ -239,6 +242,8 @@ def kb_as_of(store: VulnStore) -> dict:
             epss = day
     kb = {"nvd": max(nvd) if nvd else None, "oval": dict(sorted(oval.items())), "kev": kev,
           "epss": epss}
+    checks = store.feed_checks()      # NEXT 470
+    kb["checked"] = {name: checks.get(name) for name in ("nvd", "oval", "kev", "epss")}
     na = "not loaded"
     oval_text = ", ".join(f"{k} {v or 'undated'}" for k, v in kb["oval"].items()) or na
     kb["line"] = (f"Knowledge base as of: NVD {kb['nvd'] or na}, OVAL {oval_text}, "
