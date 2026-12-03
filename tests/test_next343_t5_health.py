@@ -1364,8 +1364,9 @@ def test_a_stop_at_baseline_never_waits_on_its_audit_lines(g, tmp_path, wire, pi
 @pytest.mark.parametrize("first", ["failed", "pass"])
 def test_a_final_verdict_never_waits_on_an_audit_line(g, tmp_path, wire, pings, monkeypatch, first):
     """S1 for the final check [J]: an audit write that fails mid-check still leaves the device's FinalRecord, the
-    checks done so far kept, every port and the ping not yet done "not checked: error" (lost), so T7b's run-wide count
-    sees a device that stopped answering entirely. The error still propagates; no second final check."""
+    checks done so far kept, every port and the ping not yet done "not checked: internal error" (lost). T7b B4: the record's verdict says
+    "not checked: internal error" (never "stopped answering"), and the run-wide stop counts it as a device that stopped
+    answering entirely. The error still propagates; no second final check."""
     based(g, (A, 22), (A, 443))
     g._deep_step_ended(A, 22)
     g._deep_step_ended(A, 443)
@@ -1380,7 +1381,7 @@ def test_a_final_verdict_never_waits_on_an_audit_line(g, tmp_path, wire, pings, 
     got = g._final[(A, B)]
     assert dict(got.ports) == {(A, 22): hj.FAILED if first == "failed" else hj.PASS, (A, 443): hj.NOT_CHECKED_ERROR}
     assert got.ping == hj.NOT_CHECKED_ERROR
-    assert got.verdict == (hj.ENTIRELY if first == "failed" else hj.ANSWERING)
+    assert got.verdict == hj.NOT_CHECKED_ERROR                # T7b B4, whatever the checks done before the error said
     assert g._light_busy == set()
     refused(g, tmp_path, wire, "final_check", (B,), "one final check only")
 
