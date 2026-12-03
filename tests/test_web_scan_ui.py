@@ -712,6 +712,7 @@ class StopSpy:
 def stop_spy(rec_rig, monkeypatch):
     spy = StopSpy()
     monkeypatch.setattr(rec_rig.manager, "stop_own", spy)
+    monkeypatch.setattr(rec_rig.manager, "stop_stale_run", spy.stop_stale_run)
     return spy
 
 

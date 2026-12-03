@@ -15,7 +15,11 @@ The route never retries or resends (QSPN-DRAFT-2): one POST is at most one launc
 `ScanManager.stop_own`, which stops this console's own live run of that id and nothing else: 202
 `{stopped, status}` once the run is confirmed stopped (or done), else a 409 that names why; any other
 click field with it is a 400, and an exception from the stop is a 409 `not_stopped` (fail closed).
-One POST is at most one stop; the route never sends a signal of its own.
+When `stop_own` finds the engine already dead (a `stale` answer, NEXT 468), the route hands the same
+run id to `ScanManager.stop_stale_run`, the tested dead-engine cleanup: 202 `{stopped, status:
+"cleaned"|"nothing", cleanup}` once no recorded group is left, else a 409 `not_stopped` carrying the
+cleanup's counts when one could not be stopped; a stale answer with nothing to clean keeps the plain
+409 it always had. One POST is at most one stop; the route never sends a signal of its own.
 
 `action=cancel` (Scan #34, SAFETY) takes only `answer`, the id of the proposal the page showed, and
 hands it to `ScanManager.cancel_answer`, which drops that held `ask` or `choose` and nothing else: 200
@@ -132,7 +136,9 @@ def _cancel(c: Console, answer: str, **others: str) -> Response:
 def _stop(c: Console, run: str, **others: str) -> Response:
     """The stop click: `run` handed to `stop_own` verbatim (an empty one is stale without a call).
     Any other click field is a 400 and nothing is called. Whatever `stop_own` raises is logged by its
-    class and answered `not_stopped`: a stop that cannot say it stopped never reads as stopped."""
+    class and answered `not_stopped`: a stop that cannot say it stopped never reads as stopped. On its
+    `stale` answer alone (NEXT 468), `stop_stale_run` cleans a dead engine's run and the answer says
+    what it cleared; a cleanup that raises is answered `not_stopped` by class, never as cleaned."""
     if any(others.values()):
         return _answer(400, {"error": "fields", "detail": STOP_FIELDS_SENT})
     if not run:
@@ -146,6 +152,18 @@ def _stop(c: Console, run: str, **others: str) -> Response:
         result = "not_stopped"
     if result in STOPPED:
         return _answer(202, {"stopped": run, "status": result})
+    if result == "stale":                   # NEXT 468: the engine is already dead; clear what it left
+        try:
+            report = c.manager.stop_stale_run(run)
+        except Exception as exc:            # noqa: BLE001 — fail closed, the text never shown
+            LOG.error("dead-engine cleanup of run %r failed (%s)", run, type(exc).__name__, exc_info=True)
+            return _answer(409, {"error": "not_stopped", "detail": STOP_REFUSED["not_stopped"]})
+        if report is not None:
+            if report.get("left"):          # a group the kill could not stop never reads as stopped
+                return _answer(409, {"error": "not_stopped", "detail": STOP_REFUSED["not_stopped"],
+                                     "cleanup": report})
+            return _answer(202, {"stopped": run, "status": "cleaned" if report.get("cleared") else "nothing",
+                                 "cleanup": report})
     return _answer(409, {"error": result if result in STOP_REFUSED else "not_stopped",
                          "detail": STOP_REFUSED.get(result, STOP_REFUSED["not_stopped"])})
 

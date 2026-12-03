@@ -294,11 +294,13 @@ class SlotBusy(RunInProgress):
 
 
 class ToolLeftRunning(RunInProgress):
-    """A start refused by a stop of this console's own run, with a fixed sentence (its str) that the
-    routes show beside the run's link: here, a stop that said `not_stopped` left a checked tool group
-    of that run alive, or one that cannot be checked (P2-T2-RULINGS-26N, O-1): no new scan starts
-    until it is gone. The record is memory only: a restarted console forgets it (P2 I-8), but its run's STOP_MARKER stays, and
-    a start is refused by that too until the run's engine and tools are confirmed gone (SAFETY NEXT 187)."""
+    """A start refused while an earlier run may still have a tool alive: a stop that said `not_stopped`
+    left a checked tool group of that run alive, or one that cannot be checked (P2-T2-RULINGS-26N, O-1),
+    or (NEXT 468, 468-BLOCK-3D) a run whose engine stopped while its recorded tool groups still live.
+    Its str, the fixed sentence the routes show beside the run's link, says which and how: no new scan
+    starts until it is gone. The stop record is memory only: a restarted console forgets it (P2 I-8),
+    but its run's STOP_MARKER stays, and a start is refused by that too until the run's engine and tools
+    are confirmed gone (SAFETY NEXT 187)."""
 
     def __init__(self, site: str, run_id: str, note: str | None = None):
         Exception.__init__(self, note or TOOL_LEFT_RUNNING)
@@ -315,6 +317,10 @@ class StopFinishing(ToolLeftRunning):
 
 
 TOOL_LEFT_RUNNING = "a stopped scan left a tool running: stop it by hand"
+# NEXT 468 (468-BLOCK-3D, Swayam 3 Dec): a run.json still `running` over an engine that is not alive, whose recorded
+# tool groups still live: no new scan starts until they are gone, and the /ui Stop clears them (stop_stale_run ->
+# _stop_dead_engine). A record that cannot be checked keeps TOOLS_UNCHECKED, never this promise.
+DEAD_RUN_LEFT_RUNNING = "a scan whose engine stopped left a tool running: press Stop on that scan to clear it"
 # the record cannot be checked (run.json or its tools unreadable): kept, never cleared on a guess (pen 26 Nov). SAFETY NEXT 187 b
 # (pen 03:0x): no restart advice: since 187 a restart only leads to the marker's STOP_LEFT_UNCHECKED refusal
 TOOLS_UNCHECKED = "a stopped scan's tools cannot be checked: check by hand that none is still running (the runbook's by-hand step)"
@@ -1352,6 +1358,31 @@ class ScanManager:
                 found = {"site": run_dir.parent.name, "run_id": run_dir.name, "kind": None, "note": note}
         return found
 
+    def _dead_run_left_locked(self) -> dict | None:
+        """NEXT 468 (468-BLOCK-3D, Swayam 3 Dec): the newest run that still says `running` over an engine that is not alive
+        while a group in its recorded tool-pgids is still alive or cannot be checked, shaped as a failed stop's record with
+        its note (DEAD_RUN_LEFT_RUNNING, or TOOLS_UNCHECKED), else None. The groups are read the way _stop_dead_engine kills
+        them (the run's own tool-pgids, each leader checked as one of the run's own tools), and the engine is `_engine_pid_alive`,
+        the gate the cleanup uses. A run whose run.json is not a regular file (missing, a FIFO, a link: lstat, as the marker
+        check reads it) or cannot be read is no run reading `running`; a tool record that cannot be checked refuses (fail
+        closed, never allowed on a guess). Under the lock."""
+        found = None
+        for run_dir in self._run_dirs():
+            try:                                            # never open a FIFO or follow a link: this runs under the start lock
+                if not stat.S_ISREG(os.lstat(run_dir / "run.json").st_mode):
+                    continue
+            except OSError:
+                continue
+            state = self._load_quiet(run_dir)
+            if state is None or state.state != "running" or self._engine_pid_alive(run_dir):
+                continue
+            note = self._tools_note(run_dir, _tools_launched(run_dir), run_dir.name)
+            if note == TOOL_LEFT_RUNNING:                  # the scan did not stop: its Stop clears these (NEXT 468)
+                note = DEAD_RUN_LEFT_RUNNING
+            if note is not None and (found is None or run_dir.name > found["run_id"]):
+                found = {"site": run_dir.parent.name, "run_id": run_dir.name, "kind": None, "note": note}
+        return found
+
     def _slot_holds_failed_locked(self, run_id: str) -> bool:
         """SAFETY NEXT 171: whether this console's slot still holds a failed stop of `run_id` whose engine is not confirmed
         gone: `stop_failed` on the slot and its proc's poll() still None (a proc with no poll, or a poll that raises, counts as
@@ -1460,8 +1491,50 @@ class ScanManager:
             proc, run_dir = slot["proc"], self.runs_root / slot["site"] / run_id
         return self._run_stop_sequence(slot, proc, run_dir) or "not_stopped"
 
+    def stop_stale_run(self, run_id: str) -> dict | None:
+        """NEXT 468 (STOP-CLEANUP-3D, Swayam 3 Dec): after `stop_own` found the engine already dead ("stale"), clean that
+        run up the tested dead-engine way and say what was cleared.
+
+        The run is found by its exact folder name across every site, never from the click: exactly one match or nothing
+        happens — no such folder (None), or more than one (None, logged: a name is not proof of one run). `_stop_dead_engine`
+        then runs unchanged and only for a run.json still `running` over an engine `_engine_pid_alive` does not find (its own
+        gate); it kills only the run's own recorded tool-pgids groups, each leader checked as one of the run's own tools, and
+        marks the run stopped. False from it (an engine still alive, a run already over, a junk run.json) is None too: the
+        caller keeps today's stale answer.
+
+        The report counts, from the same ask-never-signal check the kill uses (`_live_tool_groups`), the recorded groups that
+        were alive before and gone after (`cleared`), those alive at neither read (`already_gone`), those still alive after
+        (`left`), and the tool-pgids lines that name no group at all (`junk`). A group left alive is kept as a failed stop —
+        `last_stop_failed` and the STOP_MARKER, in one locked step, as a failed stop writes them — so a start is refused with
+        TOOL_LEFT_RUNNING until it is gone; the existing read (`_tool_left_locked`) clears both once it is. This method
+        signals nothing itself: the one kill is `_stop_dead_engine`'s."""
+        dirs = [run_dir for run_dir in self._run_dirs() if run_dir.name == run_id]
+        if len(dirs) != 1:
+            if len(dirs) > 1:
+                LOG.warning("stop of run %r: more than one run folder has that name; not cleaned", run_id)
+            return None
+        run_dir = dirs[0]
+        site = run_dir.parent.name
+        state = self._load_quiet(run_dir)
+        tools = state.tools if state is not None else None
+        recorded = set(_tool_pgids(run_dir))               # the run's own record, the one the kill reads
+        before = set(_live_tool_groups(run_dir, tools, sorted(recorded)))
+        junk = len(_tool_pgid_junk(run_dir))
+        if not self._stop_dead_engine(site, run_id):
+            return None
+        after = set(_live_tool_groups(run_dir, tools, sorted(recorded)))
+        report = {"cleared": len(before - after), "already_gone": len(recorded - before - after),
+                  "left": len(after), "junk": junk}
+        if after:                                          # what the kill could not stop refuses the next start (O-1)
+            launched = _tools_launched(run_dir)
+            with self._lock:
+                self.last_stop_failed = {"site": site, "run_id": run_id, "kind": None, "launched": launched}
+                _mark_stop_unconfirmed(run_dir, launched)
+        return report
+
     def stop(self, site: str, run_id: str) -> bool:
-        """Kept for NEXT 468 (the /ui Stop that clears a dead engine's leftovers). The direct stop:
+        """Kept for NEXT 467 and the tests (the /ui Stop's dead-engine cleanup, NEXT 468, calls
+        `_stop_dead_engine` through `stop_stale_run`). The direct stop:
         this console's own run goes through the one stop sequence
         `stop_own` uses (SIGINT; after stop_grace the forced kill of the engine's session and every
         tool group the guard wrote down, late ones included, unless the post-scan wait applies), once:
@@ -1630,9 +1703,10 @@ class ScanManager:
         return True
 
     def _stop_dead_engine(self, site: str, run_id: str) -> bool:
-        """Kept for NEXT 468 (the /ui Stop that clears a dead engine's leftovers). Stop a run whose
-        engine is already gone: kill the groups it left, and write the stop that engine never got to
-        record."""
+        """NEXT 468: the /ui Stop's stale cleanup (`stop_stale_run`) runs this. Stop a run whose engine
+        is already gone: kill the groups it left, and write the stop that engine never got to record.
+        Its gate is run.json still `running` over an engine `_engine_pid_alive` does not find; it kills
+        only the run's own recorded tool-pgids groups, each checked as one of its tools."""
         run_dir = self._run_dir(site, run_id)              # a name that cannot climb or smuggle
         if run_dir is None:
             return False
@@ -1807,8 +1881,9 @@ class ScanManager:
         order: a scan running (`RunInProgress`; `here` only words it, X NIT-5; one this console did not start while a
         STOP_MARKER holds is `ToolLeftRunning` with the marker's note, SAFETY NEXT 187); this console's stop
         still finishing after its engine has exited (`StopFinishing`, F-1, N-1); a failed stop's tool
-        alive or not checkable (`ToolLeftRunning`, O-1); a STOP_MARKER whose engine or tools are not confirmed gone, after a
-        restart (`ToolLeftRunning`, SAFETY NEXT 187). Detection only: nothing is killed here."""
+        alive or not checkable (`ToolLeftRunning`, O-1); a run whose engine stopped while its recorded tool groups still
+        live or cannot be checked (`ToolLeftRunning`, NEXT 468, 468-BLOCK-3D); a STOP_MARKER whose engine or tools are not
+        confirmed gone, after a restart (`ToolLeftRunning`, SAFETY NEXT 187). Detection only: nothing is killed here."""
         run = self._running_locked()
         if run is not None and run["here"] is not True:
             marked = self._marked_left_locked()            # SAFETY NEXT 187: the by-hand words before "already running"
@@ -1821,6 +1896,9 @@ class ScanManager:
         left = self._tool_left_locked()
         if left is not None:
             raise ToolLeftRunning(left["site"], left["run_id"], left["note"])
+        dead = self._dead_run_left_locked()                # NEXT 468 (468-BLOCK-3D): a dead engine's recorded groups
+        if dead is not None:
+            raise ToolLeftRunning(dead["site"], dead["run_id"], dead["note"])
         marked = self._marked_left_locked()                # SAFETY NEXT 187: a failed stop's marker that outlived its record
         if marked is not None:
             raise ToolLeftRunning(marked["site"], marked["run_id"], marked["note"])

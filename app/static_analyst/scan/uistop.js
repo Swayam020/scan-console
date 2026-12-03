@@ -13,7 +13,7 @@ import { getJSON, postAnswer } from '/static/ui/net.js';
 const STOP_WAIT_MS = 150000;   // the stop's own wait: SIGINT, its grace, the post-scan report (≤ 120 s), the last checks
 const LIVE_POLL_MS = 2000, NOTE_POLL_MS = 10000;
 // the answers that keep their line; 'stopping' and 'not-yet' hand the block back to the poll
-const HOLD = ['stopped', 'done', 'stale', 'failed'];
+const HOLD = ['stopped', 'done', 'stale', 'cleaned', 'nothing', 'failed'];
 
 const LINES = `
   <button class="btn small ui-stop-btn" type="button" data-stop-line="button" data-stop-open hidden>Stop scan</button>
@@ -23,6 +23,8 @@ const LINES = `
   <span class="ui-stop-line" data-stop-line="stopped" hidden>Scan stopped</span>
   <span class="ui-stop-line" data-stop-line="done" hidden>Scan finished before the stop took effect</span>
   <span class="ui-stop-line" data-stop-line="stale" hidden>This scan is no longer running</span>
+  <span class="ui-stop-line" data-stop-line="cleaned" hidden>This scan is no longer running. The tool processes it left behind were stopped.</span>
+  <span class="ui-stop-line" data-stop-line="nothing" hidden>This scan is no longer running. Nothing it left behind was still running.</span>
   <span class="ui-stop-line bad" data-stop-line="failed" hidden>The scan did not confirm it stopped</span>
   <button class="ui-stop-line ui-stop-other" type="button" data-stop-other aria-expanded="false" hidden>Started by another console</button>
   <div class="ui-stop-pop loud" data-stop-confirm role="dialog" aria-label="Stop this scan" hidden>
@@ -118,6 +120,8 @@ export function mount(before, { site, runId, token, live }) {
     const j = r && typeof r === 'object' ? r.json : null;
     if (r && r.status === 202 && j && j.status === 'stopped') return 'stopped';
     if (r && r.status === 202 && j && j.status === 'done') return 'done';
+    if (r && r.status === 202 && j && j.status === 'cleaned') return 'cleaned';
+    if (r && r.status === 202 && j && j.status === 'nothing') return 'nothing';
     if (r && r.status === 409 && j && j.error === 'stopping') return 'stopping';
     if (r && r.status === 409 && j && j.error === 'not_started') return 'not-yet';
     if (r && r.status === 409 && j && j.error === 'stale') return 'stale';

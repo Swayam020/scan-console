@@ -39,7 +39,7 @@ def test_the_stale_cleanup_kills_only_the_runs_recorded_groups_and_reports(runs_
     """The 12 Nov lesson: an engine killed or OOM'd leaves nmap firing at the client network; its run
     still says running over a dead engine. The cleanup kills the groups the run recorded — and only
     the ones that still lead their own session as one of its tools — then marks the run stopped."""
-    run_dir = running_folder(runs_root)
+    run_dir = running_folder(runs_root, tools=RUN_TOOLS)
     plant_pgids(run_dir, 4011, 4012)
     with open(run_dir / "tool-pgids", "a") as pgids:
         pgids.write("12x4\n")                          # a torn line: no group to kill, reported (audit 18)
@@ -154,9 +154,9 @@ def test_a_group_that_will_not_die_is_reported_and_refuses_the_next_start(runs_r
 def test_the_cleanup_never_reads_another_runs_folder(runs_root, fake_proc):
     """Only the folder named by the clicked run id is touched: another folder's live group (also an
     nmap, also a session leader) survives, whatever its run id or site."""
-    other = running_folder(runs_root, "20261101_090000", site=OTHER_SITE)
+    other = running_folder(runs_root, "20261101_090000", site=OTHER_SITE, tools=RUN_TOOLS)
     plant_pgids(other, 4062)
-    run_dir = running_folder(runs_root)
+    run_dir = running_folder(runs_root, tools=RUN_TOOLS)
     plant_pgids(run_dir, 4061)
     seen = fake_proc(leaders={4061, 4062},
                      exes={4061: "/usr/bin/nmap", 4062: "/usr/bin/nmap"})
@@ -170,7 +170,7 @@ def test_the_cleanup_never_reads_another_runs_folder(runs_root, fake_proc):
 def test_a_start_is_refused_while_a_dead_engines_recorded_group_is_alive(runs_root, fake_proc):
     """The same read _stop_dead_engine kills by: the run's own tool-pgids, each leader checked as one of
     the run's own tools. A live recorded group refuses any start, and the refusal says Stop clears it."""
-    run_dir = running_folder(runs_root)
+    run_dir = running_folder(runs_root, tools=RUN_TOOLS)
     plant_pgids(run_dir, 4071)
     fake_proc(leaders={4071}, exes={4071: "/usr/bin/nmap"})
     m = ScanManager(runs_root)
@@ -183,7 +183,7 @@ def test_a_start_is_refused_while_a_dead_engines_recorded_group_is_alive(runs_ro
 
 
 def test_the_stop_clears_the_block_and_then_a_start_is_allowed(runs_root, fake_proc):
-    run_dir = running_folder(runs_root)
+    run_dir = running_folder(runs_root, tools=RUN_TOOLS)
     plant_pgids(run_dir, 4081)
     seen = fake_proc(leaders={4081}, exes={4081: "/usr/bin/nmap"})
     m = ScanManager(runs_root)
@@ -204,7 +204,7 @@ def test_a_dead_run_with_every_group_gone_does_not_block_a_start(runs_root, fake
     bare = plant_run(runs_root, "20261101_080000", state="running",
                      stages={"discover": StageState(state="running", started=STARTED)})
     assert (bare / "tool-pgids").exists() is False
-    gone = running_folder(runs_root, "20261101_070000")
+    gone = running_folder(runs_root, "20261101_070000", tools=RUN_TOOLS)
     plant_pgids(gone, 4091)                            # recorded, but no process leads it now
     m = ScanManager(runs_root)
     assert m._dead_run_left_locked() is None
@@ -247,4 +247,5 @@ def test_a_dead_runs_unreadable_tool_record_refuses_the_start(breaking, runs_roo
             m._refuse_start_locked()
     assert str(refused.value) == manager_module.TOOLS_UNCHECKED
     assert (refused.value.site, refused.value.run_id) == (SITE, RUN_ID)
-    (run_dir / "tool-pgids").unlink() if (run_dir / "tool-pgids").is_dir() else None   # teardown reads it as a file
+    if (run_dir / "tool-pgids").is_dir():              # teardown reads it as a file
+        (run_dir / "tool-pgids").rmdir()
