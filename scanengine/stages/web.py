@@ -558,8 +558,10 @@ def _gave_up_on(log_text: str, ask: list[str]) -> list[tuple[tuple[str, int], in
     """NEXT 440: (socket, times) for every socket a call's own log says nuclei gave up on, in log order, kept only
     when the call itself asked that socket: a line naming any other socket, or no port, strikes nothing. Read one
     "\n"-ended line at a time, the only line start giveups' pattern (re.M) knows (440 critical r1 SHOULD-1: str.splitlines
-    also splits at "\r" and other separators, which would let text after one count as a line start); a line the parser
-    cannot read (440 r0 SHOULD-1) strikes nothing and never fails the stage."""
+    also splits at "\v", "\f", "\x1c", "\x85", "\u2028" and others, which would let text after one count as a line start);
+    a line the parser cannot read (440 r0 SHOULD-1) strikes nothing and never fails the stage. Stricter than giveups'
+    file read (440 critical r2 NIT): that read turns a lone "\r" into a newline, so it counts a give-up after one while
+    the raw bytes read here strike nothing; the only cost is a lost time saving."""
     asked = {_socket(u) for u in ask} - {None}
     out = []
     for line in log_text.split("\n"):

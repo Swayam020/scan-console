@@ -461,7 +461,8 @@ def test_a_stop_right_after_a_new_stop_keeps_its_row(tmp_path):
 
 @pytest.mark.parametrize("sep", ["\r", "\v", "\f", "\x1c", "\x85", "\u2028"])
 def test_only_a_newline_starts_a_line(tmp_path, sep):
-    """Text after a \\r (or any separator but \\n) is not at a line start: no stop, as giveups' own reader says."""
+    """Text after any separator but \\n is not at a line start for the budget: no stop. giveups' text parse agrees; its
+    file read turns a lone \\r into a newline, so there the budget is the stricter reader (critical r2 NIT)."""
     text = f"[ERR] x{sep}" + SKIP.format(sock="192.0.2.4:80")
     base = _baseline(tmp_path)
     play, _g, result = run_web(tmp_path / "run", lambda a, lg: text if lg == "nuclei/192.0.2.4-a.log" else "")
