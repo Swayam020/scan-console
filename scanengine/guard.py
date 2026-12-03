@@ -2562,11 +2562,11 @@ class Guard:
             with self._lock:
                 self._procs.add(proc)
                 raced = self.stopped
-            if on_start is not None:                # NEXT 343 T7b: the tier door's deep step has started
-                on_start()
             pending: BaseException | None = None    # final MIN-2: this call's own error, never an outer handler's
             try:
                 try:
+                    if on_start is not None:        # NEXT 343 T7b: the tier door's deep step has started
+                        on_start()                  # r2 N2-3: inside the try, so even a raise ends in the kill
                     with open(self.ctx.run_dir / "tool-pgids", "a") as pgids:
                         pgids.write(f"{proc.pid}\n")
                     if raced:

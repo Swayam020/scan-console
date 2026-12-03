@@ -816,7 +816,7 @@ def test_the_deep_step_starts_even_when_the_pgids_write_fails(tmp_path, wire, mo
     the device is freed."""
     marker = tmp_path / "late"
     script = tmp_path / "nuclei"
-    script.write_text(f"#!/bin/sh\nsleep 4\ntouch {marker}\n")
+    script.write_text(f"#!/bin/sh\nsleep 1\ntouch {marker}\n")     # r2 N2-2: 1 s, not 4: the kill is synchronous
     script.chmod(0o700)
     g = make(tmp_path, nuclei=str(script))
     g._exclusion_list = lambda: EXCL
@@ -843,8 +843,62 @@ def test_the_deep_step_starts_even_when_the_pgids_write_fails(tmp_path, wire, mo
     assert owned == [True]                            # MUST-1: _procs.add happens before the write (X4 killed)
     assert g._procs == set()                          # nothing is left running or owned
     assert g._deep_ports.get(ips) == {(PAN, 443)} and ips in g._deep_end and not g._light_busy
-    time.sleep(5)
+    time.sleep(1.5)                                   # r2 N2-2: an unkilled fake touches it at 1 s, a killed one never
     assert not marker.exists()                        # MUST-1: the call's error never leaves nuclei running
+
+
+# --- the raced stop and a raising on_start (r2 N2-1, N2-3; NEXT 481) -------------------------------------------------------
+def test_a_stop_that_races_the_start_still_kills_the_call(tmp_path, wire, monkeypatch):
+    """r2 N2-1 (Y4): a Stop landing between Popen and `_procs.add` finds a process the guard has not recorded yet,
+    so only the `raced` kill can stop it. Stopped comes back, nothing is left owned, and the fake's later command
+    never runs."""
+    marker = tmp_path / "late"
+    script = tmp_path / "nuclei"
+    script.write_text(f"#!/bin/sh\nsleep 1\ntouch {marker}\n")
+    script.chmod(0o700)
+    g = make(tmp_path, nuclei=str(script))
+    g._exclusion_list = lambda: EXCL
+    real_call = g._call
+
+    def call(tool, args, log_name, timeout=None, **kw):
+        if tool == "ping":
+            return 0
+        return real_call(tool, args, log_name, timeout, **kw)
+    g._call = call
+    ready(g, PAN)
+    real_popen = guard_mod.subprocess.Popen
+
+    def popen(argv, *a, **kw):
+        proc = real_popen(argv, *a, **kw)
+        if str(argv[0]) == str(script):
+            g.stop()                                  # the window between Popen and `_procs.add`
+        return proc
+    monkeypatch.setattr(guard_mod.subprocess, "Popen", popen)
+    with pytest.raises(Stopped):
+        g.tiernuclei(PAN, 443, [T1])
+    assert g._procs == set()                          # nothing is left running or owned
+    time.sleep(1.5)
+    assert not marker.exists()                        # N2-1: the raced process was killed
+
+
+def test_a_raising_on_start_still_ends_in_the_kill(tmp_path):
+    """r2 N2-3: `on_start()` is the first line inside the wait's try, so a hook that raises still ends in the
+    BaseException kill: the process is killed and `_procs` ends empty. (The tier door's `started.set` cannot raise
+    today; this pins the belt.)"""
+    marker = tmp_path / "late"
+    script = tmp_path / "nuclei"
+    script.write_text(f"#!/bin/sh\nsleep 1\ntouch {marker}\n")
+    script.chmod(0o700)
+    g = make(tmp_path, nuclei=str(script))
+
+    def boom():
+        raise RuntimeError("on_start failed")
+
+    with pytest.raises(RuntimeError, match="on_start failed"):
+        g._run("nuclei", [], [str(script)], "nuclei-n23.log", None, None, on_start=boom)
+    assert g._procs == set()                          # N2-3: nothing is left owned
+    time.sleep(1.5)
+    assert not marker.exists()                        # N2-3: and the process was killed
 
 
 # --- the run-wide stop (v6 §3 Ruling 2; v6.1 B4, B5) --------------------------------------------------------------------
