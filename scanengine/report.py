@@ -487,14 +487,17 @@ def _give_up_gaps(counts) -> dict:
                  for stage, label in (("web", "Web check"), ("ports", "Port check"),
                                       ("versions", "Version check"))
                  if isinstance(counts(stage).get("give_up_check"), str)]
-    return {"give_up_services": [f"{r['ip']}:{r['port']}" for r in web],
+    # NEXT 440 r0 NIT-3: a name service says its name, so it does not read as a second copy of the address's own service
+    return {"give_up_services": [f"{r['name'] if isinstance(r.get('name'), str) else r['ip']}:{r['port']}" for r in web],
             "give_up_service_devices": len({r["ip"] for r in web}),
             "give_up_carried": [f"{r['ip']}:{r['port']}" for r in carried],
             "give_up_unknown_carried": num("web", "gave_up_unknown_carried"),
             "give_up_devices": machines,
             "give_up_not_checked": unchecked,
             "give_up_unattributed": sum(num(s, "unattributed") for s in ("web", "ports", "versions")),
-            "httpx_blind": counts("web").get("httpx_give_ups") == "not visible"}
+            "httpx_blind": counts("web").get("httpx_give_ups") == "not visible",
+            # NEXT 440: the budget struck those services from later calls (or dropped a call whole)
+            "give_up_skipped": num("web", "give_up_skipped_urls") + num("web", "give_up_skipped_calls") > 0}
 
 
 def _scan_gaps(run: RunState) -> dict | None:

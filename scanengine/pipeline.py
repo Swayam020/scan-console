@@ -319,7 +319,8 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
                 "syn" if (state.tools.get("naabu") or {}).get("privileged") else "connect"
         if name in ("web", "ports", "versions"):    # GIVEUP-1: what the tools said they gave up on
             try:
-                stage.counts |= giveups.stage_counts(ctx.run_dir, name, state.tools) or {}
+                stage.counts |= giveups.stage_counts(ctx.run_dir, name, state.tools,      # NEXT 440: the budget's rows
+                                                     stopped=stage.counts.get("give_up_stopped")) or {}
             except Exception:                       # best effort: never fails or changes a stage
                 pass
         if (actual := _seconds(stage)) is not None:

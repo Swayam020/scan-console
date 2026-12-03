@@ -72,6 +72,7 @@ COMPLETE = ("done", "partial", "imported")
 # and its fallback reason (Z4). One tuple, so the two readers cannot drift (Z0 final review S1).
 COUNTS_NOT_SHOWN = ("estimate_basis", "auto_fragile_fallback", "estimate_extra_error",
                      "gave_up_hosts",   # GIVEUP-1: the per-service give-up rows; the stage shows the number
+                     "give_up_stopped",  # NEXT 440: the budget's per-socket rows; give_up_skipped_calls/_urls are shown
                      "vmsa_refused",    # HYPERVISOR-CHECK-30N: our own data file's check, never a client count
                      "finished", "not_finished",   # NEXT 255 (review ac9e0d6a S3): a Stop in versions; `probed` shows the number
                      "cache_checked", "cache_not_answering",   # NEXT 301 r2 (pen): evidence in run.json + discover.log, not a report row
