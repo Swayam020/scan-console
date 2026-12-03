@@ -46,7 +46,16 @@ def test_every_sentence_of_the_appendices_is_moved_verbatim(cls):
                  "the operating system vendor's own security data shows the exact package build each service reports already carries the fix",
              "<b>distro</b> is a match on the exact Ubuntu package version":
                  "<b>distro</b> (Ubuntu) means Confirmed (see below)",
-             "its distro has not shipped a fix yet": "its vendor has not shipped a fix yet"}
+             "its distro has not shipped a fix yet": "its vendor has not shipped a fix yet",
+             # NEXT 461 (review 461-R1-3D MUST-2): the fifth possible reason joins both legends
+             "(a known-exploited one is listed first); <b>distro-patched, unverified</b>":
+                 "(a known-exploited one is listed first); <b>version seen in the web server's response</b>, "
+                 "a match on a product version the web server announced in its response (a header, or a "
+                 "page it served) with no package data, which a vendor may have patched without changing "
+                 "it, so it needs a check (a known-exploited one is listed first); <b>distro-patched, unverified</b>",
+             "(version banner only, distro-patched unverified, SSH client-side, disputed in NVD)":
+                 "(version banner only, version seen in the web server's response, distro-patched "
+                 "unverified, SSH client-side, disputed in NVD)"}
 
     def as_ruled(t):
         for old, new in ruled.items():
