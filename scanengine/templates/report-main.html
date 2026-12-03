@@ -113,6 +113,25 @@
 {# ---------------------------------------------------------------- page 3: fix first #}
 <section class="page" id="fix-first">
 <div class="kick"><span class="tab">2</span>Fix first</div>
+{% if kev_first %}
+<div class="kev-first" id="kev-first">
+<h2>{{ kev_first["title"] }}</h2>
+{% if kev_first["items"] %}
+<p class="note">{{ kev_first["means"] }}</p>
+<ul>
+{% for it in kev_first["items"][:kev_first["cap_cves"]] %}<li><span class="mono">{{ it["cve"] }}</span> {% for d in it["devices"][:kev_first["cap_devices"]] %}
+<span class="mut">{% if d["name"] and d["name"] != d["id"] %}{{ d["name"] }} (<span class="mono">{{ d["id"] }}</span>){% else %}<span class="mono">{{ d["id"] }}</span>{% endif %}{% if d["label"] %} - {{ d["label"] }}{% endif %}</span>{% if not loop.last %}; {% endif %}{% endfor %}
+{% if it["devices"]|length > kev_first["cap_devices"] %} and {{ it["devices"]|length - kev_first["cap_devices"] }} more{% endif %}</li>
+{% endfor %}
+</ul>
+{% if kev_first["items"]|length > kev_first["cap_cves"] %}<p class="note">and {{ kev_first["items"]|length - kev_first["cap_cves"] }} more</p>{% endif %}
+{% if kev_first["check_line"] %}<p class="note">{{ kev_first["check_line"] }}</p>{% endif %}
+<p class="note">{{ kev_first["annex"] }}</p>
+{% else %}
+<p class="note">{{ kev_first["empty_line"] }}</p>
+{% endif %}
+</div>
+{% endif %}
 <h1>Start at the top{% if plan.kev_fixes and not plan.kev_unlisted %}: <span class="hl">{% if plan.kev_fixes == 1 %}one fix is for a flaw{% else %}{{ plan.kev_fixes }} fixes are for flaws{% endif %} attackers already use</span>{% endif %}.</h1>
 {% if plan.kev_unlisted %}<p class="note" id="kev-not-checked"><b>{{ plan.kev_words }}.</b> A count of problems attackers already use is not given, because it could not be checked in this scan.</p>{% endif %}
 <p class="lede">One ranked plan: confirmed problems first, known-exploited ones at the top, with what to do and how many devices each fix reaches.</p>
@@ -150,7 +169,7 @@ accepted for a date; an accepted finding is still listed.</p>
 {% for f in findings %}
 <tr class="finding f-{{ f.severity }}"><td style="width:38%"><b class="ftitle">{{ f.title | client }}</b><br><span class="ink2">{{ finding_means(f.rule, f.severity) }}</span><br><span class="mono mut rule">{{ f.rule }}{% if f.title | client != f.title %} · {{ f.title }}{% endif %}</span></td>
 <td>{{ parts.sev(f.severity) }}</td>
-<td>{% if not f.devices and f.agents is defined %}{{ f.agents | length | plural("registered agent") }}, not reporting, whose last address did not answer this scan{% if f.ignored_older_than_days is defined and f.ignored_older_than_days.agents %} ({{ f.ignored_older_than_days.agents }} more silent for over {{ f.ignored_older_than_days.days | plural("day") }} left out, see Appendix F){% endif %}: listed under this table.
+<td>{% if not f.devices and f.agents is defined %}{{ f.agents | length | plural("registered agent") }}, not active, whose last address did not answer this scan{% if f.ignored_older_than_days is defined and f.ignored_older_than_days.agents %} ({{ f.ignored_older_than_days.agents }} more silent for over {{ f.ignored_older_than_days.days | plural("day") }} left out, see Appendix F){% endif %}: listed under this table.
 {%- else %}Affects {% for d in f.devices %}{{ d.name }} (<span class="mono">{{ d.ips | join(", ") }}</span>){% if d.unconfirmed_ports %} (on a port not confirmed by the port check: {{ d.unconfirmed_ports | join(", ") }}){% endif %}{% if d.accepted %} (accepted until {{ d.accepted.until }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.{% if f.where %} Service: <span class="mono">{{ f.where }}</span>.{% endif %}{% endif %}</td>
 <td class="ink2" style="width:28%">Action: {{ f.action | client }}
 {% if f.accepted %}<p class="note">{{ "Accepted risk" if f.accepted.decision == "accepted-risk" else "Marked false positive" }} by {{ f.accepted.approver }} — {{ f.accepted.reason }}.</p>{% endif %}
@@ -161,7 +180,7 @@ accepted for a date; an accepted finding is still listed.</p>
 {% endfor %}</tbody></table>
 {% for f in findings if not f.devices and f.agents is defined %}
 <h3>{{ f.title | client }}</h3>
-<p class="quiet">{{ f.agents | length | plural("registered agent") }}, not reporting, whose last address did not answer this scan{% if f.ignored_older_than_days is defined and f.ignored_older_than_days.agents %} ({{ f.ignored_older_than_days.agents }} more silent for over {{ f.ignored_older_than_days.days | plural("day") }} left out, see Appendix F){% endif %}:</p>
+<p class="quiet">{{ f.agents | length | plural("registered agent") }}, not active, whose last address did not answer this scan{% if f.ignored_older_than_days is defined and f.ignored_older_than_days.agents %} ({{ f.ignored_older_than_days.agents }} more silent for over {{ f.ignored_older_than_days.days | plural("day") }} left out, see Appendix F){% endif %}:</p>
 <table>
 <thead><tr><th>Agent</th><th>Last address</th><th>Status</th><th>Last keepalive</th><th>Silent for</th><th>Scope</th></tr></thead>
 <tbody>
@@ -204,7 +223,7 @@ annotated is unknown:</p>
 <p class="note" id="vulns-not-checked">Not checked in this run.{% if va and va.why %} {{ va.why }}{% endif %} Section 7 lists what each step of the scan did.</p>
 {% else %}
 {% if v_partly and v_shown %}<p class="note" id="vulns-partly">Partly checked: part of the network could not be checked in this step, so these results may leave some out. Section 7 lists what each step of the scan did.</p>{% endif %}
-<p class="quiet">CVEs matched from the local vulnerability knowledge base against each service's product, version and CPE. <b>No fix released</b> means the package is affected and its vendor has not shipped a fix yet. Listed apart and never counted here (Appendix H, each with its reason): <b>version banner only</b>, a match on the version a service announces with no distro build string or package data, which a vendor may have patched without changing it, so it needs a check (a known-exploited one is listed first); <b>distro-patched, unverified</b>, a distro-named banner whose package version could not be checked; <b>client-side</b>, an OpenSSH flaw in the client programs (ssh, scp, sftp, ssh-agent), not in an SSH server; <b>disputed</b>, a CVE NVD marks as disputed by the vendor. <b>CVSS unknown</b> means the CVE has no CVSS score yet. <b>CVSS 0.0: no impact rated</b> means NVD scored the CVE 0.0: it rated no impact on confidentiality, integrity or availability; it is counted under No score.{% if vulns.unverified %} {{ vulns.unverified }} possible, see Appendix H.{% endif %}</p>
+<p class="quiet">CVEs matched from the local vulnerability knowledge base against each service's product, version and CPE. <b>No fix released</b> means the package is affected and its vendor has not shipped a fix yet. Listed apart and never counted here (Appendix H, each with its reason): <b>version banner only</b>, a match on the version a service announces with no distro build string or package data, which a vendor may have patched without changing it, so it needs a check (a known-exploited one is listed first); <b>version seen in the web server's response</b>, a match on a product version the web server announced in its response (a header, or a page it served) with no package data, which a vendor may have patched without changing it, so it needs a check (a known-exploited one is listed first); <b>distro-patched, unverified</b>, a distro-named banner whose package version could not be checked; <b>client-side</b>, an OpenSSH flaw in the client programs (ssh, scp, sftp, ssh-agent), not in an SSH server; <b>disputed</b>, a CVE NVD marks as disputed by the vendor. <b>CVSS unknown</b> means the CVE has no CVSS score yet. <b>CVSS 0.0: no impact rated</b> means NVD scored the CVE 0.0: it rated no impact on confidentiality, integrity or availability; it is counted under No score.{% if vulns.unverified %} {{ vulns.unverified }} possible, see Appendix H.{% endif %}</p>
 {% if vulns.tiers %}
 {# v1's five tiles, every one a count (review 9c37341d item 12): Checked is the four tiers added; under each, its own
    count by severity (v1's strip, as words). A run whose vulns.json holds no ruled_out key says "not recorded", never 0. #}
@@ -221,7 +240,7 @@ annotated is unknown:</p>
 {# B9 / NEXT 229: the fragile lines under the tiles, verbatim #}
 {% if kpis.fragile %}<p class="quiet">The {{ kpis.fragile }} fragile {{ "device was" if kpis.fragile == 1 else "devices were" }} left alone (port-listed only), so these counts may leave out {{ "its" if kpis.fragile == 1 else "their" }} CVEs.</p>{% endif %}
 {% if kpis.partly_fragile %}<p class="quiet">On {{ kpis.partly_fragile }} {{ "more " if kpis.fragile }}{{ "device" if kpis.partly_fragile == 1 else "devices" }} {{ "a fragile address was" if kpis.partly_left == 1 else "fragile addresses were" }} left alone (named on page 2), so these counts may leave out CVEs at {{ "that address" if kpis.partly_left == 1 else "those addresses" }}.</p>{% endif %}
-<p class="quiet">Possible: listed apart and never counted, each with its reason (version banner only, distro-patched unverified, SSH client-side, disputed in NVD); a credentialed check confirms. Ruled out: other scanners report these; the operating system vendor's own security data shows this exact build is fixed.</p>
+<p class="quiet">Possible: listed apart and never counted, each with its reason (version banner only, version seen in the web server's response, distro-patched unverified, SSH client-side, disputed in NVD); a credentialed check confirms. Ruled out: other scanners report these; the operating system vendor's own security data shows this exact build is fixed.</p>
 {% endif %}
 {# NEXT 168 R3 (FIX 2): the ports left unmatched for an inexact version, counted once; each is marked in Annex B #}
 {% if versions_not_exact %}<p class="quiet" id="not-exact-count">{{ versions_not_exact | plural("port") }} gave no exact version and {{ "was" if versions_not_exact == 1 else "were" }} not matched to one version, so these counts may leave out CVEs on {{ "it" if versions_not_exact == 1 else "them" }}; {{ "it is" if versions_not_exact == 1 else "each is" }} listed, with the version it gave, in Appendix B of the annex.</p>{% endif %}
@@ -301,7 +320,7 @@ annotated is unknown:</p>
 <p id="no-siem">No SIEM is configured for this site.</p>
 {% else %}
 {% if coverage.checked %}
-<p>The run looked every device up in the SIEM agent register: {{ kpis.agents.devices }} of {{ kpis.devices }} devices have an active agent, {{ coverage.not_reporting | length }} have an agent installed but not reporting, and {{ kpis.devices - kpis.agents.devices - coverage.not_reporting | length }} have no agent registered.</p>
+<p>The run looked every device up in the SIEM agent register: {{ kpis.agents.devices }} of {{ kpis.devices }} devices have an active agent, {{ coverage.not_reporting | length }} have an agent installed but not reporting, {% if coverage.status_unknown %}{{ coverage.status_unknown | length }} have an agent installed whose status the scanner does not know, {% endif %}and {{ kpis.devices - kpis.agents.devices - coverage.not_reporting | length - coverage.status_unknown | length }} have no agent registered.</p>
 {% if fleet %}<p id="fleet-line">{{ fleet.line }}{% if fleet.not_reporting %} (Appendix F){% endif %}.</p>{% endif %}
 {% if coverage.with_agent %}
 <h3>Active agent</h3>
@@ -315,6 +334,13 @@ annotated is unknown:</p>
 <table><thead><tr><th>Device</th><th>Name</th><th>SIEM agent</th><th>Status</th><th>Last keepalive</th></tr></thead>
 <tbody>
 {% for a in coverage.not_reporting %}<tr><td class="mono">{{ a.id }}</td><td>{{ a.name }}</td><td>{{ a.agent_name }}</td><td>{{ a.status }}</td><td>{{ a.last_keepalive }}</td></tr>
+{% endfor %}</tbody></table>
+{% endif %}
+{% if coverage.status_unknown %}
+<h3>Agent installed, status unknown</h3>
+<table><thead><tr><th>Device</th><th>Name</th><th>SIEM agent</th><th>Status</th><th>Last keepalive</th></tr></thead>
+<tbody>
+{% for a in coverage.status_unknown %}<tr><td class="mono">{{ a.id }}</td><td>{{ a.name }}</td><td>{{ a.agent_name }}</td><td>{{ a.status }}</td><td>{{ a.last_keepalive }}</td></tr>
 {% endfor %}</tbody></table>
 {% endif %}
 {% if coverage.previous_agents %}
@@ -409,7 +435,7 @@ time it took; a stage that took more than twice its estimate is flagged.</p>
 <h3>What the scan could not check</h3>
 {% if scan_gaps.version_hosts %}<p>Version detection failed on {{ scan_gaps.version_hosts | length }} host(s), which show no product or version: {% for h in scan_gaps.version_hosts %}{{ h.ip }}{% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
 {% if scan_gaps.port_groups %}<p>Port confirmation failed for {{ scan_gaps.port_groups | length }} group(s) of hosts; their open ports are the first scanner's list, unconfirmed, and got no version, web, TLS, SMB or SSH check (a host whose confirmation failed may be the one struggling): {% for g in scan_gaps.port_groups %}group {{ g.group }} ({{ g.hosts | join(", ") }}){% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
-{% if scan_gaps.give_up_services %}<p>The web check stopped testing {{ scan_gaps.give_up_services | length }} web service{{ "" if scan_gaps.give_up_services | length == 1 else "s" }} on {{ scan_gaps.give_up_service_devices }} device{{ "" if scan_gaps.give_up_service_devices == 1 else "s" }}: they stopped answering, so they were not fully tested ({{ scan_gaps.give_up_services | join(", ") }}).</p>{% endif %}
+{% if scan_gaps.give_up_services %}<p>The web check stopped testing {{ scan_gaps.give_up_services | length }} web service{{ "" if scan_gaps.give_up_services | length == 1 else "s" }} on {{ scan_gaps.give_up_service_devices }} device{{ "" if scan_gaps.give_up_service_devices == 1 else "s" }}: they stopped answering, so they were not fully tested ({{ scan_gaps.give_up_services | join(", ") }}).{% if scan_gaps.give_up_skipped %} After the first stop, the scan skipped its later web checks on them to save time.{% endif %}</p>{% endif %}
 {% if scan_gaps.give_up_carried %}<p>{{ scan_gaps.give_up_carried | length }} web service{{ " was" if scan_gaps.give_up_carried | length == 1 else "s were" }} not tested in the last full check either (the tool had stopped on {{ "it" if scan_gaps.give_up_carried | length == 1 else "them" }}): {{ scan_gaps.give_up_carried | join(", ") }}.</p>{% endif %}
 {% if scan_gaps.give_up_unknown_carried %}<p>Not known for {{ scan_gaps.give_up_unknown_carried }} carried web service{{ "" if scan_gaps.give_up_unknown_carried == 1 else "s" }} (the earlier run did not record whether the tool had stopped on {{ "it" if scan_gaps.give_up_unknown_carried == 1 else "them" }}).</p>{% endif %}
 {% if scan_gaps.give_up_devices %}<p>The port check stopped retrying some probes on {{ scan_gaps.give_up_devices | length }} device{{ "" if scan_gaps.give_up_devices | length == 1 else "s" }}, so some of their ports may be missing: {{ scan_gaps.give_up_devices | join(", ") }}.</p>{% endif %}

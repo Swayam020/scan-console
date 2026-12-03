@@ -279,7 +279,8 @@ def test_a_device_less_agent_finding_keeps_v1s_table(tmp_path, site):
     ctx = build_ctx(tmp_path, site, over={"findings.json": {"findings": [dict(F_AGENT, devices=[], agents=[agent])],
                                                             "rule_errors": []}})
     body = _section(render_main(ctx), "findings")
-    assert "1 registered agent, not reporting, whose last address did not answer this scan:" in body
+    # NEXT 432 r1 SHOULD-1: the table's words say "not active" (v1 said "not reporting"; an unknown status counts too)
+    assert "1 registered agent, not active, whose last address did not answer this scan:" in body
     seen = ctx["findings"][0]["agents"][0]["last_seen"]                  # the context's stamp (v1's), not the raw field
     assert (f'<tr><td>old-laptop</td><td class="mono">192.0.2.77</td><td>disconnected</td><td>{seen}</td>'
             '<td>11 days</td><td>in scope</td></tr>') in body

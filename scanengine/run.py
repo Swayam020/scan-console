@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, field
 from dataclasses import fields as dataclass_fields
 from datetime import datetime
 from pathlib import Path
-from scanengine import hostnet      # no blank line above: every line below keeps its number
+from scanengine import hostnet, parsers      # no blank line above: every line below keeps its number
 
 STAGE_STATES = ("queued", "running", "done", "skipped", "partial", "failed", "stopped")
 # A stage that failed outright, or on part of its targets (`partial`): either way part of the
@@ -72,6 +72,7 @@ COMPLETE = ("done", "partial", "imported")
 # and its fallback reason (Z4). One tuple, so the two readers cannot drift (Z0 final review S1).
 COUNTS_NOT_SHOWN = ("estimate_basis", "auto_fragile_fallback", "estimate_extra_error",
                      "gave_up_hosts",   # GIVEUP-1: the per-service give-up rows; the stage shows the number
+                     "give_up_stopped",  # NEXT 440: the budget's per-socket rows; give_up_skipped_calls/_urls are shown
                      "vmsa_refused",    # HYPERVISOR-CHECK-30N: our own data file's check, never a client count
                      "finished", "not_finished",   # NEXT 255 (review ac9e0d6a S3): a Stop in versions; `probed` shows the number
                      "cache_checked", "cache_not_answering",   # NEXT 301 r2 (pen): evidence in run.json + discover.log, not a report row
@@ -92,7 +93,7 @@ def client_counts(counts) -> dict:
     return {k: v for k, v in counts.items() if not (k in GROUPED_COUNTS and GROUPED_COUNTS[k] in counts)}
 
 
-RUN_SCHEMA = "1.6"   # 1.1: `intensity`; 1.2: `auto_fragile`; 1.3: `authorisation`; 1.4: `scan_link`, give-up counts (GIVEUP-1); 1.5: `free_run_hours`; 1.6: `hypervisor`, `hypervisor_signatures`
+RUN_SCHEMA = "1.7"   # 1.1: `intensity`; 1.2: `auto_fragile`; 1.3: `authorisation`; 1.4: `scan_link`, give-up counts (GIVEUP-1); 1.5: `free_run_hours`; 1.6: `hypervisor`, `hypervisor_signatures`; 1.7: `fragile_tiers` (NEXT 343 T7a-1)
 SCHEMA_RE = re.compile(r"([0-9]+)\.([0-9]+)")   # fullmatch only; ASCII digits
 
 
@@ -206,6 +207,10 @@ class RunState:
     # rules at the resume. Every reader asks `signatures()`, the fail-closed reading (no report reads it yet): the app's rows
     # which replace the asdict copy with it (manager.status/history, web_runs._rows; hv5e-r4 review SHOULD-1)
     hypervisor_signatures: dict | None = None
+    # fragile_tiers (NEXT 343 T7a-1, ruling (B) 1 Dec): the guard's own tier plan, copied for the record and the report
+    # (Guard.tier_record: {"devices": [...]}, or {"error": why there is none}); written by the pipeline after the hand-off,
+    # read back by nothing (the guard's plan is the only source of a tier)
+    fragile_tiers: dict | None = None
 
     def signatures(self) -> dict | None:
         """The recorded hypervisor signatures, read fail-closed (hypervisor_signatures_record): a fresh copy, or None
@@ -335,13 +340,16 @@ def new_run_dir(runs_dir: Path, now: datetime) -> Path:
 
 
 def parse_route_src(text: str) -> str | None:
-    match = re.search(r"\bsrc (\d+\.\d+\.\d+\.\d+)", text)
-    return match.group(1) if match else None
+    """The source address `ip route get` names, read by position (parsers.parse_route_get, NEXT 433); an IPv4
+    address or None."""
+    route = parsers.parse_route_get(text)
+    src = route.src if route else None
+    return src if src is not None and re.fullmatch(r"\d+\.\d+\.\d+\.\d+", src) else None
 
 
 def parse_route_dev(text: str) -> str | None:
-    match = re.search(r"\bdev (\S+)", text)
-    return match.group(1) if match else None
+    route = parsers.parse_route_get(text)
+    return route.dev if route else None
 
 
 def scanner_route_for(target: str, run=hostnet.run) -> tuple[str | None, str | None]:
@@ -354,13 +362,35 @@ def scanner_ip_for(target: str, run=hostnet.run) -> str | None:
     return scanner_route_for(target, run)[0]
 
 
+class OwnAddressesUnread(ValueError):
+    """This machine's own addresses could not be read: every caller refuses (an empty set would scan this machine)."""
+
+
+def _attached(run) -> tuple[dict, str]:     # (address -> (interface, ipaddress.IPv4Network), the answer's text)
+    """This machine's IPv4 addresses, each with its interface and subnet, and the text they were read from:
+    OwnAddressesUnread when they cannot be read (NEXT 433 O3, OD-1), never an empty answer."""
+    try:
+        proc = run(["ip", "-4", "-o", "addr"], capture_output=True)
+    except OSError as exc:      # no `ip` on this host (NEXT 433 O3): not read, never read as none
+        raise OwnAddressesUnread(f"this machine's own addresses could not be read ({exc.strerror or exc}): "
+                                 "nothing is scanned, so the scan cannot reach this machine itself") from exc
+    text = hostnet.host_text(proc.stdout)
+    attached = parsers.parse_ip_addr(text)
+    # NEXT 433 safety r0 OD-1: `ip` that ran and failed, or an answer with no IPv4 address at all (every host has
+    # loopback; macOS answers "" when ifconfig cannot be run) is not read either, never "this machine has none"
+    if proc.returncode != 0 or not attached:
+        raise OwnAddressesUnread(f"this machine's own addresses could not be read (ip exited {proc.returncode}, "
+                                 f"{len(attached)} addresses): nothing is scanned, so the scan cannot reach this "
+                                 "machine itself")
+    return attached, text
+
+
 def local_ips(run=hostnet.run) -> set[str]:
-    out = hostnet.host_text(run(["ip", "-4", "-o", "addr"], capture_output=True).stdout)
-    ips = set()
-    for line in out.splitlines():
-        fields = line.split()
-        if "inet" in fields:
-            ip = fields[fields.index("inet") + 1].split("/")[0]
-            if not ip.startswith("127."):     # own LAN addresses only; scope.allow decides loopback
-                ips.add(ip)
-    return ips
+    # by field position, an address only (parse_ip_addr; NEXT 431: an interface named `inet` gave {'inet'}, so this
+    # machine's own address was not excluded); own LAN addresses only, scope.allow decides loopback
+    return {ip for ip in _attached(run)[0] if not ip.startswith("127.")}
+
+
+def attached_links(run=hostnet.run) -> tuple:     # of ipaddress.IPv4Network
+    """Every network this machine is on (NEXT 434): whose broadcast and network address `Scope.hosts` never targets."""
+    return tuple(sorted(set(parsers.parse_ip_subnets(_attached(run)[1]))))      # every line, not one per address

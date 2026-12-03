@@ -24,7 +24,7 @@ GENUINE = {
     "naabu": "\t\tprojectdiscovery.io\n[INF] Current Version: 2.7.0\n",
     "httpx": "\t\tprojectdiscovery.io\n[INF] Current Version: v1.12.0\n",
     "arp-scan": "arp-scan 1.10.0\n",
-    "ssh-audit": "# ssh-audit v3.9.0, https://github.com/jtesta/ssh-audit\n",
+    "ssh-audit": "# ssh-audit v3.9.0, https://github.com/jtesta/ssh-audit\n  --skip-rate-test      skip the connection rate test\n",
     "testssl": "    testssl.sh version 3.2.5 from https://testssl.sh/\n",
     "nxc": "usage: nxc [-h] [--version]\n    Netexec: a network execution tool\n",
     "ping": "ping from iputils 20240117\n",

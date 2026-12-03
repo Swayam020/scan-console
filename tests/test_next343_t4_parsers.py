@@ -239,9 +239,14 @@ def test_each_directory_string_type_is_decoded(tag, raw, text):
     assert cert_facts(cert(tbs(subject=name((CN, tag, raw))))).subject == f"CN={text}"
 
 
-def test_an_unknown_string_type_on_a_kept_attribute_is_none():
-    assert cert_facts(cert(tbs(subject=name((CN, 0x04, b"octets"))))) is None
-    assert cert_facts(cert(tbs(subject=name((C, 0x04, b"x"))))) is not None     # an attribute not kept is not read
+def test_an_unknown_string_type_on_a_kept_attribute_is_read_as_latin1_and_not_whole():
+    """T7a-2 (decisions-log 343-T4-PICKS (3), NIT-A (a)): a CN, O or OU of no known string type no longer drops both
+    Names; it is read as Latin-1, as an attribute not kept always was, and marks the Names not whole (no promotion)."""
+    facts = cert_facts(cert(tbs(subject=name((CN, 0x04, b"octets")))))
+    assert facts is not None and facts.subject == "CN=octets"
+    assert lightjudge.cert_names(cert(tbs(subject=name((CN, 0x04, b"octets"))))) == (
+        "octets / ca.example.com", False)
+    assert cert_facts(cert(tbs(subject=name((C, 0x04, b"x"))))) is not None     # an attribute not kept is read too
 
 
 def test_control_characters_are_cleaned_and_text_is_capped_at_256():
@@ -420,11 +425,10 @@ def test_r2_cert_names_reads_the_names_when_the_key_or_validity_cannot_be_read()
 @pytest.mark.parametrize("der", [
     cert(tbs(subject=seq(tlv(0x30, seq(oid(CN), tlv(0x0C, b"x")))), valid=seq())),        # a malformed subject
     cert(tbs(issuer=seq(tlv(0x31, seq(oid(CN)))), valid=seq())),                          # a malformed issuer
-    cert(tbs(subject=name((CN, 0x04, b"octets")), valid=seq())),                           # a kept label, no codec
     cert(tbs(version=tlv(0xA0, tlv(0x02, b"\x03")), valid=seq())),                         # version 4
     cert(tbs(tail=tlv(0x02, b"\x01"), valid=seq())),                                       # an unknown TBS tail
     cert(tbs(valid=seq()))[:-1], cert(tbs(valid=seq()), extra=b"\x00"), b"", None, "30", b"\x30\x00"],
-    ids=["bad-subject", "bad-issuer", "kept-no-codec", "version-4", "bad-tail", "cut", "trailing", "empty", "none",
+    ids=["bad-subject", "bad-issuer", "version-4", "bad-tail", "cut", "trailing", "empty", "none",
          "str", "empty-seq"])
 def test_r2_cert_names_is_none_for_anything_else(der):
     assert lightjudge.cert_names(der) is None

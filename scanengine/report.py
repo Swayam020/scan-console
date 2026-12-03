@@ -42,7 +42,8 @@ from scanengine.estimate import duration_text, over_twice
 from scanengine.guard import _kill_group
 from scanengine.intensity import (KEYS, NMAP_HOSTGROUP_MAX, PRESETS, Intensity, clamp_to_ceiling,
                                   nmap_lone_rate, run_speed_line)
-from scanengine.inventory import agent_active, agent_status, agent_status_text, fleet
+from scanengine.inventory import (agent_active, agent_not_reporting, agent_status, agent_status_text,
+                                  agent_status_unknown, fleet)
 from scanengine.rules import SEVERITIES
 from scanengine.run import COUNTS_NOT_SHOWN, GROUPED_COUNTS, RunState, left_out_labels, run_id_ok
 from scanengine.scope import ip_key, parse_ipv4
@@ -156,7 +157,8 @@ def _kpis(devices: list[dict], findings: list[dict], wazuh: dict | None, is_frag
     checked = bool(devices) and all(d.get("wazuh_checked") for d in devices)
     # monitored = an active agent; one installed but silent is its own count, never "covered"
     agented = [d for d in devices if agent_active(d)] if checked else []
-    silent = [d for d in devices if d.get("wazuh") and not agent_active(d)] if checked else []
+    silent = [d for d in devices if agent_not_reporting(d)] if checked else []
+    odd = [d for d in devices if agent_status_unknown(d)] if checked else []     # NEXT 432 N6: apart from silent
     by_severity = dict.fromkeys(SEVERITIES, 0)     # all five, always, so the template can loop
     for f in findings:
         by_severity[f["severity"]] += 1
@@ -194,7 +196,7 @@ def _kpis(devices: list[dict], findings: list[dict], wazuh: dict | None, is_frag
             "unknown_role": len(unclassified.unknown(devices)),
             "agents": {"checked": checked, "devices": len(agented),
                        "addresses": sum(len(d["ips"]) for d in agented),
-                       "not_reporting": len(silent)},
+                       "not_reporting": len(silent), "status_unknown": len(odd)},
             "findings_by_severity": by_severity,
             "high_or_critical": by_severity["critical"] + by_severity["high"],
             "alerts_from_scan": alerts if isinstance(alerts, int) and not isinstance(alerts, bool)
@@ -301,10 +303,12 @@ def _summary_points(findings: list[dict], kpis: dict, siem_configured: bool = Tr
         points.append("No SIEM is configured for this site")
         return points
     agents = kpis["agents"]
-    silent = agents.get("not_reporting", 0)
+    silent, odd = agents.get("not_reporting", 0), agents.get("status_unknown", 0)
     points.append(f"{agents['devices']} of {kpis['devices']} devices run an active SIEM agent"
                   + (f"; {silent} more {'has' if silent == 1 else 'have'} one installed but not "
                      "reporting" if silent else "")
+                  + (f"; {odd} more {'has' if odd == 1 else 'have'} one installed whose status is unknown"
+                     if odd else "")
                   if agents["checked"] else "SIEM agent coverage was not checked in this run")
     points.append(f"The SIEM raised {plural(kpis['alerts_from_scan'], 'alert')} about the scan"
                   if kpis["alerts_from_scan"] is not None else "SIEM alerts were not checked")
@@ -367,8 +371,12 @@ def _coverage(devices: list[dict], kpis: dict, wazuh: dict | None, site: Site | 
             "not_reporting": [{"id": d["id"], "name": _device_name(d),
                                "agent_name": d["wazuh"]["name"], "status": agent_status_text(d),
                                "last_keepalive": _keepalive(d["wazuh"].get("last_keepalive"), site)}
-                              for d in devices if checked and d.get("wazuh")
-                              and not agent_active(d)],
+                              for d in devices if checked and agent_not_reporting(d)],
+            # NEXT 432 N6: a status the scanner does not know, shown as `unknown (<word>)`, never under "not reporting"
+            "status_unknown": [{"id": d["id"], "name": _device_name(d),
+                                "agent_name": d["wazuh"]["name"], "status": agent_status_text(d),
+                                "last_keepalive": _keepalive(d["wazuh"].get("last_keepalive"), site)}
+                               for d in devices if checked and agent_status_unknown(d)],
             "without_agent_by_role": by_role, "without_agent_other": other,
             # FM1: a device that answered on an address whose only registrations were too dark to
             # assign to it: no agent of its own, and this says whose address it was last.
@@ -388,7 +396,7 @@ def _fleet(run_dir: Path, devices: list[dict], site: Site | None) -> dict | None
     if f is None:
         return None
     seen = f["seen_online"]
-    line = (f"{f['not_reporting']} of {f['registered']} registered SIEM agents are not reporting; "
+    line = (f"{f['not_reporting']} of {f['registered']} registered SIEM agents are not active; "
             f"{seen} of them {'was' if seen == 1 else 'were'} seen online in this scan")
     return {**f, "line": line,
             "agents": [{**a, "last_keepalive": _keepalive(a["last_keepalive"], site),
@@ -479,14 +487,17 @@ def _give_up_gaps(counts) -> dict:
                  for stage, label in (("web", "Web check"), ("ports", "Port check"),
                                       ("versions", "Version check"))
                  if isinstance(counts(stage).get("give_up_check"), str)]
-    return {"give_up_services": [f"{r['ip']}:{r['port']}" for r in web],
+    # NEXT 440 r0 NIT-3: a name service says its name, so it does not read as a second copy of the address's own service
+    return {"give_up_services": [f"{r['name'] if isinstance(r.get('name'), str) else r['ip']}:{r['port']}" for r in web],
             "give_up_service_devices": len({r["ip"] for r in web}),
             "give_up_carried": [f"{r['ip']}:{r['port']}" for r in carried],
             "give_up_unknown_carried": num("web", "gave_up_unknown_carried"),
             "give_up_devices": machines,
             "give_up_not_checked": unchecked,
             "give_up_unattributed": sum(num(s, "unattributed") for s in ("web", "ports", "versions")),
-            "httpx_blind": counts("web").get("httpx_give_ups") == "not visible"}
+            "httpx_blind": counts("web").get("httpx_give_ups") == "not visible",
+            # NEXT 440: the budget struck those services from later calls (or dropped a call whole)
+            "give_up_skipped": num("web", "give_up_skipped_urls") + num("web", "give_up_skipped_calls") > 0}
 
 
 def _scan_gaps(run: RunState) -> dict | None:
@@ -1100,13 +1111,15 @@ def _main_blocks(run: RunState, run_dir: Path, site: Site | None, devices: list,
     nets = _site_nets(site)
     allow = site.scope().allow if site else ()          # read as _site_nets reads it: no second rule
     areas = report_main.areas_of(run, run_dir, devices, rows, vctx)
-    plan = report_main.plan_of(run, devices, report.get("findings") or [], rows, vctx, areas, vulns.load_kb_as_of(run_dir))
+    kb = vulns.load_kb_as_of(run_dir)
+    plan = report_main.plan_of(run, devices, report.get("findings") or [], rows, vctx, areas, kb)
     network = report_main.network_of(
         devices, plan, allow, lambda d: fragile_reason(run.auto_fragile, nets, d.get("ips")), run.range,
         report_main.not_reached(scan_gaps), areas["vulns"]["word"], report_main.partly_reached(scan_gaps),
         {p["id"]: p["left"] for p in kpis.get("partly") or []})
     return {"areas": report_main.area_rows(areas, run.state), "plan": plan, "network": network,
-            "glance": report_main.glance_of(kpis, plan, network)}
+            "glance": report_main.glance_of(kpis, plan, network),
+            "kev_first": report_main.kev_first_of(rows, devices, areas, kb)}   # NEXT 465
 
 
 def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
@@ -1534,10 +1547,10 @@ def render_main(ctx: dict, theme: Theme | None = None) -> str:
 
 # NEXT 168 step 4: the technical annex, the second file of a report. Its order is SPEC "Annex" (report-v2-plan.md section 7:
 # "the annex's table of contents follows SPEC"): A inventory, B service versions, C web results, D SMB, E TLS/SSH, F SIEM
-# agents not reporting, then the CVE detail: today's section 2b tables, then G-I. Every title is today's appendix heading and
+# agents not active (NEXT 432 r1: an unknown status counts there), then the CVE detail: today's section 2b tables, then G-I. Every title is today's appendix heading and
 # every table under it is today's report section, moved with its words (Appendix A-I, section 2b, section 3's services).
 ANNEX_SECTIONS = (("A", "Inventory"), ("B", "Service versions"), ("C", "Web results"), ("D", "SMB fingerprint"),
-                  ("E", "TLS and SSH weaknesses"), ("F", "SIEM agents not reporting"),
+                  ("E", "TLS and SSH weaknesses"), ("F", "SIEM agents not active"),
                   ("CVE", "Known vulnerabilities (CVEs)"), ("G", "Ubuntu CVEs with no fix released"),
                   ("H", "Possible CVE matches, listed apart and not counted (with the reason)"),
                   ("I", "CVEs the operating system vendor's own security data rules out"),
@@ -1561,7 +1574,7 @@ def annex_index(ctx: dict) -> list[dict]:
     none (SPEC honesty rules: a missing input reads "not checked" / "not recorded", never 0):
       - "not checked": the step that fills it did not run to the end (one of TLS/SSH alone: the count, and a note);
       - "not set up": F on a site with no SIEM (SIEM is optional: a choice, never a gap);
-      - "no agents registered": F when the SIEM's register is empty (no agent to be not reporting);
+      - "no agents registered": F when the SIEM's register is empty (no agent to be not active);
       - "unreadable": the vulnerability results are there and cannot be read;
       - "nothing to match": no service had a product or CPE, so no CVE could be looked up (not a clean network);
       - "not recorded": I on a run written before ruled-out CVEs were recorded.

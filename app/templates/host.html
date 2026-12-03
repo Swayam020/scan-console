@@ -64,7 +64,13 @@
      the register's words, not the "no agent" line, not the "nobody looked" line — the site.yml says
      why, once, and this page has no question left to ask about agents. #}
   <h2>SIEM agent</h2>
-  {% if device.agent in ("yes", "not-reporting") %}
+  {% if device.agent in ("yes", "not-reporting", "unknown") %}
+  {% if device.agent == "unknown" %}
+  {# NEXT 432 N6: registered, but in a state the scanner does not know: never read as monitored, never as silent. #}
+  <p class="notice notice-warn" id="agent-status-unknown">Agent installed, status unknown — the
+    register lists an agent for this address, but its status is {{ device.agent_info.status }}, a state the scanner
+    does not know, so this host is not counted as monitored.</p>
+  {% endif %}
   {% if device.agent == "not-reporting" %}
   {# Registered on this address but silent: the SIEM does not see this host, whatever is installed. #}
   <p class="notice notice-warn" id="agent-not-reporting">Agent installed, not reporting — the

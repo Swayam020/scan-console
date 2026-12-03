@@ -191,9 +191,9 @@ def test_hosts_of_a_range_are_only_in_scope_addresses(data):
     exclude = {str(next(iter(cidr.hosts())))} if cidr.num_addresses > 1 else set()
     if not any(cidr.subnet_of(a) for a in scope.allow):
         with pytest.raises(ValueError):
-            scope.hosts(str(cidr))
+            scope.hosts(str(cidr), links=())
         return
-    got = scope.hosts(str(cidr), exclude=exclude)
+    got = scope.hosts(str(cidr), exclude=exclude, links=())
     assert not exclude & set(got)
     want = [str(h) for h in cidr.hosts() if oracle_allows(scope, str(h)) and str(h) not in exclude]
     assert got == want, (scope, cidr)
