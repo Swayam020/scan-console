@@ -87,11 +87,17 @@ class ToolInfo:
     version: str | None = None
     rejected: str | None = None    # why a found binary is not used; set only by a probing inventory
     timed_out: bool = False        # rejected because its identity probe ran out of time (NEXT 393)
+    too_old: bool = False          # rejected because its help lists no flag every call needs (NEXT 442, 444)
 
     def __post_init__(self):
         if self.timed_out and not self.rejected:
             # a tool that could not be confirmed is never a usable one: refuse to build it as such
             raise ValueError(f"{self.name}: a timed-out tool must carry its rejection")
+        if self.too_old and not self.rejected:
+            # a row flagged too_old but not rejected would read as usable (paths() keeps it, and the
+            # doctor's rejected branch never sees it): the flag is only a why for a rejection, never a
+            # reason to build one
+            raise ValueError(f"{self.name}: a too-old tool must carry its rejection")
 
 
 def _search_path() -> str:
@@ -266,7 +272,8 @@ def identify(name: str, path: str, run=subprocess.run) -> bool:
 
 def _tool_info(name: str, search: str | None, probe: bool, run) -> ToolInfo:
     """One tool's inventory row. Allow-only: a probed tool keeps no rejection only when its identity
-    is CONFIRMED; TIMED_OUT gets the busy words, and anything else the wrong-binary words."""
+    is CONFIRMED; TIMED_OUT gets the busy words, TOO_OLD its own named words (the tool, but a build
+    that lacks a flag every call needs), and anything else the wrong-binary words."""
     path = find(name, search)
     privileged = bool(path) and name in RAW_TOOLS and has_raw_caps(path, run=run)
     if not (path and probe):
@@ -277,7 +284,8 @@ def _tool_info(name: str, search: str | None, probe: bool, run) -> ToolInfo:
     if outcome is Identity.TIMED_OUT:
         return ToolInfo(name, path, privileged, None, TIMED_OUT.format(name=name), timed_out=True)
     if outcome is Identity.TOO_OLD:
-        return ToolInfo(name, path, privileged, None, TOO_OLD.format(name=name, flag=NEEDED_FLAGS[name]))
+        return ToolInfo(name, path, privileged, None, TOO_OLD.format(name=name, flag=NEEDED_FLAGS[name]),
+                        too_old=True)
     return ToolInfo(name, path, privileged, None, f"not {name}: identity check failed")
 
 
