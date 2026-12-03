@@ -51,7 +51,7 @@ from scanengine.vulnkb.match_banner import parse_cpe
 from scanengine.report_vulns import addr_key, vuln_totals, vulns_context
 from scanengine import rules as rules_mod
 from scanengine.rules import SEVERITIES
-from scanengine.run import StageState
+from scanengine.run import COUNTS_NOT_SHOWN, StageState
 from scanengine.site import SiteError, load_site, sites_dir
 from scanengine.vulns import UNREADABLE, kb_path
 from scanengine.vulnkb.store import VulnStore
@@ -1035,7 +1035,11 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             "sample": False, "site": site_out, "engagement": engagement, "scope": scope, "run": run,
             "knowledge_base": kb if reads else None, "external": None, "duration": duration,
             "events": events, "totals": totals, "coverage": coverage, "shape": "analyst",
-            "meta": {"stages": STAGE_CATALOG}, "stages": stages, "logs": logs,
+            # NEXT 466(a): the counts no reader prints (scanengine.run.COUNTS_NOT_SHOWN: one tuple), so the Analyst
+            # pipeline view can leave them out as the run page and the report do. Loopback only, like the catalogue
+            # beside it: `meta` is not in LAN_TOP.
+            "meta": {"stages": STAGE_CATALOG, "counts_not_shown": list(COUNTS_NOT_SHOWN)},
+            "stages": stages, "logs": logs,
             "files": [n for n in RUN_FILES if (run_dir / n).is_file()],
             "audit_note": None if (lan or audit) else NO_AUDIT_NOTE,
             "authorisation": free_authorisation(status, engagement),       # SAFETY UI polish #16; not in LAN_TOP
