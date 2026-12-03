@@ -1268,6 +1268,8 @@ def _acknowledge(site: Site, network: scopeprop.Network, token: str | None, *, l
     `widened:` line of `--site-per-network`)."""
     if network.gateway_ip is not None and network.gateway_mac is None:
         return _refused(f"{label}: {authorisation.GATEWAY_RETRY}")   # no token for half a read
+    if authorisation.route_unread(network):
+        return _refused(f"{label}: {authorisation.ROUTE_UNREAD}")    # NEXT 433: no token for an unread route
     snap = authorisation.snapshot(site, network)     # one read: what the screen prints is what is hashed
     lines = authorisation.screen(site, network, snap)
     if extra:
@@ -1334,6 +1336,8 @@ def _gateway_text(n: scopeprop.Network) -> str:
         return f"{n.gateway_ip} ({n.gateway_mac.lower()})"
     if n.gateway_ip:
         return f"{n.gateway_ip}: {authorisation.GATEWAY_RETRY}"
+    if authorisation.route_unread(n):
+        return f"none recorded: {authorisation.ROUTE_UNREAD}"
     # ONECLICK-3: allowed, and what it costs; ONECLICK-4 (c): and why
     return f"none recorded: {scopeprop.NO_GATEWAY_COST} (why: {n.no_gateway_reason})"
 
@@ -1366,7 +1370,8 @@ def cmd_scope_propose(args, host_texts: tuple[str, str, str] | None = None,
     # where `next:` may point at `scan site authorise`: one network, a site that can be acknowledged,
     # and a whole gateway read (half a read is a retry [R2:N4])
     authorisable = (len(networks) == 1 and not site_refusal
-                    and not (networks[0].gateway_ip and not networks[0].gateway_mac))
+                    and not (networks[0].gateway_ip and not networks[0].gateway_mac)
+                    and not authorisation.route_unread(networks[0]))
     refusal, written, unchanged, replaced = None, False, False, []
     if not networks:
         refusal = ("every proposed network was removed: no network to write" if proposal.networks
@@ -1583,7 +1588,7 @@ def _quickstart(args, out: dict | None) -> int:
     problems = authorisation.check_ack(ack, site, network)
     if ack is not None:
         # the half read is _acknowledge's own refusal line, never a reason to ask
-        reasons += [p for p in problems if p != authorisation.GATEWAY_RETRY]
+        reasons += [p for p in problems if p not in authorisation.READ_AGAIN]
     if problems:
         for reason in reasons:
             print(f"quickstart: asks again: {reason}")
@@ -1711,6 +1716,8 @@ def _site_per_network(args, out: dict | None) -> int:
     (network,) = networks
     if network.gateway_ip is not None and network.gateway_mac is None:
         return _refused(f"quickstart: {authorisation.GATEWAY_RETRY}")      # no stable key for half a read
+    if authorisation.route_unread(network):
+        return _refused(f"quickstart: {authorisation.ROUTE_UNREAD}; nothing written")   # before any site is made
     if args.run_id is not None:
         taken = next(iter(sorted(runs_dir().glob(f"*/{args.run_id}"))), None)
         if taken is not None:
@@ -1814,7 +1821,7 @@ def _cover_ask(args, out: dict | None, host, network, items, note: str | None = 
                 reasons.append(f"{it.site}: {it.ack_note}")
             if ack is not None:
                 reasons += [f"{it.site}: {p}" for p in authorisation.check_ack(ack, site, network)
-                            if p != authorisation.GATEWAY_RETRY]
+                            if p not in authorisation.READ_AGAIN]
         else:
             lines.append(f"  cannot be used: {it.why}")
         cover.append({"site": it.site, "display_name": it.display_name, "created": it.created,
@@ -1913,7 +1920,7 @@ def _scan_site(args, out: dict | None, host, network, name: str, *, write_scope:
         reasons.append(str(exc))
     if ack is not None:
         reasons += [p for p in authorisation.check_ack(ack, site, network)
-                    if p != authorisation.GATEWAY_RETRY]
+                    if p not in authorisation.READ_AGAIN]
     for reason in reasons:
         print(f"quickstart: asks again: {reason}")
     new = ipaddress.IPv4Network(network.cidr)

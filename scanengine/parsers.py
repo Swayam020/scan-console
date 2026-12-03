@@ -3,6 +3,7 @@ import ipaddress
 import json
 import re
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -118,12 +119,64 @@ def parse_ip_neigh(text: str, wanted: set[str]) -> dict[str, str]:
     return {ip: mac for ip, (mac, _state) in parse_ip_neigh_states(text, wanted).items()}
 
 
+# NEXT 433: `ip route get`'s first line, `[TYPE] DST [KEY VALUE]...`: the route types it may lead with and the keys
+# it prints as pairs (iproute2's print_route); `via` may carry a family word (`via inet6 fe80::1`)
+ROUTE_TYPES = frozenset({"unicast", "local", "broadcast", "multicast", "anycast", "blackhole", "unreachable",
+                         "prohibit", "throw", "nat", "xresolve"})
+ROUTE_PAIRS = frozenset({"from", "via", "dev", "table", "src", "uid", "mark", "iif", "oif", "proto", "scope",
+                         "metric", "tos", "dsfield", "expires", "mtu", "advmss", "hoplimit", "realms", "error", "pref",
+                         "nhid", "realm", "rtt", "rttvar", "cwnd", "initcwnd", "initrwnd", "window", "ssthresh", "reordering",
+                         "features", "quickack", "congctl", "rto_min", "ttl-propagate", "vrf"})
+ROUTE_FAMILIES = frozenset({"inet", "inet6"})
+
+
+@dataclass(frozen=True)
+class RouteGet:
+    kind: str | None          # the route type it led with (local, broadcast, ...), None for a plain unicast route
+    dst: str
+    via: str | None           # the next hop as printed, whatever its family or form: any via is a via
+    dev: str | None
+    src: str | None
+
+
+def parse_route_get(text: str) -> RouteGet | None:
+    """`ip -4 route get ADDRESS` read by field position (NEXT 433): the type word if any, the destination, then
+    KEY VALUE pairs; `via` takes a family word before its address (an IPv4 route through an IPv6 next hop prints
+    `via inet6 fe80::1`, which a dotted-quad search read as no gateway: the leak check's fail-open). The walk stops
+    at the first word that is no pair key, so a later `dev` is never read (no interface: the callers refuse); a `via`
+    word anywhere after that point, or on a later line, still makes a via (`?` when its value cannot be placed), so
+    an unfamiliar answer never reads as on the link. None for an empty answer. The callers: the leak check and the
+    scanner's own route refuse an answer with no interface; the scope proposal records it as unread (NG_UNREAD),
+    which cannot be acknowledged (safety r0 MINOR-1)."""
+    lines = text.split("\n")
+    f = lines[0].split()
+    if not f:
+        return None
+    i, kind = (1, f[0]) if f[0] in ROUTE_TYPES else (0, None)
+    if i >= len(f):
+        return None
+    dst, i = f[i], i + 1
+    found: dict[str, str] = {}
+    while i + 1 < len(f) and f[i] in ROUTE_PAIRS:
+        key, i = f[i], i + 1
+        if key == "via" and f[i] in ROUTE_FAMILIES and i + 1 < len(f):
+            i += 1
+        found.setdefault(key, f[i])
+        i += 1
+    via = found.get("via")
+    if via is None and ("via" in f[i:] or any("via" in line.split() for line in lines[1:])):
+        via = "?"
+    return RouteGet(kind, dst, via, found.get("dev"), found.get("src"))
+
+
 def neigh_entry(line: str) -> tuple[str, str, str | None, str] | None:
     """One `ip -4 neigh` line read by field position, as (address, interface, MAC or None, state):
     `<address> dev <interface> [lladdr <MAC> [flags...]] <state>`. NEXT 431: never by searching the line for a keyword,
     because root may name an interface `lladdr`, `dev` or any other word the table prints; a line not in that shape
     (no "dev" second) is None, and an entry with no "lladdr <MAC>" at its own place has no MAC."""
     f = line.split()
+    if len(f) >= 6 and f[-2] == "proto":      # a learned entry: `... STATE proto NAME` (NEXT 433 O2)
+        f = f[:-2]
     if len(f) < 4 or f[1] != "dev":
         return None
     return f[0], f[2], (f[4] if len(f) >= 6 and f[3] == "lladdr" else None), f[-1]
