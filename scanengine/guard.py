@@ -174,7 +174,8 @@ way nuclei reaches a tiered address; `vet`/`call` keep refusing every deep call 
 unchanged). Refused (audited, tool "tiernuclei", nothing started) unless FRAGILE_TIERS_ON is exactly True; the run goes
 on; the hand-off is not held and the plan not withdrawn; a plan exists; ip is an IPv4 literal and port an int 1-65535;
 ip and every address of its device pass `_light_scope`; its device's current tier is a template tier, not held, not
-embedded while the ceiling holds; no first read went unanswered; the device is not health-stopped; the basis
+embedded while the ceiling holds; no first read went unanswered; the device is not health-stopped; its device's final
+check has not begun (a step after it would never get one); the basis
 (`_tier_basis`: every light read tried, none in flight, earning class and product agree); the run-wide stop does not
 apply (`_tier_halt`: one final check "stopped answering entirely" or "not checked: internal error", 3 health-stopped
 devices, baseline stops included (B5), or a stopped device with the same OUI maker string or a product-pattern id in
@@ -183,9 +184,10 @@ a clean tls read); its baseline exists, is an http one of that scheme, and is no
 baseline at or above healthjudge.slow_cutoff of the check's wall, lightwire.WALL_S, or HANDSHAKE_S for tls, is kept
 out of `_baseline`; a cut-off it cannot read is slow; health refuses that port too). D.3, per path (one bad path refuses
 the whole call, the reason naming it): `paths` is a list or tuple of 1-10 exact strs, none repeated; each is by exact
-string a path of this run's tier list; its copy hashes as listed (tierfilter.vet); tiers.entry_allowed with the guard's
-own basis is True. The run list is made once per guard on the first tier call: a local help probe (`-h -duc`, scrubbed
-env, 10 s) must show the "-or, -omit-raw " line; then tierfilter.build_allowlist(config/tier-templates.txt, its notes,
+string a path of this run's tier list; it is not on this run's outside-fetch exclusion list; its copy hashes as listed
+(tierfilter.vet); tiers.entry_allowed with the guard's own basis is True. The run list is made once per guard on the
+first tier call: a local help probe (`-h -duc`, its ALLOWED line before it starts, the pinned config's env, 10 s) must
+show the "-or, -omit-raw " line; then tierfilter.build_allowlist(config/tier-templates.txt, its notes,
 the pinned tree) into a fresh 0700 folder the guard makes, `<run>/.tool-config/tier-templates`. No nuclei, no such line,
 a probe that raised or timed out, or a list error: no tier nuclei this run, recorded once (`tier_templates()`), never
 retried. Then the device joins the in-flight set, one health check of the port runs under that hold (not PASS: the
@@ -291,6 +293,7 @@ TIER_RPS = 2                     # v6 §2.4: -rl 2 -c 1 (a lower intensity value
 TIER_LOG = "nuclei-tier.log"
 RUN_STOP_DEVICES = 3             # v6 §3 Ruling 2: 3 health-stopped devices stop every tier deep step
 SKIPPED_SLOW_BASELINE = "skipped: slow baseline"
+RUN_HALT_SILENT = "run-wide stop: a device stopped answering entirely, or its final check was cut by an error"
 TIER_NOT_MADE = "tier templates: not made yet"
 TIER_LIST_ERROR = "tier templates: none (list error)"
 TIER_NO_OMIT_RAW = "tier templates: none (the nuclei here shows no -omit-raw)"
@@ -469,6 +472,7 @@ class Guard:
         self._deep_end: dict = {}
         self._final_tried: set = set()
         self._final: dict = {}
+        self._run_halt: "str | None" = None     # T7b r1 (MINOR-2): the run-wide stop's first reason, set in _final_keep
 
     def vet(self, tool: str, args: list[str]) -> list[str]:
         try:
@@ -806,6 +810,8 @@ class Guard:
             for d in light.values():
                 index[d.ips] = d.reads
             where = {ip: ips for ips in plan for ip in ips}      # NEXT 460: one lookup per address, never a walk
+            if len(where) != sum(len(ips) for ips in plan):      # r1 N7: two devices on one address: fail closed
+                raise Refused("no tier plan: two devices share an address")
             with self._lock:
                 self._tier_plan = plan
                 self._light_plan = light
@@ -1347,8 +1353,9 @@ class Guard:
 
     # --- NEXT 343 T5: the health check (spec v6 §3; module doc) -----------------------------------------------------------
     def baseline(self, ip, port) -> "HealthBaseline | None":
-        """The port's baseline (module doc): the HealthBaseline, or None when a sample failed (the port is then skipped
-        and the device stopped). Refused (audited) as the module doc lists; Stopped / WindowEnded as lightread."""
+        """The port's baseline (module doc): the HealthBaseline, or None when none is kept: a sample failed (the port
+        is then skipped and the device stopped) or the baseline was slow (B6: the port is skipped, the device is not
+        stopped). Refused (audited) as the module doc lists; Stopped / WindowEnded as lightread."""
         args = [_arg(ip), _arg(port)]
         self._health_on(args)
         self._still_running(HEALTH, args)
@@ -1525,6 +1532,8 @@ class Guard:
         device = self._health_device(ip, port)
         if self._tier_index.get(ip) != device.ips:
             raise Refused(f"the plan's entry for {ip} cannot be read")
+        if device.ips in self._final_tried:            # r1 MUST-1 (v6 §3 MF9): no step after the final check
+            raise Refused(f"{ip}: its device's final check has begun: no further deep step")
         current = self._tier_current(device, ip)
         if current.tier not in tiers.TEMPLATE_TIERS:
             raise Refused(f"{ip}: its device is {current.tier}: no tier nuclei call")
@@ -1564,12 +1573,11 @@ class Guard:
 
     def _tier_halt(self, entry) -> "str | None":
         """Under `_lock`: the run-wide stop (v6 §3 Ruling 2; v6.1 B4, B5) for the device `entry`, from the guard's own
-        records: a final check "stopped answering entirely" or "not checked: internal error" (or one it cannot read),
-        RUN_STOP_DEVICES health-stopped devices (baseline stops included), or a stopped device of the same OUI maker
-        string or with a product-pattern id in common. None when no stop applies."""
-        for rec in self._final.values():
-            if type(rec) is not FinalRecord or rec.verdict != healthjudge.ANSWERING:
-                return "run-wide stop: a device stopped answering entirely, or its final check was cut by an error"
+        records: a final check "stopped answering entirely" or "not checked: internal error" (`_run_halt`, set by
+        `_final_keep`), RUN_STOP_DEVICES health-stopped devices (baseline stops included), or a stopped device of the
+        same OUI maker string or with a product-pattern id in common. None when no stop applies."""
+        if self._run_halt is not None:                  # r1 MINOR-2: O(1), no walk of every FinalRecord under the lock
+            return self._run_halt
         if len(self._stopped_devices) >= RUN_STOP_DEVICES:
             return f"run-wide stop: {len(self._stopped_devices)} devices were stopped by a health check"
         mine = set(entry.product_ids)
@@ -1604,32 +1612,43 @@ class Guard:
                 error = TIER_NO_NUCLEI
             else:
                 try:
-                    text, timed_out = tools._probe(path, list(TIER_PROBE_ARGS), subprocess.run, TIER_PROBE_S)
-                    shown = type(text) is str and timed_out is False and any(
-                        line.lstrip().startswith(OMIT_RAW_LINE) for line in text.splitlines())
+                    # r1 MINOR-4: the guard's own order (audit, then start), with the pinned config every nuclei call
+                    # gets; a write that fails is no probe at all and a list error.
+                    self._audit({"result": "ALLOWED", "tool": TIERNUCLEI, "step": "help-probe",
+                                 "args": list(TIER_PROBE_ARGS)})
+                    env = self.env("nuclei")
                 except Exception:
-                    shown = False
-                if not shown:
-                    error = TIER_NO_OMIT_RAW
+                    error = TIER_LIST_ERROR
                 else:
                     try:
-                        home = self.ctx.run_dir.resolve() / PINNED_CONFIG_DIR
-                        private_mkdir(home, exist_ok=True)
-                        os.chmod(home, 0o700)
-                        dest = home / TIER_DIR
-                        os.mkdir(dest, 0o700)           # D.1: fresh, ours: a folder already there is a list error
-                        os.chmod(dest, 0o700)
-                        made = tierfilter.build_allowlist(TIER_LIST, TIER_NOTES, self.ctx.templates_dir, dest)
-                        if type(made) is not tuple or not made or any(
-                                type(e) is not tierfilter.TierTemplate for e in made):
-                            raise tierfilter.TierListError("not a tier list")
+                        text, timed_out = tools._probe(path, list(TIER_PROBE_ARGS), subprocess.run, TIER_PROBE_S,
+                                                       env=env)
+                        shown = type(text) is str and timed_out is False and any(
+                            line.lstrip().startswith(OMIT_RAW_LINE) for line in text.splitlines())
                     except Exception:
-                        made, dest, error = None, None, TIER_LIST_ERROR
+                        shown = False
+                    if not shown:
+                        error = TIER_NO_OMIT_RAW
+                    else:
+                        try:
+                            home = self.ctx.run_dir.resolve() / PINNED_CONFIG_DIR
+                            private_mkdir(home, exist_ok=True)
+                            os.chmod(home, 0o700)
+                            dest = home / TIER_DIR
+                            os.mkdir(dest, 0o700)       # D.1: fresh, ours: a folder already there is a list error
+                            os.chmod(dest, 0o700)
+                            made = tierfilter.build_allowlist(TIER_LIST, TIER_NOTES, self.ctx.templates_dir, dest)
+                            if type(made) is not tuple or not made or any(
+                                    type(e) is not tierfilter.TierTemplate for e in made):
+                                raise tierfilter.TierListError("not a tier list")
+                        except Exception:
+                            made, dest, error = None, None, TIER_LIST_ERROR
             with self._lock:
                 self._tier_templates, self._tier_dest, self._tier_templates_error = made, dest, error
             if error is not None:
                 self._audit({"result": "TIERLIST", "tool": TIERNUCLEI, "args": [], "reason": error})
                 raise Refused(error)
+            self._exclusion_list()          # r1 N6: made/checked in the run list, never after the door's health check
             self._audit({"result": "TIERLIST", "tool": TIERNUCLEI, "args": [], "templates": len(made)})
             return made, dest
 
@@ -1637,12 +1656,15 @@ class Guard:
         """D.3, per path (Q6: one refused path refuses the whole call, the reason naming it): the exact string is a path
         of this run's list, its copy hashes as listed, and tiers.entry_allowed with the guard's own basis is True."""
         listed = {e.path: e for e in templates}
+        excluded = self.excluded_templates()            # r1 MINOR-3: the outside-fetch list, on the entry's own basis
         tier, maker, product_ids, earned = basis
         chosen = []
         for name in names:
             entry = listed.get(name)
             if entry is None:
                 raise Refused(f"{name!r}: not on this run's tier list")
+            if entry.path in excluded:
+                raise Refused(f"{name}: on this run's nuclei exclusion list")
             if tierfilter.vet(entry, dest) is not True:
                 raise Refused(f"{name!r}: its run copy changed or cannot be read")
             try:
@@ -1689,7 +1711,10 @@ class Guard:
             raise Refused("the tier call's results file is not the guard's own")
         if tuple(self._tier_argv(tc.ip, tc.port, tc.scheme, entries, dest, tc.out)) != tc.argv:
             raise Refused("the tier call's argv is not the guard's own")
+        excluded = self.excluded_templates()            # r1 MINOR-3: the -et belt, on the copy's own relative path
         for e in entries:
+            if e.path in excluded:
+                raise Refused(f"{e.path}: on this run's nuclei exclusion list")
             if tierfilter.vet(e, dest) is not True:
                 raise Refused(f"{e.path!r}: its run copy changed or cannot be read")
         with self._lock:
@@ -2061,6 +2086,8 @@ class Guard:
             over = self._run_over()
             if over is None:
                 self._final[device.ips] = record
+                if record.verdict != healthjudge.ANSWERING and self._run_halt is None:
+                    self._run_halt = RUN_HALT_SILENT        # r1 MINOR-2: every later gate reads this, never the records
         return record, over
 
     def _run_over(self):
@@ -2526,14 +2553,15 @@ class Guard:
                                     env=self.env(tool))
             # the pid is also the process group (start_new_session=True): the console reads
             # tool-pgids to kill what this engine left behind, so every started tool is recorded
-            # and no line is ever removed.
-            with open(self.ctx.run_dir / "tool-pgids", "a") as pgids:
-                pgids.write(f"{proc.pid}\n")
+            # and no line is ever removed. r1 MINOR-1: the process is recorded for Stop and the door's deep step
+            # starts before that write: a pid file that cannot be written must not erase a step that ran.
             with self._lock:
                 self._procs.add(proc)
                 raced = self.stopped
             if on_start is not None:                # NEXT 343 T7b: the tier door's deep step has started
                 on_start()
+            with open(self.ctx.run_dir / "tool-pgids", "a") as pgids:
+                pgids.write(f"{proc.pid}\n")
             if raced:
                 _kill_group(proc)
             pending: BaseException | None = None    # final MIN-2: this call's own error, never an outer handler's

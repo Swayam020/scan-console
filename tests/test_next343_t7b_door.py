@@ -17,6 +17,7 @@ import json
 import os
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -25,7 +26,7 @@ from scanengine import guard as guard_mod
 from scanengine import healthjudge as hj
 from scanengine import lightwire, tierfilter, tiers
 from scanengine.grammar import GRAMMARS, Ctx, Refused
-from scanengine.guard import FinalRecord, Guard, Stopped, TierSources
+from scanengine.guard import Guard, Stopped, TierSources
 from scanengine.lightwire import CheckAnswer, LightAnswer
 from test_autofragile import write_run
 from test_next343_t7a_guard import REPO, RULES, STANDARD
@@ -108,8 +109,8 @@ def wire(monkeypatch):
         return CheckAnswer(kind=kind, ok=True, error=None, seconds=got, scheme=kw.get("https") and "https" or None)
     monkeypatch.setattr(guard_mod.lightwire, "check", check)
 
-    def probe(path, argv, run, limit):
-        state["probes"].append((path, list(argv), limit))
+    def probe(path, argv, run, limit, env=None):
+        state["probes"].append((path, list(argv), limit, env))
         if isinstance(state["probe"], BaseException):
             raise state["probe"]
         return state["probe"]
@@ -123,7 +124,7 @@ def g(tmp_path, wire):
     guard.runs = []
 
     def fake_run(tool, args, argv, log_name, timeout, left, on_start=None):
-        guard.runs.append({"tool": tool, "argv": list(argv), "timeout": timeout, "log": log_name})
+        guard.runs.append({"tool": tool, "argv": list(argv), "timeout": timeout, "left": left, "log": log_name})
         if on_start is not None:
             on_start()
         hook = getattr(guard, "during", None)
@@ -203,17 +204,22 @@ def test_a_lower_intensity_rate_still_wins(g, wire, monkeypatch):
     assert argv[argv.index("-rl") + 1] == "1"
 
 
-def test_the_window_shortens_the_call(g, wire, monkeypatch):
+def test_the_window_shortens_the_call(g, wire):
+    """r1 N3: a window a few seconds ahead reaches `_run` as its `left` (the tool's timeout is still 60)."""
     ready(g, PAN)
+    g.not_after = datetime.now(timezone.utc) + timedelta(seconds=12)
     g.tiernuclei(PAN, 443, [T1])
-    assert nuclei_runs(g)[0]["timeout"] == 60       # the window's own cap is _run's (its `left`), as for every call
+    run = nuclei_runs(g)[0]
+    assert run["timeout"] == guard_mod.TIER_CALL_S == 60
+    assert 10 < run["left"] <= 12, run["left"]
 
 
 def test_the_argv_carries_none_of_the_refused_flags(g, wire):
     ready(g, PAN)
     g.tiernuclei(PAN, 443, [T1])
     argv = nuclei_runs(g)[0]["argv"]
-    for flag in ("-H", "-sni", "-stats", "-as", "-irr", "-include-rr", "-fhr", "-fr", "-mr", "-follow-redirects"):
+    assert not (guard_mod.TIER_REFUSED_FLAGS & set(GRAMMARS["nuclei"].forced))   # r1 N1: the one list, disjoint
+    for flag in guard_mod.TIER_REFUSED_FLAGS:
         assert flag not in argv
     assert argv.count("-u") == 1 and argv.count("-omit-raw") == 1 and argv.count("-dr") == 1
 
@@ -428,6 +434,41 @@ def test_the_probe_line_prefix_is_pinned():
     assert guard_mod.TIER_PROBE_ARGS == ("-h", "-duc")
 
 
+def test_the_help_probe_is_audited_before_it_starts_and_uses_the_pinned_env(g, wire, tmp_path, monkeypatch):
+    """r1 MINOR-4: the guard's own order (audit, then start), and the probe reads the pinned config as every call."""
+    inner = guard_mod.tools._probe
+    seen = {}
+
+    def probe(path, argv, run, limit, env=None):
+        seen["lines"] = [json.loads(x) for x in (tmp_path / "audit.jsonl").read_text().splitlines()]
+        seen["env"] = env
+        return inner(path, argv, run, limit)
+    monkeypatch.setattr(guard_mod.tools, "_probe", probe)
+    ready(g, PAN)
+    g.tiernuclei(PAN, 443, [T1])
+    line = seen["lines"][-1]
+    assert {k: line[k] for k in ("result", "tool", "step", "args")} == {
+        "result": "ALLOWED", "tool": guard_mod.TIERNUCLEI, "step": "help-probe", "args": ["-h", "-duc"]}
+    assert seen["env"] == g.env("nuclei")
+    assert seen["env"]["XDG_CONFIG_HOME"] == str(g.ctx.run_dir.resolve() / guard_mod.PINNED_CONFIG_DIR)
+
+
+def test_the_outside_fetch_list_is_made_before_the_health_check(g, wire, monkeypatch):
+    """r1 N6: the cold outside-fetch walk sits in the run list, never between the door's check and its after-slot vet."""
+    seen = []
+    real_excl = g._exclusion_list
+    g._exclusion_list = lambda: (seen.append("exclusion"), real_excl())[1]
+    real_check = g._health_once
+
+    def check(*a, **k):
+        seen.append("health")
+        return real_check(*a, **k)
+    monkeypatch.setattr(g, "_health_once", check)
+    ready(g, PAN)
+    g.tiernuclei(PAN, 443, [T1])
+    assert seen[:2] == ["exclusion", "health"]
+
+
 @pytest.mark.parametrize("probe", [("Usage:\n   -irr, -include-rr -omit-raw   include ...\n", False), (None, True),
                                    (None, False), ("", False), (b"   -or, -omit-raw  x", False), OSError("boom"),
                                    ("x -or, -omit-raw  omit\n", False)])
@@ -571,8 +612,7 @@ def test_a_stop_of_the_device_during_the_slot_wait_refuses(g, wire, monkeypatch)
 
 def test_a_run_wide_stop_during_the_slot_wait_refuses(g, wire, monkeypatch):
     ready(g, PAN)
-    other = next(k for k in g._tier_plan if FW in k)
-    slot_hook(g, monkeypatch, lambda: g._final.__setitem__(other, FinalRecord(hj.ENTIRELY, (), hj.LOST)))
+    slot_hook(g, monkeypatch, lambda: g._final_keep(g._tier_plan[key(g, FW)], [(FW, 443)], {}, hj.LOST))
     with pytest.raises(Refused, match="run-wide stop"):
         g.tiernuclei(PAN, 443, [T1])
     assert nuclei_runs(g) == []
@@ -729,6 +769,47 @@ def test_stop_during_the_call_kills_the_group_and_still_ends_the_deep_step(tmp_p
     assert g._deep_ports[ips] == {(PAN, 443)} and ips in g._deep_end and not g._light_busy
 
 
+# --- a device whose final check began takes no further deep step (r1 MUST-1) ----------------------------------------------
+def test_no_tier_call_after_the_devices_final_check(g, wire, tmp_path):
+    """MUST-1: a tier call after the device's final check would never get one (MF9, the run-wide stop)."""
+    ready(g, PAN)
+    g.tiernuclei(PAN, 443, [T1])
+    wire["t"] += 20
+    assert g.final_check(PAN).verdict == hj.ANSWERING
+    wire["t"] += 5
+    last = refused(g, tmp_path, "final check has begun", paths=(T2,))
+    assert last["tool"] == guard_mod.TIERNUCLEI
+    assert len(nuclei_runs(g)) == 1
+
+
+def test_the_deep_step_starts_even_when_the_pgids_write_fails(tmp_path, wire):
+    """r1 MINOR-1 (probe P3): the process started before its pid could be written: the deep step still ends."""
+    marker = tmp_path / "ran"
+    script = tmp_path / "nuclei"
+    script.write_text(f"#!/bin/sh\ntouch {marker}\nexit 0\n")
+    script.chmod(0o700)
+    g = make(tmp_path, nuclei=str(script))
+    g._exclusion_list = lambda: EXCL
+    real_call = g._call
+
+    def call(tool, args, log_name, timeout=None, **kw):
+        if tool == "ping":
+            return 0
+        return real_call(tool, args, log_name, timeout, **kw)
+    g._call = call
+    ready(g, PAN)
+    (g.ctx.run_dir / "tool-pgids").mkdir()            # the pgids append now fails AFTER Popen
+    with pytest.raises(OSError):
+        g.tiernuclei(PAN, 443, [T1])
+    for _ in range(200):
+        if marker.exists():
+            break
+        time.sleep(0.01)
+    ips = next(k for k in g._tier_plan if PAN in k)
+    assert marker.exists() and g._deep_ports.get(ips) == {(PAN, 443)}
+    assert ips in g._deep_end and not g._light_busy
+
+
 # --- the run-wide stop (v6 §3 Ruling 2; v6.1 B4, B5) --------------------------------------------------------------------
 def key(g, ip):
     return next(k for k in g._tier_plan if ip in k)
@@ -737,13 +818,14 @@ def key(g, ip):
 @pytest.mark.parametrize("verdict", [hj.ENTIRELY, hj.NOT_CHECKED_ERROR])
 def test_one_silent_or_internal_error_final_stops_every_tier_call(g, wire, tmp_path, verdict):
     ready(g, PAN)
-    g._final[key(g, FW)] = FinalRecord(verdict, (), hj.LOST)
+    g._final_keep(g._tier_plan[key(g, FW)], [(FW, 443)], {}, hj.LOST, cut=verdict == hj.NOT_CHECKED_ERROR)
+    assert g._final[key(g, FW)].verdict == verdict
     refused(g, tmp_path, "run-wide stop")
 
 
 def test_an_answering_final_does_not_stop_the_run(g, wire):
     ready(g, PAN)
-    g._final[key(g, FW)] = FinalRecord(hj.ANSWERING, (), hj.ANSWERED)
+    g._final_keep(g._tier_plan[key(g, FW)], [(FW, 443)], {(FW, 443): hj.PASS}, hj.ANSWERED)
     g.tiernuclei(PAN, 443, [T1])
     assert len(nuclei_runs(g)) == 1
 
@@ -866,21 +948,67 @@ def test_a_cut_off_that_cannot_be_read_is_slow(g, wire, monkeypatch):
     assert g.baseline(PAN, 443) is None and g._baseline_skip[(PAN, 443)] == "skipped: slow baseline"
 
 
-# --- pins: one door, #10 unchanged (pen Q3) -------------------------------------------------------------------------------
+# --- the outside-fetch list reaches the tier copies too (r1 MINOR-3) ------------------------------------------------------
+def test_a_template_on_the_outside_fetch_list_refuses_the_whole_call(g, wire, tmp_path):
+    ready(g, PAN)
+    g._exclusion_stats = guard_mod.outside_fetch.ListStats(entries=1, walked=1, unreadable=0, paths=frozenset({T1}))
+    last = refused(g, tmp_path, "exclusion list", paths=(T1, T2))
+    assert T1 in last["reason"] and T2 not in last["reason"]
+
+
+def test_the_after_slot_vet_refuses_a_template_on_the_outside_fetch_list(g, wire, monkeypatch):
+    tc = vetted_call(g, monkeypatch)
+    g._exclusion_stats = guard_mod.outside_fetch.ListStats(entries=1, walked=1, unreadable=0, paths=frozenset({T1}))
+    with pytest.raises(Refused, match="exclusion list"):
+        g._tier_vet(tc)
+
+
+# --- pins: one door, #10 unchanged (pen Q3; r1 N4: every file, aliases too) -----------------------------------------------
 GUARD = (REPO / "scanengine" / "guard.py").read_text()
 TREE = ast.parse(GUARD)
-FNS = {n.name: n for n in ast.walk(TREE) if isinstance(n, ast.FunctionDef)}
+FNS = {n.name: n for n in ast.walk(TREE) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+TREES = {p: ast.parse(p.read_text())
+         for p in sorted((REPO / "scanengine").rglob("*.py")) + sorted((REPO / "app").rglob("*.py"))}
+TIER_METHODS = ("_call", "_vet_again")            # the only methods that take the door's `tier=` hand-off
 
 
-def _calls_with_tier(fn):
-    """Method calls handing a `tier=` on (a dataclass built with a `tier` field, e.g. LightDevice(tier=...), is none)."""
-    return [n for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-            and any(k.arg == "tier" for k in n.keywords)]
+def _functions(tree):
+    return [(n.name, n) for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+
+
+def _aliases(tree):
+    """Names bound straight from a method that takes `tier=` (`c = self._call`): a call by that name is a hand-off."""
+    names = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.Attribute) and n.value.attr in TIER_METHODS:
+            names.update(t.id for t in n.targets if isinstance(t, ast.Name))
+    return names
+
+
+def _calls_with_tier(fn, aliases=frozenset()):
+    """Calls handing a `tier=` on, by the method itself or through an alias (LightDevice(tier=...) is no hand-off)."""
+    return [n for n in ast.walk(fn) if isinstance(n, ast.Call) and any(k.arg == "tier" for k in n.keywords)
+            and ((isinstance(n.func, ast.Attribute) and n.func.attr in TIER_METHODS)
+                 or (isinstance(n.func, ast.Name) and n.func.id in aliases))]
+
+
+def _mentions(tree, name):
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and n.id == name:
+            return True
+        if isinstance(n, ast.Attribute) and n.attr == name:
+            return True
+        if isinstance(n, (ast.Import, ast.ImportFrom)) and any(a.name == name or a.asname == name for a in n.names):
+            return True
+    return False
 
 
 def test_only_the_door_hands_a_tier_call_to_the_private_path():
-    users = sorted({name for name, fn in FNS.items() if _calls_with_tier(fn)})
-    assert users == ["_call", "tiernuclei"]           # the door, and _call handing it on to its own re-vet
+    users = set()
+    for p, tree in TREES.items():
+        aliases = _aliases(tree)
+        users.update((p.name, name) for name, fn in _functions(tree) if _calls_with_tier(fn, aliases))
+    assert sorted(users) == [("guard.py", "_call"), ("guard.py", "tiernuclei")]   # the door and _call's own re-vet
     (door_call,) = _calls_with_tier(FNS["tiernuclei"])
     assert isinstance(door_call.func, ast.Attribute) and door_call.func.attr == "_call"
     assert isinstance(door_call.args[0], ast.Constant) and door_call.args[0].value == "nuclei"
@@ -896,9 +1024,29 @@ def test_vet_and_call_never_reach_the_tier_path():
 
 
 def test_only_the_tier_path_calls_the_tier_vet():
-    callers = sorted(name for name, fn in FNS.items()
-                     if any(isinstance(n, ast.Attribute) and n.attr == "_tier_vet" for n in ast.walk(fn)))
-    assert callers == ["_call", "_vet_again"]
+    callers = set()
+    for p, tree in TREES.items():
+        callers.update((p.name, name) for name, fn in _functions(tree)
+                       if any(isinstance(n, ast.Attribute) and n.attr == "_tier_vet" for n in ast.walk(fn)))
+    assert sorted(callers) == [("guard.py", "_call"), ("guard.py", "_vet_again")]
+
+
+def test_no_other_file_names_the_tier_door_or_its_type():
+    """r1 N4: neither scanengine/ (stages included) nor app/ names the door's private parts."""
+    hits = sorted({(p.name, name) for p, tree in TREES.items() if p.name != "guard.py"
+                   for name in ("TierCall", "_tier_vet", "_tier_gate", "tiernuclei") if _mentions(tree, name)})
+    assert hits == []
+
+
+def test_only_the_door_builds_the_tier_call_type():
+    built = set()
+    for p, tree in TREES.items():
+        for name, fn in _functions(tree):
+            if any(isinstance(n, ast.Call) and (
+                    (isinstance(n.func, ast.Name) and n.func.id == "TierCall")
+                    or (isinstance(n.func, ast.Attribute) and n.func.attr == "TierCall")) for n in ast.walk(fn)):
+                built.add((p.name, name))
+    assert sorted(built) == [("guard.py", "tiernuclei")]
 
 
 def test_ssh_audit_is_still_no_tier_step():
@@ -924,15 +1072,17 @@ _LOOKUPS = ("tier_of", "tier_template_basis", "_tier_basis", "_tier_gate", "tier
 
 @pytest.mark.parametrize("name", _LOOKUPS)
 def test_no_lookup_walks_a_plan(name):
-    """460 (r1 NIT-6): every address lookup goes through `_tier_index`; none iterates the tier or light plan."""
+    """460 (r1 NIT-6): every address lookup goes through `_tier_index`; none iterates the tier or light plan (r1
+    MINOR-2: `_tier_halt` reads its O(1) flag, never `_final`)."""
     fn = FNS[name]
+    walked = ("_tier_plan", "_light_plan", "_final") if name == "_tier_halt" else ("_tier_plan", "_light_plan")
     for n in ast.walk(fn):
         if isinstance(n, ast.Attribute) and n.attr in ("items", "keys", "values", "copy"):
-            assert not (isinstance(n.value, ast.Attribute) and n.value.attr in ("_tier_plan", "_light_plan")), name
+            assert not (isinstance(n.value, ast.Attribute) and n.value.attr in walked), name
         if isinstance(n, (ast.For, ast.comprehension)):
-            assert not (isinstance(n.iter, ast.Attribute) and n.iter.attr in ("_tier_plan", "_light_plan")), name
+            assert not (isinstance(n.iter, ast.Attribute) and n.iter.attr in walked), name
         if isinstance(n, ast.Call) and n.args:
-            assert not any(isinstance(a, ast.Attribute) and a.attr in ("_tier_plan", "_light_plan") for a in n.args), name
+            assert not any(isinstance(a, ast.Attribute) and a.attr in walked for a in n.args), name
 
 
 def test_final_check_finds_its_device_through_the_index(g, wire):
@@ -950,6 +1100,18 @@ def test_an_address_the_index_does_not_name_is_unplanned(g, wire):
     assert g.tier_of(PAN) == LA
     with pytest.raises(Refused):
         g.tier_template_basis(PAN)
+
+
+def test_the_index_build_refuses_two_devices_that_share_an_address(g, wire, monkeypatch):
+    """r1 N7: the 460 index maps each address once; two devices on one address is refused (fail closed)."""
+    def devices(*a, **k):
+        return [((PAN, PAN2), None, {}), ((PAN2,), None, {})]
+    monkeypatch.setattr(guard_mod.autofragile, "judged_device_records", devices)
+    monkeypatch.setattr(g, "_tier_device", lambda ips, *a: guard_mod.TierDevice(
+        ips, tiers.LEAVE_ALONE, "left alone: test", None, 1, None, None, ()))
+    with pytest.raises(Refused, match="share an address"):
+        build(g)
+    assert g._tier_plan is None and g._tier_index == {}
 
 
 # --- mutant pins (r0, briefs/next343-t7b-mutants-r0.txt): each wall alone, the guard's state poked so no later wall

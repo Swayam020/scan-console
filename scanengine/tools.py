@@ -174,15 +174,16 @@ def scrubbed_environ() -> dict[str, str]:
             and name.upper() not in PROXY_NAMES}
 
 
-def _probe(path: str, argv: list[str], run, limit: int) -> tuple[str | None, bool]:
+def _probe(path: str, argv: list[str], run, limit: int,
+           env: dict[str, str] | None = None) -> tuple[str | None, bool]:
     """(stdout + stderr of a fixed local probe argv, ANSI colour stripped, or None on any error;
     whether the error was the time limit). The probe starts with the scrubbed environment, as a scan
-    call does (env-strip review MAJOR-1)."""
+    call does (env-strip review MAJOR-1); a caller with its own (the tier door's pinned config, T7b r1) passes it."""
     try:
         # NEXT 415: a banner that is not UTF-8 is replaced, never a UnicodeDecodeError that took the whole inventory down;
         # the identity words then simply do not match (WRONG: the binary runs no scan)
         out = run([path, *argv], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=limit,
-                  stdin=subprocess.DEVNULL, env=scrubbed_environ())
+                  stdin=subprocess.DEVNULL, env=scrubbed_environ() if env is None else env)
     except subprocess.TimeoutExpired:
         return None, True
     except OSError:
