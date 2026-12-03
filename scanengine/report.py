@@ -1107,7 +1107,8 @@ def _main_blocks(run: RunState, run_dir: Path, site: Site | None, devices: list,
         {p["id"]: p["left"] for p in kpis.get("partly") or []})
     return {"areas": report_main.area_rows(areas, run.state), "plan": plan, "network": network,
             "glance": report_main.glance_of(kpis, plan, network),
-            "kev_first": report_main.kev_first_of(rows, devices, areas, kb)}   # NEXT 465
+            "kev_first": report_main.kev_first_of(rows, devices, areas, kb),   # NEXT 465
+            "feed_ages": report_main.feed_ages_of(kb, run.started, site)}      # NEXT 439
 
 
 def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:

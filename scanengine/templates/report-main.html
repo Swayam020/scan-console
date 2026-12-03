@@ -68,6 +68,16 @@
     were not started, so what they would have looked at was never looked at.</p>
   {% endif %}
 {% if meta.cover_note %}<p class="note" id="cover-note">{{ meta.cover_note }}</p>{% endif %}{# R1 A7-8: the site's report.cover_note #}
+{% if feed_ages %}
+<div class="feed-ages" id="feed-ages">
+<small>{{ feed_ages.heading }}</small>
+<ul>
+{% for f in feed_ages.feeds %}
+<li><span class="name">{{ f.label }}:</span> {{ f.words }}</li>
+{% endfor %}
+</ul>
+</div>
+{% endif %}
 <div class="stats">
 <div><b>{{ kpis.devices }}</b><span>devices found</span></div>
 <div><b>{{ plan.count }}</b><span>open problems{% if not plan.ran %}, from the scan's rules only{% endif %}</span></div>
