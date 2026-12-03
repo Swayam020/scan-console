@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass
 
 from . import hostnet
-from .parsers import NEIGH_LIVE, parse_ip_addr
+from .parsers import NEIGH_LIVE, neigh_entry, parse_ip_addr
 
 # A documentation address: the kernel answers with the default route; nothing is sent.
 ROUTE_PROBE = "203.0.113.1"
@@ -101,12 +101,13 @@ def read_host(run=hostnet.run) -> tuple[str, str, str]:
 
 def _gateway_mac(neigh_text: str, gateway: str, iface: str) -> str | None:
     """The gateway's MAC as the entry on its own interface holds it: the same address can sit
-    behind another interface too (a second network that reuses the range)."""
+    behind another interface too (a second network that reuses the range). Read by field position (NEXT 431: an
+    interface named `lladdr` was recorded as the gateway's MAC)."""
     for line in neigh_text.splitlines():
-        f = line.split()
-        if (f and f[0] == gateway and "lladdr" in f and f[-1] in GATEWAY_NEIGH_STATES
-                and "dev" in f and f[f.index("dev") + 1] == iface):
-            return f[f.index("lladdr") + 1].lower()     # one case, so the token is stable
+        entry = neigh_entry(line)
+        if (entry and entry[0] == gateway and entry[1] == iface and entry[2] is not None
+                and entry[3] in GATEWAY_NEIGH_STATES):
+            return entry[2].lower()     # one case, so the token is stable
     return None
 
 

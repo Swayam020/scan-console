@@ -118,14 +118,25 @@ def parse_ip_neigh(text: str, wanted: set[str]) -> dict[str, str]:
     return {ip: mac for ip, (mac, _state) in parse_ip_neigh_states(text, wanted).items()}
 
 
+def neigh_entry(line: str) -> tuple[str, str, str | None, str] | None:
+    """One `ip -4 neigh` line read by field position, as (address, interface, MAC or None, state):
+    `<address> dev <interface> [lladdr <MAC> [flags...]] <state>`. NEXT 431: never by searching the line for a keyword,
+    because root may name an interface `lladdr`, `dev` or any other word the table prints; a line not in that shape
+    (no "dev" second) is None, and an entry with no "lladdr <MAC>" at its own place has no MAC."""
+    f = line.split()
+    if len(f) < 4 or f[1] != "dev":
+        return None
+    return f[0], f[2], (f[4] if len(f) >= 6 and f[3] == "lladdr" else None), f[-1]
+
+
 def parse_ip_neigh_states(text: str, wanted: set[str]) -> dict[str, tuple[str, str]]:
     """NEXT 301: each wanted address's (MAC, kernel state) for the NEIGH_LIVE states. A STALE entry is only the kernel's
     memory of an old answer, so discover needs the state to tell it from a fresh one (REACHABLE)."""
     live = {}
     for line in text.splitlines():
-        fields = line.split()
-        if fields and fields[0] in wanted and "lladdr" in fields and fields[-1] in NEIGH_LIVE:
-            live[fields[0]] = (fields[fields.index("lladdr") + 1], fields[-1])
+        entry = neigh_entry(line)
+        if entry and entry[0] in wanted and entry[2] is not None and entry[3] in NEIGH_LIVE:
+            live[entry[0]] = (entry[2], entry[3])
     return live
 
 
