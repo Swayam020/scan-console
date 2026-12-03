@@ -1286,7 +1286,8 @@ CHROME_NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-b
 # `scan run` needs CHROME_PATH set by hand. CHROME_PATH still wins; a configured path that is not an executable regular
 # file is passed over for the four names, never used.
 CHROME_CONFIG = Path(__file__).resolve().parents[1] / "config" / "report.yml"
-NO_CHROME = ("no Chrome found: install google-chrome or chromium, set chrome_path in config/report.yml, "
+CHROME_LOCAL_CONFIG = Path(__file__).resolve().parents[1] / "config" / "report.local.yml"
+NO_CHROME = ("no Chrome found: install google-chrome or chromium, set chrome_path in config/report.local.yml, "
              "or point CHROME_PATH at one")
 # The print flags are pinned by the plan and take no caller input: no GPU (a headless box has no
 # useful one), no sandbox (the browser is started by a scan user, not by a desktop session), no
@@ -1629,24 +1630,45 @@ def _logo_or_none(theme: Theme | None) -> str | None:
         return None
 
 
-def configured_chrome(config: Path | None = None) -> str | None:
-    """`chrome_path` from config/report.yml when it names an executable regular file, else None (NEXT 438): no file, a
-    file that is not YAML, no key, a key that is not a string, or a path that is gone or not executable are all the same
-    nothing, so the lookup goes on to the four names and a print with none says NO_CHROME."""
+def _chrome_path_in(config: Path) -> str | None:
+    """The raw `chrome_path` string from one YAML file, or None when the file is missing, unreadable,
+    or the key is blank or not a string."""
     try:
-        doc = yaml.safe_load((config or CHROME_CONFIG).read_text(encoding="utf-8"))
+        doc = yaml.safe_load(config.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError):
         return None
     path = doc.get("chrome_path") if isinstance(doc, dict) else None
-    if not isinstance(path, str) or not os.path.isabs(path.strip()):     # r0 #6: the console and the engine run from
-        return None                                                     # different folders, so only an absolute path
-    path = path.strip()
+    if not isinstance(path, str) or not path.strip():
+        return None
+    return path.strip()
+
+
+def configured_chrome(config: Path | None = None, local: Path | None = None) -> str | None:
+    """`chrome_path` when it names an executable regular file, else None (NEXT 438 / 443): no file, a
+    file that is not YAML, no key, a key that is not a string, or a path that is gone or not executable are all the same
+    nothing, so the lookup goes on to the four names and a print with none says NO_CHROME.
+
+    With no arguments, `config/report.yml` is read first and `config/report.local.yml` (git-ignored)
+    overlays it when present. An explicit `config` (tests) is that file alone, unless `local` is also
+    given. Only an absolute path is used (r0 #6): the console and the engine run from different folders."""
+    if config is None and local is None:
+        files = (CHROME_CONFIG, CHROME_LOCAL_CONFIG)
+    else:
+        files = tuple(p for p in (config, local) if p is not None)
+    path = None
+    for src in files:
+        value = _chrome_path_in(src)
+        if value is not None:
+            path = value
+    if path is None or not os.path.isabs(path):
+        return None
     return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
 
 
 def find_chrome() -> str | None:
     """The browser to print with, or None: `CHROME_PATH` wins — a blank one is no path, so it means
-    the same as an unset one — then config/report.yml's `chrome_path` (NEXT 438), and otherwise the four names are
+    the same as an unset one — then `chrome_path` from config/report.yml overlaid by
+    config/report.local.yml (NEXT 443), and otherwise the four names are
     looked for in order. None is an answer, not a failure: the caller says in words that this machine cannot print."""
     path = os.environ.get(CHROME_ENV)
     if path:
@@ -1783,27 +1805,39 @@ REMADE_REASON = "the report was made again; the report stage had failed: "
 
 
 def record_remade(run_dir: Path, site: str, now: datetime) -> bool:
-    """NEXT 438: after a print that made the PDFs (`scan report`, the console's re-print), a finished run whose report
+    """NEXT 438 / 443: after a print that made the PDFs (`scan report`, the console's re-print), a finished run whose report
     stage says `failed` now says `done`. The audit line comes first, keeping the failure's own words, so run.json never
-    says done without the log saying when and why. Only a `failed` report stage of a run that is not running is
-    changed, nothing else in run.json. What keeps a writer off run.json here is the caller's per-run print lock (held
+    says done without the log saying when and why. Only `stages.report` in the raw run.json is patched (a JSON load, that
+    one key changed, an atomic write): keys a newer minor wrote are kept. A run that is still running is left alone.
+    What keeps a writer off run.json here is the caller's per-run print lock (held
     across the print and this call) and the `running` check on run.json read again here: the site lock the callers also
     hold is shared and only keeps a purge out, and an engine does not write run.json after its final save. True when it
     changed; an audit or run.json that cannot be written raises OSError, and run.json then still says failed. An audit
     line written before a run.json save that failed is kept: a second try writes a second line (r0 #5, accepted)."""
+    path = run_dir / "run.json"
     try:
-        state = RunState.load(run_dir)
-    except (OSError, ValueError, TypeError, KeyError):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
         return False
-    stage = state.stages.get("report")
-    if stage is None or stage.state != "failed" or state.state == "running":
+    if not isinstance(raw, dict) or raw.get("state") == "running":
+        return False
+    stages = raw.get("stages")
+    if not isinstance(stages, dict):
+        return False
+    stage = stages.get("report")
+    if not isinstance(stage, dict) or stage.get("state") != "failed":
         return False
     auditlog.append(run_dir.parent / auditlog.AUDIT, {     # `run` is the folder name, as the guard writes it (r0 #3)
         "ts": now.astimezone(timezone.utc).isoformat(timespec="seconds"), "event": REMADE_EVENT,
         "result": REMADE_RESULT, "tool": "report", "site": site, "run": run_dir.name, "was": "failed",
-        "reason": f"{REMADE_REASON}{stage.reason}"})
-    stage.state, stage.reason = "done", None
-    state.save(run_dir)
+        "reason": f"{REMADE_REASON}{stage.get('reason')}"})
+    updated = dict(stage)
+    updated["state"] = "done"
+    updated["reason"] = None
+    stages = dict(stages)
+    stages["report"] = updated
+    raw["stages"] = stages
+    _write_text_atomic(path, json.dumps(raw, indent=1))
     return True
 
 

@@ -84,16 +84,47 @@ def test_no_config_file_and_no_browser_is_none_and_the_message_names_the_config(
     monkeypatch.delenv("CHROME_PATH", raising=False)
     monkeypatch.setattr(shutil, "which", lambda name: None)
     assert report.find_chrome() is None
-    assert "chrome_path in config/report.yml" in report.NO_CHROME and "CHROME_PATH" in report.NO_CHROME
+    assert "chrome_path in config/report.local.yml" in report.NO_CHROME and "CHROME_PATH" in report.NO_CHROME
 
 
-def test_the_shipped_config_names_one_chrome_path_and_nothing_else():
-    """The real file (the conftest stub points the module elsewhere, so it is read here by its own path)."""
+def test_the_shipped_config_leaves_chrome_path_empty():
+    """NEXT 443: the shipped file has no machine path (the conftest stub points the module elsewhere,
+    so the real file is read here by its own path). The local override is git-ignored."""
     import yaml
-    shipped = Path(report.__file__).resolve().parents[1] / "config" / "report.yml"
+    root = Path(report.__file__).resolve().parents[1]
+    shipped = root / "config" / "report.yml"
     doc = yaml.safe_load(shipped.read_text(encoding="utf-8"))
-    assert set(doc) == {"chrome_path"} and doc["chrome_path"].endswith("/chrome-linux64/chrome")
-    assert report.configured_chrome(shipped) in (None, doc["chrome_path"])   # this VM's file when it is there
+    assert set(doc) == {"chrome_path"}
+    assert doc["chrome_path"] in (None, "")
+    assert report.configured_chrome(shipped) is None
+    ignored = (root / ".gitignore").read_text(encoding="utf-8")
+    assert "config/report.local.yml" in ignored
+    example = (root / "config" / "report.local.yml.example").read_text(encoding="utf-8")
+    assert "chrome_path:" in example and "/data/agentic/" not in example
+
+
+def test_the_local_override_names_the_browser_when_the_shipped_path_is_empty(tmp_path, monkeypatch):
+    chrome = browser(tmp_path)
+    shipped = tmp_path / "report.yml"
+    shipped.write_text("chrome_path:\n", encoding="utf-8")
+    local = tmp_path / "report.local.yml"
+    local.write_text(f"chrome_path: {chrome}\n", encoding="utf-8")
+    monkeypatch.setattr(report, "CHROME_CONFIG", shipped)
+    monkeypatch.setattr(report, "CHROME_LOCAL_CONFIG", local)
+    monkeypatch.delenv("CHROME_PATH", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/chromium")
+    assert report.find_chrome() == str(chrome)
+
+
+def test_a_missing_local_override_falls_through_when_the_shipped_path_is_empty(tmp_path, monkeypatch):
+    shipped = tmp_path / "report.yml"
+    shipped.write_text("chrome_path:\n", encoding="utf-8")
+    monkeypatch.setattr(report, "CHROME_CONFIG", shipped)
+    monkeypatch.setattr(report, "CHROME_LOCAL_CONFIG", tmp_path / "absent-local.yml")
+    monkeypatch.delenv("CHROME_PATH", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/chromium" if name == "chromium" else None)
+    assert report.find_chrome() == "/usr/bin/chromium"
+
 
 
 # --- (b) said at the start ---------------------------------------------------------------------------------------------
@@ -320,6 +351,29 @@ def test_a_re_made_report_is_no_guard_call_in_the_run_feed(tmp_path):
     assert report.record_remade(run_dir, "example", NOW) is True
     assert [r["result"] for r in audit_lines(run_dir.parent, run_dir.name, FileMemo())] == ["ALLOWED"]
     assert [r.get("event") for r in audit_lines_file(run_dir)] == [None, "report_remade"]
+
+def test_record_remade_keeps_an_unknown_run_json_key(tmp_path):
+    """NEXT 443: patch only stages.report in the raw file, so a newer minor's keys are not dropped."""
+    run_dir = failed_report_run(tmp_path)
+    raw = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    raw["future_minor_key"] = "keep-me"
+    (run_dir / "run.json").write_text(json.dumps(raw, indent=1), encoding="utf-8")
+    assert report.record_remade(run_dir, "example", NOW) is True
+    after = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    assert after["future_minor_key"] == "keep-me"
+    assert after["stages"]["report"]["state"] == "done" and after["stages"]["report"]["reason"] is None
+    assert after["state"] == "done" and after["stages"]["analyse"]["state"] == "done"
+
+
+def test_audit_note_when_the_only_line_is_report_remade(tmp_path):
+    """r2 nit: a run whose only audit line is report_remade has no guard record."""
+    from app.feedview import FileMemo, NO_AUDIT_NOTE, snapshot
+    run_dir = failed_report_run(tmp_path)
+    assert report.record_remade(run_dir, "example", NOW) is True
+    status = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    snap = snapshot(tmp_path, "example", run_dir.name, status, memo=FileMemo())
+    assert snap["audit_note"] == NO_AUDIT_NOTE
+    assert not [e for e in snap["events"] if e["type"] == "audit"]
 
 
 def audit_lines_file(run_dir):
