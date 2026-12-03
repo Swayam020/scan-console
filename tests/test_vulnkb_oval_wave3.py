@@ -184,12 +184,15 @@ def test_item4_no_evr_is_unverified_and_counted(tmp_path, st, monkeypatch):
 ])
 def test_item4_wrong_class_or_deprecated_or_rejected_definitions_are_skipped(tmp_path, cls, extra,
                                                                             attrs):
-    xml = doc(defn(1, ["CVE-0000-0007"], crit(1), cls=cls, extra_meta=extra, attrs=attrs),
-              tst(1, 1, 1), obj(1, "widgetd"), state(1, "1.0-1"))
+    good = defn(2, ["CVE-0000-0006"], crit(2))
+    xml = doc(defn(1, ["CVE-0000-0007"], crit(1), cls=cls, extra_meta=extra, attrs=attrs) + good,
+              tst(1, 1, 1) + tst(2, 2, 2), obj(1, "widgetd") + obj(2, "gadget"),
+              state(1, "1.0-1") + state(2, "1.0-1"))
     store = _store(tmp_path)
     stats = OvalImportStats()
-    assert load(store, xml, stats=stats) == 0
+    assert load(store, xml, stats=stats) == 1
     assert store.get_oval("jammy", "widgetd", "CVE-0000-0007") is None
+    assert store.get_oval("jammy", "gadget", "CVE-0000-0006") is not None
     assert stats.skipped_definitions == 1
 
 
@@ -246,9 +249,12 @@ def test_item5_replacing_one_kind_keeps_the_other_kind_and_other_releases(tmp_pa
     load(store, ONE, kind="cve")
     load(store, usn, kind="usn")
     load(store, ONE, kind="cve", release="noble")
-    load(store, doc(), kind="cve")          # jammy cve now withdraws everything
+    replacement = doc(defn(2, ["CVE-0000-0002"], crit(2)), tst(2, 2, 2), obj(2, "widgetd"),
+                      state(2, "0:1.0-1ubuntu0.2"))
+    load(store, replacement, kind="cve")    # jammy cve replaced: CVE-0000-0001 is withdrawn
     row = store.get_oval("jammy", "widgetd", "CVE-0000-0001")
     assert row is not None and row.usn_id == "USN-0001-1"           # still there from the usn feed
+    assert store.get_oval("jammy", "widgetd", "CVE-0000-0002") is not None   # the cve feed's new row
     assert store.get_oval("noble", "widgetd", "CVE-0000-0001") is not None
 
 
