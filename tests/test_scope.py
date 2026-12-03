@@ -97,13 +97,13 @@ def test_an_unlimited_scope_limits_nothing():
 
 def test_hosts_excludes_deny_and_self():
     s = make_scope(["192.0.2.0/29"], deny=["192.0.2.1/32"])
-    assert s.hosts("192.0.2.0/29", exclude={"192.0.2.6"}) == [
+    assert s.hosts("192.0.2.0/29", exclude={"192.0.2.6"}, links=()) == [
         "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5"]
 
 
 def test_hosts_refuses_range_outside_allow():
     with pytest.raises(ValueError):
-        make_scope(["192.0.2.0/29"]).hosts("192.0.2.0/24")
+        make_scope(["192.0.2.0/29"]).hosts("192.0.2.0/24", links=())
 
 
 def test_fragile():
@@ -128,7 +128,7 @@ def test_parse_ipv4_rejects_unicode_digits():
 
 def test_hosts_refuses_range_with_host_bits():
     with pytest.raises(ValueError):
-        make_scope(["192.0.2.0/24"]).hosts("192.0.2.133/26")
+        make_scope(["192.0.2.0/24"]).hosts("192.0.2.133/26", links=())
 
 
 # --- a range is a network, or the line is refused (ONE-LIST #12) ----------------

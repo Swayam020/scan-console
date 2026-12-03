@@ -234,7 +234,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 {% elif fleet and not fleet.registered %}
 <p class="empty">Nothing was found: the SIEM has no registered agent.</p>
 {% elif fleet %}
-<p class="empty">Nothing was found: every registered agent is reporting.</p>
+<p class="empty">Nothing was found: every registered agent is active.</p>
 {% else %}
 <p class="empty">Not checked: this run did not read the SIEM's agent list.</p>
 {% endif %}

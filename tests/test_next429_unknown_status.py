@@ -121,7 +121,7 @@ def unknown_run(tmp_path, raw):
 def test_report_section_4_shows_unknown_with_the_raw_word(tmp_path, lab_site):
     from test_report_context import NOW
     ctx = report.build_context(unknown_run(tmp_path, "<b>upgrading</b>"), lab_site, NOW)
-    assert [(a["id"], a["status"]) for a in ctx["coverage"]["not_reporting"]] == [
+    assert [(a["id"], a["status"]) for a in ctx["coverage"]["status_unknown"]] == [
         ("192.0.2.9", "unknown (<b>upgrading</b>)")]
     assert [a["id"] for a in ctx["coverage"]["with_agent"]] == ["192.0.2.5"]
     row = next(r for r in ctx["appendix_inventory"] if r["id"] == "192.0.2.9")

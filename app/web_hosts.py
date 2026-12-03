@@ -41,7 +41,7 @@ from fastapi import APIRouter, HTTPException, Request
 from app import rundata, views
 from app.console import Console, console
 from scanengine import report
-from scanengine.inventory import agent_active, agent_status_text
+from scanengine.inventory import agent_active, agent_status_text, agent_status_unknown
 # the engine's one role rule, under this module's own name: the table's filter and its select read
 # `_role`, and so do the engine's KPI and statistics readers (`scanengine/roles.py`,
 # `scanengine/unclassified.py`, `scanengine/rulestats.py`); only the list's role cell may instead
@@ -60,11 +60,12 @@ from scanengine.vulns import UNREADABLE, VULNS_JSON, load_kb_as_of, load_ruled_o
 router = APIRouter()
 
 PORTS_SHOWN = 8             # a row counts every open port and lists the first eight
-# the agent states, as URL words: an active agent, one installed but silent, none, nobody looked
-AGENT_STATES = ("yes", "not-reporting", "no", "not-checked")
+# the agent states, as URL words: an active agent, one installed but silent, one whose status the scanner does not know
+# (NEXT 432 N6: never filed under not-reporting), none, nobody looked
+AGENT_STATES = ("yes", "not-reporting", "unknown", "no", "not-checked")
 # The column says the briefed words; the select's values are slugs, because "not checked" in a URL
 # is a space waiting to be lost.
-AGENT_LABELS = {"yes": "yes", "not-reporting": "installed, not reporting", "no": "no",
+AGENT_LABELS = {"yes": "yes", "not-reporting": "installed, not reporting", "unknown": "installed, status unknown", "no": "no",
                 "not-checked": "not checked"}
 # The CVE table's filter chips, in the order the page offers them: `all` is this device's page
 # with nothing filtered, and each tier word keeps that one verdict's rows. Plain links carrying
@@ -154,7 +155,8 @@ def _port_text(port: dict) -> str:
 
 
 def _agent_state(device: dict) -> str:
-    """`yes` (an active agent), `not-reporting` (registered but silent), `no`, or `not-checked` —
+    """`yes` (an active agent), `not-reporting` (registered but silent), `unknown` (registered, a status the scanner
+    does not know: NEXT 432 N6), `no`, or `not-checked` —
     the last of them for every run that did not look, a skipped wazuh stage and an inventory
     predating the key alike, so no page can report "no agent" as a fact about a device nobody
     looked at."""
@@ -162,7 +164,9 @@ def _agent_state(device: dict) -> str:
         return "not-checked"
     if not isinstance(device.get("wazuh"), dict):
         return "no"
-    return "yes" if agent_active(device) else "not-reporting"
+    if agent_active(device):
+        return "yes"
+    return "unknown" if agent_status_unknown(device) else "not-reporting"
 
 
 def _keepalive_text(epoch) -> str:
