@@ -256,7 +256,8 @@ def test_a_fallback_pass_b_baseline_only_serves_a_fallback_run(tmp_path):
 def _base(tmp_path, checked_at="2026-11-13T10:00:00+05:30", rows=None, **kw):
     services = {webcarry.service_url({"scheme": r["scheme"], "ip": r["host"], "port": r["port"]}):
                 {"fingerprint": webcarry.fingerprint(r), "checked_in": "20261113_100000",
-                 "checked_at": checked_at, "carried_from": None} for r in (rows or [hx()])}
+                 "checked_at": checked_at, "carried_from": None,
+                 "gave_up": False} for r in (rows or [hx()])}   # GIVEUP-1: this run checked it clean
     make_run(tmp_path, "20261113_100000", httpx=rows or [hx()], services=services, **kw)
     return webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL, scope_sha256=SCOPE)[0]
 
@@ -312,7 +313,8 @@ def test_seven_day_limit(tmp_path):
 def test_chained_carry_keeps_the_original_check(tmp_path):
     rows = [hx()]
     services = {U80: {"fingerprint": webcarry.fingerprint(hx()), "checked_in": "20261110_090000",
-                      "checked_at": "2026-11-10T09:00:00+05:30", "carried_from": "20261110_090000"}}
+                      "checked_at": "2026-11-10T09:00:00+05:30", "carried_from": "20261110_090000",
+                      "gave_up": False}}
     make_run(tmp_path, "20261113_100000", httpx=rows, services=services)
     base = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL, scope_sha256=SCOPE)[0]
     fps = {U80: webcarry.fingerprint(hx())}
@@ -320,7 +322,7 @@ def test_chained_carry_keeps_the_original_check(tmp_path):
     recs = webcarry.service_records("20261113_120000", NOW.isoformat(), fps, plan, base)
     assert recs[U80] == {"fingerprint": fps[U80], "checked_in": "20261110_090000",
                          "checked_at": "2026-11-10T09:00:00+05:30",
-                         "carried_from": "20261113_100000", "gave_up": None}
+                         "carried_from": "20261113_100000", "gave_up": False}
     # three days later than that first check it is still carried; after 7 it is not
     assert webcarry.plan_carry([U80], fps, base,
                                datetime.fromisoformat("2026-11-17T10:00:00+05:30"),
@@ -351,7 +353,8 @@ def _name_base(tmp_path):
     """A baseline whose one service is that name url, last fully checked two hours before NOW."""
     row = _name_row()
     services = {UNAME: {"fingerprint": webcarry.fingerprint(row), "checked_in": "20261113_100000",
-                        "checked_at": "2026-11-13T10:00:00+05:30", "carried_from": None}}
+                        "checked_at": "2026-11-13T10:00:00+05:30", "carried_from": None,
+                        "gave_up": False}}
     make_run(tmp_path, "20261113_100000", httpx=[row], services=services)
     return webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL,
                                   scope_sha256=SCOPE)[0]
