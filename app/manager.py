@@ -1471,7 +1471,7 @@ class ScanManager:
         A run this console is not running is stopped rather than refused when its engine has already
         died: those tool groups are precisely what nothing else can reach, and its run.json is still
         saying `running`. Anything else — no such run, a run already over, an engine still alive —
-        stays a refusal, which the page reports as it always has."""
+        stays a refusal."""
         with self._lock:
             slot = self._active if self._active_locked() == (site, run_id) else None
             if slot is not None:
