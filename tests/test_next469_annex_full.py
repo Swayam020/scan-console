@@ -1,7 +1,7 @@
 """NEXT 469 (G9-R2-3D): the technical annex is the full record.
 
-The main report says "every vulnerability match, host by host, is in the annex" (page 3) and "every
-match, device by device and host by host, is in the annex" (page 5). The annex's own tables were
+The main report says "every vulnerability match, host by host, is in the annex" and "every
+match, device by device and host by host, is in the annex". The annex's own tables were
 capped like the main pages' (TABLE_CAP=25 hosts/rows, HOST_ROW_CAP=10 rows per host, APPENDIX_CAP=200
 rows per appendix), so on a large site 21 of 55 known-exploited CVEs were missing from it. The pen's
 ruling: lift the caps in the annex only. The main pages, the console, the feed and the export keep
@@ -177,3 +177,19 @@ def test_the_two_main_page_sentences_stay_and_every_cve_is_in_the_annex(tmp_path
     assert "every match, device by device and host by host, is in the annex." in main
     for row in rows:
         assert row["cve"] in annex, row["cve"]
+
+
+def test_the_fallback_annex_path_still_prints_the_cap_lines(tmp_path, site):
+    """An older context with no annex copy still renders the capped tables and the leftover counts."""
+    devices = [_device(20)] + [_device(n) for n in range(1, TABLE_CAP + 6) if n != 20]
+    rows = ([_row("192.0.2.20", f"CVE-2026-3{i:03d}", cvss=round(1.0 + i * 0.5, 1))
+             for i in range(HOST_ROW_CAP + 5)]
+            + [_row(f"192.0.2.{n}", f"CVE-2026-7{n:03d}")
+               for n in range(1, TABLE_CAP + 6) if n != 20])
+    ctx, full = _annex(tmp_path, site, rows, devices, name="fallback")
+    assert "annex" in ctx["vulns"]
+    assert "more for this host" not in full and "more hosts." not in full
+    ctx["vulns"] = {k: v for k, v in ctx["vulns"].items() if k != "annex"}
+    page = render_annex(ctx)
+    assert "5 more for this host" in page
+    assert "more hosts." in page

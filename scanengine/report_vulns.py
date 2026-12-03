@@ -21,8 +21,10 @@ its tier alone. `ruled_out_recorded` is what separates the run that wrote vulns.
 key from the older one that wrote no such key: not recorded, which is not none ruled out. A
 ruled-out group states every release and package version that decided one of its CVEs (`fixed`, one
 entry per pair, each with the ids that version decided), never one version for the group; and
-`appendix_ruled` is the same groups walked over every host the lookup decided anything about,
-uncapped, so the appendix can say what the capped host table left out.
+`appendix_ruled` in this context is the same groups walked over every host the lookup decided
+anything about, capped at APPENDIX_CAP like the other appendix lists. The uncapped copy of those
+tables, and of the per-host view, lives in the `annex` block so the technical annex can list every
+row the main pages leave out (NEXT 469).
 """
 from scanengine.scope import ip_key
 from scanengine.text import plural
@@ -36,6 +38,8 @@ TABLE_CAP = 25
 # the CVEs-by-host view's rows per host (ONE-LIST #11): the highest first, the rest counted and pointed at the CSV export
 HOST_ROW_CAP = 10
 APPENDIX_CAP = 200
+# The three caps above apply to the main pages, the console, the feed and the export. The annex
+# ignores them and prints the uncapped `annex` copy (NEXT 469).
 SEVERITY_BANDS = ("critical", "high", "medium", "low", "unknown")
 NOTICES = (NVD_NOTICE_TOU, "EPSS data: FIRST.org",
            "Known-exploited flags: CISA Known Exploited Vulnerabilities catalog.")
@@ -525,7 +529,11 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
             "ruled_out_recorded": ruled_out is not None,
             # the per-host view, capped like every other table for the main pages, the console,
             # the feed and the export. The annex key is the same tables with every row (NEXT 469).
-            "hosts": _capped(hosts_main, TABLE_CAP), "appendix_ruled": _capped(ruled_all, APPENDIX_CAP),
+            "hosts": _capped(hosts_main, TABLE_CAP),
+            # The capped appendix_* keys are kept for the fallback annex path (a context with no
+            # `annex` copy, including older or failed results) and for tests; render_annex with an
+            # annex block does not read them.
+            "appendix_ruled": _capped(ruled_all, APPENDIX_CAP),
             "by_device": _capped(by_device, TABLE_CAP), "by_product": _capped(by_product, TABLE_CAP),
             "by_cve": _capped(by_cve, TABLE_CAP),
             "appendix_nofix": _capped(nofix_all, APPENDIX_CAP),

@@ -1612,7 +1612,7 @@ def render_annex(ctx: dict, theme: Theme | None = None) -> str:
     page = ctx
     v = ctx.get("vulns")
     if isinstance(v, dict) and isinstance(v.get("annex"), dict):
-        page = {**ctx, "vulns": {**v, **v["annex"]}}
+        page = {**ctx, "vulns": _vulns_for_annex(v)}
     names = {row["id"]: row["name"] for row in page["appendix_inventory"]}
     annex = annex_index(page)
     return _ENV.get_template("report-annex.html").render(
