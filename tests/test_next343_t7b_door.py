@@ -71,7 +71,11 @@ def make(tmp_path, nuclei="/fake/nuclei", **over):
     kw = dict(rules=RULES, oui=csv, profile=STANDARD, ports_extra=(), mode="slow-deep", fragile_deep=(), ot_light=False)
     scope = make_scope(["192.0.2.0/24"])
     paths = {"ping": "/bin/ping", **({"nuclei": nuclei} if nuclei else {})}
-    return Guard(Ctx(scope, run, FIX), tmp_path / "audit.jsonl", paths, tier_sources=TierSources(**(kw | over)))
+    guard = Guard(Ctx(scope, run, FIX), tmp_path / "audit.jsonl", paths, tier_sources=TierSources(**(kw | over)))
+    # r2 N-d: `_tier_pick` fails closed when the outside-fetch list was never made; every test's list is stubbed
+    # empty unless the test says otherwise.
+    guard._exclusion_stats = guard_mod.outside_fetch.ListStats(entries=0, walked=0, unreadable=0)
+    return guard
 
 
 def build(g):
@@ -453,6 +457,16 @@ def test_the_help_probe_is_audited_before_it_starts_and_uses_the_pinned_env(g, w
     assert seen["env"]["XDG_CONFIG_HOME"] == str(g.ctx.run_dir.resolve() / guard_mod.PINNED_CONFIG_DIR)
 
 
+def test_a_pinned_config_error_leaves_no_allowed_probe_line(g, wire, tmp_path, monkeypatch):
+    """r2 N-a: env("nuclei") is read before the help-probe ALLOWED line, so its error leaves no ALLOWED without a start."""
+    def boom(tool):
+        raise OSError("no pinned config")
+    monkeypatch.setattr(g, "env", boom)
+    ready(g, PAN)
+    refused(g, tmp_path, "tier templates: none")
+    assert not [x for x in audit(tmp_path) if x.get("result") == "ALLOWED" and x.get("step") == "help-probe"]
+
+
 def test_the_outside_fetch_list_is_made_before_the_health_check(g, wire, monkeypatch):
     """r1 N6: the cold outside-fetch walk sits in the run list, never between the door's check and its after-slot vet."""
     seen = []
@@ -614,6 +628,20 @@ def test_a_run_wide_stop_during_the_slot_wait_refuses(g, wire, monkeypatch):
     ready(g, PAN)
     slot_hook(g, monkeypatch, lambda: g._final_keep(g._tier_plan[key(g, FW)], [(FW, 443)], {}, hj.LOST))
     with pytest.raises(Refused, match="run-wide stop"):
+        g.tiernuclei(PAN, 443, [T1])
+    assert nuclei_runs(g) == []
+
+
+def test_a_final_check_beginning_during_the_slot_wait_refuses(g, wire, monkeypatch):
+    """r2 N-e: the final-tried wall holds at the after-slot vet too (the hold makes it equivalent: pin both)."""
+    ready(g, PAN)
+    ips = key(g, PAN)
+
+    def began():
+        with g._lock:
+            g._final_tried.add(ips)
+    slot_hook(g, monkeypatch, began)
+    with pytest.raises(Refused, match="final check has begun"):
         g.tiernuclei(PAN, 443, [T1])
     assert nuclei_runs(g) == []
 
@@ -782,15 +810,25 @@ def test_no_tier_call_after_the_devices_final_check(g, wire, tmp_path):
     assert len(nuclei_runs(g)) == 1
 
 
-def test_the_deep_step_starts_even_when_the_pgids_write_fails(tmp_path, wire):
-    """r1 MINOR-1 (probe P3): the process started before its pid could be written: the deep step still ends."""
-    marker = tmp_path / "ran"
+def test_the_deep_step_starts_even_when_the_pgids_write_fails(tmp_path, wire, monkeypatch):
+    """r1 MINOR-1 (probe P3) + r2 MUST-1: the process started before its pid could be written. The door's deep step
+    still starts, and the error kills the process: it is the guard's until it ends, never a probe left running while
+    the device is freed."""
+    marker = tmp_path / "late"
     script = tmp_path / "nuclei"
-    script.write_text(f"#!/bin/sh\ntouch {marker}\nexit 0\n")
+    script.write_text(f"#!/bin/sh\nsleep 4\ntouch {marker}\n")
     script.chmod(0o700)
     g = make(tmp_path, nuclei=str(script))
     g._exclusion_list = lambda: EXCL
     real_call = g._call
+    owned = []
+    real_kill = guard_mod._kill_group
+
+    def kill(proc, *a, **k):                          # r2: at the kill the process is still recorded for Stop
+        with g._lock:
+            owned.append(proc in g._procs)
+        return real_kill(proc, *a, **k)
+    monkeypatch.setattr(guard_mod, "_kill_group", kill)
 
     def call(tool, args, log_name, timeout=None, **kw):
         if tool == "ping":
@@ -801,13 +839,12 @@ def test_the_deep_step_starts_even_when_the_pgids_write_fails(tmp_path, wire):
     (g.ctx.run_dir / "tool-pgids").mkdir()            # the pgids append now fails AFTER Popen
     with pytest.raises(OSError):
         g.tiernuclei(PAN, 443, [T1])
-    for _ in range(200):
-        if marker.exists():
-            break
-        time.sleep(0.01)
     ips = next(k for k in g._tier_plan if PAN in k)
-    assert marker.exists() and g._deep_ports.get(ips) == {(PAN, 443)}
-    assert ips in g._deep_end and not g._light_busy
+    assert owned == [True]                            # MUST-1: _procs.add happens before the write (X4 killed)
+    assert g._procs == set()                          # nothing is left running or owned
+    assert g._deep_ports.get(ips) == {(PAN, 443)} and ips in g._deep_end and not g._light_busy
+    time.sleep(5)
+    assert not marker.exists()                        # MUST-1: the call's error never leaves nuclei running
 
 
 # --- the run-wide stop (v6 §3 Ruling 2; v6.1 B4, B5) --------------------------------------------------------------------
@@ -956,6 +993,21 @@ def test_a_template_on_the_outside_fetch_list_refuses_the_whole_call(g, wire, tm
     assert T1 in last["reason"] and T2 not in last["reason"]
 
 
+def test_a_list_never_made_refuses_before_the_health_check(g, wire, tmp_path, monkeypatch):
+    """r2 N-d: once the first build's outside-fetch list raised, later calls refuse at the pick, never on an empty set."""
+    ready(g, PAN)
+    g._exclusion_stats = None
+    seen = []
+    real_check = g._health_once
+
+    def check(*a, **k):
+        seen.append("health")
+        return real_check(*a, **k)
+    monkeypatch.setattr(g, "_health_once", check)
+    refused(g, tmp_path, "outside-fetch list is not made")
+    assert seen == []
+
+
 def test_the_after_slot_vet_refuses_a_template_on_the_outside_fetch_list(g, wire, monkeypatch):
     tc = vetted_call(g, monkeypatch)
     g._exclusion_stats = guard_mod.outside_fetch.ListStats(entries=1, walked=1, unreadable=0, paths=frozenset({T1}))
@@ -1020,7 +1072,7 @@ def _tier_pins():
                     or (isinstance(n.func, ast.Attribute) and n.func.attr == "TierCall")) for n in ast.walk(fn)):
                 builders.add((p.name, name))
         if p.name != "guard.py":
-            named.update((p.name, name) for name in ("TierCall", "_tier_vet", "_tier_gate", "tiernuclei")
+            named.update((p.name, name) for name in ("TierCall", "_tier_vet", "_tier_gate")
                          if _mentions(tree, name))
     return frozenset(handoffs), frozenset(vet_callers), frozenset(named), frozenset(builders)
 
@@ -1110,8 +1162,9 @@ def test_an_address_the_index_does_not_name_is_unplanned(g, wire):
         g.tier_template_basis(PAN)
 
 
-def test_the_index_build_refuses_two_devices_that_share_an_address(g, wire, monkeypatch):
-    """r1 N7: the 460 index maps each address once; two devices on one address is refused (fail closed)."""
+def test_the_index_build_refuses_two_devices_that_share_an_address(g, wire, tmp_path, monkeypatch):
+    """r1 N7: the 460 index maps each address once; two devices on one address is refused (fail closed).
+    r2 N-b: the refusal comes before the PLANNED line, so the log never shows a plan that never took force."""
     def devices(*a, **k):
         return [((PAN, PAN2), None, {}), ((PAN2,), None, {})]
     monkeypatch.setattr(guard_mod.autofragile, "judged_device_records", devices)
@@ -1120,6 +1173,8 @@ def test_the_index_build_refuses_two_devices_that_share_an_address(g, wire, monk
     with pytest.raises(Refused, match="share an address"):
         build(g)
     assert g._tier_plan is None and g._tier_index == {}
+    lines = [x for x in audit(tmp_path) if x.get("tool") == guard_mod.TIERPLAN]
+    assert lines[-1]["result"] == "REFUSED" and not any(x.get("result") == "PLANNED" for x in lines)
 
 
 # --- mutant pins (r0, briefs/next343-t7b-mutants-r0.txt): each wall alone, the guard's state poked so no later wall

@@ -801,17 +801,17 @@ class Guard:
             for ip in sorted(the_set - placed, key=ip_key):
                 plan[(ip,)] = TierDevice((ip,), tiers.LEAVE_ALONE, "left alone: the guard's own judgement places this "
                                          "address on no device", None, 1, None, None)
+            where = {ip: ips for ips in plan for ip in ips}      # NEXT 460: one lookup per address, never a walk
+            if len(where) != sum(len(ips) for ips in plan):      # r1 N7 + r2 N-b: fail closed before the plan is logged
+                raise Refused("no tier plan: two devices share an address")
+            index: dict = {ips: () for ips in plan}
+            for d in light.values():
+                index[d.ips] = d.reads
             record = {"devices": self._tier_devices(plan, {})}
             try:                                                # r0 S3: audited first, then in force
                 self._audit({"result": "PLANNED", "tool": TIERPLAN, "args": [], "devices": record["devices"]})
             except Exception as exc:
                 raise Refused(f"no tier plan: its audit line could not be written ({type(exc).__name__})") from None
-            index: dict = {ips: () for ips in plan}
-            for d in light.values():
-                index[d.ips] = d.reads
-            where = {ip: ips for ips in plan for ip in ips}      # NEXT 460: one lookup per address, never a walk
-            if len(where) != sum(len(ips) for ips in plan):      # r1 N7: two devices on one address: fail closed
-                raise Refused("no tier plan: two devices share an address")
             with self._lock:
                 self._tier_plan = plan
                 self._light_plan = light
@@ -1612,11 +1612,11 @@ class Guard:
                 error = TIER_NO_NUCLEI
             else:
                 try:
-                    # r1 MINOR-4: the guard's own order (audit, then start), with the pinned config every nuclei call
-                    # gets; a write that fails is no probe at all and a list error.
+                    # r1 MINOR-4 + r2 N-a: the pinned config every nuclei call gets, read before the ALLOWED line,
+                    # so an env() error leaves no ALLOWED without a start; a write that fails is no probe, a list error.
+                    env = self.env("nuclei")
                     self._audit({"result": "ALLOWED", "tool": TIERNUCLEI, "step": "help-probe",
                                  "args": list(TIER_PROBE_ARGS)})
-                    env = self.env("nuclei")
                 except Exception:
                     error = TIER_LIST_ERROR
                 else:
@@ -1655,6 +1655,8 @@ class Guard:
     def _tier_pick(self, names, templates, dest, basis) -> tuple:
         """D.3, per path (Q6: one refused path refuses the whole call, the reason naming it): the exact string is a path
         of this run's list, its copy hashes as listed, and tiers.entry_allowed with the guard's own basis is True."""
+        if self._exclusion_stats is None:               # r2 N-d: the list was never made this run: fail closed
+            raise Refused("the outside-fetch list is not made")
         listed = {e.path: e for e in templates}
         excluded = self.excluded_templates()            # r1 MINOR-3: the outside-fetch list, on the entry's own basis
         tier, maker, product_ids, earned = basis
@@ -2555,18 +2557,20 @@ class Guard:
             # tool-pgids to kill what this engine left behind, so every started tool is recorded
             # and no line is ever removed. r1 MINOR-1: the process is recorded for Stop and the door's deep step
             # starts before that write: a pid file that cannot be written must not erase a step that ran.
+            # r2 MUST-1: the write sits inside the wait's try, so a write (or the raced kill) that raises still
+            # ends in the kill below: a started process is the guard's until it ends, never left probing alone.
             with self._lock:
                 self._procs.add(proc)
                 raced = self.stopped
             if on_start is not None:                # NEXT 343 T7b: the tier door's deep step has started
                 on_start()
-            with open(self.ctx.run_dir / "tool-pgids", "a") as pgids:
-                pgids.write(f"{proc.pid}\n")
-            if raced:
-                _kill_group(proc)
             pending: BaseException | None = None    # final MIN-2: this call's own error, never an outer handler's
             try:
                 try:
+                    with open(self.ctx.run_dir / "tool-pgids", "a") as pgids:
+                        pgids.write(f"{proc.pid}\n")
+                    if raced:
+                        _kill_group(proc)
                     rc = proc.wait(timeout=wait_for)
                 except subprocess.TimeoutExpired:
                     _kill_group(proc)
@@ -2577,6 +2581,8 @@ class Guard:
                     raise
             except BaseException as exc:
                 pending = exc
+                if proc.poll() is None:             # r2 MUST-1: an error never leaves the call's process running
+                    _kill_group(proc)
                 raise
             finally:
                 with self._lock:
