@@ -1461,7 +1461,8 @@ class ScanManager:
         return self._run_stop_sequence(slot, proc, run_dir) or "not_stopped"
 
     def stop(self, site: str, run_id: str) -> bool:
-        """The direct stop: this console's own run goes through the one stop sequence
+        """Kept for NEXT 468 (the /ui Stop that clears a dead engine's leftovers). The direct stop:
+        this console's own run goes through the one stop sequence
         `stop_own` uses (SIGINT; after stop_grace the forced kill of the engine's session and every
         tool group the guard wrote down, late ones included, unless the post-scan wait applies), once:
         a run already `stopping` is not signalled again. It returns True whatever that sequence found
@@ -1629,8 +1630,9 @@ class ScanManager:
         return True
 
     def _stop_dead_engine(self, site: str, run_id: str) -> bool:
-        """Stop a run whose engine is already gone: kill the groups it left, and write the stop that
-        engine never got to record."""
+        """Kept for NEXT 468 (the /ui Stop that clears a dead engine's leftovers). Stop a run whose
+        engine is already gone: kill the groups it left, and write the stop that engine never got to
+        record."""
         run_dir = self._run_dir(site, run_id)              # a name that cannot climb or smuggle
         if run_dir is None:
             return False

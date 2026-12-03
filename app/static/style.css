@@ -79,7 +79,7 @@ pre code { background: none; padding: 0; font-size: 1em; }
 ul, ol { padding-left: 1.3rem; }
 li + li { margin-top: var(--s1); }
 
-/* Status lights: run and stage state (see app/views.py LIGHTS) */
+/* Status lights: run and stage state */
 .light { display: inline-block; flex: none; width: .55rem; height: .55rem; border-radius: 50%;
          margin-right: .45rem; vertical-align: .08em; background: var(--idle); }
 

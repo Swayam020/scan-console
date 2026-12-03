@@ -8,7 +8,7 @@
 // stopChanged() and on readSlot's then(). History and Reports (ui-3) import these same names: keep them stable.
 // NEXT 217 (final3 critical-words SHOULD-1; pen 30 Nov: one status word, "Stop not confirmed"): the one source of the words for a stop
 // that did not confirm. The UI pages import these; the analyst bundle (scan/uistop.js, scan/page.js) and the server's copies
-// (templates/run.html, web_runs.py, web_scan_ui.py, feedview.py) say them word for word, pinned by tests/test_next217_one_stop_word.py
+// (web_runs.py, web_scan_ui.py, feedview.py) say them word for word, pinned by tests/test_next217_one_stop_word.py
 export const UNCONF = 'The scan did not confirm it stopped';                  // the sentence (frame.js STOP_FAILED, uistop's failed line)
 export const END_UNCONF = 'Stop not confirmed';                              // the status word: beside a date, a label, a pill, a row's end
 export const STEP_UNCONF = 'stop not confirmed';                             // the same word inside a line: a step's word, a count's word

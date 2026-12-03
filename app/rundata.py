@@ -84,6 +84,7 @@ class RunData:
     unreadable: list[str] = field(default_factory=list)
     exceptions: list = field(default_factory=list)
     exception_problems: list = field(default_factory=list)
+    # kept for NEXT 467 (the refused-name panel moves to /ui)
     # A name run's two run.json keys, as run.json holds them (scanengine.resolve writes them): one
     # record per target name — the name, the addresses it resolved to, when, the `scope.hosts` entry
     # that admitted it, and the addresses this run refused, each with a reason — and one per name

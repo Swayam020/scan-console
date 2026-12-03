@@ -48,10 +48,12 @@ console.log(JSON.stringify({ html, toasts }));
 NET = r"""
 const [, , root, caseJson] = process.argv;
 const c = JSON.parse(caseJson);
-globalThis.fetch = async (url, opts) => ({ ok: c.status >= 200 && c.status < 300, status: c.status, redirected: false,
-  json: async () => { if (c.body === null) throw new Error('no json'); return c.body; } });
+let seen = null;
+globalThis.fetch = async (url, opts) => { seen = opts; return { ok: c.status >= 200 && c.status < 300, status: c.status, redirected: false,
+  json: async () => { if (c.body === null) throw new Error('no json'); return c.body; } }; };
 const { postForm } = await import(root + '/net.js');
-console.log(JSON.stringify({ out: await postForm('/runs/lab/20261112_140000/report', new URLSearchParams({ token: 't' })) }));
+const out = await postForm('/runs/lab/20261112_140000/report', new URLSearchParams({ token: 't' }));
+console.log(JSON.stringify({ out, redirect: seen && seen.redirect }));
 """
 
 RUN = "/runs/lab/20261112_140000"
@@ -95,7 +97,7 @@ def _post_form(tmp_path, status, body):
     r = subprocess.run([path, str(tmp_path / "n.mjs"), root.as_uri(), json.dumps({"status": status, "body": body})],
                        capture_output=True, text=True, env=env, timeout=60)
     assert r.returncode == 0, r.stderr[-2000:]
-    return json.loads(r.stdout.strip().splitlines()[-1])["out"]
+    return json.loads(r.stdout.strip().splitlines()[-1])
 
 
 @needs_node
@@ -128,7 +130,8 @@ def test_a_run_with_no_files_shows_no_run_data_line(tmp_path):
     (500, None, False),
 ])
 def test_post_form_reads_the_answer_itself(tmp_path, status, body, want):
-    assert _post_form(tmp_path, status, body) == want
+    got = _post_form(tmp_path, status, body)
+    assert got["out"] == want and got["redirect"] == 'manual'     # never follows a page (NEXT 458a Q3)
 
 
 @needs_node

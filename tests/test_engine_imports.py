@@ -2,8 +2,9 @@
 none of them is a web page.
 
 `scanengine/unclassified.py` and `scanengine/rulestats.py` used to reach across the line for
-`app.web_hosts._role`, one of them inside a function with a comment about an import cycle — and the
-cycle was real in one direction only: `app.web_hosts` imports `app.rundata`, which imports this
+`app.web_hosts._role` (the old hosts page, removed 3 Dec with NEXT 458a), one of them inside a
+function with a comment about an import cycle — and the cycle was real in one direction only:
+`app.web_hosts` imported `app.rundata`, which imports this
 module. The role rule now lives in `scanengine/roles.py`, which needs nothing but a device dict, so
 the engine's readers of it import it at module level and the console imports the same function. What
 that buys is pinned here, in a child process, because an import is a fact about a process: importing

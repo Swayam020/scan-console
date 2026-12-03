@@ -259,9 +259,9 @@ def test_a_run_with_nothing_unclassified_says_so_and_shows_no_table(client):
     f"/runs/{SITE}/2026-11-12_140000/unclassified",     # not a run id the engine could have written
 ])
 def test_the_route_404s_for_a_run_or_a_name_that_cannot_be_one(client, path):
-    """Checked before the disk is touched, exactly as the findings page does it
-    (app/web_findings.py:42-46), so a URL can name neither a folder above the runs tree nor a run
-    the engine never wrote."""
+    """Checked before the disk is touched, exactly as the run reader does it
+    (`app/rundata.py`: `run_name_ok`), so a URL can name neither a folder above the runs tree nor a
+    run the engine never wrote."""
     assert client.get(UNCLASSIFIED_URL).status_code == 200    # there is a page at this path …
     assert client.get(path).status_code == 404
 

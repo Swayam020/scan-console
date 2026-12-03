@@ -293,8 +293,9 @@ Refusals are one stderr line, exit 2, before any run folder; runs sit per site i
 `run.json` and in every `audit.jsonl` line. A run aimed at hostnames records its name targets there
 too — `targets` holds each name, the addresses it resolved to, when, the `scope.hosts` entry that
 admitted it and the addresses it would not probe, and `targets_refused` the names that got no scan,
-each with its reason; a run with nothing to show, a range-only one or
-one written before names, prints neither list.
+each with its reason. A refused name is recorded in the engine log (`scan: target NAME refused: …`);
+the console view of the refused names comes with NEXT 467. A run with nothing to show, a range-only
+one or one written before names has neither key.
 
 Every tool call goes through `scanengine/guard.py`: a call may name a host by name only when
 that name is one of the run's targets and the call pins it to an address the run resolved that

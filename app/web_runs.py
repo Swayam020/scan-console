@@ -17,7 +17,6 @@ from app import rundata
 from app.console import Console, console
 from app.security import check_token
 from app.manager import stop_fields
-from scanengine.run import check_schema
 from scanengine import cli, report, rulestats
 from scanengine.site import SiteError, load_site
 from scanengine.sitelock import LockHeld, acquire, acquire_print
@@ -40,29 +39,11 @@ def _run_dir(c: Console, site: str, run_id: str):
     return c.runs_root / site / run_id
 
 
-def _gaps_as_recorded(status: dict, run_dir) -> list | None:
-    """run.json's own `pre_run_gaps`, or None when the file never carried the key at all. The
-    manager's state defaults an absent key to the same [] a host the doctor found nothing missing
-    from writes, so only the file still tells a clean host from a run written before the pre-run
-    check existed (M7 Task 10); the page prints a third sentence for that third case."""
-    try:
-        raw = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
-        if isinstance(raw, dict):
-            check_schema(raw, run_dir / "run.json")    # a newer major reads as unreadable (SCH1)
-    except (OSError, ValueError):
-        return status.get("pre_run_gaps")        # unreadable here too, so the state's word stands
-    gaps = raw.get("pre_run_gaps") if isinstance(raw, dict) else None
-    return gaps if isinstance(gaps, list) else None
-
-
 def _status(c: Console, site: str, run_id: str) -> dict:
-    """The manager's status for this run, or a 404: a bad name, no folder, unreadable run.json.
-    `pre_run_gaps` is replaced by what run.json itself holds, so an old run's page can say it
-    recorded no check rather than claim a host passed one."""
+    """The manager's status for this run, or a 404: a bad name, no folder, unreadable run.json."""
     status = c.manager.status(site, run_id) if c.manager is not None else None
     if status is None:
         raise HTTPException(status_code=404, detail=f"no run {site}/{run_id} on record")
-    status["pre_run_gaps"] = _gaps_as_recorded(status, _run_dir(c, site, run_id))
     return status
 
 
