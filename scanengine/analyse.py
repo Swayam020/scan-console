@@ -7,7 +7,7 @@ from scanengine import coverage as cov
 from scanengine import cdn, certs, earlier_roles, eol, hvwords, inventory, likely_roles, loginread, rulestats, rules, samehost, vulns, \
     webfind, webkev
 from scanengine import cdn, certs, devicewords, earlier_roles, eol, hvwords, inventory, likely_roles, rulestats, rules, \
-    samehost, vulns, webfind, webkev
+    samehost, sharedkey, vulns, webfind, webkev
 from scanengine.diff import diff, failed_version_hosts, previous_run, versions_left_out
 from scanengine.oui import FIX
 from scanengine.run import check_schema
@@ -126,6 +126,8 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
         findings, login_notes = loginread.apply(findings, devices, run_dir)
     except Exception as exc:                              # same rule as eol: says not done, analyse goes on
         login_notes = [f"default-login check not done: {type(exc).__name__}"]
+    # NEXT 417: a shared SSH host key on 3+ devices, or on 2 with different names; after 401's merge
+    findings = sharedkey.apply(findings, devices)
     findings = sorted(findings, key=lambda f: rules.SEVERITIES.index(f["severity"]))
     (run_dir / "inventory.json").write_text(json.dumps(devices, indent=1))
     (run_dir / "findings.json").write_text(json.dumps(
