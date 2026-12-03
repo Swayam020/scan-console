@@ -213,8 +213,9 @@ def _time(buf: bytes, head) -> datetime | None:
 
 def _name(buf: bytes, head):
     """(CN, O and OU of a Name as short text, every attribute value cleaned, whole); None when any part of the Name
-    cannot be read. `whole` is False when a value was cut at VALUE_CAP bytes or is of no known string type (its bytes
-    are then read as Latin-1, for the OT search only)."""
+    cannot be read. `whole` is False when a value was cut at VALUE_CAP bytes or is of no known string type, a CN, O or
+    OU included (its bytes are then read as Latin-1; T7a-2, T4 NIT-A: its Names' OT text is still searched, and
+    promotion stays blocked)."""
     found = {label: [] for label in NAME_ORDER}
     values, whole = [], True
     rdns = _children(buf, head[1], head[2])
@@ -231,9 +232,7 @@ def _name(buf: bytes, head):
             label = NAME_ATTRS.get(buf[pair[0][1]:pair[0][2]])
             tag, start, stop = pair[1]
             codec = STRING_CODECS.get(tag)
-            if codec is None and label is not None:
-                return None
-            if codec is None or stop - start > VALUE_CAP:
+            if codec is None or stop - start > VALUE_CAP:     # T7a-2 (T4 NIT-A): a CN, O or OU of no codec too
                 whole = False
             value = _clean(buf[start:min(stop, start + VALUE_CAP)].decode(codec or "latin-1", "replace"), VALUE_CAP)
             values.append(value)
@@ -747,3 +746,60 @@ def judge(light_reads, run_date) -> "tiers.Reads | Unreadable":
         return _judge(light_reads, run_date)
     except Exception:
         return UNREADABLE
+
+
+# --- NEXT 343 T7a-2: what the guard's after-read re-judge also needs (v6.1 §A.2; decisions-log 343-T4-PICKS (1)) ------
+EMBEDDED_PATTERNS = tuple(row for row in PROMOTION_PATTERNS if row.tier == EMBED)
+
+
+def embedded_hits(light_reads) -> "tuple[str, ...] | None":
+    """v6.1 A.2 (only to hold, never to promote): the ids, in table order, of every embedded-tier PROMOTION_PATTERNS row
+    whose regex is FOUND (search, J1) in any text of any answer, whatever its error: a title, a Server header, an SSH
+    line (as Latin-1 and as UTF-8), a certificate's names; each text cleaned and cut at SEARCH_CAP characters, every
+    field searched with every embedded row. None when light_reads, a key, an answer or a certificate cannot be read,
+    or on any internal error: the guard then holds the device ("embedded"). Never raises."""
+    try:
+        if type(light_reads) is not dict:
+            return None
+        hits = set()
+        for key, answer in list(light_reads.items()):
+            seen = _seen(key, answer)
+            if seen is None:
+                return None
+            for text in seen[0]:
+                if type(text) is not str:
+                    return None
+                cleaned = _clean(text, SEARCH_CAP)
+                hits.update(row.id for row in EMBEDDED_PATTERNS if row.regex.search(cleaned))
+        return tuple(row.id for row in EMBEDDED_PATTERNS if row.id in hits)
+    except Exception:
+        return None
+
+
+def _errored_fields(kind: str, answer) -> list:
+    if kind == tiers.SSH:
+        return [("banner", answer.banner.decode("latin-1"))]
+    if kind == tiers.HTTP:
+        return [(field, value) for field, value in (("title", answer.title), ("server", answer.server)) if value]
+    return []
+
+
+def errored_tiers(light_reads) -> "frozenset[str] | None":
+    """343-T4-PICKS (1): the tiers of the PROMOTION_PATTERNS rows that FULLMATCH (promotion_ids, as the clean hits are
+    matched) a title, Server header or SSH line of an answer whose error is not None. A promotion to tier T is vetoed
+    when this holds a tier other than T; an errored text that matches nothing vetoes nothing (D1). None when anything
+    cannot be read (the guard reads None as a veto). Never raises."""
+    try:
+        if type(light_reads) is not dict:
+            return None
+        found = set()
+        for key, answer in list(light_reads.items()):
+            if _seen(key, answer) is None:
+                return None
+            if answer.error is None:
+                continue
+            for field, text in _errored_fields(key[2], answer):
+                found.update(_PATTERN_BY_ID[i].tier for i in promotion_ids(field, text))
+        return frozenset(found)
+    except Exception:
+        return None
