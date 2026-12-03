@@ -145,6 +145,15 @@ def test_only_the_selected_feeds_are_stamped(tmp_path):
     assert set(_stamps(path)) == {"kev"}
 
 
+def test_an_empty_release_list_checks_nothing_and_stamps_nothing(tmp_path):
+    """The CLI cannot send an empty list (parse_releases rejects it); a programmatic caller that does
+    must not read as "OVAL was checked"."""
+    path, r, calls = _update(tmp_path, feeds=["oval"], releases=())
+    assert r.ok, r.notes                    # nothing failed: nothing was selected
+    assert calls == []                      # and nothing was fetched
+    assert "oval" not in _stamps(path)
+
+
 def test_a_rollback_leaves_neither_the_feed_data_nor_its_stamp(tmp_path, monkeypatch):
     """Pen ruling (1): the stamp is written inside the feed's own transaction (KEV: one batch with
     the rows and the meta), so the rollback that undoes failed data also undoes the stamp."""

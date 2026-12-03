@@ -461,7 +461,9 @@ def fetch_ubuntu_oval(
         first.add_note("oval feeds failed: " + ", ".join(name for name, _ in failures))
         raise first
     # NEXT 470: the logical OVAL feed succeeded only once every selected release/kind did (a partial import
-    # raises above, so it stamps nothing). Each file's rows and meta are already committed per file; no rollback
-    # can follow this point, so the stamp cannot outlive its data (pen ruling 1).
-    store.set_feed_check("oval", datetime.now(timezone.utc).isoformat())
+    # raises above, so it stamps nothing), and an empty selection checked nothing, so it stamps nothing either.
+    # Each file's rows and meta are already committed per file; no rollback can follow this point, so the stamp
+    # cannot outlive its data (pen ruling 1).
+    if results:
+        store.set_feed_check("oval", datetime.now(timezone.utc).isoformat())
     return results
