@@ -967,8 +967,6 @@ def test_the_after_slot_vet_refuses_a_template_on_the_outside_fetch_list(g, wire
 GUARD = (REPO / "scanengine" / "guard.py").read_text()
 TREE = ast.parse(GUARD)
 FNS = {n.name: n for n in ast.walk(TREE) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
-TREES = {p: ast.parse(p.read_text())
-         for p in sorted((REPO / "scanengine").rglob("*.py")) + sorted((REPO / "app").rglob("*.py"))}
 TIER_METHODS = ("_call", "_vet_again")            # the only methods that take the door's `tier=` hand-off
 
 
@@ -1003,12 +1001,35 @@ def _mentions(tree, name):
     return False
 
 
-def test_only_the_door_hands_a_tier_call_to_the_private_path():
-    users = set()
-    for p, tree in TREES.items():
+def _tier_pins():
+    """r1 N4, one pass over every .py under scanengine/ (stages included) and app/: each file's tree is dropped as soon
+    as it is walked. Never keep the package's ASTs alive: a suite worker's RSS is pinned by another test
+    (test_vulnkb_nvd's 400 MiB import bound), and four workers' copies of them took the suite scope past its 2 GB."""
+    handoffs, vet_callers, named, builders = set(), set(), set(), set()
+    files = sorted((REPO / "scanengine").rglob("*.py")) + sorted((REPO / "app").rglob("*.py"))
+    for p in files:
+        tree = ast.parse(p.read_text())
         aliases = _aliases(tree)
-        users.update((p.name, name) for name, fn in _functions(tree) if _calls_with_tier(fn, aliases))
-    assert sorted(users) == [("guard.py", "_call"), ("guard.py", "tiernuclei")]   # the door and _call's own re-vet
+        for name, fn in _functions(tree):
+            if _calls_with_tier(fn, aliases):
+                handoffs.add((p.name, name))
+            if any(isinstance(n, ast.Attribute) and n.attr == "_tier_vet" for n in ast.walk(fn)):
+                vet_callers.add((p.name, name))
+            if any(isinstance(n, ast.Call) and (
+                    (isinstance(n.func, ast.Name) and n.func.id == "TierCall")
+                    or (isinstance(n.func, ast.Attribute) and n.func.attr == "TierCall")) for n in ast.walk(fn)):
+                builders.add((p.name, name))
+        if p.name != "guard.py":
+            named.update((p.name, name) for name in ("TierCall", "_tier_vet", "_tier_gate", "tiernuclei")
+                         if _mentions(tree, name))
+    return frozenset(handoffs), frozenset(vet_callers), frozenset(named), frozenset(builders)
+
+
+HAND_OFFS, VET_CALLERS, NAMED_OUTSIDE, TIER_CALL_BUILDERS = _tier_pins()
+
+
+def test_only_the_door_hands_a_tier_call_to_the_private_path():
+    assert sorted(HAND_OFFS) == [("guard.py", "_call"), ("guard.py", "tiernuclei")]   # the door and _call's own re-vet
     (door_call,) = _calls_with_tier(FNS["tiernuclei"])
     assert isinstance(door_call.func, ast.Attribute) and door_call.func.attr == "_call"
     assert isinstance(door_call.args[0], ast.Constant) and door_call.args[0].value == "nuclei"
@@ -1024,29 +1045,16 @@ def test_vet_and_call_never_reach_the_tier_path():
 
 
 def test_only_the_tier_path_calls_the_tier_vet():
-    callers = set()
-    for p, tree in TREES.items():
-        callers.update((p.name, name) for name, fn in _functions(tree)
-                       if any(isinstance(n, ast.Attribute) and n.attr == "_tier_vet" for n in ast.walk(fn)))
-    assert sorted(callers) == [("guard.py", "_call"), ("guard.py", "_vet_again")]
+    assert sorted(VET_CALLERS) == [("guard.py", "_call"), ("guard.py", "_vet_again")]
 
 
 def test_no_other_file_names_the_tier_door_or_its_type():
     """r1 N4: neither scanengine/ (stages included) nor app/ names the door's private parts."""
-    hits = sorted({(p.name, name) for p, tree in TREES.items() if p.name != "guard.py"
-                   for name in ("TierCall", "_tier_vet", "_tier_gate", "tiernuclei") if _mentions(tree, name)})
-    assert hits == []
+    assert sorted(NAMED_OUTSIDE) == []
 
 
 def test_only_the_door_builds_the_tier_call_type():
-    built = set()
-    for p, tree in TREES.items():
-        for name, fn in _functions(tree):
-            if any(isinstance(n, ast.Call) and (
-                    (isinstance(n.func, ast.Name) and n.func.id == "TierCall")
-                    or (isinstance(n.func, ast.Attribute) and n.func.attr == "TierCall")) for n in ast.walk(fn)):
-                built.add((p.name, name))
-    assert sorted(built) == [("guard.py", "tiernuclei")]
+    assert sorted(TIER_CALL_BUILDERS) == [("guard.py", "tiernuclei")]
 
 
 def test_ssh_audit_is_still_no_tier_step():
