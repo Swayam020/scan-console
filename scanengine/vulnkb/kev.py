@@ -19,6 +19,11 @@ from scanengine.vulnkb.http import (
     HttpGetResult,
     NetworkDisabledError,
     SizeLimitError,
+    clean_etag,
+    clean_http_date,
+    condition_kwargs,
+    unchanged_meta,
+    validator_url,
 )
 from scanengine.vulnkb.store import FeedMeta, KevRecord, VulnStore
 
@@ -120,7 +125,12 @@ def fetch_kev(
     dest = work_dir / "known_exploited_vulnerabilities.json"
     license_dest = work_dir / "kev-license.txt"
     try:
-        result = http_get(KEV_JSON, dest=dest, max_bytes=KEV_MAX_BYTES)
+        # NEXT 446: the stored validators go along; unchanged -> the stored meta, no licence, nothing written
+        cond = store.condition("kev", KEV_JSON, now=datetime.now(timezone.utc))
+        result = http_get(KEV_JSON, dest=dest, max_bytes=KEV_MAX_BYTES, **condition_kwargs(cond))
+        if result.unchanged:
+            return unchanged_meta(store, "kev", cond)
+        store.drop_validator("kev")          # r1: a changed file; a failed import is never "unchanged" later
         # the licence first, then the rows and the meta in one transaction, so a licence
         # failure leaves no KEV rows without a meta row (fix wave 3 item 14)
         http_get(KEV_LICENSE, dest=license_dest, max_bytes=LICENSE_MAX_BYTES)
@@ -136,6 +146,9 @@ def fetch_kev(
             byte_size=result.byte_size,
             license_name=KEV_LICENSE_NAME,
             attribution=_attribution(paragraph),
+            etag=clean_etag(result.etag),
+            http_last_modified=clean_http_date(result.last_modified),
+            validator_url=validator_url(result, KEV_JSON),
         )
         store.set_meta(meta)
         store.commit_batch()
