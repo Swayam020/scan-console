@@ -25,8 +25,10 @@ give-up, 90-300 s per socket, per run while a service keeps failing (NEXT 456 ma
 record that does not say the tool finished the service (`gave_up` None) is scanned too, with its
 own reason, unless the baseline's give-ups were not checked at all for its nuclei version
 (`give_up_check`): then None is what every scanned service looks like. A B3 shared copy of a page
-nuclei gave up on is such a None (the copy got no call and no log), so it is scanned. A finding of
-the host on a port that is not a web service (Pass B's network templates) is carried only when
+nuclei gave up on is such a None (the copy got no call and no log), so it is scanned. A' also
+rescans a B3 shared copy of a clean page in the run after its main URL is scanned (about once per
+7-day cycle), until NEXT 476 records the copy's own value. A finding of the host on a port
+that is not a web service (Pass B's network templates) is carried only when
 every web service of that host is carried AND the host's open ports and nmap products equal the
 baseline's; otherwise the host's Pass B runs again and would produce it afresh. The device must be
 the same: the MAC for the IP (hosts.json) of both runs must be known and equal, so a host seen
@@ -340,7 +342,8 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
         return None, "no previous same-profile, same-range run"
     try:
         state = RunState.load(prev)
-    except (ValueError, TypeError, KeyError, OSError):
+    except (AttributeError, ValueError, TypeError, KeyError, OSError):
+        # NEXT 457 N4: a run.json whose `stages` is not a mapping raises AttributeError in RunState.load
         return None, f"run {prev.name}: unreadable run.json"
     if not scope_sha256 or not state.scope_sha256:
         return None, f"approved scope not recorded for run {prev.name} or this run"
@@ -369,7 +372,13 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
         return None, f"run {prev.name} used another Pass B rule"
     if counts.get("pass_b_map_sha256") != pass_b_map_sha256:
         return None, f"run {prev.name} used another Pass B tag map"
-    before = ((state.tools or {}).get("nuclei") or {}).get("version")
+    # NEXT 457 N4: `tools` is data too. A non-mapping `tools`, or a `nuclei` entry that is not a
+    # mapping, is no baseline, never an AttributeError (the same class as NEXT 477's counts).
+    tools = state.tools if isinstance(state.tools, dict) else None
+    nuclei = tools.get("nuclei") if tools is not None else None
+    if tools is None or not isinstance(nuclei, (dict, type(None))):
+        return None, f"run {prev.name}: unreadable run.json"
+    before = (nuclei or {}).get("version")
     if before is None or nuclei_version is None:
         return None, f"nuclei version not recorded for run {prev.name} or this run"
     if before != nuclei_version:

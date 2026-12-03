@@ -371,3 +371,51 @@ def test_web_counts_that_are_not_a_mapping_read_as_no_baseline(tmp_path, bad):
     base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL,
                                        scope_sha256=SCOPE)
     assert base is None and why == "run 20261113_100000: unreadable run.json"
+
+
+# --- N4 (457 critical r1): malformed run.json tools or stages are no baseline, never a crash ------
+
+def _rewrite_run_json(root, run_id, key, value):
+    path = root / run_id / "run.json"
+    data = json.loads(path.read_text())
+    data[key] = value
+    path.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize("tools", [["nuclei"], "nuclei", {"nuclei": NUCLEI}],
+                         ids=["list", "text", "nuclei-text"])
+def test_tools_that_are_not_a_mapping_read_as_no_baseline(tmp_path, tools):
+    """N4: run.json `tools` of another type (a list, a string), or a `nuclei` entry that is not a
+    mapping, reads as no baseline, never as an AttributeError that fails this run's web stage."""
+    make_run(tmp_path, "20261113_100000", httpx=[hx()], nuclei=[nl("a")],
+             services={URL: _record()}, web_counts=_counts())
+    _rewrite_run_json(tmp_path, "20261113_100000", "tools", tools)
+    base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL,
+                                       scope_sha256=SCOPE)
+    assert base is None and why == "run 20261113_100000: unreadable run.json"
+
+
+def test_stages_that_are_not_a_mapping_read_as_no_baseline(tmp_path):
+    """N4: run.json `stages` as a list raises AttributeError inside RunState.load (run.py:218)
+    while previous_run looks for the baseline. That is a corrupt run.json, which previous_run
+    already skips (test_diff.py's corrupt-run test), so the carry reads it as no baseline under
+    the existing reason, never a crash that fails this run's web stage."""
+    make_run(tmp_path, "20261113_100000", httpx=[hx()], nuclei=[nl("a")],
+             services={URL: _record()}, web_counts=_counts())
+    _rewrite_run_json(tmp_path, "20261113_100000", "stages", ["web"])
+    base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL,
+                                       scope_sha256=SCOPE)
+    assert base is None and why == "no previous same-profile, same-range run"
+
+
+def test_a_stages_list_at_the_second_read_is_unreadable_run_json(tmp_path, monkeypatch):
+    """N4 (the review's :343): the run.json selected from previous_run's first read is read again,
+    and a `stages` that is not a mapping there (a file changed between the two reads) is no
+    baseline under NEXT 477's wording."""
+    bad = make_run(tmp_path, "20261113_100000", httpx=[hx()], nuclei=[nl("a")],
+                   services={URL: _record()}, web_counts=_counts())
+    _rewrite_run_json(tmp_path, "20261113_100000", "stages", ["web"])
+    monkeypatch.setattr(webcarry, "previous_run", lambda *a, **k: bad)
+    base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL,
+                                       scope_sha256=SCOPE)
+    assert base is None and why == "run 20261113_100000: unreadable run.json"
