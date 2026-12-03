@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from datetime import date, datetime
 from pathlib import Path
 
 from scanengine import report_plan
@@ -487,3 +488,91 @@ def kev_first_of(rows, devices, areas, kb) -> dict | None:
         "cap_cves": KEV_FIRST_CAP_CVES,
         "cap_devices": KEV_FIRST_CAP_DEVICES,
     }
+
+FEED_AGES_HEADING = "Vulnerability feeds"
+DATE_UNKNOWN = "date unknown"
+FEED_STALE_DAYS = 7
+FEED_STALE_WARNING = (
+    f"Feed older than {FEED_STALE_DAYS} days: newer vulnerabilities may be missing from this report."
+)
+FEED_LABELS = (("nvd", "NVD"), ("oval", "OVAL"), ("kev", "KEV"), ("epss", "EPSS"))
+
+
+def _site_tz(site):
+    tz = getattr(site, "tz", None) if site is not None else None
+    return tz() if callable(tz) else None
+
+
+def _as_date(value, tz=None) -> date | None:
+    """A calendar date from a knowledge-base stamp or the run start. Unreadable values
+    are None (the cover then says date unknown); a zoned datetime is converted to `tz`
+    when one is given, so the day matches the stamps the report already prints."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        if tz is not None and value.tzinfo is not None:
+            value = value.astimezone(tz)
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        if "T" in text:
+            dt = datetime.fromisoformat(text)
+            if tz is not None and dt.tzinfo is not None:
+                dt = dt.astimezone(tz)
+            return dt.date()
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        return None
+
+
+def _feed_date(kb, key, tz=None) -> date | None:
+    if not isinstance(kb, dict):
+        return None
+    val = kb.get(key)
+    if key == "oval" and isinstance(val, dict):
+        dates = [d for d in (_as_date(v, tz) for v in val.values()) if d is not None]
+        return min(dates) if dates else None
+    return _as_date(val, tz)
+
+
+def _age_words(days: int, stale: bool) -> str:
+    if days <= 0:
+        age = "same day"
+    elif days == 1:
+        age = "1 day old"
+    else:
+        age = f"{days} days old"
+    return f"{age}, stale" if stale else age
+
+
+def feed_ages_of(kb, started, site=None) -> dict:
+    """The cover's feed-age block (NEXT 439): NVD, OVAL, KEV and EPSS, each as calendar
+    days from the knowledge-base date to the run's own date, never now. A feed older than
+    FEED_STALE_DAYS is marked stale and the block carries FEED_STALE_WARNING. A missing
+    or unreadable date, or a run with no start date to measure against, is date unknown.
+    OVAL is stored per release; the age is the oldest dated release so a stale subset is
+    not hidden by a newer one."""
+    tz = _site_tz(site)
+    run_day = _as_date(started, tz)
+    feeds = []
+    any_stale = False
+    for key, label in FEED_LABELS:
+        day = _feed_date(kb, key, tz)
+        if day is None or run_day is None:
+            feeds.append({"key": key, "label": label, "days": None,
+                          "unknown": True, "stale": False, "words": DATE_UNKNOWN})
+            continue
+        days = (run_day - day).days
+        stale = days > FEED_STALE_DAYS
+        any_stale = any_stale or stale
+        feeds.append({"key": key, "label": label, "days": days,
+                      "unknown": False, "stale": stale, "words": _age_words(days, stale)})
+    return {"heading": FEED_AGES_HEADING, "feeds": feeds,
+            "warning": FEED_STALE_WARNING if any_stale else None,
+            "stale_days": FEED_STALE_DAYS}
