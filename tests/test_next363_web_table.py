@@ -1,6 +1,6 @@
 """NEXT 363: the annex (Appendix C) carries a per-web-service table: host, URL, status, server, tech, title. The rows are
 the devices' own httpx rows (inventory `http`, the data the device page shows); every value is the host's own text, so it
-goes through Jinja's escaping and the client-words filter; the table is capped with an "and N more" line and long titles
+goes through Jinja's escaping and the client-words filter; every row is listed, uncapped (NEXT 473) and long titles
 are cut. Made-up hosts on 192.0.2.x only."""
 import copy
 import re
@@ -48,12 +48,13 @@ def test_a_hostile_title_is_escaped_and_a_long_one_is_cut(tmp_path, site):
     assert report.WEB_TITLE_MAX == 80
 
 
-def test_the_table_is_capped_with_an_and_n_more_line(tmp_path, site):
-    n = report.WEB_TABLE_CAP + 7
+def test_every_row_is_listed_with_no_more_line(tmp_path, site):
+    n = 207
     run, _ = _with_http(tmp_path, {"192.0.2.5": [_row(8000 + i, f"http://192.0.2.5:{8000 + i}") for i in range(n)]})
     ctx = build_context(run, site, NOW)
-    assert len(ctx["appendix_web_services"]["rows"]) == report.WEB_TABLE_CAP and ctx["appendix_web_services"]["more"] == 7
-    assert "and 7 more web services" in annex_part(render_annex(ctx), "C")
+    assert len(ctx["appendix_web_services"]["rows"]) == n and "more" not in ctx["appendix_web_services"]
+    page = annex_part(render_annex(ctx), "C")
+    assert f"http://192.0.2.5:{8000 + n - 1}" in page and "not listed" not in page
 
 
 def test_a_missing_status_or_title_reads_a_dash_never_none(tmp_path, site):
@@ -65,7 +66,7 @@ def test_a_missing_status_or_title_reads_a_dash_never_none(tmp_path, site):
 def test_no_httpx_rows_means_no_table_and_nothing_in_the_lan_feed(tmp_path, site):
     run, _ = _with_http(tmp_path, {}, web=StageState(state="done"), httpx=True)
     ctx = build_context(run, site, NOW)
-    assert ctx["appendix_web_services"]["rows"] == [] and ctx["appendix_web_services"]["more"] == 0
+    assert ctx["appendix_web_services"]["rows"] == [] and "more" not in ctx["appendix_web_services"]
     c = annex_part(render_annex(ctx), "C")
     assert "<th>Title</th>" not in c and "No web service answered" in c
     from app import feedview
