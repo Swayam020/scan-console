@@ -9,20 +9,27 @@ The new console's Live view (the run's dashboard) carries the same panel, from r
 `targets_refused` (kept by 458a).
 
 Loopback only: the LAN view shows nothing new, and a name is client data — it never reaches the LAN body (or a log
-line). The client report's method/scope section (§7) says which names were not scanned and why. Display only: no
-change to which names or addresses get scanned.
+line). The client report's method/scope section (§7) says which names were not scanned and why in fixed client words:
+a reason prints only when it is one of scanengine/resolve.py's own refusal phrases, optionally with an address
+parse_ipv4 accepts; any other reason prints "see the technical annex", and the raw reasons live in the loopback
+annex's Appendix J (safety r0 MF-1). Display only: no change to which names or addresses get scanned.
 
 Synthetic data only: made-up example.com names and RFC 5737 addresses.
 """
 import json
+import re
+from html import unescape
+from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 import test_report_context as rctx
 from app.feedview import FileMemo, lan_view, snapshot
 from app.main import create_app
 from app.manager import ScanManager
-from scanengine.report import render_main
+from scanengine import report, resolve
+from scanengine.report import render_annex, render_main
 from scanengine.site import load_site
 import ui_fixture
 
@@ -118,8 +125,8 @@ def test_junk_and_older_records_read_as_nothing(tmp_path):
     snap = _snap(tmp_path, _plant(tmp_path, targets=targets, refused=refused))
     assert snap["targets"] == [{"name": "target-467-ok.example.com", "addresses": ["192.0.2.30"],
                                 "resolved": "", "resolved_exact": "", "matched": "",
-                                "refused": [{"address": "192.0.2.31", "reason": ""},
-                                            {"address": "", "reason": "x"}]}]
+                                # n3: a refused record with no string address is no row at all, never a half row
+                                "refused": [{"address": "192.0.2.31", "reason": ""}]}]
     assert snap["targets_refused"] == [{"name": "target-467-bad.example.com", "reason": ""}]
     # a key that is not a list at all is no row either (a hand-edited record is not a 500 on the feed)
     _plant(tmp_path / "odd", targets=5, refused={"name": "target-467-x.example.com"})
@@ -130,6 +137,21 @@ def test_junk_and_older_records_read_as_nothing(tmp_path):
 def test_a_range_only_run_has_no_target_rows(tmp_path):
     """Every run written before name targets, and every range-only run: the keys are there (the page reads
     them) and are empty, which draws nothing."""
+    snap = _snap(tmp_path, _plant(tmp_path, targets=None, refused=None))
+    assert snap["targets"] == [] and snap["targets_refused"] == []
+
+
+def test_an_unreadable_refused_list_reads_as_unreadable_not_as_no_refusals(tmp_path):
+    """n1: run.json recorded name targets (`targets` is a list, what the engine writes for a name run) but its
+    `targets_refused` is not a list. The feed hands the panel None, which says the list could not be read; [] would
+    make it claim every name resolved."""
+    snap = _snap(tmp_path, _plant(tmp_path, refused={"name": "target-467-x.example.com"}))
+    assert snap["targets"] and snap["targets_refused"] is None
+
+
+def test_a_range_only_run_with_no_refused_key_reads_as_empty_not_unreadable(tmp_path):
+    """A range-only run (both keys null/absent, what the engine writes) has no refused list to read: that is []
+    and no claim, not the unreadable word."""
     snap = _snap(tmp_path, _plant(tmp_path, targets=None, refused=None))
     assert snap["targets"] == [] and snap["targets_refused"] == []
 
@@ -160,7 +182,36 @@ def test_the_loopback_feed_serves_the_panel_data_and_the_lan_feed_never_does(tmp
     assert "target-467" not in r.text
 
 
-# --- the client report's method/scope section -------------------------------------------------------
+def test_a_lone_surrogate_in_any_target_field_never_500s_the_loopback_feed(tmp_path):
+    """m1 (safety r0): a run.json string that does not encode as UTF-8 is dropped where the panel's rows are built.
+    The feed's JSON body is written strict UTF-8, so keeping one would turn the whole answer into a 500."""
+    targets = [
+        {"name": "target-467-ok.example.com", "addresses": ["192.0.2.40", "192.0.2.41\ud800"],
+         "resolved_at": "2020-11-17T10:02:15+05:30", "matched": "192.0.2.0/24",
+         "refused": [{"address": "192.0.2.99\ud800", "reason": "scope.deny"},
+                     {"address": "192.0.2.98", "reason": "scope.deny\ud800"},
+                     {"address": "192.0.2.97", "reason": "scope.deny"}]},
+        {"name": "target-467-name\ud800.example.com", "addresses": ["192.0.2.42"],
+         "resolved_at": "2020-11-17T10:02:15+05:30", "matched": "", "refused": []},
+        {"name": "target-467-stamp.example.com", "addresses": [],
+         "resolved_at": "2020-11-17T10:02:15+05:30\ud800", "matched": "", "refused": []},
+    ]
+    refused = [{"name": "target-467-ref\ud800.example.com", "reason": "no IPv4 A record"},
+               {"name": "target-467-ref-ok.example.com", "reason": "no IPv4 A record\ud800"}]
+    _plant(tmp_path, targets=targets, refused=refused)
+    client, _lan = _clients(tmp_path)
+    r = client.get(RUNS)
+    assert r.status_code == 200
+    body = r.json()
+    assert [t["name"] for t in body["targets"]] == ["target-467-ok.example.com", "target-467-stamp.example.com"]
+    assert body["targets"][0]["addresses"] == ["192.0.2.40"]
+    assert body["targets"][0]["refused"] == [{"address": "192.0.2.98", "reason": ""},
+                                             {"address": "192.0.2.97", "reason": "scope.deny"}]
+    assert body["targets"][1]["resolved"] == "" and body["targets"][1]["resolved_exact"] == ""
+    assert body["targets_refused"] == [{"name": "target-467-ref-ok.example.com", "reason": ""}]
+
+
+# --- the client report's method/scope section: fixed words only (MF-1) ------------------------------
 
 def _report_run(tmp_path, refused):
     run_dir = rctx.plant(tmp_path)
@@ -181,33 +232,41 @@ def _method_page(html):
     return html[start:html.index("</section>", start)]
 
 
-def test_the_report_method_section_says_which_names_got_no_scan_and_why(tmp_path):
-    """The client report's §7 carries the same sentence the console's panel heads with, name by name."""
+def _text(html):
+    """The page's text as a reader sees it: entities resolved, whitespace collapsed."""
+    return " ".join(unescape(html).split())
+
+
+def test_the_report_method_section_says_which_names_got_no_scan_in_fixed_words(tmp_path):
+    """The client report's §7 carries the same sentence the console's panel heads with, name by name — and each
+    reason in client words, never the resolver's own text (MF-1)."""
     html = render_main(rctx.build_context(_report_run(tmp_path, [
-        {"name": "target-467-gone.example.com", "reason": "no address inside the approved scope"},
-        {"name": "target-467-v6.example.com", "reason": "IPv6 is not scanned"},
+        {"name": "target-467-gone.example.com", "reason": resolve.NO_A},
+        {"name": "target-467-v6.example.com", "reason": f"{resolve.DENIED}: 192.0.2.250"},
     ]), _site(tmp_path), rctx.NOW))
-    method = " ".join(_method_page(html).split())
-    assert ("2 target names got no scan: target-467-gone.example.com (no address inside the approved scope), "
-            "target-467-v6.example.com (IPv6 is not scanned).") in method
+    method = _text(_method_page(html))
+    assert ("2 target names got no scan: target-467-gone.example.com (no IPv4 address), "
+            "target-467-v6.example.com (192.0.2.250 is on the site's deny list).") in method
 
 
 def test_the_report_says_one_target_name_in_the_singular(tmp_path):
     html = render_main(rctx.build_context(_report_run(tmp_path, [
-        {"name": "target-467-gone.example.com", "reason": "no address inside the approved scope"},
+        {"name": "target-467-gone.example.com", "reason": resolve.NO_A},
     ]), _site(tmp_path), rctx.NOW))
-    assert ("1 target name got no scan: target-467-gone.example.com "
-            "(no address inside the approved scope).") in " ".join(_method_page(html).split())
+    assert ("1 target name got no scan: target-467-gone.example.com (no IPv4 address)."
+            in " ".join(_method_page(html).split()))
 
 
-def test_a_name_is_escaped_in_the_report(tmp_path):
-    """A name is client-reported text, never markup: the report escapes it like every other run-file value."""
+def test_a_name_is_escaped_and_an_unknown_reason_prints_the_fallback(tmp_path):
+    """A name is client-reported text, never markup: the report escapes it like every other run-file value. A reason
+    this reader cannot name is engine text (paths, tool errors) and prints only the fixed fallback on this page."""
     html = render_main(rctx.build_context(_report_run(tmp_path, [
         {"name": "<script>alert(1)</script>", "reason": "no address <b>inside</b> the approved scope"},
     ]), _site(tmp_path), rctx.NOW))
     assert "<script>alert" not in html and "<b>inside</b>" not in html
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
-    assert "&lt;b&gt;inside&lt;/b&gt;" in html
+    assert ("&lt;script&gt;alert(1)&lt;/script&gt; (see the technical annex)"
+            in " ".join(_method_page(html).split()))
 
 
 def test_a_report_for_a_run_with_no_names_says_nothing_about_names(tmp_path):
@@ -216,11 +275,95 @@ def test_a_report_for_a_run_with_no_names_says_nothing_about_names(tmp_path):
 
 
 def test_the_method_context_carries_the_refused_names_shaped(tmp_path):
-    """§7's data: the one sentence, built from name and reason, strings only, junk records dropped — and None for a
-    run with none (no line), so a hand-edited run.json never reaches the page as engine text."""
+    """§7's data: the one sentence, built from name and fixed words, strings only, junk records dropped — and None
+    for a run with none (no line), so a hand-edited run.json never reaches the page as engine text."""
     run_dir = _report_run(tmp_path, [None, {"reason": "no name"}, {"name": "n.example.com", "reason": 5}])
     site = _site(tmp_path)
     assert rctx.build_context(run_dir, site, rctx.NOW)["method"]["targets_refused_line"] == \
-        "1 target name got no scan: n.example.com."
+        "1 target name got no scan: n.example.com (see the technical annex)."
     plain = rctx.build_context(rctx.plant(tmp_path / "plain"), site, rctx.NOW)
     assert plain["method"]["targets_refused_line"] is None
+    assert plain["method"]["targets_refused"] == []      # the annex's raw rows: none for a run with no names
+
+
+# --- MF-1: the phrase list comes from resolve.py itself, and everything else fails closed -----------
+
+RESOLVE_SRC = (Path(report.__file__).parent / "resolve.py").read_text(encoding="utf-8")
+
+
+def test_every_resolver_refusal_phrase_is_named_with_client_words():
+    """The phrase list is read from resolve.py's own source, as r7d reads its writers': a new resolver refusal
+    fails here until this report names the client words it prints (MF-1)."""
+    phrases = dict(re.findall(r'^([A-Z][A-Z0-9_]*) = "([^"]+)"(?:\s+#.*)?$', RESOLVE_SRC, re.M))
+    assert set(phrases) == {"NO_A", "DENIED", "V6", "NOT_PROBED", "PRIVATE_OUTSIDE", "SCANNER", "LINK_EDGE"}
+    assert phrases["NO_A"] == resolve.NO_A and phrases["DENIED"] == resolve.DENIED      # the read really read it
+    assert set(phrases.values()) == set(report.TARGET_REFUSAL_WORDS)
+
+
+def test_each_resolver_phrase_maps_to_fixed_words_with_and_without_an_address():
+    for phrase, (with_addr, without_addr) in report.TARGET_REFUSAL_WORDS.items():
+        assert without_addr and "{" not in without_addr
+        assert with_addr.count("{addr}") == 1
+        assert report.target_refusal_words(phrase) == without_addr
+        assert report.target_refusal_words(f"{phrase}: 192.0.2.5") == with_addr.replace("{addr}", "192.0.2.5")
+
+
+def test_a_two_address_reason_prints_each_part_in_fixed_words():
+    reason = f"{resolve.DENIED}: 192.0.2.250; {resolve.SCANNER}: 192.0.2.1"
+    assert report.target_refusal_words(reason) == \
+        "192.0.2.250 is on the site's deny list; 192.0.2.1 is the scanner itself"
+
+
+@pytest.mark.parametrize("reason", [
+    "OSError: [Errno 13] '/data/runs/lab/x' ZZSENT467",       # a tool error (Probe D)
+    "",                                                       # no reason recorded
+    "denied: 192.0.2.5",                                      # not one of resolve.py's phrases
+    f"{resolve.DENIED}: not-an-address",                      # an address parse_ipv4 rejects
+    f"{resolve.DENIED}: 192.0.2.5: 443",                      # the address field is not one address
+    f"{resolve.DENIED}: 192.0.2.5;",                          # an empty second part
+])
+def test_any_other_reason_prints_the_one_fixed_fallback(reason):
+    assert report.target_refusal_words(reason) == report.TARGET_REFUSAL_UNKNOWN == "see the technical annex"
+
+
+def test_a_sentinel_reason_is_absent_from_the_main_report_and_in_appendix_j(tmp_path):
+    """Probe D (safety r0 MF-1): a reason that is not resolve.py's own text (a path and a sentinel) never reaches
+    the LAN-served main page; the loopback annex's Appendix J keeps the resolver's own words."""
+    refused = [{"name": "target-467-n1.example.com",
+                "reason": "OSError: [Errno 13] '/data/runs/lab/x' ZZSENT467"},
+               {"name": "target-467-n2.example.com",
+                "reason": f"{resolve.PRIVATE_OUTSIDE}: 192.0.2.250; {resolve.SCANNER}: 192.0.2.1"}]
+    ctx = rctx.build_context(_report_run(tmp_path, refused), _site(tmp_path), rctx.NOW)
+    main, annex = render_main(ctx), render_annex(ctx)
+    method = " ".join(_method_page(main).split())
+    assert "ZZSENT467" not in main and "/data/" not in main and "scope.allow" not in main
+    assert "target-467-n1.example.com (see the technical annex)" in method
+    assert ("target-467-n2.example.com (192.0.2.250 is a private address outside the approved range; "
+            "192.0.2.1 is the scanner itself)") in method
+    j = re.search(r'<section id="annex-j".*?</section>', annex, re.S).group(0)
+    assert "ZZSENT467" in j and "/data/runs/lab/x" in j
+
+
+def test_a_lone_surrogate_in_a_refused_name_or_reason_never_breaks_the_report(tmp_path):
+    """m1 (safety r0): the report is written as strict UTF-8, so a run.json string with a lone surrogate is dropped
+    where the refused rows are built — a dropped row, never a 500 (or a UnicodeEncodeError on the write)."""
+    refused = [{"name": "target-467-bad\ud800.example.com", "reason": resolve.NO_A},
+               {"name": "target-467-reason.example.com", "reason": resolve.NO_A + "\ud800"},
+               {"name": "target-467-ok.example.com", "reason": resolve.NO_A}]
+    ctx = rctx.build_context(_report_run(tmp_path, refused), _site(tmp_path), rctx.NOW)
+    main, annex = render_main(ctx), render_annex(ctx)
+    main.encode("utf-8")                                     # what report.generate writes
+    annex.encode("utf-8")
+    method = " ".join(_method_page(main).split())
+    assert "target-467-bad" not in main and "target-467-bad" not in annex       # never a half row
+    assert "target-467-reason.example.com (see the technical annex)" in method  # the unreadable reason is dropped
+    assert "target-467-ok.example.com (no IPv4 address)" in method
+
+
+def test_the_annex_prints_the_refused_names_with_the_resolver_s_own_reason(tmp_path):
+    """The loopback annex is where the engine's own words live (MF-1): Appendix J prints each refused name and the
+    reason exactly as run.json recorded it."""
+    ctx = rctx.build_context(_report_run(tmp_path, [
+        {"name": "target-467-raw.example.com", "reason": f"{resolve.DENIED}: 192.0.2.250"}]), _site(tmp_path), rctx.NOW)
+    j = " ".join(re.search(r'<section id="annex-j".*?</section>', render_annex(ctx), re.S).group(0).split())
+    assert "target-467-raw.example.com" in j and "scope.deny: 192.0.2.250" in j

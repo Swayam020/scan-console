@@ -1,8 +1,10 @@
 """NEXT 467: the /ui target-name panel itself, run in node on the shipped files.
 
 app/static/ui/pages/targets.js draws the old run page's Targets panel (deleted with the old pages, NEXT 458a):
-the warning "N target name(s) got no scan: name (reason)", the five-column table (name, addresses scanned,
+the warning "N target name(s) got no scan: name (reason)", the five-column table (name, addresses resolved,
 resolved, accepted by, addresses not probed) and the refused table; with names but none refused, the old quiet line.
+When run.json's refused list is present but unreadable (feedview hands None), the panel says so instead of claiming
+every name resolved (safety r0 n1); a refused-address row with no address is no row (n3).
 Every value is client-reported text and goes through esc() — a name is never markup. feed.js hands the panel rows
 only in the analyst shape; on the LAN shape the meta lists are empty whatever the snapshot carried, and
 targetsHTML draws nothing. Synthetic data only: made-up example.com names and 192.0.2.x addresses.
@@ -67,6 +69,7 @@ def test_the_panel_draws_every_name_its_addresses_and_the_refused_ones():
     html = _html(META)
     assert 'id="targets"' in html and 'data-testid="targets"' in html
     assert PORTAL in html and MAIL in html
+    assert "<th>Addresses resolved</th>" in html            # n2: true even for a run that stopped before them
     assert "192.0.2.20, 192.0.2.21" in html and "192.0.2.25" in html
     assert "17 Nov 2020, 10:02" in html and 'title="17 Nov 2020, 10:02:15"' in html
     assert "matched <code>192.0.2.0/24</code>" in html
@@ -111,9 +114,20 @@ def test_names_but_none_refused_keep_the_old_quiet_line():
 
 
 @sts.needs_node
+def test_an_unreadable_refused_list_says_so_never_every_name_resolved():
+    """n1: feedview hands None when the run recorded name targets but run.json's refused list is not a list; the
+    panel says the list could not be read, never the positive "every name resolved" line."""
+    html = _html({"targets": META["targets"], "targets_refused": None})
+    assert "The list of refused target names could not be read." in html
+    assert "Every name target" not in html and 'id="targets-refused"' not in html
+    # even when no target row survived, unreadable data is stated rather than drawn as nothing
+    assert "could not be read" in _html({"targets": [], "targets_refused": None})
+
+
+@sts.needs_node
 def test_a_run_with_no_names_draws_no_panel():
     """The range-only run, and every run written before name targets: the page is the page it was."""
-    for meta in ({}, {"targets": [], "targets_refused": []}, {"targets": None, "targets_refused": None}):
+    for meta in ({}, {"targets": [], "targets_refused": []}, {"targets": None, "targets_refused": []}):
         assert _html(meta) == "", meta
 
 
@@ -141,6 +155,18 @@ console.log(JSON.stringify(F.createFeed({{ snapshot: {json.dumps(snap)} }}).meta
     junk = {"shape": "analyst", "events": [], "targets": [None, {"name": ""}, {"name": 5}],
             "targets_refused": [None, {"reason": "no name"}]}
     assert feed_meta(junk) == ([], [])
+    # n1: the refused list is present but unreadable (not an array): the panel must say so, never claim every name resolved
+    targets, refused = feed_meta({**base, "shape": "analyst", "targets_refused": {"name": "x"}})
+    assert refused is None
+    html = _html({"targets": targets, "targets_refused": refused})
+    assert "could not be read" in html and "Every name target" not in html
+    # n3: a refused-address record with no string address is no row, in this gate too
+    targets, _refused = feed_meta({"shape": "analyst", "events": [], "targets_refused": [],
+                                   "targets": [{"name": PORTAL, "addresses": [],
+                                                "refused": [{"address": 5, "reason": "x"},
+                                                            {"address": "", "reason": "x"},
+                                                            {"address": "192.0.2.9", "reason": "x"}]}]})
+    assert targets[0]["refused"] == [{"address": "192.0.2.9", "reason": "x"}]
 
 
 def test_the_live_view_mounts_the_panel():

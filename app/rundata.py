@@ -84,14 +84,6 @@ class RunData:
     unreadable: list[str] = field(default_factory=list)
     exceptions: list = field(default_factory=list)
     exception_problems: list = field(default_factory=list)
-    # kept for NEXT 467 (the refused-name panel moves to /ui)
-    # A name run's two run.json keys, as run.json holds them (scanengine.resolve writes them): one
-    # record per target name — the name, the addresses it resolved to, when, the `scope.hosts` entry
-    # that admitted it, and the addresses this run refused, each with a reason — and one per name
-    # that got no scan at all. `None` is nothing to show: a range-only run, and every run written
-    # before name targets existed, holds neither key.
-    targets: list | None = None
-    targets_refused: list | None = None
 
 
 def run_name_ok(site: str, run_id: str) -> bool:
@@ -173,7 +165,6 @@ def load_run(runs_root: Path, site: str, run_id: str,
     wazuh = _read_json(run_dir / WAZUH_FILE)
     read = {INVENTORY_FILE: devices, FINDINGS_FILE: block, DIFF_FILE: diff, WAZUH_FILE: wazuh}
     items, problems = _site_exceptions(sites_root, site) if sites_root is not None else ([], [])
-    targets, targets_refused = state.get("targets"), state.get("targets_refused")
     return RunData(
         site=site, run_id=run_id, dir=run_dir, state=state,
         devices=devices if isinstance(devices, list) else [],
@@ -182,9 +173,5 @@ def load_run(runs_root: Path, site: str, run_id: str,
         likely_role_errors=[e for e in likely_errors if isinstance(e, str)] if isinstance(likely_errors, list) else [],
         diff=diff if isinstance(diff, dict) else None,
         wazuh=wazuh if isinstance(wazuh, dict) else None,
-        # a run that named no name target wrote neither key, which is nothing to show, not a run
-        # whose every name was refused: a list is the only thing that reads as a list here
-        targets=targets if isinstance(targets, list) else None,
-        targets_refused=targets_refused if isinstance(targets_refused, list) else None,
         unreadable=[name for name in ARTIFACTS if read[name] is UNREADABLE],
         exceptions=items, exception_problems=problems)

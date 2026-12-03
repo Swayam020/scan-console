@@ -787,17 +787,28 @@ def _role_hint_events(memo: FileMemo, run_dir: Path, status: dict, stages: dict,
 # and the keys are not in LAN_TOP. Junk in run.json reads as nothing, as every run-file record does here; a run
 # with no names reads as [].
 
+def _utf8_ok(value: str) -> bool:
+    """Whether this server can write a string as strict UTF-8: a lone surrogate cannot, and one would turn the whole
+    feed into a 500 (web_ui._json encodes strict UTF-8; NEXT 467 r1, safety r0 m1)."""
+    try:
+        value.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
 def _field_text(item: dict, key: str) -> str:
-    """A target record's string field, or "": a record may hold a null, a list, nothing at all."""
+    """A target record's string field, or "": a record may hold a null, a list, nothing at all — and a string that
+    does not encode as UTF-8 is no text to print (m1)."""
     value = item.get(key)
-    return value if isinstance(value, str) else ""
+    return value if isinstance(value, str) and _utf8_ok(value) else ""
 
 
 def _field_strings(item: dict, key: str) -> list[str]:
-    """A target record's list-of-strings field, junk and all: only the strings survive, and they keep run.json's
-    order, which for a target's addresses IS this run's scan order."""
+    """A target record's list-of-strings field, junk and all: only the UTF-8 strings survive, and they keep
+    run.json's order, which for a target's addresses IS this run's scan order."""
     values = item.get(key)
-    return [v for v in values if isinstance(v, str)] if isinstance(values, list) else []
+    return [v for v in values if isinstance(v, str) and _utf8_ok(v)] if isinstance(values, list) else []
 
 
 def _field_records(item: dict, key: str) -> list[dict]:
@@ -838,22 +849,31 @@ def _target_rows(status: dict | None) -> list[dict]:
         if not isinstance(target, dict) or not _field_text(target, "name"):
             continue
         when, exact = _target_stamps(_field_text(target, "resolved_at"))
+        refused = []
+        for record in _field_records(target, "refused"):
+            address = _field_text(record, "address")
+            if address:                     # n3: no address, no row — never a half row the page could dress up
+                refused.append({"address": address, "reason": _field_text(record, "reason")})
         rows.append({"name": _field_text(target, "name"),
                      "addresses": _field_strings(target, "addresses"),
                      "resolved": when, "resolved_exact": exact,
                      "matched": _field_text(target, "matched"),
-                     "refused": [{"address": _field_text(r, "address"), "reason": _field_text(r, "reason")}
-                                 for r in _field_records(target, "refused")]})
+                     "refused": refused})
     return rows
 
 
-def _refused_rows(status: dict | None) -> list[dict]:
+def _refused_rows(status: dict | None) -> list[dict] | None:
     """The name targets this run refused outright, each with the reason it got no scan (the old run page's
     `_refused_rows`): a run that went ahead on the names that did resolve is still `done`, and these are the hole
-    in what it looked at."""
-    rows = []
+    in what it looked at. None when the run recorded name targets (`targets` is a list, what the engine writes for
+    a name run even when every name was refused) but its `targets_refused` is not a list: the panel then says the
+    list could not be read, never that every name resolved (n1). [] when the run recorded no name targets at all
+    (both keys null/absent: a range-only or older run) and when it held none."""
     values = (status or {}).get("targets_refused")
-    for refused in values if isinstance(values, list) else []:
+    if not isinstance(values, list):
+        return None if isinstance((status or {}).get("targets"), list) else []
+    rows = []
+    for refused in values:
         if not isinstance(refused, dict) or not _field_text(refused, "name"):
             continue
         rows.append({"name": _field_text(refused, "name"), "reason": _field_text(refused, "reason")})

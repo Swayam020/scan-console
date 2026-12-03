@@ -36,7 +36,7 @@ from urllib.parse import urlsplit
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
-from scanengine import (acktext, certs, hvwords, exceptions as site_exceptions, report_vulns, roles as role_rules,
+from scanengine import (acktext, certs, hvwords, exceptions as site_exceptions, report_vulns, resolve, roles as role_rules,
                         textscrub, unclassified, vulns)
 from scanengine.estimate import duration_text, over_twice
 from scanengine.guard import _kill_group
@@ -748,31 +748,87 @@ def _unversioned(devices: list[dict]) -> dict:
     return {"rows": rows[:UNVERSIONED_SHOWN], "total": len(rows), "more": max(0, len(rows) - UNVERSIONED_SHOWN)}
 
 
+# NEXT 467 r1 (safety r0 MF-1): the resolver's own refusal phrases (scanengine/resolve.py's module constants) and
+# the fixed client words the LAN-served main report prints for each — one form with the address parse_ipv4 accepts,
+# one without. The raw reason is engine text (paths, tool errors) and never prints on main; it stays in the loopback
+# annex's Appendix J (method.targets_refused). tests/test_next467_targets.py reads resolve.py's phrase list from its
+# source, so a new resolver reason fails until its words are named here; anything else prints TARGET_REFUSAL_UNKNOWN.
+TARGET_REFUSAL_WORDS: dict[str, tuple[str, str]] = {
+    resolve.NO_A: ("{addr} has no IPv4 A record", "no IPv4 address"),
+    resolve.DENIED: ("{addr} is on the site's deny list", "an address on the site's deny list"),
+    resolve.V6: ("{addr} is IPv6, which this scan does not scan", "IPv6 is not scanned"),
+    resolve.NOT_PROBED: ("{addr} is a loopback, link-local, multicast or reserved address",
+                         "a loopback, link-local, multicast or reserved address"),
+    resolve.PRIVATE_OUTSIDE: ("{addr} is a private address outside the approved range",
+                              "a private address outside the approved range"),
+    resolve.SCANNER: ("{addr} is the scanner itself", "the scanner itself"),
+    resolve.LINK_EDGE: ("{addr} is a broadcast or network address of the scanner's link",
+                        "a broadcast or network address of the scanner's link"),
+}
+TARGET_REFUSAL_UNKNOWN = "see the technical annex"
+
+
+def _utf8_string(value) -> str:
+    """A run.json string as this page may print it, or "": a value that is not a string, or that does not encode
+    as UTF-8 (a lone surrogate), would make the report's own strict UTF-8 write fail (NEXT 467 r1 m1; the feed's
+    rows drop the same strings in app/feedview.py)."""
+    if not isinstance(value, str):
+        return ""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return ""
+    return value
+
+
+def target_refusal_words(reason: str) -> str:
+    """NEXT 467 r1 (safety r0 MF-1): one refused name's reason as the fixed client words §7 may print. A reason is
+    read only when each "; "-separated part is one of resolve.py's fixed phrases, optionally ": " and an address
+    parse_ipv4 accepts — the shape scanengine.resolve.resolve_targets writes. Anything else (an empty reason, a tool
+    error, a phrase this report does not name, a bad address) prints TARGET_REFUSAL_UNKNOWN: fail closed, never the
+    raw reason, which stays in the annex's Appendix J."""
+    words = []
+    for part in reason.split("; "):
+        phrase, sep, address = part.partition(": ")
+        forms = TARGET_REFUSAL_WORDS.get(phrase)
+        if forms is None:
+            return TARGET_REFUSAL_UNKNOWN
+        if sep:
+            if parse_ipv4(address) is None:
+                return TARGET_REFUSAL_UNKNOWN
+            words.append(forms[0].replace("{addr}", address))
+        else:
+            words.append(forms[1])
+    return "; ".join(words)
+
+
 def _refused_targets(run: RunState) -> list[dict]:
     """NEXT 467: the name targets this run refused outright, each with the reason it got no scan — §7 says out
-    loud which names were not scanned and why (run.json `targets_refused`, scanengine.resolve.Targets.
-    refused_names). Strings only, junk records dropped; [] for a range-only run, every run written before name
-    targets, and a run.json that holds neither key."""
+    loud which names were not scanned (run.json `targets_refused`, scanengine.resolve.Targets.refused_names), and
+    target_refusal_words maps the reason to fixed client words there; the raw reason is printed only in the annex's
+    Appendix J (the loopback technical annex). Strings this server cannot write as UTF-8 are dropped (m1); junk
+    records dropped; [] for a range-only run, every run written before name targets, and a run.json that holds
+    neither key."""
     rows = []
     values = run.targets_refused
     for refused in values if isinstance(values, list) else []:
         if not isinstance(refused, dict):
             continue
-        name, reason = refused.get("name"), refused.get("reason")
-        if not isinstance(name, str) or not name:
+        name = _utf8_string(refused.get("name"))
+        if not name:
             continue
-        rows.append({"name": name, "reason": reason if isinstance(reason, str) else ""})
+        rows.append({"name": name, "reason": _utf8_string(refused.get("reason"))})
     return rows
 
 
 def _refused_targets_line(rows: list[dict]) -> str | None:
-    """NEXT 467: §7's one sentence, the console panel's warning in the report's own words — "N target name(s) got
-    no scan: name (reason), ..."; None when no name was refused, which prints nothing. Built here, not in the
-    template: the r7d lint keeps the main template from reading run-file fields, and the template prints this one
-    string through autoescape (names and reasons are client-reported text, never markup)."""
+    """NEXT 467: §7's one sentence — "N target name(s) got no scan: name (fixed words), ..."; None when no name was
+    refused, which prints nothing. Built here, not in the template: the r7d lint keeps the main template from
+    reading run-file fields, and the template prints this one string through autoescape (names are client-reported
+    text, never markup; the reason is already reduced to fixed words, MF-1)."""
     if not rows:
         return None
-    labels = [f"{r['name']} ({r['reason']})" if r["reason"] else r["name"] for r in rows]
+    labels = [f"{r['name']} ({target_refusal_words(r['reason'])})" for r in rows]
     return f"{plural(len(rows), 'target name')} got no scan: {', '.join(labels)}."
 
 
@@ -790,6 +846,7 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
     file is there and this reader cannot parse it: a half-written note reads as an unreadable note,
     never as a stage that was done and said nothing."""
     stage = run.stages.get("analyst")
+    refused_targets = _refused_targets(run)
     return {
         "pre_run_gaps": run.pre_run_gaps,
         # r7c (pen 1 Dec, "(i)"): `reason` is the stage's own text (tools, exit codes, paths, a SIEM client's exception), for
@@ -804,8 +861,10 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
         "unversioned": _unversioned(devices),         # NEXT 411
         "possible_counted": any("possible" in (s.counts or {}) for s in run.stages.values()),   # NEXT 411
         "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile") and d["id"] not in partly),
-        # NEXT 467: the names that got no scan, each with why, as the one sentence §7 prints (None: nothing to say)
-        "targets_refused_line": _refused_targets_line(_refused_targets(run)),
+        # NEXT 467: the names that got no scan, each with why: the fixed-words sentence §7 prints (None: nothing to
+        # say), and the raw reasons the loopback annex's Appendix J prints (MF-1: the main page never reads these)
+        "targets_refused": refused_targets,
+        "targets_refused_line": _refused_targets_line(refused_targets),
         "auto_fragile": _auto_method(run, devices, site, partly),
         "site_scope": _site_scope(site) if site else None,
         "retention": _retention(site) if site else None,

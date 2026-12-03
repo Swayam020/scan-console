@@ -82,14 +82,21 @@ const authOf = (snap) => { const a = snap.authorisation; return a && typeof a ==
 // NEXT 467: the run's target-name panel data (the old run page's Targets block, ported to /ui). The analyst snapshot
 // carries `targets` / `targets_refused`; the LAN shape carries neither, and these read nothing on it. Rows are
 // shape-checked as feedview shapes them: a torn record drops that row, never a half row; a name is text, never markup.
+// `targets_refused` is three-state: an array as feedview shaped it, [] when the run recorded no such list (the old
+// server's missing key too), and null when run.json recorded name targets but the list could not be read — the panel
+// says so, never "every name resolved" (safety r0 n1).
 const wordOf = (v) => (typeof v === 'string' ? v : '');
 const targetsOf = (xs) => (Array.isArray(xs) ? xs : []).flatMap((t) => (!t || typeof t !== 'object' || !wordOf(t.name) ? []
   : [{ name: t.name, addresses: (Array.isArray(t.addresses) ? t.addresses : []).filter((a) => typeof a === 'string'),
     resolved: wordOf(t.resolved), resolved_exact: wordOf(t.resolved_exact), matched: wordOf(t.matched),
-    refused: (Array.isArray(t.refused) ? t.refused : []).flatMap((r) => (r && typeof r === 'object' && typeof r.address === 'string'
-      ? [{ address: r.address, reason: wordOf(r.reason) }] : [])) }]));
-const refusedTargetsOf = (xs) => (Array.isArray(xs) ? xs : []).flatMap((r) => (r && typeof r === 'object' && wordOf(r.name)
-  ? [{ name: r.name, reason: wordOf(r.reason) }] : []));
+    refused: (Array.isArray(t.refused) ? t.refused : []).flatMap((r) => (r && typeof r === 'object' &&
+      typeof r.address === 'string' && r.address ? [{ address: r.address, reason: wordOf(r.reason) }] : [])) }]));
+const refusedTargetsOf = (xs) => {
+  if (xs === undefined) return [];                 // an older server sends no key: nothing to claim
+  if (!Array.isArray(xs)) return null;             // present and unreadable: the panel says so (n1)
+  return xs.flatMap((r) => (r && typeof r === 'object' && wordOf(r.name)
+    ? [{ name: r.name, reason: wordOf(r.reason) }] : []));
+};
 
 function classOf(rec, service) {
   if (service === 'external') return 'internet';
