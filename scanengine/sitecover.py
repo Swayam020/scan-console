@@ -16,8 +16,8 @@ from pathlib import Path
 import yaml
 
 from scanengine import onboarding
-from scanengine.authorisation import (GATEWAY_RETRY, MANAGED, AuthorisationError, load_acknowledgement,
-                                      previous_version)
+from scanengine.authorisation import (GATEWAY_RETRY, MANAGED, ROUTE_UNREAD, AuthorisationError, load_acknowledgement,
+                                      previous_version, route_unread)
 from scanengine.scope import load_cidrs
 from scanengine.scopeprop import Network
 from scanengine.site import NAME_RE, SiteError, load_site
@@ -123,6 +123,8 @@ def covering_sites(sites_root: Path, runs_root: Path, network: Network) -> list[
     sites_root, runs_root = Path(sites_root), Path(runs_root)
     if network.gateway_ip is not None and network.gateway_mac is None:
         raise CoverRefused("", GATEWAY_RETRY)    # half a read: no stable identity to compare
+    if route_unread(network):                    # NEXT 434 (r2 NIT-D): nor an unread default route
+        raise CoverRefused("", ROUTE_UNREAD)
     net = ipaddress.IPv4Network(network.cidr)
     mac = (network.gateway_mac or "").lower() or None
     keys = {site_key(network.cidr, network.gateway_mac, n) for n in range(MAX_N + 1)}

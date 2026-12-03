@@ -317,6 +317,20 @@ def parse_arp_scan(text: str) -> dict[str, str]:
     return found
 
 
+def parse_ip_subnets(text: str) -> list[ipaddress.IPv4Network]:
+    """`ip -4 -o addr show` -> the subnet of EVERY inet line, in order (NEXT 434 safety r0 Minor 2): parse_ip_addr keys
+    by address, so the same address on two interfaces (lo /32 and eth0 /24) kept only the first one's subnet."""
+    found = []
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) >= 4 and fields[2] == "inet":
+            try:
+                found.append(ipaddress.IPv4Interface(fields[3]).network)
+            except ValueError:
+                continue
+    return found
+
+
 def parse_ip_addr(text: str) -> dict[str, tuple[str, ipaddress.IPv4Network]]:
     """`ip -4 -o addr show` -> address -> (interface, the subnet it is on)."""
     found = {}

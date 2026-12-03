@@ -28,6 +28,8 @@ from scanengine.site import Site
 
 FREE_RUN_MAX = timedelta(hours=8)          # ONECLICK-1: the guard stops a free run after this
 NARROW = "one network per scan; narrow scope.allow"
+# NEXT 434 (r2 NIT-C): an address that reaches every host on the link is taken out, not narrowed to
+TAKE_OUT = "it is not one host on the link: take it out of scope.allow"
 NO_AUTHORITY = ("no engagement and no acknowledgement: run scan quickstart --site {site} "
                 "(free/internal) or pass --engagement ID")
 
@@ -143,7 +145,7 @@ def _leaks(allowed: ipaddress.IPv4Network, network: Network, addr_text: str,
         # so a host that prints no route type (macOS) is refused too
         for edge, what in ((own.broadcast_address, "broadcast"), (own.network_address, "network")):
             if edge in allowed:
-                return [f"{edge} in {allowed} is {network.iface}'s {what} address ({own}), not one host: {NARROW}"]
+                return [f"{edge} in {allowed} is {network.iface}'s {what} address ({own}), not one host: {TAKE_OUT}"]
     for ip in _probe_ends(allowed, set(attached)):     # never this machine's own address (they answer `local`)
         route = parse_route_get(ask_route(ip))
         via, dev = (route.via, route.dev) if route else (None, None)
@@ -152,7 +154,7 @@ def _leaks(allowed: ipaddress.IPv4Network, network: Network, addr_text: str,
         if route.kind not in (None, "unicast"):
             # NEXT 433 OD-2: a typed answer (broadcast, local, multicast...) is not a host on the link: a /32 or
             # /31 holding the link's broadcast address would probe every host on it, denied and fragile included
-            return [f"{ip} in {allowed} is answered as {route.kind}, not as one host on {network.iface}: {NARROW}"]
+            return [f"{ip} in {allowed} is answered as {route.kind}, not as one host on {network.iface}: {TAKE_OUT}"]
         if via == "?":
             return [f"part of {allowed} is routed through a gateway this check could not read, not on "
                     f"{network.iface}'s own link: {NARROW}"]
