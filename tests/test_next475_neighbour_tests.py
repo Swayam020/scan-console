@@ -6,7 +6,6 @@ absent from this repo. Unit tests use a temporary git repo of made-up files only
 from __future__ import annotations
 
 import os
-import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -135,18 +134,27 @@ def test_includes_the_changed_test_file_itself(tmp_path):
     assert "tests/test_widget.py" in got
 
 
+def test_selects_a_test_of_a_renamed_module(tmp_path):
+    repo = _init_repo(tmp_path)
+    (repo / "pkg" / "oldmod.py").write_text("def greet():\n    return 'hi'\n")
+    (repo / "tests" / "test_old.py").write_text(
+        "import pkg.oldmod\n\ndef test_greet():\n    assert 'pkg.oldmod'\n"
+    )
+    _commit(repo, "add oldmod")
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "mv", "pkg/oldmod.py", "pkg/newmod.py")
+    _commit(repo, "rename oldmod to newmod")
+    got = nt.select_tests(repo, base, "HEAD")
+    assert "tests/test_old.py" in got
+
+
 def test_too_broad_prints_the_message_and_runs_nothing(tmp_path):
     repo = _init_repo(tmp_path)
     base = _git(repo, "rev-parse", "HEAD").strip()
-    # A line that every extra test file also contains would exceed 25%.
-    # Instead, change a token present in every dummy test file.
-    for i in range(12):
-        # already "assert True" in each — add a shared needle via a module all tests import? 
-        pass
     (repo / "pkg" / "widget.py").write_text(
         "def greet():\n    return 'hi'\n\nSHARED_TOKEN_FOR_EVERY_EXTRA_TEST = 1\n"
     )
-    # put the token into every extra test so selection is huge
+    # put the token into every extra test so selection is huge (changed test files, tier 1)
     for i in range(12):
         p = repo / "tests" / f"test_extra_{i}.py"
         p.write_text(f"SHARED_TOKEN_FOR_EVERY_EXTRA_TEST = {i}\ndef test_ok_{i}():\n    assert True\n")
@@ -154,6 +162,31 @@ def test_too_broad_prints_the_message_and_runs_nothing(tmp_path):
     code, line = nt.run(repo, base, "HEAD", python=Path(sys.executable))
     assert code == 0
     assert line.strip() == TOO_BROAD
+
+
+def test_list_prints_the_selection_and_runs_nothing(tmp_path):
+    repo = _init_repo(tmp_path)
+    base = _git(repo, "rev-parse", "--short", "HEAD").strip()
+    (repo / "pkg" / "widget.py").write_text("def greet():\n    return 'hello'\n\nOLD_HELPER = 1\n")
+    _commit(repo, "change widget")
+    code, line = nt.run(repo, base, "HEAD", python=Path(sys.executable), list_only=True)
+    assert code == 0
+    files = [l for l in line.splitlines() if l.startswith("tests/")]
+    assert "tests/test_widget.py" in files
+    assert "neighbour-tests:" not in line
+    assert not (repo / ".pytest_cache").exists()
+
+
+def test_a_collection_error_is_reported_as_failed(tmp_path):
+    repo = _init_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    path = repo / "tests" / "test_widget.py"
+    path.write_text("def test_broken(\n")
+    _commit(repo, "break the test file")
+    code, line = nt.run(repo, base, "HEAD", python=Path(sys.executable))
+    assert code != 0
+    assert "errors" in line and "rc " in line
+    assert "0 passed, 0 failed, 0 errors" not in line
 
 
 def test_the_script_does_not_write_to_the_worktree(tmp_path):
@@ -190,6 +223,22 @@ def test_accept_461_selects_item4_polish():
     assert "tests/test_ui_item4_polish.py" in got
 
 
+@pytest.mark.skipif(not _has("f1ac077b", "8a65d984"), reason="acceptance commits absent")
+def test_accept_461_run_line():
+    """Pin the run() output for 461, using /bin/true so pytest does not run."""
+    tier1, tier2 = nt.select_tiers(ROOT, "f1ac077b", "8a65d984")
+    item4 = "tests/test_ui_item4_polish.py"
+    # Tier 1 does not select item4 (only basename/stem does). Combined is over the
+    # cap, so run() drops tier 2 and prints the honest "tier 2 too broad" line.
+    assert item4 not in tier1 and item4 in tier2
+    code, line = nt.run(ROOT, "f1ac077b", "8a65d984", python=Path("/bin/true"))
+    assert code == 0
+    assert line == (
+        "neighbour-tests: 54 files, 0 tests, 0 passed, 0 failed, 0 errors, "
+        "rc 0, base f1ac077b; tier 2 (basename) too broad: 135 files not run"
+    )
+
+
 @pytest.mark.skipif(not _has("25bfd8f4", "512367fd"), reason="acceptance commits absent")
 def test_accept_458a_selects_feed_and_role_tests():
     """C12: the 458a branch at 512367fd missed these two neighbours.
@@ -202,3 +251,11 @@ def test_accept_458a_selects_feed_and_role_tests():
     got = nt.select_tests(ROOT, "25bfd8f4", "512367fd")
     assert "tests/test_next235_feed_worst_node.py" in got
     assert "tests/test_next319_role_words.py" in got
+
+
+@pytest.mark.skipif(not _has("25bfd8f4", "512367fd"), reason="acceptance commits absent")
+def test_accept_458a_run_line():
+    """Pin the run() output for main..458a, using /bin/true so pytest does not run."""
+    code, line = nt.run(ROOT, "25bfd8f4", "512367fd", python=Path("/bin/true"))
+    assert code == 0
+    assert line == "too broad: the hand-off full suite covers it"
