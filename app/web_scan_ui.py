@@ -27,8 +27,10 @@ hands it to `ScanManager.cancel_answer`, which drops that held `ask` or `choose`
 It launches, stops and signals nothing.
 
 `GET /api/scan/state` is the page's one poll: the phase (`quickstart_phase`), the held answer as the
-engine wrote it with its id while it is the phase's, the log tail of a call that left no answer, and
-the run (`manager.status`) once there is a run folder to read. Every answer these handlers make,
+engine wrote it with its id while it is the phase's, the log tail of a call that left no answer, the
+run (`manager.status`) once there is a run folder to read, and `stop_ready`: the `{site, run_id}` of
+a dead engine's run whose recorded tool groups refused a start (`manager.stop_needed`, NEXT 468), so
+/ui offers that run's Stop — the same `action=stop` POST — while it can still clear them. Every answer these handlers make,
 their own errors included, is `Cache-Control: no-store` and strict JSON (a NaN anywhere becomes
 null; an answer the body cannot be encoded with is not shown). The framework's own refusals before a
 handler runs (a 405, a 422 for a malformed form, the host guard's 400/403) are not these handlers'
@@ -235,7 +237,8 @@ def state(request: Request):
     for anything else None/False/False/False/None, except `stopping` True and the stop's `kind` on an
     idle or answered phase while this console's stop is still answering, T08b r3), and `stop_note`: the sentence while a failed
     stop's tool lives on or cannot be checked (O-1), else null; `stop_failed_run`: 'site/run id' of that failed stop's run, else
-    null (NEXT 201 edge)."""
+    null (NEXT 201 edge); `stop_ready`: `{site, run_id}` of a dead engine's run whose recorded tool groups refused a start
+    (NEXT 468, `manager.stop_needed`), else null — the page offers that run's Stop while it is set."""
     if request.url.query:
         raise HTTPException(status_code=400, detail=NO_QUERY, headers=NO_STORE)
     c = console(request)
@@ -258,7 +261,8 @@ def state(request: Request):
     body = {"phase": phase["phase"], "site": phase.get("site"), "run_id": phase.get("run_id"),
             "here": phase.get("here") is True, "answer": obj, "answer_id": answer_id,
             "log_tail": log_tail, "run": _run(c, phase.get("site"), phase.get("run_id")),
-            **stop_fields(phase), "stop_note": phase.get("stop_note"), "stop_failed_run": _failed_run(phase)}
+            **stop_fields(phase), "stop_note": phase.get("stop_note"), "stop_failed_run": _failed_run(phase),
+            "stop_ready": c.manager.stop_needed()}
     # the bytes really sent: _strict checks the answer at its own depth, with ASCII escapes, so a lone
     # surrogate (an engine's os.fsdecode'd path, json.dumps'd; a run.json's own string) or an answer
     # one level inside the nesting limit passes it and still fails here. Rather than a 500 with no

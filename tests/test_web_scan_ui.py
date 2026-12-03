@@ -24,7 +24,8 @@ from app.manager import CHOOSE_A_LISTED_SITE, STALE_SCREEN
 from app.security import LAN_ROUTE_PATTERNS
 from app.web_scan_ui import NOT_SHOWN
 from scanengine.run import StageState
-from test_manager import SITE, STARTED, plant_run, wait_until
+from test_manager import (RUN_TOOLS, SITE, STARTED, fake_proc, plant_pgids, plant_run,  # noqa: F401
+                          wait_until)
 from test_manager_quickstart import (ACME_ACK, BETA_ACK, HELD_ID, NET, OLD_ID, OTHER, STALE, THIRD,  # noqa: F401
                                      TOKEN, Plants, QsLauncher, Recorder, ask_obj, choose_obj, cover_obj,
                                      SYNTH_SITE, held, plants, removes)
@@ -329,7 +330,8 @@ def test_use_site_with_an_unlisted_name_is_409(rec_rig):
 # --- GET /api/scan/state (pinned 7, 2b) ----------------------------------------------------------
 
 STOP_KEYS = {"kind", "stoppable", "stopping", "stop_failed", "stop_phase"}       # P2 Task 2
-STATE_KEYS = {"phase", "site", "run_id", "here", "answer", "answer_id", "log_tail", "run", *STOP_KEYS, "stop_note", "stop_failed_run"}
+STATE_KEYS = {"phase", "site", "run_id", "here", "answer", "answer_id", "log_tail", "run", *STOP_KEYS,
+              "stop_note", "stop_failed_run", "stop_ready"}
 RUN_KEYS = {"state", "step", "steps", "started", "elapsed_s", "site_name", "step_name", "step_pct", "step_over"}
 
 
@@ -340,7 +342,7 @@ def test_state_phases_on_the_fake_engine(qs_rig, roots, tmp_path, lan_client):
     assert idle == {"phase": "idle", "site": None, "run_id": None, "here": False, "answer": None,
                     "answer_id": None, "log_tail": None, "run": None,
                     "kind": None, "stoppable": False, "stopping": False, "stop_failed": False,
-                    "stop_phase": None, "stop_note": None, "stop_failed_run": None}
+                    "stop_phase": None, "stop_note": None, "stop_failed_run": None, "stop_ready": None}
 
     gate = tmp_path / "go"
     qs_rig.launcher.env["FAKE_QS_HOLD"] = str(gate)
@@ -544,6 +546,9 @@ class PhaseOnly:
     def status(self, site, run_id):
         return None
 
+    def stop_needed(self):                               # NEXT 468: no dead run's Stop offered
+        return None
+
 
 def test_state_not_shown_is_only_said_of_an_answered_phase(rec_rig):
     """T3 high NIT-3: a `running` phase whose site cannot be encoded (a run folder's name: _run_dirs does not
@@ -645,6 +650,9 @@ class FlipManager:
         return self.helds.pop(0)
 
     def status(self, site, run_id):
+        return None
+
+    def stop_needed(self):                               # NEXT 468: no dead run's Stop offered
         return None
 
 
@@ -794,6 +802,34 @@ def test_a_cleanup_that_raises_fails_closed(rec_rig, stop_spy):
     body = strict(r)
     assert r.status_code == 409 and r.headers["cache-control"] == NO_STORE
     assert body["error"] == "not_stopped" and "/data" not in body["detail"]
+
+
+def test_next468_a_refused_start_offers_the_stop_for_that_run_and_it_clears_it(rec_rig, roots, fake_proc):
+    """468-BLOCK-3D end to end (pen 3 Dec): a dead engine's recorded group refuses a start; the refusal names
+    the earlier scan; the state route offers its Stop (stop_ready); that Stop (the same POST) kills the group
+    and marks the run stopped; then a start is accepted."""
+    runs, _sites = roots
+    run_dir = plant_run(runs, OLD_ID, state="running", tools=RUN_TOOLS,
+                        stages={"discover": StageState(state="running", started=STARTED)})
+    plant_pgids(run_dir, 7001)
+    seen = fake_proc(leaders={7001}, exes={7001: "/usr/bin/nmap"})
+    r = rec_rig.post("start")
+    body = strict(r)
+    assert r.status_code == 409 and body["error"] == "running"
+    assert (body["site"], body["run_id"]) == (SITE, OLD_ID)
+    assert body["detail"] == manager_module.DEAD_RUN_LEFT_RUNNING
+    s = rec_rig.state()
+    assert s["phase"] == "idle"                          # no live run: the Stop is offered for the dead one
+    assert s["stop_ready"] == {"site": SITE, "run_id": OLD_ID}
+    assert rec_rig.launcher.calls == []
+    r = rec_rig.post("stop", run=OLD_ID)                 # the same Stop POST, for that run
+    assert r.status_code == 202 and r.headers["cache-control"] == NO_STORE
+    assert strict(r) == {"stopped": OLD_ID, "status": "cleaned",
+                         "cleanup": {"cleared": 1, "already_gone": 0, "left": 0, "junk": 0}}
+    assert seen.killed == [7001]
+    assert rec_rig.state()["stop_ready"] is None         # the run is stopped: no Stop offered
+    r = rec_rig.post("start")                            # and a start is accepted now
+    assert r.status_code == 202 and "run_id" in strict(r)
 
 
 def test_stop_without_a_manager_is_503(rec_rig):

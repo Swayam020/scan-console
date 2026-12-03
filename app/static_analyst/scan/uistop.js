@@ -74,6 +74,9 @@ export function mount(before, { site, runId, token, live }) {
   const fromOwn = (st) => {
     last = st;
     const own = st && st.here === true && st.site === site && st.run_id === runId ? st : null;
+    // NEXT 468: a dead engine's run whose recorded tool groups refused a start (the state route's stop_ready). Its
+    // Stop clears them (the same POST, no new path), so the button is offered for that run too.
+    const ready = Boolean(st && st.stop_ready && st.stop_ready.site === site && st.stop_ready.run_id === runId);
     const text = st && typeof st.stop_note === 'string' && st.stop_note ? st.stop_note : '';
     // item 31 b (R3: "stop it by hand" twice): every note the server sends says the by-hand step itself ("…: stop it by hand",
     // "check by hand…", manager.py). Such a note drops the lead and opens the sentence, first letter up (display only); a note
@@ -99,7 +102,8 @@ export function mount(before, { site, runId, token, live }) {
     // never sits beside a finished run. Never on a blip (one stoppable false while the run is live): the box is not yanked away
     // while the user moves to Yes. A read that failed (st null) proves nothing. Nothing is sent. Focus moves only if it was in the
     // confirm: to the page, as K3 does when "Stop scan" is gone.
-    const runOver = !live() || Boolean(st && (st.here !== true || st.site !== site || st.run_id !== runId));
+    // NEXT 468: a ready dead run is over by definition, and its Stop is the point: the confirm stays open for it.
+    const runOver = !ready && (!live() || Boolean(st && (st.here !== true || st.site !== site || st.run_id !== runId)));
     if (confirming && !pending && runOver) {
       const inside = confirm.contains(document.activeElement);
       confirming = false; confirm.hidden = true;
@@ -107,6 +111,7 @@ export function mount(before, { site, runId, token, live }) {
     }
     if (answered || confirming) return;
     if (pending) { show(own && own.stop_phase === 'finishing_report' ? 'finishing' : 'stopping'); return; }
+    if (!own && ready) { show('button'); return; }
     if (!own) { show(slotFailed ? 'failed' : slotStopping ? 'stopping' : null); return; }
     if (own.stop_failed === true) { show('failed'); return; }
     if (own.stopping === true) { show(own.stop_phase === 'finishing_report' ? 'finishing' : 'stopping'); return; }
@@ -159,7 +164,8 @@ export function mount(before, { site, runId, token, live }) {
     // poll on a finished run with "Stop scan" showing): read once more, now
     if (again && !inflight) { again = false; poll(); return; }
     const out = Boolean(last && (last.stopping === true || last.stop_failed === true));
-    const ms = live() || pending || out ? LIVE_POLL_MS : !note.hidden ? NOTE_POLL_MS : 0;
+    const ready = Boolean(last && last.stop_ready && last.stop_ready.site === site && last.stop_ready.run_id === runId);
+    const ms = live() || pending || out || ready ? LIVE_POLL_MS : !note.hidden ? NOTE_POLL_MS : 0;   // NEXT 468: while the Stop is offered
     if (ms) { clearTimeout(timer); timer = setTimeout(poll, ms); }
   }
 

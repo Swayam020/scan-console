@@ -186,17 +186,21 @@ def test_the_cleanup_never_reads_another_runs_folder(runs_root, fake_proc):
 
 def test_a_start_is_refused_while_a_dead_engines_recorded_group_is_alive(runs_root, fake_proc):
     """The same read _stop_dead_engine kills by: the run's own tool-pgids, each leader checked as one of
-    the run's own tools. A live recorded group refuses any start, and the refusal says Stop clears it."""
+    the run's own tools. A live recorded group refuses any start; the refusal names the earlier scan and
+    the Stop that clears it, and the state route's stop_needed names that same run."""
     run_dir = running_folder(runs_root, tools=RUN_TOOLS)
     plant_pgids(run_dir, 4071)
-    fake_proc(leaders={4071}, exes={4071: "/usr/bin/nmap"})
+    seen = fake_proc(leaders={4071}, exes={4071: "/usr/bin/nmap"})
     m = ScanManager(runs_root)
     with m._lock:
         with pytest.raises(manager_module.ToolLeftRunning) as refused:
             m._refuse_start_locked()
     assert str(refused.value) == manager_module.DEAD_RUN_LEFT_RUNNING
     assert (refused.value.site, refused.value.run_id) == (SITE, RUN_ID)
-    assert "Stop" in str(refused.value)
+    assert "stop the earlier scan" in str(refused.value) and "clear its leftover tools" in str(refused.value)
+    assert m.stop_needed() == {"site": SITE, "run_id": RUN_ID}
+    seen.leaders.discard(4071)                          # the operator kills the group by hand: the offer drops
+    assert m.stop_needed() is None
 
 
 def test_the_stop_clears_the_block_and_then_a_start_is_allowed(runs_root, fake_proc):
@@ -207,9 +211,11 @@ def test_the_stop_clears_the_block_and_then_a_start_is_allowed(runs_root, fake_p
     with m._lock:
         with pytest.raises(manager_module.ToolLeftRunning):
             m._refuse_start_locked()
+    assert m.stop_needed() == {"site": SITE, "run_id": RUN_ID}
     report = m.stop_stale_run(RUN_ID)
     assert report == {"cleared": 1, "already_gone": 0, "left": 0, "junk": 0}
     assert seen.killed == [4081]
+    assert m.stop_needed() is None                      # the run is stopped: no Stop offered
     with m._lock:
         m._refuse_start_locked()                       # nothing raises: a start is accepted
 
@@ -264,5 +270,6 @@ def test_a_dead_runs_unreadable_tool_record_refuses_the_start(breaking, runs_roo
             m._refuse_start_locked()
     assert str(refused.value) == manager_module.TOOLS_UNCHECKED
     assert (refused.value.site, refused.value.run_id) == (SITE, RUN_ID)
+    assert m.stop_needed() is None                     # cannot be checked: no Stop promised (by hand)
     if (run_dir / "tool-pgids").is_dir():              # teardown reads it as a file
         (run_dir / "tool-pgids").rmdir()

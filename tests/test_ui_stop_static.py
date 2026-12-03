@@ -43,11 +43,16 @@ def test_stop_button_only_from_own_stoppable_not_stopping():
     code = _code(UISTOP.read_text())
     from_own = _between(code, "const fromOwn = (st) => {", "\n  };")
     assert "const own = st && st.here === true && st.site === site && st.run_id === runId ? st : null;" in from_own
-    assert from_own.count("show('button')") == 1
+    # NEXT 468: the one other source is the state route's stop_ready, naming THIS run (a dead engine's recorded groups
+    # a refused start named); the button still opens the same confirm and sends the same one POST.
+    assert from_own.count("show('button')") == 2
+    assert "const ready = Boolean(st && st.stop_ready && st.stop_ready.site === site && st.stop_ready.run_id === runId);" in from_own
+    assert "if (!own && ready) { show('button'); return; }" in from_own
     assert "if (own.stoppable === true && own.stopping !== true) { show('button'); return; }" in from_own
     order = ["if (!own) { show(slotFailed ? 'failed' : slotStopping ? 'stopping' : null); return; }", "if (own.stop_failed === true) { show('failed'); return; }",
              "if (own.stopping === true) {", "if (own.stoppable === true", "show(live() ? 'not-yet' : null);"]   # T07d: no button without own
     assert [from_own.index(o) for o in order] == sorted(from_own.index(o) for o in order)
+    assert from_own.index("if (!own && ready)") < from_own.index(order[0])          # NEXT 468: before the no-button branch
 
 
 def test_stop_needs_a_confirm_click():
@@ -102,8 +107,9 @@ def test_confirm_survives_the_poll():
     assert "if (answered || confirming) return;" in from_own
     assert from_own.index("if (answered || confirming) return;") < from_own.index("show(")
     # NEXT 305b (pen on review c5438d27 N4): the one place fromOwn touches the confirm is this close, byte for byte: never while a
-    # POST is out, only when the run itself is over (DECIDE-NIGHT-30N item 6: never on a stoppable blip); it hides the confirm, sends nothing
-    close = ("    const runOver = !live() || Boolean(st && (st.here !== true || st.site !== site || st.run_id !== runId));\n"
+    # POST is out, only when the run itself is over (DECIDE-NIGHT-30N item 6: never on a stoppable blip); it hides the confirm, sends
+    # nothing. NEXT 468: not while stop_ready offers this dead run's Stop (the run is over by definition; the Stop is the point).
+    close = ("    const runOver = !ready && (!live() || Boolean(st && (st.here !== true || st.site !== site || st.run_id !== runId)));\n"
              "    if (confirming && !pending && runOver) {\n"
              "      const inside = confirm.contains(document.activeElement);\n"
              "      confirming = false; confirm.hidden = true;\n"
@@ -125,7 +131,8 @@ def test_the_failed_stop_note_comes_from_the_state_route_and_survives_a_reload()
     assert from_own.index("note.hidden") < from_own.index("if (answered || confirming) return;")
     poll = _between(code, "async function poll() {", "\n  }\n")
     assert poll.count("getJSON('/api/scan/state')") == 1
-    assert "const ms = live() || pending || out ? LIVE_POLL_MS : !note.hidden ? NOTE_POLL_MS : 0;" in poll   # T07d: and while a stop is out
+    # T07d: and while a stop is out; NEXT 468: and while the offered Stop stands (its state may clear it)
+    assert "const ms = live() || pending || out || ready ? LIVE_POLL_MS : !note.hidden ? NOTE_POLL_MS : 0;" in poll
     assert "const LIVE_POLL_MS = 2000, NOTE_POLL_MS = 10000;" in code
     assert code.rstrip().endswith("}") and "\n  poll();\n" in code             # asked once at mount: a reload shows the note
 
