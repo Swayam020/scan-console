@@ -289,7 +289,8 @@ def test_the_context_holds_exactly_the_keys_the_template_asks_for(tmp_path, site
                         # the main report v2's blocks (NEXT 168 step 3), rendered by report-main.html
                         "areas", "plan", "network", "glance",
                         "versions_not_exact",                                 # NEXT 168 R3: page 5's FIX 2 count
-                        "ai_cited"}                                           # NEXT 168 R6: the cited AI slots
+                        "ai_cited",                                           # NEXT 168 R6: the cited AI slots
+                        "kev_first"}                                          # NEXT 465: KEV-first block
 
 
 def test_meta_describes_the_run_in_the_site_timezone(tmp_path, site):
@@ -348,7 +349,7 @@ def test_kpis_are_counted_from_the_run_files(tmp_path, site):
         # M7 Task 17: the devices with no role, a count the devices tile's caption carries; every
         # host in this inventory was labelled, so it is nought and not absent.
         "unknown_role": 0,
-        "agents": {"checked": True, "devices": 1, "addresses": 2, "not_reporting": 0},
+        "agents": {"checked": True, "devices": 1, "addresses": 2, "not_reporting": 0, "status_unknown": 0},
         "findings_by_severity": {"critical": 1, "high": 1, "medium": 0, "low": 0, "info": 1},
         "high_or_critical": 2, "alerts_from_scan": 7,
         # B9 items 1-3 (pen 29 Nov): the camera is fragile, so every count says what it covers
@@ -411,7 +412,7 @@ def test_coverage_lists_agents_and_hosts_without_one_grouped_by_role(tmp_path, s
         "checked": True,
         "siem_configured": True,               # this site's site.yml names a SIEM; see the next test
         "with_agent": [{"id": "192.0.2.5", "name": "FILE01", "agent_name": "file01.lab"}],
-        "not_reporting": [],
+        "not_reporting": [], "status_unknown": [],
         "without_agent_by_role": {"workstation": ["192.0.2.9"]},
         "without_agent_other": ["192.0.2.7"],
         "previous_agents": [],                   # FM1: no address here was handed on from an agent
@@ -657,7 +658,7 @@ def test_hosts_whose_agent_state_was_never_looked_at_read_as_not_checked(tmp_pat
     unchecked = [dict(d, wazuh=None, wazuh_checked=False) for d in DEVICES]
     ctx = build_ctx(tmp_path, site, over={"inventory.json": unchecked, "wazuh.json": None})
     assert ctx["kpis"]["agents"] == {"checked": False, "devices": 0, "addresses": 0,
-                                     "not_reporting": 0}
+                                     "not_reporting": 0, "status_unknown": 0}
     assert ctx["coverage"]["checked"] is False
     assert ctx["coverage"]["with_agent"] == []
     assert "SIEM agent coverage was not checked in this run" in ctx["summary_points"]

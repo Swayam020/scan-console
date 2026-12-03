@@ -355,6 +355,9 @@ class Grammar:
         return [*out[:head], *pre, *out[head:]] + list(self.forced), targets
 
 
+SSH_AUDIT_FORCED = ("--skip-rate-test",)       # NEXT 442: never the DHEat connection-rate burst
+
+
 NUCLEI_EXCLUDED_TAGS = "intrusive,dos,fuzz,fuzzing,default-login,rce,sqli,oast,headless"
 # NEXT 361: the keys of a nuclei hit that hold the raw exchange. -omit-raw (forced below) drops request + response;
 # curl-command stays under it and repeats the request, which can carry a value the device returned (a later request of
@@ -471,10 +474,16 @@ GRAMMARS.update({
         defaults_before=(("--ip", "one"),),      # one pin per call: --ip is not repeatable
         name_pinned="--ip",
         single_target_last=True),
+    # ssh-audit: the stage sends one ip:port per call (a second target makes ssh-audit exit 2, auditing nothing).
+    # NEXT 442: --skip-rate-test is forced on every call. Without it, a standard audit of
+    # a server offering any Diffie-Hellman key exchange ends with ssh-audit's DHEat rate test, 3 sockets at once opening
+    # up to 38 connections in 1.5 s (ssh_audit.py:1230-1235, pinned v3.9.0): a burst, not an audit. The caller cannot
+    # give or drop it (it is not in `bare`); argparse reads it before the target.
     "ssh-audit": Grammar(
         bare=frozenset({"-j"}),
         valued={"-p": int_between(1, 65535)},
-        positional=target_ip),
+        positional=target_ip,
+        forced_before=SSH_AUDIT_FORCED),
     # ping: the discover stage's per-host TTL probe, the loudest call being one echo request.
     # A fragile host can take exactly that, so fragility is no reason to refuse: the stage's own
     # live-host list is the limiter. No other flag — no spacing, packet size or own TTL — and
@@ -696,7 +705,9 @@ GRAMMARS["testssl-mass"] = MassTestsslGrammar(
 SIEM_SSH_OPTIONS = ("-q", "-o", "StrictHostKeyChecking=accept-new",
                     "-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=password",
                     "-o", "NumberOfPasswordPrompts=1")
-SIEM_REMOTE = "sudo python3 -"         # the script comes on stdin; only read-only scripts are sent
+# the script comes on stdin; only read-only scripts are sent. -I (NEXT 432 O1): isolated, so the ssh user's cwd is not
+# on sys.path (a json.py planted there ran as root under `python3 -`), and no user site or PYTHON* variable is read
+SIEM_REMOTE = "sudo python3 -I -"
 
 
 def vet_siem_ssh(args: list[str], siem_host: str | None) -> tuple[list[str], list[str]]:
@@ -706,7 +717,7 @@ def vet_siem_ssh(args: list[str], siem_host: str | None) -> tuple[list[str], lis
     call), and never option-shaped even then: site.py refuses such a host at load (M1) and this is
     the second wall. A script argument is what AGENTS_PY / ALERTS_PY take — a UTC stamp, an address —
     so one that starts with '-' or carries a control character is refused rather than relied on to
-    be harmless. The remote command is the fixed `sudo python3 -` plus each argument shell-quoted,
+    be harmless. The remote command is the fixed `sudo python3 -I -` plus each argument shell-quoted,
     built here and never taken from the caller; `--` ends ssh's options right before the host."""
     args = list(args)
     if not args:

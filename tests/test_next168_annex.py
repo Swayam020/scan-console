@@ -46,7 +46,16 @@ def test_every_sentence_of_the_appendices_is_moved_verbatim(cls):
                  "the operating system vendor's own security data shows the exact package build each service reports already carries the fix",
              "<b>distro</b> is a match on the exact Ubuntu package version":
                  "<b>distro</b> (Ubuntu) means Confirmed (see below)",
-             "its distro has not shipped a fix yet": "its vendor has not shipped a fix yet"}
+             "its distro has not shipped a fix yet": "its vendor has not shipped a fix yet",
+             # NEXT 461 (review 461-R1-3D MUST-2): the fifth possible reason joins both legends
+             "(a known-exploited one is listed first); <b>distro-patched, unverified</b>":
+                 "(a known-exploited one is listed first); <b>version seen in the web server's response</b>, "
+                 "a match on a product version the web server announced in its response (a header, or a "
+                 "page it served) with no package data, which a vendor may have patched without changing "
+                 "it, so it needs a check (a known-exploited one is listed first); <b>distro-patched, unverified</b>",
+             "(version banner only, distro-patched unverified, SSH client-side, disputed in NVD)":
+                 "(version banner only, version seen in the web server's response, distro-patched "
+                 "unverified, SSH client-side, disputed in NVD)"}
 
     def as_ruled(t):
         for old, new in ruled.items():
@@ -64,6 +73,9 @@ def test_every_title_is_today_s_appendix_heading():
         elif letter == "I":     # NEXT 317 (DECIDE-NIGHT-30N 22): "the distro's own" becomes "the operating system vendor's own"
             assert "Appendix I — CVEs the distro's own security data rules out</h2>" in MAIN
             assert title == "CVEs the operating system vendor's own security data rules out"
+        elif letter == "F":     # NEXT 432 r1 critical SHOULD-A: the count holds unknown-status agents too: "not active"
+            assert "Appendix F — SIEM agents not reporting</h2>" in MAIN
+            assert title == "SIEM agents not active"
         elif letter == "CVE":
             assert "2b Known vulnerabilities (CVEs)</h2>" in MAIN and title == "Known vulnerabilities (CVEs)"
         else:
@@ -117,7 +129,7 @@ def test_an_empty_siem_register_is_said_and_never_reads_every_agent_reporting(tm
                fleet={"registered": 0, "active": 0, "agents": [], "line": "0 agents registered"})
     assert _idx(ctx)["F"]["word"] == "no agents registered"
     f = _section(render_annex(ctx), "F")
-    assert "the SIEM has no registered agent" in f and "every registered agent is reporting" not in f
+    assert "the SIEM has no registered agent" in f and "every registered agent is active" not in f
 
 
 def test_a_web_stage_that_did_not_finish_reads_not_checked_never_zero(tmp_path, site):

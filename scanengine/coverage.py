@@ -33,15 +33,15 @@ COVERAGE_KEYS = ("dark_agent_severity_inscope", "dark_agent_severity_offscope",
                  "ignore_dark_older_than_days")
 
 TEXT = {
-    RULE_IN: ("SIEM agents last seen on the assessed network are not reporting",
+    RULE_IN: ("SIEM agents last seen on the assessed network are not active",
               "Locate each agent (it may be powered off or on a new DHCP address) and restart or "
               "re-enrol it, or retire the registration if the host is decommissioned. A live host "
               "with a dark agent is unmonitored."),
-    RULE_OUT: ("SIEM agents registered outside the assessed scope are not reporting",
+    RULE_OUT: ("SIEM agents registered outside the assessed scope are not active",
                "Outside this engagement's approved scope (remote, roaming, denied or not approved "
                "addresses). Locate each with its owner: restart or re-enrol the agent, or retire "
                "the registration if the endpoint is gone."),
-    RULE_UNKNOWN: ("SIEM agents with no usable registered address are not reporting",
+    RULE_UNKNOWN: ("SIEM agents with no usable registered address are not active",
                    "Find each endpoint by its agent name (it may never have connected) and enrol "
                    "it properly, or retire the registration. Its address cannot be placed in or "
                    "out of scope."),

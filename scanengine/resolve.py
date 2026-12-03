@@ -26,6 +26,7 @@ V6 = "IPv6 not scanned"             # an AAAA record: recorded, and never probed
 NOT_PROBED = "never probed"         # loopback, link-local, unspecified, multicast, reserved
 PRIVATE_OUTSIDE = "private, outside scope.allow"    # a LAN address the site does not hold
 SCANNER = "this scanner"            # one of the scanner's own addresses
+LINK_EDGE = "a broadcast or network address of this machine's link"    # NEXT 434: reaches every host on it
 
 _Net = ipaddress.IPv4Network
 # no name ever makes these a target, whatever scope.allow says (169.254.169.254 is cloud metadata)
@@ -96,15 +97,16 @@ class Targets:
 def resolve_targets(names: Iterable[str], scope: Scope, *, resolve: Resolver = a_records,
                     resolve_v6: Resolver = aaaa_records, now: Callable[[], str] = now_iso,
                     patterns: Sequence[HostPattern] = (),
-                    exclude: Iterable[str] = ()) -> Targets:
+                    exclude: Iterable[str] = (), edges: Iterable[str]) -> Targets:
     """Each name once, in the order it was said: a name keeps the addresses `_refusal` leaves it
-    (`exclude` = the scanner's own addresses), and is refused when none of them are left."""
-    patterns, exclude = tuple(patterns), frozenset(exclude)
+    (`exclude` = the scanner's own addresses, `edges` = its links' broadcast and network addresses,
+    scope.link_edges, NEXT 434), and is refused when none of them are left."""
+    patterns, exclude, edges = tuple(patterns), frozenset(exclude), frozenset(edges)
     items, refused_names = [], []
     for name in names:
         answered = [a for a in (resolve(name) or []) if parse_ipv4(a)]
         refused = [{"address": a, "reason": why} for a in answered
-                   if (why := _refusal(scope, a, exclude))]
+                   if (why := _refusal(scope, a, exclude, edges))]
         dropped = {r["address"] for r in refused}
         kept = [a for a in answered if a not in dropped]
         refused += [{"address": a, "reason": V6} for a in (resolve_v6(name) or [])]
@@ -129,7 +131,7 @@ def run_target_label(range_text: str | None, names: Iterable[str]) -> str:
     return f"{range_text} + {hosts}" if range_text else hosts
 
 
-def _refusal(scope: Scope, addr_text: str, exclude: frozenset[str]) -> str:
+def _refusal(scope: Scope, addr_text: str, exclude: frozenset[str], edges: frozenset[str]) -> str:
     """Why a resolver answer is not this run's to probe, '' when it is. `Scope.allows` is not the
     test: a name may resolve outside scope.allow (the CDN case), but only to a public address — a
     private one must be the site's own (scope.allow, the engagement's ranges aside, since the
@@ -141,6 +143,8 @@ def _refusal(scope: Scope, addr_text: str, exclude: frozenset[str]) -> str:
         return NOT_PROBED
     if addr_text in exclude:
         return SCANNER
+    if addr_text in edges:
+        return LINK_EDGE
     if any(addr in n for n in PRIVATE) and not any(addr in a for a in scope.allow):
         return PRIVATE_OUTSIDE
     return ""

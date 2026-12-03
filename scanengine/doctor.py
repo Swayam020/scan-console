@@ -558,6 +558,10 @@ def _authorisation_check(site: Site, now: datetime, host) -> Check | None:
     except (ValueError, OSError) as exc:                # a scope file the loader refuses
         return Check("authorisation", False, str(exc), fix, True)
     if problems or auth is None:
+        # NEXT 434 (r2 NIT-B): quickstart and authorise refuse an unread default route with the same line, so no fix
+        # command is offered for it: the line itself says to report it
+        if authorisation.ROUTE_UNREAD in problems:
+            fix = ""
         return Check("authorisation", False, "; ".join(problems) or "not judged", fix, True)
     r = auth.record
     return Check("authorisation", True,

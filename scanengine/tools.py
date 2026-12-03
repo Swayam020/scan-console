@@ -59,6 +59,11 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 IDENTITY_TIMEOUTS = (10, 30)
 TIMED_OUT = "could not confirm {name} in time: the machine is busy; try again"
 HAND_CHECK = "if a quiet machine still says this, run {check} by hand"
+# NEXT 442 (safety r0 MINOR-2, pen 2 Dec): a flag the guard forces on every call of the tool must be one this build knows,
+# or every call fails with no word on why. The identity probe's own output must list it; a build that does not is
+# refused at the start with these words (path-free: they reach run.json and the report).
+NEEDED_FLAGS = {"ssh-audit": "--skip-rate-test"}
+TOO_OLD = "{name} is too old: its help lists no {flag}, which every call needs; install a newer {name}"
 # The per-tool probes run side by side, one worker per tool on the fixed list at most, so the
 # inventory takes about as long as its slowest tool (worst case: getcap 5 s + 40 s + version 10 s),
 # not the sum of all nine. Each worker runs the same fixed argv a serial inventory ran.
@@ -71,6 +76,7 @@ class Identity(Enum):
     CONFIRMED = "confirmed"
     WRONG = "wrong"            # answered, and not as that tool; or could not be started at all
     TIMED_OUT = "timed out"    # no answer within either limit: nothing is known about the binary
+    TOO_OLD = "too old"        # the tool, but its help lists no flag the guard forces on it (NEEDED_FLAGS)
 
 
 @dataclass(frozen=True)
@@ -247,7 +253,8 @@ def identity_check(name: str, path: str, run=subprocess.run) -> Identity:
     else:
         return Identity.TIMED_OUT
     if text is not None and re.search(pattern, text, re.IGNORECASE | re.MULTILINE) is not None:
-        return Identity.CONFIRMED
+        flag = NEEDED_FLAGS.get(name)
+        return Identity.TOO_OLD if flag is not None and flag not in text else Identity.CONFIRMED
     return Identity.WRONG
 
 
@@ -269,6 +276,8 @@ def _tool_info(name: str, search: str | None, probe: bool, run) -> ToolInfo:
         return ToolInfo(name, path, privileged, version(name, path, run=run))
     if outcome is Identity.TIMED_OUT:
         return ToolInfo(name, path, privileged, None, TIMED_OUT.format(name=name), timed_out=True)
+    if outcome is Identity.TOO_OLD:
+        return ToolInfo(name, path, privileged, None, TOO_OLD.format(name=name, flag=NEEDED_FLAGS[name]))
     return ToolInfo(name, path, privileged, None, f"not {name}: identity check failed")
 
 

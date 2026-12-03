@@ -323,7 +323,7 @@ def test_a_device_less_finding_raised_to_high_reads_as_agents_in_the_summary(tmp
     from scanengine.coverage import CoverageConfig
     run_dir = _analysed(tmp_path, coverage=CoverageConfig(severity_inscope="high"))
     points = report.build_context(run_dir, _lab(tmp_path), NOW)["summary_points"]
-    assert ("SIEM agents last seen on the assessed network are not reporting: "
+    assert ("SIEM agents last seen on the assessed network are not active: "
             "1 agent (pc-inside)") in points
     assert not any("0 devices" in p for p in points)
 
@@ -352,9 +352,9 @@ def test_the_report_page_shows_the_agent_evidence_not_an_empty_affects_line(tmp_
     findings = _findings_page(html)
     row = _rule_row(findings, "fleet-agent-dark-inscope")
     assert "Affects" not in row                           # the evidence is the agent table under the findings table
-    card = _agent_table(findings, "SIEM agents last seen on the assessed network are not reporting")
+    card = _agent_table(findings, "SIEM agents last seen on the assessed network are not active")
     assert "pc-inside" in card and "192.0.2.20" in card and "3 days" in card and "in scope" in card
-    unknown = _agent_table(findings, "SIEM agents with no usable registered address are not reporting")
+    unknown = _agent_table(findings, "SIEM agents with no usable registered address are not active")
     assert "pc-never" in unknown and "address unknown" in unknown and "never" in unknown
 
 
@@ -370,7 +370,7 @@ def test_the_action_list_counts_a_fleet_finding_in_agents(tmp_path):
 def test_the_cli_summary_names_the_agent_count_for_a_fleet_finding(tmp_path):
     from scanengine import cli
     text = cli.summary(_analysed(tmp_path))
-    assert ("[medium] SIEM agents last seen on the assessed network are not reporting: "
+    assert ("[medium] SIEM agents last seen on the assessed network are not active: "
             "1 agent(s)") in text
     assert not any(line.rstrip().endswith(":") for line in text.splitlines())
 
@@ -425,7 +425,7 @@ def test_r1_a_rebuild_after_a_scope_edit_says_so_under_each_fleet_finding(tmp_pa
 
 def _fleet_finding(**over):
     return dict({"rule": "fleet-agent-dark-inscope", "severity": "medium",
-                 "title": "SIEM agents last seen on the assessed network are not reporting",
+                 "title": "SIEM agents last seen on the assessed network are not active",
                  "action": "Locate each agent.", "devices": [], "count": 2,
                  "agents": [{"id": "1", "name": "pc-inside", "ip": "192.0.2.20",
                              "status": "disconnected", "last_keepalive": REF - 3 * DAY,
@@ -508,7 +508,7 @@ def test_r6_a_missing_name_id_or_address_reads_unknown_in_the_report_and_summary
     html = report.render_main(ctx)
     findings = _findings_page(html)
     card = _rule_row(findings, "fleet-agent-dark-address-unknown") + _agent_table(
-        findings, "SIEM agents with no usable registered address are not reporting")
+        findings, "SIEM agents with no usable registered address are not active")
     assert "None" not in card and "<td>unknown</td>" in card
     from scanengine.coverage import RULE_UNKNOWN
     f = next(f for f in ctx["findings"] if f["rule"] == RULE_UNKNOWN)

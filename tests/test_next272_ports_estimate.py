@@ -164,7 +164,7 @@ def test_the_bound_matches_the_sweep_list(sites, monkeypatch, capsys):
     append(d, "scope.deny", "192.0.2.200/29\n192.0.2.64/30\n")
     doc = doc_of(monkeypatch, capsys, "--write")
     scope = load_site("lab").scope()
-    assert doc["ports_estimate_targets"] == len(scope.hosts("192.0.2.0/24", exclude={"192.0.2.10"}))
+    assert doc["ports_estimate_targets"] == len(scope.hosts("192.0.2.0/24", exclude={"192.0.2.10"}, links=()))
 
 
 def test_a_deny_file_that_does_not_load_gives_no_estimate_at_all(sites, monkeypatch, capsys):
