@@ -77,10 +77,12 @@ class VulnFinding:
     cvss_version: str | None = None   # '4.0' | '3.1' | '3.0' | '2.0'
     warning: str | None = None        # rules 9/10 on a KEV row: why it stays counted
     note: str | None = None           # source 'vmsa' (vmsa.py): the advisory and the build it was matched on
-    # NEXT 461: "http-header" when the row's version came from a response header (Server or a tech
-    # entry), None when an nmap version probe named it; the report and the console say the first
-    # with their own words ("version seen in an HTTP header, exploitability not proven").
+    # NEXT 461: "http-header" when the row's version came from the web server's response (a Server
+    # header or a tech entry), None when an nmap version probe named it; the report and the console
+    # say the first with their own words ("version seen in the web server's response, exploitability
+    # not proven"). disclosed_as is the product text that response named ("PHP 8.4.26").
     disclosed_in: str | None = None
+    disclosed_as: str | None = None
 
     def to_json(self) -> dict:
         out = {"device": self.device, "port": self.port, "cve": self.cve,
@@ -93,6 +95,8 @@ class VulnFinding:
             out["note"] = self.note
         if self.disclosed_in:
             out["disclosed_in"] = self.disclosed_in
+        if self.disclosed_as:
+            out["disclosed_as"] = self.disclosed_as
         return out
 
 
@@ -174,7 +178,7 @@ def analyse_vulns_all(
             kev=prio.kev, epss=prio.epss, status=status,
             nuclei_hint=hint_for(b.cve_id, store) is not None,
             cvss_version=record.cvss_version if record else None, warning=warning,
-            disclosed_in=b.service.disclosed_in)
+            disclosed_in=b.service.disclosed_in, disclosed_as=b.service.disclosed_as)
     return sorted(out.values(), key=_sort_key), sorted(ruled.values(), key=_sort_key)
 
 

@@ -37,12 +37,12 @@ export function productText(p) {
 export const POSSIBLE_WHY = {
   kev_banner_only: 'known exploited, version banner only: check first',
   banner_only: 'version banner only, vendor backports not checked: possible, needs a check',
-  banner_header_only: 'version seen in an HTTP header, exploitability not proven',
+  banner_header_only: 'version seen in the web server\'s response, exploitability not proven',
   not_server: 'affects the SSH client programs, not this SSH server',
   disputed: 'disputed in NVD: the vendor does not accept it as a flaw',
   unverified: 'the distribution has most likely patched it; not confirmed',
 };
-const POSSIBLE_SHORT = { kev_banner_only: 'known exploited, version banner only', banner_only: 'version banner only', banner_header_only: 'header version only', not_server: 'SSH client-side only', disputed: 'disputed in NVD', unverified: 'distro-patched, unverified' };
+const POSSIBLE_SHORT = { kev_banner_only: 'known exploited, version banner only', banner_only: 'version banner only', banner_header_only: 'response version only', not_server: 'SSH client-side only', disputed: 'disputed in NVD', unverified: 'distro-patched, unverified' };
 export const POSSIBLE_ORDER = Object.keys(POSSIBLE_WHY);
 /** A possible row's reason code (report_vulns.reason); null for any other tier. */
 export function possibleWhy(row) {

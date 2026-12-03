@@ -75,8 +75,8 @@ DEVICES = [WEB01, FILE02]
 
 # the two sentences and the two group lines the brief pins, as a reader reads them
 POSSIBLE_SENTENCE = ("Possible: listed apart and never counted, each with its reason (version banner "
-                     "only, distro-patched unverified, SSH client-side, disputed in NVD); a credentialed "
-                     "check confirms.")
+                     "only, version seen in the web server's response, distro-patched unverified, SSH "
+                     "client-side, disputed in NVD); a credentialed check confirms.")
 RULED_SENTENCE = ("Ruled out: other scanners report these; the operating system vendor's own security data shows "
                   "this exact build is fixed.")
 POSSIBLE_LINE = (f"3 CVEs match {APACHE} upstream — possible (version banner only, vendor backports not checked: possible, needs a check; "

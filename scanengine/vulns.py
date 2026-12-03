@@ -19,9 +19,10 @@ the date line) still loads.
 
 The services are the inventory's port records (inventory.build): the nmap product string as the
 banner, nmap's CPEs and version. NEXT 461 adds one per (device, web port, product) whose full
-version an HTTP header already disclosed (the Server header or a tech entry, both read by httpx
-and stored on the device's own http rows): the same banner matcher reads it, the finding carries
-`disclosed_in: "http-header"`, and it keeps the banner-only treatment (possible, never counted).
+version the web server's response already disclosed (a Server header or a httpx tech entry, which
+can also read the served page; both stored on the device's own http rows): the same banner matcher
+reads it, the finding carries `disclosed_in: "http-header"` and `disclosed_as` (the product text
+the response named), and it keeps the banner-only treatment (possible, never counted).
 No probe is added; nmap's row wins when it already named the same product with a usable version.
 Matching, confidence and the KEV/EPSS join are
 scanengine.vulnkb.model.analyse_vulns_all; nothing is decided here. A port with neither is
@@ -141,15 +142,14 @@ def _nmap_products(device: dict) -> set[tuple]:
             parsed = parse_cpe(cpe) if isinstance(cpe, str) else None
             if parsed is not None:
                 out.add((port, parsed.vendor, parsed.product))
-        vp = product_for_name(p.get("product"))
-        if vp is not None:
-            out.add((port, vp[0], vp[1]))
+        for vendor, product in product_for_name(p.get("product")) or ():
+            out.add((port, vendor, product))
     return out
 
 
 def header_services(devices: list[dict]) -> list[ObservedService]:
-    """NEXT 461: one per (device, web port, product) whose version an HTTP header already discloses
-    (the Server header's `webserver` or a `tech` entry, both off the device record's own http rows).
+    """NEXT 461: one per (device, web port, product) whose version the web server's response already
+    discloses (the Server header's `webserver` or a `tech` entry, both off the device record's http rows).
     The banner is the raw header text, so a distro token it names ("(Ubuntu)") still points the row
     at the distro layer exactly as an nmap banner would; the synthetic CPE carries the full version
     so the ordinary banner matcher reads it. nmap's ports and the services it already named are
@@ -170,15 +170,16 @@ def header_services(devices: list[dict]) -> list[ObservedService]:
                     continue
                 seen.add(key)
                 cpe = f"cpe:2.3:a:{hp.vendor}:{hp.product}:{hp.version}:*:*:*:*:*:*:*"
-                out.append(ObservedService(device=d["id"], port=port, banner=hp.text, cpe=cpe,
+                out.append(ObservedService(device=d["id"], port=port, banner=hp.banner, cpe=cpe,
                                            cpes=(cpe,), version=hp.version, service="http",
-                                           disclosed_in=DISCLOSED_IN))
+                                           disclosed_in=DISCLOSED_IN,
+                                           disclosed_as=hp.disclosed_as))
     return out
 
 
 def observed_services(devices: list[dict]) -> list[ObservedService]:
     """One per port that has a product string or a CPE to match, in device, then port order; then
-    the versions an HTTP header disclosed on a web port nmap could not name (NEXT 461). The nmap
+    the versions the web server's response disclosed on a web port nmap could not name (NEXT 461). The nmap
     services come first, so the first-wins (device, port, cve) key keeps nmap's row."""
     out = []
     for d in devices:

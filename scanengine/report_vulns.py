@@ -55,15 +55,16 @@ def addr_key(ip) -> tuple:
 POSSIBLE_REASONS = {
     "kev_banner_only": "known exploited, version banner only: check first",
     "banner_only": "version banner only, vendor backports not checked: possible, needs a check",
-    # NEXT 461: the version came from an HTTP header (Server or a tech entry), not a version probe
-    "banner_header_only": "version seen in an HTTP header, exploitability not proven",
+    # NEXT 461: the version came from the web server's response (a Server header or a tech entry,
+    # which can also read the served page), not a version probe
+    "banner_header_only": "version seen in the web server's response, exploitability not proven",
     "not_server": "affects the SSH client programs, not this SSH server",
     "disputed": "disputed in NVD: the vendor does not accept it as a flaw",
     "unverified": "the distribution has most likely patched it; not confirmed",
 }
 REASON_ORDER = tuple(POSSIBLE_REASONS)
 POSSIBLE_SHORT = {"kev_banner_only": "known exploited, version banner only",
-                  "banner_only": "version banner only", "banner_header_only": "header version only",
+                  "banner_only": "version banner only", "banner_header_only": "response version only",
                   "not_server": "SSH client-side only",
                   "disputed": "disputed in NVD", "unverified": "distro-patched, unverified"}
 
@@ -104,7 +105,7 @@ def label(row: dict) -> str:
     if confidence == "banner":
         if status == UNVERIFIED:
             return "banner, distro-patched, unverified"
-        return ("header version only, possible" if row.get("disclosed_in") == "http-header"
+        return ("response version only, possible" if row.get("disclosed_in") == "http-header"
                 else "banner only, possible")
     if status == NOFIX:
         return f"{confidence}, no fix released"
@@ -274,6 +275,12 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
         return _device_name(d) if d else dev_id
 
     def prod(r):
+        # NEXT 461 (review 461-R1-3D MUST-1): a header-disclosed row names the product the response
+        # showed ("PHP 8.4.26"), never the nmap port's product: an "Apache httpd" port must not label
+        # a header PHP group, and two header products on one port are two named groups.
+        if r.get("disclosed_in") == "http-header" and isinstance(r.get("disclosed_as"), str) \
+                and r["disclosed_as"]:
+            return r["disclosed_as"]
         return product.get((r.get("device"), r.get("port")), "unknown")
 
     # by device (one row per device and port)

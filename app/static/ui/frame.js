@@ -108,7 +108,8 @@ const minibar = (v) => {
 };
 const portOf = (v, port) => v.ports.find((p) => p.port === port);
 // hunt 29 Nov: catalog productText, so a product that already names its version is not followed by it again ("OpenSSH 8.7 protocol 2.0 8.7")
-const productOf = (v, row) => { const p = portOf(v, row.port); return p ? model.productText(p) || p.service : ''; };
+const productOf = (v, row) => { if (row.disclosed_in === 'http-header' && typeof row.disclosed_as === 'string' && row.disclosed_as) return row.disclosed_as;   // NEXT 461 MUST-1: the product the response showed, never the port listing's name
+  const p = portOf(v, row.port); return p ? model.productText(p) || p.service : ''; };
 // note 2 item 2 on the drawer and map too (hunt 29 Nov): a short plain title per CVE; the full NVD text stays in the CVE panel
 const cveLine = (v, r) => `<p>${esc(model.cvePlainTitle(r.cve, [model.productName(portOf(v, r.port))], r.cvss))}</p>`;
 
