@@ -258,6 +258,23 @@ def test_feed_with_zero_rows_is_not_marked_complete(tmp_path):
     store.close()
 
 
+def test_next479_a_refused_feed_still_reaches_import_stats(tmp_path):
+    """NEXT 479 (452 nit 1): the refused feed's stats are recorded too (0 rows, with the reason),
+    so update.py can print its "0 rows (refused: ...)" note; the good feed's stats stay clean."""
+    store = _store(tmp_path)
+    empty = bz2.compress(b'<oval_definitions xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5"/>')
+    bodies = {OVAL_CVE_BZ2.format(release="jammy"): empty,
+              OVAL_USN_BZ2.format(release="jammy"): bz2.compress(VARREF_XML.read_bytes())}
+    stats: list = []
+    with pytest.raises(OvalFormatError):
+        fetch_ubuntu_oval(store, allow_network=True, http_get=_oval_server(bodies),
+                          work_dir=tmp_path / "w", releases=("jammy",), import_stats=stats)
+    by_feed = {(s.release, s.kind): s for s in stats}
+    assert by_feed[("jammy", "cve")].refused and by_feed[("jammy", "cve")].rows == 0
+    assert by_feed[("jammy", "usn")].refused is None and by_feed[("jammy", "usn")].rows == 4
+    store.close()
+
+
 CVE_452_XML = b"""<?xml version="1.0" encoding="UTF-8"?>
 <oval_definitions xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5"
                   xmlns:linux="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux">

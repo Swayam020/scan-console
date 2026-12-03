@@ -256,6 +256,13 @@ def test_item5_replacing_one_kind_keeps_the_other_kind_and_other_releases(tmp_pa
     assert row is not None and row.usn_id == "USN-0001-1"           # still there from the usn feed
     assert store.get_oval("jammy", "widgetd", "CVE-0000-0002") is not None   # the cve feed's new row
     assert store.get_oval("noble", "widgetd", "CVE-0000-0001") is not None
+    # NEXT 479 (452 nit 3): get_oval merges the kinds, so it cannot show the withdrawal (the usn
+    # feed still carries CVE-0000-0001 either way). The cve feed itself must have lost it.
+    def feed_rows(kind):
+        return {r[0] for r in store._db.execute(
+            "SELECT cve_id FROM oval_feed_rows WHERE release = ? AND kind = ?", ("jammy", kind))}
+    assert feed_rows("cve") == {"CVE-0000-0002"}
+    assert "CVE-0000-0001" in feed_rows("usn")
 
 
 def test_item5_a_failed_import_keeps_the_previous_rows(tmp_path, monkeypatch):
