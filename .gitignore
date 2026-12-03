@@ -6,3 +6,4 @@ __pycache__/
 sites/*
 !sites/example/
 tests/_probe*
+config/report.local.yml

@@ -279,9 +279,11 @@ class FileMemo:
                                                     parse_constant=_no_constant, parse_float=_finite)
                             except (ValueError, RecursionError):
                                 continue
-                            # NEXT 438 r1: a line with an `event` (report_remade, acknowledged) is the engine's
-                            # own record, not a guard call: the Pipeline view counts every non-ALLOWED line refused
-                            if isinstance(record, dict) and record.get("run") == run_id and "event" not in record:
+                            # NEXT 443: keep lines where result is present (every guard call has one). An engine
+                            # line such as report_remade also carries a result, so an `event` key still marks a
+                            # non-guard record and is skipped: the Pipeline view counts every non-ALLOWED line refused.
+                            if (isinstance(record, dict) and record.get("run") == run_id
+                                    and "result" in record and "event" not in record):
                                 state.lines.append(record)
                 except OSError:
                     pass

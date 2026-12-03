@@ -1,0 +1,6 @@
+# Copy this file to config/report.local.yml (git-ignored) and set chrome_path to this
+# machine's Chrome or Chromium, as an absolute path to the executable.
+# Lookup: CHROME_PATH, then this file, then config/report.yml, then the browsers on PATH.
+#
+# chrome_path: /usr/bin/chromium
+chrome_path:
