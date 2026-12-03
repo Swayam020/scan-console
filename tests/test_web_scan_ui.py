@@ -688,16 +688,24 @@ STOP_RESULTS = ("stopped", "done", "stale", "stopping", "not_started", "not_stop
 
 
 class StopSpy:
-    """`stop_own` as the route sees it: every run id it is handed, and the answer (or the raise) it gives."""
+    """`stop_own` and `stop_stale_run` as the route sees them: every run id each is handed, and the
+    answer (or the raise) each gives. `dead` is what the stale cleanup reports: None (nothing done),
+    a report dict, or a BaseException."""
 
-    def __init__(self, answer="stopped"):
-        self.answer, self.calls = answer, []
+    def __init__(self, answer="stopped", dead=None):
+        self.answer, self.dead, self.calls, self.cleanups = answer, dead, [], []
 
     def __call__(self, run_id):
         self.calls.append(run_id)
         if isinstance(self.answer, BaseException):
             raise self.answer
         return self.answer
+
+    def stop_stale_run(self, run_id):
+        self.cleanups.append(run_id)
+        if isinstance(self.dead, BaseException):
+            raise self.dead
+        return self.dead
 
 
 @pytest.fixture
@@ -720,10 +728,71 @@ def test_stop_answers_202_only_when_stopped(rec_rig, stop_spy):
             assert body["error"] == result and isinstance(body["detail"], str) and body["detail"], body
             assert "/" not in body["detail"]                       # plain words, never a path
     assert stop_spy.calls == [HELD_ID] * len(STOP_RESULTS)
+    assert stop_spy.cleanups == [HELD_ID]                # NEXT 468: the stale answer alone cleans up
     assert rec_rig.launcher.calls == []
     stop_spy.answer = "something-new"                    # an answer the route does not know (T2 xhigh N-2)
     r = rec_rig.post("stop", run=HELD_ID)
     assert r.status_code == 409 and strict(r)["error"] == "not_stopped"
+    assert stop_spy.cleanups == [HELD_ID]                # an unknown answer never cleans up
+
+
+# NEXT 468 (STOP-CLEANUP-3D): when stop_own finds the engine already dead, the tested dead-engine
+# cleanup runs and the answer says what it cleared; the live stop path never calls it.
+
+CLEANED = {"cleared": 2, "already_gone": 1, "left": 0, "junk": 0}
+
+
+def test_stop_stale_runs_the_dead_engine_cleanup_and_says_what_it_cleared(rec_rig, stop_spy):
+    stop_spy.answer, stop_spy.dead = "stale", dict(CLEANED)
+    r = rec_rig.post("stop", run=HELD_ID)
+    assert r.status_code == 202 and r.headers["cache-control"] == NO_STORE
+    assert strict(r) == {"stopped": HELD_ID, "status": "cleaned", "cleanup": CLEANED}
+    assert stop_spy.calls == [HELD_ID] and stop_spy.cleanups == [HELD_ID]
+    assert rec_rig.launcher.calls == []
+
+
+def test_stop_stale_with_nothing_left_answers_nothing_was_running(rec_rig, stop_spy):
+    stop_spy.answer = "stale"
+    stop_spy.dead = {"cleared": 0, "already_gone": 2, "left": 0, "junk": 0}
+    r = rec_rig.post("stop", run=HELD_ID)
+    assert r.status_code == 202 and r.headers["cache-control"] == NO_STORE
+    assert strict(r) == {"stopped": HELD_ID, "status": "nothing",
+                         "cleanup": {"cleared": 0, "already_gone": 2, "left": 0, "junk": 0}}
+
+
+def test_stop_stale_with_a_group_left_fails_closed(rec_rig, stop_spy):
+    """A group the cleanup could not stop never reads as stopped: 409 not_stopped, the same fixed
+    sentence a failed stop gives, and the report says what is left."""
+    stop_spy.answer = "stale"
+    stop_spy.dead = {"cleared": 1, "already_gone": 0, "left": 1, "junk": 0}
+    r = rec_rig.post("stop", run=HELD_ID)
+    body = strict(r)
+    assert r.status_code == 409 and r.headers["cache-control"] == NO_STORE
+    assert body["error"] == "not_stopped" and "/" not in body["detail"]
+    assert body["cleanup"] == {"cleared": 1, "already_gone": 0, "left": 1, "junk": 0}
+
+
+@pytest.mark.parametrize("result", ["stopped", "done", "stopping", "not_started", "not_stopped",
+                                    "something-new"])
+def test_a_live_stop_answer_never_runs_the_dead_engine_cleanup(result, rec_rig, stop_spy):
+    """No change to the live-engine Stop path: the cleanup is reached on the "stale" answer only."""
+    stop_spy.answer, stop_spy.dead = result, dict(CLEANED)
+    rec_rig.post("stop", run=HELD_ID)
+    assert stop_spy.cleanups == []
+
+
+def test_a_stop_own_that_raises_never_runs_the_dead_engine_cleanup(rec_rig, stop_spy):
+    stop_spy.answer, stop_spy.dead = RuntimeError("boom"), dict(CLEANED)
+    rec_rig.post("stop", run=HELD_ID)
+    assert stop_spy.cleanups == []
+
+
+def test_a_cleanup_that_raises_fails_closed(rec_rig, stop_spy):
+    stop_spy.answer, stop_spy.dead = "stale", OSError("/data/private/run")
+    r = rec_rig.post("stop", run=HELD_ID)
+    body = strict(r)
+    assert r.status_code == 409 and r.headers["cache-control"] == NO_STORE
+    assert body["error"] == "not_stopped" and "/data" not in body["detail"]
 
 
 def test_stop_without_a_manager_is_503(rec_rig):
@@ -751,7 +820,7 @@ def test_stop_without_token_is_403_and_never_calls_stop_own(rec_rig, stop_spy):
         data = {"token": token, "action": "stop", "run": HELD_ID}
         r = rec_rig.client.post("/ui/scan", data={k: v for k, v in data.items() if v is not None})
         assert r.status_code == 403 and r.headers["cache-control"] == NO_STORE, token
-    assert stop_spy.calls == []
+    assert stop_spy.calls == [] and stop_spy.cleanups == []
 
 
 def test_stop_with_any_other_field_is_refused(rec_rig, stop_spy):
@@ -760,7 +829,7 @@ def test_stop_with_any_other_field_is_refused(rec_rig, stop_spy):
         assert r.status_code == 400 and r.headers["cache-control"] == NO_STORE, field
         body = strict(r)
         assert body["error"] == "fields" and isinstance(body["detail"], str), body
-    assert stop_spy.calls == []
+    assert stop_spy.calls == [] and stop_spy.cleanups == []
 
 
 def test_stop_needs_a_run_field(rec_rig, stop_spy):
@@ -768,10 +837,11 @@ def test_stop_needs_a_run_field(rec_rig, stop_spy):
         r = rec_rig.post("stop", run=run)
         assert r.status_code == 409 and strict(r)["error"] == "stale", run
         assert r.headers["cache-control"] == NO_STORE
-    assert stop_spy.calls == []
+    assert stop_spy.calls == [] and stop_spy.cleanups == []
     odd = " 20261112_150000-2 "                                    # passed through verbatim
+    stop_spy.answer = "stale"                                      # NEXT 468: the stale answer's cleanup gets it too
     rec_rig.post("stop", run=odd)
-    assert stop_spy.calls == [odd]
+    assert stop_spy.calls == [odd] and stop_spy.cleanups == [odd]
 
 
 def test_stop_on_the_lan_app(lan_client, rec_rig, stop_spy, monkeypatch):

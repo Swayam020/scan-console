@@ -27,7 +27,10 @@ def test_every_line_is_built_once_hidden_and_only_toggled():
     for key, words in (("button", "Stop scan"), ("not-yet", "Stop appears once the scan has started"),
                        ("stopping", "Stopping…"), ("finishing", "Stopping… finishing the report of what was found"),
                        ("stopped", "Scan stopped"), ("done", "Scan finished before the stop took effect"),
-                       ("stale", "This scan is no longer running"), ("failed", "The scan did not confirm it stopped")):
+                       ("stale", "This scan is no longer running"), ("failed", "The scan did not confirm it stopped"),
+                       # NEXT 468: a dead engine's run, cleaned (or already gone); the fixed words, no server text
+                       ("cleaned", "This scan is no longer running. The tool processes it left behind were stopped."),
+                       ("nothing", "This scan is no longer running. Nothing it left behind was still running.")):
         tag = re.search(r'<(?:span|button)\b[^>]*data-stop-line="' + key + r'"[^>]*>([^<]*)<', lines)
         assert tag and tag.group(1).strip() == words and " hidden" in tag.group(0), key
     assert "Stop this scan? The steps not finished will read 'not checked'." in lines
@@ -74,12 +77,14 @@ def test_every_answer_branch_fails_closed():
     key = _between(code, "const answerKey = (r) => {", "\n  };")
     for line in ("if (r && r.status === 202 && j && j.status === 'stopped') return 'stopped';",
                  "if (r && r.status === 202 && j && j.status === 'done') return 'done';",
+                 "if (r && r.status === 202 && j && j.status === 'cleaned') return 'cleaned';",
+                 "if (r && r.status === 202 && j && j.status === 'nothing') return 'nothing';",
                  "if (r && r.status === 409 && j && j.error === 'stopping') return 'stopping';",
                  "if (r && r.status === 409 && j && j.error === 'not_started') return 'not-yet';",
                  "if (r && r.status === 409 && j && j.error === 'stale') return 'stale';"):
         assert line in key, line
     assert key.rstrip().endswith("return 'failed';") and key.count("return 'stopped'") == 1 and "'slow'" not in key
-    assert "const HOLD = ['stopped', 'done', 'stale', 'failed'];" in code
+    assert "const HOLD = ['stopped', 'done', 'stale', 'cleaned', 'nothing', 'failed'];" in code
     stop = _between(code, "async function stopNow() {", "\n  }\n")
     assert "let r = false;" in stop and "} finally {" in stop
     assert stop.index("} finally {") < stop.index("const key = answerKey(r);") < stop.index("show(key);")
