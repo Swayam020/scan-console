@@ -61,6 +61,7 @@ export function roleWords(role) {
 export const AGENT_LABEL = {
   active: 'Monitoring agent active', disconnected: 'Monitoring agent not reporting', never_connected: 'Monitoring agent never connected',
   pending: 'Monitoring agent pending', absent: 'No monitoring agent', 'not-checked': 'Monitoring coverage not checked',
+  unknown: 'Monitoring agent status unknown',
 };
 export const END_WORDS = {
   done: 'Scan complete', partial: 'Scan complete — one or more checks did not finish', stopped: 'Scan stopped',
@@ -89,7 +90,30 @@ function classOf(rec, service) {
   return 'unknown';
 }
 const bestName = (rec) => rec.names?.netbios || rec.names?.rdp || (rec.names?.tls || [])[0] || '';
-const agentState = (rec) => (!rec.wazuh_checked ? 'not-checked' : rec.wazuh ? rec.wazuh.status : 'absent');
+// NEXT 432 N5: as scanengine/inventory.py agent_status / agent_status_text: any status word but the register's four is
+// `unknown` (never active, never "not reporting"), shown with the word cut to 40 characters, anything unprintable as '?';
+// a record with no status at all predates statuses (only active agents were mapped then)
+const KNOWN_AGENT = new Set(['active', 'disconnected', 'never_connected', 'pending']);
+const SHOWN_WORD = 40;
+const UNPRINTABLE = /[\p{C}\p{Z}]/u;                       // Python's str.isprintable(), the plain space aside: a close
+// mirror (the browser's Unicode tables, not Python's UCD), display only: the state never depends on it (432 r1 NIT-3)
+// Python's str.isspace() set, so blankness is str.strip()'s (String.trim() also strips U+FEFF and keeps \x1c-\x1f, \x85)
+const PY_SPACE = /^[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$/;
+export function agentState(rec) {
+  if (!rec.wazuh_checked) return 'not-checked';
+  const w = rec.wazuh;
+  if (!w || typeof w !== 'object' || Array.isArray(w)) return 'absent';
+  if (!Object.hasOwn(w, 'status')) return 'active';
+  return KNOWN_AGENT.has(w.status) ? w.status : 'unknown';
+}
+export function agentLabel(rec) {
+  const state = agentState(rec);
+  if (state !== 'unknown') return AGENT_LABEL[state];
+  const raw = rec.wazuh.status;
+  if (typeof raw !== 'string' || PY_SPACE.test(raw)) return AGENT_LABEL.unknown;
+  const shown = Array.from(raw).slice(0, SHOWN_WORD).map((c) => (c !== ' ' && UNPRINTABLE.test(c) ? '?' : c)).join('');
+  return `${AGENT_LABEL.unknown} (${shown})`;
+}
 
 export function createFeed({ snapshot }) {
   // P2b: a live run swaps in a whole new snapshot of the same run on every changed poll (`load`), so these follow it
@@ -151,7 +175,7 @@ export function createFeed({ snapshot }) {
     v.ports = rec.ports || []; v.open_ports = v.ports.length;
     v.products = [...new Set(v.ports.map(productText).filter(Boolean))];
     v.os = rec.smb?.os || rec.wazuh?.os || '';
-    v.agent = agentState(rec); v.agent_label = AGENT_LABEL[v.agent] || v.agent;
+    v.agent = agentState(rec); v.agent_label = agentLabel(rec);
     v.web = rec.web || []; v.http = rec.http || []; v.tls_issues = rec.tls_issues || []; v.ssh = rec.ssh || [];
     v.fragile = Boolean(rec.fragile);
     return v;
@@ -169,10 +193,11 @@ export function createFeed({ snapshot }) {
     const devices = [...state.devices.values()];
     const by_class = Object.fromEntries(ASSET_CLASSES.map((c) => [c.id, 0]));
     for (const v of devices) by_class[v.asset_class] += 1;
-    const agents = { active: 0, silent: 0, absent: 0, not_checked: 0 };
+    const agents = { active: 0, silent: 0, unknown: 0, absent: 0, not_checked: 0 };
     for (const v of devices.filter((d) => d.service === 'lan')) {
       if (v.agent === 'active') agents.active += 1; else if (v.agent === 'absent') agents.absent += 1;
-      else if (v.agent === 'not-checked') agents.not_checked += 1; else agents.silent += 1;
+      else if (v.agent === 'not-checked') agents.not_checked += 1;
+      else if (v.agent === 'unknown') agents.unknown += 1; else agents.silent += 1;   // NEXT 432 N6: never filed as silent
     }
     const lanDevices = devices.filter((d) => d.service === 'lan');
     state.counts = {

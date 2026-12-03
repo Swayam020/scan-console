@@ -31,7 +31,7 @@ from test_hvcheck_step3_handoff import (CLEARED, CONFIRMED, ESXI, GEN, HOSTS, KE
 # --- T1: the record -----------------------------------------------------------------------------------------------------
 
 def test_the_schema_says_the_record_is_there():
-    assert RUN_SCHEMA == "1.6"
+    assert RUN_SCHEMA.startswith("1.") and int(RUN_SCHEMA.split(".")[1]) >= 6      # 1.6 added it; 1.7 fragile_tiers (343 T7a-1)
 
 
 def test_every_candidate_is_written_reading_before_the_first_read(tmp_path):

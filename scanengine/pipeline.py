@@ -319,7 +319,8 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
                 "syn" if (state.tools.get("naabu") or {}).get("privileged") else "connect"
         if name in ("web", "ports", "versions"):    # GIVEUP-1: what the tools said they gave up on
             try:
-                stage.counts |= giveups.stage_counts(ctx.run_dir, name, state.tools) or {}
+                stage.counts |= giveups.stage_counts(ctx.run_dir, name, state.tools,      # NEXT 440: the budget's rows
+                                                     stopped=stage.counts.get("give_up_stopped")) or {}
             except Exception:                       # best effort: never fails or changes a stage
                 pass
         if (actual := _seconds(stage)) is not None:
@@ -333,6 +334,10 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             handed = _hand_off(state, ctx, oui_table, stage, read=blocked is None)
             handoff_failed = handed is not None
             blocked = blocked if blocked is not None else handed   # the first reason stands
+            if blocked is None:                     # NEXT 343 T7a-1 (MF5): the guard's tier plan, in its own try
+                _tier_build(state, ctx, stage)
+            else:
+                _tier_none(state, ctx, "no tier plan: the hand-off failed or the deep stages are blocked")
 
     if "vulns" in state.stages:
         _vulns_stage(state, ctx, oui_table)
@@ -530,6 +535,51 @@ def _hand_off(state: RunState, ctx: StageContext, oui_table: dict, stage, read: 
     stage.counts["auto_fragile_s"] = round(max(0.0, time.monotonic() - started - hv["hv_reads_s"]), 3)
     state.save(ctx.run_dir)
     return blocked
+
+
+def _tier_build(state: RunState, ctx: StageContext, stage) -> None:
+    """NEXT 343 T7a-1 (spec v6 §1.1 MF5, R3-MF-1): right after `_hand_off` returned None with nothing blocked, ask the guard
+    for its tier plan once and copy its record into run.json. No build, and an error record (every device leave_alone),
+    when ports' counts hold the key of the ports stage's own fallback (any value, the empty list included: that call
+    listed no address's OT or medical ports) or any recorded auto-fragile entry is a failed classification. The exclude
+    set is that fallback's addresses, so it is empty whenever a build runs: the call passes an empty set. Never
+    raises: a tier-code failure is the error record and nothing else changes (I4)."""
+    try:
+        counts = stage.counts if isinstance(stage.counts, dict) else {}
+        if "auto_fragile_fallback" in counts:
+            why = "no tier plan: the ports stage fell back on its own listing (auto_fragile_fallback)"
+        elif any(isinstance(e, dict) and e.get("signature") == CLASSIFY_FAILED
+                 for e in (state.auto_fragile or {}).values()):
+            why = "no tier plan: the classification failed"
+        elif getattr(ctx.guard, "tier_plan_build", None) is None:
+            why = "no tier plan: the guard makes none"
+        elif getattr(ctx.guard, "tier_sources", None) is None:      # today's runs until T9: no build, no audit line
+            why = "no tier plan: the guard was given no tier sources"
+        else:
+            why = None
+        if why is not None:
+            _tier_none(state, ctx, why)
+            return
+        try:
+            ctx.guard.tier_plan_build(exclude=frozenset())
+        except Refused:
+            pass                                # audited by the guard; its record says why
+        state.fragile_tiers = ctx.guard.tier_record()
+    except Exception as exc:
+        state.fragile_tiers = {"error": f"no tier plan: {type(exc).__name__}: {exc}"}
+    _tier_save(state, ctx)
+
+
+def _tier_none(state: RunState, ctx: StageContext, why: str) -> None:
+    state.fragile_tiers = {"error": why}
+    _tier_save(state, ctx)
+
+
+def _tier_save(state: RunState, ctx: StageContext) -> None:
+    try:
+        state.save(ctx.run_dir)
+    except Exception:                           # the record is best effort; the next save writes it
+        pass
 
 
 def _hv_reads(state: RunState, ctx: StageContext, readable: set, exclude: set, merged: dict, stage) -> dict:

@@ -37,6 +37,14 @@ device: per IP, its plain call over its own URLs and one call per (name, that IP
 nuclei/. A device's calls run one after another in one pool task and the devices run side by side,
 as many as the slots; a device whose call timed out is named and the others go on. With one slot
 (`today`) the stage makes exactly the calls above, in the same order.
+
+NEXT 440 (440-DESIGN-3D): the give-up budget. nuclei stops testing an (address, port) inside one call after too many
+errors there and says so in that call's own log (giveups.NUCLEI_GIVEUP). After each call returns, the stage reads that
+call's own log; every socket it gave up on that the call itself asked is struck from every LATER call of this pass
+(Pass B, the name calls pinned to the same address and port), and a call left with no -u is not made. It only narrows:
+a later argv is the planned one minus some `-u` pairs. Applied only under a nuclei version the give-up regex was taken
+from (giveups.REGEX_VERSIONS); any other version makes the calls exactly as before. Recorded in the web counts:
+give_up_budget, give_up_stopped (one row per socket, with the call it stopped in), give_up_skipped_calls/_urls.
 """
 import contextlib
 import subprocess
@@ -50,7 +58,7 @@ from urllib.parse import urlsplit
 
 import json
 
-from scanengine import webcarry
+from scanengine import giveups, webcarry
 from scanengine.grammar import NUCLEI_RAW_KEYS
 from scanengine.intensity import slots_of
 
@@ -531,6 +539,60 @@ def _plan_carry(ctx: StageContext, urls: list[str], templates: dict,
             baseline, why, fps)
 
 
+def _socket(url: str) -> tuple[str, int] | None:
+    """NEXT 440: the (address, port) a -u URL asks; None for one that names no port this stage can read."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port or webcarry._DEFAULT_PORT.get(parts.scheme)
+    except ValueError:
+        return None
+    return (parts.hostname, port) if parts.hostname and port else None
+
+
+def _sort_key(host: str) -> tuple[int, ...]:
+    """Address order for the stop rows; never raises (a -u always names an address, but a row must not fail the stage)."""
+    return tuple(int(x) if x.isdigit() else -1 for x in host.split("."))
+
+
+def _gave_up_on(log_text: str, ask: list[str]) -> list[tuple[tuple[str, int], int | str | None]]:
+    """NEXT 440: (socket, times) for every socket a call's own log says nuclei gave up on, in log order, kept only
+    when the call itself asked that socket: a line naming any other socket, or no port, strikes nothing. Read one
+    "\n"-ended line at a time, the only line start giveups' pattern (re.M) knows (440 critical r1 SHOULD-1: str.splitlines
+    also splits at "\v", "\f", "\x1c", "\x85", "\u2028" and others, which would let text after one count as a line start);
+    a line the parser cannot read (440 r0 SHOULD-1) strikes nothing and never fails the stage. Stricter than giveups'
+    file read (440 critical r2 NIT): that read turns a lone "\r" into a newline, so it counts a give-up after one while
+    the raw bytes read here strike nothing; the only cost is a lost time saving."""
+    asked = {_socket(u) for u in ask} - {None}
+    out = []
+    for line in log_text.split("\n"):
+        if "Skipped" not in line:
+            continue
+        try:
+            rows = giveups.parse_nuclei_rows(line)
+        except ValueError:
+            continue
+        out += [((host, port), times) for host, port, times in rows if port is not None and (host, port) in asked]
+    return out
+
+
+def _appended(path: Path, start: int) -> str:
+    """NEXT 440 r0 NIT-1: the text a call appended to its log (the guard opens it in append mode), from byte `start`;
+    "" when there is none."""
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(start)
+            return handle.read().decode(errors="replace")
+    except OSError:
+        return ""
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
 def _pass_b_skips(run_dir: Path) -> int:
     """Tag-less services over every Pass B call's own log (one per name, plus the plain one, or
     one per device call)."""
@@ -846,14 +908,14 @@ def run(ctx: StageContext) -> StageResult:
     if watcher is not None:
         watcher.start()
 
-    def pass_a_args(job: _Job) -> list[str]:
-        args = [a for url in job.ask for a in ("-u", url)]
+    def pass_a_args(job: _Job, ask: list[str]) -> list[str]:
+        args = [a for url in ask for a in ("-u", url)]
         return (args + job.pin + args_of[id(job)]
                 + ["-jle", job.out_a, "-stats", "-si", "30", "-nc"])
 
-    def pass_b_args(job: _Job) -> list[str]:
+    def pass_b_args(job: _Job, ask: list[str]) -> list[str]:
         split = per_device and not fallback and id(job) not in as_jobs
-        return ([a for url in job.ask for a in ("-u", url)] + job.pin
+        return ([a for url in ask for a in ("-u", url)] + job.pin
                 + ([a for path in pass_b[id(job)].paths for a in ("-t", path)] if split else ["-as"])
                 # a -t list call (B1) also asks for -stats, which only prints: nuclei writes its request
                 # total at the interval and once more as it exits, so a short call is counted too
@@ -880,6 +942,60 @@ def run(ctx: StageContext) -> StageResult:
     ran_b = threading.Event()
     ran_b_logs: list[str] = []      # every Pass B call's log, for the stage's request total
     abort = threading.Event()        # a call raised (a refusal, a stop): no device calls again
+    # NEXT 440: the give-up budget, None = applied; else the words why not (another nuclei version: the calls as before)
+    budget_off = giveups.version_check("nuclei", _nuclei_version(ctx))
+    stopped: dict[tuple[str, int], dict] = {}     # (address, port) -> its row; under `lock`
+    budget = {"calls": 0, "urls": 0}             # calls not made, -u pairs struck from calls made; under `lock`
+
+    def publish_budget() -> None:
+        """The budget's record into the stage's own counts (call under `lock`). 440 r0 SHOULD-2: kept live, so a Stop, a
+        closed window or a refusal (the pipeline keeps the last reported counts) still hands the rows to giveups."""
+        if budget_off is not None:
+            counts["give_up_budget"] = f"not applied: {budget_off}"
+            return
+        counts.update({"give_up_budget": "applied",
+                       "give_up_stopped": [row | {"skipped": sorted(row["skipped"])} for _sock, row in
+                                           sorted(stopped.items(), key=lambda kv: (_sort_key(kv[0][0]), kv[0]))],
+                       "give_up_skipped_calls": budget["calls"], "give_up_skipped_urls": budget["urls"]})
+
+    with lock:
+        publish_budget()
+
+    def still_asked(job: _Job) -> list[str]:
+        """The job's -u list minus every socket an earlier call gave up on (each struck service noted on its row)."""
+        if budget_off is not None:
+            return list(job.ask)
+        service = {p.ip_url: p.name_url for p in job.probes}
+        with lock:
+            ask = [u for u in job.ask if _socket(u) not in stopped]
+            for u in job.ask:
+                if _socket(u) in stopped:
+                    stopped[_socket(u)]["skipped"].add(service.get(u, u))
+            if not ask:
+                budget["calls"] += 1
+            else:
+                budget["urls"] += len(job.ask) - len(ask)
+            if len(ask) < len(job.ask):
+                publish_budget()
+                ctx.report_counts(dict(counts))
+        return ask
+
+    def note_stops(job: _Job, ask: list[str], log: str, start: int, which: str) -> None:
+        """Every socket this call's own log (what it appended from byte `start`) says nuclei gave up on, and the call
+        itself asked, is stopped from now on."""
+        if budget_off is not None:
+            return
+        found = _gave_up_on(_appended(ctx.run_dir / log, start), ask)
+        with lock:
+            new = False
+            for sock, times in found:
+                if sock not in stopped:
+                    stopped[sock] = {"ip": sock[0], "port": sock[1], "after": f"{job.label} pass {which}",
+                                     "times": times, "skipped": set()}
+                    new = True
+            if new:
+                publish_budget()
+                ctx.report_counts(dict(counts))
 
     def run_device(unit: list[_Job]) -> None:
         """One device's calls, one after another: every job's Pass A, then every job's Pass B."""
@@ -889,7 +1005,12 @@ def run(ctx: StageContext) -> StageResult:
                 return
             if id(job) in emptied_a:        # NEXT 352: every template it had is on the list
                 continue
-            rc = call(pass_a_args(job), job.log_a)
+            ask = still_asked(job)
+            if not ask:                     # NEXT 440: every socket it asks was given up on: no call at all
+                continue
+            start = _size(ctx.run_dir / job.log_a)
+            rc = call(pass_a_args(job, ask), job.log_a)
+            note_stops(job, ask, job.log_a, start, "A")
             if job.name is not None:
                 _rename_held(ctx.guard, ctx.run_dir / job.out_a, job.probes)
             read_total(job)
@@ -907,11 +1028,16 @@ def run(ctx: StageContext) -> StageResult:
                 return
             if per_device and not fallback and id(job) not in pass_b and id(job) not in as_jobs:
                 continue
+            ask = still_asked(job)
+            if not ask:                     # NEXT 440: every socket it asks was given up on: no call at all
+                continue
             ran_b.set()
             if per_device and not fallback and id(job) not in as_jobs:
                 with lock:
                     ran_b_logs.append(job.log_b)
-            rc = call(pass_b_args(job), job.log_b)
+            start = _size(ctx.run_dir / job.log_b)
+            rc = call(pass_b_args(job, ask), job.log_b)
+            note_stops(job, ask, job.log_b, start, "B")
             if job.name is not None:
                 _rename_held(ctx.guard, ctx.run_dir / job.out_b, job.probes)
             with lock:
@@ -949,6 +1075,8 @@ def run(ctx: StageContext) -> StageResult:
         rcs = {id(job): rc for job, rc in found}
         return ", ".join(f"{job.label} exited {rcs[id(job)]}" for job in jobs if id(job) in rcs)
 
+    with lock:
+        publish_budget()
     if timeouts_b:
         counts["pass_b_timed_out"] = True
     if per_device and timed_out:

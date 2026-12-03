@@ -29,6 +29,7 @@ from scanengine.vulnkb.kev import KEV_LICENSE_NAME
 from scanengine.vulnkb.nvd import NVD_LICENSE_NAME
 from scanengine.vulnkb.oval import OVAL_LICENSE_NAME
 from scanengine.vulnkb.update import (
+    check_kb,
     default_store_path,
     export_kb,
     import_kb,
@@ -67,6 +68,8 @@ def _update(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"vulnkb: {exc}", file=sys.stderr)
         return 2
+    if args.check:
+        return _check(args, feeds, releases)
     if not args.download:
         print("vulnkb: no network call made. `update` needs --download (and "
               f"{CONFIRM_FLAG}) to fetch publisher feeds.", file=sys.stderr)
@@ -99,6 +102,24 @@ def _update(args: argparse.Namespace) -> int:
     return 0
 
 
+def _check(args: argparse.Namespace, feeds: list[str], releases: tuple[str, ...]) -> int:
+    """NEXT 446 `--check`: which feeds changed, writing nothing. A network call, so it needs the consent flag (pen
+    3 Dec), not --download (it downloads no feed); with --download it is a usage error. Exit 0 changed / 10 none /
+    1 error / 2 usage."""
+    if args.download:
+        print("vulnkb: no network call made. --check and --download are separate runs.", file=sys.stderr)
+        return 2
+    if not args.confirm:
+        print(f"vulnkb: no network call made. --check asks each publisher whether its feed changed: add {CONFIRM_FLAG}.",
+              file=sys.stderr)
+        return 2
+    store = Path(args.store) if args.store else default_store_path()
+    result = check_kb(store_path=store, allow_network=True, feeds=feeds, ubuntu_releases=releases)
+    for line in result.lines:
+        print(line)
+    return result.exit_code
+
+
 STORE_HELP = "store path (default: ~/.local/share/scan-console/vulnkb.sqlite)"
 
 
@@ -106,6 +127,8 @@ STORE_HELP = "store path (default: ~/.local/share/scan-console/vulnkb.sqlite)"
 # `scan export-kb` / `scan import-kb` (scanengine/cli.py), so the download gate is one code path.
 def add_update_args(up: argparse.ArgumentParser, store_help: str = STORE_HELP) -> None:
     up.add_argument("--download", action="store_true")
+    up.add_argument("--check", action="store_true",
+                    help="say which feeds changed (exit 0 changed, 10 none, 1 error); downloads and writes nothing")
     up.add_argument(CONFIRM_FLAG, dest="confirm", action="store_true")
     up.add_argument("--feeds", help="comma list from nvd,oval,kev,epss (default: all)")
     up.add_argument("--releases", help="comma list of Ubuntu codenames (default: focal,jammy,noble)")

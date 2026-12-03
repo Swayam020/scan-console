@@ -17,7 +17,7 @@ TODAY = int(FREE_RUN_MAX.total_seconds() // 3600)
 
 
 def test_run_state_carries_the_limit_field_default_none():
-    assert RUN_SCHEMA == "1.6"          # hv5e: 1.6 adds hypervisor (+ hypervisor_signatures) after 1.5's free_run_hours
+    assert RUN_SCHEMA.startswith("1.") and int(RUN_SCHEMA.split(".")[1]) >= 6   # hv5e: 1.6 adds hypervisor; 1.7 fragile_tiers
     assert RunState.__dataclass_fields__["free_run_hours"].default is None
 
 

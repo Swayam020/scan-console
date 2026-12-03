@@ -4,11 +4,10 @@
 scanned and why anything else was left out. `read_host` asks them, through `hostnet.run`, which
 refuses every argv but the engine's own `ip -4` reads. Nothing here sends a packet."""
 import ipaddress
-import re
 from dataclasses import dataclass
 
 from . import hostnet
-from .parsers import NEIGH_LIVE, parse_ip_addr
+from .parsers import NEIGH_LIVE, neigh_entry, parse_ip_addr, parse_route_get
 
 # A documentation address: the kernel answers with the default route; nothing is sent.
 ROUTE_PROBE = "203.0.113.1"
@@ -38,6 +37,10 @@ NG_NO_VIA = "route-without-gateway"         # a default route on this interface 
 NG_OFF_SUBNET = "gateway-off-subnet"
 NG_SHARED = "shared-router-mac"
 NO_GATEWAY_REASONS = (NG_NO_ROUTE, NG_OTHER_IFACE, NG_NO_VIA, NG_OFF_SUBNET, NG_SHARED)
+# NEXT 433 safety r0 MINOR-1: a default-route answer the reader cannot place (a word it does not know before `dev`) is
+# NOT "no default route": the reason is kept OUT of NO_GATEWAY_REASONS, so `acknowledge` refuses it and no
+# acknowledged range-only entry matches it (authorisation.matching_entries compares the reason)
+NG_UNREAD = "route-unread"
 # ONECLICK-4 (a), R8 Tier A only (research/notes/R8-shared-router-macs.md): protocol virtual-router
 # MACs, reserved by the protocol for its virtual router (R8 rates the Cisco ranges PARTIAL: Cisco does not
 # state they never appear on hardware). Behind one, the "gateway" is any site's VRRP group 1,
@@ -54,9 +57,6 @@ SHARED_ROUTER_NOTE = "answers with a shared router address (VRRP/HSRP/GLBP)"
 # Two up interfaces on one network (a docked laptop: wired and Wi-Fi): a free run cannot tell which link a
 # packet leaves by, and narrowing scope.allow cannot fix that, so the one fix named is the real one.
 TWICE = "this machine is on {net} twice ({ifaces}): disconnect one, then run again"
-_VIA_RE = re.compile(r"\bvia (\d+\.\d+\.\d+\.\d+)")
-_DEV_RE = re.compile(r"\bdev (\S+)")
-_SRC_RE = re.compile(r"\bsrc (\d+\.\d+\.\d+\.\d+)")
 
 
 @dataclass(frozen=True)
@@ -83,6 +83,14 @@ def shared_router_mac(mac: str | None) -> bool:
     return mac is not None and mac.lower().startswith(SHARED_ROUTER_MAC_PREFIXES)
 
 
+def _ipv4(text) -> bool:
+    try:
+        ipaddress.IPv4Address(text)
+    except ValueError:
+        return False
+    return True
+
+
 def _is_private(net) -> bool:
     return net.is_private and not net.is_loopback and not net.is_link_local
 
@@ -101,18 +109,21 @@ def read_host(run=hostnet.run) -> tuple[str, str, str]:
 
 def _gateway_mac(neigh_text: str, gateway: str, iface: str) -> str | None:
     """The gateway's MAC as the entry on its own interface holds it: the same address can sit
-    behind another interface too (a second network that reuses the range)."""
+    behind another interface too (a second network that reuses the range). Read by field position (NEXT 431: an
+    interface named `lladdr` was recorded as the gateway's MAC)."""
     for line in neigh_text.splitlines():
-        f = line.split()
-        if (f and f[0] == gateway and "lladdr" in f and f[-1] in GATEWAY_NEIGH_STATES
-                and "dev" in f and f[f.index("dev") + 1] == iface):
-            return f[f.index("lladdr") + 1].lower()     # one case, so the token is stable
+        entry = neigh_entry(line)
+        if (entry and entry[0] == gateway and entry[1] == iface and entry[2] is not None
+                and entry[3] in GATEWAY_NEIGH_STATES):
+            return entry[2].lower()     # one case, so the token is stable
     return None
 
 
 def _route_via(route_text: str) -> tuple[str | None, str | None]:
-    via, dev = _VIA_RE.search(route_text), _DEV_RE.search(route_text)
-    return (via.group(1) if via else None, dev.group(1) if dev else None)
+    """(via, dev) of an `ip route get` answer, read by position (parsers.parse_route_get): ANY next hop is a via,
+    an IPv6 one included (NEXT 433), so the leak check refuses a range routed through it."""
+    route = parse_route_get(route_text)
+    return (route.via, route.dev) if route else (None, None)
 
 
 def same_network_links(addr_text: str, subnet, iface: str) -> list[str]:
@@ -137,8 +148,8 @@ def propose(addr_text: str, route_text: str, neigh_text: str) -> Proposal:
     networks: dict[str, Network] = {}
     excluded: list[tuple[str, str]] = []
     notes: list[str] = []
-    src = _SRC_RE.search(route_text)
-    src = src.group(1) if src else None
+    route = parse_route_get(route_text)
+    src = route.src if route and _ipv4(route.src) else None
     # two addresses on one network (wired + Wi-Fi, or an alias) keep the one the kernel routes through:
     # the default route's interface first, then its source address, then the listed order
     ordered = sorted(parse_ip_addr(addr_text).items(),
@@ -174,14 +185,16 @@ def propose(addr_text: str, route_text: str, neigh_text: str) -> Proposal:
                 notes.append(f"{iface} is on {subnet}, larger than /{MAX_PROPOSED_PREFIX}: "
                              f"narrowed to this machine's own {net} (/{FALLBACK_PREFIX})")
             gw_ip = gw_mac = None
-            if via_dev is None:
+            if via_dev is None and route_text.strip():
+                why, reason = "this machine's default route could not be read", NG_UNREAD
+            elif via_dev is None:
                 why, reason = "no default route", NG_NO_ROUTE
             elif via_dev != iface:
                 why = f"the default route ({f'{via} ' if via else ''}on {via_dev}) does not lead through {iface}"
                 reason = NG_OTHER_IFACE
             elif via is None:
                 why, reason = f"the default route on {iface} names no gateway", NG_NO_VIA
-            elif ipaddress.ip_address(via) not in subnet:
+            elif not _ipv4(via) or ipaddress.IPv4Address(via) not in subnet:     # an IPv6 next hop: off it (NEXT 433)
                 why, reason = f"the default gateway {via} is not on {subnet}", NG_OFF_SUBNET
             else:
                 why, reason, gw_ip = None, None, via
@@ -191,7 +204,9 @@ def propose(addr_text: str, route_text: str, neigh_text: str) -> Proposal:
                 elif shared_router_mac(gw_mac):      # ONECLICK-4 (a): no identity, range only
                     why, reason = f"the gateway {via} {SHARED_ROUTER_NOTE}", NG_SHARED
                     gw_ip = gw_mac = None
-            if why:
+            if reason == NG_UNREAD:
+                notes.append(f"{why}: {net} cannot be acknowledged until it can")
+            elif why:
                 notes.append(f"{why}: no gateway recorded for {net} ({NO_GATEWAY_COST})")
             networks[str(net)] = Network(str(net), iface, ip, gw_ip, gw_mac, net.num_addresses - 3,
                                          reason)

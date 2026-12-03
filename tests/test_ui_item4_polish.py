@@ -26,10 +26,15 @@ def test_product_text_adds_the_version_only_when_missing():
 
 def test_pages_print_products_through_product_text():
     for rel, call in (("feed.js", "v.ports.map(productText)"), ("pages/plan.js", "model.productText(p) || `Service on port ${model.portText(p.port)}`"),   # NEXT 397: never nmap's port guess
-                      ("pages/vulns.js", "model.productText(p) || p.service || ''"), ("pages/patching.js", "ctx.model.productText(p) || p.service")):
+                      ("pages/vulns.js", "model.rowProduct(r, portOfRow(r), 'text')"), ("pages/patching.js", "ctx.model.productText(p) || p.service")):
         src = _code((UI / rel).read_text())
         assert call in src, rel
         assert "[p.product, p.version]" not in src, rel
+    # NEXT 461 r2: rowProduct is the one helper that picks a row's product; its last line keeps NEXT 397's rule
+    md = _code((UI / "model.js").read_text())
+    fn = md[md.index("export function rowProduct(row, port, form = 'text') {"):]
+    body = fn[fn.index("{\n") + 2:fn.index("\n}\n")]
+    assert [ln.strip() for ln in body.splitlines() if ln.strip()][-1] == "return productText(port) || port.service || '';"
 
 
 def test_fix_first_fragile_note_names_fragile_devices_in_the_plan():

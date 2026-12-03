@@ -44,7 +44,7 @@ from scanengine import auditlog, onboarding
 from scanengine.estimate import duration_text, estimate
 from scanengine.intensity import KEYS, resolve_intensity
 from scanengine.scope import Scope, load_cidrs
-from scanengine.scopeprop import NO_GATEWAY_COST, NO_GATEWAY_REASONS, Network, shared_router_mac
+from scanengine.scopeprop import NG_UNREAD, NO_GATEWAY_COST, NO_GATEWAY_REASONS, Network, shared_router_mac
 from scanengine.site import Site
 
 ACK_FILE = "authorisation.yml"
@@ -55,6 +55,14 @@ ACK_VERSION = 2              # 2: each entry binds why it has no gateway (ONECLI
 NOT_ACKNOWLEDGED = ("this network is not acknowledged (or its gateway changed): "
                     "run scan quickstart or scan site authorise")
 GATEWAY_RETRY = "gateway not in the neighbour table yet: retry in a moment"
+# NEXT 433 critical r1 MINOR-1: a default route propose could not read (scopeprop.NG_UNREAD) is no reason a gateway
+# may go unrecorded: like half a read, no token and nothing acknowledged (the console's quickstart writes no site;
+# `scope propose --write` and a named-site quickstart may already have written scope.allow), never a reason to ask
+# again. NEXT 434 (r2 NIT-B): the line says what to do, since retrying reads the same answer.
+ROUTE_UNREAD = ("this machine's default route could not be read: this network cannot be acknowledged until it can; "
+                "the engine did not understand this machine's route answer: report it")
+# NEXT 434 (r2 NIT-A): the refusals that are _acknowledge's own (no token for this read), never a reason to ask again
+ACK_OWN_REFUSALS = (GATEWAY_RETRY, ROUTE_UNREAD)
 MANAGED = "a managed site: use its engagement"
 TEMPLATE = "sites/example is the template: make a site of your own with scan site new"
 NO_GATEWAY_LINE = f"no gateway recorded: {NO_GATEWAY_COST}"
@@ -390,6 +398,8 @@ def acknowledge(site: Site, network: Network, *, token: str, now: datetime) -> A
                                  "nothing written")
     if network.gateway_ip is not None and network.gateway_mac is None:
         raise AuthorisationError(GATEWAY_RETRY)                      # [R2:N4]
+    if route_unread(network):
+        raise AuthorisationError(f"site {site.name}: {network.cidr}: {ROUTE_UNREAD}; nothing written")
     if network.gateway_ip is None and network.no_gateway_reason not in NO_GATEWAY_REASONS:
         raise AuthorisationError(f"site {site.name}: {network.cidr} has no gateway and no reason why "
                                  "(not a network scan scope propose read); nothing written")
@@ -504,6 +514,9 @@ def check_ack(ack: Acknowledgement | None, site: Site, network: Network,
     if network.gateway_ip is not None and network.gateway_mac is None:
         problems.append(GATEWAY_RETRY)                           # [R2:N4]: not "changed"
         return problems
+    if route_unread(network):
+        problems.append(ROUTE_UNREAD)                            # NEXT 433: not "not acknowledged"
+        return problems
     matched = matching_entries(ack, allowed, network)
     if not matched:
         problems.append(NOT_ACKNOWLEDGED)
@@ -538,6 +551,11 @@ def check_ack(ack: Acknowledgement | None, site: Site, network: Network,
     return problems
 
 
+def route_unread(network: Network) -> bool:
+    """No gateway recorded because this machine's default route could not be read (NEXT 433): not acknowledgeable."""
+    return network.gateway_ip is None and network.gateway_mac is None and network.no_gateway_reason == NG_UNREAD
+
+
 # -- the screen -------------------------------------------------------------------------------------
 
 def _gateway_line(network: Network, snap: Snapshot) -> str:
@@ -545,6 +563,8 @@ def _gateway_line(network: Network, snap: Snapshot) -> str:
         return f"{network.gateway_ip} ({snap.gateway_mac})"
     if network.gateway_ip is not None:
         return f"{network.gateway_ip}: {GATEWAY_RETRY}"
+    if route_unread(network):
+        return ROUTE_UNREAD
     return f"{NO_GATEWAY_LINE} (why: {snap.no_gateway_reason})"
 
 
@@ -555,14 +575,15 @@ def screen(site: Site, network: Network, snap: Snapshot | None = None) -> list[s
     intensity value, the statement and the file version; then that auto-fragile devices are added
     at run time, and the token. `snap` is the caller's own read, so the token it checks is the one
     printed here. A gateway known by address but not yet in the neighbour table gets
-    the retry line and no token [R2:N4]: a token for half a read would acknowledge the wrong network."""
+    the retry line and no token [R2:N4]: a token for half a read would acknowledge the wrong network. A default route
+    that could not be read (NEXT 433) gets ROUTE_UNREAD and no token, for the same reason."""
     snap = snap if snap is not None else snapshot(site, network)
     if snap.site != site.name or snap.cidr != network.cidr:
         raise AuthorisationError(f"screen for site {site.name} / {network.cidr} was given the snapshot of "
                                  f"site {snap.site} / {snap.cidr}: never shown")
     resolved, _ = resolve_intensity(site.intensity)
     seconds = estimate("discover", {"targets": network.address_count}, resolved)
-    half_read = network.gateway_ip is not None and network.gateway_mac is None
+    half_read = (network.gateway_ip is not None and network.gateway_mac is None) or route_unread(network)
     lines = [f"site {site.name}: acknowledge this network once, for every scan of it without an engagement",
              f"  statement: {ACK_STATEMENT}",
              f"  site:      {snap.site}",

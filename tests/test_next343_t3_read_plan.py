@@ -294,8 +294,8 @@ def test_widening_the_web_and_tls_stage_lists_does_not_change_the_plan(monkeypat
     assert tiers.read_plan(device, RS) == before == ((IP, 443, "tls"), (IP, 443, "http"))
 
 
-def test_nothing_in_scanengine_or_app_calls_read_plan_yet():
-    """T3: T7a is its first caller."""
+def test_only_the_guard_calls_read_plan():
+    """T3: T7a is its first caller (T7a-1: Guard.tier_plan_build), and the only one."""
     callers = []
     for root in ("scanengine", "app"):
         for path in (REPO / root).rglob("*.py"):
@@ -305,7 +305,7 @@ def test_nothing_in_scanengine_or_app_calls_read_plan_yet():
             if any(isinstance(n, ast.Attribute) and n.attr == "read_plan" or isinstance(n, ast.Name)
                    and n.id == "read_plan" for n in ast.walk(tree)):
                 callers.append(path.name)
-    assert callers == []
+    assert callers == ["guard.py"]
 
 
 def test_a_fresh_load_of_the_built_in_rules_gives_the_same_ot_medical_ports():

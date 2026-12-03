@@ -95,7 +95,8 @@ def facts_of(ctx: dict, devices: list[dict], site: Site | None) -> dict:
             "count": len(f["devices"]), "by_role": dict(sorted(by_role.items())),
             "without_agent": sum(1 for r in hit if r.get("agent") == "no"),
             "agent_not_reporting": sum(1 for r in hit if r.get("agent_status") not in
-                                       (None, "active", "absent", "not checked")),
+                                       (None, "active", "absent", "not checked", "unknown")),
+            "agent_status_unknown": sum(1 for r in hit if r.get("agent_status") == "unknown"),   # NEXT 432 N6
             # UNCONF-MARK-1: the analyst sees which hits rest only on unconfirmed ports
             "devices": [{"id": d["id"], "name": d["name"],
                          **({"unconfirmed_ports": d["unconfirmed_ports"]}
@@ -117,7 +118,8 @@ def facts_of(ctx: dict, devices: list[dict], site: Site | None) -> dict:
         facts.append(_fact(f"K:{name}", "kpi", {"value": ctx["kpis"][name]}))
     fleet = ctx["fleet"]          # the whole register, beside this scan; None = not checked
     facts.append(_fact("K:siem_fleet", "kpi", {"value": None if fleet is None else {
-        k: fleet[k] for k in ("registered", "active", "not_reporting", "seen_online")}}))
+        "registered": fleet["registered"], "active": fleet["active"],      # NEXT 432 r1 SHOULD-1: an unknown
+        "not_active": fleet["not_reporting"], "seen_online": fleet["seen_online"]}}))         # status is not active
     for st in ctx["method"]["stages"]:     # minus the counts no reader prints (an address list);
         c = st.get("counts")               # counts that are not a dict are dropped (None), never
         # passed through: a hand-edited run.json could carry an address list into the prompt

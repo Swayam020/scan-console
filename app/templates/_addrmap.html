@@ -13,7 +13,7 @@
       {%- for cell in r.cells %}
       {%- if cell %}<a class="cell hit{{ ' s-' ~ cell.worst if cell.worst }}{{ ' agent' if cell.agent == 'yes' }}{{ ' fragile' if cell.fragile }}"
         href="/runs/{{ row.site }}/{{ b.run_id }}/hosts/{{ cell.device }}"
-        title="{{ cell.ip }} · {{ cell.label }}{{ ' · ' ~ cell.worst if cell.worst }}{{ ' · SIEM agent' if cell.agent == 'yes' }}{{ ' · SIEM agent not reporting' if cell.agent == 'not-reporting' }}{{ ' · fragile' if cell.fragile }}"><span class="visually-hidden">{{ cell.ip }}</span></a>
+        title="{{ cell.ip }} · {{ cell.label }}{{ ' · ' ~ cell.worst if cell.worst }}{{ ' · SIEM agent' if cell.agent == 'yes' }}{{ ' · SIEM agent not reporting' if cell.agent == 'not-reporting' }}{{ ' · SIEM agent status unknown' if cell.agent == 'unknown' }}{{ ' · fragile' if cell.fragile }}"><span class="visually-hidden">{{ cell.ip }}</span></a>
       {%- else %}<span class="cell" title="{{ block.base }}{{ r.start + loop.index0 }}"></span>{% endif %}
       {%- endfor %}
       {% endfor %}

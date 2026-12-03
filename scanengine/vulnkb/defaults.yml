@@ -1,9 +1,11 @@
 # Vendor default logins for the default-login check (scanengine/loginread.py).
 # Source of this file's SHAPE: the eol.yml rules (dated header, verified gate, slug rules).
-# Every row is CANDIDATE data collected 2 Dec 2026 from vendor support documentation research;
-# no row is `verified: true` until the reviewer's note pins it to a named vendor document
-# (the R20 pattern from NEXT 403). Until then load() reads the table and uses no row: the check
-# says "no pinned row yet" instead of guessing, per the honesty rule.
+# Rows are CANDIDATE data collected 2 Dec 2026 from vendor support documentation research; a row is
+# `verified: true` only once the reviewer's note pins it to a named vendor document (the R20 pattern
+# from NEXT 403). Pinned 2 Dec 2026 (Swayam "ok approved"; laptop pin notes briefs/pin-409/, each
+# source re-read by the pen): canon, kyocera, xerox. The other nine stay candidates: their makers
+# ship no default on current firmware, or a per-device one (pin notes), or the source did not load
+# (ricoh). load() uses no candidate row.
 # Rules:
 # - maker: a lower-case key matched against the device's vendor name (from the IEEE table or a
 #   banner), substring, first row wins;
@@ -19,10 +21,14 @@ rows:
   - {maker: axis, user: root, password: pass, ports: [80, 8080], verified: false, source: ""}
   - {maker: hanwha, user: admin, password: "4321", ports: [80], verified: false, source: ""}
   - {maker: bosch, user: admin, password: "", ports: [80, 443], verified: false, source: ""}
-  - {maker: canon, user: admin, password: canon, ports: [80], verified: false, source: ""}
+  # canon: imageRUNNER ADVANCE admin login; the candidate admin/canon was wrong (pin-note-canon.md)
+  - {maker: canon, user: Administrator, password: "7654321", ports: [80], verified: true, source: "https://oip.manual.canon/USRMA-4689-zz-CS-4700-enUS/contents/devu-setup-admin_login.html"}
   - {maker: hp, user: admin, password: admin, ports: [80, 443], verified: false, source: ""}
   - {maker: epson, user: admin, password: "", ports: [80], verified: false, source: ""}
   - {maker: lexmark, user: admin, password: admin, ports: [80], verified: false, source: ""}
-  - {maker: kyocera, user: Admin, password: Admin, ports: [80], verified: false, source: ""}
+  # kyocera: Command Center RX guide (ECOSYS P4035/P4040/P4045dn), p.6 "Levels of Login"; case matters
+  - {maker: kyocera, user: Admin, password: Admin, ports: [80], verified: true, source: "https://dam.kyoceradocumentsolutions.com/content/dam/gdam_dc/dc_global/document/manual/product_051/CommandCenterRX_P4040dn_EN.pdf"}
   - {maker: ricoh, user: admin, password: password, ports: [80], verified: false, source: ""}
-  - {maker: xerox, user: "1111", password: "1111", ports: [80, 443], verified: false, source: ""}
+  # xerox: older firmware only (Phaser 6510 before PL6; AltaLink C80xx 100.x); current firmware's default is the
+  # device serial number, not probeable as a pair; the candidate user "1111" was wrong (pin-note-xerox.md)
+  - {maker: xerox, user: admin, password: "1111", ports: [80, 443], verified: true, source: "https://www.support.xerox.com/en-us/article/KB0095353 + https://www.support.xerox.com/en-us/article/KB0028659"}
