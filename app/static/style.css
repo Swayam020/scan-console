@@ -451,6 +451,7 @@ a.cell:hover, a.cell:focus-visible { outline: 2px solid var(--ink); outline-offs
                         vertical-align: -.08em; background: var(--empty); }
 .bar-key span.on::before { background: var(--ink); }
 .coverage-bar i.silent, .bar-key span.silent::before { background: var(--medium); }   /* agent, silent */
+.coverage-bar i.agent-unknown, .bar-key span.agent-unknown::before { background: var(--info); }    /* agent, status unknown (NEXT 432) */
 .fix-head { margin: var(--s5) 0 var(--s1); font-size: var(--fs-lg); }
 .fix { display: grid; grid-template-columns: 5.2rem minmax(0, 1fr); gap: var(--s4); padding: var(--s3) 0;
        border-top: 1px solid var(--rule); }

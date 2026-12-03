@@ -59,9 +59,10 @@
       {% if k.agents_checked %}
       <dt>SIEM agent coverage</dt>
       <dd id="coverage-{{ row.site }}" data-agents="{{ k.agented_devices }}" data-devices="{{ k.devices }}"
-          data-not-reporting="{{ k.agent_not_reporting }}">
+          data-not-reporting="{{ k.agent_not_reporting }}" data-status-unknown="{{ k.agent_status_unknown }}">
         {{ k.agented_devices }} of {{ k.devices|plural("device") }} ran an active agent{% if k.agent_not_reporting %};
-        {{ k.agent_not_reporting }} installed, not reporting{% endif %}</dd>
+        {{ k.agent_not_reporting }} installed, not reporting{% endif %}{% if k.agent_status_unknown %};
+        {{ k.agent_status_unknown }} installed, status unknown{% endif %}</dd>
       {% else %}
       <dt>SIEM agent coverage</dt>
       <dd class="unknown" id="coverage-{{ row.site }}" title="This run read no register of agents covering every device, so no agent number here would be honest.">
@@ -89,7 +90,7 @@
 
   {% if b %}
   <p class="headline">{{ k.devices|plural("device") }} found.
-    {% if k.agents_checked %}The SIEM sees {{ k.agented_devices }} of them{% if k.agent_not_reporting %}; {{ k.agent_not_reporting }} more have an agent that is not reporting{% endif %}.{% else %}SIEM coverage was not checked.{% endif %}
+    {% if k.agents_checked %}The SIEM sees {{ k.agented_devices }} of them{% if k.agent_not_reporting %}; {{ k.agent_not_reporting }} more have an agent that is not reporting{% endif %}{% if k.agent_status_unknown %}; {{ k.agent_status_unknown }} more have an agent whose status is unknown{% endif %}.{% else %}SIEM coverage was not checked.{% endif %}
     {%- set crit, hi = k.findings_by_severity.critical, k.findings_by_severity.high %}
     {% if crit and hi %}{{ (crit + hi)|plural("finding") }} to act on: {{ crit }} critical, {{ hi }} high.
     {%- elif crit %}{{ crit|plural("finding") }} to act on, at critical severity.
@@ -110,10 +111,11 @@
       {% if k.agents_checked and 0 < k.devices <= 256 %}
       {# One segment per device, active first, then silent agents: the share the SIEM can see. #}
       {% set silent_end = k.agented_devices + k.agent_not_reporting %}
-      <div class="coverage-bar" aria-label="{{ k.agented_devices }} of {{ k.devices|plural("device") }} have an active SIEM agent, {{ k.agent_not_reporting }} an agent not reporting">
-        {% for i in range(k.devices) %}<i{% if i < k.agented_devices %} class="on"{% elif i < silent_end %} class="silent"{% endif %}></i>{% endfor %}
+      {% set unknown_end = silent_end + k.agent_status_unknown %}
+      <div class="coverage-bar" aria-label="{{ k.agented_devices }} of {{ k.devices|plural("device") }} have an active SIEM agent, {{ k.agent_not_reporting }} an agent not reporting{% if k.agent_status_unknown %}, {{ k.agent_status_unknown }} an agent whose status is unknown{% endif %}">
+        {% for i in range(k.devices) %}<i{% if i < k.agented_devices %} class="on"{% elif i < silent_end %} class="silent"{% elif i < unknown_end %} class="agent-unknown"{% endif %}></i>{% endfor %}
       </div>
-      <p class="bar-key"><span class="on">Active agent</span>{% if k.agent_not_reporting %}<span class="silent">Installed, not reporting</span>{% endif %}<span>No agent</span></p>
+      <p class="bar-key"><span class="on">Active agent</span>{% if k.agent_not_reporting %}<span class="silent">Installed, not reporting</span>{% endif %}{% if k.agent_status_unknown %}<span class="agent-unknown">Installed, status unknown</span>{% endif %}<span>No agent</span></p>
       {% endif %}
       {# The unknown count is a KPI (spec §8d step 4) and this is where it fits: a quiet line, not a
          sixth cell in the five severities above. Printed at nought too, because a count that should

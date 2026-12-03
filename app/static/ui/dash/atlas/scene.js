@@ -417,7 +417,7 @@ export function createScene(root, feed, ctx, opt) {
     MK = gys.length ? gys.reduce((a, y) => a + Math.max(.05, y - HOR) / (y - HG), 0) / gys.length : 1;   // build 10: the groups' mean (painted / lifted) size
     plan.nets.forEach((q, wi) => {
       const w = ws[wi];
-      if (q.sup) supRings.push({ m: q.sup.m, poly: ring(q.sup.x, q.sup.y, q.sup.a, q.sup.b), lx: q.sup.x, ly: q.sup.y - q.sup.b });   // NEXT 299 C: its tab on its top line
+      if (q.sup) supRings.push({ m: q.sup.m, poly: ring(q.sup.x, q.sup.y, q.sup.a, q.sup.b), lx: q.sup.x, ly: q.sup.y - q.sup.b, by: q.sup.y + q.sup.b });   // NEXT 299 C: its tab on its top line; NEXT 435: by, its bottom line
       netRings.push({ cidr: w.cidr, sub: netSub(w.m), poly: ring(q.cx, q.cy, q.rx, q.ry, q.n), arc: (p) => { const m = Math.max(2, Math.ceil(96 * p)); return Array.from({ length: m + 1 }, (_, i) => toGround(...ringPt(q.cx, q.cy, q.rx, q.ry, q.n, -Math.PI / 2 + 2 * Math.PI * p * i / m))); }, lx: q.lab[0], ly: q.lab[1] });   // arc(p): the ring's first p, clockwise from its top (the progress)
       q.groups.forEach((g, gi) => {
         const n = w.groups[gi], list = n.devices.slice().sort((a, b) => rankOf(a) - rankOf(b) || byFound(a, b));   // the worst first: the middle
@@ -835,7 +835,8 @@ export function createScene(root, feed, ctx, opt) {
       }
       if (n.sup) {                  // NEXT 299 C (pen 1 Dec): the caption under the name at 900 px and wider; narrower, in the title and the key only
         const head = `Partially identified · ${fmt(n.m)}${stW >= 900 ? ` ${M.pl(n.m, 'device', 'devices')}` : ''}`;
-        return `<div class="at-lab at-net at-sup"${alt} title="${esc(M.GUESS_CAPTION)}" aria-label="${esc(`Partially identified, ${fmt(n.m)} ${M.pl(n.m, 'device', 'devices')} (a guess): ${M.GUESS_CAPTION}`)}" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px"><b>${esc(head)}</b>${stW >= 900 ? `<span>${esc(M.GUESS_CAPTION)}</span>` : ''}</div>`;
+        const bot = !V && Number.isFinite(n.by) ? ` data-bot="${n.by.toFixed(1)}"` : '';   // NEXT 435: unclash's fallback spot
+        return `<div class="at-lab at-net at-sup"${alt}${bot} title="${esc(M.GUESS_CAPTION)}" aria-label="${esc(`Partially identified, ${fmt(n.m)} ${M.pl(n.m, 'device', 'devices')} (a guess): ${M.GUESS_CAPTION}`)}" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px"><b>${esc(head)}</b>${stW >= 900 ? `<span>${esc(M.GUESS_CAPTION)}</span>` : ''}</div>`;
       }
       return `<div class="at-lab at-net"${alt} style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px"><b>${esc(n.cidr || 'Network')}</b><span>${esc(n.sub)}</span></div>`;
     }).join('') + dists.filter((d) => d.h).map((d) => d.h.gs.map((h) => {    // opt.hoods: each pool's type and count, just in front of it
@@ -870,7 +871,13 @@ export function createScene(root, feed, ctx, opt) {
     const sky = opt.plane && labs.querySelector('.at-lab.inet');
     if (sky) { const w = sky.offsetWidth, h = sky.offsetHeight; placed.push(box(parseFloat(sky.style.left) - w / 2, parseFloat(sky.style.top) - h, w, h)); }
     const nets = [...labs.querySelectorAll('.at-lab.at-net')], netBox = (e) => box(parseFloat(e.style.left) - e.offsetWidth / 2, parseFloat(e.style.top) - e.offsetHeight / 2, e.offsetWidth, e.offsetHeight);
-    for (const e of nets) if (!e.dataset.alt) placed.push(netBox(e));   // frame C: centred on its ring; turned (data-alt): placed after the group names
+    for (const e of nets) if (!e.dataset.alt && !e.classList.contains('at-sup')) placed.push(netBox(e));   // frame C: centred on its ring; turned (data-alt): placed after the group names
+    for (const e of nets) {   // NEXT 435: the dashed ring's tab never sits on a network's label: its top line, else under it, else its bottom line
+      if (e.dataset.alt || !e.classList.contains('at-sup')) continue;
+      const line = [parseFloat(e.style.left), parseFloat(e.style.top)], spots = e.dataset.bot ? [line, [line[0], +e.dataset.bot]] : [line];
+      const [x, y] = supSpot(e.offsetWidth, e.offsetHeight, spots, placed);
+      e.style.left = `${x.toFixed(1)}px`; e.style.top = `${y.toFixed(1)}px`; placed.push(netBox(e));
+    }
     const keep = opt.keep?.() || [];
     const rbox = V && FIELD ? dists.map((d) => { if (!d.poly) return null; const ps = d.poly.map(([gx, gz]) => prj(gx, gz)).filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1])).map((p) => toHost(p[0], p[1]));
       if (!ps.length) return null; const xs = ps.map((p) => p[0]), ys = ps.map((p) => p[1]); return box(Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)); }) : [];
@@ -1386,6 +1393,20 @@ export function minCircle(P) {       // the smallest circle round the points (We
 // room: { W, hz, bot, bl, br, boxes: [{ l, r, t, b }], LH (a name block's height), NH and NW (the subnet's block) }
 const frontMemo = new Map();   // RING-B-30N: the packing order per set of counts (packFront)
 const hint = new Map();   // the last size per scene + group count + flatness: a new device moves it a little
+// NEXT 435: where the dashed ring's tab (w x h, centred) goes: its ring's top line (spots[0]) when no placed box is within m;
+// else just under the box it would cover (a few steps), never past its ring's bottom line (the last spot), which it then takes.
+// placed: [{ x, y, w, h }] (top-left, host px).
+export function supSpot(w, h, spots, placed, m = 4) {
+  const over = (x, y) => placed.find((p) => x - w / 2 < p.x + p.w + m && p.x < x + w / 2 + m && y - h / 2 < p.y + p.h + m && p.y < y + h / 2 + m);
+  const x = spots[0][0], last = spots[spots.length - 1];
+  let y = spots[0][1];
+  for (let k = 0; k < 4; k++) {
+    const p = over(x, y); if (!p) return [x, y];
+    y = p.y + p.h + h / 2 + m; if (y > last[1]) return last;
+  }
+  return [x, y];
+}
+
 export function nestPlan(nets0, room) {
   const nets = nets0.filter((w) => w.groups?.length);   // review SHOULD 6: a network with no group has no ring
   if (!nets.length) return { u: 0, cols: 0, nets: [] };

@@ -14,7 +14,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from scanengine.vulnkb.extract import EPSS_MAX_UNCOMPRESSED_BYTES, open_gzip_stream
-from scanengine.vulnkb.http import EPSS_CURRENT, HttpGetResult, NetworkDisabledError
+from scanengine.vulnkb.http import (EPSS_CURRENT, HttpGetResult, NetworkDisabledError, clean_etag,
+                                     clean_http_date, condition_kwargs,
+                                     unchanged_meta, validator_url)
 from scanengine.vulnkb.store import EpssRecord, FeedMeta, VulnStore
 
 EPSS_MAX_GZ_BYTES = 50 * 1024 * 1024
@@ -137,7 +139,12 @@ def fetch_epss(
     work_dir.mkdir(parents=True, exist_ok=True)
     dest = work_dir / "epss_scores-current.csv.gz"
     try:
-        result = http_get(EPSS_CURRENT, dest=dest, max_bytes=EPSS_MAX_GZ_BYTES)
+        # NEXT 446: conditional (the stable URL's validators; a redirect keeps them only on the same host)
+        cond = store.condition("epss", EPSS_CURRENT, now=datetime.now(timezone.utc))
+        result = http_get(EPSS_CURRENT, dest=dest, max_bytes=EPSS_MAX_GZ_BYTES, **condition_kwargs(cond))
+        if result.unchanged:
+            return unchanged_meta(store, "epss", cond)
+        store.drop_validator("epss")         # r1 (safety r0 nit 6): rows are replaced in committed chunks
         with open_gzip_stream(dest, max_bytes=EPSS_MAX_UNCOMPRESSED_BYTES) as fp:
             _rows, _model, score_date = stream_import_epss_csv(fp, store)
         meta = FeedMeta(
@@ -149,6 +156,9 @@ def fetch_epss(
             byte_size=result.byte_size,
             license_name=EPSS_LICENSE_NAME,
             attribution=EPSS_ATTRIBUTION,
+            etag=clean_etag(result.etag),
+            http_last_modified=clean_http_date(result.last_modified),     # the HTTP date, apart from the score date above
+            validator_url=validator_url(result, EPSS_CURRENT),           # r1: the dated file the stable URL sent us to
         )
         store.set_meta(meta)
     except Exception:

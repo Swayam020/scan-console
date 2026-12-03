@@ -239,7 +239,9 @@ def test_the_drawer_shows_no_note_beside_the_vmsa_rows(tmp_path):
 
 def test_run_schema_1_6_puts_the_signatures_beside_the_record():
     names = [f.name for f in dataclasses.fields(RunState)]
-    assert names[-3:] == ["free_run_hours", "hypervisor", "hypervisor_signatures"], names[-3:]
+    i = names.index("free_run_hours")      # 1.7 (NEXT 343 T7a-1) appends fragile_tiers after them
+    assert names[i:i + 3] == ["free_run_hours", "hypervisor", "hypervisor_signatures"], names[i:]
+    assert names[i + 3:] in ([], ["fragile_tiers"]), names[i:]
 
 
 def _hand_off(tmp_path, config_dir=CONFIG_RULES.parent, state=None):

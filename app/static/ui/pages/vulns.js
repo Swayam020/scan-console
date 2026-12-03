@@ -88,19 +88,18 @@ const SEVC = { critical: 'var(--critical)', high: 'var(--high)', medium: 'var(--
 const TIERS = [
   { id: 'confirmed', label: 'Confirmed', hint: `${CONFIRMED_SHORT[0].toUpperCase()}${CONFIRMED_SHORT.slice(1)}` },   // NEXT 317
   { id: 'likely', label: 'Likely', hint: `${LIKELY_WORDS[0].toUpperCase()}${LIKELY_WORDS.slice(1)}; not confirmed` },   // NEXT 298
-  { id: 'possible', label: 'Possible', hint: 'Listed apart, not counted: version banner only, distro-patched, client-side or disputed' },
+  { id: 'possible', label: 'Possible', hint: "Listed apart, not counted: version banner only (or a version seen in the web server's response), distro-patched, client-side or disputed" },
 ];
 
 // ----- data: gathering and counts, no markup
 export function collect(feed, model) {
   const { tierOf, honesty } = model;
-  const productOf = (r) => {
-    const v = feed.device(r.device); const p = v && v.ports.find((x) => x.port === r.port);
-    return p ? model.productText(p) || p.service || '' : '';
-  };
-  const prodName = (r) => { const v = feed.device(r.device); const p = v && v.ports.find((x) => x.port === r.port); return p ? p.product || p.service || '' : ''; };
-  const shortOf = (r) => { const v = feed.device(r.device); const p = v && v.ports.find((x) => x.port === r.port); return p ? model.shortProduct(p) : ''; };   // note 2 item 4
-  const nameOfP = (r) => { const v = feed.device(r.device); const p = v && v.ports.find((x) => x.port === r.port); return p ? model.productName(p) : ''; };   // the title's product
+  // NEXT 461 (review r1 MUST-1): one helper names every row's product, header rows included
+  const portOfRow = (r) => { const v = feed.device(r.device); return v ? v.ports.find((x) => x.port === r.port) : null; };
+  const productOf = (r) => model.rowProduct(r, portOfRow(r), 'text');
+  const prodName = (r) => model.rowProduct(r, portOfRow(r), 'name');
+  const shortOf = (r) => model.rowProduct(r, portOfRow(r), 'short');   // note 2 item 4
+  const nameOfP = (r) => model.rowProduct(r, portOfRow(r), 'nameOnly');   // the title's product
   // possible-tier rows (banner only, distro-patched, client-side, disputed) never count next to the headline: they are listed apart, each with its reason, known exploited first
   const all = feed.state.vulns, rows = feed.state.headline, byCve = new Map(), prods = new Map(), poss = new Map();
   for (const r of model.possibleSort(all.filter((r) => tierOf(r) === 'possible'))) { const x = poss.get(r.cve) || { id: r.cve, cvss: r.cvss, kev: false, where: new Set(), why: new Set(), prods: new Set(), names: new Set(), short: new Set(), devs: new Set() }; x.devs.add(r.device); x.kev = x.kev || !!r.kev; x.why.add(model.POSSIBLE_WHY[model.possibleWhy(r)]); const p = productOf(r), pn = prodName(r), sp = shortOf(r), nm = nameOfP(r); if (p) x.where.add(p); if (pn) x.prods.add(pn); if (sp) x.short.add(sp); if (nm) x.names.add(nm); poss.set(r.cve, x); }

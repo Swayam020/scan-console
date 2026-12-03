@@ -92,8 +92,17 @@ def classify(run_dir: Path, oui_table: dict | None, scope: Scope,
 
 def judged_devices(run_dir: Path, oui_table: dict | None, scope: Scope,
                    ruleset: RuleSet, *, extra_only) -> list[tuple[tuple[str, ...], dict | None]]:
+    """(its addresses, its classify entry or None) per device: judged_device_records without the device record."""
+    return [(ips, entry) for ips, entry, _ in judged_device_records(run_dir, oui_table, scope, ruleset,
+                                                                    extra_only=extra_only)]
+
+
+def judged_device_records(run_dir: Path, oui_table: dict | None, scope: Scope, ruleset: RuleSet, *,
+                          extra_only) -> list[tuple[tuple[str, ...], dict | None, dict]]:
     """Every device inventory.build makes of the run, as (its addresses, its classify entry or None): what classify
-    flattens per address, and what the guard's hypervisor plan reads (HYPERVISOR-CHECK-30N), so the two never disagree.
+    flattens per address, and what the guard's hypervisor plan reads (HYPERVISOR-CHECK-30N), so the two never disagree;
+    and the device record it judged (inventory.build's device with its ttl families, every port listed): what the guard's
+    tier plan decides on (NEXT 343 T7a-1), so the tier and the signatures come from one judgement.
     `extra_only` is classify's (FIX 1), required here too, so the guard's plan judges on the same views (FIX 1's two,
     then NEXT 418's own view for a device neither marks). Raises
     AutoFragileError exactly as classify does."""
@@ -117,7 +126,7 @@ def judged_devices(run_dir: Path, oui_table: dict | None, scope: Scope,
         devices = inventory.build(run_dir, oui_table or {}, scope)
     except Exception as exc:                  # whatever the build trips on, nothing is judged
         raise AutoFragileError(f"devices could not be built: {exc!r}") from exc
-    out: list[tuple[tuple[str, ...], dict | None]] = []
+    out: list[tuple[tuple[str, ...], dict | None, dict]] = []
     for device in devices:
         judged = {**device, "ttl_families": sorted({families.get(ip) for ip in device["ips"]}
                                                    - {None})}
@@ -148,7 +157,7 @@ def judged_devices(run_dir: Path, oui_table: dict | None, scope: Scope,
             hits = [(sig.id, why) for sig in ruleset.fragile if (why := _own_view(judged, dropped, sig.when)) is not None]
         entry = ({"signature": hits[0][0], "why": hits[0][1], "signatures": list(dict.fromkeys(i for i, _ in hits))}
                  if hits else None)
-        out.append((tuple(device["ips"]), entry))
+        out.append((tuple(device["ips"]), entry, judged))
     return out
 
 

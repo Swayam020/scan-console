@@ -53,6 +53,16 @@ def _stub_outside_fetch(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_links(monkeypatch):
+    """NEXT 434: `scan run` and the console read this machine's links (run.attached_links) beside local_ips, which
+    tests fake; without this every such test would read the real host. Tests get no links unless they set their own
+    (tests/test_next434_link_edges.py); run.attached_links itself is tested with a fake `ip`."""
+    from scanengine import cli
+    monkeypatch.setattr(cli, "attached_links", lambda: ())
+    monkeypatch.setattr("app.web_scans.attached_links", lambda: ())
+
+
+@pytest.fixture(autouse=True)
 def _no_real_vulnkb(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("SCAN_VULNKB", str(tmp_path_factory.getbasetemp() / "no-real-vulnkb.sqlite"))
 
@@ -197,3 +207,7 @@ def pytest_sessionstart(session):
         if tr is not None:
             tr.write_line("WARNING: a parallel run outside coord/suite.sh: if it is killed, its fakes outlive it "
                           "(NEXT 265); stop suites with suite-stop.sh", yellow=True, bold=True)
+
+
+# L-2DEC-XDIST-ID (Swayam 2 Dec): a test id holding a memory address fails the run, focused or full (tests/stable_ids.py).
+from stable_ids import pytest_collection_modifyitems  # noqa: E402,F401
