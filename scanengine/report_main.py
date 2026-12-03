@@ -401,10 +401,10 @@ KEV_FIRST_MEANS = (
 )
 KEV_FIRST_EMPTY = "None of the matched CVEs are on CISA's list of known exploited vulnerabilities."
 KEV_FIRST_CHECK = (
-    "Marked 'check first': inferred from a version banner only; "
-    "confirm on the device before treating it as present."
+    "Where a note follows a device, the flaw was not confirmed there "
+    "(for example, the version was read from a banner only); confirm it on the device before treating it as present."
 )
-KEV_FIRST_ANNEX = "Every match is listed in the annex."
+KEV_FIRST_ANNEX = "More detail per device is in the annex."
 KEV_FIRST_CAP_CVES = 8
 KEV_FIRST_CAP_DEVICES = 6
 
@@ -484,4 +484,6 @@ def kev_first_of(rows, devices, areas, kb) -> dict | None:
         "empty_line": None if items else KEV_FIRST_EMPTY,
         "check_line": KEV_FIRST_CHECK if explain else None,
         "annex": KEV_FIRST_ANNEX if items else None,
+        "cap_cves": KEV_FIRST_CAP_CVES,
+        "cap_devices": KEV_FIRST_CAP_DEVICES,
     }

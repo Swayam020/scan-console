@@ -24,10 +24,10 @@ MEANS = (
 )
 EMPTY = "None of the matched CVEs are on CISA's list of known exploited vulnerabilities."
 CHECK_LINE = (
-    "Marked 'check first': inferred from a version banner only; "
-    "confirm on the device before treating it as present."
+    "Where a note follows a device, the flaw was not confirmed there "
+    "(for example, the version was read from a banner only); confirm it on the device before treating it as present."
 )
-ANNEX = "Every match is listed in the annex."
+ANNEX = "More detail per device is in the annex."
 BANNER_LABEL = "known exploited, version banner only"
 UNVERIFIED_LABEL = "distro-patched, unverified"
 CLIENT_LABEL = "SSH client-side only"
@@ -133,7 +133,7 @@ def test_banner_only_kev_rows_are_labelled_and_not_counted_as_confirmed(tmp_path
     text = _block_text(render_main(ctx))
     assert "CVE-2026-4101 FILE01 (192.0.2.5)" in text
     assert f"CVE-2026-4103 CAM01 (192.0.2.7) - {BANNER_LABEL}" in text
-    assert text.count("check first") == 1
+    assert "check first" not in text
     assert CHECK_LINE in text
 
 
@@ -223,6 +223,7 @@ def test_all_banner_and_mixed_text_is_pinned(tmp_path, site):
         _row("192.0.2.9", "CVE-2026-4103", kev=True, confidence="banner", port=80),
     ]))
     assert _block_text(all_banner) == ALL_BANNER_TEXT
+    assert "check first" not in ALL_BANNER_TEXT and "check first" not in MIXED_TEXT
     mixed = render_main(_ctx(tmp_path / "mixed", site, [
         _row("192.0.2.5", "CVE-2026-4101", kev=True, confidence="distro"),
         _row("192.0.2.7", "CVE-2026-4101", kev=True, confidence="banner", port=80),
