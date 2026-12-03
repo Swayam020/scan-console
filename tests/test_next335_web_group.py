@@ -112,8 +112,7 @@ def test_appendix_c_says_where_each_check_matched(tmp_path, site):  # noqa: F811
                                                       {"ip": t.DEVICES[0]["id"], "port": 443, "results": 3}]})
     annex = _text(report.render_annex(report.build_context(run_dir, site, t.NOW)))
     assert f"{HDR} on port 80 (2 results), port 443 (3 results)" in annex
-    assert "tech-detect," not in annex.split(HDR)[0][-40:]                         # a check with no entry reads as before
-    assert "tech-detect" in annex
+    assert "tech-detect" in annex and "tech-detect on" not in annex                  # a check with no entry reads as before
 
 
 def test_an_inventory_from_before_reads_as_before(tmp_path, site):  # noqa: F811
@@ -146,7 +145,7 @@ def test_client_counts():
     assert runmod.GROUPED_COUNTS == {"findings": "checks"}
     assert runmod.client_counts({"findings": 7, "checks": 4, "x": 1}) == {"checks": 4, "x": 1}
     assert runmod.client_counts({"findings": 7}) == {"findings": 7}
-    assert runmod.client_counts(None) == {} and client_counts("junk") == {}
+    assert runmod.client_counts(None) == {} and runmod.client_counts("junk") == {}
 
 
 # ---- the web stage records it ----
@@ -190,3 +189,13 @@ def test_the_host_page_says_where(tmp_path):
     assert _detail(dict(t.DEVICES[0]))["web_where"] == {}
     html = (ROOT / "app/templates/host.html").read_text()
     assert "{% if device.web_where[template] %} on {{ device.web_where[template] }}{% endif %}" in html
+
+
+def test_the_role_pass_strips_it_until_web_is_done():
+    """likely_roles.strip: every not-done stage's fields read empty (spec §1), so nuclei lines streaming in during the web
+    stage never change the as-of device (the feed's memo stays a hit, test_next275 r3); a device without the key gets none."""
+    from scanengine import likely_roles
+    d = dict(t.DEVICES[0], web=[HDR], web_services={HDR: [{"ip": t.DEVICES[0]["id"], "port": 80, "results": 2}]})
+    assert likely_roles.strip(d, {"discover", "ports"})["web_services"] == {}
+    assert likely_roles.strip(d, {"discover", "ports", "web"})["web_services"] == d["web_services"]
+    assert "web_services" not in likely_roles.strip(dict(t.DEVICES[0]), {"discover"})

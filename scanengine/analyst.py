@@ -32,7 +32,9 @@ def _gaps(ctx: dict, devices: list[dict]) -> list[str]:
         gaps.append(f"this run recorded no stages (profile {ctx['meta']['profile']}): which stages "
                     "ran is unknown")
     for st in method["stages"]:
-        if st["state"] != "done":
+        if st.get("configured") and st.get("clause"):       # NEXT 351: left out by the site's settings, not a step that did not run
+            gaps.append(f"stage {st['name']} is not part of this scan: {st['clause'][0].lower()}{st['clause'][1:]}")
+        elif st["state"] != "done":
             gaps.append(f"stage {st['name']} was {st['state']}"
                         + (f": {st['reason']}" if st["reason"] else ""))
     if not kpis["agents"]["checked"]:

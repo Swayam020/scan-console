@@ -124,7 +124,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 <table class="grid">
 <thead><tr><th>Device</th><th>Name</th><th>Templates that matched</th></tr></thead>
 <tbody>
-{% for w in appendix_web %}<tr><td class="mono">{{ w.id }}</td><td>{{ w.name }}</td><td>{% for t in w.templates %}{{ t }}{% if t in w.carried %} (carried from run {{ w.carried[t].carried_from }}, last checked in run {{ w.carried[t].checked_in }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>
+{% for w in appendix_web %}<tr><td class="mono">{{ w.id }}</td><td>{{ w.name }}</td><td>{% for t in w.templates %}{{ t }}{% if w.where[t] %} on {{ w.where[t] }}{% endif %}{% if t in w.carried %} (carried from run {{ w.carried[t].carried_from }}, last checked in run {{ w.carried[t].checked_in }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% else %}
@@ -389,7 +389,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 {% if method.stages %}<table class="grid">
 <thead><tr><th>Step</th><th>State</th><th>What it recorded</th><th>Its own reason</th></tr></thead>
 <tbody>
-{% for st in method.stages %}<tr><td>{{ st.name }}</td><td>{{ st.state }}</td><td class="mono">{% if st.counts %}{% for k, v in st.counts.items() if k not in ("estimate_s", "actual_s") + counts_not_shown %}{{ k }}={{ v | annex_count }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}—{% endif %}</td><td class="mono">{{ (st.reason | no_paths) or "—" }}</td></tr>
+{% for st in method.stages %}<tr><td>{{ st.name }}</td><td>{{ st.state }}</td><td class="mono">{% if st.counts %}{% for k, v in st.counts.items() if k not in ("estimate_s", "actual_s") + counts_not_shown %}{{ k }}{% if k in grouped_counts and grouped_counts[k] in st.counts %} (result lines){% endif %}={{ v | annex_count }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}—{% endif %}</td><td class="mono">{{ (st.reason | no_paths) or "—" }}</td></tr>
 {% endfor %}</tbody>
 </table>{% else %}<p class="quiet">This run recorded no stages.</p>{% endif %}
 {% if scan_gaps and scan_gaps.version_hosts %}<p class="quiet">Version detection failed: {% for h in scan_gaps.version_hosts %}<span class="mono">{{ h.ip }}</span> ({{ h.reason }}){% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}

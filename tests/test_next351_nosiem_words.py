@@ -1,6 +1,6 @@
 """NEXT 351 (1 Dec, 336 review r0 #5): a SIEM read the site's settings leave out (siem none: the wazuh stage skipped with the
 reason "site has no SIEM configured", area_words.CONFIGURED_OFF) is "not part of this scan", never a step that was skipped or
-did not run: in the agent area's sentence (report page 2 and the console, both through area_words._not_checked_reason), the
+did not run: in the agent area's sentence (the console, through area_words._not_checked_reason), the
 run page's Stages note and row chip (run.html + the app.js twin), the Live step strip (dash/atlas/main.js) and the analyst's
 gap list. Every other skip keeps its words. The area WORD stays "not checked in this scan" (pen ruling (d)). RFC 5737 only."""
 import json
@@ -16,7 +16,7 @@ from scanengine import analyst                                                  
 import scanengine.area_words as aw                                                  # noqa: E402
 from scanengine.area_words import (CONFIGURED_OFF, NOT_CHECKED, PLAIN_REASON, _not_checked_reason,  # noqa: E402
                                    coverage_words)
-from scanengine.report_main import area_rows                                        # noqa: E402
+from scanengine.report_main import AREAS                                            # noqa: E402
 from scanengine.run import StageState                                               # noqa: E402
 from scanengine.site import load_site                                               # noqa: E402
 
@@ -40,17 +40,17 @@ def test_configured_off_is_one_test():
     assert aw.configured_off("skipped", NO_SIEM) is True
     assert aw.configured_off("skipped", NO_SIEM + " ") is False
     assert aw.configured_off("failed", NO_SIEM) is False
-    assert aw.configured_off("skipped", None) is False and configured_off("skipped", ["x"]) is False
+    assert aw.configured_off("skipped", None) is False and aw.configured_off("skipped", ["x"]) is False
 
 
-def test_report_page_2_and_the_console_say_it():
+def test_the_console_says_it():
     from app.feedview import _lan_coverage
     stages = {"wazuh": {"state": "skipped", "reason": NO_SIEM}, "discover": {"state": "done"}}
     cov = coverage_words("done", stages)
     lan = _lan_coverage(cov, "done")
     assert lan["agent"] == {"word": NOT_CHECKED, "reason": SENTENCE}            # (d): the word stays, the sentence changes
-    rows = {r["key"]: r for r in area_rows(cov, "done")["not_checked"]}
-    assert rows["agent"]["why"] == SENTENCE and PLAIN_REASON["skipped"] != SENTENCE
+    # the report's page-2 area list has no agent row (report_main.AREAS; section 6 says no-SIEM in its own words, 336)
+    assert "agent" not in {k for k, _ in AREAS}
 
 
 # ---- the run page (run.html) and its live twin (app.js) ----

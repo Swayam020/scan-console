@@ -282,6 +282,8 @@ def strip(device: dict, done) -> dict:
         d["names"] = {**names, "netbios": None}      # pen (b): netbios falls back to nxc's name from smb.json
     if "web" not in done:
         d["http"], d["web"] = [], []
+        if "web_services" in d:                      # NEXT 335: web's too (only when there: the strip never adds a key)
+            d["web_services"] = {}
     if "tls" not in done:
         d["tls_issues"] = []
     if "ssh" not in done:

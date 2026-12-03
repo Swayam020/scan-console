@@ -10,6 +10,9 @@ import { CHECKING } from '../../pages/unconfirmed.js';
 import { UNCONF, END_UNCONF, STEP_UNCONF } from '../../pages/unconfirmed.js';   // NEXT 217: the one stop word (the line above is pinned)
 import { WHY_UNCONF, WHY_STOPPING, CHECKING_WHY } from '../../pages/unconfirmed.js';   // NEXT 251 follow-up: a held Stop's why for the scene
 import { inetWord } from '../../pages/inetcard.js';
+// NEXT 351: a step the site's settings leave out (scanengine/area_words.py CONFIGURED_OFF's keys, the stage's whole reason; the
+// owner's view only: the LAN view sends no stages) reads "not part of this scan", never "skipped" (tests/test_next351_nosiem_words.py)
+const CONFIGURED_OFF = ['site has no SIEM configured'];
 import { POV_HTML, wirePov } from './pov.js';
 const STEP_SHORT = { discover: 'Find devices', ports: 'Open ports', versions: 'Services', smb: 'File sharing', web: 'Web pages', tls: 'Encryption',
   ssh: 'Remote sign-in', wazuh: 'Monitoring', vulns: 'Known CVEs', analyse: 'Findings', analyst: 'Notes', report: 'Report' };   // no score is shown: 'Findings' (rehearsal Q6)
@@ -209,7 +212,7 @@ export function mount(el, feed, ctx) {
       // review 34ca2095 SHOULD 2: while the run is live an unreadable area may be a half-written file (feedview live_devices NOT_YET): "not read yet"
       const word = noResult ? (s.phase.live && s.coverage?.[area]?.state === 'unreadable' ? 'not read yet' : 'no result') : st.state === 'done' ? (st.started_t != null && st.finished_t != null ? `done in ${dur(st.started_t, st.finished_t)}` : 'done')
         : deadRun ? (unconfirmed ? STEP_UNCONF : checking ? 'checking…' : 'interrupted')
-        : st.state === 'running' ? (s.step ? s.step.replace(/^this step (is )?/, '') : 'working now') : st.state === 'failed' ? 'could not finish' : st.state === 'skipped' ? 'skipped'
+        : st.state === 'running' ? (s.step ? s.step.replace(/^this step (is )?/, '') : 'working now') : st.state === 'failed' ? 'could not finish' : st.state === 'skipped' ? (CONFIGURED_OFF.includes(st.reason) ? 'not part of this scan' : 'skipped')
           : st.state === 'stopped' ? (unconfirmed ? STEP_UNCONF : checking ? 'checking…' : 'stopped') : st.state === 'partial' ? 'partly done' : ended ? 'not started' : 'waiting';
       const k = noResult || deadRun ? 'wait' : ['done', 'running', 'failed', 'partial'].includes(st.state) ? st.state : 'wait';
       // final 3/3 SHOULD 5 (29 Nov): a stopped, failed, partly done or dead step's words are never cut (style.css .at-st.hold)

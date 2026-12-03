@@ -33,7 +33,7 @@ from collections import defaultdict
 from itertools import combinations
 from pathlib import Path
 
-from scanengine import cdn
+from scanengine import cdn, webgroup
 from scanengine.oui import vendor
 from scanengine.parsers import parse_httpx, parse_nuclei, testssl_capped
 from scanengine.run import check_schema, hypervisor_record
@@ -310,7 +310,9 @@ def _records(run_dir: Path, oui_table: dict, cdn_table: cdn.Table) -> dict[str, 
     for a in _agents(run_dir) or []:
         agents[a["ip"]].append(a)
     web, fresh, carried = defaultdict(set), defaultdict(set), defaultdict(dict)
-    for f in parse_nuclei(run_dir / "nuclei.jsonl"):     # the dropped lines are the stage's news
+    nuclei = parse_nuclei(run_dir / "nuclei.jsonl")      # the dropped lines are the stage's news
+    web_services = webgroup.services(nuclei)             # NEXT 335: each check's lines on one service as one entry
+    for f in nuclei:
         web[f["ip"]].add(f["template"])
         if f.get("carried_from"):           # copied from an earlier run (incremental web)
             carried[f["ip"]][f["template"]] = {"carried_from": f["carried_from"],
@@ -357,7 +359,7 @@ def _records(run_dir: Path, oui_table: dict, cdn_table: cdn.Table) -> dict[str, 
                                  for p in vports],
                        "smb_signing": smb_signing(hostscripts, nxc), "smb": smb_facts(nxc),
                        "agents": agents.get(ip, []),
-                       "web": web.get(ip, set()), "http": rows,
+                       "web": web.get(ip, set()), "web_services": web_services.get(ip, {}), "http": rows,
                        "cdn": labels[0] if labels else None, "cdn_names": names,
                        "web_fresh": fresh.get(ip, set()), "web_carried": carried.get(ip, {}),
                        # NEXT 396: a capped testssl id reads at its cap, also from an older run's tls.json
@@ -461,6 +463,8 @@ def build(run_dir: Path, oui_table: dict, scope: Scope,
             # address answered, but for this device those agents are someone else's history
             "previous_agents": previous,
             "web": sorted({t for r in recs for t in r["web"]}),
+            # NEXT 335: {check: [{ip, port, results}]}, each check's nuclei lines on one service folded into one entry (webgroup)
+            "web_services": webgroup.merge([r["web_services"] for r in recs]),
             # templates whose every match on this device was carried from an earlier run, not
             # re-checked in this one: {template: {carried_from, checked_in}}
             "web_carried": _carried(recs),

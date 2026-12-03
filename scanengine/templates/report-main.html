@@ -17,7 +17,10 @@
 <body>
 {% macro counts_cell(counts) -%}
 {# estimate_s / actual_s are in the Stage times table; counts_not_shown = scanengine.run.COUNTS_NOT_SHOWN #}
-{% set shown = counts.items() | rejectattr(0, "in", ("estimate_s", "actual_s") + counts_not_shown) | list if counts else [] %}
+{# NEXT 335: a raw count whose grouped one is there too (run.GROUPED_COUNTS: the web stage's result lines, `findings`, give way to
+   `checks`) is left out, as run.client_counts does for the run page; the annex keeps both #}
+{% set raw = (grouped_counts or {}).items() | selectattr(1, "in", counts or {}) | map(attribute=0) | list %}
+{% set shown = counts.items() | rejectattr(0, "in", ("estimate_s", "actual_s") + counts_not_shown) | rejectattr(0, "in", raw) | list if counts else [] %}
 {# r7c/r7d: report.count_word, fail closed: numbers as they are, a list or mapping as how many (a map of counts as its sum), a
    string only as one of the engine's fixed words; the raw value is Appendix J's (annex, loopback only) #}
 {% if shown %}{% for k, v in shown %}{{ k }}={{ (k, v) | count_word }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}—{% endif %}

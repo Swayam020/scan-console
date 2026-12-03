@@ -143,7 +143,7 @@
   <h2>Web templates</h2>
   {% if device.web %}
   <ul class="tag-list">
-    {% for template in device.web %}<li><code>{{ template }}</code>{% if template in device.web_carried %}
+    {% for template in device.web %}<li><code>{{ template }}</code>{% if device.web_where[template] %} on {{ device.web_where[template] }}{% endif %}{% if template in device.web_carried %}
       <span class="quiet">carried from run {{ device.web_carried[template].carried_from }}, last checked in run {{ device.web_carried[template].checked_in }}</span>{% endif %}</li>{% endfor %}
   </ul>
   {% else %}
