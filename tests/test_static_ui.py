@@ -905,7 +905,7 @@ def test_next87_m1_possible_reads_as_the_client_report_says():
     assert not [f for f in files if "maker may already" in f.read_text().lower()]
     assert "possible: 'Possible: listed apart, not confirmed'" in (UI / "model.js").read_text()
     assert "`Possible: ${POSSIBLE_WHY[possibleWhy(row)]}`" in (UI / "model.js").read_text()
-    assert "hint: 'Listed apart, not counted: version banner only, distro-patched, client-side or disputed'" in (UI / "pages" / "vulns.js").read_text()
+    assert "hint: 'Listed apart, not counted: version banner only (or a version seen in an HTTP header), distro-patched, client-side or disputed'" in (UI / "pages" / "vulns.js").read_text()
 
 
 def test_5e_p1_a_level_row_reads_a_dash_when_the_check_did_not_run():

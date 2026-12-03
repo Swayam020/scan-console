@@ -88,7 +88,7 @@ const SEVC = { critical: 'var(--critical)', high: 'var(--high)', medium: 'var(--
 const TIERS = [
   { id: 'confirmed', label: 'Confirmed', hint: `${CONFIRMED_SHORT[0].toUpperCase()}${CONFIRMED_SHORT.slice(1)}` },   // NEXT 317
   { id: 'likely', label: 'Likely', hint: `${LIKELY_WORDS[0].toUpperCase()}${LIKELY_WORDS.slice(1)}; not confirmed` },   // NEXT 298
-  { id: 'possible', label: 'Possible', hint: 'Listed apart, not counted: version banner only, distro-patched, client-side or disputed' },
+  { id: 'possible', label: 'Possible', hint: 'Listed apart, not counted: version banner only (or a version seen in an HTTP header), distro-patched, client-side or disputed' },
 ];
 
 // ----- data: gathering and counts, no markup
