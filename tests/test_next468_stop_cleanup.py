@@ -102,6 +102,23 @@ def test_an_absent_ended_or_ambiguous_run_is_not_cleaned(runs_root, fake_proc):
     assert seen.killed == []
 
 
+def test_a_fifo_run_json_never_blocks_the_stale_cleanup(runs_root):
+    """NEXT 187 b S1's hazard on the new path: the cleanup would open run.json. A FIFO there must never block the
+    request; it is no regular run.json, so there is nothing to clean (None), at once."""
+    import os
+    import threading
+
+    run_dir = running_folder(runs_root)
+    (run_dir / "run.json").unlink()
+    os.mkfifo(run_dir / "run.json")
+    out: list = []
+    t = threading.Thread(target=lambda: out.append(ScanManager(runs_root).stop_stale_run(RUN_ID)), daemon=True)
+    t.start()
+    t.join(5)
+    assert not t.is_alive(), "stop_stale_run blocked on a FIFO run.json"
+    assert out == [None]
+
+
 def test_a_failed_stops_already_marked_run_is_left_to_the_tested_function(runs_root, fake_proc):
     """REUSE-AS-IS: _stop_dead_engine cleans only a run.json that still says `running`. A failed stop
     has already marked its run stopped (its tool may live on and keeps TOOL_LEFT_RUNNING); this item

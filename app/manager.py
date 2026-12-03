@@ -1496,7 +1496,8 @@ class ScanManager:
         run up the tested dead-engine way and say what was cleared.
 
         The run is found by its exact folder name across every site, never from the click: exactly one match or nothing
-        happens — no such folder (None), or more than one (None, logged: a name is not proof of one run). `_stop_dead_engine`
+        happens — no such folder (None), or more than one (None, logged: a name is not proof of one run). Its run.json must
+        be a regular file (lstat: a FIFO there would block the request, a link is never followed), else None. `_stop_dead_engine`
         then runs unchanged and only for a run.json still `running` over an engine `_engine_pid_alive` does not find (its own
         gate); it kills only the run's own recorded tool-pgids groups, each leader checked as one of the run's own tools, and
         marks the run stopped. False from it (an engine still alive, a run already over, a junk run.json) is None too: the
@@ -1515,6 +1516,11 @@ class ScanManager:
             return None
         run_dir = dirs[0]
         site = run_dir.parent.name
+        try:                                               # never open a FIFO or follow a link (as the start check reads it)
+            if not stat.S_ISREG(os.lstat(run_dir / "run.json").st_mode):
+                return None
+        except OSError:
+            return None
         state = self._load_quiet(run_dir)
         tools = state.tools if state is not None else None
         recorded = set(_tool_pgids(run_dir))               # the run's own record, the one the kill reads
