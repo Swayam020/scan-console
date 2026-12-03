@@ -16,11 +16,9 @@ Synthetic data only: made-up example.com names and RFC 5737 addresses.
 """
 import json
 
-import pytest
 from fastapi.testclient import TestClient
 
 import test_report_context as rctx
-from app import feedview
 from app.feedview import FileMemo, lan_view, snapshot
 from app.main import create_app
 from app.manager import ScanManager
@@ -218,10 +216,11 @@ def test_a_report_for_a_run_with_no_names_says_nothing_about_names(tmp_path):
 
 
 def test_the_method_context_carries_the_refused_names_shaped(tmp_path):
-    """§7's data: name and reason, strings only, junk records dropped — and [] for a run with none."""
+    """§7's data: the one sentence, built from name and reason, strings only, junk records dropped — and None for a
+    run with none (no line), so a hand-edited run.json never reaches the page as engine text."""
     run_dir = _report_run(tmp_path, [None, {"reason": "no name"}, {"name": "n.example.com", "reason": 5}])
     site = _site(tmp_path)
-    assert rctx.build_context(run_dir, site, rctx.NOW)["method"]["targets_refused"] == [
-        {"name": "n.example.com", "reason": ""}]
+    assert rctx.build_context(run_dir, site, rctx.NOW)["method"]["targets_refused_line"] == \
+        "1 target name got no scan: n.example.com."
     plain = rctx.build_context(rctx.plant(tmp_path / "plain"), site, rctx.NOW)
-    assert plain["method"]["targets_refused"] == []
+    assert plain["method"]["targets_refused_line"] is None

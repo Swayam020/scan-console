@@ -765,6 +765,17 @@ def _refused_targets(run: RunState) -> list[dict]:
     return rows
 
 
+def _refused_targets_line(rows: list[dict]) -> str | None:
+    """NEXT 467: §7's one sentence, the console panel's warning in the report's own words — "N target name(s) got
+    no scan: name (reason), ..."; None when no name was refused, which prints nothing. Built here, not in the
+    template: the r7d lint keeps the main template from reading run-file fields, and the template prints this one
+    string through autoescape (names and reasons are client-reported text, never markup)."""
+    if not rows:
+        return None
+    labels = [f"{r['name']} ({r['reason']})" if r["reason"] else r["name"] for r in rows]
+    return f"{plural(len(rows), 'target name')} got no scan: {', '.join(labels)}."
+
+
 def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict | None,
             analyst_error: str | None = None, partly: frozenset = frozenset()) -> dict:
     """How this run was made: the stages in run.json's own order, the tools it recorded — {} for a
@@ -793,7 +804,8 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
         "unversioned": _unversioned(devices),         # NEXT 411
         "possible_counted": any("possible" in (s.counts or {}) for s in run.stages.values()),   # NEXT 411
         "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile") and d["id"] not in partly),
-        "targets_refused": _refused_targets(run),     # NEXT 467: the names that got no scan, each with why
+        # NEXT 467: the names that got no scan, each with why, as the one sentence §7 prints (None: nothing to say)
+        "targets_refused_line": _refused_targets_line(_refused_targets(run)),
         "auto_fragile": _auto_method(run, devices, site, partly),
         "site_scope": _site_scope(site) if site else None,
         "retention": _retention(site) if site else None,

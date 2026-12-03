@@ -387,11 +387,11 @@ annotated is unknown:</p>
 {% else %}
 <p class="quiet">This run recorded no site, so the site's allow, deny and fragile files are not available here; only the range run.json names was scanned.</p>
 {% endif %}
-{% if method.targets_refused %}
+{% if method.targets_refused_line %}
 {# NEXT 467 (REFUSED-NAMES-PORT-3D): the names this run was pointed at that got no scan at all, each with why — a hole in
-   what the run looked at, said where this page says a skipped stage; the console's Targets panel says it too. The names
-   and reasons are client-reported text: autoescape, never markup. #}
-<p class="quiet" id="targets-refused">{{ method.targets_refused | length | plural("target name") }} got no scan: {% for r in method.targets_refused %}{{ r.name }}{% if r.reason %} ({{ r.reason }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.</p>
+   what the run looked at, said where this page says a skipped stage; the console's Targets panel says it too. One prepared
+   sentence (report._refused_targets_line), so this page reads no run-file field; autoescape, never markup. #}
+<p class="quiet" id="targets-refused">{{ method.targets_refused_line }}</p>
 {% endif %}
 <p>This scan is deterministic: the same scope, the same profile and the same tool versions run the
 same stages with the same forced flags, with no judgement calls{% if web_carry %}. One thing is
