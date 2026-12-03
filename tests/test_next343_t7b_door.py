@@ -950,3 +950,213 @@ def test_an_address_the_index_does_not_name_is_unplanned(g, wire):
     assert g.tier_of(PAN) == LA
     with pytest.raises(Refused):
         g.tier_template_basis(PAN)
+
+
+# --- mutant pins (r0, briefs/next343-t7b-mutants-r0.txt): each wall alone, the guard's state poked so no later wall
+# --- backs it up -----------------------------------------------------------------------------------------------------
+def test_the_hand_off_alone_refuses(g, wire, tmp_path):
+    """M02: the hand-off held with the plan not withdrawn (only `_handoff`)."""
+    ready(g, PAN)
+    with g._lock:
+        g._handoff = True
+    refused(g, tmp_path, "hand-off")
+
+
+def test_a_withdrawn_plan_alone_refuses_with_its_own_words(g, wire, tmp_path):
+    """M03: the gate's own withdrawn wall, before the basis says it with "no tier template"."""
+    ready(g, PAN)
+    with g._lock:
+        g._tier_withdrawn = True
+    assert refused(g, tmp_path, "withdrawn")["reason"] == guard_mod.TIER_WITHDRAWN
+
+
+def test_the_gate_checks_the_address_then_every_device_address(g, wire, tmp_path, monkeypatch):
+    """M04, M06: `_light_scope` on ip first, then on every address of its device (the fixtures' devices have one)."""
+    ready(g, PAN)
+    seen = []
+    real = g._light_scope
+    monkeypatch.setattr(g, "_light_scope", lambda x: (seen.append(x), real(x))[1])
+    with g._lock:
+        g._tier_gate(PAN, 443)
+    assert seen == [PAN, *key(g, PAN)]
+
+
+def test_a_denied_device_address_refuses(g, wire, tmp_path, monkeypatch):
+    """M06: ip passes, then a device address (here the loop's) does not."""
+    ready(g, PAN)
+    calls = []
+
+    def scope(x):
+        calls.append(x)
+        if len(calls) > 1:
+            raise Refused(f"{x}: not allowed by scope (allow minus deny)")
+    monkeypatch.setattr(g, "_light_scope", scope)
+    refused(g, tmp_path, "not allowed by scope")
+
+
+@pytest.mark.parametrize("change, words", [({"tier": LA}, "its device is leave_alone"),
+                                           ({"held": "camera"}, "embedded checks not switched on yet")])
+def test_the_gates_own_tier_walls_come_before_the_basis(g, wire, tmp_path, change, words):
+    """M07, M08: with its light reads not finished, the gate names the tier or the hold, not "not finished"."""
+    build(g)
+    g.lightread(PAN, 22, "ssh")
+    with g._lock:
+        g._tier_plan[key(g, PAN)] = dataclasses.replace(g._tier_plan[key(g, PAN)], **change)
+    refused(g, tmp_path, words)
+
+
+def test_a_first_read_with_no_answer_refuses(g, wire, tmp_path):
+    """M09."""
+    ready(g, PAN)
+    with g._lock:
+        g._light_first[PAN] = False
+    refused(g, tmp_path, "no answer at all")
+
+
+@pytest.mark.parametrize("change", [{"https": False}, {"kind": "tls"}])
+def test_a_baseline_of_another_kind_or_scheme_refuses(g, wire, tmp_path, change):
+    """M16."""
+    ready(g, PAN)
+    with g._lock:
+        g._baseline[(PAN, 443)] = dataclasses.replace(g._baseline[(PAN, 443)], **change)
+    refused(g, tmp_path, "baseline record")
+
+
+def test_a_check_that_did_not_pass_refuses_at_the_door(g, wire, tmp_path, monkeypatch):
+    """M23: the door's own wall on the verdict (the after-slot vet would also refuse, with other words)."""
+    ready(g, PAN)
+    monkeypatch.setattr(g, "_health_once", lambda *a: (hj.SLOW, wire["t"]))
+    last = refused(g, tmp_path, "did not pass")
+    assert "slow" in last["reason"] or hj.SLOW in last["reason"]
+
+
+def test_the_tier_vet_refuses_once_the_device_is_no_longer_held(g, wire, monkeypatch):
+    """M26."""
+    tc = vetted_call(g, monkeypatch)
+    with g._lock:
+        g._light_busy.clear()
+    with pytest.raises(Refused, match="holds"):
+        g._tier_vet(tc)
+
+
+def test_the_tier_vet_refuses_other_ips_even_when_they_are_held(g, wire, monkeypatch):
+    """M27."""
+    tc = vetted_call(g, monkeypatch, PAN2)
+    with g._lock:
+        g._light_busy.update(key(g, PAN2))
+    with pytest.raises(Refused, match="holds"):
+        g._tier_vet(dataclasses.replace(tc, ips=key(g, PAN2)))
+
+
+def test_the_tier_vet_refuses_a_scheme_change_with_a_matching_argv(g, wire, monkeypatch):
+    """M29: the argv rebuilt for the other scheme, so only the scheme wall can refuse it."""
+    tc = vetted_call(g, monkeypatch)
+    argv = list(tc.argv)
+    argv[argv.index("-u") + 1] = f"http://{PAN}:443"
+    with pytest.raises(Refused, match="scheme"):
+        g._tier_vet(dataclasses.replace(tc, scheme="http", argv=tuple(argv)))
+
+
+def test_a_check_made_at_the_instant_the_last_deep_step_ended_refuses(g, wire, monkeypatch):
+    """M32: "after the last deep step" is strictly after."""
+    tc = vetted_call(g, monkeypatch)
+    with g._lock:
+        g._deep_end[tc.ips] = tc.check_at
+    with pytest.raises(Refused, match="check"):
+        g._tier_vet(tc)
+
+
+def test_the_tier_vet_refuses_a_last_check_that_did_not_pass(g, wire, monkeypatch):
+    """M34."""
+    tc = vetted_call(g, monkeypatch)
+    with g._lock:
+        g._health_last[(PAN, 443)] = (tc.check_at, hj.SLOW, 0.02)
+    with pytest.raises(Refused, match="check"):
+        g._tier_vet(tc)
+
+
+def test_the_tier_vet_refuses_a_check_that_is_not_the_guards_last(g, wire, monkeypatch):
+    """M35: a check time inside the 30 s, but not the one the guard kept."""
+    tc = vetted_call(g, monkeypatch)
+    with pytest.raises(Refused, match="check"):
+        g._tier_vet(dataclasses.replace(tc, check_at=tc.check_at - 1))
+
+
+def test_the_tier_vet_asks_entry_allowed_again(g, wire, monkeypatch):
+    """M37."""
+    tc = vetted_call(g, monkeypatch)
+    monkeypatch.setattr(tiers, "entry_allowed", lambda *a, **k: False)
+    with pytest.raises(Refused, match="not allowed"):
+        g._tier_vet(tc)
+
+
+def test_the_tier_vet_refuses_another_results_file_with_a_matching_argv(g, wire, monkeypatch):
+    """M38."""
+    tc = vetted_call(g, monkeypatch)
+    out = g.ctx.run_dir.resolve() / "elsewhere.jsonl"
+    argv = list(tc.argv)
+    argv[argv.index("-jle") + 1] = str(out)
+    with pytest.raises(Refused, match="results file"):
+        g._tier_vet(dataclasses.replace(tc, out=out, argv=tuple(argv)))
+
+
+def test_the_tier_vet_refuses_an_entry_that_is_not_this_runs(g, wire, monkeypatch):
+    """M39: same path and sha (the copy hashes, the argv matches), but no entry of the run's list."""
+    tc = vetted_call(g, monkeypatch)
+    other = (dataclasses.replace(tc.entries[0], template_id="something-else"),)
+    with pytest.raises(Refused, match="not this run's list"):
+        g._tier_vet(dataclasses.replace(tc, entries=other))
+
+
+def test_a_baseline_exactly_at_the_cut_off_is_slow(g, wire, monkeypatch):
+    """M46: "reaches its kind's cut-off" (v6.1 B6): 30 / 3 = 10.0 exactly."""
+    monkeypatch.setattr(lightwire, "WALL_S", 30.0)
+    build(g)
+    read_all(g, PAN)
+    wire["check"][(PAN, 443)] = 10.0
+    assert g.baseline(PAN, 443) is None and g._baseline_skip[(PAN, 443)] == guard_mod.SKIPPED_SLOW_BASELINE
+
+
+def test_an_index_read_the_light_plan_lacks_cannot_be_read(g, wire):
+    """M51 (460)."""
+    build(g)
+    with g._lock:
+        g._tier_reads[key(g, PAN)] = (*g._tier_reads[key(g, PAN)], (PAN, 9999, "ssh"))
+        with pytest.raises(Refused, match="cannot be read"):
+            g._health_device(PAN, None)
+
+
+def test_an_index_naming_another_device_tuple_cannot_be_read(g, wire):
+    """M52 (460): the index and the light plan must name one device."""
+    build(g)
+    ips = key(g, PAN)
+    other = (*ips, "192.0.2.99")
+    with g._lock:
+        g._tier_reads[other] = g._tier_reads[ips]
+        g._tier_index[PAN] = other
+        with pytest.raises(Refused, match="cannot be read"):
+            g._health_device(PAN, None)
+
+
+def test_the_door_refuses_when_the_index_names_another_device(g, wire, tmp_path):
+    """M55: an index pointing PAN at PAN2's device (same maker, ready) must not run PAN on PAN2's basis."""
+    ready(g, PAN, PAN2)
+    with g._lock:
+        g._tier_index[PAN] = key(g, PAN2)
+    refused(g, tmp_path, "cannot be read")
+
+
+def test_a_tier_folder_already_there_is_a_list_error(g, wire, tmp_path):
+    """M59 (D.1): the guard makes the folder fresh; one already there (even empty, 0700) is no folder it made."""
+    ready(g, PAN)
+    dest(g).mkdir(parents=True, mode=0o700)
+    os.chmod(dest(g), 0o700)
+    refused(g, tmp_path, r"list error")
+
+
+def test_a_devices_own_stop_is_not_a_same_maker_stop(g, wire):
+    """M60: the device's own stop is the health-stopped wall's, not the run-wide one's."""
+    ready(g, PAN)
+    with g._lock:
+        g._stopped_devices[key(g, PAN)] = {"maker": V["paloalto"], "patterns": ()}
+        assert g._tier_halt(g._tier_plan[key(g, PAN)]) is None

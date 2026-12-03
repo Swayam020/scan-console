@@ -1808,8 +1808,8 @@ class Guard:
         except Exception:
             raise Refused("the light-read plan cannot be read") from None
         where = ip if port is None else f"{ip} {port}"
-        if found is None or None in found:
-            raise Refused(f"the plan's entry for {where} cannot be read")   # 460: the index names a read the plan lacks
+        if found is None:                       # 460: an index entry with no read tuple; a read the plan lacks is a
+            raise Refused(f"the plan's entry for {where} cannot be read")   # None in `found`, refused just below
         if not found:
             raise Refused(f"not a planned port: {where}" if port is not None else f"not a planned address: {ip}")
         device = found[0]
