@@ -965,7 +965,7 @@ def test_a_stopped_device_with_the_same_pattern_stops_the_call(g, wire):
     with g._lock:
         cur = g._tier_plan[key(g, PAN)]
         assert "same pattern" in g._tier_halt(dataclasses.replace(cur, product_ids=("net-pfsense",)))
-        assert g._tier_halt(dataclasses.replace(cur, product_ids=("net-cisco-nxos",))) is None
+        assert g._tier_halt(dataclasses.replace(cur, product_ids=("net-cisco-ios-server",))) is None
         assert g._tier_halt(cur) is None
 
 

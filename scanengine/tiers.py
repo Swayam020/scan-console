@@ -393,7 +393,9 @@ def after_reads(decision: Decision, reads: Reads | None, *, ot_light=False) -> D
 # vendor in the tree. [J] VMware's and Proxmox's cards are no row: a card names the hardware, not what runs on it; ESXi,
 # vCenter and Proxmox come in through their light-read patterns (so no maker row is of class hypervisor).
 # PRODUCTS: every lightjudge PROMOTION_PATTERNS id -> Product(class, (vendor, product) pairs spelled as the pinned tree
-# spells info.metadata), except ("cisco", "nx-os") [J: NVD's CPE spelling, no template in the tree yet].
+# spells info.metadata); an empty pair set is a product the tree has no template for (SwOS, EdgeSwitch, USG, Brother, Axis).
+# NEXT 527 r1 (MF1): the two HOLD_ONLY ids keep their 65597a00 rows too (guard._hold_class reads the class of an
+# embedded_hits id); they are not PROMOTION_PATTERNS, so judge never names them and they select no template.
 # tests/test_next343_t6_table.py pins both whole, every class and the class -> tier map.
 MappingProxyType = type(type.__dict__)    # types.MappingProxyType, named without an import (tiers imports only re,
 #                                           dataclasses and rules: tests pin it): a read-only view, no write method
@@ -566,17 +568,21 @@ _HIK_PAIRS = (("hikvision", "ds-2cd2032-i_firmware"), ("hikvision", "ds-2cd2026g
 _CISCO_IOS = (("cisco", "ios"), ("cisco", "ios_xe"))    # [J] IOS XE answers with the same SSH and Server words
 PRODUCTS = MappingProxyType({
     "net-mikrotik-webfig": _pr(NETWORK, ("mikrotik", "routeros")),
+    "net-mikrotik-swos": _pr(NETWORK),                              # [J] SwOS is not RouterOS; no product in tree
     "net-mikrotik-ssh": _pr(NETWORK, ("mikrotik", "routeros")),
     "net-juniper-jweb": _pr(NETWORK, ("juniper", "junos"), ("juniper", "srx100")),   # [J] srx100: J-Web's CVE
     "net-fortigate": _pr(NETWORK, ("fortinet", "fortios"), ("fortinet", "fortigate"),
                          ("fortinet", "fortiproxy")),     # r1 ruling 3: CVE-2022-40684, CVE-2024-55591 are filed so
     "net-cisco-ios-ssh": _pr(NETWORK, *_CISCO_IOS),
     "net-cisco-ios-server": _pr(NETWORK, *_CISCO_IOS),
-    "net-cisco-nxos": _pr(NETWORK, ("cisco", "nx-os")),
     "net-ubiquiti-edgeos": _pr(NETWORK, ("ui", "edgeos")),
+    "net-ubiquiti-edgeswitch": _pr(NETWORK),                         # [J] EdgeSwitch is not EdgeOS; no product in tree
     "net-ubiquiti-unifi": _pr(NETWORK, ("ui", "unifi_network_application")),
+    "net-ubiquiti-usg": _pr(NETWORK),                                # [J] the gateway is not the Network Application
     "net-pfsense": _pr(NETWORK, ("netgate", "pfsense"), ("pfsense", "pfsense")),
+    "net-pfsense-plus": _pr(NETWORK, ("netgate", "pfsense"), ("pfsense", "pfsense")),
     "net-opnsense": _pr(NETWORK, ("opnsense", "opnsense")),
+    "net-opnsense-short": _pr(NETWORK, ("opnsense", "opnsense")),
     "hv-esxi": _pr(HYPERVISOR, ("vmware", "esxi")),
     "hv-vcenter": _pr(HYPERVISOR, ("vmware", "vcenter_server")),
     "hv-proxmox": _pr(HYPERVISOR, ("proxmox", "proxmox")),
@@ -584,11 +590,14 @@ PRODUCTS = MappingProxyType({
     "prn-hp-ews": _pr(PRINTER, ("hp", "laserjet"), ("hp", "color_laserjet_pro_mfp_m183_7kw56a"),
                       ("hp", "officejet_pro_8730_m9l80a")),       # [J] the tree's HP printer products, models included
     "prn-brother-ews": _pr(PRINTER),                                                            # none in tree
-    "cam-hikvision-model": _pr(CAMERA, *_HIK_PAIRS),     # [J] the tree's DS-2CD firmware products
     "cam-hikvision-server": _pr(CAMERA, *_HIK_PAIRS),
-    "cam-axis": _pr(CAMERA),                                                                    # none in tree
+    # NEXT 527 r1 (MF1): the two model forms have no capture, so they are not PROMOTION_PATTERNS; their PRODUCTS rows
+    # stay exactly as on 65597a00 for the hold alone (guard._hold_class reads the class of an embedded_hits id: a
+    # Hikvision/Dahua model title must still hold "camera"). judge never emits these ids, so they select no template.
+    "cam-hikvision-model": _pr(CAMERA, *_HIK_PAIRS),
     "cam-dahua-model": _pr(CAMERA, ("dahuasecurity", "ipc-hum7xxx_firmware"),
-                           ("dahuasecurity", "dh-ipc-hdbw23a0rn-zs_firmware")),     # [J] the tree's IPC-H... products
+                           ("dahuasecurity", "dh-ipc-hdbw23a0rn-zs_firmware")),
+    "cam-axis": _pr(CAMERA),                                                                    # none in tree
 })
 
 
