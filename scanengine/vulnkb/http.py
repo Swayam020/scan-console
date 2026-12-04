@@ -221,14 +221,28 @@ def _drop_header(req: urllib.request.Request, name: str) -> None:
 
 
 class AllowedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def https_request(self, req):
+        # NEXT 451: OpenerDirector.open sets req.timeout, then runs this pre-processor, then opens the hop. Re-set the
+        # timeout here so a 302 body read between redirect_request and the next open is counted too: the hop opens with
+        # the time left at the moment it opens, and none at all once the deadline has passed.
+        state = getattr(req, "vulnkb_state", None)
+        if state is not None and state["deadline_at"] is not None:
+            req.timeout = _hop_timeout(state["timeout"], state["deadline_at"], req.full_url)
+        return req
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not url_is_allowed(newurl, redirect=True):
+            fp.close()              # urllib reads and closes fp only on the way to the next hop
             raise UrlNotAllowedError(f"redirect not allowed: {newurl}")
         state = getattr(req, "vulnkb_state", None)
         if state is not None and state["deadline_at"] is not None:
             # NEXT 451: urllib opens the next hop with req.timeout (http_error_302: parent.open(new, timeout=req.timeout));
             # the hop gets at most what is left of the deadline, and none at all once it has passed
-            req.timeout = _hop_timeout(state["timeout"], state["deadline_at"], newurl)
+            try:
+                req.timeout = _hop_timeout(state["timeout"], state["deadline_at"], newurl)
+            except Exception:
+                fp.close()          # urllib reads and closes fp only on the way to the next hop
+                raise
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new_req is None:
             return None
@@ -372,8 +386,9 @@ def _open(url: str, *, timeout: float, api_key: str | None = None, condition: Va
     """Open url (already allow-listed) with today's TLS context and redirect rule: (response, host trail, whether a
     condition was sent). An honoured 304 raises _NotModified; any other HTTP error is an HttpError (429: RateLimitError).
     NEXT 451: with a deadline_at (the `--check` total deadline, _monotonic time) every hop, the first and each redirect,
-    opens with min(timeout, time left); with none left no hop starts (DeadlineExceededError), and a hop that fails once
-    the deadline has passed is a DeadlineExceededError too. deadline_at None (https_get): every hop gets `timeout`."""
+    opens with min(timeout, time left), computed when the hop opens; with none left no hop starts
+    (DeadlineExceededError), and a hop whose socket times out once the deadline has passed is a DeadlineExceededError
+    too. deadline_at None (https_get): every hop gets `timeout`."""
     hop_timeout = _hop_timeout(timeout, deadline_at, url)
     context = _ssl_context()
     request = urllib.request.Request(url, method="GET")
@@ -406,8 +421,11 @@ def _open(url: str, *, timeout: float, api_key: str | None = None, condition: Va
         raise HttpError(f"http {exc.code} for {url}") from exc
     except DeadlineExceededError:
         raise
-    except OSError as exc:      # URLError, TimeoutError, ssl and socket errors: a hop cut off by the deadline
-        if deadline_at is not None and _time_left(deadline_at) <= 0:
+    except OSError as exc:      # URLError, TimeoutError, ssl and socket errors
+        # Only a timeout is the deadline cutting the hop off. A TLS refusal or a refused connection that lands after
+        # the deadline keeps its own name (socket.timeout is TimeoutError; ssl handshake/read timeouts raise it too).
+        timed_out = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+        if timed_out and deadline_at is not None and _time_left(deadline_at) <= 0:
             raise DeadlineExceededError(f"deadline reached during the request for {url}") from exc
         raise
     return response, state
