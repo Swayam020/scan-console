@@ -314,7 +314,7 @@ def _planted(tmp_path, ports, versions=None):
     return run
 
 
-def _stage_counts(run, name, upstream, profile=None):
+def _stage_counts(run, name, upstream, profile=None, intensity=SCALE):
     def discover(ctx):
         return StageResult("done", counts={"targets": 6, "live": 6})
 
@@ -322,7 +322,7 @@ def _stage_counts(run, name, upstream, profile=None):
         return StageResult("done", counts={"hosts": 6, "with_open": upstream})
     reg = {"discover": discover, "ports": ports, name: lambda c: StageResult("done", counts={})}
     stages = ["discover", "ports"] + ([name] if name not in ("discover", "ports") else [])
-    state = run_pipeline(new_state(stages), make_ctx(run, intensity=SCALE, profile=profile or {}),
+    state = run_pipeline(new_state(stages), make_ctx(run, intensity=intensity, profile=profile or {}),
                          {}, reg)
     return state.stages[name].counts
 
@@ -338,6 +338,16 @@ def test_exact_counts_at_stage_start(tmp_path):                   # R25 deviatio
                                                   "192.0.2.2": [port(80), port(8080)]}),
                         "web", 2, {"nuclei": True})
     assert web["estimate_basis"] == "exact"
+
+
+def test_one_call_versions_exact_count_is_floored(tmp_path):                 # NEXT 342
+    port = lambda n: {"port": n, "proto": "tcp", "service": "http", "product": ""}   # noqa: E731
+    run = _planted(tmp_path, {"192.0.2.1": [port(80)], "192.0.2.2": [port(80)],
+                              "192.0.2.3": [], "192.0.2.4": []})
+    versions = _stage_counts(run, "versions", 2, intensity=TODAY)
+    assert versions["estimate_basis"] == "exact"
+    assert versions["estimate_s"] == 200            # 2 hosts: one slow call; was ceil(2 x 362/32) = 23 s
+    assert versions["estimate_s"] == estimate("versions", {"hosts": 2}, TODAY)
 
 
 def test_share_fallback_is_recorded(tmp_path):
@@ -404,8 +414,10 @@ def test_exact_counts_leave_out_fragile_hosts(tmp_path):          # N3
         return st.stages[name].counts
     v = counts("versions", _planted(_mk(tmp_path, "v"), ports))
     assert v["estimate_basis"] == "exact"
-    assert v["estimate_s"] == estimate("versions", {"hosts": 2}, TODAY) \
-        != estimate("versions", {"hosts": 3}, TODAY)
+    # NEXT 342: .3 is fragile so 2 hosts are probed; both 2 and 3 are under the one-call floor (200 s each), so the
+    # exact count still decides the basis but no longer the figure (was 23 s vs 34 s)
+    assert v["estimate_s"] == estimate("versions", {"hosts": 2}, TODAY) == 200
+    assert estimate("versions", {"hosts": 3}, TODAY) == 200
     w = counts("web", _planted(_mk(tmp_path, "w"), ports))
     assert w["estimate_basis"] == "exact"
     assert w["estimate_s"] == estimate("web", {"services": 2, "web_split": False}, TODAY) \

@@ -51,7 +51,10 @@ def test_every_device_is_in_exactly_one_pool(tmp_path):
              + [_dev(200 + i, "network") for i in range(3)] + [_dev(300 + i, "iot") for i in range(7)]
              + [_dev(400 + i, "internet") for i in range(2)] + [_dev(500 + i, "unknown") for i in range(4)]
              + [_dev(600, "spaceship"), _dev(601, None)]                                  # a type not in the list
-             + [_dev(700, "server", "windows", "Windows 11 Pro")])                         # classOf: a Windows 11 "server" is an endpoint
+             + [_dev(700, "server", "windows", "Windows 11 Pro"),                        # classOf: a Windows 11 "server" is an endpoint
+               # NEXT 497: a shared client+Server build is neutral, whether feed already filed it 'windows' or still 'server'
+               _dev(701, "server", "windows", "Windows 10 / Server 2019 Build 17763"),
+               _dev(702, "windows", "windows", "Windows 10 / Server 2025 Build 26100")])
     cases = {"mixed": mixed, "none": [], "one": [_dev(i, "server") for i in range(9)], "big": [_dev(i, ["endpoint", "server"][i % 2]) for i in range(600)]}
     path, env = NODE
     r = subprocess.run([path, str(tmp_path / "harness.mjs"), (UI / "dash" / "atlas" / "scene.js").as_uri(), (UI / "feed.js").as_uri(),
@@ -60,8 +63,9 @@ def test_every_device_is_in_exactly_one_pool(tmp_path):
     out = json.loads(r.stdout)
     m = out["mixed"]
     assert sorted(m["ids"]) == sorted(d["id"] for d in mixed) and len(m["ids"]) == len(set(m["ids"]))   # each once, none invented
-    assert m["pools"] == [["endpoint", "Endpoints", 41], ["server", "Servers", 12], ["network", "Network devices", 3],
-                          ["iot", "Printers and cameras", 7], ["internet", "Internet-facing", 2], ["unknown", "Not identified yet", 6]]
+    assert m["pools"] == [["endpoint", "Endpoints", 41], ["server", "Servers", 12], ["windows", "Windows", 2],
+                          ["network", "Network devices", 3], ["iot", "Printers and cameras", 7],
+                          ["internet", "Internet-facing", 2], ["unknown", "Not identified yet", 6]]
     assert m["fits"] and m["apart"] and m["finite"] and m["tight"] and out["big"]["tight"]
     # a big pool spreads out, a small one stays compact: 41 endpoints at the most, 3 network devices at 1 (pen 28 Nov)
     assert m["sp"]["endpoint"] == 1.8 and m["sp"]["network"] == 1 and 1 < m["sp"]["server"] < 1.8

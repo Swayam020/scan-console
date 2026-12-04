@@ -80,7 +80,7 @@ def kev_held(items: list) -> int:
 
 
 def kev_pair_set(items: list, extra=()) -> set:
-    """NEXT 366: plan.js items.kevPairs: the known-exploited CVEs the plan represents, one per device.
+    """NEXT 366: plan.js items.kevPairs: the known-exploited CVEs the plan represents, each counted once per device.
 
     Not the fix-line count: a CVE on two devices is 2, two CVEs on one device are 2, and the
     vuln-kev-confirmed finding + the version group for one CVE on one device is 1. `extra` carries
@@ -137,13 +137,12 @@ def tier_of(row: dict) -> str:
 
 def name_of(rec: dict) -> str:
     """feed.js bestName/refresh + model.js nameOf: a device's short name, else its address."""
-    names = rec.get("names") if isinstance(rec.get("names"), dict) else {}
-    tls = names.get("tls") if isinstance(names.get("tls"), list) else []
-    best = devname.best_name(rec) if not isinstance(names.get("tls"), str) else ""     # NEXT 397: never a service word of its ports
+    # NEXT 397 follow-up (nit N3): devname.best_name is the one reader, called unconditionally. It already treats a
+    # malformed string `tls` as no certificate name (as feed.js bestName's Array.isArray guard does), so a NetBIOS/RDP
+    # name still wins; the old first-letter quirk for a string tls was a parity artefact of the old JS and is gone there.
+    best = devname.best_name(rec)
     ip = rec.get("id")
-    label = best or ip                                    # JS: (rec.names?.tls || [])[0] of a string is its first letter
-    if isinstance(names.get("tls"), str) and not (names.get("netbios") or names.get("rdp")):
-        label = names["tls"][:1] or ip
+    label = best or ip
     if label and label != ip and not GENERATED.search(str(label)) and len(str(label).encode("utf-16-le")) // 2 <= 40:   # JS length
         return label
     return ip
@@ -171,7 +170,7 @@ class Item:
 class Plan:
     items: list
     info: list
-    kev_pairs: int = 0            # NEXT 366: the known-exploited CVEs, one per device (plan.js items.kevPairs)
+    kev_pairs: int = 0            # NEXT 366/499: the known-exploited CVEs, counted per device (plan.js items.kevPairs)
 
     def reach(self, cap: int = REACH_CAP) -> dict:
         """fix.js planData: the cumulative devices the first `cap` fixes reach, and every device the plan names."""

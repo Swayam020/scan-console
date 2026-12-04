@@ -79,12 +79,13 @@
 <li><span class="name">{{ f.label }}:</span> {{ f.words }}</li>
 {% endfor %}
 </ul>
+{% if feed_ages.warning %}<p class="note">{{ feed_ages.warning }}</p>{% endif %}{# NEXT 470: one line, only when a feed's last check is overdue #}
 </div>
 {% endif %}
 <div class="stats">
 <div><b>{{ kpis.devices }}</b><span>devices found</span></div>
 <div><b>{{ plan.count }}</b><span>open problems{% if plan.count_short %}: {{ plan.count_short }}{% elif not plan.ran %}, from the scan's rules only{% endif %}</span></div>
-<div><b class="{% if glance_by.kev.value is none %}word{% elif plan.kev %}c{% endif %}">{{ figure(glance_by.kev) }}</b><span>known-exploited CVEs, one per device</span></div>
+<div><b class="{% if glance_by.kev.value is none %}word{% elif plan.kev %}c{% endif %}">{{ figure(glance_by.kev) }}</b><span>known-exploited CVEs, counted per device</span></div>
 <div><b class="mut{% if glance_by.internet.value is none %} word{% endif %}">{{ figure(glance_by.internet) }}</b><span>answer from the internet</span></div>
 </div></div>
 {# NEXT 509 (D6): the cover's open-problem count and the Findings page's count are two units; one line names both #}
@@ -489,7 +490,7 @@ scanner judges a host after port listing, from its open ports, its ping reply an
 network, its network card's maker. So discovery and port listing reached every live host that answered, before any host was judged fragile.
 {{ af.rate or "" }}</p>
 {{ partly_p }}<p>This doesn't protect a device that can't take a port scan: put it on the site's fragile list
-first. {{ af.gaps }}{% if af.ping %} {{ af.ping }}{% endif %}</p>
+first. {{ af.gaps }} {{ af.hyperv }}{% if af.ping %} {{ af.ping }}{% endif %}</p>
 {% for line in af.fallback %}<p>{{ line }}</p>
 {% endfor %}
 {% if af.rows %}

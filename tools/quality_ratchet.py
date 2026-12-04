@@ -1,9 +1,11 @@
 """Code-quality ratchet (dev tool; never imported by scanengine or app).
 
 Counts, per file under scanengine/ and app/: ruff E9,F,B findings by rule code, and functions
-longer than 100 lines. `check` (default) exits 1 if any count rises against quality-baseline.json
-or a new file has any finding; `--update` only ever lowers the baseline; `--init` writes it fresh.
-Runs the venv's ruff binary by subprocess (a dev tool, outside the scan guard).
+longer than 100 lines (the crude LONG-FUNC gate: an already-long function can grow without the
+count changing, and nested functions are counted separately). `check` (default) exits 1 if any
+count rises against quality-baseline.json or a new file has any finding; `--update` only ever
+lowers the baseline; `--init` writes it fresh. Runs the venv's ruff binary by subprocess (a dev
+tool, outside the scan guard).
 """
 from __future__ import annotations
 
@@ -105,30 +107,64 @@ def _write(path: Path, files: dict, paths: list[str]) -> None:
     path.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
 
 
+def _read_baseline(path: Path) -> dict | None:
+    """The baseline document, or None after one line naming --init (never raises)."""
+    try:
+        doc = json.loads(path.read_text())
+    except FileNotFoundError:
+        print(f"ratchet: no baseline at {path}; run --init")
+        return None
+    except (OSError, ValueError):
+        print(f"ratchet: cannot read baseline {path}; run --init")
+        return None
+    if not isinstance(doc, dict) or not isinstance(doc.get("files"), dict):
+        print(f'ratchet: baseline {path} has no "files"; run --init')
+        return None
+    return doc
+
+
+def _baseline_paths(doc: dict) -> list[str] | None:
+    """The baseline's own "paths" (None when absent or malformed: older baselines)."""
+    paths = doc.get("paths")
+    if isinstance(paths, list) and all(isinstance(p, str) for p in paths):
+        return paths
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     here = Path(__file__).resolve().parents[1]
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--root", type=Path, default=here)
     ap.add_argument("--baseline", type=Path, default=None)
-    ap.add_argument("--paths", nargs="+", default=DEFAULT_PATHS)
+    ap.add_argument("--paths", nargs="+", default=None)
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--update", action="store_true", help="lower the baseline (never raises)")
     mode.add_argument("--init", action="store_true", help="write a fresh baseline from the tree")
     a = ap.parse_args(argv)
     baseline = a.baseline or a.root / BASELINE_NAME
-    now = measure(a.root, a.paths)
+    paths = a.paths if a.paths is not None else DEFAULT_PATHS
     if a.init:
-        _write(baseline, now, a.paths)
+        now = measure(a.root, paths)
+        _write(baseline, now, paths)
         print(f"ratchet: baseline written, {sum(map(len, now.values()))} file/rule entries")
         return 0
-    base = json.loads(baseline.read_text())["files"]
+    doc = _read_baseline(baseline)
+    if doc is None:
+        return 1
+    base_paths = _baseline_paths(doc)
+    if a.paths is not None and base_paths is not None and set(a.paths) != set(base_paths):
+        print(f"ratchet: --paths {' '.join(a.paths)} differs from the baseline's paths "
+              f"{' '.join(base_paths)}; run --init to change paths")
+        return 1
+    now = measure(a.root, paths)
+    base = doc["files"]
     errors, notes = compare(base, now)
     for line in errors + notes:
         print(line)
     if errors:
         return 1
     if a.update:
-        _write(baseline, _lowered(base, now), a.paths)
+        _write(baseline, _lowered(base, now), paths)
         print("ratchet: baseline lowered" if notes else "ratchet: baseline unchanged")
     else:
         print("ratchet: ok" + (" (baseline can be lowered: run --update)" if notes else ""))
