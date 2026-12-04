@@ -276,8 +276,10 @@ def _record_scanned(run_dir, gave_up: set, logs, base) -> None:
     up on it. False: a log of the call that covered it exists and says nothing. None (not known): no log
     ties to it (a name or device whose call left none), never False.
     NEXT 476: a B3 shared copy (the web stage records its representative as `shared_from`) had no call of
-    its own, so its representative's answer is its own: True or False; the copy stays None when the
-    representative has no record (or no True/False value)."""
+    its own. It is True when its own (host, port) is in the give-up set (another call gave up on its
+    socket), else its representative's answer from this pass, True or False; it stays None when the
+    representative got no answer here (no record, a carried one, a key that does not parse) or its own
+    URL does not parse. A copy is never False without its representative's False from this pass."""
     table = _json(run_dir / "web-services.json")
     if not isinstance(table, dict):
         return
@@ -287,25 +289,31 @@ def _record_scanned(run_dir, gave_up: set, logs, base) -> None:
     names = {name for _, name in scopes if name}
     addresses = {ip for ip, name in scopes if ip and not name}
     changed = False
+    answers = {}                          # url -> this pass's answer for a URL that had a call of its own
     copies = []
     for url, rec in table.items():
         if not isinstance(rec, dict) or rec.get("carried_from") is not None:
             continue
         if "shared_from" in rec:          # a copy has no call of its own: fill it after the representatives
-            copies.append(rec)
+            copies.append((url, rec))
             continue
         host, port = urlsplit(url).hostname, _url_port(url)
         if host is None or port is None:
             continue
         is_ip = re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host) is not None
         covered = (plain_all or host in addresses) if is_ip else host in names
-        rec["gave_up"] = True if (host, port) in gave_up else (False if covered else None)
+        rec["gave_up"] = answers[url] = True if (host, port) in gave_up else (False if covered else None)
         changed = True
-    for rec in copies:
+    for url, rec in copies:
+        host, port = urlsplit(url).hostname, _url_port(url)
         rep = rec.get("shared_from")
-        root = table.get(rep) if isinstance(rep, str) else None
-        value = root.get("gave_up") if isinstance(root, dict) else None
-        rec["gave_up"] = value if isinstance(value, bool) else None
+        value = answers.get(rep) if isinstance(rep, str) else None
+        if host is None or port is None:
+            rec["gave_up"] = None          # its own socket cannot be checked: no claim
+        elif (host, port) in gave_up:
+            rec["gave_up"] = True          # another call gave up on the copy's own socket
+        else:
+            rec["gave_up"] = value if isinstance(value, bool) else None
         changed = True
     if changed:
         _write_atomic(run_dir / "web-services.json", json.dumps(table, indent=1))

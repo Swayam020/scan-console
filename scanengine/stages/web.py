@@ -16,7 +16,9 @@ whose last full check is at most 7 days old is left out of BOTH passes, and the 
 findings on it are copied into nuclei-carried.jsonl tagged carried_from/checked_in, then merged.
 `scan run --full-web` (ctx.full_web) scans every service. A first run, a new network, a run without
 httpx or any doubt about the baseline scans everything, as before. web-services.json records each
-service's fingerprint and last full check for the next run.
+service's fingerprint and last full check for the next run, plus `shared_from` on a B3 shared copy
+(its representative's URL); the giveups pass then fills each service's `gave_up`, and a copy takes
+its own socket's give-up, else its representative's answer from that pass (NEXT 476).
 
 Candidates come from versions.json when the versions stage ran (service names and ssl-cert tell
 http from https), else from ports.json by port number, so the quick profile (no versions stage)

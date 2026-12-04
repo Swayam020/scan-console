@@ -24,10 +24,11 @@ scan"; the 25 Nov "report-only; no extra scan time" ruling is superseded). That 
 give-up, 90-300 s per socket, per run while a service keeps failing (NEXT 456 may cut it later). A
 record that does not say the tool finished the service (`gave_up` None) is scanned too, with its
 own reason, unless the baseline's give-ups were not checked at all for its nuclei version
-(`give_up_check`): then None is what every scanned service looks like. A B3 shared copy of a page
-nuclei gave up on is such a None (the copy got no call and no log), so it is scanned. A' also
-rescans a B3 shared copy of a clean page in the run after its main URL is scanned (about once per
-7-day cycle), until NEXT 476 records the copy's own value. A finding of the host on a port
+(`give_up_check`): then None is what every scanned service looks like. A B3 shared copy (no call of
+its own; the web stage records its representative as `shared_from`) carries its representative's
+answer (NEXT 476): True when the page it shares was given up on, so it is scanned, False when that
+page was finished, so it may carry. It is None only when the giveups pass did not run or got no
+answer for its representative, or the version was unchecked. A finding of the host on a port
 that is not a web service (Pass B's network templates) is carried only when
 every web service of that host is carried AND the host's open ports and nmap products equal the
 baseline's; otherwise the host's Pass B runs again and would produce it afresh. The device must be
@@ -236,7 +237,7 @@ class Baseline:
     stopped_sockets: frozenset[tuple[str, int]] = field(default_factory=frozenset)
     # MUST-FIX-1 option A': the baseline's giveups pass did not check give-ups for its nuclei version
     # (give_up_check, GIVEUP-1). Only then is a `gave_up` None "the tool's answer is missing"; any
-    # other None (a B3 shared copy of a page nuclei gave up on, a failed write) must be scanned.
+    # other None (a failed write, a B3 copy whose representative got no answer) must be scanned.
     gave_up_unchecked: bool = False
 
 
@@ -442,7 +443,7 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
     # MUST-FIX-1 option A' (457-R0-3D): `gave_up` None is carryable only when the baseline's own
     # counts say the giveups pass did not check give-ups for its nuclei version: giveups.version_check
     # returns exactly the words it writes into give_up_check there. Any other None is not known to
-    # have finished (a B3 shared copy of a page nuclei gave up on, a failed write, an older run), and
+    # have finished (a failed write, a B3 copy whose representative got no answer, an older run), and
     # is scanned; a give_up_check of another kind ("no readable list of the web targets") may hide a
     # give-up, so it scans too (457 r1 choice: fail towards scanning).
     unchecked = giveups.version_check("nuclei", before)
