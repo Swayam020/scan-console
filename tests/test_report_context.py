@@ -292,7 +292,9 @@ def test_the_context_holds_exactly_the_keys_the_template_asks_for(tmp_path, site
                         "ai_cited",                                           # NEXT 168 R6: the cited AI slots
                         "kev_first",                                         # NEXT 465: KEV-first block
                         "feed_ages",                                         # NEXT 439: cover feed ages
-                        "fragile_counts"}                                    # NEXT 509: one definition per fragile count
+                        "fragile_counts",                                    # NEXT 509: one definition per fragile count
+                        "unknown_reasons",                                   # NEXT 496: fixed reason per unknown device
+                        "unknown_reason_counts"}                             # NEXT 496: per-reason counts
 
 
 def test_meta_describes_the_run_in_the_site_timezone(tmp_path, site):
@@ -735,7 +737,8 @@ def test_a_device_that_sent_no_name_at_all_is_listed_by_its_address(tmp_path, si
     assert ctx["summary_points"][0] == "No Wazuh agent: 1 device (192.0.2.7)"
     assert ctx["appendix_inventory"] == [
         {"id": "192.0.2.7", "other_ips": [], "name": "192.0.2.7", "vendor": "",
-         "role": "unknown", "guess": None, "agent": "no", "agent_status": "absent", "ports": "80/tcp"}]
+         "role": "unknown", "guess": None, "role_why": "services seen, no matching rule",
+         "agent": "no", "agent_status": "absent", "ports": "80/tcp"}]
 
 
 # --- refusals ----------------------------------------------------------------------------------

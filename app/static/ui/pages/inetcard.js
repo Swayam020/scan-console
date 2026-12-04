@@ -70,7 +70,7 @@ export function mountInetCard(node, feed, ctx) {
     const kev = M.hasKev(v) ? kevTag(M.kevWord(v.vulns, mk.level)) : '';   // review fb77eb8d SHOULD-1
     return `<li><button class="in-row" data-dev="${esc(v.id)}" type="button">
         <span class="in-who"><b>${esc(M.nameOf(v))}</b><span class="mono">${esc(v.ip)}</span></span><span class="in-lvl">${level}</span>
-        <span class="in-what">${esc(M.roleLabel(v))} · ${st === 'fragile' ? '' : `${ports} · `}${probs}</span><span class="in-kev">${kev}</span></button></li>`;
+        <span class="in-what">${esc(M.roleLabel(v))}${v.unknown_why ? ` · ${esc(v.unknown_why)}` : ''} · ${st === 'fragile' ? '' : `${ports} · `}${probs}</span><span class="in-kev">${kev}</span></button></li>`;
   }
   function runLine(s) {
     const he = heldEnd(ctx);   // r6 (NEXT 164): the Stop's word, or Checking… before the first slot read

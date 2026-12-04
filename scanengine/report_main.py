@@ -24,7 +24,8 @@ from scanengine.area_words import CHECKED, NOT_CHECKED, PARTLY, PLAIN_REASON, RE
 from scanengine.client_words import client_text
 from scanengine.scope import parse_ipv4
 from scanengine.earlier_roles import NOT_IDENTIFIED, label_of
-from scanengine.roles import UNKNOWN, likely_role
+from scanengine import roles as role_rules
+from scanengine.roles import UNKNOWN, likely_role, unknown_reason
 from scanengine.unclassified import device_role
 from scanengine import report_vulns
 from scanengine.report_vulns import _device_name
@@ -308,6 +309,9 @@ def _no_fix_word(fragile: bool, ips: list, gaps: frozenset, vulns_word: str, par
 # config/likely-roles.yml gave a likely role reads "Partially identified" with a plain short name and the table's reason. Twin of
 # next299's app/static/ui/model.js GUESS_NAMES (the singular) and GUESS_CAPTION: change both together (and tell ui-4). The rule
 # id and its source are never shown; every count keeps reading roles.role, so a guessed device is still an unknown one.
+# NEXT 496: the summary's per-reason order (roles.UNKNOWN_REASONS), one place for the template
+UNKNOWN_REASON_ORDER = role_rules.UNKNOWN_REASONS
+
 GUESS_HEADING = "Partially identified"
 GUESS_CAPTION = "Type read from the network card's maker, its open ports or an earlier scan, not confirmed"   # pen 13.2: 302c words, twin of model.js
 GUESS_NAMES = (("Personal device", "Personal devices", "Personal device"),
@@ -368,9 +372,20 @@ def type_guess(device: dict) -> dict | None:
     return {"name": name, "why": lk["why"]} if name else None
 
 
+def unknown_heading(total: int, covered: int | None = None) -> str:
+    """NEXT 496 r1 (review must-fix 2): the label over the per-reason rows, so they are read as a
+    breakdown of "Not identified yet" and never as device types of their own. When a device has no
+    proven reason (its ports were not checked), the heading says how many of the unknown ones the
+    rows account for, so the counts stay honest."""
+    one = total == 1
+    if covered is None or covered == total:
+        return f"Why {total} {'device is' if one else 'devices are'} not identified"
+    return f"Why {covered} of the {total} devices are not identified"
+
+
 def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: str | None,
                gaps: frozenset = frozenset(), vulns_word: str = NOT_CHECKED, partly: frozenset = frozenset(),
-               partly_left: dict | None = None) -> dict:
+               partly_left: dict | None = None, ports_checked: bool = False) -> dict:
     """Page 6: each device once, in the first scope range that holds its first address (else "Other addresses"), with
     its worst problem: the worst level of the fixes it is in, whether or not it is fragile (a rule can match what its
     open ports show). A fragile device also carries its reason; one in no fix reads "left alone". Any other device in no
@@ -384,6 +399,7 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
     groups: dict = {}
     order = [str(n) for n in allow] or [run_range or "This run's range"]
     roles: Counter = Counter()
+    unknown_reasons: Counter = Counter()
     fragile = []
     for d in devices:
         ips = [ip for ip in d.get("ips") or [d["id"]] if isinstance(ip, str)]
@@ -393,7 +409,14 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
         role = device_role(d)
         roles[role] += 1
         left = partly_left.get(d["id"])
+        # NEXT 229: a device with one fragile address and one probed address is not "left alone";
+        # NEXT 496 r2 (safety review minor 2): its reason is read with the same per-address
+        # fragile answer, so the row cannot say "only its fragile address ... was left alone
+        # (port-listed only)" beside "No role — fragile: not probed".
         is_fragile = d.get("fragile") is True and not left
+        reason_of = unknown_reason({**d, "fragile": is_fragile}, ports_checked)
+        if role == UNKNOWN and reason_of is not None:
+            unknown_reasons[reason_of] += 1
         why = (fragile_why(d) or FRAGILE_NO_REASON) if is_fragile else None
         # r1b (review 3368759f SHOULD-1, pen: MUST): an address left alone was never probed, so a partly-fragile device in no
         # fix reads "Nothing found in what was checked", never a plain "Nothing found"
@@ -402,6 +425,7 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
             fragile.append({"id": d["id"], "name": _device_name(d), "role": role, "why": why, "worst": w,
                             "worst_word": WORST_WORD[w]})
         groups.setdefault(key, []).append({"id": d["id"], "ips": ips, "name": _device_name(d), "role": role,
+                                           "role_why": reason_of,
                                            "guess": None if gateway_words(d) else type_guess(d), "gateway": gateway_words(d), "fragile": is_fragile,
                                            "worst": w, "worst_word": WORST_WORD[w], "why": why, "left": left or []})
     keys = [k for k in order if k in groups] + [k for k in groups if k not in order]
@@ -430,8 +454,13 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
                     "fragile_total": len(frag_rows), "fragile_with_level": with_level,
                     "fragile_no_level": no_level, "fragile_note": note})
     with_level = sum(1 for f in fragile if f["worst"] in LEVEL_WORD)
+    # r1 must-fix 2: the role rows above are the whole device count; the reasons are a breakdown of
+    # the unknown role, never extra device types. `unknown_heading` says how many of the unknown
+    # ones a proven reason covers (an unproven one has none).
     return {"areas": out, "roles": roles.most_common(), "fragile": fragile, "fragile_means": FRAGILE_MEANS,
-            "fragile_with_level": with_level, "fragile_no_level": len(fragile) - with_level}
+            "fragile_with_level": with_level, "fragile_no_level": len(fragile) - with_level,
+            "unknown_reasons": [(r, unknown_reasons[r]) for r in UNKNOWN_REASON_ORDER if unknown_reasons[r]],
+            "unknown_heading": unknown_heading(roles.get(UNKNOWN, 0), sum(unknown_reasons.values()))}
 
 
 KEV_MISSING_WORDS = f"Not checked: {report_vulns.KEV_MISSING_REASON}"     # model.js KEV_MISSING_WORDS
@@ -445,6 +474,20 @@ KEV_FIGURE_MEANS = (
     "ones are at the top of the plan; possible ones, matched from a version banner alone, are included in this count and "
     "also listed in Appendix H, because a vendor may have patched them without changing the version."
 )
+
+
+def unknown_type_sentence(kpis: dict) -> str:
+    """NEXT 496: the devices row's caption. The bare unknown count, then one count per reason in
+    the fixed order; a run that labelled every device keeps the old zero sentence (it is a KPI that
+    should fall run over run)."""
+    total = kpis.get("unknown_role", 0)
+    if not isinstance(total, int) or isinstance(total, bool) or total <= 0:
+        return "0 of them could not be given a type yet."
+    counts = kpis.get("unknown_reason_counts") or []
+    if not counts:
+        return f"{total} of them could not be given a type yet."
+    return (f"{total} of them could not be given a type yet: " +
+            "; ".join(f"{n} {reason}" for reason, n in counts) + ".")
 
 
 def _fragile_glance_note(network: dict, kpis: dict) -> str:
@@ -471,8 +514,8 @@ def glance_of(kpis: dict, plan: dict, network: dict) -> list[dict]:
     n_frag = len(network["fragile"])
     return [
         {"key": "devices", "value": kpis["devices"], "label": "Devices found",
-         "means": (f"Every device that answered inside the range this scan was given; {kpis['unknown_role']} of them could "
-                   f"not be given a type yet.")},
+         "means": ("Every device that answered inside the range this scan was given; " +
+                   unknown_type_sentence(kpis))},
         {"key": "open", "value": plan["count"], "label": "Open problems",
          "means": ("One line per fix on the next page: a weak setting, or software with known vulnerabilities, "
                    "on one or more devices." if plan["ran"] else

@@ -531,6 +531,9 @@ export function tipSpot({ cx, cy, w, h, vw, vh, avoid = [], gap = 14, pad = 8 })
 }
 
 export const roleLabel = (v) => (v.role_label && v.role_label !== v.role ? v.role_label : ROLE_FALLBACK[v.role] || v.role_label || 'Not identified yet');
+/** NEXT 496: the role word plus why it is unknown: "Not identified yet — no open ports". A real role is
+ *  unchanged; the reason is one of feed.js's fixed UNKNOWN_WHY strings, never free text. */
+export const roleWithWhy = (v) => (v && v.role === 'unknown' && v.unknown_why ? `${roleLabel(v)} — ${v.unknown_why}` : roleLabel(v));
 
 /** Plain words for the client: never a stage or a tool (Swayam 23 Nov: no "part of scan it is on"). */
 export function clientPhase(state) {

@@ -71,8 +71,9 @@ def test_b5_the_devices_figure_carries_the_unknown_count(tmp_path, site):  # noq
              trc.device("192.0.2.7", netbios="BOX02", role="unknown", ports=[trc.port(8888)])]
     p2 = _sec(render_main(trc.build_ctx(tmp_path / "a", site, over={
         "inventory.json": hosts, "diff.json": None, "findings.json": {"findings": [], "rule_errors": []}})), "glance")
+    # NEXT 496: the count, then one per reason in the fixed order
     assert "Devices found Every device that answered inside the range this scan was given; 1 of them could not be given " \
-           "a type yet. 2" in p2
+           "a type yet: 1 services seen, no matching rule. 2" in p2
     assert "0 of them could not be given a type yet." in _sec(render_main(trc.build_ctx(tmp_path / "b", site)), "glance")
 
 
