@@ -28,5 +28,6 @@ def test_both_instances_take_the_words_from_the_one_catalogue():
     assert "text: running ? stageCatalog[running.name]?.plain || running.name : 'Working'" in feed       # loopback
     assert "text: (typeof snap.progress?.step_name === 'string' && snap.progress.step_name) || 'Scanning'" in feed   # LAN
     src = (REPO / "app" / "feedview.py").read_text()
-    assert '"meta": {"stages": STAGE_CATALOG}' in src                      # loopback's catalogue is the catalogue itself
+    # loopback's catalogue is the catalogue itself (NEXT 466a adds the counts the pipeline leaves out beside it)
+    assert '"meta": {"stages": STAGE_CATALOG, "counts_not_shown": list(COUNTS_NOT_SHOWN)}' in src
     assert feedview.STEP_WORDS == frozenset(e["plain"] for e in feedview.STAGE_CATALOG.values())   # LAN's allow-list of words

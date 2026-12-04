@@ -400,6 +400,8 @@ def unconfirmed_stops(root: Path) -> list[str]:
     return out
 
 
+NO_PRINT_AT_START = f"{report.NO_CHROME}: this run's report stage will fail to print the PDF report"
+
 
 def cmd_run(args) -> int:
     site = load_site(args.site)                     # a bad site is a message and exit 2
@@ -661,6 +663,8 @@ def cmd_run(args) -> int:
         # excludes nothing (`scanengine/doctor.py`: NO_DENY), said once, like the note above it
         if deny_gap:
             print(f"scan: warning: {deny_gap}", file=sys.stderr)
+        if report.find_chrome() is None:            # NEXT 438: said as the run starts, not when its report stage fails
+            print(f"scan: warning: {NO_PRINT_AT_START}", file=sys.stderr)
         # the guard sees the run's name→address map, the one `scope` already carries: a call naming a
         # host is allowed only pinned to one of the addresses this run resolved that name to
         guard = Guard(Ctx(scope, run_dir, site.nuclei_templates, scope.name_addresses),
@@ -915,6 +919,12 @@ def cmd_report(args) -> int:
                 return _refused(str(exc))
             for path in (html_path, pdf_path, *report.annex_paths(run_dir)):    # and the annex (NEXT 168)
                 print(path)
+            try:                                    # NEXT 438: a failed report stage the print just made good
+                if report.record_remade(run_dir, name, datetime.now().astimezone()):
+                    print(f"run {run_dir.name}: report stage failed -> done (recorded in the site's audit log)")
+            except OSError as exc:
+                print(f"scan report: warning: the report was made, but run.json still says the report stage failed: "
+                      f"{exc}", file=sys.stderr)
             return 0
         finally:
             printing.release()

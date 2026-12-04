@@ -650,13 +650,14 @@ def test_red9_pin_a_run_that_is_not_live_has_no_hint_events(tmp_path, kind):
 # the analyst snapshot of each ui_fixture kind at the base (feat/ui-tonight 81f8b675, computed under this suite's conftest and the
 # oui fixture: the vuln catalog the suite uses differs from the VM's), the tmp root written "<root>" and a role
 # patch's `role_likely: None` (RED 8: the record now always carries it) taken out: byte-identical otherwise (review 2365e647 SHOULD-3)
+# NEXT 466(a): recomputed on 3 Dec with the snapshot meta's new counts_not_shown (the pipeline view's hidden counts); nothing else moved.
 BASE_SHA_9 = {
-    "full": "0bbdd26ab61a5f3a366556baa4867d78026abae936fa9d4ff52ff29524c7eb52",
-    "stopped": "fecfcb5ff9c4a94e5a8ae76afa4ac4a549d71c925edae80ba4a122d87b8043c8",
-    "partial": "246382f4a856fe526b9e49b32e2ff5c63a7a1b75542be2b48931cd3f3dc3b212",
-    "imported": "5068206fe5fe7ea4ffc250be7bb773070d37465b8eafc5dd84933f9bc2ba57b5",
-    "interrupted": "b84511dc93967b8bd14823e4e72f56ee85c86f7d20d4ab6284424a81a09980ef",
-    "failed": "6a5999b0028c383e6a923d10e1dd1cf38f597a4f8ae5ae070651f949663e4429",
+    "full": "7756fb7dd6cac36b199e9f51ee14d809c30eb21c768f63fc40da054f49b19510",
+    "stopped": "70ddf464c9f2b7c1738fcb735392c7fdf06a9d76ab70ab62c5625a8163af3785",
+    "partial": "4e361e1ceb46c13d3f9b1fadde8fc5fb56d809828bba424c66da55c136b902b8",
+    "imported": "697752abd595bf44d7ddffbfa07f0d6fdfa96674f1f9a649b2d4507a777f4875",
+    "interrupted": "d29e6ef42acadbdb8990a0cab12222d19bf5a34862dab8fad13fe7154a06b4b2",
+    "failed": "1ec734495292da35fbbe33b591d6e036dc16f82b220053645aca23b411966437",
 }
 
 

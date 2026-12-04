@@ -142,8 +142,10 @@ def previous_run(run_dir: Path, target_range: str, profile: str) -> Path | None:
     for d in reversed(candidates):
         try:
             state = RunState.load(d)
-        except (ValueError, TypeError, KeyError, OSError):
-            continue                      # a half-written or corrupt run.json is not a baseline
+        except (AttributeError, ValueError, TypeError, KeyError, OSError):
+            # a half-written or corrupt run.json is not a baseline (NEXT 457 N4: a `stages` that
+            # is not a mapping raises AttributeError in RunState.load)
+            continue
         # Same profile only, and only a run `_comparable` accepts as finished: an import counts
         # (it has no stage of its own to have failed), and so does a run whose only problem is
         # failed version calls (PARTIAL-1); any other `partial` run does not.

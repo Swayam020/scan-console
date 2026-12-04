@@ -17,11 +17,23 @@ row without a body hash or a header object has no fingerprint, so a baseline tha
 An unchanged service skips both nuclei passes, and the baseline's findings on its ip:port are
 copied forward, each tagged carried_from=<baseline run id> and checked_in=<run of the last full
 check>. A service whose last full check is more than 7 days old is scanned anyway; --full-web
-scans everything. A finding of the host on a port that is not a web service (Pass B's network
-templates) is carried only when every web service of that host is carried AND the host's open
-ports and nmap products equal the baseline's; otherwise the host's Pass B runs again and would
-produce it afresh. The device must be the same: the MAC for the IP (hosts.json) of both runs must
-be known and equal, so a host seen without a MAC (routed, no ARP) is always scanned. Every miss errs towards a rescan: it costs time, never a check.
+scans everything. A service the baseline's nuclei gave up on (`gave_up`, GIVEUP-1), or that its
+give-up budget struck from a later call (NEXT 440's `give_up_stopped` rows), was not tested to the
+end: it is scanned again, whatever its fingerprint, on every run (457-DQ1-3D, Swayam 3 Dec: "Every
+scan"; the 25 Nov "report-only; no extra scan time" ruling is superseded). That costs about one
+give-up, 90-300 s per socket, per run while a service keeps failing (NEXT 456 may cut it later). A
+record that does not say the tool finished the service (`gave_up` None) is scanned too, with its
+own reason, unless the baseline's give-ups were not checked at all for its nuclei version
+(`give_up_check`): then None is what every scanned service looks like. A B3 shared copy of a page
+nuclei gave up on is such a None (the copy got no call and no log), so it is scanned. A' also
+rescans a B3 shared copy of a clean page in the run after its main URL is scanned (about once per
+7-day cycle), until NEXT 476 records the copy's own value. A finding of the host on a port
+that is not a web service (Pass B's network templates) is carried only when
+every web service of that host is carried AND the host's open ports and nmap products equal the
+baseline's; otherwise the host's Pass B runs again and would produce it afresh. The device must be
+the same: the MAC for the IP (hosts.json) of both runs must be known and equal, so a host seen
+without a MAC (routed, no ARP) is always scanned. Every miss errs towards a rescan: it costs time,
+never a check.
 """
 import hashlib
 import json
@@ -32,7 +44,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from scanengine import outside_fetch
+from scanengine import giveups, outside_fetch
 from scanengine.grammar import NUCLEI_RAW_KEYS
 from scanengine.diff import _product_key, previous_run
 from scanengine.nuclei_pass_a import PASS_A_RULE
@@ -44,6 +56,7 @@ PASS_A_SPLIT_RULE = "A-recommended/v10"  # scale's Pass A, split per service by 
 SERVICES_JSON = "web-services.json"     # this run's per-service record, written every nuclei run
 CARRIED_JSONL = "nuclei-carried.jsonl"  # the baseline lines carried into this run, tagged
 MAX_AGE = timedelta(days=7)
+_DEFAULT_PORT = {"http": 80, "https": 443}
 
 
 def service_url(row: dict) -> str:
@@ -213,10 +226,18 @@ def host_macs(run_dir: Path) -> dict[str, str]:
 class Baseline:
     run_id: str
     run_dir: Path
-    services: dict[str, dict]          # url -> {fingerprint, checked_in, checked_at}
+    services: dict[str, dict]          # url -> {fingerprint, checked_in, checked_at, gave_up}
     lines: list[dict]                  # the baseline's merged nuclei.jsonl objects
     hosts: dict[str, dict]             # host_ports() of the baseline
     macs: dict[str, str] = field(default_factory=dict)   # host_macs() of the baseline
+    stopped: frozenset[str] = field(default_factory=frozenset)   # NEXT 440 rows' skipped URLs: not tested to the end
+    # NEXT 457 r1 MINOR-1: every give_up_stopped row's own (address, port), stopped as a whole, so a
+    # skipped URL written in another form still fails towards scanning (never a silent carry).
+    stopped_sockets: frozenset[tuple[str, int]] = field(default_factory=frozenset)
+    # MUST-FIX-1 option A': the baseline's giveups pass did not check give-ups for its nuclei version
+    # (give_up_check, GIVEUP-1). Only then is a `gave_up` None "the tool's answer is missing"; any
+    # other None (a B3 shared copy of a page nuclei gave up on, a failed write) must be scanned.
+    gave_up_unchecked: bool = False
 
 
 def _valid_line(obj: dict) -> bool:
@@ -321,41 +342,55 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
         return None, "no previous same-profile, same-range run"
     try:
         state = RunState.load(prev)
-    except (ValueError, TypeError, KeyError, OSError):
+    except (AttributeError, ValueError, TypeError, KeyError, OSError):
+        # NEXT 457 N4: a run.json whose `stages` is not a mapping raises AttributeError in RunState.load
         return None, f"run {prev.name}: unreadable run.json"
     if not scope_sha256 or not state.scope_sha256:
         return None, f"approved scope not recorded for run {prev.name} or this run"
     if state.scope_sha256 != scope_sha256:
         return None, f"run {prev.name} ran under another approved scope"
     web = state.stages.get("web")
-    if web is None or web.state != "done" or "findings" not in (web.counts or {}):
+    if web is None or web.state != "done":
+        return None, f"run {prev.name} did not run nuclei"
+    # NEXT 477: the counts are data too. Counts of another type (a list, a string, a number) are no
+    # baseline, never an AttributeError that fails this run's web stage before nuclei could run.
+    counts = web.counts
+    if not isinstance(counts, dict):
+        return None, f"run {prev.name}: unreadable run.json"
+    if "findings" not in counts:
         return None, f"run {prev.name} did not run nuclei"
     # v2 (main's list) and v4 (split per service by tech, + PASS_A_DETECT; v3 before 24 Nov) cover different templates per service,
     # so the baseline's rule must be this run's own, never the module constant
-    if (web.counts or {}).get("pass_a_rule") != pass_a_rule:
+    if counts.get("pass_a_rule") != pass_a_rule:
         return None, f"run {prev.name} used another Pass A rule"
-    if (web.counts or {}).get("pass_a_map_sha256") != pass_a_map_sha256:
+    if counts.get("pass_a_map_sha256") != pass_a_map_sha256:
         return None, f"run {prev.name} used another Pass A tag map"
     # Pass B is `-as` under today and httpx's tech list under scale (and that list depends on
     # config/pass-b-tags.yml): coverage differs, so a baseline of the other kind is no baseline
-    rule_b = (web.counts or {}).get("pass_b_rule")
+    rule_b = counts.get("pass_b_rule")
     if rule_b not in (PASS_B_AS_RULE, PASS_B_RULE, PASS_B_FALLBACK_RULE) or rule_b != pass_b_rule:
         return None, f"run {prev.name} used another Pass B rule"
-    if (web.counts or {}).get("pass_b_map_sha256") != pass_b_map_sha256:
+    if counts.get("pass_b_map_sha256") != pass_b_map_sha256:
         return None, f"run {prev.name} used another Pass B tag map"
-    before = ((state.tools or {}).get("nuclei") or {}).get("version")
+    # NEXT 457 N4: `tools` is data too. A non-mapping `tools`, or a `nuclei` entry that is not a
+    # mapping, is no baseline, never an AttributeError (the same class as NEXT 477's counts).
+    tools = state.tools if isinstance(state.tools, dict) else None
+    nuclei = tools.get("nuclei") if tools is not None else None
+    if tools is None or not isinstance(nuclei, (dict, type(None))):
+        return None, f"run {prev.name}: unreadable run.json"
+    before = (nuclei or {}).get("version")
     if before is None or nuclei_version is None:
         return None, f"nuclei version not recorded for run {prev.name} or this run"
     if before != nuclei_version:
         return None, f"run {prev.name} used another nuclei version"
-    then = {k: (web.counts or {}).get(k) for k in ("pass_a_templates_selected", "templates_sha256")}
-    if "pass_a_tree_selected" in (web.counts or {}):    # v3/v4 record the union of their per-call picks
-        then["pass_a_templates_selected"] = web.counts["pass_a_tree_selected"]    # beside the tree's count
+    then = {k: counts.get(k) for k in ("pass_a_templates_selected", "templates_sha256")}
+    if "pass_a_tree_selected" in counts:    # v3/v4 record the union of their per-call picks
+        then["pass_a_templates_selected"] = counts["pass_a_tree_selected"]    # beside the tree's count
     if templates is None or not templates.get("templates_sha256") or not then["templates_sha256"]:
         return None, f"nuclei template set not recorded for run {prev.name} or this run"
     # NEXT 352: a baseline made under another template filter, or before 352 (none recorded), may hold matches of a
     # template this run's exclusion list removes (an unsafe or state-changing one): never carried forward
-    then_filter = (web.counts or {}).get("template_filter")
+    then_filter = counts.get("template_filter")
     # NEXT 412: the note names the side with no filter. This run's comes first: without one it calls no nuclei either.
     if not templates.get("template_filter"):
         return None, "nuclei template filter not recorded for this run (a template safety list is unreadable)"
@@ -390,6 +425,28 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
                     for url, fp in current_fingerprints(prev / "httpx.json").items()}
     else:
         return None, f"run {prev.name} has no httpx.json"
+    # NEXT 457: the services NEXT 440's give-up budget struck from a later call, each row's
+    # `skipped` list: they were not tested to the end. The row's own (address, port) is stopped as a
+    # whole too (457 r1 MINOR-1), so a skipped URL written in another form cannot slip through. The
+    # counts are data: a row or entry of another shape is no mark, never an error.
+    stopped: set[str] = set()
+    stopped_sockets: set[tuple[str, int]] = set()
+    budget_rows = counts.get("give_up_stopped")
+    for row in budget_rows if isinstance(budget_rows, list) else ():
+        if not isinstance(row, dict):
+            continue
+        if isinstance(row.get("ip"), str) and type(row.get("port")) is int:
+            stopped_sockets.add((row["ip"], row["port"]))
+        if isinstance(row.get("skipped"), list):
+            stopped.update(url for url in row["skipped"] if isinstance(url, str))
+    # MUST-FIX-1 option A' (457-R0-3D): `gave_up` None is carryable only when the baseline's own
+    # counts say the giveups pass did not check give-ups for its nuclei version: giveups.version_check
+    # returns exactly the words it writes into give_up_check there. Any other None is not known to
+    # have finished (a B3 shared copy of a page nuclei gave up on, a failed write, an older run), and
+    # is scanned; a give_up_check of another kind ("no readable list of the web targets") may hide a
+    # give-up, so it scans too (457 r1 choice: fail towards scanning).
+    unchecked = giveups.version_check("nuclei", before)
+    gave_up_unchecked = unchecked is not None and counts.get("give_up_check") == unchecked
     # NEXT 361: a run from before the guard dropped the raw keys kept them, and a carried line is copied run after run
     raw, torn = jsonl(prev / "nuclei.jsonl")
     lines = [_bounded({k: v for k, v in o.items() if k not in NUCLEI_RAW_KEYS}) for o in raw]
@@ -399,7 +456,8 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
     if torn or not all(_valid_line(o) and _valid_line(b) and line_service_url(o) == line_service_url(b)
                        for o, b in zip(raw, lines)):
         return None, f"run {prev.name} has unreadable nuclei lines"
-    return Baseline(prev.name, prev, services, lines, host_ports(prev), host_macs(prev)), None
+    return Baseline(prev.name, prev, services, lines, host_ports(prev), host_macs(prev),
+                    frozenset(stopped), frozenset(stopped_sockets), gave_up_unchecked), None
 
 
 @dataclass
@@ -417,16 +475,32 @@ def _age(checked_at: str, now: datetime) -> timedelta | None:
         return None
 
 
+def _url_socket(url: str, url_ips: dict[str, str] | None = None) -> tuple[str, int] | None:
+    """The (address, port) a service URL asks: its name url's pinned address when url_ips names one
+    (NEXT 457 r1 MINOR-1), else its own host. None for a URL whose host or port cannot be read."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port or _DEFAULT_PORT.get(parts.scheme)
+    except ValueError:
+        return None
+    host = (url_ips or {}).get(url) or parts.hostname
+    return (host, port) if host and port else None
+
+
 def plan_carry(urls: list[str], fingerprints: dict[str, str | None], baseline: Baseline | None,
                now: datetime, full: bool = False, max_age: timedelta = MAX_AGE,
                current_macs: dict[str, str] | None = None,
                url_ips: dict[str, str] | None = None) -> Plan:
     """Split this run's confirmed urls (order kept) into the ones nuclei scans and the ones it
-    skips. A url is carried only when every test passes; any doubt scans it. The device must be
-    the same one: the MAC for the url's IP in this run (current_macs, host_macs of this run) and in
-    the baseline must both be known and equal, else a swapped device with a byte-identical root
-    page would inherit the old device's findings. `url_ips` maps a url whose host is a name to the
-    address that name was pinned to, so the MAC test runs on the device, not on the hostname."""
+    skips. A url is carried only when every test passes; any doubt scans it. A service the baseline
+    gave up on (`gave_up` True), that its give-up budget struck (`stopped`: the exact URL string or
+    the row's whole (address, port) socket), or whose record does not say the tool finished it
+    (`gave_up` None, unless the baseline's giveups pass did not check give-ups for its nuclei
+    version: `gave_up_unchecked`) is never carried. The device must be the same one: the MAC for the
+    url's IP in this run (current_macs, host_macs of this run) and in the baseline must both be
+    known and equal, else a swapped device with a byte-identical root page would inherit the old
+    device's findings. `url_ips` maps a url whose host is a name to the address that name was
+    pinned to, so the MAC test and the stopped-socket test run on the device, not on the hostname."""
     plan = Plan([], [])
     macs_now = current_macs or {}
     for url in urls:
@@ -438,6 +512,12 @@ def plan_carry(urls: list[str], fingerprints: dict[str, str | None], baseline: B
             why = "no baseline"
         elif base is None:
             why = "new service"
+        elif base.get("gave_up") is True:       # GIVEUP-1: the baseline's tool did not finish it
+            why = "nuclei gave up on it in the baseline run"
+        elif url in baseline.stopped or _url_socket(url, url_ips) in baseline.stopped_sockets:
+            why = "nuclei's give-up budget stopped it in the baseline run"   # NEXT 440 + 457 r1 MINOR-1
+        elif base.get("gave_up") is None and not baseline.gave_up_unchecked:
+            why = "not known whether nuclei finished it in the baseline run"   # MUST-FIX-1 A'
         elif fp is None or base.get("fingerprint") is None:
             why = "no body hash to compare"
         elif fp != base["fingerprint"]:
@@ -463,9 +543,6 @@ def plan_carry(urls: list[str], fingerprints: dict[str, str | None], baseline: B
             plan.scan.append(url)
             plan.reasons[url] = why
     return plan
-
-
-_DEFAULT_PORT = {"http": 80, "https": 443}
 
 
 def line_service_url(obj: dict) -> str | None:
