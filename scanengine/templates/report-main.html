@@ -487,7 +487,7 @@ time it took; a stage that took more than twice its estimate is flagged.</p>
 {% endif %}
 {% if method.speed %}<p>Scan speed: {{ method.speed }}.</p>
 {% endif %}
-{# NEXT 514: the scanning computer's own load at a stage start, only when it was above its core count #}
+{# NEXT 514: the scanning computer's own load at a stage start, only when one or more of its averages were above its core count #}
 {% if method.scanner_load %}<p class="note" id="scanner-load">{{ method.scanner_load.sentence }}</p>
 {% endif %}
 {% set af = method.auto_fragile %}
