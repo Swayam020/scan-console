@@ -72,7 +72,8 @@ def test_standard_and_full_run_it_quick_does_not():
 
 def test_run_json_carries_the_fragile_record():
     assert run_mod.RUN_SCHEMA == "1.8"
-    assert "fragile" in {f.name for f in run_mod.dataclass_fields(RunState)}
+    assert {"fragile", "fragile_settings"} <= {f.name for f in run_mod.dataclass_fields(RunState)}
+    assert RunState.__dataclass_fields__["fragile_settings"].default is None
     src = (REPO / "scanengine" / "run.py").read_text().splitlines()
     assert "fragile" in src[17] and "BUDGET_STAGES" in src[17]               # N6: the comment names the stage
 
@@ -150,11 +151,11 @@ def test_the_bound_comes_from_the_site_key(tmp_path, monkeypatch):
     monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
     g = make_guard(tmp_path)
     got = []
-    state, _ = run(tmp_path, g, budget_s=219, site=SimpleNamespace(fragile_budget_minutes=2),
+    state, _ = run(tmp_path, g, budget_s=219, site=SimpleNamespace(fragile=SimpleNamespace(budget_minutes=2)),
                    fragile_stage=lambda ctx: got.append(1) or StageResult("done"))
     assert state.stages["fragile"].reason.startswith("time budget:") and got == []      # 2 * 60 + 100 = 220
     g2 = make_guard(tmp_path / "b")
-    state, _ = run(tmp_path / "b", g2, budget_s=230, site=SimpleNamespace(fragile_budget_minutes=2),
+    state, _ = run(tmp_path / "b", g2, budget_s=230, site=SimpleNamespace(fragile=SimpleNamespace(budget_minutes=2)),
                    fragile_stage=lambda ctx: got.append(1) or StageResult("done"))
     assert state.stages["fragile"].state == "done" and got == [1]
 
@@ -172,7 +173,7 @@ def test_the_window_nearer_than_the_bound_skips_and_names_the_window(tmp_path, m
 def test_a_budget_setting_it_cannot_read_skips_and_caps(tmp_path, monkeypatch):
     monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
     g = make_guard(tmp_path)
-    state, seen = run(tmp_path, g, site=SimpleNamespace(fragile_budget_minutes="5"))
+    state, seen = run(tmp_path, g, site=SimpleNamespace(fragile=SimpleNamespace(budget_minutes="5")))
     st = state.stages["fragile"]
     assert (st.state, st.reason) == ("skipped", fragile.BAD_BUDGET) and "fragile" not in seen
     assert all(d["tier"] == "leave_alone" for d in state.fragile_tiers["devices"])

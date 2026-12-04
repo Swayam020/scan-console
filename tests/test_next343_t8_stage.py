@@ -54,6 +54,11 @@ def spy(g, monkeypatch, fail=None):
     return calls
 
 
+def site_with(minutes):
+    """A site as T9's load_site gives it: `fragile` is its FragileSettings (budget_minutes)."""
+    return SimpleNamespace(fragile=SimpleNamespace(budget_minutes=minutes))
+
+
 def names(calls, name):
     return [c[1:] for c in calls if c[0] == name]
 
@@ -279,29 +284,41 @@ def test_no_plan_built_at_all_is_a_skip(g, wire, monkeypatch):
     assert result.state == "skipped" and "no tier plan" in result.reason and calls == []
 
 
-@pytest.mark.parametrize("value", ["5", 0, -1, 2.5, True, [5]])
+@pytest.mark.parametrize("value", ["5", 0, -1, 16, 2.5, True, [5], None])
 def test_a_budget_setting_it_cannot_read_caps_everything_and_skips(g, wire, monkeypatch, tmp_path, value):
     build(g)
     calls = spy(g, monkeypatch)
-    result = fragile.run(ctx_of(g, site=SimpleNamespace(fragile_budget_minutes=value)))
+    result = fragile.run(ctx_of(g, site=site_with(value)))
     assert (result.state, result.reason) == ("skipped", fragile.BAD_BUDGET)
     assert [c[0] for c in calls] == ["cap_tiers"] and calls[0][1] == "leave_alone"
     assert all(d["tier"] == "leave_alone" for d in g.tier_record()["devices"])
 
 
 def test_budget_minutes_default_and_value():
-    assert fragile.budget_minutes(SimpleNamespace(site=None)) == 5
-    assert fragile.budget_minutes(SimpleNamespace(site=SimpleNamespace())) == 5
-    assert fragile.budget_minutes(SimpleNamespace(site=SimpleNamespace(fragile_budget_minutes=2))) == 2
+    assert fragile.budget_minutes(SimpleNamespace(site=None)) == 5                 # no site: T9's default
+    assert fragile.budget_minutes(SimpleNamespace(site=SimpleNamespace())) == 5    # a site from before T9
+    assert fragile.budget_minutes(SimpleNamespace(site=site_with(2))) == 2
+    assert fragile.budget_minutes(SimpleNamespace(site=site_with(15))) == 15
     assert fragile.phase_bound_s(5) == 400 and fragile.phase_bound_s(2) == 220
+
+
+def test_a_fragile_setting_without_a_budget_is_unreadable():
+    assert fragile.budget_minutes(SimpleNamespace(site=SimpleNamespace(fragile=SimpleNamespace()))) is None
+    assert fragile.budget_minutes(SimpleNamespace(site=SimpleNamespace(fragile=None))) is None
 
 
 def test_a_site_that_raises_reads_as_unreadable():
     class Bad:
         @property
-        def fragile_budget_minutes(self):
+        def fragile(self):
+            raise RuntimeError("x")
+
+    class BadBudget:
+        @property
+        def budget_minutes(self):
             raise RuntimeError("x")
     assert fragile.budget_minutes(SimpleNamespace(site=Bad())) is None
+    assert fragile.budget_minutes(SimpleNamespace(site=SimpleNamespace(fragile=BadBudget()))) is None
 
 
 def test_a_refused_light_read_ends_that_devices_reads_only(g, wire, monkeypatch):
@@ -507,7 +524,7 @@ def test_the_budget_follows_the_site_key(g, wire, monkeypatch):
         clock.t += 25                                   # every read takes 25 s of the phase
         return real(ip, port, kind)
     monkeypatch.setattr(g, "lightread", read)
-    one = fragile.run(ctx_of(g, site=SimpleNamespace(fragile_budget_minutes=1)))
+    one = fragile.run(ctx_of(g, site=site_with(1)))
     assert one.counts["light_reads"] == 3 and one.counts["phase_budget_min"] == 1
 
 

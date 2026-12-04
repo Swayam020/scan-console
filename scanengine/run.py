@@ -79,7 +79,7 @@ COUNTS_NOT_SHOWN = ("estimate_basis", "auto_fragile_fallback", "estimate_extra_e
                      "templates_version", "templates_installed",   # NEXT 355: the method section's line says them
                      "template_safety",   # NEXT 352: per-rule counts (a map of rules: its size is no count); template_safety_entries is shown
                      "raw_scrub_failed")  # NEXT 388(b): the method line says it (report._raw_left)
-RUN_SCHEMA = "1.8"   # 1.1: `intensity`; 1.2: `auto_fragile`; 1.3: `authorisation`; 1.4: `scan_link`, give-up counts (GIVEUP-1); 1.5: `free_run_hours`; 1.6: `hypervisor`, `hypervisor_signatures`; 1.7: `fragile_tiers` (NEXT 343 T7a-1); 1.8: `fragile` (NEXT 343 T8)
+RUN_SCHEMA = "1.8"   # 1.1: `intensity`; 1.2: `auto_fragile`; 1.3: `authorisation`; 1.4: `scan_link`, give-up counts (GIVEUP-1); 1.5: `free_run_hours`; 1.6: `hypervisor`, `hypervisor_signatures`; 1.7: `fragile_tiers` (NEXT 343 T7a-1); 1.8: `fragile`, `fragile_settings` (NEXT 343 T8)
 SCHEMA_RE = re.compile(r"([0-9]+)\.([0-9]+)")   # fullmatch only; ASCII digits
 
 
@@ -201,6 +201,9 @@ class RunState:
     # tier, why, steps_run, steps_skipped}]}, or {"error": ...}; None when the stage never started (tiers off, Stop, not in
     # the profile). Written by the pipeline only; read back by nothing (the guard decides every step)
     fragile: dict | None = None
+    # fragile_settings (NEXT 343 T8 for T9): the run's fragile-tier settings as T9's FragileSettings.record() gives them (the
+    # most cautious of site, engagement and --fragile); written by the CLI, read back by nothing
+    fragile_settings: dict | None = None
 
     def signatures(self) -> dict | None:
         """The recorded hypervisor signatures, read fail-closed (hypervisor_signatures_record): a fresh copy, or None

@@ -15,7 +15,7 @@ Fail closed, every path (one test each):
 - tiers off (`guard.tiers_on` not exactly True, read at call time): "skipped", SHADOW, and not one door is called, nothing
   capped, nothing audited by this stage (v6 §5.4; the pipeline checks first, this is the stage's own second wall);
 - no tier plan (the guard's record is {"error": ...}, today's "no tier sources" included): "skipped" with that error;
-- a fragile_budget_minutes the stage cannot read (anything but an int >= 1; absent = DEFAULT_BUDGET_MIN): "skipped", the
+- a fragile_budget_minutes the stage cannot read (anything but an int 1..15; absent = DEFAULT_BUDGET_MIN): "skipped", the
   guard's plan capped to leave_alone;
 - a refused light read: that device's remaining reads are not asked (the guard's N10 or a move to leave_alone or held);
 - a refused basis: light reads only; a run list the guard refuses (no nuclei, no -omit-raw, a list error): no template
@@ -56,12 +56,13 @@ from scanengine.guard import Stopped, WindowEnded
 from scanengine.intensity import slots_of
 from scanengine.stages import StageResult
 
-DEFAULT_BUDGET_MIN = 5                  # v6 §5.3 [J]: site.yml fragile_budget_minutes when absent
+DEFAULT_BUDGET_MIN = 5                  # v6 §5.3: site.yml fragile_budget_minutes when absent (T9 site.FRAGILE_BUDGET_DEFAULT)
+BUDGET_MAX_MIN = 15                     # T9 site.FRAGILE_BUDGET_MAX: a larger value is not one load_site lets through
 BOUND_EXTRA_S = 100                     # v6 §5.3/§6: one tier call (60 s cap) + the 10 s pause + the 30 s final wall
 PARALLEL_DEFAULT = 8                    # v6 §2.5: fragile_devices_parallel when absent
 PARALLEL_CEILING = 16
 SHADOW = "fragile tiers are off (shadow mode): no fragile device was touched"
-BAD_BUDGET = ("fragile_budget_minutes cannot be read (a whole number of minutes, at least 1): no fragile device was "
+BAD_BUDGET = ("fragile_budget_minutes cannot be read (a whole number of minutes, 1 to 15): no fragile device was "
               "touched, every one left alone")
 TIME = "not part of this scan: time"
 STOPPED = "skipped: run stopped"
@@ -76,16 +77,20 @@ _clock = time.monotonic                 # the phase budget's clock (tests replac
 
 
 def budget_minutes(ctx) -> int | None:
-    """The phase budget in minutes: the site's `fragile_budget_minutes` (T9's key) when it is an int >= 1, the default when
-    the site has none, None (fail closed) for anything else or a site that cannot be read."""
+    """The phase budget in minutes: T9's `ctx.site.fragile.budget_minutes` (site.yml fragile_budget_minutes, read by
+    load_site) when it is an int from 1 to BUDGET_MAX_MIN; the default when the run has no site or its site has no
+    `fragile` settings (a site object from before T9); None (fail closed) for anything else, a `fragile` without a
+    budget and a site that raises included."""
+    _absent = object()
     try:
         site = getattr(ctx, "site", None)
-        value = getattr(site, "fragile_budget_minutes", None) if site is not None else None
+        settings = getattr(site, "fragile", _absent) if site is not None else _absent
+        if settings is _absent:
+            return DEFAULT_BUDGET_MIN
+        value = getattr(settings, "budget_minutes", None)
     except Exception:
         return None
-    if value is None:
-        return DEFAULT_BUDGET_MIN
-    return value if type(value) is int and value >= 1 else None
+    return value if type(value) is int and 1 <= value <= BUDGET_MAX_MIN else None
 
 
 def phase_bound_s(minutes: int) -> int:
