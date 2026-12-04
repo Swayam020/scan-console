@@ -110,6 +110,11 @@ b.mono,.mono b,td.mono b{font-weight:500}
 .cover .stats span{font-size:8.5pt;color:var(--mut)}
 {# a figure the run could not count is a word, not a number: smaller, so "Not checked" never reads as a big figure #}
 .cover .stats b.word{font-size:15pt;line-height:1.15;padding-top:2mm;color:var(--mut)}
+.cover .feed-ages{margin-top:6mm}
+.cover .feed-ages small{display:block;font:400 8.5pt "Hanken Grotesk";color:var(--mut);margin-bottom:1.5mm}
+.cover .feed-ages ul{display:grid;grid-template-columns:repeat(2,1fr);gap:0 8mm;list-style:none;padding:0;margin:0}
+.cover .feed-ages li{font:400 9.5pt "Hanken Grotesk";border-bottom:1px solid var(--rule);padding:1.6mm 0}
+.cover .feed-ages .name{font-weight:600}
 .nums .r .v.word{font:600 9pt "Hanken Grotesk";color:var(--mut);white-space:nowrap}
 .quiet{font-size:9pt;color:var(--ink2);margin:2mm 0}
 .empty{font-size:10pt;color:var(--ink2);padding:3mm 0;border-bottom:1px solid var(--rule)}

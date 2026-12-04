@@ -66,6 +66,18 @@ def test_previous_run_skips_a_corrupt_run_json(tmp_path):
     assert previous_run(cur, "192.0.2.0/24", "standard") == want
 
 
+def test_previous_run_skips_a_run_json_whose_stages_is_not_a_mapping(tmp_path):
+    """NEXT 457 N4: a run.json whose `stages` is a list raises AttributeError in RunState.load;
+    like any other corrupt run.json it is not a baseline (before: the web stage crashed)."""
+    want = save_run(tmp_path, "20261101_100000", "192.0.2.0/24", "standard")
+    corrupt = save_run(tmp_path, "20261105_100000", "192.0.2.0/24", "standard")
+    data = json.loads((corrupt / "run.json").read_text())
+    data["stages"] = ["web"]
+    (corrupt / "run.json").write_text(json.dumps(data))
+    cur = save_run(tmp_path, "20261112_100000", "192.0.2.0/24", "standard")
+    assert previous_run(cur, "192.0.2.0/24", "standard") == want
+
+
 def test_previous_run_skips_a_run_with_a_failed_stage(tmp_path):
     want = save_run(tmp_path, "20261101_100000", "192.0.2.0/24", "standard")
     save_run(tmp_path, "20261105_100000", "192.0.2.0/24", "standard",

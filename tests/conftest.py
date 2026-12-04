@@ -53,6 +53,18 @@ def _stub_outside_fetch(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _no_configured_chrome(monkeypatch, tmp_path_factory):
+    """NEXT 438 / 443: a test finds no browser through the report config unless it points
+    report.CHROME_CONFIG / CHROME_LOCAL_CONFIG at its own files (a real-print test still takes
+    CHROME_PATH by hand, as before). The local override is stubbed too, or a machine with
+    config/report.local.yml would leak its browser into the suite."""
+    from scanengine import report
+    base = tmp_path_factory.getbasetemp()
+    monkeypatch.setattr(report, "CHROME_CONFIG", base / "no-report-config.yml")
+    monkeypatch.setattr(report, "CHROME_LOCAL_CONFIG", base / "no-report-local.yml")
+
+
+@pytest.fixture(autouse=True)
 def _no_real_links(monkeypatch):
     """NEXT 434: `scan run` and the console read this machine's links (run.attached_links) beside local_ips, which
     tests fake; without this every such test would read the real host. Tests get no links unless they set their own
