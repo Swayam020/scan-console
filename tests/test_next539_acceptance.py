@@ -84,18 +84,25 @@ def test_a_linear_function_just_above_the_absolute_budget_passes():
 
 
 def test_guard_the_hostile_text_cases_still_exist_by_node_id():
-    """GUARD (green now): the suite still collects every current hostile-text/title/DER node id of test_next343_t4_parsers."""
+    """GUARD (green now): the suite still collects every current hostile-text/title/DER node id of test_next343_t4_parsers.
+
+    NEXT 539 (pen-allowed mechanism change): the ids come from the tests' own parametrize marks in
+    process, so there is no collect-only subprocess (it took ~3.5 min under suite load). The same
+    three test names and the same >= 40 ids are asserted."""
     sys.path.insert(0, str(TESTS))
     try:
-        from test_next343_t4_parsers import HOSTILE_DER, HOSTILE_TEXT
+        import test_next343_t4_parsers as parsers
     finally:
         sys.path.remove(str(TESTS))
-    want = {f"test_cpu_hostile_text_at_the_search_cap[{t}]" for t in HOSTILE_TEXT}
-    want |= {f"test_cpu_hostile_titles_headers_and_banners_at_the_cap[{t}]" for t in HOSTILE_TEXT}
-    want |= {f"test_cpu_hostile_der_at_the_cap[{t}]" for t in HOSTILE_DER}
-    assert len(HOSTILE_TEXT) >= 20 and len(want) >= 40
-    out = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
-                          str(TESTS / "test_next343_t4_parsers.py")], capture_output=True, text=True, timeout=120,
-                         cwd=str(TESTS.parent)).stdout
-    have = {line.split("::", 1)[1] for line in out.splitlines() if "::" in line}
+    want = {f"test_cpu_hostile_text_at_the_search_cap[{t}]" for t in parsers.HOSTILE_TEXT}
+    want |= {f"test_cpu_hostile_titles_headers_and_banners_at_the_cap[{t}]" for t in parsers.HOSTILE_TEXT}
+    want |= {f"test_cpu_hostile_der_at_the_cap[{t}]" for t in parsers.HOSTILE_DER}
+    assert len(parsers.HOSTILE_TEXT) >= 20 and len(want) >= 40
+    have = set()
+    for name in ("test_cpu_hostile_text_at_the_search_cap",
+                 "test_cpu_hostile_titles_headers_and_banners_at_the_cap",
+                 "test_cpu_hostile_der_at_the_cap"):
+        marks = [m for m in getattr(getattr(parsers, name), "pytestmark", []) if m.name == "parametrize"]
+        assert len(marks) == 1 and marks[0].args[0] == "tag", (name, marks)
+        have |= {f"{name}[{tag}]" for tag in marks[0].args[1]}
     assert not want - have, sorted(want - have)
