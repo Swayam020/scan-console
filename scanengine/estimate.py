@@ -260,7 +260,9 @@ def _report(c: dict, i: Intensity) -> int | None:
 # on a live run yet (the stage is not switched on): light reads ~6 per device plus 2 per probed port (the baseline samples, spec
 # section 3) at 2 requests a second per device, devices read in parallel; a template batch = nuclei start-up (~3 s [J],
 # measured in T7) + t/2 s (the guard's -rl 2) + one health check; a TLS sweep ~2 s per TLS port. ssh-audit is not billed: the
-# infrastructure tier has no ssh-audit step (spec v6.1 section C). Pings only at baseline and final are inside the health figure.
+# infrastructure tier has no ssh-audit step (spec v6.1 section C). The model also omits the 10 s pause and the final check (up to
+# 30 s) that follow each deep device: they are only in fragile_bound_s (a worst case), so the estimate runs low on a network with
+# many infrastructure devices (about 10 s x deep devices / workers) until T8 measures them. Pings only at baseline and final are inside the health figure.
 FRAGILE_READS_BASE = 6
 FRAGILE_READS_PER_PORT = 2
 FRAGILE_READS_PER_S = 2

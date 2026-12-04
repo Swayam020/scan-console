@@ -18,26 +18,36 @@ Every word a device supplied is scrubbed and bounded. `cert_notes["tier_read"]` 
 line "Certificates on fragile devices: not checked" is replaced by the true one."""
 from __future__ import annotations
 
+import copy
 from datetime import datetime
 
 from scanengine import certs, lightjudge, tiers
 from scanengine.coverage import run_epoch
 from scanengine.textscrub import scrub
 
+LIGHT_READS_STEP = "light reads"        # the literal step name T8 must write in steps_run / steps_skipped
+FRAGILE_SHAPE = """run.json `fragile` as T8 must write it (tierfind reads it, tierwords words it):
+{"budget_minutes": int,                  # site fragile_budget_minutes
+ "devices": [{"ips": [str], "tier": infrastructure|embedded|truly_fragile|leave_alone, "why": str,
+              "steps_run": [str],         # step names actually run; the light-read step is the literal "light reads"
+              "steps_skipped": [{"step": str, "reason": str}],   # e.g. {"step": "light reads", "reason": "run stopped"}
+              "reads": [{"ip", "port", "kind": ssh|tls|http, "ok", "banner"|"server"|"cert"}]}]}
+A device counts as only looked at lightly when "light reads" is in steps_run and no other step is; any other name is a deeper check."""
 RULE_MGMT = "tier-mgmt-interface-reachable"
 RULE_OLD_SERVER = "tier-old-embedded-server"
 KINDS = ("ssh", "tls", "http")
 PRODUCT_MAX = 40
 
 SOURCES = {
-    RULE_MGMT: ("CISA BOD 23-02 (2023), Mitigating the Risks from Internet-Exposed Management Interfaces; NSA Network "
-                "Infrastructure Security Guidance (2022), management plane: keep management on its own network"),
+    RULE_MGMT: ("CISA BOD 23-02 (2023), Mitigating the Risk from Internet-Exposed Management Interfaces (supports the "
+                "principle only: it binds US federal agencies and is about internet exposure); NSA Network Infrastructure "
+                "Security Guidance (2022), management plane: keep management on its own network (from memory, pen to verify)"),
     RULE_OLD_SERVER: ("scanengine/lightjudge.py OLD_SOFTWARE, the settled rows only (pen ruling 343-T4): each row carries its own "
                       "source note; a product with no row is never reported"),
     certs.RULE_EXPIRED: ("NEXT 353 pen ruling (scanengine/certs.py): expired is a low finding; RFC 5280 section 4.1.2.5, the "
                          "certificate validity period"),
     certs.RULE_WEAK_KEY: ("NEXT 353 pen 353-DESIGN-3D thresholds (certs.key_note); NIST SP 800-131A Rev. 2, RSA below 2048 bits "
-                          "is not acceptable; NIST SP 800-57 Part 1 Rev. 5 table 2"),
+                          "is disallowed for new use; NIST SP 800-57 Part 1 Rev. 5 table 2 (from memory, pen to verify)"),
 }
 
 
@@ -118,7 +128,8 @@ def apply(findings, inventory, rec, cert_notes, started) -> tuple:
                     who.setdefault(ip, d)
     start, run_date = run_epoch(started), _run_date(started)
     out, seen = [], set()
-    notes = cert_notes if isinstance(cert_notes, dict) else None
+    # work on a copy: a raise midway leaves the caller's cert_notes exactly as it was (the annex must not claim tier certs were read)
+    notes = copy.deepcopy(cert_notes) if isinstance(cert_notes, dict) else None
     if notes is not None:
         notes["tier_read"] = True
         notes.setdefault("rows", [])
@@ -173,4 +184,4 @@ def apply(findings, inventory, rec, cert_notes, started) -> tuple:
                 if len(notes["rows"]) < certs.NOTES_ROWS_MAX:
                     notes["rows"].append({"device": ident, "name": name, "where": where, "kinds": ["expiring"],
                                           "end": end, "days": days})
-    return list(findings) + out, cert_notes
+    return list(findings) + out, (notes if notes is not None else cert_notes)

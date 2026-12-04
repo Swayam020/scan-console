@@ -9,7 +9,7 @@ from scanengine import estimate, tiers, tierfind
 from scanengine.textscrub import scrub
 
 NO_DATA = ("This run made no light reads of sensitive devices: each device listed as left alone was port-listed only.")
-LIGHT_STEPS = ("light reads",)           # the one step that is not deeper than a light read; any other step run is a deeper check
+LIGHT_STEPS = (tierfind.LIGHT_READS_STEP,)           # the one step that is not deeper than a light read; any other step run is a deeper check
 TIER_WORDS = {
     tiers.INFRASTRUCTURE: "network or management equipment: light reads, then slow one-connection-at-a-time checks",
     tiers.EMBEDDED: "embedded device: light reads and make-and-model checks only",
@@ -42,7 +42,8 @@ def _skipped(raw) -> list[str]:
 
 def _lightly(d: dict) -> bool:
     ran = _steps(d.get("steps_run"))
-    return d["tier"] != tiers.LEAVE_ALONE and all(s in LIGHT_STEPS for s in ran)
+    # the light reads must have run (an empty list, or light reads skipped, is "not read", never "looked at lightly")
+    return (d["tier"] != tiers.LEAVE_ALONE and tierfind.LIGHT_READS_STEP in ran and all(s in LIGHT_STEPS for s in ran))
 
 
 def block(rec, left_alone: int) -> dict | None:

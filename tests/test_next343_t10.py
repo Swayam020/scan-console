@@ -342,3 +342,38 @@ def test_the_certificate_annex_line_for_fragile_devices_stays_true_with_tier_rea
     tiered = certs.annex_block({**base, "tier_read": True})
     assert certs.NOT_DONE_FRAGILE in plain["not_checked"] and certs.NOT_DONE_FRAGILE not in tiered["not_checked"]
     assert any("light read" in line for line in tiered["not_checked"])
+
+
+# ---- fix round 1 -----------------------------------------------------------------------------------------------------
+
+def test_a_tiered_device_with_no_step_run_is_not_called_lightly_looked_at():
+    for d in (dev("192.0.2.20", "infrastructure", steps_run=[], steps_skipped=[{"step": "light reads", "reason": "run stopped"}]),
+              dev("192.0.2.21", "embedded", steps_run=["templates"], steps_skipped=[{"step": "light reads", "reason": "time"}]),
+              dev("192.0.2.22", "embedded", steps_run=None)):
+        b = tierwords.block(record(d), 0)
+        assert b["state"] == "data" and b["sentence"] is None
+
+
+def test_the_light_read_step_name_and_run_json_shape_are_pinned_for_t8():
+    assert tierfind.LIGHT_READS_STEP == "light reads" and tierwords.LIGHT_STEPS == ("light reads",)
+    for key in ("why", "steps_run", "steps_skipped", "budget_minutes", "light reads"):
+        assert key in tierfind.FRAGILE_SHAPE
+    d = dev("192.0.2.20", "embedded")
+    assert d["steps_run"] == [tierfind.LIGHT_READS_STEP]
+
+
+def test_a_raise_midway_leaves_the_callers_cert_notes_untouched(monkeypatch):
+    notes = {"rows": [], "past_end": [], "past_end_total": 0, "dates_unread": 0}
+    before = json.dumps(notes)
+    monkeypatch.setattr(tierfind.certs, "_date_verdict", lambda *a: (_ for _ in ()).throw(RuntimeError("boom")))
+    rec = record(dev("192.0.2.20", "embedded", [read("192.0.2.20", 443, "tls", cert=cert())]))
+    with pytest.raises(RuntimeError):
+        tierfind.apply([], INV, rec, notes, START)
+    assert json.dumps(notes) == before and "tier_read" not in notes
+
+
+def test_citations_are_exact_and_unverified_ones_say_so():
+    s = tierfind.SOURCES
+    assert "Mitigating the Risk from Internet-Exposed Management Interfaces" in s[tierfind.RULE_MGMT]
+    assert "principle only" in s[tierfind.RULE_MGMT] and "pen to verify" in s[tierfind.RULE_MGMT]
+    assert "disallowed for new use" in s[tierfind.certs.RULE_WEAK_KEY]
