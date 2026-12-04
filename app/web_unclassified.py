@@ -154,11 +154,12 @@ def unclassified_page(request: Request, site: str, run_id: str):
     unknown = unclassified.unknown(devices)
     # NEXT 496 r1: the run's own ports stage decides whether an empty port list proves anything
     ports_checked = role_rules.ports_were_checked(rd.state.get("state"), rd.state.get("stages"))
+    reason_counts = role_rules.unknown_reason_counts(unknown, ports_checked)
     return c.render(request, "unclassified.html", {
         "site": site, "run_id": run_id, "run": rd.state, **views.run_notice(rd.state),
         "rows": [_block(d, role_list, auto, ports_checked) for d in unknown],
-        "reason_counts": role_rules.unknown_reason_counts(unknown, ports_checked),
+        "reason_counts": reason_counts,
         # NEXT 496 r1: how many of the unknowns a proven reason covers (an unproven empty port
         # list gets none); the template says so rather than implying the rows sum to the total
-        "reason_total": sum(n for _, n in role_rules.unknown_reason_counts(unknown, ports_checked)),
+        "reason_total": sum(n for _, n in reason_counts),
         "total": len(devices)})

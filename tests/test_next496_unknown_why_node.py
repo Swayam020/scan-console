@@ -215,3 +215,28 @@ console.log(JSON.stringify(cases.map(([rec, pc]) => F.unknownWhyOf(rec, pc))));"
     py = [roles.unknown_reason({"id": "192.0.2.1", "ips": ["192.0.2.1"], **rec}, ports_checked=pc)
           for rec, pc in cases]
     assert js == py
+
+
+@sts.needs_node
+def test_the_ports_predicate_is_the_python_rules_twin_on_live_and_partial():
+    """r2 minor 1: feed.js portsWereChecked and roles.ports_were_checked give one answer for the
+    same coverage word on every run-state x ports-stage pair, including a live run with a partial
+    ports stage (the 6/80 disagreement the review found)."""
+    from scanengine import roles
+    from scanengine.area_words import coverage_words
+    states = ["starting", "running", "done", "partial", "stopped", "interrupted", "imported",
+              "failed", "unreadable", "bogus"]
+    stages = ["done", "partial", "failed", "stopped", "skipped", "running", "queued", None]
+    cases = []
+    for run_state in states:
+        for stage in stages:
+            raw = {} if stage is None else {"ports": {"state": stage, "reason": None}}
+            cases.append([run_state, stage, coverage_words(run_state, raw)["ports"]["word"],
+                          roles.ports_were_checked(run_state, raw)])
+    src = f"""const F = await import({json.dumps(FEED.as_uri())});
+const cases = {json.dumps(cases)};
+console.log(JSON.stringify(cases.map(([rs, st, word, py]) =>
+  [rs, st, word, py, F.portsWereChecked({{ coverage: {{ ports: {{ word }} }} }})])));"""
+    out = _node(src)
+    assert [r[3] for r in out] == [r[4] for r in out], [r for r in out if r[3] != r[4]]
+    assert [r[4] for r in out if r[0] == "running" and r[1] == "partial"] == [True]

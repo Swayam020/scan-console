@@ -928,14 +928,28 @@ def _cdn_lines(device: dict) -> dict:
     return {"cdn": lines, "ports_note": EDGE_NOTE} if lines else {}
 
 
+def _reason_devices(devices: list[dict], partly_fragile: frozenset) -> list[dict]:
+    """NEXT 496 r2 (safety review minor 2, same pattern): the unknown-role reason of a partly
+    fragile device (one fragile address, one probed, NEXT 229) reads the same per-address fragile
+    answer the p6 row and Annex A use. Every per-device reason and per-reason count in the report
+    is computed over these, so the p2 caption and the p6 tally cannot call such a device
+    "fragile: not probed" while its row says the other address was probed."""
+    return [{**d, "fragile": d.get("fragile") is True and d.get("id") not in partly_fragile}
+            if isinstance(d, dict) else d for d in devices]
+
+
 def _appendices(devices: list[dict], not_exact: list | None = None,
-                ports_checked: bool = False) -> tuple[list, list, list]:
+                ports_checked: bool = False,
+                partly_fragile: frozenset = frozenset()) -> tuple[list, list, list]:
     """A: every device, its names, its agent state and its open ports, an edge saying what it is.
     B: every port that gave a product or a CPE — a port that answered with nothing is not evidence of
     anything; a port the lookup left unmatched because its version named no one version carries
     that version (FIX 2: vulns.json `version_not_exact`, the lookup's own record). C: web results.
     `ports_checked` (NEXT 496 r1): whether this run's ports stage really listed ports, so the
-    unknown-role reason never claims "no open ports" on a run that did not."""
+    unknown-role reason never claims "no open ports" on a run that did not.
+    `partly_fragile` (NEXT 496 r2, safety review minor 2): the ids of devices with one fragile
+    address and one probed one (kpis["partly"], NEXT 229); their reason reads the same per-address
+    fragile answer as the p6 row, so the annex cannot call them "fragile: not probed"."""
     # NEXT 274b: keyed (device, port, proto), so an exact tcp port and an inexact udp port with one number are told apart.
     # A row with no proto key (a FIX 2 run written before 274b) marks its (device, port) on any proto, as it read then;
     # a proto that is there but not a word marks nothing.
@@ -951,7 +965,11 @@ def _appendices(devices: list[dict], not_exact: list | None = None,
                   "name": _device_name(d), "vendor": report_main.maker_words(d),           # NEXT 406: + the brand
                   # a run that decided no role shows the ping TTL's family hint, labelled a guess
                   "role": role_rules.role_or_guess(d), "guess": report_main.type_guess(d),   # R2
-                  **({"role_why": why} if (why := role_rules.unknown_reason(d, ports_checked)) else {}),
+                  # NEXT 496 r2: a partly fragile device had its other address probed, so the
+                  # whole-device "fragile: not probed" would contradict the row/left-alone note
+                  **({"role_why": why} if (why := role_rules.unknown_reason(
+                      {**d, "fragile": d.get("fragile") is True and d["id"] not in partly_fragile},
+                      ports_checked)) else {}),
                   "agent": ("not checked" if not d.get("wazuh_checked")        # the run cannot say
                             else "no" if not d.get("wazuh")
                             else d["wazuh"]["name"] if agent_active(d)
@@ -1152,7 +1170,9 @@ def _main_blocks(run: RunState, run_dir: Path, site: Site | None, devices: list,
     return {"areas": report_main.area_rows(areas, run.state), "plan": plan, "network": network,
             # NEXT 496: the glance caption's per-reason counts ride beside the kpis for glance_of
             "glance": report_main.glance_of(
-                {**kpis, "unknown_reason_counts": role_rules.unknown_reason_counts(devices, ports_checked)},
+                {**kpis, "unknown_reason_counts": role_rules.unknown_reason_counts(
+                    _reason_devices(devices, frozenset(p["id"] for p in kpis.get("partly") or [])),
+                    ports_checked)},
                 plan, network),
             "kev_first": report_main.kev_first_of(rows, devices, areas, kb),   # NEXT 465
             "feed_ages": report_main.feed_ages_of(kb, run.started, site)}      # NEXT 439
@@ -1242,7 +1262,8 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
     nets, auto = _site_nets(site), run.auto_fragile if isinstance(run.auto_fragile, dict) else {}
     kpis = _kpis(devices, findings, wazuh, lambda ip: _site_listed(nets, ip) or ip in auto)
     coverage = _coverage(devices, kpis, wazuh, site)   # the summary asks it whether there is a SIEM
-    appendix_a, appendix_b, appendix_c = _appendices(devices, not_exact, ports_checked)
+    partly_ids = frozenset(p["id"] for p in kpis["partly"])
+    appendix_a, appendix_b, appendix_c = _appendices(devices, not_exact, ports_checked, partly_ids)
     org = site.report_org if site else "Unknown organisation"
     return {
         "meta": {"org": org, "footer": (site.report_footer or org) if site else org,
@@ -1266,9 +1287,10 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
         "kpis": kpis,
         # NEXT 496: why each unknown device is unknown, and the per-reason counts (top-level: the
         # kpis dict keeps its long-pinned shape)
-        "unknown_reasons": {d["id"]: why for d in devices if isinstance(d, dict)
+        "unknown_reasons": {d["id"]: why for d in _reason_devices(devices, partly_ids) if isinstance(d, dict)
                             if (why := role_rules.unknown_reason(d, ports_checked))},
-        "unknown_reason_counts": role_rules.unknown_reason_counts(devices, ports_checked),
+        "unknown_reason_counts": role_rules.unknown_reason_counts(
+            _reason_devices(devices, partly_ids), ports_checked),
         "summary_points": _summary_points(expanded, kpis, coverage["siem_configured"])
         + [p for p in [report_vulns.summary_point(vulns_ctx)] if p],
         "findings": expanded,

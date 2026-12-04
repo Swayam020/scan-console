@@ -32,7 +32,10 @@ PRIVATE_MAC_VENDOR = "Private MAC (randomized)"     # scanengine.oui.PRIVATE (ke
 VIRTUAL_MAC_PREFIXES = ("525400", "0242", "0a0027")
 # The area_words words that prove this run's own ports stage listed the devices' ports. A
 # "recorded by an import" word is NOT one: an imported file proves only what it lists, and another
-# device's ports prove nothing about this device (pen ruling on fix r1).
+# device's ports prove nothing about this device (pen ruling on fix r1). NEXT 496 r2 (safety review
+# minor 1): this predicate IS area_words' own answer, so the report, the unknowns page and the
+# console cannot disagree about a partial ports stage or a live run.
+from scanengine.area_words import CHECKED, PARTLY, coverage_words  # noqa: E402 (below the constants)
 
 # the discover stage's TTL hint (scanengine/stages/discover.py), spelled out for a table cell:
 # a family the reply's TTL suggests, printed as the guess it is and never over a role a rule,
@@ -102,26 +105,38 @@ def _virtual_mac(device: dict) -> bool:
                if int(h[1], 16) & 2)
 
 
-def ports_were_checked(run_state, stages) -> bool:
-    """Did this run's own ports stage list the devices' ports? (NEXT 496 r1, product review
-    must-fix 1.) Fail closed: a failed, stopped, interrupted, skipped or absent ports stage — and
-    an imported run, whose file records what a harness found rather than a scan of this device —
-    proves nothing about an empty port list.
+def _stage_dicts(stages) -> dict:
+    """run.json's stages as plain `{name: {"state", "reason"}}` for `area_words`. RunState holds
+    StageState objects; a caller may pass the dict shape (feedview's status, a run.json read, a
+    test). Anything else is no stages at all."""
+    if not isinstance(stages, dict):
+        return {}
+    out = {}
+    for name, entry in stages.items():
+        if isinstance(entry, dict):
+            out[name] = entry
+        else:
+            state = getattr(entry, "state", None)
+            if state is not None:
+                out[name] = {"state": state, "reason": getattr(entry, "reason", None)}
+    return out
 
-    `stages` is run.json's mapping in either shape (RunState StageState objects or plain dicts);
-    the rule is `area_words`' own (the same answer the report and console show), without importing
-    it, so this module stays the engine's one role reader."""
-    if not isinstance(run_state, str) or not isinstance(stages, dict):
+
+def ports_were_checked(run_state, stages) -> bool:
+    """Did this run's own ports stage list the devices' ports? The one predicate for the report,
+    the unknowns page and the console (NEXT 496 r1 must-fix 1; r2 minor 1).
+
+    It is `area_words.coverage_words(run_state, stages)["ports"]` — the very rule that draws the
+    console's "Open ports" word — so a partial ports stage counts the same on both surfaces, and
+    so does a live run whose ports stage is done. Fail closed: a failed, stopped, interrupted,
+    skipped or absent ports stage — and an imported run, whose file records what a harness found
+    rather than a scan of this device — proves nothing about an empty port list. A run state the
+    coverage table does not know (failed, unreadable) makes every area "not checked".
+
+    `stages` is run.json's mapping in either shape (RunState StageState objects or plain dicts)."""
+    if not isinstance(run_state, str):
         return False
-    entry = stages.get("ports")
-    entry = entry if isinstance(entry, dict) else getattr(entry, "__dict__", None)
-    state = entry.get("state") if isinstance(entry, dict) else None
-    if state == "done":
-        return True
-    # area_words reads an import's recorded ports as "recorded by an import", never as a scan
-    # this run made; and a run state the coverage table does not know (failed, unreadable) makes
-    # every area "not checked". Both fail closed here too.
-    return run_state in ("done", "partial", "stopped", "interrupted") and state == "partial"
+    return coverage_words(run_state, _stage_dicts(stages))["ports"]["word"] in (CHECKED, PARTLY)
 
 
 def unknown_reason(device: dict, ports_checked: bool = False) -> str | None:
@@ -171,14 +186,6 @@ def unknown_reason_counts(devices, ports_checked: bool = False) -> list[tuple[st
         if reason is not None:
             counts[reason] += 1
     return [(reason, counts[reason]) for reason in UNKNOWN_REASONS if counts[reason]]
-
-
-def unknown_reason_tally(devices, ports_checked: bool = False) -> dict[str, int]:
-    """Every reason's count, zero included, in a fixed key order — for the feed and KPI payloads."""
-    out = {reason: 0 for reason in UNKNOWN_REASONS}
-    for reason, n in unknown_reason_counts(devices, ports_checked):
-        out[reason] = n
-    return out
 
 
 def likely_role(device: dict) -> dict | None:

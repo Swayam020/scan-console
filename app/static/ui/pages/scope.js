@@ -92,7 +92,7 @@ export function mount(host, feed, ctx) {
       return (typeof g === 'string' && SIG_WORDS.find(([pre]) => g === pre || g.startsWith(`${pre}-`))?.[1]) || 'Judged fragile by the scanner'; };
     const whyCell = (v) => (whys ? `<td>${whyOf(v) ? `<details class="scp-why"><summary>${esc(plainOf(v))}</summary><span class="small steel">${esc(whyOf(v))}</span></details>` : '<span class="steel">On the site\'s fragile list</span>'}</td>` : '');
     // sweep 2 #25: a device no rule could name but whose network card maker is known says the maker, not "Not identified yet"
-    const kindOf = (v) => ((!v.role || v.role === 'unknown') && !v.role_likely && v.vendor && !NO_MAKER.includes(v.vendor) ? `Network card by ${v.vendor}` : (!v.role_likely && v.unknown_why) ? `${roleLabel(v)}: ${v.unknown_why}` : roleLabel(v));   // NEXT 270: a likely role says itself
+    const kindOf = (v) => ((!v.role || v.role === 'unknown') && !v.role_likely && v.vendor && !NO_MAKER.includes(v.vendor) ? `Network card by ${v.vendor}` : (!v.role_likely && v.unknown_why) ? `${roleLabel(v)} — ${v.unknown_why}` : roleLabel(v));   // NEXT 270: a likely role says itself
     const table = !known ? `<div class="scp-none">${NA}</div>` : !judged
       ? `<div class="scp-none">Not judged yet: the scanner judges a host after the ports stage. Until then every device gets discovery and port listing only.</div>`
       : !frag.length ? `<div class="scp-none">No fragile devices${live ? ' so far' : ' in this scan'}.</div>`

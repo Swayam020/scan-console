@@ -38,6 +38,7 @@ from app.manager import STAGE_LOGS, STOP_MARKER, web_log_lines
 from app.rundata import PRODUCT_RULES, run_dir_for
 from app.web_runs import RUN_FILES
 from scanengine import acktext, inventory, likely_roles, oui, samehost
+from scanengine import roles as role_rules
 from scanengine.area_words import (AREA_FILE, AREA_STAGE, BEING, CHECKED, LIVE, NOT_CHECKED,  # noqa: F401 (re-exported)
                                    PARTLY, PLAIN_REASON, RECORDED, TABLE_STATES, WAITING, _FILE_REASONS,
                                    _STAGE_REASONS, _not_checked_reason, _word, area_words, coverage_words)
@@ -908,11 +909,14 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
     if v_stopped and not v_settled and coverage["vulns"]["word"] in (CHECKED, PARTLY):
         coverage["vulns"] = dict(coverage["services"])
 
-    # NEXT 496 r1 (product review must-fix 1): one ports-stage answer per snapshot, for the
-    # unknown-role reason. Fail closed: a failed/stopped/interrupted/skipped/absent ports stage —
-    # and an imported run, which records another tool's findings rather than a scan of each device
-    # — proves nothing about an empty port list, so "no open ports" is never claimed there.
-    ports_checked = coverage["ports"]["word"] in (CHECKED, PARTLY)
+    # NEXT 496 r1 (product review must-fix 1) + r2 (safety review minor 1): one ports-stage
+    # answer per snapshot, for the unknown-role reason, from the very same predicate the report,
+    # the unknowns page and feed.js use — roles.ports_were_checked on this run's state and stages
+    # (area_words' own "Open ports" word, so a partial ports stage and a live run agree here).
+    # Fail closed: a failed/stopped/interrupted/skipped/absent ports stage — and an imported run,
+    # which records another tool's findings rather than a scan of each device — proves nothing
+    # about an empty port list, so "no open ports" is never claimed there.
+    ports_checked = role_rules.ports_were_checked(state, stages)
 
     # events
     def at(stage):
@@ -953,7 +957,12 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         events.append({"t": at("discover"), "type": "device", "id": did, "record": {
             "id": did, "ips": d.get("ips") or [], "macs": d.get("macs") or [],
             "vendor": d.get("vendor") or "", "fragile": fragile, "service": "lan",
-            "unknown_why": unknown_reason(d, ports_checked),
+            # NEXT 496 r2 (safety review M1): the record is sent from the live build too, before
+            # analyse has run any role rule; a reason computed here claimed "services seen, no
+            # matching rule" on every device with an open port mid-scan. Explicit null (the key
+            # stays, minor 6): only the role patch below carries the reason, and it is gated on
+            # analyse having run (shown("analyse") + the hold).
+            "unknown_why": None,
             "seen_by": (seen_by.get(next((i for i in (did, *_lst(d.get("ips"))) if isinstance(i, str)
                                and i in seen_by), None)) or None)}})
         ports = [p for p in d.get("ports") or [] if isinstance(p, dict)]

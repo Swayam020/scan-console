@@ -10,7 +10,17 @@ Fix round r1 (product review 0e9f7403):
 - no "No role: fragile: ..." double colon; the client words use an em dash;
 - the surviving unknowns page keeps its reason, nothing on /classic.
 
+Fix round r2 (safety review d1511d91):
+- M1: the device record (live build included) carries `unknown_why: None`; only the role patch,
+  gated on analyse + the hold, carries the reason;
+- minor 1: one shared `ports_were_checked` (area_words' own rule) for report, unknowns page and
+  console, including a live/partial ports stage;
+- minor 2: a partly fragile device (one fragile address, one probed) is not "fragile: not probed"
+  on the p6 row or in the annex;
+- nit 8: scope.js uses an em dash.
+
 All devices are made up, on RFC 5737 addresses; no scanner, no network, no run data."""
+import json
 import re
 import sys
 from html import unescape
@@ -191,8 +201,6 @@ def test_counts_per_reason_in_the_fixed_order_and_zeroes_left_out():
                dev("192.0.2.24", ports=[22], role="linux")]
     assert roles.unknown_reason_counts(devices, ports_checked=True) == [
         (NO_PORTS, 1), (RANDOM, 1), (VIRTUAL, 1), (FRAGILE, 1), (SERVICES, 1)]
-    assert roles.unknown_reason_tally(devices, ports_checked=True) == {
-        NO_PORTS: 1, RANDOM: 1, VIRTUAL: 1, FRAGILE: 1, SERVICES: 1}
     assert roles.unknown_reason_counts([dev("192.0.2.20", ports=[]),
                                         dev("192.0.2.21", ports=[], role="printer")],
                                        ports_checked=True) == [(NO_PORTS, 1)]
@@ -420,16 +428,26 @@ def _feed_snapshot(tmp_path, ports_state):
 ])
 def test_the_feed_sends_no_open_ports_only_when_the_ports_stage_ran(tmp_path, ports_state, want):
     """r1 must-fix 1, the LAN feed's half: the fixed reason is computed with this run's ports
-    stage, so a failed/stopped/interrupted/skipped stage sends no 'no open ports'."""
+    stage, so a failed/stopped/interrupted/skipped stage sends no 'no open ports'.
+
+    r2 M1: the reason rides only on the role patch. The device record carries an explicit null,
+    so nothing is claimed on the live build before analyse."""
     snap, lan = _feed_snapshot(tmp_path, ports_state)
     records = {e["id"]: e["record"] for e in snap["events"] if e["type"] == "device"}
-    assert records["192.0.2.5"]["unknown_why"] == want
+    assert records["192.0.2.5"]["unknown_why"] is None
     assert records["192.0.2.6"]["unknown_why"] is None
+    patches = {e["id"]: e["patch"] for e in snap["events"]
+               if e["type"] == "update" and e.get("what") == "role"}
+    assert patches["192.0.2.5"]["unknown_why"] == want
+    assert patches["192.0.2.6"]["unknown_why"] is None
     assert snap["coverage"]["ports"]["word"] == ("checked" if ports_state == "done" else
                                                   "partly checked" if ports_state == "partial" else
                                                   "not checked in this scan")
     lan_records = {e["id"]: e["record"] for e in lan["events"] if e["type"] == "device"}
-    assert lan_records["192.0.2.5"]["unknown_why"] == want
+    assert lan_records["192.0.2.5"]["unknown_why"] is None
+    lan_patches = {e["id"]: e["patch"] for e in lan["events"]
+                   if e["type"] == "update" and e.get("what") == "role"}
+    assert lan_patches["192.0.2.5"]["unknown_why"] == want
 
 
 def test_the_feed_never_sends_an_unproven_reason_on_the_role_patch(tmp_path):
@@ -438,3 +456,125 @@ def test_the_feed_never_sends_an_unproven_reason_on_the_role_patch(tmp_path):
     patches = [e["patch"] for e in snap["events"] if e["type"] == "update" and e.get("what") == "role"
                and e["id"] == "192.0.2.5"]
     assert patches and patches[0]["unknown_why"] is None
+
+
+# --- fix r2: M1 live snapshot, predicate parity, partly fragile, scope nit 8 -------------------
+
+@pytest.mark.parametrize("stage", ["versions", "vulns", "analyse"])
+@pytest.mark.parametrize("lan", [False, True], ids=["analyst", "lan"])
+def test_a_live_snapshot_before_analyse_carries_no_reason_at_all(tmp_path, stage, lan):
+    """r2 M1: during a live scan the device records are the live build (no role rule has run).
+    Every record's reason is explicit null, and no role patch exists yet, so neither view can say
+    'services seen, no matching rule' before analyse."""
+    from test_next275_gradual_roles import plant, snap, upto
+    run_dir = plant(tmp_path, upto(stage))
+    out = snap(tmp_path, run_dir, lan=lan)
+    if lan:
+        from app.feedview import lan_view
+        out = lan_view(out)
+    records = [e["record"] for e in out["events"] if e["type"] == "device"]
+    assert records and all("unknown_why" in r and r["unknown_why"] is None for r in records)
+    assert not [e for e in out["events"] if e["type"] == "update" and e.get("what") == "role"]
+    assert "services seen, no matching rule" not in json.dumps(out)
+
+
+def test_once_analyse_ran_the_role_patch_is_the_only_carrier(tmp_path):
+    """r2 M1: after analyse the record still says null; the reason arrives on the role patch."""
+    from test_next275_gradual_roles import plant, snap, upto
+    from test_next275_gradual_roles import dev as live_dev
+    # analyse writes the string "unknown" for a device no rule named (rules.py:575)
+    devices = [live_dev("192.0.2.21", ports=[135, 139], role="unknown"),
+               live_dev("192.0.2.24", ports=[22], role="unknown")]
+    run_dir = plant(tmp_path, upto("analyse", last="done"),
+                    extra_files={"inventory.json": devices})
+    out = snap(tmp_path, run_dir)
+    records = {e["id"]: e["record"] for e in out["events"] if e["type"] == "device"}
+    patches = {e["id"]: e["patch"] for e in out["events"]
+               if e["type"] == "update" and e.get("what") == "role"}
+    assert records and all(r["unknown_why"] is None for r in records.values())
+    assert patches and all(p["unknown_why"] == SERVICES for p in patches.values())
+
+
+def test_the_ports_predicate_is_the_coverage_words_rule_everywhere():
+    """r2 minor 1: roles.ports_were_checked is exactly area_words' ports word for every
+    run-state x ports-stage pair (the 6/80 disagreements the review found are gone)."""
+    from scanengine.area_words import CHECKED, PARTLY, coverage_words
+    states = ["starting", "running", "done", "partial", "stopped", "interrupted", "imported",
+              "failed", "unreadable", "bogus"]
+    stages = ["done", "partial", "failed", "stopped", "skipped", "running", "queued", None]
+    for run_state in states:
+        for stage in stages:
+            raw = {} if stage is None else {"ports": {"state": stage, "reason": None}}
+            assert roles.ports_were_checked(run_state, raw) == (
+                coverage_words(run_state, raw)["ports"]["word"] in (CHECKED, PARTLY)), (run_state, stage)
+    # the case the review named: a live run with a partial ports stage is checked for both
+    assert roles.ports_were_checked("running", {"ports": {"state": "partial"}})
+
+
+def test_the_report_and_the_console_agree_on_a_partial_ports_stage(tmp_path):
+    """r2 minor 1: the pipeline prints the report while run.state is still 'running' (the post
+    stages run before the final state). On a partial ports stage the old report predicate said
+    nothing while the console said 'no open ports'; now both say it."""
+    devices = [t.device("192.0.2.5", netbios="NOPORTS", role="unknown", ports=[]),
+               t.device("192.0.2.6", netbios="SVC", role="unknown", ports=[t.port(8080)])]
+    stages = {"discover": t.StageState(state="done"),
+              "ports": t.StageState(state="partial", reason="1 host did not answer"),
+              "analyse": t.StageState(state="done")}
+    ctx = _ctx(tmp_path, devices, stages=stages, state="running")
+    assert ctx["unknown_reasons"] == {"192.0.2.5": NO_PORTS, "192.0.2.6": SERVICES}
+    assert ctx["unknown_reason_counts"] == [(NO_PORTS, 1), (SERVICES, 1)]
+    assert "1 no open ports" in _text(render_main(ctx))
+    from app.feedview import FileMemo, snapshot
+    from app.manager import ScanManager
+    root = tmp_path / "feed"
+    runs = root / "runs"; sites = root / "sites"
+    t.make_site(sites)
+    run_dir = runs / t.SITE / t.RUN_ID
+    run_dir.mkdir(parents=True)
+    from scanengine.run import RunState, StageState
+    RunState(id=t.RUN_ID, range=t.RANGE, profile=t.PROFILE, started=t.STARTED, scanner_ip=t.SCANNER,
+             privileged=True, stages=stages, state="running", finished=None, site=t.SITE,
+             engagement=None, tools={}).save(run_dir)
+    (run_dir / "inventory.json").write_text(json.dumps(devices))
+    (run_dir / "findings.json").write_text(json.dumps({"findings": [], "rule_errors": []}))
+    (run_dir / "hosts.json").write_text(json.dumps([{"ip": d["id"], "seen_by": "tcp"} for d in devices]))
+    status = ScanManager(runs).status(t.SITE, t.RUN_ID)
+    snap = snapshot(runs, t.SITE, t.RUN_ID, status, memo=FileMemo(), sites_root=sites)
+    assert snap["coverage"]["ports"]["word"] == "partly checked"
+    patches = {e["id"]: e["patch"] for e in snap["events"]
+               if e["type"] == "update" and e.get("what") == "role"}
+    assert patches["192.0.2.5"]["unknown_why"] == NO_PORTS
+
+
+def test_a_partly_fragile_device_is_not_fragile_not_probed_in_the_report(tmp_path):
+    """r2 minor 2: one fragile address, one probed address: the p6 row says the other address was
+    probed, so its reason must not be 'fragile: not probed' — on p6 or in Annex A."""
+    root = tmp_path / "case"
+    t.make_site(root)
+    (root / t.SITE / "scope.fragile").write_text("192.0.2.41/32\n")
+    devices = [t.device("192.0.2.40", ips=["192.0.2.40", "192.0.2.41"], netbios="MERGED",
+                        role="unknown", ports=[t.port(443)], fragile=True)]
+    run_dir = t.plant(root, artefacts=t.run_files({"inventory.json": devices}), stages=t.STAGES)
+    site = load_site(t.SITE, root=root)
+    ctx = build_context(run_dir, site, t.NOW)
+    assert ctx["kpis"]["partly"] == [{"id": "192.0.2.40", "name": "MERGED",
+                                      "left": ["192.0.2.41"], "rest": ["192.0.2.40"]}]
+    row = next(r for a in ctx["network"]["areas"] for r in a["devices"] if r["id"] == "192.0.2.40")
+    assert row["fragile"] is False and row["left"] == ["192.0.2.41"]
+    assert row["role_why"] == SERVICES
+    annex_row = next(r for r in ctx["appendix_inventory"] if r["id"] == "192.0.2.40")
+    assert annex_row["role_why"] == SERVICES
+    main = _text(render_main(ctx))
+    assert "No role — fragile: not probed" not in main
+    # the p2 caption and the p6 tally use the same per-address answer
+    assert "1 of them could not be given a type yet: 1 services seen, no matching rule." in main
+    assert "Why 1 device is not identified" in main
+    assert FRAGILE not in main and FRAGILE not in _text(render_annex(ctx))
+
+
+def test_the_scope_page_joins_the_role_and_reason_with_an_em_dash():
+    """r2 nit 8: scope.js is the one surviving ': ' join ("Not identified yet: fragile: not
+    probed" was a double colon on the fragile devices page)."""
+    js = (Path(__file__).resolve().parents[1] / "app" / "static" / "ui" / "pages" / "scope.js").read_text()
+    assert "`${roleLabel(v)} — ${v.unknown_why}`" in js
+    assert "`${roleLabel(v)}: ${v.unknown_why}`" not in js
