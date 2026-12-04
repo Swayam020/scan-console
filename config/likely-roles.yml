@@ -4,8 +4,10 @@
 # General rules, not one office's layout (UNKNOWN-ENV-30N). First match wins: port hints, then the maker, then a private MAC.
 # Conditions (all given must hold): ports_any, ports_all, ports_none (open port numbers, any protocol); ports_only (every open
 # port is in the list; none open also holds); vendor_any (a word of the OUI maker name, whole word, any case); mac_private (every
-# MAC has the locally administered bit set); mac_prefix_none (no MAC starts with one of these; dashes read as colons). Every
-# rule names its source; a source line that is our reading, not a published fact, says "judgement:".
+# MAC has the locally administered bit set); mac_prefix_none (no MAC starts with one of these; dashes read as colons);
+# tls_name_none (no TLS certificate name the scan already read, names.tls, holds any of these whole words, any case);
+# web_server_regex (a regular expression over a web Server header the scan already read, http[].webserver). Every rule
+# names its source; a source line that is our reading, not a published fact, says "judgement:".
 # A port is any port the scan recorded open, "unconfirmed" ones included (a hint, never a finding). A rule that reads only the
 # maker, or anything else with no positive port condition (no ports_any, no ports_all), never labels a device the scanner judged
 # fragile (review dd80035e S4; round 6d0ce384 item 5), unless it lists `fragile_ok` (auto-fragile signature ids) and EVERY address
@@ -28,11 +30,40 @@ likely:
     when: {ports_any: [631]}
     why: port 631 is open (IPP, the Internet Printing Protocol), as on a printer or a computer sharing one
     source: IANA port 631 ipp (RFC 8011)
+  # NEXT 494 r1 (D2a): a web Server header "AirTunes/<version>" is Apple's AirPlay service answering, on any card: Apple
+  # evidence the scan already holds (httpx's Server header), so it is a LIKELY label like the port rule and never a firm role.
+  - id: apple-airplay-header
+    label: Apple Mac or Apple TV (AirPlay)
+    # The three AirPlay ports (the header was seen on 5000, D2): the port condition is a cheap prefilter only (the header
+    # is the evidence); it keeps the feed's per-device pass from evaluating this rule for every device on every stage.
+    when: {ports_any: [5000, 7000, 7070], web_server_regex: '(?i)\bAirTunes/\d'}
+    why: its web server answered with Apple's AirTunes service name and version in the Server header, which only AirPlay devices do
+    source: "Apple's AirPlay service (AirTunes/<version>) name in the web Server header; judgement: read as likely Apple, the same label as the AirPlay port rule"
   - id: apple-airplay
     label: Apple Mac or Apple TV (AirPlay)
+    # The documented AirPlay Receiver pair (Apple HT202944), as NEXT 344 left it: a likely label on any card, never a
+    # firm role (an Apple TV speaks AirPlay too).
     when: {ports_all: [5000, 7000]}
     why: ports 5000 and 7000 are both open (AirPlay)
     source: Apple, "TCP and UDP ports used by Apple software products" (support.apple.com HT202944), AirPlay on 5000 and 7000
+  - id: apple-airplay-card
+    label: Apple Mac or Apple TV (AirPlay)
+    # NEXT 494 r1 (Q1 revised): 7000 alone on Apple's own card. The card is required: 7000 is also Cassandra's storage
+    # port (nmap-services), and a private MAC is no Apple evidence (Android, Windows and VMs randomise MACs too). Never a
+    # firm role: an Apple TV or HomePod speaks AirPlay too, so this label names the Mac or the Apple TV, never
+    # "Apple computer (Mac)".
+    when: {ports_any: [7000], vendor_any: [Apple]}
+    why: its card was made by Apple and port 7000 is open (AirPlay); the card makes it Apple, and an Apple TV speaks AirPlay too
+    source: "Apple, \"TCP and UDP ports used by Apple software products\" (support.apple.com HT202944), AirPlay on 7000; judgement: the Apple card is required"
+  - id: apple-airplay-7070
+    label: Apple Mac or Apple TV (AirPlay)
+    # NEXT 494 r1 (Q1 revised + D2): 7070 (the item's 4 Dec AirPlay shape, with or without 5000) on Apple's own card, but
+    # NOT when the TLS certificate on 7070 names a remote-desktop product (D2: "AnyDesk Client", often with 6000, is
+    # AnyDesk on a PC, not AirPlay). The certificate names are the ones the scan already read (names.tls from nmap's
+    # ssl-cert); the condition is scoped to the 7070 shape so a 7070 certificate cannot hide a 7000 AirPlay label.
+    when: {ports_any: [7070], vendor_any: [Apple], tls_name_none: ["AnyDesk Client"]}
+    why: its card was made by Apple and port 7070 is open (AirPlay), and no remote-desktop certificate names the service
+    source: "the 4 Dec scan's 7070 AirPlay shape; judgement: the Apple card is required, and 7070 with a remote-desktop certificate is refused"
   - id: google-cast
     label: Google Cast device (Chromecast, TV or speaker)
     when: {ports_all: [8008, 8009]}

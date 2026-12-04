@@ -244,7 +244,8 @@ def test_labels_only_every_other_byte_the_analyse_writes_is_the_same(tmp_path):
     after = copy.deepcopy(out[True])
     labelled = {d["id"]: d.pop("role_likely")["rule"] for d in after["inventory.json"] if "role_likely" in d}
     # NEXT 494 (a): .61 is now a firm windows role (135 + 2179), so it carries no likely label (the Hyper-V guess is
-    # replaced by the real role); .64 (62078 + 7000) is not the iOS shape and keeps its likely label
+    # replaced by the real role); .64 (62078 + 7000) is not the iOS shape and keeps its likely label. NEXT 494 r1:
+    # AirPlay is likely-only now, so .61's windows role is still the only change to this table's output.
     assert labelled == {"192.0.2.62": "personal-private-mac", "192.0.2.63": "pc-nic",
                         "192.0.2.64": "apple-mobile", "192.0.2.65": "network-gear"}
     assert after == out[False]                                    # roles, fragile flags, findings, counts: byte for byte

@@ -57,16 +57,10 @@ roles:
     when: { ports_all: [631, 5000, 7000], vendor_regex: '(?i)^apple\b' }
   - role: apple-computer
     when: { ports_all: [631, 5000, 7000], mac_private: true }
-  # NEXT 494 (b): an AirPlay receiver, as the 4 Dec scan's Apple devices showed it: 7000 (Apple's AirPlay port, with the
-  # AirPlay Receiver pair's 5000, Apple HT202944 as NEXT 344 reads it), or 7070, with or without 5000 (the item's own
-  # evidence; nmap-services calls 7070 realserver, so a card or a private MAC is required too). An Apple card or an
-  # all-private MAC (a Mac's per-network address, as above), and never with 62078 (the iPhone/iPad shape's lockdown
-  # port, apple-mobile's): the existing Apple computer role, so no new role and no new word. An Apple TV may be the
-  # device: likely-roles.yml's apple-airplay label says so; this is the confirmed Apple device role.
-  - role: apple-computer
-    when: { ports_any: [7000, 7070], ports_none: [62078], vendor_regex: '(?i)^apple\b' }
-  - role: apple-computer
-    when: { ports_any: [7000, 7070], ports_none: [62078], mac_private: true }
+  # NEXT 494 (b): AirPlay is a LIKELY label only (config/likely-roles.yml's apple-airplay), never a firm role: 7000 or 7070
+  # with or without 5000 on an Apple card, and a web Server header "AirTunes/<version>". A private MAC is not Apple evidence
+  # (Android, Windows and VMs randomise MACs too), and an Apple TV or HomePod speaks AirPlay as a Mac does, so no firm
+  # "Apple computer (Mac)" here. The 631 + 5000 + 7000 Mac rules above stay as NEXT 344 built them.
   # NEXT 332 (pen 1 Dec): an iPhone or iPad, confirmed. 62078 is Apple's lockdown service (Wi-Fi sync; IANA iphone-sync, Apple
   # HT202944); the iOS shape is that port and at most 49152 open (1 Dec office run: all four devices). The card is Apple's
   # (IEEE registry name), or every MAC is private: iOS gives each Wi-Fi network its own locally administered address by default
@@ -77,11 +71,6 @@ roles:
     when: { ports_any: [62078], ports_only: [62078, 49152], mac_private: true }
   - role: windows
     when: { ports_any: [445, 3389] }
-  # NEXT 494 (a): a Hyper-V host. RPC's endpoint mapper (135) with the Hyper-V Virtual Machine Connection service (2179,
-  # vmrdp; Microsoft Learn, IANA): a Windows host acting as a hypervisor. Role only, no probe: the ports are listed by
-  # every profile already, and the role says windows. NEXT 424's tier role stays port-based (a tier note is not added).
-  - role: windows
-    when: { ports_all: [135, 2179] }
   # OpenSSH for Windows: nmap's -sV says version "for_Windows_<n>", which the parser joins into the port's product string;
   # a Windows host with 445 and 3389 closed or filtered otherwise falls through to linux on port 22 alone
   - role: windows
@@ -92,21 +81,30 @@ roles:
   # Brocade, Allied Telesis, H3C, Sangfor and Ruijie also ship server or PC cards. Full names where a short one would catch
   # another registrant (Juniper Systems, WatchGuard Video, Teltonika Telematics); the registry also spells Arista Network and Peplink's
   # Pepwave. Every earlier rule still wins first.
+  # NEXT 494 r1: the maker regex is anchored here so the Hyper-V rule below can exclude exactly the same makers
+  # (a network-maker card with SSH is network-device, the role NEXT 343's tiers read; tiers.py:280-302).
   - role: network-device
-    when: { vendor_regex: '(?i)\b(cisco meraki|juniper networks|mist systems|ruckus|ubiquiti|routerboard\.com|fortinet|palo alto networks|extreme networks|cambium networks|mimosa networks|sophos|sonicwall|watchguard technologies|check point software|barracuda networks|arista networks?|peplink|pepwave|draytek|zyxel|cradlepoint|stormshield|teltonika networks)\b', ports_any: [22] }
+    when: { vendor_regex: &network_maker_re '(?i)\b(cisco meraki|juniper networks|mist systems|ruckus|ubiquiti|routerboard\.com|fortinet|palo alto networks|extreme networks|cambium networks|mimosa networks|sophos|sonicwall|watchguard technologies|check point software|barracuda networks|arista networks?|peplink|pepwave|draytek|zyxel|cradlepoint|stormshield|teltonika networks)\b', ports_any: [22] }
   # NEXT 315 (pen 1 Dec): Cisco Systems and Netgear also make servers and NAS boxes, so their SSH box is network gear only
   # when it answers on no server port: rpcbind, NFS, MySQL, PostgreSQL, SQL Server, Redis, MongoDB, and SMB (445 is
   # windows' above; named so a NAS or Windows box never hides). Not Cisco SPVTG or Cisco-Linksys (other registrants).
   # ports_none sees only listed ports: 111, 445, 1433, 2049, 3306 and 5432 are in nmap's top 100 (every profile). 6379 and
   # 27017 are outside the top 1000: standard lists them (common_ports, never on a site-fragile host), full only when naabu
   # scans every port. In quick, or full without naabu, a Redis or MongoDB box with SSH alone can read network gear.
+  # NEXT 494 r1: NEXT 315's two makers, anchored for the same reason (a test ties the Hyper-V exclusion to both).
   - role: network-device
-    when: { vendor_regex: '(?i)\b(cisco systems|netgear)\b', ports_any: [22], ports_none: [111, 2049, 3306, 5432, 1433, 6379, 27017, 445] }
+    when: { vendor_regex: &cisco_netgear_re '(?i)\b(cisco systems|netgear)\b', ports_any: [22], ports_none: [111, 2049, 3306, 5432, 1433, 6379, 27017, 445] }
+  # NEXT 494 (a): a Hyper-V host. RPC's endpoint mapper (135) with the Hyper-V Virtual Machine Connection service (2179,
+  # vmrdp; Microsoft Learn, IANA): a Windows host acting as a hypervisor. Role only, no probe. It sits AFTER the two
+  # network-device rules, and vendor_not_regex keeps it off a network-maker card even without SSH (a closed-port network
+  # appliance with 135+2179 is not a Windows host), so the role NEXT 343's tiers read (tiers.py:280-302) is exactly as on
+  # base for every shape. It sits before linux so a Hyper-V host with OpenSSH is still windows. 135 is in every profile's
+  # top-100; 2179 is in nmap's top 1000 (standard/full) but not quick's top 100, and no extra port list names it: quick
+  # sees it only when the site's own ports: extra lists it (this rule adds no probe).
+  - role: windows
+    when: { ports_all: [135, 2179], vendor_not_regex: [*network_maker_re, *cisco_netgear_re] }
   - role: linux
     when: { ports_any: [22] }
-  # NEXT 494 (c) does NOT add a firm role here: the pen's Q3 ruling (4 Dec) is that a maker-only match stays a LIKELY
-  # role (config/likely-roles.yml), never a network-device role. So nothing in this file changes for a device with no
-  # management port open: role unknown, and every probe plan reads exactly what it read before.
 
 rules:
   - id: tier0-no-agent
