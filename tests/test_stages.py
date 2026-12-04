@@ -2333,7 +2333,6 @@ def test_a_sequential_timeout_is_not_retried(tmp_path):
 # --- ports: confirm by port-list group, naabu rate by host count (scan-speed Task 7) ----------
 import re                                                           # noqa: E402
 
-from scanengine.grammar import GRAMMARS, Ctx                         # noqa: E402
 from scanengine.guard import Guard                                   # noqa: E402
 from scanengine.intensity import SCALE, TODAY                        # noqa: E402
 

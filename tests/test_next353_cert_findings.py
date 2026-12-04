@@ -354,7 +354,6 @@ def test_m6_dates_print_in_the_sites_zone(tmp_path):
     notes = {"https": 1, "read": 1, "dates_unread": 0, "rows": [
         {"device": "192.0.2.10", "name": "", "url": "https://192.0.2.10", "kinds": ["expiring"], "end": 1795000000, "days": 5}]}
     c = _c(_annex(tmp_path, notes))
-    from datetime import datetime, timezone
     from zoneinfo import ZoneInfo
     want = datetime.fromtimestamp(1795000000, timezone.utc).astimezone(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d %H:%M") + " IST"
     assert f"ends on {want}, in 5 days" in c

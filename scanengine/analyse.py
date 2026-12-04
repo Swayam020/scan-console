@@ -4,10 +4,8 @@ from datetime import date
 from pathlib import Path
 
 from scanengine import coverage as cov
-from scanengine import cdn, certs, earlier_roles, eol, hvwords, inventory, likely_roles, loginread, rulestats, rules, samehost, vulns, \
-    webfind, webkev
-from scanengine import cdn, certs, devicewords, earlier_roles, eol, hvwords, inventory, likely_roles, rulestats, rules, \
-    samehost, vulns, webfind, webkev
+from scanengine import cdn, certs, devicewords, earlier_roles, eol, hvwords, inventory, likely_roles, loginread, rulestats, \
+    rules, samehost, vulns, webfind, webkev
 from scanengine.diff import diff, failed_version_hosts, previous_run, versions_left_out
 from scanengine.oui import FIX
 from scanengine.run import check_schema
