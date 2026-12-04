@@ -555,6 +555,11 @@ def count_popens(monkeypatch):
     return started
 
 
+# A finish-join is generous (60 s): join returns as soon as the thread ends, so a green run
+# costs nothing extra, while 2-5 s flaked under suite load (lessons-log 1 Dec, ui-3; NEXT 543).
+WAIT_S = 60
+
+
 def queued_call(g, args, timeout=None, tool="sleeper", log_name="q.log"):
     """Run g.call in a thread and return once it is waiting in the budget: (thread, outcome)."""
     entered, outcome = threading.Event(), {}
@@ -574,7 +579,7 @@ def queued_call(g, args, timeout=None, tool="sleeper", log_name="q.log"):
 
     t = threading.Thread(target=run, daemon=True)
     t.start()
-    assert entered.wait(5)
+    assert entered.wait(WAIT_S)
     time.sleep(0.1)                     # now blocked inside acquire: the one slot is held
     return t, outcome
 
@@ -584,7 +589,7 @@ def test_queued_call_refused_after_window_end(ctx, tmp_path, monkeypatch):
     started = count_popens(monkeypatch)
     held = g.budget.acquire("sleeper", frozenset({"192.0.2.5"}), None)   # a running call's slot
     t, outcome = queued_call(g, ["-s", "30", "192.0.2.6"])
-    t.join(5)
+    t.join(WAIT_S)
     assert not t.is_alive() and isinstance(outcome["error"], WindowEnded)
     assert started == []                                  # never started
     assert audit_lines(tmp_path)[-1] | {"ts": None} == {
@@ -613,7 +618,7 @@ def test_queued_call_refused_after_stop(ctx, tmp_path, monkeypatch):
     held = g.budget.acquire("sleeper", frozenset({"192.0.2.5"}), None)
     t, outcome = queued_call(g, ["-s", "30", "192.0.2.6"])
     g.stop()
-    t.join(2)
+    t.join(WAIT_S)
     assert not t.is_alive() and isinstance(outcome["error"], Stopped)
     assert started == []
     assert audit_lines(tmp_path)[-1] | {"ts": None} == {
@@ -651,7 +656,7 @@ def test_a_queued_call_is_vetted_again_once_it_has_its_slot(tmp_path, monkeypatc
     os.write(fd, (line + "\n").encode())
     os.close(fd)
     g.budget.release(held)
-    t.join(5)
+    t.join(WAIT_S)
     assert not t.is_alive() and isinstance(outcome["error"], Refused)
     assert started == [] and g.budget.running("testssl") == 0
     assert [r["result"] for r in audit_lines(tmp_path)] == ["REFUSED"]
