@@ -88,8 +88,13 @@ def _for_diff(devices: list) -> list[dict]:
         raw_ports = device.get("ports") if isinstance(device.get("ports"), list) else []
         ports = [{"port": p.get("port"), "proto": _text(p, "proto"), "product": _text(p, "product")}
                  for p in raw_ports if isinstance(p, dict)]
+        # NEXT 512: the filtered ports ride along so the diff can say "no longer answers
+        # (filtered)" for a port the newer run saw filtered; they are never targets.
+        raw_filtered = device.get("filtered_ports") if isinstance(device.get("filtered_ports"), list) else []
+        filtered = [{"port": p.get("port"), "proto": _text(p, "proto"), "product": _text(p, "product")}
+                    for p in raw_filtered if isinstance(p, dict)]
         raw_macs = device.get("macs") if isinstance(device.get("macs"), list) else []
-        kept.append({"id": device["id"], "ports": ports,
+        kept.append({"id": device["id"], "ports": ports, "filtered_ports": filtered,
                      "macs": [m for m in raw_macs if isinstance(m, str)],
                      "wazuh": device.get("wazuh"),
                      "wazuh_checked": bool(device.get("wazuh_checked"))})

@@ -88,8 +88,9 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 <ul>
 <li>New devices: {{ changes.new | join(", ") if changes.new else "none" }}</li>
 <li>Devices no longer seen: {{ changes.gone | join(", ") if changes.gone else "none" }}</li>
-{% for c in changes.changes %}<li>{{ c.device }}: {% set parts = [] %}{% if c.opened %}{% set _ = parts.append((c.opened | join(", ")) ~ " newly seen open") %}{% endif %}{% if c.closed %}{% set _ = parts.append((c.closed | join(", ")) ~ " no longer seen open") %}{% endif %}{{ parts | join("; ") if parts else "no port change" }}{% for v in c.versions %}; {{ v }}{% endfor %}</li>
+{% for c in changes.changes %}<li>{{ c.device }}: {% set parts = [] %}{% if c.opened %}{% set _ = parts.append((c.opened | join(", ")) ~ " newly seen open") %}{% endif %}{% if c.closed %}{% set _ = parts.append((c.closed | join(", ")) ~ " no longer seen open") %}{% endif %}{% if c.filtered %}{% set _ = parts.append((c.filtered | join(", ")) ~ " no longer " ~ ("answers" if c.filtered | length == 1 else "answer") ~ " (filtered)") %}{% endif %}{{ parts | join("; ") if parts else "no port change" }}{% for v in c.versions %}; {{ v }}{% endfor %}</li>
 {% endfor %}
+{% if changes.changes | selectattr("filtered") | list %}<li>A port that no longer answers (filtered) was not seen open in this scan; a filter or lost replies can hide an open port.</li>{% endif %}
 {% if changes.versions_unchecked %}<li>Version changes not checked, because {% if changes.versions_baseline_left_out %}the earlier run left its version check out{% else %}the earlier run's version calls failed on them{% endif %}: {{ changes.versions_unchecked | join(", ") }}</li>{% endif %}
 {% if changes.agents %}<li>Agent coverage: {{ changes.agents.before }} agented before, {{ changes.agents.after }} now</li>{% endif %}
 </ul>

@@ -83,6 +83,7 @@ from scanengine.stages import StageContext, StageResult, confirmed_only, timeout
 NMAP_TOP_MAX = 1000          # the nmap grammar's --top-ports ceiling
 CAPPED = f"full range needs naabu; nmap scanned the top {NMAP_TOP_MAX}"
 EXTRA_JSON, EXTRA_XML = "naabu-extra.json", "ports-extra.xml"    # the extra_ports call's own files
+FILTERED_JSON = "filtered.json"          # NEXT 512: ports nmap saw filtered, never probed; the diff reads it
 EXTRA_LOG, EXTRA_XML_LOG = "naabu-extra.log", "ports-extra.log"
 EXTRA_XML_FAILED = "ports-extra.failed.xml"     # a failed extra call's output, kept as raw, never merged
 
@@ -291,17 +292,17 @@ def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bo
                     if own and frag else None)
     failed_groups: list[dict] = []
     if found:
-        failed, confirmed, failed_groups = _confirm(ctx, found, split)
+        failed, confirmed, seen_filtered, failed_groups = _confirm(ctx, found, split)
         if failed is not None:
             return failed, None
     else:
-        confirmed = {}
+        confirmed, seen_filtered = {}, {}
     # a failed group's hosts keep naabu's open ports, marked unconfirmed (PORTS-FAIL-1)
     for g in failed_groups:
         for ip in g["hosts"]:
             confirmed[ip] = [_unconfirmed(p) for p in found[ip]]
     # every live host stays listed, an empty list when nothing is open, as M1's -Pn scan did
-    result = _write({ip: confirmed.get(ip, []) for ip in ips}, ctx.run_dir)
+    result = _write({ip: confirmed.get(ip, []) for ip in ips}, ctx.run_dir, seen_filtered)
     result.counts |= {"scanner": "naabu+nmap", "unparsed": unparsed}
     if failed_groups:
         names = "; ".join(f"group {g['group']} ({len(g['hosts'])} hosts: {g['reason']})"
@@ -363,7 +364,8 @@ def _confirm_calls(ctx: StageContext, found: dict[str, list[int]],
 def _confirm(ctx: StageContext, found: dict[str, list[int]], frag: list[str] = ()):
     """Run the confirmation calls (concurrently, as many as the nmap slots; the guard's budget
     keeps one call per address at a time); (a failed StageResult or None, ip -> confirmed ports,
-    the failed groups). One slot (`today`: one call, or two with site-fragile hosts, DQ1): a
+    ip -> filtered ports seen in the same XML, the failed groups). One slot (`today`: one call, or
+    two with site-fragile hosts, DQ1): a
     call's failure fails the stage, as on main. Grouped
     (scale): a group that times out, exits non-zero, is refused or cannot start (OSError) is
     recorded and the others' results stand (PORTS-FAIL-1); a stop still propagates."""
@@ -389,18 +391,21 @@ def _confirm(ctx: StageContext, found: dict[str, list[int]], frag: list[str] = (
             if reason is None:
                 continue
             if not grouped:
-                return StageResult("failed", reason=reason), {}, []
+                return StageResult("failed", reason=reason), {}, {}, []
             failed_groups.append({"group": n, "hosts": calls[n][3], "reason": reason})
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
     confirmed: dict[str, list[dict]] = {}
+    filtered: dict[str, list[dict]] = {}
     failed = {g["group"] for g in failed_groups}
     for n, (_, _, xml, _) in enumerate(calls):
         if n in failed:                      # half-written XML of a failed group is not a result
             (ctx.run_dir / xml).unlink(missing_ok=True)
             continue
-        confirmed |= {ip: h["ports"] for ip, h in parse_nmap(ctx.run_dir / xml).items()}
-    return None, confirmed, failed_groups
+        parsed = parse_nmap(ctx.run_dir / xml)   # one parse: open and filtered rows together
+        confirmed |= {ip: h["ports"] for ip, h in parsed.items()}
+        filtered |= {ip: h["filtered"] for ip, h in parsed.items() if h["filtered"]}
+    return None, confirmed, filtered, failed_groups
 
 
 def _naabu_extra(ctx: StageContext, ips: list[str], extra: list[int], privileged: bool,
@@ -470,7 +475,9 @@ def derive(run_dir: Path) -> StageResult:
 
     Reads XML only. ports.json now also holds unconfirmed ports that no XML has (PORTS-FAIL-1: a failed
     confirmation group keeps naabu's ports, marked unconfirmed), so a future re-derive (for example in
-    scan rebuild) must also read naabu.json and the counts' failed_groups, or those ports are lost."""
+    scan rebuild) must also read naabu.json and the counts' failed_groups, or those ports are lost.
+    NEXT 512: the same XMLs' filtered ports go to filtered.json; each XML is parsed once and its
+    filtered rows go to _write alongside the open ones (safety MINOR 4: no second parse)."""
     parsed = parse_nmap(run_dir / "ports.xml") if (run_dir / "ports.xml").exists() else {}
     for part in sorted((run_dir / "ports").glob("*.xml"), key=lambda f: int(f.stem)):
         parsed |= parse_nmap(part)             # one call per port-list group: disjoint addresses
@@ -489,11 +496,46 @@ def derive(run_dir: Path) -> StageResult:
         first["ports"] = sorted([*first["ports"],
                                  *(p for p in host["ports"] if p["port"] not in known)],
                                 key=lambda p: p["port"])
-    return _write({ip: h["ports"] for ip, h in parsed.items()}, run_dir)
+        first["filtered"] = [*first["filtered"],
+                             *(p for p in host["filtered"] if p["port"] not in known)]
+    filtered = {ip: h["filtered"] for ip, h in parsed.items() if h["filtered"]}
+    return _write({ip: h["ports"] for ip, h in parsed.items()}, run_dir, filtered)
 
 
-def _write(ports: dict[str, list[dict]], run_dir: Path) -> StageResult:
+FILTERED_FIELDS = ("port", "proto", "service", "product", "version", "cpes")
+
+
+def _filtered_rows(ports: dict[str, list[dict]], filtered: dict[str, list[dict]]
+                   ) -> dict[str, list[dict]]:
+    """NEXT 512: the filtered rows worth keeping for each live address, per (port, proto), minus
+    anything the same scan holds open/unconfirmed (that is the known state, not a filtered one).
+    Only a non-empty result is written, and a stale one is removed.
+
+    NIT 2: keep only the fields the readers use. inventory._filtered_ports reads port, proto,
+    service, product, version and cpes; the same-host merge reads port/proto, diff._filtered_keys
+    port/proto and web_compare._for_diff port/proto/product. The parser's scripts/cert/tunnel keys
+    are dead weight on disk (measured +0.23 ms/host for full rows), so they do not reach
+    filtered.json."""
+    out = {}
+    for ip, rows in filtered.items():
+        by_key = {(p["port"], p.get("proto", "tcp")): p for p in rows}
+        known = {(p["port"], p.get("proto", "tcp")) for p in ports.get(ip) or []}
+        kept = [{k: p[k] for k in FILTERED_FIELDS if k in p}
+                for key, p in sorted(by_key.items()) if key not in known]
+        if kept:
+            out[ip] = kept
+    return out
+
+
+def _write(ports: dict[str, list[dict]], run_dir: Path,
+           filtered: dict[str, list[dict]] | None = None) -> StageResult:
     (run_dir / "ports.json").write_text(json.dumps(ports, indent=1))
+    out = _filtered_rows(ports, filtered or {})
+    path = run_dir / FILTERED_JSON
+    if out:
+        path.write_text(json.dumps(out, indent=1))
+    else:
+        path.unlink(missing_ok=True)
     return StageResult("done", counts={"hosts": len(ports),
                                        "with_open": sum(1 for p in ports.values() if p),
                                        "open_ports": sum(len(p) for p in ports.values())})

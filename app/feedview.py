@@ -109,8 +109,9 @@ STAGE_CATALOG = {'discover': {'plain': 'Finding devices on the network',
 OUI_PATH = oui.DEFAULT_OUI             # the vendor table the engine's analyse reads (scan update-oui)
 # every file inventory.build reads, and run.json (its `started`, the auto-fragile record): the key a
 # live build is memoised on
-LIVE_INPUTS = ("run.json", "hosts.json", "ports.json", "versions.json", "smb.json", "tls.json", "ssh.json",
-               "nuclei.jsonl", "httpx.json", inventory.AGENTS_JSON, inventory.AGENTS_TXT)
+LIVE_INPUTS = ("run.json", "hosts.json", "ports.json", "filtered.json", "versions.json", "smb.json",
+               "tls.json", "ssh.json", "nuclei.jsonl", "httpx.json", inventory.AGENTS_JSON,
+               inventory.AGENTS_TXT)
 SCOPE_FILES = ("site.yml", "scope.allow", "scope.deny", "scope.fragile")
 # what inventory.build raises on a stage file that is half written or not the shape it reads
 LIVE_BUILD_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError)
@@ -631,6 +632,18 @@ def _plain(value) -> bool:
     return isinstance(value, (str, int)) and not isinstance(value, bool)
 
 
+def _entry_order(entry: dict) -> tuple:
+    """NEXT 512 r3: a total order for LAN diff entries, whatever `_plain` let through.
+
+    The engine writes int ports, but a hand-edited diff.json can hold a string port beside an int
+    one; sorting those with a bare `(port, proto)` raises TypeError and the LAN feed answers 500.
+    Ints sort first (in numeric order), then anything else by its text; proto is text for the same
+    reason. For an engine-written row the order is exactly the base `(port, proto)` order."""
+    port = entry.get("port")
+    return (not isinstance(port, int), port if isinstance(port, int) else 0,
+            str(port), str(entry.get("proto") or ""))
+
+
 def _http_rows(value) -> list:
     """The device's httpx rows, `status_code` filled from the engine's `status` (an int only) when
     the row has none (scanengine/inventory.py:262). New dicts: the memo's rows stay as read."""
@@ -648,13 +661,18 @@ def _lst(value) -> list:
     return value if isinstance(value, list) else []
 
 
-def _diff_event(diff: dict, devices: list[dict], named=None) -> dict:
+def _diff_event(diff: dict, devices: list[dict], named=None, lan: bool = False) -> dict:
     """diff.json in the feed's shape: `changes[]` are `{id, opened, closed}` with `{port, proto,
     product}` entries (the engine writes `device` and bare port numbers; proto and product come from
     the inventory when it still lists the port, else None). `named` (review fb8f15f0 MUST-B): when not
     None, only these devices' entries name a product or service (both are -sV's): with versions
     stopped, the devices that get their services patch (none while the Stop is held). Accepted (pen, r4 NIT 4): after a
-    confirmed Stop an unfinished or fragile device's entry also drops the port listing's -sT name (fails closed)."""
+    confirmed Stop an unfinished or fragile device's entry also drops the port listing's -sT name (fails closed).
+
+    NEXT 512: the analyst sees a port that became filtered under its own `filtered` key, added only
+    when non-empty. The LAN shape gains no key: `lan=True` folds those ports into `closed`, which is
+    exactly the base "no longer seen open" reading and makes LAN JSON equal the base for the same
+    diff (MF1)."""
     ports = {(d["id"], p.get("port")): p for d in devices if _plain(d["id"])
              for p in d.get("ports") or [] if isinstance(p, dict) and _plain(p.get("port"))}
 
@@ -671,9 +689,23 @@ def _diff_event(diff: dict, devices: list[dict], named=None) -> dict:
         dev = c.get("device", c.get("id"))
         if not _plain(dev):
             continue
+        # NEXT 512: a port that became filtered: the host answered, a filter gave no reply. It is
+        # not closed; the analyst key stays out when empty so an unchanged diff reads as it did
+        # before.
+        filtered = [entry(dev, p) for p in _lst(c.get("filtered")) if _plain(p)]
+        closed = [entry(dev, p) for p in _lst(c.get("closed")) if _plain(p)]
+        if lan and filtered:
+            # MF1: the LAN allow-list stays exactly the base shape. Fold the filtered ports into
+            # closed ("no longer seen open", true) in the base diff's (port, proto) order, so the
+            # LAN JSON equals what base produced when every lost port read as closed. A row with
+            # nothing filtered is not touched at all: a hand-edited unsorted closed list keeps the
+            # base order, and a mixed str/int port cannot be sorted into a TypeError (r3 MINOR 1).
+            closed = sorted([*closed, *filtered], key=_entry_order)
+            filtered = []
         changes.append({"id": dev,
                         "opened": [entry(dev, p) for p in _lst(c.get("opened")) if _plain(p)],
-                        "closed": [entry(dev, p) for p in _lst(c.get("closed")) if _plain(p)]})
+                        "closed": closed,
+                        **({"filtered": filtered} if filtered else {})})
     return {"previous": diff.get("previous"), "new": diff.get("new") or [],
             "gone": diff.get("gone") or [], "agents": diff.get("agents"), "changes": changes}
 
@@ -1034,7 +1066,8 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
                        "finding": {**f, "severity": _severity(f.get("severity"))}})
     if isinstance(ddata, dict):
         events.append({"t": at("analyse"), "type": "diff",
-                       "diff": _diff_event(ddata, devices or [], v_patched if v_stopped else None)})
+                       "diff": _diff_event(ddata, devices or [], v_patched if v_stopped else None,
+                                            lan=lan)})
 
     audit, logs = [], {}
     if not lan:

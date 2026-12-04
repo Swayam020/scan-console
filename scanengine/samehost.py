@@ -111,6 +111,7 @@ MERGE_RULES = {
     "os_family_guess": _first,
     "names": _names,
     "ports": _ports,
+    "filtered_ports": _ports,      # NEXT 512: same (port, proto) de-dup rule
     "smb_signing": _signing,
     "smb": _smb,
     "wazuh": _wazuh,
