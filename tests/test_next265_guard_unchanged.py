@@ -32,7 +32,7 @@ def _run(n, suite_env):
         env["SCAN_SUITE_SH"] = "suite-test-unit"
     argv = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *(("-n", "2") if n else ("-p", "no:xdist")),
             f"{Path(__file__).name}::test_the_fakes_only_guard_is_byte_unchanged"]
-    r = subprocess.run(argv, cwd=REPO / "tests", env=env, capture_output=True, text=True, timeout=120)
+    r = subprocess.run(argv, cwd=REPO / "tests", env=env, capture_output=True, text=True, timeout=120)   # a nested pytest run, not node: keeps its own 120 s (like test_stable_ids)
     assert r.returncode == 0, r.stdout + r.stderr
     return r.stdout + r.stderr
 

@@ -13,11 +13,11 @@ from pathlib import Path
 
 import pytest
 
-from node_timeout import NODE_TIMEOUT
 import ui_fixture
 from app import feedview
 from app.feedview import lan_view
 from app.feedview import FileMemo, snapshot
+from node_timeout import NODE_TIMEOUT
 from test_feedview_lan import _snap_of, _status
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
