@@ -190,6 +190,7 @@ def test_two_kev_cves_on_two_devices_are_two_plan_items_each_with_its_own_device
     assert sorted(list(i.devs) for i in items) == [["192.0.2.10"], ["192.0.2.21"]]
     assert all(KEV_CVE in i.title if "0001" in i.key else KEV_CVE2 in i.title for i in items)
     assert report_plan.kev_fixes(plan.items) + report_plan.kev_held(plan.items) == 2
+    assert plan.kev_pairs == 2                                        # NEXT 366: two CVEs on two devices
 
 
 def test_the_template_severity_is_read_lower_case(tmp_path):
@@ -281,6 +282,7 @@ def test_a_banner_only_kev_row_and_a_web_hit_on_the_same_cve_count_once(tmp_path
     kev_items = [i.key for i in plan.items if i.kev and "192.0.2.10" in i.devs]
     assert len(kev_items) == 1, kev_items
     assert report_plan.kev_fixes(plan.items) + report_plan.kev_held(plan.items) == 1
+    assert plan.kev_pairs == 1                                        # NEXT 366: one KEV CVE on one device
 
 
 class _Counting(dict):

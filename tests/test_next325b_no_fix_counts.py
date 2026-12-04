@@ -57,8 +57,10 @@ def test_every_kev_fix_count_reads_the_one_count():
     assert "k = ran && !H() ? items.kevFixes : 0, h = ran && !H() ? items.kevHeld : 0;" in (UI / "pages" / "home.js").read_text()
     main = (ROOT / "scanengine" / "report_main.py").read_text()
     assert "k = report_plan.kev_fixes(plan.items) if ran else 0" in main and "h = report_plan.kev_held(plan.items) if ran else 0" in main
-    # r1 SHOULD-1: the p1 figure keeps every known-exploited problem; only p2's "Start at the top" counts the fixes
-    assert '"kev": k + h if ran else None, "kev_fixes": k if ran else None,' in main
+    # r1 SHOULD-1 + NEXT 366: p2's "Start at the top" counts the fixes (k); the p1 figure is one KEV CVE per device
+    # (k + h is no longer the p1 figure: the same CVE on two devices counts 2, one CVE behind two fixes counts 1)
+    assert '"kev": kev_pairs if ran else None, "kev_fixes": k if ran else None,' in main
+    assert "KEV_FIGURE_MEANS" in main and "once per device" in main
     tpl = (ROOT / "scanengine" / "templates" / "report-main.html").read_text()
     assert "Start at the top{% if plan.kev_fixes and not plan.kev_unlisted %}" in tpl and "glance_by.kev" in tpl
 
@@ -179,11 +181,12 @@ def test_every_headline_says_the_held_sentence():
 
 
 # r2 (review 8128a049): SHOULD-r1-1 the p1 figure's words, NIT-r1-1 Patching's kev fix count
-def test_the_p1_figure_says_open_problems_not_fixes():
+def test_the_p1_figure_says_one_cve_per_device_not_fixes():
+    """NEXT 366 (supersedes r2's "open problems" wording): the figure's own words name its unit."""
     main = (ROOT / "scanengine" / "report_main.py").read_text()
     assert "Fixes for flaws on CISA's list" not in main
-    assert ("\"Open problems with a flaw on CISA's list of known exploited vulnerabilities, with or without a fix \"\n"
-            "                   \"released yet; the confirmed ones are at the top of the plan.\"") in main
+    assert ("Each CVE on CISA's list of known exploited vulnerabilities, once per device: the same CVE on two devices counts 2, "
+            "\"\n    \"two different CVEs on one device count 2; a CVE is counted once however many checks found it.") in main
 
 
 def test_patching_counts_a_kev_fix_only_when_a_kev_row_has_a_fix():

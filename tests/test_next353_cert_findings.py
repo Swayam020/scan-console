@@ -105,6 +105,7 @@ def test_expired_is_a_low_finding_per_device_and_url_and_never_known_exploited(t
     item = next(i for i in plan.items if i.key == "f:tls-cert-expired")
     assert item.kev is False and len(item.devs) == 2
     assert report_plan.kev_fixes(plan.items) + report_plan.kev_held(plan.items) == 0     # not in the "already used" count, not Fix first
+    assert plan.kev_pairs == 0                                              # NEXT 366: not in the per-CVE figure either
 
 
 def test_the_same_url_twice_is_one_finding(tmp_path):

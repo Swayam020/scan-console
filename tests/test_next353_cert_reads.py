@@ -256,6 +256,7 @@ def test_weak_key_is_never_known_exploited_and_joins_the_plan_as_one_item(tmp_pa
     item = next(i for i in plan.items if i.key == "f:tls-cert-weak-key")
     assert item.kev is False and len(item.devs) == 2
     assert report_plan.kev_fixes(plan.items) + report_plan.kev_held(plan.items) == 0
+    assert plan.kev_pairs == 0                                              # NEXT 366: not in the per-CVE figure either
 
 
 # ---- both sources on one port: httpx wins, never two expired findings ------------------------------------------------------
