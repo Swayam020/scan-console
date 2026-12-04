@@ -143,7 +143,10 @@ def fetch_epss(
         cond = store.condition("epss", EPSS_CURRENT, now=datetime.now(timezone.utc))
         result = http_get(EPSS_CURRENT, dest=dest, max_bytes=EPSS_MAX_GZ_BYTES, **condition_kwargs(cond))
         if result.unchanged:
-            return unchanged_meta(store, "epss", cond)
+            meta = unchanged_meta(store, "epss", cond)
+            # NEXT 470: a 304 is a successful check; the feed's own data (and its meta date) stay as they were
+            store.set_feed_check("epss", datetime.now(timezone.utc).isoformat())
+            return meta
         store.drop_validator("epss")         # r1 (safety r0 nit 6): rows are replaced in committed chunks
         with open_gzip_stream(dest, max_bytes=EPSS_MAX_UNCOMPRESSED_BYTES) as fp:
             _rows, _model, score_date = stream_import_epss_csv(fp, store)
@@ -160,7 +163,11 @@ def fetch_epss(
             http_last_modified=clean_http_date(result.last_modified),     # the HTTP date, apart from the score date above
             validator_url=validator_url(result, EPSS_CURRENT),           # r1: the dated file the stable URL sent us to
         )
+        # NEXT 470 (pen ruling 1): the completion meta row and the check stamp commit in one transaction
+        store.begin_batch()
         store.set_meta(meta)
+        store.set_feed_check("epss", datetime.now(timezone.utc).isoformat())
+        store.commit_batch()
     except Exception:
         store.rollback_batch()
         dest.unlink(missing_ok=True)
