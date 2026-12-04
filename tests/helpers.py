@@ -3,6 +3,8 @@
 import ipaddress
 import json
 import shutil
+import threading
+import time
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
@@ -30,6 +32,43 @@ def carries_env(pid: int, name: str, value: str) -> bool:
 ECHO = shutil.which("echo") or "/usr/bin/echo"
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def budget_waiters(budget) -> set[int]:
+    """The threads that entered `budget`'s Condition wait (idents), recorded from now on (NEXT 551). The ident is
+    added while the waiter still holds the Condition's lock, and wait() gives that lock up only once the thread
+    waits, so a cancel_all or release that takes the lock after the test has seen the ident is sure to reach a
+    waiting thread: a gate, where a settle sleep was a guess (a no-notify cancel_all passed when the sleep was short)."""
+    cond, waiting = budget._cond, set()
+    real = cond.wait
+
+    def wait(timeout=None):
+        waiting.add(threading.get_ident())
+        return real(timeout)
+
+    cond.wait = wait
+    return waiting
+
+
+def await_waiters(waiting: set[int], threads, wait_s: float) -> None:
+    """Return once every thread in `threads` is in `waiting` (see budget_waiters); fails fast when one of them ended
+    first, and after `wait_s` at most."""
+    assert threads, "no threads to wait for"
+    end = time.monotonic() + wait_s
+    idents = lambda: {t.ident for t in threads}  # noqa: E731
+    while not idents() <= waiting and all(t.is_alive() for t in threads) and time.monotonic() < end:
+        time.sleep(0.01)
+    assert idents() <= waiting, "a thread never waited in the budget"
+
+
+def join_all(threads, wait_s: float) -> None:
+    """Join every thread against one shared deadline (`wait_s` for the lot, not per thread), then fail if any is
+    still alive: a stuck acquire is a failure, never a hang (the threads are daemons)."""
+    assert threads, "no threads to join"
+    end = time.monotonic() + wait_s
+    for t in threads:
+        t.join(max(0.0, end - time.monotonic()))
+    assert not [t for t in threads if t.is_alive()], "a thread never finished"
 
 
 def make_scope(allow, deny=(), fragile=()) -> Scope:

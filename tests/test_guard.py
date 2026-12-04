@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from helpers import ECHO, make_scope
+from helpers import ECHO, budget_waiters, make_scope
 from scanengine.grammar import Ctx, Grammar, Refused, int_between, target_ip
 from scanengine.guard import Guard, Stopped
 from scanengine.intensity import DEFAULT_INTENSITY, SCALE, TODAY, Intensity
@@ -163,13 +163,13 @@ def test_stop_kills_tool_and_its_children(ctx, tmp_path):
 
     t = threading.Thread(target=worker)
     t.start()
-    for _ in range(50):
-        if g._procs:
-            break
+    end = time.monotonic() + WAIT_S                     # a deadline for the tool to start, was 2.5 s (NEXT 551)
+    while not g._procs and t.is_alive() and time.monotonic() < end:
         time.sleep(0.05)
+    assert g._procs, "the tool never started"
     pgid = next(iter(g._procs)).pid
     g.stop()
-    t.join(timeout=10)
+    t.join(timeout=10)      # stays under the 30 s sleeper: a Stop that kills nothing must fail here (r1)
     assert not t.is_alive() and outcome == {"stopped": True}
     deadline = time.time() + 3          # an orphaned child may linger briefly as a zombie
     while time.time() < deadline:
@@ -560,9 +560,12 @@ def count_popens(monkeypatch):
 WAIT_S = 60
 
 
-def queued_call(g, args, timeout=None, tool="sleeper", log_name="q.log"):
-    """Run g.call in a thread and return once it is waiting in the budget: (thread, outcome)."""
+def queued_call(g, args, timeout=None, tool="sleeper", log_name="q.log", must_wait=True):
+    """Run g.call in a thread and return once it is waiting in the budget: (thread, outcome). NEXT 551: "waiting"
+    is the thread inside the budget's cond.wait (budget_waiters), a gate where a 0.1 s settle sleep was a guess.
+    must_wait=False: the call may also end before it waits (a deadline that has already passed), once it reached acquire."""
     entered, outcome = threading.Event(), {}
+    waiting = budget_waiters(g.budget)
     real = g.budget.acquire
 
     def acquire(*a, **kw):
@@ -580,18 +583,22 @@ def queued_call(g, args, timeout=None, tool="sleeper", log_name="q.log"):
     t = threading.Thread(target=run, daemon=True)
     t.start()
     end = time.monotonic() + WAIT_S
-    while not entered.is_set() and t.is_alive() and time.monotonic() < end:
-        entered.wait(0.05)              # fail fast if the call died before acquire (NIT 1)
-    assert entered.is_set()
-    time.sleep(0.1)                     # now blocked inside acquire: the one slot is held
+    while t.ident not in waiting and t.is_alive() and time.monotonic() < end:
+        time.sleep(0.01)                # fail fast if the call died before it waited (NIT 1)
+    assert entered.is_set() and (t.ident in waiting or not must_wait)
     return t, outcome
 
 
 def test_queued_call_refused_after_window_end(ctx, tmp_path, monkeypatch):
-    g = sleeper_guard(ctx, tmp_path, not_after=datetime.now(timezone.utc) + timedelta(seconds=1))
+    """NEXT 551: the window's 1 s is counted from the call's own first window check, not from the test's setup (a
+    slow setup once ended the window before the call reached the budget); the budget deadline is that check + 1 s."""
+    g = sleeper_guard(ctx, tmp_path, not_after=datetime.now(timezone.utc) + timedelta(hours=1))
+    assert 3590 < g.window_left() <= 3600                 # the real not_after reading, before it is replaced (r1)
+    lefts = iter([1.0])                                   # the call's first check; any later one: ended
+    monkeypatch.setattr(g, "window_left", lambda: next(lefts, -1.0))
     started = count_popens(monkeypatch)
     held = g.budget.acquire("sleeper", frozenset({"192.0.2.5"}), None)   # a running call's slot
-    t, outcome = queued_call(g, ["-s", "30", "192.0.2.6"])
+    t, outcome = queued_call(g, ["-s", "30", "192.0.2.6"], must_wait=False)
     t.join(WAIT_S)
     assert not t.is_alive() and isinstance(outcome["error"], WindowEnded)
     assert started == []                                  # never started
@@ -918,11 +925,25 @@ def test_exclusive_flag_in_audit(ctx, tmp_path):
     assert "exclusive" not in audit_lines(tmp_path)[-1]         # a shared call's line as before
 
 
-def test_exclusive_released_on_exception(ctx, tmp_path):
+def test_exclusive_released_on_exception(ctx, tmp_path, monkeypatch):
     """While the lone call runs no other call of its family gets a slot, and the guard's finally
     gives every slot back when the call ends in an exception (here its timeout)."""
     g = sleeper_guard(ctx, tmp_path, tool="nmap", intensity=SCALE)
-    outcome = {}
+    outcome, checked = {}, threading.Event()
+    real = _subprocess.Popen
+
+    def popen(*args, **kwargs):     # NEXT 551: the tool's 1.0 s timeout starts once the checks below are done
+        proc = real(*args, **kwargs)
+        wait = proc.wait
+
+        def gated(timeout=None):
+            checked.wait(WAIT_S)
+            return wait(timeout=timeout)
+
+        proc.wait = gated
+        return proc
+
+    monkeypatch.setattr(_guard.subprocess, "Popen", popen)
 
     def run():
         try:
@@ -932,13 +953,16 @@ def test_exclusive_released_on_exception(ctx, tmp_path):
 
     t = threading.Thread(target=run, daemon=True)
     t.start()
-    deadline = time.time() + 5
-    while not g._procs and time.time() < deadline:
+    deadline = time.monotonic() + WAIT_S                         # was 5 s, inside the tool's 1 s life
+    while not g._procs and t.is_alive() and time.monotonic() < deadline:
         time.sleep(0.02)
-    assert g._procs and g.budget.running("nmap") == 1
-    with pytest.raises(_guard.Budget.Expired):                  # 15 slots "free", none to give
-        g.budget.acquire("nmap", frozenset({"192.0.2.6"}), time.monotonic() + 0.1)
-    t.join(10)
+    try:
+        assert g._procs and g.budget.running("nmap") == 1
+        with pytest.raises(_guard.Budget.Expired):              # 15 slots "free", none to give
+            g.budget.acquire("nmap", frozenset({"192.0.2.6"}), time.monotonic() + 0.1)
+    finally:                    # r1: a failed check still lets the 1.0 s timeout run and kill the tool
+        checked.set()                                           # now the 1.0 s timeout runs
+        t.join(WAIT_S)                                          # finish-join: see WAIT_S
     assert isinstance(outcome["error"], _subprocess.TimeoutExpired)
     assert g.budget.running("nmap") == 0
     g.budget.release(g.budget.acquire("nmap", frozenset({"192.0.2.6"}), time.monotonic() + 0.5,

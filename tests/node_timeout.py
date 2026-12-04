@@ -5,8 +5,9 @@ tests/test_b10_feed_step_counts_node.py hit subprocess.TimeoutExpired in the 690
 suite while the same test passed 3/3 alone, because a loaded VM deschedules the child. The
 value is generous; the assertion around the call is what checks the work.
 
-NEXT 547 uses it in tests/test_b10_feed_step_counts_node.py only. The other node subprocess
-timeouts (30 s / 60 s / 120 s, inline) are listed in the build notes for a later shared item.
+NEXT 547 used it in tests/test_b10_feed_step_counts_node.py; NEXT 553 moved the inline 30 s / 60 s
+node timeouts listed in the 547 build notes here (test_l98_js_modules_parse's TIMEOUT included).
+tests/test_stable_ids.py keeps its own 120 s: its child is a nested pytest run, not node.
 """
 
 NODE_TIMEOUT = 120  # s for one node run: a hang guard, never a speed bound

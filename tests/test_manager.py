@@ -1263,7 +1263,8 @@ def _junk_sweep_bound(runs_root, os_spies, *, clock=time.thread_time) -> bool:
     def junk_pass(text):
         calls[0] += 1
         run_dir = plant_run(runs_root, f"{calls[0]}", site="junk-bound", state="running", tools=RUN_TOOLS,
-                            stages={"discover": StageState(state="running", started=STARTED)})   # own site: not lab/
+                            stages={"discover": StageState(state="running", started=STARTED)},   # own site: not lab/
+                            pid=0)       # NEXT 553: no dead_pid() child inside the timed pass; the kill never reads it
         (run_dir / "tool-pgids").write_text(text + f"{GOOD_PGID}\n")   # after any slice: every pass has a group to kill
         os_spies["getsid"].leaders.add(GOOD_PGID)                 # alive again, so every pass does the same kill
         killed = len(os_spies["killpg"])
