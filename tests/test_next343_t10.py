@@ -376,3 +376,12 @@ def test_citations_are_exact_and_unverified_ones_say_so():
     assert "Mitigating the Risk from Internet-Exposed Management Interfaces" in s[tierfind.RULE_MGMT]
     assert "principle only" in s[tierfind.RULE_MGMT] and "pen to verify" in s[tierfind.RULE_MGMT]
     assert "disallowed for new use" in s[tierfind.certs.RULE_WEAK_KEY]
+
+
+def test_tierwords_tier_names_match_the_tiers_module():
+    """T10-PIN-4D option B: tierwords keeps the four tier names as plain text (it may not import tiers); they must stay
+    equal to tiers.py's, and TIER_WORDS must word every tier exactly once, in tiers.TIERS order."""
+    from scanengine import tiers, tierwords
+    assert (tierwords.INFRASTRUCTURE, tierwords.EMBEDDED, tierwords.TRULY_FRAGILE, tierwords.LEAVE_ALONE) == (
+        tiers.INFRASTRUCTURE, tiers.EMBEDDED, tiers.TRULY_FRAGILE, tiers.LEAVE_ALONE)
+    assert tuple(tierwords.TIER_WORDS) == tiers.TIERS

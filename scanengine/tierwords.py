@@ -4,15 +4,18 @@ scanengine.tierfind reads). Every sentence is true for any network: it says what
 no words until T11), else a `data` block with one row per tiered device. Engine and device text is scrubbed and bounded."""
 from __future__ import annotations
 
-from scanengine import estimate, tiers, tierfind
+from scanengine import estimate, tierfind
 from scanengine.textscrub import scrub
 
 LIGHT_STEPS = (tierfind.LIGHT_READS_STEP,)           # the one step that is not deeper than a light read; any other step run is a deeper check
+# The four tier names as plain text (pen ruling T10-PIN-4D, option B: only the guard and the pinned readers import the
+# tiers module); tests/test_next343_t10.py pins them equal to that module's names and TIER_WORDS' keys to its TIERS.
+INFRASTRUCTURE, EMBEDDED, TRULY_FRAGILE, LEAVE_ALONE = "infrastructure", "embedded", "truly_fragile", "leave_alone"
 TIER_WORDS = {
-    tiers.INFRASTRUCTURE: "network or management equipment: light reads, then slow one-connection-at-a-time checks",
-    tiers.EMBEDDED: "embedded device: light reads and make-and-model checks only",
-    tiers.TRULY_FRAGILE: "sensitive device: light read only",
-    tiers.LEAVE_ALONE: "left alone: not read",
+    INFRASTRUCTURE: "network or management equipment: light reads, then slow one-connection-at-a-time checks",
+    EMBEDDED: "embedded device: light reads and make-and-model checks only",
+    TRULY_FRAGILE: "sensitive device: light read only",
+    LEAVE_ALONE: "left alone: not read",
 }
 TEXT_MAX = 200
 STEPS_MAX = 12
@@ -41,7 +44,7 @@ def _skipped(raw) -> list[str]:
 def _lightly(d: dict) -> bool:
     ran = _steps(d.get("steps_run"))
     # the light reads must have run (an empty list, or light reads skipped, is "not read", never "looked at lightly")
-    return (d["tier"] != tiers.LEAVE_ALONE and tierfind.LIGHT_READS_STEP in ran and all(s in LIGHT_STEPS for s in ran))
+    return (d["tier"] != LEAVE_ALONE and tierfind.LIGHT_READS_STEP in ran and all(s in LIGHT_STEPS for s in ran))
 
 
 def block(rec) -> dict | None:
