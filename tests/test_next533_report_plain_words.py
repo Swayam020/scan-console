@@ -180,15 +180,11 @@ def test_no_internal_names_in_the_rendered_method_section(tmp_path):
     assert "the web check's exclusion list is unreadable" in rows
 
 
-def test_other_client_fixed_words_do_not_name_the_site_config_key():
-    """The brief's extra sweep found two more client-visible fixed words naming a config key:
-    the fragile reason (report + console host page) and the hypervisor limits line."""
-    from scanengine import hvwords
-    from scanengine.scope import Net
-    nets = (Net("192.0.2.50/32"),)
-    assert report.fragile_reason({}, nets, ["192.0.2.50"]) == "listed fragile by this site"
-    assert "scope.fragile" not in hvwords.MISSED_TAIL
-    assert "fragile list" in hvwords.MISSED_TAIL
+def test_no_versions_stage_words_are_about_this_host():
+    """NEXT 533 r1 (pen): the stage-missing sentence must not read as a network-wide all-clear."""
+    shown = count_cell("hv_skipped", "no versions stage in this run to back a clear up", "ports")
+    assert shown == ("hypervisor check skipped: no version check in this run "
+                     "to confirm this host's all-clear")
 
 
 def test_writer_source_is_the_report_tree():

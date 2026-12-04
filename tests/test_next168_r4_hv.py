@@ -21,7 +21,8 @@ from scanengine.site import load_site
 REPO = Path(__file__).resolve().parents[1]
 L1_TAIL = ("A hypervisor whose management ports are filtered or moved, and other hypervisors (for example Hyper-V, "
            "XCP-ng, Nutanix, KVM), are not recognised, so they were probed like any server. If your network has one, "
-           "add its address to the site's fragile list and the scanner will leave it alone.")
+           "add its address to the site's fragile list (scope.fragile in the site folder) and the scanner will "
+           "leave it alone.")
 L1 = ("The scanner recognises a hypervisor by its management ports: VMware ESXi (902 with 443, or 427 with 443), "
       "vCenter (5480) and Proxmox VE (8006). " + L1_TAIL)
 L1_SHORT = "The scanner recognises a hypervisor by its management ports (this run did not record which ones). " + L1_TAIL

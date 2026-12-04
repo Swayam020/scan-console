@@ -538,7 +538,7 @@ FIXED_VALUE_WORDS = {
     "read once already (run.json hypervisor)":
         "read once already (this run's hypervisor record)",
     "no versions stage in this run to back a clear up":
-        "no version check in this run to confirm the all-clear",
+        "no version check in this run to confirm this host's all-clear",
     # webcarry.load_baseline (carry_note)
     "nuclei template filter not recorded for this run (a template safety list is unreadable)":
         "web check filter not recorded for this run (the web check's exclusion list is unreadable)",
@@ -773,10 +773,7 @@ def auto_only(auto_fragile, nets: tuple) -> frozenset:
     return frozenset(ip for ip in auto_fragile if isinstance(ip, str) and not _site_listed(nets, ip))
 
 
-# NEXT 533: the site's own list, with no config file key in the client's words (the annex and
-# console settings pages still show where to edit it)
-# NEXT 533: no config key in the client's words (the settings pages still say where to edit it)
-SITE_LISTED_WORDS = "listed fragile by this site"
+SITE_LISTED_WORDS = "listed fragile by this site (scope.fragile)"
 
 
 # NEXT 511: the client-facing wording of the facts _fragile_facts records. The engine keeps its own

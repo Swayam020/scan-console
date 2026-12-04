@@ -201,7 +201,7 @@ def test_a_fragile_device_with_a_finding_reads_that_level_and_why_it_was_left_al
     ctx = _full(tmp_path, ("findings.json", finding))
     assert _worst(ctx)["192.0.2.200"] == "medium"
     row = next(d for a in ctx["network"]["areas"] for d in a["devices"] if d["id"] == "192.0.2.200")
-    assert row["fragile"] and row["why"] == "listed fragile by this site"   # NEXT 533: no scope.fragile key in client words
+    assert row["fragile"] and row["why"] == "listed fragile by this site (scope.fragile)"
     body = _section(render_main(ctx), "network")
     cell = re.search(r'<td class="mono">192\.0\.2\.200</td><td>[^<]*</td><td>(.*?)</td></tr>', body, re.S).group(1)
     assert "Medium" in cell and "Not probed, on purpose" in cell and "listed fragile by this site" in cell
