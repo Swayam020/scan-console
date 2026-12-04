@@ -49,10 +49,13 @@ def site(tmp_path):
     return load_site(trc.SITE, root=tmp_path)
 
 
-def _run(tmp_path, *, partly=False):
+def _run(tmp_path, *, partly=False, versions="done", agree=False, duplicate=False):
     """18 whole fragile devices (11 with a finding), 1 info finding, 2 software fixes.
 
     With partly=True: 7 whole fragile devices + 11 devices with one of two addresses fragile.
+    versions=None is the quick shape (no versions stage); versions="failed" is a failed step.
+    agree=True drops the info finding and the software fixes: 11 findings = 11 open problems.
+    duplicate=True adds a second finding under an existing rule key (one plan item, two findings).
     """
     devs, auto, findings = [], {}, []
     whole = 7 if partly else 18
@@ -78,9 +81,13 @@ def _run(tmp_path, *, partly=False):
     for i in range(11):
         sev = "medium" if i < 7 else "low" if i < 10 else "high"
         findings.append(_finding(f"cam-{i}", sev, f"Camera issue {i}", f"192.0.2.{10 + i}", f"F{i:02}"))
-    findings.append(_finding("web-panel", "info", "Web panel exposed", "192.0.2.100", "N0"))
-    rows = [_vuln("192.0.2.100", 22, "CVE-2026-3001", 9.8),
-            _vuln("192.0.2.101", 443, "CVE-2026-3002", 7.5)]
+    if not agree:
+        findings.append(_finding("web-panel", "info", "Web panel exposed", "192.0.2.100", "N0"))
+    if duplicate:
+        # same rule key, another device: build_plan merges them into one plan item
+        findings.append(_finding("cam-0", "medium", "Camera issue 0", "192.0.2.101", "N1"))
+    rows = [] if agree else [_vuln("192.0.2.100", 22, "CVE-2026-3001", 9.8),
+                             _vuln("192.0.2.101", 443, "CVE-2026-3002", 7.5)]
     ports = {ip: [{"port": 80, "proto": "tcp"}] for ip in auto if ip not in ("192.0.2.60", "192.0.2.61")}
     artefacts = trc.run_files({
         "inventory.json": devs,
@@ -90,7 +97,12 @@ def _run(tmp_path, *, partly=False):
     })
     stages = dict(trc.STAGES)
     stages["ports"] = StageState(state="done", counts={"auto_fragile_count": len(auto)})
-    stages["versions"] = StageState(state="done", counts={"probed": 4, "fragile_skipped": 17})
+    if versions is None:
+        stages.pop("versions", None)          # the quick profile has no versions step
+    elif versions == "failed":
+        stages["versions"] = StageState(state="failed", reason="the version scanner gave up")
+    else:
+        stages["versions"] = StageState(state="done", counts={"probed": 4, "fragile_skipped": 17})
     stages["vulns"] = StageState(state="done")
     run_dir = trc.plant(tmp_path, artefacts=artefacts, stages=stages)
     state = RunState.load(run_dir)
@@ -129,7 +141,10 @@ def test_partly_fragile_devices_are_named_apart_from_whole_ones(tmp_path, site):
     assert len(ctx["network"]["fragile"]) == 7
     glance = next(g for g in ctx["glance"] if g["key"] == "fragile")
     assert glance["value"] == 7
-    assert "11 more devices had only some addresses left alone; their other addresses were checked." in glance["means"]
+    assert ("11 more devices had only some addresses left alone; the fragile rule did not hold back "
+            "their other addresses.") in glance["means"]
+    assert ("11 more devices had only some addresses left alone; the fragile rule did not hold back "
+            "their other addresses.") in _text(_section(render_main(ctx), "glance"))
     lines = ctx["fragile_counts"]
     assert "7 fragile devices with every address left alone" in lines[0]
     assert "11 more devices with only some addresses left alone (11 addresses)" in lines[0]
@@ -140,13 +155,50 @@ def test_open_problems_and_findings_name_their_units(tmp_path, site):
     assert ctx["plan"]["count"] == 13                     # 11 rule findings + 2 software fixes
     assert len(ctx["findings"]) == 12                     # 11 in the plan + 1 information only
     assert ctx["plan"]["counts"] == {"fixes": 13, "rule_fixes": 11, "software_fixes": 2,
-                                      "findings": 12, "info_findings": 1, "covered_findings": 0}
+                                      "findings": 12, "info_findings": 1, "covered_findings": 0,
+                                      "merged_findings": 0}
     line = ctx["plan"]["count_line"]
     assert "13 open problems: 11 from this scan's rules and 2 software fixes" in line
     assert "12 findings from this scan's rules" in line and "1 information-only finding" in line
+    assert ctx["plan"]["count_short"] == "11 from the scan's rules and 2 software fixes"
     page = render_main(ctx)
     assert "13 open problems: 11 from this scan's rules and 2 software fixes" in _text(_section(page, "cover"))
     assert "12 findings from this scan's rules" in _text(_section(page, "findings"))
+
+
+def test_when_the_two_counts_agree_the_cover_keeps_its_plain_label(tmp_path, site):
+    """Minor 1 (r1): no "11 from the scan's rules and 0 software fixes" in the narrow cover cell."""
+    ctx = _run(tmp_path, agree=True)
+    assert ctx["plan"]["count"] == len(ctx["findings"]) == 11
+    assert ctx["plan"]["count_differs"] is False
+    assert ctx["plan"]["count_short"] is None
+    cover = _text(_section(render_main(ctx), "cover"))
+    assert re.search(r"11 open problems \d+ known-exploited CVEs", cover)
+    assert "from the scan's rules and" not in cover
+
+
+def test_a_duplicate_rule_finding_is_not_called_covered_by_a_software_fix(tmp_path, site):
+    """Minor 2 (r1): two findings under one rule key are ONE plan item, not one "covered" finding."""
+    ctx = _run(tmp_path, agree=True, duplicate=True)
+    assert ctx["plan"]["count"] == 11                  # 11 rule items, 0 software fixes
+    assert len(ctx["findings"]) == 12                  # one rule fired twice, under one key
+    assert ctx["plan"]["counts"]["rule_fixes"] == 11
+    assert ctx["plan"]["counts"]["covered_findings"] == 0
+    assert ctx["plan"]["counts"]["merged_findings"] == 1
+    line = ctx["plan"]["count_line"]
+    assert "12 findings from this scan's rules" in line
+    assert "covered by a software fix" not in line
+    assert ("1 finding is on a fix line shared with another finding from this scan's rules") in line
+
+
+@pytest.mark.parametrize("versions", [None, "failed"])
+def test_the_partly_line_never_claims_the_other_addresses_were_checked(tmp_path, site, versions):
+    """Minor 3 (r1): a quick profile (no versions stage) and a failed versions step probe nothing."""
+    ctx = _run(tmp_path, partly=True, versions=versions)
+    glance = next(g for g in ctx["glance"] if g["key"] == "fragile")
+    assert ("11 more devices had only some addresses left alone; the fragile rule did not hold back "
+            "their other addresses.") in glance["means"]
+    assert "were checked" not in glance["means"]
 
 
 def test_the_stage_counts_are_addresses_not_devices(tmp_path, site):
