@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from node_timeout import NODE_TIMEOUT
 import ui_fixture
 from app import feedview
 from app.feedview import FileMemo, lan_view, snapshot
@@ -180,7 +181,7 @@ def _node(script, *args, tmp_path):
         pytest.fail(f"a node was found but does not run:\n{NODE_BROKEN}")
     (tmp_path / "h.mjs").write_text(script)
     path, env = NODE
-    r = subprocess.run([path, str(tmp_path / "h.mjs"), UI.as_uri(), *args], env=env, capture_output=True, text=True, timeout=60)
+    r = subprocess.run([path, str(tmp_path / "h.mjs"), UI.as_uri(), *args], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 

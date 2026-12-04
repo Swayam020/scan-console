@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 REPO = Path(__file__).resolve().parents[1]
@@ -20,7 +21,7 @@ def _why(cases):
           f"import('{MODEL.as_uri()}').then((m) => console.log(JSON.stringify("
           f"{json.dumps(cases)}.map(([s, w]) => m.fragileWhy(s, w)))));")
     path, env = NODE
-    out = subprocess.run([path, "--input-type=module", "-e", js], env=env, capture_output=True, text=True, timeout=60)
+    out = subprocess.run([path, "--input-type=module", "-e", js], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
 
@@ -96,7 +97,7 @@ def _settings(cases, tmp_path):
     h = tmp_path / "h.mjs"
     h.write_text(SETTINGS_HARNESS)
     path, env = NODE
-    out = subprocess.run([path, str(h), MODEL.as_uri(), ST.as_uri(), json.dumps(cases)], env=env, capture_output=True, text=True, timeout=60)
+    out = subprocess.run([path, str(h), MODEL.as_uri(), ST.as_uri(), json.dumps(cases)], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
 
@@ -158,7 +159,7 @@ def test_fragile_reasons_follow_report_fragile_reason():
           f"import('{MODEL.as_uri()}').then((m) => {{ const f = m.fragileReasons({json.dumps(scope)});"
           f"console.log(JSON.stringify({json.dumps(devs)}.map(f))); }});")
     path, env = NODE
-    out = subprocess.run([path, "--input-type=module", "-e", js], env=env, capture_output=True, text=True, timeout=60)
+    out = subprocess.run([path, "--input-type=module", "-e", js], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert out.returncode == 0, out.stderr
     merged, unknown, site, failed = json.loads(out.stdout)
     assert merged["raw"] == "TCP 554 open" and merged["fallback"] is False

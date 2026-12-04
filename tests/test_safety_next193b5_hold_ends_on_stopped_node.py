@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 UI = Path(__file__).resolve().parent.parent / "app" / "static" / "ui"
@@ -81,7 +82,7 @@ def test_next193_b5_the_hold_ends_early_only_on_a_202_stopped_and_an_ended_feed(
     (tmp_path / "stopslot.mjs").write_text(STOPSLOT)
     path, env = NODE
     r = subprocess.run([path, str(tmp_path / "h.mjs"), UI.as_uri(), (tmp_path / "stopslot.mjs").as_uri(), json.dumps(case)],
-                       env=env, capture_output=True, text=True, timeout=60)
+                       env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     if case["line"] == "failed":                                        # the failed line wins from the first read: the failed words
@@ -132,7 +133,7 @@ def test_review_98d74d46_a_later_stop_or_run_spends_an_earlier_confirmation(tmp_
     (tmp_path / "stopslot.mjs").write_text(STOPSLOT)
     path, env = NODE
     r = subprocess.run([path, str(tmp_path / "h.mjs"), UI.as_uri(), (tmp_path / "stopslot.mjs").as_uri(), json.dumps(case)],
-                       env=env, capture_output=True, text=True, timeout=60)
+                       env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert (out["lastClearedAt"], out["here"], out["failed"]) == (cleared, here, failed), (name, out)
@@ -207,6 +208,6 @@ def test_review_98d74d46_stopslot_names_only_this_consoles_live_run(tmp_path, na
     slot = UI.parent.parent / "static_analyst" / "scan" / "stopslot.js"
     path, env = NODE
     r = subprocess.run([path, str(tmp_path / "h.mjs"), slot.as_uri(), (tmp_path / "net.mjs").as_uri(), json.dumps(st)],
-                       env=env, capture_output=True, text=True, timeout=60)
+                       env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout.strip().splitlines()[-1]) == want, name
