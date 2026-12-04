@@ -486,7 +486,7 @@ scanner judges a host after port listing, from its open ports, its ping reply an
 network, its network card's maker. So discovery and port listing reached every live host that answered, before any host was judged fragile.
 {{ af.rate or "" }}</p>
 {{ partly_p }}<p>This doesn't protect a device that can't take a port scan: put it on the site's fragile list
-first. {{ af.gaps }}{% if af.ping %} {{ af.ping }}{% endif %}</p>
+first. {{ af.gaps }} {{ af.hyperv }}{% if af.ping %} {{ af.ping }}{% endif %}</p>
 {% for line in af.fallback %}<p>{{ line }}</p>
 {% endfor %}
 {% if af.rows %}
