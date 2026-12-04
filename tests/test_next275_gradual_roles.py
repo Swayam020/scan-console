@@ -657,13 +657,14 @@ def test_red9_pin_a_run_that_is_not_live_has_no_hint_events(tmp_path, kind):
 # patch's `role_likely: None` (RED 8: the record now always carries it) taken out: byte-identical otherwise (review 2365e647 SHOULD-3)
 # NEXT 466(a): recomputed on 3 Dec with the snapshot meta's new counts_not_shown (the pipeline view's hidden counts); nothing else moved.
 # NEXT 513: recomputed on 4 Dec with the two new hidden vulns time-split keys; nothing else moved.
+# NEXT 514 (merge step m1): recomputed on the merged tree with the four hidden scanner-load keys; nothing else moved.
 BASE_SHA_9 = {
-    "full": "b857e02c5216711c0329234c6381bba3c600d138fc6a4a4533a8d5d1888bb2ae",
-    "stopped": "8f01e7c7610d128cfc26e4e4880e33949015b5a6f2bbafdbeb1ca2550056315a",
-    "partial": "205959bb35af3c9bb63a2dfcdf8779c67824349e3aeaebcad3d7d460978a2e3c",
-    "imported": "4dd355579b0ae1a22df76d17d37fd6d78cd68efc6147d27694dbb8cfdbe8d284",
-    "interrupted": "a821d7cbafbae7a0d03d059a155d5d055fdd5c856a0ce7501a84aa868e793cc3",
-    "failed": "6d33a10101b739ee332757b242aa3d362526aadfde673573732ff04ee4c48e79",
+    "full": "78b582d9bbc82dd47a55d9c4cd60a528a64e5dc3d5eb36d65060064154f8b988",
+    "stopped": "d65e36400cfcf05a10a71fdeb5835a6e738ea82ca0c6914e2657be4d8dd90622",
+    "partial": "920c25c62040692f9713728eab421d4e1972a6589c4d43244534a5b649c1d7d3",
+    "imported": "387fd0dfbd5a9658770c6f6ca2bd9736bda272484027e749b66046aec09ae814",
+    "interrupted": "273d0af74f3682045a3a4fb7b81a01a1728505ef781cdf5e49f422b3a9085b56",
+    "failed": "828df7967d296d8c172e5a278915ca046e3c2409e023bc00b12aa17ada84bcee",
 }
 
 

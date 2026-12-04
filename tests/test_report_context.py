@@ -500,6 +500,7 @@ def test_method_reports_stages_tools_fragile_hosts_and_the_site_scope(tmp_path, 
     assert ctx["method"] == {
         "pre_run_gaps": [],
         "stage_times": [],      # Z0 (scan-speed Task 13): this run recorded no estimates
+        "scanner_load": None,   # NEXT 514: this run recorded no load averages above its cores
         "speed": None,          # NETLIMIT-2: this run recorded no intensity
         "stages": [
             {"name": "discover", "state": "done", "reason": None, "counts": {"hosts": 4}, "plain": None, "clause": None, "configured": False, "no_host": False},

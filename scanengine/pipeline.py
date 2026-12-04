@@ -36,7 +36,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from scanengine import analyst, autofragile, cdn, estimate as estimates, giveups, exceptions as site_exceptions, hvread, \
-    inventory, report, rules, samehost, vulns
+    inventory, loadavg, report, rules, samehost, vulns
 from scanengine.analyse import analyse
 from scanengine.analyst_validate import AnalystError
 from scanengine.grammar import Refused
@@ -103,6 +103,15 @@ def _attempt(stage, func) -> None:
         stage.state, stage.reason = "failed", f"guard refused: {exc}"
     except Exception as exc:  # a stage bug must not kill the run or lose run.json
         stage.state, stage.reason = "failed", f"{type(exc).__name__}: {exc}"
+
+
+def _load_counts() -> dict:
+    """NEXT 514: the scanner's own load as a stage starts (loadavg.snapshot), as counts. A read
+    that cannot be made records nothing and never stops a stage."""
+    try:
+        return loadavg.snapshot()
+    except Exception:                   # noqa: BLE001 — a stand-in module included: no load, never a stop
+        return {}
 
 
 def _record_raw_left(stage, guard) -> None:
@@ -306,6 +315,9 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
         except Exception:                   # an estimate must never stop a scan stage
             est = None
         extra = {} if est is None else {"estimate_s": est}
+        # NEXT 514: the scanner's own load at this stage's start, merged through every replacement
+        # of stage.counts below (mid-stage report_counts, the stage's result, a stop or a failure)
+        extra |= _load_counts()
         if est is not None and basis:
             extra["estimate_basis"] = basis
             if cin.get("extra_error"):
@@ -372,15 +384,19 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
     if "vulns" in state.stages:
         vulns_devices = _vulns_stage(state, ctx, oui_table)
     final = state.stages["analyse"]
+    final_load = _load_counts()   # NEXT 514: analyse is scan work too; the report names it with the stages
     final.state, final.started = "running", now_iso()
+    final.counts = dict(final_load)
     state.save(ctx.run_dir)
     try:
-        final.counts = analyse(ctx.run_dir, ctx.config_dir, ctx.scope, oui_table,
+        analysed = analyse(ctx.run_dir, ctx.config_dir, ctx.scope, oui_table,
                                state.range, state.profile, site_rules=ctx.site_rules,
                                coverage=getattr(ctx.site, "coverage", None),
                                scope_sha256=_scope_now(ctx.site),
-                               exceptions=_site_exceptions(ctx.site), today=date.today(),
-                               devices=vulns_devices)
+                              exceptions=_site_exceptions(ctx.site), today=date.today(),
+                              devices=vulns_devices)             # NEXT 513: reuse the vulns stage's built inventory
+        # NEXT 514: the load analyse started under is merged over its own counts, as estimate_s is
+        final.counts = dict(final_load) | analysed if isinstance(analysed, dict) else analysed
         final.state = "done"
     except Exception as exc:
         final.state, final.reason = "failed", f"{type(exc).__name__}: {exc}"
@@ -909,8 +925,10 @@ def _vulns_stage(state: RunState, ctx: StageContext, oui_table: dict) -> list | 
     extra = {} if est is None else {"estimate_s": est}
     if est is not None and basis:
         extra["estimate_basis"] = basis
+    load = _load_counts()       # NEXT 514: the load this local KB lookup started under
     stage.state, stage.started = "running", now_iso()
-    stage.counts = dict(extra)              # a rerun keeps no older estimate/actual/split
+    # a rerun keeps no older estimate/actual/split/load; the load it starts under is recorded at once
+    stage.counts = dict(extra) | load
     state.save(ctx.run_dir)
     devices = None
     build_s = lookup_s = 0.0
@@ -930,7 +948,10 @@ def _vulns_stage(state: RunState, ctx: StageContext, oui_table: dict) -> list | 
     except Exception as exc:
         stage.state, stage.reason = "failed", f"{type(exc).__name__}: {exc}"
     stage.finished = now_iso()
-    counts = dict(stage.counts or {}) | extra
+    # NEXT 514: the stage's own result replaced the counts; the load it started under is merged
+    # back, as the estimate/actual/split keys are (NEXT 513), so a mid-stage replacement cannot
+    # lose the load reading
+    counts = dict(stage.counts or {}) | extra | load
     counts["inventory_build_s"] = round(build_s, 3)
     counts["lookup_s"] = round(lookup_s, 3)
     if (actual := _seconds(stage)) is not None:

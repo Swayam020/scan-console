@@ -185,7 +185,7 @@ from pathlib import Path
 
 from scanengine import (accuracy, analyst, authorisation, authority, baseline, cdn, devname, doctor, engagement, engineversion,
                         environment, estimate, evalcorpus,
-                        hostscope, inventory, onboarding, oui, purge, purge_delete, report,
+                        hostscope, inventory, loadavg, onboarding, oui, purge, purge_delete, report,
                         prestart, report_plan, report_vulns, resolve, rulestats, scopeprop, siem, tools, vulns)
 from scanengine import exceptions as site_exceptions
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
@@ -860,6 +860,10 @@ def _vulns_step(run_dir: Path, scope, oui_table: dict, only: frozenset | None = 
     run whose versions step was stopped): the lookup covers just the devices the console patches (feedview v_patched): an id
     or address in it, and not fragile (the site's fragile list as it reads now, as the console's); None: all of them."""
     started = now_iso()
+    try:
+        load = loadavg.snapshot()
+    except Exception:                   # noqa: BLE001 — a load read must never stop the lookup
+        load = {}
     devices = samehost.merge(inventory.build(run_dir, oui_table, scope, cdn.load(CONFIG / "cdn.yml")))   # NEXT 401: as analyse
     if only is not None:
         devices = [d for d in devices if d.get("fragile") is not True and only & {d.get("id"), *(d.get("ips") or [])}]
@@ -868,8 +872,9 @@ def _vulns_step(run_dir: Path, scope, oui_table: dict, only: frozenset | None = 
               f"as the console shows them")
     res = vulns.run_vulns(run_dir, devices)
     state = RunState.load(run_dir)
+    counts = res.counts
     stage = StageState(state=res.state, reason=res.reason, started=started, finished=now_iso(),
-                       counts=res.counts)
+                       counts=dict(load) | counts if isinstance(counts, dict) else counts)
     later = ("analyse", *POST_STAGES)
     state.stages = ({k: v for k, v in state.stages.items() if k != "vulns" and k not in later}
                     | {"vulns": stage}
