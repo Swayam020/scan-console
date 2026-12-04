@@ -26,7 +26,8 @@ DENIED_IP = "192.0.2.250"         # documentation range; this test's scope denie
 ADDRESS_SENTENCE = "for an address target, anything outside allow was never sent a packet"
 NAME_SENTENCE = ("A target name is the exception: the approved name is the bound for that run")
 NEVER_PROBED_CLAUSE = "is never probed through that name"   # "through that name", not an absolute
-IPV6_CLAUSE = "an IPv6 address a name resolves to is recorded, never probed"
+IPV6_CLAUSE = "an IPv6 address a name resolves to is never probed"
+LINK_CLAUSE = "the broadcast or network address of a link this scanner is on"
 OLD_CLAIM = "Deny beats allow, and anything outside allow was never sent a packet."
 
 
@@ -66,6 +67,9 @@ def test_a_name_target_report_says_a_resolved_address_outside_allow_is_probed(tm
     assert NEVER_PROBED_CLAUSE in method
     assert "the run only looked the name up in DNS" in method
     assert IPV6_CLAUSE in method                               # AAAA is recorded, never scanned
+    assert LINK_CLAUSE in method                               # this scanner's own links only
+    assert "a link's broadcast or network address" not in method
+    assert "is recorded, never probed" not in method           # a v6-only name records nothing
     assert "a public IPv4 address it resolves to" not in method
     assert "gets the DNS lookup only" not in method
     assert "a special address no scan may probe" not in method
@@ -120,3 +124,8 @@ def test_the_report_sentence_lists_every_reason_the_resolver_can_refuse():
         "private, outside scope.allow", "IPv6 not scanned"}, (
         "report-main.html:400 lists these reasons; a new refusal reason means the report sentence "
         "must be updated (and this test)")
+    # the ranges the sentence spells out: shrinking either set would make it claim refusals the
+    # code no longer makes (PRIVATE by length, its middle /12 is an integer: resolve.py:36)
+    assert {str(n) for n in resolve.NEVER} == {
+        "0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "240.0.0.0/4"}
+    assert len(resolve.PRIVATE) == 4
