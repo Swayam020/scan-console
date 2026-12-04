@@ -741,8 +741,9 @@ def test_r1_a_table_without_its_since_row_fails_closed(tmp_path):
     assert feeds["kev"]["stale"] is True and feeds["nvd"]["stale"] is False
 
 
-def test_r1_a_pre_470_kb_still_makes_no_claim(tmp_path):
-    """The old-KB ruling stands: no table at all, whatever data the KB holds, is never stale."""
+def test_r1_a_pre_470_kb_still_makes_no_claim(tmp_path, capsys):
+    """The old-KB ruling stands: no table at all, whatever data the KB holds, is never stale, and it is
+    not the foreign-layout case: no warning."""
     path = tmp_path / "kb.sqlite"
     _store_with(path, metas=(("kev", "2026-09-01"), ("oval-jammy-cve", "2026-09-01")))
     con = sqlite3.connect(path)
@@ -758,6 +759,7 @@ def test_r1_a_pre_470_kb_still_makes_no_claim(tmp_path):
     assert kb["checked"] == {key: None for key in FEED_KEYS}
     block = feed_ages_of(kb, STARTED, _site("Asia/Kolkata"))
     assert block["warning"] is None and not any(f["stale"] for f in block["feeds"])
+    assert "feed_checks" not in capsys.readouterr().err
 
 
 # --- MINOR-2: OVAL (and NVD) stamp only when the selection covers the KB ---------------------------
