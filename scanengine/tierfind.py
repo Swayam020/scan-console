@@ -42,8 +42,8 @@ SOURCES = {
     RULE_MGMT: ("CISA BOD 23-02 (2023), Mitigating the Risk from Internet-Exposed Management Interfaces (supports the "
                 "principle only: it binds US federal agencies and is about internet exposure); NSA Network Infrastructure "
                 "Security Guidance (2022), management plane: keep management on its own network (from memory, pen to verify)"),
-    RULE_OLD_SERVER: ("scanengine/lightjudge.py OLD_SOFTWARE, the settled rows only (pen ruling 343-T4): each row carries its own "
-                      "source note; a product with no row is never reported"),
+    RULE_OLD_SERVER: ("the light-read judge's OLD_SOFTWARE table, the settled rows only (pen ruling 343-T4): each row carries "
+                      "its own source note; a product with no row is never reported"),
     certs.RULE_EXPIRED: ("NEXT 353 pen ruling (scanengine/certs.py): expired is a low finding; RFC 5280 section 4.1.2.5, the "
                          "certificate validity period"),
     certs.RULE_WEAK_KEY: ("NEXT 353 pen 353-DESIGN-3D thresholds (certs.key_note); NIST SP 800-131A Rev. 2, RSA below 2048 bits "
