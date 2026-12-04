@@ -212,7 +212,7 @@ def test_3b_every_page_says_why_not_just_not_checked():
     assert "st === 'not-checked' ? `<span class=\"muted\">${esc(model.notCheckedWord(v, feed.state, hw?.()))}</span>`" in dv
     # the Map: tag, legend, card
     mp = read("pages/map.js")
-    assert "${r.status === 'checking' ? 'Still being checked' : M.notCheckedWord(v, s, words(ctx)?.why)}" in mp
+    assert "${r.status === 'checking' ? 'Still being checked' : esc(M.notCheckedWord(v, s, words(ctx)?.why))}" in mp
     assert "x.k === 'not-checked' && ncWhy ? `<span class=\"mp-unsure mp-q\">(${esc(ncWhy)})</span>`" in mp   # NEXT 251: the hold first
     assert "Not checked: ${esc(whyNot(ctx, M.forDevice(M, v), s))}." in mp
     # the drawer: its line, its level words and the list's cell

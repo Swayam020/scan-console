@@ -107,7 +107,7 @@ def test_item3_the_pages_reach_the_verdict_words_only_through_those_rules():
             "`<span class=\"muted\">${esc(model.notCheckedWord(v, feed.state, hw?.()))}</span>` : v.vulns.length ? view.minibar(v, { model }) : ") in dv  # the row: only 'done' left (3b: the reason)
     mp = (UI / "pages" / "map.js").read_text()
     assert "const lit = M.deviceChecked(v, s);" in (UI / "dash" / "atlas" / "scene.js").read_text()
-    assert "!r.lit ? `<span class=\"mp-k ${r.status}\">${r.status === 'checking' ? 'Still being checked' : M.notCheckedWord(v, s, words(ctx)?.why)}</span>`\n      : r.level === 'none' ?" in mp   # 3b: the reason
+    assert "!r.lit ? `<span class=\"mp-k ${r.status}\">${r.status === 'checking' ? 'Still being checked' : esc(M.notCheckedWord(v, s, words(ctx)?.why))}</span>`\n      : r.level === 'none' ?" in mp   # 3b: the reason
     assert "function bucket(r) { return r.status === 'fragile' ? 'fragile' : !r.lit ? r.status :" in mp
     assert "else if (r.status === 'checking') probs =" in mp and "else if (r.status === 'not-checked') probs =" in mp
     sv = (UI / "pages" / "services.js").read_text()
