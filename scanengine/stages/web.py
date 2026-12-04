@@ -2,7 +2,8 @@
 those alone (the guard enforces tags, rate and no callbacks).
 
 Pass A is the versioned A-recommended generic exposures/misconfig set plus the AI-service
-checks (scanengine.nuclei_pass_a.PASS_A_AI, which is what the AI ports AI1/AI2 are looked for with),
+checks (scanengine.nuclei_pass_a.PASS_A_AI, which is what the AI ports AI1/AI2 are looked for with) and the
+monitoring-API checks (PASS_A_MONITORING; NEXT 346/416: both run on every confirmed service, any port),
 with -stats so the
 up-front estimate (total_requests and requests/service) comes from this pass. Pass B is
 the templates for the tech httpx saw (scanengine.nuclei_pass_b, rule B-tech/v3, no -as but for PASSB-3): a call

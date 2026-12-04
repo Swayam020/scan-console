@@ -10,6 +10,7 @@ from scanengine.nuclei_pass_a import (
     PASS_A_DETECT,
     PASS_A_EXPOSURE_DIRS,
     PASS_A_GENERIC_MISCONFIG,
+    PASS_A_MONITORING,
     PASS_A_RULE,
     first_nuclei_stats,
     list_pass_a,
@@ -49,8 +50,8 @@ def test_pass_a_rule_is_versioned_a_recommended():
     # NEXT 110 F10: the outside-fetch list changed what Pass A runs, so both ids moved (v5 -> v7,
     # split v6 -> v8; v6 is taken by the NEXT 93 split, so the full set skips it)
     from scanengine.webcarry import PASS_A_SPLIT_RULE
-    assert PASS_A_RULE == "A-recommended/v9"             # NEXT 118 moved them again (v7 -> v9, v8 -> v10)
-    assert PASS_A_SPLIT_RULE == "A-recommended/v10"
+    assert PASS_A_RULE == "A-recommended/v11"            # NEXT 118 moved them again (v7 -> v9, v8 -> v10)
+    assert PASS_A_SPLIT_RULE == "A-recommended/v12"      # NEXT 346/416: the identity checks (v9 -> v11, v10 -> v12)
     assert PASS_A_EXPOSURE_DIRS == (
         "http/exposures/files",
         "http/exposures/configs",
@@ -106,7 +107,7 @@ def test_pass_a_template_paths_are_dirs_plus_allowlists_not_whole_trees():
     paths = pass_a_template_paths()
     assert paths[:5] == list(PASS_A_EXPOSURE_DIRS)
     assert set(paths[5:]) == (set(PASS_A_API_DOCS) | set(PASS_A_GENERIC_MISCONFIG)
-                              | set(PASS_A_AI))
+                              | set(PASS_A_AI) | set(PASS_A_MONITORING))
     assert "http/exposures" not in paths
     assert "http/misconfiguration" not in paths
     assert "http/technologies" not in paths
@@ -125,7 +126,7 @@ def tree_with(tmp_path, rel, tags):
     return tmp_path
 
 
-def test_pass_a_ai_is_the_eight_ai_service_templates():
+def test_pass_a_ai_is_the_eleven_ai_service_templates():
     assert PASS_A_AI == (
         "http/misconfiguration/ollama-improper-authorization.yaml",
         "http/misconfiguration/litellm-unauth-model-exposure.yaml",
@@ -135,17 +136,22 @@ def test_pass_a_ai_is_the_eight_ai_service_templates():
         "http/technologies/comfyui-detect.yaml",
         "http/technologies/langflow-detect.yaml",
         "http/technologies/litellm-swagger-detect.yaml",
+        # NEXT 346: the inference-server API checks (vLLM, Hugging Face TGI/TEI, llama.cpp)
+        "http/exposures/apis/vllm-openai-api-exposed.yaml",
+        "http/technologies/huggingface-tei-tgi-detect.yaml",
+        "http/technologies/llamacpp-detect.yaml",
     )
     # detect and misconfig only: the guard's forced -etags drop default-login anyway (AI3)
     assert not any("/default-login/" in rel for rel in PASS_A_AI)
-    assert len(PASS_A_AI) == 8
+    assert len(PASS_A_AI) == 11
 
 
 def test_pass_a_template_paths_include_the_ai_templates():
     paths = pass_a_template_paths()
     for rel in PASS_A_AI:
         assert rel in paths
-    assert len(paths) == (5 + len(PASS_A_API_DOCS) + len(PASS_A_GENERIC_MISCONFIG) + len(PASS_A_AI))
+    assert len(paths) == (5 + len(PASS_A_API_DOCS) + len(PASS_A_GENERIC_MISCONFIG) + len(PASS_A_AI)
+                          + len(PASS_A_MONITORING))
 
 
 def test_list_pass_a_selects_the_ai_templates_and_drops_a_default_login_one(tmp_path):
@@ -224,7 +230,7 @@ PHP = "http/exposures/tokens/php-token.yaml"
 
 def test_none_tech_returns_full_list():
     """Today's list, exactly: dirs then the allowlists, in the order main hands them to nuclei."""
-    full = [*PASS_A_EXPOSURE_DIRS, *PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI]
+    full = [*PASS_A_EXPOSURE_DIRS, *PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI, *PASS_A_MONITORING]
     assert pass_a_template_paths() == full
     assert pass_a_template_paths(None) == full
     assert pass_a_template_paths(None, FIXTURE_TREE) == full
@@ -232,9 +238,9 @@ def test_none_tech_returns_full_list():
 
 def test_golden_argv_under_today_is_mains_list():
     argv = [a for path in pass_a_template_paths(None) for a in ("-t", path)]
-    assert argv[0::2] == ["-t"] * 58
+    assert argv[0::2] == ["-t"] * 63                  # NEXT 346/416: + 3 AI, + 2 monitoring
     assert argv[1:10:2] == list(PASS_A_EXPOSURE_DIRS)
-    assert argv[1::2][5:] == [*PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI]
+    assert argv[1::2][5:] == [*PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI, *PASS_A_MONITORING]
 
 
 def test_generic_always_included(tmp_path):
@@ -560,7 +566,7 @@ def test_the_detector_version_and_the_pass_a_rule_move_together():
     NEXT 352 (outside-hosts/12, the .json walk): read; the rule stays. Since 352 the run's template_filter holds DETECTOR and
     webcarry.load_baseline carries only under the same filter, so a DETECTOR bump alone already stops every carry."""
     from scanengine import outside_fetch
-    assert (outside_fetch.DETECTOR, _a.PASS_A_RULE) == ("outside-hosts/12", "A-recommended/v9")
+    assert (outside_fetch.DETECTOR, _a.PASS_A_RULE) == ("outside-hosts/12", "A-recommended/v11")   # NEXT 346/416 read: rule only
     assert outside_fetch.filter_id().startswith(outside_fetch.DETECTOR + "+")
 
 
@@ -713,7 +719,7 @@ def test_the_detector_and_both_pass_a_rules_moved_with_the_origin_backstop():
     DETECTOR to outside-hosts/12 with the rules kept: its template_filter gate stops the carry (test above)."""
     from scanengine import outside_fetch, webcarry
     assert (outside_fetch.DETECTOR, _a.PASS_A_RULE, webcarry.PASS_A_SPLIT_RULE) == (
-        "outside-hosts/12", "A-recommended/v9", "A-recommended/v10")
+        "outside-hosts/12", "A-recommended/v11", "A-recommended/v12")      # NEXT 346/416 moved the rules, not the detector
 
 
 def test_a_long_or_pathological_flow_is_refused_fast_not_by_backtracking():
