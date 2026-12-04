@@ -55,20 +55,23 @@ def _with_fleet(findings: list[dict], run_dir: Path, devices: list[dict], scope:
 def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
             target_range: str, profile: str, site_rules: Path | None = None,
             coverage: cov.CoverageConfig | None = None, scope_sha256: str | None = None,
-            exceptions=None, today: date | None = None) -> dict:
+            exceptions=None, today: date | None = None, devices: list[dict] | None = None) -> dict:
     """site_rules: a site's rules.yml, layered over config/rules.yml (spec §8b); None = default.
     coverage: the site's `coverage:` config for the fleet finding; None = the product defaults.
     scope_sha256: the site's scope files hashed now (site.scope_sha256), recorded with the fleet
     findings and compared with run.json's approval hash.
     exceptions: the site's loaded exception items (`scanengine/exceptions`), counted into
     rule-stats.json and nothing else — an exception annotates, never rewrites a finding; None = the
-    site has none. today: the date those items are counted as of; None = today."""
+    site has none. today: the date those items are counted as of; None = today.
+    devices: NEXT 513, the vulns step's already-built merged inventory (pipeline); None = build it
+    here as every other caller does. Reusing it avoids a second inventory build in one run."""
     # the table is kept, not inlined: its `errors` say which cdn.yml entries were refused, and a
     # refusal the reader never sees reads as a clean table
     cdn_table = cdn.load(config_dir / "cdn.yml")
     # NEXT 401: one machine on two addresses (the same SSH host keys) is one device in what a reader counts; after build,
     # never in it (the fragile marks and the guard's plan read build as before)
-    devices = samehost.merge(inventory.build(run_dir, oui_table, scope, cdn_table))
+    if devices is None:
+        devices = samehost.merge(inventory.build(run_dir, oui_table, scope, cdn_table))
     vulns.attach(devices, vulns.load_vulns(run_dir))   # the vulns step's rows, for vuln_* rules
     ruleset = rules.load_layers(config_dir / "rules.yml", site_rules)
     rules.assign_roles(devices, ruleset.roles)
