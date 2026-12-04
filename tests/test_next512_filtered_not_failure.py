@@ -1,13 +1,21 @@
-"""NEXT 512 (D10): a normal "filtered" answer is not a failure and not a change.
+"""NEXT 512 (D10): a normal "filtered" answer is not a closed port.
 
-- nmap's retransmission cap 1 is what a filtered port produces: the port stage records it as
-  filtered, not as a give-up; a cap > 1 stays a give-up.
-- A port that was open and is now filtered reads "no longer answers (filtered)", never "closed".
-- filtered.json is derived data (purge) and an input of inventory/live builds; filtered ports are
-  never probed (they stay out of ports.json).
+Fix round r2 (pen ruling NMAP-CAP-512-5D): a cap-1 retransmission-cap row is NOT reclassified:
+it stays a give-up exactly as on base, because nmap prints it only after a retransmitted probe was
+answered (replies were being dropped), so a filtered port may be open. Only the diff part remains:
+
+- nmap's filtered rows are captured by the ports stage (filtered.json); the ports themselves are
+  never probed and never reach ports.json.
+- A port that was open and is now filtered reads "no longer answers (filtered)", never "closed"
+  and never "not open"; tcp/udp on one number are compared as (port, proto).
+- The LAN copy has the base shape and base meaning (a filtered port reads "no longer seen open");
+  the analyst Changes page says "no longer answers (filtered)" only when there is one.
 
 Synthetic RFC 5737 addresses only."""
 import json
+import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -19,6 +27,9 @@ from scanengine.parsers import parse_nmap
 from scanengine.run import StageState
 from scanengine.stages import ports
 
+from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
+
+UI = Path(__file__).resolve().parent.parent / "app" / "static" / "ui"
 A, B = "192.0.2.5", "192.0.2.6"
 NMAP_BANNER = "Starting Nmap 7.993 ( https://nmap.org ) at 2026-12-04 10:00 IST\n"
 TOOLS = {"nmap": {"version": "7.993"}, "nuclei": {"version": "3.11.1"}}
@@ -32,6 +43,18 @@ def test_parse_nmap_keeps_filtered_ports_out_of_the_open_list(tmp_path):
     assert [p["port"] for p in host["ports"]] == [22]             # open only
     assert [(p["port"], p["service"]) for p in host["filtered"]] == [(80, "http")]
     assert [p["port"] for p in host["filtered"]] == [80]          # closed is not filtered
+
+
+@pytest.mark.parametrize("portid", ["abc", None, "-5", "99999999", "0", "65536", "80.0"])
+def test_a_junk_filtered_portid_is_skipped_not_a_crash(tmp_path, portid):
+    """Safety MINOR 1: base parsed this file fine (it ignored filtered rows), so a well-formed
+    filtered row with a junk portid must still parse, with no invented port."""
+    attr = "" if portid is None else f'portid="{portid}"'
+    row = f'<port protocol="tcp" {attr}><state state="filtered"/><service name="http"/></port>'
+    (tmp_path / "ports.xml").write_text(nmap_xml(xhost(A, ports=xport(22, "ssh") + row)))
+    host = parse_nmap(tmp_path / "ports.xml")[A]
+    assert [p["port"] for p in host["ports"]] == [22]
+    assert host["filtered"] == []
 
 
 def test_ports_derive_writes_filtered_json_and_never_a_probe_target(tmp_path):
@@ -54,7 +77,6 @@ def test_ports_derive_writes_filtered_json_and_never_a_probe_target(tmp_path):
 
 
 def test_ports_stage_writes_filtered_json(tmp_path):
-    import shutil
     (tmp_path / "hosts.json").write_text(json.dumps([{"ip": A, "mac": "", "seen_by": "tcp"}]))
     shutil.copy(Path(__file__).resolve().parents[1] / "config" / "rules.yml", tmp_path / "rules.yml")
     xml = nmap_xml(xhost(A, ports=xport(22, "ssh") + xport(80, "http", state="filtered")))
@@ -94,6 +116,20 @@ def test_inventory_ignores_malformed_filtered_json(tmp_path):
     assert [p["port"] for p in dev["filtered_ports"]] == [70000]  # only an int port is a port
 
 
+@pytest.mark.parametrize("rows", [
+    [{"port": 80, "cpes": 5}],                                    # a scalar cpes: not iterable
+    [{"port": 80, "proto": None}, {"port": 80, "proto": "tcp"}],  # a non-str proto: unsortable
+])
+def test_inventory_survives_the_reviewers_junk_filtered_rows(tmp_path, rows):
+    """Safety MINOR 2: analyse must not fail on a corrupt derived file."""
+    (tmp_path / "hosts.json").write_text(json.dumps([{"ip": A, "mac": ""}]))
+    (tmp_path / "filtered.json").write_text(json.dumps({A: rows}))
+    from helpers import make_scope
+    dev, = inventory.build(tmp_path, {}, make_scope(["192.0.2.0/24"]))
+    assert [(p["port"], p["proto"], p["cpes"]) for p in dev["filtered_ports"]] == [
+        (80, "tcp", [])]
+
+
 # --- the diff -------------------------------------------------------------------------------------
 
 def dev(ports=(), filtered=()):
@@ -125,54 +161,6 @@ def test_no_filtered_key_when_nothing_became_filtered():
     assert change["opened"] == [80] and "filtered" not in change
 
 
-# --- the give-up list ------------------------------------------------------------------------------
-
-def test_cap_1_is_not_a_give_up_and_cap_2_is(tmp_path):
-    (tmp_path / "hosts.json").write_text(json.dumps([{"ip": A}, {"ip": B}]))
-    (tmp_path / "ports.log").write_text(
-        NMAP_BANNER + f"Warning: {A} giving up on port because retransmission cap hit (1).\n"
-        + f"Warning: {B} giving up on port because retransmission cap hit (2).\n")
-    counts = giveups.stage_counts(tmp_path, "ports", TOOLS)
-    assert counts["gave_up"] == 1
-    assert counts["gave_up_hosts"] == [{"ip": B, "tool": "nmap", "cap": 2}]
-    assert counts["not_rechecked"] == 1
-    assert counts["not_rechecked_hosts"] == [{"ip": A, "tool": "nmap", "cap": 1, "reason": "filtered"}]
-
-
-def test_cap_1_and_cap_2_on_one_device_is_a_give_up(tmp_path):
-    (tmp_path / "hosts.json").write_text(json.dumps([{"ip": A}]))
-    (tmp_path / "ports.log").write_text(
-        NMAP_BANNER + f"Warning: {A} giving up on port because retransmission cap hit (1).\n"
-        + f"Warning: {A} giving up on port because retransmission cap hit (2).\n")
-    counts = giveups.stage_counts(tmp_path, "ports", TOOLS)
-    assert counts["gave_up"] == 1 and "not_rechecked" not in counts
-    assert counts["gave_up_hosts"] == [{"ip": A, "tool": "nmap", "cap": 2}]
-
-
-def test_a_clean_ports_log_has_neither_count(tmp_path):
-    (tmp_path / "hosts.json").write_text(json.dumps([{"ip": A}]))
-    (tmp_path / "ports.log").write_text(NMAP_BANNER + "Nmap done: 1 IP address\n")
-    counts = giveups.stage_counts(tmp_path, "ports", TOOLS)
-    assert counts == {"gave_up": 0, "gave_up_hosts": []}
-
-
-def test_report_counts_cap_1_as_not_rechecked_not_a_give_up(tmp_path):
-    from test_report_context import NOW, SITE, make_site, plant
-    from scanengine.report import _scan_gaps, build_context
-    from scanengine.site import load_site
-    make_site(tmp_path)
-    stages = {"discover": StageState("done"),
-              "ports": StageState("done", counts={
-                  "gave_up": 1, "gave_up_hosts": [{"ip": B, "tool": "nmap", "cap": 2}],
-                  "not_rechecked": 1,
-                  "not_rechecked_hosts": [{"ip": A, "tool": "nmap", "cap": 1, "reason": "filtered"}]}),
-              "analyse": StageState("done")}
-    ctx = build_context(plant(tmp_path, stages=stages), load_site(SITE, root=tmp_path), NOW)
-    gaps = ctx["scan_gaps"]
-    assert gaps["give_up_devices"] == [B]
-    assert gaps["give_up_not_rechecked"] == [A]
-
-
 def test_tcp_filtered_does_not_hide_a_closed_udp_port_on_the_same_number():
     """Review 487653db minor: the closed/filtered split is by (port, proto), not port number."""
     before = [{"id": A, "macs": ["aa:00:00:00:00:01"], "wazuh": None, "wazuh_checked": True,
@@ -186,108 +174,235 @@ def test_tcp_filtered_does_not_hide_a_closed_udp_port_on_the_same_number():
     assert change["closed"] == [53]              # udp: really gone (still a closed port)
 
 
-def test_a_device_in_both_stages_stays_a_give_up():
-    """Review 487653db M1: a versions-stage give-up is real even when the same device has a
-    ports cap-1 (filtered) row. The exemption is per stage, not per device."""
+# --- the give-up list (R1 revert: a cap-1 row stays a give-up) --------------------------------------
+
+def test_cap_1_stays_a_give_up(tmp_path):
+    """NMAP-CAP-512-5D: the cap warning is printed only after a retransmitted probe was answered,
+    so with --max-retries 1 a cap-1 row is a dropped-replies signal: the base give-up stands."""
+    (tmp_path / "hosts.json").write_text(json.dumps([{"ip": A}, {"ip": B}]))
+    (tmp_path / "ports.log").write_text(
+        NMAP_BANNER + f"Warning: {A} giving up on port because retransmission cap hit (1).\n"
+        + f"Warning: {B} giving up on port because retransmission cap hit (2).\n")
+    counts = giveups.stage_counts(tmp_path, "ports", TOOLS)
+    assert counts["gave_up"] == 2
+    assert {r["ip"] for r in counts["gave_up_hosts"]} == {A, B}
+    assert "not_rechecked" not in counts and "not_rechecked_hosts" not in counts
+
+
+def test_a_clean_ports_log_has_no_give_up(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps([{"ip": A}]))
+    (tmp_path / "ports.log").write_text(NMAP_BANNER + "Nmap done: 1 IP address\n")
+    counts = giveups.stage_counts(tmp_path, "ports", TOOLS)
+    assert counts == {"gave_up": 0, "gave_up_hosts": []}
+
+
+def test_report_keeps_the_base_give_up_sentence_for_a_cap_1_row():
     from scanengine.report import _scan_gaps
     from scanengine.run import RunState
     run = RunState(id="r", range="r", profile="p", started="x", scanner_ip=None, privileged=False,
                    stages={"ports": StageState("done", counts={
-                               "gave_up": 0, "gave_up_hosts": [],
-                               "not_rechecked": 1,
-                               "not_rechecked_hosts": [{"ip": A, "tool": "nmap", "cap": 1,
-                                                        "reason": "filtered"}]}),
-                           "versions": StageState("done", counts={
-                               "gave_up": 1, "gave_up_hosts": [{"ip": A, "tool": "nmap", "cap": 1}]})},
+                       "gave_up": 1, "gave_up_hosts": [{"ip": A, "tool": "nmap", "cap": 1}]})},
                    state="done")
     gaps = _scan_gaps(run)
     assert gaps["give_up_devices"] == [A]
-    assert gaps["give_up_not_rechecked"] == [A]
+    assert "give_up_not_rechecked" not in gaps
 
 
-def test_a_versions_stage_cap_1_is_never_reclassified():
-    """The versions stage passes no --max-retries, so its cap-1 row is a real give-up."""
-    from scanengine.report import _scan_gaps
-    from scanengine.run import RunState
-    run = RunState(id="r", range="r", profile="p", started="x", scanner_ip=None, privileged=False,
-                   stages={"versions": StageState("done", counts={
-                       "gave_up": 1, "gave_up_hosts": [{"ip": B, "tool": "nmap", "cap": 1}]})},
-                   state="done")
-    gaps = _scan_gaps(run)
-    assert gaps["give_up_devices"] == [B]
-    assert gaps["give_up_not_rechecked"] == []
+# --- client words ---------------------------------------------------------------------------------
 
-
-def test_an_old_run_with_a_cap_1_row_reads_as_not_rechecked(tmp_path):
-    """A run.json written before NEXT 512 holds cap-1 rows in gave_up_hosts."""
-    from scanengine.report import _scan_gaps
-    from scanengine.run import RunState
-    run = RunState(id="r", range="r", profile="p", started="x", scanner_ip=None, privileged=False,
-                   stages={"ports": StageState("done", counts={
-                       "gave_up": 2, "gave_up_hosts": [{"ip": A, "tool": "nmap", "cap": 1},
-                                                        {"ip": B, "tool": "nmap", "cap": 2}]})}, state="done")
-    gaps = _scan_gaps(run)
-    assert gaps["give_up_devices"] == [B]
-    assert gaps["give_up_not_rechecked"] == [A]
-
-
-def test_report_renders_both_lines(tmp_path):
+def test_report_filtered_sentence_is_true_and_names_the_ports(tmp_path):
+    """MF2: never "were not open" (an open port whose replies were lost reads filtered); name the
+    port(s) and keep the same noun everywhere."""
+    import test_report_context as trc
     from test_report_context import NOW, SITE, make_site, plant
     from scanengine.report import build_context, render_main
     from scanengine.site import load_site
     make_site(tmp_path)
     stages = {"discover": StageState("done"),
-              "ports": StageState("done", counts={
-                  "gave_up": 1, "gave_up_hosts": [{"ip": B, "tool": "nmap", "cap": 2}],
-                  "not_rechecked": 1,
-                  "not_rechecked_hosts": [{"ip": A, "tool": "nmap", "cap": 1, "reason": "filtered"}]}),
+              "ports": StageState("done", counts={"gave_up": 0, "gave_up_hosts": []}),
               "analyse": StageState("done")}
-    page = render_main(build_context(plant(tmp_path, stages=stages), load_site(SITE, root=tmp_path), NOW))
-    section = page.split("What the scan could not check", 1)[1].split("<h", 1)[0]
-    assert "stopped retrying some probes on 1 device" in section
-    assert B in section
-    assert f"the port did not answer (filtered) on 1 device: {A}" in section
-    assert "did not re-check" not in section          # nmap did try: the port did not answer
+    diff_doc = {"previous": "20261110_100000", "new": [], "gone": [],
+                "changes": [{"device": A, "opened": [], "closed": [], "filtered": [80, 443],
+                             "versions": []}], "agents": None}
+    ctx = build_context(plant(tmp_path, stages=stages,
+                              artefacts=trc.run_files({"diff.json": diff_doc})),
+                        load_site(SITE, root=tmp_path), NOW)
+    page = render_main(ctx)
+    section = re.search(r'<section[^>]*id="changes".*?(?=<section|</body>)', page, re.S).group(0)
+    assert "80, 443 no longer answer (filtered)" in section
+    assert ("A port that no longer answers (filtered) was not seen open in this scan; "
+            "a filter or lost replies can hide an open port.") in section
+    assert "were not open" not in section
+    assert "did not re-check" not in section
 
 
-# --- purge / surfaces ------------------------------------------------------------------------------
+def test_report_filtered_sentence_agrees_for_one_port(tmp_path):
+    import test_report_context as trc
+    from test_report_context import NOW, SITE, make_site, plant
+    from scanengine.report import build_context, render_main
+    from scanengine.site import load_site
+    make_site(tmp_path)
+    stages = {"discover": StageState("done"),
+              "ports": StageState("done", counts={"gave_up": 0, "gave_up_hosts": []}),
+              "analyse": StageState("done")}
+    diff_doc = {"previous": "20261110_100000", "new": [], "gone": [],
+                "changes": [{"device": A, "opened": [], "closed": [], "filtered": [80],
+                             "versions": []}], "agents": None}
+    ctx = build_context(plant(tmp_path, stages=stages,
+                              artefacts=trc.run_files({"diff.json": diff_doc})),
+                        load_site(SITE, root=tmp_path), NOW)
+    page = render_main(ctx)
+    section = re.search(r'<section[^>]*id="changes".*?(?=<section|</body>)', page, re.S).group(0)
+    assert "80 no longer answers (filtered)" in section
+
+
+def test_the_console_does_not_invent_a_filtered_count():
+    """R1 removed the not_rechecked count key entirely, so the run page shows no such count."""
+    from app import views
+    assert not hasattr(views, "COUNT_WORDS") or "not_rechecked" not in views.COUNT_WORDS
+    assert "not_rechecked" not in views.counts_text({"gave_up": 0})
+    assert "not rechecked" not in views.counts_text({"gave_up": 0})
+
+
+# --- purge ----------------------------------------------------------------------------------------
 
 def test_filtered_json_is_derived_not_unclassified():
     assert purge.classify("filtered.json") == "derived"
     assert purge.classify("20261204_100000/filtered.json") == "derived"
 
 
-def test_not_rechecked_hosts_is_named_in_the_hidden_counts():
-    from scanengine.run import COUNTS_NOT_SHOWN
-    assert "not_rechecked_hosts" in COUNTS_NOT_SHOWN
+# --- LAN (MF1): base shape, base meaning ------------------------------------------------------------
 
-def test_the_console_says_it_in_client_words():
-    """The console must not show the raw `not_rechecked` count key (review minor); the
-    not_rechecked_hosts address list stays hidden."""
-    from app import views
-    counts = {"gave_up": 0, "not_rechecked": 2, "not_rechecked_hosts": [{"ip": A}, {"ip": B}]}
-    text = views.counts_text(counts)
-    assert "not_rechecked" not in text and "not rechecked" not in text
-    assert text == "gave up 0 · the port did not answer (filtered) on 2 devices", text
-    assert views.counts_text({"not_rechecked": 1}) == "the port did not answer (filtered) on 1 device"
-
-
-def test_the_console_count_words_have_a_js_twin():
-    from pathlib import Path
-    from app import views
-    js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text()
-    assert 'not_rechecked: "the port did not answer (filtered) on {devices}"' in js
-    assert views.COUNT_WORDS["not_rechecked"] == "the port did not answer (filtered) on {devices}"
-    assert "countWords(key, value)" in js and "!HIDDEN_COUNTS.includes(key)" in js
-
-
-def test_filtered_diff_entries_stay_out_of_the_lan_shape():
-    """LAN-1 (pen): the LAN allow-list gains no field; the filtered list is analyst-only."""
+def test_filtered_diff_entries_fold_into_closed_in_the_lan_shape():
+    """MF1: the LAN allow-list gains no key; a filtered port reads as base's "no longer seen open"."""
     from app import feedview
     assert feedview.LAN_DIFF_CHANGE == ("id", "opened", "closed")
     assert feedview._PORTS == feedview._list(feedview._obj(feedview.LAN_DIFF_PORT, port=feedview.INT,
                                                            product=feedview.RAW))
     event = {"t": 1, "type": "diff", "diff": {"changes": [
-        {"id": A, "opened": [], "closed": [], "filtered": [{"port": 80, "proto": "tcp"}]}]}}
-    out = feedview._copy(event, feedview._LAN_EVENT_SHAPES["diff"])
-    assert out["diff"]["changes"] == [{"id": A, "opened": [], "closed": []}]
+        {"id": A, "opened": [], "closed": [], "filtered": [80, 443]}]}}
+    analyst = feedview._diff_event(event["diff"], [], lan=False)
+    assert analyst["changes"] == [{"id": A, "opened": [], "closed": [],
+                                   "filtered": [{"port": 80, "proto": None, "product": None},
+                                                {"port": 443, "proto": None, "product": None}]}]
+    # the production LAN path: snapshot(lan=True) builds the event through _diff_event first
+    lan_event = {"t": 1, "type": "diff",
+                 "diff": feedview._diff_event(event["diff"], [], lan=True)}
+    out = feedview._copy(lan_event, feedview._LAN_EVENT_SHAPES["diff"])
+    assert out["diff"]["changes"] == [{"id": A, "opened": [], "closed": [
+        {"port": 80, "proto": None, "product": None},
+        {"port": 443, "proto": None, "product": None}]}]
+    # the allow-list alone also drops a stray filtered key rather than exposing it
+    raw = feedview._copy(event, feedview._LAN_EVENT_SHAPES["diff"])
+    assert raw["diff"]["changes"] == [{"id": A, "opened": [], "closed": []}]
+    assert "filtered" not in json.dumps(out)
+
+
+def test_lan_diff_matches_base_for_planted_filtered_and_closed():
+    """MF1 / reviewer P1b: LAN JSON equals base for the same input, planted filtered included."""
+    from app import feedview
+    diff_doc = {"previous": "20261110_100000", "new": [], "gone": [],
+                "changes": [{"id": A, "opened": [22], "closed": [21],
+                             "filtered": [80, 443], "versions": []}], "agents": None}
+    devices = [{"id": A, "ports": [{"port": 22, "proto": "tcp", "product": "OpenSSH"},
+                                    {"port": 21, "proto": "tcp", "product": "ftp"},
+                                    {"port": 80, "proto": "tcp", "product": "http"},
+                                    {"port": 443, "proto": "tcp", "product": "https"}]}]
+    # base: every lost port is closed and there is no filtered key
+    base_event = {"previous": "20261110_100000", "new": [], "gone": [], "agents": None,
+                  "changes": [{"id": A,
+                               "opened": [{"port": 22, "proto": "tcp", "product": "OpenSSH"}],
+                               "closed": [{"port": 21, "proto": "tcp", "product": "ftp"},
+                                          {"port": 80, "proto": "tcp", "product": "http"},
+                                          {"port": 443, "proto": "tcp", "product": "https"}]}]}
+    got = feedview._copy({"t": 1, "type": "diff", "diff": feedview._diff_event(
+        diff_doc, devices, lan=True)}, feedview._LAN_EVENT_SHAPES["diff"])
+    assert got["diff"] == base_event
+
+
+# --- changes.js in node: no false zero, no crash ---------------------------------------------------
+
+STUB = "export const stopSlot = () => Promise.resolve(null);\n"
+HARNESS = r"""
+const [, , root, caseJson] = process.argv;
+globalThis.document = { querySelectorAll: () => [], createElement: () => ({ remove() {} }), head: { appendChild() {} } };
+const { mount } = await import(root + '/pages/changes.js');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+const box = { innerHTML: '' };
+const host = { classList: { add() {}, remove() {} }, set innerHTML(v) {}, querySelector: () => box };
+const c = JSON.parse(caseJson);
+const ctx = { lan: c.lan, stopFailed: () => false, stopping: () => false, site: 'lab', runId: '20261127_090000',
+  sites: [{ site: 'lab', display_name: 'Lab', runs: [{ id: '20261127_090000', state: 'done' }, { id: '20261126_090000', state: 'done' }] }],
+  model: { deviceMark: () => ({ level: 'none' }), deviceStatus: () => 'checked', portText: String, totals: () => ({ devices: 1 }) },
+  ui: { esc, sevMark: () => '', svgIcon: () => '', nameOf: (v) => v.id, roleLabel: () => '', fmt: String, fmtTime: () => '27 Nov' } };
+const dev = { id: '192.0.2.5' };
+const feed = { meta: { run: { started: 0 }, scope_known: true, scope: { allow: [] } },
+  state: { diff: c.diff, phase: { live: false }, run: { state: 'done' } },
+  devices: () => [dev], device: () => dev, on: () => () => {} };
+const v = mount(host, feed, ctx);
+await new Promise((r) => setTimeout(r, 20));
+console.log(JSON.stringify(box.innerHTML));
+v.destroy();
+process.exit(0);
+"""
+
+
+CASES = {
+    # the LAN fold: one filtered-only row reads as the base "no longer seen open" (no crash, no zero)
+    "lan_filtered_only": {"lan": True, "diff": {"previous": "20261126_090000", "new": [], "gone": [],
+        "changes": [{"id": A, "opened": [], "closed": [{"port": 80, "proto": "tcp", "product": ""}]}]}},
+    # LAN mixed: one port opened, one filtered (folded into closed by the server)
+    "lan_mixed": {"lan": True, "diff": {"previous": "20261126_090000", "new": [], "gone": [],
+        "changes": [{"id": A, "opened": [{"port": 22, "proto": "tcp", "product": ""}],
+                     "closed": [{"port": 80, "proto": "tcp", "product": ""}]}]}},
+    # analyst, old diff.json with no filtered key at all
+    "analyst_old_diff": {"lan": False, "diff": {"previous": "20261126_090000", "new": [], "gone": [],
+        "changes": [{"id": A, "opened": [], "closed": [{"port": 80, "proto": "tcp", "product": ""}]}]}},
+    # analyst, only a version changed (no port lists): the pre-existing empty-parts crash
+    "analyst_versions_only": {"lan": False, "diff": {"previous": "20261126_090000", "new": [], "gone": [],
+        "changes": [{"id": A, "opened": [], "closed": [], "versions": [
+            {"port": 22, "before": "OpenSSH 8.2", "after": "OpenSSH 8.9"}]}]}},
+    # analyst with a real filtered port
+    "analyst_filtered": {"lan": False, "diff": {"previous": "20261126_090000", "new": [], "gone": [],
+        "changes": [{"id": A, "opened": [], "closed": [], "filtered": [{"port": 80, "proto": "tcp", "product": ""}]}]}},
+}
+
+
+@needs_node
+def test_changes_page_lan_and_old_diff_have_no_false_filtered_zero(tmp_path):
+    if NODE is None:
+        pytest.fail(f"a node was found but does not run, so the page was not run:\n{NODE_BROKEN}")
+    (tmp_path / "pages").mkdir()
+    for rel in ("pages/changes.js", "pages/unconfirmed.js", "pages/where.js"):
+        shutil.copy(UI / rel, tmp_path / rel)
+    (tmp_path / "package.json").write_text('{"type": "module"}')
+    (tmp_path / "harness.mjs").write_text(HARNESS)
+    (tmp_path / "stopslot.mjs").write_text(STUB)
+    out = {}
+    for name, case in CASES.items():
+        path, env = NODE
+        r = subprocess.run([path, str(tmp_path / "harness.mjs"), tmp_path.as_uri(), json.dumps(case)],
+                           env=env, capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, (name, r.stderr)
+        out[name] = json.loads(r.stdout.strip().splitlines()[-1])
+
+    # LAN: the base reading (no filtered key, no false zero, no crash)
+    for name in ("lan_filtered_only", "lan_mixed"):
+        page = out[name]
+        assert "no longer seen open" in page, name
+        assert "no longer answer" not in page and "no longer answers" not in page, name
+        assert "(filtered)" not in page, name
+        assert "TypeError" not in page and "Ports changed on" not in page, name
+    # analyst old diff: no "0 no longer answer (filtered)" anywhere
+    old = out["analyst_old_diff"]
+    assert "(filtered)" not in old and "0 no longer answer" not in old
+    assert "no longer seen open" in old
+    # versions-only: no crash, and no false filtered zero
+    vers = out["analyst_versions_only"]
+    assert "TypeError" not in vers and "Ports changed on" not in vers
+    assert "(filtered)" not in vers and "0 no longer answer" not in vers
+    # analyst with a filtered port: the phrase appears once, with a port, and no crash
+    fil = out["analyst_filtered"]
+    assert "No longer answers (filtered)" in fil
+    assert "One port no longer answers (filtered)" in fil
+    assert "TypeError" not in fil

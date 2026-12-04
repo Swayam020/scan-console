@@ -298,7 +298,10 @@ FILTERED_JSON = "filtered.json"   # NEXT 512: ports nmap saw filtered, never pro
 
 def _filtered_ports(run_dir: Path) -> dict[str, list[dict]]:
     """NEXT 512: {ip: [port record, ...]} a filter gave no reply on. Only a well-formed list of port
-    dicts with an int port is read; anything else is no filtered data, never an error."""
+    dicts with an int port is read; anything else is no filtered data, never an error.
+
+    Safety MINOR 2: a row whose proto is not a str is not a row (it would break the later sort), and
+    cpes is kept only when it is a list (a scalar is corrupt data, not something to iterate)."""
     raw = _load(run_dir, FILTERED_JSON, {})
     if not isinstance(raw, dict):
         return {}
@@ -306,9 +309,12 @@ def _filtered_ports(run_dir: Path) -> dict[str, list[dict]]:
     for ip, rows in raw.items():
         if not isinstance(ip, str) or not isinstance(rows, list):
             continue
-        kept = [{**{k: p.get(k, "") for k in ("port", "proto", "service", "product", "version")},
-                 "cpes": [c for c in p.get("cpes") or [] if isinstance(c, str)]}
-                for p in rows if isinstance(p, dict) and type(p.get("port")) is int]
+        kept = [{**{k: p.get(k, "") for k in ("port", "service", "product", "version")},
+                 "proto": p.get("proto") or "tcp",
+                 "cpes": [c for c in p["cpes"] if isinstance(c, str)]
+                          if isinstance(p.get("cpes"), list) else []}
+                for p in rows if isinstance(p, dict) and type(p.get("port")) is int
+                and isinstance(p.get("proto", "tcp"), str)]
         if kept:
             out[ip] = kept
     return out

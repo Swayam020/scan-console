@@ -106,6 +106,24 @@ def _port(port: ET.Element) -> dict:
                                                   None)) is not None else {})}
 
 
+def _filtered_port(port: ET.Element) -> dict | None:
+    """NEXT 512: one filtered <port> row, or None for anything that is not one.
+
+    Base read only open rows, so a filtered row with a missing or junk portid was ignored; the
+    filtered capture must not make a well-formed file that parsed on base fail. Only an integer
+    portid in 1..65535 is a port: "abc", no portid, -5 and 99999999 are skipped (safety MINOR 1)."""
+    state = port.find("state")
+    if state is None or state.get("state") != "filtered":
+        return None
+    try:
+        number = int(port.get("portid"))
+    except (TypeError, ValueError):
+        return None
+    if not 1 <= number <= 65535:
+        return None
+    return _port(port)
+
+
 def parse_nmap(path: Path) -> dict[str, dict]:
     hosts = {}
     for host in ET.parse(path).getroot().iter("host"):
@@ -123,8 +141,11 @@ def parse_nmap(path: Path) -> dict[str, dict]:
         # NEXT 512: a filtered port is an answer ("no reply through the filter"), not an open port and
         # not a missing one. Keep it apart so the ports stage can record it without any deep stage
         # treating it as a target, and so the diff can say "no longer answers (filtered)".
-        filtered = [_port(p) for p in host.iter("port")
-                    if p.find("state") is not None and p.find("state").get("state") == "filtered"]
+        # Safety MINOR 1: only a well-formed portid 1..65535 becomes a row. Base ignored a filtered
+        # <port> entirely, so a junk portid must stay ignored (no crash, no invented port) rather
+        # than failing a parse that succeeded on base.
+        filtered = [row for row in (_filtered_port(p) for p in host.iter("port"))
+                    if row is not None]
         hostscripts = {s.get("id"): (s.get("output") or "").strip()
                        for s in host.findall("hostscript/script")}
         hosts[ip] = {"state": status.get("state") if status is not None else "unknown",

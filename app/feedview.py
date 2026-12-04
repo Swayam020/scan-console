@@ -649,13 +649,18 @@ def _lst(value) -> list:
     return value if isinstance(value, list) else []
 
 
-def _diff_event(diff: dict, devices: list[dict], named=None) -> dict:
+def _diff_event(diff: dict, devices: list[dict], named=None, lan: bool = False) -> dict:
     """diff.json in the feed's shape: `changes[]` are `{id, opened, closed}` with `{port, proto,
     product}` entries (the engine writes `device` and bare port numbers; proto and product come from
     the inventory when it still lists the port, else None). `named` (review fb8f15f0 MUST-B): when not
     None, only these devices' entries name a product or service (both are -sV's): with versions
     stopped, the devices that get their services patch (none while the Stop is held). Accepted (pen, r4 NIT 4): after a
-    confirmed Stop an unfinished or fragile device's entry also drops the port listing's -sT name (fails closed)."""
+    confirmed Stop an unfinished or fragile device's entry also drops the port listing's -sT name (fails closed).
+
+    NEXT 512: the analyst sees a port that became filtered under its own `filtered` key, added only
+    when non-empty. The LAN shape gains no key: `lan=True` folds those ports into `closed`, which is
+    exactly the base "no longer seen open" reading and makes LAN JSON equal the base for the same
+    diff (MF1)."""
     ports = {(d["id"], p.get("port")): p for d in devices if _plain(d["id"])
              for p in d.get("ports") or [] if isinstance(p, dict) and _plain(p.get("port"))}
 
@@ -673,12 +678,20 @@ def _diff_event(diff: dict, devices: list[dict], named=None) -> dict:
         if not _plain(dev):
             continue
         # NEXT 512: a port that became filtered: the host answered, a filter gave no reply. It is
-        # not closed; the key stays out when empty so an unchanged diff reads as it did before
-        # (LAN-1: the LAN shape carries no filtered list at all, so the LAN output is unchanged).
+        # not closed; the analyst key stays out when empty so an unchanged diff reads as it did
+        # before.
         filtered = [entry(dev, p) for p in _lst(c.get("filtered")) if _plain(p)]
+        closed = [entry(dev, p) for p in _lst(c.get("closed")) if _plain(p)]
+        if lan:
+            # MF1: the LAN allow-list stays exactly the base shape. Fold the filtered ports into
+            # closed ("no longer seen open", true) in the base diff's (port, proto) order, so the
+            # LAN JSON equals what base produced when every lost port read as closed.
+            closed = sorted([*closed, *filtered],
+                            key=lambda e: (e["port"], e["proto"] or ""))
+            filtered = []
         changes.append({"id": dev,
                         "opened": [entry(dev, p) for p in _lst(c.get("opened")) if _plain(p)],
-                        "closed": [entry(dev, p) for p in _lst(c.get("closed")) if _plain(p)],
+                        "closed": closed,
                         **({"filtered": filtered} if filtered else {})})
     return {"previous": diff.get("previous"), "new": diff.get("new") or [],
             "gone": diff.get("gone") or [], "agents": diff.get("agents"), "changes": changes}
@@ -1040,7 +1053,8 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
                        "finding": {**f, "severity": _severity(f.get("severity"))}})
     if isinstance(ddata, dict):
         events.append({"t": at("analyse"), "type": "diff",
-                       "diff": _diff_event(ddata, devices or [], v_patched if v_stopped else None)})
+                       "diff": _diff_event(ddata, devices or [], v_patched if v_stopped else None,
+                                            lan=lan)})
 
     audit, logs = [], {}
     if not lan:

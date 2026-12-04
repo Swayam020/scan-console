@@ -194,9 +194,7 @@ def _stage_counts(run_dir, stage: str, tools: dict | None, stopped=None) -> dict
     there (the tool did not run: no claim either way). `tools` is run.json's `tools` (name ->
     {"version": ...}). A tool version other than the regexes' gives `give_up_check` and no number.
     `gave_up` is the number of services (web) or devices (ports, versions), 0 when the check ran and
-    found none; `gave_up_hosts` the rows (hidden count); `unattributed` only when non-zero.
-    NEXT 512: a ports-stage cap-1 row is a filtered answer, not a give-up: it goes to
-    `not_rechecked` / `not_rechecked_hosts` and is left out of `gave_up`."""
+    found none; `gave_up_hosts` the rows (hidden count); `unattributed` only when non-zero."""
     tool, patterns = _STAGE_LOGS[stage]
     logs = sorted({p for pat in patterns for p in run_dir.glob(pat) if p.is_file()})
     carried = _carried_counts(run_dir) if stage == "web" else None
@@ -205,7 +203,6 @@ def _stage_counts(run_dir, stage: str, tools: dict | None, stopped=None) -> dict
         return carried[0] | {"gave_up_hosts": carried[1]} if carried else None
     recorded = ((tools or {}).get(tool) or {}).get("version")
     said = version_check(tool, recorded)
-    not_checked: list[dict] = []          # NEXT 512: web rows are always give-ups
     if said:
         return {"give_up_check": said} | (carried[0] | {"gave_up_hosts": carried[1]} if carried else {})
     carried_rows = carried[1] if carried else []
@@ -247,17 +244,9 @@ def _stage_counts(run_dir, stage: str, tools: dict | None, stopped=None) -> dict
         rows, unattributed = attribute([ip for ip, _ in found], known)
         caps = {}
         for ip, cap in found:
-            # NEXT 512: the highest cap for the address: one cap-2 line makes it a give-up even if
-            # another line (or an earlier attempt) reported cap 1.
-            caps[ip] = max(caps.get(ip, 0), cap)
-        hosts, not_checked = _nmap_rows(rows, caps, tool, cap1_is_filtered=stage == "ports")
-    counts = {"gave_up": len(rows) - len(not_checked), "gave_up_hosts": hosts}
-    if not_checked:
-        # NEXT 512: a cap-1 hit in the ports stage (--max-retries 1) is a filtered answer, not a
-        # failed check: it is not in gave_up / gave_up_hosts but listed apart, so the report says
-        # "did not re-check ... (filtered)" instead of "stopped retrying ... may be missing".
-        counts["not_rechecked"] = len(not_checked)
-        counts["not_rechecked_hosts"] = not_checked
+            caps.setdefault(ip, cap)
+        hosts = [{"ip": ip, "tool": tool, "cap": caps[ip]} for ip in rows]
+    counts = {"gave_up": len(rows), "gave_up_hosts": hosts}
     if unattributed:
         counts["unattributed"] = unattributed
     if tool == "nuclei":
@@ -265,26 +254,7 @@ def _stage_counts(run_dir, stage: str, tools: dict | None, stopped=None) -> dict
         if c:
             counts |= c[0]
             counts["gave_up_hosts"] = hosts + c[1]
-            if not_checked:
-                counts["not_rechecked_hosts"] = not_checked
     return counts
-
-
-def _nmap_rows(rows: list[str], caps: dict, tool: str,
-               cap1_is_filtered: bool = False) -> tuple[list[dict], list[dict]]:
-    """(gave_up_hosts, not_rechecked_hosts) for the found addresses. NEXT 512: in the ports stage
-    (which runs nmap with --max-retries 1) a retransmission cap of 1 is nmap's normal "this port is
-    filtered" answer, not a give-up: the device was re-checked. cap > 1 (or a cap-1 row for a
-    device that also hit a higher cap) stays a give-up. The versions stage passes nmap no
-    --max-retries (its default is 10), so there a cap of 1 stays a give-up as before."""
-    hosts = [{"ip": ip, "tool": tool, "cap": caps[ip]} for ip in rows]
-    if not cap1_is_filtered:
-        return hosts, []
-    strong = {ip for ip in rows if caps.get(ip, 1) > 1}
-    hosts = [{"ip": ip, "tool": tool, "cap": caps[ip]} for ip in rows if ip in strong]
-    not_checked = [{"ip": ip, "tool": tool, "cap": caps[ip], "reason": "filtered"}
-                   for ip in rows if ip not in strong]
-    return hosts, not_checked
 
 
 def _services(run_dir) -> dict:
