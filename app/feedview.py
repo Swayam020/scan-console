@@ -632,6 +632,18 @@ def _plain(value) -> bool:
     return isinstance(value, (str, int)) and not isinstance(value, bool)
 
 
+def _entry_order(entry: dict) -> tuple:
+    """NEXT 512 r3: a total order for LAN diff entries, whatever `_plain` let through.
+
+    The engine writes int ports, but a hand-edited diff.json can hold a string port beside an int
+    one; sorting those with a bare `(port, proto)` raises TypeError and the LAN feed answers 500.
+    Ints sort first (in numeric order), then anything else by its text; proto is text for the same
+    reason. For an engine-written row the order is exactly the base `(port, proto)` order."""
+    port = entry.get("port")
+    return (not isinstance(port, int), port if isinstance(port, int) else 0,
+            str(port), str(entry.get("proto") or ""))
+
+
 def _http_rows(value) -> list:
     """The device's httpx rows, `status_code` filled from the engine's `status` (an int only) when
     the row has none (scanengine/inventory.py:262). New dicts: the memo's rows stay as read."""
@@ -682,12 +694,13 @@ def _diff_event(diff: dict, devices: list[dict], named=None, lan: bool = False) 
         # before.
         filtered = [entry(dev, p) for p in _lst(c.get("filtered")) if _plain(p)]
         closed = [entry(dev, p) for p in _lst(c.get("closed")) if _plain(p)]
-        if lan:
+        if lan and filtered:
             # MF1: the LAN allow-list stays exactly the base shape. Fold the filtered ports into
             # closed ("no longer seen open", true) in the base diff's (port, proto) order, so the
-            # LAN JSON equals what base produced when every lost port read as closed.
-            closed = sorted([*closed, *filtered],
-                            key=lambda e: (e["port"], e["proto"] or ""))
+            # LAN JSON equals what base produced when every lost port read as closed. A row with
+            # nothing filtered is not touched at all: a hand-edited unsorted closed list keeps the
+            # base order, and a mixed str/int port cannot be sorted into a TypeError (r3 MINOR 1).
+            closed = sorted([*closed, *filtered], key=_entry_order)
             filtered = []
         changes.append({"id": dev,
                         "opened": [entry(dev, p) for p in _lst(c.get("opened")) if _plain(p)],

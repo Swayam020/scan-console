@@ -72,8 +72,12 @@ export function mount(host, feed, ctx) {
       const openDevs = chg.filter((c) => (c.opened || []).length).length, shutDevs = chg.filter((c) => (c.closed || []).length).length, filteredDevs = chg.filter((c) => (c.filtered || []).length).length;
       // MF1: the LAN copy carries no filtered key (it is folded into closed). Only say the
       // filtered phrase and show its tile when there is one, never a false zero.
-      const filteredNote = filteredPorts > 0 ? ` · ${filteredPorts} no longer ${filteredPorts === 1 ? 'answers' : 'answer'} (filtered) on ${plural(filteredDevs, 'device', 'devices')}` : '';
-      const filteredTile = filteredPorts > 0 ? `<div><b>${filteredPorts}</b><span>ports no longer ${filteredPorts === 1 ? 'answers' : 'answer'} (filtered) · on ${plural(filteredDevs, 'device', 'devices')}</span></div>` : '';
+      // NIT 1: the noun and the verb agree for one port ("1 port no longer answers (filtered)").
+      const filteredNote = filteredPorts > 0 ? ` · ${filteredPorts} ${filteredPorts === 1 ? 'port' : 'ports'} no longer ${filteredPorts === 1 ? 'answers' : 'answer'} (filtered) on ${plural(filteredDevs, 'device', 'devices')}` : '';
+      const filteredTile = filteredPorts > 0 ? `<div><b>${filteredPorts}</b><span>${filteredPorts === 1 ? 'port' : 'ports'} no longer ${filteredPorts === 1 ? 'answers' : 'answer'} (filtered) · on ${plural(filteredDevs, 'device', 'devices')}</span></div>` : '';
+      // MINOR 2: the same hedge the report carries. A filtered port was open before and gave no
+      // reply now; a filter or lost replies can hide an open port, so it is not called closed.
+      const filteredCaveat = filteredPorts > 0 ? '<p class="quiet small">A port that no longer answers (filtered) was not seen open in this scan; a filter or lost replies can hide an open port.</p>' : '';
       const now = lan.length, before = Math.max(0, now - nw.length + gone.length), kept = Math.max(0, now - nw.length), max = Math.max(now, before, 1);
       const w = (n) => `${(n / max) * 100}%`;
       const prev = stamp(d.previous), prevDay = dayOf(d.previous), prevShort = shortDay(d.previous);
@@ -106,6 +110,7 @@ export function mount(host, feed, ctx) {
         <div class="ch-what-h"><h2>What changed</h2><span class="quiet">${total ? `${plural(total, 'change', 'changes')}: ${esc(counts)}` : 'no changes'} · your own networks</span></div>
         ${section('New devices', nw.length, `answered this time, not on ${esc(prevShort)}`, newRows, `None: no device answered this time that did not answer on ${esc(prevShort)}.`)}
         ${section('Ports changed', `${plural(chg.length, 'device', 'devices')}`, `${opened} newly seen open on ${plural(openDevs, 'device', 'devices')} · ${gonePorts} no longer seen open on ${shutDevs}${filteredNote}`, chgRows, 'None: every device kept the same open ports.')}
+        ${filteredCaveat}
         ${section('No longer found', gone.length, 'answered last time, not this time', goneRows, `None: every device from the ${esc(prevShort)} scan answered again.`)}
         ${total ? '' : '<p class="ch-same"><b>The network looks the same.</b> Same devices and same open ports as last time. That says nothing about problems inside the devices.</p>'}</div>
         <aside class="ch-side" aria-label="Before and after"><h2>Before and after</h2><p class="steel">${esc(prev)} compared with the later ${nowDay}.</p>

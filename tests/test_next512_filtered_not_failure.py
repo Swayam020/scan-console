@@ -11,11 +11,18 @@ answered (replies were being dropped), so a filtered port may be open. Only the 
 - The LAN copy has the base shape and base meaning (a filtered port reads "no longer seen open");
   the analyst Changes page says "no longer answers (filtered)" only when there is one.
 
+Fix round r3: the LAN fold applies only to a row that has filtered ports and survives mixed
+str/int port values; the analyst Changes page and the History compare page carry the report's
+filtered caveat; the changes tile agrees for one port; filtered.json keeps only the fields its
+readers use.
+
 Synthetic RFC 5737 addresses only."""
 import json
 import re
 import shutil
 import subprocess
+import time
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -33,6 +40,8 @@ UI = Path(__file__).resolve().parent.parent / "app" / "static" / "ui"
 A, B = "192.0.2.5", "192.0.2.6"
 NMAP_BANNER = "Starting Nmap 7.993 ( https://nmap.org ) at 2026-12-04 10:00 IST\n"
 TOOLS = {"nmap": {"version": "7.993"}, "nuclei": {"version": "3.11.1"}}
+CAVEAT = ("A port that no longer answers (filtered) was not seen open in this scan; "
+          "a filter or lost replies can hide an open port.")
 
 
 def test_parse_nmap_keeps_filtered_ports_out_of_the_open_list(tmp_path):
@@ -320,6 +329,119 @@ def test_lan_diff_matches_base_for_planted_filtered_and_closed():
     assert got["diff"] == base_event
 
 
+def test_lan_fold_passes_unfiltered_rows_through_in_base_order_and_never_raises():
+    """r3 MINOR 1 / reviewer P1d: "LAN JSON equals base for EVERY input".
+
+    A row with no filtered ports must not be touched: base passes the closed list through in the
+    order the diff.json holds it (an unsorted [443, 80] stays [443, 80]) and _plain admits string
+    ports (a hand-edited [80, "x"] must not be sorted). The expected values below are what base
+    5b738c68 produces for these very inputs (reviewer P1d on the base tree)."""
+    from app import feedview
+    # no filtered key at all: the closed entries keep their order, even mixed str/int
+    for closed in ([80, "x"], [443, 80]):
+        diff_doc = {"previous": "p", "new": [], "gone": [], "agents": None,
+                    "changes": [{"id": A, "opened": [], "closed": closed, "versions": []}]}
+        got = feedview._diff_event(diff_doc, [], lan=True)
+        assert [e["port"] for e in got["changes"][0]["closed"]] == closed
+        assert "filtered" not in got["changes"][0]
+    # filtered present: fold, in a type-safe order, and leave the analyst shape alone
+    mixed = {"previous": "p", "new": [], "gone": [], "agents": None,
+             "changes": [{"id": A, "opened": [], "closed": [80], "filtered": ["https"],
+                          "versions": []}]}
+    lan = feedview._diff_event(mixed, [], lan=True)
+    assert [e["port"] for e in lan["changes"][0]["closed"]] == [80, "https"]
+    assert "filtered" not in lan["changes"][0]
+    analyst = feedview._diff_event(mixed, [], lan=False)
+    assert [e["port"] for e in analyst["changes"][0]["closed"]] == [80]
+    assert [e["port"] for e in analyst["changes"][0]["filtered"]] == ["https"]
+
+
+def test_lan_fold_over_a_planted_snapshot_is_base_for_hand_edited_rows(tmp_path):
+    """r3 MINOR 1: the P1d inputs through snapshot(lan=True), the production LAN path."""
+    import ui_fixture
+    from app.feedview import FileMemo, lan_view, snapshot
+    from scanengine.run import RunState
+    for extra in ({"closed": [80, "x"]}, {"closed": [80], "filtered": ["https"]},
+                  {"closed": [443, 80]}):
+        run_dir, _ = ui_fixture.plant(tmp_path / f"r{len(list(tmp_path.iterdir()))}", "full")
+        dif = json.loads((run_dir / "diff.json").read_text())
+        dif["changes"] = [{"device": "192.0.2.1", "opened": [], "closed": [], "versions": [],
+                           **extra}]
+        (run_dir / "diff.json").write_text(json.dumps(dif))
+        runs_root = run_dir.parents[1]
+        status = {"state": "done", "started": None, "finished": None, "stages": {}}
+        snap = snapshot(runs_root, run_dir.parent.name, run_dir.name, status,
+                        memo=FileMemo(), lan=True, sites_root=tmp_path / "sites")
+        view = lan_view(snap)
+        event = next(e for e in view["events"] if e.get("type") == "diff")
+        row = next(c for c in event["diff"]["changes"] if c["id"] == "192.0.2.1")
+        assert "filtered" not in row
+        if extra.get("filtered"):
+            assert [e["port"] for e in row["closed"]] == [80, None]
+        else:
+            assert [e["port"] for e in row["closed"]] == [e if isinstance(e, int) else None
+                                                          for e in extra["closed"]]
+
+
+# --- the trimmed derived row ----------------------------------------------------------------------
+
+def test_filtered_json_keeps_only_the_fields_its_readers_use(tmp_path):
+    """r3 NIT 2: no scripts/cert/tunnel in filtered.json (reviewer P5: +0.23 ms/host for full rows).
+
+    Readers: inventory._filtered_ports (port, service, product, version, proto, cpes),
+    samehost._ports (port, proto), diff._filtered_keys (port, proto), web_compare._for_diff
+    (port, proto, product)."""
+    cert = ('<script id="ssl-cert" output="..."><table><elem key="sha1">AA:BB</elem></table>'
+            '</script>')
+    (tmp_path / "ports.xml").write_text(nmap_xml(xhost(
+        A, ports=xport(80, "http", product="Example httpd", version="1.2", state="filtered",
+                       scripts=cert, cpes=("cpe:/a:example:httpd",)))))
+    ports.derive(tmp_path)
+    row, = json.loads((tmp_path / "filtered.json").read_text())[A]
+    assert set(row) == {"port", "proto", "service", "product", "version", "cpes"}
+    assert row == {"port": 80, "proto": "tcp", "service": "http",
+                   "product": "Example httpd 1.2", "version": "1.2",
+                   "cpes": ["cpe:/a:example:httpd"]}
+    # the trimmed row is still what inventory/diff read
+    (tmp_path / "hosts.json").write_text(json.dumps([{"ip": A, "mac": ""}]))
+    (tmp_path / "ports.json").write_text("{}")
+    from helpers import make_scope
+    dev, = inventory.build(tmp_path, {}, make_scope(["192.0.2.0/24"]))
+    assert [p["port"] for p in dev["filtered_ports"]] == [80]
+
+
+# --- the History compare page (MINOR 2: the report's hedge) -----------------------------------------
+
+def test_compare_page_carries_the_filtered_caveat(tmp_path):
+    import test_web_compare as twc
+    prev = [dict(twc.PREV_SRV, ports=[{"port": 22, "proto": "tcp", "service": "ssh",
+                                       "product": "OpenSSH 8.2"},
+                                      {"port": 80, "proto": "tcp", "service": "http",
+                                       "product": "Example"}])]
+    cur = [dict(prev[0], ports=[{"port": 22, "proto": "tcp", "service": "ssh",
+                                 "product": "OpenSSH 8.2"}],
+                filtered_ports=[{"port": 80, "proto": "tcp", "service": "http",
+                                 "product": "Example"}])]
+    runs_root, made = twc.build(tmp_path)
+    twc.plant(runs_root, twc.PREV_ID, devices=prev)
+    twc.plant(runs_root, twc.CUR_ID, devices=cur)
+    body = twc.diff_body(made)
+    row = twc.device_row(body, "change", "192.0.2.20")
+    assert twc.marked_ports(row, "data-filtered") == [80]
+    assert twc.marked_ports(row, "data-closed") == []
+    assert "No longer answers (filtered)" in row
+    assert CAVEAT in body
+
+
+def test_compare_page_without_filtered_has_no_caveat(tmp_path):
+    import test_web_compare as twc
+    runs_root, made = twc.build(tmp_path)
+    twc.pair(runs_root)
+    body = twc.diff_body(made)
+    assert CAVEAT not in body
+    assert "No longer answers (filtered)" not in body
+
+
 # --- changes.js in node: no false zero, no crash ---------------------------------------------------
 
 STUB = "export const stopSlot = () => Promise.resolve(null);\n"
@@ -365,6 +487,10 @@ CASES = {
     # analyst with a real filtered port
     "analyst_filtered": {"lan": False, "diff": {"previous": "20261126_090000", "new": [], "gone": [],
         "changes": [{"id": A, "opened": [], "closed": [], "filtered": [{"port": 80, "proto": "tcp", "product": ""}]}]}},
+    # analyst with two filtered ports (NIT 1: plural noun and verb)
+    "analyst_filtered_two": {"lan": False, "diff": {"previous": "20261126_090000", "new": [], "gone": [],
+        "changes": [{"id": A, "opened": [], "closed": [], "filtered": [
+            {"port": 80, "proto": "tcp", "product": ""}, {"port": 443, "proto": "tcp", "product": ""}]}]}},
 }
 
 
@@ -405,4 +531,13 @@ def test_changes_page_lan_and_old_diff_have_no_false_filtered_zero(tmp_path):
     fil = out["analyst_filtered"]
     assert "No longer answers (filtered)" in fil
     assert "One port no longer answers (filtered)" in fil
+    assert ">1</b><span>port no longer answers (filtered)" in fil          # NIT 1 singular
+    # r3 MINOR 2: the report's hedge rides along on the analyst page only
+    assert CAVEAT in fil
+    for name in ("lan_filtered_only", "lan_mixed", "analyst_old_diff", "analyst_versions_only"):
+        assert CAVEAT not in out[name], name
+    two = out["analyst_filtered_two"]
+    assert "Two ports no longer answer (filtered)" in two
+    assert ">2</b><span>ports no longer answer (filtered)" in two          # NIT 1 plural
+    assert "1 port no longer answers (filtered)" not in two
     assert "TypeError" not in fil

@@ -121,7 +121,19 @@ def _filtered_port(port: ET.Element) -> dict | None:
         return None
     if not 1 <= number <= 65535:
         return None
-    return _port(port)
+    # r3 NIT 2: a filtered port is never probed, so only the fields inventory/diff/compare read
+    # are kept (port, proto, service name/product/version, cpes). The _port row's scripts,
+    # cert_sha1, cert and tunnel are for open ports (NEXT 353); parsing and storing them for a
+    # filtered row is the measured scan-time residual (+0.23 ms/host for full rows).
+    svc = port.find("service")
+    attrs = svc.attrib if svc is not None else {}
+    return {"port": number, "proto": port.get("protocol", "tcp"),
+            "service": attrs.get("name", ""),
+            "product": " ".join(filter(None, (attrs.get(k)
+                                              for k in ("product", "version", "extrainfo")))),
+            "version": attrs.get("version", ""),
+            "cpes": [c.text.strip() for c in (svc.findall("cpe") if svc is not None else [])
+                     if c.text and c.text.strip()]}
 
 
 def parse_nmap(path: Path) -> dict[str, dict]:

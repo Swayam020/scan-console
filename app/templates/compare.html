@@ -108,6 +108,11 @@
     {% else %}
     <p class="empty">None.</p>
     {% endfor %}
+    {# NEXT 512 r3 MINOR 2: the report's hedge, on the History compare page too. A filtered port
+       was open before and gave no reply now; a filter or lost replies can hide an open port. #}
+    {% if d.changes | selectattr("filtered") | list %}
+    <p class="quiet small">A port that no longer answers (filtered) was not seen open in this scan; a filter or lost replies can hide an open port.</p>
+    {% endif %}
   </section>
 
   {% if not d.new and not d.gone and not d.changes %}
