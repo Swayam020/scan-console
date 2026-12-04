@@ -79,6 +79,20 @@ COUNTS_NOT_SHOWN = ("estimate_basis", "auto_fragile_fallback", "estimate_extra_e
                      "templates_version", "templates_installed",   # NEXT 355: the method section's line says them
                      "template_safety",   # NEXT 352: per-rule counts (a map of rules: its size is no count); template_safety_entries is shown
                      "raw_scrub_failed")  # NEXT 388(b): the method line says it (report._raw_left)
+# NEXT 335: a raw count that gives way to its grouped one where a stage records both: the web stage's `findings` (nuclei's result
+# lines, one per missing header per URL) and `checks` (one per device, port and check). run.json keeps both; the client report's
+# section 7 and the run page show the grouped one (client_counts), the annex both, the raw one labelled; app.js GROUPED_COUNTS is
+# the run page's live twin.
+GROUPED_COUNTS = {"findings": "checks"}
+
+
+def client_counts(counts) -> dict:
+    """`counts` without each raw count whose grouped count is there too; anything that is not a mapping reads as none."""
+    if not isinstance(counts, dict):
+        return {}
+    return {k: v for k, v in counts.items() if not (k in GROUPED_COUNTS and GROUPED_COUNTS[k] in counts)}
+
+
 RUN_SCHEMA = "1.7"   # 1.1: `intensity`; 1.2: `auto_fragile`; 1.3: `authorisation`; 1.4: `scan_link`, give-up counts (GIVEUP-1); 1.5: `free_run_hours`; 1.6: `hypervisor`, `hypervisor_signatures`; 1.7: `fragile_tiers` (NEXT 343 T7a-1)
 SCHEMA_RE = re.compile(r"([0-9]+)\.([0-9]+)")   # fullmatch only; ASCII digits
 

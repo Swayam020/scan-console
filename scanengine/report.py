@@ -47,16 +47,16 @@ from scanengine.inventory import (agent_active, agent_not_reporting, agent_statu
                                   agent_status_unknown, fleet)
 from scanengine.rules import SEVERITIES
 from scanengine import auditlog
-from scanengine.run import COUNTS_NOT_SHOWN, RunState, left_out_labels, run_id_ok
+from scanengine.run import COUNTS_NOT_SHOWN, GROUPED_COUNTS, RunState, left_out_labels, run_id_ok
 from scanengine.scope import ip_key, parse_ipv4
 from scanengine.site import REPORT_TEXT_DEFAULTS, Site, Theme
 from scanengine.sitelock import print_lock_fd
 from scanengine.tools import scrubbed_environ
 from scanengine.text import plural
 from scanengine.webcarry import TEMPLATES_MAX_AGE_DAYS, TEMPLATES_VERSION_RE
-from scanengine import report_main, report_plan
+from scanengine import report_main, report_plan, webgroup
 from scanengine.client_words import client_text
-from scanengine.area_words import CONFIGURED_OFF, _not_checked_reason
+from scanengine.area_words import CONFIGURED_OFF, _not_checked_reason, configured_off
 
 NO_ANALYSIS = "run has no inventory; run analysis first"   # the one refusal message the CLI prints
 OTHER_ROLES = ("camera", "printer", "network-device", "apple-mobile", "esxi-host", "unknown")  # roles coverage lists host by host, not per
@@ -946,9 +946,21 @@ def _appendices(devices: list[dict], not_exact: list | None = None) -> tuple[lis
                 for d in devices for p in d["ports"] if vulns._matchable(p)]
     web = [{"id": d["id"], "name": _device_name(d), "templates": d["web"],
             "carried": {t: tag for t, tag in (d.get("web_carried") or {}).items()
-                        if isinstance(tag, dict)}}
+                        if isinstance(tag, dict)},
+            # NEXT 335: where each check matched, its lines on one service as one entry (webgroup.where; "" = say nothing)
+            "where": web_where(d)}
            for d in devices if d.get("web")]
     return inventory, versions, web
+
+
+def web_where(device: dict) -> dict[str, str]:
+    """{check: "port 80 (2 results), port 443"} from the device's `web_services` (NEXT 335); an inventory from before it, or a
+    malformed one, says nothing (the cell reads as before)."""
+    raw = device.get("web_services")
+    if not isinstance(raw, dict):
+        return {}
+    got = {t: webgroup.where(entries, device["id"]) for t, entries in raw.items() if isinstance(t, str)}
+    return {t: w for t, w in got.items() if w}
 
 
 # NEXT 473 (pen override, 3 Dec, of the brief's 3x rule; ruling 469-COST-3D: the annex is the full technical record):
@@ -1013,7 +1025,7 @@ def _web_services(devices: list[dict], run: RunState, is_fragile=None, httpx_mis
 def _stage_line(run: RunState, name: str, s) -> dict:
     """Section 7's record of one scan stage: `plain` is the sentence the main report prints (None when done), `clause` the same
     without its full stop for a list, `configured` whether the site's settings left the stage out (NEXT 336)."""
-    configured = s.state == "skipped" and isinstance(s.reason, str) and s.reason in CONFIGURED_OFF
+    configured = configured_off(s.state, s.reason)
     plain = (CONFIGURED_OFF[s.reason] if configured else
              None if s.state == "done" else _not_checked_reason(run.state, s.state, s.reason))
     return {"name": name, "state": s.state, "reason": s.reason, "counts": s.counts, "plain": plain,
@@ -1466,6 +1478,7 @@ _ENV = Environment(loader=FileSystemLoader(str(TEMPLATES)),
 _ENV.filters["css"] = _css_string
 _ENV.filters["count_word"] = lambda kv: count_word(*kv)   # r7d: (key, value) -> what main prints
 _ENV.filters["annex_count"] = annex_count
+_ENV.globals["grouped_counts"] = GROUPED_COUNTS   # NEXT 335: section 7 leaves the raw count out, the annex labels it
 _ENV.filters["no_paths"] = no_paths              # NEXT 391: Appendix J's stage reasons
 _ENV.filters["role_word"] = report_main.role_word       # pen 1 Dec: "unknown" prints as the console's "Not identified yet"
 _ENV.filters["plural"] = plural          # every count in the page agrees its noun through this

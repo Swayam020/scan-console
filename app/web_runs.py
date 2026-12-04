@@ -35,6 +35,7 @@ from app.security import check_token
 from app.manager import stop_fields
 from app.scanprogress import progress_fields
 from scanengine import acktext
+from scanengine.area_words import configured_off
 from scanengine.run import check_schema, left_out_labels
 from scanengine import cli, report, report_plan, report_vulns, rulestats, vulns
 from scanengine.site import SiteError, load_site
@@ -133,7 +134,10 @@ def _stage_rows(status: dict) -> list[dict]:
     for name, stage in (status.get("stages") or {}).items():
         state = stage.get("state") or "queued"
         # SAFETY NEXT 205: a dead engine writes no end, so an ended run can keep a `running` stage: never "Running" with the busy light
-        rows.append({"name": name, "state": "interrupted" if ended and state == "running" else state,
+        shown = "interrupted" if ended and state == "running" else state
+        configured = configured_off(shown, stage.get("reason"))     # NEXT 351: left out by the site's settings
+        rows.append({"name": name, "state": shown, "configured": configured,
+                     "label": views.CONFIGURED_LABEL if configured else views.stage_label(shown),
                      "reason": stage.get("reason") or "",
                      "counts": views.counts_text(stage.get("counts"))})
     return rows

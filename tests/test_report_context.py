@@ -617,8 +617,8 @@ def test_appendix_b_lists_every_port_that_gave_a_product(tmp_path, site):
 def test_appendix_c_lists_the_web_results_of_each_device(tmp_path, site):
     ctx = build_ctx(tmp_path, site)
     assert ctx["appendix_web"] == [
-        {"id": "192.0.2.5", "name": "FILE01", "templates": ["apache-verify"], "carried": {}},
-        {"id": "192.0.2.7", "name": "CAM01", "templates": ["tech-detect"], "carried": {}}]
+        {"id": "192.0.2.5", "name": "FILE01", "templates": ["apache-verify"], "carried": {}, "where": {}},
+        {"id": "192.0.2.7", "name": "CAM01", "templates": ["tech-detect"], "carried": {}, "where": {}}]   # NEXT 335: no web_services
     assert ctx["web_carry"] is None                    # nothing carried: no line, no mark
 
 

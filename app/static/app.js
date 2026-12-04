@@ -53,6 +53,12 @@ document.querySelectorAll("table[data-sortable]").forEach((t) => {
 // like a rendered one.
 const STAGE_LABELS = {queued: "Queued", running: "Running", done: "Done", skipped: "Skipped",
                       partial: "Partial", failed: "Failed", stopped: "Stopped", interrupted: "Interrupted"};
+// NEXT 351: a step the site's settings leave out (scanengine/area_words.py CONFIGURED_OFF's keys, the stage's WHOLE reason) is
+// "Not part of this scan", never "Skipped" (app/views.py CONFIGURED_LABEL; tests/test_next351_nosiem_words.py ties them)
+const CONFIGURED_OFF = ["site has no SIEM configured"];
+const CONFIGURED_LABEL = "Not part of this scan";
+const offStage = (s) => s.state === "skipped" && CONFIGURED_OFF.includes(s.reason);
+const stageLabel = (s) => (offStage(s) ? CONFIGURED_LABEL : STAGE_LABELS[s.state] || s.state);
 const LIGHTS = {queued: "idle", running: "busy", done: "ok", skipped: "idle", partial: "warn", failed: "bad",
                 stopped: "idle", interrupted: "idle"};
 
@@ -93,8 +99,12 @@ if (run) {
                          "templates_version", "templates_installed",   // NEXT 355: the report's method line says them
                          "template_safety",    // NEXT 352: per-rule map; template_safety_entries is shown
                          "raw_scrub_failed"];  // NEXT 388(b): the report's method line says it
+  // NEXT 335: the web stage's raw result lines (`findings`) give way to `checks` (one per device, port and check) where a run
+  // records both (scanengine/run.py GROUPED_COUNTS, the same map app/views.py reads; tests/test_next335_web_group.py ties them)
+  const GROUPED_COUNTS = {findings: "checks"};
   const countsText = (counts) => Object.entries(counts || {})
     .filter(([key, value]) => !HIDDEN_COUNTS.includes(key)
+      && !(key in GROUPED_COUNTS && GROUPED_COUNTS[key] in (counts || {}))
       && (value || !QUIET_COUNTS.some((end) => key.endsWith(end))))
     .map(([key, value]) => (key in TIME_COUNTS && typeof value === "number")
       ? `${TIME_COUNTS[key]} ${durationText(value)}` : `${key.replace(/_/g, " ")} ${value}`)
@@ -108,7 +118,7 @@ if (run) {
     return "";
   };
   const patch = (row, stage) => {
-    row.querySelector(".state").textContent = STAGE_LABELS[stage.state] || stage.state;
+    row.querySelector(".state").textContent = stageLabel(stage);
     row.querySelector(".light").className = `light light-${LIGHTS[stage.state] || "idle"}`;
     row.querySelector(".reason").textContent = stage.reason || "";
     row.querySelector(".counts").textContent = countsText(stage.counts);
@@ -147,7 +157,7 @@ if (run) {
         const bar = seg.querySelector(".stage-bar");
         if (bar) bar.dataset.state = stage.state;
         const when = seg.querySelector(".when");
-        if (when) when.textContent = STAGE_LABELS[stage.state] || stage.state;
+        if (when) when.textContent = stageLabel(stage);
       }
       const all = Object.values(stages);
       if (all.length) {
@@ -155,10 +165,12 @@ if (run) {
         // failed or a still-running one did not. The sub-line says what the count cannot.
         const finished = all.filter((s) => ["done", "skipped", "partial"].includes(s.state)).length;
         const parts = [];
-        const skipped = all.filter((s) => s.state === "skipped").length;
+        const skipped = all.filter((s) => s.state === "skipped" && !offStage(s)).length;
+        const off = all.filter(offStage).length;
         const failed = all.filter((s) => s.state === "failed").length;
         const partial = all.filter((s) => s.state === "partial").length;
         if (skipped) parts.push(`${plural(skipped, "stage")} skipped`);
+        if (off) parts.push(`${plural(off, "stage")} not part of this scan`);
         if (failed) parts.push(`${plural(failed, "stage")} failed`);
         if (partial) parts.push(`${plural(partial, "stage")} partial`);
         if (done) done.textContent = finished;

@@ -34,7 +34,12 @@ const STOPPED = ['stopped', 'interrupted'];
 // the client's five steps (08-stop-overview: Find devices · Open ports · What runs · Known vulnerabilities · Report), each from its engine stages
 const STEPS = [['Find devices', ['discover']], ['Open ports', ['ports']], ['What runs on each device', null], ['Known vulnerabilities', ['vulns']], ['Report', ['analyse', 'report']]];
 const NAMED = STEPS.flatMap(([, n]) => n || []);   // "What runs" is every other stage of the run
-const STEP_WORD = { done: 'done', partial: 'partly done', stopped: 'stopped', failed: 'could not finish', skipped: 'skipped', running: 'running', queued: 'not started', interrupted: 'interrupted' };
+const STEP_WORD = { done: 'done', partial: 'partly done', stopped: 'stopped', failed: 'could not finish', skipped: 'skipped', running: 'running', queued: 'not started', interrupted: 'interrupted', off: 'not part of this scan' };
+// NEXT 351 (pen 3 Dec): a stage the site's settings leave out (scanengine/area_words.py CONFIGURED_OFF's keys, the stage's WHOLE
+// reason; the same test as configured_off) is not part of this scan: a step's word leaves it out, and a step made of nothing else
+// says so, never "skipped" (tests/test_next351_nosiem_words.py ties the list to the Python keys)
+const CONFIGURED_OFF = ['site has no SIEM configured'];
+const offStage = (x) => x.state === 'skipped' && CONFIGURED_OFF.includes(x.reason);
 
 export function mount(host, feed, ctx) {
   const { esc, fmt, fmtTime } = ctx.ui;
@@ -161,12 +166,13 @@ export function mount(host, feed, ctx) {
     const count = { 'Find devices': t.devices == null ? '' : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')}`, 'Open ports': t.ports == null ? '' : `${fmt(t.ports)} open ${pl(t.ports, 'port', 'ports')}` };
     const byName = new Map((s.stages || []).map((x) => [x.name, x]));
     let cutInt = false;   // NEXT 205 review N1: the note names 'interrupted' only when a row shows it
-    const rows = byName.size ? STEPS.map(([label, names]) => { const st = (names ? names.map((n) => byName.get(n)).filter(Boolean) : [...byName.values()].filter((x) => !NAMED.includes(x.name))).map((x) => x.state);
-      const w = !st.length ? '' : st.includes('stopped') ? 'stopped' : st.includes('failed') ? 'failed' : st.includes('running') ? 'interrupted' : st.every((x) => x === 'done' || x === 'skipped') ? (st.every((x) => x === 'skipped') ? 'skipped' : 'done') : st.includes('partial') || st.includes('done') ? 'partial' : 'queued';   // review a8d69fe4 SHOULD-1: a combined step that partly ran is never "not started"
+    const rows = byName.size ? STEPS.map(([label, names]) => { const all = names ? names.map((n) => byName.get(n)).filter(Boolean) : [...byName.values()].filter((x) => !NAMED.includes(x.name));
+      const st = all.filter((x) => !offStage(x)).map((x) => x.state);   // NEXT 351
+      const w = !all.length ? '' : !st.length ? 'off' : st.includes('stopped') ? 'stopped' : st.includes('failed') ? 'failed' : st.includes('running') ? 'interrupted' : st.every((x) => x === 'done' || x === 'skipped') ? (st.every((x) => x === 'skipped') ? 'skipped' : 'done') : st.includes('partial') || st.includes('done') ? 'partial' : 'queued';   // review a8d69fe4 SHOULD-1: a combined step that partly ran is never "not started"
       // SAFETY NEXT 205: the panel shows an ended run only, so a stage still 'running' is one a dead engine left (no end written):
       // it reads 'interrupted', marked as a cut-short step, with a stopped step's holds; never "running"
       cutInt = cutInt || w === 'interrupted';
-      return w ? `<li class="st-${w === 'interrupted' ? 'stopped' : w}"><span class="dot"></span><b>${label}</b><span>${(w === 'stopped' || w === 'interrupted') && words(ctx) ? words(ctx).step : STEP_WORD[w]}${w === 'done' && count[label] ? ` · ${esc(count[label])}` : ''}</span></li>` : ''; }).join('')
+      return w ? `<li class="st-${w === 'interrupted' ? 'stopped' : w === 'off' ? 'skipped' : w}"><span class="dot"></span><b>${label}</b><span>${(w === 'stopped' || w === 'interrupted') && words(ctx) ? words(ctx).step : STEP_WORD[w]}${w === 'done' && count[label] ? ` · ${esc(count[label])}` : ''}</span></li>` : ''; }).join('')
       : Object.entries(s.coverage || {}).filter(([a]) => AREA_WORDS[a] && a !== 'agent').map(([a, c]) => { const ok = ['checked', 'partly checked'].includes(c?.word);
         return `<li class="st-${ok ? 'done' : 'stopped'}"><span class="dot"></span><b>${esc(AREA_WORDS[a])}</b><span>${esc(c?.word || 'not checked in this scan')}</span></li>`; }).join('');
     return `<aside class="hm-score hm-run" aria-label="This scan"><h2>This scan</h2><p class="quiet"><b class="hm-end">${esc(heldEnd(ctx) ?? endWord(run.state))}</b> · ${esc(fmtTime(run.started))}</p>
