@@ -256,7 +256,58 @@ def _report(c: dict, i: Intensity) -> int | None:
     return None if devices is None else round(REPORT_S_BASE + devices * REPORT_S_PER_DEVICE)
 
 
-_MODELS = {"discover": _discover, "ports": _ports, "versions": _versions, "web": _web, "tls": _tls, "report": _report}
+# NEXT 343 T10 (spec v6 section 6, FRAGILE-TIERS-1N): the `fragile` stage. Rates are the spec's planning figures [J], none measured
+# on a live run yet (the stage is not switched on): light reads ~6 per device plus 2 per probed port (the baseline samples, spec
+# section 3) at 2 requests a second per device, devices read in parallel; a template batch = nuclei start-up (~3 s [J],
+# measured in T7) + t/2 s (the guard's -rl 2) + one health check; a TLS sweep ~2 s per TLS port. ssh-audit is not billed: the
+# infrastructure tier has no ssh-audit step (spec v6.1 section C). Pings only at baseline and final are inside the health figure.
+FRAGILE_READS_BASE = 6
+FRAGILE_READS_PER_PORT = 2
+FRAGILE_READS_PER_S = 2
+FRAGILE_BATCH_START_S = 3
+FRAGILE_BATCH_TEMPLATES = 3             # a batch's templates when the caller does not know it: spec "1-6 KEV per vendor", the middle
+FRAGILE_HEALTH_S = 2                    # one health check: its wall is 30 s at worst, a normal answer is a second or two [J]
+FRAGILE_SWEEP_S_PER_PORT = 2
+FRAGILE_WORKERS = 8                     # spec 6: "over 8 workers"; the spec's ceiling is 16
+FRAGILE_WORKERS_CEILING = 16
+FRAGILE_BUDGET_MINUTES = 5              # site.yml fragile_budget_minutes default (spec 5.3)
+FRAGILE_BOUND_EXTRA_S = 100             # 60 s step + 10 s pause + 30 s final check past the budget (spec 6 worst case)
+
+
+def fragile_bound_s(budget_minutes=FRAGILE_BUDGET_MINUTES) -> int:
+    """The phase's worst case in seconds on any network size: `fragile_budget_minutes` x 60 + 100 (spec 6; 400 s = 6 min 40 s
+    at the default). A budget that is not a whole number of minutes from 1 to 60 reads as the default."""
+    ok = isinstance(budget_minutes, int) and not isinstance(budget_minutes, bool) and 1 <= budget_minutes <= 60
+    return (budget_minutes if ok else FRAGILE_BUDGET_MINUTES) * 60 + FRAGILE_BOUND_EXTRA_S
+
+
+def _fragile(c: dict, i: Intensity) -> int | None:
+    """counts_in: infrastructure, embedded, truly_fragile (devices per tier, ints); probed_ports (ports the light reads cover,
+    all tiered devices); tls_ports (infrastructure TLS ports, for the sweep); batch_templates (templates per batch, 1-6);
+    parallel (devices at once, 1-16); budget_minutes. None when a tier count is missing; 0 with no tiered device."""
+    counts = [_int(c, k) for k in ("infrastructure", "embedded", "truly_fragile")]
+    if any(n is None for n in counts):
+        return None
+    infra, embedded, light = counts
+    devices = infra + embedded + light
+    if not devices:
+        return 0
+    ports = _int(c, "probed_ports") or 0
+    workers = _int(c, "parallel") or FRAGILE_WORKERS
+    workers = max(1, min(workers, FRAGILE_WORKERS_CEILING))
+    templates = _int(c, "batch_templates") or FRAGILE_BATCH_TEMPLATES
+    templates = max(1, min(templates, 6))
+    reads_s = (FRAGILE_READS_BASE * devices + FRAGILE_READS_PER_PORT * ports) / FRAGILE_READS_PER_S
+    batch_s = FRAGILE_BATCH_START_S + templates / 2 + FRAGILE_HEALTH_S
+    sweep_s = FRAGILE_SWEEP_S_PER_PORT * (_int(c, "tls_ports") or 0)
+    total = reads_s + batch_s * (infra + embedded) + sweep_s
+    # the busiest worker: devices share the workers, and one infrastructure device alone does its reads, batch and sweep in turn
+    longest = (FRAGILE_READS_BASE + FRAGILE_READS_PER_PORT * math.ceil(ports / devices)) / FRAGILE_READS_PER_S \
+        + (batch_s if infra + embedded else 0) + (sweep_s if infra else 0)
+    return math.ceil(min(max(total / workers, longest), fragile_bound_s(c.get("budget_minutes"))))
+
+
+_MODELS = {"discover": _discover, "ports": _ports, "versions": _versions, "web": _web, "tls": _tls, "fragile": _fragile, "report": _report}
 
 
 def estimate(stage: str, counts_in: dict, i: Intensity) -> int | None:
