@@ -922,6 +922,9 @@ def cmd_report(args) -> int:
             try:                                    # NEXT 438: a failed report stage the print just made good
                 if report.record_remade(run_dir, name, datetime.now().astimezone()):
                     print(f"run {run_dir.name}: report stage failed -> done (recorded in the site's audit log)")
+                elif getattr(RunState.load(run_dir).stages.get("report"), "state", None) == "failed":      # NEXT 483
+                    print(f"run {run_dir.name}: the report was made, but run.json still says the report stage failed "
+                          f"(it was not changed)")
             except OSError as exc:
                 print(f"scan report: warning: the report was made, but run.json still says the report stage failed: "
                       f"{exc}", file=sys.stderr)
