@@ -526,9 +526,9 @@ def _stage_times(run: RunState) -> list[dict]:
 
 
 def _scanner_load(run: RunState) -> dict | None:
-    """NEXT 514: section 7's line for a scan that started a stage while the scanning computer's
-    load average was above the machine's core count (S2). The load and core count are the ones each stage recorded
-    at its start (scanengine.loadavg); a stage whose every average stayed within the cores is not
+    """NEXT 514: section 7's line for a scan that started a stage while one or more of the scanning
+    computer's load averages were above the machine's core count (S2). The load and core count are the ones each stage
+    recorded at its start (scanengine.loadavg); a stage whose every average stayed within the cores is not
     named, and a run with no such stage (or one written before the readings existed, or a malformed
     record) gives None: no line, never a guess. The advisory post stages are not scan stages and
     never make one. Only validated numbers reach the sentence."""
@@ -552,8 +552,8 @@ def _scanner_load(run: RunState) -> dict | None:
         cores = f"{row['cores']} core" if row["cores"] == 1 else f"{row['cores']} cores"
         parts.append(f"at the start of {row['name']}: {shown} on {cores}")
     return {"rows": rows,
-            "sentence": ("Scanner load: the scanning computer's load average was above its core count "
-                         + "; ".join(parts)
+            "sentence": ("Scanner load: one or more of the scanning computer's load averages were above "
+                         "its core count " + "; ".join(parts)
                          + ". A stage that ran slowly or timed out may have been slowed by the load "
                            "on the scanning computer as well as by the network.")}
 

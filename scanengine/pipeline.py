@@ -393,8 +393,8 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
                                state.range, state.profile, site_rules=ctx.site_rules,
                                coverage=getattr(ctx.site, "coverage", None),
                                scope_sha256=_scope_now(ctx.site),
-                              exceptions=_site_exceptions(ctx.site), today=date.today(),
-                              devices=vulns_devices)             # NEXT 513: reuse the vulns stage's built inventory
+                               exceptions=_site_exceptions(ctx.site), today=date.today(),
+                               devices=vulns_devices)             # NEXT 513: reuse the vulns stage's built inventory
         # NEXT 514: the load analyse started under is merged over its own counts, as estimate_s is
         final.counts = dict(final_load) | analysed if isinstance(analysed, dict) else analysed
         final.state = "done"

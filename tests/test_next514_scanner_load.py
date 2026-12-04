@@ -300,7 +300,8 @@ def test_section_7_names_the_stages_that_started_above_the_cores(tmp_path):
     assert got["rows"][0]["above"] == ["1 min", "5 min", "15 min"]
     assert got["rows"][1]["above"] == ["1 min"]
     assert got["sentence"] == (
-        "Scanner load: the scanning computer's load average was above its core count at the start of "
+        "Scanner load: one or more of the scanning computer's load averages were above its core count "
+        "at the start of "
         "discover: 6.20 (1 min), 5.10 (5 min), 4.80 (15 min) on 4 cores; at the start of analyse: "
         "9.00 (1 min), 3.00 (5 min), 2.00 (15 min) on 4 cores. A stage that ran slowly or timed out "
         "may have been slowed by the load on the scanning computer as well as by the network.")

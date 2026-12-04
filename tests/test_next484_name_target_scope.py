@@ -66,10 +66,11 @@ def test_a_name_target_report_says_a_resolved_address_outside_allow_is_probed(tm
     assert "any IPv4 address it resolves to" in method         # not only a "public" one
     assert NEVER_PROBED_CLAUSE in method
     assert "the run only looked the name up in DNS" in method
-    assert IPV6_CLAUSE in method                               # AAAA is recorded, never scanned
+    assert IPV6_CLAUSE in method                               # an IPv6 address a name resolves to is never probed
     assert LINK_CLAUSE in method                               # this scanner's own links only
     assert "a link's broadcast or network address" not in method
-    assert "is recorded, never probed" not in method           # a v6-only name records nothing
+    # a name that keeps no IPv4 address records nothing
+    assert "is recorded, never probed" not in method
     assert "a public IPv4 address it resolves to" not in method
     assert "gets the DNS lookup only" not in method
     assert "a special address no scan may probe" not in method
@@ -125,7 +126,10 @@ def test_the_report_sentence_lists_every_reason_the_resolver_can_refuse():
         "report-main.html:400 lists these reasons; a new refusal reason means the report sentence "
         "must be updated (and this test)")
     # the ranges the sentence spells out: shrinking either set would make it claim refusals the
-    # code no longer makes (PRIVATE by length, its middle /12 is an integer: resolve.py:36)
+    # code no longer makes. PRIVATE is pinned as (network address, prefix length) pairs, as NEVER
+    # is: an integer middle /12 keeps the dotted form the publish identifier check refuses
+    # (resolve.py:36), and a narrowed block (10.0.0.0/8 -> /16) now fails here, not only a removal.
     assert {str(n) for n in resolve.NEVER} == {
         "0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "240.0.0.0/4"}
-    assert len(resolve.PRIVATE) == 4
+    assert {(int(n.network_address), n.prefixlen) for n in resolve.PRIVATE} == {
+        (0x0A000000, 8), (0xAC100000, 12), (0xC0A80000, 16), (0x64400000, 10)}
