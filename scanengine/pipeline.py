@@ -36,7 +36,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from scanengine import analyst, autofragile, cdn, estimate as estimates, giveups, exceptions as site_exceptions, hvread, \
-    inventory, report, rules, samehost, vulns
+    inventory, loadavg, report, rules, samehost, vulns
 from scanengine.analyse import analyse
 from scanengine.analyst_validate import AnalystError
 from scanengine.grammar import Refused
@@ -103,6 +103,15 @@ def _attempt(stage, func) -> None:
         stage.state, stage.reason = "failed", f"guard refused: {exc}"
     except Exception as exc:  # a stage bug must not kill the run or lose run.json
         stage.state, stage.reason = "failed", f"{type(exc).__name__}: {exc}"
+
+
+def _load_counts() -> dict:
+    """NEXT 514: the scanner's own load as a stage starts (loadavg.snapshot), as counts. A read
+    that cannot be made records nothing and never stops a stage."""
+    try:
+        return loadavg.snapshot()
+    except Exception:                   # noqa: BLE001 — a stand-in module included: no load, never a stop
+        return {}
 
 
 def _record_raw_left(stage, guard) -> None:
@@ -277,6 +286,9 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
         except Exception:                   # an estimate must never stop a scan stage
             est = None
         extra = {} if est is None else {"estimate_s": est}
+        # NEXT 514: the scanner's own load at this stage's start, merged through every replacement
+        # of stage.counts below (mid-stage report_counts, the stage's result, a stop or a failure)
+        extra |= _load_counts()
         if est is not None and basis:
             extra["estimate_basis"] = basis
             if cin.get("extra_error"):
@@ -342,14 +354,17 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
     if "vulns" in state.stages:
         _vulns_stage(state, ctx, oui_table)
     final = state.stages["analyse"]
+    final_load = _load_counts()   # NEXT 514: analyse is scan work too; the report names it with the stages
     final.state, final.started = "running", now_iso()
+    final.counts = dict(final_load)
     state.save(ctx.run_dir)
     try:
-        final.counts = analyse(ctx.run_dir, ctx.config_dir, ctx.scope, oui_table,
+        analysed = analyse(ctx.run_dir, ctx.config_dir, ctx.scope, oui_table,
                                state.range, state.profile, site_rules=ctx.site_rules,
                                coverage=getattr(ctx.site, "coverage", None),
                                scope_sha256=_scope_now(ctx.site),
                                exceptions=_site_exceptions(ctx.site), today=date.today())
+        final.counts = dict(final_load) | analysed if isinstance(analysed, dict) else analysed
         final.state = "done"
     except Exception as exc:
         final.state, final.reason = "failed", f"{type(exc).__name__}: {exc}"
@@ -865,12 +880,19 @@ def _vulns_stage(state: RunState, ctx: StageContext, oui_table: dict) -> None:
     (no KB, an empty KB) or failed with a reason, never raised; analyse runs whatever it says."""
     stage = state.stages["vulns"]
     stage.state, stage.started = "running", now_iso()
+    load = _load_counts()       # NEXT 514: the load this local KB lookup started under
+    stage.counts = dict(load)
     state.save(ctx.run_dir)
     try:
         devices = samehost.merge(inventory.build(ctx.run_dir, oui_table, ctx.scope,       # NEXT 401: rows keyed as analyse
                                                  cdn.load(ctx.config_dir / "cdn.yml")))   # keys its devices
         res = vulns.run_vulns(ctx.run_dir, devices, ctx.vulnkb)
-        stage.state, stage.reason, stage.counts = res.state, res.reason, res.counts
+        # NEXT 514: the stage's own result replaces the counts, as before; the load it started
+        # under is merged back, as the scan stages' estimates are. A result that is not a mapping
+        # is kept as it was (never a new failure here)
+        counts = res.counts
+        stage.state, stage.reason = res.state, res.reason
+        stage.counts = dict(load) | counts if isinstance(counts, dict) else counts
     except Exception as exc:
         stage.state, stage.reason = "failed", f"{type(exc).__name__}: {exc}"
     stage.finished = now_iso()

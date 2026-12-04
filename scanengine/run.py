@@ -78,7 +78,8 @@ COUNTS_NOT_SHOWN = ("estimate_basis", "auto_fragile_fallback", "estimate_extra_e
                      "cache_checked", "cache_not_answering",   # NEXT 301 r2 (pen): evidence in run.json + discover.log, not a report row
                      "templates_version", "templates_installed",   # NEXT 355: the method section's line says them
                      "template_safety",   # NEXT 352: per-rule counts (a map of rules: its size is no count); template_safety_entries is shown
-                     "raw_scrub_failed")  # NEXT 388(b): the method line says it (report._raw_left)
+                     "raw_scrub_failed",  # NEXT 388(b): the method line says it (report._raw_left)
+                     "load_1m", "load_5m", "load_15m", "load_cores")  # NEXT 514: section 7's scanner-load line says them
 # NEXT 335: a raw count that gives way to its grouped one where a stage records both: the web stage's `findings` (nuclei's result
 # lines, one per missing header per URL) and `checks` (one per device, port and check). run.json keeps both; the client report's
 # section 7 and the run page show the grouped one (client_counts), the annex both, the raw one labelled; app.js GROUPED_COUNTS is

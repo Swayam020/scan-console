@@ -37,7 +37,7 @@ import yaml
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
-from scanengine import (acktext, certs, devname, hvwords, exceptions as site_exceptions, report_vulns, roles as role_rules,
+from scanengine import (acktext, certs, devname, hvwords, exceptions as site_exceptions, loadavg, report_vulns, roles as role_rules,
                         textscrub, unclassified, vulns)
 from scanengine.diff import gap_text_ok as diff_gap_text_ok
 from scanengine.estimate import duration_text, over_twice
@@ -483,6 +483,39 @@ def _stage_times(run: RunState) -> list[dict]:
     return rows
 
 
+def _scanner_load(run: RunState) -> dict | None:
+    """NEXT 514: section 7's line for a scan that started a stage while the scanning computer's
+    load average was above its cores (S2). The load and core count are the ones each stage recorded
+    at its start (scanengine.loadavg); a stage whose every average stayed within the cores is not
+    named, and a run with no such stage (or one written before the readings existed, or a malformed
+    record) gives None: no line, never a guess. The advisory post stages are not scan stages and
+    never make one. Only validated numbers reach the sentence."""
+    rows = []
+    for name, stage in run.stages.items():
+        if name in POST_STAGES:
+            continue
+        counts = stage.counts if isinstance(stage.counts, dict) else {}
+        above = loadavg.above_cores(counts)
+        if not above:
+            continue
+        loads, cores = loadavg.recorded(counts)
+        rows.append({"name": name, "cores": cores,
+                     "loads": [(label, loads[key]) for label, key in loadavg.LABELS if key in loads],
+                     "above": [label for label, _ in above]})
+    if not rows:
+        return None
+    parts = []
+    for row in rows:
+        shown = ", ".join(f"{value:.2f} ({label})" for label, value in row["loads"])
+        cores = f"{row['cores']} core" if row["cores"] == 1 else f"{row['cores']} cores"
+        parts.append(f"at the start of {row['name']}: {shown} on {cores}")
+    return {"rows": rows,
+            "sentence": ("Scanner load: the scanning computer's load average was above its cores "
+                         + "; ".join(parts)
+                         + ". A stage that ran slowly or timed out may have been slowed by the load "
+                           "on the scanning computer, not by the network.")}
+
+
 def _give_up_gaps(counts) -> dict:
     """GIVEUP-1: what the tools gave up on, from the stage counts (web: services; ports and versions:
     devices, a device in both counted once). A key that is absent or odd gives nothing; a clean check
@@ -787,6 +820,7 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
         # NEXT 336: a configured-off step (area_words.CONFIGURED_OFF) says why with its own sentence and is listed apart
         "stages": [_stage_line(run, name, s) for name, s in run.stages.items() if name not in POST_STAGES],
         "stage_times": _stage_times(run),
+        "scanner_load": _scanner_load(run),           # NEXT 514: a stage started above the cores
         "speed": _speed_line(run),
         "templates": _templates_line(run, site),      # NEXT 355
         "raw_left": _raw_left(run),                   # NEXT 388(b)
