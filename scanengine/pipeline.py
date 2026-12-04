@@ -149,6 +149,16 @@ def _counts_in(name: str, state: RunState, ctx: StageContext) -> dict:
             out["basis"], out["extra_error"] = "signature_ports_failed", why
         return out
     with_open = up("ports", "with_open")
+    if name == "vulns":
+        # NEXT 513: the local KB lookup's count is the hosts with an open port (a service only exists
+        # there); like the other deep stages it needs ports done or partial, and ports.json's
+        # confirmed list is the exact count when readable, else ports' recorded count
+        if with_open is None:
+            return {}
+        table = _confirmed_or_none(ctx)
+        if table is not None:
+            return {"with_open": sum(1 for ps in table.values() if ps), "basis": "exact"}
+        return {"with_open": with_open, "basis": "share"}
     if with_open is not None and state.stages["ports"].state == "partial":
         # R29: a failed confirmation group's hosts get no deep probe, so the share counts only the
         # hosts with a confirmed port (ports' own with_open counts them all)
@@ -176,6 +186,15 @@ def _counts_in(name: str, state: RunState, ctx: StageContext) -> dict:
 def _read_json(ctx: StageContext, name: str):
     path = ctx.run_dir / name
     return json.loads(path.read_text()) if path.exists() else None
+
+
+def _confirmed_or_none(ctx: StageContext):
+    """NEXT 513: ports.json's confirmed port table, None when it is absent or unreadable (the
+    caller then uses the recorded count, as the R29 paths below do)."""
+    try:
+        return confirmed_only(_read_json(ctx, "ports.json"))
+    except Exception:                       # an unreadable file keeps the recorded count
+        return None
 
 
 def _exact_inputs(name: str, ctx: StageContext) -> dict | None:
@@ -339,8 +358,9 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             else:
                 _tier_none(state, ctx, "no tier plan: the hand-off failed or the deep stages are blocked")
 
+    vulns_devices = None
     if "vulns" in state.stages:
-        _vulns_stage(state, ctx, oui_table)
+        vulns_devices = _vulns_stage(state, ctx, oui_table)
     final = state.stages["analyse"]
     final.state, final.started = "running", now_iso()
     state.save(ctx.run_dir)
@@ -349,7 +369,8 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
                                state.range, state.profile, site_rules=ctx.site_rules,
                                coverage=getattr(ctx.site, "coverage", None),
                                scope_sha256=_scope_now(ctx.site),
-                               exceptions=_site_exceptions(ctx.site), today=date.today())
+                               exceptions=_site_exceptions(ctx.site), today=date.today(),
+                               devices=vulns_devices)
         final.state = "done"
     except Exception as exc:
         final.state, final.reason = "failed", f"{type(exc).__name__}: {exc}"
@@ -860,21 +881,53 @@ def failed_scan_stages(state: RunState) -> list[str]:
             if stage.state in PROBLEM_STATES and name not in POST_STAGES]
 
 
-def _vulns_stage(state: RunState, ctx: StageContext, oui_table: dict) -> None:
+def _vulns_stage(state: RunState, ctx: StageContext, oui_table: dict) -> list | None:
     """The local KB lookup between the scan stages and analyse (scanengine.vulns): done, skipped
-    (no KB, an empty KB) or failed with a reason, never raised; analyse runs whatever it says."""
+    (no KB, an empty KB) or failed with a reason, never raised; analyse runs whatever it says.
+
+    NEXT 513: records `actual_s` and the split (`inventory_build_s`, `lookup_s`) so the stage's own
+    time is visible, and returns the merged inventory it built (None when the build failed) for
+    analyse to reuse instead of building the same list again."""
     stage = state.stages["vulns"]
-    stage.state, stage.started = "running", now_iso()
-    state.save(ctx.run_dir)
+    basis = None
     try:
-        devices = samehost.merge(inventory.build(ctx.run_dir, oui_table, ctx.scope,       # NEXT 401: rows keyed as analyse
-                                                 cdn.load(ctx.config_dir / "cdn.yml")))   # keys its devices
-        res = vulns.run_vulns(ctx.run_dir, devices, ctx.vulnkb)
-        stage.state, stage.reason, stage.counts = res.state, res.reason, res.counts
+        cin = _counts_in("vulns", state, ctx)
+        basis = cin.get("basis")
+        est = estimate("vulns", cin, ctx.intensity)
+    except Exception:                       # an estimate must never stop the stage
+        est = None
+    extra = {} if est is None else {"estimate_s": est}
+    if est is not None and basis:
+        extra["estimate_basis"] = basis
+    stage.state, stage.started = "running", now_iso()
+    stage.counts = dict(extra)              # a rerun keeps no older estimate/actual/split
+    state.save(ctx.run_dir)
+    devices = None
+    build_s = lookup_s = 0.0
+    try:
+        t_build = _monotonic()
+        try:
+            devices = samehost.merge(inventory.build(ctx.run_dir, oui_table, ctx.scope,   # NEXT 401: as analyse
+                                                     cdn.load(ctx.config_dir / "cdn.yml")))
+        finally:
+            t_lookup = _monotonic()
+            build_s = max(0.0, t_lookup - t_build)
+        try:
+            res = vulns.run_vulns(ctx.run_dir, devices, ctx.vulnkb)
+            stage.state, stage.reason, stage.counts = res.state, res.reason, res.counts
+        finally:
+            lookup_s = max(0.0, _monotonic() - t_lookup)
     except Exception as exc:
         stage.state, stage.reason = "failed", f"{type(exc).__name__}: {exc}"
     stage.finished = now_iso()
+    counts = dict(stage.counts or {}) | extra
+    counts["inventory_build_s"] = round(build_s, 3)
+    counts["lookup_s"] = round(lookup_s, 3)
+    if (actual := _seconds(stage)) is not None:
+        counts["actual_s"] = actual
+    stage.counts = counts
     state.save(ctx.run_dir)
+    return devices
 
 
 def _scope_now(site) -> str | None:

@@ -15,7 +15,7 @@ counted only where the product wires them today (ledger: Task 13 counts only wha
 counts_in keys (the pipeline builds them from the upstream stages' recorded counts):
   discover: targets            ports: hosts, ports ("full" or a number), naabu (bool), extra (count of
                                the extra call's ports, autofragile.extra_ports; absent = 0)
-  versions / tls: with_open    web: with_open, web_split (bool)
+  versions / tls / vulns: with_open    web: with_open, web_split (bool)
   web (exact, optional): device_urls, the URLs each device's unit probes (bare + one per name),
                          in address order (ints only)
   report: devices (analyse's recorded device count; pipeline._report_estimate, NEXT 168 R7)
@@ -256,7 +256,24 @@ def _report(c: dict, i: Intensity) -> int | None:
     return None if devices is None else round(REPORT_S_BASE + devices * REPORT_S_PER_DEVICE)
 
 
-_MODELS = {"discover": _discover, "ports": _ports, "versions": _versions, "web": _web, "tls": _tls, "report": _report}
+# vulns (NEXT 513): the local KB lookup. The only measurement is the 4 Dec office check: 380 s on a
+# 62-device run (briefs/scan-check-20261204-draft-items.md, aggregate counts only, no run data). The
+# lookup's per-service SQLite work dominates, and a service only exists on a host with an open port,
+# so `with_open` is the count this model follows (a share of the open hosts, as versions/web/tls do).
+# The stage records its own split (inventory_build_s / lookup_s) so this can be re-measured.
+VULNS_S_PER_OPEN_HOST = 380 / 62
+
+
+def _vulns(c: dict, i: Intensity) -> int | None:
+    hosts = _int(c, "with_open")
+    if hosts is None:
+        return None
+    # even an empty lookup opens the KB and builds the inventory: never a 0 s estimate
+    return max(1, math.ceil(hosts * VULNS_S_PER_OPEN_HOST))
+
+
+_MODELS = {"discover": _discover, "ports": _ports, "versions": _versions, "web": _web, "tls": _tls,
+           "report": _report, "vulns": _vulns}
 
 
 def estimate(stage: str, counts_in: dict, i: Intensity) -> int | None:
