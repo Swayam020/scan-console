@@ -668,8 +668,8 @@ class GatedStop:
         self.looked: list = []
         real = o.m._post_scan_state
 
-        def look(run_dir):
-            got = real(run_dir)
+        def look(run_dir, **kw):
+            got = real(run_dir, **kw)
             self.looked.append(got)
             return got
         monkeypatch.setattr(o.m, "_post_scan_state", look)

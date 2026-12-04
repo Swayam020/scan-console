@@ -1547,7 +1547,12 @@ class ScanManager:
         tool groups swept once more and run.json marked if it still says `running`. Returns
         run.json's own `done` or `stopped` only when the engine is gone, no tool group of the run
         still leads its session as one of its tools and run.json no longer reads `running`; else
-        None."""
+        None.
+
+        post_grace <= stop_grace (no production caller: the defaults are 15/120 and no caller
+        passes a smaller post_grace) skips the post-scan loop: a pre-check that records
+        finishing_report is then followed by the force at once, and a pre-check read that raised
+        is logged only at debug level (NEXT 548: the loop's read logs "forcing the stop")."""
         proc.send_signal(signal.SIGINT)                    # the engine stops its tools and exits
         signalled = time.monotonic()
         self._set_stop_phase(slot, "signalled")
@@ -1555,13 +1560,16 @@ class ScanManager:
             time.sleep(0.05)
         finishing, between_since = False, None
         if (time.monotonic() >= signalled + self.stop_grace and self._post_scan_started(run_dir)
-                and self._post_scan_state(run_dir) == "wait"):
+                and self._post_scan_state(run_dir, phase_only=True) == "wait"):
             # NEXT 538: stop_grace is over and the engine reached its local post-scan work, so the
             # stop is finishing the report. Record it now, from the engine's own run.json: a stop
             # thread that is descheduled past the engine's exit never runs the loop below, and the
             # phase used to be lost with it (test_post_scan_wait[quickstart] under suite load).
-            # Only a stop the post-scan wait actually waits on: a live tool, the analyst stage or a
-            # save gap is forced, and must not claim to be finishing the report.
+            # Only a stop the post-scan wait actually waits on: a live tool or the analyst stage is
+            # forced, and a save gap is left to the loop below (forced once it lasts BETWEEN_GRACE;
+            # analyse starting sooner still records the phase there); neither claims it here.
+            # This read decides only the phase, so a read that raises is logged at debug level
+            # here and "forcing the stop" is logged by the loop's read that decides the force.
             # A stalled stop thread can record this for a prompt engine too; the watcher has freed
             # the slot by then, so the page never shows it.
             finishing = True
@@ -1618,7 +1626,7 @@ class ScanManager:
             LOG.warning("run %s: run.json could not be marked stopped", run_dir.name)
             return False
 
-    def _post_scan_state(self, run_dir: Path) -> str:
+    def _post_scan_state(self, run_dir: Path, *, phase_only: bool = False) -> str:
         """What the engine, after its SIGINT, is doing, as the post-scan wait reads it:
         "wait": no checked tool group of the run is alive, and either every running stage is vulns or
         analyse (a stage running), or run.json no longer reads `running` at all (the engine has written
@@ -1626,7 +1634,10 @@ class ScanManager:
         "between": a `running` run with no stage running and no tool alive: the save gap between two
         stages, or an engine idle between them; the caller forces once it has lasted BETWEEN_GRACE (G6).
         "force": a scan stage running, a tool alive, a run.json that cannot be read, or anything this
-        check raises (M-1): the force path runs."""
+        check raises (M-1): the force path runs.
+        `phase_only` (NEXT 548): the caller reads this only to decide the finishing_report phase (the
+        pre-check after stop_grace), so a raise is logged at debug level without "forcing the stop";
+        the answer is the same "force" either way, and the second loop's own read logs that line."""
         try:
             state = self._load_quiet(run_dir)
             if state is None or _live_tool_groups(run_dir, state.tools):
@@ -1638,7 +1649,11 @@ class ScanManager:
                 return "between"
             return "wait" if running <= POST_SCAN_STAGES else "force"
         except Exception:                                  # noqa: BLE001 — never a reason not to kill
-            LOG.exception("run %s: post-scan check failed; forcing the stop", run_dir.name)
+            if phase_only:
+                LOG.debug("run %s: post-scan check failed; no finishing_report phase from this read",
+                          run_dir.name, exc_info=True)
+            else:
+                LOG.exception("run %s: post-scan check failed; forcing the stop", run_dir.name)
             return "force"
 
     def _post_scan_started(self, run_dir: Path) -> bool:
@@ -1650,8 +1665,8 @@ class ScanManager:
         same shape. So a queue that still holds vulns/analyse (a prompt stop) and a run.json that
         is missing, torn, junk, or of an older shape with no such stage is False: the phase is
         never made up. Unlike `_post_scan_state` this does not look at the run's live tools — it
-        is read once the stop_grace wait is over, only to decide whether the "finishing_report"
-        phase is true."""
+        is read once the stop_grace wait is over, as one of the two checks behind the
+        "finishing_report" phase (the other: `_post_scan_state` is "wait")."""
         try:
             state = self._load_quiet(run_dir)
             if state is None:
