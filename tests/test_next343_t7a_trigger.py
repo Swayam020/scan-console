@@ -172,9 +172,14 @@ def test_the_shadow_run_keeps_every_stage_and_count(tmp_path, monkeypatch):
 
 
 
-def test_a_real_plan_changes_no_stage_no_count_and_reads_nothing(tmp_path):
+def test_a_real_plan_changes_no_stage_no_count_and_reads_nothing(tmp_path, monkeypatch):
     """I5 with a non-empty plan (r0 S4: the run_small shadow test plans no device): the same run with and without tier
-    sources gives the same stages, counts and auto-fragile set; the only difference is the record and its audit line."""
+    sources gives the same stages, counts and auto-fragile set; the only difference is the record and its audit line.
+
+    NEXT 514 (A1): each stage's counts carry the scanner's load, which moves on the real machine between two runs.
+    Pin the reader to a fixed load so the comparison still covers every non-duration count, load keys included."""
+    monkeypatch.setattr("os.getloadavg", lambda: (0.5, 0.25, 0.125))
+    monkeypatch.setattr("os.cpu_count", lambda: 4)
     a = make_guard(tmp_path / "a")
     state_a, seen_a = run(tmp_path / "a", a)
     b = make_guard(tmp_path / "b", tier=False)
