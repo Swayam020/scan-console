@@ -65,9 +65,11 @@ TEMPLATES = Path(__file__).resolve().parents[1] / "scanengine" / "templates"
 HOSTILE = "<script>hostile</script>"        # a device name that must arrive as text, not markup
 FIRST_RUN = "First comparable run — nothing to compare"    # section 5 with nothing to compare
 UNKNOWN = r"not checked|not available|not recorded|no site|unknown"
-# Section 7's fallback for a run that recorded no site (an M1 folder): the policy is not unknown to
-# the product, only to this report, and the page says which.
-NO_POLICY = "No site is recorded for this run, so its retention policy is not known here."
+# Section 7's fallback when the report has no site to read (an M1 folder, or a recorded site whose
+# folder is gone): the policy is not unknown to the product, only to this report, and the page says
+# which. NEXT 536 r1 (review O1): the old pin said "No site is recorded", false when run.json records
+# a site whose folder is gone, so it asserted the false sentence O1 found.
+NO_POLICY = "The site's retention policy is not available to this report."
 # One analyst note, so a page has a section 8 to bound section 7 with (M7 Task 10).
 NOTE = {"summary": [{"text": "Fix SMB signing on the file server first.",
                     "cites": ["F:smb-unsigned"]}],
@@ -341,7 +343,7 @@ def test_the_devices_row_carries_the_unknown_count_in_its_caption(tmp_path, site
     page = render_main(build_ctx(tmp_path, site, over={
         "inventory.json": hosts, "diff.json": None,
         "findings.json": {"findings": [], "rule_errors": []}}))
-    assert "Devices found Every device that answered inside the range this scan was given; 1 of them could not be given a type yet." in plain(part(page, "glance"))
+    assert "Devices found Every device that answered inside the range this scan was given; 1 of them could not be given a type yet: 1 services seen, no matching rule." in plain(part(page, "glance"))
     assert [k for k, _, _ in glance_rows(page)] == ["devices", "open", "kev", "internet", "fragile"]
 
 
@@ -676,6 +678,25 @@ def test_a_run_with_nothing_to_compare_against_says_so(tmp_path, site, diff):
     a run with no changes, it is a run with nothing to have changed against."""
     body = changes_since(render_main(build_ctx(tmp_path, site, over={"diff.json": diff})))
     assert FIRST_RUN in body
+
+
+GAP_WHY = "previous run not comparable: its web stage failed"
+
+
+def test_a_run_whose_previous_run_is_no_baseline_says_why(tmp_path, site):
+    """diff.json's previous_why (the engine's own words) replaces "First comparable run" in section 5."""
+    diff = {"previous": None, "previous_why": GAP_WHY, "new": [], "gone": [], "changes": [], "agents": None}
+    body = changes_since(render_main(build_ctx(tmp_path, site, over={"diff.json": diff})))
+    assert "Previous run not comparable: its web stage failed — nothing to compare" in body
+    assert FIRST_RUN not in body
+
+
+@pytest.mark.parametrize("why", ["previous run not comparable: 192.0.2.5 secret", "its web stage failed", 7,
+                                 "previous run not comparable: its bogus stage failed", "<script>x</script>"])
+def test_an_odd_previous_why_falls_back_to_first_comparable_run(tmp_path, site, why):
+    diff = {"previous": None, "previous_why": why, "new": [], "gone": [], "changes": [], "agents": None}
+    body = changes_since(render_main(build_ctx(tmp_path, site, over={"diff.json": diff})))
+    assert FIRST_RUN in body and "not comparable" not in body and "192.0.2.5 secret" not in body
 
 
 # --- 6 recommended actions ---------------------------------------------------------------------

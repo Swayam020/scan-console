@@ -18,11 +18,15 @@
    A failed or a still-running stage did not finish and is left out of the count. app.js counts the
    same way, so the live page and the finished page agree. #}
 {% set n_finished = stages|selectattr("state", "in", ["done", "skipped", "partial"])|list|length %}
-{% set n_skipped = stages|selectattr("state", "equalto", "skipped")|list|length %}
+{# NEXT 351: a step the site's settings leave out (st.configured, area_words.configured_off) is finished, and is "not part of
+   this scan", never "skipped"; app.js counts it the same way #}
+{% set n_skipped = stages|selectattr("state", "equalto", "skipped")|rejectattr("configured")|list|length %}
+{% set n_off = stages|selectattr("configured")|list|length %}
 {% set n_failed = stages|selectattr("state", "equalto", "failed")|list|length %}
 {% set n_partial = stages|selectattr("state", "equalto", "partial")|list|length %}
 {% set note_parts = [] %}
 {% if n_skipped %}{% set _ = note_parts.append(n_skipped|plural("stage") ~ " skipped") %}{% endif %}
+{% if n_off %}{% set _ = note_parts.append(n_off|plural("stage") ~ " not part of this scan") %}{% endif %}
 {% if n_failed %}{% set _ = note_parts.append(n_failed|plural("stage") ~ " failed") %}{% endif %}
 {% if n_partial %}{% set _ = note_parts.append(n_partial|plural("stage") ~ " partial") %}{% endif %}
 {% if stop_failed %}
@@ -189,7 +193,7 @@
       <li data-track-stage="{{ st.name }}" data-state="{{ st.state }}">
         <span class="stage-bar" data-state="{{ st.state }}"><i></i></span>
         <span class="name">{{ st.name }}</span>
-        <span class="when">{{ stage_label(st.state) }}</span>
+        <span class="when">{{ st.label }}</span>
       </li>
       {% endfor %}
     </ol>
@@ -217,7 +221,7 @@
             <tr data-stage="{{ st.name }}">
               <td>{{ st.name }}</td>
               <td class="status"><span class="chip"><span class="light light-{{ light(st.state) }}"
-                    aria-hidden="true"></span><span class="state">{{ stage_label(st.state) }}</span></span>
+                    aria-hidden="true"></span><span class="state">{{ st.label }}</span></span>
                 {%- if live %} <small class="step-est quiet"></small>{% endif %}</td>
               <td class="reason">{{ st.reason }}</td>
               <td class="num num-col counts">{{ st.counts }}</td>

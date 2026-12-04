@@ -4,7 +4,7 @@ from datetime import datetime
 
 from app.rundata import COMPLETE
 from scanengine.estimate import duration_text
-from scanengine.run import COUNTS_NOT_SHOWN, RunState, left_out_labels
+from scanengine.run import COUNTS_NOT_SHOWN, RunState, client_counts, left_out_labels
 from scanengine.text import plural              # re-exported: templates use it as a filter
 
 # A run goes running -> done | partial | stopped | interrupted; failed is the manager's word for an
@@ -71,6 +71,11 @@ def run_label(state: str) -> str:
     return RUN_LABELS.get(state, state)
 
 
+# NEXT 351: the run page's chip for a step the site's settings leave out (scanengine.area_words.configured_off); app.js
+# CONFIGURED_LABEL is its twin (tests/test_next351_nosiem_words.py)
+CONFIGURED_LABEL = "Not part of this scan"
+
+
 def stage_label(state: str) -> str:
     """A stage state as a word, with the same rule for unknown states."""
     return STAGE_LABELS.get(state, state)
@@ -101,7 +106,7 @@ def counts_text(counts: dict | None) -> str:
     called) and a zero of the loss kinds left out. run.json is never rewritten: this is how a
     console reads a count, not what the engine records."""
     parts = []
-    for key, value in (counts or {}).items():
+    for key, value in client_counts(counts or {}).items():     # NEXT 335: `checks` in place of the raw result lines
         if key in HIDDEN_COUNTS or (not value and key.endswith(QUIET_COUNTS)):
             continue
         if key in TIME_COUNTS and isinstance(value, (int, float)) and not isinstance(value, bool):

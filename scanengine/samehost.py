@@ -23,6 +23,7 @@ from collections import defaultdict
 
 from scanengine.inventory import ACTIVE
 from scanengine.report_plan import GENERATED
+from scanengine import webgroup
 from scanengine.scope import ip_key
 
 KEY_SHOWN = 12          # base64 characters of a fingerprint an evidence line shows
@@ -117,6 +118,7 @@ MERGE_RULES = {
     "previous_agents": _previous,
     "web": _union,
     "web_carried": _carried,
+    "web_services": webgroup.merge,          # NEXT 335
     "http": lambda vs: sorted(_concat(vs), key=lambda h: (h["port"], h["url"])),
     "cdn": _first,
     "cdn_names": _union,

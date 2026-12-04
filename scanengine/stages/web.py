@@ -60,7 +60,7 @@ from urllib.parse import urlsplit
 
 import json
 
-from scanengine import giveups, webcarry
+from scanengine import giveups, webcarry, webgroup
 from scanengine.grammar import NUCLEI_RAW_KEYS
 from scanengine.intensity import slots_of
 
@@ -507,6 +507,8 @@ def _publish_findings(counts: dict, run_dir: Path) -> None:
     """What the merged file says, into the stage's own counts: the number of findings and the number
     of lines that held none, side by side, so a partial answer cannot read as a whole one."""
     counts["findings"], counts["nuclei_lines_dropped"] = _merge_findings_counted(run_dir)
+    # NEXT 335: one per device, port and check (a check writes a line per missing header per URL); `findings` stays the lines
+    counts["checks"] = webgroup.checks(nuclei_lines(run_dir / MERGED_JSONL)[0])
 
 
 ALL_CARRIED = "not run (all carried)"
@@ -706,7 +708,7 @@ def run(ctx: StageContext) -> StageResult:
     urls = plain_urls + [p.name_url for nm in names_order for p in confirmed.get(nm, ())]
     url_ips = _name_url_ips(confirmed)
     if not urls:
-        return StageResult("done", counts=counts | {"findings": 0})
+        return StageResult("done", counts=counts | {"findings": 0, "checks": 0})
 
     selected = list_pass_a(ctx.templates_dir)
     templates = webcarry.templates_identity(ctx.templates_dir, len(selected))

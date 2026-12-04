@@ -20,6 +20,7 @@ from pathlib import Path
 
 import yaml
 
+from scanengine import devname
 from scanengine.inventory import agent_active, agent_status
 from scanengine.vulnkb.model import BANNER_ONLY, POSSIBLE_STATUSES
 
@@ -34,7 +35,10 @@ CONDITIONS = {"ports_all", "ports_any", "name_regex", "vendor_regex", "product_r
 # signature's ports_only reads TCP only, rules._fragile_facts) and `mac_private` (true:
 # the device has a MAC and every one has the locally administered bit, likely_roles' own reading). Role rules only, as
 # ports_none: a finding's unconfirmed-port marking reads positive port conditions alone.
-ROLE_ONLY = ("ports_none", "ports_only", "mac_private")
+# NEXT 494 r1: vendor_not_regex (the maker is not one of these) is a role-rule condition too, used to keep the Hyper-V
+# rule off network-maker cards (a labelling choice). What keeps NEXT 343's tiers as on base (tiers.py:284) is the rule
+# ORDER: the windows rule sits after both network-device rules, which are the only role those tiers read.
+ROLE_ONLY = ("ports_none", "ports_only", "mac_private", "vendor_not_regex")
 ROLE_CONDITIONS = CONDITIONS | set(ROLE_ONLY)
 # The vulns step's rows (device["vulns"], scanengine/vulns.py): every vuln_* condition in a rule
 # must hold on ONE row. A device the step never looked up has no "vulns" key and matches none.
@@ -46,7 +50,7 @@ BANNER_NOT_CRITICAL = ("banner alone never makes a critical or a high: drop bann
 BANNER_CAPPED = ("critical", "high")
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 RULE_KEYS = ("id", "severity", "title", "when", "action")
-REGEX_KEYS = ("name_regex", "vendor_regex", "product_regex")
+REGEX_KEYS = ("name_regex", "vendor_regex", "vendor_not_regex", "product_regex")
 WAZUH_STATES = ("present", "absent")      # an ACTIVE agent or not: what "monitored" means
 # wazuh_status: which state exactly — the register's connection statuses, or no agent registered
 WAZUH_STATUSES = ("active", "disconnected", "never_connected", "pending", "absent", "unknown")   # unknown: NEXT 429 O2
@@ -145,12 +149,16 @@ def _check_when(when, allowed=CONDITIONS) -> str | None:
         return "mac_private must be true"
     for key in REGEX_KEYS:
         if key in when:
-            if not isinstance(when[key], str):
-                return f"{key} must be a string"
-            try:
-                re.compile(when[key])
-            except re.error as exc:
-                return f"{key}: {exc}"
+            # NEXT 494 r1: vendor_not_regex may be a list of regexes, all of which must fail to match (the
+            # network-maker and Cisco/Netgear lists stay separate so neither is copied and can drift).
+            values = when[key] if key == "vendor_not_regex" and isinstance(when[key], list) else [when[key]]
+            if not values or not all(isinstance(v, str) for v in values):
+                return f"{key} must be a string" + (" or a list of strings" if key == "vendor_not_regex" else "")
+            for value in values:
+                try:
+                    re.compile(value)
+                except re.error as exc:
+                    return f"{key}: {exc}"
     if "role_in" in when and not _is_names(when["role_in"]):
         return "role_in must be a non-empty list of role names"
     if "wazuh" in when and when["wazuh"] not in WAZUH_STATES:
@@ -432,6 +440,10 @@ def matches(device: dict, when: dict, critical: bool = False) -> bool:
             "mac_private": lambda: _macs_private(device),               # NEXT 332: role rules only
             "name_regex": lambda: any(re.search(want, n) for n in _names(device)),
             "vendor_regex": lambda: bool(re.search(want, device["vendor"] or "")),
+            # NEXT 494 r1: role rules only (ROLE_ONLY). No vendor at all is not a network-maker card, so the
+            # negative holds (the positive vendor_regex is what a maker rule needs).
+            "vendor_not_regex": lambda: not any(re.search(w, device["vendor"] or "")
+                                                for w in (want if isinstance(want, list) else [want])),
             "product_regex": lambda: any(re.search(want, p["product"] or "") for p in device["ports"]),
             "role_in": lambda: device["role"] in want,
             # present = an active agent; an installed one that stopped reporting is absent here,
@@ -629,7 +641,7 @@ def evaluate(devices: list[dict], rules: list[Rule]) -> list[dict]:
         for d in devices:
             if matches(d, rule.when, critical) or ("role_confirmed" in d
                                                    and matches(_plain(d), rule.when, critical)):
-                hit = {"id": d["id"], "name": (_names(d) or [""])[0]}
+                hit = {"id": d["id"], "name": devname.best_name(d)}
                 if unconfirmed := _unconfirmed_ports(d, rule.when, critical):
                     hit["unconfirmed_ports"] = unconfirmed
                 hits.append(hit)

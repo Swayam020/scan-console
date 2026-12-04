@@ -104,6 +104,41 @@ def test_8_the_scope_carries_each_auto_fragile_why(tmp_path):
     assert "fragile_why" not in lan["scope"] and "fragile_sig" not in lan["scope"]   # the client view gets nothing new
 
 
+def test_8_next511_the_feed_carries_the_plain_reason_not_the_raw_rule_text(tmp_path):
+    """NEXT 511 r1 must-fix 2: the console map (scope.fragile_why, shown by frame.js:465 and
+    settings.js:81) must carry the renderer's plain words. Reverting feedview.py to r.get("why")
+    fails here: the raw D9 repeat and the stacked suffix would come back."""
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    _edit(run_dir / "run.json", lambda r: r.update(auto_fragile={
+        "192.0.2.250": {"signature": "embedded-unknown-maker",
+                        "why": "on the local network; only TCP 80 confirmed open; TCP 80 open; "
+                               "network card maker 'Acme' is not a known PC or server maker"},
+        "192.0.2.251": {"signature": "network-bgp",
+                        "why": "TCP 179 open; no confirmed TCP 6443, 10250, 2379, 2380 open "
+                               "(an unconfirmed port counts) "
+                               "(judged without the extra-call ports 6443)"}}))
+    scope = _snap(tmp_path, run_dir)["scope"]
+    assert scope["fragile_why"] == {
+        "192.0.2.250": "on the local network; only TCP 80 confirmed open; "
+                       "network card maker 'Acme' is not a known PC or server maker",
+        "192.0.2.251": "TCP 179 open; the port check did not confirm TCP 6443, 10250, 2379, 2380 "
+                       "open (an unconfirmed port counts) "
+                       "(judged without the extra-call ports 6443)"}
+    assert scope["fragile_sig"] == {"192.0.2.250": "embedded-unknown-maker",
+                                    "192.0.2.251": "network-bgp"}
+    lan = lan_view(_snap(tmp_path, run_dir, lan=True))
+    assert "fragile_why" not in lan["scope"] and "fragile_sig" not in lan["scope"]
+    # minor 4: a fallback's why is the check's own failure text, not rule text; it stays verbatim
+    _edit(run_dir / "run.json", lambda r: r.update(auto_fragile={
+        "192.0.2.250": {"signature": "classification-failed",
+                        "why": "classification failed: AutoFragileError: no OUI table, "
+                               "and on-link hosts exist"}}))
+    scope = _snap(tmp_path, run_dir)["scope"]
+    assert scope["fragile_why"] == {
+        "192.0.2.250": "classification failed: AutoFragileError: no OUI table, "
+                       "and on-link hosts exist"}
+
+
 def test_8_no_record_no_why(tmp_path):
     run_dir, _ = ui_fixture.plant(tmp_path, "full")
     _edit(run_dir / "run.json", lambda r: r.pop("auto_fragile", None))

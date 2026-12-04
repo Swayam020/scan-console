@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -123,6 +124,21 @@ CREATE TABLE IF NOT EXISTS validators (
     last_modified TEXT
 );
 """
+
+# NEXT 470 (G10-R1-3D): when each logical feed's refresh last SUCCEEDED — NVD, OVAL, KEV, EPSS, not the physical
+# nvd-*/oval-* rows; a 304 counts, a failure never. Not in _SCHEMA: initialize() creates it together with its
+# FEED_CHECKS_SINCE row, in one transaction (r1, safety r0 MINOR-1), so a feed with data but no stamp reads as
+# checked at 'since' and goes stale on the same rule. A store written before 470 has no table: no stamps, and the
+# report cover then says nothing stale (never "stale" because a feed's own data date is old).
+_FEED_CHECKS_TABLE = """
+CREATE TABLE feed_checks (
+    feed TEXT PRIMARY KEY,
+    checked_at TEXT NOT NULL      -- ISO-8601 UTC
+)
+"""
+FEED_CHECK_NAMES: tuple[str, ...] = ("nvd", "oval", "kev", "epss")   # the only rows set_feed_check writes
+FEED_CHECKS_SINCE = "since"     # the row initialize() writes once, when it creates the table
+_FEED_ROWS = {"nvd": "cves", "oval": "oval_package_states", "kev": "kev", "epss": "epss"}   # feed_has_rows only
 
 
 @dataclass(frozen=True)
@@ -384,6 +400,25 @@ class VulnStore:
         conn = self._connect()
         conn.executescript(_SCHEMA)
         conn.commit()
+        self._create_feed_checks()
+
+    def _create_feed_checks(self) -> None:
+        """NEXT 470 r1: the feed_checks table and its 'since' row, created together or not at all (a rollback undoes
+        the CREATE too), and only once: a later initialize() never moves 'since'."""
+        if self._has_feed_checks():
+            return
+        db = self._db
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            if not self._has_feed_checks():      # another writer may have created it since the check above
+                db.execute(_FEED_CHECKS_TABLE)
+                db.execute("INSERT INTO feed_checks (feed, checked_at) VALUES (?, ?)",
+                           (FEED_CHECKS_SINCE, datetime.now(timezone.utc).isoformat()))
+            db.commit()
+        except BaseException:
+            if db.in_transaction:
+                db.execute("ROLLBACK")
+            raise
 
     def close(self) -> None:
         if self._conn is not None:
@@ -483,6 +518,90 @@ class VulnStore:
         sql = _META_SELECT + " ORDER BY meta.feed" if self._has_validators() else "SELECT * FROM meta ORDER BY feed"
         for row in self._db.execute(sql):
             yield _row_meta(row)
+
+    def set_feed_check(self, feed: FeedName, checked_at: str) -> None:
+        """NEXT 470: record that this logical feed was successfully refreshed (a 304 included) at `checked_at`.
+        The fetchers call it inside the feed's own transaction where the feed has one (KEV: the rows, the meta and
+        this stamp in one batch), so a rollback never leaves a stamp without the data it came from. Only the four
+        logical feeds (allow-only; r1): never 'since', a physical nvd-*/oval-* name or anything else."""
+        if feed not in FEED_CHECK_NAMES:
+            raise ValueError(f"not a logical feed name: {feed!r}")
+        self._db.execute(
+            "INSERT INTO feed_checks (feed, checked_at) VALUES (?, ?) "
+            "ON CONFLICT(feed) DO UPDATE SET checked_at = excluded.checked_at",
+            (feed, checked_at))
+        self._maybe_commit()
+
+    def feed_checks(self) -> dict[str, str] | None:
+        """NEXT 470: {row: stamp} of the feed_checks table: the logical feeds whose refresh last succeeded, plus the
+        FEED_CHECKS_SINCE row (when the table was made). None for a store written before the table existed (an old
+        KB or bundle): nothing was recorded, which is not an error and is why the report cover says nothing stale
+        for it. r1 (safety r0 nit 1, pen ruling 5): a table of another layout reads the same as no table, with one
+        warning line on stderr, so the vulns step and its CVE section never fail on it."""
+        if not self._has_feed_checks():
+            return None
+        columns = {row[1] for row in self._db.execute("PRAGMA table_info(feed_checks)")}
+        if not {"feed", "checked_at"} <= columns:
+            print("vulnkb: warning: the feed_checks table has an unexpected layout; read as no check stamps",
+                  file=sys.stderr)
+            return None
+        return {row[0]: row[1] for row in self._db.execute("SELECT feed, checked_at FROM feed_checks")}
+
+    def feed_has_rows(self, feed: str) -> bool:
+        """NEXT 470 r1: does the store hold any data row of this logical feed (its own table, apart from its meta row:
+        a failed first EPSS import can leave rows with no meta)? Allow-only: the four feeds; a missing table is no
+        data."""
+        table = _FEED_ROWS.get(feed)
+        if table is None:
+            raise ValueError(f"not a logical feed name: {feed!r}")
+        if table not in self.table_names():
+            return False
+        return self._db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None   # noqa: S608 - fixed name
+
+    def feed_row_count(self, feed: str, *, release: str | None = None,
+                       kind: str | None = None,
+                       oval_states_fallback: bool = False) -> int:
+        """NEXT 518: how many data rows the store holds for one feed, for the acceptance floor.
+        Read-only. EPSS/KEV/NVD count their own table; OVAL counts one (release, kind) in
+        oval_feed_rows (oval_package_states merges kinds, so it cannot show a feed's own share).
+        A missing table is 0 (first import). Allow-only names; anything else is a caller bug.
+        oval_states_fallback (OVAL only): when oval_feed_rows has no row at all for the release
+        (a store written before that table existed, wave 3), count the release's rows in
+        oval_package_states instead of reading held=0; a release that already has any feed row
+        keeps the per-kind count, so a new kind's first import still has no floor."""
+        if feed == "oval":
+            if not release or kind not in ("cve", "usn"):
+                raise ValueError(f"oval row count needs release and kind, got {release!r}/{kind!r}")
+            tables = self.table_names()
+            release_rows = 0
+            if "oval_feed_rows" in tables:
+                release_rows = int(self._db.execute(
+                    "SELECT COUNT(*) FROM oval_feed_rows WHERE release = ?",
+                    (release,)).fetchone()[0])
+            feed_rows = 0
+            if release_rows:
+                feed_rows = int(self._db.execute(
+                    "SELECT COUNT(*) FROM oval_feed_rows WHERE release = ? AND kind = ?",
+                    (release, kind)).fetchone()[0])
+            if oval_states_fallback and not release_rows and "oval_package_states" in tables:
+                return int(self._db.execute(
+                    "SELECT COUNT(*) FROM oval_package_states WHERE release = ?",
+                    (release,)).fetchone()[0])
+            return feed_rows
+        if oval_states_fallback:
+            raise ValueError("oval_states_fallback applies to the oval feed only")
+        if release is not None or kind is not None:
+            raise ValueError(f"feed {feed!r} has no release/kind rows")
+        table = _FEED_ROWS.get(feed)
+        if table is None:
+            raise ValueError(f"not a logical feed name: {feed!r}")
+        if table not in self.table_names():
+            return 0
+        return int(self._db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])  # noqa: S608 - fixed name
+
+    def _has_feed_checks(self) -> bool:
+        return self._db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'feed_checks'"
+                                ).fetchone() is not None
 
     def condition(self, feed: FeedName, url: str, *, now: datetime):
         """NEXT 446: the Validators to send for `url`, or None (a plain GET). Only when the feed has a complete meta

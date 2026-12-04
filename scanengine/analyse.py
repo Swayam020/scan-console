@@ -4,11 +4,9 @@ from datetime import date
 from pathlib import Path
 
 from scanengine import coverage as cov
-from scanengine import cdn, certs, earlier_roles, eol, hvwords, inventory, likely_roles, loginread, rulestats, rules, samehost, vulns, \
-    webfind, webkev
-from scanengine import cdn, certs, devicewords, earlier_roles, eol, hvwords, inventory, likely_roles, rulestats, rules, \
-    samehost, vulns, webfind, webkev
-from scanengine.diff import diff, failed_version_hosts, previous_run, versions_left_out
+from scanengine import cdn, certs, devicewords, earlier_roles, eol, hvwords, inventory, likely_roles, loginread, rulestats, rules, \
+    samehost, sharedkey, vulns, webfind, webkev
+from scanengine.diff import baseline_gap, diff, failed_version_hosts, previous_run, versions_left_out
 from scanengine.oui import FIX
 from scanengine.run import check_schema
 from scanengine.scope import Scope
@@ -57,20 +55,23 @@ def _with_fleet(findings: list[dict], run_dir: Path, devices: list[dict], scope:
 def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
             target_range: str, profile: str, site_rules: Path | None = None,
             coverage: cov.CoverageConfig | None = None, scope_sha256: str | None = None,
-            exceptions=None, today: date | None = None) -> dict:
+            exceptions=None, today: date | None = None, devices: list[dict] | None = None) -> dict:
     """site_rules: a site's rules.yml, layered over config/rules.yml (spec §8b); None = default.
     coverage: the site's `coverage:` config for the fleet finding; None = the product defaults.
     scope_sha256: the site's scope files hashed now (site.scope_sha256), recorded with the fleet
     findings and compared with run.json's approval hash.
     exceptions: the site's loaded exception items (`scanengine/exceptions`), counted into
     rule-stats.json and nothing else — an exception annotates, never rewrites a finding; None = the
-    site has none. today: the date those items are counted as of; None = today."""
+    site has none. today: the date those items are counted as of; None = today.
+    devices: NEXT 513, the vulns step's already-built merged inventory (pipeline); None = build it
+    here as every other caller does. Reusing it avoids a second inventory build in one run."""
     # the table is kept, not inlined: its `errors` say which cdn.yml entries were refused, and a
     # refusal the reader never sees reads as a clean table
     cdn_table = cdn.load(config_dir / "cdn.yml")
     # NEXT 401: one machine on two addresses (the same SSH host keys) is one device in what a reader counts; after build,
     # never in it (the fragile marks and the guard's plan read build as before)
-    devices = samehost.merge(inventory.build(run_dir, oui_table, scope, cdn_table))
+    if devices is None:
+        devices = samehost.merge(inventory.build(run_dir, oui_table, scope, cdn_table))
     vulns.attach(devices, vulns.load_vulns(run_dir))   # the vulns step's rows, for vuln_* rules
     ruleset = rules.load_layers(config_dir / "rules.yml", site_rules)
     rules.assign_roles(devices, ruleset.roles)
@@ -126,11 +127,17 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
         findings, login_notes = loginread.apply(findings, devices, run_dir)
     except Exception as exc:                              # same rule as eol: says not done, analyse goes on
         login_notes = [f"default-login check not done: {type(exc).__name__}"]
+    # NEXT 417: a shared SSH host key on 3+ devices, or on 2 with different names; after 401's merge
+    try:
+        findings = sharedkey.apply(findings, devices)
+        sharedkey_notes = []
+    except Exception as exc:                          # same rule as eol and loginread: says not done, analyse goes on
+        sharedkey_notes = [f"shared host key check not done: {type(exc).__name__}"]
     findings = sorted(findings, key=lambda f: rules.SEVERITIES.index(f["severity"]))
     (run_dir / "inventory.json").write_text(json.dumps(devices, indent=1))
     (run_dir / "findings.json").write_text(json.dumps(
         {"findings": findings, "rule_errors": ruleset.errors, "cdn_errors": cdn_table.errors,
-         "warnings": ([] if oui_table else [NO_VENDOR_TABLE]) + web_kev_notes + eol_notes + login_notes,
+         "warnings": ([] if oui_table else [NO_VENDOR_TABLE]) + web_kev_notes + eol_notes + login_notes + sharedkey_notes,
          **({"cert_notes": cert_notes} if cert_notes is not None else {}),
          # NEXT 270: entries config/likely-roles.yml refused, only when there are some (a refused entry guesses nothing)
          **({"likely_role_errors": likely_errors} if likely_errors else {})}, indent=1))
@@ -141,6 +148,8 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
         site=str(_run_record(run_dir).get("site") or ""), run_id=run_dir.name))
     prev = previous_run(run_dir, target_range, profile)
     result = {"previous": prev.name if prev else None}
+    if prev is None and (why := baseline_gap(run_dir, target_range, profile)):
+        result["previous_why"] = why      # an earlier run exists but is no baseline: the analyst gap and the report say why
     if prev:
         result |= diff(json.loads((prev / "inventory.json").read_text()), devices,
                        failed_version_hosts(prev), baseline_left_out=versions_left_out(prev))

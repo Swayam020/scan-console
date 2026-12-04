@@ -289,9 +289,106 @@ def test_n8_the_365_day_edge(tmp_path, monkeypatch, days, severity):
     assert mine(data)["end-of-life:nginx-1.18"]["severity"] == severity
 
 
-def test_n9_the_shipped_table_reads_nothing_until_r20_verifies_it():
-    """Flip this pin in the commit that sets `verified: true` from the laptop's R20 note (403-RULINGS 4)."""
-    assert eol.load() == {} and eol.load_all()
+def test_n9_the_shipped_table_is_the_r20_verified_table():
+    """403-RULINGS 4 / R20 (research/notes/R20-eol-dates.md, approved 4 Dec): R20 checked every date of the four
+    products in the file, so they read `verified: true` and load() reads them all; lighttpd and OpenSSH stay out."""
+    assert set(eol.load()) == {"kubernetes", "vmware-esxi", "nginx", "apache-httpd"}
+    assert set(eol.load_all()) == set(eol.load())
+    assert all(p["verified"] for p in eol.load_all().values())
+
+
+# --- NEXT 403a: the R20 dates are in the shipped table, and a run sees them ----------------------------------------------
+
+def test_the_r20_dates_are_the_shipped_dates():
+    """R20's table (research/notes/R20-eol-dates.md rows 20-41): the four Kubernetes corrections, 1.34 added,
+    nginx 1.28 and 1.10-1.16 added; every other cycle keeps the date R20 confirmed."""
+    t = eol.load_all()
+    assert t["kubernetes"]["cycles"] == {
+        "1.25": date(2023, 10, 28), "1.26": date(2024, 2, 28), "1.27": date(2024, 7, 16),
+        "1.28": date(2024, 10, 22), "1.29": date(2025, 2, 28), "1.30": date(2025, 7, 15),
+        "1.31": date(2025, 11, 11), "1.32": date(2026, 2, 28), "1.33": date(2026, 6, 28),
+        "1.34": date(2026, 10, 27)}
+    assert t["kubernetes"]["source"] == "https://kubernetes.io/releases/"   # the vendor table, not endoflife.date
+    assert t["nginx"]["cycles"] == {
+        "1.10": date(2017, 4, 12), "1.12": date(2018, 4, 17), "1.14": date(2019, 4, 23),
+        "1.16": date(2020, 4, 20), "1.18": date(2021, 4, 20), "1.20": date(2022, 5, 24),
+        "1.22": date(2023, 4, 11), "1.24": date(2024, 4, 23), "1.26": date(2025, 4, 23),
+        "1.28": date(2026, 4, 14)}
+    assert t["vmware-esxi"]["cycles"] == {
+        "5.5": date(2018, 9, 19), "6.0": date(2020, 3, 12), "6.5": date(2022, 10, 15),
+        "6.7": date(2022, 10, 15), "7.0": date(2025, 10, 2)}
+    assert t["apache-httpd"]["cycles"] == {"2.0": date(2013, 7, 10), "2.2": date(2017, 7, 11)}
+    assert t["vmware-esxi"]["ends"] == "general-support"
+
+
+def test_r20_nginx_cycles_reach_the_finding_with_their_own_date(tmp_path):
+    """The cycles embedded gear runs (R20: 'nginx 1.16 and older (embedded gear runs these)'): each newly listed row
+    reports with its own R20 date; a cycle between two listed ones (1.17) is no finding, never 'supported'"""
+    hosts = {f"192.0.2.{10 + n}": [vport(80, "http", "nginx", v, [])]
+             for n, v in enumerate(("1.16.1", "1.14.2", "1.12.1", "1.10.3", "1.17.0", "1.28.0"))}
+    _, data = run_all(tmp_path, hosts=hosts)
+    got = mine(data)
+    assert set(got) == {f"end-of-life:nginx-{c}" for c in ("1.10", "1.12", "1.14", "1.16", "1.28")}
+    for cycle, day in (("1.10", "2017-04-12"), ("1.12", "2018-04-17"), ("1.14", "2019-04-23"),
+                       ("1.16", "2020-04-20"), ("1.28", "2026-04-14")):
+        assert day in got[f"end-of-life:nginx-{cycle}"]["action"]
+        assert [d["id"] for d in got[f"end-of-life:nginx-{cycle}"]["devices"]] == [
+            next(ip for ip, ports in hosts.items() if ports[0]["version"].startswith(cycle + "."))]
+
+
+def test_the_fixture_run_yields_the_end_of_life_finding_in_the_report(tmp_path):
+    """NEXT 403a's seen-working: a fixture run with nginx 1.16 / Kubernetes 1.27 / ESXi 7.0 versions yields the
+    end-of-life finding in the report, and an unlisted cycle yields none. The run is planted as analyse writes it and
+    the report is rendered from it (no probe, no clock)."""
+    from scanengine.report import build_context, render_main
+    from scanengine.site import load_site
+    from test_report_context import NOW, SITE, make_site
+
+    hosts = {"192.0.2.10": [vport(80, "http", "nginx", "1.16.1", [])],
+             "192.0.2.21": [vport(6443, "https", "", "", [])],
+             "192.0.2.30": [vport(443, "https", "", "", [])],
+             "192.0.2.40": [vport(80, "http", "nginx", "1.17.0", [])]}     # an unlisted cycle: no finding
+    hv = {"192.0.2.30": {"verdict": "confirmed", "kinds": ["vmware"], "why": "about",
+                         "product": {"name": "VMware ESXi", "version": "7.0.3", "build": "19482537",
+                                     "product_line": "embeddedEsx"}}}
+    run, data = run_all(tmp_path, [k8s("192.0.2.21", "v1.27.16")], hosts=hosts, hv=hv)
+    got = mine(data)
+    assert set(got) == {"end-of-life:nginx-1.16", "end-of-life:kubernetes-1.27", "end-of-life:vmware-esxi-7.0"}
+    # the report reads a finished run.json (run_all writes only what analyse needs): complete it through the engine's save
+    from scanengine.run import RunState, StageState
+    raw = json.loads((run / "run.json").read_text())
+    RunState(id="20261201_230831", range="192.0.2.0/24", profile="standard", started=raw["started"],
+             scanner_ip="192.0.2.2", privileged=True, stages={"analyse": StageState(state="done")},
+             state="done", hypervisor=raw.get("hypervisor")).save(run)
+    # the finding the report prints: title and action, in the client's words
+    make_site(tmp_path / "site")
+    ctx = build_context(run, load_site(SITE, root=tmp_path / "site"), NOW)
+    page = render_main(ctx)
+    for title, rule in (("End-of-life software: nginx 1.16", "end-of-life:nginx-1.16"),
+                        ("End-of-life software: Kubernetes 1.27", "end-of-life:kubernetes-1.27"),
+                        ("End-of-life software: VMware ESXi 7.0", "end-of-life:vmware-esxi-7.0")):
+        assert title in page and rule in page
+    assert "1.17.0" not in page                                    # unlisted cycle: nothing, nowhere
+    assert "reached its upstream end of life on 2020-04-20" in page
+    assert "reached its upstream end of life on 2024-07-16" in page
+    assert "reached the end of general support on 2025-10-02" in page
+
+
+def test_the_general_support_words_never_claim_no_fix_exists_on_the_shipped_rows():
+    """403-RULINGS: the finding text must never claim no fix exists for general-support ends (S11: technical guidance
+    runs to 2027-04-02 on ESXi 7.0)."""
+    p = eol.load_all()["vmware-esxi"]
+    f = eol._finding("vmware-esxi", "7.0", date(2025, 10, 2), date(2026, 12, 1),
+                     [("192.0.2.30", "192.0.2.30 (7.0.3, build 19482537)")], p, {})
+    assert f["action"].startswith(
+        "VMware ESXi 7.0 reached the end of general support on 2025-10-02 (https://endoflife.date/esxi): "
+        "its maker ships no regular fixes for it any more. Seen on 192.0.2.30 (7.0.3, build 19482537).")
+    assert "no fix exists" not in f["action"] and "no more security fixes" not in f["action"]
+    assert f["severity"] == "high"                                # 424 days before the run start: over 365
+    p = eol.load_all()["nginx"]
+    f = eol._finding("nginx", "1.16", date(2020, 4, 20), date(2026, 12, 1),
+                     [("192.0.2.10", "192.0.2.10:80 (1.16.1)")], p, {})
+    assert "(a Linux distribution may still patch its own build)" in f["action"]
 
 
 @pytest.mark.parametrize("extra, run", [({"carried_from": "20261101_010000"}, "20261101_010000"),

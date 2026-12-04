@@ -183,9 +183,9 @@ from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
 
-from scanengine import (accuracy, analyst, authorisation, authority, baseline, cdn, doctor, engagement, engineversion,
+from scanengine import (accuracy, analyst, authorisation, authority, baseline, cdn, devname, doctor, engagement, engineversion,
                         environment, estimate, evalcorpus,
-                        hostscope, inventory, onboarding, oui, purge, purge_delete, report,
+                        hostscope, inventory, loadavg, onboarding, oui, purge, purge_delete, report,
                         prestart, report_plan, report_vulns, resolve, rulestats, scopeprop, siem, tools, vulns)
 from scanengine import exceptions as site_exceptions
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
@@ -860,6 +860,10 @@ def _vulns_step(run_dir: Path, scope, oui_table: dict, only: frozenset | None = 
     run whose versions step was stopped): the lookup covers just the devices the console patches (feedview v_patched): an id
     or address in it, and not fragile (the site's fragile list as it reads now, as the console's); None: all of them."""
     started = now_iso()
+    try:
+        load = loadavg.snapshot()
+    except Exception:                   # noqa: BLE001 — a load read must never stop the lookup
+        load = {}
     devices = samehost.merge(inventory.build(run_dir, oui_table, scope, cdn.load(CONFIG / "cdn.yml")))   # NEXT 401: as analyse
     if only is not None:
         devices = [d for d in devices if d.get("fragile") is not True and only & {d.get("id"), *(d.get("ips") or [])}]
@@ -868,8 +872,9 @@ def _vulns_step(run_dir: Path, scope, oui_table: dict, only: frozenset | None = 
               f"as the console shows them")
     res = vulns.run_vulns(run_dir, devices)
     state = RunState.load(run_dir)
+    counts = res.counts
     stage = StageState(state=res.state, reason=res.reason, started=started, finished=now_iso(),
-                       counts=res.counts)
+                       counts=dict(load) | counts if isinstance(counts, dict) else counts)
     later = ("analyse", *POST_STAGES)
     state.stages = ({k: v for k, v in state.stages.items() if k != "vulns" and k not in later}
                     | {"vulns": stage}
@@ -920,11 +925,25 @@ def cmd_report(args) -> int:
             for path in (html_path, pdf_path, *report.annex_paths(run_dir)):    # and the annex (NEXT 168)
                 print(path)
             try:                                    # NEXT 438: a failed report stage the print just made good
-                if report.record_remade(run_dir, name, datetime.now().astimezone()):
-                    print(f"run {run_dir.name}: report stage failed -> done (recorded in the site's audit log)")
-            except OSError as exc:
+                remade = report.record_remade(run_dir, name, datetime.now().astimezone())
+            except OSError as exc:                  # the PDFs are made: a failed audit/run.json write never loses them
                 print(f"scan report: warning: the report was made, but run.json still says the report stage failed: "
                       f"{exc}", file=sys.stderr)
+                return 0
+            if remade:
+                print(f"run {run_dir.name}: report stage failed -> done (recorded in the site's audit log)")
+            else:                                   # NEXT 483: say when the stage was left failed
+                try:
+                    still_failed = getattr(RunState.load(run_dir).stages.get("report"), "state", None) == "failed"
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    # the PDFs are made: run.json changed or was corrupted between the print and this read,
+                    # so what it says now is unknown, and a traceback would only hide the good report
+                    print(f"scan report: warning: the report was made, but run.json could not be read again "
+                          f"to check the report stage: {exc}", file=sys.stderr)
+                    return 0
+                if still_failed:
+                    print(f"run {run_dir.name}: the report was made, but run.json still says the report stage failed "
+                          f"(it was not changed)")
             return 0
         finally:
             printing.release()
@@ -1086,8 +1105,7 @@ def _cves_inventory(run_dir: Path) -> tuple[dict, dict]:
         if isinstance(devices, list) else {}
     names, products = {}, {}
     for dev_id, d in by_id.items():
-        n = d.get("names") or {}
-        names[dev_id] = n.get("netbios") or n.get("rdp") or (n.get("tls") or [""])[0] or dev_id
+        names[dev_id] = devname.best_name(d) or dev_id
         for p in d.get("ports") or []:
             if isinstance(p, dict):
                 products[(dev_id, p.get("port"))] = \

@@ -397,14 +397,14 @@ def test_tools_that_are_not_a_mapping_read_as_no_baseline(tmp_path, tools):
 def test_stages_that_are_not_a_mapping_read_as_no_baseline(tmp_path):
     """N4: run.json `stages` as a list raises AttributeError inside RunState.load (run.py:218)
     while previous_run looks for the baseline. That is a corrupt run.json, which previous_run
-    already skips (test_diff.py's corrupt-run test), so the carry reads it as no baseline under
-    the existing reason, never a crash that fails this run's web stage."""
+    already skips (test_diff.py's corrupt-run test), so the carry reads it as no baseline, naming the unreadable run.json (never
+    a crash that fails this run's web stage)."""
     make_run(tmp_path, "20261113_100000", httpx=[hx()], nuclei=[nl("a")],
              services={URL: _record()}, web_counts=_counts())
     _rewrite_run_json(tmp_path, "20261113_100000", "stages", ["web"])
     base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL,
                                        scope_sha256=SCOPE)
-    assert base is None and why == "no previous same-profile, same-range run"
+    assert base is None and why == "previous run not comparable: its run.json is unreadable"
 
 
 def test_a_stages_list_at_the_second_read_is_unreadable_run_json(tmp_path, monkeypatch):

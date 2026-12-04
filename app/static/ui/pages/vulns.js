@@ -97,7 +97,9 @@ export function collect(feed, model) {
   // NEXT 461 (review r1 MUST-1): one helper names every row's product, header rows included
   const portOfRow = (r) => { const v = feed.device(r.device); return v ? v.ports.find((x) => x.port === r.port) : null; };
   const productOf = (r) => model.rowProduct(r, portOfRow(r), 'text');
-  const prodName = (r) => model.rowProduct(r, portOfRow(r), 'name');
+  // NEXT 506: the top-products panel is a headline: product + version once (the package string stays in
+  // the report's annex), not the raw port product
+  const prodName = (r) => model.rowProduct(r, portOfRow(r), 'short');
   const shortOf = (r) => model.rowProduct(r, portOfRow(r), 'short');   // note 2 item 4
   const nameOfP = (r) => model.rowProduct(r, portOfRow(r), 'nameOnly');   // the title's product
   // possible-tier rows (banner only, distro-patched, client-side, disputed) never count next to the headline: they are listed apart, each with its reason, known exploited first

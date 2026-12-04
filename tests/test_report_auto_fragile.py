@@ -6,10 +6,11 @@ inventory already flags); 192.0.2.9 (WORKSTATION) is the address the scanner jud
 import dataclasses
 import json
 import re
+from pathlib import Path
 
 import pytest
-from test_report_context import (CAMERA, DEVICES, NOW, SITE, STAGES, WORKSTATION, make_site, plant,
-                                 run_files)
+from test_report_context import (CAMERA, DEVICES, NOW, SITE, STAGES, WORKSTATION, device, make_site,
+                                 plant, port, run_files)
 
 from scanengine.intensity import SCALE, TODAY
 from scanengine.report import build_context, render_main
@@ -136,8 +137,34 @@ def test_no_ping_note_when_ttl_data_exists_or_nothing_was_asked(tmp_path, ping):
 def test_known_gaps_text(tmp_path):
     text = method_text(build(tmp_path, auto={})[1])
     assert ("Not detected yet: devices seen only over UDP (BACnet, IPMI), Nutanix hosts (Prism, 9440), "
-            "Hyper-V hosts (they look like Windows), and switches and firewalls with Dell, HPE or "
-            "Intel network cards that do not answer ping.") in text
+            "and switches and firewalls with Dell, HPE or Intel network cards that do not answer ping.") in text
+    assert "Hyper-V hosts (they look like Windows)" not in text
+
+
+def test_hyperv_is_recognised_by_port_but_not_protected_from_probes(tmp_path):
+    """NEXT 508: the limits text must agree with the report's own "Windows Hyper-V host" label."""
+    text = method_text(build(tmp_path, auto={})[1])
+    assert ("A device with Hyper-V&#39;s connection port (2179) open is identified as Windows: as a Windows computer "
+            "when 135 is open too, else labelled a likely Windows Hyper-V host. That is only a type read from the "
+            "ports, not protection: "
+            "the host is probed like Windows unless its address is on the site&#39;s fragile list.") in text
+    assert "Windows Hyper-V host" in text
+
+
+def test_port_2179_gives_the_hyperv_likely_label(tmp_path):
+    """NEXT 508: made-up device; the label the report prints comes from config/likely-roles.yml."""
+    from scanengine import likely_roles
+    table = Path(__file__).resolve().parents[1] / "config" / "likely-roles.yml"
+    rules, errors = likely_roles.load(table)
+    assert errors == []
+    d = {"id": "192.0.2.11", "ips": ["192.0.2.11"], "macs": [], "vendor": "",
+         "role": "unknown", "fragile": False, "ports": [{"port": 2179, "proto": "tcp"}]}
+    likely_roles.assign([d], rules, judged=True)
+    assert d["role_likely"]["label"] == "Windows Hyper-V host"
+    hv = {**device("192.0.2.11", ports=[port(2179)]), "role_likely": d["role_likely"]}
+    _, page = build(tmp_path, auto={}, devices=[DEVICES[0], CAMERA, hv])
+    net = re.search(r'<section class="page" id="network">(.*?)</section>', page, re.S).group(1)
+    assert "Windows Hyper-V host" in net
 
 
 def test_the_section_lists_address_signature_fact_and_probes_not_run(tmp_path):

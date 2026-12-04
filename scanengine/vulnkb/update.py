@@ -360,9 +360,11 @@ def update_kb(
                 extra = "; ".join(getattr(exc, "__notes__", []))
                 note = (f"{name} failed: {type(exc).__name__}: {exc}"
                         + (f" ({extra})" if extra else ""))
-                if isinstance(exc, OvalFormatError):
+                if isinstance(exc, OvalFormatError) and exc.empty_feed:
                     # NEXT 479 (452 nit 4): a brand-new release's USN feed may not be populated
-                    # yet; the refusal is then expected, not a broken download.
+                    # yet; the refusal is then expected, not a broken download. NEXT 518 (F9):
+                    # only when the file carried no definition at all; a floor refusal, a
+                    # malformed-id file or an uninterpretable one is not an empty new feed.
                     note += " (a brand-new release's feed may be legitimately empty)"
                 notes.append(note)
             tracker.snapshot()
