@@ -23,18 +23,18 @@ EMB, INF = tiers.EMBEDDED, tiers.INFRASTRUCTURE
 
 # --- embedded_hits (A.2, J1: search) ---------------------------------------------------------------------------------
 def test_a_clean_camera_title_is_a_hit():
-    assert lightjudge.embedded_hits(http("DS-2CD2032-I")) == ("cam-hikvision-model",)
+    assert lightjudge.embedded_hits(http("AXIS M3045-V Network Camera")) == ("cam-axis",)
 
 
 @pytest.mark.parametrize("error", ["timeout", "stopped", "reset", "too-long"])
 def test_an_errored_answer_still_holds(error):
-    assert lightjudge.embedded_hits(http("DS-2CD2032-I", error=error)) == ("cam-hikvision-model",)
+    assert lightjudge.embedded_hits(http("AXIS M3045-V Network Camera", error=error)) == ("cam-axis",)
 
 
 def test_the_hold_searches_inside_a_longer_text():
     """J1: search, not fullmatch: text around the product form still holds (never promotes)."""
-    assert lightjudge.embedded_hits(http("Welcome to DS-2CD2032-I live view")) == ("cam-hikvision-model",)
-    assert lightjudge.promotion_ids("title", "Welcome to DS-2CD2032-I live view") == ()
+    assert lightjudge.embedded_hits(http("Welcome to AXIS M3045-V Network Camera live view")) == ("cam-axis",)
+    assert lightjudge.promotion_ids("title", "Welcome to AXIS M3045-V Network Camera live view") == ()
 
 
 def test_a_server_header_hit_and_a_truncated_answer_hold():
@@ -51,8 +51,8 @@ def test_a_certificate_name_holds():
 
 
 def test_an_ssh_line_is_searched_too():
-    reads = ssh(b"SSH-2.0-OpenSSH_9.6 Dahua IPC-HDW2431T-AS\r\n")
-    assert lightjudge.embedded_hits(reads) == ("cam-dahua-model",)
+    reads = ssh(b"SSH-2.0-OpenSSH_9.6 AXIS M3045-V Network Camera\r\n")
+    assert lightjudge.embedded_hits(reads) == ("cam-axis",)
 
 
 def test_an_ssh_line_is_searched_as_utf8_too():
@@ -84,17 +84,17 @@ def test_anything_it_cannot_read_is_none(reads):
 
 def test_an_internal_error_is_none(monkeypatch):
     monkeypatch.setattr(lightjudge, "_clean", lambda *a, **k: 1 / 0)
-    assert lightjudge.embedded_hits(http("DS-2CD2032-I")) is None
+    assert lightjudge.embedded_hits(http("AXIS M3045-V Network Camera")) is None
 
 
 # --- errored_tiers (343-T4-PICKS (1)) --------------------------------------------------------------------------------------
 def test_an_errored_text_that_fullmatches_gives_its_tier():
     assert lightjudge.errored_tiers(http("FortiGate", error="timeout")) == frozenset({INF})
-    assert lightjudge.errored_tiers(http("DS-2CD2032-I", error="reset")) == frozenset({EMB})
+    assert lightjudge.errored_tiers(http("AXIS M3045-V Network Camera", error="reset")) == frozenset({EMB})
 
 
 def test_a_clean_answer_gives_nothing():
-    assert lightjudge.errored_tiers(http("FortiGate") | http("DS-2CD2032-I", port=8080)) == frozenset()
+    assert lightjudge.errored_tiers(http("FortiGate") | http("AXIS M3045-V Network Camera", port=8080)) == frozenset()
 
 
 def test_an_errored_text_with_no_fullmatch_gives_nothing():

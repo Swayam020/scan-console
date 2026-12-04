@@ -443,7 +443,7 @@ def test_no_template_basis_for_an_infrastructure_device_with_no_earning_class(tm
 
 
 @pytest.mark.parametrize("ip, earned, products, live", [
-    (CAM, "printer", ("cam-hikvision-model",), True),      # the pen's pin: a camera product known, earned printer
+    (CAM, "printer", ("cam-hikvision-server",), True),      # the pen's pin: a camera product known, earned printer
     (NET, "network", ("hv-esxi",), False),
     (NET, "hypervisor", ("net-fortigate",), False),
 ])

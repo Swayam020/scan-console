@@ -63,10 +63,8 @@ def test_a_combined_case_and_dash_variant_holds(row_id):
 # --- entity-escaped dashes and zero-width characters (pen Q2) ---------------------------------------------------------
 @pytest.mark.parametrize("row_id,text", [
     ("prn-brother-ews", "Brother HL&#45;L2350DW series"),
-    ("cam-hikvision-model", "DS&#45;2CD2143G0-I"),
     ("cam-hikvision-server", "Hikvision&#8211;Webs"),
     ("cam-axis", "AXIS M3045&#45;V Network Camera"),
-    ("cam-dahua-model", "IPC&#45;HDW2431T-AS"),
 ])
 def test_an_entity_escaped_dash_still_holds_and_never_promotes(row_id, text):
     field, _ = PROMO_HIT[row_id]
@@ -77,7 +75,7 @@ def test_an_entity_escaped_dash_still_holds_and_never_promotes(row_id, text):
 
 @pytest.mark.parametrize("row_id,text", [
     ("prn-hp-ews", "HP Color Laser\u200bJet Pro MFP M479fdw"),
-    ("cam-hikvision-model", "DS\u200b-2CD2143G0-I"),
+    ("cam-axis", "AXIS M3045-\u200bV Network Camera"),
     ("cam-hikvision-server", "Hikvision-\u200bWebs"),
 ])
 def test_a_zero_width_character_inside_a_hit_still_holds_and_never_promotes(row_id, text):
@@ -93,7 +91,7 @@ def test_a_certificate_name_holds_through_case_dash_and_fold():
 
 
 def test_an_ssh_banner_holds_through_case_dash_and_fold():
-    assert lightjudge.embedded_hits(ssh(b"SSH-2.0-x dAhuA iPc\xe2\x80\x93hDW2431T-AS\r\n")) == ("cam-dahua-model",)
+    assert lightjudge.embedded_hits(ssh(b"SSH-2.0-x aXiS m3045\xe2\x80\x93v NeTwOrK CaMeRa\r\n")) == ("cam-axis",)
 
 
 # --- the hold widens: an errored answer's variant holds too (A.2: whatever its error) ---------------------------------

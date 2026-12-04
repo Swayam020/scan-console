@@ -307,49 +307,53 @@ def test_ot_near_misses_are_not_found_in_any_field(row_id):
 
 PROMO_HIT = {
     "net-mikrotik-webfig": ("title", "RouterOS router configuration page"),
+    "net-mikrotik-swos": ("title", "MikroTik SwOS"),
     "net-mikrotik-ssh": ("banner", "SSH-2.0-ROSSSH"),
-    "net-juniper-jweb": ("title", "Log In - Juniper Networks Web Management"),
+    "net-juniper-jweb": ("title", "Log In - Juniper Web Device Manager"),
     "net-fortigate": ("title", "FortiGate 60E"),
     "net-cisco-ios-ssh": ("banner", "SSH-1.99-Cisco-1.25"),
-    "net-cisco-ios-server": ("server", "cisco-IOS"),
-    "net-cisco-nxos": ("title", "Cisco NX-OS"),
+    "net-cisco-ios-server": ("server", "cisco-IOS/12.1 HTTP-server/1.0(1)"),
     "net-ubiquiti-edgeos": ("title", "EdgeOS"),
+    "net-ubiquiti-edgeswitch": ("title", "Ubiquiti EdgeSwitch"),
     "net-ubiquiti-unifi": ("title", "UniFi Network"),
+    "net-ubiquiti-usg": ("title", "UniFi Security Gateway"),
     "net-pfsense": ("title", "pfSense - Login"),
+    "net-pfsense-plus": ("title", "Netgate pfSense Plus - Login"),
     "net-opnsense": ("title", "Login | OPNsense"),
-    "hv-esxi": ("title", "VMware ESXi 7.0.3"),
-    "hv-vcenter": ("title", "vSphere Client"),
+    "net-opnsense-short": ("title", "| OPNsense"),
+    "hv-esxi": ("title", '" + ID_EESX_Welcome + "'),
+    "hv-vcenter": ("title", '" + ID_VC_Welcome + "'),
     "hv-proxmox": ("title", "pve1.example.com - Proxmox Virtual Environment"),
     "hv-proxmox-api": ("server", "pve-api-daemon/3.0"),
-    "prn-hp-ews": ("title", "HP Color LaserJet Pro MFP M479fdw"),
+    "prn-hp-ews": ("title", "HP LaserJet M1536dnf MFP\xa0\xa0\xa0192.0.2.1"),
     "prn-brother-ews": ("title", "Brother HL-L2350DW series"),
-    "cam-hikvision-model": ("title", "DS-2CD2143G0-I"),
     "cam-hikvision-server": ("server", "Hikvision-Webs"),
     "cam-axis": ("title", "AXIS M3045-V Network Camera"),
-    "cam-dahua-model": ("title", "IPC-HDW2431T-AS"),
 }
 PROMO_NEAR = {
     "net-mikrotik-webfig": ("title", "MikroTik tips and tricks blog"),
+    "net-mikrotik-swos": ("title", "MikroTik SwOS guide"),
     "net-mikrotik-ssh": ("banner", "SSH-2.0-ROSSSHX"),
     "net-juniper-jweb": ("title", "Juniper Berry Farm"),
     "net-fortigate": ("title", "FortiGate firewall review"),
     "net-cisco-ios-ssh": ("banner", "SSH-2.0-Cisco_Systems"),
     "net-cisco-ios-server": ("server", "cisco-IOS-XE-fan"),
-    "net-cisco-nxos": ("title", "Cisco NX-OS release notes"),
     "net-ubiquiti-edgeos": ("title", "EdgeOS tutorial"),
+    "net-ubiquiti-edgeswitch": ("title", "Ubiquiti EdgeSwitch user guide"),
     "net-ubiquiti-unifi": ("title", "UniFi Protect"),
+    "net-ubiquiti-usg": ("title", "UniFi Security Gateway review"),
     "net-pfsense": ("title", "pfSense documentation"),
+    "net-pfsense-plus": ("title", "pfSense Plus - Login"),
     "net-opnsense": ("title", "OPNsense forum"),
+    "net-opnsense-short": ("title", "| OPNsense forum"),
     "hv-esxi": ("title", "VMware ESXi download"),
     "hv-vcenter": ("title", "vSphere Client download"),
     "hv-proxmox": ("title", "Proxmox Virtual Environment documentation"),
     "hv-proxmox-api": ("server", "pve-api-daemon"),
     "prn-hp-ews": ("title", "HP LaserJet drivers download"),
     "prn-brother-ews": ("title", "Brother Bear"),
-    "cam-hikvision-model": ("title", "Hikvision"),
     "cam-hikvision-server": ("server", "Hikvision"),
     "cam-axis": ("title", "Axis Bank"),
-    "cam-dahua-model": ("title", "Dahua"),
 }
 VENDORS = ["MikroTik", "Juniper", "Juniper Networks", "Fortinet", "Cisco", "Cisco Systems", "Ubiquiti", "Netgate",
            "Deciso", "VMware", "Proxmox", "HP", "Hewlett-Packard", "Brother", "Hikvision", "HIKVISION", "Axis", "AXIS",
@@ -491,20 +495,39 @@ def test_n3_the_pattern_source_note_says_what_a_wrong_pattern_can_do():
 
 AGE_HIT = {
     "age-dropbear": [("dropbear", "2012.55"), ("dropbear", "2016.74"), ("Dropbear", "2014.63"),
-                     ("dropbear", "2014.63-ubnt"), ("dropbear", "2014.63.1"), ("dropbear", "2016.74x")],
+                     ("dropbear", "2014.63-ubnt"), ("dropbear", "2014.63.1"), ("dropbear", "2016.74x"),
+                     ("dropbear", "0.52"), ("Dropbear", "0.49")],
     "age-boa": [("Boa", "0.94.14rc21"), ("Boa", "0.94.13"), ("boa", None), ("BOA", "1.0")],
-    "age-rompager": [("RomPager", "4.07"), ("RomPager", "4.51"), ("RomPager", "2.10"), ("rompager", "4"),
+    "age-rompager": [("RomPager", "4.07"), ("RomPager", "4.33"), ("RomPager", "2.10"), ("rompager", "4"),
                      ("Allegro-RomPager", "4.07"), ("Allegro-Software-RomPager", "4.06")],
+    "age-lighttpd": [("lighttpd", "1.4.16"), ("lighttpd", "1.4.35"), ("lighttpd", "1.4.43"),
+                     ("lighttpd", "1.4.44"), ("lighttpd", "1.4.0"), ("lighttpd", "1.4.15")],
+    "age-thttpd": [("thttpd", "2.20c"), ("thttpd", "2.25b"), ("thttpd", "2.26"), ("thttpd", "2.27")],
+    "age-mini-httpd": [("mini_httpd", "1.19"), ("mini_httpd", "1.25")],
+    "age-goahead": [("GoAhead", "2.1"), ("goahead", "2.5")],
+    "age-goahead-webs": [("GoAhead-Webs", "2.1"), ("goahead-webs", "2.5")],
 }
 AGE_NEAR = {
-    "age-dropbear": [("dropbear", "2017.75"), ("dropbear", "2022.83"), ("dropbear", "0.52"), ("dropbear", None),
+    "age-dropbear": [("dropbear", "2017.75"), ("dropbear", "2022.83"), ("dropbear", None),
                      ("dropbear", "2014.12345"), ("dropbear", "x2014.63"), ("dropbear", "12014.63"),
                      ("dropbear", "2027.01"), ("dropbear", "1989.01"), ("dropbear", "2017.75-ubnt"),
                      ("dropbear", "14.63"), ("dropbearx", "2012.55"), ("vendor-dropbearx", "2012.55")],
     "age-boa": [("Boater", "1.0"), ("boa-constrictor", "1.0"), ("Boas", "0.94"), ("Boa_x", "1.0")],
-    "age-rompager": [("RomPager", "5.40"), ("RomPager", "10.0"), ("RomPager", "abc"), ("RomPager", None),
+    "age-rompager": [("RomPager", "4.34"), ("RomPager", "4.51"), ("RomPager", "5.40"), ("RomPager", "10.0"),
+                     ("RomPager", "abc"), ("RomPager", None),
                      ("RomPager", ""), ("RomPagerX", "4.07"), ("Allegro-RomPagerX", "4.07"),
                      ("RomPager-Allegro", "4.07"), ("Allegro-Software-RomPager", "5.40")],
+    "age-lighttpd": [("lighttpd", "1.4.45"), ("lighttpd", "1.4.85"),
+                     ("lighttpd", "1.5.0"), ("lighttpd", "2.0"), ("lighttpd", None), ("lighttpd", "junk"),
+                     ("lighttpdX", "1.4.35")],
+    "age-thttpd": [("thttpd", "2.28"), ("thttpd", "2.29"), ("thttpd", "2.30"), ("thttpd", None),
+                   ("thttpd", "junk"), ("thttpdX", "2.25b")],
+    "age-mini-httpd": [("mini_httpd", "1.27"), ("mini_httpd", "1.30"), ("mini_httpd", "1.31"),
+                      ("mini_httpd", None), ("mini_httpd", "junk"), ("mini_httpdX", "1.25")],
+    "age-goahead": [("GoAhead", "3.6.4"), ("GoAhead", "4.0"), ("GoAhead", "5.0.1"), ("GoAhead", "1.9"),
+                   ("GoAhead", None), ("GoAhead", "junk"), ("GoAheadX", "2.1")],
+    "age-goahead-webs": [("GoAhead-Webs", "3.6.4"), ("GoAhead-Webs", "4.0"), ("GoAhead-Webs", None),
+                        ("GoAhead-Webs", "junk"), ("GoAhead-WebsX", "2.1")],
 }
 
 
@@ -513,10 +536,14 @@ def test_every_age_row_has_a_hit_and_a_near_miss():
     assert set(AGE_HIT) == ids == set(AGE_NEAR)
 
 
-def test_the_settled_rows_only():
-    """Pen Q1: no release years from memory. lighttpd, thttpd, mini_httpd and GoAhead wait for research request R21."""
-    assert {r.product for r in OLD_SOFTWARE} == {"dropbear", "boa", "rompager"}
-    for product in ("lighttpd", "thttpd", "mini_httpd", "GoAhead", "GoAhead-Webs", "OpenSSH", "Apache", "nginx"):
+def test_the_r21_rows_only():
+    """R21 (4 Dec 2026): VERIFIED/PARTIAL rows only; UNVERIFIED rows (GoAhead 3.x before 3.6.5, RomPager 4.34+/5.x)
+    stay out, so they keep the unknown-age answer."""
+    assert {r.product for r in OLD_SOFTWARE} == {"dropbear", "boa", "rompager", "lighttpd", "thttpd",
+                                                 "mini_httpd", "goahead", "goahead-webs"}
+    for product in ("GoAhead", "GoAhead-Webs", "Allegro-Software-RomPager"):
+        assert not is_old(product, "3.6.4" if "goahead" in product.lower() else "4.34", RUN), product
+    for product in ("OpenSSH", "Apache", "nginx"):
         assert not is_old(product, "1.0", RUN), product
 
 
@@ -562,7 +589,9 @@ def test_the_table_shape_maps_version_ranges_to_years():
 @pytest.mark.parametrize("banner, server, old", [
     (b"SSH-2.0-dropbear_2012.55\r\n", None, True), (b"SSH-2.0-dropbear_2019.78\r\n", None, False),
     (None, "Boa/0.94.14rc21", True), (None, "RomPager/4.07 UPnP/1.0", True), (None, "RomPager/5.40", False),
-    (None, "lighttpd/1.4.35", False), (None, "Apache/2.2.3 (CentOS) Boa/0.94", True)])
+    (None, "lighttpd/1.4.35", True), (None, "lighttpd/1.4.44", True), (None, "lighttpd/1.4.45", False),
+    (None, "GoAhead-Webs/2.1", True),
+    (None, "Apache/2.2.3 (CentOS) Boa/0.94", True)])
 def test_judge_finds_old_software_in_banners_and_server_headers(banner, server, old):
     reads = {**(ssh(banner) if banner else {}), **(http(server=server) if server else {})}
     assert judge(reads, RUN).old_software is old
@@ -576,7 +605,7 @@ def test_judge_takes_the_run_date_it_is_given():
 
 @pytest.mark.parametrize("reads", [
     ssh(b"SSH-2.0-dropbear_2014.63-ubnt\r\n"), ssh(b"SSH-2.0-dropbear_2012.55-vendor_build\r\n"),
-    http(server="Allegro-Software-RomPager/4.06"), http(server="Allegro-RomPager/4.51 UPnP/1.0")])
+    http(server="Allegro-Software-RomPager/4.06"), http(server="Allegro-RomPager/4.33 UPnP/1.0")])
 def test_s4_suffixed_dropbear_and_vendor_prefixed_rompager_are_old(reads):
     """r1 S4 (the pen's cautious reading; settled rows only): a Dropbear version is judged on its leading YYYY.nn, and
     a product token on its last "-" part, so a vendor suffix or prefix cannot hide old software."""
@@ -1123,7 +1152,7 @@ def test_r2_nit3_a_format_character_next_to_a_word_is_still_a_boundary():
 
 
 @pytest.mark.parametrize("title", ["Edge​OS", "Edge\xadOS", "FortiGate VM64‐KVM", "UniFi‐OS",
-                                   "Login ‐ Juniper Networks Web Management"])
+                                   "Login ‐ Juniper Web Device Manager"])
 def test_r2_nit3_promotion_text_is_not_normalised(title):
     assert promotion_ids("title", title) == (), title
     assert judge(http(title=title), RUN) == Reads(), title

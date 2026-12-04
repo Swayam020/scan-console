@@ -256,8 +256,8 @@ def test_after_a_promotion_the_products_class_alone(pattern, tier, want):
     (tiers.INFRASTRUCTURE, "network", (), True),
     (tiers.INFRASTRUCTURE, "network", ("net-fortigate",), True),
     (tiers.INFRASTRUCTURE, "hypervisor", ("hv-esxi",), True),
-    (tiers.EMBEDDED, "camera", ("cam-hikvision-model",), True),
-    (tiers.EMBEDDED, "printer", ("cam-hikvision-model",), False),      # the pen's pin: a camera product, earned printer
+    (tiers.EMBEDDED, "camera", ("cam-hikvision-server",), True),
+    (tiers.EMBEDDED, "printer", ("cam-hikvision-server",), False),      # the pen's pin: a camera product, earned printer
     (tiers.INFRASTRUCTURE, "network", ("hv-esxi",), False),
     (tiers.INFRASTRUCTURE, "hypervisor", ("net-fortigate",), False),
     (tiers.INFRASTRUCTURE, "network", ("net-fortigate", "hv-esxi"), False),

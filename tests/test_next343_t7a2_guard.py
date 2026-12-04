@@ -263,7 +263,7 @@ def test_an_errored_text_of_another_tier_vetoes_the_promotion(g, wire, monkeypat
     build(g)
     wire["answers"][(RT, 80, "http")] = ok("http", title="EdgeOS")
     wire["answers"][(RT, 8080, "http")] = LightAnswer(kind="http", error="timeout", answered=True,
-                                                       title="DS-2CD2032-I")
+                                                       title="AXIS M3045-V Network Camera")
     read_all(g, RT)
     assert g.tier_of(RT) == TF
 
@@ -309,7 +309,7 @@ def test_mixed_infrastructure_and_camera_hits_hold(g, wire):
     """I-CEIL-12."""
     build(g)
     wire["answers"][(FW, 22, "ssh")] = ok("ssh", banner=b"SSH-2.0-ROSSSH\r\n")
-    wire["answers"][(FW, 443, "http")] = ok("http", title="DS-2CD2032-I", scheme="https")
+    wire["answers"][(FW, 443, "http")] = ok("http", title="AXIS M3045-V Network Camera", scheme="https")
     read_all(g, FW)
     assert entry(g, FW)["held"] == "camera" and g.tier_of(FW) == LA
 

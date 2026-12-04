@@ -459,8 +459,10 @@ class AgeRow:
             return True
         if self.self_dating:                # the leading YYYY.nn, then a non-digit or the end (r1 S4)
             found = _SELF_DATED.match(version) if type(version) is str else None
-            year = int(found.group(1)) if found else None
-            return year is not None and FIRST_YEAR <= year <= run_year - OLD_YEARS
+            if found is not None:
+                year = int(found.group(1))
+                return FIRST_YEAR <= year <= run_year - OLD_YEARS
+            # no YYYY.nn: fall through to the row's ranges (Dropbear 0.xx, R21 PARTIAL)
         parsed = _version(version)
         if parsed is None:
             return False
@@ -471,14 +473,37 @@ class AgeRow:
 
 
 OLD_SOFTWARE = (
-    # [J] settled (pen, 343-T4): Dropbear versions since the YYYY.nn scheme are self-dating; 0.xx versions have no year
-    AgeRow("age-dropbear", "dropbear", self_dating=True, source="[J] self-dating YYYY.nn (pen 343-T4)"),
+    # R21 (research/notes/R21-old-server-release-years.md, 4 Dec 2026): VERIFIED/PARTIAL rows only; UNVERIFIED stays out.
+    # [J] settled (pen, 343-T4): Dropbear versions since the YYYY.nn scheme are self-dating; R21 adds 0.xx (PARTIAL)
+    AgeRow("age-dropbear", "dropbear", self_dating=True,
+           ranges=(VersionRange((0,), (1,), old=True),),
+           source="R21 VERIFIED self-dating + PARTIAL 0.xx (pre-2011); pen 343-T4"),
     # [J] settled (pen, 343-T4): no Boa release after 0.94.14rc21 (about 2005), so every Boa is old
     AgeRow("age-boa", "boa", any_version_old=True, source="[J] no release after 0.94.14rc21, about 2005 (pen 343-T4)"),
-    # [J] settled (pen, 343-T4): a RomPager major version below 5 is old
-    AgeRow("age-rompager", "rompager", ranges=(VersionRange((0,), (5,), old=True),),
-           source="[J] major version below 5 is old (pen 343-T4)"),
-    # lighttpd, thttpd, mini_httpd and GoAhead wait for research request R21 (their years); they come as ranges
+    # R21: RomPager < 4.34 (PARTIAL); 4.34+ and 5.x are UNVERIFIED, so they stay out
+    AgeRow("age-rompager", "rompager",
+           ranges=(VersionRange((0,), (4, 34), year=2005),), source="R21 PARTIAL: RomPager before 4.34 (2005)"),
+    # R21: lighttpd 1.4.16-1.4.43 (VERIFIED) and 1.4.0-1.4.15 (PARTIAL) are old; 1.4.44 (2016-12-24) keeps its
+    # true year 2016: old for every 2026 run, at most 3 weeks early (pen Q1: caution starts sooner, never later)
+    AgeRow("age-lighttpd", "lighttpd",
+           ranges=(VersionRange((1, 4, 0), (1, 4, 45), year=2016),),
+           source="R21 VERIFIED 1.4.16-1.4.44 + PARTIAL 1.4.0-1.4.15"),
+    # R21: thttpd through 2.27 (PARTIAL); 2.28/2.29 (2018) are not old, 2.30+ UNVERIFIED. <=2.25b takes the
+    # earliest year of its 2001-2005 range (pen Q1: caution from 2011)
+    AgeRow("age-thttpd", "thttpd",
+           ranges=(VersionRange((0,), (2, 26), year=2001), VersionRange((2, 26), (2, 28), year=2015)),
+           source="R21 PARTIAL: thttpd <=2.25b (2001-2005), 2.26/2.27 (2015)"),
+    # R21: mini_httpd through 1.25 (PARTIAL); 1.27-1.30 (2017-2018) are not old
+    AgeRow("age-mini-httpd", "mini_httpd",
+           ranges=(VersionRange((0,), (1, 26), year=2016),),
+           source="R21 PARTIAL: mini_httpd <=1.25 (2005-2016)"),
+    # R21: GoAhead 2.x (PARTIAL); 3.x before 3.6.5 UNVERIFIED, 4.x/5.x too new
+    AgeRow("age-goahead", "goahead",
+           ranges=(VersionRange((2,), (3,), year=2002),),
+           source="R21 PARTIAL: GoAhead 2.x (2.1 by 2002)"),
+    AgeRow("age-goahead-webs", "goahead-webs",
+           ranges=(VersionRange((2,), (3,), year=2002),),
+           source="R21 PARTIAL: GoAhead Webs 2.x (2.1 by 2002)"),
 )
 _AGE_BY_PRODUCT = {row.product: row for row in OLD_SOFTWARE}
 
@@ -590,41 +615,48 @@ MEMORY = ("product string from memory, not checked against a capture offline: a 
           " pattern too broad can cause one, so the laptop checks every pattern against real devices before T11 [J]")
 PROMOTION_PATTERNS = (
     _p("net-mikrotik-webfig", "title", "RouterOS router configuration page", INFRA, f"MikroTik WebFig; {MEMORY}"),
+    _p("net-mikrotik-swos", "title", "MikroTik SwOS", INFRA, f"MikroTik SwOS switch; {MEMORY}"),
     _p("net-mikrotik-ssh", "banner", r"SSH-2\.0-ROSSSH", INFRA, f"MikroTik RouterOS's own SSH server; {MEMORY}"),
-    _p("net-juniper-jweb", "title", "(?:Log In - )?Juniper Networks Web Management", INFRA,
+    _p("net-juniper-jweb", "title", "(?:Log In - )?Juniper Web Device Manager", INFRA,
        f"Juniper JUNOS J-Web; {MEMORY}"),
     _p("net-fortigate", "title", "FortiGate(?: [0-9]{2,4}[A-Z]{0,2}| VM64(?:-[A-Z]{2,8})?)?", INFRA,
        f"FortiGate admin page, alone or with a model; {MEMORY}"),
     _p("net-cisco-ios-ssh", "banner", r"SSH-(?:2\.0|1\.99)-Cisco-[0-9]{1,2}\.[0-9]{1,3}", INFRA,
        f"Cisco IOS's SSH server (Cisco-1.25); {MEMORY}"),
-    _p("net-cisco-ios-server", "server", "cisco-IOS", INFRA, f"Cisco IOS HTTP server; {MEMORY}"),
-    _p("net-cisco-nxos", "title", "Cisco NX-OS", INFRA, f"Cisco NX-OS web page; {MEMORY}"),
+    _p("net-cisco-ios-server", "server", r"cisco-IOS(?:/[0-9]{1,3}(?:\.[0-9]{1,3}(?:\.[0-9]{1,3})?)?)?"
+       r"(?: HTTP-server/[0-9]{1,3}(?:\.[0-9]{1,3})?(?:\([0-9]{1,3}\))?)?",
+       INFRA, f"Cisco IOS HTTP server; R21 versioned form; {MEMORY}"),
     _p("net-ubiquiti-edgeos", "title", "EdgeOS", INFRA, f"Ubiquiti EdgeRouter; {MEMORY}"),
+    _p("net-ubiquiti-edgeswitch", "title", "Ubiquiti EdgeSwitch", INFRA, f"Ubiquiti EdgeSwitch; {MEMORY}"),
     _p("net-ubiquiti-unifi", "title", "UniFi(?: OS| Network)?", INFRA,
        f"Ubiquiti UniFi console (not UniFi Protect or Video: cameras); {MEMORY}"),
+    _p("net-ubiquiti-usg", "title", "UniFi Security Gateway", INFRA, f"Ubiquiti UniFi Security Gateway; {MEMORY}"),
     _p("net-pfsense", "title", "pfSense(?: - Login)?", INFRA, f"pfSense login; {MEMORY}"),
+    _p("net-pfsense-plus", "title", "Netgate pfSense Plus - Login", INFRA, f"Netgate pfSense Plus login; {MEMORY}"),
     _p("net-opnsense", "title", r"Login \| OPNsense", INFRA, f"OPNsense login; {MEMORY}"),
-    _p("hv-esxi", "title", r"VMware ESXi(?: [0-9]{1,2}\.[0-9]{1,2}(?:\.[0-9]{1,2})?)?|VMware Host Client", INFRA,
-       f"VMware ESXi welcome page or host client; {MEMORY}"),
-    _p("hv-vcenter", "title", "(?:VMware )?vSphere Client|VMware vCenter Server(?: Appliance)?|ID_VC_Welcome", INFRA,
-       f"VMware vCenter; {MEMORY}"),
+    _p("net-opnsense-short", "title", r"\| OPNsense", INFRA, f"OPNsense login (short title); {MEMORY}"),
+    _p("hv-esxi", "title", r'VMware ESXi(?: [0-9]{1,2}\.[0-9]{1,2}(?:\.[0-9]{1,2})?)?|VMware Host Client'
+       r'|" [+] ID_EESX_Welcome [+] "', INFRA,
+       f"VMware ESXi welcome page, host client, or the raw JS-literal welcome title; {MEMORY}"),
+    _p("hv-vcenter", "title", '(?:VMware )?vSphere Client|VMware vCenter Server(?: Appliance)?|'
+       r'" [+] ID_VC_Welcome [+] "', INFRA,
+       f"VMware vCenter or the raw JS-literal welcome title; {MEMORY}"),
     _p("hv-proxmox", "title", "(?:[A-Za-z0-9][A-Za-z0-9.-]{0,62} - )?Proxmox Virtual Environment", INFRA,
        f"Proxmox VE, '<node> - Proxmox Virtual Environment'; {MEMORY}"),
     _p("hv-proxmox-api", "server", r"pve-api-daemon/[0-9]{1,2}\.[0-9]{1,2}", INFRA, f"Proxmox VE API; {MEMORY}"),
     _p("prn-hp-ews", "title", "HP (?:Color )?(?:LaserJet|OfficeJet|DeskJet|PageWide|DesignJet)(?: Pro)?(?: MFP)?"
-       "(?: Enterprise)?(?: Flow)? [A-Z]{0,3}[0-9]{3,5}[a-z]{0,5}(?: series)?", EMBED,
-       f"HP embedded web server: product line and model; {MEMORY}"),
+       "(?: Enterprise)?(?: Flow)? [A-Z]{0,3}[0-9]{3,5}[a-z]{0,5}(?: series)?(?: MFP)?"
+       r"(?: [0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}"
+       r"|(?:&nbsp;)(?:&nbsp;)?(?:&nbsp;)?(?:&nbsp;)?(?:&nbsp;)?(?:&nbsp;)?(?:&nbsp;)?(?:&nbsp;)?"
+       r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})?",
+       EMBED, f"HP embedded web server: product line and model; R21 model-then-MFP and IP tail; {MEMORY}"),
     _p("prn-brother-ews", "title", "Brother (?:HL|MFC|DCP)-[A-Z0-9]{3,12}(?: series)?", EMBED,
        f"Brother embedded web server: model; {MEMORY}"),
-    _p("cam-hikvision-model", "title", "(?:HIKVISION )?DS-2CD[0-9]{4}[A-Z0-9-]{0,16}", EMBED,
-       f"Hikvision network camera model DS-2CD...; {MEMORY}"),
     _p("cam-hikvision-server", "server", "Hikvision-Webs|DNVRS-Webs", EMBED,
        f"Hikvision camera and recorder web servers; {MEMORY}"),
     _p("cam-axis", "title", "AXIS [A-Z]{0,2}[0-9]{2,4}(?:-[A-Z0-9]{1,4})?(?: Mk II)? "
        "(?:PTZ |Dome |PTZ Dome |Fixed Dome |Bullet |Thermal |Box )?Network Camera", EMBED,
        f"Axis camera page: model and 'Network Camera'; {MEMORY}"),
-    _p("cam-dahua-model", "title", "(?:Dahua |DAHUA )?IPC-H[A-Z]{1,4}[0-9]{4}[A-Z0-9-]{0,16}", EMBED,
-       f"Dahua network camera model IPC-H...; {MEMORY}"),
 )
 _PATTERN_BY_ID = {row.id: row for row in PROMOTION_PATTERNS}
 

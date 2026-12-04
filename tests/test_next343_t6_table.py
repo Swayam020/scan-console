@@ -136,16 +136,20 @@ EXPECTED_CLASS_COUNTS = {NET: 61, CAM: 10, PRN: 10, BMC: 7, VOIP: 7}
 
 EXPECTED_PRODUCTS = {
     "net-mikrotik-webfig": (NET, {("mikrotik", "routeros")}),
+    "net-mikrotik-swos": (NET, set()),
     "net-mikrotik-ssh": (NET, {("mikrotik", "routeros")}),
     "net-juniper-jweb": (NET, {("juniper", "junos"), ("juniper", "srx100")}),
     "net-fortigate": (NET, {("fortinet", "fortios"), ("fortinet", "fortigate"), ("fortinet", "fortiproxy")}),
     "net-cisco-ios-ssh": (NET, {("cisco", "ios"), ("cisco", "ios_xe")}),
     "net-cisco-ios-server": (NET, {("cisco", "ios"), ("cisco", "ios_xe")}),
-    "net-cisco-nxos": (NET, {("cisco", "nx-os")}),
     "net-ubiquiti-edgeos": (NET, {("ui", "edgeos")}),
+    "net-ubiquiti-edgeswitch": (NET, set()),
     "net-ubiquiti-unifi": (NET, {("ui", "unifi_network_application")}),
+    "net-ubiquiti-usg": (NET, set()),
     "net-pfsense": (NET, {("netgate", "pfsense"), ("pfsense", "pfsense")}),
+    "net-pfsense-plus": (NET, {("netgate", "pfsense"), ("pfsense", "pfsense")}),
     "net-opnsense": (NET, {("opnsense", "opnsense")}),
+    "net-opnsense-short": (NET, {("opnsense", "opnsense")}),
     "hv-esxi": (HV, {("vmware", "esxi")}),
     "hv-vcenter": (HV, {("vmware", "vcenter_server")}),
     "hv-proxmox": (HV, {("proxmox", "proxmox")}),
@@ -153,15 +157,11 @@ EXPECTED_PRODUCTS = {
     "prn-hp-ews": (PRN, {("hp", "laserjet"), ("hp", "color_laserjet_pro_mfp_m183_7kw56a"),
                          ("hp", "officejet_pro_8730_m9l80a")}),
     "prn-brother-ews": (PRN, set()),
-    "cam-hikvision-model": (CAM, {("hikvision", "ds-2cd2032-i_firmware"),
-                                  ("hikvision", "ds-2cd2026g2-iu\\/sl_firmware")}),
     "cam-hikvision-server": (CAM, {("hikvision", "ds-2cd2032-i_firmware"),
                                    ("hikvision", "ds-2cd2026g2-iu\\/sl_firmware")}),
     "cam-axis": (CAM, set()),
-    "cam-dahua-model": (CAM, {("dahuasecurity", "ipc-hum7xxx_firmware"),
-                              ("dahuasecurity", "dh-ipc-hdbw23a0rn-zs_firmware")}),
 }
-NOT_IN_TREE = {("cisco", "nx-os")}     # [J] NVD's CPE spelling; no NX-OS template in the pinned tree yet
+NOT_IN_TREE = set()     # R21 dropped the one pair no template spells (cisco, nx-os) with its pattern
 EXPECTED_CLASS_TIER = {NET: INFRA, HV: INFRA, CAM: EMB, PRN: EMB, VOIP: EMB, BMC: EMB}
 PATTERN_PREFIX_CLASS = {"net-": NET, "hv-": HV, "prn-": PRN, "cam-": CAM}
 # the built-in rules whose makers each class may name (rules.yml roles and fragile signatures)
