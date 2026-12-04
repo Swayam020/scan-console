@@ -1554,6 +1554,13 @@ class ScanManager:
         while proc.poll() is None and time.monotonic() < signalled + self.stop_grace:
             time.sleep(0.05)
         finishing, between_since = False, None
+        if time.monotonic() >= signalled + self.stop_grace and self._post_scan_started(run_dir):
+            # NEXT 538: stop_grace is over and the engine reached its local post-scan work, so the
+            # stop is finishing the report. Record it now, from the engine's own run.json: a stop
+            # thread that is descheduled past the engine's exit never runs the loop below, and the
+            # phase used to be lost with it (test_post_scan_wait[quickstart] under suite load).
+            finishing = True
+            self._set_stop_phase(slot, "finishing_report")
         while proc.poll() is None and time.monotonic() < signalled + self.post_grace:
             seen = self._post_scan_state(run_dir)
             if seen == "force":
@@ -1628,6 +1635,26 @@ class ScanManager:
         except Exception:                                  # noqa: BLE001 — never a reason not to kill
             LOG.exception("run %s: post-scan check failed; forcing the stop", run_dir.name)
             return "force"
+
+    def _post_scan_started(self, run_dir: Path) -> bool:
+        """NEXT 538: the engine reached its local post-scan work, as run.json records it.
+
+        True once a POST_SCAN_STAGES stage (vulns, analyse) carries a `started` stamp: the
+        pipeline sets state and started together before it saves (`_vulns_stage`, analyse in
+        run_pipeline), and the fake engines record the same shape. So a queue that still holds
+        vulns/analyse (a prompt stop) and a run.json that is missing, torn, junk, or of an older
+        shape with no such stage is False: the phase is never made up. Unlike `_post_scan_state`
+        this does not look at the run's live tools — it is read once the stop_grace wait is over,
+        only to decide whether the "finishing_report" phase is true."""
+        try:
+            state = self._load_quiet(run_dir)
+            if state is None:
+                return False
+            return any(state.stages[name].started is not None for name in POST_SCAN_STAGES
+                       if name in state.stages)
+        except Exception:                                  # noqa: BLE001 — a phase is never a reason to kill
+            LOG.exception("run %s: post-scan stage check failed; no finishing_report phase", run_dir.name)
+            return False
 
     def _tools_gone(self, run_dir: Path) -> bool:
         """No group in this run's tool-pgids still leads its session as one of the run's tools (the
