@@ -579,7 +579,10 @@ def queued_call(g, args, timeout=None, tool="sleeper", log_name="q.log"):
 
     t = threading.Thread(target=run, daemon=True)
     t.start()
-    assert entered.wait(WAIT_S)
+    end = time.monotonic() + WAIT_S
+    while not entered.is_set() and t.is_alive() and time.monotonic() < end:
+        entered.wait(0.05)              # fail fast if the call died before acquire (NIT 1)
+    assert entered.is_set()
     time.sleep(0.1)                     # now blocked inside acquire: the one slot is held
     return t, outcome
 
@@ -672,7 +675,7 @@ def test_slot_released_on_timeout(ctx, tmp_path):
     t = threading.Thread(target=lambda: done.append(
         g.call("sleeper", ["-s", "0", "192.0.2.6"], "t2.log")), daemon=True)
     t.start()
-    t.join(5)
+    t.join(WAIT_S)
     assert done == [0]                                    # the same family's one slot was free
 
 

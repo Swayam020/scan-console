@@ -54,7 +54,7 @@ def test_slots_bound_concurrency():
     for t in threads:
         t.start()
     for t in threads:
-        t.join(5)
+        t.join(WAIT_S)
     assert len(seen) == 10 and max(seen) <= 3
     assert budget.running("nuclei") == 0
 
@@ -85,7 +85,7 @@ def test_same_ip_waits():
     t.join(0.2)
     assert t.is_alive() and box == {}                    # a slot is free, but its IP is in flight
     budget.release(held)
-    t.join(5)
+    t.join(WAIT_S)
     assert box["slot"].ips == A
 
 
@@ -118,7 +118,8 @@ def test_deadline_is_read_on_the_injected_clock():
 def test_cancel_all_wakes_waiters():
     budget = Budget({"nuclei": 1})
     budget.acquire("nuclei", A, None)
-    waiters = [waiter(budget, "nuclei", B), waiter(budget, "nuclei", A, time.monotonic() + 60)]
+    waiters = [waiter(budget, "nuclei", B),
+               waiter(budget, "nuclei", A, time.monotonic() + 10 * WAIT_S)]
     time.sleep(0.1)
     start = time.monotonic()
     budget.cancel_all()
@@ -174,7 +175,7 @@ def test_property_sum_of_rates_under_ceiling(calls):
     for t in threads:
         t.start()
     for t in threads:
-        t.join(5)
+        t.join(WAIT_S)
     assert errors == []
     assert budget.running("nuclei") == 0
 
@@ -206,7 +207,7 @@ def test_exclusive_waits_for_running_calls():
     t.join(0.2)
     assert t.is_alive() and box == {}
     budget.release(other)
-    t.join(5)
+    t.join(WAIT_S)
     assert box["slot"] == Slot("nmap", 0, B, 1)          # index 0, alone
     assert budget.running("nmap") == 1
 
@@ -229,15 +230,15 @@ def test_exclusive_blocks_new_calls_until_release():
     granted = [box["slot"] for box in (shared, second) if "slot" in box]
     assert len(granted) == 1                             # one went; the other waits for it
     budget.release(granted[0])
-    shared_t.join(5)
-    lone_t.join(5)
+    shared_t.join(WAIT_S)
+    lone_t.join(WAIT_S)
     assert "slot" in shared and "slot" in second
 
 
 def test_cancel_all_wakes_exclusive_waiter():
     budget = Budget({"nmap": 4})
     running = budget.acquire("nmap", A, None)
-    t, box = exclusive_waiter(budget, "nmap", B, time.monotonic() + 60)
+    t, box = exclusive_waiter(budget, "nmap", B, time.monotonic() + 10 * WAIT_S)
     time.sleep(0.1)
     budget.cancel_all()
     t.join(WAIT_S)
