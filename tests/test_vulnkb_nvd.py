@@ -144,13 +144,30 @@ def test_stream_import_never_calls_json_loads_on_whole_document(tmp_path, monkey
     assert store.get_cve("CVE-0000-1001") is not None
 
 
+#: Measured streaming peak of the fresh child on the 80 MiB synthetic feed: 27.9 MiB VmHWM
+#: (three runs 27.88/27.91/27.88, child baseline ~24 MiB). The bound is 64 MiB, >2x that peak:
+#: it still fails every non-streaming mutant (read-whole-feed-then-free 108.0 MiB, read-whole-feed
+#: 111.6 MiB, whole-document json.loads 610.9 MiB). Re-measure and re-derive if the feed or the
+#: importer's batching changes materially.
+PEAK_RSS_BOUND_BYTES = 64 * 1024 * 1024
+#: The product's own hard abort (scanengine.vulnkb.nvd.RSS_LIMIT_BYTES): a sanity ceiling.
+HARD_RSS_LIMIT_BYTES = 1536 * 1024 * 1024
+
+
 def _import_in_fresh_process(feed: Path, store_path: Path) -> dict:
     """NEXT 500: run the import in a fresh interpreter so the measured peak is the import's own.
 
     The old assertion read the xdist worker's whole-process RSS high-water mark, which includes
     every earlier test's retained heap in that worker (411.6 MB in the 4 Dec suite, 428-480 MB in
     the 3 Dec logs) even though the import itself adds only a few MiB. A fresh child's peak is the
-    import alone; the 400 MiB bound still catches a non-streaming import (measured 505.2 MiB).
+    import alone.
+
+    The child reports its kernel high-water mark (VmHWM), not the importer's sampled
+    peak_rss_bytes: the sampled figure misses memory that is allocated and freed between the
+    1000-CVE samples, so a read-the-whole-feed-then-free importer passed a 400 MiB bound at
+    28 MiB. VmHWM sees it (measured 108.0 MiB) and resets at exec, so it starts at the child's
+    own ~12 MiB baseline even under a suite-warmed parent (ru_maxrss does not reset; see
+    tests/nvd_import_child.py).
     """
     child = Path(__file__).resolve().parent / "nvd_import_child.py"
     proc = subprocess.run(
@@ -223,8 +240,11 @@ def test_stream_import_peak_memory_stays_bounded(tmp_path):
     assert 80 * 1024 * 1024 <= size <= 110 * 1024 * 1024
     stats = _import_in_fresh_process(feed, tmp_path / "nvd-large.sqlite")
     assert stats["cves_upserted"] == n
-    assert stats["peak_rss_bytes"] < 400 * 1024 * 1024
-    assert stats["peak_rss_bytes"] < 1536 * 1024 * 1024
+    assert stats["sampled_peak_rss_bytes"] > 0
+    # No `VmHWM >= sampled` assertion: the kernel updates its high-water mark lazily, so a sample
+    # can read a few hundred KB above it (seen: 111.95 vs 111.65 MB), which would be a flake.
+    assert stats["peak_rss_bytes"] < PEAK_RSS_BOUND_BYTES
+    assert stats["peak_rss_bytes"] < HARD_RSS_LIMIT_BYTES
 
 
 def test_fetch_nvd_feeds_refuses_network_when_disallowed(tmp_path):
