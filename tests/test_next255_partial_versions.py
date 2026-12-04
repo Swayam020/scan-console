@@ -923,8 +923,9 @@ def test_r4_the_hold_is_an_allow_list_and_every_condition_is_in_exactly_one_set(
     from app import feedview
     from scanengine import rules
     assert feedview.SAFE_CONDITIONS == {"ports_all", "ports_any", "ports_none", "ports_only", "mac_private", "vendor_regex",
-                                        "wazuh", "wazuh_status", "smbv1", "smb_dc", "tls_ids_any", "tls_severity_at_least",
-                                        "ssh_fail"}   # ports_none: NEXT 315; ports_only, mac_private: NEXT 332
+                                        "vendor_not_regex", "wazuh", "wazuh_status", "smbv1", "smb_dc", "tls_ids_any",
+                                        "tls_severity_at_least", "ssh_fail"}
+    # ports_none: NEXT 315; ports_only, mac_private: NEXT 332; vendor_not_regex: NEXT 494 r1 (same OUI data as vendor_regex)
     assert "smb_signing" in feedview.HELD_CONDITIONS and "name_regex" in feedview.HELD_CONDITIONS
     for key in rules.ROLE_CONDITIONS - {"role_in"}:            # every condition a role or finding rule may carry
         assert (key in feedview.SAFE_CONDITIONS) != (key in feedview.HELD_CONDITIONS), key

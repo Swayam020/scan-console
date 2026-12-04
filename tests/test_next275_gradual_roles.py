@@ -924,12 +924,15 @@ def _varied(n=512, seed=275):
 def test_red12_varied_devices_the_feeds_pass_has_a_measured_cap(monkeypatch):
     """The feed's pass over 512 varied devices, every tier stage done (review 4dd79ada SHOULD-1, pen ruling (b) 30 Nov).
     Measured on the VM, 30 Nov: ~101 ms thread CPU quiet (load ~2), ~290 ms under the suite's xdist; 8899 rule matches
-    (2899 likely-table, 6000 rules.yml roles). Time on a shared VM is not steady (a fixed reference loop read 46-127 ms
-    quiet), so the cap is on the work: at most 10000 matches (~1.12x measured), plus a loose 0.5 s CPU guard. The count catches
-    an algorithmic loss (the unchanged-stage skip, a re-scan per stage), not constant factors: r1 without the hit reuse made 9292
-    matches; the vendor patterns compiled once only show in time, which the CPU guard bounds loosely. The pass runs
-    only when a stage finishes or a done stage's data changes (r3: the memo compares stripped views), never for a stage still
-    streaming its findings (test_r3_findings_of_a_stage_not_done_yet_do_not_rerun_the_pass)."""
+    (2899 likely-table, 6000 rules.yml roles). NEXT 494 r1 + r2 added likely rules (r1 reached 9983, r2's neutral AirTunes-header
+    label adds about 159): the same seeded pass now makes 10142 matches (3042 likely-table) - at most one more per
+    likely-table evaluation per new rule, never an extra pass. Time on a shared VM is not steady (a fixed reference loop read 46-127 ms
+    quiet), so the cap is on the work: at most 11360 matches (~1.12x the new measured value, the same headroom as 10000
+    over 8899), plus a loose 0.5 s CPU guard. The count catches an algorithmic loss (the unchanged-stage skip, a re-scan
+    per stage), not constant factors: r1 without the hit reuse made 9292 matches; the vendor patterns compiled once only
+    show in time, which the CPU guard bounds loosely. The pass runs only when a stage finishes or a done stage's data
+    changes (r3: the memo compares stripped views), never for a stage still streaming its findings
+    (test_r3_findings_of_a_stage_not_done_yet_do_not_rerun_the_pass)."""
     devs = _varied()
     table, roles = tables()
     n = [0]
@@ -937,7 +940,7 @@ def test_red12_varied_devices_the_feeds_pass_has_a_measured_cap(monkeypatch):
     monkeypatch.setattr(likely_roles, "matches", lambda *a: n.__setitem__(0, n[0] + 1) or lm(*a))
     monkeypatch.setattr(rules, "matches", lambda *a, **k: n.__setitem__(0, n[0] + 1) or rm(*a, **k))
     likely_roles.timeline(devs, ready=STD[:-2], fragile_judged=True, rules=table, role_rules=roles)
-    assert n[0] <= 10000, n[0]
+    assert n[0] <= 11360, n[0]
     monkeypatch.setattr(likely_roles, "matches", lm)
     monkeypatch.setattr(rules, "matches", rm)
     best = min(_timed(devs, table, roles) for _ in range(5))

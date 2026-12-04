@@ -64,11 +64,14 @@ def test_only_devices_that_were_linux_move():
     assert _role(gear, ports=(22,), product="OpenSSH for_Windows_9.5") == "windows"
 
 
-def test_the_rule_sits_directly_before_linux_and_reads_only_maker_and_ssh():
-    """NEXT 315 adds a second network-device rule (Cisco Systems, Netgear) between this one and linux."""
+def test_the_network_device_rules_sit_before_the_hyperv_windows_rule_and_linux():
+    """NEXT 315 adds a second network-device rule (Cisco Systems, Netgear). NEXT 494 r1 then adds the Hyper-V windows
+    rule after both network-device rules (so tiers keep their network role) and before linux."""
     rs = load(CONFIG_RULES).roles
     i = next(i for i, r in enumerate(rs) if r.role == "network-device")
-    assert rs[i + 1].role == "network-device" and rs[i + 2].role == "linux" and rs[i + 2].when == {"ports_any": [22]}
+    assert rs[i + 1].role == "network-device"
+    assert rs[i + 2].role == "windows" and rs[i + 2].when["ports_all"] == [135, 2179]
+    assert rs[i + 3].role == "linux" and rs[i + 3].when == {"ports_any": [22]}
     assert rs[i - 1].role == "windows"
     assert set(rs[i].when) == {"vendor_regex", "ports_any"} and rs[i].when["ports_any"] == [22]
     assert sum(r.role == "network-device" for r in rs) == 2
