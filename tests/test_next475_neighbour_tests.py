@@ -1,21 +1,20 @@
 """NEXT 475: neighbour-tests.sh selects the tests that read what a branch changed.
 
-Acceptance cases replay two real misses and skip cleanly if those commits are
-absent from this repo. Unit tests use a temporary git repo of made-up files only.
+All tests use small made-up git repositories in tmp_path. No test walks the real
+repo's history or runs pytest over the real repo: the two real acceptance pairs
+are run by the builder/pen, not by this focused gate.
 """
 from __future__ import annotations
 
+import importlib.util
 import os
 import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "scripts" / "neighbour-tests.sh"
 # Import the helper next to the shell wrapper without writing to the worktree.
-import importlib.util
+
 
 def _load():
     path = ROOT / "scripts" / "neighbour-tests.py"
@@ -24,20 +23,10 @@ def _load():
     spec.loader.exec_module(mod)
     return mod
 
+
 nt = _load()
 
 TOO_BROAD = "too broad: the hand-off full suite covers it"
-
-
-def _has(*revs: str) -> bool:
-    for rev in revs:
-        r = subprocess.run(
-            ["git", "-C", str(ROOT), "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"],
-            capture_output=True,
-        )
-        if r.returncode != 0:
-            return False
-    return True
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> str:
@@ -65,7 +54,7 @@ def _init_repo(tmp_path: Path) -> Path:
         "def test_mentions_old_helper():\n"
         "    assert 'OLD_HELPER' or True\n"
         "def test_mentions_js():\n"
-        "    assert 'ui.js' or True\n"
+        "    assert 'app/ui.js' or True\n"
         "def test_unique_removed_line():\n"
         "    assert 'unique leftover sentence about the helper' or True\n"
     )
@@ -87,17 +76,46 @@ def test_selects_a_test_that_imports_the_changed_module(tmp_path):
     base = _git(repo, "rev-parse", "HEAD").strip()
     (repo / "pkg" / "widget.py").write_text("def greet():\n    return 'hello'\n\nOLD_HELPER = 1\n")
     _commit(repo, "change widget")
-    got = nt.select_tests(repo, base, "HEAD")
-    assert "tests/test_widget.py" in got
+    assert "tests/test_widget.py" in nt.select_tests(repo, base, "HEAD")
 
 
-def test_selects_a_test_that_names_the_changed_basename(tmp_path):
+def test_selects_a_test_that_names_the_changed_path_qualified_basename(tmp_path):
     repo = _init_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    (repo / "app" / "ui.js").write_text("export function productText(p) { return p.name; }\n")
+    _commit(repo, "change ui.js")
+    assert "tests/test_pin.py" in nt.select_tests(repo, base, "HEAD")
+
+
+def test_bare_basename_does_not_select(tmp_path):
+    """A bare "ui.js" in prose is not a path reference (must-fix 1)."""
+    repo = _init_repo(tmp_path)
+    (repo / "tests" / "test_bare.py").write_text(
+        "def test_prose():\n    assert 'ui.js' or True\n"
+    )
+    _commit(repo, "add bare prose test")
     base = _git(repo, "rev-parse", "HEAD").strip()
     (repo / "app" / "ui.js").write_text("export function productText(p) { return p.name; }\n")
     _commit(repo, "change ui.js")
     got = nt.select_tests(repo, base, "HEAD")
     assert "tests/test_pin.py" in got
+    assert "tests/test_bare.py" not in got
+
+
+def test_bare_stem_does_not_select_a_python_module(tmp_path):
+    """A bare stem is too loose: `vulns` matches hundreds of tests."""
+    repo = _init_repo(tmp_path)
+    (repo / "scanengine").mkdir()
+    (repo / "scanengine" / "vulns.py").write_text("STAGE_TOTALS = {}\n")
+    (repo / "tests" / "test_word.py").write_text(
+        "def test_word():\n    assert 'vulns' or True\n"
+    )
+    _commit(repo, "add vulns and prose")
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    (repo / "scanengine" / "vulns.py").write_text("STAGE_TOTALS = {'matches': 1}\n")
+    _commit(repo, "change vulns")
+    got = nt.select_tests(repo, base, "HEAD")
+    assert "tests/test_word.py" not in got
 
 
 def test_selects_a_test_that_names_a_removed_identifier(tmp_path):
@@ -105,8 +123,7 @@ def test_selects_a_test_that_names_a_removed_identifier(tmp_path):
     base = _git(repo, "rev-parse", "HEAD").strip()
     (repo / "pkg" / "widget.py").write_text("def greet():\n    return 'hi'\n")
     _commit(repo, "drop OLD_HELPER")
-    got = nt.select_tests(repo, base, "HEAD")
-    assert "tests/test_pin.py" in got
+    assert "tests/test_pin.py" in nt.select_tests(repo, base, "HEAD")
 
 
 def test_selects_a_test_that_repeats_removed_line_text(tmp_path):
@@ -120,8 +137,7 @@ def test_selects_a_test_that_repeats_removed_line_text(tmp_path):
     base = _git(repo, "rev-parse", "HEAD").strip()
     (repo / "pkg" / "widget.py").write_text("def greet():\n    return 'hi'\n\nOLD_HELPER = 1\n")
     _commit(repo, "drop unique line")
-    got = nt.select_tests(repo, base, "HEAD")
-    assert "tests/test_pin.py" in got
+    assert "tests/test_pin.py" in nt.select_tests(repo, base, "HEAD")
 
 
 def test_includes_the_changed_test_file_itself(tmp_path):
@@ -130,8 +146,25 @@ def test_includes_the_changed_test_file_itself(tmp_path):
     path = repo / "tests" / "test_widget.py"
     path.write_text(path.read_text() + "\ndef test_more():\n    assert True\n")
     _commit(repo, "extend test")
+    assert "tests/test_widget.py" in nt.select_tests(repo, base, "HEAD")
+
+
+def test_changed_test_file_needles_are_not_mined(tmp_path):
+    """The spec says changed NON-test files -> grep tests/ (must-fix 2)."""
+    repo = _init_repo(tmp_path)
+    (repo / "tests" / "test_other.py").write_text(
+        "def test_token():\n    assert 'TOKEN_FROM_A_CHANGED_TEST_FILE' or True\n"
+    )
+    _commit(repo, "add token test")
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    path = repo / "tests" / "test_widget.py"
+    path.write_text(
+        "def test_greet():\n    assert 'TOKEN_FROM_A_CHANGED_TEST_FILE'\n"
+    )
+    _commit(repo, "change test only")
     got = nt.select_tests(repo, base, "HEAD")
     assert "tests/test_widget.py" in got
+    assert "tests/test_other.py" not in got
 
 
 def test_selects_a_test_of_a_renamed_module(tmp_path):
@@ -144,8 +177,7 @@ def test_selects_a_test_of_a_renamed_module(tmp_path):
     base = _git(repo, "rev-parse", "HEAD").strip()
     _git(repo, "mv", "pkg/oldmod.py", "pkg/newmod.py")
     _commit(repo, "rename oldmod to newmod")
-    got = nt.select_tests(repo, base, "HEAD")
-    assert "tests/test_old.py" in got
+    assert "tests/test_old.py" in nt.select_tests(repo, base, "HEAD")
 
 
 def test_too_broad_prints_the_message_and_runs_nothing(tmp_path):
@@ -154,14 +186,43 @@ def test_too_broad_prints_the_message_and_runs_nothing(tmp_path):
     (repo / "pkg" / "widget.py").write_text(
         "def greet():\n    return 'hi'\n\nSHARED_TOKEN_FOR_EVERY_EXTRA_TEST = 1\n"
     )
-    # put the token into every extra test so selection is huge (changed test files, tier 1)
+    # put the token into every test so selection is huge (changed test files, tier 1)
     for i in range(12):
         p = repo / "tests" / f"test_extra_{i}.py"
         p.write_text(f"SHARED_TOKEN_FOR_EVERY_EXTRA_TEST = {i}\ndef test_ok_{i}():\n    assert True\n")
+    (repo / "tests" / "test_widget.py").write_text(
+        "SHARED_TOKEN_FOR_EVERY_EXTRA_TEST = 1\ndef test_greet():\n    assert True\n"
+    )
     _commit(repo, "broad change")
     code, line = nt.run(repo, base, "HEAD", python=Path(sys.executable))
     assert code == 0
     assert line.strip() == TOO_BROAD
+
+
+def test_dropped_tier2_is_nonzero_and_first_in_the_line(tmp_path):
+    """A dropped tier must never read like a pass (must-fix 1)."""
+    repo = _init_repo(tmp_path)
+    # 17 test files -> cap 4.25. Tier 1 = the two changed test files; tier 2 =
+    # the three /<name>.js tests. Combined 5 > cap, tier 1 fits.
+    (repo / "app" / "static").mkdir(parents=True)
+    (repo / "app" / "static" / "frame.js").write_text("export const frame = 1;\n")
+    (repo / "app" / "static" / "model.js").write_text("export const model = 1;\n")
+    (repo / "app" / "static" / "vulns.js").write_text("export const vulns = 1;\n")
+    for name in ("frame", "model", "vulns"):
+        (repo / "tests" / f"test_{name}_view.py").write_text(
+            f"def test_path():\n    assert '/{name}.js' or True\n"
+        )
+    _commit(repo, "add static files")
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    for name in ("frame", "model", "vulns"):
+        (repo / "app" / "static" / f"{name}.js").write_text(f"export const {name} = 2;\n")
+    (repo / "tests" / "test_extra_0.py").write_text("def test_ok_0():\n    assert 'changed' or True\n")
+    (repo / "tests" / "test_extra_1.py").write_text("def test_ok_1():\n    assert 'changed' or True\n")
+    _commit(repo, "change frame")
+    code, line = nt.run(repo, base, "HEAD", python=Path("/bin/true"))
+    assert code != 0
+    assert line.startswith("tier 2 (basename) too broad: 3 files not run; neighbour-tests:")
+    assert "rc 1" in line
 
 
 def test_list_prints_the_selection_and_runs_nothing(tmp_path):
@@ -194,6 +255,7 @@ def test_the_script_does_not_write_to_the_worktree(tmp_path):
     base = _git(repo, "rev-parse", "--short", "HEAD").strip()
     (repo / "pkg" / "widget.py").write_text("def greet():\n    return 'hello'\n\nOLD_HELPER = 1\n")
     _commit(repo, "change widget")
+
     def worktree_files():
         return {p: (p.stat().st_mtime_ns, p.stat().st_ino, p.stat().st_size)
                 for p in repo.rglob("*") if p.is_file() and ".git" not in p.parts}
@@ -217,45 +279,64 @@ def test_the_script_does_not_write_to_the_worktree(tmp_path):
     assert not list(repo.rglob("__pycache__"))
 
 
-@pytest.mark.skipif(not _has("f1ac077b", "8a65d984"), reason="acceptance commits absent")
-def test_accept_461_selects_item4_polish():
-    got = nt.select_tests(ROOT, "f1ac077b", "8a65d984")
-    assert "tests/test_ui_item4_polish.py" in got
+def test_names_still_in_head_is_one_git_grep(tmp_path, monkeypatch):
+    """Batch removed-identifier checks: one process, not one per identifier."""
+    repo = _init_repo(tmp_path)
+    calls = []
+    real_run = subprocess.run
+
+    def counting_run(argv, *a, **k):
+        if "grep" in argv:
+            calls.append(argv)
+        return real_run(argv, *a, **k)
+
+    monkeypatch.setattr(nt.subprocess, "run", counting_run)
+    got = nt._names_still_in_head(repo, "HEAD", ["greet", "OLD_HELPER", "ABSENT_NAME"])
+    assert got == {"greet", "OLD_HELPER"}
+    assert len(calls) == 1
 
 
-@pytest.mark.skipif(not _has("f1ac077b", "8a65d984"), reason="acceptance commits absent")
-def test_accept_461_run_line():
-    """Pin the run() output for 461, using /bin/true so pytest does not run."""
-    tier1, tier2 = nt.select_tiers(ROOT, "f1ac077b", "8a65d984")
-    item4 = "tests/test_ui_item4_polish.py"
-    # Tier 1 does not select item4 (only basename/stem does). Combined is over the
-    # cap, so run() drops tier 2 and prints the honest "tier 2 too broad" line.
-    assert item4 not in tier1 and item4 in tier2
-    code, line = nt.run(ROOT, "f1ac077b", "8a65d984", python=Path("/bin/true"))
-    assert code == 0
-    assert line == (
-        "neighbour-tests: 54 files, 0 tests, 0 passed, 0 failed, 0 errors, "
-        "rc 0, base f1ac077b; tier 2 (basename) too broad: 135 files not run"
+def test_z_keeps_a_path_with_non_ascii_and_spaces(tmp_path):
+    """Without -z, git C-quotes this path and the needle is wrong (nit 4)."""
+    repo = _init_repo(tmp_path)
+    odd = "pkg/café menu.py"
+    (repo / odd).write_text("VALUE = 'old unique line for neighbour tests'\n")
+    (repo / "tests" / "test_odd.py").write_text(
+        "def test_odd():\n    assert 'pkg/café menu.py' or True\n"
     )
+    _commit(repo, "add odd path")
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    (repo / odd).write_text("VALUE = 'new'\n")
+    _commit(repo, "change odd path")
+    changed = [p for p in nt._git(
+        repo, "diff", "--name-only", "--no-renames", "-z", "--end-of-options",
+        f"{base}..HEAD", "--",
+    ).split("\0") if p]
+    assert odd in changed
+    assert "tests/test_odd.py" in nt.select_tests(repo, base, "HEAD")
 
 
-@pytest.mark.skipif(not _has("25bfd8f4", "512367fd"), reason="acceptance commits absent")
-def test_accept_458a_selects_feed_and_role_tests():
-    """C12: the 458a branch at 512367fd missed these two neighbours.
+def test_z_keeps_a_newline_path_as_one_entry(tmp_path):
+    """A newline in a path must not split it into two changed paths (nit 4)."""
+    repo = _init_repo(tmp_path)
+    odd = "pkg/odd\nname.py"
+    (repo / odd).write_text("VALUE = 1\n")
+    _commit(repo, "add odd path")
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    (repo / odd).write_text("VALUE = 2\n")
+    _commit(repo, "change odd path")
+    changed = [p for p in nt._git(
+        repo, "diff", "--name-only", "--no-renames", "-z", "--end-of-options",
+        f"{base}..HEAD", "--",
+    ).split("\0") if p]
+    assert changed == [odd]
 
-    The brief wrote base 3cb9562a..512367fd, but that range is only the later
-    trim of test_next432_wazuh_leftovers.py and does not include these files.
-    The miss is replayed against main 25bfd8f4..512367fd, which is the branch
-    as the suite at 512367fd saw it.
-    """
-    got = nt.select_tests(ROOT, "25bfd8f4", "512367fd")
-    assert "tests/test_next235_feed_worst_node.py" in got
-    assert "tests/test_next319_role_words.py" in got
 
-
-@pytest.mark.skipif(not _has("25bfd8f4", "512367fd"), reason="acceptance commits absent")
-def test_accept_458a_run_line():
-    """Pin the run() output for main..458a, using /bin/true so pytest does not run."""
-    code, line = nt.run(ROOT, "25bfd8f4", "512367fd", python=Path("/bin/true"))
-    assert code == 0
-    assert line == "too broad: the hand-off full suite covers it"
+def test_revs_starting_with_dash_are_refused_not_parsed_as_options(tmp_path):
+    repo = _init_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    code, line = nt.run(repo, "--help", "HEAD", python=Path(sys.executable))
+    assert code == 2
+    assert "unknown base" in line
+    assert nt._rev_exists(repo, "HEAD") is True
+    assert nt._rev_exists(repo, "--help") is False
