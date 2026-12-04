@@ -1551,8 +1551,10 @@ class ScanManager:
 
         post_grace <= stop_grace (no production caller: the defaults are 15/120 and no caller
         passes a smaller post_grace) skips the post-scan loop: a pre-check that records
-        finishing_report is then followed by the force at once, and a pre-check read that raised
-        is logged only at debug level (NEXT 548: the loop's read logs "forcing the stop")."""
+        finishing_report is then followed by the force at once.
+        NEXT 548: a phase pre-check read that raises always logs its own WARNING ("no
+        finishing_report phase from this read"), never "forcing the stop"; the loop logs "forcing
+        the stop" only for a read of its own that raises too."""
         proc.send_signal(signal.SIGINT)                    # the engine stops its tools and exits
         signalled = time.monotonic()
         self._set_stop_phase(slot, "signalled")
@@ -1568,8 +1570,8 @@ class ScanManager:
             # Only a stop the post-scan wait actually waits on: a live tool or the analyst stage is
             # forced, and a save gap is left to the loop below (forced once it lasts BETWEEN_GRACE;
             # analyse starting sooner still records the phase there); neither claims it here.
-            # This read decides only the phase, so a read that raises is logged at debug level
-            # here and "forcing the stop" is logged by the loop's read that decides the force.
+            # This read decides only the phase: one that raises logs its own WARNING and claims no
+            # phase; "forcing the stop" comes only from a loop read that raises as well.
             # A stalled stop thread can record this for a prompt engine too; the watcher has freed
             # the slot by then, so the page never shows it.
             finishing = True
@@ -1636,8 +1638,9 @@ class ScanManager:
         "force": a scan stage running, a tool alive, a run.json that cannot be read, or anything this
         check raises (M-1): the force path runs.
         `phase_only` (NEXT 548): the caller reads this only to decide the finishing_report phase (the
-        pre-check after stop_grace), so a raise is logged at debug level without "forcing the stop";
-        the answer is the same "force" either way, and the second loop's own read logs that line."""
+        pre-check after stop_grace), so a raise is logged as a WARNING with its trace that says no
+        phase, not "forcing the stop" (that read forces nothing). The answer is "force" either
+        way."""
         try:
             state = self._load_quiet(run_dir)
             if state is None or _live_tool_groups(run_dir, state.tools):
@@ -1650,8 +1653,8 @@ class ScanManager:
             return "wait" if running <= POST_SCAN_STAGES else "force"
         except Exception:                                  # noqa: BLE001 — never a reason not to kill
             if phase_only:
-                LOG.debug("run %s: post-scan check failed; no finishing_report phase from this read",
-                          run_dir.name, exc_info=True)
+                LOG.warning("run %s: post-scan check failed; no finishing_report phase from this read",
+                            run_dir.name, exc_info=True)
             else:
                 LOG.exception("run %s: post-scan check failed; forcing the stop", run_dir.name)
             return "force"
