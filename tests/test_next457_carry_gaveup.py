@@ -110,8 +110,8 @@ def test_not_known_is_carried_only_when_the_baseline_did_not_check_give_ups(tmp_
 
 
 def test_not_known_without_an_unchecked_version_is_scanned(tmp_path):
-    """Any other None means the writer did not answer (a B3 shared copy of a page nuclei gave up on,
-    a failed write, a pre-GIVEUP-1 record): a scan, with its own reason, never a carry."""
+    """Any other None means the writer did not answer (a failed write, a pre-GIVEUP-1 record, a B3
+    shared copy whose representative got no answer): a scan, with its own reason, never a carry."""
     base = _base(tmp_path, services={URL: _record(gave_up=None)})
     plan = _plan(base)
     assert plan.scan == [URL] and plan.reasons == {URL: UNKNOWN_WHY}
@@ -281,9 +281,10 @@ def _templates(counts):
 def test_a_b3_shared_copy_of_a_page_nuclei_gave_up_on_is_scanned(tmp_path):
     """MUST-FIX-1 option A', the reviewer's P1 end to end (RED on 44c05667): under scale, B3 gives
     one URL of a shared page the nuclei call; the others (a name pinned to the same address and
-    port) receive copies of its lines and are recorded `gave_up: None`. When the representative's
-    page was given up on, the copy is not known to have been tested: it is scanned, with its own
-    reason, not carried."""
+    port) receive copies of its lines. NEXT 476: each copy records its representative as
+    `shared_from` and takes its representative's give-up answer. When the representative's page
+    was given up on, the copy is True and scanned as a give-up, never carried; the copy of the
+    clean :80 page is False and carried."""
     from test_next440_giveup_budget import on, run_web      # the real stage harness
     scan = tmp_path / "scan"
     _plant_tree(scan)
@@ -296,7 +297,8 @@ def test_a_b3_shared_copy_of_a_page_nuclei_gave_up_on_is_scanned(tmp_path):
     services = json.loads((scan / webcarry.SERVICES_JSON).read_text())
     ip_url, name_url = "https://192.0.2.4:443", f"https://{NAME}:443"
     assert services[ip_url]["gave_up"] is True
-    assert services[name_url]["gave_up"] is None       # the B3 copy: no call, no log
+    assert services[name_url]["shared_from"] == ip_url  # the B3 copy: no call of its own (NEXT 476)
+    assert services[name_url]["gave_up"] is True        # its representative's answer
     rows = [json.loads(line) for line in (scan / "httpx.json").read_text().splitlines() if line.strip()]
     lines = [json.loads(line) for line in (scan / "nuclei.jsonl").read_text().splitlines() if line.strip()]
     make_run(tmp_path, "20261113_100000", httpx=rows, nuclei=lines, services=services,
@@ -312,13 +314,10 @@ def test_a_b3_shared_copy_of_a_page_nuclei_gave_up_on_is_scanned(tmp_path):
     url_ips = {name_url: "192.0.2.4", f"http://{NAME}:80": "192.0.2.4"}
     plan = webcarry.plan_carry(sorted(services), fps, base, NOW, current_macs=MACS4,
                                url_ips=url_ips)
-    # The copy of the given-up page scans: the representative's own stopped row covers the shared
-    # socket (r1 MINOR-1). The copy of the clean :80 page scans by A' (None, no unchecked-version
-    # record), so the P1 test pins both fixes end to end.
-    assert plan.reasons == {ip_url: GAVE_UP_WHY,
-                            name_url: BUDGET_WHY,
-                            f"http://{NAME}:80": UNKNOWN_WHY}
-    assert set(plan.carried) == {"http://192.0.2.4:80", "http://192.0.2.7:8080"}
+    # NEXT 476: the copy of the given-up page carries its representative's True and scans as a
+    # give-up; the copy of the clean :80 page carries its representative's False and is carried.
+    assert plan.reasons == {ip_url: GAVE_UP_WHY, name_url: GAVE_UP_WHY}
+    assert set(plan.carried) == {"http://192.0.2.4:80", "http://192.0.2.7:8080", f"http://{NAME}:80"}
 
 
 @pytest.mark.parametrize("fill", [True, False], ids=["giveups-filled", "giveups-not-run"])

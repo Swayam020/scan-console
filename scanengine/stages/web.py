@@ -16,7 +16,9 @@ whose last full check is at most 7 days old is left out of BOTH passes, and the 
 findings on it are copied into nuclei-carried.jsonl tagged carried_from/checked_in, then merged.
 `scan run --full-web` (ctx.full_web) scans every service. A first run, a new network, a run without
 httpx or any doubt about the baseline scans everything, as before. web-services.json records each
-service's fingerprint and last full check for the next run.
+service's fingerprint and last full check for the next run, plus `shared_from` on a B3 shared copy
+(its representative's URL); the giveups pass then fills each service's `gave_up`, and a copy takes
+its own socket's give-up, else its representative's answer from that pass (NEXT 476).
 
 Candidates come from versions.json when the versions stage ran (service names and ssl-cert tell
 http from https), else from ports.json by port number, so the quick profile (no versions stage)
@@ -720,9 +722,7 @@ def run(ctx: StageContext) -> StageResult:
             if baseline is not None and plan.carried else []
         (ctx.run_dir / webcarry.CARRIED_JSONL).write_text(
             "".join(json.dumps(o) + "\n" for o in lines))
-        (ctx.run_dir / webcarry.SERVICES_JSON).write_text(json.dumps(
-            webcarry.service_records(ctx.run_dir.name, ctx.started, fps, plan, baseline),
-            indent=1))
+        records = webcarry.service_records(ctx.run_dir.name, ctx.started, fps, plan, baseline)
         counts |= {"carried": len(plan.carried), "scanned": len(plan.scan),
                    "carried_from": baseline.run_id if plan.carried else None,
                    "carried_findings": len(lines),
@@ -740,6 +740,11 @@ def run(ctx: StageContext) -> StageResult:
             urls, shared = dedupe_by_fingerprint(urls, fps, url_ips)
             if shared:
                 counts["shared"] = sum(len(v) for v in shared.values())
+        for rep, copies in shared.items():   # NEXT 476: giveups gives a copy its representative's gave_up
+            for copy in copies:
+                if copy in records:          # a copy is always in plan.scan; never fail the stage on bookkeeping
+                    records[copy]["shared_from"] = rep
+        (ctx.run_dir / webcarry.SERVICES_JSON).write_text(json.dumps(records, indent=1))
 
     counts |= {
         "pass_a_rule": pa_rule,
