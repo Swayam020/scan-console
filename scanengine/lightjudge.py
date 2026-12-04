@@ -836,8 +836,9 @@ _HOLD_PATTERNS = tuple((row, re.compile(row.regex.pattern, re.IGNORECASE)) for r
 
 
 def embedded_hits(light_reads) -> "tuple[str, ...] | None":
-    """v6.1 A.2 (only to hold, never to promote): the ids, in table order, of every embedded-tier PROMOTION_PATTERNS row
-    whose regex is FOUND (search, J1) in any text of any answer, whatever its error: a title, a Server header, an SSH
+    """v6.1 A.2 (only to hold, never to promote): the ids, in table order, of every embedded-tier row of
+    EMBEDDED_PATTERNS (the embedded PROMOTION_PATTERNS rows plus the HOLD_ONLY rows, NEXT 527 r1) whose regex is FOUND
+    (search, J1) in any text of any answer, whatever its error: a title, a Server header, an SSH
     line (as Latin-1 and as UTF-8), a certificate's names; each text cleaned and cut at SEARCH_CAP characters, every
     field searched with every embedded row. NEXT 459: the hold reads views of each text, so a product form written in
     another case or with another dash still holds — the text as given and as the OT search reads it (HTML character
