@@ -269,6 +269,25 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
     by_id = {d.get("id"): d for d in devices or [] if isinstance(d, dict)}
     by_key: dict[str, Item] = {}
     info: dict[str, Item] = {}
+    _finding_items(findings, rows, by_id, by_key, info)
+    _row_items(rows, by_id, by_key)
+    _sure_from_rows(by_key)
+    vuln_devs = _covered_vuln_devices(by_key, rows, by_id)
+    _drop_covered_banners(by_key, vuln_devs)
+    items = list(by_key.values())
+    _set_item_text(items, rows)
+    _disambiguate_titles(items)
+    items.sort(key=lambda x: (_tier(x), -rank_of(x.level), -int(x.sure), -len(x.devs)))     # stable, as Array.sort
+    banner_pairs = _banner_pairs(rows, by_id)
+    return Plan(items=items, info=list(info.values()), kev_pairs=len(kev_pair_set(items, banner_pairs)))
+
+
+def _tier(x: Item) -> int:
+    return 1 if x.kev and x.sure else 2 if x.sure and rank_of(x.level) >= 3 else 3 if x.kev else 4
+
+
+def _finding_items(findings, rows, by_id, by_key, info) -> None:
+    """plan.js buildPlan's rule-finding pass: one item per rule (per CVE where the finding names one)."""
     # NEXT 354 S1: a device whose confirmed/likely kev row lists a CVE is already in that CVE's vuln item; a web-template-kev
     # finding for the same CVE skips it (plan.js kevRows)
     kev_rows = {(r.get("device"), r.get("cve")) for r in rows or [] if isinstance(r, dict) and r.get("kev")
@@ -297,6 +316,10 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
             it.cves.append(f["cve"])
         if it.devs or not skip:                                     # S1: every device covered by a kev row: no item
             tgt[key] = it
+
+
+def _row_items(rows, by_id, by_key) -> None:
+    """plan.js buildPlan's CVE-row pass: group confirmed/likely CVE matches by the fix that clears them."""
     for r in rows or []:                                            # CVE matches grouped by the fix that clears them
         if not isinstance(r, dict) or tier_of(r) not in ("confirmed", "likely"):
             continue
@@ -329,9 +352,17 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
             it.fulls.append(full)
         it.rows.append(r)
         by_key[key] = it
+
+
+def _sure_from_rows(by_key) -> None:
+    """A vuln item is confirmed when a confirmed row reaches the item's own level."""
     for it in by_key.values():
         if it.kind == "vuln":
             it.sure = bool(it.sure_at) and rank_of(it.sure_at) >= rank_of(it.level)
+
+
+def _covered_vuln_devices(by_key, rows, by_id) -> set:
+    """Devices whose CVE matches cover the banner-only finding (same software)."""
     # a device with CVE matches in the plan covers its banner-only finding (the same software); NEXT 354 MF2 + NEXT 379: a kept
     # web check hit covers it only when it names every banner-only KEV CVE on that device (another CVE is another flaw)
     vuln_devs = {d for it in by_key.values() if it.kind == "vuln" for d in it.devs}
@@ -346,13 +377,21 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
                 and tier_of(r) == "possible"):                     # plan.js reads v.possible (379 review SHOULD-1)
             banner_cves.setdefault(r.get("device"), set()).add(r.get("cve"))
     vuln_devs |= {d for d, cves in web_cves.items() if banner_cves.get(d) and banner_cves[d] <= cves}
+    return vuln_devs
+
+
+def _drop_covered_banners(by_key, vuln_devs) -> None:
+    """Drop a banner-only finding its covered devices no longer need; the rest stay, un-confirmed."""
     for k, it in list(by_key.items()):                              # a banner-only finding covered by the CVE matches
         if it.kind == "finding" and BANNER.search(it.key) and it.devs and all(d in vuln_devs for d in it.devs):
             del by_key[k]
     for it in by_key.values():
         if it.kind == "finding" and BANNER.search(it.key):
             it.sure = False
-    items = list(by_key.values())
+
+
+def _set_item_text(items, rows) -> None:
+    """Titles, fix lines, nofix/kevfix flags for the plan items (plan.js twin)."""
     for it in items:
         if it.kind == "vuln":
             pr, n = it.prods, len(it.cves)
@@ -368,10 +407,13 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
                       and tier_of(r) == "confirmed"]
                 it.nofix = bool(kr) and all(is_no_fix(r) for r in kr)
             it.kevfix = it.kev and not it.nofix
-    # NEXT 506 r1 (review 4e50552f minor): two raw package strings can share one short title
-    # ("OpenSSH 9.6p1" for 3ubuntu13.15 and 3ubuntu13.14). An item whose short form is another item's
-    # falls back to its full product text at that position, so the two lines never read identically
-    # (plan.js twin). Grouping/keys are untouched.
+
+
+def _disambiguate_titles(items) -> None:
+    """NEXT 506 r1 (review 4e50552f minor): two raw package strings can share one short title
+    ("OpenSSH 9.6p1" for 3ubuntu13.15 and 3ubuntu13.14). An item whose short form is another item's
+    falls back to its full product text at that position, so the two lines never read identically
+    (plan.js twin). Grouping/keys are untouched."""
     short_count: dict[str, int] = {}
     for it in items:
         if it.kind == "vuln":
@@ -381,20 +423,18 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
         if it.kind != "vuln":
             continue
         titles = [full if short_count.get(short, 0) > 1 and full else short
-                  for short, full in zip(it.prods, it.fulls)]
+                  for short, full in zip(it.prods, it.fulls, strict=True)]
         head = (" and ".join(titles[:2]) + (f" and {len(titles) - 2} more" if len(titles) > 2 else ""
                                             )) if titles else "Affected software"
         it.title = f"{head}: {len(it.cves)} {'known vulnerability' if len(it.cves) == 1 else 'known vulnerabilities'}"
 
-    def tier(x: Item) -> int:
-        return 1 if x.kev and x.sure else 2 if x.sure and rank_of(x.level) >= 3 else 3 if x.kev else 4
-    items.sort(key=lambda x: (tier(x), -rank_of(x.level), -int(x.sure), -len(x.devs)))     # stable, as Array.sort
-    # NEXT 366: a banner-only KEV row whose banner item was dropped above is still one KEV CVE on its device. Only rows that
-    # can actually raise vuln-kev-banner count (its rule reads confidence=banner and a non-set-apart status: not ruled out,
-    # not unverified/client-side/disputed), matching the rule's own gates.
-    banner_pairs = {(r.get("device"), r.get("cve")) for r in rows or []
-                    if isinstance(r, dict) and r.get("kev") and r.get("cve") and r.get("confidence") == "banner"
-                    and r.get("device") in by_id and r.get("status") != report_vulns.RULED_OUT
-                    and not (r.get("status") in report_vulns.POSSIBLE_STATUSES
-                             and r.get("status") != report_vulns.BANNER_ONLY)}
-    return Plan(items=items, info=list(info.values()), kev_pairs=len(kev_pair_set(items, banner_pairs)))
+
+def _banner_pairs(rows, by_id) -> set:
+    """NEXT 366: a banner-only KEV row whose banner item was dropped above is still one KEV CVE on its device. Only rows that
+    can actually raise vuln-kev-banner count (its rule reads confidence=banner and a non-set-apart status: not ruled out,
+    not unverified/client-side/disputed), matching the rule's own gates."""
+    return {(r.get("device"), r.get("cve")) for r in rows or []
+            if isinstance(r, dict) and r.get("kev") and r.get("cve") and r.get("confidence") == "banner"
+            and r.get("device") in by_id and r.get("status") != report_vulns.RULED_OUT
+            and not (r.get("status") in report_vulns.POSSIBLE_STATUSES
+                     and r.get("status") != report_vulns.BANNER_ONLY)}
