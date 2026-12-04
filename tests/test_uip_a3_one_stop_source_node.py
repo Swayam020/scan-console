@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from node_timeout import NODE_TIMEOUT
 import test_ui_settings_static as sts
 
 UI = Path(__file__).resolve().parents[1] / "app" / "static" / "ui"
@@ -26,7 +27,7 @@ def _node(src):
     if sts.NODE is None:
         pytest.fail(f"a node was found but does not run:\n{sts.NODE_BROKEN}")
     path, env = sts.NODE
-    r = subprocess.run([path, "-e", src], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, "-e", src], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 

@@ -8,6 +8,7 @@ import pytest
 
 import ui_fixture
 from app.feedview import LAN_PATCH, lan_view
+from node_timeout import NODE_TIMEOUT
 from test_feedview_lan import _snap_of
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 from test_safety_next201_history_rereads_on_stop_node import UI
@@ -50,7 +51,7 @@ def test_the_likely_role_reaches_the_analyst_view_only_and_reads_likely(tmp_path
     (tmp_path / "h.mjs").write_text(FEED)
     path, env = NODE
     r = subprocess.run([path, str(tmp_path / "h.mjs"), UI.as_uri(), str(tmp_path / "snap.json")], env=env,
-                       capture_output=True, text=True, timeout=60)
+                       capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     if lan:

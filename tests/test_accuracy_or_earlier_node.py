@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,7 +56,7 @@ def test_the_ui_copy_agrees_with_every_vector_and_says_the_drawer_line(tmp_path)
     vectors = json.loads(VECTORS.read_text())
     path, env = NODE
     r = subprocess.run([path, str(tmp_path / "harness.mjs"), UI.as_uri(), json.dumps(vectors), json.dumps(PORTS)],
-                       env=env, capture_output=True, text=True, timeout=60)
+                       env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["inexact"] == [True] * len(vectors["inexact"]), [v for v, ok in zip(vectors["inexact"], out["inexact"]) if not ok]

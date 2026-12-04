@@ -115,6 +115,7 @@ import shutil
 import subprocess
 
 import pytest
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 HARNESS = r"""
@@ -167,7 +168,7 @@ def _render(tmp_path):
     harness = tmp_path / "harness.mjs"
     harness.write_text(HARNESS)
     path, env = NODE
-    r = subprocess.run([path, str(harness), page.as_uri(), json.dumps(CASES)], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, str(harness), page.as_uri(), json.dumps(CASES)], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 
