@@ -21,7 +21,8 @@ import yaml
 from scanengine.hostscope import matches_any, normalise
 from scanengine.intensity import KEYS, Intensity, parse_intensity
 from scanengine.scope import Scope
-from scanengine.site import Site, SiteError, scope_sha256
+from scanengine.site import (FRAGILE_BUDGET_MAX, FRAGILE_BUDGET_MIN, FRAGILE_DEEP_MAX, FRAGILE_MODES, FragileSettings,
+                             Site, SiteError, fragile_net, scope_sha256)
 
 EID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$")
 SHA_RE = re.compile(r"[0-9a-f]{64}")
@@ -55,6 +56,12 @@ class Engagement:
     # NEXT 277 RED 3 (pen 30 Nov): optional `time_budget_minutes`, in seconds; it can only LOWER the site's budget
     # (authority.effective_time_budget), never raise it; None = the site's own
     time_budget_s: int | None = None
+    # NEXT 343 T9 (spec v6 §4, I14): the fragile-tier caps, each optional, approved and hashed with the rest; None = the
+    # site's own. fragile_mode caps the site's mode; fragile_deep `none` is () (drops the site's networks) or the
+    # networks it narrows them to; fragile_ot_light can only be False (drops the site's opt-in, never adds it).
+    fragile_mode: str | None = None
+    fragile_deep: tuple[str, ...] | None = None
+    fragile_ot_light: bool | None = None
 
 
 def _require(doc: dict, key: str, where: str):
@@ -229,10 +236,102 @@ def _engagement(where: str, eid: str, site_name: str, doc) -> Engagement:
     sector = _text(doc["sector"], "sector", where) if "sector" in doc else None
     frameworks = _frameworks(doc["frameworks"], where) if "frameworks" in doc else ()
     time_budget_s = _time_budget(doc["time_budget_minutes"], where) if "time_budget_minutes" in doc else None
+    # NEXT 343 T9: present must say something, as D-12's keys; absent is None (the site's own)
+    fragile_mode = _fragile_mode(doc["fragile_mode"], where) if "fragile_mode" in doc else None
+    fragile_deep = _fragile_deep(doc["fragile_deep"], where) if "fragile_deep" in doc else None
+    fragile_ot_light = _fragile_ot_light(doc["fragile_ot_light"], where) if "fragile_ot_light" in doc else None
     return Engagement(id=eid, site=site_name, approver_name=name, approver_role=role,
                       approver_email=email, approved_on=approved_on, start=start, end=end,
                       ranges=ranges, profiles=profiles, scope_sha256=sha, intensity=intensity,
-                      hosts=hosts, sector=sector, frameworks=frameworks, time_budget_s=time_budget_s)
+                      hosts=hosts, sector=sector, frameworks=frameworks, time_budget_s=time_budget_s,
+                      fragile_mode=fragile_mode, fragile_deep=fragile_deep, fragile_ot_light=fragile_ot_light)
+
+
+def _fragile_mode(value, where: str) -> str:
+    """NEXT 343 T9: an engagement's `fragile_mode`, a cap on the site's: one of site.FRAGILE_MODES exactly."""
+    if type(value) is not str or value not in FRAGILE_MODES:
+        raise EngagementError(f"{where}: fragile_mode: must be one of {', '.join(FRAGILE_MODES)}, got {value!r}")
+    return value
+
+
+def _fragile_ot_light(value, where: str) -> bool:
+    """NEXT 343 T9 (I14): an engagement can drop the site's fragile_ot_light, never add it: false is the only value."""
+    if value is not False:
+        raise EngagementError(f"{where}: fragile_ot_light: an engagement can only turn it off (false), got {value!r}")
+    return False
+
+
+def _fragile_deep(value, where: str) -> tuple[str, ...]:
+    """NEXT 343 T9 (I14): an engagement's `fragile_deep`: the word none (drops the site's networks: ()) or 1 to
+    site.FRAGILE_DEEP_MAX networks written as a.b.c.d/n, which only narrow the site's (fragile_settings); sorted, each
+    once."""
+    if type(value) is str and value == "none":
+        return ()
+    bad = EngagementError(f"{where}: fragile_deep: must be none or a list of 1 to {FRAGILE_DEEP_MAX} IPv4 networks "
+                          f"written as a.b.c.d/n, got {value!r}"[:400])
+    if type(value) is not list or not 1 <= len(value) <= FRAGILE_DEEP_MAX:
+        raise bad
+    nets = {fragile_net(item) for item in value}
+    if None in nets:
+        raise bad
+    return tuple(str(n) for n in sorted(nets, key=lambda n: (int(n.network_address), n.prefixlen)))
+
+
+def fragile_settings(site_settings, eng, cli_mode) -> FragileSettings:
+    """NEXT 343 T9 (spec v6 §4, I14): a run's fragile-tier settings. The mode is the most cautious of the site's, the
+    engagement's cap (None: none) and the CLI's `--fragile` (None: not given): neither can raise it above the site or
+    the engagement. fragile_ot_light is the site's unless the engagement names the key at all (then off). fragile_deep
+    is the site's networks narrowed to the engagement's (none: no networks); never an address the site did not list. The
+    budget is the site's. A free run passes eng=None. Fails closed: a site error stays the error, and a value it cannot
+    read (any source) gives the cautious defaults with an error, so the CLI builds no tier sources. Never raises."""
+    try:
+        return _fragile_settings(site_settings, eng, cli_mode)
+    except Exception as exc:
+        return FragileSettings(error=f"fragile settings: internal error ({type(exc).__name__}); fragile checks are off "
+                                     f"for this run")
+
+
+def _fragile_settings(site_fs, eng, cli_mode) -> FragileSettings:
+    if type(site_fs) is not FragileSettings:
+        return FragileSettings(error="fragile settings: the site's did not read; fragile checks are off for this run")
+    if site_fs.error is not None:
+        return FragileSettings(error=site_fs.error)
+    eng_mode = None if eng is None else eng.fragile_mode
+    said = (("site", site_fs.mode), ("engagement", eng_mode), ("cli", cli_mode))
+
+    def off(why: str) -> FragileSettings:
+        return FragileSettings(error=f"{why}; fragile checks are off for this run", said=said)
+
+    for who, mode in said:
+        if mode is None and who != "site":
+            continue
+        if type(mode) is not str or mode not in FRAGILE_MODES:
+            return off(f"fragile settings: the {who} mode {mode!r} is not one of {', '.join(FRAGILE_MODES)}")
+    mode = max((m for _, m in said if m is not None), key=FRAGILE_MODES.index)
+    budget = site_fs.budget_minutes
+    if type(budget) is not int or not FRAGILE_BUDGET_MIN <= budget <= FRAGILE_BUDGET_MAX:
+        return off(f"fragile settings: the site's budget {budget!r} is out of bounds")
+    site_deep = site_fs.deep
+    if type(site_deep) is not tuple or any(type(n) is not ipaddress.IPv4Network for n in site_deep):
+        return off("fragile settings: the site's fragile_deep did not read")
+    deep = site_deep
+    eng_deep = None if eng is None else eng.fragile_deep
+    if eng_deep is not None:
+        if type(eng_deep) is not tuple:
+            return off("fragile settings: the engagement's fragile_deep did not read")
+        narrow = tuple(fragile_net(text) for text in eng_deep)
+        if None in narrow:
+            return off("fragile settings: the engagement's fragile_deep did not read")
+        both = set()
+        for s in site_deep:                    # two networks nest or do not meet: the smaller of a nesting pair
+            for e in narrow:
+                if e.subnet_of(s):
+                    both.add(e)
+                elif s.subnet_of(e):
+                    both.add(s)
+        deep = tuple(sorted(both, key=lambda n: (int(n.network_address), n.prefixlen)))
+    ot_light = site_fs.ot_light is True and (eng is None or eng.fragile_ot_light is None)
+    return FragileSettings(mode=mode, deep=deep, ot_light=ot_light, budget_minutes=budget, said=said)
 
 
 def _time_budget(value, where: str) -> int:
@@ -340,6 +439,12 @@ def engagement_checksum(eng: Engagement) -> str:
         payload["frameworks"] = list(eng.frameworks)
     if eng.time_budget_s is not None:      # NEXT 277 RED 3, the same trick: an approval without one keeps its old hash
         payload["time_budget_minutes"] = eng.time_budget_s // 60
+    if eng.fragile_mode is not None:       # NEXT 343 T9, the same trick for each fragile cap
+        payload["fragile_mode"] = eng.fragile_mode
+    if eng.fragile_deep is not None:
+        payload["fragile_deep"] = list(eng.fragile_deep) if eng.fragile_deep else "none"
+    if eng.fragile_ot_light is not None:
+        payload["fragile_ot_light"] = eng.fragile_ot_light
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
