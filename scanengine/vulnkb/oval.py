@@ -76,10 +76,10 @@ OVAL_MAX_BZ2_BYTES = 20 * 1024 * 1024
 # OK (coord 21:17 IST) only together with the RSS abort below: jammy/noble cve feeds exceed 256.
 OVAL_MAX_UNCOMPRESSED_BYTES = OVAL_MAX_UNCOMPRESSED_BYTES
 RSS_LIMIT_BYTES = 1536 * 1024 * 1024    # 1.5 GiB hard abort, the same limit as nvd.py
-# NEXT 518: a definition counts only with a canonical CVE id (sequence at most 7 digits, the
-# longest assigned); a feed keeps its rows only when it carries at least half the (release, kind)
-# rows the store already held for it.
-_CVE_ID = re.compile(r"CVE-[0-9]{4}-[0-9]{4,7}")
+# NEXT 518: a definition counts only with a canonical CVE id (sequence at most 8 digits, the
+# upper bound NEXT 537 chose; 7-digit sequences are assigned, 8 are kept); a feed keeps its rows
+# only when it carries at least half the (release, kind) rows the store already held for it.
+_CVE_ID = re.compile(r"CVE-[0-9]{4}-[0-9]{4,8}")
 
 OVAL_LICENSE_NAME = "Attribution-ShareAlike 4.0 International"
 OVAL_ATTRIBUTION = (
@@ -281,7 +281,7 @@ def stream_import_oval_xml(
     one uninterpretable) raises OvalFormatError with the previous rows kept (NEXT 452); once
     the store holds rows for that (release, kind), a file with fewer usable rows than half of
     them is refused the same way (NEXT 518: a truncated-but-valid file must not make the
-    missing rows look fresh). Only canonical CVE ids (CVE-[0-9]{4}-[0-9]{4,7}) count as rows.
+    missing rows look fresh). Only canonical CVE ids (CVE-[0-9]{4}-[0-9]{4,8}) count as rows.
     On a refusal stats.rows is the refused file's count; the store keeps the old rows.
     Returns the number of (package, cve) rows the file produced."""
     stats = stats if stats is not None else OvalImportStats()

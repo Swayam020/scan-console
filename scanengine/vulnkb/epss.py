@@ -27,10 +27,11 @@ EPSS_MAX_UNCOMPRESSED_BYTES = EPSS_MAX_UNCOMPRESSED_BYTES
 # longer than this raises; the 64 KiB read below and the 100 MiB decompressed cap
 # (open_gzip_stream) bound what is buffered. Fields within a line are not length-checked.
 EPSS_MAX_LINE_CHARS = 4096
-# NEXT 518: a row counts only with a canonical CVE id, and the sequence is at most 7 digits (the
-# longest CVE sequence assigned); a file keeps the feed only when it carries at least half the
-# distinct rows the store already held for it (a truncated download used to look fresh).
-_CVE_ID = re.compile(r"CVE-[0-9]{4}-[0-9]{4,7}")
+# NEXT 518: a row counts only with a canonical CVE id, and the sequence is at most 8 digits (the
+# upper bound NEXT 537 chose; 7-digit sequences are assigned, 8 are kept); a file keeps the feed
+# only when it carries at least half the distinct rows the store already held for it (a truncated
+# download used to look fresh).
+_CVE_ID = re.compile(r"CVE-[0-9]{4}-[0-9]{4,8}")
 _BATCH = 10_000
 
 EPSS_HOME = "https://www.first.org/epss/"
@@ -97,7 +98,7 @@ def stream_import_epss_csv(fp, store: VulnStore) -> tuple[int, str | None, str |
     comment for model_version and score_date, then the columns cve, epss,
     percentile, upserting as it streams. Scores outside [0, 1] are skipped; an
     out-of-range percentile is stored as None. A row counts only when its id is
-    a canonical CVE id (CVE-[0-9]{4}-[0-9]{4,7}); a complete line longer than
+    a canonical CVE id (CVE-[0-9]{4}-[0-9]{4,8}); a complete line longer than
     EPSS_MAX_LINE_CHARS is skipped. A file with a valid header but no usable row
     (header only, or every row skipped) is refused like an empty OVAL feed
     (NEXT 452/485), and once the store holds rows for the feed, a file with
@@ -106,7 +107,7 @@ def stream_import_epss_csv(fp, store: VulnStore) -> tuple[int, str | None, str |
     fresh; repeats of one id do not pad the count). The open batch rolls back,
     the previous rows and meta stay, and the caller's old score date and check
     stamp are not refreshed. On any error the current batch is rolled back.
-    Return (distinct usable rows, model_version, score_date)."""
+    Return (usable rows written, model_version, score_date)."""
     lines = _lines(fp)
     model_version: str | None = None
     score_date: str | None = None
@@ -119,7 +120,9 @@ def stream_import_epss_csv(fp, store: VulnStore) -> tuple[int, str | None, str |
     if first is None or [c.strip() for c in first.split(",")][:3] != ["cve", "epss", "percentile"]:
         raise ValueError("epss csv header must be cve,epss,percentile")
     held = store.feed_row_count("epss")
-    seen: set[str] = set()
+    floor = -(-held // 2)                    # ceil(held/2): the acceptance floor (NEXT 518)
+    seen: set[str] = set()                   # distinct ids, only until the floor is met (NEXT 537)
+    rows_written = 0                         # every usable row written; the true count (NEXT 537)
     store.begin_batch()
     try:
         for record in csv.reader(lines):
@@ -131,17 +134,17 @@ def stream_import_epss_csv(fp, store: VulnStore) -> tuple[int, str | None, str |
             percentile = _probability(record[2]) if len(record) > 2 else None
             store.upsert_epss(EpssRecord(cve_id=record[0], score=score, percentile=percentile,
                                          model_version=model_version, score_date=score_date))
-            new_id = record[0] not in seen
-            if new_id:
+            rows_written += 1
+            if len(seen) < floor:
                 seen.add(record[0])
             # NEXT 518: do not commit a chunk before the acceptance floor is known (it is only
             # knowable at EOF); otherwise a refused file would already have replaced committed
-            # rows. Once distinct rows reach ceil(held/2) the file is kept, so chunking may
-            # resume; repeats of an id never advance the count or trigger a commit.
-            if new_id and len(seen) % _BATCH == 0 and len(seen) * 2 >= held:
+            # rows. Once the floor is met the file is kept, so chunking may resume. NEXT 537:
+            # the set stops at the floor (bounded memory); the returned count stays exact.
+            if rows_written % _BATCH == 0 and len(seen) * 2 >= held:
                 store.commit_batch()
                 store.begin_batch()
-        if not seen:
+        if not rows_written:
             # NEXT 485: a header-only file (or one with no usable score row) must not replace
             # the feed's score date or count as a successful check. The rollback below leaves
             # the previous rows untouched; the caller keeps its meta and check stamp.
@@ -149,7 +152,8 @@ def stream_import_epss_csv(fp, store: VulnStore) -> tuple[int, str | None, str |
         if len(seen) * 2 < held:
             # NEXT 518: a truncated-but-valid file (every row well formed) must not make the
             # rows it did not carry look freshly checked. The rollback leaves the previous
-            # rows untouched; the caller keeps its meta and check stamp.
+            # rows untouched; the caller keeps its meta and check stamp. The set is exact
+            # below the floor, so its size is the distinct usable count.
             raise ValueError(
                 f"epss csv has {len(seen)} distinct usable score rows, fewer than half the "
                 f"{held} rows the store already holds; refusing it")
@@ -157,7 +161,7 @@ def stream_import_epss_csv(fp, store: VulnStore) -> tuple[int, str | None, str |
     except Exception:
         store.rollback_batch()
         raise
-    return len(seen), model_version, score_date
+    return rows_written, model_version, score_date
 
 
 def fetch_epss(
