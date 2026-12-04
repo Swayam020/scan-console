@@ -364,7 +364,7 @@ def test_report_counts_cell_and_skipped_stage(tmp_path):          # m2, m3
               "analyse": StageState("done")}
     html = render_main(build_context(plant(tmp_path, stages=stages),
                                      load_site(SITE, root=tmp_path), NOW))
-    assert "hosts=4" in html and "estimate_s=" not in html and "actual_s=" not in html
+    assert "4 devices checked" in html and "estimate_s=" not in html and "actual_s=" not in html
     table = html.split("Stage times", 1)[1].split("</table>", 1)[0]
     assert "discover" in table and "ports" not in table
 

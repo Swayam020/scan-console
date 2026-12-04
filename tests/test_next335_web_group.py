@@ -126,7 +126,7 @@ def test_section_7_shows_checks_not_raw_lines(tmp_path, site):  # noqa: F811
     ctx = report.build_context(run_dir, site, t.NOW)
     main = report.render_main(ctx)
     row = re.search(r"<tr><td>web</td>(.*?)</tr>", main, re.S).group(1)
-    assert "checks=4" in row and "findings=" not in row
+    assert "4 web checks" in row and "web check match" not in row
     annex = report.render_annex(ctx)
     arow = re.search(r"<tr><td>web</td>(.*?)</tr>", annex, re.S).group(1)
     assert "checks=4" in arow and "findings (result lines)=7" in arow
@@ -136,7 +136,7 @@ def test_a_run_from_before_checks_keeps_findings(tmp_path, site):  # noqa: F811
     run_dir, _ = _run(tmp_path, counts={"findings": 7})
     ctx = report.build_context(run_dir, site, t.NOW)
     row = re.search(r"<tr><td>web</td>(.*?)</tr>", report.render_main(ctx), re.S).group(1)
-    assert "findings=7" in row
+    assert "7 web check matches" in row
     arow = re.search(r"<tr><td>web</td>(.*?)</tr>", report.render_annex(ctx), re.S).group(1)
     assert "findings=7" in arow and "result lines" not in arow
 

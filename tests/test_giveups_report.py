@@ -52,7 +52,8 @@ def test_unattributed_is_a_number_only(tmp_path):
 
 def test_version_not_checked_reads_not_checked_never_zero(tmp_path):
     s = section(tmp_path, web=StageState("done", counts={"give_up_check": "not checked for this version (nuclei 3.12.0)"}))
-    assert "not checked for this version (nuclei 3.12.0)" in s and "0 web services" not in s
+    assert "not checked for this version (the web check 3.12.0)" in s and "0 web services" not in s
+    assert "nuclei" not in s
 
 
 def test_httpx_not_visible_sentence(tmp_path):
