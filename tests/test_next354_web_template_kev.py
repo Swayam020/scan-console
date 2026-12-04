@@ -1,5 +1,5 @@
 """NEXT 354: a confirmed web-check hit for a CVE the knowledge base lists as known-exploited becomes a finding that counts
-in "Already used by attackers" and in Fix first. The KB is the authority, never the template's own tag; no KEV list in the
+in the per-device known-exploited figure and in Fix first. The KB is the authority, never the template's own tag; no KEV list in the
 run's KB means no finding and a visible "not done" line. Synthetic only: RFC 5737 addresses, made-up CVE ids."""
 import json
 import shutil
