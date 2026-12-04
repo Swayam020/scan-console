@@ -52,15 +52,17 @@ roles:
   # NEXT 344 (pen 1 Dec): a Mac. CUPS printer sharing (631) with the AirPlay Receiver pair (5000 and 7000, Apple HT202944) is
   # macOS: tvOS runs no IPP. The card is Apple's, or every MAC is private (macOS gives each Wi-Fi network its own address), as
   # NEXT 332 reads an iPhone's. Before windows and linux: a Mac sharing files (445) or offering Remote Login (22) is a Mac.
-  # Without the card it keeps likely-roles.yml's apple-mac guess; 5000 + 7000 without 631 keeps apple-airplay (Mac or Apple TV).
+  # Without the card it keeps likely-roles.yml's neutral ipp-only or AirPlay-receiver guesses (NEXT 535: no Apple word
+  # without an Apple card); 5000 + 7000 without 631 on an Apple card keeps likely-roles.yml's apple-airplay (Mac or Apple TV).
   - role: apple-computer
     when: { ports_all: [631, 5000, 7000], vendor_regex: '(?i)^apple\b' }
   - role: apple-computer
     when: { ports_all: [631, 5000, 7000], mac_private: true }
   # NEXT 494 (b): AirPlay is a LIKELY label only (config/likely-roles.yml's apple-airplay), never a firm role: 7000 or 7070
   # with or without 5000 on an Apple card, and a web Server header "AirTunes/<version>" (an Apple card labels it Apple;
-  # any other card gets the neutral "AirPlay receiver"). A private MAC is not Apple evidence
-  # (Android, Windows and VMs randomise MACs too), and an Apple TV or HomePod speaks AirPlay as a Mac does, so no firm
+  # any other card gets the neutral "AirPlay receiver"). NEXT 535: the same Apple-card condition now covers the legacy
+  # 5000 + 7000 pair (apple-airplay) and the 631 + 7000 pair (apple-mac); a private MAC is not Apple evidence (Android,
+  # Windows and VMs randomise MACs too), and an Apple TV or HomePod speaks AirPlay as a Mac does, so no firm
   # "Apple computer (Mac)" here. The 631 + 5000 + 7000 Mac rules above stay as NEXT 344 built them.
   # NEXT 332 (pen 1 Dec): an iPhone or iPad, confirmed. 62078 is Apple's lockdown service (Wi-Fi sync; IANA iphone-sync, Apple
   # HT202944); the iOS shape is that port and at most 49152 open (1 Dec office run: all four devices). The card is Apple's

@@ -149,8 +149,8 @@ def test_airplay_on_an_apple_card_is_likely_mac_or_apple_tv(ports, rule):
 def test_a_private_mac_is_not_apple_evidence(ports, macs):
     """Q1 revised: a private (locally administered) MAC is not Apple evidence (Android, Windows and VMs use them too).
 
-    (The legacy 5000+7000 pair is the documented AirPlay Receiver pair and stays a likely label on any card, as NEXT
-    344 left it; what changed is that no shape makes a firm Apple role, and 7000/7070 alone need the Apple card.)"""
+    (NEXT 535: the 5000+7000 pair now needs the Apple card too; a private-MAC card gets the neutral "AirPlay receiver"
+    label from airplay-receiver-ports, never an Apple word.)"""
     d = dev(ports, "", macs)
     assert role_of(d) != "apple-computer"
     hit = likely_of(d)
@@ -170,19 +170,27 @@ def test_linux_with_ssh_and_7000_on_a_private_mac_is_not_apple():
     ("", (GLOBAL, PRIVATE)), ("", ()), ("", ("da:a1:19",)),
 ], ids=["no-card", "applied", "pineapple", "mixed-macs", "no-macs", "torn-mac"])
 def test_airplay_without_an_apple_card_is_not_confirmed(ports, vendor, macs):
-    """7000 or 7070 alone needs Apple's card; a non-Apple card gets no AirPlay label. (The 5000+7000 pair remains the
-    legacy any-card AirPlay label, NEXT 344; it is asserted separately.)"""
+    """7000 or 7070 alone needs Apple's card; a non-Apple card gets no AirPlay label. (NEXT 535: the 5000+7000 pair
+    needs the Apple card too; its neutral fallback is asserted below.)"""
     assert role(ports, vendor, macs) != "apple-computer"
     hit = likely_of(dev(ports, vendor, macs))
     assert hit is None or hit["rule"] not in ("apple-airplay", "apple-airplay-card", "apple-airplay-7070", "apple-airplay-header")
 
 
-def test_the_legacy_airplay_pair_keeps_its_any_card_likely_label():
-    """NEXT 344's 5000+7000 pair rule is unchanged: a likely label, never a firm role (NEXT 270 already pinned it)."""
-    for vendor, macs in (("", (GLOBAL,)), ("", (PRIVATE,)), ("Intel Corporate", (GLOBAL,))):
+def test_the_airplay_pair_is_apple_only_on_an_apple_card_and_neutral_otherwise():
+    """NEXT 535: the 5000+7000 pair gives an Apple word only on an Apple card; any other card gets the neutral
+    "AirPlay receiver" label (NEXT 494's rule), still a likely label and never a firm role."""
+    hit = likely_of(dev((5000, 7000), APPLE))
+    assert hit is not None and hit["rule"] == "apple-airplay"
+    assert hit["label"] == "Apple Mac or Apple TV (AirPlay)"
+    assert "its card was made by Apple" in hit["why"]
+    for vendor, macs in (("", (GLOBAL,)), ("", (PRIVATE,)), ("Intel Corporate", (GLOBAL,)),
+                         ("Hon Hai Precision Ind. Co.,Ltd.", (GLOBAL,))):
         hit = likely_of(dev((5000, 7000), vendor, macs))
-        assert hit is not None and hit["rule"] == "apple-airplay", (vendor, macs)
-        assert hit["label"] == "Apple Mac or Apple TV (AirPlay)"
+        assert hit is not None and hit["rule"] == "airplay-receiver-ports", (vendor, macs)
+        assert hit["label"] == "AirPlay receiver"
+        # review MF1's wording: a blank or randomized card shows no maker, so no vendor claim
+        assert hit["why"].endswith("its network card does not show Apple as the maker")
         assert role(dev((5000, 7000), vendor, macs)) != "apple-computer"
 
 
