@@ -366,7 +366,11 @@ def test_red15_the_python_class_words_are_feed_js_ones():
     for role, os_, want in [("linux", "", "Server"), ("windows", "Windows 11 Pro", "Endpoint"),
                             ("windows", "Windows Server 2022", "Server"), ("printer", "", "Printer or camera"),
                             ("camera", "", "Printer or camera"), ("switch", "", "Network device"),
-                            ("domain-controller", "", "Server"), ("windows", "Windows 10 / Server 2019 Build 19041", "Endpoint"),
+                            ("domain-controller", "", "Server"),
+                            # NEXT 497: 19041 is a real Windows 10 build with no Server name: a client, not a shared build;
+                            # the shared-build word is the neutral "Windows" (a real asset class), pinned below
+                            ("windows", "Windows 10 Pro 19041", "Endpoint"),
+                            ("windows", "Windows 10 / Server 2019 Build 17763", "Windows"),
                             ("kiosk", "", None)]:
         assert likely_roles.hint_class_word(role, os_) == want, role
         assert want is None or f"one: '{want}'" in js
@@ -587,7 +591,8 @@ def test_red7_one_event_per_change_stamped_with_the_stage_end_and_no_withdrawal(
     assert "192.0.2.26" not in per
 
 
-@pytest.mark.parametrize("smb_os, word", [("Windows Server 2019 Standard 17763", "Server"), ("Windows 10 Pro 19045", "Endpoint")])
+@pytest.mark.parametrize("smb_os, word", [("Windows Server 2019 Standard 17763", "Server"), ("Windows 10 Pro 19045", "Endpoint"),
+                                           ("Windows 10 / Server 2019 Build 17763", "Windows")])   # NEXT 497: shared build
 def test_red7_pen_a_the_windows_word_after_smb(tmp_path, smb_os, word):
     hosts = {"192.0.2.25": ("00:1b:21:00:00:25", [445], None, {"name": "H25", "os": smb_os, "dc": False})}
     assert labels(snap(tmp_path, plant(tmp_path, upto("smb"), hosts=hosts))) == {"192.0.2.25": ("pc-nic", "PC, laptop or server")}

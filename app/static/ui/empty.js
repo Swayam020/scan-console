@@ -5,8 +5,8 @@
 // security team starts scans from its own console. The button is a [data-scan-now] the frame wires to its Scan button.
 import { svgIcon } from './icons.js';
 
-const BANKS = [['endpoint', 'Endpoints'], ['server', 'Servers'], ['network', 'Network devices'], ['iot', 'Printers, cameras'],
-  ['internet', 'Internet-facing'], ['unknown', 'Not identified']];
+const BANKS = [['endpoint', 'Endpoints'], ['server', 'Servers'], ['windows', 'Windows'], ['network', 'Network devices'],
+  ['iot', 'Printers, cameras'], ['internet', 'Internet-facing'], ['unknown', 'Not identified']];
 const SHELVES = [['critical', 'Critical'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low'], ['clean', 'Nothing found'],
   ['dark', 'Left alone on purpose']];
 const STRIP = [['devices found', 'after the first scan'], ['vulnerability matches', 'after the first scan'],
