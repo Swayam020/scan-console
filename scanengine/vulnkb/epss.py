@@ -9,6 +9,7 @@ from __future__ import annotations
 import codecs
 import csv
 import math
+import re
 from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,7 +23,13 @@ from scanengine.vulnkb.store import EpssRecord, FeedMeta, VulnStore
 EPSS_MAX_GZ_BYTES = 50 * 1024 * 1024
 # Re-exported: 100 MiB hard cap on the decompressed CSV.
 EPSS_MAX_UNCOMPRESSED_BYTES = EPSS_MAX_UNCOMPRESSED_BYTES
+# Enforced only on the unterminated tail: a complete line is yielded however long it is,
+# bounded by the 64 KiB read below and the 100 MiB decompressed cap (open_gzip_stream), and an
+# oversized field fails _probability and is skipped. It is not a per-line cap (NEXT 518).
 EPSS_MAX_LINE_CHARS = 4096
+# NEXT 518: a row counts only with a canonical CVE id; a file keeps the feed only when it carries
+# at least half the rows the store already held for it (a truncated download used to look fresh).
+_CVE_ID = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}")
 _BATCH = 10_000
 
 EPSS_HOME = "https://www.first.org/epss/"
@@ -85,12 +92,15 @@ def stream_import_epss_csv(fp, store: VulnStore) -> tuple[int, str | None, str |
     EPSS_MAX_UNCOMPRESSED_BYTES (open_gzip_stream). Parse the leading '#...'
     comment for model_version and score_date, then the columns cve, epss,
     percentile, upserting as it streams. Scores outside [0, 1] are skipped; an
-    out-of-range percentile is stored as None. A file with a valid header but no
-    usable row (header only, or every row skipped) is refused like an empty OVAL
-    feed (NEXT 452/485): the open batch rolls back, the previous rows and meta
-    stay, and the caller's old score date and check stamp are not refreshed. On
-    any error the current batch is rolled back. Return (rows, model_version,
-    score_date)."""
+    out-of-range percentile is stored as None. A row counts only when its id is
+    a canonical CVE id (CVE-[0-9]{4}-[0-9]{4,}). A file with a valid header but
+    no usable row (header only, or every row skipped) is refused like an empty
+    OVAL feed (NEXT 452/485), and once the store holds rows for the feed, a
+    file with fewer usable rows than half of them is refused the same way
+    (NEXT 518: a truncated-but-valid file must not make the missing rows look
+    fresh). The open batch rolls back, the previous rows and meta stay, and the
+    caller's old score date and check stamp are not refreshed. On any error the
+    current batch is rolled back. Return (rows, model_version, score_date)."""
     lines = _lines(fp)
     model_version: str | None = None
     score_date: str | None = None
@@ -102,11 +112,12 @@ def stream_import_epss_csv(fp, store: VulnStore) -> tuple[int, str | None, str |
         first = next(lines, None)
     if first is None or [c.strip() for c in first.split(",")][:3] != ["cve", "epss", "percentile"]:
         raise ValueError("epss csv header must be cve,epss,percentile")
+    held = store.feed_row_count("epss")
     rows = 0
     store.begin_batch()
     try:
         for record in csv.reader(lines):
-            if len(record) < 2 or not record[0].startswith("CVE-"):
+            if len(record) < 2 or not _CVE_ID.fullmatch(record[0]):
                 continue
             score = _probability(record[1])
             if score is None:
@@ -115,7 +126,10 @@ def stream_import_epss_csv(fp, store: VulnStore) -> tuple[int, str | None, str |
             store.upsert_epss(EpssRecord(cve_id=record[0], score=score, percentile=percentile,
                                          model_version=model_version, score_date=score_date))
             rows += 1
-            if rows % _BATCH == 0:
+            # NEXT 518: do not commit a chunk before the acceptance floor is known (it is only
+            # knowable at EOF); otherwise a refused file would already have replaced committed
+            # rows. Once rows reaches ceil(held/2) the file is kept, so chunking may resume.
+            if rows % _BATCH == 0 and rows * 2 >= held:
                 store.commit_batch()
                 store.begin_batch()
         if rows == 0:
@@ -123,6 +137,13 @@ def stream_import_epss_csv(fp, store: VulnStore) -> tuple[int, str | None, str |
             # the feed's score date or count as a successful check. The rollback below leaves
             # the previous rows untouched; the caller keeps its meta and check stamp.
             raise ValueError("epss csv has no usable score rows")
+        if rows * 2 < held:
+            # NEXT 518: a truncated-but-valid file (every row well formed) must not make the
+            # rows it did not carry look freshly checked. The rollback leaves the previous
+            # rows untouched; the caller keeps its meta and check stamp.
+            raise ValueError(
+                f"epss csv has {rows} usable score rows, fewer than half the {held} "
+                "rows the store already holds; refusing it")
         store.commit_batch()
     except Exception:
         store.rollback_batch()

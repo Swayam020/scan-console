@@ -558,6 +558,30 @@ class VulnStore:
             return False
         return self._db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None   # noqa: S608 - fixed name
 
+    def feed_row_count(self, feed: str, *, release: str | None = None,
+                       kind: str | None = None) -> int:
+        """NEXT 518: how many data rows the store holds for one feed, for the acceptance floor.
+        Read-only. EPSS/KEV/NVD count their own table; OVAL counts one (release, kind) in
+        oval_feed_rows (oval_package_states merges kinds, so it cannot show a feed's own share).
+        A missing table is 0 (first import). Allow-only names; anything else is a caller bug."""
+        if feed == "oval":
+            if not release or kind not in ("cve", "usn"):
+                raise ValueError(f"oval row count needs release and kind, got {release!r}/{kind!r}")
+            table, where, args = "oval_feed_rows", "release = ? AND kind = ?", (release, kind)
+        else:
+            if release is not None or kind is not None:
+                raise ValueError(f"feed {feed!r} has no release/kind rows")
+            table = _FEED_ROWS.get(feed)
+            if table is None:
+                raise ValueError(f"not a logical feed name: {feed!r}")
+            where, args = "", ()
+        if table not in self.table_names():
+            return 0
+        sql = f"SELECT COUNT(*) FROM {table}"          # allow-listed fixed name
+        if where:
+            sql += f" WHERE {where}"
+        return int(self._db.execute(sql, args).fetchone()[0])
+
     def _has_feed_checks(self) -> bool:
         return self._db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'feed_checks'"
                                 ).fetchone() is not None

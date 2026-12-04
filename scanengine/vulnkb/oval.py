@@ -38,6 +38,7 @@ No shell, no bunzip2 subprocess. The stream must already be decompressed
 """
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -75,6 +76,9 @@ OVAL_MAX_BZ2_BYTES = 20 * 1024 * 1024
 # OK (coord 21:17 IST) only together with the RSS abort below: jammy/noble cve feeds exceed 256.
 OVAL_MAX_UNCOMPRESSED_BYTES = OVAL_MAX_UNCOMPRESSED_BYTES
 RSS_LIMIT_BYTES = 1536 * 1024 * 1024    # 1.5 GiB hard abort, the same limit as nvd.py
+# NEXT 518: a definition counts only with a canonical CVE id; a feed keeps its rows only when it
+# carries at least half the (release, kind) rows the store already held for it.
+_CVE_ID = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}")
 
 OVAL_LICENSE_NAME = "Attribution-ShareAlike 4.0 International"
 OVAL_ATTRIBUTION = (
@@ -181,7 +185,9 @@ def _collect_definition(elem: ET.Element) -> _Definition | str | None:
             ref_id = _attr(ref, "ref_id")
             if not ref_id:
                 continue
-            if source == "CVE":
+            # NEXT 518: only a canonical CVE id can key a row; a malformed reference id is
+            # not a row at all (a definition left with none is dropped below).
+            if source == "CVE" and _CVE_ID.fullmatch(ref_id):
                 cve_ids.append(ref_id)
             elif source == "USN":
                 usn_ids.append(ref_id)
@@ -259,7 +265,10 @@ def stream_import_oval_xml(
     MemoryError. The feed's rows replace what (release, kind) held before, in one transaction
     (store.begin_oval_feed / add_oval_feed_row / finish_oval_feed); any failure rolls back
     and leaves the previous rows. A feed that yields zero rows (no definition at all, or every
-    one uninterpretable) raises OvalFormatError with the previous rows kept (NEXT 452).
+    one uninterpretable) raises OvalFormatError with the previous rows kept (NEXT 452); once
+    the store holds rows for that (release, kind), a file with fewer usable rows than half of
+    them is refused the same way (NEXT 518: a truncated-but-valid file must not make the
+    missing rows look fresh). Only canonical CVE ids (CVE-[0-9]{4}-[0-9]{4,}) count as rows.
     Returns the number of (package, cve) rows the feed holds."""
     stats = stats if stats is not None else OvalImportStats()
     stats.release, stats.kind = release, kind
@@ -270,6 +279,8 @@ def stream_import_oval_xml(
     definitions: list[_Definition] = []
     inventory: set[str] = set()                # class="inventory" definition ids
 
+    # NEXT 518: what this (release, kind) held before the swap; the floor applies only when > 0.
+    held = store.feed_row_count("oval", release=release, kind=kind)
     store.begin_batch()
     try:
         _check_rss(rss_limit_bytes, stats)
@@ -379,6 +390,15 @@ def stream_import_oval_xml(
             stats.refused = "every definition was uninterpretable"
             raise OvalFormatError(
                 f"no interpretable definitions in the {kind} OVAL feed for {release}")
+        if stats.rows * 2 < held:
+            # NEXT 518: a truncated-but-valid file must not replace the feed's rows and make the
+            # definitions it did not carry look freshly checked. The rollback below restores the
+            # rows begin_oval_feed deleted and the oval_package_states rebuild.
+            stats.refused = (f"only {stats.rows} usable rows, fewer than half the {held} "
+                             "rows the store held for this feed")
+            raise OvalFormatError(
+                f"the {kind} OVAL feed for {release} has {stats.rows} usable rows, fewer than "
+                f"half the {held} rows the store holds; refusing it")
         _check_rss(rss_limit_bytes, stats)
         store.commit_batch()
     except BaseException:
