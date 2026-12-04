@@ -231,6 +231,32 @@ def test_the_vulns_step_records_load_too(tmp_path, monkeypatch):
     assert counts["load_1m"] == 6.2 and counts["load_cores"] == 4
 
 
+def test_the_recorded_load_reaches_the_feed_and_is_hidden_by_the_one_tuple(tmp_path, monkeypatch):
+    """r1 (suite red, test_next275 BASE_SHA_9): the load values live in the run.json stage counts
+    and the feed's stage counts; the feed's hidden list is the one shared tuple, so every stage
+    count reader leaves them out (the Analyst pipeline's Counts panel, the run page, the report).
+    That tuple is exactly what test_next275's six snapshot pins hash, which is why they move."""
+    from app.feedview import FileMemo, snapshot
+    from app.manager import ScanManager
+    from scanengine.run import COUNTS_NOT_SHOWN
+    from test_pipeline import new_state, setup
+    monkeypatch.setattr(pipeline.loadavg, "snapshot", lambda: dict(LOAD))
+    site_dir = tmp_path / "runs" / "lab"
+    site_dir.mkdir(parents=True)
+    run = setup(site_dir)
+    state = run_pipeline(new_state(["vulns"]), make_ctx(run), {}, {"discover": ok()})
+    counts = state.stages["vulns"].counts
+    assert {k: counts[k] for k in LOAD} == LOAD          # recorded in run.json's stage counts
+    status = ScanManager(run.parents[1]).status(run.parent.name, run.name)
+    assert {k: status["stages"]["vulns"]["counts"][k] for k in LOAD} == LOAD
+    sites = tmp_path / "sites"
+    sites.mkdir()
+    snap = snapshot(run.parents[1], run.parent.name, run.name, status, memo=FileMemo(), sites_root=sites)
+    assert {k: snap["stages"]["vulns"]["counts"][k] for k in LOAD} == LOAD
+    assert set(LOAD) <= set(COUNTS_NOT_SHOWN)
+    assert snap["meta"]["counts_not_shown"] == list(COUNTS_NOT_SHOWN)
+
+
 def test_the_pipeline_vulns_stage_keeps_the_load_over_its_own_result(tmp_path, monkeypatch):
     from test_pipeline import new_state, setup
     monkeypatch.setattr(pipeline.loadavg, "snapshot", lambda: dict(LOAD))
@@ -269,10 +295,10 @@ def test_section_7_names_the_stages_that_started_above_the_cores(tmp_path):
     assert got["rows"][0]["above"] == ["1 min", "5 min", "15 min"]
     assert got["rows"][1]["above"] == ["1 min"]
     assert got["sentence"] == (
-        "Scanner load: the scanning computer's load average was above its cores at the start of "
+        "Scanner load: the scanning computer's load average was above its core count at the start of "
         "discover: 6.20 (1 min), 5.10 (5 min), 4.80 (15 min) on 4 cores; at the start of analyse: "
         "9.00 (1 min), 3.00 (5 min), 2.00 (15 min) on 4 cores. A stage that ran slowly or timed out "
-        "may have been slowed by the load on the scanning computer, not by the network.")
+        "may have been slowed by the load on the scanning computer as well as by the network.")
     html = report.render_main(ctx)
     method = re.search(r'<section class="page" id="method">(.*?)</section>', html, re.S).group(1)
     from html import unescape
@@ -325,7 +351,8 @@ def test_the_sentence_is_plain_and_never_claims_the_network_was_slow():
         scanner_ip=None, privileged=False,
         stages={"tls": StageState(state="done", counts={"load_1m": 8.0, "load_5m": 1.0,
                                                        "load_15m": 1.0, "load_cores": 4})}))
-    assert "not by the network" in got["sentence"]
+    assert "as well as by the network" in got["sentence"]
+    assert "above its core count" in got["sentence"]
     assert "timed out" in got["sentence"]
 
 
