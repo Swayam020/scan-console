@@ -46,7 +46,7 @@ from urllib.parse import urlsplit
 
 from scanengine import giveups, outside_fetch
 from scanengine.grammar import NUCLEI_RAW_KEYS
-from scanengine.diff import _product_key, previous_run
+from scanengine.diff import _product_key, baseline_gap, previous_run
 from scanengine.nuclei_pass_a import PASS_A_RULE
 from scanengine.nuclei_pass_b import PASS_B_AS_RULE, PASS_B_FALLBACK_RULE, PASS_B_RULE
 from scanengine.parsers import SCANNED_TEXT_MAX, httpx_pairs, jsonl, nuclei_line_address, nuclei_line_ip, nuclei_port
@@ -339,6 +339,9 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
         return None, "no profile name for this run"
     prev = previous_run(run_dir, target_range, profile)
     if prev is None:
+        gap = baseline_gap(run_dir, target_range, profile)     # an earlier run exists but is no baseline: say why
+        if gap:
+            return None, gap
         return None, "no previous same-profile, same-range run"
     try:
         state = RunState.load(prev)

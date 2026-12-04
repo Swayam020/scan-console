@@ -8,7 +8,7 @@ from scanengine import cdn, certs, earlier_roles, eol, hvwords, inventory, likel
     webfind, webkev
 from scanengine import cdn, certs, devicewords, earlier_roles, eol, hvwords, inventory, likely_roles, rulestats, rules, \
     samehost, vulns, webfind, webkev
-from scanengine.diff import diff, failed_version_hosts, previous_run, versions_left_out
+from scanengine.diff import baseline_gap, diff, failed_version_hosts, previous_run, versions_left_out
 from scanengine.oui import FIX
 from scanengine.run import check_schema
 from scanengine.scope import Scope
@@ -141,6 +141,8 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
         site=str(_run_record(run_dir).get("site") or ""), run_id=run_dir.name))
     prev = previous_run(run_dir, target_range, profile)
     result = {"previous": prev.name if prev else None}
+    if prev is None and (why := baseline_gap(run_dir, target_range, profile)):
+        result["previous_why"] = why      # an earlier run exists but is no baseline: the analyst gap and the report say why
     if prev:
         result |= diff(json.loads((prev / "inventory.json").read_text()), devices,
                        failed_version_hosts(prev), baseline_left_out=versions_left_out(prev))

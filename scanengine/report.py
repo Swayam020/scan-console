@@ -39,6 +39,7 @@ from markupsafe import Markup
 
 from scanengine import (acktext, certs, hvwords, exceptions as site_exceptions, report_vulns, roles as role_rules,
                         textscrub, unclassified, vulns)
+from scanengine.diff import gap_text_ok as diff_gap_text_ok
 from scanengine.estimate import duration_text, over_twice
 from scanengine.guard import _kill_group
 from scanengine.intensity import (KEYS, NMAP_HOSTGROUP_MAX, PRESETS, Intensity, clamp_to_ceiling,
@@ -415,6 +416,12 @@ def _changes(diff) -> dict | None:
         return None
     return {k: diff.get(k) for k in ("previous", "new", "gone", "changes", "agents",
                                              "versions_unchecked", "versions_baseline_left_out")}
+
+
+def _changes_gap(diff) -> str | None:
+    """Why the previous run was no baseline (diff.json's `previous_why`), only when it is one of the engine's own words."""
+    why = diff.get("previous_why") if isinstance(diff, dict) else None
+    return why if diff_gap_text_ok(why) else None
 
 
 def _site_scope(site: Site) -> dict:
@@ -1240,7 +1247,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
         "exception_problems": list(exception_problems or []),
         "services": _services(devices),
         "coverage": coverage, "fleet": fleet_ctx,
-        "changes": _changes(diff),
+        "changes": _changes(diff), "changes_gap": _changes_gap(diff),
         "actions": [{"severity": f["severity"], "title": f["title"], "action": f["action"],
                      "devices": len(f["devices"])}
                     # a device-less fleet finding counts the agents it names instead
@@ -1452,7 +1459,7 @@ def count_word(key, value):
             return value
         if key == "carried_from" and run_id_ok(value):                  # r7e/r7f (NIT-3): a run id the engine made
             return value
-        if key == "carry_note" and _carry_run_note(value):
+        if key == "carry_note" and (_carry_run_note(value) or diff_gap_text_ok(value)):
             return value
         for head in COUNT_HEADS:
             if value == head or value.startswith(head + ":") or value.startswith(head + " "):
