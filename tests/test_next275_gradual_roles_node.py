@@ -251,7 +251,10 @@ def test_red15_the_python_class_word_is_the_district_node_gives_the_same_device(
     roles = sorted({r.role for r in rules.load_layers(CONFIG / "rules.yml", None).roles})
     cases = [(r, "") for r in roles if r != "windows"]
     cases += [("windows", "Windows Server 2022 Standard"), ("windows", "Windows 11 Pro 22631"), ("windows", "Windows 7 Professional"),
-              ("windows", "Windows 10 / Server 2019 Build 19041"), ("windows", ""), ("kiosk", "")]
+              # NEXT 497: 19041 is a client build, not shared; the shared strings (2016/2019/2025) are the neutral word
+              ("windows", "Windows 10 Pro 19041"),
+              ("windows", "Windows 10 / Server 2016 Build 14393"), ("windows", "Windows 10 / Server 2019 Build 17763"),
+              ("windows", "Windows 10 / Server 2025 Build 26100"), ("windows", ""), ("kiosk", "")]
     records = [(f"192.0.2.{i + 1}", {"role": role, "role_provisional": False, "smb": {"os": os_} if os_ else None})
                for i, (role, os_) in enumerate(cases)]
     out = _node(tmp_path, FEED, [{"meta": {"scope": {"allow": ["192.0.2.0/24"]}}, "snapshot": _synthetic(records)}])[0]["devs"]
