@@ -10,11 +10,17 @@ import { CHECKING } from '../../pages/unconfirmed.js';
 import { UNCONF, END_UNCONF, STEP_UNCONF } from '../../pages/unconfirmed.js';   // NEXT 217: the one stop word (the line above is pinned)
 import { WHY_UNCONF, WHY_STOPPING, CHECKING_WHY } from '../../pages/unconfirmed.js';   // NEXT 251 follow-up: a held Stop's why for the scene
 import { inetWord } from '../../pages/inetcard.js';
+// NEXT 351: a step the site's settings leave out (scanengine/area_words.py CONFIGURED_OFF's keys, the stage's whole reason; the
+// owner's view only: the LAN view sends no stages) reads "not part of this scan", never "skipped" (tests/test_next351_nosiem_words.py)
+const CONFIGURED_OFF = ['site has no SIEM configured'];
 import { POV_HTML, wirePov } from './pov.js';
 const STEP_SHORT = { discover: 'Find devices', ports: 'Open ports', versions: 'Services', smb: 'File sharing', web: 'Web pages', tls: 'Encryption',
   ssh: 'Remote sign-in', wazuh: 'Monitoring', vulns: 'Known CVEs', analyse: 'Findings', analyst: 'Notes', report: 'Report' };   // no score is shown: 'Findings' (rehearsal Q6)
 const BIG = { 'at-big': 104, 'at-big md': 76, 'at-big sm': 54 };
 const LEVEL_WORD = { critical: 'critical', high: 'high', medium: 'medium', low: 'low' };
+// NEXT 509 (D6): "left alone" is every fragile light; a fragile light with a finding also counts in the worst-problem headline.
+// One wording, used by the number's note, so the two numbers are never read as one count.
+const FRAGILE_SPLIT = (n, withFinding) => `${n} fragile device${n === 1 ? '' : 's'} left alone on purpose: ${withFinding} with a finding, counted at that level above; ${n - withFinding} with no finding.`;
 
 export function mount(el, feed, ctx) {
   const M = ctx.model, esc = M.esc;
@@ -148,6 +154,9 @@ export function mount(el, feed, ctx) {
     // Each device counts at its own worst level (model.deviceMark: its findings and matches, as its light shows it), fragile ones
     // too (Live sweep 2 #30: a fragile camera's Medium finding counts): the headline reads them all; the fragile ones are said under
     // "left alone", so no device is counted twice among the three numbers.
+    // NEXT 509 (D6): that last point was only this comment. Say it on the card: the "left alone" number is every fragile light;
+    // the ones with a finding are also in the worst-problem headline above, so the two numbers are not one count.
+    // The visible note's words live in FRAGILE_SPLIT below, so the card and this comment cannot drift.
     const by = { critical: 0, high: 0, medium: 0, low: 0 }; for (const r of all) if (by[r.level] != null) by[r.level] += 1;
     const yet = isLive || halting || unconfirmed || checking;   // review 873e80c2 MUST-1: a stop out or no slot read yet is no end
     const worst = Object.keys(by).find((l) => by[l]);
@@ -172,8 +181,11 @@ export function mount(el, feed, ctx) {
     const fragWhy = M.fragileLine(feed.meta.scope, all.filter((r) => r.status === 'fragile').map((r) => r.v));
     const num = (n, label, note) => `<div><b>${fmt(n)}</b><span>${label}</span>${note ? `<small>${note}</small>` : ''}</div>`;
     const nums = all.length && !noDevs ? `<div class="at-nums">${num(checked.length, yet ? 'checked so far' : 'checked', nWait ? `${fmt(nWait)} still being checked` : nUnchecked ? `${fmt(nUnchecked)} not checked${all.some((r) => r.nover) ? `: ${all.find((r) => r.nover).nover}` : ''}` : '')}${num(withProblem.length, 'with a problem', split)}${num(nFrag, 'left alone', `${fragWhy ?? 'fragile, not probed'}${fragFinding ? ` · ${fmt(fragFinding)} with a finding` : ''}`)}</div>` : '';
+    // NEXT 509 (D6): the same split in words, on the card, so the "left alone" number is not read against the headline above as
+    // two answers. Kept apart from the pinned number line above, which the existing UI pins hold.
+    const fragSplit = nFrag && fragFinding ? `<p class="at-frag-split">${esc(FRAGILE_SPLIT(nFrag, fragFinding))}</p>` : '';
     hud.key.hidden = !all.length && !isLive;                  // nothing drawn after the run: the sub line and the scene say why
-    set(hud.key, `<b class="at-head">${esc(head)}</b>${nums}`);
+    set(hud.key, `<b class="at-head">${esc(head)}</b>${nums}${fragSplit}`);
     // an area the run did not check is never headed "none matched"
     // pen 30 Nov (ui-2's 0-row walk, item 1): with no device checked the stub gives the real reason (M.noneCheckedWhy); "every device
     // was left alone" only when every device is fragile; review 856f583d MUST-2: a Stop out, not confirmed or the slot not read
@@ -209,7 +221,7 @@ export function mount(el, feed, ctx) {
       // review 34ca2095 SHOULD 2: while the run is live an unreadable area may be a half-written file (feedview live_devices NOT_YET): "not read yet"
       const word = noResult ? (s.phase.live && s.coverage?.[area]?.state === 'unreadable' ? 'not read yet' : 'no result') : st.state === 'done' ? (st.started_t != null && st.finished_t != null ? `done in ${dur(st.started_t, st.finished_t)}` : 'done')
         : deadRun ? (unconfirmed ? STEP_UNCONF : checking ? 'checking…' : 'interrupted')
-        : st.state === 'running' ? (s.step ? s.step.replace(/^this step (is )?/, '') : 'working now') : st.state === 'failed' ? 'could not finish' : st.state === 'skipped' ? 'skipped'
+        : st.state === 'running' ? (s.step ? s.step.replace(/^this step (is )?/, '') : 'working now') : st.state === 'failed' ? 'could not finish' : st.state === 'skipped' ? (CONFIGURED_OFF.includes(st.reason) ? 'not part of this scan' : 'skipped')
           : st.state === 'stopped' ? (unconfirmed ? STEP_UNCONF : checking ? 'checking…' : 'stopped') : st.state === 'partial' ? 'partly done' : ended ? 'not started' : 'waiting';
       const k = noResult || deadRun ? 'wait' : ['done', 'running', 'failed', 'partial'].includes(st.state) ? st.state : 'wait';
       // final 3/3 SHOULD 5 (29 Nov): a stopped, failed, partly done or dead step's words are never cut (style.css .at-st.hold)

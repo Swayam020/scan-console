@@ -95,6 +95,18 @@ def wait_until(predicate, timeout: float = 5.0) -> bool:
     return bool(predicate())
 
 
+def wait_for_engine(h, predicate, what: str, ceiling: float = 120.0) -> None:
+    """NEXT 394: wait on the engine's own progress, not a 5 s guess. A fake engine is a real python child; under a loaded
+    suite its start-up alone can pass 5 s. Poll until the condition holds, fail at once if the child has died (with its exit
+    code), and only a hung child reaches the ceiling (a hang guard, not a speed bound)."""
+    deadline = time.monotonic() + ceiling
+    while not predicate():
+        proc = h.procs[0]
+        assert proc.poll() is None or predicate(), f"the fake engine exited ({proc.returncode}) before: {what}"
+        assert time.monotonic() < deadline, f"the fake engine hung before: {what}"
+        time.sleep(0.05)
+
+
 def row_fields(row: dict) -> dict:
     """A history() row's run fields, whether the row flattens run.json or nests it under "run"."""
     nested = row.get("run")
@@ -274,7 +286,8 @@ def fake_proc(monkeypatch):
     return build
 
 
-@pytest.mark.parametrize("env", [{}, {"FAKE_FIRST_SAVE_AFTER": "1"}], ids=["engine", "slow-first-save"])
+@pytest.mark.parametrize("env", [{}, {"FAKE_FIRST_SAVE_AFTER": "1"}, {"FAKE_FIRST_SAVE_AFTER": "6"}],
+                         ids=["engine", "slow-first-save", "loaded-box-first-save"])    # 6 s: past the old 5 s guess
 def test_start_launches_the_engine_and_the_run_folder_appears(harness, runs_root, env):
     # NEXT 166: the engine makes the folder, writes engine.pid, then saves run.json, so the folder alone does not mean
     # either file reads yet (under a loaded suite status() was None). Each is waited for; "slow-first-save" holds that
@@ -283,11 +296,11 @@ def test_start_launches_the_engine_and_the_run_folder_appears(harness, runs_root
     assert h.manager.start(request()) == (SITE, RUN_ID)
     run_dir = runs_root / SITE / RUN_ID
     pid_file = run_dir / "engine.pid"
-    assert wait_until(run_dir.is_dir), "the fake engine never got as far as the run folder"
-    assert wait_until(lambda: pid_file.is_file() and pid_file.read_text().endswith("\n")), "no whole engine.pid line"
+    wait_for_engine(h, run_dir.is_dir, "the run folder")
+    wait_for_engine(h, lambda: pid_file.is_file() and pid_file.read_text().endswith("\n"), "a whole engine.pid line")
     assert int(pid_file.read_text()) == h.procs[0].pid
     assert h.manager.active() == (SITE, RUN_ID)             # ours, and only ours
-    assert wait_until(lambda: h.manager.status(SITE, RUN_ID) is not None), "the fake engine never saved run.json"
+    wait_for_engine(h, lambda: h.manager.status(SITE, RUN_ID) is not None, "run.json was saved")
     status = h.manager.status(SITE, RUN_ID)
     assert status["state"] == "running"                     # the child lives, so this is the truth
     assert status["current_stage"] == "discover"            # the stage the engine put in "running"

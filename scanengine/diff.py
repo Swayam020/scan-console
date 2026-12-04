@@ -79,6 +79,12 @@ def diff(prev: list[dict], cur: list[dict], unchecked: frozenset | set = frozens
             "agents": _agents(prev, cur)}
 
 
+# pipeline.POST_STAGES (diff cannot import pipeline: pipeline -> analyse -> diff; a test keeps the copies equal): advisory stages
+# that run after analyse has written inventory.json and the web stage its findings, so a failure there is a failed stage, never a
+# failed scan, and what a baseline gives (the diff's inventory, the web carry's findings) is whole (item 4 #4)
+POST_STAGES = ("analyst", "report")
+
+
 def _comparable(state: RunState) -> bool:
     """A finished run worth taking as a baseline automatically, with no warning line to go with it:
     `done`, or a harness import (audit item 9 gave it the state word `imported`; it has no failed
@@ -86,8 +92,9 @@ def _comparable(state: RunState) -> bool:
     exception. That exception (PARTIAL-1): a run whose only problem stage is `versions` in
     `partial` (some hosts' -sV calls failed) stays comparable, and the run itself is then saved as
     `partial`; the diff skips those hosts (`failed_version_hosts`). A ports `partial` run (failed
-    confirmation groups) is not comparable, and neither is any other problem stage."""
-    problems = {name: s for name, s in state.stages.items() if s.state in PROBLEM_STATES}
+    confirmation groups) is not comparable, and neither is any other problem SCAN stage. A failed post-scan stage
+    (POST_STAGES: analyst, report) is not a problem here (item 4 #4): the scan itself looked at the whole network."""
+    problems = {name: s for name, s in state.stages.items() if s.state in PROBLEM_STATES and name not in POST_STAGES}
     only_versions_partial = all(name == "versions" and s.state == "partial"
                                 for name, s in problems.items())
     if state.state == "partial":
@@ -129,16 +136,20 @@ def versions_left_out(run_dir: Path) -> bool:
     return v is not None and v.state not in ("done", "partial")
 
 
-def previous_run(run_dir: Path, target_range: str, profile: str) -> Path | None:
+def _earlier_runs(run_dir: Path) -> list[Path]:
+    """This site's earlier run folders, oldest first: real directories inside its runs folder, named like a run, with an
+    inventory and a run.json (a symlinked folder is never a baseline: it would supply incremental web's carried findings)."""
     if not run_dir.parent.is_dir():
-        return None
-    # a symlinked run folder is never a baseline (it would supply incremental web's carried
-    # findings): a real directory, resolving inside this site's runs folder
+        return []
     root = run_dir.parent.resolve()
-    candidates = sorted(d for d in run_dir.parent.iterdir()
-                        if not d.is_symlink() and d.is_dir() and d.resolve().parent == root
-                        and RUN_ID_RE.match(d.name) and d.name < run_dir.name
-                        and (d / "inventory.json").exists() and (d / "run.json").exists())
+    return sorted(d for d in run_dir.parent.iterdir()
+                  if not d.is_symlink() and d.is_dir() and d.resolve().parent == root
+                  and RUN_ID_RE.match(d.name) and d.name < run_dir.name
+                  and (d / "inventory.json").exists() and (d / "run.json").exists())
+
+
+def previous_run(run_dir: Path, target_range: str, profile: str) -> Path | None:
+    candidates = _earlier_runs(run_dir)
     for d in reversed(candidates):
         try:
             state = RunState.load(d)
@@ -152,3 +163,54 @@ def previous_run(run_dir: Path, target_range: str, profile: str) -> Path | None:
         if state.range == target_range and state.profile == profile and _comparable(state):
             return d
     return None
+
+
+# the words of a "previous run exists but is no baseline" note (baseline_gap); report.py reads them back whole
+GAP_HEAD = "previous run not comparable: "
+GAP_RUN_WORDS = {"stopped": "the run stopped", "interrupted": "the run was interrupted",
+                 "running": "the run is still running", "queued": "the run was queued"}
+# the engine's stage names (pipeline.STAGE_ORDER + "vulns", "analyse", POST_STAGES; a test keeps this in step: pipeline imports this module)
+GAP_STAGES = ("discover", "ports", "versions", "smb", "web", "login", "tls", "ssh", "wazuh", "vulns", "analyse", "analyst", "report")
+GAP_FIXED = ("it covered another range", "it used another profile", "its run.json is unreadable",
+             "the run ended partial", "the run did not finish")
+GAP_STAGE_RE = re.compile("its (?:" + "|".join(GAP_STAGES) + ") stage (?:failed|was partial)")
+
+
+def gap_text_ok(text: object) -> bool:
+    """Whether `text` is one baseline_gap writes (whole): what the report and the analyst may show."""
+    if not isinstance(text, str) or not text.startswith(GAP_HEAD):
+        return False
+    why = text[len(GAP_HEAD):]
+    return why in GAP_FIXED or bool(GAP_STAGE_RE.fullmatch(why) or why in GAP_RUN_WORDS.values())
+
+
+def _why_not_baseline(state: RunState, target_range: str, profile: str) -> str:
+    """Why `_comparable` (or the range/profile match) refused one earlier run; judges nothing itself."""
+    if state.range != target_range:
+        return "it covered another range"
+    if state.profile != profile:
+        return "it used another profile"
+    if state.state in GAP_RUN_WORDS:
+        return GAP_RUN_WORDS[state.state]
+    for name, s in state.stages.items():
+        if s.state in PROBLEM_STATES and not (name == "versions" and s.state == "partial"):
+            return f"its {name} stage {'failed' if s.state == 'failed' else 'was partial'}"
+    return "the run ended partial" if state.state == "partial" else "the run did not finish"
+
+
+def baseline_gap(run_dir: Path, target_range: str, profile: str) -> str | None:
+    """None when there is a baseline (previous_run) or no earlier run at all; else the note saying an earlier run exists and
+    why it is no baseline. Blames the newest earlier run of this range and profile, else the newest one of all."""
+    if previous_run(run_dir, target_range, profile) is not None:
+        return None
+    states = []
+    for d in reversed(_earlier_runs(run_dir)):
+        try:
+            states.append(RunState.load(d))
+        except (AttributeError, ValueError, TypeError, KeyError, OSError):
+            states.append(None)
+    if not states:
+        return None
+    same = next((s for s in states if s is not None and s.range == target_range and s.profile == profile), None)
+    pick = same or states[0]
+    return GAP_HEAD + ("its run.json is unreadable" if pick is None else _why_not_baseline(pick, target_range, profile))

@@ -6,6 +6,7 @@ inject a stub opener or http_get and must not open a real socket.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from email.utils import parsedate_to_datetime
 import ssl
@@ -220,9 +221,28 @@ def _drop_header(req: urllib.request.Request, name: str) -> None:
 
 
 class AllowedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def https_request(self, req):
+        # NEXT 451: OpenerDirector.open sets req.timeout, then runs this pre-processor, then opens the hop. Re-set the
+        # timeout here so a 302 body read between redirect_request and the next open is counted too: the hop opens with
+        # the time left at the moment it opens, and none at all once the deadline has passed.
+        state = getattr(req, "vulnkb_state", None)
+        if state is not None and state["deadline_at"] is not None:
+            req.timeout = _hop_timeout(state["timeout"], state["deadline_at"], req.full_url)
+        return req
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not url_is_allowed(newurl, redirect=True):
+            fp.close()              # urllib reads and closes fp only on the way to the next hop
             raise UrlNotAllowedError(f"redirect not allowed: {newurl}")
+        state = getattr(req, "vulnkb_state", None)
+        if state is not None and state["deadline_at"] is not None:
+            # NEXT 451: urllib opens the next hop with req.timeout (http_error_302: parent.open(new, timeout=req.timeout));
+            # the hop gets at most what is left of the deadline, and none at all once it has passed
+            try:
+                req.timeout = _hop_timeout(state["timeout"], state["deadline_at"], newurl)
+            except Exception:
+                fp.close()          # urllib reads and closes fp only on the way to the next hop
+                raise
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new_req is None:
             return None
@@ -232,7 +252,6 @@ class AllowedRedirectHandler(urllib.request.HTTPRedirectHandler):
             # urllib forwards custom headers on redirect; never send the
             # NVD apiKey to a different host.
             _drop_header(new_req, "apiKey")
-        state = getattr(req, "vulnkb_state", None)
         for name in CONDITION_HEADERS:   # NEXT 446: never forwarded; re-added only for the URL the validators came from
             _drop_header(new_req, name)
         if state is not None:
@@ -362,9 +381,15 @@ class _NotModified(Exception):
         self.result = result
 
 
-def _open(url: str, *, timeout: float, api_key: str | None = None, condition: Validators | None = None):
+def _open(url: str, *, timeout: float, api_key: str | None = None, condition: Validators | None = None,
+          deadline_at: float | None = None):
     """Open url (already allow-listed) with today's TLS context and redirect rule: (response, host trail, whether a
-    condition was sent). An honoured 304 raises _NotModified; any other HTTP error is an HttpError (429: RateLimitError)."""
+    condition was sent). An honoured 304 raises _NotModified; any other HTTP error is an HttpError (429: RateLimitError).
+    NEXT 451: with a deadline_at (the `--check` total deadline, _monotonic time) every hop, the first and each redirect,
+    opens with min(timeout, time left), computed when the hop opens; with none left no hop starts
+    (DeadlineExceededError), and a hop whose socket times out once the deadline has passed is a DeadlineExceededError
+    too. deadline_at None (https_get): every hop gets `timeout`."""
+    hop_timeout = _hop_timeout(timeout, deadline_at, url)
     context = _ssl_context()
     request = urllib.request.Request(url, method="GET")
     request.add_header("User-Agent", "scan-console-vulnkb")
@@ -373,7 +398,8 @@ def _open(url: str, *, timeout: float, api_key: str | None = None, condition: Va
         request.add_header("apiKey", api_key)
     headers = condition.headers() if condition is not None else []
     state = {"trail": [(urlparse(url).hostname or "").lower()], "headers": headers,
-             "target": (condition.at_url or url) if condition is not None else None, "sent_to": None}
+             "target": (condition.at_url or url) if condition is not None else None, "sent_to": None,
+             "timeout": timeout, "deadline_at": deadline_at}
     if headers and state["target"] == url:
         for name, value in headers:
             request.add_header(name, value)
@@ -381,7 +407,7 @@ def _open(url: str, *, timeout: float, api_key: str | None = None, condition: Va
     request.vulnkb_state = state
     opener = _build_opener(context)
     try:
-        response = opener.open(request, timeout=timeout)
+        response = opener.open(request, timeout=hop_timeout)
     except urllib.error.HTTPError as exc:
         if exc.code == 304:
             if _carried(state, exc.geturl()) and _etag_agrees(exc.headers.get("ETag") if exc.headers else None,
@@ -393,6 +419,15 @@ def _open(url: str, *, timeout: float, api_key: str | None = None, condition: Va
         if exc.code == 429:
             raise RateLimitError(f"http 429 for {url}") from exc
         raise HttpError(f"http {exc.code} for {url}") from exc
+    except DeadlineExceededError:
+        raise
+    except OSError as exc:      # URLError, TimeoutError, ssl and socket errors
+        # Only a timeout is the deadline cutting the hop off. A TLS refusal or a refused connection that lands after
+        # the deadline keeps its own name (socket.timeout is TimeoutError; ssl handshake/read timeouts raise it too).
+        timed_out = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+        if timed_out and deadline_at is not None and _time_left(deadline_at) <= 0:
+            raise DeadlineExceededError(f"deadline reached during the request for {url}") from exc
+        raise
     return response, state
 
 
@@ -442,9 +477,29 @@ def unchanged_meta(store, feed: str, condition: Validators | None):
     return meta
 
 
+def _time_left(deadline_at: object) -> float:
+    """Seconds left before deadline_at (_monotonic time); 0 for anything that is not a finite int or float (fail
+    closed: a deadline that cannot be read has passed)."""
+    if isinstance(deadline_at, bool) or not isinstance(deadline_at, (int, float)) or not math.isfinite(deadline_at):
+        return 0.0
+    left = deadline_at - _monotonic()
+    return left if left > 0 else 0.0
+
+
 def _before_deadline(deadline_at: float | None, url: str) -> None:
-    if deadline_at is not None and _monotonic() >= deadline_at:
+    if deadline_at is not None and _time_left(deadline_at) <= 0:
         raise DeadlineExceededError(f"no time left for {url}")
+
+
+def _hop_timeout(timeout: float, deadline_at: float | None, url: str) -> float:
+    """NEXT 451: the timeout one hop opens with: `timeout`, or with a deadline min(timeout, time left); none left
+    raises DeadlineExceededError and the hop is not started."""
+    if deadline_at is None:
+        return timeout
+    left = _time_left(deadline_at)
+    if left <= 0:
+        raise DeadlineExceededError(f"no time left for {url}")
+    return min(timeout, left)
 
 
 def https_check(url: str, *, condition: Validators | None, timeout: float,
@@ -456,7 +511,7 @@ def https_check(url: str, *, condition: Validators | None, timeout: float,
         raise UrlNotAllowedError(f"url not allowed: {url}")
     _before_deadline(deadline_at, url)
     try:
-        response, state = _open(url, timeout=timeout, condition=condition)
+        response, state = _open(url, timeout=timeout, condition=condition, deadline_at=deadline_at)
     except _NotModified as nm:
         return nm.result
     with response:
@@ -479,7 +534,7 @@ def https_get_bytes(url: str, *, max_bytes: int, timeout: float, deadline_at: fl
     if not url_is_allowed(url):
         raise UrlNotAllowedError(f"url not allowed: {url}")
     _before_deadline(deadline_at, url)
-    response, _state = _open(url, timeout=timeout)
+    response, _state = _open(url, timeout=timeout, deadline_at=deadline_at)
     with response:
         status = getattr(response, "status", None) or response.getcode()
         if status == 429:

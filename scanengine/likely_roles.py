@@ -15,8 +15,13 @@ import yaml
 
 from scanengine import rules as rules_mod
 
-CONDITIONS = {"ports_any", "ports_all", "ports_none", "ports_only", "vendor_any", "mac_private", "mac_prefix_none"}
+CONDITIONS = {"ports_any", "ports_all", "ports_none", "ports_only", "vendor_any", "mac_private", "mac_prefix_none",
+              # NEXT 494 r1 (D2): names the tls stage already read (inventory names.tls, from nmap's ssl-cert) and the
+              # web stage's Server header (inventory http[].webserver). Both are scan data, never a probe of their own.
+              "tls_name_none", "web_server_regex"}
 _PORT_LISTS = ("ports_any", "ports_all", "ports_none", "ports_only")
+_TEXT_LISTS = ("tls_name_none",)
+_REGEX_CONDS = ("web_server_regex",)
 # S4 (review dd80035e, pen 30 Nov) and round 6d0ce384 item 5: a rule with no positive port condition (no ports_any, no
 # ports_all: the maker alone, the maker with ports_none, a private MAC) never labels a device the scanner judged fragile; it
 # names no service the device offers, and its guess would sit on the Scope page's fragile list against that judgement
@@ -48,9 +53,17 @@ def _check(item) -> str | None:
     for key in _PORT_LISTS:
         if key in when and not (isinstance(when[key], list) and all(type(p) is int for p in when[key])):
             return f"{key} must be a list of port numbers"
-    for key in ("vendor_any", "mac_prefix_none"):
+    for key in ("vendor_any", "mac_prefix_none", *_TEXT_LISTS):
         if key in when and not (isinstance(when[key], list) and when[key] and all(isinstance(w, str) and w for w in when[key])):
             return f"{key} must be a list of words"
+    for key in _REGEX_CONDS:
+        if key in when:
+            if not isinstance(when[key], str):
+                return f"{key} must be a string"
+            try:
+                re.compile(when[key])
+            except re.error as exc:
+                return f"{key}: {exc}"
     if "mac_private" in when and when["mac_private"] is not True:
         return "mac_private must be true"
     if "fragile_ok" in item:
@@ -127,6 +140,25 @@ def _vendor_re(word: str):
     return pat
 
 
+def _tls_names(device: dict) -> list[str]:
+    """NEXT 494 r1: the certificate names inventory.tls_names read from nmap's ssl-cert script output (names.tls)."""
+    names = device.get("names")
+    raw = names.get("tls") if isinstance(names, dict) else None
+    return [x for x in raw if isinstance(x, str)] if isinstance(raw, list) else []
+
+
+def _web_servers(device: dict) -> list[str]:
+    """NEXT 494 r1: the Server headers httpx already read (inventory http[].webserver)."""
+    rows = device.get("http")
+    return [r["webserver"] for r in rows if isinstance(r, dict) and isinstance(r.get("webserver"), str)] \
+        if isinstance(rows, list) else []
+
+
+def _any_word(words: list[str], texts: list[str]) -> bool:
+    """A whole word (case-insensitive), the vendor_any reading, in any of the device's texts."""
+    return any(_vendor_re(word).search(text) for word in words for text in texts)
+
+
 def matches(device: dict, when: dict) -> bool:
     ports = {p.get("port") for p in device.get("ports") or [] if isinstance(p, dict) and type(p.get("port")) is int}
     macs = [_bare(m) for m in device.get("macs") or [] if isinstance(m, str) and m]   # once, before every check
@@ -140,6 +172,8 @@ def matches(device: dict, when: dict) -> bool:
         "mac_private": lambda _w: bool(macs) and all(_private(m) for m in macs),
         # a MAC that is not 12 hex digits matches no prefix; mac_private already fails on it
         "mac_prefix_none": lambda w: not any(m is not None and m.startswith(_bare_prefix(x)) for m in macs for x in w),
+        "tls_name_none": lambda w: not _any_word(w, _tls_names(device)),
+        "web_server_regex": lambda w: any(re.search(w, s) for s in _web_servers(device)),
     }
     return all(checks[k](v) for k, v in when.items())
 
@@ -242,7 +276,9 @@ NETWORK_ROLES = ("firewall", "switch", "access-point", "router", "network-device
 SERVER_ROLES = ("domain-controller", "pam-vault", "jump-server", "linux", "nas", "website", "mail-gateway", "vpn-gateway",
                 "esxi-host")
 ENDPOINT_ROLES = ("apple-mobile", "apple-computer")   # NEXT 332, 344: a confirmed iPhone/iPad or Mac (feed.js ENDPOINT_ROLES, the twin)
-CLASS_WORD = {"endpoint": "Endpoint", "server": "Server", "network": "Network device", "iot": "Printer or camera"}
+CLASS_WORD = {"endpoint": "Endpoint", "server": "Server", "network": "Network device", "iot": "Printer or camera",
+              # NEXT 497: an SMB/NTLM build shared by a client and a Server SKU: neither word is knowable, so neutral
+              "windows": "Windows"}
 _SERVER_OS = re.compile(r"server", re.IGNORECASE | re.ASCII)   # as JS /server/i: no "ſ" folding (review 2365e647 NIT-1)
 _WORKSTATION_OS = re.compile(r"Windows (7|8|8\.1|10|11)\b", re.IGNORECASE | re.ASCII)
 
@@ -282,6 +318,8 @@ def strip(device: dict, done) -> dict:
         d["names"] = {**names, "netbios": None}      # pen (b): netbios falls back to nxc's name from smb.json
     if "web" not in done:
         d["http"], d["web"] = [], []
+        if "web_services" in d:                      # NEXT 335: web's too (only when there: the strip never adds a key)
+            d["web_services"] = {}
     if "tls" not in done:
         d["tls_issues"] = []
     if "ssh" not in done:
@@ -306,9 +344,11 @@ def class_word(role: str, device: dict) -> str | None:
         cls = "server"
     elif role == "windows":
         smb_os, wazuh_os = _os_of(device, "smb"), _os_of(device, "wazuh")
-        cls = "server" if _SERVER_OS.search(f"{smb_os} {wazuh_os}") else "endpoint"
-        if cls == "server" and _WORKSTATION_OS.search(smb_os or wazuh_os):
-            cls = "endpoint"
+        os_text = f"{smb_os} {wazuh_os}"
+        # NEXT 497: nxc writes "Windows 10 / Server 2019 Build 17763" for a build shared by client and Server SKUs: both
+        # names, so neither Endpoint nor Server is knowable; the neutral "Windows". Client only stays Endpoint, Server only
+        # Server (one reading may name the client and the other the Server: still ambiguous, so still neutral).
+        cls = ("windows" if _WORKSTATION_OS.search(os_text) else "server") if _SERVER_OS.search(os_text) else "endpoint"
     elif role in ("printer", "camera"):
         cls = "iot"
     elif role in ENDPOINT_ROLES:

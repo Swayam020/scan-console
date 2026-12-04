@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from scanengine import report_vulns
+from scanengine import devname, report_vulns
 from scanengine.rules import SEVERITIES
 
 LEVEL_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "unknown": 0, "info": 0, "none": -1}
@@ -79,6 +79,45 @@ def kev_held(items: list) -> int:
     return sum(1 for it in items if it.kev and not it.kevfix)
 
 
+def kev_pair_set(items: list, extra=()) -> set:
+    """NEXT 366: plan.js items.kevPairs: the known-exploited CVEs the plan represents, each counted once per device.
+
+    Not the fix-line count: a CVE on two devices is 2, two CVEs on one device are 2, and the
+    vuln-kev-confirmed finding + the version group for one CVE on one device is 1. `extra` carries
+    (device, CVE) pairs the banner drop removed from a plan item: the CVE is still on that device.
+
+    A finding that names no CVE (vuln-kev-confirmed / vuln-kev-banner, which the engine raises over
+    the very rows the plan groups) adds nothing where a row already counts its flaw; any other KEV
+    finding is its own flaw once per device.
+    """
+    extra = set(extra)
+    rows = set()
+    for it in items:
+        for r in it.rows:
+            if r.get("kev"):
+                rows.add((r.get("device"), r.get("cve") or f"row:{it.key}"))
+    out = set(rows) | extra
+    covered = {d for d, _ in out}
+    row_rules = {f"f:{KEV_CONFIRMED_RULE}", "f:vuln-kev-banner"}
+    for it in items:
+        if not (it.kev and it.kind == "finding"):
+            continue
+        for d in it.devs:
+            if it.cves:
+                out.add((d, it.cves[0]))
+            elif it.key in row_rules:
+                if d not in covered:
+                    out.add((d, f"finding:{it.key}"))
+            else:
+                out.add((d, f"finding:{it.key}"))
+    return out
+
+
+def kev_pairs(items: list, extra=()) -> int:
+    """The count the figure prints: len(kev_pair_set)."""
+    return len(kev_pair_set(items, extra))
+
+
 def rank_of(level) -> int:
     return LEVEL_RANK.get(level, 0) if isinstance(level, str) else 0
 
@@ -98,13 +137,12 @@ def tier_of(row: dict) -> str:
 
 def name_of(rec: dict) -> str:
     """feed.js bestName/refresh + model.js nameOf: a device's short name, else its address."""
-    names = rec.get("names") if isinstance(rec.get("names"), dict) else {}
-    tls = names.get("tls") if isinstance(names.get("tls"), list) else []
-    best = names.get("netbios") or names.get("rdp") or (tls[0] if tls else "") or ""
+    # NEXT 397 follow-up (nit N3): devname.best_name is the one reader, called unconditionally. It already treats a
+    # malformed string `tls` as no certificate name (as feed.js bestName's Array.isArray guard does), so a NetBIOS/RDP
+    # name still wins; the old first-letter quirk for a string tls was a parity artefact of the old JS and is gone there.
+    best = devname.best_name(rec)
     ip = rec.get("id")
-    label = best or ip                                    # JS: (rec.names?.tls || [])[0] of a string is its first letter
-    if isinstance(names.get("tls"), str) and not (names.get("netbios") or names.get("rdp")):
-        label = names["tls"][:1] or ip
+    label = best or ip
     if label and label != ip and not GENERATED.search(str(label)) and len(str(label).encode("utf-16-le")) // 2 <= 40:   # JS length
         return label
     return ip
@@ -121,7 +159,10 @@ class Item:
     text: str
     devs: dict = field(default_factory=dict)        # device id -> short name, in the order first met
     cves: list = field(default_factory=list)         # insertion-ordered set
-    prods: list = field(default_factory=list)
+    prods: list = field(default_factory=list)       # NEXT 506: short title forms, one per raw product key
+    # NEXT 506 r1 (review 4e50552f minor): the full product text per raw key (productText), the
+    # fallback title when two raw package strings share one short form
+    fulls: list = field(default_factory=list)
     rows: list = field(default_factory=list)
     sure_at: str | None = None
     nofix: bool = False            # NEXT 325b: a CVE group whose every row has no fix released yet
@@ -132,6 +173,7 @@ class Item:
 class Plan:
     items: list
     info: list
+    kev_pairs: int = 0            # NEXT 366/499: the known-exploited CVEs, counted per device (plan.js items.kevPairs)
 
     def reach(self, cap: int = REACH_CAP) -> dict:
         """fix.js planData: the cumulative devices the first `cap` fixes reach, and every device the plan names."""
@@ -249,6 +291,10 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
                 continue
             dv = by_id.get(d.get("id"))
             it.devs[d.get("id")] = name_of(dv) if dv else (d.get("name") or d.get("id"))
+        # NEXT 366: a rule finding about one CVE (web-template-kev) carries that CVE in the plan item, so the
+        # per-CVE/device figure reads it without matching the title; the JS twin's cves set holds it too
+        if isinstance(f.get("cve"), str) and f["cve"] not in it.cves:
+            it.cves.append(f["cve"])
         if it.devs or not skip:                                     # S1: every device covered by a kev row: no item
             tgt[key] = it
     for r in rows or []:                                            # CVE matches grouped by the fix that clears them
@@ -259,9 +305,13 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
             continue
         p = next((x for x in v.get("ports") or [] if _same(x.get("port"), r.get("port"))), None)
         # NEXT 397: a port with no product reads by its number, never nmap's service name (on such a port it is often only nmap's
-        # guess from the port number, "jgroups" for 7800); twin of plan.js
+        # guess from the port number, "jgroups" for 7800); twin of plan.js. The key/group keeps the raw product; the title
+        # shows it once (NEXT 506: prods).
         prod = (" ".join(_js(x) for x in (p.get("product"), p.get("version")) if x) or f"Service on port {_port_text(p.get('port'))}"
                 ) if p else ""
+        shown = (report_vulns.short_product(p, service=False) or f"Service on port {_port_text(p.get('port'))}") if p else ""
+        # NEXT 506 r1: the full product text for this raw key, the fallback when its short collides
+        full = (report_vulns.product_text(p) or f"Service on port {_port_text(p.get('port'))}") if p else ""
         key = f"v:{prod or 'the affected software'}"
         lv = level_of(r.get("cvss"))
         it = by_key.get(key) or Item(key=key, kind="vuln", level="unknown", sure=False, kev=False, title="", text=FIX_LINE)
@@ -273,8 +323,10 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
         it.devs[v.get("id")] = name_of(v)
         if r.get("cve") not in it.cves:
             it.cves.append(r.get("cve"))
-        if prod and prod not in it.prods:
-            it.prods.append(prod)
+        # paired: fulls[i] is the full product text of prods[i] (the fallback title), never misaligned
+        if shown and shown not in it.prods:
+            it.prods.append(shown)
+            it.fulls.append(full)
         it.rows.append(r)
         by_key[key] = it
     for it in by_key.values():
@@ -316,8 +368,33 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
                       and tier_of(r) == "confirmed"]
                 it.nofix = bool(kr) and all(is_no_fix(r) for r in kr)
             it.kevfix = it.kev and not it.nofix
+    # NEXT 506 r1 (review 4e50552f minor): two raw package strings can share one short title
+    # ("OpenSSH 9.6p1" for 3ubuntu13.15 and 3ubuntu13.14). An item whose short form is another item's
+    # falls back to its full product text at that position, so the two lines never read identically
+    # (plan.js twin). Grouping/keys are untouched.
+    short_count: dict[str, int] = {}
+    for it in items:
+        if it.kind == "vuln":
+            for s in it.prods:
+                short_count[s] = short_count.get(s, 0) + 1
+    for it in items:
+        if it.kind != "vuln":
+            continue
+        titles = [full if short_count.get(short, 0) > 1 and full else short
+                  for short, full in zip(it.prods, it.fulls)]
+        head = (" and ".join(titles[:2]) + (f" and {len(titles) - 2} more" if len(titles) > 2 else ""
+                                            )) if titles else "Affected software"
+        it.title = f"{head}: {len(it.cves)} {'known vulnerability' if len(it.cves) == 1 else 'known vulnerabilities'}"
 
     def tier(x: Item) -> int:
         return 1 if x.kev and x.sure else 2 if x.sure and rank_of(x.level) >= 3 else 3 if x.kev else 4
     items.sort(key=lambda x: (tier(x), -rank_of(x.level), -int(x.sure), -len(x.devs)))     # stable, as Array.sort
-    return Plan(items=items, info=list(info.values()))
+    # NEXT 366: a banner-only KEV row whose banner item was dropped above is still one KEV CVE on its device. Only rows that
+    # can actually raise vuln-kev-banner count (its rule reads confidence=banner and a non-set-apart status: not ruled out,
+    # not unverified/client-side/disputed), matching the rule's own gates.
+    banner_pairs = {(r.get("device"), r.get("cve")) for r in rows or []
+                    if isinstance(r, dict) and r.get("kev") and r.get("cve") and r.get("confidence") == "banner"
+                    and r.get("device") in by_id and r.get("status") != report_vulns.RULED_OUT
+                    and not (r.get("status") in report_vulns.POSSIBLE_STATUSES
+                             and r.get("status") != report_vulns.BANNER_ONLY)}
+    return Plan(items=items, info=list(info.values()), kev_pairs=len(kev_pair_set(items, banner_pairs)))

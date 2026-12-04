@@ -251,3 +251,41 @@ def test_previous_run_takes_a_versions_partial_baseline_built_by_the_pipeline(tm
     assert run_pipeline(st, make_ctx(run), {}, reg).state == "partial"
     cur = save_run(tmp_path, "20261112_100000", "192.0.2.0/24", "standard")
     assert previous_run(cur, "192.0.2.0/24", "standard") == run
+
+
+# --- item 4 #4 (29 Nov): a failed post-scan stage (analyst, report) never voids a baseline ---------------------------------
+# The pipeline saves such a run `done` (pipeline.failed_scan_stages leaves POST_STAGES out: a model that is down or a machine
+# without Chrome is a failed stage, never a failed scan), so the next scan's Changes and its incremental web carry use it.
+
+@pytest.mark.parametrize("state,stages,want", [
+    ("done", {"report": StageState("failed", reason="no Chrome")}, True),
+    ("done", {"analyst": StageState("failed", reason="model down")}, True),
+    ("done", {"analyst": StageState("failed"), "report": StageState("failed")}, True),
+    ("done", {"report": StageState("partial")}, True),
+    ("done", {"versions": StageState("partial"), "report": StageState("failed")}, True),
+    ("partial", {"versions": StageState("partial", reason="x"), "report": StageState("failed")}, True),
+    ("partial", {"report": StageState("failed")}, False),                # partial needs a versions-partial scan stage
+    ("done", {"ports": StageState("failed"), "report": StageState("failed")}, False),   # a failed SCAN stage still voids it
+    ("partial", {"web": StageState("failed"), "analyst": StageState("failed")}, False),
+    ("imported", {"report": StageState("failed")}, True)])
+def test_n4_a_failed_post_stage_keeps_a_run_comparable(state, stages, want):
+    run = RunState(id="r", range="r", profile="p", started="x", scanner_ip=None, privileged=False,
+                   stages=stages, state=state)
+    assert _comparable(run) is want
+
+
+def test_n4_previous_run_takes_a_baseline_whose_report_failed(tmp_path):
+    save_run(tmp_path, "20261101_100000", "192.0.2.0/24", "standard")
+    want = save_run(tmp_path, "20261105_100000", "192.0.2.0/24", "standard",
+                    stages={"report": StageState("failed", reason="no Chrome"), "analyst": StageState("failed", reason="x")})
+    save_run(tmp_path, "20261106_100000", "192.0.2.0/24", "standard",
+             stages={"ports": StageState("failed", reason="nmap exited 2"), "report": StageState("done")}, state="partial")
+    cur = save_run(tmp_path, "20261112_100000", "192.0.2.0/24", "standard")
+    assert previous_run(cur, "192.0.2.0/24", "standard") == want
+
+
+def test_n4_the_post_stages_are_the_pipelines():
+    """diff, report and app/views keep their own copies (diff cannot import pipeline: pipeline -> analyse -> diff); none drifts."""
+    from app import views
+    from scanengine import diff as diff_mod, pipeline, report
+    assert diff_mod.POST_STAGES == report.POST_STAGES == views.POST_STAGES == pipeline.POST_STAGES

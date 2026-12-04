@@ -50,7 +50,7 @@ def test_a_high_vulnerability_item_outranks_a_medium_line_and_is_printed(tmp_pat
     block = page[page.index("Three points for the management meeting"):]
     block = block[:block.index("</ol>")]
     assert "known vulnerability" in block                                     # the KB High is among the three
-    medium_line = next(i for i, p in enumerate(ctx["summary_points"]) if re.match(r"[0-9]+ medium, ", p))
+    medium_line = next(i for i, p in enumerate(ctx["summary_points"]) if re.match(r"[0-9]+ critical, .* medium, ", p))
     vuln = next(i for i, p in enumerate(ctx["summary_points"]) if "known vulnerability" in p)
     assert vuln < medium_line
 
@@ -66,7 +66,7 @@ def test_no_vulnerability_rows_keep_the_findings_order(tmp_path, site):
     ctx = trc.build_ctx(tmp_path, site)
     assert ctx["summary_points"][:3] == ["SMB signing not required: 1 device (FILE01)",
                                          "No Wazuh agent: 2 devices (CAM01, ADMIN)",
-                                         "0 medium, 0 low, 1 info findings"]
+                                         "1 critical, 1 high, 0 medium, 0 low, 1 info findings"]
 
 
 

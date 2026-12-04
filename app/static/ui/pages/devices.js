@@ -8,6 +8,10 @@ import { words } from './unconfirmed.js';   // NEXT 251 follow-up: a held Stop's
 // (and devices.css), never the data functions.
 
 const SEVC = { critical: 'var(--critical)', high: 'var(--high)', medium: 'var(--medium)', low: 'var(--low)', unknown: 'var(--info)', none: 'var(--faint)' };
+// NEXT 496: the engine's reason order (feed.js UNKNOWN_WHY is the twin), so the panel reads the same way round.
+const UNKNOWN_WHY_ORDER = ['no open ports', 'locally assigned MAC (privacy or virtual)',
+  'locally assigned MAC (virtual)', 'fragile: not probed', 'services seen, no matching rule'];
+
 const stRows = (model, feed) => [
   { id: 'done', label: 'Checked', hint: 'Probed and matched against known vulnerabilities' },
   { id: 'checking', label: 'Being checked', hint: 'Found, results still coming in' },
@@ -23,8 +27,19 @@ export function rowsInfo(feed, model, ui) {
 /** NEXT 299 C: a device not identified that carries a guess (NEXT 270 role_likely) goes under "Partially identified", by the map's
  *  plain group name (model.guessShort); null otherwise. "Not identified yet" then counts only the devices with no guess (the map's). */
 export const guessOfRow = (r, model) => (r.cls === 'unknown' && r.v.role_likely?.label ? model.guessShort(r.v.role_likely.label) : null);
-/** a row's type: a guess by its plain singular name (the drawer keeps the long label and its reason), else the role label */
-export const roleOfRow = (r, model, ui) => (r.g ? model.guessOne(r.v.role_likely.label) : ui.roleLabel(r.v));
+/** a row's type: a guess by its plain singular name (the drawer keeps the long label and its reason), else the role label.
+ *  NEXT 496: an unguessed unknown row adds the fixed reason ("Not identified yet — no open ports"),
+ *  which the engine computed; a caller that supplied no reason still reads exactly "Not identified yet". */
+export const roleOfRow = (r, model, ui) => (r.g ? model.guessOne(r.v.role_likely.label)
+  : ui.roleLabel(r.v)) + (!r.g && r.cls === 'unknown' && r.v.role === 'unknown' && r.v.unknown_why
+  ? ` — ${r.v.unknown_why}` : '');   // NEXT 496 r1 (nit 8): an em dash, never "…: fragile: not probed"
+/** NEXT 496: per-reason counts for the side panel, in the engine's order. Every device whose role is unknown is
+ *  counted, a partially-identified guess too (its role is still unknown), so the counts sum to the unknown total. */
+export const unknownWhyData = (rows, order) => {
+  const n = new Map();
+  for (const r of rows) if (r.cls === 'unknown' && r.v.role === 'unknown' && r.v.unknown_why) n.set(r.v.unknown_why, (n.get(r.v.unknown_why) || 0) + 1);
+  return (order || []).filter((w) => n.has(w)).map((w) => [w, n.get(w)]);
+};
 /** the table's type cell (pen r2, 1 Dec): a guess is marked the map's way, never as fact: a dashed underline (dv-guess), the caption as
  *  its title, " (a guess)" for screen readers only; a confirmed or unguessed row is the plain label */
 export const roleCell = (r, model, ui) => (r.g
@@ -53,7 +68,8 @@ export function summaryData(rows, feed, model, ST) {
   const lvRows = LV.filter((l) => lvl[l].n || LEVELS.includes(l) || l === 'none');
   const st = Object.fromEntries(ST.map((x) => [x.id, rows.filter((r) => r.st === x.id).length]));
   const ended = ['stopped', 'partial'].includes(s.run.state) && !s.phase.live;
-  return { s, noDev, byCls, byGuess, maxC, done, lvl, maxL, noCheck, lvRows, st, ended };
+  const byWhy = unknownWhyData(rows, UNKNOWN_WHY_ORDER);
+  return { s, noDev, byCls, byGuess, byWhy, maxC, done, lvl, maxL, noCheck, lvRows, st, ended };
 }
 
 export function chipData(rows, feed, model) {
@@ -106,7 +122,7 @@ export const view = {
   summary(d, { feed, model, ui, f, ST }) {
     const { esc, sevMark, svgIcon, fmt } = ui;
     const LV_WORD = lvWord(model);
-    const { noDev, byCls, byGuess = [], done, lvl, noCheck, lvRows, st } = d;
+    const { noDev, byCls, byGuess = [], byWhy = [], done, lvl, noCheck, lvRows, st } = d;
     const typeHTML = byCls.length ? byCls.map((x) => `<button class="dv-row" data-fc="${x.c.id}" aria-pressed="${f.cls === x.c.id}"><span class="devico">${svgIcon(x.c.id)}</span><span class="dv-lab">${esc(x.c.label)}</span><b>${fmt(x.n)}</b></button>`).join('') : `<p class="steel">${noDev ? 'Not checked in this scan.' : 'No device found yet.'}</p>`;
 
     const lvlHTML = lvRows.map((l) => {
@@ -120,7 +136,7 @@ export const view = {
     const stHTML = ST.filter((x) => x.id !== 'checking' || live || st.checking).map((x) => `<button class="dv-row st" data-fs="${x.id}" aria-pressed="${f.st === x.id}"><span class="dv-dot st-${x.id}"></span><span class="dv-lab">${x.id === 'checking' ? (live ? '<span class="live-dot"></span>' : '<span class="stat-dot idle"></span>') : ''}${esc(x.label)}<small>${esc(x.hint)}</small></span><b>${noDev ? '—' : fmt(st[x.id])}</b></button>`).join('');
 
     return `
-      <section class="dv-grp"><h2>What it is</h2>${typeHTML}${byGuess.length ? `<h3 class="dv-sub">Partially identified</h3><p class="dv-foot">${esc(model.GUESS_CAPTION)}.</p>${byGuess.map(([g, n]) => `<button class="dv-row dv-gsum" data-fg="${esc(g)}" aria-pressed="${f.g === g}" aria-label="${esc(`${g} (a guess): ${n}`)}"><span class="devico">${svgIcon('unknown')}</span><span class="dv-lab">${esc(g)}</span><b>${fmt(n)}</b></button>`).join('')}` : ''}</section>
+      <section class="dv-grp"><h2>What it is</h2>${typeHTML}${byWhy.length ? `<h3 class="dv-sub">Why not identified yet</h3>${byWhy.map(([w, n]) => `<div class="dv-row"><span class="dv-lab">${esc(w)}</span><b>${fmt(n)}</b></div>`).join('')}` : ''}${byGuess.length ? `<h3 class="dv-sub">Partially identified</h3><p class="dv-foot">${esc(model.GUESS_CAPTION)}.</p>${byGuess.map(([g, n]) => `<button class="dv-row dv-gsum" data-fg="${esc(g)}" aria-pressed="${f.g === g}" aria-label="${esc(`${g} (a guess): ${n}`)}"><span class="devico">${svgIcon('unknown')}</span><span class="dv-lab">${esc(g)}</span><b>${fmt(n)}</b></button>`).join('')}` : ''}</section>
       <section class="dv-grp"><h2>Worst problem <small>checked devices</small></h2>${lvlHTML}
         ${done.length ? '' : '<p class="dv-foot">No device has been checked yet, so there is no level to show. This is not the same as nothing found.</p>'}<p class="dv-foot"><span class="sw solid"></span>confirmed <span class="sw hatch"></span>not confirmed. "Nothing found" is not the same as safe: we cannot see inside a device.</p></section>
       <section class="dv-grp"><h2>Was it checked? <small>${noDev ? 'not checked' : `${fmt(model.totals(feed.state).devices)} ${model.pl(model.totals(feed.state).devices, 'device', 'devices')}`}</small></h2>

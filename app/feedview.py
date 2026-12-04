@@ -38,15 +38,16 @@ from app.manager import STAGE_LOGS, STOP_MARKER, web_log_lines
 from app.rundata import PRODUCT_RULES, run_dir_for
 from app.web_runs import RUN_FILES
 from scanengine import acktext, inventory, likely_roles, oui, samehost
+from scanengine import roles as role_rules
 from scanengine.area_words import (AREA_FILE, AREA_STAGE, BEING, CHECKED, LIVE, NOT_CHECKED,  # noqa: F401 (re-exported)
                                    PARTLY, PLAIN_REASON, RECORDED, TABLE_STATES, WAITING, _FILE_REASONS,
                                    _STAGE_REASONS, _not_checked_reason, _word, area_words, coverage_words)
 from scanengine.authority import FREE_RUN_MAX
 from scanengine.auditlog import audit_files
 from scanengine.engagement import EngagementError, load_engagement
-from scanengine.report import is_plain_file
+from scanengine.report import FALLBACKS, is_plain_file, plain_fragile_reason
 from scanengine.report_plan import kev_list_missing
-from scanengine.roles import likely_role
+from scanengine.roles import likely_role, unknown_reason
 from scanengine.vulnkb.match_banner import parse_cpe
 from scanengine.report_vulns import addr_key, vuln_totals, vulns_context
 from scanengine import rules as rules_mod
@@ -544,7 +545,13 @@ def _site_meta(sites_root: Path, site: str, status: dict | None, lan: bool = Fal
     # analyst view's Scope page shows it. Not in LAN_SCOPE: the client view gets nothing new
     # (review 44de95f1 SHOULD 1) only when every entry has one: else None, and the page draws no column, so a device the
     # scanner judged is never said to be on the site's list. No record: no auto-fragile host, an empty map is true
-    why = {ip: r.get("why") if isinstance(r, dict) else None for ip, r in record.items()} \
+    # NEXT 511: the analyst views read the same plain words the report prints (report.plain_fragile_reason);
+    # no new field: the map keeps its shape and its validation, only the wording is rendered.
+    # A fallback's why is the classifier's own failure text, not rule text (report.auto_rows keeps it
+    # raw for Appendix J): it is carried verbatim, never re-worded (r1 minor 4).
+    why = {ip: (r.get("why") if r.get("signature") in FALLBACKS
+                else plain_fragile_reason(r.get("why"))) if isinstance(r, dict) else None
+           for ip, r in record.items()} \
         if isinstance(record, dict) else ({} if record is None else None)
     if why and not all(isinstance(ip, str) and isinstance(w, str) and w.strip() for ip, w in why.items()):
         why = None
@@ -682,8 +689,11 @@ def _diff_event(diff: dict, devices: list[dict], named=None) -> dict:
 # collected before versions (the ports listing, as ports_any/ports_none do; discover's MACs, as vendor_regex does), so they
 # change what is shown after a Stop and never what is probed. Held, a confirmed iPhone would read "Not identified yet" after a
 # Stop where main showed its likely label.
-SAFE_CONDITIONS = frozenset({"ports_all", "ports_any", "ports_none", "ports_only", "mac_private", "vendor_regex", "wazuh",
-                             "wazuh_status", "smbv1", "smb_dc", "tls_ids_any", "tls_severity_at_least", "ssh_fail"})
+# NEXT 494 r1: vendor_not_regex (a role's maker exclusion) reads the same discover-time OUI maker as vendor_regex, so it
+# is safe too: it changes what is shown after a Stop in versions, never what is probed.
+SAFE_CONDITIONS = frozenset({"ports_all", "ports_any", "ports_none", "ports_only", "mac_private", "vendor_regex",
+                             "vendor_not_regex", "wazuh", "wazuh_status", "smbv1", "smb_dc", "tls_ids_any",
+                             "tls_severity_at_least", "ssh_fail"})
 # every condition a role or finding rule may carry (ROLE_CONDITIONS: the role-only ones too, NEXT 332 review 892f29da MUST 1)
 HELD_CONDITIONS = frozenset(rules_mod.ROLE_CONDITIONS) - SAFE_CONDITIONS - {"role_in"}
 
@@ -908,6 +918,15 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
     if v_stopped and not v_settled and coverage["vulns"]["word"] in (CHECKED, PARTLY):
         coverage["vulns"] = dict(coverage["services"])
 
+    # NEXT 496 r1 (product review must-fix 1) + r2 (safety review minor 1): one ports-stage
+    # answer per snapshot, for the unknown-role reason, from the very same predicate the report,
+    # the unknowns page and feed.js use — roles.ports_were_checked on this run's state and stages
+    # (area_words' own "Open ports" word, so a partial ports stage and a live run agree here).
+    # Fail closed: a failed/stopped/interrupted/skipped/absent ports stage — and an imported run,
+    # which records another tool's findings rather than a scan of each device — proves nothing
+    # about an empty port list, so "no open ports" is never claimed there.
+    ports_checked = role_rules.ports_were_checked(state, stages)
+
     # events
     def at(stage):
         entry = stages.get(stage)
@@ -947,6 +966,12 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         events.append({"t": at("discover"), "type": "device", "id": did, "record": {
             "id": did, "ips": d.get("ips") or [], "macs": d.get("macs") or [],
             "vendor": d.get("vendor") or "", "fragile": fragile, "service": "lan",
+            # NEXT 496 r2 (safety review M1): the record is sent from the live build too, before
+            # analyse has run any role rule; a reason computed here claimed "services seen, no
+            # matching rule" on every device with an open port mid-scan. Explicit null (the key
+            # stays, minor 6): only the role patch below carries the reason, and it is gated on
+            # analyse having run (shown("analyse") + the hold).
+            "unknown_why": None,
             "seen_by": (seen_by.get(next((i for i in (did, *_lst(d.get("ips"))) if isinstance(i, str)
                                and i in seen_by), None)) or None)}})
         ports = [p for p in d.get("ports") or [] if isinstance(p, dict)]
@@ -981,6 +1006,8 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             # NEXT 275 (RED 8): always carried, None when analyse gave none, so the record clears a mid-scan hint
             ("role", "analyse", bool(d.get("role")),
              {"role": d.get("role"), "role_provisional": False, "role_likely": likely_role(d),
+              # NEXT 496: the fixed reason the role is unknown (None for a named role); LAN may show it
+              "unknown_why": unknown_reason(d, ports_checked),
               # NEXT 395/406 (report/UI batch): devicewords' display words, analyst view only (LAN_PATCH lists neither)
               "gateway": _words(d.get("gateway"), 160), "brand": _words(d.get("brand"), 40)}))
         v_finished = did in v_patched
@@ -1149,9 +1176,9 @@ LAN_EVENTS = {"run": ("t", "type", "state", "finished"), "sweep": ("t", "type", 
               "device": ("t", "type", "id", "record"), "update": ("t", "type", "id", "what", "port", "patch"),
               "vuln": ("t", "type", "row"), "finding": ("t", "type", "finding"), "diff": ("t", "type", "diff"),
               "done": ("t", "type")}
-LAN_RECORD = ("id", "ips", "macs", "vendor", "seen_by", "fragile", "service")
-LAN_PATCH = ("role", "role_provisional", "ports", "names", "smb", "smb_signing", "http", "web", "tls_issues",
-             "ssh", "wazuh", "wazuh_checked")
+LAN_RECORD = ("id", "ips", "macs", "vendor", "seen_by", "fragile", "service", "unknown_why")
+LAN_PATCH = ("role", "role_provisional", "unknown_why", "ports", "names", "smb", "smb_signing", "http", "web",
+             "tls_issues", "ssh", "wazuh", "wazuh_checked")
 # NEXT 275 (spec R-3): the update events LAN keeps, by `what`, an allow-list (exact str match, no folding): the `what` values
 # of the base (snapshot `wanted`); any other (role_hint, a future analyst-only update, a near-miss) never reaches LAN
 LAN_UPDATE_WHAT = ("ports", "services", "smb", "web", "tls", "ssh", "agent", "role")

@@ -165,3 +165,33 @@ def test_fragile_reasons_follow_report_fragile_reason():
     assert unknown is None
     assert site == {"site": True}
     assert failed["fallback"] is True
+
+
+@needs_node
+def test_next511_old_and_new_engine_text_read_the_same():
+    """NEXT 511 (pen condition 2): the engine's new wording (each fact once) and the old wording it
+    replaces parse to the same plain words. model.js is unchanged: the fact regexes still match."""
+    if NODE is None:
+        pytest.fail(f"a node was found but does not run:\n{NODE_BROKEN}")
+    pairs = [
+        # network-maker: old jargon vs the plain port-check fact NEXT 511 renders
+        (["network-maker", "on the local network; network card maker 'Example Networks'; no confirmed TCP 135, 3389 open"],
+         ["network-maker", "on the local network; network card maker 'Example Networks'; "
+                          "the port check did not confirm TCP 135, 3389 open"]),
+        # embedded-unknown-maker: the repeated port is dropped in the new engine text
+        (["embedded-unknown-maker", "on the local network; only TCP 80 confirmed open; TCP 80 open; "
+                                    "network card maker 'Acme' is not a known PC or server maker"],
+         ["embedded-unknown-maker", "on the local network; only TCP 80 confirmed open; "
+                                    "network card maker 'Acme' is not a known PC or server maker"]),
+        # network-bgp: the port fact plus the unconfirmed suffix
+        (["network-bgp", "TCP 179 open; no confirmed TCP 6443, 10250, 2379, 2380 open (an unconfirmed port counts)"],
+         ["network-bgp", "TCP 179 open; the port check did not confirm TCP 6443, 10250, 2379, 2380 open "
+                         "(an unconfirmed port counts)"]),
+    ]
+    for old, new in pairs:
+        assert _why([old])[0] == _why([new])[0]
+    # and the old text still gives the words it always did
+    assert _why([pairs[0][0]])[0] == {"type": "Likely firewall, switch, router or Wi-Fi",
+                                      "why": "Network equipment maker (Example Networks)", "fallback": False}
+    assert _why([pairs[1][0]])[0]["why"] == "Only basic service ports, not a known PC or server maker"
+    assert _why([pairs[2][0]])[0]["why"] == "Routing port open, BGP (TCP 179; a port not confirmed)"

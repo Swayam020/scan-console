@@ -68,6 +68,9 @@ REPLACED = "replace it: the binary at {path} is not {name}"
 # identity probe's own argv) that tells a busy machine from a hung binary; nothing here runs it. Only the
 # fix line says it: the detail is the row's path-free `rejected`, which a run records for its report.
 BUSY = "try again in a few minutes: the machine was too busy to confirm {name}; " + tools.HAND_CHECK
+# NEXT 444 (442 r1 NIT-A): a genuine but old build is not a wrong binary, so REPLACED's words are false
+# for it. The detail already says what its help lacks; the fix says the one move that changes it.
+TOO_OLD_FIX = "install a newer {name} (see README: Tool installation)"
 NO_RAW = "no raw sockets: SYN and UDP fall back"
 RAW_OK = "raw sockets available"
 # spec §5 `:132-136`: a step the operator runs by hand on each raw-socket tool; the app never calls
@@ -233,9 +236,15 @@ def _tool_checks(infos: dict, selected) -> list[Check]:
             detail, fix = NOT_FOUND, INSTALL
         elif info.rejected:
             # rejected either way (not usable, so it blocks a stage with no other route); only the
-            # fix differs: a timed-out probe is asked again, a wrong binary is replaced
-            detail, fix = info.rejected, (BUSY if info.timed_out is True else REPLACED).format(
-                path=info.path, name=name, check=tools.hand_check(name, info.path))
+            # fix differs: a timed-out probe is asked again, a too-old build is superseded by a
+            # newer one, a wrong binary is replaced
+            detail = info.rejected
+            if info.timed_out is True:
+                fix = BUSY.format(name=name, check=tools.hand_check(name, info.path))
+            elif info.too_old is True:
+                fix = TOO_OLD_FIX.format(name=name)
+            else:
+                fix = REPLACED.format(path=info.path, name=name)
         else:
             checks.append(Check(f"tool:{name}", True, _found(info), "", False))
             continue

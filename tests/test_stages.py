@@ -527,7 +527,7 @@ def test_web_nothing_confirmed_means_no_nuclei(tmp_path):
     result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": True},
                               tools=tool_infos("nuclei", "httpx")))
     assert [t for t, _ in guard.calls] == ["httpx"]
-    assert result.counts == {"urls": 1, "confirmed": 0, "unparsed": 0, "findings": 0}
+    assert result.counts == {"urls": 1, "confirmed": 0, "unparsed": 0, "findings": 0, "checks": 0}   # NEXT 335: + checks
 
 
 def test_web_httpx_failure_is_failed(tmp_path):

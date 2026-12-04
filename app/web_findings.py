@@ -104,9 +104,12 @@ def _card(finding: dict, rd: rundata.RunData, today: date) -> dict:
         for device in devices:
             held = site_exceptions.status(rd.exceptions, rule, device["id"], today)
             device["until"] = held["until"] if held else None
+    # NEXT 455: a tls-cert-weak-key finding carries the report's "Key: ..." words in key_note; the card
+    # shows the same text, a non-string or missing one is "" and prints nothing.
     return {"rule": _text(finding, "rule"), "severity": severity,
             "rank": SEVERITIES.index(severity) if severity in SEVERITIES else UNKNOWN_RANK,
             "title": _text(finding, "title"), "action": _text(finding, "action"),
+            "key_note": _text(finding, "key_note"),
             "evidence": _str_list(finding, "evidence"), "devices": devices,
             "accepted": accepted, "agents": rundata.agent_rows(finding)}
 
