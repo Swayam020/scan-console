@@ -1235,6 +1235,35 @@ def test_a_forced_stop_with_undecodable_tool_pgids_still_kills_and_marks_stopped
 
 
 MANY_JUNK = 20_000
+JUNK_CPU_BUDGET = 0.1        # s for one junk-collection pass over MANY_JUNK lines (NEXT 547)
+
+
+def _junk_sweep_bound(runs_root, *, clock=time.process_time) -> bool:
+    """NEXT 547: the load-robust replacement for the forced stop's absolute `thread_time() < 2.0` cap.
+
+    The cap failed in the 69013ac1 departure suite (2.4956 s and 6.13 s, about 0.41 s quiet) while
+    the work did not grow: the stop reads tool-pgids a bounded number of times and parses each line
+    once per read (the `reads`/`parsed` assertions above), and a thread descheduled by load cannot
+    do more reads or polls. What grew was CPU accounting under contention. This measures the
+    quadratic-prone step itself -- one forced-stop junk collection pass (read the file, collect
+    the distinct junk lines) -- at MANY_JUNK lines and at a quarter of them, with an injectable
+    clock: tests/cpu_bound.py passes a full cost under JUNK_CPU_BUDGET or growth about linear from
+    the quarter (ratio ~4; the pre-9f43505a O(n²) `if line not in junk: junk.append(line)` is ~16),
+    and its D1 ceiling (5 x budget) is False for any full run above it, so a hang runs once. A
+    per-line rescan is caught by the caller's `parsed <= reads * (MANY_JUNK + 2)` assertion.
+    """
+    from tests.cpu_bound import within_linear_bound
+    calls = [0]
+
+    def junk_pass(text):
+        calls[0] += 1
+        run_dir = runs_root / f"junk-bound-{calls[0]}"
+        run_dir.mkdir()
+        (run_dir / "tool-pgids").write_text(text)
+        ScanManager(runs_root)._kill_tool_groups(run_dir, report=False)
+
+    text = "".join(f"torn{i}\n" for i in range(MANY_JUNK))
+    return within_linear_bound(junk_pass, text, clock=clock, budget=JUNK_CPU_BUDGET)
 
 
 def _many_junk_run(runs_root, lines):
@@ -1253,9 +1282,11 @@ def test_a_forced_stop_over_20000_junk_lines_is_quick_and_its_note_is_short(runs
     """NEXT 320 (pen 1 Dec): the cap is on the work, not the wall clock. Most of a forced stop's ~2.3 s is the bounded waits
     (TOOLS_GONE_WAIT polled every 0.05 s, BETWEEN_GRACE every 0.1 s); the old `< 3.0 s` wall cap failed at 3.6 s beside a
     parallel suite (6abaa88e, 1 Dec). Now: the file is read at most as often as those waits and the kill passes allow (each
-    poll sleeps, so load can only lower the count; 45-47 measured), every read parses each line once (a per-line rescan is
-    caught), and a loose CPU guard catches a quadratic step that makes no call of its own (the O(n²) junk list that once
-    took 8 s: ~0.41 s thread CPU now, cap 2.0 s).
+    poll sleeps, so load can only lower the count; 45-47 measured), and every read parses each line once (a per-line rescan
+    is caught). NEXT 547: the old absolute thread-CPU guard (2.0 s; ~0.41 s quiet) failed at 2.4956 s and 6.13 s in the
+    69013ac1 departure suite beside parallel suites, with the reads/parsed counts still capped: it measured CPU accounting
+    under contention, not work. The growth bound `_junk_sweep_bound` replaces it: full-vs-quarter cost of one junk
+    collection pass, ratio ~4 linear against ~16 for the O(n²) junk list that once took 8 s, plus the D1 ceiling.
 
     NEXT 324 n8: with one group that stays mid-exec (never laid out) each of the two sweeps runs all TOOL_KILL_PASSES
     passes, three reads each (junk, pgids, the kill's own), so the cap counts 3 reads per pass per sweep: 65-66 measured
@@ -1277,14 +1308,12 @@ def test_a_forced_stop_over_20000_junk_lines_is_quick_and_its_note_is_short(runs
     manager = ScanManager(runs_root, stop_grace=0.1)
     child = _StubbornChild()
     manager._active = {"site": SITE, "run_id": RUN_ID, "proc": child}
-    cpu = time.thread_time()
     assert manager.stop(SITE, RUN_ID) is True
-    cpu = time.thread_time() - cpu
     most_reads = (int(manager_module.TOOLS_GONE_WAIT / 0.05) + int(manager_module.BETWEEN_GRACE / 0.1)
                   + (2 * 3 if pending else 2) * manager_module.TOOL_KILL_PASSES + 10)
     assert 0 < reads[0] <= most_reads, (reads[0], most_reads)
     assert parsed[0] <= reads[0] * (MANY_JUNK + 2), (parsed[0], reads[0])        # one parse per line per read
-    assert cpu < 2.0, cpu                                   # was 8 s wall: the junk list was O(n²)
+    assert _junk_sweep_bound(runs_root), "the junk collection grew faster than linearly (or past the D1 ceiling)"
     assert (PENDING_PGID, signal.SIGKILL) not in os_spies["killpg"]   # never killed on a mid-exec reading
     reason = RunState.load(run_dir).stages["discover"].reason
     assert f"tool-pgids held {MANY_JUNK} lines" in reason
@@ -1298,6 +1327,18 @@ def test_a_forced_stop_over_20000_junk_lines_is_quick_and_its_note_is_short(runs
     assert len(junk_noted) == 1 and len(junk_noted[0]["reason"]) < 1500
     # both sweeps (forced, then after the reap) name the group still starting, each in the audit log
     assert [r["reason"] for r in noted if r not in junk_noted] == ([left[2:]] * 2 if pending else [])
+
+
+def test_the_junk_sweep_bound_passes_when_every_timing_is_scaled_3x(runs_root):
+    """NEXT 547 proof, as tests/test_next539_acceptance.py's tripled clock: a clock that multiplies
+    every process_time delta by 3 (no real load) still passes the same bound. An absolute cap
+    would fail at 3 x ~0.41 s > 2.0 s only under real load; the ratio does not move."""
+    start = time.process_time()
+
+    def tripled():
+        return 3.0 * (time.process_time() - start)
+
+    assert _junk_sweep_bound(runs_root, clock=tripled) is True
 
 
 def test_recover_over_20000_junk_lines_keeps_its_note_short(runs_root, os_spies):
