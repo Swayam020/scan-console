@@ -15,9 +15,10 @@ import pytest
 from app import manager as manager_module
 from app.manager import ScanManager
 from scanengine.run import StageState
-from test_manager import CLOCK, STARTED, harness, plant_run, runs_root  # noqa: F401
-from test_manager_stop_own import (KINDS, FakeClock, GatedStop, Own, killpgs, qs,  # noqa: F401
-                                   record_phases, sent)
+from test_manager import CLOCK, SITE, STARTED, alive, harness, plant_run, runs_root, wait_until  # noqa: F401
+from test_manager_stop_own import (KINDS, SLEEP_TOOLS, STUB_ID, FakeClock, GatedStop, Own,  # noqa: F401
+                                   StubProc, hand_slot, killpgs, owned, qs, record_phases,
+                                   sent, stop_watching)
 
 RUN_ID = "20261112_150000"
 
@@ -49,8 +50,16 @@ def staged(run_dir, stages, state="running"):
                                                "vulns": StageState(), "analyse": StageState()}, "stopped", False),
     ("started-is-a-stamp-not-a-state", {"analyse": StageState(state="queued", started=STARTED)},
      "running", True),
-    ("an-empty-stamp-is-not-none", {"analyse": StageState(state="running", started="")},
-     "running", True),
+    # NEXT 538 r1 (Minor 2): the same truthiness rule as _stoppable_locked: false, 0, [], "" are
+    # not started (the engine only writes now_iso() or null, so only junk reaches this).
+    ("an-empty-stamp-is-not-started", {"analyse": StageState(state="running", started="")},
+     "running", False),
+    ("a-false-stamp-is-not-started", {"analyse": StageState(state="running", started=False)},
+     "running", False),
+    ("a-zero-stamp-is-not-started", {"analyse": StageState(state="running", started=0)},
+     "running", False),
+    ("an-empty-list-stamp-is-not-started", {"analyse": StageState(state="running", started=[])},
+     "running", False),
 ])
 def test_post_scan_started_reads_the_engine_record(runs_root, label, stages, state, expected):
     """One behaviour, one table: the phase is true exactly when a local post-scan stage carries a
@@ -130,4 +139,80 @@ def test_an_engine_still_in_a_scan_stage_past_stop_grace_has_no_finishing_report
     assert o.m.stop_own(run.run_id) == "stopped"
     assert ("killpg", run.proc.pid, signal.SIGKILL) in sent
     assert seen == ["signalled"]
+    o.finished()
+
+
+class AdvanceClock(FakeClock):
+    """A FakeClock whose sleep moves it: the stop loops run deterministically, with no wall-clock wait."""
+
+    def sleep(self, seconds):
+        self.advance(seconds)
+
+
+FORCE_CASES = [
+    # a tool of the run is alive while vulns runs: _post_scan_state is "force" (the tool), and the
+    # console is about to SIGKILL the engine and the tool: the page must not say the report is finishing.
+    ("a-tool-alive-in-vulns", {"discover": StageState(state="stopped", reason="interrupted",
+                                                       started=STARTED),
+                               "vulns": StageState(state="running", started=STARTED),
+                               "analyse": StageState()}, True),
+    # the analyst stage (not a local post-scan stage) is running: "force".
+    ("analyst-running", {"discover": StageState(state="stopped", started=STARTED),
+                          "vulns": StageState(state="done", started=STARTED),
+                          "analyse": StageState(state="done", started=STARTED),
+                          "analyst": StageState(state="running", started=STARTED)}, False),
+    # the save gap between vulns and analyse: "between", forced once it lasts BETWEEN_GRACE (G6).
+    ("the-vulns-to-analyse-save-gap", {"discover": StageState(state="stopped", started=STARTED),
+                                       "vulns": StageState(state="done", started=STARTED),
+                                       "analyse": StageState()}, False),
+]
+
+
+@KINDS
+@pytest.mark.parametrize("label, stages, tool_alive", FORCE_CASES)
+def test_a_stop_the_post_scan_wait_does_not_wait_on_shows_only_signalled(
+        kind, runs_root, owned, sent, monkeypatch, label, stages, tool_alive):
+    """NEXT 538 r1 (Minor 1): post-scan started is not enough. The phase is recorded only when
+    `_post_scan_state` is "wait"; these three shapes are forced (a live tool, the analyst stage, the
+    vulns->analyse gap), so they show exactly ["signalled"] — the base behaviour, restored. The
+    helper is True in every row, so the `== "wait"` clause is what suppresses the phase."""
+    run_dir = plant_run(runs_root, STUB_ID, site=SITE, state="running", tools=SLEEP_TOOLS,
+                        stages=stages)
+    sleeper = owned()
+    m = ScanManager(runs_root, clock=CLOCK, stop_grace=0.5, post_grace=30)
+    proc = StubProc(sleeper.pid, sent, stuck=True)
+    slot = hand_slot(m, kind, proc)
+    clock = AdvanceClock()
+    monkeypatch.setattr(manager_module, "time", clock)
+    seen = record_phases(m, monkeypatch)
+    kills = []
+    monkeypatch.setattr(manager_module, "_kill_group", kills.append)
+    monkeypatch.setattr(manager_module, "record_run_raw", lambda *a, **k: None)
+    monkeypatch.setattr(m, "_kill_tool_groups", lambda run_dir, report=True: "")
+    monkeypatch.setattr(m, "_tools_gone", lambda run_dir: True)
+    if tool_alive:
+        monkeypatch.setattr(manager_module, "_live_tool_groups", lambda *a, **k: [4242])
+    assert m._post_scan_started(run_dir) is True       # the new clause, not the helper, decides
+    assert m._stop_sequence(slot, proc, run_dir) is None   # the stub never dies: forced, unconfirmed
+    assert seen == ["signalled"]
+    assert kills == [sleeper.pid]                      # the force path still ran, once
+
+
+@KINDS
+def test_a_live_tool_in_the_post_scan_wait_shows_only_signalled(kind, qs, runs_root, owned, sent,
+                                                                monkeypatch):
+    """NEXT 538 r1 (Minor 1, P1-real): test_post_scan_wait's second case on the repo's fakes —
+    analyse running with a tool of the run alive. The stop is forced, so its phases are the base
+    ones, ["signalled"], never "finishing_report"."""
+    o = Own(qs, kind, stop_grace=0.5)
+    seen = record_phases(o.m, monkeypatch)
+    run = o.start({"FAKE_POST_STAGE": "analyse:30"})
+    tool = owned()
+    with open(run.run_dir / "tool-pgids", "a") as pgids:
+        pgids.write(f"{tool.pid}\n")
+    stop = stop_watching(o.m, run.run_id, seen)
+    assert stop.result == "stopped"
+    assert ("killpg", run.proc.pid, signal.SIGKILL) in sent
+    assert stop.phases == ["signalled"]
+    assert wait_until(lambda: not alive(tool.pid))
     o.finished()
