@@ -33,7 +33,8 @@ HARNESS = r"""
 const [, , code, casesJson] = process.argv;
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (x) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[x]);
 const byHand = () => 'BYHAND', callBtn = () => 'BTN', STALE_LINE = 'This screen is out of date: ask again';
-const { stopFailedScreen, staleScreen } = new Function('esc', 'byHand', 'callBtn', 'STALE_LINE', code + '\nreturn { stopFailedScreen, staleScreen };')(esc, byHand, callBtn, STALE_LINE);
+const namedLine = () => '', shownNamed = null;   // NEXT 468 r1: the run a refusal names (none here)
+const { stopFailedScreen, staleScreen } = new Function('esc', 'byHand', 'callBtn', 'STALE_LINE', 'namedLine', 'shownNamed', code + '\nreturn { stopFailedScreen, staleScreen };')(esc, byHand, callBtn, STALE_LINE, namedLine, shownNamed);
 const c = JSON.parse(casesJson);
 const first = (h, tag) => h.match(new RegExp('<' + tag + '>(.*?)</' + tag + '>'))[1];
 console.log(JSON.stringify({ failed: c.notes.map((n) => first(stopFailedScreen(n === null ? {} : { stop_note: n }), 'p')),
@@ -77,6 +78,9 @@ def test_item31c_a_refused_clicks_line_opens_with_a_capital_and_the_stale_words_
 
 def test_item31c_the_server_text_is_untouched_before_display():
     src = PAGE.read_text()
-    assert src.count("const upFirst = ") == 1 and src.count("upFirst(") == 2   # used only inside the two esc() calls
+    # used only inside esc() calls (the two screens, NEXT 468 r1's offer) and on the earlier scan's Stop line, which is set as
+    # text (textContent), never markup
+    assert src.count("const upFirst = ") == 1 and src.count("upFirst(") == 4
+    assert src.count("esc(upFirst(") == 3 and "(why ? upFirst(why) + '.'" in src and "said.textContent = stopSaid ? stopSaid.text : '';" in src
     body = _function(src, "refusalLine")
     assert "upFirst" not in body and "if (!d || d === STALE_LINE) return '';" in body

@@ -35,6 +35,17 @@ const entryStart = (st) => Boolean(atEntry) && st?.phase === 'answered'
   && !(st?.answer?.status === 'ran' && st.run && st.run.state === 'running');
 let clickRefused = false;                // the last call was refused (a 409, or no 2xx): shown once, never resent
 let refusedLine = '';                    // that refusal's own line from the server ('' = the out-of-date screen's own words)
+// NEXT 468 r1 (MF3, 468-STOP-SHOWN-3D): a start refused for a run whose engine stopped while its recorded tool groups live on names
+// that run (the server's site + run id, never the page's guess), and carries that run's Stop when the state route offers it
+// (stop_ready names the same run: the manager arms it only for groups it read and can kill; an unreadable record gets none, m1).
+// The offer stays while stop_ready names that run and goes when it does not; its Stop is one confirm, then one POST.
+let refusedRun = null;                   // the run the last refused click named: { site, run_id }, names the server makes only
+let shownNamed = null;                   // the run the shown refusal names (draw sets it each time)
+let offer = null;                        // { site, run_id, line }: the Stop the refusal carries
+let offerAsk = false;                    // its confirm is open
+let offerOut = false;                    // its one POST is on its way
+let stopSaid = null;                     // { text, bad }: what that Stop's answer said, shown (as text) until the next click
+let onStopAsked = null;                  // frame.js: the top bar's Stop reads again after it (stopBox.update)
 // item 9 (pen 28 Nov): a refused click says the server's reason, except the real stale case: a 409 whose line is the stale
 // sentence (manager.py STALE_SCREEN, word for word), or a 403 (an old form token after a console restart). No body, no
 // string detail, or no answer at all keeps the out-of-date screen as it was. One line, whitespace folded, capped, then esc()
@@ -179,6 +190,7 @@ function afterCall(r, action = '') {
   clickRefused = !ok;
   launched = ok && AUTHORISING.includes(action);
   refusedLine = ok ? '' : refusalLine(r);
+  refusedRun = ok ? null : namedRun(r);
   if (ok) { callGen += 1; unread = true; }
   // review 94dac4de NIT-1: a call the server refused (a 4xx) started nothing, so this tab's follow mark ends now, not CALL_SEEN_MS
   // later (a 409 for another tab's run on this console reads here: true at once, so the mark would be seen and could follow that run)
@@ -189,10 +201,18 @@ async function onClick(e) {
   keyLed = e.detail === 0;
   const x = e.target.closest('[data-sc-cancel]');
   if (x) { if (!x.disabled) cancel(); return; }   // off while a call is out or after one was taken (review S-a); send() also refuses a second
+  // NEXT 468 r1 (MF3): the refusal's Stop: open its confirm, keep the tools (closes it, sends nothing), or stop them (one POST)
+  const y = e.target.closest('[data-sc-oldstop-yes]');
+  if (y) { if (!y.disabled && offer && offerAsk && !offerOut && !pending) stopEarlier(offer); return; }
+  const k = e.target.closest('[data-sc-oldstop-keep]');
+  if (k) { if (!k.disabled) { offerAsk = false; if (page) page.refresh(); } return; }
+  const o = e.target.closest('[data-sc-oldstop]');
+  if (o) { if (!o.disabled && offer && !offerOut) { offerAsk = true; stopSaid = null; if (page) page.refresh(); } return; }
   const b = e.target.closest('[data-call]');
   if (!b || b.disabled) return;
   const fields = calls[Number(b.dataset.call)];
   if (!fields) return;
+  if (!pending) stopSaid = null;
   const r = await send(fields);
   if (r === null) return;
   atEntry = false;    // NEXT 287 r2 M2: only once the call went out and came back: a poll while it is out redraws the entry screen, never the old answer
@@ -202,11 +222,37 @@ async function onClick(e) {
 // for Live as before, so Scan reopens on the true state. A refused or failed cancel changes nothing on the server, and Scan shows
 // that state here at once, with the server's line when it gave one. One click is one POST (send), never resent
 async function cancel() {
+  stopSaid = null;
   const r = await send({ action: 'cancel' });
   if (r === null) return;
   // review S2: only a 2xx leaves; a refused, failed or unanswered cancel stays and shows the true state (and why)
   if (r && typeof r === 'object' && r.status >= 200 && r.status < 300) { location.hash = '#/dashboard'; return; }
   afterCall(r, 'cancel');
+}
+// NEXT 468 r1 (MF3): the refusal's Stop for the run it named: one POST (send: never a second while one is out), action=stop with
+// that run id and the form token, nothing else. The answer is read allow-only: a 202 cleaned or nothing for exactly that run, with
+// a cleanup that read the record (unchecked false), named no junk line and left no group, says what it cleared; any other answer
+// (a 409, no answer, a 202 of another shape) says the tools were not confirmed stopped, with the server's own line when it gave one.
+// Then the state is read again (the offer goes once stop_ready no longer names the run) and the top bar's Stop reads again too.
+const CLEARED_WORDS = { cleaned: 'The tool processes the earlier scan left behind were stopped.', nothing: 'Nothing the earlier scan left behind was still running.' };
+const count0 = (n) => Number.isInteger(n) && n >= 0;
+function oldStopLine(r, run) {
+  const j = r && typeof r === 'object' && r.json && typeof r.json === 'object' ? r.json : null;
+  const c = j && j.cleanup && typeof j.cleanup === 'object' ? j.cleanup : null;
+  const cleared = Boolean(c) && count0(c.cleared) && count0(c.already_gone) && c.left === 0 && c.junk === 0 && c.unchecked === false;
+  const word = j && typeof j.status === 'string' && Object.hasOwn(CLEARED_WORDS, j.status) ? j.status : null;
+  if (j && r.status === 202 && j.stopped === run && word && cleared && (word === 'cleaned') === (c.cleared > 0)) return { text: CLEARED_WORDS[word], bad: false };
+  const why = r && typeof r === 'object' && r.status === 409 ? refusalLine(r) : '';
+  return { text: "The earlier scan's tools were not confirmed stopped. " + (why ? upFirst(why) + '.' : 'Check by hand that none of them is still running.'), bad: true };
+}
+async function stopEarlier(o) {
+  offerOut = true; offerAsk = false;
+  let r = null;
+  try { r = await send({ action: 'stop', run: o.run_id }); } finally { offerOut = false; }
+  if (r === null) return;
+  stopSaid = oldStopLine(r, o.run_id);
+  if (onStopAsked) { try { onStopAsked(); } catch { /* the top bar reads at its own pace */ } }
+  if (page) page.refresh(); else readButton();
 }
 // SCAN-REPEAT-30N: no POST here; the start screen it opens has the one start button (mount keeps 'top'; a page already shown redraws)
 // (review N2: 'top' stays set when the page is left with no click; a later Scan visit then shows the start screen, over a refusal too.
@@ -287,6 +333,7 @@ async function readButton() {
 export function wireButton(btn, ctx) {
   C = ctx; topBtn = btn; onState = typeof ctx?.onState === 'function' ? ctx.onState : null;
   onRefused = typeof ctx?.callRefused === 'function' ? ctx.callRefused : null;   // frame.js endTabCall (NIT-1)
+  onStopAsked = typeof ctx?.stopAsked === 'function' ? ctx.stopAsked : null;     // frame.js stopBox.update (NEXT 468 r1)
   style();
   topLabel = [...btn.childNodes].reverse().find((n) => n.nodeType === 3 && n.nodeValue.trim()) || null;
   wiredAt = Date.now();
@@ -426,7 +473,8 @@ function screenHTML(st, refused, line = '') {
   // can still read "running", or idle with no stop fields (r2: the gap after the engine exits): never any other screen over it.
   // A stop still under way (or inside that gap) shows its own card, never a start
   if (ph !== 'running' && ph !== 'starting' && stopHeld()) return launchHold(st) ? launchingScreen(false) : stoppingScreen(holdWord());
-  return ph === 'running' ? runCard(st, true) : ph === 'starting' ? (launched && st?.here === true ? launchingScreen(true) : startingScreen(st)) : refused ? staleScreen(line) : ph !== 'answered' || entryStart(st) ? startScreen()
+  return ph === 'running' ? runCard(st, true) : ph === 'starting' ? (launched && st?.here === true ? launchingScreen(true) : startingScreen(st))
+    : offerOut ? oldStoppingScreen() : offer ? offerScreen(offer) : refused ? staleScreen(line) : ph !== 'answered' || entryStart(st) ? startScreen()
     : !a ? noAnswerScreen(st) : s === 'ask' && a.cover != null ? coverScreen(a) : s === 'ask' ? askScreen(a) : s === 'choose' ? chooseScreen(a)
       : s === 'ran' ? ranScreen(st) : refusedScreen(a);
 }
@@ -460,6 +508,26 @@ function stopFailedScreen(st) {
 // NAME_RE, scanengine/run.py RUN_ID_RE + RUN_ID_MAX; the Advanced form holds the same two): never ".", "..", a slash or a non-string
 // (strings, not regex literals: the page's escaping walker reads `/` as division)
 const SITE_NAME = new RegExp('^[a-z0-9][a-z0-9-]{0,40}$'), RUN_NAME = new RegExp('^\\d{8}_\\d{6}(-\\d+)?$'), RUN_MAX = 128;
+// NEXT 468 r1 (MF3): the run a refusal names, only when both names are ones the server makes (else none: no name, no Stop)
+const okRun = (site, id) => typeof site === 'string' && SITE_NAME.test(site) && typeof id === 'string' && id.length <= RUN_MAX && RUN_NAME.test(id);
+function namedRun(r) {
+  const j = r && typeof r === 'object' && r.json && typeof r.json === 'object' ? r.json : null;
+  return j && okRun(j.site, j.run_id) ? { site: j.site, run_id: j.run_id } : null;
+}
+// the state route offers that run's Stop: stop_ready names exactly it
+const offers = (st, run) => Boolean(run && st && st.stop_ready && typeof st.stop_ready === 'object' && st.stop_ready.site === run.site && st.stop_ready.run_id === run.run_id);
+function namedLine(run) {
+  return run ? `<p class="steel" data-sc-named>The earlier scan: run <code>${esc(run.run_id)}</code> of site <code>${esc(run.site)}</code>.</p>` : '';
+}
+// the refusal with its Stop (MF3): the server's line, the run it names, then the Stop or its confirm; no start button
+function offerScreen(o) {
+  return `<section class="panel sc-msg sc-bad" data-testid="oldstop"><div class="panel-b"><h2>${esc(upFirst(o.line) || 'An earlier scan left a tool running')}</h2>${namedLine(o)}${offerAsk
+    ? `<p>Stop the tool processes run <code>${esc(o.run_id)}</code> left behind? Only the process groups that run recorded are stopped. Nothing is scanned.</p><div class="row sc-actions"><button type="button" class="btn primary" data-sc-oldstop-yes>Stop them</button><button type="button" class="btn ghost" data-sc-oldstop-keep>Keep them</button></div>`
+    : '<div class="row sc-actions"><button type="button" class="btn primary" data-sc-oldstop>Stop the earlier scan</button></div>'}<p class="steel">No new scan starts until its tools are gone.</p></div></section>`;
+}
+function oldStoppingScreen() {
+  return '<section class="panel sc-msg sc-starting" data-testid="oldstop-out"><div class="panel-b"><h2 class="sc-wait"><span class="live-dot"></span>Stopping the earlier scan&#39;s tools…</h2></div></section>';
+}
 function byHand(st) {
   const site = typeof st.site === 'string' && SITE_NAME.test(st.site) ? st.site : null;
   const id = typeof st.run_id === 'string' && st.run_id.length <= RUN_MAX && RUN_NAME.test(st.run_id) ? st.run_id : null;
@@ -497,7 +565,7 @@ function startScreen() {
   return firstRun() ? firstRunScreen() : `<section class="panel sc-msg sc-start sc-hz"><div class="panel-b"><p>One click checks this machine's network, then shows what will be scanned. Nothing is scanned until you confirm.</p><div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}<a class="sc-advlink" href="#/scan/advanced">Advanced: choose range, profile and stages</a></div></div></section>`;
 }
 function staleScreen(line = '') {
-  return `<section class="panel sc-msg"><div class="panel-b"><h2>${esc(upFirst(line) || STALE_LINE)}</h2><p class="steel">If this comes back, reload the page.</p><div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
+  return `<section class="panel sc-msg"><div class="panel-b"><h2>${esc(upFirst(line) || STALE_LINE)}</h2>${namedLine(shownNamed)}<p class="steel">If this comes back, reload the page.</p><div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
 }
 function noAnswerScreen(st) {
   return `<section class="panel sc-msg"><div class="panel-b"><h2>The scan command stopped before answering</h2>${st.log_tail ? `<p class="steel">The last lines of its log:</p><pre class="sc-log">${esc(st.log_tail)}</pre>` : ''}<div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
@@ -629,7 +697,7 @@ function countLine(n, word) {
 function pageHTML() {
   return `<div class="page sc-page" data-testid="scan-page"><div class="page-head sc-head"><h1>Scan this network</h1>
     <div class="sc-steps-host"></div><p class="sc-adv"><a href="#/scan/advanced">Advanced: choose range, profile and stages</a></p></div>
-    <div class="sc-body" aria-live="polite"></div></div>`;
+    <p class="sc-said" data-sc-said role="status" hidden></p><div class="sc-body" aria-live="polite"></div></div>`;
 }
 
 // ---------- #/scan/advanced (T03) ----------
@@ -665,7 +733,8 @@ export function mount(host, ctx) {
   atEntry = atEntry === 'top' ? 'top' : true;    // SCAN-REPEAT-30N: opened by the top button, or by a link / reload
   style();
   host.innerHTML = pageHTML();
-  const steps = host.querySelector('.sc-steps-host'), body = host.querySelector('.sc-body');
+  const steps = host.querySelector('.sc-steps-host'), body = host.querySelector('.sc-body'), said = host.querySelector('[data-sc-said]');
+  stopSaid = null; offerAsk = false;              // NEXT 468 r1: a new visit opens no confirm and repeats no answer
   let timer = null, seq = 0, gone = false, headFor, liveTimer = 0;   // headFor: the answer whose authorise screen last took the focus (K4); liveTimer: N3's quiet window
   // UI polish item 2, A Horizon (Swayam's pick 28 Nov): only the start screen and "Checking this machine's network" (.sc-hz)
   // centre over the empty night landscape; every other screen (Confirm, authorise, running, stopping, errors) is drawn as
@@ -705,6 +774,10 @@ export function mount(host, ctx) {
     const line = refused ? refusedLine : '';
     clickRefused = false;
     refusedLine = '';
+    shownNamed = refused ? refusedRun : null;    // NEXT 468 r1 (MF3): the run the refusal names, and its Stop while stop_ready names it
+    refusedRun = null;
+    if (refused) { offer = shownNamed && offers(st, shownNamed) ? { ...shownNamed, line } : null; offerAsk = false; }
+    else if (offer && !offers(st, offer)) { offer = null; offerAsk = false; }
     const next = [];
     building = next;
     let html, stepsHtml;
@@ -737,6 +810,8 @@ export function mount(host, ctx) {
     backdrop(body.querySelector('.sc-hz'));
     glimpse(body.querySelector('.sc-mapcard'), st);
     if (pending) disableCalls();
+    // NEXT 468 r1: what the earlier scan's Stop answered, as text (never markup), until the next click
+    if (said) { said.textContent = stopSaid ? stopSaid.text : ''; said.hidden = !stopSaid; said.classList.toggle('bad', Boolean(stopSaid?.bad)); }
     // K4: an authorise screen takes the focus on its heading (tabindex -1), once per answer or when a redraw took it from inside
     // the page, never on "I am authorised": that button is reached by a deliberate Tab and fires only on its own Enter or click
     const head = body.querySelector('[data-sc-head]');
@@ -756,6 +831,7 @@ export function mount(host, ctx) {
     draw(st);
     const ms = st?.phase === 'starting' ? 1000 : lastFailed || stopHeld() || justLoaded() || endFollow() ? 2000 : st?.phase === 'running' ? 10000 : 0;
     if (ms) timer = setTimeout(refresh, ms);
+    else if (offer) timer = setTimeout(refresh, 2000);   // NEXT 468 r1: an offered Stop reads on, so it goes when the server drops it
   }
   const me = { refresh };
   page = me;

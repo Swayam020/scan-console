@@ -289,9 +289,12 @@ def test_a_forced_stop_kills_exactly_this_runs_groups(kind, qs, runs_root, owned
     here with a `sleep` decoy: the fakes record `sleep` as the run's tool, so correct code kills one
     (I-3)."""
     other = plant_own_folder(runs_root, OTHER_ID, site=OTHER_SITE)
-    # NEXT 468 (468-BLOCK-3D): a decoy run over a DEAD engine now refuses a start while its group lives, so plant its
-    # engine as alive (a live engine is not the dead-run case); this test asks only that the stop never reads another folder
-    (other / "engine.pid").write_text(f"{os.getpid()}\n")
+    # NEXT 468 (468-BLOCK-3D): a decoy run.json still `running` with a live recorded group now refuses every start, over a
+    # dead engine (the dead-run refusal) or a live one (r1 m3: the one engine identity check, so a live engine is a running
+    # scan). The decoy is therefore a run that reads stopped: this test asks only that the stop never reads another folder
+    doc = json.loads((other / "run.json").read_text())
+    doc["state"] = "stopped"
+    (other / "run.json").write_text(json.dumps(doc))
     theirs = owned()
     (other / "tool-pgids").write_text(f"{theirs.pid}\n")
     o = Own(qs, kind, stop_grace=0.5)
@@ -302,7 +305,7 @@ def test_a_forced_stop_kills_exactly_this_runs_groups(kind, qs, runs_root, owned
     assert alive(theirs.pid), "a group of another run folder was killed"
     assert ("killpg", run.proc.pid, signal.SIGKILL) in sent          # the forced path ran
     assert all(pid != theirs.pid for _, pid, _ in sent)
-    assert run_state(other) == "running"
+    assert run_state(other) == "stopped"                             # its run.json untouched
 
 
 @KINDS
@@ -1178,10 +1181,14 @@ def test_next162_the_marker_is_written_under_the_lock_beside_the_record_and_drop
         < seq.index("_mark_stop_unconfirmed(run_dir, launched)") < seq.index("return status")
     assert src.count("_mark_stop_unconfirmed(run_dir, launched)") == 2 and src.count("_unmark_stop_unconfirmed(run_dir)") == 2
     assert src.count("_mark_stop_unconfirmed(") == 3                   # its definition and two calls: the stop sequence, NEXT 468
-    # NEXT 468: stop_stale_run's leftover write is the same one locked step, in its own method
-    stale = src[src.index("    def stop_stale_run("):src.index("    def stop(", src.index("    def stop_stale_run("))]
-    assert stale.index("with self._lock:") < stale.index("self.last_stop_failed = {") \
-        < stale.index("_mark_stop_unconfirmed(run_dir, launched)") < stale.index("return report")
+    # NEXT 468: stop_stale_run's leftover write is the same one locked step, in its own method; r1 MF2: in its finally,
+    # the step that also clears its `_stop_running` (as `_run_stop_sequence` does)
+    stale = src[src.index("    def stop_stale_run("):src.index("    def stop_needed(", src.index("    def stop_stale_run("))]
+    tail = stale[stale.index("        finally:\n            with self._lock:\n"):]
+    assert tail.index("if self._stop_running is mine:") < tail.index("self._stop_running = None") \
+        < tail.index("if left:") < tail.index("self.last_stop_failed = {") < tail.index("_mark_stop_unconfirmed(run_dir, launched)")
+    assert stale.index("self._stop_running = mine") < stale.index("left = True") < stale.index("try:") \
+        < stale.index("cleaned = self._stop_dead_engine(site, run_id)")
     # SAFETY NEXT 187: the one other removal, of a marker no record speaks for, only once its engine and tools are confirmed gone
     marked = src[src.index("    def _marked_note_locked("):src.index("    def _marked_left_locked(")]
     assert ("        if engine is True and tools is None:\n            _unmark_stop_unconfirmed(run_dir)") in marked

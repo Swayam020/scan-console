@@ -17,9 +17,11 @@ The route never retries or resends (QSPN-DRAFT-2): one POST is at most one launc
 click field with it is a 400, and an exception from the stop is a 409 `not_stopped` (fail closed).
 When `stop_own` finds the engine already dead (a `stale` answer, NEXT 468), the route hands the same
 run id to `ScanManager.stop_stale_run`, the tested dead-engine cleanup: 202 `{stopped, status:
-"cleaned"|"nothing", cleanup}` once no recorded group is left, else a 409 `not_stopped` carrying the
-cleanup's counts when one could not be stopped; a stale answer with nothing to clean keeps the plain
-409 it always had. One POST is at most one stop; the route never sends a signal of its own.
+"cleaned"|"nothing", cleanup}` only when its report says the run's tool record was read, named no junk
+line and left no recorded group alive (allow-only, `_cleanup_answer`); a record that could not be read
+(or a junk line) is a 409 `unchecked`, nothing killed and the start refusal kept (r1 m2); a group the kill
+could not stop is a 409 `not_stopped` carrying the cleanup's counts; a stale answer with nothing to clean
+keeps the plain 409 it always had. One POST is at most one stop; the route never sends a signal of its own.
 
 `action=cancel` (Scan #34, SAFETY) takes only `answer`, the id of the proposal the page showed, and
 hands it to `ScanManager.cancel_answer`, which drops that held `ask` or `choose` and nothing else: 200
@@ -65,6 +67,9 @@ STOP_REFUSED = {
     "stopping": "this scan is already being stopped",
     "not_started": "the scan has not started yet: Stop appears once it has",
     "not_stopped": "the scan did not confirm it stopped: stop it by hand",
+    # NEXT 468 r1 (m2): a dead engine's run whose tool record cannot be read: nothing was killed, its refusal stays
+    "unchecked": ("that scan's tool record cannot be read, so nothing was stopped: check by hand that none of its tools "
+                  "is still running, then restart the console"),
 }
 STOPPED = ("stopped", "done")
 UNFINISHED = ("queued", "running")          # a stage in either is not one of the finished steps
@@ -123,6 +128,27 @@ def scan(request: Request, token: str = Form(default=""), action: str = Form(def
     return _answer(202, {"run_id": run_id})
 
 
+def _count(report: dict, key: str) -> int | None:
+    """report[key] when it is a plain int of 0 or more (never a bool), else None."""
+    value = report.get(key)
+    return value if type(value) is int and value >= 0 else None
+
+
+def _cleanup_answer(run: str, report) -> Response:
+    """NEXT 468 r1 (m2): the answer to `stop_stale_run`'s report, allow-only. 202 `cleaned` / `nothing` only for a report
+    that says, in its own words, that the tool record was read (`unchecked` False), named no junk line (`junk` 0) and left no
+    group (`left` 0). A record that could not be read, or a junk line, is 409 `unchecked`; a group left is 409 `not_stopped`;
+    a report of any other shape is `not_stopped` too (fail closed). The fixed words, never a path."""
+    if not isinstance(report, dict):
+        return _answer(409, {"error": "not_stopped", "detail": STOP_REFUSED["not_stopped"]})
+    counts = {key: _count(report, key) for key in ("cleared", "already_gone", "left", "junk")}
+    if report.get("unchecked") is not False or counts["junk"] != 0:
+        return _answer(409, {"error": "unchecked", "detail": STOP_REFUSED["unchecked"], "cleanup": report})
+    if None in counts.values() or counts["left"] != 0:   # a group the kill could not stop never reads as stopped
+        return _answer(409, {"error": "not_stopped", "detail": STOP_REFUSED["not_stopped"], "cleanup": report})
+    return _answer(202, {"stopped": run, "status": "cleaned" if counts["cleared"] else "nothing", "cleanup": report})
+
+
 def _cancel(c: Console, answer: str, **others: str) -> Response:
     """The Cancel on a proposal (#34): `answer` handed to `cancel_answer` verbatim. Any other click
     field is a 400 and nothing is called; a stale one is the 409 every stale click gets."""
@@ -161,11 +187,7 @@ def _stop(c: Console, run: str, **others: str) -> Response:
             LOG.error("dead-engine cleanup of run %r failed (%s)", run, type(exc).__name__, exc_info=True)
             return _answer(409, {"error": "not_stopped", "detail": STOP_REFUSED["not_stopped"]})
         if report is not None:
-            if report.get("left"):          # a group the kill could not stop never reads as stopped
-                return _answer(409, {"error": "not_stopped", "detail": STOP_REFUSED["not_stopped"],
-                                     "cleanup": report})
-            return _answer(202, {"stopped": run, "status": "cleaned" if report.get("cleared") else "nothing",
-                                 "cleanup": report})
+            return _cleanup_answer(run, report)
     return _answer(409, {"error": result if result in STOP_REFUSED else "not_stopped",
                          "detail": STOP_REFUSED.get(result, STOP_REFUSED["not_stopped"])})
 

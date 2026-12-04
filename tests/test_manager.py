@@ -586,7 +586,9 @@ def test_stop_does_not_touch_a_run_whose_engine_is_still_running(runs_root, fake
     """engine.pid alive: another console, or this one's own run, is still driving those tools."""
     run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS, pid=os.getpid())
     plant_pgids(run_dir, 4013)
-    seen = fake_proc(leaders={4013}, exes={4013: "/usr/bin/nmap"})
+    # NEXT 468 r1 m3: a live engine is a live pid whose argv is the engine's (the one identity check, `_is_engine`)
+    seen = fake_proc(leaders={4013}, exes={4013: "/usr/bin/nmap"},
+                     argvs={os.getpid(): [sys.executable, "-m", "scanengine.cli", "run"]})
     assert ScanManager(runs_root).stop(SITE, RUN_ID) is False
     assert seen.killed == []
     assert RunState.load(run_dir).state == "running"
@@ -609,10 +611,12 @@ def test_stop_a_real_run_whose_engine_was_killed_externally(harness, runs_root):
     assert RunState.load(run_dir).state == "stopped"
 
 
-def test_recover_marks_a_dead_running_run_interrupted_and_leaves_the_rest(runs_root):
+def test_recover_marks_a_dead_running_run_interrupted_and_leaves_the_rest(runs_root, fake_proc):
     mine = plant_run(runs_root, RUN_ID, state="running",
                      stages={"discover": StageState(state="running", started=STARTED)})
     live = plant_run(runs_root, "20261112_153000", state="running", pid=os.getpid())
+    # NEXT 468 r1 m3: that live pid is an engine by the one identity check (its argv), as `_outside_run` reads it
+    fake_proc(argvs={os.getpid(): [sys.executable, "-m", "scanengine.cli", "run"]})
     finished = plant_run(runs_root, "20261112_144500")       # state done
     (runs_root / SITE / "notarun").mkdir()                   # junk, and a run without a pid file
     manager = ScanManager(runs_root)

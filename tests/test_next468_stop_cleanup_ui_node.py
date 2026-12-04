@@ -151,6 +151,9 @@ def test_a_dead_runs_leftovers_offer_the_stop_button_for_that_run(tmp_path):
     assert _run(tmp_path / "other", other, ANSWER_500, ["look"], live=False)[0]["button"] is False
     malformed = dict(READY, stop_ready="r1")                                  # not a name: no button
     assert _run(tmp_path / "bad", malformed, ANSWER_500, ["look"], live=False)[0]["button"] is False
+    # r1 m5 (mutant J1): the same run id in another site is another run: no button
+    elsewhere = dict(READY, stop_ready={"site": "other", "run_id": "r1"})
+    assert _run(tmp_path / "site", elsewhere, ANSWER_500, ["look"], live=False)[0]["button"] is False
 
 
 @needs_node

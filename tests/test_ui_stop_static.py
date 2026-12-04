@@ -168,3 +168,15 @@ def test_hidden_wins_over_the_button_display():
     """Render, 26 Nov: `.btn { display: inline-flex }` beat the hidden attribute, so "Stop scan" stayed beside "Scan stopped"."""
     css = (REPO / "app" / "static" / "ui" / "css" / "app.css").read_text()
     assert ".ui-stop [hidden] { display: none !important; }" in css
+
+
+def test_next468_r1_a_refused_start_asks_the_top_bars_stop_to_read_again():
+    """r1 MF3 (468-STOP-SHOWN-3D): a start the server refused may have armed the offer of a dead run's Stop (stop_ready),
+    and the top bar's Stop, mounted on an idle state, polls no more: the frame's refusal hook (page.js afterCall's
+    onRefused) asks it to read the state route again at once, besides ending this tab's call mark. The Scan page's own
+    Stop on the refusal asks it again once its stop has answered (the bar then drops its button)."""
+    frame = _code(FRAME.read_text())
+    wire = frame[frame.index("scanMod.wireButton(scan, {"):]
+    wire = wire[:wire.index("\n")]
+    assert "callRefused: () => { endTabCall(); stopBox?.update(); }" in wire
+    assert "stopAsked: () => { stopBox?.update(); }" in wire

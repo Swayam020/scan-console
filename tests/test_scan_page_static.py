@@ -148,7 +148,8 @@ BUILDERS = ("callBtn", "scanningCard", "ownRunLine", "runCard", "stopFailedScree
             "banners", "agreement", "lineRow", "confirmBar", "gridPanel", "countLine",
             "ownRunScreen", "liveHref", "firstRunScreen", "gridFacts", "byHand",        # B1 (27 Nov): the carbon look's builders
             "notStartedScreen",                                                  # NEXT 172 (2)
-            "launchingScreen")                                                   # A1 (#32)
+            "launchingScreen",                                                   # A1 (#32)
+            "namedLine", "offerScreen", "oldStoppingScreen")                    # NEXT 468 r1 (MF3)
 SAFE_CALLS = ("esc",) + BUILDERS
 
 
@@ -344,13 +345,14 @@ def test_call_buttons_go_through_one_send():
     assert "const ANSWER_BOUND = ['confirm', 'choose', 'use_site', 'new_site', 'cancel'];" in page   # cancel: #34
     dis = _function_body(page, "disableCalls")
     assert "document.querySelectorAll('[data-call]').forEach((b) => { b.disabled = true; });" in dis and "topBtn.disabled = true" in dis
-    # send is only ever called from the click handlers (and #34's cancel(), itself called only by onClick on a Cancel button), never
-    # passed on, never from render or a timer
+    # send is only ever called from the click handlers (and #34's cancel(), itself called only by onClick on a Cancel button, and
+    # NEXT 468 r1's stopEarlier, called only by onClick on the refusal's confirmed Stop), never passed on, never from render or a timer
     calls = [m.start() for m in re.finditer(r"(?<![\w.])send\s*\(", page) if not page[max(0, m.start() - 15):m.start()].endswith("function ")]
-    assert len(calls) == 2
-    for name in ("onClick", "cancel"):
+    assert len(calls) == 3
+    for name in ("onClick", "cancel", "stopEarlier"):
         body = _function_body(page, name)
         assert len(re.findall(r"(?<![\w.])send\(", body)) == 1, name
+    assert len(re.findall(r"(?<![\w.])stopEarlier\(", page)) == 2 and "stopEarlier(offer)" in _function_body(page, "onClick")   # defined, one caller
     assert "send({ action: 'cancel' })" in _function_body(page, "cancel") and "location.hash = '#/dashboard';" in _function_body(page, "cancel")
     assert len(re.findall(r"(?<![\w.])cancel\(\)", page.replace("async function cancel()", ""))) == 1 and "if (x) { if (!x.disabled) cancel(); return; }" in _function_body(page, "onClick")
     # review M-a (a8ac94c2): only a 2xx cancel leaves for Live; anything else stays and shows the true state (S2)
@@ -601,7 +603,8 @@ def test_item9_a_refused_click_carries_its_line_into_the_one_out_of_date_screen(
     assert sh.index("stopFailedScreen(") < sh.index("stoppingScreen(") < sh.index("runCard(") < sh.index("staleScreen(line)")
     stale = _function_body(page, "staleScreen")
     assert stale.count("callBtn(") == 1 and "callBtn('Check again', { action: 'start' })" in stale   # the same one button
-    assert page.count("refusedLine") == 4 and page.count("refusalLine(") == 2      # declared, set, read, reset; defined, called
+    # declared, set, read, reset; defined, called by afterCall, and by the earlier scan's Stop answer (NEXT 468 r1, stopWords)
+    assert page.count("refusedLine") == 4 and page.count("refusalLine(") == 3
 
 
 REFUSAL_HARNESS = r"""
