@@ -25,6 +25,7 @@ from pathlib import Path
 
 import pytest
 from helpers import FakeGuard, make_ctx, nmap_xml, tool_infos, xhost, xport
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 from scanengine import giveups, inventory, purge
@@ -507,7 +508,7 @@ def test_changes_page_lan_and_old_diff_have_no_false_filtered_zero(tmp_path):
     for name, case in CASES.items():
         path, env = NODE
         r = subprocess.run([path, str(tmp_path / "harness.mjs"), tmp_path.as_uri(), json.dumps(case)],
-                           env=env, capture_output=True, text=True, timeout=60)
+                           env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
         assert r.returncode == 0, (name, r.stderr)
         out[name] = json.loads(r.stdout.strip().splitlines()[-1])
 

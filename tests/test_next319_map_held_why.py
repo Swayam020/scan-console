@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 UI = Path(__file__).resolve().parents[1] / "app" / "static" / "ui"
@@ -122,7 +123,7 @@ function mount() {{
 {local}
   return {{ held: ({held})() ?? null, tag: ({tag}) ?? null }}; }}
 console.log(JSON.stringify({{ ...mount(), want: U.words(ctx)?.why ?? null }}));"""
-    r = subprocess.run([path, "--input-type=module", "-e", src], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, "--input-type=module", "-e", src], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["want"] and out["held"] == out["want"] and out["tag"] == out["want"], out

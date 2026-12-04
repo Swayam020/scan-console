@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from node_timeout import NODE_TIMEOUT
 import test_ui_settings_static as sts
 
 REPO = Path(__file__).resolve().parents[1]
@@ -131,7 +132,7 @@ def runs(tmp_path_factory):
     (tmp / "harness.mjs").write_text(HARNESS)
     path, env = sts.NODE
     r = subprocess.run([path, str(tmp / "harness.mjs"), (tmp / "page.mjs").as_uri(), json.dumps(_cases())], env=env,
-                       capture_output=True, text=True, timeout=60)
+                       capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 

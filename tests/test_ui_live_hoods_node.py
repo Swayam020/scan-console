@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 UI = Path(__file__).resolve().parent.parent / "app" / "static" / "ui"
@@ -58,7 +59,7 @@ def test_every_device_is_in_exactly_one_pool(tmp_path):
     cases = {"mixed": mixed, "none": [], "one": [_dev(i, "server") for i in range(9)], "big": [_dev(i, ["endpoint", "server"][i % 2]) for i in range(600)]}
     path, env = NODE
     r = subprocess.run([path, str(tmp_path / "harness.mjs"), (UI / "dash" / "atlas" / "scene.js").as_uri(), (UI / "feed.js").as_uri(),
-                        _class_of_body(), json.dumps(cases)], capture_output=True, text=True, timeout=60, env=env)
+                        _class_of_body(), json.dumps(cases)], capture_output=True, text=True, timeout=NODE_TIMEOUT, env=env)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
     m = out["mixed"]

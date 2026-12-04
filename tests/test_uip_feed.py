@@ -9,6 +9,7 @@ from pathlib import Path
 import ui_fixture
 from app.feedview import lan_view
 from scanengine import acktext
+from node_timeout import NODE_TIMEOUT
 from test_feedview import _snap
 
 UI = Path(__file__).resolve().parents[1] / "app" / "static" / "ui"
@@ -260,7 +261,7 @@ def test_16_settings_shows_a_free_run_authority_and_only_then(tmp_path):
     harness.write_text(harness_src)
     path, env = sts.NODE
     r = subprocess.run([path, str(harness), page.as_uri(), json.dumps(PAGE_CASES)], env=env, capture_output=True, text=True,
-                       timeout=30)
+                       timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["free run"] == {"authority": SENTENCE, "approved": None, "window": "None set: this free run's limit is 8 hours",
@@ -354,7 +355,7 @@ def test_8_scope_page_finds_the_why_by_any_address_and_draws_no_column_without_t
     harness.write_text(SCOPE_HARNESS)
     path, env = sts.NODE
     r = subprocess.run([path, str(harness), page.as_uri(), json.dumps(SCOPE_CASES)], env=env, capture_output=True, text=True,
-                       timeout=30)
+                       timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["why by the second address"] == [["Device", "Kind", "Why fragile", "Probes"],
@@ -422,7 +423,7 @@ def _frag(tmp_path, lan):
     harness = tmp_path / "frag.mjs"
     harness.write_text(FRAG_HARNESS)
     path, env = sts.NODE
-    r = subprocess.run([path, str(harness), src, lan, json.dumps(FRAG_ROWS), (UI / "model.js").as_uri()], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, str(harness), src, lan, json.dumps(FRAG_ROWS), (UI / "model.js").as_uri()], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 
@@ -498,7 +499,7 @@ def test_26_the_drawer_chip_names_a_printer_or_camera_by_its_own_type(tmp_path):
     harness = tmp_path / "chip.mjs"
     harness.write_text(CHIP_HARNESS)
     path, env = sts.NODE
-    r = subprocess.run([path, str(harness), src], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, str(harness), src], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout.strip().splitlines()[-1]) == [
         "Camera or video recorder", "Printer", "Office printer",       # the Type row's own word

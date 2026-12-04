@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from scanengine import likely_roles, rules
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 from test_next275_gradual_roles import (CONFIG, NO_SMB, OUI, dev, oui, plant, snap, upto)  # noqa: F401 (oui: autouse)
 from test_safety_next201_history_rereads_on_stop_node import UI
@@ -82,7 +83,7 @@ def _node(tmp_path, script, cases):
     (tmp_path / "in.json").write_text(json.dumps(cases))
     path, env = NODE
     r = subprocess.run([path, str(tmp_path / "h.mjs"), UI.as_uri(), str(tmp_path / "in.json")], env=env, capture_output=True,
-                       text=True, timeout=60)
+                       text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 

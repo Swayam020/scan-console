@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 import ui_fixture
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import needs_node
 from test_next354_final_node import SUMMARY, WORDS, ZERO_KEV, _node, _page, _ui_copy
 
@@ -55,7 +56,7 @@ def test_the_vulnerabilities_card_shows_a_positive_count_ahead_of_not_checked(tm
         (tmp_path / sub / "h.mjs").write_text(SUMMARY)
         path, env = _node()
         r = subprocess.run([path, str(tmp_path / sub / "h.mjs"), root.as_uri(), json.dumps({"snap": snap})],
-                           capture_output=True, text=True, env=env, timeout=60)
+                           capture_output=True, text=True, env=env, timeout=NODE_TIMEOUT)
         assert r.returncode == 0, r.stderr[-2000:]
         out = json.loads(r.stdout.strip().splitlines()[-1])
         return out["kev"], out["html"].split('class="panel vn-kevcard"')[1].split("</section>")[0]

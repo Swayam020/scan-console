@@ -6,6 +6,7 @@ import json
 
 import pytest
 import ui_fixture
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import needs_node
 from test_report_plan_parity_node import _node_plan, _py_plan, _widen
 
@@ -203,7 +204,7 @@ def _console(tmp_path, edit, ids, lan=False):
     if path is None:
         pytest.fail(f"node is needed: {NODE_BROKEN}")
     r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), str(tmp_path / "snap.json"), json.dumps(ids)],
-                       capture_output=True, text=True, env=env, timeout=60)
+                       capture_output=True, text=True, env=env, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr[-3000:]
     return json.loads(r.stdout.strip().splitlines()[-1])
 
@@ -351,7 +352,7 @@ def _spots(tmp_path, cases):
     path, env = NODE
     full = [{"cx": c[0], "cy": c[1], "w": TW, "h": TH, "vw": VW, "vh": VH, "avoid": c[2]} for c in cases]
     r = subprocess.run([path, str(tmp_path / "t.mjs"), root.as_uri(), json.dumps(full)], capture_output=True, text=True,
-                       env=env, timeout=60)
+                       env=env, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr[-3000:]
     return json.loads(r.stdout.strip().splitlines()[-1])
 

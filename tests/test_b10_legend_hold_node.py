@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 UI = Path(__file__).resolve().parents[1] / "app" / "static" / "ui"
@@ -35,7 +36,7 @@ const base = {{ matchingRan: () => c.ran, noVersionWhy: () => c.nv, uncheckedWhy
 const M = {{ ...base, legendNoVersion }}, feed = {{ state: {{}} }}, ctx = {{}}, by = {{ 'not-checked': c.n }};
 {_line(MAP, "    const ncWhy = ")}
 console.log(JSON.stringify(ncWhy));"""
-    r = subprocess.run([path, "--input-type=module", "-e", src], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, "--input-type=module", "-e", src], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 
@@ -105,7 +106,7 @@ def test_next251_the_legend_the_internet_card_and_home_say_the_real_stop_words(t
              "no hold, version not the reason": {"lan": True, "failed": False, "stopping": False, "nover": False}}
     path, env = NODE
     r = subprocess.run([path, str(tmp_path / "harness.mjs"), tmp_path.as_uri(), json.dumps(cases), json.dumps(lines)],
-                       env=env, capture_output=True, text=True, timeout=60)
+                       env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1]); w = out.pop("_")
     assert w["WHY_UNCONF"] and w["WHY_STOPPING"] and w["CHECKING_WHY"]
