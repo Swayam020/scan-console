@@ -1,4 +1,5 @@
 // pages/plan.js: the ONE Fix-first plan (fix page and the dashboard rail). No DOM, no CSS. Feed + model only.
+import { POSSIBLE_STATUSES } from '../catalog.js';   // NEXT 366: the banner rule's set-apart statuses
 // Order (Swayam 24 Nov: "Confirmed first"):
 //   1 confirmed known-exploited   2 confirmed critical/high (findings or confirmed CVEs)
 //   3 not-confirmed known-exploited   4 the rest, by level
@@ -23,9 +24,13 @@ export function buildPlan(feed, model) {
     const kevRows = new Set(s.headline.filter((r) => r.kev && feed.device(r.device)).map((r) => `${r.device}\u0000${r.cve}`));
     for (const f of s.findings) {                                   // rule findings
       const key = `f:${f.rule || f.title}${typeof f.cve === 'string' ? `:${f.cve}` : ''}`, tgt = f.severity === 'info' ? info : byKey;
-      const it = tgt.get(key) || { key, kind: 'finding', level: f.severity, sure: true, kev: /kev/i.test(f.rule || ''), title: clientText(f.title), text: clientText(f.action), devs: new Map(), cves: new Set() };
+      const it = tgt.get(key) || { key, kind: 'finding', level: f.severity, sure: true, kev: /kev/i.test(f.rule || ''),
+        cve: typeof f.cve === 'string' ? f.cve : null,                       // NEXT 366: the CVE this finding is about (web-template-kev)
+        title: clientText(f.title), text: clientText(f.action), devs: new Map(), cves: new Set() };
       const skip = typeof f.cve === 'string' && f.rule === WEB_KEV_RULE;
       for (const d of f.devices || []) { if (skip && kevRows.has(`${d.id}\u0000${f.cve}`)) continue; const dv = feed.device(d.id); it.devs.set(d.id, dv ? nameOf(dv) : d.name || d.id); }
+      // NEXT 366 (report_plan twin): keep the finding's CVE on the item so the per-CVE/device figure reads it
+      if (typeof f.cve === 'string') it.cves.add(f.cve);
       if (it.devs.size || !skip) tgt.set(key, it);
     }
     for (const r of s.headline) {                                      // CVE matches grouped by the fix that clears them
@@ -70,5 +75,37 @@ export function buildPlan(feed, model) {
     items.info = [...info.values()];
     items.kevFixes = items.filter((x) => x.kevfix).length;          // report_plan.kev_fixes
     items.kevHeld = items.filter((x) => x.kev && !x.kevfix).length;  // report_plan.kev_held
+    // NEXT 366 (report_plan.kev_pairs): known-exploited CVEs once per device, not the fix lines. Every KEV row the plan
+    // holds is one (CVE, device); a KEV finding that names one CVE adds its devices; banner-only KEV rows still count
+    // when their banner item was dropped above (the CVE is still on the device: the possible list and Appendix H).
+    const pairs = new Set();
+    for (const it of items) {
+      // one KEV row = one (CVE, device); a row with no CVE id is still that row's flaw on its device
+      for (const r of it.rows || []) if (r.kev) pairs.add(`${r.device}\u0000${r.cve || `row:${it.key}`}`);
+    }
+    // feed.devices() is the console's device list (feed.js); a harness may give only feed.device
+    const devList = typeof feed.devices === 'function' ? feed.devices() : [];
+    for (const v of devList) {
+      if (!v) continue;
+      for (const r of v.possible || []) {
+        if (!r || !r.kev || r.confidence !== 'banner' || !r.cve) continue;
+        // the vuln-kev-banner rule's own gate (rules.py _vuln_row_ok): a set-apart status other than banner-only fires nothing
+        if (r.status === 'fixed by distro backport') continue;
+        if (POSSIBLE_STATUSES.includes(r.status) && r.status !== 'possible, version banner only') continue;
+        pairs.add(`${v.id}\u0000${r.cve}`);
+      }
+    }
+    // a finding that names no CVE (vuln-kev-confirmed / vuln-kev-banner: raised over the very rows above) adds nothing
+    // where a row already counts its flaw; any other KEV finding is its own flaw once per device
+    const covered = new Set([...pairs].map((p) => p.split('\u0000')[0]));
+    const rowRules = new Set([`f:${KEV_CONFIRMED_RULE}`, 'f:vuln-kev-banner']);
+    for (const it of items) {
+      if (!(it.kev && it.kind === 'finding')) continue;
+      for (const id of it.devs.keys()) {
+        if (it.cves.size) pairs.add(`${id}\u0000${[...it.cves][0]}`);
+        else if (!rowRules.has(it.key) || !covered.has(id)) pairs.add(`${id}\u0000finding:${it.key}`);
+      }
+    }
+    items.kevPairs = pairs.size;                                  // report_plan.kev_pairs
     return items;
 }

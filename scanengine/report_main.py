@@ -176,9 +176,11 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict, kb=None
     plan = report_plan.build_plan(view, findings, shown)
     n = len(plan.items)
     # NEXT 325b: k counts the fixes that clear a known-exploited flaw (p2 "Start at the top", the headline), h the known-
-    # exploited problems with no fix released yet; the p1 figure "already used by attackers" keeps every kev problem (r1)
+    # exploited problems with no fix released yet; NEXT 366: the p1 figure "already used by attackers" is one known-
+    # exploited CVE per device, not the k/h fix-line counts
     k = report_plan.kev_fixes(plan.items) if ran else 0
     h = report_plan.kev_held(plan.items) if ran else 0
+    kev_pairs = plan.kev_pairs if ran else 0
     # R1 A1 (v1's action table, §9b item 12): a finding about SIEM agents and no device counts its agents, never "0 devices"
     agents: dict = {}
     for f in findings or []:
@@ -198,10 +200,12 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict, kb=None
         cum = steps[-1]["cum"]
         first = "The first fix reaches" if len(steps) == 1 else f"The first {len(steps)} fixes reach"
         line = f"{first} {cum} of {everyone} {_pl(everyone, 'device that needs', 'devices that need')} attention"
-    return {"ran": ran, "items": items, "count": n, "kev": k + h if ran else None, "kev_fixes": k if ran else None,
+    # NEXT 366: "Already used by attackers" is the per-CVE-per-device count; k/h remain the fix-line counts for the
+    # headline, p2's "Start at the top" and the held sentence
+    return {"ran": ran, "items": items, "count": n, "kev": kev_pairs if ran else None, "kev_fixes": k if ran else None,
             "kev_words": KEV_MISSING_WORDS,
             # NEXT 354 M2: KB loaded, no CISA list: not 0; NEXT 379: a positive count is shown (a broken KB has both)
-            "kev_unlisted": bool(ran and report_plan.kev_list_missing(kb) and not (k + h)),
+            "kev_unlisted": bool(ran and report_plan.kev_list_missing(kb) and not kev_pairs),
             "unchecked_why": None if ran else unchecked_why(run.state, areas.get("vulns"), True),
             "unchecked_plain": None if ran else unchecked_why(run.state, areas.get("vulns"), False),
             "reach": {"steps": steps, "all": everyone, "line": line},
@@ -357,6 +361,14 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
 
 
 KEV_MISSING_WORDS = f"Not checked: {report_vulns.KEV_MISSING_REASON}"     # model.js KEV_MISSING_WORDS
+# NEXT 366: the "Already used by attackers" figure's unit is one known-exploited CVE on one device, not a fix line
+# (NEXT 325b r2's "open problems" wording counted fix lines: the same CVE on two devices read 2 there, and one CVE
+# reached by two fixes read 2 as well). The label and the "means" below say exactly what is counted.
+KEV_FIGURE_MEANS = (
+    "Each CVE on CISA's list of known exploited vulnerabilities, once per device: the same CVE on two devices counts 2, "
+    "two different CVEs on one device count 2; a CVE is counted once however many checks found it. Confirmed ones are at "
+    "the top of the plan; possible ones are listed apart."
+)
 
 
 def glance_of(kpis: dict, plan: dict, network: dict) -> list[dict]:
@@ -374,8 +386,7 @@ def glance_of(kpis: dict, plan: dict, network: dict) -> list[dict]:
          "word": "Not checked" if plan.get("kev_unlisted") or not plan["ran"] else None,
          "label": "Already used by attackers",
          "means": (KEV_MISSING_WORDS + "." if plan.get("kev_unlisted") else
-                   "Open problems with a flaw on CISA's list of known exploited vulnerabilities, with or without a fix "
-                   "released yet; the confirmed ones are at the top of the plan." if plan["ran"] else plan["unchecked_why"][0].upper() + plan["unchecked_why"][1:] + ".")},
+                   KEV_FIGURE_MEANS if plan["ran"] else plan["unchecked_why"][0].upper() + plan["unchecked_why"][1:] + ".")},
         {"key": "internet", "value": None, "word": "Not checked", "label": "Answer from the internet",
          "means": "No outside scan on this console: this scan looked from inside the network only."},
         {"key": "fragile", "value": n_frag, "label": "Left alone on purpose", "means": FRAGILE_MEANS},

@@ -84,7 +84,7 @@
 <div class="stats">
 <div><b>{{ kpis.devices }}</b><span>devices found</span></div>
 <div><b>{{ plan.count }}</b><span>open problems{% if not plan.ran %}, from the scan's rules only{% endif %}</span></div>
-<div><b class="{% if glance_by.kev.value is none %}word{% elif plan.kev %}c{% endif %}">{{ figure(glance_by.kev) }}</b><span>already used by attackers</span></div>
+<div><b class="{% if glance_by.kev.value is none %}word{% elif plan.kev %}c{% endif %}">{{ figure(glance_by.kev) }}</b><span>known-exploited CVEs, one per device</span></div>
 <div><b class="mut{% if glance_by.internet.value is none %} word{% endif %}">{{ figure(glance_by.internet) }}</b><span>answer from the internet</span></div>
 </div></div>
 <div class="foot"><div><div class="kick" style="margin-bottom:2mm">In this report</div><ul class="toc">

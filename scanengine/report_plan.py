@@ -79,6 +79,45 @@ def kev_held(items: list) -> int:
     return sum(1 for it in items if it.kev and not it.kevfix)
 
 
+def kev_pair_set(items: list, extra=()) -> set:
+    """NEXT 366: plan.js items.kevPairs: the known-exploited CVEs the plan represents, one per device.
+
+    Not the fix-line count: a CVE on two devices is 2, two CVEs on one device are 2, and the
+    vuln-kev-confirmed finding + the version group for one CVE on one device is 1. `extra` carries
+    (device, CVE) pairs the banner drop removed from a plan item: the CVE is still on that device.
+
+    A finding that names no CVE (vuln-kev-confirmed / vuln-kev-banner, which the engine raises over
+    the very rows the plan groups) adds nothing where a row already counts its flaw; any other KEV
+    finding is its own flaw once per device.
+    """
+    extra = set(extra)
+    rows = set()
+    for it in items:
+        for r in it.rows:
+            if r.get("kev"):
+                rows.add((r.get("device"), r.get("cve") or f"row:{it.key}"))
+    out = set(rows) | extra
+    covered = {d for d, _ in out}
+    row_rules = {f"f:{KEV_CONFIRMED_RULE}", "f:vuln-kev-banner"}
+    for it in items:
+        if not (it.kev and it.kind == "finding"):
+            continue
+        for d in it.devs:
+            if it.cves:
+                out.add((d, it.cves[0]))
+            elif it.key in row_rules:
+                if d not in covered:
+                    out.add((d, f"finding:{it.key}"))
+            else:
+                out.add((d, f"finding:{it.key}"))
+    return out
+
+
+def kev_pairs(items: list, extra=()) -> int:
+    """The count the figure prints: len(kev_pair_set)."""
+    return len(kev_pair_set(items, extra))
+
+
 def rank_of(level) -> int:
     return LEVEL_RANK.get(level, 0) if isinstance(level, str) else 0
 
@@ -132,6 +171,7 @@ class Item:
 class Plan:
     items: list
     info: list
+    kev_pairs: int = 0            # NEXT 366: the known-exploited CVEs, one per device (plan.js items.kevPairs)
 
     def reach(self, cap: int = REACH_CAP) -> dict:
         """fix.js planData: the cumulative devices the first `cap` fixes reach, and every device the plan names."""
@@ -249,6 +289,10 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
                 continue
             dv = by_id.get(d.get("id"))
             it.devs[d.get("id")] = name_of(dv) if dv else (d.get("name") or d.get("id"))
+        # NEXT 366: a rule finding about one CVE (web-template-kev) carries that CVE in the plan item, so the
+        # per-CVE/device figure reads it without matching the title; the JS twin's cves set holds it too
+        if isinstance(f.get("cve"), str) and f["cve"] not in it.cves:
+            it.cves.append(f["cve"])
         if it.devs or not skip:                                     # S1: every device covered by a kev row: no item
             tgt[key] = it
     for r in rows or []:                                            # CVE matches grouped by the fix that clears them
@@ -320,4 +364,12 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
     def tier(x: Item) -> int:
         return 1 if x.kev and x.sure else 2 if x.sure and rank_of(x.level) >= 3 else 3 if x.kev else 4
     items.sort(key=lambda x: (tier(x), -rank_of(x.level), -int(x.sure), -len(x.devs)))     # stable, as Array.sort
-    return Plan(items=items, info=list(info.values()))
+    # NEXT 366: a banner-only KEV row whose banner item was dropped above is still one KEV CVE on its device. Only rows that
+    # can actually raise vuln-kev-banner count (its rule reads confidence=banner and a non-set-apart status: not ruled out,
+    # not unverified/client-side/disputed), matching the rule's own gates.
+    banner_pairs = {(r.get("device"), r.get("cve")) for r in rows or []
+                    if isinstance(r, dict) and r.get("kev") and r.get("cve") and r.get("confidence") == "banner"
+                    and r.get("device") in by_id and r.get("status") != report_vulns.RULED_OUT
+                    and not (r.get("status") in report_vulns.POSSIBLE_STATUSES
+                             and r.get("status") != report_vulns.BANNER_ONLY)}
+    return Plan(items=items, info=list(info.values()), kev_pairs=len(kev_pair_set(items, banner_pairs)))

@@ -62,6 +62,7 @@ def test_a_web_hit_on_another_cve_keeps_the_banner_item():
     plan = _plan([_banner_finding([D1]), _web([D1], "CVE-2099-0002")], [_banner_row(D1, "CVE-2099-0001")])
     assert _keys(plan) == ["f:vuln-kev-banner", "f:web-template-kev:CVE-2099-0002"]
     assert report_plan.kev_fixes(plan.items) + report_plan.kev_held(plan.items) == 2
+    assert plan.kev_pairs == 2                                        # NEXT 366: two CVEs on one device
 
 
 def test_a_web_hit_on_the_same_cve_still_drops_the_banner_item():
