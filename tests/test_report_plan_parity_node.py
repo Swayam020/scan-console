@@ -142,19 +142,27 @@ def _widen(run_dir):
     (run_dir / "vulns.json").write_text(json.dumps(vdata))
 
 
-LAN_KINDS = ("full", "web_kev", "web_kev_row", "web_kev_all", "web_kev_possible", "web_kev_banner", "web_kev_banner_other", "web_kev_banner_ruled", "web_kev_banner_offinv", "kb_nokev", "kb_nokev_empty")       # NEXT 354 MF1/MF2: the client's LAN feed carries kev (date) and cve
+LAN_KINDS = ("full", "web_kev", "web_kev_row", "web_kev_all", "web_kev_possible", "web_kev_banner", "web_kev_banner_other", "web_kev_banner_ruled", "web_kev_banner_offinv", "kb_nokev", "kb_nokev_empty", "string_tls")       # NEXT 354 MF1/MF2: the client's LAN feed carries kev (date) and cve
 
 
 @needs_node
 @pytest.mark.parametrize("lan", [False, True], ids=["analyst", "lan"])
 @pytest.mark.parametrize("kind", ["full", "partial", "stopped_findings", "imported", "wide", "fragile_row", "versions_failed",
-                                  "vulns_stopped", "vulns_partial", "kev_nofix", "web_kev", "web_kev_row", "web_kev_all", "web_kev_possible", "web_kev_banner", "web_kev_banner_other", "web_kev_banner_ruled", "web_kev_banner_offinv", "kb_nokev", "kb_nokev_empty", "kb_nokev_novulns"])
+                                  "vulns_stopped", "vulns_partial", "kev_nofix", "web_kev", "web_kev_row", "web_kev_all", "web_kev_possible", "web_kev_banner", "web_kev_banner_other", "web_kev_banner_ruled", "web_kev_banner_offinv", "kb_nokev", "kb_nokev_empty", "kb_nokev_novulns", "string_tls"])
 def test_report_plan_is_the_consoles_plan(tmp_path, kind, lan):
     if lan and kind not in LAN_KINDS:
         pytest.skip("the LAN variants are the NEXT 354 kinds")
     run_dir, _site = ui_fixture.plant(tmp_path, kind if kind in ui_fixture.KINDS else "full")
     if kind in ("wide", "fragile_row", "versions_failed"):
         _widen(run_dir)
+    if kind == "string_tls":
+        # NEXT 397 follow-up (nit N3): a malformed `tls` string is no certificate name on either side. feed.js bestName
+        # guards it with Array.isArray, so a NetBIOS name still wins (192.0.2.20) and with no other name the console shows
+        # the address (192.0.2.21) -- never the string's first letter, which the old report_plan.name_of quirk printed.
+        def malformed_tls(inv):
+            next(d for d in inv if d["id"] == "192.0.2.20")["names"] = {"netbios": "HOST5", "rdp": None, "tls": "abc"}
+            next(d for d in inv if d["id"] == "192.0.2.21")["names"] = {"netbios": None, "rdp": None, "tls": "erp"}
+        _edit(run_dir, "inventory.json", malformed_tls)
     if kind == "fragile_row":           # review M1: a fragile host's service never names its fix (no version probe)
         def fr(inv):
             d = next(x for x in inv if x["id"] == ui_fixture.FRAGILE_ID)
