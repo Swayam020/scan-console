@@ -46,6 +46,38 @@ NOTICES = (NVD_NOTICE_TOU, "EPSS data: FIRST.org",
            "Known-exploited flags: CISA Known Exploited Vulnerabilities catalog.")
 
 
+def _text(value) -> str:
+    """String(value || '') as the console's helpers read a port field (a falsy value reads empty)."""
+    if value is True:
+        return "true"
+    return str(value or "")
+
+
+def product_name(port) -> str:
+    """model.js productName: the port's product without the version, else its service name."""
+    if not isinstance(port, dict):
+        return ""
+    prod, ver = _text(port.get("product")).strip(), _text(port.get("version")).strip()
+    at = prod.find(ver) if ver else -1
+    name = prod[:at].strip() if at > 0 else prod
+    return name or _text(port.get("service")).strip()
+
+
+def short_product(port, service: bool = True) -> str:
+    """NEXT 506: model.js shortProduct: product + first version word, once ("OpenSSH 9.6p1").
+    `service=False` is NEXT 397's rule for a plan title: a port with no product reads by its
+    number, never nmap's guess from the port number. The package/build string stays in the annex."""
+    if not isinstance(port, dict):
+        return ""
+    prod, ver = _text(port.get("product")).strip(), _text(port.get("version")).strip()
+    at = prod.find(ver) if ver else -1
+    name = (prod[:at].strip() if at > 0 else prod) or (_text(port.get("service")).strip() if service else "")
+    first = ver.split()[0] if ver.split() else ""
+    if not name:
+        return first
+    return name if not first or first.lower() in name.lower() else f"{name} {first}"
+
+
 def addr_key(ip) -> tuple:
     """An address sorts by number (192.0.2.9 before 192.0.2.10), as Appendix A does; an id that is
     not an IPv4 address sorts after every address, by its text, instead of failing the report."""
@@ -268,6 +300,7 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
                          else "vulns.json is missing or unreadable"),
                 "kb_as_of": None, "notices": list(NOTICES)}
     by_id = {d["id"]: d for d in devices if isinstance(d, dict) and "id" in d}
+    ports = {(d["id"], p.get("port")): p for d in by_id.values() for p in d.get("ports") or []}
     product = {(d["id"], p.get("port")): p.get("product") or p.get("service") or "unknown"
                for d in by_id.values() for p in d.get("ports") or []}
     unverified = [r for r in rows if tier(r) == "possible"]    # Appendix H: every set-apart row
@@ -292,6 +325,14 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
                 and r["disclosed_as"]:
             return r["disclosed_as"]
         return product.get((r.get("device"), r.get("port")), "unknown")
+
+    def prod_short(r):
+        """NEXT 506: the same product for a headline, product + first version word once.
+        A header-disclosed row already names the product its response showed."""
+        if r.get("disclosed_in") == "http-header" and isinstance(r.get("disclosed_as"), str) \
+                and r["disclosed_as"]:
+            return r["disclosed_as"]
+        return short_product(ports.get((r.get("device"), r.get("port")))) or "unknown"
 
     # by device (one row per device and port)
     groups: dict[tuple, list[dict]] = {}
@@ -327,6 +368,9 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
     for r in shown:
         cves.setdefault(r.get("cve"), []).append(r)
     by_cve = [{"cve": c, "products": sorted({prod(r) for r in rs}),
+               # NEXT 506: the same product for a headline, product + first version word once; the
+               # full package string stays in products, which the annex prints
+               "products_short": sorted({prod_short(r) for r in rs}),
                "cvss": _max(r.get("cvss") for r in rs),
                "cvss_label": cvss_label(_max(r.get("cvss") for r in rs)), "epss": _max(r.get("epss") for r in rs),
                "kev": any(r.get("kev") for r in rs), "devices": len({r.get("device") for r in rs}),
@@ -345,7 +389,9 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
             "cvss_sum": round(sum(_score(r.get("cvss")) for r in worst[1]), 1),
             "count": len(worst[1])},
         "top_product": None if not by_product else {
-            k: by_product[0][k] for k in ("product", "devices", "cves")},
+            **{k: by_product[0][k] for k in ("product", "devices", "cves")},
+            # NEXT 506: the card is a headline; the annex keeps the full product string
+            "product": next((prod_short(r) for r in prods[by_product[0]["product"]]), "unknown")},
         "worst_cve": None if not by_cve else {
             **{k: by_cve[0][k] for k in ("cve", "cvss", "epss", "kev", "confidence")},
             "cvss_text": cvss_text(by_cve[0]["cvss"])}}

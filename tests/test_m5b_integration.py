@@ -485,7 +485,8 @@ def test_the_cve_section_cards_and_tables_from_a_synthetic_run(tmp_path, no_netw
     assert c["worst_device"] == {"id": "192.0.2.21", "name": "192.0.2.21", "cvss_sum": 20.6,
                                  "count": 3}
     # 0202 joins the ssh service: 3 CVEs there against Acme's 2, so ssh is the top product now
-    assert c["top_product"] == {"product": "OpenSSH 9.9p9 Ubuntu 1ubuntu0.5", "devices": 1, "cves": 3}
+    # NEXT 506: the card is a headline (product + version once); the package string stays in the annex
+    assert c["top_product"] == {"product": "OpenSSH 9.9p9", "devices": 1, "cves": 3}
     assert c["worst_cve"] == {"cve": "CVE-0000-0203", "cvss": 8.1, "epss": None, "kev": False,
                               "confidence": ["distro, no fix released"], "cvss_text": "CVSS 8.1"}
     dev = v["by_device"]

@@ -303,9 +303,11 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
             continue
         p = next((x for x in v.get("ports") or [] if _same(x.get("port"), r.get("port"))), None)
         # NEXT 397: a port with no product reads by its number, never nmap's service name (on such a port it is often only nmap's
-        # guess from the port number, "jgroups" for 7800); twin of plan.js
+        # guess from the port number, "jgroups" for 7800); twin of plan.js. The key/group keeps the raw product; the title
+        # shows it once (NEXT 506: prods).
         prod = (" ".join(_js(x) for x in (p.get("product"), p.get("version")) if x) or f"Service on port {_port_text(p.get('port'))}"
                 ) if p else ""
+        shown = (report_vulns.short_product(p, service=False) or f"Service on port {_port_text(p.get('port'))}") if p else ""
         key = f"v:{prod or 'the affected software'}"
         lv = level_of(r.get("cvss"))
         it = by_key.get(key) or Item(key=key, kind="vuln", level="unknown", sure=False, kev=False, title="", text=FIX_LINE)
@@ -317,8 +319,8 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
         it.devs[v.get("id")] = name_of(v)
         if r.get("cve") not in it.cves:
             it.cves.append(r.get("cve"))
-        if prod and prod not in it.prods:
-            it.prods.append(prod)
+        if shown and shown not in it.prods:
+            it.prods.append(shown)
         it.rows.append(r)
         by_key[key] = it
     for it in by_key.values():

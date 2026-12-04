@@ -36,10 +36,13 @@ export function buildPlan(feed, model) {
     for (const r of s.headline) {                                      // CVE matches grouped by the fix that clears them
       const v = feed.device(r.device); if (!v) continue;
       const p = v.ports.find((x) => x.port === r.port), prod = p ? model.productText(p) || `Service on port ${model.portText(p.port)}` : '';   // NEXT 397: never the scanner's port-guessed service name (report_plan twin)
+      // NEXT 506: the key/group and fix text keep the raw product; the title shows product + version once
+      // NEXT 397's rule for a plan title: no product reads by the port number, never the scanner's service guess
+      const shown = p ? model.shortProduct({ product: p.product, version: p.version }) || `Service on port ${model.portText(p.port)}` : '';
       const text = fixFor(r, prod), key = `v:${fixTarget(r, prod)}`, l = levelOf(r.cvss);   // the fix line is one sentence; a fix groups by the product it applies to
       const it = byKey.get(key) || { key, kind: 'vuln', level: 'unknown', sure: false, kev: false, title: '', text, devs: new Map(), cves: new Set(), prods: new Set(), rows: [] };
       if (rankOf(l) > rankOf(it.level)) it.level = l;
-      it.kev ||= !!r.kev; if (honesty(r).confirmed) it.sureAt = rankOf(l) > rankOf(it.sureAt || 'unknown') ? l : (it.sureAt || l); it.devs.set(v.id, nameOf(v)); it.cves.add(r.cve); if (prod) it.prods.add(prod); it.rows.push(r);
+      it.kev ||= !!r.kev; if (honesty(r).confirmed) it.sureAt = rankOf(l) > rankOf(it.sureAt || 'unknown') ? l : (it.sureAt || l); it.devs.set(v.id, nameOf(v)); it.cves.add(r.cve); if (shown) it.prods.add(shown); it.rows.push(r);
       byKey.set(key, it);
     }
     for (const it of byKey.values()) if (it.kind === 'vuln') it.sure = !!it.sureAt && rankOf(it.sureAt) >= rankOf(it.level);   // confirmed only when a confirmed row sits at the group's worst level (review 2)
