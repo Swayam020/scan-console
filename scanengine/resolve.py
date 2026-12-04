@@ -22,7 +22,7 @@ from scanengine.scope import NameMap, Scope, ip_key, parse_ipv4
 Resolver = Callable[[str], list[str]]
 NO_A = "no IPv4 A record"           # the target-level refusal of a name with nothing to scan
 DENIED = "scope.deny"               # a resolved address that scope.deny holds
-V6 = "IPv6 not scanned"             # an AAAA record: recorded, and never probed
+V6 = "IPv6 not scanned"             # an AAAA answer: never probed; kept as refused only where the name kept an IPv4
 NOT_PROBED = "never probed"         # loopback, link-local, unspecified, multicast, reserved
 PRIVATE_OUTSIDE = "private, outside scope.allow"    # a LAN address the site does not hold
 SCANNER = "this scanner"            # one of the scanner's own addresses
