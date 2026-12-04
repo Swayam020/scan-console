@@ -6,7 +6,9 @@ The vulns step (scanengine/vulns.py) defaults to ~/.local/share/scan-console/vul
 test gets SCAN_VULNKB pointed at a path that does not exist, so a rebuild, an import or a pipeline
 run skips the step unless the test builds a synthetic KB and points SCAN_VULNKB (or ctx.vulnkb) at it.
 """
+import os
 import subprocess
+import threading
 
 import pytest
 
@@ -45,8 +47,13 @@ def _stub_outside_fetch(monkeypatch, tmp_path_factory):
         f = tmp_path_factory.getbasetemp() / "outside-fetch-stub.list"
         denied = template_safety.denied()
         floor = sorted({*OUTSIDE_FETCH_TEMPLATES, *denied})                     # NEXT 352: the denylist is floor too
-        f.write_text(outside_fetch.render_list("0" * 20, floor, walked=len(floor), safety={"denied": len(denied),
-                                                                                           "flagged": len(denied)}))
+        text = outside_fetch.render_list("0" * 20, floor, walked=len(floor), safety={"denied": len(denied),
+                                                                                    "flagged": len(denied)})
+        # NEXT 200: one shared file, many xdist readers: a plain write_text truncates first and a parallel nuclei call
+        # read it half-written ("no valid header"). Write a private temp file and rename it over (atomic on POSIX).
+        tmp = f.with_name(f"{f.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(text)
+        os.replace(tmp, f)
         return f
     stub.calls = calls
     monkeypatch.setattr(outside_fetch, "exclusion_file", stub)
