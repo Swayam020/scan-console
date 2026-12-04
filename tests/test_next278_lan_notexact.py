@@ -126,6 +126,13 @@ def test_red8_the_lan_body_differs_only_by_the_key(tmp_path):
     out = lan_view(_snap(run_dir, lan=True))
     assert out.pop("not_exact_recorded") is False
     assert out["knowledge_base"].pop("kev") == "2026-11-14"        # NEXT 354 MF1: the one other key, the KEV feed's date
+    # NEXT 496: the other deliberate LAN addition, removed before the pin (its own tests pin the wording): the fixed
+    # unknown-role reason on the device record and the role patch
+    for e in out["events"]:
+        if e.get("type") == "device":
+            e["record"].pop("unknown_why", None)
+        elif e.get("type") == "update":
+            e.get("patch", {}).pop("unknown_why", None)
     assert hashlib.sha256(json.dumps(out, sort_keys=True).encode()).hexdigest() == BASE_FULL_LAN_SHA
 
 

@@ -30,7 +30,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from app import rundata, views
 from app.console import Console, console
-from scanengine import report, rules, unclassified
+from scanengine import report, roles as role_rules, rules, unclassified
 from scanengine.site import SiteError, load_site
 
 router = APIRouter()
@@ -130,6 +130,7 @@ def _block(device: dict, roles: list[rules.RoleRule], auto: frozenset = frozense
     return {"id": device["id"], "ips": _str_list(device, "ips") or [device["id"]],
             "macs": _macs(device), "names": _names(device), "vendor": _text(device, "vendor"),
             "fragile": bool(device.get("fragile")), "ports": _ports(device),
+            "why": role_rules.unknown_reason(device),
             "suggestions": [{"role": s["role"], "evidence": s["evidence"],
                              "because": s["because"]} for s in suggestions],
             "stub": unclassified.site_rule_stub(suggestions)}
@@ -147,9 +148,11 @@ def unclassified_page(request: Request, site: str, run_id: str):
     if _versions_held(c, site, run_id, rd):         # NEXT 255 r5 MUST: the notice in place of the blocks
         return held_page(c, request, site, run_id, rd, "Unknowns")
     devices = _devices(rd)
-    roles = _roles(c, site)
+    role_list = _roles(c, site)
     auto = _auto(c, site, rd.state)
+    unknown = unclassified.unknown(devices)
     return c.render(request, "unclassified.html", {
         "site": site, "run_id": run_id, "run": rd.state, **views.run_notice(rd.state),
-        "rows": [_block(d, roles, auto) for d in unclassified.unknown(devices)],
+        "rows": [_block(d, role_list, auto) for d in unknown],
+        "reason_counts": role_rules.unknown_reason_counts(unknown),
         "total": len(devices)})

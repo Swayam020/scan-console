@@ -37,7 +37,7 @@ from app.scanprogress import progress_fields
 from scanengine import acktext
 from scanengine.area_words import configured_off
 from scanengine.run import check_schema, left_out_labels
-from scanengine import cli, report, report_plan, report_vulns, rulestats, vulns
+from scanengine import cli, report, report_plan, report_vulns, roles, rulestats, vulns
 from scanengine.site import SiteError, load_site
 from scanengine.sitelock import LockHeld, acquire, acquire_print
 
@@ -158,14 +158,17 @@ def _unreadable(rd: rundata.RunData | None) -> str | None:
     return rundata.unreadable_note(rd) if rd is not None else None
 
 
-def _unknowns(c: Console, site: str, run_id: str) -> int:
-    """How many of this run's devices its rules gave no role to. Counted by
-    `app/rundata.py` over the run's own inventory — the count the dashboard's line and the unknowns
-    page's rows are built from too — so the run page, that page and the hosts table cannot show
-    three numbers for one run. 0 for a run whose files this console cannot read, which the page
-    already says in its own words."""
+def _unknowns(c: Console, site: str, run_id: str) -> tuple[int, list]:
+    """How many of this run's devices its rules gave no role to, and the count per NEXT 496 reason.
+    Counted by `app/rundata.py` over the run's own inventory — the count the dashboard's line and
+    the unknowns page's rows are built from too — so the run page, that page and the hosts table
+    cannot show three numbers for one run. 0 and no reasons for a run whose files this console
+    cannot read, which the page already says in its own words."""
     rd = rundata.load_run(c.runs_root, site, run_id, sites_root=c.sites_root)
-    return rundata.kpis(rd)["unknown_role"] if rd is not None else 0
+    if rd is None:
+        return 0, []
+    return rundata.kpis(rd)["unknown_role"], roles.unknown_reason_counts(
+        [d for d in rd.devices if isinstance(d, dict)])
 
 
 class _StageRow:
@@ -451,6 +454,8 @@ def _run_page(request: Request, site: str, run_id: str, report_error: str | None
     # what its name targets resolved to both come out of this one read. run.json holds the targets
     # from the moment the run starts, so a live run shows them too.
     rd = rundata.load_run(c.runs_root, site, run_id, sites_root=c.sites_root)
+    # NEXT 496: the no-role count and its per-reason split, from one read of the same inventory
+    unknowns = None if running else _unknowns(c, site, run_id)
     tail = c.manager.log_tail(site, run_id, LOG_TAIL_BYTES) if c.manager is not None else ""
     return c.render(request, "run.html", {
         "stop_failed": _stop_failed(c, site, run_id),
@@ -467,7 +472,8 @@ def _run_page(request: Request, site: str, run_id: str, report_error: str | None
         "left_out": left_out_labels(status.get("stages")),
         "unreadable": None if running else _unreadable(rd),
         # the devices this run's rules gave no role to, counted the way every other page counts them
-        "unknowns": None if running else _unknowns(c, site, run_id),
+        "unknowns": None if unknowns is None else unknowns[0],
+        "unknown_reasons": None if unknowns is None else unknowns[1],
         # the names this run was pointed at, and the ones it refused: empty for a range-only run,
         # so its page is the page it was
         "targets": _target_rows(rd), "targets_refused": _refused_rows(rd),

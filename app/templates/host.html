@@ -46,7 +46,7 @@
       {% else %}labelled <code>{{ device.cdn }}</code>{% endif %}</dd>
     {% endif %}
     <dt>Vendor</dt><dd>{{ device.vendor or "–" }}</dd>
-    <dt>Role</dt><dd>{{ device.role | role_words }}</dd>
+    <dt>Role</dt><dd>{{ device.role | role_words }}{% if device.role_why %} — {{ device.role_why }}{% endif %}</dd>
     <dt>SMB signing</dt><dd>{{ device.smb_signing or "–" }}</dd>
     {% if device.smb %}
     <dt>SMB domain</dt><dd>{{ device.smb.domain or "–" }}</dd>

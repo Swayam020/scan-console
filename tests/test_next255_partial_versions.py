@@ -302,8 +302,8 @@ def test_red12_pin_nothing_new_reaches_lan(tmp_path):
     assert feedview.LAN_TOP == ("id", "label", "sample", "site", "engagement", "scope", "run", "knowledge_base", "external",
                                 "duration", "events", "totals", "coverage", "shape", "progress", "stop_unconfirmed",
                                 "not_exact_recorded")   # NEXT 278's one bool (a4a0ccc5), on feat/ui-tonight before 255 landed
-    assert feedview.LAN_PATCH == ("role", "role_provisional", "ports", "names", "smb", "smb_signing", "http", "web", "tls_issues",
-                                  "ssh", "wazuh", "wazuh_checked")
+    assert feedview.LAN_PATCH == ("role", "role_provisional", "unknown_why", "ports", "names", "smb", "smb_signing", "http", "web",
+                                  "tls_issues", "ssh", "wazuh", "wazuh_checked")
     assert feedview.LAN_PORT == ("port", "proto", "service", "product", "version")
 
 

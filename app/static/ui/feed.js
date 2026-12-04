@@ -27,6 +27,24 @@ export const severityKey = (s) => (SEVERITIES.includes(s) ? s : 'unknown');
 export const severityRank = (s) => { const i = SEVERITIES.indexOf(s); return i < 0 ? 99 : i; };
 export const worstSeverity = (list) => list.slice().sort((a, b) => severityRank(a) - severityRank(b))[0] || null;
 
+// NEXT 496: why a role is 'unknown', the engine's fixed words (scanengine/roles.py), in the order they are tried.
+// The server sends `unknown_why` already computed for the record it sends; this mirror also covers a record that
+// carries no such key (an older snapshot, a live build, a hand-built test): same four words, same order, no raw text.
+export const UNKNOWN_WHY = ['no open ports', 'randomised MAC (privacy)', 'fragile: not probed', 'services seen, no matching rule'];
+const PRIVATE_VENDOR = 'Private MAC (randomized)';
+const macHex = (m) => String(m).replace(/[:.-]/g, '').toLowerCase();
+const isPrivateMac = (m) => /^[0-9a-f]{12}$/.test(macHex(m)) && (parseInt(macHex(m)[1], 16) & 2) !== 0;
+export function unknownWhyOf(rec) {
+  if (!rec || (typeof rec.role === 'string' && rec.role && rec.role !== 'unknown')) return null;
+  const ports = Array.isArray(rec.ports) ? rec.ports.filter((p) => p && Number.isInteger(p.port)) : [];
+  if (!ports.length) return UNKNOWN_WHY[0];
+  const macs = Array.isArray(rec.macs) ? rec.macs.filter((m) => typeof m === 'string' && m) : [];
+  if (rec.vendor === PRIVATE_VENDOR || macs.some(isPrivateMac)) return UNKNOWN_WHY[1];
+  if (rec.fragile === true) return UNKNOWN_WHY[2];
+  return UNKNOWN_WHY[3];
+}
+const knownWhy = (w) => (typeof w === 'string' && UNKNOWN_WHY.includes(w) ? w : null);
+
 // Asset classes: a grouping the UI derives from the engine's roles (the engine has no such field).
 export const ASSET_CLASSES = [
   { id: 'endpoint', label: 'Endpoints', one: 'Endpoint', says: 'Laptops and desktops' },
@@ -154,6 +172,7 @@ export function createFeed({ snapshot }) {
   function view(rec, service, t) {
     return {
       id: rec.id, ip: rec.id, service, name: '', label: rec.id, vendor: rec.vendor || '', role: rec.role || 'unknown', role_label: ROLE_LABEL.unknown,
+      unknown_why: null,
       role_provisional: true, asset_class: 'unknown', seen_by: rec.seen_by || '', fragile: Boolean(rec.fragile), ports: [], open_ports: 0, products: [], os: '',
       agent: 'not-checked', agent_label: AGENT_LABEL['not-checked'], web: [], http: [], tls_issues: [], ssh: [], vulns: [], possible: [], kev: 0, findings: [], worst: null,
       found_t: t, updated_t: t, record: rec,
@@ -163,6 +182,9 @@ export function createFeed({ snapshot }) {
     const rec = v.record;
     v.name = bestName(rec); v.label = v.name || v.id; v.vendor = rec.vendor || '';
     v.role = rec.role || 'unknown'; v.role_label = roleWords(v.role);
+    // NEXT 496: the fixed reason beside "Not identified yet". The engine's own word wins; a record with none is
+    // derived with the same rule (this also keeps a device that got a role from showing a reason).
+    v.unknown_why = v.role === 'unknown' ? knownWhy(rec.unknown_why) || unknownWhyOf(rec) : null;
     // NEXT 270: a device no rule named may carry the engine's likely role (feedview, analyst view only): its label says "Likely …"
     // and its reason rides along; v.role stays 'unknown', so every count, group and filter reads what it read before
     const lk = rec.role_likely;

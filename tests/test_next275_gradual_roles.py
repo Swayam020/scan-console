@@ -650,6 +650,7 @@ def test_red9_pin_a_run_that_is_not_live_has_no_hint_events(tmp_path, kind):
 # the analyst snapshot of each ui_fixture kind at the base (feat/ui-tonight 81f8b675, computed under this suite's conftest and the
 # oui fixture: the vuln catalog the suite uses differs from the VM's), the tmp root written "<root>" and a role
 # patch's `role_likely: None` (RED 8: the record now always carries it) taken out: byte-identical otherwise (review 2365e647 SHOULD-3)
+# NEXT 496: the role patch's new `unknown_why` (the fixed reason) is dropped here too, so this pin keeps testing the rest;
 # NEXT 466(a): recomputed on 3 Dec with the snapshot meta's new counts_not_shown (the pipeline view's hidden counts); nothing else moved.
 BASE_SHA_9 = {
     "full": "7756fb7dd6cac36b199e9f51ee14d809c30eb21c768f63fc40da054f49b19510",
@@ -669,6 +670,12 @@ def _base_sha(s, root):
             for k in ("role_likely", "gateway", "brand"):
                 if k in e["patch"] and e["patch"][k] is None:
                     del e["patch"][k]
+            # NEXT 496: drop the fixed unknown reason, so the pin stays a pin of everything else
+            if "unknown_why" in e["patch"]:
+                del e["patch"]["unknown_why"]
+    for e in s["events"]:
+        if e.get("type") == "device":
+            e["record"].pop("unknown_why", None)          # the device record's copy too
     return hashlib.sha256(json.dumps(s, sort_keys=True).encode()).hexdigest()
 
 
@@ -690,8 +697,8 @@ def test_red10_lan_gets_no_hint_event_and_its_output_is_as_without_hints(tmp_pat
 
 def test_red10_pin_the_lan_lists():
     assert feedview.LAN_UPDATE_WHAT == ("ports", "services", "smb", "web", "tls", "ssh", "agent", "role")
-    assert feedview.LAN_PATCH == ("role", "role_provisional", "ports", "names", "smb", "smb_signing", "http", "web", "tls_issues",
-                                  "ssh", "wazuh", "wazuh_checked")
+    assert feedview.LAN_PATCH == ("role", "role_provisional", "unknown_why", "ports", "names", "smb", "smb_signing", "http", "web",
+                                  "tls_issues", "ssh", "wazuh", "wazuh_checked")
     assert feedview.LAN_EVENTS["update"] == ("t", "type", "id", "what", "port", "patch")
 
 

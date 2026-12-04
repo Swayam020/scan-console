@@ -48,7 +48,7 @@ from scanengine.inventory import agent_active, agent_status_text, agent_status_u
 # show the ping TTL's family hint, labelled a guess (`role_or_guess`)
 from scanengine.report_main import role_word
 from scanengine.report_vulns import TIERS, cvss_label, ruled_out_rows, tier as _tier_of
-from scanengine.roles import role as _role, role_or_guess as _role_or_guess
+from scanengine.roles import role as _role, role_or_guess as _role_or_guess, unknown_reason as _unknown_reason
 from scanengine.rules import SEVERITIES
 from scanengine.scope import parse_ipv4
 from scanengine.site import SiteError, load_site
@@ -206,6 +206,7 @@ def _row(rd: rundata.RunData, device: dict) -> dict:
         "other": [ip for ip in _str_list(device, "ips") if ip != device["id"]],
         "name": names[0] if names else "",
         "vendor": _text(device, "vendor"), "role": _role_or_guess(device),
+        "role_why": _unknown_reason(device),
         "agent": AGENT_LABELS[_agent_state(device)],
         "port_count": len(ports), "ports_shown": [_port_text(p) for p in ports[:PORTS_SHOWN]],
         "ports_more": max(len(ports) - PORTS_SHOWN, 0),
@@ -356,7 +357,7 @@ def _detail(device: dict) -> dict:
     return {
         "id": device["id"], "ips": ips or [device["id"]], "macs": _macs(device),
         "names": _names(device), "vendor": _text(device, "vendor"),
-        "role": _role_or_guess(device),
+        "role": _role_or_guess(device), "role_why": _unknown_reason(device),
         "cdn": _text(device, "cdn"), "cdn_edges": _cdn_lines(device),
         "fragile": bool(device.get("fragile")), "smb_signing": _text(device, "smb_signing"),
         "agent": _agent_state(device), "agent_label": AGENT_LABELS[_agent_state(device)],

@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-from scanengine import exceptions as site_exceptions, run, unclassified
+from scanengine import exceptions as site_exceptions, roles, run, unclassified
 from scanengine.inventory import agent_active, agent_not_reporting, agent_status_unknown
 from scanengine.rules import SEVERITIES
 from scanengine.diff import profiles_comparable
@@ -289,6 +289,10 @@ def kpis(rd: RunData) -> dict:
         # the devices no rule recognised, whichever way the record says it (`unknown`, a null, an
         # empty string, no key): the number the report's caption and the dashboard's line print
         "unknown_role": len(unclassified.unknown(devices)),
+        # NEXT 496: the fixed reason per unknown device, and the per-reason counts, in the one order
+        "unknown_reasons": {d["id"]: why for d in devices if isinstance(d, dict)
+                            if (why := roles.unknown_reason(d))},
+        "unknown_reason_counts": roles.unknown_reason_counts(devices),
         "agents_checked": bool(devices) and all(d.get("wazuh_checked") for d in devices),
         # monitored = an active agent; one installed but silent is counted on its own
         "agented_devices": sum(1 for d in devices if agent_active(d)),

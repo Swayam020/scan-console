@@ -158,7 +158,7 @@ LISTS_889 = {
                    "device": ("t", "type", "id", "record"), "update": ("t", "type", "id", "what", "port", "patch"),
                    "vuln": ("t", "type", "row"), "finding": ("t", "type", "finding"), "diff": ("t", "type", "diff"),
                    "done": ("t", "type")},
-    "LAN_PATCH": ("role", "role_provisional", "ports", "names", "smb", "smb_signing", "http", "web", "tls_issues",
+    "LAN_PATCH": ("role", "role_provisional", "unknown_why", "ports", "names", "smb", "smb_signing", "http", "web", "tls_issues",
                   "ssh", "wazuh", "wazuh_checked"),
     "LAN_PORT": ("port", "proto", "service", "product", "version"),
     "LAN_COVERAGE_AREAS": ("devices", "ports", "services", "smb", "web", "tls", "ssh", "agent", "vulns", "findings"),
@@ -175,6 +175,13 @@ def test_item_6_lan_views_output_is_unchanged(tmp_path):
     run_dir = ui_fixture.plant(tmp_path, "full")[0]
     view = lan_view(_snap_of(run_dir))
     assert view["knowledge_base"].pop("kev")                       # NEXT 354 MF1: the KEV feed's date, the one added key; the pin is without it
+    # NEXT 496: the one deliberate LAN addition, removed before the pin: the fixed unknown-role reason on the device record
+    # and on the role patch (its own tests pin the wording and the allow-lists)
+    for e in view["events"]:
+        if e.get("type") == "device":
+            e["record"].pop("unknown_why", None)
+        elif e.get("type") == "update":
+            e.get("patch", {}).pop("unknown_why", None)
     out = json.dumps(view, sort_keys=True)
     assert hashlib.sha256(out.encode()).hexdigest() == LAN_SHA_889, out[:400]
 

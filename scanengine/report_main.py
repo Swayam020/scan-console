@@ -24,7 +24,8 @@ from scanengine.area_words import CHECKED, NOT_CHECKED, PARTLY, PLAIN_REASON, RE
 from scanengine.client_words import client_text
 from scanengine.scope import parse_ipv4
 from scanengine.earlier_roles import NOT_IDENTIFIED, label_of
-from scanengine.roles import UNKNOWN, likely_role
+from scanengine import roles as role_rules
+from scanengine.roles import UNKNOWN, likely_role, unknown_reason
 from scanengine.unclassified import device_role
 from scanengine import report_vulns
 from scanengine.report_vulns import _device_name
@@ -250,6 +251,9 @@ def _no_fix_word(fragile: bool, ips: list, gaps: frozenset, vulns_word: str, par
 # config/likely-roles.yml gave a likely role reads "Partially identified" with a plain short name and the table's reason. Twin of
 # next299's app/static/ui/model.js GUESS_NAMES (the singular) and GUESS_CAPTION: change both together (and tell ui-4). The rule
 # id and its source are never shown; every count keeps reading roles.role, so a guessed device is still an unknown one.
+# NEXT 496: the summary's per-reason order (roles.UNKNOWN_REASONS), one place for the template
+UNKNOWN_REASON_ORDER = role_rules.UNKNOWN_REASONS
+
 GUESS_HEADING = "Partially identified"
 GUESS_CAPTION = "Type read from the network card's maker, its open ports or an earlier scan, not confirmed"   # pen 13.2: 302c words, twin of model.js
 GUESS_NAMES = (("Personal device", "Personal devices", "Personal device"),
@@ -310,6 +314,12 @@ def type_guess(device: dict) -> dict | None:
     return {"name": name, "why": lk["why"]} if name else None
 
 
+def unknown_reason_counts(devices: list) -> list[tuple[str, int]]:
+    """NEXT 496: the per-reason counts behind the summary (roles.unknown_reason_counts, re-exported
+    here so the report modules have one import and one order)."""
+    return role_rules.unknown_reason_counts(devices)
+
+
 def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: str | None,
                gaps: frozenset = frozenset(), vulns_word: str = NOT_CHECKED, partly: frozenset = frozenset(),
                partly_left: dict | None = None) -> dict:
@@ -326,6 +336,7 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
     groups: dict = {}
     order = [str(n) for n in allow] or [run_range or "This run's range"]
     roles: Counter = Counter()
+    unknown_reasons: Counter = Counter()
     fragile = []
     for d in devices:
         ips = [ip for ip in d.get("ips") or [d["id"]] if isinstance(ip, str)]
@@ -334,6 +345,8 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
         key = net or "Other addresses"
         role = device_role(d)
         roles[role] += 1
+        if role == UNKNOWN:
+            unknown_reasons[unknown_reason(d)] += 1
         left = partly_left.get(d["id"])
         is_fragile = d.get("fragile") is True and not left
         why = (fragile_why(d) or FRAGILE_NO_REASON) if is_fragile else None
@@ -344,6 +357,7 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
             fragile.append({"id": d["id"], "name": _device_name(d), "role": role, "why": why, "worst": w,
                             "worst_word": WORST_WORD[w]})
         groups.setdefault(key, []).append({"id": d["id"], "ips": ips, "name": _device_name(d), "role": role,
+                                           "role_why": unknown_reason(d),
                                            "guess": None if gateway_words(d) else type_guess(d), "gateway": gateway_words(d), "fragile": is_fragile,
                                            "worst": w, "worst_word": WORST_WORD[w], "why": why, "left": left or []})
     keys = [k for k in order if k in groups] + [k for k in groups if k not in order]
@@ -353,10 +367,25 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
         counts = Counter(r["worst"] for r in rows)
         out.append({"range": k, "devices": rows, "count": len(rows),
                     "by_worst": [{"worst": w, "word": WORST_WORD[w], "n": counts[w]} for w in WORST_ORDER if counts[w]]})
-    return {"areas": out, "roles": roles.most_common(), "fragile": fragile, "fragile_means": FRAGILE_MEANS}
+    return {"areas": out, "roles": roles.most_common(), "fragile": fragile, "fragile_means": FRAGILE_MEANS,
+            "unknown_reasons": [(r, unknown_reasons[r]) for r in UNKNOWN_REASON_ORDER if unknown_reasons[r]]}
 
 
 KEV_MISSING_WORDS = f"Not checked: {report_vulns.KEV_MISSING_REASON}"     # model.js KEV_MISSING_WORDS
+
+
+def unknown_type_sentence(kpis: dict) -> str:
+    """NEXT 496: the devices row's caption. The bare unknown count, then one count per reason in
+    the fixed order; a run that labelled every device keeps the old zero sentence (it is a KPI that
+    should fall run over run)."""
+    total = kpis.get("unknown_role", 0)
+    if not isinstance(total, int) or isinstance(total, bool) or total <= 0:
+        return "0 of them could not be given a type yet."
+    counts = kpis.get("unknown_reason_counts") or []
+    if not counts:
+        return f"{total} of them could not be given a type yet."
+    return (f"{total} of them could not be given a type yet: " +
+            "; ".join(f"{n} {reason}" for reason, n in counts) + ".")
 
 
 def glance_of(kpis: dict, plan: dict, network: dict) -> list[dict]:
@@ -364,8 +393,8 @@ def glance_of(kpis: dict, plan: dict, network: dict) -> list[dict]:
     n_frag = len(network["fragile"])
     return [
         {"key": "devices", "value": kpis["devices"], "label": "Devices found",
-         "means": (f"Every device that answered inside the range this scan was given; {kpis['unknown_role']} of them could "
-                   f"not be given a type yet.")},
+         "means": ("Every device that answered inside the range this scan was given; " +
+                   unknown_type_sentence(kpis))},
         {"key": "open", "value": plan["count"], "label": "Open problems",
          "means": ("One line per fix on the next page: a weak setting, or software with known vulnerabilities, "
                    "on one or more devices." if plan["ran"] else

@@ -341,7 +341,7 @@ def test_the_devices_row_carries_the_unknown_count_in_its_caption(tmp_path, site
     page = render_main(build_ctx(tmp_path, site, over={
         "inventory.json": hosts, "diff.json": None,
         "findings.json": {"findings": [], "rule_errors": []}}))
-    assert "Devices found Every device that answered inside the range this scan was given; 1 of them could not be given a type yet." in plain(part(page, "glance"))
+    assert "Devices found Every device that answered inside the range this scan was given; 1 of them could not be given a type yet: 1 services seen, no matching rule." in plain(part(page, "glance"))
     assert [k for k, _, _ in glance_rows(page)] == ["devices", "open", "kev", "internet", "fragile"]
 
 

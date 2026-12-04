@@ -935,6 +935,7 @@ def _appendices(devices: list[dict], not_exact: list | None = None) -> tuple[lis
                   "name": _device_name(d), "vendor": report_main.maker_words(d),           # NEXT 406: + the brand
                   # a run that decided no role shows the ping TTL's family hint, labelled a guess
                   "role": role_rules.role_or_guess(d), "guess": report_main.type_guess(d),   # R2
+                  **({"role_why": why} if (why := role_rules.unknown_reason(d)) else {}),
                   "agent": ("not checked" if not d.get("wazuh_checked")        # the run cannot say
                             else "no" if not d.get("wazuh")
                             else d["wazuh"]["name"] if agent_active(d)
@@ -1131,7 +1132,9 @@ def _main_blocks(run: RunState, run_dir: Path, site: Site | None, devices: list,
         report_main.not_reached(scan_gaps), areas["vulns"]["word"], report_main.partly_reached(scan_gaps),
         {p["id"]: p["left"] for p in kpis.get("partly") or []})
     return {"areas": report_main.area_rows(areas, run.state), "plan": plan, "network": network,
-            "glance": report_main.glance_of(kpis, plan, network),
+            # NEXT 496: the glance caption's per-reason counts ride beside the kpis for glance_of
+            "glance": report_main.glance_of({**kpis, "unknown_reason_counts": role_rules.unknown_reason_counts(devices)},
+                                             plan, network),
             "kev_first": report_main.kev_first_of(rows, devices, areas, kb),   # NEXT 465
             "feed_ages": report_main.feed_ages_of(kb, run.started, site)}      # NEXT 439
 
@@ -1240,6 +1243,11 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
                                   else REPORT_TEXT_DEFAULTS["cover_kicker"]),
                  "cover_note": site.report_cover_note if site else REPORT_TEXT_DEFAULTS["cover_note"]},
         "kpis": kpis,
+        # NEXT 496: why each unknown device is unknown, and the per-reason counts (top-level: the
+        # kpis dict keeps its long-pinned shape)
+        "unknown_reasons": {d["id"]: why for d in devices if isinstance(d, dict)
+                            if (why := role_rules.unknown_reason(d))},
+        "unknown_reason_counts": role_rules.unknown_reason_counts(devices),
         "summary_points": _summary_points(expanded, kpis, coverage["siem_configured"])
         + [p for p in [report_vulns.summary_point(vulns_ctx)] if p],
         "findings": expanded,

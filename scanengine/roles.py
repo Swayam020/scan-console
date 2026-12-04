@@ -15,6 +15,16 @@ depend on a page nobody was looking at."""
 
 UNKNOWN = "unknown"          # the product's own word for a device nothing recognised
 
+# NEXT 496: why a device's role is `unknown`, in the order the reasons are tried (first match wins).
+# Fixed client-facing words: no raw tool text, one reason per device. The summary counts per reason
+# in this same order, so the four always read the same way round.
+NO_OPEN_PORTS = "no open ports"
+RANDOM_MAC = "randomised MAC (privacy)"
+FRAGILE_NOT_PROBED = "fragile: not probed"
+SERVICES_NO_RULE = "services seen, no matching rule"
+UNKNOWN_REASONS = (NO_OPEN_PORTS, RANDOM_MAC, FRAGILE_NOT_PROBED, SERVICES_NO_RULE)
+PRIVATE_MAC_VENDOR = "Private MAC (randomized)"     # scanengine.oui.PRIVATE (kept as a literal: no import cycle)
+
 # the discover stage's TTL hint (scanengine/stages/discover.py), spelled out for a table cell:
 # a family the reply's TTL suggests, printed as the guess it is and never over a role a rule,
 # a stage or an agent did settle
@@ -41,6 +51,73 @@ def role_or_guess(device: dict) -> str:
     if shown != UNKNOWN:
         return shown
     return TTL_GUESS_LABELS.get(device.get("os_family_guess")) or UNKNOWN
+
+
+def _open_port_numbers(device: dict) -> set[int]:
+    """The usable port numbers a device answered on. An inventory holds a list of port records;
+    a record that is not a mapping, or a port that is not a whole number, is no open port."""
+    ports = device.get("ports")
+    if not isinstance(ports, list):
+        return set()
+    return {p["port"] for p in ports if isinstance(p, dict) and type(p.get("port")) is int}
+
+
+def _randomised_mac(device: dict) -> bool:
+    """True when the device's card address is a private (locally administered) one, or the OUI
+    reader already recorded it as one. The bit is the second hex digit's 0x2 (IEEE 802): exactly
+    the rule `scanengine.oui.vendor` and `likely_roles._private` use."""
+    if device.get("vendor") == PRIVATE_MAC_VENDOR:
+        return True
+    macs = device.get("macs")
+    for mac in macs if isinstance(macs, list) else []:
+        if not isinstance(mac, str):
+            continue
+        hexed = mac.replace(":", "").replace("-", "").lower()
+        if len(hexed) == 12 and all(c in "0123456789abcdef" for c in hexed) and int(hexed[1], 16) & 2:
+            return True
+    return False
+
+
+def unknown_reason(device: dict) -> str | None:
+    """NEXT 496: why this device's role is `unknown`, or None when a rule named it.
+
+    One reason per device, first match wins, in the order the brief names:
+      1. no open ports             — no usable port record at all (whatever the cause);
+      2. randomised MAC (privacy)  — a locally administered MAC, or the OUI reader's private-MAC word;
+      3. fragile: not probed       — the fragile flag: only discovery and port listing;
+      4. services seen, no matching rule — it answered, and no role rule's conditions held.
+    A device with a real role has no reason. Deterministic and read-only; every surface calls this
+    one function, so the report, the console and the feed can never give two answers."""
+    if role(device) != UNKNOWN:
+        return None
+    if not _open_port_numbers(device):
+        return NO_OPEN_PORTS
+    if _randomised_mac(device):
+        return RANDOM_MAC
+    if device.get("fragile") is True:
+        return FRAGILE_NOT_PROBED
+    return SERVICES_NO_RULE
+
+
+def unknown_reason_counts(devices) -> list[tuple[str, int]]:
+    """[(reason, count)] for the unknown devices, in UNKNOWN_REASONS order, zero counts left out.
+    The summary's per-reason counts, in place of one bare unknown total."""
+    counts = {reason: 0 for reason in UNKNOWN_REASONS}
+    for device in devices if isinstance(devices, list) else []:
+        if not isinstance(device, dict):
+            continue
+        reason = unknown_reason(device)
+        if reason is not None:
+            counts[reason] += 1
+    return [(reason, counts[reason]) for reason in UNKNOWN_REASONS if counts[reason]]
+
+
+def unknown_reason_tally(devices) -> dict[str, int]:
+    """Every reason's count, zero included, in a fixed key order — for the feed and KPI payloads."""
+    out = {reason: 0 for reason in UNKNOWN_REASONS}
+    for reason, n in unknown_reason_counts(devices):
+        out[reason] = n
+    return out
 
 
 def likely_role(device: dict) -> dict | None:

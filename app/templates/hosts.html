@@ -91,7 +91,7 @@
           {% if d.fragile %}<span class="label">fragile</span>{% endif %}</td>
         <td>{{ d.name or "–" }}</td>
         <td>{{ d.vendor or "–" }}</td>
-        <td>{{ d.role | role_words }}</td>
+        <td>{{ d.role | role_words }}{% if d.role_why %}<span class="sub">{{ d.role_why }}</span>{% endif %}</td>
         {% if siem_configured %}<td class="status">{{ d.agent }}</td>{% endif %}
         <td class="num num-col" data-value="{{ d.port_count }}">{{ d.port_count }}
           {% if d.ports_shown %}<span class="sub">{{ d.ports_shown|join(", ") }}{% if d.ports_more %}

@@ -215,7 +215,7 @@ export function mount(host, feed, ctx) {
         : `<p class="steel">${v.possible.length ? 'No confirmed or likely vulnerability' : 'Nothing found (we cannot see inside the device)'}.</p>`;
     }
     set(el.dev, `<div class="mp-who"><span class="mp-cap">${picked === id ? 'Selected device' : 'The worst problem on the map'}</span>
-        <h2 title="${esc(r.name)}">${esc(r.name)}</h2><div class="mono steel">${esc(v.ip)} · ${esc(where)} · ${esc(M.roleLabel(v))}</div>
+        <h2 title="${esc(r.name)}">${esc(r.name)}</h2><div class="mono steel">${esc(v.ip)} · ${esc(where)} · ${esc(M.roleLabel(v))}${v.unknown_why ? ` · ${esc(v.unknown_why)}` : ''}</div>
         <p>${sys ? `${esc(sys)} · ` : ''}${ports}</p><div class="mp-tags">${tags.join('')}</div></div>
       <div class="mp-reach"><span class="mp-cap">Public address</span>${reach}</div>
       <div class="mp-probs-col">${probs}<div class="mp-btns"><button class="btn small primary" data-open="${esc(id)}">Device page</button></div></div>`);

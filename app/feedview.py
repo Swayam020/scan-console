@@ -46,7 +46,7 @@ from scanengine.auditlog import audit_files
 from scanengine.engagement import EngagementError, load_engagement
 from scanengine.report import is_plain_file
 from scanengine.report_plan import kev_list_missing
-from scanengine.roles import likely_role
+from scanengine.roles import likely_role, unknown_reason
 from scanengine.vulnkb.match_banner import parse_cpe
 from scanengine.report_vulns import addr_key, vuln_totals, vulns_context
 from scanengine import rules as rules_mod
@@ -947,6 +947,7 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         events.append({"t": at("discover"), "type": "device", "id": did, "record": {
             "id": did, "ips": d.get("ips") or [], "macs": d.get("macs") or [],
             "vendor": d.get("vendor") or "", "fragile": fragile, "service": "lan",
+            "unknown_why": unknown_reason(d),
             "seen_by": (seen_by.get(next((i for i in (did, *_lst(d.get("ips"))) if isinstance(i, str)
                                and i in seen_by), None)) or None)}})
         ports = [p for p in d.get("ports") or [] if isinstance(p, dict)]
@@ -981,6 +982,8 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             # NEXT 275 (RED 8): always carried, None when analyse gave none, so the record clears a mid-scan hint
             ("role", "analyse", bool(d.get("role")),
              {"role": d.get("role"), "role_provisional": False, "role_likely": likely_role(d),
+              # NEXT 496: the fixed reason the role is unknown (None for a named role); LAN may show it
+              "unknown_why": unknown_reason(d),
               # NEXT 395/406 (report/UI batch): devicewords' display words, analyst view only (LAN_PATCH lists neither)
               "gateway": _words(d.get("gateway"), 160), "brand": _words(d.get("brand"), 40)}))
         v_finished = did in v_patched
@@ -1149,9 +1152,9 @@ LAN_EVENTS = {"run": ("t", "type", "state", "finished"), "sweep": ("t", "type", 
               "device": ("t", "type", "id", "record"), "update": ("t", "type", "id", "what", "port", "patch"),
               "vuln": ("t", "type", "row"), "finding": ("t", "type", "finding"), "diff": ("t", "type", "diff"),
               "done": ("t", "type")}
-LAN_RECORD = ("id", "ips", "macs", "vendor", "seen_by", "fragile", "service")
-LAN_PATCH = ("role", "role_provisional", "ports", "names", "smb", "smb_signing", "http", "web", "tls_issues",
-             "ssh", "wazuh", "wazuh_checked")
+LAN_RECORD = ("id", "ips", "macs", "vendor", "seen_by", "fragile", "service", "unknown_why")
+LAN_PATCH = ("role", "role_provisional", "unknown_why", "ports", "names", "smb", "smb_signing", "http", "web",
+             "tls_issues", "ssh", "wazuh", "wazuh_checked")
 # NEXT 275 (spec R-3): the update events LAN keeps, by `what`, an allow-list (exact str match, no folding): the `what` values
 # of the base (snapshot `wanted`); any other (role_hint, a future analyst-only update, a near-miss) never reaches LAN
 LAN_UPDATE_WHAT = ("ports", "services", "smb", "web", "tls", "ssh", "agent", "role")

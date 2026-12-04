@@ -388,7 +388,7 @@ def test_the_dashboard_says_how_many_devices_have_no_role_yet(tmp_path, monkeypa
                   device("192.0.2.31", role=None, ports=[])]
     plant(tmp_path, artefacts=run_files({"inventory.json": [*DEVICES, *unlabelled]}))
     page = client.get("/classic").text
-    assert "2 devices have no role yet." in page
+    assert "2 devices have no role yet: 1 no open ports; 1 services seen, no matching rule." in page
     assert page.index("coverage-bar") < page.index("devices have no role yet")
     assert page.count('class="kpi"') == 5, "the severity strip gained a cell"
 

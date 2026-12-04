@@ -33,7 +33,8 @@ def test_the_hosts_table_says_each_role_in_words(tmp_path):
     body = _client(tmp_path).get(wh.HOSTS_URL).text
     assert re.search(r"<td>\s*Linux server \(site role\)\s*</td>", wh.row_html(body, "192.0.2.90"))
     assert re.search(r"<td>\s*Printer\s*</td>", wh.row_html(body, "192.0.2.10"))
-    assert re.search(r"<td>\s*Not identified yet\s*</td>", wh.row_html(body, "192.0.2.30"))
+    assert re.search(r"<td>\s*Not identified yet(<span class=\"sub\">[^<]*</span>)?\s*</td>",
+                     wh.row_html(body, "192.0.2.30"))
     assert not re.search(r"<td>\s*(linux-server|printer|unknown)\s*</td>", body)
 
 
