@@ -8,8 +8,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-from node_timeout import NODE_TIMEOUT
-
 CONFTEST = Path(__file__).resolve().parent / "conftest.py"
 REPO = CONFTEST.parents[1]
 START, MARK = "_FAKES_ONLY = pytest.MonkeyPatch()", "\n\n\n# NEXT 265:"
@@ -34,7 +32,7 @@ def _run(n, suite_env):
         env["SCAN_SUITE_SH"] = "suite-test-unit"
     argv = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *(("-n", "2") if n else ("-p", "no:xdist")),
             f"{Path(__file__).name}::test_the_fakes_only_guard_is_byte_unchanged"]
-    r = subprocess.run(argv, cwd=REPO / "tests", env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
+    r = subprocess.run(argv, cwd=REPO / "tests", env=env, capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stdout + r.stderr
     return r.stdout + r.stderr
 
