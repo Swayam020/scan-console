@@ -159,10 +159,10 @@ def test_a_mac(kw):
     ({"ports": (631, 5000, 7000)}, "unknown", "apple-mac"),                                  # a global card no rule names
     ({"ports": (631, 5000, 7000), "macs": (PRIVATE, GLOBAL)}, "unknown", "apple-mac"),        # not every MAC private
     ({"ports": (631, 5000, 7000), "macs": ()}, "unknown", "apple-mac"),                       # no MAC
-    ({"ports": (631, 7000), "macs": (PRIVATE,)}, "unknown", "apple-mac"),                     # no 5000
-    ({"ports": (5000, 7000), "vendor": "Apple, Inc."}, "unknown", "apple-airplay"),           # no 631: Mac or Apple TV
+    ({"ports": (631, 7000), "macs": (PRIVATE,)}, "apple-computer", "apple-mac"),              # NEXT 494: AirPlay + private MAC
+    ({"ports": (5000, 7000), "vendor": "Apple, Inc."}, "apple-computer", "apple-airplay"),    # NEXT 494: AirPlay on Apple's card
     ({"ports": (631, 5000, 7000), "vendor": "Applied Materials"}, "unknown", "apple-mac"),
-    ({"ports": (631, 7000), "vendor": "Apple, Inc."}, "unknown", "apple-mac"),                # Apple card, no 5000
+    ({"ports": (631, 7000), "vendor": "Apple, Inc."}, "apple-computer", "apple-mac"),         # NEXT 494: Apple card, AirPlay
     ({"ports": (631, 5000, 7000), "vendor": "Pineapple Systems"}, "unknown", "apple-mac"),    # name not anchored at the start
 ], ids=["global", "mixed-macs", "no-macs", "no-5000", "no-631", "applied", "apple-card-no-5000", "pineapple"])
 def test_not_confirmed_a_mac(kw, role, likely):

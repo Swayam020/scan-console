@@ -32,10 +32,11 @@ def test_445_with_plain_openssh_is_windows_through_the_earlier_rule():
     assign_roles([dev], rs)
     assert dev["role"] == "windows"
     by_ports = next(i for i, r in enumerate(rs) if r.role == "windows" and r.when == {"ports_any": [445, 3389]})
-    assert rs[by_ports + 1].role == "windows" and "product_regex" in rs[by_ports + 1].when     # the new rule, then linux
-    assert rs[by_ports + 2].role == "network-device"                  # NEXT 308: network gear's SSH
-    assert rs[by_ports + 3].role == "network-device"                  # NEXT 315: Cisco Systems / Netgear, no server port
-    assert rs[by_ports + 4].role == "linux" and rs[by_ports + 4].when == {"ports_any": [22]}
+    assert rs[by_ports + 1].role == "windows" and rs[by_ports + 1].when == {"ports_all": [135, 2179]}   # NEXT 494: Hyper-V
+    assert rs[by_ports + 2].role == "windows" and "product_regex" in rs[by_ports + 2].when     # OpenSSH for Windows
+    assert rs[by_ports + 3].role == "network-device"                  # NEXT 308: network gear's SSH
+    assert rs[by_ports + 4].role == "network-device"                  # NEXT 315: Cisco Systems / Netgear, no server port
+    assert rs[by_ports + 5].role == "linux" and rs[by_ports + 5].when == {"ports_any": [22]}
 
 
 def test_a_site_role_still_wins_over_the_new_rule(tmp_path):

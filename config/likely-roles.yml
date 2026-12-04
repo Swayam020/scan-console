@@ -60,12 +60,20 @@ likely:
     source: IEEE OUI registry (the MAC's maker)
   - id: network-gear
     label: Network equipment or IP phone (switch, router, access point or desk phone)
-    when: {vendor_any: [Juniper, Cisco, Aruba, Ruckus, Ubiquiti, Routerboard.com, Fortinet, "Palo Alto", "Extreme Networks", Netgear]}
+    # NEXT 494 (c, pen Q3): NEXT 308's network-device maker names added to the list this rule already had, as whole
+    # words (Cisco and Netgear were already in the list; NEXT 315's firm-role server-port exclusion is a role rule, not
+    # this label). Vendor only: no port condition, so a closed-port or fragile device is named from data the scan
+    # already holds. It is a LIKELY role only (never `role`), and the why says it rests on the maker name alone.
+    when: {vendor_any: [Juniper, Cisco, Aruba, Ruckus, Ubiquiti, Routerboard.com, Fortinet, "Palo Alto", "Extreme Networks", Netgear,
+                        "Cisco Meraki", "Mist Systems", "Cambium Networks", "Mimosa Networks", Sophos, SonicWALL,
+                        "WatchGuard Technologies", "Check Point Software", "Barracuda Networks", "Arista Network",
+                        "Arista Networks", Peplink, Pepwave, DrayTek, Zyxel, CradlePoint, Stormshield,
+                        "Teltonika Networks"]}
     # NEXT 300 (pen 30 Nov): rules.yml's network-maker signature makes every such on-link maker fragile, so without this the
     # rule could never fire; it labels a fragile device only when the scanner's own reason is network-maker (likely_roles.py)
     fragile_ok: [network-maker]
-    why: its network card was made by a maker of network equipment and office phones
-    source: IEEE OUI registry (the MAC's maker)
+    why: "the maker name alone: its network card was made by a maker of network equipment and office phones (no open port is needed)"
+    source: "IEEE OUI registry (the MAC's maker); the NEXT 308 network-device maker list; judgement: the maker name alone, no open port"
   - id: pc-nic
     label: PC, laptop or server
     when: {vendor_any: [Intel, Liteon, Lite-On, "Cloud Network Technology", "Hon Hai", "Foxconn", "Rivet Networks", Killer]}
