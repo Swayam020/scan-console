@@ -6,15 +6,19 @@ inject a stub opener or http_get and must not open a real socket.
 from __future__ import annotations
 
 import hashlib
+import http.client
+import io
 import math
 import re
-from email.utils import parsedate_to_datetime
 import ssl
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -297,7 +301,9 @@ def https_get(
     redirected host is in ALLOWED_HOSTS. An overall per-download deadline
     (default 30 min for an NVD yearly feed, 5 min otherwise) is checked in
     the read loop, which reads with read1 (at most one recv per call), so a
-    slow-drip server cannot hold the download open indefinitely. No shell.
+    slow-drip server cannot hold the download open indefinitely. NEXT 532:
+    the same deadline also covers the response head, since the request opens
+    with it and every read narrows the socket to the time left. No shell.
     Returns headers plus sha256 of the written file and the final URL.
     NEXT 446: with a `condition` (the stored validators of this template URL), If-None-Match / If-Modified-Since go
     with the request; a 304, or a 200 carrying the stored ETag, returns `unchanged` with nothing read or written. A 304
@@ -312,7 +318,8 @@ def https_get(
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     try:
-        response, state = _open(url, timeout=timeout, api_key=api_key, condition=condition)
+        # NEXT 532: the same deadline the read loop holds covers the response head too (https_get used to pass none).
+        response, state = _open(url, timeout=timeout, api_key=api_key, condition=condition, deadline_at=deadline_at)
     except _NotModified as nm:
         dest.unlink(missing_ok=True)
         return nm.result
@@ -388,7 +395,8 @@ def _open(url: str, *, timeout: float, api_key: str | None = None, condition: Va
     NEXT 451: with a deadline_at (the `--check` total deadline, _monotonic time) every hop, the first and each redirect,
     opens with min(timeout, time left), computed when the hop opens; with none left no hop starts
     (DeadlineExceededError), and a hop whose socket times out once the deadline has passed is a DeadlineExceededError
-    too. deadline_at None (https_get): every hop gets `timeout`."""
+    too. NEXT 532: the same deadline is the one watchdog over the open request (status line, headers, body): every
+    read of the response narrows its socket to the time left (see _request_watchdog)."""
     hop_timeout = _hop_timeout(timeout, deadline_at, url)
     context = _ssl_context()
     request = urllib.request.Request(url, method="GET")
@@ -407,7 +415,10 @@ def _open(url: str, *, timeout: float, api_key: str | None = None, condition: Va
     request.vulnkb_state = state
     opener = _build_opener(context)
     try:
-        response = opener.open(request, timeout=hop_timeout)
+        # NEXT 532: the deadline covers the status line and headers too (and every redirect hop): the response's
+        # socket is narrowed to the time left before each read, and a read at the wall is the deadline error.
+        with _request_watchdog(url, deadline_at):
+            response = opener.open(request, timeout=hop_timeout)
     except urllib.error.HTTPError as exc:
         if exc.code == 304:
             if _carried(state, exc.geturl()) and _etag_agrees(exc.headers.get("ETag") if exc.headers else None,
@@ -438,7 +449,7 @@ def _carried(state: dict, answered_url: str | None) -> bool:
 
 
 def _weak(tag: str) -> str:
-    return tag[2:] if tag.startswith("W/") else tag
+    return tag.removeprefix("W/")
 
 
 def _etag_agrees(got: str | None, condition: Validators | None) -> bool:
@@ -500,6 +511,193 @@ def _hop_timeout(timeout: float, deadline_at: float | None, url: str) -> float:
     if left <= 0:
         raise DeadlineExceededError(f"no time left for {url}")
     return min(timeout, left)
+
+
+# --- NEXT 532: one wall-clock watchdog over a request ---------------------------------------------------------------
+# A socket timeout bounds one recv, not a response: a server that sends one byte just inside it can hold the status
+# line and headers (and a body) open for ever. While a request runs, its response's file object is wrapped so every
+# read first narrows the socket timeout to what is left of the request's own deadline (the same _monotonic clock),
+# and a read that reaches that wall is the existing DeadlineExceededError. Outside a watched request the response
+# class is the stdlib one and nothing is wrapped.
+_WATCH_DEADLINE: ContextVar[float | None] = ContextVar("vulnkb_watch_deadline", default=None)
+_WATCH_URL: ContextVar[str | None] = ContextVar("vulnkb_watch_url", default=None)
+
+
+def _narrow_to_deadline(sock, deadline_at: float, url: str) -> bool:
+    """Before one read: narrow the socket to the time left, never widen it. True when the read may run as far as the
+    deadline (its timeout is the time left); False when its own shorter timeout still stands. No time left is the
+    existing deadline error."""
+    left = _time_left(deadline_at)
+    if left <= 0:
+        raise DeadlineExceededError(f"no time left for {url}")
+    try:
+        current = sock.gettimeout()
+        if current is not None and current < left:
+            return False
+        # current is None (blocking), wider than the time left, or the narrowing this watchdog set on an earlier
+        # read: bind it to the time left. A timeout on a read bound this way is the deadline, not a socket timeout.
+        sock.settimeout(left)
+    except (AttributeError, OSError):
+        return False                  # a socket that cannot be narrowed is left as it was
+    return True
+
+
+class _WatchRaw(io.RawIOBase):
+    """The raw socket stream with the request deadline enforced before every read (NEXT 532).
+
+    It sits under http.client's BufferedReader, so one narrowing covers one recv. That is the unit a drip feeds on.
+    """
+
+    def __init__(self, raw, sock, deadline_at: float, url: str):
+        self._raw = raw
+        self._sock = sock
+        self._deadline_at = deadline_at
+        self._url = url
+
+    def _before_read(self) -> bool:
+        return _narrow_to_deadline(self._sock, self._deadline_at, self._url)
+
+    def _read(self, method: str, *args):
+        return self._read_fn(getattr(self._raw, method), *args)
+
+    def readable(self):
+        return True
+
+    def readinto(self, b):
+        return self._read("readinto", b)
+
+    def readinto1(self, b):
+        # SocketIO has no readinto1 (a BufferedReader only needs readinto); fall back to it when a raw stream lacks it.
+        read = getattr(self._raw, "readinto1", None) or self._raw.readinto
+        return self._read_fn(read, b)
+
+    def _read_fn(self, fn, *args):
+        at_deadline = self._before_read()
+        try:
+            return fn(*args)
+        except TimeoutError as exc:
+            # A read that was given only the time left ran into the deadline: the existing deadline error, not a
+            # bare socket timeout. Any other timeout keeps its own name.
+            if at_deadline or _time_left(self._deadline_at) <= 0:
+                raise DeadlineExceededError(f"no time left for {self._url}") from exc
+            raise
+
+    def readall(self):
+        # RawIOBase.readall and RawIOBase.read(n) loop over recvs inside the C implementation, under one narrowing.
+        # An unbounded body read (urllib reads a redirect body this way) could then drip past the deadline, so each
+        # recv is its own narrowed call.
+        chunks = []
+        while True:
+            data = self.read(64 * 1024)
+            if not data:
+                return b"".join(chunks)
+            chunks.append(data)
+
+    def read(self, size=-1):
+        if size is None or size < 0:
+            return self.readall()
+        buf = bytearray(size)
+        n = self.readinto(buf)
+        return bytes(buf[:n])
+
+    def close(self):
+        try:
+            return self._raw.close()
+        finally:
+            super().close()
+
+    def __getattr__(self, name):
+        return getattr(self._raw, name)
+
+
+class _WatchSock:
+    """What the response's HTTPResponse sees as its socket: the watchdog goes under its file object's buffer."""
+
+    def __init__(self, sock, deadline_at: float, url: str):
+        self._sock = sock
+        self._deadline_at = deadline_at
+        self._url = url
+
+    def makefile(self, mode="r", *args, **kwargs):
+        fp = self._sock.makefile(mode, *args, **kwargs)
+        if "r" not in mode or not callable(getattr(self._sock, "settimeout", None)):
+            return fp
+        if isinstance(fp, io.BufferedReader) and callable(getattr(fp.raw, "readinto", None)):
+            return io.BufferedReader(_WatchRaw(fp.detach(), self._sock, self._deadline_at, self._url))
+        return _WatchFP(fp, self._sock, self._deadline_at, self._url)
+
+    def __getattr__(self, name):
+        return getattr(self._sock, name)
+
+
+class _WatchFP:
+    """Fallback for a response file object that is not a BufferedReader (a duck-typed test double)."""
+
+    def __init__(self, fp, sock, deadline_at: float, url: str):
+        self._fp = fp
+        self._sock = sock
+        self._deadline_at = deadline_at
+        self._url = url
+
+    def _read(self, method: str, *args):
+        at_deadline = _narrow_to_deadline(self._sock, self._deadline_at, self._url)
+        try:
+            return getattr(self._fp, method)(*args)
+        except TimeoutError as exc:
+            if at_deadline or _time_left(self._deadline_at) <= 0:
+                raise DeadlineExceededError(f"no time left for {self._url}") from exc
+            raise
+
+    def read(self, *args):
+        return self._read("read", *args)
+
+    def read1(self, *args):
+        return self._read("read1", *args)
+
+    def readline(self, *args):
+        return self._read("readline", *args)
+
+    def readinto(self, *args):
+        return self._read("readinto", *args)
+
+    def readinto1(self, *args):
+        return self._read("readinto1", *args)
+
+    def close(self):
+        return self._fp.close()
+
+    def __getattr__(self, name):
+        return getattr(self._fp, name)
+
+
+class _DeadlineHTTPResponse(http.client.HTTPResponse):
+    """http.client's response with the request's watchdog on its socket reads (NEXT 532)."""
+
+    def __init__(self, sock, *args, **kwargs):
+        deadline_at = _WATCH_DEADLINE.get()
+        if deadline_at is not None and callable(getattr(sock, "settimeout", None)):
+            sock = _WatchSock(sock, deadline_at, _WATCH_URL.get() or "")
+        super().__init__(sock, *args, **kwargs)
+
+
+# The documented http.client extension point: getresponse() builds self.response_class. Every connection, including
+# a test's subclass, gets the watchdog, but it is installed only while _WATCH_DEADLINE is set.
+http.client.HTTPConnection.response_class = _DeadlineHTTPResponse
+
+
+@contextmanager
+def _request_watchdog(url: str, deadline_at: float | None):
+    """The one deadline every read of this request (status line, headers, body, redirects) is held to."""
+    if deadline_at is None:
+        yield
+        return
+    deadline_token = _WATCH_DEADLINE.set(deadline_at)
+    url_token = _WATCH_URL.set(url)
+    try:
+        yield
+    finally:
+        _WATCH_URL.reset(url_token)
+        _WATCH_DEADLINE.reset(deadline_token)
 
 
 def https_check(url: str, *, condition: Validators | None, timeout: float,
