@@ -87,10 +87,12 @@
 {% endif %}
 <div class="stats">
 <div><b>{{ kpis.devices }}</b><span>devices found</span></div>
-<div><b>{{ plan.count }}</b><span>open problems{% if not plan.ran %}, from the scan's rules only{% endif %}</span></div>
+<div><b>{{ plan.count }}</b><span>open problems{% if plan.count_short %}: {{ plan.count_short }}{% elif not plan.ran %}, from the scan's rules only{% endif %}</span></div>
 <div><b class="{% if glance_by.kev.value is none %}word{% elif plan.kev %}c{% endif %}">{{ figure(glance_by.kev) }}</b><span>known-exploited CVEs, counted per device</span></div>
 <div><b class="mut{% if glance_by.internet.value is none %} word{% endif %}">{{ figure(glance_by.internet) }}</b><span>answer from the internet</span></div>
 </div></div>
+{# NEXT 509 (D6): the cover's open-problem count and the Findings page's count are two units; one line names both #}
+{% if plan.count_differs %}<p class="note" id="count-definitions">{{ plan.count_line }}</p>{% endif %}
 <div class="foot"><div><div class="kick" style="margin-bottom:2mm">In this report</div><ul class="toc">
 <li><b>1</b>At a glance</li><li><b>2</b>Fix first</li><li><b>3</b>Findings</li><li><b>4</b>Known vulnerabilities</li>
 <li><b>5</b>Your network</li><li><b>6</b>Changes and monitoring</li><li><b>7</b>Method, scope and limits</li>
@@ -294,6 +296,7 @@ annotated is unknown:</p>
 {{ parts.head(5, "Your network", kpis.devices | plural("device") ~ " by area and by worst problem.", "Each device once, with its name, address, type and the worst problem the scan found on it. A fragile device was left alone on purpose, and says why beside its row; a device a check did not reach reads \"not checked\", never fine.") }}
 {% for a in network.areas %}
 <h3>{{ a.range }} <span>{{ a.count | plural("device") }}: {% for w in a.by_worst %}{{ w.n }} {{ w.word | lower }}{% if not loop.last %} · {% endif %}{% endfor %}</span></h3>
+{% if a.fragile_note %}<p class="note fragile-count-note">{{ a.fragile_note }}</p>{% endif %}
 <table class="net"><colgroup><col style="width:16%"><col style="width:19%"><col style="width:33%"><col style="width:32%"></colgroup><thead><tr><th>Device</th><th>Address</th><th>Type</th><th>Worst problem</th></tr></thead><tbody>
 {% for d in a.devices %}<tr><td><b>{{ d.name }}</b></td><td class="mono">{{ d.ips | join(", ") }}</td><td>{% if d.gateway %}{{ d.gateway }}{% elif show_guess and d.guess %}<span class="guess-h">{{ guess_heading }}</span><br>{{ d.guess.name }}<br><span class="mut">{{ d.guess.why }}</span>{% else %}{{ d.role | role_word }}{% endif %}</td><td>{% if d.worst == "fragile" %}{{ parts.sev("fragile") }}{% elif d.worst in ("nothing", "nothing_partly", "unchecked") %}<span class="{{ 'mut' if d.worst == 'unchecked' else 'n' }}">{{ d.worst_word }}</span>{% else %}{{ parts.sev(d.worst, d.worst_word) }}{% endif %}{% if d.fragile %}<br>{% if d.worst != "fragile" %}{{ parts.pill("frag") }} {% endif %}<span class="mut">{{ d.why }}</span>{% endif %}{% if d.left %}<br><span class="mut">only its fragile {{ "address" if d.left | length == 1 else "addresses" }} {{ d.left | join(", ") }} {{ "was" if d.left | length == 1 else "were" }} left alone (port-listed only)</span>{% endif %}</td></tr>
 {% endfor %}</tbody></table>
@@ -305,6 +308,7 @@ annotated is unknown:</p>
 {% for role, n in network.roles %}<div class="r" style="padding:1.4mm 0"><div>{{ role | role_word }}</div><div class="mono">{{ n }}</div></div>{% endfor %}</div></div>
 <div><h3>Left alone on purpose <span>{{ network.fragile | length | plural("device") }}</span></h3>
 <p class="note" style="margin-top:0">{{ network.fragile_means }}</p>
+{% if network.fragile_with_level %}<p class="note" id="fragile-panel-note">{{ network.fragile_with_level }} of these {{ network.fragile | length }} devices have a finding and are counted at that level in Your network; {{ network.fragile_no_level }} had no finding.</p>{% endif %}
 {% if network.fragile %}<table><tbody>{% for d in network.fragile %}<tr><td><b>{{ d.name }}</b><br><span class="mono mut">{{ d.id }}</span></td><td class="ink2">{{ d.why }}{% if d.worst != "fragile" %}<br>{{ parts.sev(d.worst, d.worst_word) }}{% endif %}</td></tr>{% endfor %}</tbody></table>{% endif %}
 <p class="note">{{ services | length | plural("open service") }} answered on the network; each is listed, with the devices it answered on, in Appendix B of the annex.</p>
 {# NEXT 363: a pointer to the annex's web-service table; a count only, never the hosts' own text (URL, title, server) here #}
@@ -533,6 +537,9 @@ run.json, so the build each tool ran as is not available here.</p>
 {% else %}
 <p class="quiet">No site is recorded for this run, so its retention policy is not known here.</p>
 {% endif %}
+{% if fragile_counts %}<h3 id="fragile-count-definitions">What the fragile counts mean</h3>
+{% for line in fragile_counts %}<p class="quiet">{{ line }}</p>
+{% endfor %}{% endif %}
 {% if not analyst %}<p class="quiet">Generated {{ meta.generated }} from the files of run {{ meta.run_id }}.</p>{% endif %}
 <div style="break-inside:avoid"><h3>Sign-off</h3>
 <div class="sign"><div>Reviewed by</div><div>Accepted by (client)</div><div>Date</div></div></div>
