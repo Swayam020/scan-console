@@ -83,7 +83,7 @@ CASES = {
     "the mark is gone after a follow": {"boot": OLD, "marks": [], "steps": [ran("r1"), "click", ask(), "click", ran("r2"), ask("q12"), ran("r7")]},
     # SCAN-REPEAT r2 (review S1): the top button sends nothing, so its click marks no call; a held proposal it is clicked over, then
     # a run that another tab confirms, never moves this tab
-    "the top button sets no mark": {"boot": OLD, "marks": [], "steps": [ran("r1"), "click-top", ask(), ran("r2")]},
+    "the top button sets no mark": {"boot": OLD, "marks": [], "steps": [ran("r1"), "click-top", STARTING, ran("r2")]},   # a read that saw the call start: a mark would follow r2
     "the top button over a held proposal": {"boot": OLD, "marks": [], "steps": [ask(), "click-top", ask(), STARTING, running("r2", True), ran("r2")]},
     "a disabled button sets no mark": {"boot": OLD, "marks": [], "steps": [ran("r1"), "click-off", ask(), ran("r2")]},
     "a garbled mark is no mark": {"boot": OLD, "marks": [], "store": {"scan-call-from-this-tab": "[1]"}, "steps": [ran("r1"), ask(), ran("r2")]},
