@@ -4,8 +4,8 @@ SIGTERM, shuts down, restores the previous handler (the default) and re-raises i
 SIGINT. Fakes only: the kit's --elsewhere plant (tests/fake_quickstart.py in its own session, the leaked processes' shape).
 
 NEXT 482: the kit had no parent watch, so a killed test run left the kit and the plant alive. The test's Popen now sets
-PR_SET_PDEATHSIG, and a test kills a middle parent the way a killed pytest would."""
-import ctypes
+PR_SET_PDEATHSIG (tests/parent_watch.py), and a test kills a middle parent the way a killed pytest would. Review r1: the middle
+process has the watch too and refuses to start a kit without it (M1); its kit's root lands in tmp_path (M2)."""
 import os
 import signal
 import subprocess
@@ -15,9 +15,10 @@ from pathlib import Path
 
 import pytest
 
+from parent_watch import die_with_parent, parent_death_signal
+
 TESTS = Path(__file__).resolve().parent
 KIT = TESTS / "render_kit.py"
-PR_SET_PDEATHSIG = 1
 
 
 def _alive(pid):
@@ -34,16 +35,6 @@ def _children(pid):
     return out
 
 
-def _die_with_parent():
-    """Linux: the kernel signals this process when its parent dies (cleared in the child of a fork, so this
-    runs in preexec_fn, after fork and before exec). SIGKILL, as a killed pytest would not leave a chance to close."""
-    libc = ctypes.CDLL("libc.so.6", use_errno=True)
-    if libc.prctl(PR_SET_PDEATHSIG, signal.SIGKILL) != 0:
-        raise OSError(ctypes.get_errno(), "prctl(PR_SET_PDEATHSIG)")
-    if os.getppid() == 1:
-        os.kill(os.getpid(), signal.SIGKILL)
-
-
 def _start_kit(out: Path, env: dict | None = None, *, deathsig: bool = True) -> subprocess.Popen:
     env = {**os.environ, "PYTHONUNBUFFERED": "1", **(env or {})}
     env.pop("PYTEST_CURRENT_TEST", None)
@@ -52,7 +43,7 @@ def _start_kit(out: Path, env: dict | None = None, *, deathsig: bool = True) -> 
             [sys.executable, str(KIT), "--port", "0", "--elsewhere"],
             cwd=str(TESTS.parent),
             stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
-            env=env, preexec_fn=_die_with_parent if deathsig else None,
+            env=env, preexec_fn=die_with_parent() if deathsig else None,
         )
 
 
@@ -125,15 +116,36 @@ def test_a_signalled_kit_closes_and_takes_its_fakes(sig, twice, tmp_path):
         _stop_leftovers(*fakes)                            # RED or a failure: never leave the plant behind
 
 
+def _start_hold(tmp_path: Path, out: Path, *, watched: bool = True) -> subprocess.Popen:
+    """Review M1: the middle process dies with this one (a killed test run takes it too), and its kit's mkdtemp root lands
+    in tmp_path (M2)."""
+    with out.open("w") as fh:
+        return subprocess.Popen(
+            [sys.executable, "-u", str(Path(__file__)), "--hold-kit", str(tmp_path / "kit")],
+            cwd=str(TESTS.parent), stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
+            env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTEST_CURRENT_TEST": "", "TMPDIR": str(tmp_path)},
+            preexec_fn=die_with_parent() if watched else None,
+        )
+
+
+def test_an_unwatched_hold_kit_starts_nothing(tmp_path):
+    """Review M1, the refusal path: a middle process with no parent watch exits before it starts a kit."""
+    out = tmp_path / "hold.out"
+    mid = _start_hold(tmp_path, out, watched=False)
+    try:
+        assert mid.wait(timeout=60) == HOLD_REFUSED, out.read_text()
+    finally:
+        if mid.poll() is None:
+            mid.kill()
+            mid.wait(timeout=5)
+    assert "hold-kit refused: no parent watch" in out.read_text()
+    assert not (tmp_path / "kit").exists()                 # no kit folder, so no kit was started
+
+
 def test_a_killed_test_run_takes_the_kit_and_the_plant(tmp_path):
     """NEXT 482: SIGKILL the parent the way a killed pytest would; the kit and the plant are both gone within 5 s."""
     hold_out = tmp_path / "hold.out"
-    with hold_out.open("w") as fh:
-        mid = subprocess.Popen(
-            [sys.executable, "-u", str(Path(__file__)), "--hold-kit", str(tmp_path / "kit")],
-            cwd=str(TESTS.parent), stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
-            env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTEST_CURRENT_TEST": ""},
-        )
+    mid = _start_hold(tmp_path, hold_out)
     kit_pid = plant_pid = 0
     try:
         deadline = time.monotonic() + 60
@@ -154,6 +166,11 @@ def test_a_killed_test_run_takes_the_kit_and_the_plant(tmp_path):
         assert not _alive(kit_pid) and not _alive(plant_pid), (
             f"kit alive={_alive(kit_pid)} plant alive={_alive(plant_pid)} after parent SIGKILL"
         )
+        # review M2: the SIGKILLed kit runs neither its finally nor its atexit, so its mkdtemp root stays; it must be
+        # under pytest's pruned basetemp, never in the shared temp dir (the NEXT 239 leak)
+        kit_text = (tmp_path / "kit" / "kit.out").read_text()
+        root = Path(next(l.split("root ", 1)[1] for l in kit_text.splitlines() if l.startswith("render kit: root ")))
+        assert root.is_relative_to(tmp_path), (root, tmp_path)
     finally:
         if mid.poll() is None:
             mid.kill()
@@ -161,7 +178,15 @@ def test_a_killed_test_run_takes_the_kit_and_the_plant(tmp_path):
         _stop_leftovers(kit_pid, plant_pid)
 
 
+HOLD_REFUSED = 3
+
+
 def _hold_kit(root: Path) -> None:
+    """The middle process: holds a kit as a pytest would. Fail closed: with no SIGKILL parent watch of its own, a killed
+    test run would leave it (and so the kit and the plant) alive, so it starts nothing (review M1)."""
+    if parent_death_signal() != signal.SIGKILL:
+        print("hold-kit refused: no parent watch (start it with preexec_fn=die_with_parent())", flush=True)
+        sys.exit(HOLD_REFUSED)
     root.mkdir(parents=True, exist_ok=True)
     out = root / "kit.out"
     kit = _start_kit(out)

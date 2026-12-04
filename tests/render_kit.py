@@ -50,7 +50,6 @@ leader carries that tag, so a pid recycled to someone else's group leader is lef
 import argparse
 import asyncio
 import atexit
-import ctypes
 import json
 import os
 import secrets
@@ -74,6 +73,7 @@ import uvicorn                                          # noqa: E402
 import ui_fixture                                       # noqa: E402
 from app.main import create_app                         # noqa: E402
 from helpers import carries_env, plant_run              # noqa: E402
+from parent_watch import die_with_parent                # noqa: E402
 from scanengine.run import now_iso, private_mkdir      # noqa: E402
 
 HOST = "127.0.0.1"
@@ -295,17 +295,6 @@ def install_stop_fails(manager, tag: str = "") -> StopFails:
     return StopFails(manager, tag)
 
 
-def _die_with_parent() -> None:
-    """Linux: SIGKILL this process when its parent dies. Set in preexec_fn (the flag is cleared in
-    the child of a fork). The --elsewhere plant can still be importing when the kit is killed, so
-    watch_parent would record ppid 1 and never fire; this is set at fork, before exec."""
-    libc = ctypes.CDLL("libc.so.6", use_errno=True)
-    if libc.prctl(1, signal.SIGKILL) != 0:            # PR_SET_PDEATHSIG
-        raise OSError(ctypes.get_errno(), "prctl(PR_SET_PDEATHSIG)")
-    if os.getppid() == 1:
-        os.kill(os.getpid(), signal.SIGKILL)
-
-
 def plant_elsewhere(kit: Kit) -> None:
     """A run reading `running` on the lab site over a live engine this console did not start: the
     fake quickstart, held for good on a file that never appears, with its own empty roots."""
@@ -316,7 +305,8 @@ def plant_elsewhere(kit: Kit) -> None:
             "--run-id", ELSEWHERE_ID]
     proc = subprocess.Popen(argv, cwd=CHECKOUT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, start_new_session=True,
-                            preexec_fn=_die_with_parent,
+                            preexec_fn=die_with_parent(),      # NEXT 482: set at fork; the plant can still be
+                            # importing when the kit dies, so its own watch_parent would never fire
                             env={"PATH": os.environ.get("PATH", ""), "SCAN_RUNS_DIR": str(scratch / "runs"),
                                  "SCAN_SITES_DIR": str(scratch / "sites"),
                                  "FAKE_QS_HOLD": str(scratch / "never"), KIT_TAG_VAR: kit.tag})
