@@ -920,14 +920,25 @@ def cmd_report(args) -> int:
             for path in (html_path, pdf_path, *report.annex_paths(run_dir)):    # and the annex (NEXT 168)
                 print(path)
             try:                                    # NEXT 438: a failed report stage the print just made good
-                if report.record_remade(run_dir, name, datetime.now().astimezone()):
-                    print(f"run {run_dir.name}: report stage failed -> done (recorded in the site's audit log)")
-                elif getattr(RunState.load(run_dir).stages.get("report"), "state", None) == "failed":      # NEXT 483
-                    print(f"run {run_dir.name}: the report was made, but run.json still says the report stage failed "
-                          f"(it was not changed)")
-            except OSError as exc:
+                remade = report.record_remade(run_dir, name, datetime.now().astimezone())
+            except OSError as exc:                  # the PDFs are made: a failed audit/run.json write never loses them
                 print(f"scan report: warning: the report was made, but run.json still says the report stage failed: "
                       f"{exc}", file=sys.stderr)
+                return 0
+            if remade:
+                print(f"run {run_dir.name}: report stage failed -> done (recorded in the site's audit log)")
+            else:                                   # NEXT 483: say when the stage was left failed
+                try:
+                    still_failed = getattr(RunState.load(run_dir).stages.get("report"), "state", None) == "failed"
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    # the PDFs are made: run.json changed or was corrupted between the print and this read,
+                    # so what it says now is unknown, and a traceback would only hide the good report
+                    print(f"scan report: warning: the report was made, but run.json could not be read again "
+                          f"to check the report stage: {exc}", file=sys.stderr)
+                    return 0
+                if still_failed:
+                    print(f"run {run_dir.name}: the report was made, but run.json still says the report stage failed "
+                          f"(it was not changed)")
             return 0
         finally:
             printing.release()

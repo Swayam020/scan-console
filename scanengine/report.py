@@ -2228,11 +2228,11 @@ def record_remade(run_dir: Path, site: str, now: datetime) -> bool:
     one key changed, an atomic write): keys a newer minor wrote are kept. A run that is still running is left alone.
     What keeps a writer off run.json here is the caller's per-run print lock (held
     across the print and this call) and the `running` check on run.json read again here: the site lock the callers also
-    hold is shared and only keeps a purge out, and an engine does not write run.json after its final save. True when it
-    changed. False, with nothing written, for every run.json this cannot or will not patch: missing, unreadable, not an object,
-    or refused by `check_schema` (a newer major or a malformed schema_version, as every other reader refuses it). An audit or
+    hold is shared and only keeps a purge out, and an engine does not write run.json after its final save. An audit or
     run.json that cannot be written raises OSError, and run.json then still says failed. An audit
-    line written before a run.json save that failed is kept: a second try writes a second line (r0 #5, accepted)."""
+    line written before a run.json save that failed is kept: a second try writes a second line (r0 #5, accepted). True when
+    it changed. False, with nothing written, for every run.json this cannot or will not patch: missing, unreadable, not an
+    object, or refused by `check_schema` (a newer major or a malformed schema_version, as every other reader refuses it)."""
     path = run_dir / "run.json"
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
