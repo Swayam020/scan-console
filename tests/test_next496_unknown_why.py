@@ -94,11 +94,13 @@ def test_randomised_mac_from_the_locally_administered_bit_is_not_called_privacy(
                                 ports_checked=True) == RANDOM
     assert roles.unknown_reason(dev("192.0.2.2", ports=[22], macs=["f20000000002"]),
                                 ports_checked=True) == RANDOM
+    assert roles.unknown_reason(dev("192.0.2.2", ports=[22], macs=["f200.0000.0002"]),
+                                ports_checked=True) == RANDOM
 
 
 @pytest.mark.parametrize("mac", ["52:54:00:12:34:56", "52-54-00-12-34-56", "525400123456",
-                                 "02:42:ac:11:00:02", "02:42:AC:11:00:02", "0242ac110002",
-                                 "0a:00:27:11:22:33"])
+                                 "5254.0012.3456", "02:42:ac:11:00:02", "02:42:AC:11:00:02",
+                                 "0242ac110002", "0a:00:27:11:22:33"])
 def test_a_known_virtual_prefix_says_virtual_not_privacy(mac):
     assert roles.unknown_reason(dev("192.0.2.2", ports=[22], macs=[mac]),
                                 ports_checked=True) == VIRTUAL

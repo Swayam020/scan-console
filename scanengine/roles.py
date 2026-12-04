@@ -72,9 +72,10 @@ def _open_port_numbers(device: dict) -> set[int]:
 
 
 def _mac_hexes(device: dict) -> list[str]:
-    """The device's card addresses as bare lower-case hex, when the shape is one."""
+    """The device's card addresses as bare lower-case hex, when the shape is one. The same three
+    spellings the console's feed.js mirror accepts: colon, dash and dotted (0011.2233.4455)."""
     macs = device.get("macs")
-    return [h for h in (str(m).replace(":", "").replace("-", "").lower()
+    return [h for h in (str(m).replace(":", "").replace("-", "").replace(".", "").lower()
                         for m in (macs if isinstance(macs, list) else []) if isinstance(m, str))
             if len(h) == 12 and all(c in "0123456789abcdef" for c in h)]
 
