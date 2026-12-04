@@ -13,8 +13,9 @@ names, a web Server header) and add no probe.
     from data already collected. The fragile flag and every probe plan stay exactly as they were: the likely table is
     labels only (role stays unknown), and no stage reads it.
 
-Tiers: the new windows rule sits after the network-device rules, so the tier role (tiers.py:280-302) is the same as on
-base for every shape, pinned by a base-vs-head table.
+Tiers: the new windows rule sits after the network-device rules, so the network-device judgement the tiers read
+(tiers.py:284) is the same as on base for every shape, pinned by a base-vs-head table. The role itself can change
+(unknown/linux -> windows); the network-device result cannot, because of the order.
 
 Every more specific role keeps winning (camera, printer, windows, linux and the earlier ones are all ahead). Made-up
 192.0.2.x devices, RFC 5737; invented MACs. No network, no scans."""
@@ -96,6 +97,28 @@ def test_a_fragile_hyperv_host_is_labelled_and_keeps_the_fragile_flag():
     assign_roles([d], RS.roles)
     assert d["role"] == "windows" and d["fragile"] is True
     assert {k for k in d if d[k] != before[k]} <= {"role", "role_confirmed", "role_unconfirmed_ports"}
+
+
+def test_next508s_hyperv_limit_sentence_stays_true_with_these_rules():
+    """NEXT 508's new sentence (train-4d scanengine/report.py HYPERV_LIMIT): "Hyper-V hosts are recognised as a likely
+    type by their ports: an otherwise unidentified device with 2179 open is labelled Windows Hyper-V host." It stays true:
+    an unknown device with 2179 (no 135) gets the likely hyperv-host label, and the firm 135+2179 windows role only applies
+    once the device is identified as Windows, so "otherwise unidentified" still names the likely-label case."""
+    hit = likely_of(dev((2179,), "Intel Corporate"))
+    assert hit is not None and hit["rule"] == "hyperv-host"
+    assert hit["label"] == "Windows Hyper-V host"
+    both = dev((135, 2179), "Intel Corporate")
+    assert role_of(both) == "windows" and likely_of(both) is None   # identified: not the sentence's "unidentified" case
+
+
+def test_a_firm_hyperv_role_has_no_likely_detail_field():
+    """Review M3: the role model has a firm role and, only for role=unknown, role_likely. A firm windows Hyper-V host has
+    nowhere to carry the more specific "Hyper-V" likely detail (likely_roles.assign skips a named role, and roles.likely_role
+    reads a guess only on an unknown device), and this item adds no field: role windows is the whole of (a)."""
+    d = dev((135, 2179), "Intel Corporate")
+    assert role_of(d) == "windows"
+    assert likely_of(d) is None
+    assert "role_likely" not in d
 
 
 # --- (b) AirPlay: LIKELY only (pen Q1 revised) -----------------------------------------------------------------------
@@ -258,12 +281,33 @@ def test_the_remote_desktop_refusal_is_scoped_to_the_7070_shape():
 
 
 @pytest.mark.parametrize("server", ["AirTunes/377.40.0", "AirTunes/366.79", "airtunes/105.1"])
-def test_an_airtunes_server_header_is_apple_evidence(server):
-    """D2(a): a web Server header "AirTunes/<version>" is Apple evidence, on any card: LIKELY Apple Mac or Apple TV."""
-    for vendor in (APPLE, "", "Intel Corporate"):
-        hit = likely_of(_http(dev((5000,), vendor), server))
-        assert hit is not None and hit["rule"] == "apple-airplay-header", (vendor, server)
-        assert hit["label"] == "Apple Mac or Apple TV (AirPlay)"
+def test_an_airtunes_server_header_on_an_apple_card_is_apple_evidence(server):
+    """D2(a) + review M2: an AirTunes Server header on Apple's own card is LIKELY Apple Mac or Apple TV."""
+    hit = likely_of(_http(dev((5000,), APPLE), server))
+    assert hit is not None and hit["rule"] == "apple-airplay-header", (APPLE, server)
+    assert hit["label"] == "Apple Mac or Apple TV (AirPlay)"
+
+
+@pytest.mark.parametrize("server", ["AirTunes/377.40.0", "airtunes/105.1"])
+@pytest.mark.parametrize("vendor", ["Intel Corporate", "", "Hon Hai Precision Ind. Co.,Ltd."],
+                         ids=["intel", "no-card", "other-maker"])
+def test_an_airtunes_server_header_without_an_apple_card_is_a_neutral_receiver_label(server, vendor):
+    """Review M2 (pen): a licensed AirPlay TV/speaker or AirPlay software on a PC answers with the same header, so a
+    non-Apple or unknown card gets the neutral "AirPlay receiver" label, still LIKELY only, never Apple hardware."""
+    d = _http(dev((5000,), vendor), server)
+    hit = likely_of(d)
+    assert hit is not None and hit["rule"] == "airplay-receiver-header", (vendor, server)
+    assert hit["label"] == "AirPlay receiver"
+    assert role_of(d) == "unknown"
+
+
+def test_the_apple_card_decides_which_airtunes_header_label_wins():
+    """First match wins: the Apple-card rule is above the neutral one; a non-Apple card can only reach the neutral one."""
+    rules = likely_rules()
+    ids = [r.id for r in rules]
+    assert ids.index("apple-airplay-header") < ids.index("airplay-receiver-header")
+    assert next(r for r in rules if r.id == "apple-airplay-header").when["vendor_any"] == ["Apple"]
+    assert "vendor_any" not in next(r for r in rules if r.id == "airplay-receiver-header").when
 
 
 def test_a_non_airtunes_server_header_is_not_apple_evidence():

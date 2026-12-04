@@ -35,7 +35,8 @@ CONDITIONS = {"ports_all", "ports_any", "name_regex", "vendor_regex", "product_r
 # the device has a MAC and every one has the locally administered bit, likely_roles' own reading). Role rules only, as
 # ports_none: a finding's unconfirmed-port marking reads positive port conditions alone.
 # NEXT 494 r1: vendor_not_regex (the maker is not one of these) is a role-rule condition too, used to keep the Hyper-V
-# rule off network-maker cards so the role NEXT 343's tiers read stays exactly as on base (tiers.py:280-302).
+# rule off network-maker cards (a labelling choice). What keeps NEXT 343's tiers as on base (tiers.py:284) is the rule
+# ORDER: the windows rule sits after both network-device rules, which are the only role those tiers read.
 ROLE_ONLY = ("ports_none", "ports_only", "mac_private", "vendor_not_regex")
 ROLE_CONDITIONS = CONDITIONS | set(ROLE_ONLY)
 # The vulns step's rows (device["vulns"], scanengine/vulns.py): every vuln_* condition in a rule
