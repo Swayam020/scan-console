@@ -129,9 +129,9 @@ def test_junk_and_older_records_read_as_nothing(tmp_path):
                                 "refused": [{"address": "192.0.2.31", "reason": ""}]}]
     assert snap["targets_refused"] == [{"name": "target-467-bad.example.com", "reason": ""}]
     # a key that is not a list at all is no row either (a hand-edited record is not a 500 on the feed)
-    _plant(tmp_path / "odd", targets=5, refused={"name": "target-467-x.example.com"})
+    _plant(tmp_path / "odd", targets=5, refused=7)
     snap = _snap(tmp_path / "odd", None)
-    assert snap["targets"] == [] and snap["targets_refused"] == []
+    assert snap["targets"] == [] and snap["targets_refused"] is None     # n1: unreadable, never "none refused"
 
 
 def test_a_range_only_run_has_no_target_rows(tmp_path):
@@ -146,6 +146,20 @@ def test_an_unreadable_refused_list_reads_as_unreadable_not_as_no_refusals(tmp_p
     `targets_refused` is not a list. The feed hands the panel None, which says the list could not be read; [] would
     make it claim every name resolved."""
     snap = _snap(tmp_path, _plant(tmp_path, refused={"name": "target-467-x.example.com"}))
+    assert snap["targets"] and snap["targets_refused"] is None
+
+
+def test_an_unreadable_refused_list_reads_as_unreadable_whatever_targets_holds(tmp_path):
+    """n1, fail closed: a `targets_refused` that is there (not null) and not a list is unreadable even when
+    `targets` is missing or junk too: the panel says so rather than drawing nothing for a list it could not read."""
+    snap = _snap(tmp_path, _plant(tmp_path, targets=None, refused={"name": "target-467-x.example.com"}))
+    assert snap["targets"] == [] and snap["targets_refused"] is None
+
+
+def test_a_refused_list_with_no_readable_record_reads_as_unreadable(tmp_path):
+    """n1, fail closed: a refused list that holds records but not one this reader can read is not "every name
+    resolved": the run refused something and the panel cannot say what, so it says the list could not be read."""
+    snap = _snap(tmp_path, _plant(tmp_path, refused=[None, 7, {"reason": "no name"}, {"name": ""}]))
     assert snap["targets"] and snap["targets_refused"] is None
 
 
@@ -182,33 +196,53 @@ def test_the_loopback_feed_serves_the_panel_data_and_the_lan_feed_never_does(tmp
     assert "target-467" not in r.text
 
 
-def test_a_lone_surrogate_in_any_target_field_never_500s_the_loopback_feed(tmp_path):
-    """m1 (safety r0): a run.json string that does not encode as UTF-8 is dropped where the panel's rows are built.
-    The feed's JSON body is written strict UTF-8, so keeping one would turn the whole answer into a 500."""
-    targets = [
-        {"name": "target-467-ok.example.com", "addresses": ["192.0.2.40", "192.0.2.41\ud800"],
-         "resolved_at": "2020-11-17T10:02:15+05:30", "matched": "192.0.2.0/24",
-         "refused": [{"address": "192.0.2.99\ud800", "reason": "scope.deny"},
-                     {"address": "192.0.2.98", "reason": "scope.deny\ud800"},
-                     {"address": "192.0.2.97", "reason": "scope.deny"}]},
-        {"name": "target-467-name\ud800.example.com", "addresses": ["192.0.2.42"],
-         "resolved_at": "2020-11-17T10:02:15+05:30", "matched": "", "refused": []},
-        {"name": "target-467-stamp.example.com", "addresses": [],
-         "resolved_at": "2020-11-17T10:02:15+05:30\ud800", "matched": "", "refused": []},
-    ]
-    refused = [{"name": "target-467-ref\ud800.example.com", "reason": "no IPv4 A record"},
-               {"name": "target-467-ref-ok.example.com", "reason": "no IPv4 A record\ud800"}]
-    _plant(tmp_path, targets=targets, refused=refused)
+BAD = "\ud800"          # a lone surrogate: a str json.loads accepts and strict UTF-8 cannot write
+
+
+def _ok_target(**over):
+    return {"name": "target-467-ok.example.com", "addresses": ["192.0.2.40"], "resolved_at": "2020-11-17T10:02:15+05:30",
+            "matched": "192.0.2.0/24", "refused": [{"address": "192.0.2.97", "reason": "scope.deny"}], **over}
+
+
+SURROGATE_CASES = {
+    # _field_text: a target's name drops the row; its stamp and its scope.hosts entry read as nothing
+    "name": ([_ok_target(name="target-467-x" + BAD + ".example.com")], [],
+             lambda b: b["targets"] == []),
+    "resolved_at": ([_ok_target(resolved_at="2020-11-17T10:02:15+05:30" + BAD)], [],
+                    lambda b: b["targets"][0]["resolved"] == "" == b["targets"][0]["resolved_exact"]),
+    "matched": ([_ok_target(matched="192.0.2.0/24" + BAD)], [], lambda b: b["targets"][0]["matched"] == ""),
+    # _field_strings: one address drops, the others stay in run.json's order
+    "address": ([_ok_target(addresses=["192.0.2.40", "192.0.2.41" + BAD, "192.0.2.42"])], [],
+                lambda b: b["targets"][0]["addresses"] == ["192.0.2.40", "192.0.2.42"]),
+    # a refused address: no address is no row (n3); a reason reads as none recorded
+    "refused address": ([_ok_target(refused=[{"address": "192.0.2.99" + BAD, "reason": "scope.deny"},
+                                             {"address": "192.0.2.97", "reason": "scope.deny"}])], [],
+                        lambda b: b["targets"][0]["refused"] == [{"address": "192.0.2.97", "reason": "scope.deny"}]),
+    "refused reason": ([_ok_target(refused=[{"address": "192.0.2.98", "reason": "scope.deny" + BAD}])], [],
+                       lambda b: b["targets"][0]["refused"] == [{"address": "192.0.2.98", "reason": ""}]),
+    # a name that got no scan: the name drops the row, the reason reads as none recorded
+    "refused name": ([_ok_target()], [{"name": "target-467-ref" + BAD + ".example.com", "reason": "no IPv4 A record"},
+                                      {"name": "target-467-ref-ok.example.com", "reason": "no IPv4 A record"}],
+                     lambda b: b["targets_refused"] == [{"name": "target-467-ref-ok.example.com",
+                                                         "reason": "no IPv4 A record"}]),
+    "refused name reason": ([_ok_target()], [{"name": "target-467-ref-ok.example.com", "reason": "no IPv4 A record" + BAD}],
+                            lambda b: b["targets_refused"] == [{"name": "target-467-ref-ok.example.com", "reason": ""}]),
+}
+
+
+@pytest.mark.parametrize("case", list(SURROGATE_CASES))
+def test_a_lone_surrogate_in_a_target_field_never_500s_the_loopback_feed(tmp_path, case):
+    """m1 (safety r0): a run.json string that does not encode as UTF-8 is dropped where the panel's rows are built
+    (feedview _field_text / _field_strings), one field per case. The feed's JSON body is written strict UTF-8, so
+    keeping one would turn the whole answer into a 500."""
+    targets, refused, check = SURROGATE_CASES[case]
+    run_dir = _plant(tmp_path, targets=targets, refused=refused)
+    raw = (run_dir / "run.json").read_text()
+    assert "\\ud800" in raw                                   # json.dumps wrote the surrogate as an escape
     client, _lan = _clients(tmp_path)
     r = client.get(RUNS)
-    assert r.status_code == 200
-    body = r.json()
-    assert [t["name"] for t in body["targets"]] == ["target-467-ok.example.com", "target-467-stamp.example.com"]
-    assert body["targets"][0]["addresses"] == ["192.0.2.40"]
-    assert body["targets"][0]["refused"] == [{"address": "192.0.2.98", "reason": ""},
-                                             {"address": "192.0.2.97", "reason": "scope.deny"}]
-    assert body["targets"][1]["resolved"] == "" and body["targets"][1]["resolved_exact"] == ""
-    assert body["targets_refused"] == [{"name": "target-467-ref-ok.example.com", "reason": ""}]
+    assert r.status_code == 200, case
+    assert check(r.json()), r.json()
 
 
 # --- the client report's method/scope section: fixed words only (MF-1) ------------------------------
@@ -264,9 +298,12 @@ def test_a_name_is_escaped_and_an_unknown_reason_prints_the_fallback(tmp_path):
         {"name": "<script>alert(1)</script>", "reason": "no address <b>inside</b> the approved scope"},
     ]), _site(tmp_path), rctx.NOW))
     assert "<script>alert" not in html and "<b>inside</b>" not in html
-    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
-    assert ("&lt;script&gt;alert(1)&lt;/script&gt; (see the technical annex)"
-            in " ".join(_method_page(html).split()))
+    assert "alert(1)" not in unescape(html) and "the approved scope" not in _text(html)   # not a hostname: never on main
+    assert (f"{report.TARGET_NAME_UNREADABLE} (see the technical annex)" in " ".join(_method_page(html).split()))
+    j = re.search(r'<section id="annex-j".*?</section>', render_annex(rctx.build_context(
+        _report_run(tmp_path / "annex", [{"name": "<script>alert(1)</script>", "reason": "x"}]), _site(tmp_path / "annex"),
+        rctx.NOW)), re.S).group(0)
+    assert "<script>alert" not in j and "&lt;script&gt;alert(1)&lt;/script&gt;" in j      # the annex escapes it
 
 
 def test_a_report_for_a_run_with_no_names_says_nothing_about_names(tmp_path):
@@ -300,12 +337,35 @@ def test_every_resolver_refusal_phrase_is_named_with_client_words():
     assert set(phrases.values()) == set(report.TARGET_REFUSAL_WORDS)
 
 
-def test_each_resolver_phrase_maps_to_fixed_words_with_and_without_an_address():
+# allow-only: each phrase is read only in the form resolve.resolve_targets writes it — NO_A bare (the name had no A
+# record), each per-address phrase with the one address it refused; V6 never reaches a name's reason (resolve.py
+# filters it out) and is named bare only so the pin above holds. Any other form prints the fallback.
+WRITTEN_WITH_ADDRESS = {resolve.DENIED, resolve.NOT_PROBED, resolve.PRIVATE_OUTSIDE, resolve.SCANNER, resolve.LINK_EDGE}
+WRITTEN_BARE = {resolve.NO_A, resolve.V6}
+
+
+def test_each_resolver_phrase_maps_to_fixed_words_in_the_form_the_resolver_writes_it():
+    assert set(report.TARGET_REFUSAL_WORDS) == WRITTEN_WITH_ADDRESS | WRITTEN_BARE
     for phrase, (with_addr, without_addr) in report.TARGET_REFUSAL_WORDS.items():
-        assert without_addr and "{" not in without_addr
-        assert with_addr.count("{addr}") == 1
-        assert report.target_refusal_words(phrase) == without_addr
-        assert report.target_refusal_words(f"{phrase}: 192.0.2.5") == with_addr.replace("{addr}", "192.0.2.5")
+        if phrase in WRITTEN_WITH_ADDRESS:
+            assert without_addr is None and with_addr.count("{addr}") == 1
+            assert report.target_refusal_words(f"{phrase}: 192.0.2.5") == with_addr.replace("{addr}", "192.0.2.5")
+        else:
+            assert with_addr is None and without_addr and "{" not in without_addr
+            assert report.target_refusal_words(phrase) == without_addr
+
+
+@pytest.mark.parametrize("phrase", sorted(WRITTEN_WITH_ADDRESS))
+def test_a_per_address_phrase_with_no_address_prints_the_fallback(phrase):
+    """The resolver never writes these bare: a bare one is not its text, so it is not read."""
+    assert report.target_refusal_words(phrase) == report.TARGET_REFUSAL_UNKNOWN
+
+
+@pytest.mark.parametrize("phrase", sorted(WRITTEN_BARE))
+def test_a_bare_phrase_with_an_address_prints_the_fallback(phrase):
+    """"no IPv4 A record: 192.0.2.5" or "IPv6 not scanned: 192.0.2.5" would print a false sentence about an IPv4
+    address; the resolver never writes either, so neither is read."""
+    assert report.target_refusal_words(f"{phrase}: 192.0.2.5") == report.TARGET_REFUSAL_UNKNOWN
 
 
 def test_a_two_address_reason_prints_each_part_in_fixed_words():
@@ -344,20 +404,28 @@ def test_a_sentinel_reason_is_absent_from_the_main_report_and_in_appendix_j(tmp_
     assert "ZZSENT467" in j and "/data/runs/lab/x" in j
 
 
-def test_a_lone_surrogate_in_a_refused_name_or_reason_never_breaks_the_report(tmp_path):
+@pytest.mark.parametrize("bad, gone, kept", [
+    # a name this server cannot write drops its row (never a half row) ...
+    ({"name": "target-467-bad" + BAD + ".example.com", "reason": resolve.NO_A}, "target-467-bad", None),
+    # ... and a reason it cannot write reads as none recorded, which prints the fallback
+    ({"name": "target-467-reason.example.com", "reason": resolve.NO_A + BAD}, None,
+     "target-467-reason.example.com (see the technical annex)"),
+])
+def test_a_lone_surrogate_in_a_refused_name_or_reason_never_breaks_the_report(tmp_path, bad, gone, kept):
     """m1 (safety r0): the report is written as strict UTF-8, so a run.json string with a lone surrogate is dropped
-    where the refused rows are built — a dropped row, never a 500 (or a UnicodeEncodeError on the write)."""
-    refused = [{"name": "target-467-bad\ud800.example.com", "reason": resolve.NO_A},
-               {"name": "target-467-reason.example.com", "reason": resolve.NO_A + "\ud800"},
-               {"name": "target-467-ok.example.com", "reason": resolve.NO_A}]
-    ctx = rctx.build_context(_report_run(tmp_path, refused), _site(tmp_path), rctx.NOW)
+    where report._refused_targets builds the rows — never a UnicodeEncodeError on the write. One case per field."""
+    ctx = rctx.build_context(_report_run(tmp_path, [bad, {"name": "target-467-ok.example.com", "reason": resolve.NO_A}]),
+                             _site(tmp_path), rctx.NOW)
     main, annex = render_main(ctx), render_annex(ctx)
     main.encode("utf-8")                                     # what report.generate writes
     annex.encode("utf-8")
     method = " ".join(_method_page(main).split())
-    assert "target-467-bad" not in main and "target-467-bad" not in annex       # never a half row
-    assert "target-467-reason.example.com (see the technical annex)" in method  # the unreadable reason is dropped
     assert "target-467-ok.example.com (no IPv4 address)" in method
+    if gone:
+        assert gone not in main and gone not in annex
+        assert method.count("1 target name got no scan") == 1
+    if kept:
+        assert kept in method
 
 
 def test_the_annex_prints_the_refused_names_with_the_resolver_s_own_reason(tmp_path):
@@ -367,3 +435,51 @@ def test_the_annex_prints_the_refused_names_with_the_resolver_s_own_reason(tmp_p
         {"name": "target-467-raw.example.com", "reason": f"{resolve.DENIED}: 192.0.2.250"}]), _site(tmp_path), rctx.NOW)
     j = " ".join(re.search(r'<section id="annex-j".*?</section>', render_annex(ctx), re.S).group(0).split())
     assert "target-467-raw.example.com" in j and "scope.deny: 192.0.2.250" in j
+
+
+def test_the_resolver_writes_no_refusal_reason_but_its_named_phrases():
+    """The phrase pin's other half: every reason resolve.py can write is one of its module constants (an inline
+    string in `_refusal` or in resolve_targets' records would bypass the list above and print the fallback)."""
+    import ast
+    tree = ast.parse(RESOLVE_SRC)
+    consts = set(report.TARGET_REFUSAL_WORDS)
+    names = {n.targets[0].id for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
+             and isinstance(n.value, ast.Constant) and n.value.value in consts}
+    refusal = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_refusal")
+    returns = [r.value for r in ast.walk(refusal) if isinstance(r, ast.Return)]
+    assert returns and all((isinstance(v, ast.Name) and v.id in names) or (isinstance(v, ast.Constant) and v.value == "")
+                           for v in returns), ast.dump(refusal)
+    writer = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "resolve_targets")
+    reasons = [v for d in ast.walk(writer) if isinstance(d, ast.Dict)
+               for k, v in zip(d.keys, d.values) if isinstance(k, ast.Constant) and k.value == "reason"]
+    assert len(reasons) == 3, ast.dump(writer)        # the per-address reason, the IPv6 one and the per-name one
+    shown = [ast.unparse(v) for v in reasons]
+    assert shown[0] == "why" and shown[1] == "V6", shown
+    assert shown[2] == ("NO_A if not answered else '; '.join((f\"{r['reason']}: {r['address']}\" for r in refused "
+                        "if r['reason'] != V6))"), shown      # "<phrase>: <address>" parts, as target_refusal_words reads
+
+
+@pytest.mark.parametrize("name", [
+    "ZZSENT467 /data/runs/lab/x",            # a path and a sentinel (a hand-edited run.json)
+    "Portal.Example.com",                    # not the normalised form the engine stores
+    "*.example.com",                         # a wildcard approves names; it is never a target
+    "192.0.2.5",                             # an address is a target, not a name
+    "a..example.com",                        # an empty label
+    "localhost",                             # one label
+    "a" * 64 + ".example.com",               # a label over 63 characters
+    "portal.example.com:443",                # a port
+])
+def test_a_name_the_engine_could_not_have_written_never_prints_on_main(tmp_path, name):
+    """Fail closed on the name too: §7 prints a name only when it is a hostname as the engine stores it
+    (hostscope.parse_host_line, normalised, no wildcard). Anything else prints fixed words on the LAN-served main
+    page and stays, raw, in the loopback annex's Appendix J; the count still counts it."""
+    ctx = rctx.build_context(_report_run(tmp_path, [{"name": name, "reason": resolve.NO_A},
+                                                    {"name": "target-467-ok.example.com", "reason": resolve.NO_A}]),
+                             _site(tmp_path), rctx.NOW)
+    main = _method_page(render_main(ctx))
+    method = " ".join(main.split())
+    assert ("2 target names got no scan: " + report.TARGET_NAME_UNREADABLE +
+            " (no IPv4 address), target-467-ok.example.com (no IPv4 address).") in _text(method)
+    assert name not in unescape(main)
+    j = unescape(re.search(r'<section id="annex-j".*?</section>', render_annex(ctx), re.S).group(0))
+    assert name in j

@@ -865,18 +865,22 @@ def _target_rows(status: dict | None) -> list[dict]:
 def _refused_rows(status: dict | None) -> list[dict] | None:
     """The name targets this run refused outright, each with the reason it got no scan (the old run page's
     `_refused_rows`): a run that went ahead on the names that did resolve is still `done`, and these are the hole
-    in what it looked at. None when the run recorded name targets (`targets` is a list, what the engine writes for
-    a name run even when every name was refused) but its `targets_refused` is not a list: the panel then says the
-    list could not be read, never that every name resolved (n1). [] when the run recorded no name targets at all
-    (both keys null/absent: a range-only or older run) and when it held none."""
+    in what it looked at. [] when the key is null or absent (a range-only or older run: what the engine writes) or
+    an empty list. None, fail closed (n1), when it is anything else that is not a list, or a list that holds records
+    but not one this reader can read: the panel then says the list could not be read, never that every name
+    resolved."""
     values = (status or {}).get("targets_refused")
+    if values is None:
+        return []
     if not isinstance(values, list):
-        return None if isinstance((status or {}).get("targets"), list) else []
+        return None
     rows = []
     for refused in values:
         if not isinstance(refused, dict) or not _field_text(refused, "name"):
             continue
         rows.append({"name": _field_text(refused, "name"), "reason": _field_text(refused, "reason")})
+    if values and not rows:
+        return None
     return rows
 
 

@@ -40,6 +40,7 @@ from scanengine import (acktext, certs, hvwords, exceptions as site_exceptions, 
                         textscrub, unclassified, vulns)
 from scanengine.estimate import duration_text, over_twice
 from scanengine.guard import _kill_group
+from scanengine.hostscope import parse_host_line
 from scanengine.intensity import (KEYS, NMAP_HOSTGROUP_MAX, PRESETS, Intensity, clamp_to_ceiling,
                                   nmap_lone_rate, run_speed_line)
 from scanengine.inventory import (agent_active, agent_not_reporting, agent_status, agent_status_text,
@@ -748,24 +749,38 @@ def _unversioned(devices: list[dict]) -> dict:
     return {"rows": rows[:UNVERSIONED_SHOWN], "total": len(rows), "more": max(0, len(rows) - UNVERSIONED_SHOWN)}
 
 
-# NEXT 467 r1 (safety r0 MF-1): the resolver's own refusal phrases (scanengine/resolve.py's module constants) and
-# the fixed client words the LAN-served main report prints for each — one form with the address parse_ipv4 accepts,
-# one without. The raw reason is engine text (paths, tool errors) and never prints on main; it stays in the loopback
-# annex's Appendix J (method.targets_refused). tests/test_next467_targets.py reads resolve.py's phrase list from its
-# source, so a new resolver reason fails until its words are named here; anything else prints TARGET_REFUSAL_UNKNOWN.
-TARGET_REFUSAL_WORDS: dict[str, tuple[str, str]] = {
-    resolve.NO_A: ("{addr} has no IPv4 A record", "no IPv4 address"),
-    resolve.DENIED: ("{addr} is on the site's deny list", "an address on the site's deny list"),
-    resolve.V6: ("{addr} is IPv6, which this scan does not scan", "IPv6 is not scanned"),
-    resolve.NOT_PROBED: ("{addr} is a loopback, link-local, multicast or reserved address",
-                         "a loopback, link-local, multicast or reserved address"),
-    resolve.PRIVATE_OUTSIDE: ("{addr} is a private address outside the approved range",
-                              "a private address outside the approved range"),
-    resolve.SCANNER: ("{addr} is the scanner itself", "the scanner itself"),
-    resolve.LINK_EDGE: ("{addr} is a broadcast or network address of the scanner's link",
-                        "a broadcast or network address of the scanner's link"),
+# NEXT 467 r1 (safety r0 MF-1): the resolver's own refusal phrases (scanengine/resolve.py's module constants) and the
+# fixed client words the LAN-served main report prints for each, in the one form the resolver writes it (with the
+# address parse_ipv4 accepts, or bare). The raw reason is engine text (paths, tool errors) and never prints on main;
+# it stays in the loopback annex's Appendix J (method.targets_refused). tests/test_next467_targets.py reads
+# resolve.py's phrase list from its source, so a new resolver reason fails until its words are named here; anything
+# else prints TARGET_REFUSAL_UNKNOWN.
+TARGET_REFUSAL_WORDS: dict[str, tuple[str | None, str | None]] = {
+    # allow-only, in the one form resolve.resolve_targets writes each phrase: (words with its address, bare words);
+    # None = the resolver never writes that form, so it is not read
+    resolve.NO_A: (None, "no IPv4 address"),
+    resolve.V6: (None, "IPv6 is not scanned"),     # filtered out of a name's reason by resolve.py; named for the pin
+    resolve.DENIED: ("{addr} is on the site's deny list", None),
+    resolve.NOT_PROBED: ("{addr} is a loopback, link-local, multicast or reserved address", None),
+    resolve.PRIVATE_OUTSIDE: ("{addr} is a private address outside the approved range", None),
+    resolve.SCANNER: ("{addr} is the scanner itself", None),
+    resolve.LINK_EDGE: ("{addr} is a broadcast or network address of the scanner's link", None),
 }
 TARGET_REFUSAL_UNKNOWN = "see the technical annex"
+# NEXT 467 r1: a refused name prints on main only when it is a hostname as the engine stores it; anything else is this
+TARGET_NAME_UNREADABLE = "a name shown only in the technical annex"
+
+
+def target_name_words(name: str) -> str:
+    """NEXT 467 r1: one refused name as §7 may print it. The engine stores a target name normalised by
+    hostscope.parse_host_line (lowercase A-labels, at least two labels, no wildcard, port, path or address), so a
+    name is printed only when it parses there back to itself; anything else (a hand-edited run.json, a path, a
+    sentinel) prints TARGET_NAME_UNREADABLE: fail closed, the raw name stays in the annex's Appendix J."""
+    try:
+        pattern = parse_host_line(name)
+    except ValueError:                  # UnicodeError included: the IDNA codec's refusals
+        return TARGET_NAME_UNREADABLE
+    return name if not pattern.wildcard and pattern.text == name else TARGET_NAME_UNREADABLE
 
 
 def _utf8_string(value) -> str:
@@ -782,23 +797,21 @@ def _utf8_string(value) -> str:
 
 
 def target_refusal_words(reason: str) -> str:
-    """NEXT 467 r1 (safety r0 MF-1): one refused name's reason as the fixed client words §7 may print. A reason is
-    read only when each "; "-separated part is one of resolve.py's fixed phrases, optionally ": " and an address
-    parse_ipv4 accepts — the shape scanengine.resolve.resolve_targets writes. Anything else (an empty reason, a tool
-    error, a phrase this report does not name, a bad address) prints TARGET_REFUSAL_UNKNOWN: fail closed, never the
-    raw reason, which stays in the annex's Appendix J."""
+    """NEXT 467 r1 (safety r0 MF-1): one refused name's reason as the fixed client words §7 may print. A reason is read
+    only when each "; "-separated part is one of resolve.py's fixed phrases in the form the resolver writes it: NO_A
+    bare, a per-address phrase followed by ": " and an address parse_ipv4 accepts (resolve_targets' shape). Anything
+    else (an empty reason, a tool error, a phrase this report does not name, a bad address) prints
+    TARGET_REFUSAL_UNKNOWN: fail closed, never the raw reason, which stays in the annex's Appendix J."""
     words = []
     for part in reason.split("; "):
         phrase, sep, address = part.partition(": ")
         forms = TARGET_REFUSAL_WORDS.get(phrase)
         if forms is None:
             return TARGET_REFUSAL_UNKNOWN
-        if sep:
-            if parse_ipv4(address) is None:
-                return TARGET_REFUSAL_UNKNOWN
-            words.append(forms[0].replace("{addr}", address))
-        else:
-            words.append(forms[1])
+        form = forms[0] if sep else forms[1]
+        if form is None or (sep and parse_ipv4(address) is None):
+            return TARGET_REFUSAL_UNKNOWN
+        words.append(form.replace("{addr}", address) if sep else form)
     return "; ".join(words)
 
 
@@ -824,11 +837,11 @@ def _refused_targets(run: RunState) -> list[dict]:
 def _refused_targets_line(rows: list[dict]) -> str | None:
     """NEXT 467: §7's one sentence — "N target name(s) got no scan: name (fixed words), ..."; None when no name was
     refused, which prints nothing. Built here, not in the template: the r7d lint keeps the main template from
-    reading run-file fields, and the template prints this one string through autoescape (names are client-reported
-    text, never markup; the reason is already reduced to fixed words, MF-1)."""
+    reading run-file fields, and the template prints this one string through autoescape. A name prints only as a
+    hostname the engine could have stored (target_name_words) and a reason only as fixed words (MF-1)."""
     if not rows:
         return None
-    labels = [f"{r['name']} ({target_refusal_words(r['reason'])})" for r in rows]
+    labels = [f"{target_name_words(r['name'])} ({target_refusal_words(r['reason'])})" for r in rows]
     return f"{plural(len(rows), 'target name')} got no scan: {', '.join(labels)}."
 
 

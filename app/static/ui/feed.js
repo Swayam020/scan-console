@@ -82,9 +82,9 @@ const authOf = (snap) => { const a = snap.authorisation; return a && typeof a ==
 // NEXT 467: the run's target-name panel data (the old run page's Targets block, ported to /ui). The analyst snapshot
 // carries `targets` / `targets_refused`; the LAN shape carries neither, and these read nothing on it. Rows are
 // shape-checked as feedview shapes them: a torn record drops that row, never a half row; a name is text, never markup.
-// `targets_refused` is three-state: an array as feedview shaped it, [] when the run recorded no such list (the old
-// server's missing key too), and null when run.json recorded name targets but the list could not be read — the panel
-// says so, never "every name resolved" (safety r0 n1).
+// `targets_refused` is three-state: an array as feedview shaped it, [] when the snapshot has no such key (an older
+// server), and null when the list could not be read (feedview's null, anything else that is not an array, or an array
+// with records but not one readable) — the panel says so, never "every name resolved" (safety r0 n1).
 const wordOf = (v) => (typeof v === 'string' ? v : '');
 const targetsOf = (xs) => (Array.isArray(xs) ? xs : []).flatMap((t) => (!t || typeof t !== 'object' || !wordOf(t.name) ? []
   : [{ name: t.name, addresses: (Array.isArray(t.addresses) ? t.addresses : []).filter((a) => typeof a === 'string'),
@@ -94,8 +94,9 @@ const targetsOf = (xs) => (Array.isArray(xs) ? xs : []).flatMap((t) => (!t || ty
 const refusedTargetsOf = (xs) => {
   if (xs === undefined) return [];                 // an older server sends no key: nothing to claim
   if (!Array.isArray(xs)) return null;             // present and unreadable: the panel says so (n1)
-  return xs.flatMap((r) => (r && typeof r === 'object' && wordOf(r.name)
+  const rows = xs.flatMap((r) => (r && typeof r === 'object' && wordOf(r.name)
     ? [{ name: r.name, reason: wordOf(r.reason) }] : []));
+  return xs.length && !rows.length ? null : rows;  // records, none readable: unreadable, never "none refused"
 };
 
 function classOf(rec, service) {

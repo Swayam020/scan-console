@@ -152,14 +152,17 @@ console.log(JSON.stringify(F.createFeed({{ snapshot: {json.dumps(snap)} }}).meta
     assert [r["name"] for r in refused] == [GONE, V6]
     targets, refused = feed_meta({**base, "shape": "lan"})
     assert targets == [] and refused == []
-    junk = {"shape": "analyst", "events": [], "targets": [None, {"name": ""}, {"name": 5}],
-            "targets_refused": [None, {"reason": "no name"}]}
+    junk = {"shape": "analyst", "events": [], "targets": [None, {"name": ""}, {"name": 5}], "targets_refused": []}
     assert feed_meta(junk) == ([], [])
     # n1: the refused list is present but unreadable (not an array): the panel must say so, never claim every name resolved
     targets, refused = feed_meta({**base, "shape": "analyst", "targets_refused": {"name": "x"}})
     assert refused is None
     html = _html({"targets": targets, "targets_refused": refused})
     assert "could not be read" in html and "Every name target" not in html
+    # n1: a refused array with records but not one readable is unreadable too (feedview sends null for it; this is
+    # the second gate): never the quiet "every name resolved" line
+    targets, refused = feed_meta({**base, "shape": "analyst", "targets_refused": [None, 7, {"reason": "no name"}]})
+    assert refused is None
     # n3: a refused-address record with no string address is no row, in this gate too
     targets, _refused = feed_meta({"shape": "analyst", "events": [], "targets_refused": [],
                                    "targets": [{"name": PORTAL, "addresses": [],

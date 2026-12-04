@@ -146,6 +146,9 @@ def sentinel_run(tmp_path: Path, *, tools: dict | None = None):
                   tools=tools)
     st = RunState.load(run)
     st.auto_fragile = {"192.0.2.3": {"signature": "classification-failed", "why": why}}
+    # NEXT 467 r1 (safety r0 MF-1): a refused name target's reason, and a name no engine wrote, are engine/run-file text too
+    st.targets_refused = [{"name": "gone.example.com", "reason": f"OSError: '{tmp_path}/lab/x' {SENT}-refused"},
+                          {"name": f"{SENT}-name '{tmp_path}/lab/y'", "reason": "no IPv4 A record"}]
     st.save(run)
     return run, build_context(run, load_site(t.SITE, root=tmp_path), t.NOW)
 
@@ -173,7 +176,7 @@ def test_the_main_report_still_says_each_fact_in_fixed_words(tmp_path):
 def test_the_annex_keeps_every_raw_line(tmp_path):
     _, ctx = sentinel_run(tmp_path)
     annex = text(render_annex(ctx))
-    for tag in ("-af", "-sig", "-gap", "-rule", "-hv-discover", "-web", "-likely"):
+    for tag in ("-af", "-sig", "-gap", "-rule", "-hv-discover", "-web", "-likely", "-refused", "-name"):
         assert f"{SENT}{tag}" in annex, tag
     assert "192.0.2.4/www.example.com" in annex
     # the auto-fragile row's own words, on their own line (not only inside the ports stage's reason, which also holds them)
@@ -219,6 +222,9 @@ def test_the_main_template_reads_no_raw_field():
     cell = re.search(r"\{% macro counts_cell\(counts\) -%\}(.*?)\{%- endmacro %\}", src, re.S).group(1)
     assert re.findall(r"\{\{.*?\}\}", cell) == ["{{ k }}", "{{ (k, v) | count_word }}"]
     assert src.count("counts_cell(") == 2 and "counts_cell(st.counts)" in src      # its definition and its one use
+    # NEXT 467 r1: the refused names reach main only as report._refused_targets_line's prepared sentence; the raw rows
+    # (method.targets_refused) are Appendix J's
+    assert re.findall(r"\btargets_refused\w*", src) == ["targets_refused_line", "targets_refused_line"]
     # the only `.reason` left is an exception's approver's own words (the site's accepted-risk line)
     assert re.findall(r"\w+\.reason\b", src) == ["accepted.reason"]
 
