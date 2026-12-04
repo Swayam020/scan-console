@@ -21,20 +21,17 @@ import json
 import re
 import shutil
 import subprocess
-import time
-from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
-
 from helpers import FakeGuard, make_ctx, nmap_xml, tool_infos, xhost, xport
+from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
+
 from scanengine import giveups, inventory, purge
 from scanengine.diff import diff
 from scanengine.parsers import parse_nmap
 from scanengine.run import StageState
 from scanengine.stages import ports
-
-from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 UI = Path(__file__).resolve().parent.parent / "app" / "static" / "ui"
 A, B = "192.0.2.5", "192.0.2.6"
@@ -224,6 +221,7 @@ def test_report_filtered_sentence_is_true_and_names_the_ports(tmp_path):
     port(s) and keep the same noun everywhere."""
     import test_report_context as trc
     from test_report_context import NOW, SITE, make_site, plant
+
     from scanengine.report import build_context, render_main
     from scanengine.site import load_site
     make_site(tmp_path)
@@ -248,6 +246,7 @@ def test_report_filtered_sentence_is_true_and_names_the_ports(tmp_path):
 def test_report_filtered_sentence_agrees_for_one_port(tmp_path):
     import test_report_context as trc
     from test_report_context import NOW, SITE, make_site, plant
+
     from scanengine.report import build_context, render_main
     from scanengine.site import load_site
     make_site(tmp_path)
@@ -359,8 +358,8 @@ def test_lan_fold_passes_unfiltered_rows_through_in_base_order_and_never_raises(
 def test_lan_fold_over_a_planted_snapshot_is_base_for_hand_edited_rows(tmp_path):
     """r3 MINOR 1: the P1d inputs through snapshot(lan=True), the production LAN path."""
     import ui_fixture
+
     from app.feedview import FileMemo, lan_view, snapshot
-    from scanengine.run import RunState
     for extra in ({"closed": [80, "x"]}, {"closed": [80], "filtered": ["https"]},
                   {"closed": [443, 80]}):
         run_dir, _ = ui_fixture.plant(tmp_path / f"r{len(list(tmp_path.iterdir()))}", "full")
