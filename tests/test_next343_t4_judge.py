@@ -495,13 +495,13 @@ def test_s1_old_software_past_the_cap_is_still_found():
 def test_n3_the_pattern_source_note_says_what_a_wrong_pattern_can_do():
     """r1 N3: a typo can only miss a promotion; a pattern too broad can cause one, so the laptop checks every pattern
     against real devices before T11. NEXT 527 r1 nit 7: R21 checked the PROMOTION_PATTERNS strings against real
-    captures. NEXT 527 r2 N2: per row, not as a blanket: four rows keep the memory warning for the forms R21 did not
-    see (ESXi/vCenter alternatives, FortiGate model/VM64 suffixes, Axis); the two HOLD_ONLY rows have no capture."""
+    captures. NEXT 527 r2 N2: per row, not as a blanket: six rows keep the memory warning for the forms R21 did not
+    see (ESXi/vCenter alternatives, FortiGate model/VM64 suffixes, Axis, HP EWS, bare UniFi); the two HOLD_ONLY rows have no capture."""
     note, partial = lightjudge.MEMORY, lightjudge.PARTIAL_MEMORY
     assert "never fires" not in note
     assert "typo" in note and "too broad" in note and "real devices before T11" in note
     assert "R21" in note and "real captures" in note
-    partial_rows = {"net-fortigate", "hv-esxi", "hv-vcenter", "cam-axis"}
+    partial_rows = {"net-fortigate", "hv-esxi", "hv-vcenter", "cam-axis", "prn-hp-ews", "net-ubiquiti-unifi"}
     assert {row.id for row in PROMOTION_PATTERNS if partial in row.source} == partial_rows
     assert {row.id for row in PROMOTION_PATTERNS if note in row.source} == {
         row.id for row in PROMOTION_PATTERNS} - partial_rows
