@@ -85,8 +85,12 @@ def stream_import_epss_csv(fp, store: VulnStore) -> tuple[int, str | None, str |
     EPSS_MAX_UNCOMPRESSED_BYTES (open_gzip_stream). Parse the leading '#...'
     comment for model_version and score_date, then the columns cve, epss,
     percentile, upserting as it streams. Scores outside [0, 1] are skipped; an
-    out-of-range percentile is stored as None. On any error the current batch
-    is rolled back. Return (rows, model_version, score_date)."""
+    out-of-range percentile is stored as None. A file with a valid header but no
+    usable row (header only, or every row skipped) is refused like an empty OVAL
+    feed (NEXT 452/485): the open batch rolls back, the previous rows and meta
+    stay, and the caller's old score date and check stamp are not refreshed. On
+    any error the current batch is rolled back. Return (rows, model_version,
+    score_date)."""
     lines = _lines(fp)
     model_version: str | None = None
     score_date: str | None = None
@@ -114,6 +118,11 @@ def stream_import_epss_csv(fp, store: VulnStore) -> tuple[int, str | None, str |
             if rows % _BATCH == 0:
                 store.commit_batch()
                 store.begin_batch()
+        if rows == 0:
+            # NEXT 485: a header-only file (or one with no usable score row) must not replace
+            # the feed's score date or count as a successful check. The rollback below leaves
+            # the previous rows untouched; the caller keeps its meta and check stamp.
+            raise ValueError("epss csv has no usable score rows")
         store.commit_batch()
     except Exception:
         store.rollback_batch()
