@@ -19,12 +19,14 @@ likely:
     when: {ports_any: [62078]}
     why: port 62078 is open (Apple's lockdown service, used for Wi-Fi sync with iPhone and iPad)
     source: Apple, "TCP and UDP ports used by Apple software products" (support.apple.com HT202944); IANA lists 62078 as iphone-sync
-  # NEXT 344 (pen 1 Dec): IPP alone no longer makes the printer role (rules.yml); these two say what such a device likely is
+  # NEXT 344 (pen 1 Dec): IPP alone no longer makes the printer role (rules.yml); these two say what such a device likely is.
+  # NEXT 535: an Apple word needs Apple's own card, as 494's AirTunes-header rules do: a non-Apple, missing or private-MAC
+  # card with 631 + 7000 gets no Apple label here; it falls through to the neutral ipp-only guess below.
   - id: apple-mac
     label: Apple computer (Mac)
-    when: {ports_all: [631, 7000]}
-    why: it shares a printer over IPP (port 631) and receives AirPlay (port 7000), as a Mac does; an Apple TV runs no IPP
-    source: "Apple, \"TCP and UDP ports used by Apple software products\" (support.apple.com HT202944): IPP 631, AirPlay 7000; judgement: tvOS shares no printer"
+    when: {ports_all: [631, 7000], vendor_any: [Apple]}
+    why: its card was made by Apple and it shares a printer over IPP (port 631) and receives AirPlay (port 7000), as a Mac does; an Apple TV runs no IPP
+    source: "Apple, \"TCP and UDP ports used by Apple software products\" (support.apple.com HT202944): IPP 631, AirPlay 7000; judgement: tvOS shares no printer, and the Apple card is required"
   - id: ipp-only
     label: Printer or print server (IPP)
     when: {ports_any: [631]}
@@ -52,11 +54,20 @@ likely:
     source: "Apple's AirPlay service (AirTunes/<version>) name in the web Server header; judgement: without an Apple card the device is a receiver of some kind, not necessarily Apple hardware"
   - id: apple-airplay
     label: Apple Mac or Apple TV (AirPlay)
-    # The documented AirPlay Receiver pair (Apple HT202944), as NEXT 344 left it: a likely label on any card, never a
-    # firm role (an Apple TV speaks AirPlay too).
+    # The documented AirPlay Receiver pair (Apple HT202944): a likely label, never a firm role (an Apple TV speaks AirPlay
+    # too). NEXT 535: the Apple word needs Apple's own card, as the AirTunes-header rules do; a licensed AirPlay receiver or
+    # AirPlay software on a PC opens the same pair, so any other card gets the neutral label of the next rule instead.
+    when: {ports_all: [5000, 7000], vendor_any: [Apple]}
+    why: its card was made by Apple and ports 5000 and 7000 are both open (AirPlay)
+    source: "Apple, \"TCP and UDP ports used by Apple software products\" (support.apple.com HT202944), AirPlay on 5000 and 7000; judgement: the Apple card is required for the Apple label"
+  - id: airplay-receiver-ports
+    label: AirPlay receiver
+    # NEXT 535: the same documented pair on a non-Apple, missing or private-MAC card (no vendor condition: the fallback
+    # after the Apple-card rule above, first match wins). It names the service, never Apple hardware, as 494's
+    # airplay-receiver-header does for the AirTunes header; a private MAC is no Apple evidence.
     when: {ports_all: [5000, 7000]}
-    why: ports 5000 and 7000 are both open (AirPlay)
-    source: Apple, "TCP and UDP ports used by Apple software products" (support.apple.com HT202944), AirPlay on 5000 and 7000
+    why: ports 5000 and 7000 are both open (AirPlay), which AirPlay devices and AirPlay receiver software answer on; its network card does not show Apple as the maker
+    source: "Apple, \"TCP and UDP ports used by Apple software products\" (support.apple.com HT202944), AirPlay on 5000 and 7000; judgement: without an Apple card the device is a receiver of some kind, not necessarily Apple hardware"
   - id: apple-airplay-card
     label: Apple Mac or Apple TV (AirPlay)
     # NEXT 494 r1 (Q1 revised): 7000 alone on Apple's own card. The card is required: 7000 is also Cassandra's storage

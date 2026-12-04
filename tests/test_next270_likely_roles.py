@@ -39,7 +39,8 @@ CASES = [
     # (ports, vendor, macs) -> rule id; several makers and shapes (UNKNOWN-ENV-30N)
     ((62078,), "Apple, Inc.", None, "apple-mobile"),
     ((49152, 62078), PRIVATE, ("a6:11:22:33:44:55",), "apple-mobile"),
-    ((5000, 7000), PRIVATE, ("2a:11:22:33:44:55",), "apple-airplay"),
+    # NEXT 535: 5000+7000 on a private MAC (no Apple evidence) gets the neutral AirPlay-receiver label
+    ((5000, 7000), PRIVATE, ("2a:11:22:33:44:55",), "airplay-receiver-ports"),
     ((8008, 8009), "Google, Inc.", None, "google-cast"),
     ((135, 2179, 5800, 5900), "Intel Corporate", None, "hyperv-host"),
     ((135, 139), "Dell Inc.", None, "windows-rpc"),
