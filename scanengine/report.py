@@ -674,19 +674,27 @@ def _ports_of(text: str) -> list[int]:
 
 
 def plain_fragile_reason(why) -> str:
-    """One recorded `why` in client words (NEXT 511): the facts a client needs, each once. Old and
-    new engine wording both parse; an unknown fact is kept as written. Port facts merge (a
+    """One recorded `why` in client words (NEXT 511): the facts a client needs, each once. The
+    engine's rule wording of any run (old or new) parses; an unknown fact is kept as written. Port facts merge (a
     ports_only and a ports_any naming the same ports are one fact), a confirmed sighting beats an
     unconfirmed one, and "the port check did not confirm ... open" is said about the port check, not
     about the rule's confirmed set. Suffixes about the two passes stay at the end."""
     if not isinstance(why, str) or not why.strip():
         return ""
+    # NEXT 511 r1: the engine can stack both suffixes (" (an unconfirmed port counts) (judged
+    # without the extra-call ports ...)"), so one is no longer at the end when the other is read.
+    # Strip whichever known suffix is last, again and again, then restore the original order.
     tail = []
-    for rx in _SUFFIXES:
-        m = rx.search(why)
-        if m:
-            tail.append(m.group(0).strip())
-            why = why[:m.start()] + why[m.end():]
+    while True:
+        for rx in _SUFFIXES:
+            m = rx.search(why)
+            if m:
+                tail.append(m.group(0).strip())
+                why = why[:m.start()]
+                break
+        else:
+            break
+    tail.reverse()
     ports: list | None = None          # [only, confirmed, plus, [ports in first-seen order]]
     no_answer: list[int] | None = None
     order: list = []                   # "ports" / "no_answer" slot, or the other fact itself
