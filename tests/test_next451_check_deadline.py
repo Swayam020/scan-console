@@ -371,8 +371,12 @@ def test_check_kb_reports_a_certificate_refusal_after_the_deadline_as_the_refusa
     store.close()
     clock = Clock(0.0)
     _install(monkeypatch, clock, [(305.0, urllib.error.URLError(CERT_ERROR))])
+    # NEXT 532 (NIT-B): the hop opens with min(timeout, time left) = 5 s, so the fake's clamped 305 s refusal lands at
+    # the 5 s deadline (3593cf72 spent min(305, 30) = 30 s of the default 300 s and never reached it). At the deadline
+    # the old mapping relabelled the refusal "deadline"; the head keeps its own name.
     r = update.check_kb(store_path=path, allow_network=True, feeds=["epss"], now=now, clock=clock,
-                        sleeper=lambda s: None)
+                        deadline_s=5.0, sleeper=lambda s: None)
+    assert clock.t == 5.0                            # the refusal really landed at the deadline
     assert "epss: error: URLError" in r.lines and r.exit_code == 1
 
 
