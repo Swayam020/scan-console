@@ -57,6 +57,11 @@ roles:
     when: { ports_all: [631, 5000, 7000], vendor_regex: '(?i)^apple\b' }
   - role: apple-computer
     when: { ports_all: [631, 5000, 7000], mac_private: true }
+  # NEXT 494 (b): AirPlay is a LIKELY label only (config/likely-roles.yml's apple-airplay), never a firm role: 7000 or 7070
+  # with or without 5000 on an Apple card, and a web Server header "AirTunes/<version>" (an Apple card labels it Apple;
+  # any other card gets the neutral "AirPlay receiver"). A private MAC is not Apple evidence
+  # (Android, Windows and VMs randomise MACs too), and an Apple TV or HomePod speaks AirPlay as a Mac does, so no firm
+  # "Apple computer (Mac)" here. The 631 + 5000 + 7000 Mac rules above stay as NEXT 344 built them.
   # NEXT 332 (pen 1 Dec): an iPhone or iPad, confirmed. 62078 is Apple's lockdown service (Wi-Fi sync; IANA iphone-sync, Apple
   # HT202944); the iOS shape is that port and at most 49152 open (1 Dec office run: all four devices). The card is Apple's
   # (IEEE registry name), or every MAC is private: iOS gives each Wi-Fi network its own locally administered address by default
@@ -77,16 +82,29 @@ roles:
   # Brocade, Allied Telesis, H3C, Sangfor and Ruijie also ship server or PC cards. Full names where a short one would catch
   # another registrant (Juniper Systems, WatchGuard Video, Teltonika Telematics); the registry also spells Arista Network and Peplink's
   # Pepwave. Every earlier rule still wins first.
+  # NEXT 494 r1: the maker regex is anchored here so the Hyper-V rule below can exclude exactly the same makers
+  # (a network-maker card with SSH is network-device, the role NEXT 343's tiers read; tiers.py:280-302).
   - role: network-device
-    when: { vendor_regex: '(?i)\b(cisco meraki|juniper networks|mist systems|ruckus|ubiquiti|routerboard\.com|fortinet|palo alto networks|extreme networks|cambium networks|mimosa networks|sophos|sonicwall|watchguard technologies|check point software|barracuda networks|arista networks?|peplink|pepwave|draytek|zyxel|cradlepoint|stormshield|teltonika networks)\b', ports_any: [22] }
+    when: { vendor_regex: &network_maker_re '(?i)\b(cisco meraki|juniper networks|mist systems|ruckus|ubiquiti|routerboard\.com|fortinet|palo alto networks|extreme networks|cambium networks|mimosa networks|sophos|sonicwall|watchguard technologies|check point software|barracuda networks|arista networks?|peplink|pepwave|draytek|zyxel|cradlepoint|stormshield|teltonika networks)\b', ports_any: [22] }
   # NEXT 315 (pen 1 Dec): Cisco Systems and Netgear also make servers and NAS boxes, so their SSH box is network gear only
   # when it answers on no server port: rpcbind, NFS, MySQL, PostgreSQL, SQL Server, Redis, MongoDB, and SMB (445 is
   # windows' above; named so a NAS or Windows box never hides). Not Cisco SPVTG or Cisco-Linksys (other registrants).
   # ports_none sees only listed ports: 111, 445, 1433, 2049, 3306 and 5432 are in nmap's top 100 (every profile). 6379 and
   # 27017 are outside the top 1000: standard lists them (common_ports, never on a site-fragile host), full only when naabu
   # scans every port. In quick, or full without naabu, a Redis or MongoDB box with SSH alone can read network gear.
+  # NEXT 494 r1: NEXT 315's two makers, anchored for the same reason (a test ties the Hyper-V exclusion to both).
   - role: network-device
-    when: { vendor_regex: '(?i)\b(cisco systems|netgear)\b', ports_any: [22], ports_none: [111, 2049, 3306, 5432, 1433, 6379, 27017, 445] }
+    when: { vendor_regex: &cisco_netgear_re '(?i)\b(cisco systems|netgear)\b', ports_any: [22], ports_none: [111, 2049, 3306, 5432, 1433, 6379, 27017, 445] }
+  # NEXT 494 (a): a Hyper-V host. RPC's endpoint mapper (135) with the Hyper-V Virtual Machine Connection service (2179,
+  # vmrdp; Microsoft Learn, IANA): a Windows host acting as a hypervisor. Role only, no probe. It sits AFTER the two
+  # network-device rules: first match wins, so the network-device judgement NEXT 343's tiers read (tiers.py:284, the only
+  # role it reads) stays as on base; the role itself can change here (unknown or linux -> windows). vendor_not_regex also
+  # keeps a network-maker card with 135+2179 and no SSH at unknown rather than calling it windows (a labelling choice, no
+  # tier effect). It sits before linux so a Hyper-V host with OpenSSH is still windows. 135 is in every profile's
+  # top-100; 2179 is in nmap's top 1000 (standard/full) but not quick's top 100, and no extra port list names it: quick
+  # sees it only when the site's own ports: extra lists it (this rule adds no probe).
+  - role: windows
+    when: { ports_all: [135, 2179], vendor_not_regex: [*network_maker_re, *cisco_netgear_re] }
   - role: linux
     when: { ports_any: [22] }
 
@@ -270,6 +288,8 @@ rules:
 # built-in ports_any / ports_all joins the ports stage's extra list (35 ports), except where
 # list_ports is false. BACnet 47808/udp and IPMI 623/udp: not detectable until UDP exists (RZ-3).
 # Vendor lists: check them against real OUI strings (design open question 5).
+# vendor_regex and vendor_not_regex here take ONE string each: a fragile signature may not take the list form a role rule's
+# vendor_not_regex allows (rules.py _check_fragile_when refuses it, fail-closed; review N4).
 fragile:
   # Maker terms are checked against the IEEE MA-L names as oui.csv prints them (research R6); a term
   # that is a substring of other makers' names gets a \b or an anchor. Single quotes: YAML reads \b in

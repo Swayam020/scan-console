@@ -673,10 +673,12 @@ SIGNATURE_NAMES = (                                       # id prefix -> the wor
     ("power", "UPS or power unit"), ("voip", "phone or phone adapter"),
     ("network", "network device"), ("embedded", "embedded device"))
 PING_WORDS = {"missing": "missing", "rejected": "rejected", "no reply": "unanswered"}
-# NEXT 508: Hyper-V is recognised as a likely type by port 2179 (config/likely-roles.yml hyperv-host), so it is not a gap in
-# what is detected. That label is not a safety judgement: the host is probed like Windows unless it is listed as fragile.
-HYPERV_LIMIT = ("Hyper-V hosts are recognised as a likely type by their ports: an otherwise unidentified device with "
-                "2179 open is labelled Windows Hyper-V host. That is only a type read from the ports, not protection: "
+# NEXT 508 + 494: port 2179 identifies Hyper-V as Windows (config/rules.yml: 135+2179 is the firm Windows computer role;
+# config/likely-roles.yml hyperv-host: 2179 alone is the likely label), so it is not a gap in what is detected. Neither is a
+# safety judgement: the host is probed like Windows unless it is listed as fragile.
+HYPERV_LIMIT = ("A device with Hyper-V's connection port (2179) open is identified as Windows: as a Windows computer when "
+                "135 is open too, else labelled a likely Windows Hyper-V host. That is only a type read from the ports, "
+                "not protection: "
                 "the host is probed like Windows unless its address is on the site's fragile list.")
 KNOWN_GAPS = ("Not detected yet: devices seen only over UDP (BACnet, IPMI), Nutanix hosts (Prism, "
               "9440), and switches and firewalls with Dell, HPE or Intel network cards that do not answer ping.")

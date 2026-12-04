@@ -688,8 +688,11 @@ def _diff_event(diff: dict, devices: list[dict], named=None) -> dict:
 # collected before versions (the ports listing, as ports_any/ports_none do; discover's MACs, as vendor_regex does), so they
 # change what is shown after a Stop and never what is probed. Held, a confirmed iPhone would read "Not identified yet" after a
 # Stop where main showed its likely label.
-SAFE_CONDITIONS = frozenset({"ports_all", "ports_any", "ports_none", "ports_only", "mac_private", "vendor_regex", "wazuh",
-                             "wazuh_status", "smbv1", "smb_dc", "tls_ids_any", "tls_severity_at_least", "ssh_fail"})
+# NEXT 494 r1: vendor_not_regex (a role's maker exclusion) reads the same discover-time OUI maker as vendor_regex, so it
+# is safe too: it changes what is shown after a Stop in versions, never what is probed.
+SAFE_CONDITIONS = frozenset({"ports_all", "ports_any", "ports_none", "ports_only", "mac_private", "vendor_regex",
+                             "vendor_not_regex", "wazuh", "wazuh_status", "smbv1", "smb_dc", "tls_ids_any",
+                             "tls_severity_at_least", "ssh_fail"})
 # every condition a role or finding rule may carry (ROLE_CONDITIONS: the role-only ones too, NEXT 332 review 892f29da MUST 1)
 HELD_CONDITIONS = frozenset(rules_mod.ROLE_CONDITIONS) - SAFE_CONDITIONS - {"role_in"}
 
