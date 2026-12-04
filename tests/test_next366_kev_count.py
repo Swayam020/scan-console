@@ -181,3 +181,44 @@ console.log(JSON.stringify({{ pairs: d.items.kevPairs, k: d.kevN, h: d.kevHeld, 
             "createElement: () => ({ remove() {} }), head: { appendChild() {} } };\n")
     out = _node(stub + "(async () => {\n" + src + "\n})();")
     assert out == {"pairs": 1, "k": 0, "h": 0, "off": False}, out
+
+
+# Rules 2/3 (input shapes + caps): the banner-only KEV row counts only where the engine's vuln-kev-banner rule can fire
+# (rules.py _vuln_row_ok): confidence=banner, a status that is not set apart (ruled out / unverified / client-side / disputed),
+# and a real CVE id. Table test: one behaviour, rows as data.
+BANNER_SHAPES = [
+    ("vulnerable banner", {"status": "vulnerable"}, True),
+    ("banner-only status", {"status": "possible, version banner only"}, True),
+    ("ruled out", {"status": "fixed by distro backport"}, False),
+    ("distro-patched unverified", {"status": "distro-patched, unverified"}, False),
+    ("client-side", {"status": "client-side flaw, not on this server"}, False),
+    ("disputed", {"status": "disputed in NVD"}, False),
+    ("not KEV", {"kev": False}, False),
+]
+
+
+@pytest.mark.parametrize("name,over,counts", BANNER_SHAPES, ids=[x[0] for x in BANNER_SHAPES])
+def test_banner_row_shapes_count_only_where_the_rule_can_fire(name, over, counts):
+    """No finding here: this is the extra-pair gate (a banner item the plan dropped). The engine would only have
+    raised vuln-kev-banner for the firing shapes, and then the finding itself counts the CVE once."""
+    banner = {**_banner(D1), **over}
+    py = report_plan.build_plan(DEVS, [], [banner])
+    assert (py.kev_pairs == 1) is counts, (name, py.kev_pairs)
+    bf = {"rule": "vuln-kev-banner", "severity": "medium", "title": "banner", "action": "x",
+          "devices": [{"id": D1, "name": D1}]}
+    with_finding = report_plan.build_plan(DEVS, [bf], [banner])
+    assert with_finding.kev_pairs == 1, (name, with_finding.kev_pairs)   # never double: finding + row + extra
+
+
+@needs_node
+@pytest.mark.parametrize("name,over,counts", BANNER_SHAPES, ids=[x[0] for x in BANNER_SHAPES])
+def test_the_banner_shape_twins_agree(name, over, counts):
+    banner = {**_banner(D1), **over}
+    bf = {"rule": "vuln-kev-banner", "severity": "medium", "title": "banner", "action": "x",
+          "devices": [{"id": D1, "name": D1}]}
+    py = report_plan.build_plan(DEVS, [], [banner])
+    js = _js_plan([banner], [])
+    assert js["pairs"] == py.kev_pairs, (name, js, py.kev_pairs)
+    py2 = report_plan.build_plan(DEVS, [bf], [banner])
+    js2 = _js_plan([banner], [bf])
+    assert js2["pairs"] == py2.kev_pairs, (name, js2, py2.kev_pairs)
