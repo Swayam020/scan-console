@@ -191,7 +191,7 @@ def test_the_airplay_pair_is_apple_only_on_an_apple_card_and_neutral_otherwise()
         assert hit["label"] == "AirPlay receiver"
         # review MF1's wording: a blank or randomized card shows no maker, so no vendor claim
         assert hit["why"].endswith("its network card does not show Apple as the maker")
-        assert role(dev((5000, 7000), vendor, macs)) != "apple-computer"
+        assert role((5000, 7000), vendor, macs) != "apple-computer"
 
 
 @pytest.mark.parametrize("ports", [(62078, 7000), (62078, 7070), (62078, 49152, 7000)],

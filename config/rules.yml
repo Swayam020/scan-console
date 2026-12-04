@@ -52,8 +52,8 @@ roles:
   # NEXT 344 (pen 1 Dec): a Mac. CUPS printer sharing (631) with the AirPlay Receiver pair (5000 and 7000, Apple HT202944) is
   # macOS: tvOS runs no IPP. The card is Apple's, or every MAC is private (macOS gives each Wi-Fi network its own address), as
   # NEXT 332 reads an iPhone's. Before windows and linux: a Mac sharing files (445) or offering Remote Login (22) is a Mac.
-  # Without the card it keeps likely-roles.yml's neutral ipp-only or AirPlay-receiver guesses (NEXT 535: no Apple word
-  # without an Apple card); 5000 + 7000 without 631 on an Apple card keeps likely-roles.yml's apple-airplay (Mac or Apple TV).
+  # Without the card, 631 + 5000 + 7000 gets likely-roles.yml's neutral ipp-only guess (NEXT 535: no Apple word
+  # without an Apple card); 5000 + 7000 without 631 gets apple-airplay on an Apple card, else the neutral airplay-receiver-ports.
   - role: apple-computer
     when: { ports_all: [631, 5000, 7000], vendor_regex: '(?i)^apple\b' }
   - role: apple-computer
