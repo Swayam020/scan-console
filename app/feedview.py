@@ -44,7 +44,7 @@ from scanengine.area_words import (AREA_FILE, AREA_STAGE, BEING, CHECKED, LIVE, 
 from scanengine.authority import FREE_RUN_MAX
 from scanengine.auditlog import audit_files
 from scanengine.engagement import EngagementError, load_engagement
-from scanengine.report import is_plain_file
+from scanengine.report import is_plain_file, plain_fragile_reason
 from scanengine.report_plan import kev_list_missing
 from scanengine.roles import likely_role
 from scanengine.vulnkb.match_banner import parse_cpe
@@ -544,7 +544,10 @@ def _site_meta(sites_root: Path, site: str, status: dict | None, lan: bool = Fal
     # analyst view's Scope page shows it. Not in LAN_SCOPE: the client view gets nothing new
     # (review 44de95f1 SHOULD 1) only when every entry has one: else None, and the page draws no column, so a device the
     # scanner judged is never said to be on the site's list. No record: no auto-fragile host, an empty map is true
-    why = {ip: r.get("why") if isinstance(r, dict) else None for ip, r in record.items()} \
+    # NEXT 511: the analyst views read the same plain words the report prints (report.plain_fragile_reason);
+    # no new field: the map keeps its shape and its validation, only the wording is rendered.
+    why = {ip: plain_fragile_reason(r.get("why")) if isinstance(r, dict) else None
+           for ip, r in record.items()} \
         if isinstance(record, dict) else ({} if record is None else None)
     if why and not all(isinstance(ip, str) and isinstance(w, str) and w.strip() for ip, w in why.items()):
         why = None

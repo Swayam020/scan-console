@@ -654,6 +654,90 @@ def auto_only(auto_fragile, nets: tuple) -> frozenset:
 SITE_LISTED_WORDS = "listed fragile by this site (scope.fragile)"
 
 
+# NEXT 511: the client-facing wording of the facts _fragile_facts records. The engine keeps its own
+# exact words in run.json; the report and the console render these plain ones, each fact once.
+_PORT_LIST = r"[0-9][0-9, +]*"
+_PORT_FACTS = (
+    (re.compile(rf"^only TCP ({_PORT_LIST}) (confirmed open|open)$"), True),
+    (re.compile(rf"^TCP ({_PORT_LIST}) (confirmed open|open)$"), False),
+)
+_NO_ANSWER = (
+    re.compile(rf"^the port check did not confirm TCP ({_PORT_LIST}) open$"),
+    re.compile(rf"^no confirmed TCP ({_PORT_LIST}) open$"),       # runs before NEXT 511
+)
+_SUFFIXES = (re.compile(r" \(an unconfirmed port counts\)$"),
+             re.compile(r" \(judged without the extra-call ports ([0-9, ]+)\)$"))
+
+
+def _ports_of(text: str) -> list[int]:
+    return [int(p) for p in re.split(r"[, +]+", text.strip()) if p]
+
+
+def plain_fragile_reason(why) -> str:
+    """One recorded `why` in client words (NEXT 511): the facts a client needs, each once. Old and
+    new engine wording both parse; an unknown fact is kept as written. Port facts merge (a
+    ports_only and a ports_any naming the same ports are one fact), a confirmed sighting beats an
+    unconfirmed one, and "the port check did not confirm ... open" is said about the port check, not
+    about the rule's confirmed set. Suffixes about the two passes stay at the end."""
+    if not isinstance(why, str) or not why.strip():
+        return ""
+    tail = []
+    for rx in _SUFFIXES:
+        m = rx.search(why)
+        if m:
+            tail.append(m.group(0).strip())
+            why = why[:m.start()] + why[m.end():]
+    ports: list | None = None          # [only, confirmed, plus, [ports in first-seen order]]
+    no_answer: list[int] | None = None
+    order: list = []                   # "ports" / "no_answer" slot, or the other fact itself
+
+    def add(dst: list[int], text: str) -> None:
+        for port in _ports_of(text):
+            if port not in dst:
+                dst.append(port)
+
+    for fact in why.split("; "):
+        if fact in ("no TCP port confirmed open", "no TCP port open"):
+            if ports is None:
+                ports = [False, False, False, []]
+                order.append("ports")
+            ports[0] = True
+            ports[1] = ports[1] or fact == "no TCP port confirmed open"
+            continue
+        hit = next(((rx, only) for rx, only in _PORT_FACTS if rx.match(fact)), None)
+        if hit:
+            (rx, only), m = hit, hit[0].match(fact)
+            if ports is None:
+                ports = [False, False, False, []]
+                order.append("ports")
+            ports[0] = ports[0] or only
+            ports[1] = ports[1] or m.group(2) == "confirmed open"
+            ports[2] = ports[2] or "+" in rx.pattern
+            add(ports[3], m.group(1))
+            continue
+        none = next((rx for rx in _NO_ANSWER if rx.match(fact)), None)
+        if none:
+            if no_answer is None:
+                no_answer = []
+                order.append("no_answer")
+            add(no_answer, none.match(fact).group(1))
+            continue
+        if fact not in order:
+            order.append(fact)
+    words = []
+    for slot in order:
+        if slot == "ports":
+            names = (" + " if ports[2] else ", ").join(map(str, ports[3]))
+            words.append(("no TCP port confirmed open" if ports[1] else "no TCP port open") if not names
+                         else f"{'only ' if ports[0] else ''}TCP {names} "
+                              f"{'confirmed open' if ports[1] else 'open'}")
+        elif slot == "no_answer":
+            words.append(f"the port check did not confirm TCP {', '.join(map(str, no_answer))} open")
+        else:
+            words.append(slot)
+    return "; ".join(words) + (" " + " ".join(tail) if tail else "")
+
+
 def fragile_reason(auto_fragile, nets: tuple, ips) -> str | None:
     """Why a fragile device is fragile, in the words the console host page shows (DQ2,
     PEN-RECS-24N-2). The site's own scope.fragile (`nets`) wins: a device with any site-listed
@@ -677,8 +761,10 @@ def fragile_reason(auto_fragile, nets: tuple, ips) -> str | None:
         return f"treated as fragile because {FALLBACKS[entries[0]['signature']][0]}"
     sig, why = real[0].get("signature"), real[0].get("why")
     words = _signature_name(sig) if isinstance(sig, str) and sig else "signature not recorded"
-    return (f"judged fragile by the scanner: {words}"
-            + (f" ({why})" if isinstance(why, str) and why else ""))
+    # NEXT 511: `why` is the engine's raw rule text (run.json keeps it for the record, Appendix J).
+    # The client reads the reason in plain words; facts already stated are stated once.
+    plain = plain_fragile_reason(why)
+    return f"judged fragile by the scanner: {words}" + (f" ({plain})" if plain else "")
 
 
 def auto_rows(run: RunState, nets: tuple) -> list[dict]:
@@ -694,8 +780,10 @@ def auto_rows(run: RunState, nets: tuple) -> list[dict]:
             # r7d (safety review ab12f846 MUST-2): a fallback's `why` is the classifier's own failure text (pipeline.py: the
             # exception, the head of the ports stage's reason); main prints the fixed cause words, Appendix J the raw text
             fallback = isinstance(sig, str) and sig in FALLBACKS
+            # NEXT 511: main prints the facts in plain words (raw stays for Appendix J's fallback rows)
             out.append({"ip": ip, "signature": sig, "signature_name": _signature_name(sig),
-                        "why": FALLBACKS[sig][0][:1].upper() + FALLBACKS[sig][0][1:] if fallback else raw,
+                        "why": FALLBACKS[sig][0][:1].upper() + FALLBACKS[sig][0][1:] if fallback
+                        else plain_fragile_reason(raw),
                         "raw_why": raw if fallback else None})
     return out
 
