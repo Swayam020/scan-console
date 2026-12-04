@@ -215,10 +215,13 @@ def _unconfirmed(hit: dict) -> dict:
 
 def _hit_name(hit: dict, device: dict | None) -> str:
     """NEXT 397: the name a finding file stored for a hit; one that is only a service word of the device's own ports (an older
-    file kept a certificate's "jgroups") is read again from the device, else the address."""
+    file kept a certificate's "jgroups") is read again from the device, else the address. NEXT 505: a stored product name
+    (an older file kept a certificate's "AnyDesk Client") is read again the same way, so a rebuilt report does not print it."""
     name = hit.get("name") or ""
-    if device is not None and isinstance(name, str) and name.strip().lower() in devname.service_words(device):
-        name = devname.best_name(device)
+    if isinstance(name, str) and name.strip() and (
+            devname.is_product_name(name)
+            or (device is not None and name.strip().lower() in devname.service_words(device))):
+        name = devname.best_name(device) if device is not None else ""
     return name or hit["id"]
 
 
