@@ -469,9 +469,12 @@ def _previous_devices(run_dir: Path | None, previous) -> int | None:
 
 
 def _changes_gap(diff) -> str | None:
-    """Why the previous run was no baseline (diff.json's `previous_why`), only when it is one of the engine's own words."""
+    """Why the previous run was no baseline (diff.json's `previous_why`), only when it is one of the engine's own words.
+    NEXT 533: the one such word that names a file reads in client words here too (the same words count_cell uses)."""
     why = diff.get("previous_why") if isinstance(diff, dict) else None
-    return why if diff_gap_text_ok(why) else None
+    if not diff_gap_text_ok(why):
+        return None
+    return why.replace("run.json is unreadable", "run record is unreadable")
 
 
 def _site_scope(site: Site) -> dict:
@@ -525,6 +528,44 @@ def _stage_times(run: RunState) -> list[dict]:
     return rows
 
 
+# NEXT 533: the fixed words the engine writes for a stage count, read once for the main report only. The engine's
+# own record (run.json / the annex's Appendix J) keeps the exact words; these are the same facts in client words.
+# Keyed by the raw engine value; the writer's test reads every one of these from its source.
+FIXED_VALUE_WORDS = {
+    # pipeline.py HV_OFF / _hand_off (hv_skipped)
+    "the hypervisor check is off for this site (site.yml hypervisor_read)":
+        "the hypervisor check is off for this site",
+    "read once already (run.json hypervisor)":
+        "read once already (this run's hypervisor record)",
+    "no versions stage in this run to back a clear up":
+        "no version check in this run to confirm this host's all-clear",
+    # webcarry.load_baseline (carry_note)
+    "nuclei template filter not recorded for this run (a template safety list is unreadable)":
+        "web check filter not recorded for this run (the web check's exclusion list is unreadable)",
+}
+
+
+def client_fixed_words(value: str) -> str:
+    """One fixed-word engine value in client words for the main report: the same fact, with no file name,
+    run.json key or module/tool name. A value not in the table is returned unchanged (the caller has
+    already proved it is one of the engine's own fixed words)."""
+    return FIXED_VALUE_WORDS.get(value, value)
+
+
+def client_give_up_words(value: str) -> str:
+    """`give_up_check` in client words: giveups.version_check's "not checked for this version
+    (<tool> <version>)" becomes "not checked for version <version> of <the tool>" (an unrecorded
+    version reads "an unrecorded version"); the other fixed reasons (a missing target list) only
+    need the tool names in client words."""
+    m = re.fullmatch(r"not checked for this version \(([^()]+) ([^()]*)\)", value)
+    if m:
+        tool = client_text(m.group(1))
+        version = m.group(2)
+        return (f"not checked for an unrecorded version of {tool}" if version == "unknown"
+                else f"not checked for version {version} of {tool}")
+    return client_text(value)
+
+
 def _scanner_load(run: RunState) -> dict | None:
     """NEXT 514: section 7's line for a scan that started a stage while one or more of the scanning
     computer's load averages were above the machine's core count (S2). The load and core count are the ones each stage
@@ -575,7 +616,7 @@ def _give_up_gaps(counts) -> dict:
     carried = [r for r in rows("web") if r.get("carried_from") and type(r.get("port")) is int]
     machines = sorted({r["ip"] for stage in ("ports", "versions") for r in rows(stage)},
                       key=lambda ip: tuple(int(x) if x.isdigit() else 0 for x in ip.split(".")))
-    unchecked = [(label, counts(stage)["give_up_check"])
+    unchecked = [(label, client_give_up_words(counts(stage)["give_up_check"]))
                  for stage, label in (("web", "Web check"), ("ports", "Port check"),
                                       ("versions", "Version check"))
                  if isinstance(counts(stage).get("give_up_check"), str)]
@@ -1875,7 +1916,9 @@ COUNT_LABELS = {
     "hv_confirmed": ("hypervisor confirmed", "hypervisors confirmed"),
     "hv_error": ("hypervisor check problem", "hypervisor check problems"),
     "hv_skipped": ("hypervisor check skipped", "hypervisor checks skipped"),
-    "hv_estimate_s": ("estimated hypervisor check second", "estimated hypervisor check seconds"),
+    # NEXT 533: a number is a quantity of time; "1 second estimated for ..." reads as one,
+    # where "1 estimated hypervisor check second" reads as a count of a thing called a second
+    "hv_estimate_s": ("second estimated for the hypervisor check", "seconds estimated for the hypervisor check"),
     "hv_reads_s": ("second spent reading hypervisor data", "seconds spent reading hypervisor data"),
     "carried_from": ("earlier run used", "earlier runs used"),
     "carried_findings": ("web check match carried over", "web check matches carried over"),
@@ -1917,7 +1960,7 @@ def _client_count_value(key, value: str) -> str:
         return COUNT_VALUE_WORDS[key].get(value, client_text(CAPPED) if value == CAPPED else value)
     if key in COUNT_VALUE_WORDS:
         return COUNT_VALUE_WORDS[key].get(value, value)
-    out = value
+    out = client_fixed_words(value)
     # fixed engine phrases before the generic tool-name substitution, so "Pass A tag map" does not read "the first web
     # check check list" and "nuclei.jsonl" does not become "the web check.jsonl"
     for old, new in (("Pass A tag map", "first web check list"), ("Pass B tag map", "second web check list"),
@@ -1926,6 +1969,9 @@ def _client_count_value(key, value: str) -> str:
                      ("nuclei version", "web check version"), ("nuclei.jsonl", "web check results"),
                      ("httpx.json", "web page results"), ("web-services.json", "web services results"),
                      ("nuclei lines", "web check lines"),
+                     # NEXT 533: the one run-naming carry_note value that names a file
+                     ("unreadable run.json", "unreadable run record"),
+                     ("run.json is unreadable", "run record is unreadable"),
                      ("ran nuclei", "ran the web check"), ("run nuclei", "run the web check"),
                      ("did not run nuclei", "did not run the web check"),
                      ("has no nuclei", "has no web check"), ("no nuclei", "no web check"),
