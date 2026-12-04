@@ -90,6 +90,11 @@
       <span class="badge accepted">accepted until {{ f.accepted.until }}</span>
       {% endif %}</p>
     <p class="detail">{{ f.action }}</p>
+    {% if f.key_note %}
+    {# NEXT 455: the same words the scan report prints after "Key:" in its Where cell, escaped like
+       every other run-file string on the card; a finding with none shows no key line. #}
+    <p class="detail">Key: {{ f.key_note }}</p>
+    {% endif %}
     {% if f.devices %}
     {# A device this run never named is linked by its address, which is still a way to the page that
        says why nothing named it. Where a finding is excepted on only some of its devices the date
