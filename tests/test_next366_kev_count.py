@@ -222,3 +222,32 @@ def test_the_banner_shape_twins_agree(name, over, counts):
     py2 = report_plan.build_plan(DEVS, [bf], [banner])
     js2 = _js_plan([banner], [bf])
     assert js2["pairs"] == py2.kev_pairs, (name, js2, py2.kev_pairs)
+
+
+def test_the_report_figure_is_one_for_a_finding_and_a_version_group_on_one_device(tmp_path):
+    """The full report path (build_context -> plan_of), not only build_plan: the client figure is 1."""
+    import test_report_context as trc
+    from scanengine.report import build_context
+    from scanengine.site import load_site
+    trc.make_site(tmp_path)
+    site = load_site(trc.SITE, root=tmp_path)
+    dev = trc.device("192.0.2.10", netbios="HOST01", role="server",
+                     ports=[trc.port(22, service="ssh", product="OpenSSH 8.9p1")])
+    finding = {"rule": "vuln-kev-confirmed", "severity": "critical",
+               "title": "Known-exploited CVE (CISA KEV) confirmed", "action": "Patch.",
+               "devices": [{"id": "192.0.2.10", "name": "HOST01"}]}
+    row = {"device": "192.0.2.10", "port": 22, "cve": "CVE-2099-0001", "cvss": 9.8, "kev": True,
+           "confidence": "distro", "status": "vulnerable", "source": "oval", "epss": 0.1,
+           "nuclei_hint": False, "cvss_version": "3.1"}
+    files = {"inventory.json": [dev],
+             "findings.json": {"findings": [finding], "rule_errors": []},
+             "vulns.json": {"knowledge_base": {"nvd": "2026-11-14", "kev": "2026-11-14", "epss": "2026-11-14",
+                                              "line": "KB"}, "vulns": [row], "ruled_out": []}}
+    ctx = build_context(trc.plant(tmp_path, artefacts=trc.run_files(files),
+                                  stages={**trc.STAGES, "vulns": trc.StageState(state="done")}), site, trc.NOW)
+    assert [i["key"] for i in ctx["plan"]["items"]] == ["f:vuln-kev-confirmed", "v:OpenSSH 8.9p1"]
+    assert ctx["plan"]["kev_fixes"] == 2                       # two fix lines
+    assert ctx["plan"]["kev"] == 1                            # one CVE on one device
+    g = next(x for x in ctx["glance"] if x["key"] == "kev")
+    assert g["value"] == 1
+    assert "once per device" in g["means"]
