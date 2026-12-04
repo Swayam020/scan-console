@@ -377,7 +377,7 @@ def test_a_start_while_a_scan_runs_is_busy(e2e, roots):
     assert len(e2e.launcher.calls) == 2 and run_folders(runs) == {(KEY, run_id)}
     child = e2e.launcher.procs[-1]
     assert child.poll() is None
-    assert e2e.manager.stop(KEY, run_id)
+    assert e2e.stop_without_a_deadline(KEY, run_id)
     assert wait_until(lambda: child.poll() is not None, WAIT)
     assert wait_until(lambda: json.loads((runs / KEY / run_id / "run.json").read_text())["state"] == "stopped", WAIT)
     assert e2e.wait_phase("answered")["answer_id"] == run_id
