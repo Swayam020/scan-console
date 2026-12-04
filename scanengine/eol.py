@@ -16,6 +16,7 @@ from pathlib import Path
 
 import yaml
 
+from scanengine import devname
 from scanengine.parsers import RUN_ID_TEXT, nuclei_lines
 from scanengine.scope import ip_key
 
@@ -176,8 +177,7 @@ def apply(findings, devices: list, run_dir: Path, started) -> list:
     devs = [d for d in devices if isinstance(d, dict) and isinstance(d.get("id"), str)]
     names = {}
     for d in devs:
-        n = d.get("names") if isinstance(d.get("names"), dict) else {}
-        names[d["id"]] = next((x for x in (n.get("netbios"), n.get("rdp"), *(n.get("tls") or [])) if x), "")
+        names[d["id"]] = devname.best_name(d)
     grouped: dict[tuple, list] = {}
     for slug, cycle, dev, where in _seen(devs, run_dir, table):
         ended = table[slug]["cycles"].get(cycle)

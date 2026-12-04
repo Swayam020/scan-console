@@ -37,7 +37,7 @@ import yaml
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
-from scanengine import (acktext, certs, hvwords, exceptions as site_exceptions, report_vulns, roles as role_rules,
+from scanengine import (acktext, certs, devname, hvwords, exceptions as site_exceptions, report_vulns, roles as role_rules,
                         textscrub, unclassified, vulns)
 from scanengine.diff import gap_text_ok as diff_gap_text_ok
 from scanengine.estimate import duration_text, over_twice
@@ -150,8 +150,7 @@ def _cert_day(site: Site | None):
 
 def _device_name(device: dict) -> str:
     """The best name the run has for a device, falling back to the address it is known by."""
-    n = device.get("names") or {}
-    return n.get("netbios") or n.get("rdp") or (n.get("tls") or [""])[0] or device["id"]
+    return devname.best_name(device) or device["id"]
 
 
 def _kpis(devices: list[dict], findings: list[dict], wazuh: dict | None, is_fragile=None) -> dict:
@@ -214,6 +213,15 @@ def _unconfirmed(hit: dict) -> dict:
     return {"unconfirmed_ports": ports} if ports else {}
 
 
+def _hit_name(hit: dict, device: dict | None) -> str:
+    """NEXT 397: the name a finding file stored for a hit; one that is only a service word of the device's own ports (an older
+    file kept a certificate's "jgroups") is read again from the device, else the address."""
+    name = hit.get("name") or ""
+    if device is not None and isinstance(name, str) and name.strip().lower() in devname.service_words(device):
+        name = devname.best_name(device)
+    return name or hit["id"]
+
+
 def _expand_findings(findings: list[dict], devices: list[dict], items: list,
                      today: date) -> list[dict]:
     """Worst first, each hit carrying the addresses its device answered on as well as the name, and
@@ -227,7 +235,7 @@ def _expand_findings(findings: list[dict], devices: list[dict], items: list,
     expanded = []
     for f in findings:
         rule = str(f.get("rule") or "")
-        hits = [{"id": h["id"], "name": h.get("name") or h["id"],     # a nameless host: the address
+        hits = [{"id": h["id"], "name": _hit_name(h, by_id.get(h["id"])),     # a nameless host: the address
                  "ips": by_id.get(h["id"], {}).get("ips", [h["id"]]),
                  "accepted": site_exceptions.status(items, rule, h["id"], today)}
                 | _unconfirmed(h) for h in f["devices"]]
