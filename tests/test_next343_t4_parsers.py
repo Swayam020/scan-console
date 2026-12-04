@@ -710,6 +710,7 @@ def _patterns():
     out = [v for v in vars(lightjudge).values() if isinstance(v, re.Pattern)]
     for table in (lightjudge.OT_MEDICAL_TEXT, lightjudge.PROMOTION_PATTERNS):
         out += [row.regex for row in table]
+    out += [regex for _row, regex in lightjudge._HOLD_PATTERNS]      # NEXT 459: the hold's IGNORECASE compiles
     return out
 
 

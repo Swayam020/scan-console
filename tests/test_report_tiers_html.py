@@ -554,11 +554,15 @@ def test_a_host_shows_at_most_the_cap_highest_first_and_counts_the_rest():
 
 
 def test_the_page_says_what_the_cap_left_out(tmp_path, site):
+    """NEXT 469: the annex lists every per-host row. The raw-context cap is pinned by
+    test_a_host_shows_at_most_the_cap_highest_first_and_counts_the_rest."""
     body = plain(hosts_body(_page(tmp_path, site, _many(HOST_ROW_CAP + 4) + [LOW_NOFIX], [])))
-    assert "5 more for this host in the CSV export (scan export-cves)" in body   # 15 rows now: 14 likely + LOW_NOFIX (2099)
+    assert "more for this host" not in body
     assert "see Appendix G" not in body
-    # the cap cuts the five lowest rows by CVSS (3000-3004), never the 5.3 no-fix row
-    assert "CVE-2026-2099" in body and "CVE-2026-3000" not in body
+    # all 15 rows print, including the five lowest CVSS ids the main-page cap used to cut
+    assert "CVE-2026-2099" in body and "CVE-2026-3000" in body
+    for i in range(HOST_ROW_CAP + 4):
+        assert f"CVE-2026-{3000 + i}" in body
 
 
 NGINX = "nginx 1.0"

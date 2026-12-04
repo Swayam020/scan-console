@@ -51,7 +51,7 @@ def test_the_words_are_fixed():
     assert NOT_CHECKED == "not checked: time"
     assert PING_NOT_SENT == "ping not sent: no answer at baseline"
     assert hj.PING_NO_BASELINE == "ping not sent: no baseline ping"          # r1 (safety r0 N5)
-    assert hj.NOT_CHECKED_ERROR == "not checked: error"                       # r1 (safety r0 S1)
+    assert hj.NOT_CHECKED_ERROR == "not checked: internal error"              # r1 (safety r0 S1); T7b B4 words
     assert (ANSWERED, LOST) == ("answered", "lost")
     assert (ANSWERING, ENTIRELY) == ("answering", "stopped answering entirely")
 

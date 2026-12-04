@@ -33,6 +33,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import yaml
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
@@ -45,6 +46,7 @@ from scanengine.intensity import (KEYS, NMAP_HOSTGROUP_MAX, PRESETS, Intensity, 
 from scanengine.inventory import (agent_active, agent_not_reporting, agent_status, agent_status_text,
                                   agent_status_unknown, fleet)
 from scanengine.rules import SEVERITIES
+from scanengine import auditlog
 from scanengine.run import COUNTS_NOT_SHOWN, RunState, left_out_labels, run_id_ok
 from scanengine.scope import ip_key, parse_ipv4
 from scanengine.site import REPORT_TEXT_DEFAULTS, Site, Theme
@@ -949,7 +951,10 @@ def _appendices(devices: list[dict], not_exact: list | None = None) -> tuple[lis
     return inventory, versions, web
 
 
-WEB_TABLE_CAP = 200     # NEXT 363: Appendix C's web-service table prints this many rows, then "and N more web services"
+# NEXT 473 (pen override, 3 Dec, of the brief's 3x rule; ruling 469-COST-3D: the annex is the full technical record):
+# Appendix C lists every web service, no cap. The cost check on 2000 made-up services measured render_annex 8.5 ms with
+# the old 200-row cap vs 35.2 ms uncapped (4.15x; repeat 7.8 -> 34.4 ms, 4.43x), annex HTML 843 KB -> 1.15 MB: negligible
+# beside a scan, so the rows are not capped (the measurements are pinned in tests/test_next473_appendix_c_full.py).
 WEB_TITLE_MAX = 80      # a page title is the host's own words and can be any length: cut at this many characters
 _CTRL = textscrub.CTRL      # NEXT 353: one shared scrub (scanengine/textscrub.py); NEXT 385 widened it there
 # NEXT 385 (363 review note 7): a stage reason is the engine's own text, but a tool or file problem can name a path on the
@@ -974,8 +979,9 @@ def _web_text(value, limit: int | None = None) -> str:
 def _web_services(devices: list[dict], run: RunState, is_fragile=None, httpx_missing: bool = False) -> dict:
     """NEXT 363: one row per web service httpx answered (the device record's `http`, the rows the device page shows), by host
     address then URL: host, URL, status, server, technology, title. A row whose URL host is itself a fragile address is
-    dropped (no probe reaches one); the device's other addresses keep theirs. Capped; `more` is the rest. `state`/`reason`
-    are the web stage's, so the note says why there is no table (absent = not in this run's profile)."""
+    dropped (no probe reaches one); the device's other addresses keep theirs. Every row is listed: the annex is the full
+    record (NEXT 473). `state`/`reason` are the web stage's, so the note says why there is no table (absent = not in this
+    run's profile)."""
     rows = []
     for d in devices:
         if not isinstance(d.get("http"), list):
@@ -998,7 +1004,7 @@ def _web_services(devices: list[dict], run: RunState, is_fragile=None, httpx_mis
                          "title": _web_text(h.get("title"), WEB_TITLE_MAX)})
     rows.sort(key=lambda r: (ip_key(r["id"]), r["url"]))      # stable: host address, then URL
     stage = run.stages.get("web")
-    return {"rows": rows[:WEB_TABLE_CAP], "more": max(0, len(rows) - WEB_TABLE_CAP),
+    return {"rows": rows,
             "state": stage.state if stage else "absent",
             "reason": client_text(no_paths(stage.reason)) if stage and stage.reason else None,
             "httpx_missing": httpx_missing}
@@ -1281,7 +1287,13 @@ CHROME_ENV = "CHROME_PATH"            # a machine whose browser is not on PATH p
 # The four names the plan pins, in order: a Debian/Ubuntu box with the Google package, the same
 # package's other name, the distro build, and the distro build's other name.
 CHROME_NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
-NO_CHROME = "no Chrome found: install google-chrome or chromium, or point CHROME_PATH at one"
+# NEXT 438: the browser a machine keeps outside PATH, named once in config (chrome_path), so neither the console nor
+# `scan run` needs CHROME_PATH set by hand. CHROME_PATH still wins; a configured path that is not an executable regular
+# file is passed over for the four names, never used.
+CHROME_CONFIG = Path(__file__).resolve().parents[1] / "config" / "report.yml"
+CHROME_LOCAL_CONFIG = Path(__file__).resolve().parents[1] / "config" / "report.local.yml"
+NO_CHROME = ("no Chrome found: install google-chrome or chromium, set chrome_path in config/report.local.yml, "
+             "or point CHROME_PATH at one")
 # The print flags are pinned by the plan and take no caller input: no GPU (a headless box has no
 # useful one), no sandbox (the browser is started by a scan user, not by a desktop session), no
 # browser-drawn header or footer (the page numbers come from the CSS `@page` margin boxes), and a
@@ -1557,6 +1569,14 @@ def _looked(ctx: dict, stage: str, rows: int) -> int | str:
     return rows if done or rows else "not checked"
 
 
+def _vulns_for_annex(vulns: dict | None) -> dict:
+    """The tables the annex prints and counts: the uncapped `annex` copy when `vulns_context`
+    built one, otherwise the same dict the main pages read (an older or failed context)."""
+    if isinstance(vulns, dict) and isinstance(vulns.get("annex"), dict):
+        return {**vulns, **vulns["annex"]}
+    return vulns or {}
+
+
 def annex_index(ctx: dict) -> list[dict]:
     """The annex's first page: one line per section, with what its section holds, or the word that says why it holds
     none (SPEC honesty rules: a missing input reads "not checked" / "not recorded", never 0):
@@ -1570,7 +1590,7 @@ def annex_index(ctx: dict) -> list[dict]:
     The CVE detail counts hosts (its per-host view lists every tier); B counts its service-version rows (its title), not
     the exposed-services table it also prints; every other section counts the rows it prints, a capped block its printed
     rows plus the `more` it left out."""
-    vulns, smb, tls_ssh, fleet = ctx.get("vulns"), ctx["appendix_smb"], ctx["appendix_tls_ssh"], ctx.get("fleet")
+    vulns, smb, tls_ssh, fleet = _vulns_for_annex(ctx.get("vulns")), ctx["appendix_smb"], ctx["appendix_tls_ssh"], ctx.get("fleet")
     vdone = bool(vulns) and not vulns.get("unreadable") and vulns.get("status") == "done"
     vword = "unreadable" if vulns and vulns.get("unreadable") else "not checked"
     tls, ssh = tls_ssh["tls_checked"], tls_ssh["ssh_checked"]
@@ -1599,12 +1619,17 @@ def annex_index(ctx: dict) -> list[dict]:
 
 def render_annex(ctx: dict, theme: Theme | None = None) -> str:
     """The technical annex (annex.html): the same context as the main report, every table behind it, one standalone
-    printable page in the v2 look (`v2_css`, report-parts.html), with the same escaping as `render_main`. No figure is counted here that the
-    context did not count; `annex_index` only adds up the rows the context holds."""
-    names = {row["id"]: row["name"] for row in ctx["appendix_inventory"]}
-    annex = annex_index(ctx)
+    printable page in the v2 look (`v2_css`, report-parts.html), with the same escaping as `render_main`. When
+    `vulns_context` built an uncapped `annex` copy (NEXT 469), the annex prints and counts that copy; the main
+    pages keep the capped keys. No figure is counted here that the annex view did not count."""
+    page = ctx
+    v = ctx.get("vulns")
+    if isinstance(v, dict) and isinstance(v.get("annex"), dict):
+        page = {**ctx, "vulns": _vulns_for_annex(v)}
+    names = {row["id"]: row["name"] for row in page["appendix_inventory"]}
+    annex = annex_index(page)
     return _ENV.get_template("report-annex.html").render(
-        ctx, names=names, annex=annex, sec={row["letter"]: row for row in annex}, v2_css=v2_css(ctx["meta"], theme),
+        page, names=names, annex=annex, sec={row["letter"]: row for row in annex}, v2_css=v2_css(page["meta"], theme),
         guess_heading=GUESS_HEADING, guess_caption=GUESS_CAPTION,
         counts_not_shown=COUNTS_NOT_SHOWN,          # r7e (NIT-9): no reader prints these keys (run.py), Appendix J neither
         confirmed_words=report_main.CONFIRMED_WORDS,   # NEXT 317: the annex prints "Confirmed" too, so it says what it means
@@ -1623,13 +1648,51 @@ def _logo_or_none(theme: Theme | None) -> str | None:
         return None
 
 
+def _chrome_path_in(config: Path) -> str | None:
+    """The raw `chrome_path` string from one YAML file, or None when the file is missing, unreadable,
+    or the key is blank or not a string."""
+    try:
+        doc = yaml.safe_load(config.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError):
+        return None
+    path = doc.get("chrome_path") if isinstance(doc, dict) else None
+    if not isinstance(path, str) or not path.strip():
+        return None
+    return path.strip()
+
+
+def configured_chrome(config: Path | None = None, local: Path | None = None) -> str | None:
+    """`chrome_path` when it names an executable regular file, else None (NEXT 438 / 443): no file, a
+    file that is not YAML, no key, a key that is not a string, or a path that is gone or not executable are all the same
+    nothing, so the lookup goes on to the four names and a print with none says NO_CHROME.
+
+    With no arguments, `config/report.yml` is read first and `config/report.local.yml` (git-ignored)
+    overlays it when present. An explicit `config` (tests) is that file alone, unless `local` is also
+    given. Only an absolute path is used (r0 #6): the console and the engine run from different folders."""
+    if config is None and local is None:
+        files = (CHROME_CONFIG, CHROME_LOCAL_CONFIG)
+    else:
+        files = tuple(p for p in (config, local) if p is not None)
+    path = None
+    for src in files:
+        value = _chrome_path_in(src)
+        if value is not None:
+            path = value
+    if path is None or not os.path.isabs(path):
+        return None
+    return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
+
+
 def find_chrome() -> str | None:
     """The browser to print with, or None: `CHROME_PATH` wins — a blank one is no path, so it means
-    the same as an unset one — and otherwise the four names are looked for in order. None is an
-    answer, not a failure: the caller says in words that this machine cannot print."""
+    the same as an unset one — then `chrome_path` from config/report.yml overlaid by
+    config/report.local.yml (NEXT 443), and otherwise the four names are
+    looked for in order. None is an answer, not a failure: the caller says in words that this machine cannot print."""
     path = os.environ.get(CHROME_ENV)
     if path:
         return path
+    if (configured := configured_chrome()) is not None:
+        return configured
     for name in CHROME_NAMES:
         found = shutil.which(name)
         if found:
@@ -1752,6 +1815,48 @@ ANNEX_HTML, ANNEX_PDF = "annex.html", "annex.pdf"
 def annex_paths(run_dir: Path) -> tuple[Path, Path]:
     """Where a run's technical annex is: fixed names in the run folder, beside report.html and report.pdf (plan C3)."""
     return run_dir / ANNEX_HTML, run_dir / ANNEX_PDF
+
+
+REMADE_EVENT = "report_remade"
+REMADE_RESULT = "REPORT-REMADE"          # r0 #7: the scope page's audit tail reads result/tool/reason
+REMADE_REASON = "the report was made again; the report stage had failed: "
+
+
+def record_remade(run_dir: Path, site: str, now: datetime) -> bool:
+    """NEXT 438 / 443: after a print that made the PDFs (`scan report`, the console's re-print), a finished run whose report
+    stage says `failed` now says `done`. The audit line comes first, keeping the failure's own words, so run.json never
+    says done without the log saying when and why. Only `stages.report` in the raw run.json is patched (a JSON load, that
+    one key changed, an atomic write): keys a newer minor wrote are kept. A run that is still running is left alone.
+    What keeps a writer off run.json here is the caller's per-run print lock (held
+    across the print and this call) and the `running` check on run.json read again here: the site lock the callers also
+    hold is shared and only keeps a purge out, and an engine does not write run.json after its final save. True when it
+    changed; an audit or run.json that cannot be written raises OSError, and run.json then still says failed. An audit
+    line written before a run.json save that failed is kept: a second try writes a second line (r0 #5, accepted)."""
+    path = run_dir / "run.json"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+    if not isinstance(raw, dict) or raw.get("state") == "running":
+        return False
+    stages = raw.get("stages")
+    if not isinstance(stages, dict):
+        return False
+    stage = stages.get("report")
+    if not isinstance(stage, dict) or stage.get("state") != "failed":
+        return False
+    auditlog.append(run_dir.parent / auditlog.AUDIT, {     # `run` is the folder name, as the guard writes it (r0 #3)
+        "ts": now.astimezone(timezone.utc).isoformat(timespec="seconds"), "event": REMADE_EVENT,
+        "result": REMADE_RESULT, "tool": "report", "site": site, "run": run_dir.name, "was": "failed",
+        "reason": f"{REMADE_REASON}{stage.get('reason')}"})
+    updated = dict(stage)
+    updated["state"] = "done"
+    updated["reason"] = None
+    stages = dict(stages)
+    stages["report"] = updated
+    raw["stages"] = stages
+    _write_text_atomic(path, json.dumps(raw, indent=1))
+    return True
 
 
 def generate(run_dir: Path, site: Site | None, now: datetime,

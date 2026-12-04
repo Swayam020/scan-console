@@ -22,11 +22,23 @@ def tools():
             for n in ("nuclei", "httpx")}
 
 
+def _services(rows):
+    """The base run's web-services.json as a GIVEUP-1-era run writes it: every service its nuclei
+    checked clean. NEXT 457 r1: a record without `gave_up` reads as not known and is rescanned, so
+    the fixture must say what such a run said."""
+    return {webcarry.service_url({"scheme": r["scheme"], "ip": r["host"], "port": r["port"],
+                                  "name": r.get("name")}):
+            {"fingerprint": webcarry.fingerprint(r), "checked_in": BASE,
+             "checked_at": "2026-11-13T10:00:00+05:30", "carried_from": None, "gave_up": False}
+            for r in rows}
+
+
 def setup(tmp_path, base_rows=None, base_lines=None, base=True, web_counts=None):
     root = tmp_path / "site"
     if base:
-        make_run(root, BASE, httpx=base_rows if base_rows is not None
-                 else [hx(), hx(ip="192.0.2.3")], nuclei=base_lines or [], ports=PORTS, web_counts=web_counts)
+        rows = base_rows if base_rows is not None else [hx(), hx(ip="192.0.2.3")]
+        make_run(root, BASE, httpx=rows, nuclei=base_lines or [], ports=PORTS, web_counts=web_counts,
+                 services=_services(rows))
     run_dir = root / RUN
     run_dir.mkdir(parents=True)
     (run_dir / "ports.json").write_text(json.dumps(PORTS))
@@ -119,7 +131,8 @@ def test_host_partly_rescanned_does_not_carry_its_non_web_findings(tmp_path):
     rows = [hx(), hx(port=8080)]
     root = tmp_path / "site"
     ports = {"192.0.2.2": [{"port": 22}, {"port": 80}, {"port": 8080}]}
-    make_run(root, BASE, httpx=rows, nuclei=[nl("a"), nl("ssh-weak", port=22)], ports=ports)
+    make_run(root, BASE, httpx=rows, nuclei=[nl("a"), nl("ssh-weak", port=22)], ports=ports,
+             services=_services(rows))
     run_dir = root / RUN
     run_dir.mkdir()
     write_hosts(run_dir, MACS)

@@ -27,7 +27,9 @@ OVAL version mapping (documented for Task 8):
 - Any other evr operation, unresolved test, or missing package name drops
   the definition (counted) — we do not guess a fixed_version.
 - Each import replaces what that (release, kind) held before, in one
-  transaction, so a withdrawn definition disappears.
+  transaction, so a withdrawn definition disappears. A feed that yields no
+  interpretable row at all is refused: the old rows and meta stay, and the
+  feed counts as failed for that release (NEXT 452).
 - USN ids are taken from metadata references with source="USN" (and are
   expected when kind=="usn"). CVE ids come from source="CVE" references.
 
@@ -85,7 +87,8 @@ LICENSE_MAX_BYTES = 1024 * 1024
 
 
 class OvalFormatError(ValueError):
-    """A downloaded OVAL feed yielded no interpretable definitions."""
+    """A downloaded OVAL feed yielded no interpretable definitions. The import is refused: the
+    feed's previous rows and its meta row are left as they were (NEXT 452)."""
 
 
 def _local(tag: str) -> str:
@@ -147,6 +150,8 @@ class OvalImportStats:
                                       # no criterion, or a non-applicability extend_definition
     skipped_definitions: int = 0      # class not vulnerability/patch, or deprecated/rejected
     peak_rss_bytes: int = 0
+    refused: str | None = None        # set when the import was refused (NEXT 452): the reason.
+                                      # The old rows and meta stay; update.py prints it in the note.
 
 
 # (cve_ids, usn_id, test_refs, extends) where extends = ((definition_ref, applicability), ...)
@@ -253,7 +258,9 @@ def stream_import_oval_xml(
     checked every RSS_CHECK_EVERY elements and before the swap: over rss_limit_bytes raises
     MemoryError. The feed's rows replace what (release, kind) held before, in one transaction
     (store.begin_oval_feed / add_oval_feed_row / finish_oval_feed); any failure rolls back
-    and leaves the previous rows. Returns the number of (package, cve) rows the feed holds."""
+    and leaves the previous rows. A feed that yields zero rows (no definition at all, or every
+    one uninterpretable) raises OvalFormatError with the previous rows kept (NEXT 452).
+    Returns the number of (package, cve) rows the feed holds."""
     stats = stats if stats is not None else OvalImportStats()
     stats.release, stats.kind = release, kind
     tests: dict[str, tuple[str | None, str | None]] = {}
@@ -319,6 +326,14 @@ def stream_import_oval_xml(
             elem.clear()
             parent.remove(elem)
 
+        # NEXT 452: a file with no definition at all must never replace what the feed held (a
+        # real feed always has definitions). Refuse it before begin_oval_feed touches the rows;
+        # the except below rolls back this parse-only batch.
+        if not definitions:
+            stats.refused = "the file has no definitions"
+            raise OvalFormatError(
+                f"no interpretable definitions in the {kind} OVAL feed for {release}")
+
         # rows go straight to SQLite (store.add_oval_feed_row merges repeats there), so the
         # feed's (package, cve) rows are never held in Python
         store.begin_oval_feed(release, kind)
@@ -358,6 +373,12 @@ def stream_import_oval_xml(
         _check_rss(rss_limit_bytes, stats)
         stats.rows, stats.nofix_rows, stats.unverified_rows = store.finish_oval_feed(release,
                                                                                     kind)
+        if stats.rows == 0:
+            # Every definition was dropped as uninterpretable: refuse the same way. The rollback
+            # below restores the rows begin_oval_feed deleted and the oval_package_states rebuild.
+            stats.refused = "every definition was uninterpretable"
+            raise OvalFormatError(
+                f"no interpretable definitions in the {kind} OVAL feed for {release}")
         _check_rss(rss_limit_bytes, stats)
         store.commit_batch()
     except BaseException:
@@ -384,7 +405,8 @@ def fetch_ubuntu_oval(
     On a decompressed-size abort, delete the dest and do not mark the
     feed complete. Also download the directory LICENSE once.
     `releases` is passed in; this function does not hard-code the list.
-    import_stats, if given, receives one OvalImportStats per (release, kind) imported."""
+    import_stats, if given, receives one OvalImportStats per (release, kind) imported, or
+    refused (NEXT 479: the refused feed's stats carry `refused` and its 0 rows)."""
     if not allow_network:
         raise NetworkDisabledError("fetch_ubuntu_oval requires allow_network=True")
     work_dir = Path(work_dir)
@@ -418,15 +440,23 @@ def fetch_ubuntu_oval(
                     except Exception as exc:     # r1 (safety r0 SHOULD-3): one licence try stops the run
                         raise _LicenceFailed() from exc
                     licence.append(license_path)
-                with open_bzip2_stream(dest, max_bytes=OVAL_MAX_UNCOMPRESSED_BYTES) as fp:
-                    stats = OvalImportStats()
-                    rows = stream_import_oval_xml(fp, store, release=release, kind=kind,  # type: ignore[arg-type]
-                                                  stats=stats)
+                stats = OvalImportStats()
+                try:
+                    with open_bzip2_stream(dest, max_bytes=OVAL_MAX_UNCOMPRESSED_BYTES) as fp:
+                        rows = stream_import_oval_xml(fp, store, release=release, kind=kind,  # type: ignore[arg-type]
+                                                      stats=stats)
+                except OvalFormatError:
+                    # NEXT 479 (452 nit 1): a refused feed's import is still recorded, so
+                    # update.py can print its "0 rows (refused: ...)" note.
+                    if import_stats is not None:
+                        import_stats.append(stats)
+                    raise
                 if import_stats is not None:
                     import_stats.append(stats)
                 if rows == 0:
                     # A real feed always has definitions; zero rows means the format
                     # changed under the parser, so never mark it complete.
+                    stats.refused = "no interpretable rows"
                     raise OvalFormatError(f"no interpretable definitions in {url}")
                 meta = FeedMeta(
                     feed=feed,

@@ -65,6 +65,9 @@ export function mount(host, feed, ctx) {
   const offs = [];
   const timers = new Set();
   const meta = feed.meta;
+  // NEXT 466(a): the counts no reader prints (scanengine/run.py COUNTS_NOT_SHOWN), as the server's list in the feed
+  // (meta.counts_not_shown): this file never names a key itself, so there is one source. The Counts panel skips them.
+  const hiddenCounts = new Set(meta.counts_not_shown || []);
   const limits = meta.run.limits || {};
   const ratesOn = canDerive(feed);
   const canAct = Boolean(meta.sample);          // controls act on a replay of a sample recording only; elsewhere they are "Later"
@@ -701,15 +704,22 @@ export function mount(host, feed, ctx) {
       <div class="ap-stoprow"><button type="button" class="ap-btn" data-leaveopen aria-expanded="${Boolean(lv)}" ${open && canAct ? '' : 'disabled'}>Leave IPs out…</button>${canAct ? SOON : SOON_FULL}<span class="ap-dim">${out.length ? `${plural(out.length, 'IP')} left out: ${esc(out.slice(0, 4).map((e) => e.ip).join(', '))}${out.length > 4 ? ` +${out.length - 4}` : ''}` : 'pick devices the rest of the run must not touch'}</span></div>${picker}</div>`;
   }
   function sec(title, body, n = '') { return `<section class="ap-card"><div class="ap-sec-h"><h3>${title}</h3>${n ? `<span>${n}</span>` : ''}</div>${body}</section>`; }
+  // NEXT 466(a): one stage's counts as its panel shows them: every key the engine wrote but the ones scanengine/run.py
+  // COUNTS_NOT_SHOWN names (hiddenCounts: the feed's meta.counts_not_shown, never a copy here), as the run page and the
+  // report leave them out. All-hidden is said as that, never as "no counts": the engine did write some.
+  function countsList(c, state, byAnalyst) {
+    c = c || {};
+    const all = Object.keys(c), keys = all.filter((k) => !hiddenCounts.has(k));
+    if (keys.length) return { keys, html: `<dl class="ap-kv">${keys.map((k) => `<dt class="mono">${esc(k)}</dt><dd class="mono">${esc(isNum(c[k]) ? num(c[k]) : raw(c[k]))}</dd>`).join('')}</dl>` };
+    return { keys, html: `<p class="ap-empty">${state === 'queued' || state === 'running' ? 'The engine writes its counts when the stage ends.' : byAnalyst ? 'Stopped by the analyst before it wrote its counts.' : all.length ? 'The engine recorded only counts this page does not show.' : 'The engine recorded no counts for this stage.'}</p>` };
+  }
   function renderSide(s) {
-    const c = s.counts || {}, keys = Object.keys(c);
-    const counts = keys.length ? `<dl class="ap-kv">${keys.map((k) => `<dt class="mono">${esc(k)}</dt><dd class="mono">${esc(isNum(c[k]) ? num(c[k]) : raw(c[k]))}</dd>`).join('')}</dl>`
-      : `<p class="ap-empty">${s.state === 'queued' || s.state === 'running' ? 'The engine writes its counts when the stage ends.' : s.byAnalyst ? 'Stopped by the analyst before it wrote its counts.' : 'The engine recorded no counts for this stage.'}</p>`;
+    const { keys, html } = countsList(s.counts, s.state, s.byAnalyst);
     const files = V.files.filter((f) => f.stage === s.name);
     const filesH = files.length ? `<ul class="ap-files">${files.map((f) => `<li><span class="mono">${esc(f.name)}</span><em>${clock(f.t)}</em></li>`).join('')}</ul>` : `<p class="ap-empty">${s.state === 'queued' || s.state === 'running' ? 'None written yet.' : 'No file recorded for this stage.'}</p>`;
     const lims = Object.entries(limits).filter(([, l]) => limitApplies(l, s));
     const tools = toolKeys(s);
-    E.side.innerHTML = sec('Counts', counts, keys.length ? 'as the engine wrote them' : '')
+    E.side.innerHTML = sec('Counts', html, keys.length ? 'as the engine wrote them' : '')
       + sec('Files written', filesH, files.length ? num(files.length) : '')
       + (lims.length ? sec('Limits', limitsH(lims)) : '')
       + (tools.length ? sec('Tools', toolsH(tools)) : '');

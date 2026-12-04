@@ -24,10 +24,12 @@ import uvicorn
 from app.main import DEFAULT_PORT, create_app
 from app.security import load_lan_password, lan_password_path, validate_lan_addr
 from app.web_analyst import recover_analyst
-from scanengine import site as site_module
+from scanengine import report, site as site_module
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LOOPBACK = "127.0.0.1"
+NO_PRINT_AT_CONSOLE = (f"{report.NO_CHROME}. Every scan started from this console will end with its report stage "
+                       "failed and no PDF report; fix this before you start one")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -85,6 +87,8 @@ def main(argv=None) -> int:
         for run in recover_analyst(args.runs):  # an analyst a dead console left `running` forever
             print(f"marked the analyst of run {run} failed: the console restarted while it worked")
         print(f"Scan console on http://{bind_host}:{args.port}/ (sites: {sites_root})")
+        if report.find_chrome() is None:            # NEXT 438: before the first scan, not 13 minutes into it
+            print(f"scan-console: WARNING: {NO_PRINT_AT_CONSOLE}", file=sys.stderr)
     else:
         print(f"Scan console on http://{bind_host}:{args.port}/ "
               f"(read-only LAN, sites: {sites_root})")
