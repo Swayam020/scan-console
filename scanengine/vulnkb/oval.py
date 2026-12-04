@@ -492,8 +492,23 @@ def fetch_ubuntu_oval(
         raise first
     # NEXT 470: the logical OVAL feed succeeded only once every selected release/kind did (a partial import
     # raises above, so it stamps nothing), and an empty selection checked nothing, so it stamps nothing either.
+    # r1 (safety r0 MINOR-2, pen ruling 4): and only when the selection covered every release the KB holds; a
+    # subset (--releases) leaves the OVAL stamp as it was, so the unchecked releases still age.
     # Each file's rows and meta are already committed per file; no rollback can follow this point, so the stamp
     # cannot outlive its data (pen ruling 1).
-    if results:
+    if results and _covers_every_release(store, releases):
         store.set_feed_check("oval", datetime.now(timezone.utc).isoformat())
     return results
+
+
+def _covers_every_release(store: VulnStore, releases: tuple[str, ...]) -> bool:
+    """NEXT 470 r1: True only when every oval-<release>-<cve|usn> meta row in the store names a release in
+    `releases`. A row this cannot read a release and kind from is never covered (fail closed: no stamp)."""
+    selected = set(releases)
+    for meta in store.iter_meta():
+        if not meta.feed.startswith("oval-"):
+            continue
+        release, sep, kind = meta.feed[len("oval-"):].rpartition("-")
+        if not sep or kind not in ("cve", "usn") or release not in selected:
+            return False
+    return True

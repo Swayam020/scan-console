@@ -557,14 +557,16 @@ def feed_ages_of(kb, started, site=None) -> dict:
     last successful CHECK of it is more than FEED_CHECK_STALE_DAYS calendar days
     before the run's date (the refresh is broken) — never because the feed's own
     data date is old — and the block then carries one warning line. No stamp (a
-    KB written before 470), an unreadable or future one, or no run start: not
-    stale. A missing, unreadable, or future date, or a run with no start date to
-    measure against, is date unknown. OVAL is stored per release; if any release
+    KB written before 470, or a vulns.json without `checked`), a future one, or
+    no run start: not stale. r1: a stamp, or a `checked` value, that cannot be
+    read fails closed: stale. A missing, unreadable, or future date, or a run
+    with no start date to measure against, is date unknown. OVAL is stored per release; if any release
     has no date, OVAL is date unknown, otherwise the age is the oldest dated
     release."""
     tz = _site_tz(site)
     run_day = _as_date(started, tz)
     checked = kb.get("checked") if isinstance(kb, dict) else None
+    unreadable_all = checked is not None and not isinstance(checked, dict)
     feeds = []
     any_stale = False
     for key, label in FEED_LABELS:
@@ -579,9 +581,13 @@ def feed_ages_of(kb, started, site=None) -> dict:
                 words = SAME_DAY
             else:
                 words = _age_words(days)
-        check_day = _as_date(checked.get(key), tz) if isinstance(checked, dict) else None
-        stale = (check_day is not None and run_day is not None
-                 and (run_day - check_day).days > FEED_CHECK_STALE_DAYS)
+        stamp = checked.get(key) if isinstance(checked, dict) else None
+        check_day = _as_date(stamp, tz)
+        if unreadable_all or (stamp is not None and check_day is None):
+            stale = True                 # r1: a check we cannot read is no check: fail closed
+        else:
+            stale = (check_day is not None and run_day is not None
+                     and (run_day - check_day).days > FEED_CHECK_STALE_DAYS)
         any_stale = any_stale or stale
         if stale:
             words = f"{words}, {STALE}"

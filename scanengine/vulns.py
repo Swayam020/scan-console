@@ -43,7 +43,7 @@ from scanengine.vulnkb.match_banner import inexact_version, parse_cpe
 from scanengine import hvwords, webkev
 from scanengine.vulnkb.model import analyse_vulns_all
 from scanengine.vulnkb.observe import ObservedService
-from scanengine.vulnkb.store import VulnStore
+from scanengine.vulnkb.store import FEED_CHECK_NAMES, FEED_CHECKS_SINCE, VulnStore
 from scanengine.vulnkb.update import VULNKB_TABLES, default_store_path
 
 VULNS_JSON = "vulns.json"
@@ -223,27 +223,47 @@ def _day(meta) -> str | None:
     return None
 
 
+# NEXT 470 r1: the `checked` value of a feed that holds data but has no stamp, in a store whose
+# feed_checks table has lost its 'since' row (tampered): no date the cover can read, so it says stale
+CHECK_UNKNOWN = "unknown"
+
+
 def kb_as_of(store: VulnStore) -> dict:
     """The KB's feed dates from its meta rows. NVD: the newest of its feeds (the yearly files and
     the modified feed); OVAL: one date per release and kind; KEV; EPSS (its score date). `checked`
-    (NEXT 470) is apart: per feed, when its refresh last SUCCEEDED (a 304 included), None for a
-    store written before the stamp existed — the cover marks a feed stale from this, never from the
-    feed's own date."""
+    (NEXT 470) is apart: per feed, when its refresh last SUCCEEDED (a 304 included) — the cover
+    marks a feed stale from this, never from the feed's own date. All None for a store written
+    before the stamp existed (or with a table of another layout): no claim. r1 (safety r0 MINOR-1):
+    a feed that holds data (a meta row or a data row) but has no stamp reads as checked when the
+    table was made ('since'), so
+    a feed that never succeeded since stamps began goes stale on the same rule; with no readable
+    'since' it is CHECK_UNKNOWN. A feed with no data and no stamp stays None."""
     nvd, oval, kev, epss = [], {}, None, None
+    held = set()
     for meta in store.iter_meta():
         day = _day(meta)
         if meta.feed == "nvd" or meta.feed.startswith("nvd-"):
             nvd += [day] if day else []
+            held.add("nvd")
         elif meta.feed.startswith("oval-"):
             oval[meta.feed[len("oval-"):]] = day
+            held.add("oval")
         elif meta.feed == "kev":
             kev = day
+            held.add("kev")
         elif meta.feed == "epss":
             epss = day
+            held.add("epss")
     kb = {"nvd": max(nvd) if nvd else None, "oval": dict(sorted(oval.items())), "kev": kev,
           "epss": epss}
     checks = store.feed_checks()      # NEXT 470
-    kb["checked"] = {name: checks.get(name) for name in ("nvd", "oval", "kev", "epss")}
+    if checks is None:
+        kb["checked"] = dict.fromkeys(FEED_CHECK_NAMES)
+    else:
+        since = checks.get(FEED_CHECKS_SINCE) or CHECK_UNKNOWN
+        held |= {name for name in FEED_CHECK_NAMES if name not in held and store.feed_has_rows(name)}
+        kb["checked"] = {name: checks[name] if checks.get(name) is not None
+                         else (since if name in held else None) for name in FEED_CHECK_NAMES}
     na = "not loaded"
     oval_text = ", ".join(f"{k} {v or 'undated'}" for k, v in kb["oval"].items()) or na
     kb["line"] = (f"Knowledge base as of: NVD {kb['nvd'] or na}, OVAL {oval_text}, "
