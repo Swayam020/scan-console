@@ -176,8 +176,8 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict, kb=None
     plan = report_plan.build_plan(view, findings, shown)
     n = len(plan.items)
     # NEXT 325b: k counts the fixes that clear a known-exploited flaw (p2 "Start at the top", the headline), h the known-
-    # exploited problems with no fix released yet; NEXT 366: the p1 figure "already used by attackers" is one known-
-    # exploited CVE per device, not the k/h fix-line counts
+    # exploited problems with no fix released yet; NEXT 366: the p1 figure "Known-exploited CVEs, counted per device"
+    # counts a known-exploited CVE once per device, not the k/h fix-line counts
     k = report_plan.kev_fixes(plan.items) if ran else 0
     h = report_plan.kev_held(plan.items) if ran else 0
     kev_pairs = plan.kev_pairs if ran else 0
@@ -369,7 +369,7 @@ KEV_FIGURE_MEANS = (
     "Each CVE on CISA's list of known exploited vulnerabilities, counted once per device: the same CVE on two devices "
     "counts 2, two different CVEs on one device count 2; a CVE is counted once however many checks found it. Confirmed "
     "ones are at the top of the plan; possible ones, matched from a version banner alone, are included in this count and "
-    "listed apart, because a vendor may have patched them without changing the version."
+    "also listed in Appendix H, because a vendor may have patched them without changing the version."
 )
 
 

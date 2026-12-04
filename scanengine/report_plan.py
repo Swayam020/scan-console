@@ -80,7 +80,7 @@ def kev_held(items: list) -> int:
 
 
 def kev_pair_set(items: list, extra=()) -> set:
-    """NEXT 366: plan.js items.kevPairs: the known-exploited CVEs the plan represents, one per device.
+    """NEXT 366: plan.js items.kevPairs: the known-exploited CVEs the plan represents, each counted once per device.
 
     Not the fix-line count: a CVE on two devices is 2, two CVEs on one device are 2, and the
     vuln-kev-confirmed finding + the version group for one CVE on one device is 1. `extra` carries

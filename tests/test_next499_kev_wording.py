@@ -46,11 +46,23 @@ def test_cover_and_glance_give_the_per_device_figure_one_name():
 
 
 def test_the_figure_means_says_possible_banner_matches_are_included():
-    """Minor 5: the count is not only confirmed-on-this-host CVEs; possible version-banner ones count too."""
+    """Minor 5 + fix r1 F1: the count includes possible version-banner ones, and says so without reusing
+    "listed apart", which elsewhere (Home, Appendix H) always means NOT counted."""
     means = _glance({"ran": True, "kev": 1, "kev_unlisted": False, "count": 1, "unchecked_why": None})["means"]
     assert "counted once per device" in means
     assert "possible" in means and "version banner" in means
-    assert "included in this count" in means and "listed apart" in means
+    assert "included in this count and also listed in Appendix H" in means
+    assert "listed apart" not in means
+
+
+def test_the_console_home_sentence_names_matches_and_keeps_possible_ones_apart():
+    """Fix r1 F1/F2: Home's number is the confirmed/likely-row count (the report's summary point), so it says
+    "known-exploited match(es)"; its possible ones are not in that number, and "listed apart" keeps that one meaning."""
+    home = (ROOT / "app" / "static" / "ui" / "pages" / "home.js").read_text()
+    assert "${pl(t.kev, 'known-exploited match', 'known-exploited matches')}" in home
+    assert "known-exploited, on the CISA list" not in home       # F2: the old two-names phrasing is gone
+    assert "possible, listed apart and not counted" in home       # F1: true for Home, and the only meaning now
+    assert "included" not in home                                 # F1: Home never says possible ones are counted
 
 
 def test_the_summary_point_counts_matches_and_not_the_per_device_figure():
@@ -90,7 +102,11 @@ def test_the_report_web_template_fix_line_carries_its_one_cve(tmp_path):
     assert item["cves"] == 1
     page = render_main(ctx)
     fix = page[page.index('id="fix-first"'):]
-    assert "· 1 CVE" in fix
+    # fix r1 F4: scope to the web-template-kev item's own block, not any item's "· 1 CVE"
+    # (a rendered item spans several lines: data-key on the first, its tags on a later one)
+    blocks = fix.split('<div class="fix" data-key="')[1:]
+    own = next(b for b in blocks if b.startswith('f:web-template-kev'))
+    assert "· 1 CVE" in own
 
 
 @needs_node

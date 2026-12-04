@@ -188,7 +188,7 @@ def test_the_p1_figure_says_one_cve_per_device_not_fixes():
     assert ("Each CVE on CISA's list of known exploited vulnerabilities, counted once per device: the same CVE on two devices "
             "\"\n    \"counts 2, two different CVEs on one device count 2; a CVE is counted once however many checks found it. Confirmed "
             "\"\n    \"ones are at the top of the plan; possible ones, matched from a version banner alone, are included in this count and "
-            "\"\n    \"listed apart, because a vendor may have patched them without changing the version.") in main
+            "\"\n    \"also listed in Appendix H, because a vendor may have patched them without changing the version.") in main
 
 
 def test_patching_counts_a_kev_fix_only_when_a_kev_row_has_a_fix():
