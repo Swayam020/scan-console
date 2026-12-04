@@ -650,7 +650,8 @@ PROMOTION_PATTERNS = (
     _p("net-ubiquiti-edgeos", "title", "EdgeOS", INFRA, f"Ubiquiti EdgeRouter; {MEMORY}"),
     _p("net-ubiquiti-edgeswitch", "title", "Ubiquiti EdgeSwitch", INFRA, f"Ubiquiti EdgeSwitch; {MEMORY}"),
     _p("net-ubiquiti-unifi", "title", "UniFi(?: OS| Network)?", INFRA,
-       f"Ubiquiti UniFi console (not UniFi Protect or Video: cameras); {MEMORY}"),
+       f"Ubiquiti UniFi console (not UniFi Protect or Video: cameras); R21 (unifi: 3 of 8 related strings) saw"
+       f" \"UniFi Network\" and \"UniFi OS\" only; the bare \"UniFi\" form is not from R21; {PARTIAL_MEMORY}"),
     _p("net-ubiquiti-usg", "title", "UniFi Security Gateway", INFRA, f"Ubiquiti UniFi Security Gateway; {MEMORY}"),
     _p("net-pfsense", "title", "pfSense(?: - Login)?", INFRA, f"pfSense login; {MEMORY}"),
     _p("net-pfsense-plus", "title", "Netgate pfSense Plus - Login", INFRA, f"Netgate pfSense Plus login; {MEMORY}"),
@@ -672,7 +673,9 @@ PROMOTION_PATTERNS = (
        r"(?: [0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}"
        r"|(?:&nbsp;)(?:&nbsp;)?(?:&nbsp;)?(?:&nbsp;)?(?:&nbsp;)?(?:&nbsp;)?(?:&nbsp;)?(?:&nbsp;)?"
        r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})?",
-       EMBED, f"HP embedded web server: product line and model; R21 model-then-MFP and IP tail; {MEMORY}"),
+       EMBED, f"HP embedded web server: product line and model; R21 model-then-MFP and IP tail;"
+       f" R21 (prn-hp-ews: matched 0 of 2 related real strings) found the real title only as a model-then-MFP form with"
+       f" an IP tail; the product-line and model alternatives are not from R21; {PARTIAL_MEMORY}"),
     _p("prn-brother-ews", "title", "Brother (?:HL|MFC|DCP)-[A-Z0-9]{3,12}(?: series)?", EMBED,
        f"Brother embedded web server: model; {MEMORY}"),
     _p("cam-hikvision-server", "server", "Hikvision-Webs|DNVRS-Webs", EMBED,
@@ -819,9 +822,12 @@ def _judge(light_reads, run_date):
                 # behaviour), never as a promotion. NEXT 527 r2 (MF-A): it also blocks any other promotion, as the
                 # two earning classes did before 527 (printer/Brother title + camera model title -> no templates).
                 hold_hits.update(_hold_only_ids(field, promote[field]))
-                hits.update(hold_hits)
+                hits.update(hold_hits)  # kept backup (NEXT 546): hold_hits alone already return no promotion below
     named = {(_PATTERN_BY_ID.get(i) or _HOLD_ONLY_BY_ID[i]).tier for i in hits}
     promote_named = {_PATTERN_BY_ID[i].tier for i in hits if i in _PATTERN_BY_ID}
+    # NEXT 546: `or not promote_named` is a kept backup too: a hold-only id is never in _PATTERN_BY_ID, and any hold_hits
+    # already returns above, so it should never fire alone; it keeps a hold-only-only hit set from promoting if the
+    # hold_hits clause is ever changed.
     if blocked or hold_hits or len(named) != 1 or not named <= set(tiers.PROMOTION_TIERS) or not promote_named:
         # no promotion: a hold-only row alone never promotes (NEXT 527 r1), a clean hold-only hit blocks one (r2 MF-A),
         # and two tiers cancel as before
