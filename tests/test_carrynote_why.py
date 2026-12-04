@@ -24,6 +24,11 @@ def test_no_earlier_run_at_all_is_no_gap(tmp_path):
 
 @pytest.mark.parametrize("kw,text", [
     ({"state": "stopped"}, "the run stopped"),
+    ({"state": "interrupted"}, "the run was interrupted"),
+    ({"state": "running"}, "the run is still running"),
+    ({"state": "queued"}, "the run was queued"),
+    ({"state": "partial"}, "the run ended partial"),
+    ({"state": "mystery"}, "the run did not finish"),
     ({"web_state": "failed"}, "its web stage failed"),
     ({"profile": "quick"}, "it used another profile"),
     ({"rng": "192.0.2.8/29"}, "it covered another range"),
@@ -79,3 +84,31 @@ def test_analyst_gap_carries_the_reason(tmp_path, site):
     (tmp_path / "b").mkdir()
     bad = " | ".join(gap_texts(facts_of(tmp_path / "b", site, over={"diff.json": {"previous": None, "previous_why": "x 192.0.2.1"}})))
     assert "no previous run to compare with" in bad
+
+
+def test_the_generated_texts_are_all_accepted_and_odd_wordings_are_not():
+    for why in ("the run stopped", "the run was interrupted", "the run is still running", "the run was queued",
+                "the run ended partial", "the run did not finish", "its web stage failed", "its ports stage was partial"):
+        assert diffmod.gap_text_ok(diffmod.GAP_HEAD + why), why
+    for why in ("the run running", "the run queued", "its bogus stage failed", "its web stage exploded",
+                "the run was interrupted 192.0.2.5", "the run is still running\n", "another range"):
+        assert not diffmod.gap_text_ok(diffmod.GAP_HEAD + why), why
+    assert not diffmod.gap_text_ok("the run stopped") and not diffmod.gap_text_ok(None)
+
+
+def test_analyse_writes_previous_why_for_a_real_non_comparable_run(tmp_path):
+    from helpers import make_scope
+    from scanengine.analyse import analyse
+    from test_next275_gradual_roles import CONFIG, NO_SMB, OUI, plant
+
+    run_dir = plant(tmp_path, {n: "done" for n in NO_SMB}, hosts={"192.0.2.25": ("00:1b:21:00:00:25", [], None, None)}, order=NO_SMB)
+    earlier = make_run(run_dir.parent, "20261130_152600", rng="192.0.2.0/24", state="stopped")
+    assert earlier.parent == run_dir.parent
+    analyse(run_dir, CONFIG, make_scope(["192.0.2.0/24"]), OUI, "192.0.2.0/24", "standard")
+    d = json.loads((run_dir / "diff.json").read_text())
+    assert d["previous"] is None and d["previous_why"] == "previous run not comparable: the run stopped"
+
+
+def test_the_known_stage_names_cover_every_pipeline_stage():
+    from scanengine.pipeline import POST_STAGES, STAGE_ORDER
+    assert {*STAGE_ORDER, "vulns", "analyse", *POST_STAGES} <= set(diffmod.GAP_STAGES)

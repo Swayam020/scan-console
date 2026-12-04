@@ -160,11 +160,13 @@ def previous_run(run_dir: Path, target_range: str, profile: str) -> Path | None:
 
 # the words of a "previous run exists but is no baseline" note (baseline_gap); report.py reads them back whole
 GAP_HEAD = "previous run not comparable: "
-GAP_RUN_STATES = ("stopped", "interrupted", "running", "queued")
+GAP_RUN_WORDS = {"stopped": "the run stopped", "interrupted": "the run was interrupted",
+                 "running": "the run is still running", "queued": "the run was queued"}
+# the engine's stage names (pipeline.STAGE_ORDER + "vulns", "analyse", POST_STAGES; a test keeps this in step: pipeline imports this module)
+GAP_STAGES = ("discover", "ports", "versions", "smb", "web", "login", "tls", "ssh", "wazuh", "vulns", "analyse", "analyst", "report")
 GAP_FIXED = ("it covered another range", "it used another profile", "its run.json is unreadable",
              "the run ended partial", "the run did not finish")
-GAP_STAGE_RE = re.compile(r"its [a-z_]+ stage (?:failed|was partial)")
-GAP_RUN_RE = re.compile("the run (?:" + "|".join(GAP_RUN_STATES) + ")")
+GAP_STAGE_RE = re.compile("its (?:" + "|".join(GAP_STAGES) + ") stage (?:failed|was partial)")
 
 
 def gap_text_ok(text: object) -> bool:
@@ -172,7 +174,7 @@ def gap_text_ok(text: object) -> bool:
     if not isinstance(text, str) or not text.startswith(GAP_HEAD):
         return False
     why = text[len(GAP_HEAD):]
-    return why in GAP_FIXED or bool(GAP_STAGE_RE.fullmatch(why) or GAP_RUN_RE.fullmatch(why))
+    return why in GAP_FIXED or bool(GAP_STAGE_RE.fullmatch(why) or why in GAP_RUN_WORDS.values())
 
 
 def _why_not_baseline(state: RunState, target_range: str, profile: str) -> str:
@@ -181,8 +183,8 @@ def _why_not_baseline(state: RunState, target_range: str, profile: str) -> str:
         return "it covered another range"
     if state.profile != profile:
         return "it used another profile"
-    if state.state in GAP_RUN_STATES:
-        return f"the run {state.state}"
+    if state.state in GAP_RUN_WORDS:
+        return GAP_RUN_WORDS[state.state]
     for name, s in state.stages.items():
         if s.state in PROBLEM_STATES and not (name == "versions" and s.state == "partial"):
             return f"its {name} stage {'failed' if s.state == 'failed' else 'was partial'}"
