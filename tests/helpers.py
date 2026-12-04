@@ -53,6 +53,7 @@ def budget_waiters(budget) -> set[int]:
 def await_waiters(waiting: set[int], threads, wait_s: float) -> None:
     """Return once every thread in `threads` is in `waiting` (see budget_waiters); fails fast when one of them ended
     first, and after `wait_s` at most."""
+    assert threads, "no threads to wait for"
     end = time.monotonic() + wait_s
     idents = lambda: {t.ident for t in threads}  # noqa: E731
     while not idents() <= waiting and all(t.is_alive() for t in threads) and time.monotonic() < end:
@@ -63,6 +64,7 @@ def await_waiters(waiting: set[int], threads, wait_s: float) -> None:
 def join_all(threads, wait_s: float) -> None:
     """Join every thread against one shared deadline (`wait_s` for the lot, not per thread), then fail if any is
     still alive: a stuck acquire is a failure, never a hang (the threads are daemons)."""
+    assert threads, "no threads to join"
     end = time.monotonic() + wait_s
     for t in threads:
         t.join(max(0.0, end - time.monotonic()))

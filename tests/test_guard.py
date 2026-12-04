@@ -169,7 +169,7 @@ def test_stop_kills_tool_and_its_children(ctx, tmp_path):
     assert g._procs, "the tool never started"
     pgid = next(iter(g._procs)).pid
     g.stop()
-    t.join(timeout=10)
+    t.join(timeout=10)      # stays under the 30 s sleeper: a Stop that kills nothing must fail here (r1)
     assert not t.is_alive() and outcome == {"stopped": True}
     deadline = time.time() + 3          # an orphaned child may linger briefly as a zombie
     while time.time() < deadline:
@@ -593,6 +593,7 @@ def test_queued_call_refused_after_window_end(ctx, tmp_path, monkeypatch):
     """NEXT 551: the window's 1 s is counted from the call's own first window check, not from the test's setup (a
     slow setup once ended the window before the call reached the budget); the budget deadline is that check + 1 s."""
     g = sleeper_guard(ctx, tmp_path, not_after=datetime.now(timezone.utc) + timedelta(hours=1))
+    assert 3590 < g.window_left() <= 3600                 # the real not_after reading, before it is replaced (r1)
     lefts = iter([1.0])                                   # the call's first check; any later one: ended
     monkeypatch.setattr(g, "window_left", lambda: next(lefts, -1.0))
     started = count_popens(monkeypatch)
@@ -955,11 +956,13 @@ def test_exclusive_released_on_exception(ctx, tmp_path, monkeypatch):
     deadline = time.monotonic() + WAIT_S                         # was 5 s, inside the tool's 1 s life
     while not g._procs and t.is_alive() and time.monotonic() < deadline:
         time.sleep(0.02)
-    assert g._procs and g.budget.running("nmap") == 1
-    with pytest.raises(_guard.Budget.Expired):                  # 15 slots "free", none to give
-        g.budget.acquire("nmap", frozenset({"192.0.2.6"}), time.monotonic() + 0.1)
-    checked.set()                                               # now the 1.0 s timeout runs
-    t.join(10)
+    try:
+        assert g._procs and g.budget.running("nmap") == 1
+        with pytest.raises(_guard.Budget.Expired):              # 15 slots "free", none to give
+            g.budget.acquire("nmap", frozenset({"192.0.2.6"}), time.monotonic() + 0.1)
+    finally:                    # r1: a failed check still lets the 1.0 s timeout run and kill the tool
+        checked.set()                                           # now the 1.0 s timeout runs
+        t.join(WAIT_S)                                          # finish-join: see WAIT_S
     assert isinstance(outcome["error"], _subprocess.TimeoutExpired)
     assert g.budget.running("nmap") == 0
     g.budget.release(g.budget.acquire("nmap", frozenset({"192.0.2.6"}), time.monotonic() + 0.5,
