@@ -91,7 +91,7 @@ def test_a_full_gated_run_ends_as_the_pipeline_does(tmp_path):
     run = Run(tmp_path, "discover,ports,versions")
     try:
         for k, name in enumerate(["discover", "ports", "versions", "vulns", "analyse"]):
-            assert wait_until(lambda: run.running(name)), name
+            assert wait_until(lambda name=name: run.running(name)), name
             run.open(k + 1)
         assert run.proc.wait(timeout=WAIT) == 0
         state = run.state()
