@@ -908,6 +908,12 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
     if v_stopped and not v_settled and coverage["vulns"]["word"] in (CHECKED, PARTLY):
         coverage["vulns"] = dict(coverage["services"])
 
+    # NEXT 496 r1 (product review must-fix 1): one ports-stage answer per snapshot, for the
+    # unknown-role reason. Fail closed: a failed/stopped/interrupted/skipped/absent ports stage —
+    # and an imported run, which records another tool's findings rather than a scan of each device
+    # — proves nothing about an empty port list, so "no open ports" is never claimed there.
+    ports_checked = coverage["ports"]["word"] in (CHECKED, PARTLY)
+
     # events
     def at(stage):
         entry = stages.get(stage)
@@ -947,7 +953,7 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         events.append({"t": at("discover"), "type": "device", "id": did, "record": {
             "id": did, "ips": d.get("ips") or [], "macs": d.get("macs") or [],
             "vendor": d.get("vendor") or "", "fragile": fragile, "service": "lan",
-            "unknown_why": unknown_reason(d),
+            "unknown_why": unknown_reason(d, ports_checked),
             "seen_by": (seen_by.get(next((i for i in (did, *_lst(d.get("ips"))) if isinstance(i, str)
                                and i in seen_by), None)) or None)}})
         ports = [p for p in d.get("ports") or [] if isinstance(p, dict)]
@@ -983,7 +989,7 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             ("role", "analyse", bool(d.get("role")),
              {"role": d.get("role"), "role_provisional": False, "role_likely": likely_role(d),
               # NEXT 496: the fixed reason the role is unknown (None for a named role); LAN may show it
-              "unknown_why": unknown_reason(d),
+              "unknown_why": unknown_reason(d, ports_checked),
               # NEXT 395/406 (report/UI batch): devicewords' display words, analyst view only (LAN_PATCH lists neither)
               "gateway": _words(d.get("gateway"), 160), "brand": _words(d.get("brand"), 40)}))
         v_finished = did in v_patched

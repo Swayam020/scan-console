@@ -17,7 +17,7 @@
     <a href="/runs/{{ site }}/{{ run_id }}">{{ run_id }}</a> · unknowns</p>
   <h1>Unknowns · {{ site }}</h1>
   {% if rows %}
-  <p class="lede">No role for {{ rows|length|plural("device") }} of the {{ total }} this run saw{% if reason_counts %}: {% for why, n in reason_counts %}{{ n }} {{ why }}{% if not loop.last %}; {% endif %}{% endfor %}{% endif %}. The
+  <p class="lede">No role for {{ rows|length|plural("device") }} of the {{ total }} this run saw{% if reason_counts %}: {% for why, n in reason_counts %}{{ n }} {{ why }}{% if not loop.last %}; {% endif %}{% endfor %}{% if reason_total < rows|length %}; the rest were not checked for open ports in this run{% endif %}{% endif %}. The
     rules that ran matched nothing on these, so only a person can say what one of them is.</p>
   {% else %}
   <p class="lede">Every device this run saw has a role: {{ total|plural("device") }}, none left for
@@ -51,7 +51,7 @@
     <div class="panel-head">
       <h2><a class="mono" href="/runs/{{ site }}/{{ run_id }}/hosts/{{ d.id }}">{{ d.id }}</a>
         {% if d.fragile %}<span class="label">fragile</span>{% endif %}</h2>
-      <p class="quiet">{{ d.ports|length|plural("port") }} open; the rules gave it no role: {{ d.why }}.</p>
+      <p class="quiet">{{ d.ports|length|plural("port") }} open; the rules gave it no role{% if d.why %} — {{ d.why }}{% endif %}.</p>
     </div>
     <dl class="facts">
       <dt>Addresses</dt><dd class="mono">{{ d.ips|join(", ") }}</dd>

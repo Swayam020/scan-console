@@ -9,7 +9,8 @@ import { words } from './unconfirmed.js';   // NEXT 251 follow-up: a held Stop's
 
 const SEVC = { critical: 'var(--critical)', high: 'var(--high)', medium: 'var(--medium)', low: 'var(--low)', unknown: 'var(--info)', none: 'var(--faint)' };
 // NEXT 496: the engine's reason order (feed.js UNKNOWN_WHY is the twin), so the panel reads the same way round.
-const UNKNOWN_WHY_ORDER = ['no open ports', 'randomised MAC (privacy)', 'fragile: not probed', 'services seen, no matching rule'];
+const UNKNOWN_WHY_ORDER = ['no open ports', 'locally assigned MAC (privacy or virtual)',
+  'locally assigned MAC (virtual)', 'fragile: not probed', 'services seen, no matching rule'];
 
 const stRows = (model, feed) => [
   { id: 'done', label: 'Checked', hint: 'Probed and matched against known vulnerabilities' },
@@ -27,10 +28,11 @@ export function rowsInfo(feed, model, ui) {
  *  plain group name (model.guessShort); null otherwise. "Not identified yet" then counts only the devices with no guess (the map's). */
 export const guessOfRow = (r, model) => (r.cls === 'unknown' && r.v.role_likely?.label ? model.guessShort(r.v.role_likely.label) : null);
 /** a row's type: a guess by its plain singular name (the drawer keeps the long label and its reason), else the role label.
- *  NEXT 496: an unguessed unknown row adds the fixed reason ("Not identified yet: no open ports"), which the engine
- *  computed; a caller that supplied no reason still reads exactly "Not identified yet". */
+ *  NEXT 496: an unguessed unknown row adds the fixed reason ("Not identified yet — no open ports"),
+ *  which the engine computed; a caller that supplied no reason still reads exactly "Not identified yet". */
 export const roleOfRow = (r, model, ui) => (r.g ? model.guessOne(r.v.role_likely.label)
-  : ui.roleLabel(r.v)) + (!r.g && r.cls === 'unknown' && r.v.role === 'unknown' && r.v.unknown_why ? `: ${r.v.unknown_why}` : '');
+  : ui.roleLabel(r.v)) + (!r.g && r.cls === 'unknown' && r.v.role === 'unknown' && r.v.unknown_why
+  ? ` — ${r.v.unknown_why}` : '');   // NEXT 496 r1 (nit 8): an em dash, never "…: fragile: not probed"
 /** NEXT 496: per-reason counts for the side panel, in the engine's order. Every device whose role is unknown is
  *  counted, a partially-identified guess too (its role is still unknown), so the counts sum to the unknown total. */
 export const unknownWhyData = (rows, order) => {

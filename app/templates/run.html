@@ -296,7 +296,7 @@
            rule could say for each of them. No such device, no line: a run that labelled everything
            has nothing to send anyone to. #}
         <p class="quiet" id="run-unknowns"><a href="/runs/{{ site }}/{{ run_id }}/unclassified">
-          {{ unknowns|plural("device") }} with no role</a>{% if unknown_reasons %}: {% for why, n in unknown_reasons %}{{ n }} {{ why }}{% if not loop.last %}; {% endif %}{% endfor %}{% endif %} — the unknowns page says what a site rule
+          {{ unknowns|plural("device") }} with no role</a> — the unknowns page says what a site rule
           could name for each.</p>
         {% endif %}
         {% if unreadable %}

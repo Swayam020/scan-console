@@ -122,7 +122,8 @@ def _auto(c: Console, site: str, state) -> frozenset:
     return report.auto_only(got, nets)
 
 
-def _block(device: dict, roles: list[rules.RoleRule], auto: frozenset = frozenset()) -> dict:
+def _block(device: dict, roles: list[rules.RoleRule], auto: frozenset = frozenset(),
+           ports_checked: bool = False) -> dict:
     """One unclassified device as the page shows it: what it answers for, what is open on it, then
     its own suggestions and the block they paste as. `stub` is empty for a device nothing can be
     suggested for, which the template prints as no block rather than as an empty heading."""
@@ -130,7 +131,7 @@ def _block(device: dict, roles: list[rules.RoleRule], auto: frozenset = frozense
     return {"id": device["id"], "ips": _str_list(device, "ips") or [device["id"]],
             "macs": _macs(device), "names": _names(device), "vendor": _text(device, "vendor"),
             "fragile": bool(device.get("fragile")), "ports": _ports(device),
-            "why": role_rules.unknown_reason(device),
+            "why": role_rules.unknown_reason(device, ports_checked),
             "suggestions": [{"role": s["role"], "evidence": s["evidence"],
                              "because": s["because"]} for s in suggestions],
             "stub": unclassified.site_rule_stub(suggestions)}
@@ -151,8 +152,13 @@ def unclassified_page(request: Request, site: str, run_id: str):
     role_list = _roles(c, site)
     auto = _auto(c, site, rd.state)
     unknown = unclassified.unknown(devices)
+    # NEXT 496 r1: the run's own ports stage decides whether an empty port list proves anything
+    ports_checked = role_rules.ports_were_checked(rd.state.get("state"), rd.state.get("stages"))
     return c.render(request, "unclassified.html", {
         "site": site, "run_id": run_id, "run": rd.state, **views.run_notice(rd.state),
-        "rows": [_block(d, role_list, auto) for d in unknown],
-        "reason_counts": role_rules.unknown_reason_counts(unknown),
+        "rows": [_block(d, role_list, auto, ports_checked) for d in unknown],
+        "reason_counts": role_rules.unknown_reason_counts(unknown, ports_checked),
+        # NEXT 496 r1: how many of the unknowns a proven reason covers (an unproven empty port
+        # list gets none); the template says so rather than implying the rows sum to the total
+        "reason_total": sum(n for _, n in role_rules.unknown_reason_counts(unknown, ports_checked)),
         "total": len(devices)})

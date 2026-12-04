@@ -128,7 +128,8 @@ export function mount(host, feed, ctx) {
     for (const v of devices) if (v.role === 'unknown' && v.unknown_why) unknown[v.unknown_why] = (unknown[v.unknown_why] || 0) + 1;
     return { n: t.devices, ports: t.ports, c: t.byLevel || { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, rows, sure: t.confirmed, kev: t.kev, fragile: devices.filter((v) => v.fragile).length, cves: t.unique, possible: t.possible, possibleWhy: t.possibleWhy, unknown };
   }
-  const WHY_ORDER = ['no open ports', 'randomised MAC (privacy)', 'fragile: not probed', 'services seen, no matching rule'];
+  const WHY_ORDER = ['no open ports', 'locally assigned MAC (privacy or virtual)',
+    'locally assigned MAC (virtual)', 'fragile: not probed', 'services seen, no matching rule'];
   const whyLine = (u) => WHY_ORDER.filter((w) => u[w]).map((w) => `${u[w]} ${w}`).join('; ');
   function levelBar(st, ran, live, none = '', noneHeld = false) {
     if (noneHeld) return '<p class="rp-none">Not checked yet: no device has been checked for known vulnerabilities so far.</p>';

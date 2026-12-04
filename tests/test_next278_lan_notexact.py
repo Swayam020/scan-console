@@ -126,13 +126,23 @@ def test_red8_the_lan_body_differs_only_by_the_key(tmp_path):
     out = lan_view(_snap(run_dir, lan=True))
     assert out.pop("not_exact_recorded") is False
     assert out["knowledge_base"].pop("kev") == "2026-11-14"        # NEXT 354 MF1: the one other key, the KEV feed's date
-    # NEXT 496: the other deliberate LAN addition, removed before the pin (its own tests pin the wording): the fixed
-    # unknown-role reason on the device record and the role patch
+    # NEXT 496 (r1, review minor 5): the other deliberate LAN addition, the fixed unknown-role reason
+    # on the device record and the role patch, is PINNED to one of the engine's fixed words (or
+    # null for a known role) before it is removed for the byte pin — never silently dropped.
+    allowed = {None, "no open ports", "locally assigned MAC (privacy or virtual)",
+               "locally assigned MAC (virtual)", "fragile: not probed",
+               "services seen, no matching rule"}
+    seen = set()
     for e in out["events"]:
         if e.get("type") == "device":
-            e["record"].pop("unknown_why", None)
-        elif e.get("type") == "update":
-            e.get("patch", {}).pop("unknown_why", None)
+            assert "unknown_why" in e["record"]
+            seen.add(e["record"].pop("unknown_why"))
+        elif e.get("type") == "update" and "unknown_why" in e.get("patch", {}):
+            seen.add(e["patch"].pop("unknown_why"))
+    assert seen <= allowed
+    # the fixture's unknown device is covered (it is fragile with no listed port: r1's "no open
+    # ports" is never claimed for it); the known-role devices send an explicit null
+    assert "fragile: not probed" in seen and None in seen
     assert hashlib.sha256(json.dumps(out, sort_keys=True).encode()).hexdigest() == BASE_FULL_LAN_SHA
 
 

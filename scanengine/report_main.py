@@ -314,15 +314,26 @@ def type_guess(device: dict) -> dict | None:
     return {"name": name, "why": lk["why"]} if name else None
 
 
-def unknown_reason_counts(devices: list) -> list[tuple[str, int]]:
+def unknown_reason_counts(devices: list, ports_checked: bool = False) -> list[tuple[str, int]]:
     """NEXT 496: the per-reason counts behind the summary (roles.unknown_reason_counts, re-exported
     here so the report modules have one import and one order)."""
-    return role_rules.unknown_reason_counts(devices)
+    return role_rules.unknown_reason_counts(devices, ports_checked)
+
+
+def unknown_heading(total: int, covered: int | None = None) -> str:
+    """NEXT 496 r1 (review must-fix 2): the label over the per-reason rows, so they are read as a
+    breakdown of "Not identified yet" and never as device types of their own. When a device has no
+    proven reason (its ports were not checked), the heading says how many of the unknown ones the
+    rows account for, so the counts stay honest."""
+    one = total == 1
+    if covered is None or covered == total:
+        return f"Why {total} {'device is' if one else 'devices are'} not identified"
+    return f"Why {covered} of the {total} devices are not identified"
 
 
 def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: str | None,
                gaps: frozenset = frozenset(), vulns_word: str = NOT_CHECKED, partly: frozenset = frozenset(),
-               partly_left: dict | None = None) -> dict:
+               partly_left: dict | None = None, ports_checked: bool = False) -> dict:
     """Page 6: each device once, in the first scope range that holds its first address (else "Other addresses"), with
     its worst problem: the worst level of the fixes it is in, whether or not it is fragile (a rule can match what its
     open ports show). A fragile device also carries its reason; one in no fix reads "left alone". Any other device in no
@@ -346,7 +357,9 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
         role = device_role(d)
         roles[role] += 1
         if role == UNKNOWN:
-            unknown_reasons[unknown_reason(d)] += 1
+            why = unknown_reason(d, ports_checked)
+            if why is not None:
+                unknown_reasons[why] += 1
         left = partly_left.get(d["id"])
         is_fragile = d.get("fragile") is True and not left
         why = (fragile_why(d) or FRAGILE_NO_REASON) if is_fragile else None
@@ -357,7 +370,7 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
             fragile.append({"id": d["id"], "name": _device_name(d), "role": role, "why": why, "worst": w,
                             "worst_word": WORST_WORD[w]})
         groups.setdefault(key, []).append({"id": d["id"], "ips": ips, "name": _device_name(d), "role": role,
-                                           "role_why": unknown_reason(d),
+                                           "role_why": unknown_reason(d, ports_checked),
                                            "guess": None if gateway_words(d) else type_guess(d), "gateway": gateway_words(d), "fragile": is_fragile,
                                            "worst": w, "worst_word": WORST_WORD[w], "why": why, "left": left or []})
     keys = [k for k in order if k in groups] + [k for k in groups if k not in order]
@@ -367,8 +380,14 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
         counts = Counter(r["worst"] for r in rows)
         out.append({"range": k, "devices": rows, "count": len(rows),
                     "by_worst": [{"worst": w, "word": WORST_WORD[w], "n": counts[w]} for w in WORST_ORDER if counts[w]]})
+    # r1 must-fix 2: the role rows above are the whole device count; the reasons are a breakdown of
+    # the unknown role, never extra device types. `unknown_total` is the unknown role's count, and
+    # `unknown_why_total` how many of those a proven reason covers (an unproven one has none).
     return {"areas": out, "roles": roles.most_common(), "fragile": fragile, "fragile_means": FRAGILE_MEANS,
-            "unknown_reasons": [(r, unknown_reasons[r]) for r in UNKNOWN_REASON_ORDER if unknown_reasons[r]]}
+            "unknown_reasons": [(r, unknown_reasons[r]) for r in UNKNOWN_REASON_ORDER if unknown_reasons[r]],
+            "unknown_total": roles.get(UNKNOWN, 0),
+            "unknown_why_total": sum(unknown_reasons.values()),
+            "unknown_heading": unknown_heading(roles.get(UNKNOWN, 0), sum(unknown_reasons.values()))}
 
 
 KEV_MISSING_WORDS = f"Not checked: {report_vulns.KEV_MISSING_REASON}"     # model.js KEV_MISSING_WORDS

@@ -915,11 +915,14 @@ def _cdn_lines(device: dict) -> dict:
     return {"cdn": lines, "ports_note": EDGE_NOTE} if lines else {}
 
 
-def _appendices(devices: list[dict], not_exact: list | None = None) -> tuple[list, list, list]:
+def _appendices(devices: list[dict], not_exact: list | None = None,
+                ports_checked: bool = False) -> tuple[list, list, list]:
     """A: every device, its names, its agent state and its open ports, an edge saying what it is.
     B: every port that gave a product or a CPE — a port that answered with nothing is not evidence of
     anything; a port the lookup left unmatched because its version named no one version carries
-    that version (FIX 2: vulns.json `version_not_exact`, the lookup's own record). C: web results."""
+    that version (FIX 2: vulns.json `version_not_exact`, the lookup's own record). C: web results.
+    `ports_checked` (NEXT 496 r1): whether this run's ports stage really listed ports, so the
+    unknown-role reason never claims "no open ports" on a run that did not."""
     # NEXT 274b: keyed (device, port, proto), so an exact tcp port and an inexact udp port with one number are told apart.
     # A row with no proto key (a FIX 2 run written before 274b) marks its (device, port) on any proto, as it read then;
     # a proto that is there but not a word marks nothing.
@@ -935,7 +938,7 @@ def _appendices(devices: list[dict], not_exact: list | None = None) -> tuple[lis
                   "name": _device_name(d), "vendor": report_main.maker_words(d),           # NEXT 406: + the brand
                   # a run that decided no role shows the ping TTL's family hint, labelled a guess
                   "role": role_rules.role_or_guess(d), "guess": report_main.type_guess(d),   # R2
-                  **({"role_why": why} if (why := role_rules.unknown_reason(d)) else {}),
+                  **({"role_why": why} if (why := role_rules.unknown_reason(d, ports_checked)) else {}),
                   "agent": ("not checked" if not d.get("wazuh_checked")        # the run cannot say
                             else "no" if not d.get("wazuh")
                             else d["wazuh"]["name"] if agent_active(d)
@@ -1124,17 +1127,20 @@ def _main_blocks(run: RunState, run_dir: Path, site: Site | None, devices: list,
     same run files the rest of the context is; nothing here is typed in."""
     nets = _site_nets(site)
     allow = site.scope().allow if site else ()          # read as _site_nets reads it: no second rule
+    # NEXT 496 r1: whether the ports stage really listed ports (fail closed otherwise)
+    ports_checked = role_rules.ports_were_checked(run.state, run.stages)
     areas = report_main.areas_of(run, run_dir, devices, rows, vctx)
     kb = vulns.load_kb_as_of(run_dir)
     plan = report_main.plan_of(run, devices, report.get("findings") or [], rows, vctx, areas, kb)
     network = report_main.network_of(
         devices, plan, allow, lambda d: fragile_reason(run.auto_fragile, nets, d.get("ips")), run.range,
         report_main.not_reached(scan_gaps), areas["vulns"]["word"], report_main.partly_reached(scan_gaps),
-        {p["id"]: p["left"] for p in kpis.get("partly") or []})
+        {p["id"]: p["left"] for p in kpis.get("partly") or []}, ports_checked=ports_checked)
     return {"areas": report_main.area_rows(areas, run.state), "plan": plan, "network": network,
             # NEXT 496: the glance caption's per-reason counts ride beside the kpis for glance_of
-            "glance": report_main.glance_of({**kpis, "unknown_reason_counts": role_rules.unknown_reason_counts(devices)},
-                                             plan, network),
+            "glance": report_main.glance_of(
+                {**kpis, "unknown_reason_counts": role_rules.unknown_reason_counts(devices, ports_checked)},
+                plan, network),
             "kev_first": report_main.kev_first_of(rows, devices, areas, kb),   # NEXT 465
             "feed_ages": report_main.feed_ages_of(kb, run.started, site)}      # NEXT 439
 
@@ -1211,6 +1217,8 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
              analyst_error: str | None = None, exception_items: list | None = None,
              exception_problems: list | None = None, not_exact: list | None = None,
              hv_rows: dict | None = None, httpx_missing: bool = False) -> dict:
+    # NEXT 496 r1: one answer per run, passed to every reader of the unknown-role reason
+    ports_checked = role_rules.ports_were_checked(run.state, run.stages)
     findings = sorted(report.get("findings") or [],
                       key=lambda f: SEVERITIES.index(f["severity"]))   # stable: file order stands
     # an exception lapses on a calendar date, and the date this report is written on is the site's
@@ -1221,7 +1229,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
     nets, auto = _site_nets(site), run.auto_fragile if isinstance(run.auto_fragile, dict) else {}
     kpis = _kpis(devices, findings, wazuh, lambda ip: _site_listed(nets, ip) or ip in auto)
     coverage = _coverage(devices, kpis, wazuh, site)   # the summary asks it whether there is a SIEM
-    appendix_a, appendix_b, appendix_c = _appendices(devices, not_exact)
+    appendix_a, appendix_b, appendix_c = _appendices(devices, not_exact, ports_checked)
     org = site.report_org if site else "Unknown organisation"
     return {
         "meta": {"org": org, "footer": (site.report_footer or org) if site else org,
@@ -1246,8 +1254,8 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
         # NEXT 496: why each unknown device is unknown, and the per-reason counts (top-level: the
         # kpis dict keeps its long-pinned shape)
         "unknown_reasons": {d["id"]: why for d in devices if isinstance(d, dict)
-                            if (why := role_rules.unknown_reason(d))},
-        "unknown_reason_counts": role_rules.unknown_reason_counts(devices),
+                            if (why := role_rules.unknown_reason(d, ports_checked))},
+        "unknown_reason_counts": role_rules.unknown_reason_counts(devices, ports_checked),
         "summary_points": _summary_points(expanded, kpis, coverage["siem_configured"])
         + [p for p in [report_vulns.summary_point(vulns_ctx)] if p],
         "findings": expanded,

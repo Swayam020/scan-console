@@ -29,21 +29,39 @@ export const worstSeverity = (list) => list.slice().sort((a, b) => severityRank(
 
 // NEXT 496: why a role is 'unknown', the engine's fixed words (scanengine/roles.py), in the order they are tried.
 // The server sends `unknown_why` already computed for the record it sends; this mirror also covers a record that
-// carries no such key (an older snapshot, a live build, a hand-built test): same four words, same order, no raw text.
-export const UNKNOWN_WHY = ['no open ports', 'randomised MAC (privacy)', 'fragile: not probed', 'services seen, no matching rule'];
+// carries no such key (an older snapshot, a live build, a hand-built test): same fixed words, same order, no raw text.
+// NEXT 496 r1: "no open ports" only when this run's ports stage really ran (portsChecked below);
+// the locally administered bit is not proof of privacy (QEMU/Docker/VirtualBox use it too).
+export const UNKNOWN_WHY = ['no open ports', 'locally assigned MAC (privacy or virtual)',
+  'locally assigned MAC (virtual)', 'fragile: not probed', 'services seen, no matching rule'];
 const PRIVATE_VENDOR = 'Private MAC (randomized)';
+const VIRTUAL_PREFIX = ['525400', '0242', '0a0027'];
 const macHex = (m) => String(m).replace(/[:.-]/g, '').toLowerCase();
+const macHexes = (rec) => (Array.isArray(rec.macs) ? rec.macs.filter((m) => typeof m === 'string' && /^[0-9a-f]{12}$/.test(macHex(m))).map(macHex) : []);
 const isPrivateMac = (m) => /^[0-9a-f]{12}$/.test(macHex(m)) && (parseInt(macHex(m)[1], 16) & 2) !== 0;
-export function unknownWhyOf(rec) {
+const isVirtualMac = (m) => isPrivateMac(m) && VIRTUAL_PREFIX.some((p) => macHex(m).startsWith(p));
+/** This run's own ports stage listed ports: model.js portsChecked, in the feed's words (coverage.ports.word). */
+export const portsWereChecked = (snap) => ['checked', 'partly checked'].includes(snap?.coverage?.ports?.word);
+export function unknownWhyOf(rec, portsChecked = false) {
   if (!rec || (typeof rec.role === 'string' && rec.role && rec.role !== 'unknown')) return null;
   const ports = Array.isArray(rec.ports) ? rec.ports.filter((p) => p && Number.isInteger(p.port)) : [];
-  if (!ports.length) return UNKNOWN_WHY[0];
-  const macs = Array.isArray(rec.macs) ? rec.macs.filter((m) => typeof m === 'string' && m) : [];
-  if (rec.vendor === PRIVATE_VENDOR || macs.some(isPrivateMac)) return UNKNOWN_WHY[1];
-  if (rec.fragile === true) return UNKNOWN_WHY[2];
-  return UNKNOWN_WHY[3];
+  if (!ports.length) {
+    if (portsChecked && rec.fragile !== true) return UNKNOWN_WHY[0];
+    // fail closed: an unproven empty port list gets no reason (an import, a failed/stopped/
+    // interrupted/skipped ports stage), except the fragile flag, which proves "not probed"
+    const macs0 = macHexes(rec);
+    if (rec.vendor === PRIVATE_VENDOR || macs0.some(isPrivateMac)) {
+      return macs0.some(isVirtualMac) ? UNKNOWN_WHY[2] : UNKNOWN_WHY[1];
+    }
+    return rec.fragile === true ? UNKNOWN_WHY[3] : null;
+  }
+  const macs = macHexes(rec);
+  if (rec.vendor === PRIVATE_VENDOR || macs.some(isPrivateMac)) return macs.some(isVirtualMac) ? UNKNOWN_WHY[2] : UNKNOWN_WHY[1];
+  if (rec.fragile === true) return UNKNOWN_WHY[3];
+  return UNKNOWN_WHY[4];
 }
 const knownWhy = (w) => (typeof w === 'string' && UNKNOWN_WHY.includes(w) ? w : null);
+const hasOwnWhy = (rec) => Object.prototype.hasOwnProperty.call(rec, 'unknown_why');
 
 // Asset classes: a grouping the UI derives from the engine's roles (the engine has no such field).
 export const ASSET_CLASSES = [
@@ -153,6 +171,8 @@ export function createFeed({ snapshot }) {
   };
 
   const agentWord = snap.coverage?.agent?.word;
+  // NEXT 496 r1: whether this run's own ports stage listed ports; every derived reason reads it
+  const portsChecked = portsWereChecked(snap);
   const meta = {
     label: snap.label || '', sample: false, shape: lan ? 'lan' : 'analyst',
     site: snap.site || { id: '', display_name: '' }, engagement: snap.engagement || {}, scope: snap.scope || { allow: [], fragile: [] }, scope_known: snap.scope != null,   // T06b: a null scope is unknown, never an empty one (feedview.py)
@@ -182,9 +202,18 @@ export function createFeed({ snapshot }) {
     const rec = v.record;
     v.name = bestName(rec); v.label = v.name || v.id; v.vendor = rec.vendor || '';
     v.role = rec.role || 'unknown'; v.role_label = roleWords(v.role);
-    // NEXT 496: the fixed reason beside "Not identified yet". The engine's own word wins; a record with none is
-    // derived with the same rule (this also keeps a device that got a role from showing a reason).
-    v.unknown_why = v.role === 'unknown' ? knownWhy(rec.unknown_why) || unknownWhyOf(rec) : null;
+    // NEXT 496: the fixed reason beside "Not identified yet". A record that carries the server's
+    // `unknown_why` key is answered (known role -> null): never derive over it, or the seeded
+    // default record would claim "no open ports" before the role patch lands (review minor 6). A
+    // record with no such key at all (older snapshot, live build) is derived with the same rule,
+    // and then the ports-stage answer is the fail-closed guard on "no open ports" (must-fix 1).
+    const serverWhy = knownWhy(rec.unknown_why);
+    v.unknown_why = v.role === 'unknown'
+      // a valid server word, or its explicit null, is the answer; a foreign value is ignored and
+      // derived (the fixed list is the only client-facing wording)
+      ? (hasOwnWhy(rec) && (serverWhy !== null || rec.unknown_why === null)
+        ? serverWhy : unknownWhyOf(rec, portsChecked))
+      : null;
     // NEXT 270: a device no rule named may carry the engine's likely role (feedview, analyst view only): its label says "Likely …"
     // and its reason rides along; v.role stays 'unknown', so every count, group and filter reads what it read before
     const lk = rec.role_likely;
