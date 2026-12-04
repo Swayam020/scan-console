@@ -219,6 +219,7 @@ def _collect_definition(elem: ET.Element) -> _Definition | str | None:
 
 def _package_and_fix(
     test_id: str,
+    *,
     tests: dict[str, tuple[str | None, str | None]],
     objects: dict[str, tuple[str, str]],
     states: dict[str, list[tuple[str | None, str | None]]],
@@ -262,6 +263,7 @@ def _check_rss(limit: int, stats: OvalImportStats) -> None:
 
 def _collect_section_element(
     elem: ET.Element,
+    *,
     objects: dict[str, tuple[str, str]],
     variables: dict[str, list[str]],
     states: dict[str, list[tuple[str | None, str | None]]],
@@ -270,8 +272,11 @@ def _collect_section_element(
     inventory: set[str],
     stats: OvalImportStats,
 ) -> bool:
-    """Reduce one element directly under a section to its compact tuple, exactly as the
-    stream loop did inline (NEXT 541b: move only). Returns True when a definition named CVE
+    """Reduce one element directly under a section into the lookup tables: a dpkginfo object
+    (package name or variable ref), a constant_variable's values, a dpkginfo state's evr
+    operations, a dpkginfo test's object/state refs, or a definition (its id into `inventory`
+    when it is an inventory definition; its compact tuple into `definitions`, or a count in
+    `stats` when it is skipped or uninterpretable). Returns True when a definition named CVE
     references but none canonical (the caller's bad_cve flag), False otherwise."""
     tag = _local(elem.tag)
     ident = _attr(elem, "id")
@@ -318,19 +323,22 @@ def _collect_section_element(
 def _write_definition_rows(
     store: VulnStore,
     definitions: list[_Definition],
+    *,
     tests: dict[str, tuple[str | None, str | None]],
     objects: dict[str, tuple[str, str]],
     states: dict[str, list[tuple[str | None, str | None]]],
     variables: dict[str, list[str]],
     inventory: set[str],
-    *,
     release: str,
     kind: Literal["cve", "usn"],
     stats: OvalImportStats,
     rss_limit_bytes: int,
 ) -> None:
-    """Resolve each collected definition to (package, cve) rows straight into SQLite, exactly
-    as the inline loop did (NEXT 541b: move only; the store merges repeats)."""
+    """Resolve each collected definition to (package, cve) rows straight into SQLite (the store
+    merges repeats). A definition is dropped as uninterpretable when an extend_definition is not
+    the release's inventory check, a test cannot be resolved, or no package is left; otherwise each
+    package gets its highest fixed version, and its status is "vulnerable" (a fix),
+    "vulnerable-nofix" (an existence-only test in a vulnerability definition) or "unverified"."""
     for n, (cve_ids, usn_id, test_refs, extends, cls) in enumerate(definitions, 1):
         if n % RSS_CHECK_EVERY == 0:
             _check_rss(rss_limit_bytes, stats)
@@ -343,7 +351,8 @@ def _write_definition_rows(
         nofix: set[str] = set()          # packages with an existence-only test
         interpretable = True
         for test_ref in test_refs:
-            resolved = _package_and_fix(test_ref, tests, objects, states, variables)
+            resolved = _package_and_fix(test_ref, tests=tests, objects=objects, states=states,
+                                        variables=variables)
             if resolved is None:
                 interpretable = False
                 break
@@ -374,9 +383,10 @@ def _finish_oval_feed(
     held: int,
     rss_limit_bytes: int,
 ) -> None:
-    """The post-parse checks and the swap, exactly as the inline block did (NEXT 541b: move
-    only): RSS check, finish_oval_feed, the zero-rows refusal (NEXT 452) and the NEXT 518
-    half-rows floor refusal."""
+    """The post-parse checks and the swap: an RSS check, finish_oval_feed's row counts into
+    `stats`, the zero-rows refusal (NEXT 452), the NEXT 518 half-rows floor refusal (fewer than
+    half the `held` rows), and a last RSS check. A refusal raises OvalFormatError; the caller's
+    rollback keeps the old rows."""
     _check_rss(rss_limit_bytes, stats)
     stats.rows, stats.nofix_rows, stats.unverified_rows = store.finish_oval_feed(release,
                                                                                 kind)
@@ -453,8 +463,9 @@ def stream_import_oval_xml(
             parent = stack[-1] if stack else None
             if parent is None or _local(parent.tag) not in _SECTIONS:
                 continue
-            if _collect_section_element(elem, objects, variables, states, tests, definitions,
-                                   inventory, stats):
+            if _collect_section_element(elem, objects=objects, variables=variables,
+                                        states=states, tests=tests, definitions=definitions,
+                                        inventory=inventory, stats=stats):
                 bad_cve = True
             elem.clear()
             parent.remove(elem)
@@ -477,9 +488,9 @@ def stream_import_oval_xml(
         # rows go straight to SQLite (store.add_oval_feed_row merges repeats there), so the
         # feed's (package, cve) rows are never held in Python
         store.begin_oval_feed(release, kind)
-        _write_definition_rows(store, definitions, tests, objects, states, variables, inventory,
-                               release=release, kind=kind, stats=stats,
-                               rss_limit_bytes=rss_limit_bytes)
+        _write_definition_rows(store, definitions, tests=tests, objects=objects, states=states,
+                               variables=variables, inventory=inventory, release=release,
+                               kind=kind, stats=stats, rss_limit_bytes=rss_limit_bytes)
         definitions.clear()
         _finish_oval_feed(store, stats, release=release, kind=kind, held=held,
                           rss_limit_bytes=rss_limit_bytes)

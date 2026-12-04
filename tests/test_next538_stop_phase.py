@@ -216,3 +216,97 @@ def test_a_live_tool_in_the_post_scan_wait_shows_only_signalled(kind, qs, runs_r
     assert stop.phases == ["signalled"]
     assert wait_until(lambda: not alive(tool.pid))
     o.finished()
+
+
+# --- NEXT 548: a post-scan read that raises is logged once --------------------------------------
+
+VULNS_RUNNING = {"discover": StageState(state="stopped", reason="interrupted", started=STARTED),
+                 "vulns": StageState(state="running", started=STARTED), "analyse": StageState()}
+
+
+def _stuck_stop(kind, runs_root, owned, sent, monkeypatch, raises, live_tool=False):
+    """A stub engine that never exits, past stop_grace in vulns (post-scan started); the run's tool
+    check raises on the reads `raises(n)` (n counts from 1) picks, and every other read finds a
+    live tool when `live_tool`, else none. Returns (phases, kills, pid, result)."""
+    run_dir = plant_run(runs_root, STUB_ID, site=SITE, state="running", tools=SLEEP_TOOLS,
+                        stages=VULNS_RUNNING)
+    sleeper = owned()
+    m = ScanManager(runs_root, clock=CLOCK, stop_grace=0.5, post_grace=30)
+    proc = StubProc(sleeper.pid, sent, stuck=True)
+    slot = hand_slot(m, kind, proc)
+    monkeypatch.setattr(manager_module, "time", AdvanceClock())
+    seen = record_phases(m, monkeypatch)
+    kills = []
+    monkeypatch.setattr(manager_module, "_kill_group", kills.append)
+    monkeypatch.setattr(manager_module, "record_run_raw", lambda *a, **k: None)
+    monkeypatch.setattr(m, "_kill_tool_groups", lambda run_dir, report=True: "")
+    monkeypatch.setattr(m, "_tools_gone", lambda run_dir: True)
+    reads = []
+
+    def live(*_a, **_k):
+        reads.append(1)
+        if raises(len(reads)):
+            raise RuntimeError("a tool check that breaks")
+        return [4242] if live_tool else []
+
+    monkeypatch.setattr(manager_module, "_live_tool_groups", live)
+    result = m._stop_sequence(slot, proc, run_dir)
+    return seen, kills, sleeper.pid, result
+
+
+@KINDS
+def test_a_post_scan_read_that_keeps_raising_logs_forcing_the_stop_once(
+        kind, runs_root, owned, sent, monkeypatch, caplog):
+    """NEXT 548 (538 critical r1 nit 3): the phase pre-check and loop 2 both read a run whose tool
+    check raises. The stop is forced, as before, and "forcing the stop" is logged once, by the read
+    that decides the force, not also by the pre-check (which only decides the phase)."""
+    with caplog.at_level(logging.DEBUG, logger=manager_module.LOG.name):
+        seen, kills, pid, result = _stuck_stop(kind, runs_root, owned, sent, monkeypatch,
+                                               raises=lambda n: True)
+    assert result is None                              # the stub never dies: forced, unconfirmed
+    assert seen == ["signalled"]
+    assert kills == [pid]                              # the force path ran, once
+    assert caplog.text.count("post-scan check failed; forcing the stop") == 1
+    # r1 (safety minor 1): the pre-check's own failure is kept too, at WARNING, in its own words
+    failed = [(r.levelno, r.getMessage().split(": ", 1)[1]) for r in caplog.records
+              if "post-scan check failed" in r.getMessage()]
+    assert failed[0] == (logging.WARNING,
+                         "post-scan check failed; no finishing_report phase from this read")
+    assert failed[1:] == [(logging.ERROR, "post-scan check failed; forcing the stop")]
+
+
+@KINDS
+def test_a_pre_check_read_that_raises_once_claims_no_phase_and_forces_nothing(
+        kind, runs_root, owned, sent, monkeypatch, caplog):
+    """NEXT 548: only the pre-check's read raises. It records no phase and says no "forcing the
+    stop" (it decides no force); its failure is kept at WARNING (r1, safety minor 1: production
+    drops debug). Loop 2's own reads see the post-scan wait and record the phase; the stuck stub
+    is forced at post_grace as before."""
+    with caplog.at_level(logging.DEBUG, logger=manager_module.LOG.name):
+        seen, kills, pid, result = _stuck_stop(kind, runs_root, owned, sent, monkeypatch,
+                                               raises=lambda n: n == 1)
+    assert result is None
+    assert seen == ["signalled", "finishing_report"]   # recorded by loop 2, not the pre-check
+    assert kills == [pid]
+    assert "forcing the stop" not in caplog.text
+    failed = [r for r in caplog.records if "post-scan check failed" in r.getMessage()]
+    assert [r.levelno for r in failed] == [logging.WARNING]
+    assert "no finishing_report phase" in failed[0].getMessage()
+    assert failed[0].exc_info is not None              # the trace is kept
+
+
+@KINDS
+def test_a_pre_check_read_that_raises_then_a_live_tool_leaves_one_warning(
+        kind, runs_root, owned, sent, monkeypatch, caplog):
+    """NEXT 548 r1 (safety S3): the pre-check's read raises, then loop 2's read finds a live tool
+    and forces without raising. The force is as on base, and that failed read leaves exactly one
+    line at WARNING or above (base: the ERROR "forcing the stop"; dc0518db: none, debug only)."""
+    with caplog.at_level(logging.DEBUG, logger=manager_module.LOG.name):
+        seen, kills, pid, result = _stuck_stop(kind, runs_root, owned, sent, monkeypatch,
+                                               raises=lambda n: n == 1, live_tool=True)
+    assert result is None
+    assert seen == ["signalled"]                       # forced on the tool: no finishing_report
+    assert kills == [pid]
+    loud = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert [(r.levelno, r.getMessage().split(": ", 1)[1]) for r in loud] == [
+        (logging.WARNING, "post-scan check failed; no finishing_report phase from this read")]

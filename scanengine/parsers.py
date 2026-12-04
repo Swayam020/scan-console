@@ -84,20 +84,29 @@ def _cert(script: ET.Element) -> dict:
             "self_signed": subject is not None and subject == issuer}
 
 
+def _service_fields(svc: ET.Element | None) -> dict:
+    """The service name, product line, version and cpes of one <port>'s <service> (None: no
+    <service>, all empty), shared by the open and the filtered row (NEXT 552) so the two never drift:
+    web_compare and diff compare products across them. The product line is product, version and
+    extrainfo joined by spaces, empty parts left out. cpes: every non-empty <cpe> under <service>,
+    in document order and un-normalised (nmap writes CPE 2.2, often an application and an OS one);
+    the vulns banner layer picks the application CPE."""
+    attrs = svc.attrib if svc is not None else {}
+    return {"service": attrs.get("name", ""),
+            "product": " ".join(filter(None, (attrs.get(k) for k in ("product", "version", "extrainfo")))),
+            "version": attrs.get("version", ""),
+            "cpes": [c.text.strip() for c in (svc.findall("cpe") if svc is not None else [])
+                     if c.text and c.text.strip()]}
+
+
 def _port(port: ET.Element) -> dict:
     svc = port.find("service")
     attrs = svc.attrib if svc is not None else {}
     scripts = {s.get("id"): (s.get("output") or "").strip() for s in port.findall("script")}
     sha1 = next((e.text for s in port.findall("script") if s.get("id") == "ssl-cert"
                  for e in s.iter("elem") if e.get("key") == "sha1"), None)
-    # Every non-empty <cpe> under <service>, in document order and un-normalised (nmap writes
-    # CPE 2.2, often an application and an OS one); the vulns banner layer picks the application CPE.
-    cpes = [c.text.strip() for c in (svc.findall("cpe") if svc is not None else [])
-            if c.text and c.text.strip()]
     return {"port": int(port.get("portid")), "proto": port.get("protocol", "tcp"),
-            "service": attrs.get("name", ""),
-            "product": " ".join(filter(None, (attrs.get(k) for k in ("product", "version", "extrainfo")))),
-            "version": attrs.get("version", ""), "cpes": cpes,
+            **_service_fields(svc),
             "scripts": scripts, "cert_sha1": sha1,
             # NEXT 353 r1: nmap writes an SSL-wrapped service as name="http" tunnel="ssl"; kept only as that one value
             **({"tunnel": "ssl"} if attrs.get("tunnel") == "ssl" else {}),
@@ -125,15 +134,8 @@ def _filtered_port(port: ET.Element) -> dict | None:
     # are kept (port, proto, service name/product/version, cpes). The _port row's scripts,
     # cert_sha1, cert and tunnel are for open ports (NEXT 353); parsing and storing them for a
     # filtered row is the measured scan-time residual (+0.23 ms/host for full rows).
-    svc = port.find("service")
-    attrs = svc.attrib if svc is not None else {}
     return {"port": number, "proto": port.get("protocol", "tcp"),
-            "service": attrs.get("name", ""),
-            "product": " ".join(filter(None, (attrs.get(k)
-                                              for k in ("product", "version", "extrainfo")))),
-            "version": attrs.get("version", ""),
-            "cpes": [c.text.strip() for c in (svc.findall("cpe") if svc is not None else [])
-                     if c.text and c.text.strip()]}
+            **_service_fields(port.find("service"))}
 
 
 def parse_nmap(path: Path) -> dict[str, dict]:

@@ -1110,7 +1110,7 @@ def _mentions(tree, name):
 def _tier_pins():
     """r1 N4, one pass over every .py under scanengine/ (stages included) and app/: each file's tree is dropped as soon
     as it is walked. Never keep the package's ASTs alive: a suite worker's RSS is pinned by another test
-    (test_vulnkb_nvd's 400 MiB import bound), and four workers' copies of them took the suite scope past its 2 GB."""
+    (test_vulnkb_nvd's 64 MiB VmHWM bound), and four workers' copies of them took the suite scope past its 2 GB."""
     handoffs, vet_callers, named, builders = set(), set(), set(), set()
     files = sorted((REPO / "scanengine").rglob("*.py")) + sorted((REPO / "app").rglob("*.py"))
     for p in files:
