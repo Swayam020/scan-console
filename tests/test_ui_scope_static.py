@@ -75,6 +75,15 @@ def test_scope_keeps_the_report_words():
     assert "['Versions', false], ['SMB', false], ['Web', false], ['TLS', false], ['SSH', false]" in sc   # report.py NOT_PROBED
 
 
+def test_scope_says_hyperv_is_recognised_by_port_and_not_protected():
+    sc = _code(SCOPE.read_text())
+    assert "Hyper-V hosts (they look like Windows)" not in sc
+    report = (REPO / "scanengine" / "report.py").read_text()
+    words = "".join(re.findall(r'"([^"]*)"', report[report.index("HYPERV_LIMIT = ("):report.index("KNOWN_GAPS = (")]))
+    assert words in sc                                                                              # report.py HYPERV_LIMIT, word for word
+    assert "probed like Windows unless its address is on the site's fragile list." in sc
+
+
 def test_an_unreadable_scope_is_not_available_never_an_empty_one():
     sc = _code(SCOPE.read_text())    # review T11c MUST 1: feedview sends scope null when the site cannot be read (test_feedview.py)
     assert "const known = feed.meta.scope_known === true;" in sc and "const sc = known ? (feed.meta.scope || {}) : {};" in sc

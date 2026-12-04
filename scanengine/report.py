@@ -596,9 +596,13 @@ SIGNATURE_NAMES = (                                       # id prefix -> the wor
     ("power", "UPS or power unit"), ("voip", "phone or phone adapter"),
     ("network", "network device"), ("embedded", "embedded device"))
 PING_WORDS = {"missing": "missing", "rejected": "rejected", "no reply": "unanswered"}
+# NEXT 508: Hyper-V is recognised as a likely type by port 2179 (config/likely-roles.yml hyperv-host), so it is not a gap in
+# what is detected. That label is not a safety judgement: the host is probed like Windows unless it is listed as fragile.
+HYPERV_LIMIT = ("Hyper-V hosts are recognised as a likely type by their ports: an otherwise unidentified device with "
+                "2179 open is labelled Windows Hyper-V host. That is only a type read from the ports, not protection: "
+                "the host is probed like Windows unless its address is on the site's fragile list.")
 KNOWN_GAPS = ("Not detected yet: devices seen only over UDP (BACnet, IPMI), Nutanix hosts (Prism, "
-              "9440), Hyper-V hosts (they look like Windows), and switches and firewalls with Dell, "
-              "HPE or Intel network cards that do not answer ping.")
+              "9440), and switches and firewalls with Dell, HPE or Intel network cards that do not answer ping.")
 # the two signatures that are not a device kind: the check itself could not finish
 FALLBACKS = {"classification-failed": ("the check that judges hosts could not run",
                                        "classification failed"),
@@ -732,7 +736,8 @@ def _auto_method(run: RunState, devices: list[dict], site: Site | None, partly: 
         ping_note = None                    # used, no live hosts, or a value this reader cannot name
     return {"n_site": n_site, "n_auto": n_auto_devices, "rate": _rate_sentence(run),
             "ping": ping_note,
-            "fallback": fell_back, "gaps": KNOWN_GAPS, "rows": rows, "not_probed": list(NOT_PROBED)}
+            "fallback": fell_back, "gaps": KNOWN_GAPS, "hyperv": HYPERV_LIMIT, "rows": rows,
+            "not_probed": list(NOT_PROBED)}
 
 
 # B9 item 7 (pen 29 Nov): the count each probing stage records for what it reached; a done stage whose
