@@ -266,7 +266,7 @@ annotated is unknown:</p>
 <h2>{% if vulns.by_cve.rows | selectattr("kev") | list %}Start with the ones attackers already use{% else %}The worst matches{% endif %}</h2>
 <table><thead><tr><th>CVE</th><th>Product</th><th>CVSS</th><th>Known exploited</th><th class="num">Devices</th><th>Confidence</th></tr></thead><tbody>
 {% set cve_rows = (vulns.by_cve.rows | selectattr("kev") | list) + (vulns.by_cve.rows | rejectattr("kev") | list) %}
-{% for r in cve_rows[:8] %}<tr><td class="mono">{{ r.cve }}</td><td>{{ r.products | join(", ") }}</td><td class="num">{{ r.cvss_label }}</td><td>{% if r.kev %}{{ parts.pill("kev") }}{% else %}<span class="mut">{{ "not checked" if vulns.kev_unlisted else "no" }}</span>{% endif %}</td><td class="num">{{ r.devices }}</td><td class="ink2">{{ r.confidence | join("; ") }}</td></tr>
+{% for r in cve_rows[:8] %}<tr><td class="mono">{{ r.cve }}</td><td>{{ (r.products_short or r.products) | join(", ") }}</td><td class="num">{{ r.cvss_label }}</td><td>{% if r.kev %}{{ parts.pill("kev") }}{% else %}<span class="mut">{{ "not checked" if vulns.kev_unlisted else "no" }}</span>{% endif %}</td><td class="num">{{ r.devices }}</td><td class="ink2">{{ r.confidence | join("; ") }}</td></tr>
 {% endfor %}</tbody></table>
 <p class="note">Known exploited = on CISA's Known Exploited Vulnerabilities list. {% if vulns.by_cve.rows | length > 8 %}The first 8 of {{ vulns.by_cve.rows | length + vulns.by_cve.more }} CVEs; e{% else %}E{% endif %}very match, device by device and host by host, is in the annex.</p>
 {% else %}
