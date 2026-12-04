@@ -9,9 +9,11 @@ launcher is one that refuses to be called. Synthetic data only (RFC 5737 ranges)
 import json
 import subprocess
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -81,6 +83,40 @@ class Rig:
             return seen["s"]["phase"] == phase
         assert wait_until(reached, timeout), seen.get("s")
         return seen["s"]
+
+    def stop_without_a_deadline(self, site: str, run_id: str, timeout: float = WAIT) -> bool:
+        """NEXT 490a: `manager.stop` with the manager's clock frozen, so a loaded box cannot
+        expire `stop_grace` before the fake child has handled SIGINT and printed its answer.
+        The child runs on the real clock; only the manager's deadline is held. A watchdog fails
+        the test rather than hanging the suite if the stop never returns. The original
+        `answered` assertions then still mean what they say: the fake's own answer is held."""
+        real_time = manager_module.time
+
+        class FrozenClock:
+            def __getattr__(self, name):
+                return getattr(real_time, name)
+
+            def monotonic(self):
+                return 0.0
+
+            def sleep(self, seconds):
+                real_time.sleep(min(seconds, 0.01))
+
+        out = []
+
+        def stop():
+            try:
+                out.append(self.manager.stop(site, run_id))
+            except Exception as exc:                      # shown by the assert below, never hidden
+                out.append(exc)
+
+        with patch.object(manager_module, "time", FrozenClock()):
+            thread = threading.Thread(target=stop, daemon=True)
+            thread.start()
+            thread.join(timeout)
+        assert not thread.is_alive(), "the stop did not finish"
+        assert out == [True], out
+        return True
 
 
 @pytest.fixture
@@ -367,7 +403,7 @@ def test_state_phases_on_the_fake_engine(qs_rig, roots, tmp_path, lan_client):
     assert running["run"]["site_name"] == f"Network {NET['cidr']}"     # the fake's site.yml display name
     assert running["run"]["step"] == 1 and running["run"]["steps"] == 13   # stage 1 runs, the other 12 are queued (the real plan)
     assert lan_client.get("/api/scan/state").status_code == 404
-    assert qs_rig.manager.stop(site, run_id)
+    assert qs_rig.stop_without_a_deadline(site, run_id)
     stopped = qs_rig.wait_phase("answered")
     assert stopped["answer"]["status"] == "ran" and stopped["run"]["state"] == "stopped"
 

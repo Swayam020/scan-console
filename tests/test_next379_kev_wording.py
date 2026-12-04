@@ -62,6 +62,7 @@ def test_a_web_hit_on_another_cve_keeps_the_banner_item():
     plan = _plan([_banner_finding([D1]), _web([D1], "CVE-2099-0002")], [_banner_row(D1, "CVE-2099-0001")])
     assert _keys(plan) == ["f:vuln-kev-banner", "f:web-template-kev:CVE-2099-0002"]
     assert report_plan.kev_fixes(plan.items) + report_plan.kev_held(plan.items) == 2
+    assert plan.kev_pairs == 2                                        # NEXT 366: two CVEs on one device
 
 
 def test_a_web_hit_on_the_same_cve_still_drops_the_banner_item():
@@ -141,7 +142,7 @@ def _v(rows, kev_unlisted):
 def test_the_summary_point_shows_a_positive_count_even_without_the_list():
     rows = [_confirmed_row(D1, "CVE-2099-0001", kev=True), _confirmed_row(D1, "CVE-2099-0002")]
     point = report_vulns.summary_point(_v(rows, True))
-    assert "(1 known-exploited)" in point and report_vulns.KEV_NOT_CHECKED not in point
+    assert "(1 known-exploited match)" in point and report_vulns.KEV_NOT_CHECKED not in point
     zero = report_vulns.summary_point(_v([_confirmed_row(D1, "CVE-2099-0002")], True))
     assert f"({report_vulns.KEV_NOT_CHECKED_LINE})" in zero
 

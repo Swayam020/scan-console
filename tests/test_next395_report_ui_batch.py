@@ -118,9 +118,10 @@ def test_408_network_gear_with_no_open_tcp_port_says_no_management_is_reachable_
             dev("192.0.2.9", vendor="Dell Inc.", likely={**GEAR, "rule": "pc-maker", "label": "PC, laptop or server"})]
     devicewords.apply(devs, {})
     why = devs[0]["role_likely"]["why"]
-    assert why == ("it answers on the network but closed every TCP port the scan tried, so no management is reachable from this "
-                   "network: it is likely cloud-managed or managed from a separate network; its network card was made by a "
-                   "maker of network equipment and office phones")
+    # NEXT 510 (D8): the scan cannot know how the device is managed; it only knows no management port answered from here.
+    assert why == ("it answers on the network but closed every TCP port the scan tried, so no management port answers from "
+                   "this network; its network card was made by a maker of network equipment and office phones")
+    assert "cloud" not in why and "separate network" not in why and "likely" not in why
     assert devs[0]["role_likely"]["label"] == GEAR["label"] and devs[0]["role_likely"]["rule"] == "network-gear"
     assert devs[1]["role_likely"]["why"] == GEAR["why"] and devs[2]["role_likely"]["why"] == GEAR["why"]
 

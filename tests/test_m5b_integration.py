@@ -576,7 +576,7 @@ def test_the_summary_counts_the_cves_and_the_banner_only_ones(tmp_path, no_netwo
     # VULN-ACCURACY-29N: the 2 banner rows are possible (0101 the known-exploited one, first)
     assert ("Checked 7 CVEs against the services found: 3 confirmed, "
             "3 possible (listed apart, not counted), 1 ruled out by distro fixes; "
-            "3 CVEs matched on 1 device (0 known-exploited); 3 possible, listed apart in "
+            "3 CVEs matched on 1 device (0 known-exploited matches); 3 possible, listed apart in "
             "Appendix H (1 known exploited, version banner only; 1 version banner only; "
             "1 distro-patched, unverified)") in points
 

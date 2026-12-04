@@ -20,6 +20,7 @@ from pathlib import Path
 
 import yaml
 
+from scanengine import devname
 from scanengine.inventory import agent_active, agent_status
 from scanengine.vulnkb.model import BANNER_ONLY, POSSIBLE_STATUSES
 
@@ -629,7 +630,7 @@ def evaluate(devices: list[dict], rules: list[Rule]) -> list[dict]:
         for d in devices:
             if matches(d, rule.when, critical) or ("role_confirmed" in d
                                                    and matches(_plain(d), rule.when, critical)):
-                hit = {"id": d["id"], "name": (_names(d) or [""])[0]}
+                hit = {"id": d["id"], "name": devname.best_name(d)}
                 if unconfirmed := _unconfirmed_ports(d, rule.when, critical):
                     hit["unconfirmed_ports"] = unconfirmed
                 hits.append(hit)

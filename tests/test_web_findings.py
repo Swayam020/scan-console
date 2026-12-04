@@ -429,6 +429,64 @@ def test_a_cards_evidence_lines_are_shown(client):
     assert "no register entry" not in card_html(body, "smb-signing")
 
 
+# --- the weak-key note ----------------------------------------------------------------------------
+# A finding may carry `key_note` (scanengine/certs.py builds it for tls-cert-weak-key): the words the
+# report prints as "Key: ..." in its Where cell. The console card shows the same words, escaped like
+# every other finding string, and a finding without one shows no key line at all.
+
+KEY_NOTE = "RSA key of 1024 bits; 2048 bits is the current minimum"
+F_WEAK_KEY = {"rule": "tls-cert-weak-key", "severity": "low",
+              "title": "A service showed a certificate with a weak key",
+              "action": "Replace it with a stronger key, then scan again to confirm.",
+              "where": "192.0.2.10:3389", "key_note": KEY_NOTE, "evidence": [],
+              "devices": [{"id": "192.0.2.10", "name": "printer-01.lab"}]}
+
+
+def key_note_client(tmp_path, *findings):
+    """A client over one run holding these findings, so a key-note test plants exactly what it reads."""
+    runs_root, made = build(tmp_path)
+    plant(runs_root, RUN_ID, devices=DEVICES, findings=list(findings))
+    return made
+
+
+def test_a_finding_with_a_key_note_shows_it_on_its_card(tmp_path):
+    """The same words the scan report prints after "Key:", on the console card of the finding that
+    carries them, so the two views of one run say the same thing about the key."""
+    card = card_html(key_note_client(tmp_path, F_WEAK_KEY).get(FINDINGS_URL).text, "tls-cert-weak-key")
+    assert f"Key: {KEY_NOTE}" in visible(card)
+
+
+def test_a_finding_without_a_key_note_shows_no_key_line(tmp_path):
+    """Most findings have no key note; the card shows nothing extra for them: no label, no blank line."""
+    body = key_note_client(tmp_path, F_SMBV1).get(FINDINGS_URL).text
+    card = card_html(body, "smb-v1")
+    assert "SMBv1 still answers" in visible(card)             # the card is there
+    assert "Key:" not in visible(body)                        # and no key line on this card
+
+
+def test_a_key_note_with_html_special_characters_is_escaped(tmp_path):
+    """key_note is a run-file string like the title and action: the template escapes it, so a
+    key note can never carry markup onto the page (Jinja autoescape, as for every other field)."""
+    hostile = '<script>alert(1)</script> & "rsa" \'1024\''
+    finding = dict(F_WEAK_KEY, key_note=hostile)
+    card = card_html(key_note_client(tmp_path, finding).get(FINDINGS_URL).text, "tls-cert-weak-key")
+    assert hostile not in card
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in card
+    assert "&amp;" in card and "&#34;" in card and "&#39;" in card
+
+
+@pytest.mark.parametrize("shape", [None, ["RSA key of 1024 bits"], 1024, {"bits": 1024}],
+                         ids=["null", "list", "int", "dict"])
+def test_a_key_note_that_is_not_a_string_prints_nothing(tmp_path, shape):
+    """findings.json is a file, not a promise: a hand-edited key_note of the wrong type is dropped by
+    _text, exactly like a null or non-string title, so the card prints no key line rather than a
+    Python repr of a list/dict."""
+    finding = dict(F_WEAK_KEY, key_note=shape)
+    body = key_note_client(tmp_path, finding).get(FINDINGS_URL).text
+    assert "A service showed a certificate with a weak key" in visible(card_html(body, "tls-cert-weak-key"))
+    assert "Key:" not in visible(body)
+
+
 # --- the severity filter ------------------------------------------------------------------------
 
 def test_the_page_offers_the_five_severities_as_a_get_filter(client):

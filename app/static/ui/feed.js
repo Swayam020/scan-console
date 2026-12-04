@@ -67,6 +67,9 @@ const hasOwnWhy = (rec) => Object.prototype.hasOwnProperty.call(rec, 'unknown_wh
 export const ASSET_CLASSES = [
   { id: 'endpoint', label: 'Endpoints', one: 'Endpoint', says: 'Laptops and desktops' },
   { id: 'server', label: 'Servers', one: 'Server', says: 'Servers, domain controllers and storage' },
+  // NEXT 497: a build number shared by a client and a Server SKU ("Windows 10 / Server 2019 Build 17763") is neither
+  // knowable: the neutral word, its own class so Live's groups and counts stay honest too
+  { id: 'windows', label: 'Windows', one: 'Windows', says: 'Windows PCs and servers on a build shared by both' },
   { id: 'network', label: 'Network devices', one: 'Network device', says: 'Firewalls, switches and access points' },
   { id: 'iot', label: 'Printers and cameras', one: 'Printer or camera', says: 'Printers, cameras and recorders' },
   { id: 'internet', label: 'Internet-facing', one: 'Internet-facing service', says: 'Services on the public addresses you approved, as the inside scan saw them' },
@@ -120,12 +123,23 @@ function classOf(rec, service) {
   const role = rec.role || 'unknown';
   if (NETWORK_ROLES.includes(role)) return 'network';
   if (SERVER_ROLES.includes(role)) return 'server';
-  if (role === 'windows') return /server/i.test(`${rec.smb?.os || ''} ${rec.wazuh?.os || ''}`) ? 'server' : 'endpoint';
+  // NEXT 497: a client name AND "Server" in the OS text is a build shared by both SKUs: neither word is knowable, so
+  // the neutral class. Only one of the two names keeps the old words (client -> endpoint, Server -> server).
+  if (role === 'windows') {
+    const os = `${rec.smb?.os || ''} ${rec.wazuh?.os || ''}`;
+    return /server/i.test(os) ? (/Windows (7|8|8\.1|10|11)\b/i.test(os) ? 'windows' : 'server') : 'endpoint';
+  }
   if (role === 'printer' || role === 'camera') return 'iot';
   if (ENDPOINT_ROLES.includes(role)) return 'endpoint';
   return 'unknown';
 }
-const bestName = (rec) => rec.names?.netbios || rec.names?.rdp || (rec.names?.tls || [])[0] || '';
+// NEXT 397: twin of scanengine/devname.best_name: a name that is only a service word of the device's own ports ("jgroups") is no name
+const serviceWords = (rec) => new Set((Array.isArray(rec.ports) ? rec.ports : []).map((p) => (typeof p?.service === 'string' ? p.service.trim().replace(/\?+$/, '').toLowerCase() : '')).filter(Boolean));
+const bestName = (rec) => {
+  const words = serviceWords(rec), tls = Array.isArray(rec.names?.tls) ? rec.names.tls : [];
+  const hit = [rec.names?.netbios, rec.names?.rdp, ...tls].find((x) => typeof x === 'string' && x.trim() && !words.has(x.trim().toLowerCase()));
+  return hit || '';
+};
 // NEXT 432 N5: as scanengine/inventory.py agent_status / agent_status_text: any status word but the register's four is
 // `unknown` (never active, never "not reporting"), shown with the word cut to 40 characters, anything unprintable as '?';
 // a record with no status at all predates statuses (only active agents were mapped then)

@@ -13,7 +13,7 @@ export const levelClass = (l) => (typeof l === 'string' && Object.hasOwn(LEVEL_L
 // token values (tokens.css), for canvases and WebGL that cannot read CSS variables
 export const COLORS = { critical: '#FF7A9A', high: '#FF9A66', medium: '#F5C451', low: '#5CB8FF', info: '#A3AFBE', unknown: '#A3AFBE', none: '#7D90A8', checking: '#33B1FF', clean: '#34D399' };
 // one shape per asset class, the same in every scene, legend and list
-export const CLASS_SHAPE = { endpoint: 'slab', server: 'block', network: 'hex', iot: 'cylinder', internet: 'diamond', unknown: 'cube-outline' };
+export const CLASS_SHAPE = { endpoint: 'slab', server: 'block', windows: 'slab', network: 'hex', iot: 'cylinder', internet: 'diamond', unknown: 'cube-outline' };
 export const CLASSES = ASSET_CLASSES;
 
 /** The report's CVSS bands (report_vulns.py band()); no score = 'unknown'. */
@@ -431,10 +431,16 @@ function cidrTest(cidr) {
 /** host index inside its network (0..size-1), for address maps */
 export const hostIndex = (ip, cidr) => { const n = Number((cidr || '/24').split('/')[1] || 32); const v = ip.split('.').reduce((a, b) => a * 256 + Number(b), 0); return v % 2 ** (32 - n); };
 
-/** The device's asset class, with one fix the frame owns: feed.js classOf() files every Windows workstation as a server on real
- *  the Windows check output ("Windows 10 / Server 2019 Build …" matches /server/i). A Windows 7/8/10/11 name means a workstation. */
+/** The device's asset class, with one fix the frame owns: feed.js classOf() files a Windows device by its OS reading, and the
+ *  Windows check output ("Windows 10 / Server 2019 Build …") names a client AND a Server on a build shared by both SKUs, so
+ *  neither Endpoint nor Server is knowable (NEXT 497): the neutral 'windows'. A client name alone stays a workstation, a Server
+ *  name alone a server. Both OS readings count, as in feed.js classOf and likely_roles.class_word (the twins). */
 export function classOf(v) {
-  if (v.asset_class === 'server' && v.role === 'windows' && /Windows (7|8|8\.1|10|11)\b/i.test(v.os || '')) return 'endpoint';
+  if (v.role === 'windows') {
+    const os = [v.record?.smb?.os, v.record?.wazuh?.os].filter((x) => typeof x === 'string' && x).join(' ') || v.os || '';
+    if (/server/i.test(os)) return /Windows (7|8|8\.1|10|11)\b/i.test(os) ? 'windows' : 'server';
+    if (v.asset_class === 'server') return 'endpoint';
+  }
   return v.asset_class;
 }
 const ROLE_FALLBACK = { router: 'Router' };

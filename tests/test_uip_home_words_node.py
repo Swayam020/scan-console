@@ -95,7 +95,7 @@ def test_home_head_has_no_end_word_under_a_hold(tmp_path, kw, ends):
 @needs_node
 @pytest.mark.parametrize("m, nc, kev, want", [
     (76, 76, 0, "76 confirmed or likely vulnerability matches."),
-    (5, 5, 2, "5 confirmed or likely vulnerability matches; 2 known-exploited, on the CISA list."),
+    (5, 5, 2, "5 confirmed or likely vulnerability matches; 2 known-exploited matches."),
     (3, 0, 0, "3 confirmed or likely vulnerability matches."),
 ], ids=["nc-ignored", "nc-ignored-kev", "none-nc"])
 def test_home_lede_has_no_not_confirmed_words(tmp_path, m, nc, kev, want):

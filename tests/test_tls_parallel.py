@@ -294,38 +294,59 @@ child() {
   echo "child $tgt" > "$lg"
   case "$tgt" in
     *:9999) row='{"id":"scanTime","severity":"WARN","finding":"Scan interrupted"}'
-            # NEXT 294: the trap is set, then the ready file written, before the hang starts; the parent TERMs only
-            # once it sees the file (a fixed `sleep 1` let a busy suite TERM a child with no trap yet: "mass-mode: unknown")
+            # NEXT 294: the trap is armed first, then the sleep's pid is known, and only then is the
+            # ready file written. The parent waits for THIS file and TERMs on it, never a fixed sleep:
+            # the old `sleep 30 & sp=$!` before the trap let a busy suite TERM a child that could not
+            # trap yet, and a fixed `sleep 1` in the parent still raced a child delayed before its
+            # trap (both left no JSON: "mass-mode: unknown").
             sp=""; trap '[ -n "$sp" ] && kill $sp; printf "[%s]\n" "$row" > "$js"; exit 0' TERM
-            : > "$js.ready"
             sleep 30 & sp=$!
+            : > "$js.ready"
             wait ;;
     *) sleep 0.3; cp "$FAKE_JSON" "$js" ;;
   esac
 }
-pids=()
 while read -r line; do
   while [ "$(jobs -rp | wc -l)" -ge "${MAX_PARALLEL:-20}" ]; do sleep 0.05; done
-  child "$line" & pids+=($!)
+  child "$line" &
   n=$(jobs -rp | wc -l); [ "$n" -gt "$top" ] && top=$n
-  case "$line" in *:9999) slow=$!;; esac
+  case "$line" in *:9999) slow=$!; slow_line=$line;; esac
 done < "$file"
 echo "$top" > "$peak"
 if [ -n "$slow" ]; then
-  # the hung child's ready file (its trap is set): up to 60 s, so a busy machine only waits longer, never kills early
-  for _ in $(seq 600); do ls "$(dirname "$file")"/*.ready >/dev/null 2>&1 && break; sleep 0.1; done
-  sleep 1; kill -TERM "$slow"
+  # NEXT 294: wait for the hung child's OWN ready file (its trap is armed and the sleep pid is
+  # known), never a glob another child could satisfy and never a fixed sleep. Bounded; a child
+  # that exits early or never becomes ready is a loud failure, not a silent TERM.
+  set -- $slow_line; slow_js=""
+  while [ $# -gt 0 ]; do case "$1" in --jsonfile) slow_js="$2"; shift;; esac; shift; done
+  ready="$slow_js.ready"
+  for _ in $(seq "${FAKE_READY_TICKS:-600}"); do
+    [ -e "$ready" ] && break
+    if ! kill -0 "$slow" 2>/dev/null; then
+      echo "fake testssl: the hung child exited before it wrote $ready" >&2
+      wait; exit 1
+    fi
+    sleep 0.1
+  done
+  if [ ! -e "$ready" ]; then
+    echo "fake testssl: the hung child never wrote $ready" >&2
+    kill -TERM "$slow" 2>/dev/null
+    wait; exit 1
+  fi
+  kill -TERM "$slow"
 fi
 wait
 exit 0
 '''
 
 
-def test_end_to_end_with_a_fake_testssl_through_the_real_guard(tmp_path, monkeypatch):
+def run_fake_testssl(tmp_path, monkeypatch, fake_text):
+    """The end-to-end run through the real Guard with a fake testssl.sh; `fake_text` lets a test
+    inject a scheduler delay or a stray ready file into the fake (never a real load generator)."""
     run = tmp_path / "run"
     run.mkdir()
     fake = tmp_path / "testssl.sh"
-    fake.write_text(FAKE_TESTSSL)
+    fake.write_text(fake_text)
     fake.chmod(0o755)
     (tmp_path / "canned.json").write_text(TESTSSL_JSON)
     monkeypatch.setenv("FAKE_JSON", str(tmp_path / "canned.json"))
@@ -338,20 +359,81 @@ def test_end_to_end_with_a_fake_testssl_through_the_real_guard(tmp_path, monkeyp
                   intensity=Intensity(50, 10, 3))
     ctx = make_ctx(run, guard, scope=scope, tools=tool_infos("testssl"),
                    intensity=Intensity(50, 10, 3))
-    result = tls.run(ctx)
+    return tls.run(ctx), run, tmp_path / "audit.jsonl"
+
+
+def test_end_to_end_with_a_fake_testssl_through_the_real_guard(tmp_path, monkeypatch):
+    result, run, audit_path = run_fake_testssl(tmp_path, monkeypatch, FAKE_TESTSSL)
     log = (run / "tls" / "testssl-mass.log").read_text()
     assert "MAX_PARALLEL=3 MAX_WAIT_TEST=300" in log
     assert 1 <= int((run / "tls" / ".peak").read_text()) <= 3      # never above MAX_PARALLEL
     assert result.counts["checked"] == 6 and result.counts["failed"] == 1
     assert result.counts["errors"] == {"mass-mode: timeout": 1}
     assert result.counts["retried"] == 1 and "recovered" not in result.counts
-    for ip in ips:
-        assert (run / "tls" / f"{ip}_443.log").read_text() == f"child {ip}:443\n"
-    audit = [json.loads(x) for x in (tmp_path / "audit.jsonl").read_text().splitlines()]
+    for i in range(10, 16):
+        assert (run / "tls" / f"192.0.2.{i}_443.log").read_text() == f"child 192.0.2.{i}:443\n"
+    audit = [json.loads(x) for x in audit_path.read_text().splitlines()]
     # the mass call, and the one sequential retry of the host that timed out
     assert [r["result"] for r in audit] == ["ALLOWED"] * 2
     assert audit[0]["tool"] == "testssl-mass" and audit[1]["tool"] == "testssl"
-    assert audit[0]["targets"] == [f"{ip}:443" for ip in ips] + ["192.0.2.20:9999"]
+    assert audit[0]["targets"] == [f"192.0.2.{i}:443" for i in range(10, 16)] + [
+        "192.0.2.20:9999"]
+
+
+def test_a_sibling_ready_file_and_a_pre_trap_delay_cannot_term_the_hung_child(tmp_path, monkeypatch):
+    """NEXT 294 regression (was RED on base efd058a8): a fast child writes its own `.ready`, and the
+    :9999 child is delayed before it can arm its trap. The parent must wait for the :9999 child's
+    own `$js.ready` and TERM only then, so the hung child still writes its interrupted footer:
+    `mass-mode: timeout`, never the `mass-mode: unknown` the old `*.ready` glob + fixed `sleep 1`
+    produced (the child died untrapped, no JSON)."""
+    slow = (
+        "sp=\"\"; trap '[ -n \"$sp\" ] && kill $sp; printf \"[%s]\\n\" \"$row\" > \"$js\"; exit 0' TERM")
+    fake = FAKE_TESTSSL.replace(
+        slow,
+        "sleep 2   # INJECTED: a loaded scheduler delayed the child before its trap\n            " + slow)
+    fake = fake.replace(
+        "*) sleep 0.3; cp \"$FAKE_JSON\" \"$js\" ;;",
+        "*) sleep 0.3; : > \"$js.ready\"; cp \"$FAKE_JSON\" \"$js\" ;;")
+    assert fake != FAKE_TESTSSL and fake.count("INJECTED") == 1, "the injected edits must apply"
+    result, _run, _audit = run_fake_testssl(tmp_path, monkeypatch, fake)
+    assert result.counts["errors"] == {"mass-mode: timeout": 1}
+
+
+def test_the_fake_fails_loudly_when_the_hung_child_exits_before_it_is_ready(tmp_path):
+    """NEXT 294: a child that dies before it writes its ready file must fail the fake at once, not
+    leave the parent to TERM a dead pid after a fixed wait."""
+    fake = tmp_path / "testssl.sh"
+    fake.write_text(FAKE_TESTSSL.replace('            sleep 30 & sp=$!\n            : > "$js.ready"',
+                                          '            exit 7'))
+    fake.chmod(0o755)
+    targets = tmp_path / "targets.txt"
+    targets.write_text(f"--jsonfile {tmp_path}/192.0.2.20_9999.json "
+                       f"--logfile {tmp_path}/192.0.2.20_9999.log --protocols --vulnerable 192.0.2.20:9999\n")
+    proc = subprocess.run([str(fake), "--quiet", "--file", str(targets), "--mode", "parallel"],
+                          capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 1
+    assert "exited before it wrote" in proc.stderr
+    assert not (tmp_path / "192.0.2.20_9999.json").exists()
+
+
+def test_the_fake_fails_loudly_when_the_hung_child_never_becomes_ready(tmp_path):
+    """NEXT 294: the bounded wait has a clear failure: a live child that never writes its ready file
+    is TERMed and the fake exits non-zero (it must not silently proceed to a TERM on a fixed timer)."""
+    fake = tmp_path / "testssl.sh"
+    fake.write_text(FAKE_TESTSSL.replace('            : > "$js.ready"\n', ''))
+    fake.chmod(0o755)
+    targets = tmp_path / "targets.txt"
+    targets.write_text(f"--jsonfile {tmp_path}/192.0.2.20_9999.json "
+                       f"--logfile {tmp_path}/192.0.2.20_9999.log --protocols --vulnerable 192.0.2.20:9999\n")
+    env = dict(os.environ, FAKE_READY_TICKS="3")   # a 0.3 s bound: a short version of the 60 s wait
+    proc = subprocess.run([str(fake), "--quiet", "--file", str(targets), "--mode", "parallel"],
+                          capture_output=True, text=True, timeout=30, env=env, check=False)
+    assert proc.returncode == 1
+    assert "never wrote" in proc.stderr
+    # the child's trap was armed, so the cleanup TERM still writes the interrupted footer; the
+    # point is the fake failed, it did not silently carry on as if the child were ready
+    assert json.loads((tmp_path / "192.0.2.20_9999.json").read_text()) == [
+        {"id": "scanTime", "severity": "WARN", "finding": "Scan interrupted"}]
 
 
 def test_item1_installed_testssl_has_the_mass_mode_facts_the_guard_relies_on():
