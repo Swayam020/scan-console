@@ -33,7 +33,7 @@ def _row(tmp_path, device, auto=..., site_yaml=None) -> str:
 
 def test_a_site_listed_host_says_the_site_lists_it(tmp_path):
     row = _row(tmp_path, SITE_HOST, {})
-    assert "listed fragile by this site (scope.fragile)" in row
+    assert "listed fragile by this site" in row and "scope.fragile" not in row   # NEXT 533
     assert "probes were limited to discovery and port" in row
 
 
@@ -91,7 +91,7 @@ def test_the_why_text_is_escaped(tmp_path):
 def test_fragile_reason_odd_entries():
     from scanengine.scope import Net
     nets = (Net("192.0.2.50/32"),)
-    assert fragile_reason({}, nets, [SITE_NETS_ADDR]) == "listed fragile by this site (scope.fragile)"
+    assert fragile_reason({}, nets, [SITE_NETS_ADDR]) == "listed fragile by this site"   # NEXT 533
     assert fragile_reason({"192.0.2.9": "junk"}, nets, ["192.0.2.9"]) == \
         "judged fragile by the scanner: signature not recorded"
     assert fragile_reason({"192.0.2.9": {"signature": 5, "why": 7}}, nets, ["192.0.2.9"]) == \

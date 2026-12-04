@@ -327,8 +327,7 @@ SIGNATURE_NAMES = {"hypervisor-esxi-auth": "VMware ESXi", "hypervisor-esxi-slp":
                    "hypervisor-vcenter": "vCenter", "hypervisor-proxmox": "Proxmox VE"}
 MISSED_TAIL = ("A hypervisor whose management ports are filtered or moved, and other hypervisors (for example Hyper-V, "
                "XCP-ng, Nutanix, KVM), are not recognised, so they were probed like any server. If your network has one, "
-               "add its address to the site's fragile list (scope.fragile in the site folder) and the scanner will "
-               "leave it alone.")
+               "add its address to the site's fragile list and the scanner will leave it alone.")
 CLEARED_LINE = ("The safe check clears a device only when its answer shows no sign of a hypervisor. A hypervisor set up to "
                 "hide those signs (for example a company certificate and a management page that gives a plain 'not "
                 "found') can be cleared, and then it gets the normal checks. The version scan that follows looks for the "
