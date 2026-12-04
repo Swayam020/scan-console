@@ -290,9 +290,12 @@ def not_reached(scan_gaps) -> frozenset:
 
 def partly_reached(scan_gaps) -> frozenset:
     """The addresses where the port or version check stopped retrying some probes (section 7: "some of their ports may
-    be missing"): such a device in no fix reads "nothing found in what was checked", never a plain "nothing found"."""
-    got = scan_gaps.get("give_up_devices") if isinstance(scan_gaps, dict) else None
-    return frozenset(ip for ip in got or [] if isinstance(ip, str))
+    be missing"), or the port check did not re-check a filtered port (NEXT 512): such a device in no
+    fix reads "nothing found in what was checked", never a plain "nothing found"."""
+    if not isinstance(scan_gaps, dict):
+        return frozenset()
+    got = list(scan_gaps.get("give_up_devices") or []) + list(scan_gaps.get("give_up_not_rechecked") or [])
+    return frozenset(ip for ip in got if isinstance(ip, str))
 
 
 def _no_fix_word(fragile: bool, ips: list, gaps: frozenset, vulns_word: str, partly: frozenset = frozenset()) -> str:

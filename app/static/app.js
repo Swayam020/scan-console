@@ -95,6 +95,7 @@ if (run) {
   // auto_fragile_fallback address list (Z3) shows as auto_fragile_fallback_count instead
   const HIDDEN_COUNTS = ["estimate_basis", "auto_fragile_fallback", "estimate_extra_error", "gave_up_hosts",
                          "give_up_stopped",    // NEXT 440: the budget's per-socket rows
+                         "not_rechecked_hosts", // NEXT 512: the cap-1 filtered rows; not_rechecked is shown
                          "vmsa_refused", "finished", "not_finished", "cache_checked", "cache_not_answering",   // NEXT 301 r2
                          "templates_version", "templates_installed",   // NEXT 355: the report's method line says them
                          "template_safety",    // NEXT 352: per-rule map; template_safety_entries is shown

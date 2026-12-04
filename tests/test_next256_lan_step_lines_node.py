@@ -190,8 +190,9 @@ def test_item_6_lan_views_output_is_unchanged(tmp_path):
 # recomputed at the 256 x 263 merge: 263 (3b336c8f) renames the LAN total `not_confirmed` to `likely` (LAN_TOTALS), the
 # only change in this output (was b719a6b3273dcb7d05790a28742cfd7521fc294ad17bad64858643c248c1a702 on 256 alone)
 # recomputed again at the x 278 merge: 278 adds `not_exact_recorded` (False here) to LAN_TOP, the only change; its
-# test_red8 pins the body minus that key to d2305d80e540… (the value before 278)
-LAN_SHA_889 = "73d04db96eab7488da69f2ebec02206b1922d8a02c720a0cd622d39442d476e4"
+# test_red8 pins the body minus that key to d2305d80e540… (the value before 278).
+# NEXT 512: the diff event gains `changes[].filtered` (a port that became filtered is not closed).
+LAN_SHA_889 = "7eb005ec2995ed18f8741f082b5e1e45a9c1f93bcffece0ab1558d54b9374c8e"
 
 
 def test_item_8_the_comment_no_longer_says_lan_says_nothing():

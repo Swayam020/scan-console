@@ -12,7 +12,10 @@ from scanengine.stages import StageResult
 CONFIG = Path(__file__).resolve().parents[1] / "config"
 SKIP = "[INF] Skipped {ip}:{port} from target list as found unresponsive 30 times\n"
 BANNER = "Starting Nmap 7.993 ( https://nmap.org ) at 2026-11-25 10:00 IST\n"
-NMAP_GIVEUP = "Warning: {ip} giving up on port because retransmission cap hit (1).\n"
+NMAP_GIVEUP = "Warning: {ip} giving up on port because retransmission cap hit (2).\n"
+# NEXT 512: the ports stage runs --max-retries 1, so cap 1 there is a filtered answer. Tests of
+# the give-up path use cap 2; cap-1 tests are below.
+NMAP_CAP2 = "Warning: {ip} giving up on port because retransmission cap hit (2).\n"
 TOOLS = {"nuclei": {"version": "3.11.1"}, "nmap": {"version": "7.993"}}
 
 
@@ -66,7 +69,7 @@ def test_ports_retry_final_attempt_give_up_counted(tmp_path):
     d = run_dir(tmp_path)
     (d / "ports.log").write_text(BANNER + "x\n" + BANNER + NMAP_GIVEUP.format(ip="192.0.2.5"))
     c = giveups.stage_counts(d, "ports", TOOLS)
-    assert c["gave_up"] == 1 and c["gave_up_hosts"] == [{"ip": "192.0.2.5", "tool": "nmap", "cap": 1}]
+    assert c["gave_up"] == 1 and c["gave_up_hosts"] == [{"ip": "192.0.2.5", "tool": "nmap", "cap": 2}]
 
 
 def test_log_without_banner_is_read_whole(tmp_path):
@@ -158,7 +161,7 @@ def test_rows_carry_times_or_cap(tmp_path):
     assert giveups.stage_counts(d, "web", TOOLS)["gave_up_hosts"] == [
         {"ip": "192.0.2.5", "port": 80, "tool": "nuclei", "times": 30}]
     assert giveups.stage_counts(d, "ports", TOOLS)["gave_up_hosts"] == [
-        {"ip": "192.0.2.5", "tool": "nmap", "cap": 1}]
+        {"ip": "192.0.2.5", "tool": "nmap", "cap": 2}]
 
 
 def test_nuclei_only_run_falls_back_to_the_candidate_ports(tmp_path):
@@ -330,3 +333,25 @@ def test_real_nuclei_lines_parse_to_host_port_times():
 def test_nmap_792_is_a_verified_version():
     assert "7.92" in giveups.REGEX_VERSIONS["nmap"]
     assert giveups.version_check("nmap", "7.92") is None
+
+
+def test_ports_cap_1_is_a_filtered_answer_not_a_give_up(tmp_path):
+    """NEXT 512: the ports stage runs nmap with --max-retries 1, so cap 1 is the normal filtered
+    answer: not in gave_up, listed apart as not re-checked."""
+    d = run_dir(tmp_path)
+    (d / "ports.log").write_text(BANNER + NMAP_GIVEUP.format(ip="192.0.2.5").replace("(2)", "(1)"))
+    c = giveups.stage_counts(d, "ports", TOOLS)
+    assert c["gave_up"] == 0 and c["gave_up_hosts"] == []
+    assert c["not_rechecked"] == 1
+    assert c["not_rechecked_hosts"] == [
+        {"ip": "192.0.2.5", "tool": "nmap", "cap": 1, "reason": "filtered"}]
+
+
+def test_versions_cap_1_stays_a_give_up(tmp_path):
+    """The versions stage passes no --max-retries (nmap's default is 10), so cap 1 there is a
+    real give-up and must not be reclassified."""
+    d = run_dir(tmp_path)
+    (d / "versions.log").write_text(BANNER + NMAP_GIVEUP.format(ip="192.0.2.6").replace("(2)", "(1)"))
+    c = giveups.stage_counts(d, "versions", TOOLS)
+    assert c["gave_up"] == 1 and "not_rechecked" not in c
+    assert c["gave_up_hosts"] == [{"ip": "192.0.2.6", "tool": "nmap", "cap": 1}]

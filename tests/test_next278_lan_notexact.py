@@ -25,8 +25,9 @@ UI = ROOT / "app" / "static" / "ui"
 OLD_LAN_TOP = ("id", "label", "sample", "site", "engagement", "scope", "run", "knowledge_base", "external", "duration", "events",
                "totals", "coverage", "shape", "progress", "stop_unconfirmed")
 # re-pinned at the 278 x 263 merge: 263 (3b336c8f) renames the LAN total `not_confirmed` to `likely`; was b719a6b3273d… at
-# 0a008ec8; d2305d80e540… is test_next256's pin of the same output before 278
-BASE_FULL_LAN_SHA = "d2305d80e54062c9cbaf93ac51da9148fca2d23b874d6f1ec821d8883e7a0045"
+# 0a008ec8; d2305d80e540… is test_next256's pin of the same output before 278.
+# NEXT 512: the diff event gains `changes[].filtered` (a port that became filtered is not closed).
+BASE_FULL_LAN_SHA = "273d760c8c75e56e0d32aa3dfdd37949c2c64cb473dd165594a68f65fc5cab58"
 
 
 def _snap(run_dir, *, lan=False):

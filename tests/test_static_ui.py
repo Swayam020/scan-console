@@ -735,7 +735,8 @@ def test_5d_f3_ports_are_numbers_in_html():
         assert not re.findall(r"\$\{[\w.?]*\.port\}", f.read_text()), f
     assert (UI / "frame.js").read_text().count("${portText(p.port)}") == 3
     assert (UI / "frame.js").read_text().count("${portText(r.port)}") == 4   # + a fragile device's CVE rows (fragileCves) + the CVE panel's device rows (note 2)
-    assert (UI / "pages" / "changes.js").read_text().count("${portText(p.port)}") == 2
+    # NEXT 512: opened, closed and filtered port rows each go through portText
+    assert (UI / "pages" / "changes.js").read_text().count("${portText(p.port)}") == 3
 
 
 def test_5d_f4_stage_and_run_states_in_attributes_are_known_words():

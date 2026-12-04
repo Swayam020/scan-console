@@ -109,8 +109,9 @@ STAGE_CATALOG = {'discover': {'plain': 'Finding devices on the network',
 OUI_PATH = oui.DEFAULT_OUI             # the vendor table the engine's analyse reads (scan update-oui)
 # every file inventory.build reads, and run.json (its `started`, the auto-fragile record): the key a
 # live build is memoised on
-LIVE_INPUTS = ("run.json", "hosts.json", "ports.json", "versions.json", "smb.json", "tls.json", "ssh.json",
-               "nuclei.jsonl", "httpx.json", inventory.AGENTS_JSON, inventory.AGENTS_TXT)
+LIVE_INPUTS = ("run.json", "hosts.json", "ports.json", "filtered.json", "versions.json", "smb.json",
+               "tls.json", "ssh.json", "nuclei.jsonl", "httpx.json", inventory.AGENTS_JSON,
+               inventory.AGENTS_TXT)
 SCOPE_FILES = ("site.yml", "scope.allow", "scope.deny", "scope.fragile")
 # what inventory.build raises on a stage file that is half written or not the shape it reads
 LIVE_BUILD_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError)
@@ -673,7 +674,10 @@ def _diff_event(diff: dict, devices: list[dict], named=None) -> dict:
             continue
         changes.append({"id": dev,
                         "opened": [entry(dev, p) for p in _lst(c.get("opened")) if _plain(p)],
-                        "closed": [entry(dev, p) for p in _lst(c.get("closed")) if _plain(p)]})
+                        "closed": [entry(dev, p) for p in _lst(c.get("closed")) if _plain(p)],
+                        # NEXT 512: a port that became filtered: the host answered, a filter gave
+                        # no reply. It is not closed; empty when none.
+                        "filtered": [entry(dev, p) for p in _lst(c.get("filtered")) if _plain(p)]})
     return {"previous": diff.get("previous"), "new": diff.get("new") or [],
             "gone": diff.get("gone") or [], "agents": diff.get("agents"), "changes": changes}
 
@@ -1196,7 +1200,7 @@ LAN_FINDING_DEVICE = ("id", "name")
 LAN_FINDING_AGENT = ("id", "name", "ip", "status", "age_days", "scope")
 LAN_DIFF = ("previous", "new", "gone", "agents", "changes")
 LAN_DIFF_AGENTS = ("before", "after")   # active-agent counts, ints only (the pen, 24 Nov)
-LAN_DIFF_CHANGE = ("id", "opened", "closed")
+LAN_DIFF_CHANGE = ("id", "opened", "closed", "filtered")   # NEXT 512
 LAN_DIFF_PORT = ("port", "proto", "product")
 SEEN_BY = ("tcp", "arp", "tcp+arp", "name")         # the engine's own words (scanengine/discover.py:131-132)
 
@@ -1268,7 +1272,7 @@ _LAN_EVENT_SHAPES = {
         agents=_list(_obj(LAN_FINDING_AGENT, name=RAW)))),
     "diff": _obj(LAN_EVENTS["diff"], diff=_obj(
         LAN_DIFF, new=STRINGS, gone=STRINGS, agents=_obj(LAN_DIFF_AGENTS, before=INT, after=INT),
-        changes=_list(_obj(LAN_DIFF_CHANGE, opened=_PORTS, closed=_PORTS)))),
+        changes=_list(_obj(LAN_DIFF_CHANGE, opened=_PORTS, closed=_PORTS, filtered=_PORTS)))),
     "done": _obj(LAN_EVENTS["done"]),
 }
 assert set(_LAN_EVENT_SHAPES) == set(LAN_EVENTS)

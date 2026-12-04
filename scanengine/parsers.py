@@ -120,10 +120,15 @@ def parse_nmap(path: Path) -> dict[str, dict]:
         status = host.find("status")
         ports = [_port(p) for p in host.iter("port")
                  if p.find("state") is not None and p.find("state").get("state") == "open"]
+        # NEXT 512: a filtered port is an answer ("no reply through the filter"), not an open port and
+        # not a missing one. Keep it apart so the ports stage can record it without any deep stage
+        # treating it as a target, and so the diff can say "no longer answers (filtered)".
+        filtered = [_port(p) for p in host.iter("port")
+                    if p.find("state") is not None and p.find("state").get("state") == "filtered"]
         hostscripts = {s.get("id"): (s.get("output") or "").strip()
                        for s in host.findall("hostscript/script")}
         hosts[ip] = {"state": status.get("state") if status is not None else "unknown",
-                     "ports": ports, "hostscripts": hostscripts}
+                     "ports": ports, "filtered": filtered, "hostscripts": hostscripts}
     return hosts
 
 

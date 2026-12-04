@@ -94,6 +94,10 @@
       <p class="sub">Closed: {% for p in ch.closed %}<span class="port-closed"
         data-closed="{{ p }}">{{ p }}</span>{% if not loop.last %} ·{% endif %}{% endfor %}</p>
       {% endif %}
+      {% if ch.filtered %}
+      <p class="sub">No longer answers (filtered): {% for p in ch.filtered %}<span class="port-filtered"
+        data-filtered="{{ p }}">{{ p }}</span>{% if not loop.last %} ·{% endif %}{% endfor %}</p>
+      {% endif %}
       {% for v in ch.versions %}
       {# What it was running, and what it is running now: a version change nobody can read off the
          page changed nothing worth the row. #}

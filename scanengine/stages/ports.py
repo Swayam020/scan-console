@@ -83,6 +83,7 @@ from scanengine.stages import StageContext, StageResult, confirmed_only, timeout
 NMAP_TOP_MAX = 1000          # the nmap grammar's --top-ports ceiling
 CAPPED = f"full range needs naabu; nmap scanned the top {NMAP_TOP_MAX}"
 EXTRA_JSON, EXTRA_XML = "naabu-extra.json", "ports-extra.xml"    # the extra_ports call's own files
+FILTERED_JSON = "filtered.json"          # NEXT 512: ports nmap saw filtered, never probed; the diff reads it
 EXTRA_LOG, EXTRA_XML_LOG = "naabu-extra.log", "ports-extra.log"
 EXTRA_XML_FAILED = "ports-extra.failed.xml"     # a failed extra call's output, kept as raw, never merged
 
@@ -470,7 +471,8 @@ def derive(run_dir: Path) -> StageResult:
 
     Reads XML only. ports.json now also holds unconfirmed ports that no XML has (PORTS-FAIL-1: a failed
     confirmation group keeps naabu's ports, marked unconfirmed), so a future re-derive (for example in
-    scan rebuild) must also read naabu.json and the counts' failed_groups, or those ports are lost."""
+    scan rebuild) must also read naabu.json and the counts' failed_groups, or those ports are lost.
+    NEXT 512: the same XMLs' filtered ports go to filtered.json (see _filtered_from_xmls)."""
     parsed = parse_nmap(run_dir / "ports.xml") if (run_dir / "ports.xml").exists() else {}
     for part in sorted((run_dir / "ports").glob("*.xml"), key=lambda f: int(f.stem)):
         parsed |= parse_nmap(part)             # one call per port-list group: disjoint addresses
@@ -492,8 +494,42 @@ def derive(run_dir: Path) -> StageResult:
     return _write({ip: h["ports"] for ip, h in parsed.items()}, run_dir)
 
 
+def _filtered_from_xmls(run_dir: Path, ports: dict[str, list[dict]]) -> dict[str, list[dict]]:
+    """NEXT 512: what the same confirmation XMLs say was filtered, per live address: a filtered
+    port is an answer (a filter gave no reply), never an open port and never a target. A port any
+    listing holds (open, unconfirmed) is not repeated here; a failed group's XML was deleted, so
+    its ports are neither. Only a non-empty result is written, and a stale one is removed."""
+    seen: dict[str, dict[tuple, dict]] = {}
+    files = [run_dir / "ports.xml", *sorted((run_dir / "ports").glob("*.xml")),
+             run_dir / CONFIRM_FRAG_XML, run_dir / EXTRA_XML, run_dir / FRAG.xml]
+    for path in files:
+        if not path.exists():
+            continue
+        try:
+            parsed = parse_nmap(path)
+        except ParseError:
+            continue                            # a torn raw file: no filtered claim, never a crash
+        for ip, host in parsed.items():
+            rows = seen.setdefault(ip, {})
+            for p in host.get("filtered") or []:
+                rows.setdefault((p["port"], p["proto"]), p)
+    out = {}
+    for ip, rows in seen.items():
+        known = {(p["port"], p.get("proto", "tcp")) for p in ports.get(ip) or []}
+        kept = [p for key, p in sorted(rows.items()) if key not in known]
+        if kept:
+            out[ip] = kept
+    path = run_dir / FILTERED_JSON
+    if out:
+        path.write_text(json.dumps(out, indent=1))
+    else:
+        path.unlink(missing_ok=True)
+    return out
+
+
 def _write(ports: dict[str, list[dict]], run_dir: Path) -> StageResult:
     (run_dir / "ports.json").write_text(json.dumps(ports, indent=1))
+    _filtered_from_xmls(run_dir, ports)
     return StageResult("done", counts={"hosts": len(ports),
                                        "with_open": sum(1 for p in ports.values() if p),
                                        "open_ports": sum(len(p) for p in ports.values())})

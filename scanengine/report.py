@@ -573,8 +573,18 @@ def _give_up_gaps(counts) -> dict:
 
     web = [r for r in rows("web") if not r.get("carried_from") and type(r.get("port")) is int]
     carried = [r for r in rows("web") if r.get("carried_from") and type(r.get("port")) is int]
-    machines = sorted({r["ip"] for stage in ("ports", "versions") for r in rows(stage)},
+    # NEXT 512: a cap-1 row is a filtered answer, not a give-up. New runs record those in
+    # not_rechecked_hosts; an older run.json holds them in gave_up_hosts with cap 1, so read them
+    # the same way (a device with a cap > 1 row stays a give-up).
+    not_checked_rows = _not_rechecked_rows(counts)
+    not_rechecked_ips = {r["ip"] for r in not_checked_rows}
+    machines = sorted({r["ip"] for stage in ("ports", "versions") for r in rows(stage)
+                       if r["ip"] not in not_rechecked_ips
+                       or any(type(x.get("cap")) is int and x["cap"] > 1
+                              for x in rows(stage) if x["ip"] == r["ip"])},
                       key=lambda ip: tuple(int(x) if x.isdigit() else 0 for x in ip.split(".")))
+    not_rechecked = sorted(not_rechecked_ips,
+                           key=lambda ip: tuple(int(x) if x.isdigit() else 0 for x in ip.split(".")))
     unchecked = [(label, counts(stage)["give_up_check"])
                  for stage, label in (("web", "Web check"), ("ports", "Port check"),
                                       ("versions", "Version check"))
@@ -585,11 +595,32 @@ def _give_up_gaps(counts) -> dict:
             "give_up_carried": [f"{r['ip']}:{r['port']}" for r in carried],
             "give_up_unknown_carried": num("web", "gave_up_unknown_carried"),
             "give_up_devices": machines,
+            "give_up_not_rechecked": not_rechecked,
             "give_up_not_checked": unchecked,
             "give_up_unattributed": sum(num(s, "unattributed") for s in ("web", "ports", "versions")),
             "httpx_blind": counts("web").get("httpx_give_ups") == "not visible",
             # NEXT 440: the budget struck those services from later calls (or dropped a call whole)
             "give_up_skipped": num("web", "give_up_skipped_urls") + num("web", "give_up_skipped_calls") > 0}
+
+
+def _not_rechecked_rows(counts) -> list[dict]:
+    """NEXT 512: the cap-1 filtered rows of the port and version checks. `not_rechecked_hosts` is
+    where this run's giveups pass puts them; a run recorded before that also has cap-1 rows in
+    gave_up_hosts (a cap > 1 row for the same device is a real give-up and stays there)."""
+    got = []
+    for stage in ("ports", "versions"):
+        body = counts(stage)
+        explicit = body.get("not_rechecked_hosts")
+        if isinstance(explicit, list):
+            got += [r for r in explicit if isinstance(r, dict) and isinstance(r.get("ip"), str)]
+        rows = body.get("gave_up_hosts")
+        if stage == "ports" and isinstance(rows, list):
+            # only the ports stage runs nmap with --max-retries 1; a versions cap 1 stays a give-up
+            strong = {r.get("ip") for r in rows if isinstance(r, dict)
+                      and type(r.get("cap")) is int and r["cap"] > 1}
+            got += [r for r in rows if isinstance(r, dict) and isinstance(r.get("ip"), str)
+                    and r.get("cap") == 1 and r.get("ip") not in strong]
+    return got
 
 
 def _scan_gaps(run: RunState) -> dict | None:
