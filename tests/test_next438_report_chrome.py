@@ -378,3 +378,69 @@ def test_audit_note_when_the_only_line_is_report_remade(tmp_path):
 
 def audit_lines_file(run_dir):
     return [json.loads(line) for line in (run_dir.parent / "audit.jsonl").read_text().splitlines()]
+
+
+# --- NEXT 483: record_remade's refusals and a failing write ------------------------------------------------------------
+
+def _no_tmp_left(run_dir):
+    return list(run_dir.glob(".report-*.tmp")) == []
+
+
+def test_a_failing_os_replace_leaves_run_json_failed_and_no_temp_file(tmp_path, monkeypatch):
+    run_dir = failed_report_run(tmp_path)
+    before = (run_dir / "run.json").read_text()
+
+    def refuse(src, dst):
+        raise PermissionError("replace refused")
+
+    monkeypatch.setattr(report.os, "replace", refuse)
+    with pytest.raises(OSError):
+        report.record_remade(run_dir, "example", NOW)
+    assert (run_dir / "run.json").read_text() == before
+    assert RunState.load(run_dir).stages["report"].state == "failed" and _no_tmp_left(run_dir)
+
+
+def test_a_failing_atomic_write_propagates_and_leaves_no_temp_file(tmp_path, monkeypatch):
+    run_dir = failed_report_run(tmp_path)
+
+    def refuse(tmp, mode):
+        raise OSError("chmod refused")
+
+    monkeypatch.setattr(report.os, "chmod", refuse)
+    with pytest.raises(OSError):
+        report.record_remade(run_dir, "example", NOW)
+    assert RunState.load(run_dir).stages["report"].state == "failed" and _no_tmp_left(run_dir)
+
+
+def test_a_missing_run_json_is_left_alone(tmp_path):
+    run_dir = tmp_path / "20261202_205518"
+    run_dir.mkdir()
+    assert report.record_remade(run_dir, "example", NOW) is False
+    assert audit_lines(run_dir) == [] and not (run_dir / "run.json").exists()
+
+
+def test_a_run_json_that_is_a_json_array_is_left_alone(tmp_path):
+    run_dir = failed_report_run(tmp_path)
+    (run_dir / "run.json").write_text("[1, 2]")
+    assert report.record_remade(run_dir, "example", NOW) is False
+    assert (run_dir / "run.json").read_text() == "[1, 2]" and audit_lines(run_dir) == []
+
+
+@pytest.mark.parametrize("version", ["99.0", "banana", 3])
+def test_a_newer_major_or_malformed_schema_run_json_is_refused_untouched(tmp_path, version):
+    run_dir = failed_report_run(tmp_path)
+    raw = json.loads((run_dir / "run.json").read_text())
+    raw["schema_version"] = version
+    (run_dir / "run.json").write_text(json.dumps(raw))
+    before = (run_dir / "run.json").read_text()
+    assert report.record_remade(run_dir, "example", NOW) is False
+    assert (run_dir / "run.json").read_text() == before and audit_lines(run_dir) == [] and _no_tmp_left(run_dir)
+
+
+def test_scan_report_says_when_the_stage_still_says_failed(tmp_path, monkeypatch, capsys):
+    """The PDFs were made but record_remade returned False (a run.json this engine will not patch)."""
+    run_dir = _cli_failed_run(tmp_path, monkeypatch)
+    _fake_print(monkeypatch)
+    monkeypatch.setattr(report, "record_remade", lambda *a, **k: False)
+    assert cli.main(["report", str(run_dir)]) == 0
+    assert "still says the report stage failed" in capsys.readouterr().out

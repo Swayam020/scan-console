@@ -48,7 +48,7 @@ from scanengine.inventory import (agent_active, agent_not_reporting, agent_statu
                                   agent_status_unknown, fleet)
 from scanengine.rules import SEVERITIES
 from scanengine import auditlog
-from scanengine.run import COUNTS_NOT_SHOWN, GROUPED_COUNTS, RunState, left_out_labels, run_id_ok
+from scanengine.run import COUNTS_NOT_SHOWN, GROUPED_COUNTS, RunState, check_schema, left_out_labels, run_id_ok
 from scanengine.scope import ip_key, parse_ipv4
 from scanengine.site import REPORT_TEXT_DEFAULTS, Site, Theme
 from scanengine.sitelock import print_lock_fd
@@ -1850,11 +1850,15 @@ def record_remade(run_dir: Path, site: str, now: datetime) -> bool:
     What keeps a writer off run.json here is the caller's per-run print lock (held
     across the print and this call) and the `running` check on run.json read again here: the site lock the callers also
     hold is shared and only keeps a purge out, and an engine does not write run.json after its final save. True when it
-    changed; an audit or run.json that cannot be written raises OSError, and run.json then still says failed. An audit
+    changed. False, with nothing written, for every run.json this cannot or will not patch: missing, unreadable, not an object,
+    or refused by `check_schema` (a newer major or a malformed schema_version, as every other reader refuses it). An audit or
+    run.json that cannot be written raises OSError, and run.json then still says failed. An audit
     line written before a run.json save that failed is kept: a second try writes a second line (r0 #5, accepted)."""
     path = run_dir / "run.json"
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            check_schema(raw, path)         # SchemaError is a ValueError: a newer major reads as unreadable (NEXT 483)
     except (OSError, UnicodeDecodeError, ValueError):
         return False
     if not isinstance(raw, dict) or raw.get("state") == "running":
