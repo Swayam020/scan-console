@@ -495,20 +495,19 @@ def test_once_analyse_ran_the_role_patch_is_the_only_carrier(tmp_path):
     assert patches and all(p["unknown_why"] == SERVICES for p in patches.values())
 
 
-def test_the_ports_predicate_is_the_coverage_words_rule_everywhere():
-    """r2 minor 1: roles.ports_were_checked is exactly area_words' ports word for every
-    run-state x ports-stage pair (the 6/80 disagreements the review found are gone)."""
-    from scanengine.area_words import CHECKED, PARTLY, coverage_words
-    states = ["starting", "running", "done", "partial", "stopped", "interrupted", "imported",
-              "failed", "unreadable", "bogus"]
-    stages = ["done", "partial", "failed", "stopped", "skipped", "running", "queued", None]
-    for run_state in states:
-        for stage in stages:
-            raw = {} if stage is None else {"ports": {"state": stage, "reason": None}}
-            assert roles.ports_were_checked(run_state, raw) == (
-                coverage_words(run_state, raw)["ports"]["word"] in (CHECKED, PARTLY)), (run_state, stage)
+@pytest.mark.parametrize("ports_state", ["done", "partial", "failed", "stopped", "skipped"])
+def test_the_ports_predicate_is_the_feeds_coverage_word_for_the_same_run(tmp_path, ports_state):
+    """r2 minor 1: roles.ports_were_checked is the predicate behind the feed's "Open ports" word,
+    so it agrees with the snapshot's coverage for a finished run (the snapshot uses area_words,
+    i.e. the table plus what the stage files say), not only with the bare coverage_words table.
+    The old assertion called coverage_words inside the function under test: tautological (nit)."""
+    from scanengine.area_words import CHECKED, PARTLY
+    snap, _ = _feed_snapshot(tmp_path, ports_state)
+    assert roles.ports_were_checked(snap["run"]["state"], snap["stages"]) == (
+        snap["coverage"]["ports"]["word"] in (CHECKED, PARTLY))
     # the case the review named: a live run with a partial ports stage is checked for both
     assert roles.ports_were_checked("running", {"ports": {"state": "partial"}})
+    assert roles.ports_were_checked("running", {"ports": {"state": "done"}})
 
 
 def test_the_report_and_the_console_agree_on_a_partial_ports_stage(tmp_path):

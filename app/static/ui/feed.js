@@ -29,7 +29,7 @@ export const worstSeverity = (list) => list.slice().sort((a, b) => severityRank(
 
 // NEXT 496: why a role is 'unknown', the engine's fixed words (scanengine/roles.py), in the order they are tried.
 // The server sends `unknown_why` already computed for the record it sends; this mirror also covers a record that
-// carries no such key (an older snapshot, a live build, a hand-built test): same fixed words, same order, no raw text.
+// carries no such key (an older snapshot, a hand-built test): same fixed words, same order, no raw text.
 // NEXT 496 r1: "no open ports" only when this run's ports stage really ran (portsChecked below);
 // the locally administered bit is not proof of privacy (QEMU/Docker/VirtualBox use it too).
 export const UNKNOWN_WHY = ['no open ports', 'locally assigned MAC (privacy or virtual)',
@@ -268,7 +268,7 @@ export function createFeed({ snapshot }) {
     // NEXT 496: the fixed reason beside "Not identified yet". A record that carries the server's
     // `unknown_why` key is answered (known role -> null): never derive over it, or the seeded
     // default record would claim "no open ports" before the role patch lands (review minor 6). A
-    // record with no such key at all (older snapshot, live build) is derived with the same rule,
+    // record with no such key at all (older snapshot, hand-built test) is derived with the same rule,
     // and then the ports-stage answer is the fail-closed guard on "no open ports" (must-fix 1).
     const serverWhy = knownWhy(rec.unknown_why);
     v.unknown_why = v.role === 'unknown'
