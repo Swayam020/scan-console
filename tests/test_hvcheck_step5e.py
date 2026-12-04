@@ -12,6 +12,7 @@ import pytest
 from scanengine.vulnkb import vmsa
 from scanengine.vulnkb.model import BANNER_ONLY, POSSIBLE_STATUSES
 
+from node_timeout import NODE_TIMEOUT
 from test_hvcheck_step5c import ESXI, Store, esxi_device, write as write5c
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
@@ -203,7 +204,7 @@ def _tier_of_js(row):
     js = (f"import {{ tierOf }} from '{REPO / 'app/static/ui/catalog.js'}';"
           f"console.log(tierOf({json.dumps(row)}));")
     return subprocess.run([path, "--input-type=module", "-e", js], env=env, capture_output=True, text=True,
-                          check=True, timeout=30).stdout.strip()
+                          check=True, timeout=NODE_TIMEOUT).stdout.strip()
 
 
 @needs_node

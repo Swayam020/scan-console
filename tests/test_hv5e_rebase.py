@@ -23,6 +23,7 @@ import yaml
 import test_autofragile as ta
 import test_ports_site_fragile as tp
 from helpers import FakeGuard, make_ctx, make_scope, tool_infos
+from node_timeout import NODE_TIMEOUT
 from scanengine import autofragile, cli, hvread, pipeline, rules, vulns
 from scanengine.guard import Ctx, Guard, HvSources
 from scanengine.run import RunState, StageState
@@ -229,7 +230,7 @@ def test_the_drawer_shows_no_note_beside_the_vmsa_rows(tmp_path):
     (tmp_path / "h.mjs").write_text(DRAWER)
     path, env = NODE
     r = subprocess.run([path, str(tmp_path / "h.mjs"), (ROOT / "app" / "static" / "ui").as_uri()], env=env,
-                       capture_output=True, text=True, timeout=60)
+                       capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout.strip().splitlines()[-1]) == ["", "version not exact (6.X - 8.X): not matched",
                                                           "version not exact (6.X - 8.X): not matched"]

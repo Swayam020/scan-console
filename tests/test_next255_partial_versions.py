@@ -21,6 +21,7 @@ from app import feedview
 from app.feedview import FileMemo, lan_view, snapshot
 from app.manager import STOP_MARKER
 from helpers import FakeGuard, make_ctx, nmap_xml, xhost, xport
+from node_timeout import NODE_TIMEOUT
 from scanengine.guard import Stopped
 from scanengine.intensity import SCALE, TODAY
 from scanengine.pipeline import run_pipeline
@@ -360,7 +361,7 @@ def _pages(tmp_path, snap):
     path, env = NODE
     ui = (Path(__file__).resolve().parents[1] / "app" / "static" / "ui").as_uri()
     r = subprocess.run([path, str(tmp_path / "h.mjs"), ui, str(tmp_path / "snap.json")], env=env, capture_output=True, text=True,
-                       timeout=60)
+                       timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 
