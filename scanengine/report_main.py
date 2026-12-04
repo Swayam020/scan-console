@@ -200,9 +200,63 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict, kb=None
         cum = steps[-1]["cum"]
         first = "The first fix reaches" if len(steps) == 1 else f"The first {len(steps)} fixes reach"
         line = f"{first} {cum} of {everyone} {_pl(everyone, 'device that needs', 'devices that need')} attention"
+    # NEXT 509 (D6): "13 fixes / open problems" against "12 findings from this scan's rules" are two
+    # units, not a miscount: the plan groups a product's CVEs into one software fix and leaves the
+    # information-only findings out; the Findings page lists every rule finding, information included.
+    rule_fixes = sum(1 for it in plan.items if it.kind == "finding")
+    total_findings = len(findings or [])
+    # NEXT 509 r1 (review minor 2): "covered" is not total - plan items. build_plan keys finding items
+    # by rule(+cve), so two findings under one key are ONE plan item while both are still counted
+    # as findings; subtracting the item count called the merged one "covered by a software fix".
+    # Account for every finding record: an info one is not a problem; a non-info one is either on
+    # its own plan item, shares a plan item with another finding (merged), or has no finding item at
+    # all (covered by a software fix, the only other thing the plan builds).
+    finding_keys = {it["key"] for it in items if it["kind"] == "finding"}
+    info_findings = 0
+    covered_findings = 0
+    represented = 0
+    for f in findings or []:
+        if not isinstance(f, dict):
+            continue
+        if f.get("severity") == "info":
+            info_findings += 1
+            continue
+        key = f"f:{report_plan._js(f.get('rule') or f.get('title'))}"
+        if isinstance(f.get("cve"), str):
+            key += f":{f['cve']}"
+        if key in finding_keys:
+            represented += 1
+        else:
+            covered_findings += 1
+    # one plan item per key: the extra records under a shared key are the merged ones
+    merged_findings = max(0, represented - len(finding_keys))
+    counts = {"fixes": n, "rule_fixes": rule_fixes, "software_fixes": n - rule_fixes,
+              "findings": total_findings, "info_findings": info_findings,
+              "covered_findings": covered_findings, "merged_findings": merged_findings}
+    notes = []
+    if info_findings:
+        notes.append(f"{info_findings} information-only {_pl(info_findings, 'finding', 'findings')} not "
+                     f"counted as {('a problem' if info_findings == 1 else 'problems')}")
+    if covered_findings:
+        notes.append(f"{covered_findings} {_pl(covered_findings, 'finding is', 'findings are')} covered by a "
+                     "software fix above and not counted again")
+    if merged_findings:
+        notes.append(f"{merged_findings} {_pl(merged_findings, 'finding is', 'findings are')} on a fix line "
+                     "shared with another finding from this scan's rules")
+    count_line = (f"{n} open problems: {rule_fixes} from this scan's rules and {n - rule_fixes} software "
+                  f"{_pl(n - rule_fixes, 'fix', 'fixes')}; {total_findings} findings from this scan's rules"
+                  + (f" ({'; '.join(notes)})" if notes else "") + ".")
+    # NEXT 509 r1 (review minor 1): the cover stat's short label, from the same numbers (the template
+    # never reads the counts map). Only when the two counts differ: when they agree the plain
+    # "open problems" label is the shorter, same answer (no "12 ... and 0 software fixes").
+    count_differs = total_findings != n
+    count_short = (f"{rule_fixes} from the scan's rules and {n - rule_fixes} software "
+                   f"{_pl(n - rule_fixes, 'fix', 'fixes')}" if ran and count_differs else None)
     # NEXT 366: "Known-exploited CVEs, counted per device" is the per-CVE-per-device count; k/h remain the
     # fix-line counts for the headline, p2's "Start at the top" and the held sentence
-    return {"ran": ran, "items": items, "count": n, "kev": kev_pairs if ran else None, "kev_fixes": k if ran else None,
+    return {"ran": ran, "items": items, "count": n, "counts": counts, "count_line": count_line,
+            "count_short": count_short, "count_differs": count_differs,
+            "kev": kev_pairs if ran else None, "kev_fixes": k if ran else None,
             "kev_words": KEV_MISSING_WORDS,
             # NEXT 354 M2: KB loaded, no CISA list: not 0; NEXT 379: a positive count is shown (a broken KB has both)
             "kev_unlisted": bool(ran and report_plan.kev_list_missing(kb) and not kev_pairs),
@@ -355,9 +409,29 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
     for k in keys:
         rows = sorted(groups[k], key=lambda r: WORST_ORDER.index(r["worst"]))
         counts = Counter(r["worst"] for r in rows)
+        # NEXT 509 (D6): "left alone" in by_worst is only the fragile devices with no finding; the
+        # KPI counts every fragile device, including one a rule matched. Name the difference beside
+        # the area line so 7 and 18 are not read as two answers to one question.
+        frag_rows = [r for r in rows if r["fragile"]]
+        with_level = sum(1 for r in frag_rows if r["worst"] in LEVEL_WORD)
+        no_level = len(frag_rows) - with_level
+        note = None
+        if frag_rows:
+            if with_level and no_level:
+                note = (f"{with_level} of the {len(frag_rows)} fragile devices here have a finding and are counted at "
+                        f"that level above; {no_level} had no finding and are counted as left alone.")
+            elif with_level:
+                note = (f"all {with_level} of the fragile devices here have a finding and are counted at that level "
+                        "above, so no device is counted as left alone in this line.")
+            else:
+                note = f"all {no_level} fragile devices here had no finding and are counted as left alone."
         out.append({"range": k, "devices": rows, "count": len(rows),
-                    "by_worst": [{"worst": w, "word": WORST_WORD[w], "n": counts[w]} for w in WORST_ORDER if counts[w]]})
-    return {"areas": out, "roles": roles.most_common(), "fragile": fragile, "fragile_means": FRAGILE_MEANS}
+                    "by_worst": [{"worst": w, "word": WORST_WORD[w], "n": counts[w]} for w in WORST_ORDER if counts[w]],
+                    "fragile_total": len(frag_rows), "fragile_with_level": with_level,
+                    "fragile_no_level": no_level, "fragile_note": note})
+    with_level = sum(1 for f in fragile if f["worst"] in LEVEL_WORD)
+    return {"areas": out, "roles": roles.most_common(), "fragile": fragile, "fragile_means": FRAGILE_MEANS,
+            "fragile_with_level": with_level, "fragile_no_level": len(fragile) - with_level}
 
 
 KEV_MISSING_WORDS = f"Not checked: {report_vulns.KEV_MISSING_REASON}"     # model.js KEV_MISSING_WORDS
@@ -371,6 +445,25 @@ KEV_FIGURE_MEANS = (
     "ones are at the top of the plan; possible ones, matched from a version banner alone, are included in this count and "
     "also listed in Appendix H, because a vendor may have patched them without changing the version."
 )
+
+
+def _fragile_glance_note(network: dict, kpis: dict) -> str:
+    """NEXT 509 (D6): the "Left alone on purpose" figure is every fragile device; a fragile device a
+    rule matched is still counted at that level in Your network, so the two pages can read differently.
+    A device with only some fragile addresses is not in this figure at all (NEXT 229): name it too."""
+    n = len(network["fragile"])
+    levelled = network.get("fragile_with_level", 0)
+    parts = []
+    if levelled:
+        parts.append(f"{levelled} of them have a finding and are counted at that level in Your network; "
+                     f"{n - levelled} have none.")
+    if kpis.get("partly_fragile"):
+        # NEXT 509 r1 (review minor 3): "were checked" overclaims on a quick profile and a failed
+        # versions step, which probe nothing. The only thing the run always shows is that the
+        # fragile rule did not hold those other addresses back.
+        parts.append(f"{kpis['partly_fragile']} more devices had only some addresses left alone; "
+                     "the fragile rule did not hold back their other addresses.")
+    return " ".join(parts)
 
 
 def glance_of(kpis: dict, plan: dict, network: dict) -> list[dict]:
@@ -391,7 +484,8 @@ def glance_of(kpis: dict, plan: dict, network: dict) -> list[dict]:
                    KEV_FIGURE_MEANS if plan["ran"] else plan["unchecked_why"][0].upper() + plan["unchecked_why"][1:] + ".")},
         {"key": "internet", "value": None, "word": "Not checked", "label": "Answer from the internet",
          "means": "No outside scan on this console: this scan looked from inside the network only."},
-        {"key": "fragile", "value": n_frag, "label": "Left alone on purpose", "means": FRAGILE_MEANS},
+        {"key": "fragile", "value": n_frag, "label": "Left alone on purpose",
+         "means": (FRAGILE_MEANS if not n_frag else FRAGILE_MEANS + " " + _fragile_glance_note(network, kpis))},
     ]
 
 

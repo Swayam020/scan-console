@@ -656,13 +656,15 @@ def test_red9_pin_a_run_that_is_not_live_has_no_hint_events(tmp_path, kind):
 # oui fixture: the vuln catalog the suite uses differs from the VM's), the tmp root written "<root>" and a role
 # patch's `role_likely: None` (RED 8: the record now always carries it) taken out: byte-identical otherwise (review 2365e647 SHOULD-3)
 # NEXT 466(a): recomputed on 3 Dec with the snapshot meta's new counts_not_shown (the pipeline view's hidden counts); nothing else moved.
+# NEXT 513: recomputed on 4 Dec with the two new hidden vulns time-split keys; nothing else moved.
+# NEXT 514 (merge step m1): recomputed on the merged tree with the four hidden scanner-load keys; nothing else moved.
 BASE_SHA_9 = {
-    "full": "7756fb7dd6cac36b199e9f51ee14d809c30eb21c768f63fc40da054f49b19510",
-    "stopped": "70ddf464c9f2b7c1738fcb735392c7fdf06a9d76ab70ab62c5625a8163af3785",
-    "partial": "4e361e1ceb46c13d3f9b1fadde8fc5fb56d809828bba424c66da55c136b902b8",
-    "imported": "697752abd595bf44d7ddffbfa07f0d6fdfa96674f1f9a649b2d4507a777f4875",
-    "interrupted": "d29e6ef42acadbdb8990a0cab12222d19bf5a34862dab8fad13fe7154a06b4b2",
-    "failed": "1ec734495292da35fbbe33b591d6e036dc16f82b220053645aca23b411966437",
+    "full": "78b582d9bbc82dd47a55d9c4cd60a528a64e5dc3d5eb36d65060064154f8b988",
+    "stopped": "d65e36400cfcf05a10a71fdeb5835a6e738ea82ca0c6914e2657be4d8dd90622",
+    "partial": "920c25c62040692f9713728eab421d4e1972a6589c4d43244534a5b649c1d7d3",
+    "imported": "387fd0dfbd5a9658770c6f6ca2bd9736bda272484027e749b66046aec09ae814",
+    "interrupted": "273d0af74f3682045a3a4fb7b81a01a1728505ef781cdf5e49f422b3a9085b56",
+    "failed": "828df7967d296d8c172e5a278915ca046e3c2409e023bc00b12aa17ada84bcee",
 }
 
 

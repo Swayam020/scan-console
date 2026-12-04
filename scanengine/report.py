@@ -37,7 +37,7 @@ import yaml
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
-from scanengine import (acktext, certs, devname, hvwords, exceptions as site_exceptions, report_vulns, roles as role_rules,
+from scanengine import (acktext, certs, devname, hvwords, exceptions as site_exceptions, loadavg, report_vulns, roles as role_rules,
                         textscrub, unclassified, vulns)
 from scanengine.diff import gap_text_ok as diff_gap_text_ok
 from scanengine.estimate import duration_text, over_twice
@@ -310,8 +310,11 @@ def _summary_points(findings: list[dict], kpis: dict, siem_configured: bool = Tr
                 led.append(f)
         worst = [f for f in worst if not any(f is g for g in led)]
     points += [_finding_point(f) for f in worst]
+    # NEXT 509 (D6): the line used to name only medium, low and info, so a run with a High read
+    # "7 medium, 5 low, 0 info" and looked like it dropped it. Every level, always, in one line.
     sev = kpis["findings_by_severity"]
-    points.append(f"{sev['medium']} medium, {sev['low']} low, {sev['info']} info findings")
+    points.append(f"{sev.get('critical', 0)} critical, {sev.get('high', 0)} high, "
+                  f"{sev.get('medium', 0)} medium, {sev.get('low', 0)} low, {sev.get('info', 0)} info findings")
     if kpis.get("scope_note"):
         points.append(f"These counts leave out what was not probed. {kpis['scope_note']}")
     if not siem_configured:
@@ -563,6 +566,39 @@ def client_give_up_words(value: str) -> str:
     return client_text(value)
 
 
+def _scanner_load(run: RunState) -> dict | None:
+    """NEXT 514: section 7's line for a scan that started a stage while the scanning computer's
+    load average was above the machine's core count (S2). The load and core count are the ones each stage recorded
+    at its start (scanengine.loadavg); a stage whose every average stayed within the cores is not
+    named, and a run with no such stage (or one written before the readings existed, or a malformed
+    record) gives None: no line, never a guess. The advisory post stages are not scan stages and
+    never make one. Only validated numbers reach the sentence."""
+    rows = []
+    for name, stage in run.stages.items():
+        if name in POST_STAGES:
+            continue
+        counts = stage.counts if isinstance(stage.counts, dict) else {}
+        above = loadavg.above_cores(counts)
+        if not above:
+            continue
+        loads, cores = loadavg.recorded(counts)
+        rows.append({"name": name, "cores": cores,
+                     "loads": [(label, loads[key]) for label, key in loadavg.LABELS if key in loads],
+                     "above": [label for label, _ in above]})
+    if not rows:
+        return None
+    parts = []
+    for row in rows:
+        shown = ", ".join(f"{value:.2f} ({label})" for label, value in row["loads"])
+        cores = f"{row['cores']} core" if row["cores"] == 1 else f"{row['cores']} cores"
+        parts.append(f"at the start of {row['name']}: {shown} on {cores}")
+    return {"rows": rows,
+            "sentence": ("Scanner load: the scanning computer's load average was above its core count "
+                         + "; ".join(parts)
+                         + ". A stage that ran slowly or timed out may have been slowed by the load "
+                           "on the scanning computer as well as by the network.")}
+
+
 def _give_up_gaps(counts) -> dict:
     """GIVEUP-1: what the tools gave up on, from the stage counts (web: services; ports and versions:
     devices, a device in both counted once). A key that is absent or odd gives nothing; a clean check
@@ -743,6 +779,98 @@ def auto_only(auto_fragile, nets: tuple) -> frozenset:
 SITE_LISTED_WORDS = "listed fragile by this site"
 
 
+# NEXT 511: the client-facing wording of the facts _fragile_facts records. The engine keeps its own
+# exact words in run.json; the report and the console render these plain ones, each fact once.
+_PORT_LIST = r"[0-9][0-9, +]*"
+_PORT_FACTS = (
+    (re.compile(rf"^only TCP ({_PORT_LIST}) (confirmed open|open)$"), True),
+    (re.compile(rf"^TCP ({_PORT_LIST}) (confirmed open|open)$"), False),
+)
+_NO_ANSWER = (
+    re.compile(rf"^the port check did not confirm TCP ({_PORT_LIST}) open$"),
+    re.compile(rf"^no confirmed TCP ({_PORT_LIST}) open$"),       # runs before NEXT 511
+)
+_SUFFIXES = (re.compile(r" \(an unconfirmed port counts\)$"),
+             re.compile(r" \(judged without the extra-call ports ([0-9, ]+)\)$"))
+
+
+def _ports_of(text: str) -> list[int]:
+    return [int(p) for p in re.split(r"[, +]+", text.strip()) if p]
+
+
+def plain_fragile_reason(why) -> str:
+    """One recorded `why` in client words (NEXT 511): the facts a client needs, each once. The
+    engine's rule wording of any run (old or new) parses; an unknown fact is kept as written. Port facts merge (a
+    ports_only and a ports_any naming the same ports are one fact), a confirmed sighting beats an
+    unconfirmed one, and "the port check did not confirm ... open" is said about the port check, not
+    about the rule's confirmed set. Suffixes about the two passes stay at the end."""
+    if not isinstance(why, str) or not why.strip():
+        return ""
+    # NEXT 511 r1: the engine can stack both suffixes (" (an unconfirmed port counts) (judged
+    # without the extra-call ports ...)"), so one is no longer at the end when the other is read.
+    # Strip whichever known suffix is last, again and again, then restore the original order.
+    tail = []
+    while True:
+        for rx in _SUFFIXES:
+            m = rx.search(why)
+            if m:
+                tail.append(m.group(0).strip())
+                why = why[:m.start()]
+                break
+        else:
+            break
+    tail.reverse()
+    ports: list | None = None          # [only, confirmed, plus, [ports in first-seen order]]
+    no_answer: list[int] | None = None
+    order: list = []                   # "ports" / "no_answer" slot, or the other fact itself
+
+    def add(dst: list[int], text: str) -> None:
+        for port in _ports_of(text):
+            if port not in dst:
+                dst.append(port)
+
+    for fact in why.split("; "):
+        if fact in ("no TCP port confirmed open", "no TCP port open"):
+            if ports is None:
+                ports = [False, False, False, []]
+                order.append("ports")
+            ports[0] = True
+            ports[1] = ports[1] or fact == "no TCP port confirmed open"
+            continue
+        hit = next(((rx, only) for rx, only in _PORT_FACTS if rx.match(fact)), None)
+        if hit:
+            (rx, only), m = hit, hit[0].match(fact)
+            if ports is None:
+                ports = [False, False, False, []]
+                order.append("ports")
+            ports[0] = ports[0] or only
+            ports[1] = ports[1] or m.group(2) == "confirmed open"
+            ports[2] = ports[2] or "+" in rx.pattern
+            add(ports[3], m.group(1))
+            continue
+        none = next((rx for rx in _NO_ANSWER if rx.match(fact)), None)
+        if none:
+            if no_answer is None:
+                no_answer = []
+                order.append("no_answer")
+            add(no_answer, none.match(fact).group(1))
+            continue
+        if fact not in order:
+            order.append(fact)
+    words = []
+    for slot in order:
+        if slot == "ports":
+            names = (" + " if ports[2] else ", ").join(map(str, ports[3]))
+            words.append(("no TCP port confirmed open" if ports[1] else "no TCP port open") if not names
+                         else f"{'only ' if ports[0] else ''}TCP {names} "
+                              f"{'confirmed open' if ports[1] else 'open'}")
+        elif slot == "no_answer":
+            words.append(f"the port check did not confirm TCP {', '.join(map(str, no_answer))} open")
+        else:
+            words.append(slot)
+    return "; ".join(words) + (" " + " ".join(tail) if tail else "")
+
+
 def fragile_reason(auto_fragile, nets: tuple, ips) -> str | None:
     """Why a fragile device is fragile, in the words the console host page shows (DQ2,
     PEN-RECS-24N-2). The site's own scope.fragile (`nets`) wins: a device with any site-listed
@@ -766,8 +894,10 @@ def fragile_reason(auto_fragile, nets: tuple, ips) -> str | None:
         return f"treated as fragile because {FALLBACKS[entries[0]['signature']][0]}"
     sig, why = real[0].get("signature"), real[0].get("why")
     words = _signature_name(sig) if isinstance(sig, str) and sig else "signature not recorded"
-    return (f"judged fragile by the scanner: {words}"
-            + (f" ({why})" if isinstance(why, str) and why else ""))
+    # NEXT 511: `why` is the engine's raw rule text (run.json keeps it for the record, Appendix J).
+    # The client reads the reason in plain words; facts already stated are stated once.
+    plain = plain_fragile_reason(why)
+    return f"judged fragile by the scanner: {words}" + (f" ({plain})" if plain else "")
 
 
 def auto_rows(run: RunState, nets: tuple) -> list[dict]:
@@ -783,9 +913,35 @@ def auto_rows(run: RunState, nets: tuple) -> list[dict]:
             # r7d (safety review ab12f846 MUST-2): a fallback's `why` is the classifier's own failure text (pipeline.py: the
             # exception, the head of the ports stage's reason); main prints the fixed cause words, Appendix J the raw text
             fallback = isinstance(sig, str) and sig in FALLBACKS
+            # NEXT 511: main prints the facts in plain words (raw stays for Appendix J's fallback rows)
             out.append({"ip": ip, "signature": sig, "signature_name": _signature_name(sig),
-                        "why": FALLBACKS[sig][0][:1].upper() + FALLBACKS[sig][0][1:] if fallback else raw,
+                        "why": FALLBACKS[sig][0][:1].upper() + FALLBACKS[sig][0][1:] if fallback
+                        else plain_fragile_reason(raw),
                         "raw_why": raw if fallback else None})
+    return out
+
+
+def fragile_count_lines(run: RunState, devices: list[dict], kpis: dict) -> list[str]:
+    """NEXT 509 (D6): the report's fragile counts, each with its own definition, and the stage
+    counts that look like them but count ADDRESSES, not devices. "7 left alone", "18 fragile",
+    run.json's auto_fragile_count 19 and versions' fragile_skipped 17 are four different units;
+    this is the one place that names them. No new claim: every number is read from the run."""
+    whole = kpis.get("fragile", 0)
+    partly = kpis.get("partly_fragile", 0)
+    if not whole and not partly:
+        return []
+    out = [f"{whole} fragile devices with every address left alone"
+           + (f"; {partly} more devices with only some addresses left alone "
+              f"({kpis.get('partly_left', 0)} addresses)" if partly else "")
+           + "."]
+    if isinstance(run.auto_fragile, dict):
+        out.append(f"{len(run.auto_fragile)} addresses judged fragile by the scanner in this run.")
+    versions = run.stages.get("versions")
+    counts = versions.counts if versions is not None else None
+    if isinstance(counts, dict) and isinstance(counts.get("fragile_skipped"), int):
+        out.append(f"{counts['fragile_skipped']} fragile addresses with open ports skipped by the "
+                   "versions step.")
+    out.append("Addresses are not devices: one device can have several addresses.")
     return out
 
 
@@ -877,6 +1033,7 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
         # NEXT 336: a configured-off step (area_words.CONFIGURED_OFF) says why with its own sentence and is listed apart
         "stages": [_stage_line(run, name, s) for name, s in run.stages.items() if name not in POST_STAGES],
         "stage_times": _stage_times(run),
+        "scanner_load": _scanner_load(run),           # NEXT 514: a stage started above the cores
         "speed": _speed_line(run),
         "templates": _templates_line(run, site),      # NEXT 355
         "raw_left": _raw_left(run),                   # NEXT 388(b)
@@ -1278,6 +1435,8 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
                        not_exact=vulns.load_version_not_exact(run_dir), hv_rows=hv_rows,
                        httpx_missing=not (run_dir / "httpx.json").exists(), run_dir=run_dir)
         ctx.update(_main_blocks(run, run_dir, site, devices, report, rows, vctx, ctx["kpis"], ctx["scan_gaps"]))
+        # NEXT 509 (D6): one definition per fragile count, with the difference named
+        ctx["fragile_counts"] = fragile_count_lines(run, devices, ctx["kpis"])
         # NEXT 410: the management points lead with the plan's critical/high items, in its order
         ctx["summary_points"] = (_summary_points(ctx["findings"], ctx["kpis"], ctx["coverage"]["siem_configured"],
                                                  plan_items=ctx["plan"]["items"])
@@ -2181,11 +2340,11 @@ def record_remade(run_dir: Path, site: str, now: datetime) -> bool:
     one key changed, an atomic write): keys a newer minor wrote are kept. A run that is still running is left alone.
     What keeps a writer off run.json here is the caller's per-run print lock (held
     across the print and this call) and the `running` check on run.json read again here: the site lock the callers also
-    hold is shared and only keeps a purge out, and an engine does not write run.json after its final save. True when it
-    changed. False, with nothing written, for every run.json this cannot or will not patch: missing, unreadable, not an object,
-    or refused by `check_schema` (a newer major or a malformed schema_version, as every other reader refuses it). An audit or
+    hold is shared and only keeps a purge out, and an engine does not write run.json after its final save. An audit or
     run.json that cannot be written raises OSError, and run.json then still says failed. An audit
-    line written before a run.json save that failed is kept: a second try writes a second line (r0 #5, accepted)."""
+    line written before a run.json save that failed is kept: a second try writes a second line (r0 #5, accepted). True when
+    it changed. False, with nothing written, for every run.json this cannot or will not patch: missing, unreadable, not an
+    object, or refused by `check_schema` (a newer major or a malformed schema_version, as every other reader refuses it)."""
     path = run_dir / "run.json"
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
