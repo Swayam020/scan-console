@@ -228,7 +228,9 @@ def test_too_broad_names_the_needle_that_made_tier1_broad(tmp_path):
     assert "tier 1: 14 files > cap 3.5" in line
     assert "top needles:" in line
     assert needle in line
-    assert "14 files" in line
+    # The needle's OWN count, not the "tier 1: 14 files" text (r1 must-fix 1).
+    assert f"'{needle}' (14 files)" in line
+    assert "(13 files)" not in line
     # --list is also a refusal, not an empty success.
     code, line = nt.run(repo, base, "HEAD", python=Path(sys.executable), list_only=True)
     assert code == 1
@@ -378,6 +380,36 @@ def test_needle_counts_is_one_git_grep(tmp_path, monkeypatch):
     assert counts["OLD_HELPER"] == 1  # tests/test_pin.py
     assert "not present" not in counts
     assert len(calls) == 1
+
+
+def test_needle_counts_single_match_is_not_dropped(tmp_path):
+    """r1 must-fix: one match must count 1 (the old split returned {})."""
+    repo = _init_repo(tmp_path)
+    counts = nt._needle_counts(
+        repo, "HEAD", ["unique leftover sentence about the helper"]
+    )
+    assert counts == {"unique leftover sentence about the helper": 1}
+
+
+def test_needle_counts_counts_every_file_and_overlapping_needles(tmp_path):
+    """r1 must-fix: pin the real `git grep -o -z` multi-match shape.
+
+    Fourteen files share one line -> exactly 14 (the shifted pairing said
+    13); two needles in the same files each get their own count; a test
+    path with a space is one path, not a split or a quoted name.
+    """
+    repo = _init_repo(tmp_path)
+    shared = "shared needle line here"
+    for p in (repo / "tests").glob("test_*.py"):
+        p.write_text(p.read_text() + f"{shared}\nneedle_alpha\nneedle_beta\n")
+    (repo / "tests" / "test_space name.py").write_text(
+        "def test_space():\n    assert 'needle_alpha' or True\n"
+    )
+    _commit(repo, "shared and overlapping needles")
+    counts = nt._needle_counts(
+        repo, "HEAD", [shared, "needle_alpha", "needle_beta"]
+    )
+    assert counts == {shared: 14, "needle_alpha": 15, "needle_beta": 14}
 
 
 def test_z_keeps_a_path_with_non_ascii_and_spaces(tmp_path):
