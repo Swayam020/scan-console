@@ -14,12 +14,9 @@ separates them). It returns False for growth that is not roughly linear. A unifo
 neither ratio, so it cannot flip the answer. The builder then uses it in test_next343_t4_parsers.py in place of the
 fixed `< 0.1`, keeping every existing test id. The fake clocks here advance only when the function under test "spends"
 cost, so no test burns CPU or sleeps. Synthetic data only."""
-import subprocess
 import sys
 import time
 from pathlib import Path
-
-import pytest
 
 from scanengine import lightjudge
 from scanengine.lightjudge import server_products
@@ -84,16 +81,22 @@ def test_a_linear_function_just_above_the_absolute_budget_passes():
 
 
 def test_guard_the_hostile_text_cases_still_exist_by_node_id():
-    """GUARD (green now): the suite still collects every current hostile-text/title/DER node id of test_next343_t4_parsers.
+    """GUARD (green now): the suite still collects and runs every current hostile-text/title/DER
+    node id of test_next343_t4_parsers, checked in-process in milliseconds (a collect-only
+    subprocess took ~3.5 min under suite load; NEXT 539 pen-allowed mechanism change).
 
-    NEXT 539 (pen-allowed mechanism change): the ids come from the tests' own parametrize marks in
-    process, so there is no collect-only subprocess (it took ~3.5 min under suite load). The same
-    three test names and the same >= 40 ids are asserted."""
+    For each of the same three test functions this asserts, from the module's own objects:
+    - ``[m.name for m in fn.pytestmark] == ["parametrize"]`` with argname "tag" and no other
+      kwargs: an added skip/slow mark or an ``ids=`` cannot slip the cases out of the suite;
+    - ``getattr(fn, "__test__", True) is True``: ``__test__ = False`` cannot drop them;
+    - the module has no ``pytestmark``: a module-level mark cannot deselect or skip them.
+    The same three test names and the same >= 40 parametrize ids are asserted as before."""
     sys.path.insert(0, str(TESTS))
     try:
         import test_next343_t4_parsers as parsers
     finally:
         sys.path.remove(str(TESTS))
+    assert not getattr(parsers, "pytestmark", None), "module-level marks could deselect or skip the hostile cases"
     want = {f"test_cpu_hostile_text_at_the_search_cap[{t}]" for t in parsers.HOSTILE_TEXT}
     want |= {f"test_cpu_hostile_titles_headers_and_banners_at_the_cap[{t}]" for t in parsers.HOSTILE_TEXT}
     want |= {f"test_cpu_hostile_der_at_the_cap[{t}]" for t in parsers.HOSTILE_DER}
@@ -102,7 +105,10 @@ def test_guard_the_hostile_text_cases_still_exist_by_node_id():
     for name in ("test_cpu_hostile_text_at_the_search_cap",
                  "test_cpu_hostile_titles_headers_and_banners_at_the_cap",
                  "test_cpu_hostile_der_at_the_cap"):
-        marks = [m for m in getattr(getattr(parsers, name), "pytestmark", []) if m.name == "parametrize"]
-        assert len(marks) == 1 and marks[0].args[0] == "tag", (name, marks)
+        fn = getattr(parsers, name)
+        marks = list(getattr(fn, "pytestmark", []))
+        assert [m.name for m in marks] == ["parametrize"], (name, [m.name for m in marks])
+        assert marks[0].args[0] == "tag" and not marks[0].kwargs, (name, marks[0].args, marks[0].kwargs)
+        assert getattr(fn, "__test__", True) is True, name
         have |= {f"{name}[{tag}]" for tag in marks[0].args[1]}
     assert not want - have, sorted(want - have)
