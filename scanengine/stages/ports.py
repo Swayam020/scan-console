@@ -512,7 +512,7 @@ def _filtered_rows(ports: dict[str, list[dict]], filtered: dict[str, list[dict]]
     Only a non-empty result is written, and a stale one is removed.
 
     NIT 2: keep only the fields the readers use. inventory._filtered_ports reads port, proto,
-    service, product, version and cpes; samehost._ports reads port/proto, diff._filtered_keys
+    service, product, version and cpes; the same-host merge reads port/proto, diff._filtered_keys
     port/proto and web_compare._for_diff port/proto/product. The parser's scripts/cert/tunnel keys
     are dead weight on disk (measured +0.23 ms/host for full rows), so they do not reach
     filtered.json."""
