@@ -78,6 +78,32 @@ def short_product(port, service: bool = True) -> str:
     return name if not first or first.lower() in name.lower() else f"{name} {first}"
 
 
+def product_text(port) -> str:
+    """catalog.js productText (NEXT 506 r1): a service's product as the page prints it, underscores read
+    as spaces ("OpenSSH for_Windows_9.5 protocol 2.0" -> "OpenSSH for Windows 9.5 protocol 2.0"), the
+    version added only when the product does not already hold it. Used as the plan's fallback title
+    when two raw package strings share one short form: the full package string tells them apart."""
+    if not isinstance(port, dict):
+        return ""
+    def tidy(value) -> str:
+        return " ".join(_text(value).replace("_", " ").split())
+    prod, ver = tidy(port.get("product")), tidy(port.get("version"))
+    if not prod:
+        return ver
+    return prod if not ver or ver.lower() in prod.lower() else f"{prod} {ver}"
+
+
+def _top_product_short(rows, product: str, short_of) -> str:
+    """NEXT 506 r1 (review 4e50552f MF1): the top-product card's headline for a by_product group.
+    The grouping key is the bare product, so a version is shown only when every row's short form is the
+    same one ("nginx" on two devices both 1.18.0); a group of 1.18.0 and 1.24.0 reads the bare product,
+    never one device's version. `short_of` is prod_short, so a header-disclosed row keeps its own name."""
+    shorts = {short_of(r) for r in rows}
+    if len(shorts) == 1:
+        return next(iter(shorts))
+    return product
+
+
 def addr_key(ip) -> tuple:
     """An address sorts by number (192.0.2.9 before 192.0.2.10), as Appendix A does; an id that is
     not an IPv4 address sorts after every address, by its text, instead of failing the report."""
@@ -390,8 +416,11 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
             "count": len(worst[1])},
         "top_product": None if not by_product else {
             **{k: by_product[0][k] for k in ("product", "devices", "cves")},
-            # NEXT 506: the card is a headline; the annex keeps the full product string
-            "product": next((prod_short(r) for r in prods[by_product[0]["product"]]), "unknown")},
+            # NEXT 506 (review 4e50552f MF1): the card is a headline, but by_product groups the bare
+            # product: name a version only when every row of the group has the same short form, else
+            # the bare product the card showed before (the annex keeps the full package string)
+            "product": _top_product_short(prods[by_product[0]["product"]],
+                                               by_product[0]["product"], prod_short)},
         "worst_cve": None if not by_cve else {
             **{k: by_cve[0][k] for k in ("cve", "cvss", "epss", "kev", "confidence")},
             "cvss_text": cvss_text(by_cve[0]["cvss"])}}

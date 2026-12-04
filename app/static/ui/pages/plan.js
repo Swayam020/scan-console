@@ -40,9 +40,11 @@ export function buildPlan(feed, model) {
       // NEXT 397's rule for a plan title: no product reads by the port number, never the scanner's service guess
       const shown = p ? model.shortProduct({ product: p.product, version: p.version }) || `Service on port ${model.portText(p.port)}` : '';
       const text = fixFor(r, prod), key = `v:${fixTarget(r, prod)}`, l = levelOf(r.cvss);   // the fix line is one sentence; a fix groups by the product it applies to
-      const it = byKey.get(key) || { key, kind: 'vuln', level: 'unknown', sure: false, kev: false, title: '', text, devs: new Map(), cves: new Set(), prods: new Set(), rows: [] };
+      const it = byKey.get(key) || { key, kind: 'vuln', level: 'unknown', sure: false, kev: false, title: '', text, devs: new Map(), cves: new Set(), prods: new Set(), fulls: new Map(), rows: [] };
       if (rankOf(l) > rankOf(it.level)) it.level = l;
-      it.kev ||= !!r.kev; if (honesty(r).confirmed) it.sureAt = rankOf(l) > rankOf(it.sureAt || 'unknown') ? l : (it.sureAt || l); it.devs.set(v.id, nameOf(v)); it.cves.add(r.cve); if (shown) it.prods.add(shown); it.rows.push(r);
+      // NEXT 506 r1 (review 4e50552f minor): prod is the full product text of this raw key; it is the
+      // title fallback when another raw key shares the same short form (paired: fulls.get(short))
+      it.kev ||= !!r.kev; if (honesty(r).confirmed) it.sureAt = rankOf(l) > rankOf(it.sureAt || 'unknown') ? l : (it.sureAt || l); it.devs.set(v.id, nameOf(v)); it.cves.add(r.cve); if (shown) { it.prods.add(shown); if (!it.fulls.has(shown)) it.fulls.set(shown, prod); } it.rows.push(r);
       byKey.set(key, it);
     }
     for (const it of byKey.values()) if (it.kind === 'vuln') it.sure = !!it.sureAt && rankOf(it.sureAt) >= rankOf(it.level);   // confirmed only when a confirmed row sits at the group's worst level (review 2)
@@ -66,6 +68,17 @@ export function buildPlan(feed, model) {
       it.nofix = it.rows.length > 0 && it.rows.every(model.isNoFix);   // NEXT 325b: no fix released for any of its rows (report_plan nofix)
       it.kevfix = it.rows.some((r) => r.kev && !model.isNoFix(r));     // r1 NIT-1: a kev row a fix clears (report_plan kevfix)
       it.title = `${pr.length ? pr.slice(0, 2).join(' and ') + (pr.length > 2 ? ` and ${pr.length - 2} more` : '') : 'Affected software'}: ${plural(n, 'known vulnerability', 'known vulnerabilities')}`;
+    }
+    // NEXT 506 r1 (review 4e50552f minor): two raw package strings can share one short title
+    // ("OpenSSH 9.6p1" for 3ubuntu13.15 and 3ubuntu13.14). Items whose short form is another item's
+    // fall back to their full product text, so the two lines never read identically.
+    const shortCount = new Map();
+    for (const it of items) if (it.kind === 'vuln') for (const s of it.prods) shortCount.set(s, (shortCount.get(s) || 0) + 1);
+    for (const it of items) if (it.kind === 'vuln') {
+      const pr = [...it.prods], n = it.cves.size;
+      const titles = pr.map((s) => (shortCount.get(s) > 1 && it.fulls.get(s) ? it.fulls.get(s) : s));
+      const head = titles.length ? titles.slice(0, 2).join(' and ') + (titles.length > 2 ? ` and ${titles.length - 2} more` : '') : 'Affected software';
+      it.title = `${head}: ${plural(n, 'known vulnerability', 'known vulnerabilities')}`;
     }
     for (const it of items) if (it.kind !== 'vuln') {                  // NEXT 325b r1 MUST-1: the vuln-kev-confirmed finding's rows
       if (it.key === `f:${KEV_CONFIRMED_RULE}`) { const kr = s.headline.filter((r) => it.devs.has(r.device) && r.kev && honesty(r).confirmed); it.nofix = kr.length > 0 && kr.every(model.isNoFix); }

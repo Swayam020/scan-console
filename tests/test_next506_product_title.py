@@ -12,19 +12,22 @@ from scanengine import report_plan, report_vulns
 PRODUCT = "OpenSSH 9.6p1 Ubuntu 3ubuntu13.15 Ubuntu Linux; protocol 2.0"
 VERSION = "9.6p1 Ubuntu 3ubuntu13.15"
 SHORT = "OpenSSH 9.6p1"
+# the same software one package older: the same short title, a different full package string
+OLDER_PRODUCT = "OpenSSH 9.6p1 Ubuntu 3ubuntu13.14 Ubuntu Linux; protocol 2.0"
+OLDER_VERSION = "9.6p1 Ubuntu 3ubuntu13.14"
 
 
-def _device():
-    return {"id": "192.0.2.20", "ips": ["192.0.2.20"],
-            "names": {"netbios": "SRV01", "rdp": None, "tls": []},
-            "ports": [{"port": 22, "proto": "tcp", "service": "ssh",
-                       "product": PRODUCT, "version": VERSION}]}
+def _device(ip="192.0.2.20", product=PRODUCT, version=VERSION, port=22, name="SRV01"):
+    return {"id": ip, "ips": [ip],
+            "names": {"netbios": name, "rdp": None, "tls": []},
+            "ports": [{"port": port, "proto": "tcp", "service": "ssh",
+                       "product": product, "version": version}]}
 
 
-def _rows(n=15):
-    return [{"device": "192.0.2.20", "port": 22, "cve": f"CVE-2026-{i:04d}", "cvss": 7.5,
+def _rows(n=15, device="192.0.2.20", port=22, first=1):
+    return [{"device": device, "port": port, "cve": f"CVE-2026-{i:04d}", "cvss": 7.5,
              "confidence": "distro", "status": "vulnerable", "kev": False, "epss": 0.1}
-            for i in range(1, n + 1)]
+            for i in range(first, first + n)]
 
 
 def test_plan_title_shows_product_and_version_once():
@@ -95,6 +98,82 @@ console.log(JSON.stringify({ title: items[0].title, key: items[0].key, prods: d.
     # productText dedupes the version already inside the banner: the key is unchanged from before NEXT 506
     assert out["key"] == f"v:{PRODUCT}"
     assert out["prods"] == [[SHORT, 15]]
+
+
+def _nginx(ip, version, name):
+    return _device(ip=ip, product="nginx", version=version, port=80, name=name)
+
+
+def _nginx_rows():
+    return [_rows(1, device="192.0.2.20", port=80, first=1)[0],
+            _rows(1, device="192.0.2.21", port=80, first=2)[0]]
+
+
+def test_top_product_card_never_claims_one_version_for_a_bare_product_group():
+    """Review MF1: by_product groups the bare `product` ("nginx"), so the card may name a version only
+    when both devices run it. One device on 1.18.0 and one on 1.24.0 reads bare "nginx"."""
+    devs = [_nginx("192.0.2.20", "1.18.0", "WEB01"), _nginx("192.0.2.21", "1.24.0", "WEB02")]
+    ctx = report_vulns.vulns_context(_nginx_rows(), devs, None)
+    assert ctx["cards"]["top_product"] == {"product": "nginx", "devices": 2, "cves": 2}
+    assert ctx["by_product"]["rows"][0]["product"] == "nginx"     # the grouping key is unchanged
+
+
+def test_top_product_card_shows_the_version_when_the_group_agrees():
+    devs = [_nginx("192.0.2.20", "1.18.0", "WEB01"), _nginx("192.0.2.21", "1.18.0", "WEB02")]
+    ctx = report_vulns.vulns_context(_nginx_rows(), devs, None)
+    assert ctx["cards"]["top_product"] == {"product": "nginx 1.18.0", "devices": 2, "cves": 2}
+
+
+def test_top_product_card_single_bare_product_device_shows_its_version():
+    ctx = report_vulns.vulns_context(_nginx_rows()[:1], [_nginx("192.0.2.20", "1.18.0", "WEB01")], None)
+    assert ctx["cards"]["top_product"] == {"product": "nginx 1.18.0", "devices": 1, "cves": 1}
+
+
+def _two_package_devices():
+    return [_device(), _device(ip="192.0.2.21", product=OLDER_PRODUCT, version=OLDER_VERSION, name="SRV02")]
+
+
+def _two_package_rows():
+    return [_rows(1, device="192.0.2.20", first=1)[0], _rows(1, device="192.0.2.21", first=2)[0]]
+
+
+def test_plan_items_with_the_same_short_title_fall_back_to_the_full_package_string():
+    """Review minor: two raw package strings (3ubuntu13.15 / 3ubuntu13.14) give one short title. The two
+    plan items must not read identically: both fall back to their full package string. Keys/grouping stay raw."""
+    plan = report_plan.build_plan(_two_package_devices(), [], _two_package_rows())
+    items = {i.key: i for i in plan.items if i.kind == "vuln"}
+    assert len(items) == 2
+    new, old = items[f"v:{PRODUCT} {VERSION}"], items[f"v:{OLDER_PRODUCT} {OLDER_VERSION}"]
+    assert new.prods == [SHORT] and old.prods == [SHORT]        # the short form itself is unchanged
+    assert new.title == f"{PRODUCT}: 1 known vulnerability"
+    assert old.title == f"{OLDER_PRODUCT}: 1 known vulnerability"
+    assert new.title != old.title
+
+
+@needs_node
+def test_console_plan_matches_python_when_short_titles_collide():
+    """Twin parity for the fallback: same devices/rows, the console's plan.js and Python must print the
+    same title, key and short product list."""
+    devs, rows = _two_package_devices(), _two_package_rows()
+    src = """globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };
+(async () => {
+const m = await import(%s);
+const { buildPlan } = await import(%s);
+const devs = %s;
+const rows = %s;
+const feed = { state: { findings: [], headline: rows, vulns: rows },
+  device: (id) => devs.find((d) => d.id === id) || null };
+const items = buildPlan(feed, m);
+console.log(JSON.stringify(items.map((i) => ({ title: i.title, prods: [...i.prods] }))));
+})();""" % (json.dumps((UI / "model.js").as_uri()), json.dumps((UI / "pages" / "plan.js").as_uri()),
+            json.dumps(devs), json.dumps(rows))
+    out = _node(src)
+    py = [{"title": i.title, "prods": i.prods} for i in report_plan.build_plan(devs, [], rows).items]
+    # the keys differ by twin for a banner that already holds its version (Python joins product+version,
+    # productText does not repeat it): pin each, and the fallback title is what must agree
+    assert out == py
+    assert [i["title"] for i in out] == [f"{PRODUCT}: 1 known vulnerability",
+                                         f"{OLDER_PRODUCT}: 1 known vulnerability"]
 
 
 def test_input_shapes_match_the_console_helpers():
