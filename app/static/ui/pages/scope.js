@@ -105,7 +105,7 @@ export function mount(host, feed, ctx) {
           <p>The scanner judges a host after port listing, from its open ports, its ping reply and, on the local network, its network card's maker. So discovery and port listing reached every live host first.</p>
           <p><b>This doesn't protect a device that can't take a port scan: put it on the site's fragile list first.</b></p>
           <p class="quiet small">Not detected yet: devices seen only over UDP (BACnet, IPMI), Nutanix hosts (Prism, 9440), and switches and firewalls with Dell, HPE or Intel network cards that do not answer ping.</p>
-          <p class="quiet small">Hyper-V hosts are recognised as a likely type by their ports: an otherwise unidentified device with 2179 open is labelled Windows Hyper-V host. That is only a type read from the ports, not protection: the host is probed like Windows unless its address is on the site's fragile list.</p></section></div>`;
+          <p class="quiet small">A device with Hyper-V's connection port (2179) open is identified as Windows: as a Windows computer when 135 is open too, else labelled a likely Windows Hyper-V host. That is only a type read from the ports, not protection: the host is probed like Windows unless its address is on the site's fragile list.</p></section></div>`;
 
     const html = `<div class="page pg-scope"><div class="scp-head"><h1>Scope &amp; fragile devices</h1><p>What this site may scan, what it never touches, and the devices it finds but never probes.</p></div>
       ${strip}<div class="scp-cols"><div><p class="scp-label">What this site may scan</p>${left}</div><div><p class="scp-label">Devices we never probe</p>${right}</div></div></div>`;

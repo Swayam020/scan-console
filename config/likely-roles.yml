@@ -48,7 +48,7 @@ likely:
     # no vendor condition: it is the fallback after the Apple-card rule above (first match wins); an Apple card is
     # caught there, so this rule only ever sees a non-Apple or unknown card.
     when: {ports_any: [5000, 7000, 7070], web_server_regex: '(?i)\bAirTunes/\d'}
-    why: its web server answered with Apple's AirTunes service name and version in the Server header, which AirPlay devices and AirPlay receiver software do; its card is not Apple's
+    why: its web server answered with Apple's AirTunes service name and version in the Server header, which AirPlay devices and AirPlay receiver software do; its network card does not show Apple as the maker
     source: "Apple's AirPlay service (AirTunes/<version>) name in the web Server header; judgement: without an Apple card the device is a receiver of some kind, not necessarily Apple hardware"
   - id: apple-airplay
     label: Apple Mac or Apple TV (AirPlay)

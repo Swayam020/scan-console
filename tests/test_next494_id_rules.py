@@ -99,16 +99,17 @@ def test_a_fragile_hyperv_host_is_labelled_and_keeps_the_fragile_flag():
     assert {k for k in d if d[k] != before[k]} <= {"role", "role_confirmed", "role_unconfirmed_ports"}
 
 
-def test_next508s_hyperv_limit_sentence_stays_true_with_these_rules():
-    """NEXT 508's new sentence (train-4d scanengine/report.py HYPERV_LIMIT): "Hyper-V hosts are recognised as a likely
-    type by their ports: an otherwise unidentified device with 2179 open is labelled Windows Hyper-V host." It stays true:
-    an unknown device with 2179 (no 135) gets the likely hyperv-host label, and the firm 135+2179 windows role only applies
-    once the device is identified as Windows, so "otherwise unidentified" still names the likely-label case."""
-    hit = likely_of(dev((2179,), "Intel Corporate"))
-    assert hit is not None and hit["rule"] == "hyperv-host"
-    assert hit["label"] == "Windows Hyper-V host"
+def test_next508s_hyperv_limit_sentence_is_true_with_these_rules():
+    """Review r2 MF2/n2: 2179 with 135 open is the firm "Windows computer"; 2179 alone is the likely "Windows Hyper-V
+    host". The client sentence (report.py HYPERV_LIMIT, twin in pages/scope.js) must state both."""
+    from scanengine.report import HYPERV_LIMIT
     both = dev((135, 2179), "Intel Corporate")
-    assert role_of(both) == "windows" and likely_of(both) is None   # identified: not the sentence's "unidentified" case
+    assert role_of(both) == "windows" and likely_of(both) is None
+    hit = likely_of(dev((2179,), "Intel Corporate"))
+    assert hit is not None and hit["rule"] == "hyperv-host" and hit["label"] == "Windows Hyper-V host"
+    assert "as a Windows computer when 135 is open too" in HYPERV_LIMIT
+    assert "else labelled a likely Windows Hyper-V host" in HYPERV_LIMIT
+    assert "Hyper-V hosts are recognised" not in HYPERV_LIMIT
 
 
 def test_a_firm_hyperv_role_has_no_likely_detail_field():
@@ -289,8 +290,8 @@ def test_an_airtunes_server_header_on_an_apple_card_is_apple_evidence(server):
 
 
 @pytest.mark.parametrize("server", ["AirTunes/377.40.0", "airtunes/105.1"])
-@pytest.mark.parametrize("vendor", ["Intel Corporate", "", "Hon Hai Precision Ind. Co.,Ltd."],
-                         ids=["intel", "no-card", "other-maker"])
+@pytest.mark.parametrize("vendor", ["Intel Corporate", "", "Hon Hai Precision Ind. Co.,Ltd.", "Private MAC (randomized)"],
+                         ids=["intel", "no-card", "other-maker", "randomized-mac"])
 def test_an_airtunes_server_header_without_an_apple_card_is_a_neutral_receiver_label(server, vendor):
     """Review M2 (pen): a licensed AirPlay TV/speaker or AirPlay software on a PC answers with the same header, so a
     non-Apple or unknown card gets the neutral "AirPlay receiver" label, still LIKELY only, never Apple hardware."""
@@ -299,6 +300,9 @@ def test_an_airtunes_server_header_without_an_apple_card_is_a_neutral_receiver_l
     assert hit is not None and hit["rule"] == "airplay-receiver-header", (vendor, server)
     assert hit["label"] == "AirPlay receiver"
     assert role_of(d) == "unknown"
+    # review r2 MF1: a blank or randomized card shows no maker at all, so the client text must not claim a vendor
+    assert "its card is not Apple's" not in hit["why"]
+    assert hit["why"].endswith("its network card does not show Apple as the maker")
 
 
 def test_the_apple_card_decides_which_airtunes_header_label_wins():

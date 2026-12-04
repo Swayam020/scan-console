@@ -144,8 +144,9 @@ def test_known_gaps_text(tmp_path):
 def test_hyperv_is_recognised_by_port_but_not_protected_from_probes(tmp_path):
     """NEXT 508: the limits text must agree with the report's own "Windows Hyper-V host" label."""
     text = method_text(build(tmp_path, auto={})[1])
-    assert ("Hyper-V hosts are recognised as a likely type by their ports: an otherwise unidentified device with "
-            "2179 open is labelled Windows Hyper-V host. That is only a type read from the ports, not protection: "
+    assert ("A device with Hyper-V&#39;s connection port (2179) open is identified as Windows: as a Windows computer "
+            "when 135 is open too, else labelled a likely Windows Hyper-V host. That is only a type read from the "
+            "ports, not protection: "
             "the host is probed like Windows unless its address is on the site&#39;s fragile list.") in text
     assert "Windows Hyper-V host" in text
 
