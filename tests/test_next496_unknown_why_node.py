@@ -183,3 +183,35 @@ console.log(JSON.stringify([esc(M.roleWithWhy(role)), esc(M.roleWithWhy(hostile)
     frame = FRAME.read_text()
     assert "${esc(model.roleWithWhy(v))}" in frame
     assert "roleWithWhy" in MODEL.read_text() and "UNKNOWN_WHY" in FEED.read_text()
+
+@sts.needs_node
+def test_the_js_mirror_gives_the_same_reason_as_the_python_rule():
+    """r1: the two surfaces must never give one device two reasons. The same records through the
+    engine's rule and through feed.js unknownWhyOf, with and without the ports-stage answer."""
+    from scanengine import roles
+    cases = [
+        ({"role": "unknown", "ports": []}, False),
+        ({"role": "unknown", "ports": []}, True),
+        ({"role": "unknown", "ports": [], "fragile": True}, True),
+        ({"role": "unknown", "ports": [{"port": 22}]}, True),
+        ({"role": "unknown", "ports": [{"port": 22.0}]}, True),
+        ({"role": "unknown", "ports": [{"port": 22.5}]}, True),
+        ({"role": "unknown", "ports": [{"port": True}]}, True),
+        ({"role": "unknown", "ports": [{"port": "22"}]}, True),
+        ({"role": "unknown", "ports": [{"port": 22}], "macs": ["02:11:22:33:44:55"]}, True),
+        ({"role": "unknown", "ports": [{"port": 22}], "macs": ["52:54:00:12:34:56"]}, True),
+        ({"role": "unknown", "ports": [{"port": 22}], "macs": ["02:42:ac:11:00:02"]}, True),
+        ({"role": "unknown", "ports": [{"port": 22}], "macs": ["0a:00:27:11:22:33"]}, True),
+        ({"role": "unknown", "ports": [{"port": 22}], "macs": ["f200.0000.0002"]}, True),
+        ({"role": "unknown", "ports": [{"port": 22}], "vendor": "Private MAC (randomized)"}, True),
+        ({"role": "unknown", "ports": [{"port": 22}], "macs": ["00:00:00:00:00:01"],
+          "fragile": True}, True),
+        ({"role": "linux", "ports": []}, True),
+    ]
+    src = f"""const F = await import({json.dumps(FEED.as_uri())});
+const cases = {json.dumps(cases)};
+console.log(JSON.stringify(cases.map(([rec, pc]) => F.unknownWhyOf(rec, pc))));"""
+    js = _node(src)
+    py = [roles.unknown_reason({"id": "192.0.2.1", "ips": ["192.0.2.1"], **rec}, ports_checked=pc)
+          for rec, pc in cases]
+    assert js == py

@@ -64,11 +64,17 @@ def role_or_guess(device: dict) -> str:
 
 def _open_port_numbers(device: dict) -> set[int]:
     """The usable port numbers a device answered on. An inventory holds a list of port records;
-    a record that is not a mapping, or a port that is not a whole number, is no open port."""
+    a record that is not a mapping, or a port that is not a whole number, is no open port.
+
+    A JSON number written as 22.0 is read as the whole number it is: the engine writes ints, but
+    a hand-edited/imported file may hold a float, and the console's feed.js mirror cannot tell the
+    two apart (JSON.parse gives 22 for both). A bool is not a number here, and neither is 22.5."""
     ports = device.get("ports")
     if not isinstance(ports, list):
         return set()
-    return {p["port"] for p in ports if isinstance(p, dict) and type(p.get("port")) is int}
+    return {p["port"] for p in ports if isinstance(p, dict)
+            and (type(p.get("port")) is int
+                 or type(p.get("port")) is float and p["port"].is_integer())}
 
 
 def _mac_hexes(device: dict) -> list[str]:

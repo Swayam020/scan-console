@@ -145,7 +145,7 @@ def test_the_unknown_spellings_all_get_a_reason():
 
 
 @pytest.mark.parametrize("bad", [None, "ports", [{"port": "22"}], [{"proto": "tcp"}], [None],
-                                 [{"port": True}], [{"port": 22.0}]])
+                                 [{"port": True}], [{"port": 22.5}]])
 def test_malformed_port_records_read_as_no_open_ports_when_the_ports_stage_ran(bad):
     """A list with no usable port record is 'no open ports' only when this run's ports stage
     actually listed ports; junk is not an open port."""
@@ -155,6 +155,10 @@ def test_malformed_port_records_read_as_no_open_ports_when_the_ports_stage_ran(b
 
 def test_one_usable_port_among_junk_is_a_service_seen():
     assert roles.unknown_reason(dev("192.0.2.10", ports=[{"port": 22}, "junk"]),
+                                ports_checked=True) == SERVICES
+    # the feed.js mirror reads JSON 22.0 as the whole number 22 (Number.isInteger): the engine's
+    # reader must give the same answer, or one device gets two reasons on two surfaces
+    assert roles.unknown_reason(dev("192.0.2.10", ports=[{"port": 22.0}]),
                                 ports_checked=True) == SERVICES
 
 
