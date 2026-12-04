@@ -65,9 +65,11 @@ TEMPLATES = Path(__file__).resolve().parents[1] / "scanengine" / "templates"
 HOSTILE = "<script>hostile</script>"        # a device name that must arrive as text, not markup
 FIRST_RUN = "First comparable run — nothing to compare"    # section 5 with nothing to compare
 UNKNOWN = r"not checked|not available|not recorded|no site|unknown"
-# Section 7's fallback for a run that recorded no site (an M1 folder): the policy is not unknown to
-# the product, only to this report, and the page says which.
-NO_POLICY = "No site is recorded for this run, so its retention policy is not known here."
+# Section 7's fallback when the report has no site to read (an M1 folder, or a recorded site whose
+# folder is gone): the policy is not unknown to the product, only to this report, and the page says
+# which. NEXT 536 r1 (review O1): the old pin said "No site is recorded", false when run.json records
+# a site whose folder is gone, so it asserted the false sentence O1 found.
+NO_POLICY = "The site's retention policy is not available to this report."
 # One analyst note, so a page has a section 8 to bound section 7 with (M7 Task 10).
 NOTE = {"summary": [{"text": "Fix SMB signing on the file server first.",
                     "cites": ["F:smb-unsigned"]}],
