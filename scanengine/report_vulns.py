@@ -26,6 +26,7 @@ anything about, capped at APPENDIX_CAP like the other appendix lists. The uncapp
 tables, and of the per-host view, lives in the `annex` block so the technical annex can list every
 row the main pages leave out (NEXT 469).
 """
+from scanengine import devname
 from scanengine.scope import ip_key
 from scanengine.text import plural
 from scanengine.vulnkb.model import (BANNER_ONLY, DISPUTED, NOFIX, NOT_SERVER, POSSIBLE_STATUSES,
@@ -234,8 +235,7 @@ def _full(rows: list) -> dict:
 
 
 def _device_name(device: dict) -> str:
-    n = device.get("names") or {}
-    return n.get("netbios") or n.get("rdp") or (n.get("tls") or [""])[0] or device["id"]
+    return devname.best_name(device) or device["id"]
 
 
 def _stage_counts(stage) -> dict:

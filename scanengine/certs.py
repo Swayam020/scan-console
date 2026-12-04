@@ -14,6 +14,7 @@ import math
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
+from scanengine import devname
 from scanengine.coverage import run_epoch
 from scanengine.textscrub import scrub
 
@@ -77,9 +78,7 @@ def _name(raw) -> str:
 
 
 def _dev_name(d: dict) -> str:
-    n = d.get("names") if isinstance(d.get("names"), dict) else {}
-    tls = n.get("tls") if isinstance(n.get("tls"), list) else []
-    return next((x for x in (n.get("netbios"), n.get("rdp"), *tls) if isinstance(x, str) and x), "")
+    return devname.best_name(d)
 
 
 def _where(url) -> str:

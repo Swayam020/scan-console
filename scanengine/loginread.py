@@ -28,6 +28,8 @@ from pathlib import Path
 
 import yaml
 
+from scanengine import devname
+
 TABLE = Path(__file__).resolve().parent / "vulnkb" / "defaults.yml"
 RULE_PREFIX = "default-login:"
 USER_AGENT = "SecureWatchScan-loginread/1"
@@ -182,9 +184,7 @@ def apply(findings, devices: list, run_dir: Path) -> tuple[list, list]:
         dev = by_ip.get(entry.get("id"))
         if dev is None:
             continue
-        nnames = dev.get("names") if isinstance(dev.get("names"), dict) else {}
-        name = next((x for x in (nnames.get("netbios"), nnames.get("rdp"),
-                                 *(nnames.get("tls") or [])) if x), dev["id"])
+        name = devname.best_name(dev) or dev["id"]
         verdict = entry.get("verdict")
         if verdict == WORKS and isinstance(entry.get("maker"), str) \
                 and re.fullmatch(r"[a-z0-9-]{1,40}", entry["maker"]):

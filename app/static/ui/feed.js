@@ -89,7 +89,13 @@ function classOf(rec, service) {
   if (ENDPOINT_ROLES.includes(role)) return 'endpoint';
   return 'unknown';
 }
-const bestName = (rec) => rec.names?.netbios || rec.names?.rdp || (rec.names?.tls || [])[0] || '';
+// NEXT 397: twin of scanengine/devname.best_name: a name that is only a service word of the device's own ports ("jgroups") is no name
+const serviceWords = (rec) => new Set((Array.isArray(rec.ports) ? rec.ports : []).map((p) => (typeof p?.service === 'string' ? p.service.trim().replace(/\?+$/, '').toLowerCase() : '')).filter(Boolean));
+const bestName = (rec) => {
+  const words = serviceWords(rec), tls = Array.isArray(rec.names?.tls) ? rec.names.tls : [];
+  const hit = [rec.names?.netbios, rec.names?.rdp, ...tls].find((x) => typeof x === 'string' && x.trim() && !words.has(x.trim().toLowerCase()));
+  return hit || '';
+};
 // NEXT 432 N5: as scanengine/inventory.py agent_status / agent_status_text: any status word but the register's four is
 // `unknown` (never active, never "not reporting"), shown with the word cut to 40 characters, anything unprintable as '?';
 // a record with no status at all predates statuses (only active agents were mapped then)

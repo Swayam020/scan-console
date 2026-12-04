@@ -183,7 +183,7 @@ from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
 
-from scanengine import (accuracy, analyst, authorisation, authority, baseline, cdn, doctor, engagement, engineversion,
+from scanengine import (accuracy, analyst, authorisation, authority, baseline, cdn, devname, doctor, engagement, engineversion,
                         environment, estimate, evalcorpus,
                         hostscope, inventory, onboarding, oui, purge, purge_delete, report,
                         prestart, report_plan, report_vulns, resolve, rulestats, scopeprop, siem, tools, vulns)
@@ -1086,8 +1086,7 @@ def _cves_inventory(run_dir: Path) -> tuple[dict, dict]:
         if isinstance(devices, list) else {}
     names, products = {}, {}
     for dev_id, d in by_id.items():
-        n = d.get("names") or {}
-        names[dev_id] = n.get("netbios") or n.get("rdp") or (n.get("tls") or [""])[0] or dev_id
+        names[dev_id] = devname.best_name(d) or dev_id
         for p in d.get("ports") or []:
             if isinstance(p, dict):
                 products[(dev_id, p.get("port"))] = \

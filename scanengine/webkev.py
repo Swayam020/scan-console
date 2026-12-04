@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from scanengine import devname
 from scanengine.parsers import TAGS_MAX, nuclei_lines
 
 RULE = "web-template-kev"                  # contains "kev": report_plan.KEV and plan.js mark the item known-exploited
@@ -99,8 +100,7 @@ def apply(findings, devices: list, run_dir: Path, kb: dict | None) -> tuple[list
         if isinstance(d, dict) and isinstance(d.get("id"), str):
             for ip in d.get("ips") or []:
                 by_ip.setdefault(ip, set()).add(d["id"])
-            n = d.get("names") if isinstance(d.get("names"), dict) else {}
-            names[d["id"]] = next((x for x in (n.get("netbios"), n.get("rdp"), *(n.get("tls") or [])) if x), "")
+            names[d["id"]] = devname.best_name(d)
     hits = [h for h in _hits(run_dir) if h["ip"] in by_ip]
     if not hits:
         return findings, []

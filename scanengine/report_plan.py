@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from scanengine import report_vulns
+from scanengine import devname, report_vulns
 from scanengine.rules import SEVERITIES
 
 LEVEL_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "unknown": 0, "info": 0, "none": -1}
@@ -100,7 +100,7 @@ def name_of(rec: dict) -> str:
     """feed.js bestName/refresh + model.js nameOf: a device's short name, else its address."""
     names = rec.get("names") if isinstance(rec.get("names"), dict) else {}
     tls = names.get("tls") if isinstance(names.get("tls"), list) else []
-    best = names.get("netbios") or names.get("rdp") or (tls[0] if tls else "") or ""
+    best = devname.best_name(rec) if not isinstance(names.get("tls"), str) else ""     # NEXT 397: never a service word of its ports
     ip = rec.get("id")
     label = best or ip                                    # JS: (rec.names?.tls || [])[0] of a string is its first letter
     if isinstance(names.get("tls"), str) and not (names.get("netbios") or names.get("rdp")):
