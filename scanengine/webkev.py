@@ -1,5 +1,5 @@
 """NEXT 354: a confirmed web-check (nuclei template) hit for a CVE that the run's knowledge base lists as known-exploited
-(CISA KEV) becomes a finding, so it counts in "Already used by attackers" and in Fix first.
+(CISA KEV) becomes a finding, so it counts in the report's "Known-exploited CVEs, counted per device" figure and in Fix first.
 
 The knowledge base decides, never the template's own tag (pen ruling 1). The vulns step has the store open, so it records
 {cve: {kev, cvss}} for the CVEs the web hits name (`kb_part`, like hvwords.slp_kev); analyse reads that record once, before

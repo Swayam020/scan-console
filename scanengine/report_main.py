@@ -200,8 +200,8 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict, kb=None
         cum = steps[-1]["cum"]
         first = "The first fix reaches" if len(steps) == 1 else f"The first {len(steps)} fixes reach"
         line = f"{first} {cum} of {everyone} {_pl(everyone, 'device that needs', 'devices that need')} attention"
-    # NEXT 366: "Already used by attackers" is the per-CVE-per-device count; k/h remain the fix-line counts for the
-    # headline, p2's "Start at the top" and the held sentence
+    # NEXT 366: "Known-exploited CVEs, counted per device" is the per-CVE-per-device count; k/h remain the
+    # fix-line counts for the headline, p2's "Start at the top" and the held sentence
     return {"ran": ran, "items": items, "count": n, "kev": kev_pairs if ran else None, "kev_fixes": k if ran else None,
             "kev_words": KEV_MISSING_WORDS,
             # NEXT 354 M2: KB loaded, no CISA list: not 0; NEXT 379: a positive count is shown (a broken KB has both)
@@ -361,13 +361,15 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
 
 
 KEV_MISSING_WORDS = f"Not checked: {report_vulns.KEV_MISSING_REASON}"     # model.js KEV_MISSING_WORDS
-# NEXT 366: the "Already used by attackers" figure's unit is one known-exploited CVE on one device, not a fix line
+# NEXT 366/499: the "Known-exploited CVEs, counted per device" figure's unit is one known-exploited CVE on one
+# device, not a fix line
 # (NEXT 325b r2's "open problems" wording counted fix lines: the same CVE on two devices read 2 there, and one CVE
 # reached by two fixes read 2 as well). The label and the "means" below say exactly what is counted.
 KEV_FIGURE_MEANS = (
-    "Each CVE on CISA's list of known exploited vulnerabilities, once per device: the same CVE on two devices counts 2, "
-    "two different CVEs on one device count 2; a CVE is counted once however many checks found it. Confirmed ones are at "
-    "the top of the plan; possible ones are listed apart."
+    "Each CVE on CISA's list of known exploited vulnerabilities, counted once per device: the same CVE on two devices "
+    "counts 2, two different CVEs on one device count 2; a CVE is counted once however many checks found it. Confirmed "
+    "ones are at the top of the plan; possible ones, matched from a version banner alone, are included in this count and "
+    "listed apart, because a vendor may have patched them without changing the version."
 )
 
 
@@ -384,7 +386,7 @@ def glance_of(kpis: dict, plan: dict, network: dict) -> list[dict]:
                    "Findings from the scan's rules only; software flaws were not checked in this scan.")},
         {"key": "kev", "value": plan["kev"] if plan["ran"] and not plan.get("kev_unlisted") else None,
          "word": "Not checked" if plan.get("kev_unlisted") or not plan["ran"] else None,
-         "label": "Already used by attackers",
+         "label": "Known-exploited CVEs, counted per device",
          "means": (KEV_MISSING_WORDS + "." if plan.get("kev_unlisted") else
                    KEV_FIGURE_MEANS if plan["ran"] else plan["unchecked_why"][0].upper() + plan["unchecked_why"][1:] + ".")},
         {"key": "internet", "value": None, "word": "Not checked", "label": "Answer from the internet",

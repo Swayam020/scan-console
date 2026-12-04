@@ -171,7 +171,7 @@ class Item:
 class Plan:
     items: list
     info: list
-    kev_pairs: int = 0            # NEXT 366: the known-exploited CVEs, one per device (plan.js items.kevPairs)
+    kev_pairs: int = 0            # NEXT 366/499: the known-exploited CVEs, counted per device (plan.js items.kevPairs)
 
     def reach(self, cap: int = REACH_CAP) -> dict:
         """fix.js planData: the cumulative devices the first `cap` fixes reach, and every device the plan names."""
