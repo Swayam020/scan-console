@@ -3,7 +3,9 @@ recorded run under `scale` (one nmap -sV call per host, 16 slots). The stage end
 over a service that answers no probe walks every -sV probe: about 2.5 to 3 minutes for that host alone, whatever the host
 count. The old model, ceil(hosts / slots) x 60 s, charged a minute per wave, so a run of 4 or 30 hosts read 60 s or 120 s.
 Now the per-host path costs at least one such slow call (VERSIONS_SLOWEST_CALL_S); from 64 hosts at 16 slots the waves
-already cost more, so large networks keep the spec 6.7 figure. The one-call path (slots <= 1) is unchanged.
+already cost more, so large networks keep the spec 6.7 figure. NEXT 342 (328 review F4): the one-call path (slots <= 1,
+`today`, opt-in) had the same gap (4 hosts read 46 s against the same ~3 minute slowest call), so it is floored the same
+way; from 18 hosts its linear figure is larger and unchanged.
 
 Recorded numbers only (no addresses, names or run ids): hosts probed, actual_s, the old estimate_s."""
 import math
@@ -45,9 +47,45 @@ def test_one_slow_call_is_the_floor_of_the_per_host_path():
     assert estimate("versions", {"hosts": 30}, replace(SCALE, versions_parallel=2)) == 15 * VERSIONS_S_PER_CALL
 
 
-def test_the_one_call_path_is_unchanged():
+def test_the_one_call_path_is_floored_like_the_per_host_path():
+    """NEXT 342: one nmap -sV call over a service that answers no probe takes about 3 minutes whatever the host count,
+    so the exact hosts path costs at least one slow call; the linear figure takes over where it is larger."""
+    assert VERSIONS_SLOWEST_CALL_S == 200
+    for hosts in (1, 2, 4, 16, 17):                     # old linear figures 12, 23, 46, 181, 193
+        assert estimate("versions", {"hosts": hosts}, TODAY) == VERSIONS_SLOWEST_CALL_S
+    # from 18 hosts the one-call linear figure is the larger one: unchanged
+    assert estimate("versions", {"hosts": 18}, TODAY) == math.ceil(18 * (6 * 60 + 2) / 32) == 204
     assert estimate("versions", {"hosts": 32}, TODAY) == 6 * 60 + 2
-    assert estimate("versions", {"hosts": 2}, TODAY) == math.ceil(2 * (6 * 60 + 2) / 32)
+    assert estimate("versions", {"hosts": 64}, TODAY) == 2 * (6 * 60 + 2)
+
+
+def test_the_one_call_share_path_is_floored_too():
+    """NEXT 342: `with_open` times the spec 4 share (ceil(with_open x 430/700)) reaches the same one call."""
+    for open_hosts in (1, 4, 10, 27):                   # 1, 3, 7, 17 version targets: linear 12..193 s
+        assert estimate("versions", {"with_open": open_hosts}, TODAY) == VERSIONS_SLOWEST_CALL_S
+    # 28 open hosts is 18 version targets (204 s): above the floor, the linear figure is unchanged
+    assert estimate("versions", {"with_open": 28}, TODAY) == 204
+    assert estimate("versions", {"with_open": 32}, TODAY) == 227
+    assert estimate("versions", {"with_open": 54}, TODAY) == 385
+
+
+def test_the_one_call_floor_changes_the_time_budget_and_the_report_flag():
+    """NEXT 342: pipeline._over_budget reads estimate_s, so a tiny one-call run is skipped with less than one slow call
+    left where the old 46 s figure would have started it and overrun; report.over_twice no longer flags a ~3 min run."""
+    from scanengine.pipeline import _over_budget
+
+    class _Guard:
+        def window_left(self):
+            return None
+
+    est = estimate("versions", {"hosts": 4}, TODAY)
+    assert est == 200
+    assert _over_budget(est, 1000, 900, _Guard()) is not None          # 100 s left: skip
+    assert _over_budget(est, 1000, 800, _Guard()) is None              # 200 s left: it fits
+    old = math.ceil(4 * (6 * 60 + 2) / 32)
+    assert old == 46 and _over_budget(old, 1000, 900, _Guard()) is None  # before: started with 100 s left
+    assert over_twice(est, 173) is False
+    assert over_twice(old, 173) is True
 
 
 def test_no_target_costs_nothing():
@@ -56,4 +94,5 @@ def test_no_target_costs_nothing():
     assert estimate("versions", {"hosts": 0}, SCALE) == 0                  # exact path
     assert estimate("versions", {"with_open": 0}, SCALE) == 0              # share path
     assert estimate("versions", {"with_open": 1}, SCALE) == VERSIONS_SLOWEST_CALL_S
-    assert estimate("versions", {"hosts": 0}, TODAY) == 0                  # the one-call path, as before
+    assert estimate("versions", {"hosts": 0}, TODAY) == 0                  # one-call exact path
+    assert estimate("versions", {"with_open": 0}, TODAY) == 0              # one-call share path

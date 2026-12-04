@@ -43,7 +43,7 @@ def test_a_stop_out_lede_has_no_figures_either(tmp_path, monkeypatch, kw):
 @needs_node
 def test_done_lede_keeps_every_figure(tmp_path, monkeypatch):
     out = _run(tmp_path, monkeypatch, pk=0)
-    assert out["lede"].startswith("9 devices found. 15 confirmed or likely vulnerability matches; 2 known-exploited, on the CISA list. "
+    assert out["lede"].startswith("9 devices found. 15 confirmed or likely vulnerability matches; 2 known-exploited matches. "
                                   "128 more are possible, listed apart and not counted: 20 version banner only; 108 distro-patched, unverified."), out     # then the empty plan's "not a promise" line (the harness plan is empty)
 
 

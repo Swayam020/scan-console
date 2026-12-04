@@ -4,6 +4,8 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -142,6 +144,29 @@ def test_stream_import_never_calls_json_loads_on_whole_document(tmp_path, monkey
     assert store.get_cve("CVE-0000-1001") is not None
 
 
+def _import_in_fresh_process(feed: Path, store_path: Path) -> dict:
+    """NEXT 500: run the import in a fresh interpreter so the measured peak is the import's own.
+
+    The old assertion read the xdist worker's whole-process RSS high-water mark, which includes
+    every earlier test's retained heap in that worker (411.6 MB in the 4 Dec suite, 428-480 MB in
+    the 3 Dec logs) even though the import itself adds only a few MiB. A fresh child's peak is the
+    import alone; the 400 MiB bound still catches a non-streaming import (measured 505.2 MiB).
+    """
+    child = Path(__file__).resolve().parent / "nvd_import_child.py"
+    proc = subprocess.run(
+        [sys.executable, str(child), str(feed), str(store_path)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert proc.returncode == 0, (
+        f"child import failed rc={proc.returncode}\nstdout:\n{proc.stdout[-2000:]}\n"
+        f"stderr:\n{proc.stderr[-4000:]}"
+    )
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
 def test_stream_import_peak_memory_stays_bounded(tmp_path):
     feed = tmp_path / "nvdcve-2.0-large.json"
     target = 80 * 1024 * 1024
@@ -196,13 +221,10 @@ def test_stream_import_peak_memory_stays_bounded(tmp_path):
         fh.write("]}")
     size = feed.stat().st_size
     assert 80 * 1024 * 1024 <= size <= 110 * 1024 * 1024
-    store = _store(tmp_path)
-    with feed.open("rb") as fp:
-        stats = stream_import_nvd_json(fp, store, feed="large")
-    assert stats.cves_upserted == n
-    assert stats.peak_rss_bytes < 400 * 1024 * 1024
-    assert stats.peak_rss_bytes < 1536 * 1024 * 1024
-    store.close()
+    stats = _import_in_fresh_process(feed, tmp_path / "nvd-large.sqlite")
+    assert stats["cves_upserted"] == n
+    assert stats["peak_rss_bytes"] < 400 * 1024 * 1024
+    assert stats["peak_rss_bytes"] < 1536 * 1024 * 1024
 
 
 def test_fetch_nvd_feeds_refuses_network_when_disallowed(tmp_path):

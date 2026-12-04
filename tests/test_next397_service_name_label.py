@@ -1,6 +1,13 @@
 """NEXT 397 (client report, "Three points for the management meeting" named a device "jgroups", nmap's service word for
 port 7800): a device label is a name the device gave (NetBIOS, RDP, certificate), never a bare service name of one of its own
-ports; then the address. One reader (scanengine.devname.best_name) serves every builder of a label. RFC 5737 / example.com."""
+ports; then the address. One reader (scanengine.devname.best_name) serves every builder of a label. RFC 5737 / example.com.
+
+NEXT 397 follow-up (nit N3): report_plan.name_of on a malformed `tls` string must read the same name as the console
+(feed.js bestName/model.js nameOf): a netbios/rdp name still wins, no first-letter label, and the finding writers'
+name path is checked by behaviour, not by grepping their source for the word "devname"."""
+import json
+from datetime import date
+
 import pytest
 
 import test_report_context as trc
@@ -38,11 +45,89 @@ def test_a_real_name_survives_and_a_service_word_is_skipped_for_the_next_name():
     assert devname.best_name(dev("192.0.2.23", 22, "ssh", "mqtt")) == "mqtt"
 
 
-def test_the_finding_writers_use_the_same_reader():
-    from scanengine import eol, webfind, webkev
-    d = dev("192.0.2.24", 7800, "jgroups", "jgroups")
-    for mod in (eol, webfind, webkev):
-        assert "devname" in open(mod.__file__).read(), mod.__name__
+# --- NEXT 397 follow-up (nit N3): a malformed `tls` string reads exactly as the console reads it ----------------------
+#
+# feed.js bestName guards `tls` with Array.isArray, so a string `tls` is no certificate name at all: a NetBIOS/RDP name
+# still wins, and with no such name the console shows the address (never the string's first letter). report_plan.name_of
+# must agree on every shape, not only on the well-formed inventory.json the engine writes.
+
+@pytest.mark.parametrize("names,want", [
+    ({"netbios": "HOST5", "rdp": None, "tls": "abc"}, "HOST5"),          # a string tls hides no NetBIOS name
+    ({"netbios": None, "rdp": None, "tls": "abc"}, "192.0.2.5"),         # and is no first-letter label either
+    ({"netbios": None, "rdp": None, "tls": ["jgroups", "app5.example.com"]}, "app5.example.com"),
+    ({"netbios": 7, "rdp": None, "tls": ["app5.example.com"]}, "app5.example.com"),   # a non-string name is skipped
+    ({"netbios": None, "rdp": None, "tls": ["jgroups"]}, "192.0.2.5"),   # only a service word of its own port: the address
+    ({"netbios": None, "rdp": None, "tls": 7}, "192.0.2.5"),             # a tls of another kind is no name either
+    ({}, "192.0.2.5"),                                                     # no names at all
+    (None, "192.0.2.5"),                                                   # a names value that is not an object
+], ids=["string-tls-netbios", "string-tls-alone", "tls-list-next-name", "non-string-netbios", "service-word-only",
+        "non-list-tls", "no-names", "names-not-a-dict"])
+def test_name_of_reads_a_malformed_tls_exactly_as_the_console_does(names, want):
+    d = {"id": "192.0.2.5", "names": names,
+         "ports": [{"port": 7800, "proto": "tcp", "service": "jgroups", "product": "", "version": "", "cpes": []}]}
+    assert report_plan.name_of(d) == want
+
+
+def test_name_of_without_a_names_key_reads_the_address():
+    d = {"id": "192.0.2.5",
+         "ports": [{"port": 7800, "proto": "tcp", "service": "jgroups", "product": "", "version": "", "cpes": []}]}
+    assert report_plan.name_of(d) == "192.0.2.5"                       # a missing names key reads as none
+
+
+# --- NEXT 397 follow-up (nit N3, review nit 4): the finding writers' name path, by behaviour --------------------------
+#
+# webfind/eol/webkev each store the device name they print in the finding's `devices` list. A device whose only
+# certificate name is a service word of its own port must be written with no name (""), so the report's reader
+# (report._hit_name) prints its address. The old test only grepped the modules for the word "devname": it passed with a
+# dead import, so it could not see a writer reading the raw tls word again.
+
+def writer_dev(ip="192.0.2.24"):
+    return {"id": ip, "ips": [ip], "names": {"netbios": None, "rdp": None, "tls": ["jgroups"]},
+            "ports": [{"port": 7800, "proto": "tcp", "service": "jgroups", "product": "", "version": "", "cpes": []}]}
+
+
+def assert_printed_as_address(finding, device):
+    """The finding's device name is empty (no service word stored), and the report prints the address, not the word."""
+    assert [d["name"] for d in finding["devices"]] == [""]
+    # `today` is injected (the suite's fixed NOW): no exception items, so no date-dependent branch is exercised
+    point = report._finding_point(report._expand_findings([finding], [device], [], trc.NOW.date())[0])
+    assert device["id"] in point and "jgroups" not in point.lower(), point
+
+
+def test_webfind_writes_no_service_word_as_the_device_name(tmp_path):
+    from scanengine import webfind
+    d = writer_dev()
+    (tmp_path / "nuclei.jsonl").write_text(json.dumps({
+        "template-id": "prometheus-metrics", "ip": d["id"], "port": "9090",
+        "info": {"name": "Prometheus metrics", "severity": "medium", "tags": ["exposure"]}}) + "\n")
+    [f] = [f for f in webfind.apply([], [d], tmp_path) if f["rule"].startswith(webfind.RULE_PREFIX)]
+    assert_printed_as_address(f, d)
+
+
+def test_webkev_writes_no_service_word_as_the_device_name(tmp_path):
+    from scanengine import webkev
+    d = writer_dev()
+    (tmp_path / "nuclei.jsonl").write_text(json.dumps({
+        "template-id": "t-cve-2099-0001", "ip": d["id"], "port": "80",
+        "info": {"name": "A check", "severity": "high", "classification": {"cve-id": ["CVE-2099-0001"]}}}) + "\n")
+    kb = {"kev": "2026-11-10", "web_kev": {"CVE-2099-0001": {"kev": True, "cvss": 9.8}}}
+    found, _ = webkev.apply([], [d], tmp_path, kb)
+    [f] = [f for f in found if f["rule"] == webkev.RULE]
+    assert_printed_as_address(f, d)
+
+
+def test_eol_writes_no_service_word_as_the_device_name(tmp_path, monkeypatch):
+    from scanengine import eol
+    table = {"nginx": {"name": "nginx", "match": {"nmap_product": ["nginx"]}, "ends": "end-of-life",
+                       "source": "https://endoflife.date/nginx", "verified": True,
+                       "cycles": {"1.18": date(2021, 4, 20)}}}
+    monkeypatch.setattr(eol, "load", lambda path=None: table)
+    d = writer_dev()
+    d["ports"] = [{"port": 7800, "proto": "tcp", "service": "jgroups", "product": "nginx 1.18.0",
+                   "version": "1.18.0", "cpes": []}]
+    [f] = [f for f in eol.apply([], [d], tmp_path, "2026-12-01T23:08:31+05:30")
+           if f["rule"].startswith(eol.RULE_PREFIX)]
+    assert_printed_as_address(f, d)
 
 
 def test_three_points_never_prints_a_service_word_as_the_device(tmp_path):

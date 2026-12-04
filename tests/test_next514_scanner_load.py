@@ -180,7 +180,10 @@ def test_analyse_failure_keeps_the_load_and_the_failure(tmp_path, monkeypatch):
     assert state.stages["analyse"].counts["load_1m"] == 6.2
 
 
-def test_a_non_mapping_vulns_result_is_kept_as_it_was(tmp_path, monkeypatch):
+def test_a_non_mapping_vulns_result_is_not_a_new_failure_and_its_start_load_stays(tmp_path, monkeypatch):
+    """NEXT 513: the stage's final counts are a dict of the timing keys whatever the lookup
+    returned. A non-mapping result is not turned into a failure, and the load recorded at the
+    stage's start stays in that final record (merged with 513's keys, never dropped)."""
     from test_pipeline import new_state, setup
     from scanengine.vulns import VulnsResult
     monkeypatch.setattr(pipeline.loadavg, "snapshot", lambda: dict(LOAD))
@@ -188,8 +191,10 @@ def test_a_non_mapping_vulns_result_is_kept_as_it_was(tmp_path, monkeypatch):
                         lambda *a, **k: VulnsResult("done", counts=None))
     run = setup(tmp_path)
     state = run_pipeline(new_state(["vulns"]), make_ctx(run), {}, {"discover": ok()})
+    counts = state.stages["vulns"].counts
     assert state.stages["vulns"].state == "done"
-    assert state.stages["vulns"].counts is None          # what the stage returned, not a new failure
+    assert isinstance(counts, dict) and counts["load_1m"] == 6.2 and counts["load_cores"] == 4
+    assert "inventory_build_s" in counts and "lookup_s" in counts
 
 
 def test_a_stage_that_never_starts_records_no_load(tmp_path, monkeypatch):

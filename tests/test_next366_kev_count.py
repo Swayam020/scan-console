@@ -1,4 +1,4 @@
-"""NEXT 366: "Already used by attackers" counts each known-exploited CVE once per device, not fix lines.
+"""NEXT 366: the per-device known-exploited figure counts each known-exploited CVE once per device, not fix lines.
 
 The same KEV CVE used to be counted twice on a device: once from the vuln-kev-confirmed finding and once from
 the v: version group. Both twins that build the figure (scanengine/report_plan.py and the console's plan.js) now

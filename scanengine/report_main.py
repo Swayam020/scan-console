@@ -176,8 +176,8 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict, kb=None
     plan = report_plan.build_plan(view, findings, shown)
     n = len(plan.items)
     # NEXT 325b: k counts the fixes that clear a known-exploited flaw (p2 "Start at the top", the headline), h the known-
-    # exploited problems with no fix released yet; NEXT 366: the p1 figure "already used by attackers" is one known-
-    # exploited CVE per device, not the k/h fix-line counts
+    # exploited problems with no fix released yet; NEXT 366: the p1 figure "Known-exploited CVEs, counted per device"
+    # counts a known-exploited CVE once per device, not the k/h fix-line counts
     k = report_plan.kev_fixes(plan.items) if ran else 0
     h = report_plan.kev_held(plan.items) if ran else 0
     kev_pairs = plan.kev_pairs if ran else 0
@@ -200,8 +200,8 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict, kb=None
         cum = steps[-1]["cum"]
         first = "The first fix reaches" if len(steps) == 1 else f"The first {len(steps)} fixes reach"
         line = f"{first} {cum} of {everyone} {_pl(everyone, 'device that needs', 'devices that need')} attention"
-    # NEXT 366: "Already used by attackers" is the per-CVE-per-device count; k/h remain the fix-line counts for the
-    # headline, p2's "Start at the top" and the held sentence
+    # NEXT 366: "Known-exploited CVEs, counted per device" is the per-CVE-per-device count; k/h remain the
+    # fix-line counts for the headline, p2's "Start at the top" and the held sentence
     return {"ran": ran, "items": items, "count": n, "kev": kev_pairs if ran else None, "kev_fixes": k if ran else None,
             "kev_words": KEV_MISSING_WORDS,
             # NEXT 354 M2: KB loaded, no CISA list: not 0; NEXT 379: a positive count is shown (a broken KB has both)
@@ -361,13 +361,15 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
 
 
 KEV_MISSING_WORDS = f"Not checked: {report_vulns.KEV_MISSING_REASON}"     # model.js KEV_MISSING_WORDS
-# NEXT 366: the "Already used by attackers" figure's unit is one known-exploited CVE on one device, not a fix line
+# NEXT 366/499: the "Known-exploited CVEs, counted per device" figure's unit is one known-exploited CVE on one
+# device, not a fix line
 # (NEXT 325b r2's "open problems" wording counted fix lines: the same CVE on two devices read 2 there, and one CVE
 # reached by two fixes read 2 as well). The label and the "means" below say exactly what is counted.
 KEV_FIGURE_MEANS = (
-    "Each CVE on CISA's list of known exploited vulnerabilities, once per device: the same CVE on two devices counts 2, "
-    "two different CVEs on one device count 2; a CVE is counted once however many checks found it. Confirmed ones are at "
-    "the top of the plan; possible ones are listed apart."
+    "Each CVE on CISA's list of known exploited vulnerabilities, counted once per device: the same CVE on two devices "
+    "counts 2, two different CVEs on one device count 2; a CVE is counted once however many checks found it. Confirmed "
+    "ones are at the top of the plan; possible ones, matched from a version banner alone, are included in this count and "
+    "also listed in Appendix H, because a vendor may have patched them without changing the version."
 )
 
 
@@ -384,7 +386,7 @@ def glance_of(kpis: dict, plan: dict, network: dict) -> list[dict]:
                    "Findings from the scan's rules only; software flaws were not checked in this scan.")},
         {"key": "kev", "value": plan["kev"] if plan["ran"] and not plan.get("kev_unlisted") else None,
          "word": "Not checked" if plan.get("kev_unlisted") or not plan["ran"] else None,
-         "label": "Already used by attackers",
+         "label": "Known-exploited CVEs, counted per device",
          "means": (KEV_MISSING_WORDS + "." if plan.get("kev_unlisted") else
                    KEV_FIGURE_MEANS if plan["ran"] else plan["unchecked_why"][0].upper() + plan["unchecked_why"][1:] + ".")},
         {"key": "internet", "value": None, "word": "Not checked", "label": "Answer from the internet",
@@ -503,6 +505,12 @@ def kev_first_of(rows, devices, areas, kb) -> dict | None:
 FEED_AGES_HEADING = "Vulnerability feed age on the scan day"
 DATE_UNKNOWN = "date unknown"
 SAME_DAY = "same day as the scan"
+FEED_CHECK_STALE_DAYS = 7          # NEXT 470: a week of failed refreshes = the refresh is broken
+STALE = "stale"
+FEED_CHECK_STALE_WARNING = (
+    f"Knowledge base not checked for over {FEED_CHECK_STALE_DAYS} days: newer vulnerabilities may "
+    "be missing from this report."
+)
 FEED_LABELS = (("nvd", "NVD"), ("oval", "OVAL"), ("kev", "KEV"), ("epss", "EPSS"))
 
 
@@ -558,13 +566,22 @@ def _age_words(days: int) -> str:
 def feed_ages_of(kb, started, site=None) -> dict:
     """The cover's feed-age block (NEXT 439): NVD, OVAL, KEV and EPSS, each as
     calendar days from the knowledge-base date to the run's own date in the
-    site's zone, never now. A missing, unreadable, or future date, or a run
-    with no start date to measure against, is date unknown. OVAL is stored
-    per release; if any release has no date, OVAL is date unknown, otherwise
-    the age is the oldest dated release."""
+    site's zone, never now. NEXT 470: a feed is also marked stale when the KB's
+    last successful CHECK of it is more than FEED_CHECK_STALE_DAYS calendar days
+    before the run's date (the refresh is broken) — never because the feed's own
+    data date is old — and the block then carries one warning line. No stamp (a
+    KB written before 470, or a vulns.json without `checked`), a future one, or
+    no run start: not stale. r1: a stamp, or a `checked` value, that cannot be
+    read fails closed: stale. A missing, unreadable, or future date, or a run
+    with no start date to measure against, is date unknown. OVAL is stored per release; if any release
+    has no date, OVAL is date unknown, otherwise the age is the oldest dated
+    release."""
     tz = _site_tz(site)
     run_day = _as_date(started, tz)
+    checked = kb.get("checked") if isinstance(kb, dict) else None
+    unreadable_all = checked is not None and not isinstance(checked, dict)
     feeds = []
+    any_stale = False
     for key, label in FEED_LABELS:
         day = _feed_date(kb, key, tz)
         if day is None or run_day is None:
@@ -577,5 +594,16 @@ def feed_ages_of(kb, started, site=None) -> dict:
                 words = SAME_DAY
             else:
                 words = _age_words(days)
-        feeds.append({"key": key, "label": label, "words": words})
-    return {"heading": FEED_AGES_HEADING, "feeds": feeds}
+        stamp = checked.get(key) if isinstance(checked, dict) else None
+        check_day = _as_date(stamp, tz)
+        if unreadable_all or (stamp is not None and check_day is None):
+            stale = True                 # r1: a check we cannot read is no check: fail closed
+        else:
+            stale = (check_day is not None and run_day is not None
+                     and (run_day - check_day).days > FEED_CHECK_STALE_DAYS)
+        any_stale = any_stale or stale
+        if stale:
+            words = f"{words}, {STALE}"
+        feeds.append({"key": key, "label": label, "stale": stale, "words": words})
+    return {"heading": FEED_AGES_HEADING, "feeds": feeds,
+            "warning": FEED_CHECK_STALE_WARNING if any_stale else None}

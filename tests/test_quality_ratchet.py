@@ -96,3 +96,66 @@ def test_update_drops_cleaned_files(tmp_path):
     (root / "app/a.py").write_text("x = 1\n")
     assert qr.main(args + ["--update"]) == 0
     assert json.loads(baseline.read_text())["files"] == {}
+
+
+def _run_main(argv):
+    try:
+        return qr.main(argv)
+    except Exception as exc:  # a traceback is the bug this test guards
+        raise AssertionError(f"main raised instead of refusing: {exc!r}") from exc
+
+
+def test_missing_or_unreadable_baseline_prints_init_hint(tmp_path, capsys):
+    root = _tree(tmp_path, {"app/a.py": "x = 1\n"})
+    baseline = root / "quality-baseline.json"
+    args = ["--root", str(root), "--baseline", str(baseline), "--paths", "app"]
+    for extra in ([], ["--update"]):
+        assert _run_main(args + extra) == 1
+        out = capsys.readouterr()
+        assert out.out.count("\n") == 1 and "--init" in out.out
+    baseline.write_text("{not json")
+    assert _run_main(args) == 1
+    assert "--init" in capsys.readouterr().out
+    baseline.write_text("{}")  # valid JSON, no "files" key
+    assert _run_main(args) == 1
+    assert "--init" in capsys.readouterr().out
+
+
+def test_long_func_docstring_states_limits():
+    doc = " ".join((qr.__doc__ or "").split())
+    assert "100" in doc
+    assert "can grow" in doc
+    assert "nested functions are counted separately" in doc
+
+
+def test_explicit_paths_must_match_baseline_paths(tmp_path, capsys):
+    root = _tree(tmp_path, {"app/a.py": CLOSURE, "scanengine/b.py": CLOSURE})
+    baseline = root / "quality-baseline.json"
+    init = ["--root", str(root), "--baseline", str(baseline),
+            "--paths", "app", "scanengine", "--init"]
+    assert _run_main(init) == 0
+    capsys.readouterr()
+    before = baseline.read_text()
+    for extra in ([], ["--update"]):
+        argv = ["--root", str(root), "--baseline", str(baseline),
+                "--paths", "scanengine"] + extra
+        assert _run_main(argv) == 1
+        out = capsys.readouterr().out
+        assert out.count("\n") == 1 and "--paths" in out and "--init" in out
+        assert baseline.read_text() == before  # app/ entries not dropped
+    # order alone is not a difference
+    assert _run_main(["--root", str(root), "--baseline", str(baseline),
+                      "--paths", "scanengine", "app"]) == 0
+    # older baseline with no "paths" field: --paths is not refused
+    doc = json.loads(before)
+    del doc["paths"]
+    baseline.write_text(json.dumps(doc))
+    for extra in ([], ["--update"]):
+        assert _run_main(["--root", str(root), "--baseline", str(baseline),
+                          "--paths", "scanengine"] + extra) == 0
+        capsys.readouterr()
+    # --init may write a baseline with new paths
+    assert _run_main(["--root", str(root), "--baseline", str(baseline),
+                      "--paths", "app", "--init"]) == 0
+    assert json.loads(baseline.read_text())["paths"] == ["app"]
+    capsys.readouterr()
