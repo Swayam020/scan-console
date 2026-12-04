@@ -135,6 +135,8 @@ uv run scan export-cves RUN_DIR [--out FILE]  # every CVE the lookup decided, wi
 
 ## Tool installation
 
+The PDF report is printed with a headless Chrome or Chromium. Set `chrome_path` in `config/report.local.yml` (a git-ignored local override; copy `config/report.local.yml.example`) to this machine's browser, or set the `CHROME_PATH` environment variable. The shipped `config/report.yml` leaves the path empty so a client machine does not inherit another host's path. If no browser is found, the HTML report is still written and the report stage records that no PDF could be printed.
+
 `scan tools` is the inventory of this host: for each tool whether it was found and at what path,
 whether it may open a raw socket, its version, and why a found binary was not used. Every tool is
 optional to a run that does not select its stage and required to one that does; a selected stage

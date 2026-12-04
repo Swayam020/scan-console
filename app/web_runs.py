@@ -22,6 +22,7 @@ the ones the report prints — never a second count of the run's rows, and a run
 skipped keeps the step's own sentence instead of a strip of noughts."""
 from dataclasses import asdict
 import json
+import logging
 import re
 from datetime import datetime
 
@@ -49,6 +50,7 @@ router = APIRouter()
 RUN_FILES = ("run.json", "inventory.json", "findings.json", "diff.json", "wazuh.json",
              "login.json", rulestats.STATS_FILE)
 LOG_TAIL_BYTES = 16384            # the same window the manager tails for the status endpoint
+LOG = logging.getLogger("scan-console.runs")
 
 
 def _run_dir(c: Console, site: str, run_id: str):
@@ -591,6 +593,10 @@ def make_report(request: Request, site: str, run_id: str, token: str = Form(defa
             raise HTTPException(status_code=409, detail=str(held))
         try:
             report.generate(run_dir, loaded, datetime.now().astimezone())
+            try:                                   # NEXT 438: as `scan report` does, after a print that made the PDFs
+                report.record_remade(run_dir, site, datetime.now().astimezone())
+            except OSError as exc:
+                LOG.warning("report made, run.json not updated (%s): site %s run %s", type(exc).__name__, site, run_id)
         except report.PrintError as exc:
             return _run_page(request, site, run_id, report_error=str(exc), status_code=503)
         except report.ReportError as exc:

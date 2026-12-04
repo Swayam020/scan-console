@@ -35,6 +35,8 @@ Tables (each row has an id; tests hold a hit and a near-miss for every row):
   sensitive: specific product forms only, never a vendor name alone (pen Q2). Network and hypervisor products give
   infrastructure; printers and cameras give embedded. Only text the wire could have kept whole is matched: a title or
   Server header of at most TEXT_CAP characters, a banner of at most BANNER_CAP bytes ending in its LF (r1 S1, N6).
+  The embedded rows are also searched by the hold (embedded_hits), never to promote: case-insensitively and through
+  the OT search's dash/entity/format views (NEXT 459).
 - OLD_SOFTWARE: product -> its release year from the version (or always old); old = release year <= run year - 10. Only
   the settled rows (pen Q1: no release year from memory); a later commit adds R21's rows as version ranges with years.
   A product token is looked up whole and by its last "-" part (Allegro-Software-RomPager is RomPager), and a self-dated
@@ -750,14 +752,21 @@ def judge(light_reads, run_date) -> "tiers.Reads | Unreadable":
 
 # --- NEXT 343 T7a-2: what the guard's after-read re-judge also needs (v6.1 §A.2; decisions-log 343-T4-PICKS (1)) ------
 EMBEDDED_PATTERNS = tuple(row for row in PROMOTION_PATTERNS if row.tier == EMBED)
+# NEXT 459: the hold's own compiles, case-insensitive, the pattern source untouched (folding a source would corrupt a
+# future row that uses \W or \D). The hold may hold more; the promotion search (promotion_ids, judge) stays exact.
+_HOLD_PATTERNS = tuple((row, re.compile(row.regex.pattern, re.IGNORECASE)) for row in EMBEDDED_PATTERNS)
 
 
 def embedded_hits(light_reads) -> "tuple[str, ...] | None":
     """v6.1 A.2 (only to hold, never to promote): the ids, in table order, of every embedded-tier PROMOTION_PATTERNS row
     whose regex is FOUND (search, J1) in any text of any answer, whatever its error: a title, a Server header, an SSH
     line (as Latin-1 and as UTF-8), a certificate's names; each text cleaned and cut at SEARCH_CAP characters, every
-    field searched with every embedded row. None when light_reads, a key, an answer or a certificate cannot be read,
-    or on any internal error: the guard then holds the device ("embedded"). Never raises."""
+    field searched with every embedded row. NEXT 459: the hold reads views of each text, so a product form written in
+    another case or with another dash still holds — the text as given and as the OT search reads it (HTML character
+    references unescaped, Unicode dashes made "-" by _DASH_MAP, format characters (Cf) dropped), each also casefolded;
+    the rows are the IGNORECASE compiles (_HOLD_PATTERNS). Every view can only add a hold; promotion stays exact. None
+    when light_reads, a key, an answer or a certificate cannot be read, or on any internal error: the guard then holds
+    the device ("embedded"). Never raises."""
     try:
         if type(light_reads) is not dict:
             return None
@@ -769,8 +778,14 @@ def embedded_hits(light_reads) -> "tuple[str, ...] | None":
             for text in seen[0]:
                 if type(text) is not str:
                     return None
-                cleaned = _clean(text, SEARCH_CAP)
-                hits.update(row.id for row in EMBEDDED_PATTERNS if row.regex.search(cleaned))
+                views = set()
+                for given in (text[:SEARCH_CAP], html.unescape(text[:SEARCH_CAP])):
+                    dashed = given.translate(_DASH_MAP)
+                    views.update((_clean(given, SEARCH_CAP), _clean(dashed, SEARCH_CAP),
+                                  _clean(_FORMAT.sub("", given), SEARCH_CAP),
+                                  _clean(_FORMAT.sub("", dashed), SEARCH_CAP)))
+                views |= {view.casefold() for view in views}
+                hits.update(row.id for row, regex in _HOLD_PATTERNS if any(regex.search(view) for view in views))
         return tuple(row.id for row in EMBEDDED_PATTERNS if row.id in hits)
     except Exception:
         return None

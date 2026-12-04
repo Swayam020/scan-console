@@ -71,6 +71,16 @@
     were not started, so what they would have looked at was never looked at.</p>
   {% endif %}
 {% if meta.cover_note %}<p class="note" id="cover-note">{{ meta.cover_note }}</p>{% endif %}{# R1 A7-8: the site's report.cover_note #}
+{% if feed_ages %}
+<div class="feed-ages" id="feed-ages">
+<small>{{ feed_ages.heading }}</small>
+<ul>
+{% for f in feed_ages.feeds %}
+<li><span class="name">{{ f.label }}:</span> {{ f.words }}</li>
+{% endfor %}
+</ul>
+</div>
+{% endif %}
 <div class="stats">
 <div><b>{{ kpis.devices }}</b><span>devices found</span></div>
 <div><b>{{ plan.count }}</b><span>open problems{% if not plan.ran %}, from the scan's rules only{% endif %}</span></div>
@@ -170,7 +180,7 @@ accepted for a date; an accepted finding is still listed.</p>
 <tr class="finding f-{{ f.severity }}"><td style="width:38%"><b class="ftitle">{{ f.title | client }}</b><br><span class="ink2">{{ finding_means(f.rule, f.severity) }}</span><br><span class="mono mut rule">{{ f.rule }}{% if f.title | client != f.title %} · {{ f.title }}{% endif %}</span></td>
 <td>{{ parts.sev(f.severity) }}</td>
 <td>{% if not f.devices and f.agents is defined %}{{ f.agents | length | plural("registered agent") }}, not active, whose last address did not answer this scan{% if f.ignored_older_than_days is defined and f.ignored_older_than_days.agents %} ({{ f.ignored_older_than_days.agents }} more silent for over {{ f.ignored_older_than_days.days | plural("day") }} left out, see Appendix F){% endif %}: listed under this table.
-{%- else %}Affects {% for d in f.devices %}{{ d.name }} (<span class="mono">{{ d.ips | join(", ") }}</span>){% if d.unconfirmed_ports %} (on a port not confirmed by the port check: {{ d.unconfirmed_ports | join(", ") }}){% endif %}{% if d.accepted %} (accepted until {{ d.accepted.until }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.{% if f.where %} Service: <span class="mono">{{ f.where }}</span>.{% endif %}{% endif %}</td>
+{%- else %}Affects {% for d in f.devices %}{{ d.name }} (<span class="mono">{{ d.ips | join(", ") }}</span>){% if d.unconfirmed_ports %} (on a port not confirmed by the port check: {{ d.unconfirmed_ports | join(", ") }}){% endif %}{% if d.accepted %} (accepted until {{ d.accepted.until }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.{% if f.where %} Service: <span class="mono">{{ f.where }}</span>.{% endif %}{% if f.key_note %} Key: {{ f.key_note }}.{% endif %}{% endif %}</td>
 <td class="ink2" style="width:28%">Action: {{ f.action | client }}
 {% if f.accepted %}<p class="note">{{ "Accepted risk" if f.accepted.decision == "accepted-risk" else "Marked false positive" }} by {{ f.accepted.approver }} — {{ f.accepted.reason }}.</p>{% endif %}
 {% if f.classified_with is defined and f.classified_with.scope_changed_since_approval %}<p class="note">Scope files changed since this run was approved; classification uses the current files.</p>{% endif %}</td></tr>
@@ -294,8 +304,8 @@ annotated is unknown:</p>
 {% if network.fragile %}<table><tbody>{% for d in network.fragile %}<tr><td><b>{{ d.name }}</b><br><span class="mono mut">{{ d.id }}</span></td><td class="ink2">{{ d.why }}{% if d.worst != "fragile" %}<br>{{ parts.sev(d.worst, d.worst_word) }}{% endif %}</td></tr>{% endfor %}</tbody></table>{% endif %}
 <p class="note">{{ services | length | plural("open service") }} answered on the network; each is listed, with the devices it answered on, in Appendix B of the annex.</p>
 {# NEXT 363: a pointer to the annex's web-service table; a count only, never the hosts' own text (URL, title, server) here #}
-{% set ws = appendix_web_services %}{% set ws_n = ws.rows | length + ws.more %}
-{% if ws.rows %}<p class="note" id="web-services-pointer">{{ ws_n | plural("web service") }} answered; {% if ws.more %}the first {{ ws.rows | length }} are listed, with their{% elif ws_n == 1 %}it is listed, with its{% else %}each is listed, with its{% endif %} URL, status, server, technology and page title, in Appendix C of the annex{% if ws.state == "partial" %} (the web step was partial: some hosts it asked were not checked){% endif %}.</p>{% endif %}</div></div>
+{% set ws = appendix_web_services %}{% set ws_n = ws.rows | length %}
+{% if ws.rows %}<p class="note" id="web-services-pointer">{{ ws_n | plural("web service") }} answered; {% if ws_n == 1 %}it is listed, with its{% else %}each is listed, with its{% endif %} URL, status, server, technology and page title, in Appendix C of the annex{% if ws.state == "partial" %} (the web step was partial: some hosts it asked were not checked){% endif %}.</p>{% endif %}</div></div>
 </section>
 
 {# ---------------------------------------------------------------- page 7: changes + monitoring (v1 sections 5 and 4, moved) #}

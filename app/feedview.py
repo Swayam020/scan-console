@@ -51,7 +51,7 @@ from scanengine.vulnkb.match_banner import parse_cpe
 from scanengine.report_vulns import addr_key, vuln_totals, vulns_context
 from scanengine import rules as rules_mod
 from scanengine.rules import SEVERITIES
-from scanengine.run import StageState
+from scanengine.run import COUNTS_NOT_SHOWN, StageState
 from scanengine.site import SiteError, load_site, sites_dir
 from scanengine.vulns import UNREADABLE, kb_path
 from scanengine.vulnkb.store import VulnStore
@@ -279,7 +279,11 @@ class FileMemo:
                                                     parse_constant=_no_constant, parse_float=_finite)
                             except (ValueError, RecursionError):
                                 continue
-                            if isinstance(record, dict) and record.get("run") == run_id:
+                            # NEXT 443: keep lines where result is present (every guard call has one). An engine
+                            # line such as report_remade also carries a result, so an `event` key still marks a
+                            # non-guard record and is skipped: the Pipeline view counts every non-ALLOWED line refused.
+                            if (isinstance(record, dict) and record.get("run") == run_id
+                                    and "result" in record and "event" not in record):
                                 state.lines.append(record)
                 except OSError:
                     pass
@@ -377,7 +381,8 @@ _MEMO = FileMemo()
 
 def audit_lines(site_dir: Path, run_id: str, memo: FileMemo) -> list[dict]:
     """This run's guard lines (ALLOWED, REFUSED, ...) from the site's live and rotated audit logs,
-    each file read by byte offset and filtered on `record["run"]`. Oldest file first."""
+    each file read by byte offset and filtered on `record["run"]`, without the engine's own `event` lines
+    (NEXT 438: a re-made report is no guard call). Oldest file first."""
     out: list[dict] = []
     for path in audit_files(Path(site_dir)):
         out.extend(memo.audit_tail(path, run_id))
@@ -1035,7 +1040,11 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             "sample": False, "site": site_out, "engagement": engagement, "scope": scope, "run": run,
             "knowledge_base": kb if reads else None, "external": None, "duration": duration,
             "events": events, "totals": totals, "coverage": coverage, "shape": "analyst",
-            "meta": {"stages": STAGE_CATALOG}, "stages": stages, "logs": logs,
+            # NEXT 466(a): the counts no reader prints (scanengine.run.COUNTS_NOT_SHOWN: one tuple), so the Analyst
+            # pipeline view can leave them out as the run page and the report do. Loopback only, like the catalogue
+            # beside it: `meta` is not in LAN_TOP.
+            "meta": {"stages": STAGE_CATALOG, "counts_not_shown": list(COUNTS_NOT_SHOWN)},
+            "stages": stages, "logs": logs,
             "files": [n for n in RUN_FILES if (run_dir / n).is_file()],
             "audit_note": None if (lan or audit) else NO_AUDIT_NOTE,
             "authorisation": free_authorisation(status, engagement),       # SAFETY UI polish #16; not in LAN_TOP

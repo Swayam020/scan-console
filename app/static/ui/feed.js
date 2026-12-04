@@ -144,6 +144,10 @@ export function createFeed({ snapshot }) {
     not_exact_recorded: snap.not_exact_recorded === true,        // NEXT 278: the version-not-exact note's one source, both views (false when missing)
     siem: WORD_RAN.slice(0, 2).includes(agentWord) ? 'connected' : 'none',      // the SIEM is an optional add-on: unchecked agents mean none
     services: SERVICES, stages: stageCatalog, severities: SEVERITIES, duration,
+    // NEXT 466(a): the counts no reader prints (scanengine/run.py COUNTS_NOT_SHOWN): the Analyst pipeline's Counts
+    // panel leaves them out. The server sends the one tuple in the snapshot's meta; loopback only, like the catalogue
+    // (the LAN snapshot has no `meta` at all).
+    counts_not_shown: (!lan && Array.isArray(snap.meta?.counts_not_shown)) ? snap.meta.counts_not_shown.filter((k) => typeof k === 'string') : [],
   };
 
   let state;

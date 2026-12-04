@@ -319,6 +319,13 @@ def _merged_ports(versions_entry: dict, seen: list[dict]) -> list[dict]:
     return detailed + [p for p in seen if (p["port"], p["proto"]) not in known]
 
 
+def _tls_port(p: dict) -> bool:
+    """NEXT 353 r1: a tcp port nmap saw TLS on: an ssl tunnel, a service named https or ssl*, or an ssl-cert table."""
+    svc = p.get("service") if isinstance(p.get("service"), str) else ""
+    return (p.get("proto", "tcp") == "tcp" and type(p.get("port")) is int
+            and (p.get("tunnel") == "ssl" or "https" in svc or svc.startswith("ssl") or isinstance(p.get("cert"), dict)))
+
+
 def _records(run_dir: Path, oui_table: dict, cdn_table: cdn.Table) -> dict[str, dict]:
     ports = _load(run_dir, "ports.json", {})
     versions = _load(run_dir, "versions.json", {})
@@ -368,6 +375,13 @@ def _records(run_dir: Path, oui_table: dict, cdn_table: cdn.Table) -> dict[str, 
                        "rdp": rdp_name(vports),
                        "tls": tls_names(vports),
                        "sha1": {p["cert_sha1"] for p in vports if p.get("cert_sha1")},
+                       # NEXT 353 step 2: nmap's ssl-cert object per port (parsers._cert), with its address: certs.py
+                       # checks it against the run start; build() drops a fragile address's rows
+                       "certs": [{"ip": ip, "port": p["port"], "cert": p["cert"]} for p in vports
+                                 if isinstance(p.get("cert"), dict) and p.get("proto", "tcp") == "tcp"],
+                       # r1: every TLS port nmap saw on this address (ssl tunnel, an https/ssl* name or a cert), so the
+                       # annex can count the ones with no certificate data per address and port
+                       "tls_ports": [{"ip": ip, "port": p["port"]} for p in vports if _tls_port(p)],
                        # version and cpes as nmap gave them (Task 13): the vulns step's input
                        # `unconfirmed` (UNCONF-MARK-1): naabu's port whose nmap group failed, kept
                        # with no version; present only when true, so a confirmed port reads as before
@@ -465,6 +479,9 @@ def build(run_dir: Path, oui_table: dict, scope: Scope,
                 if held is None or (held.get("unconfirmed") and not p.get("unconfirmed")):
                     by_key[(p["port"], p["proto"])] = p     # a confirmed sighting beats a marked one
         ports = list(by_key.values())
+        # NEXT 353 step 2: never a fragile address's certificate, even when a versions file names it by mistake
+        cert_rows = [c for ip in ips if not scope.is_fragile(ip) for c in records[ip]["certs"]]
+        tls_ports = [t for ip in ips if not scope.is_fragile(ip) for t in records[ip]["tls_ports"]]
         wazuh, previous = _pick([a for r in recs for a in r["agents"]], reference)
         devices.append({
             "id": ips[0], "ips": ips, "macs": sorted({r["mac"].lower() for r in recs if r["mac"]}),
@@ -496,5 +513,7 @@ def build(run_dir: Path, oui_table: dict, scope: Scope,
             "ssh": [a for r in recs for a in r["ssh"]],
             "fragile": any(scope.is_fragile(ip) for ip in ips),
             "hypervisor": hypervisor_of(hv_record, ips),
-            "role": None, "evidence": evidence})
+            "role": None, "evidence": evidence,
+            # present only when there is one, so a device without certificate data reads as before
+            **({"certs": cert_rows} if cert_rows else {}), **({"tls_ports": tls_ports} if tls_ports else {})})
     return sorted(devices, key=lambda d: ip_key(d["id"]))

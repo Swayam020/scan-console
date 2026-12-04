@@ -45,7 +45,7 @@ from scanengine.vulnkb.nvd import (
     nvd_feed_names,
     parse_nvd_meta,
 )
-from scanengine.vulnkb.oval import DEFAULT_UBUNTU_RELEASES, fetch_ubuntu_oval
+from scanengine.vulnkb.oval import DEFAULT_UBUNTU_RELEASES, OvalFormatError, fetch_ubuntu_oval
 from scanengine.vulnkb.store import VALIDATOR_MAX_AGE, FeedMeta, VulnStore
 
 ALL_FEEDS: tuple[str, ...] = ("nvd", "oval", "kev", "epss")
@@ -333,6 +333,10 @@ def update_kb(
                     finally:
                         for s in oval_stats:   # fix wave 3 item 9: counted per release
                             peaks.append(s.peak_rss_bytes)
+                            if s.refused:      # NEXT 479 (452 nit 1): a refused feed still reports
+                                notes.append(f"oval-{s.release}-{s.kind}: {s.rows} rows "
+                                             f"(refused: {s.refused})")
+                                continue
                             notes.append(f"oval-{s.release}-{s.kind}: {s.rows} rows, "
                                          f"{s.nofix_rows} no-fix rows, "
                                          f"{s.unverified_rows} unverified rows, "
@@ -354,8 +358,13 @@ def update_kb(
             except Exception as exc:  # one feed failing must not hide the others
                 failed.append(name)
                 extra = "; ".join(getattr(exc, "__notes__", []))
-                notes.append(f"{name} failed: {type(exc).__name__}: {exc}"
-                             + (f" ({extra})" if extra else ""))
+                note = (f"{name} failed: {type(exc).__name__}: {exc}"
+                        + (f" ({extra})" if extra else ""))
+                if isinstance(exc, OvalFormatError):
+                    # NEXT 479 (452 nit 4): a brand-new release's USN feed may not be populated
+                    # yet; the refusal is then expected, not a broken download.
+                    note += " (a brand-new release's feed may be legitimately empty)"
+                notes.append(note)
             tracker.snapshot()
         notes += [f"{_feed_of(d.url)}: unchanged" for d in downloads if d.unchanged]    # NEXT 446
         write_attribution(store, attribution_path, failed=failed)
