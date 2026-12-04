@@ -76,9 +76,10 @@ OVAL_MAX_BZ2_BYTES = 20 * 1024 * 1024
 # OK (coord 21:17 IST) only together with the RSS abort below: jammy/noble cve feeds exceed 256.
 OVAL_MAX_UNCOMPRESSED_BYTES = OVAL_MAX_UNCOMPRESSED_BYTES
 RSS_LIMIT_BYTES = 1536 * 1024 * 1024    # 1.5 GiB hard abort, the same limit as nvd.py
-# NEXT 518: a definition counts only with a canonical CVE id; a feed keeps its rows only when it
-# carries at least half the (release, kind) rows the store already held for it.
-_CVE_ID = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}")
+# NEXT 518: a definition counts only with a canonical CVE id (sequence at most 7 digits, the
+# longest assigned); a feed keeps its rows only when it carries at least half the (release, kind)
+# rows the store already held for it.
+_CVE_ID = re.compile(r"CVE-[0-9]{4}-[0-9]{4,7}")
 
 OVAL_LICENSE_NAME = "Attribution-ShareAlike 4.0 International"
 OVAL_ATTRIBUTION = (
@@ -92,7 +93,13 @@ LICENSE_MAX_BYTES = 1024 * 1024
 
 class OvalFormatError(ValueError):
     """A downloaded OVAL feed yielded no interpretable definitions. The import is refused: the
-    feed's previous rows and its meta row are left as they were (NEXT 452)."""
+    feed's previous rows and its meta row are left as they were (NEXT 452).
+    empty_feed: the file carried no definition at all (a brand-new release's feed may be
+    legitimately empty). A malformed, uninterpretable or floor-refused file is not that case."""
+
+    def __init__(self, message: str, *, empty_feed: bool = False) -> None:
+        super().__init__(message)
+        self.empty_feed = empty_feed
 
 
 def _local(tag: str) -> str:
@@ -145,7 +152,8 @@ class OvalImportStats:
     """What one (release, kind) import did (fix wave 3 items 4 and 9)."""
     release: str | None = None
     kind: str | None = None
-    rows: int = 0                     # (package, cve) rows this feed now holds
+    rows: int = 0                     # (package, cve) rows the file produced; on a refusal the
+                                      # refused file's count (the store keeps the old rows)
     nofix_rows: int = 0               # existence-only test in a vulnerability definition:
                                       # 'vulnerable-nofix' (affected, no fix released)
     unverified_rows: int = 0          # a state with no <evr> or another shape we cannot
@@ -173,12 +181,14 @@ def _is_dead(elem: ET.Element, metadata: ET.Element | None) -> bool:
 
 def _collect_definition(elem: ET.Element) -> _Definition | str | None:
     """A compact tuple, "skip" (class or status says do not use it), "drop" (it names CVEs but
-    has no criterion), or None (no CVE reference: nothing to store)."""
+    has no criterion), "bad-cve" (it names CVE references but none canonical), or None (no CVE
+    reference: nothing to store)."""
     metadata = _first(elem, "metadata")
     if (_attr(elem, "class") or "").lower() not in _EVALUABLE_CLASSES or _is_dead(elem, metadata):
         return "skip"
     cve_ids: list[str] = []
     usn_ids: list[str] = []
+    had_cve_ref = False
     if metadata is not None:
         for ref in _children(metadata, "reference"):
             source = (_attr(ref, "source") or "").upper()
@@ -187,12 +197,15 @@ def _collect_definition(elem: ET.Element) -> _Definition | str | None:
                 continue
             # NEXT 518: only a canonical CVE id can key a row; a malformed reference id is
             # not a row at all (a definition left with none is dropped below).
-            if source == "CVE" and _CVE_ID.fullmatch(ref_id):
-                cve_ids.append(ref_id)
+            if source == "CVE":
+                had_cve_ref = True
+                if _CVE_ID.fullmatch(ref_id):
+                    cve_ids.append(ref_id)
             elif source == "USN":
                 usn_ids.append(ref_id)
     if not cve_ids:
-        return None
+        # NEXT 518 (F8): tell a file of malformed CVE ids from one with no CVE reference at all.
+        return "bad-cve" if had_cve_ref else None
     test_refs = tuple(ref for criterion in _children(elem, "criterion")
                       if (ref := _attr(criterion, "test_ref")))
     extends = tuple((_attr(e, "definition_ref") or "",
@@ -268,8 +281,9 @@ def stream_import_oval_xml(
     one uninterpretable) raises OvalFormatError with the previous rows kept (NEXT 452); once
     the store holds rows for that (release, kind), a file with fewer usable rows than half of
     them is refused the same way (NEXT 518: a truncated-but-valid file must not make the
-    missing rows look fresh). Only canonical CVE ids (CVE-[0-9]{4}-[0-9]{4,}) count as rows.
-    Returns the number of (package, cve) rows the feed holds."""
+    missing rows look fresh). Only canonical CVE ids (CVE-[0-9]{4}-[0-9]{4,7}) count as rows.
+    On a refusal stats.rows is the refused file's count; the store keeps the old rows.
+    Returns the number of (package, cve) rows the file produced."""
     stats = stats if stats is not None else OvalImportStats()
     stats.release, stats.kind = release, kind
     tests: dict[str, tuple[str | None, str | None]] = {}
@@ -278,9 +292,11 @@ def stream_import_oval_xml(
     variables: dict[str, list[str]] = {}       # constant_variable id -> values
     definitions: list[_Definition] = []
     inventory: set[str] = set()                # class="inventory" definition ids
+    bad_cve = False                            # a definition named CVE refs but none canonical
 
     # NEXT 518: what this (release, kind) held before the swap; the floor applies only when > 0.
-    held = store.feed_row_count("oval", release=release, kind=kind)
+    # F7: a store written before oval_feed_rows existed falls back to the release's merged rows.
+    held = store.feed_row_count("oval", release=release, kind=kind, oval_states_fallback=True)
     store.begin_batch()
     try:
         _check_rss(rss_limit_bytes, stats)
@@ -332,6 +348,8 @@ def stream_import_oval_xml(
                     stats.skipped_definitions += 1
                 elif collected == "drop":
                     stats.dropped_uninterpretable += 1
+                elif collected == "bad-cve":
+                    bad_cve = True
                 elif collected is not None:
                     definitions.append(collected)
             elem.clear()
@@ -341,9 +359,16 @@ def stream_import_oval_xml(
         # real feed always has definitions). Refuse it before begin_oval_feed touches the rows;
         # the except below rolls back this parse-only batch.
         if not definitions:
+            if bad_cve:
+                # NEXT 518 (F8): the file had definitions, but every CVE reference id was
+                # malformed; "no definitions" would be a lie about why it was refused.
+                stats.refused = "the file has no usable CVE ids"
+                raise OvalFormatError(
+                    f"no usable CVE ids in the {kind} OVAL feed for {release}")
             stats.refused = "the file has no definitions"
             raise OvalFormatError(
-                f"no interpretable definitions in the {kind} OVAL feed for {release}")
+                f"no interpretable definitions in the {kind} OVAL feed for {release}",
+                empty_feed=True)
 
         # rows go straight to SQLite (store.add_oval_feed_row merges repeats there), so the
         # feed's (package, cve) rows are never held in Python
@@ -394,11 +419,13 @@ def stream_import_oval_xml(
             # NEXT 518: a truncated-but-valid file must not replace the feed's rows and make the
             # definitions it did not carry look freshly checked. The rollback below restores the
             # rows begin_oval_feed deleted and the oval_package_states rebuild.
-            stats.refused = (f"only {stats.rows} usable rows, fewer than half the {held} "
-                             "rows the store held for this feed")
+            # F5: stats.rows is the refused file's count, not the feed's; say both counts and
+            # that the held rows are kept.
+            stats.refused = (f"file: {stats.rows} usable rows; store holds {held}; "
+                             "fewer than half, the old rows are kept")
             raise OvalFormatError(
                 f"the {kind} OVAL feed for {release} has {stats.rows} usable rows, fewer than "
-                f"half the {held} rows the store holds; refusing it")
+                f"half the {held} rows the store holds; refusing it, the old rows are kept")
         _check_rss(rss_limit_bytes, stats)
         store.commit_batch()
     except BaseException:
@@ -426,7 +453,9 @@ def fetch_ubuntu_oval(
     feed complete. Also download the directory LICENSE once.
     `releases` is passed in; this function does not hard-code the list.
     import_stats, if given, receives one OvalImportStats per (release, kind) imported, or
-    refused (NEXT 479: the refused feed's stats carry `refused` and its 0 rows)."""
+    refused (NEXT 479). A refused feed's stats carry `refused`; stats.rows is its produced
+    count (0 for an empty/uninterpretable file, the refused file's own count for a floor
+    refusal), while the feed keeps the rows it held (NEXT 518)."""
     if not allow_network:
         raise NetworkDisabledError("fetch_ubuntu_oval requires allow_network=True")
     work_dir = Path(work_dir)
@@ -467,7 +496,8 @@ def fetch_ubuntu_oval(
                                                       stats=stats)
                 except OvalFormatError:
                     # NEXT 479 (452 nit 1): a refused feed's import is still recorded, so
-                    # update.py can print its "0 rows (refused: ...)" note.
+                    # update.py can print its "N rows (refused: ...)" note (N is the refused
+                    # file's produced count; a floor refusal keeps the old rows).
                     if import_stats is not None:
                         import_stats.append(stats)
                     raise
