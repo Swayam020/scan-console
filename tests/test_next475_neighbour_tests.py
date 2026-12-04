@@ -150,17 +150,22 @@ def test_includes_the_changed_test_file_itself(tmp_path):
 
 
 def test_changed_test_file_needles_are_not_mined(tmp_path):
-    """The spec says changed NON-test files -> grep tests/ (must-fix 2)."""
+    """A changed test file is selected, never mined (NEXT 498 finding 1).
+
+    The removed >=15-char line lives only in a test file and another test
+    repeats it. The old "needles from any changed file" code selected
+    test_other.py through it; the non-test-only diff must not.
+    """
     repo = _init_repo(tmp_path)
+    sentence = "a unique sentence that lives in a test file only"
     (repo / "tests" / "test_other.py").write_text(
-        "def test_token():\n    assert 'TOKEN_FROM_A_CHANGED_TEST_FILE' or True\n"
+        f"def test_token():\n    assert '{sentence}' or True\n"
     )
-    _commit(repo, "add token test")
-    base = _git(repo, "rev-parse", "HEAD").strip()
     path = repo / "tests" / "test_widget.py"
-    path.write_text(
-        "def test_greet():\n    assert 'TOKEN_FROM_A_CHANGED_TEST_FILE'\n"
-    )
+    path.write_text(f"def test_greet():\n    assert '{sentence}' or True\n")
+    _commit(repo, "add a test-only sentence")
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    path.write_text("def test_greet():\n    assert 'hi'\n")
     _commit(repo, "change test only")
     got = nt.select_tests(repo, base, "HEAD")
     assert "tests/test_widget.py" in got
@@ -195,8 +200,42 @@ def test_too_broad_prints_the_message_and_runs_nothing(tmp_path):
     )
     _commit(repo, "broad change")
     code, line = nt.run(repo, base, "HEAD", python=Path(sys.executable))
-    assert code == 0
-    assert line.strip() == TOO_BROAD
+    # Tier 1 over the cap must not read like a pass (NEXT 498 finding 2).
+    assert code == 1
+    assert line.startswith(TOO_BROAD)
+    assert "rc 1" in line
+    assert "tier 1:" in line
+    assert "too broad: the hand-off full suite covers it\n" not in line
+
+
+def test_too_broad_names_the_needle_that_made_tier1_broad(tmp_path):
+    """One removed line in a non-test file selects 14 tests (NEXT 498 finding 3)."""
+    repo = _init_repo(tmp_path)
+    needle = "# the quarterly report needs a stable fixture"
+    for p in (repo / "tests").glob("test_*.py"):
+        p.write_text(p.read_text() + f"{needle}\n")
+    (repo / "pkg" / "widget.py").write_text(
+        "def greet():\n    return 'hi'\n\nOLD_HELPER = 1\n" + needle + "\n"
+    )
+    _commit(repo, "add the shared comment")
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    (repo / "pkg" / "widget.py").write_text("def greet():\n    return 'hi'\n\nOLD_HELPER = 1\n")
+    _commit(repo, "remove the shared comment")
+    code, line = nt.run(repo, base, "HEAD", python=Path(sys.executable))
+    assert code == 1
+    assert line.startswith(TOO_BROAD)
+    assert "rc 1" in line
+    assert "tier 1: 14 files > cap 3.5" in line
+    assert "top needles:" in line
+    assert needle in line
+    # The needle's OWN count, not the "tier 1: 14 files" text (r1 must-fix 1).
+    assert f"'{needle}' (14 files)" in line
+    assert "(13 files)" not in line
+    # --list is also a refusal, not an empty success.
+    code, line = nt.run(repo, base, "HEAD", python=Path(sys.executable), list_only=True)
+    assert code == 1
+    assert line.startswith(TOO_BROAD)
+    assert needle in line
 
 
 def test_dropped_tier2_is_nonzero_and_first_in_the_line(tmp_path):
@@ -221,7 +260,9 @@ def test_dropped_tier2_is_nonzero_and_first_in_the_line(tmp_path):
     _commit(repo, "change frame")
     code, line = nt.run(repo, base, "HEAD", python=Path("/bin/true"))
     assert code != 0
-    assert line.startswith("tier 2 (basename) too broad: 3 files not run; neighbour-tests:")
+    assert line.startswith(
+        "tier 2 (path-qualified basename/stem) too broad: 3 files not run; neighbour-tests:"
+    )
     assert "rc 1" in line
 
 
@@ -296,6 +337,81 @@ def test_names_still_in_head_is_one_git_grep(tmp_path, monkeypatch):
     assert len(calls) == 1
 
 
+def test_too_broad_with_only_changed_test_files_names_no_needle(tmp_path):
+    """A tier 1 made only of changed test files has no needle to name."""
+    repo = _init_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    for path in (repo / "tests").glob("test_*.py"):
+        path.write_text(path.read_text() + "\n# changed test file\n")
+    _commit(repo, "touch every test")
+    code, line = nt.run(repo, base, "HEAD", python=Path(sys.executable))
+    assert code == 1
+    assert line.startswith(TOO_BROAD)
+    assert "tier 1: 14 files > cap 3.5 of 14 test files" in line
+    assert "top needles: none" in line
+    assert "\n" not in line
+
+
+def test_one_line_flattens_control_characters_and_caps_length():
+    """Input shapes for the reported needle: control characters, long text."""
+    assert nt._one_line("a\nb\tc") == "a b c"
+    out = nt._one_line("x" * 200)
+    assert len(out) == 80
+    assert out.endswith("...")
+    line = nt._too_broad_line("abc1234", 9, 3.5, 14, {"a\nb": 9})
+    assert "\n" not in line
+    assert "'a b' (9 files)" in line
+
+
+def test_needle_counts_is_one_git_grep(tmp_path, monkeypatch):
+    """Attribution is one batched git grep, not one process per needle."""
+    repo = _init_repo(tmp_path)
+    calls = []
+    real_run = subprocess.run
+
+    def counting_run(argv, *a, **k):
+        if "grep" in argv:
+            calls.append(argv)
+        return real_run(argv, *a, **k)
+
+    monkeypatch.setattr(nt.subprocess, "run", counting_run)
+    counts = nt._needle_counts(repo, "HEAD", ["greet", "OLD_HELPER", "not present"])
+    assert counts["greet"] == 1       # tests/test_widget.py
+    assert counts["OLD_HELPER"] == 1  # tests/test_pin.py
+    assert "not present" not in counts
+    assert len(calls) == 1
+
+
+def test_needle_counts_single_match_is_not_dropped(tmp_path):
+    """r1 must-fix: one match must count 1 (the old split returned {})."""
+    repo = _init_repo(tmp_path)
+    counts = nt._needle_counts(
+        repo, "HEAD", ["unique leftover sentence about the helper"]
+    )
+    assert counts == {"unique leftover sentence about the helper": 1}
+
+
+def test_needle_counts_counts_every_file_and_overlapping_needles(tmp_path):
+    """r1 must-fix: pin the real `git grep -o -z` multi-match shape.
+
+    Fourteen files share one line -> exactly 14 (the shifted pairing said
+    13); two needles in the same files each get their own count; a test
+    path with a space is one path, not a split or a quoted name.
+    """
+    repo = _init_repo(tmp_path)
+    shared = "shared needle line here"
+    for p in (repo / "tests").glob("test_*.py"):
+        p.write_text(p.read_text() + f"{shared}\nneedle_alpha\nneedle_beta\n")
+    (repo / "tests" / "test_space name.py").write_text(
+        "def test_space():\n    assert 'needle_alpha' or True\n"
+    )
+    _commit(repo, "shared and overlapping needles")
+    counts = nt._needle_counts(
+        repo, "HEAD", [shared, "needle_alpha", "needle_beta"]
+    )
+    assert counts == {shared: 14, "needle_alpha": 15, "needle_beta": 14}
+
+
 def test_z_keeps_a_path_with_non_ascii_and_spaces(tmp_path):
     """Without -z, git C-quotes this path and the needle is wrong (nit 4)."""
     repo = _init_repo(tmp_path)
@@ -340,3 +456,33 @@ def test_revs_starting_with_dash_are_refused_not_parsed_as_options(tmp_path):
     assert "unknown base" in line
     assert nt._rev_exists(repo, "HEAD") is True
     assert nt._rev_exists(repo, "--help") is False
+
+
+def test_no_office_specific_venv_path_is_hardcoded():
+    """The default venv must not be one machine's directory (NEXT 498 finding 5)."""
+    source = (ROOT / "scripts" / "neighbour-tests.py").read_text()
+    assert "/data/agentic/venvs" not in source
+    assert "/root/" not in source
+    assert "scan-console-" not in source
+
+
+def test_venv_argument_and_env_select_the_python(tmp_path, monkeypatch):
+    repo = _init_repo(tmp_path)
+    fake = tmp_path / "venv" / "bin" / "python"
+    fake.parent.mkdir(parents=True)
+    fake.write_text("#!/bin/sh\n")
+    fake.chmod(0o755)
+    monkeypatch.delenv("NEIGHBOUR_TESTS_VENV", raising=False)
+    monkeypatch.delenv("UV_PROJECT_ENVIRONMENT", raising=False)
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    assert nt.find_python(repo) is None
+    assert nt.find_python(repo, venv=tmp_path / "venv") == fake
+    monkeypatch.setenv("NEIGHBOUR_TESTS_VENV", str(tmp_path / "venv"))
+    assert nt.find_python(repo) == fake
+    (repo / ".venv" / "bin").mkdir(parents=True)
+    (repo / ".venv" / "bin" / "python").write_text("#!/bin/sh\n")
+    (repo / ".venv" / "bin" / "python").chmod(0o755)
+    # An explicit --venv beats the repo .venv.
+    assert nt.find_python(repo, venv=tmp_path / "venv") == fake
+    monkeypatch.delenv("NEIGHBOUR_TESTS_VENV")
+    assert nt.find_python(repo) == repo / ".venv" / "bin" / "python"
