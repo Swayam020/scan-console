@@ -152,12 +152,22 @@ def _counts_in(name: str, state: RunState, ctx: StageContext) -> dict:
     if name == "vulns":
         # NEXT 513: the local KB lookup's count is the hosts with an open port (a service only exists
         # there); like the other deep stages it needs ports done or partial, and ports.json's
-        # confirmed list is the exact count when readable, else ports' recorded count
+        # confirmed list is the exact count when readable, else ports' recorded count. A fragile
+        # host gets no version probe (versions.run), so its ports carry no product or CPE to match:
+        # leave those hosts out of the estimate (review minor 3)
         if with_open is None:
             return {}
         table = _confirmed_or_none(ctx)
         if table is not None:
-            return {"with_open": sum(1 for ps in table.values() if ps), "basis": "exact"}
+            return {"with_open": sum(1 for ip, ps in table.items()
+                                     if ps and not ctx.scope.is_fragile(ip)), "basis": "exact"}
+        # ports.json unreadable: the ports stage's recorded count is the base, less the fragile
+        # hosts with ports the versions stage recorded (same ports.json universe); without that
+        # count there is no cheap way to split them, so the recorded total stands
+        fragile = up("versions", "fragile_skipped")
+        if (isinstance(with_open, int) and not isinstance(with_open, bool)
+                and isinstance(fragile, int) and not isinstance(fragile, bool)):
+            with_open = max(0, with_open - fragile)
         return {"with_open": with_open, "basis": "share"}
     if with_open is not None and state.stages["ports"].state == "partial":
         # R29: a failed confirmation group's hosts get no deep probe, so the share counts only the

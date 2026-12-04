@@ -1,11 +1,11 @@
-"""NEXT 513 (4 Dec scan check S1): the vulns stage's own time, and one inventory build per run.
+"""NEXT 513: the vulns stage's own time, and one inventory build per run.
 
-The check found the vulns stage took 380 s of a 1260 s run with no estimate, no `actual_s` and no
-"Stage times" row: `_vulns_stage` rebuilt `inventory.build` + `samehost.merge`, then `analyse` built the
-same inventory again. Now the stage records `estimate_s`, `actual_s` and the split (`inventory_build_s`
-vs `lookup_s`), and the pipeline reuses the vulns stage's built list in analyse. Local KB only: no
-probe, no scope or fragile decision changes. The pre-Start / authorisation figures are untouched:
-the new model is read only from run.json's stage counts.
+The vulns stage used to run with no estimate, no `actual_s` and no "Stage times" row: `_vulns_stage`
+rebuilt `inventory.build` + `samehost.merge`, then `analyse` built the same inventory again. Now the
+stage records `estimate_s`, `actual_s` and the split (`inventory_build_s` vs `lookup_s`), and the
+pipeline reuses the vulns stage's built list in analyse. Local KB only: no probe, no scope or fragile
+decision changes. The pre-Start / authorisation figures are untouched: the new model is read only
+from run.json's stage counts.
 
 Synthetic RFC 5737 data only; the clock is injected (no real waits, no load).
 """
@@ -68,7 +68,7 @@ def _vulns_run(tmp_path: Path) -> Path:
 
 def test_vulns_has_an_estimate_model():
     assert "vulns" in __import__("scanengine.estimate", fromlist=["_MODELS"])._MODELS
-    assert estimate("vulns", {"with_open": 62}, SCALE) == 380          # the check's measured run
+    assert estimate("vulns", {"with_open": 62}, SCALE) == 380          # one measured run's aggregate
     assert estimate("vulns", {"with_open": 0}, SCALE) >= 1             # KB open + build still costs
     assert estimate("vulns", {}, SCALE) is None                        # no upstream count: no estimate
     assert estimate("vulns", {"with_open": 54}, SCALE) == estimate("vulns", {"with_open": 54},
@@ -83,6 +83,41 @@ def test_the_pipeline_records_the_vulns_estimate_at_start():
         "with_open": 54, "basis": "share"}
     assert estimate("vulns", pipeline._counts_in("vulns", state, make_ctx(Path("/nonexistent"),
                                                                            intensity=SCALE)), SCALE) > 0
+
+
+def test_the_vulns_estimate_skips_fragile_hosts_with_open_ports(tmp_path):
+    """Review minor 3: a fragile host gets no version probe, so it has no service to match."""
+    from helpers import make_scope
+    run = tmp_path / "run"
+    run.mkdir()
+    ports = {"192.0.2.11": [{"port": 22, "proto": "tcp", "service": "ssh"}],
+             "192.0.2.69": [{"port": 443, "proto": "tcp", "service": "https"}]}
+    (run / "ports.json").write_text(json.dumps(ports))
+    state = _new_state()
+    state.stages["ports"] = StageState("done", counts={"with_open": 2})
+    scope = make_scope(["192.0.2.0/24"], fragile=["192.0.2.69/32"])
+    got = pipeline._counts_in("vulns", state, make_ctx(run, scope=scope, intensity=SCALE))
+    assert got == {"with_open": 1, "basis": "exact"}
+    assert estimate("vulns", got, SCALE) == 7
+    # an unconfirmed-only fragile host is not counted either; a non-fragile one still is
+    ports["192.0.2.69"] = [{"port": 443, "proto": "tcp", "unconfirmed": True}]
+    (run / "ports.json").write_text(json.dumps(ports))
+    assert pipeline._counts_in("vulns", state, make_ctx(run, scope=scope, intensity=SCALE)) == {
+        "with_open": 1, "basis": "exact"}
+
+
+def test_the_vulns_estimate_share_fallback_subtracts_the_versions_fragile_count(tmp_path):
+    """No readable ports.json: ports' recorded with_open, less versions' fragile_skipped."""
+    state = _new_state()
+    state.stages["ports"] = StageState("done", counts={"with_open": 10})
+    state.stages["versions"] = StageState("done", counts={"probed": 7, "fragile_skipped": 3})
+    got = pipeline._counts_in("vulns", state, make_ctx(tmp_path, intensity=SCALE))
+    assert got == {"with_open": 7, "basis": "share"}
+    assert estimate("vulns", got, SCALE) == 43
+    # no versions count: the recorded total stands (no cheap fragile split)
+    state.stages["versions"] = StageState("skipped")
+    assert pipeline._counts_in("vulns", state, make_ctx(tmp_path, intensity=SCALE)) == {
+        "with_open": 10, "basis": "share"}
 
 
 def test_the_vulns_estimate_never_enters_the_time_budget():

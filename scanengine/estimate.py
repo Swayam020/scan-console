@@ -256,10 +256,10 @@ def _report(c: dict, i: Intensity) -> int | None:
     return None if devices is None else round(REPORT_S_BASE + devices * REPORT_S_PER_DEVICE)
 
 
-# vulns (NEXT 513): the local KB lookup. The only measurement is the 4 Dec office check: 380 s on a
-# 62-device run (briefs/scan-check-20261204-draft-items.md, aggregate counts only, no run data). The
-# lookup's per-service SQLite work dominates, and a service only exists on a host with an open port,
-# so `with_open` is the count this model follows (a share of the open hosts, as versions/web/tls do).
+# vulns (NEXT 513): the local KB lookup. The one calibration point is measured on one real run:
+# 380 s for 62 hosts with open ports (one network, one KB size: UNKNOWN-ENV-30N). The lookup's
+# per-service SQLite work dominates, and a service only exists on a host with an open port, so
+# `with_open` is the count this model follows (a share of the open hosts, as versions/web/tls do).
 # The stage records its own split (inventory_build_s / lookup_s) so this can be re-measured.
 VULNS_S_PER_OPEN_HOST = 380 / 62
 
