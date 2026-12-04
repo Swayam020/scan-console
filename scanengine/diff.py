@@ -79,8 +79,12 @@ def diff(prev: list[dict], cur: list[dict], unchecked: frozenset | set = frozens
         # NEXT 512: a port the later scan saw FILTERED is not closed: the host answered, a filter
         # gave no reply on that port. Say "no longer answers (filtered)" instead. Any other lost
         # port stays in closed (open before, not seen open now).
-        filtered = sorted(port for port, proto in lost if (port, proto) in _filtered_keys(c[k]))
-        closed = [port for port, _ in sorted(lost) if port not in set(filtered)]
+        # review 487653db minor: compare (port, proto), not the port number, so a tcp port that
+        # became filtered does not hide a udp port on the same number that really closed; the
+        # filtered key set is built once.
+        filtered_keys = _filtered_keys(c[k])
+        filtered = sorted(port for port, proto in lost if (port, proto) in filtered_keys)
+        closed = [port for port, proto in sorted(lost) if (port, proto) not in filtered_keys]
         if opened or closed or filtered or versions:
             changes.append({"device": c[k]["id"], "opened": opened, "closed": closed,
                             **({"filtered": filtered} if filtered else {}), "versions": versions})

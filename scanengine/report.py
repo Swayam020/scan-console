@@ -573,15 +573,19 @@ def _give_up_gaps(counts) -> dict:
 
     web = [r for r in rows("web") if not r.get("carried_from") and type(r.get("port")) is int]
     carried = [r for r in rows("web") if r.get("carried_from") and type(r.get("port")) is int]
-    # NEXT 512: a cap-1 row is a filtered answer, not a give-up. New runs record those in
-    # not_rechecked_hosts; an older run.json holds them in gave_up_hosts with cap 1, so read them
-    # the same way (a device with a cap > 1 row stays a give-up).
+    # NEXT 512: a cap-1 row in the PORTS stage is a filtered answer, not a give-up. New runs record
+    # those in not_rechecked_hosts; an older run.json holds them in gave_up_hosts with cap 1, so read
+    # them the same way (a device with a cap > 1 row stays a give-up). Per stage (review 487653db M1):
+    # the versions stage passes no --max-retries, so its cap-1 rows are real give-ups and a device in
+    # both stages must stay on the give-up list.
     not_checked_rows = _not_rechecked_rows(counts)
     not_rechecked_ips = {r["ip"] for r in not_checked_rows}
-    machines = sorted({r["ip"] for stage in ("ports", "versions") for r in rows(stage)
-                       if r["ip"] not in not_rechecked_ips
-                       or any(type(x.get("cap")) is int and x["cap"] > 1
-                              for x in rows(stage) if x["ip"] == r["ip"])},
+    port_rows = rows("ports")
+    machines = sorted(({r["ip"] for r in port_rows
+                        if r["ip"] not in not_rechecked_ips
+                        or any(type(x.get("cap")) is int and x["cap"] > 1
+                               for x in port_rows if x["ip"] == r["ip"])}
+                       | {r["ip"] for r in rows("versions")}),
                       key=lambda ip: tuple(int(x) if x.isdigit() else 0 for x in ip.split(".")))
     not_rechecked = sorted(not_rechecked_ips,
                            key=lambda ip: tuple(int(x) if x.isdigit() else 0 for x in ip.split(".")))
@@ -604,22 +608,21 @@ def _give_up_gaps(counts) -> dict:
 
 
 def _not_rechecked_rows(counts) -> list[dict]:
-    """NEXT 512: the cap-1 filtered rows of the port and version checks. `not_rechecked_hosts` is
-    where this run's giveups pass puts them; a run recorded before that also has cap-1 rows in
-    gave_up_hosts (a cap > 1 row for the same device is a real give-up and stays there)."""
+    """NEXT 512: the ports stage's cap-1 filtered rows. `not_rechecked_hosts` is where this run's
+    giveups pass puts them; a run recorded before that also has cap-1 rows in gave_up_hosts (a cap > 1
+    row for the same device is a real give-up and stays there). The versions stage passes no
+    --max-retries, so its cap-1 rows are real give-ups and never appear here (review 487653db M1)."""
     got = []
-    for stage in ("ports", "versions"):
-        body = counts(stage)
-        explicit = body.get("not_rechecked_hosts")
-        if isinstance(explicit, list):
-            got += [r for r in explicit if isinstance(r, dict) and isinstance(r.get("ip"), str)]
-        rows = body.get("gave_up_hosts")
-        if stage == "ports" and isinstance(rows, list):
-            # only the ports stage runs nmap with --max-retries 1; a versions cap 1 stays a give-up
-            strong = {r.get("ip") for r in rows if isinstance(r, dict)
-                      and type(r.get("cap")) is int and r["cap"] > 1}
-            got += [r for r in rows if isinstance(r, dict) and isinstance(r.get("ip"), str)
-                    and r.get("cap") == 1 and r.get("ip") not in strong]
+    body = counts("ports")
+    explicit = body.get("not_rechecked_hosts")
+    if isinstance(explicit, list):
+        got += [r for r in explicit if isinstance(r, dict) and isinstance(r.get("ip"), str)]
+    rows = body.get("gave_up_hosts")
+    if isinstance(rows, list):
+        strong = {r.get("ip") for r in rows if isinstance(r, dict)
+                  and type(r.get("cap")) is int and r["cap"] > 1}
+        got += [r for r in rows if isinstance(r, dict) and isinstance(r.get("ip"), str)
+                and r.get("cap") == 1 and r.get("ip") not in strong]
     return got
 
 

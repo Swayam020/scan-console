@@ -98,6 +98,21 @@ QUIET_COUNTS = ("unparsed", "errors", "dropped", "rule_errors")
 # estimate's fallback reason
 HIDDEN_COUNTS = COUNTS_NOT_SHOWN                 # scanengine.run: shared with the client report
 TIME_COUNTS = {"estimate_s": "estimate", "actual_s": "took"}
+# NEXT 512: a count key the stage writes, said in client words instead of the raw key on the run
+# page (app.js COUNT_WORDS is the live twin, tied by tests/test_next512_filtered_not_failure.py).
+# `not_rechecked` is the ports stage's cap-1 filtered answers: nmap tried, the port gave no reply
+# through a filter. It is not a failure and not an unchecked port. {devices} is the count and its
+# noun; an odd value keeps the raw key, as every other count does.
+COUNT_WORDS = {"not_rechecked": "the port did not answer (filtered) on {devices}"}
+
+
+def count_words(key, value) -> str:
+    """A count key in client words; '' when it has none, so the caller prints the raw key."""
+    template = COUNT_WORDS.get(key)
+    if template is None:
+        return ""
+    return template.format(devices=plural(value, "device")) if type(value) is int \
+        else f"{key.replace('_', ' ')} {value}"
 
 
 def counts_text(counts: dict | None) -> str:
@@ -111,6 +126,9 @@ def counts_text(counts: dict | None) -> str:
             continue
         if key in TIME_COUNTS and isinstance(value, (int, float)) and not isinstance(value, bool):
             parts.append(f"{TIME_COUNTS[key]} {duration_text(value)}")
+            continue
+        if key in COUNT_WORDS:
+            parts.append(count_words(key, value))
             continue
         parts.append(f"{key.replace('_', ' ')} {value}")
     return " · ".join(parts)

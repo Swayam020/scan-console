@@ -519,8 +519,7 @@ def _planted_bodies(bodies: dict) -> dict:
          "agents": [{"id": "007", "name": "laptop-07", "ip": "192.0.2.77", "status": "disconnected",
                      "age_days": 3, "scope": "in scope", "last_keepalive": "zz-planted-ver"}]}]
     diff = {**bodies["diff.json"], "agents": {"before": 3, "after": 2}, "versions_unchecked": ["zz-planted-tool"],
-            "changes": [{"device": "192.0.2.21", "opened": [8080], "closed": [8009], "filtered": [8009],
-                         "versions": []}]}
+            "changes": [{"device": "192.0.2.21", "opened": [8080], "closed": [8009], "versions": []}]}
     hosts = [{**h, "zz-planted-extra": "zz-planted-tool"} for h in bodies["hosts.json"]]
     return {**bodies, "inventory.json": devices, "findings.json": findings, "diff.json": diff, "hosts.json": hosts}
 

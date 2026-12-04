@@ -158,7 +158,7 @@ def test_events_follow_the_run_clock(tmp_path):
     assert at["ports"] == 30 and at["smb"] == 52 and at["agent"] == 82 and at["role"] == 100
     assert {e["t"] for e in snap["events"] if e["type"] == "vuln"} == {86}
     diff = next(e["diff"] for e in snap["events"] if e["type"] == "diff")
-    assert diff["changes"] == [{"id": "192.0.2.21", "closed": [], "filtered": [], "opened": [
+    assert diff["changes"] == [{"id": "192.0.2.21", "closed": [], "opened": [
         {"port": 8080, "proto": "tcp", "product": "Apache Tomcat"}]}]
 
 

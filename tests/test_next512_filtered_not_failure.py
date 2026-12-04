@@ -173,6 +173,51 @@ def test_report_counts_cap_1_as_not_rechecked_not_a_give_up(tmp_path):
     assert gaps["give_up_not_rechecked"] == [A]
 
 
+def test_tcp_filtered_does_not_hide_a_closed_udp_port_on_the_same_number():
+    """Review 487653db minor: the closed/filtered split is by (port, proto), not port number."""
+    before = [{"id": A, "macs": ["aa:00:00:00:00:01"], "wazuh": None, "wazuh_checked": True,
+               "ports": [{"port": 53, "proto": "tcp", "product": ""},
+                         {"port": 53, "proto": "udp", "product": ""}]}]
+    after = [{"id": A, "macs": ["aa:00:00:00:00:01"], "wazuh": None, "wazuh_checked": True,
+              "ports": [],
+              "filtered_ports": [{"port": 53, "proto": "tcp", "product": ""}]}]
+    change, = diff(before, after)["changes"]
+    assert change["filtered"] == [53]            # tcp: the host answered through a filter
+    assert change["closed"] == [53]              # udp: really gone (still a closed port)
+
+
+def test_a_device_in_both_stages_stays_a_give_up():
+    """Review 487653db M1: a versions-stage give-up is real even when the same device has a
+    ports cap-1 (filtered) row. The exemption is per stage, not per device."""
+    from scanengine.report import _scan_gaps
+    from scanengine.run import RunState
+    run = RunState(id="r", range="r", profile="p", started="x", scanner_ip=None, privileged=False,
+                   stages={"ports": StageState("done", counts={
+                               "gave_up": 0, "gave_up_hosts": [],
+                               "not_rechecked": 1,
+                               "not_rechecked_hosts": [{"ip": A, "tool": "nmap", "cap": 1,
+                                                        "reason": "filtered"}]}),
+                           "versions": StageState("done", counts={
+                               "gave_up": 1, "gave_up_hosts": [{"ip": A, "tool": "nmap", "cap": 1}]})},
+                   state="done")
+    gaps = _scan_gaps(run)
+    assert gaps["give_up_devices"] == [A]
+    assert gaps["give_up_not_rechecked"] == [A]
+
+
+def test_a_versions_stage_cap_1_is_never_reclassified():
+    """The versions stage passes no --max-retries, so its cap-1 row is a real give-up."""
+    from scanengine.report import _scan_gaps
+    from scanengine.run import RunState
+    run = RunState(id="r", range="r", profile="p", started="x", scanner_ip=None, privileged=False,
+                   stages={"versions": StageState("done", counts={
+                       "gave_up": 1, "gave_up_hosts": [{"ip": B, "tool": "nmap", "cap": 1}]})},
+                   state="done")
+    gaps = _scan_gaps(run)
+    assert gaps["give_up_devices"] == [B]
+    assert gaps["give_up_not_rechecked"] == []
+
+
 def test_an_old_run_with_a_cap_1_row_reads_as_not_rechecked(tmp_path):
     """A run.json written before NEXT 512 holds cap-1 rows in gave_up_hosts."""
     from scanengine.report import _scan_gaps
@@ -201,7 +246,8 @@ def test_report_renders_both_lines(tmp_path):
     section = page.split("What the scan could not check", 1)[1].split("<h", 1)[0]
     assert "stopped retrying some probes on 1 device" in section
     assert B in section
-    assert f"did not re-check 1 device on ports that gave no reply through a filter (filtered): {A}" in section
+    assert f"the port did not answer (filtered) on 1 device: {A}" in section
+    assert "did not re-check" not in section          # nmap did try: the port did not answer
 
 
 # --- purge / surfaces ------------------------------------------------------------------------------
@@ -214,3 +260,34 @@ def test_filtered_json_is_derived_not_unclassified():
 def test_not_rechecked_hosts_is_named_in_the_hidden_counts():
     from scanengine.run import COUNTS_NOT_SHOWN
     assert "not_rechecked_hosts" in COUNTS_NOT_SHOWN
+
+def test_the_console_says_it_in_client_words():
+    """The console must not show the raw `not_rechecked` count key (review minor); the
+    not_rechecked_hosts address list stays hidden."""
+    from app import views
+    counts = {"gave_up": 0, "not_rechecked": 2, "not_rechecked_hosts": [{"ip": A}, {"ip": B}]}
+    text = views.counts_text(counts)
+    assert "not_rechecked" not in text and "not rechecked" not in text
+    assert text == "gave up 0 · the port did not answer (filtered) on 2 devices", text
+    assert views.counts_text({"not_rechecked": 1}) == "the port did not answer (filtered) on 1 device"
+
+
+def test_the_console_count_words_have_a_js_twin():
+    from pathlib import Path
+    from app import views
+    js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text()
+    assert 'not_rechecked: "the port did not answer (filtered) on {devices}"' in js
+    assert views.COUNT_WORDS["not_rechecked"] == "the port did not answer (filtered) on {devices}"
+    assert "countWords(key, value)" in js and "!HIDDEN_COUNTS.includes(key)" in js
+
+
+def test_filtered_diff_entries_stay_out_of_the_lan_shape():
+    """LAN-1 (pen): the LAN allow-list gains no field; the filtered list is analyst-only."""
+    from app import feedview
+    assert feedview.LAN_DIFF_CHANGE == ("id", "opened", "closed")
+    assert feedview._PORTS == feedview._list(feedview._obj(feedview.LAN_DIFF_PORT, port=feedview.INT,
+                                                           product=feedview.RAW))
+    event = {"t": 1, "type": "diff", "diff": {"changes": [
+        {"id": A, "opened": [], "closed": [], "filtered": [{"port": 80, "proto": "tcp"}]}]}}
+    out = feedview._copy(event, feedview._LAN_EVENT_SHAPES["diff"])
+    assert out["diff"]["changes"] == [{"id": A, "opened": [], "closed": []}]

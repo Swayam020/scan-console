@@ -61,10 +61,9 @@ LAN_NESTED = {
     "events[finding].finding.agents[]": {"id", "name", "ip", "status", "age_days", "scope"},
     "events[diff].diff": {"previous", "new", "gone", "agents", "changes"},
     "events[diff].diff.agents": {"before", "after"},
-    "events[diff].diff.changes[]": {"id", "opened", "closed", "filtered"},
+    "events[diff].diff.changes[]": {"id", "opened", "closed"},
     "events[diff].diff.changes[].opened[]": {"port", "proto", "product"},
     "events[diff].diff.changes[].closed[]": {"port", "proto", "product"},
-    "events[diff].diff.changes[].filtered[]": {"port", "proto", "product"},
 }
 PLAIN_REASON_LITERAL = {
     "partial": "Part of the network could not be checked in this step.",
@@ -93,8 +92,7 @@ RAW_PATHS = {f"{_P}.ports[].service", f"{_P}.ports[].product", f"{_P}.ports[].ve
              f"{_P}.http[].url", f"{_P}.http[].title", f"{_P}.http[].webserver",
              f"{_P}.wazuh.name", f"{_P}.wazuh.os", "events[device].record.vendor", "events[vuln].row.title",
              "events[finding].finding.devices[].name", "events[finding].finding.agents[].name",
-             "events[diff].diff.changes[].opened[].product", "events[diff].diff.changes[].closed[].product",
-             "events[diff].diff.changes[].filtered[].product"}
+             "events[diff].diff.changes[].opened[].product", "events[diff].diff.changes[].closed[].product"}
 KIND_RUNS = ["planted", *ui_fixture.KINDS]
 
 
@@ -287,8 +285,7 @@ def _raw_planted_run(tmp_path, monkeypatch):
                                         "status": "disconnected", "age_days": 3, "scope": "in scope"}]})
     (run_dir / "findings.json").write_text(json.dumps(fin))
     diff = json.loads((run_dir / "diff.json").read_text())
-    diff["changes"] = [{"device": "192.0.2.21", "opened": [8080], "closed": [8009], "filtered": [8009],
-                        "versions": []}]
+    diff["changes"] = [{"device": "192.0.2.21", "opened": [8080], "closed": [8009], "versions": []}]
     (run_dir / "diff.json").write_text(json.dumps(diff))
     kb = ui_fixture.make_kb(tmp_path / "kb.sqlite", {"CVE-2026-2001": "nmap flaw in wazuh"})
     monkeypatch.setenv("SCAN_VULNKB", str(kb))
@@ -306,7 +303,6 @@ RAW_PLANTED = {
     "events[finding].finding.devices[].name": "nmap-dc", "events[finding].finding.agents[].name": "wazuh-laptop",
     "events[diff].diff.changes[].opened[].product": "nuclei Tomcat",
     "events[diff].diff.changes[].closed[].product": "naabu Jserv",
-    "events[diff].diff.changes[].filtered[].product": "naabu Jserv",
 }
 
 

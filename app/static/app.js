@@ -83,6 +83,13 @@ if (run) {
   // estimate_s / actual_s are the stage's own times (Z0): "estimate 2 min · took 3 min", the same
   // words as app/views.py counts_text.
   const TIME_COUNTS = {estimate_s: "estimate", actual_s: "took"};
+  // NEXT 512: the ports stage's cap-1 filtered answers, in client words instead of the raw key
+  // (views.COUNT_WORDS is the server twin). The scan tried; the port did not answer (filtered).
+  const COUNT_WORDS = {not_rechecked: "the port did not answer (filtered) on {devices}"};
+  const countWords = (key, value) => !(key in COUNT_WORDS) ? ""
+    : typeof value === "number" && Number.isInteger(value)
+      ? COUNT_WORDS[key].replace("{devices}", plural(value, "device"))
+      : `${key.replace(/_/g, " ")} ${value}`;
   const durationText = (seconds) => {
     seconds = Math.floor(seconds);
     if (seconds < 60) return `${seconds} s`;
@@ -111,7 +118,8 @@ if (run) {
       && !(key in GROUPED_COUNTS && GROUPED_COUNTS[key] in (counts || {}))
       && (value || !QUIET_COUNTS.some((end) => key.endsWith(end))))
     .map(([key, value]) => (key in TIME_COUNTS && typeof value === "number")
-      ? `${TIME_COUNTS[key]} ${durationText(value)}` : `${key.replace(/_/g, " ")} ${value}`)
+      ? `${TIME_COUNTS[key]} ${durationText(value)}`
+      : countWords(key, value) || `${key.replace(/_/g, " ")} ${value}`)
     .join(" · ");
   // The running step's own estimate (P2 §7.4, status.progress): a percent only when the server sent one, never past
   // its estimate (then the step "is taking longer than estimated", no figure), nothing when it sent neither.
