@@ -256,20 +256,18 @@ def test_every_finding_rule_cites_a_source_and_has_generic_words():
 
 # ---- report words ----------------------------------------------------------------------------------------------------
 
-def test_words_no_tier_data_says_no_reads_were_made_when_devices_were_left_alone():
+def test_words_no_tier_record_gives_no_block_even_with_devices_left_alone():
+    """Pen ruling (fix 2): until T11 the words show only when a tier record exists; none for a run with fragile hosts and no record."""
     for rec in ({}, {"fragile": None}, {"fragile": {"error": "no tier plan: x"}}, {"fragile": {"devices": []}}):
-        b = tierwords.block(rec, 2)
-        assert b["state"] == "none" and b["rows"] == []
-        assert b["sentence"] == ("This run made no light reads of sensitive devices: each device listed as left alone was "
-                                 "port-listed only.")
-    assert tierwords.block({}, 0) is None
+        assert tierwords.block(rec) is None
+    assert tierwords.block({}) is None
 
 
 def test_words_with_tier_data_count_lightly_looked_at_devices_with_the_spec_sentence():
     d1 = dev("192.0.2.20", "truly_fragile")
     d2 = dev("192.0.2.30", "infrastructure", steps_run=["light reads", "templates"])
     d3 = dev("192.0.2.40", "leave_alone", steps_run=[], steps_skipped=[{"step": "light reads", "reason": "setting"}], why="ot")
-    b = tierwords.block(record(d1, d2, d3, budget_minutes=5), 1)
+    b = tierwords.block(record(d1, d2, d3, budget_minutes=5))
     assert b["state"] == "data" and len(b["rows"]) == 3
     assert b["sentence"] == ("1 device was only looked at lightly because it could be sensitive; switch on deeper checks if you "
                              "want them.")
@@ -281,25 +279,25 @@ def test_words_with_tier_data_count_lightly_looked_at_devices_with_the_spec_sent
 
 def test_words_plural_and_budget_follow_the_record():
     ds = [dev(f"192.0.2.{n}", "embedded") for n in (21, 22)]
-    b = tierwords.block(record(*ds, budget_minutes=10), 0)
+    b = tierwords.block(record(*ds, budget_minutes=10))
     assert b["sentence"].startswith("2 devices were only looked at lightly") and "11 min 40 s" in b["phase"]
-    assert "6 min 40 s" in tierwords.block(record(*ds, budget_minutes="x"), 0)["phase"]
+    assert "6 min 40 s" in tierwords.block(record(*ds, budget_minutes="x"))["phase"]
 
 
 def test_words_every_device_deeper_checked_makes_no_lightly_sentence():
-    b = tierwords.block(record(dev("192.0.2.30", "infrastructure", steps_run=["light reads", "templates"])), 0)
+    b = tierwords.block(record(dev("192.0.2.30", "infrastructure", steps_run=["light reads", "templates"])))
     assert b["sentence"] is None and b["state"] == "data"
 
 
 def test_words_scrub_engine_and_device_text():
-    b = tierwords.block(record(dev("192.0.2.20", "embedded", why="a‮b\x00c", steps_run=["x‮"], steps_skipped=[{"step": "y", "reason": "z\x00"}])), 0)
+    b = tierwords.block(record(dev("192.0.2.20", "embedded", why="a‮b\x00c", steps_run=["x‮"], steps_skipped=[{"step": "y", "reason": "z\x00"}])))
     assert "‮" not in json.dumps(b, ensure_ascii=False) and "\x00" not in json.dumps(b, ensure_ascii=False)
 
 
 def test_words_hostile_record_never_raises():
     for rec in ({"fragile": {"devices": [None, "x", {"ips": "no", "tier": 5}, {"ips": ["192.0.2.1"], "tier": "weird"}]}},
                 {"fragile": {"devices": [{"ips": ["192.0.2.1"], "tier": "embedded", "steps_run": "x", "steps_skipped": [None, 5]}]}}):
-        tierwords.block(rec, 1)
+        tierwords.block(rec)
 
 
 def plant_with(tmp_path, fragile):
@@ -311,12 +309,13 @@ def plant_with(tmp_path, fragile):
     return run_dir
 
 
-def test_report_of_a_run_with_no_tier_data_says_no_light_reads_were_made(tmp_path):
+def test_report_of_a_run_with_fragile_hosts_and_no_tier_record_prints_none_of_the_tier_text(tmp_path):
     ctx = build_context(plant_with(tmp_path, None), None, t.NOW)
-    tr = ctx["method"]["tier_reads"]
-    assert tr is not None and tr["state"] == "none"
+    assert ctx["kpis"]["fragile"]
+    assert ctx["method"]["tier_reads"] is None
     html = render_main(ctx)
-    assert "This run made no light reads of sensitive devices" in html
+    for text in ("Sensitive devices: what was read", "light reads", "only looked at lightly", "made no light reads"):
+        assert text not in html, text
 
 
 def test_report_of_a_run_with_tier_data_prints_the_rows_and_the_phase_bound(tmp_path):
@@ -325,7 +324,7 @@ def test_report_of_a_run_with_tier_data_prints_the_rows_and_the_phase_bound(tmp_
     html = render_main(ctx)
     assert ctx["method"]["tier_reads"]["state"] == "data"
     assert "only looked at lightly" in html and "6 min 40 s" in html and "192.0.2.7" in html
-    assert "This run made no light reads" not in html
+    assert "Sensitive devices: what was read" in html and "This run made no light reads" not in html
 
 
 def test_report_with_no_left_alone_device_and_no_tier_data_prints_no_tier_block(tmp_path):
@@ -350,7 +349,7 @@ def test_a_tiered_device_with_no_step_run_is_not_called_lightly_looked_at():
     for d in (dev("192.0.2.20", "infrastructure", steps_run=[], steps_skipped=[{"step": "light reads", "reason": "run stopped"}]),
               dev("192.0.2.21", "embedded", steps_run=["templates"], steps_skipped=[{"step": "light reads", "reason": "time"}]),
               dev("192.0.2.22", "embedded", steps_run=None)):
-        b = tierwords.block(record(d), 0)
+        b = tierwords.block(record(d))
         assert b["state"] == "data" and b["sentence"] is None
 
 

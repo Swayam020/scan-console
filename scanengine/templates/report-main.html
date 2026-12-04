@@ -438,7 +438,7 @@ time it took; a stage that took more than twice its estimate is flagged.</p>
 {% set hvl = method.hypervisor_limits %}
 {% if hvl and hvl.missed %}<p class="quiet" id="hv-missed">{{ hvl.missed }}</p>{% endif %}
 {% if hvl and hvl.cleared %}<p class="quiet" id="hv-cleared">{{ hvl.cleared }}</p>{% endif %}
-{# NEXT 343 T10: what the run did to sensitive devices (tier reads), or that it made no light reads #}
+{# NEXT 343 T10: what the run did to sensitive devices (tier reads); only with a tier record #}
 {% set trs = method.tier_reads %}
 {% if trs %}
 <h3>Sensitive devices: what was read</h3>

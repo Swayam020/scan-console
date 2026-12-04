@@ -1171,8 +1171,8 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
                        not_exact=vulns.load_version_not_exact(run_dir), hv_rows=hv_rows,
                        httpx_missing=not (run_dir / "httpx.json").exists())
         ctx.update(_main_blocks(run, run_dir, site, devices, report, rows, vctx, ctx["kpis"], ctx["scan_gaps"]))
-        # NEXT 343 T10: section 7's words for tier reads (run.json `fragile`), or that the run made none; None with nothing to say
-        ctx["method"]["tier_reads"] = tierwords.block(_run_raw(run_dir), ctx["kpis"]["fragile"])
+        # NEXT 343 T10: section 7's words for tier reads (run.json `fragile`), None without a tier record
+        ctx["method"]["tier_reads"] = tierwords.block(_run_raw(run_dir))
         # NEXT 410: the management points lead with the plan's critical/high items, in its order
         ctx["summary_points"] = (_summary_points(ctx["findings"], ctx["kpis"], ctx["coverage"]["siem_configured"],
                                                  plan_items=ctx["plan"]["items"])

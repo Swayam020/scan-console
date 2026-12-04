@@ -1,14 +1,12 @@
 """NEXT 343 T10 (FRAGILE-TIERS-1N, spec v6 5.3 and 6): the report's words for tier reads, from run.json `fragile` (the record
 scanengine.tierfind reads). Every sentence is true for any network: it says what this run recorded, never what a device is.
-`block(rec, left_alone)` is None when there is nothing to say (no tier data and no device left alone), a `none` block when the
-run recorded no light reads (every run before the stage is switched on, or a plan error), or a `data` block with one row per
-tiered device. Engine and device text is scrubbed and bounded."""
+`block(rec)` is None when the run has no tier record (every run before the stage is switched on, or a plan error: pen ruling,
+no words until T11), else a `data` block with one row per tiered device. Engine and device text is scrubbed and bounded."""
 from __future__ import annotations
 
 from scanengine import estimate, tiers, tierfind
 from scanengine.textscrub import scrub
 
-NO_DATA = ("This run made no light reads of sensitive devices: each device listed as left alone was port-listed only.")
 LIGHT_STEPS = (tierfind.LIGHT_READS_STEP,)           # the one step that is not deeper than a light read; any other step run is a deeper check
 TIER_WORDS = {
     tiers.INFRASTRUCTURE: "network or management equipment: light reads, then slow one-connection-at-a-time checks",
@@ -46,11 +44,10 @@ def _lightly(d: dict) -> bool:
     return (d["tier"] != tiers.LEAVE_ALONE and tierfind.LIGHT_READS_STEP in ran and all(s in LIGHT_STEPS for s in ran))
 
 
-def block(rec, left_alone: int) -> dict | None:
+def block(rec) -> dict | None:
     tiered = tierfind.devices(rec)
     if not tiered:
-        return ({"state": "none", "sentence": NO_DATA, "rows": [], "phase": None}
-                if isinstance(left_alone, int) and left_alone > 0 else None)
+        return None
     frag = rec["fragile"]
     rows = [{"ips": [scrub(i, 45) for i in d["ips"]], "tier": TIER_WORDS[d["tier"]], "why": scrub(d.get("why"), TEXT_MAX),
              "ran": ", ".join(_steps(d.get("steps_run"))) or "nothing", "skipped": ", ".join(_skipped(d.get("steps_skipped")))}
