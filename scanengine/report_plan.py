@@ -159,7 +159,10 @@ class Item:
     text: str
     devs: dict = field(default_factory=dict)        # device id -> short name, in the order first met
     cves: list = field(default_factory=list)         # insertion-ordered set
-    prods: list = field(default_factory=list)
+    prods: list = field(default_factory=list)       # NEXT 506: short title forms, one per raw product key
+    # NEXT 506 r1 (review 4e50552f minor): the full product text per raw key (productText), the
+    # fallback title when two raw package strings share one short form
+    fulls: list = field(default_factory=list)
     rows: list = field(default_factory=list)
     sure_at: str | None = None
     nofix: bool = False            # NEXT 325b: a CVE group whose every row has no fix released yet
@@ -302,9 +305,13 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
             continue
         p = next((x for x in v.get("ports") or [] if _same(x.get("port"), r.get("port"))), None)
         # NEXT 397: a port with no product reads by its number, never nmap's service name (on such a port it is often only nmap's
-        # guess from the port number, "jgroups" for 7800); twin of plan.js
+        # guess from the port number, "jgroups" for 7800); twin of plan.js. The key/group keeps the raw product; the title
+        # shows it once (NEXT 506: prods).
         prod = (" ".join(_js(x) for x in (p.get("product"), p.get("version")) if x) or f"Service on port {_port_text(p.get('port'))}"
                 ) if p else ""
+        shown = (report_vulns.short_product(p, service=False) or f"Service on port {_port_text(p.get('port'))}") if p else ""
+        # NEXT 506 r1: the full product text for this raw key, the fallback when its short collides
+        full = (report_vulns.product_text(p) or f"Service on port {_port_text(p.get('port'))}") if p else ""
         key = f"v:{prod or 'the affected software'}"
         lv = level_of(r.get("cvss"))
         it = by_key.get(key) or Item(key=key, kind="vuln", level="unknown", sure=False, kev=False, title="", text=FIX_LINE)
@@ -316,8 +323,10 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
         it.devs[v.get("id")] = name_of(v)
         if r.get("cve") not in it.cves:
             it.cves.append(r.get("cve"))
-        if prod and prod not in it.prods:
-            it.prods.append(prod)
+        # paired: fulls[i] is the full product text of prods[i] (the fallback title), never misaligned
+        if shown and shown not in it.prods:
+            it.prods.append(shown)
+            it.fulls.append(full)
         it.rows.append(r)
         by_key[key] = it
     for it in by_key.values():
@@ -359,6 +368,23 @@ def build_plan(devices: list, findings: list, rows: list) -> Plan:
                       and tier_of(r) == "confirmed"]
                 it.nofix = bool(kr) and all(is_no_fix(r) for r in kr)
             it.kevfix = it.kev and not it.nofix
+    # NEXT 506 r1 (review 4e50552f minor): two raw package strings can share one short title
+    # ("OpenSSH 9.6p1" for 3ubuntu13.15 and 3ubuntu13.14). An item whose short form is another item's
+    # falls back to its full product text at that position, so the two lines never read identically
+    # (plan.js twin). Grouping/keys are untouched.
+    short_count: dict[str, int] = {}
+    for it in items:
+        if it.kind == "vuln":
+            for s in it.prods:
+                short_count[s] = short_count.get(s, 0) + 1
+    for it in items:
+        if it.kind != "vuln":
+            continue
+        titles = [full if short_count.get(short, 0) > 1 and full else short
+                  for short, full in zip(it.prods, it.fulls)]
+        head = (" and ".join(titles[:2]) + (f" and {len(titles) - 2} more" if len(titles) > 2 else ""
+                                            )) if titles else "Affected software"
+        it.title = f"{head}: {len(it.cves)} {'known vulnerability' if len(it.cves) == 1 else 'known vulnerabilities'}"
 
     def tier(x: Item) -> int:
         return 1 if x.kev and x.sure else 2 if x.sure and rank_of(x.level) >= 3 else 3 if x.kev else 4

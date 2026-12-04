@@ -475,7 +475,9 @@ def test_the_changes_since_the_previous_run_are_the_diff_as_written(tmp_path, si
                               "gone": ["192.0.2.4"], "changes": DIFF["changes"],
                               "agents": {"before": 1, "after": 1},
                               "versions_unchecked": None,       # an older diff.json has no such key
-                              "versions_baseline_left_out": None}
+                              "versions_baseline_left_out": None,
+                              # NEXT 507 (D7): no baseline run folder in this fixture, so no previous count
+                              "previous_devices": None, "new_cap": 8, "new_mostly": False}
 
 
 def test_the_action_list_is_one_row_per_finding_in_finding_order(tmp_path, site):

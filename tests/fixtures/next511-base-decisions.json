@@ -1,0 +1,1451 @@
+{
+ "bgp-confirmed-k8s": {
+  "expected": null,
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   179,
+   6443
+  ]
+ },
+ "bgp-unconfirmed-k8s": {
+  "expected": [
+   "network-bgp",
+   [
+    "network-bgp"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   179,
+   [
+    "u",
+    6443
+   ]
+  ]
+ },
+ "hp-printer-extra": {
+  "expected": [
+   "printer-ports",
+   [
+    "printer-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:11:00:00:01",
+  "ports": [
+   80,
+   443,
+   9100
+  ]
+ },
+ "hp-printer-web": {
+  "expected": [
+   "printer-maker",
+   [
+    "printer-maker",
+    "embedded-unknown-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:11:00:00:01",
+  "ports": [
+   80,
+   443
+  ]
+ },
+ "network-maker-confirmed-rdp": {
+  "expected": null,
+  "family": "unix-like",
+  "mac": "00:10:0B:00:00:01",
+  "ports": [
+   445,
+   3389
+  ]
+ },
+ "network-maker-unconfirmed-rdp": {
+  "expected": [
+   "network-maker",
+   [
+    "network-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:0B:00:00:01",
+  "ports": [
+   445,
+   [
+    "u",
+    3389
+   ]
+  ]
+ },
+ "no-ports-maker": {
+  "expected": [
+   "printer-maker",
+   [
+    "printer-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:11:00:00:01",
+  "ports": []
+ },
+ "no-ports-no-mac": {
+  "expected": null,
+  "family": "unix-like",
+  "mac": "",
+  "ports": []
+ },
+ "port-01-printer-ports": {
+  "expected": [
+   "printer-ports",
+   [
+    "printer-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   9100
+  ]
+ },
+ "port-01-printer-ports-onlink": {
+  "expected": [
+   "printer-ports",
+   [
+    "printer-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   9100
+  ]
+ },
+ "port-02-printer-ports": {
+  "expected": [
+   "printer-ports",
+   [
+    "printer-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   515
+  ]
+ },
+ "port-02-printer-ports-onlink": {
+  "expected": [
+   "printer-ports",
+   [
+    "printer-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   515
+  ]
+ },
+ "port-03-printer-ports": {
+  "expected": [
+   "printer-ports",
+   [
+    "printer-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   631,
+   22
+  ]
+ },
+ "port-03-printer-ports-onlink": {
+  "expected": [
+   "printer-ports",
+   [
+    "printer-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   631,
+   22
+  ]
+ },
+ "port-04-camera-ports": {
+  "expected": [
+   "camera-ports",
+   [
+    "camera-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   554
+  ]
+ },
+ "port-04-camera-ports-onlink": {
+  "expected": [
+   "camera-ports",
+   [
+    "camera-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   554
+  ]
+ },
+ "port-05-camera-ports": {
+  "expected": [
+   "camera-ports",
+   [
+    "camera-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   37777
+  ]
+ },
+ "port-05-camera-ports-onlink": {
+  "expected": [
+   "camera-ports",
+   [
+    "camera-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   37777
+  ]
+ },
+ "port-06-ot-ics-ports": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   502
+  ]
+ },
+ "port-06-ot-ics-ports-onlink": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   502
+  ]
+ },
+ "port-07-ot-ics-ports": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   102
+  ]
+ },
+ "port-07-ot-ics-ports-onlink": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   102
+  ]
+ },
+ "port-08-ot-ics-ports": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   44818
+  ]
+ },
+ "port-08-ot-ics-ports-onlink": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   44818
+  ]
+ },
+ "port-09-ot-ics-ports": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   20000
+  ]
+ },
+ "port-09-ot-ics-ports-onlink": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   20000
+  ]
+ },
+ "port-10-ot-ics-ports": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   2404
+  ]
+ },
+ "port-10-ot-ics-ports-onlink": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   2404
+  ]
+ },
+ "port-11-ot-ics-ports": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   1911
+  ]
+ },
+ "port-11-ot-ics-ports-onlink": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   1911
+  ]
+ },
+ "port-12-ot-ics-ports": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   4911
+  ]
+ },
+ "port-12-ot-ics-ports-onlink": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   4911
+  ]
+ },
+ "port-13-ot-ics-ports": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   9600
+  ]
+ },
+ "port-13-ot-ics-ports-onlink": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   9600
+  ]
+ },
+ "port-14-ot-ics-ports": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   789
+  ]
+ },
+ "port-14-ot-ics-ports-onlink": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   789
+  ]
+ },
+ "port-15-ot-ics-ports": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   18245
+  ]
+ },
+ "port-15-ot-ics-ports-onlink": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   18245
+  ]
+ },
+ "port-16-ot-ics-ports": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   18246
+  ]
+ },
+ "port-16-ot-ics-ports-onlink": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   18246
+  ]
+ },
+ "port-17-ot-ics-ports": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   4840
+  ]
+ },
+ "port-17-ot-ics-ports-onlink": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   4840
+  ]
+ },
+ "port-18-ot-ics-ports": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   1962
+  ]
+ },
+ "port-18-ot-ics-ports-onlink": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   1962
+  ]
+ },
+ "port-19-ot-ics-ports": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   2455
+  ]
+ },
+ "port-19-ot-ics-ports-onlink": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   2455
+  ]
+ },
+ "port-20-ot-ics-ports": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   1217
+  ]
+ },
+ "port-20-ot-ics-ports-onlink": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   1217
+  ]
+ },
+ "port-21-ot-ics-ports": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   20547
+  ]
+ },
+ "port-21-ot-ics-ports-onlink": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   20547
+  ]
+ },
+ "port-22-ot-ics-ports": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   5094
+  ]
+ },
+ "port-22-ot-ics-ports-onlink": {
+  "expected": [
+   "ot-ics-ports",
+   [
+    "ot-ics-ports"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   5094
+  ]
+ },
+ "port-23-ot-ics-melsec": {
+  "expected": [
+   "ot-ics-melsec",
+   [
+    "ot-ics-melsec"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   5006,
+   5007
+  ]
+ },
+ "port-23-ot-ics-melsec-onlink": {
+  "expected": [
+   "ot-ics-melsec",
+   [
+    "ot-ics-melsec"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   5006,
+   5007
+  ]
+ },
+ "port-24-medical-ports": {
+  "expected": [
+   "medical-ports",
+   [
+    "medical-ports"
+   ]
+  ],
+  "family": "windows",
+  "mac": "",
+  "ports": [
+   104
+  ]
+ },
+ "port-24-medical-ports-onlink": {
+  "expected": [
+   "medical-ports",
+   [
+    "medical-ports"
+   ]
+  ],
+  "family": "windows",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   104
+  ]
+ },
+ "port-25-medical-ports": {
+  "expected": [
+   "medical-ports",
+   [
+    "medical-ports"
+   ]
+  ],
+  "family": "windows",
+  "mac": "",
+  "ports": [
+   2575
+  ]
+ },
+ "port-25-medical-ports-onlink": {
+  "expected": [
+   "medical-ports",
+   [
+    "medical-ports"
+   ]
+  ],
+  "family": "windows",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   2575
+  ]
+ },
+ "port-26-medical-ports": {
+  "expected": [
+   "medical-ports",
+   [
+    "medical-ports"
+   ]
+  ],
+  "family": "windows",
+  "mac": "",
+  "ports": [
+   11112
+  ]
+ },
+ "port-26-medical-ports-onlink": {
+  "expected": [
+   "medical-ports",
+   [
+    "medical-ports"
+   ]
+  ],
+  "family": "windows",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   11112
+  ]
+ },
+ "port-27-medical-ports": {
+  "expected": [
+   "medical-ports",
+   [
+    "medical-ports"
+   ]
+  ],
+  "family": "windows",
+  "mac": "",
+  "ports": [
+   2761
+  ]
+ },
+ "port-27-medical-ports-onlink": {
+  "expected": [
+   "medical-ports",
+   [
+    "medical-ports"
+   ]
+  ],
+  "family": "windows",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   2761
+  ]
+ },
+ "port-28-medical-ports": {
+  "expected": [
+   "medical-ports",
+   [
+    "medical-ports"
+   ]
+  ],
+  "family": "windows",
+  "mac": "",
+  "ports": [
+   2762
+  ]
+ },
+ "port-28-medical-ports-onlink": {
+  "expected": [
+   "medical-ports",
+   [
+    "medical-ports"
+   ]
+  ],
+  "family": "windows",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   2762
+  ]
+ },
+ "port-29-hypervisor-esxi-auth": {
+  "expected": [
+   "hypervisor-esxi-auth",
+   [
+    "hypervisor-esxi-auth"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   902,
+   443,
+   22
+  ]
+ },
+ "port-29-hypervisor-esxi-auth-onlink": {
+  "expected": [
+   "hypervisor-esxi-auth",
+   [
+    "hypervisor-esxi-auth"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   902,
+   443,
+   22
+  ]
+ },
+ "port-30-hypervisor-esxi-slp": {
+  "expected": [
+   "hypervisor-esxi-slp",
+   [
+    "hypervisor-esxi-slp"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   427,
+   443
+  ]
+ },
+ "port-30-hypervisor-esxi-slp-onlink": {
+  "expected": [
+   "hypervisor-esxi-slp",
+   [
+    "hypervisor-esxi-slp"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   427,
+   443
+  ]
+ },
+ "port-31-hypervisor-vcenter": {
+  "expected": [
+   "hypervisor-vcenter",
+   [
+    "hypervisor-vcenter"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   5480,
+   22
+  ]
+ },
+ "port-31-hypervisor-vcenter-onlink": {
+  "expected": [
+   "hypervisor-vcenter",
+   [
+    "hypervisor-vcenter"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   5480,
+   22
+  ]
+ },
+ "port-32-hypervisor-proxmox": {
+  "expected": [
+   "hypervisor-proxmox",
+   [
+    "hypervisor-proxmox"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   8006,
+   22
+  ]
+ },
+ "port-32-hypervisor-proxmox-onlink": {
+  "expected": [
+   "hypervisor-proxmox",
+   [
+    "hypervisor-proxmox"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   8006,
+   22
+  ]
+ },
+ "port-33-network-bgp": {
+  "expected": [
+   "network-bgp",
+   [
+    "network-bgp"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   179,
+   22
+  ]
+ },
+ "port-33-network-bgp-onlink": {
+  "expected": [
+   "network-bgp",
+   [
+    "network-bgp"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   179,
+   22
+  ]
+ },
+ "port-34-embedded-ttl": {
+  "expected": [
+   "embedded-ttl",
+   [
+    "embedded-ttl"
+   ]
+  ],
+  "family": "network-device",
+  "mac": "",
+  "ports": [
+   22,
+   443
+  ]
+ },
+ "port-34-embedded-ttl-onlink": {
+  "expected": [
+   "embedded-ttl",
+   [
+    "embedded-ttl"
+   ]
+  ],
+  "family": "network-device",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   22,
+   443
+  ]
+ },
+ "port-35-embedded-ttl": {
+  "expected": [
+   "embedded-ttl",
+   [
+    "embedded-ttl"
+   ]
+  ],
+  "family": "network-device",
+  "mac": "",
+  "ports": []
+ },
+ "port-35-embedded-ttl-onlink": {
+  "expected": [
+   "embedded-ttl",
+   [
+    "embedded-ttl"
+   ]
+  ],
+  "family": "network-device",
+  "mac": "00:10:08:00:00:01",
+  "ports": []
+ },
+ "port-36-embedded-telnet": {
+  "expected": [
+   "embedded-telnet",
+   [
+    "embedded-telnet"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "",
+  "ports": [
+   23,
+   22
+  ]
+ },
+ "port-36-embedded-telnet-onlink": {
+  "expected": [
+   "embedded-telnet",
+   [
+    "embedded-telnet"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:08:00:00:01",
+  "ports": [
+   23,
+   22
+  ]
+ },
+ "random-ish": {
+  "expected": [
+   "embedded-ttl",
+   [
+    "embedded-ttl"
+   ]
+  ],
+  "family": "network-device",
+  "mac": "00:20:00:00:00:02",
+  "ports": [
+   22
+  ]
+ },
+ "unconfirmed-and-confirmed": {
+  "expected": [
+   "embedded-unknown-maker",
+   [
+    "embedded-unknown-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:20:00:00:00:01",
+  "ports": [
+   80,
+   [
+    "u",
+    443
+   ]
+  ]
+ },
+ "unconfirmed-embedded": {
+  "expected": [
+   "embedded-unknown-maker",
+   [
+    "embedded-unknown-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:20:00:00:00:01",
+  "ports": [
+   [
+    "u",
+    80
+   ]
+  ]
+ },
+ "vendor-37-printer-maker": {
+  "expected": [
+   "printer-maker",
+   [
+    "printer-maker",
+    "embedded-unknown-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:00:00:00:01",
+  "ports": [
+   80,
+   443
+  ]
+ },
+ "vendor-38-printer-maker": {
+  "expected": [
+   "printer-maker",
+   [
+    "printer-maker",
+    "embedded-unknown-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:00:00:00:01",
+  "ports": [
+   80
+  ]
+ },
+ "vendor-39-camera-maker": {
+  "expected": [
+   "camera-maker",
+   [
+    "camera-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:01:00:00:01",
+  "ports": [
+   22,
+   80,
+   8000
+  ]
+ },
+ "vendor-40-bmc-maker": {
+  "expected": [
+   "bmc-maker",
+   [
+    "bmc-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:02:00:00:01",
+  "ports": [
+   22,
+   443
+  ]
+ },
+ "vendor-41-bmc-maker": {
+  "expected": [
+   "bmc-maker",
+   [
+    "bmc-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:03:00:00:01",
+  "ports": [
+   443,
+   5900
+  ]
+ },
+ "vendor-42-bmc-maker": {
+  "expected": [
+   "bmc-maker",
+   [
+    "bmc-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:04:00:00:01",
+  "ports": [
+   80,
+   443
+  ]
+ },
+ "vendor-43-power-maker": {
+  "expected": [
+   "power-maker",
+   [
+    "power-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:05:00:00:01",
+  "ports": [
+   22,
+   80
+  ]
+ },
+ "vendor-44-voip-maker": {
+  "expected": [
+   "voip-maker",
+   [
+    "voip-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:06:00:00:01",
+  "ports": [
+   5060,
+   22,
+   80
+  ]
+ },
+ "vendor-45-voip-maker": {
+  "expected": [
+   "voip-maker",
+   [
+    "voip-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:06:00:00:01",
+  "ports": [
+   5061,
+   22
+  ]
+ },
+ "vendor-46-network-maker": {
+  "expected": [
+   "network-maker",
+   [
+    "network-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:07:00:00:01",
+  "ports": [
+   22,
+   443
+  ]
+ },
+ "vendor-47-network-maker": {
+  "expected": [
+   "network-maker",
+   [
+    "network-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:07:00:00:01",
+  "ports": []
+ },
+ "vendor-48-embedded-unknown-maker": {
+  "expected": [
+   "embedded-unknown-maker",
+   [
+    "embedded-unknown-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:20:00:00:00:01",
+  "ports": [
+   80
+  ]
+ },
+ "vendor-49-embedded-unknown-maker": {
+  "expected": [
+   "embedded-unknown-maker",
+   [
+    "embedded-unknown-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:20:00:00:00:01",
+  "ports": [
+   21,
+   8080
+  ]
+ },
+ "vendor-50-embedded-unknown-maker": {
+  "expected": [
+   "embedded-unknown-maker",
+   [
+    "embedded-unknown-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:20:00:00:00:01",
+  "ports": [
+   53
+  ]
+ },
+ "vendor-51-embedded-unknown-maker": {
+  "expected": [
+   "embedded-unknown-maker",
+   [
+    "embedded-unknown-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:20:00:00:00:01",
+  "ports": [
+   8000,
+   8443
+  ]
+ },
+ "vendor-52-network-maker": {
+  "expected": [
+   "network-maker",
+   [
+    "network-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:0B:00:00:01",
+  "ports": [
+   139,
+   445
+  ]
+ },
+ "vendor-53-network-maker": {
+  "expected": [
+   "network-maker",
+   [
+    "network-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:0B:00:00:01",
+  "ports": [
+   53,
+   80,
+   139,
+   445
+  ]
+ },
+ "vendor-54-network-maker": {
+  "expected": [
+   "network-maker",
+   [
+    "network-maker",
+    "embedded-unknown-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:0D:00:00:01",
+  "ports": [
+   53,
+   80,
+   443
+  ]
+ },
+ "vendor-55-network-maker": {
+  "expected": [
+   "network-maker",
+   [
+    "network-maker",
+    "embedded-unknown-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:0E:00:00:01",
+  "ports": [
+   53,
+   80,
+   443
+  ]
+ },
+ "vendor-56-network-maker": {
+  "expected": [
+   "network-maker",
+   [
+    "network-maker",
+    "embedded-unknown-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:0F:00:00:01",
+  "ports": [
+   53,
+   80,
+   443
+  ]
+ },
+ "vendor-57-camera-maker": {
+  "expected": [
+   "camera-maker",
+   [
+    "camera-maker",
+    "embedded-unknown-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:10:00:00:01",
+  "ports": [
+   80,
+   8000
+  ]
+ },
+ "vendor-58-ot-maker": {
+  "expected": [
+   "ot-maker",
+   [
+    "ot-maker",
+    "embedded-unknown-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:18:00:00:01",
+  "ports": [
+   80
+  ]
+ },
+ "vendor-59-ot-maker": {
+  "expected": [
+   "ot-maker",
+   [
+    "ot-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:18:00:00:01",
+  "ports": []
+ },
+ "vendor-60-medical-maker": {
+  "expected": [
+   "medical-maker",
+   [
+    "medical-maker",
+    "embedded-unknown-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:19:00:00:01",
+  "ports": [
+   80,
+   443
+  ]
+ },
+ "vendor-61-medical-maker": {
+  "expected": [
+   "medical-maker",
+   [
+    "medical-maker"
+   ]
+  ],
+  "family": "unix-like",
+  "mac": "00:10:19:00:00:01",
+  "ports": []
+ }
+}

@@ -369,7 +369,9 @@ def test_a_start_while_a_scan_runs_is_busy(e2e, roots):
     second launch; then the held child is stopped, and nothing of it is left."""
     runs, _sites = roots
     run_id = e2e.confirm(e2e.press())
-    running = e2e.wait_phase("running")
+    # NEXT 530: the same folder-before-run.json window as test_state_phases_on_the_fake_engine:
+    # `run_folders(runs)` below reads run.json, so wait for the run card, not only the phase.
+    running = e2e.wait_running()
     assert (running["site"], running["run_id"], running["here"]) == (KEY, run_id, True)
     r = e2e.post("start")
     assert r.status_code == 409 and r.json() == {"error": "running", "site": KEY, "run_id": run_id,

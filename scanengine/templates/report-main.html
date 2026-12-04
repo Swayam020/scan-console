@@ -15,15 +15,18 @@
 </style>
 </head>
 <body>
-{% macro counts_cell(counts) -%}
-{# estimate_s / actual_s are in the Stage times table; counts_not_shown = scanengine.run.COUNTS_NOT_SHOWN #}
-{# NEXT 335: a raw count whose grouped one is there too (run.GROUPED_COUNTS: the web stage's result lines, `findings`, give way to
-   `checks`) is left out, as run.client_counts does for the run page; the annex keeps both #}
+{% macro counts_cell(counts, stage=none) -%}
+{# estimate_s / actual_s are in the Stage times table; counts_not_shown = scanengine.run.COUNTS_NOT_SHOWN
+   NEXT 335: a raw count whose grouped one is there too (run.GROUPED_COUNTS: the web stage's result lines, `findings`, give way to
+   `checks`) is left out, as run.client_counts does for the run page; the annex keeps both.
+   NEXT 507 (D4): the client reads "<n> <client words>" (report.count_cell), never the run.json key; a count with no true
+   client label is left out here rather than given invented words, and the line under the table points to Appendix J's
+   full key=value record. Values are still fail-closed through count_word: a hash or a tool's own text is only
+   "recorded (Appendix J)". #}
 {% set raw = (grouped_counts or {}).items() | selectattr(1, "in", counts or {}) | map(attribute=0) | list %}
 {% set shown = counts.items() | rejectattr(0, "in", ("estimate_s", "actual_s") + counts_not_shown) | rejectattr(0, "in", raw) | list if counts else [] %}
-{# r7c/r7d: report.count_word, fail closed: numbers as they are, a list or mapping as how many (a map of counts as its sum), a
-   string only as one of the engine's fixed words; the raw value is Appendix J's (annex, loopback only) #}
-{% if shown %}{% for k, v in shown %}{{ k }}={{ (k, v) | count_word }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}—{% endif %}
+{% set cells = [] %}{% for k, v in shown %}{% set c = (k, v, stage) | count_cell %}{% if c %}{% set _ = cells.append(c) %}{% endif %}{% endfor %}
+{% if cells %}{{ cells | join(", ") }}{% else %}—{% endif %}
 {%- endmacro %}
 {% macro host(ip) -%}
 {{ ip }}{%- set name = names.get(ip) %}{% if name and name != ip %} ({{ name }}){% endif %}
@@ -266,7 +269,7 @@ annotated is unknown:</p>
 <h2>{% if vulns.by_cve.rows | selectattr("kev") | list %}Start with the ones attackers already use{% else %}The worst matches{% endif %}</h2>
 <table><thead><tr><th>CVE</th><th>Product</th><th>CVSS</th><th>Known exploited</th><th class="num">Devices</th><th>Confidence</th></tr></thead><tbody>
 {% set cve_rows = (vulns.by_cve.rows | selectattr("kev") | list) + (vulns.by_cve.rows | rejectattr("kev") | list) %}
-{% for r in cve_rows[:8] %}<tr><td class="mono">{{ r.cve }}</td><td>{{ r.products | join(", ") }}</td><td class="num">{{ r.cvss_label }}</td><td>{% if r.kev %}{{ parts.pill("kev") }}{% else %}<span class="mut">{{ "not checked" if vulns.kev_unlisted else "no" }}</span>{% endif %}</td><td class="num">{{ r.devices }}</td><td class="ink2">{{ r.confidence | join("; ") }}</td></tr>
+{% for r in cve_rows[:8] %}<tr><td class="mono">{{ r.cve }}</td><td>{{ (r.products_short or r.products) | join(", ") }}</td><td class="num">{{ r.cvss_label }}</td><td>{% if r.kev %}{{ parts.pill("kev") }}{% else %}<span class="mut">{{ "not checked" if vulns.kev_unlisted else "no" }}</span>{% endif %}</td><td class="num">{{ r.devices }}</td><td class="ink2">{{ r.confidence | join("; ") }}</td></tr>
 {% endfor %}</tbody></table>
 <p class="note">Known exploited = on CISA's Known Exploited Vulnerabilities list. {% if vulns.by_cve.rows | length > 8 %}The first 8 of {{ vulns.by_cve.rows | length + vulns.by_cve.more }} CVEs; e{% else %}E{% endif %}very match, device by device and host by host, is in the annex.</p>
 {% else %}
@@ -320,13 +323,15 @@ annotated is unknown:</p>
 {% if changes %}
 <p>Compared with run {{ changes.previous }}:</p>
 <ul>
-<li>New devices: {{ changes.new | join(", ") if changes.new else "none" }}</li>
+{% set new = changes.new or [] %}
+<li>New devices: {% if new %}{{ new[:changes.new_cap] | join(", ") }}{% if new | length > changes.new_cap %} and {{ new | length - changes.new_cap }} more{% endif %}{% else %}none{% endif %}</li>
 <li>Devices no longer seen: {{ changes.gone | join(", ") if changes.gone else "none" }}</li>
 {% for c in changes.changes %}<li>{{ c.device }}: {% set parts = [] %}{% if c.opened %}{% set _ = parts.append((c.opened | join(", ")) ~ " newly seen open") %}{% endif %}{% if c.closed %}{% set _ = parts.append((c.closed | join(", ")) ~ " no longer seen open") %}{% endif %}{{ parts | join("; ") if parts else "no port change" }}{% for v in c.versions %}; {{ v }}{% endfor %}</li>
 {% endfor %}
 {% if changes.versions_unchecked %}<li>Version changes not checked, because {% if changes.versions_baseline_left_out %}the earlier run left its version check out{% else %}the earlier run's version calls failed on them{% endif %}: {{ changes.versions_unchecked | join(", ") }}</li>{% endif %}
 {% if changes.agents %}<li>Agent coverage: {{ changes.agents.before }} agented before, {{ changes.agents.after }} now</li>{% endif %}
 </ul>
+{% if changes.new_mostly %}<p class="note">Most of the devices in this run are listed as new because the earlier run saw far fewer devices, not because this many arrived. Every new device is listed in Appendix A of the technical annex.</p>{% elif new | length > changes.new_cap %}<p class="note">The new devices are listed in full in Appendix A of the technical annex.</p>{% endif %}
 {% else %}
 <p>{% if changes_gap %}{{ changes_gap | capitalize }} — nothing to compare{% else %}First comparable run — nothing to compare{% endif %}</p>
 {% endif %}
@@ -408,17 +413,19 @@ annotated is unknown:</p>
 <p>This scan is deterministic: the same scope, the same profile and the same tool versions run the
 same stages with the same forced flags, with no judgement calls{% if web_carry %}. One thing is
 carried over: {{ web_carry.carried }} of {{ web_carry.total }} web services were unchanged since run
-{{ web_carry.from }} (same page fingerprint, last full check at most 7 days ago), so nuclei did not
-re-check them and their check results were reused; Appendix C marks a check as carried where only that run found it{% else %} and
+{{ web_carry.from }} (same page fingerprint, last full check at most 7 days ago), so the web check did not
+run them again and their check results were reused; Appendix C marks a check as carried where only that run found it{% else %} and
 nothing carried over from an earlier answer{% endif %}. What a stage did not look at is named below
 rather than left out.</p>
 {% if method.stages %}
 <table>
 <thead><tr><th>Stage</th><th>State</th><th>What it recorded</th><th>Reason</th></tr></thead>
 <tbody>
-{% for st in method.stages %}<tr><td>{{ st.name }}</td><td>{{ "not part of this scan" if st.configured else st.state }}{% if st.no_host %}: no host to check{% endif %}</td><td>{{ counts_cell(st.counts) }}</td><td>{{ st.plain or "—" }}</td></tr>
+{% for st in method.stages %}<tr><td>{{ st.name }}</td><td>{{ "not part of this scan" if st.configured else st.state }}{% if st.no_host %}: no host to check{% endif %}</td><td>{{ counts_cell(st.counts, st.name) }}</td><td>{{ st.plain or "—" }}</td></tr>
 {% endfor %}</tbody>
 </table>
+<p class="quiet">What each step recorded is above in plain words; the exact counters, each under its engine name, are in Appendix J of
+the technical annex.</p>
 {% if method.stage_times %}
 <h3>Stage times</h3>
 <p>Each stage's estimate (from the counts it started with and the run's speed settings) against the
@@ -454,14 +461,14 @@ time it took; a stage that took more than twice its estimate is flagged.</p>
 {% if scan_gaps.give_up_carried %}<p>{{ scan_gaps.give_up_carried | length }} web service{{ " was" if scan_gaps.give_up_carried | length == 1 else "s were" }} not tested in the last full check either (the tool had stopped on {{ "it" if scan_gaps.give_up_carried | length == 1 else "them" }}): {{ scan_gaps.give_up_carried | join(", ") }}.</p>{% endif %}
 {% if scan_gaps.give_up_unknown_carried %}<p>Not known for {{ scan_gaps.give_up_unknown_carried }} carried web service{{ "" if scan_gaps.give_up_unknown_carried == 1 else "s" }} (the earlier run did not record whether the tool had stopped on {{ "it" if scan_gaps.give_up_unknown_carried == 1 else "them" }}).</p>{% endif %}
 {% if scan_gaps.give_up_devices %}<p>The port check stopped retrying some probes on {{ scan_gaps.give_up_devices | length }} device{{ "" if scan_gaps.give_up_devices | length == 1 else "s" }}, so some of their ports may be missing: {{ scan_gaps.give_up_devices | join(", ") }}.</p>{% endif %}
-{% for label, text in scan_gaps.give_up_not_checked %}<p>{{ label }}: whether it gave up on anything was {{ text }}.</p>{% endfor %}
+{% for label, text in scan_gaps.give_up_not_checked %}<p>{{ label }}: whether it gave up on anything was {{ text | client }}.</p>{% endfor %}
 {% if scan_gaps.give_up_unattributed %}<p>{{ scan_gaps.give_up_unattributed }} give-up message{{ "" if scan_gaps.give_up_unattributed == 1 else "s" }} could not be tied to a device.</p>{% endif %}
 {% if scan_gaps.wireless_syn %}<p>The port sweep sent SYN probes over a wireless link, which can drop replies, so some open ports may be missing. A wired link gives a more complete count.</p>{% endif %}
 {% if scan_gaps.link_unknown %}<p>The scanner's link type was not known, so this report cannot say whether the port sweep ran over a wireless link.</p>{% endif %}
 {% if scan_gaps.httpx_blind %}<p>The web check cannot tell whether it skipped unresponsive web services.</p>{% endif %}
-{% if scan_gaps.unmapped_tech %}<p>Web technologies the template map does not know; Pass B tried each name as a template tag, and the template counts below show what that tag holds (name: services): {% for n, c in scan_gaps.unmapped_tech %}{{ n }}: {{ c }}{% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
-{% if scan_gaps.unmapped_templates %}<p>Templates per unrecognised tag (name: templates; a tag over {{ scan_gaps.tag_max }} is too broad for Pass B's tag selection): {% for n, c in scan_gaps.unmapped_templates %}{{ n }}: {{ c }}{% if c == 0 %} (nothing to run){% elif c > scan_gaps.tag_max %}{% if n in scan_gaps.as_fallback_names %} (too broad for a tag: automatic scan ran){% else %} (too broad, not run){% endif %}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
-{% if scan_gaps.as_fallback %}<p>Unrecognised technologies whose tag is too broad: Pass B ran the automatic scan on those devices instead ({% for n, c in scan_gaps.as_fallback %}{{ n }}: {{ c }}{% if not loop.last %}; {% endif %}{% endfor %}).</p>{% endif %}
+{% if scan_gaps.unmapped_tech %}<p>Web technologies the web check does not know; it tried each name as a check name, and the counts below show what that name holds (name: web services): {% for n, c in scan_gaps.unmapped_tech %}{{ n }}: {{ c }}{% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
+{% if scan_gaps.unmapped_templates %}<p>Checks per unrecognised name (name: checks; a name over {{ scan_gaps.tag_max }} is too broad for the web check to pick): {% for n, c in scan_gaps.unmapped_templates %}{{ n }}: {{ c }}{% if c == 0 %} (nothing to run){% elif c > scan_gaps.tag_max %}{% if n in scan_gaps.as_fallback_names %} (too broad for a check: automatic scan ran){% else %} (too broad, not run){% endif %}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
+{% if scan_gaps.as_fallback %}<p>Unrecognised technologies with too many checks to pick: the automatic scan ran on those devices instead ({% for n, c in scan_gaps.as_fallback %}{{ n }}: {{ c }}{% if not loop.last %}; {% endif %}{% endfor %}).</p>{% endif %}
 {% endif %}
 {# NEXT 336: a step the site's settings leave out is "not part of this scan", apart from one that did not run to the end #}
 {% set off = method.stages | selectattr("configured") | list %}

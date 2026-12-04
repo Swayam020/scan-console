@@ -98,7 +98,8 @@ if (run) {
                          "vmsa_refused", "finished", "not_finished", "cache_checked", "cache_not_answering",   // NEXT 301 r2
                          "templates_version", "templates_installed",   // NEXT 355: the report's method line says them
                          "template_safety",    // NEXT 352: per-rule map; template_safety_entries is shown
-                         "raw_scrub_failed"];  // NEXT 388(b): the report's method line says it
+                         "raw_scrub_failed",   // NEXT 388(b): the report's method line says it
+                         "inventory_build_s", "lookup_s"];  // NEXT 513: the vulns stage's internal time split
   // NEXT 335: the web stage's raw result lines (`findings`) give way to `checks` (one per device, port and check) where a run
   // records both (scanengine/run.py GROUPED_COUNTS, the same map app/views.py reads; tests/test_next335_web_group.py ties them)
   const GROUPED_COUNTS = {findings: "checks"};

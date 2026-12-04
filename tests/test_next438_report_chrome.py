@@ -444,3 +444,55 @@ def test_scan_report_says_when_the_stage_still_says_failed(tmp_path, monkeypatch
     monkeypatch.setattr(report, "record_remade", lambda *a, **k: False)
     assert cli.main(["report", str(run_dir)]) == 0
     assert "still says the report stage failed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("exc", [OSError("run.json is gone"), ValueError("run.json is not JSON"),
+                                 KeyError("stages"), TypeError("a list, not an object")])
+def test_scan_report_whose_run_json_cannot_be_read_again_still_exits_0_and_warns(tmp_path, monkeypatch, capsys, exc):
+    """nit 1 (NEXT 483): the PDFs are made, then run.json is unreadable when the CLI re-reads it (record_remade
+    left the stage failed). The report exists, so a changed run.json must not traceback or exit nonzero."""
+    run_dir = _cli_failed_run(tmp_path, monkeypatch)
+    _fake_print(monkeypatch)
+    monkeypatch.setattr(report, "record_remade", lambda *a, **k: False)
+    real_load = cli.RunState.load
+    loads = []
+
+    class ChangedRunState:
+        @classmethod
+        def load(cls, run_dir):
+            loads.append(run_dir)
+            if len(loads) > 1:              # the first is cmd_report's own read, before the print
+                raise exc
+            return real_load(run_dir)
+
+    monkeypatch.setattr(cli, "RunState", ChangedRunState)
+    assert cli.main(["report", str(run_dir)]) == 0
+    captured = capsys.readouterr()
+    assert "warning:" in captured.err and "could not be read again" in captured.err
+    assert "Traceback" not in captured.err
+    assert "still says the report stage failed" not in captured.out
+
+
+def test_scan_report_success_prints_no_still_failed_line(tmp_path, monkeypatch, capsys):
+    """nit 2 (NEXT 483): the success path prints "failed -> done" and never the still-failed line."""
+    run_dir = _cli_failed_run(tmp_path, monkeypatch)
+    _fake_print(monkeypatch)
+    assert cli.main(["report", str(run_dir)]) == 0
+    captured = capsys.readouterr()
+    assert "report stage failed -> done" in captured.out
+    assert "still says the report stage failed" not in captured.out
+    assert "warning:" not in captured.err
+
+
+def test_scan_report_with_the_stage_already_done_prints_no_still_failed_line(tmp_path, monkeypatch, capsys):
+    """nit 2 (NEXT 483): record_remade returns False for a stage that is not failed; nothing is said."""
+    from test_cli import SITE, use_site
+    use_site(tmp_path, monkeypatch)
+    run_dir = failed_report_run(tmp_path / "runs", stage="done", site_name=SITE)
+    (run_dir / "inventory.json").write_text("[]", encoding="utf-8")
+    (run_dir / "findings.json").write_text('{"findings": []}', encoding="utf-8")
+    _fake_print(monkeypatch)
+    assert cli.main(["report", str(run_dir)]) == 0
+    captured = capsys.readouterr()
+    assert "still says the report stage failed" not in captured.out
+    assert "warning:" not in captured.err

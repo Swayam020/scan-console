@@ -60,6 +60,7 @@ from scanengine.client_words import client_text
 from scanengine.area_words import CONFIGURED_OFF, _not_checked_reason, configured_off
 
 NO_ANALYSIS = "run has no inventory; run analysis first"   # the one refusal message the CLI prints
+NEW_DEVICES_SHOWN = 8            # NEXT 507 (D7): the main report's cap; the annex lists every new device
 OTHER_ROLES = ("camera", "printer", "network-device", "apple-mobile", "esxi-host", "unknown")  # roles coverage lists host by host, not per
 # role (308; 332: no one installs a monitoring agent on a phone; 344: nor on an ESXi host. A Mac takes one: listed per role)
 SUMMARY_SEVERITIES = ("critical", "high")       # severities the summary names one finding at a time
@@ -215,10 +216,13 @@ def _unconfirmed(hit: dict) -> dict:
 
 def _hit_name(hit: dict, device: dict | None) -> str:
     """NEXT 397: the name a finding file stored for a hit; one that is only a service word of the device's own ports (an older
-    file kept a certificate's "jgroups") is read again from the device, else the address."""
+    file kept a certificate's "jgroups") is read again from the device, else the address. NEXT 505: a stored product name
+    (an older file kept a certificate's "AnyDesk Client") is read again the same way, so a rebuilt report does not print it."""
     name = hit.get("name") or ""
-    if device is not None and isinstance(name, str) and name.strip().lower() in devname.service_words(device):
-        name = devname.best_name(device)
+    if isinstance(name, str) and name.strip() and (
+            devname.is_product_name(name)
+            or (device is not None and name.strip().lower() in devname.service_words(device))):
+        name = devname.best_name(device) if device is not None else ""
     return name or hit["id"]
 
 
@@ -417,13 +421,48 @@ def _fleet(run_dir: Path, devices: list[dict], site: Site | None) -> dict | None
                        for a in f["agents"]]}
 
 
-def _changes(diff) -> dict | None:
+def _changes(diff, run_dir: Path | None = None, devices: int | None = None) -> dict | None:
     """The diff as the analyse stage wrote it, or None: no diff.json at all (an M1 run) and a
-    first run with nothing to compare against both mean there is nothing to show."""
+    first run with nothing to compare against both mean there is nothing to show.
+    NEXT 507 (D7): `previous_devices` is how many devices the baseline run's own inventory held
+    (read the way analyse read it; an unreadable one is None, never a guess). `new_cap` is the
+    main page's cap for the new-device line; `new_mostly` says the new list is mostly a larger
+    run, not a wave of arrivals: at least half this run's devices are new, and the baseline saw
+    at most half as many devices as this run."""
     if not isinstance(diff, dict) or diff.get("previous") is None:
         return None
-    return {k: diff.get(k) for k in ("previous", "new", "gone", "changes", "agents",
-                                             "versions_unchecked", "versions_baseline_left_out")}
+    new = diff.get("new")
+    new = [ip for ip in new if isinstance(ip, str)] if isinstance(new, list) else []
+    gone = diff.get("gone")
+    gone = [ip for ip in gone if isinstance(ip, str)] if isinstance(gone, list) else []
+    changed = diff.get("changes")
+    changed = [c for c in changed if isinstance(c, dict)] if isinstance(changed, list) else []
+    out = {k: diff.get(k) for k in ("previous", "agents", "versions_unchecked",
+                                    "versions_baseline_left_out")}
+    out["new"], out["gone"], out["changes"] = new, gone, changed
+    out["previous_devices"] = _previous_devices(run_dir, diff.get("previous"))
+    out["new_cap"] = NEW_DEVICES_SHOWN
+    prev = out["previous_devices"]
+    out["new_mostly"] = bool(devices is not None and prev is not None and len(new) >= NEW_DEVICES_SHOWN
+                             and len(new) <= devices and len(new) * 2 > devices and prev * 2 <= devices)
+    return out
+
+
+def _previous_devices(run_dir: Path | None, previous) -> int | None:
+    """The baseline inventory's device count, or None when there is no baseline folder to read
+    or it holds no list (an import, a hand-edited run): "most devices are new" then says nothing.
+    A `previous` is a run id the engine made (run_id_ok) and the folder must sit beside this one:
+    a hand-edited diff.json cannot make the report read outside the run's own folder."""
+    if run_dir is None or not isinstance(previous, str) or not run_id_ok(previous):
+        return None
+    folder = run_dir.parent / previous
+    try:
+        if folder.is_symlink() or folder.resolve().parent != run_dir.parent.resolve():
+            return None
+        inv = json.loads((folder / "inventory.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return len(inv) if isinstance(inv, list) else None
 
 
 def _changes_gap(diff) -> str | None:
@@ -536,7 +575,9 @@ def _scan_gaps(run: RunState) -> dict | None:
 
     def tally(key: str) -> list[tuple[str, int]]:
         got = counts("web").get(key)
-        return sorted(((str(k), v) for k, v in got.items() if type(v) is int),
+        # NEXT 507: a technology name is the scanned host's own text; the main report prints these,
+        # so they go through client_text like every other host-written word (no tool name in client words)
+        return sorted(((client_text(str(k)), v) for k, v in got.items() if type(v) is int),
                       key=lambda kv: (-kv[1], kv[0])) if isinstance(got, dict) else []
 
     # NEXT 391 (385 r0 SHOULD-1): a failed version call's or port group's reason is the tool's own text and can hold an
@@ -658,6 +699,98 @@ def auto_only(auto_fragile, nets: tuple) -> frozenset:
 SITE_LISTED_WORDS = "listed fragile by this site (scope.fragile)"
 
 
+# NEXT 511: the client-facing wording of the facts _fragile_facts records. The engine keeps its own
+# exact words in run.json; the report and the console render these plain ones, each fact once.
+_PORT_LIST = r"[0-9][0-9, +]*"
+_PORT_FACTS = (
+    (re.compile(rf"^only TCP ({_PORT_LIST}) (confirmed open|open)$"), True),
+    (re.compile(rf"^TCP ({_PORT_LIST}) (confirmed open|open)$"), False),
+)
+_NO_ANSWER = (
+    re.compile(rf"^the port check did not confirm TCP ({_PORT_LIST}) open$"),
+    re.compile(rf"^no confirmed TCP ({_PORT_LIST}) open$"),       # runs before NEXT 511
+)
+_SUFFIXES = (re.compile(r" \(an unconfirmed port counts\)$"),
+             re.compile(r" \(judged without the extra-call ports ([0-9, ]+)\)$"))
+
+
+def _ports_of(text: str) -> list[int]:
+    return [int(p) for p in re.split(r"[, +]+", text.strip()) if p]
+
+
+def plain_fragile_reason(why) -> str:
+    """One recorded `why` in client words (NEXT 511): the facts a client needs, each once. The
+    engine's rule wording of any run (old or new) parses; an unknown fact is kept as written. Port facts merge (a
+    ports_only and a ports_any naming the same ports are one fact), a confirmed sighting beats an
+    unconfirmed one, and "the port check did not confirm ... open" is said about the port check, not
+    about the rule's confirmed set. Suffixes about the two passes stay at the end."""
+    if not isinstance(why, str) or not why.strip():
+        return ""
+    # NEXT 511 r1: the engine can stack both suffixes (" (an unconfirmed port counts) (judged
+    # without the extra-call ports ...)"), so one is no longer at the end when the other is read.
+    # Strip whichever known suffix is last, again and again, then restore the original order.
+    tail = []
+    while True:
+        for rx in _SUFFIXES:
+            m = rx.search(why)
+            if m:
+                tail.append(m.group(0).strip())
+                why = why[:m.start()]
+                break
+        else:
+            break
+    tail.reverse()
+    ports: list | None = None          # [only, confirmed, plus, [ports in first-seen order]]
+    no_answer: list[int] | None = None
+    order: list = []                   # "ports" / "no_answer" slot, or the other fact itself
+
+    def add(dst: list[int], text: str) -> None:
+        for port in _ports_of(text):
+            if port not in dst:
+                dst.append(port)
+
+    for fact in why.split("; "):
+        if fact in ("no TCP port confirmed open", "no TCP port open"):
+            if ports is None:
+                ports = [False, False, False, []]
+                order.append("ports")
+            ports[0] = True
+            ports[1] = ports[1] or fact == "no TCP port confirmed open"
+            continue
+        hit = next(((rx, only) for rx, only in _PORT_FACTS if rx.match(fact)), None)
+        if hit:
+            (rx, only), m = hit, hit[0].match(fact)
+            if ports is None:
+                ports = [False, False, False, []]
+                order.append("ports")
+            ports[0] = ports[0] or only
+            ports[1] = ports[1] or m.group(2) == "confirmed open"
+            ports[2] = ports[2] or "+" in rx.pattern
+            add(ports[3], m.group(1))
+            continue
+        none = next((rx for rx in _NO_ANSWER if rx.match(fact)), None)
+        if none:
+            if no_answer is None:
+                no_answer = []
+                order.append("no_answer")
+            add(no_answer, none.match(fact).group(1))
+            continue
+        if fact not in order:
+            order.append(fact)
+    words = []
+    for slot in order:
+        if slot == "ports":
+            names = (" + " if ports[2] else ", ").join(map(str, ports[3]))
+            words.append(("no TCP port confirmed open" if ports[1] else "no TCP port open") if not names
+                         else f"{'only ' if ports[0] else ''}TCP {names} "
+                              f"{'confirmed open' if ports[1] else 'open'}")
+        elif slot == "no_answer":
+            words.append(f"the port check did not confirm TCP {', '.join(map(str, no_answer))} open")
+        else:
+            words.append(slot)
+    return "; ".join(words) + (" " + " ".join(tail) if tail else "")
+
+
 def fragile_reason(auto_fragile, nets: tuple, ips) -> str | None:
     """Why a fragile device is fragile, in the words the console host page shows (DQ2,
     PEN-RECS-24N-2). The site's own scope.fragile (`nets`) wins: a device with any site-listed
@@ -681,8 +814,10 @@ def fragile_reason(auto_fragile, nets: tuple, ips) -> str | None:
         return f"treated as fragile because {FALLBACKS[entries[0]['signature']][0]}"
     sig, why = real[0].get("signature"), real[0].get("why")
     words = _signature_name(sig) if isinstance(sig, str) and sig else "signature not recorded"
-    return (f"judged fragile by the scanner: {words}"
-            + (f" ({why})" if isinstance(why, str) and why else ""))
+    # NEXT 511: `why` is the engine's raw rule text (run.json keeps it for the record, Appendix J).
+    # The client reads the reason in plain words; facts already stated are stated once.
+    plain = plain_fragile_reason(why)
+    return f"judged fragile by the scanner: {words}" + (f" ({plain})" if plain else "")
 
 
 def auto_rows(run: RunState, nets: tuple) -> list[dict]:
@@ -698,8 +833,10 @@ def auto_rows(run: RunState, nets: tuple) -> list[dict]:
             # r7d (safety review ab12f846 MUST-2): a fallback's `why` is the classifier's own failure text (pipeline.py: the
             # exception, the head of the ports stage's reason); main prints the fixed cause words, Appendix J the raw text
             fallback = isinstance(sig, str) and sig in FALLBACKS
+            # NEXT 511: main prints the facts in plain words (raw stays for Appendix J's fallback rows)
             out.append({"ip": ip, "signature": sig, "signature_name": _signature_name(sig),
-                        "why": FALLBACKS[sig][0][:1].upper() + FALLBACKS[sig][0][1:] if fallback else raw,
+                        "why": FALLBACKS[sig][0][:1].upper() + FALLBACKS[sig][0][1:] if fallback
+                        else plain_fragile_reason(raw),
                         "raw_why": raw if fallback else None})
     return out
 
@@ -1220,7 +1357,7 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
                        _fleet(run_dir, devices, site), vctx,
                        analyst_error, exception_items=items, exception_problems=problems,
                        not_exact=vulns.load_version_not_exact(run_dir), hv_rows=hv_rows,
-                       httpx_missing=not (run_dir / "httpx.json").exists())
+                       httpx_missing=not (run_dir / "httpx.json").exists(), run_dir=run_dir)
         ctx.update(_main_blocks(run, run_dir, site, devices, report, rows, vctx, ctx["kpis"], ctx["scan_gaps"]))
         # NEXT 410: the management points lead with the plan's critical/high items, in its order
         ctx["summary_points"] = (_summary_points(ctx["findings"], ctx["kpis"], ctx["coverage"]["siem_configured"],
@@ -1249,7 +1386,8 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
              fleet_ctx: dict | None = None, vulns_ctx: dict | None = None,
              analyst_error: str | None = None, exception_items: list | None = None,
              exception_problems: list | None = None, not_exact: list | None = None,
-             hv_rows: dict | None = None, httpx_missing: bool = False) -> dict:
+             hv_rows: dict | None = None, httpx_missing: bool = False,
+             run_dir: Path | None = None) -> dict:
     # NEXT 496 r1: one answer per run, passed to every reader of the unknown-role reason
     ports_checked = role_rules.ports_were_checked(run.state, run.stages)
     findings = sorted(report.get("findings") or [],
@@ -1310,7 +1448,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
         "exception_problems": list(exception_problems or []),
         "services": _services(devices),
         "coverage": coverage, "fleet": fleet_ctx,
-        "changes": _changes(diff), "changes_gap": _changes_gap(diff),
+        "changes": _changes(diff, run_dir, len(devices)), "changes_gap": _changes_gap(diff),
         "actions": [{"severity": f["severity"], "title": f["title"], "action": f["action"],
                      "devices": len(f["devices"])}
                     # a device-less fleet finding counts the agents it names instead
@@ -1530,11 +1668,239 @@ def count_word(key, value):
     return COUNT_RECORDED
 
 
+# NEXT 507 (D4): a stage count as the client reads it, not its run.json key. `count_word` still decides the VALUE (fail
+# closed, r7d); this table decides whether the count has a plain label at all. A key with no true client label is left to
+# the loopback annex's Appendix J instead of being given invented words, and a value that is a hash or a tool's own text
+# is only ever "recorded (Appendix J)" here. The raw key=value counters are all in Appendix J (report-annex.html).
+# key -> (one, many): the noun phrase after the number; for a word value, `one` is the label before the colon.
+COUNT_LABELS = {
+    # discover
+    "targets": ("target", "targets"),
+    "live": ("device found", "devices found"),
+    "tcp": ("device answering the port probe", "devices answering the port probe"),
+    "arp_only": ("device found only by its network card", "devices found only by their network card"),
+    "via_names": ("device known by name", "devices known by name"),
+    "arp_scan": ("network card scan", "network card scans"),
+    "ping": ("ping", "pings"),
+    # ports
+    "hosts": ("device checked", "devices checked"),
+    "with_open": ("device with an open port", "devices with an open port"),
+    "open_ports": ("open port", "open ports"),
+    "open": ("open port", "open ports"),          # an older run.json's word for open_ports
+    "checked": ("check completed", "checks completed"),
+    "scanner": ("port scanner", "port scanners"),
+    "naabu_mode": ("port scan mode", "port scan modes"),
+    "capped": ("port range limit", "port range limits"),
+    "unparsed": ("line not parsed", "lines not parsed"),
+    "extra_ports": ("extra port checked", "extra ports checked"),
+    "extra_retry": ("extra port check first failure", "extra port check first failures"),
+    "extra_unparsed": ("extra port line not parsed", "extra port lines not parsed"),
+    "extra_ports_fragile": ("extra port checked on a fragile device", "extra ports checked on fragile devices"),
+    "extra_fragile_retry": ("fragile extra port check first failure", "fragile extra port check first failures"),
+    "extra_fragile_unparsed": ("fragile extra port line not parsed", "fragile extra port lines not parsed"),
+    "failed_groups": ("port group not confirmed", "port groups not confirmed"),
+    "signature_ports": ("signature port check", "signature port checks"),
+    "auto_fragile_count": ("device treated as fragile automatically", "devices treated as fragile automatically"),
+    "auto_fragile_s": ("second spent judging fragile devices", "seconds spent judging fragile devices"),
+    "auto_fragile_fallback_count": ("device treated as fragile after a failed check",
+                                     "devices treated as fragile after a failed check"),
+    # versions
+    "probed": ("device checked for versions", "devices checked for versions"),
+    "fragile_skipped": ("fragile device skipped", "fragile devices skipped"),
+    "unconfirmed_skipped": ("device with an unconfirmed port skipped", "devices with unconfirmed ports skipped"),
+    "failed": ("check failed", "checks failed"),
+    "failed_hosts": ("device whose check failed", "devices whose check failed"),
+    "cleanup_failed": ("cleanup problem", "cleanup problems"),
+    "derive_failed": ("results problem", "results problems"),
+    "versions_not_exact": ("port with no exact version", "ports with no exact version"),
+    # smb
+    "fingerprinted": ("device fingerprinted", "devices fingerprinted"),
+    # web
+    "urls": ("web page found", "web pages found"),
+    "confirmed": ("web page answered", "web pages answered"),
+    "httpx_rows_dropped": ("web page line dropped", "web page lines dropped"),
+    "name_targets": ("name checked", "names checked"),
+    "name_services": ("web service found by name", "web services found by name"),
+    "findings": ("web check match", "web check matches"),
+    "checks": ("web check", "web checks"),
+    "nuclei_lines_dropped": ("web check result line dropped", "web check result lines dropped"),
+    "carried": ("web service carried over", "web services carried over"),
+    "scanned": ("web service checked", "web services checked"),
+    "carry_note": ("earlier web results not reused", "earlier web results not reused"),
+    "shared": ("duplicate web page shared", "duplicate web pages shared"),
+    "full_web": ("full web check", "full web checks"),
+    "pass_a_rule": ("first web check rule", "first web check rules"),
+    "pass_a_map_sha256": ("first web check list fingerprint", "first web check list fingerprints"),
+    "pass_a_templates_selected": ("first web check selected", "first web checks selected"),
+    "templates_sha256": ("web check set fingerprint", "web check set fingerprints"),
+    "template_filter": ("web check filter", "web check filters"),
+    "templates_version": ("web check set version", "web check set versions"),
+    "pass_b_rule": ("second web check rule", "second web check rules"),
+    "pass_b_map_sha256": ("second web check list fingerprint", "second web check list fingerprints"),
+    "pass_b_templates_selected": ("second web check selected", "second web checks selected"),
+    "pass_b_total_requests": ("second web check request", "second web check requests"),
+    "pass_b_services_without_tags": ("web service with no matching second check",
+                                      "web services with no matching second check"),
+    "pass_b_fallback": ("second web check fallback", "second web check fallbacks"),
+    "pass_b_dropped_tags": ("technology name with a dropped check", "technology names with dropped checks"),
+    "pass_b_timed_out": ("second web check timed out", "second web checks timed out"),
+    "timed_out": ("check timed out", "checks timed out"),
+    "pass_b_unmapped_tech": ("unrecognised technology name", "unrecognised technology names"),
+    "pass_b_unmapped_templates": ("unrecognised name with a check count", "unrecognised names with a check count"),
+    "pass_b_as_fallback": ("name that used the automatic web check", "names that used the automatic web check"),
+    "pass_a_total_requests": ("web check request", "web check requests"),
+    "pass_a_requests_per_service": ("request per web page", "requests per web page"),
+    "pass_a_missing": ("web check file missing", "web check files missing"),
+    "pass_a_tree_selected": ("web check in the tree", "web checks in the tree"),
+    "listed_removed_pass_a": ("first web check removed by the exclusion list",
+                               "first web checks removed by the exclusion list"),
+    "listed_removed_pass_b": ("second web check removed by the exclusion list",
+                               "second web checks removed by the exclusion list"),
+    "listed_emptied_pass_a": ("first web check left empty by the exclusion list",
+                               "first web checks left empty by the exclusion list"),
+    "outside_fetch_prewarm_s": ("second spent preparing the exclusion list",
+                                 "seconds spent preparing the exclusion list"),
+    "give_up_budget": ("web check give-up budget", "web check give-up budgets"),
+    "gave_up": ("service the check stopped testing", "services the check stopped testing"),
+    "gave_up_unknown_carried": ("carried web service whose give-up state is unknown",
+                                 "carried web services whose give-up state is unknown"),
+    "give_up_skipped_urls": ("web service skipped to save time", "web services skipped to save time"),
+    "give_up_skipped_calls": ("web check call skipped to save time", "web check calls skipped to save time"),
+    "unattributed": ("give-up message with no device", "give-up messages with no device"),
+    "httpx_give_ups": ("web page check give-ups", "web page check give-ups"),
+    # tls
+    "issues": ("encryption issue", "encryption issues"),
+    "errors": ("encryption check error", "encryption check errors"),
+    "skip_reasons": ("reason an encryption check was skipped", "reasons encryption checks were skipped"),
+    "parallel_source": ("encryption check parallelism", "encryption check parallelism"),
+    "mode": ("encryption check mode", "encryption check modes"),
+    "parallel_fallback": ("encryption check parallelism fallback", "encryption check parallelism fallbacks"),
+    # ssh
+    "with_failures": ("device with weak SSH settings", "devices with weak SSH settings"),
+    # login
+    "candidates": ("login check", "login checks"),
+    "tried": ("login check tried", "login checks tried"),
+    "works": ("login that worked", "logins that worked"),
+    "skipped": ("check skipped", "checks skipped"),
+    "refused": ("login check refused", "login checks refused"),
+    "table_errors": ("login table error", "login table errors"),
+    # wazuh
+    "agents_active": ("active monitoring agent", "active monitoring agents"),
+    "agents_lines_dropped": ("monitoring agent line dropped", "monitoring agent lines dropped"),
+    "alerts_from_scan": ("monitoring alert about this scan", "monitoring alerts about this scan"),
+    # vulns
+    "services": ("service matched", "services matched"),
+    "services_from_headers": ("product read from web headers", "products read from web headers"),
+    "services_without_product": ("service with no product", "services with no product"),
+    "matches": ("known vulnerability matched", "known vulnerabilities matched"),
+    "kev": ("known-exploited vulnerability", "known-exploited vulnerabilities"),
+    "likely": ("likely vulnerability", "likely vulnerabilities"),
+    "possible": ("possible vulnerability", "possible vulnerabilities"),
+    "ruled_out": ("vulnerability ruled out", "vulnerabilities ruled out"),
+    "vmsa_rows": ("vendor advisory matched", "vendor advisories matched"),
+    "vmsa_likely": ("likely vendor advisory", "likely vendor advisories"),
+    # analyse
+    "devices": ("device found", "devices found"),
+    "addresses": ("address found", "addresses found"),
+    "rule_errors": ("rule that could not be read", "rules that could not be read"),
+    "cdn_errors": ("edge table error", "edge table errors"),
+    # hypervisor hand-off
+    "hv_devices": ("device checked for a hypervisor", "devices checked for a hypervisor"),
+    "hv_cleared": ("device cleared by the hypervisor check", "devices cleared by the hypervisor check"),
+    "hv_confirmed": ("hypervisor confirmed", "hypervisors confirmed"),
+    "hv_error": ("hypervisor check problem", "hypervisor check problems"),
+    "hv_skipped": ("hypervisor check skipped", "hypervisor checks skipped"),
+    "hv_estimate_s": ("estimated hypervisor check second", "estimated hypervisor check seconds"),
+    "hv_reads_s": ("second spent reading hypervisor data", "seconds spent reading hypervisor data"),
+    "carried_from": ("earlier run used", "earlier runs used"),
+    "carried_findings": ("web check match carried over", "web check matches carried over"),
+    "carried_web_findings": ("web check match carried over", "web check matches carried over"),
+    "carried_other_findings": ("other check match carried over", "other check matches carried over"),
+}
+
+# the same key means different things on different stages (web `findings` = its check matches, analyse `findings` =
+# the rules' findings), so a stage can override a label; anything not named here keeps COUNT_LABELS' generic words
+COUNT_LABELS_BY_STAGE = {
+    ("web", "findings"): ("web check match", "web check matches"),
+    ("analyse", "findings"): ("finding from the scan's rules", "findings from the scan's rules"),
+    ("versions", "failed"): ("device whose version check failed", "devices whose version check failed"),
+    ("tls", "failed"): ("encryption check that failed", "encryption checks that failed"),
+    ("ssh", "failed"): ("SSH check that failed", "SSH checks that failed"),
+    ("smb", "hosts"): ("device with Windows file sharing", "devices with Windows file sharing"),
+    ("tls", "skipped"): ("encryption check skipped", "encryption checks skipped"),
+    ("login", "skipped"): ("login check skipped", "login checks skipped"),
+    ("vulns", "services"): ("service matched to a known vulnerability", "services matched to known vulnerabilities"),
+    ("tls", "checked"): ("encryption check completed", "encryption checks completed"),
+    ("ssh", "checked"): ("SSH check completed", "SSH checks completed"),
+    ("versions", "failed_hosts"): ("device whose version check failed", "devices whose version check failed"),
+}
+
+# values that name a tool or an engine part: the client's words, as client_words does for the rest of the report
+COUNT_VALUE_WORDS = {
+    "scanner": {"nmap": "the scan", "naabu+nmap": "the port scan + the scan"},
+    "naabu_mode": {"syn": "SYN", "connect": "connect"},
+    "capped": {f"full range needs naabu; nmap scanned the top {1000}":
+                "the full range needs the port scan; the scan covered the top 1000 ports"},
+}
+
+
+def _client_count_value(key, value: str) -> str:
+    """A fixed-word count value in client words (tool names -> what they check). A value count_word did not already
+    reduce to a fixed word is never passed here: count_cell keeps COUNT_RECORDED for it."""
+    if key == "capped":
+        from scanengine.stages.ports import CAPPED
+        return COUNT_VALUE_WORDS[key].get(value, client_text(CAPPED) if value == CAPPED else value)
+    if key in COUNT_VALUE_WORDS:
+        return COUNT_VALUE_WORDS[key].get(value, value)
+    out = value
+    # fixed engine phrases before the generic tool-name substitution, so "Pass A tag map" does not read "the first web
+    # check check list" and "nuclei.jsonl" does not become "the web check.jsonl"
+    for old, new in (("Pass A tag map", "first web check list"), ("Pass B tag map", "second web check list"),
+                     ("Pass A rule", "first web check rule"), ("Pass B rule", "second web check rule"),
+                     ("nuclei template set", "web check set"), ("nuclei template filter", "web check filter"),
+                     ("nuclei version", "web check version"), ("nuclei.jsonl", "web check results"),
+                     ("httpx.json", "web page results"), ("web-services.json", "web services results"),
+                     ("nuclei lines", "web check lines"),
+                     ("ran nuclei", "ran the web check"), ("run nuclei", "run the web check"),
+                     ("did not run nuclei", "did not run the web check"),
+                     ("has no nuclei", "has no web check"), ("no nuclei", "no web check"),
+                     ("tag map", "check list"), ("tag selection", "check selection")):
+        out = out.replace(old, new)
+    out = client_text(out)
+    # the two web passes are the report's "first"/"second" web check, not Pass A/B
+    out = re.sub(r"\bPass A\b", "the first web check", out)
+    out = re.sub(r"\bPass B\b", "the second web check", out)
+    return out
+
+
+def count_cell(key, value, stage: str | None = None):
+    """One stage count for the main report: "<n> <client words>" for a number, "<label>: <fixed words>" for a word,
+    "" for a key with no client label (the caller points to Appendix J), and never a hash or a tool's own text."""
+    label = COUNT_LABELS_BY_STAGE.get((stage, key)) or COUNT_LABELS.get(key)
+    if label is None:
+        return ""
+    shown = count_word(key, value)
+    if isinstance(shown, bool):
+        return f"{label[0]}: {'yes' if shown else 'no'}"
+    if shown is None:
+        return f"{label[0]}: not recorded"
+    if isinstance(shown, (int, float)):
+        return plural(shown, label[0], label[1])
+    if shown == COUNT_RECORDED:
+        return f"{label[0]}: {COUNT_RECORDED}"
+    # a hash, a versioned rule id or a template filter is an engine fingerprint, not a client fact: Appendix J keeps it,
+    # main only says it is there
+    if isinstance(key, str) and (key.endswith("_sha256") or key in ("pass_a_rule", "pass_b_rule", "template_filter")):
+        return f"{label[0]}: {COUNT_RECORDED}"
+    return f"{label[0]}: {_client_count_value(key, shown)}"
+
+
 _ENV = Environment(loader=FileSystemLoader(str(TEMPLATES)),
                    autoescape=select_autoescape(("html", "htm", "css", "xml")),
                    trim_blocks=True, lstrip_blocks=True)
 _ENV.filters["css"] = _css_string
 _ENV.filters["count_word"] = lambda kv: count_word(*kv)   # r7d: (key, value) -> what main prints
+_ENV.filters["count_cell"] = lambda kv: count_cell(*kv)   # NEXT 507: (key, value) -> client words; "" = no label (annex J)
 _ENV.filters["annex_count"] = annex_count
 _ENV.globals["grouped_counts"] = GROUPED_COUNTS   # NEXT 335: section 7 leaves the raw count out, the annex labels it
 _ENV.filters["no_paths"] = no_paths              # NEXT 391: Appendix J's stage reasons
@@ -1900,11 +2266,11 @@ def record_remade(run_dir: Path, site: str, now: datetime) -> bool:
     one key changed, an atomic write): keys a newer minor wrote are kept. A run that is still running is left alone.
     What keeps a writer off run.json here is the caller's per-run print lock (held
     across the print and this call) and the `running` check on run.json read again here: the site lock the callers also
-    hold is shared and only keeps a purge out, and an engine does not write run.json after its final save. True when it
-    changed. False, with nothing written, for every run.json this cannot or will not patch: missing, unreadable, not an object,
-    or refused by `check_schema` (a newer major or a malformed schema_version, as every other reader refuses it). An audit or
+    hold is shared and only keeps a purge out, and an engine does not write run.json after its final save. An audit or
     run.json that cannot be written raises OSError, and run.json then still says failed. An audit
-    line written before a run.json save that failed is kept: a second try writes a second line (r0 #5, accepted)."""
+    line written before a run.json save that failed is kept: a second try writes a second line (r0 #5, accepted). True when
+    it changed. False, with nothing written, for every run.json this cannot or will not patch: missing, unreadable, not an
+    object, or refused by `check_schema` (a newer major or a malformed schema_version, as every other reader refuses it)."""
     path = run_dir / "run.json"
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
