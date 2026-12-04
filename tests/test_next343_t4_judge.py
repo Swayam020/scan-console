@@ -494,13 +494,19 @@ def test_s1_old_software_past_the_cap_is_still_found():
 
 def test_n3_the_pattern_source_note_says_what_a_wrong_pattern_can_do():
     """r1 N3: a typo can only miss a promotion; a pattern too broad can cause one, so the laptop checks every pattern
-    against real devices before T11. NEXT 527 r1 nit 7: R21 checked every PROMOTION_PATTERNS string against real
-    captures, so the note now says so; the two HOLD_ONLY rows (no capture) keep the memory warning and can only hold."""
-    note = lightjudge.MEMORY
+    against real devices before T11. NEXT 527 r1 nit 7: R21 checked the PROMOTION_PATTERNS strings against real
+    captures. NEXT 527 r2 N2: per row, not as a blanket: four rows keep the memory warning for the forms R21 did not
+    see (ESXi/vCenter alternatives, FortiGate model/VM64 suffixes, Axis); the two HOLD_ONLY rows have no capture."""
+    note, partial = lightjudge.MEMORY, lightjudge.PARTIAL_MEMORY
     assert "never fires" not in note
     assert "typo" in note and "too broad" in note and "real devices before T11" in note
     assert "R21" in note and "real captures" in note
-    assert all(note in row.source for row in PROMOTION_PATTERNS)
+    partial_rows = {"net-fortigate", "hv-esxi", "hv-vcenter", "cam-axis"}
+    assert {row.id for row in PROMOTION_PATTERNS if partial in row.source} == partial_rows
+    assert {row.id for row in PROMOTION_PATTERNS if note in row.source} == {
+        row.id for row in PROMOTION_PATTERNS} - partial_rows
+    assert "from memory" in partial and "not checked against a capture" in partial
+    assert all("not from R21" in row.source for row in PROMOTION_PATTERNS if row.id in partial_rows)
     assert all(lightjudge.HOLD_MEMORY in row.source for row in lightjudge.HOLD_ONLY_PATTERNS)
     assert all("not checked against a capture" in row.source for row in lightjudge.HOLD_ONLY_PATTERNS)
 
@@ -512,8 +518,8 @@ AGE_HIT = {
                      ("dropbear", "2014.63-ubnt"), ("dropbear", "2014.63.1"), ("dropbear", "2016.74x"),
                      ("dropbear", "0.52"), ("Dropbear", "0.49")],
     "age-boa": [("Boa", "0.94.14rc21"), ("Boa", "0.94.13"), ("boa", None), ("BOA", "1.0")],
-    "age-rompager": [("RomPager", "4.07"), ("RomPager", "4.51"), ("RomPager", "2.10"), ("rompager", "4"),
-                     ("Allegro-RomPager", "4.07"), ("Allegro-Software-RomPager", "4.06")],
+    "age-rompager": [("RomPager", "4.07"), ("RomPager", "4.51"), ("RomPager", "4.99"), ("RomPager", "2.10"),
+                     ("rompager", "4"), ("Allegro-RomPager", "4.07"), ("Allegro-Software-RomPager", "4.06")],
     # NEXT 527 r1 MF2: 4.34-4.99 is old again (settled option (a) row, decisions-log 343-T4-TRAIN)
     "age-lighttpd": [("lighttpd", "1.4.16"), ("lighttpd", "1.4.35"), ("lighttpd", "1.4.43"),
                      ("lighttpd", "1.4.44"), ("lighttpd", "1.4.0"), ("lighttpd", "1.4.15")],
@@ -628,7 +634,7 @@ def test_judge_takes_the_run_date_it_is_given():
 
 @pytest.mark.parametrize("reads", [
     ssh(b"SSH-2.0-dropbear_2014.63-ubnt\r\n"), ssh(b"SSH-2.0-dropbear_2012.55-vendor_build\r\n"),
-    http(server="Allegro-Software-RomPager/4.06"), http(server="Allegro-RomPager/4.33 UPnP/1.0")])
+    http(server="Allegro-Software-RomPager/4.06"), http(server="Allegro-RomPager/4.51 UPnP/1.0")])
 def test_s4_suffixed_dropbear_and_vendor_prefixed_rompager_are_old(reads):
     """r1 S4 (the pen's cautious reading; settled rows only): a Dropbear version is judged on its leading YYYY.nn, and
     a product token on its last "-" part, so a vendor suffix or prefix cannot hide old software."""

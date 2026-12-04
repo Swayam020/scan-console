@@ -105,16 +105,19 @@ def test_anything_it_cannot_read_is_none(reads):
 
 def test_an_internal_error_is_none(monkeypatch):
     monkeypatch.setattr(lightjudge, "_clean", lambda *a, **k: 1 / 0)
+    assert lightjudge.embedded_hits(http("DS-2CD2032-I")) is None
     assert lightjudge.embedded_hits(http("AXIS M3045-V Network Camera")) is None
 
 
 # --- errored_tiers (343-T4-PICKS (1)) --------------------------------------------------------------------------------------
 def test_an_errored_text_that_fullmatches_gives_its_tier():
     assert lightjudge.errored_tiers(http("FortiGate", error="timeout")) == frozenset({INF})
+    assert lightjudge.errored_tiers(http("DS-2CD2032-I", error="reset")) == frozenset({EMB})
     assert lightjudge.errored_tiers(http("AXIS M3045-V Network Camera", error="reset")) == frozenset({EMB})
 
 
 def test_a_clean_answer_gives_nothing():
+    assert lightjudge.errored_tiers(http("FortiGate") | http("DS-2CD2032-I", port=8080)) == frozenset()
     assert lightjudge.errored_tiers(http("FortiGate") | http("AXIS M3045-V Network Camera", port=8080)) == frozenset()
 
 

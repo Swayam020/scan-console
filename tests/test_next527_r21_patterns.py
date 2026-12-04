@@ -86,6 +86,16 @@ def test_the_dropped_model_forms_still_hold_but_never_promote():
                                                        title="DS-2CD2032-I")}
     got = lightjudge.judge(reads, RUN)
     assert got.product_tier is None and lightjudge.embedded_hits(reads) == ("cam-hikvision-model",)
+    # NEXT 527 r2 MF-A: a clean hold-only model title also blocks another class's promotion (the pre-527 two-class
+    # earning refusal), on the clean HP and Brother forms as well as the errored veto above
+    for printer in ("HP Color LaserJet Pro MFP M479fdw", "Brother HL-L2350DW series"):
+        for camera in ("DS-2CD2032-I", "Dahua IPC-HDW2431T-AS"):
+            both = {("192.0.2.10", 80, "http"): LightAnswer(kind="http", error=None, answered=True, title=printer),
+                    ("192.0.2.10", 8080, "http"): LightAnswer(kind="http", error=None, answered=True, title=camera)}
+            judged = lightjudge.judge(both, RUN)
+            assert judged.product_tier is None and judged.product_pattern is None
+            rule4 = tiers.Decision(TRULY_FRAGILE, 4, "truly fragile: no signature earned a deeper tier", True)
+            assert tiers.after_reads(rule4, judged).tier == TRULY_FRAGILE
     # an errored model title keeps its veto over a clean promotion (P2b input); an errored NX-OS title vetoes nothing
     errored = {("192.0.2.10", 80, "http"): LightAnswer(kind="http", error=None, answered=True, title="EdgeOS"),
                ("192.0.2.10", 8080, "http"): LightAnswer(kind="http", error="timeout", answered=True,

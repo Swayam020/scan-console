@@ -624,6 +624,12 @@ def _p(row_id: str, field: str, body: str, tier: str, source: str) -> Pattern:
 MEMORY = ("product string checked by R21 (4 Dec 2026) against real captures (Rapid7 recog + the pinned nuclei"
           " templates), not from memory: a typo can only miss a promotion, but a pattern too broad can cause one, so the"
           " laptop checks every pattern against real devices before T11 [J]")
+# NEXT 527 r2 (N2): a row whose R21 capture covers only the named form(s); the other alternatives are from memory, so
+# the note must keep the laptop warning for exactly those forms (r1's blanket note was false for them).
+PARTIAL_MEMORY = ("product string partly checked by R21 (4 Dec 2026) against real captures (Rapid7 recog + the pinned"
+                  " nuclei templates): only the forms its note names were seen; the other alternatives are from memory,"
+                  " not checked against a capture, and the laptop checks every pattern against real devices before T11"
+                  " [J]")
 # NEXT 527 r1 (nit 7): R21 found no capture for the two hold-only model forms; their note stays the old memory warning,
 # and they are hold-only, so a too-broad form can only hold (the cautious direction), never promote.
 HOLD_MEMORY = ("product string from memory, not checked against a capture offline (R21 found no capture): hold only,"
@@ -635,7 +641,7 @@ PROMOTION_PATTERNS = (
     _p("net-juniper-jweb", "title", "(?:Log In - )?Juniper Web Device Manager", INFRA,
        f"Juniper JUNOS J-Web; {MEMORY}"),
     _p("net-fortigate", "title", "FortiGate(?: [0-9]{2,4}[A-Z]{0,2}| VM64(?:-[A-Z]{2,8})?)?", INFRA,
-       f"FortiGate admin page, alone or with a model; {MEMORY}"),
+       f"FortiGate admin page (R21: \"FortiGate\" alone); the model/VM64 suffixes are not from R21; {PARTIAL_MEMORY}"),
     _p("net-cisco-ios-ssh", "banner", r"SSH-(?:2\.0|1\.99)-Cisco-[0-9]{1,2}\.[0-9]{1,3}", INFRA,
        f"Cisco IOS's SSH server (Cisco-1.25); {MEMORY}"),
     _p("net-cisco-ios-server", "server", r"cisco-IOS(?:/[0-9]{1,3}(?:\.[0-9]{1,3}(?:\.[0-9]{1,3})?)?)?"
@@ -652,10 +658,12 @@ PROMOTION_PATTERNS = (
     _p("net-opnsense-short", "title", r"\| OPNsense", INFRA, f"OPNsense login (short title); {MEMORY}"),
     _p("hv-esxi", "title", r'VMware ESXi(?: [0-9]{1,2}\.[0-9]{1,2}(?:\.[0-9]{1,2})?)?|VMware Host Client'
        r'|" [+] ID_EESX_Welcome [+] "', INFRA,
-       f"VMware ESXi welcome page, host client, or the raw JS-literal welcome title; {MEMORY}"),
+       f"VMware ESXi (R21: the raw JS-literal welcome title); the \"VMware ESXi x.y\" and \"VMware Host Client\""
+       f" forms are not from R21; {PARTIAL_MEMORY}"),
     _p("hv-vcenter", "title", '(?:VMware )?vSphere Client|VMware vCenter Server(?: Appliance)?|'
        r'" [+] ID_VC_Welcome [+] "', INFRA,
-       f"VMware vCenter or the raw JS-literal welcome title; {MEMORY}"),
+       f"VMware vCenter (R21: the raw JS-literal welcome title); the \"vSphere Client\" and \"VMware vCenter Server\""
+       f" forms are not from R21; {PARTIAL_MEMORY}"),
     _p("hv-proxmox", "title", "(?:[A-Za-z0-9][A-Za-z0-9.-]{0,62} - )?Proxmox Virtual Environment", INFRA,
        f"Proxmox VE, '<node> - Proxmox Virtual Environment'; {MEMORY}"),
     _p("hv-proxmox-api", "server", r"pve-api-daemon/[0-9]{1,2}\.[0-9]{1,2}", INFRA, f"Proxmox VE API; {MEMORY}"),
@@ -671,7 +679,8 @@ PROMOTION_PATTERNS = (
        f"Hikvision camera and recorder web servers; {MEMORY}"),
     _p("cam-axis", "title", "AXIS [A-Z]{0,2}[0-9]{2,4}(?:-[A-Z0-9]{1,4})?(?: Mk II)? "
        "(?:PTZ |Dome |PTZ Dome |Fixed Dome |Bullet |Thermal |Box )?Network Camera", EMBED,
-       f"Axis camera page: model and 'Network Camera'; {MEMORY}"),
+       f"Axis camera page: R21 found \"AXIS <model> Network Camera\" on the live-view page only (root title is bare"
+       f" \"AXIS\"); model suffixes are from memory, not from R21; {PARTIAL_MEMORY}"),
 )
 _PATTERN_BY_ID = {row.id: row for row in PROMOTION_PATTERNS}
 
@@ -709,8 +718,9 @@ def promotion_ids(field, text) -> tuple[str, ...]:
 
 def _hold_only_ids(field, text) -> tuple[str, ...]:
     """NEXT 527 r1 (MF1): the HOLD_ONLY_PATTERNS rows that fullmatch `text` exactly as promotion_ids matches (same
-    fields, caps and cleaning), for the two places a hold-only form still counts: the judge's two-tier block and the
-    errored veto (errored_tiers). Never a promotion: promotion_ids and the judge's product_pattern never see them."""
+    fields, caps and cleaning), for the places a hold-only form still counts: the judge's two-tier block, its
+    no-promotion block for a clean hold-only hit (r2 MF-A) and the errored veto (errored_tiers). Never a promotion:
+    promotion_ids and the judge's product_pattern never see them."""
     if type(field) is not str or field not in FIELDS or type(text) is not str or _too_long(field, text):
         return ()
     text = _clean(text)
@@ -785,6 +795,7 @@ def _judge(light_reads, run_date):
     blocked = _run_year(run_date) is None          # old software cannot be judged: no promotion
     ot = old = False
     hits = set()
+    hold_hits = set()                                # NEXT 527 r2 MF-A: clean hold-only model forms (below)
     for key, answer in list(light_reads.items()):
         try:
             seen = _seen(key, answer)
@@ -805,12 +816,15 @@ def _judge(light_reads, run_date):
             else:
                 hits.update(promotion_ids(field, promote[field]))
                 # NEXT 527 r1 (MF1): a clean hold-only model form counts as a tier for the two-tier block (pre-527
-                # behaviour), never as a promotion
-                hits.update(_hold_only_ids(field, promote[field]))
+                # behaviour), never as a promotion. NEXT 527 r2 (MF-A): it also blocks any other promotion, as the
+                # two earning classes did before 527 (printer/Brother title + camera model title -> no templates).
+                hold_hits.update(_hold_only_ids(field, promote[field]))
+                hits.update(hold_hits)
     named = {(_PATTERN_BY_ID.get(i) or _HOLD_ONLY_BY_ID[i]).tier for i in hits}
     promote_named = {_PATTERN_BY_ID[i].tier for i in hits if i in _PATTERN_BY_ID}
-    if blocked or len(named) != 1 or not named <= set(tiers.PROMOTION_TIERS) or not promote_named:
-        # no promotion: a hold-only row alone never promotes (NEXT 527 r1), and two tiers cancel as before
+    if blocked or hold_hits or len(named) != 1 or not named <= set(tiers.PROMOTION_TIERS) or not promote_named:
+        # no promotion: a hold-only row alone never promotes (NEXT 527 r1), a clean hold-only hit blocks one (r2 MF-A),
+        # and two tiers cancel as before
         return tiers.Reads(ot_text=ot, old_software=old)
     return tiers.Reads(ot_text=ot, old_software=old, product_tier=named.pop(),
                        product_pattern=",".join(row.id for row in PROMOTION_PATTERNS if row.id in hits))

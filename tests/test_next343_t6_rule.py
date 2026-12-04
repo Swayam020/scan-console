@@ -207,8 +207,7 @@ def test_refuses_on_an_embedded_pattern_pair_of_another_product():
     assert entry_allowed(t("hp", "smart_parking_management"), EMB, None, ("prn-hp-ews",)) is False
     assert entry_allowed(t("hp", "laserjet"), EMB, None, ("prn-hp-ews",)) is True
     assert entry_allowed(t("hp", "officejet_pro_8730_m9l80a"), EMB, None, ("cam-axis",)) is False
-    # the hold-only rows keep their 65597a00 pairs, so a Hikvision model form still selects only those pairs
-    assert entry_allowed(t("hikvision", "ds-2cd2032-i_firmware"), EMB, HIK, ("cam-hikvision-model",)) is True
+    # NEXT 527 r2 N3: no assertion on a hold-only id here: judge never emits one (MF-A), so that input cannot occur
 
 
 def test_refuses_and_never_raises_on_an_internal_error(monkeypatch):

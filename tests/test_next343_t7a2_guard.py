@@ -150,6 +150,32 @@ def test_the_promotion_carries_its_one_class_and_its_ids(g, wire):
         {"from": TF, "to": INF, "why": "infrastructure: product pattern net-ubiquiti-edgeos"}]
 
 
+@pytest.mark.parametrize("printer,camera", [
+    ("HP Color LaserJet Pro MFP M479fdw", "DS-2CD2032-I"),
+    ("Brother HL-L2350DW series", "Dahua IPC-HDW2431T-AS"),
+])
+def test_a_hold_only_camera_model_blocks_another_class_promotion(g, wire, monkeypatch, printer, camera):
+    """NEXT 527 r2 MF-A (reviewer probe): a printer title plus a clean hold-only camera model title on another port.
+    On 65597a00 the model forms were promotion rows: both classes gave product_tier embedded, `earned` None (the base
+    result) and tier_template_basis Refused "no one earning class". At b84407fd the hold-only id was dropped from the
+    judge's ids, so the printer class won alone: tier embedded, earned "printer", basis allowed (fail-open). The fix
+    blocks the promotion outright: judge product_pattern/product_tier None, tier stays truly_fragile, earned None, and
+    tier_template_basis Refused (the base's refusal, by the no-promotion path)."""
+    # the base result this restores (same two titles through the real guard on 65597a00): no template either way
+    monkeypatch.setattr(tiers, "EMBEDDED_LIVE", True)
+    build(g)
+    wire["answers"][(RT, 80, "http")] = ok("http", title=printer)
+    wire["answers"][(RT, 8080, "http")] = ok("http", title=camera)
+    read_all(g, RT)
+    reads = {(RT, 80, "http"): wire["answers"][(RT, 80, "http")],
+             (RT, 8080, "http"): wire["answers"][(RT, 8080, "http")]}
+    judged = lightjudge.judge(reads, TODAY)
+    assert judged.product_tier is None and judged.product_pattern is None
+    assert g.tier_of(RT) == TF and entry(g, RT)["earned"] is None
+    with pytest.raises(Refused, match="no tier template"):
+        g.tier_template_basis(RT)
+
+
 def test_two_classes_of_one_tier_promote_with_no_class(g, wire):
     build(g)
     wire["answers"][(RT, 80, "http")] = ok("http", title="EdgeOS")
