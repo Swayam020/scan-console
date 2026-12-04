@@ -260,6 +260,146 @@ def _check_rss(limit: int, stats: OvalImportStats) -> None:
         raise MemoryError(f"process RSS {now} exceeds {limit} during the OVAL import")
 
 
+def _collect_section_element(
+    elem: ET.Element,
+    objects: dict[str, tuple[str, str]],
+    variables: dict[str, list[str]],
+    states: dict[str, list[tuple[str | None, str | None]]],
+    tests: dict[str, tuple[str | None, str | None]],
+    definitions: list[_Definition],
+    inventory: set[str],
+    stats: OvalImportStats,
+) -> bool:
+    """Reduce one element directly under a section to its compact tuple, exactly as the
+    stream loop did inline (NEXT 541b: move only). Returns True when a definition named CVE
+    references but none canonical (the caller's bad_cve flag), False otherwise."""
+    tag = _local(elem.tag)
+    ident = _attr(elem, "id")
+    if tag == "dpkginfo_object" and ident:
+        name_elem = _first(elem, "name")
+        name = _text(name_elem)
+        var_ref = _attr(name_elem, "var_ref") if name_elem is not None else None
+        if name:
+            objects[ident] = ("name", name)
+        elif var_ref:
+            objects[ident] = ("var", var_ref)
+    elif tag == "constant_variable" and ident:
+        values = [v for child in elem if _local(child.tag) == "value"
+                  if (v := _text(child))]
+        if values:
+            variables[ident] = values
+    elif tag == "dpkginfo_state" and ident:
+        states[ident] = [(_attr(e, "operation"), _text(e)) for e in _children(elem, "evr")]
+    elif tag == "dpkginfo_test" and ident:
+        object_ref = None
+        state_ref = None
+        for child in list(elem):
+            child_tag = _local(child.tag)
+            if child_tag == "object":
+                object_ref = _attr(child, "object_ref")
+            elif child_tag == "state":
+                state_ref = _attr(child, "state_ref")
+        tests[ident] = (object_ref, state_ref)
+    elif tag == "definition":
+        if (_attr(elem, "class") or "").lower() == "inventory" and ident:
+            inventory.add(ident)
+        collected = _collect_definition(elem)
+        if collected == "skip":
+            stats.skipped_definitions += 1
+        elif collected == "drop":
+            stats.dropped_uninterpretable += 1
+        elif collected == "bad-cve":
+            return True
+        elif collected is not None:
+            definitions.append(collected)
+    return False
+
+
+def _write_definition_rows(
+    store: VulnStore,
+    definitions: list[_Definition],
+    tests: dict[str, tuple[str | None, str | None]],
+    objects: dict[str, tuple[str, str]],
+    states: dict[str, list[tuple[str | None, str | None]]],
+    variables: dict[str, list[str]],
+    inventory: set[str],
+    *,
+    release: str,
+    kind: Literal["cve", "usn"],
+    stats: OvalImportStats,
+    rss_limit_bytes: int,
+) -> None:
+    """Resolve each collected definition to (package, cve) rows straight into SQLite, exactly
+    as the inline loop did (NEXT 541b: move only; the store merges repeats)."""
+    for n, (cve_ids, usn_id, test_refs, extends, cls) in enumerate(definitions, 1):
+        if n % RSS_CHECK_EVERY == 0:
+            _check_rss(rss_limit_bytes, stats)
+        # only the release applicability check (an inventory definition) can be evaluated:
+        # this feed is already the release's; any other extend_definition is not modelled
+        if any(not (applies and ref in inventory) for ref, applies in extends):
+            stats.dropped_uninterpretable += 1
+            continue
+        packages: dict[str, str | None] = {}
+        nofix: set[str] = set()          # packages with an existence-only test
+        interpretable = True
+        for test_ref in test_refs:
+            resolved = _package_and_fix(test_ref, tests, objects, states, variables)
+            if resolved is None:
+                interpretable = False
+                break
+            names, fixed, existence_only = resolved
+            for package in names:
+                packages[package] = highest_fix(packages.get(package), fixed)
+                if existence_only and cls == "vulnerability":
+                    nofix.add(package)
+        if not interpretable or not packages:
+            stats.dropped_uninterpretable += 1
+            continue
+        for package, fixed in packages.items():
+            # a known fix beats "no fix released", which beats "unverified"
+            status = ("vulnerable" if fixed is not None
+                      else "vulnerable-nofix" if package in nofix else "unverified")
+            for cve_id in cve_ids:
+                store.add_oval_feed_row(kind, OvalPackageState(
+                    release=release, package=package, cve_id=cve_id, fixed_version=fixed,
+                    usn_id=usn_id, status=status))
+
+
+def _finish_oval_feed(
+    store: VulnStore,
+    stats: OvalImportStats,
+    *,
+    release: str,
+    kind: Literal["cve", "usn"],
+    held: int,
+    rss_limit_bytes: int,
+) -> None:
+    """The post-parse checks and the swap, exactly as the inline block did (NEXT 541b: move
+    only): RSS check, finish_oval_feed, the zero-rows refusal (NEXT 452) and the NEXT 518
+    half-rows floor refusal."""
+    _check_rss(rss_limit_bytes, stats)
+    stats.rows, stats.nofix_rows, stats.unverified_rows = store.finish_oval_feed(release,
+                                                                                kind)
+    if stats.rows == 0:
+        # Every definition was dropped as uninterpretable: refuse the same way. The rollback
+        # below restores the rows begin_oval_feed deleted and the oval_package_states rebuild.
+        stats.refused = "every definition was uninterpretable"
+        raise OvalFormatError(
+            f"no interpretable definitions in the {kind} OVAL feed for {release}")
+    if stats.rows * 2 < held:
+        # NEXT 518: a truncated-but-valid file must not replace the feed's rows and make the
+        # definitions it did not carry look freshly checked. The rollback below restores the
+        # rows begin_oval_feed deleted and the oval_package_states rebuild.
+        # F5: stats.rows is the refused file's count, not the feed's; say both counts and
+        # that the held rows are kept.
+        stats.refused = (f"file: {stats.rows} usable rows; store holds {held}; "
+                         "fewer than half, the old rows are kept")
+        raise OvalFormatError(
+            f"the {kind} OVAL feed for {release} has {stats.rows} usable rows, fewer than "
+            f"half the {held} rows the store holds; refusing it, the old rows are kept")
+    _check_rss(rss_limit_bytes, stats)
+
+
 def stream_import_oval_xml(
     fp,
     store: VulnStore,
@@ -313,45 +453,9 @@ def stream_import_oval_xml(
             parent = stack[-1] if stack else None
             if parent is None or _local(parent.tag) not in _SECTIONS:
                 continue
-            tag = _local(elem.tag)
-            ident = _attr(elem, "id")
-            if tag == "dpkginfo_object" and ident:
-                name_elem = _first(elem, "name")
-                name = _text(name_elem)
-                var_ref = _attr(name_elem, "var_ref") if name_elem is not None else None
-                if name:
-                    objects[ident] = ("name", name)
-                elif var_ref:
-                    objects[ident] = ("var", var_ref)
-            elif tag == "constant_variable" and ident:
-                values = [v for child in elem if _local(child.tag) == "value"
-                          if (v := _text(child))]
-                if values:
-                    variables[ident] = values
-            elif tag == "dpkginfo_state" and ident:
-                states[ident] = [(_attr(e, "operation"), _text(e)) for e in _children(elem, "evr")]
-            elif tag == "dpkginfo_test" and ident:
-                object_ref = None
-                state_ref = None
-                for child in list(elem):
-                    child_tag = _local(child.tag)
-                    if child_tag == "object":
-                        object_ref = _attr(child, "object_ref")
-                    elif child_tag == "state":
-                        state_ref = _attr(child, "state_ref")
-                tests[ident] = (object_ref, state_ref)
-            elif tag == "definition":
-                if (_attr(elem, "class") or "").lower() == "inventory" and ident:
-                    inventory.add(ident)
-                collected = _collect_definition(elem)
-                if collected == "skip":
-                    stats.skipped_definitions += 1
-                elif collected == "drop":
-                    stats.dropped_uninterpretable += 1
-                elif collected == "bad-cve":
-                    bad_cve = True
-                elif collected is not None:
-                    definitions.append(collected)
+            if _collect_section_element(elem, objects, variables, states, tests, definitions,
+                                   inventory, stats):
+                bad_cve = True
             elem.clear()
             parent.remove(elem)
 
@@ -373,60 +477,12 @@ def stream_import_oval_xml(
         # rows go straight to SQLite (store.add_oval_feed_row merges repeats there), so the
         # feed's (package, cve) rows are never held in Python
         store.begin_oval_feed(release, kind)
-        for n, (cve_ids, usn_id, test_refs, extends, cls) in enumerate(definitions, 1):
-            if n % RSS_CHECK_EVERY == 0:
-                _check_rss(rss_limit_bytes, stats)
-            # only the release applicability check (an inventory definition) can be evaluated:
-            # this feed is already the release's; any other extend_definition is not modelled
-            if any(not (applies and ref in inventory) for ref, applies in extends):
-                stats.dropped_uninterpretable += 1
-                continue
-            packages: dict[str, str | None] = {}
-            nofix: set[str] = set()          # packages with an existence-only test
-            interpretable = True
-            for test_ref in test_refs:
-                resolved = _package_and_fix(test_ref, tests, objects, states, variables)
-                if resolved is None:
-                    interpretable = False
-                    break
-                names, fixed, existence_only = resolved
-                for package in names:
-                    packages[package] = highest_fix(packages.get(package), fixed)
-                    if existence_only and cls == "vulnerability":
-                        nofix.add(package)
-            if not interpretable or not packages:
-                stats.dropped_uninterpretable += 1
-                continue
-            for package, fixed in packages.items():
-                # a known fix beats "no fix released", which beats "unverified"
-                status = ("vulnerable" if fixed is not None
-                          else "vulnerable-nofix" if package in nofix else "unverified")
-                for cve_id in cve_ids:
-                    store.add_oval_feed_row(kind, OvalPackageState(
-                        release=release, package=package, cve_id=cve_id, fixed_version=fixed,
-                        usn_id=usn_id, status=status))
+        _write_definition_rows(store, definitions, tests, objects, states, variables, inventory,
+                               release=release, kind=kind, stats=stats,
+                               rss_limit_bytes=rss_limit_bytes)
         definitions.clear()
-        _check_rss(rss_limit_bytes, stats)
-        stats.rows, stats.nofix_rows, stats.unverified_rows = store.finish_oval_feed(release,
-                                                                                    kind)
-        if stats.rows == 0:
-            # Every definition was dropped as uninterpretable: refuse the same way. The rollback
-            # below restores the rows begin_oval_feed deleted and the oval_package_states rebuild.
-            stats.refused = "every definition was uninterpretable"
-            raise OvalFormatError(
-                f"no interpretable definitions in the {kind} OVAL feed for {release}")
-        if stats.rows * 2 < held:
-            # NEXT 518: a truncated-but-valid file must not replace the feed's rows and make the
-            # definitions it did not carry look freshly checked. The rollback below restores the
-            # rows begin_oval_feed deleted and the oval_package_states rebuild.
-            # F5: stats.rows is the refused file's count, not the feed's; say both counts and
-            # that the held rows are kept.
-            stats.refused = (f"file: {stats.rows} usable rows; store holds {held}; "
-                             "fewer than half, the old rows are kept")
-            raise OvalFormatError(
-                f"the {kind} OVAL feed for {release} has {stats.rows} usable rows, fewer than "
-                f"half the {held} rows the store holds; refusing it, the old rows are kept")
-        _check_rss(rss_limit_bytes, stats)
+        _finish_oval_feed(store, stats, release=release, kind=kind, held=held,
+                          rss_limit_bytes=rss_limit_bytes)
         store.commit_batch()
     except BaseException:
         store.rollback_batch()
