@@ -291,9 +291,10 @@ def test_the_context_holds_exactly_the_keys_the_template_asks_for(tmp_path, site
                         "versions_not_exact",                                 # NEXT 168 R3: page 5's FIX 2 count
                         "ai_cited",                                           # NEXT 168 R6: the cited AI slots
                         "kev_first",                                         # NEXT 465: KEV-first block
-                        "feed_ages",                                        # NEXT 439: cover feed ages
-                        "unknown_reasons",                                  # NEXT 496: fixed reason per unknown device
-                        "unknown_reason_counts"}                                         # NEXT 439: cover feed ages
+                        "feed_ages",                                         # NEXT 439: cover feed ages
+                        "fragile_counts",                                    # NEXT 509: one definition per fragile count
+                        "unknown_reasons",                                   # NEXT 496: fixed reason per unknown device
+                        "unknown_reason_counts"}                             # NEXT 496: per-reason counts
 
 
 def test_meta_describes_the_run_in_the_site_timezone(tmp_path, site):
@@ -367,7 +368,7 @@ def test_the_summary_lists_worst_findings_then_coverage_then_alerts(tmp_path, si
     assert ctx["summary_points"] == [
         "SMB signing not required: 1 device (FILE01)",
         "No Wazuh agent: 2 devices (CAM01, ADMIN)",
-        "0 medium, 0 low, 1 info findings",
+        "1 critical, 1 high, 0 medium, 0 low, 1 info findings",
         "These counts leave out what was not probed. 1 of 3 devices is fragile: left alone, port-listed only, never probed for versions, SMB, web, TLS or SSH",   # B9 items 1-3
         "1 of 3 devices run an active SIEM agent",
         "The SIEM raised 7 alerts about the scan"]
@@ -447,7 +448,7 @@ def test_the_summary_of_a_site_with_no_siem_says_that_instead_of_naming_a_siem(t
     assert points == [
         "SMB signing not required: 1 device (FILE01)",
         "No Wazuh agent: 2 devices (CAM01, ADMIN)",
-        "0 medium, 0 low, 1 info findings",
+        "1 critical, 1 high, 0 medium, 0 low, 1 info findings",
         "These counts leave out what was not probed. 1 of 3 devices is fragile: left alone, port-listed only, never probed for versions, SMB, web, TLS or SSH",   # B9 items 1-3
         "No SIEM is configured for this site"]
     assert not [p for p in points if "SIEM agent" in p or "SIEM alerts" in p], points
@@ -463,7 +464,7 @@ def test_the_summary_of_a_site_with_no_siem_still_reports_what_the_scan_saw(tmp_
     make_site(none_root, name="none-site", siem=NO_SIEM)
     none = build_ctx(tmp_path / "run-none-summary2", load_site("none-site", root=none_root))
     assert none["summary_points"][1] == "No Wazuh agent: 2 devices (CAM01, ADMIN)"
-    assert none["summary_points"][2] == "0 medium, 0 low, 1 info findings"
+    assert none["summary_points"][2] == "1 critical, 1 high, 0 medium, 0 low, 1 info findings"
     unsited = build_ctx(tmp_path / "run-unsited-summary", None)["summary_points"]
     assert unsited[-2:] == ["1 of 3 devices run an active SIEM agent",
                             "The SIEM raised 7 alerts about the scan"]
@@ -707,7 +708,7 @@ def test_a_summary_point_that_names_five_devices_cuts_the_list_with_an_ellipsis(
                           "rule_errors": []}})
     assert ctx["summary_points"] == [
         "Remote desktop exposed: 5 devices (N02, N03, N04…)",
-        "0 medium, 0 low, 0 info findings",
+        "1 critical, 0 high, 0 medium, 0 low, 0 info findings",
         "0 of 5 devices run an active SIEM agent",
         "SIEM alerts were not checked"]
 

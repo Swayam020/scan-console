@@ -310,8 +310,11 @@ def _summary_points(findings: list[dict], kpis: dict, siem_configured: bool = Tr
                 led.append(f)
         worst = [f for f in worst if not any(f is g for g in led)]
     points += [_finding_point(f) for f in worst]
+    # NEXT 509 (D6): the line used to name only medium, low and info, so a run with a High read
+    # "7 medium, 5 low, 0 info" and looked like it dropped it. Every level, always, in one line.
     sev = kpis["findings_by_severity"]
-    points.append(f"{sev['medium']} medium, {sev['low']} low, {sev['info']} info findings")
+    points.append(f"{sev.get('critical', 0)} critical, {sev.get('high', 0)} high, "
+                  f"{sev.get('medium', 0)} medium, {sev.get('low', 0)} low, {sev.get('info', 0)} info findings")
     if kpis.get("scope_note"):
         points.append(f"These counts leave out what was not probed. {kpis['scope_note']}")
     if not siem_configured:
@@ -841,6 +844,30 @@ def auto_rows(run: RunState, nets: tuple) -> list[dict]:
     return out
 
 
+def fragile_count_lines(run: RunState, devices: list[dict], kpis: dict) -> list[str]:
+    """NEXT 509 (D6): the report's fragile counts, each with its own definition, and the stage
+    counts that look like them but count ADDRESSES, not devices. "7 left alone", "18 fragile",
+    run.json's auto_fragile_count 19 and versions' fragile_skipped 17 are four different units;
+    this is the one place that names them. No new claim: every number is read from the run."""
+    whole = kpis.get("fragile", 0)
+    partly = kpis.get("partly_fragile", 0)
+    if not whole and not partly:
+        return []
+    out = [f"{whole} fragile devices with every address left alone"
+           + (f"; {partly} more devices with only some addresses left alone "
+              f"({kpis.get('partly_left', 0)} addresses)" if partly else "")
+           + "."]
+    if isinstance(run.auto_fragile, dict):
+        out.append(f"{len(run.auto_fragile)} addresses judged fragile by the scanner in this run.")
+    versions = run.stages.get("versions")
+    counts = versions.counts if versions is not None else None
+    if isinstance(counts, dict) and isinstance(counts.get("fragile_skipped"), int):
+        out.append(f"{counts['fragile_skipped']} fragile addresses with open ports skipped by the "
+                   "versions step.")
+    out.append("Addresses are not devices: one device can have several addresses.")
+    return out
+
+
 def _auto_method(run: RunState, devices: list[dict], site: Site | None, partly: frozenset = frozenset()) -> dict | None:
     """What section 7 says about auto-fragile hosts; None for a run that never classified (older
     than schema 1.2), which keeps the one-count sentence and makes no new claim."""
@@ -1359,6 +1386,8 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
                        not_exact=vulns.load_version_not_exact(run_dir), hv_rows=hv_rows,
                        httpx_missing=not (run_dir / "httpx.json").exists(), run_dir=run_dir)
         ctx.update(_main_blocks(run, run_dir, site, devices, report, rows, vctx, ctx["kpis"], ctx["scan_gaps"]))
+        # NEXT 509 (D6): one definition per fragile count, with the difference named
+        ctx["fragile_counts"] = fragile_count_lines(run, devices, ctx["kpis"])
         # NEXT 410: the management points lead with the plan's critical/high items, in its order
         ctx["summary_points"] = (_summary_points(ctx["findings"], ctx["kpis"], ctx["coverage"]["siem_configured"],
                                                  plan_items=ctx["plan"]["items"])
