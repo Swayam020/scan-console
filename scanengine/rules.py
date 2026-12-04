@@ -442,8 +442,8 @@ def matches(device: dict, when: dict, critical: bool = False) -> bool:
             "vendor_regex": lambda: bool(re.search(want, device["vendor"] or "")),
             # NEXT 494 r1: role rules only (ROLE_ONLY). No vendor at all is not a network-maker card, so the
             # negative holds (the positive vendor_regex is what a maker rule needs).
-            "vendor_not_regex": lambda: not any(re.search(w, device["vendor"] or "")
-                                                for w in (want if isinstance(want, list) else [want])),
+            "vendor_not_regex": lambda want=want: not any(re.search(w, device["vendor"] or "")
+                                                          for w in (want if isinstance(want, list) else [want])),
             "product_regex": lambda: any(re.search(want, p["product"] or "") for p in device["ports"]),
             "role_in": lambda: device["role"] in want,
             # present = an active agent; an installed one that stopped reporting is absent here,
