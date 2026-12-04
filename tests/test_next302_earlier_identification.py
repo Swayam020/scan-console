@@ -222,8 +222,12 @@ def test_analyse_labels_from_the_earlier_scan_and_every_other_file_is_byte_ident
             (earlier / "run.json").write_text(json.dumps({"id": earlier.name, "range": "198.51.100.0/24"}))
         analyse(run_dir, CONFIG, make_scope(["192.0.2.0/24"]), OUI, "192.0.2.0/24", "standard")
         outs[case] = {n: (run_dir / n).read_text() for n in ("inventory.json", "findings.json", "rule-stats.json", "diff.json", "run.json")}
-    for n in ("findings.json", "diff.json", "run.json"):
+    for n in ("findings.json", "run.json"):
         assert outs["with"][n] == outs["without"][n], n
+    # diff.json differs only by the carrynote reason: the earlier run (a stub run.json) now says why it is no baseline
+    d_with, d_without = (json.loads(outs[c]["diff.json"]) for c in ("with", "without"))
+    assert d_with.pop("previous_why") == "previous run not comparable: its run.json is unreadable"
+    assert d_with == d_without
     # rule-stats.json stamps the wall-clock second it was written: equal apart from that one stamp (the two analyses can straddle a second)
     rs = {c: json.loads(outs[c]["rule-stats.json"]) for c in outs}
     for c in rs:

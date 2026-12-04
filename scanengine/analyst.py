@@ -64,7 +64,8 @@ def _gaps(ctx: dict, devices: list[dict]) -> list[str]:
         else:   # a run from before the split: do not call every carried line a web finding
             gaps.append(head + f"{wc['findings']} finding(s) were carried forward from that run")
     if ctx["changes"] is None:
-        gaps.append("no previous run to compare with: what changed is unknown")
+        why = ctx.get("changes_gap")
+        gaps.append(f"{why}: what changed is unknown" if why else "no previous run to compare with: what changed is unknown")
     gaps += [f"engine warning: {w}" for w in ctx["warnings"]]
     gaps += [f"rule error (that rule did not run): {e}" for e in ctx["rule_errors"]]
     return gaps

@@ -678,6 +678,25 @@ def test_a_run_with_nothing_to_compare_against_says_so(tmp_path, site, diff):
     assert FIRST_RUN in body
 
 
+GAP_WHY = "previous run not comparable: its web stage failed"
+
+
+def test_a_run_whose_previous_run_is_no_baseline_says_why(tmp_path, site):
+    """diff.json's previous_why (the engine's own words) replaces "First comparable run" in section 5."""
+    diff = {"previous": None, "previous_why": GAP_WHY, "new": [], "gone": [], "changes": [], "agents": None}
+    body = changes_since(render_main(build_ctx(tmp_path, site, over={"diff.json": diff})))
+    assert "Previous run not comparable: its web stage failed — nothing to compare" in body
+    assert FIRST_RUN not in body
+
+
+@pytest.mark.parametrize("why", ["previous run not comparable: 192.0.2.5 secret", "its web stage failed", 7,
+                                 "previous run not comparable: its bogus stage failed", "<script>x</script>"])
+def test_an_odd_previous_why_falls_back_to_first_comparable_run(tmp_path, site, why):
+    diff = {"previous": None, "previous_why": why, "new": [], "gone": [], "changes": [], "agents": None}
+    body = changes_since(render_main(build_ctx(tmp_path, site, over={"diff.json": diff})))
+    assert FIRST_RUN in body and "not comparable" not in body and "192.0.2.5 secret" not in body
+
+
 # --- 6 recommended actions ---------------------------------------------------------------------
 
 def test_the_fix_list_ranks_the_two_fixes_worst_first_with_their_device_counts(html):

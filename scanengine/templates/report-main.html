@@ -323,7 +323,7 @@ annotated is unknown:</p>
 {% if changes.agents %}<li>Agent coverage: {{ changes.agents.before }} agented before, {{ changes.agents.after }} now</li>{% endif %}
 </ul>
 {% else %}
-<p>First comparable run — nothing to compare</p>
+<p>{% if changes_gap %}{{ changes_gap | capitalize }} — nothing to compare{% else %}First comparable run — nothing to compare{% endif %}</p>
 {% endif %}
 <h2>Seen by your monitoring</h2>
 {% if not coverage.siem_configured %}
