@@ -276,7 +276,9 @@ NETWORK_ROLES = ("firewall", "switch", "access-point", "router", "network-device
 SERVER_ROLES = ("domain-controller", "pam-vault", "jump-server", "linux", "nas", "website", "mail-gateway", "vpn-gateway",
                 "esxi-host")
 ENDPOINT_ROLES = ("apple-mobile", "apple-computer")   # NEXT 332, 344: a confirmed iPhone/iPad or Mac (feed.js ENDPOINT_ROLES, the twin)
-CLASS_WORD = {"endpoint": "Endpoint", "server": "Server", "network": "Network device", "iot": "Printer or camera"}
+CLASS_WORD = {"endpoint": "Endpoint", "server": "Server", "network": "Network device", "iot": "Printer or camera",
+              # NEXT 497: an SMB/NTLM build shared by a client and a Server SKU: neither word is knowable, so neutral
+              "windows": "Windows"}
 _SERVER_OS = re.compile(r"server", re.IGNORECASE | re.ASCII)   # as JS /server/i: no "ſ" folding (review 2365e647 NIT-1)
 _WORKSTATION_OS = re.compile(r"Windows (7|8|8\.1|10|11)\b", re.IGNORECASE | re.ASCII)
 
@@ -342,9 +344,11 @@ def class_word(role: str, device: dict) -> str | None:
         cls = "server"
     elif role == "windows":
         smb_os, wazuh_os = _os_of(device, "smb"), _os_of(device, "wazuh")
-        cls = "server" if _SERVER_OS.search(f"{smb_os} {wazuh_os}") else "endpoint"
-        if cls == "server" and _WORKSTATION_OS.search(smb_os or wazuh_os):
-            cls = "endpoint"
+        os_text = f"{smb_os} {wazuh_os}"
+        # NEXT 497: nxc writes "Windows 10 / Server 2019 Build 17763" for a build shared by client and Server SKUs: both
+        # names, so neither Endpoint nor Server is knowable; the neutral "Windows". Client only stays Endpoint, Server only
+        # Server (one reading may name the client and the other the Server: still ambiguous, so still neutral).
+        cls = ("windows" if _WORKSTATION_OS.search(os_text) else "server") if _SERVER_OS.search(os_text) else "endpoint"
     elif role in ("printer", "camera"):
         cls = "iot"
     elif role in ENDPOINT_ROLES:

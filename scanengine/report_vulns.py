@@ -26,6 +26,7 @@ anything about, capped at APPENDIX_CAP like the other appendix lists. The uncapp
 tables, and of the per-host view, lives in the `annex` block so the technical annex can list every
 row the main pages leave out (NEXT 469).
 """
+from scanengine import devname
 from scanengine.scope import ip_key
 from scanengine.text import plural
 from scanengine.vulnkb.model import (BANNER_ONLY, DISPUTED, NOFIX, NOT_SERVER, POSSIBLE_STATUSES,
@@ -234,8 +235,7 @@ def _full(rows: list) -> dict:
 
 
 def _device_name(device: dict) -> str:
-    n = device.get("names") or {}
-    return n.get("netbios") or n.get("rdp") or (n.get("tls") or [""])[0] or device["id"]
+    return devname.best_name(device) or device["id"]
 
 
 def _stage_counts(stage) -> dict:
@@ -579,7 +579,10 @@ def summary_point(v: dict | None) -> str | None:
     if not v or v.get("status") != "done" or "shown" not in v:
         return None
     # NEXT 379: a positive count is shown even then (only a broken KB has both: KEV rows and no dated list)
-    kev = KEV_NOT_CHECKED_LINE if v.get("kev_unlisted") and not v.get("kev") else f"{v['kev']} known-exploited"
+    # NEXT 499: this point counts confirmed/likely CVE rows (the same CVE on two devices is 2), not the cover's
+    # per-CVE-per-device figure, so the noun says "match": "N known-exploited matches" is not the cover's figure
+    kev = (KEV_NOT_CHECKED_LINE if v.get("kev_unlisted") and not v.get("kev")
+           else f"{plural(v['kev'], 'known-exploited match', 'known-exploited matches')}")
     text = f"{plural(v['shown'], 'CVE')} matched on {plural(v['devices'], 'device')} ({kev})"
     lead = _tier_lead(v)
     if lead:

@@ -129,7 +129,10 @@ def fetch_kev(
         cond = store.condition("kev", KEV_JSON, now=datetime.now(timezone.utc))
         result = http_get(KEV_JSON, dest=dest, max_bytes=KEV_MAX_BYTES, **condition_kwargs(cond))
         if result.unchanged:
-            return unchanged_meta(store, "kev", cond)
+            meta = unchanged_meta(store, "kev", cond)
+            # NEXT 470: a 304 is a successful check; the feed's own data (and its meta date) stay as they were
+            store.set_feed_check("kev", datetime.now(timezone.utc).isoformat())
+            return meta
         store.drop_validator("kev")          # r1: a changed file; a failed import is never "unchanged" later
         # the licence first, then the rows and the meta in one transaction, so a licence
         # failure leaves no KEV rows without a meta row (fix wave 3 item 14)
@@ -151,6 +154,9 @@ def fetch_kev(
             validator_url=validator_url(result, KEV_JSON),
         )
         store.set_meta(meta)
+        # NEXT 470 (pen ruling 1): the check stamp joins the rows and the meta in this one transaction, so a
+        # rollback leaves neither the feed's data nor its stamp
+        store.set_feed_check("kev", datetime.now(timezone.utc).isoformat())
         store.commit_batch()
     except Exception:
         store.rollback_batch()

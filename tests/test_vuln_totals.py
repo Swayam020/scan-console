@@ -91,7 +91,7 @@ def test_kev_counts_rows_not_ids():
 
 def test_summary_counts_kev_rows():
     point = summary_point(vulns_context([KEV_A, KEV_B], DEVICES, StageState(state="done", counts={}), ruled_out=[]))
-    assert "2 CVEs matched on 2 devices (2 known-exploited)" in point
+    assert "2 CVEs matched on 2 devices (2 known-exploited matches)" in point
 
 
 def test_the_host_kev_badge_is_confirmed_plus_likely_only():

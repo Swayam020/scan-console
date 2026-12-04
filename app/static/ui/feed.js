@@ -31,6 +31,9 @@ export const worstSeverity = (list) => list.slice().sort((a, b) => severityRank(
 export const ASSET_CLASSES = [
   { id: 'endpoint', label: 'Endpoints', one: 'Endpoint', says: 'Laptops and desktops' },
   { id: 'server', label: 'Servers', one: 'Server', says: 'Servers, domain controllers and storage' },
+  // NEXT 497: a build number shared by a client and a Server SKU ("Windows 10 / Server 2019 Build 17763") is neither
+  // knowable: the neutral word, its own class so Live's groups and counts stay honest too
+  { id: 'windows', label: 'Windows', one: 'Windows', says: 'Windows PCs and servers on a build shared by both' },
   { id: 'network', label: 'Network devices', one: 'Network device', says: 'Firewalls, switches and access points' },
   { id: 'iot', label: 'Printers and cameras', one: 'Printer or camera', says: 'Printers, cameras and recorders' },
   { id: 'internet', label: 'Internet-facing', one: 'Internet-facing service', says: 'Services on the public addresses you approved, as the inside scan saw them' },
@@ -84,12 +87,72 @@ function classOf(rec, service) {
   const role = rec.role || 'unknown';
   if (NETWORK_ROLES.includes(role)) return 'network';
   if (SERVER_ROLES.includes(role)) return 'server';
-  if (role === 'windows') return /server/i.test(`${rec.smb?.os || ''} ${rec.wazuh?.os || ''}`) ? 'server' : 'endpoint';
+  // NEXT 497: a client name AND "Server" in the OS text is a build shared by both SKUs: neither word is knowable, so
+  // the neutral class. Only one of the two names keeps the old words (client -> endpoint, Server -> server).
+  if (role === 'windows') {
+    const os = `${rec.smb?.os || ''} ${rec.wazuh?.os || ''}`;
+    return /server/i.test(os) ? (/Windows (7|8|8\.1|10|11)\b/i.test(os) ? 'windows' : 'server') : 'endpoint';
+  }
   if (role === 'printer' || role === 'camera') return 'iot';
   if (ENDPOINT_ROLES.includes(role)) return 'endpoint';
   return 'unknown';
 }
-const bestName = (rec) => rec.names?.netbios || rec.names?.rdp || (rec.names?.tls || [])[0] || '';
+// NEXT 397: twin of scanengine/devname.best_name: a name that is only a service word of the device's own ports ("jgroups") is no name
+const serviceWords = (rec) => new Set((Array.isArray(rec.ports) ? rec.ports : []).map((p) => (typeof p?.service === 'string' ? p.service.trim().replace(/\?+$/, '').toLowerCase() : '')).filter(Boolean));
+// NEXT 505: twin of scanengine/devname.py: a certificate CN is a device name only when it looks like a host name and is not
+// a known product/service string ("AnyDesk Client", "JGroups", "Wazuh Manager"). Keep PRODUCT_NAMES and looksLikeHostName
+// in step with the Python twins; tests/test_next505_cert_cn_names.py pins them.
+const PRODUCT_NAMES = [
+  'AnyDesk', 'AnyDesk Client', 'TeamViewer', 'RustDesk', 'RealVNC', 'TightVNC', 'UltraVNC', 'VNC Server',
+  'Chrome Remote Desktop', 'Splashtop', 'LogMeIn', 'GoToMyPC', 'ScreenConnect', 'ConnectWise', 'Dameware', 'Radmin',
+  'Remote Desktop', 'BeyondTrust', 'CyberArk', 'Thycotic', 'Delinea', 'Wazuh', 'Wazuh Manager', 'Wazuh Agent',
+  'Wazuh Dashboard', 'Wazuh Indexer', 'Wazuh Server', 'Wazuh API', 'Wazuh Cluster', 'Wazuh REG', 'Elastic Agent',
+  'Elastic Fleet', 'Elastic Fleet Server', 'Elasticsearch', 'Kibana', 'Logstash', 'Beats', 'Splunk',
+  'Splunk Forwarder', 'Splunk Universal Forwarder', 'Grafana', 'Grafana Loki', 'Prometheus', 'Alertmanager',
+  'OpenTelemetry Collector', 'Fluentd', 'Fluent Bit', 'Apache', 'Apache httpd', 'Apache HTTP Server',
+  'Apache Tomcat', 'Tomcat', 'Apache Coyote', 'nginx', 'Microsoft-IIS', 'IIS', 'lighttpd', 'Jetty', 'JBoss',
+  'WildFly', 'WebLogic', 'WebSphere', 'GlassFish', 'Node.js', 'Express', 'OpenSSL', 'HAProxy', 'Envoy', 'Traefik',
+  'Caddy', 'Gunicorn', 'uWSGI', 'Phusion Passenger', 'Cherokee', 'JGroups', 'OpenSSH', 'Dropbear', 'vsftpd',
+  'ProFTPD', 'Pure-FTPd', 'FileZilla Server', 'Postfix', 'Dovecot', 'Exim', 'Sendmail', 'BIND', 'dnsmasq', 'Unbound',
+  'PowerDNS', 'Squid', 'Varnish', 'WinGate', 'Kerio', 'JGroups Cluster', 'MySQL', 'MariaDB', 'PostgreSQL',
+  'Microsoft SQL Server', 'SQL Server', 'Oracle Database', 'Redis', 'MongoDB', 'Memcached', 'CouchDB', 'Cassandra',
+  'ScyllaDB', 'Neo4j', 'RabbitMQ', 'Apache Kafka', 'Kafka', 'Apache ZooKeeper', 'ZooKeeper', 'VMware', 'VMware ESXi',
+  'VMware vCenter', 'vCenter Server', 'ESXi', 'Proxmox', 'Proxmox Virtual Environment', 'Hyper-V',
+  'Microsoft Hyper-V', 'XenServer', 'Citrix Hypervisor', 'Nutanix', 'Nutanix Prism', 'QEMU', 'KVM', 'VirtualBox',
+  'Docker', 'Docker Engine', 'containerd', 'Kubernetes', 'Kubernetes API', 'etcd', 'HashiCorp Nomad', 'Portainer',
+  'Tenable Nessus', 'Nessus', 'Cloudera Manager', 'Streamlit', 'Milvus', 'Ray', 'FortiGate', 'Fortinet', 'Sophos',
+  'Sophos Firewall', 'SonicWall', 'pfSense', 'OPNsense', 'MikroTik', 'RouterOS', 'UniFi', 'UniFi Network',
+  'Ubiquiti', 'EdgeOS', 'EdgeRouter', 'Cisco', 'Cisco IOS', 'Juniper', 'Junos', 'Palo Alto', 'GlobalProtect',
+  'Check Point', 'WatchGuard', 'DrayTek', 'Zyxel', 'TP-Link', 'Netgear', 'Aruba', 'Ruckus', 'Hikvision', 'Dahua',
+  'Axis', 'Axis Communications', 'Avigilon', 'Hanwha', 'Uniview', 'Vivotek', 'Mobotix', 'CP Plus', 'HP LaserJet',
+  'HP OfficeJet', 'HP DeskJet', 'HPE', 'Hewlett Packard Enterprise', 'Brother', 'Canon', 'Kyocera', 'Ricoh', 'Xerox',
+  'Konica Minolta', 'Lexmark', 'Epson', 'Sharp', 'Zebra', 'Pantum', 'OKI', 'Fujifilm',
+];
+const productKey = (value) => String(value).toLowerCase().replace(/[^a-z0-9]+/g, '');
+const PRODUCT_KEYS = new Set(PRODUCT_NAMES.map(productKey));
+const PRODUCT_VERSION = /^(.*?)[\s/_]+v?[0-9]+(?:\.[0-9]+)*[A-Za-z0-9.+_-]*(?:[\s/].*)?$/i;
+const isProductName = (value) => {
+  if (typeof value !== 'string' || !value.trim()) return false;
+  const text = value.trim();
+  if (PRODUCT_KEYS.has(productKey(text))) return true;
+  const m = PRODUCT_VERSION.exec(text);
+  return !!(m && PRODUCT_KEYS.has(productKey(m[1])));
+};
+const LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+const looksLikeHostName = (value) => {
+  if (typeof value !== 'string' || value !== value.trim()) return false;
+  const text = value;
+  // eslint-disable-next-line no-control-regex
+  if (!text || text.length > 253 || /[\u0000-\u001f\u007f]/.test(text)) return false;
+  const labels = text.split('.');
+  return labels.every((label) => LABEL.test(label)) && !labels.every((label) => /^\d+$/.test(label));
+};
+const bestName = (rec) => {
+  const words = serviceWords(rec), tls = Array.isArray(rec.names?.tls) ? rec.names.tls : [];
+  const own = [rec.names?.netbios, rec.names?.rdp].find((x) => typeof x === 'string' && x.trim() && !words.has(x.trim().toLowerCase()));
+  if (own) return own;
+  return tls.find((x) => typeof x === 'string' && x.trim() && !words.has(x.trim().toLowerCase()) && looksLikeHostName(x) && !isProductName(x)) || '';
+};
 // NEXT 432 N5: as scanengine/inventory.py agent_status / agent_status_text: any status word but the register's four is
 // `unknown` (never active, never "not reporting"), shown with the word cut to 40 characters, anything unprintable as '?';
 // a record with no status at all predates statuses (only active agents were mapped then)

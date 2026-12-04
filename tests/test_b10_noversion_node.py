@@ -218,8 +218,8 @@ def test_3b_every_page_says_why_not_just_not_checked():
     # the drawer: its line, its level words and the list's cell
     fr = read("frame.js")
     assert "held ? held.why : model.deviceWhy(v, feed.state, model.uncheckedWhy(feed.state))" in fr
-    assert "st === 'not-checked' ? model.notCheckedWord(v, feed.state, heldWords(PAGE_CTX)?.why) : NOT_DONE_NONE[st]" in fr
-    assert "st === 'not-checked' ? `<span class=\"muted\">${model.notCheckedWord(v, feed.state, heldWords(PAGE_CTX)?.why)}</span>` : minibar(v)" in fr
+    assert "st === 'not-checked' ? esc(model.notCheckedWord(v, feed.state, heldWords(PAGE_CTX)?.why)) : NOT_DONE_NONE[st]" in fr
+    assert "st === 'not-checked' ? `<span class=\"muted\">${esc(model.notCheckedWord(v, feed.state, heldWords(PAGE_CTX)?.why))}</span>` : minibar(v)" in fr
     # the light (tooltip + card) and the older 2D flow carry the flag from the rec
     sc = read("dash/atlas/scene.js")
     assert "nover: M.noVersionRead(v, s) ? (hw || M.noVersionWhy(s)) : status === 'not-checked' ? hw : ''," in sc and "${r.nover ? `: ${r.nover}` : ''}" in sc
