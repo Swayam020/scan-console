@@ -492,16 +492,22 @@ def test_oval_id_pattern_rejects_non_canonical_ref_ids(tmp_path, ref_id):
 
 
 def test_epss_id_pattern_rejects_long_and_non_ascii_ids(tmp_path):
-    """F4: an 8-digit sequence is not canonical (regex bounds the digit run); Unicode digits no."""
+    """F4, updated by NEXT 537 (pen ruling Q1): 8 digits are canonical now; a sequence past the
+    new upper bound and Unicode digits stay refused.
+
+    The bound moved from 7 to 8 because NEXT 537 goal 2 decided that 8-digit CVE sequences
+    are kept (acceptance test_d_epss). A 20-digit sequence is still junk, and the fullwidth
+    digit id is refused exactly as before."""
     store = _store(tmp_path)
     try:
-        for bad in ("CVE-2026-12345678,0.5,0.5", "CVE-００００-１２３４,0.5,0.5"):
+        for bad in ("CVE-2026-" + "1" * 20 + ",0.5,0.5", "CVE-００００-１２３４,0.5,0.5"):
             with pytest.raises(ValueError, match="usable score rows"):
                 epss.stream_import_epss_csv(io.BytesIO(_epss_csv([bad])), store)
         assert _count(store) == 0
         rows, _, _ = epss.stream_import_epss_csv(
-            io.BytesIO(_epss_csv(["CVE-2026-1234567,0.5,0.5"])), store)
+            io.BytesIO(_epss_csv(["CVE-2026-12345678,0.5,0.5"])), store)
         assert rows == 1
+        assert store.get_epss("CVE-2026-12345678") is not None
     finally:
         store.close()
 
