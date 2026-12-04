@@ -1,0 +1,110 @@
+{
+ "files": {
+  "app/feedview.py": {
+   "LONG-FUNC": 1
+  },
+  "app/web_analyst.py": {
+   "B904": 3
+  },
+  "app/web_brand.py": {
+   "B904": 1
+  },
+  "app/web_runs.py": {
+   "B904": 3
+  },
+  "app/web_scans.py": {
+   "B008": 1,
+   "LONG-FUNC": 1
+  },
+  "scanengine/analyse.py": {
+   "F811": 13
+  },
+  "scanengine/autofragile.py": {
+   "B023": 4
+  },
+  "scanengine/cli.py": {
+   "LONG-FUNC": 4
+  },
+  "scanengine/client_words.py": {
+   "B905": 1
+  },
+  "scanengine/engagement.py": {
+   "B905": 1
+  },
+  "scanengine/estimate.py": {
+   "B905": 3
+  },
+  "scanengine/giveups.py": {
+   "B007": 1,
+   "B905": 1
+  },
+  "scanengine/guard.py": {
+   "B904": 2,
+   "B905": 1,
+   "LONG-FUNC": 1
+  },
+  "scanengine/hvwire.py": {
+   "LONG-FUNC": 1
+  },
+  "scanengine/nuclei_pass_a.py": {
+   "LONG-FUNC": 1
+  },
+  "scanengine/outside_fetch.py": {
+   "B905": 1
+  },
+  "scanengine/pipeline.py": {
+   "B023": 1,
+   "LONG-FUNC": 2
+  },
+  "scanengine/report_vulns.py": {
+   "F401": 1,
+   "LONG-FUNC": 1
+  },
+  "scanengine/rules.py": {
+   "B023": 18
+  },
+  "scanengine/site.py": {
+   "LONG-FUNC": 1
+  },
+  "scanengine/sitelock.py": {
+   "B904": 1
+  },
+  "scanengine/stages/ports.py": {
+   "B905": 1
+  },
+  "scanengine/stages/tls.py": {
+   "LONG-FUNC": 1
+  },
+  "scanengine/stages/versions.py": {
+   "B905": 2
+  },
+  "scanengine/stages/web.py": {
+   "LONG-FUNC": 1
+  },
+  "scanengine/template_safety.py": {
+   "B905": 1
+  },
+  "scanengine/tierfilter.py": {
+   "B905": 1
+  },
+  "scanengine/vulnkb/nvd.py": {
+   "F401": 1
+  },
+  "scanengine/vulnkb/oval.py": {
+   "LONG-FUNC": 1
+  },
+  "scanengine/vulnkb/update.py": {
+   "LONG-FUNC": 1
+  },
+  "scanengine/webcarry.py": {
+   "B905": 1,
+   "LONG-FUNC": 1
+  }
+ },
+ "max_function_lines": 100,
+ "paths": [
+  "scanengine",
+  "app"
+ ],
+ "ruff_select": "E9,F,B"
+}

@@ -1,0 +1,98 @@
+"""Code-quality ratchet: counts may stay or fall, never rise (tools/quality_ratchet.py)."""
+import importlib.util
+import json
+from pathlib import Path
+
+_SPEC = importlib.util.spec_from_file_location(
+    "quality_ratchet", Path(__file__).resolve().parents[1] / "tools" / "quality_ratchet.py"
+)
+qr = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(qr)
+
+CLOSURE = (
+    "def f():\n    out = []\n    for i in range(3):\n"
+    "        out.append(lambda: i)\n    return out\n"
+)
+LONG = "def big():\n" + "    print(1)\n" * 100
+
+
+def _tree(tmp_path, files):
+    for rel, text in files.items():
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    return tmp_path
+
+
+def test_measure_counts_rules_and_long_functions(tmp_path):
+    _tree(tmp_path, {"scanengine/a.py": CLOSURE + LONG, "scanengine/clean.py": "x = 1\n"})
+    got = qr.measure(tmp_path, ["scanengine"])
+    assert got == {"scanengine/a.py": {"B023": 1, qr.LONG: 1}}
+
+
+def test_function_of_exactly_100_lines_is_not_long(tmp_path):
+    _tree(tmp_path, {"app/a.py": "def ok():\n" + "    print(1)\n" * 99})
+    assert qr.measure(tmp_path, ["app"]) == {}
+
+
+def test_check_passes_when_equal_and_fails_on_rise(tmp_path):
+    root = _tree(tmp_path, {"app/a.py": CLOSURE})
+    base = qr.measure(root, ["app"])
+    assert qr.compare(base, base) == ([], [])
+    worse = {"app/a.py": {"B023": 2}}
+    errors, _ = qr.compare(base, worse)
+    assert errors and "app/a.py" in errors[0] and "B023" in errors[0]
+
+
+def test_new_file_with_any_finding_fails(tmp_path):
+    errors, _ = qr.compare({}, {"app/new.py": {"F401": 1}})
+    assert errors and "app/new.py" in errors[0]
+
+
+def test_new_rule_in_known_file_fails(tmp_path):
+    errors, _ = qr.compare({"app/a.py": {"B023": 1}}, {"app/a.py": {"B023": 1, "F811": 1}})
+    assert errors and "F811" in errors[0]
+
+
+def test_fall_reports_may_lower(tmp_path):
+    errors, notes = qr.compare({"app/a.py": {"B023": 3}}, {"app/a.py": {"B023": 1}})
+    assert errors == []
+    assert notes == ["ratchet: may lower baseline: app/a.py B023 3 -> 1"]
+
+
+def test_vanished_file_reports_may_lower():
+    errors, notes = qr.compare({"app/gone.py": {"F401": 2}}, {})
+    assert errors == [] and "app/gone.py" in notes[0]
+
+
+def test_main_check_and_update_cycle(tmp_path, capsys):
+    root = _tree(tmp_path, {"app/a.py": CLOSURE + CLOSURE.replace("def f", "def g")})
+    baseline = root / "quality-baseline.json"
+    args = ["--root", str(root), "--baseline", baseline, "--paths", "app"]
+    args = [str(a) for a in args]
+    # no baseline file yet: --init writes it
+    assert qr.main(args + ["--init"]) == 0
+    assert json.loads(baseline.read_text())["files"] == {"app/a.py": {"B023": 2}}
+    assert qr.main(args) == 0
+    # fix one: check passes with a note, update lowers
+    (root / "app/a.py").write_text(CLOSURE)
+    assert qr.main(args) == 0
+    assert "ratchet: may lower baseline" in capsys.readouterr().out
+    assert qr.main(args + ["--update"]) == 0
+    assert json.loads(baseline.read_text())["files"] == {"app/a.py": {"B023": 1}}
+    # rise: check fails, update refuses and leaves the file alone
+    (root / "app/a.py").write_text(CLOSURE + CLOSURE.replace("def f", "def g"))
+    assert qr.main(args) == 1
+    before = baseline.read_text()
+    assert qr.main(args + ["--update"]) == 1
+    assert baseline.read_text() == before
+
+
+def test_update_drops_cleaned_files(tmp_path):
+    root = _tree(tmp_path, {"app/a.py": CLOSURE})
+    baseline = root / "b.json"
+    args = ["--root", str(root), "--baseline", str(baseline), "--paths", "app"]
+    qr.main(args + ["--init"])
+    (root / "app/a.py").write_text("x = 1\n")
+    assert qr.main(args + ["--update"]) == 0
+    assert json.loads(baseline.read_text())["files"] == {}
