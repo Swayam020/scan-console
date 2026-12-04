@@ -1,0 +1,588 @@
+"""NEXT 343 T8 (spec v6 §2.2, §3, §5.1-5.4, §6; v6.1 §A-B; T7b r0 N5): the `fragile` stage, on the real Guard with the
+T7b test world (fake light-read wire, fake checks, fake nuclei and ping processes, a fake clock; no socket opens, no real
+tool runs). Devices: two Palo Alto boxes (infrastructure, the two pinned PAN-OS templates fit), three other network makers
+(infrastructure, no template fits), a camera maker (held: leave_alone) and a consumer router (truly_fragile).
+
+Every refusal path has its own test; the stage only asks, the guard decides. Also the three read-only guard accessors
+the stage needs (tiers_on, tier_reads, tier_entries). Documentation addresses only."""
+import ast
+import threading
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from helpers import make_ctx
+from scanengine import guard as guard_mod
+from scanengine import tiers, tierfilter
+from scanengine.grammar import Refused
+from scanengine.guard import Stopped, WindowEnded
+from scanengine.stages import fragile
+from test_next343_t7b_door import CAMD, DRAY, FW, PAN, PAN2, T1, T2, TPL, ZYX, audit, build, g, make, wire  # noqa: F401
+
+REPO = Path(__file__).resolve().parents[1]
+INFRA = (PAN, PAN2, FW, ZYX, DRAY)
+DOORS = ("lightread", "baseline", "health", "tiernuclei", "final_check", "tier_template_basis", "tier_entries",
+         "cap_tiers")
+
+
+@pytest.fixture(autouse=True)
+def one_at_a_time(monkeypatch):
+    """One device at a time unless a test says otherwise: the fake clock is shared, so the order is exact."""
+    monkeypatch.setattr(fragile, "PARALLEL_DEFAULT", 1)
+
+
+def ctx_of(g, **over):
+    ctx = make_ctx(g.ctx.run_dir, guard=g, scope=g.ctx.scope)
+    return replace(ctx, **over) if over else ctx
+
+
+def spy(g, monkeypatch, fail=None):
+    """Every door call, in order, as (name, *args); `fail(name, args)` may return an exception to raise instead."""
+    calls = []
+    for name in DOORS:
+        real = getattr(g, name)
+
+        def wrapped(*a, _real=real, _name=name, **k):
+            calls.append((_name, *a))
+            exc = fail(_name, a) if fail is not None else None
+            if exc is not None:
+                raise exc
+            return _real(*a, **k)
+        monkeypatch.setattr(g, name, wrapped)
+    return calls
+
+
+def names(calls, name):
+    return [c[1:] for c in calls if c[0] == name]
+
+
+def dev(counts, ip):
+    return next(d for d in counts[fragile.RECORD]["devices"] if ip in d["ips"])
+
+
+def reasons(d):
+    return [s["reason"] for s in d["steps_skipped"]]
+
+
+# --- the guard's three read-only accessors -------------------------------------------------------------------------------
+@pytest.mark.parametrize("value, on", [(True, True), (False, False), (1, False), ("True", False), (None, False)])
+def test_tiers_on_is_the_flag_read_at_call_time(tmp_path, monkeypatch, value, on):
+    g = make(tmp_path)
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", value)
+    assert g.tiers_on is on
+
+
+def test_tier_reads_is_the_builds_plan_per_device_and_a_copy(g, wire):
+    build(g)
+    reads = g.tier_reads()
+    assert reads[(PAN,)] == ((PAN, 22, "ssh"), (PAN, 443, "tls"), (PAN, 443, "http"), (PAN, 636, "tls"))
+    assert reads[(CAMD,)] == ()
+    reads.clear()
+    assert g.tier_reads()[(PAN,)]
+
+
+def test_tier_reads_is_empty_with_no_plan(g, wire):
+    assert g.tier_reads() == {}
+
+
+def test_tier_reads_is_empty_while_tiers_are_off(g, wire, monkeypatch):
+    build(g)
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
+    assert g.tier_reads() == {}
+
+
+def test_tier_reads_is_empty_once_the_plan_is_withdrawn(g, wire):
+    build(g)
+    g.hold_handoff()                                    # a hold after the build withdraws the plan for good
+    assert g.tier_reads() == {}
+
+
+def test_tier_entries_is_the_doors_own_run_list(g, wire):
+    build(g)
+    made = g.tier_entries()
+    assert type(made) is tuple and {e.path for e in made} == {T1, T2}
+    assert all(type(e) is tierfilter.TierTemplate for e in made)
+    assert g.tier_entries() == made and len(wire["probes"]) == 1          # made once
+
+
+def test_tier_entries_refused_while_tiers_are_off_and_no_probe_runs(g, wire, monkeypatch):
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
+    with pytest.raises(Refused, match="shadow mode"):
+        g.tier_entries()
+    assert wire["probes"] == []
+
+
+def test_tier_entries_refused_after_stop(g, wire):
+    g.stop()
+    with pytest.raises(Stopped):
+        g.tier_entries()
+    assert wire["probes"] == []
+
+
+def test_tier_entries_refused_on_a_list_error(g, wire):
+    wire["probe"] = ("Usage:\n  -j  jsonl\n", False)                 # no -omit-raw line
+    with pytest.raises(Refused, match="omit-raw"):
+        g.tier_entries()
+
+
+# --- what runs, in what order ----------------------------------------------------------------------------------------------
+def test_every_planned_read_then_deep_steps_then_the_final_check(g, wire, monkeypatch):
+    build(g)
+    calls = spy(g, monkeypatch)
+    result = fragile.run(ctx_of(g))
+    assert result.state == "done", result.reason
+    plan = g.tier_reads()
+    want = [r for ips, rs in plan.items() if ips != (CAMD,) for r in rs]
+    assert sorted(names(calls, "lightread")) == sorted(want)            # every planned read, once
+    order = [c[0] for c in calls]
+    last_read = max(i for i, n in enumerate(order) if n == "lightread")
+    assert all(i > last_read for i, n in enumerate(order) if n in ("baseline", "tiernuclei", "final_check"))
+    assert names(calls, "baseline") == [(PAN, 443), (PAN2, 443)]
+    assert names(calls, "tiernuclei") == [(PAN, 443, [T2, T1]), (PAN2, 443, [T2, T1])] or \
+        names(calls, "tiernuclei") == [(PAN, 443, [T1, T2]), (PAN2, 443, [T1, T2])]
+    assert names(calls, "final_check") == [(PAN,), (PAN2,)]
+    i = order.index("final_check")
+    assert order[i - 1] == "tiernuclei"                                  # right after the device's last step
+    assert result.counts["template_calls"] == 2 and result.counts["final_checks"] == 2
+    assert result.counts["tier_templates"] == 2
+
+
+def test_a_devices_reads_follow_the_plans_order(g, wire, monkeypatch):
+    build(g)
+    calls = spy(g, monkeypatch)
+    fragile.run(ctx_of(g))
+    assert [r for r in names(calls, "lightread") if r[0] == PAN] == list(g.tier_reads()[(PAN,)])
+
+
+def test_devices_are_queued_longest_first(g, wire, monkeypatch):
+    build(g)
+    calls = spy(g, monkeypatch)
+    fragile.run(ctx_of(g))
+    firsts = []
+    for ip, *_ in names(calls, "lightread"):
+        if ip not in firsts:
+            firsts.append(ip)
+    assert firsts[0] == PAN and firsts[-1] == TPL                      # 4 reads first, 2 reads last
+
+
+def test_leave_alone_gets_nothing_and_says_why(g, wire, monkeypatch):
+    build(g)
+    calls = spy(g, monkeypatch)
+    counts = fragile.run(ctx_of(g)).counts
+    assert not [c for c in calls if CAMD in c]
+    d = dev(counts, CAMD)
+    assert d["tier"] == "leave_alone" and d["steps_run"] == []
+    assert any("camera checks are not switched on yet" in (r or "") for r in reasons(d))
+
+
+def test_truly_fragile_gets_light_reads_only(g, wire, monkeypatch):
+    build(g)
+    calls = spy(g, monkeypatch)
+    counts = fragile.run(ctx_of(g)).counts
+    assert names(calls, "lightread").count((TPL, 22, "ssh")) == 1
+    assert not [c for c in calls if c[0] in ("baseline", "tiernuclei", "final_check") and c[1] == TPL]
+    assert any("light reads only" in r and "truly_fragile" in r for r in reasons(dev(counts, TPL)))
+
+
+def test_no_template_fits_records_it_and_starts_nothing(g, wire, monkeypatch):
+    build(g)
+    calls = spy(g, monkeypatch)
+    counts = fragile.run(ctx_of(g)).counts
+    for ip in (FW, ZYX, DRAY):
+        assert "no tier template fits this device" in reasons(dev(counts, ip))
+        assert not [c for c in calls if c[0] in ("baseline", "tiernuclei", "final_check") and c[1] == ip]
+
+
+def test_the_record_has_tier_why_steps_run_and_skipped(g, wire):
+    build(g)
+    counts = fragile.run(ctx_of(g)).counts
+    assert {tuple(d["ips"]) for d in counts[fragile.RECORD]["devices"]} == {(ip,) for ip in (*INFRA, CAMD, TPL)}
+    for d in counts[fragile.RECORD]["devices"]:
+        assert set(d) == {"ips", "tier", "why", "steps_run", "steps_skipped", "step_log", "reads"}
+        assert d["tier"] == g.tier_of(d["ips"][0])
+        assert all(set(r) == {"step", "target", "reason"} for r in d["steps_skipped"])
+    assert counts[fragile.RECORD]["budget_minutes"] == fragile.DEFAULT_BUDGET_MIN
+    pan = dev(counts, PAN)
+    assert pan["steps_run"] == ["light reads", "baseline", "templates", "final check"]      # T10's names, first-run order
+    assert [s["step"] for s in pan["step_log"]][-3:] == ["baseline", "templates", "final check"]
+    assert dev(counts, TPL)["steps_run"] == ["light reads"] and dev(counts, CAMD)["steps_run"] == []
+
+
+def test_each_light_read_is_in_the_record_as_t10_reads_it(g, wire, monkeypatch):
+    from test_next343_t4_judge import make_cert
+    from test_next343_t7b_door import ok
+    build(g)
+    wire["answers"][(PAN, 443, "tls")] = ok("tls", cert_der=make_cert("fw.example.com"))
+    wire["answers"][(PAN, 443, "http")] = ok("http", scheme="https", server="Apache/2.2.3 (Unix)")
+    wire["answers"][(PAN, 22, "ssh")] = ok("ssh", banner=b"SSH-2.0-" + b"x" * 600)
+    counts = fragile.run(ctx_of(g)).counts
+    reads = {(r["ip"], r["port"], r["kind"]): r for r in dev(counts, PAN)["reads"]}
+    assert reads[(PAN, 443, "tls")] == {"ip": PAN, "port": 443, "kind": "tls", "ok": True,
+                                        "cert": {"not_after": "2028-01-01T00:00:00+00:00", "key_type": "rsa",
+                                                 "key_bits": 2048}}
+    assert reads[(PAN, 443, "http")]["server"] == "Apache/2.2.3 (Unix)" and reads[(PAN, 443, "http")]["ok"] is True
+    assert len(reads[(PAN, 22, "ssh")]["banner"]) == fragile.TEXT_CAP
+    assert set(reads) == {(ip, port, kind) for ip, port, kind in g.tier_reads()[(PAN,)]}
+
+
+def test_an_unanswered_or_unreadable_read_is_recorded_not_ok():
+    class Odd:
+        error = None
+        answered = True
+
+        @property
+        def cert_der(self):
+            raise RuntimeError("odd answer")
+    assert fragile._read(("192.0.2.1", 443, "tls"), Odd()) == {"ip": "192.0.2.1", "port": 443, "kind": "tls", "ok": False}
+    bad = SimpleNamespace(error="timeout", answered=False, banner=b"")
+    assert fragile._read(("192.0.2.1", 22, "ssh"), bad) == {"ip": "192.0.2.1", "port": 22, "kind": "ssh", "ok": False}
+    junk = SimpleNamespace(error=None, answered=True, cert_der=b"\x30\x03\x02\x01")
+    assert "cert" not in fragile._read(("192.0.2.1", 443, "tls"), junk)
+
+
+# --- every refusal path, one test each ------------------------------------------------------------------------------------
+@pytest.mark.parametrize("value", [False, 1, "True", None])
+def test_tiers_off_skips_and_calls_no_door(g, wire, monkeypatch, tmp_path, value):
+    build(g)
+    before = audit(tmp_path)
+    record = g.tier_record()
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", value)
+    calls = spy(g, monkeypatch)
+    result = fragile.run(ctx_of(g))
+    assert (result.state, result.reason) == ("skipped", fragile.SHADOW)
+    assert calls == [] and audit(tmp_path) == before and g.tier_record() == record
+
+
+def test_a_guard_without_the_flag_reads_as_off(tmp_path):
+    fake = SimpleNamespace(stopped=False, tier_record=lambda: pytest.fail("asked"))
+    ctx = make_ctx(tmp_path, guard=fake)
+    assert fragile.run(ctx).reason == fragile.SHADOW
+
+
+def test_no_tier_sources_is_todays_recorded_skip(tmp_path, wire, monkeypatch):
+    g = make(tmp_path)
+    g.tier_sources = None
+    g.hold_handoff()
+    g.widen_scope(g.ctx.scope.with_auto_fragile(frozenset((PAN,))))
+    with pytest.raises(Refused):
+        g.tier_plan_build()
+    calls = spy(g, monkeypatch)
+    result = fragile.run(ctx_of(g))
+    assert (result.state, result.reason) == ("skipped", fragile.NO_SOURCES) and calls == []
+
+
+def test_no_plan_built_at_all_is_a_skip(g, wire, monkeypatch):
+    calls = spy(g, monkeypatch)
+    result = fragile.run(ctx_of(g))
+    assert result.state == "skipped" and "no tier plan" in result.reason and calls == []
+
+
+@pytest.mark.parametrize("value", ["5", 0, -1, 2.5, True, [5]])
+def test_a_budget_setting_it_cannot_read_caps_everything_and_skips(g, wire, monkeypatch, tmp_path, value):
+    build(g)
+    calls = spy(g, monkeypatch)
+    result = fragile.run(ctx_of(g, site=SimpleNamespace(fragile_budget_minutes=value)))
+    assert (result.state, result.reason) == ("skipped", fragile.BAD_BUDGET)
+    assert [c[0] for c in calls] == ["cap_tiers"] and calls[0][1] == "leave_alone"
+    assert all(d["tier"] == "leave_alone" for d in g.tier_record()["devices"])
+
+
+def test_budget_minutes_default_and_value():
+    assert fragile.budget_minutes(SimpleNamespace(site=None)) == 5
+    assert fragile.budget_minutes(SimpleNamespace(site=SimpleNamespace())) == 5
+    assert fragile.budget_minutes(SimpleNamespace(site=SimpleNamespace(fragile_budget_minutes=2))) == 2
+    assert fragile.phase_bound_s(5) == 400 and fragile.phase_bound_s(2) == 220
+
+
+def test_a_site_that_raises_reads_as_unreadable():
+    class Bad:
+        @property
+        def fragile_budget_minutes(self):
+            raise RuntimeError("x")
+    assert fragile.budget_minutes(SimpleNamespace(site=Bad())) is None
+
+
+def test_a_refused_light_read_ends_that_devices_reads_only(g, wire, monkeypatch):
+    build(g)
+    calls = spy(g, monkeypatch, fail=lambda n, a: Refused("no") if n == "lightread" and a[:2] == (PAN, 443) else None)
+    counts = fragile.run(ctx_of(g)).counts
+    assert [r for r in names(calls, "lightread") if r[0] == PAN] == [(PAN, 22, "ssh"), (PAN, 443, "tls")]
+    assert any(r.startswith("refused: no") for r in reasons(dev(counts, PAN)))
+    assert names(calls, "tiernuclei") == [(PAN2, 443, names(calls, "tiernuclei")[0][2])]     # PAN2 goes on
+    assert not [c for c in calls if c[0] in ("baseline", "tiernuclei") and c[1] == PAN]
+
+
+def test_an_unanswered_first_read_leaves_the_device_to_the_guard(g, wire, monkeypatch):
+    """N10: the guard refuses the rest; the stage records the refusal and asks nothing more of that device."""
+    build(g)
+    wire["answers"][(PAN, 22, "ssh")] = guard_mod.lightwire.LightAnswer(kind="ssh", error="timeout", answered=False)
+    calls = spy(g, monkeypatch)
+    counts = fragile.run(ctx_of(g)).counts
+    assert [r for r in names(calls, "lightread") if r[0] == PAN] == [(PAN, 22, "ssh"), (PAN, 443, "tls")]
+    assert any("first light read got no answer" in r for r in reasons(dev(counts, PAN)))
+    assert not [c for c in calls if c[0] in ("baseline", "tiernuclei") and c[1] == PAN]
+
+
+def test_a_refused_basis_means_light_reads_only(g, wire, monkeypatch):
+    build(g)
+    calls = spy(g, monkeypatch, fail=lambda n, a: Refused("held") if n == "tier_template_basis" and a[0] == PAN
+                else None)
+    counts = fragile.run(ctx_of(g)).counts
+    assert "light reads only: held" in reasons(dev(counts, PAN))
+    assert not [c for c in calls if c[0] in ("baseline", "tiernuclei", "final_check") and c[1] == PAN]
+
+
+def test_a_refused_run_list_is_recorded_once_and_no_template_step_runs(g, wire, monkeypatch):
+    build(g)
+    wire["probe"] = ("Usage:\n", False)
+    calls = spy(g, monkeypatch)
+    result = fragile.run(ctx_of(g))
+    assert names(calls, "tiernuclei") == [] and names(calls, "baseline") == []
+    assert len(names(calls, "tier_entries")) == 1 and len(wire["probes"]) == 1
+    assert "omit-raw" in result.counts["tier_templates"]
+    assert any("no tier templates" in r for r in reasons(dev(result.counts, PAN)))
+
+
+def test_a_failed_baseline_gives_no_template_step_and_no_final_check(g, wire, monkeypatch):
+    build(g)
+    wire["check"][(PAN, 443)] = None                    # the baseline sample is refused: no baseline, device stopped
+    calls = spy(g, monkeypatch)
+    counts = fragile.run(ctx_of(g)).counts
+    assert names(calls, "baseline")[0] == (PAN, 443)
+    assert not [c for c in calls if c[0] in ("tiernuclei", "final_check") and c[1] == PAN]
+    assert any("no baseline" in r for r in reasons(dev(counts, PAN)))
+    assert (PAN2, 443) in [c[:2] for c in names(calls, "tiernuclei")]
+
+
+def test_a_refused_baseline_ends_the_devices_deep_steps(g, wire, monkeypatch):
+    build(g)
+    calls = spy(g, monkeypatch, fail=lambda n, a: Refused("busy") if n == "baseline" and a[0] == PAN else None)
+    counts = fragile.run(ctx_of(g)).counts
+    assert "refused: busy" in reasons(dev(counts, PAN))
+    assert not [c for c in calls if c[0] in ("tiernuclei", "final_check") and c[1] == PAN]
+
+
+def test_a_refused_template_call_ends_the_device_and_no_final_check_without_a_step(g, wire, monkeypatch):
+    build(g)
+    calls = spy(g, monkeypatch, fail=lambda n, a: Refused("run-wide stop") if n == "tiernuclei" and a[0] == PAN
+                else None)
+    counts = fragile.run(ctx_of(g)).counts
+    assert any(r.startswith("refused: run-wide stop") for r in reasons(dev(counts, PAN)))
+    assert (PAN,) not in names(calls, "final_check") and (PAN2,) in names(calls, "final_check")
+
+
+def test_the_doors_own_failed_health_check_refuses_and_starts_nothing(g, wire, monkeypatch):
+    """The door's check before the call fails: the device is stopped, the call refused; the stage records it."""
+    build(g)
+    real = g.baseline
+
+    def then_fail(ip, port):
+        got = real(ip, port)
+        if ip == PAN:
+            wire["check"][(PAN, 443)] = None
+        return got
+    monkeypatch.setattr(g, "baseline", then_fail)
+    counts = fragile.run(ctx_of(g)).counts
+    assert not [r for r in g.runs if r["tool"] == "nuclei" and any(PAN + ":" in x for x in r["argv"])]
+    assert any("health check before the call did not pass" in r for r in reasons(dev(counts, PAN)))
+
+
+def test_a_door_error_that_may_have_started_a_call_still_gets_the_final_check(g, wire, monkeypatch):
+    build(g)
+    calls = spy(g, monkeypatch, fail=lambda n, a: OSError("pipe") if n == "tiernuclei" and a[0] == PAN else None)
+    result = fragile.run(ctx_of(g))
+    assert (PAN,) in names(calls, "final_check")
+    assert result.state == "partial" and any("internal error" in r for r in reasons(dev(result.counts, PAN)))
+
+
+def test_a_refused_final_check_is_recorded(g, wire, monkeypatch):
+    build(g)
+    spy(g, monkeypatch, fail=lambda n, a: Refused("one final check only") if n == "final_check" else None)
+    counts = fragile.run(ctx_of(g)).counts
+    assert "refused: one final check only" in reasons(dev(counts, PAN))
+
+
+def test_an_internal_error_stops_that_device_only_and_the_stage_is_partial(g, wire, monkeypatch):
+    build(g)
+    calls = spy(g, monkeypatch, fail=lambda n, a: RuntimeError("bug") if n == "baseline" and a[0] == PAN else None)
+    result = fragile.run(ctx_of(g))
+    assert result.state == "partial" and "internal error" in result.reason
+    assert any("internal error (RuntimeError)" in r for r in reasons(dev(result.counts, PAN)))
+    assert (PAN2,) in names(calls, "final_check")
+
+
+# --- Stop and the window ---------------------------------------------------------------------------------------------------
+def test_stop_during_the_light_reads_ends_the_stage_and_asks_nothing_more(g, wire, monkeypatch):
+    build(g)
+    real = guard_mod.lightwire.read
+    seen = []
+
+    def read(ip, port, kind, **kw):
+        seen.append((ip, port, kind))
+        if len(seen) == 3:
+            g.stop()
+        return real(ip, port, kind, **kw)
+    monkeypatch.setattr(guard_mod.lightwire, "read", read)
+    calls = spy(g, monkeypatch)
+    threads = threading.active_count()
+    with pytest.raises(Stopped) as got:
+        fragile.run(ctx_of(g))
+    assert len(seen) == 3 and threading.active_count() == threads          # every worker joined
+    assert not [c for c in calls if c[0] in ("baseline", "tiernuclei", "final_check")]
+    counts = got.value.counts
+    assert fragile.STOPPED in [r for d in counts[fragile.RECORD]["devices"] for r in reasons(d)]
+
+
+def test_stop_during_a_template_call_ends_the_stage_with_no_further_step(g, wire, monkeypatch):
+    build(g)
+    g.during = g.stop                                   # the fake nuclei process sees the Stop
+    calls = spy(g, monkeypatch)
+    with pytest.raises(Stopped) as got:
+        fragile.run(ctx_of(g))
+    assert names(calls, "tiernuclei") == [names(calls, "tiernuclei")[0]]      # one call, then nothing
+    assert names(calls, "final_check") == [] and names(calls, "baseline") == [(PAN, 443)]
+    assert any(fragile.STOPPED in reasons(d) for d in got.value.counts[fragile.RECORD]["devices"])
+
+
+def test_a_stop_seen_between_steps_halts_before_the_next(g, wire, monkeypatch):
+    build(g)
+    calls = spy(g, monkeypatch)
+    real = g.tier_reads
+
+    def reads_then_stop():
+        got = real()
+        g.stopped = True                                # no door raised yet
+        return got
+    monkeypatch.setattr(g, "tier_reads", reads_then_stop)
+    with pytest.raises(Stopped):
+        fragile.run(ctx_of(g))
+    assert names(calls, "lightread") == []
+
+
+def test_the_window_end_raises_window_ended_with_its_reason(g, wire, monkeypatch):
+    build(g)
+    spy(g, monkeypatch, fail=lambda n, a: WindowEnded("authorised window ended") if n == "lightread" else None)
+    with pytest.raises(WindowEnded) as got:
+        fragile.run(ctx_of(g))
+    assert any(fragile.WINDOW in reasons(d) for d in got.value.counts[fragile.RECORD]["devices"])
+
+
+# --- the phase budget (fake clock) ----------------------------------------------------------------------------------------
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+def test_no_new_step_after_the_phase_budget(g, wire, monkeypatch):
+    build(g)
+    clock = Clock()
+    monkeypatch.setattr(fragile, "_clock", clock)
+    calls = spy(g, monkeypatch)
+    real = g.lightread
+
+    def read(ip, port, kind):
+        got = real(ip, port, kind)
+        if (ip, port, kind) == (PAN, 636, "tls"):
+            clock.t = 5 * 60                            # the budget ends during PAN's last read
+        return got
+    monkeypatch.setattr(g, "lightread", read)
+    result = fragile.run(ctx_of(g))
+    assert result.state == "partial" and fragile.TIME in result.reason
+    assert not [c for c in calls if c[0] in ("baseline", "tiernuclei")]
+    assert fragile.TIME in reasons(dev(result.counts, PAN2))
+
+
+def test_the_budget_follows_the_site_key(g, wire, monkeypatch):
+    build(g)
+    clock = Clock()
+    monkeypatch.setattr(fragile, "_clock", clock)
+    real = g.lightread
+
+    def read(ip, port, kind):
+        clock.t += 25                                   # every read takes 25 s of the phase
+        return real(ip, port, kind)
+    monkeypatch.setattr(g, "lightread", read)
+    one = fragile.run(ctx_of(g, site=SimpleNamespace(fragile_budget_minutes=1)))
+    assert one.counts["light_reads"] == 3 and one.counts["phase_budget_min"] == 1
+
+
+def test_the_final_check_still_runs_after_the_budget(g, wire, monkeypatch):
+    build(g)
+    clock = Clock()
+    monkeypatch.setattr(fragile, "_clock", clock)
+    calls = spy(g, monkeypatch)
+    real = g.tiernuclei
+
+    def call(ip, port, paths):
+        got = real(ip, port, paths)
+        clock.t = 10 * 60
+        return got
+    monkeypatch.setattr(g, "tiernuclei", call)
+    result = fragile.run(ctx_of(g))
+    assert names(calls, "final_check") == [(PAN,)]
+    assert fragile.TIME in reasons(dev(result.counts, PAN2))
+
+
+# --- devices in parallel, template calls within the nuclei slots (N5) ----------------------------------------------------
+def test_parallel_setting(monkeypatch):
+    monkeypatch.setattr(fragile, "PARALLEL_DEFAULT", 8)
+    ns = lambda v: SimpleNamespace(intensity=SimpleNamespace(fragile_devices_parallel=v))   # noqa: E731
+    assert fragile._parallel(SimpleNamespace(intensity=SimpleNamespace())) == 8
+    assert fragile._parallel(ns(3)) == 3 and fragile._parallel(ns(99)) == 16 and fragile._parallel(ns(0)) == 1
+    assert fragile._parallel(ns("8")) == 1 and fragile._parallel(ns(True)) == 1
+
+
+def test_template_calls_never_outnumber_the_nuclei_slots(g, wire, monkeypatch):
+    build(g)
+    monkeypatch.setattr(fragile, "PARALLEL_DEFAULT", 8)
+    monkeypatch.setattr(fragile, "_nuclei_slots", lambda ctx: 1)
+    live, most, lock = [0], [0], threading.Lock()
+    gate = threading.Event()
+
+    def basis(ip):
+        return ("infrastructure", "Palo Alto Networks", (), "network")
+
+    def call(ip, port, paths):
+        with lock:
+            live[0] += 1
+            most[0] = max(most[0], live[0])
+        gate.wait(0.2)
+        with lock:
+            live[0] -= 1
+        return 0, "x"
+    monkeypatch.setattr(g, "tier_template_basis", basis)
+    monkeypatch.setattr(g, "baseline", lambda ip, port: guard_mod.HealthBaseline("http", True, 0.02, (0.02, 0.02)))
+    monkeypatch.setattr(g, "tiernuclei", call)
+    monkeypatch.setattr(g, "final_check", lambda ip: SimpleNamespace(verdict="answering"))
+    fragile.run(ctx_of(g))
+    assert most[0] == 1
+
+
+def test_the_nuclei_slots_are_the_fewer_of_guard_and_context(g):
+    ctx = ctx_of(g)
+    assert fragile._nuclei_slots(ctx) == min(guard_mod.slots_of(g.intensity, "nuclei"),
+                                             guard_mod.slots_of(ctx.intensity, "nuclei"))
+    assert fragile._nuclei_slots(SimpleNamespace(guard=SimpleNamespace(intensity=None), intensity=None)) == 1
+
+
+# --- imports (the guard's tables stay the guard's) ------------------------------------------------------------------------
+def test_the_stage_imports_only_what_it_is_allowed():
+    """Allow-only: the stage may import these names and nothing else (no tiers, tierfilter, wire, judge door,
+    subprocess or socket): every probe goes through a guard door."""
+    tree = ast.parse((REPO / "scanengine" / "stages" / "fragile.py").read_text())
+    got = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            got |= {(a.name, None) for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            got |= {(node.module, a.name) for a in node.names}
+    allowed = {("threading", None), ("time", None), ("scanengine", "tierselect"), ("scanengine.grammar", "Refused"),
+               ("scanengine.guard", "Stopped"), ("scanengine.guard", "WindowEnded"), ("scanengine.intensity", "slots_of"),
+               ("scanengine.stages", "StageResult"), ("scanengine.lightjudge", "cert_facts")}
+    assert got <= allowed, got - allowed
+    assert ("scanengine", "tierselect") in got

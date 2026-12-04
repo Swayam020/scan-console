@@ -200,6 +200,12 @@ the very ip the basis was read for, with the same device, basis and scheme, the 
 passed, is the guard's last of (ip, port), at most CHECK_MAX_AGE_S old and made after the device's last deep step ended,
 and every copy still hashes and is still allowed. A call whose process started ends the device's deep step however it
 ended (`_deep_step_ended`: its final check comes); the hold is released last. v6.1 C: no ssh audit tool step.
+
+NEXT 343 T8 (spec v6 §5.1-5.4): three read-only accessors for the `fragile` stage, which may import neither tiers nor
+tierfilter: `tiers_on` (FRAGILE_TIERS_ON is exactly True, read at each ask), `tier_reads()` (a copy of the plan's light
+reads per device; {} while tiers are off, with no plan or once it is withdrawn) and `tier_entries()` (the tier nuclei
+door's own run list, made once by `_tier_run_list`; Refused while tiers are off, after Stop or past the window, before
+any probe). None of them widens anything: every door still judges every call itself.
 """
 import hashlib
 import json
@@ -1504,6 +1510,32 @@ class Guard:
                     self._deep_step_ended(ip, port)     # pen add (2): however the call ended
             finally:
                 self._health_release(device)
+
+    # --- NEXT 343 T8: what the fragile stage may read (module doc) ------------------------------------------------------
+    @property
+    def tiers_on(self) -> bool:
+        """FRAGILE_TIERS_ON is exactly True, read now (the stage's and the pipeline's shadow-mode check)."""
+        return tiers.FRAGILE_TIERS_ON is True
+
+    def tier_reads(self) -> dict:
+        """The plan's light reads per device (address tuple -> (ip, port, kind) tuples), a fresh copy; {} while tiers are
+        off, with no plan, or once the plan is withdrawn."""
+        if tiers.FRAGILE_TIERS_ON is not True:
+            return {}
+        with self._lock:
+            if self._tier_plan is None or self._tier_withdrawn:
+                return {}
+            return {tuple(ips): tuple(tuple(r) for r in reads)
+                    for ips, reads in self._tier_reads.items() if type(reads) is tuple}
+
+    def tier_entries(self) -> tuple:
+        """The tier nuclei door's own run list (made once per guard; the door checks every path again), or Refused: tiers
+        off, the run stopped or its window ended (both before any probe), or the list's own error."""
+        if tiers.FRAGILE_TIERS_ON is not True:
+            raise Refused("fragile tiers are off (shadow mode): no tier list")
+        self._still_running(TIERNUCLEI, [])
+        made, _dest = self._tier_run_list()
+        return tuple(made)
 
     def tier_templates(self) -> dict:
         """This run's tier list for run.json and the report (T8 writes it): {"templates": n} once made, else

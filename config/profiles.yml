@@ -10,17 +10,19 @@
 # common_ports (FIX 1): true lists scanengine/common_ports.py too, in the same extra call: 38 documented default
 # ports of SIEM/log agents, search/data clusters, containers, management consoles and AI servers that nmap's top
 # 1000 misses. Never on a host the site lists fragile. `quick` and `full` leave it off, for the same reasons.
+# fragile (NEXT 343 T8): the guard's tier doors on the devices it judged fragile, after ssh; skipped while the tiers
+# are off (shadow mode) and touching nothing then. `quick` leaves it out: a fast sweep stays fast.
 quick:
   stages: [discover, ports, web, wazuh]
   top_ports: 100
   nuclei: false
 standard:
-  stages: [discover, ports, versions, smb, web, login, tls, ssh, wazuh]
+  stages: [discover, ports, versions, smb, web, login, tls, ssh, fragile, wazuh]
   top_ports: 1000
   nuclei: true
   extra_ports: [11434, 7860, 8188, 6274, 6333]
   common_ports: true
 full:
-  stages: [discover, ports, versions, smb, web, login, tls, ssh, wazuh]
+  stages: [discover, ports, versions, smb, web, login, tls, ssh, fragile, wazuh]
   top_ports: full
   nuclei: true

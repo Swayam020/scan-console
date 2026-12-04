@@ -1,0 +1,464 @@
+"""NEXT 343 T8 (FRAGILE-TIERS-1N; spec v6 §2.2, §3, §5.1-5.4, §6; v6.1 §A, §B): the `fragile` stage. It calls only the
+guard's own tier doors (`lightread`, `baseline`, `tiernuclei`, `final_check`) and reads only what the guard says (its tier
+record, its planned reads, a device's template basis, its run list of tier templates). The guard decides every tier, every
+read, every port and every template: this stage only orders the asks, narrows the templates (tierselect, which the guard
+checks again path by path) and records what happened. A stage bug can make it ask for less, never for more.
+
+Order (v6 §5.1): first every planned light read of every tiered device (each device's reads in the plan's order, one after
+another; devices longest first, up to `fragile_devices_parallel` at once), then the deep steps of each device the guard
+gives a template basis (baseline of each port whose http(s) light read answered clean, then the tier template batches,
+KEV first as tierselect orders them, over those ports), then that device's final check, in the device's own worker, right
+after its last deep step. A leave_alone device gets nothing; a truly_fragile one light reads only (the guard refuses it a
+basis).
+
+Fail closed, every path (one test each):
+- tiers off (`guard.tiers_on` not exactly True, read at call time): "skipped", SHADOW, and not one door is called, nothing
+  capped, nothing audited by this stage (v6 §5.4; the pipeline checks first, this is the stage's own second wall);
+- no tier plan (the guard's record is {"error": ...}, today's "no tier sources" included): "skipped" with that error;
+- a fragile_budget_minutes the stage cannot read (anything but an int >= 1; absent = DEFAULT_BUDGET_MIN): "skipped", the
+  guard's plan capped to leave_alone;
+- a refused light read: that device's remaining reads are not asked (the guard's N10 or a move to leave_alone or held);
+- a refused basis: light reads only; a run list the guard refuses (no nuclei, no -omit-raw, a list error): no template
+  step on any device, recorded once; no template fits: none;
+- a baseline that keeps none (a failed sample stops the device, a slow one skips the port): that port gets no template
+  step; a refused baseline: the device's deep steps end;
+- a refused template call (the door's own health check failed, the run-wide stop, a health-stopped device, ...): the
+  device's deep steps end; a Refused never started a process (the door's contract), so a device whose every call was
+  refused gets no final check; any other error from the door may have started one, so it gets its final check;
+- anything else that raises inside a device's work: that device stops ("internal error"), the others go on, the stage is
+  "partial".
+Stop (v6 §5.2): every door refuses after Stop and Stop shuts the guard's sockets and process groups; a Stopped or
+WindowEnded from any door, or `guard.stopped` seen between steps, halts every worker before its next step; each step not
+run is recorded ("skipped: run stopped" / "skipped: authorised window ended"), every worker is joined, and the Stopped is
+raised again with the counts, so the pipeline marks the stage stopped.
+Phase budget (v6 §5.3): no new step (read, baseline, template call) starts once `fragile_budget_minutes` have passed since
+the stage started (`_clock`, monotonic); a running step finishes (the guard caps every tier call at 60 s); a final check
+still runs (it is the device's safety, bounded by the guard's 30 s wall); each step left out is "not part of this scan:
+time" and the stage is "partial".
+T7b r0 N5: a template call waits for no nuclei slot, because at most `slots_of(intensity, "nuclei")` template calls run
+at once (this stage is the only nuclei caller while it runs), so the door's health check (at most 30 s valid) is never
+spent waiting for a slot.
+
+The record (v6 §5.3; the shape T10's report and finding rules read): {"budget_minutes", "devices": [...]}, one device per
+entry of the guard's plan: `ips`, its `tier` and `why` at the end (the guard's record), `steps_run` (the step names in the
+order first run: "light reads", "baseline", "templates", "final check"), `steps_skipped` ({step, target, reason}),
+`step_log` ({step, target, result} per step run) and `reads` (each light read: {ip, port, kind, ok} with an ssh banner, a
+web Server header or a tls certificate's not_after, key_type and key_bits). The pipeline moves it from the counts (RECORD)
+to run.json `fragile` (it is no count). Scan time: none while tiers are off; live, bounded by the phase budget plus one
+template call (guard cap 60 s + its health check <= 10.5 s) plus the final check (10 s pause + 30 s wall), spec §6."""
+import threading
+import time
+
+from scanengine import tierselect
+from scanengine.grammar import Refused
+from scanengine.lightjudge import cert_facts
+from scanengine.guard import Stopped, WindowEnded
+from scanengine.intensity import slots_of
+from scanengine.stages import StageResult
+
+DEFAULT_BUDGET_MIN = 5                  # v6 §5.3 [J]: site.yml fragile_budget_minutes when absent
+BOUND_EXTRA_S = 100                     # v6 §5.3/§6: one tier call (60 s cap) + the 10 s pause + the 30 s final wall
+PARALLEL_DEFAULT = 8                    # v6 §2.5: fragile_devices_parallel when absent
+PARALLEL_CEILING = 16
+SHADOW = "fragile tiers are off (shadow mode): no fragile device was touched"
+BAD_BUDGET = ("fragile_budget_minutes cannot be read (a whole number of minutes, at least 1): no fragile device was "
+              "touched, every one left alone")
+TIME = "not part of this scan: time"
+STOPPED = "skipped: run stopped"
+WINDOW = "skipped: authorised window ended"
+LEAVE_ALONE = "leave_alone"
+NO_SOURCES = "no tier plan: the guard was given no tier sources"     # pipeline._tier_build's own words for today's runs
+LIGHT = "light reads"                   # the light step's name in the record (T10's report reads it)
+TEXT_CAP = 255                          # a banner or Server header kept in the record, at most (T10 scrubs it again)
+EC_BITS = {"P-256": 256, "P-384": 384, "P-521": 521}
+RECORD = "fragile_record"               # the counts key the pipeline moves to run.json `fragile` (it is no count)
+_clock = time.monotonic                 # the phase budget's clock (tests replace it)
+
+
+def budget_minutes(ctx) -> int | None:
+    """The phase budget in minutes: the site's `fragile_budget_minutes` (T9's key) when it is an int >= 1, the default when
+    the site has none, None (fail closed) for anything else or a site that cannot be read."""
+    try:
+        site = getattr(ctx, "site", None)
+        value = getattr(site, "fragile_budget_minutes", None) if site is not None else None
+    except Exception:
+        return None
+    if value is None:
+        return DEFAULT_BUDGET_MIN
+    return value if type(value) is int and value >= 1 else None
+
+
+def phase_bound_s(minutes: int) -> int:
+    """v6 §5.3 R3-MF-2: what the pipeline asks the site's time budget for: the phase plus one call, pause and wall."""
+    return minutes * 60 + BOUND_EXTRA_S
+
+
+def _parallel(ctx) -> int:
+    """fragile_devices_parallel from the run's intensity: absent the default, an int clamped to 1..16, anything else 1."""
+    value = getattr(getattr(ctx, "intensity", None), "fragile_devices_parallel", None)
+    if value is None:
+        return PARALLEL_DEFAULT
+    return max(1, min(PARALLEL_CEILING, value)) if type(value) is int else 1
+
+
+def _nuclei_slots(ctx) -> int:
+    """The nuclei family's slots, the fewer of the guard's and the context's intensity (at least 1)."""
+    found = []
+    for intensity in (getattr(ctx.guard, "intensity", None), getattr(ctx, "intensity", None)):
+        try:
+            n = slots_of(intensity, "nuclei")
+        except Exception:
+            continue
+        if type(n) is int and n >= 1:
+            found.append(n)
+    return min(found) if found else 1
+
+
+def cap(guard) -> None:
+    """Narrow-only: every device leave_alone from now on (Guard.cap_tiers, audited by the guard); a guard with no such
+    door, or one that raises, changes nothing (no door is called after a skip anyway)."""
+    try:
+        guard.cap_tiers(LEAVE_ALONE)
+    except Exception:
+        pass
+
+
+def left_out(guard, reason: str, minutes: int | None) -> dict:
+    """run.json `fragile` when the stage does not start (the pipeline's budget skip, a budget it cannot read): every device
+    of the guard's plan, its tier and why now, no step run, every probe skipped for `reason`; {"error": ...} when the
+    guard has no plan or its record cannot be read."""
+    try:
+        record = guard.tier_record()
+        devices = record.get("devices") if isinstance(record, dict) else None
+        if not isinstance(devices, list):
+            error = record.get("error") if isinstance(record, dict) else None
+            return {"error": error if isinstance(error, str) and error else "no tier plan"}
+        return {"budget_minutes": minutes,
+                "devices": [{"ips": list(d["ips"]), "tier": d.get("tier"), "why": d.get("why"), "steps_run": [],
+                             "steps_skipped": [{"step": "every probe", "target": None, "reason": reason}],
+                             "step_log": [], "reads": []} for d in devices]}
+    except Exception as exc:
+        return {"error": f"no fragile record: {type(exc).__name__}: {exc}"}
+
+
+class _Device:
+    def __init__(self, entry: dict, reads: tuple):
+        self.ips = tuple(entry["ips"])
+        self.tier = entry.get("tier")
+        self.reads = reads
+        self.answers: dict = {}
+        self.names: list = []
+        self.run: list = []
+        self.skipped: list = []
+        self.error = False
+
+    def web_ports(self) -> list:
+        """(ip, port) of every http light read that answered clean, in the plan's order."""
+        return [(ip, port) for (ip, port, kind), a in self.answers.items()
+                if kind == "http" and getattr(a, "error", "x") is None and getattr(a, "answered", False) is True]
+
+    def ran(self, step, target, result) -> None:
+        self.run.append({"step": step, "target": target, "result": result})
+        if step not in self.names:
+            self.names.append(step)
+
+    def skip(self, step, target, reason) -> None:
+        self.skipped.append({"step": step, "target": target, "reason": reason})
+
+
+class _Phase:
+    def __init__(self, ctx, minutes: int):
+        self.guard = ctx.guard
+        self.deadline = _clock() + minutes * 60
+        self.halt = threading.Event()
+        self.stop_exc: Stopped | None = None
+        self.lock = threading.Lock()
+        self.nuclei = threading.BoundedSemaphore(_nuclei_slots(ctx))
+        self.entries = None
+        self.entries_error = None
+        self.entries_asked = False
+        self.time_cut = False
+
+    def stopped(self, exc: Stopped) -> None:
+        with self.lock:
+            if self.stop_exc is None:
+                self.stop_exc = exc
+        self.halt.set()
+
+    def why_not(self) -> str | None:
+        """Why no new step may start now: a Stop (seen or raised), else the phase budget; None when one may."""
+        if not self.halt.is_set() and getattr(self.guard, "stopped", False) is True:
+            self.stopped(Stopped("run was stopped"))
+        if self.halt.is_set():
+            return WINDOW if isinstance(self.stop_exc, WindowEnded) else STOPPED
+        if _clock() >= self.deadline:
+            with self.lock:
+                self.time_cut = True
+            return TIME
+        return None
+
+    def run_list(self):
+        """The guard's run list, asked once for the whole stage (Refused: recorded, None)."""
+        with self.lock:
+            if self.entries_asked:
+                return self.entries
+            self.entries_asked = True
+            try:
+                made = self.guard.tier_entries()
+                self.entries = tuple(made) if type(made) is tuple else None
+                if self.entries is None:
+                    self.entries_error = "the guard's tier list cannot be read"
+            except Refused as exc:
+                self.entries_error = str(exc)
+            return self.entries
+
+
+def _target(ip, port, kind=None) -> str:
+    return f"{ip}:{port}" + (f" {kind}" if kind else "")
+
+
+def _reads(ph: _Phase, dev: _Device) -> None:
+    for n, (ip, port, kind) in enumerate(dev.reads):
+        why = ph.why_not()
+        if why is not None:
+            for r in dev.reads[n:]:
+                dev.skip(LIGHT, _target(*r), why)
+            return
+        try:
+            answer = ph.guard.lightread(ip, port, kind)
+        except Stopped:
+            raise
+        except Refused as exc:
+            dev.skip(LIGHT, _target(ip, port, kind), f"refused: {exc}")
+            for r in dev.reads[n + 1:]:
+                dev.skip(LIGHT, _target(*r), "skipped: an earlier light read of this device was refused")
+            return
+        dev.answers[(ip, port, kind)] = answer
+        ok = getattr(answer, "error", "x") is None and getattr(answer, "answered", False) is True
+        dev.ran(LIGHT, _target(ip, port, kind), "answered" if ok else f"no clean answer ({answer.error})")
+
+
+def _deep(ph: _Phase, dev: _Device) -> None:
+    guard = ph.guard
+    why = ph.why_not()
+    if why is not None:
+        dev.skip("deep steps", None, why)
+        return
+    try:
+        basis = guard.tier_template_basis(dev.ips[0])
+    except Refused as exc:
+        dev.skip("deep steps", None, f"light reads only: {exc}")
+        return
+    entries = ph.run_list()
+    if entries is None:
+        dev.skip("template steps", None, f"no tier templates: {ph.entries_error}")
+        return
+    tier, maker, product_ids, earned = basis
+    batches = tierselect.select(entries, tier=tier, maker=maker, product_ids=product_ids, earned=earned)
+    if not batches:
+        dev.skip("template steps", None, "no tier template fits this device")
+        return
+    ports = dev.web_ports()
+    if not ports:
+        dev.skip("template steps", None, "no clean http(s) light read, so no port a template step may use")
+        return
+    based = []
+    for n, (ip, port) in enumerate(ports):
+        why = ph.why_not()
+        if why is not None:
+            for p in ports[n:]:
+                dev.skip("baseline", _target(*p), why)
+            break
+        try:
+            base = guard.baseline(ip, port)
+        except Stopped:
+            raise
+        except Refused as exc:
+            dev.skip("baseline", _target(ip, port), f"refused: {exc}")
+            for p in ports[n + 1:]:
+                dev.skip("baseline", _target(*p), "skipped: an earlier baseline of this device was refused")
+            break
+        if base is None:
+            dev.skip("template steps", _target(ip, port), "skipped: no baseline (a failed or slow baseline)")
+            continue
+        dev.ran("baseline", _target(ip, port), f"{base.seconds:.3f} s")
+        based.append((ip, port))
+    steps = [(batch, ip, port) for batch in batches for ip, port in based]     # KEV batches first, over every port
+    probed = None
+    try:
+        for n, (batch, ip, port) in enumerate(steps):
+            paths = [e.path for e in batch]
+            why = ph.why_not()
+            if why is None:
+                ph.nuclei.acquire()
+                try:
+                    why = ph.why_not()      # the budget again once a slot is ours: the wait counts (n-6)
+                    if why is None:
+                        try:
+                            rc, _out = guard.tiernuclei(ip, port, paths)
+                        except Refused as exc:
+                            dev.skip("templates", _target(ip, port), f"refused: {exc}")
+                            for b, i, p in steps[n + 1:]:
+                                dev.skip("templates", _target(i, p),
+                                         "skipped: an earlier template step of this device was refused")
+                            return
+                        except BaseException:
+                            probed = ip             # it may have started: the final check decides
+                            raise
+                        probed = ip
+                        dev.ran("templates", _target(ip, port), f"{len(paths)} template(s), exit {rc}")
+                        continue
+                finally:
+                    ph.nuclei.release()
+            for b, i, p in steps[n:]:
+                dev.skip("templates", _target(i, p), why)
+            return
+    finally:
+        if probed is not None and not ph.halt.is_set() and getattr(guard, "stopped", False) is not True:
+            _final(ph, dev, probed)
+
+
+def _final(ph: _Phase, dev: _Device, ip) -> None:
+    """The device's final check, after its last deep step or its stop (the guard waits the pause; the phase budget does not
+    stop it: it is the device's own safety)."""
+    try:
+        record = ph.guard.final_check(ip)
+    except Stopped:
+        raise
+    except Refused as exc:
+        dev.skip("final check", ip, f"refused: {exc}")
+        return
+    dev.ran("final check", ip, getattr(record, "verdict", None))
+
+
+def _workers(ph: _Phase, devices: list, work, n: int) -> None:
+    """`work(ph, device)` for each device, at most `n` at once; every thread joined before it returns."""
+    queue = list(devices)
+    lock = threading.Lock()
+
+    def worker():
+        while True:
+            with lock:
+                if not queue:
+                    return
+                dev = queue.pop(0)
+            try:
+                work(ph, dev)
+            except Stopped as exc:
+                ph.stopped(exc)
+                dev.skip("the rest", None, WINDOW if isinstance(exc, WindowEnded) else STOPPED)
+            except Exception as exc:          # fail closed: this device stops, the others go on
+                dev.error = True
+                dev.skip("the rest", None, f"internal error ({type(exc).__name__}): this device was stopped")
+
+    threads = [threading.Thread(target=worker, name="fragile", daemon=True) for _ in range(min(n, len(devices)))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+
+def run(ctx) -> StageResult:
+    guard = ctx.guard
+    try:
+        on = getattr(guard, "tiers_on", False) is True
+    except Exception:                   # a flag it cannot read is off
+        on = False
+    if not on:
+        return StageResult("skipped", reason=SHADOW)
+    minutes = budget_minutes(ctx)
+    if minutes is None:
+        cap(guard)
+        return StageResult("skipped", reason=BAD_BUDGET)
+    if getattr(guard, "tier_sources", None) is None:
+        return StageResult("skipped", reason=NO_SOURCES)
+    record = guard.tier_record()
+    if not isinstance(record, dict) or not isinstance(record.get("devices"), list):
+        error = record.get("error") if isinstance(record, dict) else None
+        return StageResult("skipped", reason=error if isinstance(error, str) and error else "no tier plan")
+    planned = guard.tier_reads()
+    if not isinstance(planned, dict):
+        planned = {}
+    devices = []
+    for entry in record["devices"]:
+        ips = tuple(entry.get("ips") or ())
+        reads = planned.get(ips, ()) if entry.get("tier") != LEAVE_ALONE else ()
+        devices.append(_Device(entry, tuple(reads) if type(reads) is tuple else ()))
+    ph = _Phase(ctx, minutes)
+    tiered = [d for d in devices if d.reads]
+    n = _parallel(ctx)
+    longest = sorted(tiered, key=lambda d: -len(d.reads))          # stable: the plan's address order within a length
+    _workers(ph, longest, _reads, n)
+    if ph.stop_exc is None:
+        deep = sorted(tiered, key=lambda d: -len(d.web_ports()))
+        _workers(ph, deep, _deep, n)
+    else:
+        for d in tiered:
+            d.skip("deep steps", None, WINDOW if isinstance(ph.stop_exc, WindowEnded) else STOPPED)
+    counts = _counts(guard, devices, ph, minutes)
+    if ph.stop_exc is not None:
+        exc = ph.stop_exc
+        exc.counts = counts
+        raise exc
+    errors = [d for d in devices if d.error]
+    if errors:
+        return StageResult("partial", counts, f"{len(errors)} device(s) stopped by an internal error")
+    if ph.time_cut:
+        return StageResult("partial", counts, f"the phase budget ({minutes} min) ended: steps left out, "
+                                              f"{TIME}")
+    return StageResult("done", counts)
+
+
+def _counts(guard, devices: list, ph: _Phase, minutes: int) -> dict:
+    try:
+        final = guard.tier_record()
+        now = {tuple(d["ips"]): d for d in final.get("devices", [])} if isinstance(final, dict) else {}
+    except Exception:
+        now = {}
+    out = []
+    for d in devices:
+        e = now.get(d.ips) or {}
+        tier, why = e.get("tier", d.tier), e.get("why")
+        skipped = list(d.skipped)
+        if not d.reads:
+            skipped.append({"step": "every probe", "target": None, "reason": why})
+        out.append({"ips": list(d.ips), "tier": tier, "why": why, "steps_run": list(d.names), "steps_skipped": skipped,
+                    "step_log": d.run, "reads": [_read(key, a) for key, a in d.answers.items()]})
+    steps = [s for d in devices for s in d.run]
+    counts = {"devices": len(devices), "tiered": sum(1 for d in devices if d.reads),
+              "light_reads": sum(1 for s in steps if s["step"] == LIGHT),
+              "baselines": sum(1 for s in steps if s["step"] == "baseline"),
+              "template_calls": sum(1 for s in steps if s["step"] == "templates"),
+              "final_checks": sum(1 for s in steps if s["step"] == "final check"),
+              "steps_skipped": sum(len(d.skipped) for d in devices),
+              "phase_budget_min": minutes}
+    if ph.entries_asked:
+        counts["tier_templates"] = len(ph.entries) if ph.entries is not None else ph.entries_error
+    counts[RECORD] = {"budget_minutes": minutes, "devices": out}
+    return counts
+
+
+def _text(value) -> str | None:
+    if isinstance(value, bytes):
+        value = value.decode("latin-1")
+    return value[:TEXT_CAP] if isinstance(value, str) else None
+
+
+def _read(key: tuple, answer) -> dict:
+    """One light read as the record keeps it (T10's finding rules read it): {ip, port, kind, ok}, with an ssh read's banner,
+    a web read's Server header, a tls read's certificate facts (lightjudge.cert_facts, the parser the guard's judge uses:
+    not_after as ISO 8601, key_type, key_bits). Anything it cannot read is left out; never raises."""
+    ip, port, kind = key
+    out = {"ip": ip, "port": port, "kind": kind, "ok": False}
+    try:
+        out["ok"] = getattr(answer, "error", "x") is None and getattr(answer, "answered", False) is True
+        if kind == "ssh" and (banner := _text(getattr(answer, "banner", None))):
+            out["banner"] = banner
+        elif kind == "http" and (server := _text(getattr(answer, "server", None))):
+            out["server"] = server
+        elif kind == "tls" and (facts := cert_facts(getattr(answer, "cert_der", None))) is not None:
+            bits = facts.key_bits if facts.key_type == "rsa" else EC_BITS.get(facts.curve)
+            out["cert"] = {"not_after": facts.not_after.isoformat(), "key_type": facts.key_type, "key_bits": bits}
+    except Exception:
+        out = {"ip": ip, "port": port, "kind": kind, "ok": False}
+    return out

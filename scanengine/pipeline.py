@@ -49,19 +49,21 @@ from scanengine.site import SiteError, scope_sha256
 from scanengine.sitelock import LockHeld, acquire_print
 from scanengine.stages import StageContext, confirmed_only, usable
 
-STAGE_ORDER = ("discover", "ports", "versions", "smb", "web", "login", "tls", "ssh", "wazuh")
+STAGE_ORDER = ("discover", "ports", "versions", "smb", "web", "login", "tls", "ssh", "fragile", "wazuh")
 # web needs ports only: it takes candidates from versions.json when that stage ran, else from
 # ports.json, so the quick profile (no versions) still runs httpx. login follows web: its targets
 # are the web answers httpx already recorded (NEXT 409, CAM-DEFLOGIN-1N).
 DEPENDS = {"ports": "discover", "versions": "ports", "smb": "ports", "web": "ports",
-           "login": "web", "tls": "ports", "ssh": "ports"}
+           "login": "web", "tls": "ports", "ssh": "ports", "fragile": "ports"}
+# NEXT 343 T8: `fragile` (the guard's tier doors on the devices it judged fragile) after ssh, so every other probe stage has
+# ended before a fragile device's first light read; it is after `ports`, so the auto-fragile block skips it (_blocks).
 
 
 def default_registry() -> dict:
-    from scanengine.stages import discover, login, ports, smb, ssh, tls, versions, web, wazuh
+    from scanengine.stages import discover, fragile, login, ports, smb, ssh, tls, versions, web, wazuh
     return {"discover": discover.run, "ports": ports.run, "versions": versions.run,
             "smb": smb.run, "web": web.run, "login": login.run, "tls": tls.run, "ssh": ssh.run,
-            "wazuh": wazuh.run}
+            "fragile": fragile.run, "wazuh": wazuh.run}
 
 
 POST_STAGES = ("analyst", "report")     # after analyse, in this order; both need analyse done
@@ -83,7 +85,9 @@ HV_GRACE_S = 15.0                       # then each started read gets this long 
 # a probe stage whose estimate does not fit in what is left of min(budget, authorised window). Only these may be left out;
 # discover and ports are never left out but count; wazuh, vulns, analyse and the post stages (the AI notes, the report) are
 # neither left out nor counted. The budget never sets guard.stopped, never kills a stage and changes no rate or timeout.
-BUDGET_STAGES = ("versions", "smb", "web", "login", "tls", "ssh")
+# NEXT 343 T8 (v6 §5.3 R3-MF-2): `fragile` is judged by its phase bound (fragile_budget_minutes*60 + 100 s), not an estimate,
+# and only while tiers are on (_fragile_gate).
+BUDGET_STAGES = ("versions", "smb", "web", "login", "tls", "ssh", "fragile")
 BUDGET_COUNTED = ("discover", "ports") + BUDGET_STAGES
 _monotonic = time.monotonic                 # the budget's clock: a wall-clock jump never skips or admits a stage
 POLL_S = 0.2                            # how often a post stage looks at Stop while it waits
@@ -281,7 +285,13 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             extra["estimate_basis"] = basis
             if cin.get("extra_error"):
                 extra["estimate_extra_error"] = cin["extra_error"]
-        if budget_s is not None and name in BUDGET_STAGES:
+        if name == "fragile":               # NEXT 343 T8: shadow mode, its own budget setting, its phase bound
+            skip = _fragile_gate(state, ctx, budget_s, used)
+            if skip is not None:
+                stage.state, stage.reason = "skipped", skip
+                state.save(ctx.run_dir)
+                continue
+        elif budget_s is not None and name in BUDGET_STAGES:
             # NEXT 277: after the Stop check, the auto-fragile block and DEPENDS, so it never overrides them
             skip = _over_budget(est, budget_s, used, ctx.guard)
             if skip is not None:
@@ -311,6 +321,8 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             used += max(0.0, _monotonic() - t0)
         stage.finished = now_iso()
         stage.counts = dict(stage.counts or {}) | extra
+        if name == "fragile":
+            _fragile_record(state, ctx, stage)
         if name == "web":
             _record_raw_left(stage, ctx.guard)
         if name == "ports" and (stage.counts or {}).get("scanner") == "naabu+nmap":
@@ -383,6 +395,65 @@ def _over_budget(est, budget_s: int, used: float, guard) -> str | None:
     if est <= left:
         return None
     return f"{BUDGET_REASON}: about {_dur(est)} needed, {_dur(left)} left of {_dur(budget_s)}"
+
+
+def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> str | None:
+    """NEXT 343 T8 (spec v6 §5.3, §5.4; I5, I17): why the `fragile` stage does not start, or None. In this order, after the
+    Stop check, the auto-fragile block and DEPENDS: tiers off (`guard.tiers_on` not exactly True, or it raises) is SHADOW
+    and touches nothing: no cap, no budget asked, no record. A fragile_budget_minutes the stage cannot read, or a site time
+    budget (or the authorised window) with less left than the phase bound (`_over_budget(minutes*60 + 100)`, R3-MF-2): the
+    guard's plan is capped to leave_alone (narrow-only, audited by the guard) and run.json `fragile` records every device
+    left out with why. Never raises."""
+    from scanengine.stages import fragile
+    try:
+        on = getattr(ctx.guard, "tiers_on", False) is True
+    except Exception:                   # fail closed: a flag it cannot read is off
+        on = False
+    if not on:
+        return fragile.SHADOW
+    minutes = None
+    try:
+        minutes = fragile.budget_minutes(ctx)
+        if minutes is None:
+            why, left_out = fragile.BAD_BUDGET, fragile.BAD_BUDGET
+        elif budget_s is not None:
+            why, left_out = _over_budget(fragile.phase_bound_s(minutes), budget_s, used, ctx.guard), fragile.TIME
+        else:
+            why = None
+    except Exception as exc:            # fail closed: a budget it cannot judge starts nothing
+        why = left_out = f"the phase budget could not be judged ({type(exc).__name__}): no fragile device was touched"
+    if why is None:
+        return None
+    fragile.cap(ctx.guard)
+    state.fragile = fragile.left_out(ctx.guard, left_out, minutes)
+    _plan_copy_now(state, ctx)
+    return why
+
+
+def _fragile_record(state: RunState, ctx: StageContext, stage) -> None:
+    """After the `fragile` stage, whatever its end: its record leaves the counts for run.json `fragile` (it is no count),
+    and run.json's copy of the tier plan becomes the guard's live plan (the moves its doors made). Never raises."""
+    try:
+        counts = stage.counts if isinstance(stage.counts, dict) else {}
+        from scanengine.stages import fragile
+        record = counts.pop(fragile.RECORD, None)
+        if isinstance(record, dict) and isinstance(record.get("devices"), list):
+            state.fragile = record
+    except Exception as exc:
+        state.fragile = {"error": f"no fragile record: {type(exc).__name__}: {exc}"}
+    _plan_copy_now(state, ctx)
+
+
+def _plan_copy_now(state: RunState, ctx: StageContext) -> None:
+    """run.json's copy of the tier plan becomes the guard's live one, when the guard has a plan (with none, the copy
+    _tier_build wrote, and its reason, stays: nothing reads the copy back); a record it cannot read is the error record."""
+    try:
+        now = ctx.guard.tier_record()
+    except Exception as exc:
+        state.fragile_tiers = {"error": f"no tier plan: {type(exc).__name__}: {exc}"}
+        return
+    if isinstance(now, dict) and isinstance(now.get("devices"), list):
+        state.fragile_tiers = now
 
 
 def _dur(seconds) -> str:
