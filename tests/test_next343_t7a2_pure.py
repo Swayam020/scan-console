@@ -23,22 +23,41 @@ EMB, INF = tiers.EMBEDDED, tiers.INFRASTRUCTURE
 
 # --- embedded_hits (A.2, J1: search) ---------------------------------------------------------------------------------
 def test_a_clean_camera_title_is_a_hit():
-    assert lightjudge.embedded_hits(http("AXIS M3045-V Network Camera")) == ("cam-axis",)
+    assert lightjudge.embedded_hits(http("DS-2CD2032-I")) == ("cam-hikvision-model",)
+    assert lightjudge.embedded_hits(http("AXIS M3045-V Network Camera")) == ("cam-axis",)      # NEXT 527 addition
 
 
 @pytest.mark.parametrize("error", ["timeout", "stopped", "reset", "too-long"])
 def test_an_errored_answer_still_holds(error):
+    assert lightjudge.embedded_hits(http("DS-2CD2032-I", error=error)) == ("cam-hikvision-model",)
     assert lightjudge.embedded_hits(http("AXIS M3045-V Network Camera", error=error)) == ("cam-axis",)
 
 
 def test_the_hold_searches_inside_a_longer_text():
     """J1: search, not fullmatch: text around the product form still holds (never promotes)."""
+    assert lightjudge.embedded_hits(http("Welcome to DS-2CD2032-I live view")) == ("cam-hikvision-model",)
     assert lightjudge.embedded_hits(http("Welcome to AXIS M3045-V Network Camera live view")) == ("cam-axis",)
+    assert lightjudge.promotion_ids("title", "Welcome to DS-2CD2032-I live view") == ()
     assert lightjudge.promotion_ids("title", "Welcome to AXIS M3045-V Network Camera live view") == ()
 
 
 def test_a_server_header_hit_and_a_truncated_answer_hold():
     assert lightjudge.embedded_hits(http(server="Hikvision-Webs", truncated=True)) == ("cam-hikvision-server",)
+
+
+def test_a_hold_only_model_form_never_promotes():
+    """NEXT 527 r1 MF1: R21 found no capture for these two forms, so they are in the hold tables only."""
+    for title, row_id in (("DS-2CD2032-I", "cam-hikvision-model"),
+                          ("HIKVISION DS-2CD2143G0-I", "cam-hikvision-model"),
+                          ("Dahua IPC-HDW2431T-AS", "cam-dahua-model"),
+                          ("IPC-HFW1230S", "cam-dahua-model")):
+        assert lightjudge.embedded_hits(http(title)) == (row_id,)
+        assert lightjudge.promotion_ids("title", title) == ()
+        assert lightjudge.judge(http(title), RUN).product_tier is None
+    assert not {row.id for row in lightjudge.PROMOTION_PATTERNS} & {"cam-hikvision-model", "cam-dahua-model"}
+    # their base PRODUCTS rows stay for the hold's class (guard._hold_class); judge never names them, so no promotion
+    assert {"cam-hikvision-model", "cam-dahua-model"} <= set(tiers.PRODUCTS)
+    assert lightjudge.judge(http("DS-2CD2032-I"), RUN).product_pattern is None
 
 
 def test_a_title_past_the_promotion_cap_still_holds():
@@ -51,6 +70,8 @@ def test_a_certificate_name_holds():
 
 
 def test_an_ssh_line_is_searched_too():
+    reads = ssh(b"SSH-2.0-OpenSSH_9.6 Dahua IPC-HDW2431T-AS\r\n")
+    assert lightjudge.embedded_hits(reads) == ("cam-dahua-model",)
     reads = ssh(b"SSH-2.0-OpenSSH_9.6 AXIS M3045-V Network Camera\r\n")
     assert lightjudge.embedded_hits(reads) == ("cam-axis",)
 

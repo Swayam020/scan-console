@@ -330,6 +330,16 @@ PROMO_HIT = {
     "cam-hikvision-server": ("server", "Hikvision-Webs"),
     "cam-axis": ("title", "AXIS M3045-V Network Camera"),
 }
+# NEXT 527 r1 (safety MF1): no capture, so no promotion, but R21 only approved dropping them as PROMOTION rows. These
+# keep their 65597a00 forms in HOLD_ONLY_PATTERNS: they hold (embedded_hits) and veto, never promote.
+HOLD_ONLY_HIT = {
+    "cam-hikvision-model": ("title", "DS-2CD2143G0-I"),
+    "cam-dahua-model": ("title", "IPC-HDW2431T-AS"),
+}
+HOLD_ONLY_NEAR = {
+    "cam-hikvision-model": ("title", "Hikvision"),
+    "cam-dahua-model": ("title", "Dahua"),
+}
 PROMO_NEAR = {
     "net-mikrotik-webfig": ("title", "MikroTik tips and tricks blog"),
     "net-mikrotik-swos": ("title", "MikroTik SwOS guide"),
@@ -484,11 +494,15 @@ def test_s1_old_software_past_the_cap_is_still_found():
 
 def test_n3_the_pattern_source_note_says_what_a_wrong_pattern_can_do():
     """r1 N3: a typo can only miss a promotion; a pattern too broad can cause one, so the laptop checks every pattern
-    against real devices before T11."""
+    against real devices before T11. NEXT 527 r1 nit 7: R21 checked every PROMOTION_PATTERNS string against real
+    captures, so the note now says so; the two HOLD_ONLY rows (no capture) keep the memory warning and can only hold."""
     note = lightjudge.MEMORY
     assert "never fires" not in note
     assert "typo" in note and "too broad" in note and "real devices before T11" in note
+    assert "R21" in note and "real captures" in note
     assert all(note in row.source for row in PROMOTION_PATTERNS)
+    assert all(lightjudge.HOLD_MEMORY in row.source for row in lightjudge.HOLD_ONLY_PATTERNS)
+    assert all("not checked against a capture" in row.source for row in lightjudge.HOLD_ONLY_PATTERNS)
 
 
 # --- old software: every row a hit and a near-miss ---------------------------------------------------------------------
@@ -498,8 +512,9 @@ AGE_HIT = {
                      ("dropbear", "2014.63-ubnt"), ("dropbear", "2014.63.1"), ("dropbear", "2016.74x"),
                      ("dropbear", "0.52"), ("Dropbear", "0.49")],
     "age-boa": [("Boa", "0.94.14rc21"), ("Boa", "0.94.13"), ("boa", None), ("BOA", "1.0")],
-    "age-rompager": [("RomPager", "4.07"), ("RomPager", "4.33"), ("RomPager", "2.10"), ("rompager", "4"),
+    "age-rompager": [("RomPager", "4.07"), ("RomPager", "4.51"), ("RomPager", "2.10"), ("rompager", "4"),
                      ("Allegro-RomPager", "4.07"), ("Allegro-Software-RomPager", "4.06")],
+    # NEXT 527 r1 MF2: 4.34-4.99 is old again (settled option (a) row, decisions-log 343-T4-TRAIN)
     "age-lighttpd": [("lighttpd", "1.4.16"), ("lighttpd", "1.4.35"), ("lighttpd", "1.4.43"),
                      ("lighttpd", "1.4.44"), ("lighttpd", "1.4.0"), ("lighttpd", "1.4.15")],
     "age-thttpd": [("thttpd", "2.20c"), ("thttpd", "2.25b"), ("thttpd", "2.26"), ("thttpd", "2.27")],
@@ -513,8 +528,8 @@ AGE_NEAR = {
                      ("dropbear", "2027.01"), ("dropbear", "1989.01"), ("dropbear", "2017.75-ubnt"),
                      ("dropbear", "14.63"), ("dropbearx", "2012.55"), ("vendor-dropbearx", "2012.55")],
     "age-boa": [("Boater", "1.0"), ("boa-constrictor", "1.0"), ("Boas", "0.94"), ("Boa_x", "1.0")],
-    "age-rompager": [("RomPager", "4.34"), ("RomPager", "4.51"), ("RomPager", "5.40"), ("RomPager", "10.0"),
-                     ("RomPager", "abc"), ("RomPager", None),
+    # NEXT 527 r1 MF2: 4.34 and 4.51 are old again (option (a)); they are hits, not near-misses
+    "age-rompager": [("RomPager", "5.40"), ("RomPager", "10.0"), ("RomPager", "abc"), ("RomPager", None),
                      ("RomPager", ""), ("RomPagerX", "4.07"), ("Allegro-RomPagerX", "4.07"),
                      ("RomPager-Allegro", "4.07"), ("Allegro-Software-RomPager", "5.40")],
     "age-lighttpd": [("lighttpd", "1.4.45"), ("lighttpd", "1.4.85"),
@@ -537,12 +552,20 @@ def test_every_age_row_has_a_hit_and_a_near_miss():
 
 
 def test_the_r21_rows_only():
-    """R21 (4 Dec 2026): VERIFIED/PARTIAL rows only; UNVERIFIED rows (GoAhead 3.x before 3.6.5, RomPager 4.34+/5.x)
-    stay out, so they keep the unknown-age answer."""
+    """R21 (4 Dec 2026): VERIFIED/PARTIAL rows only; UNVERIFIED rows (GoAhead 3.x before 3.6.5, RomPager 5.x) get no
+    R21 row, so they keep the unknown-age answer unless a settled [J] row already covers them: RomPager 4.34-4.99 is
+    Swayam's settled option (a) (decisions-log 343-T4-TRAIN), which R21's UNVERIFIED tag must not narrow (Q1: caution
+    never starts later)."""
     assert {r.product for r in OLD_SOFTWARE} == {"dropbear", "boa", "rompager", "lighttpd", "thttpd",
                                                  "mini_httpd", "goahead", "goahead-webs"}
-    for product in ("GoAhead", "GoAhead-Webs", "Allegro-Software-RomPager"):
-        assert not is_old(product, "3.6.4" if "goahead" in product.lower() else "4.34", RUN), product
+    for product in ("GoAhead", "GoAhead-Webs"):
+        assert not is_old(product, "3.6.4", RUN), product
+    assert not is_old("RomPager", "5.40", RUN) and not is_old("Allegro-Software-RomPager", "5.40", RUN)
+    # NEXT 527 r1 MF2: the settled option (a) row (4.34 <= v < 5) is still in the table, old for every run year
+    rompager = next(r for r in OLD_SOFTWARE if r.product == "rompager")
+    assert any(span.holds((4, 34)) and span.holds((4, 51)) and span.old for span in rompager.ranges)
+    assert is_old("RomPager", "4.51", date(2020, 1, 1)) is True
+    assert is_old("RomPager", "4.51", RUN) is True
     for product in ("OpenSSH", "Apache", "nginx"):
         assert not is_old(product, "1.0", RUN), product
 

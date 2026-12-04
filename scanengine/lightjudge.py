@@ -37,8 +37,12 @@ Tables (each row has an id; tests hold a hit and a near-miss for every row):
   Server header of at most TEXT_CAP characters, a banner of at most BANNER_CAP bytes ending in its LF (r1 S1, N6).
   The embedded rows are also searched by the hold (embedded_hits), never to promote: case-insensitively and through
   the OT search's dash/entity/format views (NEXT 459).
-- OLD_SOFTWARE: product -> its release year from the version (or always old); old = release year <= run year - 10. Only
-  the settled rows (pen Q1: no release year from memory); a later commit adds R21's rows as version ranges with years.
+- HOLD_ONLY_PATTERNS: embedded product forms R21 found no capture for (the Hikvision DS-2CD and Dahua IPC-H model
+  titles). They are in the hold tables only (EMBEDDED_PATTERNS, hence embedded_hits, the errored veto and the judge's
+  two-tier block), never in PROMOTION_PATTERNS: they hold, they never promote (NEXT 527 r1, safety MF1).
+- OLD_SOFTWARE: product -> its release year from the version (or always old); old = release year <= run year - 10. The
+  settled rows plus R21's VERIFIED/PARTIAL rows (UNVERIFIED stays out); a range with uncertain years takes its earliest
+  year, so caution starts sooner and never later (pen Q1).
   A product token is looked up whole and by its last "-" part (Allegro-Software-RomPager is RomPager), and a self-dated
   version by its leading YYYY.nn (2014.63-ubnt is 2014) (r1 S4, the cautious reading); any other version by its
   leading numbers (4.07-beta is 4.07) (r2 NIT-2).
@@ -480,23 +484,29 @@ OLD_SOFTWARE = (
            source="R21 VERIFIED self-dating + PARTIAL 0.xx (pre-2011); pen 343-T4"),
     # [J] settled (pen, 343-T4): no Boa release after 0.94.14rc21 (about 2005), so every Boa is old
     AgeRow("age-boa", "boa", any_version_old=True, source="[J] no release after 0.94.14rc21, about 2005 (pen 343-T4)"),
-    # R21: RomPager < 4.34 (PARTIAL); 4.34+ and 5.x are UNVERIFIED, so they stay out
+    # R21: RomPager < 4.34 (PARTIAL). R21 marks 4.34+ and 5.x UNVERIFIED (unknown, not new), so it gets no R21 row;
+    # the settled option (a) row ([J], decisions-log 343-T4-TRAIN: "RomPager below 5 old") stays for 4.34-4.99, so
+    # caution never starts later than the source allows (pen Q1); R21's row covers < 4.34 with its 2005 year
     AgeRow("age-rompager", "rompager",
-           ranges=(VersionRange((0,), (4, 34), year=2005),), source="R21 PARTIAL: RomPager before 4.34 (2005)"),
-    # R21: lighttpd 1.4.16-1.4.43 (VERIFIED) and 1.4.0-1.4.15 (PARTIAL) are old; 1.4.44 (2016-12-24) keeps its
-    # true year 2016: old for every 2026 run, at most 3 weeks early (pen Q1: caution starts sooner, never later)
+           ranges=(VersionRange((0,), (4, 34), year=2005), VersionRange((4, 34), (5,), old=True)),
+           source="R21 PARTIAL: < 4.34 (2005) + settled option (a): < 5 old"),
+    # R21: lighttpd 1.4.16-1.4.43 (VERIFIED) and 1.4.0-1.4.15 (PARTIAL) take the earliest year of the VERIFIED part,
+    # 2007 (1.4.11/1.4.13/1.4.15 and 1.4.16 are listed in 2007; the PARTIAL part is older still, pen Q1: caution
+    # starts sooner, never later). 1.4.44 (2016-12-24) keeps its true year 2016: old for every 2026 run, at most
+    # 3 weeks early (pen Q1)
     AgeRow("age-lighttpd", "lighttpd",
-           ranges=(VersionRange((1, 4, 0), (1, 4, 45), year=2016),),
-           source="R21 VERIFIED 1.4.16-1.4.44 + PARTIAL 1.4.0-1.4.15"),
+           ranges=(VersionRange((1, 4, 0), (1, 4, 44), year=2007), VersionRange((1, 4, 44), (1, 4, 45), year=2016)),
+           source="R21 VERIFIED 1.4.16-1.4.44 + PARTIAL 1.4.0-1.4.15; earliest year 2007, 1.4.44 keeps 2016 (Q1)"),
     # R21: thttpd through 2.27 (PARTIAL); 2.28/2.29 (2018) are not old, 2.30+ UNVERIFIED. <=2.25b takes the
     # earliest year of its 2001-2005 range (pen Q1: caution from 2011)
     AgeRow("age-thttpd", "thttpd",
            ranges=(VersionRange((0,), (2, 26), year=2001), VersionRange((2, 26), (2, 28), year=2015)),
            source="R21 PARTIAL: thttpd <=2.25b (2001-2005), 2.26/2.27 (2015)"),
-    # R21: mini_httpd through 1.25 (PARTIAL); 1.27-1.30 (2017-2018) are not old
+    # R21: mini_httpd through 1.25 (PARTIAL, 2005 - 2016-07-07): the earliest year of the range, 2005 (pen Q1:
+    # caution from 2015); 1.27-1.30 (2017-2018) are not old
     AgeRow("age-mini-httpd", "mini_httpd",
-           ranges=(VersionRange((0,), (1, 26), year=2016),),
-           source="R21 PARTIAL: mini_httpd <=1.25 (2005-2016)"),
+           ranges=(VersionRange((0,), (1, 26), year=2005),),
+           source="R21 PARTIAL: mini_httpd <=1.25 (2005-2016); earliest year 2005 (Q1)"),
     # R21: GoAhead 2.x (PARTIAL); 3.x before 3.6.5 UNVERIFIED, 4.x/5.x too new
     AgeRow("age-goahead", "goahead",
            ranges=(VersionRange((2,), (3,), year=2002),),
@@ -611,8 +621,13 @@ def _p(row_id: str, field: str, body: str, tier: str, source: str) -> Pattern:
     return Pattern(row_id, field, re.compile(body), tier, source)
 
 
-MEMORY = ("product string from memory, not checked against a capture offline: a typo can only miss a promotion, but a"
-          " pattern too broad can cause one, so the laptop checks every pattern against real devices before T11 [J]")
+MEMORY = ("product string checked by R21 (4 Dec 2026) against real captures (Rapid7 recog + the pinned nuclei"
+          " templates), not from memory: a typo can only miss a promotion, but a pattern too broad can cause one, so the"
+          " laptop checks every pattern against real devices before T11 [J]")
+# NEXT 527 r1 (nit 7): R21 found no capture for the two hold-only model forms; their note stays the old memory warning,
+# and they are hold-only, so a too-broad form can only hold (the cautious direction), never promote.
+HOLD_MEMORY = ("product string from memory, not checked against a capture offline (R21 found no capture): hold only,"
+               " never promotion, so a typo can only miss a hold and a form too broad can only hold [J]")
 PROMOTION_PATTERNS = (
     _p("net-mikrotik-webfig", "title", "RouterOS router configuration page", INFRA, f"MikroTik WebFig; {MEMORY}"),
     _p("net-mikrotik-swos", "title", "MikroTik SwOS", INFRA, f"MikroTik SwOS switch; {MEMORY}"),
@@ -660,6 +675,16 @@ PROMOTION_PATTERNS = (
 )
 _PATTERN_BY_ID = {row.id: row for row in PROMOTION_PATTERNS}
 
+# NEXT 527 r1 (safety MF1): R21 found no capture for the Hikvision DS-2CD and Dahua IPC-H model titles, so they are
+# not PROMOTION_PATTERNS (no promotion, no product id). They stay in the hold tables exactly as on 65597a00: the
+# hold may hold more (NEXT 459), and a camera model title on another port must keep a device held (I-CEIL-12/-13).
+HOLD_ONLY_PATTERNS = (
+    _p("cam-hikvision-model", "title", "(?:HIKVISION )?DS-2CD[0-9]{4}[A-Z0-9-]{0,16}", EMBED,
+       f"Hikvision network camera model DS-2CD...: hold only, no capture (R21); {HOLD_MEMORY}"),
+    _p("cam-dahua-model", "title", "(?:Dahua |DAHUA )?IPC-H[A-Z]{1,4}[0-9]{4}[A-Z0-9-]{0,16}", EMBED,
+       f"Dahua network camera model IPC-H...: hold only, no capture (R21); {HOLD_MEMORY}"),
+)
+
 
 def _too_long(field: str, text: str) -> bool:
     """Longer than the wire keeps: TEXT_CAP characters, BANNER_CAP for a banner (r1 S1)."""
@@ -680,6 +705,19 @@ def promotion_ids(field, text) -> tuple[str, ...]:
         return ()
     text = _clean(text)
     return tuple(row.id for row in PROMOTION_PATTERNS if row.field == field and row.regex.fullmatch(text))
+
+
+def _hold_only_ids(field, text) -> tuple[str, ...]:
+    """NEXT 527 r1 (MF1): the HOLD_ONLY_PATTERNS rows that fullmatch `text` exactly as promotion_ids matches (same
+    fields, caps and cleaning), for the two places a hold-only form still counts: the judge's two-tier block and the
+    errored veto (errored_tiers). Never a promotion: promotion_ids and the judge's product_pattern never see them."""
+    if type(field) is not str or field not in FIELDS or type(text) is not str or _too_long(field, text):
+        return ()
+    text = _clean(text)
+    return tuple(row.id for row in HOLD_ONLY_PATTERNS if row.field == field and row.regex.fullmatch(text))
+
+
+_HOLD_ONLY_BY_ID = {row.id: row for row in HOLD_ONLY_PATTERNS}
 
 
 # --- judge -------------------------------------------------------------------------------------------------------------
@@ -766,8 +804,13 @@ def _judge(light_reads, run_date):
                 blocked = True
             else:
                 hits.update(promotion_ids(field, promote[field]))
-    named = {_PATTERN_BY_ID[i].tier for i in hits}
-    if blocked or len(named) != 1 or not named <= set(tiers.PROMOTION_TIERS):
+                # NEXT 527 r1 (MF1): a clean hold-only model form counts as a tier for the two-tier block (pre-527
+                # behaviour), never as a promotion
+                hits.update(_hold_only_ids(field, promote[field]))
+    named = {(_PATTERN_BY_ID.get(i) or _HOLD_ONLY_BY_ID[i]).tier for i in hits}
+    promote_named = {_PATTERN_BY_ID[i].tier for i in hits if i in _PATTERN_BY_ID}
+    if blocked or len(named) != 1 or not named <= set(tiers.PROMOTION_TIERS) or not promote_named:
+        # no promotion: a hold-only row alone never promotes (NEXT 527 r1), and two tiers cancel as before
         return tiers.Reads(ot_text=ot, old_software=old)
     return tiers.Reads(ot_text=ot, old_software=old, product_tier=named.pop(),
                        product_pattern=",".join(row.id for row in PROMOTION_PATTERNS if row.id in hits))
@@ -783,7 +826,10 @@ def judge(light_reads, run_date) -> "tiers.Reads | Unreadable":
 
 
 # --- NEXT 343 T7a-2: what the guard's after-read re-judge also needs (v6.1 §A.2; decisions-log 343-T4-PICKS (1)) ------
-EMBEDDED_PATTERNS = tuple(row for row in PROMOTION_PATTERNS if row.tier == EMBED)
+# NEXT 527 r1 (safety MF1): the hold table is the embedded PROMOTION rows plus the HOLD_ONLY rows (no capture, so no
+# promotion): a camera model title on another port must still hold the device (I-CEIL-12/-13, NEXT 459's "the hold
+# may hold more"). Order keeps the promotion rows in their table order; the hold-only rows follow.
+EMBEDDED_PATTERNS = tuple(row for row in PROMOTION_PATTERNS if row.tier == EMBED) + HOLD_ONLY_PATTERNS
 # NEXT 459: the hold's own compiles, case-insensitive, the pattern source untouched (folding a source would corrupt a
 # future row that uses \W or \D). The hold may hold more; the promotion search (promotion_ids, judge) stays exact.
 _HOLD_PATTERNS = tuple((row, re.compile(row.regex.pattern, re.IGNORECASE)) for row in EMBEDDED_PATTERNS)
@@ -833,8 +879,10 @@ def _errored_fields(kind: str, answer) -> list:
 
 def errored_tiers(light_reads) -> "frozenset[str] | None":
     """343-T4-PICKS (1): the tiers of the PROMOTION_PATTERNS rows that FULLMATCH (promotion_ids, as the clean hits are
-    matched) a title, Server header or SSH line of an answer whose error is not None. A promotion to tier T is vetoed
-    when this holds a tier other than T; an errored text that matches nothing vetoes nothing (D1). None when anything
+    matched) a title, Server header or SSH line of an answer whose error is not None, and (NEXT 527 r1 MF1) the tiers
+    of the HOLD_ONLY rows that fullmatch one: before 527 those model forms were promotion rows, so an errored one
+    vetoed a promotion of another tier, and that caution must not be lost. A promotion to tier T is vetoed when this
+    holds a tier other than T; an errored text that matches nothing vetoes nothing (D1). None when anything
     cannot be read (the guard reads None as a veto). Never raises."""
     try:
         if type(light_reads) is not dict:
@@ -847,6 +895,7 @@ def errored_tiers(light_reads) -> "frozenset[str] | None":
                 continue
             for field, text in _errored_fields(key[2], answer):
                 found.update(_PATTERN_BY_ID[i].tier for i in promotion_ids(field, text))
+                found.update(_HOLD_ONLY_BY_ID[i].tier for i in _hold_only_ids(field, text))
         return frozenset(found)
     except Exception:
         return None

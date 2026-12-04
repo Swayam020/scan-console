@@ -202,7 +202,13 @@ def test_refuses_embedded_non_kev_whatever_its_severity(severity):
 
 
 def test_refuses_on_an_embedded_pattern_pair_of_another_product():
+    """NEXT 527 r1 nit 5: a known embedded product refuses a same-vendor other product. Both arms are pinned: the
+    other product is refused and the pattern's own product is allowed, so the test can fail."""
+    assert entry_allowed(t("hp", "smart_parking_management"), EMB, None, ("prn-hp-ews",)) is False
+    assert entry_allowed(t("hp", "laserjet"), EMB, None, ("prn-hp-ews",)) is True
     assert entry_allowed(t("hp", "officejet_pro_8730_m9l80a"), EMB, None, ("cam-axis",)) is False
+    # the hold-only rows keep their 65597a00 pairs, so a Hikvision model form still selects only those pairs
+    assert entry_allowed(t("hikvision", "ds-2cd2032-i_firmware"), EMB, HIK, ("cam-hikvision-model",)) is True
 
 
 def test_refuses_and_never_raises_on_an_internal_error(monkeypatch):

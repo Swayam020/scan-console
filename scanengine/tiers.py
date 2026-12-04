@@ -394,6 +394,8 @@ def after_reads(decision: Decision, reads: Reads | None, *, ot_light=False) -> D
 # vCenter and Proxmox come in through their light-read patterns (so no maker row is of class hypervisor).
 # PRODUCTS: every lightjudge PROMOTION_PATTERNS id -> Product(class, (vendor, product) pairs spelled as the pinned tree
 # spells info.metadata); an empty pair set is a product the tree has no template for (SwOS, EdgeSwitch, USG, Brother, Axis).
+# NEXT 527 r1 (MF1): the two HOLD_ONLY ids keep their 65597a00 rows too (guard._hold_class reads the class of an
+# embedded_hits id); they are not PROMOTION_PATTERNS, so judge never names them and they select no template.
 # tests/test_next343_t6_table.py pins both whole, every class and the class -> tier map.
 MappingProxyType = type(type.__dict__)    # types.MappingProxyType, named without an import (tiers imports only re,
 #                                           dataclasses and rules: tests pin it): a read-only view, no write method
@@ -589,6 +591,12 @@ PRODUCTS = MappingProxyType({
                       ("hp", "officejet_pro_8730_m9l80a")),       # [J] the tree's HP printer products, models included
     "prn-brother-ews": _pr(PRINTER),                                                            # none in tree
     "cam-hikvision-server": _pr(CAMERA, *_HIK_PAIRS),
+    # NEXT 527 r1 (MF1): the two model forms have no capture, so they are not PROMOTION_PATTERNS; their PRODUCTS rows
+    # stay exactly as on 65597a00 for the hold alone (guard._hold_class reads the class of an embedded_hits id: a
+    # Hikvision/Dahua model title must still hold "camera"). judge never emits these ids, so they select no template.
+    "cam-hikvision-model": _pr(CAMERA, *_HIK_PAIRS),
+    "cam-dahua-model": _pr(CAMERA, ("dahuasecurity", "ipc-hum7xxx_firmware"),
+                           ("dahuasecurity", "dh-ipc-hdbw23a0rn-zs_firmware")),
     "cam-axis": _pr(CAMERA),                                                                    # none in tree
 })
 
