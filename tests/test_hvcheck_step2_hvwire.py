@@ -230,9 +230,10 @@ def test_register_sees_every_socket_and_a_shutdown_stops_the_read(serve):
     def register(sock):
         seen.append(sock)
         threading.Timer(0.3, lambda: _shut(sock)).start()
-    t = time.monotonic()
     a = go(srv, register=register, unregister=lambda sock: None)
-    assert seen and a.error in ("no_http", "incomplete", "tls", "reset") and time.monotonic() - t < 3
+    # NEXT 573: the error set is the pin (a read that missed the shutdown ends "timeout" at its 10 s wall), not a
+    # real < 3 s bound a loaded machine could stretch.
+    assert seen and a.error in ("no_http", "incomplete", "tls", "reset"), a
 
 
 def _shut(sock):
