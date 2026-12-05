@@ -147,23 +147,47 @@ def test_tls_then_a_close_is_no_http(serve):
     assert go(srv).error == "no_http"
 
 
-def test_tls_then_silence_is_a_timeout_within_the_wall(serve):
+class _Ticks:
+    """hvwire's own clock, injected (NEXT 573): `monotonic` takes one fixed step per call, so the read's wall is
+    reached after a fixed number of reads and a loaded machine cannot stretch it. The old `time.monotonic() - t <
+    2.5` bounds failed at 2.6 s under load: the 1.0 s wall had passed on the real clock but the process was not
+    scheduled to notice it, and how long that takes is load's business, not the product's."""
+
+    def __init__(self, step: float = 0.1):
+        self.now, self.step = 1000.0, step
+
+    def monotonic(self) -> float:
+        now, self.now = self.now, self.now + self.step
+        return now
+
+
+def test_tls_then_silence_is_a_timeout_within_the_wall(serve, monkeypatch):
+    """The server sends nothing after the handshake: the read is cut at the wall (its own clock, injected), never
+    waits for the server's 3 s silence to end."""
+    monkeypatch.setattr(hvwire, "time", _Ticks())
     srv = serve(lambda s, conn: (s.read_request(conn), time.sleep(3)))
-    t = time.monotonic()
     a = go(srv, wall_s=1.0)
-    assert a.error == "timeout" and time.monotonic() - t < 2.5
+    assert a.error == "timeout", a
+    assert a.seconds <= 1.2, a.seconds                  # its own clock: the wall passed, no more than a step beyond
 
 
-def test_a_slow_drip_is_cut_at_the_wall(serve):
+def test_a_slow_drip_is_cut_at_the_wall(serve, monkeypatch):
+    """A server that drips its body is cut at the read's wall (its own clock, injected), not when its 5 s drip
+    ends: the status line and the first bytes are taken, the rest of the body is not."""
+    monkeypatch.setattr(hvwire, "time", _Ticks())
+    sent = []
     def drip(s, conn):
         s.read_request(conn)
         conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
         for _ in range(50):
             conn.sendall(b"x")
+            sent.append(1)
             time.sleep(0.1)
     srv = serve(drip)
-    t = time.monotonic()
-    assert go(srv, wall_s=1.0).error == "timeout" and time.monotonic() - t < 2.5
+    a = go(srv, wall_s=1.0)
+    assert a.error == "timeout", a
+    assert a.seconds <= 1.2, a.seconds                  # its own clock: the wall passed, no more than a step beyond
+    assert len(sent) < 50, len(sent)                    # and the drip never reached its end: the wall, not the server
 
 
 def test_a_partial_body_is_incomplete(serve):
