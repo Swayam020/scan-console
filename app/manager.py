@@ -799,7 +799,8 @@ def kill_tool_groups(run_dir: Path, tools: dict | None,
             killed.append(pgid)
         else:
             rest.append(pgid)
-    proved, maybe = set(), set()
+    proved: set[int] = set()
+    maybe: set[int] = set()
     if rest:                                   # one /proc pass for every remaining group
         scan = [pgid for pgid in rest if _group_maybe_alive(pgid)]
         if scan:
