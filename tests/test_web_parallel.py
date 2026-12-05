@@ -288,7 +288,7 @@ def test_a_stop_in_one_device_raises_and_no_device_calls_again(tmp_path, monkeyp
                 hold_until={("192.0.2.7", False): aborted})
     with pytest.raises(Stopped):
         run_web(tmp_path, play, table={ip: TABLE[ip] for ip in ("192.0.2.4", "192.0.2.7")})
-        assert play.now == 0          # the stage raised only once .7's running call had returned
+    assert play.now == 0          # the stage raised only once .7's running call had returned
     assert not play.gate_failures, play.gate_failures     # a held call's timeout is never swallowed
     assert sorted((ip_of(urls_of(a)[0]), nuclei_pass_b(a)) for a, _l in nuclei_calls(play)) == [
         ("192.0.2.4", False), ("192.0.2.7", False)]
