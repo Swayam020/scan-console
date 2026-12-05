@@ -20,7 +20,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
+from scanengine.cloudgate import (CloudCred, CloudRefusal, parse_site_cloud_cred,
+                                  parse_site_cloud_deny)
 from scanengine.coverage import CoverageConfig, parse_coverage
+from scanengine.creds import CredError, check_secret_file
 from scanengine.hostscope import HOSTS_FILE, MAX_LABEL, MAX_NAME, HostPattern, load_host_patterns
 from scanengine.intensity import DEFAULT_INTENSITY, Intensity, parse_intensity
 from scanengine.scope import Scope
@@ -28,6 +31,11 @@ from scanengine.scope import Scope
 REPO_ROOT = Path(__file__).resolve().parents[1]
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 SCOPE_FILES = ("scope.allow", "scope.deny", "scope.fragile")   # required; scope.hosts is optional
+# A cloud secret file (credentials_file, external_id_file) is refused anywhere under these roots:
+# the product repo, any runs root, and /data/agentic (the trees the Spark backup copies). The tuple
+# is patched in tests; the runs root is read from SCAN_RUNS_DIR at load, as cli.runs_dir does.
+SECRET_FORBIDDEN_ROOTS = (REPO_ROOT, Path("/data/agentic"))
+CLOUD_SITE_KEYS = ("cloud_deny", "cloud_cred")
 # the product's named port lists: a site's `ports: extra: cdn` asks for a list config holds rather
 # than one hard-coded here, and a site that wants a different list writes it in its own site.yml
 PORTS_FILE = REPO_ROOT / "config" / "ports.yml"
@@ -273,7 +281,13 @@ class Site:
     default_login_read: bool = False
     # site.yml `time_budget_minutes: <n>` (NEXT 277, TIME-BUDGET-S-30N), in seconds; None = no budget, today's run
     time_budget_s: int | None = None
-    # site.yml `retention:` (how long this site's run files are kept); the product policy when absent
+    # site.yml `cloud_deny:`: AWS accounts this site never has checked (NEXT 464a, spec §2). It joins
+    # scope_sha256, so removing or changing it makes an approval written against the old hash stale.
+    cloud_deny: frozenset[str] = frozenset()
+    # site.yml `cloud_cred:`: where the read-only key is, an optional audit role + external id file
+    cloud_cred: CloudCred | None = None
+    # site.yml `retention:` (how long this site's run files are kept); the product policy when absent.
+    # Kept last because test_site_retention pins it (new fields go above it).
     retention: Retention = DEFAULT_RETENTION
 
     def scope(self) -> Scope:
@@ -452,6 +466,22 @@ def load_site(name: str, root: Path | None = None) -> Site:
     except ValueError as exc:
         raise SiteError(str(exc)) from exc
 
+    # NEXT 464a: every `cloud*` key at the top of site.yml must be one v1 knows (P9: a `cloud_denny`
+    # typo must not pass silently), then the two blocks are parsed strictly. A CloudRefusal names
+    # the field, never a value; the load refuses the site, as it does for every other bad key.
+    unknown_cloud = sorted(str(k) for k in cfg
+                           if str(k).startswith("cloud") and k not in CLOUD_SITE_KEYS)
+    if unknown_cloud:
+        raise SiteError(f"{f}: unknown key(s) {', '.join(unknown_cloud)} "
+                        f"(known: {', '.join(CLOUD_SITE_KEYS)})")
+    try:
+        cloud_deny = parse_site_cloud_deny(cfg.get("cloud_deny"))
+        cloud_cred = parse_site_cloud_cred(cfg.get("cloud_cred"))
+    except CloudRefusal as exc:
+        raise SiteError(f"{f}: {exc}") from None
+    if cloud_cred is not None:
+        _check_cloud_secret_files(cloud_cred, f)
+
     for fname in SCOPE_FILES:
         if not (d / fname).is_file():
             raise SiteError(f"{d / fname}: not found")
@@ -475,7 +505,44 @@ def load_site(name: str, root: Path | None = None) -> Site:
                 notices=notices, coverage=coverage, retention=retention,
                 extra_ports=extra_ports, no_deny_list=no_deny_list, hypervisor_read=hypervisor_read,
                 default_login_read=default_login_read,
-                time_budget_s=time_budget_s)
+                time_budget_s=time_budget_s, cloud_deny=cloud_deny, cloud_cred=cloud_cred)
+
+
+def _runs_root() -> Path:
+    """The tree run folders are written to, read the way cli.runs_dir does: SCAN_RUNS_DIR when set,
+    this repo's runs/ otherwise. Resolved, because the location check compares resolved paths."""
+    env = os.environ.get("SCAN_RUNS_DIR")
+    return (Path(env) if env else REPO_ROOT / "runs").resolve()
+
+
+def _inside(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
+
+
+def _forbidden_secret_roots() -> tuple[Path, ...]:
+    """SECRET_FORBIDDEN_ROOTS plus the runs root of the moment, all resolved. Patched in tests
+    through SECRET_FORBIDDEN_ROOTS; the runs root follows SCAN_RUNS_DIR."""
+    return tuple(Path(root).resolve() for root in SECRET_FORBIDDEN_ROOTS) + (_runs_root(),)
+
+
+def _check_cloud_secret_files(cred: CloudCred, site_yml: Path) -> None:
+    """site.yml `cloud_cred`'s secret files: each must live outside the repo, any runs root and
+    /data/agentic (spec §3 l.45-46), and then get the shared kind check, which only stats. A refusal
+    names the field (credentials_file / external_id_file), never a byte it read."""
+    for field, path in (("credentials_file", cred.credentials_file),
+                        ("external_id_file", cred.external_id_file)):
+        if path is None:
+            continue
+        where = f"{site_yml}: cloud_cred.aws.{field}"
+        resolved = path.resolve()            # symlinks too: a link into the repo is in the repo
+        for root in _forbidden_secret_roots():
+            if _inside(resolved, root):
+                raise SiteError(f"{where} must live outside {root}, which holds source, captured "
+                                f"network data or backups; keep it under /var/lib/scan-cloud")
+        try:
+            check_secret_file(path, where)
+        except CredError as exc:
+            raise SiteError(str(exc)) from None
 
 
 TIME_BUDGET_MIN, TIME_BUDGET_MAX = 15, 1440          # minutes: below 15 not even discover + ports on a /24; 1440 one day
@@ -681,9 +748,30 @@ def hash_files(site_dir: Path) -> tuple[str, ...]:
     return SCOPE_FILES + ((HOSTS_FILE,) if (d / HOSTS_FILE).is_file() else ())
 
 
+def _cloud_deny_for_hash(site_dir: Path) -> frozenset[str]:
+    """site.yml's `cloud_deny:` as scope_sha256 binds it. A site without the key, or without a
+    site.yml at all, has no cloud deny and hashes exactly as it did before the key existed. A block
+    present in a site.yml the loader would refuse is refused here too, with the loader's wording."""
+    f = Path(site_dir) / "site.yml"
+    if not f.is_file():
+        return frozenset()
+    try:
+        cfg = yaml.safe_load(f.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise SiteError(f"{f}: {exc}") from exc
+    if not isinstance(cfg, dict):
+        return frozenset()
+    try:
+        return parse_site_cloud_deny(cfg.get("cloud_deny"))
+    except CloudRefusal as exc:
+        raise SiteError(f"{f}: {exc}") from None
+
+
 def scope_sha256(site_dir: Path) -> str:
     """Checksum of this site's scope files for engagement binding: name, newline, bytes, in
-    hash_files order (spec §8b)."""
+    hash_files order (spec §8b). site.yml's `cloud_deny:` joins it when the site has one, so
+    removing or changing a deny needs a new engagement (NEXT 464a, spec §2 l.29-30). A site without
+    the key hashes byte-for-byte as before, so no approval already written goes stale."""
     h = hashlib.sha256()
     for fname in hash_files(site_dir):
         p = Path(site_dir) / fname
@@ -692,4 +780,10 @@ def scope_sha256(site_dir: Path) -> str:
         h.update(fname.encode("utf-8"))
         h.update(b"\n")
         h.update(p.read_bytes())
+    deny = _cloud_deny_for_hash(site_dir)
+    if deny:
+        h.update(b"cloud_deny\naws\n")
+        for account in sorted(deny):
+            h.update(account.encode("utf-8"))
+            h.update(b"\n")
     return h.hexdigest()
