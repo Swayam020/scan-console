@@ -41,3 +41,18 @@ testpaths = ["tests"]
 # `slow` tests (tests/scale: the 1,000-device schedule on fake tools) run on request: pytest -m slow tests/scale
 addopts = "-m 'not slow'"
 markers = ["slow: long synthetic runs, deselected by default (run with -m slow)"]
+
+[tool.mypy]
+# NEXT 519 step a: the first pass is scoped to the four safety-critical files; whole-repo typing is
+# not attempted in one go (laptop R2). `mypy` with no arguments from the repo root checks these.
+files = [
+    "scanengine/guard.py",
+    "scanengine/pipeline.py",
+    "scanengine/cli.py",
+    "app/manager.py",
+]
+python_version = "3.13"
+# silent, not skip: imports are followed for their real types (skip makes them Any and measurably
+# hides errors here: cli's union-attr 25 -> 1), while errors located in modules outside the four
+# are suppressed. Default `normal` would report errors across scanengine/ and app/ too.
+follow_imports = "silent"
