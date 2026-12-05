@@ -78,11 +78,14 @@ def _stop_leftovers(*pids: int) -> None:
 def test_a_signalled_kit_closes_and_takes_its_fakes(sig, twice, tmp_path):
     """Review 2b: a second stop while the kit closes is ignored (its finally sets TERM and INT to SIG_IGN first). Re-review
     SHOULD-2: the second TERM goes only once the kit says "closing" (held there by RENDER_KIT_CLOSE_PAUSE), and is asserted sent
-    to a live kit. Without the SIG_IGN line it lands in that pause, raises KeyboardInterrupt and close() never runs (RED)."""
+    to a live kit. Without the SIG_IGN line it lands in that pause, raises KeyboardInterrupt and close() never runs (RED).
+    NEXT 573: after close() the kit is held at RENDER_KIT_EXIT_GATE until this test has checked the plant, so the check never
+    races the kit's own exit however long the suite is loaded."""
     env = {}
     if twice:
         env["RENDER_KIT_CLOSE_PAUSE"] = "2"
-    env["RENDER_KIT_EXIT_PAUSE"] = "5"                   # NEXT 384a review MUST-2: the plant is checked while the kit still lives
+    gate = tmp_path / "kit-exit"                          # NEXT 573: the kit waits here after close(), so the checks
+    env["RENDER_KIT_EXIT_GATE"] = str(gate)               # below always see it alive, however the suite is loaded
     out = tmp_path / "kit.out"
     kit = _start_kit(out, env)
     fakes = []
@@ -93,17 +96,20 @@ def test_a_signalled_kit_closes_and_takes_its_fakes(sig, twice, tmp_path):
             deadline = time.monotonic() + 30
             while "render kit: closing" not in out.read_text() and kit.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.05)
-            assert "render kit: closing" in out.read_text() and kit.poll() is None, out.read_text()   # closing, still alive
+            assert "render kit: closing" in out.read_text() and kit.poll() is None, (out.read_text(), kit.poll())   # closing, still alive
             kit.send_signal(sig)                          # the second stop, inside the close window
         # NEXT 384a: a fake that outlives its parent kills itself (its orphan watch), so a check after the kit exits would pass
         # with close() not killing the plant at all (review MUST-2). close() kills and reaps its children before the kit says
-        # "stopped", and the kit then waits RENDER_KIT_EXIT_PAUSE: the plant is checked there, its parent alive.
+        # "stopped", and the kit then waits at RENDER_KIT_EXIT_GATE: the plant is checked there, its parent alive and held.
+        # NEXT 573: the gate replaces the 5 s exit pause; the old pause raced the test (a descheduled read saw the kit gone,
+        # or missed "stopped"), and the 30 s polls stay hang guards on the kit's own lines, never speed bounds.
         deadline = time.monotonic() + 30
         while "render kit: stopped" not in out.read_text() and kit.poll() is None and time.monotonic() < deadline:
             time.sleep(0.05)
         text = out.read_text()
-        assert "render kit: stopped" in text and kit.poll() is None, text      # closed, still alive: no orphan watch yet
+        assert "render kit: stopped" in text and kit.poll() is None, (text, kit.poll())   # closed, still alive, held at the gate
         assert not _alive(fakes[0]), text
+        gate.write_text("")                              # NEXT 573: release the held kit; it exits now
         kit.wait(timeout=30)
         text = out.read_text()
         assert "render kit: stopped; its folder removed" in text, text
