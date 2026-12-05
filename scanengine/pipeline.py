@@ -103,7 +103,7 @@ def _attempt(stage, func) -> None:
             stage.counts = dict(exc.counts)
     except Refused as exc:
         stage.state, stage.reason = "failed", f"guard refused: {exc}"
-    except Exception as exc:  # fail closed: a stage bug is a failed stage; the run and run.json survive
+    except Exception as exc:  # broad: fail closed: any stage bug is a failed stage; the engine and run.json survive
         stage.state, stage.reason = "failed", f"{type(exc).__name__}: {exc}"
 
 
@@ -112,7 +112,7 @@ def _load_counts() -> dict:
     that cannot be made records nothing and never stops a stage."""
     try:
         return loadavg.snapshot()
-    except Exception:                   # noqa: BLE001 — fail closed: a stand-in loadavg may raise anything; no load keys, never a stop
+    except Exception:  # noqa: BLE001  # broad: fail closed: a broken loadavg read records nothing; it never stops a stage
         return {}
 
 
@@ -122,7 +122,7 @@ def _record_raw_left(stage, guard) -> None:
     or one that fails records nothing: a count must never stop the run."""
     try:
         left = guard.raw_left()
-    except Exception:                   # noqa: BLE001 — fail closed: a stand-in guard's AttributeError/bug; no raw_scrub_failed count
+    except Exception:  # noqa: BLE001  # broad: fail closed: a guard that cannot report raw_left records no count; never stops the run
         return
     if type(left) is int and left > 0:
         stage.counts = dict(stage.counts or {}) | {"raw_scrub_failed": left}
@@ -267,7 +267,7 @@ def _exact_inputs(name: str, ctx: StageContext) -> dict | None:
                 return sum(1 for t in ts if tls._service_name(t[2]) in ("ms-wbt-server", "rdp") or t[1] == 3389)
             return {"targets": len(todo), "round_sizes": [len(r) for r in rounds], "named": len(run) - len(plain),
                     "rdp_rounds": [rdp(r) for r in rounds], "rdp_named": rdp([t for t in run if t[3] is not None])}
-    except Exception:
+    except Exception:  # broad: fail closed: an unreadable run file gives no exact count; the caller uses the spec shares
         # fail closed: an unreadable run file is no exact count; the caller falls back to the spec shares
         return None
     return None
@@ -320,7 +320,7 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             cin = _counts_in(name, state, ctx)
             basis = cin.get("basis")
             est = estimate(name, cin, ctx.intensity)
-        except Exception:                   # fail closed: an estimate must never stop a scan stage; est None, it runs
+        except Exception:  # broad: fail closed: an estimate must never stop a scan stage; None means it runs
             est = None
         extra = {} if est is None else {"estimate_s": est}
         # NEXT 514: the scanner's own load at this stage's start, merged through every replacement
@@ -370,7 +370,7 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             try:
                 stage.counts |= giveups.stage_counts(ctx.run_dir, name, state.tools,      # NEXT 440: the budget's rows
                                                      stopped=stage.counts.get("give_up_stopped")) or {}
-            except Exception:                       # fail closed: the give-up counts are best effort; never fails or changes a stage
+            except Exception:  # broad: fail closed: give-up counts are best effort; never fails or changes a stage
                 pass
         if (actual := _seconds(stage)) is not None:
             stage.counts["actual_s"] = actual
@@ -406,7 +406,7 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
         # NEXT 514: the load analyse started under is merged over its own counts, as estimate_s is
         final.counts = dict(final_load) | analysed if isinstance(analysed, dict) else analysed
         final.state = "done"
-    except Exception as exc:
+    except Exception as exc:  # broad: fail closed: an analyse bug is a failed stage; the run and findings survive
         # fail closed: an analyse bug is a failed analyse stage; the run and the stages' findings survive
         final.state, final.reason = "failed", f"{type(exc).__name__}: {exc}"
     final.finished = now_iso()
@@ -430,7 +430,7 @@ def _over_budget(est, budget_s: int, used: float, guard) -> str | None:
     left = budget_s - used
     try:
         window = guard.window_left() if callable(getattr(guard, "window_left", None)) else None
-    except Exception:
+    except Exception:  # broad: fail closed: an unreadable window is unknown here; the budget alone judges and the guard still stops
         # fail closed: an unreadable window is unknown here; the budget alone judges, the guard's own checks still stop it
         window = None
     if window is not None and window <= left:
@@ -470,7 +470,7 @@ def _apply_recorded(state: RunState, ctx: StageContext) -> str | None:
         return None
     try:
         _widen(ctx, state.auto_fragile)
-    except Exception as exc:                # fail closed: no deep stage without the recorded set
+    except Exception as exc:  # broad: fail closed: no deep stage without the recorded auto-fragile set
         return (f"recorded auto-fragile set could not be applied ({type(exc).__name__}: {exc})"
                 f"{BLOCKED_MARK} the scanner judged fragile")
     return None
@@ -494,7 +494,7 @@ def _classified_with(ctx: StageContext, oui_table: dict) -> tuple[dict, str | No
         # except a port network-bgp's ports_none names (NEXT 339, decisions-log)
         only = autofragile.extra_ports(ctx.profile, ctx.ports_extra, ruleset, usable(ctx, "naabu") is not None)
         return autofragile.classify(ctx.run_dir, oui_table, ctx.scope, ruleset, extra_only=only), None, ruleset
-    except Exception as exc:
+    except Exception as exc:  # broad: fail closed: any classify failure makes every open-port address fragile
         # fail closed: the fallback below treats every address with an open port as fragile
         why = f"classification failed: {type(exc).__name__}: {exc}"
     # the whole table, not confirmed_only: a host whose only open port is unconfirmed is still a
@@ -584,7 +584,7 @@ def _hand_off(state: RunState, ctx: StageContext, oui_table: dict, stage, read: 
         if readable and read:
             state.save(ctx.run_dir)        # T1: the hypervisor verdicts are on disk before the widen
         _widen(ctx, merged)
-    except Exception as exc:                # fail closed: nothing deep runs on an unjudged scope
+    except Exception as exc:  # broad: fail closed: any hand-off failure blocks every probe stage after ports
         reason = f"auto-fragile hand-off failed ({type(exc).__name__}: {exc})"
         _partial(stage, f"{reason}; no probe stage after ports runs (versions, SMB, web, TLS, "
                         "SSH)")
@@ -623,7 +623,7 @@ def _tier_build(state: RunState, ctx: StageContext, stage) -> None:
         except Refused:
             pass                                # audited by the guard; its record says why
         state.fragile_tiers = ctx.guard.tier_record()
-    except Exception as exc:
+    except Exception as exc:  # broad: fail closed: any tier-code failure is the error record and changes nothing else
         # fail closed: a tier-code failure is the error record and nothing else changes
         state.fragile_tiers = {"error": f"no tier plan: {type(exc).__name__}: {exc}"}
     _tier_save(state, ctx)
@@ -692,7 +692,7 @@ def _hv_reads(state: RunState, ctx: StageContext, readable: set, exclude: set, m
                         answer, verdict = ctx.guard.hvread(ip, port, kind)
                         got.append(verdict)
                         log.append((ip, port, kind, answer, verdict))
-                    except Exception:                   # fail closed: a refusal, a Stop, a bug: no verdict, the device is kept
+                    except Exception:  # broad: fail closed: a refusal, a Stop or a bug means no verdict; the device stays fragile
                         got.append(None)
                         break
                     if got[-1].verdict != "cleared":    # confirmed or kept: the device stays, the rest need no read
@@ -757,12 +757,12 @@ def _hv_reads(state: RunState, ctx: StageContext, readable: set, exclude: set, m
         merged.clear()
         merged.update(updated)
         state.hypervisor = record           # saved before the widen (_hand_off)
-    except Exception as exc:                # fail closed: nothing cleared, every candidate fragile
+    except Exception as exc:  # broad: fail closed: any read-phase failure clears nothing and keeps every candidate fragile
         counts |= {"hv_cleared": 0, "hv_confirmed": 0, "hv_error": f"{type(exc).__name__}: {exc}"}
         try:
             state.hypervisor = {ip: {"verdict": "kept", "kinds": sorted({k for _, _, k in d.reads}), "why": "read-phase-failed",
                                      "device": list(d.ips)} for d in devices for ip in d.ips} | left_out or state.hypervisor
-        except Exception:
+        except Exception:  # broad: fail closed: an unreadable keep-record changes nothing; the candidates stay fragile
             # fail closed: an entry the keep-record cannot read changes nothing; the candidates stay fragile
             pass
     return counts
@@ -901,7 +901,7 @@ def _backstop(state: RunState, ctx: StageContext, stage) -> str | None:
             _widen(ctx, merged)
         state.save(ctx.run_dir)
         return None
-    except Exception as exc:
+    except Exception as exc:  # broad: fail closed: any backstop failure blocks every later probe stage
         # fail closed: any backstop failure blocks every later probe stage
         state.save(ctx.run_dir)
         # merge of NEXT 277 onto hv5e: the reason carries BLOCKED_MARK, so diff._comparable refuses this run as a baseline
@@ -936,7 +936,7 @@ def _vulns_stage(state: RunState, ctx: StageContext, oui_table: dict) -> list | 
         cin = _counts_in("vulns", state, ctx)
         basis = cin.get("basis")
         est = estimate("vulns", cin, ctx.intensity)
-    except Exception:                       # fail closed: an estimate must never stop the stage; est None, the lookup runs
+    except Exception:  # broad: fail closed: an estimate must never stop the vulns stage; None means the lookup runs
         est = None
     extra = {} if est is None else {"estimate_s": est}
     if est is not None and basis:
@@ -961,7 +961,7 @@ def _vulns_stage(state: RunState, ctx: StageContext, oui_table: dict) -> list | 
             stage.state, stage.reason, stage.counts = res.state, res.reason, res.counts
         finally:
             lookup_s = max(0.0, _monotonic() - t_lookup)
-    except Exception as exc:
+    except Exception as exc:  # broad: fail closed: a lookup bug is a failed vulns stage; analyse still runs
         # fail closed: a lookup bug is a failed vulns stage; analyse runs whatever it says
         stage.state, stage.reason = "failed", f"{type(exc).__name__}: {exc}"
     stage.finished = now_iso()
@@ -1039,7 +1039,7 @@ def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:
         if name == "report":
             try:
                 est = _report_estimate(state, ctx.intensity)
-            except Exception:                 # fail closed: an estimate must never stop the print; est None, it prints
+            except Exception:  # broad: fail closed: an estimate must never stop the print; None means it prints
                 est = None
             # review r7 NIT-4: a rerun without an estimate never keeps an older one; NEXT 310: nor an older print's time
             kept = {k: v for k, v in (stage.counts if isinstance(stage.counts, dict) else {}).items()
@@ -1059,7 +1059,7 @@ def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:
             stage.state, stage.reason = "stopped", "stopped by user"
         except (AnalystError, report.ReportError, LockHeld) as exc:
             stage.state, stage.reason = "failed", str(exc)   # its own words: model down, no Chrome
-        except Exception as exc:              # fail closed: a post-stage bug is a failed advisory stage; the run and findings survive
+        except Exception as exc:  # broad: fail closed: any post-stage bug is a failed advisory stage; the findings survive
             stage.state, stage.reason = "failed", f"{type(exc).__name__}: {exc}"
         stage.finished = now_iso()
         if name == "report" and (actual := _seconds(stage)) is not None:
