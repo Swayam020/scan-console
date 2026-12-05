@@ -40,7 +40,7 @@ from helpers import carries_env
 from scanengine import purge
 from scanengine.run import private_mkdir
 from test_manager import (CLOCK, OTHER_SITE, RANGE, REPO_ROOT, RUN_ID, SITE, alive, dead_pid,  # noqa: F401
-                          harness, plant_run, request, runs_root, wait_until)
+                          harness, plant_run, request, runs_root, tool_recorded, wait_until)
 
 FAKE = "tests/fake_quickstart.py"
 FAKE_ENGINE = REPO_ROOT / "tests" / "fake_engine.py"
@@ -211,8 +211,8 @@ class Plants:
         self.procs.append(proc)
         run_dir = runs_root / site / run_id
         self.run_dirs.append(run_dir)
-        assert wait_until(lambda: (run_dir / "tool-pgids").is_file(), 30), (
-            f"the console-script plant (pid {proc.pid}, exit {proc.poll()}) never wrote "
+        assert wait_until(lambda: tool_recorded(run_dir), 30), (
+            f"the console-script plant (pid {proc.pid}, exit {proc.poll()}) never recorded its tool in "
             f"{run_dir / 'tool-pgids'}: its running run.json/engine.pid are not there for the busy rule")
         return proc
 
