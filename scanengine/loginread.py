@@ -118,7 +118,7 @@ def request_bytes(row: dict, ip: str, port: int, scheme: str) -> bytes:
     try:
         if str(IPv4Address(ip)) != ip:
             raise ValueError(ip)
-    except Exception:
+    except Exception:  # broad: any value that is not an IPv4 literal is refused with one fixed message
         raise ValueError(f"login read target {ip!r} is not an IPv4 literal") from None
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError(f"login read port {port!r} is not a port number")

@@ -364,7 +364,7 @@ def cert_facts(der) -> CertFacts | None:
     Never raises."""
     try:
         read = _cert_read(der)
-    except Exception:
+    except Exception:  # broad: an unreadable certificate is None, never a crash
         return None
     return None if read is None else read[0]
 
@@ -374,7 +374,7 @@ def cert_names(der) -> tuple[str, bool] | None:
     when its validity or key cannot be read (r2 SHOULD-2); None otherwise. Never raises."""
     try:
         read = _cert_read(der)
-    except Exception:
+    except Exception:  # broad: an unreadable certificate is None, never a crash
         return None
     return None if read is None else (read[1], read[2])
 
@@ -802,7 +802,7 @@ def _judge(light_reads, run_date):
     for key, answer in list(light_reads.items()):
         try:
             seen = _seen(key, answer)
-        except Exception:
+        except Exception:  # broad: an unreadable model answer blocks the device, never a crash
             seen = None
         if seen is None:
             blocked = True
@@ -841,7 +841,7 @@ def judge(light_reads, run_date) -> "tiers.Reads | Unreadable":
     UNREADABLE, which tiers.after_reads turns into leave_alone."""
     try:
         return _judge(light_reads, run_date)
-    except Exception:
+    except Exception:  # broad: never raises: input it cannot read gives UNREADABLE
         return UNREADABLE
 
 
@@ -886,7 +886,7 @@ def embedded_hits(light_reads) -> "tuple[str, ...] | None":
                 views |= {view.casefold() for view in views}
                 hits.update(row.id for row, regex in _HOLD_PATTERNS if any(regex.search(view) for view in views))
         return tuple(row.id for row in EMBEDDED_PATTERNS if row.id in hits)
-    except Exception:
+    except Exception:  # broad: an unreadable promotion answer gives no ids, never a crash
         return None
 
 
@@ -918,5 +918,5 @@ def errored_tiers(light_reads) -> "frozenset[str] | None":
                 found.update(_PATTERN_BY_ID[i].tier for i in promotion_ids(field, text))
                 found.update(_HOLD_ONLY_BY_ID[i].tier for i in _hold_only_ids(field, text))
         return frozenset(found)
-    except Exception:
+    except Exception:  # broad: an unreadable error field gives no tiers, never a crash
         return None

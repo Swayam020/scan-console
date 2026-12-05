@@ -37,7 +37,7 @@ def snapshot(loadavg=None, cpus=None) -> dict:
     read_cpus = os.cpu_count if cpus is None else cpus
     try:
         raw = read_load()
-    except Exception:                   # no getloadavg, a platform error: no record, never a stop
+    except Exception:                   # no getloadavg, a platform error: no record, never a stop; broad: no getloadavg or a platform error: no record, never a stop
         return {}
     if not isinstance(raw, (tuple, list)) or len(raw) != 3:
         return {}
@@ -47,7 +47,7 @@ def snapshot(loadavg=None, cpus=None) -> dict:
     out = {key: round(v, 2) for key, v in zip(LOAD_KEYS, values, strict=True)}
     try:
         cores = read_cpus()
-    except Exception:
+    except Exception:  # broad: a missing cpu count gives no cores entry, never a stop
         cores = None
     if type(cores) is int and cores > 0:
         out[CORES_KEY] = cores

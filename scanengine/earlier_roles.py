@@ -125,7 +125,7 @@ def _earlier_map(run: Path) -> dict[str, set[str]]:
     """MAC -> the confirmed roles devices with that MAC had in one earlier run; {} for a file that cannot be read or is odd."""
     try:
         devices = json.loads((run / "inventory.json").read_text())
-    except Exception:                              # review M2: any file that will not read (a RecursionError too): skipped
+    except Exception:                              # review M2: any file that will not read (a RecursionError too): skipped; broad: any file that will not read (a RecursionError too) gives no earlier roles
         return {}
     if not isinstance(devices, list):
         return {}

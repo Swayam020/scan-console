@@ -136,7 +136,7 @@ def _read(probes: Probes, path: str) -> str | None:
     source's answer, so a probe degrades one source at a time and not one kind at a time."""
     try:
         return probes.read_file(path)
-    except Exception:
+    except Exception:  # broad: a seam read that raises is one source's answer, never a crash
         return None
 
 
@@ -144,7 +144,7 @@ def _run(probes: Probes, argv: list[str]) -> str | None:
     """One fixed local argv, or None for "no such binary", "no permission", same doctrine."""
     try:
         return probes.run_argv(list(argv))
-    except Exception:
+    except Exception:  # broad: a seam argv that raises is no such binary, never a crash
         return None
 
 
@@ -393,14 +393,14 @@ def detect(site: Site, probes: Probes, *, now: datetime,
     for ask in PROBES:
         try:
             fact = ask(probes, site)
-        except Exception:               # a probe that fell over is a kind that is missing; the
+        except Exception:               # a probe that fell over is a kind that is missing; the; broad: a probe that fell over is a missing kind, never a raise
             fact = None                 # detection never raises, because the gap is the finding
         if fact is not None:
             facts[fact.kind] = fact
     try:
         facts["tools"] = _tools_fact(tools.inventory(probe=True)
                                      if tools_infos is None else tools_infos)
-    except Exception:                   # the one kind read outside the seam: same rule, same gap
+    except Exception:                   # the one kind read outside the seam: same rule, same gap; broad: the one kind outside the seam: same rule, same gap
         pass
     return Descriptor(version=DESCRIPTOR_VERSION, site=site.name, detected_at=_stamp(now),
                       operator=probes.environ.get("USER") or NO_OPERATOR, facts=facts)

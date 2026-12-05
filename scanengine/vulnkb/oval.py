@@ -553,7 +553,7 @@ def fetch_ubuntu_oval(
                 if not licence:
                     try:
                         http_get(OVAL_LICENSE, dest=license_path, max_bytes=LICENSE_MAX_BYTES)
-                    except Exception as exc:     # r1 (safety r0 SHOULD-3): one licence try stops the run
+                    except Exception as exc:     # r1 (safety r0 SHOULD-3): one licence try stops the run; broad: any licence fetch failure stops the run with one domain error
                         raise _LicenceFailed() from exc
                     licence.append(license_path)
                 stats = OvalImportStats()
@@ -595,7 +595,7 @@ def fetch_ubuntu_oval(
                 dest.unlink(missing_ok=True)
                 failures.append(("LICENSE", stop.__cause__))
                 break
-            except Exception as exc:
+            except Exception as exc:  # broad: one release failing must not stop the others; the first error is re-raised
                 # One release failing (e.g. its decompressed cap) must not stop the
                 # others; the first error is re-raised after the loop.
                 store.rollback_batch()

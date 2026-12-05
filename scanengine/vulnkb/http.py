@@ -244,7 +244,7 @@ class AllowedRedirectHandler(urllib.request.HTTPRedirectHandler):
             # the hop gets at most what is left of the deadline, and none at all once it has passed
             try:
                 req.timeout = _hop_timeout(state["timeout"], state["deadline_at"], newurl)
-            except Exception:
+            except Exception:  # broad: close the response on any failure, then re-raise
                 fp.close()          # urllib reads and closes fp only on the way to the next hop
                 raise
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
@@ -323,7 +323,7 @@ def https_get(
     except _NotModified as nm:
         dest.unlink(missing_ok=True)
         return nm.result
-    except Exception:
+    except Exception:  # broad: remove the partial download on any failure, then re-raise
         dest.unlink(missing_ok=True)
         raise
     try:
@@ -377,7 +377,7 @@ def https_get(
                 byte_size=written,
                 etag=response.headers.get("ETag"),
             )
-    except Exception:
+    except Exception:  # broad: remove the partial download on any failure, then re-raise
         dest.unlink(missing_ok=True)
         raise
 

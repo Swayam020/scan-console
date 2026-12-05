@@ -149,7 +149,7 @@ def strict_load(raw: bytes):
             loader.dispose()
     except ValueError:
         raise
-    except Exception as exc:          # r1 MUST-2: YAMLError, a complex key's TypeError, a deep nest's RecursionError...
+    except Exception as exc:          # r1 MUST-2: YAMLError, a complex key's TypeError, a deep nest's RecursionError...; broad: every non-ValueError load failure is reported as one strict-YAML ValueError
         raise ValueError(f"not strict YAML ({type(exc).__name__})") from exc
 
 
@@ -316,7 +316,7 @@ def scope_vendors() -> frozenset[str]:
         return _scope_vendors()
     except TierListError:
         raise
-    except Exception as exc:
+    except Exception as exc:  # broad: an unreadable table is one domain error
         raise TierListError(f"tiers.py's maker or product table cannot be read ({type(exc).__name__})") from exc
 
 
@@ -438,7 +438,7 @@ def build_allowlist(list_path: Path, notes_path: Path, tree: Path, dest: Path) -
         return _build(list_path, notes_path, tree, dest)
     except TierListError:
         raise
-    except Exception as exc:
+    except Exception as exc:  # broad: any build failure is one domain error
         raise TierListError(f"tier list cannot be built ({type(exc).__name__})") from exc
 
 
@@ -498,7 +498,7 @@ def vet(entry: TierTemplate, dest: Path) -> bool:
     at most 64 KiB, with the entry's sha256."""
     try:
         return hashlib.sha256(read_plain(dest, entry.path, COPY_MAX)).hexdigest() == entry.sha256
-    except Exception:                 # r1 MUST-2: any failure means the copy is not used
+    except Exception:                 # r1 MUST-2: any failure means the copy is not used; broad: any failure means the copy is not used
         return False
 
 
@@ -518,7 +518,7 @@ def scan_tree(tree: Path, vendors: frozenset[str]) -> list[tuple[str, str]]:
                 item = entry(rel, raw, doc)
                 if in_scope(item, vendors):
                     rows.append((item.sha256, rel))
-        except Exception:
+        except Exception:  # broad: one unreadable template is skipped, never the whole list
             continue
     return sorted(rows, key=lambda r: r[1].encode())
 

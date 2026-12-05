@@ -83,7 +83,7 @@ def import_kev_json(data: bytes, store: VulnStore, *, commit: bool = True) -> in
             count += 1
         if commit:
             store.commit_batch()
-    except Exception:
+    except Exception:  # broad: roll back the batch on any failure, then re-raise
         store.rollback_batch()
         raise
     return count
@@ -158,7 +158,7 @@ def fetch_kev(
         # rollback leaves neither the feed's data nor its stamp
         store.set_feed_check("kev", datetime.now(timezone.utc).isoformat())
         store.commit_batch()
-    except Exception:
+    except Exception:  # broad: roll back the batch, remove the feed, then re-raise
         store.rollback_batch()
         dest.unlink(missing_ok=True)
         raise
