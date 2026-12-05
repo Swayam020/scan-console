@@ -149,27 +149,60 @@ class FakeProc:
     """What /proc says about a list of pids, and what got killed, with no process behind any of it.
 
     The five reads of app/manager.py that touch a pid or /proc (`_session_id`, `_proc_exe`, `_proc_argv`,
-    `_proc_cmdline`, `_argv_pending`) and `_kill_group` are the seam, so a test can say exactly which pids
-    still lead a session, which binary each runs, which argv it was started with and which are mid-exec
-    (NEXT 324: cmdline empty, argv not laid out yet) — including a pid number that has never been a process
+    `_proc_cmdline`, `_argv_pending`), the NEXT 190 a group reads (`_proc_pids`, `_stat_group`,
+    `_group_maybe_alive`, `_started_after_run`) and `_kill_group` are the seam, so a test can say exactly
+    which pids still lead a session, which binary each runs, which argv it was started with, which are
+    mid-exec (NEXT 324: cmdline empty, argv not laid out yet), which group each pid is in, its session and
+    starttime, and which groups a kill has reached — including pid numbers that have never been a process
     on this machine. No fake pid is ever looked up in the real /proc."""
 
-    def __init__(self, leaders=(), exes=None, argvs=None, raises=None, pending=()):
+    def __init__(self, leaders=(), exes=None, argvs=None, raises=None, pending=(),
+                 pgrps=None, sids=None, states=None, ticks=None, after_ticks=()):
         self.leaders, self.exes, self.argvs = set(leaders), dict(exes or {}), dict(argvs or {})
         self.raises = dict(raises or {})          # pid -> the OSError os.getsid would raise
         self.pending = set(pending)               # pids whose argv is not laid out yet (mid-exec)
+        self.pgrps = dict(pgrps or {})            # pid -> its process group (default: own, if a leader; else 0)
+        self.sids = dict(sids or {})              # pid -> its session id (default: its process group)
+        self.states = dict(states or {})          # pid -> the stat state letter (default b"S")
+        self.ticks = dict(ticks or {})            # pid -> starttime ticks (default 0)
+        self.after_ticks = set(after_ticks)       # starttime ticks at or after the run's start
+        self.dead_groups: set[int] = set()        # groups a kill has reached
         self.killed: list[int] = []               # what kill_tool_groups SIGKILLed, in order
+
+    def group_of(self, pid):
+        return self.pgrps.get(pid, pid if pid in self.leaders else 0)
+
+    def pids(self):
+        return sorted(set(self.leaders) | set(self.exes) | set(self.argvs) | set(self.raises)
+                      | set(self.pending) | set(self.pgrps) | set(self.sids) | set(self.states)
+                      | set(self.ticks))
+
+    def stat(self, pid):
+        """(state, pgrp, session, starttime ticks), or None where /proc would give nothing."""
+        pgrp = self.group_of(pid)
+        if pid in self.raises or pgrp in self.dead_groups:
+            return None
+        return self.states.get(pid, b"S"), pgrp, self.sids.get(pid, pgrp), self.ticks.get(pid, 0)
+
+    def group_maybe_alive(self, pgid):
+        return pgid not in self.dead_groups and (pgid in self.leaders or pgid in self.pgrps.values())
+
+    def started_after(self, ticks, started):
+        return ticks in self.after_ticks
 
     def session_id(self, pid):
         if pid in self.raises:
             raise self.raises[pid]
         return pid if pid in self.leaders else 1     # reused: now a member of someone else's session
 
+    def _gone(self, pid):
+        return self.states.get(pid, b"S") in (b"Z", b"X") or self.group_of(pid) in self.dead_groups
+
     def exe(self, pid):
-        return self.exes.get(pid)
+        return None if self._gone(pid) else self.exes.get(pid)
 
     def argv(self, pid):
-        return self.argvs.get(pid)
+        return None if self._gone(pid) else self.argvs.get(pid)
 
     def cmdline(self, pid):
         if pid in self.pending:
@@ -183,6 +216,7 @@ class FakeProc:
     def kill(self, pgid):
         self.killed.append(pgid)
         self.leaders.discard(pgid)                # the group is gone (NEXT 422, 383 r2 NIT-5: no TOOLS_GONE_WAIT per test)
+        self.dead_groups.add(pgid)
 
 
 class Harness:
@@ -280,6 +314,10 @@ def fake_proc(monkeypatch):
         monkeypatch.setattr(manager_module, "_proc_argv", seen.argv)
         monkeypatch.setattr(manager_module, "_proc_cmdline", seen.cmdline)
         monkeypatch.setattr(manager_module, "_argv_pending", seen.argv_pending)
+        monkeypatch.setattr(manager_module, "_proc_pids", seen.pids)
+        monkeypatch.setattr(manager_module, "_stat_group", seen.stat)
+        monkeypatch.setattr(manager_module, "_group_maybe_alive", seen.group_maybe_alive)
+        monkeypatch.setattr(manager_module, "_started_after_run", seen.started_after)
         monkeypatch.setattr(manager_module, "_kill_group", seen.kill)
         return seen
 
@@ -545,6 +583,187 @@ def test_a_script_tool_started_through_an_interpreter_is_killed_by_its_script(ru
     fake_proc(leaders={4005}, exes={4005: "/usr/bin/bash"},
               argvs={4005: ["/usr/bin/bash", "/opt/testssl.sh", "--mode", "parallel"]})
     assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == [4005]
+
+
+# --- NEXT 190 (a): a recorded group whose leader died while members of it still run ---------------
+# A tool that forks workers (start_new_session makes every process in the group share pgrp == sid ==
+# the recorded pid). The group used to read gone and Stop could say "stopped" while they scanned.
+
+def test_a_leaderless_group_whose_member_is_the_runs_tool_is_live_and_killed(runs_root, fake_proc):
+    """The leader is gone; a member resolves to the run's nmap: live, and the kill reaches the group."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4101)
+    seen = fake_proc(pgrps={4102: 4101}, exes={4102: "/usr/bin/nmap"})
+    assert manager_module._live_tool_groups(run_dir, RUN_TOOLS) == [4101]
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == [4101]
+    assert seen.killed == [4101]
+
+
+def test_a_leaderless_group_proven_by_its_members_script_is_killed(runs_root, fake_proc):
+    """testssl.sh under bash: the member's exe is bash, its argv[1] is the run's script."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4111)
+    seen = fake_proc(pgrps={4112: 4111}, exes={4112: "/usr/bin/bash"},
+                     argvs={4112: ["/usr/bin/bash", "/opt/testssl.sh", "--mode", "parallel"]})
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == [4111]
+    assert seen.killed == [4111]
+
+
+def test_an_unproven_member_that_started_with_the_run_is_live_and_never_signalled(runs_root, fake_proc,
+                                                                                   caplog):
+    """Pen ruling (Q1, fail closed): a live member in the recorded session that started at or after the
+    run's start counts as live even though its exe/argv prove nothing — so Stop never says stopped —
+    but it is never signalled, because it cannot be proved this run's tool."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4105)
+    seen = fake_proc(pgrps={4106: 4105}, exes={4106: "/usr/bin/python3"},
+                     ticks={4106: 77}, after_ticks={77})
+    assert manager_module._live_tool_groups(run_dir, RUN_TOOLS) == [4105]
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == []
+    assert seen.killed == []
+    assert "may be one of the run's tools" in caplog.text      # the named no-signal warning
+
+
+def test_an_unproven_member_that_started_before_the_run_is_gone(runs_root, fake_proc):
+    """The starttime rule: a member older than the run cannot be its tool's child; the group is gone."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4107)
+    seen = fake_proc(pgrps={4108: 4107}, exes={4108: "/usr/bin/python3"}, ticks={4108: 78})
+    assert manager_module._live_tool_groups(run_dir, RUN_TOOLS) == []
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == []
+    assert seen.killed == []
+
+
+def test_a_member_in_another_session_proves_nothing(runs_root, fake_proc):
+    """pgrp alone is not enough: a member of the recorded group whose session differs (a reused group
+    id) fails the identity rule, even when it started after the run."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4109)
+    seen = fake_proc(pgrps={4110: 4109}, sids={4110: 1}, exes={4110: "/usr/bin/python3"},
+                     ticks={4110: 79}, after_ticks={79})
+    assert manager_module._live_tool_groups(run_dir, RUN_TOOLS) == []
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == []
+    assert seen.killed == []
+
+
+def test_a_zombie_leader_with_no_members_is_gone(runs_root, fake_proc):
+    """The leader is a zombie (no exe, no argv, state Z): it cannot scan, so the group is gone."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4113)
+    seen = fake_proc(leaders={4113}, exes={4113: "/usr/bin/nmap"}, states={4113: b"Z"})
+    assert manager_module._live_tool_groups(run_dir, RUN_TOOLS) == []
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == []
+    assert seen.killed == []
+
+
+# -- the same rules against the real /proc: a real group whose leader exited, its forked child left ---
+
+FORK_AND_EXIT = ("import os, time\n"
+                 "if os.fork() == 0:\n"
+                 "    time.sleep(60)\n")
+
+PYTHON_TOOL = {"python": {"path": sys.executable, "version": None, "privileged": False}}
+
+
+def _group_members(pgid: int) -> list[int]:
+    """The live, non-zombie pids in that process group, read straight from /proc."""
+    members = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            fields = Path(f"/proc/{name}/stat").read_bytes().rsplit(b")", 1)[1].split()
+        except OSError:
+            continue
+        if len(fields) >= 4 and int(fields[2]) == pgid and fields[0] not in (b"Z", b"X"):
+            members.append(int(name))
+    return members
+
+
+@pytest.fixture
+def forked_group():
+    """A real group (its own session) whose leader has exited and been reaped while one forked child
+    (same binary, no exec) still runs in it. Returns (pgid, child pid)."""
+    groups: list[int] = []
+
+    def start() -> tuple[int, int]:
+        proc = subprocess.Popen([sys.executable, "-c", FORK_AND_EXIT], start_new_session=True)
+        pgid = proc.pid
+        proc.wait(timeout=60)                     # the leader is reaped: gone, not a zombie
+        groups.append(pgid)
+        assert wait_until(lambda: _group_members(pgid), 5), "the forked child is not in the group"
+        members = _group_members(pgid)
+        assert len(members) == 1, f"one forked child expected, got {members}"
+        return pgid, members[0]
+
+    yield start
+    for pgid in groups:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def test_a_real_leaderless_group_whose_member_is_the_runs_tool_is_live_and_killed(runs_root, forked_group):
+    pgid, child = forked_group()
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=PYTHON_TOOL)
+    plant_pgids(run_dir, pgid)
+    assert manager_module._live_tool_groups(run_dir, PYTHON_TOOL) == [pgid]
+    assert manager_module.kill_tool_groups(run_dir, PYTHON_TOOL) == [pgid]
+    assert wait_until(lambda: not alive(child), 5), "the leaderless group's member survived the kill"
+    assert not _group_members(pgid)
+
+
+def test_a_real_unproven_member_started_with_the_run_is_live_and_never_signalled(runs_root, forked_group,
+                                                                                  monkeypatch):
+    pgid, child = forked_group()
+    started = (datetime.now().astimezone() - timedelta(minutes=5)).isoformat()
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS, started=started)
+    plant_pgids(run_dir, pgid)
+    kills: list[int] = []
+    monkeypatch.setattr(manager_module, "_kill_group", kills.append)
+    assert manager_module._live_tool_groups(run_dir, RUN_TOOLS, started=started) == [pgid]
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, started=started) == []
+    assert kills == [] and alive(child), "a group that cannot be proved was signalled"
+
+
+def test_the_three_callers_treat_a_real_unproven_member_as_live(runs_root, forked_group):
+    """The hold, the post-scan decision and the final tools-gone check all read the group live; none
+    of them signals it, and the answer clears once the member is gone."""
+    pgid, child = forked_group()
+    started = (datetime.now().astimezone() - timedelta(minutes=5)).isoformat()
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS, started=started,
+                        stages={"analyse": StageState(state="running", started=STARTED)})
+    plant_pgids(run_dir, pgid)
+    m = ScanManager(runs_root, clock=CLOCK)
+    try:
+        assert m._tools_note(run_dir, True, RUN_ID) == manager_module.TOOL_LEFT_RUNNING
+        assert m._post_scan_state(run_dir) == "force"
+        assert m._tools_gone(run_dir) is False
+        os.killpg(pgid, signal.SIGKILL)
+        assert wait_until(lambda: not alive(child), 5)
+        assert wait_until(lambda: m._tools_gone(run_dir), 5)
+        assert m._tools_note(run_dir, True, RUN_ID) is None
+    finally:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def test_stat_group_and_starttime_answer_from_the_kernel():
+    """The real /proc shapes behind the member rule: our own group, session and starttime parse; a
+    dead pid gives nothing; the starttime rule is true for a run that began before this process and
+    false for one stamped after it or for no stamp at all."""
+    state, pgrp, sid, ticks = manager_module._stat_group(os.getpid())
+    assert state not in (b"Z", b"X") and pgrp == os.getpgrp() and sid == os.getsid(0)
+    assert isinstance(ticks, int) and ticks >= 0
+    assert os.getpid() in manager_module._proc_pids()
+    assert manager_module._stat_group(dead_pid()) is None
+    now = datetime.now().astimezone()
+    assert manager_module._started_after_run(ticks, (now - timedelta(days=1)).isoformat()) is True
+    assert manager_module._started_after_run(ticks, (now + timedelta(days=1)).isoformat()) is False
+    assert manager_module._started_after_run(ticks, None) is False
 
 
 def test_a_group_that_has_vanished_or_is_not_ours_is_skipped(runs_root, fake_proc):
@@ -995,8 +1214,8 @@ class SidSpy:
 
 @pytest.fixture
 def os_spies(monkeypatch, kill_spy):
-    """os.kill, os.killpg and os.getsid replaced: the real ones are never reached (os.kill only for
-    os.getpid()), and /proc says GOOD_PGID runs the run's nmap."""
+    """os.kill, os.killpg, os.getsid and the /proc group reads replaced: the real ones are never
+    reached (os.kill only for os.getpid()), and /proc says GOOD_PGID runs the run's nmap."""
     killpg_calls: list[tuple[int, int]] = []
     sid = SidSpy(leaders={GOOD_PGID})
     def killpg(pgid, sig):
@@ -1010,6 +1229,14 @@ def os_spies(monkeypatch, kill_spy):
     monkeypatch.setattr(manager_module, "_proc_argv", lambda pid: None)
     monkeypatch.setattr(manager_module, "_proc_cmdline", lambda pid: None)            # NEXT 324 n7: never the real /proc
     monkeypatch.setattr(manager_module, "_argv_pending", lambda pid, cmdline: False)
+    # NEXT 190 a: the group scans are never the real /proc either; the group is gone once killpg ran
+    monkeypatch.setattr(manager_module, "_proc_pids", lambda: [GOOD_PGID])
+    monkeypatch.setattr(manager_module, "_stat_group",
+                        lambda pid: ((b"S", GOOD_PGID, GOOD_PGID, 0)
+                                     if pid == GOOD_PGID and GOOD_PGID in sid.leaders else None))
+    monkeypatch.setattr(manager_module, "_group_maybe_alive",
+                        lambda pgid: pgid == GOOD_PGID and GOOD_PGID in sid.leaders)
+    monkeypatch.setattr(manager_module, "_started_after_run", lambda ticks, started: False)
     return {"kill": kill_spy, "killpg": killpg_calls, "getsid": sid}
 
 
