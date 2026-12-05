@@ -795,7 +795,7 @@ def run(ctx: StageContext) -> StageResult:
         private_mkdir(ctx.run_dir / DEVICE_DIR, exist_ok=True)
 
     # Pass A's paths: one global list (today, and the scale fallback: main's full set), or under
-    # the split (A-recommended/v8) one list per call from the tech httpx saw on its URLs
+    # the split (webcarry.PASS_A_SPLIT_RULE) one list per call from the tech httpx saw on its URLs
     full_paths = pass_a_template_paths()
     if split_a:     # a call is never left with no -t: an empty selection is main's full set
         paths_of = {id(job): pass_a_template_paths(

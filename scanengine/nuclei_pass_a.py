@@ -33,9 +33,9 @@ import yaml
 from scanengine.grammar import NUCLEI_EXCLUDED_TAGS
 
 PASS_A_RULE = "A-recommended/v11"   # NEXT 346/416: the identity checks below (v9 -> v11, split v10 -> v12)
-# The split (B2) is the rule A-recommended/v8 (webcarry.PASS_A_SPLIT_RULE, recorded by the web stage
-# under `scale`): the split plus PASS_A_DETECT (TECHWAF-1, 24 Nov; v4 until NEXT 93, v6 until NEXT 110). This constant is v7, which is what
-# `today` and the scale fallback run: their Pass B is nuclei -as, which already runs both detect templates.
+# The split (B2) is the rule webcarry.PASS_A_SPLIT_RULE records (the web stage records it under `scale`): the split plus
+# PASS_A_DETECT (TECHWAF-1, 24 Nov). This constant (PASS_A_RULE) is what `today` and the scale fallback run: their Pass B
+# is nuclei -as, which already runs both detect templates. The version history is the docstring above.
 
 # Whole-directory inclusions: leaked files/tokens/logs/backups/configs on any HTTP service.
 PASS_A_EXPOSURE_DIRS = (
@@ -133,6 +133,10 @@ PASS_A_MONITORING = (
     "http/misconfiguration/prometheus/prometheus-unauth.yaml",
     "http/misconfiguration/prometheus/prometheus-flags.yaml",
 )
+# NEXT 346 r1 (review nit 2): the cost of the five identity checks per confirmed web service: +6 requests by their own
+# max-request (vllm 1, tgi 1, llamacpp 1, prometheus-unauth 2, flags 1); worst case +24 same-host requests, because
+# llamacpp-detect follows redirects (host-redirects: true, max-redirects: 2) and the guard forces -fhr -mr 3 on every
+# call without -H (guard.py: up to three same-host hops per request).
 
 # TECHWAF-1 (Swayam 24 Nov): the two broad detection templates, added to every Pass A call of the
 # split (rule v4) only. Tagged `tech`, they reach a service only through nuclei -as, and the split's
@@ -190,10 +194,10 @@ def pass_a_template_paths(tech: list[str] | None = None,
     """The -t values Pass A hands nuclei.
 
     tech None (the `today` preset, or no httpx result): the full set, category dirs plus the
-    explicit allowlists, exactly as main hands it over. tech a list (B2, A-recommended/v8; the split + PASS_A_DETECT): the
-    selection is split at runtime by each template's tags: an exposure-dir template is "product" when its
-    tags include a product tag of config/pass-b-tags.yml (not apache/microsoft/windows); every other one,
-    and every explicit allowlist template whatever its tags (R20), is "generic". Generic always
+    explicit allowlists, exactly as main hands it over. tech a list (B2, the split + PASS_A_DETECT, the id in
+    webcarry.PASS_A_SPLIT_RULE): the selection is split at runtime by each template's tags: an exposure-dir template
+    is "product" when its tags include a product tag of config/pass-b-tags.yml (not apache/microsoft/windows);
+    every other one, and every explicit allowlist template whatever its tags (R20), is "generic". Generic always
     runs; a product template runs only when httpx named that product on the service. The result is
     then per-template paths. With no readable tree, or no readable tag map, to split, the full set
     stands (fail-safe). The caller passes tag_map (as select_pass_b does); None loads it once here."""
