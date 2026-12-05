@@ -13,6 +13,7 @@ briefs/next343-t7b-design-ui3.md): the guard's one door for a tier nuclei call, 
 Fakes only: no socket opens, no real nuclei (one test starts a shell script that sleeps). Documentation addresses only."""
 import ast
 import dataclasses
+import functools
 import json
 import os
 import threading
@@ -1083,9 +1084,18 @@ def test_the_after_slot_vet_refuses_a_template_on_the_outside_fetch_list(g, wire
 
 
 # --- pins: one door, #10 unchanged (pen Q3; r1 N4: every file, aliases too) -----------------------------------------------
-GUARD = (REPO / "scanengine" / "guard.py").read_text()
-TREE = ast.parse(GUARD)
-FNS = {n.name: n for n in ast.walk(TREE) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+@functools.cache
+def _guard_source():
+    """guard.py's text and its function nodes by name, parsed on first use and then once per process.
+
+    This used to run at module import, so every xdist worker paid it (and `_tier_pins()` below) during
+    collection, before a test ran (NEXT 603). Only the pin tests read the tree; they get the same text
+    and the same nodes as before."""
+    text = (REPO / "scanengine" / "guard.py").read_text()
+    tree = ast.parse(text)
+    return text, {n.name: n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+
 TIER_METHODS = ("_call", "_vet_again")            # the only methods that take the door's `tier=` hand-off
 
 
@@ -1144,40 +1154,52 @@ def _tier_pins():
     return frozenset(handoffs), frozenset(vet_callers), frozenset(named), frozenset(builders)
 
 
-HAND_OFFS, VET_CALLERS, NAMED_OUTSIDE, TIER_CALL_BUILDERS = _tier_pins()
+@functools.cache
+def _pins():
+    """`_tier_pins()` once per process, on first use: (hand_offs, vet_callers, named_outside,
+    tier_call_builders). It walks every .py under scanengine/ and app/, so it used to make every xdist
+    worker pay that walk at collection (NEXT 603); the pin tests now pay it, once, when they run."""
+    return _tier_pins()
 
 
 def test_only_the_door_hands_a_tier_call_to_the_private_path():
-    assert sorted(HAND_OFFS) == [("guard.py", "_call"), ("guard.py", "tiernuclei")]   # the door and _call's own re-vet
-    (door_call,) = _calls_with_tier(FNS["tiernuclei"])
+    hand_offs = _pins()[0]
+    fns = _guard_source()[1]
+    assert sorted(hand_offs) == [("guard.py", "_call"), ("guard.py", "tiernuclei")]   # the door and _call's own re-vet
+    (door_call,) = _calls_with_tier(fns["tiernuclei"])
     assert isinstance(door_call.func, ast.Attribute) and door_call.func.attr == "_call"
     assert isinstance(door_call.args[0], ast.Constant) and door_call.args[0].value == "nuclei"
-    (inner,) = _calls_with_tier(FNS["_call"])
+    (inner,) = _calls_with_tier(fns["_call"])
     assert isinstance(inner.func, ast.Attribute) and inner.func.attr == "_vet_again"
 
 
 def test_vet_and_call_never_reach_the_tier_path():
+    fns = _guard_source()[1]
     for name in ("vet", "call", "_vet_args"):
-        assert not _calls_with_tier(FNS[name]), name
-        assert not any(isinstance(n, ast.Attribute) and n.attr in ("_tier_vet", "tiernuclei") for n in ast.walk(FNS[name]))
-    assert FNS["call"].args.kwonlyargs and [a.arg for a in FNS["call"].args.kwonlyargs] == ["exclusive"]
+        assert not _calls_with_tier(fns[name]), name
+        assert not any(isinstance(n, ast.Attribute) and n.attr in ("_tier_vet", "tiernuclei") for n in ast.walk(fns[name]))
+    assert fns["call"].args.kwonlyargs and [a.arg for a in fns["call"].args.kwonlyargs] == ["exclusive"]
 
 
 def test_only_the_tier_path_calls_the_tier_vet():
-    assert sorted(VET_CALLERS) == [("guard.py", "_call"), ("guard.py", "_vet_again")]
+    vet_callers = _pins()[1]
+    assert sorted(vet_callers) == [("guard.py", "_call"), ("guard.py", "_vet_again")]
 
 
 def test_no_other_file_names_the_tier_door_or_its_type():
     """r1 N4: neither scanengine/ (stages included) nor app/ names the door's private parts."""
-    assert sorted(NAMED_OUTSIDE) == []
+    named_outside = _pins()[2]
+    assert sorted(named_outside) == []
 
 
 def test_only_the_door_builds_the_tier_call_type():
-    assert sorted(TIER_CALL_BUILDERS) == [("guard.py", "tiernuclei")]
+    tier_call_builders = _pins()[3]
+    assert sorted(tier_call_builders) == [("guard.py", "tiernuclei")]
 
 
 def test_ssh_audit_is_still_no_tier_step():
-    assert "ssh-audit" not in GUARD and "ssh-audit" not in (REPO / "scanengine" / "tiers.py").read_text()
+    guard = _guard_source()[0]
+    assert "ssh-audit" not in guard and "ssh-audit" not in (REPO / "scanengine" / "tiers.py").read_text()
 
 
 def test_call_with_a_tier_argv_is_still_refused_by_10(g, wire):
@@ -1201,7 +1223,7 @@ _LOOKUPS = ("tier_of", "tier_template_basis", "_tier_basis", "_tier_gate", "tier
 def test_no_lookup_walks_a_plan(name):
     """460 (r1 NIT-6): every address lookup goes through `_tier_index`; none iterates the tier or light plan (r1
     MINOR-2: `_tier_halt` reads its O(1) flag, never `_final`)."""
-    fn = FNS[name]
+    fn = _guard_source()[1][name]
     walked = ("_tier_plan", "_light_plan", "_final") if name == "_tier_halt" else ("_tier_plan", "_light_plan")
     for n in ast.walk(fn):
         if isinstance(n, ast.Attribute) and n.attr in ("items", "keys", "values", "copy"):
