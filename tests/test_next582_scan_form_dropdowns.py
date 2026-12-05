@@ -20,8 +20,8 @@ from html import unescape
 from app import web_scans
 from scanengine.engagement import EngagementError
 from scanengine.site import SiteError
-from test_web_scans import (BROKEN, EID, EID_EXPIRED, EID_HOSTS_ONLY, NOW, SITE, build, post,
-                            write_engagement)
+from test_web_scans import (BROKEN, EID, EID_EXPIRED, EID_HOSTS_ONLY, EID_WIDE, HOST, NOW, RANGE,
+                            SITE, build, make_site, post, write_engagement)
 
 LEAK_PATH = "/data/secret-client/sites/lab/site.yml"
 LEAK_ADDR = "198.51.100.77"
@@ -172,14 +172,34 @@ def test_a_broken_site_folder_is_named_with_plain_words_never_a_path(tmp_path, m
     _no_leak(page, tmp_path)
 
 
+def test_a_site_missing_a_scope_file_names_the_file_plainly(tmp_path, monkeypatch):
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    (tmp_path / "sites" / SITE / "scope.deny").unlink()
+    page = unescape(_main(client.get("/scans/new").text))
+    m = re.search(rf"<li><strong>{SITE}</strong>:\s*(.*?)</li>", page, re.S)
+    assert m, "the site missing scope.deny is listed with its reason"
+    assert m.group(1).strip() == "its scope.deny is missing"
+    _no_leak(page, tmp_path)
+
+
 def test_a_post_for_a_missing_site_gets_plain_words_not_a_path(tmp_path, monkeypatch):
     app, _launcher, client = build(tmp_path, monkeypatch)
     resp = client.post("/scans", data={"token": app.state.console.token, "site": "nosuchsite"},
                        follow_redirects=False)
     assert resp.status_code == 400
     page = unescape(_main(resp.text))
-    assert "its folder is missing" in page
+    assert "site 'nosuchsite': its folder is missing" in page   # the line names its subject (n2)
     _no_leak(_main(resp.text), tmp_path)
+
+
+def test_a_post_site_name_that_is_not_a_name_is_never_echoed(tmp_path, monkeypatch):
+    app, _launcher, client = build(tmp_path, monkeypatch)
+    resp = client.post("/scans", data={"token": app.state.console.token, "site": "../secrets"},
+                       follow_redirects=False)
+    assert resp.status_code == 400
+    page = unescape(_main(resp.text))
+    assert "its folder name is not a valid site name" in page
+    assert "../secrets" not in page
 
 
 # -- F: the server still refuses a start without a profile/range, as today --------------------------------
@@ -272,9 +292,103 @@ def test_an_engagement_error_text_never_reaches_the_page(tmp_path, monkeypatch, 
     monkeypatch.setattr(web_scans, "load_engagement", boom)
     caplog.set_level(logging.WARNING, logger="scan-console.scans")
     page = unescape(_main(client.get(f"/scans/new?site={SITE}").text))
-    assert "its approval file cannot be read; the console's log has the detail" in page
+    assert "its approval file cannot be used; the console's log has the detail" in page
     _no_leak(page, tmp_path)
     resp = post(client, app)                                   # the POST load path
     assert resp.status_code == 400
     _no_leak(_main(resp.text), tmp_path)
     assert LEAK in caplog.text
+
+
+# -- M1 (safety review): a names-only entry sorting first must not disable a range another offers -----
+
+def test_a_range_engagement_keeps_the_range_usable_while_a_names_only_one_sorts_first(tmp_path, monkeypatch):
+    app, launcher, client = build(tmp_path, monkeypatch)
+    # EID_WIDE ("2026-12-…") sorts first and approves names only; EID, still offered in the same
+    # select, approves RANGE. The range must stay usable for EID (M1)
+    write_engagement(tmp_path / "sites", EID_WIDE, ranges=(), hosts=(HOST,),
+                     start=NOW - timedelta(hours=1), end=NOW + timedelta(hours=1))
+    page = _main(client.get(f"/scans/new?site={SITE}").text)
+    engagement = _select(page, "engagement")
+    assert _options(engagement)[:2] == [EID_WIDE, EID]
+    assert not _disabled(_input(page, "range"))
+    assert "This engagement approves hostnames only, so there is no range to type." not in page
+    resp = post(client, app, engagement=EID, range=RANGE)      # the field the page now offers works
+    assert resp.status_code == 303
+    assert len(launcher.argvs) == 1
+
+
+# -- m1 (safety review): one fixed family per engagement-load failure, prefixed with a valid id ------
+
+def test_no_engagement_chosen_says_so_and_starts_nothing(tmp_path, monkeypatch):
+    app, launcher, client = build(tmp_path, monkeypatch)
+    resp = post(client, app, engagement="")                    # what the disabled select posts
+    assert resp.status_code == 400
+    page = unescape(_main(resp.text))
+    assert "no engagement was chosen" in page
+    _no_leak(_main(resp.text), tmp_path)
+    assert launcher.argvs == []
+
+
+def test_an_engagement_id_that_is_not_valid_is_never_echoed(tmp_path, monkeypatch):
+    app, launcher, client = build(tmp_path, monkeypatch)
+    resp = post(client, app, engagement="../secret")           # a crafted id, never repeated
+    assert resp.status_code == 400
+    page = unescape(_main(resp.text))
+    assert "the engagement id is not valid; choose an engagement from the list" in page
+    assert "../secret" not in page
+    assert launcher.argvs == []
+
+
+def test_a_missing_engagement_file_is_named_and_starts_nothing(tmp_path, monkeypatch):
+    app, launcher, client = build(tmp_path, monkeypatch)
+    resp = post(client, app, engagement="2099-01-none")        # a valid id with no file
+    assert resp.status_code == 400
+    page = unescape(_main(resp.text))
+    assert "engagement '2099-01-none': its approval file is missing" in page
+    _no_leak(_main(resp.text), tmp_path)
+    assert launcher.argvs == []
+
+
+def test_an_engagement_edited_after_approval_says_that_not_cannot_be_read(tmp_path, monkeypatch):
+    app, launcher, client = build(tmp_path, monkeypatch)
+    f = tmp_path / "sites" / SITE / "engagements" / f"{EID}.yml"
+    f.write_text(f.read_text(encoding="utf-8").replace("A Approver", "B Approver"), encoding="utf-8")
+    resp = post(client, app)                                   # the tampered engagement, as posted
+    assert resp.status_code == 400
+    page = unescape(_main(resp.text))
+    assert f"engagement {EID!r}: it was edited after approval; write a new engagement" in page
+    assert "cannot be used; the console's log has the detail" not in page
+    _no_leak(_main(resp.text), tmp_path)
+    assert launcher.argvs == []
+
+
+# -- m2 (safety review): the family is read from the message, never from a word in the path ---------
+
+def test_a_site_name_holding_reason_words_gets_its_own_reason(tmp_path, monkeypatch):
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    d = make_site(tmp_path / "sites", name="siem-lab")         # the path contains "siem"…
+    (d / "scope.allow").write_text("not-a-range\n", encoding="utf-8")   # …the reason says nothing of it
+    page = unescape(_main(client.get("/scans/new").text))
+    m = re.search(r"<li><strong>siem-lab</strong>:\s*(.*?)</li>", page, re.S)
+    assert m, "the broken siem-lab site is listed with its reason"
+    reason = m.group(1).strip()
+    assert PLAIN_GENERIC in reason
+    assert "SIEM" not in reason
+
+
+# -- n1 (safety review): a failed engagement on a POST does not hide a usable one --------------------
+
+def test_a_failed_engagement_on_a_post_does_not_hide_a_usable_one(tmp_path, monkeypatch):
+    app, launcher, client = build(tmp_path, monkeypatch)
+    write_engagement(tmp_path / "sites", "2026-12-lab",      # a second usable engagement the select shows
+                     start=NOW - timedelta(hours=1), end=NOW + timedelta(hours=1))
+    f = tmp_path / "sites" / SITE / "engagements" / f"{EID}.yml"
+    f.write_text(f.read_text(encoding="utf-8").replace("A Approver", "B Approver"), encoding="utf-8")
+    resp = post(client, app)                                   # engagement=EID, which no longer loads
+    assert resp.status_code == 400
+    page = _main(resp.text)
+    assert not _disabled(_select(page, "profile"))
+    assert len(_options(_select(page, "profile"))) >= 2
+    assert "No engagement of this site can be used right now" not in page
+    assert launcher.argvs == []

@@ -95,8 +95,9 @@
     <h2><span class="step-no">3</span>Range, hostnames and profile</h2>
     {# NEXT 582: a field that has nothing to offer is off, with its reason in plain words: an empty
        select is a blank grey bar. Disabled controls are not submitted; the start still refuses a
-       missing profile or range on the server. A names-only approval offers its names and profile,
-       never a range (any range there is refused by its own check). #}
+       missing profile or range on the server. The range is off only when no selectable engagement
+       approves one (a names-only approval's own check refuses any range), never while another
+       selectable engagement offers a range the form can be used with. #}
     {% set fields_off = not profiles %}
     {% set range_off = profiles and not range_offered %}
     <div class="inputs">

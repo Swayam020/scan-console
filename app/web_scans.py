@@ -27,7 +27,7 @@ from app.manager import RunInProgress, ScanRequest, ToolLeftRunning
 from app.security import check_token
 from scanengine import authorisation, doctor, tools, vulns
 from scanengine import exceptions as site_exceptions
-from scanengine.engagement import Engagement, EngagementError
+from scanengine.engagement import EID_RE, Engagement, EngagementError
 from scanengine.engagement import check as engagement_check, load_engagement
 from scanengine.engagement import load_profiles, stage_problems
 from scanengine.engagement import ProfileError
@@ -87,11 +87,31 @@ def _stage_options(profile: str, checked: list[str]) -> list[dict]:
 # own text is never shown: every SiteError starts with the absolute site.yml (or scope file) path, and a
 # setting's value can be an address or a credential's path (NEXT 582, "no path, address or secret in page
 # text"). The full text goes to the console log, where the place a sentence points has the detail.
-ENGAGEMENT_UNREADABLE = "its approval file cannot be read; the console's log has the detail"
 SITE_UNREADABLE = "its site.yml cannot be read; the console's log has the detail"
 SITE_OR_SCOPE_UNUSABLE = ("its site.yml or one of its scope files cannot be used; the console's log "
                           "has the detail")
 SCOPE_UNREADABLE = "this site's scope files cannot be read; the console's log has the detail"
+
+
+def _engagement_reason(eid: str, exc: Exception) -> str:
+    """The plain words an engagement that will not load is named with, never its exception's text.
+
+    The loader prefixes its load errors with the file's absolute path (and a value in the file can be
+    a path or an address), so the family is read from the words after that prefix. The id is echoed
+    only when it is a valid engagement id; an empty one is "none chosen" and an invalid one is not
+    repeated (it can be a path). The raw text goes to the console log (NEXT 582)."""
+    text = str(exc)
+    if text.startswith("/") and ": " in text:    # the loader's own "<file>: " prefix
+        text = text.split(": ", 1)[1]
+    if not isinstance(eid, str) or not eid:
+        return "no engagement was chosen"
+    if not EID_RE.fullmatch(eid):
+        return "the engagement id is not valid; choose an engagement from the list"
+    if "not found" in text:
+        return f"engagement {eid!r}: its approval file is missing"
+    if "edited after approval" in text:
+        return f"engagement {eid!r}: it was edited after approval; write a new engagement"
+    return f"engagement {eid!r}: its approval file cannot be used; the console's log has the detail"
 
 
 def _site_reason(name: str, sites_root: Path, exc: Exception) -> str:
@@ -113,6 +133,8 @@ def _site_reason(name: str, sites_root: Path, exc: Exception) -> str:
     if isinstance(exc, OSError):                 # the file is there but could not be read
         return SITE_UNREADABLE
     text = str(exc)
+    if text.startswith("/") and ": " in text:    # the loader's own "<file>: " prefix, not the setting's words
+        text = text.split(": ", 1)[1]
     if "missing required key" in text:
         return "its site.yml is missing a required setting"
     if "timezone" in text:
@@ -152,7 +174,7 @@ def _engagements(site: Site, now: datetime) -> list[dict]:
         except EngagementError as exc:
             LOG.warning("engagement %s of site %s cannot be read: %s", f.stem, site.name, exc)
             out.append({"id": f.stem, "selectable": False, "profiles": [], "ranges": [],
-                        "hosts": [], "problems": [ENGAGEMENT_UNREADABLE]})
+                        "hosts": [], "problems": [_engagement_reason(f.stem, exc)]})
             continue
         problems = engagement_check(eng, site, None, eng.profiles[0], now=now)
         out.append({"id": eng.id, "selectable": not problems, "profiles": list(eng.profiles),
@@ -354,7 +376,9 @@ def new_scan(request: Request, site: str = "", profile: str = ""):
             if chosen is not None else [])
     return _render(request, 200, site_name=site, site=chosen, engagements=engagements,
                    profiles=ready["profiles"] if ready is not None else [],
-                   range_offered=bool(ready is not None and ready["ranges"]),
+                   # range is offered while ANY selectable engagement approves one: the form can pick
+                   # any of them, and a names-only first entry must not disable a working field (M1)
+                   range_offered=any(e["ranges"] for e in engagements if e["selectable"]),
                    values={"engagement": ready["id"] if ready is not None else "",
                            # a names-only approval has no range to offer, only its hostnames
                            "range": ready["ranges"][0] if ready and ready["ranges"] else "",
@@ -389,14 +413,17 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
         chosen = load_site(site, c.sites_root)
     except (SiteError, OSError) as exc:
         LOG.warning("site %r cannot be scanned: %s", site, exc)
-        errors.append(_site_reason(site, c.sites_root, exc))
+        reason = _site_reason(site, c.sites_root, exc)
+        # the subject only when it is a valid site name: an invalid one can be a path, never repeated
+        errors.append(f"site {site!r}: {reason}" if isinstance(site, str) and NAME_RE.fullmatch(site)
+                      else reason)
     eng: Engagement | None = None
     if chosen is not None:
         try:
             eng = load_engagement(chosen, engagement)
         except EngagementError as exc:
             LOG.warning("engagement %r of site %r cannot be read: %s", engagement, site, exc)
-            errors.append(ENGAGEMENT_UNREADABLE)
+            errors.append(_engagement_reason(engagement, exc))
     names, refused = split_hosts(hosts)              # the check the CLI's --target runs itself
     errors.extend(refused)
     if not range and not names:                             # a run has to have a target
@@ -444,9 +471,14 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
         errors.extend(gaps)
 
     def re_render(status_code: int, running: dict | None = None):
+        # a fields-off page would claim no engagement can be used while the select offers one: when
+        # this POST's engagement did not load, show the first usable one's fields, as a GET would
+        engs = _engagements(chosen, now) if chosen is not None else []
+        ready = next((e for e in engs if e["selectable"]), None)
         return _render(request, status_code, site_name=site, site=chosen,
-                       engagements=_engagements(chosen, now) if chosen is not None else [],
-                       profiles=profiles, range_offered=bool(eng is not None and eng.ranges),
+                       engagements=engs,
+                       profiles=profiles or (ready["profiles"] if ready is not None else []),
+                       range_offered=any(e["ranges"] for e in engs if e["selectable"]),
                        values={"engagement": engagement, "range": range, "hosts": hosts,
                                "profile": profile, "stages": chosen_stages,
                                "baseline": baseline is not None,
