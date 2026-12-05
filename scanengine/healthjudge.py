@@ -83,7 +83,7 @@ def verdict(base, check) -> str:
         if seconds > max(SLOW_FACTOR * base, base + SLOW_FLOOR_S):
             return SLOW
         return PASS
-    except (TypeError, ValueError):  # the shapes are checked; a broken comparison is FAILED
+    except (TypeError, ValueError, OverflowError):  # the shapes are checked; a broken comparison is FAILED
         return FAILED
 
 
@@ -105,5 +105,5 @@ def slow_cutoff(wall_s):
         if type(wall_s) not in (int, float) or not math.isfinite(wall_s) or wall_s <= 0:
             return None
         return wall_s / SLOW_FACTOR
-    except (TypeError, ValueError):  # a non-number is checked above; a broken cutoff is None
+    except (TypeError, ValueError, OverflowError):  # a non-number is checked above; a broken cutoff is None
         return None

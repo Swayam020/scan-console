@@ -495,7 +495,7 @@ def stream_import_oval_xml(
         _finish_oval_feed(store, stats, release=release, kind=kind, held=held,
                           rss_limit_bytes=rss_limit_bytes)
         store.commit_batch()
-    except BaseException:
+    except BaseException:  # broad: roll back the batch on any failure, then re-raise
         store.rollback_batch()
         raise
     return stats.rows

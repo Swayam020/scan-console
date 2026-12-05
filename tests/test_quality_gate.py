@@ -7,6 +7,7 @@ prints "may lower baseline", which this gate reports as a pytest warning naming 
 lowerable entry. The warning is never a failure: two branches lowering different entries
 must not turn each other red.
 """
+import ast
 import json
 import re
 import subprocess
@@ -117,19 +118,52 @@ def test_quality_ratchet_gate(tmp_path):
 
 
 # --- broad-except ratchet ---------------------------------------------------------------------------------------------
-# A catch-all (`except Exception:` or a bare `except:`) that does not carry a `# broad: <reason>` on its
-# line is unexamined. This ratchet freezes their count per file at tests/except_baseline.json: a rise
-# fails with the file and the offending line numbers; a fall only prints "lower the baseline" (a warning,
-# never a failure, so two branches lowering different entries cannot redden each other).
+# A catch-all handler is unexamined unless it carries a reason: bare `except:`, `except Exception`,
+# `except BaseException`, or a tuple holding either (in any spelling or parentheses). The annotation
+# is `# broad: <reason>` (or `; broad: <reason>` after a noqa), and the reason needs at least three
+# words. The count per file must EQUAL tests/except_baseline.json: a rise fails naming the file and
+# lines; a fall fails too, so a lowered count is a reviewed JSON edit, never silent. The scanned
+# folders are fixed here (EXCEPT_PATHS) and never read from the baseline; a baseline naming others fails.
 
 EXCEPT_BASELINE = REPO_ROOT / "tests" / "except_baseline.json"
 EXCEPT_PATHS = ("scanengine", "app")
-EXCEPT_LINE = re.compile(r"^\s*except\s*(?:Exception\b|:)")
-BROAD_MARK = re.compile(r"#.*\bbroad:\s*\S")  # `# broad: reason`, or `...; broad: reason` after a noqa
+BROAD_TYPES = {"Exception", "BaseException"}
+# `# broad: reason`, or `...; broad: reason` after a noqa: the mark needs a separator so that
+# "# not broad: ..." is not one.
+BROAD_MARK = re.compile(r"[#;—]\s*broad:\s*(?P<reason>[^\n]*)")
+
+
+def _type_is_broad(node):
+    """Exception/BaseException by name, or a tuple holding either (parentheses are not nodes)."""
+    if isinstance(node, ast.Name):
+        return node.id in BROAD_TYPES
+    if isinstance(node, ast.Attribute):
+        return node.attr in BROAD_TYPES          # builtins.Exception and the like
+    if isinstance(node, ast.Tuple):
+        return any(_type_is_broad(elt) for elt in node.elts)
+    return False
+
+
+def _handler_is_broad(handler):
+    return handler.type is None or _type_is_broad(handler.type)
+
+
+def _handler_header(lines, handler):
+    """The except clause's source lines (a multi-line header kept whole; full-line body comments dropped)."""
+    first_body = handler.body[0].lineno if handler.body else handler.lineno + 1
+    end = first_body if first_body <= handler.lineno else first_body - 1   # a one-line `except X: pass` body
+    return "\n".join(line for line in lines[handler.lineno - 1:max(handler.lineno - 1, end)]
+                     if not line.lstrip().startswith("#"))
+
+
+def _annotated(lines, handler):
+    """True when the header carries `# broad: <reason>` and the reason is at least three words."""
+    match = BROAD_MARK.search(_handler_header(lines, handler))
+    return bool(match) and len(match.group("reason").split()) >= 3
 
 
 def _unannotated_broad_excepts(root, paths):
-    """path -> sorted line numbers of catch-all excepts with no `# broad: <reason>` on the line."""
+    """path -> sorted line numbers of broad handlers with no `# broad: <reason of 3+ words>`."""
     found = {}
     for base in paths:
         for py in sorted((Path(root) / base).rglob("*.py")):
@@ -137,15 +171,17 @@ def _unannotated_broad_excepts(root, paths):
                 text = py.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
                 continue
-            for n, line in enumerate(text.splitlines(), 1):
-                if EXCEPT_LINE.match(line) and not BROAD_MARK.search(line):
-                    found.setdefault(py.relative_to(root).as_posix(), []).append(n)
-    return found
+            lines = text.splitlines()
+            for handler in ast.walk(ast.parse(text, filename=str(py))):
+                if isinstance(handler, ast.ExceptHandler) and _handler_is_broad(handler) \
+                        and not _annotated(lines, handler):
+                    found.setdefault(py.relative_to(root).as_posix(), []).append(handler.lineno)
+    return {rel: sorted(nums) for rel, nums in found.items()}
 
 
 def _except_ratchet_errors(base, now):
-    """(errors, notes): a rise names the file and its current unannotated lines; a fall is lowerable."""
-    errors, notes = [], []
+    """Errors in both directions: the baseline must EQUAL the current unexamined count per file."""
+    errors = []
     for rel in sorted(set(base) | set(now)):
         old, cur = base.get(rel, 0), len(now.get(rel, []))
         if cur > old:
@@ -154,37 +190,68 @@ def _except_ratchet_errors(base, now):
                 f"except ratchet: FAIL {rel} {old} -> {cur}: an unexamined catch-all at line(s) "
                 f"{where}; narrow it or add `# broad: <reason>`")
         elif cur < old:
-            notes.append(f"except ratchet: lower the baseline: {rel} {old} -> {cur}")
-    return errors, notes
+            errors.append(
+                f"except ratchet: FAIL {rel} {old} -> {cur}: the baseline is above the real count; "
+                f"lower it with a reviewed edit, never leave it higher")
+    return errors
 
 
-def test_except_ratchet_unit(tmp_path):
-    """The counter sees only unannotated `except Exception` / bare `except:`; a rise names line numbers."""
+def _baseline_paths(doc):
+    """The scanned folders are fixed in this test; a baseline that names different ones fails."""
+    paths = doc.get("paths")
+    assert isinstance(paths, list) and sorted(paths) == sorted(EXCEPT_PATHS), (
+        f"except ratchet: the baseline's paths {paths!r} must cover exactly {sorted(EXCEPT_PATHS)!r}; "
+        "the scanned folders are fixed in this test, never read from the baseline")
+    return EXCEPT_PATHS
+
+
+def test_except_ratchet_counts_ast_broad_forms(tmp_path):
+    """m2: the AST counts bare, Exception/BaseException, and a tuple holding either; the mark needs 3 words."""
     (tmp_path / "scanengine").mkdir()
-    (tmp_path / "scanengine" / "a.py").write_text(
-        "try:\n    x()\nexcept Exception:\n    pass\n"                       # line 3: counted
-        "try:\n    y()\nexcept Exception:  # broad: this fallback is deliberate\n    pass\n"
-        "try:\n    z()\nexcept:\n    pass\n"                                 # line 11: counted
-        "try:\n    w()\nexcept (OSError, ValueError):\n    pass\n"           # named: not counted
-        "try:\n    v()\nexcept ExceptionGroup:\n    pass\n"                  # not a catch-all
-        "try:\n    u()\nexcept Exception as exc:  # noqa: BLE001 — broad: logged then raised\n"
-        "    raise\n",
-        encoding="utf-8",
-    )
+    (tmp_path / "scanengine" / "a.py").write_text("\n".join([
+        "try:", "    a()", "except:", "    pass",                                   # 3: bare
+        "try:", "    b()", "except BaseException:", "    pass",                     # 7: BaseException
+        "try:", "    c()", "except (Exception, OSError):", "    pass",              # 11: tuple
+        "try:", "    d()", "except(Exception):", "    pass",                        # 15: parentheses
+        "try:", "    e()", "except ((BaseException,),):", "    pass",               # 19: nested tuple
+        "try:", "    f()", "except Exception as exc:  # broad: three words here", "    pass",  # 23: annotated
+        "try:", "    g()", "except Exception:  # not broad: this is narrow", "    pass",  # 27: counted
+        "try:", "    h()", "except Exception:  # broad: .", "    pass",             # 31: too few words
+        "try:", "    i()", "except ValueError:", "    pass",                        # 35: narrow
+        "try:", "    j()", "except ExceptionGroup:", "    pass",                    # 39: not a catch-all
+        "try:", "    k()", "except (OSError, ValueError):", "    pass",             # 43: named tuple
+        "try:", "    l()", "except Exception as exc:  # noqa: BLE001; broad: logged then raised",
+        "    raise",                                                                # 47: annotated
+        "try:", "    m()", "except Exception: pass",                                # 51: one-line body
+        "try:", "    n()", "except Exception: pass  # broad: three words here",      # 54: annotated one-line
+    ]) + "\n", encoding="utf-8")
     found = _unannotated_broad_excepts(tmp_path, ("scanengine",))
-    assert found == {"scanengine/a.py": [3, 11]}
+    assert found == {"scanengine/a.py": [3, 7, 11, 15, 19, 27, 31, 51]}
 
-    errors, notes = _except_ratchet_errors({"scanengine/a.py": 1}, found)
-    assert not notes
-    assert any("scanengine/a.py" in e and "3, 11" in e for e in errors)
 
-    errors, notes = _except_ratchet_errors({"scanengine/a.py": 5}, found)
-    assert not errors
-    assert any("lower the baseline" in n and "scanengine/a.py" in n for n in notes)
+def test_except_ratchet_requires_the_baseline_to_equal_the_count():
+    """n3: a fall fails too; the baseline must equal the real count (a change is a reviewed JSON edit)."""
+    now = {"scanengine/a.py": [3, 7, 11]}
+    rise = _except_ratchet_errors({"scanengine/a.py": 1}, now)
+    assert len(rise) == 1 and "3, 7, 11" in rise[0]
+    assert _except_ratchet_errors({"scanengine/a.py": 3}, now) == []
+    above = _except_ratchet_errors({"scanengine/a.py": 5}, now)
+    assert len(above) == 1 and "above the real count" in above[0]
+
+
+def test_except_ratchet_paths_are_fixed_in_the_test():
+    """m1: the scan folders come from EXCEPT_PATHS, never the baseline; a baseline that differs fails."""
+    assert _baseline_paths({"paths": list(EXCEPT_PATHS)}) == EXCEPT_PATHS
+    assert _baseline_paths({"paths": ["app", "scanengine"]}) == EXCEPT_PATHS     # order is not a difference
+    for bad in ([], ["app"], ["scanengine", "app", "tests"], None):
+        with pytest.raises(AssertionError):
+            _baseline_paths({"paths": bad})
+    with pytest.raises(AssertionError):
+        _baseline_paths({})                                                    # a missing paths field fails too
 
 
 def test_except_ratchet_gate():
-    """No unannotated catch-all may rise above tests/except_baseline.json (a fall warns, never fails)."""
+    """Unexamined catch-alls must EQUAL tests/except_baseline.json per file; the scan paths are fixed here."""
     assert EXCEPT_BASELINE.is_file(), (
         f"except ratchet: no baseline at {EXCEPT_BASELINE}; "
         "write it from the counts at the base sha")
@@ -194,9 +261,7 @@ def test_except_ratchet_gate():
         pytest.fail(f"except ratchet: cannot read {EXCEPT_BASELINE}: {exc!r}")
     assert isinstance(doc.get("files"), dict), (
         f'except ratchet: {EXCEPT_BASELINE} has no "files" mapping')
-    base = doc["files"]
-    now = _unannotated_broad_excepts(REPO_ROOT, tuple(doc.get("paths", EXCEPT_PATHS)))
-    errors, notes = _except_ratchet_errors(base, now)
-    if notes:
-        warnings.warn("except ratchet: " + "; ".join(notes), stacklevel=2)
+    paths = _baseline_paths(doc)                     # fixed in this test, never taken from the file
+    now = _unannotated_broad_excepts(REPO_ROOT, paths)
+    errors = _except_ratchet_errors(doc["files"], now)
     assert not errors, "\n".join(errors)

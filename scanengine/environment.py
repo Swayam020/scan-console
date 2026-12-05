@@ -393,7 +393,7 @@ def detect(site: Site, probes: Probes, *, now: datetime,
     for ask in PROBES:
         try:
             fact = ask(probes, site)
-        except Exception:               # a probe that fell over is a kind that is missing; the; broad: a probe that fell over is a missing kind, never a raise
+        except Exception:               # broad: a probe that fell over is a missing kind, never a raise
             fact = None                 # detection never raises, because the gap is the finding
         if fact is not None:
             facts[fact.kind] = fact

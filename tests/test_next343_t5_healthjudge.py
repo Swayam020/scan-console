@@ -19,7 +19,7 @@ import pytest
 
 from scanengine import healthjudge as hj
 from scanengine.healthjudge import (ANSWERED, ANSWERING, ENTIRELY, FAILED, LOST, NOT_CHECKED, PASS, PING_NOT_SENT, SLOW,
-                                    baseline, final_verdict, verdict)
+                                    baseline, final_verdict, slow_cutoff, verdict)
 
 REPO = Path(__file__).resolve().parents[1]
 SOURCE = REPO / "scanengine" / "healthjudge.py"
@@ -131,6 +131,16 @@ def test_a_check_that_is_not_clean_or_cannot_be_read_fails(check):
 @pytest.mark.parametrize("base", [None, -0.1, math.nan, math.inf, True, "0.2", [0.2]], ids=repr)
 def test_a_baseline_that_cannot_be_read_fails(base):
     assert verdict(base, clean(0.01)) == FAILED
+
+
+def test_a_baseline_above_float_range_fails():
+    """MF2: math.isfinite raises OverflowError for an int above float range; the judge keeps its FAILED answer."""
+    assert verdict(10 ** 400, clean(0.01)) == FAILED
+
+
+def test_a_wall_above_float_range_gives_no_cutoff():
+    """MF2: math.isfinite raises OverflowError for an int above float range; the cutoff stays None (fail closed)."""
+    assert slow_cutoff(10 ** 400) is None
 
 
 def test_a_check_object_that_raises_on_read_fails():

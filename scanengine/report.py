@@ -2279,7 +2279,7 @@ def _write_text_atomic(path: Path, text: str) -> None:
             out.write(text)
         os.chmod(tmp, 0o644)
         os.replace(tmp, path)
-    except BaseException:
+    except BaseException:  # broad: remove the temp file on any failure, then re-raise
         try:
             os.unlink(tmp)
         except OSError:
