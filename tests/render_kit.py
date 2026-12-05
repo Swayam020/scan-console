@@ -481,9 +481,14 @@ def main(argv=None) -> int:
             print(f"render kit: stopped; its folder stays (--keep-root): {root}")
         else:                                             # NEXT 239: no p3-render-kit-* root left behind
             print(f"render kit: stopped; its folder {'removed' if remove_root(root) else 'NOT removed'}: {root}")
-        if os.environ.get("RENDER_KIT_EXIT_PAUSE"):      # test hook only (tests/test_next265_kit_term.py, NEXT 384a review MUST-2):
-            sys.stdout.flush()                           # the kit lives on after close(), so its fakes' orphan watch cannot have
-            time.sleep(float(os.environ["RENDER_KIT_EXIT_PAUSE"]))   # killed them yet: their death there is close()'s
+        if os.environ.get("RENDER_KIT_EXIT_GATE"):       # test hook only (tests/test_next265_kit_term.py, NEXT 384a MUST-2,
+            sys.stdout.flush()                           # NEXT 573): the kit lives on after close() until the test has seen
+            gate = os.environ["RENDER_KIT_EXIT_GATE"]    # "stopped" with it alive and the plant dead, so that death is
+            give_up = time.monotonic() + 120             # close()'s, never the plant's orphan watch; a test that never
+            while not os.path.exists(gate) and time.monotonic() < give_up:   # opens it must not hang a suite, as the
+                time.sleep(0.01)                         # fake engine's FAKE_POST_GATE (its 120 s give-up)
+            if not os.path.exists(gate):                 # NEXT 573 r1: one named line, so a stalled test says why the kit left
+                print("render kit: RENDER_KIT_EXIT_GATE was never opened within 120 s; exiting anyway", flush=True)
     return 0
 
 

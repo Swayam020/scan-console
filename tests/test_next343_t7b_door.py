@@ -208,10 +208,23 @@ def test_a_lower_intensity_rate_still_wins(g, wire, monkeypatch):
     assert argv[argv.index("-rl") + 1] == "1"
 
 
-def test_the_window_shortens_the_call(g, wire):
-    """r1 N3: a window a few seconds ahead reaches `_run` as its `left` (the tool's timeout is still 60)."""
+def test_the_window_shortens_the_call(g, wire, monkeypatch):
+    """r1 N3: a window a few seconds ahead reaches `_run` as its `left` (the tool's timeout is still 60).
+    NEXT 573: the guard's clock is pinned, so the seconds left are the window itself however long the call's own
+    work takes on a loaded machine (the old `10 < left` assumed under 2 s; the trial took 2.86 s)."""
     ready(g, PAN)
-    g.not_after = datetime.now(timezone.utc) + timedelta(seconds=12)
+    now = datetime.now(timezone.utc)
+
+    class _Frozen(datetime):
+        """guard's `datetime` with `now` pinned; a subclass, so the type and every other class behaviour stay. With no
+        `tz` it gives naive local time, as datetime.now() does (NEXT 573 r1: it used to give naive UTC; the VM is IST)."""
+
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz is not None else now.astimezone().replace(tzinfo=None)
+
+    monkeypatch.setattr(guard_mod, "datetime", _Frozen)
+    g.not_after = now + timedelta(seconds=12)
     g.tiernuclei(PAN, 443, [T1])
     run = nuclei_runs(g)[0]
     assert run["timeout"] == guard_mod.TIER_CALL_S == 60
