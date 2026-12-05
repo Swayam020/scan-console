@@ -415,9 +415,9 @@ def test_a_site_whose_scope_hosts_wildcard_is_a_public_suffix_does_not_load(tmp_
 
 
 def test_a_site_with_exact_hosts_and_a_private_wildcard_loads(tmp_path):
-    make_site(tmp_path, "lab", scopes=dict(SCOPE_FILES, **{HOSTS_FILE: "app.co.uk\n*.example.com\n"}))
+    make_site(tmp_path, "lab", scopes=dict(SCOPE_FILES, **{HOSTS_FILE: "example.co.uk\n*.example.com\n"}))
     site = load_site("lab", root=tmp_path)
-    assert [p.text for p in site.host_patterns()] == ["app.co.uk", "*.example.com"]
+    assert [p.text for p in site.host_patterns()] == ["example.co.uk", "*.example.com"]
 
 
 def test_a_site_with_a_wildcard_fails_closed_when_the_list_is_unusable(tmp_path, monkeypatch):
