@@ -1974,7 +1974,7 @@ class ScanManager:
 
     def _site_by_pid(self, run_id: str, pid: int | None) -> str | None:
         """The site whose `<run_id>/engine.pid` is that pid (C1: the engine writes its own pid there,
-        cli.py:531), so a same-second run id in another site never makes a second match."""
+        cli.py:611), so a same-second run id in another site never makes a second match."""
         if pid is None:
             return None
         try:
