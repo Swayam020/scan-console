@@ -171,6 +171,35 @@ def unchecked_why(run_state: str, vulns_area: dict, stop_words: bool) -> str:
     return "this scan ended before the check for known vulnerabilities ran"
 
 
+def _finding_counts(items: list, findings: list) -> tuple[int, int, int]:
+    # NEXT 509 r1 (review minor 2): "covered" is not total - plan items. build_plan keys finding items
+    # by rule(+cve), so two findings under one key are ONE plan item while both are still counted
+    # as findings; subtracting the item count called the merged one "covered by a software fix".
+    # Account for every finding record: an info one is not a problem; a non-info one is either on
+    # its own plan item, shares a plan item with another finding (merged), or has no finding item at
+    # all (covered by a software fix, the only other thing the plan builds).
+    finding_keys = {it["key"] for it in items if it["kind"] == "finding"}
+    info_findings = 0
+    covered_findings = 0
+    represented = 0
+    for f in findings or []:
+        if not isinstance(f, dict):
+            continue
+        if f.get("severity") == "info":
+            info_findings += 1
+            continue
+        key = f"f:{report_plan._js(f.get('rule') or f.get('title'))}"
+        if isinstance(f.get("cve"), str):
+            key += f":{f['cve']}"
+        if key in finding_keys:
+            represented += 1
+        else:
+            covered_findings += 1
+    # one plan item per key: the extra records under a shared key are the merged ones
+    merged_findings = max(0, represented - len(finding_keys))
+    return info_findings, covered_findings, merged_findings
+
+
 def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict, kb=None) -> dict:
     ran = areas["vulns"]["word"] in (CHECKED, PARTLY)                    # model.js matchingRan
     view, shown = report_plan.plan_inputs(run, devices, rows, vctx)
@@ -216,31 +245,7 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict, kb=None
     # information-only findings out; the Findings page lists every rule finding, information included.
     rule_fixes = sum(1 for it in plan.items if it.kind == "finding")
     total_findings = len(findings or [])
-    # NEXT 509 r1 (review minor 2): "covered" is not total - plan items. build_plan keys finding items
-    # by rule(+cve), so two findings under one key are ONE plan item while both are still counted
-    # as findings; subtracting the item count called the merged one "covered by a software fix".
-    # Account for every finding record: an info one is not a problem; a non-info one is either on
-    # its own plan item, shares a plan item with another finding (merged), or has no finding item at
-    # all (covered by a software fix, the only other thing the plan builds).
-    finding_keys = {it["key"] for it in items if it["kind"] == "finding"}
-    info_findings = 0
-    covered_findings = 0
-    represented = 0
-    for f in findings or []:
-        if not isinstance(f, dict):
-            continue
-        if f.get("severity") == "info":
-            info_findings += 1
-            continue
-        key = f"f:{report_plan._js(f.get('rule') or f.get('title'))}"
-        if isinstance(f.get("cve"), str):
-            key += f":{f['cve']}"
-        if key in finding_keys:
-            represented += 1
-        else:
-            covered_findings += 1
-    # one plan item per key: the extra records under a shared key are the merged ones
-    merged_findings = max(0, represented - len(finding_keys))
+    info_findings, covered_findings, merged_findings = _finding_counts(items, findings)
     counts = {"fixes": n, "rule_fixes": rule_fixes, "software_fixes": n - rule_fixes,
               "findings": total_findings, "info_findings": info_findings,
               "covered_findings": covered_findings, "merged_findings": merged_findings}
