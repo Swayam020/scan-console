@@ -685,12 +685,14 @@ class GatedStop:
         self.gate.write_text("0")
         self.looked: list = []
         self.look_lock = threading.Lock()       # NEXT 567 a: a test's append and a look never interleave
+        self.asked_at: list = []                # NEXT 567 b r2: per look, the pauses asked before it
         real = o.m._post_scan_state
 
         def look(run_dir, **kw):
             with self.look_lock:                # the read and its record are one step, so a look a test sees is complete
                 got = real(run_dir, **kw)
                 self.looked.append(got)
+                self.asked_at.append(len(clock.asked))
             return got
         monkeypatch.setattr(o.m, "_post_scan_state", look)
         self.run = o.start({"FAKE_POST_STAGE": spec, "FAKE_POST_GATE": str(self.gate)})
@@ -787,10 +789,11 @@ def test_a_tool_that_appears_during_the_wait_forces_at_once(kind, qs, runs_root,
     the wall clock a fake descheduled for longer than stop_grace after its SIGINT was still in its scan stage then, and
     the stop was forced before finishing_report (the flake at the wait below). The clock never moves again, so the
     kill can only come from a pass's own check, never from post_grace.
-    NEXT 567: the pause mark is taken under that same lock, just before the append, and every pause the stop asks from
-    there to its own answer is pinned on the FakeClock (<= 0.5 s): the in-flight pass's own wait and the kill path's
-    sweep pause (a 1.0 s pause there fails); the passes that finished before the tool appeared are out of the window,
-    and no wall-clock bound measures how loaded the machine was (P9)."""
+    NEXT 567: the pause window runs from the last look before the tool appeared to the stop's own answer: GatedStop
+    records at each look how many pauses had been asked, and the test takes the last such mark under the same lock, so
+    the waiting loop's own pause after that look (app/manager.py:1592, 0.1 s; a 3.0 s one fails) is caught as well as
+    the kill path's sweep pauses (0.05 s each; a 1.0 s one fails). The passes that finished before that last look are
+    out of the window, and no wall-clock bound measures how loaded the machine was (P9)."""
     o = Own(qs, kind, stop_grace=0.5)
     clock = FakeClock()
     monkeypatch.setattr(manager_module, "time", clock)
@@ -802,7 +805,7 @@ def test_a_tool_that_appears_during_the_wait_forces_at_once(kind, qs, runs_root,
     assert killpgs(sent) == []
     tool = owned()
     with g.look_lock:                                    # NEXT 567 a: no look is in flight while the tool appears
-        asked0 = len(clock.asked)                        # NEXT 567 b: only pauses asked from here on are in the window
+        asked0 = g.asked_at[-1]                          # NEXT 567 b r2: the mark at the last look before the append (that pass's own pause included)
         with open(run.run_dir / "tool-pgids", "a") as pgids:
             pgids.write(f"{tool.pid}\n")
         mark = len(g.looked)
@@ -812,7 +815,7 @@ def test_a_tool_that_appears_during_the_wait_forces_at_once(kind, qs, runs_root,
     assert after.count("force") == 1 and after[0] == "force", \
         f"the first look after the live tool appeared did not force: {after[:5]}"   # M-2 (a): checked on every pass
     assert g.end() == "stopped"                          # the stop's own answer: every pause it asked is in the window
-    pauses = clock.asked[asked0:]                        # the pauses asked from before the append to that answer
+    pauses = clock.asked[asked0:]                        # the pauses asked from the last look before the append to that answer
     assert max(pauses, default=0) <= 0.5, pauses         # M-2a "forces at once": one pass waits <= 0.5 s, faked or not
     assert wait_until(lambda: not alive(tool.pid))
 
