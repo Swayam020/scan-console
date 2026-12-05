@@ -6,6 +6,10 @@ against quality-baseline.json: a new file/rule or a risen count fails the suite;
 prints "may lower baseline", which this gate reports as a pytest warning naming every
 lowerable entry. The warning is never a failure: two branches lowering different entries
 must not turn each other red.
+
+The second gate runs the mypy ratchet (tools/mypy_check.py, check mode) on the real tree: a
+mypy error count that rises in scanengine/guard.py, pipeline.py, cli.py or app/manager.py, or
+a new file/code, fails the suite against mypy-baseline.json.
 """
 import ast
 import json
@@ -19,7 +23,10 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RATCHET = REPO_ROOT / "tools" / "quality_ratchet.py"
-TIMEOUT_S = 60
+MYPY_CHECK = REPO_ROOT / "tools" / "mypy_check.py"
+# A hang guard, not a speed assert: mypy takes ~35 s cold (~3 s warm) and timed out at 60 s
+# under three parallel suites (NEXT 600).
+TIMEOUT_S = 300
 LOWERABLE = "ratchet: may lower baseline:"
 COVERAGE = (
     "the gate covers scanengine/ and app/ only: ruff E9/F/B findings, ruff C901 "
@@ -265,3 +272,32 @@ def test_except_ratchet_gate():
     now = _unannotated_broad_excepts(REPO_ROOT, paths)
     errors = _except_ratchet_errors(doc["files"], now)
     assert not errors, "\n".join(errors)
+
+def test_mypy_ratchet_gate(tmp_path):
+    """Run the mypy ratchet in check mode on the real tree and fail on a nonzero exit.
+
+    The tool counts mypy errors per file and code for the four safety-critical files
+    (scanengine/guard.py, pipeline.py, cli.py, app/manager.py) and compares them with
+    mypy-baseline.json: a count that rises, or a new file/code, exits 1. The subprocess runs
+    in tmp_path, never the caller's cwd, so the gate cannot depend on where pytest was
+    started; it makes no network call. The tool pins mypy's cache to <root>/.mypy_cache (the
+    gitignored dev cache; the tool's logic is not changed here), so the cache is shared with
+    a warm local run rather than written under tmp_path.
+    """
+    argv = [sys.executable, str(MYPY_CHECK), "--root", str(REPO_ROOT)]
+    try:
+        proc = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True,
+                              timeout=TIMEOUT_S, check=False)
+    except subprocess.TimeoutExpired:
+        pytest.fail(
+            f"mypy gate: {' '.join(argv)} did not finish within {TIMEOUT_S}s; a hang means "
+            "the gate cannot run; nothing was asserted."
+        )
+    except OSError as exc:
+        pytest.fail(f"mypy gate: could not start {' '.join(argv)}: {exc!r}.")
+    assert proc.returncode == 0, (
+        f"mypy gate failed (rc {proc.returncode}): a mypy error count rose above "
+        "mypy-baseline.json, or a new file/code appeared (fix the type error; do not raise "
+        f"the baseline).\ncommand: {' '.join(argv)}\n"
+        f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    )
