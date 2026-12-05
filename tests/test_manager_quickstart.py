@@ -75,6 +75,7 @@ class QsLauncher:
 
     def __init__(self, net_file: Path):
         self.tag = secrets.token_hex(8)
+        self.net_dir = Path(net_file).parent
         self.env = {"FAKE_QS_NET": str(net_file), "FAKE_QS_TAG": self.tag}
         self.calls: list[list[str]] = []
         self.envs: list[dict] = []
@@ -84,8 +85,17 @@ class QsLauncher:
         assert argv[:4] == [sys.executable, "-m", "scanengine.cli", "quickstart"], argv
         self.calls.append(list(argv))
         self.envs.append(dict(env))
-        proc = launch([argv[0], FAKE, *argv[1:]], out_path, log_path, {**env, **self.env})
+        ready = self.net_dir / f"ready-{self.tag}-{len(self.calls)}"
+        proc = launch([argv[0], FAKE, *argv[1:]], out_path, log_path,
+                      {**env, **self.env, "FAKE_WATCH_READY": str(ready)})
         self.procs.append(proc)
+        # Popen returns inside execve, before the kernel lays out the new argv (the window NEXT 324
+        # documents): a busy check asked now would read an empty /proc/<pid>/cmdline and not see an
+        # engine, though the manager has already written this call's marker. The fake's own main
+        # touches the file in user space, which only runs once its argv is the engine's.
+        assert wait_until(lambda: ready.is_file(), 30), (
+            f"quickstart call {len(self.calls)}: its child (pid {proc.pid}, exit {proc.poll()}) never "
+            "ran its main, so the argv a busy check reads is not laid out yet")
         return proc
 
     def close(self) -> None:
@@ -163,17 +173,25 @@ class Plants:
 
     def module_form(self) -> subprocess.Popen:
         """A live `python tests/fake_quickstart.py -m scanengine.cli quickstart …`: an engine to the
-        identity check, held for good on a file that never appears, writing nothing anywhere."""
+        identity check, held for good on a file that never appears, writing nothing anywhere. Returns
+        only once the fake runs its main: until then its argv is not laid out, and a busy check (which
+        reads /proc/<pid>/cmdline) would not see the engine it is (NEXT 246: Popen returns inside
+        execve, NEXT 324's window)."""
         scratch = self.tmp / f"plant-{len(self.procs)}"
         (scratch / "runs").mkdir(parents=True)
         (scratch / "sites").mkdir()
         argv = [sys.executable, FAKE, *build_argv(sys.executable, OLD_ID)[1:]]
+        ready = scratch / "ready"
         proc = subprocess.Popen(argv, cwd=REPO_ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, start_new_session=True,
                                 env={"PATH": os.environ.get("PATH", ""), "SCAN_RUNS_DIR": str(scratch / "runs"),
                                      "SCAN_SITES_DIR": str(scratch / "sites"),
-                                     "FAKE_QS_HOLD": str(scratch / "never")})
+                                     "FAKE_QS_HOLD": str(scratch / "never"),
+                                     "FAKE_WATCH_READY": str(ready)})
         self.procs.append(proc)
+        assert wait_until(lambda: ready.is_file(), 30), (
+            f"the -m scanengine.cli plant (pid {proc.pid}, exit {proc.poll()}) never ran its main: "
+            "the argv the busy rule reads is not laid out yet")
         return proc
 
     def script_form(self, runs_root: Path, site: str, run_id: str) -> subprocess.Popen:
@@ -192,7 +210,9 @@ class Plants:
         self.procs.append(proc)
         run_dir = runs_root / site / run_id
         self.run_dirs.append(run_dir)
-        assert wait_until(lambda: (run_dir / "tool-pgids").is_file(), 30)
+        assert wait_until(lambda: (run_dir / "tool-pgids").is_file(), 30), (
+            f"the console-script plant (pid {proc.pid}, exit {proc.poll()}) never wrote "
+            f"{run_dir / 'tool-pgids'}: its running run.json/engine.pid are not there for the busy rule")
         return proc
 
     def sleeper(self) -> subprocess.Popen:
