@@ -1209,10 +1209,8 @@ class ScanManager:
         if action == "start":
             return {"remove": (), "use_site": None, "new_site": False, "token": None}
         held = self.last_answer
-        if not isinstance(held, dict):          # `obj` is None for a held answer that is not a mapping
-            raise StaleAnswer()
-        obj = held.get("object")
-        if not isinstance(obj, dict):
+        obj = held.get("object") if isinstance(held, dict) else None
+        if not isinstance(held, dict) or not isinstance(obj, dict):   # no held answer, or one without an object
             raise StaleAnswer()
         status, cover = obj.get("status"), obj.get("cover")
         remove = tuple(held.get("remove") or ())
