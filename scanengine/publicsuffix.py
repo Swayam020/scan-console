@@ -1,8 +1,7 @@
-"""Is a name a public suffix (`co.uk`, `github.io`)? A `*.` scope.hosts entry, or a site's discovery domain, must not stand on
-one (NEXT 90(b)).
+"""Is a name a public suffix (`co.uk`, `github.io`)? A `*.` scope.hosts entry must not stand on one (NEXT 90(b)).
 
-A `*.` scope.hosts entry covers every name under its suffix, and a discovery domain is handed to public sources and to dnsx as
-`domain` plus every name under it, so a suffix that is itself a registry would cover or ask about every tenant of that registry.
+A `*.` scope.hosts entry covers every name under its suffix, so a suffix that is itself a registry would cover every tenant of
+that registry.
 The data is a vendored copy of the Public Suffix List (unmodified except one comment line, see PROVENANCE)
 (config/public_suffix_list.dat, MPL-2.0; its provenance is config/PUBLIC_SUFFIX_PROVENANCE.md) pinned by PSL_SHA256. Nothing here
 fetches anything. A missing, unreadable or changed file is a PublicSuffixError, which every caller reads as a refusal (fail closed).
@@ -113,12 +112,3 @@ def has_public_suffix_below(name: str, path: Path | None = None, sha256: str | N
         return _alabel(name.rstrip(".")) in below
     except UnicodeError:
         return True
-
-
-def refusal(name: str) -> str | None:
-    """Why a discovery domain may not be `name`, or None: wholly a public suffix, or public suffixes sit under it."""
-    if is_public_suffix(name):
-        return "it is a public suffix, not a domain a site owns"
-    if has_public_suffix_below(name):
-        return "public suffixes sit under it: name the client's own domain"
-    return None

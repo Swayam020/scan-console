@@ -18,6 +18,7 @@ from pathlib import Path
 
 import yaml
 
+from scanengine.cloudgate import CloudBlock, CloudRefusal, parse_engagement_cloud
 from scanengine.hostscope import matches_any, normalise
 from scanengine.intensity import KEYS, Intensity, parse_intensity
 from scanengine.scope import Scope
@@ -55,6 +56,9 @@ class Engagement:
     # NEXT 277 RED 3 (pen 30 Nov): optional `time_budget_minutes`, in seconds; it can only LOWER the site's budget
     # (authority.effective_time_budget), never raise it; None = the site's own
     time_budget_s: int | None = None
+    # NEXT 464a (spec §2): optional `cloud:` block, the AWS accounts and regions this approval covers.
+    # Present, it joins the checksum; absent, the approval hashes exactly as before.
+    cloud: CloudBlock | None = None
 
 
 def _require(doc: dict, key: str, where: str):
@@ -229,10 +233,18 @@ def _engagement(where: str, eid: str, site_name: str, doc) -> Engagement:
     sector = _text(doc["sector"], "sector", where) if "sector" in doc else None
     frameworks = _frameworks(doc["frameworks"], where) if "frameworks" in doc else ()
     time_budget_s = _time_budget(doc["time_budget_minutes"], where) if "time_budget_minutes" in doc else None
+    # NEXT 464a: the optional cloud block is parsed strictly, and present-but-null is refused like
+    # every other "present must say something" key (sector:). A CloudRefusal becomes the loader's
+    # EngagementError, naming the field and never a value.
+    try:
+        cloud = parse_engagement_cloud(doc["cloud"]) if "cloud" in doc else None
+    except CloudRefusal as exc:
+        raise EngagementError(f"{where}: {exc}") from None
     return Engagement(id=eid, site=site_name, approver_name=name, approver_role=role,
                       approver_email=email, approved_on=approved_on, start=start, end=end,
                       ranges=ranges, profiles=profiles, scope_sha256=sha, intensity=intensity,
-                      hosts=hosts, sector=sector, frameworks=frameworks, time_budget_s=time_budget_s)
+                      hosts=hosts, sector=sector, frameworks=frameworks, time_budget_s=time_budget_s,
+                      cloud=cloud)
 
 
 def _time_budget(value, where: str) -> int:
@@ -340,6 +352,9 @@ def engagement_checksum(eng: Engagement) -> str:
         payload["frameworks"] = list(eng.frameworks)
     if eng.time_budget_s is not None:      # NEXT 277 RED 3, the same trick: an approval without one keeps its old hash
         payload["time_budget_minutes"] = eng.time_budget_s // 60
+    if eng.cloud is not None:              # NEXT 464a: absent keeps the old hash byte for byte; present is bound
+        payload["cloud"] = {"aws": {"accounts": list(eng.cloud.accounts),
+                                    "regions": list(eng.cloud.regions)}}
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 

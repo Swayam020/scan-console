@@ -1339,7 +1339,10 @@ def fake_nuclei(ctx, tmp_path, lines: list[str], sleep: float = 0.0, torn: str =
     script = tmp_path / "fake-nuclei.py"
     tail = (f"give_up = time.monotonic() + 120      # a Stop that never lands must not hang a suite\n"
             f"while not os.path.exists({str(hold)!r}) and time.monotonic() < give_up:\n"
-            "    time.sleep(0.05)\n" if hold is not None
+            "    time.sleep(0.05)\n"
+            f"if not os.path.exists({str(hold)!r}):\n"
+            f"    open({str(hold)!r} + '.gave-up', 'w').close()   # NEXT 490n N1: a give-up is visible, so a stop that never kills cannot pass\n"
+            if hold is not None
             else f"time.sleep({sleep!r})\n")
     script.write_text("#!" + sys.executable + "\n"
                       f"import {'os, ' if hold is not None else ''}sys, time\n"
@@ -1928,7 +1931,8 @@ def test_next392_a_stop_with_a_failed_scrub_ends_the_call_stopped(ctx, tmp_path,
     (the stage reads 'stopped', not 'failed: OSError').
 
     NEXT 490: the stop is gated on the tool's own start, and the fake is held until this test lets it go, never on a
-    poll window against the fake's sleep. A starved stopper now fails by name or waits; it cannot become "no stop"."""
+    poll window against the fake's sleep. A starved stopper fails by name or waits; that holds only under the fake's
+    120 s give-up — past it the wait ends unnamed (OSError), which the absent-marker assert below now catches."""
     def broken(path):
         raise OSError("disk full")
     monkeypatch.setattr(_guard, "scrub_raw_output", broken)
@@ -1955,9 +1959,11 @@ def test_next392_a_stop_with_a_failed_scrub_ends_the_call_stopped(ctx, tmp_path,
         with pytest.raises(_guard.Stopped):
             g.call("nuclei", NUCLEI_JLE, "n.log")
     finally:
-        hold.touch()                        # never before g.call ends: however late the thread, the fake is still here
+        hold.touch()                        # after g.call has returned, when the guard has reaped or killed the fake: this
+                                            # can only free an orphan a broken guard left (NEXT 490n N2)
         t.join(WAIT_S)
     assert not t.is_alive(), "the stop did not finish"
+    assert not Path(str(hold) + ".gave-up").exists(), "the fake gave up: the Stop never ended it (NEXT 490n N1)"
     assert result == ["stopped"], result
     assert audit_lines(tmp_path)[-1]["result"] == "SCRUB-FAILED"
     assert set(g._scrub_failed) == {ctx.run_dir / "nuclei.jsonl"}       # 392 review NIT-1: in flight, it is still retried

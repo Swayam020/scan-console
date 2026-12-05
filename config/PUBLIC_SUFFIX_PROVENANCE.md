@@ -9,7 +9,7 @@
   no VERSION/COMMIT header line.
 - Change: one Submitted-by comment line removed (line 14513), no rule changed (the office-identifier hook and publish.sh refuse it).
 - Vendored: 304,580 bytes, sha256 `b5eeff68fd7ad11f9951b4b35b4dbc019642851dbc2517b5ed1a1e5eafaab7ee`, the same 9,564 rules. This is the value PSL_SHA256 pins in scanengine/publicsuffix.py; a
-  discovery block or a scope.hosts wildcard refuses to load if the file's sha differs.
+  scope.hosts wildcard refuses to load if the file's sha differs.
 - Check (on this VM): `diff /usr/share/logstash/vendor/bundle/jruby/3.1.0/gems/domain_name-0.6.20240107/data/public_suffix_list.dat config/public_suffix_list.dat`
   prints exactly one deletion, `14513d14512`, of a `//` comment line. tests/test_publicsuffix.py also parses every non-comment line
   with the strict one-rule-per-line pattern (publicsuffix.RULE_LINE) and pins the rule counts (9,564 rules, 126 wildcards, 8 exceptions).

@@ -104,12 +104,6 @@ def test_has_public_suffix_below_on_the_fixture_list(psl, name, below):
     assert has_public_suffix_below(name) is below, name
 
 
-def test_refusal_words_the_two_reasons(psl):
-    assert publicsuffix.refusal("co.example") == "it is a public suffix, not a domain a site owns"
-    assert publicsuffix.refusal("cloud.example") == "public suffixes sit under it: name the client's own domain"
-    assert publicsuffix.refusal("example.com") is None
-
-
 # --- the vendored list -------------------------------------------------------------------------
 
 def test_the_vendored_list_is_the_pinned_copy_and_gets_the_example_family_right():
@@ -119,10 +113,10 @@ def test_the_vendored_list_is_the_pinned_copy_and_gets_the_example_family_right(
     assert "b5eeff68" in provenance and "2024-01-07" in provenance
     assert not is_public_suffix("example.com") and not is_public_suffix("www.example.com")
     assert is_public_suffix("com") and is_public_suffix("co.uk") and not is_public_suffix("example.co.uk")
-    assert is_public_suffix("github.io") and not is_public_suffix("acme.github.io")
+    assert is_public_suffix("github.io") and not is_public_suffix("example.github.io")
     assert is_public_suffix("s3.amazonaws.com") and has_public_suffix_below("amazonaws.com")
     assert not has_public_suffix_below("example.com")
-    assert is_public_suffix("co.ck") and not is_public_suffix("www.ck") and not is_public_suffix("a.co.ck")
+    assert is_public_suffix("co.ck") and not is_public_suffix("www.ck") and not is_public_suffix("example.co.ck")
 
 
 def test_the_vendored_file_holds_only_rules_and_comments_and_the_recorded_rule_count():
