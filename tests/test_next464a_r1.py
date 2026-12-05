@@ -305,3 +305,52 @@ def test_an_unknown_engagement_key_is_not_quoted_when_it_is_not_a_plain_name():
         doc_checksum(doc, EID, "lab")
     assert "an unknown key" in str(info.value)
     assert KEY_ID not in str(info.value)
+
+
+# --- m1 round 2: a cloud site's site.yml gone, a directory or empty at check -----------------------
+
+@pytest.mark.parametrize("shape", ["missing", "directory", "empty", "not-a-mapping"])
+def test_a_cloud_sites_site_yml_gone_or_blank_at_check_is_a_named_refusal(tmp_path, shape):
+    """m1 round 2 (probes G1, G2, G4 plus a non-mapping file): with required=True a site.yml that is
+    missing, replaced by a directory, truncated by an in-place save or not a mapping was treated as
+    "no deny" and the check carried on. It must be the named refusal, never a wider allow than the
+    approval."""
+    root = tmp_path / "sites"
+    key = _secret(tmp_path / "secrets", "key.ini")
+    _site(root, _cred_yaml(key))
+    site, eng = _approve(root, _cloud([ACCT_OK, ACCT_DENIED]))
+    f = site.dir / "site.yml"
+    if shape == "missing":
+        f.unlink()
+    elif shape == "directory":
+        f.unlink()
+        f.mkdir()
+    elif shape == "not-a-mapping":
+        f.write_text("- 192.0.2.1\n", encoding="utf-8")
+    else:
+        f.write_text("", encoding="utf-8")
+    with pytest.raises(SiteError) as info:
+        site_mod.scope_sha256_with_deny(site.dir, required=True)
+    assert "cannot be read now" in str(info.value)
+    with pytest.raises(cloudgate.CloudRefusal) as info:
+        cloudgate.local_check(site, eng, NOW)
+    assert info.value.code == "approval_stale"
+
+
+@pytest.mark.parametrize("shape", ["missing", "directory", "empty", "not-a-mapping"])
+def test_a_plain_sites_site_yml_gone_or_blank_at_check_hashes_as_base(tmp_path, shape):
+    """m1 round 2, other half: without a cloud section (required=False) the same shapes change
+    nothing: no deny and the hash is exactly the base hash."""
+    d = _site(tmp_path / "sites")
+    before = scope_sha256(d)
+    f = d / "site.yml"
+    if shape == "missing":
+        f.unlink()
+    elif shape == "directory":
+        f.unlink()
+        f.mkdir()
+    elif shape == "not-a-mapping":
+        f.write_text("- 192.0.2.1\n", encoding="utf-8")
+    else:
+        f.write_text("", encoding="utf-8")
+    assert site_mod.scope_sha256_with_deny(d) == (before, frozenset())

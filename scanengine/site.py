@@ -774,11 +774,14 @@ def _cloud_deny_for_hash(site_dir: Path, *, required: bool = False) -> frozenset
     site.yml at all, has no cloud deny and hashes exactly as it did before the key existed. A block
     present in a site.yml the loader would refuse is refused here too, with the loader's wording.
 
-    A site.yml that cannot be read at check time (gone, unreadable, not UTF-8) yields no deny unless
-    `required`: with a cloud section the caller asks for it, so the check is a named refusal, never a
-    traceback; without one the hash stays exactly as base (NEXT 464a m6)."""
+    A site.yml that cannot be read at check time (gone, a directory, unreadable, not UTF-8, empty
+    or not a mapping) yields no deny unless `required`: with a cloud section the caller asks for it,
+    so the check is a named refusal, never a traceback; without one the hash stays exactly as base
+    (NEXT 464a m6, m1 round 2)."""
     f = Path(site_dir) / "site.yml"
     if not f.is_file():
+        if required:
+            raise SiteError(f"{f}: site.yml cannot be read now")
         return frozenset()
     try:
         text = f.read_text(encoding="utf-8")
@@ -791,6 +794,8 @@ def _cloud_deny_for_hash(site_dir: Path, *, required: bool = False) -> frozenset
     except yaml.YAMLError as exc:
         raise _site_yaml_error(f, exc) from None
     if not isinstance(cfg, dict):
+        if required:
+            raise SiteError(f"{f}: site.yml cannot be read now")
         return frozenset()
     try:
         return parse_site_cloud_deny(cfg.get("cloud_deny"))
