@@ -24,6 +24,7 @@ dev = [
     "hypothesis>=6.170.16",
     "ruff==0.17.6",
     "mypy==2.4.1",
+    "pytest-cov>=6",
 ]
 
 [build-system]
@@ -41,6 +42,19 @@ testpaths = ["tests"]
 # `slow` tests (tests/scale: the 1,000-device schedule on fake tools) run on request: pytest -m slow tests/scale
 addopts = "-m 'not slow'"
 markers = ["slow: long synthetic runs, deselected by default (run with -m slow)"]
+
+[tool.coverage.run]
+# Coverage is opt-in: no --cov in addopts, so a normal pytest run measures nothing. The data
+# file is deliberately NOT set here (config cannot fall back to a temp dir; an unset TMPDIR
+# would point at / and two runs would share one file). Measure with COVERAGE_FILE under your
+# own mktemp -d: the command is in tools/coverage_summary.py's docstring.
+source = ["scanengine", "app"]
+branch = true
+
+[tool.coverage.report]
+skip_covered = true
+show_missing = true
+precision = 1
 
 [tool.mypy]
 # NEXT 519 step a: the first pass is scoped to the four safety-critical files; whole-repo typing is
