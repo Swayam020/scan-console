@@ -21,7 +21,6 @@ from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 
 import pytest
-from node_timeout import NODE_TIMEOUT
 
 from app import manager as manager_module
 from app.manager import KILLED_BY_CONSOLE, RunInProgress, ScanManager, ScanRequest
@@ -96,7 +95,10 @@ def wait_until(predicate, timeout: float = 5.0) -> bool:
     return bool(predicate())
 
 
-def wait_for_engine(h, predicate, what: str, ceiling: float = 120.0) -> None:
+ENGINE_TIMEOUT = 120.0                  # s: a python fake engine's hang guard, never a speed bound (NEXT 560)
+
+
+def wait_for_engine(h, predicate, what: str, ceiling: float = ENGINE_TIMEOUT) -> None:
     """NEXT 394: wait on the engine's own progress, not a 5 s guess. A fake engine is a real python child; under a loaded
     suite its start-up alone can pass 5 s. Poll until the condition holds, fail at once if the child has died (with its exit
     code), and only a hung child reaches the ceiling (a hang guard, not a speed bound)."""
@@ -112,9 +114,12 @@ def wait_for_refusal(h, what: str) -> None:
     """NEXT 560: a start the engine refused, waited on as two events, never a 5 s guess. First the child's own exit (a
     fake engine is a real python child: under a loaded suite its start-up alone passed 5 s, and wait_until's default
     timed out with "the watcher recorded nothing"), then the watcher's record, which it makes in-process right after it
-    reaps that child. NODE_TIMEOUT bounds each as a hang guard, never as a speed bound; a child that never exits fails."""
-    h.procs[0].wait(timeout=NODE_TIMEOUT)
-    assert wait_until(lambda: bool(h.manager.last_error), NODE_TIMEOUT), what
+    reaps that child. ENGINE_TIMEOUT bounds each as a hang guard, never as a speed bound; a child that never exits fails."""
+    try:
+        h.procs[-1].wait(timeout=ENGINE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise AssertionError(f"the fake engine did not exit within {ENGINE_TIMEOUT:g} s: {what}") from None
+    assert wait_until(lambda: bool(h.manager.last_error), ENGINE_TIMEOUT), what
 
 
 def row_fields(row: dict) -> dict:
@@ -387,8 +392,8 @@ def test_a_new_start_clears_the_refusal_of_the_run_before_it(harness, runs_root)
     # the refusal wrote nothing, and still its id is never issued again (P3-RUNID-1)
     assert h.manager.start(request()) == (SITE, f"{RUN_ID}-2")
     assert h.manager.last_error is None                # a new run is not the old run's refusal
-    h.procs[1].wait(timeout=NODE_TIMEOUT)              # NEXT 560: its own exit, then the watcher frees the slot
-    assert wait_until(lambda: h.manager.active() is None, NODE_TIMEOUT)
+    h.procs[-1].wait(timeout=ENGINE_TIMEOUT)           # NEXT 560: its own exit, then the watcher frees the slot
+    assert wait_until(lambda: h.manager.active() is None, ENGINE_TIMEOUT)
     assert (runs_root / SITE / f"{RUN_ID}-2").is_dir() and not (runs_root / SITE / RUN_ID).exists()
 
 

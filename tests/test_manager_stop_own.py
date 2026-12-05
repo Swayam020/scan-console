@@ -655,15 +655,18 @@ def test_phase_carries_kind_stoppable_stopping(kind, qs, plants, runs_root, owne
 class FakeClock:
     """The manager's own clock (NEXT 375): `monotonic` moves only when the test says, `sleep` yields briefly and
     moves nothing, so how long a gap "lasted" to stop_own is what the test advanced, never how loaded the machine
-    was. Anything else on `time` is the real one."""
+    was. Each pause it is asked for is also recorded (`asked`), so a test can pin how long the stop itself waits
+    between passes (NEXT 560). Anything else on `time` is the real one."""
 
     def __init__(self):
         self.now = 1000.0
+        self.asked: list = []
 
     def monotonic(self):
         return self.now
 
     def sleep(self, seconds):
+        self.asked.append(seconds)
         time.sleep(0.002)
 
     def advance(self, seconds):
@@ -778,7 +781,9 @@ def test_a_tool_that_appears_during_the_wait_forces_at_once(kind, qs, runs_root,
     NEXT 560: stop_grace ends on a FakeClock (GatedStop) only once the fake has stopped its tool and saved analyse; on
     the wall clock a fake descheduled for longer than stop_grace after its SIGINT was still in its scan stage then, and
     the stop was forced before finishing_report (the flake at the wait below). The clock never moves again, so the
-    kill can only come from a pass's own check, never from post_grace."""
+    kill can only come from a pass's own check, never from post_grace; the FakeClock records every pause it is asked
+    for, so the speed of that check is pinned on the pause itself (<= 0.5 s), not by a wall-clock bound that measured
+    only in-process scheduling and so flaked under load while pinning nothing in the product (P9)."""
     o = Own(qs, kind, stop_grace=0.5)
     clock = FakeClock()
     monkeypatch.setattr(manager_module, "time", clock)
@@ -791,9 +796,11 @@ def test_a_tool_that_appears_during_the_wait_forces_at_once(kind, qs, runs_root,
     tool = owned()
     with open(run.run_dir / "tool-pgids", "a") as pgids:
         pgids.write(f"{tool.pid}\n")
-    appended = time.monotonic()
-    assert wait_until(lambda: ("killpg", run.proc.pid, signal.SIGKILL) in sent, 5)
-    assert time.monotonic() - appended < 1.5
+    asked = len(clock.asked)                             # the pauses asked by now: the pass in flight asked here or sooner
+    assert wait_until(lambda: ("killpg", run.proc.pid, signal.SIGKILL) in sent, WAIT), \
+        "the stop never forced once a live tool appeared"
+    pauses = clock.asked[max(asked - 3, 0):]             # the pauses asked around the forced kill
+    assert max(pauses, default=0) <= 0.5, pauses         # M-2a "forces at once": one pass waits <= 0.5 s, faked or not
     assert g.end() == "stopped"
     assert wait_until(lambda: not alive(tool.pid))
 
