@@ -195,6 +195,48 @@ def test_a_child_that_is_not_a_fake_is_left_alone(tmp_path):
         proc.wait(timeout=30)
 
 
+@pytest.mark.parametrize("patched", ["raises", "no-op"], ids=["patched-kill-raises", "patched-kill-no-ops"])
+def test_a_patched_os_kill_during_the_test_cannot_stop_the_reap(tmp_path, monkeypatch, patched):
+    """Finding 1 (review of 9419e2d7): a test's monkeypatch of os.kill/os.killpg is still live when the autouse
+    fixture runs at teardown (it is set up first, so torn down last), e.g. test_manager_stop_own's `sent`. The
+    reaper's calls are bound at import, so a left-behind fake is still reaped whatever the patch does: one that
+    raises must not turn a test into an ERROR, one that no-ops must not leave the fake running."""
+    import fake_reaper
+    (tmp_path / "runs").mkdir()
+    (tmp_path / "sites").mkdir()
+    proc = subprocess.Popen([sys.executable, str(FAKE_QS), "--json", "--site-per-network",
+                             "--run-id", "20261205_235905"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True, cwd=str(REPO),
+                            env={"PATH": os.environ.get("PATH", ""), "SCAN_RUNS_DIR": str(tmp_path / "runs"),
+                                 "SCAN_SITES_DIR": str(tmp_path / "sites"),
+                                 "FAKE_QS_HOLD": str(tmp_path / "never")})
+    try:
+        assert wait_until(lambda: b"fake_quickstart.py" in Path(f"/proc/{proc.pid}/cmdline").read_bytes(), 10)
+        assert proc.pid in fake_reaper.own_fakes(), "the held fake was not found: the reap would be a no-op"
+
+        def boom(pid, sig):
+            raise AssertionError(f"the reaper reached the patched kill({pid}, {sig})")
+
+        def noop(pid, sig):
+            return None
+
+        with monkeypatch.context() as patched_os:
+            patched_os.setattr(os, "kill", boom if patched == "raises" else noop)
+            patched_os.setattr(os, "killpg", boom if patched == "raises" else noop)
+            patched_os.setattr(fake_reaper, "REAP_GRACE", 1.0)     # the 10 s bound runs only after a fake is found
+            fake_reaper.reap_own_fakes()
+        assert wait_until(lambda: not alive(proc.pid), 5.0), \
+            f"fake engine {proc.pid} outlived the reap: a patched os.kill/os.killpg reached it"
+    finally:
+        _kill(proc.pid)
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=30)
+
+
 def test_a_fake_that_survives_sigkill_is_named(tmp_path, monkeypatch, capsys):
     """Checklist 4, fail closed: when a fake does not die, the reaper says so by name instead of passing."""
     import fake_reaper

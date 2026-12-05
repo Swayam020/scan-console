@@ -11,6 +11,12 @@ fakes (app.quickstart_launch.is_test_fake_argv, the fakes-only guard's own test,
 cwd) is stopped: SIGINT to its own group, so its handler kills the tool groups it started and writes its stop;
 a bounded wait; then SIGKILL. The grace only runs once a fake is found.
 
+Only the fake itself is waited for: the tools it started live in sessions of their own (its SIGINT handler
+kills them), and a straggler of a non-leader fake after SIGKILL is the test's own (the tests kill the pgids
+they recorded). os.kill, os.killpg, os.getpgid, time.monotonic and time.sleep are bound at import: a test's
+monkeypatch of them can still be live when this module runs in teardown (a global patch, e.g. the manager
+spies), and it must neither stop the reap nor raise into the test (review of 9419e2d7, finding 1).
+
 A fake started by a relay (a child of a child) or by the render kit is not reaped here: its own watch and its
 test's finally own it. The fakes a launcher starts are direct children of this worker by construction.
 """
@@ -19,6 +25,14 @@ import signal
 import sys
 import time
 from pathlib import Path
+
+# The real calls, bound before any test's monkeypatch of the shared os/time modules can replace them: the
+# autouse fixture tears down before monkeypatch (it is set up first), so a test's global patch is still live.
+_KILL = os.kill
+_KILLPG = os.killpg
+_GETPGID = os.getpgid
+_MONOTONIC = time.monotonic
+_SLEEP = time.sleep
 
 REAP_GRACE = 10.0                       # after a fake is found: its own stop, then SIGKILL
 REAP_STEP = 0.02
@@ -89,13 +103,15 @@ def own_fakes() -> list[int]:
 
 
 def _signal(pid: int, sig: int) -> None:
-    """Signal the fake's own group when it leads one (every launcher starts it in a new session), else the pid."""
+    """Signal the fake's own group when it leads one (every launcher starts it in a new session), else the pid.
+    The real calls bound at import (a test's patched kill must not stop the reap) and anything raised is
+    swallowed: a reap failure must not turn a passing test into an ERROR; a fake left alive is still named."""
     try:
-        if os.getpgid(pid) == pid:
-            os.killpg(pid, sig)
+        if _GETPGID(pid) == pid:
+            _KILLPG(pid, sig)
         else:
-            os.kill(pid, sig)
-    except (ProcessLookupError, PermissionError, OSError):
+            _KILL(pid, sig)
+    except Exception:
         pass
 
 
@@ -107,31 +123,22 @@ def _dead(pid: int) -> bool:
 
 
 def _wait_dead(pid: int, timeout: float) -> bool:
-    end = time.monotonic() + timeout
+    end = _MONOTONIC() + timeout
     while not _dead(pid):
-        if time.monotonic() >= end:
+        if _MONOTONIC() >= end:
             return False
-        time.sleep(REAP_STEP)
+        _SLEEP(REAP_STEP)
     return True
 
 
-def _reap(pid: int) -> None:
-    """Take the exit status of a child this process started, unless another thread (a manager watcher) did."""
-    try:
-        os.waitpid(pid, os.WNOHANG)
-    except (ChildProcessError, OSError):
-        pass
-
-
 def reap_own_fakes() -> None:
-    """The suite's invariant (NEXT 384a): every fake this worker still holds is stopped, then killed."""
+    """The suite's invariant (NEXT 384a): every fake this worker still holds is stopped, then killed. The exit
+    status is left to its owner (a Popen wait in the test or a manager watcher); _dead accepts a zombie, so no
+    waitpid here can steal a watcher's status (review of 9419e2d7, finding 2)."""
     for pid in own_fakes():
         _signal(pid, signal.SIGINT)
         if _wait_dead(pid, REAP_GRACE):
-            _reap(pid)
             continue
         _signal(pid, signal.SIGKILL)
-        if _wait_dead(pid, REAP_GRACE):
-            _reap(pid)
-        else:
+        if not _wait_dead(pid, REAP_GRACE):
             print(SURVIVED.format(pid=pid), file=sys.stderr, flush=True)
