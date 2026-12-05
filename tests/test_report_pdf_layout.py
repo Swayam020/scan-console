@@ -334,7 +334,8 @@ def test_the_fragile_share_is_stated_once_on_page_2(mixed):
 
 def test_the_singular_fragile_counts_read_as_one_unit(tmp_path):
     """CHECK 2 input shapes: one wholly fragile device beside one partly fragile device, so both
-    sentences read in the singular and the partly count of one is not "more" of nothing."""
+    sentences read in the singular and the partly count of one is not "more" of nothing; and a
+    partly device with no wholly fragile one, where "more" has nothing to be more than."""
     trc.make_site(tmp_path)
     site = load_site(trc.SITE, root=tmp_path)
     two = {**trc.WORKSTATION, "ips": ["192.0.2.9", "192.0.2.7"], "fragile": True}
@@ -344,6 +345,13 @@ def test_the_singular_fragile_counts_read_as_one_unit(tmp_path):
     assert "1 wholly fragile device (every address left alone)" in glance["means"]
     assert ("1 more device has a fragile address but is not wholly fragile; the fragile rule did "
             "not hold back its other address.") in glance["means"]
+    one = {**trc.CAMERA, "ips": ["192.0.2.7", "192.0.2.8"]}
+    ctx0 = trc.build_ctx(tmp_path / "z", site, over={"inventory.json": [trc.AGENTED, one, trc.WORKSTATION]})
+    assert (ctx0["kpis"]["fragile"], ctx0["kpis"]["partly_fragile"]) == (0, 1)
+    g0 = next(g for g in ctx0["glance"] if g["key"] == "fragile")
+    assert ("1 device has a fragile address but is not wholly fragile; the fragile rule did not "
+            "hold back its other address.") in g0["means"]
+    assert "more" not in g0["means"]
 
 
 # --- the print test: the real browser and poppler's word boxes ---------------------------------
