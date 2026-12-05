@@ -1976,13 +1976,16 @@ class ScanManager:
         not ours, or a pid that is gone). A live pid whose cmdline reads empty is mid-exec, in NEXT
         324's window (`Popen` returns before the kernel lays out argv): it is looked at again a bounded
         number of times (`ENGINE_ARGV_LOOKS`), and then taken as an engine — a start in doubt is
-        refused, never allowed (NEXT 246b)."""
+        refused, never allowed (NEXT 246b). The /proc cmdline reader says None on macOS (no procfs),
+        where the end-of-file block binds `_proc_argv` to the kernel's read: an unreadable cmdline
+        falls back to that argv, so the rule sees the engine there too (MF1)."""
         if not _pid_alive(pid):
             return False
         for look in range(ENGINE_ARGV_LOOKS):
             cmdline = _proc_cmdline(pid)              # one read per look: never args and a second read
             if cmdline is None:
-                return False
+                argv = _proc_argv(pid)                # macOS: the kernel's argv (darwinproc)
+                return argv is not None and quickstart_launch.is_engine_argv(argv)
             if cmdline != b"":
                 argv = _argv_parts(cmdline)
                 return bool(argv) and quickstart_launch.is_engine_argv(argv)

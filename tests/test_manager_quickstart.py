@@ -458,6 +458,7 @@ def test_the_identity_check_is_is_engine_argv(qs, plants, runs_root, monkeypatch
 
     monkeypatch.setattr(quickstart_launch, "is_engine_argv", says_engine)
     monkeypatch.setattr(manager_module, "_proc_cmdline", lambda pid: None)   # an unreadable argv
+    monkeypatch.setattr(manager_module, "_proc_argv", lambda pid: None)      # both readers (MF1)
     seen.clear()
     assert m.running_run() is None and seen == []
 
@@ -513,15 +514,23 @@ def test_next246b_a_marker_naming_a_pid_still_in_the_exec_window_refuses_the_sta
     """NEXT 246b: a second console asks the busy rule about this console's just-written
     `.quickstart/<id>.pid` while the child is inside execve (empty cmdline). It cannot tell yet, and
     after the bounded look-again it still cannot: the pid counts as an engine, so the start is refused.
-    On the base sha the empty read is "not an engine" and the start is launched (RED)."""
+    On the base sha the empty read is "not an engine" and the start is launched (RED). The bound is
+    pinned here (m1): 4 reads and 3 sleeps of 10 ms per check, so raising either constant fails."""
     m = qs.build().manager
+    sleeps: list[float] = []
+    real_time = manager_module.time
+    monkeypatch.setattr(manager_module, "time",
+                        SimpleNamespace(sleep=sleeps.append, monotonic=real_time.monotonic))
     held = plants.sleeper()                            # the child stays in the window for the whole check
-    _render_exec_window(monkeypatch, held.pid, empty_reads=None)
+    reads = _render_exec_window(monkeypatch, held.pid, empty_reads=None)
     _plant_marker(runs_root, WINDOW_ID, held.pid)
     assert m.running_run() == {"site": None, "run_id": WINDOW_ID, "here": False}
+    assert reads[0] == 4 and sleeps == [0.01] * 3      # ENGINE_ARGV_LOOKS, then LOOKS - 1 waits
     with pytest.raises(RunInProgress) as refused:
         m.start_quickstart("start")
     assert refused.value.run_id == WINDOW_ID and refused.value.here is False
+    assert reads[0] == 2 * 4 and sleeps == [0.01] * 6  # the busy check is made again under the lock
+    assert manager_module.ENGINE_ARGV_LOOKS * manager_module.ENGINE_ARGV_LOOK_WAIT <= 0.05
 
 
 def test_next246b_a_pid_that_leaves_the_window_as_a_non_engine_is_not_in_the_way(qs, plants, runs_root,
@@ -586,6 +595,31 @@ def test_next246b_a_cmdline_with_no_argument_is_no_engine(qs, plants, runs_root,
                         lambda p: b"\x00" if p == other.pid else real_cmdline(p))
     _plant_marker(runs_root, WINDOW_ID, other.pid)
     assert m.running_run() is None
+
+
+def test_next246b_an_unreadable_cmdline_falls_back_to_the_kernel_argv(qs, plants, runs_root, monkeypatch):
+    """MF1: macOS has no procfs, so `_proc_cmdline` (the /proc reader, a module function on every
+    platform) always answers None there, and the end-of-file block binds `_proc_argv` to
+    app/darwinproc's kernel read instead. The busy rule must fall back to that argv: an emulated
+    macOS host sees the live engine, names its run and refuses the start. Without the fallback the
+    busy rule failed OPEN on macOS (every outside run "not an engine")."""
+    m = qs.build().manager
+    engine = plants.module_form()                      # a live plant whose kernel argv is the engine's
+    real_argv = manager_module._proc_argv
+    asked: list[int] = []
+
+    def kernel_argv(pid):
+        asked.append(pid)
+        return real_argv(pid)
+
+    monkeypatch.setattr(manager_module, "_proc_cmdline", lambda pid: None)   # no /proc on macOS
+    monkeypatch.setattr(manager_module, "_proc_argv", kernel_argv)            # darwinproc's read
+    _plant_marker(runs_root, WINDOW_ID, engine.pid)
+    assert m.running_run() == {"site": None, "run_id": WINDOW_ID, "here": False}
+    with pytest.raises(RunInProgress) as refused:
+        m.start_quickstart("start")
+    assert refused.value.run_id == WINDOW_ID and refused.value.here is False
+    assert engine.pid in asked                           # the fallback read the kernel's argv
 
 
 def test_a_recycled_pid_does_not_block(qs, plants, runs_root):
@@ -1177,14 +1211,16 @@ def test_an_unreadable_command_line_never_deletes_a_calls_files(rec_manager, rec
     paths.answer.write_text("{}")
     paths.log.write_text("scan: an earlier call\n")
     paths.pid.write_text(f"{sleeper.pid}\n")
-    real_argv = manager_module._proc_argv
+    real_argv, real_cmdline = manager_module._proc_argv, manager_module._proc_cmdline
     monkeypatch.setattr(manager_module, "_proc_argv", lambda pid: None)    # its cmdline cannot be read
+    monkeypatch.setattr(manager_module, "_proc_cmdline", lambda pid: None)  # both readers (MF1, m2)
     rec_manager.recover()
     assert paths.answer.exists() and paths.log.exists() and paths.pid.exists()
     rec_manager.start_quickstart("start")                  # M5: an unreadable argv refuses no start
     answered(rec_manager)
     assert paths.answer.exists() and paths.log.exists() and paths.pid.exists()
     monkeypatch.setattr(manager_module, "_proc_argv", real_argv)    # readable, and not an engine: gone
+    monkeypatch.setattr(manager_module, "_proc_cmdline", real_cmdline)
     rec_manager.recover()
     assert not paths.answer.exists() and not paths.log.exists() and not paths.pid.exists()
 
