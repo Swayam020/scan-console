@@ -683,7 +683,7 @@ def entry_allowed(entry, tier, maker, product_ids, *, earned) -> bool:
         if vendor is None or not (vendor in vendors or (vendor, product) in pairs):
             return False
         return kev or (tier == INFRASTRUCTURE and severity in DEEP_SEVERITIES)
-    except Exception:  # broad: fail closed: an unreadable template entry is refused
+    except Exception:  # broad: never raises once called: any internal error refuses the template (never a guess)
         return False
 
 
@@ -762,7 +762,7 @@ def promoted_class(pattern, tier) -> str | None:
             return None
         row = PRODUCTS.get(pattern)
         return row.cls if row is not None and CLASS_TIER.get(row.cls) == tier else None
-    except Exception:  # broad: fail closed: an unreadable pattern gives no class
+    except Exception:  # broad: fail closed: any internal error gives no class
         return None
 
 
@@ -782,5 +782,5 @@ def template_basis(tier, earned, product_ids) -> bool:
             if row is None or row.cls != earned:
                 return False
         return True
-    except Exception:  # broad: fail closed: an unreadable product id refuses the template basis
+    except Exception:  # broad: never raises: any internal error refuses the basis
         return False

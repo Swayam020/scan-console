@@ -47,7 +47,7 @@ def _select(entries, tier, maker, product_ids, earned):
     for entry in entries:
         try:
             reading = TemplateEntry(*(getattr(entry, name) for name in TEMPLATE_FIELDS))
-        except Exception:  # broad: one unreadable entry is dropped, never the whole tier
+        except Exception:  # broad: one unreadable entry (any internal error) is dropped, never the whole tier
             continue                                # fail closed: an entry that cannot be read is dropped
         if entry_allowed(reading, tier, maker, ids, earned=earned) is True:
             (first if reading.kev is True else then).append((entry, reading.path))

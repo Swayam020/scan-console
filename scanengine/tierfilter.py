@@ -149,7 +149,7 @@ def strict_load(raw: bytes):
             loader.dispose()
     except ValueError:
         raise
-    except Exception as exc:          # r1 MUST-2: YAMLError, a complex key's TypeError, a deep nest's RecursionError...; broad: every non-ValueError load failure is reported as one strict-YAML ValueError
+    except (yaml.YAMLError, TypeError, RecursionError) as exc:  # r1 MUST-2: YAMLError, a complex key's TypeError, a deep nest's RecursionError
         raise ValueError(f"not strict YAML ({type(exc).__name__})") from exc
 
 
@@ -498,7 +498,7 @@ def vet(entry: TierTemplate, dest: Path) -> bool:
     at most 64 KiB, with the entry's sha256."""
     try:
         return hashlib.sha256(read_plain(dest, entry.path, COPY_MAX)).hexdigest() == entry.sha256
-    except Exception:                 # r1 MUST-2: any failure means the copy is not used; broad: any failure means the copy is not used
+    except (TierListError, OSError, ValueError, AttributeError, TypeError):  # read_plain raises TierListError/OSError; the entry's fields are Attributes
         return False
 
 
