@@ -218,7 +218,9 @@ def test_the_stage_counts_are_addresses_not_devices(tmp_path, site):
 
 def test_the_management_point_line_names_every_level(tmp_path, site):
     ctx = _run(tmp_path)
-    assert "0 critical, 1 high, 7 medium, 3 low, 1 info findings" in ctx["summary_points"]
+    # NEXT 581 (defect 7): with a plan, the sentence counts the plan's items (the bar's own source),
+    # not the findings: 11 rule findings + 2 software fixes = 13, one critical + two high among them.
+    assert "13 open problems: 1 critical, 2 high, 7 medium, 3 low." in ctx["summary_points"]
     kpis = {"findings_by_severity": {"critical": 1, "high": 2, "medium": 3, "low": 4, "info": 5},
             "agents": {"checked": False}, "devices": 0, "alerts_from_scan": None}
     assert _summary_points([], kpis, False)[0] == "1 critical, 2 high, 3 medium, 4 low, 5 info findings"

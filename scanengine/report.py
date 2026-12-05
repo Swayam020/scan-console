@@ -283,7 +283,8 @@ def _vuln_point(it: dict) -> str:
 
 
 def _summary_points(findings: list[dict], kpis: dict, siem_configured: bool = True,
-                    plan_items: list | None = None) -> list[str]:
+                    plan_items: list | None = None, by_level: dict | None = None,
+                    plan_count: int | None = None) -> list[str]:
     """The sentences a reader skims: the worst findings by name, then what the run covered, then
     what the SIEM saw. NEXT 410: with the Fix-first plan's items (`plan_items`, report_main.plan_of) the critical and
     high points come in the plan's order, its known-vulnerability items among them (page 2 prints the first three); a
@@ -310,11 +311,25 @@ def _summary_points(findings: list[dict], kpis: dict, siem_configured: bool = Tr
                 led.append(f)
         worst = [f for f in worst if not any(f is g for g in led)]
     points += [_finding_point(f) for f in worst]
-    # NEXT 509 (D6): the line used to name only medium, low and info, so a run with a High read
-    # "7 medium, 5 low, 0 info" and looked like it dropped it. Every level, always, in one line.
-    sev = kpis["findings_by_severity"]
-    points.append(f"{sev.get('critical', 0)} critical, {sev.get('high', 0)} high, "
-                  f"{sev.get('medium', 0)} medium, {sev.get('low', 0)} low, {sev.get('info', 0)} info findings")
+    if by_level is not None:
+        # NEXT 581 (defect 7): the same plan items the "Open problems by level" bar counts, so the
+        # sentence and the bar beside it cannot disagree again (they read 1 high and 2 high before,
+        # a software fix being a plan item and not a finding). The sentence names the unit.
+        total = plan_count if plan_count is not None else sum(by_level.values())
+        no_score = total - sum(by_level.values())
+        unit = "open problem" if total == 1 else "open problems"
+        line = (f"{total} {unit}: "
+                + ", ".join(f"{by_level.get(level, 0)} {level}"
+                            for level in ("critical", "high", "medium", "low")))
+        if no_score:
+            line += f", and {no_score} with no score yet"
+        points.append(line + ".")
+    else:
+        # NEXT 509 (D6): the line used to name only medium, low and info, so a run with a High read
+        # "7 medium, 5 low, 0 info" and looked like it dropped it. Every level, always, in one line.
+        sev = kpis["findings_by_severity"]
+        points.append(f"{sev.get('critical', 0)} critical, {sev.get('high', 0)} high, "
+                      f"{sev.get('medium', 0)} medium, {sev.get('low', 0)} low, {sev.get('info', 0)} info findings")
     if kpis.get("scope_note"):
         points.append(f"These counts leave out what was not probed. {kpis['scope_note']}")
     if not siem_configured:
@@ -1467,7 +1482,9 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
         ctx["fragile_counts"] = fragile_count_lines(run, devices, ctx["kpis"])
         # NEXT 410: the management points lead with the plan's critical/high items, in its order
         ctx["summary_points"] = (_summary_points(ctx["findings"], ctx["kpis"], ctx["coverage"]["siem_configured"],
-                                                 plan_items=ctx["plan"]["items"])
+                                                 plan_items=ctx["plan"]["items"],
+                                                 by_level=ctx["plan"]["by_level"],
+                                                 plan_count=ctx["plan"]["count"])
                                  + [p for p in [report_vulns.summary_point(vctx)] if p])
         from scanengine import ai_cited          # here: ai_cited -> analyst -> report would be an import cycle at the top
         ctx["ai_cited"] = ai_cited.for_report(run_dir, ctx, site)   # NEXT 168 R6: None unless a note survives the checks

@@ -194,13 +194,23 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict, kb=None
               "device_ids": [d for d in it.devs if isinstance(d, str)],
               "cves": len([c for c in it.cves if c]),
               "agents": agents.get(it.key) if it.kind == "finding" and not it.devs else None} for it in plan.items]
+    # NEXT 581 (defect 7): ONE by-level source for every "open problems by level" bar and the
+    # management-points sentence: the plan's items (a software fix is one of them, a finding is not).
+    by_level = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+    for it in items:
+        if it["level"] in by_level:
+            by_level[it["level"]] += 1
+    no_score = n - sum(by_level.values())
     reach = plan.reach()
     steps, everyone = reach["steps"], reach["all"]
     line = None
     if steps:
         cum = steps[-1]["cum"]
         first = "The first fix reaches" if len(steps) == 1 else f"The first {len(steps)} fixes reach"
-        line = f"{first} {cum} of {everyone} {_pl(everyone, 'device that needs', 'devices that need')} attention"
+        # NEXT 581 (defect 8): "devices that need attention" and the fragile panel's "16 devices" were
+        # the same number for different sets; the reach line now names its set (a device with an open
+        # problem), and the panel names its own (fragile devices, never probed).
+        line = f"{first} {cum} of the {everyone} {_pl(everyone, 'device', 'devices')} with an open problem"
     # NEXT 509 (D6): "13 fixes / open problems" against "12 findings from this scan's rules" are two
     # units, not a miscount: the plan groups a product's CVEs into one software fix and leaves the
     # information-only findings out; the Findings page lists every rule finding, information included.
@@ -255,7 +265,8 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict, kb=None
                    f"{_pl(n - rule_fixes, 'fix', 'fixes')}" if ran and count_differs else None)
     # NEXT 366: "Known-exploited CVEs, counted per device" is the per-CVE-per-device count; k/h remain the
     # fix-line counts for the headline, p2's "Start at the top" and the held sentence
-    return {"ran": ran, "items": items, "count": n, "counts": counts, "count_line": count_line,
+    return {"ran": ran, "items": items, "count": n, "by_level": by_level, "no_score": no_score,
+            "counts": counts, "count_line": count_line,
             "count_short": count_short, "count_differs": count_differs,
             "kev": kev_pairs if ran else None, "kev_fixes": k if ran else None,
             "kev_words": KEV_MISSING_WORDS,

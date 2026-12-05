@@ -26,7 +26,9 @@
 {% set raw = (grouped_counts or {}).items() | selectattr(1, "in", counts or {}) | map(attribute=0) | list %}
 {% set shown = counts.items() | rejectattr(0, "in", ("estimate_s", "actual_s") + counts_not_shown) | rejectattr(0, "in", raw) | list if counts else [] %}
 {% set cells = [] %}{% for k, v in shown %}{% set c = (k, v, stage) | count_cell %}{% if c %}{% set _ = cells.append(c) %}{% endif %}{% endfor %}
-{% if cells %}{{ cells | join(", ") }}{% else %}—{% endif %}
+{# NEXT 581 (defect 9): at most six counts, one per short line, then the pointer to the full record;
+   the comma wall this replaced ran to ~400 words in one cell. #}
+{% if cells %}{% for c in cells[:6] %}{{ c }}{% if not loop.last %}<br>{% endif %}{% endfor %}{% if cells | length > 6 %}<br><span class="mut">and {{ cells | length - 6 }} more in Appendix J of the technical annex</span>{% endif %}{% else %}—{% endif %}
 {%- endmacro %}
 {% macro host(ip) -%}
 {{ ip }}{%- set name = names.get(ip) %}{% if name and name != ip %} ({{ name }}){% endif %}
@@ -37,9 +39,10 @@
 {% macro headline(h) -%}
 {{ h.lead }}{% if h.hl %}<span class="hl">{{ h.hl }}</span>{% endif %}{{ h.rest }}
 {%- endmacro %}
-{% set by_level = {"critical": 0, "high": 0, "medium": 0, "low": 0} %}
-{% for it in plan["items"] %}{% if it.level in by_level %}{% set _ = by_level.update({it.level: by_level[it.level] + 1}) %}{% endif %}{% endfor %}
-{% set no_score = plan.count - (by_level.values() | sum) %}
+{# NEXT 581 (defect 7): ONE by-level source for this bar, the cover's bar and the management-points
+   sentence: the plan's items, counted once in report_main.plan_of. The template never recounts. #}
+{% set by_level = plan.by_level %}
+{% set no_score = plan.no_score %}
 {% macro no_score_line() %}{% if no_score %}<p class="note">and {{ no_score }} with no score yet (a known vulnerability not yet given a CVSS score)</p>{% endif %}{% endmacro %}
 {% set glance_by = {} %}{% for g in glance %}{% set _ = glance_by.update({g.key: g}) %}{% endfor %}
 {# B9 (review 462af543 S1), as report.html: the done stages that reached no host, and the fragile aside an empty "nothing" line carries #}
@@ -90,9 +93,10 @@
 <div><b>{{ plan.count }}</b><span>open problems{% if plan.count_short %}: {{ plan.count_short }}{% elif not plan.ran %}, from the scan's rules only{% endif %}</span></div>
 <div><b class="{% if glance_by.kev.value is none %}word{% elif plan.kev %}c{% endif %}">{{ figure(glance_by.kev) }}</b><span>known-exploited CVEs, counted per device</span></div>
 <div><b class="mut{% if glance_by.internet.value is none %} word{% endif %}">{{ figure(glance_by.internet) }}</b><span>answer from the internet</span></div>
-</div></div>
-{# NEXT 509 (D6): the cover's open-problem count and the Findings page's count are two units; one line names both #}
-{% if plan.count_differs %}<p class="note" id="count-definitions">{{ plan.count_line }}</p>{% endif %}
+</div>
+{# NEXT 509 (D6): the cover's open-problem count and the Findings page's count are two units; one line names both.
+   NEXT 581 (defect 2): inside .body, the padded column -- it printed from x=0 as a child of .cover #}
+{% if plan.count_differs %}<p class="note" id="count-definitions">{{ plan.count_line }}</p>{% endif %}</div>
 <div class="foot"><div><div class="kick" style="margin-bottom:2mm">In this report</div><ul class="toc">
 <li><b>1</b>At a glance</li><li><b>2</b>Fix first</li><li><b>3</b>Findings</li><li><b>4</b>Known vulnerabilities</li>
 <li><b>5</b>Your network</li><li><b>6</b>Changes and monitoring</li><li><b>7</b>Method, scope and limits</li>
@@ -105,7 +109,7 @@
 <section class="page" id="glance">
 <div class="kick"><span class="tab">1</span>At a glance</div><h1>{{ headline(plan.headline) }}</h1>
 <p class="lede">{% if plan.reach.line %}{{ plan.reach.line }}. {% endif %}{{ kpis.addresses | plural("address", "addresses") }} answered, on {{ kpis.devices | plural("device") }}{% if kpis.agents.checked and coverage.siem_configured %}; {{ kpis.agents.addresses }} of them run an active SIEM agent{% endif %}.</p>
-<div class="grid2" style="margin-top:5mm"><div><h3 style="margin-top:0">The numbers</h3><div class="nums">
+<div class="grid2" style="margin-top:2mm"><div><h3 style="margin-top:0">The numbers</h3><div class="nums">
 {% for g in glance %}<div class="r" data-figure="{{ g.key }}"><div><b>{{ g.label }}</b><small>{{ g.means }}</small></div><div class="v{% if g.value is none %} word{% endif %}">{{ figure(g) }}</div></div>
 {% endfor %}</div>
 {% if kpis.scope_note %}<p class="quiet">{{ kpis.scope_note }}. Findings at a fragile address come only from what discovery{% if coverage.siem_configured %}, port listing and the SIEM's agent list{% else %} and port listing{% endif %} saw.</p>{% endif %}
@@ -122,7 +126,7 @@
 <li>Inside the devices (patch level, antivirus): needs a logged-in scan, not set up</li>
 {% if network.fragile %}<li>{{ network.fragile | length | plural("fragile device") }}: left alone on purpose</li>{% endif %}
 </ul></div></div>
-{% if summary_points %}<h2 style="margin-top:5mm">Three points for the management meeting</h2><ol class="lede" style="padding-left:5mm;font-size:9.5pt">
+{% if summary_points %}<h2 style="margin-top:2mm">Three points for the management meeting</h2><ol class="lede" style="padding-left:5mm;font-size:9pt">
 {% for point in summary_points[:3] %}<li>{{ point | client }}</li>{% endfor %}</ol>{% endif %}
 </section>
 
@@ -268,11 +272,13 @@ annotated is unknown:</p>
 <div class="side"><h3 style="margin-top:0">Most-affected product</h3><p class="mono"><b>{{ c.top_product.product }}</b></p><p class="note">{{ c.top_product.devices | plural("device") }}, {{ c.top_product.cves | plural("CVE") }}</p></div>
 <div class="side"><h3 style="margin-top:0">Worst CVE</h3><p class="mono"><b>{{ c.worst_cve.cve }}</b></p><p class="note">{{ c.worst_cve.cvss_text }} · EPSS {{ "%.2f"|format(c.worst_cve.epss) if c.worst_cve.epss is not none else "n/a" }} · {{ "known exploited (KEV)" if c.worst_cve.kev else (vulns.kev_note if vulns.kev_unlisted else "not in KEV") }} · {{ c.worst_cve.confidence | join("; ") }}</p></div>
 </div>
-<h2>{% if vulns.by_cve.rows | selectattr("kev") | list %}Start with the ones attackers already use{% else %}The worst matches{% endif %}</h2>
+{# NEXT 581 (defect 4): the heading and its table are kept together; Chromium ignores
+   break-after:avoid, so the wrapper is what stops an orphan heading at the foot of a page. #}
+<div class="keep"><h2>{% if vulns.by_cve.rows | selectattr("kev") | list %}Start with the ones attackers already use{% else %}The worst matches{% endif %}</h2>
 <table><thead><tr><th>CVE</th><th>Product</th><th>CVSS</th><th>Known exploited</th><th class="num">Devices</th><th>Confidence</th></tr></thead><tbody>
 {% set cve_rows = (vulns.by_cve.rows | selectattr("kev") | list) + (vulns.by_cve.rows | rejectattr("kev") | list) %}
 {% for r in cve_rows[:8] %}<tr><td class="mono">{{ r.cve }}</td><td>{{ (r.products_short or r.products) | join(", ") }}</td><td class="num">{{ r.cvss_label }}</td><td>{% if r.kev %}{{ parts.pill("kev") }}{% else %}<span class="mut">{{ "not checked" if vulns.kev_unlisted else "no" }}</span>{% endif %}</td><td class="num">{{ r.devices }}</td><td class="ink2">{{ r.confidence | join("; ") }}</td></tr>
-{% endfor %}</tbody></table>
+{% endfor %}</tbody></table></div>
 <p class="note">Known exploited = on CISA's Known Exploited Vulnerabilities list. {% if vulns.by_cve.rows | length > 8 %}The first 8 of {{ vulns.by_cve.rows | length + vulns.by_cve.more }} CVEs; e{% else %}E{% endif %}very match, device by device and host by host, is in the annex.</p>
 {% else %}
 {% if vulns.nothing_to_match %}
@@ -310,10 +316,13 @@ annotated is unknown:</p>
    of "Not identified yet", under their own heading, so no reason reads as a device type. #}
 {% if network.unknown_reasons %}<div class="nums" style="font-size:9pt;margin-top:2mm" id="unknown-why"><h4>{{ network.unknown_heading }}</h4>
 {% for why, n in network.unknown_reasons %}<div class="r" style="padding:1.4mm 0"><div>{{ why }}</div><div class="mono">{{ n }}</div></div>{% endfor %}</div>{% endif %}</div></div>
-<div><h3>Left alone on purpose <span>{{ network.fragile | length | plural("device") }}</span></h3>
+<div><h3>Left alone on purpose <span>{{ network.fragile | length | plural("fragile device") }}, never probed</span></h3>
 <p class="note" style="margin-top:0">{{ network.fragile_means }}</p>
 {% if network.fragile_with_level %}<p class="note" id="fragile-panel-note">{{ network.fragile_with_level }} of these {{ network.fragile | length }} devices have a finding and are counted at that level in Your network; {{ network.fragile_no_level }} had no finding.</p>{% endif %}
-{% if network.fragile %}<table><tbody>{% for d in network.fragile %}<tr><td><b>{{ d.name }}</b><br><span class="mono mut">{{ d.id }}</span></td><td class="ink2">{{ d.why }}{% if d.worst != "fragile" %}<br>{{ parts.sev(d.worst, d.worst_word) }}{% endif %}</td></tr>{% endfor %}</tbody></table>{% endif %}
+{# NEXT 581 (defects 5, 6b, 8): the ONE fragile table of this document. Its header row repeats when
+   it runs over a page; the why says who decided (the site's list or the scanner). "16 fragile
+   devices, never probed" is a different set from the 16 devices with an open problem in Fix first. #}
+{% if network.fragile %}<table><thead><tr><th>Device</th><th>Why it was left alone</th></tr></thead><tbody>{% for d in network.fragile %}<tr><td><b>{{ d.name }}</b><br><span class="mono mut">{{ d.id }}</span></td><td class="ink2">{{ d.why }}{% if d.worst != "fragile" %}<br>{{ parts.sev(d.worst, d.worst_word) }}{% endif %}</td></tr>{% endfor %}</tbody></table>{% endif %}
 <p class="note">{{ services | length | plural("open service") }} answered on the network; each is listed, with the devices it answered on, in Appendix B of the annex.</p>
 {# NEXT 363: a pointer to the annex's web-service table; a count only, never the hosts' own text (URL, title, server) here #}
 {% set ws = appendix_web_services %}{% set ws_n = ws.rows | length %}
@@ -348,25 +357,25 @@ annotated is unknown:</p>
 <p>The run looked every device up in the SIEM agent register: {{ kpis.agents.devices }} of {{ kpis.devices }} devices have an active agent, {{ coverage.not_reporting | length }} have an agent installed but not reporting, {% if coverage.status_unknown %}{{ coverage.status_unknown | length }} have an agent installed whose status the scanner does not know, {% endif %}and {{ kpis.devices - kpis.agents.devices - coverage.not_reporting | length - coverage.status_unknown | length }} have no agent registered.</p>
 {% if fleet %}<p id="fleet-line">{{ fleet.line }}{% if fleet.not_reporting %} (Appendix F){% endif %}.</p>{% endif %}
 {% if coverage.with_agent %}
-<h3>Active agent</h3>
+<div class="keep"><h3>Active agent</h3>
 <table><thead><tr><th>Device</th><th>Name</th><th>SIEM agent</th></tr></thead>
 <tbody>
 {% for a in coverage.with_agent %}<tr><td class="mono">{{ a.id }}</td><td>{{ a.name }}</td><td>{{ a.agent_name }}</td></tr>
-{% endfor %}</tbody></table>
+{% endfor %}</tbody></table></div>
 {% endif %}
 {% if coverage.not_reporting %}
-<h3>Agent installed, not reporting</h3>
+<div class="keep"><h3>Agent installed, not reporting</h3>
 <table><thead><tr><th>Device</th><th>Name</th><th>SIEM agent</th><th>Status</th><th>Last keepalive</th></tr></thead>
 <tbody>
 {% for a in coverage.not_reporting %}<tr><td class="mono">{{ a.id }}</td><td>{{ a.name }}</td><td>{{ a.agent_name }}</td><td>{{ a.status }}</td><td>{{ a.last_keepalive }}</td></tr>
-{% endfor %}</tbody></table>
+{% endfor %}</tbody></table></div>
 {% endif %}
 {% if coverage.status_unknown %}
-<h3>Agent installed, status unknown</h3>
+<div class="keep"><h3>Agent installed, status unknown</h3>
 <table><thead><tr><th>Device</th><th>Name</th><th>SIEM agent</th><th>Status</th><th>Last keepalive</th></tr></thead>
 <tbody>
 {% for a in coverage.status_unknown %}<tr><td class="mono">{{ a.id }}</td><td>{{ a.name }}</td><td>{{ a.agent_name }}</td><td>{{ a.status }}</td><td>{{ a.last_keepalive }}</td></tr>
-{% endfor %}</tbody></table>
+{% endfor %}</tbody></table></div>
 {% endif %}
 {% if coverage.previous_agents %}
 <p id="previous-agents" class="quiet">These addresses answered, but their only agent registration
@@ -432,7 +441,7 @@ rather than left out.</p>
 <p class="quiet">What each step recorded is above in plain words; the exact counters, each under its engine name, are in Appendix J of
 the technical annex.</p>
 {% if method.stage_times %}
-<h3>Stage times</h3>
+<div class="keep"><h3>Stage times</h3>
 <p>Each stage's estimate (from the counts it started with and the run's speed settings) against the
 time it took; a stage that took more than twice its estimate is flagged.</p>
 <table>
@@ -440,20 +449,20 @@ time it took; a stage that took more than twice its estimate is flagged.</p>
 <tbody>
 {% for t in method.stage_times %}<tr><td>{{ t.name }}</td><td>{{ t.estimate }}</td><td>{{ t.actual }}</td><td>{% if t.flag %}over twice the estimate{% else %}—{% endif %}</td></tr>
 {% endfor %}</tbody>
-</table>
+</table></div>
 {% endif %}
 {% endif %}
 {# NEXT 168 R4 (PLAN §9b (c)): v1's hypervisor block, word for word, then the two limit lines (hv-report-lines.md) #}
 {% set hvm = method.hypervisor %}
 {% if hvm %}
 {% if hvm.sentence %}<p>{{ hvm.sentence }}</p>{% endif %}
-<h3>Devices that looked like a hypervisor</h3>
+<div class="keep"><h3>Devices that looked like a hypervisor</h3>
 <table class="grid">
 <thead><tr><th>Address</th><th>Verdict</th><th>What the scan did</th></tr></thead>
 <tbody>
 {% for r in hvm.rows %}<tr><td class="mono">{{ r.ips | join(", ") }}</td><td>{{ r.verdict }}</td><td>{{ r.line }}</td></tr>
 {% endfor %}</tbody>
-</table>
+</table></div>
 {% endif %}
 {% set hvl = method.hypervisor_limits %}
 {% if hvl and hvl.missed %}<p class="quiet" id="hv-missed">{{ hvl.missed }}</p>{% endif %}
@@ -508,16 +517,10 @@ network, its network card's maker. So discovery and port listing reached every l
 first. {{ af.gaps }} {{ af.hyperv }}{% if af.ping %} {{ af.ping }}{% endif %}</p>
 {% for line in af.fallback %}<p>{{ line }}</p>
 {% endfor %}
-{% if af.rows %}
-<h3>Treated as fragile automatically</h3>
-<p class="quiet">Not probed for {{ af.not_probed | join(", ") }}; discovery and port listing only.</p>
-<table>
-<thead><tr><th>Address</th><th>Judged to be</th><th>What the scanner saw</th></tr></thead>
-<tbody>
-{% for r in af.rows %}<tr><td class="mono">{{ r.ip }}</td><td>{{ r.signature_name }}</td><td>{{ r.why }}</td></tr>
-{% endfor %}</tbody>
-</table>
-{% endif %}
+{# NEXT 581 (defect 6b, the pen's ruling): each fragile host is named ONCE in this document, in the
+   one table under "Left alone on purpose" in Your network, with the why (listed by the site or
+   judged by the scanner). The table this replaces named the scanner-judged hosts a second time. #}
+{% if af.rows %}<p class="quiet" id="auto-fragile-pointer">Each host the scanner judged fragile is named, with the scanner's reason, under "Left alone on purpose" in Your network. Never probed for {{ af.not_probed | join(", ") }}; discovery and port listing only.</p>{% endif %}
 {% endif %}
 {% if method.templates %}{# NEXT 355: the template set's version + install date, and its age warning #}
 <p class="quiet">{{ method.templates.line }}</p>
@@ -549,7 +552,7 @@ run.json, so the build each tool ran as is not available here.</p>
 {% for line in fragile_counts %}<p class="quiet">{{ line }}</p>
 {% endfor %}{% endif %}
 {% if not analyst %}<p class="quiet">Generated {{ meta.generated }} from the files of run {{ meta.run_id }}.</p>{% endif %}
-<div style="break-inside:avoid"><h3>Sign-off</h3>
+<div style="break-inside:avoid"><h3 style="margin-top:2mm">Sign-off</h3>
 <div class="sign"><div>Reviewed by</div><div>Accepted by (client)</div><div>Date</div></div></div>
 </section>
 
