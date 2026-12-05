@@ -235,12 +235,16 @@ def test_an_ssh_port_that_closes_at_once_is_no_answer(serve):
 def test_a_partial_banner_at_the_wall_is_kept_and_answered(serve, monkeypatch):
     monkeypatch.setattr(lightwire, "time", _Ticks())     # r1 M1: its own clock, so a client stalled after connect
     release = threading.Event()                          # cannot spend the wall before the partial banner is read
+    sent = threading.Event()                             # r2 M1: the server's byte is out before the client's read
 
     def partial(srv, conn):
         conn.sendall(b"SSH-2.0-slow")
+        sent.set()                                       # NEXT 573k r2 M1: gate the client on this, not its recv bound
         release.wait(60)                                 # NEXT 573k: the wall ends the read, never a server close
 
     srv = serve(partial)
+    real = lightwire._tcp_socket
+    monkeypatch.setattr(lightwire, "_tcp_socket", lambda: _GatedSock(real(), sent))
     try:
         a = lightwire.read(LOCAL, srv.port, "ssh", wall_s=0.3)
     finally:
@@ -331,6 +335,32 @@ class _RecordTimeouts:
         return self._by_sock[-1][1] if self._by_sock else []
 
 
+class _GatedSock:
+    """The real client socket, with every read gated on the server's `sent` event (NEXT 573k r2 M1): a loaded server
+    thread can take longer than the client's own recv timeout to accept and send its first byte, and the read then
+    failed with an unnamed 'timeout' before the byte was ever due. `sent.wait(60)` is a named hang ceiling, not a pass
+    bound: once the server's sendall returns its bytes are in the kernel buffer, so the real recv timeout (the
+    0.3/0.5 wall) still bounds everything after it. recv wraps ssh, recv_into wraps http (`_Capped`)."""
+
+    def __init__(self, sock, sent):
+        self._sock, self._sent = sock, sent
+
+    def _gate(self):
+        if not self._sent.wait(60):
+            pytest.fail("the server never set `sent` within 60 s: its sendall was not reached")
+
+    def recv(self, *args, **kwargs):
+        self._gate()
+        return self._sock.recv(*args, **kwargs)
+
+    def recv_into(self, *args, **kwargs):
+        self._gate()
+        return self._sock.recv_into(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._sock, name)
+
+
 def test_a_slow_http_server_hits_the_wall_clock(serve, monkeypatch):
     """A server that never ends its headers is cut at the read's wall clock with its status line already taken
     (answered, no status yet), not when the server finally stops. NEXT 573 r1: the server drips until this test
@@ -374,12 +404,16 @@ def test_a_slow_http_server_hits_the_wall_clock(serve, monkeypatch):
 def test_a_slow_body_at_the_wall_keeps_the_status(serve, monkeypatch):
     monkeypatch.setattr(lightwire, "time", _Ticks())     # r1 M1: its own clock, so a client stalled after connect
     release = threading.Event()                          # cannot spend the wall before the status and body are read
+    sent = threading.Event()                             # r2 M1: the server's bytes are out before the client's read
 
     def drip(srv, conn):
         conn.sendall(b"HTTP/1.1 200 OK\r\nServer: s\r\nContent-Length: 1000\r\n\r\n<title>T</title>")
+        sent.set()                                       # NEXT 573k r2 M1: gate the client on this, not its recv bound
         release.wait(60)                                 # NEXT 573k: the wall ends the read, never a server close
 
     srv = serve(drip)
+    real = lightwire._tcp_socket
+    monkeypatch.setattr(lightwire, "_tcp_socket", lambda: _GatedSock(real(), sent))
     try:
         a = lightwire.read(LOCAL, srv.port, "http", wall_s=0.5)   # its own clock: the status is read before it fires
     finally:
