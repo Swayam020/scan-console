@@ -1332,15 +1332,21 @@ RAW_HIT_KEPT = {k: v for k, v in RAW_HIT.items() if k not in ("request", "respon
 NUCLEI_JLE = ["-u", "http://192.0.2.5:80", "-as", "-jle", "nuclei.jsonl"]
 
 
-def fake_nuclei(ctx, tmp_path, lines: list[str], sleep: float = 0.0, torn: str = ""):
-    """A guard whose nuclei writes `lines` (then an unterminated `torn` tail) to its -jle file, then sleeps."""
+def fake_nuclei(ctx, tmp_path, lines: list[str], sleep: float = 0.0, torn: str = "", hold: Path | None = None):
+    """A guard whose nuclei writes `lines` (then an unterminated `torn` tail) to its -jle file, then sleeps.
+    `hold` replaces that sleep with waiting for that path, so only the test can let the fake end (NEXT 490:
+    a stop is never racing a wall clock; the default path is byte-identical)."""
     script = tmp_path / "fake-nuclei.py"
+    tail = (f"give_up = time.monotonic() + 120      # a Stop that never lands must not hang a suite\n"
+            f"while not os.path.exists({str(hold)!r}) and time.monotonic() < give_up:\n"
+            "    time.sleep(0.05)\n" if hold is not None
+            else f"time.sleep({sleep!r})\n")
     script.write_text("#!" + sys.executable + "\n"
-                      "import sys, time\n"
+                      f"import {'os, ' if hold is not None else ''}sys, time\n"
                       "out = sys.argv[sys.argv.index('-jle') + 1]\n"
                       "with open(out, 'w') as f:\n"
                       f"    f.write(''.join(l + '\\n' for l in {lines!r}) + {torn!r})\n"
-                      f"time.sleep({sleep!r})\n", encoding="utf-8")
+                      + tail, encoding="utf-8")
     script.chmod(0o755)
     return Guard(ctx, tmp_path / "audit.jsonl", {"nuclei": str(script)}, intensity=TODAY)
 
@@ -1919,25 +1925,40 @@ def test_next392_a_retry_failure_is_audited_and_never_raised(ctx, tmp_path, monk
 
 def test_next392_a_stop_with_a_failed_scrub_ends_the_call_stopped(ctx, tmp_path, monkeypatch):
     """N-a: a Stop from another thread ends wait() normally; a scrub failure then is audited and the call says Stopped
-    (the stage reads 'stopped', not 'failed: OSError')."""
+    (the stage reads 'stopped', not 'failed: OSError').
+
+    NEXT 490: the stop is gated on the tool's own start, and the fake is held until this test lets it go, never on a
+    poll window against the fake's sleep. A starved stopper now fails by name or waits; it cannot become "no stop"."""
     def broken(path):
         raise OSError("disk full")
     monkeypatch.setattr(_guard, "scrub_raw_output", broken)
-    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)], sleep=30)
+    hold = tmp_path / "hold-the-fake"
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)], hold=hold)
+
+    started = threading.Event()
+    real_popen = _subprocess.Popen
+
+    def popen(*args, **kwargs):             # the guard's own Popen (NEXT 551 precedent): the tool starts here
+        proc = real_popen(*args, **kwargs)
+        started.set()
+        return proc
+
+    monkeypatch.setattr(_guard.subprocess, "Popen", popen)
 
     def stop_when_running():
-        for _ in range(500):
-            if g._procs:
-                g.stop()
-                return
-            time.sleep(0.01)
+        result.append("stopped" if started.wait(WAIT_S) else "the tool was never started")
+        g.stop()                            # always: a failed wait must still end the call, never hang the suite
+    result = []
     t = threading.Thread(target=stop_when_running)
     t.start()
     try:
         with pytest.raises(_guard.Stopped):
             g.call("nuclei", NUCLEI_JLE, "n.log")
     finally:
-        t.join()
+        hold.touch()                        # never before g.call ends: however late the thread, the fake is still here
+        t.join(WAIT_S)
+    assert not t.is_alive(), "the stop did not finish"
+    assert result == ["stopped"], result
     assert audit_lines(tmp_path)[-1]["result"] == "SCRUB-FAILED"
     assert set(g._scrub_failed) == {ctx.run_dir / "nuclei.jsonl"}       # 392 review NIT-1: in flight, it is still retried
 
