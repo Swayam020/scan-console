@@ -474,20 +474,29 @@ def stop_watching(m: ScanManager, run_id: str, seen: list) -> SimpleNamespace:
 
 
 @KINDS
-def test_post_scan_wait(kind, qs, runs_root, owned, sent, monkeypatch):
+def test_post_scan_wait(kind, qs, runs_root, owned, sent, monkeypatch, tmp_path):
+    """NEXT 560: the cases that need the engine in analyse when stop_grace ends run that stop on a FakeClock
+    (GatedStop): stop_grace ends only once the fake has stopped its tool and saved analyse, and post_grace only when
+    the test moves the clock. On the wall clock a fake descheduled for longer than stop_grace after its SIGINT was
+    still in its scan stage then, so it was forced: killed in the first case, phases ['signalled'] in the last."""
     o = Own(qs, kind, stop_grace=0.5)
     seen = record_phases(o.m, monkeypatch)
+    clock = FakeClock()
 
     # analyse with no tool alive: waited on, not killed, until the engine writes stopped and exits
-    run = o.start({"FAKE_POST_STAGE": "analyse:2"})
-    stop = stop_watching(o.m, run.run_id, seen)
-    assert stop.result == "stopped"
+    monkeypatch.setattr(manager_module, "time", clock)
+    g = GatedStop(o, monkeypatch, tmp_path, "analyse:g", clock)
+    g.saw("wait")
+    g.saw("wait")                                        # looked at again past stop_grace: still waited on
     assert killpgs(sent) == [], "the post-scan wait killed an engine that was finishing its report"
-    assert stop.phases == ["signalled", "finishing_report"]          # G3
-    assert stop.took >= 1.5
-    state = RunState.load(run.run_dir)
+    g.step()                                             # the engine ends analyse and exits
+    assert g.end() == "stopped"
+    assert killpgs(sent) == [], "the post-scan wait killed an engine that was finishing its report"
+    assert seen == ["signalled", "finishing_report"]                  # G3
+    state = RunState.load(g.run.run_dir)
     assert state.state == "stopped" and state.stages["analyse"].reason == "interrupted"   # the fake's
     o.finished()
+    monkeypatch.setattr(manager_module, "time", time)   # the next two cases are forced on the wall clock
 
     # analyse with a tool group of the run alive: forced after stop_grace
     run = o.start({"FAKE_POST_STAGE": "analyse:30"})
@@ -509,16 +518,22 @@ def test_post_scan_wait(kind, qs, runs_root, owned, sent, monkeypatch):
     assert "finishing_report" not in stop.phases
     o.finished()
 
-    # analyse past post_grace: forced then
+    # analyse past post_grace: forced then, and not before (the FakeClock is moved short of it, then past it)
     sent.clear()
+    seen.clear()
     o.m.post_grace = 2
-    run = o.start({"FAKE_POST_STAGE": "analyse:30"})
-    stop = stop_watching(o.m, run.run_id, seen)
-    assert stop.result == "stopped"
-    assert 1.8 <= stop.took < 15, stop.took
-    assert ("killpg", run.proc.pid, signal.SIGKILL) in sent
-    assert stop.phases == ["signalled", "finishing_report"]
-    assert RunState.load(run.run_dir).stages["analyse"].reason.startswith(manager_module.KILLED_BY_CONSOLE)
+    monkeypatch.setattr(manager_module, "time", clock)
+    g = GatedStop(o, monkeypatch, tmp_path, "analyse:g", clock)   # never opened: analyse runs until killed
+    g.saw("wait")
+    clock.advance(1.39)                                  # 1.9 s after the SIGINT: short of post_grace
+    g.saw("wait")
+    g.saw("wait")                                        # a whole pass on 1.9 s: still waited on
+    assert killpgs(sent) == [], "forced before post_grace"
+    clock.advance(0.2)                                   # 2.1 s: past post_grace
+    assert g.end() == "stopped"
+    assert ("killpg", g.run.proc.pid, signal.SIGKILL) in sent
+    assert seen == ["signalled", "finishing_report"]
+    assert RunState.load(g.run.run_dir).stages["analyse"].reason.startswith(manager_module.KILLED_BY_CONSOLE)
 
 
 # --- S14 a scan that finishes during the stop ----------------------------------------------------------
@@ -758,13 +773,20 @@ def test_a_short_gap_between_post_scan_stages_is_waited_on(kind, qs, runs_root, 
 
 
 @KINDS
-def test_a_tool_that_appears_during_the_wait_forces_at_once(kind, qs, runs_root, owned, sent):
-    """M-2 (a): the post-scan check is made on every pass, not once."""
+def test_a_tool_that_appears_during_the_wait_forces_at_once(kind, qs, runs_root, owned, sent, monkeypatch, tmp_path):
+    """M-2 (a): the post-scan check is made on every pass, not once.
+    NEXT 560: stop_grace ends on a FakeClock (GatedStop) only once the fake has stopped its tool and saved analyse; on
+    the wall clock a fake descheduled for longer than stop_grace after its SIGINT was still in its scan stage then, and
+    the stop was forced before finishing_report (the flake at the wait below). The clock never moves again, so the
+    kill can only come from a pass's own check, never from post_grace."""
     o = Own(qs, kind, stop_grace=0.5)
-    run = o.start({"FAKE_POST_STAGE": "analyse:30"})
-    t, out = in_thread(o.m.stop_own, run.run_id)
+    clock = FakeClock()
+    monkeypatch.setattr(manager_module, "time", clock)
+    g = GatedStop(o, monkeypatch, tmp_path, "analyse:g", clock)   # never opened: analyse runs until killed
+    run = g.run
     assert wait_until(lambda: o.m.quickstart_phase()["stop_phase"] == "finishing_report", WAIT)
-    time.sleep(1.0)
+    g.saw("wait")
+    g.saw("wait")                                        # looked at again in analyse: still waited on
     assert killpgs(sent) == []
     tool = owned()
     with open(run.run_dir / "tool-pgids", "a") as pgids:
@@ -772,8 +794,7 @@ def test_a_tool_that_appears_during_the_wait_forces_at_once(kind, qs, runs_root,
     appended = time.monotonic()
     assert wait_until(lambda: ("killpg", run.proc.pid, signal.SIGKILL) in sent, 5)
     assert time.monotonic() - appended < 1.5
-    t.join(60)
-    assert out == ["stopped"]
+    assert g.end() == "stopped"
     assert wait_until(lambda: not alive(tool.pid))
 
 
