@@ -633,7 +633,8 @@ def _tier_none(state: RunState, ctx: StageContext, why: str) -> None:
 def _tier_save(state: RunState, ctx: StageContext) -> None:
     try:
         state.save(ctx.run_dir)
-    except Exception:                           # fail closed: this record is best effort, never a reason to stop; the next save writes it
+    except (OSError, TypeError, ValueError, RecursionError):
+        # fail closed: this record is best effort, never a reason to stop; the next save writes it
         pass
 
 
@@ -687,7 +688,7 @@ def _hv_reads(state: RunState, ctx: StageContext, readable: set, exclude: set, m
                         answer, verdict = ctx.guard.hvread(ip, port, kind)
                         got.append(verdict)
                         log.append((ip, port, kind, answer, verdict))
-                    except Exception:                   # a refusal, a Stop, a bug: no verdict, the device is kept
+                    except Exception:                   # fail closed: a refusal, a Stop, a bug: no verdict, the device is kept
                         got.append(None)
                         break
                     if got[-1].verdict != "cleared":    # confirmed or kept: the device stays, the rest need no read
