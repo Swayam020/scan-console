@@ -144,12 +144,16 @@ def test_stream_import_never_calls_json_loads_on_whole_document(tmp_path, monkey
     assert store.get_cve("CVE-0000-1001") is not None
 
 
-#: Measured streaming peak of the fresh child on the 80 MiB synthetic feed: 27.9 MiB VmHWM
-#: (three runs 27.88/27.91/27.88, child baseline ~24 MiB). The bound is 64 MiB, >2x that peak:
-#: it still fails every non-streaming mutant (read-whole-feed-then-free 108.0 MiB, read-whole-feed
-#: 111.6 MiB, whole-document json.loads 610.9 MiB). Re-measure and re-derive if the feed or the
-#: importer's batching changes materially.
-PEAK_RSS_BOUND_BYTES = 64 * 1024 * 1024
+#: NEXT 614: measured on a 16 MiB synthetic feed. The streaming child peaks at 28.0 MB VmHWM
+#: (child baseline ~26.7 MiB; twice 28.0/28.1), and a read-whole-feed mutant (read the whole
+#: feed, then import from BytesIO) peaks at 44.7 MB. The bound, 36 MiB (37.75 MB), sits about
+#: 10 MB above the streaming peak and 7 MB below the read-whole one, so it still fails every
+#: non-streaming importer and passes with room on this VM. What proves "bounded" is that the
+#: read-whole mutant clears the bound, not the old 80 MiB size: 16 MiB is the smallest feed
+#: measured here that still separates them, and it keeps the import ~2 s (the old 80 MiB feed
+#: was 11 s of import plus 13 s of per-record json.dump). Re-measure and re-derive if the feed
+#: or the importer's batching changes materially.
+PEAK_RSS_BOUND_BYTES = 36 * 1024 * 1024
 #: The product's own hard abort (scanengine.vulnkb.nvd.RSS_LIMIT_BYTES): a sanity ceiling.
 HARD_RSS_LIMIT_BYTES = 1536 * 1024 * 1024
 
@@ -186,10 +190,10 @@ def _import_in_fresh_process(feed: Path, store_path: Path) -> dict:
 
 def test_stream_import_peak_memory_stays_bounded(tmp_path):
     feed = tmp_path / "nvdcve-2.0-large.json"
-    target = 80 * 1024 * 1024
+    target = 16 * 1024 * 1024
     template = {
         "cve": {
-            "id": "CVE-2099-0000001",
+            "id": "CVE-2099-0000000",
             "published": "2026-01-01T00:00:00.000",
             "lastModified": "2026-01-01T00:00:00.000",
             "vulnStatus": "Analyzed",
@@ -224,6 +228,12 @@ def test_stream_import_peak_memory_stays_bounded(tmp_path):
             ],
         }
     }
+    # NEXT 614: serialize the one record once and repeat it with a new id. A json.dump of the
+    # nested dict per record cost 13 s for the old 80 MiB feed; this writes the same records in
+    # ~0.35 s. Only the id differs record to record, as before.
+    record = json.dumps(template, separators=(",", ":"))
+    id_token = '"id":"CVE-2099-0000000"'
+    assert record.count(id_token) == 1
     with feed.open("w", encoding="utf-8") as fh:
         fh.write('{"vulnerabilities":[')
         first = True
@@ -233,11 +243,10 @@ def test_stream_import_peak_memory_stays_bounded(tmp_path):
                 fh.write(",")
             first = False
             n += 1
-            template["cve"]["id"] = f"CVE-2099-{n:07d}"
-            json.dump(template, fh, separators=(",", ":"))
+            fh.write(record.replace(id_token, f'"id":"CVE-2099-{n:07d}"'))
         fh.write("]}")
     size = feed.stat().st_size
-    assert 80 * 1024 * 1024 <= size <= 110 * 1024 * 1024
+    assert 16 * 1024 * 1024 <= size <= 17 * 1024 * 1024
     stats = _import_in_fresh_process(feed, tmp_path / "nvd-large.sqlite")
     assert stats["cves_upserted"] == n
     assert stats["sampled_peak_rss_bytes"] > 0
