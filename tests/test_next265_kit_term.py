@@ -5,7 +5,11 @@ SIGINT. Fakes only: the kit's --elsewhere plant (tests/fake_quickstart.py in its
 
 NEXT 482: the kit had no parent watch, so a killed test run left the kit and the plant alive. The test's Popen now sets
 PR_SET_PDEATHSIG (tests/parent_watch.py), and a test kills a middle parent the way a killed pytest would. Review r1: the middle
-process has the watch too and refuses to start a kit without it (M1); its kit's root lands in tmp_path (M2)."""
+process has the watch too and refuses to start a kit without it (M1); its kit's root lands in tmp_path (M2).
+
+NEXT 573k: the signal test waits on the event it is about (the plant dead while the kit lives at its exit gate), never on how
+fast the kit answers: a 120 s hang ceiling, and SIGUSR1 names a stuck kit's threads (RENDER_KIT_FAULTHANDLER). The twice case's
+2 s close pause is a close gate the test opens once its second stop has been sent."""
 import os
 import signal
 import subprocess
@@ -73,17 +77,73 @@ def _stop_leftovers(*pids: int) -> None:
             pass
 
 
+HANG_S = 120          # a hang ceiling on the kit's own steps (the kit's gate give-ups are 120 s too), never a speed
+                     # bound: a starved kit (a full suite plus the Spark backup, a host at load 50+) may take minutes
+
+
+def _wait_line(kit: subprocess.Popen, out: Path, line: str, limit: float = HANG_S) -> bool:
+    """True once the kit wrote `line` (or died). A hang ceiling on the kit's own output, never a speed bound."""
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        if line in out.read_text():
+            return True
+        if kit.poll() is not None:
+            return line in out.read_text()
+        time.sleep(0.05)
+    return line in out.read_text()
+
+
+def _dump_threads(kit: subprocess.Popen, out: Path, limit: float = 10.0) -> str:
+    """NEXT 573k: with RENDER_KIT_FAULTHANDLER=1 the kit's faulthandler writes every thread's stack to its output on
+    SIGUSR1. Send it before giving up, so a kit that never reached its finally says where it is."""
+    if kit.poll() is None:
+        try:
+            kit.send_signal(signal.SIGUSR1)
+        except OSError:
+            pass
+        deadline = time.monotonic() + limit
+        while time.monotonic() < deadline and "most recent call first" not in out.read_text() and kit.poll() is None:
+            time.sleep(0.05)
+    return out.read_text()
+
+
+def _wait_for_plant_death(kit: subprocess.Popen, out: Path, plant: int, limit: float = HANG_S) -> tuple[str, str]:
+    """The event this test is about (NEXT 573k): close() kills the plant while the kit is alive at its exit gate.
+    Wait for it with a hang ceiling, never a speed bound, so a correct kit that a loaded box delays by tens of seconds
+    passes (board543: the old 30 s bound failed exactly such a kit). Returns (state, text): "plant-dead";
+    "stopped-plant-alive" (close() returned without killing it: the K1 pin); "kit-dead" (the plant's death could be
+    its orphan watch); "no-close" (the ceiling passed)."""
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        text = out.read_text()
+        if kit.poll() is not None:
+            return "kit-dead", text
+        if not _alive(plant):
+            return "plant-dead", text
+        if "render kit: stopped" in text:
+            return "stopped-plant-alive", text
+        time.sleep(0.05)
+    return "no-close", out.read_text()
+
+
 @pytest.mark.parametrize("sig, twice", [(signal.SIGTERM, False), (signal.SIGINT, False), (signal.SIGTERM, True)],
                          ids=["TERM", "INT", "TERM twice"])
 def test_a_signalled_kit_closes_and_takes_its_fakes(sig, twice, tmp_path):
-    """Review 2b: a second stop while the kit closes is ignored (its finally sets TERM and INT to SIG_IGN first). Re-review
-    SHOULD-2: the second TERM goes only once the kit says "closing" (held there by RENDER_KIT_CLOSE_PAUSE), and is asserted sent
-    to a live kit. Without the SIG_IGN line it lands in that pause, raises KeyboardInterrupt and close() never runs (RED).
-    NEXT 573: after close() the kit is held at RENDER_KIT_EXIT_GATE until this test has checked the plant, so the check never
-    races the kit's own exit however long the suite is loaded."""
-    env = {}
+    """Review 2b: a second stop while the kit closes is ignored (its finally sets TERM and INT to SIG_IGN first).
+    Re-review SHOULD-2: the second TERM goes only once the kit says "closing", held there by RENDER_KIT_CLOSE_GATE
+    until this test has sent it, and is asserted sent to a live kit. Without the SIG_IGN line it lands in that close
+    window, raises KeyboardInterrupt and close() never runs (RED).
+    NEXT 573: after close() the kit is held at RENDER_KIT_EXIT_GATE, so the plant is checked while the kit lives and
+    its death can only be close()'s, never its orphan watch.
+    NEXT 573k: the wait is on that event (the plant dead, the kit alive), never on how fast the kit answers. In
+    board543 the kit was alive but not running for over 30 s (a full suite at load 50+ with the Spark backup), and a
+    correct close failed the old 30 s bound; the bound is now a named 120 s hang ceiling (the kit's own gate give-up),
+    and on it the test sends SIGUSR1 so the kit's faulthandler writes every thread's stack into the failure."""
+    env = {"RENDER_KIT_FAULTHANDLER": "1"}
+    close_gate = None
     if twice:
-        env["RENDER_KIT_CLOSE_PAUSE"] = "2"
+        close_gate = tmp_path / "kit-close"               # NEXT 573k: the close window is an event, not a 2 s pause
+        env["RENDER_KIT_CLOSE_GATE"] = str(close_gate)
     gate = tmp_path / "kit-exit"                          # NEXT 573: the kit waits here after close(), so the checks
     env["RENDER_KIT_EXIT_GATE"] = str(gate)               # below always see it alive, however the suite is loaded
     out = tmp_path / "kit.out"
@@ -93,29 +153,27 @@ def test_a_signalled_kit_closes_and_takes_its_fakes(sig, twice, tmp_path):
         fakes = _wait_for_plant(kit, out)
         kit.send_signal(sig)
         if twice:
-            deadline = time.monotonic() + 30
-            while "render kit: closing" not in out.read_text() and kit.poll() is None and time.monotonic() < deadline:
-                time.sleep(0.05)
-            assert "render kit: closing" in out.read_text() and kit.poll() is None, (out.read_text(), kit.poll())   # closing, still alive
-            kit.send_signal(sig)                          # the second stop, inside the close window
-        # NEXT 384a: a fake that outlives its parent kills itself (its orphan watch), so a check after the kit exits would pass
-        # with close() not killing the plant at all (review MUST-2). close() kills and reaps its children before the kit says
-        # "stopped", and the kit then waits at RENDER_KIT_EXIT_GATE: the plant is checked there, its parent alive and held.
-        # NEXT 573: the gate replaces the 5 s exit pause, so after "stopped" the kit stays alive until the checks below
-        # have run: the plant check never races the kit's exit. The trial's board543 failure is a different mode - the kit
-        # had already written "stopped" before the old pause, so a late read would still have found it; its output ends
-        # without "closing" ever being printed (the kit never reached its finally within 30 s of the TERM, or died before
-        # it). This gate neither explains nor fixes that, and NEXT 573k owns it. The 30 s polls stay hang guards on the
-        # kit's own lines, never speed bounds.
-        deadline = time.monotonic() + 30
-        while "render kit: stopped" not in out.read_text() and kit.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.05)
+            assert _wait_line(kit, out, "render kit: closing"), (out.read_text(), kit.poll())   # closing, still alive
+            assert kit.poll() is None, (out.read_text(), kit.poll())
+            assert "RENDER_KIT_CLOSE_GATE was never opened" not in out.read_text(), out.read_text()
+            kit.send_signal(sig)                          # the second stop, inside the close window (the gate holds it)
+            close_gate.write_text("")                     # open the close gate: close() runs now
+        # NEXT 384a: a fake that outlives its parent kills itself (its orphan watch), so a check after the kit exits would
+        # pass with close() not killing the plant at all (review MUST-2). close() kills and reaps its children while the
+        # kit is held at RENDER_KIT_EXIT_GATE, so the plant's death here can only be close()'s.
+        state, text = _wait_for_plant_death(kit, out, fakes[0])
+        if state == "no-close":
+            text = _dump_threads(kit, out)
+        assert state == "plant-dead", (state, text, kit.poll())
+        assert kit.poll() is None, (text, kit.poll())     # the kit lived while its plant died (and lives now)
+        gate.write_text("")                               # NEXT 573: release the held kit; it exits now
+        try:
+            kit.wait(timeout=HANG_S)
+        except subprocess.TimeoutExpired:
+            raise AssertionError(f"the kit did not exit within {HANG_S} s of its exit gate opening: "
+                                 f"{_dump_threads(kit, out)}")
         text = out.read_text()
-        assert "render kit: stopped" in text and kit.poll() is None, (text, kit.poll())   # closed, still alive, held at the gate
-        assert not _alive(fakes[0]), text
-        gate.write_text("")                              # NEXT 573: release the held kit; it exits now
-        kit.wait(timeout=30)
-        text = out.read_text()
+        assert "render kit: stopped" in text, (text, kit.poll())
         assert "render kit: stopped; its folder removed" in text, text
         root = next(l.split("root ", 1)[1] for l in text.splitlines() if l.startswith("render kit: root "))
         assert not Path(root).exists(), root
