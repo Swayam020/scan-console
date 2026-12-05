@@ -20,13 +20,33 @@ class CredError(ValueError):
 
 
 def _opened(path: Path, where: str) -> tuple[int, os.stat_result]:
-    """The fd and its stat, opened without following a symlink (a link to a system file is not our
-    secret file) and without blocking on a fifo. The caller closes the fd."""
+    """The fd and its stat, opened only once an lstat says the path is a regular file: a symlink or a
+    special file (a device, a fifo) is refused BEFORE the open, because opening some devices has side
+    effects and a fifo can block. The open itself is O_NOFOLLOW, and the descriptor's own fstat must
+    name the same file the lstat did, so a path swapped between the two is refused too. This runs on
+    every site load and every check, so it is the one gate for every secret file (m5). The caller
+    closes the fd."""
+    try:
+        before = os.lstat(path)
+    except OSError:
+        raise CredError(f"{where}: cred.secret_file {path}: missing, or unreadable") from None
+    if stat.S_ISLNK(before.st_mode):
+        raise CredError(f"{where}: cred.secret_file {path}: a symlink")
+    if not stat.S_ISREG(before.st_mode):
+        raise CredError(f"{where}: cred.secret_file {path}: not a regular file")
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
-        raise CredError(f"{where}: cred.secret_file {path}: missing, or a symlink") from None
-    return fd, os.fstat(fd)
+        raise CredError(f"{where}: cred.secret_file {path}: missing, or unreadable") from None
+    try:
+        st = os.fstat(fd)
+    except OSError:
+        os.close(fd)
+        raise CredError(f"{where}: cred.secret_file {path}: cannot be checked") from None
+    if (st.st_dev, st.st_ino) != (before.st_dev, before.st_ino):
+        os.close(fd)
+        raise CredError(f"{where}: cred.secret_file {path}: changed while it was checked")
+    return fd, st
 
 
 def _owner_only_file(path: Path, where: str, st: os.stat_result) -> None:

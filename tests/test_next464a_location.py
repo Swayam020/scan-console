@@ -96,3 +96,34 @@ def test_a_secret_file_outside_every_root_still_loads(tmp_path, monkeypatch):
     assert loaded.cloud_cred is not None
     assert loaded.cloud_cred.credentials_file == key
     assert root.is_dir()
+
+
+def test_a_symlinked_directory_into_a_forbidden_root_is_refused(tmp_path, monkeypatch):
+    """m9: a link under a legal home that points into a forbidden tree is refused, because the rule
+    resolves the whole path (the no-resolve mutant must die)."""
+    monkeypatch.setenv("SCAN_RUNS_DIR", str(tmp_path / "runs"))
+    forbidden = tmp_path / "repo"
+    monkeypatch.setattr(site_mod, "SECRET_FORBIDDEN_ROOTS", (forbidden,))
+    _secret(forbidden / "secrets", "key.ini")
+    legal = tmp_path / "legal"
+    legal.mkdir()
+    link = legal / "linked"
+    link.symlink_to(forbidden / "secrets", target_is_directory=True)
+    _site(tmp_path / "site", _cred(link / "key.ini"))
+    with pytest.raises(SiteError) as info:
+        load_site("lab", tmp_path / "site")
+    assert "must live outside" in str(info.value)
+
+
+def test_a_dot_dot_path_into_a_forbidden_root_is_refused(tmp_path, monkeypatch):
+    """m9: `..` is resolved before the comparison, so a path that leaves a legal home is refused."""
+    monkeypatch.setenv("SCAN_RUNS_DIR", str(tmp_path / "runs"))
+    forbidden = tmp_path / "repo"
+    monkeypatch.setattr(site_mod, "SECRET_FORBIDDEN_ROOTS", (forbidden,))
+    _secret(forbidden / "secrets", "key.ini")
+    legal = tmp_path / "legal"
+    legal.mkdir()
+    _site(tmp_path / "site", _cred(legal / ".." / "repo" / "secrets" / "key.ini"))
+    with pytest.raises(SiteError) as info:
+        load_site("lab", tmp_path / "site")
+    assert "must live outside" in str(info.value)

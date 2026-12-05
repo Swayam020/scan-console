@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
-from scanengine.cloudgate import (CloudCred, CloudRefusal, parse_site_cloud_cred,
+from scanengine.cloudgate import (CloudCred, CloudRefusal, key_name, parse_site_cloud_cred,
                                   parse_site_cloud_deny)
 from scanengine.coverage import CoverageConfig, parse_coverage
 from scanengine.creds import CredError, check_secret_file
@@ -32,9 +32,18 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 SCOPE_FILES = ("scope.allow", "scope.deny", "scope.fragile")   # required; scope.hosts is optional
 # A cloud secret file (credentials_file, external_id_file) is refused anywhere under these roots:
-# the product repo, any runs root, and /data/agentic (the trees the Spark backup copies). The tuple
-# is patched in tests; the runs root is read from SCAN_RUNS_DIR at load, as cli.runs_dir does.
-SECRET_FORBIDDEN_ROOTS = (REPO_ROOT, Path("/data/agentic"))
+# the product repo and its parent, /data/agentic, and the /root/.assistant* trees — the trees the Spark
+# backup copies (coord/spark-backup/spark-backup.sh: /root/Agentic-Red-Team, /data/agentic,
+# /root/.assistant, /root/.assistant-alt1, /root/.assistant-alt2), so no backed-up tree can hold one.
+# The tuple is patched in tests; the runs root is read from SCAN_RUNS_DIR at load, as cli.runs_dir.
+SECRET_FORBIDDEN_ROOTS = (
+    REPO_ROOT,
+    Path("/data/agentic"),
+    Path("/root/Agentic-Red-Team"),
+    Path("/root/.assistant"),
+    Path("/root/.assistant-alt1"),
+    Path("/root/.assistant-alt2"),
+)
 CLOUD_SITE_KEYS = ("cloud_deny", "cloud_cred")
 # the product's named port lists: a site's `ports: extra: cdn` asks for a list config holds rather
 # than one hard-coded here, and a site that wants a different list writes it in its own site.yml
@@ -136,6 +145,16 @@ def read_logo(path: Path) -> tuple[bytes, str]:
 
 class SiteError(ValueError):
     pass
+
+
+def _site_yaml_error(f: Path, exc: yaml.YAMLError) -> SiteError:
+    """A YAML error from its mark only: line and column, never the snippet PyYAML embeds in str(exc),
+    which can quote a secret pasted into site.yml (NEXT 464a m7)."""
+    mark = getattr(exc, "problem_mark", None)
+    problem = getattr(exc, "problem", None) or "it is not valid YAML"
+    if mark is not None:
+        return SiteError(f"{f}: YAML error at line {mark.line + 1}, column {mark.column + 1}: {problem}")
+    return SiteError(f"{f}: YAML error: {problem}")
 
 
 def sites_dir() -> Path:
@@ -389,7 +408,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
         raw_text = f.read_text(encoding="utf-8")
         cfg = yaml.safe_load(raw_text)
     except yaml.YAMLError as exc:
-        raise SiteError(f"{f}: {exc}") from exc
+        raise _site_yaml_error(f, exc) from None
     if not isinstance(cfg, dict):
         raise SiteError(f"{f}: must be a mapping")
     where = str(f)
@@ -466,11 +485,13 @@ def load_site(name: str, root: Path | None = None) -> Site:
     except ValueError as exc:
         raise SiteError(str(exc)) from exc
 
-    # NEXT 464a: every `cloud*` key at the top of site.yml must be one v1 knows (P9: a `cloud_denny`
-    # typo must not pass silently), then the two blocks are parsed strictly. A CloudRefusal names
-    # the field, never a value; the load refuses the site, as it does for every other bad key.
-    unknown_cloud = sorted(str(k) for k in cfg
-                           if str(k).startswith("cloud") and k not in CLOUD_SITE_KEYS)
+    # NEXT 464a: every `cloud*` key at the top of site.yml must be one v1 knows, in any letter case
+    # (P9: a `cloud_denny`, `Cloud_deny` or `CLOUD_DENY` typo must not pass silently), then the two
+    # blocks are parsed strictly. A CloudRefusal names the field, never a value; the load refuses the
+    # site, as it does for every other bad key. A key that is not a plain lower-case name is
+    # "an unknown key" (m8), so a value pasted as a key is never echoed.
+    unknown_cloud = sorted(key_name(k) for k in cfg
+                           if str(k).lower().startswith("cloud") and k not in CLOUD_SITE_KEYS)
     if unknown_cloud:
         raise SiteError(f"{f}: unknown key(s) {', '.join(unknown_cloud)} "
                         f"(known: {', '.join(CLOUD_SITE_KEYS)})")
@@ -748,17 +769,27 @@ def hash_files(site_dir: Path) -> tuple[str, ...]:
     return SCOPE_FILES + ((HOSTS_FILE,) if (d / HOSTS_FILE).is_file() else ())
 
 
-def _cloud_deny_for_hash(site_dir: Path) -> frozenset[str]:
+def _cloud_deny_for_hash(site_dir: Path, *, required: bool = False) -> frozenset[str]:
     """site.yml's `cloud_deny:` as scope_sha256 binds it. A site without the key, or without a
     site.yml at all, has no cloud deny and hashes exactly as it did before the key existed. A block
-    present in a site.yml the loader would refuse is refused here too, with the loader's wording."""
+    present in a site.yml the loader would refuse is refused here too, with the loader's wording.
+
+    A site.yml that cannot be read at check time (gone, unreadable, not UTF-8) yields no deny unless
+    `required`: with a cloud section the caller asks for it, so the check is a named refusal, never a
+    traceback; without one the hash stays exactly as base (NEXT 464a m6)."""
     f = Path(site_dir) / "site.yml"
     if not f.is_file():
         return frozenset()
     try:
-        cfg = yaml.safe_load(f.read_text(encoding="utf-8"))
+        text = f.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        if required:
+            raise SiteError(f"{f}: site.yml cannot be read now") from None
+        return frozenset()
+    try:
+        cfg = yaml.safe_load(text)
     except yaml.YAMLError as exc:
-        raise SiteError(f"{f}: {exc}") from exc
+        raise _site_yaml_error(f, exc) from None
     if not isinstance(cfg, dict):
         return frozenset()
     try:
@@ -767,11 +798,9 @@ def _cloud_deny_for_hash(site_dir: Path) -> frozenset[str]:
         raise SiteError(f"{f}: {exc}") from None
 
 
-def scope_sha256(site_dir: Path) -> str:
-    """Checksum of this site's scope files for engagement binding: name, newline, bytes, in
-    hash_files order (spec §8b). site.yml's `cloud_deny:` joins it when the site has one, so
-    removing or changing a deny needs a new engagement (NEXT 464a, spec §2 l.29-30). A site without
-    the key hashes byte-for-byte as before, so no approval already written goes stale."""
+def scope_sha256_with_deny(site_dir: Path, *, required: bool = False) -> tuple[str, frozenset[str]]:
+    """The scope hash and the `cloud_deny` that went into it, both from ONE read of site.yml, so a
+    check cannot bind one deny and enforce another (NEXT 464a m2). `required` is `_cloud_deny_for_hash`'s."""
     h = hashlib.sha256()
     for fname in hash_files(site_dir):
         p = Path(site_dir) / fname
@@ -780,10 +809,18 @@ def scope_sha256(site_dir: Path) -> str:
         h.update(fname.encode("utf-8"))
         h.update(b"\n")
         h.update(p.read_bytes())
-    deny = _cloud_deny_for_hash(site_dir)
+    deny = _cloud_deny_for_hash(site_dir, required=required)
     if deny:
         h.update(b"cloud_deny\naws\n")
         for account in sorted(deny):
             h.update(account.encode("utf-8"))
             h.update(b"\n")
-    return h.hexdigest()
+    return h.hexdigest(), deny
+
+
+def scope_sha256(site_dir: Path) -> str:
+    """Checksum of this site's scope files for engagement binding: name, newline, bytes, in
+    hash_files order (spec §8b). site.yml's `cloud_deny:` joins it when the site has one, so
+    removing or changing a deny needs a new engagement (NEXT 464a, spec §2 l.29-30). A site without
+    the key hashes byte-for-byte as before, so no approval already written goes stale."""
+    return scope_sha256_with_deny(site_dir)[0]
