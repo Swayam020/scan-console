@@ -633,7 +633,8 @@ def _tier_none(state: RunState, ctx: StageContext, why: str) -> None:
 def _tier_save(state: RunState, ctx: StageContext) -> None:
     try:
         state.save(ctx.run_dir)
-    except Exception:                           # fail closed: this record is best effort, never a reason to stop; the next save writes it
+    except (OSError, TypeError, ValueError, RecursionError):
+        # fail closed: this record is best effort, never a reason to stop; the next save writes it
         pass
 
 

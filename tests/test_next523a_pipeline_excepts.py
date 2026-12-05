@@ -165,3 +165,51 @@ def test_a_backed_clear_still_stays_clear(tmp_path):
     assert state.stages["versions"].counts["hv_backstop"] == 0
     assert state.auto_fragile == {}
     assert {r["verdict"] for r in state.hypervisor.values()} == {"cleared"}
+
+
+# --- L636: _tier_save: the record is best effort; a save failure never stops the run -------------
+
+class _SaveFails:
+    """The one method _tier_save calls. Raises what RunState.save really raises for a record it
+    cannot write (measured: a lock/set/bytes -> TypeError, >4300-digit int -> ValueError, a
+    circular/deep record -> RecursionError, a full or read-only disk -> OSError)."""
+
+    def __init__(self, error):
+        self.error = error
+        self.calls = []
+        self.fragile_tiers = None
+
+    def save(self, run_dir):
+        self.calls.append(run_dir)
+        raise self.error
+
+
+@pytest.mark.parametrize("error", [
+    OSError("No space left on device"),
+    TypeError("Object of type set is not JSON serializable"),
+    ValueError("Exceeds the limit (4300 digits) for integer string conversion"),
+    RecursionError("maximum recursion depth exceeded"),
+])
+def test_tier_save_swallows_a_save_failure(tmp_path, error):
+    ctx = _ctx(tmp_path)
+    state = _SaveFails(error)
+    pipeline._tier_save(state, ctx)                  # the old broad handler's outcome: no raise
+    assert state.calls == [ctx.run_dir]              # the save was tried, then the failure dropped
+
+
+def test_tier_none_survives_a_save_failure_and_keeps_the_error_record(tmp_path):
+    """The crash path: _tier_none is called from run_pipeline with no handler above it."""
+    ctx = _ctx(tmp_path)
+    state = _SaveFails(OSError("read-only filesystem"))
+    pipeline._tier_none(state, ctx, "no tier plan: the hand-off failed")
+    assert state.fragile_tiers == {"error": "no tier plan: the hand-off failed"}
+    assert state.calls == [ctx.run_dir]
+
+
+def test_tier_save_still_writes_a_good_record(tmp_path):
+    """The control: the normal save is the path the handler protects."""
+    ctx = _ctx(tmp_path)
+    state = _state({"discover": StageState()})
+    state.fragile_tiers = {"devices": []}
+    pipeline._tier_save(state, ctx)
+    assert json.loads((ctx.run_dir / "run.json").read_text())["fragile_tiers"] == {"devices": []}
