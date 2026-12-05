@@ -212,12 +212,12 @@ def test_ssh_keeps_only_the_first_line(serve):
     assert a.error is None and a.banner == b"SSH-2.0-dropbear_2014.63\r\n", a
 
 
-def test_a_silent_ssh_port_is_no_answer_at_the_wall(serve):
+def test_a_silent_ssh_port_is_no_answer_at_the_wall(serve, monkeypatch):
+    monkeypatch.setattr(lightwire, "time", _Ticks())     # NEXT 573: its own clock, not a real 1.5 s bound
     srv = serve(lambda s, conn: time.sleep(2))
-    t0 = time.monotonic()
     a = lightwire.read(LOCAL, srv.port, "ssh", wall_s=0.3)
     assert a.error == "timeout" and a.answered is False and a.banner == b"", a
-    assert time.monotonic() - t0 < 1.5
+    assert a.seconds <= 0.5, a.seconds
 
 
 def test_an_ssh_port_that_closes_at_once_is_no_answer(serve):
@@ -393,12 +393,12 @@ def test_a_1024_bit_rsa_server_is_read(serve, certs):
     assert a.error is None and a.cert_der == _der(certs[1024][0]), a
 
 
-def test_a_silent_tls_port_is_no_answer(serve):
+def test_a_silent_tls_port_is_no_answer(serve, monkeypatch):
+    monkeypatch.setattr(lightwire, "time", _Ticks())     # NEXT 573: its own clock, not a real 1.5 s bound
     srv = serve(lambda s, conn: time.sleep(2))
-    t0 = time.monotonic()
     a = lightwire.read(LOCAL, srv.port, "tls", handshake_s=0.3)
     assert a.error == "timeout" and a.answered is False, a
-    assert time.monotonic() - t0 < 1.5
+    assert a.seconds <= 0.5, a.seconds
 
 
 def test_a_tls_port_that_closes_without_a_byte_is_no_answer(serve):
@@ -779,8 +779,27 @@ def test_the_connect_is_capped_by_the_wall(monkeypatch):
     assert a.error == "timeout" and sock.at_connect is not None and sock.at_connect <= 1.0, sock.timeouts
 
 
-def test_a_syn_dropping_listener_ends_at_the_wall():
+class _RecordTimeout:
+    """The real socket, with every timeout it is given recorded (NEXT 573): the wall's value is pinned without
+    timing a loaded machine."""
+
+    def __init__(self, sock):
+        self._sock, self.timeouts = sock, []
+
+    def settimeout(self, value):
+        self.timeouts.append(value)
+        self._sock.settimeout(value)
+
+    def __getattr__(self, name):
+        return getattr(self._sock, name)
+
+
+def test_a_syn_dropping_listener_ends_at_the_wall(monkeypatch):
     """MINOR-1 on a real socket: a listener with a full backlog drops SYNs on Linux loopback."""
+    monkeypatch.setattr(lightwire, "time", _Ticks())     # NEXT 573: its own clock, not a real 1.5 s bound
+    real = lightwire._tcp_socket
+    made = []
+    monkeypatch.setattr(lightwire, "_tcp_socket", lambda: made.append(_RecordTimeout(real())) or made[-1])
     s = socket.socket()
     s.bind((LOCAL, 0))
     s.listen(0)
@@ -805,28 +824,28 @@ def test_a_syn_dropping_listener_ends_at_the_wall():
             pass
         finally:
             probe.close()
-        t0 = time.monotonic()
         a = lightwire.read(LOCAL, port, "ssh", wall_s=1.0)
-        assert a.error == "timeout" and a.answered is False and time.monotonic() - t0 < 1.5, a
+        assert a.error == "timeout" and a.answered is False and a.seconds <= 1.2, a
+        assert made and made[0].timeouts[0] <= 1.0, made[0].timeouts if made else None   # the wall capped the connect, not connect_s (5 s)
     finally:
         for c in fill:
             c.close()
         s.close()
 
 
-def test_the_handshake_is_capped_by_the_wall(serve):
+def test_the_handshake_is_capped_by_the_wall(serve, monkeypatch):
     """MINOR-1 (mutant M4): a silent TLS peer with the default handshake_s and wall_s=1 ends in about 1 s."""
+    monkeypatch.setattr(lightwire, "time", _Ticks())     # NEXT 573: its own clock, not a real 1.5 s bound
     srv = serve(lambda s, conn: (conn.recv(4096), time.sleep(4)))
-    t0 = time.monotonic()
     a = lightwire.read(LOCAL, srv.port, "tls", wall_s=1.0)
-    assert a.error == "timeout" and a.answered is False and time.monotonic() - t0 < 1.5, a
+    assert a.error == "timeout" and a.answered is False and a.seconds <= 1.2, a
 
 
-def test_the_https_handshake_is_capped_by_the_wall(serve):
+def test_the_https_handshake_is_capped_by_the_wall(serve, monkeypatch):
+    monkeypatch.setattr(lightwire, "time", _Ticks())     # NEXT 573: its own clock, not a real 1.5 s bound
     srv = serve(lambda s, conn: (conn.recv(4096), time.sleep(4)))
-    t0 = time.monotonic()
     a = lightwire.read(LOCAL, srv.port, "http", https=True, wall_s=1.0)
-    assert a.error == "timeout" and time.monotonic() - t0 < 1.5, a
+    assert a.error == "timeout" and a.seconds <= 1.2, a
 
 
 def test_an_openssl_older_than_3_builds_no_pin():
