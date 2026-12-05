@@ -34,18 +34,19 @@ import time
 from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
+from typing import cast
 
 from scanengine import analyst, autofragile, cdn, estimate as estimates, giveups, exceptions as site_exceptions, hvread, \
     inventory, loadavg, report, rules, samehost, vulns
 from scanengine.analyse import analyse
 from scanengine.analyst_validate import AnalystError
 from scanengine.grammar import Refused
-from scanengine.guard import HV_MAX_READS, Stopped
+from scanengine.guard import HV_MAX_READS, Guard, Stopped
 from scanengine.estimate import estimate
 from scanengine.intensity import clamp_to_ceiling, slots_of
 from scanengine.run import (BLOCKED_MARK, BUDGET_REASON, PROBLEM_STATES, WINDOW_FIRST, RunState, budget_skipped,
                             now_iso, private_mkdir)
-from scanengine.site import SiteError, scope_sha256
+from scanengine.site import Site, SiteError, scope_sha256
 from scanengine.sitelock import LockHeld, acquire_print
 from scanengine.stages import StageContext, confirmed_only, usable
 
@@ -99,8 +100,9 @@ def _attempt(stage, func) -> None:
         stage.state, stage.reason = "stopped", exc.stage_reason   # a user's Stop, or a closed window
         # NEXT 255: a stage that kept what finished before the Stop (versions' per-host calls) says so in its counts;
         # the state stays "stopped" and its reason the Stop's
-        if isinstance(getattr(exc, "counts", None), dict):
-            stage.counts = dict(exc.counts)
+        kept = getattr(exc, "counts", None)
+        if isinstance(kept, dict):
+            stage.counts = dict(kept)
     except Refused as exc:
         stage.state, stage.reason = "failed", f"guard refused: {exc}"
     except Exception as exc:  # fail closed: a stage bug is a failed stage; the run and run.json survive
@@ -260,7 +262,9 @@ def _exact_inputs(name: str, ctx: StageContext) -> dict | None:
             refused = tls.refused_databases(ctx)
             run = [t for t in todo if tls.skip_reason(t, refused) is None]
             plain = [t for t in run if t[3] is None]
-            rounds = tls.rounds_by_host(plain) if ctx.intensity.preset == "scale" else [plain]
+            rounds = tls.rounds_by_host(
+                cast(list[tuple[str, int, str | None, str | None]], plain)) \
+                if ctx.intensity.preset == "scale" else [plain]
             # NEXT 341: how many of each call's targets are RDP (nmap's ms-wbt-server/rdp, or port 3389 whatever the name):
             # testssl over RDP runs far longer than over a web server (estimate.TLS_S_PER_RDP_WAVE)
             def rdp(ts):
@@ -296,7 +300,7 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
         stage = state.stages.get(name)
         if stage is None:
             continue
-        if ctx.guard.stopped:
+        if cast(Guard, ctx.guard).stopped:
             stage.state, stage.reason = "stopped", "run stopped before this stage"
             state.save(ctx.run_dir)
             continue
@@ -322,7 +326,7 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             est = estimate(name, cin, ctx.intensity)
         except Exception:                   # fail closed: an estimate must never stop a scan stage; est None, it runs
             est = None
-        extra = {} if est is None else {"estimate_s": est}
+        extra: dict[str, object] = {} if est is None else {"estimate_s": est}
         # NEXT 514: the scanner's own load at this stage's start, merged through every replacement
         # of stage.counts below (mid-stage report_counts, the stage's result, a stop or a failure)
         extra |= _load_counts()
@@ -414,7 +418,7 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
     for name in POST_STAGES:
         if name in state.stages:
             _post_stage(state, ctx, name)
-    state.state = "stopped" if ctx.guard.stopped else (
+    state.state = "stopped" if cast(Guard, ctx.guard).stopped else (
         "partial" if failed_scan_stages(state) or budget_skipped(state) or blocked is not None else "done")
     state.finished = now_iso()
     state.save(ctx.run_dir)
@@ -460,7 +464,7 @@ def _widen(ctx: StageContext, ips) -> None:
     if not isinstance(ips, dict):
         raise TypeError(f"an auto-fragile set is a mapping of addresses, not {type(ips).__name__}")
     ctx.scope = ctx.scope.with_auto_fragile(list(ips))      # a non-IPv4 entry raises ValueError
-    ctx.guard.widen_scope(ctx.scope)
+    cast(Guard, ctx.guard).widen_scope(ctx.scope)
 
 
 def _apply_recorded(state: RunState, ctx: StageContext) -> str | None:
@@ -510,7 +514,8 @@ HV_OFF = "the hypervisor check is off for this site (site.yml hypervisor_read)"
 
 def _hv_kinds(entry) -> list:
     """The read kinds a classify entry's hypervisor signatures name (the check-off record's `kinds`)."""
-    return sorted({hvread.HYPERVISOR_SIGNATURES[s] for s in autofragile.recorded_signatures(entry)
+    return sorted({hvread.HYPERVISOR_SIGNATURES[s]
+                   for s in cast(tuple[str, ...], autofragile.recorded_signatures(entry))
                    if s in hvread.HYPERVISOR_SIGNATURES})
 
 
@@ -520,10 +525,11 @@ def _hand_off(state: RunState, ctx: StageContext, oui_table: dict, stage, read: 
     run.json and `auto_fragile_count` / `auto_fragile_s` (classification seconds) in ports' counts."""
     started = time.monotonic()
     blocked = None
+    hv_reads_s = 0.0                         # the read phase's seconds, held here for auto_fragile_s below
     stage.counts = dict(stage.counts or {})      # written below on every path, the failure's too
-    hv = {"hv_devices": 0, "hv_cleared": 0, "hv_confirmed": 0, "hv_reads_s": 0}
+    hv: dict[str, object] = {"hv_devices": 0, "hv_cleared": 0, "hv_confirmed": 0, "hv_reads_s": 0}
     try:
-        ctx.guard.hold_handoff()                 # HYPERVISOR-CHECK-30N: no tool call from here until the widen
+        cast(Guard, ctx.guard).hold_handoff()    # HYPERVISOR-CHECK-30N: no tool call from here until the widen
         found, why, ruleset = _classified_with(ctx, oui_table)
         if ruleset is not None and state.hypervisor_signatures is None:
             # NEXT 168 R4 Q4: once, from the ruleset classify just judged with, the read on or off; a later try keeps it,
@@ -574,7 +580,8 @@ def _hand_off(state: RunState, ctx: StageContext, oui_table: dict, stage, read: 
             try:
                 hv |= _hv_reads(state, ctx, readable, set(merged) - readable, merged, stage)
             finally:
-                hv["hv_reads_s"] = round(time.monotonic() - hv_started, 3)
+                hv_reads_s = round(time.monotonic() - hv_started, 3)
+                hv["hv_reads_s"] = hv_reads_s
         if slp and (state.hypervisor is None or isinstance(state.hypervisor, dict)):
             held = state.hypervisor or {}
             state.hypervisor = held | {ip: {"verdict": "kept", "kinds": _hv_kinds(merged[ip]), "why": "slp-only",
@@ -590,7 +597,7 @@ def _hand_off(state: RunState, ctx: StageContext, oui_table: dict, stage, read: 
                         "SSH)")
         blocked = f"{reason}{BLOCKED_MARK} the scanner could not judge"
     stage.counts |= hv
-    stage.counts["auto_fragile_s"] = round(max(0.0, time.monotonic() - started - hv["hv_reads_s"]), 3)
+    stage.counts["auto_fragile_s"] = round(max(0.0, time.monotonic() - started - hv_reads_s), 3)
     state.save(ctx.run_dir)
     return blocked
 
@@ -619,10 +626,10 @@ def _tier_build(state: RunState, ctx: StageContext, stage) -> None:
             _tier_none(state, ctx, why)
             return
         try:
-            ctx.guard.tier_plan_build(exclude=frozenset())
+            cast(Guard, ctx.guard).tier_plan_build(exclude=frozenset())
         except Refused:
             pass                                # audited by the guard; its record says why
-        state.fragile_tiers = ctx.guard.tier_record()
+        state.fragile_tiers = cast(Guard, ctx.guard).tier_record()
     except Exception as exc:
         # fail closed: a tier-code failure is the error record and nothing else changes
         state.fragile_tiers = {"error": f"no tier plan: {type(exc).__name__}: {exc}"}
@@ -647,14 +654,15 @@ def _hv_reads(state: RunState, ctx: StageContext, readable: set, exclude: set, m
     product on each confirmed one's entries, records run.json `hypervisor` ("reading" for every candidate before the
     first read, the verdicts after), and returns the counts. Never raises: any failure keeps every candidate fragile
     (`hv_error`, each recorded kept). A device is read only when every address of it is in `readable`."""
-    counts = {"hv_devices": 0, "hv_cleared": 0, "hv_confirmed": 0}
+    counts: dict[str, object] = {"hv_devices": 0, "hv_cleared": 0, "hv_confirmed": 0}
     results: dict = {}
     threads = []
     devices = []
     left_out: dict = {}
     done: dict = {}                         # device ips -> [(ip, port, kind, answer, verdict)]: the results files
     try:
-        devices = [d for d in ctx.guard.hv_plan(exclude=frozenset(exclude)) if d.ips and set(d.ips) <= readable]
+        devices = [d for d in cast(Guard, ctx.guard).hv_plan(exclude=frozenset(exclude))
+                   if d.ips and set(d.ips) <= readable]
         counts["hv_devices"] = len(devices)
         kinds = {d.ips: sorted({k for _, _, k in d.reads} or {hvread.HYPERVISOR_SIGNATURES[s] for s in d.signatures})
                  for d in devices}
@@ -744,11 +752,11 @@ def _hv_reads(state: RunState, ctx: StageContext, readable: set, exclude: set, m
                 if verdict == "confirmed":
                     record[ip]["product"] = dict(product) if isinstance(product, dict) else product
             if verdict == "cleared":
-                counts["hv_cleared"] += 1
+                counts["hv_cleared"] = cast(int, counts["hv_cleared"]) + 1
                 for ip in ips:
                     del updated[ip]
             elif verdict == "confirmed":
-                counts["hv_confirmed"] += 1
+                counts["hv_confirmed"] = cast(int, counts["hv_confirmed"]) + 1
                 if not isinstance(product, dict):
                     raise TypeError("a confirmed verdict's product is not a mapping")
                 for ip in ips:
@@ -758,7 +766,8 @@ def _hv_reads(state: RunState, ctx: StageContext, readable: set, exclude: set, m
         merged.update(updated)
         state.hypervisor = record           # saved before the widen (_hand_off)
     except Exception as exc:                # fail closed: nothing cleared, every candidate fragile
-        counts |= {"hv_cleared": 0, "hv_confirmed": 0, "hv_error": f"{type(exc).__name__}: {exc}"}
+        counts["hv_cleared"] = counts["hv_confirmed"] = 0
+        counts["hv_error"] = f"{type(exc).__name__}: {exc}"
         try:
             state.hypervisor = {ip: {"verdict": "kept", "kinds": sorted({k for _, _, k in d.reads}), "why": "read-phase-failed",
                                      "device": list(d.ips)} for d in devices for ip in d.ips} | left_out or state.hypervisor
@@ -1008,7 +1017,7 @@ def _print_report(ctx: StageContext, now):
     this run already under way is a failed stage saying so (LockHeld, `PRINT_BUSY`), never a second Chrome on one folder."""
     printing = acquire_print(ctx.run_dir)
     try:
-        return report.generate(ctx.run_dir, ctx.site, now)
+        return report.generate(ctx.run_dir, cast(Site | None, ctx.site), now)
     finally:
         printing.release()
 
@@ -1026,7 +1035,7 @@ def _report_estimate(state: RunState, i) -> int | None:
 def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:
     """One of POST_STAGES: skipped, stopped, done or failed with a reason, never raised."""
     stage = state.stages[name]
-    if ctx.guard.stopped:
+    if cast(Guard, ctx.guard).stopped:
         stage.state, stage.reason = "stopped", "run stopped before this stage"
     elif state.stages["analyse"].state != "done":
         stage.state, stage.reason = "skipped", "needs analyse"   # nothing to explain or print
@@ -1048,7 +1057,7 @@ def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:
         state.save(ctx.run_dir)
         now = datetime.now().astimezone()
         # looked up at call time (module attributes), so a test can stand in for the model/printer
-        work = (lambda: analyst.run_analyst(ctx.run_dir, ctx.site, now)) if name == "analyst" \
+        work = (lambda: analyst.run_analyst(ctx.run_dir, cast(Site | None, ctx.site), now)) if name == "analyst" \
             else (lambda: _print_report(ctx, now))
         try:
             result = _until_stopped(work, ctx.guard)
