@@ -74,7 +74,7 @@ def test_an_address_on_both_counts_as_site(tmp_path):
     ctx, page = build(tmp_path, auto=both)
     assert ("1 host(s) on the site's fragile list and 0 host(s) the scanner judged fragile"
             in method_text(page))
-    assert "Treated as fragile automatically" not in page      # nothing auto left to list
+    assert "auto-fragile-pointer" not in page      # nothing auto left to point at (NEXT 581)
     assert ctx["method"]["auto_fragile"]["rows"] == []
 
 
@@ -168,19 +168,24 @@ def test_port_2179_gives_the_hyperv_likely_label(tmp_path):
 
 
 def test_the_section_lists_address_signature_fact_and_probes_not_run(tmp_path):
+    """NEXT 581 (defect 6b): one fragile table per document. The address, its signature's plain words
+    and its why are in the one table under "Left alone on purpose" (Your network); the method
+    paragraph keeps the probes that were not run."""
     _, page = build(tmp_path, auto=AUTO, devices=AUTO_DEVICES)
-    section = page.split("Treated as fragile automatically", 1)[1].split("<h2", 1)[0]
-    flat = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", section))
+    net = re.search(r'<section class="page[^"]*" id="network">(.*?)</section>', page, re.S).group(1)
+    panel = net.split("Left alone on purpose", 1)[1]
+    flat = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", panel))
     assert "192.0.2.9" in flat and "TCP 502 open" in flat
     assert "OT, ICS or building control" in flat
+    method = method_text(page)
     for probe in ("versions", "SMB", "web", "TLS", "SSH"):
-        assert probe in flat
+        assert probe in method
 
 
 @pytest.mark.parametrize("auto", [{}, None])
 def test_section_absent_for_an_empty_or_unrecorded_set(tmp_path, auto):
     kw = {} if auto is None else {"auto": auto}
-    assert "Treated as fragile automatically" not in build(tmp_path, **kw)[1]
+    assert "auto-fragile-pointer" not in build(tmp_path, **kw)[1]
 
 
 def test_a_run_before_1_2_keeps_the_one_count_sentence(tmp_path):

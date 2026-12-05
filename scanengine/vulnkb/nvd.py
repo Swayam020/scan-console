@@ -274,7 +274,7 @@ def stream_import_nvd_json(
         tracker.snapshot()
         if rss_bytes() > rss_limit_bytes:
             raise MemoryError(f"process RSS {rss_bytes()} exceeds {rss_limit_bytes}")
-    except Exception:
+    except Exception:  # broad: roll back the batch on any failure, then re-raise
         store.rollback_batch()
         raise
     return NvdImportStats(
@@ -371,7 +371,7 @@ def fetch_nvd_feeds(
                 )
                 results.append(stats)
                 break
-            except Exception:
+            except Exception:  # broad: roll back the batch on any failure, then re-raise
                 store.rollback_batch()
                 gz_path.unlink(missing_ok=True)
                 raise

@@ -46,7 +46,7 @@ def read(run_dir, stages, devices) -> dict | None:
                     if isinstance(ip, str):
                         ids.setdefault(ip, d["id"])
         return {"discover": _discover, "ports": _ports, "versions": _versions}[name](Path(run_dir), ids, devices)
-    except Exception:                                            # a live view never breaks the feed
+    except Exception:                                            # a live view never breaks the feed; broad: a live view never breaks the feed
         return None
 
 
@@ -182,7 +182,7 @@ def events(run_dir, devices, started, now=None) -> list | None:
         out = [e for e in out if isinstance(e.get("t"), (int, float))]
         out.sort(key=lambda e: e["t"], reverse=True)
         return [{**e, "t": round(max(0.0, e["t"] - t0), 1)} for e in out[:MAX_EVENTS]]
-    except Exception:                                            # a live view never breaks the feed
+    except Exception:                                            # a live view never breaks the feed; broad: a live view never breaks the feed
         return None
 
 

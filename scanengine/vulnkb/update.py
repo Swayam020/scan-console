@@ -355,7 +355,7 @@ def update_kb(
                                      f"{s.cves_rejected_skipped} rejected skipped, "
                                      f"{s.items_skipped_malformed} items skipped (no id), "
                                      f"peak RSS {s.peak_rss_bytes}")
-            except Exception as exc:  # one feed failing must not hide the others
+            except Exception as exc:  # one feed failing must not hide the others; broad: one feed failing must not hide the others
                 failed.append(name)
                 extra = "; ".join(getattr(exc, "__notes__", []))
                 note = (f"{name} failed: {type(exc).__name__}: {exc}"
@@ -520,7 +520,7 @@ def check_kb(
                                  else "unchanged (304)" if r.status == 304 else "unchanged (same etag)")
             except DeadlineExceededError:
                 state = "error: deadline"
-            except Exception as exc:  # one feed failing must not hide the others; the type only
+            except Exception as exc:  # one feed failing must not hide the others; the type only; broad: one feed failing must not hide the others; the type only
                 state = f"error: {type(exc).__name__}"
             lines.append(f"{feed}: {state}")
             bucket = errors if state.startswith("error") else changed if state.startswith("changed") else None

@@ -33,6 +33,7 @@ AST and is not claimed here.
 import ast
 import sys
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -221,24 +222,30 @@ def check(tree: dict[str, str]) -> list[str]:
     return [message for rule in RULES for message in rule(imports)]
 
 
-REAL_TREE = read_tree(REPO)
-REAL_IMPORTS = imports_in(REAL_TREE)
+@cache
+def real_imports() -> list[Imported]:
+    """Today's tree's imports, read and parsed on first use and then once per worker process.
+
+    The work used to run at module import, so every xdist worker paid the parse of every engine and
+    console file during collection, before a test ran (NEXT 603). The five tests below that check the
+    real tree still get the same result: same read_tree(REPO) + imports_in() pair, same order."""
+    return imports_in(read_tree(REPO))
 
 
 def test_the_engine_never_imports_the_console():
-    assert engine_imports_app(REAL_IMPORTS) == []
+    assert engine_imports_app(real_imports()) == []
 
 
 def test_protected_modules_keep_their_pinned_import_surface():
-    assert protected_imports(REAL_IMPORTS) == []
+    assert protected_imports(real_imports()) == []
 
 
 def test_the_console_imports_subprocess_only_in_its_two_seams():
-    assert console_subprocess(REAL_IMPORTS) == []
+    assert console_subprocess(real_imports()) == []
 
 
 def test_the_engine_never_imports_the_web_stack():
-    assert engine_web_stack(REAL_IMPORTS) == []
+    assert engine_web_stack(real_imports()) == []
 
 
 def test_every_named_module_exists():
@@ -251,13 +258,13 @@ def test_the_scan_reads_todays_graph():
     """The rules above pass only if the scan really sees the tree: the edges below cross module
     level, a function body, a relative import, the console's seam and the engine's one template
     import. If the parser or the resolver breaks, this fails before a rule can pass vacuously."""
-    edges = {(imp.file, imp.target) for imp in REAL_IMPORTS}
+    edges = {(imp.file, imp.target) for imp in real_imports()}
     assert ("scanengine/guard.py", "scanengine.scope") in edges            # absolute, module level
     assert ("scanengine/scopeprop.py", "scanengine.hostnet") in edges      # relative: from . import
     assert ("app/manager.py", "subprocess") in edges                       # the console's seam
     assert ("scanengine/report.py", "jinja2") in edges                     # third-party, allowed
     assert any(imp.file == "scanengine/authorisation.py" and imp.target == "scanengine.cli"
-               and imp.nested for imp in REAL_IMPORTS)                     # function-level import
+               and imp.nested for imp in real_imports())                     # function-level import
 
 
 @pytest.mark.parametrize("files, messages", [

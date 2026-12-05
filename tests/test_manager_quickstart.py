@@ -40,7 +40,7 @@ from helpers import carries_env
 from scanengine import purge
 from scanengine.run import private_mkdir
 from test_manager import (CLOCK, OTHER_SITE, RANGE, REPO_ROOT, RUN_ID, SITE, alive, dead_pid,  # noqa: F401
-                          harness, plant_run, request, runs_root, wait_until)
+                          harness, plant_run, request, runs_root, tool_recorded, wait_until)
 
 FAKE = "tests/fake_quickstart.py"
 FAKE_ENGINE = REPO_ROOT / "tests" / "fake_engine.py"
@@ -211,8 +211,8 @@ class Plants:
         self.procs.append(proc)
         run_dir = runs_root / site / run_id
         self.run_dirs.append(run_dir)
-        assert wait_until(lambda: (run_dir / "tool-pgids").is_file(), 30), (
-            f"the console-script plant (pid {proc.pid}, exit {proc.poll()}) never wrote "
+        assert wait_until(lambda: tool_recorded(run_dir), 30), (
+            f"the console-script plant (pid {proc.pid}, exit {proc.poll()}) never recorded its tool in "
             f"{run_dir / 'tool-pgids'}: its running run.json/engine.pid are not there for the busy rule")
         return proc
 
@@ -294,6 +294,46 @@ def wait_run(run_dir: Path) -> None:
     assert wait_until(lambda: (run_dir / "run.json").is_file() and (run_dir / "tool-pgids").is_file(), 30)
 
 
+def wait_tool(run_dir: Path) -> None:
+    """NEXT 580b: the engine has recorded its tool, not merely opened tool-pgids. The fakes save
+    run.json and then start the tool; a stop landing in that window was seen in a -n 4 run to leave
+    `sleep 300` alive with no line in tool-pgids for any sweep to find."""
+    assert wait_until(lambda: tool_recorded(run_dir), 30), (
+        f"the engine never recorded its tool in {run_dir / 'tool-pgids'}")
+
+
+def tool_pgids(run_dir: Path) -> list[int]:
+    """The tool groups a run recorded, as test_manager's tool_recorded counts a line (ASCII digits,
+    a value above zero; decoded with replacement like it, so a stray byte is no record)."""
+    try:
+        lines = (run_dir / "tool-pgids").read_text(errors="replace").split()
+    except FileNotFoundError:
+        return []
+    return [int(x) for x in lines if x.isascii() and x.isdigit() and int(x) > 0]
+
+
+def env_carriers(name: str, value: str) -> list[int]:
+    """The live processes, this one aside, whose environment holds `name`=`value` (helpers.carries_env)."""
+    if not Path("/proc").is_dir():
+        return []
+    me = os.getpid()
+    return [pid for pid in (int(d.name) for d in Path("/proc").iterdir() if d.name.isdigit())
+            if pid != me and carries_env(pid, name, value)]
+
+
+def assert_no_tool_left(run_dir: Path, *, tag: str | None = None, timeout: float = 30.0) -> None:
+    """NEXT 580b: after its stop, nothing of this run is still alive: no tool group it recorded, and
+    no live process carrying the fake's environment for this run (classic: FAKE_RUNS=<runs root>;
+    quickstart: FAKE_QS_TAG=<tag>, passed by its launcher). The second check does not read the
+    record, so a stop that beats the tool to tool-pgids is caught too (MF-1)."""
+    pgids = tool_pgids(run_dir)
+    assert wait_until(lambda: not any(alive(p) for p in pgids), timeout), (
+        f"a tool group of run {run_dir.name} outlived the stop: {pgids}")
+    name, value = ("FAKE_QS_TAG", tag) if tag is not None else ("FAKE_RUNS", str(run_dir.parents[1]))
+    assert wait_until(lambda: not env_carriers(name, value), timeout), (
+        f"a process of run {run_dir.name} outlived the stop: {env_carriers(name, value)}")
+
+
 def call_ids(runs_root: Path) -> set[str]:
     """The run ids that have any file in .quickstart/."""
     ids = set()
@@ -351,12 +391,15 @@ def test_start_quickstart_refuses_while_a_run_is_active(qs, runs_root, tmp_path)
     h = qs.build()
     m = h.manager
     site, run_id = m.start(request())
-    assert wait_until(lambda: (runs_root / SITE / run_id / "run.json").is_file())
+    run_dir = runs_root / SITE / run_id
+    assert wait_until(lambda: (run_dir / "run.json").is_file())
+    wait_tool(run_dir)                                    # NEXT 580b: a stop before the tool starts leaks it
     with pytest.raises(RunInProgress) as refused:
         m.start_quickstart("start")
     assert (refused.value.site, refused.value.run_id, refused.value.here) == (SITE, run_id, True)
     assert qs.launcher.calls == []
     assert m.stop(site, run_id)
+    assert_no_tool_left(run_dir)
 
     hold = tmp_path / "go"
     qs.launcher.env["FAKE_QS_HOLD"] = str(hold)            # the reverse: a quickstart child is running
@@ -675,12 +718,14 @@ def test_classic_stop_reaches_a_quickstart_child(qs, runs_root):
     run_id = m.start_quickstart("confirm", ack=token, answer=ask["run_id"])
     run_dir = runs_root / site / run_id
     wait_run(run_dir)
+    wait_tool(run_dir)                                    # NEXT 580b: wait for the record, not the file
     assert m.active() == (site, run_id)
     assert m.stop(site, run_id) is True
     ran = answered(m)
     assert ran["object"]["status"] == "ran" and ran["site"] == site
     assert json.loads((run_dir / "run.json").read_text())["state"] == "stopped"
     assert qs.launcher.procs[-1].poll() is not None
+    assert_no_tool_left(run_dir, tag=qs.launcher.tag)
 
 
 def test_same_second_run_id_elsewhere_does_not_confuse_the_slot(qs, plants, runs_root):
@@ -690,6 +735,7 @@ def test_same_second_run_id_elsewhere_does_not_confuse_the_slot(qs, plants, runs
     run_id = m.start_quickstart("confirm", ack=token, answer=ask["run_id"])
     child = qs.launcher.procs[-1]
     wait_run(runs_root / site / run_id)                    # no poll yet: the slot is unresolved
+    wait_tool(runs_root / site / run_id)                   # NEXT 580b: the stop must find the tool recorded
     engine = plants.module_form()
     plant = plant_run(runs_root, run_id, site=FIRST_SITE, state="running", pid=engine.pid)
     assert FIRST_SITE < site                               # the plant's folder is met first
@@ -702,6 +748,7 @@ def test_same_second_run_id_elsewhere_does_not_confuse_the_slot(qs, plants, runs
     assert json.loads((runs_root / site / run_id / "run.json").read_text())["state"] == "stopped"
     assert json.loads((plant / "run.json").read_text())["state"] == "running"
     assert engine.poll() is None
+    assert_no_tool_left(runs_root / site / run_id, tag=qs.launcher.tag)
 
 
 def test_run_id_is_unique_across_sites(qs, runs_root):
@@ -722,8 +769,11 @@ def test_the_child_gets_the_consoles_folders(qs, runs_root, harness, recorder, t
     assert (qs.sites / ask["site"] / "site.yml").is_file()     # the fake's site lands under the sites root
     site, run_id = h.manager.start(request())
     assert h.envs[-1]["SCAN_SITES_DIR"] == str(qs.sites)       # the classic child too
-    assert wait_until(lambda: (runs_root / SITE / run_id / "run.json").is_file())
+    run_dir = runs_root / SITE / run_id
+    assert wait_until(lambda: (run_dir / "run.json").is_file())
+    wait_tool(run_dir)                                         # NEXT 580b: a stop before the tool starts leaks it
     assert h.manager.stop(site, run_id)                          # one scan at a time, in tests too
+    assert_no_tool_left(run_dir)
 
     monkeypatch.setenv("SCAN_SITES_DIR", "/elsewhere")        # no sites root: the env as it is
     old = harness(quickstart_launcher=recorder)
@@ -746,6 +796,7 @@ def test_the_log_moves_into_the_site_and_quickstart_is_pruned(qs, runs_root):
     paths = call_paths(runs_root, run_id)
     site_log = runs_root / site / f".{run_id}.engine.log"
     wait_run(runs_root / site / run_id)
+    wait_tool(runs_root / site / run_id)                   # NEXT 580b: the stop must find the tool recorded
     assert paths.log.is_file() and not site_log.exists()   # nothing has looked at the slot yet
     assert m.active() == (site, run_id)                    # the first match moves the log
     assert site_log.is_file() and not paths.log.exists()
@@ -759,6 +810,7 @@ def test_the_log_moves_into_the_site_and_quickstart_is_pruned(qs, runs_root):
     assert answered(m)["object"]["status"] == "ran"
     assert "a line in the moved log" in site_log.read_text()
     assert call_ids(runs_root) == {first}                  # the ran call left nothing in .quickstart
+    assert_no_tool_left(runs_root / site / run_id, tag=qs.launcher.tag)
 
     third = call(m)["run_id"]                              # the next call prunes the old ask's log
     assert call_ids(runs_root) == {third}
@@ -1038,6 +1090,7 @@ def test_a_failing_held_test_leaves_no_fake_tool(qs, runs_root):
     run_id = m.start_quickstart("confirm", ack=ask["object"]["screen"]["token"], answer=ask["run_id"])
     run_dir = runs_root / ask["site"] / run_id
     wait_run(run_dir)
+    wait_tool(run_dir)                                    # m-1: read the record once the tool is in it, never a half-written file
     tool = int((run_dir / "tool-pgids").read_text().split()[0])
     engine = qs.launcher.procs[-1]
     assert os.getpgid(tool) == tool != engine.pid and alive(tool)
@@ -1066,6 +1119,7 @@ def test_restart_treats_a_quickstart_run_like_a_classic_one(qs, runs_root):
     child = qs.launcher.procs[-1]
     run_dir = runs_root / site / run_id
     wait_run(run_dir)
+    wait_tool(run_dir)                                    # m-1: read the record once the tool is in it, never a half-written file
     tool = int((run_dir / "tool-pgids").read_text().split()[0])
 
     m2 = qs.build().manager                                # the restarted console
@@ -1884,11 +1938,13 @@ def test_the_fake_run_lists_every_stage_a_real_run_plans(qs, runs_root):
     run_id = m.start_quickstart("confirm", ack=token, answer=ask["run_id"])
     run_dir = runs_root / site / run_id
     wait_run(run_dir)
+    wait_tool(run_dir)                                     # NEXT 580b: the stop must find the tool recorded
     stages = json.loads((run_dir / "run.json").read_text())["stages"]
     assert list(stages) == real and len(real) == 13
     assert [s["state"] for s in stages.values()] == ["running"] + ["queued"] * 12
     assert m.stop(site, run_id) is True
     assert answered(m)["object"]["status"] == "ran"
     after = json.loads((run_dir / "run.json").read_text())["stages"]
+    assert_no_tool_left(run_dir, tag=qs.launcher.tag)
     assert after["discover"]["state"] == "stopped" and after["discover"]["reason"] == "interrupted"
     assert all(s["state"] == "stopped" and s["reason"] == "run stopped before this stage" for k, s in after.items() if k != "discover")

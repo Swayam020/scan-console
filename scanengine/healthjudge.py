@@ -55,7 +55,7 @@ def clean_seconds(check):
             return None
         seconds = getattr(check, "seconds", None)
         return seconds if _number(seconds) else None
-    except Exception:
+    except Exception:  # broad: never raises: an unreadable check gives no seconds
         return None
 
 
@@ -68,7 +68,7 @@ def baseline(samples):
         if any(s is None for s in seconds):
             return None
         return max(seconds)
-    except Exception:
+    except (TypeError, ValueError):  # the shapes above are checked; a broken sample stays None
         return None
 
 
@@ -83,7 +83,7 @@ def verdict(base, check) -> str:
         if seconds > max(SLOW_FACTOR * base, base + SLOW_FLOOR_S):
             return SLOW
         return PASS
-    except Exception:
+    except (TypeError, ValueError, OverflowError):  # the shapes are checked; a broken comparison is FAILED
         return FAILED
 
 
@@ -95,7 +95,7 @@ def final_verdict(ports, ping) -> str:
         port_answered = any(type(v) is str and v in (PASS, SLOW) for v in ports.values())
         ping_answered = type(ping) is str and ping == ANSWERED
         return ANSWERING if port_answered or ping_answered else ENTIRELY
-    except Exception:
+    except (TypeError, ValueError):  # ports is a plain dict here; a broken value is ENTIRELY
         return ENTIRELY
 
 
@@ -105,5 +105,5 @@ def slow_cutoff(wall_s):
         if type(wall_s) not in (int, float) or not math.isfinite(wall_s) or wall_s <= 0:
             return None
         return wall_s / SLOW_FACTOR
-    except Exception:
+    except (TypeError, ValueError, OverflowError):  # a non-number is checked above; a broken cutoff is None
         return None

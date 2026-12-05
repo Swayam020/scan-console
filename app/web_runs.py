@@ -408,7 +408,7 @@ def versions_held(c, site: str, run_id: str, state, run_dir) -> bool:
         from app.web_ui import _stop_held
         return bool(state.get("state") != "stopped" or stop_unconfirmed(run_dir)
                     or (not c.readonly and _stop_held(c, site, run_id)))
-    except Exception:                                   # noqa: BLE001  (any failure: hold)
+    except Exception:                                   # noqa: BLE001  (any failure: hold); broad: fail closed: any failure holds the Stop answer
         return True
 
 

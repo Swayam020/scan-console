@@ -130,9 +130,10 @@ def test_the_left_alone_panel_and_the_glance_figure_explain_the_difference(tmp_p
     panel = _section(page, "network")
     assert "11 of these 18 devices have a finding and are counted at that level" in _text(panel)
     glance = next(g for g in ctx["glance"] if g["key"] == "fragile")
-    assert "11 of them have a finding and are counted at that level in Your network; 7 have none." in glance["means"]
+    assert ("18 wholly fragile devices (every address left alone): 11 with a finding, counted at that "
+            "level in Your network; 7 with none.") in glance["means"]
     # the "What it did not check" list keeps the whole-device count and names the partly ones apart
-    assert "18 fragile devices: left alone on purpose" in _text(_section(page, "glance"))
+    assert "18 wholly fragile devices: left alone on purpose" in _text(_section(page, "glance"))
 
 
 def test_partly_fragile_devices_are_named_apart_from_whole_ones(tmp_path, site):
@@ -141,12 +142,12 @@ def test_partly_fragile_devices_are_named_apart_from_whole_ones(tmp_path, site):
     assert len(ctx["network"]["fragile"]) == 7
     glance = next(g for g in ctx["glance"] if g["key"] == "fragile")
     assert glance["value"] == 7
-    assert ("11 more devices had only some addresses left alone; the fragile rule did not hold back "
-            "their other addresses.") in glance["means"]
-    assert ("11 more devices had only some addresses left alone; the fragile rule did not hold back "
-            "their other addresses.") in _text(_section(render_main(ctx), "glance"))
+    assert ("11 more devices have a fragile address but are not wholly fragile; the fragile rule did "
+            "not hold back their other addresses.") in glance["means"]
+    assert ("11 more devices have a fragile address but are not wholly fragile; the fragile rule did "
+            "not hold back their other addresses.") in _text(_section(render_main(ctx), "glance"))
     lines = ctx["fragile_counts"]
-    assert "7 fragile devices with every address left alone" in lines[0]
+    assert "7 fragile devices found in this run with every address left alone" in lines[0]
     assert "11 more devices with only some addresses left alone (11 addresses)" in lines[0]
 
 
@@ -196,29 +197,37 @@ def test_the_partly_line_never_claims_the_other_addresses_were_checked(tmp_path,
     """Minor 3 (r1): a quick profile (no versions stage) and a failed versions step probe nothing."""
     ctx = _run(tmp_path, partly=True, versions=versions)
     glance = next(g for g in ctx["glance"] if g["key"] == "fragile")
-    assert ("11 more devices had only some addresses left alone; the fragile rule did not hold back "
-            "their other addresses.") in glance["means"]
+    assert ("11 more devices have a fragile address but are not wholly fragile; the fragile rule did "
+            "not hold back their other addresses.") in glance["means"]
     assert "were checked" not in glance["means"]
 
 
 def test_the_stage_counts_are_addresses_not_devices(tmp_path, site):
+    from scanengine.report import COUNT_LABELS
     ctx = _run(tmp_path)
     lines = ctx["fragile_counts"]
-    assert "18 fragile devices with every address left alone" in lines[0]
+    assert "18 fragile devices found in this run with every address left alone" in lines[0]
     assert "19 addresses judged fragile by the scanner" in lines[1]
-    assert "17 fragile addresses with open ports skipped by the versions step" in lines[2]
+    # NEXT 581 (SF7): the versions step's count is the stage table's own; it is not repeated here.
+    assert not any("skipped by the versions step" in line for line in lines)
     assert "Addresses are not devices: one device can have several addresses." in lines
+    # NEXT 581 (SF6): the versions step skips fragile ADDRESSES; the label must say so.
+    assert COUNT_LABELS["fragile_skipped"] == ("fragile address skipped", "fragile addresses skipped")
     page = _text(render_main(ctx))
     assert "19 addresses judged fragile by the scanner" in page
-    assert "17 fragile addresses with open ports skipped by the versions step" in page
+    assert "17 fragile addresses skipped" in page
+    assert "fragile devices skipped" not in page
     # our own new lines never name the raw run.json keys (the stage table's raw key=value dump is D4's item)
     block = page[page.index("What the fragile counts mean"):]
+    assert "skipped by the versions step" not in block
     assert "auto_fragile" not in block and "fragile_skipped" not in block
 
 
 def test_the_management_point_line_names_every_level(tmp_path, site):
     ctx = _run(tmp_path)
-    assert "0 critical, 1 high, 7 medium, 3 low, 1 info findings" in ctx["summary_points"]
+    # NEXT 581 (defect 7): with a plan, the sentence counts the plan's items (the bar's own source),
+    # not the findings: 11 rule findings + 2 software fixes = 13, one critical + two high among them.
+    assert "13 open problems: 1 critical, 2 high, 7 medium, 3 low." in ctx["summary_points"]
     kpis = {"findings_by_severity": {"critical": 1, "high": 2, "medium": 3, "low": 4, "info": 5},
             "agents": {"checked": False}, "devices": 0, "alerts_from_scan": None}
     assert _summary_points([], kpis, False)[0] == "1 critical, 2 high, 3 medium, 4 low, 5 info findings"

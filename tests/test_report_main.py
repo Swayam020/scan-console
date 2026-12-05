@@ -230,13 +230,13 @@ def test_a_full_runs_headline_reach_and_figures(tmp_path):
     # NEXT 366: the per-device known-exploited figure is CVEs once per device, so the one banner-only KEV CVE is 1,
     # not 0 (354 review case D); the open-problems count still does not include it
     assert ctx["plan"]["headline"] == {"lead": "", "hl": "Four fixes from this scan.", "rest": ""}
-    assert ctx["plan"]["reach"]["line"] == "The first 4 fixes reach 4 of 4 devices that need attention"
+    assert ctx["plan"]["reach"]["line"] == "The first 4 fixes reach 4 of the 4 devices with an open problem"
     assert [(g["key"], g["value"]) for g in ctx["glance"]] == [("devices", 6), ("open", 4), ("kev", 1), ("internet", None),
                                                                ("fragile", 1)]
     ctx = _full(tmp_path / "pb", ("vulns.json", _nginx_product_build))
     assert ctx["plan"]["headline"] == {"lead": "", "hl": "Five fixes from this scan.",
                                        "rest": " One is for a flaw attackers already use."}
-    assert ctx["plan"]["reach"]["line"] == "The first 5 fixes reach 4 of 4 devices that need attention"
+    assert ctx["plan"]["reach"]["line"] == "The first 5 fixes reach 4 of the 4 devices with an open problem"
     assert [(g["key"], g["value"]) for g in ctx["glance"]] == [("devices", 6), ("open", 5), ("kev", 1), ("internet", None),
                                                                ("fragile", 1)]
     cover = _section(render_main(ctx), "cover")
