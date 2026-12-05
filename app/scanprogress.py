@@ -32,7 +32,7 @@ def progress_fields(status, run_dir: Path, *, now: float | None = None) -> dict:
     """`{step_name, step_pct, step_over}` of the running stage in `status`; never raises."""
     try:
         return _fields(status, str(run_dir), time.time() if now is None else now)
-    except Exception:                      # noqa: BLE001 — a progress line must never break a poll
+    except Exception:                      # noqa: BLE001 — a progress line must never break a poll; broad: a progress line must never break a poll
         return dict(NULLS)
 
 
