@@ -937,24 +937,20 @@ def auto_rows(run: RunState, nets: tuple) -> list[dict]:
 
 def fragile_count_lines(run: RunState, devices: list[dict], kpis: dict) -> list[str]:
     """NEXT 509 (D6): the report's fragile counts, each with its own definition, and the stage
-    counts that look like them but count ADDRESSES, not devices. "7 left alone", "18 fragile",
-    run.json's auto_fragile_count 19 and versions' fragile_skipped 17 are four different units;
-    this is the one place that names them. No new claim: every number is read from the run."""
+    counts that look like them but count ADDRESSES, not devices. NEXT 581 (real-report QA SF6):
+    the label says "found in this run" so it cannot be read as the site's fragile list; SF7: the
+    versions step's fragile_skipped count is not repeated here -- the stage table above already
+    shows it with its own (now address) label. No new claim: every number is read from the run."""
     whole = kpis.get("fragile", 0)
     partly = kpis.get("partly_fragile", 0)
     if not whole and not partly:
         return []
-    out = [f"{whole} fragile devices with every address left alone"
+    out = [f"{whole} fragile devices found in this run with every address left alone"
            + (f"; {partly} more devices with only some addresses left alone "
               f"({kpis.get('partly_left', 0)} addresses)" if partly else "")
            + "."]
     if isinstance(run.auto_fragile, dict):
         out.append(f"{len(run.auto_fragile)} addresses judged fragile by the scanner in this run.")
-    versions = run.stages.get("versions")
-    counts = versions.counts if versions is not None else None
-    if isinstance(counts, dict) and isinstance(counts.get("fragile_skipped"), int):
-        out.append(f"{counts['fragile_skipped']} fragile addresses with open ports skipped by the "
-                   "versions step.")
     out.append("Addresses are not devices: one device can have several addresses.")
     return out
 
@@ -1829,7 +1825,9 @@ COUNT_LABELS = {
                                      "devices treated as fragile after a failed check"),
     # versions
     "probed": ("device checked for versions", "devices checked for versions"),
-    "fragile_skipped": ("fragile device skipped", "fragile devices skipped"),
+    # NEXT 581 (SF6): the versions step skips fragile ADDRESSES (its own comment says so); the
+    # old "fragile devices skipped" read beside "N fragile devices" as the same unit.
+    "fragile_skipped": ("fragile address skipped", "fragile addresses skipped"),
     "unconfirmed_skipped": ("device with an unconfirmed port skipped", "devices with unconfirmed ports skipped"),
     "failed": ("check failed", "checks failed"),
     "failed_hosts": ("device whose check failed", "devices whose check failed"),

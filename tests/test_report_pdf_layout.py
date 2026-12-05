@@ -64,6 +64,12 @@ def _dense_run(tmp_path):
                                          trc.port(443, service="https", product="nginx 1.18.0"),
                                          trc.port(445, service="smb", product="Samba smbd 4.16")],
                                   smb="not-required"))
+    # NEXT 581 (real-report QA MF4): one device with TWO addresses, as a real network has. On base
+    # the address cell kept white-space:nowrap, so its "a, b" ran past its 19% column into TYPE.
+    devices.append(trc.device("192.0.2.200", ["192.0.2.200", "192.0.2.201"], netbios="WEB01",
+                              role="server", ports=[trc.port(443, service="https",
+                                                            product="nginx 1.18.0")],
+                              smb="not-required"))
     # the first 6 fixes (2 high + 4 medium) reach 13 devices; the three low fixes add the last 3
     first13 = FRAGILE[:9] + NORMAL[:4]
     late = [FRAGILE[9], NORMAL[4], NORMAL[5]]
@@ -244,7 +250,7 @@ def test_the_two_sixteens_name_their_sets(dense):
     assert dense["plan"]["reach"]["line"] == (
         "The first 6 fixes reach 13 of the 16 devices with an open problem")
     panel = _section(render_main(dense), "network").split("Left alone on purpose", 1)[1]
-    assert "16 fragile devices, never probed" in _flat(panel.split("</h3>", 1)[0] + panel[:200])
+    assert "16 fragile devices, port-listed only" in _flat(panel.split("</h3>", 1)[0] + panel[:200])
 
 
 # --- the print test: the real browser and poppler's word boxes ---------------------------------
@@ -344,3 +350,112 @@ def test_page_one_has_its_running_footer_and_page_two_its_header(rendered_pdf):
     assert "Page 1 of" in first, "page 1 (the cover) has no running footer"
     assert "site lab" in second, "page 2 has no running header"
     assert "Page 2 of" in second
+
+
+def _page_text(page):
+    return " ".join(w[4] for w in page["words"])
+
+
+# --- the QA-card additions (real-report QA, pen 5 Dec 21:07) --------------------------------
+
+def test_the_worst_matches_heading_keeps_its_cve_table(dense_page, rendered_pdf):
+    """Review finding 1: defect 4 (a heading left alone at a page foot) had no test; reverting the
+    .keep wrapper failed nothing. The fixture's CVE table is short enough to sit whole on one page,
+    so every row it prints must be on the page that carries "The worst matches". On base the
+    heading shared its page with only the first two rows (CVE-3009, CVE-3008) and the table ran on."""
+    cves = re.findall(r'<td class="mono">(CVE-\d{4}-\d+)</td>', _section(dense_page, "cves"))
+    assert len(cves) >= 4, "the fixture printed no CVE table"
+    texts = [_page_text(page) for page in _word_pages(rendered_pdf)]
+    heading = [i for i, text in enumerate(texts) if "the worst matches" in text.lower()]
+    assert len(heading) == 1, f"'The worst matches' is on {len(heading)} pages"
+    on_page = set(re.findall(r"CVE-\d{4}-\d+", texts[heading[0]]))
+    missing = [cve for cve in cves if cve not in on_page]
+    assert not missing, (
+        f"the CVE table ran past 'The worst matches': {missing} are on a later page")
+
+
+def test_every_page_with_a_table_row_repeats_its_column_header(rendered_pdf):
+    """Review finding 2: defect 5 was pinned only as "<thead> exists"; that cannot see a regression
+    to display:block or a wrapper that stops the header repeating. Read the printed pages instead.
+    A findings-table row names its rule id; the fragile table is the last table before section 6,
+    and its rows carry the why (judged by the scanner / listed by the site)."""
+    texts = [_page_text(page).lower() for page in _word_pages(rendered_pdf)]
+    rules = ("smb-unsigned", "no-agent", "web-panel", "telnet-open", "snmp-default", "tls-legacy",
+             "ssh-password", "printer-ipp")
+    finding_pages = [i for i, text in enumerate(texts) if any(rule in text for rule in rules)]
+    assert finding_pages, "no findings-table row was printed"
+    for i in finding_pages:
+        for word in ("problem", "level", "where", "what to do"):
+            assert word in texts[i], (
+                f"page {i + 1} carries a finding row but not the column header word {word!r}")
+    # the fragile table: from the panel caption to section 6
+    start = max(i for i, text in enumerate(texts) if "found and port-listed only" in text)
+    end = next(i for i in range(start, len(texts)) if "changes and monitoring" in texts[i])
+    fragile_pages = [i for i in range(start, end)
+                     if re.search(r"\bcam\d\d\b", texts[i])
+                     and ("judged fragile by the scanner" in texts[i]
+                          or "listed fragile by this site" in texts[i])]
+    assert fragile_pages, "no fragile-table row was printed"
+    for i in fragile_pages:
+        assert "why it was left alone" in texts[i], (
+            f"page {i + 1} carries a fragile-table row but not its column header")
+
+
+def test_the_last_page_is_not_the_sign_off_alone(rendered_pdf):
+    """Review finding 3: the sign-off could move alone to the last page. [J] This is fixture-
+    dependent: the sign-off keeps break-inside:avoid, so a different report length can still strand
+    it; this fixture's method section is long enough that it does not. The sign-off plus the running
+    header and footer is ~42 words, so a word count alone does not catch it on base: also require a
+    line of the report's own content (the generated line or the fragile-counts block) on that page."""
+    last = _page_text(_word_pages(rendered_pdf)[-1])
+    assert "sign-off" in last.lower()
+    content = [marker for marker in ("Generated ", "What the fragile counts mean",
+                                     "The exact tools this run called")
+               if marker.lower() in last.lower()]
+    assert content, "the last page holds nothing but the sign-off and its running furniture"
+    assert len(last.split()) > 40, f"the last page holds only {len(last.split())} words"
+
+
+def test_a_two_address_device_stays_inside_its_address_column(rendered_pdf):
+    """Real-report QA MF4: with white-space:nowrap the joined "a, b" address cell overprinted the
+    TYPE column. The network table is fixed: Device 16%, Address 19%, Type 33%; the address column
+    ends 35% into the 178mm text width, so no address word may cross that x. On base the second
+    address (192.0.2.201) ran past it into the Type column."""
+    pages = _word_pages(rendered_pdf)
+    page = next(page for page in pages
+                if any(w[4].startswith("192.0.2.200") for w in page["words"]))
+    edge = MARGIN + 0.35 * (210 - 32) * 72 / 25.4          # 16% + 19% of the text width
+    address = [w for w in page["words"]
+               if w[4].startswith("192.0.2.200") or w[4].startswith("192.0.2.201")]
+    assert len(address) >= 2, "the two-address device printed fewer than two address words"
+    for x0, y0, x1, y1, text in address:
+        assert x1 <= edge + 2, (
+            f"the address word {text!r} reaches x={x1:.1f}pt, past the address column's "
+            f"{edge:.1f}pt into the Type column")
+
+
+def test_the_three_points_heading_keeps_its_list(dense, tmp_path):
+    """Real-report QA MF5: page 2 ended on 'Three points for the management meeting' with its list
+    alone on the next page. The real report had a little more in "What this scan checked"; ten more
+    made-up lines reproduce that (at nine the heading and list still fit on page 2; at ten the
+    heading strands at its foot and the list starts page 3 without the .keep wrapper). (A Chrome
+    render, like the rest of this half.)"""
+    chrome, pdftotext = find_chrome(), shutil.which("pdftotext")
+    if not chrome:
+        pytest.skip("no Chrome on this machine (find_chrome() is None): set CHROME_PATH")
+    if not pdftotext:
+        pytest.skip("no pdftotext (poppler) on this machine to read the PDF's word boxes")
+    ctx = dict(dense)
+    ctx["areas"] = {**dense["areas"], "checked": list(dense["areas"]["checked"]) + [
+        {"label": f"A check that was run to the end ({i + 1})"} for i in range(10)]}
+    html, pdf = tmp_path / "report.html", tmp_path / "report.pdf"
+    html.write_text(render_main(ctx), encoding="utf-8")
+    render_pdf(html, pdf, chrome=chrome)
+    texts = [_page_text(page).lower() for page in _word_pages(pdf)]
+    heading = [i for i, text in enumerate(texts)
+               if "three points for the management meeting" in text]
+    first_point = [i for i, text in enumerate(texts)
+                   if "smb signing not required: 4 devices" in text]
+    assert heading and first_point, "the fixture printed no management points"
+    assert heading[0] == first_point[0], (
+        f"'Three points...' is on page {heading[0] + 1} but its list starts page {first_point[0] + 1}")

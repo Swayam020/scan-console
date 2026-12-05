@@ -36,6 +36,10 @@ body{font-synthesis:none;font:400 10pt/1.5 "Hanken Grotesk";color:var(--ink);bac
 .mono{font-family:var(--mono);font-size:.88em}
 .mut{color:var(--mut)}.ink2{color:var(--ink2)}
 table.net{table-layout:fixed;width:100%}table.net td{overflow-wrap:anywhere}
+{# NEXT 581 (real-report QA MF4): a device with two addresses overprinted its TYPE column: the
+   .mono address cell kept white-space:nowrap, so the joined "a, b" ran past its 19% column.
+   Let the address cell wrap inside its own column. #}
+table.net td.mono{white-space:normal}
 .guess-h{font:500 6.5pt var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--ink2)}
 b,strong{font-weight:600}
 {# section head: number tab + kicker, Gloock headline, lede #}
@@ -96,6 +100,9 @@ thead{display:table-header-group}
 .chk li:before{content:"";position:absolute;left:0;top:2.3mm;width:2.2mm;height:1.2mm;border-left:1.6px solid var(--none);border-bottom:1.6px solid var(--none);transform:rotate(-45deg)}
 .chk.no li:before{width:2.4mm;height:2.4mm;border:1.4px dashed var(--mut);border-radius:50%;transform:none;top:1.8mm}
 .note{font-size:8.5pt;color:var(--mut);margin-top:2mm}
+{# NEXT 581 (review minor 6): the cover's open-problem note sat flush on the "In this report" kick;
+   a small gap, paid for by the verdict trim below so the fixed 279mm column still fits. #}
+#count-definitions{margin-bottom:3mm}
 .sign{display:grid;grid-template-columns:repeat(3,1fr);gap:6mm;margin-top:3mm;break-inside:avoid}
 .sign div{border-top:1.2px solid var(--ink);padding-top:1.5mm;font-size:8pt;color:var(--mut);height:12mm}
 .pill svg{width:2.3mm;height:2.3mm}
@@ -111,7 +118,7 @@ b.mono,.mono b,td.mono b{font-weight:500}
 .cover .kick{border:0;margin-bottom:6mm}
 .cover .client{font:400 40pt/1.02 "Gloock";letter-spacing:-.015em}
 .cover .client span{display:block;color:var(--ink2);font-size:22pt;margin-top:2mm}
-.cover .verdict{font:400 19pt/1.25 "Gloock";margin:9mm 0 4mm;max-width:150mm}
+.cover .verdict{font:400 19pt/1.25 "Gloock";margin:6mm 0 4mm;max-width:150mm}
 .cover .kv{display:grid;grid-template-columns:repeat(3,1fr);gap:0 8mm;margin-top:6mm;border-top:1.2px solid var(--ink)}
 .cover .kv div{border-bottom:1px solid var(--rule);padding:2.4mm 0}
 .cover .kv small{display:block;font:500 6.8pt var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--mut);margin-bottom:.6mm}

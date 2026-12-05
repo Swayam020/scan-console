@@ -126,8 +126,10 @@
 <li>Inside the devices (patch level, antivirus): needs a logged-in scan, not set up</li>
 {% if network.fragile %}<li>{{ network.fragile | length | plural("fragile device") }}: left alone on purpose</li>{% endif %}
 </ul></div></div>
-{% if summary_points %}<h2 style="margin-top:2mm">Three points for the management meeting</h2><ol class="lede" style="padding-left:5mm;font-size:9pt">
-{% for point in summary_points[:3] %}<li>{{ point | client }}</li>{% endfor %}</ol>{% endif %}
+{# NEXT 581 (real-report QA MF5): the heading and its list are kept together, the same .keep
+   wrapper defect 4 uses; a heading alone at the foot of page 2 read as a broken page. #}
+{% if summary_points %}<div class="keep"><h2 style="margin-top:2mm">Three points for the management meeting</h2><ol class="lede" style="padding-left:5mm;font-size:9pt">
+{% for point in summary_points[:3] %}<li>{{ point | client }}</li>{% endfor %}</ol></div>{% endif %}
 </section>
 
 {# ---------------------------------------------------------------- page 3: fix first #}
@@ -316,12 +318,13 @@ annotated is unknown:</p>
    of "Not identified yet", under their own heading, so no reason reads as a device type. #}
 {% if network.unknown_reasons %}<div class="nums" style="font-size:9pt;margin-top:2mm" id="unknown-why"><h4>{{ network.unknown_heading }}</h4>
 {% for why, n in network.unknown_reasons %}<div class="r" style="padding:1.4mm 0"><div>{{ why }}</div><div class="mono">{{ n }}</div></div>{% endfor %}</div>{% endif %}</div></div>
-<div><h3>Left alone on purpose <span>{{ network.fragile | length | plural("fragile device") }}, never probed</span></h3>
+<div><h3>Left alone on purpose <span>{{ network.fragile | length | plural("fragile device") }}, port-listed only</span></h3>
 <p class="note" style="margin-top:0">{{ network.fragile_means }}</p>
 {% if network.fragile_with_level %}<p class="note" id="fragile-panel-note">{{ network.fragile_with_level }} of these {{ network.fragile | length }} devices have a finding and are counted at that level in Your network; {{ network.fragile_no_level }} had no finding.</p>{% endif %}
 {# NEXT 581 (defects 5, 6b, 8): the ONE fragile table of this document. Its header row repeats when
-   it runs over a page; the why says who decided (the site's list or the scanner). "16 fragile
-   devices, never probed" is a different set from the 16 devices with an open problem in Fix first. #}
+   it runs over a page; the why says who decided (the site's list or the scanner). The "N fragile
+   devices, port-listed only" heading is a different set from the N devices with an open problem in
+   Fix first. #}
 {% if network.fragile %}<table><thead><tr><th>Device</th><th>Why it was left alone</th></tr></thead><tbody>{% for d in network.fragile %}<tr><td><b>{{ d.name }}</b><br><span class="mono mut">{{ d.id }}</span></td><td class="ink2">{{ d.why }}{% if d.worst != "fragile" %}<br>{{ parts.sev(d.worst, d.worst_word) }}{% endif %}</td></tr>{% endfor %}</tbody></table>{% endif %}
 <p class="note">{{ services | length | plural("open service") }} answered on the network; each is listed, with the devices it answered on, in Appendix B of the annex.</p>
 {# NEXT 363: a pointer to the annex's web-service table; a count only, never the hosts' own text (URL, title, server) here #}

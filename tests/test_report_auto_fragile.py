@@ -74,7 +74,7 @@ def test_an_address_on_both_counts_as_site(tmp_path):
     ctx, page = build(tmp_path, auto=both)
     assert ("1 host(s) on the site's fragile list and 0 host(s) the scanner judged fragile"
             in method_text(page))
-    assert "Treated as fragile automatically" not in page      # nothing auto left to list
+    assert "auto-fragile-pointer" not in page      # nothing auto left to point at (NEXT 581)
     assert ctx["method"]["auto_fragile"]["rows"] == []
 
 
@@ -185,7 +185,7 @@ def test_the_section_lists_address_signature_fact_and_probes_not_run(tmp_path):
 @pytest.mark.parametrize("auto", [{}, None])
 def test_section_absent_for_an_empty_or_unrecorded_set(tmp_path, auto):
     kw = {} if auto is None else {"auto": auto}
-    assert "Treated as fragile automatically" not in build(tmp_path, **kw)[1]
+    assert "auto-fragile-pointer" not in build(tmp_path, **kw)[1]
 
 
 def test_a_run_before_1_2_keeps_the_one_count_sentence(tmp_path):

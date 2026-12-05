@@ -48,7 +48,7 @@ def test_229_a_device_with_one_fragile_address_names_it_and_is_not_called_never_
     fig = re.findall(r'data-figure="fragile">.*?<div class="v[^"]*">\s*([^<]*?)\s*</div>', main, re.S)
     assert fig == ["0"], fig
     out = _text(main[:main.index('id="method"')])
-    assert "Left alone on purpose 0 fragile devices, never probed" in out                     # p6's list is empty too (P1's p6 half)
+    assert "Left alone on purpose 0 fragile devices, port-listed only" in out                 # p6's list is empty too (P1's p6 half)
     out = out.replace(FRAGILE_MEANS, "")                                 # the legend (glance + p6), same at any value
     assert "fragile, not probed" not in out and "never probed for versions" not in out
     assert f"These counts leave out what was not probed. {PARTLY}" in ctx["summary_points"]   # p2 shows 3 points (B3)

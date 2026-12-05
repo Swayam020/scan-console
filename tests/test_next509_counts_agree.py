@@ -146,7 +146,7 @@ def test_partly_fragile_devices_are_named_apart_from_whole_ones(tmp_path, site):
     assert ("11 more devices had only some addresses left alone; the fragile rule did not hold back "
             "their other addresses.") in _text(_section(render_main(ctx), "glance"))
     lines = ctx["fragile_counts"]
-    assert "7 fragile devices with every address left alone" in lines[0]
+    assert "7 fragile devices found in this run with every address left alone" in lines[0]
     assert "11 more devices with only some addresses left alone (11 addresses)" in lines[0]
 
 
@@ -202,17 +202,23 @@ def test_the_partly_line_never_claims_the_other_addresses_were_checked(tmp_path,
 
 
 def test_the_stage_counts_are_addresses_not_devices(tmp_path, site):
+    from scanengine.report import COUNT_LABELS
     ctx = _run(tmp_path)
     lines = ctx["fragile_counts"]
-    assert "18 fragile devices with every address left alone" in lines[0]
+    assert "18 fragile devices found in this run with every address left alone" in lines[0]
     assert "19 addresses judged fragile by the scanner" in lines[1]
-    assert "17 fragile addresses with open ports skipped by the versions step" in lines[2]
+    # NEXT 581 (SF7): the versions step's count is the stage table's own; it is not repeated here.
+    assert not any("skipped by the versions step" in line for line in lines)
     assert "Addresses are not devices: one device can have several addresses." in lines
+    # NEXT 581 (SF6): the versions step skips fragile ADDRESSES; the label must say so.
+    assert COUNT_LABELS["fragile_skipped"] == ("fragile address skipped", "fragile addresses skipped")
     page = _text(render_main(ctx))
     assert "19 addresses judged fragile by the scanner" in page
-    assert "17 fragile addresses with open ports skipped by the versions step" in page
+    assert "17 fragile addresses skipped" in page
+    assert "fragile devices skipped" not in page
     # our own new lines never name the raw run.json keys (the stage table's raw key=value dump is D4's item)
     block = page[page.index("What the fragile counts mean"):]
+    assert "skipped by the versions step" not in block
     assert "auto_fragile" not in block and "fragile_skipped" not in block
 
 
