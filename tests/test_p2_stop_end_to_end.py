@@ -56,7 +56,7 @@ class Rig:
 
     def start(self, env: dict | None = None) -> SimpleNamespace:
         """This console's own run of `kind` with these fake knobs, waited on until the state says
-        it can be stopped."""
+        it can be stopped and the engine has recorded its tool in tool-pgids (NEXT 580)."""
         assert wait_until(lambda: self.manager._active is None, WAIT), "the slot is still held"
         if self.kind == "classic":
             self.classic.env = {"FAKE_RUNS": str(self.runs), **(env or {})}
@@ -111,7 +111,7 @@ def stop_click(rig, run_id):
     t, out = in_thread(lambda: rig.post(action="stop", run=run_id))
     t.join(WAIT)
     assert not t.is_alive(), f"the stop never came back: state {rig.state()}"
-    assert out, f"the stop raised, no reply: state {rig.state()}"
+    assert out, f"the stop raised, no reply: {out.error!r}; state {rig.state()}"
     return out[0]
 
 
@@ -162,6 +162,8 @@ def test_a_double_stop_is_one_sigint(kind, rig_of, sent):
         t.start()
     for t in threads:
         t.join(60)
+    assert not any(t.is_alive() for t in threads), \
+        f"a stop click never came back: answers {[r.status_code for r in answers]}"
     codes = sorted(r.status_code for r in answers)
     assert codes == [202, 409], [r.text for r in answers]
     refused = next(r for r in answers if r.status_code == 409)

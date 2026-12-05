@@ -95,6 +95,18 @@ def wait_until(predicate, timeout: float = 5.0) -> bool:
     return bool(predicate())
 
 
+def tool_recorded(run_dir: Path) -> bool:
+    """Whether the run's tool-pgids holds a recorded tool group yet: the engine creates the file
+    before it writes the pgid, so existence is not the event (NEXT 580). A line counts as the
+    product's `_pgid` counts one — ASCII digits only, a value above zero — so an empty file, junk,
+    `0` or a non-ASCII digit is no record."""
+    try:
+        lines = (run_dir / "tool-pgids").read_bytes().decode("ascii", "replace").split()
+    except FileNotFoundError:
+        return False
+    return any(x.isascii() and x.isdigit() and int(x) > 0 for x in lines)
+
+
 ENGINE_TIMEOUT = 120.0                  # s: a python fake engine's hang guard, never a speed bound (NEXT 560)
 
 
@@ -412,7 +424,7 @@ def test_stop_sigsint_the_engine_and_its_tool_group_goes_with_it(harness, runs_r
     h = harness()
     h.manager.start(request())
     run_dir = runs_root / SITE / RUN_ID
-    assert wait_until(lambda: (run_dir / "tool-pgids").is_file()), "no tool group was recorded"
+    assert wait_until(lambda: tool_recorded(run_dir)), "no tool group was recorded"
     tool_pgid = int((run_dir / "tool-pgids").read_text().split()[0])
     engine_pid = int((run_dir / "engine.pid").read_text())
     assert alive(tool_pgid)
@@ -427,7 +439,7 @@ def test_stop_forces_a_kill_when_the_engine_ignores_sigint(harness, runs_root):
     h = harness(env={"FAKE_IGNORE_SIGINT": "1"}, stop_grace=1)
     h.manager.start(request())
     run_dir = runs_root / SITE / RUN_ID
-    assert wait_until(lambda: (run_dir / "tool-pgids").is_file()), "no tool group was recorded"
+    assert wait_until(lambda: tool_recorded(run_dir)), "no tool group was recorded"
     tool_pgid = int((run_dir / "tool-pgids").read_text().split()[0])
     engine_pid = int((run_dir / "engine.pid").read_text())
     began = time.time()
@@ -448,7 +460,7 @@ def test_a_forced_stop_reaches_a_tool_that_started_after_the_stop_began(harness,
     h = harness(env={"FAKE_IGNORE_SIGINT": "1", "FAKE_LATE_TOOL": "0.3"}, stop_grace=1)
     h.manager.start(request())
     run_dir = runs_root / SITE / RUN_ID
-    assert wait_until(lambda: (run_dir / "tool-pgids").is_file()), "no tool group was recorded"
+    assert wait_until(lambda: tool_recorded(run_dir)), "no tool group was recorded"
 
     def pgids() -> list[int]:
         return [int(line) for line in (run_dir / "tool-pgids").read_text().split()]
@@ -643,7 +655,7 @@ def test_stop_a_real_run_whose_engine_was_killed_externally(harness, runs_root):
     h = harness()
     h.manager.start(request())
     run_dir = runs_root / SITE / RUN_ID
-    assert wait_until(lambda: (run_dir / "tool-pgids").is_file(), 15), "no tool group was recorded"
+    assert wait_until(lambda: tool_recorded(run_dir), 15), "no tool group was recorded"
     tool_pgid = int((run_dir / "tool-pgids").read_text().split()[0])
     engine_pid = int((run_dir / "engine.pid").read_text())
     os.kill(engine_pid, signal.SIGKILL)

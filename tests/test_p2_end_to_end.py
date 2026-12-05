@@ -70,7 +70,7 @@ def stop_from_the_run_page(kind, rig_of, sent, *, knobs=None, phase=None):  # no
         t, out = in_thread(lambda: rig.post(action="stop", run=run.run_id))
         t.join(WAIT)
     assert not t.is_alive(), f"the stop never came back: state {rig.state()}"
-    assert out, f"the stop raised, no reply: state {rig.state()}"
+    assert out, f"the stop raised, no reply: {out.error!r}; state {rig.state()}"
     r = out[0]
     assert r.status_code == 202, r.text
     assert r.json() == {"stopped": run.run_id, "status": "stopped"}

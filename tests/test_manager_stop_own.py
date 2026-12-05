@@ -28,7 +28,7 @@ from app.manager import ScanManager
 from app.quickstart_launch import call_paths
 from scanengine.run import RunState, StageState
 from test_manager import (CLOCK, OTHER_SITE, SITE, STARTED, alive, harness, plant_run,  # noqa: F401
-                          request, runs_root, wait_until)
+                          request, runs_root, tool_recorded, wait_until)
 from test_manager_quickstart import QDIR, call, plants, qs, wait_run  # noqa: F401
 
 KINDS = pytest.mark.parametrize("kind", ["classic", "quickstart"])
@@ -211,23 +211,29 @@ def tool_pgids(run_dir: Path) -> list[int]:
     return [int(x) for x in (run_dir / "tool-pgids").read_text().split() if x.isdigit()]
 
 
-def tool_recorded(run_dir: Path) -> bool:
-    """Whether the run's tool-pgids holds a recorded group yet: the engine creates the file before
-    it writes the pgid, so existence is not the event (NEXT 580)."""
-    try:
-        return bool(tool_pgids(run_dir))
-    except FileNotFoundError:
-        return False
-
-
 def run_state(run_dir: Path) -> str:
     return json.loads((run_dir / "run.json").read_text())["state"]
 
 
+class Results(list):
+    """A thread call's return values, plus the exception it raised when it raised (NEXT 580 N-4):
+    the fail-closed assert can name the exception instead of leaving it to pytest's unhandled-thread
+    warning."""
+    error: BaseException | None = None
+
+
 def in_thread(fn, *args):
-    """Run fn in a thread; returns (thread, results list)."""
-    out: list = []
-    t = threading.Thread(target=lambda: out.append(fn(*args)), daemon=True)
+    """Run fn in a thread; returns (thread, results list). An exception the call raised is kept in
+    `results.error` and the list stays empty, so the caller's named assert can show it."""
+    out = Results()
+
+    def run():
+        try:
+            out.append(fn(*args))
+        except Exception as exc:                  # noqa: BLE001 — the assert names it, never swallows it
+            out.error = exc
+
+    t = threading.Thread(target=run, daemon=True)
     t.start()
     return t, out
 
@@ -280,6 +286,7 @@ def test_stop_own_never_touches_a_run_this_console_did_not_start(qs, plants, run
     script_id = "20261101_090000"
     engine = plants.script_form(runs_root, OTHER_SITE, script_id)       # a CLI run, live, with a tool
     their_tools = tool_pgids(runs_root / OTHER_SITE / script_id)
+    assert their_tools, "the planted run recorded no tool"
     caller = plants.module_form()                                       # a live quickstart call ...
     marker_id = "20261101_080000"
     marker = call_paths(runs_root, marker_id).pid                       # ... its marker in .quickstart/
@@ -383,6 +390,8 @@ def test_no_stop_before_it_is_stoppable(qs, runs_root, owned, sent, tmp_path):
     hold.touch()
     wait_run(run.run_dir)
     assert wait_until(lambda: o.m.quickstart_phase()["stoppable"], WAIT)
+    assert wait_until(lambda: tool_recorded(run.run_dir), WAIT), \
+        "the engine never recorded its tool in tool-pgids"
     assert o.m.stop_own(run.run_id) == "stopped"
     o.finished()
 
@@ -413,6 +422,8 @@ def test_no_stop_before_it_is_stoppable(qs, runs_root, owned, sent, tmp_path):
         assert o.m.quickstart_phase()["stoppable"] is False
         wait_run(run.run_dir)
         assert wait_until(lambda: o.m.quickstart_phase()["stoppable"], WAIT)
+        assert wait_until(lambda: tool_recorded(run.run_dir), WAIT), \
+            "the engine never recorded its tool in tool-pgids"
         assert o.m.stop_own(run.run_id) == "stopped", kind
         o.finished()
 
@@ -488,7 +499,7 @@ def stop_watching(m: ScanManager, run_id: str, seen: list) -> SimpleNamespace:
     t, out = in_thread(m.stop_own, run_id)
     t.join(WAIT)
     assert not t.is_alive(), f"the stop never came back: phases {list(seen)}"
-    assert out, f"the stop raised, no result: phases {list(seen)}"
+    assert out, f"the stop raised, no result: {out.error!r}; phases {list(seen)}"
     return SimpleNamespace(result=out[0], phases=list(seen), took=time.monotonic() - began)
 
 
@@ -589,6 +600,8 @@ def test_a_stopped_quickstart_call_is_not_a_no_answer(qs, runs_root, sent, monke
         time.sleep(0.02)
     t.join(max(0.0, deadline - time.monotonic()))
     assert not t.is_alive(), f"the stop never came back: state {o.m.quickstart_phase()}"
+    assert out, f"the stop raised, no result: {out.error!r}; state {o.m.quickstart_phase()}"
+    o.finished()
     assert out == ["stopped"]
     assert no_answer == [], "a stopped call read as one that stopped before answering"
     assert o.m.last_error is None
@@ -600,6 +613,7 @@ def test_a_stopped_quickstart_call_is_not_a_no_answer(qs, runs_root, sent, monke
     t, out = in_thread(o.m.stop_own, run.run_id)
     t.join(WAIT)
     assert not t.is_alive(), f"the stop never came back: state {o.m.quickstart_phase()}"
+    assert out, f"the stop raised, no result: {out.error!r}; state {o.m.quickstart_phase()}"
     assert out == ["stopped"]
     o.finished()
     assert wait_until(lambda: o.m.last_answer is not None, WAIT), "the answering call's answer was never held"
@@ -645,6 +659,8 @@ def test_phase_carries_kind_stoppable_stopping(kind, qs, plants, runs_root, owne
         hold.touch()
         wait_run(run.run_dir)
         assert wait_until(lambda: o.m.quickstart_phase()["stoppable"], WAIT)
+        assert wait_until(lambda: tool_recorded(run.run_dir), WAIT), \
+            "the engine never recorded its tool in tool-pgids"
         assert o.m.stop_own(run.run_id) == "stopped"
         o.finished()
     else:                                                             # a classic slot, no folder yet
