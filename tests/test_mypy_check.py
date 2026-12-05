@@ -156,3 +156,10 @@ def test_main_without_targets_uses_pyproject_files(tmp_path):
     assert mc.main(["--root", str(root), "--baseline", str(baseline), "--init"]) == 0
     assert json.loads(baseline.read_text())["files"] == {"app/a.py": {"return-value": 1}}
     assert mc.main(["--root", str(root), "--baseline", str(baseline)]) == 0
+
+
+def test_safety_files_carry_no_mypy_errors():
+    """NEXT 519b (pen RED test): the four safety files reach zero mypy errors; the baseline keeps no counts."""
+    baseline = json.loads((Path(__file__).resolve().parents[1] / "mypy-baseline.json").read_text())
+    left = {f: c for f, c in baseline["files"].items() if any(c.values())}
+    assert not left, f"mypy errors still in the baseline: {left}"

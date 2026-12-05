@@ -1,37 +1,5 @@
 {
- "files": {
-  "app/manager.py": {
-   "arg-type": 3,
-   "index": 1,
-   "operator": 1,
-   "return-value": 1,
-   "union-attr": 3
-  },
-  "scanengine/cli.py": {
-   "arg-type": 3,
-   "assignment": 2,
-   "index": 2,
-   "union-attr": 25,
-   "var-annotated": 1
-  },
-  "scanengine/guard.py": {
-   "arg-type": 2,
-   "assignment": 11,
-   "attr-defined": 2,
-   "dict-item": 3,
-   "index": 2,
-   "operator": 4,
-   "union-attr": 3,
-   "var-annotated": 1
-  },
-  "scanengine/pipeline.py": {
-   "arg-type": 3,
-   "assignment": 6,
-   "attr-defined": 9,
-   "dict-item": 1,
-   "union-attr": 1
-  }
- },
+ "files": {},
  "follow_imports": "silent",
  "python_version": "3.13",
  "targets": [

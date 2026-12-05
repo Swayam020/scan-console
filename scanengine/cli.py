@@ -177,6 +177,7 @@ import urllib.request
 from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
+from typing import cast
 
 # NEXT 520 (move only): the command modules below import these for themselves; they stay bound on
 # scanengine.cli as `import X as X` re-exports because tests and app code use the module objects through
@@ -208,8 +209,8 @@ from scanengine.run import (COUNTS_NOT_SHOWN, PROBLEM_STATES, RUN_ID_RE, RunStat
                             private_mkdir, scanner_route_for)
 from scanengine.scope import NameMap, host_bits_refusal, load_cidrs
 from scanengine.scope import link_edges as scope_link_edges
-from scanengine.site import (NAME_RE, Retention, Site, SiteError, load_site, scope_sha256,
-                             sites_dir)
+from scanengine.site import (AnalystConfig, NAME_RE, Retention, Site, SiteError, load_site,
+                             scope_sha256, sites_dir)
 from scanengine.sitelock import PRINT_ORPHAN_HINT, LockHeld, acquire, acquire_print
 from scanengine.stages import StageContext, discover, ports, versions
 
@@ -474,13 +475,14 @@ def cmd_run(args) -> int:
         # deny, fragile, intensity, statement, host). Every problem is printed; nothing below runs
         # until there are none.
         now = datetime.now().astimezone()
-        auth, problems = authority.free_authority(site, scope, now)
+        free_auth, problems = authority.free_authority(site, scope, now)
         for problem in problems:
             _refused(problem)
         if problems:
             return 2
-        if auth is None:                            # no authority and no reason: still a refusal
+        if free_auth is None:                       # no authority and no reason: still a refusal
             return _refused(FREE_NOT_JUDGED)
+        auth = free_auth                            # narrowed here, so every read below is one authority
         (judged,) = auth.ranges
         if target_range is None:
             target_range = judged                   # the run's one range is the judged CIDR [R:M1]
@@ -545,15 +547,15 @@ def cmd_run(args) -> int:
     if names:
         named = resolve_targets(names, scope, resolve=resolver, patterns=site.host_patterns(),
                                 exclude=mine, edges=scope_link_edges(links))
-        for refusal in named.refused_names:
-            _refused(f"scan: target {refusal['name']} refused: {refusal['reason']}")
+        for refused_name in named.refused_names:
+            _refused(f"scan: target {refused_name['name']} refused: {refused_name['reason']}")
         if not named.ok:
             return 2
         scope = scope.with_names(named.name_map())
     label = resolve.run_target_label(target_range, names)
     window = baseline.path(site.baseline_file)
     if site.baseline_file is not None and not args.no_baseline and \
-            (not window.parent.is_dir() or not os.access(window.parent, os.W_OK)):
+            (window is None or not window.parent.is_dir() or not os.access(window.parent, os.W_OK)):
         # a scan without its baseline window looks like an incident, so refuse before starting
         return _refused(f"baseline file {window} is not writable; fix it or pass --no-baseline")
     infos = tools.inventory(probe=True)
@@ -614,15 +616,15 @@ def cmd_run(args) -> int:
         # run's acknowledgement in their place (D-24a)
         by = ({"authorisation": auth.id, "authorisation_checksum": auth.checksum} if free
               else {"engagement": auth.id, "engagement_checksum": auth.checksum})
-        audit_extra = {"site": site.name, **by, "scope_sha256": scope_hash,
-                       "profile_sha256": profile_sha}
+        audit_extra: dict[str, object] = {"site": site.name, **by, "scope_sha256": scope_hash,
+                                          "profile_sha256": profile_sha}
         if named is not None:
             # which name answered to which address, on every audit line; not `targets`, the key the
             # guard's own ALLOWED record uses for the call's targets (guard merges record over extra)
             audit_extra["name_targets"] = {t.name: list(t.addresses) for t in named.items}
         # which address to ask the routing table about, so run.json says which interface this run leaves
         # by: the range's first in-scope address, or a name run's first resolved one (no range to ask)
-        probe = targets[0] if targets else named.addresses()[0]
+        probe = targets[0] if targets else cast(resolve.Targets, named).addresses()[0]
         scanner_src, scanner_dev = scanner_route_for(probe)    # one `ip route get`: source address + interface
         state = RunState(id=run_dir.name, range=label, profile=args.profile, started=now_iso(),
                          scanner_ip=scanner_src,
@@ -707,18 +709,19 @@ def cmd_run(args) -> int:
                            # None = no budget, today's run; pipeline.BUDGET_STAGES
                            time_budget_s=effective_time_budget(site.time_budget_s, auth.time_budget_s))
         if not args.no_baseline:
-            notes = [baseline.SMB_ANON_NOTE] if "smb" in selected else None
+            baseline_notes = [baseline.SMB_ANON_NOTE] if "smb" in selected else None
             baseline.append_start(state.id, state.scanner_ip, label, args.profile,
                                   _site_clock(state.started, site),
                                   tz_label=site.tz_label(now), site=site.name, path=site.baseline_file,
-                                  notes=notes)
+                                  notes=baseline_notes)
         install_stop_handler(guard)
         try:
             state = run_pipeline(state, ctx, _oui_table())
         finally:
             guard.sweep_nuclei_raw(running_too=True)    # NEXT 361 r1: the run's end, however it ended
         if not args.no_baseline:
-            baseline.mark_end(state.id, _site_clock(state.finished, site), path=site.baseline_file)
+            # run_pipeline set `finished` before it returned (pipeline.py: the last save), so it is a stamp here
+            baseline.mark_end(state.id, _site_clock(cast(str, state.finished), site), path=site.baseline_file)
     finally:
         lock.release()                              # a killed engine drops it with its fd
     for name, s in state.stages.items():
@@ -972,6 +975,7 @@ def cmd_export_cves(args) -> int:
     text, error = cves_csv(Path(args.run_dir))
     if error:
         return _refused(error)
+    text = cast(str, text)          # cves_csv: either the CSV text or the one refusal line, never both
     if args.out:
         with open(args.out, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
@@ -1271,7 +1275,8 @@ def cmd_quickstart(args) -> int:
     if args.site_per_network:                    # QSPN-KEYS-25N: on every flag-mode object, on none without
         out.update(cover=None, cover_new=None)
     real = sys.stdout
-    _REFUSALS = refusals = []
+    refusals: list[str] = []
+    _REFUSALS = refusals
     try:
         with _stdout_to_stderr():
             try:
@@ -1514,7 +1519,8 @@ def _site_per_network(args, out: dict | None) -> int:
         return _refused(f"quickstart: {selection.reason}; nothing written")
     notes: tuple[str, ...] = ()
     free = None                      # the key, computed once when --use-site no longer applies
-    if args.use_site is not None and not (selection.kind == "exact" and selection.winner.site == args.use_site):
+    if args.use_site is not None and not (
+            selection.kind == "exact" and cast(sitecover.CoverItem, selection.winner).site == args.use_site):
         listed = {i.site for i in selection.items} if selection.kind == "list" else set()
         if args.use_site not in listed:
             # on the none path too: a --use-site that no longer applies is never silently replaced by a scan of another site, and its
@@ -1524,8 +1530,8 @@ def _site_per_network(args, out: dict | None) -> int:
             if selection.kind == "exact":
                 if args.use_site not in {i.site for i in selection.others}:   # no such covering site: choose again
                     return _cover_ask(args, out, host, network, sitecover.order_items(selection.items), note=note)
-                notes = (f"--use-site {args.use_site} not used: site {selection.winner.site} is the confirmed "
-                         f"site for this network and gateway",)
+                notes = (f"--use-site {args.use_site} not used: site {cast(sitecover.CoverItem, selection.winner).site} "
+                         f"is the confirmed site for this network and gateway",)
                 args = argparse.Namespace(**dropped)
             elif selection.kind == "none":                    # nothing to list: the normal screen, line without it
                 free = sitekey.free_key(sites_dir(), runs_dir(), network.cidr, network.gateway_mac)   # once, reused below
@@ -1538,11 +1544,11 @@ def _site_per_network(args, out: dict | None) -> int:
                                 if args.use_site is not None and args.use_site not in {i.site for i in selection.items}
                                 else None))
     if selection.kind == "exact":    # the one confirmed site for this network and gateway: used as it stands
-        w = selection.winner
+        w = cast(sitecover.CoverItem, selection.winner)
         also = tuple(line for i in selection.others for line in (
             f"  also covers this network, not used: {i.site} ({', '.join(i.allow) or 'unreadable'})",
             *_warning(i, set(w.deny), set(w.fragile))))
-        return _scan_site(args, out, host, network, selection.winner.site, write_scope=False, extra=also, notes=notes)
+        return _scan_site(args, out, host, network, w.site, write_scope=False, extra=also, notes=notes)
     key = free or sitekey.free_key(sites_dir(), runs_dir(), network.cidr, network.gateway_mac)
     if key is None:
         return _refused(f"quickstart: too many sites for this network ({sitekey.MAX_N + 1} keys are in "
@@ -1771,7 +1777,8 @@ def _analyst_models(site: Site) -> list:
     client does (`scanengine/analyst_prompt.py:62-66`); an HTTP answer is refused in the words that
     client gives one, which is what lets the doctor tell a route it does not support from an
     endpoint that is not there."""
-    cfg = site.analyst
+    # doctor._analyst_check calls this probe only for a site with an analyst block (site.analyst not None)
+    cfg = cast(AnalystConfig, site.analyst)
     headers = {}
     if cfg.api_key_file is not None:
         headers["Authorization"] = f"Bearer {cfg.api_key_file.read_text(encoding='utf-8').strip()}"
@@ -1815,7 +1822,9 @@ def cmd_doctor(args) -> int:
     d = descriptor if descriptor is not None else environment.load(site.dir)
     # The two probes are built lazily, inside the doctor's own try: building a connector is the
     # session's cost, and a site whose manager will not answer owes a gap line and not a crash.
-    siem_agents = (lambda: siem.for_site(site).agents()) if args.probe else None
+    # doctor._siem_check calls this probe only when siem.type is not "none" (site.py: "wazuh" or "none"),
+    # so for_site returns its Wazuh connector there
+    siem_agents = (lambda: cast(siem.Siem, siem.for_site(site)).agents()) if args.probe else None
     analyst_probe = (lambda: _analyst_models(site)) if args.probe else None
     # Everything the doctor is asked to date or to call is handed over, never looked up beside it:
     # the inventory this run would use, the KB store the vulns step would read, this site's

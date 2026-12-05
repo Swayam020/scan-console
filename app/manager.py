@@ -45,7 +45,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal, Protocol, cast
 
 from app import quickstart_launch
 from app.console import unreadable_row
@@ -84,18 +84,18 @@ def sweep_run_raw(runs_root: Path, run_dir: Path) -> int:
                   "args": [target[:200]], "reason": reason, "by": "console"}
         try:
             audit_append(runs_root / run_dir.parent.name / "audit.jsonl", record)
-        except Exception:                                  # noqa: BLE001 — an audit that cannot be written never raises
+        except Exception:  # noqa: BLE001  # broad: an audit line that cannot be written only warns; it never aborts the sweep or a stop
             LOG.warning("run %s: a SCRUB-FAILED line could not be written", run_dir.name)
 
     def scrub(path: Path) -> None:
         try:
             _guard.scrub_raw_output(path)
-        except Exception as exc:                           # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001  # broad: a scrub failure of one file becomes its SCRUB-FAILED audit line; the sweep goes on
             audit(str(path), f"the raw exchange could not be dropped from the output: {exc}")
     try:
         _guard.sweep_listed(run_dir, scrub,
                             failed=lambda rel, exc: audit(rel, f"a listed output path could not be read: {exc}"))
-    except Exception:                                      # noqa: BLE001 — a sweep never aborts a stop or a reap
+    except Exception:  # noqa: BLE001  # broad: a failed sweep never aborts a stop or a reap; the failure is logged
         LOG.exception("run %s: the raw-output sweep failed", run_dir.name)
     return len(failed)
 
@@ -117,7 +117,7 @@ def record_run_raw(runs_root: Path, run_dir: Path, lock=None) -> None:
             if new != counts:
                 web.counts = new
                 state.save(run_dir)
-    except Exception:                                      # noqa: BLE001 — an unreadable run.json: the audit lines stand
+    except Exception:  # noqa: BLE001  # broad: an unreadable run.json never aborts cleanup; the audit lines already written stand
         LOG.warning("run %s: the raw-output count could not be written to run.json", run_dir.name)
 
 # SAFETY NEXT 162 (pen 22:01): the client's LAN console is its own process with its own manager, so it never sees this
@@ -669,7 +669,7 @@ def _tools_launched(run_dir: Path) -> bool:
     a line, or cannot be read, or the check itself fails (fail closed). Never raises."""
     try:
         lines = _tool_pgid_read(run_dir)
-    except Exception:                                      # noqa: BLE001 — cannot tell: launched
+    except Exception:  # noqa: BLE001  # broad: cannot tell means launched=True: the left-tool check keeps its refusal (fail closed)
         return True
     return lines is None or bool(lines)
 
@@ -686,7 +686,7 @@ def _tool_pgid_junk(run_dir: Path) -> list[str]:
     return list(dict.fromkeys(line for line in _tool_pgid_lines(run_dir) if _pgid(line) is None))
 
 
-def _tool_exes(tools: dict) -> set[str]:
+def _tool_exes(tools: dict | None) -> set[str]:
     """Every binary path the run recorded in run.json, resolved the way /proc resolves an exe. A
     `tools` that is not a mapping (a hand-edited or torn run.json: null, a list) records none."""
     exes = set()
@@ -707,7 +707,7 @@ def _is_run_tool(pgid: int, exes: set[str]) -> bool:
     if _proc_exe(pgid) in exes:
         return True
     argv = _proc_argv(pgid)
-    return bool(argv) and len(argv) > 1 and os.path.realpath(argv[1]) in exes
+    return argv is not None and len(argv) > 1 and os.path.realpath(argv[1]) in exes
 
 
 def _leads_as_run_tool(pgid: int, exes: set[str]) -> bool:
@@ -805,7 +805,8 @@ def kill_tool_groups(run_dir: Path, tools: dict | None,
             killed.append(pgid)
         else:
             rest.append(pgid)
-    proved, maybe = set(), set()
+    proved: set[int] = set()
+    maybe: set[int] = set()
     if rest:                                   # one /proc pass for every remaining group
         scan = [pgid for pgid in rest if _group_maybe_alive(pgid)]
         if scan:
@@ -1198,7 +1199,8 @@ class ScanManager:
         with self._lock:
             held = self.last_answer
             obj = held.get("object") if isinstance(held, dict) else None
-            if not (isinstance(answer, str) and isinstance(obj, dict) and answer == held.get("run_id")
+            if not (isinstance(held, dict) and isinstance(answer, str) and isinstance(obj, dict)
+                    and answer == held.get("run_id")
                     and obj.get("status") in ("ask", "choose") and self._active is None):
                 raise StaleAnswer()
             self.last_answer = None
@@ -1214,7 +1216,7 @@ class ScanManager:
             return {"remove": (), "use_site": None, "new_site": False, "token": None}
         held = self.last_answer
         obj = held.get("object") if isinstance(held, dict) else None
-        if not isinstance(obj, dict):
+        if not isinstance(held, dict) or not isinstance(obj, dict):   # no held answer, or one without an object
             raise StaleAnswer()
         status, cover = obj.get("status"), obj.get("cover")
         remove = tuple(held.get("remove") or ())
@@ -1332,7 +1334,7 @@ class ScanManager:
         exited_site = self._site_before_reap(run_id, proc.pid)
         try:
             proc.wait()
-        except Exception:                                  # noqa: BLE001 — a watcher must not die
+        except Exception:  # noqa: BLE001  # broad: a watcher must not die; an unknown wait error leaves the slot busy (fail closed)
             LOG.exception("quickstart call %s: waiting for the child failed", run_id)
             if proc.poll() is None:
                 return                  # it may still run: the slot stays, never freed on an error
@@ -1346,7 +1348,7 @@ class ScanManager:
                 flocked = self._enter_slot_flock(stack, run_id)
                 with stack:
                     held = self._read_own_call_locked(slot, paths, exited_site, flocked)
-            except Exception:                              # noqa: BLE001 — a watcher must not die
+            except Exception:  # noqa: BLE001  # broad: a watcher must not die; the slot is freed and no answer held, never a raise
                 LOG.exception("quickstart call %s: reading its answer failed", run_id)
             finally:
                 if self._active is slot:
@@ -1371,7 +1373,7 @@ class ScanManager:
             if state is None or state.state != "running" or not self._tools_gone(run_dir):
                 return
             record_run_raw(self.runs_root, run_dir, self._state_write)
-        except Exception:                                  # noqa: BLE001 — a watcher must not die
+        except Exception:  # noqa: BLE001  # broad: a watcher must not die; the died-alone sweep is best effort and only logged
             LOG.exception("run %s: the died-alone sweep failed", run_id)
 
     def _enter_slot_flock(self, stack: ExitStack, run_id: str) -> bool:
@@ -1428,7 +1430,7 @@ class ScanManager:
         is None. None too when the pid is no child of this process, or the check fails at all."""
         try:
             os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
-        except Exception:                                  # noqa: BLE001 — no match, never a raise
+        except Exception:  # noqa: BLE001  # broad: a failed waitid check is no match (None), never a raise out of the watcher
             return None
         return self._site_by_pid(run_id, pid)
 
@@ -1511,12 +1513,12 @@ class ScanManager:
             tools = state.tools if state is not None else None
             lines = _tool_pgid_read(run_dir)
             pgids = [pgid for pgid in map(_pgid, lines or []) if pgid is not None]
-            if (not isinstance(tools, dict) or lines is None or len(pgids) != len(lines)
+            if (state is None or not isinstance(tools, dict) or lines is None or len(pgids) != len(lines)
                     or (launched and not lines) or (pgids and not _tool_exes(tools))):
                 return TOOLS_UNCHECKED
             return TOOL_LEFT_RUNNING if _live_tool_groups(run_dir, tools, pgids,
                                                           started=state.started) else None
-        except Exception as exc:                           # noqa: BLE001 — cannot tell: keep it
+        except Exception as exc:  # noqa: BLE001  # broad: any failure reading the tools returns TOOLS_UNCHECKED: the refusal stays
             # the cause named (N-2), not a trace: every phase read (2 s) meets the same failure
             LOG.warning("run %s: left-tool check failed (%r); the refusal stays", run_id, exc)
             return TOOLS_UNCHECKED
@@ -1557,7 +1559,7 @@ class ScanManager:
         """SAFETY NEXT 187: the newest run (by run id) whose marker still holds (`_marked_note_locked`), shaped as a failed
         stop's record with no kind, `{site, run_id, kind: None, note}`; else None. One lstat per run folder (the phase read
         already walks them all, `_outside_run`); engine.pid, /proc and tool-pgids are read only for a marked one. Under the lock."""
-        found = None
+        found: dict | None = None
         for run_dir in self._run_dirs():
             note = self._marked_note_locked(run_dir)
             if note is not None and (found is None or run_dir.name > found["run_id"]):
@@ -1574,7 +1576,7 @@ class ScanManager:
             return False
         try:
             return slot["proc"].poll() is None
-        except Exception:                                  # noqa: BLE001 — cannot tell: the engine may live
+        except Exception:  # noqa: BLE001  # broad: a poll that cannot be read counts as alive: the failed-stop refusal stays
             return True
 
     def failed_stop(self, site: str, run_id: str) -> str | None:
@@ -1636,7 +1638,7 @@ class ScanManager:
             state = self._load_quiet(run_dir)
             return (state is not None and state.state == "running"
                     and any(getattr(stage, "started", None) for stage in state.stages.values()))
-        except Exception:                                  # noqa: BLE001 — a poll must not raise (M-1)
+        except Exception:  # noqa: BLE001  # broad: a check that fails says not stoppable (False): no signal on an unread run (M-1)
             LOG.exception("run %s: stoppable check failed; not stoppable", slot.get("run_id"))
             return False
 
@@ -1670,7 +1672,7 @@ class ScanManager:
             slot["stopping"] = slot["stopped_by_operator"] = True
             self._stop_running = self._stop_record(slot)
             proc, run_dir = slot["proc"], self.runs_root / slot["site"] / run_id
-        return self._run_stop_sequence(slot, proc, run_dir) or "not_stopped"
+        return cast(StopResult, self._run_stop_sequence(slot, proc, run_dir) or "not_stopped")
 
     def stop(self, site: str, run_id: str) -> bool:
         """The classic stop route's: this console's own run goes through the one stop sequence
@@ -1823,7 +1825,7 @@ class ScanManager:
         read then says not_stopped."""
         try:
             return self._mark_stopped(run_dir, reason)
-        except Exception:                                  # noqa: BLE001 — a kill must not abort
+        except Exception:  # noqa: BLE001  # broad: a run.json that cannot be marked stopped must not abort the kill and the sweep
             LOG.warning("run %s: run.json could not be marked stopped", run_dir.name)
             return False
 
@@ -1850,7 +1852,7 @@ class ScanManager:
             if not running:
                 return "between"
             return "wait" if running <= POST_SCAN_STAGES else "force"
-        except Exception:                                  # noqa: BLE001 — never a reason not to kill
+        except Exception:  # noqa: BLE001  # broad: any post-scan check failure forces the stop; never a reason not to kill
             if phase_only:
                 LOG.warning("run %s: post-scan check failed; no finishing_report phase from this read",
                             run_dir.name, exc_info=True)
@@ -1875,7 +1877,7 @@ class ScanManager:
                 return False
             return any(state.stages[name].started for name in POST_SCAN_STAGES
                        if name in state.stages)
-        except Exception:                                  # noqa: BLE001 — a phase is never a reason to kill
+        except Exception:  # noqa: BLE001  # broad: a stage check that fails makes no phase and never raises before the kill
             LOG.exception("run %s: post-scan stage check failed; no finishing_report phase", run_dir.name)
             return False
 
@@ -2330,7 +2332,7 @@ class ScanManager:
         M-1). `status` keeps `_load`, whose raise the feed reports by class."""
         try:
             return self._load(run_dir)
-        except Exception:                                  # noqa: BLE001 — a kill must not abort
+        except Exception:  # noqa: BLE001  # broad: any RunState failure is None; a junk run.json never aborts a kill
             LOG.warning("run %s: run.json unreadable on the stop path", run_dir.name)
             return None
 
