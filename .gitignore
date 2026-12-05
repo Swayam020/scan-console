@@ -4,6 +4,8 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .mypy_cache/
+.coverage
+.coverage.*
 sites/*
 !sites/example/
 tests/_probe*
