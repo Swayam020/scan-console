@@ -1,6 +1,5 @@
 """NEXT 110: every nuclei call excludes every template of the installed tree that makes an outside request, through an
 engine-owned list file (`-et FILE`), cached per tree version, failing closed when the list cannot be built."""
-import hashlib
 import os
 import stat
 from pathlib import Path
@@ -93,28 +92,12 @@ def test_a_new_template_without_a_version_bump_still_changes_the_key(tmp_path):
     assert "http/newdir/z.yaml" in lines(REAL(root, tmp_path / "cache"))
 
 
-@pytest.fixture(scope="module")
-def installed_tree_list():
-    """The real exclusion list for the installed nuclei-templates tree, built once per builder source.
-
-    NEXT 614: building it parses all ~14.5k templates (the YAML load is ~2/3 of the 23 s walk). The
-    list is deterministic for a tree and a builder, so it is cached under ${TEST_TMP} keyed by the
-    builder's own source: repeated runs read it in ~1.5 s, and a change to any builder file changes
-    the key and rebuilds, so a mutation is still caught. The product's tree_key in the cache file
-    name still rebuilds when the tree itself changes, and parse_list re-validates on every read, so
-    a truncated or tampered cache is rebuilt too."""
-    src = Path(__file__).resolve().parents[1] / "scanengine"
-    h = hashlib.sha256()
-    for name in ("outside_fetch.py", "nuclei_pass_a.py", "template_safety.py"):
-        h.update((src / name).read_bytes())
-    cache = Path(os.environ.get("TEST_TMP", "/data/agentic/test-tmp")) / "outside-fetch-cache" / h.hexdigest()[:20]
-    cache.mkdir(parents=True, exist_ok=True)
-    return REAL(INSTALLED, cache)
-
-
 @pytest.mark.skipif(not INSTALLED.is_dir(), reason="no installed nuclei-templates tree")
-def test_the_installed_tree_list_covers_everything_pass_a_pass_b_and_as_could_reach(installed_tree_list):
-    got = set(lines(installed_tree_list))
+def test_the_installed_tree_list_covers_everything_pass_a_pass_b_and_as_could_reach(tmp_path):
+    # NEXT 614: built fresh from the real builder on every run (no cross-run cache). Parsing all ~14.5k templates
+    # costs ~24 s; that is accepted for this safety test: a list planted or left over by an earlier run must never
+    # be able to pass it.
+    got = set(lines(REAL(INSTALLED, tmp_path / "cache")))
     assert set(OUTSIDE_FETCH_TEMPLATES) <= got and len(got) > 1000
     assert "http/exposures/tokens/stripe/stripe-secret-key.yaml" in got
     assert "http/technologies/tech-detect.yaml" not in got                        # its interactsh is a matcher word

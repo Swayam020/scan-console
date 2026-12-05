@@ -144,16 +144,16 @@ def test_stream_import_never_calls_json_loads_on_whole_document(tmp_path, monkey
     assert store.get_cve("CVE-0000-1001") is not None
 
 
-#: NEXT 614: measured on a 16 MiB synthetic feed. The streaming child peaks at 28.0 MB VmHWM
-#: (child baseline ~26.7 MiB; twice 28.0/28.1), and a read-whole-feed mutant (read the whole
-#: feed, then import from BytesIO) peaks at 44.7 MB. The bound, 36 MiB (37.75 MB), sits about
-#: 10 MB above the streaming peak and 7 MB below the read-whole one, so it still fails every
-#: non-streaming importer and passes with room on this VM. What proves "bounded" is that the
-#: read-whole mutant clears the bound, not the old 80 MiB size: 16 MiB is the smallest feed
-#: measured here that still separates them, and it keeps the import ~2 s (the old 80 MiB feed
-#: was 11 s of import plus 13 s of per-record json.dump). Re-measure and re-derive if the feed
-#: or the importer's batching changes materially.
-PEAK_RSS_BOUND_BYTES = 36 * 1024 * 1024
+#: NEXT 614: the bound is the import's own growth over the same child's empty-feed baseline (VmHWM after an
+#: import of a feed with no records, measured in that child before the real import), never an absolute peak.
+#: Measured on the 16 MiB feed (33,157 records): baseline 24.76-24.84 MB. The streaming import grows
+#: 3,280,896 B (3.13 MiB, peak 28.04-28.12 MB). Mutant V1 (read the whole feed into BytesIO) grows
+#: 18.8-19.0 MiB (peak 44.6-44.7 MB); mutant V2 (read the whole feed, free it, then stream: NEXT 500 r2)
+#: grows 15.93-15.94 MiB (peak 41.5 MB). 6 MiB (6,291,456 B) sits 1.92x above the streaming growth and both
+#: non-streaming mutants clear it by more than 2x (V2 2.65x, V1 3.14x), and it does not move with the
+#: child's baseline on a Python or ijson upgrade. Re-measure and re-derive if the feed or the importer's
+#: batching changes materially.
+PEAK_RSS_GROWTH_BOUND_BYTES = 6 * 1024 * 1024
 #: The product's own hard abort (scanengine.vulnkb.nvd.RSS_LIMIT_BYTES): a sanity ceiling.
 HARD_RSS_LIMIT_BYTES = 1536 * 1024 * 1024
 
@@ -170,8 +170,14 @@ def _import_in_fresh_process(feed: Path, store_path: Path) -> dict:
     peak_rss_bytes: the sampled figure misses memory that is allocated and freed between the
     1000-CVE samples, so a read-the-whole-feed-then-free importer passed a 400 MiB bound at
     28 MiB. VmHWM sees it (measured 108.0 MiB) and resets at exec, so it starts at the child's
-    own ~12 MiB baseline even under a suite-warmed parent (ru_maxrss does not reset; see
+    own baseline even under a suite-warmed parent (ru_maxrss does not reset; see
     tests/nvd_import_child.py).
+
+    NEXT 614: the asserted number is `growth_bytes`, the peak after the real import minus the
+    VmHWM the same child had after importing an empty feed. The empty-feed import warms the
+    fixed machinery (store, ijson parser, its buffers), so a Python or ijson upgrade that shifts
+    the child's baseline no longer moves the bound, and the bound is what this feed added (a
+    whole-feed read is about the feed size; streaming is a few MiB).
     """
     child = Path(__file__).resolve().parent / "nvd_import_child.py"
     proc = subprocess.run(
@@ -252,7 +258,8 @@ def test_stream_import_peak_memory_stays_bounded(tmp_path):
     assert stats["sampled_peak_rss_bytes"] > 0
     # No `VmHWM >= sampled` assertion: the kernel updates its high-water mark lazily, so a sample
     # can read a few hundred KB above it (seen: 111.95 vs 111.65 MB), which would be a flake.
-    assert stats["peak_rss_bytes"] < PEAK_RSS_BOUND_BYTES
+    assert stats["growth_bytes"] > 0 and stats["peak_rss_bytes"] >= stats["baseline_rss_bytes"]
+    assert stats["growth_bytes"] < PEAK_RSS_GROWTH_BOUND_BYTES
     assert stats["peak_rss_bytes"] < HARD_RSS_LIMIT_BYTES
 
 
