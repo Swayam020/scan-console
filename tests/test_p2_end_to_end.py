@@ -4,57 +4,40 @@ tests/fake_quickstart.py), through tests/test_p2_stop_end_to_end.py's `Rig`; sig
 the sender, one layer (tests/test_manager_stop_own.py's `sent`). Synthetic data only (RFC 5737), no
 network, no real scan."""
 import json
-import time
+import signal
 from contextlib import contextmanager
 from datetime import datetime
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
 from app import manager as manager_module
 from app.feedview import AREA_STAGE, NOT_CHECKED
 from test_manager import runs_root, wait_until  # noqa: F401
-from test_manager_stop_own import in_thread, sent, sigints  # noqa: F401
+from test_manager_stop_own import FakeClock, in_thread, sent, sigints  # noqa: F401
 from test_p2_stop_end_to_end import WAIT, rig_of, run_state  # noqa: F401
 
 KINDS = ("classic", "quickstart")
 STOP_FIELDS = {"kind", "stoppable", "stopping", "stop_failed", "stop_phase"}
 
 
-class FrozenStopClock:
-    """NEXT 563: the manager's own clock (tests/test_manager_stop_own.py's FakeClock, NEXT 375) with
-    `monotonic` frozen and `sleep` a brief real yield: a stop's stop_grace and post_grace never run
-    out on the wall clock, so the one stop sequence ends when the child itself exits - the event -
-    never in a SIGKILL because a loaded machine did not schedule the fake inside stop_grace (the 5
-    Dec suite: killpg SIGKILL of the engine, then state idle, the wait for the held answer timed out).
-    Anything else on `time` is the real one."""
-
-    def __init__(self):
-        self.now = time.monotonic()
-
-    def monotonic(self):
-        return self.now
-
-    def sleep(self, seconds):
-        time.sleep(0.002)                 # a real yield: the stop thread polls, it never waits on the clock
-
-    def __getattr__(self, name):
-        return getattr(time, name)
-
-
 @contextmanager
 def frozen_stop_clock():
-    """The manager's clock frozen for the stop window only, restored in the finally: every other
-    caller (the watcher, a state poll, the next test) sees the real clock. The stop sequence the
-    POST runs is the one thread the freeze is for. The watcher thread reads app.manager.time only in
-    `_slot_flock`'s retry deadline, and the stop never holds that lock - it is taken only by a start,
-    a prune and the watcher itself - so that read is never behind a wait."""
-    real = manager_module.time
-    manager_module.time = FrozenStopClock()
-    try:
+    """The manager's own clock (tests/test_manager_stop_own.py's FakeClock, NEXT 375) frozen for the
+    stop window only, `patch.object` restoring the real one on every path: a stop's stop_grace and
+    post_grace never run out on the wall clock, so the one stop sequence ends when the child itself
+    exits - the event - never in a SIGKILL because a loaded machine did not schedule the fake inside
+    stop_grace (the 5 Dec suite: killpg SIGKILL of the engine, then state idle, the wait for the
+    held answer timed out).
+    Two other reads of app.manager.time during the window are harmless: `_slot_flock`'s retry
+    deadline (the stop never holds that lock - a start, a prune and the watcher itself take it), and
+    the watcher's `_sweep_died_alone` -> `_tools_gone` deadline (manager.py:1142,1173,1688-1692)
+    once the child exits. The answered fake saves `stopped` before it exits
+    (fake_quickstart.py:513), so the sweep returns at its state check; and a deadline set under the
+    freeze is past the moment the clock is restored, so neither read can wait on the freeze."""
+    with patch.object(manager_module, "time", FakeClock()):
         yield
-    finally:
-        manager_module.time = real
 
 
 def run_page_status(rig, run) -> dict:
@@ -67,27 +50,33 @@ def stop_from_the_run_page(kind, rig_of, sent, *, knobs=None, phase=None):  # no
     """Start a run of `kind`, read Stop's source the way the run page does (its `/status` `own`),
     and POST the stop with that page's run id. `knobs` go to the fake's start. `phase` is where the
     console must end: `answered` (a quickstart whose child printed its honest `ran` on the SIGINT)
-    or `idle` (a quickstart that printed nothing; a classic run idles either way). `answered` runs
-    the stop with the manager's clock frozen (FrozenStopClock): it ends on the child's own exit, and
-    the click is joined on WAIT, so a child that never exits fails with the state it was in, never
-    hangs the suite (NEXT 563)."""
+    or `idle` (a quickstart that printed nothing; a classic run idles either way). Every click runs
+    in a thread joined on WAIT, so a stop that never returns fails closed with the state it was in,
+    never hanging the suite (NEXT 563). Only `answered` freezes the manager's clock
+    (frozen_stop_clock): it ends on the child's own exit; `no-answer` is the console's own forced
+    stop, on the real clock, and its click pins the SIGKILL that is its only end."""
     rig = rig_of(kind)
     run = rig.start(knobs)
     own = run_page_status(rig, run)["own"]
     assert set(own) == STOP_FIELDS
     assert own["kind"] == kind and own["stoppable"] is True
     assert own["stopping"] is False and own["stop_failed"] is False
+    # every click posts the id the run page was opened on
     if phase == "answered":
         with frozen_stop_clock():
             t, out = in_thread(lambda: rig.post(action="stop", run=run.run_id))
             t.join(WAIT)
-        assert not t.is_alive(), f"the stop never came back: state {rig.state()}"
-        r = out[0]
     else:
-        r = rig.post(action="stop", run=run.run_id)          # the id the run page was opened on
+        t, out = in_thread(lambda: rig.post(action="stop", run=run.run_id))
+        t.join(WAIT)
+    assert not t.is_alive(), f"the stop never came back: state {rig.state()}"
+    assert out, f"the stop raised, no reply: state {rig.state()}"
+    r = out[0]
     assert r.status_code == 202, r.text
     assert r.json() == {"stopped": run.run_id, "status": "stopped"}
     assert len(sigints(sent)) == 1
+    if phase == "idle":                    # FAKE_IGNORE_SIGINT: the console's SIGKILL is the only end
+        assert ("killpg", rig.qs.procs[-1].pid, signal.SIGKILL) in sent
     assert run_state(run.run_dir) == "stopped"
     # the P1 feed of that run: every area whose step did not finish reads "not checked in this scan"
     feed = rig.client.get(f"/api/runs/{run.site}/{run.run_id}/feed")
@@ -128,12 +117,12 @@ def test_stop_a_classic_run_from_its_run_page(rig_of, sent):  # noqa: F811
 def test_stop_a_quickstart_run_from_its_run_page(knobs, phase, rig_of, sent):  # noqa: F811
     """A quickstart run stopped from its run page, at both ends spec S10 allows, each proved
     deterministically: the child's own answer to the SIGINT is held (`answered`, `ran`, the run
-    `stopped`; S10, R4), or the call printed nothing and the console ends idle - never `answered`
-    with the "stopped before answering" screen - the stop recorded in run.json either way.
-    `answer-held` freezes the manager's clock for the stop (NEXT 563), so stop_grace never
-    force-kills a child the loaded machine did not schedule inside it; `no-answer` is the forced
-    stop itself: FAKE_IGNORE_SIGINT makes the fake ignore the SIGINT, so the console's SIGKILL
-    after stop_grace is the only way it ends, independent of load."""
+    `stopped`; S10, R4), or the call printed nothing and the console ends idle, not answered - the
+    stop recorded in run.json either way. `answer-held` freezes the manager's clock for the stop
+    (NEXT 563), so stop_grace never force-kills a child the loaded machine did not schedule inside
+    it; `no-answer` is the forced stop itself: FAKE_IGNORE_SIGINT makes the fake ignore the SIGINT,
+    so only the console's own SIGKILL after stop_grace ends it, independent of load (asserted at
+    the sender)."""
     stop_from_the_run_page("quickstart", rig_of, sent, knobs=knobs, phase=phase)
 
 
