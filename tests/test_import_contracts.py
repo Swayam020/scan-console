@@ -6,8 +6,9 @@ suite gains no dependency. A violation is reported as `file:line: <rule>: import
 1. `scanengine/` never imports `app/`. The engine is packaged and run without the console
    (tests/test_engine_imports.py pins four modules at run time); this rule sees every engine file,
    module level and function level, so no engine module can start to depend on a page.
-2. The scope/authority chain - scanengine/guard.py, scope.py, hostscope.py, authority.py,
-   authorisation.py - imports only the standard library and the engine modules pinned for it below.
+2. The scope/authority chain - scanengine/guard.py, scope.py, hostscope.py, publicsuffix.py,
+   authority.py, authorisation.py - imports only the standard library and the engine modules
+   pinned for it below.
    The pinned set is today's measured surface: a new dependency of the code that decides what may
    be scanned is a deliberate change, so it has to edit this test. The one exception is listed
    with its reason: authorisation reads the site's YAML acknowledgement.
@@ -39,8 +40,9 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 STDLIB = frozenset(sys.stdlib_module_names)
 
-# The engine modules each protected file may import (measured on main c26d41f6); everything else
-# it imports must be the standard library. A new entry is a deliberate change to a safety module.
+# The engine modules each protected file may import (measured on main c26d41f6; hostscope +
+# publicsuffix: NEXT 90b); everything else it imports must be the standard library. A new entry
+# is a deliberate change to a safety module.
 PROTECTED: dict[str, frozenset[str]] = {
     "scanengine/guard.py": frozenset({
         "scanengine.auditlog", "scanengine.autofragile", "scanengine.budget", "scanengine.grammar",
@@ -51,7 +53,8 @@ PROTECTED: dict[str, frozenset[str]] = {
         "scanengine.tiers", "scanengine.tools", "scanengine.webcarry",
     }),
     "scanengine/scope.py": frozenset(),
-    "scanengine/hostscope.py": frozenset(),
+    "scanengine/hostscope.py": frozenset({"scanengine.publicsuffix"}),
+    "scanengine/publicsuffix.py": frozenset(),
     "scanengine/authority.py": frozenset({
         "scanengine.authorisation", "scanengine.hostnet", "scanengine.intensity",
         "scanengine.parsers", "scanengine.scope", "scanengine.scopeprop", "scanengine.site",
