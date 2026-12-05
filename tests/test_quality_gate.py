@@ -3,10 +3,13 @@
 The gate covers scanengine/ and app/ only: ruff E9/F/B findings and LONG-FUNC (any function
 longer than 100 lines). tests/ and every other folder are NOT covered. The ratchet compares
 against quality-baseline.json: a new file/rule or a risen count fails the suite; a fall only
-prints "may lower baseline".
+prints "may lower baseline", which this gate reports as a pytest warning naming every
+lowerable entry. The warning is never a failure: two branches lowering different entries
+must not turn each other red.
 """
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 
 import pytest
@@ -14,11 +17,73 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RATCHET = REPO_ROOT / "tools" / "quality_ratchet.py"
 TIMEOUT_S = 60
+LOWERABLE = "ratchet: may lower baseline:"
 COVERAGE = (
     "the gate covers scanengine/ and app/ only: ruff E9/F/B findings, ruff C901 "
     "(functions with mccabe complexity above 15) and LONG-FUNC "
     "(any function longer than 100 lines); tests/ and every other folder are NOT covered"
 )
+
+
+def _lowerable_entries(stdout):
+    """The entries named by the ratchet's "may lower baseline" lines (prefix dropped)."""
+    entries = []
+    for line in stdout.splitlines():
+        line = line.strip()
+        if line.startswith(LOWERABLE):
+            entry = line[len(LOWERABLE):].strip()
+            if entry:
+                entries.append(entry)
+    return entries
+
+
+def _warn_if_lowerable(stdout):
+    """Name every lowerable baseline entry in a pytest warning; never fails the gate."""
+    entries = _lowerable_entries(stdout)
+    if entries:
+        warnings.warn(
+            "quality gate: the baseline can be lowered "
+            "(run tools/quality_ratchet.py --update): " + "; ".join(entries),
+            stacklevel=2,
+        )
+    return entries
+
+
+def test_lowerable_entries_become_a_warning():
+    stdout = (
+        "ratchet: may lower baseline: app/a.py LONG-FUNC 2 -> 1\n"
+        "ratchet: may lower baseline: scanengine/b.py B904 3 -> 2\n"
+        "ratchet: ok (baseline can be lowered: run --update)\n"
+    )
+    with pytest.warns(UserWarning) as caught:
+        entries = _warn_if_lowerable(stdout)
+    assert entries == [
+        "app/a.py LONG-FUNC 2 -> 1",
+        "scanengine/b.py B904 3 -> 2",
+    ]
+    message = "\n".join(str(w.message) for w in caught)
+    assert "app/a.py LONG-FUNC 2 -> 1" in message
+    assert "scanengine/b.py B904 3 -> 2" in message
+
+
+def test_ok_without_lowerable_entries_does_not_warn():
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert _warn_if_lowerable("") == []
+        assert _warn_if_lowerable("ratchet: ok\n") == []
+    assert caught == []
+
+
+def test_gate_failure_names_the_nonzero_exit(tmp_path, monkeypatch):
+    """A missing baseline exits 1: the failure must say the ratchet exited nonzero, not why."""
+    (tmp_path / "scanengine").mkdir()
+    (tmp_path / "app").mkdir()
+    (tmp_path / "scanengine" / "a.py").write_text("x = 1\n")
+    monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
+    with pytest.raises(AssertionError) as caught:
+        test_quality_ratchet_gate(tmp_path)
+    assert ("the ratchet exited nonzero "
+            "(a finding, missing ruff or baseline, or bad arguments)") in str(caught.value)
 
 
 def test_quality_ratchet_gate(tmp_path):
@@ -42,6 +107,8 @@ def test_quality_ratchet_gate(tmp_path):
     except OSError as exc:
         pytest.fail(f"quality gate: could not start {' '.join(argv)}: {exc!r}; {COVERAGE}.")
     assert proc.returncode == 0, (
-        f"quality gate failed (rc {proc.returncode}): the ratchet rejects this tree; "
-        f"{COVERAGE}.\ncommand: {' '.join(argv)}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+        f"quality gate failed (rc {proc.returncode}): the ratchet exited nonzero "
+        f"(a finding, missing ruff or baseline, or bad arguments); {COVERAGE}.\n"
+        f"command: {' '.join(argv)}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
     )
+    _warn_if_lowerable(proc.stdout)
