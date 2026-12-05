@@ -176,6 +176,9 @@ test_next451_check_deadline.py
 test_next457_carry_gaveup.py
 test_next461_header_versions.py
 test_next461_header_words_node.py
+test_next464a_acceptance.py
+test_next464a_location.py
+test_next464a_r1.py
 test_next465_kev_first.py
 test_next466_pipeline_counts.py
 test_next466_pipeline_counts_node.py
@@ -220,4 +223,5 @@ test_next539_acceptance.py
 test_next539_cpu_bound.py
 test_next554_netns.py
 test_next582_scan_form_dropdowns.py
+test_next582c_unreadable_engagement.py
 test_next66b_route_sweep.py
