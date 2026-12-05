@@ -487,6 +487,8 @@ def main(argv=None) -> int:
             give_up = time.monotonic() + 120             # close()'s, never the plant's orphan watch; a test that never
             while not os.path.exists(gate) and time.monotonic() < give_up:   # opens it must not hang a suite, as the
                 time.sleep(0.01)                         # fake engine's FAKE_POST_GATE (its 120 s give-up)
+            if not os.path.exists(gate):                 # NEXT 573 r1: one named line, so a stalled test says why the kit left
+                print("render kit: RENDER_KIT_EXIT_GATE was never opened within 120 s; exiting anyway", flush=True)
     return 0
 
 
