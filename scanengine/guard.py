@@ -938,9 +938,11 @@ class Guard:
     def _tier_write(self, ips, tier, why, rule, earned, maker, product_ids=(), *, deep=False) -> "TierDevice":
         """Under `_lock`, with the plan in force: THE one write of a tier-plan entry after the build (pen pin 2): what
         `_tier_entry` makes of the proposal, in force at once. Returns the entry written."""
-        plan = cast(dict, self._tier_plan)          # the plan is in force here (the callers check it first)
-        made = self._tier_entry(plan.get(ips), ips, tier, why, rule, earned, maker, product_ids, deep=deep)
-        plan[ips] = made
+        # the plan is in force here (every caller checks it): the two ignores keep NEXT 426/T7a-2's pins, which read
+        # this file's AST (the plan goes to no callee but the table's readers, and this is its one literal item write)
+        held = self._tier_plan.get(ips)             # type: ignore[union-attr]
+        made = self._tier_entry(held, ips, tier, why, rule, earned, maker, product_ids, deep=deep)
+        self._tier_plan[ips] = made                 # type: ignore[index]
         return made
 
     def _tier_recap_all(self) -> None:
@@ -1055,8 +1057,7 @@ class Guard:
         self._audit(moved_line)
         if audit_first:                                 # the promotion: audited first, in force after (r0 S3)
             with self._lock:
-                plan = cast(dict, self._tier_plan)      # the plan is in force here (a write above made it so)
-                cur = plan.get(ips)
+                cur = self._tier_plan.get(ips)      # type: ignore[union-attr]  # a write above put the plan in force
                 if cur is not judged_from:              # r1 N1: only over the very entry it judged (else: no write)
                     return
                 made = self._tier_write(ips, *proposal, deep=deep)
@@ -1866,8 +1867,9 @@ class Guard:
     def _health_kind(self, device, ip, port) -> tuple:
         """Under `_lock`: the (kind, https) pair of the port's checks, from the guard's own plan and light reads (module
         doc), never the caller's; Refused unless that kind's light read ended clean ("skipped: no baseline" recorded)."""
-        plan = cast(dict, self._light_plan)    # the light door refuses with no plan before this is reached
-        kind = next(k for k in (tiers.HTTP, tiers.TLS, tiers.SSH) if plan.get((ip, port, k)) is device)
+        plan = self._light_plan
+        kind = next(k for k in (tiers.HTTP, tiers.TLS, tiers.SSH)
+                    if plan.get((ip, port, k)) is device)     # type: ignore[union-attr]  # the light door refuses with no plan
         https = False
         if kind == tiers.HTTP and port in tiers.TLS_THEN_HTTP_PORTS:
             tls = self._light_reads.get((ip, port, tiers.TLS))
