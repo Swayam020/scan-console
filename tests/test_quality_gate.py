@@ -11,6 +11,8 @@ The second gate runs the mypy ratchet (tools/mypy_check.py, check mode) on the r
 mypy error count that rises in scanengine/guard.py, pipeline.py, cli.py or app/manager.py, or
 a new file/code, fails the suite against mypy-baseline.json.
 """
+import importlib.util
+import json
 import os
 import signal
 import subprocess
@@ -24,9 +26,14 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RATCHET = REPO_ROOT / "tools" / "quality_ratchet.py"
 MYPY_CHECK = REPO_ROOT / "tools" / "mypy_check.py"
+_MC_SPEC = importlib.util.spec_from_file_location("mypy_check_for_gate", MYPY_CHECK)
+mc_gate = importlib.util.module_from_spec(_MC_SPEC)
+_MC_SPEC.loader.exec_module(mc_gate)
+MYPY_TIMEOUT_S = mc_gate.TIMEOUT_S
 # A hang guard, not a speed assert: the ruff ratchet was the gate that timed out at 60 s under
-# load (NEXT 600), not mypy (measured ~13 s cold, ~1-3 s warm). The timeout applies to both.
-TIMEOUT_S = 300
+# load (NEXT 600). For the mypy gate the tool's own timeout must fire first, so the gate keeps a
+# 60 s margin above the tool's timeout (a cold run measured ~13 s; the cache is always fresh now).
+TIMEOUT_S = MYPY_TIMEOUT_S + 60
 LOWERABLE = "ratchet: may lower baseline:"
 MYPY_LOWERABLE = "mypy_check: may lower baseline:"
 COVERAGE = (
@@ -97,12 +104,15 @@ def _kill_group(proc):
 
 
 def _run_gate(argv, cwd, timeout_s):
-    """Run a gate command in its own session; on timeout kill its whole process group."""
+    """Run a gate command in its own session; on a timeout or any other escape kill its group."""
     proc = subprocess.Popen(argv, cwd=str(cwd), stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
         stdout, stderr = proc.communicate(timeout=timeout_s)
     except subprocess.TimeoutExpired:
+        _kill_group(proc)
+        raise
+    except BaseException:
         _kill_group(proc)
         raise
     return proc.returncode, stdout, stderr
@@ -215,23 +225,13 @@ def test_quality_ratchet_gate(tmp_path):
     _warn_if_lowerable(proc.stdout)
 
 
-def test_mypy_ratchet_gate(tmp_path):
-    """Run the mypy ratchet in check mode on the real tree and fail on a nonzero exit.
-
-    The tool counts mypy errors per file and code for the four safety-critical files
-    (scanengine/guard.py, pipeline.py, cli.py, app/manager.py) and compares them with
-    mypy-baseline.json: a count that rises, or a new file/code, exits 1. The subprocess runs
-    in tmp_path, never the caller's cwd, so the gate cannot depend on where pytest was
-    started; it makes no network call. The tool measures with a fresh temp cache it removes
-    itself, so a stale or planted cache cannot change the result. The gate runs the tool in
-    its own session and, on timeout, kills the whole process group so no mypy is orphaned.
-    """
-    argv = [sys.executable, str(MYPY_CHECK), "--root", str(REPO_ROOT)]
+def _check_mypy_gate(argv, cwd, timeout_s):
+    """Run a mypy-gate command, fail on a nonzero exit or a hang, and warn on lowerable entries."""
     try:
-        returncode, stdout, stderr = _run_gate(argv, tmp_path, TIMEOUT_S)
+        returncode, stdout, stderr = _run_gate(argv, cwd, timeout_s)
     except subprocess.TimeoutExpired:
         pytest.fail(
-            f"mypy gate: {' '.join(argv)} did not finish within {TIMEOUT_S}s; a hang means "
+            f"mypy gate: {' '.join(argv)} did not finish within {timeout_s}s; a hang means "
             "the gate cannot run; nothing was asserted."
         )
     except OSError as exc:
@@ -243,3 +243,91 @@ def test_mypy_ratchet_gate(tmp_path):
         f"stdout:\n{stdout}\nstderr:\n{stderr}"
     )
     _warn_if_mypy_lowerable(stdout)
+    return returncode
+
+
+def test_mypy_ratchet_gate(tmp_path):
+    """Run the mypy ratchet in check mode on the real tree and fail on a nonzero exit.
+
+    The tool counts mypy errors per file and code for the four safety-critical files
+    (scanengine/guard.py, pipeline.py, cli.py, app/manager.py) and compares them with
+    mypy-baseline.json: a count that rises, or a new file/code, exits 1. The subprocess runs
+    in tmp_path, never the caller's cwd, so the gate cannot depend on where pytest was
+    started; it makes no network call. The tool measures with a fresh temp cache it removes
+    itself, so a stale or planted cache cannot change the result. TIMEOUT_S keeps 60 s above the
+    tool's own timeout, so the tool kills its mypy group and removes its cache before the gate's
+    hang guard fires.
+    """
+    argv = [sys.executable, str(MYPY_CHECK), "--root", str(REPO_ROOT)]
+    _check_mypy_gate(argv, tmp_path, TIMEOUT_S)
+
+
+def test_mypy_gate_timeout_keeps_a_margin_over_the_tool_timeout():
+    """The gate must not fire before the tool's own timeout (MF3: an equal gate timeout orphaned
+    mypy and leaked the temp cache)."""
+    assert TIMEOUT_S == MYPY_TIMEOUT_S + 60
+
+
+def test_mypy_gate_warns_on_lowerable_output(tmp_path):
+    """The gate calls _warn_if_mypy_lowerable on the tool's output (M10)."""
+    script = tmp_path / "emit.py"
+    script.write_text("print('mypy_check: may lower baseline: app/a.py union-attr 4 -> 3')\n")
+    with pytest.warns(UserWarning, match="app/a.py union-attr 4 -> 3"):
+        _check_mypy_gate([sys.executable, str(script)], tmp_path, 60)
+
+
+def test_mypy_gate_failure_names_a_rise(tmp_path):
+    """A nonzero exit fails the suite with the current header text (M11)."""
+    script = tmp_path / "fail.py"
+    script.write_text("import sys\nsys.exit(1)\n")
+    with pytest.raises(AssertionError) as caught:
+        _check_mypy_gate([sys.executable, str(script)], tmp_path, 60)
+    assert ("exited nonzero (a rise, missing mypy or baseline, a mypy failure, a targets mismatch)"
+            in str(caught.value))
+
+
+_HANGING_MYPY = (
+    "import os, pathlib, subprocess, sys, time\n"
+    "d = pathlib.Path(%r)\n"
+    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+    "(d / 'child.pid').write_text(str(child.pid))\n"
+    "(d / 'parent.pid').write_text(str(os.getpid()))\n"
+    "time.sleep(60)\n"
+)
+
+
+def _fake_mypy_bin(tmp_path, pids):
+    fakebin = tmp_path / "fakebin"
+    fakebin.mkdir()
+    os.symlink(getattr(sys, "_base_executable", sys.executable), fakebin / "python")
+    fake = fakebin / "mypy"
+    fake.write_text(f"#!{sys.executable}\n" + _HANGING_MYPY % str(pids))
+    fake.chmod(0o755)
+    return fakebin
+
+
+def test_mypy_gate_lets_the_tool_timeout_fire_and_leaves_nothing(tmp_path, monkeypatch):
+    """The real tool under the gate with a hanging fake mypy (its own session, with a child): the
+    tool's own timeout fires first, kills the whole mypy group and removes the temp cache."""
+    pids = tmp_path / "pids"
+    pids.mkdir()
+    fakebin = _fake_mypy_bin(tmp_path, pids)
+    root = tmp_path / "root"
+    (root / "app").mkdir(parents=True)
+    (root / "app" / "a.py").write_text("x = 1\n")
+    (root / "pyproject.toml").write_text('[tool.mypy]\nfiles = ["app/a.py"]\n')
+    (root / "mypy-baseline.json").write_text(json.dumps(
+        {"python_version": "3.13", "follow_imports": "silent",
+         "targets": ["app/a.py"], "files": {}}))
+    tmpdir = tmp_path / "tmp"
+    tmpdir.mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmpdir))
+    argv = [str(fakebin / "python"), str(MYPY_CHECK), "--root", str(root), "--timeout", "2"]
+    returncode, stdout, stderr = _run_gate(argv, tmp_path, 2 + 60)   # the gate's 2 s + 60 s margin
+    assert returncode != 0
+    assert "timed out after 2s; killed its process group" in (stdout + stderr)
+    parent = int((pids / "parent.pid").read_text())
+    child = int((pids / "child.pid").read_text())
+    assert _wait_pid_gone(parent)
+    assert _wait_pid_gone(child)
+    assert not list(tmpdir.glob("mypy-check-cache-*"))
