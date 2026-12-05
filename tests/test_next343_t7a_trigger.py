@@ -189,6 +189,7 @@ def test_a_real_plan_changes_no_stage_no_count_and_reads_nothing(tmp_path, monke
     untimed = lambda st: {n: (s.state, {k: v for k, v in s.counts.items() if not k.endswith("_s")})  # noqa: E731
                           for n, s in st.stages.items()}            # durations vary run to run
     assert untimed(state_a) == untimed(state_b)
+    assert untimed(state_a)["discover"][1]["load_1m"] == 0.5    # N4: the pin took: the load keys are present
     import json
     lines = [json.loads(x) for x in (tmp_path / "a" / "audit.jsonl").read_text().splitlines()]
     assert not [x for x in lines if x.get("tool") == "lightread"]

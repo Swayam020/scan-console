@@ -687,7 +687,7 @@ def _hv_reads(state: RunState, ctx: StageContext, readable: set, exclude: set, m
                         answer, verdict = ctx.guard.hvread(ip, port, kind)
                         got.append(verdict)
                         log.append((ip, port, kind, answer, verdict))
-                    except Exception:                   # a refusal, a Stop, a bug: no verdict, the device is kept
+                    except Exception:                   # fail closed: a refusal, a Stop, a bug: no verdict, the device is kept
                         got.append(None)
                         break
                     if got[-1].verdict != "cleared":    # confirmed or kept: the device stays, the rest need no read

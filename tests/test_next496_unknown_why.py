@@ -510,6 +510,15 @@ def test_the_ports_predicate_is_the_feeds_coverage_word_for_the_same_run(tmp_pat
     assert roles.ports_were_checked("running", {"ports": {"state": "done"}})
 
 
+@pytest.mark.parametrize("run_state", ["failed", "unreadable", "bogus"])
+def test_a_failed_unreadable_or_unknown_run_never_counts_as_ports_checked(run_state):
+    """N3 (critical review 3a3d1924): the Python pin behind the client "no open ports" claim when
+    this run's own state proves nothing — the node twin is skipped on a machine with no node. A
+    failed, unreadable or unknown run state counts no area as checked, even with a done ports
+    stage: the predicate must not read the stage alone."""
+    assert not roles.ports_were_checked(run_state, {"ports": {"state": "done"}})
+
+
 def test_the_report_and_the_console_agree_on_a_partial_ports_stage(tmp_path):
     """r2 minor 1: the pipeline prints the report while run.state is still 'running' (the post
     stages run before the final state). On a partial ports stage the old report predicate said

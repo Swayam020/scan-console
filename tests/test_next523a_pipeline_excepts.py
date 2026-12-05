@@ -34,7 +34,7 @@ def _partial_ports(with_open=4):
                    "ports": StageState("partial", counts={"hosts": with_open, "with_open": with_open})})
 
 
-# --- L187: _counts_in's R29 share path: an unreadable ports.json keeps the recorded count ----------
+# --- _counts_in's R29 share path: an unreadable ports.json keeps the recorded count ----------
 
 @pytest.mark.parametrize("body", [
     "not json",                                            # ValueError (JSON decode)
@@ -65,7 +65,7 @@ def test_a_readable_ports_json_still_counts_only_confirmed_hosts(tmp_path):
     assert pipeline._counts_in("tls", state, ctx) == {"with_open": 1, "basis": "share"}
 
 
-# --- L215: _confirmed_or_none ----------------------------------------------------------------------
+# --- _confirmed_or_none ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("body", [
     "not json",
@@ -96,7 +96,7 @@ def test_confirmed_or_none_missing_file_is_none(tmp_path):
     assert pipeline._confirmed_or_none(_ctx(tmp_path)) is None
 
 
-# --- L142: the discover estimate: a context that cannot list its sweep has no estimate -------------
+# --- _counts_in's discover estimate: a context that cannot list its sweep has no estimate -------------
 
 def test_a_range_outside_scope_gives_no_discover_estimate(tmp_path):
     ctx = _ctx(tmp_path, target_range="198.51.100.0/30")     # scope.hosts: ValueError
@@ -115,7 +115,7 @@ def test_a_normal_sweep_still_counts_its_targets(tmp_path):
         "targets": 5}                                       # 192.0.2.0/29 has 6 hosts, less this machine (.6)
 
 
-# --- L831: _backstop's versions.json read: an unreadable file widens every cleared device -----------
+# --- _backstop's versions.json read: an unreadable file widens every cleared device -----------
 
 def _cleared(tmp_path, versions_marker=None, make_dir=False):
     ctx = _ctx(tmp_path)
