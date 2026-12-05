@@ -10,6 +10,7 @@ import json
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 import pytest
@@ -41,6 +42,9 @@ def ip_of(url):
     return urlsplit(url).hostname
 
 
+GATE_WAIT = 60.0        # a hang guard on the event gates below: they fire at once on a sound run
+
+
 class Play:
     """httpx and nuclei for a web run, safe to call from many threads at once. httpx answers every
     URL it is handed (into its own -o file); a nuclei call writes one finding per -u URL to its own
@@ -49,14 +53,19 @@ class Play:
     once. `barrier` holds the first `barrier.parties` nuclei calls until that many run together;
     `timeout_on` holds (ip, is Pass B) pairs whose call raises what the guard raises once it
     killed a call at its timeout (after writing a partial line); `stop_on` holds IPs whose call
-    raises what the guard raises after a Stop, at once; `hold_on` gives some IPs a longer hold."""
+    raises what the guard raises after a Stop, but only once every `stop_after_started` call has
+    entered, so a stop cannot race another device's start; `hold_until` holds a named (ip, is
+    Pass B) call until its event is set, so a call that must be running when the stop raises
+    stays running until the stage has acted on it. Every wait is bounded by GATE_WAIT and fails
+    naming the call it waited for, never hanging the suite."""
 
-    def __init__(self, run_dir, barrier=None, timeout_on=(), hold=0.02, stop_on=(), hold_on=None,
-                 tech_by_ip=None, same_page=False):
+    def __init__(self, run_dir, barrier=None, timeout_on=(), hold=0.02, stop_on=(),
+                 stop_after_started=(), hold_until=None, tech_by_ip=None, same_page=False):
         self.same_page = same_page      # a name serves the very page its address does (B3 shares them)
         self.tech_by_ip = tech_by_ip or {}      # ip -> the tech list httpx reports there
         self.run_dir, self.barrier, self.timeout_on, self.hold = run_dir, barrier, timeout_on, hold
-        self.stop_on, self.hold_on = stop_on, hold_on or {}
+        self.stop_on, self.stop_after_started = stop_on, set(stop_after_started)
+        self.hold_until = dict(hold_until or {})
         self.lock = threading.Lock()
         self.running: dict[str, int] = {}
         self.overlap: list[str] = []
@@ -64,6 +73,13 @@ class Play:
         self.max_running = 0
         self.now = 0
         self.nuclei: list[tuple[list[str], str]] = []   # (args, log) of every nuclei call, in order
+        self.entered: dict[tuple[str, bool], threading.Event] = {}   # (ip, is Pass B) -> entered
+        self.gate_failures: list[str] = []   # a gate that timed out; the test asserts this stays empty
+
+    def _wait(self, event: threading.Event, what: str) -> None:
+        if not event.wait(GATE_WAIT):
+            self.gate_failures.append(f"waited {GATE_WAIT:g} s for {what}")
+            raise AssertionError(self.gate_failures[-1])
 
     def __call__(self, tool, args, log):
         urls = urls_of(args)
@@ -77,6 +93,7 @@ class Play:
                 for u in urls))
             return 0
         ips = {ip_of(u) for u in urls}
+        pass_b = nuclei_pass_b(args)
         with self.lock:
             self.nuclei.append((list(args), log))
             self.started += 1
@@ -85,15 +102,22 @@ class Play:
                 if self.running.get(ip):
                     self.overlap.append(ip)
                 self.running[ip] = self.running.get(ip, 0) + 1
+                self.entered.setdefault((ip, pass_b), threading.Event()).set()
             self.now += 1
             self.max_running = max(self.max_running, self.now)
         try:
             if ips & set(self.stop_on):
+                for key in self.stop_after_started:
+                    with self.lock:
+                        entered = self.entered.setdefault(key, threading.Event())
+                    self._wait(entered, f"{key[0]} Pass {'B' if key[1] else 'A'} to start")
                 raise Stopped("run was stopped")
             if wait:
                 self.barrier.wait()
-            time.sleep(max([self.hold] + [self.hold_on.get(ip, 0) for ip in ips]))
-            pass_b = nuclei_pass_b(args)
+            for key, gate in self.hold_until.items():
+                if key[0] in ips and key[1] == pass_b:
+                    self._wait(gate, f"{key[0]} Pass {'B' if key[1] else 'A'} to return")
+            time.sleep(self.hold)
             out.write_text("".join(json.dumps(
                 {"template-id": "b-check" if pass_b else "a-check",
                  "info": {"severity": "info", "name": "x"}, "host": u, "ip": ip_of(u),
@@ -244,13 +268,27 @@ def test_one_device_timeout_others_complete(tmp_path):
     assert "pass_b_timed_out" not in result.counts
 
 
-def test_a_stop_in_one_device_raises_and_no_device_calls_again(tmp_path):
+def test_a_stop_in_one_device_raises_and_no_device_calls_again(tmp_path, monkeypatch):
     """A call that raises (a Stop, a refusal) ends the stage with that exception, once the calls
-    already running return, and no device makes another call: .7's Pass A was running, its Pass B
-    never starts."""
-    play = Play(tmp_path, stop_on={"192.0.2.4"}, hold_on={"192.0.2.7": 0.5})
+    already running return, and no device makes another call: .7's Pass A was running when .4's
+    call raised, so .7 returns its Pass A and its Pass B never starts. Both orderings are events,
+    never sleeps: .4 raises only once .7's Pass A has entered the fake, and .7's Pass A returns
+    only once the stage has set its abort (the pool's shutdown, which web.run reaches after
+    abort.set() and which joins the calls already running)."""
+    aborted = threading.Event()
+
+    class GatePool(ThreadPoolExecutor):
+        def shutdown(self, wait=True, *, cancel_futures=False):
+            aborted.set()       # web.run has left as_completed: abort.set() already ran
+            return super().shutdown(wait=wait, cancel_futures=cancel_futures)
+
+    monkeypatch.setattr(web, "ThreadPoolExecutor", GatePool)
+    play = Play(tmp_path, stop_on={"192.0.2.4"},
+                stop_after_started={("192.0.2.7", False)},
+                hold_until={("192.0.2.7", False): aborted})
     with pytest.raises(Stopped):
         run_web(tmp_path, play, table={ip: TABLE[ip] for ip in ("192.0.2.4", "192.0.2.7")})
+    assert not play.gate_failures, play.gate_failures     # a held call's timeout is never swallowed
     assert sorted((ip_of(urls_of(a)[0]), nuclei_pass_b(a)) for a, _l in nuclei_calls(play)) == [
         ("192.0.2.4", False), ("192.0.2.7", False)]
 
