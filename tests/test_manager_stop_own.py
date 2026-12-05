@@ -371,7 +371,7 @@ def stuck_slot(runs_root, kind, owned, sent, monkeypatch):
     groups, tools = [], []
     monkeypatch.setattr(manager_module, "_kill_group", groups.append)
     monkeypatch.setattr(manager_module, "kill_tool_groups",
-                        lambda run_dir, tools_, skip=frozenset(), pending=None, started=None:
+                        lambda run_dir, tools_, skip=frozenset(), pending=None, *, started:
                         tools.append(run_dir) or [])
     return SimpleNamespace(m=m, stub=stub, sleeper=sleeper, groups=groups, tools=tools)
 
@@ -836,7 +836,7 @@ def recorded_kills(monkeypatch) -> SimpleNamespace:
     groups, tools = [], []
     monkeypatch.setattr(manager_module, "_kill_group", groups.append)
     monkeypatch.setattr(manager_module, "kill_tool_groups",
-                        lambda run_dir, tools_, skip=frozenset(), pending=None, started=None:
+                        lambda run_dir, tools_, skip=frozenset(), pending=None, *, started:
                         tools.append(run_dir) or [])
     return SimpleNamespace(groups=groups, tools=tools)
 

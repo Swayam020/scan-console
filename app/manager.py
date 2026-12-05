@@ -428,6 +428,14 @@ def _engine_gone(run_dir: Path) -> bool | None:
 
 
 def _kill_group(pgid: int) -> None:
+    """SIGKILL every process in that group. pgid 1 would be os.kill(-1, ...): every process this user may
+    signal; 0 or a negative number names the caller's own group, and this console's own group
+    (os.getpgrp()) would be itself. Each is refused here, with a logged line, before the kernel is
+    asked: defence in depth, because every target this module signals is a tool-pgids line that already
+    passed _pgid and the scans (NEXT 190 a r1 n4)."""
+    if pgid <= 1 or pgid == os.getpgrp():
+        LOG.warning("refusing to kill process group %d: it is this console's own group or every process", pgid)
+        return
     try:
         os.killpg(pgid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
@@ -576,14 +584,18 @@ def _groups_with_run_tools(pgids: set[int], exes: set[str],
     """One /proc pass over the recorded groups; (proved, may-be). A member proves its group when it
     is live (state not Z/X), its process group AND its session are the recorded pgid (the guard puts
     every tool in its own session, so pgrp == sid == the recorded pid) and its exe or argv[1] resolves
-    to a path run.json recorded (`_is_run_tool`, the leader's own check). A member that cannot be
-    proved but started at or after the run's start (`_started_after_run`, the pen's fail-closed
-    ruling) puts its group in may-be: such a group reads live (a stop never says stopped while it can
-    still scan) but is never signalled, because it cannot be proved this run's tool. A member failing
-    pgrp, session or starttime proves nothing. pgid 1 is skipped (init's group; no tool is pid 1).
-    Never raises; a host without procfs proves nothing."""
+    to a path run.json recorded (`_is_run_tool`, the leader's own check). A group whose own leader
+    (pid == pgrp) read live in this pass is never proved by a member (MF1): a live leader that failed
+    the kill's own check is positive evidence that the group is not, or is no longer, the run's tool (a
+    reused pgid, or the leader exec'd into another binary), so its proof is moved to may-be and it is
+    never signalled. A member that cannot be proved but started at or after the run's start
+    (`_started_after_run`, fail closed) puts its group in may-be: such a group reads live (a stop never
+    says stopped while it can still scan) but is never signalled, because it cannot be proved this
+    run's tool. A member failing pgrp, session or starttime proves nothing. pgid 1 is skipped (init's
+    group; no tool is pid 1). Never raises; a host without procfs proves nothing."""
     proved: set[int] = set()
     maybe: set[int] = set()
+    led: set[int] = set()                      # groups whose own leader row read live in this pass
     wanted = {pgid for pgid in pgids if pgid > 1}
     if not wanted:
         return proved, maybe
@@ -592,6 +604,8 @@ def _groups_with_run_tools(pgids: set[int], exes: set[str],
         if got is None:
             continue
         state, pgrp, sid, start_ticks = got
+        if pgrp == pid and pgrp in wanted and state not in (b"Z", b"X"):
+            led.add(pgrp)                      # noted before the proved skip: a live leader blocks a member's proof
         if pgrp not in wanted or pgrp in proved or sid != pgrp or state in (b"Z", b"X"):
             continue
         try:
@@ -602,6 +616,8 @@ def _groups_with_run_tools(pgids: set[int], exes: set[str],
             proved.add(pgrp)
         elif pgrp not in maybe and _started_after_run(start_ticks, started):
             maybe.add(pgrp)
+    maybe |= proved & led
+    proved -= led
     return proved, maybe
 
 
@@ -727,16 +743,18 @@ def _starting_as_run_tool(pgid: int, exes: set[str]) -> bool:
 
 
 def _live_tool_groups(run_dir: Path, tools: dict | None, pgids: list[int] | None = None,
-                      started: str | None = None) -> list[int]:
+                      *, started: str | None) -> list[int]:
     """The groups of this run's tool-pgids (or of `pgids`, already read) that are still this run's,
     asked, never signalled. A group is live while a leader proves (`_leads_as_run_tool`), a member
     proves (`_groups_with_run_tools`), or — fail closed, NEXT 190 a, the pen's ruling — a live member
     in the recorded session started at or after the run's start even though it cannot be proved: that
     group is reported live (the hold says TOOL_LEFT_RUNNING, `_tools_gone` stays False, a stop never
-    says stopped) but `kill_tool_groups` never signals it. A zombie leader resolves to no exe and no
-    argv, so a killed group whose leader is not reaped yet is not counted; a zombie member is not
-    counted either (it cannot scan). One /proc pass answers every unproved group; a group the kernel
-    no longer has is skipped without one (`_group_maybe_alive`). `started`: run.json's stamp."""
+    says stopped) but `kill_tool_groups` never signals it. A group whose own live leader failed the
+    kill's own check is only ever may-be, never proved by a member (MF1). A zombie leader resolves to
+    no exe and no argv, so a killed group whose leader is not reaped yet is not counted; a zombie member
+    is not counted either (it cannot scan). One /proc pass answers every unproved group; a group the
+    kernel no longer has is skipped without one (`_group_maybe_alive`). `started` (run.json's stamp) is
+    keyword-only and has no default: a caller cannot silently lose the fail-closed liveness rule."""
     exes = _tool_exes(tools)
     groups = _tool_pgids(run_dir) if pgids is None else pgids
     live = {pgid for pgid in groups if _leads_as_run_tool(pgid, exes)}
@@ -749,7 +767,7 @@ def _live_tool_groups(run_dir: Path, tools: dict | None, pgids: list[int] | None
 
 def kill_tool_groups(run_dir: Path, tools: dict | None,
                      skip: frozenset[int] | set[int] = frozenset(), pending: list[int] | None = None,
-                     started: str | None = None) -> list[int]:
+                     *, started: str | None) -> list[int]:
     """Kill the tool groups this run's guard recorded, one of whose processes is still proved to be
     one of its tools, and return the pgids killed (audit 1, 14 Nov).
 
@@ -759,15 +777,19 @@ def kill_tool_groups(run_dir: Path, tools: dict | None,
     a group is killed only when a process in it still belongs to the recorded session (pgrp == sid ==
     the recorded pgid) AND resolves — by /proc/<pid>/exe, or by argv[1] for a script — to a path
     run.json recorded for this run's tools: its living leader (the old check), or any member of it
-    (NEXT 190 a: a tool that forks workers; its leader may be gone while they still run). Anything
-    else is left running and named in the log; a group that has already died, that is not ours to
-    signal, or a machine without procfs is skipped, never an error. A group that reads live only
-    because a member started with the run but cannot be proved (the pen's fail-closed ruling) is never
-    signalled: the callers keep saying TOOL_LEFT_RUNNING for it. `skip`: groups an earlier pass
-    already handled, so a re-read of the list neither re-checks nor re-logs them. `pending` (NEXT 324):
-    a group left alone because its leader is still starting (`_starting_as_run_tool`: mid-exec, the env
-    hop, or matching only on a later read) is appended there too, so the caller looks again; it is
-    never killed on that reading. `started`: run.json's `started` stamp, for the fail-closed rule."""
+    (NEXT 190 a: a tool that forks workers; its leader may be gone while they still run). A member
+    never proves a group whose own leader read live and failed the kill's own check (MF1): such a
+    group is only may-be and is never signalled. Anything else is left running and named in the log;
+    a group that has already died, that is not ours to signal, or a machine without procfs is skipped,
+    never an error. A group that reads live only because a member started with the run but cannot be
+    proved (the pen's fail-closed ruling) is never signalled: the callers keep saying TOOL_LEFT_RUNNING
+    for it. `skip`: groups an earlier pass already handled, so a re-read of the list neither re-checks
+    nor re-logs them. `pending` (NEXT 324): a group left alone because its leader is still starting
+    (`_starting_as_run_tool`: mid-exec, the env hop, or matching only on a later read) is appended
+    there too, so the caller looks again; it is never killed on that reading, and it is checked before
+    may-be so a leader still starting inside a may-be group is never marked seen. `started` (run.json's
+    stamp, for the fail-closed rule) is keyword-only and has no default: a caller cannot silently lose
+    fail-closed liveness."""
     killed, exes = [], _tool_exes(tools)
     groups = [pgid for pgid in _tool_pgids(run_dir) if pgid not in skip]
     rest = []
@@ -837,17 +859,27 @@ def _elapsed(started: str | None, now: datetime) -> int | None:
 def _started_after_run(start_ticks: int, started: str | None) -> bool:
     """NEXT 190 a (pen ruling, fail closed): whether a process that started `start_ticks` after boot
     began at or after the run's own start — its age (from /proc/uptime) is not longer than the run's
-    (now minus run.json's `started`). False when either cannot be read, so a member that fails the
-    starttime rule proves nothing. Read only for a member that cannot be proved one of the run's
-    tools: it makes its group read live, never a reason to signal it."""
+    (now minus run.json's `started`). True when that cannot be told at all: no `started` stamp, one that
+    is not a string or will not parse, /proc/uptime unreadable, or the arithmetic failing (r1 m1: the
+    member is then treated as one that started with the run, so its group reads live and is never
+    signalled). Read only for a member that cannot be proved one of the run's tools: it makes its group
+    read live, never a reason to signal it.
+
+    Two limits stay, deliberately (r1 m1/m2):
+    - a wall-clock step back between `started` and now can make a member that began before the run read
+      as started with it; the stamp is written once, before any tool starts, and now_iso truncates to
+      whole seconds, which errs toward live;
+    - a pgid reused by an unrelated session leader that started after the run reads live, and is never
+      signalled, until it exits (the pen's accepted cost): this rule can reject a member older than the
+      run, never a newer one."""
     began = _parse_stamp(started)
     uptime = _proc_uptime()
     if began is None or uptime is None:
-        return False
+        return True
     try:
         return uptime - start_ticks / _CLK_TCK <= (datetime.now().astimezone() - began).total_seconds()
     except (OverflowError, ValueError, ZeroDivisionError):
-        return False
+        return True
 
 
 # -- the quickstart call's files ---------------------------------------------------------------
@@ -1476,7 +1508,8 @@ class ScanManager:
             if (not isinstance(tools, dict) or lines is None or len(pgids) != len(lines)
                     or (launched and not lines) or (pgids and not _tool_exes(tools))):
                 return TOOLS_UNCHECKED
-            return TOOL_LEFT_RUNNING if _live_tool_groups(run_dir, tools, pgids, state.started) else None
+            return TOOL_LEFT_RUNNING if _live_tool_groups(run_dir, tools, pgids,
+                                                          started=state.started) else None
         except Exception as exc:                           # noqa: BLE001 — cannot tell: keep it
             # the cause named (N-2), not a trace: every phase read (2 s) meets the same failure
             LOG.warning("run %s: left-tool check failed (%r); the refusal stays", run_id, exc)
@@ -1841,8 +1874,10 @@ class ScanManager:
             return False
 
     def _tools_gone(self, run_dir: Path) -> bool:
-        """No group in this run's tool-pgids still leads its session as one of the run's tools (the
-        kill's own check, kill_tool_groups), allowing a killed group TOOLS_GONE_WAIT s to die."""
+        """No group in this run's tool-pgids still counts as this run's: no leader or member proves it
+        (the kill's own check, kill_tool_groups), and no live unprovable member that started with the
+        run keeps it may-be (the hold's own check, `_live_tool_groups`), allowing a killed group
+        TOOLS_GONE_WAIT s to die."""
         state = self._load_quiet(run_dir)
         tools = state.tools if state is not None else {}
         started = state.started if state is not None else None
