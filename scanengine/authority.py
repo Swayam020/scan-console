@@ -23,7 +23,7 @@ from typing import Literal
 from scanengine import authorisation, hostnet, scopeprop
 from scanengine.authorisation import Acknowledgement, AuthorisationError
 from scanengine.intensity import Intensity
-from scanengine.parsers import parse_ip_addr, parse_route_get
+from scanengine.parsers import RouteGet, parse_ip_addr, parse_route_get
 from scanengine.scope import Scope
 from scanengine.scopeprop import Network, same_network_links
 from scanengine.site import Site
@@ -138,6 +138,110 @@ def _usable_ips(allowed: ipaddress.IPv4Network, own: set[str],
             yield str(ip)
 
 
+def _twice_link_line(addr_text: str, own: ipaddress.IPv4Network | None,
+                     network: Network) -> str | None:
+    """scopeprop.TWICE when a second link of this machine is on the very same network as the judged
+    one (a docked laptop: wired and Wi-Fi), even with the very same address on both; None otherwise."""
+    if own is None:
+        return None
+    twins = same_network_links(addr_text, own, network.iface)
+    if twins:
+        return scopeprop.TWICE.format(net=own, ifaces=f"{network.iface}, {twins[0]}")
+    return None
+
+
+def _second_link_line(attached: dict[str, tuple[str, ipaddress.IPv4Network]], network: Network,
+                      allowed: ipaddress.IPv4Network,
+                      own: ipaddress.IPv4Network | None) -> str | None:
+    """The first line the attached interfaces give, or None: the judged network on a second link
+    (TWICE: narrowing scope.allow cannot help), then an excluded interface (wg0, docker0) whose
+    subnet overlaps `allowed` (NARROW). Interface/address order, as the sweep has always read it."""
+    for ip, (iface, subnet) in sorted(attached.items(), key=lambda kv: (kv[1][0], kv[0])):
+        if iface != network.iface and subnet == own:
+            # the same network on a second link (a docked laptop): narrowing scope.allow cannot help
+            return scopeprop.TWICE.format(net=own, ifaces=f"{network.iface}, {iface}")
+        if iface != network.iface and subnet.overlaps(allowed):
+            return (f"part of {allowed} is on {iface} ({ip}/{subnet.prefixlen}), not only on "
+                    f"{network.iface}: {NARROW}")
+    return None
+
+
+def _link_edge_line(allowed: ipaddress.IPv4Network, network: Network,
+                    own: ipaddress.IPv4Network | None) -> str | None:
+    """NEXT 433 critical r1 NIT-1: a /31 or /32 scans every address it holds, so one holding the
+    link's broadcast (or its network address) would reach every host on the link, denied and fragile
+    included; by arithmetic, so a host that prints no route type (macOS) is refused too. None when
+    `allowed` is wider than a /32 or this machine's own network is a /31 or narrower."""
+    if own is None or own.prefixlen > 30 or allowed.prefixlen < 31:
+        return None
+    for edge, what in ((own.broadcast_address, "broadcast"), (own.network_address, "network")):
+        if edge in allowed:
+            return (f"{edge} in {allowed} is {network.iface}'s {what} address ({own}), "
+                    f"not one host: {TAKE_OUT}")
+    return None
+
+
+def _cap_line(allowed: ipaddress.IPv4Network) -> str | None:
+    """Every address of `allowed` may be asked (r1); above MAX_ROUTE_ASKS it is refused without
+    asking any: never ask thousands, never sample."""
+    usable = allowed.num_addresses
+    if usable > MAX_ROUTE_ASKS:
+        return (f"{allowed} has {usable} addresses, more than the {MAX_ROUTE_ASKS} this "
+                f"check asks: {NARROW}")
+    return None
+
+
+def _route_line(allowed: ipaddress.IPv4Network, network: Network, ip: str,
+                route: RouteGet | None) -> str | None:
+    """Why the kernel's answer for `ip` is not one host on `network.iface`'s own link, or None when
+    it is: an unreadable answer, a typed answer, or a route through a gateway/another dev. None route
+    and no dev read as "no route"; a typed answer with no dev is still a typed answer (NEXT 433 OD-2;
+    checked before the dev read). Inside a range wider than /31 the fix is narrowing, not "take it
+    out" (a blackhole/prohibit over a middle slice)."""
+    if route is None:
+        return f"the kernel gave no route for {ip} in {allowed}: {NARROW}"
+    if route.kind not in (None, "unicast"):
+        advice = NARROW if allowed.num_addresses > 2 else TAKE_OUT
+        return (f"{ip} in {allowed} is answered as {route.kind}, not as one host on "
+                f"{network.iface}: {advice}")
+    if route.dev is None:
+        return f"the kernel gave no route for {ip} in {allowed}: {NARROW}"
+    if route.via == "?":
+        return (f"part of {allowed} is routed through a gateway this check could not read on "
+                f"{route.dev}, not on {network.iface}'s own link: {NARROW}; first offending "
+                f"address: {ip}")
+    if route.via is not None:
+        return (f"part of {allowed} is routed through the gateway {route.via} on {route.dev}, not on "
+                f"{network.iface}'s own link: {NARROW}; first offending address: {ip}")
+    if route.dev != network.iface:
+        return (f"part of {allowed} is routed through {route.dev}, not {network.iface}: "
+                f"{NARROW}; first offending address: {ip}")
+    return None
+
+
+def _sweep(allowed: ipaddress.IPv4Network, network: Network,
+           own: ipaddress.IPv4Network | None, attached: dict[str, tuple[str, ipaddress.IPv4Network]],
+           ask_route: Callable[[str], str] | None) -> list[str]:
+    """Ask the route of every usable address of `allowed` in ascending order, with ONE budget for
+    the whole sweep (ROUTE_SWEEP_DEADLINE_S; each ask gets the time left in it): the first offending
+    address stops it. Empty when every answer is on the link; no time left or a hung ask refuses."""
+    started = time.monotonic()
+    for ip in _usable_ips(allowed, set(attached), own):     # never this machine's own address (they answer `local`)
+        remaining = ROUTE_SWEEP_DEADLINE_S - (time.monotonic() - started)
+        if remaining <= 0:                             # no time left: refuse before asking (r2)
+            return [f"route check took longer than {ROUTE_SWEEP_DEADLINE_S:g} s: {NARROW}"]
+        try:
+            # the default ask gets the time left in the one budget (a slow start on a loaded host
+            # is not a refusal); a test's stand-in answers 1-arg, as it always has
+            route = parse_route_get(route_get(ip, remaining) if ask_route is None else ask_route(ip))
+        except RouteTimeout:                           # a hung `ip`: never a pass (r1 minor 2, r2 budget)
+            return [f"route check timed out at {ip}: {NARROW}"]
+        line = _route_line(allowed, network, ip, route)
+        if line is not None:
+            return [line]
+    return []
+
+
 def _leaks(allowed: ipaddress.IPv4Network, network: Network, addr_text: str,
            ask_route: Callable[[str], str] | None = None) -> list[str]:
     """Why part of `allowed` would not leave by `network`'s own link, or []:
@@ -176,60 +280,19 @@ def _leaks(allowed: ipaddress.IPv4Network, network: Network, addr_text: str,
     (conservative)."""
     attached = parse_ip_addr(addr_text)
     own = attached.get(network.scanner_ip, (None, None))[1]
-    twins = same_network_links(addr_text, own, network.iface) if own is not None else []
-    if twins:       # the same network on a second link, even with the very same address on both
-        return [scopeprop.TWICE.format(net=own, ifaces=f"{network.iface}, {twins[0]}")]
-    for ip, (iface, subnet) in sorted(attached.items(), key=lambda kv: (kv[1][0], kv[0])):
-        if iface != network.iface and subnet == own:
-            # the same network on a second link (a docked laptop): narrowing scope.allow cannot help
-            return [scopeprop.TWICE.format(net=own, ifaces=f"{network.iface}, {iface}")]
-        if iface != network.iface and subnet.overlaps(allowed):
-            return [f"part of {allowed} is on {iface} ({ip}/{subnet.prefixlen}), not only on "
-                    f"{network.iface}: {NARROW}"]
-    if own is not None and own.prefixlen <= 30 and allowed.prefixlen >= 31:
-        # NEXT 433 critical r1 NIT-1: a /31 or /32 scans every address it holds, so one holding the link's broadcast
-        # (or its network address) would reach every host on the link, denied and fragile included; by arithmetic,
-        # so a host that prints no route type (macOS) is refused too
-        for edge, what in ((own.broadcast_address, "broadcast"), (own.network_address, "network")):
-            if edge in allowed:
-                return [f"{edge} in {allowed} is {network.iface}'s {what} address ({own}), not one host: {TAKE_OUT}"]
-    usable = allowed.num_addresses                     # every address of allowed may be asked (r1)
-    if usable > MAX_ROUTE_ASKS:                        # never ask thousands: refuse, do not sample
-        return [f"{allowed} has {usable} addresses, more than the {MAX_ROUTE_ASKS} this "
-                f"check asks: {NARROW}"]
-    started = time.monotonic()
-    for ip in _usable_ips(allowed, set(attached), own):     # never this machine's own address (they answer `local`)
-        remaining = ROUTE_SWEEP_DEADLINE_S - (time.monotonic() - started)
-        if remaining <= 0:                             # no time left: refuse before asking (r2)
-            return [f"route check took longer than {ROUTE_SWEEP_DEADLINE_S:g} s: {NARROW}"]
-        try:
-            # the default ask gets the time left in the one budget (a slow start on a loaded host
-            # is not a refusal); a test's stand-in answers 1-arg, as it always has
-            route = parse_route_get(route_get(ip, remaining) if ask_route is None else ask_route(ip))
-        except RouteTimeout:                           # a hung `ip`: never a pass (r1 minor 2, r2 budget)
-            return [f"route check timed out at {ip}: {NARROW}"]
-        if route is None:
-            return [f"the kernel gave no route for {ip} in {allowed}: {NARROW}"]
-        if route.kind not in (None, "unicast"):
-            # NEXT 433 OD-2: a typed answer (broadcast, local, multicast...) is not a host on the link: a /32 or
-            # /31 holding the link's broadcast address would probe every host on it, denied and fragile included.
-            # NEXT 66b: inside a wider range (a blackhole/prohibit over a middle slice) the fix is narrowing, not
-            # "take it out"; a typed answer with no dev is still a typed answer (checked before the dev read).
-            advice = NARROW if allowed.num_addresses > 2 else TAKE_OUT
-            return [f"{ip} in {allowed} is answered as {route.kind}, not as one host on {network.iface}: {advice}"]
-        if route.dev is None:
-            return [f"the kernel gave no route for {ip} in {allowed}: {NARROW}"]
-        if route.via == "?":
-            return [f"part of {allowed} is routed through a gateway this check could not read on "
-                    f"{route.dev}, not on {network.iface}'s own link: {NARROW}; first offending "
-                    f"address: {ip}"]
-        if route.via is not None:
-            return [f"part of {allowed} is routed through the gateway {route.via} on {route.dev}, not on "
-                    f"{network.iface}'s own link: {NARROW}; first offending address: {ip}"]
-        if route.dev != network.iface:
-            return [f"part of {allowed} is routed through {route.dev}, not {network.iface}: "
-                    f"{NARROW}; first offending address: {ip}"]
-    return []
+    line = _twice_link_line(addr_text, own, network)
+    if line is not None:
+        return [line]
+    line = _second_link_line(attached, network, allowed, own)
+    if line is not None:
+        return [line]
+    line = _link_edge_line(allowed, network, own)
+    if line is not None:
+        return [line]
+    line = _cap_line(allowed)
+    if line is not None:
+        return [line]
+    return _sweep(allowed, network, own, attached, ask_route)
 
 
 def attached_network(scope: Scope, site: Site,
