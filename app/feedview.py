@@ -806,7 +806,7 @@ def _role_hint_events(memo: FileMemo, run_dir: Path, status: dict, stages: dict,
         to it, so equal views give equal hints (r3, review 4dd79ada SHOULD-1). One that will not strip is compared whole."""
         try:
             return likely_roles.strip(d, done)
-        except Exception:  # broad: a device that will not strip is compared whole, never breaks the feed
+        except (TypeError, ValueError, AttributeError):  # a device that will not strip is compared whole
             return d
 
     def site_fragile():
