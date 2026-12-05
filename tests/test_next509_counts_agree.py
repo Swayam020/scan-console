@@ -130,9 +130,10 @@ def test_the_left_alone_panel_and_the_glance_figure_explain_the_difference(tmp_p
     panel = _section(page, "network")
     assert "11 of these 18 devices have a finding and are counted at that level" in _text(panel)
     glance = next(g for g in ctx["glance"] if g["key"] == "fragile")
-    assert "11 of them have a finding and are counted at that level in Your network; 7 have none." in glance["means"]
+    assert ("18 wholly fragile devices (every address left alone): 11 with a finding, counted at that "
+            "level in Your network; 7 with none.") in glance["means"]
     # the "What it did not check" list keeps the whole-device count and names the partly ones apart
-    assert "18 fragile devices: left alone on purpose" in _text(_section(page, "glance"))
+    assert "18 wholly fragile devices: left alone on purpose" in _text(_section(page, "glance"))
 
 
 def test_partly_fragile_devices_are_named_apart_from_whole_ones(tmp_path, site):
@@ -141,10 +142,10 @@ def test_partly_fragile_devices_are_named_apart_from_whole_ones(tmp_path, site):
     assert len(ctx["network"]["fragile"]) == 7
     glance = next(g for g in ctx["glance"] if g["key"] == "fragile")
     assert glance["value"] == 7
-    assert ("11 more devices had only some addresses left alone; the fragile rule did not hold back "
-            "their other addresses.") in glance["means"]
-    assert ("11 more devices had only some addresses left alone; the fragile rule did not hold back "
-            "their other addresses.") in _text(_section(render_main(ctx), "glance"))
+    assert ("11 more devices have a fragile address but are not wholly fragile; the fragile rule did "
+            "not hold back their other addresses.") in glance["means"]
+    assert ("11 more devices have a fragile address but are not wholly fragile; the fragile rule did "
+            "not hold back their other addresses.") in _text(_section(render_main(ctx), "glance"))
     lines = ctx["fragile_counts"]
     assert "7 fragile devices found in this run with every address left alone" in lines[0]
     assert "11 more devices with only some addresses left alone (11 addresses)" in lines[0]
@@ -196,8 +197,8 @@ def test_the_partly_line_never_claims_the_other_addresses_were_checked(tmp_path,
     """Minor 3 (r1): a quick profile (no versions stage) and a failed versions step probe nothing."""
     ctx = _run(tmp_path, partly=True, versions=versions)
     glance = next(g for g in ctx["glance"] if g["key"] == "fragile")
-    assert ("11 more devices had only some addresses left alone; the fragile rule did not hold back "
-            "their other addresses.") in glance["means"]
+    assert ("11 more devices have a fragile address but are not wholly fragile; the fragile rule did "
+            "not hold back their other addresses.") in glance["means"]
     assert "were checked" not in glance["means"]
 
 

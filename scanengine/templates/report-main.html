@@ -112,7 +112,7 @@
 <div class="grid2" style="margin-top:2mm"><div><h3 style="margin-top:0">The numbers</h3><div class="nums">
 {% for g in glance %}<div class="r" data-figure="{{ g.key }}"><div><b>{{ g.label }}</b><small>{{ g.means }}</small></div><div class="v{% if g.value is none %} word{% endif %}">{{ figure(g) }}</div></div>
 {% endfor %}</div>
-{% if kpis.scope_note %}<p class="quiet">{{ kpis.scope_note }}. Findings at a fragile address come only from what discovery{% if coverage.siem_configured %}, port listing and the SIEM's agent list{% else %} and port listing{% endif %} saw.</p>{% endif %}
+{% if kpis.scope_note %}<p class="quiet">{% if kpis.partly_note %}{{ kpis.partly_note }}. {% endif %}Findings at a fragile address come only from what discovery{% if coverage.siem_configured %}, port listing and the SIEM's agent list{% else %} and port listing{% endif %} saw.</p>{% endif %}
 <h3>Open problems by level</h3>{{ parts.sevbar(by_level) }}{{ no_score_line() }}
 <p class="note">Each open problem is one fix: one weak setting, or one piece of software with known vulnerabilities, on the devices it names.</p></div>
 <div><div class="side"><h3 style="margin-top:0">The score</h3><div class="big" style="color:var(--mut);font-size:21pt">Not measured yet</div>
@@ -124,7 +124,7 @@
 <h3>What it did not check</h3><ul class="chk no">
 {% for a in areas.not_checked %}<li>{{ a.label }}: <span class="mut">{{ a.why }}</span></li>{% endfor %}
 <li>Inside the devices (patch level, antivirus): needs a logged-in scan, not set up</li>
-{% if network.fragile %}<li>{{ network.fragile | length | plural("fragile device") }}: left alone on purpose</li>{% endif %}
+{% if network.fragile %}<li>{{ network.fragile | length | plural("wholly fragile device") }}: left alone on purpose</li>{% endif %}
 </ul></div></div>
 {# NEXT 581 (real-report QA MF5): the heading and its list are kept together, the same .keep
    wrapper defect 4 uses; a heading alone at the foot of page 2 read as a broken page. #}

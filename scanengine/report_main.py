@@ -209,7 +209,7 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict, kb=None
         first = "The first fix reaches" if len(steps) == 1 else f"The first {len(steps)} fixes reach"
         # NEXT 581 (defect 8): "devices that need attention" and the fragile panel's "16 devices" were
         # the same number for different sets; the reach line now names its set (a device with an open
-        # problem), and the panel names its own (fragile devices, never probed).
+        # problem), and the panel names its own (fragile devices, port-listed only).
         line = f"{first} {cum} of the {everyone} {_pl(everyone, 'device', 'devices')} with an open problem"
     # NEXT 509 (D6): "13 fixes / open problems" against "12 findings from this scan's rules" are two
     # units, not a miscount: the plan groups a product's CVEs into one software fix and leaves the
@@ -502,21 +502,28 @@ def unknown_type_sentence(kpis: dict) -> str:
 
 
 def _fragile_glance_note(network: dict, kpis: dict) -> str:
-    """NEXT 509 (D6): the "Left alone on purpose" figure is every fragile device; a fragile device a
-    rule matched is still counted at that level in Your network, so the two pages can read differently.
-    A device with only some fragile addresses is not in this figure at all (NEXT 229): name it too."""
-    n = len(network["fragile"])
+    """NEXT 509 (D6): the "Left alone on purpose" figure counts every fragile device; a fragile
+    device a rule matched is still counted at that level in Your network, so the two pages can read
+    differently. NEXT 581 (real-report QA SF6): each count names its unit -- a wholly fragile device
+    (every address left alone) is a different set from a device with a fragile address among several,
+    so the wholly count and the partly count never share the same words."""
+    n = len(network["fragile"])                         # wholly fragile devices: every address left alone
     levelled = network.get("fragile_with_level", 0)
     parts = []
-    if levelled:
-        parts.append(f"{levelled} of them have a finding and are counted at that level in Your network; "
-                     f"{n - levelled} have none.")
+    if n:
+        parts.append(f"{n} wholly fragile {'device' if n == 1 else 'devices'} (every address left "
+                     f"alone): {levelled} with a finding, counted at that level in Your network; "
+                     f"{n - levelled} with none.")
     if kpis.get("partly_fragile"):
         # NEXT 509 r1 (review minor 3): "were checked" overclaims on a quick profile and a failed
         # versions step, which probe nothing. The only thing the run always shows is that the
         # fragile rule did not hold those other addresses back.
-        parts.append(f"{kpis['partly_fragile']} more devices had only some addresses left alone; "
-                     "the fragile rule did not hold back their other addresses.")
+        k = kpis["partly_fragile"]
+        more = " more" if n else ""
+        parts.append(f"{k}{more} {'device' if k == 1 else 'devices'} {'has' if k == 1 else 'have'} a "
+                     f"fragile address but {'is' if k == 1 else 'are'} not wholly fragile; the fragile "
+                     f"rule did not hold back {'its' if k == 1 else 'their'} other "
+                     f"{'address' if k == 1 else 'addresses'}.")
     return " ".join(parts)
 
 
@@ -539,7 +546,8 @@ def glance_of(kpis: dict, plan: dict, network: dict) -> list[dict]:
         {"key": "internet", "value": None, "word": "Not checked", "label": "Answer from the internet",
          "means": "No outside scan on this console: this scan looked from inside the network only."},
         {"key": "fragile", "value": n_frag, "label": "Left alone on purpose",
-         "means": (FRAGILE_MEANS if not n_frag else FRAGILE_MEANS + " " + _fragile_glance_note(network, kpis))},
+         "means": FRAGILE_MEANS + ((" " + _fragile_glance_note(network, kpis))
+                                    if (n_frag or kpis.get("partly_fragile")) else "")},
     ]
 
 

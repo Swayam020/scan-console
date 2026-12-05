@@ -184,13 +184,22 @@ def _kpis(devices: list[dict], findings: list[dict], wazuh: dict | None, is_frag
     probed = len(devices) - fragile
     clauses = [f"{fragile} of {len(devices)} devices {'is' if fragile == 1 else 'are'} fragile: left alone, "
                "port-listed only, never probed for versions, SMB, web, TLS or SSH"] if fragile else []
+    partly_clauses = []
     for d, hit, rest in partly:
-        clauses.append(f"{'on' if clauses else 'On'} {_device_name(d)}, {', '.join(hit)} {'is' if len(hit) == 1 else 'are'} fragile and "
-                       f"{'was' if len(hit) == 1 else 'were'} left alone (port-listed only); the fragile rule did not "
-                       f"hold back its other address{'' if len(rest) == 1 else 'es'} {', '.join(rest)}")
+        partly_clauses.append(f"{_device_name(d)}, {', '.join(hit)} {'is' if len(hit) == 1 else 'are'} fragile and "
+                              f"{'was' if len(hit) == 1 else 'were'} left alone (port-listed only); the fragile rule did not "
+                              f"hold back its other address{'' if len(rest) == 1 else 'es'} {', '.join(rest)}")
+    for clause in partly_clauses:
+        clauses.append(("on " if clauses else "On ") + clause)
     note = "; ".join(clauses) or None
+    # NEXT 581 (real-report QA SF7): page 2 prints the per-device partly clauses only. The
+    # "<n> of <m> devices are fragile ... never probed" share sentence repeated the "Left alone on
+    # purpose" figure above it, so it stays in scope_note (summary points, the method page) and is
+    # not repeated on page 2; the wholly count is the figure's own value.
+    partly_note = "; ".join(("On " if i == 0 else "on ") + c for i, c in enumerate(partly_clauses)) or None
     return {"devices": len(devices), "addresses": sum(len(d["ips"]) for d in devices),
-            "probed": probed, "fragile": fragile, "partly_fragile": len(partly), "scope_note": note,
+            "probed": probed, "fragile": fragile, "partly_fragile": len(partly),
+            "scope_note": note, "partly_note": partly_note,
             # the partly fragile devices themselves, for section 7 and the analyst's gaps (review 09d61ba3 MUST-1)
             "partly_left": sum(len(hit) for _, hit, _ in partly),
             "partly": [{"id": d["id"], "name": _device_name(d), "left": hit, "rest": rest} for d, hit, rest in partly],

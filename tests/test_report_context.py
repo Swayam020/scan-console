@@ -359,7 +359,9 @@ def test_kpis_are_counted_from_the_run_files(tmp_path, site):
         # B9 items 1-3 (pen 29 Nov): the camera is fragile, so every count says what it covers
         "probed": 2, "fragile": 1, "partly_fragile": 0, "partly_left": 0, "partly": [],   # NEXT 229: a device with only some fragile addresses
         "scope_note": "1 of 3 devices is fragile: left alone, port-listed only, never probed for versions, SMB, "
-                      "web, TLS or SSH"}
+                      "web, TLS or SSH",
+        # NEXT 581 (SF7): page 2's per-device partly clause(s); None when no device is partly fragile
+        "partly_note": None}
 
 
 def test_the_summary_lists_worst_findings_then_coverage_then_alerts(tmp_path, site):

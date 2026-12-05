@@ -139,6 +139,57 @@ def dense_page(dense):
     return render_main(dense)
 
 
+def _mixed_run(tmp_path):
+    """NEXT 581 (real-report QA SF6/SF7): a run whose fragile counts DIFFER -- 4 wholly fragile
+    devices (one address each, every address left alone) and 3 devices that carry a fragile address
+    among two, so the wholly count (4), the partly count (3) and the fragile-address count (7) are
+    three different numbers. `_dense_run`'s fragile devices have one address each, so there the
+    counts coincide and hid the wording bug. Kept apart from `_dense_run` so the tuned print-test
+    pagination is untouched. Three high findings keep the summary's coverage point off page 2."""
+    trc.make_site(tmp_path)
+    devices, auto = [], {}
+    for i, ip in enumerate(("192.0.2.10", "192.0.2.11", "192.0.2.12", "192.0.2.13")):
+        devices.append(trc.device(ip, netbios=f"WHOLE{i}", role="camera", fragile=True,
+                                  ports=[trc.port(80, service="http", product="GoAhead-Webs"),
+                                         trc.port(554, service="rtsp", product="")]))
+        auto[ip] = {"signature": "camera-ports", "why": "camera ports 80/tcp and 554/tcp"}
+    for i, (a, b) in enumerate((("192.0.2.20", "192.0.2.21"), ("192.0.2.22", "192.0.2.23"),
+                                ("192.0.2.24", "192.0.2.25"))):
+        devices.append(trc.device(a, [a, b], netbios=f"PART{i}", role="camera", fragile=True,
+                                  ports=[trc.port(80, service="http", product="GoAhead-Webs")]))
+        auto[a] = {"signature": "camera-ports", "why": "camera ports 80/tcp and 554/tcp"}
+    for ip, name in (("192.0.2.100", "SRV0"), ("192.0.2.101", "SRV1")):
+        devices.append(trc.device(ip, netbios=name, role="server",
+                                  ports=[trc.port(22, service="ssh", product="OpenSSH 9.6"),
+                                         trc.port(445, service="smb", product="Samba smbd 4.16")],
+                                  smb="not-required"))
+
+    def _mf(rule, title, ip, name):
+        return {"rule": rule, "severity": "high", "title": title, "action": "Fix it.",
+                "devices": [{"id": ip, "name": name}]}
+
+    findings = [_mf("smb-unsigned", "SMB signing not required", "192.0.2.100", "SRV0"),
+                _mf("tls-legacy", "Legacy TLS offered", "192.0.2.101", "SRV1"),
+                _mf("ssh-password", "SSH password login enabled", "192.0.2.100", "SRV0")]
+    stages = dict(trc.STAGES)
+    stages["ports"] = StageState(state="done", counts={"open": 10})
+    stages["versions"] = StageState(state="done", counts={"probed": 2, "fragile_skipped": 7})
+    artefacts = trc.run_files({
+        "inventory.json": devices,
+        "findings.json": {"findings": findings, "rule_errors": []},
+        "diff.json": None, "wazuh.json": None})
+    run_dir = trc.plant(tmp_path, artefacts=artefacts, stages=stages)
+    state = RunState.load(run_dir)
+    state.auto_fragile = auto
+    state.save(run_dir)
+    return build_context(run_dir, load_site(trc.SITE, root=tmp_path), trc.NOW)
+
+
+@pytest.fixture
+def mixed(tmp_path):
+    return _mixed_run(tmp_path)
+
+
 def _section(page, sid):
     m = re.search(rf'<section[^>]*id="{sid}".*?</section>', page, re.S)
     assert m, sid
@@ -251,6 +302,34 @@ def test_the_two_sixteens_name_their_sets(dense):
         "The first 6 fixes reach 13 of the 16 devices with an open problem")
     panel = _section(render_main(dense), "network").split("Left alone on purpose", 1)[1]
     assert "16 fragile devices, port-listed only" in _flat(panel.split("</h3>", 1)[0] + panel[:200])
+
+
+# --- SF6/SF7: page 2's fragile counts name their units and are stated once (real-report QA) -----
+
+def test_each_fragile_count_on_page_2_names_its_unit(mixed):
+    """SF6: page 2 showed a wholly fragile-device count beside a sentence counting fragile devices
+    with a different meaning, both under the words "fragile"/"left alone". The figure now names each
+    count: wholly fragile devices (every address left alone) vs devices with a fragile address that
+    are not wholly fragile. RED on 5049770b, where neither count said which set it counted."""
+    assert (mixed["kpis"]["fragile"], mixed["kpis"]["partly_fragile"]) == (4, 3)
+    glance = next(g for g in mixed["glance"] if g["key"] == "fragile")
+    assert glance["value"] == 4                                    # wholly fragile devices
+    assert "4 wholly fragile devices (every address left alone)" in glance["means"]
+    assert ("3 more devices have a fragile address but are not wholly fragile; the fragile rule "
+            "did not hold back their other addresses.") in glance["means"]
+    assert "4 of" not in glance["means"]                           # never left as a bare share
+    assert "3 fragile" not in glance["means"]                      # the 3 is never called just "fragile"
+
+
+def test_the_fragile_share_is_stated_once_on_page_2(mixed):
+    """SF7: the "<n> of <m> devices are fragile ... never probed ..." paragraph repeated the
+    "Left alone on purpose" figure above it. Page 2 now states the fact once: the figure's wholly
+    count and the never-probed claim, with no share sentence beside it. RED on 5049770b, whose page
+    2 carried both the figure and the "<n> of <m> ... never probed" paragraph."""
+    glance_text = _flat(_section(render_main(mixed), "glance"))
+    assert not re.search(r"\b\d+ of \d+ devices (?:is|are) fragile\b", glance_text), glance_text
+    assert glance_text.count("never probed for versions") == 1, glance_text
+    assert "4 wholly fragile devices (every address left alone)" in glance_text
 
 
 # --- the print test: the real browser and poppler's word boxes ---------------------------------
