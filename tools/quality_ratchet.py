@@ -1,11 +1,14 @@
 """Code-quality ratchet (dev tool; never imported by scanengine or app).
 
-Counts, per file under scanengine/ and app/: ruff E9,F,B findings by rule code, and functions
-longer than 100 lines (the crude LONG-FUNC gate: an already-long function can grow without the
-count changing, and nested functions are counted separately). `check` (default) exits 1 if any
-count rises against quality-baseline.json or a new file has any finding; `--update` only ever
-lowers the baseline; `--init` writes it fresh. Runs the venv's ruff binary by subprocess (a dev
-tool, outside the scan guard).
+Counts, per file under scanengine/ and app/: ruff E9,F,B findings by rule code, ruff C901
+(mccabe complexity: each function above MAX_COMPLEXITY adds one; the gate's COVERAGE text
+names the same number) and functions longer than 100 lines (the crude LONG-FUNC gate: an
+already-long function can grow without the count changing, and nested functions are counted
+separately). `check` (default) exits 1 if any count rises against quality-baseline.json or a
+new file has any finding; `--update` only ever lowers the baseline; `--init` writes it fresh.
+Runs the venv's ruff binary by subprocess (a dev tool, outside the scan guard). The ratchet
+passes ruff --isolated, so the complexity limit is set here as an inline --config and the
+repo's own ruff config never changes the counts.
 """
 from __future__ import annotations
 
@@ -20,6 +23,8 @@ from pathlib import Path
 LONG = "LONG-FUNC"
 MAX_LINES = 100
 SELECT = "E9,F,B"
+COMPLEXITY = "C901"
+MAX_COMPLEXITY = 15  # mccabe limit; the gate's COVERAGE text must name the same number
 DEFAULT_PATHS = ["scanengine", "app"]
 BASELINE_NAME = "quality-baseline.json"
 
@@ -34,10 +39,15 @@ def _ruff_bin() -> str:
     return found
 
 
-def _ruff_counts(root: Path, paths: list[str]) -> dict[str, dict[str, int]]:
+def _ruff_counts(root: Path, paths: list[str], select: str = SELECT,
+                 config: str | None = None) -> dict[str, dict[str, int]]:
+    cmd = [_ruff_bin(), "check", "--isolated", "--select", select,
+           "--output-format", "json", "--no-cache"]
+    if config:
+        # --isolated ignores config files; an explicit --config still applies.
+        cmd += ["--config", config]
     proc = subprocess.run(
-        [_ruff_bin(), "check", "--isolated", "--select", SELECT, "--output-format", "json",
-         "--no-cache", *paths],
+        [*cmd, *paths],
         cwd=root, capture_output=True, text=True, check=False,
     )
     if proc.returncode not in (0, 1):
@@ -71,6 +81,12 @@ def _long_functions(root: Path, paths: list[str]) -> dict[str, int]:
 
 def measure(root: Path, paths: list[str]) -> dict[str, dict[str, int]]:
     result = _ruff_counts(Path(root), paths)
+    complexity = _ruff_counts(
+        Path(root), paths, COMPLEXITY,
+        config=f"lint.mccabe.max-complexity = {MAX_COMPLEXITY}",
+    )
+    for rel, counts in complexity.items():
+        result.setdefault(rel, {}).update(counts)
     for rel, n in _long_functions(Path(root), paths).items():
         result.setdefault(rel, {})[LONG] = n
     return {k: dict(sorted(v.items())) for k, v in sorted(result.items())}
