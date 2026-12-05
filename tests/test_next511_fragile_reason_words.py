@@ -143,7 +143,7 @@ def test_the_host_page_reason_reads_plainly():
 
 
 def test_the_report_table_row_reads_plainly(tmp_path):
-    """auto_rows is section 7's "Treated as fragile automatically" table (report-main.html)."""
+    """The one fragile table (NEXT 581: "Left alone on purpose" in Your network) reads the same plain why."""
     from test_report_auto_fragile import build
     auto = {"192.0.2.9": {"signature": "embedded-unknown-maker",
                           "why": "on the local network; only TCP 80 confirmed open; TCP 80 open; "

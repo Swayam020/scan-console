@@ -83,14 +83,17 @@ def test_the_stage_table_prints_client_words_and_no_raw_keys_or_hashes(tmp_path)
         "scanner": "nmap", "naabu_mode": "syn", "timed_out": ["192.0.2.5"],
         "errors": {"ERR_FCREATE": 3, "mass-mode: timeout": 5}})
     page = render(tmp_path, web=web)
-    body = text(section(page, "method"))
-    assert "web pages found" in body and "web checks" in body
-    assert "9 web checks" in body
-    assert "web pages answered" in body and "web check requests" in body
-    assert "requests per web page" in body and "web checks selected" in body
-    assert "1 web service with no matching second check" in body
-    assert "8 encryption check errors" in body
-    assert "scanner" in body and "port scan mode" in body and "timed out" in body
+    method = section(page, "method")
+    body = text(method)
+    # NEXT 581 (defect 9, pen Q4): a busy stage prints six short client-word lines, then a pointer,
+    # not the ~18-count comma wall QA saw. These are the web stage's first six, in run.json order.
+    row = re.search(r"<tr><td>web</td>.*?</tr>", method, re.S).group(0)
+    cell = re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)[2]
+    lines = [text(p) for p in re.split(r"<br\s*/?>", cell) if text(p)]
+    assert lines == ["7 web pages found", "6 web pages answered", "9 web checks",
+                     "1 line not parsed", "first web check rule: recorded (Appendix J)",
+                     "first web check list fingerprint: recorded (Appendix J)",
+                     "and 13 more in Appendix J of the technical annex"], lines
     for raw in ("pass_a_rule", "pass_a_map_sha256", "pass_b_unmapped_tech", "pass_b_unmapped_templates",
                 "pass_b_services_without_tags", "pass_b_total_requests", "pass_a_total_requests",
                 "pass_a_requests_per_service", "pass_a_templates_selected", "templates_sha256",

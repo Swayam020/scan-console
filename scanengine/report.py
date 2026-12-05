@@ -184,13 +184,22 @@ def _kpis(devices: list[dict], findings: list[dict], wazuh: dict | None, is_frag
     probed = len(devices) - fragile
     clauses = [f"{fragile} of {len(devices)} devices {'is' if fragile == 1 else 'are'} fragile: left alone, "
                "port-listed only, never probed for versions, SMB, web, TLS or SSH"] if fragile else []
+    partly_clauses = []
     for d, hit, rest in partly:
-        clauses.append(f"{'on' if clauses else 'On'} {_device_name(d)}, {', '.join(hit)} {'is' if len(hit) == 1 else 'are'} fragile and "
-                       f"{'was' if len(hit) == 1 else 'were'} left alone (port-listed only); the fragile rule did not "
-                       f"hold back its other address{'' if len(rest) == 1 else 'es'} {', '.join(rest)}")
+        partly_clauses.append(f"{_device_name(d)}, {', '.join(hit)} {'is' if len(hit) == 1 else 'are'} fragile and "
+                              f"{'was' if len(hit) == 1 else 'were'} left alone (port-listed only); the fragile rule did not "
+                              f"hold back its other address{'' if len(rest) == 1 else 'es'} {', '.join(rest)}")
+    for clause in partly_clauses:
+        clauses.append(("on " if clauses else "On ") + clause)
     note = "; ".join(clauses) or None
+    # NEXT 581 (real-report QA SF7): page 2 prints the per-device partly clauses only. The
+    # "<n> of <m> devices are fragile ... never probed" share sentence repeated the "Left alone on
+    # purpose" figure above it, so it stays in scope_note (summary points, the method page) and is
+    # not repeated on page 2; the wholly count is the figure's own value.
+    partly_note = "; ".join(("On " if i == 0 else "on ") + c for i, c in enumerate(partly_clauses)) or None
     return {"devices": len(devices), "addresses": sum(len(d["ips"]) for d in devices),
-            "probed": probed, "fragile": fragile, "partly_fragile": len(partly), "scope_note": note,
+            "probed": probed, "fragile": fragile, "partly_fragile": len(partly),
+            "scope_note": note, "partly_note": partly_note,
             # the partly fragile devices themselves, for section 7 and the analyst's gaps (review 09d61ba3 MUST-1)
             "partly_left": sum(len(hit) for _, hit, _ in partly),
             "partly": [{"id": d["id"], "name": _device_name(d), "left": hit, "rest": rest} for d, hit, rest in partly],
@@ -283,7 +292,8 @@ def _vuln_point(it: dict) -> str:
 
 
 def _summary_points(findings: list[dict], kpis: dict, siem_configured: bool = True,
-                    plan_items: list | None = None) -> list[str]:
+                    plan_items: list | None = None, by_level: dict | None = None,
+                    plan_count: int | None = None) -> list[str]:
     """The sentences a reader skims: the worst findings by name, then what the run covered, then
     what the SIEM saw. NEXT 410: with the Fix-first plan's items (`plan_items`, report_main.plan_of) the critical and
     high points come in the plan's order, its known-vulnerability items among them (page 2 prints the first three); a
@@ -310,11 +320,25 @@ def _summary_points(findings: list[dict], kpis: dict, siem_configured: bool = Tr
                 led.append(f)
         worst = [f for f in worst if not any(f is g for g in led)]
     points += [_finding_point(f) for f in worst]
-    # NEXT 509 (D6): the line used to name only medium, low and info, so a run with a High read
-    # "7 medium, 5 low, 0 info" and looked like it dropped it. Every level, always, in one line.
-    sev = kpis["findings_by_severity"]
-    points.append(f"{sev.get('critical', 0)} critical, {sev.get('high', 0)} high, "
-                  f"{sev.get('medium', 0)} medium, {sev.get('low', 0)} low, {sev.get('info', 0)} info findings")
+    if by_level is not None:
+        # NEXT 581 (defect 7): the same plan items the "Open problems by level" bar counts, so the
+        # sentence and the bar beside it cannot disagree again (they read 1 high and 2 high before,
+        # a software fix being a plan item and not a finding). The sentence names the unit.
+        total = plan_count if plan_count is not None else sum(by_level.values())
+        no_score = total - sum(by_level.values())
+        unit = "open problem" if total == 1 else "open problems"
+        line = (f"{total} {unit}: "
+                + ", ".join(f"{by_level.get(level, 0)} {level}"
+                            for level in ("critical", "high", "medium", "low")))
+        if no_score:
+            line += f", and {no_score} with no score yet"
+        points.append(line + ".")
+    else:
+        # NEXT 509 (D6): the line used to name only medium, low and info, so a run with a High read
+        # "7 medium, 5 low, 0 info" and looked like it dropped it. Every level, always, in one line.
+        sev = kpis["findings_by_severity"]
+        points.append(f"{sev.get('critical', 0)} critical, {sev.get('high', 0)} high, "
+                      f"{sev.get('medium', 0)} medium, {sev.get('low', 0)} low, {sev.get('info', 0)} info findings")
     if kpis.get("scope_note"):
         points.append(f"These counts leave out what was not probed. {kpis['scope_note']}")
     if not siem_configured:
@@ -922,24 +946,20 @@ def auto_rows(run: RunState, nets: tuple) -> list[dict]:
 
 def fragile_count_lines(run: RunState, devices: list[dict], kpis: dict) -> list[str]:
     """NEXT 509 (D6): the report's fragile counts, each with its own definition, and the stage
-    counts that look like them but count ADDRESSES, not devices. "7 left alone", "18 fragile",
-    run.json's auto_fragile_count 19 and versions' fragile_skipped 17 are four different units;
-    this is the one place that names them. No new claim: every number is read from the run."""
+    counts that look like them but count ADDRESSES, not devices. NEXT 581 (real-report QA SF6):
+    the label says "found in this run" so it cannot be read as the site's fragile list; SF7: the
+    versions step's fragile_skipped count is not repeated here -- the stage table above already
+    shows it with its own (now address) label. No new claim: every number is read from the run."""
     whole = kpis.get("fragile", 0)
     partly = kpis.get("partly_fragile", 0)
     if not whole and not partly:
         return []
-    out = [f"{whole} fragile devices with every address left alone"
+    out = [f"{whole} fragile devices found in this run with every address left alone"
            + (f"; {partly} more devices with only some addresses left alone "
               f"({kpis.get('partly_left', 0)} addresses)" if partly else "")
            + "."]
     if isinstance(run.auto_fragile, dict):
         out.append(f"{len(run.auto_fragile)} addresses judged fragile by the scanner in this run.")
-    versions = run.stages.get("versions")
-    counts = versions.counts if versions is not None else None
-    if isinstance(counts, dict) and isinstance(counts.get("fragile_skipped"), int):
-        out.append(f"{counts['fragile_skipped']} fragile addresses with open ports skipped by the "
-                   "versions step.")
     out.append("Addresses are not devices: one device can have several addresses.")
     return out
 
@@ -1467,7 +1487,9 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
         ctx["fragile_counts"] = fragile_count_lines(run, devices, ctx["kpis"])
         # NEXT 410: the management points lead with the plan's critical/high items, in its order
         ctx["summary_points"] = (_summary_points(ctx["findings"], ctx["kpis"], ctx["coverage"]["siem_configured"],
-                                                 plan_items=ctx["plan"]["items"])
+                                                 plan_items=ctx["plan"]["items"],
+                                                 by_level=ctx["plan"]["by_level"],
+                                                 plan_count=ctx["plan"]["count"])
                                  + [p for p in [report_vulns.summary_point(vctx)] if p])
         from scanengine import ai_cited          # here: ai_cited -> analyst -> report would be an import cycle at the top
         ctx["ai_cited"] = ai_cited.for_report(run_dir, ctx, site)   # NEXT 168 R6: None unless a note survives the checks
@@ -1812,7 +1834,9 @@ COUNT_LABELS = {
                                      "devices treated as fragile after a failed check"),
     # versions
     "probed": ("device checked for versions", "devices checked for versions"),
-    "fragile_skipped": ("fragile device skipped", "fragile devices skipped"),
+    # NEXT 581 (SF6): the versions step skips fragile ADDRESSES (its own comment says so); the
+    # old "fragile devices skipped" read beside "N fragile devices" as the same unit.
+    "fragile_skipped": ("fragile address skipped", "fragile addresses skipped"),
     "unconfirmed_skipped": ("device with an unconfirmed port skipped", "devices with unconfirmed ports skipped"),
     "failed": ("check failed", "checks failed"),
     "failed_hosts": ("device whose check failed", "devices whose check failed"),
