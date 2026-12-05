@@ -392,7 +392,11 @@ def test_a_new_start_clears_the_refusal_of_the_run_before_it(harness, runs_root)
     # the refusal wrote nothing, and still its id is never issued again (P3-RUNID-1)
     assert h.manager.start(request()) == (SITE, f"{RUN_ID}-2")
     assert h.manager.last_error is None                # a new run is not the old run's refusal
-    h.procs[-1].wait(timeout=ENGINE_TIMEOUT)           # NEXT 560: its own exit, then the watcher frees the slot
+    try:                                               # NEXT 560: its own exit, then the watcher frees the slot
+        h.procs[-1].wait(timeout=ENGINE_TIMEOUT)
+    except subprocess.TimeoutExpired:                  # NEXT 567 c: fail closed with a named message, never a bare timeout
+        raise AssertionError(
+            f"the fake engine did not exit within {ENGINE_TIMEOUT:g} s: the new run that finishes") from None
     assert wait_until(lambda: h.manager.active() is None, ENGINE_TIMEOUT)
     assert (runs_root / SITE / f"{RUN_ID}-2").is_dir() and not (runs_root / SITE / RUN_ID).exists()
 

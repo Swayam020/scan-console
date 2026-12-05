@@ -684,11 +684,13 @@ class GatedStop:
         self.o, self.clock, self.gate = o, clock, tmp_path / "post-gate"
         self.gate.write_text("0")
         self.looked: list = []
+        self.look_lock = threading.Lock()       # NEXT 567 a: a test's append and a look never interleave
         real = o.m._post_scan_state
 
         def look(run_dir, **kw):
-            got = real(run_dir, **kw)
-            self.looked.append(got)
+            with self.look_lock:                # the read and its record are one step, so a look a test sees is complete
+                got = real(run_dir, **kw)
+                self.looked.append(got)
             return got
         monkeypatch.setattr(o.m, "_post_scan_state", look)
         self.run = o.start({"FAKE_POST_STAGE": spec, "FAKE_POST_GATE": str(self.gate)})
@@ -777,13 +779,18 @@ def test_a_short_gap_between_post_scan_stages_is_waited_on(kind, qs, runs_root, 
 
 @KINDS
 def test_a_tool_that_appears_during_the_wait_forces_at_once(kind, qs, runs_root, owned, sent, monkeypatch, tmp_path):
-    """M-2 (a): the post-scan check is made on every pass, not once.
+    """M-2 (a): the post-scan check is made on every pass, not once. The tool's pgid is appended and the look mark
+    taken under GatedStop's look lock, so no look is in flight across the append: the FIRST look recorded after it
+    read tool-pgids with the tool there, and it must force (exactly one "force", first); a pass that looked N more
+    times before noticing fails here.
     NEXT 560: stop_grace ends on a FakeClock (GatedStop) only once the fake has stopped its tool and saved analyse; on
     the wall clock a fake descheduled for longer than stop_grace after its SIGINT was still in its scan stage then, and
     the stop was forced before finishing_report (the flake at the wait below). The clock never moves again, so the
-    kill can only come from a pass's own check, never from post_grace; the FakeClock records every pause it is asked
-    for, so the speed of that check is pinned on the pause itself (<= 0.5 s), not by a wall-clock bound that measured
-    only in-process scheduling and so flaked under load while pinning nothing in the product (P9)."""
+    kill can only come from a pass's own check, never from post_grace.
+    NEXT 567: the pause mark is taken under that same lock, just before the append, and every pause the stop asks from
+    there to its own answer is pinned on the FakeClock (<= 0.5 s): the in-flight pass's own wait and the kill path's
+    sweep pause (a 1.0 s pause there fails); the passes that finished before the tool appeared are out of the window,
+    and no wall-clock bound measures how loaded the machine was (P9)."""
     o = Own(qs, kind, stop_grace=0.5)
     clock = FakeClock()
     monkeypatch.setattr(manager_module, "time", clock)
@@ -794,14 +801,19 @@ def test_a_tool_that_appears_during_the_wait_forces_at_once(kind, qs, runs_root,
     g.saw("wait")                                        # looked at again in analyse: still waited on
     assert killpgs(sent) == []
     tool = owned()
-    with open(run.run_dir / "tool-pgids", "a") as pgids:
-        pgids.write(f"{tool.pid}\n")
-    asked = len(clock.asked)                             # the pauses asked by now: the pass in flight asked here or sooner
+    with g.look_lock:                                    # NEXT 567 a: no look is in flight while the tool appears
+        asked0 = len(clock.asked)                        # NEXT 567 b: only pauses asked from here on are in the window
+        with open(run.run_dir / "tool-pgids", "a") as pgids:
+            pgids.write(f"{tool.pid}\n")
+        mark = len(g.looked)
     assert wait_until(lambda: ("killpg", run.proc.pid, signal.SIGKILL) in sent, WAIT), \
         "the stop never forced once a live tool appeared"
-    pauses = clock.asked[max(asked - 3, 0):]             # the pauses asked around the forced kill
+    after = g.looked[mark:]                              # every look that read the folder once the tool was there
+    assert after.count("force") == 1 and after[0] == "force", \
+        f"the first look after the live tool appeared did not force: {after[:5]}"   # M-2 (a): checked on every pass
+    assert g.end() == "stopped"                          # the stop's own answer: every pause it asked is in the window
+    pauses = clock.asked[asked0:]                        # the pauses asked from before the append to that answer
     assert max(pauses, default=0) <= 0.5, pauses         # M-2a "forces at once": one pass waits <= 0.5 s, faked or not
-    assert g.end() == "stopped"
     assert wait_until(lambda: not alive(tool.pid))
 
 
@@ -1125,14 +1137,19 @@ def _marker(run_dir: Path) -> Path:
 @KINDS
 def test_next162_a_failed_stop_marks_its_run_folder_until_the_record_drops(kind, qs, runs_root, sent, monkeypatch):
     """The marker is there exactly while the run is kept as last_stop_failed: a plain file, 0600, holding {"launched": ...} (NEXT 187 b S4), written in the stop's
-    finally; removed by the read that drops the record (the tools gone). A restart keeps it (option i): fail closed, and true."""
+    finally; removed by the read that drops the record (the tools gone). A restart keeps it (option i): fail closed, and true.
+    NEXT 568: the no-op tool sweep is the FAILED stop's only (the group must survive); the second run's stop uses the product's own
+    sweep, so it finishes "stopped" whether the engine's SIGINT handler gets there inside stop_grace or the manager's forced kill
+    does, and a confirmed stop leaves no record and writes no marker."""
     o = Own(qs, kind, stop_grace=1)
     run = o.start({"FAKE_LEAVE_TOOL": "1"})
     left = tool_pgids(run.run_dir)
+    real_sweep = o.m._kill_tool_groups                           # NEXT 568: the product's own sweep, for the second run
     monkeypatch.setattr(o.m, "_kill_tool_groups", lambda run_dir, **kw: "")      # the group survives
     assert not _marker(run.run_dir).exists()
     assert o.m.stop_own(run.run_id) == "not_stopped"
     o.finished()
+    assert _marker(run.run_dir).is_file(), "a failed stop left no stop-not-confirmed marker"
     st = os.lstat(_marker(run.run_dir))
     assert o.m.last_stop_failed is not None and (st.st_mode & 0o777) == 0o600
     # NEXT 187 b S4: its body is whether tools had been launched, the record's own `launched`
@@ -1144,9 +1161,11 @@ def test_next162_a_failed_stop_marks_its_run_folder_until_the_record_drops(kind,
     assert wait_until(lambda: not any(alive(p) for p in left), WAIT)
     assert _marker(run.run_dir).is_file()                            # no timer: only the read that drops the record
     assert o.m.failed_stop(run.site, run.run_id) is None and o.m.last_stop_failed is None
-    assert not _marker(run.run_dir).exists()
+    assert not _marker(run.run_dir).exists(), "the read that dropped the record left its marker"
+    monkeypatch.setattr(o.m, "_kill_tool_groups", real_sweep)      # NEXT 568: the second run's stop uses the product's own sweep
     again = o.start()
     assert o.m.stop_own(again.run_id) == "stopped" and not _marker(again.run_dir).exists()   # a confirmed stop writes none
+    assert o.m.last_stop_failed is None                                                   # and leaves no record
 
 
 def test_next162_the_marker_never_follows_a_link_and_an_oserror_is_logged_not_raised(tmp_path, caplog):
