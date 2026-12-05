@@ -1,7 +1,7 @@
 """Pass A of the web stage: the versioned A-recommended generic template set.
 
 The rule is a path filter (exposure leak category dirs + explicit generic API-docs,
-generic misconfig and AI-service paths), then the same forced -etags the grammar already
+generic misconfig, AI-service and monitoring-API paths), then the same forced -etags the grammar already
 applies.
 The live ~/nuclei-templates tree is not the source of truth: tests pin the count on a
 fixture tree. The web stage logs the live count each run so drift against a template
@@ -18,6 +18,9 @@ full set was A-recommended/v5 and the split A-recommended/v6 (webcarry.PASS_A_SP
 NEXT 110 (25 Nov) excludes, from every nuclei call, every template of the installed tree that makes an
 outside request (outside_fetch.py), so a NEXT 93 baseline may hold findings no call can make now: the
 full set is A-recommended/v7 and the split A-recommended/v8 (v6 was the NEXT 93 split, so v7 is next).
+NEXT 346/416 (4 Dec) adds the identity checks: a service whose root names no product (a bare JSON 404, a bare redirect)
+is identified only by asking its API path, so PASS_A_AI gains the inference-server API checks and PASS_A_MONITORING holds
+the Prometheus API checks; both run on every confirmed web service, any port. Full set v9 -> v11, split v10 -> v12.
 """
 from __future__ import annotations
 
@@ -29,10 +32,10 @@ import yaml
 
 from scanengine.grammar import NUCLEI_EXCLUDED_TAGS
 
-PASS_A_RULE = "A-recommended/v9"
-# The split (B2) is the rule A-recommended/v8 (webcarry.PASS_A_SPLIT_RULE, recorded by the web stage
-# under `scale`): the split plus PASS_A_DETECT (TECHWAF-1, 24 Nov; v4 until NEXT 93, v6 until NEXT 110). This constant is v7, which is what
-# `today` and the scale fallback run: their Pass B is nuclei -as, which already runs both detect templates.
+PASS_A_RULE = "A-recommended/v11"   # NEXT 346/416: the identity checks below (v9 -> v11, split v10 -> v12)
+# The split (B2) is the rule webcarry.PASS_A_SPLIT_RULE records (the web stage records it under `scale`): the split plus
+# PASS_A_DETECT (TECHWAF-1, 24 Nov). This constant (PASS_A_RULE) is what `today` and the scale fallback run: their Pass B
+# is nuclei -as, which already runs both detect templates. The version history is the docstring above.
 
 # Whole-directory inclusions: leaked files/tokens/logs/backups/configs on any HTTP service.
 PASS_A_EXPOSURE_DIRS = (
@@ -113,7 +116,27 @@ PASS_A_AI = (
     "http/technologies/comfyui-detect.yaml",
     "http/technologies/langflow-detect.yaml",
     "http/technologies/litellm-swagger-detect.yaml",
+    # NEXT 346 (4 Dec): self-hosted inference servers whose root says nothing (a JSON 404 from uvicorn, no title), so
+    # httpx names no product and Pass B picks no AI template; each check asks the server's own API path and matches its
+    # answer, one GET: vLLM's OpenAI-compatible /v1/models (the 346 miss), Hugging Face TGI/TEI /info, llama.cpp /health
+    "http/exposures/apis/vllm-openai-api-exposed.yaml",
+    "http/technologies/huggingface-tei-tgi-detect.yaml",
+    "http/technologies/llamacpp-detect.yaml",
 )
+
+# NEXT 416 (4 Dec): monitoring APIs that hand out their configuration without a login. Prometheus answers / with a bare
+# 302 (to /graph or /query), so httpx sees no tech and Pass B no prometheus tag. prometheus-unauth (2 GETs: /config and
+# /api/v1/status/config, matched on the scrape config's own YAML keys) and prometheus-flags (1 GET) run on every service
+# instead. Not prometheus-config or prometheus-targets: their matchers want `"status": "success"` with a space (and
+# -config a colon after it), which Prometheus' compact JSON never holds [J], so they would spend a request for nothing.
+PASS_A_MONITORING = (
+    "http/misconfiguration/prometheus/prometheus-unauth.yaml",
+    "http/misconfiguration/prometheus/prometheus-flags.yaml",
+)
+# NEXT 346 r1 (review nit 2): the cost of the five identity checks per confirmed web service: +6 requests by their own
+# max-request (vllm 1, tgi 1, llamacpp 1, prometheus-unauth 2, flags 1); worst case +24 same-host requests, because
+# llamacpp-detect follows redirects (host-redirects: true, max-redirects: 2) and the guard forces -fhr -mr 3 on every
+# call without -H (guard.py: up to three same-host hops per request).
 
 # TECHWAF-1 (Swayam 24 Nov): the two broad detection templates, added to every Pass A call of the
 # split (rule v4) only. Tagged `tech`, they reach a service only through nuclei -as, and the split's
@@ -171,14 +194,14 @@ def pass_a_template_paths(tech: list[str] | None = None,
     """The -t values Pass A hands nuclei.
 
     tech None (the `today` preset, or no httpx result): the full set, category dirs plus the
-    explicit allowlists, exactly as main hands it over. tech a list (B2, A-recommended/v8; the split + PASS_A_DETECT): the
-    selection is split at runtime by each template's tags: an exposure-dir template is "product" when its
-    tags include a product tag of config/pass-b-tags.yml (not apache/microsoft/windows); every other one,
-    and every explicit allowlist template whatever its tags (R20), is "generic". Generic always
+    explicit allowlists, exactly as main hands it over. tech a list (B2, the split + PASS_A_DETECT, the id in
+    webcarry.PASS_A_SPLIT_RULE): the selection is split at runtime by each template's tags: an exposure-dir template
+    is "product" when its tags include a product tag of config/pass-b-tags.yml (not apache/microsoft/windows);
+    every other one, and every explicit allowlist template whatever its tags (R20), is "generic". Generic always
     runs; a product template runs only when httpx named that product on the service. The result is
     then per-template paths. With no readable tree, or no readable tag map, to split, the full set
     stands (fail-safe). The caller passes tag_map (as select_pass_b does); None loads it once here."""
-    full = [*PASS_A_EXPOSURE_DIRS, *PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI]
+    full = [*PASS_A_EXPOSURE_DIRS, *PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI, *PASS_A_MONITORING]
     if tech is None or templates_dir is None or not Path(templates_dir).is_dir():
         return full
     from scanengine.nuclei_pass_b import load_tag_map     # pass B imports this module
@@ -188,7 +211,7 @@ def pass_a_template_paths(tech: list[str] | None = None,
     if not tag_map:
         return full                                   # unreadable or empty map: no split
     product_tags = {tag for tags in tag_map.values() for tag in tags} - PASS_A_NOT_PRODUCT_TAGS
-    allowlisted = {*PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI}   # R20: always generic
+    allowlisted = {*PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI, *PASS_A_MONITORING}   # R20: always generic
     wanted = {tag for name in tech
               for tag in tag_map.get(name.split(":", 1)[0].strip().lower(), ())}
     root = Path(templates_dir)
@@ -213,7 +236,7 @@ def list_pass_a(templates_dir: Path | None) -> list[str]:
     found: list[str] = []
     for rel_dir in PASS_A_EXPOSURE_DIRS:
         found.extend(_yaml_under(root, rel_dir))
-    for rel in (*PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI):
+    for rel in (*PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI, *PASS_A_MONITORING):
         path = root / rel
         if path.is_file() and path.suffix.lower() in _YAML_SUFFIXES:
             found.append(rel)
