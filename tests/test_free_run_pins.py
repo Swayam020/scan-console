@@ -20,13 +20,15 @@ def test_n1_own_address_only_allow_refused(acked, monkeypatch, capsys):
 
 
 def test_n2_narrowed_allow_probes_every_address_of_the_narrowed_allow(acked, monkeypatch):
-    """NEXT 66b: every usable address of the narrowed allow (not the wider scope it sits in), and
+    """NEXT 66b r1: every address of the narrowed allow (not the wider scope it sits in), its own
+    network and broadcast addresses included: when the allow is narrower than the link, .0 and .63
+    are ordinary hosts on the /24 (the link's edges are .0/.255, and .0 is the one skipped here);
     never this machine's own .10."""
     (acked.dir / "scope.allow").write_text("192.0.2.0/26\n")
     asked = on_host(monkeypatch, texts(**A))
     seen = stub_pipeline(monkeypatch)
     assert cli.main(free_args()) == 0 and seen
-    assert asked == [f"192.0.2.{i}" for i in range(1, 63) if i != 10]
+    assert asked == [f"192.0.2.{i}" for i in range(1, 64) if i != 10]
 
 
 def test_n3_doctor_row_when_no_authority_and_no_reason(acked, monkeypatch, capsys):

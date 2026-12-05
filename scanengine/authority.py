@@ -13,6 +13,8 @@ run can widen what is scanned [R:S2]. Fragile and deny are that Scope's too: a f
 the same narrowing and the same guard as an engagement run.
 """
 import ipaddress
+import subprocess
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -30,9 +32,13 @@ FREE_RUN_MAX = timedelta(hours=8)          # ONECLICK-1: the guard stops a free 
 NARROW = "one network per scan; narrow scope.allow"
 # NEXT 434 (r2 NIT-C): an address that reaches every host on the link is taken out, not narrowed to
 TAKE_OUT = "it is not one host on the link: take it out of scope.allow"
-# NEXT 66b: the widest range a free run can reach _leaks with is a /22 (1022 usable addresses: propose
-# narrows anything wider, scopeprop.MAX_PROPOSED_PREFIX). Above this a direct caller is refused, never sampled.
+# NEXT 66b: the widest range a free run can reach _leaks with is a /22 (1024 addresses: propose narrows
+# anything wider, scopeprop.MAX_PROPOSED_PREFIX). Above this a direct caller is refused, never sampled.
 MAX_ROUTE_ASKS = 1024
+# NEXT 66b r1 (safety review MINOR 2): each host read an `ip -4 route get` ask starts is bounded, and
+# so is the whole sweep; either timeout REFUSES the run (fail closed) with its own line, never a pass.
+ROUTE_ASK_TIMEOUT_S = 2
+ROUTE_SWEEP_DEADLINE_S = 60
 NO_AUTHORITY = ("no engagement and no acknowledgement: run scan quickstart --site {site} "
                 "(free/internal) or pass --engagement ID")
 
@@ -87,28 +93,45 @@ def from_acknowledgement(ack: Acknowledgement, network: Network, scope: Scope,
                              "on_host": entry.on_host, "at": entry.at.isoformat()})
 
 
+class RouteTimeout(Exception):
+    """`ip -4 route get` did not answer within ROUTE_ASK_TIMEOUT_S: `_leaks` refuses the run at that
+    address (NEXT 66b r1). An exception, not a pass and not a "no route" answer: a timeout says
+    nothing about the route, so it can only close the gate."""
+
+
 def route_get(ip: str, run=hostnet.run) -> str:
     """The kernel's answer to `ip -4 route get IP` (already on hostnet's allow-list); "" when it
-    cannot be asked, which `_route_via` reads as no interface: a refusal, never a pass."""
+    cannot be asked, which `_leaks` reads as no interface: a refusal, never a pass. An answer that
+    does not come back within ROUTE_ASK_TIMEOUT_S raises RouteTimeout: subprocess.TimeoutExpired is
+    not an OSError, so it is caught by its own name (NEXT 66b r1, safety review MINOR 2)."""
     try:
-        return hostnet.host_text(run(["ip", "-4", "route", "get", ip], capture_output=True).stdout)
+        return hostnet.host_text(run(["ip", "-4", "route", "get", ip], capture_output=True,
+                                     timeout=ROUTE_ASK_TIMEOUT_S).stdout)
+    except subprocess.TimeoutExpired:
+        raise RouteTimeout(ip) from None
     except OSError:
         return ""
 
 
-def _usable_ips(allowed: ipaddress.IPv4Network, own: set[str]) -> Iterator[str]:
-    """Every usable address of `allowed` that is not this machine's own (an own address answers
-    `local … dev lo`), in ascending order: NEXT 66b asks the route of every one, so a more-specific
-    route covering only a middle slice (neither end) is seen too."""
-    if allowed.num_addresses > 2:
-        lo, hi = allowed.network_address + 1, allowed.broadcast_address - 1
-    else:                                             # a /31 or /32: every address is usable
-        lo, hi = allowed.network_address, allowed.broadcast_address
-    ip = lo
-    while ip <= hi:
-        if str(ip) not in own:
+def _usable_ips(allowed: ipaddress.IPv4Network, own: set[str],
+                link: ipaddress.IPv4Network | None = None) -> Iterator[str]:
+    """Every address of `allowed` a run can target, except this machine's own (`own`: those answer
+    `local … dev lo`) and the LINK's own network and broadcast addresses (`link`: the subnet of this
+    machine's address on the scan link, not `allowed`'s edges), in ascending order:
+    NEXT 66b asks the route of every one, so a more-specific route covering only a middle slice
+    (neither end) is seen too. When `allowed` is narrower than the link, its own first and last
+    address ARE ordinary hosts on the link and are asked (r1 must-fix 1: a /32 or /31 --range, or a
+    resolved name, can target them). A /31 or /32 has no usable-only bounds, and with no link known
+    (`link` None) `allowed`'s own first and last address are skipped, as before."""
+    edges = ({link.network_address, link.broadcast_address}
+             if link is not None and link.prefixlen <= 30 else set())
+    for n in range(int(allowed.network_address), int(allowed.broadcast_address) + 1):
+        ip = ipaddress.IPv4Address(n)
+        if link is None and allowed.num_addresses > 2 and ip in (allowed.network_address,
+                                                                 allowed.broadcast_address):
+            continue
+        if str(ip) not in own and ip not in edges:
             yield str(ip)
-        ip += 1
 
 
 def _leaks(allowed: ipaddress.IPv4Network, network: Network, addr_text: str,
@@ -119,17 +142,30 @@ def _leaks(allowed: ipaddress.IPv4Network, network: Network, addr_text: str,
       Wi-Fi), which narrowing cannot fix: `scopeprop.TWICE` says to disconnect one;
     - another interface of this machine (an excluded one too: wg0, docker0) is on a subnet that
       overlaps `allowed`, so some of its addresses are that interface's;
-    - the kernel routes any usable address of `allowed` out of another interface, through a gateway
-      (`via`) rather than on the link itself, or answers it as a typed route (blackhole, prohibit...).
+    - the kernel routes any address a run can target in `allowed` out of another interface, through
+      a gateway (`via`) rather than on the link itself, or answers it as a typed route (blackhole,
+      prohibit...).
 
-    NEXT 66b: the route of EVERY usable address is asked, in ascending order, this machine's own
-    skipped (they answer `local`), and the first offending address stops the sweep. Before, only the
-    first and last usable address were asked, so a more-specific route over a middle slice passed.
+    NEXT 66b: the route of EVERY address a run can target in `allowed` is asked, in ascending order:
+    this machine's own addresses are skipped (they answer `local`), and so are the scan LINK's own
+    network and broadcast addresses (never hosts); when `allowed` is narrower than the link its own
+    first and last address are ordinary hosts and are asked (r1 must-fix 1). The first offending
+    address stops the sweep. Before, only the first and last usable address were asked, so a
+    more-specific route over a middle slice passed.
     Cost, once per free run (and per `scan doctor --site`): 253 `ip -4 route get` calls for a /24
-    (1.1-1.5 s measured on the VM) and 1022 for the widest /22 (4.5-6.3 s); a range above
-    MAX_ROUTE_ASKS usable addresses is refused without asking any (never a sample). The gate is a
-    per-address answer at one moment: a route changed between the gate and the probes is not
-    re-read (TOCTOU)."""
+    that is the link itself, 1.1-1.5 s measured on the VM, and up to 1024 for the widest /22
+    narrowed inside a wider link (4.5-6.3 s); a range above MAX_ROUTE_ASKS addresses is refused
+    without asking any (never a sample). Each host read an ask starts is bounded by
+    ROUTE_ASK_TIMEOUT_S (on Linux the ask is one `ip`; on macOS two, `route -n get` and a full
+    `ifconfig`), and the whole sweep by ROUTE_SWEEP_DEADLINE_S: a timeout refuses the run with its
+    own line, never a pass (r1 minor 2). The macOS path is unmeasured on a laptop (r1 minor 3). The
+    gate is a per-address answer at one moment: a route changed between the gate and the probes is
+    not re-read (TOCTOU).
+    Residuals (r1 nit 7, pre-existing): `ip -4 route get X` is asked without `from <scanner_ip>`, so
+    a policy rule or a multipath route keyed on the scanner's source address can answer differently
+    for real traffic (a 7-argument route get is not on hostnet's allow-list: a separate ruling); and
+    a deny-listed address that is routed away refuses the run although it is never probed
+    (conservative)."""
     attached = parse_ip_addr(addr_text)
     own = attached.get(network.scanner_ip, (None, None))[1]
     twins = same_network_links(addr_text, own, network.iface) if own is not None else []
@@ -149,12 +185,18 @@ def _leaks(allowed: ipaddress.IPv4Network, network: Network, addr_text: str,
         for edge, what in ((own.broadcast_address, "broadcast"), (own.network_address, "network")):
             if edge in allowed:
                 return [f"{edge} in {allowed} is {network.iface}'s {what} address ({own}), not one host: {TAKE_OUT}"]
-    usable = allowed.num_addresses - 2 if allowed.num_addresses > 2 else allowed.num_addresses
+    usable = allowed.num_addresses                     # every address of allowed may be asked (r1)
     if usable > MAX_ROUTE_ASKS:                        # never ask thousands: refuse, do not sample
-        return [f"{allowed} has {usable} usable addresses, more than the {MAX_ROUTE_ASKS} this "
+        return [f"{allowed} has {usable} addresses, more than the {MAX_ROUTE_ASKS} this "
                 f"check asks: {NARROW}"]
-    for ip in _usable_ips(allowed, set(attached)):     # never this machine's own address (they answer `local`)
-        route = parse_route_get(ask_route(ip))
+    started = time.monotonic()
+    for ip in _usable_ips(allowed, set(attached), own):     # never this machine's own address (they answer `local`)
+        if time.monotonic() - started >= ROUTE_SWEEP_DEADLINE_S:
+            return [f"route check took longer than {ROUTE_SWEEP_DEADLINE_S:g} s: {NARROW}"]
+        try:
+            route = parse_route_get(ask_route(ip))
+        except RouteTimeout:                           # a hung `ip`: never a pass (r1 minor 2)
+            return [f"route check timed out at {ip}: {NARROW}"]
         if route is None:
             return [f"the kernel gave no route for {ip} in {allowed}: {NARROW}"]
         if route.kind not in (None, "unicast"):

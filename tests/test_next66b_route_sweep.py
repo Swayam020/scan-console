@@ -1,23 +1,29 @@
-"""NEXT 66b (S1 tail; C6: the free run's route gate). The gate asked `ip -4 route get` only for the
-FIRST and LAST usable address of scope.allow, so a more-specific route over a middle slice (another
-interface, another gateway on the same interface, or a blackhole/prohibit route) passed: the run
-claimed the whole range while part of it left by a path the acknowledgement never bound, and the
-guard never reads routes.
+"""NEXT 66b (S1 tail; C6: the free run's route gate), fix round r1 (safety review of 4625eee0). The
+gate asked `ip -4 route get` only for the FIRST and LAST usable address of scope.allow, so a
+more-specific route over a middle slice (another interface, another gateway on the same interface, or
+a blackhole/prohibit route) passed: the run claimed the whole range while part of it left by a path
+the acknowledgement never bound, and the guard never reads routes.
 
-Every usable address is asked now (ascending; this machine's own skipped, as the old two ends were),
-the first offending address stops the sweep and names itself with its dev and via in the NARROW
-sentence, and a range wider than the /22 a proposal can carry (> authority.MAX_ROUTE_ASKS usable
-addresses) is refused without asking any address (never a sample). The measured cost is in
-authority._leaks' docstring.
+Every address this run can target is asked now (ascending): this machine's own addresses and the scan
+LINK's own network and broadcast addresses are skipped, and when scope.allow is narrower than the
+link, its own two edge addresses ARE hosts on the link and are asked too (r1 must-fix 1: a /32 or /31
+--range or a resolved name can target them). The first offending address stops the sweep and names
+itself with its dev and via in the NARROW sentence, and a range above authority.MAX_ROUTE_ASKS
+addresses is refused without asking any address (never a sample). Each ask is bounded by
+ROUTE_ASK_TIMEOUT_S and the sweep by ROUTE_SWEEP_DEADLINE_S; either timeout refuses the run with its
+own line (r1 minor 2), never a pass. The measured cost is in authority._leaks' docstring.
 
-RFC 5737 addresses and RFC 7042 MACs only; every `ip -4 route get` answer is a function here, no
-`ip` runs, no packet, no route change. The cli and quickstart cases inject the host reads the same
-way test_run_free_mode / test_quickstart do."""
+RFC 5737 addresses and RFC 7042 MACs only; every `ip -4 route get` answer is a function here except
+the timeout cases' stand-in `ip` (a local script, no network), and no packet, route or interface is
+touched. The cli and quickstart cases inject the host reads the same way test_run_free_mode /
+test_quickstart do."""
 import ipaddress
+import json
+import subprocess
 
 import pytest
 
-from scanengine import authority, cli, scopeprop
+from scanengine import authority, cli, hostnet, scopeprop
 from test_authorisation import texts
 from test_cli import stub_pipeline
 from test_quickstart import fresh, run_folders, token_of  # noqa: F401  (fresh is a fixture)
@@ -117,14 +123,84 @@ def test_the_sweep_never_asks_this_machines_own_addresses():
     assert asked == sweep_of_24()
 
 
+# -- r1 must-fix 1: a narrowed allow's own edges are hosts the run can target ------------------------
+
+
+def edge_route(edge):
+    """The kernel's answers when one host route on `edge` (an ordinary host on the /24 link: the
+    narrowed allow's own network or broadcast address) sends it out through eth1."""
+    def ask(ip):
+        return (f"{ip} via 198.51.100.1 dev eth1 src 198.51.100.20 uid 0 \n    cache \n"
+                if ip == edge else on_link(ip))
+    return ask
+
+
+def test_the_free_run_refuses_the_allows_network_address_routed_away(acked, monkeypatch, capsys):
+    """r1 must-fix 1: a /32 at the narrowed allow's own network address. It is an ordinary host on
+    the /24 link, so the run can target it (`--range .64/32`); the sweep used to skip it as an edge
+    and the run went ahead, 62 asks and .64 never asked."""
+    (acked.dir / "scope.allow").write_text("192.0.2.64/26\n")
+    on_host(monkeypatch, texts(**A), route=edge_route("192.0.2.64"))
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args("--range", "192.0.2.64/32")) == 2
+    err = capsys.readouterr().err
+    assert (f"part of {SLICE} is routed through the gateway 198.51.100.1 on eth1, not on eth0's own "
+            f"link: {authority.NARROW}; first offending address: 192.0.2.64") in err
+    assert seen == {} and no_run(tmp_path_of(acked))
+
+
+def test_the_free_run_refuses_the_allows_broadcast_address_routed_away(acked, monkeypatch, capsys):
+    """r1 must-fix 1: a /31 holding the narrowed allow's own broadcast address. .127 is an ordinary
+    host on the /24 (the link's broadcast is .255), so the run can target it (`--range .126/31`);
+    the sweep used to skip it as an edge."""
+    (acked.dir / "scope.allow").write_text("192.0.2.64/26\n")
+    on_host(monkeypatch, texts(**A), route=edge_route("192.0.2.127"))
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args("--range", "192.0.2.126/31")) == 2
+    err = capsys.readouterr().err
+    assert (f"part of {SLICE} is routed through the gateway 198.51.100.1 on eth1, not on eth0's own "
+            f"link: {authority.NARROW}; first offending address: 192.0.2.127") in err
+    assert seen == {} and no_run(tmp_path_of(acked))
+
+
+# -- r1 nit 4: the three unreadable middle-slice answers the shared logic refuses --------------------
+
+
+def test_a_middle_slice_on_another_dev_only_interface_is_refused():
+    ask, asked = kernel(lambda ip: (f"{ip} dev tun0 src 198.51.100.20 uid 0 \n    cache \n"
+                                    if in_slice(ip) else on_link(ip)))
+    why = authority._leaks(ALLOWED, network(), ADDR, ask)
+    assert why == [f"part of {ALLOWED} is routed through tun0, not eth0: {authority.NARROW}; "
+                   f"first offending address: 192.0.2.64"]
+    assert asked[-1] == "192.0.2.64" and "192.0.2.65" not in asked
+
+
+def test_a_middle_slice_whose_gateway_the_reader_cannot_place_is_refused():
+    ask, asked = kernel(lambda ip: (f"{ip} dev eth0 zzz via 198.51.100.1 src 192.0.2.10 uid 0 \n"
+                                    if in_slice(ip) else on_link(ip)))
+    why = authority._leaks(ALLOWED, network(), ADDR, ask)
+    assert why == [f"part of {ALLOWED} is routed through a gateway this check could not read on "
+                   f"eth0, not on eth0's own link: {authority.NARROW}; first offending address: "
+                   f"192.0.2.64"]
+    assert asked[-1] == "192.0.2.64"
+
+
+def test_a_middle_slice_with_no_readable_interface_is_refused():
+    ask, asked = kernel(lambda ip: (f"{ip} frobnicate dev eth1\n" if in_slice(ip) else on_link(ip)))
+    why = authority._leaks(ALLOWED, network(), ADDR, ask)
+    assert why == [f"the kernel gave no route for 192.0.2.64 in {ALLOWED}: {authority.NARROW}"]
+    assert asked[-1] == "192.0.2.64"
+
+
 # -- the cap: a direct caller's wider range refuses, it never samples ---------------------------------
 
-def test_the_widest_range_a_proposal_can_carry_stays_under_the_cap():
+def test_the_widest_range_a_proposal_can_carry_stays_within_the_cap():
     """propose narrows anything wider than a /22 (scopeprop.MAX_PROPOSED_PREFIX), so a real free
-    run's widest range has 1022 usable addresses, under the cap: the refusal is a guard for a
-    direct caller, not a path a free run takes."""
-    widest = 2 ** (32 - scopeprop.MAX_PROPOSED_PREFIX) - 2
-    assert scopeprop.MAX_PROPOSED_PREFIX == 22 and widest == 1022
+    run's widest range has 1024 addresses, at most the cap (r1: every address of allowed may be
+    asked, so the count is the range's whole size): the refusal is a guard for a direct caller,
+    not a path a free run takes."""
+    widest = 2 ** (32 - scopeprop.MAX_PROPOSED_PREFIX)
+    assert scopeprop.MAX_PROPOSED_PREFIX == 22 and widest == 1024
     assert widest <= authority.MAX_ROUTE_ASKS == 1024
 
 
@@ -133,8 +209,58 @@ def test_a_range_above_the_cap_is_refused_without_asking_any_address(monkeypatch
     asked = []
     why = authority._leaks(ipaddress.IPv4Network("192.0.2.0/26"), network(), ADDR,
                            lambda ip: asked.append(ip) or on_link(ip))
-    assert why == [f"192.0.2.0/26 has 62 usable addresses, more than the 60 this check asks: "
+    assert why == [f"192.0.2.0/26 has 64 addresses, more than the 60 this check asks: "
                    f"{authority.NARROW}"]
+    assert asked == []
+
+
+# -- r1 minor 2: a slow or hung `ip` cannot stall the gate, and it never reads as a pass -------------
+
+REAL_ROUTE_GET = authority.route_get          # taken once at import: monkeypatch replaces the name
+
+
+def stand_in_ip(tmp_path, delay=0):
+    """A local stand-in for `ip` (a shell script, run as a real child): answers every
+    `ip -4 route get` after `delay` seconds, as on eth0's own link. No network, no route change."""
+    path = tmp_path / "ip"
+    path.write_text("#!/bin/sh\nsleep %s\nprintf '%%s dev eth0 src 192.0.2.10 uid 0 \\n    cache \\n' \"$4\"\n"
+                    % delay)
+    path.chmod(0o755)
+    return path
+
+
+def run_of(script):
+    """A `run=` for route_get: the real subprocess.run of the stand-in, every keyword passed on."""
+    def run(argv, **kw):
+        assert hostnet._allowed(argv), argv
+        return subprocess.run([str(script), *argv[1:]], **kw)
+    return run
+
+
+def test_a_route_answer_that_times_out_refuses_the_free_run(acked, monkeypatch, capsys):
+    """r1 minor 2: a hung `ip -4 route get` is refused at the address it hung on, named, before any
+    run folder: never a pass and never a stall. The timeout is patched to 50 ms and the stand-in
+    sleeps 0.5 s, so the test is bounded by the gate's own timeout, not by a real wait. The allow is
+    a /30 so the old code's sweep is two asks, not a whole /24 of sleeps."""
+    monkeypatch.setattr(authority, "ROUTE_ASK_TIMEOUT_S", 0.05, raising=False)
+    (acked.dir / "scope.allow").write_text("192.0.2.0/30\n")
+    script = stand_in_ip(tmp_path_of(acked), delay=0.5)
+    monkeypatch.setattr(authority, "route_get", lambda ip, *a, **k: REAL_ROUTE_GET(ip, run=run_of(script)))
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 2
+    assert (f"route check timed out at 192.0.2.1: {authority.NARROW}"
+            in capsys.readouterr().err)
+    assert seen == {} and no_run(tmp_path_of(acked))
+
+
+def test_a_sweep_past_its_deadline_refuses_before_any_address(monkeypatch):
+    """r1 minor 2: the whole sweep has a deadline; past it the run is refused with its own line,
+    never a pass. The deadline is patched to 0, so no wait is real."""
+    monkeypatch.setattr(authority, "ROUTE_SWEEP_DEADLINE_S", 0, raising=False)
+    asked = []
+    why = authority._leaks(ipaddress.IPv4Network("192.0.2.0/30"), network(), ADDR,
+                           lambda ip: asked.append(ip) or on_link(ip))
+    assert why == [f"route check took longer than 0 s: {authority.NARROW}"]
     assert asked == []
 
 
@@ -163,4 +289,19 @@ def test_quickstart_refuses_a_middle_slice_and_writes_no_run_folder(fresh, monke
     assert cli.main(["quickstart", "--i-am-authorised", token]) == 2
     err = capsys.readouterr().err
     assert "first offending address: 192.0.2.64" in err
+    assert seen == {} and run_folders(fresh) == []
+
+
+def test_quickstart_json_gives_the_middle_slice_refusal_in_the_object(fresh, monkeypatch, capsys):
+    """r1 nit 5: the design's quickstart row is text and the --json object: the same gate refuses
+    both, the object carries the reason, and nothing is scanned or written to a run folder."""
+    on_host(monkeypatch, texts(**A), route=middle_slice)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(["quickstart", "--json"]) == 2
+    first = json.loads(capsys.readouterr().out)             # the screen: nothing scanned yet
+    assert first["status"] == "ask" and first["screen"]["token"]
+    assert cli.main(["quickstart", "--json", "--i-am-authorised", first["screen"]["token"]]) == 2
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["status"] == "refused"
+    assert any("first offending address: 192.0.2.64" in r for r in doc["refusals"])
     assert seen == {} and run_folders(fresh) == []
