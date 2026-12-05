@@ -8,6 +8,7 @@ The real feedview.snapshot + lan_view over ui_fixture runs, the real feed.js and
 Synthetic addresses (192.0.2.x) only."""
 import hashlib
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -201,28 +202,58 @@ def test_item_8_the_comment_no_longer_says_lan_says_nothing():
 
 
 # review 9f429cdd (safety-reviewer) round: M1, M2, N1, N3
+# NEXT 614: the 200k test runs frame.js's real AREA+lanAt source over 200k synthetic devices. Folding
+# 200k device+update events through feed.js (view/refresh/recount) and model.feedPool (per-device
+# Number.toLocaleString) took ~17 s and proved only that the fold is slow, not anything lanAt's bug needs.
+LANAT = FRAME[FRAME.index("const AREA = { ports:"):FRAME.index("const step = (n)")]
+LANAT_HARNESS = r"""
+const N = Number(process.argv[2]);
+const devices = Array.from({ length: N }, (_, i) => ({ area_t: { ports: i === (N >> 1) ? 30 : 99 } }));
+const feed = { devices: () => devices };
+@@LANAT@@
+console.log(JSON.stringify({ ports: lanAt('ports'), versions: lanAt('versions'), count: feed.devices().length }));
+"""
+
+
+def _run_lanat(tmp_path, n):
+    if NODE is None:
+        pytest.fail(f"a node was found but does not run:\n{NODE_BROKEN}")
+    p = tmp_path / "lanat.mjs"
+    p.write_text(LANAT_HARNESS.replace("@@LANAT@@", LANAT))
+    path, env = NODE
+    r = subprocess.run([path, str(p), str(n)], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
 @needs_node
 def test_m1_the_earliest_stamp_of_200k_devices_never_throws(tmp_path):
-    """Math.min(...ts) throws a RangeError past ~120k values (Safari ~65k): the step line's stamp is found by a loop."""
-    snap = lan_view(_snap_of(ui_fixture.plant(tmp_path, "full")[0]))
-    dev = next(e for e in snap["events"] if e["type"] == "device")
-    upd = next(e for e in snap["events"] if e["type"] == "update" and e["what"] == "ports" and e["id"] == dev["id"])
-    n, events = 200_000, []
-    for i in range(n):
-        did = f"d{i}"
-        events.append({**dev, "id": did, "t": 1})
-        events.append({**upd, "id": did, "t": 99 - (i == n - 1) * 69})      # the last one is the earliest: 30 s
-    keep = [e for e in snap["events"] if e["type"] not in ("device", "update")]
-    snap["events"] = events + keep
-    # NEXT 375: 400k events take ~17 s to build and run on a loaded machine: the ceiling is for a hang, not a speed claim
-    # (60 s failed under a full suite; 300 s, pen r1, keeps a hang from holding a worker for long)
-    lines = _steps(_lines(tmp_path, snap, True, timeout=max(NODE_TIMEOUT, 300)))
-    assert len(lines) == 1 and lines[0].endswith(" @+0:30") and "open port" in lines[0], lines
+    """Math.min(...ts) throws a RangeError past ~120k values (Safari ~65k): the step line's stamp is found by a loop.
+
+    NEXT 614: run the real lanAt source (extracted from frame.js, never re-written) over 200,000 devices. 200,000
+    is above V8's spread limit measured on this node (125,000 ok, 126,000 throws), with the same headroom the
+    test always had, so restoring the spread still throws; the loop must return the earliest stamp, 30 s (a
+    middle device, so a keep-first or keep-last fold returns 99 and fails too). The full feed fold that once
+    built these 200k devices (~17 s) exercised feed.js's view/refresh and model.feedPool's per-device number
+    formatting, none of it lanAt's bug; the end-to-end line and stamp stay covered by test_items_1_2_5_...
+    over the real fixture. The scale run covers lanAt only; the rest of the seed's device path is guarded
+    statically by test_m1_no_spread_into_a_call_in_the_feed_seeding_or_the_step_lines."""
+    out = _run_lanat(tmp_path, 200_000)
+    assert out["count"] == 200_000 and out["ports"] == 30 and out["versions"] is False, out
 
 
-def test_m1_no_spread_into_math_min_or_max_in_the_step_lines():
-    seed = SEED[SEED.index("NEXT 256"):SEED.index("const top = model.feedPool")]
-    assert "Math.min(..." not in seed and "Math.max(..." not in seed and "for (const v of feed.devices())" in seed
+_SPREAD_IN_CALL = re.compile(r"(?:\(|,)\s*\.\.\.")
+
+
+def test_m1_no_spread_into_a_call_in_the_feed_seeding_or_the_step_lines():
+    """A spread into a call anywhere in seedFeed() fails, not only Math.min(...)/Math.max(...): the same
+    argument-spread shape over the device list (`[].concat(...feed.devices())`, `fn(...arr)`) throws past
+    ~120k values too, and the step lines are seeded from that same list (review L5). Array and object
+    literal spreads (`[...xs]`, `{...x}`) pass no arguments and stay allowed. The 200k scale run covers
+    lanAt only; the rest of the seeding path is guarded here, statically."""
+    hit = _SPREAD_IN_CALL.search(SEED)
+    assert hit is None, SEED[max(0, hit.start() - 80):hit.end() + 80]
+    assert "for (const v of feed.devices())" in SEED      # lanAt still finds the earliest stamp by a loop
 
 
 @needs_node

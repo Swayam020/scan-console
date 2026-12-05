@@ -11,10 +11,16 @@ samples passes with a 28 MiB "peak" even though the kernel saw 108 MiB. VmHWM is
 it resets at exec: a child of a suite-warmed worker starts at ~12 MiB, while ru_maxrss is inherited
 across fork+exec and starts at the parent's ~450 MiB. So VmHWM is the only load-independent measure.
 
+NEXT 614: before the real import this child imports a feed with no records and records VmHWM as
+`baseline_rss_bytes`; it prints `growth_bytes` = peak - baseline, so the bound is the import's own
+growth over its empty-feed baseline and does not move with the child's startup size (a Python or
+ijson upgrade).
+
 Usage: python tests/nvd_import_child.py FEED STORE
 """
 from __future__ import annotations
 
+import io
 import json
 import sys
 from pathlib import Path
@@ -52,6 +58,12 @@ def main() -> int:
     store = VulnStore(store_path)
     store.initialize()
     try:
+        # NEXT 614: the baseline is this child's VmHWM after it imports a feed with no records. That import
+        # warms the same machinery (store, ijson parser, its buffers), so `growth_bytes` below is what the real
+        # feed added over the child's own empty-feed baseline, not an absolute peak that moves with Python and
+        # ijson versions. Measured in the same child, before the real import.
+        stream_import_nvd_json(io.BytesIO(b'{"vulnerabilities":[]}'), store, feed="empty")
+        baseline = peak_rss_hwm_bytes()
         with open(feed, "rb") as fp:
             stats = stream_import_nvd_json(fp, store, feed="large")
         peak = peak_rss_hwm_bytes()
@@ -59,7 +71,9 @@ def main() -> int:
         store.close()
     print(json.dumps({
         "cves_upserted": stats.cves_upserted,
+        "baseline_rss_bytes": baseline,
         "peak_rss_bytes": peak,
+        "growth_bytes": peak - baseline,
         "sampled_peak_rss_bytes": stats.peak_rss_bytes,
     }))
     return 0
