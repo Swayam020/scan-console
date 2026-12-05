@@ -1,6 +1,10 @@
 """mypy ratchet: counts may stay or fall, never rise (tools/mypy_check.py)."""
 import importlib.util
 import json
+import os
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -23,6 +27,14 @@ def _tree(tmp_path, files):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text)
     return tmp_path
+
+
+def _write_baseline(root, targets, files=None):
+    """Write a baseline directly (the refusal tests never need a real mypy measurement)."""
+    doc = {"python_version": mc.DEFAULT_PYTHON_VERSION,
+           "follow_imports": mc.DEFAULT_FOLLOW_IMPORTS,
+           "targets": list(targets), "files": files or {}}
+    (root / "mypy-baseline.json").write_text(json.dumps(doc))
 
 
 def test_measure_counts_errors_per_file_and_code(tmp_path):
@@ -135,18 +147,134 @@ def test_missing_target_is_a_named_failure_not_a_count(tmp_path):
     assert "mypy failed (rc 2)" in str(exc.value) and "Cannot read file" in str(exc.value)
 
 
-def test_baseline_without_targets_still_checks(tmp_path, capsys):
-    root = _tree(tmp_path, {"app/a.py": RETURN_VALUE, "app/clean.py": "x = 1\n"})
+def test_baseline_without_targets_is_refused(tmp_path, capsys):
+    """A baseline with no "targets" cannot pin what was measured: refuse, never measure."""
+    root = _tree(tmp_path, {"app/a.py": RETURN_VALUE})
     baseline = root / "mypy-baseline.json"
-    assert mc.main(["--root", str(root), "--baseline", str(baseline),
-                    "--targets", "app/a.py", "--init"]) == 0
+    _write_baseline(root, ["app/a.py"], files={"app/a.py": {"return-value": 1}})
     doc = json.loads(baseline.read_text())
     del doc["targets"]                          # an older baseline: no targets recorded
     baseline.write_text(json.dumps(doc))
     capsys.readouterr()
     assert mc.main(["--root", str(root), "--baseline", str(baseline),
-                    "--targets", "app/clean.py"]) == 0
-    assert "may lower baseline: app/a.py return-value 1 -> 0" in capsys.readouterr().out
+                    "--targets", "app/a.py"]) == 1
+    out = capsys.readouterr().out
+    assert 'has no "targets"' in out and "--init" in out
+
+
+def test_measure_writes_no_mypy_cache_into_the_repo(tmp_path):
+    """Each run caches in a temp directory it removes: the repo is never written."""
+    _tree(tmp_path, {"app/a.py": ASSIGNMENT})
+    before = sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*"))
+    assert mc.measure(tmp_path, ["app/a.py"]) == {"app/a.py": {"assignment": 1}}
+    after = sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*"))
+    assert after == before
+    assert not (tmp_path / ".mypy_cache").exists()
+
+
+def test_measure_uses_a_temp_cache_outside_the_root_and_removes_it(tmp_path, monkeypatch):
+    _tree(tmp_path, {"app/a.py": "x = 1\n"})
+    seen = []
+    real_popen = subprocess.Popen
+
+    def spy(argv, *args, **kwargs):
+        seen.append(list(argv))
+        return real_popen(argv, *args, **kwargs)
+
+    monkeypatch.setattr(mc.subprocess, "Popen", spy)
+    assert mc.measure(tmp_path, ["app/a.py"]) == {}
+    cache = Path(seen[0][seen[0].index("--cache-dir") + 1])
+    assert cache != tmp_path / ".mypy_cache"
+    assert not cache.is_relative_to(tmp_path)
+    assert not cache.exists()                   # removed by the tool itself
+
+
+@pytest.mark.parametrize("line", [
+    'disable_error_code = ["assignment"]',
+    "ignore_errors = true",
+    "ignore_missing_imports = true",
+])
+def test_suppressing_tool_mypy_setting_is_refused(tmp_path, capsys, line):
+    """[tool.mypy] keys that hide errors make the gate pass vacuously: refuse, named."""
+    root = _tree(tmp_path, {"app/a.py": "x = 1\n"})
+    baseline = root / "mypy-baseline.json"
+    _write_baseline(root, ["app/a.py"])
+    (root / "pyproject.toml").write_text('[tool.mypy]\nfiles = ["app/a.py"]\n' + line + "\n")
+    assert mc.main(["--root", str(root), "--baseline", str(baseline)]) == 1
+    out = capsys.readouterr().out
+    key = line.split(" =")[0]
+    assert key in out and "[tool.mypy]" in out and "refusing" in out
+
+
+def test_suppressing_override_for_a_target_is_refused(tmp_path, capsys):
+    root = _tree(tmp_path, {"app/a.py": "x = 1\n"})
+    baseline = root / "mypy-baseline.json"
+    _write_baseline(root, ["app/a.py"])
+    (root / "pyproject.toml").write_text(
+        '[tool.mypy]\nfiles = ["app/a.py"]\n'
+        '[[tool.mypy.overrides]]\nmodule = ["app.a"]\nignore_errors = true\n')
+    assert mc.main(["--root", str(root), "--baseline", str(baseline)]) == 1
+    out = capsys.readouterr().out
+    assert "overrides" in out and "ignore_errors" in out and "refusing" in out
+
+
+def test_suppressing_override_for_another_module_is_not_refused(tmp_path):
+    root = _tree(tmp_path, {"app/a.py": RETURN_VALUE})
+    (root / "pyproject.toml").write_text(
+        '[tool.mypy]\nfiles = ["app/a.py"]\n'
+        '[[tool.mypy.overrides]]\nmodule = "some.other"\nignore_errors = true\n')
+    assert mc._config_suppressions(root, ["app/a.py"]) == []
+
+
+def test_pyproject_files_differing_from_baseline_targets_is_refused(tmp_path, capsys):
+    root = _tree(tmp_path, {"app/a.py": RETURN_VALUE, "app/b.py": ASSIGNMENT})
+    baseline = root / "mypy-baseline.json"
+    _write_baseline(root, ["app/a.py"])
+    (root / "pyproject.toml").write_text('[tool.mypy]\nfiles = ["app/a.py", "app/b.py"]\n')
+    assert mc.main(["--root", str(root), "--baseline", str(baseline)]) == 1
+    out = capsys.readouterr().out
+    assert "--targets" in out and "--init" in out
+
+
+def _wait_pid_gone(pid, timeout=5.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _hanging_fake_mypy(tmp_path, pids):
+    """An executable that spawns a child and hangs, recording both pids."""
+    fake = tmp_path / "fake_mypy"
+    fake.write_text(
+        f"#!{sys.executable}\n"
+        "import os, pathlib, subprocess, sys, time\n"
+        f"d = pathlib.Path({str(pids)!r})\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "(d / 'child.pid').write_text(str(child.pid))\n"
+        "(d / 'parent.pid').write_text(str(os.getpid()))\n"
+        "time.sleep(60)\n")
+    fake.chmod(0o755)
+    return fake
+
+
+def test_timeout_kills_the_whole_mypy_process_group(tmp_path, monkeypatch):
+    """A hanging mypy is killed with its children: no mypy is left running."""
+    pids = tmp_path / "pids"
+    pids.mkdir()
+    monkeypatch.setattr(mc, "_mypy_bin",
+                        lambda: str(_hanging_fake_mypy(tmp_path, pids)))
+    with pytest.raises(SystemExit) as exc:
+        mc.measure(tmp_path, ["app/a.py"], timeout=2.0)
+    assert "timed out" in str(exc.value) and "process group" in str(exc.value)
+    parent = int((pids / "parent.pid").read_text())
+    child = int((pids / "child.pid").read_text())
+    assert _wait_pid_gone(parent)
+    assert _wait_pid_gone(child)
 
 
 def test_main_without_targets_uses_pyproject_files(tmp_path):

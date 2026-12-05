@@ -11,8 +11,11 @@ The second gate runs the mypy ratchet (tools/mypy_check.py, check mode) on the r
 mypy error count that rises in scanengine/guard.py, pipeline.py, cli.py or app/manager.py, or
 a new file/code, fails the suite against mypy-baseline.json.
 """
+import os
+import signal
 import subprocess
 import sys
+import time
 import warnings
 from pathlib import Path
 
@@ -21,10 +24,11 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RATCHET = REPO_ROOT / "tools" / "quality_ratchet.py"
 MYPY_CHECK = REPO_ROOT / "tools" / "mypy_check.py"
-# A hang guard, not a speed assert: mypy takes ~35 s cold (~3 s warm) and timed out at 60 s
-# under three parallel suites (NEXT 600).
+# A hang guard, not a speed assert: the ruff ratchet was the gate that timed out at 60 s under
+# load (NEXT 600), not mypy (measured ~13 s cold, ~1-3 s warm). The timeout applies to both.
 TIMEOUT_S = 300
 LOWERABLE = "ratchet: may lower baseline:"
+MYPY_LOWERABLE = "mypy_check: may lower baseline:"
 COVERAGE = (
     "the gate covers scanengine/ and app/ only: ruff E9/F/B findings, ruff C901 "
     "(functions with mccabe complexity above 15) and LONG-FUNC "
@@ -54,6 +58,96 @@ def _warn_if_lowerable(stdout):
             stacklevel=2,
         )
     return entries
+
+
+def _mypy_lowerable_entries(stdout):
+    """The entries named by the mypy ratchet's "may lower baseline" lines."""
+    entries = []
+    for line in stdout.splitlines():
+        line = line.strip()
+        if line.startswith(MYPY_LOWERABLE):
+            entry = line[len(MYPY_LOWERABLE):].strip()
+            if entry:
+                entries.append(entry)
+    return entries
+
+
+def _warn_if_mypy_lowerable(stdout):
+    """Name every lowerable mypy baseline entry in a pytest warning; never fails the gate."""
+    entries = _mypy_lowerable_entries(stdout)
+    if entries:
+        warnings.warn(
+            "mypy gate: the baseline can be lowered "
+            "(run python tools/mypy_check.py --update): " + "; ".join(entries),
+            stacklevel=2,
+        )
+    return entries
+
+
+def _kill_group(proc):
+    """Kill the process group `proc` leads, then reap it."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        proc.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _run_gate(argv, cwd, timeout_s):
+    """Run a gate command in its own session; on timeout kill its whole process group."""
+    proc = subprocess.Popen(argv, cwd=str(cwd), stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        _kill_group(proc)
+        raise
+    return proc.returncode, stdout, stderr
+
+
+def _wait_pid_gone(pid, timeout=5.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_mypy_lowerable_entries_become_a_warning():
+    stdout = (
+        "mypy_check: may lower baseline: app/a.py union-attr 4 -> 3\n"
+        "mypy_check: ok (baseline can be lowered: run --update)\n"
+    )
+    with pytest.warns(UserWarning) as caught:
+        entries = _warn_if_mypy_lowerable(stdout)
+    assert entries == ["app/a.py union-attr 4 -> 3"]
+    assert "app/a.py union-attr 4 -> 3" in "\n".join(str(w.message) for w in caught)
+
+
+def test_gate_timeout_kills_the_process_group(tmp_path):
+    """A gate that hangs is killed with its children: no mypy is left running."""
+    pids = tmp_path / "pids"
+    pids.mkdir()
+    script = tmp_path / "hang.py"
+    script.write_text(
+        "import os, pathlib, subprocess, sys, time\n"
+        f"d = pathlib.Path({str(pids)!r})\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "(d / 'child.pid').write_text(str(child.pid))\n"
+        "(d / 'parent.pid').write_text(str(os.getpid()))\n"
+        "time.sleep(60)\n")
+    with pytest.raises(subprocess.TimeoutExpired):
+        _run_gate([sys.executable, str(script)], tmp_path, 2.0)
+    parent = int((pids / "parent.pid").read_text())
+    child = int((pids / "child.pid").read_text())
+    assert _wait_pid_gone(parent)
+    assert _wait_pid_gone(child)
 
 
 def test_lowerable_entries_become_a_warning():
@@ -128,14 +222,13 @@ def test_mypy_ratchet_gate(tmp_path):
     (scanengine/guard.py, pipeline.py, cli.py, app/manager.py) and compares them with
     mypy-baseline.json: a count that rises, or a new file/code, exits 1. The subprocess runs
     in tmp_path, never the caller's cwd, so the gate cannot depend on where pytest was
-    started; it makes no network call. The tool pins mypy's cache to <root>/.mypy_cache (the
-    gitignored dev cache; the tool's logic is not changed here), so the cache is shared with
-    a warm local run rather than written under tmp_path.
+    started; it makes no network call. The tool measures with a fresh temp cache it removes
+    itself, so a stale or planted cache cannot change the result. The gate runs the tool in
+    its own session and, on timeout, kills the whole process group so no mypy is orphaned.
     """
     argv = [sys.executable, str(MYPY_CHECK), "--root", str(REPO_ROOT)]
     try:
-        proc = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True,
-                              timeout=TIMEOUT_S, check=False)
+        returncode, stdout, stderr = _run_gate(argv, tmp_path, TIMEOUT_S)
     except subprocess.TimeoutExpired:
         pytest.fail(
             f"mypy gate: {' '.join(argv)} did not finish within {TIMEOUT_S}s; a hang means "
@@ -143,9 +236,10 @@ def test_mypy_ratchet_gate(tmp_path):
         )
     except OSError as exc:
         pytest.fail(f"mypy gate: could not start {' '.join(argv)}: {exc!r}.")
-    assert proc.returncode == 0, (
-        f"mypy gate failed (rc {proc.returncode}): a mypy error count rose above "
-        "mypy-baseline.json, or a new file/code appeared (fix the type error; do not raise "
-        f"the baseline).\ncommand: {' '.join(argv)}\n"
-        f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    assert returncode == 0, (
+        f"mypy gate failed (rc {returncode}): exited nonzero (a rise, missing mypy or "
+        "baseline, a mypy failure, a targets mismatch); the tool's output below names the "
+        f"cause; do not raise the baseline.\ncommand: {' '.join(argv)}\n"
+        f"stdout:\n{stdout}\nstderr:\n{stderr}"
     )
+    _warn_if_mypy_lowerable(stdout)
