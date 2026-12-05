@@ -554,8 +554,8 @@ def cmd_run(args) -> int:
         scope = scope.with_names(named.name_map())
     label = resolve.run_target_label(target_range, names)
     window = baseline.path(site.baseline_file)
-    if site.baseline_file is not None and not args.no_baseline and window is not None and \
-            (not window.parent.is_dir() or not os.access(window.parent, os.W_OK)):
+    if site.baseline_file is not None and not args.no_baseline and \
+            (window is None or not window.parent.is_dir() or not os.access(window.parent, os.W_OK)):
         # a scan without its baseline window looks like an incident, so refuse before starting
         return _refused(f"baseline file {window} is not writable; fix it or pass --no-baseline")
     infos = tools.inventory(probe=True)

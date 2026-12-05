@@ -1057,7 +1057,7 @@ class Guard:
         self._audit(moved_line)
         if audit_first:                                 # the promotion: audited first, in force after (r0 S3)
             with self._lock:
-                cur = self._tier_plan.get(ips)      # type: ignore[union-attr]  # a write above put the plan in force
+                cur = self._tier_plan.get(ips)      # type: ignore[union-attr]  # read non-None at the entry check; _tier_plan is never set back to None
                 if cur is not judged_from:              # r1 N1: only over the very entry it judged (else: no write)
                     return
                 made = self._tier_write(ips, *proposal, deep=deep)
