@@ -16,6 +16,12 @@ CLOSURE = (
 LONG = "def big():\n" + "    print(1)\n" * 100
 
 
+def _complex(name, branches):
+    """A function whose mccabe complexity is 1 + branches (each `if` adds one)."""
+    body = "".join(f"    if x == {i}:\n        x += 1\n" for i in range(branches))
+    return f"def {name}(x):\n{body}    return x\n"
+
+
 def _tree(tmp_path, files):
     for rel, text in files.items():
         p = tmp_path / rel
@@ -33,6 +39,40 @@ def test_measure_counts_rules_and_long_functions(tmp_path):
 def test_function_of_exactly_100_lines_is_not_long(tmp_path):
     _tree(tmp_path, {"app/a.py": "def ok():\n" + "    print(1)\n" * 99})
     assert qr.measure(tmp_path, ["app"]) == {}
+
+
+def test_measure_counts_c901_only_above_max_complexity(tmp_path):
+    # complexity 15 == MAX_COMPLEXITY is allowed; 16 is one finding.
+    _tree(tmp_path, {"app/a.py": _complex("at_limit", 14) + _complex("over", 15)})
+    assert qr.measure(tmp_path, ["app"]) == {"app/a.py": {"C901": 1}}
+
+
+def test_max_complexity_is_pinned():
+    assert qr.MAX_COMPLEXITY == 15
+
+
+def test_c901_gate_fails_on_rise_and_update_lowers_on_fall(tmp_path, capsys):
+    root = _tree(tmp_path, {"app/a.py": _complex("f", 15) + _complex("g", 15)})
+    baseline = root / "quality-baseline.json"
+    args = ["--root", str(root), "--baseline", str(baseline), "--paths", "app"]
+    assert qr.main(args + ["--init"]) == 0
+    assert json.loads(baseline.read_text())["files"] == {"app/a.py": {"C901": 2}}
+    capsys.readouterr()
+    # fall: one function fixed; check passes with a note, --update lowers
+    (root / "app/a.py").write_text(_complex("f", 15))
+    assert qr.main(args) == 0
+    out = capsys.readouterr().out
+    assert "may lower baseline" in out and "C901" in out
+    assert qr.main(args + ["--update"]) == 0
+    assert json.loads(baseline.read_text())["files"] == {"app/a.py": {"C901": 1}}
+    capsys.readouterr()
+    # rise: the second too-complex function is back; check fails and --update refuses
+    (root / "app/a.py").write_text(_complex("f", 15) + _complex("g", 15))
+    assert qr.main(args) == 1
+    assert "C901" in capsys.readouterr().out
+    before = baseline.read_text()
+    assert qr.main(args + ["--update"]) == 1
+    assert baseline.read_text() == before
 
 
 def test_check_passes_when_equal_and_fails_on_rise(tmp_path):

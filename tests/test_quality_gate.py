@@ -15,7 +15,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 RATCHET = REPO_ROOT / "tools" / "quality_ratchet.py"
 TIMEOUT_S = 60
 COVERAGE = (
-    "the gate covers scanengine/ and app/ only: ruff E9/F/B findings and LONG-FUNC "
+    "the gate covers scanengine/ and app/ only: ruff E9/F/B findings, ruff C901 "
+    "(functions with mccabe complexity above 15) and LONG-FUNC "
     "(any function longer than 100 lines); tests/ and every other folder are NOT covered"
 )
 
