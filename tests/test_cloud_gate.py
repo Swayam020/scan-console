@@ -1,0 +1,969 @@
+"""NEXT 464b: the cloud check's account gate (spec §4) and its helper script, offline.
+
+Spec: docs/superpowers/specs/2026-12-05-cloud-check-design.md, r4 (docs/next464-cloud-spec 63bb9480).
+464a (scanengine/cloudgate.py) is the local half; this file pins the half that talks to AWS:
+`scanengine/cloudgate.py`'s `run_account_gate`, `HelperRequest`, `GateResult`, the pinned additions
+policy hash and the strict helper protocol, and `scanengine/cloudgate_helper.py` (self-contained:
+it runs with `-I` in Prowler's venv, so it imports stdlib + botocore only).
+
+Every AWS answer here comes from botocore's Stubber; no moto, no endpoint, no DNS, no socket (the
+autouse fixture trips on any connect/getaddrinfo). The only account is a made-up one, never moto's
+default 123456789012 (spec §8 l.134). Fake keys/secrets carry `# pragma: allowlist secret`.
+A secret is never printed by the product: the helper's one stdout line is the protocol's only
+carrier of the session secret, and stderr, refusals, reprs and the gate's logs carry none (spec
+§4 l.90-92, §8 l.140-141).
+"""
+import hashlib
+import io
+import json
+import os
+import socket
+import traceback
+import urllib.parse
+from datetime import date, datetime, timezone
+
+import botocore.httpsession
+import botocore.session
+import pytest
+import yaml
+from botocore.stub import Stubber
+
+from scanengine import cloudgate, cloudgate_helper as helper
+from scanengine.engagement import checksum as doc_checksum
+from scanengine.engagement import load_engagement
+from scanengine.site import load_site, scope_sha256
+
+ACCT = "135792468024"                    # never moto's default 123456789012 (spec §8 l.134)
+ACCT_OTHER = "246813579135"
+ROLE_ARN = f"arn:aws:iam::{ACCT}:role/team/audit"
+ROLE_NAME = "audit"
+SESSION_NAME = "scan-cloud-gate"
+ASSUMED_ARN = f"arn:aws:sts::{ACCT}:assumed-role/{ROLE_NAME}/{SESSION_NAME}"
+USER_ARN = f"arn:aws:iam::{ACCT}:user/team/audit"
+USER_NAME = "audit"
+SECURITY_AUDIT = "arn:aws:iam::aws:policy/SecurityAudit"
+VIEW_ONLY = "arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"
+ADDITIONS_ARN = f"arn:aws:iam::{ACCT}:policy/prowler-readonly-additions"
+
+SOURCE_KEY = "AKIAIOSFODNN7EXAMPLE"                       # pragma: allowlist secret
+SOURCE_SECRET = "fake-464b-source-secret-value"           # pragma: allowlist secret
+SESSION_KEY = "ASIASESSIONKEYID0001"                      # pragma: allowlist secret
+SESSION_SECRET = "fake-464b-session-secret-value"         # pragma: allowlist secret
+SESSION_TOKEN = "fake-464b-session-token-value"           # pragma: allowlist secret
+EXTERNAL_ID = "external-id-464b-value"                    # pragma: allowlist secret
+SECRETS = (SOURCE_KEY, SOURCE_SECRET, SESSION_KEY, SESSION_SECRET, SESSION_TOKEN, EXTERNAL_ID)
+
+ADDITIONS_DOC = {
+    "Version": "2012-10-17",
+    "Statement": [
+        {"Effect": "Allow", "Action": ["iam:GetPolicy"], "Resource": "*"},
+        {"Effect": "Allow", "Action": ["iam:GetPolicyVersion"], "Resource": "*"},
+    ],
+}
+ADDITIONS_SHA = hashlib.sha256(
+    json.dumps(ADDITIONS_DOC, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+# --- offline fixtures ----------------------------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch, tmp_path):
+    """No endpoint, no DNS, no socket: every AWS answer is stubbed (spec §8 l.130)."""
+    empty = tmp_path / "empty-aws"
+    empty.write_text("", encoding="utf-8")
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(empty))
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(empty))
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    monkeypatch.setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:9")   # unroutable; nothing may reach it
+
+    def boom(*args, **kwargs):
+        raise AssertionError("the gate opened a socket")
+
+    monkeypatch.setattr(socket.socket, "connect", boom)
+    monkeypatch.setattr(socket, "create_connection", boom)
+    monkeypatch.setattr(socket, "getaddrinfo", boom)
+    monkeypatch.setattr(botocore.httpsession.URLLib3Session, "send", boom)
+
+
+# --- helper: request wire and fake AWS clients ---------------------------------------------------------------------
+
+def wire(role_arn=ROLE_ARN, external_id=None, additions_sha=ADDITIONS_SHA,
+         actions=("ec2:RunInstances", "s3:PutObject"), accounts=(ACCT,), source=None):
+    return {
+        "version": 1,
+        "source": source or {"access_key_id": SOURCE_KEY, "secret_access_key": SOURCE_SECRET,
+                             "session_token": None},
+        "role_arn": role_arn,
+        "external_id": external_id,
+        "accounts": list(accounts),
+        "additions_policy_sha256": additions_sha,
+        "write_actions": list(actions),
+    }
+
+
+class Recorder:
+    """A client proxy that records the operations called on it, so the test can pin the exact order."""
+
+    def __init__(self, client, log):
+        self._client = client
+        self._log = log
+
+    def __getattr__(self, name):
+        attribute = getattr(self._client, name)
+        if not callable(attribute):
+            return attribute
+
+        def recorded(**kwargs):
+            self._log.append(name)
+            return attribute(**kwargs)
+
+        return recorded
+
+
+def client_for(service, key_id, log):
+    """A real botocore client (so Stubber validates shapes) behind a recorder, plus its Stubber."""
+    session = botocore.session.get_session()
+    client = session.create_client(
+        service, region_name="us-east-1", aws_access_key_id=key_id,
+        aws_secret_access_key=SOURCE_SECRET, aws_session_token=None)
+    stub = Stubber(client)
+    return stub, Recorder(client, log)
+
+
+class FakeSession:
+    """What the helper's `session.create_client` sees: it records the explicit credentials it was
+    given and returns the prepared, stubbed client."""
+
+    def __init__(self):
+        self.calls = []
+        self.clients = {}
+
+    def create_client(self, service, **kwargs):
+        key = kwargs.get("aws_access_key_id")
+        self.calls.append((service, key, kwargs))
+        return self.clients[(service, key)]
+
+    def key_ids(self):
+        return [call[1] for call in self.calls]
+
+
+def role_clients(log):
+    session = FakeSession()
+    source_stub, source_sts = client_for("sts", SOURCE_KEY, log)
+    session_stub, session_sts = client_for("sts", SESSION_KEY, log)
+    iam_stub, iam = client_for("iam", SESSION_KEY, log)
+    session.clients = {("sts", SOURCE_KEY): source_sts, ("sts", SESSION_KEY): session_sts,
+                       ("iam", SESSION_KEY): iam}
+    return session, {"source_sts": source_stub, "session_sts": session_stub, "iam": iam_stub}
+
+
+def user_clients(log):
+    session = FakeSession()
+    sts_stub, sts = client_for("sts", SOURCE_KEY, log)
+    iam_stub, iam = client_for("iam", SOURCE_KEY, log)
+    session.clients = {("sts", SOURCE_KEY): sts, ("iam", SOURCE_KEY): iam}
+    return session, {"sts": sts_stub, "iam": iam_stub}
+
+
+def activate(*stubs):
+    for stub in stubs:
+        stub.activate()
+
+
+def no_pending(*stubs):
+    for stub in stubs:
+        stub.assert_no_pending_responses()
+
+
+def assume_response(arn=ASSUMED_ARN, key_id=SESSION_KEY):
+    return {"Credentials": {"AccessKeyId": key_id, "SecretAccessKey": SESSION_SECRET,
+                            "SessionToken": SESSION_TOKEN, "Expiration": "2026-12-10T11:00:00+00:00"},
+            "AssumedRoleUser": {"AssumedRoleId": "AROAEXAMPLE:scan-cloud-gate", "Arn": arn}}
+
+
+def identity_response(account=ACCT, arn=ASSUMED_ARN):
+    return {"UserId": "AROAEXAMPLE:scan-cloud-gate", "Account": account, "Arn": arn}
+
+
+def attached(*arns):
+    return {"AttachedPolicies": [{"PolicyName": arn.rsplit("/", 1)[-1], "PolicyArn": arn} for arn in arns],
+            "IsTruncated": False}
+
+
+def policy_document_stub(document=ADDITIONS_DOC):
+    return {"PolicyVersion": {"Document": urllib.parse.quote(json.dumps(document)),
+                              "VersionId": "v1", "IsDefaultVersion": True}}
+
+
+def simulate_ok(actions, decision="implicitDeny"):
+    return {"EvaluationResults": [{"EvalActionName": action, "EvalDecision": decision} for action in actions],
+            "IsTruncated": False}
+
+
+ASSUME_PARAMS = {"RoleArn": ROLE_ARN, "RoleSessionName": SESSION_NAME, "DurationSeconds": 3600}
+POST_ROLE_PARAMS = [("list_attached_role_policies", {"RoleName": ROLE_NAME}),
+                    ("list_role_policies", {"RoleName": ROLE_NAME})]
+
+
+def add_role_prefix(stubs, *, attached_arns=(SECURITY_AUDIT, VIEW_ONLY, ADDITIONS_ARN),
+                    inline=(), attachment_truncated=False, external_id=None):
+    params = dict(ASSUME_PARAMS)
+    if external_id is not None:
+        params["ExternalId"] = external_id
+    stubs["source_sts"].add_response("assume_role", assume_response(), params)
+    stubs["session_sts"].add_response("get_caller_identity", identity_response(), {})
+    stubs["iam"].add_response("list_attached_role_policies",
+                              {"AttachedPolicies": attached(*attached_arns)["AttachedPolicies"],
+                               "IsTruncated": attachment_truncated}, {"RoleName": ROLE_NAME})
+    stubs["iam"].add_response("list_role_policies",
+                              {"PolicyNames": list(inline), "IsTruncated": False}, {"RoleName": ROLE_NAME})
+
+
+def add_additions_read(stubs, document=ADDITIONS_DOC):
+    stubs["iam"].add_response("get_policy", {"Policy": {"Arn": ADDITIONS_ARN, "DefaultVersionId": "v1",
+                                                        "PolicyName": "prowler-readonly-additions"}},
+                              {"PolicyArn": ADDITIONS_ARN})
+    stubs["iam"].add_response("get_policy_version", policy_document_stub(document),
+                              {"PolicyArn": ADDITIONS_ARN, "VersionId": "v1"})
+
+
+def add_role_happy(stubs, actions, *, attached_arns=(SECURITY_AUDIT, VIEW_ONLY, ADDITIONS_ARN),
+                   document=ADDITIONS_DOC, external_id=None):
+    add_role_prefix(stubs, attached_arns=attached_arns, external_id=external_id)
+    add_additions_read(stubs, document)
+    stubs["iam"].add_response("simulate_principal_policy", simulate_ok(actions),
+                              {"PolicySourceArn": ROLE_ARN, "ActionNames": list(actions)})
+
+
+def add_user_prefix(stubs, *, attached_arns=(SECURITY_AUDIT, VIEW_ONLY, ADDITIONS_ARN), groups=()):
+    stubs["sts"].add_response("get_caller_identity", identity_response(arn=USER_ARN), {})
+    stubs["iam"].add_response("list_attached_user_policies", attached(*attached_arns), {"UserName": USER_NAME})
+    stubs["iam"].add_response("list_user_policies", {"PolicyNames": [], "IsTruncated": False},
+                              {"UserName": USER_NAME})
+    stubs["iam"].add_response("list_groups_for_user",
+                              {"Groups": [{"Path": "/", "GroupName": name,
+                                           "GroupId": f"AGPAEXAMPLEGROUP{index:02d}",
+                                           "Arn": f"arn:aws:iam::{ACCT}:group/{name}",
+                                           "CreateDate": "2026-01-01T00:00:00+00:00"}
+                                          for index, name in enumerate(groups)],
+                               "IsTruncated": False}, {"UserName": USER_NAME})
+    for name in sorted(groups):
+        stubs["iam"].add_response("list_attached_group_policies", attached(), {"GroupName": name})
+        stubs["iam"].add_response("list_group_policies", {"PolicyNames": [], "IsTruncated": False},
+                                  {"GroupName": name})
+
+
+def assert_refused(code, fn, *args, **kwargs):
+    with pytest.raises((helper.Refusal, cloudgate.CloudRefusal)) as caught:
+        fn(*args, **kwargs)
+    assert getattr(caught.value, "code", None) == code, f"expected {code}, got {caught.value!r}"
+    return caught.value
+
+
+def leak_texts(exc):
+    return [str(exc), repr(exc), "".join(traceback.format_exception(exc))]
+
+
+def assert_no_leak(texts, *values):
+    for text in texts:
+        for value in values:
+            assert value not in text, "a secret value was echoed"
+
+
+# --- helper: the role path ------------------------------------------------------------------------------------------
+
+def test_role_gate_calls_in_order_and_returns_the_assumed_session_credentials(monkeypatch):
+    """§4 l.59-63: with role_arn, AssumeRole (with ExternalId) is the FIRST call, then GetCallerIdentity with
+    the session; the return names that role's assumed-role ARN and the session credentials (the source key never
+    reaches the later steps: §3 l.41-44, r1 N1). §4 l.89-91: fixed client timeouts, one JSON line."""
+    actions = ("ec2:RunInstances", "s3:PutObject")
+    log = []
+    session, stubs = role_clients(log)
+    add_role_happy(stubs, actions, external_id=EXTERNAL_ID)
+    activate(*stubs.values())
+    monkeypatch.setenv("AWS_PROFILE", "poisoned")                 # P4: never the default chain
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "poisoned-key-do-not-use")  # pragma: allowlist secret
+    helper.harden_environment()
+
+    result = helper.run(wire(external_id=EXTERNAL_ID, actions=actions), session=session)
+
+    assert result["ok"] is True
+    assert result["account"] == ACCT and result["arn"] == ASSUMED_ARN
+    assert result["access_key_id"] == SESSION_KEY
+    assert result["access_key_id"] != SOURCE_KEY, "the child must not run as the source key"
+    assert result["secret_access_key"] == SESSION_SECRET
+    assert result["session_token"] == SESSION_TOKEN
+    assert result["role_assumed"] is True
+    assert result["expiration"].startswith("2026-12-10T11:00:00")
+    assert log == ["assume_role", "get_caller_identity", "list_attached_role_policies", "list_role_policies",
+                   "get_policy", "get_policy_version", "simulate_principal_policy"]
+    no_pending(*stubs.values())
+    assert session.key_ids() == [SOURCE_KEY, SESSION_KEY, SESSION_KEY]
+    for service, key_id, kwargs in session.calls:
+        assert kwargs["aws_access_key_id"] == key_id, "every client gets explicit credentials"
+        assert kwargs["aws_secret_access_key"], "every client gets explicit credentials"
+        config = kwargs["config"]
+        assert (config.connect_timeout, config.read_timeout) == (10, 10)
+        assert config.retries["max_attempts"] == 2
+    assert os.environ.get("AWS_EC2_METADATA_DISABLED") == "true"
+    assert "AWS_PROFILE" not in os.environ and "AWS_ACCESS_KEY_ID" not in os.environ
+
+
+def test_role_gate_external_id_parameter():
+    """§4 l.59: with ExternalId when one is configured; absent otherwise."""
+    actions = ("ec2:RunInstances",)
+    log = []
+    session, stubs = role_clients(log)
+    add_role_prefix(stubs)
+    add_additions_read(stubs)
+    stubs["iam"].add_response("simulate_principal_policy", simulate_ok(actions),
+                              {"PolicySourceArn": ROLE_ARN, "ActionNames": list(actions)})
+    activate(*stubs.values())
+    # the stub's expected params carry no ExternalId: a helper that sent one would fail this test
+    assert helper.run(wire(external_id=None, actions=actions), session=session)["ok"] is True
+    no_pending(*stubs.values())
+
+
+ROLE_IDENTITY_REFUSALS = [
+    ("identity_account", identity_response(account=ACCT_OTHER,
+                                           arn=f"arn:aws:sts::{ACCT_OTHER}:assumed-role/{ROLE_NAME}/{SESSION_NAME}")),
+    ("identity_account", identity_response(account=ACCT_OTHER)),
+    ("identity_root", identity_response(arn=f"arn:aws:iam::{ACCT}:root")),
+    ("identity_federated", identity_response(arn=f"arn:aws:sts::{ACCT}:federated-user/ada")),
+    ("identity_role", identity_response(arn=f"arn:aws:sts::{ACCT}:assumed-role/other/{SESSION_NAME}")),
+    ("identity_role", identity_response(arn=USER_ARN)),
+]
+
+
+@pytest.mark.parametrize("code,identity", ROLE_IDENTITY_REFUSALS)
+def test_role_identity_refused_before_any_iam_call(code, identity):
+    """§4 l.60-61: the returned Account must be in the allowed set, and the ARN must be that role's assumed-role
+    ARN; root and federated-user ARNs are refused by name. No IAM call follows a refusal (exact call count)."""
+    actions = ("ec2:RunInstances",)
+    log = []
+    session, stubs = role_clients(log)
+    stubs["source_sts"].add_response("assume_role", assume_response(), ASSUME_PARAMS)
+    stubs["session_sts"].add_response("get_caller_identity", identity, {})
+    activate(*stubs.values())
+    assert_refused(code, helper.run, wire(actions=actions), session=session)
+    assert log == ["assume_role", "get_caller_identity"]
+    no_pending(stubs["source_sts"], stubs["session_sts"])
+
+
+def test_assume_role_denied_is_a_named_refusal_and_nothing_follows():
+    """§4 l.56: each step fails closed with a named code, never raw botocore text; nothing after it runs."""
+    log = []
+    session, stubs = role_clients(log)
+    stubs["source_sts"].add_client_error("assume_role", service_error_code="AccessDenied",
+                                         http_status_code=403, expected_params=ASSUME_PARAMS)
+    activate(stubs["source_sts"])
+    exc = assert_refused("assume_role_denied", helper.run, wire(), session=session)
+    assert "AccessDenied" not in str(exc), "raw provider text must not be echoed"
+    assert log == ["assume_role"]
+    no_pending(stubs["source_sts"])
+
+
+ROLE_POLICY_SET_REFUSALS = [
+    ("missing a managed read policy", (SECURITY_AUDIT, ADDITIONS_ARN)),
+    ("missing the additions policy", (SECURITY_AUDIT, VIEW_ONLY)),
+    ("an extra AWS managed policy", (SECURITY_AUDIT, VIEW_ONLY, ADDITIONS_ARN,
+                                     "arn:aws:iam::aws:policy/AdministratorAccess")),
+    ("two customer policies", (SECURITY_AUDIT, VIEW_ONLY, ADDITIONS_ARN, f"arn:aws:iam::{ACCT}:policy/other")),
+    ("the additions policy in another account",
+     (SECURITY_AUDIT, VIEW_ONLY, f"arn:aws:iam::{ACCT_OTHER}:policy/prowler-readonly-additions")),
+    ("an AWS managed replacement", (SECURITY_AUDIT, "arn:aws:iam::aws:policy/ReadOnlyAccess", ADDITIONS_ARN)),
+]
+
+
+@pytest.mark.parametrize("why,attached_arns", ROLE_POLICY_SET_REFUSALS)
+def test_role_attached_policies_must_be_exactly_the_allowed_set(why, attached_arns):
+    """§4 l.64-67: attached and inline policies must be EXACTLY SecurityAudit + ViewOnlyAccess + our pinned
+    additions policy; anything else, or an unreadable list, is a refusal. A bad set refuses before GetPolicy."""
+    actions = ("ec2:RunInstances",)
+    log = []
+    session, stubs = role_clients(log)
+    add_role_prefix(stubs, attached_arns=attached_arns)
+    activate(*stubs.values())
+    assert_refused("policy_set", helper.run, wire(actions=actions), session=session)
+    assert log == ["assume_role", "get_caller_identity", "list_attached_role_policies", "list_role_policies"]
+    no_pending(*stubs.values())
+
+
+def test_role_inline_policy_is_refused():
+    """§4 l.65: the attached AND inline policies must be exactly the allowed set; any inline policy refuses."""
+    actions = ("ec2:RunInstances",)
+    log = []
+    session, stubs = role_clients(log)
+    add_role_prefix(stubs, inline=("extra",))
+    activate(*stubs.values())
+    assert_refused("policy_inline", helper.run, wire(actions=actions), session=session)
+    no_pending(*stubs.values())
+
+
+@pytest.mark.parametrize("op,response", [
+    ("list_attached_role_policies", {"AttachedPolicies": [], "IsTruncated": True}),
+    ("list_role_policies", {"PolicyNames": [], "IsTruncated": True}),
+])
+def test_role_truncated_list_refuses(op, response):
+    """§4 l.75: any List call with IsTruncated true refuses."""
+    actions = ("ec2:RunInstances",)
+    log = []
+    session, stubs = role_clients(log)
+    stubs["source_sts"].add_response("assume_role", assume_response(), ASSUME_PARAMS)
+    stubs["session_sts"].add_response("get_caller_identity", identity_response(), {})
+    if op == "list_attached_role_policies":
+        stubs["iam"].add_response(op, response, {"RoleName": ROLE_NAME})
+    else:
+        stubs["iam"].add_response("list_attached_role_policies",
+                                  attached(SECURITY_AUDIT, VIEW_ONLY, ADDITIONS_ARN), {"RoleName": ROLE_NAME})
+        stubs["iam"].add_response(op, response, {"RoleName": ROLE_NAME})
+    activate(*stubs.values())
+    assert_refused("policy_truncated", helper.run, wire(actions=actions), session=session)
+    no_pending(*stubs.values())
+
+
+def test_additions_document_is_url_decoded_and_matched_by_canonical_hash():
+    """§4 l.79-83: the additions policy is matched by its default version document's canonical hash; IAM returns
+    it URL-encoded, so it is decoded before JSON parsing (r2 b). A different document refuses."""
+    actions = ("ec2:RunInstances",)
+    log = []
+    session, stubs = role_clients(log)
+    add_role_prefix(stubs)
+    add_additions_read(stubs, ADDITIONS_DOC)
+    stubs["iam"].add_response("simulate_principal_policy", simulate_ok(actions),
+                              {"PolicySourceArn": ROLE_ARN, "ActionNames": list(actions)})
+    activate(*stubs.values())
+    assert helper.run(wire(actions=actions), session=session)["ok"] is True
+    no_pending(*stubs.values())
+
+    log = []
+    session, stubs = role_clients(log)
+    add_role_prefix(stubs)
+    add_additions_read(stubs, {"Version": "2012-10-17", "Statement": []})
+    activate(stubs["source_sts"], stubs["session_sts"], stubs["iam"])
+    assert_refused("policy_additions", helper.run, wire(actions=actions), session=session)
+    no_pending(*stubs.values())
+
+
+@pytest.mark.parametrize("raw", [
+    urllib.parse.quote(json.dumps(ADDITIONS_DOC)),      # what the IAM wire carries (botocore parses it)
+    json.dumps(ADDITIONS_DOC, indent=2),                # already decoded
+    ADDITIONS_DOC,                                      # some parsers hand back an object
+])
+def test_policy_document_accepts_the_wire_shapes(raw):
+    """The document arrives as botocore's parsed object today; the raw string shapes are accepted too, and the
+    canonical hash is over the parsed document, not its whitespace or key order."""
+    assert helper.canonical_sha256(helper.policy_document(raw)) == ADDITIONS_SHA
+
+
+@pytest.mark.parametrize("raw", ["", "not json", "[]", None, 42])
+def test_policy_document_refuses_garbage(raw):
+    assert_refused("policy_additions", helper.policy_document, raw)
+
+
+@pytest.mark.parametrize("mutate,code", [
+    (lambda r: r.update(IsTruncated=True), "simulate_truncated"),
+    (lambda r: r.update(EvaluationResults=r["EvaluationResults"][:-1]), "simulate_results"),
+    (lambda r: r["EvaluationResults"].append({"EvalActionName": "ec2:DeleteVpc", "EvalDecision": "implicitDeny"}),
+     "simulate_results"),
+    (lambda r: r["EvaluationResults"].append(dict(r["EvaluationResults"][0])), "simulate_results"),
+    (lambda r: r["EvaluationResults"][0].update(EvalDecision="allowed"), "simulate_allowed"),
+    (lambda r: r["EvaluationResults"][0].update(EvalDecision="maybe"), "simulate_results"),
+    (lambda r: r["EvaluationResults"][0].update(MissingContextValues=["aws:SourceIp"]), "simulate_context"),
+])
+def test_simulate_principal_policy_rules(mutate, code):
+    """§4 l.67-70: refuse unless every fixed write action has exactly one result, each decision is implicitDeny or
+    explicitDeny, MissingContextValues is empty and IsTruncated is false."""
+    actions = ("ec2:RunInstances", "s3:PutObject")
+    response = simulate_ok(actions)
+    mutate(response)
+    log = []
+    session, stubs = role_clients(log)
+    add_role_prefix(stubs)
+    add_additions_read(stubs)
+    stubs["iam"].add_response("simulate_principal_policy", response,
+                              {"PolicySourceArn": ROLE_ARN, "ActionNames": list(actions)})
+    activate(*stubs.values())
+    assert_refused(code, helper.run, wire(actions=actions), session=session)
+    no_pending(*stubs.values())
+
+
+def test_a_denied_simulate_call_is_a_refusal():
+    actions = ("ec2:RunInstances",)
+    log = []
+    session, stubs = role_clients(log)
+    add_role_prefix(stubs)
+    add_additions_read(stubs)
+    stubs["iam"].add_client_error("simulate_principal_policy", service_error_code="AccessDenied",
+                                  http_status_code=403,
+                                  expected_params={"PolicySourceArn": ROLE_ARN, "ActionNames": list(actions)})
+    activate(*stubs.values())
+    assert_refused("simulate_denied", helper.run, wire(actions=actions), session=session)
+    no_pending(*stubs.values())
+
+
+# --- helper: the long-lived user path (r1 N2) ----------------------------------------------------------------------
+
+def test_user_gate_order_and_the_user_policy_set():
+    """§4 l.71-78 (r1 N2): without role_arn GetCallerIdentity is the first call and the caller must be an IAM user;
+    the user's and each group's attached policies together must be exactly the allowed set, every inline list is
+    empty, and the simulate call names the user ARN. The file's own fields are the child's credentials (§3 l.43-44)."""
+    actions = ("ec2:RunInstances",)
+    log = []
+    session, stubs = user_clients(log)
+    stubs["sts"].add_response("get_caller_identity", identity_response(arn=USER_ARN), {})
+    stubs["iam"].add_response("list_attached_user_policies", attached(SECURITY_AUDIT), {"UserName": USER_NAME})
+    stubs["iam"].add_response("list_user_policies", {"PolicyNames": [], "IsTruncated": False},
+                              {"UserName": USER_NAME})
+    stubs["iam"].add_response("list_groups_for_user",
+                              {"Groups": [{"Path": "/", "GroupName": "audit", "GroupId": "AGPAEXAMPLEGROUP01",
+                                           "Arn": f"arn:aws:iam::{ACCT}:group/audit",
+                                           "CreateDate": "2026-01-01T00:00:00+00:00"},
+                                          {"Path": "/", "GroupName": "viewers", "GroupId": "AGPAEXAMPLEGROUP02",
+                                           "Arn": f"arn:aws:iam::{ACCT}:group/viewers",
+                                           "CreateDate": "2026-01-01T00:00:00+00:00"}],
+                               "IsTruncated": False}, {"UserName": USER_NAME})
+    stubs["iam"].add_response("list_attached_group_policies", attached(VIEW_ONLY, ADDITIONS_ARN),
+                              {"GroupName": "audit"})
+    stubs["iam"].add_response("list_group_policies", {"PolicyNames": [], "IsTruncated": False}, {"GroupName": "audit"})
+    stubs["iam"].add_response("list_attached_group_policies", attached(), {"GroupName": "viewers"})
+    stubs["iam"].add_response("list_group_policies", {"PolicyNames": [], "IsTruncated": False}, {"GroupName": "viewers"})
+    add_additions_read(stubs)
+    stubs["iam"].add_response("simulate_principal_policy", simulate_ok(actions),
+                              {"PolicySourceArn": USER_ARN, "ActionNames": list(actions)})
+    activate(*stubs.values())
+
+    result = helper.run(wire(role_arn=None, actions=actions), session=session)
+
+    assert result["ok"] is True and result["role_assumed"] is False
+    assert result["arn"] == USER_ARN and result["account"] == ACCT
+    assert result["access_key_id"] == SOURCE_KEY and result["session_token"] is None
+    assert result["expiration"] is None
+    assert log == ["get_caller_identity", "list_attached_user_policies", "list_user_policies",
+                   "list_groups_for_user", "list_attached_group_policies", "list_group_policies",
+                   "list_attached_group_policies", "list_group_policies", "get_policy", "get_policy_version",
+                   "simulate_principal_policy"]
+    no_pending(*stubs.values())
+    assert session.key_ids() == [SOURCE_KEY, SOURCE_KEY]
+
+
+@pytest.mark.parametrize("code,arn", [
+    ("identity_account", f"arn:aws:iam::{ACCT_OTHER}:user/audit"),
+    ("identity_root", f"arn:aws:iam::{ACCT}:root"),
+    ("identity_federated", f"arn:aws:sts::{ACCT}:federated-user/ada"),
+    ("identity_not_user", ASSUMED_ARN),
+    ("identity_not_user", f"arn:aws:iam::{ACCT}:role/audit"),
+])
+def test_user_identity_must_be_an_iam_user_in_an_allowed_account(code, arn):
+    """§4 l.71-73: the caller ARN must be arn:aws:iam::<allowed acct>:user/<path/>name; an assumed-role or any
+    other caller is refused; root and federated-user are refused by name."""
+    log = []
+    session, stubs = user_clients(log)
+    stubs["sts"].add_response("get_caller_identity", identity_response(arn=arn), {})
+    activate(stubs["sts"])
+    assert_refused(code, helper.run, wire(role_arn=None), session=session)
+    assert log == ["get_caller_identity"]
+    no_pending(stubs["sts"])
+
+
+@pytest.mark.parametrize("where", ["user", "group"])
+def test_user_or_group_inline_policy_refuses(where):
+    """§4 l.75: any inline policy refuses, the user's and the groups' alike."""
+    log = []
+    session, stubs = user_clients(log)
+    stubs["sts"].add_response("get_caller_identity", identity_response(arn=USER_ARN), {})
+    stubs["iam"].add_response("list_attached_user_policies",
+                              attached(SECURITY_AUDIT, VIEW_ONLY, ADDITIONS_ARN), {"UserName": USER_NAME})
+    stubs["iam"].add_response("list_user_policies",
+                              {"PolicyNames": ["inline"] if where == "user" else [], "IsTruncated": False},
+                              {"UserName": USER_NAME})
+    if where == "group":
+        stubs["iam"].add_response("list_groups_for_user",
+                                  {"Groups": [{"Path": "/", "GroupName": "audit", "GroupId": "AGPAEXAMPLEGROUP01",
+                                               "Arn": f"arn:aws:iam::{ACCT}:group/audit",
+                                               "CreateDate": "2026-01-01T00:00:00+00:00"}],
+                                   "IsTruncated": False}, {"UserName": USER_NAME})
+        stubs["iam"].add_response("list_attached_group_policies", attached(), {"GroupName": "audit"})
+        stubs["iam"].add_response("list_group_policies", {"PolicyNames": ["inline"], "IsTruncated": False},
+                                  {"GroupName": "audit"})
+    activate(*stubs.values())
+    assert_refused("policy_inline", helper.run, wire(role_arn=None), session=session)
+    no_pending(*stubs.values())
+
+
+@pytest.mark.parametrize("attached_arns", [
+    (SECURITY_AUDIT, VIEW_ONLY),
+    (SECURITY_AUDIT, VIEW_ONLY, ADDITIONS_ARN, "arn:aws:iam::aws:policy/AdministratorAccess"),
+])
+def test_user_policy_set_is_exact(attached_arns):
+    """§4 l.74-75: the user's and groups' policies together must be EXACTLY the allowed set."""
+    log = []
+    session, stubs = user_clients(log)
+    stubs["sts"].add_response("get_caller_identity", identity_response(arn=USER_ARN), {})
+    stubs["iam"].add_response("list_attached_user_policies", attached(*attached_arns), {"UserName": USER_NAME})
+    stubs["iam"].add_response("list_user_policies", {"PolicyNames": [], "IsTruncated": False},
+                              {"UserName": USER_NAME})
+    stubs["iam"].add_response("list_groups_for_user", {"Groups": [], "IsTruncated": False}, {"UserName": USER_NAME})
+    activate(*stubs.values())
+    assert_refused("policy_set", helper.run, wire(role_arn=None), session=session)
+    no_pending(*stubs.values())
+
+
+@pytest.mark.parametrize("op", ["list_attached_user_policies", "list_user_policies", "list_groups_for_user"])
+def test_user_truncated_list_refuses(op):
+    """§4 l.75: any List call with IsTruncated true refuses (the user's lists and each group's)."""
+    log = []
+    session, stubs = user_clients(log)
+    stubs["sts"].add_response("get_caller_identity", identity_response(arn=USER_ARN), {})
+    if op == "list_attached_user_policies":
+        stubs["iam"].add_response(op, {"AttachedPolicies": [], "IsTruncated": True}, {"UserName": USER_NAME})
+    else:
+        stubs["iam"].add_response("list_attached_user_policies",
+                                  attached(SECURITY_AUDIT, VIEW_ONLY, ADDITIONS_ARN), {"UserName": USER_NAME})
+        if op == "list_user_policies":
+            stubs["iam"].add_response(op, {"PolicyNames": [], "IsTruncated": True}, {"UserName": USER_NAME})
+        else:
+            stubs["iam"].add_response("list_user_policies", {"PolicyNames": [], "IsTruncated": False},
+                                      {"UserName": USER_NAME})
+            stubs["iam"].add_response(op, {"Groups": [], "IsTruncated": True}, {"UserName": USER_NAME})
+    activate(*stubs.values())
+    assert_refused("policy_truncated", helper.run, wire(role_arn=None), session=session)
+    no_pending(*stubs.values())
+
+
+def test_user_session_token_iam_denial_names_the_way_out():
+    """§4 l.76-78 (r2 d): a GetSessionToken session cannot call the IAM list APIs; that denial refuses with a
+    named code that tells the operator to use role_arn or the user's long-lived key."""
+    log = []
+    session, stubs = user_clients(log)
+    source = {"access_key_id": SOURCE_KEY, "secret_access_key": SOURCE_SECRET,
+              "session_token": SESSION_TOKEN}
+    stubs["sts"].add_response("get_caller_identity", identity_response(arn=USER_ARN), {})
+    stubs["iam"].add_client_error("list_attached_user_policies", service_error_code="AccessDenied",
+                                  http_status_code=403, expected_params={"UserName": USER_NAME})
+    activate(*stubs.values())
+    assert_refused("iam_session_denied", helper.run, wire(role_arn=None, source=source), session=session)
+    assert "role_arn" in cloudgate.HELPER_REFUSAL_DETAILS["iam_session_denied"]
+    no_pending(*stubs.values())
+
+
+def test_a_long_lived_keys_iam_denial_is_an_ordinary_policy_refusal():
+    log = []
+    session, stubs = user_clients(log)
+    stubs["sts"].add_response("get_caller_identity", identity_response(arn=USER_ARN), {})
+    stubs["iam"].add_client_error("list_attached_user_policies", service_error_code="AccessDenied",
+                                  http_status_code=403, expected_params={"UserName": USER_NAME})
+    activate(*stubs.values())
+    assert_refused("policy_denied", helper.run, wire(role_arn=None), session=session)
+    no_pending(*stubs.values())
+
+
+# --- helper: request shape, main and the shared canonical hash -----------------------------------------------------
+
+BAD_WIRES = [
+    ("not a mapping", []),
+    ("unknown key", {**wire(), "extra": 1}),
+    ("missing key", {key: value for key, value in wire().items() if key != "accounts"}),
+    ("wrong version", {**wire(), "version": 2}),
+    ("no accounts", wire(accounts=())),
+    ("int account", {**wire(), "accounts": [135792468024]}),
+    ("bad additions hash", wire(additions_sha="xyz")),
+    ("no actions", wire(actions=())),
+    ("bad action", wire(actions=["not-an-action"])),
+    ("external id without a role", wire(role_arn=None, external_id=EXTERNAL_ID)),
+    ("bad role arn", wire(role_arn=f"arn:aws:iam::{ACCT}:user/audit")),
+    ("bad source key", wire(source={"access_key_id": "", "secret_access_key": "", "session_token": None})),
+]
+
+
+@pytest.mark.parametrize("why,shape", BAD_WIRES)
+def test_helper_request_shape_is_strict(why, shape):
+    """The helper is fed by our gate, but a garbage request is a named refusal before any client is created."""
+    log = []
+    session, stubs = role_clients(log)
+    assert_refused("request_shape", helper.run, shape, session=session)
+    assert session.calls == [], "no AWS client is created for a malformed request"
+
+
+def test_helper_main_writes_one_json_line_and_never_a_traceback(monkeypatch, caplog):
+    caplog.set_level("DEBUG")
+    log = []
+    session, stubs = role_clients(log)
+    actions = ("ec2:RunInstances",)
+    add_role_happy(stubs, actions)
+    activate(*stubs.values())
+    monkeypatch.setattr(helper, "build_session", lambda: session)
+
+    out = io.StringIO()
+    rc = helper.main(stdin=io.StringIO(json.dumps(wire(actions=actions))), stdout=out)
+    lines = [line for line in out.getvalue().splitlines() if line.strip()]
+    assert rc == 0 and len(lines) == 1
+    payload = json.loads(lines[0])
+    assert payload["ok"] is True and payload["access_key_id"] == SESSION_KEY
+    assert SESSION_SECRET in lines[0], "the protocol line is the secret's only carrier"
+    no_pending(*stubs.values())
+
+    out = io.StringIO()
+    assert helper.main(stdin=io.StringIO("not json"), stdout=out) == 1
+    assert json.loads(out.getvalue()) == {"version": 1, "ok": False, "code": "request_shape"}
+
+    def boom(*args, **kwargs):
+        raise RuntimeError(f"raw text {SESSION_SECRET}")
+
+    monkeypatch.setattr(helper, "run", boom)
+    out = io.StringIO()
+    assert helper.main(stdin=io.StringIO(json.dumps(wire())), stdout=out) == 2
+    assert json.loads(out.getvalue()) == {"version": 1, "ok": False, "code": "helper_internal"}
+    assert SESSION_SECRET not in out.getvalue() and SESSION_SECRET not in caplog.text
+
+
+def test_the_gate_and_the_helper_agree_on_the_canonical_policy_hash():
+    """The gate pins one hash form; the helper must compute the same form (spec §4 l.80-82)."""
+    for document in (ADDITIONS_DOC, {}, {"b": 1, "a": [2, 3]}):
+        assert cloudgate.canonical_policy_sha256(document) == helper.canonical_sha256(document)
+    assert cloudgate.canonical_policy_sha256(ADDITIONS_DOC) == ADDITIONS_SHA
+
+
+def test_the_gate_recognises_every_helper_refusal_code():
+    """The gate's copy of the helper's refusal codes must not drift: an unrecognised code from the helper would be
+    refused as helper_refused, hiding why the gate stopped."""
+    assert cloudgate.HELPER_REFUSAL_CODES == helper.REFUSAL_CODES
+
+
+# --- the gate: local pass, request, strict output ------------------------------------------------------------------
+
+EID = "2026-12-cloud"
+NOW = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+SCOPES = {"scope.allow": "192.0.2.0/24\n", "scope.deny": "192.0.2.250/32\n", "scope.fragile": "192.0.2.50/32\n"}
+GOOD_CREDS = f"[audit]\naws_access_key_id = {SOURCE_KEY}\naws_secret_access_key = {SOURCE_SECRET}\n"
+
+
+def secret_file(dirpath, name, text, mode=0o600):
+    dirpath.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = dirpath / name
+    path.write_text(text, encoding="utf-8")
+    os.chmod(path, mode)
+    return path
+
+
+def make_site(root, monkeypatch, *, role_arn=None, deny=None, external_id_file=None, name="lab"):
+    monkeypatch.setenv("SCAN_RUNS_DIR", str(root / "runs"))
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "runs").mkdir(exist_ok=True)
+    site_dir = root / name
+    site_dir.mkdir(parents=True, exist_ok=True)
+    config = {"name": name, "display_name": "Lab Org", "timezone": "UTC", "siem": {"type": "none"},
+              "nuclei_templates": "~/nuclei-templates", "report": {"org": "Lab Org", "footer": "Lab Org · SOC"}}
+    cred = secret_file(root / "secrets", "audit.ini", GOOD_CREDS)
+    text = yaml.safe_dump(config)
+    if deny is not None:
+        text += "cloud_deny:\n  aws: [" + ", ".join(f'"{acct}"' for acct in deny) + "]\n"
+    text += f'cloud_cred:\n  aws:\n    credentials_file: "{cred}"\n'
+    if role_arn is not None:
+        text += f'    role_arn: "{role_arn}"\n'
+    if external_id_file is not None:
+        text += f'    external_id_file: "{external_id_file}"\n'
+    (site_dir / "site.yml").write_text(text, encoding="utf-8")
+    for fname, body in SCOPES.items():
+        (site_dir / fname).write_text(body, encoding="utf-8")
+    return site_dir, cred
+
+
+def approved(root, monkeypatch, *, role_arn=None, deny=None, external_id_file=None, accounts=(ACCT,)):
+    make_site(root, monkeypatch, role_arn=role_arn, deny=deny, external_id_file=external_id_file)
+    site = load_site("lab", root=root)
+    document = {"id": EID, "site": "lab",
+                "approver": {"name": "Ada Ray", "role": "CISO", "email": "ada@example.com"},
+                "approved_on": date(2026, 12, 1),
+                "window": {"start": "2026-12-01T09:00:00+05:30", "end": "2026-12-31T19:00:00+05:30"},
+                "ranges": ["192.0.2.0/25"], "profiles": ["quick"], "scope_sha256": scope_sha256(site.dir),
+                "cloud": {"aws": {"accounts": list(accounts), "regions": ["ap-south-1"]}}}
+    document["checksum"] = doc_checksum(document, EID, "lab")
+    engagements = site.dir / "engagements"
+    engagements.mkdir(exist_ok=True)
+    (engagements / f"{EID}.yml").write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    return site, load_engagement(site, EID)
+
+
+def ok_line(**overrides):
+    payload = {"version": 1, "ok": True, "account": ACCT, "arn": ASSUMED_ARN,
+               "user_id": "AROAEXAMPLE:scan-cloud-gate", "access_key_id": SESSION_KEY,
+               "secret_access_key": SESSION_SECRET, "session_token": SESSION_TOKEN,
+               "expiration": "2026-12-10T11:00:00+00:00", "role_assumed": True}
+    payload.update(overrides)
+    return json.dumps(payload)
+
+
+def run_gate_with(site, eng, monkeypatch, line):
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
+    calls = []
+
+    def runner(request, timeout_s):
+        calls.append((request, timeout_s))
+        return line
+
+    return cloudgate.run_account_gate(site, eng, NOW, runner), calls
+
+
+def test_gate_role_path_builds_the_helper_request_and_returns_its_session(tmp_path, monkeypatch):
+    """§4 l.55-63: step 1 (464a local_check) then the helper; the request carries the source credentials, the role,
+    the external id, the allowed set, the pinned additions hash and the fixed write-action list, and the timeout is
+    60 s. The result is the assumed session, and no repr or log carries a secret (spec §4 l.90-92)."""
+    external = secret_file(tmp_path / "external", "external.txt", EXTERNAL_ID + "\n")
+    site, eng = approved(tmp_path / "site", monkeypatch, role_arn=ROLE_ARN, external_id_file=external)
+
+    result, calls = run_gate_with(site, eng, monkeypatch, ok_line())
+
+    assert len(calls) == 1
+    request, timeout_s = calls[0]
+    assert timeout_s == 60 == cloudgate.HELPER_TIMEOUT_SECONDS
+    assert request.role_arn == ROLE_ARN and request.external_id == EXTERNAL_ID
+    assert request.accounts == (ACCT,)
+    assert request.additions_policy_sha256 == ADDITIONS_SHA
+    assert request.write_actions == cloudgate.SIMULATE_WRITE_ACTIONS
+    assert request.source.access_key_id == SOURCE_KEY
+    assert result.account == ACCT and result.arn == ASSUMED_ARN
+    assert result.credentials.access_key_id == SESSION_KEY and result.role_assumed is True
+    assert_no_leak([str(result), repr(result), repr(request), str(request)],
+                   SOURCE_SECRET, SESSION_SECRET, SESSION_TOKEN, EXTERNAL_ID, SOURCE_KEY)
+    wire_object = json.loads(request.wire_json())
+    assert wire_object["version"] == 1 and wire_object["accounts"] == [ACCT]
+    assert wire_object["write_actions"] == list(cloudgate.SIMULATE_WRITE_ACTIONS)
+    assert "AWS_PROFILE" not in repr(request)
+
+
+def test_gate_user_path_returns_the_file_credentials(tmp_path, monkeypatch):
+    site, eng = approved(tmp_path / "site", monkeypatch)
+    line = ok_line(arn=USER_ARN, role_assumed=False, access_key_id=SOURCE_KEY,
+                   secret_access_key=SOURCE_SECRET, session_token=None, expiration=None)
+    result, calls = run_gate_with(site, eng, monkeypatch, line)
+    assert calls[0][0].role_arn is None
+    assert result.credentials == cloudgate.AwsCredentials(SOURCE_KEY, SOURCE_SECRET, None)
+    assert result.role_assumed is False
+
+
+def test_gate_refuses_before_the_helper(tmp_path, monkeypatch):
+    """Step 1 failures and an unpinned additions policy stop before the runner is called."""
+    called = []
+
+    def runner(request, timeout):
+        called.append(request)
+        return ok_line()
+
+    site, eng = approved(tmp_path / "denied", monkeypatch, deny=[ACCT])   # every approved account denied
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
+    assert_refused("scope_empty", cloudgate.run_account_gate, site, eng, NOW, runner)
+    assert called == []
+
+    site, eng = approved(tmp_path / "unpinned", monkeypatch, role_arn=ROLE_ARN)
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", None)
+    assert_refused("additions_policy_unpinned", cloudgate.run_account_gate, site, eng, NOW, runner)
+    assert called == []
+
+    site, eng = approved(tmp_path / "badrole", monkeypatch, role_arn=f"arn:aws:iam::{ACCT}:role/bad name")
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
+    assert_refused("role_shape", cloudgate.run_account_gate, site, eng, NOW, runner)
+    assert called == []
+
+
+@pytest.mark.parametrize("code,line", [
+    ("helper_output", "not json"),
+    ("helper_output", ok_line() + "\n" + ok_line()),
+    ("helper_output", ok_line(version=2)),
+    ("helper_refused", json.dumps({"version": 1, "ok": False, "code": "raw_provider_text"})),
+    ("helper_output", json.dumps({key: value for key, value in json.loads(ok_line()).items()
+                                  if key != "user_id"})),
+    ("helper_output", ok_line(extra="x")),
+    ("identity_account", ok_line(account=ACCT_OTHER)),
+    ("identity_role", ok_line(arn=f"arn:aws:sts::{ACCT}:assumed-role/other/{SESSION_NAME}")),
+    ("identity_role", ok_line(arn=f"arn:aws:iam::{ACCT}:root")),
+    ("identity_role", ok_line(role_assumed=False)),
+    ("helper_output", ok_line(access_key_id="short")),
+    ("helper_output", ok_line(access_key_id=SOURCE_KEY)),
+    ("helper_output", ok_line(secret_access_key="")),
+    ("helper_output", ok_line(session_token=5)),
+    ("helper_output", ok_line() + "\n" + SESSION_SECRET),
+    ("helper_output", ok_line(account=135792468024)),
+])
+def test_gate_output_is_parsed_strictly_and_never_echoes(tmp_path, monkeypatch, code, line):
+    """§4 l.90-92: the helper prints one JSON line; our side parses it strictly; garbage or timeout = refusal.
+    A refusal names a code, never the line, so a secret-shaped value is not echoed."""
+    site, eng = approved(tmp_path / "site", monkeypatch, role_arn=ROLE_ARN)
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
+    exc = assert_refused(code, cloudgate.run_account_gate, site, eng, NOW, lambda request, timeout: line)
+    assert_no_leak(leak_texts(exc), SOURCE_SECRET, SESSION_SECRET, SESSION_TOKEN)
+
+
+def test_gate_maps_a_known_helper_refusal_to_its_code(tmp_path, monkeypatch):
+    site, eng = approved(tmp_path / "site", monkeypatch, role_arn=ROLE_ARN)
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
+    line = json.dumps({"version": 1, "ok": False, "code": "policy_additions"})
+    exc = assert_refused("policy_additions", cloudgate.run_account_gate, site, eng, NOW,
+                         lambda request, timeout: line)
+    assert "policy" in str(exc), "the fixed detail names the check, never a value"
+
+
+def test_gate_runner_failure_is_a_refusal(tmp_path, monkeypatch):
+    site, eng = approved(tmp_path / "site", monkeypatch, role_arn=ROLE_ARN)
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
+
+    def timeout(request, seconds):
+        raise TimeoutError(f"raw {SESSION_SECRET}")
+
+    exc = assert_refused("helper_failed", cloudgate.run_account_gate, site, eng, NOW, timeout)
+    assert_no_leak(leak_texts(exc), SESSION_SECRET)
+
+    def refusal(request, seconds):
+        raise cloudgate.CloudRefusal("helper_timeout", "the helper did not answer in time")
+
+    assert_refused("helper_timeout", cloudgate.run_account_gate, site, eng, NOW, refusal)
+
+
+def test_gate_user_credentials_must_be_the_files_own(tmp_path, monkeypatch):
+    site, eng = approved(tmp_path / "site", monkeypatch)
+    line = ok_line(arn=USER_ARN, role_assumed=False, access_key_id=SESSION_KEY,
+                   secret_access_key=SESSION_SECRET, session_token=SESSION_TOKEN)
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
+    assert_refused("helper_output", cloudgate.run_account_gate, site, eng, NOW, lambda request, timeout: line)
+
+
+@pytest.mark.parametrize("name,body,loosen,code", [
+    ("loose", EXTERNAL_ID + "\n", True, "external_id_file"),
+    ("bad-shape", "two words\n", False, "external_id_shape"),
+    ("empty", "", False, "external_id_shape"),
+])
+def test_gate_external_id_file_is_read_strictly_at_use(tmp_path, monkeypatch, name, body, loosen, code):
+    """§3 l.34-35 + n6: the external id is read through creds.read_secret_file at the check, not open(); a file that
+    changed after load, or holds no single external id, is a named refusal and its value is never echoed."""
+    external = secret_file(tmp_path / "external", f"{name}.txt", body)
+    site, eng = approved(tmp_path / "site", monkeypatch, role_arn=ROLE_ARN, external_id_file=external)
+    if loosen:
+        os.chmod(external, 0o644)     # the file changed after the load: the at-use read must catch it
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
+    exc = assert_refused(code, cloudgate.run_account_gate, site, eng, NOW, lambda request, timeout: ok_line())
+    assert_no_leak(leak_texts(exc), EXTERNAL_ID)
+
+
+def test_gate_refuses_an_external_id_without_a_role(tmp_path, monkeypatch):
+    external = secret_file(tmp_path / "external", "external.txt", EXTERNAL_ID + "\n")
+    site, eng = approved(tmp_path / "site", monkeypatch, external_id_file=external)
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
+    assert_refused("cred_shape", cloudgate.run_account_gate, site, eng, NOW, lambda request, timeout: ok_line())
+
+
+def test_gate_external_id_must_be_utf8(tmp_path, monkeypatch):
+    directory = tmp_path / "external"
+    directory.mkdir(mode=0o700)
+    external = directory / "external.bin"
+    external.write_bytes(b"\xff\xfe\x00bad")
+    os.chmod(external, 0o600)
+    site, eng = approved(tmp_path / "site", monkeypatch, role_arn=ROLE_ARN, external_id_file=external)
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
+    assert_refused("external_id_shape", cloudgate.run_account_gate, site, eng, NOW,
+                   lambda request, timeout: ok_line())
+
+
+@pytest.mark.parametrize("bad", [None, "", "xyz", "0" * 63, "0" * 65, 42])
+def test_the_pinned_additions_hash_must_be_a_sha256(monkeypatch, bad):
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", bad)
+    assert_refused("additions_policy_unpinned", cloudgate.pinned_additions_sha256)
