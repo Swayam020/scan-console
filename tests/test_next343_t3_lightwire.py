@@ -274,18 +274,37 @@ def test_headers_past_the_cap_are_garbage_and_read_no_further(serve):
     assert a.error in ("garbage", "too_large") and a.bytes_read <= lightwire.CAP and a.answered, a
 
 
-def test_a_slow_http_server_hits_the_wall_clock(serve):
+class _Ticks:
+    """lightwire's own clock, injected (NEXT 573): `monotonic` takes one fixed step per call, so the read's wall is
+    reached after a fixed number of reads and a loaded machine cannot stretch it. The old `time.monotonic() - t0 <
+    2.0` bound failed at 2.18 s under two -n 8 suites: the 0.6 s wall had passed on the real clock but the process
+    was not scheduled to notice it, and how long that takes is load's business, not the product's."""
+
+    def __init__(self, step: float = 0.1):
+        self.now, self.step = 1000.0, step
+
+    def monotonic(self) -> float:
+        now, self.now = self.now, self.now + self.step
+        return now
+
+
+def test_a_slow_http_server_hits_the_wall_clock(serve, monkeypatch):
+    """A server that never ends its headers is cut at the read's wall clock with its status line already taken
+    (answered, no status yet), not when the server finally stops: the drip would run 5 s real."""
+    monkeypatch.setattr(lightwire, "time", _Ticks())
+    sent = []
     def drip(srv, conn):
         srv.read_request(conn)
         conn.sendall(b"HTTP/1.1 200 OK\r\n")
         for _ in range(100):
             conn.sendall(b"X")
+            sent.append(1)
             time.sleep(0.05)
     srv = serve(drip)
-    t0 = time.monotonic()
     a = lightwire.read(LOCAL, srv.port, "http", wall_s=0.6)
     assert a.error == "timeout" and a.answered is True and a.status is None, a
-    assert time.monotonic() - t0 < 2.0
+    assert a.seconds <= 0.8, a.seconds                 # its own clock: the wall passed, no more than a step beyond
+    assert len(sent) < 100, len(sent)                  # and the drip never reached its end: the wall, not the server
 
 
 def test_a_slow_body_at_the_wall_keeps_the_status(serve):
