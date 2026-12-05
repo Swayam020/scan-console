@@ -216,11 +216,12 @@ def test_the_window_shortens_the_call(g, wire, monkeypatch):
     now = datetime.now(timezone.utc)
 
     class _Frozen(datetime):
-        """guard's `datetime` with `now` pinned; a subclass, so the type and every other class behaviour stay."""
+        """guard's `datetime` with `now` pinned; a subclass, so the type and every other class behaviour stay. With no
+        `tz` it gives naive local time, as datetime.now() does (NEXT 573 r1: it used to give naive UTC; the VM is IST)."""
 
         @classmethod
         def now(cls, tz=None):
-            return now.astimezone(tz) if tz is not None else now.replace(tzinfo=None)
+            return now.astimezone(tz) if tz is not None else now.astimezone().replace(tzinfo=None)
 
     monkeypatch.setattr(guard_mod, "datetime", _Frozen)
     g.not_after = now + timedelta(seconds=12)
