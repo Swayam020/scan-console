@@ -24,6 +24,7 @@ dev = [
     "hypothesis>=6.170.16",
     "ruff==0.17.6",
     "mypy==2.4.1",
+    "pytest-cov>=6",
 ]
 
 [build-system]
