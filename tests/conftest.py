@@ -12,6 +12,8 @@ import threading
 
 import pytest
 
+import fake_reaper                     # NEXT 384(a): imported here, not in the fixture, so its real os/time calls are bound first
+
 
 @pytest.fixture
 def host_backstop(monkeypatch):
@@ -226,6 +228,22 @@ def pytest_sessionstart(session):
         if tr is not None:
             tr.write_line("WARNING: a parallel run outside coord/suite.sh: if it is killed, its fakes outlive it "
                           "(NEXT 265); stop suites with suite-stop.sh", yellow=True, bold=True)
+
+
+@pytest.fixture(autouse=True)
+def _no_fake_engine_outlives_its_test():
+    """NEXT 384(a): a fake engine this worker still holds when a test ends is stopped and killed here
+    (tests/fake_reaper.py), after every launcher fixture's own closer has run. A test that failed, errored,
+    skipped or was interrupted still tears its fixtures down; without this, a fake left behind runs until the
+    worker exits, out of the worker's own process group and - until its parent then changes - outside the fakes'
+    orphan watch, in the host netns (the false "a real scan runs" of NEXT 488)."""
+    yield
+    fake_reaper.reap_own_fakes()
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """NEXT 384(a): a last sweep for a fake started outside a test's own window (a module fixture's teardown)."""
+    fake_reaper.reap_own_fakes()
 
 
 # L-2DEC-XDIST-ID (Swayam 2 Dec): a test id holding a memory address fails the run, focused or full (tests/stable_ids.py).
