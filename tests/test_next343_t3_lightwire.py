@@ -214,9 +214,13 @@ def test_ssh_keeps_only_the_first_line(serve):
 
 def test_a_silent_ssh_port_is_no_answer_at_the_wall(serve, monkeypatch):
     monkeypatch.setattr(lightwire, "time", _Ticks())     # NEXT 573: its own clock, not a real 1.5 s bound
-    srv = serve(lambda s, conn: time.sleep(2))
-    watch = _RecordTimeouts(monkeypatch)
-    a = lightwire.read(LOCAL, srv.port, "ssh", wall_s=0.3, register=watch.register)
+    release = threading.Event()
+    srv = serve(lambda s, conn: release.wait(60))        # NEXT 573k: held silent until this test releases it, so no server
+    watch = _RecordTimeouts(monkeypatch)                 # close can end the read before its own timeout does
+    try:
+        a = lightwire.read(LOCAL, srv.port, "ssh", wall_s=0.3, register=watch.register)
+    finally:
+        release.set()
     assert a.error == "timeout" and a.answered is False and a.banner == b"", a
     assert a.seconds <= 0.5, a.seconds
     assert watch.values() and max(watch.values()) <= 0.3, watch.values()   # r1: the recv's real timeout is within the wall
@@ -229,8 +233,17 @@ def test_an_ssh_port_that_closes_at_once_is_no_answer(serve):
 
 
 def test_a_partial_banner_at_the_wall_is_kept_and_answered(serve):
-    srv = serve(lambda s, conn: (conn.sendall(b"SSH-2.0-slow"), time.sleep(2)))
-    a = lightwire.read(LOCAL, srv.port, "ssh", wall_s=0.3)
+    release = threading.Event()
+
+    def partial(srv, conn):
+        conn.sendall(b"SSH-2.0-slow")
+        release.wait(60)                                 # NEXT 573k: the wall ends the read, never a server close
+
+    srv = serve(partial)
+    try:
+        a = lightwire.read(LOCAL, srv.port, "ssh", wall_s=0.3)
+    finally:
+        release.set()
     assert a.error == "incomplete" and a.answered is True and a.banner == b"SSH-2.0-slow", a
 
 
@@ -353,12 +366,17 @@ def test_a_slow_http_server_hits_the_wall_clock(serve, monkeypatch):
 
 
 def test_a_slow_body_at_the_wall_keeps_the_status(serve):
+    release = threading.Event()
+
     def drip(srv, conn):
-        srv.read_request(conn)
         conn.sendall(b"HTTP/1.1 200 OK\r\nServer: s\r\nContent-Length: 1000\r\n\r\n<title>T</title>")
-        time.sleep(2)
+        release.wait(60)                                 # NEXT 573k: the wall ends the read, never a server close
+
     srv = serve(drip)
-    a = lightwire.read(LOCAL, srv.port, "http", wall_s=0.5)
+    try:
+        a = lightwire.read(LOCAL, srv.port, "http", wall_s=0.5)
+    finally:
+        release.set()
     assert (a.error, a.status, a.server, a.title) == ("timeout", 200, "s", "T"), a
 
 
@@ -440,9 +458,13 @@ def test_a_1024_bit_rsa_server_is_read(serve, certs):
 
 def test_a_silent_tls_port_is_no_answer(serve, monkeypatch):
     monkeypatch.setattr(lightwire, "time", _Ticks())     # NEXT 573: its own clock, not a real 1.5 s bound
-    srv = serve(lambda s, conn: time.sleep(2))
-    watch = _RecordTimeouts(monkeypatch)
-    a = lightwire.read(LOCAL, srv.port, "tls", handshake_s=0.3, register=watch.register)
+    release = threading.Event()
+    srv = serve(lambda s, conn: release.wait(60))        # NEXT 573k: held silent until this test releases it, so no server
+    watch = _RecordTimeouts(monkeypatch)                 # close can end the handshake before its own timeout does
+    try:
+        a = lightwire.read(LOCAL, srv.port, "tls", handshake_s=0.3, register=watch.register)
+    finally:
+        release.set()
     assert a.error == "timeout" and a.answered is False, a
     assert a.seconds <= 0.5, a.seconds
     assert watch.values() and max(watch.values()) <= 0.3, watch.values()   # r1: the handshake's real timeout is within handshake_s
@@ -881,20 +903,38 @@ def test_a_syn_dropping_listener_ends_at_the_wall(monkeypatch):
 
 
 def test_the_handshake_is_capped_by_the_wall(serve, monkeypatch):
-    """MINOR-1 (mutant M4): a silent TLS peer with the default handshake_s and wall_s=1 ends in about 1 s."""
+    """MINOR-1 (mutant M4): a silent TLS peer with the default handshake_s and wall_s=1 ends in about 1 s. NEXT 573k:
+    the peer reads the hello and then holds the connection until this test releases it, so the wall ends the handshake,
+    never a server close, however loaded the box is."""
     monkeypatch.setattr(lightwire, "time", _Ticks())     # NEXT 573: its own clock, not a real 1.5 s bound
-    srv = serve(lambda s, conn: (conn.recv(4096), time.sleep(4)))
+    release = threading.Event()
+
+    def silent(srv, conn):
+        release.wait(60)                                 # no server read: its 5 s conn timeout could close first
+
+    srv = serve(silent)
     watch = _RecordTimeouts(monkeypatch)
-    a = lightwire.read(LOCAL, srv.port, "tls", wall_s=1.0, register=watch.register)
+    try:
+        a = lightwire.read(LOCAL, srv.port, "tls", wall_s=1.0, register=watch.register)
+    finally:
+        release.set()
     assert a.error == "timeout" and a.answered is False and a.seconds <= 1.2, a
     assert watch.values() and max(watch.values()) <= 1.0, watch.values()   # r1: the handshake's real timeout is within the wall
 
 
 def test_the_https_handshake_is_capped_by_the_wall(serve, monkeypatch):
     monkeypatch.setattr(lightwire, "time", _Ticks())     # NEXT 573: its own clock, not a real 1.5 s bound
-    srv = serve(lambda s, conn: (conn.recv(4096), time.sleep(4)))
+    release = threading.Event()
+
+    def silent(srv, conn):
+        release.wait(60)                                 # NEXT 573k: the wall ends the handshake, never a server close
+
+    srv = serve(silent)
     watch = _RecordTimeouts(monkeypatch)
-    a = lightwire.read(LOCAL, srv.port, "http", https=True, wall_s=1.0, register=watch.register)
+    try:
+        a = lightwire.read(LOCAL, srv.port, "http", https=True, wall_s=1.0, register=watch.register)
+    finally:
+        release.set()
     assert a.error == "timeout" and a.seconds <= 1.2, a
     assert watch.values() and max(watch.values()) <= 1.0, watch.values()   # r1: the handshake's real timeout is within the wall
 

@@ -190,34 +190,58 @@ class _RecordTimeouts:
 
 def test_tls_then_silence_is_a_timeout_within_the_wall(serve, monkeypatch):
     """The server sends nothing after the handshake: the read is cut at the wall (its own clock, injected), never
-    waits for the server's 3 s silence to end. NEXT 573 r1: the timeouts the read gives its own sockets are recorded
-    too, and the largest is within the wall, so no real recv can outlast it however loaded the machine is."""
+    waits for the server's silence to end. NEXT 573 r1: the timeouts the read gives its own sockets are recorded
+    too, and the largest is within the wall, so no real recv can outlast it however loaded the machine is. NEXT 573k:
+    the server is held silent until this test releases it, so a server close can never end the read first."""
     monkeypatch.setattr(hvwire, "time", _Ticks())
-    srv = serve(lambda s, conn: (s.read_request(conn), time.sleep(3)))
+    release = threading.Event()
+
+    def silent(srv, conn):
+        release.wait(60)                                 # no server read: its 5 s conn timeout could close first
+
+    srv = serve(silent)
     watch = _RecordTimeouts(monkeypatch)
-    a = go(srv, wall_s=1.0, register=watch.register)
+    try:
+        a = go(srv, wall_s=1.0, register=watch.register)
+    finally:
+        release.set()
     assert a.error == "timeout", a
     assert a.seconds <= 1.2, a.seconds                  # its own clock: the wall passed, no more than a step beyond
     assert watch.values() and max(watch.values()) <= 1.0, watch.values()
 
 
 def test_a_slow_drip_is_cut_at_the_wall(serve, monkeypatch):
-    """A server that drips its body is cut at the read's wall (its own clock, injected), not when its 5 s drip
-    ends: the status line and the first bytes are taken, the rest of the body is not."""
+    """A server that drips its body is cut at the read's wall (its own clock, injected), not when its drip ends: the
+    status line and the first bytes are taken, the rest of the body is not. NEXT 573k: the drip runs until this test
+    releases it and a watchdog is the hang ceiling, so a starved read cannot outrun the drip; "the drip was still
+    running when exchange() returned" is the pin, never a count of a real-time drip."""
     monkeypatch.setattr(hvwire, "time", _Ticks())
-    sent = []
+    release, finished = threading.Event(), threading.Event()
+
     def drip(s, conn):
-        s.read_request(conn)
         conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
-        for _ in range(50):
-            conn.sendall(b"x")
-            sent.append(1)
-            time.sleep(0.1)
+        try:
+            while not release.is_set():
+                try:
+                    conn.sendall(b"x")
+                except OSError:
+                    pass                       # the read is gone at its wall: keep dripping until the test releases
+                time.sleep(0.02)
+        finally:
+            finished.set()
+
     srv = serve(drip)
-    a = go(srv, wall_s=1.0)
+    watchdog = threading.Timer(10.0, release.set)      # hang ceiling: no wall means a red test, never a hung suite
+    watchdog.start()
+    try:
+        a = go(srv, wall_s=1.0)
+        still_dripping = not finished.is_set()          # the server had not stopped by itself when exchange() returned
+    finally:
+        release.set()
+        watchdog.cancel()
     assert a.error == "timeout", a
     assert a.seconds <= 1.2, a.seconds                  # its own clock: the wall passed, no more than a step beyond
-    assert len(sent) < 50, len(sent)                    # and the drip never reached its end: the wall, not the server
+    assert still_dripping, "the drip had stopped by the time exchange() returned"
 
 
 def test_a_partial_body_is_incomplete(serve):
