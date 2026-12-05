@@ -331,13 +331,13 @@ class ImpacketRemote(Remote):
             for handle in (self._manager, *self._services.values()):
                 if handle is not None:
                     scmr.hRCloseServiceHandle(self._dces[SVCCTL], handle)
-        except Exception:                     # a handle the host already dropped: see the above
+        except Exception:                     # a handle the host already dropped: see the above; broad: a best-effort close may fail for any reason
             pass
         finally:
             self._manager, self._services = None, {}
             try:
                 self._smb.close()
-            except Exception:                 # ... and a socket that went on its own is less
+            except Exception:                 # ... and a socket that went on its own is less; broad: a best-effort close may fail for any reason
                 pass
 
     def _dce(self, pipe: str):
@@ -360,7 +360,7 @@ class ImpacketRemote(Remote):
             yield
         except (RemoteError, Abort):
             raise                             # already one of ours, mapped or signalled
-        except Exception as exc:                # everything unexpected is "other", never a traceback
+        except Exception as exc:                # everything unexpected is "other", never a traceback; broad: every impacket failure becomes one RemoteError
             raise _failed(exc, connecting, self._started) from None
 
     # --- the registry side: five calls, four of them the read itself
@@ -389,7 +389,7 @@ class ImpacketRemote(Remote):
             while True:
                 try:
                     answer = rrp.hBaseRegEnumKey(dce, key, index)
-                except Exception as exc:
+                except Exception as exc:        # broad: the done code is read from whatever impacket raised
                     if any(marker in _codes(exc) for marker in ENUM_DONE):
                         return found
                     raise _failed(exc, started=self._started) from None
@@ -403,7 +403,7 @@ class ImpacketRemote(Remote):
         with self._mapped():
             try:
                 answer = rrp.hBaseRegQueryValue(self._dce(WINREG), key, name)
-            except Exception as exc:
+            except Exception as exc:        # broad: the absent-value code is read from whatever impacket raised
                 if any(marker in _codes(exc) for marker in NO_SUCH_VALUE):
                     return None
                 raise _failed(exc, started=self._started) from None

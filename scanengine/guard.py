@@ -2505,7 +2505,7 @@ class Guard:
         leaks = [any(s in a for s in secrets) for a in args]
         if any(leaks):
             self._audit({"result": "REFUSED", "tool": tool,
-                         "args": [REDACTED if leak else a for a, leak in zip(args, leaks)],
+                         "args": [REDACTED if leak else a for a, leak in zip(args, leaks, strict=True)],
                          "reason": SECRET_IN_ARGV})
             raise Refused(SECRET_IN_ARGV)
         return self._call(tool, args, log_name, timeout, exclusive=exclusive, env_extra=env_extra)
