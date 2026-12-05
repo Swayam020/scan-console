@@ -102,10 +102,11 @@ def test_a_signalled_kit_closes_and_takes_its_fakes(sig, twice, tmp_path):
         # with close() not killing the plant at all (review MUST-2). close() kills and reaps its children before the kit says
         # "stopped", and the kit then waits at RENDER_KIT_EXIT_GATE: the plant is checked there, its parent alive and held.
         # NEXT 573: the gate replaces the 5 s exit pause, so after "stopped" the kit stays alive until the checks below
-        # have run: the plant check never races the kit's exit. The trial's board543 failure is a different mode - its
-        # output ends without "closing" ever being printed (the kit never reached its finally within 30 s of the TERM, or
-        # died before it); this gate neither explains nor fixes that, and NEXT 573k owns it. The 30 s polls stay hang
-        # guards on the kit's own lines, never speed bounds.
+        # have run: the plant check never races the kit's exit. The trial's board543 failure is a different mode - the kit
+        # had already written "stopped" before the old pause, so a late read would still have found it; its output ends
+        # without "closing" ever being printed (the kit never reached its finally within 30 s of the TERM, or died before
+        # it). This gate neither explains nor fixes that, and NEXT 573k owns it. The 30 s polls stay hang guards on the
+        # kit's own lines, never speed bounds.
         deadline = time.monotonic() + 30
         while "render kit: stopped" not in out.read_text() and kit.poll() is None and time.monotonic() < deadline:
             time.sleep(0.05)
