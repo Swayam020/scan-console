@@ -10,12 +10,16 @@ tests/fake_engine.py through tests/test_manager.py's Harness, or a child that ex
 (the brief's `python -c 'sleep' -m scanengine.cli run` is one of those): the `-m scanengine.cli`
 form is tests/fake_quickstart.py held by FAKE_QS_HOLD on a file that never appears, and the
 console-script form (`python …/bin/scan run …`) is tests/fake_engine.py started through a symlink
-named `scan`, which the guard resolves to the fake. Synthetic data only (RFC 5737 ranges)."""
+named `scan`, which the guard resolves to the fake. Synthetic data only (RFC 5737 ranges).
+NEXT 554: that console-script plant runs in a network namespace of its own on root (tests/netns.py), so
+coord/scan-procs.py (the "a real scan runs?" check of coord/suite.sh and kb-refresh) skips it, as it skips any
+engine shape that sits in another namespace with lo alone (NEXT 471)."""
 import ast
 import contextlib
 import fcntl
 import json
 import os
+import re
 import secrets
 import signal
 import stat
@@ -27,6 +31,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import netns
 from app import manager as manager_module
 from app import quickstart_launch
 from app.manager import RunInProgress, ScanManager, SlotBusy, StaleAnswer
@@ -173,7 +178,8 @@ class Plants:
 
     def script_form(self, runs_root: Path, site: str, run_id: str) -> subprocess.Popen:
         """A live `python …/bin/scan run …` (the console script's shape): tests/fake_engine.py
-        through a symlink named `scan`, writing its own running run into runs_root/<site>/<run_id>/."""
+        through a symlink named `scan`, writing its own running run into runs_root/<site>/<run_id>/. On root it runs in
+        a network namespace of its own, lo alone (NEXT 554, tests/netns.py): coord/scan-procs.py then does not count it."""
         link = self.tmp / "bin" / "scan"
         if not link.exists():
             link.parent.mkdir(parents=True, exist_ok=True)
@@ -181,7 +187,7 @@ class Plants:
         argv = [sys.executable, str(link), "run", "--site", site, "--range", RANGE, "--profile", "quick",
                 "--stages", "discover", "--run-id", run_id]
         proc = subprocess.Popen(argv, cwd=REPO_ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, start_new_session=True,
+                                stderr=subprocess.DEVNULL, start_new_session=True, preexec_fn=netns.no_net_child(),
                                 env={"PATH": os.environ.get("PATH", ""), "FAKE_RUNS": str(runs_root)})
         self.procs.append(proc)
         run_dir = runs_root / site / run_id
@@ -370,6 +376,41 @@ def test_both_refuse_a_run_this_process_did_not_start(qs, plants, runs_root):
     assert call(m)["object"]["status"] == "ask"
     assert m.start(request())[1] == f"{RUN_ID}-2"          # the held call's files keep RUN_ID
     assert engine.poll() is None                           # detection only: nothing was killed
+
+
+def test_script_form_plant_runs_the_no_net_preexec(plants, runs_root, monkeypatch, tmp_path):
+    """NEXT 554, on every box: the console-script plant starts its child with tests/netns.py's preexec (wrapped here so
+    it leaves a mark, then runs the real one: on root this plant too gets its own namespace), and keeps its own session."""
+    mark = tmp_path / "preexec-ran"
+    real = netns.no_net_child()
+
+    def stand_in() -> None:
+        open(mark, "w").close()
+        if real is not None:
+            real()
+
+    monkeypatch.setattr(netns, "no_net_child", lambda: stand_in)
+    engine = plants.script_form(runs_root, OTHER_SITE, "20261101_090000")
+    assert mark.is_file()
+    assert os.getsid(engine.pid) == engine.pid
+
+
+def test_script_form_plant_has_no_network_namespace_when_root(plants, runs_root):
+    """NEXT 554: on root (the VM, where coord/suite.sh runs) the live `python …/bin/scan run …` plant sits in a net
+    namespace that is not the host's (/proc/1) nor this process's, with lo as its one interface: what coord/scan-procs.py
+    needs to skip it (NEXT 471). Fails, never skips, on root when the namespace did not take."""
+    if os.geteuid() != 0:
+        pytest.skip("needs root: off root the plant stays in the host namespace, which scan-procs.py counts (the safe side)")
+    engine = plants.script_form(runs_root, OTHER_SITE, "20261101_090000")
+    theirs = os.readlink(f"/proc/{engine.pid}/ns/net")
+    assert re.fullmatch(r"net:\[[0-9]+\]", theirs)
+    assert theirs != os.readlink("/proc/1/ns/net")
+    assert theirs != os.readlink(f"/proc/{os.getpid()}/ns/net")
+    lines = Path(f"/proc/{engine.pid}/net/dev").read_text().splitlines()
+    assert lines[0].startswith("Inter-|") and lines[1].startswith(" face |")
+    assert [line.split(":", 1)[0].strip() for line in lines[2:]] == ["lo"]
+    argv = Path(f"/proc/{engine.pid}/cmdline").read_bytes().split(b"\0")[:-1]
+    assert [a.decode() for a in argv[1:3]] == [str(plants.tmp / "bin" / "scan"), "run"]   # the shape is unchanged
 
 
 def test_the_identity_check_is_is_engine_argv(qs, plants, runs_root, monkeypatch):
