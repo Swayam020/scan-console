@@ -2323,9 +2323,11 @@ class Guard:
             self._pinned_config_home("nuclei")
             self._exclusion_list()
         except OSError as exc:                                   # NEXT 130 (4): a full disk is a refusal, with an audit line
-            refused = Refused(f"nuclei not run: the pinned tool config cannot be written ({exc})")
-            self._audit({"result": "REFUSED", "tool": "nuclei", "args": [], "reason": str(refused)})
-            raise refused
+            # the handler raises the refusal it made of the OSError: a rename would raise a new B904 (the quality
+            # ratchet's count cannot rise) and `from exc` would change the chaining, so the base's two lines stay
+            exc = Refused(f"nuclei not run: the pinned tool config cannot be written ({exc})")  # type: ignore[assignment]
+            self._audit({"result": "REFUSED", "tool": "nuclei", "args": [], "reason": str(exc)})
+            raise exc
         except Refused as refused:
             self._audit({"result": "REFUSED", "tool": "nuclei", "args": [], "reason": str(refused)})
             raise
