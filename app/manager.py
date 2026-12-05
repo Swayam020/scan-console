@@ -216,6 +216,12 @@ STAGE_LOGS = {"discover": ("discover.log", "arp.txt"), "ports": ("naabu.log", "p
               "versions": ("versions.log", "versions/*.log"), "smb": ("smb.log",),
               "web": ("httpx.log", "web-pass-a.log", "web-pass-b.log"), "tls": ("tls/*.log",), "ssh": ("ssh/*.log",)}
 TOOL_KILL_PASSES = 5        # re-reads of tool-pgids in a forced kill: a tool may still be starting
+# NEXT 246b: the busy rule's look-again at a live pid whose cmdline reads empty (NEXT 324's execve window: a
+# second console can read this console's just-written `.quickstart/<id>.pid` while the child is still inside
+# execve, before the kernel lays out argv). 4 reads, at most 3 x 10 ms = ~30 ms of wait, then the pid counts
+# as an engine: a start in doubt is refused, never allowed.
+ENGINE_ARGV_LOOKS = 4
+ENGINE_ARGV_LOOK_WAIT = 0.01
 KILLED_BY_CONSOLE = "killed by console"        # what a forced kill leaves on the stage under way
 GONE_STOPPED_BY_CONSOLE = "engine gone, stopped by console"   # a run its engine left `running`
 # the stages an engine still runs after its stop (scanengine/pipeline.py: the local KB lookup and the
@@ -1966,11 +1972,25 @@ class ScanManager:
     @staticmethod
     def _is_engine(pid: int) -> bool:
         """A live pid whose argv is the engine's, by the one identity check there is (M5): a pid
-        recycled after a reboot is not an engine, nor is one whose argv cannot be read."""
+        recycled after a reboot is not an engine, nor is one whose argv cannot be read (a file that is
+        not ours, or a pid that is gone). A live pid whose cmdline reads empty is mid-exec, in NEXT
+        324's window (`Popen` returns before the kernel lays out argv): it is looked at again a bounded
+        number of times (`ENGINE_ARGV_LOOKS`), and then taken as an engine — a start in doubt is
+        refused, never allowed (NEXT 246b)."""
         if not _pid_alive(pid):
             return False
-        argv = _proc_argv(pid)
-        return argv is not None and quickstart_launch.is_engine_argv(argv)
+        for look in range(ENGINE_ARGV_LOOKS):
+            cmdline = _proc_cmdline(pid)              # one read per look: never args and a second read
+            if cmdline is None:
+                return False
+            if cmdline != b"":
+                argv = _argv_parts(cmdline)
+                return bool(argv) and quickstart_launch.is_engine_argv(argv)
+            if not _argv_pending(pid, cmdline):
+                return False               # empty but provably not mid-exec (a zombie, gone, no exe link)
+            if look + 1 < ENGINE_ARGV_LOOKS:
+                time.sleep(ENGINE_ARGV_LOOK_WAIT)
+        return True                        # still mid-exec after the bound: cannot tell, so refuse
 
     def _site_by_pid(self, run_id: str, pid: int | None) -> str | None:
         """The site whose `<run_id>/engine.pid` is that pid (C1: the engine writes its own pid there,
