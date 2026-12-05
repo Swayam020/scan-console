@@ -28,6 +28,7 @@ from datetime import datetime
 
 import botocore.config
 import botocore.exceptions
+import botocore.loaders
 import botocore.session
 
 HELPER_VERSION = 1
@@ -36,9 +37,28 @@ ROLE_SESSION_NAME = "scan-cloud-gate"
 SESSION_DURATION_SECONDS = 3600
 MAX_REQUEST_CHARS = 65536
 
+# The only endpoints this helper may prove against (M1): the public STS and IAM endpoints of the DEFAULT_REGION.
+# They are passed explicitly to every create_client, so AWS_ENDPOINT_URL*, AWS_CONFIG_FILE and AWS_USE_FIPS_ENDPOINT
+# cannot redirect the proof to another host.
+FIXED_ENDPOINTS = {
+    "sts": "https://sts.us-east-1.amazonaws.com",
+    "iam": "https://iam.amazonaws.com",
+}
+
+# The helper's own worst case must fit inside the runner's 60 s kill (the runner itself is 464c). Calls in the
+# deepest path: the user path makes 4 calls, 2 per group for at most 10 groups (the IAM quota), then 3 more:
+# 4 + 2*10 + 3 = 27 calls. With ONE attempt total (total_max_attempts=1; botocore's client-config max_attempts
+# means retries after the initial request) and 1 s connect + 1 s read per call, 27 x 2 s = 54 s, under 60 s.
+# The role path is 7 calls x 2 s = 14 s. A retry would break the budget (27 x 2 attempts x 2 s = 108 s).
 CLIENT_CONFIG = botocore.config.Config(
-    connect_timeout=10, read_timeout=10,
-    retries={"max_attempts": 2, "mode": "standard"})
+    connect_timeout=1, read_timeout=1,
+    retries={"total_max_attempts": 1, "mode": "standard"})
+
+# Variables that point botocore at a proxy, a private CA or a different TLS trust store. They are not AWS_* and
+# would otherwise survive the sweep below (M1); every case is removed because botocore and urllib3 read both.
+PROXY_ENV = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+             "http_proxy", "https_proxy", "all_proxy", "no_proxy")
+TLS_CA_ENV = ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR")
 
 AWS_MANAGED_READ_POLICIES = frozenset({
     "arn:aws:iam::aws:policy/SecurityAudit",
@@ -49,12 +69,13 @@ ACCOUNT_RE = re.compile(r"[0-9]{12}")
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 ACTION_RE = re.compile(r"[a-z0-9-]+:[A-Za-z0-9*]+")
 ACCESS_KEY_RE = re.compile(r"[A-Z0-9]{16,128}")
-ROLE_ARN_RE = re.compile(r"arn:aws:iam::(?P<account>[0-9]{12}):role/(?P<name>[\w+=,.@/-]{1,512})")
-USER_ARN_RE = re.compile(r"arn:aws:iam::(?P<account>[0-9]{12}):user/(?P<name>[\w+=,.@/-]{1,576})")
+ROLE_ARN_RE = re.compile(r"arn:aws:iam::(?P<account>[0-9]{12}):role/(?P<name>[\w+=,.@/-]{1,512})", re.ASCII)
+USER_ARN_RE = re.compile(r"arn:aws:iam::(?P<account>[0-9]{12}):user/(?P<name>[\w+=,.@/-]{1,576})", re.ASCII)
 ASSUMED_ROLE_ARN_RE = re.compile(
     r"arn:aws:sts::(?P<account>[0-9]{12}):assumed-role/(?P<role>[\w+=,.@-]{1,64})/"
-    r"(?P<session>[\w+=,.@-]{2,64})")
-CUSTOMER_POLICY_ARN_RE = re.compile(r"arn:aws:iam::(?P<account>[0-9]{12}):policy/(?P<name>[\w+=,.@/-]{1,512})")
+    r"(?P<session>[\w+=,.@-]{2,64})", re.ASCII)
+CUSTOMER_POLICY_ARN_RE = re.compile(
+    r"arn:aws:iam::(?P<account>[0-9]{12}):policy/(?P<name>[\w+=,.@/-]{1,512})", re.ASCII)
 ROOT_ARN_RE = re.compile(r"arn:aws:iam::[0-9]{12}:root")
 FEDERATED_MARK = ":federated-user/"
 
@@ -124,7 +145,7 @@ class Assumed:
 
 
 def canonical_sha256(document) -> str:
-    """The additions policy's canonical form (spec §4 l.80-82): sorted keys, no whitespace, UTF-8."""
+    """The additions policy's canonical form (spec §4 l.80-82): sorted keys, no whitespace, UTF-8, SHA-256."""
     canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -189,20 +210,36 @@ def parse_request(wire) -> Request:
 
 
 def build_session():
-    return botocore.session.get_session()
+    """A botocore session whose data loader searches only botocore's built-in data: ~/.aws/models, whose path
+    botocore fixes from HOME at import, is never read (M1 c)."""
+    session = botocore.session.get_session()
+    loader = botocore.loaders.Loader(
+        extra_search_paths=[botocore.loaders.Loader.BUILTIN_DATA_PATH],
+        include_default_search_paths=False)
+    session.register_component("data_loader", loader)
+    return session
 
 
 def harden_environment() -> None:
-    """No metadata service and no default credential chain, in this process (spec §4 l.62-63)."""
-    os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
-    for name in DEFAULT_CHAIN_ENV:
+    """The process environment may name no endpoint, TLS store, proxy or credential chain (M1, spec §4 l.62-63).
+    Every AWS_* variable goes, then the proxy and CA variables that are not AWS_*, then the four settings this helper
+    sets itself: metadata off, both config files on the null device, configured endpoint URLs ignored."""
+    for name in list(os.environ):
+        if name.startswith("AWS_"):
+            os.environ.pop(name, None)
+    for name in PROXY_ENV + TLS_CA_ENV:
         os.environ.pop(name, None)
+    os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
+    os.environ["AWS_CONFIG_FILE"] = os.devnull
+    os.environ["AWS_SHARED_CREDENTIALS_FILE"] = os.devnull
+    os.environ["AWS_IGNORE_CONFIGURED_ENDPOINT_URLS"] = "true"
 
 
 def make_client(session, service: str, credentials: Credentials):
-    """One client, always from the explicit credentials and the fixed timeouts (spec §4 l.63, 89)."""
+    """One client, always from the explicit credentials, the fixed endpoint and TLS verification, and the fixed
+    timeouts (spec §4 l.63, 89; M1). The endpoint is ours, never the environment's."""
     return session.create_client(
-        service, region_name=DEFAULT_REGION,
+        service, region_name=DEFAULT_REGION, endpoint_url=FIXED_ENDPOINTS[service], verify=True,
         aws_access_key_id=credentials.access_key_id,
         aws_secret_access_key=credentials.secret_access_key,
         aws_session_token=credentials.session_token,
@@ -282,14 +319,14 @@ def check_role_identity(identity: Identity, request: Request, assumed: Assumed) 
     if role is None:
         raise Refusal("role_arn_shape")
     name = role.group("name").rsplit("/", 1)[-1]
-    if identity.account not in request.accounts:
+    if identity.account != role.group("account") or identity.account not in request.accounts:
         raise Refusal("identity_account")
     if ROOT_ARN_RE.fullmatch(identity.arn):
         raise Refusal("identity_root")
     if FEDERATED_MARK in identity.arn:
         raise Refusal("identity_federated")
     match = ASSUMED_ROLE_ARN_RE.fullmatch(identity.arn)
-    if match is None or match.group("role") != name:
+    if match is None or match.group("role") != name or match.group("session") != ROLE_SESSION_NAME:
         raise Refusal("identity_role")
     if match.group("account") not in request.accounts or match.group("account") != identity.account:
         raise Refusal("identity_account")
@@ -502,8 +539,12 @@ def run(wire, session=None) -> dict:
 
 
 def _emit(stdout, payload: dict, status: int) -> int:
-    stdout.write(json.dumps(payload, separators=(",", ":")) + "\n")
-    stdout.flush()
+    """One protocol line; a closed stdout is not a reason to print a traceback or a secret (n1)."""
+    try:
+        stdout.write(json.dumps(payload, separators=(",", ":")) + "\n")
+        stdout.flush()
+    except OSError:
+        pass
     return status
 
 

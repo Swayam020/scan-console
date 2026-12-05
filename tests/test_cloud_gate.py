@@ -13,11 +13,14 @@ A secret is never printed by the product: the helper's one stdout line is the pr
 carrier of the session secret, and stderr, refusals, reprs and the gate's logs carry none (spec
 §4 l.90-92, §8 l.140-141).
 """
+import ast
 import hashlib
+import inspect
 import io
 import json
 import os
 import socket
+import sys
 import traceback
 import urllib.parse
 from datetime import date, datetime, timezone
@@ -53,6 +56,23 @@ SESSION_TOKEN = "fake-464b-session-token-value"           # pragma: allowlist se
 EXTERNAL_ID = "external-id-464b-value"                    # pragma: allowlist secret
 SECRETS = (SOURCE_KEY, SOURCE_SECRET, SESSION_KEY, SESSION_SECRET, SESSION_TOKEN, EXTERNAL_ID)
 
+# The environment a hardened helper may not inherit: proxies and CA stores that are not AWS_* variables (M1).
+PROXY_ENV = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+             "http_proxy", "https_proxy", "all_proxy", "no_proxy")
+TLS_CA_ENV = ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR")
+# The families the m6 review named as missing from the write-action backstop (each must stay in the list).
+REQUIRED_WRITE_ACTIONS = frozenset({
+    "sts:AssumeRole",
+    "iam:CreatePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:AttachRolePolicy",
+    "iam:UpdateAssumeRolePolicy", "iam:CreateRole", "iam:PutUserPolicy", "iam:AddUserToGroup",
+    "iam:CreateLoginProfile", "iam:UpdateLoginProfile",
+    "ssm:SendCommand", "ssm:StartSession", "lambda:InvokeFunction", "lambda:UpdateFunctionCode",
+    "ec2-instance-connect:SendSSHPublicKey",
+    "ec2:ModifySnapshotAttribute", "s3:PutBucketAcl",
+    "kms:ScheduleKeyDeletion", "organizations:LeaveOrganization",
+    "secretsmanager:GetSecretValue", "s3:GetObject", "kms:Decrypt",
+})
+
 ADDITIONS_DOC = {
     "Version": "2012-10-17",
     "Statement": [
@@ -83,6 +103,24 @@ def no_network(monkeypatch, tmp_path):
     monkeypatch.setattr(socket, "create_connection", boom)
     monkeypatch.setattr(socket, "getaddrinfo", boom)
     monkeypatch.setattr(botocore.httpsession.URLLib3Session, "send", boom)
+
+
+def register_hardened_env(monkeypatch):
+    """Register every variable harden_environment may pop with monkeypatch, so teardown restores it (n4)."""
+    for name in list(os.environ):
+        if name.startswith("AWS_"):
+            monkeypatch.delenv(name, raising=False)
+    for name in PROXY_ENV + TLS_CA_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+
+def harden_with(monkeypatch, **env):
+    """Register (n4), then set `env` poisoned and harden. Delenv-before-setenv means a variable the helper removes
+    is restored either way."""
+    register_hardened_env(monkeypatch)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    helper.harden_environment()
 
 
 # --- helper: request wire and fake AWS clients ---------------------------------------------------------------------
@@ -281,9 +319,9 @@ def test_role_gate_calls_in_order_and_returns_the_assumed_session_credentials(mo
     session, stubs = role_clients(log)
     add_role_happy(stubs, actions, external_id=EXTERNAL_ID)
     activate(*stubs.values())
-    monkeypatch.setenv("AWS_PROFILE", "poisoned")                 # P4: never the default chain
-    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "poisoned-key-do-not-use")  # pragma: allowlist secret
-    helper.harden_environment()
+    # P4: never the default chain; harden must also clear the metadata flag itself (m5), so it is removed first.
+    harden_with(monkeypatch, AWS_PROFILE="poisoned",
+                AWS_ACCESS_KEY_ID="poisoned-key-do-not-use")  # pragma: allowlist secret
 
     result = helper.run(wire(external_id=EXTERNAL_ID, actions=actions), session=session)
 
@@ -302,9 +340,11 @@ def test_role_gate_calls_in_order_and_returns_the_assumed_session_credentials(mo
     for service, key_id, kwargs in session.calls:
         assert kwargs["aws_access_key_id"] == key_id, "every client gets explicit credentials"
         assert kwargs["aws_secret_access_key"], "every client gets explicit credentials"
+        assert kwargs["endpoint_url"] == helper.FIXED_ENDPOINTS[service], "the fixed endpoint, not the env's (M1)"
+        assert kwargs["verify"] is True, "TLS is always verified against the system trust store (M1)"
         config = kwargs["config"]
-        assert (config.connect_timeout, config.read_timeout) == (10, 10)
-        assert config.retries["max_attempts"] == 2
+        assert (config.connect_timeout, config.read_timeout) == (1, 1)
+        assert config.retries["total_max_attempts"] == 1
     assert os.environ.get("AWS_EC2_METADATA_DISABLED") == "true"
     assert "AWS_PROFILE" not in os.environ and "AWS_ACCESS_KEY_ID" not in os.environ
 
@@ -322,6 +362,67 @@ def test_role_gate_external_id_parameter():
     # the stub's expected params carry no ExternalId: a helper that sent one would fail this test
     assert helper.run(wire(external_id=None, actions=actions), session=session)["ok"] is True
     no_pending(*stubs.values())
+
+
+# --- the fixed target and the time budget (M1, pen ruling) ----------------------------------------------------------
+
+def test_harden_environment_strips_endpoints_tls_proxies_and_the_chain(monkeypatch):
+    """M1 (b): every AWS_* variable (endpoint, FIPS, config files, key ids, profile), the proxy variables in both
+    cases and the non-AWS CA stores are gone; only the four settings the helper sets itself remain."""
+    harden_with(monkeypatch,
+                AWS_ENDPOINT_URL="https://192.0.2.11", AWS_ENDPOINT_URL_STS="https://192.0.2.12",
+                AWS_ENDPOINT_URL_IAM="https://192.0.2.13", AWS_CA_BUNDLE="/nonexistent/ca2.pem",
+                AWS_USE_FIPS_ENDPOINT="true", AWS_PROFILE="poisoned",
+                AWS_ACCESS_KEY_ID="AKIAIOSFODNN7EXAMPLE",   # pragma: allowlist secret
+                AWS_CONFIG_FILE="/nonexistent/poisoned-config",
+                HTTPS_PROXY="http://192.0.2.14:3128", https_proxy="http://192.0.2.14:3128",
+                NO_PROXY="example.com", REQUESTS_CA_BUNDLE="/nonexistent/ca3.pem",
+                CURL_CA_BUNDLE="/nonexistent/ca4.pem", SSL_CERT_FILE="/nonexistent/ca5.pem",
+                SSL_CERT_DIR="/nonexistent/ca6")
+    kept = {"AWS_EC2_METADATA_DISABLED", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE",
+            "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS"}
+    assert {name for name in os.environ if name.startswith("AWS_")} == kept
+    assert os.environ["AWS_EC2_METADATA_DISABLED"] == "true"
+    assert os.environ["AWS_CONFIG_FILE"] == os.devnull
+    assert os.environ["AWS_SHARED_CREDENTIALS_FILE"] == os.devnull
+    assert os.environ["AWS_IGNORE_CONFIGURED_ENDPOINT_URLS"] == "true"
+    for name in PROXY_ENV + TLS_CA_ENV:
+        assert name not in os.environ, f"{name} survived the hardening"
+
+
+def test_a_real_botocore_session_resolves_the_fixed_endpoints_under_a_poisoned_environment(monkeypatch, tmp_path):
+    """M1 (d): a REAL botocore session, no call sent, under the full poisoned env AND a poisoned config file: both
+    clients still resolve to the fixed AWS endpoints and verify TLS."""
+    config = tmp_path / "poisoned-config"
+    config.write_text("[default]\nendpoint_url = https://192.0.2.10\nca_bundle = /nonexistent/ca.pem\n",
+                      encoding="utf-8")
+    harden_with(monkeypatch,
+                AWS_ENDPOINT_URL="https://192.0.2.11", AWS_ENDPOINT_URL_STS="https://192.0.2.12",
+                AWS_ENDPOINT_URL_IAM="https://192.0.2.13", AWS_CONFIG_FILE=str(config),
+                AWS_CA_BUNDLE="/nonexistent/ca2.pem", REQUESTS_CA_BUNDLE="/nonexistent/ca3.pem",
+                HTTPS_PROXY="http://192.0.2.14:3128", AWS_USE_FIPS_ENDPOINT="true")
+    session = helper.build_session()
+    credentials = helper.Credentials(SOURCE_KEY, SOURCE_SECRET, None)
+    for service, endpoint in (("sts", "https://sts.us-east-1.amazonaws.com"),
+                              ("iam", "https://iam.amazonaws.com")):
+        client = helper.make_client(session, service, credentials)
+        assert client.meta.endpoint_url == endpoint
+        assert client._endpoint.http_session._verify is True
+        assert client.meta.config.retries["total_max_attempts"] == 1
+
+
+def test_the_helpers_worst_case_fits_the_sixty_second_runner_timeout():
+    """Pen ruling: the helper's own worst case must fit in 60 s. The user path is deepest: 4 calls + 2 per group for
+    IAM's 10-group quota + 3 = 27 calls; 27 x 1 attempt x (1 s connect + 1 s read) = 54 s < 60 s. The role path is
+    7 calls x 2 s = 14 s. DNS is outside connect_timeout and is bounded by the runner's kill (464c), not here."""
+    config = helper.CLIENT_CONFIG
+    per_call_seconds = config.connect_timeout + config.read_timeout
+    attempts = config.retries["total_max_attempts"]
+    user_path_calls = 4 + 2 * 10 + 3
+    role_path_calls = 7
+    assert attempts == 1
+    assert user_path_calls * attempts * per_call_seconds <= 60
+    assert role_path_calls * attempts * per_call_seconds <= 60
 
 
 ROLE_IDENTITY_REFUSALS = [
@@ -346,6 +447,54 @@ def test_role_identity_refused_before_any_iam_call(code, identity):
     stubs["session_sts"].add_response("get_caller_identity", identity, {})
     activate(*stubs.values())
     assert_refused(code, helper.run, wire(actions=actions), session=session)
+    assert log == ["assume_role", "get_caller_identity"]
+    no_pending(stubs["source_sts"], stubs["session_sts"])
+
+
+def test_role_identity_refuses_when_the_returned_account_is_not_the_role_arns():
+    """m1: even when BOTH accounts are approved, the returned account must be the role ARN's account: real STS
+    cannot diverge, but the pass record and 464c's per-finding check key on it."""
+    actions = ("ec2:RunInstances",)
+    other_arn = f"arn:aws:sts::{ACCT_OTHER}:assumed-role/{ROLE_NAME}/{SESSION_NAME}"
+    log = []
+    session, stubs = role_clients(log)
+    stubs["source_sts"].add_response("assume_role", assume_response(arn=other_arn), ASSUME_PARAMS)
+    stubs["session_sts"].add_response("get_caller_identity",
+                                      identity_response(account=ACCT_OTHER, arn=other_arn), {})
+    activate(*stubs.values())
+    assert_refused("identity_account", helper.run,
+                   wire(actions=actions, accounts=(ACCT, ACCT_OTHER)), session=session)
+    assert log == ["assume_role", "get_caller_identity"]
+    no_pending(stubs["source_sts"], stubs["session_sts"])
+
+
+def test_a_different_assumed_role_user_arn_is_refused():
+    """m8(a): the AssumedRoleUser ARN the AssumeRole response names must equal the caller ARN GetCallerIdentity
+    returns; with both valid-looking, a mismatch is still a refusal."""
+    actions = ("ec2:RunInstances",)
+    log = []
+    session, stubs = role_clients(log)
+    stubs["source_sts"].add_response(
+        "assume_role", assume_response(arn=f"arn:aws:sts::{ACCT}:assumed-role/{ROLE_NAME}/scan-cloud-gate-2"),
+        ASSUME_PARAMS)
+    stubs["session_sts"].add_response("get_caller_identity", identity_response(), {})
+    activate(*stubs.values())
+    assert_refused("identity_role", helper.run, wire(actions=actions), session=session)
+    assert log == ["assume_role", "get_caller_identity"]
+    no_pending(stubs["source_sts"], stubs["session_sts"])
+
+
+def test_a_non_canonical_session_name_is_refused():
+    """n2: the assumed-role ARN's session must be exactly scan-cloud-gate. Real STS returns only our ROLE_SESSION_NAME,
+    but the helper must not accept a different session when both sides name the same ARN."""
+    actions = ("ec2:RunInstances",)
+    other = f"arn:aws:sts::{ACCT}:assumed-role/{ROLE_NAME}/other"
+    log = []
+    session, stubs = role_clients(log)
+    stubs["source_sts"].add_response("assume_role", assume_response(arn=other), ASSUME_PARAMS)
+    stubs["session_sts"].add_response("get_caller_identity", identity_response(arn=other), {})
+    activate(*stubs.values())
+    assert_refused("identity_role", helper.run, wire(actions=actions), session=session)
     assert log == ["assume_role", "get_caller_identity"]
     no_pending(stubs["source_sts"], stubs["session_sts"])
 
@@ -553,6 +702,7 @@ def test_user_gate_order_and_the_user_policy_set():
     ("identity_federated", f"arn:aws:sts::{ACCT}:federated-user/ada"),
     ("identity_not_user", ASSUMED_ARN),
     ("identity_not_user", f"arn:aws:iam::{ACCT}:role/audit"),
+    ("identity_not_user", f"arn:aws:iam::{ACCT}:user/audité"),   # n3: \w is ASCII, as AWS's charset is
 ])
 def test_user_identity_must_be_an_iam_user_in_an_allowed_account(code, arn):
     """§4 l.71-73: the caller ARN must be arn:aws:iam::<allowed acct>:user/<path/>name; an assumed-role or any
@@ -670,8 +820,10 @@ BAD_WIRES = [
     ("bad additions hash", wire(additions_sha="xyz")),
     ("no actions", wire(actions=())),
     ("bad action", wire(actions=["not-an-action"])),
+    ("duplicate actions", wire(actions=["ec2:RunInstances", "ec2:RunInstances"])),   # m8(d)
     ("external id without a role", wire(role_arn=None, external_id=EXTERNAL_ID)),
     ("bad role arn", wire(role_arn=f"arn:aws:iam::{ACCT}:user/audit")),
+    ("non-ascii role name", wire(role_arn=f"arn:aws:iam::{ACCT}:role/audité")),   # n3
     ("bad source key", wire(source={"access_key_id": "", "secret_access_key": "", "session_token": None})),
 ]
 
@@ -687,6 +839,7 @@ def test_helper_request_shape_is_strict(why, shape):
 
 def test_helper_main_writes_one_json_line_and_never_a_traceback(monkeypatch, caplog):
     caplog.set_level("DEBUG")
+    register_hardened_env(monkeypatch)
     log = []
     session, stubs = role_clients(log)
     actions = ("ec2:RunInstances",)
@@ -717,11 +870,101 @@ def test_helper_main_writes_one_json_line_and_never_a_traceback(monkeypatch, cap
     assert SESSION_SECRET not in out.getvalue() and SESSION_SECRET not in caplog.text
 
 
+class _BrokenStdout:
+    def write(self, text):
+        raise BrokenPipeError("the parent went away")
+
+    def flush(self):
+        raise BrokenPipeError("the parent went away")
+
+
+def test_a_broken_stdout_returns_the_status_instead_of_a_traceback(monkeypatch):
+    """n1: a closed stdout (the parent went away) must not escape main; the exit status is still the protocol's."""
+    register_hardened_env(monkeypatch)
+    assert helper.main(stdin=io.StringIO("not json"), stdout=_BrokenStdout()) == 1
+    monkeypatch.setattr(helper, "run", lambda wire: {"version": 1, "ok": True})
+    assert helper.main(stdin=io.StringIO("{}"), stdout=_BrokenStdout()) == 0
+
+
 def test_the_gate_and_the_helper_agree_on_the_canonical_policy_hash():
-    """The gate pins one hash form; the helper must compute the same form (spec §4 l.80-82)."""
-    for document in (ADDITIONS_DOC, {}, {"b": 1, "a": [2, 3]}):
+    """The gate pins one hash form; the helper must compute the same form (spec §4 l.80-82). The non-ASCII, nested
+    document catches ensure_ascii drift (m7: all-ASCII samples hid h-canon-ensure-ascii-off)."""
+    for document in (ADDITIONS_DOC, {}, {"b": 1, "a": [2, 3]},
+                     {"Sid": "é", "n": [1, {"z": None, "a": 2.5}]}):
         assert cloudgate.canonical_policy_sha256(document) == helper.canonical_sha256(document)
     assert cloudgate.canonical_policy_sha256(ADDITIONS_DOC) == ADDITIONS_SHA
+
+
+def _function_body_dump(function):
+    """The AST of a function's body (docstring included), ignoring its name so two copies can be compared."""
+    definition = ast.parse(inspect.getsource(function)).body[0]
+    return ast.dump(ast.Module(body=definition.body, type_ignores=[]))
+
+
+def test_the_two_canonical_hash_functions_have_the_same_ast():
+    """m7: the duplicated function bodies must stay AST-equal, not merely agree on the samples above. (The review
+    wrote ast.dump(...body[0].body), which ast.dump rejects for a list; wrapping the body in a Module is the same
+    comparison.)"""
+    assert _function_body_dump(cloudgate.canonical_policy_sha256) == _function_body_dump(helper.canonical_sha256)
+
+
+def test_the_other_duplicated_constants_do_not_drift():
+    """m7: the role/user regexes, _role_name's behaviour, the access-key shape and the versions are duplicated
+    too; drift narrows (both sides must pass) but is still silent, so pin them equal."""
+    assert cloudgate.IAM_ROLE_ARN_RE.pattern == helper.ROLE_ARN_RE.pattern
+    assert cloudgate.IAM_ROLE_ARN_RE.flags == helper.ROLE_ARN_RE.flags
+    assert cloudgate.IAM_USER_ARN_RE.pattern == helper.USER_ARN_RE.pattern
+    assert cloudgate.IAM_USER_ARN_RE.flags == helper.USER_ARN_RE.flags
+    assert cloudgate.ACCESS_KEY_RE.pattern == helper.ACCESS_KEY_RE.pattern
+    assert cloudgate.HELPER_VERSION == helper.HELPER_VERSION
+    assert cloudgate.ROLE_SESSION_NAME == helper.ROLE_SESSION_NAME
+    assert cloudgate.HELPER_SESSION_SECONDS == helper.SESSION_DURATION_SECONDS
+    for role_arn in (ROLE_ARN, f"arn:aws:iam::{ACCT}:role/team//audit",
+                     f"arn:aws:iam::{ACCT}:role/team/", f"arn:aws:iam::{ACCT}:role/{'a' * 65}",
+                     f"arn:aws:iam::{ACCT}:role/audité"):
+        assert cloudgate._role_name(role_arn) == helper._role_name(role_arn)
+
+
+def _imported_roots(source):
+    roots = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            roots.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            roots.add(node.module.split(".")[0])
+    return roots
+
+
+def test_the_helper_imports_only_stdlib_and_botocore_and_the_gate_imports_no_aws_sdk():
+    """m9: the import boundary the duplication rests on. The helper runs under -I in Prowler's venv, so a
+    scanengine import would fail at import and refuse every run; the gate must not pull in botocore/boto3."""
+    helper_roots = _imported_roots(inspect.getsource(helper))
+    assert helper_roots <= (set(sys.stdlib_module_names) | {"botocore"}), helper_roots
+    gate_roots = _imported_roots(inspect.getsource(cloudgate))
+    assert not gate_roots & {"botocore", "boto3"}, gate_roots
+
+
+def test_the_write_action_backstop_names_every_reviewed_family_and_stays_under_the_simulate_page():
+    """m6: the list carries every family the review named, has no duplicates, and stays within Simulate's default
+    MaxItems of 100 (the call does not paginate; over it every run would refuse as simulate_truncated)."""
+    actions = cloudgate.SIMULATE_WRITE_ACTIONS
+    assert REQUIRED_WRITE_ACTIONS <= set(actions)
+    assert len(set(actions)) == len(actions)
+    assert len(actions) <= 100
+
+
+def test_the_gates_wire_is_a_request_the_helper_parses(tmp_path, monkeypatch):
+    """m6: join the two halves. run_account_gate's real request.wire_json() must parse in the helper's parse_request
+    and carry the same values, so the fixed write-action list and the allowed set survive the boundary."""
+    site, eng = approved(tmp_path / "site", monkeypatch, role_arn=ROLE_ARN)
+    _, calls = run_gate_with(site, eng, monkeypatch, ok_line())
+    request = calls[0][0]
+    parsed = helper.parse_request(json.loads(request.wire_json()))
+    assert parsed.accounts == request.accounts
+    assert parsed.role_arn == request.role_arn
+    assert parsed.additions_policy_sha256 == request.additions_policy_sha256
+    assert parsed.write_actions == request.write_actions
+    assert set(parsed.write_actions) == set(cloudgate.SIMULATE_WRITE_ACTIONS)
 
 
 def test_the_gate_recognises_every_helper_refusal_code():
@@ -789,7 +1032,8 @@ def ok_line(**overrides):
     payload = {"version": 1, "ok": True, "account": ACCT, "arn": ASSUMED_ARN,
                "user_id": "AROAEXAMPLE:scan-cloud-gate", "access_key_id": SESSION_KEY,
                "secret_access_key": SESSION_SECRET, "session_token": SESSION_TOKEN,
-               "expiration": "2026-12-10T11:00:00+00:00", "role_assumed": True}
+               "expiration": "2026-12-10T12:30:00+00:00",   # NOW + 30 min, inside (now, now + 3900 s]
+               "role_assumed": True}
     payload.update(overrides)
     return json.dumps(payload)
 
@@ -824,6 +1068,7 @@ def test_gate_role_path_builds_the_helper_request_and_returns_its_session(tmp_pa
     assert request.source.access_key_id == SOURCE_KEY
     assert result.account == ACCT and result.arn == ASSUMED_ARN
     assert result.credentials.access_key_id == SESSION_KEY and result.role_assumed is True
+    assert result.expiration == datetime(2026, 12, 10, 12, 30, tzinfo=timezone.utc), "a parsed, aware datetime"
     assert_no_leak([str(result), repr(result), repr(request), str(request)],
                    SOURCE_SECRET, SESSION_SECRET, SESSION_TOKEN, EXTERNAL_ID, SOURCE_KEY)
     wire_object = json.loads(request.wire_json())
@@ -866,32 +1111,83 @@ def test_gate_refuses_before_the_helper(tmp_path, monkeypatch):
     assert called == []
 
 
+@pytest.mark.parametrize("role_arn", [
+    f"arn:aws:iam::{ACCT}:role/team//audit",
+    f"arn:aws:iam::{ACCT}:role/team/",
+    f"arn:aws:iam::{ACCT}:role/{'a' * 65}",
+    f"arn:aws:iam::{ACCT}:role/audité",   # n3: \w is ASCII
+])
+def test_gate_refuses_a_bad_role_name_before_the_runner(tmp_path, monkeypatch, role_arn):
+    """m8(c): a double slash, a trailing slash, a 65-char name or a non-ASCII name is role_shape, and the helper is
+    never started."""
+    called = []
+
+    def runner(request, timeout):
+        called.append(request)
+        return ok_line()
+
+    site, eng = approved(tmp_path / "badrole", monkeypatch, role_arn=role_arn)
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
+    assert_refused("role_shape", cloudgate.run_account_gate, site, eng, NOW, runner)
+    assert called == []
+
+
+def test_gate_refuses_a_returned_account_that_is_not_the_role_arns(tmp_path, monkeypatch):
+    """m1: with both accounts approved, the helper's returned account B under a role ARN in account A is
+    identity_account, even though B is in the allowed set."""
+    other_arn = f"arn:aws:sts::{ACCT_OTHER}:assumed-role/{ROLE_NAME}/{SESSION_NAME}"
+    site, eng = approved(tmp_path / "site", monkeypatch, role_arn=ROLE_ARN, accounts=(ACCT, ACCT_OTHER))
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
+    assert_refused("identity_account", cloudgate.run_account_gate, site, eng, NOW,
+                   lambda request, timeout: ok_line(account=ACCT_OTHER, arn=other_arn))
+
+
 @pytest.mark.parametrize("code,line", [
     ("helper_output", "not json"),
+    ("helper_output", "[" * 60000),                       # m3: deep nesting, under the 64 KiB cap
     ("helper_output", ok_line() + "\n" + ok_line()),
     ("helper_output", ok_line(version=2)),
+    ("helper_output", ok_line(version=1.0)),              # n5: a float is not our version
     ("helper_refused", json.dumps({"version": 1, "ok": False, "code": "raw_provider_text"})),
     ("helper_output", json.dumps({key: value for key, value in json.loads(ok_line()).items()
                                   if key != "user_id"})),
     ("helper_output", ok_line(extra="x")),
     ("identity_account", ok_line(account=ACCT_OTHER)),
     ("identity_role", ok_line(arn=f"arn:aws:sts::{ACCT}:assumed-role/other/{SESSION_NAME}")),
+    ("identity_role", ok_line(arn=f"arn:aws:sts::{ACCT}:assumed-role/{ROLE_NAME}/anything/else here")),  # n2
     ("identity_role", ok_line(arn=f"arn:aws:iam::{ACCT}:root")),
     ("identity_role", ok_line(role_assumed=False)),
     ("helper_output", ok_line(access_key_id="short")),
     ("helper_output", ok_line(access_key_id=SOURCE_KEY)),
     ("helper_output", ok_line(secret_access_key="")),
+    ("helper_output", ok_line(session_token=None)),       # m2: the role path always has a session token
     ("helper_output", ok_line(session_token=5)),
+    ("helper_output", ok_line(expiration=None)),          # m2: the role path always has an expiry
+    ("helper_output", ok_line(expiration="x")),
+    ("helper_output", ok_line(expiration="2026-12-10T12:30:00")),           # naive
+    ("helper_output", ok_line(expiration="2026-12-10T11:00:00+00:00")),     # in the past
+    ("helper_output", ok_line(expiration="2026-12-10T13:05:01+00:00")),     # beyond now + 3600 + 300
     ("helper_output", ok_line() + "\n" + SESSION_SECRET),
     ("helper_output", ok_line(account=135792468024)),
 ])
 def test_gate_output_is_parsed_strictly_and_never_echoes(tmp_path, monkeypatch, code, line):
     """§4 l.90-92: the helper prints one JSON line; our side parses it strictly; garbage or timeout = refusal.
-    A refusal names a code, never the line, so a secret-shaped value is not echoed."""
+    A refusal names a code, never the line, so a secret-shaped value is not echoed, and no refusal carries the
+    line's exception as __context__ (m4)."""
     site, eng = approved(tmp_path / "site", monkeypatch, role_arn=ROLE_ARN)
     monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
     exc = assert_refused(code, cloudgate.run_account_gate, site, eng, NOW, lambda request, timeout: line)
     assert_no_leak(leak_texts(exc), SOURCE_SECRET, SESSION_SECRET, SESSION_TOKEN)
+    assert exc.__context__ is None, "the secret-bearing line must not ride along as __context__"
+
+
+def test_role_expiration_at_the_edge_of_the_window_is_accepted(tmp_path, monkeypatch):
+    """m2: an expiry of exactly now + 3600 s + 300 s is the last accepted instant (sessions are <= 1 h)."""
+    site, eng = approved(tmp_path / "site", monkeypatch, role_arn=ROLE_ARN)
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
+    result = cloudgate.run_account_gate(
+        site, eng, NOW, lambda request, timeout: ok_line(expiration="2026-12-10T13:05:00+00:00"))
+    assert result.expiration == datetime(2026, 12, 10, 13, 5, tzinfo=timezone.utc)
 
 
 def test_gate_maps_a_known_helper_refusal_to_its_code(tmp_path, monkeypatch):
@@ -912,6 +1208,7 @@ def test_gate_runner_failure_is_a_refusal(tmp_path, monkeypatch):
 
     exc = assert_refused("helper_failed", cloudgate.run_account_gate, site, eng, NOW, timeout)
     assert_no_leak(leak_texts(exc), SESSION_SECRET)
+    assert exc.__context__ is None, "the runner's exception (its message may carry the secret) must not chain (m4)"
 
     def refusal(request, seconds):
         raise cloudgate.CloudRefusal("helper_timeout", "the helper did not answer in time")
@@ -919,18 +1216,39 @@ def test_gate_runner_failure_is_a_refusal(tmp_path, monkeypatch):
     assert_refused("helper_timeout", cloudgate.run_account_gate, site, eng, NOW, refusal)
 
 
-def test_gate_user_credentials_must_be_the_files_own(tmp_path, monkeypatch):
+def user_line(**overrides):
+    fields = {"arn": USER_ARN, "role_assumed": False, "access_key_id": SOURCE_KEY,
+              "secret_access_key": SOURCE_SECRET, "session_token": None, "expiration": None}
+    fields.update(overrides)
+    return ok_line(**fields)
+
+
+@pytest.mark.parametrize("overrides", [
+    {"access_key_id": SESSION_KEY},                                   # a different key id
+    {"secret_access_key": "another-secret-value"},   # pragma: allowlist secret  (m8 b: same key id)
+    {"session_token": SESSION_TOKEN},                                 # m8(b): same key id, an added token
+])
+def test_gate_user_credentials_must_be_the_files_own(tmp_path, monkeypatch, overrides):
+    """The user path returns the file's own credentials: a key-id-only compare is not enough (m8 b)."""
     site, eng = approved(tmp_path / "site", monkeypatch)
-    line = ok_line(arn=USER_ARN, role_assumed=False, access_key_id=SESSION_KEY,
-                   secret_access_key=SESSION_SECRET, session_token=SESSION_TOKEN)
     monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
-    assert_refused("helper_output", cloudgate.run_account_gate, site, eng, NOW, lambda request, timeout: line)
+    assert_refused("helper_output", cloudgate.run_account_gate, site, eng, NOW,
+                   lambda request, timeout: user_line(**overrides))
+
+
+def test_gate_user_path_refuses_an_expiry(tmp_path, monkeypatch):
+    """m2: the long-lived user path has no assumed session, so any expiry in its line is refused."""
+    site, eng = approved(tmp_path / "site", monkeypatch)
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
+    assert_refused("helper_output", cloudgate.run_account_gate, site, eng, NOW,
+                   lambda request, timeout: user_line(expiration="2026-12-10T12:30:00+00:00"))
 
 
 @pytest.mark.parametrize("name,body,loosen,code", [
     ("loose", EXTERNAL_ID + "\n", True, "external_id_file"),
     ("bad-shape", "two words\n", False, "external_id_shape"),
     ("empty", "", False, "external_id_shape"),
+    ("non-ascii", "idé中\n", False, "external_id_shape"),   # n3: \w is ASCII, as AWS's charset is
 ])
 def test_gate_external_id_file_is_read_strictly_at_use(tmp_path, monkeypatch, name, body, loosen, code):
     """§3 l.34-35 + n6: the external id is read through creds.read_secret_file at the check, not open(); a file that
