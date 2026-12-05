@@ -171,7 +171,7 @@ def _engagements(site: Site, now: datetime) -> list[dict]:
     for f in files:
         try:
             eng = load_engagement(site, f.stem)
-        except EngagementError as exc:
+        except (EngagementError, UnicodeDecodeError, OSError) as exc:
             LOG.warning("engagement %s of site %s cannot be read: %s", f.stem, site.name, exc)
             out.append({"id": f.stem, "selectable": False, "profiles": [], "ranges": [],
                         "hosts": [], "problems": [_engagement_reason(f.stem, exc)]})
@@ -421,7 +421,7 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
     if chosen is not None:
         try:
             eng = load_engagement(chosen, engagement)
-        except EngagementError as exc:
+        except (EngagementError, UnicodeDecodeError, OSError) as exc:
             LOG.warning("engagement %r of site %r cannot be read: %s", engagement, site, exc)
             errors.append(_engagement_reason(engagement, exc))
     names, refused = split_hosts(hosts)              # the check the CLI's --target runs itself
