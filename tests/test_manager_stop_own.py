@@ -195,6 +195,12 @@ class Own:
         if settle:
             wait_run(run.run_dir)
             assert wait_until(lambda: self.m.quickstart_phase()["stoppable"], WAIT), "never stoppable"
+            # NEXT 580: wait_run returns the moment tool-pgids exists; the fake creates it at its
+            # open and writes the pgid only at the write/close. A stop landing in that window (the
+            # load flake) leaves no launched tool, and stop_own then confirms a stop it never could
+            # check. Wait for the record itself: its line is on disk only once the engine wrote it.
+            assert wait_until(lambda: tool_recorded(run.run_dir), WAIT), \
+                "the engine never recorded its tool in tool-pgids"
         return run
 
     def finished(self) -> None:
@@ -203,6 +209,15 @@ class Own:
 
 def tool_pgids(run_dir: Path) -> list[int]:
     return [int(x) for x in (run_dir / "tool-pgids").read_text().split() if x.isdigit()]
+
+
+def tool_recorded(run_dir: Path) -> bool:
+    """Whether the run's tool-pgids holds a recorded group yet: the engine creates the file before
+    it writes the pgid, so existence is not the event (NEXT 580)."""
+    try:
+        return bool(tool_pgids(run_dir))
+    except FileNotFoundError:
+        return False
 
 
 def run_state(run_dir: Path) -> str:
@@ -465,11 +480,15 @@ def record_phases(m: ScanManager, monkeypatch) -> list:
 
 
 def stop_watching(m: ScanManager, run_id: str, seen: list) -> SimpleNamespace:
-    """stop_own in a thread; the stop_phase values it set (`seen`, from record_phases), in order."""
+    """stop_own in a thread joined on WAIT; the stop_phase values it set (`seen`, from
+    record_phases), in order. A stop that never returns fails closed here with the phases it had
+    reached, never hanging the test to its own timeout (NEXT 576 Q1, NEXT 580)."""
     seen.clear()
     began = time.monotonic()
     t, out = in_thread(m.stop_own, run_id)
-    t.join()
+    t.join(WAIT)
+    assert not t.is_alive(), f"the stop never came back: phases {list(seen)}"
+    assert out, f"the stop raised, no result: phases {list(seen)}"
     return SimpleNamespace(result=out[0], phases=list(seen), took=time.monotonic() - began)
 
 

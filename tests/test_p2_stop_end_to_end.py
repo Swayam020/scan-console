@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from app.main import create_app
 from test_manager import Harness, request, runs_root, wait_until  # noqa: F401
 from test_manager_quickstart import NET, QsLauncher
-from test_manager_stop_own import in_thread, sent, sigints  # noqa: F401
+from test_manager_stop_own import in_thread, sent, sigints, tool_recorded  # noqa: F401
 
 KINDS = pytest.mark.parametrize("kind", ["classic", "quickstart"])
 LOOPBACK = "http://127.0.0.1:8765"
@@ -73,6 +73,10 @@ class Rig:
             assert r.status_code == 202, r.text
             site, run_id = ask["answer"]["site"], r.json()["run_id"]
         assert wait_until(lambda: self.state().get("stoppable") is True, WAIT), self.state()
+        # NEXT 580: same window as Own.start — stoppable says a stage started, not that the engine
+        # wrote its tool down; a stop in that window could not check anything and said "stopped".
+        assert wait_until(lambda: tool_recorded(self.runs / site / run_id), WAIT), \
+            "the engine never recorded its tool in tool-pgids"
         s = self.state()
         assert (s["site"], s["run_id"], s["here"], s["kind"]) == (site, run_id, True, self.kind)
         return SimpleNamespace(site=site, run_id=run_id, run_dir=self.runs / site / run_id)
