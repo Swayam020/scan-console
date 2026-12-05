@@ -406,6 +406,37 @@ def test_a_bad_scope_hosts_line_is_a_site_load_error(tmp_path):
         load_site("lab", root=tmp_path)
 
 
+def test_a_site_whose_scope_hosts_wildcard_is_a_public_suffix_does_not_load(tmp_path):
+    """NEXT 90(b): the load gate is site.py's validation, so every command that loads this site
+    fails on one line naming the file and the line, before anything is scanned."""
+    make_site(tmp_path, "lab", scopes=dict(SCOPE_FILES, **{HOSTS_FILE: "*.co.uk\n"}))
+    with pytest.raises(SiteError, match=r"scope\.hosts:1:.*co\.uk is a public suffix"):
+        load_site("lab", root=tmp_path)
+
+
+def test_a_site_with_exact_hosts_and_a_private_wildcard_loads(tmp_path):
+    make_site(tmp_path, "lab", scopes=dict(SCOPE_FILES, **{HOSTS_FILE: "app.co.uk\n*.example.com\n"}))
+    site = load_site("lab", root=tmp_path)
+    assert [p.text for p in site.host_patterns()] == ["app.co.uk", "*.example.com"]
+
+
+def test_a_site_with_a_wildcard_fails_closed_when_the_list_is_unusable(tmp_path, monkeypatch):
+    from scanengine import publicsuffix
+    monkeypatch.setattr(publicsuffix, "PSL", tmp_path / "gone.dat")
+    publicsuffix._rules.cache_clear()
+    make_site(tmp_path, "lab", scopes=dict(SCOPE_FILES, **{HOSTS_FILE: "*.example.com\n"}))
+    with pytest.raises(SiteError, match="public suffix list"):
+        load_site("lab", root=tmp_path)
+
+
+def test_a_site_without_a_wildcard_loads_when_the_list_is_unusable(tmp_path, monkeypatch):
+    from scanengine import publicsuffix
+    monkeypatch.setattr(publicsuffix, "PSL", tmp_path / "gone.dat")
+    publicsuffix._rules.cache_clear()
+    make_site(tmp_path, "lab", scopes=dict(SCOPE_FILES, **{HOSTS_FILE: "app.example.com\n"}))
+    assert load_site("lab", root=tmp_path).host_patterns()[0].text == "app.example.com"
+
+
 # --- timezone and sites dir --------------------------------------------------
 
 def test_tz_label_uses_site_timezone(tmp_path):
