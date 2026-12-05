@@ -13,7 +13,7 @@ run can widen what is scanned [R:S2]. Fragile and deny are that Scope's too: a f
 the same narrowing and the same guard as an engagement run.
 """
 import ipaddress
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
@@ -30,6 +30,9 @@ FREE_RUN_MAX = timedelta(hours=8)          # ONECLICK-1: the guard stops a free 
 NARROW = "one network per scan; narrow scope.allow"
 # NEXT 434 (r2 NIT-C): an address that reaches every host on the link is taken out, not narrowed to
 TAKE_OUT = "it is not one host on the link: take it out of scope.allow"
+# NEXT 66b: the widest range a free run can reach _leaks with is a /22 (1022 usable addresses: propose
+# narrows anything wider, scopeprop.MAX_PROPOSED_PREFIX). Above this a direct caller is refused, never sampled.
+MAX_ROUTE_ASKS = 1024
 NO_AUTHORITY = ("no engagement and no acknowledgement: run scan quickstart --site {site} "
                 "(free/internal) or pass --engagement ID")
 
@@ -93,25 +96,19 @@ def route_get(ip: str, run=hostnet.run) -> str:
         return ""
 
 
-def _probe_ends(allowed: ipaddress.IPv4Network, own: set[str]) -> list[str]:
-    """The first and the last usable address of `allowed` that is not this machine's own (an own
-    address answers `local … dev lo`): the two ends whose route is asked."""
+def _usable_ips(allowed: ipaddress.IPv4Network, own: set[str]) -> Iterator[str]:
+    """Every usable address of `allowed` that is not this machine's own (an own address answers
+    `local … dev lo`), in ascending order: NEXT 66b asks the route of every one, so a more-specific
+    route covering only a middle slice (neither end) is seen too."""
     if allowed.num_addresses > 2:
         lo, hi = allowed.network_address + 1, allowed.broadcast_address - 1
     else:                                             # a /31 or /32: every address is usable
         lo, hi = allowed.network_address, allowed.broadcast_address
-    ends = []
     ip = lo
-    while ip <= hi and str(ip) in own:
+    while ip <= hi:
+        if str(ip) not in own:
+            yield str(ip)
         ip += 1
-    if ip <= hi:
-        ends.append(str(ip))
-    ip = hi
-    while ip >= lo and str(ip) in own:
-        ip -= 1
-    if ip >= lo and str(ip) not in ends:
-        ends.append(str(ip))
-    return ends
 
 
 def _leaks(allowed: ipaddress.IPv4Network, network: Network, addr_text: str,
@@ -122,11 +119,17 @@ def _leaks(allowed: ipaddress.IPv4Network, network: Network, addr_text: str,
       Wi-Fi), which narrowing cannot fix: `scopeprop.TWICE` says to disconnect one;
     - another interface of this machine (an excluded one too: wg0, docker0) is on a subnet that
       overlaps `allowed`, so some of its addresses are that interface's;
-    - the kernel routes the first or the last usable address of `allowed` out of another interface,
-      or through a gateway (`via`) rather than on the link itself.
+    - the kernel routes any usable address of `allowed` out of another interface, through a gateway
+      (`via`) rather than on the link itself, or answers it as a typed route (blackhole, prohibit...).
 
-    NEXT (not now): a more-specific route covering only a middle slice of `allowed` (neither end)
-    is not seen here; finding it needs `ip -4 route show`, which is not on hostnet's allow-list."""
+    NEXT 66b: the route of EVERY usable address is asked, in ascending order, this machine's own
+    skipped (they answer `local`), and the first offending address stops the sweep. Before, only the
+    first and last usable address were asked, so a more-specific route over a middle slice passed.
+    Cost, once per free run (and per `scan doctor --site`): 253 `ip -4 route get` calls for a /24
+    (1.1-1.5 s measured on the VM) and 1022 for the widest /22 (4.5-6.3 s); a range above
+    MAX_ROUTE_ASKS usable addresses is refused without asking any (never a sample). The gate is a
+    per-address answer at one moment: a route changed between the gate and the probes is not
+    re-read (TOCTOU)."""
     attached = parse_ip_addr(addr_text)
     own = attached.get(network.scanner_ip, (None, None))[1]
     twins = same_network_links(addr_text, own, network.iface) if own is not None else []
@@ -146,23 +149,33 @@ def _leaks(allowed: ipaddress.IPv4Network, network: Network, addr_text: str,
         for edge, what in ((own.broadcast_address, "broadcast"), (own.network_address, "network")):
             if edge in allowed:
                 return [f"{edge} in {allowed} is {network.iface}'s {what} address ({own}), not one host: {TAKE_OUT}"]
-    for ip in _probe_ends(allowed, set(attached)):     # never this machine's own address (they answer `local`)
+    usable = allowed.num_addresses - 2 if allowed.num_addresses > 2 else allowed.num_addresses
+    if usable > MAX_ROUTE_ASKS:                        # never ask thousands: refuse, do not sample
+        return [f"{allowed} has {usable} usable addresses, more than the {MAX_ROUTE_ASKS} this "
+                f"check asks: {NARROW}"]
+    for ip in _usable_ips(allowed, set(attached)):     # never this machine's own address (they answer `local`)
         route = parse_route_get(ask_route(ip))
-        via, dev = (route.via, route.dev) if route else (None, None)
-        if dev is None:
+        if route is None:
             return [f"the kernel gave no route for {ip} in {allowed}: {NARROW}"]
         if route.kind not in (None, "unicast"):
             # NEXT 433 OD-2: a typed answer (broadcast, local, multicast...) is not a host on the link: a /32 or
-            # /31 holding the link's broadcast address would probe every host on it, denied and fragile included
-            return [f"{ip} in {allowed} is answered as {route.kind}, not as one host on {network.iface}: {TAKE_OUT}"]
-        if via == "?":
-            return [f"part of {allowed} is routed through a gateway this check could not read, not on "
-                    f"{network.iface}'s own link: {NARROW}"]
-        if dev != network.iface:
-            return [f"part of {allowed} is routed through {dev}, not {network.iface}: {NARROW}"]
-        if via is not None:
-            return [f"part of {allowed} is routed through the gateway {via} on {dev}, not on "
-                    f"{network.iface}'s own link: {NARROW}"]
+            # /31 holding the link's broadcast address would probe every host on it, denied and fragile included.
+            # NEXT 66b: inside a wider range (a blackhole/prohibit over a middle slice) the fix is narrowing, not
+            # "take it out"; a typed answer with no dev is still a typed answer (checked before the dev read).
+            advice = NARROW if allowed.num_addresses > 2 else TAKE_OUT
+            return [f"{ip} in {allowed} is answered as {route.kind}, not as one host on {network.iface}: {advice}"]
+        if route.dev is None:
+            return [f"the kernel gave no route for {ip} in {allowed}: {NARROW}"]
+        if route.via == "?":
+            return [f"part of {allowed} is routed through a gateway this check could not read on "
+                    f"{route.dev}, not on {network.iface}'s own link: {NARROW}; first offending "
+                    f"address: {ip}"]
+        if route.via is not None:
+            return [f"part of {allowed} is routed through the gateway {route.via} on {route.dev}, not on "
+                    f"{network.iface}'s own link: {NARROW}; first offending address: {ip}"]
+        if route.dev != network.iface:
+            return [f"part of {allowed} is routed through {route.dev}, not {network.iface}: "
+                    f"{NARROW}; first offending address: {ip}"]
     return []
 
 

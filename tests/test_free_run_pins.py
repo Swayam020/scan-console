@@ -19,12 +19,14 @@ def test_n1_own_address_only_allow_refused(acked, monkeypatch, capsys):
     assert seen == {} and asked == [] and no_run(tmp_path_of(acked))
 
 
-def test_n2_narrowed_allow_probes_its_own_ends(acked, monkeypatch):
+def test_n2_narrowed_allow_probes_every_address_of_the_narrowed_allow(acked, monkeypatch):
+    """NEXT 66b: every usable address of the narrowed allow (not the wider scope it sits in), and
+    never this machine's own .10."""
     (acked.dir / "scope.allow").write_text("192.0.2.0/26\n")
     asked = on_host(monkeypatch, texts(**A))
     seen = stub_pipeline(monkeypatch)
     assert cli.main(free_args()) == 0 and seen
-    assert asked == ["192.0.2.1", "192.0.2.62"]
+    assert asked == [f"192.0.2.{i}" for i in range(1, 63) if i != 10]
 
 
 def test_n3_doctor_row_when_no_authority_and_no_reason(acked, monkeypatch, capsys):
