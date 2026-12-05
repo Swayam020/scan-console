@@ -112,7 +112,7 @@ def _load_counts() -> dict:
     that cannot be made records nothing and never stops a stage."""
     try:
         return loadavg.snapshot()
-    except Exception:  # noqa: BLE001  # broad: fail closed: a broken loadavg read records nothing; it never stops a stage
+    except Exception:  # noqa: BLE001  # broad: best effort: a broken loadavg read records nothing; it never stops a stage
         return {}
 
 
@@ -122,7 +122,7 @@ def _record_raw_left(stage, guard) -> None:
     or one that fails records nothing: a count must never stop the run."""
     try:
         left = guard.raw_left()
-    except Exception:  # noqa: BLE001  # broad: fail closed: a guard that cannot report raw_left records no count; never stops the run
+    except Exception:  # noqa: BLE001  # broad: best effort: a guard that cannot report raw_left records no count; never stops the run
         return
     if type(left) is int and left > 0:
         stage.counts = dict(stage.counts or {}) | {"raw_scrub_failed": left}
@@ -267,7 +267,7 @@ def _exact_inputs(name: str, ctx: StageContext) -> dict | None:
                 return sum(1 for t in ts if tls._service_name(t[2]) in ("ms-wbt-server", "rdp") or t[1] == 3389)
             return {"targets": len(todo), "round_sizes": [len(r) for r in rounds], "named": len(run) - len(plain),
                     "rdp_rounds": [rdp(r) for r in rounds], "rdp_named": rdp([t for t in run if t[3] is not None])}
-    except Exception:  # broad: fail closed: an unreadable run file gives no exact count; the caller uses the spec shares
+    except Exception:  # broad: best effort: an unreadable run file gives no exact count; the caller uses the spec shares
         # fail closed: an unreadable run file is no exact count; the caller falls back to the spec shares
         return None
     return None
@@ -320,7 +320,7 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             cin = _counts_in(name, state, ctx)
             basis = cin.get("basis")
             est = estimate(name, cin, ctx.intensity)
-        except Exception:  # broad: fail closed: an estimate must never stop a scan stage; None means it runs
+        except Exception:  # broad: best effort: an estimate must never stop a scan stage; None means it runs
             est = None
         extra = {} if est is None else {"estimate_s": est}
         # NEXT 514: the scanner's own load at this stage's start, merged through every replacement
@@ -370,7 +370,7 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             try:
                 stage.counts |= giveups.stage_counts(ctx.run_dir, name, state.tools,      # NEXT 440: the budget's rows
                                                      stopped=stage.counts.get("give_up_stopped")) or {}
-            except Exception:  # broad: fail closed: give-up counts are best effort; never fails or changes a stage
+            except Exception:  # broad: best effort: give-up counts are best effort; never fails or changes a stage
                 pass
         if (actual := _seconds(stage)) is not None:
             stage.counts["actual_s"] = actual
@@ -430,7 +430,7 @@ def _over_budget(est, budget_s: int, used: float, guard) -> str | None:
     left = budget_s - used
     try:
         window = guard.window_left() if callable(getattr(guard, "window_left", None)) else None
-    except Exception:  # broad: fail closed: an unreadable window is unknown here; the budget alone judges and the guard still stops
+    except Exception:  # broad: best effort: an unreadable window is unknown here; the budget alone judges and the guard still stops
         # fail closed: an unreadable window is unknown here; the budget alone judges, the guard's own checks still stop it
         window = None
     if window is not None and window <= left:
@@ -936,7 +936,7 @@ def _vulns_stage(state: RunState, ctx: StageContext, oui_table: dict) -> list | 
         cin = _counts_in("vulns", state, ctx)
         basis = cin.get("basis")
         est = estimate("vulns", cin, ctx.intensity)
-    except Exception:  # broad: fail closed: an estimate must never stop the vulns stage; None means the lookup runs
+    except Exception:  # broad: best effort: an estimate must never stop the vulns stage; None means the lookup runs
         est = None
     extra = {} if est is None else {"estimate_s": est}
     if est is not None and basis:
@@ -1039,7 +1039,7 @@ def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:
         if name == "report":
             try:
                 est = _report_estimate(state, ctx.intensity)
-            except Exception:  # broad: fail closed: an estimate must never stop the print; None means it prints
+            except Exception:  # broad: best effort: an estimate must never stop the print; None means it prints
                 est = None
             # review r7 NIT-4: a rerun without an estimate never keeps an older one; NEXT 310: nor an older print's time
             kept = {k: v for k, v in (stage.counts if isinstance(stage.counts, dict) else {}).items()

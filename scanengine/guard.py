@@ -2061,7 +2061,7 @@ class Guard:
             ping = self._final_checks(ip, device, todo, bases, last, wall_end, ping_base, results, args)
         except (Stopped, WindowEnded):
             raise                                       # the run is over, not the device: no record
-        except Exception as exc:  # broad: an unexpected final-check error keeps the record (lost) and re-raises unless the run is over
+        except Exception as exc:  # broad: an unexpected final-check error keeps the record (lost), then always re-raises (the run-over error if the run ended)
             _, over = self._final_keep(device, todo, results, ping, cut=True)   # r1 S1 [J]: not done is lost, kept
             if over is not None:
                 raise over from exc                     # r2 S1: unless the run is over (a Stop line's write failed)
@@ -2851,7 +2851,7 @@ class HvDevice:
 def _shut(sock) -> None:
     try:
         sock.shutdown(2)                             # socket.SHUT_RDWR; the guard imports no socket module
-    except Exception:  # broad: a socket shutdown that fails is already shut; never raise out of a Stop
+    except Exception:  # broad: a socket shutdown can fail (peer gone, socket already closed); never raise out of a Stop
         pass
 
 
