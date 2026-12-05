@@ -549,18 +549,27 @@ def test_a_scan_that_finishes_during_the_stop_is_done(kind, qs, runs_root, sent)
 
 # --- S10 a stopped quickstart call is not a no-answer ------------------------------------------------
 
-def test_a_stopped_quickstart_call_is_not_a_no_answer(qs, runs_root, sent):
+def test_a_stopped_quickstart_call_is_not_a_no_answer(qs, runs_root, sent, monkeypatch):
+    """NEXT 576: every wait is bounded and fails closed with the state it was in. The answered half
+    ends on the child's own answer on the manager's FakeClock (the 563 pattern): the fake prints
+    `ran` on the SIGINT and exits - the event the stop must end on - so stop_grace never runs out
+    on the wall clock and a loaded machine that did not schedule the fake inside 0.5 s cannot have
+    the console SIGKILL it before it answers (the 5 Dec suite: killpg SIGKILL of the engine, stage
+    "killed by console", last_answer None). The no-answer half stays on the real clock:
+    FAKE_IGNORE_SIGINT makes the console's own SIGKILL its only end, whatever the load."""
     o = Own(qs, "quickstart", stop_grace=0.5)
     run = o.start({"FAKE_IGNORE_SIGINT": "1"})                       # killed: it prints nothing
     t, out = in_thread(o.m.stop_own, run.run_id)
     no_answer = []
-    while t.is_alive() or o.m._active is not None:
+    deadline = time.monotonic() + WAIT
+    while (t.is_alive() or o.m._active is not None) and time.monotonic() < deadline:
         phase = o.m.quickstart_phase()
         held = o.m.last_answer
         if phase["phase"] == "answered" and (held is None or held.get("object") is None):
             no_answer.append(phase)
         time.sleep(0.02)
-    t.join()
+    t.join(max(0.0, deadline - time.monotonic()))
+    assert not t.is_alive(), f"the stop never came back: state {o.m.quickstart_phase()}"
     assert out == ["stopped"]
     assert no_answer == [], "a stopped call read as one that stopped before answering"
     assert o.m.last_error is None
@@ -568,9 +577,14 @@ def test_a_stopped_quickstart_call_is_not_a_no_answer(qs, runs_root, sent):
     assert o.m.quickstart_phase()["phase"] == "idle"
 
     run = o.start()                                                   # it prints `ran` on SIGINT
-    assert o.m.stop_own(run.run_id) == "stopped"
+    monkeypatch.setattr(manager_module, "time", FakeClock())          # NEXT 576: ends on the child's own exit
+    t, out = in_thread(o.m.stop_own, run.run_id)
+    t.join(WAIT)
+    assert not t.is_alive(), f"the stop never came back: state {o.m.quickstart_phase()}"
+    assert out == ["stopped"]
     o.finished()
-    assert o.m.last_answer is not None and o.m.last_answer["run_id"] == run.run_id
+    assert wait_until(lambda: o.m.last_answer is not None, WAIT), "the answering call's answer was never held"
+    assert o.m.last_answer["run_id"] == run.run_id
     assert o.m.last_answer["object"]["status"] == "ran"
     assert o.m.last_error is None
 

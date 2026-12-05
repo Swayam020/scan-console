@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from app.main import create_app
 from test_manager import Harness, request, runs_root, wait_until  # noqa: F401
 from test_manager_quickstart import NET, QsLauncher
-from test_manager_stop_own import sent, sigints  # noqa: F401
+from test_manager_stop_own import in_thread, sent, sigints  # noqa: F401
 
 KINDS = pytest.mark.parametrize("kind", ["classic", "quickstart"])
 LOOPBACK = "http://127.0.0.1:8765"
@@ -100,11 +100,22 @@ def run_state(run_dir) -> str:
     return json.loads((run_dir / "run.json").read_text())["state"]
 
 
+def stop_click(rig, run_id):
+    """POST the run page's Stop in a thread joined on WAIT, and answer the reply: a stop that never
+    returns fails closed here with the state it was in, never hangs the suite to its timeout
+    (NEXT 576; the M6 stop loop that never times out hangs a synchronous POST)."""
+    t, out = in_thread(lambda: rig.post(action="stop", run=run_id))
+    t.join(WAIT)
+    assert not t.is_alive(), f"the stop never came back: state {rig.state()}"
+    assert out, f"the stop raised, no reply: state {rig.state()}"
+    return out[0]
+
+
 @KINDS
 def test_stop_from_the_route(kind, rig_of, sent):
     rig = rig_of(kind)
     run = rig.start()
-    r = rig.post(action="stop", run=rig.state()["run_id"])
+    r = stop_click(rig, rig.state()["run_id"])
     assert r.status_code == 202, r.text
     assert r.json() == {"stopped": run.run_id, "status": "stopped"}
     assert r.headers["cache-control"] == "no-store"
@@ -112,22 +123,22 @@ def test_stop_from_the_route(kind, rig_of, sent):
     assert len(sigints(sent)) == 1
     again = rig.start()                                   # the console takes the next scan
     assert again.run_id != run.run_id
-    assert rig.post(action="stop", run=again.run_id).status_code == 202
+    assert stop_click(rig, again.run_id).status_code == 202
 
 
 @KINDS
 def test_a_stale_stop_signals_nothing(kind, rig_of, sent):
     rig = rig_of(kind)
     old = rig.start()
-    assert rig.post(action="stop", run=old.run_id).status_code == 202
+    assert stop_click(rig, old.run_id).status_code == 202
     new = rig.start()
     sent.clear()
-    r = rig.post(action="stop", run=old.run_id)          # the old card's id, after a new run started
+    r = stop_click(rig, old.run_id)                      # the old card's id, after a new run started
     assert r.status_code == 409 and r.json()["error"] == "stale", r.text
     assert sent == []
     assert run_state(new.run_dir) == "running" and rig.state()["run_id"] == new.run_id
     assert rig.manager.active() == (new.site, new.run_id)
-    assert rig.post(action="stop", run=new.run_id).status_code == 202
+    assert stop_click(rig, new.run_id).status_code == 202
 
 
 @KINDS
@@ -161,7 +172,7 @@ def test_the_route_refuses_a_start_while_a_failed_stops_tool_lives(rig_of, sent,
     rig = rig_of("quickstart")
     run = rig.start({"FAKE_LEAVE_TOOL": "1"})
     monkeypatch.setattr(rig.manager, "_kill_tool_groups", lambda run_dir, **kw: "")
-    r = rig.post(action="stop", run=run.run_id)
+    r = stop_click(rig, run.run_id)
     assert r.status_code == 409 and r.json()["error"] == "not_stopped", r.text
     assert wait_until(lambda: rig.manager._active is None, WAIT)
     assert rig.state()["stop_failed"] is True

@@ -16,7 +16,7 @@ from app import manager as manager_module
 from app.feedview import AREA_STAGE, NOT_CHECKED
 from test_manager import runs_root, wait_until  # noqa: F401
 from test_manager_stop_own import FakeClock, in_thread, sent, sigints  # noqa: F401
-from test_p2_stop_end_to_end import WAIT, rig_of, run_state  # noqa: F401
+from test_p2_stop_end_to_end import WAIT, rig_of, run_state, stop_click  # noqa: F401
 
 KINDS = ("classic", "quickstart")
 STOP_FIELDS = {"kind", "stoppable", "stopping", "stop_failed", "stop_phase"}
@@ -89,8 +89,8 @@ def stop_from_the_run_page(kind, rig_of, sent, *, knobs=None, phase=None):  # no
     assert {area: coverage[area]["word"] for area in unfinished} == dict.fromkeys(unfinished, NOT_CHECKED)
     # the console holds no live run again and no stop flag is set. A console whose stop was
     # confirmed holds the child's own answer (`answered`, `ran`: spec S10, R4); one whose call
-    # printed nothing is idle, never `answered` with the "stopped before answering" screen. A
-    # classic run idles either way.
+    # printed nothing ends idle, not answered: no "stopped before answering" screen. A classic
+    # run idles either way.
     if phase == "answered":
         assert wait_until(lambda: rig.state()["phase"] == "answered", WAIT), rig.state()
         after = rig.state()
@@ -98,7 +98,7 @@ def stop_from_the_run_page(kind, rig_of, sent, *, knobs=None, phase=None):  # no
     else:
         assert wait_until(lambda: rig.state()["phase"] == "idle", WAIT), rig.state()
         assert rig.state()["here"] is False
-        assert rig.state()["answer"] is None                 # never `answered` with nothing
+        assert rig.state()["answer"] is None                 # ends idle, not answered with nothing
     after = rig.state()
     assert after["kind"] is None and after["stop_phase"] is None
     assert {k: after[k] for k in ("stoppable", "stopping", "stop_failed")} == dict.fromkeys(
@@ -206,7 +206,7 @@ def test_the_kit_stop_fails_gives_not_stopped_and_stop_failed(kind, rig_of, sent
     try:
         run = rig.start()
         engine = rig.manager._active["proc"]
-        r = rig.post(action="stop", run=run.run_id)
+        r = stop_click(rig, run.run_id)
         assert r.status_code == 409 and r.json()["error"] == "not_stopped", r.text
         own = run_page_status(rig, run)["own"]
         assert own is not None and own["stop_failed"] is True and own["stoppable"] is False
