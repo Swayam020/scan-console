@@ -16,8 +16,10 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,8 +29,8 @@ from app import manager as manager_module
 from app.manager import ScanManager
 from app.quickstart_launch import call_paths
 from scanengine.run import RunState, StageState
-from test_manager import (CLOCK, OTHER_SITE, SITE, STARTED, alive, harness, plant_run,  # noqa: F401
-                          request, runs_root, tool_recorded, wait_until)
+from test_manager import (CLOCK, OTHER_SITE, SITE, STARTED, alive, forked_group, harness,  # noqa: F401
+                          plant_run, request, runs_root, tool_recorded, wait_until)
 from test_manager_quickstart import QDIR, call, plants, qs, wait_run  # noqa: F401
 
 KINDS = pytest.mark.parametrize("kind", ["classic", "quickstart"])
@@ -324,6 +326,46 @@ def test_a_forced_stop_kills_exactly_this_runs_groups(kind, qs, runs_root, owned
     assert run_state(other) == "running"
 
 
+def test_stop_own_kills_a_leaderless_group_before_it_says_stopped(runs_root, forked_group, owned, sent):
+    """NEXT 190 (a): the recorded group's leader is gone while its forked worker still runs. Stop
+    must reach the worker and see it gone before it answers stopped (the leader-only check missed it)."""
+    pgid, child = forked_group()
+    tools = {"python": {"path": sys.executable, "version": None, "privileged": False}}
+    run_dir = plant_run(runs_root, STUB_ID, site=SITE, state="running", tools=tools,
+                        stages={"discover": StageState(state="running", started=STARTED)})
+    (run_dir / "tool-pgids").write_text(f"{pgid}\n")
+    sleeper = owned()
+    m = ScanManager(runs_root, clock=CLOCK, stop_grace=0.5)
+    hand_slot(m, "classic", StubProc(sleeper.pid, sent, dies_on_sigint=True))
+    assert m.stop_own(STUB_ID) == "stopped"
+    assert wait_until(lambda: not alive(child), 5), "the leaderless group's member survived the stop"
+    assert ("killpg", pgid, signal.SIGKILL) in sent
+    assert run_state(run_dir) == "stopped"
+
+
+def test_stop_own_never_says_stopped_while_an_unproved_member_lives(runs_root, forked_group, owned, sent):
+    """Pen ruling Q1 (fail closed): a live member in the recorded session that started with the run
+    but cannot be proved is never signalled, and Stop answers not_stopped with the named sentence —
+    never stopped. The member lives on; the failed stop's record keeps the refusal."""
+    pgid, child = forked_group()
+    started = (datetime.now().astimezone() - timedelta(minutes=5)).isoformat()
+    run_dir = plant_run(runs_root, STUB_ID, site=SITE, state="running", tools=SLEEP_TOOLS,
+                        started=started,
+                        stages={"discover": StageState(state="running", started=STARTED)})
+    (run_dir / "tool-pgids").write_text(f"{pgid}\n")
+    sleeper = owned()
+    m = ScanManager(runs_root, clock=CLOCK, stop_grace=0.5)
+    hand_slot(m, "classic", StubProc(sleeper.pid, sent, dies_on_sigint=True))
+    assert m.stop_own(STUB_ID) == "not_stopped"
+    assert alive(child), "the unproved member was signalled"
+    assert ("killpg", pgid, signal.SIGKILL) not in sent
+    assert m.quickstart_phase()["stop_failed"] is True
+    m._active = None                                # what the watcher does once the child has exited
+    phase = m.quickstart_phase()
+    assert phase["stop_failed"] is True and phase["stop_note"] == manager_module.TOOL_LEFT_RUNNING
+    assert m.last_stop_failed is not None           # the refusal outlives the stop
+
+
 @KINDS
 def test_stop_own_signals_only_its_own_proc_never_a_pid_from_a_file(kind, qs, runs_root, owned, sent):
     o = Own(qs, kind, stop_grace=0.5)
@@ -351,7 +393,8 @@ def stuck_slot(runs_root, kind, owned, sent, monkeypatch):
     groups, tools = [], []
     monkeypatch.setattr(manager_module, "_kill_group", groups.append)
     monkeypatch.setattr(manager_module, "kill_tool_groups",
-                        lambda run_dir, tools_, skip=frozenset(), pending=None: tools.append(run_dir) or [])
+                        lambda run_dir, tools_, skip=frozenset(), pending=None, *, started:
+                        tools.append(run_dir) or [])
     return SimpleNamespace(m=m, stub=stub, sleeper=sleeper, groups=groups, tools=tools)
 
 
@@ -885,7 +928,8 @@ def recorded_kills(monkeypatch) -> SimpleNamespace:
     groups, tools = [], []
     monkeypatch.setattr(manager_module, "_kill_group", groups.append)
     monkeypatch.setattr(manager_module, "kill_tool_groups",
-                        lambda run_dir, tools_, skip=frozenset(), pending=None: tools.append(run_dir) or [])
+                        lambda run_dir, tools_, skip=frozenset(), pending=None, *, started:
+                        tools.append(run_dir) or [])
     return SimpleNamespace(groups=groups, tools=tools)
 
 

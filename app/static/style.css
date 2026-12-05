@@ -263,6 +263,10 @@ td.empty { background: transparent !important; }
   border: 1px solid var(--rule-strong); border-radius: var(--r-sm); padding: .4rem .6rem;
   min-height: var(--control-h); transition: border-color .12s, box-shadow .12s; }
 .filters select, .input select { padding-right: 1.8rem; min-width: 11rem; }
+/* NEXT 582: a disabled field says so in the theme's own colours (the new-scan fields with nothing to offer) */
+.filters input:disabled, .filters select:disabled, .inputs input:disabled, .inputs select:disabled,
+.input select:disabled, .input input:not([type=checkbox]):disabled {
+  color: var(--steel); background: var(--ear); border-color: var(--rule); cursor: not-allowed; }
 .filters input:hover, .filters select:hover, .inputs input:hover, .inputs select:hover, .input select:hover { border-color: var(--steel); }
 .filters input:focus, .filters select:focus, .inputs input:focus, .inputs select:focus, .input select:focus {
   border-color: var(--signal); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 22%, transparent); }

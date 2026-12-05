@@ -459,20 +459,23 @@ def test_doctor_managed_site_with_an_old_ack_warns_only(acked, monkeypatch, caps
 
 # -- the judged range leaves by the network's own link (review S1) ----------------------------------
 
-def test_free_run_asks_the_route_of_both_ends(acked, monkeypatch):
+def test_free_run_asks_the_route_of_every_usable_address(acked, monkeypatch):
+    """NEXT 66b: every usable address is asked (ascending), not only the two ends, so a more-specific
+    route over a middle slice cannot leave by a path neither end shows."""
     asked = on_host(monkeypatch, texts(**A))
     seen = stub_pipeline(monkeypatch)
     assert cli.main(free_args()) == 0 and seen
-    assert asked == ["192.0.2.1", "192.0.2.254"]
+    assert asked == [f"192.0.2.{i}" for i in range(1, 255) if i != 10]      # .10 is this machine's own
 
 
-def test_free_run_own_address_is_not_a_probe_end(acked, monkeypatch):
-    """This machine's own address answers `local … dev lo`: the next address is asked instead."""
+def test_free_run_own_address_is_not_asked(acked, monkeypatch):
+    """This machine's own address answers `local … dev lo`: it is skipped; every other usable
+    address is asked."""
     asked = on_host(monkeypatch, texts(ip="192.0.2.1", gw="192.0.2.254"))
     ack(cli.load_site(SITE), ip="192.0.2.1", gw="192.0.2.254")
     seen = stub_pipeline(monkeypatch)
     assert cli.main(free_args()) == 0 and seen
-    assert asked == ["192.0.2.2", "192.0.2.254"]
+    assert asked == [f"192.0.2.{i}" for i in range(2, 255)]
 
 
 def test_free_run_more_specific_subnet_on_another_interface_refused(acked, monkeypatch, capsys):

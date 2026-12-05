@@ -308,11 +308,12 @@ def test_od2_a_unicast_answer_is_a_host():
 
 
 def test_od2_a_normal_run_with_the_scanner_inside_its_allowed_network_still_passes():
-    """Pen 2 Dec: the scanner's own address answers `local`; it is never asked, so the type check cannot refuse it."""
+    """Pen 2 Dec: the scanner's own address answers `local`; it is never asked, so the type check cannot refuse it.
+    NEXT 66b: every usable address is asked now (ascending), own .5 skipped."""
     import ipaddress
     asked = []
     assert authority._leaks(ipaddress.IPv4Network("192.0.2.0/24"), network(), ADDR, _kernel(asked)) == []
-    assert asked == ["192.0.2.1", "192.0.2.254"]
+    assert asked == [f"192.0.2.{i}" for i in range(1, 255) if i != 5]
     asked.clear()
     assert authority._leaks(ipaddress.IPv4Network("192.0.2.4/31"), network(), ADDR, _kernel(asked)) == []
     assert asked == ["192.0.2.4"]                                   # .5 is this machine's own: not asked

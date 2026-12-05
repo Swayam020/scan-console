@@ -421,7 +421,16 @@ def _term_as_ctrl_c(signum, frame):
     raise KeyboardInterrupt
 
 
+def _install_fault_dump() -> None:
+    """Test hook only (NEXT 573k): RENDER_KIT_FAULTHANDLER=1 makes SIGUSR1 dump every thread's stack to stderr
+    (the test's kit.out), so a kit that never reaches its finally says where it is. Off by default."""
+    if os.environ.get("RENDER_KIT_FAULTHANDLER"):
+        import faulthandler
+        faulthandler.register(signal.SIGUSR1, all_threads=True, chain=False)
+
+
 def main(argv=None) -> int:
+    _install_fault_dump()
     args = _parser().parse_args(argv)
     for port in (args.port, args.lan_port):
         if port == REFUSED_PORT:
@@ -474,16 +483,27 @@ def main(argv=None) -> int:
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN); signal.signal(signal.SIGINT, signal.SIG_IGN)   # a second stop never cuts close() short
         print("render kit: closing", flush=True)
-        if os.environ.get("RENDER_KIT_CLOSE_PAUSE"):     # test hook only (tests/test_next265_kit_term.py): a window for a 2nd stop
-            time.sleep(float(os.environ["RENDER_KIT_CLOSE_PAUSE"]))
+        if os.environ.get("RENDER_KIT_CLOSE_GATE"):      # test hook only (tests/test_next265_kit_term.py, NEXT 573k): the
+            sys.stdout.flush()                           # close window is an event, never a pause: the kit holds here
+            gate = os.environ["RENDER_KIT_CLOSE_GATE"]   # until the test has sent a 2nd stop inside it and opened the gate,
+            give_up = time.monotonic() + 120             # however loaded the box is; a test that never opens it cannot hang
+            while not os.path.exists(gate) and time.monotonic() < give_up:   # a suite (the exit gate's 120 s give-up)
+                time.sleep(0.01)
+            if not os.path.exists(gate):                 # one named line, so a stalled test says why close() ran early
+                print("render kit: RENDER_KIT_CLOSE_GATE was never opened within 120 s; closing anyway", flush=True)
         kit.close()
         if args.keep_root:
             print(f"render kit: stopped; its folder stays (--keep-root): {root}")
         else:                                             # NEXT 239: no p3-render-kit-* root left behind
             print(f"render kit: stopped; its folder {'removed' if remove_root(root) else 'NOT removed'}: {root}")
-        if os.environ.get("RENDER_KIT_EXIT_PAUSE"):      # test hook only (tests/test_next265_kit_term.py, NEXT 384a review MUST-2):
-            sys.stdout.flush()                           # the kit lives on after close(), so its fakes' orphan watch cannot have
-            time.sleep(float(os.environ["RENDER_KIT_EXIT_PAUSE"]))   # killed them yet: their death there is close()'s
+        if os.environ.get("RENDER_KIT_EXIT_GATE"):       # test hook only (tests/test_next265_kit_term.py, NEXT 384a MUST-2,
+            sys.stdout.flush()                           # NEXT 573): the kit lives on after close() until the test has seen
+            gate = os.environ["RENDER_KIT_EXIT_GATE"]    # "stopped" with it alive and the plant dead, so that death is
+            give_up = time.monotonic() + 120             # close()'s, never the plant's orphan watch; a test that never
+            while not os.path.exists(gate) and time.monotonic() < give_up:   # opens it must not hang a suite, as the
+                time.sleep(0.01)                         # fake engine's FAKE_POST_GATE (its 120 s give-up)
+            if not os.path.exists(gate):                 # NEXT 573 r1: one named line, so a stalled test says why the kit left
+                print("render kit: RENDER_KIT_EXIT_GATE was never opened within 120 s; exiting anyway", flush=True)
     return 0
 
 

@@ -2,7 +2,8 @@
 those alone (the guard enforces tags, rate and no callbacks).
 
 Pass A is the versioned A-recommended generic exposures/misconfig set plus the AI-service
-checks (scanengine.nuclei_pass_a.PASS_A_AI, which is what the AI ports AI1/AI2 are looked for with),
+checks (scanengine.nuclei_pass_a.PASS_A_AI, which is what the AI ports AI1/AI2 are looked for with) and the
+monitoring-API checks (PASS_A_MONITORING; NEXT 346/416: both run on every confirmed service, any port),
 with -stats so the
 up-front estimate (total_requests and requests/service) comes from this pass. Pass B is
 the templates for the tech httpx saw (scanengine.nuclei_pass_b, rule B-tech/v3, no -as but for PASSB-3): a call
@@ -801,7 +802,7 @@ def run(ctx: StageContext) -> StageResult:
         private_mkdir(ctx.run_dir / DEVICE_DIR, exist_ok=True)
 
     # Pass A's paths: one global list (today, and the scale fallback: main's full set), or under
-    # the split (A-recommended/v8) one list per call from the tech httpx saw on its URLs
+    # the split (webcarry.PASS_A_SPLIT_RULE) one list per call from the tech httpx saw on its URLs
     full_paths = pass_a_template_paths()
     if split_a:     # a call is never left with no -t: an empty selection is main's full set
         paths_of = {id(job): pass_a_template_paths(

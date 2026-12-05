@@ -4,8 +4,9 @@
 that run (scanengine/resolve.py:4-7): any IPv4 address it resolves to is probed even when no
 site file holds it (the CDN case) unless the resolver refuses it, and a refused address is never
 probed through that name — only the name is looked up in DNS (refusals resolve.py:134-150; an
-AAAA record is recorded, never probed: V6 resolve.py:25, :112). The report must say all of that,
-and keep the address target promise unchanged.
+AAAA answer is never probed and is kept as refused only where the name kept an IPv4: V6
+resolve.py:25, :112-121). The report must say all of that, and keep the address target promise
+unchanged.
 
 Made-up names and RFC 5737 addresses only; every resolver is injected, so no test asks DNS."""
 import inspect
@@ -127,7 +128,7 @@ def test_the_report_sentence_lists_every_reason_the_resolver_can_refuse():
         "must be updated (and this test)")
     # the ranges the sentence spells out: shrinking either set would make it claim refusals the
     # code no longer makes. PRIVATE is pinned as (network address, prefix length) pairs, as NEVER
-    # is: an integer middle /12 keeps the dotted form the publish identifier check refuses
+    # is: an integer middle /12 keeps out the dotted form the publish identifier check refuses
     # (resolve.py:36), and a narrowed block (10.0.0.0/8 -> /16) now fails here, not only a removal.
     assert {str(n) for n in resolve.NEVER} == {
         "0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "240.0.0.0/4"}

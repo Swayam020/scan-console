@@ -34,7 +34,7 @@ def _partial_ports(with_open=4):
                    "ports": StageState("partial", counts={"hosts": with_open, "with_open": with_open})})
 
 
-# --- L187: _counts_in's R29 share path: an unreadable ports.json keeps the recorded count ----------
+# --- _counts_in's R29 share path: an unreadable ports.json keeps the recorded count ----------
 
 @pytest.mark.parametrize("body", [
     "not json",                                            # ValueError (JSON decode)
@@ -65,7 +65,7 @@ def test_a_readable_ports_json_still_counts_only_confirmed_hosts(tmp_path):
     assert pipeline._counts_in("tls", state, ctx) == {"with_open": 1, "basis": "share"}
 
 
-# --- L215: _confirmed_or_none ----------------------------------------------------------------------
+# --- _confirmed_or_none ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("body", [
     "not json",
@@ -96,7 +96,7 @@ def test_confirmed_or_none_missing_file_is_none(tmp_path):
     assert pipeline._confirmed_or_none(_ctx(tmp_path)) is None
 
 
-# --- L142: the discover estimate: a context that cannot list its sweep has no estimate -------------
+# --- _counts_in's discover estimate: a context that cannot list its sweep has no estimate -------------
 
 def test_a_range_outside_scope_gives_no_discover_estimate(tmp_path):
     ctx = _ctx(tmp_path, target_range="198.51.100.0/30")     # scope.hosts: ValueError
@@ -115,7 +115,7 @@ def test_a_normal_sweep_still_counts_its_targets(tmp_path):
         "targets": 5}                                       # 192.0.2.0/29 has 6 hosts, less this machine (.6)
 
 
-# --- L831: _backstop's versions.json read: an unreadable file widens every cleared device -----------
+# --- _backstop's versions.json read: an unreadable file widens every cleared device -----------
 
 def _cleared(tmp_path, versions_marker=None, make_dir=False):
     ctx = _ctx(tmp_path)
@@ -165,3 +165,51 @@ def test_a_backed_clear_still_stays_clear(tmp_path):
     assert state.stages["versions"].counts["hv_backstop"] == 0
     assert state.auto_fragile == {}
     assert {r["verdict"] for r in state.hypervisor.values()} == {"cleared"}
+
+
+# --- L636: _tier_save: the record is best effort; a save failure never stops the run -------------
+
+class _SaveFails:
+    """The one method _tier_save calls. Raises what RunState.save really raises for a record it
+    cannot write (measured: a lock/set/bytes -> TypeError, >4300-digit int -> ValueError, a
+    circular/deep record -> RecursionError, a full or read-only disk -> OSError)."""
+
+    def __init__(self, error):
+        self.error = error
+        self.calls = []
+        self.fragile_tiers = None
+
+    def save(self, run_dir):
+        self.calls.append(run_dir)
+        raise self.error
+
+
+@pytest.mark.parametrize("error", [
+    OSError("No space left on device"),
+    TypeError("Object of type set is not JSON serializable"),
+    ValueError("Exceeds the limit (4300 digits) for integer string conversion"),
+    RecursionError("maximum recursion depth exceeded"),
+])
+def test_tier_save_swallows_a_save_failure(tmp_path, error):
+    ctx = _ctx(tmp_path)
+    state = _SaveFails(error)
+    pipeline._tier_save(state, ctx)                  # the old broad handler's outcome: no raise
+    assert state.calls == [ctx.run_dir]              # the save was tried, then the failure dropped
+
+
+def test_tier_none_survives_a_save_failure_and_keeps_the_error_record(tmp_path):
+    """The crash path: _tier_none is called from run_pipeline with no handler above it."""
+    ctx = _ctx(tmp_path)
+    state = _SaveFails(OSError("read-only filesystem"))
+    pipeline._tier_none(state, ctx, "no tier plan: the hand-off failed")
+    assert state.fragile_tiers == {"error": "no tier plan: the hand-off failed"}
+    assert state.calls == [ctx.run_dir]
+
+
+def test_tier_save_still_writes_a_good_record(tmp_path):
+    """The control: the normal save is the path the handler protects."""
+    ctx = _ctx(tmp_path)
+    state = _state({"discover": StageState()})
+    state.fragile_tiers = {"devices": []}
+    pipeline._tier_save(state, ctx)
+    assert json.loads((ctx.run_dir / "run.json").read_text())["fragile_tiers"] == {"devices": []}
