@@ -58,6 +58,7 @@ DEPENDS = {"ports": "discover", "versions": "ports", "smb": "ports", "web": "por
 
 
 def default_registry() -> dict:
+    """The stage name to run-function map the pipeline uses when no registry is given."""
     from scanengine.stages import discover, login, ports, smb, ssh, tls, versions, web, wazuh
     return {"discover": discover.run, "ports": ports.run, "versions": versions.run,
             "smb": smb.run, "web": web.run, "login": login.run, "tls": tls.run, "ssh": ssh.run,
@@ -90,6 +91,7 @@ POLL_S = 0.2                            # how often a post stage looks at Stop w
 
 
 def _attempt(stage, func) -> None:
+    """Run one stage and record its result; a Stop marks it stopped, a guard refusal or any error marks it failed (fail closed)."""
     try:
         result = func()
         stage.state, stage.reason, stage.counts = result.state, result.reason, result.counts
@@ -282,6 +284,8 @@ def _seconds(stage) -> int | None:
 
 def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
                  registry: dict | None = None) -> RunState:
+    """Run the stages in STAGE_ORDER, skipping any that is stopped, blocked, missing a dependency or over the time budget.
+    Each stage's state is saved as it goes; returns the final RunState."""
     registry = registry or default_registry()
     state.intensity = asdict(clamp_to_ceiling(ctx.intensity)[0])   # the first save below records it
     blocked = _apply_recorded(state, ctx)   # why the deep stages may not run, or None

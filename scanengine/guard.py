@@ -475,6 +475,8 @@ class Guard:
         self._run_halt: "str | None" = None     # T7b r1 (MINOR-2): the run-wide stop's first reason, set in _final_keep
 
     def vet(self, tool: str, args: list[str]) -> list[str]:
+        """Decide whether one tool call may run: refuses (Refused, audited) any call the allow-only grammar, scope or
+        fragile rules do not pass. Returns the full argv with the guard's limits injected."""
         try:
             final, targets, names = self._vet_args(tool, args)
         except Refused as exc:
@@ -1514,6 +1516,7 @@ class Guard:
             return {"error": self._tier_templates_error or TIER_NOT_MADE}
 
     def _tier_refuse(self, args, reason):
+        """Audit a refused tier call with its reason, then raise Refused."""
         self._audit({"result": "REFUSED", "tool": TIERNUCLEI, "args": args, "reason": reason})
         raise Refused(reason) from None
 
@@ -1763,12 +1766,14 @@ class Guard:
             raise
 
     def _health_on(self, args: list) -> None:
+        """Refuse (audited) any health check while fragile tiers are off (shadow mode); returns nothing when they are on."""
         if tiers.FRAGILE_TIERS_ON is not True:
             self._audit({"result": "REFUSED", "tool": HEALTH, "args": args,
                          "reason": "fragile tiers are off (shadow mode): no health check"})
             raise Refused("fragile tiers are off (shadow mode): no health check")
 
     def _health_refused(self, args: list, exc: Refused):
+        """Audit a refused health check, then raise Stopped if the run was stopped, else Refused with the same reason."""
         self._audit({"result": "REFUSED", "tool": HEALTH, "args": args, "reason": str(exc)})
         if isinstance(exc, _HvStopped):
             raise Stopped("run was stopped") from None
@@ -1869,6 +1874,7 @@ class Guard:
         return kind, https
 
     def _health_pair_vet(self, device, ip, port, kind) -> None:
+        """Refuse a port/kind pair not on the guard's read table, and a tls read when the pinned TLS context is unavailable."""
         if not tiers.table_allows(port, kind, device.ssh_named):
             raise Refused(f"{port} {kind}: not on the guard's read table")
         if kind == tiers.TLS or (kind == tiers.HTTP and port in tiers.TLS_THEN_HTTP_PORTS):
@@ -2144,6 +2150,7 @@ class Guard:
         # a call that names a host says which one, next to the address it was pinned to; a range
         # call's line keeps the keys it has always had. A call that ran says which slot it had,
         # and a call that held every slot of its family says so.
+        """Write the audit line for an allowed call: tool, final args, targets, and any host names, slot or exclusive flag."""
         extra = {"names": list(names)} if names else {}
         if slot is not None:
             extra |= {"slot": slot.index, "concurrent": slot.concurrent}
@@ -2657,6 +2664,7 @@ class Guard:
                      skip=running, failed=unreadable)
 
     def stop(self) -> None:
+        """Stop the run: mark it stopped, cancel queued calls, close in-flight sockets and kill every running process group."""
         with self._lock:
             self.stopped = True
             procs = list(self._procs)
@@ -2779,6 +2787,7 @@ def _is_seconds(value) -> bool:
 
 
 def _baseline_ok(base) -> bool:
+    """True only for a well-formed health baseline: a known read kind, a bool https flag valid for that kind, and a finite seconds value."""
     return (type(base) is HealthBaseline and type(base.kind) is str and base.kind in tiers.READ_KINDS
             and type(base.https) is bool and (not base.https or base.kind == tiers.HTTP) and _is_seconds(base.seconds))
 
@@ -2816,6 +2825,7 @@ def _deeper(new, old) -> bool:
 
 
 def _light_device_ok(device) -> bool:
+    """True only for a well-formed light-plan device: IPv4 literal addresses, a tuple of reads, and valid never/ssh-named port sets."""
     return (type(device) is LightDevice and type(device.ips) is tuple and bool(device.ips)
             and all(lightwire.ipv4_literal(x) for x in device.ips) and type(device.reads) is tuple
             and type(device.never) is frozenset and type(device.ssh_named) is frozenset
