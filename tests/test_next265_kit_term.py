@@ -107,6 +107,21 @@ def _dump_threads(kit: subprocess.Popen, out: Path, limit: float = 10.0) -> str:
     return out.read_text()
 
 
+def _proc_stat(pid: int) -> str:
+    """r1 M2: the kit's scheduler state and CPU time from /proc, so a stopped or starved kit (which cannot run its own
+    faulthandler) is told apart from a code wait (state S, and the SIGUSR1 dump then says where). Field 3 is the state;
+    fields 14+15 are utime+stime in clock ticks. The comm can contain spaces and ')', so parse after the last ')'."""
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text()
+    except OSError as exc:
+        return f"/proc/{pid}/stat unreadable ({exc.__class__.__name__})"
+    fields = raw[raw.rfind(")") + 2:].split()
+    if len(fields) < 13:
+        return f"/proc/{pid}/stat short ({raw!r})"
+    utime, stime = int(fields[11]), int(fields[12])
+    return f"/proc/{pid}/stat: state={fields[0]} utime={utime} stime={stime} cpu_ticks={utime + stime}"
+
+
 def _wait_for_plant_death(kit: subprocess.Popen, out: Path, plant: int, limit: float = HANG_S) -> tuple[str, str]:
     """The event this test is about (NEXT 573k): close() kills the plant while the kit is alive at its exit gate.
     Wait for it with a hang ceiling, never a speed bound, so a correct kit that a loaded box delays by tens of seconds
@@ -136,7 +151,8 @@ def test_a_signalled_kit_closes_and_takes_its_fakes(sig, twice, tmp_path):
     NEXT 573: after close() the kit is held at RENDER_KIT_EXIT_GATE, so the plant is checked while the kit lives and
     its death can only be close()'s, never its orphan watch.
     NEXT 573k: the wait is on that event (the plant dead, the kit alive), never on how fast the kit answers. In
-    board543 the kit was alive but not running for over 30 s (a full suite at load 50+ with the Spark backup), and a
+    board543 the text ended at the console line with no "closing" (most likely a kit alive but not running for over
+    30 s: a full suite at load 50+ with the Spark backup; the 40 s SIGSTOP render reproduces it exactly), and a
     correct close failed the old 30 s bound; the bound is now a named 120 s hang ceiling (the kit's own gate give-up),
     and on it the test sends SIGUSR1 so the kit's faulthandler writes every thread's stack into the failure."""
     env = {"RENDER_KIT_FAULTHANDLER": "1"}
@@ -163,7 +179,8 @@ def test_a_signalled_kit_closes_and_takes_its_fakes(sig, twice, tmp_path):
         # kit is held at RENDER_KIT_EXIT_GATE, so the plant's death here can only be close()'s.
         state, text = _wait_for_plant_death(kit, out, fakes[0])
         if state == "no-close":
-            text = _dump_threads(kit, out)
+            # r1 M2: a stopped or starved kit cannot run its faulthandler, so its /proc state and CPU time name it.
+            text = f"kit {_proc_stat(kit.pid)}\n" + _dump_threads(kit, out)
         assert state == "plant-dead", (state, text, kit.poll())
         assert kit.poll() is None, (text, kit.poll())     # the kit lived while its plant died (and lives now)
         gate.write_text("")                               # NEXT 573: release the held kit; it exits now
@@ -173,6 +190,7 @@ def test_a_signalled_kit_closes_and_takes_its_fakes(sig, twice, tmp_path):
             raise AssertionError(f"the kit did not exit within {HANG_S} s of its exit gate opening: "
                                  f"{_dump_threads(kit, out)}")
         text = out.read_text()
+        assert "RENDER_KIT_CLOSE_GATE was never opened" not in text, text   # r1 N1: the final text too, not only :158
         assert "render kit: stopped" in text, (text, kit.poll())
         assert "render kit: stopped; its folder removed" in text, text
         root = next(l.split("root ", 1)[1] for l in text.splitlines() if l.startswith("render kit: root "))

@@ -181,23 +181,39 @@ def test_a_slow_http_server_times_out_at_the_wall(serve):
 
 
 def test_a_status_line_dripped_past_the_wall_times_out(serve, monkeypatch):
-    """NEXT 573k: the wall is the injected clock and the server never completes the line until this test releases it,
-    so a starved read can only time out: a completed status line would mean a product that ignored its wall."""
+    """NEXT 573k (r1 MF1): the drip is the client's own — one non-newline byte per client read, keyed on the client
+    socket — so it outlasts any idle timeout and only the read's wall can end it. The wall is the injected clock (a
+    fixed number of reads), so a starved client cannot change the outcome. A correct read gives "timeout"; one that
+    ignored its wall keeps reading the drip to STATUS_CAP and gives "wrong_kind"."""
     monkeypatch.setattr(lightwire, "time", _Ticks())
     release = threading.Event()
+    conns = []
 
     def drip(srv, conn):
-        conn.sendall(b"HTTP/1.1 200 OO")                 # a line that is still coming when the wall fires
-        release.wait(60)                                 # no LF ever: the line cannot complete before the wall
+        conns.append(conn)
+        conn.sendall(b"X")                               # the first non-LF byte; the client's own reads drive the rest
+        release.wait(60)                                 # held until this test releases it; the read's wall ends it
 
     srv = serve(drip)
-    watchdog = threading.Timer(10.0, release.set)        # hang ceiling: a red test, never a hung suite
-    watchdog.start()
+    client = []
+    real_socket = lightwire._tcp_socket
+    monkeypatch.setattr(lightwire, "_tcp_socket", lambda: client.append(real_socket()) or client[-1])
+    real_recv = socket.socket.recv
+
+    def recv(sock, *args):
+        data = real_recv(sock, *args)
+        if data and client and sock is client[0] and conns:
+            try:
+                conns[0].sendall(b"X")                   # one byte per read: an idle timeout can never fire
+            except OSError:
+                pass
+        return data
+
+    monkeypatch.setattr(socket.socket, "recv", recv)
     try:
         a = lightwire.check(LOCAL, srv.port, "http", wall_s=0.5)
     finally:
         release.set()
-        watchdog.cancel()
     assert (a.ok, a.error) == (False, "timeout"), a
 
 

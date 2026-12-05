@@ -212,36 +212,39 @@ def test_tls_then_silence_is_a_timeout_within_the_wall(serve, monkeypatch):
 
 def test_a_slow_drip_is_cut_at_the_wall(serve, monkeypatch):
     """A server that drips its body is cut at the read's wall (its own clock, injected), not when its drip ends: the
-    status line and the first bytes are taken, the rest of the body is not. NEXT 573k: the drip runs until this test
-    releases it and a watchdog is the hang ceiling, so a starved read cannot outrun the drip; "the drip was still
-    running when exchange() returned" is the pin, never a count of a real-time drip."""
+    status line and the first bytes are taken, the rest of the body is not. NEXT 573k (r1 M3): the drip runs until
+    this test releases it, and a 60 s hang ceiling (the holds' class) records that it fired, so a starved read fails
+    by that named ceiling, never with a count of a real-time drip."""
     monkeypatch.setattr(hvwire, "time", _Ticks())
-    release, finished = threading.Event(), threading.Event()
+    release = threading.Event()
 
     def drip(s, conn):
         conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
-        try:
-            while not release.is_set():
-                try:
-                    conn.sendall(b"x")
-                except OSError:
-                    pass                       # the read is gone at its wall: keep dripping until the test releases
-                time.sleep(0.02)
-        finally:
-            finished.set()
+        while not release.is_set():
+            try:
+                conn.sendall(b"x")
+            except OSError:
+                pass                       # the read is gone at its wall: keep dripping until the test releases
+            time.sleep(0.02)
 
     srv = serve(drip)
-    watchdog = threading.Timer(10.0, release.set)      # hang ceiling: no wall means a red test, never a hung suite
+    fired = threading.Event()
+
+    def hang_ceiling():
+        fired.set()
+        release.set()
+
+    watchdog = threading.Timer(60.0, hang_ceiling)     # the holds' class: a named hang ceiling, never a pass bound
     watchdog.start()
     try:
         a = go(srv, wall_s=1.0)
-        still_dripping = not finished.is_set()          # the server had not stopped by itself when exchange() returned
     finally:
         release.set()
         watchdog.cancel()
+    assert not fired.is_set(), ("hang ceiling 60 s fired before exchange() returned: the read did not reach its 1 s "
+                                "wall (the drip was still running)")
     assert a.error == "timeout", a
     assert a.seconds <= 1.2, a.seconds                  # its own clock: the wall passed, no more than a step beyond
-    assert still_dripping, "the drip had stopped by the time exchange() returned"
 
 
 def test_a_partial_body_is_incomplete(serve):

@@ -232,8 +232,9 @@ def test_an_ssh_port_that_closes_at_once_is_no_answer(serve):
     assert a.error == "no_banner" and a.answered is False, a
 
 
-def test_a_partial_banner_at_the_wall_is_kept_and_answered(serve):
-    release = threading.Event()
+def test_a_partial_banner_at_the_wall_is_kept_and_answered(serve, monkeypatch):
+    monkeypatch.setattr(lightwire, "time", _Ticks())     # r1 M1: its own clock, so a client stalled after connect
+    release = threading.Event()                          # cannot spend the wall before the partial banner is read
 
     def partial(srv, conn):
         conn.sendall(b"SSH-2.0-slow")
@@ -333,40 +334,46 @@ class _RecordTimeouts:
 def test_a_slow_http_server_hits_the_wall_clock(serve, monkeypatch):
     """A server that never ends its headers is cut at the read's wall clock with its status line already taken
     (answered, no status yet), not when the server finally stops. NEXT 573 r1: the server drips until this test
-    releases it (a read whose wall is broken ends red at the watchdog instead of hanging the suite), and the fake
-    wall is long enough that a server thread stalled for seconds before its first byte cannot fail the read."""
+    releases it (a read whose wall is broken ends red at the hang ceiling instead of hanging the suite), and the fake
+    wall is long enough that a server thread stalled for seconds before its first byte cannot fail the read.
+    NEXT 573k (r1 M3, the same pattern): the ceiling is 60 s (the holds' class) and records that it fired, so a
+    starved read fails by that named ceiling, never with a count of a real-time drip."""
     monkeypatch.setattr(lightwire, "time", _Ticks())
-    release, finished = threading.Event(), threading.Event()
+    release = threading.Event()
 
     def drip(srv, conn):
         srv.read_request(conn)
         conn.sendall(b"HTTP/1.1 200 OK\r\n")
-        try:
-            while not release.is_set():
-                try:
-                    conn.sendall(b"X")
-                except OSError:
-                    pass                       # the read is gone at its wall: keep dripping until the test releases
-                time.sleep(0.02)
-        finally:
-            finished.set()
+        while not release.is_set():
+            try:
+                conn.sendall(b"X")
+            except OSError:
+                pass                       # the read is gone at its wall: keep dripping until the test releases
+            time.sleep(0.02)
 
     srv = serve(drip)
-    watchdog = threading.Timer(10.0, release.set)      # hang ceiling: no wall means a red test, never a hung suite
+    fired = threading.Event()
+
+    def hang_ceiling():
+        fired.set()
+        release.set()
+
+    watchdog = threading.Timer(60.0, hang_ceiling)     # the holds' class: a named hang ceiling, never a pass bound
     watchdog.start()
     try:
         a = lightwire.read(LOCAL, srv.port, "http", wall_s=6.0)
-        still_dripping = not finished.is_set()          # the server had not stopped by itself when read() returned
     finally:
         release.set()
         watchdog.cancel()
+    assert not fired.is_set(), ("hang ceiling 60 s fired before read() returned: the read did not reach its 6 s "
+                                "wall (the drip was still running)")
     assert a.error == "timeout" and a.answered is True and a.status is None, a
     assert a.seconds <= 6.2, a.seconds                 # its own clock: the wall passed, no more than a step beyond
-    assert still_dripping, "the server had stopped dripping by the time read() returned"
 
 
-def test_a_slow_body_at_the_wall_keeps_the_status(serve):
-    release = threading.Event()
+def test_a_slow_body_at_the_wall_keeps_the_status(serve, monkeypatch):
+    monkeypatch.setattr(lightwire, "time", _Ticks())     # r1 M1: its own clock, so a client stalled after connect
+    release = threading.Event()                          # cannot spend the wall before the status and body are read
 
     def drip(srv, conn):
         conn.sendall(b"HTTP/1.1 200 OK\r\nServer: s\r\nContent-Length: 1000\r\n\r\n<title>T</title>")
@@ -374,7 +381,7 @@ def test_a_slow_body_at_the_wall_keeps_the_status(serve):
 
     srv = serve(drip)
     try:
-        a = lightwire.read(LOCAL, srv.port, "http", wall_s=0.5)
+        a = lightwire.read(LOCAL, srv.port, "http", wall_s=0.5)   # its own clock: the status is read before it fires
     finally:
         release.set()
     assert (a.error, a.status, a.server, a.title) == ("timeout", 200, "s", "T"), a
@@ -904,8 +911,8 @@ def test_a_syn_dropping_listener_ends_at_the_wall(monkeypatch):
 
 def test_the_handshake_is_capped_by_the_wall(serve, monkeypatch):
     """MINOR-1 (mutant M4): a silent TLS peer with the default handshake_s and wall_s=1 ends in about 1 s. NEXT 573k:
-    the peer reads the hello and then holds the connection until this test releases it, so the wall ends the handshake,
-    never a server close, however loaded the box is."""
+    the peer reads nothing and holds the connection until this test releases it (a server read's own 5 s timeout could
+    close first, so it does not read), and the wall ends the handshake, never a server close, however loaded."""
     monkeypatch.setattr(lightwire, "time", _Ticks())     # NEXT 573: its own clock, not a real 1.5 s bound
     release = threading.Event()
 
