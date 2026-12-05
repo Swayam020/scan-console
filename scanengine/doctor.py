@@ -429,7 +429,7 @@ def _siem_check(site: Site, siem_agents) -> Check | None:
         return None
     try:
         rows = siem_agents()
-    except Exception as exc:                        # its sentence, verbatim, in the gap's frame
+    except Exception as exc:                        # its sentence, verbatim, in the gap's frame; broad: whatever the SIEM agent probe raises becomes its gap sentence
         return Check("siem", False, SIEM_GAP.format(kind=site.siem_type, error=exc),
                      _siem_fix(site), False)
     agents, dropped = _agent_rows(rows)
@@ -457,7 +457,7 @@ def _analyst_check(site: Site, analyst_probe) -> Check | None:
     url = site.analyst.url
     try:
         answer = analyst_probe()
-    except Exception as exc:
+    except Exception as exc:  # broad: whatever the analyst probe raises becomes its advisory
         if any(code in str(exc) for code in UNSUPPORTED_ANSWERS):
             return Check("analyst", True, f"{url}: {MODELS_UNSUPPORTED}", "", False)
         return Check("analyst", False, f"{ANALYST_ADVISORY}: {exc}",

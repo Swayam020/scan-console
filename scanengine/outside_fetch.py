@@ -177,7 +177,7 @@ def _flags(root: Path, rel: str, allow: dict[str, str]) -> tuple[set[str], set[s
         return hosts, set(), False
     try:
         rules = template_safety.unsafe_reasons(data, root, path)
-    except Exception:                       # one template's walk must not refuse every call: it is excluded instead
+    except Exception:                       # one template's walk must not refuse every call: it is excluded instead; broad: one template's safety walk must not refuse every call; it is excluded instead
         rules = {"unknown"}
     if rules and template_safety.lifted(rel, path, allow):
         return hosts, set(), True

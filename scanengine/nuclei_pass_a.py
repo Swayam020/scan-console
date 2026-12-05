@@ -369,7 +369,7 @@ def hosts_of_template(data, path: Path) -> set[str]:
         return {UNREADABLE}                        # UNREADABLE itself, or a list/scalar document
     try:
         return _hosts_of(data, path)
-    except Exception:                              # NEXT 123 NEW-4: a RecursionError, or anything else, in ONE template's walk
+    except Exception:                              # NEXT 123 NEW-4: a RecursionError, or anything else, in ONE template's walk; broad: one template's host walk must never refuse every nuclei call of every run
         return {UNREADABLE}                        # excludes that template; it must not refuse every nuclei call of every run
 
 

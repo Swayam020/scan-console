@@ -158,7 +158,7 @@ def stream_import_epss_csv(fp, store: VulnStore) -> tuple[int, str | None, str |
                 f"epss csv has {len(seen)} distinct usable score rows, fewer than half the "
                 f"{held} rows the store already holds; refusing it")
         store.commit_batch()
-    except Exception:
+    except Exception:  # broad: roll back the batch on any failure, then re-raise
         store.rollback_batch()
         raise
     return rows_written, model_version, score_date
@@ -211,7 +211,7 @@ def fetch_epss(
         store.set_meta(meta)
         store.set_feed_check("epss", datetime.now(timezone.utc).isoformat())
         store.commit_batch()
-    except Exception:
+    except Exception:  # broad: roll back the batch, remove the feed, then re-raise
         store.rollback_batch()
         dest.unlink(missing_ok=True)
         raise

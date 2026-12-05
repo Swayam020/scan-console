@@ -111,7 +111,7 @@ def _signature_ids(rules_yml: Path) -> frozenset:
     table, which `fragile_ok` may name; an id outside them refuses the entry (never a silent no-op). Unreadable: none (fails closed)."""
     try:
         return frozenset(s.id for s in rules_mod.load(rules_yml).fragile)
-    except Exception:
+    except Exception:  # broad: an unreadable fragile table fails closed to none
         return frozenset()
 
 
@@ -455,7 +455,7 @@ def timeline(devices: list[dict], *, ready, fragile_judged: bool, rules: list[Li
                     seen, role, hit = view, _UNSET, _UNSET      # a new view: its rule hits are found afresh
                 h, role, hit = _hint_with(view, frozenset(done), st, role, hit, rules=rules, role_rules=role_rules,
                                           smb_in_run=smb_in_run, auto_fragile=auto_fragile, site_fragile=site_fragile)
-            except Exception:        # odd data in one device: no new hint at this stage, never a feed failure
+            except Exception:        # odd data in one device: no new hint at this stage, never a feed failure; broad: odd data in one device gives no new hint, never a feed failure
                 h, seen = None, None
             if h is not None and (last is None or (h["rule"], h["label"]) != (last["rule"], last["label"])):
                 steps.append((st, h))

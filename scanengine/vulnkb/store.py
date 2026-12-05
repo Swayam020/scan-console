@@ -415,7 +415,7 @@ class VulnStore:
                 db.execute("INSERT INTO feed_checks (feed, checked_at) VALUES (?, ?)",
                            (FEED_CHECKS_SINCE, datetime.now(timezone.utc).isoformat()))
             db.commit()
-        except BaseException:
+        except BaseException:  # broad: roll back the open transaction on any failure, then re-raise
             if db.in_transaction:
                 db.execute("ROLLBACK")
             raise
@@ -454,7 +454,7 @@ class VulnStore:
                     (meta.feed, meta.source_url, at, etag, last_modified))
             else:
                 self._db.execute("DELETE FROM validators WHERE feed = ?", (meta.feed,))
-        except BaseException:
+        except BaseException:  # broad: roll back our batch on any failure, then re-raise
             if own:
                 self.rollback_batch()
             raise

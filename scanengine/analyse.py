@@ -71,7 +71,7 @@ def _devices_and_rules(run_dir: Path, config_dir: Path, scope: Scope, devices, s
     before = [(d, d.get("role_likely")) for d in devices]
     try:
         earlier_roles.assign(devices, run_dir, port_hint_rules=earlier_roles.port_hint_ids(likely))
-    except Exception:                                    # review abffe205 M2: the lookback never fails analyse; every label as before it
+    except Exception:                                    # review abffe205 M2: the lookback never fails analyse; every label as before it; broad: the lookback never fails analyse
         for d, lk in before:
             d.pop("role_likely", None)
             if lk is not None:
@@ -81,7 +81,7 @@ def _devices_and_rules(run_dir: Path, config_dir: Path, scope: Scope, devices, s
     before = [(d, {k: d.get(k) for k in ("role_likely", "gateway", "brand")}) for d in devices]
     try:
         devicewords.apply(devices, record)
-    except Exception:
+    except Exception:  # broad: display words only: a failure leaves every device as it was
         for d, kept in before:
             for k, v in kept.items():
                 d.pop(k, None)
@@ -107,19 +107,19 @@ def _findings_pipeline(devices, ruleset, run_dir: Path, scope: Scope,
     try:
         findings = eol.apply(findings, devices, run_dir, record.get("started"))
         eol_notes = []
-    except Exception as exc:                              # review r0 M1: any failure says the check was not done, analyse goes on
+    except Exception as exc:                              # review r0 M1: any failure says the check was not done, analyse goes on; broad: the EOL check is named not done; analyse goes on
         eol_notes = [f"end-of-life check not done: {type(exc).__name__}"]
     # NEXT 409 (CAM-DEFLOGIN-1N): a vendor default login that opened the device's own page, from the
     # login stage's login.json; its not-checked words join the warnings, like the end-of-life notes
     try:
         findings, login_notes = loginread.apply(findings, devices, run_dir)
-    except Exception as exc:                              # same rule as eol: says not done, analyse goes on
+    except Exception as exc:                              # same rule as eol: says not done, analyse goes on; broad: the default-login check is named not done; analyse goes on
         login_notes = [f"default-login check not done: {type(exc).__name__}"]
     # NEXT 417: a shared SSH host key on 3+ devices, or on 2 with different names; after 401's merge
     try:
         findings = sharedkey.apply(findings, devices)
         sharedkey_notes = []
-    except Exception as exc:                          # same rule as eol and loginread: says not done, analyse goes on
+    except Exception as exc:                          # same rule as eol and loginread: says not done, analyse goes on; broad: the shared-key check is named not done; analyse goes on
         sharedkey_notes = [f"shared host key check not done: {type(exc).__name__}"]
     findings = sorted(findings, key=lambda f: rules.SEVERITIES.index(f["severity"]))
     return findings, web_kev_notes, eol_notes, login_notes, sharedkey_notes, cert_notes

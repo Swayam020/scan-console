@@ -346,7 +346,7 @@ def _write(f: Path, text: str) -> Path:
             out.write(text)
             out.flush()
             os.fsync(out.fileno())
-    except BaseException:
+    except BaseException:  # broad: remove the temp file on any failure, then re-raise
         Path(tmp).unlink(missing_ok=True)
         raise
     return Path(tmp)
@@ -453,7 +453,7 @@ def acknowledge(site: Site, network: Network, *, token: str, now: datetime) -> A
             "by_user": entry.by_user, "on_host": entry.on_host,
             "statement_sha256": ack.statement_sha256, "checksum": ack.checksum})
         os.replace(tmp, f)
-    except BaseException:
+    except BaseException:  # broad: remove the temp file on any failure, then re-raise
         tmp.unlink(missing_ok=True)
         raise
     return ack

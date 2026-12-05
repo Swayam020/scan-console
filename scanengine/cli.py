@@ -344,7 +344,7 @@ def _redetect_env(site: Site, now: datetime, infos: dict) -> None:
     try:
         environment.write(site.dir, environment.detect(site, _host_probes(), now=now,
                                                        tools_infos=infos))
-    except Exception:                         # noqa: BLE001 - an annotation, not a gate; see above
+    except Exception:                         # noqa: BLE001 - an annotation, not a gate; see above; broad: an annotation, not a gate: a descriptor failure never refuses the run
         pass
 
 
@@ -793,7 +793,7 @@ def cmd_rebuild(args) -> int:
             # one would be; an unreadable versions.xml leaves the versions.json that is there
             try:
                 versions.derive(run_dir)
-            except Exception as exc:                          # noqa: BLE001 - half-written tool output
+            except Exception as exc:                          # noqa: BLE001 - half-written tool output; broad: half-written tool output: warns and keeps versions.json
                 print(f"scan: warning: versions.xml not re-derived ({exc}); kept versions.json",
                       file=sys.stderr)
         if finished is None:
@@ -824,7 +824,7 @@ def _analyse(run_dir: Path, site: Site, scope, table: dict, target_range: str,
         analyse(run_dir, CONFIG, scope, table, target_range, profile,
                 site_rules=site.rules_file(), coverage=site.coverage,
                 scope_sha256=scope_sha256(site.dir), exceptions=items, today=date.today())
-    except Exception as exc:                            # noqa: BLE001 - a torn artefact of the run
+    except Exception as exc:                            # noqa: BLE001 - a torn artefact of the run; broad: a torn artefact of the run: analysis failed, never a crash
         print(f"scan: analysis failed ({type(exc).__name__}: {exc})", file=sys.stderr)
         return False
     return True
@@ -871,7 +871,7 @@ def _vulns_step(run_dir: Path, scope, oui_table: dict, only: frozenset | None = 
     started = now_iso()
     try:
         load = loadavg.snapshot()
-    except Exception:                   # noqa: BLE001 — a load read must never stop the lookup
+    except Exception:                   # noqa: BLE001 — a load read must never stop the lookup; broad: a load read must never stop the lookup
         load = {}
     devices = samehost.merge(inventory.build(run_dir, oui_table, scope, cdn.load(CONFIG / "cdn.yml")))   # NEXT 401: as analyse
     if only is not None:
@@ -1752,7 +1752,7 @@ def _scan_link(iface: str | None) -> dict | None:
     never stops a run (the same doctrine as the environment detection)."""
     try:
         return environment.scan_link(iface, _host_probes())
-    except Exception:
+    except Exception:  # broad: a host that will not answer never stops a run
         return None
 
 

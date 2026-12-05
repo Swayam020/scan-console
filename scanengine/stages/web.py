@@ -1063,7 +1063,7 @@ def run(ctx: StageContext) -> StageResult:
                 try:
                     for future in as_completed(futures):
                         future.result()
-                except BaseException:   # a refusal or a stop: no further call anywhere, then raise
+                except BaseException:   # broad: a refusal or a stop aborts every call, then re-raises
                     abort.set()
                     for future in futures:
                         future.cancel()

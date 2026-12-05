@@ -47,7 +47,7 @@ def _select(entries, tier, maker, product_ids, earned):
     for entry in entries:
         try:
             reading = TemplateEntry(*(getattr(entry, name) for name in TEMPLATE_FIELDS))
-        except Exception:
+        except Exception:  # broad: one unreadable entry (any internal error) is dropped, never the whole tier
             continue                                # fail closed: an entry that cannot be read is dropped
         if entry_allowed(reading, tier, maker, ids, earned=earned) is True:
             (first if reading.kev is True else then).append((entry, reading.path))
@@ -65,5 +65,5 @@ def select(entries, *, tier, maker, product_ids, earned) -> tuple:
     """The batches of tier templates one device gets (module doc). Never raises: anything it cannot read gives ()."""
     try:
         return _select(entries, tier, maker, product_ids, earned)
-    except Exception:
+    except Exception:  # broad: never raises: an unreadable selection gives no templates
         return ()

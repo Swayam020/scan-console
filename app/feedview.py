@@ -356,7 +356,7 @@ class FileMemo:
         else:
             try:
                 events = compute()
-            except Exception:                    # never a feed failure: the Stop UI reads this feed
+            except Exception:                    # never a feed failure: the Stop UI reads this feed; broad: a feed view degrades per source, never breaks the feed
                 events = hit[1] if hit is not None else []
             else:
                 with self._lock:
@@ -751,7 +751,7 @@ def _rules_without_products(sites_path: Path, site: str) -> tuple[frozenset, fro
     own = Path(sites_path) / site / "rules.yml"
     try:
         rs = rules_mod.load_layers(PRODUCT_RULES, own if own.is_file() else None)
-    except Exception:
+    except Exception:  # broad: an unreadable rules file gives no held roles, never breaks the feed
         return frozenset(), frozenset()
     if rs.errors:
         return frozenset(), frozenset()
@@ -791,11 +791,11 @@ def _role_hint_events(memo: FileMemo, run_dir: Path, status: dict, stages: dict,
     def load():
         try:
             table, _ = likely_roles.load(LIKELY_TABLE)        # the entries analyse would use
-        except Exception:
+        except Exception:  # broad: an unreadable table gives no hints, never breaks the feed
             table = []
         try:
             role_rules = rules_mod.load_layers(PRODUCT_RULES, own if own.is_file() else None).roles
-        except Exception:
+        except Exception:  # broad: an unreadable rules file gives no T3, never breaks the feed
             role_rules = None                                  # no T3; the T2 hint stays
         return table, role_rules
 
@@ -806,13 +806,13 @@ def _role_hint_events(memo: FileMemo, run_dir: Path, status: dict, stages: dict,
         to it, so equal views give equal hints (r3, review 4dd79ada SHOULD-1). One that will not strip is compared whole."""
         try:
             return likely_roles.strip(d, done)
-        except Exception:
+        except (TypeError, ValueError, AttributeError):  # a device that will not strip is compared whole
             return d
 
     def site_fragile():
         try:
             return load_site(site, Path(sites_path)).scope().fragile
-        except Exception:
+        except Exception:  # broad: an unreadable site gives no fragile list, never breaks the feed
             return None
 
     def compute():

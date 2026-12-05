@@ -343,7 +343,7 @@ def decide(device: dict, signatures, ruleset: RuleSet, *, hv_confirmed=False, fo
         earned = [(s, t) for s in sigs if (t := _earns(table[s], device, ruleset, hv_confirmed)) is not None]
     except TierError:
         raise
-    except Exception as exc:                # a device record this cannot read: never a guess
+    except Exception as exc:                # a device record this cannot read: never a guess; broad: a device record the tiering cannot read is left alone, never a guess
         return _forced(f"left alone: the device could not be judged ({type(exc).__name__})")
     if not earned:
         return Decision(TRULY_FRAGILE, 4, "truly fragile: no signature earned a deeper tier", True)
@@ -683,7 +683,7 @@ def entry_allowed(entry, tier, maker, product_ids, *, earned) -> bool:
         if vendor is None or not (vendor in vendors or (vendor, product) in pairs):
             return False
         return kev or (tier == INFRASTRUCTURE and severity in DEEP_SEVERITIES)
-    except Exception:
+    except Exception:  # broad: never raises once called: any internal error refuses the template (never a guess)
         return False
 
 
@@ -751,7 +751,7 @@ def earning_class(device, signatures, ruleset, decision, *, hv_confirmed=False) 
             return None
         (cls,) = classes
         return cls if type(cls) is str and CLASS_TIER.get(cls) == decision.tier else None
-    except Exception:
+    except Exception:  # broad: fail closed: an unreadable class gives no decision
         return None
 
 
@@ -762,7 +762,7 @@ def promoted_class(pattern, tier) -> str | None:
             return None
         row = PRODUCTS.get(pattern)
         return row.cls if row is not None and CLASS_TIER.get(row.cls) == tier else None
-    except Exception:
+    except Exception:  # broad: fail closed: any internal error gives no class
         return None
 
 
@@ -782,5 +782,5 @@ def template_basis(tier, earned, product_ids) -> bool:
             if row is None or row.cls != earned:
                 return False
         return True
-    except Exception:
+    except Exception:  # broad: never raises: any internal error refuses the basis
         return False
