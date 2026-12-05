@@ -35,9 +35,10 @@ TAKE_OUT = "it is not one host on the link: take it out of scope.allow"
 # NEXT 66b: the widest range a free run can reach _leaks with is a /22 (1024 addresses: propose narrows
 # anything wider, scopeprop.MAX_PROPOSED_PREFIX). Above this a direct caller is refused, never sampled.
 MAX_ROUTE_ASKS = 1024
-# NEXT 66b r1 (safety review MINOR 2): each host read an `ip -4 route get` ask starts is bounded, and
-# so is the whole sweep; either timeout REFUSES the run (fail closed) with its own line, never a pass.
-ROUTE_ASK_TIMEOUT_S = 2
+# NEXT 66b r2 (66B-R2): the r1 per-ask 2 s bound measured how fast a loaded host starts the `ip`
+# process, not the route, and refused a good run on a busy box (suite d90640cc). There is ONE bound
+# now, on the whole sweep; each ask gets the time left in it, so a slow start does not refuse while a
+# hung ask still does (fail closed, with its own line, never a pass).
 ROUTE_SWEEP_DEADLINE_S = 60
 NO_AUTHORITY = ("no engagement and no acknowledgement: run scan quickstart --site {site} "
                 "(free/internal) or pass --engagement ID")
@@ -94,19 +95,22 @@ def from_acknowledgement(ack: Acknowledgement, network: Network, scope: Scope,
 
 
 class RouteTimeout(Exception):
-    """`ip -4 route get` did not answer within ROUTE_ASK_TIMEOUT_S: `_leaks` refuses the run at that
-    address (NEXT 66b r1). An exception, not a pass and not a "no route" answer: a timeout says
-    nothing about the route, so it can only close the gate."""
+    """`ip -4 route get` did not answer within the time it was given: the time left in the sweep's
+    ROUTE_SWEEP_DEADLINE_S budget, which `_leaks` refuses the run at that address for (NEXT 66b r1;
+    bounded by the one sweep budget since r2). An exception, not a pass and not a "no route" answer:
+    a timeout says nothing about the route, so it can only close the gate."""
 
 
-def route_get(ip: str, run=hostnet.run) -> str:
+def route_get(ip: str, timeout: float = ROUTE_SWEEP_DEADLINE_S, run=hostnet.run) -> str:
     """The kernel's answer to `ip -4 route get IP` (already on hostnet's allow-list); "" when it
-    cannot be asked, which `_leaks` reads as no interface: a refusal, never a pass. An answer that
-    does not come back within ROUTE_ASK_TIMEOUT_S raises RouteTimeout: subprocess.TimeoutExpired is
-    not an OSError, so it is caught by its own name (NEXT 66b r1, safety review MINOR 2)."""
+    cannot be asked, which `_leaks` reads as no interface: a refusal, never a pass. The sweep hands
+    it the time left in its one ROUTE_SWEEP_DEADLINE_S budget (NEXT 66b r2; the default is the whole
+    budget, for a direct caller); an answer that does not come back within `timeout` raises
+    RouteTimeout: subprocess.TimeoutExpired is not an OSError, so it is caught by its own name
+    (NEXT 66b r1, safety review MINOR 2)."""
     try:
         return hostnet.host_text(run(["ip", "-4", "route", "get", ip], capture_output=True,
-                                     timeout=ROUTE_ASK_TIMEOUT_S).stdout)
+                                     timeout=timeout).stdout)
     except subprocess.TimeoutExpired:
         raise RouteTimeout(ip) from None
     except OSError:
@@ -135,7 +139,7 @@ def _usable_ips(allowed: ipaddress.IPv4Network, own: set[str],
 
 
 def _leaks(allowed: ipaddress.IPv4Network, network: Network, addr_text: str,
-           ask_route: Callable[[str], str]) -> list[str]:
+           ask_route: Callable[[str], str] | None = None) -> list[str]:
     """Why part of `allowed` would not leave by `network`'s own link, or []:
 
     - another interface of this machine is on the very same network (a docked laptop: wired and
@@ -155,10 +159,14 @@ def _leaks(allowed: ipaddress.IPv4Network, network: Network, addr_text: str,
     Cost, once per free run (and per `scan doctor --site`): 253 `ip -4 route get` calls for a /24
     that is the link itself, 1.1-1.5 s measured on the VM, and up to 1024 for the widest /22
     narrowed inside a wider link (4.5-6.3 s); a range above MAX_ROUTE_ASKS addresses is refused
-    without asking any (never a sample). Each host read an ask starts is bounded by
-    ROUTE_ASK_TIMEOUT_S (on Linux the ask is one `ip`; on macOS two, `route -n get` and a full
-    `ifconfig`), and the whole sweep by ROUTE_SWEEP_DEADLINE_S: a timeout refuses the run with its
-    own line, never a pass (r1 minor 2). The macOS path is unmeasured on a laptop (r1 minor 3). The
+    without asking any (never a sample). The whole sweep has ONE budget, ROUTE_SWEEP_DEADLINE_S:
+    each ask gets the time left in it (on Linux the ask is one `ip`; on macOS two, `route -n get`
+    and a full `ifconfig`), with no time left the run is refused before asking, and an ask that
+    does not answer in its time refuses the run with its own line, never a pass (r1 minor 2; r2:
+    the r1 per-ask 2 s bound measured process start, not the route, and refused a good run on a
+    loaded host). An injected `ask_route` (a test's stand-in) is answered without a budget; the
+    default `route_get` is the ask the sweep budgets. The macOS path is unmeasured on a laptop
+    (r1 minor 3). The
     gate is a per-address answer at one moment: a route changed between the gate and the probes is
     not re-read (TOCTOU).
     Residuals (r1 nit 7, pre-existing): `ip -4 route get X` is asked without `from <scanner_ip>`, so
@@ -191,11 +199,14 @@ def _leaks(allowed: ipaddress.IPv4Network, network: Network, addr_text: str,
                 f"check asks: {NARROW}"]
     started = time.monotonic()
     for ip in _usable_ips(allowed, set(attached), own):     # never this machine's own address (they answer `local`)
-        if time.monotonic() - started >= ROUTE_SWEEP_DEADLINE_S:
+        remaining = ROUTE_SWEEP_DEADLINE_S - (time.monotonic() - started)
+        if remaining <= 0:                             # no time left: refuse before asking (r2)
             return [f"route check took longer than {ROUTE_SWEEP_DEADLINE_S:g} s: {NARROW}"]
         try:
-            route = parse_route_get(ask_route(ip))
-        except RouteTimeout:                           # a hung `ip`: never a pass (r1 minor 2)
+            # the default ask gets the time left in the one budget (a slow start on a loaded host
+            # is not a refusal); a test's stand-in answers 1-arg, as it always has
+            route = parse_route_get(route_get(ip, remaining) if ask_route is None else ask_route(ip))
+        except RouteTimeout:                           # a hung `ip`: never a pass (r1 minor 2, r2 budget)
             return [f"route check timed out at {ip}: {NARROW}"]
         if route is None:
             return [f"the kernel gave no route for {ip} in {allowed}: {NARROW}"]
@@ -241,8 +252,9 @@ def attached_network(scope: Scope, site: Site,
         return None, [f"scope.allow's {allowed} is on more than one of this machine's networks "
                       f"({', '.join(n.cidr for n in holding)}): one network per scan for now"]
     (network,) = holding
-    # route_get is looked up now, so a test's patch of `authority.route_get` is the one asked
-    leaks = _leaks(allowed, network, addr_text, ask_route or route_get)
+    # None: `_leaks` asks the default route_get, looked up on every ask, so a test's patch of
+    # `authority.route_get` is the one asked, and each ask is handed the time left in the budget
+    leaks = _leaks(allowed, network, addr_text, ask_route)
     if leaks:
         return None, leaks
     return network, []
@@ -254,7 +266,8 @@ def free_authority(site: Site, scope: Scope, now: datetime,
                    ) -> tuple[Authority | None, list[str]]:
     """A free run's authority, or every line that stops it (None, problems). `scope` is the run's
     own Scope; `read_host` the three `ip -4` texts (default `scopeprop.read_host`, looked up now);
-    `ask_route` one `ip -4 route get IP` answer (default `route_get`, looked up now)."""
+    `ask_route` one `ip -4 route get IP` answer (default `route_get`, looked up on every ask and
+    handed the time left in the sweep's budget)."""
     refusal = authorisation.site_refusal(site)
     if refusal:
         return None, [refusal]                       # the template, or a managed site [R:M6]

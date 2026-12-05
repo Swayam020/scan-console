@@ -9,9 +9,11 @@ LINK's own network and broadcast addresses are skipped, and when scope.allow is 
 link, its own two edge addresses ARE hosts on the link and are asked too (r1 must-fix 1: a /32 or /31
 --range or a resolved name can target them). The first offending address stops the sweep and names
 itself with its dev and via in the NARROW sentence, and a range above authority.MAX_ROUTE_ASKS
-addresses is refused without asking any address (never a sample). Each ask is bounded by
-ROUTE_ASK_TIMEOUT_S and the sweep by ROUTE_SWEEP_DEADLINE_S; either timeout refuses the run with its
-own line (r1 minor 2), never a pass. The measured cost is in authority._leaks' docstring.
+addresses is refused without asking any address (never a sample). The sweep has ONE budget,
+ROUTE_SWEEP_DEADLINE_S (r2: the r1 per-ask 2 s bound measured how fast a loaded host starts `ip`,
+not the route, and refused a good run): each ask gets the time left in it, with none left the run
+is refused before asking, and a hung ask refuses the run with its own line, never a pass. The
+measured cost is in authority._leaks' docstring.
 
 RFC 5737 addresses and RFC 7042 MACs only; every `ip -4 route get` answer is a function here except
 the timeout cases' stand-in `ip` (a local script, no network), and no packet, route or interface is
@@ -214,17 +216,20 @@ def test_a_range_above_the_cap_is_refused_without_asking_any_address(monkeypatch
     assert asked == []
 
 
-# -- r1 minor 2: a slow or hung `ip` cannot stall the gate, and it never reads as a pass -------------
+# -- r1 minor 2 / r2: a hung `ip` cannot stall the gate; a slow start is not a refusal ---------------
 
 REAL_ROUTE_GET = authority.route_get          # taken once at import: monkeypatch replaces the name
 
 
-def stand_in_ip(tmp_path, delay=0):
+def stand_in_ip(tmp_path, delay=0, stall=None):
     """A local stand-in for `ip` (a shell script, run as a real child): answers every
-    `ip -4 route get` after `delay` seconds, as on eth0's own link. No network, no route change."""
+    `ip -4 route get` after `delay` seconds (only when the address asked is `stall`, if given), as
+    on eth0's own link. No network, no route change."""
+    wait = (f"sleep {delay}\n" if stall is None
+            else f'[ "$4" = {stall} ] && sleep {delay}\n')
     path = tmp_path / "ip"
-    path.write_text("#!/bin/sh\nsleep %s\nprintf '%%s dev eth0 src 192.0.2.10 uid 0 \\n    cache \\n' \"$4\"\n"
-                    % delay)
+    path.write_text(f"#!/bin/sh\n{wait}"
+                    "printf '%s dev eth0 src 192.0.2.10 uid 0 \\n    cache \\n' \"$4\"\n")
     path.chmod(0o755)
     return path
 
@@ -237,20 +242,36 @@ def run_of(script):
     return run
 
 
-def test_a_route_answer_that_times_out_refuses_the_free_run(acked, monkeypatch, capsys):
-    """r1 minor 2: a hung `ip -4 route get` is refused at the address it hung on, named, before any
-    run folder: never a pass and never a stall. The timeout is patched to 50 ms and the stand-in
-    sleeps 0.5 s, so the test is bounded by the gate's own timeout, not by a real wait. The allow is
-    a /30 so the old code's sweep is two asks, not a whole /24 of sleeps."""
-    monkeypatch.setattr(authority, "ROUTE_ASK_TIMEOUT_S", 0.05, raising=False)
+def test_a_hung_ip_refuses_the_free_run_with_the_timeout_line(acked, monkeypatch, capsys):
+    """r1 minor 2 / r2: a hung `ip -4 route get` is refused at the address it hung on, named, before
+    any run folder: never a pass and never a stall. The one sweep budget is patched to 0.5 s and the
+    stand-in sleeps 2.5 s, so the test is bounded by the boundary under test, not by a real wait. The
+    allow is a /30 so the sweep is three asks, not a whole /24 of sleeps."""
+    monkeypatch.setattr(authority, "ROUTE_SWEEP_DEADLINE_S", 0.5, raising=False)
     (acked.dir / "scope.allow").write_text("192.0.2.0/30\n")
-    script = stand_in_ip(tmp_path_of(acked), delay=0.5)
-    monkeypatch.setattr(authority, "route_get", lambda ip, *a, **k: REAL_ROUTE_GET(ip, run=run_of(script)))
+    script = stand_in_ip(tmp_path_of(acked), delay=2.5)
+    monkeypatch.setattr(authority, "route_get",
+                        lambda ip, *a, **k: REAL_ROUTE_GET(ip, *a, run=run_of(script)))
     seen = stub_pipeline(monkeypatch)
     assert cli.main(free_args()) == 2
     assert (f"route check timed out at 192.0.2.1: {authority.NARROW}"
             in capsys.readouterr().err)
     assert seen == {} and no_run(tmp_path_of(acked))
+
+
+def test_a_slow_process_start_on_one_address_does_not_refuse_the_run(acked, monkeypatch, capsys):
+    """66B-R2, the flake the full suite found on d90640cc: the r1 per-ask 2 s bound measured how
+    fast a loaded host starts the `ip` process, not the route, and refused a good run at
+    192.0.2.192 under load ~56. The sweep's one 60 s budget bounds the asks, so one 2.5 s start in an
+    otherwise good sweep completes and the run goes ahead (the flake: only one address stalls)."""
+    (acked.dir / "scope.allow").write_text("192.0.2.0/30\n")
+    script = stand_in_ip(tmp_path_of(acked), delay=2.5, stall="192.0.2.2")
+    monkeypatch.setattr(authority, "route_get",
+                        lambda ip, *a, **k: REAL_ROUTE_GET(ip, *a, run=run_of(script)))
+    monkeypatch.setattr(cli, "scanner_route_for", lambda *a, **k: ("192.0.2.10", "eth0"))
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 0 and seen
+    assert "timed out" not in capsys.readouterr().err
 
 
 def test_a_sweep_past_its_deadline_refuses_before_any_address(monkeypatch):
