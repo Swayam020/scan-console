@@ -9,7 +9,7 @@ import { getPage, postPage } from '/static/ui/net.js';
 // What may be copied: every tag and attribute new_scan.html emits, and nothing that runs, loads or hides
 // (tests/test_ui_advanced.py renders the template in every state it has and checks it against these lists).
 const TAGS = ['A', 'BUTTON', 'CODE', 'DIV', 'FORM', 'H1', 'H2', 'INPUT', 'LABEL', 'LI', 'OPTION', 'P', 'SECTION', 'SELECT', 'SPAN', 'STRONG', 'UL'];
-const ATTRS = { action: ['FORM'], autocomplete: ['INPUT'], checked: ['INPUT'], class: TAGS, disabled: ['INPUT'], for: ['LABEL'], href: ['A'], id: TAGS, method: ['FORM'], name: ['INPUT', 'SELECT'], role: TAGS, selected: ['OPTION'], type: ['INPUT', 'BUTTON'], value: ['INPUT', 'OPTION'] };
+const ATTRS = { action: ['FORM'], autocomplete: ['INPUT'], checked: ['INPUT'], class: TAGS, disabled: ['INPUT', 'SELECT'], for: ['LABEL'], href: ['A'], id: TAGS, method: ['FORM'], name: ['INPUT', 'SELECT'], role: TAGS, selected: ['OPTION'], type: ['INPUT', 'BUTTON'], value: ['INPUT', 'OPTION'] };
 const IDS = ['engagement', 'range', 'hosts', 'profile'];       // the form's own ids: no console file uses them (pen rule 10)
 const NAMES = ['token', 'site', 'engagement', 'range', 'hosts', 'profile', 'stages', 'baseline', 'analyst', 'full_web', 'allow_gaps'];
 const TYPES = { INPUT: ['', 'hidden', 'checkbox'], BUTTON: ['submit'] };
