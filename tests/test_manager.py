@@ -95,7 +95,10 @@ def wait_until(predicate, timeout: float = 5.0) -> bool:
     return bool(predicate())
 
 
-def wait_for_engine(h, predicate, what: str, ceiling: float = 120.0) -> None:
+ENGINE_TIMEOUT = 120.0                  # s: a python fake engine's hang guard, never a speed bound (NEXT 560)
+
+
+def wait_for_engine(h, predicate, what: str, ceiling: float = ENGINE_TIMEOUT) -> None:
     """NEXT 394: wait on the engine's own progress, not a 5 s guess. A fake engine is a real python child; under a loaded
     suite its start-up alone can pass 5 s. Poll until the condition holds, fail at once if the child has died (with its exit
     code), and only a hung child reaches the ceiling (a hang guard, not a speed bound)."""
@@ -105,6 +108,18 @@ def wait_for_engine(h, predicate, what: str, ceiling: float = 120.0) -> None:
         assert proc.poll() is None or predicate(), f"the fake engine exited ({proc.returncode}) before: {what}"
         assert time.monotonic() < deadline, f"the fake engine hung before: {what}"
         time.sleep(0.05)
+
+
+def wait_for_refusal(h, what: str) -> None:
+    """NEXT 560: a start the engine refused, waited on as two events, never a 5 s guess. First the child's own exit (a
+    fake engine is a real python child: under a loaded suite its start-up alone passed 5 s, and wait_until's default
+    timed out with "the watcher recorded nothing"), then the watcher's record, which it makes in-process right after it
+    reaps that child. ENGINE_TIMEOUT bounds each as a hang guard, never as a speed bound; a child that never exits fails."""
+    try:
+        h.procs[-1].wait(timeout=ENGINE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise AssertionError(f"the fake engine did not exit within {ENGINE_TIMEOUT:g} s: {what}") from None
+    assert wait_until(lambda: bool(h.manager.last_error), ENGINE_TIMEOUT), what
 
 
 def row_fields(row: dict) -> dict:
@@ -372,12 +387,17 @@ def test_a_new_start_clears_the_refusal_of_the_run_before_it(harness, runs_root)
     h = harness(env={"FAKE_REFUSE": "1"})
     assert h.manager.last_error is None
     h.manager.start(request())
-    assert wait_until(lambda: bool(h.manager.last_error)), "the refusal left no record"
+    wait_for_refusal(h, "the refusal left no record")
     h.env = {"FAKE_RUNS": str(runs_root), "FAKE_FINISH": "1"}    # this child runs and finishes
     # the refusal wrote nothing, and still its id is never issued again (P3-RUNID-1)
     assert h.manager.start(request()) == (SITE, f"{RUN_ID}-2")
     assert h.manager.last_error is None                # a new run is not the old run's refusal
-    assert wait_until(lambda: h.manager.active() is None)
+    try:                                               # NEXT 560: its own exit, then the watcher frees the slot
+        h.procs[-1].wait(timeout=ENGINE_TIMEOUT)
+    except subprocess.TimeoutExpired:                  # NEXT 567 c: fail closed with a named message, never a bare timeout
+        raise AssertionError(
+            f"the fake engine did not exit within {ENGINE_TIMEOUT:g} s: the new run that finishes") from None
+    assert wait_until(lambda: h.manager.active() is None, ENGINE_TIMEOUT)
     assert (runs_root / SITE / f"{RUN_ID}-2").is_dir() and not (runs_root / SITE / RUN_ID).exists()
 
 
@@ -727,7 +747,7 @@ def test_a_run_from_a_newer_major_engine_is_listed_as_unreadable_not_misread(run
 def test_an_engine_that_refuses_to_start_leaves_its_stderr_in_last_error(harness, runs_root):
     h = harness(env={"FAKE_REFUSE": "1"})
     assert h.manager.start(request()) == (SITE, RUN_ID)
-    assert wait_until(lambda: bool(h.manager.last_error)), "the watcher recorded nothing"
+    wait_for_refusal(h, "the watcher recorded nothing")
     assert "no in-scope addresses in 192.0.2.0/29" in h.manager.last_error
     assert "without writing anything" not in h.manager.last_error   # it did write its refusal
     assert h.manager.active() is None
@@ -739,7 +759,7 @@ def test_item16_a_launch_failure_with_an_empty_log_is_not_an_empty_error(harness
     New-scan page showed a failure with nothing said about it."""
     h = harness(engine=False)                       # a child that exits at once and writes nothing
     assert h.manager.start(request()) == (SITE, RUN_ID)
-    assert wait_until(lambda: bool(h.manager.last_error)), "the watcher recorded nothing"
+    wait_for_refusal(h, "the watcher recorded nothing")
     assert h.manager.last_error == (
         f"the engine exited without writing anything to {h.log_paths[0]}")
     assert h.manager.active() is None
