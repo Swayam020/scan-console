@@ -16,9 +16,6 @@
    "B008": 1,
    "LONG-FUNC": 1
   },
-  "scanengine/analyse.py": {
-   "F811": 13
-  },
   "scanengine/autofragile.py": {
    "B023": 4
   },
