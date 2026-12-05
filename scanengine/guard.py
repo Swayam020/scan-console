@@ -215,6 +215,7 @@ import time
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from pathlib import Path
+from typing import cast
 from urllib.parse import urlsplit
 
 from scanengine.auditlog import append
@@ -384,7 +385,7 @@ class Guard:
         self._lock = threading.Lock()
         self._exclusion_lock = threading.Lock()
         self._exclusion: str | None = None      # the run's own copy of the outside-fetch list, made once per guard
-        self._exclusion_stats = None            # the list's size line (entries, walked, unreadable) for the stage counts
+        self._exclusion_stats: "outside_fetch.ListStats | None" = None   # the list's size line (entries, walked, unreadable) for the stage counts
         self._exclusion_sha: str | None = None  # what that copy held when it was made: checked on every vet (NEXT 123)
         self._pin_lock = threading.Lock()       # the pinned tool-config folders are written under this, whole (NEXT 123)
         self._nuclei_pinned = False             # nuclei's data files and templates path: written once per guard
@@ -408,17 +409,17 @@ class Guard:
         self._holds = 0                        # hold_handoff calls
         self._widens_after_hold = 0            # successful widens after the first hold
         self._tier_built = False
-        self._tier_plan = None
-        self._tier_record = None
-        self._tier_error = None
+        self._tier_plan: dict | None = None
+        self._tier_record: dict | None = None
+        self._tier_error: str | None = None
         # NEXT 343 T7a-2: the write path's inputs (the build's mode, ot_light, run date and fragile_deep; cap_tiers' max),
         # the build's own decision per device, the embedded hold its light reads showed (sticky), each device's moves,
         # and the withdrawal (a hold after the build: sticky)
         self._tier_withdrawn = False
         self._tier_max = tiers.INFRASTRUCTURE
-        self._tier_mode = None
+        self._tier_mode: str | None = None
         self._tier_ot_light = False
-        self._tier_run_date = None
+        self._tier_run_date: date | None = None
         self._tier_deep: tuple = ()
         self._tier_base: dict = {}
         self._embedded_seen: dict = {}
@@ -428,16 +429,16 @@ class Guard:
         # NEXT 343 T7b: the tier nuclei door's run list (made once: the probe, then tierfilter.build_allowlist), its
         # private folder, the error that left none, the calls made, and each health-stopped device's family
         self._tier_init_lock = threading.Lock()
-        self._tier_templates = None
-        self._tier_dest = None
-        self._tier_templates_error = None
+        self._tier_templates: tuple | None = None
+        self._tier_dest: Path | None = None
+        self._tier_templates_error: str | None = None
         self._tier_runs = 0
         self._stopped_devices: dict = {}
         # NEXT 343 T3: the light reads. The plan is None until T7a builds it ({(ip, port, kind): LightDevice}); the rest
         # is the guard's own record: each read's answer, the reads tried, and per ADDRESS (so two plan entries that share
         # an address still share these) its device's first answer (N10), when its last read ended and whether one is in
         # flight; then the open read sockets and the event Stop sets
-        self._light_plan = None
+        self._light_plan: dict | None = None
         self._light_reads: dict = {}
         self._light_tried: set = set()
         self._light_first: dict = {}
@@ -529,15 +530,17 @@ class Guard:
         scope = self.ctx.scope       # an address asks is_fragile, the one test every reader shares
         touched = [host for host, net in nets.items()
                    if (scope.is_fragile(host) if parse_ipv4(host) is not None
-                       else scope.overlaps_fragile(net))]
+                       else scope.overlaps_fragile(cast(Net, net)))]     # `unread` above left no None
         if touched:
-            touched.sort(key=lambda host: (nets[host].network_address, nets[host].prefixlen))
+            touched.sort(key=lambda host: (cast(Net, nets[host]).network_address,
+                                           cast(Net, nets[host]).prefixlen))
             # a target that holds an address the scanner judged fragile and the site's file does
             # not list says so, a range that also holds a site network included
             # (a refusal is rare, so a walk of the auto set here costs nothing in a normal run)
             unlisted = [net for net in (Net(f"{ip}/32") for ip in scope.auto_fragile)
                         if not any(net.subnet_of(f) for f in scope.fragile)]
-            auto = {host for host in touched if any(nets[host].overlaps(a) for a in unlisted)}
+            auto = {host for host in touched
+                    if any(cast(Net, nets[host]).overlaps(a) for a in unlisted)}
             if not auto:
                 raise Refused(FRAGILE_REFUSAL + ", ".join(touched))
             raise Refused(AUTO_FRAGILE_REFUSAL + ", ".join(
@@ -707,7 +710,7 @@ class Guard:
                                  unregister=self._hv_unregister)
         with self._lock:
             stopped = self.stopped
-        ended = not stopped and (self.window_left() is not None and self.window_left() <= 0)
+        ended = not stopped and (left_s := self.window_left()) is not None and left_s <= 0
         if stopped or ended:
             answer = replace(answer, error="stopped")
         verdict = hvread.judge(kind, answer, device.signatures)
@@ -896,7 +899,7 @@ class Guard:
                 held = old.held
             if self._tier_withdrawn:
                 return TierDevice(ips, tiers.LEAVE_ALONE, TIER_WITHDRAWN, held, rule, None, maker, ())
-            mode = self._tier_mode
+            mode = cast(str, self._tier_mode)      # the build sets it before any entry is made
             capped = tiers.cap(tier, MODE_CAP[mode])
             if capped != tier:
                 why = f"{why}; capped by the mode {mode}"
@@ -935,8 +938,11 @@ class Guard:
     def _tier_write(self, ips, tier, why, rule, earned, maker, product_ids=(), *, deep=False) -> "TierDevice":
         """Under `_lock`, with the plan in force: THE one write of a tier-plan entry after the build (pen pin 2): what
         `_tier_entry` makes of the proposal, in force at once. Returns the entry written."""
-        made = self._tier_entry(self._tier_plan.get(ips), ips, tier, why, rule, earned, maker, product_ids, deep=deep)
-        self._tier_plan[ips] = made
+        # the plan is in force here (every caller checks it): the two ignores keep NEXT 426/T7a-2's pins, which read
+        # this file's AST (the plan goes to no callee but the table's readers, and this is its one literal item write)
+        held = self._tier_plan.get(ips)             # type: ignore[union-attr]
+        made = self._tier_entry(held, ips, tier, why, rule, earned, maker, product_ids, deep=deep)
+        self._tier_plan[ips] = made                 # type: ignore[index]
         return made
 
     def _tier_recap_all(self) -> None:
@@ -992,26 +998,30 @@ class Guard:
             cur = plan.get(ips) if plan is not None else None
             if type(cur) is not TierDevice:
                 return
-            base = self._tier_base.get(ips)
+            base = cast(tiers.Decision, self._tier_base.get(ips))   # the build recorded a decision for every device
             planned_reads = self._tier_reads.get(ips)
             reads = ({k: self._light_reads[k] for k in planned_reads if k in self._light_reads}
                      if type(planned_reads) is tuple else None)             # r1 S2: this device's reads only
             done = self._light_done(ips)
             run_date, ot_light = self._tier_run_date, self._tier_ot_light
-        promote, deep, held, ids, earned = False, False, None, (), None
+        promote, deep, held, earned = False, False, None, None
+        ids: tuple[str, ...] = ()
         try:
             hits = lightjudge.embedded_hits(reads)
             held = _hold_class(hits)
             judged = lightjudge.judge(reads, run_date)
-            decision = tiers.after_reads(base, judged, ot_light=ot_light)
+            # an Unreadable verdict is passed through: after_reads reads it as leave_alone (its docstring)
+            decision = tiers.after_reads(base, cast("tiers.Reads | None", judged), ot_light=ot_light)
             if decision.rule == 5 and decision.tier in tiers.PROMOTION_TIERS:
                 vetoes = lightjudge.errored_tiers(reads)
-                ids = tuple(judged.product_pattern.split(","))
+                # rule 5 here is the product branch: after_reads set it only over a Reads with a string pattern
+                pattern = cast(str, cast(tiers.Reads, judged).product_pattern)
+                ids = tuple(pattern.split(","))
                 promote = (done and vetoes is not None and not vetoes - {decision.tier}
                            and cur.tier == tiers.TRULY_FRAGILE)
                 classes = {tiers.PRODUCTS[i].cls if i in tiers.PRODUCTS else None for i in ids}
                 earned = next(iter(classes)) if len(classes) == 1 else None
-                earned = earned if tiers.CLASS_TIER.get(earned) == decision.tier else None
+                earned = earned if earned is not None and tiers.CLASS_TIER.get(earned) == decision.tier else None
             deep = (decision.tier == tiers.TRULY_FRAGILE and type(judged) is tiers.Reads
                     and judged.old_software is True and judged.ot_text is not True)
         except Exception:  # broad: any after-reads error is leave_alone (after reads: internal error)
@@ -1047,7 +1057,7 @@ class Guard:
         self._audit(moved_line)
         if audit_first:                                 # the promotion: audited first, in force after (r0 S3)
             with self._lock:
-                cur = self._tier_plan.get(ips)
+                cur = self._tier_plan.get(ips)      # type: ignore[union-attr]  # read non-None at the entry check; _tier_plan is never set back to None
                 if cur is not judged_from:              # r1 N1: only over the very entry it judged (else: no write)
                     return
                 made = self._tier_write(ips, *proposal, deep=deep)
@@ -1244,7 +1254,7 @@ class Guard:
             answer = lightwire.LightAnswer(kind=kind, error="error", answered=False)
         with self._lock:
             stopped = self.stopped
-        ended = not stopped and (self.window_left() is not None and self.window_left() <= 0)
+        ended = not stopped and (left_s := self.window_left()) is not None and left_s <= 0
         if stopped or ended:
             answer = replace(answer, error="stopped")
         with self._lock:
@@ -1329,7 +1339,7 @@ class Guard:
                                          unregister=self._login_unregister)
         with self._lock:
             stopped = self.stopped
-        ended = not stopped and (self.window_left() is not None and self.window_left() <= 0)
+        ended = not stopped and (left_s := self.window_left()) is not None and left_s <= 0
         verdict = loginread.judge(answer)
         self._audit({"result": "RESULT", "tool": LOGINREAD, "args": args, "ip": ip, "port": port,
                      "error": answer.error, "status": answer.status, "bytes_read": answer.bytes_read,
@@ -1652,7 +1662,8 @@ class Guard:
                 self._audit({"result": "TIERLIST", "tool": TIERNUCLEI, "args": [], "reason": error})
                 raise Refused(error)
             self._exclusion_list()          # r1 N6: made/checked in the run list, never after the door's health check
-            self._audit({"result": "TIERLIST", "tool": TIERNUCLEI, "args": [], "templates": len(made)})
+            self._audit({"result": "TIERLIST", "tool": TIERNUCLEI, "args": [],
+                         "templates": len(cast(tuple, made))})      # no error above means the list was made
             return made, dest
 
     def _tier_pick(self, names, templates, dest, basis) -> tuple:
@@ -1857,7 +1868,8 @@ class Guard:
         """Under `_lock`: the (kind, https) pair of the port's checks, from the guard's own plan and light reads (module
         doc), never the caller's; Refused unless that kind's light read ended clean ("skipped: no baseline" recorded)."""
         plan = self._light_plan
-        kind = next(k for k in (tiers.HTTP, tiers.TLS, tiers.SSH) if plan.get((ip, port, k)) is device)
+        kind = next(k for k in (tiers.HTTP, tiers.TLS, tiers.SSH)
+                    if plan.get((ip, port, k)) is device)     # type: ignore[union-attr]  # the light door refuses with no plan
         https = False
         if kind == tiers.HTTP and port in tiers.TLS_THEN_HTTP_PORTS:
             tls = self._light_reads.get((ip, port, tiers.TLS))
@@ -1906,7 +1918,7 @@ class Guard:
             answer = lightwire.CheckAnswer(kind=kind, ok=False, error="error")
         with self._lock:
             stopped = self.stopped
-        ended = not stopped and (self.window_left() is not None and self.window_left() <= 0)
+        ended = not stopped and (left_s := self.window_left()) is not None and left_s <= 0
         if stopped or ended:
             answer = replace(answer, ok=False, error="stopped")
         return answer, stopped, ended
@@ -2056,7 +2068,8 @@ class Guard:
             _light_wait(self._light_halt, wait)
         self._still_running(HEALTH, args)               # a Stop or the window's end during the wait: no check
         wall_end = _light_now() + healthjudge.FINAL_WALL_S
-        results, ping = {}, None
+        results: dict = {}
+        ping = None
         try:
             ping = self._final_checks(ip, device, todo, bases, last, wall_end, ping_base, results, args)
         except (Stopped, WindowEnded):
@@ -2151,7 +2164,7 @@ class Guard:
         # call's line keeps the keys it has always had. A call that ran says which slot it had,
         # and a call that held every slot of its family says so.
         """Write the audit line for an allowed call: tool, final args, targets, and any host names, slot or exclusive flag."""
-        extra = {"names": list(names)} if names else {}
+        extra: dict[str, object] = {"names": list(names)} if names else {}
         if slot is not None:
             extra |= {"slot": slot.index, "concurrent": slot.concurrent}
         if exclusive:
@@ -2312,11 +2325,13 @@ class Guard:
             self._pinned_config_home("nuclei")
             self._exclusion_list()
         except OSError as exc:                                   # NEXT 130 (4): a full disk is a refusal, with an audit line
-            exc = Refused(f"nuclei not run: the pinned tool config cannot be written ({exc})")
+            # the handler raises the refusal it made of the OSError: a rename would raise a new B904 (the quality
+            # ratchet's count cannot rise) and `from exc` would change the chaining, so the base's two lines stay
+            exc = Refused(f"nuclei not run: the pinned tool config cannot be written ({exc})")  # type: ignore[assignment]
             self._audit({"result": "REFUSED", "tool": "nuclei", "args": [], "reason": str(exc)})
             raise exc
-        except Refused as exc:
-            self._audit({"result": "REFUSED", "tool": "nuclei", "args": [], "reason": str(exc)})
+        except Refused as refused:
+            self._audit({"result": "REFUSED", "tool": "nuclei", "args": [], "reason": str(refused)})
             raise
         return round(time.monotonic() - started, 2)
 
