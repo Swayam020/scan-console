@@ -24,6 +24,12 @@ class Refused(Exception):
     """The guard refused a call; str(exc) says why."""
 
 
+class InputRefused(Refused):
+    """A testssl-mass targets file past one of its two caps. The stage chunks under those caps before it writes the
+    file (self-fixing scans §4.3), so after that this is a stage bug: no code handles it, and `Guard.call` re-raises
+    the same object after its REFUSED line. The duplicate refusal stays plain `Refused`."""
+
+
 @dataclass(frozen=True)
 class Ctx:
     scope: Scope
@@ -635,7 +641,7 @@ def read_testssl_targets(value: str, ctx: Ctx) -> tuple[bytes, list[str]]:
     finally:
         os.close(fd)
     if len(data) > cap:
-        raise Refused("targets file: too large")
+        raise InputRefused("targets file: too large")
     try:
         text = data.decode("ascii")
     except UnicodeDecodeError:
@@ -644,7 +650,7 @@ def read_testssl_targets(value: str, ctx: Ctx) -> tuple[bytes, list[str]]:
         raise Refused("targets file: one LF-terminated line per target, no CR, tab or NUL")
     lines = text[:-1].split("\n")
     if len(lines) > TESTSSL_MASS_MAX_LINES:
-        raise Refused("targets file: too many lines")
+        raise InputRefused("targets file: too many lines")
     targets = [vet_testssl_line(line, ctx, first=(i == 0)) for i, line in enumerate(lines)]
     if len(set(targets)) != len(targets):
         raise Refused("targets file: a target appears twice")
