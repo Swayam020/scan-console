@@ -78,7 +78,8 @@ from scanengine.guard import Stopped
 from scanengine.intensity import slots_of
 from scanengine.parsers import jsonl, parse_naabu, parse_nmap
 from scanengine.scope import Scope, ip_key, parse_ipv4
-from scanengine.stages import StageContext, StageResult, confirmed_only, timeout_reason, usable
+from scanengine.stages import (StageContext, StageResult, confirmed_only, note_not_checked,
+                               timeout_reason, usable, without_quiet)
 
 NMAP_TOP_MAX = 1000          # the nmap grammar's --top-ports ceiling
 CAPPED = f"full range needs naabu; nmap scanned the top {NMAP_TOP_MAX}"
@@ -129,6 +130,15 @@ def run(ctx: StageContext) -> StageResult:
     if not ips:
         (ctx.run_dir / "ports.json").write_text("{}")
         return StageResult("done", counts={"hosts": 0, "with_open": 0, "open_ports": 0})
+    # NEXT 624b (§4.5): a quiet address is left out before any call is built. Every ports call below is built from
+    # `ips` — the naabu `-host` list, the nmap-only path, every confirm group (from naabu's `found`) and every extra
+    # call (from `rest` / `frag`) — so this one filter covers each point of the table.
+    ips, quiet_rows = without_quiet(ctx.guard, ips)
+    if not ips:
+        (ctx.run_dir / "ports.json").write_text("{}")
+        counts = {"hosts": 0, "with_open": 0, "open_ports": 0}
+        note_not_checked(counts, quiet_rows)
+        return StageResult("done", counts=counts)
     top = str(ctx.profile.get("top_ports", 100))
     naabu = usable(ctx, "naabu")
     # the one extra call's list (AI1, the site's, the signature ports), or why the signatures
@@ -145,9 +155,11 @@ def run(ctx: StageContext) -> StageResult:
     else:
         result, extra_failed = _nmap_only(ctx, ips, top, extra, frag, own)
     if result.state == "failed":
+        note_not_checked(result.counts, quiet_rows)
         return result
     if broken is not None:
         result.counts["signature_ports"] = f"failed: {broken}"
+    note_not_checked(result.counts, quiet_rows)
     why = broken if broken is not None else extra_failed
     return result if why is None else _fail_closed(ctx.run_dir, ips, result, why)
 

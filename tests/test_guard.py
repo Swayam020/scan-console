@@ -2592,3 +2592,68 @@ def test_624a_property_any_cut_order_never_raises_a_rate(ctx, tmp_path, data):
         assert nmap_max_rate(cur, 10) <= CEILINGS["port_device_rate"]
         assert g.mass_parallel() == start.tls_parallel
         prev = now
+
+
+# --- NEXT 624b: self-fixing scans, part b: the quiet set (spec §4.5, test 9.2b) -------------------------------------
+# The quiet door only grows a set and is audited; nothing calls it in production yet (that is the classifier, 624c2)
+# and no gate reads it yet (624c1). These tests are its only caller.
+
+def test_624b_the_quiet_door_takes_an_address_and_a_signal():
+    """§5 door inputs: the classifier passes an address and a signal name, never a value."""
+    assert list(inspect.signature(Guard.quiet).parameters) == ["self", "ip", "signal"]
+    assert list(inspect.signature(Guard.quiet_set).parameters) == ["self"]
+
+
+def test_624b_quiet_is_a_grow_only_audited_set(ctx, tmp_path):
+    g = rate_guard_all(ctx, tmp_path)
+    assert g.quiet_set() == frozenset()                       # nothing marked yet
+    g.vet("httpx", ["-u", "http://192.0.2.5:80", "-json"])   # the run names it
+    assert g.quiet("192.0.2.5", "no_answer") is True          # newly added
+    assert g.quiet_set() == frozenset({"192.0.2.5"})
+    snap = g.quiet_set()
+    assert type(snap) is frozenset                            # a snapshot, not the live set
+    assert g.quiet("192.0.2.5", "slow") is False              # already quiet: still audited, still one address
+    assert g.quiet_set() == frozenset({"192.0.2.5"})
+    lines = self_fix_lines(tmp_path)
+    assert [x["action"] for x in lines] == ["quiet", "quiet"]
+    assert {k: lines[0][k] for k in ("result", "tool", "action", "signal", "ip")} == {
+        "result": "SELF-FIX", "tool": "selffix", "action": "quiet",
+        "signal": "no_answer", "ip": "192.0.2.5"}
+    assert lines[1]["signal"] == "slow"
+    with pytest.raises(AttributeError):
+        snap.add("192.0.2.6")                                 # the snapshot cannot change the guard
+
+
+def test_624b_quiet_survives_widen_scope(ctx, tmp_path):
+    """§9.2b: the set is the guard's, outside the Ctx scope a widen replaces."""
+    g = rate_guard_all(ctx, tmp_path)
+    g.vet("httpx", ["-u", "http://192.0.2.5:80", "-json"])
+    g.quiet("192.0.2.5", "no_answer")
+    g.widen_scope(g.ctx.scope.with_auto_fragile({"192.0.2.7"}))   # the Z0.2 hand-off's superset
+    assert g.quiet_set() == frozenset({"192.0.2.5"})
+
+
+@pytest.mark.parametrize("ip, signal", [
+    ("192.0.2.05", "no_answer"),          # not canonical
+    ("192.0.2.5/32", "no_answer"),
+    ("host.example", "no_answer"),
+    ("198.51.100.5", "no_answer"),        # an address this scope does not allow
+    ("192.0.2.5", "clean"),               # not a network signal
+    ("192.0.2.5", "quiet_refused"),
+    (["192.0.2.5"], "no_answer"),         # not even an address
+    (AlwaysEqual("192.0.2.5"), "no_answer"),   # a str subclass whose __eq__ always says yes
+])
+def test_624b_quiet_refuses_bad_inputs_and_audits_each_refusal(ctx, tmp_path, ip, signal):
+    g = rate_guard_all(ctx, tmp_path)
+    with pytest.raises(Refused):
+        g.quiet(ip, signal)
+    assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"
+    assert g.quiet_set() == frozenset()
+
+
+def test_624b_quiet_refuses_an_address_no_call_of_this_run_named(ctx, tmp_path):
+    g = rate_guard_all(ctx, tmp_path)
+    with pytest.raises(Refused):
+        g.quiet("192.0.2.5", "no_answer")                     # in scope, never named
+    assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"
+    assert g.quiet_set() == frozenset()

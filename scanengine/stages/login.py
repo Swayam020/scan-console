@@ -25,7 +25,8 @@ from scanengine import loginread, oui
 from scanengine.parsers import httpx_pairs
 from scanengine.scope import ip_key
 from scanengine.grammar import Refused
-from scanengine.stages import StageContext, StageResult
+from scanengine.stages import (QUIET, StageContext, StageResult, note_not_checked,
+                              quiet_snapshot)
 
 CHECK_OFF = "the default-login check is off for this site (site.yml default_login_read)"
 TABLE_UNREADABLE = "the default-login check is on but its table could not be read: {}"
@@ -63,6 +64,9 @@ def _candidates(ctx: StageContext, rows: list[dict]):
     by_ip: dict[str, list[dict]] = {}
     for row, _raw in pairs:
         by_ip.setdefault(row["ip"], []).append(row)
+    # NEXT 624b (§4.5): a quiet device gets no default-login read, recorded why "quiet"; an unreadable set counts as
+    # quiet for every device (fail closed).
+    quiet = quiet_snapshot(ctx.guard)
     out, tried = [], 0
     for ip in sorted(by_ip, key=ip_key):
         maker_hints = list(hints.get(ip, [])) + [r.get("webserver", "") for r in by_ip[ip]]
@@ -73,7 +77,9 @@ def _candidates(ctx: StageContext, rows: list[dict]):
                         key=lambda r: (r["port"], r["scheme"]))
         if not ported:
             continue                                   # maker known, but nothing on the row's ports answered
-        if ctx.scope.is_fragile(ip):
+        if quiet is None or ip in quiet:
+            why = QUIET                                # §4.5: a quiet device is never asked for a login
+        elif ctx.scope.is_fragile(ip):
             why = "auto-fragile" if ip in getattr(ctx.scope, "auto_fragile", ()) else "fragile"
         elif all(r["scheme"] != "http" for r in ported):
             why = "no-web"                             # https-only: plain HTTP has nothing to ask
@@ -98,7 +104,8 @@ def run(ctx: StageContext) -> StageResult:
         return StageResult("skipped", reason=TABLE_UNPINNED)
     entries = []
     works = answered = refused = 0
-    for ip, web_row, trow, skip_why in _candidates(ctx, table["rows"]):
+    candidates = _candidates(ctx, table["rows"])
+    for ip, web_row, trow, skip_why in candidates:
         base = {"id": ip, "maker": trow["maker"], "url": web_row["url"], "port": web_row["port"],
                 "table_sha": table["table_sha256"][:12], "row_sha": trow["sha"]}
         if skip_why:
@@ -116,6 +123,8 @@ def run(ctx: StageContext) -> StageResult:
     counts = {"candidates": len(entries), "tried": answered, "works": works,
               "skipped": len(entries) - answered, "refused": refused,
               "table_errors": len(table.get("errors", []))}
+    note_not_checked(counts, [{"item": ip, "why": QUIET} for ip, _w, _t, why in candidates
+                              if why == QUIET])
     (ctx.run_dir / "login.json").write_text(json.dumps(
         {"table_sha256": table.get("table_sha256", ""), "entries": entries}, indent=1))
     return StageResult("done", counts=counts)
