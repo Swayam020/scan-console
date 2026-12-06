@@ -19,7 +19,12 @@ from pathlib import Path
 
 import yaml
 
-from scanengine.cloudgate import CloudBlock, CloudRefusal, parse_engagement_cloud
+from scanengine.cloudgate import (
+    CloudBlock,
+    CloudRefusal,
+    parse_engagement_cloud,
+    refusal_text,
+)
 from scanengine.hostscope import matches_any, normalise
 from scanengine.intensity import KEYS, Intensity, parse_intensity
 from scanengine.scope import Scope, ip_key
@@ -388,7 +393,7 @@ def _engagement(where: str, eid: str, site_name: str, doc) -> Engagement:
     try:
         cloud = parse_engagement_cloud(doc["cloud"]) if "cloud" in doc else None
     except CloudRefusal as exc:
-        raise EngagementError(f"{where}: {exc}") from None
+        raise EngagementError(f"{where}: {refusal_text(exc)}") from None
     credentialed = parse_credentialed(doc, where)
     return Engagement(id=eid, site=site_name, approver_name=name, approver_role=role,
                       approver_email=email, approved_on=approved_on, start=start, end=end,

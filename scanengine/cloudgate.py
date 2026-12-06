@@ -55,6 +55,17 @@ class CloudRefusal(Exception):
         super().__init__(f"{code}: {detail}" if detail else code)
 
 
+def refusal_text(exc: CloudRefusal) -> str:
+    """The one rendering of a gate refusal: its message (the code and any fixed detail), nothing else.
+
+    Never a traceback and never frame locals (464b r3 carry): the frames of `run_account_gate`,
+    `read_aws_credentials` and `parse_helper_output` hold the source secret, the external id or the
+    helper's line as local variables, so a renderer that captured locals (traceback capture_locals,
+    rich show_locals or similar) would print them. A refusal is raised after its `except` block, so
+    `__cause__` and `__context__` are empty; this function does not read them either."""
+    return str(exc)
+
+
 @dataclass(frozen=True)
 class CloudBlock:
     """An engagement's approved cloud accounts and regions, normalised (sorted, each once)."""
@@ -716,12 +727,19 @@ def run_account_gate(site, eng, now, run_helper) -> GateResult:
                             additions_policy_sha256=pinned_additions_sha256(),
                             write_actions=SIMULATE_WRITE_ACTIONS)
     line = _BAD_PAYLOAD
+    passed_through = None
     try:
         line = run_helper(request, HELPER_TIMEOUT_SECONDS)
-    except CloudRefusal:
-        raise
+    except CloudRefusal as exc:
+        # hold the two fixed strings, never the exception: a runner may raise its refusal inside a
+        # handler whose __context__ holds its own failure (a TimeoutExpired whose .output is the
+        # helper's line, the session secret on it). The fresh refusal is raised after the block, so
+        # that chain never rides along and its .args are the message alone (464b r3 nit 3).
+        passed_through = (exc.code, exc.detail)
     except Exception:  # broad: any runner failure is a named refusal, never its text
         pass
+    if passed_through is not None:
+        raise CloudRefusal(*passed_through)
     if line is _BAD_PAYLOAD:
         # raised outside the except block: a TimeoutExpired or other exception's text never becomes __context__ (m4)
         raise CloudRefusal("helper_failed", HELPER_FAILED_DETAIL)

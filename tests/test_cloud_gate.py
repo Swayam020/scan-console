@@ -36,7 +36,7 @@ from botocore.stub import Stubber
 from scanengine import cloudgate, cloudgate_helper as helper
 from scanengine.engagement import checksum as doc_checksum
 from scanengine.engagement import load_engagement
-from scanengine.site import load_site, scope_sha256
+from scanengine.site import SiteError, load_site, scope_sha256
 
 ACCT = "135792468024"                    # never moto's default 123456789012 (spec §8 l.134)
 ACCT_OTHER = "246813579135"
@@ -308,6 +308,23 @@ def assert_refused(code, fn, *args, **kwargs):
 
 def leak_texts(exc):
     return [str(exc), repr(exc), "".join(traceback.format_exception(exc))]
+
+
+def armed_traceback(exc, value):
+    """464b r3 carry: a reporter that captured frame locals WOULD print `value`. This proves the frame of
+    the exception really holds it, so the render pins below are not vacuous (a capture_locals render is
+    the trap; the product must never use one)."""
+    rendered = "".join(traceback.TracebackException.from_exception(exc, capture_locals=True).format())
+    assert value in rendered, "the planted value must sit in a frame's locals for this pin to mean anything"
+    return rendered
+
+
+def assert_renders_message_only(exc, *values):
+    """The one renderer (`cloudgate.refusal_text`), str/repr, the CLI's one-line form (`scan: <message>`)
+    and a normal traceback all carry the name and fixed detail, never a secret or a frame's locals."""
+    texts = [cloudgate.refusal_text(exc), str(exc), repr(exc), f"scan: {cloudgate.refusal_text(exc)}",
+             "".join(traceback.format_exception(exc))]
+    assert_no_leak(texts, *values)
 
 
 def assert_no_leak(texts, *values):
@@ -1195,6 +1212,37 @@ def test_gate_user_path_returns_the_file_credentials(tmp_path, monkeypatch):
     assert result.role_assumed is False
 
 
+def test_gate_carries_the_source_session_token_through_every_step(tmp_path, monkeypatch, caplog):
+    """464b r3 nit 2: a GetSessionToken source's aws_session_token is carried into the request the runner
+    gets, the wire JSON and the user path's result (a rebuilt request that dropped it makes real STS refuse:
+    mutant r3-source-token-dropped). It is never in a repr or a log."""
+    session_token = SESSION_TOKEN
+
+    def with_token(root, **kwargs):
+        site, eng = approved(root, monkeypatch, **kwargs)
+        site.cloud_cred.credentials_file.write_text(
+            GOOD_CREDS + f"aws_session_token = {session_token}\n", encoding="utf-8")
+        return site, eng
+
+    site, eng = with_token(tmp_path / "user")
+    result, calls = run_gate_with(site, eng, monkeypatch, user_line(session_token=session_token))
+    request = calls[0][0]
+    assert request.source.session_token == session_token
+    assert json.loads(request.wire_json())["source"]["session_token"] == session_token
+    assert result.credentials.session_token == session_token
+    texts = [repr(request), str(request), repr(result), str(result), caplog.text]
+    assert_no_leak(texts, session_token, SOURCE_SECRET)
+
+    role_site, role_eng = with_token(tmp_path / "role", role_arn=ROLE_ARN)
+    role_result, role_calls = run_gate_with(role_site, role_eng, monkeypatch, ok_line())
+    role_request = role_calls[0][0]
+    assert role_request.source.session_token == session_token
+    assert json.loads(role_request.wire_json())["source"]["session_token"] == session_token
+    assert role_result.credentials.session_token == SESSION_TOKEN   # the assumed session's own token
+    assert_no_leak([repr(role_request), str(role_request), repr(role_result), caplog.text],
+                   session_token)
+
+
 def test_gate_refuses_before_the_helper(tmp_path, monkeypatch):
     """Step 1 failures and an unpinned additions policy stop before the runner is called."""
     called = []
@@ -1354,6 +1402,39 @@ def test_gate_runner_failure_is_a_refusal(tmp_path, monkeypatch):
     assert_refused("helper_timeout", cloudgate.run_account_gate, site, eng, NOW, refusal)
 
 
+def test_a_runners_own_refusal_passes_through_without_its_chain(tmp_path, monkeypatch):
+    """464b r3 nit 3: a runner may raise its CloudRefusal inside a handler; the gate raises a fresh refusal
+    with the same code and detail after the block, so the original's `__context__` (a TimeoutExpired whose
+    `.output` is the helper's one line, session secret and all) never rides along (mutant r3-runner-passthrough
+    and the naive runner in the sweep)."""
+    site, eng = approved(tmp_path / "site", monkeypatch, role_arn=ROLE_ARN)
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
+
+    def naive_runner(request, seconds):
+        try:
+            raise TimeoutError(ok_line())   # the runner's own failure, its message carrying the line
+        except TimeoutError:
+            raise cloudgate.CloudRefusal("helper_timeout", "the helper did not answer in time")
+
+    with pytest.raises(cloudgate.CloudRefusal) as original:
+        naive_runner(None, 60)
+    armed_traceback(original.value.__context__, SESSION_SECRET)   # the original chain really holds the secret
+
+    exc = assert_refused("helper_timeout", cloudgate.run_account_gate, site, eng, NOW, naive_runner)
+    assert cloudgate.refusal_text(exc) == "helper_timeout: the helper did not answer in time"
+    assert exc.args == ("helper_timeout: the helper did not answer in time",)
+    assert exc.__context__ is None, "the runner's own chain must not ride along"
+    assert exc.__cause__ is None
+    assert_no_leak(leak_texts(exc), SOURCE_SECRET, SESSION_SECRET, SESSION_TOKEN)
+
+    def bare(request, seconds):      # the other detail shape: None
+        raise cloudgate.CloudRefusal("helper_timeout")
+
+    bare_exc = assert_refused("helper_timeout", cloudgate.run_account_gate, site, eng, NOW, bare)
+    assert cloudgate.refusal_text(bare_exc) == "helper_timeout"
+    assert bare_exc.__context__ is None and bare_exc.__cause__ is None
+
+
 def user_line(**overrides):
     fields = {"arn": USER_ARN, "role_assumed": False, "access_key_id": SOURCE_KEY,
               "secret_access_key": SOURCE_SECRET, "session_token": None, "expiration": None}
@@ -1397,6 +1478,35 @@ def test_gate_external_id_file_is_read_strictly_at_use(tmp_path, monkeypatch, na
         os.chmod(external, 0o644)     # the file changed after the load: the at-use read must catch it
     monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
     exc = assert_refused(code, cloudgate.run_account_gate, site, eng, NOW, lambda request, timeout: ok_line())
+    assert_no_leak(leak_texts(exc), EXTERNAL_ID)
+    assert exc.__context__ is None and exc.__cause__ is None, "no exception may ride along"
+
+
+def test_the_external_id_file_chain_is_pinned_link_by_link(tmp_path, monkeypatch):
+    """464b r3 nit 1 (a regression pin; no secret is at risk here, the CredError refuses the file before any
+    byte is read): link 1, the gate reads the external id from its file AT USE, through creds.read_secret_file
+    with the field name as `where`; link 2, the CredError becomes a CloudRefusal whose detail is that fixed
+    string; link 3, the refusal carries no exception chain (mutant r3-extid-file-in-except re-inserts the raise
+    inside the except and attaches the CredError as `__context__`); link 4, the helper never starts."""
+    external = secret_file(tmp_path / "external", "external.txt", EXTERNAL_ID + "\n")
+    site, eng = approved(tmp_path / "site", monkeypatch, role_arn=ROLE_ARN, external_id_file=external)
+    os.chmod(external, 0o644)          # changed after the load: only an at-use read catches it
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
+    calls = []
+    real = cloudgate.read_secret_file
+
+    def recording(path, where):
+        calls.append((str(path), where))
+        return real(path, where)
+
+    monkeypatch.setattr(cloudgate, "read_secret_file", recording)
+    started = []
+    exc = assert_refused("external_id_file", cloudgate.run_account_gate, site, eng, NOW,
+                         lambda request, timeout: started.append(request) or ok_line())
+    assert calls[-1] == (str(external), "cloud_cred.aws.external_id_file"), "the id is read through the one reader"
+    assert "must be mode 0600 or stricter" in str(exc), "the fixed reason, never a byte of the file"
+    assert exc.__context__ is None and exc.__cause__ is None
+    assert started == [], "a refused external id must never start the helper"
     assert_no_leak(leak_texts(exc), EXTERNAL_ID)
 
 
@@ -1449,3 +1559,54 @@ def test_gate_credentials_file_must_be_utf8_and_carries_no_exception(tmp_path, m
 def test_the_pinned_additions_hash_must_be_a_sha256(monkeypatch, bad):
     monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", bad)
     assert_refused("additions_policy_unpinned", cloudgate.pinned_additions_sha256)
+
+
+# --- rendering a gate refusal (464b r3 carry: message only, never frame locals) --------------------------------------
+
+def test_a_credentials_reader_refusal_renders_as_its_message_never_the_file(tmp_path, monkeypatch):
+    """464b r3 carry: read_aws_credentials' frame holds the parsed values (the source secret among them), so a
+    renderer that captured frame locals (traceback capture_locals, rich show_locals) would print the secret.
+
+    The one renderer, `cloudgate.refusal_text`, and the CLI's one-line form show the message only."""
+    site, eng = approved(tmp_path / "site", monkeypatch)
+    site.cloud_cred.credentials_file.write_text(
+        f"[audit]\naws_secret_access_key = {SOURCE_SECRET}\n", encoding="utf-8")
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
+    exc = assert_refused("credentials_shape", cloudgate.run_account_gate, site, eng, NOW,
+                         lambda request, timeout: ok_line())
+    armed_traceback(exc, SOURCE_SECRET)          # the reader's `values` local really holds the secret
+    assert_renders_message_only(exc, SOURCE_SECRET)
+    assert cloudgate.refusal_text(exc) == "credentials_shape: credentials file is missing aws_access_key_id"
+
+
+def test_a_helper_output_refusal_renders_as_its_message_never_the_line_or_id(tmp_path, monkeypatch):
+    """464b r3 carry: parse_helper_output's `line` holds the helper's one line, the session secret on it, and
+    run_account_gate's `external_id` holds the id. A capture_locals reporter would print both; the renderer,
+    str/repr, the CLI's one-line form and a normal traceback print only the message."""
+    external = secret_file(tmp_path / "external", "external.txt", EXTERNAL_ID + "\n")
+    site, eng = approved(tmp_path / "site", monkeypatch, role_arn=ROLE_ARN, external_id_file=external)
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
+    exc = assert_refused("helper_output", cloudgate.run_account_gate, site, eng, NOW,
+                         lambda request, timeout: ok_line() + "\n" + SESSION_SECRET)
+    armed_traceback(exc, SESSION_SECRET)         # parse_helper_output's `line` local
+    armed_traceback(exc, EXTERNAL_ID)            # run_account_gate's `external_id` local
+    assert_renders_message_only(exc, SESSION_SECRET, EXTERNAL_ID, SOURCE_SECRET)
+
+
+def test_a_site_cloud_refusal_reaches_the_loader_as_its_message_only(tmp_path, monkeypatch):
+    """464b r3 carry at the CLI's door: the loader turns a CloudRefusal into SiteError with the message only
+    (`from None`), and the CLI prints `scan: <message>`. The pasted value sits in the parser's frame, so a
+    capture_locals reporter would print it; neither the SiteError nor a normal traceback does."""
+    site_dir, _ = make_site(tmp_path / "site", monkeypatch)
+    (site_dir / "site.yml").write_text(
+        (site_dir / "site.yml").read_text(encoding="utf-8")
+        + f'cloud_deny:\n  aws: ["{SOURCE_SECRET}"]\n', encoding="utf-8")
+    with pytest.raises(SiteError) as caught:
+        load_site("lab", root=tmp_path / "site")
+    refusal = caught.value.__context__
+    assert isinstance(refusal, cloudgate.CloudRefusal), "the loader converts, it does not swallow"
+    armed_traceback(refusal, SOURCE_SECRET)      # the parser's frame holds the pasted value
+    texts = [cloudgate.refusal_text(refusal), str(caught.value), repr(caught.value),
+             f"scan: {caught.value}", "".join(traceback.format_exception(caught.value))]
+    assert_no_leak(texts, SOURCE_SECRET)
+    assert cloudgate.refusal_text(refusal) == refusal.args[0]

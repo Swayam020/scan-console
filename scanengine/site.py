@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 
 from scanengine.cloudgate import (CloudCred, CloudRefusal, key_name, parse_site_cloud_cred,
-                                  parse_site_cloud_deny)
+                                  parse_site_cloud_deny, refusal_text)
 from scanengine.coverage import CoverageConfig, parse_coverage
 from scanengine.creds import CredError, SiteCreds, check_secret_file, parse_cred
 from scanengine.hostscope import HOSTS_FILE, MAX_LABEL, MAX_NAME, HostPattern, load_host_patterns
@@ -504,7 +504,8 @@ def load_site(name: str, root: Path | None = None) -> Site:
         cloud_deny = parse_site_cloud_deny(cfg.get("cloud_deny"))
         cloud_cred = parse_site_cloud_cred(cfg.get("cloud_cred"))
     except CloudRefusal as exc:
-        raise SiteError(f"{f}: {exc}") from None
+        # the loader's door into the CLI: the message only, never a traceback and never frame locals
+        raise SiteError(f"{f}: {refusal_text(exc)}") from None
     if cloud_cred is not None:
         _check_cloud_secret_files(cloud_cred, f)
 
@@ -831,7 +832,7 @@ def _cloud_deny_for_hash(site_dir: Path, *, required: bool = False) -> frozenset
     try:
         return parse_site_cloud_deny(cfg.get("cloud_deny"))
     except CloudRefusal as exc:
-        raise SiteError(f"{f}: {exc}") from None
+        raise SiteError(f"{f}: {refusal_text(exc)}") from None
 
 
 def scope_sha256_with_deny(site_dir: Path, *, required: bool = False) -> tuple[str, frozenset[str]]:
