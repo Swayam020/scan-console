@@ -96,3 +96,18 @@ def test_on_link_iface_delegates_to_link_of():
     assert discover._on_link_iface(SimpleNamespace(read_addrs=lambda: ADDR, scanner_ip="192.0.2.10",
                                                    target_range="192.0.2.0/23")) is None
     assert parse_ip_addr(ADDR)["192.0.2.10"] == ("eth0", ipaddress.IPv4Network("192.0.2.0/24"))
+
+
+@pytest.mark.parametrize("target_range", ["", "not-a-range", "192.0.2.5/28"])
+def test_on_link_iface_reads_no_addresses_for_a_range_that_does_not_parse(target_range):
+    """r2 F12: the range is parsed before `ip -4 -o addr show` runs, so a name-only run never reads the host addresses
+    and a raising read cannot escape the stage."""
+    calls = []
+
+    def read_addrs():
+        calls.append(1)
+        raise FileNotFoundError("ip")
+
+    ctx = SimpleNamespace(read_addrs=read_addrs, scanner_ip="192.0.2.10", target_range=target_range)
+    assert discover._on_link_iface(ctx) is None
+    assert calls == []

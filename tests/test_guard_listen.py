@@ -6,13 +6,16 @@ never opens a device. The door's argv, filter, vet, memfd and end classification
 Guard; a stop or a finish kills only the door's own process group.
 """
 import ast
+import fcntl
 import ipaddress
 import json
 import os
 import random
 import re
 import signal
+import stat
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -220,7 +223,8 @@ def expected_argv(binary: str, iface: str, targets, chunk: int) -> list[str]:
 @pytest.mark.parametrize("size", [1, 2, 17, 255, 4094])
 def test_argv_and_filter_are_the_template_for_a_contiguous_set(tmp_path, size):
     iface = ethernet_iface()
-    net = ipaddress.IPv4Network("198.51.96.0/20")
+    net = ipaddress.IPv4Network("198.18.0.0/20")      # r2 F15: RFC 2544, not a 198.51.96.0/20 slice
+    scope = make_scope(["198.18.0.0/20"])
     rng = random.Random(20261206 + size)
     addresses = [str(a) for a in list(net.hosts())[:size]]
     later = addresses[1:]
@@ -235,7 +239,7 @@ def test_argv_and_filter_are_the_template_for_a_contiguous_set(tmp_path, size):
     assert targets
     edges = frozenset({str(net.network_address), str(net.broadcast_address)})
     guard = build_guard(tmp_path, listen=ListenSetup(iface, net, targets, frozenset(local), edges),
-                        listen_bin=str(fake_tcpdump(tmp_path)))
+                        listen_bin=str(fake_tcpdump(tmp_path)), scope=scope)
     ok, rid, text = guard.listen_ready()
     assert ok, (rid, text)
     chunk = rng.randint(guard_mod.MIN_CHUNK_S, guard_mod.CHUNK_S)
@@ -256,7 +260,8 @@ def test_more_than_64_blocks_skips_with_its_reason(tmp_path):
     iface = ethernet_iface()
     targets = tuple(f"198.51.100.{2 * i}" for i in range(MAX_BLOCKS + 5)[:70])
     guard = build_guard(tmp_path, listen=setup_for(iface, targets, net="198.51.100.0/24"),
-                        listen_bin=str(fake_tcpdump(tmp_path)))
+                        listen_bin=str(fake_tcpdump(tmp_path)),
+                        scope=make_scope(["198.51.100.0/24"]))
     assert guard.listen_ready()[:2] == (False, "blocks")
 
 
@@ -287,6 +292,25 @@ def test_a_target_overlapping_deny_local_or_edge_skips_as_filter(tmp_path):
     off = build_guard(tmp_path, listen=setup_for(iface, ("198.51.100.9",)),
                       listen_bin=str(fake_tcpdump(tmp_path)))
     assert off.listen_ready()[:2] == (False, "filter")
+    # r2 F3: the scope belt is allow minus deny, inside the engagement limit: a target in neither is refused.
+    # Every address a correct T holds already passes scope.allows, so this never refuses a good T.
+    outside_allow = build_guard(tmp_path, listen=setup_for(iface, ("192.0.2.200",)),
+                                listen_bin=str(fake_tcpdump(tmp_path)),
+                                scope=make_scope(["192.0.2.0/25"]))
+    assert outside_allow.listen_ready()[:2] == (False, "filter")
+    outside_limit = build_guard(tmp_path, listen=setup_for(iface, ("192.0.2.100",)),
+                                listen_bin=str(fake_tcpdump(tmp_path)),
+                                scope=make_scope(["192.0.2.0/24"], limit=["192.0.2.0/28"]))
+    assert outside_limit.listen_ready()[:2] == (False, "filter")
+
+
+def test_the_links_own_edges_are_derived_when_the_caller_names_none(tmp_path):
+    """r2 F7: the guard derives the link's network and broadcast from link_net, so an empty edges set still covers them."""
+    iface = ethernet_iface()
+    for target in ("192.0.2.0", "192.0.2.255"):
+        guard = build_guard(tmp_path, listen=setup_for(iface, (target,)),
+                            listen_bin=str(fake_tcpdump(tmp_path)))
+        assert guard.listen_ready()[:2] == (False, "filter"), target
 
 
 def test_binary_checks_skip_with_tools(tmp_path):
@@ -351,8 +375,9 @@ def test_ast_pins_the_door_to_one_path():
     assert fn.args.vararg is None and fn.args.kwarg is None
     owners = _enclosing_functions(tree)
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    # r2 F8: any _call that passes listen, stdout or finish (the listener's hooks) is the door's, and only the door's
     listen_calls = [n for n in calls if isinstance(n.func, ast.Attribute) and n.func.attr == "_call"
-                    and any(k.arg == "listen" for k in n.keywords)]
+                    and any(k.arg in ("listen", "stdout", "finish") for k in n.keywords)]
     assert len(listen_calls) == 1 and owners[id(listen_calls[0])] == "listen_chunk"
     run_calls = [n for n in calls if isinstance(n.func, ast.Attribute) and n.func.attr == "_run"
                  and any(k.arg == "stdout" for k in n.keywords) and any(k.arg == "finish" for k in n.keywords)]
@@ -394,6 +419,42 @@ def test_any_changed_field_of_the_call_is_refused_after_the_slot(tmp_path, monke
     for field, value in changes.items():
         with pytest.raises(Refused):
             guard._listen_vet(replace(tc, **{field: value}))
+    # r2 F6: an interface swapped after the build, "any" included, is refused (the template is compared whole)
+    with pytest.raises(Refused):
+        guard._listen_vet(replace(tc, iface="any"))
+
+
+def test_the_listener_hooks_run_only_together(tmp_path):
+    """r2 F8: _call refuses a lone hook, so a memfd or a finish cannot reach an ordinary tool's call."""
+    guard = build_guard(tmp_path)
+    fd = os.memfd_create("listen-hooks", os.MFD_CLOEXEC)
+    finish = threading.Event()
+    nmap = ["-sn", "-n", "192.0.2.5", "-oX", "discover.xml"]
+    try:
+        for kwargs in ({"stdout": fd}, {"finish": finish}, {"stdout": fd, "finish": finish},
+                       {"listen": ListenCall("eth0", "192.0.2.0/24", (), 10, "x", ())}):
+            with pytest.raises(TypeError):
+                guard._call("nmap", nmap, "discover.log", timeout=1, **kwargs)
+        with pytest.raises(TypeError):
+            guard._call("nmap", nmap, "discover.log", timeout=1, stdout=fd, finish=None)
+    finally:
+        os.close(fd)
+    assert pgids(tmp_path / "run") == []
+
+
+def test_a_setup_of_the_wrong_shape_is_coerced_or_skipped_never_crashes(tmp_path):
+    """r2 F9: a list T still vets (coerced to a tuple), and a setup that is not a ListenSetup skips with `filter` instead
+    of failing the run out of Guard.__init__."""
+    setup = ListenSetup(ethernet_iface(), ipaddress.IPv4Network("192.0.2.0/24"), ["192.0.2.5"],
+                        {"192.0.2.10"}, ["192.0.2.255"])
+    assert setup.targets == ("192.0.2.5",) and type(setup.targets) is tuple
+    assert setup.local_ips == frozenset({"192.0.2.10"}) and setup.edges == frozenset({"192.0.2.255"})
+    guard = build_guard(tmp_path, listen=setup, listen_bin=str(fake_tcpdump(tmp_path)))
+    assert guard.listen_ready()[0] is True
+    wrong_root = tmp_path / "wrong"
+    wrong_root.mkdir()
+    wrong = build_guard(wrong_root, listen={"targets": ("192.0.2.5",)})
+    assert wrong.listen_ready()[:2] == (False, "filter")
 
 
 def test_the_hand_off_hold_refuses_the_door_and_is_audited(tmp_path, monkeypatch):
@@ -531,6 +592,16 @@ def test_a_short_window_is_refused_before_any_process(tmp_path, monkeypatch):
     assert any(l["result"] == "REFUSED" and l["reason"] == str(caught.value) for l in audit(tmp_path))
 
 
+def test_a_window_too_short_at_the_listener_start_skips_with_reason_window(tmp_path):
+    """r2 F16: §5.2's window skip runs in _listen_check, so the listener is never started with less than
+    MIN_CHUNK_S + 15 s of window left (there it would refuse every chunk)."""
+    guard = build_guard(tmp_path, listen=setup_for(ethernet_iface()),
+                        listen_bin=str(fake_tcpdump(tmp_path)),
+                        not_after=datetime.now(timezone.utc) + timedelta(seconds=20))
+    assert guard.listen_ready()[:2] == (False, "window") and guard.listen_ready()[2] == \
+        "too little of the window left to listen"
+
+
 def test_cap_and_failed_ends(tmp_path, monkeypatch):
     guard, _ = ready_guard(tmp_path, monkeypatch, fake_kw={"records": 10000, "rc": 0})
     out = guard.listen_chunk(lambda fd: len(read_pcap(fd)), threading.Event())
@@ -557,15 +628,163 @@ def test_a_chunk_over_the_byte_bound_is_not_decoded(tmp_path, monkeypatch):
 
 
 def test_listen_log_holds_stderr_only_and_no_packet_byte_touches_disk(tmp_path, monkeypatch):
-    guard, _ = ready_guard(tmp_path, monkeypatch)
+    guard, fake = ready_guard(tmp_path, monkeypatch)
     out = guard.listen_chunk(lambda fd: len(read_pcap(fd)), threading.Event())
     assert out["decoded"] is True
     log = (tmp_path / "run" / "listen.log").read_text()
     assert STDERR_LINE in log and MARKER.decode() not in log
-    run = tmp_path / "run"
-    for path in run.rglob("*"):
-        if path.is_file():
-            assert MARKER not in path.read_bytes(), path
+    # r2 F13(c): the run folder and the test's tmp root hold no marker; /run too (§7.2's "no packet byte on disk"),
+    # excluding the fake binary's own source (its script text legitimately holds the payloads)
+    for root in (tmp_path / "run", tmp_path, Path("/run")):
+        if not root.exists():
+            continue
+        for path in root.rglob("*"):
+            if path.is_file() and path != fake:
+                assert MARKER not in path.read_bytes(), path
+
+
+def test_the_built_template_is_kept_and_never_re_collapsed_per_chunk(tmp_path, monkeypatch):
+    """r2 F6: _listen_check keeps the built template; a whole chunk re-collapses T and rebuilds the filter zero times."""
+    guard, _ = ready_guard(tmp_path, monkeypatch)
+    blocks, filters = [], []
+    real_blocks, real_filter = guard_mod._listen_blocks, guard_mod._listen_filter
+    monkeypatch.setattr(guard_mod, "_listen_blocks", lambda targets: blocks.append(1) or real_blocks(targets))
+    monkeypatch.setattr(guard_mod, "_listen_filter", lambda targets: filters.append(1) or real_filter(targets))
+    out = guard.listen_chunk(lambda fd: len(read_pcap(fd)), threading.Event())
+    assert out["end"] == "timer" and blocks == [] and filters == []
+
+
+def test_a_finish_already_set_starts_nothing_and_writes_no_line(tmp_path, monkeypatch):
+    """r2 F10: §6.4's no-new-chunk rule: no process, no memfd, no audit line."""
+    guard, _ = ready_guard(tmp_path, monkeypatch)
+    finish = threading.Event()
+    finish.set()
+    before = len(audit(tmp_path))
+    out = guard.listen_chunk(lambda fd: pytest.fail("no chunk may be decoded"), finish)
+    assert out == {"end": "finish", "rc": None, "decoded": False, "result": None}
+    assert pgids(tmp_path / "run") == [] and len(audit(tmp_path)) == before
+
+
+def test_a_finish_cut_with_no_header_is_finish_and_not_decoded(tmp_path, monkeypatch):
+    """r2 F10: a finish cut ends `finish` whatever its timing; R3-S1's failed (no header) is for timer cuts only."""
+    guard, _ = ready_guard(tmp_path, monkeypatch, fake_kw={"raw": b""})
+    finish = threading.Event()
+    holder = {}
+
+    def run():
+        holder["out"] = guard.listen_chunk(lambda fd: pytest.fail("not decoded"), finish)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    assert wait_for(lambda: pgids(tmp_path / "run"))
+    finish.set()
+    thread.join(20)
+    assert not thread.is_alive()
+    assert holder["out"]["end"] == "finish" and holder["out"]["decoded"] is False
+
+
+def test_a_natural_zero_exit_with_few_records_is_failed(tmp_path, monkeypatch):
+    """r2 F11: rc 0 with fewer than the cap (an outside SIGTERM, R2-n3) is `failed`, never `cap`."""
+    guard, _ = ready_guard(tmp_path, monkeypatch, fake_kw={"records": 3, "rc": 0})
+    out = guard.listen_chunk(lambda fd: pytest.fail("a failed end is not decoded"), threading.Event())
+    assert out["end"] == "failed" and out["rc"] == 0 and out["decoded"] is False
+
+
+def test_a_non_ethernet_link_skips(tmp_path, monkeypatch):
+    """r2 F11: the /sys type read is pinned to 1 (Ethernet), not just the name's shape."""
+    iface = ethernet_iface()
+    real_read = Path.read_text
+
+    def type_772(self, *args, **kwargs):
+        if str(self) == f"/sys/class/net/{iface}/type":
+            return "772\n"
+        return real_read(self, *args, **kwargs)
+
+    root = tmp_path / "v772"
+    root.mkdir()
+    monkeypatch.setattr(Path, "read_text", type_772)
+    guard = build_guard(root, listen=setup_for(iface), listen_bin=str(fake_tcpdump(root)))
+    assert guard.listen_ready()[:2] == (False, "no-link")
+
+
+def test_the_pcap_walk_stops_at_the_record_cap(tmp_path, monkeypatch):
+    """r2 F14: the guard, not the file's size, bounds the walk: it stops at MAX_RECORDS + 1."""
+    monkeypatch.setattr(guard_mod, "MAX_RECORDS", 5)
+    fd = os.memfd_create("record-cap", os.MFD_CLOEXEC)
+    try:
+        head = struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 1600, 1)
+        records = b"".join(struct.pack("<IIII", 1, 0, 0, 0) for _ in range(20))   # empty records: no payload
+        os.write(fd, head + records)
+        valid, count = guard_mod._pcap_records(fd, 24 + len(records))
+        assert valid and count == 6
+    finally:
+        os.close(fd)
+
+
+def test_the_door_waits_on_the_finish_event_not_a_sleep(monkeypatch):
+    """r2 F17: the wait is finish.wait(step), so a set finish ends it at once."""
+    seen = {}
+
+    class Finish:
+        def is_set(self):
+            return bool(seen)
+
+        def wait(self, timeout):
+            seen["timeout"] = timeout
+            return True
+
+    class Proc:
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(guard_mod, "_listen_cut", lambda proc: 0)
+    assert guard_mod._listen_wait(Proc(), Finish(), 5.0, step=0.2) == (0, "finish")
+    assert seen == {"timeout": 0.2}
+
+
+def test_a_stop_during_the_decode_raises_stopped(tmp_path, monkeypatch):
+    """r2 F18: §4.5.4's Stop wins even when it arrives inside decode()."""
+    guard, _ = ready_guard(tmp_path, monkeypatch)
+
+    def decode(fd):
+        guard.stop()
+        return 3
+
+    with pytest.raises(Stopped):
+        guard.listen_chunk(decode, threading.Event())
+
+
+def test_the_version_banner_must_be_the_first_line(tmp_path):
+    """r2 F19: the identity line is the first non-empty output line; a later copy cannot stand in for it."""
+    fake = tmp_path / "two-line-tcpdump"
+    fake.write_text(f"#!{sys.executable}\nprint('a note')\nprint('tcpdump version 4.99.0')\n", encoding="utf-8")
+    fake.chmod(0o755)
+    guard = build_guard(tmp_path, listen=setup_for(ethernet_iface()), listen_bin=str(fake))
+    assert guard.listen_ready()[:2] == (False, "tools")
+
+
+def test_the_chunk_memfd_is_close_on_exec(tmp_path, monkeypatch):
+    """r2 F22: the memfd handed to Popen is MFD_CLOEXEC at the moment Popen reads it."""
+    guard, _ = ready_guard(tmp_path, monkeypatch)
+    seen = []
+    real = subprocess.Popen
+
+    def spy(*args, **kwargs):
+        out = kwargs.get("stdout")
+        if isinstance(out, int) and out >= 0:
+            seen.append(fcntl.fcntl(out, fcntl.F_GETFD))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(guard_mod.subprocess, "Popen", spy)
+    out = guard.listen_chunk(lambda fd: 0, threading.Event())
+    assert out["end"] == "timer" and seen and all(flags & fcntl.FD_CLOEXEC for flags in seen)
+
+
+def test_the_listener_log_is_created_0600(tmp_path, monkeypatch):
+    """r2 F23: §7.2's 0600, independent of the umask."""
+    guard, _ = ready_guard(tmp_path, monkeypatch)
+    guard.listen_chunk(lambda fd: 0, threading.Event())
+    assert stat.S_IMODE(os.stat(tmp_path / "run" / "listen.log").st_mode) == 0o600
 
 
 def test_finish_isolation_and_an_nmap_call_is_not_delayed(tmp_path, monkeypatch):
@@ -601,9 +820,11 @@ def test_finish_isolation_and_an_nmap_call_is_not_delayed(tmp_path, monkeypatch)
     lt.join(20)
     nt.join(30)
     assert not lt.is_alive() and not nt.is_alive()
-    assert nmap_out["listener"]["end"] == "timer" and len(seen) == 1 and len(seen[0]) == 3
+    assert nmap_out["listener"]["end"] == "finish" and len(seen) == 1 and len(seen[0]) == 3   # r2 F10
     assert nmap_out["nmap"] == 0 and json.loads(side.read_text())["done"] is True
     assert guard.stopped is False
+    recorded = pgids(tmp_path / "run")                       # r2 F13(a): the finish cut killed its own group
+    assert len(recorded) == 2 and all(group_dead(pgid) for pgid in recorded)
     assert all("memfd" not in link and "listen-chunk" not in link
                for link in json.loads(started.read_text())["fds"])
     assert json.loads(listener_side.read_text())["done"] is False      # killed, not slept out

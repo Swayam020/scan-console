@@ -128,7 +128,8 @@ def g(tmp_path, wire):
     guard = make(tmp_path)
     guard.runs = []
 
-    def fake_run(tool, args, argv, log_name, timeout, left, on_start=None):
+    def fake_run(tool, args, argv, log_name, timeout, left, on_start=None,
+                 stdout=None, finish=None, listen=None):
         guard.runs.append({"tool": tool, "argv": list(argv), "timeout": timeout, "left": left, "log": log_name})
         if on_start is not None:
             on_start()
@@ -754,7 +755,8 @@ def test_no_deep_step_when_the_call_never_started(g, wire, monkeypatch):
 def test_a_nonzero_exit_still_ends_the_deep_step(g, wire):
     ready(g, PAN)
 
-    def fail_run(tool, args, argv, log_name, timeout, left, on_start=None):
+    def fail_run(tool, args, argv, log_name, timeout, left, on_start=None,
+                 stdout=None, finish=None, listen=None):
         g.runs.append({"tool": tool, "argv": list(argv)})
         if on_start is not None:
             on_start()

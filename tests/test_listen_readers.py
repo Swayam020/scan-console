@@ -4,8 +4,9 @@ listener adds reach every reader of `tools`, and a row without a stage changes n
 The readers §9.5 names: the report's method block (report.py) and the client main report's "exact tools this run
 called" table (report-main.html), the Analyst pipeline's run detail (main.js toolsH, which prints every row raw),
 giveups.stage_counts (web/ports/versions), webcarry.load_baseline, app/feedview.snapshot and manager.py's kill
-readers (test_manager_listen.py covers the kill path). client_words gains the `\\btcpdump\\b` belt for method-note
-text only. The client PDF never shows listener DATA; that is 495c's test 11, not the absence of the word.
+readers (test_manager_listen.py covers the kill path). client_words gains the
+`\\btcpdump(?:-listen(?:-timer)?)?\\b` belt (reads "the passive listener") for method-note text only. The client PDF
+never shows listener DATA; that is 495c's test 11, not the absence of the word.
 
 Offline: synthetic runs, RFC 5737 addresses, no capture, no real interface. The node block reads the shipped
 pipeline main.js and runs only its toolsH function over a fixed meta.run.tools."""
@@ -50,11 +51,15 @@ def part(page: str, sid: str) -> str:
 
 # --- client_words: the belt (§9.5, method-note text only) ---------------------------------------
 
-def test_tcpdump_reads_as_the_listener_in_client_words():
-    assert client_text("tcpdump found 3 devices") == "the listener found 3 devices"
-    assert client_text("The tcpdump run") == "The listener run"          # the determiner rule keeps the lead
-    assert client_text("No tcpdump entry") == "No listener entry"
-    assert client_text("nmap and tcpdump") == "the scan and the listener"    # the other mappings are unchanged
+def test_tcpdump_reads_as_the_passive_listener_in_client_words():
+    assert client_text("tcpdump found 3 devices") == "the passive listener found 3 devices"
+    assert client_text("The tcpdump run") == "The passive listener run"      # the determiner rule keeps the lead
+    assert client_text("No tcpdump entry") == "No passive listener entry"
+    assert client_text("nmap and tcpdump") == "the scan and the passive listener"   # the other mappings are unchanged
+    # r2 F20: both run.json row names read as the one phrase, never "the listener-listen"
+    assert client_text("tcpdump-listen started") == "the passive listener started"
+    assert client_text("The tcpdump-listen-timer row") == "The passive listener row"
+    assert "listener-listen" not in client_text("tcpdump-listen and tcpdump-listen-timer")
 
 
 def test_the_belts_literal_is_in_the_key_table():
@@ -124,13 +129,37 @@ def test_the_analyst_run_detail_lists_both_listener_rows_raw():
     assert "ap-tag" in plain and "ap-tag" not in timer           # the row's own privileged flag, raw
 
 
+def _node(src: str) -> str:
+    if sts.NODE is None:
+        pytest.fail(f"a node was found but does not run:\n{sts.NODE_BROKEN}")
+    path, env = sts.NODE
+    r = subprocess.run([path, "-e", src], check=False, env=env, capture_output=True, text=True,
+                       timeout=NODE_TIMEOUT)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip().splitlines()[-1]
+
+
+@sts.needs_node
+def test_no_stage_tool_string_selects_a_listener_row():
+    """r2 F13(d): `toolKeys` matches a stage's tool string against run.json's rows by substring; no stage's tool name
+    may select the listener's two rows (they would then read as that stage's commands)."""
+    js = (PIPE / "main.js").read_text()
+    fn = next(line.strip() for line in js.splitlines() if line.strip().startswith("const toolKeys ="))
+    stages = ["nmap", "nuclei", "httpx", "naabu", "testssl", "testssl.sh", "arp-scan", "ssh-audit",
+              "nxc", "sslscan", "smb"]
+    src = ("const meta = {run: {tools: " + json.dumps(LISTENER_ROWS) + "}};\n" + fn + "\n"
+           "const stages = " + json.dumps(stages) + ";\n"
+           "console.log(JSON.stringify(stages.map((tool) => toolKeys({tool}))));")
+    assert json.loads(_node(src)) == [[] for _ in stages]
+
+
 # --- giveups: a stage-less row changes no count --------------------------------------------------
 
 def _plant_giveup_run(tmp_path: Path) -> Path:
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    (run_dir / "hosts.json").write_text(json.dumps([{"ip": "192.0.2.5", "mac": "02:00:5e:00:00:05",
-                                                     "seen_by": "tcp"}]))
+    (run_dir / "hosts.json").write_text(json.dumps([{"ip": "192.0.2.5", "mac": "00:00:5e:00:53:05",
+                                                     "seen_by": "tcp"}]))   # r2 F24: RFC 7042 fixture
     (run_dir / "ports.json").write_text(json.dumps({"192.0.2.5": [{"port": 22}]}))
     (run_dir / "ports.log").write_text(
         "Starting Nmap 7.92 ( https://nmap.org )\n"

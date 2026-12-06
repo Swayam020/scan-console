@@ -216,7 +216,7 @@ import time
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import cast
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
 from scanengine.auditlog import append
@@ -226,7 +226,7 @@ from scanengine.grammar import (GRAMMARS, NUCLEI_RAW_KEYS, PINNED_CONFIG_DIR, TE
 from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling, httpx_limits,
                                   naabu_rate, nmap_limits, nmap_lone_rate, nmap_max_rate,
                                   nuclei_rl, slots_of, tls_parallel_of)
-from scanengine.scope import Net, Scope, ip_key, parse_ipv4
+from scanengine.scope import Net, Scope, ip_key, link_edges, parse_ipv4
 from scanengine import (autofragile, healthjudge, hvread, hvwire, lightjudge, lightwire, loginread, loginwire, oui,
                          outside_fetch, rules, tierfilter, tiers, tools)
 from scanengine.run import private_mkdir
@@ -331,24 +331,35 @@ LISTEN_SHORT_WINDOW = "too little of the window left to listen"
 
 
 class _ListenCut(Exception):
-    """The door ended its own chunk on CHUNK or on the listener's finish: a timer end, never an error."""
+    """The door ended its own chunk on CHUNK (`timer`) or on the listener's finish (`finish`), never an error.
+    The two are kept apart because listen.json counts finish ends on their own (§7.2, pen r2 F10)."""
 
-    def __init__(self, rc: int | None):
+    def __init__(self, rc: int | None, kind: str):
         super().__init__("the listener's chunk was cut")
         self.rc = rc
+        self.kind = kind
 
 
 @dataclass(frozen=True)
 class ListenSetup:
     """What cli hands the guard once for the whole run (§5.1): the scan link, its subnet, and T, this run's own
     target addresses (discover.sweep_addresses). `local_ips` and `edges` are the belt's inputs (§5.2): the scanner's
-    own addresses and the link's network/broadcast edges, which no filter block may overlap. The guard re-checks all
-    of it when it is built and keeps the result; per chunk only CHUNK varies."""
+    own addresses and any extra link edges, which no filter block may overlap. The guard derives the link's own
+    network/broadcast edges from `link_net` itself (F7), so a caller that names none is still covered. The guard
+    re-checks all of it when it is built and keeps the result; per chunk only CHUNK varies. `local_ips` is required:
+    a caller cannot lose the scanner's own addresses by leaving it out."""
     iface: str
     link_net: Net
     targets: tuple[str, ...]
-    local_ips: frozenset[str] = frozenset()
+    local_ips: frozenset[str]
     edges: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        """Coerce the belt's fields to their one shape (r2 F9): a caller's list or set still vets, instead of passing
+        the build check and then being refused on every chunk. The dataclass is frozen: object.__setattr__."""
+        object.__setattr__(self, "targets", tuple(str(t) for t in self.targets))
+        object.__setattr__(self, "local_ips", frozenset(str(ip) for ip in self.local_ips))
+        object.__setattr__(self, "edges", frozenset(str(ip) for ip in self.edges))
 
 
 @dataclass(frozen=True)
@@ -539,6 +550,7 @@ class Guard:
         self._listen_setup = listen
         self._listen_bin = listen_bin
         self._listen_versions: dict[str, str] = {}
+        self._listen_template: "tuple[str, str, tuple[str, ...], str] | None" = None
         self._listen_ok, self._listen_reason, self._listen_text = (
             self._listen_check(listen) if listen is not None else (False, None, None))
 
@@ -579,8 +591,12 @@ class Guard:
         }
 
     def _listen_check(self, setup: ListenSetup) -> tuple[bool, str | None, str | None]:
-        """The §5.2 checks, in their order: rights, the two pinned binaries, the link, T, the blocks, the filter.
-        The first failure is the listener's skip reason; nothing here starts a process but the binaries' probes."""
+        """The §5.2 checks, in their order: rights, the two pinned binaries, the link, T, the blocks, the filter,
+        the window. The first failure is the listener's skip reason; nothing here starts a process but the binaries'
+        probes. On success the built template (iface, link, T and the filter text) is kept once: per chunk only
+        CHUNK and WRAP vary, and `_listen_vet` compares against this template with no re-collapse (r2 F3, F6, F16)."""
+        if type(setup) is not ListenSetup:
+            return False, "filter", "listen filter check failed"
         if os.geteuid() != 0 and not tools.has_raw_caps(LISTEN_BIN):
             return False, "no-rights", "listening needs capture rights (root)"
         for path, banner, name in ((self._listen_bin, LISTEN_TCPDUMP_VERSION, LISTEN_TOOL),
@@ -594,71 +610,77 @@ class Guard:
         if not setup.targets:
             return False, "no-target", "no target on the scanner's own network segment"
         try:
+            # r2 F3: the binding rule is scope.allow minus scope.deny, inside the engagement limit. Scope.allows
+            # is exactly that test; every element of a good T already passes it, so a good T is never refused.
+            if not all(self.ctx.scope.allows(t) for t in setup.targets):
+                return False, "filter", "listen filter check failed"
             blocks = _listen_blocks(setup.targets)
             if len(blocks) > MAX_BLOCKS:
                 return False, "blocks", f"the targets need more than {MAX_BLOCKS} address blocks"
-            problem = _listen_blocks_problem(blocks, setup, self.ctx.scope)
+            if _listen_blocks_problem(blocks, setup, self.ctx.scope) is not None:
+                return False, "filter", "listen filter check failed"
+            filter_text = _listen_filter(setup.targets)
         except (ValueError, TypeError):
             return False, "filter", "listen filter check failed"
-        if problem is not None:
-            return False, "filter", "listen filter check failed"
+        left = self.window_left()
+        if left is not None and left < MIN_CHUNK_S + 15:
+            return False, "window", "too little of the window left to listen"
+        self._listen_template = (setup.iface, str(setup.link_net), setup.targets, filter_text)
         return True, None, None
 
     def _listen_vet(self, tc: ListenCall, tool: str = LISTEN_TOOL
                     ) -> tuple[list[str], list[str], tuple[str, ...]]:
         """`_call`'s vet of the door's own call (§4.2), before the slot and again after it, in place of the grammar
-        and #10: the whole argv, wrapper tokens included, must equal the one the guard builds from this run's setup
-        and the call's CHUNK. It refuses while the hand-off is held. Targets are empty on purpose: the filter names
-        the blocks, and the budget's per-IP ledger must see no address for the listener's own family."""
+        and #10: the whole argv, wrapper tokens included, must equal the one the guard builds from the kept template
+        (r2 F6) and the call's CHUNK. It never re-collapses T or rebuilds the filter, and it refuses any changed
+        field, an iface swapped after the build ("any" included), and a call made while the hand-off is held. Targets
+        are empty on purpose: the budget's per-IP ledger must see no address for the listener's own family."""
         if tool != LISTEN_TOOL or type(tc) is not ListenCall:
             raise Refused("not the listener's own call")
         if self._handoff:
             raise Refused(HANDOFF_REFUSAL)
-        setup = self._listen_setup
-        if setup is None or not self._listen_ok:
+        template = self._listen_template
+        if template is None or not self._listen_ok:
             raise Refused(LISTEN_NO_SETUP)
-        if type(tc.targets) is not tuple or (tc.iface, tc.link_net, tc.targets) != (
-                setup.iface, str(setup.link_net), setup.targets):
+        iface, link_net, targets, filter_text = template
+        if type(tc.targets) is not tuple or (tc.iface, tc.link_net, tc.targets) != (iface, link_net, targets):
             raise Refused("the listener's call is not this run's setup")
         if type(tc.chunk) is not int or not MIN_CHUNK_S <= tc.chunk <= CHUNK_S:
             raise Refused("the listener's chunk is not one the guard builds")
-        try:
-            blocks = _listen_blocks(setup.targets)
-            if len(blocks) > MAX_BLOCKS or _listen_blocks_problem(blocks, setup, self.ctx.scope) is not None:
-                raise Refused("listen filter check failed")
-            rebuilt = _listen_argv(self._listen_bin, setup.iface, setup.targets, tc.chunk)
-            if type(tc.filter) is not str or type(tc.argv) is not tuple \
-                    or tc.filter != _listen_filter(setup.targets) or list(tc.argv) != rebuilt:
-                raise Refused("the listener's call is not the guard's own")
-        except (ValueError, TypeError):
-            raise Refused("the listener's call is not the guard's own") from None
+        rebuilt = _listen_argv_for(self._listen_bin, iface, filter_text, tc.chunk)
+        if type(tc.filter) is not str or type(tc.argv) is not tuple \
+                or tc.filter != filter_text or list(tc.argv) != rebuilt:
+            raise Refused("the listener's call is not the guard's own")
         return rebuilt, [], ()
 
     def listen_chunk(self, decode, finish: threading.Event) -> dict:
         """One passive-listener chunk (§4.5): the guard builds and runs its whole argv, waits in 1 s steps until the
         process ends, the chunk's seconds pass or `finish` is set, and kills this call's own group on either cut.
         `decode(fd)` runs on the memfd for a timer or cap end; its own failure is audited by type only. A Stop after
-        the start closes the chunk undecoded and raises Stopped. Returns {end, rc, decoded, result}."""
-        if self._listen_setup is None or not self._listen_ok:
+        the start closes the chunk undecoded and raises Stopped. A `finish` already set starts nothing and writes no
+        audit line (r2 F10); a finish cut ends `finish`, never `timer`/`failed`. Returns {end, rc, decoded, result}."""
+        template = self._listen_template
+        if template is None or not self._listen_ok:
             self._audit({"result": "REFUSED", "tool": LISTEN_TOOL, "args": [], "reason": LISTEN_NO_SETUP})
             raise Refused(LISTEN_NO_SETUP)
+        if finish.is_set():                      # §6.4: no new chunk starts, and no line is written for it
+            return {"end": "finish", "rc": None, "decoded": False, "result": None}
         left = self._still_running(LISTEN_TOOL, [])
         chunk = CHUNK_S if left is None else min(CHUNK_S, int(left) - 15)
         if chunk < MIN_CHUNK_S:
             self._audit({"result": "REFUSED", "tool": LISTEN_TOOL, "args": [], "reason": LISTEN_SHORT_WINDOW})
             raise Refused(LISTEN_SHORT_WINDOW)
-        setup = self._listen_setup
-        tc = ListenCall(setup.iface, str(setup.link_net), setup.targets, chunk,
-                        _listen_filter(setup.targets),
-                        tuple(_listen_argv(self._listen_bin, setup.iface, setup.targets, chunk)))
+        iface, link_net, targets, filter_text = template
+        tc = ListenCall(iface, link_net, targets, chunk, filter_text,
+                        tuple(_listen_argv_for(self._listen_bin, iface, filter_text, chunk)))
         fd = os.memfd_create("listen-chunk", os.MFD_CLOEXEC)
         try:
-            rc, cut = None, False
+            rc, cut = None, None
             try:
                 rc = self._call(LISTEN_TOOL, list(tc.argv), LISTEN_LOG, timeout=float(chunk), listen=tc,
                                 stdout=fd, finish=finish)
             except _ListenCut as exc:
-                rc, cut = exc.rc, True
+                rc, cut = exc.rc, exc.kind
             if self.stopped:                      # a Stop that arrived before the decode: the chunk is not read
                 raise Stopped("run was stopped")
             end, decoded = self._listen_end(fd, rc, cut)
@@ -670,17 +692,22 @@ class Guard:
                 except Exception as exc:  # broad: a decode failure is audited by type only and never raised
                     self._audit({"result": "LISTEN-DECODE-FAILED", "tool": LISTEN_TOOL, "args": [],
                                  "reason": type(exc).__name__})
+            if self.stopped:                      # r2 nit: a Stop during the decode still wins (§4.5.4)
+                raise Stopped("run was stopped")
             return {"end": end, "rc": rc, "decoded": decoded, "result": result}
         finally:
             os.close(fd)
 
-    def _listen_end(self, fd: int, rc: int | None, cut: bool) -> tuple[str, bool]:
-        """Classify one chunk (§4.5.5): `timer` (the door's own kill or rc 124), `cap` (rc 0 and exactly 10000
-        records) or `failed`. After a timer end a memfd under 24 bytes or with no valid pcap header is failed: a
-        blinded capture is never decoded. Only timer and cap chunks are decoded, and never one over MAX_CHUNK_BYTES."""
+    def _listen_end(self, fd: int, rc: int | None, cut: "str | None") -> tuple[str, bool]:
+        """Classify one chunk (§4.5.5): `finish` (the listener's own finish cut, never failed for a missing header:
+        r2 F10), `timer` (the door's own CHUNK kill or rc 124), `cap` (rc 0 and exactly 10000 records) or `failed`.
+        After a timer end a memfd under 24 bytes or with no valid pcap header is failed (R3-S1); a finish cut with no
+        header is `finish` and not decoded. Only finish, timer and cap chunks are decoded, never one over the bound."""
         size = os.fstat(fd).st_size
         valid, records = _pcap_records(fd, size)
-        if cut or rc == 124:
+        if cut == "finish":
+            return "finish", valid and size <= MAX_CHUNK_BYTES
+        if cut == "timer" or rc == 124:
             if size < 24 or not valid:
                 return "failed", False
             return "timer", size <= MAX_CHUNK_BYTES
@@ -2699,7 +2726,13 @@ class Guard:
         check) in place of the grammar and #10, before the slot and again after it; only `tiernuclei` passes it (an AST
         test pins that). `listen` (NEXT 495): the passive listener's own call, vetted by `_listen_vet` the same way,
         its argv built by the guard, its stdout the door's memfd and `finish` ending its own group; only
-        `listen_chunk` passes it (an AST test pins that)."""
+        `listen_chunk` passes it (an AST test pins that). The door's three hooks travel only together (r2 F8): a
+        `listen` call must carry an fd `stdout` and a `finish`, and a plain call carries none of them."""
+        if listen is not None:
+            if type(listen) is not ListenCall or type(stdout) is not int or finish is None:
+                raise TypeError("the listener's call needs a ListenCall, an fd stdout and a finish Event")
+        elif stdout is not None or finish is not None:
+            raise TypeError("stdout and finish belong to the listener's call only")
         left = self._still_running(tool, args)
         try:
             final, targets, names = (self._listen_vet(listen, tool) if listen is not None
@@ -2763,6 +2796,17 @@ class Guard:
             raise
         return final, targets, names
 
+    def _record_results(self, out: Path | None) -> None:
+        """NEXT 361 r1 (pen SHOULD-2): a results file is recorded before the tool starts; final MIN-1: on a failure only
+        the files whose own scrub failed are retried, never the whole list."""
+        if out is None:
+            return
+        with self._lock:
+            self._jle_running.add(out)
+        with open(self.ctx.run_dir / NUCLEI_OUTPUTS, "a") as listed:
+            listed.write(f"{out.relative_to(self.ctx.run_dir.resolve())}\n")
+        self.retry_failed_scrubs()
+
     def _run(self, tool: str, args: list[str], argv: list[str], log_name: str,
              timeout: float | None, left: float | None, on_start=None,
              stdout: int | None = None, finish: "threading.Event | None" = None) -> int:
@@ -2777,25 +2821,14 @@ class Guard:
         capped = left is not None and (timeout is None or left <= timeout)
         wait_for = left if capped else timeout
         out = _results_path(tool, argv)
-        if out is not None:                          # NEXT 361 r1 (pen SHOULD-2): recorded before the tool starts
-            with self._lock:
-                self._jle_running.add(out)
-            with open(self.ctx.run_dir / NUCLEI_OUTPUTS, "a") as listed:
-                listed.write(f"{out.relative_to(self.ctx.run_dir.resolve())}\n")
-            self.retry_failed_scrubs()               # final MIN-1: only the files whose own scrub failed, never the list
-        with open(log, "ab") as handle:
+        self._record_results(out)
+        with _open_log(log, private=tool == LISTEN_TOOL) as handle:
             # NEXT 388(a): a nuclei or httpx call with its own results file prints every result again on stdout (nuclei
             # a finding's extracted-results, httpx a row with the response headers): that copy goes nowhere, and the log
             # keeps the stderr side, which every log reader reads (stats, give-ups, [WRN]/[ERR]; briefs/next383-notes.md)
             # NEXT 495: the listener's stdout is the door's memfd and its stderr is the log, nothing else (§4.4)
-            if stdout is not None:
-                out_ch = {"stdout": stdout, "stderr": handle}
-            elif out is not None:
-                out_ch = {"stdout": subprocess.DEVNULL, "stderr": handle}
-            else:
-                out_ch = {"stdout": handle, "stderr": subprocess.STDOUT}
-            proc = subprocess.Popen(argv, **out_ch, stdin=subprocess.DEVNULL, start_new_session=True,
-                                    env=self.env(tool))
+            proc = subprocess.Popen(argv, **_popen_channels(stdout, out, handle), stdin=subprocess.DEVNULL,
+                                    start_new_session=True, env=self.env(tool))
             # the pid is also the process group (start_new_session=True): the console reads
             # tool-pgids to kill what this engine left behind, so every started tool is recorded
             # and no line is ever removed. r1 MINOR-1: the process is recorded for Stop and the door's deep step
@@ -2806,7 +2839,7 @@ class Guard:
                 self._procs.add(proc)
                 raced = self.stopped
             pending: BaseException | None = None    # final MIN-2: this call's own error, never an outer handler's
-            cut = False                             # NEXT 495: the door ended its own group on CHUNK or on finish
+            cut: "str | None" = None                # NEXT 495: "timer" or "finish" when the door ended its own group
             try:
                 try:
                     if on_start is not None:        # NEXT 343 T7b: the tier door's deep step has started
@@ -2843,9 +2876,9 @@ class Guard:
                     self._scrub(out, in_flight=pending, tool=tool)
         if self.stopped:        # §4.5.4: a Stop after the start wins, even one that arrived during the door's own kill
             raise Stopped("run was stopped")
-        if cut:
-            raise _ListenCut(rc)
-        return rc
+        if cut is not None:
+            raise _ListenCut(rc, cut)
+        return cast(int, rc)       # a natural end reports an int; a None here would be the door's own bug
 
     @property
     def scrub_lock(self) -> threading.Lock:
@@ -2957,21 +2990,29 @@ def _listen_filter(targets) -> str:
 
 
 def _listen_argv(binary: str, iface: str, targets, chunk: int) -> list[str]:
-    """The whole argv for one chunk (§4.1): the pinned wrapper first, then the pinned capture binary and every
-    token of the template. WRAP is CHUNK + 10, so a capture orphaned with its engine still ends by itself."""
+    """The whole argv for one chunk (§4.1), built from T: `_listen_argv_for` with the filter made here. Only the
+    tests and the build use this form; `listen_chunk` builds from the kept filter text, with no collapse."""
+    return _listen_argv_for(binary, iface, _listen_filter(targets), chunk)
+
+
+def _listen_argv_for(binary: str, iface: str, filter_text: str, chunk: int) -> list[str]:
+    """The whole argv for one chunk from an already built filter (§4.1): the pinned wrapper first, then the pinned
+    capture binary and every token of the template. WRAP is CHUNK + 10, so a capture orphaned with its engine still
+    ends by itself. Per chunk only CHUNK and WRAP vary."""
     return [LISTEN_TIMEOUT_BIN, "-s", "TERM", "-k", "5", str(chunk + WRAP_S), binary,
             "-i", iface, "-Q", "in", "-p", "-n", "-U", "-s", str(SNAPLEN), "-c", str(MAX_RECORDS),
-            "-Z", "tcpdump", "-w", "-", _listen_filter(targets)]
+            "-Z", "tcpdump", "-w", "-", filter_text]
 
 
 def _listen_blocks_problem(blocks, setup: "ListenSetup", scope) -> "str | None":
     """The §5.2 belt: every block inside the link's subnet, none overlapping scope.deny, a local address of the
-    scanner or a link edge (broadcast included). Returns the first problem found; a value that cannot be read
-    as an address is a problem too (fail closed)."""
+    scanner or a link edge (broadcast included). The link's own edges are derived from `link_net` here (r2 F7), so a
+    caller that names none still cannot cover them. Returns the first problem found; a value that cannot be read as
+    an address is a problem too (fail closed)."""
     if type(setup.link_net) is not Net:
         return "the listener's link is not a network"
     others = [*(scope.deny or ()), *(Net(f"{ip}/32") for ip in setup.local_ips or ()),
-              *(Net(f"{ip}/32") for ip in setup.edges or ())]
+              *(Net(f"{ip}/32") for ip in (set(setup.edges or ()) | link_edges([setup.link_net])))]
     for block in blocks:
         if not block.subnet_of(setup.link_net):
             return "a target block is outside the link's subnet"
@@ -3024,25 +3065,25 @@ def _listen_file(path: str, name: str) -> "str | None":
 
 def _listen_binary(path: str, banner: re.Pattern) -> "tuple[str | None, str | None]":
     """(the version line, None) for a pinned binary, or (None, the failed check) (§4.4): `_listen_file`, then a
-    fixed `--version` probe under the scrubbed environment, 10 s, whose first line matching `banner` is the
-    version. Identity is the banner, never a hash, as for every tool."""
+    fixed `--version` probe under the scrubbed environment, 10 s, whose FIRST non-empty line must match `banner`
+    (r2 nit: a later line cannot stand in for the version). Identity is the banner, never a hash, as for every tool."""
     name = Path(path).name
     problem = _listen_file(path, name)
     if problem is None:
         text, timed_out = tools._probe(path, ["--version"], subprocess.run, LISTEN_PROBE_S)
         if text is None:
             return None, f"{name} did not answer --version" + (f" in {LISTEN_PROBE_S} s" if timed_out else "")
-        for line in text.splitlines():
-            line = line.strip()
-            if banner.match(line):
-                return line, None
+        first = next((line.strip() for line in text.splitlines() if line.strip()), "")
+        if banner.match(first):
+            return first, None
         problem = f"{name} is not the pinned version"
     return None, problem
 
 
 def _pcap_records(fd: int, size: int) -> tuple[bool, int]:
     """(a valid pcap global header, whole records) by walking the 16-byte record headers only (§4.5.5): the
-    whole datagrams are never read here, and the fd's position is left where it was (pread)."""
+    whole datagrams are never read here, and the fd's position is left where it was (pread). The walk stops at
+    MAX_RECORDS + 1 (r2 F14), so a memfd of many empty records is bounded by the guard, not by the file's size."""
     if size < 24:
         return False, 0
     head = os.pread(fd, 24, 0)
@@ -3051,9 +3092,9 @@ def _pcap_records(fd: int, size: int) -> tuple[bool, int]:
     magic = int.from_bytes(head[:4], "big")
     if magic not in PCAP_MAGICS:
         return False, 0
-    endian = "little" if magic in (0xD4C3B2A1, 0x4D3CB2A1) else "big"
+    endian: Literal["little", "big"] = "little" if magic in (0xD4C3B2A1, 0x4D3CB2A1) else "big"
     count, at = 0, 24
-    while at + 16 <= size:
+    while at + 16 <= size and count <= MAX_RECORDS:
         rec = os.pread(fd, 16, at)
         if len(rec) < 16:
             break
@@ -3078,19 +3119,23 @@ def _listen_cut(proc: subprocess.Popen) -> "int | None":
 
 
 def _listen_wait(proc: subprocess.Popen, finish: "threading.Event | None", limit: float | None,
-                 step: float = 1.0) -> tuple["int | None", bool]:
-    """(rc, cut) for the door's own wait (§4.5.3): in 1 s steps until the process ends, `finish` is set or the
-    chunk's `limit` passes. A cut kills this call's own group and is a timer end; a natural end is not."""
+                 step: float = 1.0) -> tuple["int | None", "str | None"]:
+    """(rc, cut) for the door's own wait (§4.5.3): until the process ends, `finish` is set or the chunk's `limit`
+    passes. A cut kills this call's own group and is `finish` or `timer`; a natural end is None. The wait ends the
+    instant `finish` is set (`finish.wait(step)`, r2 nit), not up to 1 s later."""
     at = time.monotonic()
     while True:
         rc = proc.poll()
         if rc is not None:
-            return rc, False
+            return rc, None
         if finish is not None and finish.is_set():
-            return _listen_cut(proc), True
+            return _listen_cut(proc), "finish"
         if limit is not None and time.monotonic() - at >= limit:
-            return _listen_cut(proc), True
-        time.sleep(step)
+            return _listen_cut(proc), "timer"
+        if finish is not None:
+            finish.wait(step)
+        else:
+            time.sleep(step)
 
 
 @dataclass(frozen=True)
@@ -3320,6 +3365,23 @@ NUCLEI_OUTPUTS = "nuclei-outputs"    # NEXT 361 r1: the run's results files (nuc
 #                                      (run-relative) per line; the name is kept so a run from before reads the same
 RESULTS_FLAGS = {"nuclei": "-jle", "httpx": "-o"}     # NEXT 388(a)/389: the flag that names a tool's own results file
 _SWEEP_NEVER_RAISES = RuntimeError("sweep: audited, never raised")
+
+
+def _open_log(log: Path, *, private: bool = False):
+    """The tool's log, opened to append as `_run` always has; NEXT 495 (finding 23): the listener's log is created 0600
+    (§7.2), as the run folder already is, and an existing file keeps its mode."""
+    if not private:
+        return open(log, "ab")
+    return open(log, "ab", opener=lambda path, flags: os.open(path, flags, 0o600))
+
+
+def _popen_channels(stdout: int | None, out: Path | None, handle) -> dict[str, Any]:
+    """The Popen stdout/stderr pair for one call's `_run` handle (NEXT 388(a) and NEXT 495 §4.4)."""
+    if stdout is not None:
+        return {"stdout": stdout, "stderr": handle}
+    if out is not None:
+        return {"stdout": subprocess.DEVNULL, "stderr": handle}
+    return {"stdout": handle, "stderr": subprocess.STDOUT}
 
 
 def _results_path(tool: str, argv: list[str]) -> Path | None:

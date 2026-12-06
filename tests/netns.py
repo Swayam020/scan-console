@@ -21,11 +21,13 @@ the kernel makes no IPv6 noise; the listener end is never given an address, so i
 interface. Nothing here decides skip-vs-fail: callers ask veth_skip_reason() first (not root, no unshare, or a missing
 binary is a skip with that reason); once the namespace can be made, a failure to make it raises."""
 import functools
-import multiprocessing
 import os
-import shutil
+import pickle
+import select
+import signal
 import subprocess
 import sys
+import time
 
 PROBE = [sys.executable, "-c", "pass"]               # what the probe child runs once it is in its own namespace
 PROBE_TIMEOUT = 30
@@ -80,13 +82,11 @@ def make_veth_pair() -> None:
 
 def veth_skip_reason() -> str | None:
     """Why this host cannot run the veth test, or None. Only the spec's three skip causes: not root, no unshare, or a
-    missing binary. Root with the syscall present is never a skip: a failure to make the namespace is a test failure."""
+    missing binary (r2 F21: a missing `ip` is not a fourth skip: on root it fails the test when the pair is built)."""
     if os.geteuid() != 0:
         return "the veth test needs root (a private network namespace and a raw socket)"
     if not hasattr(os, "unshare") or not hasattr(os, "CLONE_NEWNET"):
         return "this Python has no os.unshare/os.CLONE_NEWNET"
-    if shutil.which("ip") is None:
-        return "the veth test needs iproute2's `ip` to make the pair"
     from scanengine.guard import LISTEN_BIN, LISTEN_TIMEOUT_BIN
     missing = [path for path in (LISTEN_BIN, LISTEN_TIMEOUT_BIN) if not os.access(path, os.X_OK)]
     if missing:
@@ -94,16 +94,37 @@ def veth_skip_reason() -> str | None:
     return None
 
 
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+
+
+def _reap(pid: int) -> None:
+    """End a forked child however it ended, and never leave it behind: SIGKILL a live one, then reap it."""
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    while True:
+        try:
+            done, _ = os.waitpid(pid, 0)
+        except ChildProcessError:
+            return
+        if done == pid:
+            return
+
+
 def run_in_veth(fn, *, timeout: float = VETH_TIMEOUT):
     """Run fn() in a forked child that unshares CLONE_NEWNET and builds the ve0/ve1 pair there; return fn's result.
 
     The child is a fork (no exec), so fn may close over the test's own helpers. Its result crosses a pipe, so it must
     be picklable. A namespace or pair that cannot be made raises AssertionError: on root with unshare the spec fails,
-    never skips. Callers ask veth_skip_reason() first."""
-    ctx = multiprocessing.get_context("fork")
-    read_end, write_end = ctx.Pipe(duplex=False)
-
-    def child() -> None:
+    never skips. Callers ask veth_skip_reason() first. (r2: os.fork rather than multiprocessing, tests/test_tests_lint.py.)"""
+    read_end, write_end = os.pipe()
+    pid = os.fork()
+    if pid == 0:                                 # the child: report once, then os._exit (never pytest's teardown)
+        os.close(read_end)
         try:
             os.unshare(os.CLONE_NEWNS)       # a private mount namespace: the fresh sysfs below is this child's only
             subprocess.run(["mount", "--make-rprivate", "/"], check=True, capture_output=True, text=True)
@@ -113,31 +134,34 @@ def run_in_veth(fn, *, timeout: float = VETH_TIMEOUT):
             subprocess.run(["mount", "-t", "sysfs", "sysfs", "/sys"], check=True, capture_output=True, text=True)
             make_veth_pair()
             result = fn()
-            write_end.send(("ok", result))
+            data = pickle.dumps(("ok", result))
         except BaseException as exc:  # noqa: BLE001  # every failure is the test's, reported with its own words
-            try:
-                write_end.send(("error", f"{type(exc).__name__}: {exc}"))
-            except Exception:         # noqa: BLE001, S110  # the read end is gone; nothing left to report to
-                pass
-        finally:
-            write_end.close()
-
-    proc = ctx.Process(target=child)
-    proc.start()
-    write_end.close()
-    try:
-        if not read_end.poll(timeout):
-            raise AssertionError(f"the veth child did not finish in {timeout:.0f} s")
+            data = pickle.dumps(("error", f"{type(exc).__name__}: {exc}"))
         try:
-            status, payload = read_end.recv()
-        except EOFError:
-            raise AssertionError(f"the veth child died without a result (exit {proc.exitcode})") from None
+            _write_all(write_end, data)
+        except OSError:                  # the read end is gone; nothing left to report to
+            pass
+        finally:
+            os.close(write_end)
+        os._exit(0)
+    os.close(write_end)
+    try:
+        deadline = time.monotonic() + timeout
+        chunks: list[bytes] = []
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([read_end], [], [], left)[0]:
+                raise AssertionError(f"the veth child did not finish in {timeout:.0f} s")
+            chunk = os.read(read_end, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        if not chunks:
+            raise AssertionError("the veth child died without a result")
+        status, payload = pickle.loads(b"".join(chunks))
         if status != "ok":
             raise AssertionError(f"the veth child failed: {payload}")
         return payload
     finally:
-        read_end.close()
-        proc.join(timeout)
-        if proc.is_alive():
-            proc.kill()
-            proc.join()
+        os.close(read_end)
+        _reap(pid)

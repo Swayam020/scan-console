@@ -126,7 +126,13 @@ def link_of(addrs_text: str, scanner_ip: str | None, target_range: str
 
 
 def _on_link_iface(ctx: StageContext) -> str | None:
-    """The scanner's interface when the whole range sits on that interface's subnet (link_of's rule)."""
+    """The scanner's interface when the whole range sits on that interface's subnet (link_of's rule).
+    A range that does not parse returns None before the host addresses are read (r2 F12: a name-only
+    run never ran `ip -4 -o addr show`, and a raising read must not escape the stage)."""
+    try:
+        ipaddress.IPv4Network(ctx.target_range)
+    except ValueError:
+        return None        # a name run has no range to sit on: no arp-scan call, nothing to read
     found = link_of(ctx.read_addrs(), ctx.scanner_ip, ctx.target_range)
     return found[0] if found is not None else None
 

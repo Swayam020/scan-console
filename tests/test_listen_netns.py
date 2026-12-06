@@ -52,12 +52,13 @@ def _mac(text: str) -> bytes:
     return bytes.fromhex(text.replace(":", ""))
 
 
-def _udp(dst_mac: str, src_ip: str, dst_ip: str, sport: int, dport: int, marker: str) -> bytes:
+def _udp(dst_mac: str, src_ip: str, dst_ip: str, sport: int, dport: int, marker: str,
+         src_mac: str = PEER_MAC) -> bytes:
     payload = b"MARK:" + marker.encode()
     udp = struct.pack("!HHHH", sport, dport, 8 + len(payload), 0) + payload
     ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), 0x495A, 0, 64, 17, 0,
                      socket.inet_aton(src_ip), socket.inet_aton(dst_ip))
-    return _mac(dst_mac) + _mac(PEER_MAC) + struct.pack("!H", 0x0800) + ip + udp
+    return _mac(dst_mac) + _mac(src_mac) + struct.pack("!H", 0x0800) + ip + udp
 
 
 def _arp(dst_mac: str, sender_ip: str, target_ip: str, marker: str, op: int = 1) -> bytes:
@@ -95,13 +96,16 @@ def _socket(iface: str) -> socket.socket:
     return sock
 
 
-def _control_a() -> None:
-    """One raw frame sent on the listener end is counted by a watcher on the peer (§11.5 positive control a)."""
+def _control_a() -> int:
+    """One raw frame sent on the listener end is counted by a watcher on the peer (§11.5 positive control a).
+    Returns how many frames whose source MAC is the listener end's the peer saw (r2 F1: must be >= 1)."""
     watcher = _socket(netns.PEER_END)
+    count = 0
     try:
         sender = _socket(netns.LISTENER_END)
         try:
-            sender.send(_udp(BROADCAST, "192.0.2.5", "255.255.255.255", 5000, 5001, "CTL-A"))
+            sender.send(_udp(BROADCAST, "192.0.2.5", "255.255.255.255", 5000, 5001, "CTL-A",
+                             src_mac=LISTENER_MAC))
         finally:
             sender.close()
         deadline = time.monotonic() + 3.0
@@ -110,11 +114,44 @@ def _control_a() -> None:
                 frame = watcher.recv(4096)
             except TimeoutError:
                 break
+            if frame[6:12] == _mac(LISTENER_MAC):
+                count += 1
             if b"MARK:CTL-A" in frame:
-                return
+                return count
     finally:
         watcher.close()
     raise AssertionError("control (a): a frame sent on the listener end did not reach the peer")
+
+
+class _ListenerWatcher(threading.Thread):
+    """r2 F1: count, on the peer end, frames whose source MAC is the listener end's, until stopped. This is the
+    measurement §11.5 asks for (zero frames from the listener end during the chunk), not a reading of the capture."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.stop_event = threading.Event()
+        self.count = 0
+        self.error: BaseException | None = None
+
+    def run(self) -> None:
+        try:
+            sock = _socket(netns.PEER_END)
+        except OSError as exc:
+            self.error = exc
+            return
+        try:
+            while not self.stop_event.is_set():
+                try:
+                    frame = sock.recv(4096)
+                except TimeoutError:
+                    continue
+                except OSError as exc:
+                    self.error = exc
+                    return
+                if frame[6:12] == _mac(LISTENER_MAC):
+                    self.count += 1
+        finally:
+            sock.close()
 
 
 def _send_frames() -> None:
@@ -163,12 +200,14 @@ def _decode(fd: int) -> list[dict]:
 def _capture(tmp_path: Path) -> dict:
     """In the child's namespace: build the guard's setup for ve0, run one chunk, inject every frame, cut it."""
     run_dir = tmp_path / "run"
-    setup = ListenSetup(netns.LISTENER_END, IPv4Network("192.0.2.0/24"), TARGETS)
+    setup = ListenSetup(netns.LISTENER_END, IPv4Network("192.0.2.0/24"), TARGETS, frozenset())
     guard = build_guard(tmp_path, listen=setup)
     ok, reason, text = guard.listen_ready()
     assert ok, f"the guard refused the listener setup: {reason}: {text}"
-    _control_a()
+    control = _control_a()               # r2 F1: the positive control, measured on the peer end
     finish = threading.Event()
+    watcher = _ListenerWatcher()         # r2 F1: measures the chunk window itself, not the capture
+    watcher.start()
     box: dict = {}
 
     def work() -> None:
@@ -178,17 +217,51 @@ def _capture(tmp_path: Path) -> dict:
             box["error"] = f"{type(exc).__name__}: {exc}"
 
     thread = threading.Thread(target=work, daemon=True)
-    thread.start()
-    _wait_listening(run_dir / LISTEN_LOG)
-    _send_frames()
-    time.sleep(1.0)                      # let the last frames reach tcpdump's memfd before the cut
-    finish.set()
-    thread.join(20.0)
+    try:
+        thread.start()
+        _wait_listening(run_dir / LISTEN_LOG)
+        _send_frames()
+        time.sleep(1.0)                  # let the last frames reach tcpdump's memfd before the cut
+        finish.set()
+        thread.join(20.0)
+    finally:
+        watcher.stop_event.set()
+        watcher.join(10.0)
+    assert watcher.error is None, watcher.error
     assert not thread.is_alive(), "the chunk did not end after finish was set"
     assert "error" not in box, box.get("error")
     chunk = box["chunk"]
+    chunk["control_a"] = control
+    chunk["window_listener_src"] = watcher.count
     chunk["audit"] = [line for line in (tmp_path / "audit.jsonl").read_text().splitlines() if line]
     return chunk
+
+
+def _quiet(tmp_path: Path) -> dict:
+    """r2 F2 (R3-S1's prerequisite): with nothing injected, does tcpdump write the pcap global header before the chunk
+    is cut? The door's own timer cuts this chunk at CHUNK_S = 1 s, so a missing header classifies `failed` (the rule
+    R3-S1 rests on) and the test stops for the pen. Never cut by finish: a finish cut is `finish` by F10, whatever
+    the header."""
+    from scanengine import guard as guard_mod
+    old = guard_mod.CHUNK_S, guard_mod.MIN_CHUNK_S
+    guard_mod.CHUNK_S, guard_mod.MIN_CHUNK_S = 1, 1
+    try:
+        root = tmp_path / "quiet"
+        root.mkdir()
+        setup = ListenSetup(netns.LISTENER_END, IPv4Network("192.0.2.0/24"), TARGETS, frozenset())
+        guard = build_guard(root, listen=setup)
+        ok, reason, text = guard.listen_ready()
+        assert ok, f"the guard refused the listener setup: {reason}: {text}"
+        chunk = guard.listen_chunk(_quiet_decode, threading.Event())
+    finally:
+        guard_mod.CHUNK_S, guard_mod.MIN_CHUNK_S = old
+    return chunk
+
+
+def _quiet_decode(fd: int) -> dict:
+    size = os.fstat(fd).st_size
+    head = os.pread(fd, 24, 0) if size else b""
+    return {"size": size, "magic": head[:4].hex(), "rows": _decode(fd)}
 
 
 def _skip() -> None:
@@ -200,14 +273,18 @@ def _skip() -> None:
 def test_the_netns_chunk_keeps_the_group_frames_it_must_and_sends_nothing(tmp_path):
     _skip()
     chunk = netns.run_in_veth(lambda: _capture(tmp_path))
-    assert chunk["end"] == "timer" and chunk["decoded"] is True, chunk
+    assert chunk["end"] == "finish" and chunk["decoded"] is True, chunk     # r2 F10: the finish cut ends `finish`
     rows = chunk["result"]
     seen = {row["marker"] for row in rows}
     missing = set(KEPT) - seen
     present = set(DROPPED) & seen
     assert not missing, f"kept frames the filter lost: {missing}"
     assert not present, f"filtered frames reached the chunk: {present}"
-    # safety assertion: the listener end sent nothing during the chunk
+    # r2 F1: the positive control saw a listener-end frame; the chunk window saw none. This is the measurement;
+    # the captured rows' own source MACs below are only the kept/dropped check.
+    assert chunk["control_a"] >= 1, "control (a): the peer never counted a listener-end frame"
+    assert chunk["window_listener_src"] == 0, \
+        f"the listener end sent {chunk['window_listener_src']} frame(s) during the chunk"
     assert {row["src"] for row in rows} == {PEER_MAC}, {row["src"] for row in rows}
     # the argv is the guard's own: timeout leads, -Q in and the setup's interface are there
     allowed = [json_line for json_line in map(_json, chunk["audit"])
@@ -221,6 +298,18 @@ def test_the_netns_chunk_keeps_the_group_frames_it_must_and_sends_nothing(tmp_pa
 def _json(line: str) -> dict:
     import json
     return json.loads(line)
+
+
+def test_a_quiet_chunk_still_holds_the_header_the_door_needs(tmp_path):
+    """r2 F2 (R3-S1's prerequisite, spec §4.5.5): -U writes the pcap global header within about 1 s even with zero
+    packets. The door's own timer cuts this chunk, so a missing header reads `failed` (R3-S1): if that happens, the
+    rule itself needs the pen; it is never loosened in code."""
+    _skip()
+    chunk = netns.run_in_veth(lambda: _quiet(tmp_path))
+    assert chunk["end"] == "timer" and chunk["decoded"] is True, chunk
+    assert chunk["result"]["size"] >= 24, chunk["result"]
+    assert chunk["result"]["magic"] in ("a1b2c3d4", "d4c3b2a1", "a1b23c4d", "4d3cb2a1"), chunk["result"]
+    assert chunk["result"]["rows"] == [], chunk["result"]
 
 
 def _compile_64(tmp_path: Path) -> dict:
