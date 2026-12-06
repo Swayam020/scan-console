@@ -21,6 +21,7 @@ import subprocess
 
 from scanengine.creds import CredError, read_one_line
 from scanengine.engagement import cred_hosts
+from scanengine.grammar import WINREG_INV_SCRIPT
 from scanengine.guard import secret_leaks
 from scanengine.stages import (StageContext, StageResult, confirmed_only, unusable_reason,
                               usable)
@@ -82,13 +83,17 @@ def _not_windows(row) -> bool:
 
 
 def _reader_record(path, ip: str) -> dict | None:
-    """The reader's object for this host, or None when it is missing, unparseable or about another
-    host: the stage then writes its own failure object rather than trust somebody else's."""
+    """The reader's object for this host, or None when it is missing, unparseable, about another
+    host or holds no `remote_registry` object (nit 4: `_counts` reads its keys, and a malformed
+    record must leave the stage its counts rather than raise out of the finally): the stage then
+    writes its own failure object rather than trust somebody else's."""
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return record if isinstance(record, dict) and record.get("ip") == ip else None
+    if not isinstance(record, dict) or record.get("ip") != ip:
+        return None
+    return record if isinstance(record.get("remote_registry"), dict) else None
 
 
 def _failed(ip: str, error: str) -> dict:
@@ -136,11 +141,40 @@ def _candidates(approved, with_445, smb, clause) -> tuple[list[str], list[str], 
     return candidates[:clause.max_hosts], candidates[clause.max_hosts:], not_windows
 
 
+def _launched(ctx: StageContext, ip: str, clause) -> list[str]:
+    """Every element of the argv the guard actually runs for `ip` (minor 1): the interpreter from
+    the tool inventory, the reader's script the grammar puts first, and the caller's args with
+    --out at the resolved path the guard logs and execs."""
+    info = usable(ctx, TOOL)
+    argv = _argv(ctx, ip, clause)
+    argv[argv.index("--out") + 1] = str((ctx.run_dir / OUT_DIR / f"{ip}.json").resolve())
+    return [info.path if info is not None else "", str(WINREG_INV_SCRIPT), *argv]
+
+
 def _password_in_args(ctx: StageContext, todo, clause, password: str) -> bool:
-    """True when an argument of any planned call would carry the password (minor 4): the leak
-    check the stage makes itself, before the guard sees a call and paints the argument."""
-    return any(any(secret_leaks(_argv(ctx, ip, clause), {PASSWORD_ENV: password},
-                               f"{OUT_DIR}/{ip}.log")) for ip in todo)
+    """True when any planned call would carry the password (minor 4): the leak check the stage
+    makes itself, before the guard sees a call and paints the argument. It checks the strings the
+    guard launches and logs, not only the relative args (minor 1): a password inside the
+    interpreter path, the reader's script or the resolved --out would reach argv and the audit's
+    ALLOWED line otherwise."""
+    return any(any(secret_leaks(_launched(ctx, ip, clause), {PASSWORD_ENV: password},
+                                f"{OUT_DIR}/{ip}.log")) for ip in todo)
+
+
+def _failure_kind(record) -> str | None:
+    """The error kind to count for a host whose reader object says it was not read, or None: the
+    one place an unknown kind is narrowed to "other"."""
+    if record.get("ok") is True:
+        return None
+    kind = record.get("error")
+    return kind if kind in ERROR_KINDS else "other"
+
+
+def _in_flight(ctx: StageContext, ip: str) -> dict:
+    """The in-flight host's object: the reader's own when it already wrote one (nit 3: the reader
+    writes it before its restore and close, so a cut in the close can find a complete record),
+    else the timeout this stage can claim."""
+    return _reader_record(ctx.run_dir / OUT_DIR / f"{ip}.json", ip) or _failed(ip, "timeout")
 
 
 def _write(path, obj) -> None:
@@ -191,15 +225,17 @@ def run(ctx: StageContext) -> StageResult:
             record = _read_one(ctx, ip, clause, password)
             left = left[1:]
             hosts.append(record)
-            if record.get("ok") is not True:
-                kind = record.get("error")
-                kind = kind if kind in ERROR_KINDS else "other"
+            kind = _failure_kind(record)
+            if kind is not None:
                 failed[kind] = failed.get(kind, 0) + 1
     except BaseException as exc:      # broad: a Stop, a closed window, a refusal or a file error
         err = exc
         if left:                      # the in-flight host's reader may have been mid-restore
-            hosts.append(_failed(left[0], "timeout"))
-            failed["timeout"] = failed.get("timeout", 0) + 1
+            record = _in_flight(ctx, left[0])
+            hosts.append(record)
+            kind = _failure_kind(record)
+            if kind is not None:
+                failed[kind] = failed.get(kind, 0) + 1
             left = left[1:]
     finally:
         del password

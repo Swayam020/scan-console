@@ -13,6 +13,7 @@ an invented account and a planted password.
 import json
 import subprocess
 from datetime import date, datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -21,7 +22,7 @@ from scanengine.creds import SiteCreds
 from scanengine.engagement import Credentialed, Engagement
 from scanengine.engagement import cred_hosts as approved_for
 from scanengine.guard import Stopped, WindowEnded
-from scanengine.grammar import GRAMMARS, Ctx, Refused
+from scanengine.grammar import GRAMMARS, WINREG_INV_SCRIPT, Ctx, Refused
 from scanengine.stages import winreg
 
 PW = "S3cret-planted-pw"          # pragma: allowlist secret
@@ -311,6 +312,91 @@ def test_a_password_inside_an_argument_skips_before_any_call(run, tmp_path, pw, 
     written = json.loads((run / "winreg.json").read_text(encoding="utf-8"))
     assert written == {"hosts": [], "skipped": [{"ip": None, "reason": SECRET_IN_ARGS}]}
     assert pw not in got.reason and "--" not in got.reason    # the fixed reason names no argument
+
+
+LAUNCHED = ("resolved-out", "script-path", "interpreter-path")
+
+
+@pytest.mark.parametrize("where", LAUNCHED)
+def test_a_password_inside_a_launched_value_skips_before_any_call(run, tmp_path, where):
+    """r2 minor 1: what the guard launches and logs is not `_argv()` but `[tool_path, *final]` —
+    the interpreter, the reader's script the grammar puts first, and the RESOLVED --out. A
+    password that is a component of any of them would reach argv and the audit's ALLOWED line, so
+    the stage's own pre-check checks those strings too and skips with the same fixed reason."""
+    tools = tool_infos(winreg.TOOL)
+    pw = {"resolved-out": (run / winreg.OUT_DIR).resolve().parent.name,   # the run folder's own name
+          "script-path": Path(WINREG_INV_SCRIPT).name,
+          "interpreter-path": Path(tools[winreg.TOOL].path).name}[where]
+    secret = tmp_path / "cred-secret"
+    secret.write_text(pw + "\n", encoding="utf-8")
+    secret.chmod(0o600)
+    plant_ports(run, HOSTS[0])
+    guard = FakeGuard(run, handler=reading(run, {HOSTS[0]: record(HOSTS[0])}))
+    ctx = make_stage(run, guard, creds=creds(secret), eng=engagement(f"{HOSTS[0]}/32"),
+                     tools=tools)
+    got = ran(ctx)
+    assert got.state == "skipped" and got.reason == SECRET_IN_ARGS
+    assert got.counts == {} and guard.calls == []
+    written = json.loads((run / "winreg.json").read_text(encoding="utf-8"))
+    assert written == {"hosts": [], "skipped": [{"ip": None, "reason": SECRET_IN_ARGS}]}
+    assert pw not in got.reason and "--" not in got.reason
+
+
+def test_a_cut_during_the_readers_close_keeps_the_object_it_already_wrote(run, secret):
+    """r2 nit 3: the reader writes its object before its restore and close, so a cut that lands
+    during the close finds a complete record. The in-flight host then keeps what the reader wrote
+    (here a RemoteRegistry it could not put back) instead of being overwritten as an unknown
+    timeout; only a missing file is the stage's "timeout" to claim."""
+    plant_ports(run, HOSTS[0], HOSTS[1], HOSTS[2])
+    kept = record(HOSTS[1], started=True, restored=False)
+
+    def handler(tool, args, log_name):
+        ip = args[args.index("--target") + 1]
+        out = run / args[args.index("--out") + 1]
+        out.write_text(json.dumps(kept if ip == HOSTS[1] else record(ip)), encoding="utf-8")
+        if ip == HOSTS[1]:
+            raise Stopped("stopped by user")        # the cut lands after the reader wrote
+        return 0
+
+    guard = FakeGuard(run, handler=handler)
+    ctx = make_stage(run, guard, creds=creds(secret),
+                     eng=engagement(*(f"{ip}/32" for ip in HOSTS[:3])))
+    with pytest.raises(Stopped) as caught:
+        ran(ctx)
+    hosts = json.loads((run / "winreg.json").read_text(encoding="utf-8"))["hosts"]
+    assert hosts[1] == kept                          # the reader's own object, not a timeout
+    counts = caught.value.counts
+    assert counts["ok"] == 2 and counts["remote_registry_not_restored"] == 1
+    assert counts["remote_registry_unknown"] == 0 and counts.get("failed_timeout", 0) == 0
+    assert counts["not_tried"] == 1                  # HOSTS[2] was never tried
+
+
+@pytest.mark.parametrize("broken", ["x", [], None, "other-host"],
+                         ids=["str", "list", "none", "other-host"])
+def test_a_reader_record_without_a_remote_registry_object_is_unreadable_and_counted(
+        run, secret, broken):
+    """r2 nit 4 (P8): `_counts` reads remote_registry's keys, so a record whose remote_registry is
+    not an object used to raise AttributeError out of the finally and lose the stage's counts. It
+    is treated as unreadable — the host gets the stage's own "other" object, counted, and the
+    stage keeps its counts. The same holds for a record about another host."""
+    plant_ports(run, HOSTS[0], HOSTS[1])
+    if broken == "other-host":
+        bad = record(HOSTS[1])                       # the reader's object about somebody else
+    else:
+        bad = record(HOSTS[0])
+        bad["remote_registry"] = broken              # a malformed reader record (P8: "x")
+    guard = FakeGuard(run, handler=reading(run, {HOSTS[0]: bad, HOSTS[1]: record(HOSTS[1])}))
+    ctx = make_stage(run, guard, creds=creds(secret),
+                     eng=engagement(*(f"{ip}/32" for ip in HOSTS[:2])))
+    got = ran(ctx)
+    assert got.state == "done"
+    hosts = json.loads((run / "winreg.json").read_text(encoding="utf-8"))["hosts"]
+    assert hosts[0] == {"ip": HOSTS[0], "ok": False, "error": "other",
+                        "remote_registry": {"restored": None}}
+    assert hosts[1]["ok"] is True
+    assert got.counts["ok"] == 1 and got.counts["failed_other"] == 1
+    assert got.counts["remote_registry_unknown"] == 1
+    assert got.counts["remote_registry_not_restored"] == 0
 
 
 CUTS = [pytest.param(Stopped("stopped by user"), id="stopped"),

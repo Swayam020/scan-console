@@ -684,9 +684,11 @@ def cred_call_for(draw, fault, target: str, scope: Scope, ctx: Ctx) -> list[str]
             "--out": f"winreg/{target}.json"}
     if draw(st.booleans()):
         call["--domain"] = draw(st.sampled_from(("LAB", "corp.example")))
-    if fault == "out":                      # anywhere but the reader's own object
-        call["--out"] = draw(st.sampled_from([p for p in OUT_PATHS
-                                              if p not in ("x.json", "sub/y.json", "sub/./z.jsonl")]))
+    if fault == "out":                      # anywhere but the reader's own object (nit 7)
+        head, last = target.rsplit(".", 1)
+        other = f"{head}.{(int(last) + 1) % 256}"       # another host's object, in the run folder
+        call["--out"] = draw(st.sampled_from((*OUT_PATHS, "run.json", "ports.json",
+                                              f"winreg/{other}.json", "winreg/.json")))
     elif fault == "pw":
         call["--password-env"] = draw(st.sampled_from(("PATH", "SCAN_OTHER",
                                                        "SCAN_WINREG_PASSWORD2", "")))
