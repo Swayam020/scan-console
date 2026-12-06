@@ -651,6 +651,7 @@ body[data-surface="night"] .drawer { background: #0E1013; }
 .page-live .live-more > .ledger { grid-area: led; }
 .page-live .live-more > [data-testid="fix-first"] { grid-area: fix; }
 .page-live .live-more > .coverage { grid-area: cov; }
+.page-live .live-more > #targets { grid-column: 1 / -1; }   /* NEXT 467: the run's target-name panel, under the live-more grid */
 @media (max-width: 1100px) {
   .page-live .stage-panel { height: auto; overflow: visible; }
   .page-live .stage-panel .viz { position: relative; inset: auto; }

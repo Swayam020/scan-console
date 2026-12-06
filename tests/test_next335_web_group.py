@@ -157,6 +157,9 @@ def test_the_web_stage_counts_checks(tmp_path):
     assert counts["findings"] == 3 and counts["checks"] == 2
 
 
+# ---- (the old run page and host page, and their app.js twin, went with NEXT 458a) ----
+
+
 def test_the_role_pass_strips_it_until_web_is_done():
     """likely_roles.strip: every not-done stage's fields read empty (spec §1), so nuclei lines streaming in during the web
     stage never change the as-of device (the feed's memo stays a hit, test_next275 r3); a device without the key gets none."""

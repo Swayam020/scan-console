@@ -1,8 +1,8 @@
 """NEXT 351 (1 Dec, 336 review r0 #5): a SIEM read the site's settings leave out (siem none: the wazuh stage skipped with the
 reason "site has no SIEM configured", area_words.CONFIGURED_OFF) is "not part of this scan", never a step that was skipped or
 did not run: in the agent area's sentence (the console, through area_words._not_checked_reason), the
-Live step strip (dash/atlas/main.js) and the analyst's
-gap list. Every other skip keeps its words. The area WORD stays "not checked in this scan" (pen ruling (d)). RFC 5737 only."""
+Live step strip (dash/atlas/main.js), the new UI's home panel (pages/home.js) and the analyst's
+gap list. (The old run page and its app.js twin went with NEXT 458a.) Every other skip keeps its words. The area WORD stays "not checked in this scan" (pen ruling (d)). RFC 5737 only."""
 import json
 import re
 import sys
@@ -50,6 +50,9 @@ def test_the_console_says_it():
     assert lan["agent"] == {"word": NOT_CHECKED, "reason": SENTENCE}            # (d): the word stays, the sentence changes
     # the report's page-2 area list has no agent row (report_main.AREAS; section 6 says no-SIEM in its own words, 336)
     assert "agent" not in {k for k, _ in AREAS}
+
+
+# ---- the JS twins (the old run page and its app.js twin went with NEXT 458a) ----
 
 
 def _js_list(src: str, name: str) -> list[str]:

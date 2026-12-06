@@ -105,7 +105,7 @@ def _date_verdict(t: dict, start: int | None) -> tuple[str | None, int | None, i
 
 def _expired_finding(dev: dict, where: str, url: bool = False) -> dict:
     # title and action stay generic (NEXT 353 step 2: web and non-web services alike): the plan merges every finding of a rule
-    # into one item and reads the first one's words; the service is carried in `where` (report's findings section and annex C)
+    # into one item and reads the first one's words; the service is carried in `where` (the report's findings section and annex C)
     return {"rule": RULE_EXPIRED, "severity": "low",
             "title": "A service showed a certificate past its end date",
             "action": ("The certificate the scanner was shown by this service had passed its end date when the scan started. "

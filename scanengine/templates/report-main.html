@@ -427,6 +427,12 @@ annotated is unknown:</p>
 {% else %}
 <p class="quiet">The run's site folder is not available to this report, so it cannot list its allow, deny and fragile scope rules here; the targets scanned are in the run record.</p>
 {% endif %}
+{% if method.targets_refused_line %}
+{# NEXT 467 (REFUSED-NAMES-PORT-3D): the names this run was pointed at that got no scan at all, each with why — a hole in
+   what the run looked at, said where this page says a skipped stage; the console's Targets panel says it too. One prepared
+   sentence (report._refused_targets_line), so this page reads no run-file field; autoescape, never markup. #}
+<p class="quiet" id="targets-refused">{{ method.targets_refused_line }}</p>
+{% endif %}
 <p>This scan is deterministic: the same scope, the same profile and the same tool versions run the
 same stages with the same forced flags, with no judgement calls{% if web_carry %}. One thing is
 carried over: {{ web_carry.carried }} of {{ web_carry.total }} web services were unchanged since run

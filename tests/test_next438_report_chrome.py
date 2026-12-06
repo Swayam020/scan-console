@@ -302,12 +302,12 @@ def test_the_console_re_print_turns_the_failed_stage_into_done(tmp_path, monkeyp
     _fake_print(monkeypatch)
     resp = client.post(f"/runs/{SITE}/{DONE_ID}/report", follow_redirects=False,
                        data={"token": app.state.console.token})
-    assert resp.status_code == 204          # NEXT 458a: no redirect to the deleted run page
+    assert resp.status_code == 204          # NEXT 458a: /ui reads the answer itself; no redirect to a deleted page
     assert RunState.load(run_dir).stages["report"].state == "done"
     assert [(r["event"], r["reason"].endswith(report.NO_CHROME)) for r in audit_lines(run_dir)] == [("report_remade", True)]
 
 
-def test_the_console_re_print_whose_audit_cannot_be_written_still_answers_and_logs(tmp_path, monkeypatch, caplog):
+def test_the_console_re_print_whose_audit_cannot_be_written_still_answers_204_and_logs(tmp_path, monkeypatch, caplog):
     """r0 #1: a good print is never a 500 because audit.jsonl is unwritable; run.json keeps saying failed."""
     from test_web_runs import DONE_ID, SITE, build, plant_run
     app, _l, client = build(tmp_path, monkeypatch)
@@ -323,7 +323,7 @@ def test_the_console_re_print_whose_audit_cannot_be_written_still_answers_and_lo
     with caplog.at_level("WARNING", logger="scan-console.runs"):
         resp = client.post(f"/runs/{SITE}/{DONE_ID}/report", follow_redirects=False,
                            data={"token": app.state.console.token})
-    assert resp.status_code == 204 and (run_dir / "report.pdf").is_file()   # 458a: no redirect
+    assert resp.status_code == 204 and (run_dir / "report.pdf").is_file()
     assert RunState.load(run_dir).stages["report"].state == "failed"
     assert any("run.json not updated" in r.getMessage() for r in caplog.records)
 
