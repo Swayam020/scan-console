@@ -1,4 +1,4 @@
-// scan/uistop.js: the Stop inside the new console (P2b item 5): P2's run-page Stop (scan/runstop.js, spec §7.3) moved to the
+// scan/uistop.js: the Stop inside the new console (P2b item 5): P2's run-page Stop (spec §7.3; the run page is gone, NEXT 458a) moved to the
 // top bar of /ui, with every pin kept. Loopback only: it lives in the analyst bundle (/static/ui/analyst/scan/), which the LAN
 // console never mounts, so the stop route's name stays out of everything under app/static/ (P3 pinned 9).
 //
@@ -63,7 +63,7 @@ export function mount(before, { site, runId, token, live }) {
   let last = null, timer = 0, gone = false, inflight = 0;   // inflight: reads on their way (T07d c NIT-1)
   let again = false;          // T07d d: an update() that came while a read was out: read once more when it lands
 
-  // the fail-closed line brings the by-hand way with it (the run page's failed line had it), unless the state route's
+  // the fail-closed line brings the by-hand way with it (the old run page's failed line had it), unless the state route's
   // note already says how (a failed stop whose tool lives on or cannot be checked)
   const show = (key) => { lines.forEach((el) => { el.hidden = el.dataset.stopLine !== key; }); byhand.hidden = !(key === 'failed' && note.hidden); };
 

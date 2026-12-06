@@ -1,8 +1,8 @@
 """NEXT 335 (1 Dec, laptop scan QA gap #6): 80 of 101 web results were http-missing-security-headers (info), one nuclei line
 per missing header per URL. Every check's lines on one service fold into one entry, generic for any check (UNKNOWN-ENV-30N):
-inventory's additive `web_services` ({check: [{ip, port, results}]}; `web` unchanged), Appendix C and the console host page say
+inventory's additive `web_services` ({check: [{ip, port, results}]}; `web` unchanged), Appendix C says
 where each check matched ("on port 443 (3 results)"), and the web stage gains a `checks` count (one per device, port and check)
-that the client report's section 7 and the run page show in place of the raw `findings` lines; the annex method table keeps
+that the client report's section 7 shows in place of the raw `findings` lines; the annex method table keeps
 both, `findings` labelled as result lines (pen rulings (a)-(c), 3 Dec). No matcher name, URL or extracted value is read or
 kept (raw-data rule 361/388). RFC 5737 addresses only."""
 import json
@@ -14,7 +14,6 @@ sys.path.insert(0, str(Path(__file__).parent))
 import test_report_context as t                                                    # noqa: E402
 from test_report_context import site                                               # noqa: E402,F401
 from helpers import make_scope                                                      # noqa: E402
-from test_web_runs import DONE_ID, SEVEN, SITE, build, plant_run                    # noqa: E402
 
 import scanengine.run as runmod                                                     # noqa: E402
 from scanengine import inventory, report, samehost                                  # noqa: E402
@@ -156,39 +155,6 @@ def test_the_web_stage_counts_checks(tmp_path):
     counts = {}
     web._publish_findings(counts, tmp_path)
     assert counts["findings"] == 3 and counts["checks"] == 2
-
-
-# ---- the console: run page and host page ----
-
-def test_the_run_page_counts_cell(tmp_path, monkeypatch):
-    from app import views
-    assert views.counts_text({"findings": 7, "checks": 4}) == "checks 4"
-    assert views.counts_text({"findings": 7}) == "findings 7"
-    _app, _launcher, client = build(tmp_path, monkeypatch)
-    stages = {n: StageState(state="done") for n in SEVEN}
-    stages["web"] = StageState(state="done", counts={"findings": 7, "checks": 4})
-    plant_run(tmp_path / "runs", DONE_ID, stages=stages)
-    body = client.get(f"/runs/{SITE}/{DONE_ID}").text
-    row = re.search(r'<tr data-stage="web">(.*?)</tr>', body, re.S).group(1)
-    assert "checks 4" in row and "findings 7" not in row
-
-
-def test_app_js_twin_of_grouped_counts():
-    js = (ROOT / "app/static/app.js").read_text()
-    m = re.search(r"const GROUPED_COUNTS = \{([^}]*)\};", js)
-    assert m and dict(re.findall(r'(\w+): "(\w+)"', m.group(1))) == runmod.GROUPED_COUNTS
-    assert "!(key in GROUPED_COUNTS && GROUPED_COUNTS[key] in (counts || {}))" in js
-
-
-def test_the_host_page_says_where(tmp_path):
-    from app.web_hosts import _detail
-    dev = dict(t.DEVICES[0], web=[HDR, "tech-detect"],
-               web_services={HDR: [{"ip": t.DEVICES[0]["id"], "port": 443, "results": 3}]})
-    got = _detail(dev)
-    assert got["web_where"] == {HDR: "port 443 (3 results)"}
-    assert _detail(dict(t.DEVICES[0]))["web_where"] == {}
-    html = (ROOT / "app/templates/host.html").read_text()
-    assert "{% if device.web_where[template] %} on {{ device.web_where[template] }}{% endif %}" in html
 
 
 def test_the_role_pass_strips_it_until_web_is_done():

@@ -23,7 +23,7 @@ def test_make_report_writes_the_annex_and_both_annex_routes_serve_it(tmp_path, m
     run_dir = plant_run(tmp_path / "runs", DONE_ID, files=ANALYSED)
     fake_print(monkeypatch)
     assert client.get(ANNEX).status_code == 404 and client.get(f"{ANNEX}.pdf").status_code == 404
-    assert post(client, app).status_code == 303
+    assert post(client, app).status_code == 204
     assert (run_dir / "annex.html").is_file() and (run_dir / "annex.pdf").is_file()
     page = client.get(ANNEX)
     assert page.status_code == 200 and page.headers["content-type"].startswith("text/html") and "Technical annex" in page.text
@@ -94,7 +94,7 @@ def test_a_failed_annex_print_is_a_503_and_frees_the_print_lock(tmp_path, monkey
     assert post(client, app).status_code == 503
     assert (run_dir / "annex.html").is_file() and not (run_dir / "annex.pdf").exists()
     fake_print(monkeypatch)
-    assert post(client, app).status_code == 303          # not stuck on "a report is being made"
+    assert post(client, app).status_code == 204          # not stuck on "a report is being made"
     assert (run_dir / "annex.pdf").is_file()
 
 

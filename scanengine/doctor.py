@@ -2,7 +2,7 @@
 twenty minutes.
 
 One record per check — an id, a verdict, the reason, the one command that fixes it, and whether it
-stops `scan run` — so the CLI, the run page, the report and a run's own `pre_run_gaps` say the same
+stops `scan run` — so the CLI, the report and a run's own `pre_run_gaps` say the same
 words about the same host. Two kinds of failing check, tellable apart: one that stops the run and
 one that only annotates it, because spec §5 `:129-130` is the standing rule — a missing tool makes
 its stage skipped with a reason, never a failure of a run — and spec §12 `:572-576` lists the
@@ -17,8 +17,7 @@ What the host has is **injected**, never looked up beside it: the caller hands t
 `tools.inventory(probe=True)` dict a run has already built (`scanengine/cli.py:175`), so a doctor
 run costs no extra execution. What a run would need comes from `selected` — the stage list it would
 run, the profile's or `--stages` — so a tool only an unselected stage needs can never stop it (E1);
-`scan doctor`'s own default is the `standard` profile's stages, the list the run page and the
-New-scan page offer.
+`scan doctor`'s own default is the `standard` profile's stages, the list the New-scan page offers.
 
 The three knowledge sources are read from what is handed in beside them, and each says something
 even when its input says nothing: a vendor table that is not at `oui_path` (default
@@ -80,7 +79,7 @@ SETCAP = "sudo setcap cap_net_raw,cap_net_admin+eip $(which {name})"
 # implements (`scanengine/cli.py:507-517`), the site file itself for the tree the web stage reads,
 # and the vulns step's own sentence for the KB (`scanengine/vulns.py:38`) — the two commands the
 # product ships, online and offline, never the updater's raw module invocation, which needs a
-# confirm flag no run page tells anyone about.
+# confirm flag the console does not tell anyone about.
 OUI_FIX = oui.FIX
 TEMPLATES_FIX = "point site.yml nuclei_templates at a nuclei-templates tree"
 # An absent table is what the analyse step itself says, verbatim, in findings.json's warnings
@@ -255,7 +254,7 @@ def _tool_checks(infos: dict, selected) -> list[Check]:
 
 def _caps_checks(infos: dict) -> list[Check]:
     """One check per raw-socket tool the guard may start (`tools.RAW_TOOLS`, scanengine/tools.py:17):
-    uncapped, SYN and UDP fall back, which is a degradation the run page and the report carry rather
+    uncapped, SYN and UDP fall back, which is a degradation the console and the report carry rather
     than a reason to refuse. A tool that is absent or rejected has its own check; no raw sockets is
     not a second gap on a binary that will not be started anyway."""
     out = []
@@ -507,9 +506,9 @@ def _env_check(site: Site, now: datetime, descriptor) -> Check:
 
 
 def _engagement_check(site: Site, eid: str, now: datetime) -> Check:
-    """One approval, said in the scope page's own words because it is the page's own two calls:
+    """One approval, said in the scan form's own words because it is the form's own two calls:
     `load_engagement`, then `check` at this instant with the approval's first range and first profile
-    standing in for the run that would use it (`app/web_scope.py:74-92`).
+    standing in for the run that would use it (`app/web_scans.py:96-127`).
 
     The loader **raises** — a file edited after it was signed, or one predating checksums
     (`scanengine/engagement.py:186-193`) — and the page turns that into an invalid row rather than a
@@ -524,7 +523,7 @@ def _engagement_check(site: Site, eid: str, now: datetime) -> Check:
     except (ValueError, OSError) as exc:                # the page's own pair, and its own treatment
         return Check(cid, False, str(exc), NEW_ENGAGEMENT_FIX.format(site=site.name), True)
     # an approval of names and no range has no first range: None judges it without the range test,
-    # as the scope page does
+    # as the scan form does
     first = eng.ranges[0] if eng.ranges else None
     problems = engagement.check(eng, site, first, eng.profiles[0], now=now)
     if problems:
@@ -535,8 +534,8 @@ def _engagement_check(site: Site, eid: str, now: datetime) -> Check:
 
 
 def _engagement_checks(site: Site, now: datetime) -> list[Check]:
-    """One check per `engagements/*.yml`, in name order — the table the scope page shows, since a
-    reader who came for one approval came for all of them (`app/web_scope.py:80`).
+    """One check per `engagements/*.yml`, in name order — the table the scan form's approval list
+    shows, since a reader who came for one approval came for all of them (`app/web_scans.py:96`).
 
     A folder with none in it is not an empty table but a site that has never been approved:
     `cmd_run` loads an engagement before it starts anything (`scanengine/cli.py:197`), so this
@@ -718,7 +717,7 @@ def for_run(checks, engagement_id: str | None = None, *, free_run: bool = False)
 
 def gap_lines(checks, overridden: bool = False) -> list[str]:
     """What a run stores as `pre_run_gaps`: every failing check's reason, the ones that stopped a run
-    at its head and the ones that only annotate after it, so a run page reads the gap that mattered
+    at its head and the ones that only annotate after it, so a reader reads the gap that mattered
     first.
 
     `overridden` is the shape for a run that started anyway — `--allow-gaps`, the console's ticked box:

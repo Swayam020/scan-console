@@ -150,7 +150,10 @@ def test_a_lan_websocket_is_refused(lan_client):
 
 
 def test_loopback_is_unchanged(client):
-    assert client.get("/").status_code == 200 and client.get("/runs").status_code == 200
+    # NEXT 458a: / is the 303 to /ui (P2b), and the old runs list is gone on loopback as it always was on LAN
+    root = client.get("/", follow_redirects=False)
+    assert (root.status_code, root.headers["location"]) == (303, "/ui")
+    assert client.get("/ui").status_code == 200 and client.get("/runs").status_code == 404
 
 
 def test_only_lifespan_and_http_scopes_reach_the_app():

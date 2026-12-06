@@ -170,14 +170,14 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 {% endfor %}</tbody>
 </table>
 {% endif %}
-{% if appendix_certs.past_end %}<p class="note">Certificates past their end date when the scan started are findings, listed on the findings page; the services are:</p>
+{% if appendix_certs.past_end %}<p class="note">Certificates past their end date when the scan started are findings, listed in the report's findings section; the services are:</p>
 <table class="grid cert-notes">
 <thead><tr><th>Device</th><th>Service</th></tr></thead>
 <tbody>
 {% for c in appendix_certs.past_end %}<tr><td class="mono">{{ c.device }}</td><td class="mono">{{ c.where }}</td></tr>
 {% endfor %}</tbody>
 </table>
-{% if appendix_certs.past_end_more %}<p class="note">and {{ appendix_certs.past_end_more }} more; the findings page lists them all.</p>
+{% if appendix_certs.past_end_more %}<p class="note">and {{ appendix_certs.past_end_more }} more; the report's findings section lists them all.</p>
 {% endif %}{% endif %}
 {% for line in appendix_certs.not_checked %}<p class="empty">{{ line }}</p>
 {% endfor %}

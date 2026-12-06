@@ -306,22 +306,6 @@ def test_the_feed_shows_nothing_for_web_when_nothing_is_left(tmp_path):
     assert "web" not in feedview.stage_logs(tmp_path)
 
 
-def test_the_status_log_tail_shows_no_raw_row_or_finding(tmp_path, monkeypatch):
-    from app import manager as m
-    run_dir = tmp_path / "lab" / "20261201_230000"
-    run_dir.mkdir(parents=True)
-    plant_web_logs(run_dir)
-    os.utime(run_dir / "web-pass-a.log", (time.time() + 5, time.time() + 5))      # the newest: the one tailed
-    mgr = m.ScanManager.__new__(m.ScanManager)
-    mgr.runs_root = tmp_path
-    monkeypatch.setattr(m.ScanManager, "_run_dir", lambda self, s, r: run_dir)
-    monkeypatch.setattr(m.ScanManager, "status", lambda self, s, r: {"current_stage": "web"})
-    tail = mgr.log_tail("lab", "20261201_230000")
-    assert tail.splitlines() == [INF_LINE, STATS_LINE]
-    os.utime(run_dir / "httpx.log", (time.time() + 9, time.time() + 9))           # now a raw row file is the newest
-    assert mgr.log_tail("lab", "20261201_230000") == ""                           # nothing to tail: nothing shown
-
-
 def test_live_web_events_come_from_the_results_file_with_four_fields_only(tmp_path):
     from app import livestep
     (tmp_path / "httpx.log").write_text("")

@@ -223,24 +223,8 @@ def test_the_analyst_counts_unknown_apart(tmp_path, lab_site):
     assert (data["agent_not_reporting"], data["agent_status_unknown"]) == (0, 1)
 
 
-def test_console_kpis_count_unknown_apart():
-    from app.rundata import RunData, kpis
-    devices = [dev("windows", SILENT), dev("windows", dict(SILENT, status="active")),
-               dev("windows", dict(SILENT, status="upgrading")), dev("windows", None)]
-    k = kpis(RunData(site="lab", run_id="20261112_140000", dir=Path("."), state={}, devices=devices))
-    assert (k["agented_devices"], k["agent_not_reporting"], k["agent_status_unknown"]) == (1, 1, 1)
-
-
-def test_the_device_page_and_hosts_filter_say_status_unknown(tmp_path):
-    from test_web_hosts import DEVICE_B, RUN_ID, SITE, build as build_hosts, plant as plant_hosts
-    runs_root, client = build_hosts(tmp_path)
-    odd = dict(DEVICE_B, wazuh=dict(SILENT, os="Linux", status="upgrading", other_agents=[]))
-    plant_hosts(runs_root, RUN_ID, devices=[odd])
-    body = client.get(f"/runs/{SITE}/{RUN_ID}/hosts/192.0.2.20").text
-    assert "installed, not reporting" not in body and 'id="agent-status-unknown"' in body
-    assert "installed, status unknown" in body and "unknown (upgrading)" in body
-    assert "192.0.2.20" in client.get(f"/runs/{SITE}/{RUN_ID}/hosts", params={"agent": "unknown"}).text
-    assert "192.0.2.20" not in client.get(f"/runs/{SITE}/{RUN_ID}/hosts", params={"agent": "not-reporting"}).text
+# NEXT 432's console-KPI, device-page and hosts-filter pins went with app.rundata.kpis and those pages
+# (NEXT 458a); /ui's kept agent labels and counts are pinned by the feed.js tests below.
 
 
 def test_the_cli_summary_counts_unknown_apart(tmp_path):
@@ -309,23 +293,8 @@ def test_live_counts_unknown_apart_and_the_monitoring_page_shows_it():
     assert "[a.unknown, 'agent installed, status unknown']" in page and "watched, status unknown" not in page and "g.unknown" in page
 
 
-def test_the_dashboard_counts_unknown_apart(tmp_path, monkeypatch):
-    from test_report_context import AGENTED, CAMERA, WORKSTATION, plant as plant_run
-    from test_site import make_site
-    from test_theme import client_over
-    client = client_over(tmp_path, monkeypatch)
-    make_site(tmp_path / "sites")
-    silent = dict(WORKSTATION, id="192.0.2.10", ips=["192.0.2.10"], wazuh=dict(SILENT, name="b.lab", other_agents=[]))
-    odd = dict(WORKSTATION, wazuh=dict(SILENT, name="a.lab", status="upgrading", other_agents=[]))
-    from test_report_context import run_files
-    plant_run(tmp_path, artefacts=run_files({"inventory.json": [AGENTED, CAMERA, silent, odd]}))
-    page = client.get("/classic").text
-    assert 'data-not-reporting="1"' in page and 'data-status-unknown="1"' in page
-    assert "1 installed, not reporting" in page and "1 installed, status unknown" in page
-    assert "1 more have an agent that is not reporting; 1 more have an agent whose status is unknown" in page
-    bar = page[page.index('<div class="coverage-bar"'):page.index("</div>", page.index('<div class="coverage-bar"'))]
-    assert bar.count('class="on"') == 1 and bar.count('class="silent"') == 1 and bar.count('class="agent-unknown"') == 1
-    assert '<span class="agent-unknown">Installed, status unknown</span>' in page
+# NEXT 432's dashboard pin went with /classic (NEXT 458a); /ui Monitoring's unknown count is pinned by
+# test_live_counts_unknown_apart_and_the_monitoring_page_shows_it above.
 
 
 # --- 432 r1 (r0 safety review 5d565c9f) ------------------------------------------------------------------------------

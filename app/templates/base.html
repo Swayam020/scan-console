@@ -4,26 +4,6 @@
    {% from "base.html" import token_field %} … {{ token_field() }} #}
 <input type="hidden" name="token" value="{{ token }}">
 {%- endmacro %}
-{% macro run_links(site, run_id, here="") -%}
-{# The pages a finished run has, the same row wherever you are on one of them: nothing else on the
-   console gets you from a run to its devices, and the sidebar cannot hold a link per run. `here` is
-   this page's own slug, so the page you are on is named rather than linked. Unknowns is the run's own
-   count of the devices its rules gave no role to; the Compare link picks this run as the newer half
-   of the pair; a later task adds Scope. #}
-<nav class="run-links">
-  {% for slug, label, href in (("run", "Run", "/runs/" ~ site ~ "/" ~ run_id),
-                               ("hosts", "Devices", "/runs/" ~ site ~ "/" ~ run_id ~ "/hosts"),
-                               ("findings", "Findings",
-                                "/runs/" ~ site ~ "/" ~ run_id ~ "/findings"),
-                               ("unclassified", "Unknowns",
-                                "/runs/" ~ site ~ "/" ~ run_id ~ "/unclassified"),
-                               ("compare", "Compare",
-                                "/sites/" ~ site ~ "/compare?b=" ~ run_id)) %}
-  {%- if slug == here %}<span class="label">{{ label }}</span>
-  {%- else %}<a href="{{ href }}">{{ label }}</a>{% endif %}
-  {% endfor %}
-</nav>
-{%- endmacro %}
 <!doctype html>
 <html lang="en" class="no-js"{% if theme %} data-theme="{{ theme }}"{% endif %}>
 <head>
@@ -47,20 +27,15 @@
       <a class="product{% if theme_logo %} has-logo{% endif %}{% if theme_brand %} has-brand{% endif %}" href="/">{% if theme_logo %}<span class="brand-plate"><img class="brand-logo" src="{{ theme_logo }}" alt="{{ theme_brand or '' }}"></span>{% else %}<span class="glyph" aria-hidden="true"><i class="on"></i><i></i><i class="on"></i><i></i><i></i><i class="on"></i><i></i><i class="hot"></i><i class="on"></i><i></i><i></i><i class="on"></i><i></i><i class="on"></i><i></i><i></i></span>{% endif %}<span class="product-copy"><span class="product-name">{% if theme_brand %}{{ theme_brand }}{% else %}SecureWatch Scan{% endif %}</span>{% if theme_brand %}<span class="product-sub">SecureWatch Scan</span>{% endif %}</span></a>
       <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
     </div>
-    {# The icons are decoration keyed by the label console.NAV gives; an entry without one just
-       has no icon. #}
-    {% set icons = {"Dashboard": '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
-                    "New scan": '<path d="M12 5v14M5 12h14"/>',
-                    "Runs": '<path d="M4 6h16M4 12h10M4 18h13"/>'} %}
     <nav id="nav" aria-label="Main">
       <p class="nav-label">Workspace</p>
       {% for item in nav %}
-      <a href="{{ item.href }}" {% if item.active %}aria-current="page"{% endif %}>{% if item.label in icons %}<svg class="i" viewBox="0 0 24 24" aria-hidden="true">{{ icons[item.label]|safe }}</svg>{% endif %}{{ item.label }}</a>
+      <a href="{{ item.href }}" {% if item.active %}aria-current="page"{% endif %}>{{ item.label }}</a>
       {% endfor %}
     </nav>
     {% if active_run %}
     {# active_run is the (site, run id) pair of the scan this console started. #}
-    <a class="live" href="/runs/{{ active_run[0] }}/{{ active_run[1] }}"><span class="chip chip-busy"><span class="light light-busy" aria-hidden="true"></span>Scan in progress</span><span class="live-id">{{ active_run[0] }} · {{ active_run[1] }}</span></a>
+    <a class="live" href="/ui?site={{ active_run[0]|urlencode }}&amp;run={{ active_run[1]|urlencode }}#/dashboard"><span class="chip chip-busy"><span class="light light-busy" aria-hidden="true"></span>Scan in progress</span><span class="live-id">{{ active_run[0] }} · {{ active_run[1] }}</span></a>
     {% endif %}
   </aside>
   <main>{% block content %}{% endblock %}

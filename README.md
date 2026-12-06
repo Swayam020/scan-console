@@ -179,7 +179,7 @@ command for it: the IEEE vendor table (`scan update-oui`, once, then when the do
 knowledge base (`scan update-kb`, the only command that downloads, or `scan import-kb` for a KB
 copied in offline). `scan update-oui` also has an offline twin: if the IEEE server refuses the
 download, fetch oui.csv in a browser and run `scan import-oui FILE`, which refuses a file that is not
-the full MA-L registry and leaves the old table in place. With no KB the `vulns` step is skipped and the run page and report say so; one
+the full MA-L registry and leaves the old table in place. With no KB the `vulns` step is skipped and the report says so; one
 whose feeds are over 30 days old answers a question wrongly rather than not at all, and is a
 blocking gap.
 
@@ -190,7 +190,7 @@ CPEs against a local knowledge base (NVD, Ubuntu OVAL, CISA KEV, FIRST EPSS) and
 `vulns.json`. It makes no network call and works with `siem: none`. The KB lives at `$SCAN_VULNKB`
 (default `~/.local/share/scan-console/vulnkb.sqlite`) and is filled by `scan update-kb`, the only
 command that downloads (it needs both flags above), or copied in with `scan import-kb`. With no KB,
-or an empty one, the step is skipped and the run page and report say so. `scan rebuild` and
+or an empty one, the step is skipped and the report says so. `scan rebuild` and
 `import-harness` re-run it. Each CVE carries a confidence: `banner` (only the version the service
 announces matched: never raised to critical or high by a rule), `distro` (the operating system
 vendor's own security data, Ubuntu OVAL today, lists the exact package build the service reports as
@@ -295,8 +295,9 @@ Refusals are one stderr line, exit 2, before any run folder; runs sit per site i
 `run.json` and in every `audit.jsonl` line. A run aimed at hostnames records its name targets there
 too — `targets` holds each name, the addresses it resolved to, when, the `scope.hosts` entry that
 admitted it and the addresses it would not probe, and `targets_refused` the names that got no scan,
-each with its reason — and its run page prints both; a run with nothing to show, a range-only one or
-one written before names, prints neither list.
+each with its reason. A refused name is recorded in the engine log (`scan: target NAME refused: …`);
+the console view of the refused names comes with NEXT 467. A run with nothing to show, a range-only
+one or one written before names has neither key.
 
 Every tool call goes through `scanengine/guard.py`: a call may name a host by name only when
 that name is one of the run's targets and the call pins it to an address the run resolved that
@@ -361,7 +362,7 @@ order that works:
    that fixes it: each tool a stage needs and whether it passed its identity check, raw sockets,
    the vendor table and its age, this site's nuclei templates, the approvals and the scope.
    `--detect` first reads this host into `sites/NAME/env.json` (the environment descriptor the
-   stages read and the run page prints what it says is missing); `--probe` also asks this site's
+   stages read and the report prints what it says is missing); `--probe` also asks this site's
    SIEM and its analyst endpoint, the two checks that leave this host. For a fact no probe can
    decide — a hypervisor that hides itself, whether this host has egress, a host with no
    `timedatectl` — `scan doctor --site NAME --confirm KIND --operator NAME` records the name

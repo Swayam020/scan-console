@@ -4,20 +4,16 @@ list (report_plan.kev_list_missing), no client text may read a KEV answer of "no
 - report-annex.html: the KEV "no" cells of the by-device, by-product, by-CVE and per-host tables, and the
   unverified appendix's "none"
 - report_vulns.summary_point: '({kev} known-exploited match/matches)' in the management summary
-- app/templates/host.html: the device page's Known exploited "no" cells
 - cli.cves_csv: the export's kev column
 With the list loaded every place keeps its yes/no and its count. Addresses RFC 5737."""
 import csv
 import io
 import json
 import re
-from types import SimpleNamespace
 
 import pytest
 
 import test_report_context as trc
-from test_console_tiers import _get, _words, cve_rows, host_url
-from app import web_hosts
 from scanengine import cli, report_vulns
 from scanengine.report import build_context, render_annex, render_main
 from scanengine.report_vulns import summary_point, vulns_context
@@ -112,30 +108,6 @@ def test_the_unverified_appendix_kev_cell(tmp_path, site, kb, want):
     assert "CVE-2026-3003" in appendix
     cells = re.findall(r"<td>(none|not checked|no)</td>", appendix)
     assert cells == [want]
-
-
-# --- the console's device page -----------------------------------------------------------------
-
-def _doc(kb):
-    return {"vulns": [{**_row("CVE-2026-2002", 4.0), "device": "192.0.2.20"}], "ruled_out": [], "knowledge_base": kb}
-
-
-def test_the_device_page_cells_say_not_checked_without_the_list(tmp_path, monkeypatch):
-    body = _get(tmp_path, monkeypatch, host_url("192.0.2.20"), doc=_doc(NO_LIST)).text
-    (_tier, _cve, row), = cve_rows(body)
-    assert NOT_CHECKED in _words(row) and " no " not in f" {_words(row)} "
-
-
-def test_the_device_page_cells_keep_no_with_the_list(tmp_path, monkeypatch):
-    body = _get(tmp_path, monkeypatch, host_url("192.0.2.20"), doc=_doc(WITH_LIST)).text
-    (_tier, _cve, row), = cve_rows(body)
-    assert " no " in f" {_words(row)} " and NOT_CHECKED not in _words(row)
-
-
-def test_the_cves_panel_carries_the_flag(tmp_path):
-    (tmp_path / "vulns.json").write_text(json.dumps(_doc(NO_LIST)))
-    panel = web_hosts._cves(SimpleNamespace(dir=tmp_path), "192.0.2.20", "all", "/h")
-    assert panel["kev_unlisted"] is True
 
 
 # --- the CSV export ----------------------------------------------------------------------------

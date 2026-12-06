@@ -7,11 +7,9 @@ devices, `suggest` is what a person could write, `site_rule_stub` is the block t
 `unknown` asks the engine's own role rule (`scanengine/roles.py`: `role`) rather than restating it, so
 the count on a KPI and the rows a `role=unknown` filter keeps can never be counting different devices:
 the word `unknown`, a null, an empty string and an inventory written before devices carried roles are
-one fact answered in one place, read from one function by this module and by the console's table. It
-used to import `app.web_hosts` for the answer, and to do it deferred, inside the function:
-`app.web_hosts` imports `app.rundata`, which counts the KPIs with this module, so a module-level import
-of the page was an import cycle and a web framework inside `scan report`, which needs nothing but this
-file.
+one fact answered in one place, read from one function by this module and by the console's Devices tab.
+The console's run reader (`app.rundata`) counts KPIs with this module, so keeping the rule engine-side
+is what lets `scan report` answer the same question with no web framework in the process.
 
 `suggest` is deterministic and code-free. It reads the `when` mappings it is handed — the shipped
 role layer, `config/rules.yml`, with a site's own on top when the caller has one — and reports the

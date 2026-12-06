@@ -1,6 +1,7 @@
-"""The analyst (M4b): a button on a finished run's page, a background thread for the model call
-(minutes, and the console is one process), and a page that shows the validated notes — every item
-with its citations as links into the run's own pages, all of it autoescaped. Advisory only."""
+"""The analyst (M4b): its own page per run (loopback only; /ui Reports links it until 458c puts it in /ui) with the
+Start button the old run page had (NEXT 458a), a background thread for the model call (minutes, and the console is one
+process), and the validated notes on the same page — every item with its citations as plain tags, all of it
+autoescaped. Advisory only."""
 import json
 import threading
 from datetime import datetime
@@ -34,7 +35,7 @@ def analyst_status(run_dir) -> str | None:
 
 
 def _save_status(run_dir, status: str) -> None:
-    """One line about where this run's analysis stands, as the run page and the poll read it."""
+    """One line about where this run's analysis stands, as the analyst page and the poll read it."""
     (run_dir / "analyst.status").write_text(status, encoding="utf-8")
 
 
@@ -42,7 +43,7 @@ def _work(run_dir, site) -> None:
     """The thread's own work: the site lock first (M7b Task 5), so notes written minutes after the
     request cannot land in a folder a `scan purge` is emptying out from under them. A busy site is
     one more status line, the same channel as any other failure, so the operator sees a failed
-    analyst the run page re-offers rather than a `running` nothing will ever end. Shared: only a
+    analyst the analyst page re-offers rather than a `running` nothing will ever end. Shared: only a
     purge is excluded; a scan of this site and the analyst still overlap as they did."""
     try:
         with acquire(run_dir.parent, shared=True):
@@ -60,7 +61,7 @@ def _work(run_dir, site) -> None:
 
 def recover_analyst(runs_root) -> list[str]:
     """At console start: an analyst.status still `running` that no thread of this process owns was
-    left by a console that died mid-call, and nothing will ever finish it — the run page would
+    left by a console that died mid-call, and nothing will ever finish it — the analyst page would
     poll forever. Rewritten as failed, so Ask again is offered. Returns the "site/run" fixed.
 
     The rewrite is a write into a site, so it asks for that site's shared lock and a refusal skips
@@ -111,33 +112,50 @@ def start_analyst(request: Request, site: str, run_id: str, token: str = Form(de
         raise HTTPException(status_code=409, detail=f"site {site} is busy: a purge holds the site; "
                                                    f"try again after it")
     threading.Thread(target=_work, args=(run_dir, loaded), daemon=True).start()
-    return RedirectResponse(url=f"/runs/{site}/{run_id}", status_code=303)
+    return RedirectResponse(url=f"/runs/{site}/{run_id}/analyst", status_code=303)   # its own page: the working line
 
 
 @router.get("/runs/{site}/{run_id}/analyst/status")
 def analyst_state(request: Request, site: str, run_id: str):
-    """What app.js polls while the analyst works: `running`, `done`, `failed: …` or null."""
+    """What app.js polls on the analyst page while the analyst works: `running`, `done`, `failed: …` or null."""
     return {"status": analyst_status(_run_dir(console(request), site, run_id))}
 
 
-def _cite_link(site: str, run_id: str, cite: str) -> str | None:
-    if cite.startswith("F:"):
-        return f"/runs/{site}/{run_id}/findings"
-    if cite.startswith("D:"):
-        return f"/runs/{site}/{run_id}/hosts/{cite[2:]}"
-    return None
+def _analyst_info(c, site: str, run_dir) -> dict:
+    """Whether this site has an analyst, and where this run's analysis stands (moved from the old run page, NEXT 458a). A
+    run whose analyst.json exists but will not parse has no notes to show and no successful analysis either: the panel
+    says the output is unreadable (audit item 10), and the failed word stands in for the run.json stage row, which the
+    engine wrote before whatever truncated the file.
+
+    A site that will not load is a third answer, beside configured and unconfigured: `error` holds the loader's own
+    reason and the panel says so, rather than reporting "no analyst" for a site whose site.yml was never read (audit
+    item 17). `data` is the notes themselves when they parse."""
+    error = None
+    try:
+        configured = load_site(site, c.sites_root).analyst is not None
+    except (SiteError, OSError) as exc:
+        configured, error = False, f"site could not be loaded: {exc}"
+    status = analyst_status(run_dir)
+    data = None
+    if (run_dir / "analyst.json").is_file():
+        try:
+            data = json.loads((run_dir / "analyst.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            if status in (None, "done"):        # the file is there, and nothing can read it
+                status = f"failed: analyst output unreadable: {exc}"
+    return {"configured": configured, "status": status, "notes": data is not None, "data": data, "error": error}
 
 
 @router.get("/runs/{site}/{run_id}/analyst")
 def analyst_page(request: Request, site: str, run_id: str):
+    """The run's analyst: Start (a site with an analyst, a run that is not running), the working line while it reads
+    (app.js polls /analyst/status and reloads), a failure, and the notes once there are some. A run this console has
+    no record of is a 404 (`_status`)."""
     c = console(request)
     # 165 d: the notes page is the analysis of a run whose tools may still be running: held as its POST is (NEXT 165 b, 165 c)
     if (held := _held(c, site, run_id, ANALYSIS)) is not None:
         raise HTTPException(status_code=409, detail=held)
-    try:
-        data = json.loads((_run_dir(c, site, run_id) / "analyst.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raise HTTPException(status_code=404, detail="no analyst notes for this run")
-    return c.render(request, "analyst.html", {
-        "site": site, "run_id": run_id, "a": data,
-        "link": lambda cite: _cite_link(site, run_id, cite)})
+    state = _status(c, site, run_id)["state"]
+    info = _analyst_info(c, site, _run_dir(c, site, run_id))
+    return c.render(request, "analyst.html", {"site": site, "run_id": run_id, "a": info["data"], "analyst": info,
+                                              "run_running": state == "running"})

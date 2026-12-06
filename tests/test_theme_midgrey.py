@@ -72,8 +72,8 @@ def test_the_console_wears_midgrey_teal_and_the_sites_display_name(tmp_path, mon
                                            "display_name: Lab Org Services"))
     themed(tmp_path / "sites", "neutral", name="lab")
     client = client_over(tmp_path, monkeypatch)
-    for path in ("/classic", "/runs", "/scans/new"):
-        page = client.get(path).text
+    for path in ("/scans/new", "/nope"):                     # a kept page and an HTML error page (458a)
+        page = client.get(path, headers={"Accept": "text/html"}).text
         assert 'data-theme="midgrey-teal"' in page, path
         assert '<link rel="stylesheet" href="/static/themes/midgrey-teal.css">' in page, path
         assert 'class="brand-logo" src="/brand/logo?v=' in page, path    # one cached route
@@ -88,7 +88,7 @@ def test_the_console_wears_midgrey_teal_and_the_sites_display_name(tmp_path, mon
 def test_a_neutral_console_still_says_scan_console(tmp_path, monkeypatch):
     """`theme: neutral` is the way back to the plain look now that navy is the default."""
     themed(tmp_path / "sites", "neutral")
-    page = client_over(tmp_path, monkeypatch).get("/classic").text
+    page = client_over(tmp_path, monkeypatch).get("/scans/new").text
     assert "SecureWatch Scan" in page and "product-sub" not in page
     assert "data-theme" not in page
 
@@ -98,7 +98,7 @@ def test_two_sites_sharing_the_theme_but_not_a_name_leave_the_title_alone(tmp_pa
     d = themed(tmp_path / "sites", "midgrey-teal", name="two")
     (d / "site.yml").write_text(d.joinpath("site.yml").read_text().replace(
         "display_name: Lab Org", "display_name: Other Org"))
-    page = client_over(tmp_path, monkeypatch).get("/classic").text
+    page = client_over(tmp_path, monkeypatch).get("/scans/new").text
     assert 'data-theme="midgrey-teal"' in page
     assert "product-sub" not in page
     # the generic product title stays; neither org name is guessed

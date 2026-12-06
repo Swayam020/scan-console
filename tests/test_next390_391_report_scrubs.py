@@ -65,7 +65,7 @@ def test_an_older_findings_json_still_renders_cut_to_host_and_port(tmp_path):
     assert b["rows"][0]["where"] == "192.0.2.10:9443" and b["past_end_more"] == 0
     c = _c(_annex(tmp_path, old))
     assert "192.0.2.10:9443" in c and "192.0.2.21:8443" in c and "pw" not in c and "q=1" not in c
-    assert "more" not in c.split("findings page", 1)[1].split("</table>", 1)[0]
+    assert "more" not in c.split("report's findings section", 1)[1].split("</table>", 1)[0]
 
 
 # ---- 390: a url that cannot be split, an empty host ---------------------------------------------------------------------
@@ -108,13 +108,13 @@ def test_the_past_end_list_cut_at_the_cap_says_how_many_more(tmp_path, monkeypat
     b = certs.annex_block(notes)
     assert len(b["past_end"]) == 2 and b["past_end_more"] == 3
     c = _c(_annex(tmp_path, notes))
-    assert "and 3 more; the findings page lists them all" in c
+    assert "and 3 more; the report's findings section lists them all" in c
 
 
 def test_no_more_line_when_the_list_is_whole(tmp_path):
     out, notes = certs.apply([], [dev("192.0.2.10", ("https://192.0.2.10:443", tls("2025-01-01T00:00:00Z")))], START)
     assert notes["past_end_total"] == 1 and certs.annex_block(notes)["past_end_more"] == 0
-    assert "more; the findings page" not in _c(_annex(tmp_path, notes))
+    assert "more; the report's findings section" not in _c(_annex(tmp_path, notes))
 
 
 @pytest.mark.parametrize("total", [-1, "9", None, True])

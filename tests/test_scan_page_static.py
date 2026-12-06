@@ -579,11 +579,9 @@ def test_a_failed_stop_shows_its_sentence_and_no_start():
     assert "No new scan starts until it is gone. ${byHand(st)}</p>" in failed and "Runs in the menu" not in page   # item 6
     hand = _function_body(page, "byHand")
     assert "Stop it by hand: <code>kill -INT</code> the pid in <code>runs/${esc(site)}/${esc(id)}/engine.pid</code>." in hand
-    assert '<a href="/runs/${esc(encodeURIComponent(site))}/${esc(encodeURIComponent(id))}">Its run page</a> says the same.' in hand
+    assert "/runs/" not in hand and "Its run page" not in hand          # the run page went (NEXT 458a): the words alone
     assert "if (!site || !id) return 'Stop it by hand: <code>kill -INT</code> the pid in that run\\'s <code>engine.pid</code>" in hand
     assert "callBtn" not in hand and "data-call" not in hand and "<button" not in hand
-    run_html = (REPO / "app/templates/run.html").read_text()      # the words are the run page's own
-    assert "Stop it by hand:\n  <code>kill -INT</code> the pid in <code>runs/{{ site }}/{{ run_id }}/engine.pid</code>." in run_html
     assert "callBtn" not in failed and "data-call" not in failed and "<button" not in failed
 
 

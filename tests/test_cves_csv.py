@@ -252,10 +252,11 @@ def test_the_console_route_answers_the_csv_with_a_filename(tmp_path, monkeypatch
     assert _rows(resp.text) == [HEADER, *EXPECTED]   # the same rows the command writes
 
 
-def test_the_run_page_links_the_csv(tmp_path, monkeypatch):
-    _app, _launcher, client = build(tmp_path, monkeypatch)
-    plant(tmp_path, _files())
-    assert f'href="{RUN_URL}/cves.csv"' in client.get(RUN_URL).text
+def test_the_console_reports_link_the_csv():
+    # the run page that linked it went (NEXT 458a): /ui Reports links it, loopback only (pages/reports.js)
+    from pathlib import Path
+    reports = (Path(__file__).resolve().parents[1] / "app/static/ui/pages/reports.js").read_text(encoding="utf-8")
+    assert 'href="${base}/cves.csv"' in reports and "!ctx.lan && ran ?" in reports
 
 
 def test_the_csv_route_refuses_a_name_that_could_climb(tmp_path, monkeypatch):
