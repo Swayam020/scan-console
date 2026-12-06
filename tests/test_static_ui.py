@@ -1058,7 +1058,7 @@ def test_next101_m3_a_409_is_its_own_toast_not_could_not_be_made():
     net = (UI / "net.js").read_text()
     post = net[net.index("export const postForm"):]
     # only the being-made 409 is 'busy': a purge, a still-running run or a ReportError 409 is a failure, which since NEXT 458a
-    # carries the server's own detail ({detail}: tests/test_next458a_reports_links_node.py runs it)
+    # carries the server's own detail ({detail}: tests/test_ui_reports_links_node.py runs it)
     assert "r.json().catch(() => null)" in post
     assert "if (r.status === 409 && d !== null && d.startsWith('a report is being made')) return 'busy';" in post
     assert post.index("r.json()") < post.index("'busy'")

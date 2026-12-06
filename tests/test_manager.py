@@ -23,6 +23,7 @@ import pytest
 
 from app import manager as manager_module
 from app.manager import KILLED_BY_CONSOLE, RunInProgress, ScanManager, ScanRequest
+from helpers import carries_env
 from scanengine.run import RunState, StageState
 
 FAKE_ENGINE = Path(__file__).resolve().parent / "fake_engine.py"
@@ -107,6 +108,8 @@ def tool_recorded(run_dir: Path) -> bool:
 
 
 ENGINE_TIMEOUT = 120.0                  # s: a python fake engine's hang guard, never a speed bound (NEXT 560)
+MARKER_WAIT = 30.0                      # s: how long a run's env marker may take to go (NEXT 610 nit 4)
+MARKER_POLL = 0.5                       # s: one env scan reads every /proc/<pid>/environ, so poll slowly
 
 
 def wait_for_engine(h, predicate, what: str, ceiling: float = ENGINE_TIMEOUT) -> None:
@@ -133,15 +136,67 @@ def wait_for_refusal(h, what: str) -> None:
     assert wait_until(lambda: bool(h.manager.last_error), ENGINE_TIMEOUT), what
 
 
-def row_fields(row: dict) -> dict:
-    """A history() row's run fields, whether the row flattens run.json or nests it under "run"."""
-    nested = row.get("run")
-    return {**(nested if isinstance(nested, dict) else {}), **row}
+def tool_pgids(run_dir: Path) -> list[int]:
+    """The tool groups a run recorded, counted as `tool_recorded` counts a line: ASCII digits above zero."""
+    try:
+        lines = (run_dir / "tool-pgids").read_text(errors="replace").split()
+    except FileNotFoundError:
+        return []
+    return [int(x) for x in lines if x.isascii() and x.isdigit() and int(x) > 0]
 
 
-def row_id(row: dict):
-    fields = row_fields(row)
-    return fields.get("id") or fields.get("run_id")
+def env_carriers(name: str, value: str) -> list[int]:
+    """The live processes, this one aside, whose environment holds `name`=`value` (helpers.carries_env)."""
+    if not Path("/proc").is_dir():
+        return []
+    me = os.getpid()
+    return [pid for pid in (int(d.name) for d in Path("/proc").iterdir() if d.name.isdigit())
+            if pid != me and carries_env(pid, name, value)]
+
+
+def marker_carriers(pgids: list[int], name: str, value: str) -> list[int]:
+    """NEXT 610 nit 5: which of `pgids` can be shown to carry `name`=`value`, read straight from
+    /proc/<pid>/environ. carries_env turns an unreadable environ into "no marker" (hidepid, no
+    /proc), which would let the after-stop check pass vacuously; here an unreadable environ raises
+    instead, so a recorded pid that cannot be read fails the check, never passes it."""
+    needle = f"{name}={value}".encode()
+    found = []
+    for pid in pgids:
+        try:
+            environ = Path(f"/proc/{pid}/environ").read_bytes()
+        except OSError as exc:
+            raise AssertionError(
+                f"/proc/{pid}/environ cannot be read to prove {name}={value}: {exc}") from exc
+        if needle in environ.split(b"\0"):
+            found.append(pid)
+    return found
+
+
+def _wait_no_carriers(name: str, value: str) -> bool:
+    """Poll env_carriers at MARKER_POLL until none is left (True), or MARKER_WAIT passes (False).
+    An env scan costs tens of ms on a loaded box, so it is not polled at wait_until's 0.05 s
+    (NEXT 610 nit 4)."""
+    deadline = time.monotonic() + MARKER_WAIT
+    while env_carriers(name, value):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(MARKER_POLL)
+    return True
+
+
+def assert_no_tool_left(run_dir: Path, *, tag: str | None = None,
+                        timeout: float = ENGINE_TIMEOUT) -> None:
+    """NEXT 610/580b: after its stop, nothing of this run is alive — no tool group it recorded, and
+    no live process carrying this run's marker (classic: FAKE_RUNS=<runs root>; quickstart:
+    FAKE_QS_TAG=<tag>, its launcher's tag). The env read ignores the record, so a tool that started
+    before tool-pgids was written is caught too (the 580b leak). `timeout` bounds the recorded-group
+    wait; the marker wait has its own MARKER_WAIT bound (NEXT 610 nit 4)."""
+    pgids = tool_pgids(run_dir)
+    assert wait_until(lambda: not any(alive(pgid) for pgid in pgids), timeout), \
+        f"a tool group of run {run_dir.name} outlived the stop: {pgids}"
+    name, value = ("FAKE_QS_TAG", tag) if tag is not None else ("FAKE_RUNS", str(run_dir.parents[1]))
+    assert _wait_no_carriers(name, value), \
+        f"a process of run {run_dir.name} outlived the stop: {env_carriers(name, value)}"
 
 
 def plant_run(runs_root: Path, run_id: str, *, site: str = SITE, state: str = "done",
@@ -375,6 +430,69 @@ def test_start_launches_the_engine_and_the_run_folder_appears(harness, runs_root
     assert status["state"] == "running"                     # the child lives, so this is the truth
     assert status["current_stage"] == "discover"            # the stage the engine put in "running"
     assert h.log_paths == [runs_root / SITE / f".{RUN_ID}.engine.log"]
+    # NEXT 610: the run is stopped before the test ends, so its tool can never outlive it. The engine
+    # starts the tool right after the first save, so wait for that record (a stalled write may lag the
+    # save), show each recorded group really carries this test's marker (so "none left" after the stop
+    # cannot pass vacuously, nit 5), then stop the run and show nothing of it is still alive.
+    wait_for_engine(h, lambda: tool_recorded(run_dir), "the tool record")
+    recorded = tool_pgids(run_dir)
+    assert recorded, f"the run recorded no tool group: {run_dir / 'tool-pgids'}"
+    carriers = marker_carriers(recorded, "FAKE_RUNS", str(runs_root))
+    assert set(recorded) <= set(carriers), (
+        f"recorded tool group(s) {sorted(set(recorded) - set(carriers))} of run {run_dir.name} do "
+        "not carry this test's FAKE_RUNS marker")
+    h.manager.stop(SITE, RUN_ID)
+    assert h.manager.last_stop_failed is None, h.manager.last_stop_failed   # stop() says True whatever it found
+    assert_no_tool_left(run_dir)
+
+
+def test_a_stop_that_really_fails_is_named_and_never_taken_for_stopped(harness, runs_root, monkeypatch):
+    """NEXT 610 minor 2 (the review's probe G): the classic stop route returns True whatever its
+    sequence found (app/manager.py:1699), so the start test reads last_stop_failed instead. Here the
+    engine leaves its tool (FAKE_LEAVE_TOOL) and the kill is a no-op: Stop still says True, and
+    last_stop_failed names the run. If the record were dropped, the start test's check would go blind
+    again and this test fails."""
+    h = harness(env={"FAKE_LEAVE_TOOL": "1"}, stop_grace=1)
+    assert h.manager.start(request()) == (SITE, RUN_ID)
+    run_dir = runs_root / SITE / RUN_ID
+    wait_for_engine(h, lambda: tool_recorded(run_dir), "the tool record")
+    monkeypatch.setattr(manager_module, "_kill_group", lambda pgid: None)
+    assert h.manager.stop(SITE, RUN_ID) is True            # the route's answer, whatever happened
+    assert h.manager.last_stop_failed is not None, "a stop that left the tool alive was not recorded"
+    assert h.manager.last_stop_failed["run_id"] == RUN_ID   # the teardown kills the recorded tool
+
+
+def test_the_marker_wait_is_thirty_seconds_and_polls_slowly(monkeypatch, tmp_path):
+    """NEXT 610 nit 4: one env scan reads every /proc/<pid>/environ (about 80 ms at 600 pids), so a
+    surviving carrier is looked for at MARKER_POLL (>= 0.5 s) and given up at MARKER_WAIT (30 s),
+    never at ENGINE_TIMEOUT's 120 s. The scan and the clock are injected; no process is involved."""
+    clock, sleeps = [0.0], []
+    monkeypatch.setattr(sys.modules[__name__], "env_carriers", lambda name, value: [424242])
+
+    def tick() -> float:
+        return clock[0]
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock[0] += seconds
+
+    monkeypatch.setattr(time, "monotonic", tick)
+    monkeypatch.setattr(time, "sleep", sleep)
+    with pytest.raises(AssertionError, match="outlived the stop"):
+        assert_no_tool_left(tmp_path / "runs" / SITE / RUN_ID)     # no tool-pgids: only the marker wait
+    assert sleeps and all(seconds >= MARKER_POLL >= 0.5 for seconds in sleeps)
+    assert MARKER_WAIT == 30.0 and MARKER_WAIT <= clock[0] < MARKER_WAIT + MARKER_POLL
+
+
+def test_marker_carriers_reads_the_environment_and_fails_when_it_cannot():
+    """NEXT 610 nit 5: the pre-stop check reads /proc/<pid>/environ directly, so a recorded pid whose
+    environment cannot be read fails the check (never passes it), and a readable pid without the
+    marker is reported as not carrying it."""
+    me = os.getpid()
+    assert marker_carriers([me], "PATH", os.environ["PATH"]) == [me]       # readable, marker there
+    assert marker_carriers([me], "FAKE_RUNS", "/a-run-root-that-is-not-here") == []
+    with pytest.raises(AssertionError, match="cannot be read"):
+        marker_carriers([dead_pid()], "FAKE_RUNS", "/a-run-root-that-is-not-here")
 
 
 def test_a_second_start_is_refused_while_one_is_running(harness, runs_root):

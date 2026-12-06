@@ -12,8 +12,7 @@ answered (replies were being dropped), so a filtered port may be open. Only the 
   the analyst Changes page says "no longer answers (filtered)" only when there is one.
 
 Fix round r3: the LAN fold applies only to a row that has filtered ports and survives mixed
-str/int port values; the analyst Changes page and the History compare page carry the report's
-filtered caveat; the changes tile agrees for one port; filtered.json keeps only the fields its
+str/int port values; the analyst Changes page carries the report's filtered caveat; the changes tile agrees for one port; filtered.json keeps only the fields its
 readers use.
 
 Synthetic RFC 5737 addresses only."""
@@ -392,8 +391,7 @@ def test_filtered_json_keeps_only_the_fields_its_readers_use(tmp_path):
     """r3 NIT 2: no scripts/cert/tunnel in filtered.json (reviewer P5: +0.23 ms/host for full rows).
 
     Readers: inventory._filtered_ports (port, service, product, version, proto, cpes),
-    samehost._ports (port, proto), diff._filtered_keys (port, proto), web_compare._for_diff
-    (port, proto, product)."""
+    samehost._ports (port, proto), diff._filtered_keys (port, proto)."""
     cert = ('<script id="ssl-cert" output="..."><table><elem key="sha1">AA:BB</elem></table>'
             '</script>')
     (tmp_path / "ports.xml").write_text(nmap_xml(xhost(

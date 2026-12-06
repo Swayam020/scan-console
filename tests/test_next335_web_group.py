@@ -1,8 +1,8 @@
 """NEXT 335 (1 Dec, laptop scan QA gap #6): 80 of 101 web results were http-missing-security-headers (info), one nuclei line
 per missing header per URL. Every check's lines on one service fold into one entry, generic for any check (UNKNOWN-ENV-30N):
-inventory's additive `web_services` ({check: [{ip, port, results}]}; `web` unchanged), Appendix C and the console host page say
+inventory's additive `web_services` ({check: [{ip, port, results}]}; `web` unchanged), Appendix C says
 where each check matched ("on port 443 (3 results)"), and the web stage gains a `checks` count (one per device, port and check)
-that the client report's section 7 and the run page show in place of the raw `findings` lines; the annex method table keeps
+that the client report's section 7 shows in place of the raw `findings` lines; the annex method table keeps
 both, `findings` labelled as result lines (pen rulings (a)-(c), 3 Dec). No matcher name, URL or extracted value is read or
 kept (raw-data rule 361/388). RFC 5737 addresses only."""
 import json

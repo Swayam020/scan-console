@@ -84,8 +84,7 @@ COUNTS_NOT_SHOWN = ("estimate_basis", "auto_fragile_fallback", "estimate_extra_e
                      "inventory_build_s", "lookup_s", "load_1m", "load_5m", "load_15m", "load_cores")
 # NEXT 335: a raw count that gives way to its grouped one where a stage records both: the web stage's `findings` (nuclei's result
 # lines, one per missing header per URL) and `checks` (one per device, port and check). run.json keeps both; the client report's
-# section 7 and the run page show the grouped one (client_counts), the annex both, the raw one labelled; app.js GROUPED_COUNTS is
-# the run page's live twin.
+# section 7 and the AI report's stage facts show the grouped one (client_counts), the annex both, the raw one labelled.
 GROUPED_COUNTS = {"findings": "checks"}
 
 

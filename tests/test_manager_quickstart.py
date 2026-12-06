@@ -39,8 +39,9 @@ from app.quickstart_launch import build_argv, call_paths, launch
 from helpers import carries_env
 from scanengine import purge
 from scanengine.run import private_mkdir
-from test_manager import (CLOCK, OTHER_SITE, RANGE, REPO_ROOT, RUN_ID, SITE, alive, dead_pid,  # noqa: F401
-                          harness, plant_run, request, runs_root, tool_recorded, wait_until)
+from test_manager import (CLOCK, OTHER_SITE, RANGE, REPO_ROOT, RUN_ID, SITE, alive,  # noqa: F401
+                          assert_no_tool_left, dead_pid, harness, plant_run, request, runs_root,
+                          tool_recorded, wait_until)
 
 FAKE = "tests/fake_quickstart.py"
 FAKE_ENGINE = REPO_ROOT / "tests" / "fake_engine.py"
@@ -302,38 +303,6 @@ def wait_tool(run_dir: Path) -> None:
         f"the engine never recorded its tool in {run_dir / 'tool-pgids'}")
 
 
-def tool_pgids(run_dir: Path) -> list[int]:
-    """The tool groups a run recorded, as test_manager's tool_recorded counts a line (ASCII digits,
-    a value above zero; decoded with replacement like it, so a stray byte is no record)."""
-    try:
-        lines = (run_dir / "tool-pgids").read_text(errors="replace").split()
-    except FileNotFoundError:
-        return []
-    return [int(x) for x in lines if x.isascii() and x.isdigit() and int(x) > 0]
-
-
-def env_carriers(name: str, value: str) -> list[int]:
-    """The live processes, this one aside, whose environment holds `name`=`value` (helpers.carries_env)."""
-    if not Path("/proc").is_dir():
-        return []
-    me = os.getpid()
-    return [pid for pid in (int(d.name) for d in Path("/proc").iterdir() if d.name.isdigit())
-            if pid != me and carries_env(pid, name, value)]
-
-
-def assert_no_tool_left(run_dir: Path, *, tag: str | None = None, timeout: float = 30.0) -> None:
-    """NEXT 580b: after its stop, nothing of this run is still alive: no tool group it recorded, and
-    no live process carrying the fake's environment for this run (classic: FAKE_RUNS=<runs root>;
-    quickstart: FAKE_QS_TAG=<tag>, passed by its launcher). The second check does not read the
-    record, so a stop that beats the tool to tool-pgids is caught too (MF-1)."""
-    pgids = tool_pgids(run_dir)
-    assert wait_until(lambda: not any(alive(p) for p in pgids), timeout), (
-        f"a tool group of run {run_dir.name} outlived the stop: {pgids}")
-    name, value = ("FAKE_QS_TAG", tag) if tag is not None else ("FAKE_RUNS", str(run_dir.parents[1]))
-    assert wait_until(lambda: not env_carriers(name, value), timeout), (
-        f"a process of run {run_dir.name} outlived the stop: {env_carriers(name, value)}")
-
-
 def call_ids(runs_root: Path) -> set[str]:
     """The run ids that have any file in .quickstart/."""
     ids = set()
@@ -399,7 +368,7 @@ def test_start_quickstart_refuses_while_a_run_is_active(qs, runs_root, tmp_path)
     assert (refused.value.site, refused.value.run_id, refused.value.here) == (SITE, run_id, True)
     assert qs.launcher.calls == []
     assert m.stop(site, run_id)
-    assert_no_tool_left(run_dir)
+    assert_no_tool_left(run_dir, timeout=30)
 
     hold = tmp_path / "go"
     qs.launcher.env["FAKE_QS_HOLD"] = str(hold)            # the reverse: a quickstart child is running
@@ -738,7 +707,7 @@ def test_classic_stop_reaches_a_quickstart_child(qs, runs_root):
     assert ran["object"]["status"] == "ran" and ran["site"] == site
     assert json.loads((run_dir / "run.json").read_text())["state"] == "stopped"
     assert qs.launcher.procs[-1].poll() is not None
-    assert_no_tool_left(run_dir, tag=qs.launcher.tag)
+    assert_no_tool_left(run_dir, tag=qs.launcher.tag, timeout=30)
 
 
 def test_same_second_run_id_elsewhere_does_not_confuse_the_slot(qs, plants, runs_root):
@@ -761,7 +730,7 @@ def test_same_second_run_id_elsewhere_does_not_confuse_the_slot(qs, plants, runs
     assert json.loads((runs_root / site / run_id / "run.json").read_text())["state"] == "stopped"
     assert json.loads((plant / "run.json").read_text())["state"] == "running"
     assert engine.poll() is None
-    assert_no_tool_left(runs_root / site / run_id, tag=qs.launcher.tag)
+    assert_no_tool_left(runs_root / site / run_id, tag=qs.launcher.tag, timeout=30)
 
 
 def test_run_id_is_unique_across_sites(qs, runs_root):
@@ -786,7 +755,7 @@ def test_the_child_gets_the_consoles_folders(qs, runs_root, harness, recorder, t
     assert wait_until(lambda: (run_dir / "run.json").is_file())
     wait_tool(run_dir)                                         # NEXT 580b: a stop before the tool starts leaks it
     assert h.manager.stop(site, run_id)                          # one scan at a time, in tests too
-    assert_no_tool_left(run_dir)
+    assert_no_tool_left(run_dir, timeout=30)
 
     monkeypatch.setenv("SCAN_SITES_DIR", "/elsewhere")        # no sites root: the env as it is
     old = harness(quickstart_launcher=recorder)
@@ -823,7 +792,7 @@ def test_the_log_moves_into_the_site_and_quickstart_is_pruned(qs, runs_root):
     assert answered(m)["object"]["status"] == "ran"
     assert "a line in the moved log" in site_log.read_text()
     assert call_ids(runs_root) == {first}                  # the ran call left nothing in .quickstart
-    assert_no_tool_left(runs_root / site / run_id, tag=qs.launcher.tag)
+    assert_no_tool_left(runs_root / site / run_id, tag=qs.launcher.tag, timeout=30)
 
     third = call(m)["run_id"]                              # the next call prunes the old ask's log
     assert call_ids(runs_root) == {third}
@@ -1958,6 +1927,6 @@ def test_the_fake_run_lists_every_stage_a_real_run_plans(qs, runs_root):
     assert m.stop(site, run_id) is True
     assert answered(m)["object"]["status"] == "ran"
     after = json.loads((run_dir / "run.json").read_text())["stages"]
-    assert_no_tool_left(run_dir, tag=qs.launcher.tag)
+    assert_no_tool_left(run_dir, tag=qs.launcher.tag, timeout=30)
     assert after["discover"]["state"] == "stopped" and after["discover"]["reason"] == "interrupted"
     assert all(s["state"] == "stopped" and s["reason"] == "run stopped before this stage" for k, s in after.items() if k != "discover")

@@ -1,7 +1,7 @@
 """NEXT 351 (1 Dec, 336 review r0 #5): a SIEM read the site's settings leave out (siem none: the wazuh stage skipped with the
 reason "site has no SIEM configured", area_words.CONFIGURED_OFF) is "not part of this scan", never a step that was skipped or
 did not run: in the agent area's sentence (the console, through area_words._not_checked_reason), the
-run page's Stages note and row chip (run.html + the app.js twin), the Live step strip (dash/atlas/main.js) and the analyst's
+Live step strip (dash/atlas/main.js) and the analyst's
 gap list. Every other skip keeps its words. The area WORD stays "not checked in this scan" (pen ruling (d)). RFC 5737 only."""
 import json
 import re

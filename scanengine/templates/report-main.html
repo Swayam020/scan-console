@@ -18,7 +18,7 @@
 {% macro counts_cell(counts, stage=none) -%}
 {# estimate_s / actual_s are in the Stage times table; counts_not_shown = scanengine.run.COUNTS_NOT_SHOWN
    NEXT 335: a raw count whose grouped one is there too (run.GROUPED_COUNTS: the web stage's result lines, `findings`, give way to
-   `checks`) is left out, as run.client_counts does for the run page; the annex keeps both.
+   `checks`) is left out, as run.client_counts does for the AI report's stage facts; the annex keeps both.
    NEXT 507 (D4): the client reads "<n> <client words>" (report.count_cell), never the run.json key; a count with no true
    client label is left out here rather than given invented words, and the line under the table points to Appendix J's
    full key=value record. Values are still fail-closed through count_word: a hash or a tool's own text is only
