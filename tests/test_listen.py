@@ -210,7 +210,13 @@ def test_a_bad_hints_table_stops_the_listener_only_and_the_scan_goes_on(tmp_path
     assert saved["state"] == "skipped"
     assert saved["reason"] == {"id": "hints", "text": "the seen-hints table could not be loaded"}
     assert saved["hints_error"] and all(isinstance(error, str) for error in saved["hints_error"])
-    assert [line["result"] for line in audit(tmp_path) if line["result"] == "LISTEN-HINTS"] == ["LISTEN-HINTS"]
+    lines = [line for line in audit(tmp_path) if line["result"] == "LISTEN-HINTS"]
+    assert len(lines) == 1
+    fixed = {key: value for key, value in lines[0].items() if key not in ("ts", "run")}
+    assert fixed == {"result": "LISTEN-HINTS", "tool": guard_mod.LISTEN_TOOL, "args": [],
+                     "reason": "the seen-hints table could not be loaded"}
+    assert not any("seen-hints.yml" in json.dumps(line) or str(config) in json.dumps(line)
+                   for line in audit(tmp_path))       # the table's name and path never reach the audit
     assert not (run / "listen.log").exists()           # no capture ever started
 
 
@@ -278,6 +284,24 @@ def test_a_skipped_listener_writes_its_document_once(tmp_path):
     assert saved["promiscuous"] in (True, False, None)
     assert set(saved["multicast_joined"]) == {"mdns", "llmnr", "ssdp"}
     assert saved["chunks"]["run"] == 0 and saved["devices"] == []
+
+
+def test_the_listener_stops_on_a_short_window_before_asking_the_door(tmp_path, monkeypatch):
+    """L3: the loop's own window check (MIN_CHUNK_S + 15 s) stops it, so the door's refusal is never needed: no
+    chunk is asked for and no REFUSED line is written."""
+    run = run_dir(tmp_path)
+    guard, _ = ready_guard(tmp_path, monkeypatch)
+    guard.not_after = datetime.now(timezone.utc) + timedelta(seconds=5)   # under MIN_CHUNK_S (1) + 15
+    ctx = on_ctx(guard, run)
+    state = new_state()
+    listener = listen.begin(state, ctx)
+    assert wait_for(lambda: not listener.thread.is_alive(), timeout=15)
+    listener.finish()
+    assert state.listen["state"] == "stopped" and state.listen["reason"] == "window"
+    saved = doc(run)
+    assert saved["reason"] == {"id": "window", "text": guard_mod.LISTEN_SHORT_WINDOW}
+    assert saved["chunks"]["run"] == 0
+    assert [line for line in audit(tmp_path) if line.get("tool") == guard_mod.LISTEN_TOOL] == []
 
 
 def test_a_timer_chunk_merges_its_facts_and_never_stores_a_name(tmp_path, monkeypatch):
@@ -582,6 +606,30 @@ def test_a_listener_failure_leaves_the_stages_alone(tmp_path, monkeypatch):
     assert state.stages["discover"].state == "done" and state.state == "done"
     assert state.listen["state"] == "failed"
     assert doc(run)["reason"]["id"] == "internal-error"
+
+
+def test_a_listener_start_that_raises_is_skipped_internal_error(tmp_path, monkeypatch):
+    """NIT 1/Mx5: begin() is the one place a start failure is caught; discover still runs, the listener is
+    skipped/internal-error and the scan ends done."""
+    run = run_dir(tmp_path)
+    guard, _ = ready_guard(tmp_path, monkeypatch)
+    ctx = on_ctx(guard, run)
+
+    def boom():
+        raise RuntimeError("listen_ready")
+
+    monkeypatch.setattr(guard, "listen_ready", boom)
+    monkeypatch.setattr(pipeline, "analyse", lambda *a, **k: {})
+    ran = []
+    state = pipeline.run_pipeline(new_state(["discover"]), ctx, {},
+                                  {"discover": lambda c: ran.append(1) or StageResult("done")})
+    assert ran == [1] and state.stages["discover"].state == "done" and state.state == "done"
+    assert state.listen["setting"] is True and state.listen["state"] == "skipped"
+    assert state.listen["reason"] == "internal-error"
+    saved = doc(run)
+    assert saved["state"] == "skipped"
+    assert saved["reason"] == {"id": "internal-error", "text": "internal error: RuntimeError"}
+    assert not (run / "listen.log").exists()           # no capture ever started
 
 
 def test_a_stage_exception_finishes_the_listener_without_the_fixtures_help(tmp_path, monkeypatch):

@@ -226,7 +226,8 @@ def _any_token(patterns, values) -> bool:
 class Listener:
     """One run's passive listener (§6). `begin()` decides off / skipped / running; a running listener owns a plain,
     non-daemon thread that asks the door for one chunk at a time, merges what it decoded and rewrites listen.json.
-    Every state and reason id is one of §6.3's; the thread's exception path is the only `internal-error`."""
+    Every state and reason id is one of §6.3's; the thread's exception path and `begin()`'s catch-all (a start that
+    raises) are the only `internal-error` exits."""
 
     def __init__(self, state, ctx):
         self.state = state
