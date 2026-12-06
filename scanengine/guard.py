@@ -520,6 +520,13 @@ class WindowEnded(Stopped):
     stage_reason = WINDOW_ENDED
 
 
+class QuietRefused(Refused):
+    """NEXT 624c1 (§3, §5): a call the quiet gate refused because it names an address of the grow-only quiet set
+    §4.5 keeps (or because that set could not be read: the gate fails closed). Raised only by the gate points of §5,
+    before any socket, process or tool call; hvread, loginread and `_tier_refuse` keep its type through their own
+    refusal handlers (m1, §13 r3-m2). A stage handles it as its own race (§4.3, 624d): it is never a plain refusal."""
+
+
 REDIRECT_FLAGS = ("-fr", "-dr", "-mr", "-fhr", "-follow-redirects", "-follow-host-redirects", "-disable-redirects",
                   "-max-redirects")          # nuclei's redirect settings, short and long: the guard's own policy is the only one
 
@@ -664,6 +671,7 @@ class Guard:
         fragile rules do not pass. Returns the full argv with the guard's limits injected."""
         try:
             final, targets, names = self._vet_args(tool, args)
+            self._quiet_gate(_call_ips(final, targets))     # NEXT 624c1 (§5 point 2): after every existing check
         except Refused as exc:
             self._audit({"result": "REFUSED", "tool": tool, "args": list(args), "reason": str(exc)})
             raise
@@ -1024,6 +1032,7 @@ class Guard:
                     raise Refused(f"{ip}: a read of its device is in flight")
                 if len(self._hv_busy) >= HV_MAX_READS:
                     raise Refused(f"{ip}: {HV_MAX_READS} hypervisor reads at once already")
+                self._quiet_gate(device.ips)        # NEXT 624c1 (§5 point 3): before the try is recorded (r3-m2)
                 request = hvread.request_bytes(kind, ip, port)
                 self._hv_tried.add((ip, kind))
                 self._hv_busy.add(device.ips)
@@ -1031,7 +1040,8 @@ class Guard:
             self._audit({"result": "REFUSED", "tool": HVREAD, "args": args, "reason": str(exc)})
             if isinstance(exc, _HvStopped):         # review 9db41eb5 NIT-1: a sentinel, not the text
                 raise Stopped("run was stopped") from None
-            raise Refused(str(exc)) from None
+            keep = exc if isinstance(exc, QuietRefused) else Refused(str(exc))      # 624c1 m1: keep its type
+            raise keep from None
         try:
             return self._hv_exchange(ip, port, kind, args, request, left, device)
         finally:
@@ -1659,13 +1669,15 @@ class Guard:
                     raise Refused("one try only: this address and port were already read")
                 if len(self._login_tried) >= loginread.MAX_LOGIN_READS:
                     raise Refused(f"the run's cap of {loginread.MAX_LOGIN_READS} login reads is reached")
+                self._quiet_gate((ip,))             # NEXT 624c1 (§5 point 4): before the try is recorded (r3-m2)
                 request = loginread.request_bytes(pinned, ip, port, scheme)
                 self._login_tried.add((ip, port))
         except (Refused, ValueError) as exc:
             self._audit({"result": "REFUSED", "tool": LOGINREAD, "args": args, "reason": str(exc)})
             if isinstance(exc, _HvStopped):
                 raise Stopped("run was stopped") from None
-            raise Refused(str(exc)) from None
+            keep = exc if isinstance(exc, QuietRefused) else Refused(str(exc))      # 624c1 m1: keep its type
+            raise keep from None
         self._audit({"result": "ALLOWED", "tool": LOGINREAD, "args": args, "ip": ip, "port": port,
                      "row_sha256": pinned["sha"],
                      "request_sha256": hashlib.sha256(request).hexdigest()})
@@ -1827,7 +1839,7 @@ class Guard:
                 self._light_busy.update(device.ips)
                 last = self._last_end(device)
         except Refused as exc:
-            self._tier_refuse(args, str(exc))
+            self._tier_refuse(args, str(exc), exc)      # 624c1 m1: a QuietRefused stays one
         tc = None
         try:
             verdict, at = self._health_once(device, ip, port, base, last, [_arg(ip), _arg(port)])
@@ -1861,10 +1873,11 @@ class Guard:
                 return {"templates": len(self._tier_templates)}
             return {"error": self._tier_templates_error or TIER_NOT_MADE}
 
-    def _tier_refuse(self, args, reason):
-        """Audit a refused tier call with its reason, then raise Refused."""
+    def _tier_refuse(self, args, reason, cause=None):
+        """Audit a refused tier call with its reason, then raise Refused (`cause` itself when it is a
+        `QuietRefused`: NEXT 624c1 m1 keeps the quiet gate's type through this audit point)."""
         self._audit({"result": "REFUSED", "tool": TIERNUCLEI, "args": args, "reason": reason})
-        raise Refused(reason) from None
+        raise cause if isinstance(cause, QuietRefused) else Refused(reason) from None
 
     def _tier_gate(self, ip, port, *, own=False) -> tuple:
         """Under `_lock`: (light device, tier entry, basis, scheme, baseline) of a tier nuclei call on (ip, port), or
@@ -1879,6 +1892,9 @@ class Guard:
             raise Refused("not a tier nuclei call: an IPv4 address and a port")
         self._light_scope(ip)
         device = self._health_device(ip, port)
+        # NEXT 624c1 (§5 point 5): the frozen device's addresses, read here; the `is not device` comparison
+        # below widens mypy's view of `device` to `Any | None`, and a frozen device's ips cannot change.
+        device_ips = device.ips
         if self._tier_index.get(ip) != device.ips:
             raise Refused(f"the plan's entry for {ip} cannot be read")
         if device.ips in self._final_tried:            # r1 MUST-1 (v6 §3 MF9): no step after the final check
@@ -1918,6 +1934,7 @@ class Guard:
         if not _baseline_ok(base) or base.kind != tiers.HTTP or base.https is not https:
             raise Refused(f"{ip} {port}: its baseline record cannot be read: no tier nuclei call")
         self._health_pair_vet(device, ip, port, tiers.HTTP)
+        self._quiet_gate(device_ips)                    # NEXT 624c1 (§5 point 5, D2): before the tier health check
         return device, entry, basis, scheme, base
 
     def _tier_halt(self, entry) -> "str | None":
@@ -2608,8 +2625,8 @@ class Guard:
     def quiet(self, ip: str, signal: str) -> bool:
         """§4.5: add `ip` to the grow-only quiet set. True when this call added it, False when it was already quiet
         (still audited). Refused (audited) for a signal the doors do not act on, or an address that is not a
-        canonical IPv4 this run's scope allows and a vetted call named. No gate reads this set yet (624c1), and
-        nothing in production calls this door yet (the classifier, 624c2, is its caller)."""
+        canonical IPv4 this run's scope allows and a vetted call named. The five quiet gates of §5 read this set
+        (624c1); nothing in production calls this door yet (the classifier, 624c2, is its caller)."""
         if type(signal) is not str or signal not in NETWORK_SIGNALS:
             self._audit({"result": "REFUSED", "tool": SELF_FIX, "reason": DOOR_HOST_REFUSAL})
             raise Refused(DOOR_HOST_REFUSAL)
@@ -2631,9 +2648,38 @@ class Guard:
 
     def quiet_set(self) -> frozenset[str]:
         """§4.5: a snapshot of the grow-only quiet set. Every filtered stage reads this before it builds each call
-        and leaves these addresses out; the set only grows, so a snapshot can only ever be stale in one direction."""
+        and leaves these addresses out, and the five quiet gates of §5 read it (through `_quiet_gate`) before a call
+        goes out; the set only grows, so a snapshot can only ever be stale in one direction."""
         with self._self_fix_lock:
             return frozenset(self._quiet)
+
+    def _quiet_gate(self, hosts) -> None:
+        """NEXT 624c1 (§5): raise `QuietRefused` for a call that names an address of the grow-only quiet set §4.5
+        keeps — a literal address, or a range target that holds one, as #10 checks a range against scope.fragile.
+        Called by the five gate points only, after every existing check (m2: every existing refusal wins) and before
+        any socket, process or tool call. Fails closed: a quiet set that cannot be read refuses the call, never reads
+        as "none quiet". Reads the set under `_self_fix_lock` (the lock that grows it); a caller already under
+        `_lock` keeps the order `_lock` -> `_self_fix_lock`, and no path takes them the other way. Writes nothing:
+        the gate can never remove an address from the set. A target that is no address and no strict range is left
+        to grammar.vet and #10: no deep call reaches here with one, and a shallow call names no address to check."""
+        try:
+            quiet = self.quiet_set()
+        except Exception as exc:  # broad: an unreadable quiet set must refuse, never pass for an empty one
+            raise QuietRefused(f"the quiet set could not be read ({type(exc).__name__}): no call") from None
+        if not quiet:
+            return
+        for host in sorted(hosts):
+            addr = parse_ipv4(host)
+            if addr is not None and str(addr) in quiet:
+                raise QuietRefused(f"{host}: the device is quiet: no further checks")
+            if addr is not None:
+                continue
+            net = _host_or_range(host) if type(host) is str else None
+            if net is None:
+                continue
+            for ip in sorted(quiet):
+                if net.overlaps(Net(f"{ip}/32")):
+                    raise QuietRefused(f"{ip}: the device is quiet: no further checks")
 
     def audit_self_fix(self, record) -> None:
         """§8: the one writer for a stage fix's audit line. Only fixed keys and values (vocabulary words, ints,
@@ -2979,12 +3025,13 @@ class Guard:
             self._audit({"result": "REFUSED", "tool": tool, "args": redacted,
                          "reason": SECRET_IN_ARGV})
             raise Refused(SECRET_IN_ARGV)
-        return self._call(tool, args, log_name, timeout, exclusive=exclusive, env_extra=env_extra)
+        return self._call(tool, args, log_name, timeout, exclusive=exclusive, quiet_gate=True,
+                          env_extra=env_extra)
 
     def _call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None, *,
               exclusive: bool = False, wall_s: float | None = None, tier: "TierCall | None" = None,
               listen: "ListenCall | None" = None, stdout: int | None = None,
-              finish: "threading.Event | None" = None,
+              finish: "threading.Event | None" = None, quiet_gate: bool = False,
               env_extra: dict[str, str | None] | None = None) -> int:
         """`call`, plus the guard's own wall for its own calls (NEXT 343 T5: the final check's ping): `wall_s` seconds
         from now bound the wait for the slot and the tool's timeout, as the window does, and can only shorten either.
@@ -2994,7 +3041,10 @@ class Guard:
         test pins that). `listen` (NEXT 495): the passive listener's own call, vetted by `_listen_vet` the same way,
         its argv built by the guard, its stdout the door's memfd and `finish` ending its own group; only
         `listen_chunk` passes it (an AST test pins that). The door's three hooks travel only together (r2 F8): a
-        `listen` call must carry an fd `stdout` and a `finish`, and a plain call carries none of them."""
+        `listen` call must carry an fd `stdout` and a `finish`, and a plain call carries none of them.
+        `quiet_gate` (NEXT 624c1 §5 point 1): the quiet gate runs after the vet and before the slot, and again after
+        the re-vet; only `call` passes it (an AST test pins that), so the tier door and the listener keep their own
+        gates and `_health_ping` stays ungated (D2)."""
         if listen is not None:
             if type(listen) is not ListenCall or type(stdout) is not int or finish is None:
                 raise TypeError("the listener's call needs a ListenCall, an fd stdout and a finish Event")
@@ -3005,6 +3055,8 @@ class Guard:
             final, targets, names = (self._listen_vet(listen, tool) if listen is not None
                                      else self._tier_vet(tier, tool) if tier is not None
                                      else self._vet_args(tool, args, exclusive))
+            if quiet_gate:                          # NEXT 624c1 (§5 point 1): after the vet, before the slot (m2)
+                self._quiet_gate(_call_ips(final, targets))
         except Refused as exc:
             self._audit({"result": "REFUSED", "tool": tool, "args": list(args), "reason": str(exc)})
             raise
@@ -3031,6 +3083,12 @@ class Guard:
         try:
             left = self._still_running(tool, args)       # the wait may have outlived either
             final, targets, names = self._vet_again(tool, args, slot, exclusive, tier=tier, listen=listen)
+            if quiet_gate:                              # NEXT 624c1 (§5 point 1): the mark may have landed in the wait
+                try:
+                    self._quiet_gate(_call_ips(final, targets))
+                except Refused as exc:
+                    self._audit({"result": "REFUSED", "tool": tool, "args": list(args), "reason": str(exc)})
+                    raise
             if wall_at is not None:
                 rest = wall_at - time.monotonic()
                 if rest <= 0:
